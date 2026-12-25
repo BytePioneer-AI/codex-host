@@ -121,6 +121,8 @@ import type { RendererModelClient } from "./renderer-model-client.js";
 import {
   clearComposerUsage,
   createComposerUsageSubscriptions,
+  initialComposerUsage,
+  inspectComposerThreadUsage,
   updateComposerUsage,
   type ComposerUsage,
 } from "./renderer-composer-usage.js";
@@ -1853,12 +1855,12 @@ export function installRendererBindingProbe(
       mounted.subagentRollup,
     );
     updateUsageGate(mounted, externalSubmissionReady);
-    if (control.usage) {
-      control.usage.onOpen = () => {
-        const exact = controller.get(composer).agent !== "codex";
-        void refreshThreadUsage(mounted, exact ? "exact" : undefined);
-      };
-    }
+    if (control.usage)
+      control.usage.onOpen = () =>
+        void refreshThreadUsage(
+          mounted,
+          controller.get(composer).agent !== "codex" ? "exact" : undefined,
+        );
   };
 
   const updateUsageGate = (
@@ -2117,11 +2119,7 @@ export function installRendererBindingProbe(
     if (!client) return;
     const generation = ++mounted.usageRequestGeneration;
     try {
-      const result = await client.inspectThreadUsage({
-        threadId,
-        ...(refresh ? { refresh } : {}),
-        includeSubagents: true,
-      });
+      const result = await inspectComposerThreadUsage(client, threadId, refresh);
       if (
         disposed ||
         mountedByComposer.get(mounted.composer) !== mounted ||
@@ -4779,10 +4777,7 @@ export function installRendererBindingProbe(
       roleSnapshot: inherited?.roleSnapshot ?? null,
       threadConfiguration: inherited?.threadConfiguration,
       sessionCatalog: inherited?.sessionCatalog,
-      usage: inherited?.usage ?? null,
-      subagentRollup: inherited?.subagentRollup ?? null,
-      accountCredits: inherited?.accountCredits ?? null,
-      accountBalance: inherited?.accountBalance ?? null,
+      ...initialComposerUsage(inherited),
       accountCreditsSupported: inherited?.accountCreditsSupported ?? false,
       hostId: inherited?.hostId ?? hostId,
       usageRequestGeneration: 0,

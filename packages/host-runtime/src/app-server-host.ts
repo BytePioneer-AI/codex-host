@@ -70,7 +70,7 @@ import { SKILLS_LIST_METHOD, SKILLS_CHANGED_METHOD } from "@codexhost/shared-con
 import { resolveThreadDisplayName, subagentIdentity } from "@codexhost/shared-contracts";
 import { handleSkillsList } from "./skill-library-host.js";
 import {
-  collectUsageNotificationTargets,
+  collectHostUsageNotificationTargets,
   createHostRollupInspector,
   runThreadUsageInspection,
 } from "./usage-subagent-rollup.js";
@@ -5126,12 +5126,7 @@ export class AppServerHost {
     void (this.#usagePluginsReady ?? Promise.resolve())
       .then(async () => {
         const observed = this.#observedSessionUsage.observe(value, observedAtMs);
-        const notified = await collectUsageNotificationTargets(observed, {
-          nativeAncestors: (id) => this.#observedSessionUsage.ancestorSessionIds(id),
-          listSummaries: () => this.#repository.listSummaries(),
-          listDelegations: () => this.#repository.listDelegations(),
-        });
-        for (const threadId of notified) {
+        for (const threadId of await this.#usageNotificationTargets(observed)) {
           if (this.#options.externalOnly)
             this.clientEvents.changed(threadId, THREAD_USAGE_UPDATED_METHOD);
           else
@@ -10128,30 +10123,23 @@ export class AppServerHost {
       officialAccountCredits: (id) => this.#officialAccountCredits(id),
       inspectExternal: async (_threadId, refresh) => {
         if (location.kind !== "external") throw new Error("Expected external thread");
-        const { thread } = location;
+        const { thread, record } = location;
         const session = thread?.session;
         if (thread && refresh === "exact" && typeof session?.refreshUsage === "function") {
           const refreshUsage = session.refreshUsage;
           void this.#refreshExternalThreadUsage(thread, () => refreshUsage.call(session));
         }
         if (!thread) await this.#waitForPlugins();
-        const adapter = this.#externalAdapters.get(
-          (thread?.harnessId ?? location.record.harnessId) as ExternalHarnessId,
-        );
         const snap = thread?.usageMeter.snapshotRequests();
-        const usage = thread
-          ? await this.#threadUsage(thread)
-          : this.#persistedThreadUsage(location.record);
         return {
-          usage,
+          usage: thread ? await this.#threadUsage(thread) : this.#persistedThreadUsage(record),
           selfRequests: snap?.requests,
           selfMetered: Boolean(snap?.metered),
           selfComplete: Boolean(snap?.complete),
-          readAccountCredits: session?.readAccountCredits?.bind(session),
-          adapterCredits: adapter?.credits?.bind(adapter),
-          refreshAdapterCredits: adapter?.refreshCredits?.bind(adapter),
-          adapterBalance: adapter?.balance?.bind(adapter),
-          refreshAdapterBalance: adapter?.refreshBalance?.bind(adapter),
+          session,
+          adapter: this.#externalAdapters.get(
+            (thread?.harnessId ?? record.harnessId) as ExternalHarnessId,
+          ),
         };
       },
     });
@@ -15608,15 +15596,13 @@ export class AppServerHost {
     }
   }
 
+  #usageNotificationTargets(ids: Iterable<string>): Promise<string[]> {
+    return collectHostUsageNotificationTargets(ids, this.#observedSessionUsage, this.#repository);
+  }
+
   async #notifyThreadUsage(thread: ExternalThread): Promise<void> {
-    const targets = await collectUsageNotificationTargets([thread.id], {
-      nativeAncestors: (id) => this.#observedSessionUsage.ancestorSessionIds(id),
-      listSummaries: () => this.#repository.listSummaries(),
-      listDelegations: () => this.#repository.listDelegations(),
-    });
-    for (const threadId of targets) {
+    for (const threadId of await this.#usageNotificationTargets([thread.id]))
       await this.#writer.json({ method: THREAD_USAGE_UPDATED_METHOD, params: { threadId } });
-    }
   }
 
   /** Host-observed Turn timing; returns true when a derived metric changed. */

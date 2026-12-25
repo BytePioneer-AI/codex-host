@@ -15,8 +15,8 @@ interface ComposerTarget {
   modelTarget: readonly unknown[] | null;
 }
 
-type UsageSnapshot =
-  ThreadUsageInspection["usage" | "subagentRollup" | "accountCredits" | "accountBalance"];
+type UsageSnapshot = ThreadUsageInspection[
+  "usage" | "subagentRollup" | "accountCredits" | "accountBalance"];
 
 // RPC snapshots are schema-parsed JSON. Include nested quota windows, balances and indicators.
 function sameUsageSnapshot(previous: UsageSnapshot, next: UsageSnapshot): boolean {
@@ -29,6 +29,27 @@ export interface ComposerUsage {
   subagentRollup: ThreadUsageSubagentRollup | null;
   accountCredits: AccountCreditsSnapshot | null;
   accountBalance: AccountBalanceSnapshot | null;
+}
+
+export function initialComposerUsage(inherited?: ComposerUsage): ComposerUsage {
+  return {
+    usage: inherited?.usage ?? null,
+    subagentRollup: inherited?.subagentRollup ?? null,
+    accountCredits: inherited?.accountCredits ?? null,
+    accountBalance: inherited?.accountBalance ?? null,
+  };
+}
+
+export function inspectComposerThreadUsage(
+  client: RendererModelClient,
+  threadId: HostThreadId,
+  refresh?: "exact",
+): Promise<ThreadUsageInspection> {
+  return client.inspectThreadUsage({
+    threadId,
+    ...(refresh ? { refresh } : {}),
+    includeSubagents: true,
+  });
 }
 
 export function clearComposerUsage(current: ComposerUsage): void {

@@ -1298,6 +1298,22 @@ export async function inspectOfficialThreadWithRollup(
   );
 }
 
+/** Convenience wrapper binding Host-side observed usage + mapping repository. */
+export function collectHostUsageNotificationTargets(
+  seedThreadIds: Iterable<string>,
+  observed: { ancestorSessionIds(threadId: string): readonly string[] },
+  repository: {
+    listSummaries: () => Promise<readonly StoredThreadSummaryV1[]>;
+    listDelegations: () => Promise<readonly StoredDelegationRecordV1[]>;
+  },
+): Promise<string[]> {
+  return collectUsageNotificationTargets(seedThreadIds, {
+    nativeAncestors: (id) => observed.ancestorSessionIds(id),
+    listSummaries: () => repository.listSummaries(),
+    listDelegations: () => repository.listDelegations(),
+  });
+}
+
 export function createHostRollupInspector(deps: {
   readonly observed: {
     readWithSubagents: HostRollupInspector["readObserved"];
@@ -1379,11 +1395,15 @@ export interface ThreadUsageInspectHostContext {
     readonly selfRequests?: readonly HostUsageRequest[] | undefined;
     readonly selfMetered: boolean;
     readonly selfComplete: boolean;
-    readonly readAccountCredits?: (() => Promise<unknown>) | undefined;
-    readonly adapterCredits?: (() => unknown) | undefined;
-    readonly refreshAdapterCredits?: (() => unknown) | undefined;
-    readonly adapterBalance?: (() => unknown) | undefined;
-    readonly refreshAdapterBalance?: (() => unknown) | undefined;
+    readonly session?: { readAccountCredits?: () => Promise<unknown> } | undefined;
+    readonly adapter?:
+      | {
+          credits?: () => unknown;
+          refreshCredits?: () => unknown;
+          balance?: () => unknown;
+          refreshBalance?: () => unknown;
+        }
+      | undefined;
   }>;
 }
 
@@ -1417,27 +1437,28 @@ export async function runThreadUsageInspection(
   }
 
   const ext = await ctx.inspectExternal(params.threadId, params.refresh);
-  if (!ext.readAccountCredits && ext.adapterCredits && ext.refreshAdapterCredits) {
+  const { session, adapter } = ext;
+  if (!session?.readAccountCredits && adapter?.credits && adapter.refreshCredits) {
     void Promise.resolve()
-      .then(() => ext.refreshAdapterCredits?.())
+      .then(() => adapter.refreshCredits?.())
       .catch(() => undefined);
   }
-  if (ext.adapterBalance && ext.refreshAdapterBalance) {
+  if (adapter?.balance && adapter.refreshBalance) {
     void Promise.resolve()
-      .then(() => ext.refreshAdapterBalance?.())
+      .then(() => adapter.refreshBalance?.())
       .catch(() => undefined);
   }
   let credits: AccountCreditsSnapshot | null = null;
   let balance: AccountBalanceSnapshot | null = null;
   try {
     credits = parseHarnessAccountCredits(
-      ext.readAccountCredits ? await ext.readAccountCredits() : ext.adapterCredits?.(),
+      session?.readAccountCredits ? await session.readAccountCredits() : adapter?.credits?.(),
     );
   } catch {
     // Optional account telemetry cannot fail the Thread's usage inspection.
   }
   try {
-    if (!credits) balance = parseHarnessAccountBalance(ext.adapterBalance?.());
+    if (!credits) balance = parseHarnessAccountBalance(adapter?.balance?.());
   } catch {
     // Same isolation as credits.
   }
@@ -1457,9 +1478,9 @@ export async function runThreadUsageInspection(
     threadId: params.threadId,
     usage: ext.usage,
     accountCreditsSupported:
-      typeof ext.readAccountCredits === "function" ||
-      typeof ext.adapterCredits === "function" ||
-      typeof ext.adapterBalance === "function",
+      typeof session?.readAccountCredits === "function" ||
+      typeof adapter?.credits === "function" ||
+      typeof adapter?.balance === "function",
     ...(credits ? { accountCredits: credits } : {}),
     ...(balance ? { accountBalance: balance } : {}),
     ...(subagentRollup ? { subagentRollup } : {}),

@@ -142,7 +142,7 @@
 }
 
 .grid[data-gap="md"] {
-  gap: 12px;
+  gap: 10px;
 }
 
 .grid[data-gap="lg"] {
@@ -250,8 +250,7 @@
   min-width: 0;
   padding: 12px 14px;
   border-radius: var(--dsw-radius-md);
-  background: var(--dsw-alias-bg-module-platform);
-  box-shadow: var(--dsw-elevation-stroke);
+  background: color-mix(in srgb, var(--dsw-alias-bg-module-platform) 65%, transparent);
 }
 
 .metricLabel {
@@ -272,7 +271,7 @@
 }
 
 .metricValue {
-  font: var(--dsw-font-l-20);
+  font: var(--dsw-font-xl-24);
   font-weight: 600;
   letter-spacing: var(--dsw-tracking-heading);
   font-variant-numeric: tabular-nums;
@@ -545,10 +544,7 @@
   justify-content: space-between;
   gap: 12px;
   min-height: 36px;
-  padding: 6px 12px;
-  border-radius: var(--dsw-radius-md);
-  background: var(--dsw-alias-bg-module-platform);
-  box-shadow: var(--dsw-elevation-stroke);
+  padding: 6px 2px;
 }
 
 .switchRow[data-interactive="true"] {

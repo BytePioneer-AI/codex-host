@@ -54,7 +54,7 @@ export function buildShellLabels(t: UiCardsTranslate): UiCardShellLabels {
   return {
     loading: t("uiCards.loading"),
     submitting: t("uiCards.submitting"),
-    pendingBadge: t("uiCards.status.pending"),
+    waitingForConfirm: t("uiCards.status.waitingForConfirm"),
     submittedReadonly: t("uiCards.status.submittedReadonly"),
     dismissed: t("uiCards.status.dismissed"),
     expired: t("uiCards.status.expired"),
@@ -103,8 +103,7 @@ export function buildDecisionLabels(t: UiCardsTranslate): DecisionCardLabels {
 export function buildHtmlCardLabels(t: UiCardsTranslate): HtmlCardLabels {
   return {
     reset: t("uiCards.html.reset"),
-    fullscreen: t("uiCards.html.fullscreen"),
-    close: t("close"),
+    openInStageNotice: t("uiCards.html.openInStageNotice"),
   };
 }
 

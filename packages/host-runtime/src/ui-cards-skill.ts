@@ -35,7 +35,7 @@ Commands (invoke via \`"$CODEXHOST_CLI_PATH"\`):
 2. **Single-step stdin heredoc; never pollute the workspace**: pipe JSON/HTML directly with \`"$CODEXHOST_CLI_PATH" ui ... --file - <<'EOF'\`. Never write temporary \`.json\`/\`.html\` files into the user's repository, and never run extra \`node -e\` pre-checks (the CLI validates immediately).
 3. **Size naturally to the task**: build only what the user asked for without over-engineering; for \`--mode html\`, keep simple visualizations concise while complex micro-apps may freely use up to the 512 KiB safety ceiling (no artificial line or byte cap).
 4. **Respect scope boundaries**: \`codexhost-ui\` is strictly a presentation and decision container—do not force multi-option comparisons for routine small edits, and never use \`spec\` to replace a Harness's native question tool for plain text single/multi-select or yes/no confirmations. Use \`spec\` only when sliders, switches, dates, live calculations, tables, or charts add real value.
-5. **Finish concisely**: after emitting a card, write only 1–2 short sentences guiding the user to interact.
+5. **Natural narrative pacing**: emit at most one focused card per turn unless the user explicitly asks for multiple; lead with 1 short framing sentence before the card and close with at most 1 concise next-step sentence after—never stack back-to-back forms or repeat the card's contents in prose.
 
 ## 1. Visual Comparison Decision Card (\`ui decide\`)
 

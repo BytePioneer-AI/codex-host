@@ -3,3 +3,249 @@
   min-width: 0;
   max-width: 100%;
 }
+
+.headerActionGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.iconActionBtn {
+  width: 28px;
+  height: 28px;
+  min-width: 28px;
+  padding: 0;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.iconActionBtn[data-emphasized="true"] {
+  color: var(--dsw-alias-brand-primary);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .iconActionBtn:not([data-emphasized="true"]):hover {
+    color: var(--dsw-alias-label-primary);
+  }
+}
+
+/* ==================== Unified Wide Stage (Desktop Modal & Mobile BottomSheet) ==================== */
+
+.stageModal {
+  width: min(1040px, calc(100vw - 48px));
+  max-width: calc(100vw - 48px);
+  max-height: 86vh;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--dsw-alias-bg-layer-1);
+}
+
+:global(body[data-ds-dark-theme]) .stageModal {
+  background: var(--dsw-alias-bg-layer-2);
+}
+
+.stageModalHeader {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-shrink: 0;
+  padding: 16px 18px 12px;
+  border-bottom: var(--dsw-hairline-width) solid var(--dsw-alias-border-l1);
+  min-width: 0;
+}
+
+.stageModalBody {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-top: 12px;
+}
+
+.stageModalBodyHtml {
+  padding-top: 0;
+  height: min(72vh, 680px);
+  min-height: 360px;
+  overflow: hidden;
+}
+
+.stageSheet {
+  height: 88dvh;
+  max-height: 88dvh;
+  max-width: 100%;
+}
+
+.stageSheetHeader {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 4px 14px 10px;
+  border-bottom: var(--dsw-hairline-width) solid var(--dsw-alias-border-l1);
+  min-width: 0;
+}
+
+.stageSheetBody {
+  display: flex;
+  flex-direction: column;
+  padding: 10px 0 max(16px, env(safe-area-inset-bottom, 0px));
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.stageSheetBodyHtml {
+  padding: 0;
+  overflow: hidden;
+}
+
+.stageBodyInner {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+}
+
+.stageBodyHtmlFill {
+  height: 100%;
+}
+
+.stageModalBody[data-submitting="true"],
+.stageBodyInner[data-submitting="true"] {
+  opacity: 0.65;
+  pointer-events: none;
+}
+
+.stageTitleBlock {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.stageTitleLine {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  min-width: 0;
+}
+
+.stageTitle {
+  margin: 0;
+  font: var(--dsw-font-s-strong-14);
+  font-weight: 600;
+  letter-spacing: var(--dsw-tracking-heading);
+  color: var(--dsw-alias-label-primary);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.stageDescription {
+  margin: 0;
+  font: var(--dsw-font-xxs-12);
+  color: var(--dsw-alias-label-secondary);
+  min-width: 0;
+}
+
+.stageHeaderActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.stageActionBtn {
+  width: 28px;
+  height: 28px;
+  min-width: 28px;
+  padding: 0;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.stageCloseBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    color var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.stageCloseBtn:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color);
+  outline-offset: 2px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .stageCloseBtn:hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+    color: var(--dsw-alias-label-primary);
+  }
+}
+
+.stageErrorBanner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 10px 18px 0;
+  padding: 8px 12px;
+  border-radius: var(--dsw-radius-md);
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 9%, transparent);
+  box-shadow: inset 0 0 0 var(--dsw-hairline-width)
+    color-mix(in srgb, var(--dsw-alias-state-error-primary) 22%, transparent);
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.stageErrorContent {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.stageErrorIcon {
+  flex-shrink: 0;
+}
+
+.stageErrorText {
+  font: var(--dsw-font-xxs-12);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.stageRetryBtn {
+  flex-shrink: 0;
+  color: var(--dsw-alias-state-error-primary);
+}
+
+@media (pointer: coarse) {
+  .iconActionBtn,
+  .stageActionBtn,
+  .stageCloseBtn {
+    width: 44px;
+    height: 44px;
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stageCloseBtn {
+    transition: none;
+  }
+}

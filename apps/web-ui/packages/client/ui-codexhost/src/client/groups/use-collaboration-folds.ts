@@ -46,7 +46,7 @@ export interface CollaborationFoldsHandle {
   readonly toggleFold: (fold: CollaborationFold) => void;
   readonly prevHistoryRef: { current: HistoryWindowSnapshot | null };
   readonly pendingFoldFocusIdRef: { current: string | null };
-  readonly pendingLeaderAnchorRef: { current: TopInViewAnchor | null };
+  readonly pendingLeaderAnchor: TopInViewAnchor | null;
 }
 
 export function useCollaborationFolds({
@@ -84,7 +84,6 @@ export function useCollaborationFolds({
 
   const seededViewKeyRef = useRef<string | null>(null);
   const pendingFoldFocusIdRef = useRef<string | null>(null);
-  const pendingLeaderAnchorRef = useRef<TopInViewAnchor | null>(null);
   const prevHistoryRef = useRef<HistoryWindowSnapshot | null>(null);
   const isRestoringView = seededViewKeyRef.current !== viewKey;
   const storedExpandedIds = groupCollaborationFoldState.getExpanded(room.roomId);
@@ -99,22 +98,23 @@ export function useCollaborationFolds({
     messageBySeq,
   );
   const earliestSeq = conversationMessages[0]?.seq;
-  const newlyFoldedVisibleIds = useMemo(() => {
+  const transitionProtection = useMemo((): {
+    readonly ids: readonly string[];
+    readonly pendingAnchor: TopInViewAnchor | null;
+  } => {
     const prev = prevHistoryRef.current;
     if (prev?.viewKey !== viewKey) {
-      return [];
+      return { ids: [], pendingAnchor: null };
     }
     const leaderChanged = prev.foldLeaderId !== foldLeaderId;
-    if (leaderChanged) {
-      pendingLeaderAnchorRef.current = prev.readTopAnchor();
-    }
+    let pendingAnchor = leaderChanged ? prev.readTopAnchor() : null;
     if (foldLeaderId === undefined) {
-      return [];
+      return { ids: [], pendingAnchor };
     }
     const historyPrepended =
       earliestSeq !== undefined && prev.earliestSeq !== undefined && earliestSeq < prev.earliestSeq;
     if (!historyPrepended && !leaderChanged) {
-      return [];
+      return { ids: [], pendingAnchor: null };
     }
     const baseExpanded = storedExpandedIds ?? EMPTY_EXPANDED_IDS;
     const protectedIds: string[] = [];
@@ -134,8 +134,8 @@ export function useCollaborationFolds({
         messageBySeq,
         baseExpanded,
       );
-      if (historyProtected.length > 0 && pendingLeaderAnchorRef.current === null) {
-        pendingLeaderAnchorRef.current = prev.readTopAnchor();
+      if (historyProtected.length > 0 && pendingAnchor === null) {
+        pendingAnchor = prev.readTopAnchor();
       }
       append(historyProtected);
     }
@@ -150,8 +150,10 @@ export function useCollaborationFolds({
         ),
       );
     }
-    return protectedIds;
+    return { ids: protectedIds, pendingAnchor };
   }, [viewKey, earliestSeq, conversationMessages, foldLeaderId, messageBySeq, storedExpandedIds]);
+  const newlyFoldedVisibleIds = transitionProtection.ids;
+  const pendingLeaderAnchor = transitionProtection.pendingAnchor;
 
   const expandedMessageIds = useMemo(() => {
     const base = storedExpandedIds ?? EMPTY_EXPANDED_IDS;
@@ -234,7 +236,7 @@ export function useCollaborationFolds({
     toggleFold,
     prevHistoryRef,
     pendingFoldFocusIdRef,
-    pendingLeaderAnchorRef,
+    pendingLeaderAnchor,
   };
 }
 
@@ -273,32 +275,36 @@ export function useCollaborationFoldScrollEffects(
     toggleFold,
     prevHistoryRef,
     pendingFoldFocusIdRef,
-    pendingLeaderAnchorRef,
+    pendingLeaderAnchor,
   } = handle;
 
   const followingTailRef = useRef(scroll.followingTail);
-  followingTailRef.current = scroll.followingTail;
+  const consumedLeaderAnchorRef = useRef<TopInViewAnchor | null>(null);
+  useLayoutEffect(() => {
+    followingTailRef.current = scroll.followingTail;
+  }, [scroll.followingTail]);
 
   useEffect(() => {
     pendingFoldFocusIdRef.current = null;
-    pendingLeaderAnchorRef.current = null;
-  }, [roomId, pendingFoldFocusIdRef, pendingLeaderAnchorRef]);
+    consumedLeaderAnchorRef.current = null;
+  }, [roomId, pendingFoldFocusIdRef]);
 
   // Restore the reader's messageId anchor after a folding leader change or an earlier-history
   // prepend that reclassifies an in-view row into `#fold-open` (which changes its virtualizer key).
   // Keep existing cached row measurements intact so untouched rows above the anchor retain exact heights.
   useLayoutEffect(() => {
-    const anchor = pendingLeaderAnchorRef.current;
-    if (anchor === null) return;
-    pendingLeaderAnchorRef.current = null;
+    if (pendingLeaderAnchor === null || consumedLeaderAnchorRef.current === pendingLeaderAnchor) {
+      return;
+    }
+    consumedLeaderAnchorRef.current = pendingLeaderAnchor;
     if (followingTailRef.current) return;
-    const idx = displayMessages.findIndex((msg) => msg.messageId === anchor.messageId);
+    const idx = displayMessages.findIndex((msg) => msg.messageId === pendingLeaderAnchor.messageId);
     if (idx < 0) return;
     const measurement = scroll.virtualizer.getMeasurements?.()[idx];
     if (measurement !== undefined) {
-      scroll.scrollToNavigationTop(measurement.start + anchor.offsetInRow);
+      scroll.scrollToNavigationTop(measurement.start + pendingLeaderAnchor.offsetInRow);
     }
-  }, [foldLeaderId, earliestSeq, displayMessages, scroll, pendingLeaderAnchorRef]);
+  }, [foldLeaderId, earliestSeq, displayMessages, scroll, pendingLeaderAnchor]);
 
   useLayoutEffect(() => {
     const pendingIds = collectVisiblePendingTriggerIds(

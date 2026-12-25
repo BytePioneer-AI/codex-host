@@ -3,6 +3,7 @@ import clsx from "clsx";
 import { ArrowUpRight01Icon } from "@hugeicons/core-free-icons";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import {
+  Button,
   IconChevronDownOutlineRegular,
   RoleAvatar,
   StateDot,
@@ -173,8 +174,9 @@ export function GroupDelegationCard({
       data-group-delegation-tone={card.tone}
     >
       <div className={css.headerRow}>
-        <button
-          type="button"
+        <Button
+          variant="ghost"
+          size="sm"
           className={css.headerToggle}
           aria-expanded={expanded}
           aria-controls={listId}
@@ -196,16 +198,17 @@ export function GroupDelegationCard({
             size={14}
             className={clsx(css.chevron, expanded && css.chevronOpen)}
           />
-        </button>
+        </Button>
         {card.firstNeedsInputThreadId !== undefined && (
-          <button
-            type="button"
+          <Button
+            variant="outline"
+            size="sm"
             className={css.quickAction}
             data-group-delegation-handle=""
             onClick={() => onJumpThread(card.firstNeedsInputThreadId!)}
           >
             {t("needsYou.action")}
-          </button>
+          </Button>
         )}
       </div>
 
@@ -230,8 +233,9 @@ export function GroupDelegationCard({
                 data-group-delegation-state={item.state}
                 data-active={isActivePreview ? "true" : undefined}
               >
-                <button
-                  type="button"
+                <Button
+                  variant="ghost"
+                  size="sm"
                   className={css.itemMain}
                   aria-pressed={
                     !isActiveNeedsInput && onPreviewItem !== undefined ? isActivePreview : undefined
@@ -259,17 +263,17 @@ export function GroupDelegationCard({
                   {itemDuration !== undefined && (
                     <span className={css.duration}>{itemDuration}</span>
                   )}
-                </button>
+                </Button>
                 <Tooltip portal label={t("member.openThread")}>
-                  <button
-                    type="button"
+                  <Button
+                    variant="ghost"
+                    size="sm"
                     className={css.openAction}
                     aria-label={t("delegation.openThread", { title: item.title })}
                     data-group-delegation-open={item.threadId}
                     onClick={() => onJumpThread(item.threadId)}
-                  >
-                    <UiIcon icon={ArrowUpRight01Icon} size={14} />
-                  </button>
+                    icon={<UiIcon icon={ArrowUpRight01Icon} size={14} />}
+                  />
                 </Tooltip>
               </div>
             );

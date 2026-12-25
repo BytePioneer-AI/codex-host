@@ -34,21 +34,18 @@
   padding: 2px 6px 2px 4px;
 }
 
+/* Shared ghost Button laid out as the full-width card header row. */
 .headerToggle {
   display: flex;
-  align-items: center;
+  justify-content: flex-start;
   flex: 1 1 auto;
   min-width: 0;
+  height: auto;
   min-height: 32px;
   gap: 8px;
   padding: 4px 6px 4px 8px;
-  border: 0;
   border-radius: var(--dsw-radius-md);
-  background: transparent;
-  color: var(--dsw-alias-label-primary);
   text-align: left;
-  cursor: pointer;
-  transition: background-color var(--dsw-duration-fast) var(--dsw-ease-out);
 }
 
 .headerToggle:hover {
@@ -101,21 +98,19 @@
   transform: rotate(180deg);
 }
 
+/* Shared outline Button tinted with the warning state. */
 .quickAction {
+  --dsh-button-outline-color: color-mix(
+    in srgb,
+    var(--dsw-alias-state-warn-primary) 36%,
+    var(--dsw-alias-border-l1)
+  );
   flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
   height: 24px;
   padding: 0 8px;
-  border: 1px solid
-    color-mix(in srgb, var(--dsw-alias-state-warn-primary) 36%, var(--dsw-alias-border-l1));
-  border-radius: var(--dsw-radius-sm);
   background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 12%, transparent);
-  color: var(--dsw-alias-label-primary);
   font: var(--dsw-font-xxs-12);
   font-weight: var(--dsw-font-ui-weight);
-  cursor: pointer;
   white-space: nowrap;
 }
 
@@ -144,20 +139,18 @@
   background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 10%, transparent);
 }
 
+/* Shared ghost Button laid out as a full-width task row. */
 .itemMain {
   display: flex;
-  align-items: center;
+  justify-content: flex-start;
   flex: 1 1 auto;
   min-width: 0;
+  height: auto;
   min-height: 30px;
   gap: 8px;
   padding: 4px 8px;
-  border: 0;
   border-radius: var(--dsw-radius-md);
-  background: transparent;
-  color: var(--dsw-alias-label-primary);
   text-align: left;
-  cursor: pointer;
 }
 
 .itemMain:hover {
@@ -190,19 +183,13 @@
   flex: none;
 }
 
+/* Shared ghost Button sized as a square icon action. */
 .openAction {
-  display: inline-flex;
   flex: none;
-  align-items: center;
-  justify-content: center;
   width: 26px;
   height: 26px;
-  border: 0;
   padding: 0;
-  border-radius: var(--dsw-radius-sm);
-  background: transparent;
   color: var(--dsw-alias-label-secondary);
-  cursor: pointer;
 }
 
 .openAction:hover {

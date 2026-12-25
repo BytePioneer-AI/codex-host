@@ -26,6 +26,7 @@ import {
 } from "@codexhost/remote-relay/protocol";
 import type { WebRelayState } from "@codexhost/shared-contracts";
 import type { relayIdentity } from "./identity.ts";
+import { parseHttpProxyUrl } from "./proxy.ts";
 
 type ConnectingReason = Extract<WebRelayState, { status: "connecting" }>["reason"];
 
@@ -51,8 +52,7 @@ export function connectRelay(options: {
 }): () => void {
   const url = new URL(`wss://${options.host}${paths.agent}`);
   const controlHost = normalizeControlHost(options.host);
-  const proxyValue = process.env.HTTPS_PROXY || process.env.https_proxy;
-  const proxy = proxyValue?.startsWith("http://") ? new URL(proxyValue) : undefined;
+  const proxy = parseHttpProxyUrl(process.env);
   let backoff = 1_000;
   let connectingReason: ConnectingReason;
   let retry: NodeJS.Timeout | undefined;

@@ -200,6 +200,7 @@ describe("WorkBuddy command invocation", () => {
       WORKBUDDY_CONFIG_DIR: "/Users/test/.workbuddy-ai",
       ELECTRON_RUN_AS_NODE: "1",
       DISABLE_AUTOUPDATER: "1",
+      CODEBUDDY_INCLUDE_TOPIC_MESSAGE: "1",
     });
     expect(invocation.environment).not.toHaveProperty("CODEBUDDY_HOST");
     expect(invocation.environment).not.toHaveProperty("WORKBUDDY_DATA_FOLDER_NAME");
@@ -409,6 +410,7 @@ describe("WorkBuddy command invocation", () => {
       WORKBUDDY_CONFIG_DIR: "/custom/workbuddy-root",
     });
     expect(invocation.environment).not.toHaveProperty("ELECTRON_RUN_AS_NODE");
+    expect(invocation.environment).not.toHaveProperty("CODEBUDDY_INCLUDE_TOPIC_MESSAGE");
   });
 
   it("does not infer a private product snapshot for an explicit command", () => {

@@ -61,7 +61,7 @@
     "packages/protocol-core/src/codex-ui-projector.ts": 2087,
     "packages/renderer-extension/src/console/pages/usage-statistics.ts": 2432,
     "packages/renderer-extension/src/desktop-surfaces-lifecycle.ts": 2374,
-    "packages/renderer-extension/src/renderer-binding-probe.ts": 5787,
+    "packages/renderer-extension/src/renderer-binding-probe.ts": 5769,
     "packages/renderer-extension/src/renderer-delegation-mention.ts": 1833,
     "packages/renderer-extension/src/renderer-model-client.ts": 1663,
     "packages/renderer-extension/src/settings/accounts-page.ts": 2161,

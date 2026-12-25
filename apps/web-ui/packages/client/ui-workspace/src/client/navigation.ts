@@ -513,7 +513,8 @@ class UiWorkspaceService extends Service implements UiWorkspace {
         !summary.blank ||
         summary.cwd !== workspace.path ||
         !workspace.sessionIds.includes(id) ||
-        archived.includes(id)
+        archived.includes(id) ||
+        this.removedSessionIds.has(id)
       )
         continue;
       const reused = await this.tryReuseBlank(workspace.workspaceId, id, {
@@ -545,6 +546,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
         summary.origin !== undefined ||
         this.isRemoteSession(id) ||
         workspaces.archivedSessionIds.includes(id) ||
+        this.removedSessionIds.has(id) ||
         workspaces.items.some((workspace) => workspace.sessionIds.includes(id))
       )
         return false;
@@ -1246,7 +1248,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     options: { readonly stopActivity?: boolean; readonly scope?: "single" | "tree" } = {},
   ): Promise<Awaited<ReturnType<IWorkspaces["archiveSession"]>>> {
     const value = await this.workspaces.archiveSession(sessionId, options);
-    if (this.mainReference?.sessionId === sessionId) this.clearMain();
+    if (this.mainReference?.sessionId === sessionId) this.startSession();
     return value;
   }
 
@@ -1255,11 +1257,10 @@ class UiWorkspaceService extends Service implements UiWorkspace {
   }
 
   async deleteSession(sessionId: SessionId): Promise<void> {
-    if (!this.workspaces.deleteSession) {
-      throw new Error("Session deletion is unavailable");
-    }
+    if (!this.workspaces.deleteSession) throw new Error("Session deletion is unavailable");
     await this.workspaces.deleteSession(sessionId);
-    if (this.mainReference?.sessionId === sessionId) this.clearMain();
+    this.removedSessionIds.add(sessionId);
+    if (this.mainReference?.sessionId === sessionId) this.startSession();
   }
 
   async pinSession(sessionId: SessionId): Promise<void> {
@@ -1516,9 +1517,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       !this.workspaces.list.getSnapshot().archivedSessionIds.includes(current)
     )
       return false;
-    this.history.replacing(() => {
-      this.clearMain();
-    });
+    this.history.replacing(() => this.startSession());
     return true;
   }
 

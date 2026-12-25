@@ -30,6 +30,7 @@ export interface PeerV1HandlerDeps {
   readonly hasAuth: boolean;
   readonly sameOrigin: boolean;
   readonly serverVersion: string;
+  readonly localHostname?: (() => string) | undefined;
   readonly peerManager: PeerHostManager;
   readonly peerUpdateController: ReturnType<typeof createPeerUpdateController>;
   readonly peerPairingEnabled: boolean;
@@ -179,6 +180,7 @@ export async function servePeerV1Request(deps: PeerV1HandlerDeps): Promise<void>
         ...DEFAULT_PEER_CAPABILITIES,
         selfUpdate: Boolean(deps.chHost.realtime),
         portForward: deps.hasAuth,
+        hostname: deps.localHostname?.(),
         nodeId: peerManager.selfNodeId(),
         peerNodes: peerManager.peerNodes(),
         getShareOrigins: async () =>

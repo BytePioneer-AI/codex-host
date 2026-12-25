@@ -33,11 +33,10 @@ import type {
   RemotePeerSetLocalNameResult,
   RemotePeerTestParams,
   RemotePeerTestResult,
-  RemotePeerUpdateParams,
 } from "@codexhost/shared-contracts";
 import { ApiError } from "./api.ts";
 import { useConnectDevicesAdapter } from "./connect-devices-host-adapter.ts";
-import { PeerColorPicker } from "./PeerColorPicker.tsx";
+import { EditPeerModal } from "./EditRemotePeerModal.tsx";
 import {
   dispatchRemotePeersUpdated,
   persistAndDispatchHostScopeWorkspaceSelection,
@@ -71,7 +70,7 @@ import {
 } from "./ssh-peer-contracts.ts";
 import css from "./RemotePeersPanel.module.css";
 
-export { errorMessageOf, TRANSPORT_LABEL, type RemotePeersTranslate };
+export { EditPeerModal, errorMessageOf, TRANSPORT_LABEL, type RemotePeersTranslate };
 
 const AUTO_PROBE_DEBOUNCE_MS = 400;
 
@@ -974,12 +973,13 @@ export function AddPeerModal({
                     </label>
                     <input
                       id={tokenId}
-                      type="password"
+                      type="text"
                       className={settingsControlStyles.input}
                       value={token}
                       disabled={adding}
                       placeholder={t("remotePeers.placeholder.token")}
-                      autoComplete="new-password"
+                      autoComplete="off"
+                      spellCheck={false}
                       onChange={(event) => {
                         setToken(event.target.value);
                         resetProbeState();
@@ -1216,229 +1216,6 @@ export function AddPeerModal({
           )}
         </form>
       )}
-    </Modal>
-  );
-}
-
-export function EditPeerModal({
-  peer,
-  onClose,
-  onSaved,
-  eventSource,
-  t,
-}: {
-  peer: RemotePeerSummaryWithSsh;
-  onClose: () => void;
-  onSaved: (updated: RemotePeerSummaryWithSsh) => void;
-  eventSource?: unknown;
-  t: RemotePeersTranslate;
-}): ReactNode {
-  const { remotePeers: peersApi } = useConnectDevicesAdapter();
-  const sshPeer = isSshPeer(peer);
-  const [name, setName] = useState(peer.name);
-  const [color, setColor] = useState<RemotePeerColor>(() =>
-    resolveRemotePeerColor(peer.hostId, peer.color),
-  );
-  const [colorTouched, setColorTouched] = useState(false);
-  const [enabled, setEnabled] = useState(peer.enabled);
-  const [mode, setMode] = useState<AddMode>("link");
-  const [connectionUrl, setConnectionUrl] = useState("");
-  const [origin, setOrigin] = useState(peer.origin);
-  const [token, setToken] = useState("");
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const nameId = useId();
-  const linkId = useId();
-  const originId = useId();
-  const tokenId = useId();
-  const editFormId = useId();
-
-  const submit = async (event?: FormEvent): Promise<void> => {
-    event?.preventDefault();
-    const trimmedName = name.trim();
-    if (!trimmedName) {
-      setError(t("remotePeers.error.nameRequired"));
-      return;
-    }
-    const payload: RemotePeerUpdateParams = {
-      peerId: peer.peerId,
-      name: trimmedName,
-      enabled,
-      ...(colorTouched ? { color } : {}),
-    };
-    if (!sshPeer) {
-      if (mode === "link") {
-        const trimmedUrl = connectionUrl.trim();
-        if (trimmedUrl) payload.connectionUrl = trimmedUrl;
-      } else {
-        const trimmedOrigin = origin.trim();
-        const trimmedToken = token.trim();
-        if (trimmedOrigin && trimmedOrigin !== peer.origin) payload.origin = trimmedOrigin;
-        if (trimmedToken) payload.token = trimmedToken;
-      }
-    }
-    setSaving(true);
-    setError(null);
-    try {
-      const { peer: updated } = await peersApi.update(payload);
-      dispatchRemotePeersUpdated(eventSource === undefined ? undefined : { source: eventSource });
-      onSaved(updated);
-    } catch (cause) {
-      setError(t("remotePeers.actionFailed", { message: errorMessageOf(cause) }));
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  return (
-    <Modal
-      open
-      onClose={() => {
-        if (!saving) onClose();
-      }}
-      title={t("remotePeers.editTitle", { name: peer.name })}
-      closeLabel={t("connectDevices.close")}
-      className={css.addModal}
-      footer={
-        <>
-          <Button variant="ghost" className={css.inlineAction} disabled={saving} onClick={onClose}>
-            {t("connectDevices.cancel")}
-          </Button>
-          <Button
-            variant="tinted"
-            className={settingsControlStyles.tintedAction}
-            type="submit"
-            form={editFormId}
-            disabled={saving}
-            aria-busy={saving}
-          >
-            {t(saving ? "remotePeers.saving" : "remotePeers.save")}
-          </Button>
-        </>
-      }
-    >
-      <form id={editFormId} className={css.modalForm} onSubmit={(event) => void submit(event)}>
-        <div className={css.field}>
-          <label htmlFor={nameId} className={css.label}>
-            {t("remotePeers.field.name")}
-          </label>
-          <input
-            id={nameId}
-            className={settingsControlStyles.input}
-            value={name}
-            disabled={saving}
-            maxLength={120}
-            onChange={(event) => setName(event.target.value)}
-            data-modal-autofocus
-          />
-        </div>
-        <div className={css.field}>
-          <span className={css.label}>{t("remotePeers.field.color")}</span>
-          <PeerColorPicker
-            value={color}
-            onChange={(next) => {
-              setColor(next);
-              setColorTouched(true);
-            }}
-            disabled={saving}
-            t={t}
-          />
-        </div>
-        <div className={css.switchRow}>
-          <div className={css.switchText}>
-            <span className={css.switchTitle}>{t("remotePeers.field.enabled")}</span>
-            <span className={css.hint}>{t("remotePeers.field.enabledHint")}</span>
-          </div>
-          <Switch
-            checked={enabled}
-            disabled={saving}
-            label={t("remotePeers.field.enabled")}
-            onChange={setEnabled}
-          />
-        </div>
-        {sshPeer ? (
-          <div className={css.credentialsBox}>
-            <div className={css.fieldHead}>
-              <span className={css.label}>{t("remotePeers.ssh.editSummaryTitle")}</span>
-              <span className={css.sshEndpointPill}>{formatPeerEndpointDisplay(peer)}</span>
-            </div>
-            <p className={css.hint}>{t("remotePeers.ssh.editSummaryHint")}</p>
-          </div>
-        ) : (
-          <div className={css.credentialsBox}>
-            <div className={css.fieldHead}>
-              <span className={css.label}>{t("remotePeers.editCredentialsTitle")}</span>
-              <button
-                type="button"
-                className={css.modeToggle}
-                disabled={saving}
-                onClick={() => {
-                  setMode((prev) => (prev === "link" ? "manual" : "link"));
-                  setError(null);
-                }}
-              >
-                {t(mode === "link" ? "remotePeers.switchToManual" : "remotePeers.switchToLink")}
-              </button>
-            </div>
-            <p className={css.hint}>{t("remotePeers.editCredentialsHint")}</p>
-            {mode === "link" ? (
-              <div className={css.field}>
-                <label htmlFor={linkId} className={css.label}>
-                  {t("remotePeers.field.linkOptional")}
-                </label>
-                <input
-                  id={linkId}
-                  className={settingsControlStyles.input}
-                  value={connectionUrl}
-                  disabled={saving}
-                  placeholder={t("remotePeers.placeholder.link")}
-                  autoComplete="off"
-                  spellCheck={false}
-                  onChange={(event) => setConnectionUrl(event.target.value)}
-                />
-              </div>
-            ) : (
-              <>
-                <div className={css.field}>
-                  <label htmlFor={originId} className={css.label}>
-                    {t("remotePeers.field.origin")}
-                  </label>
-                  <input
-                    id={originId}
-                    className={settingsControlStyles.input}
-                    value={origin}
-                    disabled={saving}
-                    placeholder={t("remotePeers.placeholder.origin")}
-                    autoComplete="off"
-                    spellCheck={false}
-                    onChange={(event) => setOrigin(event.target.value)}
-                  />
-                </div>
-                <div className={css.field}>
-                  <label htmlFor={tokenId} className={css.label}>
-                    {t("remotePeers.field.tokenOptional")}
-                  </label>
-                  <input
-                    id={tokenId}
-                    type="password"
-                    className={settingsControlStyles.input}
-                    value={token}
-                    disabled={saving}
-                    placeholder={t("remotePeers.placeholder.tokenKeep")}
-                    autoComplete="new-password"
-                    onChange={(event) => setToken(event.target.value)}
-                  />
-                </div>
-              </>
-            )}
-          </div>
-        )}
-        {error !== null && (
-          <p className={css.error} role="alert">
-            {error}
-          </p>
-        )}
-      </form>
     </Modal>
   );
 }

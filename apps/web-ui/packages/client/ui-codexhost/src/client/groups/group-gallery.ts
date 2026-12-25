@@ -28,8 +28,8 @@ import {
   isGroupAttachmentsEnabled,
 } from "./api.ts";
 import {
-  loadGroupAttachmentImage,
-  retainGroupAttachmentImage,
+  loadGroupAttachmentOriginalImage,
+  peekGroupAttachmentImage,
   type GroupAttachmentImageSource,
 } from "./attachment-images.ts";
 import { remoteSessionHostIdOf, resolveMemberHost, type RemotePeerSummaryLike } from "./derive.ts";
@@ -55,18 +55,11 @@ export interface CollectGroupGalleryOptions {
   readonly baseUri: string | undefined;
 }
 
-/** Retain and load an RPC-backed Group Chat image so LRU eviction cannot revoke it while shown. */
+/** Lease a full-resolution RPC-backed Group Chat original image for lightbox viewing. */
 export function leaseGroupAttachmentImage(
   source: GroupAttachmentImageSource,
 ): Promise<LightboxOriginalLease> {
-  const release = retainGroupAttachmentImage(source);
-  return loadGroupAttachmentImage(source).then(
-    (url) => ({ url, release }),
-    (error: unknown) => {
-      release();
-      throw error;
-    },
-  );
+  return loadGroupAttachmentOriginalImage(source);
 }
 
 function resolveAttachmentRpcSource(
@@ -105,13 +98,14 @@ function entryForGroupAttachment(
   if (useCustomRpc && !isRemoteRoom) {
     const source = resolveAttachmentRpcSource(roomId, item);
     if (source === null) return undefined;
+    const peeked = peekGroupAttachmentImage(source);
     return {
       key: `group-att:${item.attachmentId}`,
-      src: "",
+      src: peeked ?? "",
       alt: item.name,
       fileName: item.name,
       ...(isSafeGroupFilePath(item.path) ? { filePath: item.path } : {}),
-      loadUrl: () => leaseGroupAttachmentImage(source),
+      loadOriginal: () => leaseGroupAttachmentImage(source),
     };
   }
   const url = isRemoteRoom
@@ -255,13 +249,14 @@ export function resolveGroupGalleryFileEntry(options: {
     if (!isSafeGroupFilePath(resolvedPath)) return undefined;
     const rpcSource: GroupAttachmentImageSource = { roomId: room.roomId, path: resolvedPath };
     const name = fileNameOfPath(rawPath);
+    const peeked = peekGroupAttachmentImage(rpcSource);
     return {
       key: `group-path:${normalizeGalleryFilePath(resolvedPath)}`,
-      src: "",
+      src: peeked ?? "",
       alt: name,
       fileName: name,
       filePath: resolvedPath,
-      loadUrl: () => leaseGroupAttachmentImage(rpcSource),
+      loadOriginal: () => leaseGroupAttachmentImage(rpcSource),
     };
   }
 

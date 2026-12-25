@@ -1,0 +1,407 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import {
+  ACCOUNT_STORAGE_KEY,
+  AccountPairClient,
+  classifyAccountDevice,
+  decryptPeerShareEnvelope,
+  derivePairSessionKeys,
+  encryptPeerShareEnvelope,
+  findMatchingSavedHostForDevice,
+  generateEphemeralPairKeyPair,
+  importPairPrivateKeyPkcs8,
+  loadAccountSession,
+  saveAccountSession,
+} from "./account-pair.js";
+
+function createMemoryStorage() {
+  const map = new Map();
+  return {
+    getItem(k) {
+      return map.has(k) ? map.get(k) : null;
+    },
+    setItem(k, v) {
+      map.set(k, String(v));
+    },
+    removeItem(k) {
+      map.delete(k);
+    },
+  };
+}
+
+describe("Relay v2 Web Shell account-pair E2EE crypto", () => {
+  it("decrypts the desktop reference test vector byte-for-byte", async () => {
+    const requestId = "pair_vec_001";
+    const fromDeviceId = "mob_ios_001";
+    const toDeviceId = "desk_mac_001";
+    const initiatorPrivPkcs8 =
+      "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg0l7kM64Xgda-tjS81oQjIckhpqhIRU9z-vshgR3MJKGhRANCAAS5HXAQKwu35XDTEU9DdlolD4RSUueG1zo2UOaTMMCN7ysUCp2kGSTJLejslsHfQ1TFdhkWeD3rNmBIDOhSKZDc";
+    const responderPubKey =
+      "BDTU8GTO-MnfiHqqNxmFB9UDRp_BhgOOPGh_aGSoxt-5oMG-NK1rpQwzhx1qyF2ityXpErRpIsSYTQiwfYUyPIA";
+    const expectedSasCode = "041-899";
+    const responderCiphertext =
+      "OEeYpIEWajyGyBiWio7kHveo8oCnSB45B6bj8rrPyih5cvmSsPDug3xT1c5NAIi2Bp5vL0N4nktLbDi9c8z8j73hr9Zz2_9XezpF9zIvFSGvbNOr7fMX8Tbaro_Twu-VBebKxrSWd-M49fUmI7j-eFQAdr7575avyaRGk3WbrqEnBYIUFNVEBTdCD9R0Or3FXrJ7oFu8yFusyNOCA221-ymUiSdw0vQgCvgwb7rMF6VKu7b20CtVeMjGFWdyPu55qomuM_hV5aWGD8g5uSiYxVCcn_cNFBy-bZezzeXlwCxk657rit7POLjwblZNxSomGh45J-WDyzqdKgoaVMUU";
+
+    const ownPrivateKey = await importPairPrivateKeyPkcs8(initiatorPrivPkcs8);
+    const derived = await derivePairSessionKeys({
+      ownPrivateKey,
+      peerPublicKeyBase64Url: responderPubKey,
+      requestId,
+      fromDeviceId,
+      toDeviceId,
+    });
+
+    assert.equal(derived.sasCode, expectedSasCode);
+
+    const decrypted = await decryptPeerShareEnvelope(derived.keyBtoA, responderCiphertext, {
+      requestId,
+      fromDeviceId,
+      toDeviceId,
+      direction: "b2a",
+    });
+
+    assert.equal(decrypted.v, 1);
+    assert.equal(decrypted.origin, "https://app.chost.dev");
+    assert.equal(decrypted.token, "RelayE2EEKeyBase64UrlTestValue1234567890abc");
+    assert.equal(decrypted.name, "MacBook Pro M4");
+    assert.equal(decrypted.relayV2.relayUrl, "https://ws.chost.dev");
+    assert.equal(decrypted.relayV2.hostId, "abcdefghijklmnopqrstuvwx23");
+    assert.equal(decrypted.relayV2.trustDomain, "official");
+
+    // Wrong AAD direction must fail authentication
+    await assert.rejects(() =>
+      decryptPeerShareEnvelope(derived.keyBtoA, responderCiphertext, {
+        requestId,
+        fromDeviceId,
+        toDeviceId,
+        direction: "a2b",
+      }),
+    );
+  });
+
+  it("round-trips ephemeral ECDH key generation, SAS derivation, and AES-GCM encryption", async () => {
+    const mobile = await generateEphemeralPairKeyPair();
+    const desktop = await generateEphemeralPairKeyPair();
+    const ctx = {
+      requestId: "req_roundtrip_1",
+      fromDeviceId: "mob_01",
+      toDeviceId: "desk_01",
+    };
+
+    const mobileKeys = await derivePairSessionKeys({
+      ownPrivateKey: mobile.privateKey,
+      peerPublicKeyBase64Url: desktop.publicKeyBase64Url,
+      ...ctx,
+    });
+    const desktopKeys = await derivePairSessionKeys({
+      ownPrivateKey: desktop.privateKey,
+      peerPublicKeyBase64Url: mobile.publicKeyBase64Url,
+      ...ctx,
+    });
+
+    assert.equal(mobileKeys.sasCode, desktopKeys.sasCode);
+    assert.match(mobileKeys.sasCode, /^\d{3}-\d{3}$/);
+
+    const payload = {
+      v: 1,
+      origin: "https://app.chost.dev",
+      token: "test_secret_token_987654321",
+      name: "Office Studio",
+      relayV2: {
+        relayUrl: "https://ws.chost.dev",
+        hostId: "m5q2x7k3n3p4r4t6v2w5y7z2ab",
+      },
+    };
+    const ct = await encryptPeerShareEnvelope(desktopKeys.keyBtoA, payload, {
+      ...ctx,
+      direction: "b2a",
+    });
+    const decoded = await decryptPeerShareEnvelope(mobileKeys.keyBtoA, ct, {
+      ...ctx,
+      direction: "b2a",
+    });
+    assert.deepEqual(decoded, payload);
+  });
+});
+
+describe("AccountPairClient login, 401 refresh, device classification, and 1-click E2EE pairing", () => {
+  it("runs Device Code login, persists session, auto-refreshes on 401, pairs over E2EE, and logs out cleanly", async () => {
+    const storage = createMemoryStorage();
+    const desktopKeys = await generateEphemeralPairKeyPair();
+    let activeAccessToken = "access_v1";
+    let activeRefreshToken = "refresh_v1";
+    let pollStep = 0;
+    let finalizePayload = null;
+    let logoutCalledWith = null;
+
+    const mockFetch = async (url, init = {}) => {
+      const parsed = new URL(url);
+      const method = init.method || "GET";
+      const headers = new Headers(init.headers || {});
+      const body = init.body ? JSON.parse(init.body) : null;
+
+      if (method === "POST" && parsed.pathname === "/v1/device/start") {
+        return new Response(
+          JSON.stringify({
+            deviceCode: "dc_123",
+            userCode: "ABCD-EFGH",
+            verificationUri: "https://account.chost.dev/device",
+            verificationUriComplete: "https://account.chost.dev/device?user_code=ABCD-EFGH",
+            expiresIn: 600,
+            interval: 5,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+
+      if (method === "POST" && parsed.pathname === "/v1/device/poll") {
+        assert.equal(body.deviceCode, "dc_123");
+        return new Response(
+          JSON.stringify({
+            status: "approved",
+            accessToken: activeAccessToken,
+            refreshToken: activeRefreshToken,
+            user: {
+              id: "usr_1",
+              displayName: "Alice",
+              email: "alice@example.com",
+              tier: "pro",
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+
+      if (method === "POST" && parsed.pathname === "/v1/auth/refresh") {
+        assert.equal(body.refreshToken, activeRefreshToken);
+        activeAccessToken = "access_v2";
+        activeRefreshToken = "refresh_v2";
+        return new Response(
+          JSON.stringify({
+            accessToken: activeAccessToken,
+            refreshToken: activeRefreshToken,
+            user: {
+              id: "usr_1",
+              displayName: "Alice",
+              email: "alice@example.com",
+              tier: "pro",
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+
+      if (method === "POST" && parsed.pathname === "/v1/auth/logout") {
+        logoutCalledWith = body;
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+
+      // Authenticated routes: reject access_v1 to force 401 refresh!
+      const auth = headers.get("authorization");
+      if (auth !== `Bearer ${activeAccessToken}` || auth === "Bearer access_v1") {
+        return new Response(JSON.stringify({ ok: false, error: "unauthorized" }), {
+          status: 401,
+          headers: { "content-type": "application/json" },
+        });
+      }
+
+      if (method === "GET" && parsed.pathname === "/v1/devices") {
+        return new Response(
+          JSON.stringify({
+            serverTime: 1_766_600_000_000,
+            devices: [
+              {
+                deviceId: "desk_mac_01",
+                name: "MacBook Pro",
+                platform: "darwin-arm64",
+                appVersion: "0.18.2",
+                relayHostId: "abcdefghijklmnopqrstuvwx23",
+                shareable: true,
+                shareFingerprint: "fp_1234567890abcd",
+                reachability: "global",
+                online: true,
+                lastSeenAt: 1_766_599_995_000,
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+
+      if (method === "POST" && parsed.pathname === "/v1/devices/pair-requests") {
+        mockFetch.lastCreate = body;
+        return new Response(
+          JSON.stringify({
+            id: "pair_req_01",
+            fromDeviceId: body.fromDeviceId,
+            toDeviceId: body.toDeviceId,
+            status: "pending",
+            initiatorPubKey: body.initiatorPubKey,
+            expiresAt: 1_766_600_180_000,
+          }),
+          { status: 201, headers: { "content-type": "application/json" } },
+        );
+      }
+
+      if (method === "GET" && parsed.pathname === "/v1/devices/pair-requests/pair_req_01") {
+        pollStep += 1;
+        if (pollStep === 1) {
+          return new Response(
+            JSON.stringify({
+              id: "pair_req_01",
+              status: "verifying",
+              responderPubKey: desktopKeys.publicKeyBase64Url,
+              expiresAt: 1_766_600_180_000,
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        const derived = await derivePairSessionKeys({
+          ownPrivateKey: desktopKeys.privateKey,
+          peerPublicKeyBase64Url: mockFetch.lastCreate.initiatorPubKey,
+          requestId: "pair_req_01",
+          fromDeviceId: mockFetch.lastCreate.fromDeviceId,
+          toDeviceId: "desk_mac_01",
+        });
+        const ct = await encryptPeerShareEnvelope(
+          derived.keyBtoA,
+          {
+            v: 1,
+            origin: "https://app.chost.dev",
+            token: "fresh_e2ee_psk_token_xyz",
+            name: "MacBook Pro",
+            relayV2: {
+              relayUrl: "https://ws.chost.dev",
+              hostId: "abcdefghijklmnopqrstuvwx23",
+              trustDomain: "official",
+            },
+          },
+          {
+            requestId: "pair_req_01",
+            fromDeviceId: mockFetch.lastCreate.fromDeviceId,
+            toDeviceId: "desk_mac_01",
+            direction: "b2a",
+          },
+        );
+        return new Response(
+          JSON.stringify({
+            id: "pair_req_01",
+            status: "approved",
+            responderPubKey: desktopKeys.publicKeyBase64Url,
+            responderCiphertext: ct,
+            expiresAt: 1_766_600_180_000,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+
+      if (
+        method === "POST" &&
+        parsed.pathname === "/v1/devices/pair-requests/pair_req_01/finalize"
+      ) {
+        finalizePayload = body;
+        return new Response(JSON.stringify({ id: "pair_req_01", status: "completed" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+
+      return new Response(JSON.stringify({ ok: false, error: "not_found" }), { status: 404 });
+    };
+
+    const client = new AccountPairClient({
+      baseUrl: "https://account.chost.dev",
+      fetchImpl: mockFetch,
+      storage,
+      now: () => 1_766_600_000_000,
+      sleep: async () => {},
+    });
+
+    const start = await client.startDeviceLogin();
+    assert.equal(start.userCode, "ABCD-EFGH");
+
+    const poll = await client.pollDeviceLoginOnce(start.deviceCode);
+    assert.equal(poll.status, "approved");
+    assert.equal(loadAccountSession(storage).accessToken, "access_v1");
+
+    // Calling listDevices hits 401 with access_v1, auto-refreshes to access_v2, and succeeds
+    const list = await client.listDevices();
+    assert.equal(list.devices.length, 1);
+    assert.equal(loadAccountSession(storage).accessToken, "access_v2");
+    assert.equal(loadAccountSession(storage).refreshToken, "refresh_v2");
+
+    // Complete 1-click E2EE pairing and verify finalize sends initiatorShareUnavailable: true
+    const paired = await client.pairAndGetRelayProfile(list.devices[0], { pollIntervalMs: 1 });
+    assert.equal(paired.payload.token, "fresh_e2ee_psk_token_xyz");
+    assert.equal(paired.payload.relayV2.hostId, "abcdefghijklmnopqrstuvwx23");
+    assert.deepEqual(finalizePayload, {
+      deviceId: client.getDeviceId(),
+      initiatorShareUnavailable: true,
+    });
+
+    // Logout calls /v1/auth/logout and clears only ACCOUNT_STORAGE_KEY
+    storage.setItem("codexhost.relayV2.hosts.v1", JSON.stringify([{ hostId: "saved" }]));
+    await client.logout();
+    assert.deepEqual(logoutCalledWith, { refreshToken: "refresh_v2" });
+    assert.equal(storage.getItem(ACCOUNT_STORAGE_KEY), null);
+    assert.ok(storage.getItem("codexhost.relayV2.hosts.v1"));
+  });
+
+  it("classifies devices and matches saved hosts by shareFingerprint", () => {
+    const relayDev = {
+      deviceId: "d1",
+      online: true,
+      relayHostId: "abcdefghijklmnopqrstuvwx23",
+      shareable: true,
+      shareFingerprint: "fp_aaaabbbbcccc",
+      reachability: "global",
+    };
+    const lanDev = {
+      deviceId: "d2",
+      online: true,
+      relayHostId: null,
+      shareable: true,
+      reachability: "lan",
+    };
+    const offlineDev = {
+      deviceId: "d3",
+      online: false,
+      relayHostId: "abcdefghijklmnopqrstuvwx23",
+      shareable: true,
+    };
+
+    assert.equal(classifyAccountDevice(relayDev), "relay");
+    assert.equal(classifyAccountDevice(lanDev), "lan-only");
+    assert.equal(classifyAccountDevice(offlineDev), "offline");
+
+    const saved = [
+      {
+        hostId: "abcdefghijklmnopqrstuvwx23",
+        relayUrl: "https://ws.chost.dev",
+        key: "k1",
+        accountDeviceId: "d1",
+        shareFingerprint: "fp_aaaabbbbcccc",
+      },
+    ];
+    assert.equal(findMatchingSavedHostForDevice(saved, relayDev).fingerprintMatch, true);
+    assert.equal(
+      findMatchingSavedHostForDevice(saved, { ...relayDev, shareFingerprint: "fp_rotated12345" })
+        .fingerprintMatch,
+      false,
+    );
+
+    const storage = createMemoryStorage();
+    const savedSess = saveAccountSession(
+      {
+        accessToken: "t1",
+        refreshToken: "r1",
+        user: { id: "u1", displayName: "Bob", avatarUrl: "javascript:alert(1)" },
+      },
+      storage,
+    );
+    assert.equal(savedSess.user.avatarUrl, null);
+  });
+});

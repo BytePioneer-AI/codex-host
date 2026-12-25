@@ -186,6 +186,12 @@ import type {} from "@deepseek-ai/dsh-client-ui-chat/client";
 import type {} from "@deepseek-ai/dsh-api-remotes/client";
 import { setConnectDevicesTab } from "./connect-devices-tab.ts";
 import { LazyConnectDevicesSection } from "./LazyConnectDevicesSection.tsx";
+import { LazyAccountSettingsSection } from "./LazyAccountSettingsSection.tsx";
+import {
+  ACCOUNT_DEVICE_PAIR_CHANGED_EVENT,
+  dispatchDevicePairChangedEvent,
+  normalizeDevicePairStatus,
+} from "./account-api.ts";
 import {
   createRemoteWorkspaceDialogFace,
   RemoteWorkspaceDialogController,
@@ -207,6 +213,7 @@ import {
 } from "./RemoteSessionBanner.tsx";
 import {
   dispatchRemotePeersServerChanged,
+  dispatchRemotePeersUpdated,
   OPEN_ADD_REMOTE_WORKSPACE_EVENT,
   OPEN_REMOTE_PEERS_SETTINGS_EVENT,
   type OpenAddRemoteWorkspaceDetail,
@@ -262,6 +269,7 @@ import {
   ShellZoomController,
 } from "./shell-zoom.ts";
 import type { ShellZoomFace } from "./ShellZoomRow.tsx";
+import { registerShellMenuBarIconSetting } from "./shell-menu-bar-setting.ts";
 import { installMenuCommands } from "./menu-commands.ts";
 import type { ImportPageFace } from "./ImportPage.tsx";
 import { LazyImportPage } from "./LazyImportPage.tsx";
@@ -526,6 +534,7 @@ export function apply(ctx: ClientContext): void {
       );
     });
   }
+  registerShellMenuBarIconSetting(ctx, NS);
   ctx.inject(["shortcuts"], (scope) => {
     scope.effect(
       () => installMenuCommands(window, (commandId) => scope.shortcuts.invokeCommand(commandId)),
@@ -2043,6 +2052,20 @@ export function apply(ctx: ClientContext): void {
   );
   ctx.effect(
     () =>
+      ctx.remote.$on(ACCOUNT_DEVICE_PAIR_CHANGED_EVENT, (payload) => {
+        const status = normalizeDevicePairStatus(payload);
+        dispatchDevicePairChangedEvent(status);
+        if (
+          status.outgoing?.status === "completed" ||
+          status.incoming.some((item) => item.status === "completed")
+        ) {
+          dispatchRemotePeersUpdated();
+        }
+      }),
+    "ui-codexhost: account device pair changed",
+  );
+  ctx.effect(
+    () =>
       ctx.remote.$on(RELAY_MIGRATION_PROGRESS_EVENT, (payload) => {
         const parsed = parseRelayMigrationProgressPayload(payload);
         if (parsed !== null) dispatchRelayMigrationProgress(parsed);
@@ -2242,6 +2265,20 @@ export function apply(ctx: ClientContext): void {
         locale: NS,
       },
       LazyConnectDevicesSection,
+    ),
+  );
+  ctx.slots.inject("settings.section", () =>
+    ctx.slots.register(
+      {
+        name: "settings.section",
+        id: "codexhost-account-sync",
+        order: 21,
+        group: "connectivity",
+        icon: "accounts",
+        label: () => t("settings.accountSync"),
+        locale: NS,
+      },
+      LazyAccountSettingsSection,
     ),
   );
   HOST_SETTINGS_PAGES.forEach((entry) => {

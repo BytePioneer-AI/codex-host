@@ -32,7 +32,7 @@ const DEFAULT_APNS_GATEWAY_ORIGIN = new URL(DEFAULT_APNS_GATEWAY_URL).origin;
 const DEVICES_FILE = "apns-devices.json";
 const GATEWAY_CONFIG_FILE = "apns-gateway.json";
 const MAX_APNS_DEVICES = 32;
-const HEX_TOKEN_RE = /^[0-9a-fA-F]{64,256}$/u;
+const HEX_TOKEN_RE = /^[0-9a-fA-F]{64,512}$/u;
 const REQUEST_TIMEOUT_MS = 10_000;
 
 export type ApnsEnvironment = "production" | "sandbox";
@@ -108,7 +108,7 @@ function validateToken(value: unknown, fieldName: string): string | "" | undefin
   if (!HEX_TOKEN_RE.test(trimmed)) {
     throw new RpcError(
       "apns/invalid-registration",
-      `${fieldName} must be 64-256 hex characters`,
+      `${fieldName} must be 64-512 hex characters`,
       {},
     );
   }

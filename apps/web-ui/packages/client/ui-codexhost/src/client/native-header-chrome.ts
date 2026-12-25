@@ -48,6 +48,8 @@ export type NativeHeaderChromeActionId = "toggleLeftSidebar" | "newSession" | "r
 export interface NativeHeaderChromeBridge {
   readonly version: 1;
   readonly platform: "ios";
+  /** Advertised by iOS shell builds that cleanly unmount/hide Liquid Glass layers on `visible: false`. */
+  readonly hideSafe?: boolean;
   update(state: NativeHeaderChromeState): void;
   onAction(listener: (action: { readonly id: NativeHeaderChromeActionId }) => void): () => void;
 }
@@ -70,12 +72,17 @@ type NativeHeaderChromeWindow = Window & {
 
 const ACTIVE_ATTR = "data-native-header-chrome";
 const MIN_CONTROL_SIZE = 24;
+const MIN_HIT_TARGET_SIZE = 44;
+const OCCLUSION_HALO_PX = 6;
+const ELEVATED_Z_INDEX = 15;
 
 const HIDDEN_STATE: NativeHeaderChromeState = {
   visible: false,
   leading: null,
   trailing: null,
 };
+
+const NON_VISUAL_TAGS = new Set(["SCRIPT", "STYLE", "LINK", "META", "NOSCRIPT", "TEMPLATE"]);
 
 const OBSERVED_ATTRIBUTES = [
   "data-phone",
@@ -85,10 +92,15 @@ const OBSERVED_ATTRIBUTES = [
   "data-rightbar-collapsed",
   "data-rightbar-fullscreen",
   "data-sidebar-right-open",
+  "data-sidebar-right-opening",
   "data-indicator",
   "data-sidebar-right-active",
   "data-group-chat-page",
   "data-mode",
+  "data-leaving",
+  "data-quota-orb-hidden",
+  "open",
+  "inert",
   "role",
   "aria-modal",
   "aria-hidden",
@@ -99,26 +111,84 @@ const OBSERVED_ATTRIBUTES = [
   "class",
 ];
 
-const RELEVANT_STYLE_CLASS_SELECTOR = [
+/**
+ * Elements whose own style or class can move, cover, or hide a header control. Checked on the
+ * mutated element only: `[data-phone]` wraps the whole app and the drawer and right panel wrap
+ * busy lists, so matching their descendants would recompute on every chat or sidebar update.
+ */
+const STYLE_TARGET_SELECTOR = [
   "[data-phone]",
   "[data-phone-stage]",
   "[data-phone-drawer]",
+  "[data-sidebar-right-panel]",
+  "[data-group-chat-page]",
+  '[data-mode="overlay"]',
+  "[data-floating-summary-island]",
+  "[data-chat-find-bar]",
+  '[data-dockkit-host="float"]',
+  "[data-phone-sidebar-view]",
+].join(", ");
+
+/** Subtrees where a style or class change anywhere inside can affect the header controls. */
+const STYLE_SUBTREE_SELECTOR = [
   "[data-shell-leading]",
   "[data-conversation-header]",
   "[data-conversation-header-corner]",
-  "[data-phone-new-session]",
-  "[data-sidebar-right-expand]",
-  "[data-sidebar-right-panel]",
   "[data-shell-overlay]",
-  '[role="dialog"]',
+  '[role="dialog"]:not([data-phone-drawer])',
+  '[role="alertdialog"]',
+  "dialog",
   '[role="menu"]',
+  '[role="listbox"]',
   "[data-menu-popup]",
+  "[data-menu-material]",
   "[data-menu-backing]",
-  '[data-mode="overlay"]',
+  "[data-trigger-menu]",
+  "[data-bottom-sheet-root]",
+  "[data-bottom-sheet]",
+  "[data-quota-orb]",
+  "[data-radix-popper-content-wrapper]",
 ].join(", ");
 
-const BLOCKING_LAYER_SELECTOR =
-  '[role="dialog"][aria-modal="true"], [role="alertdialog"][aria-modal="true"], [role="menu"], [data-menu-popup], [data-menu-backing], [data-mode="overlay"][data-open="true"]';
+/**
+ * Generic attributes that also churn on chat rows and controls, so they are scoped like style.
+ * `role` stays unscoped: after a dialog drops its role the element no longer matches anything.
+ */
+const SCOPED_ATTRIBUTES = new Set([
+  "style",
+  "class",
+  "aria-label",
+  "disabled",
+  "hidden",
+  "aria-hidden",
+  "aria-modal",
+  "inert",
+  "data-leaving",
+  "open",
+]);
+
+/** Inserted or removed nodes that matter: the chrome itself and the layers that can cover it. */
+const RELEVANT_NODE_SELECTOR = [STYLE_TARGET_SELECTOR, STYLE_SUBTREE_SELECTOR].join(", ");
+
+const BLOCKING_LAYER_SELECTOR = [
+  '[role="dialog"]:not([data-phone-drawer])',
+  '[role="alertdialog"]',
+  "dialog[open]",
+  '[role="menu"]',
+  '[role="listbox"]',
+  "[data-menu-popup]",
+  "[data-menu-material]",
+  "[data-menu-backing]",
+  "[data-trigger-menu]",
+  "[data-bottom-sheet-root]",
+  "[data-bottom-sheet]",
+  "[data-phone-sidebar-view]",
+  '[data-mode="overlay"][data-open="true"]',
+  '[data-floating-summary-island][data-open="true"]',
+  "[data-chat-find-bar]",
+  '[data-dockkit-host="float"]',
+  "[data-radix-popper-content-wrapper]",
+].join(", ");
 
 /** Validates and returns the injected iOS native header chrome bridge, if present. */
 export function getNativeHeaderChromeBridge(
@@ -130,6 +200,7 @@ export function getNativeHeaderChromeBridge(
     candidate === undefined ||
     candidate.version !== 1 ||
     candidate.platform !== "ios" ||
+    candidate.hideSafe !== true ||
     typeof candidate.update !== "function" ||
     typeof candidate.onAction !== "function"
   ) {
@@ -161,13 +232,55 @@ function isBoxRendered(el: HTMLElement, win: Window): boolean {
   );
 }
 
+function isVisibleColor(color: string | undefined): boolean {
+  if (!color) return false;
+  const trimmed = color.trim().toLowerCase();
+  if (trimmed === "" || trimmed === "transparent") return false;
+  const match = trimmed.match(
+    /^rgba?\(\s*[\d.]+%?(?:[\s,]+[\d.]+%?){2}(?:\s*[,/]\s*([\d.]+%?))?\s*\)$/,
+  );
+  if (!match || match[1] === undefined) return true;
+  const alpha = match[1].endsWith("%") ? parseFloat(match[1]) / 100 : parseFloat(match[1]);
+  return Number.isFinite(alpha) && alpha > 0;
+}
+
+function hasZeroOpacityButEnteringOrLeaving(el: HTMLElement, style: CSSStyleDeclaration): boolean {
+  if (el.getAttribute("data-leaving") === "true" || el.closest('[data-leaving="true"]') !== null) {
+    return true;
+  }
+  if (style.animationName !== "" && style.animationName !== "none") {
+    return true;
+  }
+  return (
+    style.transitionProperty !== "" &&
+    style.transitionProperty !== "none" &&
+    style.transitionDuration !== "" &&
+    style.transitionDuration !== "0s"
+  );
+}
+
 function isBlockingElementVisible(el: HTMLElement, win: Window): boolean {
   if (el.getAttribute("aria-hidden") === "true") return false;
+  if (el.getAttribute("data-open") === "false") return false;
+  if (el.getAttribute("data-quota-orb-hidden") === "true") return false;
   if (!isBoxRendered(el, win)) return false;
   const style = win.getComputedStyle(el);
-  if (style.opacity === "0") return false;
+  if (style.opacity === "0" && !hasZeroOpacityButEnteringOrLeaving(el, style)) return false;
   const rect = el.getBoundingClientRect();
   return rect.width > 0 && rect.height > 0;
+}
+
+function expandOcclusionRect(rect: NativeHeaderChromeRect): NativeHeaderChromeRect {
+  const targetWidth = Math.max(rect.width, MIN_HIT_TARGET_SIZE) + OCCLUSION_HALO_PX * 2;
+  const targetHeight = Math.max(rect.height, MIN_HIT_TARGET_SIZE) + OCCLUSION_HALO_PX * 2;
+  const midX = rect.x + rect.width / 2;
+  const midY = rect.y + rect.height / 2;
+  return {
+    x: midX - targetWidth / 2,
+    y: midY - targetHeight / 2,
+    width: targetWidth,
+    height: targetHeight,
+  };
 }
 
 function rectsIntersect(a: NativeHeaderChromeRect, b: DOMRectReadOnly): boolean {
@@ -179,27 +292,59 @@ function rectsIntersect(a: NativeHeaderChromeRect, b: DOMRectReadOnly): boolean 
   );
 }
 
-function hasBlockingOverlayChild(
-  overlay: Element,
+function hasBlockingOverlaySubtree(
+  container: Element,
   win: Window,
   headerRects: readonly NativeHeaderChromeRect[],
+  phone: HTMLElement,
 ): boolean {
   const viewportW = win.innerWidth || 0;
   const viewportH = win.innerHeight || 0;
-  for (const child of overlay.children) {
+  for (const child of container.children) {
     if (!(child instanceof win.HTMLElement)) continue;
-    if (child.hidden || child.getAttribute("aria-hidden") === "true") continue;
+    if (NON_VISUAL_TAGS.has(child.tagName)) continue;
+    if (child.id === "root" || child === phone || child.contains(phone)) continue;
+    if (
+      child.hidden ||
+      child.getAttribute("aria-hidden") === "true" ||
+      child.getAttribute("data-quota-orb-hidden") === "true"
+    ) {
+      continue;
+    }
     const style = win.getComputedStyle(child);
-    if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0") {
+    if (
+      style.display === "none" ||
+      style.visibility === "hidden" ||
+      style.visibility === "collapse"
+    ) {
+      continue;
+    }
+    if (style.opacity === "0" && !hasZeroOpacityButEnteringOrLeaving(child, style)) {
       continue;
     }
     if (style.display === "contents") {
-      if (hasBlockingOverlayChild(child, win, headerRects)) return true;
+      if (hasBlockingOverlaySubtree(child, win, headerRects, phone)) return true;
       continue;
     }
     const rect = child.getBoundingClientRect();
+    if (style.pointerEvents === "none") {
+      if (
+        rect.width > 0 &&
+        rect.height > 0 &&
+        isVisibleColor(style.backgroundColor) &&
+        headerRects.some((hr) => rectsIntersect(hr, rect))
+      ) {
+        return true;
+      }
+      if (
+        child.childElementCount > 0 &&
+        hasBlockingOverlaySubtree(child, win, headerRects, phone)
+      ) {
+        return true;
+      }
+      continue;
+    }
     if (rect.width <= 0 || rect.height <= 0) continue;
-    if (style.pointerEvents === "none") continue;
     const coversViewport =
       viewportW > 0 &&
       viewportH > 0 &&
@@ -209,6 +354,85 @@ function hasBlockingOverlayChild(
       return true;
     }
   }
+  return false;
+}
+
+function sampleRectPoints(rect: NativeHeaderChromeRect): readonly [number, number][] {
+  const insetX = Math.min(6, rect.width / 4);
+  const insetY = Math.min(6, rect.height / 4);
+  const midX = rect.x + rect.width / 2;
+  const midY = rect.y + rect.height / 2;
+  return [
+    [midX, midY],
+    [rect.x + insetX, rect.y + insetY],
+    [rect.x + rect.width - insetX, rect.y + insetY],
+    [rect.x + insetX, rect.y + rect.height - insetY],
+    [rect.x + rect.width - insetX, rect.y + rect.height - insetY],
+  ];
+}
+
+function isElevatedCoveringElement(el: Element, win: Window, phone: HTMLElement): boolean {
+  if (!phone.contains(el) && !el.contains(phone)) {
+    return el !== win.document.body && el !== win.document.documentElement;
+  }
+  let cursor: Element | null = el;
+  while (
+    cursor !== null &&
+    cursor !== win.document.body &&
+    cursor !== win.document.documentElement
+  ) {
+    if (cursor.id === "root" || cursor === phone) return false;
+    if (cursor.matches("[data-shell-leading], [data-conversation-header]")) return false;
+    if (
+      cursor.matches(
+        "[data-shell-overlay], [data-phone-drawer], [data-sidebar-right-panel], [data-rightbar-col]",
+      )
+    ) {
+      return true;
+    }
+    const style = win.getComputedStyle(cursor);
+    const zIndex = Number.parseInt(style.zIndex, 10);
+    if (style.position === "fixed" || (Number.isFinite(zIndex) && zIndex >= ELEVATED_Z_INDEX)) {
+      return true;
+    }
+    cursor = cursor.parentElement;
+  }
+  return false;
+}
+
+function isPointOccludedByPaintOrder(
+  doc: Document,
+  win: Window,
+  phone: HTMLElement,
+  leading: NativeHeaderChromeLeadingState | null,
+  trailing: NativeHeaderChromeTrailingState | null,
+): boolean {
+  if (typeof doc.elementsFromPoint !== "function") return false;
+
+  const leadingSeat =
+    leading !== null ? doc.querySelector<HTMLElement>("[data-shell-leading]") : null;
+  if (leading !== null && leadingSeat !== null) {
+    for (const [px, py] of sampleRectPoints(leading.rect)) {
+      const stack = doc.elementsFromPoint(px, py);
+      for (const hit of stack) {
+        if (hit === leadingSeat || leadingSeat.contains(hit)) break;
+        if (hit.contains(leadingSeat)) continue;
+        if (isElevatedCoveringElement(hit, win, phone)) return true;
+      }
+    }
+  }
+
+  if (trailing !== null) {
+    for (const [px, py] of sampleRectPoints(trailing.rect)) {
+      const stack = doc.elementsFromPoint(px, py);
+      for (const hit of stack) {
+        if (hit.closest("[data-conversation-header]") !== null) break;
+        if (isElevatedCoveringElement(hit, win, phone)) return true;
+        if (hit.closest("[data-layout-center-col]") !== null) break;
+      }
+    }
+  }
+
   return false;
 }
 
@@ -228,7 +452,12 @@ function isRightbarVisibleOnPhone(phone: HTMLElement, doc: Document, win: Window
   const collapsed = phone.hasAttribute("data-rightbar-collapsed");
   for (const panel of doc.querySelectorAll<HTMLElement>("[data-sidebar-right-panel]")) {
     if (!isBoxRendered(panel, win)) continue;
-    if (panel.hasAttribute("data-sidebar-right-open")) return true;
+    if (
+      panel.hasAttribute("data-sidebar-right-open") ||
+      panel.hasAttribute("data-sidebar-right-opening")
+    ) {
+      return true;
+    }
     if (!collapsed && isBlockingElementVisible(panel, win)) return true;
   }
   return false;
@@ -237,15 +466,24 @@ function isRightbarVisibleOnPhone(phone: HTMLElement, doc: Document, win: Window
 function hasBlockingLayer(
   doc: Document,
   win: Window,
-  headerRects: readonly NativeHeaderChromeRect[],
+  phone: HTMLElement,
+  leading: NativeHeaderChromeLeadingState | null,
+  trailing: NativeHeaderChromeTrailingState | null,
 ): boolean {
   for (const layer of doc.querySelectorAll<HTMLElement>(BLOCKING_LAYER_SELECTOR)) {
     if (isBlockingElementVisible(layer, win)) return true;
   }
+  const paddedRects: NativeHeaderChromeRect[] = [];
+  if (leading !== null) paddedRects.push(expandOcclusionRect(leading.rect));
+  if (trailing !== null) paddedRects.push(expandOcclusionRect(trailing.rect));
+
   for (const overlay of doc.querySelectorAll("[data-shell-overlay]")) {
-    if (hasBlockingOverlayChild(overlay, win, headerRects)) return true;
+    if (hasBlockingOverlaySubtree(overlay, win, paddedRects, phone)) return true;
   }
-  return false;
+  if (doc.body !== null && hasBlockingOverlaySubtree(doc.body, win, paddedRects, phone)) {
+    return true;
+  }
+  return isPointOccludedByPaintOrder(doc, win, phone, leading, trailing);
 }
 
 function findLeadingButton(doc: Document, win: Window): HTMLButtonElement | null {
@@ -339,15 +577,64 @@ function readTrailingState(doc: Document, win: Window): NativeHeaderChromeTraili
   };
 }
 
+function containsRelevantNode(nodes: NodeList, win: Window): boolean {
+  for (const node of nodes) {
+    if (!(node instanceof win.Element)) continue;
+    if (
+      node.matches(RELEVANT_NODE_SELECTOR) ||
+      node.querySelector(RELEVANT_NODE_SELECTOR) !== null
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isBodyPortalElement(el: Element, win: Window): boolean {
+  const body = win.document.body;
+  if (body === null || el.parentElement !== body) return false;
+  if (
+    el.id === "root" ||
+    el.hasAttribute("data-phone") ||
+    el.querySelector("[data-phone]") !== null
+  ) {
+    return false;
+  }
+  return !NON_VISUAL_TAGS.has(el.tagName);
+}
+
 function isRelevantMutation(record: MutationRecord, win: Window): boolean {
-  if (record.type === "childList") return true;
-  if (record.type !== "attributes") return false;
-  if (record.attributeName !== "style" && record.attributeName !== "class") return true;
   const target = record.target;
+  if (record.type === "childList") {
+    // Portals mounted directly beside `#root` on `document.body` only churn when top-level
+    // overlays open or close, never on chat message streaming.
+    if (target === win.document.body) {
+      return true;
+    }
+    // Streaming messages and virtualized rows insert nodes every frame; only re-measure when
+    // the chrome itself or a covering layer comes or goes.
+    if (target instanceof win.Element) {
+      if (isBodyPortalElement(target, win) || target.closest(STYLE_SUBTREE_SELECTOR) !== null) {
+        return true;
+      }
+    }
+    return (
+      containsRelevantNode(record.addedNodes, win) || containsRelevantNode(record.removedNodes, win)
+    );
+  }
+  if (record.type !== "attributes") return false;
   if (!(target instanceof win.Element)) return false;
+  if (isBodyPortalElement(target, win)) return true;
+  const name = record.attributeName ?? "";
+  if (!SCOPED_ATTRIBUTES.has(name)) return true;
+  if (target.matches(RELEVANT_NODE_SELECTOR) || target.closest(STYLE_SUBTREE_SELECTOR) !== null) {
+    return true;
+  }
+  // Hiding a wrapper can hide the chrome or a covering layer inside it; these toggles are rare,
+  // unlike style/class/label churn on chat rows, so a subtree lookup is affordable here.
   return (
-    target.matches(RELEVANT_STYLE_CLASS_SELECTOR) ||
-    target.closest(RELEVANT_STYLE_CLASS_SELECTOR) !== null
+    (name === "hidden" || name === "aria-hidden") &&
+    target.querySelector(RELEVANT_NODE_SELECTOR) !== null
   );
 }
 
@@ -394,7 +681,6 @@ export function startNativeHeaderChromeBridge(
     const phone = doc.querySelector<HTMLElement>("[data-phone]");
     const inGroupChat = isGroupChatVisible(doc, win);
     const covered = isCovered(options.panelInfo.getSnapshot().activePanelId);
-    syncHtmlActiveAttribute(phone !== null && !inGroupChat && !covered);
 
     if (phone === null || inGroupChat || covered) return HIDDEN_STATE;
 
@@ -418,10 +704,7 @@ export function startNativeHeaderChromeBridge(
     const trailing = readTrailingState(doc, win);
     if (leading === null && trailing === null) return HIDDEN_STATE;
 
-    const headerRects: NativeHeaderChromeRect[] = [];
-    if (leading !== null) headerRects.push(leading.rect);
-    if (trailing !== null) headerRects.push(trailing.rect);
-    if (hasBlockingLayer(doc, win, headerRects)) return HIDDEN_STATE;
+    if (hasBlockingLayer(doc, win, phone, leading, trailing)) return HIDDEN_STATE;
 
     return {
       visible: true,
@@ -444,6 +727,8 @@ export function startNativeHeaderChromeBridge(
     if (phone !== null) nextTargets.add(phone);
     const leading = doc.querySelector("[data-shell-leading]");
     if (leading !== null) nextTargets.add(leading);
+    const header = doc.querySelector("[data-conversation-header]");
+    if (header !== null) nextTargets.add(header);
     const corner = findHeaderCorner(doc, win);
     if (corner !== null) nextTargets.add(corner);
 
@@ -464,7 +749,9 @@ export function startNativeHeaderChromeBridge(
   const sync = (): void => {
     if (disposed) return;
     refreshResizeTargets();
-    emitState(computeState());
+    const next = computeState();
+    syncHtmlActiveAttribute(next.visible);
+    emitState(next);
   };
 
   const scheduleSync = (): void => {
@@ -505,14 +792,20 @@ export function startNativeHeaderChromeBridge(
     scheduleSync();
   };
   win.addEventListener("resize", onResize);
+  win.addEventListener("orientationchange", onResize);
   win.visualViewport?.addEventListener("resize", onResize);
+  win.visualViewport?.addEventListener("scroll", onResize);
 
   const unsubscribePanel = options.panelInfo.subscribe(scheduleSync);
 
   const unsubscribeAction = bridge.onAction(({ id }) => {
     if (disposed) return;
     const current = computeState();
-    if (!current.visible) return;
+    if (!current.visible) {
+      syncHtmlActiveAttribute(false);
+      emitState(current);
+      return;
+    }
     if (id === "toggleLeftSidebar") {
       if (current.leading === null) return;
       const btn =
@@ -549,7 +842,9 @@ export function startNativeHeaderChromeBridge(
     resizeObserver?.disconnect();
     observedResizeTargets.clear();
     win.removeEventListener("resize", onResize);
+    win.removeEventListener("orientationchange", onResize);
     win.visualViewport?.removeEventListener("resize", onResize);
+    win.visualViewport?.removeEventListener("scroll", onResize);
     unsubscribePanel();
     unsubscribeAction();
     syncHtmlActiveAttribute(false);

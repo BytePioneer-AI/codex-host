@@ -34,11 +34,13 @@ function installCanvasEnvironment(options?: {
   readonly bitmapWidth?: number;
   readonly bitmapHeight?: number;
 }) {
-  const createImageBitmapMock = vi.fn(async () => ({
-    width: options?.bitmapWidth ?? 3024,
-    height: options?.bitmapHeight ?? 1964,
-    close: vi.fn(),
-  }));
+  const createImageBitmapMock = vi.fn(
+    async (_source: ImageBitmapSource, _options?: ImageBitmapOptions) => ({
+      width: options?.bitmapWidth ?? 3024,
+      height: options?.bitmapHeight ?? 1964,
+      close: vi.fn(),
+    }),
+  );
 
   class FakeOffscreenCanvas {
     constructor(
@@ -288,8 +290,12 @@ describe("attachment staging expiry pre-refresh and recovery", () => {
       expect(uploads[imageDraft!.id]?.status).toBe("ready");
       expect(uploads[fileDraft!.id]?.status).toBe("ready");
     });
+    const prepareCalls = () =>
+      createImageBitmapMock.mock.calls.filter(
+        ([source, opts]) => source === imageFile && opts?.imageOrientation === "from-image",
+      );
     expect(harness.upload).toHaveBeenCalledTimes(2);
-    expect(createImageBitmapMock).toHaveBeenCalledTimes(1);
+    expect(prepareCalls()).toHaveLength(1);
 
     promptSpy.mockImplementation(async (req) => {
       harness.deliverUserMessage(req.requestId, [{ type: "text", text: "after idle" }]);
@@ -308,7 +314,7 @@ describe("attachment staging expiry pre-refresh and recovery", () => {
     expect(outcome).toEqual({ kind: "success" });
     // Both attachments were re-uploaded before prompt; preparePhoto ran only once via WeakMap cache.
     expect(harness.upload).toHaveBeenCalledTimes(4);
-    expect(createImageBitmapMock).toHaveBeenCalledTimes(1);
+    expect(prepareCalls()).toHaveLength(1);
     expect(promptSpy).toHaveBeenCalledTimes(1);
     expect(promptSpy.mock.calls[0]?.[0].content).toEqual([
       { type: "file", receiptId: "receipt-img-2" },
@@ -423,15 +429,25 @@ describe("attachment staging expiry pre-refresh and recovery", () => {
       { type: "file", receiptId: "heal-file-2" },
       { type: "text", text: "send files" },
     ]);
-    // Image preparation cached in WeakMap; promptError never flashed non-null.
-    expect(createImageBitmapMock).toHaveBeenCalledTimes(1);
+    // Image preparation cached in WeakMap (background thumbnail downsampling may decode the uploaded blob separately); promptError never flashed non-null.
+    expect(
+      createImageBitmapMock.mock.calls.filter(
+        ([source, opts]) => source === imageFile && opts?.imageOrientation === "from-image",
+      ),
+    ).toHaveLength(1);
     expect(observedPromptErrors.every((err) => err === null)).toBe(true);
     expect(harness.session.getSnapshot().promptError).toBeNull();
-    // Draft cleaned up, image preview URL revoked, and durable peer ref aliased into cache.
+    // Draft cleaned up, image preview URL revoked, and durable peer ref aliased into the single cached record
+    // (which may have already swapped from blob:expiry-test-2 to its background thumbnail blob:expiry-test-3).
     expect(harness.controller.resolveDraftAttachments([imageDraft!.id, docDraft!.id])).toEqual([]);
     expect(harness.controller.fileUploads.getSnapshot()).toEqual({});
-    expect(harness.cache.peek(sessionId, peerImageRef)).toBe("blob:expiry-test-2");
-    expect(harness.revokedUrls).toEqual(["blob:expiry-test-1"]);
+    const aliasedUrl = harness.cache.peek(sessionId, peerImageRef);
+    expect(aliasedUrl).toBeDefined();
+    expect(harness.createdUrls.length).toBeGreaterThanOrEqual(2);
+    expect(harness.createdUrls.length).toBeLessThanOrEqual(3);
+    expect(harness.createdUrls.slice(1)).toContain(aliasedUrl);
+    expect(harness.revokedUrls).toContain("blob:expiry-test-1");
+    expect(harness.revokedUrls).not.toContain(aliasedUrl);
   });
 
   it("caps FILE_NOT_STAGED recovery to 1 retry and surfaces promptError on the second failure", async () => {

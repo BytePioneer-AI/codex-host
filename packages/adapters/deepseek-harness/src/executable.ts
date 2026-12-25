@@ -300,9 +300,9 @@ export function deepSeekEnvironment(
 }
 
 export function deepSeekNpxVersionFile(environment: NodeJS.ProcessEnv): string {
-  const dataDirectory =
-    environment.CODEXHOST_DATA_DIR ??
-    path.join(environment.HOME ?? environment.USERPROFILE ?? homedir(), ".codexhost");
+  const explicitDataDir = environment.CODEXHOST_DATA_DIR?.trim();
+  const homeDirectory = environment.HOME?.trim() || environment.USERPROFILE?.trim() || homedir();
+  const dataDirectory = explicitDataDir || path.join(homeDirectory, ".codexhost");
   return path.join(dataDirectory, "deepseek-npx-version");
 }
 
@@ -353,7 +353,7 @@ export function resolveDeepSeekCommand(
           "/opt/homebrew/bin",
           "/usr/local/bin",
         ],
-        windows: [VERSION_MANAGER_ROOTS],
+        windows: [VERSION_MANAGER_ROOTS, "${APPDATA}/npm"],
       },
     },
     { environment },

@@ -21,6 +21,7 @@ import { CliUpdatesPopover } from "./CliUpdatesPopover.tsx";
 import { preloadHostSettings } from "./host-settings-loader.ts";
 import { dismissCliUpdateVersions, opsPreferencesStore } from "./ops-preferences-store.ts";
 import { setSettingsOpen } from "./settings-open-store.ts";
+import { SidebarAccountBar } from "./SidebarAccountBar.tsx";
 import { setHostUpdateAvailable } from "./update-badge-store.ts";
 import css from "./SettingsLauncher.module.css";
 
@@ -365,89 +366,106 @@ export function SettingsLauncher({
       ? t("settings.updateAvailable")
       : t("settings.open");
 
-  return (
-    <div className={css.row} data-wide={wide}>
-      <Tooltip disabled={settingsOpen} label={label} shortcutKeys={settingsShortcut?.keys}>
+  const cliHintNode = showInlineCliHint ? (
+    <span ref={cliAnchorRef} className={css.cliHintAnchor}>
+      <Tooltip
+        disabled={cliPopoverOpen}
+        label={shortTooltip}
+        side="top"
+        align="end"
+        maxWidth={220}
+        portal
+      >
         <button
           type="button"
-          className={css.trigger}
-          data-wide={wide}
-          data-update-available={updateAvailable || undefined}
-          data-update-ready={readyVersion ? "true" : undefined}
-          aria-label={label}
-          aria-keyshortcuts={settingsShortcut?.aria}
+          className={css.cliHint}
+          data-cli-updates-hint=""
+          data-state={pillState.mode}
+          data-fading={pillFading || undefined}
           aria-haspopup="dialog"
-          aria-expanded={settingsOpen}
-          onClick={() => {
-            if (updateAvailable) openSection("codexhost-updates");
-            else openSettings();
-          }}
+          aria-expanded={cliPopoverOpen}
+          aria-label={shortTooltip}
+          onClick={() => setCliPopoverOpen((open) => !open)}
         >
-          <span className={css.icon}>
-            <IconSettingsOutlineMedium size={wide ? 16 : 18} />
-            {updateAvailable ? <span className={css.badge} aria-hidden="true" /> : null}
+          <span className={css.cliHintPill}>
+            {pillState.mode === "updating" ? (
+              <>
+                <svg className={css.cliHintSpinner} viewBox="0 0 12 12" aria-hidden="true">
+                  <circle cx="6" cy="6" r="4.25" className={css.cliHintSpinnerTrack} />
+                  <path d="M6 1.75A4.25 4.25 0 0 1 10.25 6" className={css.cliHintSpinnerArc} />
+                </svg>
+                <span className={css.cliHintCount}>
+                  {pillState.done}/{pillState.total}
+                </span>
+              </>
+            ) : pillState.mode === "failed" ? (
+              <>
+                <span className={css.cliHintDot} aria-hidden="true" />
+                <svg className={css.cliHintAlert} viewBox="0 0 12 12" aria-hidden="true">
+                  <path d="M6 2.5v4.2" />
+                  <circle cx="6" cy="9.25" r="0.75" fill="currentColor" stroke="none" />
+                </svg>
+                <span className={css.cliHintCount}>{pillState.count}</span>
+              </>
+            ) : pillState.mode === "done" ? (
+              <IconCheckOutlineMedium size={12} className={css.cliHintCheck} />
+            ) : (
+              <>
+                <span className={css.cliHintDot} aria-hidden="true" />
+                <svg className={css.cliHintArrow} viewBox="0 0 12 12" aria-hidden="true">
+                  <path d="M6 9.25V2.75M3.5 5.25L6 2.75l2.5 2.5" />
+                </svg>
+                <span className={css.cliHintCount}>{pillState.count}</span>
+              </>
+            )}
           </span>
-          {wide ? <span className={css.label}>{t("settings.open")}</span> : null}
         </button>
       </Tooltip>
+    </span>
+  ) : null;
 
-      {showInlineCliHint ? (
-        <span ref={cliAnchorRef} className={css.cliHintAnchor}>
-          <Tooltip
-            disabled={cliPopoverOpen}
-            label={shortTooltip}
-            side="top"
-            align="end"
-            maxWidth={220}
-            portal
+  const handleOpenSettings = (): void => {
+    if (updateAvailable) openSection("codexhost-updates");
+    else openSettings();
+  };
+
+  return (
+    <div className={css.row} data-wide={wide}>
+      {wide ? (
+        <SidebarAccountBar
+          connected={connected}
+          settingsOpen={settingsOpen}
+          settingsLabel={label}
+          settingsShortcut={settingsShortcut}
+          updateAvailable={updateAvailable}
+          readyVersion={readyVersion}
+          onOpenAccount={() => openSection("codexhost-account-sync")}
+          onOpenRemoteAccess={() => openSection("codexhost-connect-devices")}
+          onOpenSettings={handleOpenSettings}
+          trailing={cliHintNode}
+          t={t}
+        />
+      ) : (
+        <Tooltip disabled={settingsOpen} label={label} shortcutKeys={settingsShortcut?.keys}>
+          <button
+            type="button"
+            className={css.trigger}
+            data-wide={wide}
+            data-update-available={updateAvailable || undefined}
+            data-update-ready={readyVersion ? "true" : undefined}
+            aria-label={label}
+            aria-keyshortcuts={settingsShortcut?.aria}
+            aria-haspopup="dialog"
+            aria-expanded={settingsOpen}
+            onClick={handleOpenSettings}
           >
-            <button
-              type="button"
-              className={css.cliHint}
-              data-cli-updates-hint=""
-              data-state={pillState.mode}
-              data-fading={pillFading || undefined}
-              aria-haspopup="dialog"
-              aria-expanded={cliPopoverOpen}
-              aria-label={shortTooltip}
-              onClick={() => setCliPopoverOpen((open) => !open)}
-            >
-              <span className={css.cliHintPill}>
-                {pillState.mode === "updating" ? (
-                  <>
-                    <svg className={css.cliHintSpinner} viewBox="0 0 12 12" aria-hidden="true">
-                      <circle cx="6" cy="6" r="4.25" className={css.cliHintSpinnerTrack} />
-                      <path d="M6 1.75A4.25 4.25 0 0 1 10.25 6" className={css.cliHintSpinnerArc} />
-                    </svg>
-                    <span className={css.cliHintCount}>
-                      {pillState.done}/{pillState.total}
-                    </span>
-                  </>
-                ) : pillState.mode === "failed" ? (
-                  <>
-                    <span className={css.cliHintDot} aria-hidden="true" />
-                    <svg className={css.cliHintAlert} viewBox="0 0 12 12" aria-hidden="true">
-                      <path d="M6 2.5v4.2" />
-                      <circle cx="6" cy="9.25" r="0.75" fill="currentColor" stroke="none" />
-                    </svg>
-                    <span className={css.cliHintCount}>{pillState.count}</span>
-                  </>
-                ) : pillState.mode === "done" ? (
-                  <IconCheckOutlineMedium size={12} className={css.cliHintCheck} />
-                ) : (
-                  <>
-                    <span className={css.cliHintDot} aria-hidden="true" />
-                    <svg className={css.cliHintArrow} viewBox="0 0 12 12" aria-hidden="true">
-                      <path d="M6 9.25V2.75M3.5 5.25L6 2.75l2.5 2.5" />
-                    </svg>
-                    <span className={css.cliHintCount}>{pillState.count}</span>
-                  </>
-                )}
-              </span>
-            </button>
-          </Tooltip>
-        </span>
-      ) : null}
+            <span className={css.icon}>
+              <IconSettingsOutlineMedium size={18} />
+              {updateAvailable ? <span className={css.badge} aria-hidden="true" /> : null}
+            </span>
+          </button>
+        </Tooltip>
+      )}
 
       <CliUpdatesPopover
         open={cliPopoverOpen && showInlineCliHint}

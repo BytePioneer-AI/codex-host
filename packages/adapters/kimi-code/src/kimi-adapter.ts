@@ -482,7 +482,11 @@ export class KimiAdapter implements HarnessAdapter {
     }
 
     const selectedModelAlias = requestedModelAlias ?? nativeConfig?.defaultModel;
-    const contextWindowTokens = resolveKimiContextWindow(selectedModelAlias, nativeConfig);
+    const resolveContextWindow = (modelAlias?: string) =>
+      resolveKimiContextWindow(modelAlias, nativeConfig);
+    const onSessionClose = () => {
+      if (session) this.#sessions.delete(session);
+    };
 
     if (input.kind === "create") {
       try {
@@ -504,6 +508,9 @@ export class KimiAdapter implements HarnessAdapter {
           requested,
         );
         const state = stateFromConfig(sessionInfo.sessionId, cwd, configOptions);
+        const contextWindowTokens = resolveContextWindow(
+          state.effectiveModel?.id ?? selectedModelAlias,
+        );
 
         session = new KimiSession({
           transport,
@@ -511,11 +518,13 @@ export class KimiAdapter implements HarnessAdapter {
           cwd,
           initialState: state,
           contextWindowTokens,
+          resolveContextWindow,
           kimiCodeHome,
           ...(this.#options.homeDirectory ? { homeDirectory: this.#options.homeDirectory } : {}),
           onCommandsUpdate: (catalog) => {
             this.#commandCatalog = catalog;
           },
+          onClose: onSessionClose,
         });
 
         this.#sessions.add(session);
@@ -597,6 +606,9 @@ export class KimiAdapter implements HarnessAdapter {
         });
         const configOptions = sessionInfo.configOptions ?? [];
         const state = stateFromConfig(sessionInfo.sessionId, cwd, configOptions);
+        const contextWindowTokens = resolveContextWindow(
+          state.effectiveModel?.id ?? selectedModelAlias,
+        );
         const initialUsage =
           (await readKimiSessionUsage(sessionInfo.sessionId, {
             kimiCodeHome,
@@ -616,11 +628,13 @@ export class KimiAdapter implements HarnessAdapter {
           initialState: state,
           initialUsage,
           contextWindowTokens,
+          resolveContextWindow,
           kimiCodeHome,
           ...(this.#options.homeDirectory ? { homeDirectory: this.#options.homeDirectory } : {}),
           onCommandsUpdate: (catalog) => {
             this.#commandCatalog = catalog;
           },
+          onClose: onSessionClose,
         });
 
         this.#sessions.add(session);
@@ -673,6 +687,9 @@ export class KimiAdapter implements HarnessAdapter {
           requested,
         );
         const state = stateFromConfig(sessionInfo.sessionId, cwd, configOptions);
+        const contextWindowTokens = resolveContextWindow(
+          state.effectiveModel?.id ?? selectedModelAlias,
+        );
 
         const initialUsage = await readKimiSessionUsage(sessionId, {
           kimiCodeHome,
@@ -687,11 +704,13 @@ export class KimiAdapter implements HarnessAdapter {
           initialState: state,
           initialUsage,
           contextWindowTokens,
+          resolveContextWindow,
           kimiCodeHome,
           ...(this.#options.homeDirectory ? { homeDirectory: this.#options.homeDirectory } : {}),
           onCommandsUpdate: (catalog) => {
             this.#commandCatalog = catalog;
           },
+          onClose: onSessionClose,
         });
 
         this.#sessions.add(session);
@@ -724,11 +743,9 @@ export class KimiAdapter implements HarnessAdapter {
       if (!located) return err("sessionNotFound", "Kimi source session was not found");
       if (path.resolve(input.cwd) !== path.resolve(located.state.cwd))
         return err("unsupported", "Kimi cannot roll back into another working directory");
-      const source = [...this.#sessions].find(
-        (candidate) => candidate.initialState.nativeRef?.nativeSessionId === sourceId,
-      );
-      if (source) {
-        const snapshot = await source.readSnapshot();
+      for (const candidate of this.#sessions) {
+        if (candidate.initialState.nativeRef?.nativeSessionId !== sourceId) continue;
+        const snapshot = await candidate.readSnapshot();
         if (!snapshot.ok) return snapshot;
       }
       const snapshot = await readKimiSessionSnapshot(sourceId, {
@@ -802,7 +819,7 @@ export class KimiAdapter implements HarnessAdapter {
     await Promise.all(inFlight.map((entry) => entry.promise.catch(() => undefined)));
     await this.sessionImport.close();
 
-    for (const session of this.#sessions) {
+    for (const session of [...this.#sessions]) {
       await session.close().catch(() => undefined);
     }
     this.#sessions.clear();

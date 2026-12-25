@@ -46,19 +46,25 @@ public struct HostProfile: Identifiable, Hashable, Codable, Sendable {
     public var origin: String
     public var lastOpenedAt: Date?
     public var relayV2: RelayV2Profile?
+    public var accountDeviceId: String?
+    public var shareFingerprint: String?
 
     public init(
         id: UUID = UUID(),
         name: String,
         origin: String,
         lastOpenedAt: Date? = nil,
-        relayV2: RelayV2Profile? = nil
+        relayV2: RelayV2Profile? = nil,
+        accountDeviceId: String? = nil,
+        shareFingerprint: String? = nil
     ) {
         self.id = id
         self.name = name
         self.origin = origin
         self.lastOpenedAt = lastOpenedAt
         self.relayV2 = relayV2
+        self.accountDeviceId = accountDeviceId
+        self.shareFingerprint = shareFingerprint
     }
 
     public var isRelayV2: Bool {
@@ -176,6 +182,14 @@ public struct HostProfile: Identifiable, Hashable, Codable, Sendable {
         if isDefaultRelayV2DisplayName(merged.name),
            let customCandidate = candidates.first(where: { !isDefaultRelayV2DisplayName($0.name) }) {
             merged.name = customCandidate.name
+        }
+        if merged.accountDeviceId == nil,
+           let candidateDeviceId = candidates.compactMap(\.accountDeviceId).first {
+            merged.accountDeviceId = candidateDeviceId
+        }
+        if merged.shareFingerprint == nil,
+           let candidateFingerprint = candidates.compactMap(\.shareFingerprint).first {
+            merged.shareFingerprint = candidateFingerprint
         }
         return merged
     }

@@ -7,6 +7,7 @@ import {
   type ClientThreadSnapshot,
 } from "@codexhost/shared-contracts";
 import { ChThreadView, type ChThread, type ChTurn } from "./ch-thread-view.ts";
+import { threadRolloutPath } from "./codex-rollout-images.ts";
 import { threadListTitle } from "./ch-thread-title.ts";
 import { ChRealtimeTimeline } from "./codex-realtime-voice/ch-realtime-timeline.ts";
 import { ChCommandPresentation } from "./ch-command-presentation.ts";
@@ -69,7 +70,8 @@ export class ChThreadHistory extends ChThreadView {
   private readonly queueProjection = new ChQueueProjectionCache();
   private readonly hasProjectInput: boolean;
   private readonly canEditQueueItem: QueueEditEvaluator | undefined;
-  private readonly prewarmImages: ((turns: readonly ChTurn[]) => Promise<void>) | undefined;
+  private readonly prewarmImages:
+    ((turns: readonly ChTurn[], rolloutPath?: string) => Promise<void>) | undefined;
   private readonly firstHistory: (() => ClientSnapshotOptions["nativeFirstHistory"]) | undefined;
   ownerSnapshot: ClientThreadSnapshot | undefined;
   private lastHeadReadAt = 0;
@@ -98,7 +100,7 @@ export class ChThreadHistory extends ChThreadView {
       remoteHostId?: string;
       canEditQueueItem?: QueueEditEvaluator;
       projectText?: (text: string) => string;
-      prewarmImages?: (turns: readonly ChTurn[]) => Promise<void>;
+      prewarmImages?: (turns: readonly ChTurn[], rolloutPath?: string) => Promise<void>;
       retryRealtimeTranscript?: () => void;
       /** Read-time first-turn hint of a just-created official Thread; see `nativeFirstHistory`. */
       firstHistory?: () => ClientSnapshotOptions["nativeFirstHistory"];
@@ -336,6 +338,13 @@ export class ChThreadHistory extends ChThreadView {
       this.ownerSnapshot = snapshot;
       if (snapshot) {
         this.log.setProjection(WEB_HANDOFF_PROJECTION, snapshot.handoff ?? null);
+        this.log.setProjection(
+          "todos",
+          snapshot.turnPlan?.plan.map(({ step, status }) => ({
+            content: step,
+            status: status === "inProgress" ? "in_progress" : status,
+          })) ?? null,
+        );
         const readOnly = thread.canAcceptDirectInput === false;
         const allowsAttachments =
           !readOnly && !(thread.parentThreadId ?? this.thread.parentThreadId);
@@ -422,7 +431,7 @@ export class ChThreadHistory extends ChThreadView {
       if (isStale()) return;
       if (!this.loaded) {
         const chronological = [...descending].reverse();
-        await this.prewarmImages?.(chronological);
+        await this.prewarmImages?.(chronological, threadRolloutPath(thread));
         if (isStale()) return;
         this.ensureCurrent();
         this.pagination.cursor = recent.nextCursor;
@@ -436,7 +445,7 @@ export class ChThreadHistory extends ChThreadView {
         );
         this.loaded = true;
       } else {
-        await this.prewarmImages?.(descending);
+        await this.prewarmImages?.(descending, threadRolloutPath(thread));
         if (isStale()) return;
         this.ensureCurrent();
         if (!newestKnown) this.pagination.cursor = recent.nextCursor;
@@ -523,7 +532,7 @@ export class ChThreadHistory extends ChThreadView {
       if (page.nextCursor && this.seenCursors.has(page.nextCursor))
         throw new RpcError("host/history-invalid", "CH history cursor did not advance.");
       const olderTurns = [...page.data].reverse();
-      await this.prewarmImages?.(olderTurns);
+      await this.prewarmImages?.(olderTurns, threadRolloutPath(this.thread));
       if (olderTurns[0]) await this.realtimeTimeline?.refresh(olderTurns[0].id);
       if (generation !== this.refreshGeneration) return;
       this.ensureCurrent();

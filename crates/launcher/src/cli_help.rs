@@ -48,8 +48,13 @@ pub(crate) fn subcommand_usage(arguments: &[String]) -> Option<&'static str> {
             Some(&["--json"]),
         ),
         "app" => (
-            "codexhost app [--onboarding]",
-            Some(&["--onboarding", "--update-recovery"]),
+            "codexhost app [--onboarding | --install-runtime [--force]]",
+            Some(&[
+                "--onboarding",
+                "--update-recovery",
+                "--install-runtime",
+                "--force",
+            ]),
         ),
         "stop" => (
             "codexhost stop [--node <absolute-file>] [--host-runtime <absolute-file>]\n    \

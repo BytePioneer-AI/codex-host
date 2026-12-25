@@ -45,14 +45,20 @@ export class WorkBuddyAdapter extends CodeBuddyAdapter {
     const baseProfile = workBuddyRuntimeProfile(distribution);
     const tierFallback = (listed: readonly string[]) =>
       distribution === "global" && isTierCatalog(listed);
-    const supplement = async (listed: readonly string[], env = environment) => {
+    const loadProductModels = async (env = environment) =>
+      (productModels?.() ?? loadWorkBuddyProductModels(env, distribution)).catch(() => []);
+    // The product snapshot also carries each Model's context budgets, so load it on every
+    // platform; only the selectable-extras rule below is platform and tier dependent.
+    const supplementModels = (
+      models: readonly WorkBuddyProductModel[],
+      listed: readonly string[],
+    ) => {
       const tiers = tierFallback(listed);
       if (platform !== "win32" && !tiers) return [];
-      const models = await (
-        productModels?.() ?? loadWorkBuddyProductModels(env, distribution)
-      ).catch(() => []);
       return models.filter((model) => (model.bundledCandidate ? tiers : platform === "win32"));
     };
+    const supplement = async (listed: readonly string[], env = environment) =>
+      supplementModels(await loadProductModels(env), listed);
     const profile: CodeBuddyRuntimeProfile = {
       ...baseProfile,
       supplementalModels: {
@@ -60,14 +66,17 @@ export class WorkBuddyAdapter extends CodeBuddyAdapter {
           platform === "win32" ||
           tierFallback(listed) ||
           (distribution === "global" && matchesKnownModel),
-        extend: async (catalog, listed, options) =>
-          mergeWorkBuddyProductModels(
+        extend: async (catalog, listed, options) => {
+          const models = await loadProductModels();
+          return mergeWorkBuddyProductModels(
             catalog,
-            await supplement(listed),
+            supplementModels(models, listed),
             listed,
             baseProfile.contextWindowVariant,
             options,
-          ),
+            models,
+          );
+        },
         includes: async (id, listed, env) =>
           (await supplement(listed, env)).some((model) => model.id === id),
       },

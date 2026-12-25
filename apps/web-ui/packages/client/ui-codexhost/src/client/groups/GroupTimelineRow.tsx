@@ -30,10 +30,13 @@ import {
   clampMultiClickSelection,
   IconCheckOutlineRegular,
   IconCopyOutlineRegular,
+  isControlledSameOriginImageUrl,
   isInsideAnnotationMark,
+  observeControlledImageViewport,
   ResponseAnnotationChip,
   selectionAnswerClassName,
   Tooltip,
+  useControlledImagePreview,
   type MarkdownLabels,
   type MarkdownResponseAnnotations,
   type ResponseAnnotationLabels,
@@ -176,12 +179,27 @@ const DesktopGroupAttachmentImage = memo(function DesktopGroupAttachmentImage({
   readonly fallback: ReactNode;
 }): ReactNode {
   const source = useMemo(() => resolveRpcImageSource(roomId, item), [roomId, item]);
-  const { url } = useGroupAttachmentImage(source);
+  const [observedEl, setObservedEl] = useState<Element | null>(null);
+  const [inViewport, setInViewport] = useState<boolean>(
+    () => typeof IntersectionObserver === "undefined",
+  );
+  useEffect(() => {
+    if (typeof IntersectionObserver === "undefined") {
+      setInViewport(true);
+      return;
+    }
+    if (observedEl === null) return;
+    return observeControlledImageViewport(observedEl, (visible) => {
+      setInViewport(visible);
+    });
+  }, [observedEl]);
+  const { url } = useGroupAttachmentImage(source, { enabled: inViewport });
   if (url === undefined || source === null) {
-    return fallback;
+    return <div ref={setObservedEl}>{fallback}</div>;
   }
   return (
     <button
+      ref={setObservedEl}
       type="button"
       className={css.msgImageBtn}
       title={item.name}
@@ -197,7 +215,85 @@ const DesktopGroupAttachmentImage = memo(function DesktopGroupAttachmentImage({
       }
       onContextMenu={(event) => onOpenAttachmentContextMenu(event, item)}
     >
-      <img src={url} alt={item.name} className={css.msgImage} loading="lazy" onLoad={onImageLoad} />
+      <img
+        src={url}
+        alt={item.name}
+        className={css.msgImage}
+        loading="lazy"
+        decoding="async"
+        onLoad={onImageLoad}
+      />
+    </button>
+  );
+});
+
+const HttpGroupAttachmentImage = memo(function HttpGroupAttachmentImage({
+  roomId,
+  item,
+  originalUrl,
+  onPreviewImage,
+  onOpenAttachmentContextMenu,
+  onImageLoad,
+}: {
+  readonly roomId: string;
+  readonly item: GroupAttachment;
+  readonly originalUrl: string;
+  readonly onPreviewImage: (image: GroupPreviewImageState) => void;
+  readonly onOpenAttachmentContextMenu: (
+    event: ReactMouseEvent<HTMLElement>,
+    item: GroupAttachment,
+  ) => void;
+  readonly onImageLoad: () => void;
+}): ReactNode {
+  const [thumbnailFailedSrc, setThumbnailFailedSrc] = useState<string | null>(null);
+  const controlledEligible = isControlledSameOriginImageUrl(originalUrl);
+  const preview = useControlledImagePreview({
+    originalUrl,
+    enabled: controlledEligible,
+    scopeKey: roomId,
+    displayWidthPx: 220,
+    maxLongEdgePx: 480,
+  });
+  const useThumbnail =
+    controlledEligible && preview.url !== undefined && thumbnailFailedSrc !== preview.url;
+  const displaySrc = !controlledEligible
+    ? originalUrl
+    : useThumbnail
+      ? preview.url
+      : preview.fallbackToDirect || thumbnailFailedSrc !== null
+        ? originalUrl
+        : undefined;
+
+  return (
+    <button
+      ref={preview.observeRef}
+      type="button"
+      className={css.msgImageBtn}
+      title={item.name}
+      onClick={(event) =>
+        onPreviewImage({
+          url: originalUrl,
+          name: item.name,
+          galleryKey: `group-att:${item.attachmentId}`,
+          ...(isSafeGroupFilePath(item.path) ? { filePath: item.path } : {}),
+          returnFocusTarget: event.currentTarget,
+        })
+      }
+      onContextMenu={(event) => onOpenAttachmentContextMenu(event, item)}
+    >
+      <img
+        src={displaySrc}
+        alt={item.name}
+        className={css.msgImage}
+        loading="lazy"
+        decoding="async"
+        onLoad={onImageLoad}
+        onError={() => {
+          if (useThumbnail && preview.url !== undefined) {
+            setThumbnailFailedSrc(preview.url);
+          }
+        }}
+      />
     </button>
   );
 });
@@ -607,30 +703,15 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
                 return renderAttachmentCard(item);
               }
               return (
-                <button
+                <HttpGroupAttachmentImage
                   key={item.attachmentId}
-                  type="button"
-                  className={css.msgImageBtn}
-                  title={item.name}
-                  onClick={(event) =>
-                    onPreviewImage({
-                      url,
-                      name: item.name,
-                      galleryKey: `group-att:${item.attachmentId}`,
-                      ...(isSafeGroupFilePath(item.path) ? { filePath: item.path } : {}),
-                      returnFocusTarget: event.currentTarget,
-                    })
-                  }
-                  onContextMenu={(event) => onOpenAttachmentContextMenu(event, item)}
-                >
-                  <img
-                    src={url}
-                    alt={item.name}
-                    className={css.msgImage}
-                    loading="lazy"
-                    onLoad={onImageLoad}
-                  />
-                </button>
+                  roomId={msg.roomId}
+                  item={item}
+                  originalUrl={url}
+                  onPreviewImage={onPreviewImage}
+                  onOpenAttachmentContextMenu={onOpenAttachmentContextMenu}
+                  onImageLoad={onImageLoad}
+                />
               );
             })}
           </div>

@@ -1021,10 +1021,13 @@ export class RelayV2MuxSession {
       this._ws = null;
       this._transportReady = false;
 
+      const isDailyQuotaExceeded =
+        event.code === CLOSE_CODE_TOO_MANY && lowerCloseReason === "daily_quota_exceeded";
       const preserve =
         !this._closedByUser &&
         event.code !== CLOSE_CODE_UNAUTHORIZED &&
         event.code !== CLOSE_CODE_FORBIDDEN &&
+        !isDailyQuotaExceeded &&
         this.state !== "auth-error" &&
         this._hasResumableSession() &&
         (phase === "ready" || this._disconnectedAt > 0);
@@ -1097,6 +1100,19 @@ export class RelayV2MuxSession {
           : lowerCloseReason === "daily_quota_exceeded"
             ? "daily_quota_exceeded"
             : "too-many";
+        if (reason === "daily_quota_exceeded") {
+          const err = new Error("Daily relay quota exceeded");
+          err.code = "DAILY_QUOTA_EXCEEDED";
+          this._setState("error", {
+            reason,
+            closeReason,
+            code: event.code,
+            retryInMs: 0,
+            nodeFailoverEligible: false,
+          });
+          this._rejectReadyWaiters(err);
+          return;
+        }
         const waitMs = Math.max(backoff, 4000);
         this._scheduleReconnect(waitMs, "error", {
           reason,

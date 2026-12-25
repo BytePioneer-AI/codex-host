@@ -37,7 +37,7 @@
   --dsh-composer-height: initial;
   --dsh-conversation-viewport-height: initial;
   --dsh-summary-island-reserve: initial;
-  padding: 16px var(--dsh-chat-scroll-pad-x);
+  padding: 16px var(--dsh-chat-scroll-pad-x) 36px;
 }
 
 .scroll[data-session-preview-scroll] {
@@ -116,6 +116,9 @@
 .virtualRow {
   min-width: 0;
   box-sizing: border-box;
+  /* Contain layout and style per virtual row without clipping paint so wide
+     markdown tables (.md-table-wide) and floating controls keep overflowing. */
+  contain: layout style;
 }
 
 /* Direct-flow spacing for non-virtualized transcripts (ReadOnlyChatView / Side Chat). */

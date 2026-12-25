@@ -9,8 +9,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use codexhost_platform::{
-    ProcessIdentity, configure_detached_service_command, process_instance,
-    terminate_process_identity,
+    ProcessIdentity, configure_detached_service_command, process_instance, terminate_process_tree,
 };
 use serde::{Deserialize, Serialize};
 
@@ -18,7 +17,48 @@ use crate::{DATA_DIRECTORY_ENV, LAUNCHER_EXECUTABLE_ENV};
 
 const READY: &str = "desktop-shell-ready.json";
 const STOP_GRACE: Duration = Duration::from_secs(3);
-const STOP_POLL: Duration = Duration::from_millis(25);
+const CACHED_SPAWN_OBSERVE_WINDOW: Duration = Duration::from_millis(2500);
+const CACHED_SPAWN_POLL_INTERVAL: Duration = Duration::from_millis(50);
+const SHELL_APP_DIR_ENV: &str = "CODEXHOST_SHELL_APP_DIR";
+/// Turns Electron into plain Node; the shell must never inherit it.
+const ELECTRON_RUN_AS_NODE_ENV: &str = "ELECTRON_RUN_AS_NODE";
+
+/// A desktop shell executable and the shell code it loads, if not built in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShellLaunch {
+    pub executable: PathBuf,
+    pub app_dir: Option<PathBuf>,
+}
+
+impl ShellLaunch {
+    #[cfg(test)]
+    pub fn bundled(executable: PathBuf) -> Self {
+        Self {
+            executable,
+            app_dir: None,
+        }
+    }
+
+    /// The development `Electron` binary takes the app directory as its first
+    /// argument; the branded runtime reads `CODEXHOST_SHELL_APP_DIR` instead.
+    fn is_stock_electron(&self) -> bool {
+        self.executable
+            .file_stem()
+            .is_some_and(|stem| stem.eq_ignore_ascii_case("electron"))
+    }
+
+    fn arguments(&self, mode: LaunchMode) -> Vec<OsString> {
+        let app_dir = self
+            .app_dir
+            .as_ref()
+            .filter(|_| self.is_stock_electron())
+            .map(|directory| directory.as_os_str().to_owned());
+        app_dir
+            .into_iter()
+            .chain(mode.argument().map(OsString::from))
+            .collect()
+    }
+}
 
 #[derive(Deserialize, Serialize)]
 struct ReadyOwner {
@@ -45,12 +85,16 @@ impl LaunchMode {
     }
 }
 
-fn spawn_command(shell: &Path, data: &Path, mode: LaunchMode) -> Result<Command, Box<dyn Error>> {
-    let mut command = Command::new(shell);
-    if let Some(argument) = mode.argument() {
-        command.arg(argument);
-    }
-    for (key, value) in shell_environment(data)? {
+fn spawn_command(
+    shell: &ShellLaunch,
+    data: &Path,
+    mode: LaunchMode,
+) -> Result<Command, Box<dyn Error>> {
+    let mut command = Command::new(&shell.executable);
+    command
+        .args(shell.arguments(mode))
+        .env_remove(ELECTRON_RUN_AS_NODE_ENV);
+    for (key, value) in shell_environment(data, shell)? {
         command.env(key, value);
     }
     command
@@ -61,7 +105,10 @@ fn spawn_command(shell: &Path, data: &Path, mode: LaunchMode) -> Result<Command,
     Ok(command)
 }
 
-fn shell_environment(data: &Path) -> Result<Vec<(OsString, OsString)>, Box<dyn Error>> {
+fn shell_environment(
+    data: &Path,
+    shell: &ShellLaunch,
+) -> Result<Vec<(OsString, OsString)>, Box<dyn Error>> {
     let launcher_executable = std::env::current_exe()?.canonicalize()?;
     let mut environment = vec![
         (
@@ -70,6 +117,13 @@ fn shell_environment(data: &Path) -> Result<Vec<(OsString, OsString)>, Box<dyn E
         ),
         (DATA_DIRECTORY_ENV.into(), data.as_os_str().to_owned()),
     ];
+    if let Some(app_dir) = shell
+        .app_dir
+        .as_ref()
+        .filter(|_| !shell.is_stock_electron())
+    {
+        environment.push((SHELL_APP_DIR_ENV.into(), app_dir.as_os_str().to_owned()));
+    }
     if !crate::installation_layout::is_source_checkout_build(&launcher_executable) {
         environment.extend(crate::npm_update_runtime_environment(std::env::vars_os()));
     }
@@ -107,6 +161,7 @@ fn app_bundle(shell: &Path) -> Option<&Path> {
 #[cfg(target_os = "macos")]
 fn launch_services_command(
     bundle: &Path,
+    shell: &ShellLaunch,
     data: &Path,
     mode: LaunchMode,
 ) -> Result<Command, Box<dyn Error>> {
@@ -114,14 +169,18 @@ fn launch_services_command(
     // -n keeps the old semantics of starting a new shell process, which hands off
     // to a running instance itself; -g leaves activation to the shell.
     command.args(["-n", "-g", "-a"]).arg(bundle);
-    for (key, value) in shell_environment(data)? {
+    // `open` may forward its own environment to the app, so it must not carry
+    // the Node-mode switch either.
+    command.env_remove(ELECTRON_RUN_AS_NODE_ENV);
+    for (key, value) in shell_environment(data, shell)? {
         let mut assignment = key;
         assignment.push("=");
         assignment.push(value);
         command.arg("--env").arg(assignment);
     }
-    if let Some(argument) = mode.argument() {
-        command.args(["--args", argument]);
+    let arguments = shell.arguments(mode);
+    if !arguments.is_empty() {
+        command.arg("--args").args(arguments);
     }
     command.stdin(Stdio::null());
     Ok(command)
@@ -146,11 +205,15 @@ impl StartedShell {
     }
 }
 
-fn start(shell: &Path, data: &Path, mode: LaunchMode) -> Result<StartedShell, Box<dyn Error>> {
+fn start(
+    shell: &ShellLaunch,
+    data: &Path,
+    mode: LaunchMode,
+) -> Result<StartedShell, Box<dyn Error>> {
     #[cfg(target_os = "macos")]
-    if let Some(bundle) = app_bundle(shell) {
+    if let Some(bundle) = app_bundle(&shell.executable) {
         let started_after_micros = now_micros();
-        let output = launch_services_command(bundle, data, mode)?.output()?;
+        let output = launch_services_command(bundle, shell, data, mode)?.output()?;
         if !output.status.success() {
             return Err(format!(
                 "LaunchServices could not open the desktop shell ({}): {}",
@@ -177,7 +240,7 @@ fn now_micros() -> u64 {
         })
 }
 
-pub fn spawn(shell: &Path, data: &Path, onboarding: bool) -> Result<(), Box<dyn Error>> {
+pub fn spawn(shell: &ShellLaunch, data: &Path, onboarding: bool) -> Result<(), Box<dyn Error>> {
     let mode = if onboarding {
         LaunchMode::Onboarding
     } else {
@@ -187,7 +250,143 @@ pub fn spawn(shell: &Path, data: &Path, onboarding: bool) -> Result<(), Box<dyn 
     Ok(())
 }
 
-pub fn ensure_tray(shell: &Path, data: &Path) -> Result<(), Box<dyn Error>> {
+/// Starts a desktop shell from the runtime cache and briefly watches for
+/// immediate startup crashes so damaged caches can trigger a one-time repair.
+pub fn spawn_cached(
+    shell: &ShellLaunch,
+    data: &Path,
+    onboarding: bool,
+) -> Result<(), Box<dyn Error>> {
+    spawn_cached_with_window(shell, data, onboarding, CACHED_SPAWN_OBSERVE_WINDOW)
+}
+
+fn spawn_cached_with_window(
+    shell: &ShellLaunch,
+    data: &Path,
+    onboarding: bool,
+    observe_window: Duration,
+) -> Result<(), Box<dyn Error>> {
+    let mode = if onboarding {
+        LaunchMode::Onboarding
+    } else {
+        LaunchMode::Main
+    };
+    let pre_existing_running = running(data).unwrap_or(false);
+    let mut started = start(shell, data, mode)?;
+    observe_cached_start(
+        &mut started,
+        shell,
+        data,
+        pre_existing_running,
+        observe_window,
+    )
+}
+
+fn observe_cached_start(
+    started: &mut StartedShell,
+    shell: &ShellLaunch,
+    data: &Path,
+    pre_existing_running: bool,
+    observe_window: Duration,
+) -> Result<(), Box<dyn Error>> {
+    #[cfg(target_os = "macos")]
+    if matches!(started, StartedShell::LaunchServices { .. }) && pre_existing_running {
+        return Ok(());
+    }
+
+    let deadline = Instant::now() + observe_window;
+    #[cfg(target_os = "macos")]
+    let mut saw_live_launch_services_process = false;
+
+    loop {
+        if has_matching_ready_record(started, shell, data)? {
+            return Ok(());
+        }
+
+        match started {
+            StartedShell::Child(child) => {
+                if let Some(status) = child.try_wait()? {
+                    if !status.success() {
+                        return Err(format!(
+                            "Cached desktop shell exited immediately with {status}"
+                        )
+                        .into());
+                    }
+                    if pre_existing_running || running(data).unwrap_or(false) {
+                        return Ok(());
+                    }
+                    return Err(
+                        "Cached desktop shell exited before a shell instance became ready".into(),
+                    );
+                }
+            }
+            #[cfg(target_os = "macos")]
+            StartedShell::LaunchServices {
+                started_after_micros,
+            } => {
+                if running(data).unwrap_or(false) {
+                    return Ok(());
+                }
+                if let Some(alive) =
+                    launch_services_process_alive(&shell.executable, *started_after_micros)
+                {
+                    if alive {
+                        saw_live_launch_services_process = true;
+                    } else if saw_live_launch_services_process {
+                        if running(data).unwrap_or(false) {
+                            return Ok(());
+                        }
+                        return Err("Cached desktop shell exited before becoming ready".into());
+                    }
+                }
+            }
+        }
+
+        let now = Instant::now();
+        if now >= deadline {
+            #[cfg(target_os = "macos")]
+            if let StartedShell::LaunchServices {
+                started_after_micros,
+            } = started
+            {
+                if running(data).unwrap_or(false) {
+                    return Ok(());
+                }
+                if launch_services_process_alive(&shell.executable, *started_after_micros)
+                    == Some(false)
+                {
+                    return Err("Cached desktop shell exited before becoming ready".into());
+                }
+            }
+            return Ok(());
+        }
+
+        thread::sleep(CACHED_SPAWN_POLL_INTERVAL.min(deadline - now));
+    }
+}
+
+fn has_matching_ready_record(
+    started: &StartedShell,
+    shell: &ShellLaunch,
+    data: &Path,
+) -> Result<bool, Box<dyn Error>> {
+    Ok(read_record(&data.join(READY))?
+        .as_deref()
+        .and_then(live_record)
+        .is_some_and(|(owner, executable)| {
+            is_started_shell(started, &shell.executable, owner, &executable)
+        }))
+}
+
+#[cfg(target_os = "macos")]
+fn launch_services_process_alive(shell: &Path, started_after_micros: u64) -> Option<bool> {
+    let snapshots = codexhost_platform::process_snapshots().ok()?;
+    Some(snapshots.into_iter().any(|process| {
+        process.started_at_micros >= started_after_micros && same_file(&process.executable, shell)
+    }))
+}
+
+pub fn ensure_tray(shell: &ShellLaunch, data: &Path) -> Result<(), Box<dyn Error>> {
     if running(data).unwrap_or(false) {
         return Ok(());
     }
@@ -195,7 +394,7 @@ pub fn ensure_tray(shell: &Path, data: &Path) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-pub fn spawn_for_update(shell: &Path, data: &Path) -> Result<(), Box<dyn Error>> {
+pub fn spawn_for_update(shell: &ShellLaunch, data: &Path) -> Result<(), Box<dyn Error>> {
     // Keep the detached long-lived GUI shell on null stdio so it never retains
     // the Updater's desktop-shell-restart.log handle across its lifetime.
     let mut started = start(shell, data, LaunchMode::Main)?;
@@ -206,13 +405,7 @@ pub fn spawn_for_update(shell: &Path, data: &Path) -> Result<(), Box<dyn Error>>
         {
             return Err(format!("Desktop shell exited before it was ready with {status}").into());
         }
-        if read_record(&data.join(READY))?
-            .as_deref()
-            .and_then(live_record)
-            .is_some_and(|(owner, executable)| {
-                is_started_shell(&started, shell, owner, &executable)
-            })
-        {
+        if has_matching_ready_record(&started, shell, data)? {
             return Ok(());
         }
         if Instant::now() >= deadline {
@@ -227,7 +420,7 @@ pub fn spawn_for_update(shell: &Path, data: &Path) -> Result<(), Box<dyn Error>>
             {
                 // A shell that holds the single-instance lock but never became ready
                 // would absorb every later launch; stop the one this launch started.
-                let _ = stop_launched_instance(data, shell, started_after_micros);
+                let _ = stop_launched_instance(data, &shell.executable, started_after_micros);
             }
             return Err("Desktop shell did not publish its ready record".into());
         }
@@ -304,31 +497,12 @@ fn same_file(left: &Path, right: &Path) -> bool {
     }
 }
 
-fn wait_for_exit(owner: ProcessIdentity, timeout: Duration) -> bool {
-    let deadline = Instant::now() + timeout;
-    while process_instance(owner.id, owner.started_at_micros).is_some() {
-        if Instant::now() >= deadline {
-            return false;
-        }
-        thread::sleep(STOP_POLL);
-    }
-    true
-}
-
+/// Stops the shell's main process and its renderer, GPU, utility and crash
+/// reporter helpers: a graceful request first, then a forced kill of whatever
+/// is still running after the grace period.
 fn stop_instance(owner: ProcessIdentity) -> Result<(), Box<dyn Error>> {
-    terminate_process_identity(&owner, false)?;
-    if wait_for_exit(owner, STOP_GRACE) {
-        return Ok(());
-    }
-    // Windows uses exact-instance TerminateProcess for the first request.
-    #[cfg(unix)]
-    {
-        terminate_process_identity(&owner, true)?;
-        if wait_for_exit(owner, STOP_GRACE) {
-            return Ok(());
-        }
-    }
-    Err("Desktop shell shutdown timed out".into())
+    terminate_process_tree(&owner, STOP_GRACE)
+        .map_err(|error| format!("Desktop shell shutdown failed: {error}").into())
 }
 
 fn read_record(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
@@ -458,6 +632,59 @@ mod tests {
         fs::remove_dir_all(data).unwrap();
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn stop_terminates_helpers_that_outlive_the_main_process() {
+        use std::io::{BufRead, BufReader};
+
+        let data =
+            std::env::temp_dir().join(format!("codexhost-shell-tree-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&data);
+        fs::create_dir(&data).unwrap();
+        // The main process exits on TERM; its helpers ignore TERM like a hung
+        // renderer and must be force-killed.
+        let mut shell = Command::new("/bin/sh")
+            .args([
+                "-c",
+                "(trap '' TERM; exec /bin/sleep 30) & (trap '' TERM; exec /bin/sleep 30) & \
+                 trap 'exit 0' TERM; echo ready; wait",
+            ])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut ready = String::new();
+        BufReader::new(shell.stdout.take().unwrap())
+            .read_line(&mut ready)
+            .unwrap();
+        let owner = codexhost_platform::process_snapshot(shell.id()).unwrap();
+        let identity = codexhost_platform::process_identity(owner.id).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let helpers = loop {
+            let tree = codexhost_platform::process_tree(&identity)
+                .unwrap()
+                .unwrap();
+            if tree.len() >= 3 || Instant::now() > deadline {
+                break tree[1..].to_vec();
+            }
+            thread::sleep(Duration::from_millis(25));
+        };
+        assert_eq!(helpers.len(), 2);
+        let record = ReadyOwner {
+            pid: owner.id,
+            started_at_micros: owner.started_at_micros,
+            executable: owner.executable,
+            version: "0.57.0".into(),
+        };
+        fs::write(data.join(READY), serde_json::to_vec(&record).unwrap()).unwrap();
+        let reaper = thread::spawn(move || shell.wait().unwrap());
+        assert!(stop(&data).unwrap());
+        reaper.join().unwrap();
+        for helper in helpers {
+            assert!(process_instance(helper.id, helper.started_at_micros).is_none());
+        }
+        fs::remove_dir_all(data).unwrap();
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn bundled_macos_shell_launches_through_launch_services() {
@@ -474,9 +701,13 @@ mod tests {
             None
         );
 
-        let command =
-            launch_services_command(bundle, Path::new("/tmp/data"), LaunchMode::Onboarding)
-                .unwrap();
+        let command = launch_services_command(
+            bundle,
+            &ShellLaunch::bundled(shell.into()),
+            Path::new("/tmp/data"),
+            LaunchMode::Onboarding,
+        )
+        .unwrap();
         assert_eq!(command.get_program(), "/usr/bin/open");
         let args = command
             .get_args()
@@ -492,13 +723,67 @@ mod tests {
         }));
         assert_eq!(&args[args.len() - 2..], ["--args", "--onboarding"]);
 
-        let tray_command =
-            launch_services_command(bundle, Path::new("/tmp/data"), LaunchMode::Tray).unwrap();
+        let tray_command = launch_services_command(
+            bundle,
+            &ShellLaunch::bundled(shell.into()),
+            Path::new("/tmp/data"),
+            LaunchMode::Tray,
+        )
+        .unwrap();
         let tray_args = tray_command
             .get_args()
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect::<Vec<_>>();
         assert_eq!(&tray_args[tray_args.len() - 2..], ["--args", "--tray"]);
+        assert!(
+            tray_command
+                .get_envs()
+                .any(|(key, value)| key == ELECTRON_RUN_AS_NODE_ENV && value.is_none())
+        );
+
+        // npm skeleton: the shell code arrives through the environment.
+        let npm = ShellLaunch {
+            executable: shell.into(),
+            app_dir: Some("/pkg/app/desktop-shell".into()),
+        };
+        let npm_args = launch_services_command(bundle, &npm, Path::new("/d"), LaunchMode::Main)
+            .unwrap()
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        assert!(
+            npm_args
+                .windows(2)
+                .any(|pair| pair == ["--env", "CODEXHOST_SHELL_APP_DIR=/pkg/app/desktop-shell"])
+        );
+        assert!(!npm_args.contains(&"--args".to_owned()));
+
+        // Development Electron: the app directory precedes the mode flag.
+        let electron =
+            Path::new("/repo/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron");
+        let development = ShellLaunch {
+            executable: electron.into(),
+            app_dir: Some("/repo/apps/desktop-shell".into()),
+        };
+        let dev_args = launch_services_command(
+            app_bundle(electron).unwrap(),
+            &development,
+            Path::new("/d"),
+            LaunchMode::Onboarding,
+        )
+        .unwrap()
+        .get_args()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect::<Vec<_>>();
+        assert_eq!(
+            &dev_args[dev_args.len() - 3..],
+            ["--args", "/repo/apps/desktop-shell", "--onboarding"]
+        );
+        assert!(
+            !dev_args
+                .iter()
+                .any(|arg| arg.starts_with("CODEXHOST_SHELL_APP_DIR="))
+        );
     }
 
     #[cfg(target_os = "macos")]
@@ -544,8 +829,12 @@ mod tests {
         const MARKER: &str = "CODEXHOST_TEST_DESKTOP_SHELL_MACOS_PATH";
         if let Some(root) = std::env::var_os(MARKER) {
             let root = PathBuf::from(root);
-            let command =
-                spawn_command(&root.join("codexhost-shell"), &root, LaunchMode::Main).unwrap();
+            let command = spawn_command(
+                &ShellLaunch::bundled(root.join("codexhost-shell")),
+                &root,
+                LaunchMode::Main,
+            )
+            .unwrap();
             let path = command
                 .get_envs()
                 .find_map(|(key, value)| (key == "PATH").then_some(value))
@@ -593,7 +882,7 @@ mod tests {
             std::env::temp_dir().join(format!("codexhost-shell-tray-mode-{}", std::process::id()));
         let _ = fs::remove_dir_all(&data);
         fs::create_dir_all(&data).unwrap();
-        let missing_shell = data.join("missing-codexhost-shell");
+        let missing_shell = ShellLaunch::bundled(data.join("missing-codexhost-shell"));
 
         for (mode, expected) in [
             (LaunchMode::Main, Vec::<&str>::new()),
@@ -606,7 +895,40 @@ mod tests {
                 .map(|arg| arg.to_string_lossy().into_owned())
                 .collect::<Vec<_>>();
             assert_eq!(args, expected);
+            assert!(
+                command
+                    .get_envs()
+                    .any(|(key, value)| key == ELECTRON_RUN_AS_NODE_ENV && value.is_none()),
+                "an inherited ELECTRON_RUN_AS_NODE must be removed"
+            );
         }
+
+        let app = data.join("app/desktop-shell");
+        let environment = |command: &Command| {
+            command
+                .get_envs()
+                .find_map(|(key, value)| (key == SHELL_APP_DIR_ENV).then_some(value))
+                .flatten()
+                .map(ToOwned::to_owned)
+        };
+        let skeleton = ShellLaunch {
+            executable: data.join("codexhost-shell"),
+            app_dir: Some(app.clone()),
+        };
+        let command = spawn_command(&skeleton, &data, LaunchMode::Tray).unwrap();
+        assert_eq!(command.get_args().collect::<Vec<_>>(), ["--tray"]);
+        assert_eq!(environment(&command), Some(app.clone().into_os_string()));
+
+        let electron = ShellLaunch {
+            executable: data.join(format!("electron{}", std::env::consts::EXE_SUFFIX)),
+            app_dir: Some(app.clone()),
+        };
+        let command = spawn_command(&electron, &data, LaunchMode::Onboarding).unwrap();
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            [app.as_os_str(), std::ffi::OsStr::new("--onboarding")]
+        );
+        assert_eq!(environment(&command), None);
 
         let current = codexhost_platform::process_snapshot(std::process::id()).unwrap();
         let record = ReadyOwner {
@@ -618,6 +940,71 @@ mod tests {
         fs::write(data.join(READY), serde_json::to_vec(&record).unwrap()).unwrap();
         // A live ready record must short-circuit before spawning `missing_shell`.
         ensure_tray(&missing_shell, &data).unwrap();
+        fs::remove_dir_all(&data).unwrap();
+    }
+
+    #[cfg(unix)]
+    fn write_fake_shell_script(path: &Path, body: &str) {
+        use std::os::unix::fs::PermissionsExt;
+
+        fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn spawn_cached_detects_early_exit_and_allows_single_instance_handoff_or_slow_start() {
+        let data = std::env::temp_dir().join(format!(
+            "codexhost-shell-cached-observe-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&data);
+        fs::create_dir_all(&data).unwrap();
+
+        // 1. Non-zero early exit fails promptly.
+        let crash_script = data.join("crash-shell.sh");
+        write_fake_shell_script(&crash_script, "exit 17");
+        let start = Instant::now();
+        let err = spawn_cached(&ShellLaunch::bundled(crash_script), &data, false).unwrap_err();
+        assert!(err.to_string().contains("exited immediately"));
+        assert!(start.elapsed() < Duration::from_secs(2));
+
+        // 2. Zero exit with no running shell instance is treated as abnormal early exit.
+        let silent_exit_script = data.join("silent-exit-shell.sh");
+        write_fake_shell_script(&silent_exit_script, "exit 0");
+        let err = spawn_cached(
+            &ShellLaunch::bundled(silent_exit_script.clone()),
+            &data,
+            false,
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("exited before a shell instance became ready")
+        );
+
+        // 3. Slow cold start still alive past the short window succeeds without killing the child.
+        let slow_script = data.join("slow-shell.sh");
+        write_fake_shell_script(&slow_script, "sleep 0.4");
+        spawn_cached_with_window(
+            &ShellLaunch::bundled(slow_script),
+            &data,
+            false,
+            Duration::from_millis(120),
+        )
+        .unwrap();
+
+        // 4. Zero exit with an existing live ready record is a normal single-instance handoff.
+        let current = codexhost_platform::process_snapshot(std::process::id()).unwrap();
+        let record = ReadyOwner {
+            pid: current.id,
+            started_at_micros: current.started_at_micros,
+            executable: current.executable,
+            version: env!("CARGO_PKG_VERSION").into(),
+        };
+        fs::write(data.join(READY), serde_json::to_vec(&record).unwrap()).unwrap();
+        spawn_cached(&ShellLaunch::bundled(silent_exit_script), &data, false).unwrap();
+
         fs::remove_dir_all(&data).unwrap();
     }
 }

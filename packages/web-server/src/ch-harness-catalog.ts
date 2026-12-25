@@ -140,13 +140,13 @@ export class ChHarnessCatalog {
           this.pluginsGeneration += 1;
           this.plugins = undefined;
           this.pluginsEpoch = undefined;
+          this.inspections.clear();
+          this.resolvedInspections.clear();
+          this.timedOutInspections.clear();
+          this.pendingRefreshes.clear();
+          this.refreshing.clear();
+          this.events.emit("codexhost/harness-inspection-changed");
         }
-        this.inspections.clear();
-        this.resolvedInspections.clear();
-        this.timedOutInspections.clear();
-        this.pendingRefreshes.clear();
-        this.refreshing.clear();
-        this.events.emit("codexhost/harness-inspection-changed");
       }
     });
   }
@@ -511,7 +511,7 @@ export class ChHarnessCatalog {
     projectHarnessId?: string,
   ) {
     const shouldRefresh = (id: string) => refresh && (harnessId === undefined || harnessId === id);
-    const pluginValues = await Promise.all(
+    const pluginsPromise = Promise.all(
       plugins.map(async ({ id, name, links }) => ({
         id,
         name,
@@ -523,6 +523,11 @@ export class ChHarnessCatalog {
         ),
       })),
     );
+    const codexPromise =
+      this.restrictTo === undefined || this.restrictTo.has("codex")
+        ? this.inspectForModels("codex", "Codex", shouldRefresh("codex"))
+        : Promise.resolve(undefined);
+    const [pluginValues, codexInspection] = await Promise.all([pluginsPromise, codexPromise]);
     const values = pluginValues.filter(
       (
         value,
@@ -533,15 +538,13 @@ export class ChHarnessCatalog {
         inspection: HarnessInspection;
       } => value.inspection !== undefined,
     );
-    if (this.restrictTo === undefined || this.restrictTo.has("codex")) {
-      const inspection = await this.inspectForModels("codex", "Codex", shouldRefresh("codex"));
-      if (inspection)
-        values.unshift({
-          id: harnessIdSchema.parse("codex"),
-          name: "Codex",
-          links: undefined,
-          inspection,
-        });
+    if (codexInspection) {
+      values.unshift({
+        id: harnessIdSchema.parse("codex"),
+        name: "Codex",
+        links: undefined,
+        inspection: codexInspection,
+      });
     }
     const groups = values.flatMap(({ id, name, inspection }) =>
       inspection.status === "ready"

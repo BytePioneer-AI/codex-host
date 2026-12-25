@@ -14,10 +14,23 @@ pub struct InstalledResources {
     pub renderer_extension: PathBuf,
     pub console_server: PathBuf,
     pub desktop_shell: Option<PathBuf>,
+    /// Shell code handed to a runtime that does not carry its own: the npm
+    /// package's `app/desktop-shell` or the checkout's `apps/desktop-shell`.
+    /// `None` when `desktop_shell` is a bundled shell with built-in code.
+    pub desktop_shell_app_dir: Option<PathBuf>,
+    /// The npm package's `app/desktop-shell-runtime.json`.
+    pub desktop_shell_runtime_manifest: Option<PathBuf>,
     pub screenshot_helper: Option<PathBuf>,
 }
 
 impl InstalledResources {
+    /// A desktop shell is bundled, or an npm package can install its runtime.
+    pub fn desktop_shell_available(&self) -> bool {
+        self.desktop_shell.is_some()
+            || (self.desktop_shell_app_dir.is_some()
+                && self.desktop_shell_runtime_manifest.is_some())
+    }
+
     pub fn from_current_executable() -> Result<Self, String> {
         let executable = env::current_exe()
             .map_err(|error| format!("cannot locate the codexhost executable: {error}"))?;
@@ -48,6 +61,7 @@ impl InstalledResources {
         };
         if let Some(path) = shell_override.filter(|path| path.is_absolute() && path.is_file()) {
             resources.desktop_shell = Some(path);
+            resources.desktop_shell_app_dir = shell_app_directory(executable);
         }
         Ok(resources)
     }
@@ -84,12 +98,24 @@ impl InstalledResources {
             macos_bundle
                 .then(|| installation_root.join("Helpers/CodexHost.app/Contents/MacOS/CodexHost")),
             Some(resource_root.join("libexec/CodexHost.app/Contents/MacOS/CodexHost")),
+            Some(
+                resource_root
+                    .join("libexec/codexhost-shell")
+                    .join(&shell_name),
+            ),
             Some(resource_root.join("libexec").join(&shell_name)),
             Some(bin.join(shell_name)),
         ]
         .into_iter()
         .flatten()
         .find(|path| path.is_file());
+        let desktop_shell_app_dir = desktop_shell
+            .is_none()
+            .then(|| resource_root.join("app/desktop-shell"))
+            .filter(|path| path.is_dir());
+        let desktop_shell_runtime_manifest =
+            Some(resource_root.join(codexhost_platform::RUNTIME_MANIFEST_RELATIVE))
+                .filter(|path| path.is_file());
 
         Ok(Self {
             shim: resource_root
@@ -104,6 +130,8 @@ impl InstalledResources {
             renderer_extension: resource_root.join("app/renderer-extension.js"),
             console_server: resource_root.join("app/console-server.mjs"),
             desktop_shell,
+            desktop_shell_app_dir,
+            desktop_shell_runtime_manifest,
             screenshot_helper: cfg!(target_os = "windows")
                 .then(|| resource_root.join("libexec/codexhost-screenshot.exe")),
         })
@@ -114,16 +142,16 @@ impl InstalledResources {
         let executable_suffix = env::consts::EXE_SUFFIX;
 
         let shell_name = format!("codexhost-shell{executable_suffix}");
-        let profile = build_directory.file_name()?;
-        let desktop_shell = [
-            build_directory.join(&shell_name),
-            repository_root
-                .join("apps/desktop-shell/src-tauri/target")
-                .join(profile)
-                .join(&shell_name),
-        ]
-        .into_iter()
-        .find(|path| path.is_file());
+        let shell_app = repository_root.join("apps/desktop-shell");
+        let development_electron = shell_app.join(DEVELOPMENT_ELECTRON);
+        let (desktop_shell, desktop_shell_app_dir) = if development_electron.is_file() {
+            (Some(development_electron), Some(shell_app))
+        } else {
+            let shell = [build_directory.join(&shell_name)]
+                .into_iter()
+                .find(|path| path.is_file());
+            (shell, None)
+        };
         let packed_web_runtime =
             repository_root.join("packages/web-server/dist/codexhost-web/app/server.mjs");
         let web_runtime = if packed_web_runtime.is_file() {
@@ -142,10 +170,41 @@ impl InstalledResources {
                 .join("packages/renderer-extension/dist/production.js"),
             console_server: repository_root.join("packages/console-server/dist/main.js"),
             desktop_shell,
+            desktop_shell_app_dir,
+            desktop_shell_runtime_manifest: None,
             screenshot_helper: cfg!(target_os = "windows")
                 .then(|| build_directory.join("codexhost-screenshot.exe")),
         })
     }
+}
+
+/// The local Electron that `npm install` places in `apps/desktop-shell`.
+const DEVELOPMENT_ELECTRON: &str = if cfg!(target_os = "macos") {
+    "node_modules/electron/dist/Electron.app/Contents/MacOS/Electron"
+} else if cfg!(target_os = "windows") {
+    "node_modules/electron/dist/electron.exe"
+} else {
+    "node_modules/electron/dist/electron"
+};
+
+/// Shell code for an overriding shell executable: the checkout's
+/// `apps/desktop-shell` or the installation's `app/desktop-shell`.
+fn shell_app_directory(executable: &Path) -> Option<PathBuf> {
+    let directory = match source_checkout_layout(executable) {
+        Some((repository_root, _)) => repository_root.join("apps/desktop-shell"),
+        None => {
+            let executable_directory = executable.parent()?;
+            let installation_root = executable_directory.parent()?;
+            if executable_directory.file_name() == Some(OsStr::new("MacOS"))
+                && installation_root.file_name() == Some(OsStr::new("Contents"))
+            {
+                installation_root.join("Resources/app/desktop-shell")
+            } else {
+                installation_root.join("app/desktop-shell")
+            }
+        }
+    };
+    directory.is_dir().then_some(directory)
 }
 
 pub fn is_source_checkout_build(executable: &Path) -> bool {
@@ -229,6 +288,8 @@ mod tests {
                 renderer_extension: root.join("app/renderer-extension.js"),
                 console_server: root.join("app/console-server.mjs"),
                 desktop_shell: None,
+                desktop_shell_app_dir: None,
+                desktop_shell_runtime_manifest: None,
                 screenshot_helper: cfg!(target_os = "windows")
                     .then(|| root.join("libexec/codexhost-screenshot.exe")),
             }
@@ -270,6 +331,8 @@ mod tests {
                 renderer_extension: root.join("packages/renderer-extension/dist/production.js"),
                 console_server: root.join("packages/console-server/dist/main.js"),
                 desktop_shell: None,
+                desktop_shell_app_dir: None,
+                desktop_shell_runtime_manifest: None,
                 screenshot_helper: cfg!(target_os = "windows")
                     .then(|| root.join("target/debug/codexhost-screenshot.exe")),
             }
@@ -320,6 +383,10 @@ mod tests {
             ("install/bin", format!("install/libexec/{shell}")),
             (
                 "install/bin",
+                format!("install/libexec/codexhost-shell/{shell}"),
+            ),
+            (
+                "install/bin",
                 "install/libexec/CodexHost.app/Contents/MacOS/CodexHost".to_string(),
             ),
             (
@@ -359,31 +426,93 @@ mod tests {
     }
 
     #[test]
-    fn finds_shell_in_the_tauri_workspace_after_checking_the_launcher_build_directory() {
+    fn finds_shell_in_the_launcher_build_directory_when_dev_electron_is_absent() {
         use std::fs;
 
-        let root = env::temp_dir().join(format!("codexhost-shell-tauri-{}", std::process::id()));
+        let root = env::temp_dir().join(format!("codexhost-shell-dev-{}", std::process::id()));
         let shell = format!("codexhost-shell{}", env::consts::EXE_SUFFIX);
         for profile in ["debug", "release"] {
             let build = root.join("target").join(profile);
             let launcher = build.join("codexhost");
             let sibling = build.join(&shell);
-            let tauri_shell = root
-                .join("apps/desktop-shell/src-tauri/target")
-                .join(profile)
-                .join(&shell);
-            fs::create_dir_all(tauri_shell.parent().unwrap()).unwrap();
-            fs::write(&tauri_shell, "fixture").unwrap();
+            fs::create_dir_all(&build).unwrap();
             let locate = || {
                 InstalledResources::from_source_checkout(&launcher)
                     .unwrap()
                     .desktop_shell
             };
-            assert_eq!(locate(), Some(tauri_shell));
-            fs::create_dir_all(build).unwrap();
+            assert_eq!(locate(), None);
             fs::write(&sibling, "fixture").unwrap();
             assert_eq!(locate(), Some(sibling));
         }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn npm_layout_offers_the_runtime_manifest_and_shell_code_until_a_shell_is_bundled() {
+        use std::fs;
+
+        let root = env::temp_dir().join(format!("codexhost-npm-shell-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let launcher = root.join("bin/codexhost");
+        let manifest = root.join("app/desktop-shell-runtime.json");
+        let app = root.join("app/desktop-shell");
+        fs::create_dir_all(&app).unwrap();
+        fs::write(&manifest, "{}").unwrap();
+        let locate = |shell_override| {
+            InstalledResources::from_executable_with_shell_override(&launcher, shell_override)
+                .unwrap()
+        };
+        let npm = locate(None);
+        assert_eq!(npm.desktop_shell, None);
+        assert_eq!(npm.desktop_shell_app_dir, Some(app.clone()));
+        assert_eq!(npm.desktop_shell_runtime_manifest, Some(manifest.clone()));
+        assert!(npm.desktop_shell_available());
+
+        // A cached skeleton passed as an override still receives the shell code.
+        let cached = root.join("cache/codexhost-shell");
+        fs::create_dir_all(cached.parent().unwrap()).unwrap();
+        fs::write(&cached, "fixture").unwrap();
+        let overridden = locate(Some(cached.clone()));
+        assert_eq!(overridden.desktop_shell, Some(cached));
+        assert_eq!(overridden.desktop_shell_app_dir, Some(app));
+
+        let bundled = root
+            .join("libexec/codexhost-shell")
+            .join(format!("codexhost-shell{}", env::consts::EXE_SUFFIX));
+        fs::create_dir_all(bundled.parent().unwrap()).unwrap();
+        fs::write(&bundled, "fixture").unwrap();
+        let installer = locate(None);
+        assert_eq!(installer.desktop_shell, Some(bundled));
+        assert_eq!(installer.desktop_shell_app_dir, None);
+        fs::remove_file(&manifest).unwrap();
+        fs::remove_dir_all(root.join("libexec")).unwrap();
+        assert!(!locate(None).desktop_shell_available());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn source_checkout_prefers_the_development_electron_with_the_shell_app_directory() {
+        use std::fs;
+
+        let root = env::temp_dir().join(format!("codexhost-dev-electron-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let launcher = root.join("target/debug/codexhost");
+        let legacy = root
+            .join("target/debug")
+            .join(format!("codexhost-shell{}", env::consts::EXE_SUFFIX));
+        fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+        fs::write(&legacy, "fixture").unwrap();
+        let source = || InstalledResources::from_source_checkout(&launcher).unwrap();
+        assert_eq!(source().desktop_shell, Some(legacy));
+        assert_eq!(source().desktop_shell_app_dir, None);
+
+        let app = root.join("apps/desktop-shell");
+        let electron = app.join(super::DEVELOPMENT_ELECTRON);
+        fs::create_dir_all(electron.parent().unwrap()).unwrap();
+        fs::write(&electron, "fixture").unwrap();
+        assert_eq!(source().desktop_shell, Some(electron));
+        assert_eq!(source().desktop_shell_app_dir, Some(app));
         fs::remove_dir_all(root).unwrap();
     }
 

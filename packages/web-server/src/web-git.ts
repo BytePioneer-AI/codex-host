@@ -693,11 +693,17 @@ export class WebGit {
             "core.fsmonitor=false",
             "-c",
             "core.quotepath=false",
+            // Otherwise `log` and `show` print the signature check in front of each record.
+            "-c",
+            "log.showSignature=false",
             "-C",
             repoRoot,
           ]
         : ["-c", "core.fsmonitor=false", "-c", "core.quotepath=false", "-C", repoRoot];
-    const fullArgs = [...prefix, ...args];
+    // Git reads paths as patterns: `app/[slug]/page.tsx` would also select `app/u/page.tsx`.
+    // Only with paths: under this option `stash push -u` without paths leaves untracked files behind.
+    const literalPaths = args.includes("--") ? ["--literal-pathspecs"] : [];
+    const fullArgs = [...literalPaths, ...prefix, ...args];
     const timeoutMs = options.timeoutMs ?? this.readTimeoutMs;
     const maxBuffer = options.maxBuffer ?? DEFAULT_METADATA_MAX_BUFFER;
 

@@ -140,7 +140,7 @@ export class ChThreadRewind {
     seq: number;
     displayed: ChThreadHistory | undefined;
     read: () => Promise<ChThreadHistory>;
-    reconcile: (confirmedRewind: boolean) => Promise<void>;
+    reconcile: (confirmedRewind: boolean, historyMayHaveChanged?: boolean) => Promise<void>;
     interruptTimeoutMs?: number | undefined;
     interruptPollMs?: number | undefined;
     busyRetryTimeoutMs?: number | undefined;
@@ -188,7 +188,7 @@ export class ChThreadRewind {
         throw new Error("The rewind boundary changed. Reopen the conversation.");
 
       const targetTurnIndex = view.thread.turns.findIndex((turn) => turn.id === confirmed.turnId);
-      const expectedSuffix =
+      let expectedSuffix =
         targetTurnIndex < 0
           ? null
           : view.thread.turns.slice(targetTurnIndex).map((turn) => turn.id);
@@ -252,12 +252,20 @@ export class ChThreadRewind {
           expectedSuffix &&
           !sameTurnIds(currentSuffix.turnIds, expectedSuffix)
         ) {
-          return {
-            status: "rejected",
-            interrupted: true,
-            message:
-              "Conversation history changed while stopping the active reply. History was not changed; review current history and try again.",
-          };
+          const droppedUncommittedActiveTurn =
+            expectedSuffix.length > 1 &&
+            expectedSuffix.at(-1) === activeTurnId &&
+            sameTurnIds(currentSuffix.turnIds, expectedSuffix.slice(0, -1));
+          if (droppedUncommittedActiveTurn) {
+            expectedSuffix = currentSuffix.turnIds;
+          } else {
+            return {
+              status: "rejected",
+              interrupted: true,
+              message:
+                "Conversation history changed while stopping the active reply. History was not changed; review current history and try again.",
+            };
+          }
         }
       }
 
@@ -367,7 +375,10 @@ export class ChThreadRewind {
       };
     } finally {
       this.busy.delete(threadId);
-      if (needsReconcile) await input.reconcile(confirmedRewind).catch(() => undefined);
+      if (needsReconcile)
+        await input
+          .reconcile(confirmedRewind, confirmedRewind || dispatched || interrupted)
+          .catch(() => undefined);
     }
   }
 }

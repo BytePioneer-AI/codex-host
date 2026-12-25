@@ -144,6 +144,8 @@ async function synchronizeCargoLock(root, version) {
   return workspacePackageNames;
 }
 
+const DESKTOP_SHELL_PACKAGE_JSON = "apps/desktop-shell/package.json";
+const DESKTOP_SHELL_PACKAGE_LOCK = "apps/desktop-shell/package-lock.json";
 const DESKTOP_SHELL_CARGO_TOML = "apps/desktop-shell/src-tauri/Cargo.toml";
 const DESKTOP_SHELL_CARGO_LOCK = "apps/desktop-shell/src-tauri/Cargo.lock";
 const DESKTOP_SHELL_TAURI_CONF = "apps/desktop-shell/src-tauri/tauri.conf.json";
@@ -164,16 +166,23 @@ export async function prepareReleaseVersion({ version, root = repositoryRoot }) 
   const lockPath = path.join(root, "package-lock.json");
   const cargoManifestPath = path.join(root, "Cargo.toml");
   const cargoLockPath = path.join(root, "Cargo.lock");
+  const shellPackagePath = path.join(root, DESKTOP_SHELL_PACKAGE_JSON);
+  const shellPackageLockPath = path.join(root, DESKTOP_SHELL_PACKAGE_LOCK);
   const shellCargoPath = path.join(root, DESKTOP_SHELL_CARGO_TOML);
   const shellLockPath = path.join(root, DESKTOP_SHELL_CARGO_LOCK);
   const shellTauriConfPath = path.join(root, DESKTOP_SHELL_TAURI_CONF);
-  const hasDesktopShell = existsSync(shellCargoPath);
+  const hasDesktopShellPackage = existsSync(shellPackagePath);
+  const hasDesktopShellPackageLock = hasDesktopShellPackage && existsSync(shellPackageLockPath);
+  const hasLegacyTauriShell =
+    existsSync(shellCargoPath) && existsSync(shellLockPath) && existsSync(shellTauriConfPath);
 
   const [
     packageSource,
     lockSource,
     cargoManifestSource,
     cargoLockSource,
+    shellPackageSource,
+    shellPackageLockSource,
     shellCargoSource,
     shellLockSource,
     shellTauriConfSource,
@@ -182,9 +191,11 @@ export async function prepareReleaseVersion({ version, root = repositoryRoot }) 
     readFile(lockPath, "utf8"),
     readFile(cargoManifestPath, "utf8"),
     readFile(cargoLockPath, "utf8"),
-    hasDesktopShell ? readFile(shellCargoPath, "utf8") : Promise.resolve(null),
-    hasDesktopShell ? readFile(shellLockPath, "utf8") : Promise.resolve(null),
-    hasDesktopShell ? readFile(shellTauriConfPath, "utf8") : Promise.resolve(null),
+    hasDesktopShellPackage ? readFile(shellPackagePath, "utf8") : Promise.resolve(null),
+    hasDesktopShellPackageLock ? readFile(shellPackageLockPath, "utf8") : Promise.resolve(null),
+    hasLegacyTauriShell ? readFile(shellCargoPath, "utf8") : Promise.resolve(null),
+    hasLegacyTauriShell ? readFile(shellLockPath, "utf8") : Promise.resolve(null),
+    hasLegacyTauriShell ? readFile(shellTauriConfPath, "utf8") : Promise.resolve(null),
   ]);
   const manifest = parseJson(packageSource, "package.json");
   const lockfile = parseJson(lockSource, "package-lock.json");
@@ -207,9 +218,25 @@ export async function prepareReleaseVersion({ version, root = repositoryRoot }) 
   const nextLockSource = `${JSON.stringify(lockfile, null, 2)}\n`;
   const nextCargoManifestSource = updateCargoWorkspaceVersion(cargoManifestSource, releaseVersion);
 
+  let nextShellPackageSource = null;
+  let nextShellPackageLockSource = null;
+  if (hasDesktopShellPackage) {
+    const shellManifest = parseJson(shellPackageSource, DESKTOP_SHELL_PACKAGE_JSON);
+    shellManifest.version = releaseVersion;
+    nextShellPackageSource = `${JSON.stringify(shellManifest, null, 2)}\n`;
+    if (hasDesktopShellPackageLock) {
+      const shellPkgLock = parseJson(shellPackageLockSource, DESKTOP_SHELL_PACKAGE_LOCK);
+      shellPkgLock.version = releaseVersion;
+      if (shellPkgLock.packages?.[""] && typeof shellPkgLock.packages[""] === "object") {
+        shellPkgLock.packages[""].version = releaseVersion;
+      }
+      nextShellPackageLockSource = `${JSON.stringify(shellPkgLock, null, 2)}\n`;
+    }
+  }
+
   let nextShellCargoSource = null;
   let nextShellTauriConfSource = null;
-  if (hasDesktopShell) {
+  if (hasLegacyTauriShell) {
     nextShellCargoSource = updateCargoPackageVersion(shellCargoSource, releaseVersion);
     const tauriConf = parseJson(shellTauriConfSource, DESKTOP_SHELL_TAURI_CONF);
     tauriConf.version = releaseVersion;
@@ -221,7 +248,13 @@ export async function prepareReleaseVersion({ version, root = repositoryRoot }) 
       writeFile(packagePath, nextPackageSource, "utf8"),
       writeFile(lockPath, nextLockSource, "utf8"),
       writeFile(cargoManifestPath, nextCargoManifestSource, "utf8"),
-      ...(hasDesktopShell
+      ...(hasDesktopShellPackage
+        ? [writeFile(shellPackagePath, nextShellPackageSource, "utf8")]
+        : []),
+      ...(hasDesktopShellPackageLock
+        ? [writeFile(shellPackageLockPath, nextShellPackageLockSource, "utf8")]
+        : []),
+      ...(hasLegacyTauriShell
         ? [
             writeFile(shellCargoPath, nextShellCargoSource, "utf8"),
             writeFile(shellTauriConfPath, nextShellTauriConfSource, "utf8"),
@@ -229,7 +262,7 @@ export async function prepareReleaseVersion({ version, root = repositoryRoot }) 
         : []),
     ]);
     const workspacePackageNames = await synchronizeCargoLock(root, releaseVersion);
-    if (hasDesktopShell) {
+    if (hasLegacyTauriShell) {
       const presentNames = lockfilePackageNames(shellLockSource);
       const shellLockTargetNames = new Set(["codexhost-shell"]);
       for (const name of workspacePackageNames) {
@@ -250,7 +283,11 @@ export async function prepareReleaseVersion({ version, root = repositoryRoot }) 
       writeFile(lockPath, lockSource, "utf8"),
       writeFile(cargoManifestPath, cargoManifestSource, "utf8"),
       writeFile(cargoLockPath, cargoLockSource, "utf8"),
-      ...(hasDesktopShell
+      ...(hasDesktopShellPackage ? [writeFile(shellPackagePath, shellPackageSource, "utf8")] : []),
+      ...(hasDesktopShellPackageLock
+        ? [writeFile(shellPackageLockPath, shellPackageLockSource, "utf8")]
+        : []),
+      ...(hasLegacyTauriShell
         ? [
             writeFile(shellCargoPath, shellCargoSource, "utf8"),
             writeFile(shellLockPath, shellLockSource, "utf8"),
@@ -265,19 +302,25 @@ export async function prepareReleaseVersion({ version, root = repositoryRoot }) 
   }
 
   const nextCargoLockSource = await readFile(cargoLockPath, "utf8");
-  const nextShellLockSource = hasDesktopShell ? await readFile(shellLockPath, "utf8") : null;
+  const nextShellLockSource = hasLegacyTauriShell ? await readFile(shellLockPath, "utf8") : null;
   const changedFiles = [
     ...(nextPackageSource !== packageSource ? ["package.json"] : []),
     ...(nextLockSource !== lockSource ? ["package-lock.json"] : []),
     ...(nextCargoManifestSource !== cargoManifestSource ? ["Cargo.toml"] : []),
     ...(nextCargoLockSource !== cargoLockSource ? ["Cargo.lock"] : []),
-    ...(hasDesktopShell && nextShellCargoSource !== shellCargoSource
+    ...(hasDesktopShellPackage && nextShellPackageSource !== shellPackageSource
+      ? [DESKTOP_SHELL_PACKAGE_JSON]
+      : []),
+    ...(hasDesktopShellPackageLock && nextShellPackageLockSource !== shellPackageLockSource
+      ? [DESKTOP_SHELL_PACKAGE_LOCK]
+      : []),
+    ...(hasLegacyTauriShell && nextShellCargoSource !== shellCargoSource
       ? [DESKTOP_SHELL_CARGO_TOML]
       : []),
-    ...(hasDesktopShell && nextShellLockSource !== shellLockSource
+    ...(hasLegacyTauriShell && nextShellLockSource !== shellLockSource
       ? [DESKTOP_SHELL_CARGO_LOCK]
       : []),
-    ...(hasDesktopShell && nextShellTauriConfSource !== shellTauriConfSource
+    ...(hasLegacyTauriShell && nextShellTauriConfSource !== shellTauriConfSource
       ? [DESKTOP_SHELL_TAURI_CONF]
       : []),
   ];

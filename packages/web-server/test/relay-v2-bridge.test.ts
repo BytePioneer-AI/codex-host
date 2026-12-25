@@ -76,6 +76,7 @@ import {
   type MuxFrame,
   type RelayV2Cipher,
 } from "../src/remote-relay-v2/crypto.ts";
+import { isSafeRelativeBridgePath } from "../src/remote-relay-v2/bridge.ts";
 import {
   buildRelayV2RegisterSignBytes,
   buildRelayV2StandbySignBytes,
@@ -3253,4 +3254,143 @@ it("keeps retrying session resume after a failed on-demand dial and fires keepal
     collected += decoder.decode(chunk.value, { stream: true });
   }
   assert.ok(collected.includes('{"seq":2}'));
+});
+
+it("handles unescaped paths, invalid headers, malformed WS subprotocols, and long UTF-8 close reasons without crashing the bridge", async (t) => {
+  assert.equal(isSafeRelativeBridgePath("/api/ok?q=%E4%B8%AD%201"), true);
+  for (const badPath of ["/api/has space", "/api/中文", "/api/ctrl\x7f", "/api/ws#frag"]) {
+    assert.equal(isSafeRelativeBridgePath(badPath), false);
+  }
+
+  const relayServer = await startMockRelayV2(t);
+  const data = createTempData(t, "relay-v2-sync-guard-");
+  const id = relayIdentity(data);
+  const psk = "sync_guard_test_psk_0123456789abcdef";
+
+  let lastHeaders: IncomingMessage["headers"] = {};
+  const backend = createServer((req, res) => {
+    lastHeaders = req.headers;
+    res.writeHead(200, { "content-type": "text/plain" }).end("ok");
+  });
+  const backendWss = new WebSocketServer({
+    noServer: true,
+    perMessageDeflate: false,
+    handleProtocols: (protocols) => (protocols.has("v1") ? "v1" : false),
+  });
+  let serverWsCloseReason: string | undefined;
+  backend.on("upgrade", (req, socket, head) => {
+    backendWss.handleUpgrade(req, socket, head, (ws) => {
+      ws.once("close", (_code, reason) => {
+        serverWsCloseReason = reason.toString("utf8");
+      });
+    });
+  });
+  backend.listen(0, "127.0.0.1");
+  await once(backend, "listening");
+  const backendPort = (backend.address() as { port: number }).port;
+  t.after(() => {
+    for (const c of backendWss.clients) c.terminate();
+    backendWss.close();
+    backend.close();
+  });
+
+  let registered = false;
+  const hostClient = connectRelayV2({
+    relayUrl: relayServer.baseUrl,
+    identity: id,
+    appVersion: "1.9.0-sync-guard",
+    localPort: () => backendPort,
+    getPskCandidates: () => [psk],
+    connecting: () => {},
+    registered: () => {
+      registered = true;
+    },
+    stopped: () => {},
+  });
+  t.after(() => hostClient.close());
+  await until(() => registered);
+
+  const client = await openDirectE2eeClient({
+    relayUrl: relayServer.baseUrl,
+    hostId: id.id,
+    psk,
+  });
+  t.after(() => client.close());
+
+  // 1) Unescaped space & non-ASCII paths fail with MUX_STREAM_RST instead of throwing ERR_UNESCAPED_CHARACTERS.
+  for (const [idx, badPath] of ["/api/bad path", "/api/中文"].entries()) {
+    client.sendMux({
+      type: MUX_HTTP_REQ_HEAD,
+      streamId: 100 + idx,
+      head: { method: "GET", path: badPath, headers: {}, hasBody: false },
+    });
+    const rst = await client.nextMux();
+    assert.equal(rst.type, MUX_STREAM_RST);
+  }
+
+  // 2) Invalid header names & non-Latin-1 header values are stripped instead of throwing ERR_INVALID_HTTP_TOKEN / ERR_INVALID_CHAR.
+  client.sendMux({
+    type: MUX_HTTP_REQ_HEAD,
+    streamId: 110,
+    head: {
+      method: "GET",
+      path: "/api/ok",
+      headers: {
+        "bad header": "value",
+        "x-bad-value": "非法值",
+        "x-mixed": ["valid", "非法值"],
+        "x-good": "ok",
+      },
+      hasBody: false,
+    },
+  });
+  const head = await client.nextMux();
+  assert.equal(head.type, MUX_HTTP_RES_HEAD);
+  assert.equal(head.head.status, 200);
+  const body = await client.nextMux();
+  assert.equal(body.type, MUX_HTTP_RES_BODY);
+  assert.equal(body.chunk.toString("utf8"), "ok");
+  assert.equal((await client.nextMux()).type, MUX_HTTP_RES_END);
+  assert.equal(lastHeaders["x-good"], "ok");
+  assert.equal(lastHeaders["x-mixed"], "valid");
+  assert.equal(lastHeaders["x-bad-value"], undefined);
+  assert.equal(lastHeaders["bad header"], undefined);
+
+  // 3) WS fragment path returns MUX_WS_CLOSE instead of throwing SyntaxError.
+  client.sendMux({
+    type: MUX_WS_OPEN,
+    streamId: 120,
+    open: { path: "/api/ws#frag", protocols: [] },
+  });
+  const badWsClose = await client.nextMux();
+  assert.equal(badWsClose.type, MUX_WS_CLOSE);
+  assert.equal(badWsClose.code, 1008);
+
+  // 4) Invalid/duplicated WS subprotocols are sanitized & >123-byte UTF-8 close reasons are truncated safely.
+  client.sendMux({
+    type: MUX_WS_OPEN,
+    streamId: 121,
+    open: { path: "/api/ws", protocols: ["bad proto", "v1", "v1", "bad,proto"] },
+  });
+  const wsOk = await client.nextMux();
+  assert.equal(wsOk.type, MUX_WS_OPEN_OK);
+  assert.equal(wsOk.protocol, "v1");
+  client.sendMux({
+    type: MUX_WS_CLOSE,
+    streamId: 121,
+    code: 1000,
+    reason: "中".repeat(50),
+  });
+  await until(() => serverWsCloseReason !== undefined);
+  assert.ok(Buffer.byteLength(serverWsCloseReason!, "utf8") <= 123);
+
+  // 5) Bridge remains healthy for subsequent valid requests.
+  client.sendMux({
+    type: MUX_HTTP_REQ_HEAD,
+    streamId: 130,
+    head: { method: "GET", path: "/api/still-alive", headers: {}, hasBody: false },
+  });
+  const okHead = await client.nextMux();
+  assert.equal(okHead.type, MUX_HTTP_RES_HEAD);
+  assert.equal(okHead.head.status, 200);
 });

@@ -47,7 +47,8 @@ describe("parseGfmWithMath settled AST LRU cache", () => {
   });
 
   it("enforces deterministic byte-budget LRU eviction in SettledMarkdownAstCache", () => {
-    expect(SETTLED_MARKDOWN_AST_CACHE_MAX_BYTES).toBe(16 * 1024 * 1024);
+    expect(SETTLED_MARKDOWN_AST_CACHE_MAX_ENTRIES).toBe(120);
+    expect(SETTLED_MARKDOWN_AST_CACHE_MAX_BYTES).toBe(4 * 1024 * 1024);
     const rootA = parseGfmWithMath("# Section A\n\nParagraph content A.");
     const rootB = parseGfmWithMath("# Section B\n\nParagraph content B.");
     const rootC = parseGfmWithMath("# Section C\n\nParagraph content C.");

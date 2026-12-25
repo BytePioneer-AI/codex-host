@@ -19,6 +19,7 @@ import {
   type ThreadHandoffResult,
 } from "@codexhost/shared-contracts";
 import { codexPagePath } from "./codex-schedule-navigation.js";
+import { desktopLabels } from "./desktop-surfaces-labels.js";
 import {
   HARNESS_PREFERENCES_UPDATED_EVENT,
   rendererHarnessPreferenceStatus,
@@ -293,6 +294,7 @@ interface DesktopSurfacesAdapter {
   onOpenGroupModal?(): void;
   onRolesUpdated?(): void;
   onClose?(): void;
+  onOpenSettings?(): void;
 }
 
 interface DesktopSettingsSurfaceHandle {
@@ -335,7 +337,8 @@ export interface DesktopSurfacesLifecycleOptions {
   getWorkspaceRoots(): readonly string[];
   openThread(threadId: HostThreadId, signal: AbortSignal): Promise<void>;
   openRoleDraft(role: AgentRole, signal: AbortSignal): Promise<void>;
-  onBeforeOpen?(): void;
+  /** Settings shell: closes before a surface opens, and opens from a surface's header entry. */
+  settingsLifecycle?: { close(): void; openSettings?(): void };
   onRolesUpdated?(): void;
 }
 
@@ -2149,6 +2152,13 @@ export function installDesktopSurfacesLifecycle(
     onClose() {
       close();
     },
+    // A surface shows its settings entry only when the host can open settings.
+    ...(options.settingsLifecycle?.openSettings && {
+      onOpenSettings(): void {
+        close();
+        options.settingsLifecycle?.openSettings?.();
+      },
+    }),
   };
 
   const open = (kind: DesktopSurfaceKind, roomId?: string): boolean => {
@@ -2166,7 +2176,7 @@ export function installDesktopSurfacesLifecycle(
       }
       return true;
     }
-    options.onBeforeOpen?.();
+    options.settingsLifecycle?.close();
     close();
     if (kind === "groups") removeReturnBanner();
 

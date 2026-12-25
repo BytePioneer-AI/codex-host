@@ -120,8 +120,8 @@
   overflow-y: auto;
 }
 
-/* Desktop shell: keep sticky group headings pinned while WKWebView bounces. */
-:global(html[data-tauri-shell]) .scrollable .viewport {
+/* Desktop shell: keep sticky group headings pinned during edge rubber-banding. */
+:global(html:is([data-codexhost-shell], [data-tauri-shell])) .scrollable .viewport {
   overscroll-behavior-y: none;
 }
 

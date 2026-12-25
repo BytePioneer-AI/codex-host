@@ -169,8 +169,8 @@
 /* Action glyphs follow the same px delta as the text they serve. */
 .action svg {
   display: block;
-  width: calc(16px + var(--dsh-content-font-delta, 0px));
-  height: calc(16px + var(--dsh-content-font-delta, 0px));
+  width: calc(14px + var(--dsh-content-font-delta, 0px));
+  height: calc(14px + var(--dsh-content-font-delta, 0px));
 }
 
 .glyph,

@@ -81,6 +81,13 @@ type RegisterMessage struct {
 	AccessKey  string `json:"accessKey,omitempty"`
 	AppVersion string `json:"appVersion,omitempty"`
 	Region     string `json:"region,omitempty"`
+	RelayToken string `json:"relayToken,omitempty"`
+}
+
+// RefreshAuthMessage updates or clears a host session's verified account relayToken on /v2/host.
+type RefreshAuthMessage struct {
+	Type       string `json:"type"`
+	RelayToken string `json:"relayToken"`
 }
 
 // RegisteredMessage confirms host registration on /v2/host.

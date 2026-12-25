@@ -3,9 +3,11 @@ import type { StoredSectionPlacementV1, StoredThreadSummaryV1 } from "@codexhost
 import {
   decodeExternalTransportSelection,
   decodeThreadInjectItemsRequest,
+  historicalPlanUpdate,
   jsonRpcRequestSchema,
   type JsonObject,
   type JsonValue,
+  type TodoPlan,
 } from "@codexhost/protocol-core";
 import {
   CLIENT_CHANNEL_METHODS,
@@ -126,6 +128,21 @@ const OFFICIAL_METHODS: Readonly<Record<string, "native" | "host">> = {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** The client channel invalidates on plan notifications but only carries their data in snapshots.
+ * Search visible Turns only, so inherited Side Chat steps and ephemeral commands stay private. */
+function clientTurnPlan(
+  threadId: string,
+  turns: readonly JsonObject[],
+  plans: ReadonlyMap<string, TodoPlan>,
+  persistent: boolean,
+  live?: JsonObject | null,
+) {
+  if (!live && !plans.size) return undefined;
+  const eligible = persistent ? turns : turns.slice(-1);
+  if (live && eligible.some((turn) => turn.id === live.turnId)) return live;
+  return historicalPlanUpdate(threadId, eligible, plans)?.params;
 }
 
 export async function prepareClientNativeThreadStart(
@@ -698,12 +715,14 @@ export class ClientChannelHost {
         thread = cold.thread;
       } else if (cold.kind === "cold") {
         const handoff = (await this.#host.readThreadHandoff?.(threadId)) ?? undefined;
+        const turns = ownTurns(cold.record, cold.turns);
         const snapshot = clientThreadSnapshotSchema.parse(
           copyAsJson({
             cursor: this.clientEvents.cursor,
             activeTurnId: null,
+            turnPlan: clientTurnPlan(threadId, turns, cold.historicalPlans, cold.persistentPlan),
             thread: { ...cold.thread, turns: [] },
-            turnsPage: listExternalTurns(ownTurns(cold.record, cold.turns), {
+            turnsPage: listExternalTurns(turns, {
               limit: 5,
               sortDirection: "desc",
               itemsView: "full",
@@ -793,7 +812,8 @@ export class ClientChannelHost {
       state.effectiveThinkingOptionId ??
       (sameHarnessModelRef(effectiveModel, saved?.model) ? saved?.thinkingOptionId : undefined);
     const effectivePermissionModeId = state.effectivePermissionModeId ?? saved?.permissionModeId;
-    const page = listExternalTurns(this.#host.clientHistoryTurns(thread), {
+    const turns = this.#host.clientHistoryTurns(thread);
+    const page = listExternalTurns(turns, {
       limit: 5,
       sortDirection: "desc",
       itemsView: "full",
@@ -802,6 +822,13 @@ export class ClientChannelHost {
       copyAsJson({
         cursor,
         activeTurnId: thread.activeTurnId,
+        turnPlan: clientTurnPlan(
+          threadId,
+          turns,
+          thread.historicalPlans,
+          thread.session.capabilities.persistentPlan === true,
+          thread.livePlan,
+        ),
         command: thread.clientCommand
           ? {
               ...thread.clientCommand,

@@ -311,6 +311,31 @@ export class OfficePreviewCache {
     });
   }
 
+  /** Number of completed PDF entries currently retained for reuse. */
+  get cachedEntries(): number {
+    return this.ready.size;
+  }
+
+  /** Total retained bytes across completed PDF entries. */
+  get cachedBytes(): number {
+    return this.bytes;
+  }
+
+  /**
+   * Evict completed cached PDFs only when no readers or conversions are active.
+   * Leaves open preview tabs and in-flight conversions undisturbed.
+   * @returns number of completed entries evicted.
+   */
+  evictIdleEntries(): number {
+    if (this.readers > 0 || this.pending.size > 0) return 0;
+    const evicted = this.ready.size;
+    if (evicted === 0) return 0;
+    this.ready.clear();
+    this.readyScope.clear();
+    this.bytes = 0;
+    return evicted;
+  }
+
   /** Clear retained bytes, cancel outstanding conversions, and await their completion. */
   async dispose(): Promise<void> {
     this.lifetime.abort();

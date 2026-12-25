@@ -1800,6 +1800,111 @@ describe("ClaudeSdkTransport Model control", () => {
     expect(spawnedChild).toBeDefined();
     expect(exited).toBe(true);
   });
+
+  it("spawns a non-executable .cjs script via Node in both transport and inspector spawn hooks", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "codexhost-claude-cjs-spawn-"));
+    const script = path.join(dir, "cli.cjs");
+    await writeFile(
+      script,
+      'process.stdout.write("spawned:" + process.argv.slice(2).join(","));\n',
+      {
+        mode: 0o600,
+      },
+    );
+    const collectStdout = (child: {
+      stdout: NodeJS.ReadableStream;
+      once: (event: string, listener: () => void) => unknown;
+    }) =>
+      new Promise<string>((resolve) => {
+        let output = "";
+        let stdoutEnded = false;
+        let exited = false;
+        const maybeResolve = () => {
+          if (stdoutEnded && exited) resolve(output);
+        };
+        child.stdout.on("data", (chunk: Buffer | string) => {
+          output += chunk.toString();
+        });
+        child.stdout.once("end", () => {
+          stdoutEnded = true;
+          maybeResolve();
+        });
+        child.once("exit", () => {
+          exited = true;
+          maybeResolve();
+        });
+      });
+
+    try {
+      let inspectorOutput: Promise<string> | undefined;
+      const inspector = new ClaudeSdkModelInspector({
+        command: process.execPath,
+        environment: process.env,
+        cwd: dir,
+        closeTimeoutMs: 200,
+        inspectTimeoutMs: 2_000,
+        queryFactory: (params) => {
+          const child = params.options!.spawnClaudeCodeProcess!({
+            command: script,
+            args: ["--inspector"],
+            cwd: dir,
+            env: process.env,
+            signal: new AbortController().signal,
+          });
+          inspectorOutput = collectStdout(child);
+          return {
+            initializationResult: async () => {
+              await inspectorOutput;
+              return { models: [] };
+            },
+            close: () => undefined,
+          } as unknown as ReturnType<typeof query>;
+        },
+      });
+      await inspector.inspect();
+      await expect(inspectorOutput).resolves.toBe("spawned:--inspector");
+
+      let transportOutput: Promise<string> | undefined;
+      const transport = new ClaudeSdkTransport({
+        sessionId: "00000000-0000-4000-8000-000000000099",
+        openMode: "new",
+        cwd: dir,
+        command: process.execPath,
+        environment: process.env,
+        permissionMode: "default",
+        thinkingOptionId: "high",
+        closeTimeoutMs: 200,
+        abortTimeoutMs: 200,
+        onPermissionModeChanged: () => undefined,
+        onPlanLimit: () => undefined,
+        onFault: () => undefined,
+        queryFactory: (params) => {
+          const child = params.options!.spawnClaudeCodeProcess!({
+            command: script,
+            args: ["--transport"],
+            cwd: dir,
+            env: process.env,
+            signal: new AbortController().signal,
+          });
+          transportOutput = collectStdout(child);
+          return {
+            initializationResult: async () => {
+              await transportOutput;
+              return { commands: [] };
+            },
+            accountInfo: async () => undefined,
+            close: () => undefined,
+            async *[Symbol.asyncIterator]() {},
+          } as unknown as ReturnType<typeof query>;
+        },
+      });
+      await transport.start();
+      await expect(transportOutput).resolves.toBe("spawned:--transport");
+      await transport.close();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("ClaudeSdkTransport abort", () => {

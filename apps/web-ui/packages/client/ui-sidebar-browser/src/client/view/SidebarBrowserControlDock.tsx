@@ -98,9 +98,9 @@ export function SidebarBrowserControlDock({
                 {t("collab.dock.view")}
               </Button>
               <Button
-                variant="tinted"
+                variant="ghost"
                 size="sm"
-                className={css.actionButton}
+                className={`${css.actionButton} ${css.takeoverButton}`}
                 onClick={() => {
                   void collabStore.takeover(primary.tabKey);
                 }}
@@ -111,9 +111,9 @@ export function SidebarBrowserControlDock({
           ) : (
             <>
               <Button
-                variant="outline"
+                variant="ghost"
                 size="sm"
-                className={css.actionButton}
+                className={`${css.actionButton} ${css.handbackButton}`}
                 onClick={() => {
                   void collabStore.handback(primary.tabKey);
                 }}

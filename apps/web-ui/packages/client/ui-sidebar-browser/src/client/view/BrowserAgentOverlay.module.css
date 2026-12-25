@@ -593,33 +593,28 @@
 .hudPill {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 10px;
   max-width: 100%;
   min-width: 0;
-  min-height: 32px;
+  min-height: 36px;
   box-sizing: border-box;
-  padding: 3px 5px 3px 10px;
+  padding: 4px 5px 4px 12px;
   color: var(--dsw-alias-label-primary);
   background: var(--dsw-menu-surface-fill);
   -webkit-backdrop-filter: var(--dsw-menu-backdrop-filter);
   backdrop-filter: var(--dsw-menu-backdrop-filter);
-  border: var(--dsw-hairline-width) solid
-    color-mix(in srgb, var(--dsw-alias-border-l2) 86%, transparent);
-  border-radius: var(--dsw-radius-pill);
+  border: 0;
+  border-radius: calc(var(--dsw-radius-lg) - 2px);
   box-shadow:
-    inset 0 0.5px 0 color-mix(in srgb, var(--dsw-static-neutral-00) 48%, transparent),
+    inset 0 0.5px 0 color-mix(in srgb, var(--dsw-static-neutral-00) 65%, transparent),
     var(--dsw-elevation-panel);
   pointer-events: auto;
 }
 
 :global(body[data-ds-dark-theme]) .hudPill {
   box-shadow:
-    inset 0 0.5px 0 color-mix(in srgb, var(--dsw-static-neutral-00) 12%, transparent),
+    inset 0 0.5px 0 color-mix(in srgb, var(--dsw-static-neutral-00) 10%, transparent),
     var(--dsw-elevation-panel);
-}
-
-.hudPill[data-mode="driving"] {
-  border-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 28%, var(--dsw-alias-border-l2));
 }
 
 .hudDock[data-placement="top-right"] .actionCopy {
@@ -662,7 +657,7 @@
 
 .agentName {
   flex: none;
-  max-width: 112px;
+  max-width: 220px;
   overflow: hidden;
   color: var(--dsw-alias-label-primary);
   font: var(--dsw-font-xs-strong-13);
@@ -691,11 +686,52 @@
 
 .hudActionButton {
   flex: none;
-  height: 24px;
-  min-height: 24px;
-  padding: 0 9px;
+  height: 26px;
+  min-height: 26px;
+  padding: 0 11px;
   font: var(--dsw-font-xxs-strong-12);
-  border-radius: var(--dsw-radius-pill);
+  border-radius: var(--dsw-radius-sm);
+}
+
+.hudActionButton.hudTakeoverButton {
+  color: var(--dsw-alias-label-primary-inverted);
+  background: var(--dsw-alias-label-primary);
+  box-shadow:
+    inset 0 0.5px 0 color-mix(in srgb, var(--dsw-alias-label-primary-inverted) 18%, transparent),
+    var(--dsw-control-shadow);
+}
+
+.hudActionButton.hudTakeoverButton:active:not(:disabled) {
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 78%, var(--dsw-alias-bg-base));
+  box-shadow: var(--dsw-control-shadow-active);
+}
+
+.hudActionButton.hudHandbackButton {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-button-elevated-fill);
+  box-shadow:
+    inset 0 0 0 var(--dsw-hairline-width) var(--dsw-alias-border-l3),
+    var(--dsw-control-shadow);
+}
+
+.hudActionButton.hudHandbackButton:active:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-active);
+  box-shadow:
+    inset 0 0 0 var(--dsw-hairline-width) var(--dsw-alias-border-l4),
+    var(--dsw-control-shadow-active);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .hudActionButton.hudTakeoverButton:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--dsw-alias-label-primary) 86%, var(--dsw-alias-bg-base));
+  }
+
+  .hudActionButton.hudHandbackButton:hover:not(:disabled) {
+    background: var(--dsw-alias-button-floating-hover);
+    box-shadow:
+      inset 0 0 0 var(--dsw-hairline-width) var(--dsw-alias-border-l4),
+      var(--dsw-control-shadow);
+  }
 }
 
 .hudDismissButton {
@@ -703,13 +739,13 @@
   flex: none;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
+  width: 26px;
+  height: 26px;
   padding: 0;
   color: var(--dsw-alias-label-tertiary);
   background: transparent;
   border: 0;
-  border-radius: var(--dsw-radius-pill);
+  border-radius: var(--dsw-radius-sm);
   cursor: pointer;
   transition:
     background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
@@ -737,11 +773,12 @@
 
 .cornerHandbackButton {
   pointer-events: auto;
-  height: 26px;
-  min-height: 26px;
-  padding: 0 10px;
+  height: 30px;
+  min-height: 30px;
+  padding: 0 11px;
+  color: var(--dsw-alias-label-primary);
   font: var(--dsw-font-xxs-strong-12);
-  border-radius: var(--dsw-radius-pill);
+  border-radius: var(--dsw-radius-md);
   background: var(--dsw-menu-surface-fill);
   -webkit-backdrop-filter: var(--dsw-menu-backdrop-filter);
   backdrop-filter: var(--dsw-menu-backdrop-filter);
@@ -865,12 +902,12 @@
   }
 
   .hudPill {
-    gap: 6px;
-    padding: 3px 5px 3px 9px;
+    gap: 8px;
+    padding: 4px 5px 4px 10px;
   }
 
   .agentName {
-    max-width: 88px;
+    max-width: 180px;
   }
 }
 

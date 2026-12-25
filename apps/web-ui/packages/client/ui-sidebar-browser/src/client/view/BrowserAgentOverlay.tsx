@@ -143,9 +143,9 @@ export function BrowserAgentOverlay({
               side={hudPlacement === "top-right" ? "bottom" : "top"}
             >
               <Button
-                variant="tinted"
+                variant="ghost"
                 size="sm"
-                className={css.hudActionButton}
+                className={`${css.hudActionButton} ${css.hudTakeoverButton}`}
                 onClick={(event) => {
                   event.stopPropagation();
                   onTakeover();
@@ -176,9 +176,9 @@ export function BrowserAgentOverlay({
             <span className={css.userLabel}>{t("collab.takenOver")}</span>
             {canHandback && (
               <Button
-                variant="outline"
+                variant="ghost"
                 size="sm"
-                className={css.hudActionButton}
+                className={`${css.hudActionButton} ${css.hudHandbackButton}`}
                 onClick={(event) => {
                   event.stopPropagation();
                   onHandback();
@@ -206,7 +206,7 @@ export function BrowserAgentOverlay({
       {isUserControl && collapsedUserPill && canHandback && (
         <div className={css.cornerDock}>
           <Button
-            variant="outline"
+            variant="ghost"
             size="sm"
             className={css.cornerHandbackButton}
             onPointerDown={(event) => {
@@ -256,11 +256,21 @@ export function BrowserDegradedControlBar({
           <span className={css.agentName}>{label}</span>
         </span>
         {isDriving ? (
-          <Button variant="tinted" size="sm" className={css.degradedAction} onClick={onTakeover}>
+          <Button
+            variant="ghost"
+            size="sm"
+            className={`${css.degradedAction} ${css.hudActionButton} ${css.hudTakeoverButton}`}
+            onClick={onTakeover}
+          >
             {t("collab.takeover")}
           </Button>
         ) : control.canHandback !== false ? (
-          <Button variant="outline" size="sm" className={css.degradedAction} onClick={onHandback}>
+          <Button
+            variant="ghost"
+            size="sm"
+            className={`${css.degradedAction} ${css.hudActionButton} ${css.hudHandbackButton}`}
+            onClick={onHandback}
+          >
             {t("collab.handback")}
           </Button>
         ) : null}

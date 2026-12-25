@@ -123,6 +123,12 @@ export interface IConversation {
   readonly messageRevealRequest?: ObservableSnapshot<ConversationMessageRevealRequest | null>;
   /** Acknowledge and clear a handled message-reveal request by sequence number. */
   clearMessageRevealRequest?(seq: number): void;
+  /**
+   * Hand off an unsent composer draft (and any open split pane) when a
+   * temporary draft session binds to its canonical Host thread.
+   * Optional so minimal test fakes remain compatible.
+   */
+  handoffDraft?(sourceId: SessionId, targetId: SessionId): void;
 }
 
 /** Create one browser-only image draft descriptor; only its id enters input state. */
@@ -244,6 +250,8 @@ export class ConversationController extends Service implements IConversation {
     ((sessionId: SessionId, side?: "split-left" | "split-right") => void) | undefined;
   private readonly onFocusSplitSession?: ((sessionId: SessionId) => void) | undefined;
   private readonly onActivateChatView?: ((sessionId: SessionId) => void) | undefined;
+  private readonly onHandoffDraft?:
+    ((sourceId: SessionId, targetId: SessionId) => void) | undefined;
   private readonly messageRevealStore: SnapshotStore<ConversationMessageRevealRequest | null> =
     createSnapshotStore<ConversationMessageRevealRequest | null>(null);
   private messageRevealSeq = 0;
@@ -269,6 +277,7 @@ export class ConversationController extends Service implements IConversation {
       splitWorkspace?: ObservableSnapshot<SplitWorkspaceSummary>;
       focusSplitSession?: (sessionId: SessionId) => void;
       activateChatView?: (sessionId: SessionId) => void;
+      handoffDraft?: (sourceId: SessionId, targetId: SessionId) => void;
     },
   ) {
     super(ctx, "conversation");
@@ -281,6 +290,7 @@ export class ConversationController extends Service implements IConversation {
     this.splitWorkspace = config.splitWorkspace;
     this.onFocusSplitSession = config.focusSplitSession;
     this.onActivateChatView = config.activateChatView;
+    this.onHandoffDraft = config.handoffDraft;
     ctx.effect(() => {
       if (typeof document === "undefined") return;
       const retry = (): void => {
@@ -963,6 +973,10 @@ export class ConversationController extends Service implements IConversation {
     if (this.messageRevealStore.getSnapshot()?.seq === seq) {
       this.messageRevealStore.set(null);
     }
+  }
+
+  handoffDraft(sourceId: SessionId, targetId: SessionId): void {
+    this.onHandoffDraft?.(sourceId, targetId);
   }
 
   /** Resolve the caller scope's session face or throw on root contexts. */

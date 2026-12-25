@@ -101,6 +101,20 @@ export function writeConversationDraft(sessionId: SessionId, draft: DraftSnapsho
 }
 
 /**
+ * Remove a superseded Session's persisted conversation entry (e.g., after a
+ * temporary draft binds to its canonical Host thread).
+ * @param sessionId - Session-scoped persistence suffix.
+ */
+export function clearConversationDraft(sessionId: SessionId): void {
+  try {
+    if (typeof localStorage === "undefined") return;
+    localStorage.removeItem(conversationStorageKey(sessionId));
+  } catch {
+    // Unavailable browser storage matches the store persistence contract.
+  }
+}
+
+/**
  * Read the persisted View preference before the Slot store is materialized.
  * @param sessionId - Session-scoped persistence suffix.
  * @returns the preferred View id, or null when storage has no usable value.

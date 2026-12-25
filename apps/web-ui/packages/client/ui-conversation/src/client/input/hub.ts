@@ -44,7 +44,11 @@ import {
 import type { PendingDraftBuffer } from "./pending-draft.ts";
 import { restoreQueuedTextAndAnnotations } from "../queue/edit-queue.ts";
 import { reportMessageSubmission } from "./submission-analytics.ts";
-import { readConversationDraft, writeConversationDraft } from "../stores.ts";
+import {
+  clearConversationDraft,
+  readConversationDraft,
+  writeConversationDraft,
+} from "../stores.ts";
 
 /** Structural command face for per-session popup resolution. */
 interface CommandFace {
@@ -72,6 +76,7 @@ interface ConversationAttachmentFace {
   serializeDraftAttachments(
     attachmentIds: readonly DraftAttachmentId[],
   ): Promise<DraftAttachmentSerializationResult>;
+  rebindDraftFiles(sessionId: SessionId, ids: readonly DraftAttachmentId[]): void;
   releaseDraftAttachment(id: DraftAttachmentId): void;
   releaseDraftAttachments(attachments: readonly ComposerAttachment[]): void;
 }
@@ -196,6 +201,92 @@ export class InputHub implements SessionInputResolver {
       return "applied";
     }
     return "preserved";
+  }
+
+  /**
+   * Hand off any unsent composer draft (editor document, selection, inline
+   * references, draft attachments, response annotations, or persisted storage)
+   * when a temporary draft session binds to its canonical Host thread.
+   */
+  handoffDraft(sourceId: SessionId, targetId: SessionId): void {
+    if (sourceId === targetId) return;
+    const sessions = this.sessions();
+    const sourceBinding = sessions.binding(sourceId);
+    const sourceShell = sourceBinding === undefined ? undefined : this.shells.get(sourceBinding);
+    if (sourceShell !== undefined && !sourceShell.isDisposed) {
+      sourceShell.editor.flush();
+      const phase = sourceShell.snapshot.phase;
+      if (phase === "adjudicating" || phase === "submitting") return;
+      const hasEditor = !sourceShell.isEmptyEditor();
+      const attachmentIds = [...sourceShell.snapshot.attachmentIds];
+      const annotations = [...sourceShell.snapshot.responseAnnotations];
+      if (!hasEditor && attachmentIds.length === 0 && annotations.length === 0) {
+        clearConversationDraft(sourceId);
+        return;
+      }
+      const targetBinding = sessions.binding(targetId);
+      if (targetBinding !== undefined) {
+        const targetShell = this.shellFor(targetBinding);
+        if (
+          targetShell.isDisposed ||
+          targetShell.snapshot.phase === "adjudicating" ||
+          targetShell.snapshot.phase === "submitting" ||
+          !targetShell.isEmptyDraft()
+        ) {
+          return;
+        }
+        if (attachmentIds.length > 0 && targetShell.addAttachments(attachmentIds)) {
+          this.conversation().rebindDraftFiles(targetId, attachmentIds);
+          for (const id of attachmentIds) sourceShell.removeAttachment(id);
+        }
+        if (annotations.length > 0) {
+          targetShell.addResponseAnnotations(annotations);
+          sourceShell.clearResponseAnnotations();
+        }
+        if (hasEditor) {
+          targetShell.adoptEditorFrom(sourceShell);
+        }
+        targetShell.persistCurrentDraft();
+        sourceShell.clearTransferredDraft();
+        clearConversationDraft(sourceId);
+        return;
+      }
+      const existingTarget = readConversationDraft(targetId);
+      if (existingTarget.text === "" && existingTarget.references.length === 0) {
+        const snapshot = sourceShell.draftSnapshot;
+        if (snapshot.text !== "" || snapshot.references.length > 0) {
+          writeConversationDraft(targetId, snapshot);
+        }
+      }
+      sourceShell.clearTransferredDraft();
+      clearConversationDraft(sourceId);
+      return;
+    }
+
+    const stored = readConversationDraft(sourceId);
+    if (stored.text === "" && stored.references.length === 0) {
+      clearConversationDraft(sourceId);
+      return;
+    }
+    const targetBinding = sessions.binding(targetId);
+    if (targetBinding !== undefined) {
+      const targetShell = this.shellFor(targetBinding);
+      if (
+        !targetShell.isDisposed &&
+        targetShell.snapshot.phase !== "adjudicating" &&
+        targetShell.snapshot.phase !== "submitting" &&
+        targetShell.isEmptyDraft()
+      ) {
+        targetShell.setDraft(stored);
+        targetShell.persistCurrentDraft();
+      }
+    } else {
+      const existingTarget = readConversationDraft(targetId);
+      if (existingTarget.text === "" && existingTarget.references.length === 0) {
+        writeConversationDraft(targetId, stored);
+      }
+    }
+    clearConversationDraft(sourceId);
   }
 
   /**

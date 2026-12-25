@@ -1091,6 +1091,24 @@ export function apply(ctx: Context, config: Config = Config({})): void {
       if (setView !== undefined) setView(active.id);
       else writeConversationViewPreference(sessionId, active.id);
     },
+    handoffDraft: (sourceId, targetId) => {
+      const canReplaceSplit =
+        sessions.binding(targetId) !== undefined ||
+        sessions.list.getSnapshot().byId[targetId] !== undefined ||
+        sessions.syncSummary?.(targetId) === true;
+      const sourceHold =
+        canReplaceSplit && sessions.binding(sourceId) !== undefined
+          ? sessions.retain(sourceId, { source: "controllerOperation" })
+          : undefined;
+      try {
+        if (canReplaceSplit) {
+          splitController.replaceSession(sourceId, targetId);
+        }
+        inputHub.handoffDraft(sourceId, targetId);
+      } finally {
+        sourceHold?.release();
+      }
+    },
   });
   ctx.plugin(todoDockEntry);
   ctx.plugin(queueDockEntry, inputHub);

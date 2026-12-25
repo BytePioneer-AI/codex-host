@@ -435,3 +435,158 @@ describe("WorkBuddy [1M] context window variant", () => {
     await session.close();
   });
 });
+
+describe("WorkBuddy [1M] variants from the account snapshot", () => {
+  const SNAPSHOT_MODELS = [
+    {
+      modelId: "kimi-k3.2-flash",
+      name: "Kimi-K3.2-Flash",
+      credits: "x0.10",
+      lengths: [300000, 1000000],
+    },
+    {
+      modelId: "hy4flash",
+      name: "Hy4 Flash",
+      credits: "x0.03",
+      lengths: [300000, 600000, 960000],
+    },
+  ];
+
+  function snapshotFixture(initialModel = "fast-model") {
+    const selections: Array<{ id: string; value: string }> = [];
+    const state = { model: initialModel, thought: "enabled", window: "300000" };
+    const lengths = (model: string) =>
+      SNAPSHOT_MODELS.find((entry) => entry.modelId === model)?.lengths;
+    const configOptions = () => {
+      const options: Array<Record<string, unknown>> = [
+        {
+          id: "model",
+          currentValue: state.model,
+          options: [
+            { value: "fast-model", name: "Fast" },
+            { value: "kimi-k3.2-flash", name: "Kimi-K3.2-Flash" },
+            { value: "hy4flash", name: "Hy4 Flash" },
+          ],
+        },
+        { id: "mode", currentValue: "default", options: [{ value: "default", name: "Default" }] },
+        {
+          id: "thought_level",
+          currentValue: state.thought,
+          options: ["high", "enabled"].map((value) => ({ value, name: value })),
+        },
+      ];
+      const supported = lengths(state.model);
+      if (supported)
+        options.push({
+          id: "context_window",
+          currentValue: state.window,
+          options: supported.map((value) => ({ value: String(value), name: String(value) })),
+        });
+      return options;
+    };
+    const clientFactory: CodeBuddyClientFactory = ({ handlers }) => ({
+      initialize: async () => ({}),
+      open: async () => ({
+        sessionId: "wb-snapshot-session",
+        configOptions: configOptions(),
+        models: {
+          availableModels: SNAPSHOT_MODELS.map((model) => ({
+            modelId: model.modelId,
+            name: model.name,
+            _meta: {
+              credits: model.credits,
+              supportsReasoning: true,
+              effortOptions: [{ value: "high", name: "high" }],
+            },
+          })),
+        },
+      }),
+      configure: async (_sessionId, id, value) => {
+        selections.push({ id, value });
+        if (id === "model") {
+          state.model = value;
+          if (!lengths(value)?.includes(Number(state.window))) state.window = "300000";
+        } else if (id === "context_window") {
+          if (!lengths(state.model)?.includes(Number(value))) throw new Error("window unavailable");
+          state.window = value;
+        } else if (id === "thought_level") {
+          state.thought = value;
+        }
+        handlers.update({
+          sessionId: "wb-snapshot-session",
+          update: { sessionUpdate: "config_option_update", configOptions: configOptions() },
+        });
+        return { configOptions: configOptions() };
+      },
+      prompt: async (_sessionId, input) => ({ stopReason: "end_turn", userMessageId: input }),
+      cancel: async () => {},
+      answer: async () => {},
+      close: async () => {},
+    });
+    const adapter = new WorkBuddyAdapter({
+      clientFactory,
+      environment: {},
+      readHistory: async () => "",
+      productModels: async () =>
+        SNAPSHOT_MODELS.map((model) => ({
+          id: model.modelId,
+          name: model.name,
+          credits: model.credits,
+          contextWindowLengths: model.lengths,
+        })),
+      platform: "win32",
+    });
+    return { adapter, selections, state };
+  }
+
+  it("exposes [1M] variants for snapshot-capable Models even when session/new omits context_window", async () => {
+    const { adapter } = snapshotFixture();
+    adapters.push(adapter);
+    const inspection = await adapter.inspect({ cwd: process.cwd() });
+    expect(inspection.status).toBe("ready");
+    expect(inspection.catalog.models.map((model) => model.ref.id)).toEqual([
+      "fast-model",
+      "kimi-k3.2-flash",
+      "hy4flash",
+      "kimi-k3.2-flash [1M]",
+    ]);
+  });
+
+  it("selects a snapshot-derived [1M] variant once the Model switch exposes context_window", async () => {
+    const { adapter, selections, state } = snapshotFixture();
+    adapters.push(adapter);
+    const opened = await adapter.open({ kind: "create", cwd: process.cwd() });
+    if (!opened.ok) throw new Error(opened.error.message);
+    const session = opened.value;
+    expect(
+      await session.execute({
+        type: "model.select",
+        model: modelRef(`kimi-k3.2-flash${VARIANT_SUFFIX}`),
+      }),
+    ).toMatchObject({ ok: true });
+    expect(selections).toEqual([
+      { id: "model", value: "kimi-k3.2-flash" },
+      { id: "context_window", value: "1000000" },
+    ]);
+    expect(state).toMatchObject({ model: "kimi-k3.2-flash", window: "1000000" });
+    expect(await session.readSnapshot()).toMatchObject({
+      ok: true,
+      value: { state: { effectiveModel: { id: `kimi-k3.2-flash${VARIANT_SUFFIX}` } } },
+    });
+    await session.close();
+  });
+
+  it("retires [1M] variants for snapshot Models whose budget stops below 1M", async () => {
+    const { adapter } = snapshotFixture("kimi-k3.2-flash");
+    adapters.push(adapter);
+    const inspection = await adapter.inspect({ cwd: process.cwd() });
+    expect(inspection.status).toBe("ready");
+    expect(inspection.catalog.models.map((model) => model.ref.id)).toEqual([
+      "fast-model",
+      "kimi-k3.2-flash",
+      "hy4flash",
+      `fast-model${VARIANT_SUFFIX}`,
+      `kimi-k3.2-flash${VARIANT_SUFFIX}`,
+    ]);
+  });
+});

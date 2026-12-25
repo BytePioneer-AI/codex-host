@@ -11,13 +11,16 @@ import {
   type UiCardDecideSubmission,
   type UiCardHtmlSubmission,
   type UiCardRecord,
+  type UiCardSpecSubmission,
 } from "@codexhost/shared-contracts";
 import { DecisionCardBody, resolveInitialCompareMode } from "./DecisionCardBody.tsx";
 import { HtmlCardBody, HtmlCardHeaderActions } from "./HtmlCardBody.tsx";
+import { SpecCardBody, SpecCardHeaderActions } from "./SpecCardBody.tsx";
 import {
   buildDecisionLabels,
   buildHtmlCardLabels,
   buildShellLabels,
+  buildSpecCardLabels,
   useUiCardsTranslate,
   type UiCardsTranslate,
 } from "./ui-card-labels.ts";
@@ -118,8 +121,9 @@ export const UiCardView = memo(function UiCardView({
     }
   }, [card]);
 
-  // HTML card toolbar state.
+  // HTML & Spec card toolbar state.
   const [htmlResetKey, setHtmlResetKey] = useState(0);
+  const [specResetKey, setSpecResetKey] = useState(0);
   const [htmlFullscreenOpen, setHtmlFullscreenOpen] = useState(false);
   const [htmlOverflowing, setHtmlOverflowing] = useState(false);
 
@@ -155,6 +159,7 @@ export const UiCardView = memo(function UiCardView({
   const shellLabels = useMemo(() => buildShellLabels(t), [t]);
   const decisionLabels = useMemo(() => buildDecisionLabels(t), [t]);
   const htmlLabels = useMemo(() => buildHtmlCardLabels(t), [t]);
+  const specLabels = useMemo(() => buildSpecCardLabels(t), [t]);
 
   const handleDecideSubmit = useCallback(
     (submission: UiCardDecideSubmission) => {
@@ -165,6 +170,13 @@ export const UiCardView = memo(function UiCardView({
 
   const handleHtmlSubmit = useCallback(
     (submission: UiCardHtmlSubmission) => {
+      void store.submitCard(cardId, submission, hostId);
+    },
+    [cardId, hostId, store],
+  );
+
+  const handleSpecSubmit = useCallback(
+    (submission: UiCardSpecSubmission) => {
       void store.submitCard(cardId, submission, hostId);
     },
     [cardId, hostId, store],
@@ -243,6 +255,12 @@ export const UiCardView = memo(function UiCardView({
         onOpenFullscreen={() => setHtmlFullscreenOpen(true)}
         labels={htmlLabels}
       />
+    ) : card.payload.kind === "spec" && card.payload.interactionMode === "passive" ? (
+      <SpecCardHeaderActions
+        canReset={card.status === "pending" && !entry.submitting}
+        onReset={() => setSpecResetKey((k) => k + 1)}
+        labels={specLabels}
+      />
     ) : undefined;
 
   return (
@@ -276,6 +294,18 @@ export const UiCardView = memo(function UiCardView({
             onSubmit={handleDecideSubmit}
             onDismiss={() => handleDismiss()}
             labels={decisionLabels}
+          />
+        ) : card.payload.kind === "spec" ? (
+          <SpecCardBody
+            key={card.cardId}
+            payload={card.payload}
+            status={card.status}
+            submission={card.submission?.kind === "spec" ? card.submission : undefined}
+            submitting={entry.submitting}
+            resetKey={specResetKey}
+            onSubmit={handleSpecSubmit}
+            onDismiss={() => handleDismiss()}
+            labels={specLabels}
           />
         ) : (
           <HtmlCardBody

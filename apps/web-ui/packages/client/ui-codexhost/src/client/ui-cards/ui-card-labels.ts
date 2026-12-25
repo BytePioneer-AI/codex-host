@@ -4,6 +4,7 @@ import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import type { ImportLocaleKey } from "../locales.ts";
 import type { DecisionCardLabels } from "./DecisionCardBody.tsx";
 import type { HtmlCardLabels } from "./HtmlCardBody.tsx";
+import type { SpecCardLabels } from "./SpecCardBody.tsx";
 import type { UiCardShellLabels } from "./UiCardShell.tsx";
 
 export type UiCardsTranslate = TranslateNS<"codexhostImport">;
@@ -104,5 +105,44 @@ export function buildHtmlCardLabels(t: UiCardsTranslate): HtmlCardLabels {
     reset: t("uiCards.html.reset"),
     fullscreen: t("uiCards.html.fullscreen"),
     close: t("close"),
+  };
+}
+
+export function buildSpecCardLabels(t: UiCardsTranslate): SpecCardLabels {
+  const weekdays = t("uiCards.spec.dateWeekdays")
+    .split(",")
+    .map((day) => day.trim())
+    .filter((day) => day.length > 0);
+
+  return {
+    submit: t("uiCards.spec.submit"),
+    submitting: t("uiCards.submitting"),
+    dismiss: t("uiCards.spec.dismiss"),
+    reset: t("uiCards.spec.reset"),
+    requiredField: t("uiCards.spec.requiredField"),
+    missingRequired: (count: number) => t("uiCards.spec.missingRequired", { count: String(count) }),
+    selectPlaceholder: t("uiCards.spec.selectPlaceholder"),
+    datePlaceholder: t("uiCards.spec.datePlaceholder"),
+    dateToday: t("uiCards.spec.dateToday"),
+    dateClear: t("uiCards.spec.dateClear"),
+    dateWeekdays: weekdays.length === 7 ? weekdays : ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"],
+    chartFallbackLabel: t("uiCards.spec.chartFallback"),
+    booleanTrue: t("uiCards.spec.booleanTrue"),
+    booleanFalse: t("uiCards.spec.booleanFalse"),
+    table: {
+      searchPlaceholder: t("uiCards.spec.tableSearchPlaceholder"),
+      clearSearch: t("uiCards.spec.tableClearSearch"),
+      empty: t("uiCards.spec.tableEmpty"),
+      noMatches: t("uiCards.spec.tableNoMatches"),
+      matchCount: (shown: number, total: number) =>
+        t("uiCards.spec.tableMatchCount", {
+          shown: String(shown),
+          total: String(total),
+        }),
+      selectedLabel: t("uiCards.spec.tableSelected"),
+      sortAsc: t("uiCards.spec.tableSortAsc"),
+      sortDesc: t("uiCards.spec.tableSortDesc"),
+      sortNone: t("uiCards.spec.tableSortNone"),
+    },
   };
 }

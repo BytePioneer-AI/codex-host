@@ -264,6 +264,7 @@ vi.mock("../../src/main/native/index.js", () => ({
     },
     trayMenu: {
       ensureTray: vi.fn(),
+      setTrayVisible: vi.fn(),
       updateTrayMenu: vi.fn(),
       setBadgeCount: vi.fn(),
       setShortcutRecording: vi.fn(),

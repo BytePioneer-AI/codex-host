@@ -137,6 +137,9 @@ export function createFallbackTrayAndMenuController(): NativeTrayAndMenuControll
     ensureTray() {
       // no-op
     },
+    setTrayVisible() {
+      // no-op
+    },
     updateTrayMenu() {
       // no-op
     },

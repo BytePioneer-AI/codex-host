@@ -2,6 +2,7 @@ import { app, nativeTheme, shell } from "electron";
 
 import {
   ZOOM_LADDER,
+  type MenuBarIconStatePayload,
   type NativeDownloadController,
   type NativeNotificationController,
   type NativeOcclusionBridge,
@@ -16,6 +17,7 @@ import {
 } from "../../shared/contracts.js";
 import type { IpcCallerInfo, ShellIpcHandlers } from "./ipc-router.js";
 import type { LauncherBridge } from "./launcher-bridge.js";
+import type { MenuBarIconController } from "./menu-bar.js";
 import type { MainWindowController } from "./main-window.js";
 import type { ProcessIdentityProvider } from "./process-identity.js";
 import { displayWebUrl, ensureWebReady, readLiveWebReadyOptional } from "./readiness.js";
@@ -63,6 +65,7 @@ export interface ShellIpcBindingState {
   readonly downloads: NativeDownloadController;
   readonly notifications: NativeNotificationController;
   readonly trayAndMenu: NativeTrayAndMenuController;
+  readonly menuBarIcon: Pick<MenuBarIconController, "getState" | "getVisible">;
   readonly occlusion?: NativeOcclusionBridge;
   readonly platform?: NodeJS.Platform;
   readonly supportsNativeDownloads: boolean;
@@ -90,6 +93,7 @@ export interface ShellIpcBindingState {
   navigateMain(url: string): void;
   setMainVisible(visible: boolean): void;
   applyZoom(caller: IpcCallerInfo, nextPercent: number): Promise<ZoomStatePayload>;
+  setMenuBarIconVisible(visible: boolean): MenuBarIconStatePayload;
   recordMainRendererMemorySample?: (sample: unknown, rendererPid: number | null) => void;
 }
 
@@ -149,6 +153,7 @@ export function createShellIpcHandlers(ctx: ShellIpcBindingState): ShellIpcHandl
         sidebarBrowserVersion: ctx.sidebarBrowserVersion,
         zoomLadder: ZOOM_LADDER,
         initialZoomPercent: ctx.zoom.getPercent(),
+        initialMenuBarIconVisible: ctx.menuBarIcon.getVisible(),
         bootId: ctx.bootId,
         homeOrigin: originString(ctx.getHomeLogin()),
         homeOriginNonce: ctx.homeOriginNonce,
@@ -309,6 +314,10 @@ export function createShellIpcHandlers(ctx: ShellIpcBindingState): ShellIpcHandl
 
     windowZoomSet: async (caller: IpcCallerInfo, percent: number) =>
       ctx.applyZoom(caller, ctx.zoom.resolveSet(percent)),
+
+    menuBarIconGet: () => ctx.menuBarIcon.getState(),
+
+    menuBarIconSet: (visible: boolean) => ctx.setMenuBarIconVisible(visible),
 
     shortcutRecordingSet: (caller: IpcCallerInfo, active: boolean) => {
       ctx.trayAndMenu.setShortcutRecording(caller.label, active);

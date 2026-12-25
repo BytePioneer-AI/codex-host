@@ -6,6 +6,7 @@ import {
   IPC_MEMORY_DIAG_REQUEST,
   SHELL_BUNDLE_ID,
   type ExtensionWindowManager,
+  type MenuBarIconStatePayload,
   type NativeDownloadController,
   type NativeNotificationController,
   type NativeOcclusionBridge,
@@ -44,6 +45,7 @@ import {
   isRemoteHostNavigationActive,
 } from "./main-window.js";
 import { MemoryDiagnosticsSampler } from "./memory-diagnostics.js";
+import { MenuBarIconController } from "./menu-bar.js";
 import { PreviewWindowManager } from "./preview-window.js";
 import { createProcessIdentityProvider } from "./process-identity.js";
 import {
@@ -119,6 +121,7 @@ export class ShellApplication {
   private readonly launcher: LauncherBridge;
   private readonly processIdentity: ReturnType<typeof createProcessIdentityProvider>;
   private readonly zoom: ZoomController;
+  private readonly menuBarIcon: MenuBarIconController;
   private readonly windowState: WindowStateStore;
   private readonly visibility = new WindowVisibilityTracker(true);
   private readonly hibernate = new HibernateTimer();
@@ -195,6 +198,7 @@ export class ShellApplication {
     });
     this.processIdentity = createProcessIdentityProvider(() => this.launcher.executable);
     this.zoom = ZoomController.load(this.canonicalDataDir);
+    this.menuBarIcon = MenuBarIconController.load(this.canonicalDataDir);
     this.windowState = WindowStateStore.load(this.canonicalDataDir);
   }
 
@@ -271,9 +275,7 @@ export class ShellApplication {
   }
 
   private async initializeAfterReady(): Promise<void> {
-    if (process.platform === "darwin") {
-      app.setActivationPolicy("accessory");
-    }
+    this.applyMacActivationPolicy(this.macIdleActivationPolicy());
 
     installEmbeddedProtocolHandler(this.uiDir);
     this.wireCapabilities();
@@ -399,6 +401,7 @@ export class ShellApplication {
         downloads: this.downloads,
         notifications: this.notifications,
         trayAndMenu: this.trayAndMenu,
+        menuBarIcon: this.menuBarIcon,
         occlusion: this.occlusion,
         platform: process.platform,
         supportsNativeDownloads: this.supportsNativeDownloads,
@@ -447,6 +450,7 @@ export class ShellApplication {
         navigateMain: (url) => this.navigateMain(url),
         setMainVisible: (visible) => this.setMainVisible(visible),
         applyZoom: (caller, nextPercent) => this.applyZoom(caller, nextPercent),
+        setMenuBarIconVisible: (visible) => this.applyMenuBarIconVisible(visible),
         recordMainRendererMemorySample: (sample, rendererPid) => {
           this.memoryDiagnostics?.recordRendererMemorySample(sample, rendererPid);
         },
@@ -466,6 +470,7 @@ export class ShellApplication {
       this.version,
       this.processIdentity,
     );
+    this.trayAndMenu.setTrayVisible(this.menuBarIcon.getVisible());
     this.trayAndMenu.ensureTray();
 
     this.watcher = new WebReadinessWatcher(this.launcher, this.processIdentity, (event) =>
@@ -522,7 +527,7 @@ export class ShellApplication {
       !(this.previewWindows?.hasOpenWindows() ?? false) &&
       !(this.sessionWindows?.hasOpenWindows() ?? false)
     ) {
-      this.applyMacActivationPolicy(this.badgeEnabled ? "regular" : "accessory");
+      this.applyMacActivationPolicy(this.macIdleActivationPolicy());
     }
   }
 
@@ -719,6 +724,24 @@ export class ShellApplication {
     if (extMgr) this.extensionWindows = extMgr;
   }
 
+  /**
+   * macOS activation policy while no window is open. A hidden menu bar icon leaves
+   * the Dock as the only way back to the window, so keep the app regular then.
+   */
+  private macIdleActivationPolicy(): "regular" | "accessory" {
+    return this.badgeEnabled || !this.menuBarIcon.getVisible() ? "regular" : "accessory";
+  }
+
+  private applyMenuBarIconVisible(visible: boolean): MenuBarIconStatePayload {
+    const { state, changed } = this.menuBarIcon.commit(visible);
+    if (changed) {
+      this.menuBarIcon.persistIfChanged(this.canonicalDataDir);
+      this.trayAndMenu.setTrayVisible(state.visible);
+      this.syncMacDockPolicyIfAllWindowsHidden();
+    }
+    return state;
+  }
+
   private applyMacActivationPolicy(policy: "regular" | "accessory"): void {
     if (process.platform === "darwin") {
       try {
@@ -738,7 +761,7 @@ export class ShellApplication {
       !this.previewWindows.hasOtherWindows(excludingLabel) &&
       !this.sessionWindows.hasOtherWindows(excludingLabel)
     ) {
-      this.applyMacActivationPolicy(this.badgeEnabled ? "regular" : "accessory");
+      this.applyMacActivationPolicy(this.macIdleActivationPolicy());
     }
   }
 
@@ -778,7 +801,7 @@ export class ShellApplication {
       this.mainWindow.syncVisibilityExplicit(true);
       this.memoryDiagnostics?.syncActiveState();
       if (!this.previewWindows.hasOpenWindows() && !this.sessionWindows.hasOpenWindows()) {
-        this.applyMacActivationPolicy(this.badgeEnabled ? "regular" : "accessory");
+        this.applyMacActivationPolicy(this.macIdleActivationPolicy());
       }
     }
   }
@@ -1221,6 +1244,7 @@ export class ShellApplication {
     this.sessionWindows?.closeAll();
     this.windowState.flush();
     this.zoom.persistIfChanged(this.canonicalDataDir);
+    this.menuBarIcon.persistIfChanged(this.canonicalDataDir);
     this.notifications.dispose();
     this.trayAndMenu.dispose();
     this.readyFile?.removeIfOwned();

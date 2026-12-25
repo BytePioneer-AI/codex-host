@@ -52,6 +52,7 @@ export function installMainWorldBridge(
     sidebarBrowserVersion,
     zoomLadder,
     initialZoomPercent,
+    initialMenuBarIconVisible,
     bootId,
     homeOrigin,
     homeOriginNonce,
@@ -210,6 +211,67 @@ export function installMainWorldBridge(
     },
   });
 
+  const MENU_BAR_CACHE_KEY = "codexhost:desktop-shell-menu-bar-v1";
+  const menuBarBridgeEnabled = isMacos && !isEmbeddedPage && config.isMainWindow !== false;
+  // Installed with the other home-origin-only bridges; every install starts from fresh state.
+  const installMenuBarBridge = () => {
+    let currentMenuBarState = { visible: initialMenuBarIconVisible !== false };
+    if (bootPrefix) {
+      try {
+        const raw = win.localStorage?.getItem(MENU_BAR_CACHE_KEY);
+        const value = raw?.startsWith(bootPrefix) ? raw.slice(bootPrefix.length) : "";
+        if (value === "1" || value === "0") currentMenuBarState.visible = value === "1";
+      } catch {}
+    }
+    let currentMenuBarRevision = -1;
+    const menuBarListeners = new Set<(state: { visible: boolean }) => void>();
+    const commitMenuBarState = (next: { visible: boolean }, revision: unknown) => {
+      const parsed = typeof revision === "number" && Number.isFinite(revision) ? revision : null;
+      if (parsed !== null) {
+        if (parsed < currentMenuBarRevision) return currentMenuBarState;
+        currentMenuBarRevision = parsed;
+      }
+      currentMenuBarState = next;
+      if (bootPrefix) {
+        try {
+          win.localStorage?.setItem(MENU_BAR_CACHE_KEY, `${bootPrefix}${next.visible ? "1" : "0"}`);
+        } catch {}
+      }
+      for (const listener of [...menuBarListeners]) {
+        try {
+          listener(currentMenuBarState);
+        } catch {}
+      }
+      return currentMenuBarState;
+    };
+    const applyMenuBarState = (raw: unknown) => {
+      if (!raw || typeof raw !== "object") return currentMenuBarState;
+      const r = raw as { visible?: unknown; revision?: unknown };
+      const visible = typeof r.visible === "boolean" ? r.visible : currentMenuBarState.visible;
+      return commitMenuBarState({ visible }, r.revision);
+    };
+    const syncMenuBarFromShell = async () => {
+      try {
+        return applyMenuBarState(await invoke("menu_bar_icon_get"));
+      } catch {
+        return currentMenuBarState;
+      }
+    };
+    win.__codexhostMenuBarIcon = Object.freeze({
+      getState: () => currentMenuBarState,
+      refresh: () => syncMenuBarFromShell(),
+      setVisible: async (visible: boolean) =>
+        applyMenuBarState(await invoke("menu_bar_icon_set", { visible: Boolean(visible) })),
+      subscribe: (listener: (state: { visible: boolean }) => void) => {
+        if (typeof listener !== "function") return () => {};
+        menuBarListeners.add(listener);
+        return () => {
+          menuBarListeners.delete(listener);
+        };
+      },
+    });
+    void syncMenuBarFromShell();
+  };
   const applyShellHidden = (hidden: unknown, revision?: unknown) => {
     const parsedRevision =
       typeof revision === "number" && Number.isFinite(revision) ? revision : null;
@@ -451,6 +513,7 @@ export function installMainWorldBridge(
     const installLocalBridges = () => {
       if (localBridgesInstalled) return;
       localBridgesInstalled = true;
+      if (menuBarBridgeEnabled) installMenuBarBridge();
 
       const draftSources = new Set<unknown>();
       win.__codexhostSetDraftInMemory = (source: unknown, active: boolean) => {
@@ -867,6 +930,7 @@ export function installMainWorldBridge(
       delete win.__codexhostNotifications;
       delete win.__codexhostCodexDesktop;
       delete win.__codexhostFonts;
+      if (menuBarBridgeEnabled) delete win.__codexhostMenuBarIcon;
       setHostSwitcherBridge(false);
       setWindowsBridge(false);
       delete win.__codexhostDispatchHostRoute;
@@ -1141,8 +1205,7 @@ export function installMainWorldBridge(
     "select",
     "textarea",
     "summary",
-    "[contenteditable='true']",
-    "[tabindex]",
+    "[contenteditable='true'],[tabindex]",
     "[role='button']",
     "[role='link']",
     "[role='tab']",
@@ -1158,10 +1221,8 @@ export function installMainWorldBridge(
     "[role='textbox']",
     "[role='dialog']",
     "[role='alertdialog']",
-    "[role='menu']",
-    "[role='listbox']",
-    "[data-no-window-drag]",
-    "#codexhost-win-caption",
+    "[role='menu'],[role='listbox']",
+    "[data-no-window-drag],#codexhost-win-caption",
   ].join(",");
 
   const ensureShellStyles = () => {

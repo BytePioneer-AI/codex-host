@@ -263,6 +263,40 @@ describe("tray and menu controller", () => {
     expect(linux.appMenus).toEqual([null]);
   });
 
+  it("hides and recreates the tray while keeping the macOS application menu installed", () => {
+    const { controller, trays, appMenus, dock } = setup("darwin");
+    expect(controller.trayVisible).toBe(true);
+    controller.setTrayVisible(false);
+    controller.ensureTray();
+    expect(controller.trayVisible).toBe(false);
+    expect(trays).toHaveLength(0);
+    expect(appMenus).toHaveLength(1);
+
+    controller.setTrayVisible(true);
+    expect(controller.trayVisible).toBe(true);
+    expect(trays).toHaveLength(1);
+    expect(appMenus).toHaveLength(1);
+
+    controller.setTrayVisible(false);
+    expect(trays[0]!.destroy).toHaveBeenCalledTimes(1);
+    expect(appMenus).toHaveLength(1);
+
+    controller.ensureTray();
+    expect(trays).toHaveLength(1);
+    controller.setBadgeCount(4);
+    expect(dock.setBadge).toHaveBeenLastCalledWith("4");
+
+    controller.setTrayVisible(true);
+    expect(trays).toHaveLength(2);
+    expect(trays[1]!.setToolTip).toHaveBeenCalledWith("CodexHost (4)");
+    controller.setTrayVisible(true);
+    expect(trays).toHaveLength(2);
+    controller.setTrayVisible(false);
+    expect(trays[1]!.destroy).toHaveBeenCalledTimes(1);
+    controller.dispose();
+    expect(trays[1]!.destroy).toHaveBeenCalledTimes(1);
+  });
+
   it("pops the page menu at zoom-scaled coordinates", () => {
     const { controller, popups, window } = setup("darwin");
     controller.showPageMenu("main", 10, 20);

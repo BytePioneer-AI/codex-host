@@ -308,6 +308,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     fn write_macos_core_files(version: &Path) {
         let contents = version.join("CodexHost.app/Contents");
         let app_dir = contents.join("Resources/app");
@@ -317,22 +318,12 @@ mod tests {
         fs::write(app_dir.join("bootstrap.cjs"), "module.exports = {};").unwrap();
         fs::write(app_dir.join("package.json"), "{\"main\":\"bootstrap.cjs\"}").unwrap();
         fs::write(framework_dir.join("Electron Framework"), "framework").unwrap();
-        #[cfg(unix)]
-        {
-            let link = contents.join("Frameworks/Electron Framework.framework/Electron Framework");
-            let _ = fs::remove_file(&link);
-            std::os::unix::fs::symlink("Versions/A/Electron Framework", &link).unwrap();
-        }
-        #[cfg(not(unix))]
-        {
-            fs::write(
-                contents.join("Frameworks/Electron Framework.framework/Electron Framework"),
-                "framework",
-            )
-            .unwrap();
-        }
+        let link = contents.join("Frameworks/Electron Framework.framework/Electron Framework");
+        let _ = fs::remove_file(&link);
+        std::os::unix::fs::symlink("Versions/A/Electron Framework", &link).unwrap();
     }
 
+    #[cfg(unix)]
     fn write_flat_core_files(bundle_dir: &Path) {
         let app_dir = bundle_dir.join("resources/app");
         fs::create_dir_all(&app_dir).unwrap();

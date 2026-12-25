@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { it } from "node:test";
 import {
   collectHiddenGroupMemberIds,
+  collectHiddenMetadataSessionIds,
+  collectHiddenSidebarSessionIds,
   filterVisibleSidebarSessions,
   GROUP_INITIAL_ROWS,
   recentExpandCrossesWatermark,
@@ -629,4 +631,53 @@ it("counts idle group chats toward the Recents watermark but skips rooms with an
   ]) {
     assert.equal(crosses({}, activity, 940), true);
   }
+});
+
+it("hides sessions marked showInSidebar: false from Recents and unified sidebar sets while keeping pinned rows", () => {
+  const hiddenMeta = collectHiddenMetadataSessionIds({
+    "sched-1": { projectionValues: { sessionListMetadata: { showInSidebar: false } } },
+    "sched-pinned": { projectionValues: { sessionListMetadata: { showInSidebar: false } } },
+    "normal-1": { projectionValues: { sessionListMetadata: { showInSidebar: true } } },
+  });
+  assert.deepEqual([...hiddenMeta].sort(), ["sched-1", "sched-pinned"]);
+
+  const unified = collectHiddenSidebarSessionIds(
+    [{ memberThreadIds: ["g-1"], hiddenMemberThreadIds: ["g-1"] }],
+    {
+      "sched-1": { projectionValues: { sessionListMetadata: { showInSidebar: false } } },
+    },
+  );
+  assert.deepEqual([...unified].sort(), ["g-1", "sched-1"]);
+
+  const sessions = [
+    {
+      id: "normal-1",
+      blank: false,
+      pinned: false,
+      running: false,
+      runningSubagentCount: 0,
+      updatedAt: 300,
+    },
+    {
+      id: "sched-1",
+      blank: false,
+      pinned: false,
+      running: false,
+      runningSubagentCount: 0,
+      updatedAt: 200,
+    },
+    {
+      id: "sched-pinned",
+      blank: false,
+      pinned: true,
+      running: false,
+      runningSubagentCount: 0,
+      updatedAt: 100,
+    },
+  ];
+  const recent = recentSidebarWindow(sessions, [], 10, undefined, undefined, hiddenMeta);
+  assert.deepEqual(
+    recent.entries.map((entry) => (entry.kind === "session" ? entry.node.id : entry.room.roomId)),
+    ["normal-1", "sched-pinned"],
+  );
 });

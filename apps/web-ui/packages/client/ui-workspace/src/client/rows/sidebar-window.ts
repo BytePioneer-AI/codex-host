@@ -33,6 +33,31 @@ export interface RecentSidebarGroupRoom {
   readonly hiddenMemberThreadIds?: readonly string[] | undefined;
 }
 
+export interface SessionSidebarMetadataLike {
+  readonly projectionValues?:
+    | {
+        readonly sessionListMetadata?:
+          | {
+              readonly showInSidebar?: boolean | undefined;
+            }
+          | undefined;
+      }
+    | undefined;
+}
+
+/** Collect session IDs whose persisted list metadata marks `showInSidebar: false`. */
+export function collectHiddenMetadataSessionIds(
+  byId: Readonly<Record<string, SessionSidebarMetadataLike | undefined>>,
+): ReadonlySet<string> {
+  const hidden = new Set<string>();
+  for (const id in byId) {
+    if (byId[id]?.projectionValues?.sessionListMetadata?.showInSidebar === false) {
+      hidden.add(id);
+    }
+  }
+  return hidden;
+}
+
 /** Collect member thread IDs hidden from sidebar lists, preserving threads visible in any room. */
 export function collectHiddenGroupMemberIds(
   rooms: readonly Pick<RecentSidebarGroupRoom, "memberThreadIds" | "hiddenMemberThreadIds">[],
@@ -48,6 +73,41 @@ export function collectHiddenGroupMemberIds(
   }
   for (const id of visible) hidden.delete(id);
   return hidden;
+}
+
+/** Merge hidden group member IDs with sessions flagged `showInSidebar: false`. */
+export function collectHiddenSidebarSessionIds(
+  rooms: readonly Pick<RecentSidebarGroupRoom, "memberThreadIds" | "hiddenMemberThreadIds">[],
+  byId: Readonly<Record<string, SessionSidebarMetadataLike | undefined>>,
+): ReadonlySet<string> {
+  const hiddenGroupIds = collectHiddenGroupMemberIds(rooms);
+  const hiddenMetaIds = collectHiddenMetadataSessionIds(byId);
+  if (hiddenMetaIds.size === 0) return hiddenGroupIds;
+  if (hiddenGroupIds.size === 0) return hiddenMetaIds;
+  const merged = new Set<string>(hiddenGroupIds);
+  for (const id of hiddenMetaIds) merged.add(id);
+  return merged;
+}
+
+const EMPTY_HIDDEN_IDS: ReadonlySet<string> = new Set();
+
+/** Derive both unified hidden IDs and metadata-only hidden IDs for sidebar views. */
+export function collectSidebarHiddenSets(
+  rooms: readonly Pick<RecentSidebarGroupRoom, "memberThreadIds" | "hiddenMemberThreadIds">[],
+  byId: Readonly<Record<string, SessionSidebarMetadataLike | undefined>>,
+  archivedOnly: boolean,
+): {
+  readonly all: ReadonlySet<string>;
+  readonly metadata: ReadonlySet<string>;
+} {
+  if (archivedOnly) return { all: EMPTY_HIDDEN_IDS, metadata: EMPTY_HIDDEN_IDS };
+  const metadata = collectHiddenMetadataSessionIds(byId);
+  const groupHidden = collectHiddenGroupMemberIds(rooms);
+  if (metadata.size === 0) return { all: groupHidden, metadata };
+  if (groupHidden.size === 0) return { all: metadata, metadata };
+  const all = new Set<string>(groupHidden);
+  for (const id of metadata) all.add(id);
+  return { all, metadata };
 }
 
 /**
@@ -172,8 +232,10 @@ export function recentSidebarWindow<T extends RecentSidebarRow, R extends Recent
   limit: number,
   currentId?: string,
   revealId?: string,
+  extraHiddenSessionIds?: ReadonlySet<string>,
 ): { entries: readonly RecentWindowEntry<T, R>[]; hiddenCount: number; ordinaryCount: number } {
   const hiddenMemberIds = collectHiddenGroupMemberIds(rooms);
+  const hasExtraHidden = extraHiddenSessionIds !== undefined && extraHiddenSessionIds.size > 0;
   const roomIdBySessionId = new Map<string, string>();
   for (const room of rooms) {
     for (const threadId of room.memberThreadIds ?? []) {
@@ -206,14 +268,33 @@ export function recentSidebarWindow<T extends RecentSidebarRow, R extends Recent
   };
   for (const session of sessions) recordRoomMembership(session);
 
-  // Prune hidden group members from Recents (including pinned ones, which stay
-  // in the top Pinned section) while promoting visible non-hidden descendants.
+  // Prune hidden group members (including pinned ones, which stay in the top Pinned
+  // section) and unpinned metadata-hidden sessions (`showInSidebar: false`) while
+  // promoting visible non-hidden descendants.
+  const effectiveHiddenIds = !hasExtraHidden
+    ? hiddenMemberIds
+    : (() => {
+        const pinnedIds = new Set<string>();
+        const collectPinned = (node: RecentSidebarRow): void => {
+          if (node.pinned) pinnedIds.add(node.id);
+          for (const child of node.tree?.children ?? []) {
+            collectPinned(child as RecentSidebarRow);
+          }
+        };
+        for (const session of sessions) collectPinned(session);
+        const merged = new Set<string>(hiddenMemberIds);
+        for (const id of extraHiddenSessionIds) {
+          if (!pinnedIds.has(id)) merged.add(id);
+        }
+        return merged;
+      })();
+
   const visibleRoots =
-    hiddenMemberIds.size === 0
+    effectiveHiddenIds.size === 0
       ? sessions
       : pruneThreadTree(
           sessions as readonly (T & { tree?: { children?: readonly T[] } })[],
-          (session) => hiddenMemberIds.has(session.id),
+          (session) => effectiveHiddenIds.has(session.id),
         );
 
   const visibleMembersByRoomId = new Map<string, T[]>();
@@ -404,9 +485,17 @@ export function recentExpandCrossesWatermark<
   rooms: readonly R[],
   nextLimit: number,
   watermark: number | undefined,
+  extraHiddenSessionIds?: ReadonlySet<string>,
 ): boolean {
   if (watermark === undefined) return true;
-  const nextWindow = recentSidebarWindow(sessions, rooms, nextLimit);
+  const nextWindow = recentSidebarWindow(
+    sessions,
+    rooms,
+    nextLimit,
+    undefined,
+    undefined,
+    extraHiddenSessionIds,
+  );
   if (nextWindow.hiddenCount === 0) return true;
   let oldestOrdinary = Infinity;
   for (const entry of nextWindow.entries) {

@@ -11,7 +11,7 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
-import { ChevronDown, SlidersHorizontal } from "lucide-react";
+import { ArrowDown01Icon, SlidersHorizontalIcon } from "@hugeicons/core-free-icons";
 import { resolveRemotePeerColor } from "@codexhost/shared-contracts/remote-peers";
 import type { GroupMember, GroupMemberUsageSnapshot, GroupRoom } from "@codexhost/shared-contracts";
 import type { ModelCatalog } from "@deepseek-ai/dsh-api-remotes/client";
@@ -35,6 +35,7 @@ import {
   Modal,
   Toast,
   Tooltip,
+  UiIcon,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import {
   canAccessGroupSharedMemory,
@@ -75,8 +76,16 @@ import {
 } from "./mobile-header.ts";
 import type { GroupPendingDeliveryItem, GroupQueuedMessage } from "./message-queue.ts";
 import { SummaryIslandToggleButton } from "../summary-island/FloatingSummaryIsland.tsx";
+import { GroupScheduleButton } from "../schedules/GroupScheduleButton.tsx";
+import { useIsMobileGroupHeader } from "./use-mobile-group-header.ts";
 import { useImeGuard } from "./ime-guard.ts";
-import { EMPTY_SENDER_FILTER, type GroupSenderFilterOption } from "./sender-filter.ts";
+import {
+  EMPTY_SENDER_FILTER,
+  EMPTY_SENDER_FILTER_OPTIONS,
+  noopClearSenderFilter,
+  noopToggleSenderFilter,
+  type GroupSenderFilterOption,
+} from "./sender-filter.ts";
 import type { GroupStore } from "./store.ts";
 import css from "./GroupChatPage.module.css";
 
@@ -119,34 +128,8 @@ export interface GroupChatHeaderProps {
   readonly t: TranslateNS<"codexhostGroups">;
 }
 
-const EMPTY_SENDER_FILTER_OPTIONS: readonly GroupSenderFilterOption[] = [];
 const EMPTY_PENDING_DELIVERIES: readonly GroupPendingDeliveryItem[] = [];
 const EMPTY_QUEUE_ITEMS: readonly GroupQueuedMessage[] = [];
-const MOBILE_HEADER_QUERY = "(max-width: 720px) and (pointer: coarse)";
-const noopToggleSenderFilter = (_senderId: string): void => {};
-const noopClearSenderFilter = (): void => {};
-
-function useIsMobileGroupHeader(): boolean {
-  const [matches, setMatches] = useState<boolean>(() => {
-    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
-    return window.matchMedia(MOBILE_HEADER_QUERY).matches;
-  });
-
-  useEffect(() => {
-    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
-    const mql = window.matchMedia(MOBILE_HEADER_QUERY);
-    setMatches(mql.matches);
-    const onChange = (event: MediaQueryListEvent): void => setMatches(event.matches);
-    if (typeof mql.addEventListener === "function") {
-      mql.addEventListener("change", onChange);
-      return () => mql.removeEventListener("change", onChange);
-    }
-    mql.addListener(onChange);
-    return () => mql.removeListener(onChange);
-  }, []);
-
-  return matches;
-}
 
 const ALL_MESSAGES_MENU_ID = "__all_messages__";
 
@@ -931,12 +914,7 @@ export const GroupChatHeader = memo(function GroupChatHeader({
                     <h1 className={css.mobileRoomTitle} title={room.title}>
                       {room.title}
                     </h1>
-                    <ChevronDown
-                      size={13}
-                      strokeWidth={1.7}
-                      className={css.mobileTitleChevron}
-                      aria-hidden="true"
-                    />
+                    <UiIcon icon={ArrowDown01Icon} size={13} className={css.mobileTitleChevron} />
                   </span>
                   <span className={css.mobileSubtitle} data-group-mobile-subtitle="">
                     <span className={css.mobileSubBase}>{mobileMemberCountText}</span>
@@ -992,6 +970,7 @@ export const GroupChatHeader = memo(function GroupChatHeader({
             </div>
 
             <div className={css.mobileHeaderRight}>
+              <GroupScheduleButton room={room} variant="session-icon" />
               {mobileSummary.rightFirstSlot === "subsessions" && (
                 <GroupSubsessionsMenu
                   roomId={room.roomId}
@@ -1016,7 +995,7 @@ export const GroupChatHeader = memo(function GroupChatHeader({
                   data-group-mobile-workspace-btn=""
                   onClick={onOpenWorkspaceFiles ?? onToggleWorkspaceSidebar}
                 >
-                  <IconPanelLeftOutlineRegular size={17} className={css.workspaceSidebarIcon} />
+                  <IconPanelLeftOutlineRegular size={18} className={css.workspaceSidebarIcon} />
                 </button>
               )}
 
@@ -1028,7 +1007,7 @@ export const GroupChatHeader = memo(function GroupChatHeader({
                 data-group-mobile-controls-btn=""
                 onClick={() => openMobileSheet("home")}
               >
-                <SlidersHorizontal size={17} strokeWidth={1.7} aria-hidden="true" />
+                <UiIcon icon={SlidersHorizontalIcon} size={17} />
                 {mobileSummary.showControlsAlertDot && (
                   <span
                     className={css.mobileControlsAlertDot}
@@ -1452,6 +1431,7 @@ export const GroupChatHeader = memo(function GroupChatHeader({
                   </button>
                 </Tooltip>
               )}
+              <GroupScheduleButton room={room} variant="group-header" />
 
               <GroupSettingsPopover
                 open={settingsOpen}
@@ -1530,7 +1510,7 @@ export const GroupChatHeader = memo(function GroupChatHeader({
                     data-group-workspace-btn
                     onClick={onToggleWorkspaceSidebar}
                   >
-                    <IconPanelLeftOutlineRegular size={16} className={css.workspaceSidebarIcon} />
+                    <IconPanelLeftOutlineRegular size={18} className={css.workspaceSidebarIcon} />
                   </button>
                 </Tooltip>
               )}

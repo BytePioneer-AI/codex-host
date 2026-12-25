@@ -1,0 +1,19 @@
+{
+  "chip.exitFailed": "Falha ao sair do modo de plano",
+  "chip.label": "Plano",
+  "chip.on.aria": "Modo de plano ativado, pressione para desativar",
+  "chip.on.title": "Modo de plano ativado — clique para desativar (/plan off)",
+  "preview.action": "Abrir",
+  "preview.document": "Plano · Markdown",
+  "preview.expired": "Esta visualização temporária do plano expirou. Reabra pelo card de revisão pendente.",
+  "preview.failed": "Não foi possível carregar o plano",
+  "preview.full": "Ver plano completo",
+  "preview.historyUnavailable": "O histórico da sessão está indisponível",
+  "preview.invalidAddress": "Endereço de plano inválido",
+  "preview.loading": "Carregando plano…",
+  "preview.notFound": "Este plano não foi encontrado",
+  "preview.open": "Abrir plano na barra lateral",
+  "preview.openNamed": "Abrir plano: {title}",
+  "preview.title": "Plano",
+  "preview.unavailable": "Visualização do plano indisponível"
+}

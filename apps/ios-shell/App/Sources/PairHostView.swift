@@ -4,9 +4,16 @@ import UIKit
 
 struct PairHostView: View {
     enum Mode: String, CaseIterable, Identifiable {
-        case scan = "Scan QR"
-        case manual = "Manual"
+        case scan
+        case manual
         var id: String { rawValue }
+
+        var title: String {
+            switch self {
+            case .scan: return L10n.Pair.modeScan
+            case .manual: return L10n.Pair.modeManual
+            }
+        }
     }
 
     @Environment(\.dismiss) private var dismiss
@@ -20,6 +27,7 @@ struct PairHostView: View {
     @State private var addressText: String = ""
     @State private var tokenText: String = ""
     @State private var nameText: String = ""
+    @State private var autoSeededName: String = ""
     @State private var errorMessage: String?
 
     init(appState: AppState, initialAddress: String = "", initialName: String = "") {
@@ -28,6 +36,7 @@ struct PairHostView: View {
         self.initialName = initialName
         _addressText = State(initialValue: initialAddress)
         _nameText = State(initialValue: initialName)
+        _autoSeededName = State(initialValue: initialName)
         _mode = State(initialValue: initialAddress.isEmpty ? .scan : .manual)
     }
 
@@ -39,9 +48,9 @@ struct PairHostView: View {
         NavigationStack {
             ZStack {
                 VStack(spacing: 0) {
-                    Picker("Pairing Mode", selection: $mode) {
+                    Picker(L10n.Pair.modePickerLabel, selection: $mode) {
                         ForEach(Mode.allCases) { item in
-                            Text(item.rawValue).tag(item)
+                            Text(item.title).tag(item)
                         }
                     }
                     .pickerStyle(.segmented)
@@ -63,7 +72,7 @@ struct PairHostView: View {
                                     .background(.red.opacity(0.88), in: Capsule())
                                     .padding(.bottom, 24)
                             } else {
-                                Text("Point at the pairing QR code on your computer")
+                                Text(L10n.Pair.scanHint)
                                     .font(.footnote)
                                     .foregroundStyle(.white)
                                     .padding(.horizontal, 14)
@@ -86,18 +95,18 @@ struct PairHostView: View {
                                 Image(systemName: "lock.shield")
                                     .font(.largeTitle)
                                     .foregroundStyle(.secondary)
-                                Text("Pairing credentials hidden")
+                                Text(L10n.Pair.privacyHidden)
                                     .font(.subheadline)
                                     .foregroundStyle(.secondary)
                             }
                         }
                 }
             }
-            .navigationTitle("Pair Computer")
+            .navigationTitle(L10n.Pair.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") {
+                    Button(L10n.Common.cancel) {
                         dismiss()
                     }
                 }
@@ -107,32 +116,32 @@ struct PairHostView: View {
 
     private var manualForm: some View {
         Form {
-            Section("Connection") {
-                TextField("Address or pairing link", text: $addressText, axis: .vertical)
+            Section(L10n.Pair.sectionConnection) {
+                TextField(L10n.Pair.fieldAddress, text: $addressText, axis: .vertical)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .keyboardType(.URL)
 
-                SecureField("Access token (if not in link)", text: $tokenText)
+                SecureField(L10n.Pair.fieldToken, text: $tokenText)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
 
-                TextField("Display name (optional)", text: $nameText)
+                TextField(L10n.Pair.fieldName, text: $nameText)
             }
 
             if let link = parsedLink {
-                Section("Preview") {
-                    LabeledContent("Origin", value: link.origin.address)
+                Section(L10n.Pair.sectionPreview) {
+                    LabeledContent(L10n.Pair.previewOrigin, value: link.origin.address)
                     if let relayV2 = link.relayV2 {
-                        LabeledContent("Relay", value: relayV2.relayUrl)
+                        LabeledContent(L10n.Pair.previewRelay, value: relayV2.relayUrl)
                     }
                     HStack {
-                        Text("Transport")
+                        Text(L10n.Pair.previewTransport)
                         Spacer()
                         TransportSecurityBadge(origin: link.origin, isRelayV2: link.isRelayV2)
                     }
                     if TransportSecurity.classify(link.origin) == .publicUnencryptedHttp {
-                        Text("This connection uses unencrypted HTTP over a non-private address. Prefer HTTPS on public networks.")
+                        Text(L10n.Pair.publicHttpWarning)
                             .font(.caption)
                             .foregroundStyle(.red)
                     }
@@ -151,7 +160,7 @@ struct PairHostView: View {
                 Button {
                     saveCurrentLink()
                 } label: {
-                    Text("Save & Connect")
+                    Text(L10n.Pair.saveAndConnect)
                         .frame(maxWidth: .infinity)
                         .fontWeight(.semibold)
                 }
@@ -162,7 +171,7 @@ struct PairHostView: View {
 
     private func handleScannedCode(_ raw: String) {
         guard let link = PairingLinkParser.parse(raw) else {
-            errorMessage = "QR code is not a valid codexhost pairing link."
+            errorMessage = L10n.Pair.invalidQrError
             return
         }
         errorMessage = nil
@@ -171,18 +180,22 @@ struct PairHostView: View {
         addressText = link.manualAddress
         tokenText = link.token
         if nameText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            nameText = link.suggestedName ?? ""
+            let suggested = link.suggestedName ?? ""
+            nameText = suggested
+            autoSeededName = suggested
         }
         mode = .manual
     }
 
     private func saveCurrentLink() {
         guard let link = parsedLink else {
-            errorMessage = "Enter a valid codexhost address and access token."
+            errorMessage = L10n.Pair.invalidLinkError
             return
         }
+        let trimmed = nameText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isUserEditedName = !trimmed.isEmpty && trimmed != autoSeededName.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
-            _ = try appState.savePairing(link: link, customName: nameText)
+            _ = try appState.savePairing(link: link, customName: nameText, isUserEditedName: isUserEditedName)
             dismiss()
         } catch {
             errorMessage = error.localizedDescription

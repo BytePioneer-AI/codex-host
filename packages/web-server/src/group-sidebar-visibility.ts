@@ -1,0 +1,141 @@
+import type { GroupRoom } from "@codexhost/shared-contracts";
+
+export interface WebGroupsSidebarVisibility {
+  readonly hiddenIds: ReadonlySet<string>;
+  readonly visibleIds: ReadonlySet<string>;
+  /** Cached memberships are still useful for display, but cannot authorize search or cleanup. */
+  readonly stale?: true;
+}
+
+/**
+ * Sidebar visibility of group members, cached per room. Local rooms are read by overlapping
+ * requests, so each read takes a sequence number and an older response never replaces a newer one.
+ */
+export class GroupSidebarVisibility {
+  private readonly rooms = new Map<
+    string,
+    { readonly hidden: ReadonlySet<string>; readonly visible: ReadonlySet<string> }
+  >();
+  private seq = 0;
+  private watermark = 0;
+  private readonly roomWatermarks = new Map<string, number>();
+  private hydrated = false;
+  private hydrating: Promise<void> | undefined;
+  private closed = false;
+
+  constructor(
+    private readonly isLocalRoom: (roomId: string) => boolean,
+    /** Resolves to undefined when the Host does not support groups. */
+    private readonly readLocalRooms: () => Promise<readonly GroupRoom[] | undefined>,
+  ) {}
+
+  /** Call before starting a local read, and pass the result to `applyLocal` or `acceptLocal`. */
+  beginRead(): number {
+    return ++this.seq;
+  }
+
+  invalidateLocal(): void {
+    this.watermark = ++this.seq;
+    this.roomWatermarks.clear();
+    this.hydrated = false;
+    this.hydrating = undefined;
+  }
+
+  /** A write to a local room supersedes the reads of it already in flight. */
+  supersedeReads(roomId: string): void {
+    if (this.isLocalRoom(roomId)) this.roomWatermarks.set(roomId, ++this.seq);
+  }
+
+  // A room read (including a missing room) supersedes only its own part of a slower list.
+  acceptLocal(seq: number, roomId?: string): boolean {
+    if (this.closed || seq < this.watermark) return false;
+    if (roomId !== undefined) {
+      if (seq < (this.roomWatermarks.get(roomId) ?? 0)) return false;
+      this.roomWatermarks.set(roomId, seq);
+    } else {
+      this.watermark = seq;
+      for (const [id, roomSeq] of this.roomWatermarks) {
+        if (roomSeq <= seq) this.roomWatermarks.delete(id);
+      }
+    }
+    return true;
+  }
+
+  applyLocal(seq: number, rooms: readonly GroupRoom[]): void {
+    if (!this.acceptLocal(seq)) return;
+    this.replace(rooms, this.isLocalRoom, this.roomWatermarks);
+    this.hydrated = true;
+  }
+
+  record(room: GroupRoom): void {
+    const hidden = new Set<string>();
+    const visible = new Set<string>();
+    for (const member of room.members) {
+      if (member.status === "removed") continue;
+      if (member.showInSidebar === false) hidden.add(member.threadId);
+      else visible.add(member.threadId);
+    }
+    this.rooms.set(room.roomId, { hidden, visible });
+  }
+
+  delete(roomId: string): void {
+    this.rooms.delete(roomId);
+  }
+
+  replace(
+    rooms: readonly GroupRoom[],
+    predicate: (roomId: string) => boolean,
+    newerRooms?: ReadonlyMap<string, number>,
+  ): void {
+    for (const roomId of this.rooms.keys()) {
+      if (predicate(roomId) && !newerRooms?.has(roomId)) this.rooms.delete(roomId);
+    }
+    for (const room of rooms) {
+      if (!newerRooms?.has(room.roomId)) this.record(room);
+    }
+  }
+
+  snapshot(): WebGroupsSidebarVisibility {
+    const hiddenIds = new Set<string>();
+    const visibleIds = new Set<string>();
+    for (const entry of this.rooms.values()) {
+      for (const id of entry.visible) visibleIds.add(id);
+      for (const id of entry.hidden) hiddenIds.add(id);
+    }
+    for (const id of visibleIds) hiddenIds.delete(id);
+    return this.hydrated ? { hiddenIds, visibleIds } : { hiddenIds, visibleIds, stale: true };
+  }
+
+  async ensure(): Promise<WebGroupsSidebarVisibility> {
+    while (!this.hydrated && !this.closed) {
+      const pending = (this.hydrating ??= this.hydrate());
+      try {
+        await pending;
+      } finally {
+        if (this.hydrating === pending) this.hydrating = undefined;
+      }
+    }
+    return this.snapshot();
+  }
+
+  close(): void {
+    this.closed = true;
+  }
+
+  private async hydrate(): Promise<void> {
+    const seq = this.beginRead();
+    let rooms: readonly GroupRoom[] | undefined;
+    try {
+      rooms = await this.readLocalRooms();
+    } catch (error) {
+      if (this.closed || seq < this.watermark) return;
+      throw error;
+    }
+    if (rooms !== undefined) {
+      this.applyLocal(seq, rooms);
+    } else if (!this.closed && seq >= this.watermark) {
+      this.watermark = seq;
+      this.hydrated = true;
+    }
+  }
+}

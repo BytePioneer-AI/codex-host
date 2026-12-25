@@ -42,7 +42,7 @@ import { DeveloperToolsRow, type DeveloperToolsRowInjected } from "./DeveloperTo
 import { SettingsDocumentAction } from "./SettingsDocumentAction.tsx";
 import type { SettingsDocumentActionInjected } from "./SettingsDocumentAction.tsx";
 import { SettingsDocumentStore } from "./settings-document-store.ts";
-import { en, zh, type SettingsKey } from "./locales.ts";
+import { type SettingsKey, loaders as localeLoaders } from "./locales.ts";
 
 export type { CloseLabelProps, HeaderContentProps, TriggerContentProps } from "./chrome.tsx";
 export type { GeneralSectionComponentProps, GeneralSectionInjected } from "./GeneralSection.tsx";
@@ -100,7 +100,7 @@ export function apply(ctx: ClientContext): void {
       DeveloperToolsRow,
     ),
   );
-  ctx.effect(() => ctx.locale.register(NS, { zh, en }), "ui-settings-general: dictionaries");
+  ctx.effect(() => ctx.locale.registerLazy(NS, localeLoaders), "ui-settings-general: dictionaries");
   const connection = ctx.get("connection") as ConnectionHandle;
   const carrier = (
     globalThis as typeof globalThis & {

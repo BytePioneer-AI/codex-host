@@ -32,6 +32,7 @@ import type {
 } from "../contract/input.ts";
 import type { ComposerKeyboard } from "../contract/draft-editor.ts";
 import type { InputSubmitMode } from "../contract/composer-submission.ts";
+import type { PasteMarkdownMode } from "../../submission-settings.ts";
 import type { ComposerAttachment } from "../contract/slots.ts";
 import type { PopupDismissFace } from "./facade.ts";
 import { SessionInputShell } from "./facade.ts";
@@ -98,6 +99,7 @@ export class InputHub implements SessionInputResolver {
     private readonly rootCtx: Context,
     private readonly t: TranslateNS<"conversation">,
     private readonly pendingDraft?: PendingDraftBuffer,
+    private readonly pasteMarkdownMode?: () => PasteMarkdownMode,
   ) {}
 
   /**
@@ -147,8 +149,7 @@ export class InputHub implements SessionInputResolver {
           shell.state.subscribe(listener),
           blocks.subscribe(listener),
           status.subscribe(listener),
-          shell.editor.registerEditableListener(listener),
-          shell.editor.registerRootListener(listener),
+          shell.editor.subscribeAvailability(listener),
         ];
         return () => off.forEach((dispose) => dispose());
       },
@@ -295,6 +296,9 @@ export class InputHub implements SessionInputResolver {
       onSubmissionFailed: (requestId) => {
         this.cancelledRecovery.markFailed(requestId);
       },
+      ...(this.pasteMarkdownMode === undefined
+        ? {}
+        : { pasteMarkdownMode: this.pasteMarkdownMode }),
     });
     this.shells.set(binding, shell);
     // The one teardown axis: listeners, shell, and map entries all ride the

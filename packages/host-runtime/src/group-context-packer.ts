@@ -254,8 +254,11 @@ const MAX_TRUNCATED_FROM_BYTES = 128;
 function messageParts(message: GroupMessage, fromOverride?: string) {
   const from = fromOverride ?? (message.senderName || message.senderHandle || "user");
   const privateAttr = message.visibleToMemberIds !== undefined ? ' private="true"' : "";
+  const scheduleAttr = message.schedule
+    ? ` scheduled="true"${attribute("schedule_name", message.schedule.name)}`
+    : "";
   return [
-    `<msg seq="${message.seq}"${attribute("from", from)} sender_type="${message.senderType}"${privateAttr}>`,
+    `<msg seq="${message.seq}"${attribute("from", from)} sender_type="${message.senderType}"${privateAttr}${scheduleAttr}>`,
     "</msg>\n",
   ] as const;
 }

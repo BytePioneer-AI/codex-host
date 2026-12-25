@@ -1,4 +1,4 @@
-import { Monitor, SquareMousePointer } from "lucide-react";
+import { ComputerIcon, CursorInWindowIcon } from "@hugeicons/core-free-icons";
 import type { ReactNode } from "react";
 import {
   IconApiOutlineRegular,
@@ -7,6 +7,7 @@ import {
   IconEditOutlineRegular,
   IconSearchOutlineRegular,
   IconSparkleRegular,
+  UiIcon,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ToolCallOwnerProps, ToolTreeProps } from "../../contract/slots.ts";
 import { readCardModel } from "../models/read-card-model.ts";
@@ -48,10 +49,10 @@ export function GenericToolCard({
 }: GenericToolCardProps) {
   const model = toolRowModel(toolName, block, cwd, home);
   const meta = "kind" in block ? block.meta : undefined;
-  const BrowserIcon =
+  const browserIcon =
     meta && typeof meta === "object" && "browserUse" in meta && meta.browserUse === true
-      ? SquareMousePointer
-      : Monitor;
+      ? CursorInWindowIcon
+      : ComputerIcon;
   const autoReview =
     model.autoReviewDenial === null ? null : localizeAutoReviewDenial(model.autoReviewDenial, t);
   const terminal = terminalCardModel(block, cwd);
@@ -73,7 +74,7 @@ export function GenericToolCard({
       toolName={toolName}
       icon={
         model.titleKey === "tool.title.browserUse" ? (
-          <BrowserIcon size={14} strokeWidth={1.7} />
+          <UiIcon icon={browserIcon} size={14} />
         ) : (
           VARIANT_ICONS[model.variant]
         )

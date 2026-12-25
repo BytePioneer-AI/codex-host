@@ -7,7 +7,7 @@ import {
   extractInlineSteerReceipt,
   mergeSteerReceiptsForSeq,
 } from "../src/client/groups/group-system-notice.ts";
-import { en } from "../src/client/groups/locales.ts";
+import en from "../src/client/groups/locales/en.json";
 import { GroupStore } from "../src/client/groups/store.ts";
 
 const t = ((key: keyof typeof en, params?: Record<string, string | number>) => {

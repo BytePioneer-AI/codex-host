@@ -30,7 +30,7 @@ import {
   pointerModality,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { GroupKey, NodeReference } from "@deepseek-ai/dsh-client-ui-conversation/client";
-import type { ProcessActivity } from "../contract/process-groups.ts";
+import type { ProcessActivity, ProcessCategory } from "../contract/process-groups.ts";
 import type { ChatStoreState } from "../contract/store.ts";
 import type { ChatViewSlotProps } from "../contract/slots.ts";
 import { storedTurnProcessEntry } from "../stores.ts";
@@ -63,7 +63,8 @@ interface LiveProcessTitle {
   readonly preparing: boolean;
 }
 
-const PROCESS_ICONS: Record<ProcessTitleActivity, ReactNode> = {
+const PROCESS_ICONS: Record<ProcessTitleActivity, ReactNode> &
+  Partial<Record<ProcessCategory, ReactNode>> = {
   thinking: <IconThinkOutlineRegular />,
   read: <IconBrowseOutlineRegular size={14} />,
   readImage: <IconBrowseOutlineRegular size={14} />,
@@ -189,7 +190,7 @@ const ProcessGroupHeader = memo(function ProcessGroupHeader({
     >
       <span className={css.leading} aria-hidden="true">
         <span className={css.activityIcon} data-step-process-icon>
-          {PROCESS_ICONS[activity]}
+          {PROCESS_ICONS[activity] ?? PROCESS_ICONS.commands}
         </span>
         <span className={css.chevron} data-step-process-chevron>
           {open ? <IconChevronUpOutlineRegular /> : <IconChevronDownOutlineRegular />}

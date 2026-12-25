@@ -6,8 +6,10 @@ import type {
   HarnessInspection,
   HarnessResult,
   HarnessSession,
+  HostThreadSnapshot,
   InspectHarnessInput,
   OpenSessionInput,
+  ReadThreadSnapshotInput,
 } from "@codexhost/harness-adapter";
 import { harnessInspectionSchema, type HarnessCommandCatalog } from "@codexhost/shared-contracts";
 import {
@@ -33,7 +35,12 @@ import {
   normalizeStoredCodeBuddyModelRef,
 } from "./configuration.js";
 import { deriveCodeBuddySession } from "./derivation.js";
-import { codeBuddyCanonicalCwd, validateNativeRef } from "./history.js";
+import {
+  codeBuddyCanonicalCwd,
+  readNativeHistory,
+  snapshotFromHistory,
+  validateNativeRef,
+} from "./history.js";
 import { CodeBuddySessionImport } from "./session-import.js";
 import { CodeBuddySession, type CodeBuddyHistoryReader } from "./session.js";
 import { readCodeBuddyChild } from "./subagent-history.js";
@@ -129,6 +136,33 @@ export class CodeBuddyAdapter implements HarnessAdapter {
       ((clientOptions) => new CodeBuddyAcpClient(clientOptions, undefined, this.#invocation));
   }
 
+  /**
+   * Stateless cold history read from the persisted JSONL: never opens or spawns an ACP Session.
+   * Host `readCold` / read-only Side Chat viewers rely on this before considering any resume.
+   */
+  async readSnapshot(input: ReadThreadSnapshotInput): Promise<HarnessResult<HostThreadSnapshot>> {
+    if (this.#closed) return failure("invalidState", "Adapter is closed", this.#profile);
+    try {
+      validateNativeRef(input.nativeRef, this.#profile);
+      const environment = { ...this.#environment };
+      if (input.environment) {
+        for (const [key, value] of Object.entries(input.environment)) {
+          if (value !== undefined) environment[key] = value;
+        }
+      }
+      const readHistory = this.options.readHistory ?? readNativeHistory;
+      const contents = await readHistory(input.cwd, input.nativeRef, environment, this.#profile);
+      if (this.#closed)
+        return failure("invalidState", "Adapter closed while reading history", this.#profile);
+      return {
+        ok: true,
+        value: snapshotFromHistory(contents, input.nativeRef, input.cwd, this.#profile),
+      };
+    } catch (error) {
+      return { ok: false, error: nativeError(error, this.#profile) };
+    }
+  }
+
   inspect(input: InspectHarnessInput = {}): Promise<HarnessInspection> {
     const cwd = input.cwd ?? process.cwd();
     if (input.refresh) this.#cache.clear();
@@ -207,7 +241,7 @@ export class CodeBuddyAdapter implements HarnessAdapter {
       return harnessInspectionSchema.parse({
         status: "ready",
         catalog: supplemental
-          ? await supplemental.extend(config.catalog, config.listedIds)
+          ? await supplemental.extend(config.catalog, config.listedIds, config.options)
           : config.catalog,
         permissionModes: config.permissionModes,
         capabilities: capabilitiesForProfile(this.#profile),

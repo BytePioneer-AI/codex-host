@@ -4,20 +4,12 @@ import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type {} from "@deepseek-ai/dsh-client-ui-sidebar-right/client";
 import type {} from "@deepseek-ai/dsh-client-ui-session/client";
 import type {} from "@deepseek-ai/dsh-client-ui-renderer/client";
-import {
-  en as previewFloatingChatEn,
-  PREVIEW_FLOATING_CHAT_LOCALE_NS,
-  zh as previewFloatingChatZh,
-} from "./locales.ts";
+import { PREVIEW_FLOATING_CHAT_LOCALE_NS, loaders as localeLoaders } from "./locales.ts";
 import { PreviewFloatingChat, type PreviewFloatingChatInjected } from "./PreviewFloatingChat.tsx";
 
 export function registerPreviewFloatingChat(ctx: ClientContext): void {
   ctx.effect(
-    () =>
-      ctx.locale.register(PREVIEW_FLOATING_CHAT_LOCALE_NS, {
-        zh: previewFloatingChatZh,
-        en: previewFloatingChatEn,
-      }),
+    () => ctx.locale.registerLazy(PREVIEW_FLOATING_CHAT_LOCALE_NS, localeLoaders),
     "ui-codexhost: preview-floating-chat dictionaries",
   );
 

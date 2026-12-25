@@ -207,22 +207,46 @@
           },
           "list": [3754, 3755]
         },
+        "3782": {
+          "type": "const",
+          "meta": {
+            "required": true
+          },
+          "value": "rendered"
+        },
+        "3783": {
+          "type": "const",
+          "meta": {
+            "required": true
+          },
+          "value": "plain"
+        },
+        "3784": {
+          "type": "union",
+          "meta": {
+            "default": "rendered"
+          },
+          "list": [3782, 3783]
+        },
         "3757": {
           "type": "object",
           "meta": {
             "default": {}
           },
           "dict": {
-            "busyEnter": 3756
+            "busyEnter": 3756,
+            "pasteMarkdownMode": 3784
           }
         }
       }
     },
     "value": {
-      "busyEnter": "queue"
+      "busyEnter": "queue",
+      "pasteMarkdownMode": "rendered"
     },
     "base": {
-      "busyEnter": "queue"
+      "busyEnter": "queue",
+      "pasteMarkdownMode": "rendered"
     },
     "user": {},
     "applies": "live",

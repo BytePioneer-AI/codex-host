@@ -976,9 +976,6 @@
       "radius": 2,
       "shadow": 5
     },
-    "apps/web-ui/packages/client/ui-sidebar/src/client/NavigationVisibilityRow.tsx": {
-      "inline-svg": 1
-    },
     "apps/web-ui/packages/client/ui-sidebar/src/client/SidebarRoot.module.css": {
       "color": 8,
       "duration": 13,

@@ -122,6 +122,7 @@ import { githubStarPrompt } from "./github-star-prompt.js";
 import { codexhostDataDirectory } from "./external-clients.js";
 import { ProjectlessWorkspaceSettingsStore } from "./projectless-workspace.js";
 import { isGroupMethod } from "./group-room-requests.js";
+import { isScheduleMethod } from "./schedule-requests.js";
 import type { RoleCatalogService } from "./role-catalog.js";
 import type { RoleStore } from "./role-store.js";
 import { handleCredentialImports } from "./credential-imports.js";
@@ -231,6 +232,7 @@ export interface DesktopControlRequestHost {
   roleCatalog?: RoleCatalogService;
   notifyRolesChanged?: () => void;
   handleGroupRequest(request: JsonRpcRequest): Promise<void>;
+  handleScheduleRequest(request: JsonRpcRequest): Promise<void>;
   handleUpdateRequest(request: JsonRpcRequest): Promise<void>;
   handleConsoleOpen(request: JsonRpcRequest): Promise<void>;
   handleWebOpen(request: JsonRpcRequest): Promise<void>;
@@ -363,6 +365,10 @@ export class DesktopControlRequests {
   async handle(request: JsonRpcRequest): Promise<boolean> {
     if (isGroupMethod(request.method)) {
       this.#host.dispatchReply(request, () => this.#host.handleGroupRequest(request));
+      return true;
+    }
+    if (isScheduleMethod(request.method)) {
+      this.#host.dispatchReply(request, () => this.#host.handleScheduleRequest(request));
       return true;
     }
     if (isRoleMethod(request.method)) {
@@ -819,6 +825,7 @@ export class DesktopControlRequests {
     }
     if (
       request.method === "codexhost/update/check" ||
+      request.method === "codexhost/update/releases" ||
       request.method === "codexhost/update/start" ||
       request.method === "codexhost/update/status"
     ) {

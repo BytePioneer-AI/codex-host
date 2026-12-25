@@ -414,6 +414,47 @@ export function resolveWindowsTaskkillPath(environment: NodeJS.ProcessEnv): stri
   return taskkillPath;
 }
 
+// A helper may exit between taskkill /T enumerating and stopping it. Recover
+// only when stdout confirms our root and every failed descendant is gone.
+function confirmedWindowsTreeExit(root: number, stdout: Buffer, stderr: Buffer): boolean {
+  if (!stdout?.length || !stderr?.length) return false;
+  const stopped = new Set<number>();
+  const record = (line: string, failed: boolean): boolean => {
+    const pair = /^\D*?\bPID +(\d+)\b\D*?\bPID +(\d+)\b\D*$/u.exec(line);
+    if (!pair) return false;
+    const pid = Number(pair[1]);
+    const parent = Number(pair[2]);
+    if (pid <= 0 || pid > 0x7fffffff || stopped.has(pid)) return false;
+    if (pid === root) {
+      if (failed || parent !== process.pid) return false;
+    } else if (!stopped.has(parent)) {
+      return false;
+    }
+    if (failed) {
+      try {
+        process.kill(pid, 0);
+        return false;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code !== "ESRCH") return false;
+      }
+    }
+    stopped.add(pid);
+    return true;
+  };
+  // Read ASCII PID fields independent of the OEM code page. Walk child-first
+  // reports backwards so each parent must already be accounted for.
+  const successes = stdout.toString("latin1").trim().split(/\r?\n/u);
+  if (!successes.reverse().every((line) => record(line, false))) return false;
+  const errors = stderr.toString("latin1").split(/\r?\n/u).filter(Boolean);
+  if (!errors.length || errors.length % 2 !== 0) return false;
+  while (errors.length) {
+    const reason = errors.pop();
+    const line = errors.pop();
+    if (!reason?.trim() || /\d|PID/u.test(reason) || !line || !record(line, true)) return false;
+  }
+  return stopped.has(root);
+}
+
 export function killDeepSeekProcessTree(
   child: ChildProcess,
   platform: NodeJS.Platform,
@@ -428,7 +469,7 @@ export function killDeepSeekProcessTree(
       resolveWindowsTaskkillPath(process.env),
       ["/pid", String(child.pid), "/t", "/f"],
       {
-        stdio: "ignore",
+        stdio: ["ignore", "pipe", "pipe"],
         windowsHide: true,
         timeout: timeoutMs,
       },
@@ -437,6 +478,13 @@ export function killDeepSeekProcessTree(
     if (result.signal) {
       throw new Error(`Windows taskkill terminated with signal ${result.signal}`);
     }
+    if (
+      result.status === 128 &&
+      child.exitCode === null &&
+      child.signalCode === null &&
+      confirmedWindowsTreeExit(child.pid, result.stdout, result.stderr)
+    )
+      return;
     if (result.status !== 0) {
       throw new Error(`Windows taskkill exited with status ${String(result.status)}`);
     }

@@ -7,6 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import {
   NATIVE_CODEX_GOAL_METHOD,
   REASONING_TRANSCRIPT_COMMAND,
+  WEB_REALTIME_TRANSCRIPT_PROJECTION,
   type ClientInteraction,
   type NativeCodexGoal,
   type NativeCodexGoalView,
@@ -481,6 +482,88 @@ it("coalesces changes, reconciles a change during snapshot read, and stops readi
   assert.equal(host.snapshots, count);
 });
 
+for (const fault of ["snapshot", "timeline"] as const) {
+  it(`recovers final speech after a transient ${fault} error without another voice event`, async (t) => {
+    const root = mkdtempSync(join(tmpdir(), "ch-voice-retry-"));
+    const host = nativeCodex(new FakeChChannel());
+    const row = host.add("native-voice-retry", root);
+    row.modelProvider = "openai";
+    row.turns = [{ id: "turn", status: "completed", items: [] }];
+    const sessions = new ChSessions(
+      host,
+      new Workspaces(new DataDir(root), root),
+      new EventHub(root),
+    );
+    t.after(async () => {
+      await sessions.close();
+      rmSync(root, { recursive: true, force: true });
+    });
+    const rpc = new RpcRegistry();
+    const streams = new Streams();
+    sessions.register(rpc, streams);
+    const speech = (id: string) => ({
+      type: "realtime",
+      item: {
+        id,
+        type: "transcriptSegment",
+        realtimeSessionId: "call",
+        role: "user",
+        text: "Same utterance",
+      },
+    });
+    const entries = [
+      { type: "turnStarted", turnId: "turn" },
+      speech("first"),
+      { type: "turnCompleted", turnId: "turn" },
+    ];
+    let pendingFault: typeof fault | undefined;
+    const failOnce = (attempt: typeof fault) => {
+      if (pendingFault !== attempt) return;
+      pendingFault = undefined;
+      throw new RpcError("host/rejected", `Temporary ${attempt} failure.`);
+    };
+    const snapshot = host.snapshot.bind(host);
+    host.snapshot = async (id, options) => {
+      failOnce("snapshot");
+      return snapshot(id, options);
+    };
+    const request = host.request.bind(host);
+    host.request = async <T>(method: string, params: Record<string, unknown>) => {
+      if (method !== "thread/timeline/list") return request<T>(method, params);
+      failOnce("timeline");
+      return { data: structuredClone(entries), nextCursor: null } as T;
+    };
+    const follower = sink();
+    await defined(streams.endpoints.get("session/follow"))(
+      { request: { address: { sessionId: row.id } } },
+      follower.sink,
+    );
+    t.after(() => follower.sink.end());
+    const speechIds = () =>
+      follower.frames.flatMap((raw) => {
+        const frame = raw as {
+          key?: string;
+          value?: { messages: { id: string }[] };
+          projections?: { values: Record<string, { messages: { id: string }[] }> };
+        };
+        const voice =
+          frame.key === WEB_REALTIME_TRANSCRIPT_PROJECTION
+            ? frame.value
+            : frame.projections?.values[WEB_REALTIME_TRANSCRIPT_PROJECTION];
+        return voice ? [voice.messages.map(({ id }) => id)] : [];
+      });
+    assert.deepEqual(speechIds().at(-1), ["call:first"]);
+    entries.push(speech("last"), speech("last"));
+    pendingFault = fault;
+    host.changed(row.id, "thread/realtime/closed");
+    await wait(() => pendingFault === undefined);
+    assert.deepEqual(speechIds().at(-1), ["call:first"]);
+    await wait(() => speechIds().at(-1)?.includes("call:last") === true);
+    assert.deepEqual(speechIds().at(-1), ["call:first", "call:last"]);
+    assert.ok(speechIds().every((ids) => ids.includes("call:first")));
+  });
+}
+
 it("ignores thread/closed without re-snapshotting a followed Thread or refreshing the catalog", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "ch-realtime-closed-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -939,7 +1022,13 @@ it("projects running tool output and individual completion without rebroadcastin
     command: "replacement",
   });
   command.status = "completed";
+  command.commandActions = [{ type: "read", name: "demo.txt", cmd: "ignored" }];
   view.update(structuredClone(row));
+  const result = defined(view.log.events.find((event) => event.type === "tool/result"));
+  assert.deepEqual((result.data as { meta: unknown }).meta, {
+    cwd: "/synthetic",
+    commandActions: [{ kind: "read", target: "demo.txt" }],
+  });
   assert.deepEqual(view.log.projectionBaseline().values.codexhostToolOutput, {});
   assert.equal(view.log.events.filter((event) => event.type === "tool/result").length, 1);
   view.update(structuredClone(row));

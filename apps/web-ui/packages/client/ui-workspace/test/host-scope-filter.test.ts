@@ -558,26 +558,50 @@ describe("pruneUnavailableHostScopeFilter", () => {
     });
   });
 
-  it("preserves perHost workspaceIds while a remote host is still connecting", () => {
-    const workspaces = [
-      ...sampleWorkspaces(),
-      makeWorkspace({
-        id: "remote-workspace:placeholder",
-        title: "New Box",
-        path: "",
-        remote: { hostId: "remote-peer:new-box", displayName: "New Box", state: "connecting" },
-      }),
-    ];
-    const saved: HostScopeFilterState = {
-      selectedHost: "all",
-      perHost: {
-        "remote-peer:new-box": {
-          mode: "selected",
-          workspaceIds: ["remote-workspace:new-a", "remote-workspace:new-b"],
+  it("preserves perHost workspaceIds while a remote host is connecting or offline", () => {
+    for (const state of ["connecting", "disconnected", "offline"] as const) {
+      const workspaces = [
+        ...sampleWorkspaces(),
+        makeWorkspace({
+          id: "remote-workspace:placeholder",
+          title: "New Box",
+          path: "",
+          remote: { hostId: "remote-peer:new-box", displayName: "New Box", state },
+        }),
+      ];
+      const saved: HostScopeFilterState = {
+        selectedHost: "remote-peer:new-box",
+        perHost: {
+          "remote-peer:new-box": {
+            mode: "selected",
+            workspaceIds: ["remote-workspace:new-a", "remote-workspace:new-b"],
+          },
         },
+      };
+      assert.strictEqual(pruneUnavailableHostScopeFilter(saved, workspaces), saved);
+    }
+  });
+
+  it("drops exhausted non-empty remote subsets back to all while keeping explicit empty Clear", () => {
+    const workspaces = sampleWorkspaces();
+    const staleRemote: HostScopeFilterState = {
+      selectedHost: "remote-peer:us-vps",
+      perHost: {
+        "remote-peer:us-vps": { mode: "selected", workspaceIds: ["ws-us-deleted"] },
       },
     };
-    assert.strictEqual(pruneUnavailableHostScopeFilter(saved, workspaces), saved);
+    assert.deepEqual(pruneUnavailableHostScopeFilter(staleRemote, workspaces), {
+      selectedHost: "remote-peer:us-vps",
+      perHost: {},
+    });
+
+    const explicitClear: HostScopeFilterState = {
+      selectedHost: "remote-peer:us-vps",
+      perHost: {
+        "remote-peer:us-vps": { mode: "selected", workspaceIds: [] },
+      },
+    };
+    assert.strictEqual(pruneUnavailableHostScopeFilter(explicitClear, workspaces), explicitClear);
   });
 });
 
@@ -645,6 +669,12 @@ describe("persistence & state mutation helpers", () => {
 
     state = setHostSelectedWorkspaceIds(state, usHost.key, []);
     assert.equal(countSelectedWorkspacesForHost(usHost, state.perHost[usHost.key]), 0);
+
+    // Switching back to "all" then returning to "selected" after an empty selection re-seeds all workspaces.
+    state = setHostWorkspaceScopeMode(state, usHost.key, "all", ["ws-us-1", "ws-us-2"]);
+    state = setHostWorkspaceScopeMode(state, usHost.key, "selected", ["ws-us-1", "ws-us-2"]);
+    assert.deepEqual(state.perHost[usHost.key]?.workspaceIds, ["ws-us-1", "ws-us-2"]);
+    assert.equal(countSelectedWorkspacesForHost(usHost, state.perHost[usHost.key]), 2);
   });
 
   it("widens host scope and workspace subset when revealing a cross-host search result", () => {

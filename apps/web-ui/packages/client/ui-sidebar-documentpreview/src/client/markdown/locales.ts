@@ -1,25 +1,25 @@
-/** Markdown implementation labels and primitive chrome. */
-export const zh = {
-  "viewer.label": "Markdown",
-  "code.copy": "复制",
-  "code.copied": "已复制",
-  footnotes: "脚注",
-} satisfies Record<string, string>;
+import type {} from "@deepseek-ai/dsh-client-ui-slots";
+import type en from "./locales/en.json";
 
-/** Markdown namespace keys. */
-export type MarkdownPreviewKey = keyof typeof zh;
-
-/** English labels, paired with the Chinese key set. */
-export const en = {
-  "viewer.label": "Markdown",
-  "code.copy": "Copy",
-  "code.copied": "Copied",
-  footnotes: "Footnotes",
-} satisfies Record<MarkdownPreviewKey, string>;
+export type MarkdownPreviewKey = keyof typeof en;
 
 declare module "@deepseek-ai/dsh-client-ui-slots" {
   interface LocaleNamespaceMap {
-    /** Markdown document renderer and its code/footnote controls. */
     documentMarkdown: MarkdownPreviewKey;
   }
 }
+
+// @i18n-loaders-start dir="./locales" export="loaders"
+export const loaders = {
+  en: () => import("./locales/en.json").then((m) => m.default),
+  zh: () => import("./locales/zh.json").then((m) => m.default),
+  de: () => import("./locales/de.json").then((m) => m.default),
+  es: () => import("./locales/es.json").then((m) => m.default),
+  fr: () => import("./locales/fr.json").then((m) => m.default),
+  ja: () => import("./locales/ja.json").then((m) => m.default),
+  ko: () => import("./locales/ko.json").then((m) => m.default),
+  "pt-BR": () => import("./locales/pt-BR.json").then((m) => m.default),
+  ru: () => import("./locales/ru.json").then((m) => m.default),
+  "zh-TW": () => import("./locales/zh-TW.json").then((m) => m.default),
+} as const;
+// @i18n-loaders-end

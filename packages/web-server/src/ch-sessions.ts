@@ -1,9 +1,25 @@
+import { registerRealtimeVoice } from "./codex-realtime-voice/realtime-voice.ts";
 import type { WorkspaceFileApplication } from "./workspace-file-actions.ts";
 import {
   projectHarnessId as resolveProjectHarnessId,
   registerProjectHarnessDefault,
 } from "./project-harness-default.ts";
-import { draftPermissionMode, type DraftConfiguration } from "./draft-configuration.ts";
+import {
+  applyDraftSelectionMutation,
+  buildDraftSummaryValues,
+  canSkipDraftSelectionNormalization,
+  draftModelSupportsThinkingOption as modelSupportsThinkingOption,
+  draftPermissionMode,
+  hasCodexPlanCollaborationModes,
+  publishDraftSelectionUpdate,
+  pushDraftProjections,
+  rememberDraftPreference,
+  resolveDraftReasoningEffort,
+  resolveDraftSelectionPermissionState,
+  scheduleDraftCalibrationWithPreferences,
+  type DraftConfiguration,
+  type DraftCwdCalibrationHandle,
+} from "./draft-configuration.ts";
 /** CH-backed Web facade: canonical Threads are owned/persisted by CH, Web holds only rendering buffers. */
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
@@ -18,7 +34,6 @@ import {
   WEB_ACTIVE_TURN_PROJECTION,
   WEB_FOLLOW_PROJECTION_KEYS,
   WEB_HANDOFF_PROJECTION,
-  catalogModelForRef,
   clientThreadSectionsSchema,
   type ClientThreadSections,
   clientThreadSectionMoveSchema,
@@ -45,10 +60,6 @@ import {
   threadOwnershipSchema,
   threadArchiveConfirmResultSchema,
   threadUsageInspectionSchema,
-  ROLES_GET_METHOD,
-  roleModelToSelectionKey,
-  roleSlugSchema,
-  rolesGetResultSchema,
   threadRoleSnapshotSchema,
   type HarnessDisplayEntries,
   type HarnessInspection,
@@ -71,7 +82,7 @@ import {
 import { projectRootTitles } from "./workspaces.ts";
 import { threadListTitle } from "./ch-thread-title.ts";
 import { readThreadMarkdown } from "./ch-thread-markdown.ts";
-import { threadRecencyMs } from "./ch-thread-time.ts";
+import { threadListMeta, threadRecencyMs } from "./ch-thread-time.ts";
 import { ChThreadHistory, isInitialHistoryUnavailable } from "./ch-thread-history.ts";
 import { WebThreadStates, type UsageLoad } from "./web-thread-state.ts";
 import { ChHarnessCommands, codexPlanCommand, permissionCommand } from "./ch-harness-commands.ts";
@@ -88,6 +99,7 @@ import {
   nativeUserInput,
 } from "./native-user-input.ts";
 import { forkChThread, forkUnavailable } from "./ch-thread-fork.ts";
+import { requestedRoleSlug, resolveDraftRoleSelection } from "./ch-draft-role.ts";
 import {
   ensureDraftWorktree,
   registerDraftWorktreeRpc,
@@ -143,7 +155,7 @@ import {
   computeThreadTreeDescendantCounts,
   type ThreadTreeCountNode,
 } from "./thread-tree-counts.ts";
-import type { WebGroupsSidebarVisibility } from "./groups.ts";
+import type { WebGroupsSidebarVisibility } from "./group-sidebar-visibility.ts";
 
 type CatalogScope = NonNullable<ThreadCatalogReadParams["scope"]>;
 type WorkspaceCatalog = { workspaceId: string; scope: CatalogScope };
@@ -211,27 +223,6 @@ interface OwnerConfigurationSnapshot {
   effectivePermissionModeId?: string | undefined;
 }
 
-/** Absent and `null` both mean "no Role"; anything else must be a valid slug. */
-function requestedRoleSlug(value: unknown): string | null | undefined {
-  if (value === undefined || value === null) return value;
-  const parsed = roleSlugSchema.safeParse(value);
-  if (!parsed.success) throw new RpcError("session/role-invalid", "Choose a valid Agent Role.");
-  return parsed.data;
-}
-
-function modelSupportsThinkingOption(
-  inspection: Extract<HarnessInspection, { status: "ready" }>,
-  model: HarnessModelRef,
-  thinkingOptionId: string,
-): boolean {
-  const catalogModel = catalogModelForRef(inspection.catalog, model);
-  if (!catalogModel) return true;
-  if (catalogModel.supportedThinkingOptionIds === undefined)
-    return inspection.catalog.thinkingOptionsScope === "activeModel";
-  if (!inspection.capabilities.configuration.selectThinkingOption) return false;
-  return catalogModel.supportedThinkingOptionIds.some((id) => id === thinkingOptionId);
-}
-
 /**
  * Internal non-wire marker passed only by `peer-attachments-http.ts` so Peer prompt
  * replies can return the started `turnId` without altering the public Web `session/prompt`
@@ -275,8 +266,11 @@ export class ChSessions {
   private readonly threads = new WebThreadStates();
   private readonly nativeGoals: ChNativeGoals;
   private drafts = new Map<string, Draft>();
+  private readonly draftCalibrations = new WeakMap<Draft, DraftCwdCalibrationHandle>();
   private controls = new Set<StreamSink>();
   private readonly planChanges = new Set<string>();
+  private codexPlanModeSupport:
+    { epoch: string | undefined; promise: Promise<boolean> } | undefined;
   private refreshing: Promise<CatalogRefresh | undefined> | undefined;
   private refreshingCatalog = false;
   private refreshingArchives = false;
@@ -312,6 +306,7 @@ export class ChSessions {
   private hostEpoch: string | undefined;
   private hiddenGroupVisibilityProvider?: () => WebGroupsSidebarVisibility;
   private ensureHiddenGroupVisibility?: (() => Promise<WebGroupsSidebarVisibility>) | undefined;
+  private pendingHiddenSearchCleanup: Set<string> | undefined;
   private fullArchivedScanned = false;
   private readonly pendingArchivedScanCursors = new Set<string>();
   constructor(
@@ -433,6 +428,7 @@ export class ChSessions {
             if (!online) {
               this.workspaceRevision++;
               this.catalogDirty = true;
+              this.codexPlanModeSupport = undefined;
               this.archiveOperations.clear();
               this.syncedRunningInteractions.clear();
               this.cancelAllStatusReads();
@@ -455,6 +451,7 @@ export class ChSessions {
             if (full && this.hostEpoch === epoch) this.threads.forgetKnownTurns();
             if (this.hostEpoch && this.hostEpoch !== epoch) {
               this.headCatalog = undefined;
+              this.codexPlanModeSupport = undefined;
               this.publishedRunning.clear();
               this.syncedRunningInteractions.clear();
               this.interactions?.clear();
@@ -506,9 +503,49 @@ export class ChSessions {
   private isIndexableMainThread(thread: ChThread): boolean {
     if (thread.ephemeral === true) return false;
     if (thread.canAcceptDirectInput === false) return false;
-    if (classifyThreadVisibility(thread).visibility !== "ordinary") return false;
-    if (this.hiddenGroupVisibilityProvider?.().hiddenIds.has(thread.id) === true) return false;
-    return true;
+    return classifyThreadVisibility(thread).visibility === "ordinary";
+  }
+
+  private isVisibleIndexableThread(thread: ChThread): boolean {
+    return (
+      this.isIndexableMainThread(thread) &&
+      this.hiddenGroupVisibilityProvider?.().hiddenIds.has(thread.id) !== true
+    );
+  }
+
+  /** Hydrate, then read the latest snapshot: an update may supersede the one hydration returned. */
+  private async hydratedHiddenGroupVisibility(): Promise<WebGroupsSidebarVisibility | undefined> {
+    await this.ensureHiddenGroupVisibility?.();
+    return this.hiddenGroupVisibilityProvider?.();
+  }
+
+  private async recheckHiddenSearchSessions(id: string): Promise<void> {
+    if (!this.ensureHiddenGroupVisibility) return;
+    if (this.pendingHiddenSearchCleanup) {
+      this.pendingHiddenSearchCleanup.add(id);
+      return;
+    }
+    const pending = new Set([id]);
+    this.pendingHiddenSearchCleanup = pending;
+    try {
+      await this.ensureHiddenGroupVisibility();
+    } catch {
+      if (!this.closed) {
+        console.warn("[session/search] group visibility unavailable; skipping cleanup");
+      }
+      return;
+    } finally {
+      this.pendingHiddenSearchCleanup = undefined;
+    }
+    if (this.closed) return;
+    // A newer update may have superseded the snapshot returned by hydration.
+    const current = this.hiddenGroupVisibilityProvider?.();
+    if (!current || current.stale) return;
+    for (const sessionId of pending) {
+      if (!current.hiddenIds.has(sessionId)) continue;
+      this.fullyIndexedSessions.delete(sessionId);
+      this.messageSearch.deleteSession(sessionId);
+    }
   }
 
   private syncMessageSearch(
@@ -522,6 +559,13 @@ export class ChSessions {
     if (!this.isIndexableMainThread(row) || !this.isIndexableMainThread(view.thread)) {
       this.fullyIndexedSessions.delete(id);
       this.messageSearch.deleteSession(id);
+      return false;
+    }
+    const visibility = this.hiddenGroupVisibilityProvider?.();
+    if (visibility?.hiddenIds.has(id)) {
+      this.fullyIndexedSessions.delete(id);
+      if (visibility.stale) void this.recheckHiddenSearchSessions(id);
+      else this.messageSearch.deleteSession(id);
       return false;
     }
     const messages = extractIndexableMessages(view.log.events);
@@ -555,7 +599,7 @@ export class ChSessions {
   private async readAndCacheThreadForFind(id: string): Promise<ChThread> {
     const read = await this.readThread(id);
     guardHiddenDirectSessionLookup(read.thread);
-    if (!this.isIndexableMainThread(read.thread)) {
+    if (!this.isVisibleIndexableThread(read.thread)) {
       throw new RpcError("session/not-found", "Session is not available.");
     }
     this.rows.set(read.thread.id, read.thread);
@@ -1669,11 +1713,8 @@ export class ChSessions {
               ...(this.images ? { images: this.images } : {}),
               ...(this.files ? { files: this.files } : {}),
             }),
-          ...(this.attachments
-            ? {
-                prewarmImages: prewarmNewImages,
-              }
-            : {}),
+          ...(this.attachments ? { prewarmImages: prewarmNewImages } : {}),
+          retryRealtimeTranscript: () => this.realtime?.invalidate(id),
         },
       );
       view = history;
@@ -1699,7 +1740,7 @@ export class ChSessions {
     const MAX_UNLOADED_REFRESH_RETRIES = 4;
     for (let attempt = 0; ; attempt += 1) {
       try {
-        await view.refresh(force || attempt > 0);
+        await view.refresh(force || attempt > 0, options?.trigger);
       } catch (error) {
         if (
           error instanceof RpcError &&
@@ -2026,7 +2067,7 @@ export class ChSessions {
       activeFlags: activeFlagsOf(row.status),
       harnessIdentity: { id: harnessId, name: await this.catalog.name(harnessId) },
       worktreeInfo: readSessionWorktreeInfoSync(row.cwd),
-      sessionListMetadata: { blank: false, lastPromptAt: threadRecencyMs(row) },
+      sessionListMetadata: threadListMeta(row, false),
     };
     return {
       sessionId: row.id,
@@ -2039,16 +2080,22 @@ export class ChSessions {
       projections: { kind: "cached", asOfSeq: 0, values },
     };
   }
-  private async supportsCodexPlanMode(): Promise<boolean> {
-    if (!this.realtime) return false;
-    const result = await this.host
-      .request<{ data?: { mode?: string }[] }>("collaborationMode/list", {})
-      .catch(() => undefined);
-    return (
-      Array.isArray(result?.data) &&
-      result.data.some((entry) => entry?.mode === "plan") &&
-      result.data.some((entry) => entry?.mode === "default")
-    );
+  private supportsCodexPlanMode(): Promise<boolean> {
+    if (!this.realtime) return Promise.resolve(false);
+    const cached = this.codexPlanModeSupport;
+    if (cached && cached.epoch === this.hostEpoch) return cached.promise;
+    const entry = {
+      epoch: this.hostEpoch,
+      promise: this.host.request("collaborationMode/list", {}).then(
+        (res) => hasCodexPlanCollaborationModes(res),
+        () => {
+          if (this.codexPlanModeSupport === entry) this.codexPlanModeSupport = undefined;
+          return false;
+        },
+      ),
+    };
+    this.codexPlanModeSupport = entry;
+    return entry.promise;
   }
   private codexPlanSelection(sessionId: string): boolean | undefined {
     const draft = this.drafts.get(sessionId);
@@ -2087,17 +2134,56 @@ export class ChSessions {
       this.realtime?.invalidate(id);
     }
   }
-  private async draftSummary(draft: Draft, includeControls = true, includeClearedRole = false) {
+  private scheduleDraftCwdCalibration(
+    draft: Draft,
+    provider: string,
+    baseline: HarnessInspection | undefined,
+    recalibrate: Promise<HarnessInspection> | undefined,
+    savedPermissionModeId?: string,
+  ): void {
+    if (!recalibrate || this.draftCalibrations.get(draft)?.recalibrate === recalibrate) return;
+    this.draftCalibrations.set(
+      draft,
+      scheduleDraftCalibrationWithPreferences({
+        draft,
+        provider,
+        baseline,
+        recalibrate,
+        savedPermissionModeId,
+        preferences: this.preferences,
+        events: this.events,
+        isStillActive: () => !this.closed && this.drafts.get(draft.id) === draft,
+        publish: async (fresh) => {
+          const summary = await this.draftSummary(draft, true, false, fresh);
+          pushDraftProjections(this.controls, draft.id, summary.projections.values);
+        },
+      }),
+    );
+  }
+  private async draftSummary(
+    draft: Draft,
+    includeControls = true,
+    includeClearedRole = false,
+    resolvedInspection?: HarnessInspection,
+  ) {
     // Finish asynchronous reads before constructing a coherent draft snapshot.
     let controls;
     do {
       const provider = draft.selection.provider;
+      const inspectionLookup =
+        includeControls && resolvedInspection === undefined
+          ? this.catalog.inspectPreferWarmed(provider, draft.cwd)
+          : undefined;
       const [inspection, supportsPlan, name] = await Promise.all([
-        includeControls ? this.catalog.inspect(provider, draft.cwd) : undefined,
+        includeControls ? (resolvedInspection ?? inspectionLookup?.inspection) : undefined,
         includeControls && provider === "codex" ? this.supportsCodexPlanMode() : false,
         this.catalog.name(provider),
       ]);
+      if (inspectionLookup?.recalibrate) {
+        this.scheduleDraftCwdCalibration(draft, provider, inspection, inspectionLookup.recalibrate);
+      }
       controls = { provider, inspection, supportsPlan, name };
+      resolvedInspection = undefined;
     } while (controls.provider !== draft.selection.provider);
     const { inspection, supportsPlan, name } = controls;
     return {
@@ -2110,48 +2196,17 @@ export class ChSessions {
       projections: {
         kind: "cached",
         asOfSeq: 0,
-        values: {
-          ...(includeControls
-            ? {
-                ...defaultProjections(),
-                ...(this.images
-                  ? {
-                      attachmentInput: this.files ? WEB_FILE_INPUT : WEB_IMAGE_INPUT,
-                      imageLimits: WEB_IMAGE_LIMITS,
-                    }
-                  : {}),
-                modelSelection: { lastUsed: null, next: draft.selection },
-                codexPlanMode:
-                  draft.selection.provider === "codex" && supportsPlan
-                    ? draft.codexPlanMode === true
-                    : null,
-                draftRoleSlug: draft.roleSlug ?? null,
-                draftSelectionExplicit: draft.explicitSelection === true,
-                draftWorktree: draft.worktree ?? { mode: "local" as const },
-              }
-            : {
-                ...(draft.roleSlug !== undefined || includeClearedRole
-                  ? { draftRoleSlug: draft.roleSlug ?? null }
-                  : {}),
-                ...(draft.worktree !== undefined ? { draftWorktree: draft.worktree } : {}),
-              }),
-          harnessIdentity: {
-            id: draft.selection.provider,
-            name,
-          },
-          ...(inspection
-            ? {
-                nativePermissions: nativePermissionView(
-                  draft.selection.provider,
-                  inspection as Inspection,
-                  false,
-                ),
-                permissions: {
-                  currentValue: draft.permissionModeId ?? "",
-                },
-              }
-            : {}),
-        },
+        values: buildDraftSummaryValues(
+          draft,
+          includeControls,
+          includeClearedRole,
+          name,
+          supportsPlan,
+          inspection,
+          defaultProjections(),
+          this.images ? (this.files ? WEB_FILE_INPUT : WEB_IMAGE_INPUT) : undefined,
+          this.images ? WEB_IMAGE_LIMITS : undefined,
+        ),
       },
     };
   }
@@ -2254,7 +2309,7 @@ export class ChSessions {
     const preferences = configuration ? undefined : this.preferences?.get().catch(() => undefined);
     const roleResolved =
       !configuration && typeof roleSlug === "string"
-        ? await this.roleSelection(roleSlug, preferences, cwd)
+        ? await resolveDraftRoleSelection(this.host, this.catalog, roleSlug, preferences, cwd)
         : undefined;
     const catalog =
       configuration || roleResolved
@@ -2315,14 +2370,25 @@ export class ChSessions {
     if (configuration) {
       if (configuration.permissionModeId) draft.permissionModeId = configuration.permissionModeId;
     } else {
-      const config = (await preferences)?.values.newThread?.byHarness[selection.provider];
-      const inspection = await this.catalog.inspect(selection.provider, cwd);
+      const inspectionLookup = this.catalog.inspectPreferWarmed(selection.provider, cwd);
+      const [prefSnapshot, inspection] = await Promise.all([
+        preferences,
+        inspectionLookup.inspection,
+      ]);
+      const config = prefSnapshot?.values.newThread?.byHarness[selection.provider];
       const permissionModeId = draftPermissionMode(
         selection.provider,
         inspection,
         config?.permissionModeId,
       );
       if (permissionModeId) draft.permissionModeId = permissionModeId;
+      this.scheduleDraftCwdCalibration(
+        draft,
+        selection.provider,
+        inspection,
+        inspectionLookup.recalibrate,
+        config?.permissionModeId,
+      );
     }
     if (this.closed) throw new RpcError("session/closed", "Web sessions are closing.");
     if (this.drafts.has(id)) return this.create(args, configuration);
@@ -2337,67 +2403,6 @@ export class ChSessions {
     }
     this.events.emit("api-session/added", await this.draftSummary(draft, false));
     return { sessionId: id, agentPreset: "standard" };
-  }
-  /** Draft selection from a Role: its Harness, its Model or that Harness's new-thread default. */
-  private async roleSelection(
-    slug: string,
-    preferences: Parameters<ChHarnessCatalog["models"]>[2],
-    cwd?: string,
-  ): Promise<{ selection: ModelSelection; thinkingCleared: boolean }> {
-    const { role } = rolesGetResultSchema.parse(
-      await this.host.request(ROLES_GET_METHOD, { slug }),
-    );
-    if (!role)
-      throw new RpcError("session/role-not-found", "This Agent Role no longer exists.", {
-        roleSlug: slug,
-      });
-    const catalog = await this.catalog.models(false, undefined, preferences, role.harnessId);
-    const fallback = catalog.default;
-    if (fallback?.provider !== role.harnessId)
-      throw new RpcError(
-        "host/no-harness",
-        "The Agent Role's Harness has no available models. Re-detect it in Connections.",
-        { harnessId: role.harnessId },
-      );
-    const key = role.model ? roleModelToSelectionKey(role.model) : fallback.model;
-    const normalized = await normalizeWebSelection(
-      this.host,
-      role.harnessId,
-      harnessModelRefFromKey(key),
-      role.thinkingOptionId,
-      { cwd },
-    );
-    const model = normalized.model ? harnessModelRefKey(normalized.model) : key;
-    const thinking = normalized.thinkingOptionId;
-    const catalogModel = catalog.groups
-      .find((group) => group.id === role.harnessId)
-      ?.models.find(
-        (candidate) =>
-          candidate.id === model ||
-          candidate.fastModel === model ||
-          candidate.ultrafastModel === model,
-      );
-    const roleThinkingSupported =
-      thinking !== undefined &&
-      (catalogModel === undefined ||
-        (role.harnessId !== "codex" && catalogModel.reasoning !== undefined) ||
-        catalogModel.deferredThinkingValidation ||
-        (catalogModel.reasoning?.efforts.some((option) => option.id === thinking) ?? false));
-    const roleThinking = roleThinkingSupported ? thinking : undefined;
-    const thinkingCleared = role.thinkingOptionId !== undefined && !roleThinkingSupported;
-    const reasoningEffort =
-      roleThinking ??
-      (role.thinkingOptionId === undefined && model === fallback.model
-        ? fallback.reasoningEffort
-        : undefined);
-    return {
-      selection: {
-        provider: role.harnessId,
-        model,
-        ...(reasoningEffort ? { reasoningEffort } : {}),
-      },
-      thinkingCleared,
-    };
   }
   /** Materialize a source-neutral draft without reading or writing global defaults. */
   async prepareDraft(
@@ -2449,6 +2454,8 @@ export class ChSessions {
     onThreadStartAttempt?: () => void,
   ): Promise<string> {
     if (!draft.started) {
+      const calibration = this.draftCalibrations.get(draft);
+      if (calibration?.provider === draft.selection.provider) await calibration.settle();
       const targetCwd = await ensureDraftWorktree(this.host, draft, prompt);
       const plugin = (await this.catalog.list()).some(
         (item) => item.id === draft.selection.provider,
@@ -3125,6 +3132,7 @@ export class ChSessions {
         this.fileWorkspaceRoot(id) ?? (await this.ensureLocalWorkspaceRoot(id, signal)),
     );
     this.fileInputs?.register(rpc);
+    registerRealtimeVoice(rpc, this.host, this.drafts, (draft) => this.commit(draft, ""));
     rpc.register("codexhost/turnDiffs", async (args) => {
       const parsed = webTurnDiffsRequestSchema.safeParse(requestOf(args));
       if (!parsed.success) throw new RpcError("session/diff-invalid", "Invalid Turn diff request.");
@@ -3891,25 +3899,31 @@ export class ChSessions {
           throw new RpcError("session/busy", "Draft creation is in progress.");
         const before = draft.selection;
         let inspection: HarnessInspection | undefined;
+        let recalibrate: Promise<HarnessInspection> | undefined;
+        let savedPermissionModeId: string | undefined;
         if (before.provider !== request.provider) {
-          const config = await this.preferences
-            ?.configuration(request.provider)
-            .catch(() => undefined);
-          inspection = await this.catalog.inspect(request.provider, draft.cwd);
+          const lookup = this.catalog.inspectPreferWarmed(request.provider, draft.cwd);
+          recalibrate = lookup.recalibrate;
+          const [config, loadedInspection] = await Promise.all([
+            this.preferences?.configuration(request.provider).catch(() => undefined),
+            lookup.inspection,
+          ]);
+          inspection = loadedInspection;
+          savedPermissionModeId = config?.permissionModeId;
           if (draft.creating || draft.started || draft.selection !== before)
             throw new RpcError("session/busy", "Draft selection changed.");
           const permissionModeId = draftPermissionMode(
             request.provider,
             inspection,
-            config?.permissionModeId,
+            savedPermissionModeId,
           );
           delete draft.codexPlanMode;
           delete draft.permissionModeId;
           if (permissionModeId) draft.permissionModeId = permissionModeId;
         } else if (request.reasoningEffort) {
-          inspection = await this.catalog
-            .inspect(request.provider, draft.cwd)
-            .catch(() => undefined);
+          const lookup = this.catalog.inspectPreferWarmed(request.provider, draft.cwd);
+          recalibrate = lookup.recalibrate;
+          inspection = await lookup.inspection.catch(() => undefined);
           if (draft.creating || draft.started || draft.selection !== before)
             throw new RpcError("session/busy", "Draft selection changed.");
         }
@@ -3917,7 +3931,13 @@ export class ChSessions {
           typeof roleSlug === "string" ||
           (roleSlug === undefined && draft.roleSlug && before.provider === request.provider);
         const normalized =
-          typeof roleSlug === "string" || request.reasoningEffort
+          !canSkipDraftSelectionNormalization(
+            inspection,
+            model,
+            request.reasoningEffort ?? undefined,
+            roleSlug,
+          ) &&
+          (typeof roleSlug === "string" || request.reasoningEffort)
             ? await normalizeWebSelection(
                 this.host,
                 request.provider,
@@ -3929,67 +3949,70 @@ export class ChSessions {
         if (draft.creating || draft.started || draft.selection !== before)
           throw new RpcError("session/busy", "Draft selection changed.");
         const selectedModel = typeof roleSlug === "string" ? (normalized?.model ?? model) : model;
-        let reasoningEffort = request.reasoningEffort
-          ? (normalized?.thinkingOptionId ?? request.reasoningEffort)
-          : undefined;
-        if (
-          reasoningEffort &&
-          inspection?.status === "ready" &&
-          !modelSupportsThinkingOption(inspection, selectedModel, reasoningEffort) &&
-          (request.provider === "codex" ||
-            (!fromRole &&
-              inspection.catalog.thinkingOptions.some(({ id }) => id === reasoningEffort)) ||
-            !catalogModelForRef(inspection.catalog, selectedModel)?.supportedThinkingOptionIds
-              ?.length)
-        )
-          reasoningEffort = undefined;
+        const reasoningEffort = resolveDraftReasoningEffort({
+          provider: request.provider,
+          model: selectedModel,
+          requestedEffort: request.reasoningEffort,
+          normalizedEffort: normalized?.thinkingOptionId,
+          fromRole: Boolean(fromRole),
+          inspection,
+        });
         const nextSelection: ModelSelection = {
           provider: request.provider,
           model: harnessModelRefKey(selectedModel),
           ...(reasoningEffort ? { reasoningEffort } : {}),
         };
-        const hadRole = draft.roleSlug !== undefined;
-        const previousRoleSlug = draft.roleSlug;
-        const explicitThinkingClear =
-          (request.reasoningEffort as string | null | undefined) === null ||
-          request.reasoningEffort === "" ||
-          (request.reasoningEffort !== undefined && reasoningEffort === undefined) ||
-          (before.reasoningEffort !== undefined && reasoningEffort === undefined);
-        draft.selection = nextSelection;
-        draft.explicitSelection = true;
-        if (typeof roleSlug === "string") draft.roleSlug = roleSlug;
-        else if (roleSlug === null || before.provider !== request.provider) delete draft.roleSlug;
-        if (nextSelection.reasoningEffort !== undefined || draft.roleSlug === undefined) {
-          delete draft.thinkingCleared;
-        } else if (explicitThinkingClear) {
-          draft.thinkingCleared = true;
-        } else if (draft.roleSlug !== previousRoleSlug) {
-          delete draft.thinkingCleared;
-        }
-        if (before.provider !== request.provider) this.events.emit("commands/change");
-        // A Role's Model choices must not overwrite the user's per-Harness new-thread defaults.
-        if (!draft.roleSlug)
-          await this.preferences
-            ?.remember(request.provider, {
-              model,
-              thinkingOptionId: nextSelection.reasoningEffort,
-              permissionModeId: draft.permissionModeId,
-            })
-            .catch(() =>
-              this.events.emit(
-                "codexhost/preferences-error",
-                "New session defaults could not be saved.",
-              ),
-            );
-        this.events.emit(
-          "api-session/added",
-          await this.draftSummary(draft, false, hadRole && draft.roleSlug === undefined),
+        const { includeClearedRole } = applyDraftSelectionMutation(draft, {
+          before,
+          nextSelection,
+          requestedEffort: request.reasoningEffort,
+          roleSlug,
+        });
+        const providerChanged = before.provider !== request.provider;
+        const existingCalibration = this.draftCalibrations.get(draft);
+        if (providerChanged) this.draftCalibrations.delete(draft);
+        const { rememberPermissionModeId, savedPermissionForCalibration } =
+          resolveDraftSelectionPermissionState({
+            providerChanged,
+            provider: request.provider,
+            recalibrate,
+            savedPermissionModeId,
+            draftPermissionModeId: draft.permissionModeId,
+            existingCalibration,
+          });
+        this.scheduleDraftCwdCalibration(
+          draft,
+          request.provider,
+          inspection,
+          recalibrate,
+          savedPermissionForCalibration,
         );
-        for (const sink of this.controls) {
-          const s = await this.draftSummary(draft);
-          for (const [key, value] of Object.entries(s.projections.values))
-            sink.push({ type: "projection", sessionId: draft.id, key, value, seq: 0 });
-        }
+        if (providerChanged) this.events.emit("commands/change");
+        // A Role's Model choices must not overwrite the user's per-Harness new-thread defaults.
+        const rememberPromise = draft.roleSlug
+          ? undefined
+          : rememberDraftPreference(
+              this.preferences,
+              this.events,
+              request.provider,
+              model,
+              nextSelection.reasoningEffort,
+              rememberPermissionModeId,
+            );
+        const syncRemember = draft.roleSlug
+          ? undefined
+          : this.draftCalibrations.get(draft)?.syncPreferenceAfter(rememberPromise);
+        const publishPromise = publishDraftSelectionUpdate({
+          draft,
+          controls: this.controls,
+          controlCount: this.controls.size,
+          includeClearedRole,
+          inspection,
+          buildSummary: (includeControls, cleared, resolved) =>
+            this.draftSummary(draft, includeControls, cleared, resolved),
+          emitAdded: (summary) => this.events.emit("api-session/added", summary),
+        });
+        await Promise.all([rememberPromise, syncRemember, publishPromise]);
         return {};
       }
       const owner = await this.owner(request.sessionId);
@@ -4432,8 +4455,8 @@ export class ChSessions {
           fullyIndexedSessions: this.fullyIndexedSessions,
           rows: this.rows,
           isIndexableMainThread: (row) => this.isIndexableMainThread(row),
-          getHiddenGroupVisibility: async () =>
-            (await this.ensureHiddenGroupVisibility?.()) ?? this.hiddenGroupVisibilityProvider?.(),
+          getHiddenGroupVisibility: () => this.hydratedHiddenGroupVisibility(),
+          currentHiddenGroupVisibility: () => this.hiddenGroupVisibilityProvider?.(),
           localArchivedSessionIds: () => this.workspaces.localArchivedSessionIds(),
           fullScanConfirmed: () => this.fullArchivedScanned && !this.catalogDirty,
         },
@@ -4449,12 +4472,11 @@ export class ChSessions {
           indexingSessions: this.indexingSessions,
           getDraft: (sessionId) => this.drafts.get(sessionId),
           resolveId: (sessionId) => this.id(sessionId),
-          getHiddenGroupVisibility: async () =>
-            (await this.ensureHiddenGroupVisibility?.()) ?? this.hiddenGroupVisibilityProvider?.(),
+          getHiddenGroupVisibility: () => this.hydratedHiddenGroupVisibility(),
           getRow: (id) => this.rows.get(id),
           hasRow: (id) => this.rows.has(id),
           readAndCacheThread: (id) => this.readAndCacheThreadForFind(id),
-          isIndexableMainThread: (row) => this.isIndexableMainThread(row),
+          isIndexableMainThread: (row) => this.isVisibleIndexableThread(row),
           getLoadedView: (id) => this.threads.view(id),
           loadView: (id) => this.view(id, true, { deferUsage: true }),
           syncMessageSearch: (view, options) => this.syncMessageSearch(view, options),
@@ -5091,6 +5113,7 @@ export class ChSessions {
             selectionChanged = true;
           }
         }
+        this.draftCalibrations.delete(draft);
         draft.permissionModeId = modeId;
         if (!draft.roleSlug)
           await this.preferences

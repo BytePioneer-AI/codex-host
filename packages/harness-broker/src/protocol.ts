@@ -42,6 +42,15 @@ export const harnessBrokerMethodSchema = z.enum([
 ]);
 export type HarnessBrokerMethod = z.infer<typeof harnessBrokerMethodSchema>;
 
+/** Keep account reads ordered with each other without making Sessions wait for quota I/O. */
+export function isAccountRead(method: HarnessBrokerMethod): boolean {
+  return (
+    method === "adapter.inspectAccount" ||
+    method === "adapter.inspectAccounts" ||
+    method === "adapter.credits"
+  );
+}
+
 export const harnessBrokerHelloSchema = z
   .object({
     version: z.literal(HARNESS_BROKER_PROTOCOL_VERSION),

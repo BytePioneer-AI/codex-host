@@ -3,6 +3,7 @@ import {
   HARNESS_ENABLEMENT_SET_METHOD,
 } from "./harness-enablement.js";
 import { STORAGE_RPC_METHODS } from "./worktree-storage.js";
+import { SCHEDULES_RPC_METHODS } from "./schedules-pure.js";
 import { jsonObjectSchema } from "./json-value.js";
 import { z } from "zod";
 import { RELATED_THREADS_HOST_READ_METHOD, relatedThreadKindSchema } from "./related-threads.js";
@@ -75,6 +76,7 @@ import {
 } from "./projectless-workspace.js";
 
 import { NATIVE_CODEX_GOAL_METHOD } from "./native-codex-goal.js";
+import { COMPOSER_SUGGESTION_METHOD, composerSuggestionSchema } from "./composer-suggestion.js";
 import { VOICE_CONFIG_GET_METHOD, VOICE_CONFIG_SET_METHOD } from "./voice.js";
 import {
   EXTENSION_AUTO_STAR_GET_METHOD,
@@ -115,12 +117,14 @@ export const CLIENT_REQUEST_LIMIT_BYTES = 128 * 1024 * 1024;
 export const THREAD_QUEUE_START_IF_EMPTY_PARAM = "codexhostQueueStartIfEmpty";
 export const THREAD_SECTION_CAPABILITY = "threadSectionsV1";
 export const GROUP_ROOMS_CAPABILITY = "groupRoomsV1";
+export const SCHEDULES_CAPABILITY = "schedulesV1";
 export const AGENT_ROLES_CAPABILITY = "agentRolesV1";
 export const GROUP_TURN_NOTIFICATIONS_CAPABILITY = "groupTurnNotificationsV1";
 export const HARNESS_ACCOUNTS_CHANGED_CAPABILITY = "harnessAccountsChangedV1";
 export const RELATED_THREADS_CHANGED_CAPABILITY = "relatedThreadsChangedV1";
 export const WATCH_SETS_CHANGED_CAPABILITY = "watchSetsChangedV1";
 export const LIVE_DELTA_CAPABILITY = "liveDeltaV1";
+export const COMPOSER_SUGGESTION_CAPABILITY = "composerSuggestionV1";
 const threadSectionName = z.string().trim().min(1);
 const threadSectionId = z.string().min(1);
 const threadSectionAppearance = z.object({
@@ -217,6 +221,7 @@ export const CLIENT_CHANNEL_METHODS = [
   GROUPS_LIST_INTERACTIONS_METHOD,
   GROUPS_RESPOND_INTERACTION_METHOD,
   GROUP_RECORD_INTERACTION_ANSWER_METHOD,
+  ...SCHEDULES_RPC_METHODS,
   "codexhost/voice/status",
   "codexhost/voice/transcribe",
   VOICE_CONFIG_GET_METHOD,
@@ -238,14 +243,18 @@ export const CLIENT_CHANNEL_METHODS = [
   "thread/read",
   NATIVE_CODEX_GOAL_METHOD,
   "thread/resume",
+  "thread/realtime/start",
+  "thread/realtime/stop",
   "thread/fork",
   "thread/turns/list",
   "thread/revert",
   "codexhost/thread/rewind",
   "thread/items/list",
+  "thread/timeline/list",
   "thread/start",
   "thread/inject_items",
   "thread/name/set",
+  COMPOSER_SUGGESTION_METHOD,
   "codexhost/thread/title/generate",
   "thread/archive",
   THREAD_ARCHIVE_CONFIRM_METHOD,
@@ -334,6 +343,7 @@ export const CLIENT_CHANNEL_METHODS = [
   "codexhost/usage/model-prices/default",
   "codexhost/usage/statistics/get",
   "codexhost/update/check",
+  "codexhost/update/releases",
   "codexhost/update/start",
   "codexhost/update/status",
   "codexhost/announcement/get",
@@ -425,6 +435,12 @@ export const clientProjectlessWorkspaceSchema = z
   })
   .strict();
 
+/** `thread/start` rejected before any Thread exists because the projectless directory could not
+ * be allocated. Only this code with this message prefix lets a caller retry the same first message. */
+export const PROJECTLESS_WORKSPACE_ALLOCATION_ERROR_CODE = -32081;
+export const PROJECTLESS_WORKSPACE_ALLOCATION_ERROR_PREFIX =
+  "Projectless workspace could not be allocated";
+
 export const clientWorkspaceReadCapabilitiesSchema = z.object({
   allowEmptyNativeFallback: z.boolean().optional(),
 });
@@ -487,6 +503,11 @@ export const clientChannelEventSchema = z.discriminatedUnion("type", [
     cursor: clientChannelCursorSchema,
     roomId: z.string().optional(),
   }),
+  z.object({
+    type: z.literal("schedules-changed"),
+    cursor: clientChannelCursorSchema,
+    scheduleId: z.string().optional(),
+  }),
   z.object({ type: z.literal("roles-changed"), cursor: clientChannelCursorSchema }),
   z.object({
     type: z.literal("group-turn-notification"),
@@ -544,6 +565,11 @@ export const clientChannelEventSchema = z.discriminatedUnion("type", [
     type: z.literal("watch-sets-changed"),
     cursor: clientChannelCursorSchema,
     threadId: z.string().min(1),
+  }),
+  z.object({
+    type: z.literal("composer-suggestion"),
+    cursor: clientChannelCursorSchema,
+    ...composerSuggestionSchema.shape,
   }),
 ]);
 export type ClientChannelEvent = z.infer<typeof clientChannelEventSchema>;

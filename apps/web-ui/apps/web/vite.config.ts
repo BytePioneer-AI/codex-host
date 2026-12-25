@@ -9,7 +9,6 @@ import react from "@vitejs/plugin-react";
 import { pdfCollections } from "../../packages/client/ui-sidebar-documentpreview/pdf-collections.ts";
 import { clientBuildEnvironmentDefines } from "../../scripts/client-build-environment.ts";
 import { productWebBundleIsolation } from "./product-isolation.ts";
-import { splitBilingualLocales } from "./locale-split-plugin.ts";
 
 const src = (rel: string): string => fileURLToPath(new URL(rel, import.meta.url));
 const WEB_UI_ROOT = src("../..");
@@ -296,45 +295,46 @@ function npmPackageOf(id: string): string | undefined {
   return first;
 }
 
-/** Assign split bilingual locale modules into Tier-0 core vs deferred feature chunks. */
+/** Assign per-language locale JSON modules into Tier-0 core vs deferred feature chunks. */
 function localeChunkOf(id: string): string | undefined {
-  const normalized = id.replaceAll("\\", "/");
-  const match = /\?dsh-locale=(zh|en)(?:&|$)/u.exec(normalized);
-  if (match !== null) {
-    const lang = match[1]!;
-    if (normalized.includes("&tier=deferred")) return `locale-settings-${lang}`;
-    if (normalized.includes("/packages/client/ui-codexhost/src/client/groups/")) {
-      return `locale-groups-${lang}`;
-    }
-    if (normalized.includes("/packages/client/ui-codexhost/src/client/roles/")) {
-      return `locale-roles-${lang}`;
-    }
-    if (normalized.includes("/packages/client/ui-codexhost/src/client/git/")) {
-      return `locale-git-${lang}`;
-    }
-    if (
-      normalized.includes("/packages/client/ui-sidebar-files/") ||
-      normalized.includes("/packages/client/ui-sidebar-documentpreview/") ||
-      normalized.includes("/packages/client/ui-sidebar-terminal/") ||
-      normalized.includes("/packages/client/ui-sidebar-browser/")
-    ) {
-      return `locale-sidebar-${lang}`;
-    }
-    if (
-      normalized.includes("/packages/client/ui-sidebar-right/") ||
-      normalized.includes("/packages/client/ui-settings-general/") ||
-      normalized.includes("/packages/client/ui-shortcuts/") ||
-      normalized.includes("/packages/client/ui-subagent/") ||
-      normalized.includes("/packages/client/ui-plan/") ||
-      normalized.includes("/packages/client/ui-plugin-manager/")
-    ) {
-      return `locale-deferred-${lang}`;
-    }
-    return `locale-${lang}`;
+  const normalized = (id.split("?")[0] ?? id).replaceAll("\\", "/");
+  if (!normalized.includes("/packages/client/")) return undefined;
+  const match =
+    /\/(locales\/common|locales\/settings|settings-locales|access-locales|shortcut-locales|locales)\/([A-Za-z0-9-]+)\.json$/u.exec(
+      normalized,
+    );
+  if (match === null) return undefined;
+  const folder = match[1]!;
+  const lang = match[2]!;
+  if (folder === "settings-locales") return `locale-settings-${lang}`;
+  if (normalized.includes("/packages/client/ui-codexhost/src/client/groups/")) {
+    return `locale-groups-${lang}`;
   }
-  if (normalized.endsWith("/packages/client/locale/src/locales/zh.ts")) return "locale-zh";
-  if (normalized.endsWith("/packages/client/locale/src/locales/en.ts")) return "locale-en";
-  return undefined;
+  if (normalized.includes("/packages/client/ui-codexhost/src/client/roles/")) {
+    return `locale-roles-${lang}`;
+  }
+  if (normalized.includes("/packages/client/ui-codexhost/src/client/git/")) {
+    return `locale-git-${lang}`;
+  }
+  if (
+    normalized.includes("/packages/client/ui-sidebar-files/") ||
+    normalized.includes("/packages/client/ui-sidebar-documentpreview/") ||
+    normalized.includes("/packages/client/ui-sidebar-terminal/") ||
+    normalized.includes("/packages/client/ui-sidebar-browser/")
+  ) {
+    return `locale-sidebar-${lang}`;
+  }
+  if (
+    normalized.includes("/packages/client/ui-sidebar-right/") ||
+    normalized.includes("/packages/client/ui-settings-general/") ||
+    normalized.includes("/packages/client/ui-shortcuts/") ||
+    normalized.includes("/packages/client/ui-subagent/") ||
+    normalized.includes("/packages/client/ui-plan/") ||
+    normalized.includes("/packages/client/ui-plugin-manager/")
+  ) {
+    return `locale-deferred-${lang}`;
+  }
+  return `locale-${lang}`;
 }
 
 const REACT_CORE_PACKAGES: ReadonlySet<string> = new Set(["react", "react-dom", "scheduler"]);
@@ -362,7 +362,6 @@ export default defineConfig({
     isolateExternalUiPrimitivesBridge(),
     stripLegacyKatexFonts(),
     pdfCollections,
-    splitBilingualLocales(),
     react(),
     productWebBundleIsolation(WEB_UI_ROOT, src(".")),
     emitSriAndIntegrityManifest(),
@@ -404,7 +403,7 @@ export default defineConfig({
           if (REACT_CORE_PACKAGES.has(pkg)) return "react";
           if (MARKDOWN_PACKAGES.has(pkg)) return "markdown";
           if (pkg === "katex") return "katex";
-          // Keep external-ui-bridge, shiki, @shikijs/*, mermaid, lexical, fortune-sheet,
+          // Keep external-ui-bridge, shiki, @shikijs/*, mermaid, prosemirror-*, fortune-sheet,
           // pdfjs-dist, and xterm unassigned so dynamic imports split cleanly into lazy chunks.
           return undefined;
         },

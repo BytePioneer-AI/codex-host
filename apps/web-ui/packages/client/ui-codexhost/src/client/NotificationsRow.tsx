@@ -2,12 +2,14 @@
 import { useEffect, useId, useState, type ReactNode } from "react";
 import {
   SegmentedControl,
+  Switch,
   SettingsRow,
   settingsControlStyles,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import type {} from "@deepseek-ai/dsh-client-ui-settings/client";
 import {
+  childSessionMute,
   disableNotifications,
   enableNotifications,
   notificationBadgeMode,
@@ -63,6 +65,7 @@ export function NotificationsRow(props: NotificationsRowProps): ReactNode {
 
 function StandardNotificationsRow({ t }: NotificationsRowProps): ReactNode {
   const [state, setState] = useState<NotificationState | null>(null);
+  const [muted, setMuted] = useState<boolean>();
   const [mode, setMode] = useState<ShellNotificationMode | undefined>(undefined);
   const [busy, setBusy] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -89,6 +92,25 @@ function StandardNotificationsRow({ t }: NotificationsRowProps): ReactNode {
       window.removeEventListener("focus", refresh);
     };
   }, [shellMode]);
+
+  useEffect(() => {
+    if (shellMode || state !== "on") {
+      setMuted(undefined);
+      return;
+    }
+    let current = true;
+    void childSessionMute().then(
+      (value) => {
+        if (current) setMuted(value);
+      },
+      (reason: unknown) => {
+        if (current) setError(reason instanceof Error ? reason.message : String(reason));
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [shellMode, state]);
 
   const run = <T,>(action: () => Promise<T>, onDone: (next: T) => void): void => {
     setBusy(true);
@@ -200,37 +222,53 @@ function StandardNotificationsRow({ t }: NotificationsRowProps): ReactNode {
     ) : undefined;
 
   return (
-    <SettingsRow
-      title={t("notifications.title")}
-      description={description}
-      descriptionTone={error !== null ? "error" : "default"}
-      descriptionRole={error !== null ? "alert" : testSent !== null ? "status" : undefined}
-      control={control}
-      controlClassName={css.controlSlot}
-    >
-      {shellMode && state === "on" && mode !== undefined && (
-        <SegmentedControl<ShellNotificationMode>
-          id={styleControlId}
-          className={css.styleControl}
-          label={t("notifications.badge.style")}
-          value={mode}
-          disabled={busy || testing}
-          options={[
-            { value: "banner", label: t("notifications.badge.mode.banner") },
-            { value: "badge", label: t("notifications.badge.mode.badge") },
-            { value: "both", label: t("notifications.badge.mode.both") },
-          ]}
-          onChange={(next) => {
-            run(
-              () => setNotificationMode(next),
-              (applied) => {
-                setMode(applied);
-                refreshShellBadgeSettings();
-              },
-            );
-          }}
+    <>
+      <SettingsRow
+        title={t("notifications.title")}
+        description={description}
+        descriptionTone={error !== null ? "error" : "default"}
+        descriptionRole={error !== null ? "alert" : testSent !== null ? "status" : undefined}
+        control={control}
+        controlClassName={css.controlSlot}
+      >
+        {shellMode && state === "on" && mode !== undefined && (
+          <SegmentedControl<ShellNotificationMode>
+            id={styleControlId}
+            className={css.styleControl}
+            label={t("notifications.badge.style")}
+            value={mode}
+            disabled={busy || testing}
+            options={[
+              { value: "banner", label: t("notifications.badge.mode.banner") },
+              { value: "badge", label: t("notifications.badge.mode.badge") },
+              { value: "both", label: t("notifications.badge.mode.both") },
+            ]}
+            onChange={(next) => {
+              run(
+                () => setNotificationMode(next),
+                (applied) => {
+                  setMode(applied);
+                  refreshShellBadgeSettings();
+                },
+              );
+            }}
+          />
+        )}
+      </SettingsRow>
+      {!shellMode && state === "on" && muted !== undefined && (
+        <SettingsRow
+          title={t("notifications.muteChildren")}
+          description={t("notifications.muteChildrenDescription")}
+          control={
+            <Switch
+              label={t("notifications.muteChildren")}
+              checked={muted}
+              disabled={busy || testing}
+              onChange={(value) => run(() => childSessionMute(value), setMuted)}
+            />
+          }
         />
       )}
-    </SettingsRow>
+    </>
   );
 }

@@ -167,6 +167,83 @@ struct RelayTransportPolicyTests {
         #expect(scriptWithRelay.contains("sendWebSocketText"))
         #expect(scriptWithRelay.contains("sendWebSocketBinary"))
         #expect(scriptWithRelay.contains("closeWebSocket"))
+        #expect(scriptWithRelay.contains("notifySessionReady"))
+    }
+
+    @Test func persistsAndRestoresOfficialCatalogAcrossColdStartWithSevenDayTTL() throws {
+        let suiteName = "codexhost.test.catalog.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let store = UserDefaultsOfficialRelayCatalogStore(userDefaults: defaults)
+
+        let baseDate = Date(timeIntervalSince1970: 1_700_000_000)
+        let catalogBody = """
+        {
+          "nodes": [
+            {"id": "hk-1", "url": "https://hk-1.n.chost.dev", "healthy": true}
+          ],
+          "pinnedNodes": [
+            {"id": "cn-1", "url": "https://8.8.8.10:28443", "pin": "\(validPinA)", "healthy": true},
+            {"id": "lan-1", "url": "https://192.168.1.10:28443", "pin": "\(validPinA)", "healthy": true}
+          ]
+        }
+        """
+
+        var initialPolicy = RelayTransportPolicy(
+            entryOrigin: officialEntry,
+            pairedRelayOrigin: officialRelay,
+            catalogStore: store,
+            now: { baseDate }
+        )
+        #expect(initialPolicy.ingestCatalog(bodyText: catalogBody) != nil)
+
+        // Cold start within 7 days restores official domain and public pinned IP authorization.
+        let withinTTL = baseDate.addingTimeInterval(RelayTransportPolicy.catalogCacheTTL - 60)
+        let restored = RelayTransportPolicy(
+            entryOrigin: officialEntry,
+            pairedRelayOrigin: officialRelay,
+            catalogStore: store,
+            now: { withinTTL }
+        )
+        if case .denied(let reason) = restored.authorizeWebSocket(url: "wss://hk-1.n.chost.dev/v2/connect/h1") {
+            Issue.record("Expected cached official domain node to be authorized, got \(reason)")
+        }
+        if case .denied(let reason) = restored.authorizeWebSocket(url: "wss://8.8.8.10:28443/v2/connect/h1", pin: validPinA) {
+            Issue.record("Expected cached official pinned IP to be authorized, got \(reason)")
+        }
+        if case .allowed = restored.authorizeWebSocket(url: "wss://8.8.8.10:28443/v2/connect/h1", pin: nil) {
+            Issue.record("Pinned IP without matching pin must never be authorized")
+        }
+        if case .allowed = restored.authorizeWebSocket(url: "wss://192.168.1.10:28443/v2/connect/h1", pin: validPinA) {
+            Issue.record("Private IP in persisted catalog must never be authorized")
+        }
+
+        // Self-hosted entry never inherits persisted official catalog.
+        let selfEntry = Origin.parse("https://relay.example.com")!
+        let selfPolicy = RelayTransportPolicy(
+            entryOrigin: selfEntry,
+            pairedRelayOrigin: selfEntry,
+            catalogStore: store,
+            now: { withinTTL }
+        )
+        if case .allowed = selfPolicy.authorizeWebSocket(url: "wss://hk-1.n.chost.dev/v2/connect/h1") {
+            Issue.record("Self-hosted entry must not authorize cached official nodes")
+        }
+
+        // Expired cache (> 7 days) is ignored on cold start.
+        let expired = baseDate.addingTimeInterval(RelayTransportPolicy.catalogCacheTTL + 60)
+        let expiredPolicy = RelayTransportPolicy(
+            entryOrigin: officialEntry,
+            pairedRelayOrigin: officialRelay,
+            catalogStore: store,
+            now: { expired }
+        )
+        if case .allowed = expiredPolicy.authorizeWebSocket(url: "wss://hk-1.n.chost.dev/v2/connect/h1") {
+            Issue.record("Expired official catalog must not be authorized")
+        }
+        if case .allowed = expiredPolicy.authorizeWebSocket(url: "wss://8.8.8.10:28443/v2/connect/h1", pin: validPinA) {
+            Issue.record("Expired official pinned node must not be authorized")
+        }
     }
 
     @Test func parsesHttp11ContentLengthAndChunkedResponses() throws {

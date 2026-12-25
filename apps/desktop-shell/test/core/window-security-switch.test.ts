@@ -276,7 +276,11 @@ function createHarness() {
   let activeOrigin: string | null = null;
   let pendingSwitch: PendingHostSwitch | null = null;
   let nextSwitchAttemptId = 0;
-  const homeMeta = { name: null as string | null, platform: null as string | null };
+  const homeMeta = {
+    nodeId: null as string | null,
+    name: null as string | null,
+    platform: null as string | null,
+  };
 
   const mainWindow = new MainWindowController({
     preloadPath: "/preload/main-preload.cjs",
@@ -974,6 +978,37 @@ describe("host switch commit & failure recovery lifecycle (P1-6)", () => {
     expect(h.getActiveOrigin()).toBeNull();
     expect(h.getPendingSwitch()).toBeNull();
   });
+
+  it("retains homeNodeId across host switches and clears stale homeNodeId when omitted", () => {
+    const h = createHarness();
+    const homeCaller = h.ipcHandlers.resolveCaller(h.win.webContents.id, HOME_PAGE_URL)!;
+    const target = "https://peer-a.example.com/#token=node";
+
+    h.ipcHandlers.hostSwitchNavigate(
+      homeCaller,
+      target,
+      "Workstation",
+      "darwin",
+      "  node-home-1  ",
+    );
+    const remoteCaller = h.ipcHandlers.resolveCaller(h.win.webContents.id, REMOTE_PAGE_URL)!;
+    expect(h.ipcHandlers.hostSwitchState(remoteCaller)).toEqual({
+      isRemote: true,
+      homeNodeId: "node-home-1",
+      homeName: "Workstation",
+      homePlatform: "darwin",
+      homeOrigin: "http://127.0.0.1:4400",
+    });
+
+    // Subsequent switch without homeNodeId clears nodeId while preserving name/platform.
+    h.ipcHandlers.hostSwitchNavigate(homeCaller, target, null, null, null);
+    expect(h.ipcHandlers.hostSwitchState(remoteCaller)).toEqual({
+      isRemote: true,
+      homeName: "Workstation",
+      homePlatform: "darwin",
+      homeOrigin: "http://127.0.0.1:4400",
+    });
+  });
 });
 
 describe("clipboard/fullscreen permissions, native context menu, preview window & window lifecycle", () => {
@@ -1358,7 +1393,7 @@ describe("clipboard/fullscreen permissions, native context menu, preview window 
       setPendingSwitch: vi.fn(),
       beginHostSwitch: vi.fn() as never,
       setPendingRoute: vi.fn(),
-      getHomeMeta: () => ({ name: null, platform: null }),
+      getHomeMeta: () => ({ nodeId: null, name: null, platform: null }),
       getHostRouteRevision: () => 0,
       takeHostRouteFallback: () => null,
       setMemoryDraft: vi.fn(),

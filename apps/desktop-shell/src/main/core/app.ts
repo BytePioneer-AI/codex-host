@@ -152,7 +152,7 @@ export class ShellApplication {
   private activeOrigin: string | null = null;
   private pendingSwitch: PendingHostSwitch | null = null;
   private nextHostSwitchAttemptId = 0;
-  private homeMeta: HomeComputerMeta = { name: null, platform: null };
+  private homeMeta: HomeComputerMeta = { nodeId: null, name: null, platform: null };
   private pendingRoute: string | null;
   private hostRouteRevision = 0;
   private hostRouteFallback: string | null = null;

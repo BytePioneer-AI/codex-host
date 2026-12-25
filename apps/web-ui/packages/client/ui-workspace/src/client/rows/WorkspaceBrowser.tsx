@@ -41,25 +41,25 @@ import {
 } from "react";
 import clsx from "clsx";
 import {
-  Archive,
-  ArchiveRestore,
-  ArchiveX,
-  ArrowUpDown,
-  CircleDot,
-  Clock,
-  Folder,
-  FolderPlus,
-  GitBranch,
-  GripVertical,
-  History,
-  Layers,
-  ListOrdered,
-  ListTree,
-  Plus,
-  Search,
-  SlidersHorizontal,
-  SquarePen,
-} from "lucide-react";
+  Add01Icon,
+  ArchiveIcon,
+  ArchiveOffIcon,
+  ArchiveRestoreIcon,
+  ArrowUpDownIcon,
+  CircleDotIcon,
+  Clock01Icon,
+  Clock02Icon,
+  DragDropVerticalIcon,
+  Folder01Icon,
+  FolderAddIcon,
+  GitBranchIcon,
+  HierarchyFilesIcon,
+  Layers01Icon,
+  LeftToRightListNumberIcon,
+  PencilEdit02Icon,
+  Search01Icon,
+  SlidersHorizontalIcon,
+} from "@hugeicons/core-free-icons";
 import {
   Button,
   focusWithoutRing,
@@ -72,6 +72,7 @@ import {
   Toast,
   Tooltip,
   usePhoneSidebar,
+  UiIcon,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type {
   SessionListState,
@@ -175,7 +176,7 @@ import {
   type HostScopeFilterState,
 } from "./host-scope-filter.ts";
 import {
-  collectHiddenGroupMemberIds,
+  collectSidebarHiddenSets,
   filterVisibleSidebarSessions,
   GROUP_INITIAL_ROWS,
   recentExpandCrossesWatermark,
@@ -290,17 +291,17 @@ function ViewOptionsMenu({
           id: "project-order-by",
           label: t("projectOrderBy.label"),
           value: projectOrderLabel,
-          icon: <Folder size={14} strokeWidth={1.7} aria-hidden="true" />,
+          icon: <UiIcon icon={Folder01Icon} size={14} />,
           submenu: [
             {
               id: "project-default",
               label: t("projectOrderBy.default"),
-              icon: <GripVertical size={14} strokeWidth={1.7} aria-hidden="true" />,
+              icon: <UiIcon icon={DragDropVerticalIcon} size={14} />,
             },
             {
               id: "project-activity",
               label: t("projectOrderBy.activity"),
-              icon: <Clock size={14} strokeWidth={1.7} aria-hidden="true" />,
+              icon: <UiIcon icon={Clock01Icon} size={14} />,
             },
           ],
         },
@@ -308,17 +309,17 @@ function ViewOptionsMenu({
           id: "order-by",
           label: t("orderBy.label"),
           value: orderLabel,
-          icon: <ArrowUpDown size={14} strokeWidth={1.7} aria-hidden="true" />,
+          icon: <UiIcon icon={ArrowUpDownIcon} size={14} />,
           submenu: [
             {
               id: "manual",
               label: t("orderBy.manual"),
-              icon: <ListOrdered size={14} strokeWidth={1.7} aria-hidden="true" />,
+              icon: <UiIcon icon={LeftToRightListNumberIcon} size={14} />,
             },
             {
               id: "updated",
               label: t("orderBy.updated"),
-              icon: <History size={14} strokeWidth={1.7} aria-hidden="true" />,
+              icon: <UiIcon icon={Clock02Icon} size={14} />,
             },
           ],
         },
@@ -326,22 +327,22 @@ function ViewOptionsMenu({
           id: "filter-by",
           label: t("filterBy.label"),
           value: archivedLabel,
-          icon: <Archive size={14} strokeWidth={1.7} aria-hidden="true" />,
+          icon: <UiIcon icon={ArchiveIcon} size={14} />,
           submenu: [
             {
               id: "hide-archived",
               label: t("viewOptions.hideArchived"),
-              icon: <ArchiveX size={14} strokeWidth={1.7} aria-hidden="true" />,
+              icon: <UiIcon icon={ArchiveOffIcon} size={14} />,
             },
             {
               id: "show-archived",
               label: t("viewOptions.showArchived"),
-              icon: <Layers size={14} strokeWidth={1.7} aria-hidden="true" />,
+              icon: <UiIcon icon={Layers01Icon} size={14} />,
             },
             {
               id: "only-archived",
               label: t("viewOptions.onlyArchived"),
-              icon: <ArchiveRestore size={14} strokeWidth={1.7} aria-hidden="true" />,
+              icon: <UiIcon icon={ArchiveRestoreIcon} size={14} />,
             },
           ],
         },
@@ -349,18 +350,18 @@ function ViewOptionsMenu({
           id: "thread-tree-style",
           label: t("threadTree.style.title"),
           value: treeStyleLabel,
-          icon: <GitBranch size={14} strokeWidth={1.7} aria-hidden="true" />,
+          icon: <UiIcon icon={GitBranchIcon} size={14} />,
           submenu: [
             {
               id: "summary",
               label: t("threadTree.style.summary"),
-              icon: <ListTree size={14} strokeWidth={1.7} aria-hidden="true" />,
+              icon: <UiIcon icon={HierarchyFilesIcon} size={14} />,
               disabled: busy,
             },
             {
               id: "ring",
               label: t("threadTree.style.ring"),
-              icon: <CircleDot size={14} strokeWidth={1.7} aria-hidden="true" />,
+              icon: <UiIcon icon={CircleDotIcon} size={14} />,
               disabled: busy,
             },
           ],
@@ -408,7 +409,7 @@ function ViewOptionsMenu({
               setOpen((v) => !v);
             }}
           >
-            <SlidersHorizontal size={14} strokeWidth={1.7} aria-hidden="true" />
+            <UiIcon icon={SlidersHorizontalIcon} size={14} />
           </button>
         </Tooltip>
       }
@@ -944,12 +945,9 @@ function SessionTree({
     const entry = row ?? tree?.querySelector<HTMLElement>('[data-row-key][tabindex="0"]');
     entry?.focus();
   }, [pinnedWorkspaceIds]);
-  const hiddenGroupMemberIds = useMemo(
-    () =>
-      rowState.archivedFilter === "only"
-        ? EMPTY_HIDDEN_MEMBER_IDS
-        : collectHiddenGroupMemberIds(groupRooms),
-    [groupRooms, rowState.archivedFilter],
+  const { all: hiddenSidebarSessionIds, metadata: hiddenMetadataSessionIds } = useMemo(
+    () => collectSidebarHiddenSets(groupRooms, list.byId, rowState.archivedFilter === "only"),
+    [groupRooms, list.byId, rowState.archivedFilter],
   );
   const forestCacheRef = useRef(new Map<SessionId, SessionNode>());
   const rawForest = useMemo(
@@ -964,15 +962,15 @@ function SessionTree({
   );
   const visibleForestRoots = useMemo(
     () =>
-      hiddenGroupMemberIds.size === 0
+      hiddenSidebarSessionIds.size === 0
         ? forestRoots
         : new Map(
-            filterVisibleSidebarSessions(rawForest, hiddenGroupMemberIds).map((node) => [
+            filterVisibleSidebarSessions(rawForest, hiddenSidebarSessionIds).map((node) => [
               node.id,
               node,
             ]),
           ),
-    [forestRoots, rawForest, hiddenGroupMemberIds],
+    [forestRoots, rawForest, hiddenSidebarSessionIds],
   );
   const nativeLayout = useMemo(
     () =>
@@ -1146,7 +1144,7 @@ function SessionTree({
       {
         expandedGroups,
         excludePinned: true,
-        hiddenSessionIds: hiddenGroupMemberIds,
+        hiddenSessionIds: hiddenSidebarSessionIds,
       },
       forestRoots,
     );
@@ -1175,7 +1173,7 @@ function SessionTree({
     rowState,
     statuses,
     expandedGroups,
-    hiddenGroupMemberIds,
+    hiddenSidebarSessionIds,
     canStartProjectless,
     groupRooms.length,
     forestRoots,
@@ -1507,6 +1505,7 @@ function SessionTree({
             sessionLimits[group.key] ?? GROUP_INITIAL_ROWS,
             current,
             revealSessionId,
+            hiddenMetadataSessionIds,
           )
         : null;
     const visible = recentWindow === null ? sessionWindow(group) : null;
@@ -1778,7 +1777,7 @@ function SessionTree({
               canStartProjectless
                 ? {
                     label: t("actions.newSession"),
-                    icon: <SquarePen size={14} strokeWidth={1.7} aria-hidden="true" />,
+                    icon: <UiIcon icon={PencilEdit02Icon} size={14} />,
                     onActivate: () => {
                       setGroupExpanded(group.key, true);
                       phoneSidebar?.close();
@@ -1974,6 +1973,7 @@ function SessionTree({
                       rowState.archivedFilter === "only" ? [] : recentGroupRooms,
                       nextLimit,
                       recentCatalogWatermark,
+                      hiddenMetadataSessionIds,
                     )
                   ) {
                     loadMoreSessions();
@@ -2159,7 +2159,7 @@ function SessionTree({
             onAddWorkspace !== undefined
               ? {
                   label: t("workspace.add"),
-                  icon: <Plus size={14} strokeWidth={1.7} aria-hidden="true" />,
+                  icon: <UiIcon icon={Add01Icon} size={14} />,
                   onActivate: onAddWorkspace,
                   shortcutKeys: addWorkspaceShortcut?.keys,
                   ariaKeyShortcuts: addWorkspaceShortcut?.aria,
@@ -3079,7 +3079,7 @@ function WorkspaceBrowserContent({
   if (pendingPresetHostKeysRef.current === null) {
     const initialPending = new Set<string>();
     for (const hostKey of Object.keys(hostScopeFilter.perHost)) {
-      if (hostKey !== "local" && hostKey !== hostScopeFilter.selectedHost) {
+      if (hostKey !== "local") {
         initialPending.add(hostKey);
       }
     }
@@ -3823,7 +3823,7 @@ function WorkspaceBrowserContent({
                     requestSearch();
                   }}
                 >
-                  <Search size={14} strokeWidth={1.7} aria-hidden="true" />
+                  <UiIcon icon={Search01Icon} size={14} />
                 </button>
               </Tooltip>
               <input
@@ -3891,7 +3891,7 @@ function WorkspaceBrowserContent({
                 aria-label={t("section.create.title")}
                 onClick={() => manageThreadSection({ mode: "create" })}
               >
-                <Plus size={14} strokeWidth={1.75} aria-hidden="true" />
+                <UiIcon icon={Add01Icon} size={14} />
               </button>
             </Tooltip>
           )}
@@ -3926,7 +3926,7 @@ function WorkspaceBrowserContent({
                 aria-keyshortcuts={addShortcut?.aria}
                 onClick={openCreateWorkspace}
               >
-                <FolderPlus size={wide ? 14 : 17} strokeWidth={1.7} aria-hidden="true" />
+                <UiIcon icon={FolderAddIcon} size={wide ? 14 : 17} />
               </button>
             </Tooltip>
           )}
@@ -3980,7 +3980,7 @@ function WorkspaceBrowserContent({
                 requestSearch();
               }}
             >
-              <Search size={17} strokeWidth={1.7} aria-hidden="true" />
+              <UiIcon icon={Search01Icon} size={17} />
             </button>
           </Tooltip>
         </div>

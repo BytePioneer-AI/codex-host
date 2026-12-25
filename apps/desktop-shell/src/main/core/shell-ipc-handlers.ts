@@ -332,6 +332,7 @@ export function createShellIpcHandlers(ctx: ShellIpcBindingState): ShellIpcHandl
       const homeMeta = ctx.getHomeMeta();
       return {
         isRemote,
+        ...(homeMeta.nodeId ? { homeNodeId: homeMeta.nodeId } : {}),
         ...(homeMeta.name ? { homeName: homeMeta.name } : {}),
         ...(homeMeta.platform ? { homePlatform: homeMeta.platform } : {}),
         ...(homeOrigin ? { homeOrigin } : {}),
@@ -343,6 +344,7 @@ export function createShellIpcHandlers(ctx: ShellIpcBindingState): ShellIpcHandl
       url: string,
       homeName: string | null,
       homePlatform: string | null,
+      homeNodeId: string | null = null,
     ) => {
       const homeLogin = ctx.getHomeLogin();
       if (!homeLogin) {
@@ -358,8 +360,10 @@ export function createShellIpcHandlers(ctx: ShellIpcBindingState): ShellIpcHandl
         return;
       }
       const homeMeta = ctx.getHomeMeta();
+      const nextNodeId = sanitizeHomeMetaField(homeNodeId, 64);
       const nextName = sanitizeHomeMetaField(homeName, 120);
       const nextPlatform = sanitizeHomeMetaField(homePlatform, 64);
+      homeMeta.nodeId = nextNodeId;
       if (nextName) homeMeta.name = nextName;
       if (nextPlatform) homeMeta.platform = nextPlatform;
       ctx.beginHostSwitch(registeredOrigin, false, trimmedUrl);

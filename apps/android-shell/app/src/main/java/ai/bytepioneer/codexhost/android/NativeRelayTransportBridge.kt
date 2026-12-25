@@ -1,5 +1,6 @@
 package ai.bytepioneer.codexhost.android
 
+import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.webkit.WebView
@@ -8,7 +9,9 @@ import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import ai.bytepioneer.codexhost.android.core.AuthorizedFetchJson
+import ai.bytepioneer.codexhost.android.core.CachedOfficialCatalog
 import ai.bytepioneer.codexhost.android.core.NativeBridgeScript
+import ai.bytepioneer.codexhost.android.core.OfficialCatalogStore
 import ai.bytepioneer.codexhost.android.core.Origin
 import ai.bytepioneer.codexhost.android.core.RelayBridgeCommand
 import ai.bytepioneer.codexhost.android.core.RelayTransportPolicy
@@ -21,6 +24,7 @@ import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import javax.net.ssl.HostnameVerifier
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLEngine
@@ -40,7 +44,33 @@ import okio.Buffer
 import okio.ByteString
 import okio.ByteString.Companion.toByteString
 
+internal class SharedPreferencesOfficialCatalogStore(context: Context) : OfficialCatalogStore {
+    private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    override fun load(): CachedOfficialCatalog? {
+        val body = prefs.getString(KEY_BODY, null) ?: return null
+        val savedAt = prefs.getLong(KEY_SAVED_AT, 0L)
+        if (body.isEmpty() || savedAt <= 0L) return null
+        return CachedOfficialCatalog(bodyText = body, savedAtMillis = savedAt)
+    }
+
+    override fun save(bodyText: String, savedAtMillis: Long) {
+        if (bodyText.length > RelayTransportPolicy.MAX_PERSISTED_CATALOG_BYTES) return
+        prefs.edit()
+            .putString(KEY_BODY, bodyText)
+            .putLong(KEY_SAVED_AT, savedAtMillis)
+            .apply()
+    }
+
+    private companion object {
+        const val PREFS_NAME = "codexhost_official_relay_catalog_v1"
+        const val KEY_BODY = "body"
+        const val KEY_SAVED_AT = "saved_at_ms"
+    }
+}
+
 internal class NativeRelayTransportBridge(
+    context: Context,
     private val entryOrigin: Origin,
     pairedRelayOrigin: Origin?,
     pairedRelayPin: String?,
@@ -52,6 +82,8 @@ internal class NativeRelayTransportBridge(
         @Volatile
         var webSocket: WebSocket? = null
         val closedEmitted = AtomicBoolean(false)
+        val processedFrames = AtomicLong(0L)
+        val drainPollScheduled = AtomicBoolean(false)
     }
 
     private class PinnedSpkiTrustManager(
@@ -112,6 +144,7 @@ internal class NativeRelayTransportBridge(
         entryOrigin = entryOrigin,
         pairedRelayOrigin = pairedRelayOrigin,
         pairedRelayPin = pairedRelayPin,
+        catalogStore = SharedPreferencesOfficialCatalogStore(context),
     )
     private val mainHandler = Handler(Looper.getMainLooper())
     private val dispatcher = Dispatcher()
@@ -122,6 +155,9 @@ internal class NativeRelayTransportBridge(
         .followRedirects(false)
         .followSslRedirects(false)
         .connectTimeout(15, TimeUnit.SECONDS)
+        // Bound the HTTP upgrade even if close() is queued. OkHttp clears the call
+        // timeout when it hands the connection to the WebSocket.
+        .callTimeout(15, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .build()
     private val pinnedClients = ConcurrentHashMap<String, OkHttpClient>()
@@ -130,6 +166,8 @@ internal class NativeRelayTransportBridge(
     @Volatile
     private var destroyed = false
     private var activeReplyProxy: JavaScriptReplyProxy? = null
+
+    fun currentOfficialNodes(): Set<Origin> = policy.currentOfficialNodes()
 
     fun install(view: WebView, current: () -> Boolean): Boolean {
         if (
@@ -213,11 +251,35 @@ internal class NativeRelayTransportBridge(
                 handleWsOpen(command, replyProxy)
             }
             is RelayBridgeCommand.WsSendText -> {
-                sockets[command.id]?.webSocket?.send(command.data)
+                val managed = sockets[command.id] ?: return
+                val ws = managed.webSocket ?: return
+                managed.processedFrames.incrementAndGet()
+                val accepted = ws.send(command.data)
+                if (!accepted && !managed.closedEmitted.get()) {
+                    postToJs(
+                        RelayTransportPolicy.encodeWsError(managed.id, "WebSocket send rejected"),
+                        managed.replyProxy,
+                    )
+                }
+                scheduleDrainPoll(managed)
             }
             is RelayBridgeCommand.WsSendBinary -> {
-                val decoded = runCatching { Base64.getDecoder().decode(command.base64Data) }.getOrNull() ?: return
-                sockets[command.id]?.webSocket?.send(decoded.toByteString())
+                val managed = sockets[command.id] ?: return
+                val ws = managed.webSocket ?: return
+                managed.processedFrames.incrementAndGet()
+                val decoded = runCatching { Base64.getDecoder().decode(command.base64Data) }.getOrNull()
+                if (decoded == null) {
+                    scheduleDrainPoll(managed)
+                    return
+                }
+                val accepted = ws.send(decoded.toByteString())
+                if (!accepted && !managed.closedEmitted.get()) {
+                    postToJs(
+                        RelayTransportPolicy.encodeWsError(managed.id, "WebSocket send rejected"),
+                        managed.replyProxy,
+                    )
+                }
+                scheduleDrainPoll(managed)
             }
             is RelayBridgeCommand.WsClose -> {
                 val managed = sockets[command.id] ?: return
@@ -446,6 +508,37 @@ internal class NativeRelayTransportBridge(
             .build()
     }
 
+    private fun scheduleDrainPoll(managed: ManagedSocket) {
+        if (destroyed || managed.closedEmitted.get()) return
+        if (!managed.drainPollScheduled.compareAndSet(false, true)) return
+        mainHandler.postDelayed(object : Runnable {
+            override fun run() {
+                if (destroyed || managed.closedEmitted.get() || activeReplyProxy !== managed.replyProxy) {
+                    managed.drainPollScheduled.set(false)
+                    return
+                }
+                val processed = managed.processedFrames.get()
+                val queueSize = managed.webSocket?.queueSize() ?: 0L
+                if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+                    runCatching {
+                        managed.replyProxy.postMessage(
+                            RelayTransportPolicy.encodeWsBuffered(managed.id, processed, queueSize),
+                        )
+                    }
+                }
+                if (queueSize > 0L || managed.processedFrames.get() != processed) {
+                    mainHandler.postDelayed(this, DRAIN_POLL_INTERVAL_MS)
+                } else {
+                    managed.drainPollScheduled.set(false)
+                    val latestQueue = managed.webSocket?.queueSize() ?: 0L
+                    if (latestQueue > 0L || managed.processedFrames.get() != processed) {
+                        scheduleDrainPoll(managed)
+                    }
+                }
+            }
+        }, DRAIN_POLL_INTERVAL_MS)
+    }
+
     private fun cancelAllSocketsSilently() {
         val active = sockets.values.toList()
         sockets.clear()
@@ -453,6 +546,10 @@ internal class NativeRelayTransportBridge(
             managed.closedEmitted.set(true)
             managed.webSocket?.cancel()
         }
+    }
+
+    companion object {
+        private const val DRAIN_POLL_INTERVAL_MS = 16L
     }
 
     private fun postToJs(payload: String, targetProxy: JavaScriptReplyProxy) {

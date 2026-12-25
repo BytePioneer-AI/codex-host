@@ -15,6 +15,8 @@ function createRegistrationContext(registry: ShortcutRegistry): ClientContext {
     locale: {
       bind: () => (key: string) => key,
       register: () => noop,
+      registerLazy: () => noop,
+      registerTieredLazy: () => noop,
       getLocale: () => ({ active: "en" }),
     },
     effect: (run: () => unknown) => run(),

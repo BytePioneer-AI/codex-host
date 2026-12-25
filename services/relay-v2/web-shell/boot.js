@@ -33,7 +33,9 @@ import { decodeQrFromImageFile, decodeQrFromSource } from "./qr.js";
 
 const STORAGE_KEY = "codexhost.relayV2.hosts.v1";
 const ACTIVE_HOST_KEY = "codexhost.relayV2.activeHost.v1";
+const STAGED_LINK_SESSION_KEY = "codexhost.relayV2.stagedLink.v1";
 const LAST_PINNED_NODE_KEY = "codexhost.relayV2.lastPinnedNode.v1";
+const NODES_CATALOG_STORAGE_KEY = "codexhost.relayV2.nodesCatalog.v1";
 const LANG_STORAGE_KEY = "codexhost.relayV2.lang";
 const OFFICIAL_RELAY_URL = "https://ws.chost.dev";
 const OFFICIAL_RELAY_HOST = "ws.chost.dev";
@@ -209,6 +211,7 @@ const I18N = {
     statusTooManyDesc: "连接名额已满，{sec} 秒后自动重试。",
     statusAuthTitle: "访问密钥无效或已更新",
     statusAuthDesc: "目标电脑可能已更新令牌，请重新配对。",
+    statusStagedAuthDesc: "该配对链接或密钥已失效，已保留原有已保存的电脑连接未被覆盖。",
     statusErrorTitle: "无法建立连接",
     statusErrorDesc: "请检查中转地址与网络后重试。",
     statusNoSwTitle: "浏览器不支持隧道模式",
@@ -332,6 +335,8 @@ const I18N = {
     statusTooManyDesc: "All session slots are in use. Retrying in {sec}s.",
     statusAuthTitle: "Access key rejected",
     statusAuthDesc: "This computer may have rotated its token. Re-pair to reconnect.",
+    statusStagedAuthDesc:
+      "This pairing link or key has expired. Your previously saved computer connection was kept unchanged.",
     statusErrorTitle: "Unable to connect",
     statusErrorDesc: "Verify the relay URL and network, then retry.",
     statusNoSwTitle: "Browser restricts tunnel mode",
@@ -415,8 +420,34 @@ export function shouldAdoptAutoHostName(profile) {
   return isDefaultGeneratedLabel(profile.label, profile.hostId);
 }
 
-function hostProfileKey(hostId, relayUrl) {
-  return `${relayUrl || ""}\0${hostId || ""}`;
+function normalizePin(pin) {
+  return typeof pin === "string" ? pin.trim() : "";
+}
+
+function normalizeIdentityRelayUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== "string") return "";
+  const normalized = normalizeCatalogRelayUrl(rawUrl, { allowInsecureHttp: true });
+  if (normalized) return normalized;
+  const trimmed = rawUrl.trim();
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "wss:") parsed.protocol = "https:";
+    else if (parsed.protocol === "ws:") parsed.protocol = "http:";
+    const basePath = parsed.pathname.replace(/\/+$/, "");
+    return `${parsed.origin}${basePath}`;
+  } catch {
+    return trimmed;
+  }
+}
+
+function hostProfileKey(hostOrId, relayUrl, pin = "") {
+  if (hostOrId && typeof hostOrId === "object") {
+    if (isOfficialTrustProfile(hostOrId)) {
+      return `official\0${hostOrId.hostId || ""}`;
+    }
+    return `self\0${normalizeIdentityRelayUrl(hostOrId.relayUrl)}\0${normalizePin(hostOrId.pin)}\0${hostOrId.hostId || ""}`;
+  }
+  return `self\0${normalizeIdentityRelayUrl(relayUrl)}\0${normalizePin(pin)}\0${hostOrId || ""}`;
 }
 
 function encodeBase32HostId(bytes) {
@@ -669,12 +700,15 @@ export function parsePasteInput(raw, options = {}) {
 const NODE_DISCOVERY_COOLDOWN_MS = 10_000;
 const NODE_CATALOG_TTL_MS = 60_000;
 const NODE_CATALOG_STALE_FALLBACK_MS = 120_000;
-const NODE_CATALOG_FETCH_TIMEOUT_MS = 3_000;
-const NODE_PROBE_TIMEOUT_MS = 3_500;
-const NODE_PROBE_TOTAL_BUDGET_MS = 8_000;
+const NODE_CATALOG_PERSISTED_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+const MAX_PERSISTED_NODES_CATALOG_BYTES = 32 * 1024;
+const NODE_CATALOG_FETCH_TIMEOUT_MS = 6_000;
+const NODE_PROBE_TIMEOUT_MS = 6_500;
+const NODE_PROBE_TOTAL_BUDGET_MS = 14_000;
 const PINNED_CONNECT_TIMEOUT_MS = 2_500;
 const PINNED_TOTAL_BUDGET_MS = 3_500;
 const NODE_PROBE_CONCURRENCY = 4;
+const NODE_PROBE_STAGGER_MS = 200;
 const OFFICIAL_WEB_ENTRY_URL = "https://app.chost.dev";
 const OFFICIAL_RELAY_DIRECTORY_SUFFIX = ".n.chost.dev";
 
@@ -686,7 +720,7 @@ let cachedNodesCatalog = {
   fetchedViaBridge: false,
 };
 
-export function resetNodesCatalogCacheForTests() {
+export function resetNodesCatalogCacheForTests({ clearStorage = true } = {}) {
   cachedNodesCatalog = {
     fetchedAt: 0,
     hasSuccess: false,
@@ -694,6 +728,94 @@ export function resetNodesCatalogCacheForTests() {
     pinnedNodes: [],
     fetchedViaBridge: false,
   };
+  if (clearStorage) {
+    try {
+      localStorage.removeItem(NODES_CATALOG_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+  }
+}
+
+function readPersistedNodesCatalog() {
+  try {
+    const raw = localStorage.getItem(NODES_CATALOG_STORAGE_KEY);
+    if (!raw || raw.length > MAX_PERSISTED_NODES_CATALOG_BYTES) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return null;
+    const fetchedAt =
+      typeof parsed.fetchedAt === "number" && Number.isFinite(parsed.fetchedAt)
+        ? parsed.fetchedAt
+        : 0;
+    if (fetchedAt <= 0 || Date.now() - fetchedAt > NODE_CATALOG_PERSISTED_MAX_AGE_MS) {
+      return null;
+    }
+    const nodes = parseNodesCatalog({ nodes: Array.isArray(parsed.nodes) ? parsed.nodes : [] });
+    const pinnedNodes = parsePinnedNodesCatalog({
+      pinnedNodes: Array.isArray(parsed.pinnedNodes) ? parsed.pinnedNodes : [],
+    });
+    if (nodes.length === 0 && pinnedNodes.length === 0) return null;
+    return { fetchedAt, nodes, pinnedNodes };
+  } catch {
+    return null;
+  }
+}
+
+function writePersistedNodesCatalog({ fetchedAt, nodes, pinnedNodes }) {
+  try {
+    let nextNodes = Array.isArray(nodes) ? nodes : [];
+    let nextPinned = Array.isArray(pinnedNodes) ? pinnedNodes : [];
+    const encodePayload = (n, p) =>
+      JSON.stringify({
+        version: 1,
+        fetchedAt,
+        nodes: n,
+        ...(p.length > 0 ? { pinnedNodes: p } : {}),
+      });
+    let json = encodePayload(nextNodes, nextPinned);
+    if (json.length > MAX_PERSISTED_NODES_CATALOG_BYTES) {
+      while (json.length > MAX_PERSISTED_NODES_CATALOG_BYTES && nextPinned.length > 0) {
+        nextPinned = nextPinned.slice(0, nextPinned.length - 1);
+        json = encodePayload(nextNodes, nextPinned);
+      }
+      while (json.length > MAX_PERSISTED_NODES_CATALOG_BYTES && nextNodes.length > 0) {
+        nextNodes = nextNodes.slice(0, nextNodes.length - 1);
+        json = encodePayload(nextNodes, nextPinned);
+      }
+      if (json.length > MAX_PERSISTED_NODES_CATALOG_BYTES) return;
+    }
+    localStorage.setItem(NODES_CATALOG_STORAGE_KEY, json);
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function getKnownOfficialNodesCatalog() {
+  if (cachedNodesCatalog.hasSuccess && cachedNodesCatalog.nodes.length > 0) {
+    return cachedNodesCatalog.nodes;
+  }
+  return readPersistedNodesCatalog()?.nodes || [];
+}
+
+function getHealthyOfficialFallbackCandidates(profile, catalog) {
+  if (!isOfficialTrustProfile(profile) || !Array.isArray(catalog) || catalog.length === 0) {
+    return null;
+  }
+  const normalizedCurrent = normalizeCatalogRelayUrl(profile.relayUrl, {
+    allowInsecureHttp: true,
+  }).toLowerCase();
+  if (!normalizedCurrent) return null;
+  const currentEntry = catalog.find(
+    (node) => node.tier === "official" && node.url.toLowerCase() === normalizedCurrent,
+  );
+  if (!currentEntry || currentEntry.healthy !== false) {
+    return null;
+  }
+  const healthySiblings = resolveFailoverCandidateUrls(profile.relayUrl, catalog, {
+    pin: profile.pin || "",
+    trustDomain: profile.trustDomain || "",
+  });
+  return healthySiblings.length > 0 ? healthySiblings : null;
 }
 
 function loadLastPinnedNode(hostId) {
@@ -785,6 +907,7 @@ export function parseNodesCatalog(raw) {
         : "official";
     if (rawTier !== "official") continue;
     const healthy = typeof item.healthy === "boolean" ? item.healthy : true;
+    const legacyConnect = item.legacyConnect === false ? false : undefined;
     seen.add(id);
     out.push({
       id,
@@ -793,6 +916,7 @@ export function parseNodesCatalog(raw) {
       label: typeof item.label === "string" ? item.label.trim() : "",
       tier: "official",
       healthy,
+      ...(legacyConnect === false ? { legacyConnect: false } : {}),
     });
   }
   return out;
@@ -853,6 +977,64 @@ export function resolveFailoverCandidateUrls(
 }
 
 /**
+ * Resolve final-round legacy fallback official nodes (`healthy: false` unless explicitly disabled
+ * with `legacyConnect: false`), prioritizing `https://ws.chost.dev` so newer clients can still
+ * reach older desktop hosts that remain attached to the legacy official relay.
+ */
+export function resolveLegacyFallbackCandidateUrls(
+  failedRelayUrl,
+  catalog,
+  { pin = "", trustDomain = "", excludeUrls = [] } = {},
+) {
+  if (normalizePin(pin) || trustDomain === "self-hosted") return [];
+  const normalizedFailed = normalizeCatalogRelayUrl(failedRelayUrl, {
+    allowInsecureHttp: true,
+  }).toLowerCase();
+  if (!normalizedFailed) return [];
+
+  const officialDefaultLower = OFFICIAL_RELAY_URL.toLowerCase();
+  const list = Array.isArray(catalog) ? catalog : [];
+  const matched = list.find(
+    (n) => n.tier === "official" && n.url.toLowerCase() === normalizedFailed,
+  );
+  const isOfficialDefault = normalizedFailed === officialDefaultLower;
+  let isOfficialSubdomain = false;
+  try {
+    isOfficialSubdomain = new URL(normalizedFailed).hostname
+      .toLowerCase()
+      .endsWith(OFFICIAL_RELAY_DIRECTORY_SUFFIX);
+  } catch {
+    isOfficialSubdomain = false;
+  }
+  if (!matched && !isOfficialDefault && !isOfficialSubdomain && trustDomain !== "official") {
+    return [];
+  }
+
+  const seen = new Set([normalizedFailed]);
+  for (const excluded of Array.isArray(excludeUrls) ? excludeUrls : []) {
+    const norm = normalizeCatalogRelayUrl(excluded, { allowInsecureHttp: true }).toLowerCase();
+    if (norm) seen.add(norm);
+  }
+
+  const prioritized = [];
+  const others = [];
+  for (const node of list) {
+    if (node.tier !== "official" || node.healthy !== false || node.legacyConnect === false) {
+      continue;
+    }
+    const key = node.url.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (key === officialDefaultLower) {
+      prioritized.push(node.url);
+    } else {
+      others.push(node.url);
+    }
+  }
+  return [...prioritized, ...others];
+}
+
+/**
  * Probe candidate relay nodes in parallel batches within a bounded total duration to locate
  * which node currently holds `hostId`.
  * - By default returns the first winning candidate URL string (closing all probe sockets).
@@ -869,6 +1051,7 @@ export async function probeHostOnCandidateNodes({
   timeoutMs = NODE_PROBE_TIMEOUT_MS,
   totalBudgetMs = NODE_PROBE_TOTAL_BUDGET_MS,
   concurrency = NODE_PROBE_CONCURRENCY,
+  staggerMs = NODE_PROBE_STAGGER_MS,
   keepWinnerSocket = false,
 }) {
   const normalizedCandidates =
@@ -885,96 +1068,157 @@ export async function probeHostOnCandidateNodes({
     return null;
   }
 
-  const deadline = Date.now() + Math.max(100, totalBudgetMs);
+  const totalCount = normalizedCandidates.length;
+  const initialBurst = Math.min(totalCount, Math.max(1, concurrency));
+  const budgetMs = Math.max(100, totalBudgetMs);
+  const deadline = Date.now() + budgetMs;
 
-  for (let start = 0; start < normalizedCandidates.length; start += concurrency) {
-    const remainingBudget = deadline - Date.now();
-    if (remainingBudget <= 50) return null;
-    const batchTimeout = Math.max(50, Math.min(timeoutMs, remainingBudget));
-    const batch = normalizedCandidates.slice(start, start + concurrency);
-    const winner = await new Promise((resolve) => {
-      let settled = false;
-      let remaining = batch.length;
-      const sockets = [];
-      const finish = (result) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        const keptWs = keepWinnerSocket && result ? result.ws : null;
-        for (const ws of sockets) {
-          ws.onmessage = null;
-          ws.onerror = null;
-          ws.onclose = null;
-          if (ws === keptWs) continue;
-          try {
-            ws.close(1000, "probe done");
-          } catch {
-            // ignore
-          }
-        }
-        resolve(result);
-      };
-      const oneDone = () => {
-        remaining -= 1;
-        if (remaining <= 0) finish(null);
-      };
-      const timer = setTimeout(() => finish(null), batchTimeout);
+  return new Promise((resolve) => {
+    let settled = false;
+    let nextIndex = 0;
+    let completedCount = 0;
+    const sockets = [];
+    const perSocketTimers = new Set();
+    let staggerTimer = null;
 
-      for (const candidate of batch) {
-        const candidateUrl = typeof candidate === "string" ? candidate : candidate?.url;
-        const candidatePin = typeof candidate === "string" ? "" : candidate?.pin || "";
-        const WsCtor =
-          typeof createWebSocketImpl === "function"
-            ? createWebSocketImpl({ url: candidateUrl, pin: candidatePin })
-            : WebSocketImpl;
-        if (!candidateUrl || !WsCtor) {
-          oneDone();
-          continue;
-        }
-        let ws;
-        try {
-          ws = new WsCtor(buildRelayConnectWsUrl(candidateUrl, hostId));
-        } catch {
-          oneDone();
-          continue;
-        }
-        sockets.push(ws);
-        let handled = false;
-        const failOne = () => {
-          if (handled) return;
-          handled = true;
-          oneDone();
-        };
-        ws.onmessage = (event) => {
-          if (settled || handled || typeof event.data !== "string") return;
-          try {
-            const msg = JSON.parse(event.data);
-            if (msg?.type === "paired") {
-              handled = true;
-              const pairedCdnBaseUrl =
-                typeof msg.cdnBaseUrl === "string" ? msg.cdnBaseUrl.trim() : "";
-              finish(
-                keepWinnerSocket
-                  ? {
-                      url: candidateUrl,
-                      ...(candidatePin ? { pin: candidatePin } : {}),
-                      ws,
-                      pairedCdnBaseUrl,
-                    }
-                  : candidateUrl,
-              );
-            }
-          } catch {
-            // ignore
-          }
-        };
-        ws.onerror = failOne;
-        ws.onclose = failOne;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(budgetTimer);
+      if (staggerTimer !== null) {
+        clearInterval(staggerTimer);
+        staggerTimer = null;
       }
-    });
-    if (winner) return winner;
-  }
-  return null;
+      for (const timer of perSocketTimers) {
+        clearTimeout(timer);
+      }
+      perSocketTimers.clear();
+      const keptWs = keepWinnerSocket && result ? result.ws : null;
+      for (const ws of sockets) {
+        ws.onmessage = null;
+        ws.onerror = null;
+        ws.onclose = null;
+        if (ws === keptWs) continue;
+        try {
+          ws.close(1000, "probe done");
+        } catch {
+          // ignore
+        }
+      }
+      resolve(result);
+    };
+
+    const budgetTimer = setTimeout(() => finish(null), budgetMs);
+
+    const launchNext = () => {
+      if (settled || nextIndex >= totalCount) return false;
+      const remainingBudget = deadline - Date.now();
+      if (remainingBudget <= 50) {
+        finish(null);
+        return false;
+      }
+      const candidate = normalizedCandidates[nextIndex];
+      nextIndex += 1;
+
+      const candidateUrl = typeof candidate === "string" ? candidate : candidate?.url;
+      const candidatePin = typeof candidate === "string" ? "" : candidate?.pin || "";
+      const WsCtor =
+        typeof createWebSocketImpl === "function"
+          ? createWebSocketImpl({ url: candidateUrl, pin: candidatePin })
+          : WebSocketImpl;
+
+      let handled = false;
+      let socketTimer = null;
+      const doneOne = () => {
+        if (handled || settled) return;
+        handled = true;
+        if (socketTimer !== null) {
+          clearTimeout(socketTimer);
+          perSocketTimers.delete(socketTimer);
+          socketTimer = null;
+        }
+        completedCount += 1;
+        if (completedCount >= totalCount) {
+          finish(null);
+          return;
+        }
+        launchNext();
+      };
+
+      if (!candidateUrl || !WsCtor) {
+        doneOne();
+        return true;
+      }
+
+      let ws;
+      try {
+        ws = new WsCtor(buildRelayConnectWsUrl(candidateUrl, hostId));
+      } catch {
+        doneOne();
+        return true;
+      }
+      sockets.push(ws);
+
+      const perSocketTimeout = Math.max(50, Math.min(timeoutMs, remainingBudget));
+      socketTimer = setTimeout(() => {
+        perSocketTimers.delete(socketTimer);
+        socketTimer = null;
+        if (!settled && !handled) {
+          try {
+            ws.close(1000, "probe timeout");
+          } catch {
+            // ignore
+          }
+          doneOne();
+        }
+      }, perSocketTimeout);
+      perSocketTimers.add(socketTimer);
+
+      ws.onmessage = (event) => {
+        if (settled || handled || typeof event.data !== "string") return;
+        try {
+          const msg = JSON.parse(event.data);
+          if (msg?.type === "paired") {
+            handled = true;
+            const pairedCdnBaseUrl =
+              typeof msg.cdnBaseUrl === "string" ? msg.cdnBaseUrl.trim() : "";
+            finish(
+              keepWinnerSocket
+                ? {
+                    url: candidateUrl,
+                    ...(candidatePin ? { pin: candidatePin } : {}),
+                    ws,
+                    pairedCdnBaseUrl,
+                  }
+                : candidateUrl,
+            );
+          }
+        } catch {
+          // ignore
+        }
+      };
+      ws.onerror = doneOne;
+      ws.onclose = doneOne;
+      return true;
+    };
+
+    for (let i = 0; i < initialBurst; i += 1) {
+      if (!launchNext()) break;
+    }
+
+    if (!settled && nextIndex < totalCount && staggerMs > 0) {
+      staggerTimer = setInterval(() => {
+        if (settled || nextIndex >= totalCount) {
+          if (staggerTimer !== null) {
+            clearInterval(staggerTimer);
+            staggerTimer = null;
+          }
+          return;
+        }
+        launchNext();
+      }, staggerMs);
+    }
+  });
 }
 
 export async function fetchNodesCatalog({
@@ -1003,6 +1247,10 @@ export async function fetchNodesCatalog({
       ) {
         return formatResult(cachedNodesCatalog.nodes, cachedNodesCatalog.pinnedNodes);
       }
+      const persisted = readPersistedNodesCatalog();
+      if (persisted) {
+        return formatResult(persisted.nodes, persisted.pinnedNodes);
+      }
       return formatResult([], []);
     };
     const res = await fetchJsonViaNativeBridge(bridge, {
@@ -1015,18 +1263,26 @@ export async function fetchNodesCatalog({
     if (!isValidContainer) return fallbackOnError();
     const nodes = parseNodesCatalog(json);
     const pinnedNodes = parsePinnedNodesCatalog(json);
+    const fetchedAt = Date.now();
     cachedNodesCatalog = {
-      fetchedAt: Date.now(),
+      fetchedAt,
       hasSuccess: true,
       nodes,
       pinnedNodes,
       fetchedViaBridge: true,
     };
+    writePersistedNodesCatalog({ fetchedAt, nodes, pinnedNodes });
     return formatResult(nodes, pinnedNodes);
   }
 
   const fetchImpl = globalThis.fetch || NativeFetch;
-  if (!fetchImpl) return formatResult(cachedNodesCatalog.nodes, []);
+  if (!fetchImpl) {
+    if (cachedNodesCatalog.hasSuccess) {
+      return formatResult(cachedNodesCatalog.nodes, []);
+    }
+    const persisted = readPersistedNodesCatalog();
+    return formatResult(persisted ? persisted.nodes : [], []);
+  }
   if (
     !force &&
     cachedNodesCatalog.hasSuccess &&
@@ -1040,6 +1296,10 @@ export async function fetchNodesCatalog({
       Date.now() - cachedNodesCatalog.fetchedAt <= NODE_CATALOG_STALE_FALLBACK_MS
     ) {
       return formatResult(cachedNodesCatalog.nodes, []);
+    }
+    const persisted = readPersistedNodesCatalog();
+    if (persisted) {
+      return formatResult(persisted.nodes, []);
     }
     return formatResult([], []);
   };
@@ -1070,13 +1330,15 @@ export async function fetchNodesCatalog({
     const isValidContainer = Array.isArray(json) || (json && Array.isArray(json.nodes));
     if (!isValidContainer) return fallbackOnError();
     const parsed = parseNodesCatalog(json);
+    const fetchedAt = Date.now();
     cachedNodesCatalog = {
-      fetchedAt: Date.now(),
+      fetchedAt,
       hasSuccess: true,
       nodes: parsed,
       pinnedNodes: [],
       fetchedViaBridge: false,
     };
+    writePersistedNodesCatalog({ fetchedAt, nodes: parsed, pinnedNodes: [] });
     return formatResult(parsed, []);
   } catch {
     return fallbackOnError();
@@ -1085,22 +1347,153 @@ export async function fetchNodesCatalog({
   }
 }
 
-export function migrateSavedHostRelayUrl(hostId, oldRelayUrl, nextRelayUrl) {
-  if (!hostId || !nextRelayUrl || oldRelayUrl === nextRelayUrl) return null;
+export function notifyNativeOfficialRelayHint(hostId, nextRelayUrl) {
+  if (!hostId || !nextRelayUrl) return false;
+  try {
+    const bridge =
+      globalThis.__codexhostMobileHostSwitcher ||
+      globalThis.__codexhostAndroidHostSwitcher ||
+      globalThis.__codexhostNativeRelayTransport;
+    if (bridge && typeof bridge.notifyOfficialRelayHint === "function") {
+      bridge.notifyOfficialRelayHint(String(hostId), String(nextRelayUrl));
+      return true;
+    }
+  } catch {
+    // Older native shells without notifyOfficialRelayHint silently ignore.
+  }
+  return false;
+}
+
+export function readNativeStagedAttemptId() {
+  try {
+    const bridge =
+      globalThis.__codexhostMobileHostSwitcher ||
+      globalThis.__codexhostAndroidHostSwitcher ||
+      globalThis.__codexhostNativeRelayTransport;
+    if (!bridge) return "";
+    if (typeof bridge.getStagedAttemptId === "function") {
+      const value = bridge.getStagedAttemptId();
+      return typeof value === "string" ? value.trim() : "";
+    }
+    if (typeof bridge.stagedAttemptId === "string") {
+      return bridge.stagedAttemptId.trim();
+    }
+  } catch {
+    // Older native shells without staged attempt tracking return empty.
+  }
+  return "";
+}
+
+export function notifyNativeStagedAttemptCancelled(attemptId) {
+  const cleanId = typeof attemptId === "string" ? attemptId.trim() : "";
+  if (!cleanId) return false;
+  try {
+    const bridge =
+      globalThis.__codexhostMobileHostSwitcher ||
+      globalThis.__codexhostAndroidHostSwitcher ||
+      globalThis.__codexhostNativeRelayTransport;
+    if (bridge && typeof bridge.clearStagedAttempt === "function") {
+      bridge.clearStagedAttempt(cleanId);
+      return true;
+    }
+  } catch {
+    // Older native shells without clearStagedAttempt silently ignore.
+  }
+  return false;
+}
+
+export function notifyNativeSessionReady(hostId, relayUrl, attemptId = "") {
+  if (!hostId || !relayUrl) return false;
+  try {
+    const bridge =
+      globalThis.__codexhostMobileHostSwitcher ||
+      globalThis.__codexhostAndroidHostSwitcher ||
+      globalThis.__codexhostNativeRelayTransport;
+    if (bridge && typeof bridge.notifySessionReady === "function") {
+      const cleanAttemptId = typeof attemptId === "string" ? attemptId.trim() : "";
+      if (cleanAttemptId) {
+        bridge.notifySessionReady(String(hostId), String(relayUrl), cleanAttemptId);
+      } else {
+        bridge.notifySessionReady(String(hostId), String(relayUrl));
+      }
+      return true;
+    }
+  } catch {
+    // Older native shells without notifySessionReady silently ignore.
+  }
+  return false;
+}
+
+export function migrateSavedHostRelayUrl(hostId, oldRelayUrl, nextRelayUrl, profileMeta = null) {
+  if (!hostId || !nextRelayUrl) return null;
   const hosts = loadSavedHosts();
-  const idx = hosts.findIndex((h) => h.hostId === hostId && h.relayUrl === oldRelayUrl);
+  const lookupProfile = {
+    hostId,
+    relayUrl: oldRelayUrl || "",
+    ...(normalizePin(profileMeta?.pin) ? { pin: normalizePin(profileMeta.pin) } : {}),
+    ...(profileMeta?.trustDomain ? { trustDomain: profileMeta.trustDomain } : {}),
+  };
+  let idx = hosts.findIndex((h) => matchesHostIdentity(h, lookupProfile));
+  if (idx < 0 && !normalizePin(profileMeta?.pin) && isOfficialRelayUrl(nextRelayUrl)) {
+    idx = hosts.findIndex((h) => isOfficialTrustProfile(h) && h.hostId === hostId);
+  }
   if (idx < 0) return null;
-  const migrated = { ...hosts[idx], relayUrl: nextRelayUrl };
+  const current = hosts[idx];
+  const isOfficial = isOfficialTrustProfile(current);
+  if (
+    !isOfficial &&
+    normalizeIdentityRelayUrl(oldRelayUrl) === normalizeIdentityRelayUrl(nextRelayUrl)
+  ) {
+    return null;
+  }
+  if (normalizeIdentityRelayUrl(current.relayUrl) === normalizeIdentityRelayUrl(nextRelayUrl)) {
+    if (isOfficial && isOfficialRelayUrl(nextRelayUrl)) {
+      notifyNativeOfficialRelayHint(hostId, nextRelayUrl);
+    }
+    return current;
+  }
+  const migrated = {
+    ...current,
+    relayUrl: nextRelayUrl,
+    ...(isOfficial ? { trustDomain: "official" } : {}),
+  };
   hosts.splice(idx, 1);
-  const dupIdx = hosts.findIndex((h) => h.hostId === hostId && h.relayUrl === nextRelayUrl);
+  const dupIdx = hosts.findIndex((h) => matchesHostIdentity(h, migrated));
   if (dupIdx >= 0) hosts.splice(dupIdx, 1);
   hosts.unshift(migrated);
   saveHosts(hosts.slice(0, 20));
   const active = loadActiveHostRef();
-  if (active && active.hostId === hostId && active.relayUrl === oldRelayUrl) {
+  if (active && matchesHostIdentity(active, migrated)) {
     saveActiveHostRef(migrated);
   }
+  if (isOfficial && isOfficialRelayUrl(nextRelayUrl)) {
+    notifyNativeOfficialRelayHint(hostId, nextRelayUrl);
+  }
   return migrated;
+}
+
+function hasPin(profile) {
+  return normalizePin(profile?.pin).length > 0;
+}
+
+function isOfficialTrustProfile(profile) {
+  if (!profile || typeof profile !== "object") return false;
+  if (hasPin(profile)) return false;
+  if (profile.trustDomain === "self-hosted") return false;
+  if (profile.trustDomain === "official") return true;
+  return Boolean(profile.relayUrl) && isOfficialRelayUrl(profile.relayUrl);
+}
+
+export function matchesHostIdentity(a, b) {
+  if (!a || !b || a.hostId !== b.hostId) return false;
+  const aOfficial = isOfficialTrustProfile(a);
+  const bOfficial = isOfficialTrustProfile(b);
+  if (aOfficial && bOfficial) return true;
+  if (aOfficial || bOfficial) return false;
+  return (
+    normalizeIdentityRelayUrl(a.relayUrl) === normalizeIdentityRelayUrl(b.relayUrl) &&
+    normalizePin(a.pin) === normalizePin(b.pin)
+  );
 }
 
 function isOfficialRelayUrl(relayUrl) {
@@ -1112,11 +1505,10 @@ function isOfficialRelayUrl(relayUrl) {
     const normalized = normalizeCatalogRelayUrl(relayUrl, {
       allowInsecureHttp: false,
     }).toLowerCase();
+    const knownNodes = getKnownOfficialNodesCatalog();
     return Boolean(
       normalized &&
-      cachedNodesCatalog.nodes.some(
-        (n) => n.tier === "official" && n.url.toLowerCase() === normalized,
-      ),
+      knownNodes.some((n) => n.tier === "official" && n.url.toLowerCase() === normalized),
     );
   } catch {
     return false;
@@ -1140,19 +1532,139 @@ function isIpLiteralUrl(rawUrl) {
   }
 }
 
+function normalizeFallbackKeys(keys, primaryKey = "") {
+  const out = [];
+  const seen = new Set();
+  const primary = typeof primaryKey === "string" ? primaryKey.trim() : "";
+  if (primary) seen.add(primary);
+  for (const raw of Array.isArray(keys) ? keys : []) {
+    if (typeof raw !== "string") continue;
+    const trimmed = raw.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+    if (out.length >= 8) break;
+  }
+  return out;
+}
+
+function mergeOfficialHostPair(existing, incoming) {
+  const existingTime =
+    typeof existing.lastConnectedAt === "number" && Number.isFinite(existing.lastConnectedAt)
+      ? existing.lastConnectedAt
+      : 0;
+  const incomingTime =
+    typeof incoming.lastConnectedAt === "number" && Number.isFinite(incoming.lastConnectedAt)
+      ? incoming.lastConnectedAt
+      : 0;
+  const primary = incomingTime > existingTime ? incoming : existing;
+  const secondary = primary === incoming ? existing : incoming;
+
+  const primaryCustom =
+    Boolean(primary.customLabel) &&
+    typeof primary.label === "string" &&
+    primary.label.trim().length > 0;
+  const secondaryCustom =
+    Boolean(secondary.customLabel) &&
+    typeof secondary.label === "string" &&
+    secondary.label.trim().length > 0;
+
+  let label = primary.label;
+  let customLabel = Boolean(primary.customLabel || secondary.customLabel);
+  if (primaryCustom) {
+    label = primary.label;
+  } else if (secondaryCustom) {
+    label = secondary.label;
+  } else if (
+    isDefaultGeneratedLabel(primary.label, primary.hostId) &&
+    typeof secondary.label === "string" &&
+    secondary.label.trim() &&
+    !isDefaultGeneratedLabel(secondary.label, secondary.hostId)
+  ) {
+    label = secondary.label;
+  } else if (!label && secondary.label) {
+    label = secondary.label;
+  }
+
+  const maxConnectedAt = Math.max(existingTime, incomingTime);
+  const lastConnectedAt =
+    maxConnectedAt > 0
+      ? maxConnectedAt
+      : (primary.lastConnectedAt ?? secondary.lastConnectedAt ?? null);
+  const platform =
+    normalizeRemotePlatform(primary.platform) || normalizeRemotePlatform(secondary.platform);
+  const primaryKey = primary.key || secondary.key;
+  const fallbackKeys = normalizeFallbackKeys(
+    [
+      ...(Array.isArray(primary.fallbackKeys) ? primary.fallbackKeys : []),
+      ...(secondary.key && secondary.key !== primaryKey ? [secondary.key] : []),
+      ...(Array.isArray(secondary.fallbackKeys) ? secondary.fallbackKeys : []),
+    ],
+    primaryKey,
+  );
+
+  const merged = {
+    ...secondary,
+    ...primary,
+    hostId: primary.hostId,
+    relayUrl: primary.relayUrl || secondary.relayUrl,
+    key: primaryKey,
+    pin: "",
+    label: label || shortHostLabel(primary.hostId),
+    customLabel,
+    lastConnectedAt,
+    lastAppVersion: primary.lastAppVersion || secondary.lastAppVersion || "",
+    trustDomain: "official",
+    ...(platform ? { platform } : {}),
+  };
+  if (fallbackKeys.length > 0) {
+    merged.fallbackKeys = fallbackKeys;
+  } else {
+    delete merged.fallbackKeys;
+  }
+  return merged;
+}
+
+function deduplicateSavedHosts(items) {
+  const result = [];
+  const officialIndexByHostId = new Map();
+  let changed = false;
+
+  for (const item of items) {
+    if (isOfficialTrustProfile(item)) {
+      const existingIdx = officialIndexByHostId.get(item.hostId);
+      if (existingIdx !== undefined) {
+        result[existingIdx] = mergeOfficialHostPair(result[existingIdx], item);
+        changed = true;
+      } else {
+        officialIndexByHostId.set(item.hostId, result.length);
+        result.push(item);
+      }
+    } else {
+      result.push(item);
+    }
+  }
+  return { hosts: result, changed };
+}
+
 function loadSavedHosts() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
+    const valid = parsed.filter(
       (item) =>
         item &&
         typeof item.hostId === "string" &&
         typeof item.relayUrl === "string" &&
         typeof item.key === "string",
     );
+    const { hosts, changed } = deduplicateSavedHosts(valid);
+    if (changed) {
+      saveHosts(hosts);
+    }
+    return hosts;
   } catch {
     return [];
   }
@@ -1166,32 +1678,84 @@ function saveHosts(hosts) {
   }
 }
 
+function stripTransientProfileFields(profile) {
+  if (!profile || typeof profile !== "object") return profile;
+  const copy = { ...profile };
+  delete copy._stagedCredential;
+  delete copy._stagedPreserveExistingLabel;
+  delete copy._existingSnapshot;
+  delete copy._nativeStagedAttemptId;
+  return copy;
+}
+
 function upsertHost(profile) {
   const hosts = loadSavedHosts();
-  const idx = hosts.findIndex(
-    (h) => h.hostId === profile.hostId && h.relayUrl === profile.relayUrl,
-  );
+  const cleanIncoming = stripTransientProfileFields(profile);
+  const idx = hosts.findIndex((h) => matchesHostIdentity(h, cleanIncoming));
   const existing = idx >= 0 ? hosts[idx] : null;
-  const rawLabel = typeof profile.label === "string" ? profile.label.trim().slice(0, 64) : "";
-  const label = rawLabel || existing?.label || shortHostLabel(profile.hostId);
-  const customLabel =
-    typeof profile.customLabel === "boolean" ? profile.customLabel : Boolean(existing?.customLabel);
+  const rawLabel =
+    typeof cleanIncoming.label === "string" ? cleanIncoming.label.trim().slice(0, 64) : "";
+  const keepExistingCustom =
+    Boolean(existing?.customLabel) && (!rawLabel || cleanIncoming.preserveExistingCustomLabel);
+  const label = keepExistingCustom
+    ? existing.label
+    : rawLabel || existing?.label || shortHostLabel(cleanIncoming.hostId);
+  const customLabel = keepExistingCustom
+    ? true
+    : typeof cleanIncoming.customLabel === "boolean"
+      ? cleanIncoming.customLabel
+      : Boolean(existing?.customLabel);
   const platform =
-    normalizeRemotePlatform(profile.platform) || normalizeRemotePlatform(existing?.platform);
+    normalizeRemotePlatform(cleanIncoming.platform) || normalizeRemotePlatform(existing?.platform);
+  const isOfficial = isOfficialTrustProfile(cleanIncoming) || isOfficialTrustProfile(existing);
+  const trustDomain = isOfficial
+    ? "official"
+    : (cleanIncoming.trustDomain ?? existing?.trustDomain);
+  const existingTime =
+    typeof existing?.lastConnectedAt === "number" && Number.isFinite(existing.lastConnectedAt)
+      ? existing.lastConnectedAt
+      : 0;
+  const incomingTime =
+    typeof cleanIncoming.lastConnectedAt === "number" &&
+    Number.isFinite(cleanIncoming.lastConnectedAt)
+      ? cleanIncoming.lastConnectedAt
+      : 0;
+  const maxConnectedAt = Math.max(existingTime, incomingTime);
+  const lastConnectedAt =
+    maxConnectedAt > 0
+      ? maxConnectedAt
+      : (cleanIncoming.lastConnectedAt ?? existing?.lastConnectedAt ?? null);
+  const clearFallbackKeys = cleanIncoming.clearFallbackKeys === true;
+  const nextPin = normalizePin(cleanIncoming.pin ?? existing?.pin ?? "");
+  const fallbackKeys = clearFallbackKeys
+    ? []
+    : normalizeFallbackKeys(
+        [
+          ...(Array.isArray(cleanIncoming.fallbackKeys) ? cleanIncoming.fallbackKeys : []),
+          ...(Array.isArray(existing?.fallbackKeys) ? existing.fallbackKeys : []),
+        ],
+        cleanIncoming.key,
+      );
   const entry = {
-    hostId: profile.hostId,
-    relayUrl: profile.relayUrl,
-    key: profile.key,
-    pin: profile.pin ?? existing?.pin ?? "",
+    ...(existing && typeof existing === "object" ? stripTransientProfileFields(existing) : {}),
+    hostId: cleanIncoming.hostId,
+    relayUrl: cleanIncoming.relayUrl,
+    key: cleanIncoming.key,
+    pin: nextPin,
     label,
     customLabel,
-    lastConnectedAt: profile.lastConnectedAt ?? existing?.lastConnectedAt ?? null,
-    lastAppVersion: profile.lastAppVersion ?? existing?.lastAppVersion ?? "",
-    ...(profile.trustDomain || existing?.trustDomain
-      ? { trustDomain: profile.trustDomain ?? existing?.trustDomain }
-      : {}),
+    lastConnectedAt,
+    lastAppVersion: cleanIncoming.lastAppVersion ?? existing?.lastAppVersion ?? "",
+    ...(trustDomain ? { trustDomain } : {}),
     ...(platform ? { platform } : {}),
   };
+  delete entry.preserveExistingCustomLabel;
+  delete entry.clearFallbackKeys;
+  if (fallbackKeys.length > 0) {
+    entry.fallbackKeys = fallbackKeys;
+  } else {
+    delete entry.fallbackKeys;
+  }
   if (idx >= 0) {
     hosts.splice(idx, 1);
   }
@@ -1200,7 +1764,159 @@ function upsertHost(profile) {
   return entry;
 }
 
-export function renameHost(hostId, relayUrl, nextLabel) {
+function buildHostIdentityRef(hostId, relayUrl, profileMeta = null) {
+  const pin = normalizePin(profileMeta?.pin);
+  return {
+    hostId,
+    relayUrl,
+    ...(pin ? { pin } : {}),
+    ...(profileMeta?.trustDomain ? { trustDomain: profileMeta.trustDomain } : {}),
+  };
+}
+
+function findMatchingHostIndex(hosts, hostId, relayUrl, profileMeta = null) {
+  const hasExplicitMeta = hasPin(profileMeta) || Boolean(profileMeta?.trustDomain);
+  const targetRef = buildHostIdentityRef(hostId, relayUrl, profileMeta);
+  if (hasExplicitMeta) {
+    return hosts.findIndex((h) => matchesHostIdentity(h, targetRef));
+  }
+  if (relayUrl) {
+    const normalizedRelay = normalizeIdentityRelayUrl(relayUrl);
+    const exactIdx = hosts.findIndex(
+      (h) => h.hostId === hostId && normalizeIdentityRelayUrl(h.relayUrl) === normalizedRelay,
+    );
+    if (exactIdx >= 0) return exactIdx;
+  }
+  return hosts.findIndex((h) => matchesHostIdentity(h, targetRef));
+}
+
+export function prepareIncomingLinkProfile(
+  incoming,
+  { explicitUserLabel = false, ephemeral = false, nativeStagedAttemptId = "" } = {},
+) {
+  const hosts = loadSavedHosts();
+  const normalizedPin = normalizePin(incoming.pin);
+  const cleanNativeAttemptId =
+    typeof nativeStagedAttemptId === "string" ? nativeStagedAttemptId.trim() : "";
+  const candidate = {
+    ...incoming,
+    pin: normalizedPin,
+  };
+  const existing = hosts.find((h) => matchesHostIdentity(h, candidate)) || null;
+  const rawLabel = typeof incoming.label === "string" ? incoming.label.trim().slice(0, 64) : "";
+  const hasNonDefaultIncomingLabel =
+    Boolean(rawLabel) && !isDefaultGeneratedLabel(rawLabel, incoming.hostId);
+
+  if (ephemeral) {
+    return {
+      relayUrl: candidate.relayUrl,
+      hostId: candidate.hostId,
+      key: candidate.key,
+      pin: normalizedPin,
+      label: rawLabel || existing?.label || shortHostLabel(candidate.hostId),
+      customLabel: explicitUserLabel ? hasNonDefaultIncomingLabel : Boolean(existing?.customLabel),
+      ephemeral: true,
+      lastConnectedAt: null,
+      lastAppVersion: "",
+      ...(isOfficialTrustProfile(candidate)
+        ? { trustDomain: "official" }
+        : candidate.trustDomain
+          ? { trustDomain: candidate.trustDomain }
+          : {}),
+    };
+  }
+
+  if (!existing && !cleanNativeAttemptId) {
+    return upsertHost({
+      ...candidate,
+      label: rawLabel,
+      customLabel: hasNonDefaultIncomingLabel,
+    });
+  }
+
+  if (existing && existing.key === candidate.key && !cleanNativeAttemptId) {
+    const keepCustom = Boolean(existing.customLabel) && !explicitUserLabel;
+    const nextLabel = keepCustom
+      ? existing.label
+      : rawLabel || existing.label || shortHostLabel(candidate.hostId);
+    const nextCustomLabel = keepCustom
+      ? true
+      : explicitUserLabel && hasNonDefaultIncomingLabel
+        ? true
+        : Boolean(existing.customLabel || hasNonDefaultIncomingLabel);
+    return upsertHost({
+      ...candidate,
+      label: nextLabel,
+      customLabel: nextCustomLabel,
+      preserveExistingCustomLabel: keepCustom,
+      lastConnectedAt: existing.lastConnectedAt ?? null,
+    });
+  }
+
+  // Existing card has a different key (or native shell staged this attempt for verification):
+  // NEVER overwrite localStorage before E2EE handshake succeeds.
+  const preserveExistingCustomLabel = Boolean(existing?.customLabel) && !explicitUserLabel;
+  const stagedLabel = preserveExistingCustomLabel
+    ? existing.label
+    : rawLabel || existing?.label || shortHostLabel(candidate.hostId);
+  const stagedCustomLabel = preserveExistingCustomLabel
+    ? true
+    : explicitUserLabel && hasNonDefaultIncomingLabel
+      ? true
+      : Boolean(existing?.customLabel || hasNonDefaultIncomingLabel);
+  const isOfficial = isOfficialTrustProfile(candidate) || isOfficialTrustProfile(existing);
+  const trustDomain = isOfficial ? "official" : (candidate.trustDomain ?? existing?.trustDomain);
+
+  return {
+    ...(existing ? stripTransientProfileFields(existing) : {}),
+    hostId: candidate.hostId,
+    relayUrl: candidate.relayUrl,
+    key: candidate.key,
+    pin: normalizedPin,
+    label: stagedLabel,
+    customLabel: stagedCustomLabel,
+    ephemeral: false,
+    ...(trustDomain ? { trustDomain } : {}),
+    _stagedCredential: true,
+    _stagedPreserveExistingLabel: preserveExistingCustomLabel,
+    ...(existing ? { _existingSnapshot: stripTransientProfileFields(existing) } : {}),
+    ...(cleanNativeAttemptId ? { _nativeStagedAttemptId: cleanNativeAttemptId } : {}),
+  };
+}
+
+function saveStagedSessionProfile(profile) {
+  try {
+    if (!profile) {
+      sessionStorage.removeItem(STAGED_LINK_SESSION_KEY);
+      return;
+    }
+    sessionStorage.setItem(STAGED_LINK_SESSION_KEY, JSON.stringify(profile));
+  } catch {
+    // ignore
+  }
+}
+
+function consumeStagedSessionProfile() {
+  try {
+    const raw = sessionStorage.getItem(STAGED_LINK_SESSION_KEY);
+    if (!raw) return null;
+    sessionStorage.removeItem(STAGED_LINK_SESSION_KEY);
+    const parsed = JSON.parse(raw);
+    if (
+      parsed &&
+      typeof parsed.hostId === "string" &&
+      typeof parsed.relayUrl === "string" &&
+      typeof parsed.key === "string"
+    ) {
+      return parsed;
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+export function renameHost(hostId, relayUrl, nextLabel, profileMeta = null) {
   const cleaned = String(nextLabel || "")
     .replace(/[\u0000-\u001f\u007f]+/gu, " ")
     .trim()
@@ -1208,7 +1924,7 @@ export function renameHost(hostId, relayUrl, nextLabel) {
     .trim();
   if (!cleaned) return null;
   const hosts = loadSavedHosts();
-  const idx = hosts.findIndex((h) => h.hostId === hostId && h.relayUrl === relayUrl);
+  const idx = findMatchingHostIndex(hosts, hostId, relayUrl, profileMeta);
   if (idx < 0) return null;
   const updated = {
     ...hosts[idx],
@@ -1245,20 +1961,19 @@ function saveActiveHostRef(profile) {
       localStorage.removeItem(ACTIVE_HOST_KEY);
       return;
     }
-    localStorage.setItem(
-      ACTIVE_HOST_KEY,
-      JSON.stringify({ hostId: profile.hostId, relayUrl: profile.relayUrl }),
-    );
+    const payload = buildHostIdentityRef(profile.hostId, profile.relayUrl, profile);
+    localStorage.setItem(ACTIVE_HOST_KEY, JSON.stringify(payload));
   } catch {
     // ignore
   }
 }
 
-function removeHost(hostId, relayUrl) {
-  const hosts = loadSavedHosts().filter((h) => !(h.hostId === hostId && h.relayUrl === relayUrl));
+function removeHost(hostId, relayUrl, profileMeta = null) {
+  const targetRef = buildHostIdentityRef(hostId, relayUrl, profileMeta);
+  const hosts = loadSavedHosts().filter((h) => !matchesHostIdentity(h, targetRef));
   saveHosts(hosts);
   const active = loadActiveHostRef();
-  if (active && active.hostId === hostId && active.relayUrl === relayUrl) {
+  if (active && matchesHostIdentity(active, targetRef)) {
     saveActiveHostRef(null);
   }
   return hosts;
@@ -6006,7 +6721,8 @@ export class ShellApp {
       disconnect: () => app.switchHost(),
       switchHost: () => app.switchHost(),
       listSavedHosts: () => app.listSavedHostsForBridge(),
-      connectSavedHost: (hostId, relayUrl) => app.connectSavedHost(hostId, relayUrl),
+      connectSavedHost: (hostId, relayUrl, profileMeta) =>
+        app.connectSavedHost(hostId, relayUrl, profileMeta),
       signOut: () => app.signOut(),
       updateCurrentHostKey: (nextSecret) => app.updateCurrentHostKey(nextSecret),
       getCurrentHostName: () =>
@@ -6067,11 +6783,15 @@ export class ShellApp {
       return;
     }
 
+    const stagedProfile = consumeStagedSessionProfile();
+    if (stagedProfile) {
+      this.connect(stagedProfile);
+      return;
+    }
+
     const activeRef = loadActiveHostRef();
     if (activeRef) {
-      const saved = loadSavedHosts().find(
-        (h) => h.hostId === activeRef.hostId && h.relayUrl === activeRef.relayUrl,
-      );
+      const saved = loadSavedHosts().find((h) => matchesHostIdentity(h, activeRef));
       if (saved) {
         this.connect(saved);
         return;
@@ -6081,6 +6801,16 @@ export class ShellApp {
 
     this.view = { kind: "hosts" };
     this.render();
+  }
+
+  _cancelActiveNativeStagedAttempt() {
+    const attemptId =
+      typeof this.activeProfile?._nativeStagedAttemptId === "string"
+        ? this.activeProfile._nativeStagedAttemptId.trim()
+        : "";
+    if (!attemptId) return;
+    delete this.activeProfile._nativeStagedAttemptId;
+    notifyNativeStagedAttemptCancelled(attemptId);
   }
 
   _consumeLocationHash() {
@@ -6098,14 +6828,26 @@ export class ShellApp {
       // ignore
     }
     if (!hashProfile) return false;
-    const customLabel =
-      Boolean(hashProfile.label) && !isDefaultGeneratedLabel(hashProfile.label, hashProfile.hostId);
-    const saved = upsertHost({ ...hashProfile, customLabel });
+    this._cancelActiveNativeStagedAttempt();
+    const nativeStagedAttemptId = !this._nativeStagedAttemptConsumed
+      ? readNativeStagedAttemptId()
+      : "";
+    if (nativeStagedAttemptId) {
+      this._nativeStagedAttemptConsumed = true;
+    }
+    const prepared = prepareIncomingLinkProfile(hashProfile, {
+      explicitUserLabel: false,
+      nativeStagedAttemptId,
+    });
     if (this.appMounted) {
       this._stopQrScanner();
       this._stopCountdown();
       this._stopBeams();
-      saveActiveHostRef(saved);
+      if (prepared._stagedCredential) {
+        saveStagedSessionProfile(prepared);
+      } else {
+        saveActiveHostRef(prepared);
+      }
       if (this.session) {
         this.session.close();
         this.session = null;
@@ -6118,26 +6860,26 @@ export class ShellApp {
       window.location.replace("/");
       return true;
     }
-    this.connect(saved);
+    this.connect(prepared);
     return true;
   }
 
   listSavedHostsForBridge() {
     const active = this.activeProfile;
-    const saved = loadSavedHosts().map((host) => ({
+    const rawSaved = loadSavedHosts();
+    const saved = rawSaved.map((host) => ({
       hostId: host.hostId,
       relayUrl: host.relayUrl,
+      ...(normalizePin(host.pin) ? { pin: normalizePin(host.pin) } : {}),
       name: host.label?.trim() || shortHostLabel(host.hostId),
       ...(host.platform ? { platform: host.platform } : {}),
-      active: Boolean(active && active.hostId === host.hostId && active.relayUrl === host.relayUrl),
+      active: Boolean(active && matchesHostIdentity(active, host)),
     }));
-    if (
-      active &&
-      !saved.some((item) => item.hostId === active.hostId && item.relayUrl === active.relayUrl)
-    ) {
+    if (active && !saved.some((item) => item.active)) {
       saved.unshift({
         hostId: active.hostId,
         relayUrl: active.relayUrl,
+        ...(normalizePin(active.pin) ? { pin: normalizePin(active.pin) } : {}),
         name: active.label?.trim() || shortHostLabel(active.hostId),
         ...(active.platform ? { platform: active.platform } : {}),
         active: true,
@@ -6146,22 +6888,26 @@ export class ShellApp {
     return saved;
   }
 
-  connectSavedHost(hostId, relayUrl) {
+  connectSavedHost(hostId, relayUrl, profileMeta = null) {
     const targetHostId = typeof hostId === "string" ? hostId.trim() : "";
     const targetRelayUrl = typeof relayUrl === "string" ? relayUrl.trim() : "";
     if (!targetHostId) return false;
-    const saved = loadSavedHosts().find(
-      (host) =>
-        host.hostId === targetHostId && (!targetRelayUrl || host.relayUrl === targetRelayUrl),
-    );
+    const savedHosts = loadSavedHosts();
+    const saved = targetRelayUrl
+      ? (() => {
+          const idx = findMatchingHostIndex(savedHosts, targetHostId, targetRelayUrl, profileMeta);
+          return idx >= 0 ? savedHosts[idx] : undefined;
+        })()
+      : savedHosts.find((host) => host.hostId === targetHostId);
     if (!saved) return false;
     if (
       this.activeProfile &&
-      this.activeProfile.hostId === saved.hostId &&
-      this.activeProfile.relayUrl === saved.relayUrl
+      !this.activeProfile._stagedCredential &&
+      matchesHostIdentity(this.activeProfile, saved)
     ) {
       return true;
     }
+    this._cancelActiveNativeStagedAttempt();
     this._stopQrScanner();
     this._stopCountdown();
     this._stopBeams();
@@ -6188,23 +6934,20 @@ export class ShellApp {
     const trimmed = nextSecret.trim();
     if (!trimmed || !this.activeProfile) return false;
     this.activeProfile = { ...this.activeProfile, key: trimmed };
-    if (!this.activeProfile.ephemeral) {
-      upsertHost(this.activeProfile);
+    if (!this.activeProfile.ephemeral && !this.activeProfile._stagedCredential) {
+      upsertHost({ ...this.activeProfile, clearFallbackKeys: true });
     }
-    if (this.session) {
+    if (this.session && this.session.key !== trimmed) {
+      this._nodeDiscovery?.abort();
       this.session.key = trimmed;
     }
     return true;
   }
 
-  renameSavedHost(hostId, relayUrl, nextLabel) {
-    const updated = renameHost(hostId, relayUrl, nextLabel);
+  renameSavedHost(hostId, relayUrl, nextLabel, profileMeta = null) {
+    const updated = renameHost(hostId, relayUrl, nextLabel, profileMeta);
     if (!updated) return null;
-    if (
-      this.activeProfile &&
-      this.activeProfile.hostId === hostId &&
-      this.activeProfile.relayUrl === relayUrl
-    ) {
+    if (this.activeProfile && matchesHostIdentity(this.activeProfile, updated)) {
       this.activeProfile = {
         ...this.activeProfile,
         label: updated.label,
@@ -6225,13 +6968,14 @@ export class ShellApp {
 
   signOut() {
     this._connectSeq += 1;
+    this._cancelActiveNativeStagedAttempt();
     this._stopQrScanner();
     this._stopCountdown();
     this._stopBeams();
     const profile = this.activeProfile;
     saveActiveHostRef(null);
-    if (profile && !profile.ephemeral) {
-      removeHost(profile.hostId, profile.relayUrl);
+    if (profile && !profile.ephemeral && !profile._stagedCredential) {
+      removeHost(profile.hostId, profile.relayUrl, profile);
     }
     if (this.session) {
       this.session.close();
@@ -6259,6 +7003,7 @@ export class ShellApp {
 
   switchHost() {
     this._connectSeq += 1;
+    this._cancelActiveNativeStagedAttempt();
     this._stopQrScanner();
     this._stopCountdown();
     this._stopBeams();
@@ -6292,8 +7037,19 @@ export class ShellApp {
     return this._wsImpl;
   }
 
-  connect(profile) {
+  connect(profile, { preserveFallbackQueue = false } = {}) {
     const connectSeq = ++this._connectSeq;
+    const prevAttemptId =
+      typeof this.activeProfile?._nativeStagedAttemptId === "string"
+        ? this.activeProfile._nativeStagedAttemptId.trim()
+        : "";
+    const nextAttemptId =
+      typeof profile?._nativeStagedAttemptId === "string"
+        ? profile._nativeStagedAttemptId.trim()
+        : "";
+    if (prevAttemptId && prevAttemptId !== nextAttemptId) {
+      this._cancelActiveNativeStagedAttempt();
+    }
     this._stopQrScanner();
     this._stopCountdown();
     this._stopBeams();
@@ -6302,7 +7058,13 @@ export class ShellApp {
       this.session = null;
     }
     this.activeProfile = profile;
-    if (!profile.ephemeral) {
+    if (!preserveFallbackQueue) {
+      this._remainingFallbackKeys =
+        profile?._stagedCredential || profile?._nativeStagedAttemptId
+          ? []
+          : normalizeFallbackKeys(profile?.fallbackKeys, profile?.key);
+    }
+    if (!profile.ephemeral && !profile._stagedCredential) {
       saveActiveHostRef(profile);
     }
     this.noSw = false;
@@ -6310,7 +7072,7 @@ export class ShellApp {
     this.assetSource = "";
     this.assetIntegrity = {};
     this._infoFallbackStarted = false;
-    this._nodeDiscoveryInFlight = false;
+    this._nodeDiscovery = null;
     this._lastNodeDiscoveryAt = 0;
     this._pendingRelayMigration = null;
     this.editingHostKey = null;
@@ -6319,6 +7081,7 @@ export class ShellApp {
     this.view = { kind: "connecting", step: "relay", version: profile.lastAppVersion || "" };
     this.render();
 
+    const isOfficialProfile = isOfficialTrustProfile(profile);
     const bridge = getNativeRelayTransport();
     if (bridge) {
       if (profile.pin) {
@@ -6335,11 +7098,17 @@ export class ShellApp {
         session.start();
         return;
       }
-      const isOfficialProfile =
-        profile.trustDomain !== "self-hosted" &&
-        (profile.trustDomain === "official" || isOfficialRelayUrl(profile.relayUrl));
       if (isOfficialProfile) {
         void this._connectOfficialWithNativeBridge(profile, bridge, connectSeq);
+        return;
+      }
+    }
+
+    if (isOfficialProfile) {
+      const knownCatalog = getKnownOfficialNodesCatalog();
+      const healthyFallbacks = getHealthyOfficialFallbackCandidates(profile, knownCatalog);
+      if (healthyFallbacks && healthyFallbacks.length > 0) {
+        void this._connectOfficialSkippingUnhealthy(profile, healthyFallbacks, connectSeq);
         return;
       }
     }
@@ -6349,6 +7118,81 @@ export class ShellApp {
       hostId: profile.hostId,
       key: profile.key,
       pin: profile.pin || "",
+      WebSocketImpl: this._wsImpl,
+      onStateChange: (ev) => this._onSessionState(session, ev),
+    });
+    this.session = session;
+    session.start();
+
+    if (
+      isOfficialProfile &&
+      (!cachedNodesCatalog.hasSuccess ||
+        Date.now() - cachedNodesCatalog.fetchedAt >= NODE_CATALOG_TTL_MS)
+    ) {
+      const staleCheckTimer = setTimeout(() => {
+        if (connectSeq !== this._connectSeq || this.session !== session) return;
+        if (session.state === "ready" || session._closedByUser) return;
+        void fetchNodesCatalog().then((catalog) => {
+          if (connectSeq !== this._connectSeq || this.session !== session) return;
+          if (session.state === "ready" || session._closedByUser) return;
+          if (getHealthyOfficialFallbackCandidates(profile, catalog)) {
+            void this._maybeDiscoverHostNode(session);
+          }
+        });
+      }, 1_200);
+      if (typeof staleCheckTimer.unref === "function") staleCheckTimer.unref();
+    }
+  }
+
+  async _connectOfficialSkippingUnhealthy(profile, candidateUrls, connectSeq) {
+    const winner = await probeHostOnCandidateNodes({
+      candidateUrls,
+      hostId: profile.hostId,
+      WebSocketImpl: this._wsImpl,
+      keepWinnerSocket: true,
+    });
+    if (connectSeq !== this._connectSeq) {
+      if (winner?.ws) {
+        try {
+          winner.ws.close(1000, "cancelled");
+        } catch {
+          // ignore
+        }
+      }
+      return;
+    }
+    if (winner) {
+      const session = new RelayV2MuxSession({
+        relayUrl: winner.url,
+        hostId: profile.hostId,
+        key: this.activeProfile.key,
+        pin: "",
+        WebSocketImpl: this._wsImpl,
+        onStateChange: (ev) => this._onSessionState(session, ev),
+      });
+      this._pendingRelayMigration = {
+        session,
+        fromRelayUrl: profile.relayUrl,
+        fromPin: "",
+        fromWebSocketImpl: this._wsImpl,
+        toRelayUrl: winner.url,
+        toPin: "",
+        isPinned: false,
+      };
+      this.session = session;
+      session.start({
+        prePairedWs: winner.ws,
+        pairedCdnBaseUrl: winner.pairedCdnBaseUrl,
+      });
+      return;
+    }
+
+    // All healthy candidates did not answer; fall back to the saved relayUrl.
+    const session = new RelayV2MuxSession({
+      relayUrl: profile.relayUrl,
+      hostId: profile.hostId,
+      key: this.activeProfile.key,
+      pin: "",
       WebSocketImpl: this._wsImpl,
       onStateChange: (ev) => this._onSessionState(session, ev),
     });
@@ -6404,6 +7248,53 @@ export class ShellApp {
     }
 
     if (connectSeq !== this._connectSeq) return;
+    const publicWsImpl = this._resolvePublicWebSocketImpl(bridge);
+    const healthyFallbacks = getHealthyOfficialFallbackCandidates(profile, catalogResult.nodes);
+    if (healthyFallbacks && healthyFallbacks.length > 0) {
+      const winner = await probeHostOnCandidateNodes({
+        candidateUrls: healthyFallbacks,
+        hostId: profile.hostId,
+        WebSocketImpl: publicWsImpl,
+        keepWinnerSocket: true,
+      });
+      if (connectSeq !== this._connectSeq) {
+        if (winner?.ws) {
+          try {
+            winner.ws.close(1000, "cancelled");
+          } catch {
+            // ignore
+          }
+        }
+        return;
+      }
+      if (winner) {
+        const session = new RelayV2MuxSession({
+          relayUrl: winner.url,
+          hostId: profile.hostId,
+          key: this.activeProfile.key,
+          pin: "",
+          WebSocketImpl: publicWsImpl,
+          onStateChange: (ev) => this._onSessionState(session, ev),
+        });
+        this._pendingRelayMigration = {
+          session,
+          fromRelayUrl: profile.relayUrl,
+          fromPin: "",
+          fromWebSocketImpl: publicWsImpl,
+          toRelayUrl: winner.url,
+          toPin: "",
+          isPinned: false,
+        };
+        this.session = session;
+        session.start({
+          prePairedWs: winner.ws,
+          pairedCdnBaseUrl: winner.pairedCdnBaseUrl,
+        });
+        return;
+      }
+    }
+
+    if (connectSeq !== this._connectSeq) return;
     // Fallback seamlessly to public official `nodes[]` domain relay when pinned nodes are empty,
     // unreachable, or host is an older desktop without dual-attachment.
     const session = new RelayV2MuxSession({
@@ -6411,7 +7302,7 @@ export class ShellApp {
       hostId: profile.hostId,
       key: this.activeProfile.key,
       pin: "",
-      WebSocketImpl: this._resolvePublicWebSocketImpl(bridge),
+      WebSocketImpl: publicWsImpl,
       onStateChange: (ev) => this._onSessionState(session, ev),
     });
     this.session = session;
@@ -6420,6 +7311,18 @@ export class ShellApp {
 
   async _onSessionState(session, ev) {
     if (this.session !== session) return;
+
+    // The original relay keeps retrying during discovery and candidate authentication.
+    if (
+      ev.state === "ready" ||
+      ev.state === "auth-error" ||
+      ev.state === "closed" ||
+      (ev.state === "error" && ev.nodeFailoverEligible !== true)
+    ) {
+      if (ev.state !== "closed") this._connectSeq += 1;
+      this._nodeDiscovery?.abort();
+      this._nodeDiscovery = null;
+    }
 
     if (ev.state === "connecting") {
       this._stopCountdown();
@@ -6479,11 +7382,12 @@ export class ShellApp {
         } else {
           const previousProfileRelayUrl = this.activeProfile.relayUrl;
           this.activeProfile = { ...this.activeProfile, relayUrl: toRelayUrl };
-          if (!this.activeProfile.ephemeral) {
+          if (!this.activeProfile.ephemeral && !this.activeProfile._stagedCredential) {
             migrateSavedHostRelayUrl(
               this.activeProfile.hostId,
               previousProfileRelayUrl,
               toRelayUrl,
+              this.activeProfile,
             );
           }
         }
@@ -6513,18 +7417,47 @@ export class ShellApp {
         };
       }
 
+      this._remainingFallbackKeys = [];
+      const verifiedStagedAttemptId =
+        typeof this.activeProfile?._nativeStagedAttemptId === "string"
+          ? this.activeProfile._nativeStagedAttemptId.trim()
+          : "";
       if (this.activeProfile?.ephemeral) {
+        const cleanedEphemeral = stripTransientProfileFields(this.activeProfile);
         this.activeProfile = {
-          ...this.activeProfile,
+          ...cleanedEphemeral,
           lastConnectedAt: Date.now(),
           lastAppVersion: appVersion,
         };
       } else if (this.activeProfile) {
-        this.activeProfile = upsertHost({
-          ...this.activeProfile,
+        const wasStaged = Boolean(this.activeProfile._stagedCredential);
+        const preserveExistingCustomLabel = Boolean(
+          this.activeProfile._stagedPreserveExistingLabel,
+        );
+        const committed = upsertHost({
+          ...stripTransientProfileFields(this.activeProfile),
+          ...(preserveExistingCustomLabel ? { preserveExistingCustomLabel: true } : {}),
+          clearFallbackKeys: true,
           lastConnectedAt: Date.now(),
           lastAppVersion: appVersion,
         });
+        this.activeProfile = committed;
+        saveActiveHostRef(committed);
+        if (
+          wasStaged &&
+          isOfficialTrustProfile(committed) &&
+          isOfficialRelayUrl(committed.relayUrl)
+        ) {
+          notifyNativeOfficialRelayHint(committed.hostId, committed.relayUrl);
+        }
+      }
+
+      if (this.activeProfile) {
+        notifyNativeSessionReady(
+          this.activeProfile.hostId,
+          session.relayUrl || this.activeProfile.relayUrl,
+          verifiedStagedAttemptId,
+        );
       }
 
       // Seamless 60s E2EE session continuity: keep the mounted SPA and active streams intact,
@@ -6646,7 +7579,7 @@ export class ShellApp {
         if (fromWebSocketImpl) session._WebSocket = fromWebSocketImpl;
       }
       if (ev.nodeFailoverEligible === true) {
-        void this._maybeDiscoverHostNode(session);
+        void this._maybeDiscoverHostNode(session, ev.failoverSignal);
       }
       if (this.appMounted) {
         this._updateRuntimeBanner(ev.state === "offline" ? "offline" : "reconnecting");
@@ -6668,6 +7601,7 @@ export class ShellApp {
     }
 
     if (ev.state === "auth-error") {
+      this._cancelActiveNativeStagedAttempt();
       if (
         this._pendingRelayMigration &&
         this._pendingRelayMigration.session === session &&
@@ -6679,6 +7613,24 @@ export class ShellApp {
         if (fromPin !== undefined) session.pin = fromPin;
         if (fromWebSocketImpl) session._WebSocket = fromWebSocketImpl;
       }
+      if (
+        this.activeProfile &&
+        !this.activeProfile._stagedCredential &&
+        Array.isArray(this._remainingFallbackKeys) &&
+        this._remainingFallbackKeys.length > 0
+      ) {
+        const nextKey = this._remainingFallbackKeys.shift();
+        if (nextKey) {
+          this.connect(
+            {
+              ...this.activeProfile,
+              key: nextKey,
+            },
+            { preserveFallbackQueue: true },
+          );
+          return;
+        }
+      }
       this._stopCountdown();
       if (this.appMounted) {
         this._updateRuntimeBanner("auth-error");
@@ -6689,9 +7641,12 @@ export class ShellApp {
     }
   }
 
-  async _maybeDiscoverHostNode(session) {
+  async _maybeDiscoverHostNode(session, failoverSignal) {
     if (this.session !== session || !this.activeProfile) return;
-    if (this._nodeDiscoveryInFlight) return;
+    // Bind a delayed refusal to this round only, including an already running probe.
+    const discovery = this._nodeDiscovery ?? new AbortController();
+    failoverSignal?.addEventListener("abort", () => discovery.abort(), { once: true });
+    if (this._nodeDiscovery) return;
     const now = Date.now();
     if (
       this._lastNodeDiscoveryAt > 0 &&
@@ -6705,17 +7660,37 @@ export class ShellApp {
       return;
     }
 
-    this._nodeDiscoveryInFlight = true;
+    this._nodeDiscovery = discovery;
+    const isCurrent = () => this.session === session && !discovery.signal.aborted;
     this._lastNodeDiscoveryAt = now;
     try {
       const bridge = getNativeRelayTransport();
       const catalogResult = await fetchNodesCatalog({ force: true, includePinned: true });
       const catalog = catalogResult.nodes;
-      if (this.session !== session || session.state === "ready") return;
+      if (!isCurrent()) return;
 
       const currentSessionUrl = session.relayUrl || profile.relayUrl;
       const currentSessionPin = session.pin || "";
       const currentSessionWsImpl = session._WebSocket;
+      const switchTo = (winner, WebSocketImpl) =>
+        session.switchRelayUrl(winner.url, {
+          prePairedWs: winner.ws,
+          pairedCdnBaseUrl: winner.pairedCdnBaseUrl,
+          WebSocketImpl,
+          pin: winner.pin || "",
+          signal: discovery.signal,
+          onSwitch: () => {
+            this._pendingRelayMigration = {
+              session,
+              fromRelayUrl: currentSessionUrl,
+              fromPin: currentSessionPin,
+              fromWebSocketImpl: currentSessionWsImpl,
+              toRelayUrl: winner.url,
+              toPin: winner.pin || "",
+              isPinned: Boolean(winner.pin),
+            };
+          },
+        });
 
       // In native shells, try remaining healthy pinnedNodes[] first before falling back to public nodes[].
       if (bridge) {
@@ -6738,7 +7713,7 @@ export class ShellApp {
             keepWinnerSocket: true,
           });
           if (pinnedWinner) {
-            if (this.session !== session || session.state === "ready") {
+            if (!isCurrent()) {
               try {
                 pinnedWinner.ws.close(1000, "cancelled");
               } catch {
@@ -6746,50 +7721,72 @@ export class ShellApp {
               }
               return;
             }
-            const nextWsImpl = createNativeRelayWebSocketClass(bridge, { pin: pinnedWinner.pin });
-            this._pendingRelayMigration = {
-              session,
-              fromRelayUrl: currentSessionUrl,
-              fromPin: currentSessionPin,
-              fromWebSocketImpl: currentSessionWsImpl,
-              toRelayUrl: pinnedWinner.url,
-              toPin: pinnedWinner.pin,
-              isPinned: true,
-            };
-            session.switchRelayUrl(pinnedWinner.url, {
-              prePairedWs: pinnedWinner.ws,
-              pairedCdnBaseUrl: pinnedWinner.pairedCdnBaseUrl,
-              WebSocketImpl: nextWsImpl,
-              pin: pinnedWinner.pin,
-            });
+            await switchTo(
+              pinnedWinner,
+              createNativeRelayWebSocketClass(bridge, { pin: pinnedWinner.pin }),
+            );
             return;
           }
         }
       }
 
-      if (this.session !== session || session.state === "ready") return;
+      if (!isCurrent()) return;
       const publicCandidates = resolveFailoverCandidateUrls(profile.relayUrl, catalog, {
         pin: profile.pin || "",
         trustDomain: profile.trustDomain || "",
       });
-      // When failing over away from a pinned IP node, also allow falling back to profile.relayUrl.
+      const profileCatalogEntry = catalog.find(
+        (node) =>
+          node.tier === "official" && node.url.toLowerCase() === profile.relayUrl.toLowerCase(),
+      );
+      const profileHealthy = !profileCatalogEntry || profileCatalogEntry.healthy !== false;
+      // When failing over away from a pinned IP node, also allow falling back to profile.relayUrl
+      // (putting unhealthy profile.relayUrl last so healthy siblings win first).
       const candidates =
         currentSessionPin && profile.relayUrl
-          ? [
-              profile.relayUrl,
-              ...publicCandidates.filter((u) => u.toLowerCase() !== profile.relayUrl.toLowerCase()),
-            ]
+          ? profileHealthy
+            ? [
+                profile.relayUrl,
+                ...publicCandidates.filter(
+                  (u) => u.toLowerCase() !== profile.relayUrl.toLowerCase(),
+                ),
+              ]
+            : [
+                ...publicCandidates.filter(
+                  (u) => u.toLowerCase() !== profile.relayUrl.toLowerCase(),
+                ),
+                profile.relayUrl,
+              ]
           : publicCandidates;
-      if (candidates.length === 0) return;
-
       const publicWsImpl = this._resolvePublicWebSocketImpl(bridge);
-      const winner = await probeHostOnCandidateNodes({
-        candidateUrls: candidates,
-        hostId: profile.hostId,
-        WebSocketImpl: publicWsImpl,
-        keepWinnerSocket: true,
-      });
-      if (!winner || this.session !== session || session.state === "ready") {
+      let winner =
+        candidates.length > 0
+          ? await probeHostOnCandidateNodes({
+              candidateUrls: candidates,
+              hostId: profile.hostId,
+              WebSocketImpl: publicWsImpl,
+              keepWinnerSocket: true,
+            })
+          : null;
+
+      if (!winner && isCurrent()) {
+        // Final-round legacy fallback: try unhealthy official compatibility nodes (e.g. ws.chost.dev)
+        // only after all healthy official nodes fail to answer, so newer clients still reach older hosts.
+        const legacyCandidates = resolveLegacyFallbackCandidateUrls(profile.relayUrl, catalog, {
+          pin: profile.pin || "",
+          trustDomain: profile.trustDomain || "",
+          excludeUrls: [currentSessionUrl, ...candidates],
+        });
+        if (legacyCandidates.length > 0) {
+          winner = await probeHostOnCandidateNodes({
+            candidateUrls: legacyCandidates,
+            hostId: profile.hostId,
+            WebSocketImpl: publicWsImpl,
+            keepWinnerSocket: true,
+          });
+        }
+      }
+      if (!winner || !isCurrent()) {
         if (winner?.ws) {
           try {
             winner.ws.close(1000, "cancelled");
@@ -6809,24 +7806,9 @@ export class ShellApp {
         return;
       }
 
-      // Defer card/profile update until the reused socket completes E2EE handshake and reaches `ready`.
-      this._pendingRelayMigration = {
-        session,
-        fromRelayUrl: currentSessionUrl,
-        fromPin: currentSessionPin,
-        fromWebSocketImpl: currentSessionWsImpl,
-        toRelayUrl: winner.url,
-        toPin: "",
-        isPinned: false,
-      };
-      session.switchRelayUrl(winner.url, {
-        prePairedWs: winner.ws,
-        pairedCdnBaseUrl: winner.pairedCdnBaseUrl,
-        WebSocketImpl: publicWsImpl,
-        pin: "",
-      });
+      await switchTo(winner, publicWsImpl);
     } finally {
-      if (this.session === session) this._nodeDiscoveryInFlight = false;
+      if (this._nodeDiscovery === discovery) this._nodeDiscovery = null;
     }
   }
 
@@ -7469,7 +8451,7 @@ export class ShellApp {
   _renderConnectingView() {
     const profile = this.activeProfile;
     const step = this.view.step;
-    const official = isOfficialRelayUrl(profile?.relayUrl || "");
+    const official = isOfficialTrustProfile(profile);
     const relayHost = formatRelayHost(profile?.relayUrl || OFFICIAL_RELAY_URL);
     const hostName = profile?.label || shortHostLabel(profile?.hostId);
     const versionSuffix = step === "load" && this.view.version ? ` v${this.view.version}` : "";
@@ -7527,10 +8509,14 @@ export class ShellApp {
 
     const [titleKey, badgeKey, baseCode, recKey] = STATUS_SPECS[key];
     const diagCode = key === "error" && reason === "boot-failed" ? "SHELL_BOOT_ERROR" : baseCode;
-    const desc = isAuth ? t("statusAuthDesc") : this._statusDescText();
+    const desc = isAuth
+      ? profile?._stagedCredential
+        ? t("statusStagedAuthDesc")
+        : t("statusAuthDesc")
+      : this._statusDescText();
     const isErrTone = isAuth || kind === "error";
     const hostName = profile?.label || shortHostLabel(profile?.hostId);
-    const official = isOfficialRelayUrl(profile?.relayUrl || "");
+    const official = isOfficialTrustProfile(profile);
     const relayDisplay = official ? t("officialBadge") : formatRelayHost(profile?.relayUrl || "");
     const hostIdText = truncateHostId(profile?.hostId || "");
 
@@ -7612,11 +8598,11 @@ export class ShellApp {
 
     const cardsHtml = hosts
       .map((host, idx) => {
-        const key = hostProfileKey(host.hostId, host.relayUrl);
+        const key = hostProfileKey(host);
         const isEditing = this.editingHostKey === key;
         const isConfirmDelete = this.confirmDeleteKey === key;
         const name = host.label || shortHostLabel(host.hostId);
-        const official = isOfficialRelayUrl(host.relayUrl);
+        const official = isOfficialTrustProfile(host);
         const relayHost = formatRelayHost(host.relayUrl);
         const seen = host.lastConnectedAt
           ? formatRelativeTime(host.lastConnectedAt)
@@ -7869,8 +8855,13 @@ export class ShellApp {
       const routeText = !isSelfHosted
         ? t("officialBadge")
         : `${t("selfHostedBadge")} · ${relayHost}`;
-      const existingHost = hosts.find(
-        (h) => h.hostId === this.formState.hostId && h.relayUrl === effectiveRelay,
+      const existingHost = hosts.find((h) =>
+        matchesHostIdentity(h, {
+          hostId: this.formState.hostId,
+          relayUrl: effectiveRelay,
+          pin: this.formState.pin,
+          trustDomain: this.relayMode,
+        }),
       );
       const displayName =
         this.formState.label || existingHost?.label || shortHostLabel(this.formState.hostId);
@@ -8181,7 +9172,7 @@ export class ShellApp {
         } else if (action === "start-rename") {
           const host = loadSavedHosts()[Number(btn.getAttribute("data-idx"))];
           if (!host) return;
-          const targetKey = hostProfileKey(host.hostId, host.relayUrl);
+          const targetKey = hostProfileKey(host);
           if (this.confirmDeleteKey === targetKey) this.confirmDeleteKey = null;
           this.confirmClearAll = false;
           this.editingHostKey = targetKey;
@@ -8198,7 +9189,7 @@ export class ShellApp {
         } else if (action === "prompt-delete") {
           const host = loadSavedHosts()[Number(btn.getAttribute("data-idx"))];
           if (!host) return;
-          const targetKey = hostProfileKey(host.hostId, host.relayUrl);
+          const targetKey = hostProfileKey(host);
           if (this.editingHostKey === targetKey) this.editingHostKey = null;
           this.confirmClearAll = false;
           this.confirmDeleteKey = targetKey;
@@ -8209,7 +9200,7 @@ export class ShellApp {
         } else if (action === "confirm-delete" || action === "remove-host") {
           const host = loadSavedHosts()[Number(btn.getAttribute("data-idx"))];
           if (!host) return;
-          removeHost(host.hostId, host.relayUrl);
+          removeHost(host.hostId, host.relayUrl, host);
           this.confirmDeleteKey = null;
           this.render();
         } else if (action === "prompt-clear-all") {
@@ -8304,7 +9295,7 @@ export class ShellApp {
         const host = loadSavedHosts()[idx];
         const nextVal = renameInput ? renameInput.value.trim() : this.editingDraft.trim();
         if (host && nextVal) {
-          this.renameSavedHost(host.hostId, host.relayUrl, nextVal);
+          this.renameSavedHost(host.hostId, host.relayUrl, nextVal, host);
         }
         this.editingHostKey = null;
         this.render();
@@ -8447,23 +9438,20 @@ export class ShellApp {
           return;
         }
 
-        const customLabel = Boolean(label) && !isDefaultGeneratedLabel(label, hostId);
-        let profile;
-        if (ephemeral) {
-          profile = {
+        const profile = prepareIncomingLinkProfile(
+          {
             relayUrl,
             hostId,
             key,
             pin,
-            label: label || shortHostLabel(hostId),
-            customLabel,
-            ephemeral: true,
-            lastConnectedAt: null,
-            lastAppVersion: "",
-          };
-        } else {
-          profile = upsertHost({ relayUrl, hostId, key, pin, label, customLabel });
-        }
+            label,
+            trustDomain: this.relayMode === "self-hosted" ? "self-hosted" : "official",
+          },
+          {
+            explicitUserLabel: Boolean(label) && !isDefaultGeneratedLabel(label, hostId),
+            ephemeral,
+          },
+        );
         this.showManualForm = false;
         this._resetForm();
         this.connect(profile);

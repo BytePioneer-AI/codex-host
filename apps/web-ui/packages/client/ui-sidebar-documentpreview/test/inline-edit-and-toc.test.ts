@@ -28,7 +28,8 @@ import {
 } from "../src/client/edit-state.ts";
 import { applyTabIndentation } from "../src/client/InlineTextEditor.tsx";
 import { createTextStore, editDocumentKey } from "../src/client/store.ts";
-import { en, zh } from "../src/client/locales.ts";
+import en from "../src/client/locales/en.json";
+import zh from "../src/client/locales/zh.json";
 
 describe("Markdown TOC extraction and tree building", () => {
   it("extracts ATX and Setext headings while skipping frontmatter, code fences, and blockquotes", () => {

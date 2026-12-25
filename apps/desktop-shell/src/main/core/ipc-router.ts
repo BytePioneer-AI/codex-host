@@ -60,6 +60,7 @@ export interface ShellIpcHandlers {
     url: string,
     homeName: string | null,
     homePlatform: string | null,
+    homeNodeId?: string | null,
   ): void;
   hostSwitchReturnHome(): void;
   startupDiagnosticReport(diagnostic: unknown): void;
@@ -203,6 +204,7 @@ export function registerShellIpcHandlers(handlers: ShellIpcHandlers): () => void
           String(args.url ?? ""),
           typeof args.homeName === "string" ? args.homeName : null,
           typeof args.homePlatform === "string" ? args.homePlatform : null,
+          typeof args.homeNodeId === "string" ? args.homeNodeId : null,
         );
       case "host_switch_return_home":
         return handlers.hostSwitchReturnHome();

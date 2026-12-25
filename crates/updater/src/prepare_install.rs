@@ -62,18 +62,23 @@ fn desktop_shell_executables(
     directory: &Path,
     executables: &mut Vec<PathBuf>,
 ) -> Result<(), Box<dyn Error>> {
-    let entries = match std::fs::read_dir(directory) {
-        Ok(entries) => entries,
+    let resolved_dir = match directory.canonicalize() {
+        Ok(resolved_dir) => resolved_dir,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error.into()),
     };
-    if !directory.canonicalize()?.starts_with(root) {
+    if !resolved_dir.starts_with(root) {
         return Err(format!(
             "desktop shell directory links outside the installation: {}",
             directory.display()
         )
         .into());
     }
+    let entries = match std::fs::read_dir(&resolved_dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
     for entry in entries {
         let path = entry?.path();
         let metadata = std::fs::symlink_metadata(&path)?;
@@ -88,7 +93,11 @@ fn desktop_shell_executables(
         if !linked && !is_exe {
             continue;
         }
-        let resolved = path.canonicalize()?;
+        let resolved = match path.canonicalize() {
+            Ok(resolved) => resolved,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error.into()),
+        };
         if !resolved.starts_with(root) {
             return Err(format!(
                 "desktop shell file links outside the installation: {}",
@@ -229,7 +238,7 @@ mod tests {
         std::os::unix::fs::symlink(&inside, shell.join("alias.exe")).unwrap();
         assert_eq!(
             installation_executables(&installation).unwrap(),
-            vec![inside]
+            vec![inside.clone()]
         );
 
         std::os::unix::fs::symlink(&outside, shell.join("escape.exe")).unwrap();
@@ -239,6 +248,14 @@ mod tests {
         std::os::unix::fs::symlink(outside.parent().unwrap(), shell.join("linked-dir")).unwrap();
         assert!(installation_executables(&installation).is_err());
         fs::remove_file(shell.join("linked-dir")).unwrap();
+
+        // A dangling symlink cannot refer to a running executable and must not abort scanning.
+        std::os::unix::fs::symlink(shell.join("missing.exe"), shell.join("dangling.exe")).unwrap();
+        assert_eq!(
+            installation_executables(&installation).unwrap(),
+            vec![inside.clone()]
+        );
+        fs::remove_file(shell.join("dangling.exe")).unwrap();
 
         // The shell directory itself may not be a link out of the installation.
         fs::remove_dir_all(&shell).unwrap();

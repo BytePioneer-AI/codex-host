@@ -1,22 +1,24 @@
 /** Chooses a connection method without changing the listener until the user enables it. */
 import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import {
-  Check,
-  CheckCircle2,
-  ChevronDown,
-  Copy,
-  ExternalLink,
-  Globe,
-  Server,
-  Shield,
-  Wifi,
-} from "lucide-react";
+  ArrowDown01Icon,
+  CheckmarkCircle02Icon,
+  Copy01Icon,
+  Globe02Icon,
+  LinkSquare02Icon,
+  ServerStack01Icon,
+  Shield01Icon,
+  Tick02Icon,
+  Wifi01Icon,
+} from "@hugeicons/core-free-icons";
 import {
   Button,
   Menu,
   SettingsGroup,
   SettingsRow,
   Tag,
+  UiIcon,
+  type UiIconData,
   settingsControlStyles,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
@@ -24,6 +26,7 @@ import type {
   WebAccessState,
   WebNetworkAccessUrl,
   WebRelayProtocol,
+  WebRelayV2Node,
 } from "@codexhost/shared-contracts";
 import { useConnectDevicesAdapter } from "./connect-devices-host-adapter.ts";
 import { QrCode } from "./QrCode.tsx";
@@ -54,11 +57,11 @@ const SUMMARY = {
   "self-hosted-relay": "connectDevices.selfRelay.summary",
   lan: "connectDevices.lanSummary",
 } as const;
-const METHOD_ICON: Partial<Record<Kind, typeof Globe>> = {
-  relay: Globe,
-  lan: Wifi,
-  "tailscale-https": Shield,
-  "self-hosted-relay": Server,
+const METHOD_ICON: Partial<Record<Kind, UiIconData>> = {
+  relay: Globe02Icon,
+  lan: Wifi01Icon,
+  "tailscale-https": Shield01Icon,
+  "self-hosted-relay": ServerStack01Icon,
 };
 const HINT: Partial<Record<Kind, Parameters<Translate>[0]>> = {
   public: "connectDevices.kindPublicHint",
@@ -98,7 +101,7 @@ export function ConnectionCard({
   onEnable: (method: "direct" | "https") => void;
   onRelay: (enabled: boolean, settings?: WebRelaySetSettings) => void;
   onRefresh: () => void;
-  onProbeRelayNodes?: (() => Promise<void>) | undefined;
+  onProbeRelayNodes?: (() => Promise<WebRelayV2Node[] | void>) | undefined;
   onOpenV2Migration?: (() => void) | undefined;
   v2MigrationPeerHint?: string | undefined;
   t: Translate;
@@ -179,6 +182,9 @@ export function ConnectionCard({
           hostId: relay.state.hostId,
           secret,
           pin: relay.kind === "self-hosted" ? relay.v2CustomPin : undefined,
+          ...(relay.kind === "official" && relay.v2Nodes
+            ? { officialNodeUrls: relay.v2Nodes.map((node) => node.url) }
+            : {}),
         })
       : selected !== undefined
         ? `${selected.url}#token=${secret}`
@@ -260,7 +266,7 @@ export function ConnectionCard({
   const primaryOption = (kind: Kind): ReactNode => {
     const checked = kind === "tailscale-https" ? tailscaleChosen : method === kind;
     const active = routeActive(kind);
-    const Icon = METHOD_ICON[kind];
+    const methodIcon = METHOD_ICON[kind];
     return (
       <label
         key={kind}
@@ -277,9 +283,9 @@ export function ConnectionCard({
           className={css.srOnly}
           onChange={() => choose(kind)}
         />
-        {Icon !== undefined && (
+        {methodIcon !== undefined && (
           <span className={css.methodIcon} aria-hidden="true">
-            <Icon size={15} strokeWidth={1.7} />
+            <UiIcon icon={methodIcon} size={15} />
           </span>
         )}
         <span className={css.routeText}>
@@ -329,7 +335,7 @@ export function ConnectionCard({
       <div className={css.stackSm}>
         {ready && !isRelay(method) && hint === undefined && (
           <p className={css.ready}>
-            <CheckCircle2 size={15} strokeWidth={1.7} />
+            <UiIcon icon={CheckmarkCircle02Icon} size={15} />
             <span>{t("connectDevices.readyHint")}</span>
           </p>
         )}
@@ -349,7 +355,7 @@ export function ConnectionCard({
                     relay?.kind === "official" ? relay.v2Nodes?.map((node) => node.url) : undefined,
                 })}
               </span>
-              <ExternalLink size={14} strokeWidth={1.7} />
+              <UiIcon icon={LinkSquare02Icon} size={14} />
             </a>
           ) : choices.length > 1 && selected !== undefined ? (
             <Menu
@@ -370,9 +376,9 @@ export function ConnectionCard({
                   <span className={settingsControlStyles.triggerLabel}>
                     {new URL(selected.url).host}
                   </span>
-                  <ChevronDown
+                  <UiIcon
+                    icon={ArrowDown01Icon}
                     size={14}
-                    strokeWidth={1.7}
                     className={
                       addressMenu
                         ? settingsControlStyles.chevronOpen
@@ -417,9 +423,9 @@ export function ConnectionCard({
                 aria-hidden="true"
               >
                 {copied === "copied" ? (
-                  <Check size={14} strokeWidth={1.7} />
+                  <UiIcon icon={Tick02Icon} size={14} />
                 ) : (
-                  <Copy size={14} strokeWidth={1.7} />
+                  <UiIcon icon={Copy01Icon} size={14} />
                 )}
               </span>
               <span>
@@ -489,7 +495,7 @@ export function ConnectionCard({
                     className={revealed ? css.qr : `${css.qr} ${css.qrObscured}`}
                   />
                   <span className={css.qrCover} data-revealed={revealed} aria-hidden="true">
-                    <Shield size={18} strokeWidth={1.7} className={css.qrCoverIcon} />
+                    <UiIcon icon={Shield01Icon} size={18} className={css.qrCoverIcon} />
                     <span>{t("connectDevices.viewQr")}</span>
                     <small>{t("connectDevices.qrSensitive")}</small>
                   </span>
@@ -549,7 +555,7 @@ export function ConnectionCard({
               >
                 {hint !== undefined ? (
                   <p className={css.ready}>
-                    <CheckCircle2 size={15} strokeWidth={1.7} />
+                    <UiIcon icon={CheckmarkCircle02Icon} size={15} />
                     <span>{t(hint)}</span>
                   </p>
                 ) : restarting ? (
@@ -670,9 +676,9 @@ export function ConnectionCard({
                 aria-label={t("connectDevices.otherMethods")}
                 onClick={() => setExtrasOpen((open) => !open)}
               >
-                <ChevronDown
+                <UiIcon
+                  icon={ArrowDown01Icon}
                   size={15}
-                  strokeWidth={1.7}
                   className={
                     extrasOpen ? settingsControlStyles.chevronOpen : settingsControlStyles.chevron
                   }

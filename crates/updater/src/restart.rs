@@ -837,6 +837,19 @@ mod tests {
     fn npm_relaunch_accepts_the_cached_runtime_and_waits_for_a_new_runtime_version() {
         use std::os::unix::fs::PermissionsExt;
 
+        const MARKER: &str = "CODEXHOST_TEST_NPM_RUNTIME_ISOLATED";
+        const TEST: &str = "restart::tests::npm_relaunch_accepts_the_cached_runtime_and_waits_for_a_new_runtime_version";
+        if std::env::var_os(MARKER).is_none() {
+            let status = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", TEST])
+                .env(MARKER, "1")
+                .env_remove(codexhost_platform::RUNTIME_CACHE_DIR_ENV)
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+
         let root = std::env::temp_dir().join(format!(
             "codexhost-npm-shell-runtime-{}",
             std::process::id()
@@ -900,6 +913,33 @@ mod tests {
         // The upgrade keeps the runtime version: the cached runtime is reused.
         assert_eq!(shell_ready_timeout(&request), SHELL_READY_TIMEOUT);
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn windows_installer_shell_candidates_accept_both_electron_directory_and_legacy_file() {
+        let root = PathBuf::from("/fixture/codexhost-win");
+        let request: UpdateRequest = serde_json::from_value(serde_json::json!({
+            "schema_version": 1,
+            "version": "1.2.3",
+            "wait_pid": 1,
+            "wait_executable": root.join("bin/codexhost.exe"),
+            "runtime_descriptor_path": root.join("desktop.json"),
+            "status_path": root.join("status.json"),
+            "restart_target": "web",
+            "restart_desktop_shell": true,
+            "installation": {
+                "kind": "windows-installer",
+                "install_root": root,
+                "installer_path": root.join("installer.exe"),
+                "artifact_sha256": "ab".repeat(32)
+            }
+        }))
+        .unwrap();
+        let shell_name = format!("codexhost-shell{}", std::env::consts::EXE_SUFFIX);
+        let candidates = shell_candidates(&request);
+        assert!(candidates.contains(&root.join("libexec/codexhost-shell").join(&shell_name)));
+        assert!(candidates.contains(&root.join("libexec").join(&shell_name)));
+        assert_eq!(shell_ready_timeout(&request), SHELL_READY_TIMEOUT);
     }
 
     #[test]

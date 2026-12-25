@@ -2,6 +2,8 @@ import type {
   UpdateBackgroundDownload,
   UpdateBackgroundPhase,
   UpdateCheckResult,
+  UpdateReleaseHistoryEntry,
+  UpdateReleaseHistoryResult,
   UpdateStartResult,
   UpdateStatus,
   UpdateStatusResult,
@@ -19,6 +21,7 @@ import {
   fetchLatestGitHubManifestRelease,
   fetchLatestNpmRelease,
   fetchLatestRelease,
+  fetchRecentGitHubReleases,
   formatUpdateError,
   isUpdateOperationActive,
   readRuntimeMetadata,
@@ -30,6 +33,7 @@ import {
   type BackgroundUpdateManager,
   type BackgroundUpdateStatus,
   type CodexhostLatestRelease,
+  type CodexhostReleaseHistoryEntry,
   type InstalledUpdateContext,
   type NpmReleaseAvailability,
 } from "@codexhost/update-manager";
@@ -40,6 +44,9 @@ const DEFAULT_BACKGROUND_INTERVAL_MS = 4 * 60 * 60 * 1000;
 const DEFAULT_BACKGROUND_JITTER_MS = 5 * 60 * 1000;
 const DEFAULT_BACKGROUND_RETRY_DELAYS_MS = [60_000, 5 * 60_000] as const;
 const DEFAULT_BACKGROUND_MAX_AUTO_RETRIES = 2;
+const DEFAULT_CHECK_CACHE_TTL_MS = 15 * 60 * 1000;
+const DEFAULT_RELEASE_HISTORY_TTL_MS = 30 * 60 * 1000;
+const DEFAULT_RELEASE_HISTORY_LIMIT = 8;
 
 export interface HostUpdateBackgroundOptions {
   enabled?: boolean;
@@ -50,8 +57,21 @@ export interface HostUpdateBackgroundOptions {
   maxAutoRetries?: number;
 }
 
+export interface HostUpdateCheckOptions {
+  signal?: AbortSignal;
+  /** Bypass the in-memory discovery cache and fetch fresh release metadata. */
+  force?: boolean;
+}
+
+export interface HostUpdateReleaseHistoryOptions {
+  signal?: AbortSignal;
+  force?: boolean;
+  limit?: number;
+}
+
 export interface HostUpdateCoordinator {
-  check(signal?: AbortSignal): Promise<UpdateCheckResult>;
+  check(signalOrOptions?: AbortSignal | HostUpdateCheckOptions): Promise<UpdateCheckResult>;
+  releases?(options?: HostUpdateReleaseHistoryOptions): Promise<UpdateReleaseHistoryResult>;
   start(): Promise<UpdateStartResult>;
   status(): Promise<UpdateStatusResult>;
   dispose?(): void;
@@ -64,9 +84,21 @@ export interface CreateHostUpdateCoordinatorOptions {
   architecture?: string;
   manager?: BackgroundUpdateManager;
   fetchLatest?(signal?: AbortSignal): Promise<CodexhostLatestRelease>;
+  fetchRecentReleases?(options?: {
+    limit?: number;
+    signal?: AbortSignal;
+    etag?: string | null;
+    cachedReleases?: readonly CodexhostReleaseHistoryEntry[] | null;
+    onEtag?(etag: string | null): void;
+  }): Promise<readonly CodexhostReleaseHistoryEntry[]>;
   npmRelease?: NpmReleaseAvailability;
   runningTaskCount?(): number;
   background?: HostUpdateBackgroundOptions;
+  /** TTL for cached remote release checks (ms). Defaults to 15 minutes. */
+  checkCacheTtlMs?: number;
+  /** TTL for cached multi-version release history (ms). Defaults to 30 minutes. */
+  releaseHistoryTtlMs?: number;
+  now?(): number;
 }
 
 function boundedError(error: unknown): string {
@@ -111,6 +143,12 @@ export function createHostUpdateCoordinator(
       ...(options.environment ? { environment: options.environment } : {}),
     });
   const npmRelease = options.npmRelease ?? createNpmReleaseAvailability();
+  const now = options.now ?? (() => Date.now());
+  const checkCacheTtlMs = Math.max(0, options.checkCacheTtlMs ?? DEFAULT_CHECK_CACHE_TTL_MS);
+  const releaseHistoryTtlMs = Math.max(
+    0,
+    options.releaseHistoryTtlMs ?? DEFAULT_RELEASE_HISTORY_TTL_MS,
+  );
   const backgroundConfig = {
     enabled: options.background?.enabled ?? false,
     initialDelayMs: options.background?.initialDelayMs ?? DEFAULT_BACKGROUND_INITIAL_DELAY_MS,
@@ -173,6 +211,21 @@ export function createHostUpdateCoordinator(
     );
 
   let candidate: CodexhostLatestRelease | null = null;
+  let cachedDiscovery: {
+    release: CodexhostLatestRelease;
+    checkedAt: number;
+    installable: { available: boolean; error: string | null };
+  } | null = null;
+  let cachedReleaseHistory: {
+    entries: readonly UpdateReleaseHistoryEntry[];
+    fetchedAt: number;
+    etag: string | null;
+    capacity: number;
+  } | null = null;
+  let activeReleaseHistory: {
+    capacity: number;
+    promise: Promise<UpdateReleaseHistoryResult>;
+  } | null = null;
   let currentStatusPath: string | null = null;
 
   // In-memory background staging state; never written into status-v1.json or active-update-v1.lock.
@@ -471,13 +524,21 @@ export function createHostUpdateCoordinator(
         candidate = release;
         const updateAvailable =
           compareSemanticVersions(context.metadata.version, release.version) < 0;
+        const installableResult = updateAvailable
+          ? await installable(context, release)
+          : { available: false, error: null };
+        if (disposed) return;
+        cachedDiscovery = {
+          release,
+          checkedAt: now(),
+          installable: installableResult,
+        };
         if (!updateAvailable) {
           resetBackgroundState();
           retryState = null;
           return;
         }
-        const { available } = await installable(context, release);
-        if (disposed || !available) return;
+        if (!installableResult.available) return;
         if (retryState && retryState.version !== release.version) {
           retryState = null;
           backgroundError = null;
@@ -570,99 +631,325 @@ export function createHostUpdateCoordinator(
     }
   }
 
-  const coordinator: HostUpdateCoordinator = Object.freeze({
-    async check(signal?: AbortSignal): Promise<UpdateCheckResult> {
-      if (!signal?.aborted && !(activeCheck !== null && activeCheck.controller.signal === signal)) {
-        let flight = activeCheck;
-        if (!flight) {
-          const controller = new AbortController();
-          const entry = {
-            controller,
-            waiters: 0,
-            promise: undefined as unknown as Promise<UpdateCheckResult>,
-          };
-          activeCheck = entry;
-          entry.promise = coordinator.check(controller.signal).finally(() => {
-            if (activeCheck === entry) activeCheck = null;
-          });
-          flight = entry;
+  function normalizeCheckOptions(signalOrOptions?: AbortSignal | HostUpdateCheckOptions): {
+    signal?: AbortSignal;
+    force: boolean;
+  } {
+    if (!signalOrOptions) return { force: false };
+    if ("aborted" in signalOrOptions) {
+      return { signal: signalOrOptions, force: false };
+    }
+    return {
+      ...(signalOrOptions.signal ? { signal: signalOrOptions.signal } : {}),
+      force: signalOrOptions.force === true,
+    };
+  }
+
+  async function buildResultFromRelease(
+    context: InstalledUpdateContext,
+    release: CodexhostLatestRelease,
+    installableResult: { available: boolean; error: string | null },
+    status: UpdateStatus | null,
+    activeTasksField: { runningTaskCount?: number },
+    checkedAt: number,
+    stale = false,
+  ): Promise<UpdateCheckResult> {
+    const updateAvailable = compareSemanticVersions(context.metadata.version, release.version) < 0;
+    const installationAvailable = updateAvailable ? installableResult.available : false;
+    const error = updateAvailable ? installableResult.error : null;
+    const verifiedStaged =
+      updateAvailable && installationAvailable
+        ? await hasVerifiedStagedRelease(context, release)
+        : false;
+    const backgroundFields = buildBackgroundFields(
+      updateAvailable,
+      release.version,
+      verifiedStaged,
+    );
+    return {
+      currentVersion: context.metadata.version,
+      installation: context.installation.kind,
+      latestVersion: release.version,
+      updateAvailable,
+      installationAvailable,
+      releaseNotes: release.releaseNotes,
+      releaseNotesUrl: release.releaseNotesUrl,
+      status,
+      error,
+      checkedAt,
+      ...(stale ? { stale: true } : {}),
+      ...backgroundFields,
+      ...activeTasksField,
+    };
+  }
+
+  async function runLiveCheck(signal?: AbortSignal): Promise<UpdateCheckResult> {
+    const taskCount = currentRunningTaskCount();
+    const activeTasksField =
+      taskCount !== undefined && taskCount > 0 ? { runningTaskCount: taskCount } : {};
+    let context: InstalledUpdateContext;
+    try {
+      context = await installedContext();
+      await recoverUpdateOperationLock(context.common.stateDirectory);
+      await cleanupTerminalUpdateState(context.common.stateDirectory);
+      await cleanupStagedUpdates(context.common.stateDirectory, {
+        currentVersion: context.metadata.version,
+      });
+    } catch (error) {
+      const runtime = await readRuntimeMetadata(options.hostRuntimePath, options.environment).catch(
+        () => null,
+      );
+      return {
+        currentVersion: runtime?.distribution === "development" ? runtime.version : "0.0.0",
+        installation: null,
+        latestVersion: null,
+        updateAvailable: false,
+        installationAvailable: false,
+        releaseNotes: null,
+        releaseNotesUrl: null,
+        status: null,
+        error: boundedError(error),
+        ...activeTasksField,
+      };
+    }
+    const status = await latestStatus(context);
+    try {
+      const release = await resolveReleaseForContext(context, context.metadata.version, signal);
+      candidate = release;
+      const updateAvailable =
+        compareSemanticVersions(context.metadata.version, release.version) < 0;
+      const installableResult = updateAvailable
+        ? await installable(context, release)
+        : { available: false, error: null };
+      const checkedAt = now();
+      cachedDiscovery = {
+        release,
+        checkedAt,
+        installable: installableResult,
+      };
+      return await buildResultFromRelease(
+        context,
+        release,
+        installableResult,
+        status,
+        activeTasksField,
+        checkedAt,
+      );
+    } catch (error) {
+      return {
+        currentVersion: context.metadata.version,
+        installation: context.installation.kind,
+        latestVersion: null,
+        updateAvailable: false,
+        installationAvailable: false,
+        releaseNotes: null,
+        releaseNotesUrl: null,
+        status,
+        error: boundedError(error),
+        ...activeTasksField,
+      };
+    }
+  }
+
+  function startOrJoinLiveCheck(signal?: AbortSignal): Promise<UpdateCheckResult> {
+    if (signal?.aborted) {
+      return runLiveCheck(signal);
+    }
+    let flight = activeCheck;
+    if (!flight) {
+      const controller = new AbortController();
+      const entry = {
+        controller,
+        waiters: 0,
+        promise: undefined as unknown as Promise<UpdateCheckResult>,
+      };
+      activeCheck = entry;
+      entry.promise = runLiveCheck(controller.signal).finally(() => {
+        if (activeCheck === entry) activeCheck = null;
+      });
+      flight = entry;
+    }
+    return awaitCheckFlight(flight, signal);
+  }
+
+  function triggerSilentDiscoveryRefresh(): void {
+    if (disposed || activeCheck !== null) return;
+    void startOrJoinLiveCheck(backgroundAbort.signal).catch(() => undefined);
+  }
+
+  function fallbackReleaseHistory(limit: number): UpdateReleaseHistoryResult {
+    if (cachedReleaseHistory && cachedReleaseHistory.entries.length > 0) {
+      return {
+        releases: cachedReleaseHistory.entries.slice(0, limit),
+        fetchedAt: cachedReleaseHistory.fetchedAt,
+        degraded: true,
+      };
+    }
+    const fallback = cachedDiscovery?.release ?? candidate;
+    if (fallback) {
+      return {
+        releases: [
+          {
+            version: fallback.version,
+            publishedAt: fallback.publishedAt ?? null,
+            releaseNotes: fallback.releaseNotes,
+            releaseNotesUrl: fallback.releaseNotesUrl,
+          },
+        ].slice(0, limit),
+        fetchedAt: cachedDiscovery?.checkedAt ?? null,
+        degraded: true,
+      };
+    }
+    return { releases: [], fetchedAt: null, degraded: true };
+  }
+
+  async function fetchReleaseHistoryLive(
+    limit: number,
+    signal?: AbortSignal,
+  ): Promise<UpdateReleaseHistoryResult> {
+    const reusableCache =
+      cachedReleaseHistory !== null && cachedReleaseHistory.capacity >= limit
+        ? cachedReleaseHistory
+        : null;
+    let nextEtag = reusableCache ? reusableCache.etag : null;
+    try {
+      const fetcher =
+        options.fetchRecentReleases ?? ((fetchOptions) => fetchRecentGitHubReleases(fetchOptions));
+      const fetched = await fetcher({
+        limit,
+        ...(signal ? { signal } : {}),
+        ...(nextEtag ? { etag: nextEtag } : {}),
+        ...(reusableCache
+          ? {
+              cachedReleases: reusableCache.entries.map((entry) => ({
+                version: entry.version,
+                tagName: `v${entry.version}`,
+                publishedAt: entry.publishedAt,
+                releaseNotes: entry.releaseNotes,
+                releaseNotesUrl:
+                  entry.releaseNotesUrl ??
+                  `https://github.com/BytePioneer-AI/codex-host/releases/tag/v${entry.version}`,
+              })),
+            }
+          : {}),
+        onEtag: (etag) => {
+          nextEtag = etag;
+        },
+      });
+      const entries: readonly UpdateReleaseHistoryEntry[] = Object.freeze(
+        fetched.map((entry) => ({
+          version: entry.version,
+          publishedAt: entry.publishedAt,
+          releaseNotes: entry.releaseNotes,
+          releaseNotesUrl: entry.releaseNotesUrl,
+        })),
+      );
+      const fetchedAt = now();
+      if (entries.length > 0) {
+        const previousAgeMs = cachedReleaseHistory
+          ? Math.max(0, fetchedAt - cachedReleaseHistory.fetchedAt)
+          : Infinity;
+        const previousStale = releaseHistoryTtlMs === 0 || previousAgeMs >= releaseHistoryTtlMs;
+        if (!cachedReleaseHistory || limit >= cachedReleaseHistory.capacity || previousStale) {
+          cachedReleaseHistory = { entries, fetchedAt, etag: nextEtag, capacity: limit };
         }
-        return awaitCheckFlight(flight, signal);
-      }
-      const taskCount = currentRunningTaskCount();
-      const activeTasksField =
-        taskCount !== undefined && taskCount > 0 ? { runningTaskCount: taskCount } : {};
-      let context: InstalledUpdateContext;
-      try {
-        context = await installedContext();
-        await recoverUpdateOperationLock(context.common.stateDirectory);
-        await cleanupTerminalUpdateState(context.common.stateDirectory);
-        await cleanupStagedUpdates(context.common.stateDirectory, {
-          currentVersion: context.metadata.version,
-        });
-      } catch (error) {
-        const runtime = await readRuntimeMetadata(
-          options.hostRuntimePath,
-          options.environment,
-        ).catch(() => null);
         return {
-          currentVersion: runtime?.distribution === "development" ? runtime.version : "0.0.0",
-          installation: null,
-          latestVersion: null,
-          updateAvailable: false,
-          installationAvailable: false,
-          releaseNotes: null,
-          releaseNotesUrl: null,
-          status: null,
-          error: boundedError(error),
-          ...activeTasksField,
+          releases: entries.slice(0, limit),
+          fetchedAt,
         };
       }
-      const status = await latestStatus(context);
-      try {
-        const release = await resolveReleaseForContext(context, context.metadata.version, signal);
-        candidate = release;
-        const updateAvailable =
-          compareSemanticVersions(context.metadata.version, release.version) < 0;
-        const { available: installationAvailable, error } = updateAvailable
-          ? await installable(context, release)
-          : { available: false, error: null };
-        const verifiedStaged =
-          updateAvailable && installationAvailable
-            ? await hasVerifiedStagedRelease(context, release)
-            : false;
-        const backgroundFields = buildBackgroundFields(
-          updateAvailable,
-          release.version,
-          verifiedStaged,
-        );
+      return fallbackReleaseHistory(limit);
+    } catch {
+      return fallbackReleaseHistory(limit);
+    }
+  }
+
+  const coordinator: HostUpdateCoordinator = Object.freeze({
+    async check(
+      signalOrOptions?: AbortSignal | HostUpdateCheckOptions,
+    ): Promise<UpdateCheckResult> {
+      const { signal, force } = normalizeCheckOptions(signalOrOptions);
+      if (!force && !signal?.aborted && cachedDiscovery !== null) {
+        const taskCount = currentRunningTaskCount();
+        const activeTasksField =
+          taskCount !== undefined && taskCount > 0 ? { runningTaskCount: taskCount } : {};
+        try {
+          const context = await installedContext();
+          await recoverUpdateOperationLock(context.common.stateDirectory);
+          await cleanupTerminalUpdateState(context.common.stateDirectory);
+          await cleanupStagedUpdates(context.common.stateDirectory, {
+            currentVersion: context.metadata.version,
+          });
+          const status = await latestStatus(context);
+          const ageMs = Math.max(0, now() - cachedDiscovery.checkedAt);
+          const isStale = checkCacheTtlMs === 0 || ageMs >= checkCacheTtlMs;
+          if (isStale) {
+            triggerSilentDiscoveryRefresh();
+          }
+          return await buildResultFromRelease(
+            context,
+            cachedDiscovery.release,
+            cachedDiscovery.installable,
+            status,
+            activeTasksField,
+            cachedDiscovery.checkedAt,
+            isStale,
+          );
+        } catch {
+          // Fall through to live check if context resolution fails.
+        }
+      }
+      return startOrJoinLiveCheck(signal);
+    },
+
+    async releases(
+      releaseOptions: HostUpdateReleaseHistoryOptions = {},
+    ): Promise<UpdateReleaseHistoryResult> {
+      const limit = Math.max(
+        1,
+        Math.min(20, Math.floor(releaseOptions.limit ?? DEFAULT_RELEASE_HISTORY_LIMIT)),
+      );
+      const force = releaseOptions.force === true;
+      if (
+        !force &&
+        cachedReleaseHistory !== null &&
+        cachedReleaseHistory.entries.length > 0 &&
+        cachedReleaseHistory.capacity >= limit
+      ) {
+        const ageMs = Math.max(0, now() - cachedReleaseHistory.fetchedAt);
+        const isStale = releaseHistoryTtlMs === 0 || ageMs >= releaseHistoryTtlMs;
+        if (isStale && !disposed && activeReleaseHistory === null) {
+          const refresh = {
+            capacity: cachedReleaseHistory.capacity,
+            promise: fetchReleaseHistoryLive(
+              cachedReleaseHistory.capacity,
+              backgroundAbort.signal,
+            ).finally(() => {
+              if (activeReleaseHistory === refresh) activeReleaseHistory = null;
+            }),
+          };
+          activeReleaseHistory = refresh;
+          void refresh.promise.catch(() => undefined);
+        }
         return {
-          currentVersion: context.metadata.version,
-          installation: context.installation.kind,
-          latestVersion: release.version,
-          updateAvailable,
-          installationAvailable,
-          releaseNotes: release.releaseNotes,
-          releaseNotesUrl: release.releaseNotesUrl,
-          status,
-          error,
-          ...backgroundFields,
-          ...activeTasksField,
-        };
-      } catch (error) {
-        return {
-          currentVersion: context.metadata.version,
-          installation: context.installation.kind,
-          latestVersion: null,
-          updateAvailable: false,
-          installationAvailable: false,
-          releaseNotes: null,
-          releaseNotesUrl: null,
-          status,
-          error: boundedError(error),
-          ...activeTasksField,
+          releases: cachedReleaseHistory.entries.slice(0, limit),
+          fetchedAt: cachedReleaseHistory.fetchedAt,
         };
       }
+      if (!activeReleaseHistory || activeReleaseHistory.capacity < limit) {
+        const flight = {
+          capacity: limit,
+          promise: fetchReleaseHistoryLive(limit, releaseOptions.signal).finally(() => {
+            if (activeReleaseHistory === flight) activeReleaseHistory = null;
+          }),
+        };
+        activeReleaseHistory = flight;
+      }
+      const result = await activeReleaseHistory.promise;
+      return {
+        ...result,
+        releases: result.releases.slice(0, limit),
+      };
     },
 
     async start(): Promise<UpdateStartResult> {

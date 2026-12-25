@@ -224,6 +224,8 @@ export async function rendererRemoteSession(
       }),
     );
   if (operation.kind === "startSelected") {
+    // Desktop remote control only starts Threads inside a registered remote project.
+    if (operation.cwd === undefined) throw new Error("A remote project is required");
     const result = (await read(() =>
       manager.sendRequest("thread/start", {
         cwd: operation.cwd,

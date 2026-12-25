@@ -135,7 +135,7 @@ import { PinSessionMenuItem, PinSessionRowButton } from "./session-actions/PinSe
 import { RenameSessionMenuItem, SessionRenameDialog } from "./session-actions/RenameSession.tsx";
 import { RowActionToast } from "./session-actions/RowActionToast.tsx";
 import { WorkspacePicker } from "./WorkspacePicker.tsx";
-import { en, zh, type WorkspaceKey } from "./locales.ts";
+import { type WorkspaceKey, loaders as localeLoaders } from "./locales.ts";
 import {
   archiveCandidates,
   deleteCandidates,
@@ -288,7 +288,7 @@ export function apply(ctx: Context): void {
   }, "ui-workspace: acknowledge completed delegated children");
   registerRecentNavigation(ctx, uiWorkspace, workspacePreferences);
   ctx.slots.provideRoot({ hooks: { workspaces: workspaces.list } });
-  ctx.effect(() => ctx.locale.register(NS, { zh, en }), "ui-workspace: dictionaries");
+  ctx.effect(() => ctx.locale.registerLazy(NS, localeLoaders), "ui-workspace: dictionaries");
   const shortcutControls = createWorkspaceShortcutControls();
 
   const searchSessions: WorkspaceBrowserInjected["searchSessions"] = async (query, signal) => {

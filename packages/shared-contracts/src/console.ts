@@ -75,6 +75,7 @@ export const CONSOLE_HOST_METHODS = Object.freeze([
   "codexhost/usage/model-prices/default",
   "codexhost/usage/statistics/get",
   "codexhost/update/check",
+  "codexhost/update/releases",
   "codexhost/update/start",
   "codexhost/update/status",
 ] as const);

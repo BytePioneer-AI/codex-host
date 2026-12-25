@@ -8,14 +8,26 @@ const FREE_TEXT_OPTIONS: ReadonlySet<string> = new Set([
   "--message",
   "--content",
   "--note",
+  "--name",
   "--title",
+  "--prompt",
+  "--title-prefix",
+  "--description",
+  "--memory",
 ]);
 /** Valueless boolean flags that never consume the next positional or option argument. */
-const BOOLEAN_SWITCH_OPTIONS: ReadonlySet<string> = new Set(["--interrupt", "--notice", "--clear"]);
+const BOOLEAN_SWITCH_OPTIONS: ReadonlySet<string> = new Set([
+  "--interrupt",
+  "--notice",
+  "--clear",
+  "--replace",
+]);
 /** Boolean options that are `true` alone and take `true`/`false` only when that word follows. */
 const BOOLEAN_VALUE_OR_SWITCH_OPTIONS: ReadonlySet<string> = new Set([
   "--refresh",
   "--refresh-account",
+  "--archive-threads",
+  "--include-recent-history",
 ]);
 /** Options that may be given more than once; every value is kept in order. */
 const REPEATABLE_OPTIONS: ReadonlySet<string> = new Set(["--ref", "--skip-question"]);
@@ -25,6 +37,8 @@ export interface DelegationCliArguments {
   /** For a repeatable option, the last value; all values are in `repeated`. */
   options: Map<string, string>;
   repeated: Map<string, string[]>;
+  /** Repeatable option occurrences in original CLI argument order. */
+  repeatedEntries: Array<{ name: string; value: string }>;
 }
 
 /**
@@ -75,6 +89,7 @@ export function parseDelegationArguments(
   const positionals: string[] = [];
   const parsed = new Map<string, string>();
   const repeated = new Map<string, string[]>();
+  const repeatedEntries: Array<{ name: string; value: string }> = [];
   for (let index = 0; index < arguments_.length; index += 1) {
     const argument = arguments_[index];
     if (argument === undefined) continue;
@@ -105,9 +120,12 @@ export function parseDelegationArguments(
     if (optionValue === undefined || (optionValue === "" && !FREE_TEXT_OPTIONS.has(name)))
       throw new DelegationControlError("INVALID_ARGUMENT", `${name} requires a value`);
     parsed.set(name, optionValue);
-    if (repeatable.has(name)) repeated.set(name, [...(repeated.get(name) ?? []), optionValue]);
+    if (repeatable.has(name)) {
+      repeated.set(name, [...(repeated.get(name) ?? []), optionValue]);
+      repeatedEntries.push({ name, value: optionValue });
+    }
   }
-  return { positionals, options: parsed, repeated };
+  return { positionals, options: parsed, repeated, repeatedEntries };
 }
 
 export function watchSetTurns(

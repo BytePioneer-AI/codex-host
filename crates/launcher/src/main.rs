@@ -314,6 +314,7 @@ const USAGE: &str = "usage:
   codexhost thread send|cancel|read|wait|answer|watch|watches|list|file ...
   codexhost thread export <thread> (rarely needed)
   codexhost group list|read|post|member ...
+  codexhost schedule list|get|runs|create|update|pause|resume|delete|run|reset-binding ...
   codexhost role list|check ...
   codexhost client add|list|set|remove ...
   codexhost events ...";
@@ -2388,12 +2389,8 @@ fn plan_update_recovery_disclaim(
     UpdateRecoveryDisclaimAction::PassThrough(raw_arguments)
 }
 
-fn is_delegation_cli_command(command: &str) -> bool {
-    matches!(
-        command,
-        "project" | "harness" | "delegate" | "thread" | "client" | "events" | "group" | "role"
-    )
-}
+mod schedule_cli_tests;
+use schedule_cli_tests::is_delegation_cli_command;
 
 fn is_delegation_host_command(arguments: &[String]) -> bool {
     arguments.first().is_some_and(|arg| arg == "host")
@@ -2490,6 +2487,9 @@ fn main() -> ExitCode {
     #[cfg(target_os = "windows")]
     if start_menu_launch || appx_resume {
         hide_console_window();
+        if start_menu_launch {
+            shortcut::leave_npm_platform_working_directory();
+        }
     }
     let launching = is_launch_command(&arguments);
     if launching {

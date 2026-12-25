@@ -30,11 +30,9 @@ import {
   shouldPromoteStreamingReply,
 } from "../src/client/groups/live-activity.ts";
 import { GroupLiveObserver, inspectSessionLatestTurn } from "../src/client/groups/live-observer.ts";
-import {
-  en as groupsEn,
-  zh as groupsZh,
-  type GroupsLocaleKey,
-} from "../src/client/groups/locales.ts";
+import groupsEn from "../src/client/groups/locales/en.json";
+import groupsZh from "../src/client/groups/locales/zh.json";
+import { type GroupsLocaleKey } from "../src/client/groups/locales.ts";
 
 let nextSeq = 1;
 

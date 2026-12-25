@@ -18,7 +18,7 @@ import { AppFrame } from "./AppFrame.tsx";
 import { createLayoutStore } from "./stores.ts";
 import { LayoutController } from "./service.ts";
 import type { ShortcutCommandId } from "@deepseek-ai/dsh-client-shortcuts/client";
-import { en, zh } from "./shortcut-locales.ts";
+import { type LayoutShortcutLocaleKey, loaders as localeLoaders } from "./shortcut-locales.ts";
 import { ThemePresenter } from "./theme-presenter.ts";
 
 // Contract exports only (export-convergence rule: cross-package consumers
@@ -45,7 +45,7 @@ declare module "@deepseek-ai/cordis" {
 declare module "@deepseek-ai/dsh-client-ui-slots" {
   interface LocaleNamespaceMap {
     /** Layout keyboard command labels. */
-    "shortcuts.layout": keyof typeof zh;
+    "shortcuts.layout": LayoutShortcutLocaleKey;
   }
 
   interface GlobalStandardProps {
@@ -174,7 +174,10 @@ export const inject = ["slots", "theme", "locale", "shortcuts"];
  * @param ctx - client root context.
  */
 export function apply(ctx: ClientContext): void {
-  ctx.effect(() => ctx.locale.register("shortcuts.layout", { zh, en }), "layout: command labels");
+  ctx.effect(
+    () => ctx.locale.registerLazy("shortcuts.layout", localeLoaders),
+    "layout: command labels",
+  );
   const t = ctx.locale.bind("shortcuts.layout");
 
   ctx.effect(() => {

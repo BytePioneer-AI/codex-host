@@ -17,6 +17,7 @@ import {
   type DelegationStatus,
   type FindRecentDelegationInput,
   type InjectedTurnPrefix,
+  type ListScheduleRunsOptions,
   type RebindSubagentSessionInput,
   type ReplaceReadySessionAfterLastTurnInput,
   type ReplaceReadySessionInput,
@@ -44,6 +45,8 @@ import {
   type HarnessId,
   type HostThreadId,
   type HostTurnId,
+  type ScheduleRecord,
+  type ScheduleRunRecord,
   type ThreadRoleSnapshot,
   type NativeCheckpointRef,
   type NativeSessionRef,
@@ -184,6 +187,24 @@ export interface ExternalThreadStore extends GroupRoomStore {
     handoff: ThreadHandoffMetadata,
   ): Promise<ThreadHandoffMetadata>;
   removeThreadHandoff?(targetThreadId: HostThreadId): Promise<void>;
+  listSchedules?(): Promise<ScheduleRecord[]>;
+  getSchedule?(scheduleId: string): Promise<ScheduleRecord | null>;
+  saveSchedule?(record: ScheduleRecord): Promise<ScheduleRecord>;
+  deleteSchedule?(scheduleId: string): Promise<boolean>;
+  listScheduleRuns?(
+    scheduleId: string,
+    options?: ListScheduleRunsOptions,
+  ): Promise<ScheduleRunRecord[]>;
+  appendScheduleRun?(run: ScheduleRunRecord): Promise<ScheduleRunRecord>;
+  updateScheduleRun?(run: ScheduleRunRecord): Promise<ScheduleRunRecord>;
+  appendOrCoalesceSkipScheduleRun?(
+    run: ScheduleRunRecord,
+    options?: { readonly replaceRunId?: string | undefined },
+  ): Promise<ScheduleRunRecord>;
+  markRunningScheduleRunsInterrupted?(
+    finishedAtMs: number,
+    reason?: string,
+  ): Promise<ScheduleRunRecord[]>;
   close(): Promise<void>;
 }
 
@@ -356,6 +377,62 @@ export class ExternalThreadRepository {
   readGroupMemory: GroupRoomStore["readGroupMemory"] = (id) => this.store.readGroupMemory(id);
   writeGroupMemory: GroupRoomStore["writeGroupMemory"] = (id, content) =>
     this.store.writeGroupMemory(id, content);
+
+  listSchedules(): Promise<ScheduleRecord[]> {
+    return this.store.listSchedules ? this.store.listSchedules() : Promise.resolve([]);
+  }
+
+  getSchedule(scheduleId: string): Promise<ScheduleRecord | null> {
+    return this.store.getSchedule ? this.store.getSchedule(scheduleId) : Promise.resolve(null);
+  }
+
+  saveSchedule(record: ScheduleRecord): Promise<ScheduleRecord> {
+    if (!this.store.saveSchedule) throw new Error("Thread Store cannot persist schedules");
+    return this.store.saveSchedule(record);
+  }
+
+  deleteSchedule(scheduleId: string): Promise<boolean> {
+    if (!this.store.deleteSchedule) return Promise.resolve(false);
+    return this.store.deleteSchedule(scheduleId);
+  }
+
+  listScheduleRuns(
+    scheduleId: string,
+    options?: ListScheduleRunsOptions,
+  ): Promise<ScheduleRunRecord[]> {
+    return this.store.listScheduleRuns
+      ? this.store.listScheduleRuns(scheduleId, options)
+      : Promise.resolve([]);
+  }
+
+  appendScheduleRun(run: ScheduleRunRecord): Promise<ScheduleRunRecord> {
+    if (!this.store.appendScheduleRun) throw new Error("Thread Store cannot persist schedule runs");
+    return this.store.appendScheduleRun(run);
+  }
+
+  updateScheduleRun(run: ScheduleRunRecord): Promise<ScheduleRunRecord> {
+    if (!this.store.updateScheduleRun) throw new Error("Thread Store cannot persist schedule runs");
+    return this.store.updateScheduleRun(run);
+  }
+
+  appendOrCoalesceSkipScheduleRun(
+    run: ScheduleRunRecord,
+    options?: { readonly replaceRunId?: string | undefined },
+  ): Promise<ScheduleRunRecord> {
+    if (!this.store.appendOrCoalesceSkipScheduleRun) {
+      throw new Error("Thread Store cannot persist schedule runs");
+    }
+    return this.store.appendOrCoalesceSkipScheduleRun(run, options);
+  }
+
+  markRunningScheduleRunsInterrupted(
+    finishedAtMs: number,
+    reason?: string,
+  ): Promise<ScheduleRunRecord[]> {
+    return this.store.markRunningScheduleRunsInterrupted
+      ? this.store.markRunningScheduleRunsInterrupted(finishedAtMs, reason)
+      : Promise.resolve([]);
+  }
 
   getPendingRoleInstructions(threadId: string): string | undefined {
     return this.store.getPendingRoleInstructions?.(threadId);
@@ -1275,6 +1352,8 @@ export function createExternalThreadRecordInput(input: {
   importSourceRef?: CreateProvisionalThreadInput["importSourceRef"];
   subagent?: CreateProvisionalThreadInput["subagent"];
   roleSnapshot?: CreateProvisionalThreadInput["roleSnapshot"];
+  scheduleRef?: CreateProvisionalThreadInput["scheduleRef"];
+  showInSidebar?: CreateProvisionalThreadInput["showInSidebar"];
   pendingInjectedText?: CreateProvisionalThreadInput["pendingInjectedText"];
 }): CreateProvisionalThreadInput {
   return {
@@ -1296,6 +1375,8 @@ export function createExternalThreadRecordInput(input: {
     ...(input.importSourceRef ? { importSourceRef: input.importSourceRef } : {}),
     ...(input.subagent ? { subagent: input.subagent } : {}),
     ...(input.roleSnapshot ? { roleSnapshot: input.roleSnapshot } : {}),
+    ...(input.scheduleRef ? { scheduleRef: input.scheduleRef } : {}),
+    ...(input.showInSidebar !== undefined ? { showInSidebar: input.showInSidebar } : {}),
     ...(input.pendingInjectedText ? { pendingInjectedText: input.pendingInjectedText } : {}),
   };
 }
@@ -1394,6 +1475,8 @@ export function externalThreadValue(input: {
     canAcceptDirectInput: record.subagent ? false : input.loaded === false ? null : true,
     historyMode: record.historyMode,
     ...(record.roleSnapshot ? { roleSnapshot: record.roleSnapshot } : {}),
+    ...(record.scheduleRef ? { scheduleRef: record.scheduleRef } : {}),
+    ...(record.showInSidebar !== undefined ? { showInSidebar: record.showInSidebar } : {}),
     isPinned: false,
     projectId: record.projectId ?? null,
     ...(record.projectlessWorkspace && !record.projectId

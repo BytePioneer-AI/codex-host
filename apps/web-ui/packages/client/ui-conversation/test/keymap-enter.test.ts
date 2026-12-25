@@ -1,360 +1,157 @@
-import {
-  $createParagraphNode,
-  $createTextNode,
-  $getRoot,
-  createEditor,
-  KEY_ARROW_DOWN_COMMAND,
-  KEY_ARROW_UP_COMMAND,
-  KEY_DOWN_COMMAND,
-  KEY_ENTER_COMMAND,
-} from "lexical";
-import { JSDOM } from "jsdom";
+// @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ArbitrateOutcome } from "../src/client/contract/draft-editor.ts";
-import {
-  registerComposerKeymap,
-  type ComposerKeymapHandlers,
-} from "../src/client/input/editor/keymap.ts";
+import { DraftEditorRuntime } from "../src/client/input/editor/runtime.ts";
+import { registerComposerKeymap } from "../src/client/input/editor/keymap.ts";
 
-function stubPointerCoarse(coarse: boolean): void {
-  vi.stubGlobal("window", {
-    matchMedia: (query: string) => ({
-      matches: query === "(pointer: coarse)" && coarse,
-    }),
+function setup(coarse = false, menu = false) {
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    matches: query === "(pointer: coarse)" && coarse,
+  }));
+  const root = document.createElement("div");
+  document.body.append(root);
+  const editor = new DraftEditorRuntime({
+    onUpdate: () => {},
+    openReference: () => false,
+    activeClaimToken: () => null,
+    lexicon: () => new Map(),
+    resolveLexicon: () => undefined,
   });
-}
-
-function createEnterEvent(overrides: Partial<KeyboardEvent> = {}): {
-  event: KeyboardEvent;
-  preventDefault: ReturnType<typeof vi.fn>;
-} {
-  const preventDefault = vi.fn();
-  const event = {
-    altKey: false,
-    ctrlKey: false,
-    metaKey: false,
-    shiftKey: false,
-    repeat: false,
-    isComposing: false,
-    keyCode: 13,
-    getModifierState: () => false,
-    preventDefault,
-    ...overrides,
-  } as unknown as KeyboardEvent;
-  return { event, preventDefault };
-}
-
-function createHandlers(
-  arbitrateOutcome: ArbitrateOutcome = "pass",
-  recallHistory: (direction: "older" | "newer") => boolean = () => false,
-): {
-  handlers: ComposerKeymapHandlers;
-  submit: ReturnType<typeof vi.fn>;
-  arbitrate: ReturnType<typeof vi.fn>;
-  recallHistory: ReturnType<typeof vi.fn>;
-} {
-  const submit = vi.fn();
-  const arbitrate = vi.fn(() => arbitrateOutcome);
-  const recall = vi.fn(recallHistory);
-  return {
-    handlers: {
-      arbitrate,
-      space: () => false,
-      dismissPopup: () => {},
-      recallHistory: recall,
-      canSubmit: () => true,
-      submit,
-      intakeFiles: () => {},
-      pasteText: () => {},
+  editor.setRootElement(root);
+  const sends: boolean[] = [];
+  const recalls: string[] = [];
+  const picks: string[] = [];
+  const suggestions: string[] = [];
+  registerComposerKeymap(editor, {
+    arbitrate: (key) => {
+      if (!menu) return "pass";
+      picks.push(key);
+      return "pick-highlighted";
     },
-    submit,
-    arbitrate,
-    recallHistory: recall,
-  };
-}
-
-describe("registerComposerKeymap Enter behavior", () => {
-  afterEach(() => {
-    vi.unstubAllGlobals();
+    suggestionKey: (key) => {
+      suggestions.push(key);
+      return true;
+    },
+    space: () => false,
+    dismissPopup: () => {},
+    canSubmit: () => true,
+    recallHistory: (direction) => {
+      recalls.push(direction);
+      return true;
+    },
+    submit: (accelerated) => sends.push(accelerated),
+    intakeFiles: () => {},
+    pasteText: () => {},
   });
-
-  it.each<{
-    label: string;
-    coarse: boolean;
-    eventOverrides?: Partial<KeyboardEvent>;
-    arbitrateOutcome?: ArbitrateOutcome;
-    expectedHandled: boolean;
-    expectedPrevented: boolean;
-    expectedSubmitArgs: [boolean] | null;
-  }>([
-    {
-      label: "coarse pointer plain Enter falls through to line break",
-      coarse: true,
-      expectedHandled: false,
-      expectedPrevented: false,
-      expectedSubmitArgs: null,
-    },
-    {
-      label: "coarse pointer Ctrl+Enter submits accelerated",
-      coarse: true,
-      eventOverrides: { ctrlKey: true },
-      expectedHandled: true,
-      expectedPrevented: true,
-      expectedSubmitArgs: [true],
-    },
-    {
-      label: "coarse pointer Cmd+Enter submits accelerated",
-      coarse: true,
-      eventOverrides: { metaKey: true },
-      expectedHandled: true,
-      expectedPrevented: true,
-      expectedSubmitArgs: [true],
-    },
-    {
-      label: "fine pointer plain Enter submits",
-      coarse: false,
-      expectedHandled: true,
-      expectedPrevented: true,
-      expectedSubmitArgs: [false],
-    },
-    {
-      label: "coarse pointer IME composition Enter is left to browser",
-      coarse: true,
-      eventOverrides: { isComposing: true },
-      expectedHandled: true,
-      expectedPrevented: false,
-      expectedSubmitArgs: null,
-    },
-    {
-      label: "fine pointer IME composition Enter is left to browser",
-      coarse: false,
-      eventOverrides: { isComposing: true },
-      expectedHandled: true,
-      expectedPrevented: false,
-      expectedSubmitArgs: null,
-    },
-    {
-      label: "coarse pointer menu arbitration consumes Enter",
-      coarse: true,
-      arbitrateOutcome: "pick-highlighted",
-      expectedHandled: true,
-      expectedPrevented: true,
-      expectedSubmitArgs: null,
-    },
-    {
-      label: "fine pointer menu arbitration consumes Enter",
-      coarse: false,
-      arbitrateOutcome: "pick-highlighted",
-      expectedHandled: true,
-      expectedPrevented: true,
-      expectedSubmitArgs: null,
-    },
-  ])(
-    "$label",
-    ({
-      coarse,
-      eventOverrides,
-      arbitrateOutcome,
-      expectedHandled,
-      expectedPrevented,
-      expectedSubmitArgs,
-    }) => {
-      stubPointerCoarse(coarse);
-      const editor = createEditor({
-        namespace: "test-composer-keymap",
-        onError: (error) => {
-          throw error;
-        },
-      });
-      const { handlers, submit, arbitrate } = createHandlers(arbitrateOutcome);
-      const unregister = registerComposerKeymap(editor, handlers);
-
-      try {
-        const { event, preventDefault } = createEnterEvent(eventOverrides);
-        const handled = editor.dispatchCommand(KEY_ENTER_COMMAND, event);
-
-        expect(handled).toBe(expectedHandled);
-        expect(preventDefault).toHaveBeenCalledTimes(expectedPrevented ? 1 : 0);
-        if (expectedSubmitArgs === null) {
-          expect(submit).not.toHaveBeenCalled();
-        } else {
-          expect(submit).toHaveBeenCalledTimes(1);
-          expect(submit).toHaveBeenCalledWith(...expectedSubmitArgs);
-        }
-        if (arbitrateOutcome !== undefined) {
-          expect(arbitrate).toHaveBeenCalledWith("enter", false);
-        }
-      } finally {
-        unregister();
-      }
-    },
-  );
-});
-
-describe("registerComposerKeymap history recall and Apple Home/End", () => {
-  afterEach(() => {
-    vi.unstubAllGlobals();
-  });
-
-  function setupDomEditor(initialText: string, caretOffset: number) {
-    const dom = new JSDOM('<div id="root" contenteditable="true"></div>', {
-      url: "http://localhost",
-    });
-    vi.stubGlobal("window", dom.window);
-    vi.stubGlobal("document", dom.window.document);
-    vi.stubGlobal("Node", dom.window.Node);
-    vi.stubGlobal("HTMLElement", dom.window.HTMLElement);
-    vi.stubGlobal("Element", dom.window.Element);
-    vi.stubGlobal("Range", dom.window.Range);
-    vi.stubGlobal("Text", dom.window.Text);
-    vi.stubGlobal("MutationObserver", dom.window.MutationObserver);
-    vi.stubGlobal("getSelection", dom.window.getSelection.bind(dom.window));
-    vi.stubGlobal("getComputedStyle", dom.window.getComputedStyle.bind(dom.window));
-    const root = dom.window.document.getElementById("root") as HTMLDivElement;
-    const editor = createEditor({
-      namespace: "test-keymap-history",
-      onError: (error) => {
-        throw error;
-      },
-    });
-    editor.setRootElement(root);
-    editor.update(
-      () => {
-        const rootNode = $getRoot();
-        rootNode.clear();
-        const paragraph = $createParagraphNode();
-        if (initialText !== "") paragraph.append($createTextNode(initialText));
-        rootNode.append(paragraph);
-        if (initialText !== "") {
-          const textNode = paragraph.getFirstChild();
-          if (textNode !== null && "select" in textNode && typeof textNode.select === "function") {
-            textNode.select(caretOffset, caretOffset);
-          }
-        } else {
-          paragraph.selectEnd();
-        }
-      },
-      { discrete: true },
-    );
-    const selection = dom.window.document.getSelection()!;
-    const range = dom.window.document.createRange();
-    if (initialText === "") {
-      const p = root.firstChild ?? root;
-      range.setStart(p, 0);
-      range.collapse(true);
-    } else {
-      const walker = dom.window.document.createTreeWalker(root, dom.window.NodeFilter.SHOW_TEXT);
-      const textNode = walker.nextNode()!;
-      range.setStart(textNode, caretOffset);
-      range.collapse(true);
-    }
-    selection.removeAllRanges();
-    selection.addRange(range);
-    return { dom, root, editor, selection };
+  function press(key: string, init: KeyboardEventInit = {}) {
+    const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init });
+    root.dispatchEvent(event);
+    return event.defaultPrevented;
   }
+  return { editor, root, press, sends, recalls, picks, suggestions };
+}
 
-  it("recalls older/newer prompts on ArrowUp/ArrowDown only when caret is at draft end and not composing", () => {
-    const { editor } = setupDomEditor("hello", 5);
-    const { handlers, recallHistory } = createHandlers("pass", () => true);
-    const unregister = registerComposerKeymap(editor, handlers);
+describe("composer keyboard", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    document.body.replaceChildren();
+  });
 
+  it.each([false, true])("routes Enter and modified Enter (coarse: %s)", (coarse) => {
+    const { editor, press, sends } = setup(coarse);
     try {
-      const up = createEnterEvent({ key: "ArrowUp", keyCode: 38 });
-      expect(editor.dispatchCommand(KEY_ARROW_UP_COMMAND, up.event)).toBe(true);
-      expect(recallHistory).toHaveBeenCalledWith("older");
-      expect(up.preventDefault).toHaveBeenCalledTimes(1);
-
-      const down = createEnterEvent({ key: "ArrowDown", keyCode: 40 });
-      expect(editor.dispatchCommand(KEY_ARROW_DOWN_COMMAND, down.event)).toBe(true);
-      expect(recallHistory).toHaveBeenCalledWith("newer");
-      expect(down.preventDefault).toHaveBeenCalledTimes(1);
-
-      // IME composition blocks history recall.
-      recallHistory.mockClear();
-      const imeUp = createEnterEvent({ key: "ArrowUp", keyCode: 229, isComposing: true });
-      expect(editor.dispatchCommand(KEY_ARROW_UP_COMMAND, imeUp.event)).toBe(false);
-      expect(recallHistory).not.toHaveBeenCalled();
-
-      // Modifier keys block history recall.
-      const shiftUp = createEnterEvent({ key: "ArrowUp", keyCode: 38, shiftKey: true });
-      expect(editor.dispatchCommand(KEY_ARROW_UP_COMMAND, shiftUp.event)).toBe(false);
-      expect(recallHistory).not.toHaveBeenCalled();
+      expect(press("Enter", { isComposing: true })).toBe(false);
+      expect(press("Enter", { altKey: true })).toBe(false);
+      expect(press("Enter", { shiftKey: true })).toBe(true);
+      expect(editor.detectText).toBe("\n");
+      expect(press("Enter")).toBe(true);
+      expect(editor.detectText).toBe(coarse ? "\n\n" : "\n");
+      expect(press("Enter", { ctrlKey: true })).toBe(true);
+      expect(press("Enter", { metaKey: true })).toBe(true);
+      expect(press("Enter", { ctrlKey: true, repeat: true })).toBe(true);
+      expect(sends).toEqual(coarse ? [true, true] : [false, true, true]);
     } finally {
-      unregister();
+      editor.dispose();
     }
   });
 
-  it("does not recall history when caret is in the middle of the draft", () => {
-    const { editor } = setupDomEditor("hello", 2);
-    const { handlers, recallHistory } = createHandlers("pass", () => true);
-    const unregister = registerComposerKeymap(editor, handlers);
-
+  it.each([false, true])("arbitrates the menu before Enter (coarse: %s)", (coarse) => {
+    const { editor, press, picks, sends } = setup(coarse, true);
     try {
-      const up = createEnterEvent({ key: "ArrowUp", keyCode: 38 });
-      expect(editor.dispatchCommand(KEY_ARROW_UP_COMMAND, up.event)).toBe(false);
-      expect(recallHistory).not.toHaveBeenCalled();
-      expect(up.preventDefault).not.toHaveBeenCalled();
+      expect(press("Enter")).toBe(true);
+      expect(press("Tab", { shiftKey: true })).toBe(true);
+      expect(picks).toEqual(["enter", "tabBack"]);
+      expect(sends).toEqual([]);
+      expect(editor.detectText).toBe("");
     } finally {
-      unregister();
+      editor.dispose();
     }
   });
 
-  it("maps Home/End to visual line boundary on Apple platforms unless composing or modified", () => {
-    vi.stubGlobal("navigator", { platform: "MacIntel" });
-    const { editor, selection } = setupDomEditor("hello world", 5);
+  it("routes unmodified Tab and Escape to inline suggestions when the menu passes", () => {
+    const { editor, press, suggestions } = setup(false, false);
+    try {
+      expect(press("Tab")).toBe(true);
+      expect(press("Escape")).toBe(true);
+      expect(press("Tab", { shiftKey: true })).toBe(false);
+      expect(press("Tab", { isComposing: true })).toBe(false);
+      expect(suggestions).toEqual(["Tab", "Escape"]);
+    } finally {
+      editor.dispose();
+    }
+  });
+
+  it("recalls prompts only at the live draft end, outside composition and without modifiers", () => {
+    const { editor, root, press, recalls } = setup();
+    try {
+      editor.setDraft("hello");
+      const text = root.querySelector("p")!.firstChild!;
+      document.getSelection()!.collapse(text, 5);
+      expect(press("ArrowUp")).toBe(true);
+      expect(press("ArrowDown")).toBe(true);
+      expect(press("ArrowUp", { isComposing: true })).toBe(false);
+      expect(press("ArrowUp", { shiftKey: true })).toBe(false);
+      document.getSelection()!.collapse(text, 2);
+      expect(press("ArrowUp")).toBe(false);
+      expect(recalls).toEqual(["older", "newer"]);
+    } finally {
+      editor.dispose();
+    }
+  });
+
+  it("moves to visual line boundaries only on Apple platforms", () => {
+    const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    const { editor, press } = setup();
     const modify = vi.fn();
-    (selection as unknown as { modify: typeof modify }).modify = modify;
-    const { handlers } = createHandlers("pass");
-    const unregister = registerComposerKeymap(editor, handlers);
-
+    document.getSelection()!.modify = modify;
     try {
-      const home = createEnterEvent({ key: "Home", keyCode: 36 });
-      expect(editor.dispatchCommand(KEY_DOWN_COMMAND, home.event)).toBe(true);
-      expect(home.preventDefault).toHaveBeenCalledTimes(1);
-      expect(modify).toHaveBeenCalledWith("move", "backward", "lineboundary");
-
-      const shiftEnd = createEnterEvent({ key: "End", keyCode: 35, shiftKey: true });
-      expect(editor.dispatchCommand(KEY_DOWN_COMMAND, shiftEnd.event)).toBe(true);
-      expect(shiftEnd.preventDefault).toHaveBeenCalledTimes(1);
-      expect(modify).toHaveBeenCalledWith("extend", "forward", "lineboundary");
-
-      // IME composition leaves Home/End untouched.
-      modify.mockClear();
-      const imeHome = createEnterEvent({ key: "Home", keyCode: 229, isComposing: true });
-      editor.dispatchCommand(KEY_DOWN_COMMAND, imeHome.event);
-      expect(imeHome.preventDefault).not.toHaveBeenCalled();
-      expect(modify).not.toHaveBeenCalled();
-
-      // Non-Apple platforms leave Home/End to the browser.
-      vi.stubGlobal("navigator", { platform: "Win32" });
-      const winEnd = createEnterEvent({ key: "End", keyCode: 35 });
-      editor.dispatchCommand(KEY_DOWN_COMMAND, winEnd.event);
-      expect(winEnd.preventDefault).not.toHaveBeenCalled();
-      expect(modify).not.toHaveBeenCalled();
+      expect(press("Home")).toBe(true);
+      expect(press("End", { shiftKey: true })).toBe(true);
+      expect(press("Home", { isComposing: true })).toBe(false);
+      platform.mockReturnValue("Win32");
+      expect(press("End")).toBe(false);
+      expect(modify.mock.calls).toEqual([
+        ["move", "backward", "lineboundary"],
+        ["extend", "forward", "lineboundary"],
+      ]);
     } finally {
-      unregister();
+      editor.dispose();
     }
   });
 
-  it("clears data-composer-composing on compositionend without scheduling an extra editor update", async () => {
-    const { dom, root, editor } = setupDomEditor("hello", 5);
-    const { handlers } = createHandlers("pass");
-    const unregister = registerComposerKeymap(editor, handlers);
-    const updateSpy = vi.spyOn(editor, "update");
-
+  it("clears the composition flag without changing the draft and guards late Safari Enter", () => {
+    const { editor, root, press, sends } = setup();
     try {
-      root.dispatchEvent(new dom.window.Event("compositionstart"));
+      const before = editor.projection;
+      root.dispatchEvent(new CompositionEvent("compositionstart"));
       expect(root.hasAttribute("data-composer-composing")).toBe(true);
-
-      updateSpy.mockClear();
-      root.dispatchEvent(new dom.window.Event("compositionend"));
-      await Promise.resolve();
-
+      root.dispatchEvent(new CompositionEvent("compositionend"));
       expect(root.hasAttribute("data-composer-composing")).toBe(false);
-      expect(updateSpy).not.toHaveBeenCalled();
+      expect(press("Enter")).toBe(false);
+      expect(sends).toEqual([]);
+      expect(editor.projection).toBe(before);
     } finally {
-      updateSpy.mockRestore();
-      unregister();
+      editor.dispose();
     }
   });
 });

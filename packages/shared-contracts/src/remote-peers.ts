@@ -230,6 +230,7 @@ export const remotePeerSummarySchema = z.object({
   supportsPeerPairing: z.boolean().optional(),
   supportsSshPeerPairing: z.boolean().optional(),
   supportsSelfUpdate: z.boolean().optional(),
+  supportsProjectlessWorkspaces: z.boolean().optional(),
   supportsRelayV2: z.boolean().optional(),
   /** Omitted when either side's node mapping is unknown. */
   pairedBack: z.boolean().optional(),
@@ -270,6 +271,7 @@ export const remotePeerUpgradeResultSchema = z.object({
 export type RemotePeerUpgradeResult = z.infer<typeof remotePeerUpgradeResultSchema>;
 
 export const remotePeerListResultSchema = z.object({
+  localNodeId: remotePeerNodeIdSchema.optional(),
   localHostname: z.string().max(255).optional(),
   localDefaultHostname: z.string().max(255).optional(),
   localCustomName: z.string().max(120).nullable().optional(),
@@ -561,8 +563,13 @@ export const remotePeerCapabilitiesSchema = z.object({
   groupSharedMemoryMaxBytes: z.literal(1).optional(),
   /** Peer supports per-room `avatar` in `codexhost/groups/create` and `codexhost/groups/update`. */
   groupRoomAvatar: z.literal(1).optional(),
+  /** Peer supports `codexhost/schedules/*` RPCs and `schedules-changed` realtime events. */
+  schedules: z.literal(1).optional(),
   /** GET/POST /api/peer/v1/update are available for authenticated remote self-update. */
   selfUpdate: z.literal(1).optional(),
+  /** The Peer Host's `thread/start` accepts `projectlessWorkspace`, so a remote draft can start
+   * without a registered project; the Peer allocates the directory without registering it. */
+  projectlessWorkspaces: z.literal(1).optional(),
   /** WS /api/peer/v1/port-forward is available for controlled loopback TCP forwarding. */
   portForward: z.literal(1).optional(),
   /** Host supports Relay v2 tunneling, Relay v2 shareOrigins, and one-click Relay v2 migration. */

@@ -21,11 +21,9 @@ import {
   DEFAULT_HISTORY_SUBSESSIONS_LIMIT,
   selectVisibleSubsessions,
 } from "../src/client/groups/GroupSubsessionsMenu.tsx";
-import {
-  en as groupsEn,
-  zh as groupsZh,
-  type GroupsLocaleKey,
-} from "../src/client/groups/locales.ts";
+import groupsEn from "../src/client/groups/locales/en.json";
+import groupsZh from "../src/client/groups/locales/zh.json";
+import { type GroupsLocaleKey } from "../src/client/groups/locales.ts";
 import { GroupStore } from "../src/client/groups/store.ts";
 
 function makeRoom(

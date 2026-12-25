@@ -1,0 +1,17 @@
+{
+  "charts": "圖表",
+  "conditionalFormatting": "條件格式",
+  "encoding": "無法識別此文字檔案的編碼。請另存為 UTF-8 或帶 BOM 的 UTF-16 後重試。",
+  "featureSeparator": "、",
+  "formulaWarning": "此工作簿包含公式，顯示結果可能缺失或不準確。",
+  "images": "圖片",
+  "invalid": "無法開啟此表格。請檢查檔案格式、內容或密碼保護。",
+  "language": "zh-TW",
+  "loading": "檔案渲染中...",
+  "retry": "重試",
+  "shapes": "形狀",
+  "timeout": "開啟表格逾時。請縮小檔案後重試。",
+  "title": "表格",
+  "tooLarge": "此表格超過預覽大小限制。",
+  "unsupportedNotice": "當前預覽不支援此工作簿中的{features}。請使用系統應用程式開啟，以獲得完整體驗。"
+}

@@ -25,6 +25,7 @@ import {
 import { isGroupMethod } from "./group-room-requests.js";
 import { isModelPriceOverridesMethod } from "./model-price-overrides-file.js";
 import { isRoleMethod } from "./roles-host.js";
+import { isScheduleMethod } from "./schedule-requests.js";
 
 /** True for single-chat worktree RPC methods routed to `handleClientRequest`. */
 export function isWorktreeDesktopMethod(method: string): boolean {
@@ -63,6 +64,7 @@ export function isExternalOnlyDesktopMethod(method: string): boolean {
     isModelPriceOverridesMethod(method) ||
     isRoleMethod(method) ||
     isGroupMethod(method) ||
+    isScheduleMethod(method) ||
     isHostExtensionManagementMethod(method) ||
     isStorageRpcMethod(method)
   );

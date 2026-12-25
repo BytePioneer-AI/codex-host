@@ -89,6 +89,7 @@ import type {
   WebAccessState,
   WebBackgroundState,
   WebFileDiff,
+  WebRelaySelfUpdateResult,
   WebRelayState,
   WebRelayV2Node,
   WebTailscaleState,
@@ -137,7 +138,7 @@ export class ApiError extends Error {
 async function call<T>(
   method: string,
   args: Record<string, unknown>,
-  options?: { readonly signal?: AbortSignal },
+  options?: { readonly signal?: AbortSignal; readonly keepalive?: boolean },
 ): Promise<T> {
   const response = await fetch(`api/${method}`, {
     method: "POST",
@@ -150,6 +151,7 @@ async function call<T>(
       payload: { args },
     }),
     ...(options?.signal ? { signal: options.signal } : {}),
+    ...(options?.keepalive ? { keepalive: true } : {}),
   });
   if (!response.ok) throw new Error(`HTTP ${String(response.status)}`);
   const envelope = (await response.json()) as {
@@ -163,6 +165,13 @@ async function call<T>(
   }
   return envelope.result.value;
 }
+
+export const realtimeVoiceApi = {
+  start: (sessionId: string, voiceSessionId: string, sdp: string) =>
+    call<{ sdp: string }>("codexhost/realtimeVoice/start", { sessionId, voiceSessionId, sdp }),
+  stop: (sessionId: string, voiceSessionId: string) =>
+    call("codexhost/realtimeVoice/stop", { sessionId, voiceSessionId }, { keepalive: true }),
+};
 
 export class HostRpcError extends Error {
   constructor(
@@ -211,10 +220,13 @@ async function callHostRpc<T>(
   return reply.result as T;
 }
 
-export async function checkHostUpdate(signal: AbortSignal): Promise<UpdateCheckResult> {
+export async function checkHostUpdate(
+  signal: AbortSignal,
+  options?: { readonly force?: boolean },
+): Promise<UpdateCheckResult> {
   return callHostRpc<UpdateCheckResult>(
     "codexhost/update/check",
-    {},
+    options?.force ? { force: true } : {},
     signal,
     "Update check failed",
   );
@@ -727,6 +739,8 @@ export const accessTokenApi = {
     call<WebRelayState>("codexhost/relaySet", { enabled, ...compactRelaySettings(settings) }),
   probeRelayNodes: async (): Promise<WebRelayV2Node[]> =>
     call<WebRelayV2Node[]>("codexhost/relayProbeV2Nodes", {}),
+  updateSelfHostedRelay: async (): Promise<WebRelaySelfUpdateResult> =>
+    call<WebRelaySelfUpdateResult>("codexhost/relayUpdateSelfHosted", {}),
   migrateToV2: async (params: RelayMigrateToV2Params = {}): Promise<RelayMigrateToV2Result> =>
     call<RelayMigrateToV2Result>(
       RELAY_MIGRATE_TO_V2_METHOD,
@@ -758,9 +772,14 @@ export const accessTokenApi = {
 };
 
 export const pushApi = {
-  config: () => call<{ publicKey: string; subscriptions: number }>("codexhost/pushConfig", {}),
-  subscribe: (subscription: PushSubscriptionJSON) =>
+  config: (endpoint?: string) =>
+    call<{ publicKey: string; subscriptions: number; muteChildSessions: boolean }>(
+      "codexhost/pushConfig",
+      { endpoint },
+    ),
+  subscribe: (subscription: PushSubscriptionJSON, muteChildSessions?: boolean) =>
     call<{ subscribed: boolean }>("codexhost/pushSubscribe", {
+      muteChildSessions,
       subscription,
       userAgent: navigator.userAgent,
     }),

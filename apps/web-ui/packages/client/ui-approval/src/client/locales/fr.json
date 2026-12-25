@@ -1,0 +1,13 @@
+{
+  "allowOnce": "Autoriser une fois",
+  "categoryFiles": "Modifier des fichiers",
+  "categoryPermission": "Demande d’autorisation",
+  "categoryTerminal": "Terminal",
+  "collapse": "Réduire",
+  "detail.aria": "Détails d’approbation",
+  "escalation": "Autoriser l’exécution de {toolName} ?",
+  "expand": "Développer",
+  "moreOptions": "Options d’approbation",
+  "reject": "Refuser",
+  "waiting": "En attente d’approbation"
+}

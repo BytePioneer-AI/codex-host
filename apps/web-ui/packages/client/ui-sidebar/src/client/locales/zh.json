@@ -1,0 +1,14 @@
+{
+  "history.back": "后退",
+  "history.forward": "前进",
+  "panels.customizeHeading": "在侧边栏显示",
+  "panels.label": "全局面板",
+  "panels.settings.description": "拖动手柄排序，点击名称显示或隐藏。",
+  "panels.settings.reorder": "拖动调整「{label}」的顺序",
+  "panels.settings.reset": "重置默认",
+  "panels.settings.title": "侧边栏导航入口",
+  "session.new": "新会话",
+  "session.new.label": "新建会话",
+  "toggle.collapse": "收起侧边栏",
+  "toggle.open": "打开侧边栏"
+}

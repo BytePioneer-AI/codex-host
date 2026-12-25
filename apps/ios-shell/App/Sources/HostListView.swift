@@ -14,14 +14,14 @@ struct HostListView: View {
             Group {
                 if appState.hosts.isEmpty {
                     ContentUnavailableView {
-                        Label("No Paired Computers", systemImage: "desktopcomputer")
+                        Label(L10n.HostList.emptyTitle, systemImage: "desktopcomputer")
                     } description: {
-                        Text("Scan a pairing QR code from codexhost on your computer, or enter its address and token manually.")
+                        Text(L10n.HostList.emptyDescription)
                     } actions: {
                         Button {
                             appState.presentPairNewHost()
                         } label: {
-                            Label("Pair Computer", systemImage: "qrcode.viewfinder")
+                            Label(L10n.HostList.addComputer, systemImage: "qrcode.viewfinder")
                         }
                         .buttonStyle(.borderedProminent)
                     }
@@ -38,12 +38,12 @@ struct HostListView: View {
                                 Button(role: .destructive) {
                                     hostToDelete = host
                                 } label: {
-                                    Label("Delete", systemImage: "trash")
+                                    Label(L10n.Common.delete, systemImage: "trash")
                                 }
                                 Button {
                                     beginRename(host)
                                 } label: {
-                                    Label("Rename", systemImage: "pencil")
+                                    Label(L10n.Common.rename, systemImage: "pencil")
                                 }
                                 .tint(.blue)
                             }
@@ -51,12 +51,12 @@ struct HostListView: View {
                                 Button {
                                     beginRename(host)
                                 } label: {
-                                    Label("Rename", systemImage: "pencil")
+                                    Label(L10n.Common.rename, systemImage: "pencil")
                                 }
                                 Button(role: .destructive) {
                                     hostToDelete = host
                                 } label: {
-                                    Label("Delete", systemImage: "trash")
+                                    Label(L10n.Common.delete, systemImage: "trash")
                                 }
                             }
                         }
@@ -66,44 +66,53 @@ struct HostListView: View {
             }
             .navigationTitle("codexhost")
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button {
+                        appState.isShowingNotificationSettings = true
+                    } label: {
+                        Image(systemName: "bell")
+                    }
+                    .accessibilityLabel(L10n.HostList.notifications)
+
                     Button {
                         appState.presentPairNewHost()
                     } label: {
                         Image(systemName: "plus")
                     }
-                    .accessibilityLabel("Pair Computer")
+                    .accessibilityLabel(L10n.HostList.addComputer)
                 }
             }
-            .alert("Rename Computer", isPresented: Binding(
+            .alert(L10n.HostList.renameTitle, isPresented: Binding(
                 get: { hostToRename != nil },
                 set: { if !$0 { hostToRename = nil } }
             )) {
-                TextField("Name", text: $renameDraft)
-                Button("Save") {
+                TextField(L10n.HostList.renamePlaceholder, text: $renameDraft)
+                Button(L10n.Common.save) {
                     if let target = hostToRename {
                         try? appState.renameHost(id: target.id, name: renameDraft)
                     }
                     hostToRename = nil
                 }
-                Button("Cancel", role: .cancel) {
+                Button(L10n.Common.cancel, role: .cancel) {
                     hostToRename = nil
                 }
             }
-            .alert("Couldn’t Remove Computer", isPresented: $deleteFailed) {
-                Button("OK", role: .cancel) {}
+            .alert(L10n.HostList.deleteFailedTitle, isPresented: $deleteFailed) {
+                Button(L10n.Common.ok, role: .cancel) {}
             } message: {
-                Text("Some data could not be removed. The computer is still listed so you can try again.")
+                Text(L10n.HostList.deleteFailedMessage)
             }
             .confirmationDialog(
-                "Remove \(hostToDelete?.name ?? "computer")?",
+                L10n.HostList.deleteConfirmTitle(
+                    name: hostToDelete?.name ?? L10n.HostList.deleteFallbackName
+                ),
                 isPresented: Binding(
                     get: { hostToDelete != nil },
                     set: { if !$0 { hostToDelete = nil } }
                 ),
                 titleVisibility: .visible
             ) {
-                Button("Delete Computer & Clear Data", role: .destructive) {
+                Button(L10n.HostList.deleteConfirmAction, role: .destructive) {
                     if let target = hostToDelete {
                         Task {
                             do {
@@ -115,11 +124,11 @@ struct HostListView: View {
                     }
                     hostToDelete = nil
                 }
-                Button("Cancel", role: .cancel) {
+                Button(L10n.Common.cancel, role: .cancel) {
                     hostToDelete = nil
                 }
             } message: {
-                Text("This deletes the saved access token from Keychain and wipes this computer's isolated browser storage.")
+                Text(L10n.HostList.deleteConfirmMessage)
             }
         }
     }
@@ -131,6 +140,14 @@ struct HostListView: View {
 }
 
 struct HostRowView: View {
+    private static let lastOpenedFormatter: RelativeDateTimeFormatter = {
+        let formatter = RelativeDateTimeFormatter()
+        formatter.locale = .autoupdatingCurrent
+        formatter.unitsStyle = .full
+        formatter.dateTimeStyle = .named
+        return formatter
+    }()
+
     let host: HostProfile
 
     var body: some View {
@@ -141,7 +158,7 @@ struct HostRowView: View {
                     .lineLimit(1)
                 Spacer(minLength: 8)
                 if let lastOpenedAt = host.lastOpenedAt {
-                    Text(lastOpenedAt, style: .relative)
+                    Text(Self.lastOpenedFormatter.localizedString(for: lastOpenedAt, relativeTo: Date()))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -167,7 +184,7 @@ struct TransportSecurityBadge: View {
 
     var body: some View {
         let level = TransportSecurity.classify(origin)
-        let label = TransportSecurity.badgeLabel(for: origin, isRelayV2: isRelayV2)
+        let label = localizedLabel(for: level, isRelayV2: isRelayV2)
 
         HStack(spacing: 4) {
             Image(systemName: iconName(for: level))
@@ -179,6 +196,17 @@ struct TransportSecurityBadge: View {
         .padding(.horizontal, 7)
         .padding(.vertical, 3)
         .background(tintColor(for: level).opacity(0.12), in: Capsule())
+    }
+
+    private func localizedLabel(for level: TransportSecurityLevel, isRelayV2: Bool) -> String {
+        switch level {
+        case .https:
+            return isRelayV2 ? L10n.Transport.relayHttps : L10n.Transport.https
+        case .localUnencryptedHttp:
+            return L10n.Transport.localHttp
+        case .publicUnencryptedHttp:
+            return L10n.Transport.publicHttp
+        }
     }
 
     private func iconName(for level: TransportSecurityLevel) -> String {

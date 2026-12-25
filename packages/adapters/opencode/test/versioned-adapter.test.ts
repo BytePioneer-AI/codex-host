@@ -39,6 +39,66 @@ describe("OpenCode plugin version routing", () => {
     await adapter.close();
   });
 
+  it("caches ready inspections per cwd, deduplicates in-flight probes, refreshes on demand, and clears on close", async () => {
+    vi.mocked(detectOpenCode).mockResolvedValue({ major: 2, executable: "/test/v2" });
+    const ready = (modelId: string) => ({
+      status: "ready" as const,
+      catalog: harnessModelCatalogSchema.parse({
+        models: [{ ref: { id: modelId }, label: modelId }],
+        defaultModel: { id: modelId },
+        thinkingOptions: [],
+      }),
+      capabilities: {
+        configuration: {
+          selectModel: true,
+          selectThinkingOption: false,
+          selectPermissionMode: true,
+          permissionModeScope: "live" as const,
+        },
+        history: { fork: false, forkAcrossCwd: false, rollbackLastTurn: false },
+      },
+    });
+    const gate = Promise.withResolvers<ReturnType<typeof ready>>();
+    let inspectCalls = 0;
+    const modern = vi.spyOn(V2Adapter.prototype, "inspect").mockImplementation(async (input) => {
+      inspectCalls += 1;
+      if (inspectCalls === 1) return gate.promise;
+      return ready(input?.cwd === "/repo-b" ? "model-b" : "model-refreshed");
+    });
+    const close2 = vi.spyOn(V2Adapter.prototype, "close").mockResolvedValue();
+
+    const adapter = new OpenCodeAdapter();
+    // Concurrent inspections for the same cwd share one in-flight probe.
+    const firstA = adapter.inspect({ cwd: "/repo-a" });
+    const secondA = adapter.inspect({ cwd: "/repo-a" });
+    gate.resolve(ready("model-a"));
+    const [res1, res2] = await Promise.all([firstA, secondA]);
+    expect(res1).toEqual(res2);
+    expect(modern).toHaveBeenCalledTimes(1);
+    expect(close2).toHaveBeenCalledTimes(1);
+
+    // Subsequent read for /repo-a hits cache without spawning another adapter.
+    const cachedA = await adapter.inspect({ cwd: "/repo-a" });
+    expect(cachedA).toEqual(res1);
+    expect(modern).toHaveBeenCalledTimes(1);
+
+    // Distinct cwd probes independently and caches separately.
+    const resB = await adapter.inspect({ cwd: "/repo-b" });
+    expect(resB.status === "ready" && resB.catalog.models[0]?.ref.id).toBe("model-b");
+    expect(modern).toHaveBeenCalledTimes(2);
+
+    // refresh: true bypasses and replaces cached inspections.
+    const refreshedA = await adapter.inspect({ cwd: "/repo-a", refresh: true });
+    expect(refreshedA.status === "ready" && refreshedA.catalog.models[0]?.ref.id).toBe(
+      "model-refreshed",
+    );
+    expect(modern).toHaveBeenCalledTimes(3);
+
+    await adapter.close();
+    const afterClose = await adapter.inspect({ cwd: "/repo-a" });
+    expect(afterClose.status).toBe("error");
+  });
+
   it.each([1, 2] as const)(
     "does not migrate a saved Session when CLI v%s is selected",
     async (major) => {

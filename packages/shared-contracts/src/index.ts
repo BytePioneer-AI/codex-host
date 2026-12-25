@@ -1,6 +1,7 @@
 export * from "./client-channel.js";
 export * from "./state-vector.js";
 export * from "./native-codex-goal.js";
+export * from "./composer-suggestion.js";
 export * from "./thread-catalog.js";
 export * from "./thread-link.js";
 export * from "./related-threads.js";
@@ -41,6 +42,7 @@ export * from "./usage-statistics.js";
 export * from "./thread-prewarm.js";
 export * from "./thread-questions.js";
 export {
+  COMPOSER_SUGGESTION_EVENT,
   THREAD_HANDOFF_METHOD,
   WEB_ACTIVE_TURN_PROJECTION,
   WEB_CONNECT_DEVICES_ALLOWED_METHODS,
@@ -49,6 +51,8 @@ export {
   WEB_HANDOFF_PROJECTION,
   WEB_OPEN_METHOD,
   WEB_THREAD_PROGRESS_PROJECTION,
+  WEB_REALTIME_TRANSCRIPT_PROJECTION,
+  type WebRealtimeTranscriptProjection,
   webToolOutputPreviews,
   type WebConnectDevicesAllowedMethod,
   type WebToolOutputPreview,
@@ -185,6 +189,8 @@ export {
   type SanitizeGroupAttachmentFilenameOptions,
 } from "./group-chat-pure.js";
 export * from "./group-chat.js";
+export * from "./schedules-pure.js";
+export * from "./schedules.js";
 export * from "./web.js";
 export * from "./web-git.js";
 export * from "./workspace-content-search.js";
@@ -559,10 +565,14 @@ export {
   UPDATE_SEMVER_PATTERN,
   updateBackgroundDownloadSchema,
   updateBackgroundPhaseSchema,
+  updateCheckParamsSchema,
   updateCheckResultSchema,
   updateEmptyParamsSchema,
   updateInstallationSchema,
   updatePhaseSchema,
+  updateReleaseHistoryEntrySchema,
+  updateReleaseHistoryParamsSchema,
+  updateReleaseHistoryResultSchema,
   updateSemanticVersionSchema,
   updateStartResultSchema,
   npmDownloadProgressSchema,
@@ -574,9 +584,13 @@ export {
 export type {
   UpdateBackgroundDownload,
   UpdateBackgroundPhase,
+  UpdateCheckParams,
   UpdateCheckResult,
   UpdateInstallation,
   UpdatePhase,
+  UpdateReleaseHistoryEntry,
+  UpdateReleaseHistoryParams,
+  UpdateReleaseHistoryResult,
   UpdateStartResult,
   UpdateStatus,
   UpdateStatusResult,
@@ -732,6 +746,7 @@ export {
   remoteSessionOperationSchema,
   remoteSessionRequestBytes,
   REMOTE_CONTROLLER_REQUEST_MAX_BYTES,
+  REMOTE_PROJECTLESS_PROMPT_HINT_MAX_LENGTH,
   REMOTE_IDENTITY_MAX_LENGTH,
   type RemoteDeliveryReply,
   type RemoteQueueSnapshot,

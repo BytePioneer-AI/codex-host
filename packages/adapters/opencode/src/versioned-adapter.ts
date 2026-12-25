@@ -38,6 +38,8 @@ export class OpenCodeAdapter implements HarnessAdapter {
   readonly harnessId = harnessId;
   readonly commandCatalog = openCodeCommandCatalog;
   readonly #inspectedModels = new Map<string, OpenCodeModelCatalogSnapshot>();
+  readonly #inspectionCache = new Map<string, HarnessInspection>();
+  readonly #inspectionInFlight = new Map<string, Promise<HarnessInspection>>();
   readonly normalizeStoredModelRef: NonNullable<HarnessAdapter["normalizeStoredModelRef"]> = (
     ref,
     catalog,
@@ -152,6 +154,8 @@ export class OpenCodeAdapter implements HarnessAdapter {
         serverOptions: pinned,
         onMutated: () => {
           this.#inspectedModels.clear();
+          this.#inspectionCache.clear();
+          this.#inspectionInFlight.clear();
         },
         ...(this.dependencies?.createV2AuthConnection
           ? { createConnection: this.dependencies.createV2AuthConnection }
@@ -235,10 +239,47 @@ export class OpenCodeAdapter implements HarnessAdapter {
   }
 
   async inspect(input: { cwd?: string; refresh?: boolean } = {}): Promise<HarnessInspection> {
+    if (this.#closed) {
+      return {
+        status: "error",
+        error: failure("OpenCode Adapter is closed", "unavailable"),
+      };
+    }
+    const cwd = input.cwd ?? process.cwd();
+    if (input.refresh) {
+      this.#inspectionCache.clear();
+      this.#inspectionInFlight.clear();
+    } else {
+      const inFlight = this.#inspectionInFlight.get(cwd);
+      if (inFlight) return inFlight;
+      const cached = this.#inspectionCache.get(cwd);
+      if (cached) return cached;
+    }
+    const inspection = this.#inspectCwd(input, cwd).then((result) => {
+      if (
+        !this.#closed &&
+        result.status === "ready" &&
+        this.#inspectionInFlight.get(cwd) === inspection
+      ) {
+        this.#inspectionCache.set(cwd, result);
+      }
+      return result;
+    });
+    this.#inspectionInFlight.set(cwd, inspection);
+    return inspection.finally(() => {
+      if (this.#inspectionInFlight.get(cwd) === inspection) {
+        this.#inspectionInFlight.delete(cwd);
+      }
+    });
+  }
+
+  async #inspectCwd(
+    input: { cwd?: string; refresh?: boolean },
+    cwd: string,
+  ): Promise<HarnessInspection> {
     let adapter: V1Adapter | V2Adapter | undefined;
     try {
       adapter = await this.#select();
-      const cwd = input.cwd ?? process.cwd();
       return await adapter.inspect({ ...input, cwd }, (models) => {
         this.#inspectedModels.set(cwd, models);
       });
@@ -285,6 +326,8 @@ export class OpenCodeAdapter implements HarnessAdapter {
   async close() {
     this.#closed = true;
     this.#inspectedModels.clear();
+    this.#inspectionCache.clear();
+    this.#inspectionInFlight.clear();
     await this.#disposeAuth();
     await Promise.all([...this.#adapters].map((adapter) => adapter.close()));
     this.#adapters.clear();

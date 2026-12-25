@@ -1,9 +1,13 @@
 /** Compact mobile-only cross-session quick jumper for background Sessions awaiting user input. */
 import { useMemo, type ReactNode } from "react";
-import { ChevronRight } from "lucide-react";
+import { ArrowRight01Icon } from "@hugeicons/core-free-icons";
 import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
-import { StateDot, triggerMobileHapticSelection } from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  StateDot,
+  triggerMobileHapticSelection,
+  UiIcon,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/client";
 import type {} from "@deepseek-ai/dsh-client-ui-workspace/client";
@@ -153,7 +157,7 @@ export function MobileNeedsYouBar({
             {summary.count}
           </span>
         )}
-        <ChevronRight size={15} strokeWidth={1.7} className={css.chevron} aria-hidden="true" />
+        <UiIcon icon={ArrowRight01Icon} size={15} className={css.chevron} />
       </button>
     </div>
   );

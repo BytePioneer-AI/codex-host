@@ -15,6 +15,14 @@ import {
   resetNodesCatalogCacheForTests,
 } from "./boot.js";
 import { RelayV2MuxSession } from "./mux.js";
+import {
+  MUX_WS_OPEN_OK,
+  acceptClientHandshake,
+  createResumeOk,
+  encodeMuxFrame,
+  parseResumeHello,
+  verifyResumeHelloProof,
+} from "./crypto.js";
 
 const PIN_1 = "AbCdEf0123456789_-abcdefghijklmnopqrstuvwxyz".slice(0, 43);
 const PIN_2 = "ZyXwVu9876543210-_ABCDEFGHIJKLMNOPQRSTUVWXYZ".slice(0, 43);
@@ -529,6 +537,226 @@ describe("Native relay transport adapter (window.__codexhostNativeRelayTransport
       "mux fast reconnect socket",
     );
     session.close();
+  });
+
+  async function openOfficialHost(t, { stallBeforeUpgrade = false } = {}) {
+    const prevBridge = globalThis.__codexhostNativeRelayTransport;
+    const prevStorage = globalThis.localStorage;
+    globalThis.localStorage = makeMemoryStorage();
+    resetNodesCatalogCacheForTests();
+    const jp = { id: "jp-1", url: "https://jp-1.n.chost.dev", healthy: true };
+    const hk = { id: "hk-1", url: "https://hk-1.n.chost.dev", healthy: true };
+    let jpDials = 0;
+    const { bridge, control } = createMockNativeBridge({
+      fetchJsonImpl: async () => ({
+        status: 200,
+        bodyText: JSON.stringify({ nodes: [jp, hk] }),
+      }),
+      onOpenSocket: ({ id, req }, ctrl) => {
+        if (req.url.startsWith("wss://jp-1.") && ++jpDials === 2 && stallBeforeUpgrade) return;
+        ctrl.emitOpen(id);
+      },
+    });
+    globalThis.__codexhostNativeRelayTransport = bridge;
+    const app = new ShellApp();
+    t.after(() => {
+      app.switchHost();
+      if (prevBridge === undefined) delete globalThis.__codexhostNativeRelayTransport;
+      else globalThis.__codexhostNativeRelayTransport = prevBridge;
+      resetNodesCatalogCacheForTests();
+      globalThis.localStorage = prevStorage;
+    });
+    const socketFor = (node) =>
+      control.calls.openWebSocket.findLast(
+        ({ req }) => req.url === `wss://${new URL(node.url).host}/v2/connect/${HOST_ID}`,
+      )?.id;
+    const pair = (id) =>
+      control.emitText(id, '{"type":"paired","cdnBaseUrl":"https://cdn.example.test"}');
+    app.connect({ relayUrl: jp.url, hostId: HOST_ID, key: PSK });
+    await new Promise(setImmediate);
+    return { app, bridge, control, jp, hk, socketFor, pair };
+  }
+
+  for (const [description, outcome] of [
+    ["recovers an official host when a pre-upgrade dial never reports close", "switch"],
+    ["resumes the original stream when a paired sibling fails authentication", "rejected"],
+    ["cancels a pending handoff on a late daily quota close from the timed-out relay", "quota"],
+    ["honors the source daily limit after an upgraded reconnect stalls", "source-daily"],
+    ["switches on a source monthly close without waiting out the grace period", "source-monthly"],
+    [
+      "recovers at the original resume deadline when an upgraded source stays silent",
+      "source-silent",
+    ],
+  ]) {
+    it(description, async (t) => {
+      const upgraded = outcome.startsWith("source-");
+      const { app, bridge, control, jp, hk, socketFor, pair } = await openOfficialHost(t, {
+        stallBeforeUpgrade: !upgraded,
+      });
+      const nextFrame = async (id) => {
+        const onSocket = (frame) => frame.id === id;
+        await waitUntil(() => control.calls.sendBinary.some(onSocket));
+        const index = control.calls.sendBinary.findIndex(onSocket);
+        const [frame] = control.calls.sendBinary.splice(index, 1);
+        return decodeNativeBridgeBase64(frame.base64Data);
+      };
+      const acceptHello = async (id) =>
+        acceptClientHandshake({
+          hostId: HOST_ID,
+          psk: PSK,
+          clientHello: await nextFrame(id),
+          meta: { protocol: 2, appVersion: "test", hostId: HOST_ID, tunnelSessionId: id },
+        });
+      const originalId = socketFor(jp);
+      pair(originalId);
+      const { serverHello, channel, resumeKey } = await acceptHello(originalId);
+      control.emitBinary(originalId, serverHello);
+      await app.session.waitUntilReady(1000);
+      let hint;
+      bridge.notifyOfficialRelayHint = (hostId, url) => {
+        hint = { hostId, url };
+      };
+      // The host received the stream open, but its response has not arrived yet.
+      const events = [];
+      const stream = app.session.openWebSocket({
+        path: "/api/remote.mux",
+        onOpen: () => events.push("open"),
+        onClose: () => events.push("closed"),
+      });
+      await channel.decryptFrame(await nextFrame(originalId));
+
+      jp.healthy = false;
+      t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
+      control.emitClose(originalId, { code: 1006, reason: "disconnected" });
+      t.mock.timers.tick(1);
+      await new Promise(setImmediate);
+      const stalledId = socketFor(jp);
+      assert.notEqual(stalledId, originalId, "try resuming on the original relay first");
+      if (upgraded) {
+        t.mock.timers.tick(15_000);
+        await new Promise(setImmediate);
+        assert.equal(socketFor(hk), undefined, "a local timeout is not a source verdict");
+        assert.equal(socketFor(jp), stalledId, "do not occupy a second source slot");
+        assert.ok(!control.calls.closeWebSocket.some(({ id }) => id === stalledId));
+        assert.deepEqual(events, []);
+        if (outcome === "source-silent") {
+          // A late paired frame must not restart the 60-second clock.
+          t.mock.timers.tick(44_000);
+          pair(stalledId);
+          t.mock.timers.tick(998);
+          await new Promise(setImmediate);
+          assert.equal(socketFor(hk), undefined);
+          t.mock.timers.tick(1);
+        } else if (outcome === "source-daily") {
+          control.emitText(stalledId, '{"type":"drain"}');
+          control.emitClose(stalledId, { code: 4429, reason: "daily_quota_exceeded" });
+          await new Promise(setImmediate);
+          assert.equal(app.session.state, "error");
+          assert.equal(socketFor(hk), undefined);
+          assert.equal(app.listSavedHostsForBridge()[0].relayUrl, jp.url);
+          assert.deepEqual(events, []);
+          assert.equal(hint, undefined);
+          t.mock.timers.tick(4000);
+          await new Promise(setImmediate);
+          assert.notEqual(socketFor(jp), stalledId, "keep retrying the source after a daily limit");
+          return;
+        } else {
+          control.emitClose(stalledId, { code: 4429, reason: "monthly_quota_exceeded" });
+        }
+        await new Promise(setImmediate);
+        t.mock.timers.reset();
+        const sibling = socketFor(hk);
+        assert.ok(sibling);
+        pair(sibling);
+        control.emitBinary(sibling, (await acceptHello(sibling)).serverHello);
+        await app.session.waitUntilReady(1000);
+        assert.deepEqual(events, ["closed"]);
+        assert.equal(app.listSavedHostsForBridge()[0].relayUrl, hk.url);
+        assert.deepEqual(hint, { hostId: HOST_ID, url: hk.url });
+        return;
+      }
+      const close = bridge.closeWebSocket;
+      bridge.closeWebSocket = (id, ...args) => {
+        if (id !== stalledId) close(id, ...args);
+      };
+      t.mock.timers.tick(15_000);
+      await new Promise(setImmediate);
+      const siblingId = socketFor(hk);
+      assert.ok(siblingId, "the handshake timeout must trigger sibling discovery");
+      pair(siblingId);
+      await new Promise(setImmediate);
+      t.mock.timers.tick(500);
+      t.mock.timers.reset();
+      const retryId = socketFor(jp);
+      const sibling = await acceptHello(siblingId);
+      if (outcome === "quota") {
+        control.emitClose(stalledId, { code: 4429, reason: "daily_quota_exceeded" });
+      }
+      assert.deepEqual(events, [], "pairing alone must not tear down the original stream");
+      assert.notEqual(retryId, stalledId, "keep retrying the original relay during authentication");
+      assert.equal(app.session.relayUrl, jp.url);
+      assert.equal(app.listSavedHostsForBridge()[0].relayUrl, jp.url);
+      assert.equal(hint, undefined, "paired alone must not change the native hint");
+
+      if (outcome === "switch") {
+        control.emitBinary(siblingId, sibling.serverHello);
+        await app.session.waitUntilReady(1000);
+        assert.deepEqual(events, ["closed"], "a new tunnel cannot resume the old stream");
+        assert.deepEqual(hint, { hostId: HOST_ID, url: hk.url });
+        assert.deepEqual(
+          app.listSavedHostsForBridge().map((host) => host.relayUrl),
+          [hk.url],
+        );
+        return;
+      }
+
+      if (outcome === "quota") {
+        control.emitBinary(siblingId, sibling.serverHello);
+        await waitUntil(
+          () => control.calls.closeWebSocket.some(({ id }) => id === siblingId) || events.length,
+        );
+        assert.deepEqual(events, [], "the late refusal must prevent the authenticated handoff");
+      } else {
+        control.emitClose(siblingId, { code: 4401, reason: "unauthorized" });
+      }
+      pair(retryId);
+      const hello = parseResumeHello(await nextFrame(retryId));
+      assert.equal(hello.tunnelSessionId, originalId);
+      assert.ok(await verifyResumeHelloProof({ ...hello, resumeKey }));
+      control.emitBinary(
+        retryId,
+        await createResumeOk({
+          resumeKey,
+          tunnelSessionId: originalId,
+          clientLastRecvSeq: hello.lastRecvSeq,
+          hostLastRecvSeq: channel.lastRecvSeq,
+          clientNonce: hello.clientNonce,
+        }),
+      );
+      await app.session.waitUntilReady(1000);
+      control.emitBinary(
+        retryId,
+        await channel.encryptFrame(encodeMuxFrame(MUX_WS_OPEN_OK, stream.streamId, {})),
+      );
+      await waitUntil(() => events.length > 0);
+      assert.deepEqual(events, ["open"]);
+      assert.equal(app.listSavedHostsForBridge()[0].relayUrl, jp.url);
+      assert.equal(hint, undefined);
+    });
+  }
+
+  it("discards a late sibling pairing when the original relay retry rejects access", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const { app, control, jp, hk, socketFor, pair } = await openOfficialHost(t);
+    control.emitClose(socketFor(jp), { code: 4408, reason: "pair timeout" });
+    t.mock.timers.tick(1);
+    await new Promise(setImmediate);
+    assert.ok(socketFor(hk));
+    control.emitClose(socketFor(jp), { code: 4401, reason: "unauthorized" });
+    pair(socketFor(hk));
+    await new Promise(setImmediate);
+    assert.equal(app.session.state, "auth-error");
+    assert.equal(app.session.relayUrl, jp.url);
   });
 
   it("routes sibling public domain failover through native bridge without pin in production ShellApp", async () => {

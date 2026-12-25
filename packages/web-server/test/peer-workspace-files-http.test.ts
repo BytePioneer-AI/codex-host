@@ -18,6 +18,7 @@ import { join, posix, win32 } from "node:path";
 import { test } from "node:test";
 import type { BigIntStats, Stats } from "node:fs";
 import type { OfficeToPdfResult } from "../src/dsh-web-services.ts";
+import { listConfinedWorkspaceDirectory } from "../src/peer-confined-fs.ts";
 import {
   MAX_PEER_SEARCH_QUERY_LENGTH,
   PEER_WORKSPACE_FILES_HEADER,
@@ -732,10 +733,20 @@ test(
 );
 
 test("validatePeerWorkspacePath handles Windows /D:/... drive prefix, allows cross-drive files and directories, and rejects UNC and drive-relative paths", async () => {
-  const dirs = new Set(["D:\\", "D:\\work", "D:\\work\\docs", "C:\\Windows"]);
+  const dirs = new Set([
+    "D:\\",
+    "D:\\work",
+    "D:\\work\\docs",
+    "D:\\work\\..dir",
+    "D:\\outside",
+    "C:\\Windows",
+  ]);
   const files = new Set([
     "D:\\work\\docs\\report.docx",
     "D:\\work\\docs\\img.png",
+    "D:\\work\\..notes.md",
+    "D:\\work\\...draft.txt",
+    "D:\\work\\..dir\\file.ts",
     "C:\\Windows\\win.ini",
   ]);
   const fakeStat = (kind: "dir" | "file", bigint = false): Stats | BigIntStats =>
@@ -828,6 +839,42 @@ test("validatePeerWorkspacePath handles Windows /D:/... drive prefix, allows cro
   });
   assert.equal(driveRelative.ok, false);
   if (!driveRelative.ok) assert.equal(driveRelative.code, "gateway/bad-request");
+
+  for (const relPath of ["..notes.md", "...draft.txt", "..dir/file.ts"]) {
+    const allowed = await validatePeerWorkspacePath({
+      workspaceRoot: "D:\\work",
+      path: relPath,
+      kind: "file",
+      fsOps,
+    });
+    assert.equal(allowed.ok, true, `expected ${relPath} to stay inside workspace`);
+  }
+
+  const listFsOps: PeerWorkspaceFsOps = {
+    ...fsOps,
+    readdir: (async () => []) as typeof readdir,
+  };
+  const listedDotDotDir = await listConfinedWorkspaceDirectory({
+    workspaceRoot: "D:\\work",
+    path: "..dir",
+    fsOps: listFsOps,
+  });
+  assert.equal(listedDotDotDir.ok, true, "expected ..dir directory to stay inside workspace");
+  if (listedDotDotDir.ok) assert.equal(listedDotDotDir.value.path, "..dir");
+
+  for (const [outsidePath, expectedListing] of [
+    ["..", "D:/"],
+    ["..\\outside", "D:/outside"],
+    ["D:\\outside", "D:/outside"],
+  ] as const) {
+    const listedOutside = await listConfinedWorkspaceDirectory({
+      workspaceRoot: "D:\\work",
+      path: outsidePath,
+      fsOps: listFsOps,
+    });
+    assert.equal(listedOutside.ok, true, `expected ${outsidePath} directory to list`);
+    if (listedOutside.ok) assert.equal(listedOutside.value.path, expectedListing);
+  }
 
   assert.equal(posix.join("/a", "b"), "/a/b");
 });

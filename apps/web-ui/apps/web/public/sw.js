@@ -822,6 +822,7 @@ self.addEventListener("pushsubscriptionchange", (event) => {
       });
       await pushRequest("codexhost/pushSubscribe", {
         subscription: subscription.toJSON(),
+        previousEndpoint: event.oldSubscription?.endpoint,
         userAgent: navigator.userAgent,
       });
     })(),

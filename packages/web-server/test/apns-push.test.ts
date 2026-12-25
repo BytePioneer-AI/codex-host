@@ -372,6 +372,7 @@ it("triggers ChPushNotifications when APNs device is enabled even with zero Web 
   const row = host.add("thread-apns-1", "/workspace", "Deploy APNs");
   const webPush = {
     subscriptionCount: 0,
+    hasMutedChildSessions: false,
     async notify() {
       throw new Error("must not call webPush when subscriptionCount is 0");
     },

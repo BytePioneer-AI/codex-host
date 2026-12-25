@@ -122,6 +122,15 @@ interface CachedHarnessAccountInspection {
   readonly freshUntil: number;
 }
 
+function accountCacheVersion(adapter: HarnessAdapter) {
+  try {
+    return adapter.accountCacheVersion?.();
+  } catch {
+    // Treat an unreadable version as a cache miss without exposing plugin errors.
+    return Symbol();
+  }
+}
+
 const NO_CREDENTIAL_REFRESH_SUFFIX = "\0no-credential-refresh";
 
 function harnessAccountCacheKey(harnessId: HarnessId, allowCredentialRefresh: boolean): string {
@@ -130,6 +139,7 @@ function harnessAccountCacheKey(harnessId: HarnessId, allowCredentialRefresh: bo
 
 /** Per-Harness result cache shared by progressive and legacy account inspection routes. */
 export class HarnessAccountInspectionCache {
+  readonly #versions = new Map<HarnessId, string | null | symbol>();
   readonly #results = new Map<string, CachedHarnessAccountInspection>();
   readonly #flights = new Map<string, Promise<HarnessAccountInspectResult>>();
   readonly #listeners = new Set<
@@ -164,8 +174,10 @@ export class HarnessAccountInspectionCache {
   invalidate(harnessId?: HarnessId): void {
     if (harnessId === undefined) {
       this.#results.clear();
+      this.#versions.clear();
       this.#flights.clear();
     } else {
+      this.#versions.delete(harnessId);
       for (const key of [
         harnessAccountCacheKey(harnessId, true),
         harnessAccountCacheKey(harnessId, false),
@@ -182,6 +194,11 @@ export class HarnessAccountInspectionCache {
     refresh = false,
     options?: InspectHarnessAccountInput,
   ): Promise<HarnessAccountInspectResult> {
+    const version = accountCacheVersion(adapter);
+    if (version !== undefined && version !== this.#versions.get(adapter.harnessId)) {
+      this.invalidate(adapter.harnessId);
+      this.#versions.set(adapter.harnessId, version);
+    }
     const allowCredentialRefresh = options?.allowCredentialRefresh !== false;
     const cacheKey = harnessAccountCacheKey(adapter.harnessId, allowCredentialRefresh);
     const cached = this.#results.get(cacheKey);
@@ -200,6 +217,9 @@ export class HarnessAccountInspectionCache {
       },
     )
       .then((result) => {
+        if (version !== undefined && version !== accountCacheVersion(adapter)) {
+          return { harnessId: result.harnessId, harnessName: result.harnessName, account: null };
+        }
         // Only the flight still registered for this Harness may write back: one that
         // `invalidate()` dropped while it was running must not put its stale snapshot back.
         if (this.#flights.get(cacheKey) === flight) {

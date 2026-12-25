@@ -177,3 +177,13 @@ func TestServeFlagValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestSelfUpdateHelpReturnsNil(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	if err := run([]string{"self-update", "--help"}, &stdout, &stderr); err != nil {
+		t.Fatalf("self-update --help returned error: %v (stderr=%s)", err, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "Usage of codexhost-relay-v2 self-update:") {
+		t.Fatalf("expected usage output on stderr, got %q", stderr.String())
+	}
+}

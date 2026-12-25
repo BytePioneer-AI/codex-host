@@ -171,6 +171,11 @@ describe("codexhost/thread/rewind — External Threads", () => {
           checkpoint: expect.objectContaining({ checkpointId: "cp-0" }),
         }),
       );
+      const forkCall = openSpy.mock.calls.find(([openInput]) => openInput.kind === "fork")?.[0];
+      expect(forkCall).toBeDefined();
+      expect(forkCall).not.toHaveProperty("model");
+      expect(forkCall).not.toHaveProperty("thinkingOptionId");
+      expect(forkCall).not.toHaveProperty("permissionModeId");
       const persisted = await ctx.store.getThread(ctx.thread.id);
       expect(persisted?.title).toBe("Original Thread Title");
       expect(persisted?.nativeSessionRef).toEqual(candidateRef);
@@ -348,6 +353,9 @@ describe("codexhost/thread/rewind — External Threads", () => {
           return { ok: true, value: lazy };
         }
         if (openInput.kind === "fork") {
+          expect(openInput).not.toHaveProperty("model");
+          expect(openInput).not.toHaveProperty("thinkingOptionId");
+          expect(openInput).not.toHaveProperty("permissionModeId");
           const forkRef = nativeSessionRefSchema.parse({
             harnessId,
             nativeSessionId: "ext-session-fork-1",

@@ -153,6 +153,7 @@ export function redactSensitiveText(raw: string, maxLength = MAX_TEXT_LENGTH): s
     }
   }
   if (redacted && cleaned.replace(/\[redacted\]/gu, "").trim() === "") return undefined;
+  if (!redacted && looksLikeOpaqueSecret(cleaned)) return undefined;
   return truncateText(cleaned, maxLength);
 }
 
@@ -253,7 +254,7 @@ function readAllowlistedAttributes(attributes: readonly string[] | undefined): {
 }
 
 function matchesSensitiveFieldHint(raw: string): boolean {
-  const normalized = raw.replace(/([a-z0-9])([A-Z])/gu, "$1 $2");
+  const normalized = raw.replace(/([a-z0-9])([A-Z])/gu, "$1-$2");
   return SENSITIVE_FIELD_HINT_RE.test(normalized);
 }
 

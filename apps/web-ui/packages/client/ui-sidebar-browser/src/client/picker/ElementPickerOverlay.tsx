@@ -191,10 +191,12 @@ export function ElementPickerOverlay({
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const noteRef = useRef<HTMLTextAreaElement | null>(null);
   const compositionRef = useRef<ReturnType<typeof observeComposition> | null>(null);
-  const instanceIdRef = useRef<symbol | null>(null);
-  if (instanceIdRef.current === null) instanceIdRef.current = Symbol("element-picker-overlay");
+  const [instanceId] = useState(() => Symbol("element-picker-overlay"));
   const pickerRef = useRef(picker);
-  pickerRef.current = picker;
+
+  useEffect(() => {
+    pickerRef.current = picker;
+  }, [picker]);
 
   const [note, setNote] = useState("");
   const [composerError, setComposerError] = useState(false);
@@ -232,6 +234,7 @@ export function ElementPickerOverlay({
   // Focus the note field when the popover opens.
   useEffect(() => {
     if (!state.active || state.selected === null) return;
+    if (topModal(document) !== undefined) return;
     noteRef.current?.focus({ preventScroll: true });
   }, [state.active, state.selected]);
 
@@ -239,8 +242,6 @@ export function ElementPickerOverlay({
   // and intercept Escape ONLY when no foreground modal or external editable field owns focus.
   useEffect(() => {
     if (!state.active) return;
-    const instanceId = instanceIdRef.current;
-    if (instanceId === null) return;
     const observer = observeComposition(document);
     compositionRef.current = observer;
     const unregister = registerActiveOverlay({
@@ -271,7 +272,7 @@ export function ElementPickerOverlay({
       if (compositionRef.current === observer) compositionRef.current = null;
       window.removeEventListener("keydown", onKeyDown, true);
     };
-  }, [state.active]);
+  }, [instanceId, state.active]);
 
   // Recompute projected coordinates when the sidebar viewport resizes or zooms.
   useEffect(() => {

@@ -243,27 +243,31 @@ it("strictly redacts passwords, input values, editable text, cookies, and secret
   assert.equal(JSON.stringify(mixedCard).includes("eyJhbGciOiJIUzI1NiJ9"), false);
   assert.match(mixedCard.textSnippet ?? "", /Header \[redacted\]/);
 
-  // Direct secret redaction helper strips cookies and API keys.
+  // Direct secret redaction helper strips cookies, API keys, and standalone opaque hex secrets.
   assert.equal(redactSensitiveText("cookie=sid_1234567890"), undefined);
   assert.equal(redactSensitiveText(`${"sk"}-proj_1234567890abcdef`), undefined);
+  assert.equal(redactSensitiveText("0123456789abcdef0123456789abcdef"), undefined);
+  assert.equal(redactSensitiveText("Save changes"), "Save changes");
   assert.equal(
     redactSensitiveText("Status: token=secret_abc_999 ready"),
     "Status: [redacted] ready",
   );
 
-  // CamelCase sensitive field hint and odd-length malformed CDP attributes array are handled safely.
-  const camelSecret = sanitizePickedDomNode(
-    {
-      nodeType: 1,
-      localName: "div",
-      attributes: ["id", "userPassword", "data-orphan-key"],
-      children: [{ nodeType: 3, nodeValue: "secret password value" }],
-    },
-    box,
-    viewport,
-  );
-  assert.ok(camelSecret);
-  assert.equal(camelSecret.textSnippet, undefined);
+  // CamelCase sensitive field hints (including multi-word camelCase) and odd-length CDP attributes are handled safely.
+  for (const sensitiveId of ["userPassword", "apiKey", "sessionId", "creditCard"]) {
+    const camelSecret = sanitizePickedDomNode(
+      {
+        nodeType: 1,
+        localName: "div",
+        attributes: ["id", sensitiveId, "data-orphan-key"],
+        children: [{ nodeType: 3, nodeValue: "sensitive value" }],
+      },
+      box,
+      viewport,
+    );
+    assert.ok(camelSecret);
+    assert.equal(camelSecret.textSnippet, undefined);
+  }
 });
 
 it("redacts descendant text inside sensitive ancestors via pure CDP DOM ancestor tracking", async () => {

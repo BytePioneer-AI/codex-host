@@ -42,17 +42,17 @@
 .pairMenuTrigger {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  max-width: min(100%, 260px);
+  gap: 4px;
+  max-width: 100%;
   min-width: 0;
-  height: 28px;
-  padding: 0 10px;
+  height: 26px;
+  padding: 0 8px;
   border: 0;
-  border-radius: var(--dsw-radius-pill);
-  background: var(--dsw-alias-bg-module-platform);
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
   color: var(--dsw-alias-label-secondary);
-  box-shadow: var(--dsw-elevation-stroke);
-  font: var(--dsw-font-xxs-strong-12);
+  font: var(--dsw-font-xxs-12);
+  font-weight: 500;
   cursor: pointer;
   touch-action: manipulation;
   -webkit-tap-highlight-color: transparent;

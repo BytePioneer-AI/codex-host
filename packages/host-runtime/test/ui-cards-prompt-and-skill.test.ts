@@ -53,6 +53,7 @@ describe("ui-cards private Skill", () => {
     const content = await readFile(first.path, "utf8");
     expect(content).toBe(CODEXHOST_UI_SKILL);
     expect(content).toContain("--mode spec");
+    expect(content).toContain("plain Markdown table suffices");
     expect(content).toContain("window.codexhostUi.submit");
     expect(content).toContain("window.codexhostUi.dismiss");
     expect(content).toContain("window.codexhostUi.getInitialState");
@@ -91,6 +92,7 @@ describe("ui-cards first-turn prompts", () => {
     expect(injected.through).toBe(0);
     expect(injected.prefix).toBeDefined();
     expect(injected.text).toContain("<codexhost_ui>");
+    expect(injected.text).toContain("native interactive forms/calculators/tables/charts");
     expect(injected.text).toContain("/tmp/ch-data/skills/codexhost-ui/SKILL.md");
     expect(injected.text).toContain(userText);
     expect(stored.pendingInjectedText).toBeUndefined();

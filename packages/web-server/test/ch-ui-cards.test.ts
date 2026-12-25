@@ -219,7 +219,7 @@ describe("ch-ui-cards projection injection", () => {
     );
   });
 
-  it("falls back to the end of turnId (before turn/end) when anchorAfterItemId is missing or unmatched", () => {
+  it("anchors before the closing assistant/message and turn/end when anchorAfterItemId is missing or unmatched", () => {
     const { events, index } = makeTurnStream();
     const missingAnchor = makeCard({
       cardId: "card-no-anchor",
@@ -238,13 +238,114 @@ describe("ch-ui-cards projection injection", () => {
     });
 
     const projected = injectUiCardEvents(events, [unmatchedAnchor, missingAnchor], index);
-    const turnEndIdx = projected.findIndex((event) => event.type === "turn/end");
-    assert.equal(turnEndIdx, projected.length - 1);
-    assert.equal((projected[turnEndIdx - 2]!.data as { id: string }).id, "ui-card:card-no-anchor");
-    assert.equal(
-      (projected[turnEndIdx - 1]!.data as { id: string }).id,
-      "ui-card:card-missing-item",
+    const firstCardIdx = projected.findIndex(
+      (event) => (event.data as { id?: string }).id === "ui-card:card-no-anchor",
     );
+    const secondCardIdx = projected.findIndex(
+      (event) => (event.data as { id?: string }).id === "ui-card:card-missing-item",
+    );
+    const finalAssistantIdx = projected.findLastIndex(
+      (event) => event.type === "assistant/message",
+    );
+    const turnEndIdx = projected.findIndex((event) => event.type === "turn/end");
+
+    assert.equal(turnEndIdx, projected.length - 1);
+    assert.ok(firstCardIdx > 0 && secondCardIdx === firstCardIdx + 1);
+    assert.ok(
+      secondCardIdx < finalAssistantIdx && finalAssistantIdx < turnEndIdx,
+      "cards must render before the closing assistant message and turn/end footer",
+    );
+  });
+
+  it("anchors CLI cards without turnId inside the matching turn via tool/result cardId or createdAt before the closing assistant message", () => {
+    const baseTime = Date.parse("2026-12-25T13:52:00.000Z");
+    const realTimeEvents: WireEvent[] = [
+      { type: "turn/start", seq: 0, time: baseTime, data: { turn: 1 } },
+      { type: "step/start", seq: 1, time: baseTime, data: { turn: 1, step: 1 } },
+      {
+        type: "user/message",
+        seq: 2,
+        time: baseTime,
+        data: { id: "u-1", role: "user", content: [{ type: "text", text: "Compare options" }] },
+        surfaceOp: "append",
+      },
+      {
+        type: "tool/call",
+        seq: 3,
+        time: baseTime + 500,
+        data: { turn: 1, step: 1, callId: "call-ui", name: "bash", arguments: "{}" },
+      },
+      {
+        type: "tool/result",
+        seq: 4,
+        time: baseTime + 1_000,
+        data: {
+          turn: 1,
+          step: 1,
+          message: {
+            role: "tool",
+            content: [{ type: "text", text: '{"cardId":"card-by-tool","status":"pending"}' }],
+            source: { kind: "tool", callId: "call-ui" },
+            id: "tr-ui",
+          },
+        },
+      },
+      { type: "step/end", seq: 5, time: baseTime + 1_200, data: { turn: 1, step: 1 } },
+      { type: "step/start", seq: 6, time: baseTime + 1_500, data: { turn: 1, step: 2 } },
+      {
+        type: "assistant/message",
+        seq: 7,
+        time: baseTime + 2_000,
+        data: {
+          turn: 1,
+          step: 2,
+          message: {
+            role: "assistant",
+            content: [{ type: "text", text: "Pick the layout you prefer above." }],
+            source: { kind: "model" },
+            id: "m-final",
+          },
+          stream: [],
+        },
+        surfaceOp: "append",
+      },
+      { type: "step/end", seq: 8, time: baseTime + 2_100, data: { turn: 1, step: 2 } },
+      {
+        type: "turn/end",
+        seq: 9,
+        time: baseTime + 2_200,
+        data: { turn: 1, reason: { kind: "completed" } },
+      },
+    ];
+
+    const byToolCard = makeCard({
+      cardId: "card-by-tool",
+      scope: { kind: "thread", threadId: "thread-1" },
+      createdAt: "2026-12-25T13:52:01.000Z",
+    });
+    const byTimeCard = makeCard({
+      cardId: "card-by-time",
+      scope: { kind: "thread", threadId: "thread-1" },
+      createdAt: "2026-12-25T13:52:01.500Z",
+    });
+
+    const projected = injectUiCardEvents(realTimeEvents, [byToolCard, byTimeCard]);
+    const toolResultIdx = projected.findIndex((event) => event.type === "tool/result");
+    const byToolIdx = projected.findIndex(
+      (event) => (event.data as { id?: string }).id === "ui-card:card-by-tool",
+    );
+    const byTimeIdx = projected.findIndex(
+      (event) => (event.data as { id?: string }).id === "ui-card:card-by-time",
+    );
+    const finalAssistantIdx = projected.findLastIndex(
+      (event) => event.type === "assistant/message",
+    );
+    const turnEndIdx = projected.findIndex((event) => event.type === "turn/end");
+
+    assert.ok(toolResultIdx < byToolIdx && byToolIdx < finalAssistantIdx);
+    assert.ok(toolResultIdx < byTimeIdx && byTimeIdx < finalAssistantIdx);
+    assert.ok(finalAssistantIdx < turnEndIdx);
+    assert.equal(turnEndIdx, projected.length - 1);
   });
 
   it("appends cards without turnId (or with unmatched turnId) at the tail in createdAt order", () => {

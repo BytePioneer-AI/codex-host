@@ -59,6 +59,7 @@ export interface DecisionCardLabels {
   readonly modeSide: string;
   readonly modeFlip: string;
   readonly modeAriaLabel: string;
+  readonly comparePairShort: (left: string, right: string) => string;
   readonly recommendedTag: string;
   readonly currentTag: string;
   readonly notePlaceholder: string;
@@ -195,21 +196,16 @@ function optionBadge(index: number): string {
   return OPTION_BADGES[index] ?? String(index + 1);
 }
 
-function stripLeadingBadge(label: string, badge: string): string {
+function stripOptionPrefix(label: string, badge?: string): string {
   const trimmed = label.trim();
-  if (!badge) return trimmed;
+  const withoutNamedPrefix = trimmed
+    .replace(/^(?:方案\s*[A-Za-z0-9]+|Option\s+[A-Za-z0-9]+)\s*[:：.·、—–-]\s*/iu, "")
+    .trim();
+  const candidate = withoutNamedPrefix.length > 0 ? withoutNamedPrefix : trimmed;
+  if (!badge) return candidate;
   const escaped = badge.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
-  const stripped = trimmed.replace(new RegExp(`^${escaped}(?:[\\s.·:：、-]+)`, "u"), "").trim();
-  return stripped.length > 0 ? stripped : trimmed;
-}
-
-function formatPairLabel(
-  leftBadge: string,
-  leftLabel: string,
-  rightBadge: string,
-  rightLabel: string,
-): string {
-  return `${leftBadge} ${stripLeadingBadge(leftLabel, leftBadge)} vs ${rightBadge} ${stripLeadingBadge(rightLabel, rightBadge)}`;
+  const stripped = candidate.replace(new RegExp(`^${escaped}(?:[\\s.·:：、—–-]+)`, "u"), "").trim();
+  return stripped.length > 0 ? stripped : candidate;
 }
 
 function isEditableElement(target: EventTarget | null): boolean {
@@ -420,12 +416,15 @@ export function DecisionCardBody({
         entries.push({
           id: `${left.id}\u0000${right.id}`,
           role: "menuitemradio",
-          label: formatPairLabel(leftBadge, left.label, rightBadge, right.label),
+          label: labels.comparePairShort(
+            `${leftBadge} ${stripOptionPrefix(left.label, leftBadge)}`,
+            `${rightBadge} ${stripOptionPrefix(right.label, rightBadge)}`,
+          ),
         });
       }
     }
     return entries;
-  }, [baselineOption, optionMeta, payload.options]);
+  }, [baselineOption, labels, optionMeta, payload.options]);
 
   const activePairKey = useMemo(() => {
     if (resolvedSwipePair === null) return undefined;
@@ -481,7 +480,7 @@ export function DecisionCardBody({
   const stageItems = useMemo<readonly ImageCompareItem[]>(() => {
     return payload.options.map((option, index) => {
       const badge = optionBadge(index);
-      const displayLabel = stripLeadingBadge(option.label, badge);
+      const displayLabel = stripOptionPrefix(option.label, badge);
       const content =
         option.preview.kind === "image" ? (
           <DecisionImagePreview
@@ -665,11 +664,9 @@ export function DecisionCardBody({
                   onClick={() => setPairMenuOpen((open) => !open)}
                 >
                   <span className={css.pairMenuLabel}>
-                    {formatPairLabel(
+                    {labels.comparePairShort(
                       optionMeta.get(resolvedSwipePair[0].id)?.badge ?? "",
-                      resolvedSwipePair[0].label,
                       optionMeta.get(resolvedSwipePair[1].id)?.badge ?? "",
-                      resolvedSwipePair[1].label,
                     )}
                   </span>
                   <IconChevronDownOutlineRegular size={12} />
@@ -750,7 +747,9 @@ export function DecisionCardBody({
 
                   <span className={css.optionText}>
                     <span className={css.optionTitleLine}>
-                      <span className={css.optionLabel}>{option.label}</span>
+                      <span className={css.optionLabel}>
+                        {stripOptionPrefix(option.label, badge)}
+                      </span>
                       {option.recommended && <Tag tone="info">{labels.recommendedTag}</Tag>}
                       {option.role === "current" && <Tag tone="neutral">{labels.currentTag}</Tag>}
                     </span>
@@ -816,7 +815,12 @@ export function DecisionCardBody({
                     {submitting
                       ? labels.submitting
                       : selectedOption
-                        ? labels.adoptAction(selectedOption.label)
+                        ? labels.adoptAction(
+                            stripOptionPrefix(
+                              selectedOption.label,
+                              optionMeta.get(selectedOption.id)?.badge,
+                            ),
+                          )
                         : labels.adoptDefault}
                   </span>
                   {!submitting && selectedOption && (

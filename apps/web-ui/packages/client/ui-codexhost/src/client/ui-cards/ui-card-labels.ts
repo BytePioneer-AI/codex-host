@@ -71,6 +71,8 @@ export function buildDecisionLabels(t: UiCardsTranslate): DecisionCardLabels {
     modeSide: t("uiCards.compare.side"),
     modeFlip: t("uiCards.compare.flip"),
     modeAriaLabel: t("uiCards.compare.modeLabel"),
+    comparePairShort: (left: string, right: string) =>
+      t("uiCards.compare.pairShort", { left, right }),
     recommendedTag: t("uiCards.decide.recommended"),
     currentTag: t("uiCards.decide.current"),
     notePlaceholder: t("uiCards.decide.notePlaceholder"),

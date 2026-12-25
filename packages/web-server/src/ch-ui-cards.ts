@@ -317,6 +317,148 @@ function findItemEndIndex(
   return matchedIdx !== -1 ? matchedIdx : undefined;
 }
 
+function findTurnRangeByTimestamp(
+  events: readonly WireEvent[],
+  createdAt: string,
+): TurnRange | undefined {
+  const cardMs = Date.parse(createdAt);
+  if (!Number.isFinite(cardMs)) return undefined;
+
+  const ranges: Array<{
+    readonly startIdx: number;
+    readonly insertIdx: number;
+    readonly startTime: number;
+    readonly endTime: number;
+    readonly open: boolean;
+  }> = [];
+
+  for (let i = 0; i < events.length; i += 1) {
+    const event = events[i]!;
+    if (event.type !== "turn/start") continue;
+    const renderTurn =
+      isRecord(event.data) && typeof event.data.turn === "number" ? event.data.turn : undefined;
+    let insertIdx = events.length;
+    let open = true;
+    for (let j = i + 1; j < events.length; j += 1) {
+      const next = events[j]!;
+      if (
+        next.type === "turn/end" &&
+        (renderTurn === undefined || !isRecord(next.data) || next.data.turn === renderTurn)
+      ) {
+        insertIdx = j;
+        open = false;
+        break;
+      }
+      if (next.type === "turn/start") {
+        insertIdx = j;
+        open = false;
+        break;
+      }
+    }
+    const startTime = typeof event.time === "number" ? event.time : Number.NaN;
+    const endEvent = insertIdx < events.length ? events[insertIdx] : events[insertIdx - 1];
+    const endTime = typeof endEvent?.time === "number" ? endEvent.time : startTime;
+    ranges.push({ startIdx: i, insertIdx, startTime, endTime, open });
+  }
+
+  // Match within real wall-clock tolerance (avoids false hits against tiny synthetic test timestamps).
+  const MAX_CLOCK_SKEW_MS = 2_000;
+  const MAX_COMPLETED_TURN_GRACE_MS = 60 * 60 * 1_000;
+
+  for (let i = ranges.length - 1; i >= 0; i -= 1) {
+    const range = ranges[i]!;
+    if (!Number.isFinite(range.startTime)) continue;
+    if (cardMs < range.startTime - MAX_CLOCK_SKEW_MS) continue;
+    const nextRange = ranges[i + 1];
+    if (nextRange !== undefined && Number.isFinite(nextRange.startTime)) {
+      if (cardMs < nextRange.startTime - MAX_CLOCK_SKEW_MS) {
+        return { startIdx: range.startIdx, insertIdx: range.insertIdx };
+      }
+      continue;
+    }
+    if (range.open) {
+      if (cardMs - range.startTime <= MAX_COMPLETED_TURN_GRACE_MS) {
+        return { startIdx: range.startIdx, insertIdx: range.insertIdx };
+      }
+      continue;
+    }
+    const upperBound = Math.max(range.startTime, range.endTime) + MAX_COMPLETED_TURN_GRACE_MS;
+    if (cardMs <= upperBound) {
+      return { startIdx: range.startIdx, insertIdx: range.insertIdx };
+    }
+  }
+  return undefined;
+}
+
+function toolResultContainsCardId(event: WireEvent, cardId: string): boolean {
+  if (event.type !== "tool/result" || !isRecord(event.data)) return false;
+  const message = event.data.message;
+  if (isRecord(message) && Array.isArray(message.content)) {
+    for (const block of message.content) {
+      if (isRecord(block) && typeof block.text === "string" && block.text.includes(cardId)) {
+        return true;
+      }
+    }
+  }
+  if (isRecord(event.data.meta) && Array.isArray(event.data.meta.codexhostOutput)) {
+    for (const entry of event.data.meta.codexhostOutput) {
+      if (isRecord(entry) && typeof entry.preview === "string" && entry.preview.includes(cardId)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function findCardToolResultSlot(
+  events: readonly WireEvent[],
+  cardId: string,
+  turnRange: TurnRange | undefined,
+): number | undefined {
+  const from = turnRange?.startIdx ?? 0;
+  const to = turnRange?.insertIdx ?? events.length;
+  for (let i = to - 1; i >= from; i -= 1) {
+    if (!toolResultContainsCardId(events[i]!, cardId)) continue;
+    const afterTool = i + 1;
+    if (afterTool < to && events[afterTool]?.type === "step/end") {
+      return afterTool + 1;
+    }
+    return afterTool;
+  }
+  return undefined;
+}
+
+/**
+ * Find the natural mid-turn slot strictly before the Turn's closing `assistant/message` (and
+ * therefore before `turn/end` and its copy/fork/rollback footer), while never jumping ahead of
+ * the opening `user/message`.
+ */
+function findPreFinalAssistantSlot(events: readonly WireEvent[], turnRange: TurnRange): number {
+  let lastAssistantIdx = -1;
+  for (let i = turnRange.insertIdx - 1; i >= turnRange.startIdx; i -= 1) {
+    if (events[i]?.type === "assistant/message") {
+      lastAssistantIdx = i;
+      break;
+    }
+  }
+  if (lastAssistantIdx === -1) return turnRange.insertIdx;
+
+  // Step back over an immediately preceding `step/start` so the card sits cleanly between steps,
+  // unless doing so would precede the opening `user/message`.
+  let slot = lastAssistantIdx;
+  if (slot - 1 > turnRange.startIdx && events[slot - 1]?.type === "step/start") {
+    let hasUserBefore = false;
+    for (let i = turnRange.startIdx; i < slot - 1; i += 1) {
+      if (events[i]?.type === "user/message") {
+        hasUserBefore = true;
+        break;
+      }
+    }
+    if (hasUserBefore) slot -= 1;
+  }
+  return slot;
+}
+
 function resolveInsertionSlot(
   baseEvents: readonly WireEvent[],
   card: UiCardRecord,
@@ -324,15 +466,22 @@ function resolveInsertionSlot(
 ): number | null {
   const turnId = card.scope.kind === "thread" ? card.scope.turnId : undefined;
   const anchorAfterItemId = card.scope.kind === "thread" ? card.scope.anchorAfterItemId : undefined;
-  const turnRange = turnId !== undefined ? findTurnRange(baseEvents, turnId, index) : undefined;
+  const explicitTurnRange =
+    turnId !== undefined ? findTurnRange(baseEvents, turnId, index) : undefined;
+  const turnRange =
+    explicitTurnRange ??
+    (turnId === undefined ? findTurnRangeByTimestamp(baseEvents, card.createdAt) : undefined);
 
   if (anchorAfterItemId !== undefined) {
     const itemIdx = findItemEndIndex(baseEvents, anchorAfterItemId, turnId, turnRange, index);
     if (itemIdx !== undefined) return itemIdx + 1;
   }
 
+  const toolSlot = findCardToolResultSlot(baseEvents, card.cardId, turnRange);
+  if (toolSlot !== undefined) return toolSlot;
+
   if (turnRange !== undefined) {
-    return turnRange.insertIdx;
+    return findPreFinalAssistantSlot(baseEvents, turnRange);
   }
 
   if (turnId !== undefined && index?.deferUnmatchedTurns === true) {
@@ -431,12 +580,19 @@ export function injectUiCardEventsWithMap(
 ): UiCardInjectionResult {
   const sorted = sortUiCardsByCreatedAt(cards);
 
-  // Fast idempotency check: if the exact same set of card IDs is already present in `events`,
-  // refresh each card's fallback metadata in place without renumbering or duplicating.
+  // Fast idempotency check: if the exact same set of card IDs is already present in `events` at
+  // their resolved base slots, refresh each card's fallback metadata in place without renumbering.
   const existingIds: string[] = [];
+  const existingBaseSlot = new Map<string, number>();
+  let baseCount = 0;
   for (const event of events) {
     const existingId = extractUiCardIdFromEvent(event);
-    if (existingId !== undefined) existingIds.push(existingId);
+    if (existingId !== undefined) {
+      existingIds.push(existingId);
+      existingBaseSlot.set(existingId, baseCount);
+    } else {
+      baseCount += 1;
+    }
   }
   const baseEvents =
     existingIds.length > 0 ? events.filter((event) => !isUiCardWireEvent(event)) : [...events];
@@ -448,7 +604,7 @@ export function injectUiCardEventsWithMap(
 
   if (
     existingIds.length === eligibleCards.length &&
-    eligibleCards.every(({ card }) => existingIds.includes(card.cardId))
+    eligibleCards.every(({ card, slot }) => existingBaseSlot.get(card.cardId) === slot)
   ) {
     const byId = new Map(eligibleCards.map(({ card }) => [card.cardId, card]));
     const seqMap = new Map<number, number>();
@@ -539,9 +695,16 @@ export function syncLogWithUiCards(
 ): { readonly changed: boolean; readonly reconnected: boolean } {
   const sorted = sortUiCardsByCreatedAt(cards);
   const existingById = new Map<string, number>();
+  const existingBaseSlot = new Map<string, number>();
+  let baseCount = 0;
   for (let i = 0; i < log.events.length; i += 1) {
     const cardId = extractUiCardIdFromEvent(log.events[i]!);
-    if (cardId !== undefined) existingById.set(cardId, i);
+    if (cardId !== undefined) {
+      existingById.set(cardId, i);
+      existingBaseSlot.set(cardId, baseCount);
+    } else {
+      baseCount += 1;
+    }
   }
 
   if (sorted.length === 0 && existingById.size === 0) {
@@ -572,13 +735,16 @@ export function syncLogWithUiCards(
 
   const removedAny = [...existingById.keys()].some((id) => !eligibleIds.has(id));
   const additions = eligible.filter(({ card }) => !existingById.has(card.cardId));
+  const slotMoved = eligible.some(
+    ({ card, slot }) => existingById.has(card.cardId) && existingBaseSlot.get(card.cardId) !== slot,
+  );
 
-  if (!removedAny && additions.length === 0) {
+  if (!removedAny && additions.length === 0 && !slotMoved) {
     return { changed: metadataUpdated, reconnected: false };
   }
 
   // Live append fast-path: every new card belongs at the very tail of the stream.
-  if (!removedAny && additions.every(({ slot }) => slot === baseEvents.length)) {
+  if (!removedAny && !slotMoved && additions.every(({ slot }) => slot === baseEvents.length)) {
     for (const { card } of additions) {
       const wire = createUiCardWireEvent(card, log.lastSeq + 1, log.events.at(-1)?.time);
       log.append(wire.type, wire.data, { surfaceOp: wire.surfaceOp }, wire.time);

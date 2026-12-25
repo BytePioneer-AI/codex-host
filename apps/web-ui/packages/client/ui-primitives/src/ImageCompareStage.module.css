@@ -315,81 +315,45 @@
   transform: scale(var(--dsw-press-scale-sm));
 }
 
-.swipeOverlayBadges {
-  position: absolute;
-  inset: 12px 12px auto 12px;
-  z-index: 6;
+.swipeCaptionBar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  pointer-events: none;
+  padding: 2px 2px 0;
 }
 
-.swipeChipLeft {
-  background: color-mix(in srgb, var(--dsw-static-neutral-900) 74%, transparent);
-  color: var(--dsw-static-neutral-00);
-}
-
-.swipeChipRight {
-  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 92%, transparent);
-  color: var(--dsw-alias-label-primary-foreground);
-  box-shadow: var(--dsw-elevation-panel);
-}
-
-.swipeChipRight .floatingChipBadge {
-  background: color-mix(in srgb, var(--dsw-alias-label-primary-foreground) 22%, transparent);
-  color: var(--dsw-alias-label-primary-foreground);
-}
-
-.swipeZoomAction {
-  position: absolute;
-  right: 12px;
-  bottom: 12px;
-  z-index: 6;
-}
-
-.swipeMobileBar {
-  display: none;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 6px 10px;
-  border-radius: var(--dsw-radius-md);
-  background: var(--dsw-alias-bg-module-platform);
-}
-
-.swipeMobileLabels {
+.swipeCaptionLabels {
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex: 1 1 auto;
   min-width: 0;
-  gap: 8px;
+  gap: 12px;
 }
 
-.swipeMobileChip {
+.swipeCaptionChip {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   min-width: 0;
   max-width: 48%;
   color: var(--dsw-alias-label-secondary);
-  font-size: var(--dsw-font-xxxs-11-font-size);
-  line-height: var(--dsw-font-xxxs-11-line-height);
+  font-size: var(--dsw-font-xxs-12-font-size);
+  line-height: var(--dsw-font-xxs-12-line-height);
   font-weight: 500;
 }
 
-.swipeMobileChipLeft .floatingChipBadge {
-  background: var(--dsw-alias-bg-overlay);
-  color: var(--dsw-alias-label-primary);
+.swipeCaptionChipLeft .floatingChipBadge {
+  background: var(--dsw-alias-bg-module-platform);
+  color: var(--dsw-alias-label-secondary);
 }
 
-.swipeMobileChipRight {
+.swipeCaptionChipRight {
   color: var(--dsw-alias-brand-primary);
 }
 
-.swipeMobileChipRight .floatingChipBadge {
+.swipeCaptionChipRight .floatingChipBadge {
   background: var(--dsw-alias-brand-primary);
   color: var(--dsw-alias-label-primary-foreground);
 }
@@ -865,13 +829,9 @@
     min-height: 180px;
   }
 
-  .swipeOverlayBadges,
-  .swipeZoomAction {
-    display: none;
-  }
-
-  .swipeMobileBar {
-    display: flex;
+  .swipeCaptionChip {
+    font-size: var(--dsw-font-xxxs-11-font-size);
+    line-height: var(--dsw-font-xxxs-11-line-height);
   }
 
   .sideGrid {

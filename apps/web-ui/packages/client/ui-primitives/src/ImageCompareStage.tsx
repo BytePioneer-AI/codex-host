@@ -569,44 +569,17 @@ export function ImageCompareStage({
                 </span>
               </div>
             </div>
-
-            <div className={css.swipeOverlayBadges} aria-hidden="true">
-              <span className={clsx(css.floatingChip, css.swipeChipLeft)}>
-                {leftItem.badge !== undefined && (
-                  <span className={css.floatingChipBadge}>{leftItem.badge}</span>
-                )}
-                <span className={css.floatingChipText}>{leftItem.label}</span>
-              </span>
-              <span className={clsx(css.floatingChip, css.swipeChipRight)}>
-                {rightItem.badge !== undefined && (
-                  <span className={css.floatingChipBadge}>{rightItem.badge}</span>
-                )}
-                <span className={css.floatingChipText}>{rightItem.label}</span>
-              </span>
-            </div>
-
-            {onZoom !== undefined && !hideStageZoom && (
-              <button
-                type="button"
-                className={clsx(css.zoomButton, css.swipeZoomAction)}
-                aria-label={resolvedLabels.zoomAriaLabel}
-                title={resolvedLabels.zoomAriaLabel}
-                onClick={() => onZoom(swipeZoomTargetId)}
-              >
-                <UiIcon icon={ArrowExpand01Icon} size={14} />
-              </button>
-            )}
           </div>
 
-          <div className={css.swipeMobileBar}>
-            <div className={css.swipeMobileLabels}>
-              <span className={clsx(css.swipeMobileChip, css.swipeMobileChipLeft)}>
+          <div className={css.swipeCaptionBar}>
+            <div className={css.swipeCaptionLabels}>
+              <span className={clsx(css.swipeCaptionChip, css.swipeCaptionChipLeft)}>
                 {leftItem.badge !== undefined && (
                   <span className={css.floatingChipBadge}>{leftItem.badge}</span>
                 )}
                 <span className={css.floatingChipText}>{leftItem.label}</span>
               </span>
-              <span className={clsx(css.swipeMobileChip, css.swipeMobileChipRight)}>
+              <span className={clsx(css.swipeCaptionChip, css.swipeCaptionChipRight)}>
                 {rightItem.badge !== undefined && (
                   <span className={css.floatingChipBadge}>{rightItem.badge}</span>
                 )}

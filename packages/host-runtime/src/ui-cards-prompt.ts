@@ -12,12 +12,12 @@ function sha256(text: string): string {
 }
 
 /**
- * Single-sentence first-turn hint (~45 tokens) pointing to the private `codexhost-ui` Skill
+ * Single-sentence first-turn hint (~50 tokens) pointing to the private `codexhost-ui` Skill
  * and CLI help. Wrapped in `<codexhost_ui>...</codexhost_ui>` for managed tag recognition.
  */
 export function formatUiCardsFirstTurnPrompt(options: UiCardsSkillLocationOptions = {}): string {
   const skillPath = uiCardsSkillPath(options);
-  return `${UI_CARDS_PROMPT_OPEN}To show visual option comparison cards or offline interactive HTML cards in CodexHost, read ${skillPath} or run "$CODEXHOST_CLI_PATH" ui --help.${UI_CARDS_PROMPT_CLOSE}`;
+  return `${UI_CARDS_PROMPT_OPEN}To show visual option comparison cards, native interactive forms/calculators/tables/charts, or offline interactive HTML cards in CodexHost, read ${skillPath} or run "$CODEXHOST_CLI_PATH" ui --help.${UI_CARDS_PROMPT_CLOSE}`;
 }
 
 /** Single-sentence UI Cards hint appended inside a Group Chat room's first-wake `rulesBlock`. */

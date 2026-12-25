@@ -16,6 +16,7 @@ import {
   type UiCardSpecTableRow,
 } from "@codexhost/shared-contracts";
 import { SearchField, Tag, UiIcon, type TagTone } from "@deepseek-ai/dsh-client-ui-primitives";
+import { parseSortableNumber } from "./spec-table-sort.ts";
 import css from "./SpecDataTable.module.css";
 
 export interface SpecTableLabels {
@@ -57,20 +58,6 @@ interface ResolvedRow {
   readonly selectionValue: UiCardSpecPrimitive;
   readonly cells: Readonly<Record<string, ResolvedCell>>;
   readonly searchHaystack: string;
-}
-
-const NUMERIC_SORT_RE = /^[\s$€£¥₩%+,._-]*([-+]?\d+(?:,\d{3})*(?:\.\d+)?)[\s%a-zA-Z/]*$/u;
-
-function parseSortableNumber(raw: UiCardSpecPrimitive, display: string): number | null {
-  if (typeof raw === "number" && Number.isFinite(raw)) return raw;
-  const trimmed = display.trim();
-  if (trimmed.length === 0 || trimmed === "—") return null;
-  const direct = Number(trimmed.replace(/,/gu, ""));
-  if (Number.isFinite(direct)) return direct;
-  const match = NUMERIC_SORT_RE.exec(trimmed);
-  if (!match?.[1]) return null;
-  const parsed = Number(match[1].replace(/,/gu, ""));
-  return Number.isFinite(parsed) ? parsed : null;
 }
 
 function resolveCellValue(

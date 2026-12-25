@@ -1,0 +1,79 @@
+.root {
+  width: 100%;
+  min-width: 0;
+}
+
+.headerActionBtn {
+  gap: 5px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.headerActionText {
+  font: var(--dsw-font-xxs-12);
+}
+
+.modal {
+  width: min(960px, calc(100vw - 48px));
+  max-width: calc(100vw - 48px);
+}
+
+.modalContent {
+  padding: 0;
+}
+
+.modalStage {
+  display: flex;
+  width: 100%;
+  height: min(72vh, 680px);
+  min-height: 360px;
+}
+
+.sheet {
+  height: 82dvh;
+  max-height: 82dvh;
+}
+
+.sheetHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+}
+
+.sheetTitle {
+  font: var(--dsw-font-s-14);
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.sheetClose {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+}
+
+.sheetBody {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+@media (max-width: 640px) {
+  .headerActionText {
+    display: none;
+  }
+}

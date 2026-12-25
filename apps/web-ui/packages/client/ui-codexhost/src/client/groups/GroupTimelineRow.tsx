@@ -41,6 +41,7 @@ import {
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { downloadViaBlobFetch } from "../relay-v2-download.ts";
 import { RoleHarnessIcon } from "../roles/RoleHarnessIcon.tsx";
+import { UiCardView } from "../ui-cards/UiCardView.tsx";
 import {
   formatAttachmentBytes,
   groupAttachmentDownloadUrl,
@@ -234,6 +235,7 @@ export interface GroupTimelineRowProps {
   readonly replyToExcerpt: string | undefined;
   readonly defaultCwd: string;
   readonly isRemoteRoom: boolean;
+  readonly roomHostId?: string | undefined;
   readonly isRemoteSender?: boolean | undefined;
   readonly remoteAttachments?: boolean | undefined;
   readonly remoteFilePreview: boolean;
@@ -278,6 +280,7 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
   replyToExcerpt,
   defaultCwd,
   isRemoteRoom,
+  roomHostId,
   isRemoteSender,
   remoteAttachments = false,
   remoteFilePreview,
@@ -707,6 +710,14 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
             </div>
           )
         )}
+        {msg.uiCardId !== undefined && msg.uiCardId.length > 0 && (
+          <UiCardView
+            cardId={msg.uiCardId}
+            roomId={msg.roomId}
+            hostId={roomHostId}
+            className={hasText ? css.groupUiCardSpaced : css.groupUiCard}
+          />
+        )}
         {(clock || receiptNodes || (interactionAnswer === undefined && hasText)) && (
           <div className={css.userMeta}>
             {clock && <span>{clock}</span>}
@@ -841,32 +852,43 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
           data-selection-seq={String(msg.seq)}
           onClick={onAnswerClick}
         >
-          <AgentMessageMarkdown
-            content={msg.content}
-            roomId={msg.roomId}
-            defaultCwd={defaultCwd}
-            isRemoteRoom={effectiveRemoteSender}
-            remoteFilePreview={remoteFilePreview}
-            remoteProxySessionId={
-              effectiveRemoteSender
-                ? (resolvedThreadId ?? remoteProxySessionId)
-                : remoteProxySessionId
-            }
-            threadId={resolvedThreadId}
-            cwd={messageCwd}
-            canOpenFiles={canOpenFiles}
-            hideLocalFileActions={effectiveHideLocalFileActions}
-            mdLabels={mdLabels}
-            imageLabels={imageLabels}
-            onInsertAnnotatedImage={onInsertAnnotatedImage}
-            responseAnnotations={replyCitations}
-            expandCodeLabel={expandCodeLabel}
-            collapseCodeLabel={collapseCodeLabel}
-            onOpenExternalLink={onOpenExternalLink}
-            onOpenFileLink={onOpenFileLink}
-            onOpenContextMenu={onOpenContextMenu}
-            onJumpThread={onJumpThread}
-          />
+          {(msg.content.trim().length > 0 || !msg.uiCardId) && (
+            <AgentMessageMarkdown
+              content={msg.content}
+              roomId={msg.roomId}
+              defaultCwd={defaultCwd}
+              isRemoteRoom={effectiveRemoteSender}
+              remoteFilePreview={remoteFilePreview}
+              remoteProxySessionId={
+                effectiveRemoteSender
+                  ? (resolvedThreadId ?? remoteProxySessionId)
+                  : remoteProxySessionId
+              }
+              threadId={resolvedThreadId}
+              cwd={messageCwd}
+              canOpenFiles={canOpenFiles}
+              hideLocalFileActions={effectiveHideLocalFileActions}
+              mdLabels={mdLabels}
+              imageLabels={imageLabels}
+              onInsertAnnotatedImage={onInsertAnnotatedImage}
+              responseAnnotations={replyCitations}
+              expandCodeLabel={expandCodeLabel}
+              collapseCodeLabel={collapseCodeLabel}
+              onOpenExternalLink={onOpenExternalLink}
+              onOpenFileLink={onOpenFileLink}
+              onOpenContextMenu={onOpenContextMenu}
+              onJumpThread={onJumpThread}
+            />
+          )}
+          {msg.uiCardId !== undefined && msg.uiCardId.length > 0 && (
+            <UiCardView
+              cardId={msg.uiCardId}
+              roomId={msg.roomId}
+              hostId={senderHostId ?? roomHostId}
+              recipientName={displayName}
+              className={msg.content.trim().length > 0 ? css.groupUiCardSpaced : css.groupUiCard}
+            />
+          )}
           {draftStore !== undefined && (
             <GroupResponseAnnotationMarks
               answer={answerRef}

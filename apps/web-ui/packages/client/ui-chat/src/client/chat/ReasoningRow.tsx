@@ -1,5 +1,5 @@
 /** Assistant reasoning disclosure, independent of Tool-call presentation. */
-import { memo, useMemo, useRef } from "react";
+import { memo, useCallback, useMemo, useRef, useSyncExternalStore } from "react";
 import {
   DisclosureRow,
   IconThinkOutlineRegular,
@@ -8,8 +8,11 @@ import {
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ChatViewSlotProps, UseDisclosure, UsePresentation } from "../contract/slots.ts";
 import { markdownLabels } from "../markdown-labels.ts";
+import { useChatVirtualState } from "./virtual-state-context.tsx";
 import a11yCss from "./accessibility.module.css";
 import css from "./ReasoningRow.module.css";
+
+const NOOP_SUBSCRIBE = (): (() => void) => () => {};
 
 const THINK_ICON = <IconThinkOutlineRegular size={14} />;
 
@@ -147,19 +150,50 @@ export function latestCompletedParagraphFirstLine(text: string): string {
  * @returns the reasoning disclosure.
  */
 export const ReasoningRow = memo(function ReasoningRow({
+  nodeKey,
+  blockIndex,
   text,
   running,
   usePresentation,
   useDisclosure,
   t,
 }: {
+  nodeKey?: string | undefined;
+  blockIndex?: number | undefined;
   text: string;
   running: boolean;
   useDisclosure: UseDisclosure;
   usePresentation: UsePresentation;
   t: ChatViewSlotProps["t"];
 }) {
+  const virtualState = useChatVirtualState();
   const { expanded, toggle } = useDisclosure();
+  const searchForcedOpen = useSyncExternalStore(
+    useCallback(
+      (listener) =>
+        virtualState === null || nodeKey === undefined || blockIndex === undefined
+          ? NOOP_SUBSCRIBE()
+          : virtualState.subscribeNodeSearchReveal(nodeKey, listener),
+      [virtualState, nodeKey, blockIndex],
+    ),
+    useCallback(
+      () =>
+        virtualState !== null &&
+        nodeKey !== undefined &&
+        blockIndex !== undefined &&
+        virtualState.isReasoningSearchRevealed(nodeKey, blockIndex),
+      [virtualState, nodeKey, blockIndex],
+    ),
+    () => false,
+  );
+  const effectiveExpanded = expanded || searchForcedOpen;
+  const handleToggle = useCallback(() => {
+    if (searchForcedOpen && !expanded && virtualState !== null) {
+      virtualState.setSearchReveal(null);
+      return;
+    }
+    toggle();
+  }, [expanded, searchForcedOpen, toggle, virtualState]);
   const labels = useMemo(() => markdownLabels(t), [t]);
   const summaryTrackerRef = useRef<ReasoningSummaryTracker | null>(null);
   const summaryText = running
@@ -167,7 +201,7 @@ export const ReasoningRow = memo(function ReasoningRow({
     : firstLine(text);
   const summary = useMemo(() => summaryText.replaceAll("**", ""), [summaryText]);
   const preview = usePresentation(
-    (policy) => !expanded && summary !== "" && (running || policy.settledReasoningPreview),
+    (policy) => !effectiveExpanded && summary !== "" && (running || policy.settledReasoningPreview),
   );
   const collapsedContent = useMemo(
     () => (
@@ -184,12 +218,12 @@ export const ReasoningRow = memo(function ReasoningRow({
   );
   const content = useMemo(
     () =>
-      expanded ? (
-        <div className={css.thinkBody}>
+      effectiveExpanded ? (
+        <div className={css.thinkBody} data-chat-reasoning-body="">
           <MarkdownText text={text} streaming={running} labels={labels} variant="compact" />
         </div>
       ) : undefined,
-    [expanded, labels, running, text],
+    [effectiveExpanded, labels, running, text],
   );
 
   return (
@@ -197,7 +231,7 @@ export const ReasoningRow = memo(function ReasoningRow({
       className={css.root}
       data-variant="think"
       data-state={running ? "running" : "ok"}
-      data-expanded={expanded || undefined}
+      data-expanded={effectiveExpanded || undefined}
       data-preview={preview || undefined}
     >
       {running && <span className={a11yCss.visuallyHidden}>{t("row.running")}</span>}
@@ -208,10 +242,10 @@ export const ReasoningRow = memo(function ReasoningRow({
         icon={THINK_ICON}
         title={t("message.think")}
         running={running}
-        open={expanded}
+        open={effectiveExpanded}
         expandable
         expandOnRowClick
-        onToggle={toggle}
+        onToggle={handleToggle}
         collapsedContent={collapsedContent}
       >
         {content}

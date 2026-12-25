@@ -1,4 +1,12 @@
-import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  memo,
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { JsonBlock } from "@deepseek-ai/dsh-client-ui-primitives";
 import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
 import type {
@@ -17,7 +25,10 @@ import { storedTurnProcessEntry } from "../stores.ts";
 import { computeNodeProcessState, messageIdOfNode } from "./chat-row-visibility.ts";
 import { useNearViewport } from "./near-viewport.ts";
 import { useTurnAnnotations } from "./turn-annotations.ts";
+import { useChatVirtualState } from "./virtual-state-context.tsx";
 import css from "./ChatView.module.css";
+
+const NOOP_SUBSCRIBE = (): (() => void) => () => {};
 
 interface ChatNodeSeatProps extends Omit<ChatNodeOwnerProps, "responseAnnotations"> {
   readonly nodeKey: string;
@@ -120,31 +131,51 @@ export const ChatNodeSeat = memo(function ChatNodeSeat({
   renderSlot,
   t,
 }: ChatNodeSeatProps) {
+  const virtualState = useChatVirtualState();
   const node = useChatNode(nodeKey);
   const routedNode = node as ChatNode | undefined;
   const turn = turnOf(routedNode);
   const processPresentation = useChatNodeProcess(nodeKey);
   const processSpec = processPresentation?.spec;
+  const specTurn = processSpec?.turn;
   const storedEntry = useStore((state) =>
     processSpec === undefined ? undefined : storedTurnProcessEntry(state, processSpec.turn),
   );
   const foldCompleted = usePresentation((policy) => policy.foldCompletedTurns);
+  const searchForcedOpen = useSyncExternalStore(
+    useCallback(
+      (listener) =>
+        virtualState === null || specTurn === undefined
+          ? NOOP_SUBSCRIBE()
+          : virtualState.subscribeTurnSearchReveal(specTurn, listener),
+      [virtualState, specTurn],
+    ),
+    useCallback(
+      () => virtualState !== null && virtualState.isTurnSearchRevealed(specTurn),
+      [virtualState, specTurn],
+    ),
+    () => false,
+  );
   const processState = computeNodeProcessState(
     routedNode,
     processPresentation,
     storedEntry,
     foldCompleted,
     groupPart,
+    searchForcedOpen,
   );
   const { alwaysOpen, processOpen, foldable, compactAnswer, processMember, processHidden } =
     processState;
   const setOpen = useCallback(
     (open: boolean) => {
       if (processSpec !== undefined && !alwaysOpen) {
+        if (!open && virtualState !== null) {
+          virtualState.clearSearchRevealTurn(processSpec.turn);
+        }
         actions.setTurnProcessOpen(processSpec.turn, processSpec.answerStep ?? 0, open);
       }
     },
-    [actions, processSpec, alwaysOpen],
+    [actions, processSpec, alwaysOpen, virtualState],
   );
   const turnProcess = useMemo(
     () =>

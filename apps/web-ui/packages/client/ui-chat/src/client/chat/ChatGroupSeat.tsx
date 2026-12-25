@@ -295,8 +295,22 @@ export const ChatGroupSeat = memo(function ChatGroupSeat({
       [virtualState, groupKey],
     ),
     useCallback(
-      () => (virtualState === null ? false : virtualState.isGroupOpen(groupKey)),
+      () => (virtualState === null ? false : virtualState.isGroupEffectivelyOpen(groupKey)),
       [virtualState, groupKey],
+    ),
+    () => false,
+  );
+  const searchTurnForcedOpen = useSyncExternalStore(
+    useCallback(
+      (listener) =>
+        virtualState === null || turn === undefined
+          ? NOOP_SUBSCRIBE()
+          : virtualState.subscribeTurnSearchReveal(turn, listener),
+      [virtualState, turn],
+    ),
+    useCallback(
+      () => virtualState !== null && virtualState.isTurnSearchRevealed(turn),
+      [virtualState, turn],
     ),
     () => false,
   );
@@ -331,7 +345,12 @@ export const ChatGroupSeat = memo(function ChatGroupSeat({
     [turn],
   );
   const stored = props.useStore(selectStored);
-  const outerHidden = computeGroupOuterHidden(presentation, stored, foldCompleted);
+  const outerHidden = computeGroupOuterHidden(
+    presentation,
+    stored,
+    foldCompleted,
+    searchTurnForcedOpen,
+  );
   const revealOuter = useCallback(() => {
     if (spec !== undefined && !alwaysOpen) {
       props.actions.setTurnProcessOpen(spec.turn, spec.answerStep ?? 0, true);
@@ -353,8 +372,10 @@ export const ChatGroupSeat = memo(function ChatGroupSeat({
   }, [containsRevealTarget, grouped, open, outerHidden, revealOuter, setOpen]);
 
   useEffect(() => {
-    if (outerHidden && open) setOpen(false);
-  }, [outerHidden, open, setOpen]);
+    if (outerHidden && open && !virtualState?.isGroupSearchRevealed(groupKey)) {
+      setOpen(false);
+    }
+  }, [groupKey, open, outerHidden, setOpen, virtualState]);
 
   if (members === undefined || outerHidden) return null;
   const isSubagentGroup = groupKind === "subagent";

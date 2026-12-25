@@ -3,6 +3,8 @@
  * and CSS Custom Highlight API manager for in-conversation search.
  */
 
+import type { LoadedChatFindMatch } from "./find-loaded-model.ts";
+
 export const FIND_HIGHLIGHT_ALL = "codexhost-find-match";
 export const FIND_HIGHLIGHT_ACTIVE = "codexhost-find-active";
 
@@ -42,7 +44,11 @@ const EXCLUDED_ANCESTOR_SELECTOR = [
   "[hidden]",
 ].join(", ");
 
+const VISIBLE_HIGHLIGHT_SELECTOR =
+  '[data-chat-flow-kind="user"], [data-chat-flow-kind="steering"], [data-chat-flow-kind="assistant-step"], [data-chat-flow-kind="tool-call"]';
+
 const BLOCKING_OVERLAY_SELECTOR = [
+  "[data-shortcut-modal]",
   '[role="dialog"]:not([data-chat-find-bar])',
   '[role="alertdialog"]',
   '[role="menu"]',
@@ -134,10 +140,26 @@ export function clearFindHighlights(owner?: symbol): void {
 }
 
 /** True when a text node lives inside a hidden or non-body UI control subtree. */
-export function isExcludedTextNode(node: Text, stopAt: Element): boolean {
+export function isExcludedTextNode(
+  node: Text,
+  stopAt: Element,
+  includeExpandedReasoning = false,
+): boolean {
   let parent = node.parentElement;
+  let insideReasoningBody = false;
   while (parent !== null && parent !== stopAt) {
-    if (parent.matches(EXCLUDED_ANCESTOR_SELECTOR)) return true;
+    if (includeExpandedReasoning && parent.hasAttribute("data-chat-reasoning-body")) {
+      insideReasoningBody = true;
+    }
+    if (parent.matches(EXCLUDED_ANCESTOR_SELECTOR)) {
+      if (!(
+        includeExpandedReasoning &&
+        insideReasoningBody &&
+        parent.matches('[data-variant="think"]')
+      )) {
+        return true;
+      }
+    }
     parent = parent.parentElement;
   }
   return false;
@@ -195,7 +217,7 @@ function nearestBlockAncestor(node: Text, stopAt: Element): Element {
  * inserting a space across block-level element boundaries (`<p>`, `<li>`, `<pre>`, `<br>`, etc.)
  * while preserving exact `{ node, startOffset, endOffset }` character mappings back to the DOM.
  */
-function buildFoldedDomText(root: Element): FoldedDomText {
+function buildFoldedDomText(root: Element, includeExpandedReasoning = false): FoldedDomText {
   const doc = root.ownerDocument;
   const walker = doc.createTreeWalker(root, 5 /* NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT */);
   const chars: string[] = [];
@@ -215,7 +237,7 @@ function buildFoldedDomText(root: Element): FoldedDomText {
       continue;
     }
     const textNode = current as Text;
-    if (!isExcludedTextNode(textNode, root)) {
+    if (!isExcludedTextNode(textNode, root, includeExpandedReasoning)) {
       const block = nearestBlockAncestor(textNode, root);
       const crossedBlockBoundary =
         prevBlock !== null && (block !== prevBlock || sawLineBreakElement);
@@ -264,9 +286,13 @@ function buildFoldedDomText(root: Element): FoldedDomText {
 }
 
 /** Find all non-overlapping literal case-insensitive `Range`s for `foldedQuery` inside `root`. */
-export function findRangesInElement(root: Element, foldedQuery: string): Range[] {
+export function findRangesInElement(
+  root: Element,
+  foldedQuery: string,
+  includeExpandedReasoning = false,
+): Range[] {
   if (foldedQuery.length === 0) return [];
-  const { text, map } = buildFoldedDomText(root);
+  const { text, map } = buildFoldedDomText(root, includeExpandedReasoning);
   if (text.length < foldedQuery.length) return [];
 
   const doc = root.ownerDocument;
@@ -317,6 +343,98 @@ export function collectConversationMatches(
     }
   }
   return matches;
+}
+
+/**
+ * Collect all visible highlight `Range`s across mounted message bodies, expanded reasoning bodies,
+ * and visible tool-call rows so secondary matches inside expanded folded blocks highlight too.
+ */
+export function collectVisibleFindRanges(container: Element, foldedQuery: string): Range[] {
+  if (foldedQuery.length === 0) return [];
+  const rows = container.querySelectorAll<HTMLElement>(VISIBLE_HIGHLIGHT_SELECTOR);
+  const ranges: Range[] = [];
+  for (const row of rows) {
+    if (row.hasAttribute("hidden") || row.hasAttribute("data-turn-process-hidden")) continue;
+    const found = findRangesInElement(row, foldedQuery, true);
+    for (const range of found) ranges.push(range);
+  }
+  return ranges;
+}
+
+/**
+ * Narrowly locate the DOM `Range` for a model-level `LoadedChatFindMatch` inside the mounted
+ * transcript column (targeting exact flow node, expanded reasoning body, or tool-call row).
+ */
+export function locateLoadedMatchRange(
+  container: Element,
+  match: LoadedChatFindMatch,
+  foldedQuery: string,
+): Range | null {
+  if (foldedQuery.length === 0) return null;
+  let scope: HTMLElement | null = null;
+  if (match.flowKey !== undefined) {
+    scope = container.querySelector<HTMLElement>(
+      `[data-chat-flow-key="${escapeAttrValue(match.flowKey)}"]`,
+    );
+  }
+  if (scope === null && match.nodeKey !== undefined) {
+    scope = container.querySelector<HTMLElement>(
+      `[data-chat-node-key="${escapeAttrValue(match.nodeKey)}"]`,
+    );
+  }
+  if (scope === null) {
+    scope = container.querySelector<HTMLElement>(
+      `[data-chat-row-key="${escapeAttrValue(match.rowKey)}"]`,
+    );
+  }
+  if (scope === null) return null;
+
+  let includeReasoning = false;
+  if (match.reasoningBlockIndex !== undefined) {
+    const reasoningScope = scope.querySelector<HTMLElement>(
+      `[data-chat-reasoning-index="${String(match.reasoningBlockIndex)}"]`,
+    );
+    if (reasoningScope !== null) {
+      const bodyScope = reasoningScope.querySelector<HTMLElement>("[data-chat-reasoning-body]");
+      if (bodyScope === null) return null;
+      scope = bodyScope;
+      includeReasoning = true;
+    } else {
+      return null;
+    }
+  } else if (match.callId !== undefined) {
+    const callScope = scope.querySelector<HTMLElement>(
+      `[data-chat-call-id="${escapeAttrValue(match.callId)}"]`,
+    );
+    if (callScope !== null) scope = callScope;
+  }
+
+  const ranges = findRangesInElement(scope, foldedQuery, includeReasoning);
+  if (ranges.length === 0) return null;
+  return ranges[Math.min(match.occurrenceInTarget, ranges.length - 1)] ?? null;
+}
+
+/**
+ * Temporarily expand any collapsed code block containing `target` and return the clicked toggle
+ * buttons so the find controller can cleanly re-collapse them when navigating away or closing.
+ */
+export function expandTransientCodeBlocks(target: Node | Element): HTMLButtonElement[] {
+  const toggled: HTMLButtonElement[] = [];
+  const startEl =
+    target.nodeType === 1 /* Node.ELEMENT_NODE */ ? (target as Element) : target.parentElement;
+  if (startEl === null) return toggled;
+
+  const codeContent = startEl.closest<HTMLElement>("[data-code-block-content]");
+  if (codeContent !== null) {
+    const toggle = codeContent.parentElement?.querySelector<HTMLButtonElement>(
+      'button[data-code-fold-toggle][aria-expanded="false"]',
+    );
+    if (toggle !== null && toggle !== undefined) {
+      toggle.click();
+      toggled.push(toggle);
+    }
+  }
+  return toggled;
 }
 
 function isVisibleBodyMessage(el: HTMLElement): boolean {
@@ -455,26 +573,59 @@ export function shouldHandleChatFindKeyEvent(
         ? doc.activeElement
         : null;
 
-  // Never hijack shortcuts when focus is inside a right-sidebar / floating dockkit pane outside this ChatView.
+  // Never hijack shortcuts when focus is inside a right-sidebar / floating dockkit pane,
+  // terminal (`.xterm`), or settings page outside this ChatView.
   if (
     targetEl !== null &&
-    targetEl.closest("[data-dockkit-pane], [data-dockkit-float]") !== null &&
+    targetEl.closest("[data-dockkit-pane], [data-dockkit-float], .xterm, [data-settings-page]") !==
+      null &&
     (scopeEl === null || !scopeEl.contains(targetEl))
   ) {
     return false;
   }
 
+  const scopeOwnsTarget = (candidate: HTMLElement, target: Element): boolean => {
+    if (candidate.contains(target)) return true;
+    const findBar = target.closest("[data-chat-find-bar]");
+    if (findBar !== null) {
+      const contentHost = candidate.closest("[data-conversation-content]");
+      if (contentHost !== null && contentHost.contains(findBar)) return true;
+    }
+    return false;
+  };
+
   if (scopeEl === null) return true;
+  if (scopeEl.closest("[hidden]") !== null) return false;
+  const ownSplitPane = scopeEl.closest<HTMLElement>('[data-split-pane="true"]');
+  if (
+    ownSplitPane !== null &&
+    ownSplitPane.getAttribute("data-split-focused") === "false" &&
+    (targetEl === null || !scopeOwnsTarget(scopeEl, targetEl))
+  ) {
+    return false;
+  }
+
   const scopes = Array.from(doc.querySelectorAll<HTMLElement>("[data-chat-find-scope]"));
   if (scopes.length <= 1) return true;
 
   const activeOwner =
-    targetEl !== null ? scopes.find((candidate) => candidate.contains(targetEl)) : undefined;
+    targetEl !== null
+      ? scopes.find((candidate) => scopeOwnsTarget(candidate, targetEl))
+      : undefined;
   if (activeOwner !== undefined) {
     return activeOwner === scopeEl;
   }
   if (mode === "escape") {
     return true;
+  }
+  const focusedSplitScope = scopes.find(
+    (candidate) =>
+      candidate
+        .closest<HTMLElement>('[data-split-pane="true"]')
+        ?.getAttribute("data-split-focused") === "true",
+  );
+  if (focusedSplitScope !== undefined) {
+    return focusedSplitScope === scopeEl;
   }
   return scopes[0] === scopeEl;
 }
@@ -511,6 +662,32 @@ export function scrollRangeIntoViewWithMargin(target: Range | Element, topMargin
     window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
   const behavior: ScrollBehavior = reducedMotion ? "auto" : "smooth";
 
+  // 1. If the match resides inside a height-capped process group body, scroll the inner scroller first.
+  const innerProcessBody = anchorEl.closest<HTMLElement>("[data-step-process-body]");
+  if (
+    innerProcessBody !== null &&
+    innerProcessBody.scrollHeight > innerProcessBody.clientHeight + 1 &&
+    typeof target.getBoundingClientRect === "function"
+  ) {
+    const innerRect = target.getBoundingClientRect();
+    const bodyRect = innerProcessBody.getBoundingClientRect();
+    if (innerRect.height > 0 && bodyRect.height > 0) {
+      const offsetTop = innerRect.top - bodyRect.top;
+      if (offsetTop < 24 || innerRect.bottom > bodyRect.bottom - 24) {
+        const nextInnerTop = Math.max(
+          0,
+          innerProcessBody.scrollTop + offsetTop - bodyRect.height * 0.4,
+        );
+        if (typeof innerProcessBody.scrollTo === "function") {
+          innerProcessBody.scrollTo({ top: nextInnerTop, behavior: "auto" });
+        } else {
+          innerProcessBody.scrollTop = nextInnerTop;
+        }
+      }
+    }
+  }
+
+  // 2. Scroll the outer conversation scrollport with safe margins clear of headerInset and the Find Bar.
   const scroller = findScrollContainer(anchorEl);
   const targetRect = target.getBoundingClientRect();
   if (scroller !== null && targetRect.height > 0) {
@@ -520,7 +697,7 @@ export function scrollRangeIntoViewWithMargin(target: Range | Element, topMargin
     if (targetRect.top >= visibleTop && targetRect.bottom <= visibleBottom) {
       return;
     }
-    const desiredOffset = Math.max(topMarginPx, scrollerRect.height * 0.35);
+    const desiredOffset = Math.max(topMarginPx + 16, scrollerRect.height * 0.35);
     const delta = targetRect.top - (scrollerRect.top + desiredOffset);
     scroller.scrollTo({
       top: Math.max(0, scroller.scrollTop + delta),

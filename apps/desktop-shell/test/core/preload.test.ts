@@ -313,10 +313,30 @@ describe("preload main-world bridge contract", () => {
     expect(notifEvents).toEqual([{ sessionId: "sess-9" }]);
 
     const replayedClicks: unknown[] = [];
-    (win.__codexhostNotifications as { onClick: (cb: (p: unknown) => void) => () => void }).onClick(
-      (payload) => replayedClicks.push(payload),
-    );
+    const notifications = win.__codexhostNotifications as {
+      onClick: (cb: (p: unknown) => void) => () => void;
+      setSound: (patch: Record<string, unknown>) => Promise<unknown>;
+      previewSound: (override?: Record<string, unknown>) => Promise<boolean>;
+      pickSoundFile: () => Promise<string | null>;
+    };
+    notifications.onClick((payload) => replayedClicks.push(payload));
     expect(replayedClicks).toEqual([{ sessionId: "sess-9" }]);
+
+    await notifications.setSound({ sound: "chime", soundVolume: 60 });
+    await notifications.previewSound({ sound: "ping" });
+    await notifications.pickSoundFile();
+    expect(
+      fake.invokeCalls.filter(
+        (c) =>
+          c.command === "notification_set_sound" ||
+          c.command === "notification_preview_sound" ||
+          c.command === "notification_pick_sound_file",
+      ),
+    ).toEqual([
+      { command: "notification_set_sound", args: { patch: { sound: "chime", soundVolume: 60 } } },
+      { command: "notification_preview_sound", args: { patch: { sound: "ping" } } },
+      { command: "notification_pick_sound_file", args: undefined },
+    ]);
 
     // Verify elevated drag style specificity and reduced-motion zoom toast CSS
     const dragStyle = dom.window.document.getElementById("codexhost-electron-drag-style");

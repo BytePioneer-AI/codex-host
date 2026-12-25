@@ -16,7 +16,7 @@
  *   installNotificationDelegate(onClick: ({ sessionId?, roomId? }) => void): void
  *   getNotificationPermission(): Promise<"granted"|"denied"|"prompt"|"unsupported">
  *   requestNotificationPermission(): Promise<"granted"|"denied"|"prompt"|"unsupported">
- *   showNotification({ title, body, tag?, sessionId?, roomId? }): Promise<void>
+ *   showNotification({ title, body, tag?, sessionId?, roomId?, silent? }): Promise<void>
  *   isWindowOccluded(handle: Buffer): boolean
  *   observeWindowOcclusion(handle: Buffer, onChange: (occluded: boolean) => void): () => void
  */
@@ -48,7 +48,7 @@ extern void codexhost_macos_notifications_request_permission(
     void *ctx, CHRequestPermissionCallback callback);
 extern void codexhost_macos_notifications_show(
     const char *title, const char *body, const char *tag, const char *session_id,
-    const char *room_id, void *ctx, CHShowCallback callback);
+    const char *room_id, int silent, void *ctx, CHShowCallback callback);
 extern void *codexhost_macos_begin_delivery_activity(void);
 extern void codexhost_macos_end_delivery_activity(void *token);
 extern void *codexhost_macos_window_from_native_handle(void *native_handle);
@@ -132,6 +132,19 @@ static char *read_string_property(napi_env env, napi_value object, const char *n
     return NULL;
   }
   return read_js_string(env, value);
+}
+
+static int read_bool_property(napi_env env, napi_value object, const char *name, int fallback) {
+  napi_value value = NULL;
+  if (napi_get_named_property(env, object, name, &value) != napi_ok ||
+      !value_is(env, value, napi_boolean)) {
+    return fallback;
+  }
+  bool result = false;
+  if (napi_get_value_bool(env, value, &result) != napi_ok) {
+    return fallback;
+  }
+  return result ? 1 : 0;
 }
 
 static size_t read_args(napi_env env, napi_callback_info info, napi_value *argv, size_t max,
@@ -298,6 +311,7 @@ static napi_value show_notification(napi_env env, napi_callback_info info) {
   char *tag = read_string_property(env, argv[0], "tag");
   char *session_id = read_string_property(env, argv[0], "sessionId");
   char *room_id = read_string_property(env, argv[0], "roomId");
+  int silent = read_bool_property(env, argv[0], "silent", 0);
 
   napi_value promise = NULL;
   async_op *op = create_async_op(env, OP_SHOW, "codexhost.showNotification", &promise);
@@ -305,7 +319,7 @@ static napi_value show_notification(napi_env env, napi_callback_info info) {
     op->activity = codexhost_macos_begin_delivery_activity();
     /* The Objective-C side copies every string into NSString before returning. */
     codexhost_macos_notifications_show(title != NULL ? title : "", body != NULL ? body : "", tag,
-                                       session_id, room_id, op, on_native_show);
+                                       session_id, room_id, silent, op, on_native_show);
   }
   free(title);
   free(body);

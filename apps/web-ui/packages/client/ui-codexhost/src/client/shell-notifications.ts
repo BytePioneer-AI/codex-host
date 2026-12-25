@@ -5,6 +5,22 @@ export type ShellNotificationPermission = "granted" | "denied" | "prompt" | "uns
 /** Reminder style once native-shell notifications are enabled. */
 export type ShellNotificationMode = "banner" | "badge" | "both";
 
+/** Built-in and special notification sound options offered by the desktop shell. */
+export type ShellNotificationSoundPreset =
+  "system" | "none" | "chime" | "bell" | "ping" | "pop" | "drop" | "custom";
+
+export interface ShellNotificationSoundConfig {
+  readonly sound: ShellNotificationSoundPreset;
+  readonly soundVolume: number;
+  readonly customSoundPath: string | null;
+}
+
+export interface ShellNotificationSoundPatch {
+  readonly sound?: ShellNotificationSoundPreset;
+  readonly soundVolume?: number;
+  readonly customSoundPath?: string | null;
+}
+
 export interface ShellNotificationState {
   readonly enabled: boolean;
   readonly permission: ShellNotificationPermission;
@@ -12,6 +28,11 @@ export interface ShellNotificationState {
   readonly mode?: ShellNotificationMode;
   /** Absent or false when the shell platform has no application-icon badge. */
   readonly badgeSupported?: boolean;
+  /** Absent or false on shells that predate configurable notification sounds. */
+  readonly soundSupported?: boolean;
+  readonly sound?: ShellNotificationSoundPreset;
+  readonly soundVolume?: number;
+  readonly customSoundPath?: string | null;
 }
 
 export interface ShellNotificationPayload {
@@ -35,6 +56,12 @@ export interface ShellNotificationBridge {
   send(payload: ShellNotificationPayload): Promise<boolean>;
   /** Selects the reminder style; only shells that know reminder styles provide it. */
   setMode?(mode: ShellNotificationMode): Promise<ShellNotificationMode>;
+  /** Updates the desktop notification sound preset, volume, or custom audio path. */
+  setSound?(patch: ShellNotificationSoundPatch): Promise<ShellNotificationSoundConfig>;
+  /** Plays a short preview of the selected or overridden notification sound. */
+  previewSound?(override?: ShellNotificationSoundPatch): Promise<boolean>;
+  /** Opens the native file picker for selecting a custom notification audio file. */
+  pickSoundFile?(): Promise<string | null>;
   /** Shows the unread session count on the application icon; `0` clears it. */
   setBadgeCount?(count: number): Promise<boolean>;
   onClick(listener: (payload: ShellNotificationClickPayload) => void): () => void;

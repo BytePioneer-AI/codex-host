@@ -82,6 +82,8 @@
   "accountSync.relative.months": "{n} 个月前",
   "accountSync.relative.now": "刚刚",
   "accountSync.relative.years": "{n} 年前",
+  "accountSync.sidebarSignedOut": "未登录",
+  "accountSync.sidebarSigningIn": "登录中…",
   "accountSync.signIn": "登录",
   "accountSync.signOut": "退出登录",
   "accountSync.signedOutFooter": "会话、本地 Agent 以及你自己网络上的远程访问都无需账号。登录后可使用官方中转、跨设备基础配置同步与同账号设备自动互联。",

@@ -82,6 +82,8 @@
   "accountSync.relative.months": "{n}mo ago",
   "accountSync.relative.now": "just now",
   "accountSync.relative.years": "{n}y ago",
+  "accountSync.sidebarSignedOut": "Not signed in",
+  "accountSync.sidebarSigningIn": "Signing in…",
   "accountSync.signIn": "Sign in",
   "accountSync.signOut": "Sign out",
   "accountSync.signedOutFooter": "Chats, local Agents, and remote access on your own network work without an account. Sign in to use Official Relay, cross-device config sync, and automatic device pairing.",

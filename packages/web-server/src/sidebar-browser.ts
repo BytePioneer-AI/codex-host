@@ -32,7 +32,7 @@ import type { RequestTrust } from "./request-trust.ts";
 import type { SidebarBrowserDirect } from "./sidebar-browser-direct.ts";
 import { SidebarBrowserFrameTotals } from "./sidebar-browser-frame-totals.ts";
 import { sidebarBrowserCandidates } from "./sidebar-browser-candidates.ts";
-import { sanitizeTabArtifactSegment } from "./sidebar-browser-diagnostics.ts";
+import { resolveTabArtifactsDirectory } from "./sidebar-browser-diagnostics.ts";
 
 const MAX_TABS = 12;
 /** A tab without viewers keeps its page this long, so reloads and network switches reattach. */
@@ -255,7 +255,7 @@ export class SidebarBrowser {
       this.frameTotals.add,
       {
         ...tabInit,
-        artifactsDirectory: join(this.artifactsRoot, sanitizeTabArtifactSegment(key)),
+        artifactsDirectory: resolveTabArtifactsDirectory(this.artifactsRoot, key),
         onCollabChange: () => this.emitCollabChanged(),
         getDefaultUserAgent: () => this.userAgent,
         now: this.nowFn,

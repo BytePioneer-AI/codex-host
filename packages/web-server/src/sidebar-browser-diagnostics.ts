@@ -6,8 +6,9 @@
  * buffers (200 entries each) and appended to rotated NDJSON files under the tab artifact directory.
  */
 
+import { createHash } from "node:crypto";
 import { appendFile, mkdir, rename, stat, unlink } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve, sep } from "node:path";
 import type { ConsoleMessage, Page, Request, Response } from "playwright-core";
 import type {
   SidebarBrowserConsoleItem,
@@ -70,8 +71,29 @@ export interface DiagnosticsQueryResult<T> {
   readonly logFile: string;
 }
 
+/**
+ * Convert an arbitrary `tabKey` into a single traversal-safe directory name.
+ * Strips dots and non-alphanumeric characters and appends a deterministic hash so special segments
+ * like `.` or `..` can never escape the artifact root or collide with each other.
+ */
 export function sanitizeTabArtifactSegment(tabKey: string): string {
-  return tabKey.replace(/[^A-Za-z0-9._-]/gu, "_").slice(0, 128) || "tab";
+  const hash = createHash("sha256").update(tabKey).digest("hex").slice(0, 12);
+  const cleaned = tabKey
+    .replace(/[^A-Za-z0-9_-]/gu, "_")
+    .replace(/^_+|_+$/gu, "")
+    .slice(0, 80);
+  return cleaned.length > 0 ? `tab-${cleaned}-${hash}` : `tab-${hash}`;
+}
+
+/** Resolve a tab's artifact directory and assert strict containment inside `artifactsRoot`. */
+export function resolveTabArtifactsDirectory(artifactsRoot: string, tabKey: string): string {
+  const resolvedRoot = resolve(artifactsRoot);
+  const target = resolve(resolvedRoot, sanitizeTabArtifactSegment(tabKey));
+  const prefix = resolvedRoot.endsWith(sep) ? resolvedRoot : `${resolvedRoot}${sep}`;
+  if (!target.startsWith(prefix)) {
+    throw new Error(`Resolved tab artifact directory escaped artifacts root for "${tabKey}"`);
+  }
+  return target;
 }
 
 function truncateChars(value: string, maxChars: number): string {

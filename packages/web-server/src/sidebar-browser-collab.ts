@@ -38,13 +38,14 @@ import {
   type SidebarBrowserTargetRect,
 } from "@codexhost/shared-contracts/sidebar-browser";
 
-import type {
-  PeerPortForwardClient,
-  PeerPortForwardEndpoint,
-  RemoteLoopbackHost,
-} from "./peer-port-forward-client.ts";
+import type { PeerPortForwardClient, PeerPortForwardEndpoint } from "./peer-port-forward-client.ts";
 import { captureSidebarBrowserSnapshot } from "./sidebar-browser-observe.ts";
-import { UserTakeoverError, type SidebarBrowserTab } from "./sidebar-browser-tab.ts";
+import { classifyRemotePeerUrl, executeInBrowserSandbox } from "./sidebar-browser-sandbox.ts";
+import {
+  UserTakeoverError,
+  type AgentRunSession,
+  type SidebarBrowserTab,
+} from "./sidebar-browser-tab.ts";
 import type { SidebarBrowser } from "./sidebar-browser.ts";
 
 const DEFAULT_SETTLE_MS = 1500;
@@ -53,10 +54,6 @@ const DEFAULT_NAVIGATION_TIMEOUT_MS = 30_000;
 const DEFAULT_RUN_CODE_TIMEOUT_MS = 15_000;
 const BOUNDING_BOX_PROBE_MS = 400;
 const CHECKABLE_PROBE_MS = 500;
-
-const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor as new (
-  ...args: string[]
-) => (...fnArgs: unknown[]) => Promise<unknown>;
 
 export class SidebarBrowserCollabError extends Error {
   constructor(
@@ -238,49 +235,55 @@ export class SidebarBrowserCollabController {
     }
 
     if (originHostId?.startsWith(REMOTE_PEER_HOST_ID_PREFIX)) {
-      const loopback = parseLoopbackUrl(trimmed);
-      if (loopback !== undefined) {
+      const classified = classifyRemotePeerUrl(parsedUrl);
+      if (classified.kind === "rejected") {
+        throw new SidebarBrowserCollabError(classified.code, classified.message, {
+          originHostId,
+          displayUrl: parsedUrl.href,
+        });
+      }
+      if (classified.kind === "forwardable") {
         const peer = this.options.getPeerClient?.(originHostId);
         if (!peer || peer.state !== "connected") {
           throw new SidebarBrowserCollabError(
             "PEER_OFFLINE",
             `Remote peer "${originHostId}" is offline; refusing to access Hub localhost.`,
-            { originHostId, displayUrl: loopback.parsed.href },
+            { originHostId, displayUrl: classified.parsed.href },
           );
         }
         if (!this.options.forwardClient || peer.manifest?.capabilities?.portForward !== 1) {
           throw new SidebarBrowserCollabError(
             "FORWARD_FAILED",
             `Remote peer "${originHostId}" does not support localhost port forwarding.`,
-            { originHostId, displayUrl: loopback.parsed.href },
+            { originHostId, displayUrl: classified.parsed.href },
           );
         }
         try {
           const binding = await this.options.forwardClient.ensureForward(
             peer,
-            loopback.remoteHost,
-            loopback.remotePort,
+            classified.remoteHost,
+            classified.remotePort,
           );
-          const forwarded = new URL(loopback.parsed.href);
+          const forwarded = new URL(classified.parsed.href);
           forwarded.hostname =
-            loopback.parsed.protocol === "https:" &&
-            loopback.remoteHost === "localhost" &&
+            classified.parsed.protocol === "https:" &&
+            classified.remoteHost === "localhost" &&
             !binding.remapped
               ? "localhost"
               : "127.0.0.1";
           forwarded.port = String(binding.localPort);
           return {
             actualUrl: forwarded.href,
-            displayUrl: loopback.parsed.href,
+            displayUrl: classified.parsed.href,
             forwardScope: "remote",
           };
         } catch (error) {
           throw new SidebarBrowserCollabError(
             "FORWARD_FAILED",
-            `Failed to forward ${loopback.parsed.href} from remote peer "${originHostId}": ${
+            `Failed to forward ${classified.parsed.href} from remote peer "${originHostId}": ${
               error instanceof Error ? error.message : String(error)
             }`,
-            { originHostId, displayUrl: loopback.parsed.href },
+            { originHostId, displayUrl: classified.parsed.href },
           );
         }
       }
@@ -394,18 +397,21 @@ export class SidebarBrowserCollabController {
     });
     try {
       const actionSeq = session.reportAction("navigate", `Opening ${resolvedUrl.displayUrl}`);
+      this.assertSessionActive(tab, session);
       tab.setUrlMapping({
         actualUrl: resolvedUrl.actualUrl,
         displayUrl: resolvedUrl.displayUrl,
         forwardRemote: resolvedUrl.forwardScope === "remote",
       });
 
-      const { page, pageInstanceId } = await tab.ensurePage();
+      const { page, pageInstanceId } = await raceWithSignal(tab.ensurePage(), session.signal);
+      this.assertSessionActive(tab, session, pageInstanceId);
       if (params.viewport !== undefined || params.device !== undefined) {
         await tab.applyAgentViewport({
           ...(params.viewport === undefined ? {} : { viewport: params.viewport }),
           ...(params.device === undefined ? {} : { device: params.device }),
         });
+        this.assertSessionActive(tab, session, pageInstanceId);
       }
 
       const diagnostics = tab.diagnostics;
@@ -413,13 +419,13 @@ export class SidebarBrowserCollabController {
       const actionWindow = diagnostics?.beginActionWindow(actionSeq);
 
       const navTimeout = params.timeoutMs ?? req.timeoutMs ?? DEFAULT_NAVIGATION_TIMEOUT_MS;
-      await raceWithSignal(
-        page.goto(resolvedUrl.actualUrl, {
-          waitUntil: "domcontentloaded",
-          timeout: navTimeout,
-        }),
-        session.signal,
-      );
+      this.assertSessionActive(tab, session, pageInstanceId);
+      await page.goto(resolvedUrl.actualUrl, {
+        waitUntil: "domcontentloaded",
+        timeout: navTimeout,
+        signal: session.signal,
+      });
+      this.assertSessionActive(tab, session, pageInstanceId);
 
       const settled = actionWindow
         ? await diagnostics!.waitForSettle(
@@ -428,8 +434,10 @@ export class SidebarBrowserCollabController {
             session.signal,
           )
         : emptySettled();
+      this.assertSessionActive(tab, session, pageInstanceId);
 
       await tab.refreshState();
+      this.assertSessionActive(tab, session, pageInstanceId);
       const displayUrl = tab.currentDisplayUrl() ?? resolvedUrl.displayUrl;
       const snap = await captureSidebarBrowserSnapshot({
         page,
@@ -566,24 +574,11 @@ export class SidebarBrowserCollabController {
     try {
       const defaultTimeout = params.timeoutMs ?? req.timeoutMs ?? DEFAULT_ACTION_TIMEOUT_MS;
       for (const step of params.steps) {
-        if (session.signal.aborted) {
-          throw session.signal.reason instanceof Error
-            ? session.signal.reason
-            : new UserTakeoverError();
-        }
-        if (tab.getBoundPage(pageInstanceId) === undefined) {
-          throw new SidebarBrowserCollabError(
-            "TAB_CLOSED",
-            `Browser tab "${tab.key}" was closed.`,
-            {
-              tabKey: tab.key,
-              aliveTabs: this.options.browser.listAllTabSummaries() as unknown as JsonValue,
-            },
-          );
-        }
+        this.assertSessionActive(tab, session, pageInstanceId);
 
         const stepTimeout = step.timeoutMs ?? defaultTimeout;
-        await this.executeStep(tab, page, step, session, stepTimeout);
+        await this.executeStep(tab, page, pageInstanceId, step, session, stepTimeout);
+        this.assertSessionActive(tab, session, pageInstanceId);
         completedSteps += 1;
 
         if (params.stopOnHttpError && batchWindow && diagnostics) {
@@ -600,11 +595,7 @@ export class SidebarBrowserCollabController {
           )
         : emptySettled();
 
-      if (session.signal.aborted) {
-        throw session.signal.reason instanceof Error
-          ? session.signal.reason
-          : new UserTakeoverError();
-      }
+      this.assertSessionActive(tab, session, pageInstanceId);
 
       await tab.refreshState();
       const displayUrl = tab.currentDisplayUrl() ?? tab.toDisplayUrl(page.url());
@@ -654,28 +645,45 @@ export class SidebarBrowserCollabController {
     }
   }
 
+  private assertSessionActive(
+    tab: SidebarBrowserTab,
+    session: AgentRunSession,
+    pageInstanceId?: string,
+  ): void {
+    if (tab.controlMode === "user_control" || tab.controlEpoch !== session.epoch) {
+      throw new UserTakeoverError("User took over control of the browser tab.");
+    }
+    if (session.signal.aborted) {
+      throw session.signal.reason instanceof Error
+        ? session.signal.reason
+        : new UserTakeoverError();
+    }
+    if (pageInstanceId !== undefined && tab.getBoundPage(pageInstanceId) === undefined) {
+      throw new SidebarBrowserCollabError("TAB_CLOSED", `Browser tab "${tab.key}" was closed.`, {
+        tabKey: tab.key,
+        aliveTabs: this.options.browser.listAllTabSummaries() as unknown as JsonValue,
+      });
+    }
+  }
+
   private async executeStep(
     tab: SidebarBrowserTab,
     page: Page,
+    pageInstanceId: string,
     step: SidebarBrowserActionStep,
-    session: {
-      signal: AbortSignal;
-      reportAction: (
-        kind: SidebarBrowserActionKind,
-        text: string,
-        targetRect?: SidebarBrowserTargetRect,
-      ) => number;
-    },
+    session: AgentRunSession,
     timeoutMs: number,
   ): Promise<void> {
     const signal = session.signal;
     const locator = resolveStepLocator(page, step);
     const label = step.label ?? describeStep(step);
+    this.assertSessionActive(tab, session, pageInstanceId);
 
     if (step.action === "click" || step.action === "check") {
       const hiddenCheck = locator
         ? await probeHiddenCheckable(page, locator, Math.min(CHECKABLE_PROBE_MS, timeoutMs))
         : undefined;
+      this.assertSessionActive(tab, session, pageInstanceId);
       if (hiddenCheck?.isHiddenCheckable) {
         if (step.action === "check") {
           const desired = step.checked !== false;
@@ -692,6 +700,7 @@ export class SidebarBrowserCollabController {
             ? toTargetRect(hiddenCheck.labelBox, tab.currentViewport())
             : undefined;
           session.reportAction(step.action, label, rect);
+          this.assertSessionActive(tab, session, pageInstanceId);
           const labelLocator =
             hiddenCheck.labelTarget.kind === "for-id"
               ? page.locator(`label[for=${JSON.stringify(hiddenCheck.labelTarget.id)}]`).first()
@@ -701,6 +710,7 @@ export class SidebarBrowserCollabController {
         }
         if (step.action === "click" && step.force === true) {
           session.reportAction("click", label);
+          this.assertSessionActive(tab, session, pageInstanceId);
           await locator!.click({ force: true, timeout: timeoutMs, signal });
           return;
         }
@@ -712,8 +722,10 @@ export class SidebarBrowserCollabController {
     }
 
     const box = locator ? await probeBoundingBox(locator) : undefined;
+    this.assertSessionActive(tab, session, pageInstanceId);
     const targetRect = box ? toTargetRect(box, tab.currentViewport()) : undefined;
     session.reportAction(step.action as SidebarBrowserActionKind, label, targetRect);
+    this.assertSessionActive(tab, session, pageInstanceId);
 
     switch (step.action) {
       case "click":
@@ -736,23 +748,26 @@ export class SidebarBrowserCollabController {
             signal,
           });
         } else {
-          await raceWithSignal(
-            page.keyboard.type(
-              step.text,
-              step.delayMs === undefined ? {} : { delay: step.delayMs },
-            ),
-            signal,
-          );
+          // Type one character at a time so takeover aborts immediately without residual keystrokes.
+          for (const char of Array.from(step.text)) {
+            this.assertSessionActive(tab, session, pageInstanceId);
+            await page.keyboard.type(char);
+            if (step.delayMs !== undefined && step.delayMs > 0) {
+              await sleepWithSignal(step.delayMs, signal);
+            }
+          }
         }
         if (step.submit) {
-          await raceWithSignal(page.keyboard.press("Enter"), signal);
+          this.assertSessionActive(tab, session, pageInstanceId);
+          await page.keyboard.press("Enter");
         }
         return;
       case "press":
         if (locator) {
           await locator.press(step.key, { timeout: timeoutMs, signal });
         } else {
-          await raceWithSignal(page.keyboard.press(step.key), signal);
+          this.assertSessionActive(tab, session, pageInstanceId);
+          await page.keyboard.press(step.key);
         }
         return;
       case "hover":
@@ -772,12 +787,12 @@ export class SidebarBrowserCollabController {
         const dx = step.deltaX ?? 0;
         const dy = step.deltaY ?? 0;
         if (locator && box) {
-          await raceWithSignal(
-            page.mouse.move(box.x + box.width / 2, box.y + box.height / 2),
-            signal,
-          );
-          await raceWithSignal(page.mouse.wheel(dx, dy), signal);
+          this.assertSessionActive(tab, session, pageInstanceId);
+          await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+          this.assertSessionActive(tab, session, pageInstanceId);
+          await page.mouse.wheel(dx, dy);
         } else {
+          this.assertSessionActive(tab, session, pageInstanceId);
           await raceWithSignal(
             page.evaluate(({ x, y }) => window.scrollBy(x, y), { x: dx, y: dy }),
             signal,
@@ -798,14 +813,11 @@ export class SidebarBrowserCollabController {
           return;
         }
         if (step.for === "response") {
-          await raceWithSignal(
-            page.waitForResponse(
-              (res) =>
-                res.url().includes(step.urlIncludes) &&
-                (step.status === undefined || res.status() === step.status),
-              { timeout: timeoutMs },
-            ),
-            signal,
+          await page.waitForResponse(
+            (res) =>
+              res.url().includes(step.urlIncludes) &&
+              (step.status === undefined || res.status() === step.status),
+            { timeout: timeoutMs, signal },
           );
           return;
         }
@@ -814,10 +826,7 @@ export class SidebarBrowserCollabController {
           return;
         }
         if (step.for === "load") {
-          await raceWithSignal(
-            page.waitForLoadState(step.state ?? "load", { timeout: timeoutMs }),
-            signal,
-          );
+          await page.waitForLoadState(step.state ?? "load", { timeout: timeoutMs, signal });
         }
     }
   }
@@ -941,6 +950,12 @@ export class SidebarBrowserCollabController {
     rawParams: JsonObject,
     externalSignal?: AbortSignal,
   ): Promise<SidebarBrowserBridgeResponse> {
+    if (req.callerThreadId.startsWith("client:")) {
+      return errorResponse(
+        "ACTION_FAILED",
+        "run-code is restricted to managed agent threads and is unavailable for unmanaged client sessions.",
+      );
+    }
     const parsed = sidebarBrowserRunCodeParamsSchema.safeParse(rawParams);
     if (!parsed.success) {
       return errorResponse(
@@ -970,18 +985,28 @@ export class SidebarBrowserCollabController {
     const timeoutMs = params.timeoutMs ?? req.timeoutMs ?? DEFAULT_RUN_CODE_TIMEOUT_MS;
 
     try {
-      const sandboxPage = createRestrictedPageProxy(page);
-      const result = await raceWithTimeoutAndSignal(
-        executeSandboxedCode(params.code, sandboxPage, session.signal),
+      const assertActive = () => this.assertSessionActive(tab, session, pageInstanceId);
+      assertActive();
+      const sandboxOutcome = await raceWithTimeoutAndSignal(
+        executeInBrowserSandbox({
+          code: params.code,
+          page,
+          signal: session.signal,
+          timeoutMs,
+          assertActive,
+        }),
         timeoutMs,
         session.signal,
       );
+      assertActive();
 
       const settled = actionWindow
         ? await diagnostics!.waitForSettle(actionWindow, DEFAULT_SETTLE_MS, session.signal)
         : emptySettled();
+      assertActive();
 
       await tab.refreshState();
+      assertActive();
       const displayUrl = tab.currentDisplayUrl() ?? tab.toDisplayUrl(page.url());
       const snap = await captureSidebarBrowserSnapshot({
         page,
@@ -1014,7 +1039,8 @@ export class SidebarBrowserCollabController {
       return okResponse({
         tabKey: tab.key,
         pageInstanceId,
-        result: toJsonValue(result),
+        result: toJsonValue(sandboxOutcome.value),
+        ...(sandboxOutcome.logs.length > 0 ? { logs: [...sandboxOutcome.logs] } : {}),
         url: displayUrl,
         title: await page.title().catch(() => tab.currentTitle()),
         observation: observation as unknown as JsonValue,
@@ -1149,33 +1175,6 @@ export class SidebarBrowserCollabController {
       totalSteps,
     });
   }
-}
-
-function parseLoopbackUrl(
-  rawUrl: string,
-):
-  | { readonly parsed: URL; readonly remoteHost: RemoteLoopbackHost; readonly remotePort: number }
-  | undefined {
-  const parsed = URL.parse(rawUrl.trim());
-  if (!parsed || (parsed.protocol !== "http:" && parsed.protocol !== "https:")) return undefined;
-  if (parsed.username !== "" || parsed.password !== "") return undefined;
-  const host = parsed.hostname.toLowerCase();
-  const remoteHost: RemoteLoopbackHost | undefined =
-    host === "127.0.0.1"
-      ? "127.0.0.1"
-      : host === "[::1]"
-        ? "::1"
-        : host === "localhost"
-          ? "localhost"
-          : undefined;
-  if (remoteHost === undefined) return undefined;
-  const remotePort = parsed.port
-    ? Number.parseInt(parsed.port, 10)
-    : parsed.protocol === "https:"
-      ? 443
-      : 80;
-  if (!Number.isInteger(remotePort) || remotePort < 1 || remotePort > 65535) return undefined;
-  return { parsed, remoteHost, remotePort };
 }
 
 function okResponse(value: JsonValue): SidebarBrowserBridgeResponse {
@@ -1350,44 +1349,6 @@ async function probeHiddenCheckable(
   } catch {
     return undefined;
   }
-}
-
-function createRestrictedPageProxy(page: Page): Page {
-  return new Proxy(page, {
-    get(target, prop) {
-      if (prop === "context") {
-        return () => {
-          throw new SidebarBrowserCollabError(
-            "ACTION_FAILED",
-            "Access to page.context() is blocked in run-code to prevent cross-tab access.",
-          );
-        };
-      }
-      if (prop === "opener") {
-        return async () => null;
-      }
-      const value = Reflect.get(target, prop, target);
-      return typeof value === "function" ? value.bind(target) : value;
-    },
-  });
-}
-
-async function executeSandboxedCode(
-  code: string,
-  page: Page,
-  signal: AbortSignal,
-): Promise<unknown> {
-  const trimmed = code.trim();
-  const isFnExpr =
-    /^(?:async\s+)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>/u.test(trimmed) ||
-    /^(?:async\s+)?function\b/u.test(trimmed);
-  if (isFnExpr) {
-    const factory = new AsyncFunction(`"use strict";\nreturn (${trimmed});`);
-    const fn = (await factory()) as (p: Page, s: AbortSignal) => unknown;
-    return await fn(page, signal);
-  }
-  const runner = new AsyncFunction("page", "signal", `"use strict";\n${trimmed}`);
-  return await runner(page, signal);
 }
 
 async function raceWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {

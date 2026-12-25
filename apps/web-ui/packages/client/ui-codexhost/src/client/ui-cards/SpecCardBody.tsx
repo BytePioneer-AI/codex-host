@@ -293,7 +293,8 @@ export function SpecCardBody({
 
   const handleCommit = useCallback((): void => {
     if (isReadonly || submitting || !isBlocking) return;
-    const nextErrors = collectSpecRequiredErrors(payload.nodes, draftState, labels.requiredField);
+    const latestDraft = draftStateRef.current;
+    const nextErrors = collectSpecRequiredErrors(payload.nodes, latestDraft, labels.requiredField);
     const errorKeys = Object.keys(nextErrors);
     if (errorKeys.length > 0) {
       setErrors(nextErrors);
@@ -305,13 +306,13 @@ export function SpecCardBody({
       return;
     }
 
-    const summary = buildSpecSubmissionSummary(payload, draftState, labels);
+    const summary = buildSpecSubmissionSummary(payload, latestDraft, labels);
     onSubmit({
       kind: "spec",
-      state: cloneSpecState(draftState),
+      state: cloneSpecState(latestDraft),
       ...(summary !== undefined ? { summary } : {}),
     });
-  }, [draftState, isBlocking, isReadonly, labels, onSubmit, payload, submitting]);
+  }, [isBlocking, isReadonly, labels, onSubmit, payload, submitting]);
 
   const handleRootKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLDivElement>): void => {

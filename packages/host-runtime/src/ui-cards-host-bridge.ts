@@ -55,10 +55,17 @@ export function handleGroupRoomRequestWithUiCards(
     typeof (request.params as Record<string, unknown>).roomId === "string"
   ) {
     const roomId = (request.params as Record<string, unknown>).roomId as string;
-    return uiCards
-      .expireForRoom(roomId)
-      .catch(diagnose)
-      .then(() => handleGroupRoomRequest(request, groups));
+    return handleGroupRoomRequest(request, groups).then(async (result) => {
+      if (
+        typeof result === "object" &&
+        result !== null &&
+        "deleted" in result &&
+        (result as { deleted?: unknown }).deleted === true
+      ) {
+        await uiCards.expireForRoom(roomId).catch(diagnose);
+      }
+      return result;
+    });
   }
   return handleGroupRoomRequest(request, groups);
 }
@@ -71,8 +78,11 @@ export function wrapGroupCliApiForUiCards(
   return {
     ...api,
     deleteFromCli: async (input, callerThreadId) => {
-      await uiCards.expireForRoom(input.roomId).catch(diagnose);
-      return api.deleteFromCli(input, callerThreadId);
+      const result = await api.deleteFromCli(input, callerThreadId);
+      if (result.deleted === true) {
+        await uiCards.expireForRoom(input.roomId).catch(diagnose);
+      }
+      return result;
     },
   };
 }

@@ -141,6 +141,7 @@ export function ImageCompareStage({
   const [uncontrolledSelectedId, setUncontrolledSelectedId] = useState<string | undefined>(
     undefined,
   );
+  const [mobileBrowseId, setMobileBrowseId] = useState<string | undefined>(undefined);
   const [uncontrolledHoveredId, setUncontrolledHoveredId] = useState<string | null>(null);
   const [uncontrolledSwipePair, setUncontrolledSwipePair] = useState<
     readonly [string, string] | undefined
@@ -182,6 +183,12 @@ export function ImageCompareStage({
     const raw = selectedId !== undefined ? selectedId : uncontrolledSelectedId;
     return raw !== undefined && itemById.has(raw) ? raw : undefined;
   }, [itemById, selectedId, uncontrolledSelectedId]);
+
+  useEffect(() => {
+    if (activeSelectedId !== undefined) {
+      setMobileBrowseId(activeSelectedId);
+    }
+  }, [activeSelectedId]);
 
   const activeHoveredId = hoveredId !== undefined ? hoveredId : uncontrolledHoveredId;
 
@@ -604,17 +611,26 @@ export function ImageCompareStage({
   }
 
   if (mode === "side") {
+    const activeMobileId =
+      mobileBrowseId !== undefined && itemById.has(mobileBrowseId)
+        ? mobileBrowseId
+        : activeSelectedId;
     const mobileActiveIndex = Math.max(
       0,
-      activeSelectedId !== undefined ? items.findIndex((item) => item.id === activeSelectedId) : 0,
+      activeMobileId !== undefined ? items.findIndex((item) => item.id === activeMobileId) : 0,
     );
     const gridStyle = { "--compare-cols": String(items.length) } as CSSProperties;
     const isInteractive = onSelect !== undefined;
 
+    const browseMobileItem = (id: string): void => {
+      setMobileBrowseId(id);
+      if (isInteractive) handleSelect(id);
+    };
+
     const stepMobileSide = (delta: -1 | 1): void => {
       const nextIndex = (mobileActiveIndex + delta + items.length) % items.length;
       const nextItem = items[nextIndex];
-      if (nextItem !== undefined) handleSelect(nextItem.id);
+      if (nextItem !== undefined) browseMobileItem(nextItem.id);
     };
 
     return (
@@ -726,7 +742,7 @@ export function ImageCompareStage({
                       data-active={active ? "true" : undefined}
                       aria-pressed={active}
                       aria-label={item.label}
-                      onClick={() => handleSelect(item.id)}
+                      onClick={() => browseMobileItem(item.id)}
                     >
                       {item.badge ?? String(index + 1)}
                     </button>

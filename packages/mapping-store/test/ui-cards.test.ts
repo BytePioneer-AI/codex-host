@@ -158,6 +158,32 @@ describe("MappingStore UI Cards persistence", () => {
     }
   });
 
+  it("preserves valid cards whose ID contains .tmp- when cleaning atomic write leftovers on initialize", async () => {
+    const { dir, store } = await createStore();
+    try {
+      await store.createUiCard(makeDecideCard("card.tmp-preview"));
+      const leftover = path.join(
+        dir,
+        "ui-cards",
+        "cards",
+        "orphan.json.tmp-11111111-1111-4111-8111-111111111111",
+      );
+      const { writeFile } = await import("node:fs/promises");
+      await writeFile(leftover, "{partial", "utf8");
+      await store.close();
+
+      const reopened = await createStore(dir, T2);
+      try {
+        expect(await reopened.store.getUiCard("card.tmp-preview")).not.toBeNull();
+        await expect(stat(leftover)).rejects.toThrow();
+      } finally {
+        await reopened.store.close();
+      }
+    } finally {
+      await store.close();
+    }
+  });
+
   it("lists cards sorted by createdAt ascending with thread/room/status filters and supports scope updates", async () => {
     const { store } = await createStore();
     try {

@@ -495,6 +495,7 @@ function remapEventReferences(
   event: WireEvent,
   newSeq: number,
   seqMap: ReadonlyMap<number, number>,
+  nextEpoch?: string,
 ): WireEvent {
   let changed = event.seq !== newSeq;
   let nextSourceEventSeqs = event.sourceEventSeqs;
@@ -522,12 +523,17 @@ function remapEventReferences(
       ) {
         return entry;
       }
-      const mappedSeq = seqMap.get(entry.reference.seq);
-      if (mappedSeq === undefined || mappedSeq === entry.reference.seq) return entry;
+      const mappedSeq = seqMap.get(entry.reference.seq) ?? entry.reference.seq;
+      const mappedEpoch = nextEpoch ?? entry.reference.epoch;
+      if (mappedSeq === entry.reference.seq && mappedEpoch === entry.reference.epoch) return entry;
       previewChanged = true;
       return {
         ...entry,
-        reference: { ...entry.reference, seq: mappedSeq },
+        reference: {
+          ...entry.reference,
+          seq: mappedSeq,
+          ...(nextEpoch !== undefined ? { epoch: nextEpoch } : {}),
+        },
       };
     });
     if (previewChanged) {
@@ -577,6 +583,7 @@ export function injectUiCardEventsWithMap(
   events: readonly WireEvent[],
   cards: readonly UiCardRecord[],
   index?: UiCardAnchorIndex,
+  nextEpoch?: string,
 ): UiCardInjectionResult {
   const sorted = sortUiCardsByCreatedAt(cards);
 
@@ -661,7 +668,9 @@ export function injectUiCardEventsWithMap(
   }
 
   const resultEvents = rawOutput.map((entry) =>
-    entry.kind === "card" ? entry.event : remapEventReferences(entry.event, entry.newSeq, seqMap),
+    entry.kind === "card"
+      ? entry.event
+      : remapEventReferences(entry.event, entry.newSeq, seqMap, nextEpoch),
   );
 
   return {
@@ -753,10 +762,11 @@ export function syncLogWithUiCards(
   }
 
   // Structural insertion before the tail (or removal): rebuild dense sequence coordinates.
-  const injected = injectUiCardEventsWithMap(log.events, sorted, index);
+  const nextEpoch = randomUUID();
+  const injected = injectUiCardEventsWithMap(log.events, sorted, index, nextEpoch);
   log.events.splice(0, log.events.length, ...injected.events);
   remapTurnSeqs(injected.seqMap);
-  log.epoch = randomUUID();
+  log.epoch = nextEpoch;
   if (log.hasFollowers) {
     log.reconnectFollowers();
   }

@@ -299,6 +299,7 @@ export async function routeDelegationRequest(
   route: string | undefined,
   body: Record<string, unknown>,
   callerAuth?: DelegationCallerAuthContext,
+  signal?: AbortSignal,
 ): Promise<unknown> {
   switch (route) {
     case GROUP_CLI_LIST:
@@ -581,7 +582,7 @@ export async function routeDelegationRequest(
     }
     default:
       if (isUiCardsControlPostRoute(route)) {
-        return routeUiCardsPostRequest(handlers.api.uiCards, route!, body, callerAuth);
+        return routeUiCardsPostRequest(handlers.api.uiCards, route!, body, callerAuth, signal);
       }
       throw new DelegationControlError("INVALID_ARGUMENT", "Unknown Runtime control route");
   }
@@ -595,6 +596,11 @@ export async function startDelegationControlServer(input: {
   environment?: NodeJS.ProcessEnv;
 }): Promise<DelegationControlServer> {
   const server = createServer((request, response) => {
+    const abortController = new AbortController();
+    const onClose = () => {
+      if (!response.writableEnded) abortController.abort();
+    };
+    response.once("close", onClose);
     void (async () => {
       const uiCardsGet = request.method === "GET" ? parseUiCardsGetRoute(request.url) : null;
       if (request.method !== "POST" && !uiCardsGet) {
@@ -623,10 +629,24 @@ export async function startDelegationControlServer(input: {
         return;
       }
       const body = await jsonBody(request);
-      writeJson(response, 200, await routeDelegationRequest(input, request.url, body, callerAuth));
-    })().catch((error) => {
-      writeJson(response, error instanceof DelegationControlError ? 400 : 500, errorBody(error));
-    });
+      writeJson(
+        response,
+        200,
+        await routeDelegationRequest(input, request.url, body, callerAuth, abortController.signal),
+      );
+    })()
+      .catch((error) => {
+        if (!response.writableEnded && !response.destroyed) {
+          writeJson(
+            response,
+            error instanceof DelegationControlError ? 400 : 500,
+            errorBody(error),
+          );
+        }
+      })
+      .finally(() => {
+        response.off("close", onClose);
+      });
   });
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);

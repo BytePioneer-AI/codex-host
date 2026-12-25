@@ -34,6 +34,7 @@ import {
   buildHtmlCardLabels,
   buildShellLabels,
   buildSpecCardLabels,
+  useUiCardsLocaleVersion,
   useUiCardsTranslate,
   type UiCardsTranslate,
 } from "./ui-card-labels.ts";
@@ -118,6 +119,7 @@ export const UiCardView = memo(function UiCardView({
   store = uiCardsStore,
   className,
 }: UiCardViewProps): ReactNode {
+  const localeVersion = useUiCardsLocaleVersion();
   const t = useUiCardsTranslate(providedT);
   const entry = useUiCard(cardId, hostId, store);
   const draft = useUiCardDraft(cardId, store);
@@ -235,10 +237,10 @@ export const UiCardView = memo(function UiCardView({
     };
   }, [cardId, forceExpanded, isPending, scopeKey, store]);
 
-  const shellLabels = useMemo(() => buildShellLabels(t), [t]);
-  const decisionLabels = useMemo(() => buildDecisionLabels(t), [t]);
-  const htmlLabels = useMemo(() => buildHtmlCardLabels(t), [t]);
-  const specLabels = useMemo(() => buildSpecCardLabels(t), [t]);
+  const shellLabels = useMemo(() => buildShellLabels(t), [localeVersion, t]);
+  const decisionLabels = useMemo(() => buildDecisionLabels(t), [localeVersion, t]);
+  const htmlLabels = useMemo(() => buildHtmlCardLabels(t), [localeVersion, t]);
+  const specLabels = useMemo(() => buildSpecCardLabels(t), [localeVersion, t]);
 
   const handleDecideDraftChange = useCallback(
     (nextDraft: UiCardDecideDraft) => {

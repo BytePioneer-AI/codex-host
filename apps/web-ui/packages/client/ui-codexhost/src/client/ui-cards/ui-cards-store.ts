@@ -80,6 +80,35 @@ const EMPTY_OFFSCREEN_PENDING: readonly OffscreenPendingCard[] = Object.freeze([
 const MAX_CACHED_CARDS = 256;
 const MAX_CACHED_SCOPES = 64;
 
+const REMOTE_SESSION_PREFIX = "web-remote:";
+const REMOTE_GROUP_PREFIX = "remote:";
+
+function normalizeRemoteHostId(hostId: string | undefined): string | undefined {
+  const trimmed = hostId?.trim();
+  if (!trimmed || trimmed === "local") return undefined;
+  return trimmed;
+}
+
+function encodeBase64UrlUtf8(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let binary = "";
+  for (let i = 0; i < bytes.byteLength; i += 1) {
+    binary += String.fromCharCode(bytes[i]!);
+  }
+  return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/u, "");
+}
+
+function normalizeScopedCardId(kind: "thread" | "room", id: string, hostId?: string): string {
+  const remoteHostId = normalizeRemoteHostId(hostId);
+  if (!remoteHostId) return id;
+  if (kind === "thread") {
+    if (id.startsWith(REMOTE_SESSION_PREFIX)) return id;
+    return `${REMOTE_SESSION_PREFIX}${encodeBase64UrlUtf8(JSON.stringify([remoteHostId, id]))}`;
+  }
+  if (id.startsWith(REMOTE_GROUP_PREFIX)) return id;
+  return `${REMOTE_GROUP_PREFIX}${encodeBase64UrlUtf8(JSON.stringify([remoteHostId, id]))}`;
+}
+
 export function threadCardScopeKey(threadId: string): string {
   return `thread:${threadId}`;
 }
@@ -88,10 +117,10 @@ export function roomCardScopeKey(roomId: string): string {
   return `room:${roomId}`;
 }
 
-function scopeKeyOfCard(card: UiCardRecord): string {
+function scopeKeyOfCard(card: UiCardRecord, hostId?: string): string {
   return card.scope.kind === "thread"
-    ? threadCardScopeKey(card.scope.threadId)
-    : roomCardScopeKey(card.scope.roomId);
+    ? threadCardScopeKey(normalizeScopedCardId("thread", card.scope.threadId, hostId))
+    : roomCardScopeKey(normalizeScopedCardId("room", card.scope.roomId, hostId));
 }
 
 interface CardBucket {
@@ -123,7 +152,7 @@ interface VisibilityEntry {
   readonly cardId: string;
   readonly scopeKey: string;
   inViewport: boolean;
-  scrollIntoView: (() => void) | undefined;
+  scrollIntoView: () => void;
 }
 
 function isNewerOrEqualCard(incoming: UiCardRecord, existing: UiCardRecord): boolean {
@@ -375,18 +404,20 @@ export class UiCardsStore {
     }
 
     if (threadId) {
-      const scope = this.scopes.get(threadCardScopeKey(threadId));
+      const scopedThreadId = normalizeScopedCardId("thread", threadId, hostId);
+      const scope = this.scopes.get(threadCardScopeKey(scopedThreadId));
       if (scope) {
         if (scope.listeners.size === 0) scope.stale = true;
-        else this.refreshScope("thread", threadId, hostId ?? scope.hostId);
+        else this.refreshScope("thread", scopedThreadId, hostId ?? scope.hostId);
       }
     }
 
     if (roomId) {
-      const scope = this.scopes.get(roomCardScopeKey(roomId));
+      const scopedRoomId = normalizeScopedCardId("room", roomId, hostId);
+      const scope = this.scopes.get(roomCardScopeKey(scopedRoomId));
       if (scope) {
         if (scope.listeners.size === 0) scope.stale = true;
-        else this.refreshScope("room", roomId, hostId ?? scope.hostId);
+        else this.refreshScope("room", scopedRoomId, hostId ?? scope.hostId);
       }
     }
 
@@ -606,7 +637,9 @@ export class UiCardsStore {
     bucket.snapshot = {
       status: "ready",
       card: nextCard,
-      submitting: false,
+      submitting: forceReplace
+        ? false
+        : bucket.snapshot.submitting && nextCard.status === "pending",
       error: undefined,
     };
     bucket.stale = false;
@@ -615,7 +648,7 @@ export class UiCardsStore {
     }
     this.emitCard(bucket);
 
-    const scopeKey = scopeKeyOfCard(nextCard);
+    const scopeKey = scopeKeyOfCard(nextCard, hostId ?? bucket.hostId);
     const scope = this.scopes.get(scopeKey);
     if (scope) {
       if (!scope.cardIds.includes(nextCard.cardId)) {

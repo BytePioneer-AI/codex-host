@@ -48,32 +48,60 @@ export function appendUiCardsDeveloperInstructions(
 const ROLE_BLOCK_OPEN = "<codexhost_role ";
 const ROLE_BLOCK_CLOSE = "</codexhost_role>";
 
-/**
- * Validate official Codex `developerInstructions` restored across native thread resume.
- * Accepts managed `<codexhost_role ...>...</codexhost_role>`, `<codexhost_ui>...</codexhost_ui>`,
- * or a whitespace-separated combination of those managed blocks with no unmanaged outer text.
- */
-export function isManagedOfficialDeveloperInstructions(value: string): boolean {
-  let cursor = 0;
+function isManagedUiTail(value: string, start: number): boolean {
+  let cursor = start;
   let blocks = 0;
   while (cursor < value.length) {
     while (cursor < value.length && /\s/u.test(value[cursor]!)) cursor += 1;
     if (cursor >= value.length) break;
-    if (value.startsWith(ROLE_BLOCK_OPEN, cursor)) {
-      const openEnd = value.indexOf(">", cursor + ROLE_BLOCK_OPEN.length);
-      if (openEnd === -1) return false;
-      const closeIndex = value.indexOf(ROLE_BLOCK_CLOSE, openEnd + 1);
+    if (!value.startsWith(UI_CARDS_PROMPT_OPEN, cursor)) return false;
+    const closeIndex = value.indexOf(UI_CARDS_PROMPT_CLOSE, cursor + UI_CARDS_PROMPT_OPEN.length);
+    if (closeIndex === -1) return false;
+    cursor = closeIndex + UI_CARDS_PROMPT_CLOSE.length;
+    blocks += 1;
+  }
+  return blocks > 0 || value.slice(start).trim().length === 0;
+}
+
+/**
+ * Validate official Codex `developerInstructions` restored across native thread resume.
+ * Accepts managed `<codexhost_role ...>...</codexhost_role>`, `<codexhost_ui>...</codexhost_ui>`,
+ * or a whitespace-separated combination of those managed blocks with no unmanaged outer text.
+ * Role bodies may contain literal `</codexhost_role>` text, so closing boundaries are matched
+ * against a valid trailing UI block or end of string.
+ */
+export function isManagedOfficialDeveloperInstructions(value: string): boolean {
+  let cursor = 0;
+  while (cursor < value.length && /\s/u.test(value[cursor]!)) cursor += 1;
+  if (cursor >= value.length) return false;
+
+  if (value.startsWith(ROLE_BLOCK_OPEN, cursor)) {
+    const openEnd = value.indexOf(">", cursor + ROLE_BLOCK_OPEN.length);
+    if (openEnd === -1) return false;
+    let searchFrom = openEnd + 1;
+    while (searchFrom <= value.length) {
+      const closeIndex = value.indexOf(ROLE_BLOCK_CLOSE, searchFrom);
       if (closeIndex === -1) return false;
-      cursor = closeIndex + ROLE_BLOCK_CLOSE.length;
-      blocks += 1;
-      continue;
+      const after = closeIndex + ROLE_BLOCK_CLOSE.length;
+      if (isManagedUiTail(value, after)) return true;
+      searchFrom = after;
     }
+    return false;
+  }
+
+  let blocks = 0;
+  while (cursor < value.length) {
+    while (cursor < value.length && /\s/u.test(value[cursor]!)) cursor += 1;
+    if (cursor >= value.length) break;
     if (value.startsWith(UI_CARDS_PROMPT_OPEN, cursor)) {
       const closeIndex = value.indexOf(UI_CARDS_PROMPT_CLOSE, cursor + UI_CARDS_PROMPT_OPEN.length);
       if (closeIndex === -1) return false;
       cursor = closeIndex + UI_CARDS_PROMPT_CLOSE.length;
       blocks += 1;
       continue;
+    }
+    if (value.startsWith(ROLE_BLOCK_OPEN, cursor)) {
+      return isManagedOfficialDeveloperInstructions(value.slice(cursor));
     }
     return false;
   }

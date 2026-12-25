@@ -87,8 +87,15 @@ describe("ui-cards first-turn prompts", () => {
     expect(isDeferredPendingRecord(stored)).toBe(false);
 
     const userText = "Compare two header designs for me.";
+    const dataDir = "/tmp/ch-data";
+    const expectedSkillPath = path.join(
+      path.resolve(dataDir),
+      "skills",
+      "codexhost-ui",
+      "SKILL.md",
+    );
     const injected = withFirstTurnUiCardsInjectedText(stored, userText, {
-      dataDirectory: "/tmp/ch-data",
+      dataDirectory: dataDir,
     });
 
     expect(injected.through).toBe(0);
@@ -97,7 +104,7 @@ describe("ui-cards first-turn prompts", () => {
     expect(injected.text).toContain(
       "Session host: CodexHost. Read the SKILL.md below before using this host-only skill:",
     );
-    expect(injected.text).toContain("codexhost-ui (/tmp/ch-data/skills/codexhost-ui/SKILL.md)");
+    expect(injected.text).toContain(`codexhost-ui (${expectedSkillPath})`);
     expect(injected.text).not.toContain("ui --help");
     expect(injected.text).toContain(userText);
     expect(stored.pendingInjectedText).toBeUndefined();
@@ -153,6 +160,18 @@ describe("ui-cards first-turn prompts", () => {
     expect(isManagedOfficialDeveloperInstructions(combined)).toBe(true);
     expect(appendUiCardsDeveloperInstructions(combined, { dataDirectory: "/tmp/ch-data" })).toBe(
       combined,
+    );
+
+    // Role bodies containing a literal </codexhost_role> tag remain valid when wrapped properly.
+    const roleWithLiteralClose =
+      '<codexhost_role slug="reviewer" name="Reviewer">\nPlease keep </codexhost_role> literal.\n</codexhost_role>';
+    const combinedWithLiteralClose = appendUiCardsDeveloperInstructions(roleWithLiteralClose, {
+      dataDirectory: "/tmp/ch-data",
+    });
+    expect(isManagedOfficialDeveloperInstructions(roleWithLiteralClose)).toBe(true);
+    expect(isManagedOfficialDeveloperInstructions(combinedWithLiteralClose)).toBe(true);
+    expect(isManagedOfficialDeveloperInstructions(`${roleWithLiteralClose}\nextra text`)).toBe(
+      false,
     );
 
     // Unmanaged text outside managed tags must still be rejected.

@@ -13,11 +13,16 @@ import type { HostClientUpdate } from "@codexhost/desktop-control";
 import { serveChClientGateway } from "../src/ch-client-gateway.ts";
 import { ChRealtime } from "../src/ch-realtime.ts";
 import { ChThreadHistory } from "../src/ch-thread-history.ts";
-import { injectUiCardEvents, uiCardMessageId, type UiCardAnchorIndex } from "../src/ch-ui-cards.ts";
+import {
+  injectUiCardEvents,
+  syncLogWithUiCards,
+  uiCardMessageId,
+  type UiCardAnchorIndex,
+} from "../src/ch-ui-cards.ts";
 import { remoteGroupRoomId } from "../src/groups.ts";
 import { buildPeerEventStreamQuery } from "../src/peer-host-views.ts";
 import { remoteSessionId } from "../src/remote-sessions.ts";
-import type { WireEvent } from "../src/session-log.ts";
+import { SessionLog, type WireEvent } from "../src/session-log.ts";
 import { RpcError } from "../src/transport.ts";
 import { FakeChChannel } from "./support/ch-channel.ts";
 
@@ -720,5 +725,98 @@ describe("ClientChannel gateway & Peer Hub UI Cards passthrough", () => {
       }),
     });
     assert.equal(missingPeerRes.status, 503);
+  });
+
+  it("updates codexhostOutput reference epochs when structural card insertion rotates log.epoch", () => {
+    const log = new SessionLog(
+      { version: 4, id: "thread-1", createdAt: 0, isSeeded: false },
+      {
+        readLines: () => [],
+        readJson: (_path, fallback) => fallback,
+        writeLines: () => {},
+        writeJson: () => {},
+        appendLine: () => {},
+      },
+      () => {},
+    );
+    const initialEpoch = log.epoch;
+    const events: WireEvent[] = [
+      { type: "turn/start", seq: 0, time: 1000, data: { turn: 1 } },
+      { type: "step/start", seq: 1, time: 1000, data: { turn: 1, step: 1 } },
+      {
+        type: "tool/result",
+        seq: 2,
+        time: 1001,
+        data: {
+          turn: 1,
+          step: 1,
+          message: {
+            role: "tool",
+            content: [{ type: "text", text: "preview" }],
+            source: { kind: "tool", callId: "c-1" },
+            id: "tr-1",
+          },
+          meta: {
+            codexhostOutput: [
+              {
+                reference: {
+                  sessionId: "thread-1",
+                  epoch: initialEpoch,
+                  turn: 1,
+                  seq: 2,
+                  callId: "c-1",
+                  part: 0,
+                  version: "v1",
+                },
+                length: 100,
+                bytes: 100,
+              },
+            ],
+          },
+        },
+      },
+      {
+        type: "assistant/message",
+        seq: 3,
+        time: 1002,
+        data: {
+          turn: 1,
+          step: 1,
+          message: {
+            role: "assistant",
+            content: [{ type: "text", text: "final" }],
+            source: { kind: "model" },
+            id: "m-1",
+          },
+          stream: [],
+        },
+        surfaceOp: "append",
+      },
+      { type: "step/end", seq: 4, time: 1003, data: { turn: 1, step: 1 } },
+      { type: "turn/end", seq: 5, time: 1004, data: { turn: 1, status: "completed" } },
+    ];
+    log.events.push(...events);
+    const card = makeCard({
+      cardId: "card-mid",
+      scope: { kind: "thread", threadId: "thread-1", turnId: "turn-1", anchorAfterItemId: "c-1" },
+    });
+    const res = syncLogWithUiCards(
+      log,
+      [card],
+      {
+        turnById: new Map([
+          ["turn-1", { renderTurn: 1, startSeq: 0, endSeq: 5, itemEndSeqs: new Map([["c-1", 2]]) }],
+        ]),
+      },
+      () => {},
+    );
+    assert.equal(res.reconnected, true);
+    assert.notEqual(log.epoch, initialEpoch);
+    const toolResult = log.events.find((e) => e.type === "tool/result");
+    assert.ok(toolResult);
+    const refs = (
+      toolResult.data as { meta: { codexhostOutput: Array<{ reference: { epoch: string } }> } }
+    ).meta.codexhostOutput;
+    assert.equal(refs[0]!.reference.epoch, log.epoch);
   });
 });

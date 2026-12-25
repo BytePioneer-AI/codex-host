@@ -4,7 +4,7 @@
  * while wide stage is open to prevent state split) and preserves micro-app state
  * via shared draft callbacks + readonly restoration on review expand.
  */
-import { useCallback, useEffect, useRef, type ReactNode } from "react";
+import { useCallback, useRef, type ReactNode } from "react";
 import clsx from "clsx";
 import { ArrowExpand01Icon } from "@hugeicons/core-free-icons";
 import type {
@@ -52,37 +52,35 @@ export function HtmlCardBody({
 }: HtmlCardBodyProps): ReactNode {
   const isReadonly = status !== "pending";
 
-  const localDraftStateRef = useRef<unknown>(draftState);
-  if (draftState !== undefined) {
-    localDraftStateRef.current = draftState;
+  const localDraftRef = useRef<{ resetKey: number; state: unknown }>({
+    resetKey,
+    state: draftState,
+  });
+  if (localDraftRef.current.resetKey !== resetKey) {
+    localDraftRef.current = { resetKey, state: draftState };
+  } else if (draftState !== undefined) {
+    localDraftRef.current.state = draftState;
   }
 
-  const prevResetKeyRef = useRef(resetKey);
-  useEffect(() => {
-    if (prevResetKeyRef.current !== resetKey) {
-      prevResetKeyRef.current = resetKey;
-      localDraftStateRef.current = undefined;
-    }
-  }, [resetKey]);
-
-  const activeDraftState = draftState !== undefined ? draftState : localDraftStateRef.current;
+  const activeDraftState = draftState !== undefined ? draftState : localDraftRef.current.state;
   const resolvedInitialState = isReadonly
     ? (submission?.submittedState ?? submission?.value ?? activeDraftState)
     : activeDraftState;
 
   const handleStateChange = useCallback(
     (nextState: unknown): void => {
-      localDraftStateRef.current = nextState;
+      localDraftRef.current = { resetKey, state: nextState };
       onDraftStateChange?.(nextState);
     },
-    [onDraftStateChange],
+    [onDraftStateChange, resetKey],
   );
 
   const handleFrameSubmit = useCallback(
     (framePayload: SandboxedHtmlSubmitPayload): void => {
       if (isReadonly || payload.interactionMode !== "blocking") return;
-      const submittedState =
-        framePayload.state !== undefined ? framePayload.state : localDraftStateRef.current;
+      const localState =
+        localDraftRef.current.resetKey === resetKey ? localDraftRef.current.state : undefined;
+      const submittedState = framePayload.state !== undefined ? framePayload.state : localState;
       onSubmit({
         kind: "html",
         value: framePayload.value,
@@ -90,7 +88,7 @@ export function HtmlCardBody({
         ...(submittedState !== undefined ? { submittedState } : {}),
       });
     },
-    [isReadonly, onSubmit, payload.interactionMode],
+    [isReadonly, onSubmit, payload.interactionMode, resetKey],
   );
 
   const handleFrameDismiss = useCallback(

@@ -200,6 +200,8 @@ export interface WaitForUiCardResult {
 interface ActiveWaiter {
   readonly resolve: (result: WaitForUiCardResult) => void;
   timer?: NodeJS.Timeout | undefined;
+  signal?: AbortSignal | undefined;
+  onAbort?: (() => void) | undefined;
   settled: boolean;
 }
 
@@ -789,7 +791,11 @@ export class UiCardsService {
     });
   }
 
-  async waitForCard(cardId: UiCardId, timeoutSeconds?: number): Promise<WaitForUiCardResult> {
+  async waitForCard(
+    cardId: UiCardId,
+    timeoutSeconds?: number,
+    signal?: AbortSignal,
+  ): Promise<WaitForUiCardResult> {
     const parsedId = uiCardIdSchema.safeParse(cardId);
     if (!parsedId.success) {
       throw invalid(`Invalid cardId: ${cardId}`);
@@ -823,17 +829,27 @@ export class UiCardsService {
         if (card.status === "expired") {
           return { kind: "immediate", result: { status: "expired", card } };
         }
-        if (card.interactionMode === "passive") {
+        if (card.interactionMode === "passive" || signal?.aborted) {
           return { kind: "immediate", result: { status: "pending_async", card } };
         }
         const promise = new Promise<WaitForUiCardResult>((resolve) => {
-          const waiter: ActiveWaiter = { resolve, settled: false };
+          const waiter: ActiveWaiter = { resolve, settled: false, signal };
           let set = this.#waiters.get(card.cardId);
           if (!set) {
             set = new Set();
             this.#waiters.set(card.cardId, set);
           }
           set.add(waiter);
+          if (signal) {
+            const onAbort = () => {
+              if (waiter.settled) return;
+              waiter.settled = true;
+              this.#removeWaiter(card.cardId, waiter);
+              waiter.resolve({ status: "pending_async", card });
+            };
+            waiter.onAbort = onAbort;
+            signal.addEventListener("abort", onAbort, { once: true });
+          }
           const timer = setTimeout(() => {
             void this.#serializeCard(card.cardId, async () => {
               if (waiter.settled) return;
@@ -869,36 +885,40 @@ export class UiCardsService {
     }
     const activeWaiters = this.#waiters.get(card.cardId);
     const hasActiveWaiter = Boolean(activeWaiters && activeWaiters.size > 0);
+    if (hasActiveWaiter) {
+      const receipt = await this.#store.markUiCardReceiptDelivered(
+        card.cardId,
+        this.#now().toISOString(),
+      );
+      this.#resolveWaiters(card.cardId, { status: card.status, card: receipt.card });
+      return receipt.card;
+    }
+    if (card.receiptDeliveredAt !== undefined) {
+      return card;
+    }
+    const delivered = await this.#deliverAsyncReceipt(card);
+    if (!delivered) {
+      return card;
+    }
     const receipt = await this.#store.markUiCardReceiptDelivered(
       card.cardId,
       this.#now().toISOString(),
     );
-    if (!receipt.marked) {
-      if (hasActiveWaiter) {
-        this.#resolveWaiters(card.cardId, { status: card.status, card: receipt.card });
-      }
-      return receipt.card;
-    }
-    if (hasActiveWaiter) {
-      this.#resolveWaiters(card.cardId, { status: card.status, card: receipt.card });
-      return receipt.card;
-    }
-    await this.#deliverAsyncReceipt(receipt.card);
     return receipt.card;
   }
 
-  async #deliverAsyncReceipt(card: UiCardRecord): Promise<void> {
+  async #deliverAsyncReceipt(card: UiCardRecord): Promise<boolean> {
     try {
       if (card.scope.kind === "thread") {
-        if (!this.#options.deliverThreadMailbox) return;
+        if (!this.#options.deliverThreadMailbox) return false;
         await this.#options.deliverThreadMailbox({
           threadId: card.scope.threadId,
           message: formatThreadReceiptMessage(card),
           dedupeKey: `ui-card:${card.cardId}`,
         });
-        return;
+        return true;
       }
-      if (!this.#options.postGroupDecisionMessage) return;
+      if (!this.#options.postGroupDecisionMessage) return false;
       await this.#options.postGroupDecisionMessage({
         roomId: card.scope.roomId,
         ...(card.scope.seq !== undefined ? { replyToSeq: card.scope.seq } : {}),
@@ -907,13 +927,18 @@ export class UiCardsService {
           : {}),
         content: formatGroupDecisionMessage(card),
       });
+      return true;
     } catch (error) {
       this.#options.diagnose?.(error);
+      return false;
     }
   }
 
   #removeWaiter(cardId: UiCardId, waiter: ActiveWaiter): void {
     if (waiter.timer) clearTimeout(waiter.timer);
+    if (waiter.signal && waiter.onAbort) {
+      waiter.signal.removeEventListener("abort", waiter.onAbort);
+    }
     const set = this.#waiters.get(cardId);
     if (!set) return;
     set.delete(waiter);
@@ -928,6 +953,9 @@ export class UiCardsService {
       if (waiter.settled) continue;
       waiter.settled = true;
       if (waiter.timer) clearTimeout(waiter.timer);
+      if (waiter.signal && waiter.onAbort) {
+        waiter.signal.removeEventListener("abort", waiter.onAbort);
+      }
       waiter.resolve(result);
     }
   }

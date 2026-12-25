@@ -34,8 +34,8 @@ export function bindUiCardsLocale(binding: UiCardsLocaleBinding): () => void {
   };
 }
 
-export function useUiCardsTranslate(providedT?: UiCardsTranslate): UiCardsTranslate {
-  useSyncExternalStore(
+export function useUiCardsLocaleVersion(): string {
+  return useSyncExternalStore(
     (listener) => {
       bindingListeners.add(listener);
       const offInner = activeBinding?.subscribe(listener);
@@ -47,6 +47,10 @@ export function useUiCardsTranslate(providedT?: UiCardsTranslate): UiCardsTransl
     () => `${String(bindingGeneration)}:${String(activeBinding?.getVersion() ?? 0)}`,
     () => "0:0",
   );
+}
+
+export function useUiCardsTranslate(providedT?: UiCardsTranslate): UiCardsTranslate {
+  useUiCardsLocaleVersion();
   return providedT ?? activeBinding?.translate ?? FALLBACK_TRANSLATE;
 }
 

@@ -921,7 +921,9 @@ export class ChThreadView {
   /** Synchronize Thread-scoped UI Card nodes into this view's `SessionLog`. */
   syncUiCards(cards: readonly UiCardRecord[], deferUnmatchedTurns = false): boolean {
     this.ensureCurrent();
-    return syncTurnViewsWithUiCards(this.log, this.turns, cards, deferUnmatchedTurns);
+    const changed = syncTurnViewsWithUiCards(this.log, this.turns, cards, deferUnmatchedTurns);
+    if (changed) this.publishMessageRewind();
+    return changed;
   }
 
   /** Older native pages are projected separately, without changing the visible tail. */

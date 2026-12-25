@@ -1,5 +1,10 @@
 import { MappingStoreError } from "@codexhost/mapping-store";
-import { hostThreadIdSchema, uiCardIdSchema, type HostThreadId } from "@codexhost/shared-contracts";
+import {
+  hostThreadIdSchema,
+  uiCardIdSchema,
+  type HostThreadId,
+  type UiCardRecord,
+} from "@codexhost/shared-contracts";
 
 import { DelegationControlError, type DelegationCallerAuthContext } from "./delegation-types.js";
 import type {
@@ -98,11 +103,25 @@ export function parseUiCardsGetRoute(rawUrl: string | undefined): {
   return { cardId, threadId };
 }
 
+function assertBoundThreadOwnsCard(
+  card: UiCardRecord,
+  callerAuth?: DelegationCallerAuthContext,
+): void {
+  const boundThreadId = callerAuth?.kind === "agent" ? callerAuth.boundThreadId : undefined;
+  if (!boundThreadId) return;
+  const ownerThreadId =
+    card.scope.kind === "thread" ? card.scope.threadId : card.scope.senderThreadId;
+  if (ownerThreadId !== boundThreadId) {
+    throw forbidden("UI card does not belong to the authenticated CodexHost session");
+  }
+}
+
 export async function routeUiCardsPostRequest(
   uiCards: UiCardsCliApi | undefined,
   route: string,
   body: Record<string, unknown>,
   callerAuth?: DelegationCallerAuthContext,
+  signal?: AbortSignal,
 ): Promise<unknown> {
   if (!uiCards) {
     throw new DelegationControlError(
@@ -148,7 +167,12 @@ export async function routeUiCardsPostRequest(
       ) {
         throw invalid("timeoutSeconds must be a positive number");
       }
-      return await uiCards.waitForCard(parsedId.data, timeoutSeconds);
+      const existing = await uiCards.getCard(parsedId.data);
+      if (!existing) {
+        throw new DelegationControlError("THREAD_NOT_FOUND", `UI card not found: ${parsedId.data}`);
+      }
+      assertBoundThreadOwnsCard(existing, callerAuth);
+      return await uiCards.waitForCard(parsedId.data, timeoutSeconds, signal);
     }
     if (route === UI_CARDS_CLI_WITHDRAW) {
       const parsedId = uiCardIdSchema.safeParse(body.cardId);
@@ -156,6 +180,11 @@ export async function routeUiCardsPostRequest(
       if (body.reason !== undefined && typeof body.reason !== "string") {
         throw invalid("reason must be a string");
       }
+      const existing = await uiCards.getCard(parsedId.data);
+      if (!existing) {
+        throw new DelegationControlError("THREAD_NOT_FOUND", `UI card not found: ${parsedId.data}`);
+      }
+      assertBoundThreadOwnsCard(existing, callerAuth);
       const card = await uiCards.withdrawCard(parsedId.data, body.reason);
       return { card };
     }
@@ -184,6 +213,7 @@ export async function routeUiCardsGetRequest(
     if (!card) {
       throw new DelegationControlError("THREAD_NOT_FOUND", `UI card not found: ${parsedId.data}`);
     }
+    assertBoundThreadOwnsCard(card, callerAuth);
     return { card };
   } catch (error) {
     wrapStoreError(error);

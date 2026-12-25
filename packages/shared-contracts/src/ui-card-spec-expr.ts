@@ -899,6 +899,12 @@ function resolveDotPath(state: UiCardSpecState, keyPath: string): EvalValue {
   if (!keyPath || keyPath.trim().length === 0) {
     throw new SpecExprError("State key path must not be empty");
   }
+  if (isForbiddenSpecKey(keyPath)) {
+    throw new SpecExprError(`Access to forbidden property "${keyPath}" is not allowed`);
+  }
+  if (Object.prototype.hasOwnProperty.call(state, keyPath)) {
+    return readOwnProperty(state, keyPath);
+  }
   const segments = keyPath.split(".");
   let current: unknown = state;
   for (const segment of segments) {

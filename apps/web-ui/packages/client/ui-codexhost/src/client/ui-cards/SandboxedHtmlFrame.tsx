@@ -292,8 +292,8 @@ function buildBridgeScript(options: {
           } else {
             el.checked = String(val) === el.value;
           }
-        } else if (val !== undefined && val !== null && String(el.value || "").length === 0) {
-          el.value = String(val);
+        } else {
+          el.value = val === undefined || val === null ? "" : String(val);
         }
       }
     }

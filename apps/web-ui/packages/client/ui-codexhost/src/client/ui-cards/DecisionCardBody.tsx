@@ -16,12 +16,13 @@ import {
 } from "react";
 import clsx from "clsx";
 import { ArrowExpand01Icon, Tick02Icon } from "@hugeicons/core-free-icons";
-import type {
-  UiCardCompareMode,
-  UiCardDecideOption,
-  UiCardDecidePayload,
-  UiCardDecideSubmission,
-  UiCardStatus,
+import {
+  UI_CARD_MAX_NOTE_LENGTH,
+  type UiCardCompareMode,
+  type UiCardDecideOption,
+  type UiCardDecidePayload,
+  type UiCardDecideSubmission,
+  type UiCardStatus,
 } from "@codexhost/shared-contracts";
 import {
   BottomSheet,
@@ -534,7 +535,7 @@ export function DecisionCardBody({
 
   const handleCommit = useCallback((): void => {
     if (isReadonly || submitting || !selectedId) return;
-    const trimmedNote = note.trim();
+    const trimmedNote = note.trim().slice(0, UI_CARD_MAX_NOTE_LENGTH);
     onSubmit({
       kind: "decide",
       selectedOptionId: selectedId,
@@ -772,11 +773,17 @@ export function DecisionCardBody({
               className={css.noteInput}
               rows={1}
               value={note}
+              maxLength={UI_CARD_MAX_NOTE_LENGTH}
               readOnly={isReadonly}
               disabled={submitting}
               placeholder={payload.notePlaceholder || labels.notePlaceholder}
               aria-label={labels.noteLabel}
-              onChange={(event) => commitDraft(selectedIdRef.current, event.target.value)}
+              onChange={(event) =>
+                commitDraft(
+                  selectedIdRef.current,
+                  event.target.value.slice(0, UI_CARD_MAX_NOTE_LENGTH),
+                )
+              }
             />
           )}
 

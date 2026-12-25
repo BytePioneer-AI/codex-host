@@ -106,7 +106,7 @@ async function cleanTempFiles(directory: string): Promise<void> {
   }
   await Promise.all(
     entries
-      .filter((name) => name.includes(".tmp-"))
+      .filter((name) => /\.tmp-[0-9a-f-]{36}$/.test(name))
       .map((name) => rm(path.join(directory, name), { force: true })),
   );
 }

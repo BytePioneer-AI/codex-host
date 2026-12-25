@@ -14,6 +14,12 @@ import {
   DELEGATION_THREAD_ID_ENV,
   type DelegationControlApi,
 } from "../src/delegation-types.js";
+import {
+  UI_CARDS_CLI_WAIT,
+  UI_CARDS_CLI_WITHDRAW,
+  routeUiCardsGetRequest,
+  routeUiCardsPostRequest,
+} from "../src/ui-cards-control-routes.js";
 import { UiCardsService } from "../src/ui-cards-service.js";
 import {
   CODEXHOST_UI_SKILL,
@@ -519,5 +525,39 @@ describe("codexhost ui CLI and control routes", () => {
     const unchanged = await ensureUiCardsSkill({ dataDirectory: dataDir });
     expect(unchanged.status).toBe("current");
     expect(unchanged.version).toBe(2);
+  });
+
+  it("rejects get, wait, and withdraw when boundThreadId does not own the card", async () => {
+    const dir = await makeTempDir();
+    const store = new MappingStore({ directory: path.join(dir, "store") });
+    await store.initialize();
+    const service = new UiCardsService({ store });
+
+    const card = await service.createHtmlCard({
+      threadId: "thread-owner",
+      title: "Owner card",
+      interactionMode: "blocking",
+      html: "<div>owner</div>",
+    });
+
+    const otherAuth = { kind: "agent" as const, boundThreadId: "thread-other" };
+    await expect(
+      routeUiCardsGetRequest(service, { cardId: card.cardId }, otherAuth),
+    ).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(
+      routeUiCardsPostRequest(service, UI_CARDS_CLI_WAIT, { cardId: card.cardId }, otherAuth),
+    ).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(
+      routeUiCardsPostRequest(service, UI_CARDS_CLI_WITHDRAW, { cardId: card.cardId }, otherAuth),
+    ).rejects.toMatchObject({ code: "FORBIDDEN" });
+
+    // Owner thread still succeeds.
+    const ownerAuth = { kind: "agent" as const, boundThreadId: "thread-owner" };
+    await expect(
+      routeUiCardsGetRequest(service, { cardId: card.cardId }, ownerAuth),
+    ).resolves.toMatchObject({ card: { cardId: card.cardId } });
+
+    service.close();
+    await store.close();
   });
 });

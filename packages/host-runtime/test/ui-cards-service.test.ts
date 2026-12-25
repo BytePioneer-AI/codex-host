@@ -674,4 +674,63 @@ describe("UiCardsService", () => {
     service.close();
     await store.close();
   });
+
+  it("removes aborted waitForCard waiters and marks receiptDeliveredAt only after async delivery succeeds", async () => {
+    const dir = await makeTempDir();
+    const store = new MappingStore({ directory: path.join(dir, "store") });
+    await store.initialize();
+    const delivered: Array<{ threadId: string; dedupeKey: string }> = [];
+    let shouldFailDelivery = true;
+
+    const service = new UiCardsService({
+      store,
+      deliverThreadMailbox: async ({ threadId, dedupeKey }) => {
+        if (shouldFailDelivery) {
+          throw new Error("THREAD_BUSY");
+        }
+        delivered.push({ threadId, dedupeKey });
+      },
+    });
+
+    const card1 = await service.createHtmlCard({
+      threadId: "thread-wait-abort",
+      title: "Abortable wait",
+      interactionMode: "blocking",
+      html: "<div>hi</div>",
+    });
+
+    const ac = new AbortController();
+    const waitPromise = service.waitForCard(card1.cardId, 30, ac.signal);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    ac.abort();
+    expect(await waitPromise).toMatchObject({ status: "pending_async" });
+
+    // Submit while delivery fails: receiptDeliveredAt must NOT be persisted.
+    const submittedFailed = await service.submitCard(card1.cardId, { kind: "html", value: "v1" });
+    expect(submittedFailed.receiptDeliveredAt).toBeUndefined();
+    expect(delivered).toHaveLength(0);
+
+    // Succeeding async delivery after waiter abort DOES deliver and mark receiptDeliveredAt.
+    shouldFailDelivery = false;
+    const card2 = await service.createHtmlCard({
+      threadId: "thread-wait-abort",
+      title: "Second abortable wait",
+      interactionMode: "blocking",
+      html: "<div>hi</div>",
+    });
+    const ac2 = new AbortController();
+    const waitPromise2 = service.waitForCard(card2.cardId, 30, ac2.signal);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    ac2.abort();
+    await waitPromise2;
+
+    const submittedOk = await service.submitCard(card2.cardId, { kind: "html", value: "v2" });
+    expect(delivered).toEqual([
+      { threadId: "thread-wait-abort", dedupeKey: `ui-card:${card2.cardId}` },
+    ]);
+    expect(submittedOk.receiptDeliveredAt).toBeDefined();
+
+    service.close();
+    await store.close();
+  });
 });

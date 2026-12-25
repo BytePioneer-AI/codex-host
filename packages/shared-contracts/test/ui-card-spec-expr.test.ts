@@ -272,5 +272,19 @@ describe("ui-card-spec-expr AST engine", () => {
     expect(evaluateSpecVisibleWhen("1 / 0 > 1", state)).toBe(false);
     expect(evaluateSpecVisibleWhen("constructor", state)).toBe(false);
     expect(evaluateSpecVisibleWhen({ key: "__proto__", truthy: true }, state)).toBe(false);
+
+    // Flat dotted state keys resolve before nested path traversal
+    expect(
+      evaluateSpecVisibleWhen({ key: "budget.enabled", truthy: true }, { "budget.enabled": true }),
+    ).toBe(true);
+    expect(
+      evaluateSpecVisibleWhen({ key: "budget.enabled", eq: false }, { "budget.enabled": false }),
+    ).toBe(true);
+    expect(
+      evaluateSpecVisibleWhen(
+        { key: "budget.__proto__", truthy: true },
+        { "budget.__proto__": true },
+      ),
+    ).toBe(false);
   });
 });

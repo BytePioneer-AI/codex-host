@@ -1,11 +1,22 @@
 /**
  * Session-scoped off-screen UI state preserved across virtual row unmount/remount:
- * - User-expanded process groups (`ChatGroupSeat` open state & chunked visible count keyed by `groupKey`)
+ * - User-expanded process groups (`ChatGroupSeat` open state & stable visible window keyed by `groupKey`)
  * - User-expanded long user bubbles (`useUserBubbleCollapse` keyed by `bubbleKey`)
  * - Loaded `HandoffHistory` pages keyed by `targetId`
  */
 import { createContext, useContext } from "react";
 import type { ThreadHandoffHistoryPage } from "@codexhost/shared-contracts";
+
+export type GroupVisibleWindowAnchor = "head" | "tail";
+
+export interface GroupVisibleWindowState {
+  /** Anchor mode locked when the group opens: "tail" for running groups, "head" for closed groups. */
+  readonly anchor: GroupVisibleWindowAnchor;
+  /** Earliest mounted member key locked in tail mode so appended live steps never evict earlier read items. */
+  readonly pinnedStartKey?: string | undefined;
+  /** Minimum number of members kept mounted in the active slice. */
+  readonly visibleCount: number;
+}
 
 export interface HandoffHistoryCacheEntry {
   readonly pages: readonly ThreadHandoffHistoryPage[];
@@ -13,13 +24,26 @@ export interface HandoffHistoryCacheEntry {
   readonly beforeTurn?: number | undefined;
 }
 
+function sameGroupVisibleWindow(
+  left: GroupVisibleWindowState | undefined,
+  right: GroupVisibleWindowState | undefined,
+): boolean {
+  if (left === right) return true;
+  if (left === undefined || right === undefined) return false;
+  return (
+    left.anchor === right.anchor &&
+    left.pinnedStartKey === right.pinnedStartKey &&
+    left.visibleCount === right.visibleCount
+  );
+}
+
 export class ChatVirtualUiState {
   private readonly groupOpen = new Map<string, boolean>();
-  private readonly groupVisibleCount = new Map<string, number>();
+  private readonly groupVisibleWindow = new Map<string, GroupVisibleWindowState>();
   private readonly bubbleExpanded = new Map<string, boolean>();
   private readonly handoffPages = new Map<string, HandoffHistoryCacheEntry>();
   private readonly groupListeners = new Map<string, Set<() => void>>();
-  private readonly groupVisibleCountListeners = new Map<string, Set<() => void>>();
+  private readonly groupVisibleWindowListeners = new Map<string, Set<() => void>>();
 
   isGroupOpen(groupKey: string): boolean {
     return this.groupOpen.get(groupKey) === true;
@@ -51,35 +75,67 @@ export class ChatVirtualUiState {
     };
   }
 
-  getGroupVisibleCount(groupKey: string): number | undefined {
-    return this.groupVisibleCount.get(groupKey);
+  getGroupVisibleWindow(groupKey: string): GroupVisibleWindowState | undefined {
+    return this.groupVisibleWindow.get(groupKey);
   }
 
-  setGroupVisibleCount(groupKey: string, count: number): void {
-    const normalized = Number.isFinite(count) && count > 0 ? Math.floor(count) : undefined;
-    const prev = this.groupVisibleCount.get(groupKey);
-    if (prev === normalized) return;
-    if (normalized === undefined) this.groupVisibleCount.delete(groupKey);
-    else this.groupVisibleCount.set(groupKey, normalized);
-    const listeners = this.groupVisibleCountListeners.get(groupKey);
+  setGroupVisibleWindow(groupKey: string, next: GroupVisibleWindowState | undefined): void {
+    const normalized: GroupVisibleWindowState | undefined =
+      next !== undefined && Number.isFinite(next.visibleCount) && next.visibleCount > 0
+        ? {
+            anchor: next.anchor,
+            ...(next.pinnedStartKey === undefined ? {} : { pinnedStartKey: next.pinnedStartKey }),
+            visibleCount: Math.floor(next.visibleCount),
+          }
+        : undefined;
+    const prev = this.groupVisibleWindow.get(groupKey);
+    if (sameGroupVisibleWindow(prev, normalized)) return;
+    if (normalized === undefined) this.groupVisibleWindow.delete(groupKey);
+    else this.groupVisibleWindow.set(groupKey, normalized);
+    const listeners = this.groupVisibleWindowListeners.get(groupKey);
     if (listeners !== undefined) {
       for (const listener of listeners) listener();
     }
   }
 
-  subscribeGroupVisibleCount(groupKey: string, listener: () => void): () => void {
-    let listeners = this.groupVisibleCountListeners.get(groupKey);
+  clearGroupVisibleWindow(groupKey: string): void {
+    this.setGroupVisibleWindow(groupKey, undefined);
+  }
+
+  subscribeGroupVisibleWindow(groupKey: string, listener: () => void): () => void {
+    let listeners = this.groupVisibleWindowListeners.get(groupKey);
     if (listeners === undefined) {
       listeners = new Set();
-      this.groupVisibleCountListeners.set(groupKey, listeners);
+      this.groupVisibleWindowListeners.set(groupKey, listeners);
     }
     listeners.add(listener);
     return () => {
-      const current = this.groupVisibleCountListeners.get(groupKey);
+      const current = this.groupVisibleWindowListeners.get(groupKey);
       if (current === undefined) return;
       current.delete(listener);
-      if (current.size === 0) this.groupVisibleCountListeners.delete(groupKey);
+      if (current.size === 0) this.groupVisibleWindowListeners.delete(groupKey);
     };
+  }
+
+  getGroupVisibleCount(groupKey: string): number | undefined {
+    return this.groupVisibleWindow.get(groupKey)?.visibleCount;
+  }
+
+  setGroupVisibleCount(groupKey: string, count: number): void {
+    if (!Number.isFinite(count) || count <= 0) {
+      this.clearGroupVisibleWindow(groupKey);
+      return;
+    }
+    const prev = this.groupVisibleWindow.get(groupKey);
+    this.setGroupVisibleWindow(groupKey, {
+      anchor: prev?.anchor ?? "head",
+      ...(prev?.pinnedStartKey === undefined ? {} : { pinnedStartKey: prev.pinnedStartKey }),
+      visibleCount: Math.floor(count),
+    });
+  }
+
+  subscribeGroupVisibleCount(groupKey: string, listener: () => void): () => void {
+    return this.subscribeGroupVisibleWindow(groupKey, listener);
   }
 
   isBubbleExpanded(bubbleKey: string): boolean {

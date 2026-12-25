@@ -20,9 +20,12 @@ import {
   ChatGroupSeat,
   GROUP_MEMBER_CHUNK_STEP,
   GROUP_MEMBER_INITIAL_VISIBLE,
+  computeExpandedGroupVisibleWindowForReveal,
   computeGroupMemberSlice,
   computeNextGroupVisibleCount,
+  computeNextGroupVisibleWindow,
   computeRequiredVisibleCountForReveal,
+  createGroupVisibleWindow,
 } from "../src/client/chat/ChatGroupSeat.tsx";
 import {
   ChatVirtualStateContext,
@@ -337,7 +340,7 @@ describe("ChatGroupSeat progressive member mounting", () => {
     const content = host.querySelector("[data-step-process-content]")!;
     expect(content.firstElementChild).toBe(moreBtn);
 
-    // Streaming a new step keeps the latest tail immediately visible.
+    // Streaming a new step appends at the bottom while preserving already-mounted earlier members.
     const nextMembers = makeMembers(61);
     await act(async () => {
       root.render(
@@ -348,8 +351,165 @@ describe("ChatGroupSeat progressive member mounting", () => {
         }),
       );
     });
-    expect(mountedMemberKeys()).toEqual(nextMembers.slice(37, 61).map((m) => m.key));
+    expect(mountedMemberKeys()).toEqual(nextMembers.slice(36, 61).map((m) => m.key));
+    expect(mountedMemberKeys()[0]).toBe("n-36");
     expect(mountedMemberKeys().at(-1)).toBe("n-60");
+  });
+
+  it("keeps tail anchor and mounted reading window intact when a 150-step running group finishes (closed: false -> true)", async () => {
+    const virtualState = new ChatVirtualUiState();
+    const members = makeMembers(150);
+
+    await act(async () => {
+      root.render(
+        renderChatGroupSeat({
+          groupKey: "long-running-group",
+          members,
+          closed: false,
+          stepGrouping: "collapsed",
+          virtualState,
+        }),
+      );
+    });
+
+    // Open while running -> tail 24 items (127..150, 0-based 126..149).
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>("button[aria-expanded]")!.click();
+    });
+    expect(mountedMemberKeys()).toEqual(members.slice(126, 150).map((m) => m.key));
+    expect(loadMoreButton()?.getAttribute("data-step-process-load-more")).toBe("tail");
+
+    // Load 24 earlier items -> 103..150 (0-based 102..149), reading item 130 (n-129).
+    await act(async () => {
+      loadMoreButton()!.click();
+    });
+    expect(mountedMemberKeys()).toEqual(members.slice(102, 150).map((m) => m.key));
+    expect(mountedMemberKeys()).toContain("n-129");
+    expect(virtualState.getGroupVisibleWindow("long-running-group")).toEqual({
+      anchor: "tail",
+      pinnedStartKey: "n-102",
+      visibleCount: 48,
+    });
+
+    // Task completes while the group stays open -> must NOT flip to head 1..48!
+    await act(async () => {
+      root.render(
+        renderChatGroupSeat({
+          groupKey: "long-running-group",
+          members,
+          closed: true,
+          stepGrouping: "collapsed",
+          virtualState,
+        }),
+      );
+    });
+    expect(mountedMemberKeys()).toEqual(members.slice(102, 150).map((m) => m.key));
+    expect(mountedMemberKeys()).toContain("n-129");
+    expect(loadMoreButton()?.getAttribute("data-step-process-load-more")).toBe("tail");
+  });
+
+  it("preserves previously loaded earlier steps when new steps append to a running group", async () => {
+    const virtualState = new ChatVirtualUiState();
+    const initialMembers = makeMembers(150);
+
+    await act(async () => {
+      root.render(
+        renderChatGroupSeat({
+          groupKey: "append-stable-group",
+          members: initialMembers,
+          closed: false,
+          stepGrouping: "collapsed",
+          virtualState,
+        }),
+      );
+    });
+
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>("button[aria-expanded]")!.click();
+    });
+    await act(async () => {
+      loadMoreButton()!.click();
+    });
+    expect(mountedMemberKeys()).toEqual(initialMembers.slice(102, 150).map((m) => m.key));
+
+    // Append 10 live steps -> new steps appear at the tail and item 103 (n-102) is NOT evicted.
+    const appendedMembers = makeMembers(160);
+    await act(async () => {
+      root.render(
+        renderChatGroupSeat({
+          groupKey: "append-stable-group",
+          members: appendedMembers,
+          closed: false,
+          stepGrouping: "collapsed",
+          virtualState,
+        }),
+      );
+    });
+    expect(mountedMemberKeys()).toEqual(appendedMembers.slice(102, 160).map((m) => m.key));
+    expect(mountedMemberKeys()[0]).toBe("n-102");
+    expect(mountedMemberKeys().at(-1)).toBe("n-159");
+
+    // Clicking "Show earlier 24" steps back 24 items from pinnedStartKey (102 -> 78).
+    await act(async () => {
+      loadMoreButton()!.click();
+    });
+    expect(mountedMemberKeys()).toEqual(appendedMembers.slice(78, 160).map((m) => m.key));
+    expect(virtualState.getGroupVisibleWindow("append-stable-group")?.pinnedStartKey).toBe("n-78");
+  });
+
+  it("clears window state on collapse and reopens a closed 150-step group from head 1..24", async () => {
+    const virtualState = new ChatVirtualUiState();
+    const members = makeMembers(150);
+
+    await act(async () => {
+      root.render(
+        renderChatGroupSeat({
+          groupKey: "reopen-head-group",
+          members,
+          closed: false,
+          stepGrouping: "collapsed",
+          virtualState,
+        }),
+      );
+    });
+
+    const toggle = () => host.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
+    await act(async () => {
+      toggle().click();
+    });
+    await act(async () => {
+      loadMoreButton()!.click();
+    });
+    expect(mountedMemberKeys()).toEqual(members.slice(102, 150).map((m) => m.key));
+
+    // Group finishes while open, then user collapses it.
+    await act(async () => {
+      root.render(
+        renderChatGroupSeat({
+          groupKey: "reopen-head-group",
+          members,
+          closed: true,
+          stepGrouping: "collapsed",
+          virtualState,
+        }),
+      );
+    });
+    await act(async () => {
+      toggle().click();
+    });
+    expect(mountedMemberKeys()).toHaveLength(0);
+    expect(virtualState.getGroupVisibleWindow("reopen-head-group")).toBeUndefined();
+
+    // Reopening the now-closed group resets to head 1..24 (0-based 0..23).
+    await act(async () => {
+      toggle().click();
+    });
+    expect(mountedMemberKeys()).toEqual(members.slice(0, 24).map((m) => m.key));
+    expect(loadMoreButton()?.getAttribute("data-step-process-load-more")).toBe("head");
+    expect(virtualState.getGroupVisibleWindow("reopen-head-group")).toEqual({
+      anchor: "head",
+      visibleCount: 24,
+    });
   });
 
   it("auto-expands visibleCount in layout effect when revealNodeKey targets an unmounted member", async () => {
@@ -435,6 +595,26 @@ describe("ChatGroupSeat progressive member mounting", () => {
     });
     expect(mountedMemberKeys()).toHaveLength(48);
     expect(virtualState.getGroupVisibleCount("virtual-group")).toBe(48);
+    expect(virtualState.getGroupVisibleWindow("virtual-group")).toEqual({
+      anchor: "head",
+      visibleCount: 48,
+    });
+
+    // Verify pure helpers agree on window expansion and reveal.
+    const initialTail = createGroupVisibleWindow(makeMembers(60), false);
+    expect(initialTail).toEqual({ anchor: "tail", pinnedStartKey: "n-36", visibleCount: 24 });
+    expect(computeNextGroupVisibleWindow(makeMembers(60), initialTail)).toEqual({
+      anchor: "tail",
+      pinnedStartKey: "n-12",
+      visibleCount: 48,
+    });
+    expect(
+      computeExpandedGroupVisibleWindowForReveal(makeMembers(60), "n-5", initialTail, false),
+    ).toEqual({
+      anchor: "tail",
+      pinnedStartKey: "n-5",
+      visibleCount: 55,
+    });
 
     // Simulate virtual row unmount.
     await act(async () => {

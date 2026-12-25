@@ -125,6 +125,7 @@
   align-items: center;
   height: 36px;
   margin-left: 8px;
+  gap: 8px;
   -webkit-app-region: no-drag;
 }
 

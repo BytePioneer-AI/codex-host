@@ -101,6 +101,8 @@ export interface DesktopSurfacesAdapter {
   onOpenGroupModal?(): void;
   onRolesUpdated?(): void;
   onClose?(): void;
+  /** Opens the CodexHost settings shell; present only where the host provides one. */
+  onOpenSettings?(): void;
 }
 
 export interface DesktopSurfaceHandle {

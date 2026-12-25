@@ -97,6 +97,8 @@ import {
   useGroupTimelineScroll,
 } from "./use-group-timeline-scroll.ts";
 import type { MemberPreviewControl } from "./GroupMemberPreview.tsx";
+import { GroupPendingCardDock } from "../ui-cards/PendingCardDock.tsx";
+import { roomCardScopeKey, uiCardsStore } from "../ui-cards/ui-cards-store.ts";
 import css from "./GroupChatPage.module.css";
 
 export {
@@ -256,6 +258,18 @@ export const GroupTimeline = memo(function GroupTimeline({
     onLoadEarlier,
     onFollowingTailChange,
   });
+
+  const displayMessagesRef = useRef(displayMessages);
+  displayMessagesRef.current = displayMessages;
+
+  useEffect(() => {
+    return uiCardsStore.registerScopeLocator(roomCardScopeKey(room.roomId), (cardId) => {
+      const index = displayMessagesRef.current.findIndex((item) => item.uiCardId === cardId);
+      if (index < 0) return false;
+      scroll.virtualizer.scrollToIndex(index, { align: "center" });
+      return true;
+    });
+  }, [room.roomId, scroll.virtualizer]);
 
   const showToast = useCallback(
     (text: string) => {
@@ -956,6 +970,7 @@ export const GroupTimeline = memo(function GroupTimeline({
         replyToExcerpt={replyToExcerpt}
         defaultCwd={room.defaultCwd}
         isRemoteRoom={isRemoteRoom}
+        roomHostId={room.remote?.hostId}
         isRemoteSender={rowIsRemoteSender}
         remoteAttachments={remoteAttachments}
         remoteFilePreview={rowRemoteFilePreview}
@@ -1148,6 +1163,7 @@ export const GroupTimeline = memo(function GroupTimeline({
             </button>
           </div>
         )}
+        <GroupPendingCardDock roomId={room.roomId} hostId={room.remote?.hostId} />
       </div>
       <SelectionActions
         key={room.roomId}

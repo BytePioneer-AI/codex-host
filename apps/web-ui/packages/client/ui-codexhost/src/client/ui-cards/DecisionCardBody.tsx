@@ -1,0 +1,589 @@
+/**
+ * Visual comparison decision card body (`kind: "decide"`).
+ * Composes `ImageCompareStage` (Swipe / Side / Flip+Blink) with `SlidingListHighlight`
+ * option rows, badge-to-check selection morph, live `then` outcome line, optional note,
+ * and preview-kind-aware zoom routing (Image -> ImageLightbox, HTML -> Modal / BottomSheet).
+ */
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+} from "react";
+import clsx from "clsx";
+import { Tick02Icon } from "@hugeicons/core-free-icons";
+import type {
+  UiCardCompareMode,
+  UiCardDecideOption,
+  UiCardDecidePayload,
+  UiCardDecideSubmission,
+  UiCardStatus,
+} from "@codexhost/shared-contracts";
+import {
+  BottomSheet,
+  Button,
+  IconCloseOutlineRegular,
+  IconWarningOutlineRegular,
+  ImageCompareStage,
+  ImageLightbox,
+  Modal,
+  observeComposition,
+  ShortcutKeys,
+  SlidingListHighlight,
+  SlidingTabs,
+  StateDot,
+  Tag,
+  UiIcon,
+  type ImageCompareItem,
+  type ImageCompareMode,
+  type ImageCompareStageLabels,
+  type SlidingTabOption,
+} from "@deepseek-ai/dsh-client-ui-primitives";
+import { SandboxedHtmlFrame } from "./SandboxedHtmlFrame.tsx";
+import { buildUiCardAssetUrl } from "./ui-cards-api.ts";
+import css from "./DecisionCardBody.module.css";
+
+const OPTION_BADGES = ["A", "B", "C", "D"] as const;
+const NARROW_BREAKPOINT_QUERY = "(max-width: 640px)";
+
+export interface DecisionCardLabels {
+  readonly modeSwipe: string;
+  readonly modeSide: string;
+  readonly modeFlip: string;
+  readonly modeAriaLabel: string;
+  readonly recommendedTag: string;
+  readonly currentTag: string;
+  readonly notePlaceholder: string;
+  readonly noteLabel: string;
+  readonly adoptAction: (label: string) => string;
+  readonly adoptDefault: string;
+  readonly submitting: string;
+  readonly dismissAction: string;
+  readonly selectHint: string;
+  readonly thenPrefix: string;
+  readonly imageLoadFailed: string;
+  readonly zoomDialogTitle: string;
+  readonly close: string;
+  readonly previousOption: string;
+  readonly nextOption: string;
+  readonly stage: ImageCompareStageLabels;
+}
+
+export interface DecisionCardBodyProps {
+  readonly payload: UiCardDecidePayload;
+  readonly status: UiCardStatus;
+  readonly submission?: UiCardDecideSubmission | undefined;
+  readonly submitting?: boolean | undefined;
+  readonly hostId?: string | undefined;
+  readonly mode: UiCardCompareMode;
+  readonly onSubmit: (submission: UiCardDecideSubmission) => void;
+  readonly onDismiss: () => void;
+  readonly labels: DecisionCardLabels;
+}
+
+export function resolveInitialCompareMode(payload: UiCardDecidePayload): UiCardCompareMode {
+  if (payload.defaultMode !== undefined) return payload.defaultMode;
+  return payload.options.length === 2 ? "swipe" : "side";
+}
+
+export function DecisionModeTabs({
+  mode,
+  onChange,
+  labels,
+}: {
+  readonly mode: UiCardCompareMode;
+  readonly onChange: (next: UiCardCompareMode) => void;
+  readonly labels: Pick<
+    DecisionCardLabels,
+    "modeSwipe" | "modeSide" | "modeFlip" | "modeAriaLabel"
+  >;
+}): ReactNode {
+  const options = useMemo<readonly SlidingTabOption<UiCardCompareMode>[]>(
+    () => [
+      { value: "swipe", label: labels.modeSwipe },
+      { value: "side", label: labels.modeSide },
+      { value: "flip", label: labels.modeFlip },
+    ],
+    [labels.modeFlip, labels.modeSide, labels.modeSwipe],
+  );
+
+  return (
+    <SlidingTabs
+      variant="tray"
+      size="sm"
+      options={options}
+      value={mode}
+      onChange={onChange}
+      aria-label={labels.modeAriaLabel}
+    />
+  );
+}
+
+function DecisionImagePreview({
+  src,
+  alt,
+  failedLabel,
+}: {
+  readonly src: string;
+  readonly alt: string;
+  readonly failedLabel: string;
+}): ReactNode {
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
+
+  if (failed) {
+    return (
+      <div className={css.imageFallback} role="img" aria-label={alt}>
+        <IconWarningOutlineRegular size={18} />
+        <span>{failedLabel}</span>
+      </div>
+    );
+  }
+
+  return (
+    <img
+      src={src}
+      alt={alt}
+      className={css.previewImage}
+      draggable={false}
+      onError={() => setFailed(true)}
+    />
+  );
+}
+
+function useIsNarrowViewport(): boolean {
+  const [narrow, setNarrow] = useState(() =>
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia(NARROW_BREAKPOINT_QUERY).matches
+      : false,
+  );
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mql = window.matchMedia(NARROW_BREAKPOINT_QUERY);
+    const onChange = (): void => setNarrow(mql.matches);
+    onChange();
+    mql.addEventListener("change", onChange);
+    return () => mql.removeEventListener("change", onChange);
+  }, []);
+
+  return narrow;
+}
+
+function isMacPlatform(): boolean {
+  if (typeof navigator === "undefined") return false;
+  return /Mac|iPhone|iPad|iPod/iu.test(navigator.platform || navigator.userAgent);
+}
+
+function optionBadge(index: number): string {
+  return OPTION_BADGES[index] ?? String(index + 1);
+}
+
+function isEditableElement(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable) return true;
+  const tag = target.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+}
+
+export function DecisionCardBody({
+  payload,
+  status,
+  submission,
+  submitting = false,
+  hostId,
+  mode,
+  onSubmit,
+  onDismiss,
+  labels,
+}: DecisionCardBodyProps): ReactNode {
+  const isReadonly = status !== "pending";
+  const isNarrow = useIsNarrowViewport();
+
+  const initialSelectedId = useMemo<string | undefined>(() => {
+    if (submission?.selectedOptionId) return submission.selectedOptionId;
+    const recommended = payload.options.find((opt) => opt.recommended);
+    return recommended?.id;
+  }, [payload.options, submission?.selectedOptionId]);
+
+  const [selectedId, setSelectedId] = useState<string | undefined>(initialSelectedId);
+  const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const [note, setNote] = useState<string>(() => submission?.note ?? "");
+  const [zoomedItemId, setZoomedItemId] = useState<string | null>(null);
+
+  const noteRef = useRef<HTMLTextAreaElement | null>(null);
+  const compositionGuardRef = useRef<{
+    guards(event: KeyboardEvent): boolean;
+    dispose(): void;
+  } | null>(null);
+
+  useEffect(() => {
+    if (submission?.selectedOptionId !== undefined) {
+      setSelectedId(submission.selectedOptionId);
+    }
+    if (submission?.note !== undefined) {
+      setNote(submission.note);
+    }
+  }, [submission?.note, submission?.selectedOptionId]);
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const guard = observeComposition(document);
+    compositionGuardRef.current = guard;
+    return () => {
+      guard.dispose();
+      if (compositionGuardRef.current === guard) compositionGuardRef.current = null;
+    };
+  }, []);
+
+  // Auto-grow optional note textarea up to 3 lines.
+  useEffect(() => {
+    const el = noteRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(84, Math.max(36, el.scrollHeight))}px`;
+  }, [note]);
+
+  const selectedOption = useMemo<UiCardDecideOption | undefined>(
+    () => payload.options.find((opt) => opt.id === selectedId),
+    [payload.options, selectedId],
+  );
+
+  const hoveredOption = useMemo<UiCardDecideOption | undefined>(
+    () => (hoveredId ? payload.options.find((opt) => opt.id === hoveredId) : undefined),
+    [hoveredId, payload.options],
+  );
+
+  const activeOutcomeOption = hoveredOption ?? selectedOption;
+
+  const stageItems = useMemo<readonly ImageCompareItem[]>(() => {
+    return payload.options.map((option, index) => {
+      const badge = optionBadge(index);
+      const content =
+        option.preview.kind === "image" ? (
+          <DecisionImagePreview
+            src={buildUiCardAssetUrl(option.preview.assetId, hostId)}
+            alt={option.preview.alt || option.label}
+            failedLabel={labels.imageLoadFailed}
+          />
+        ) : (
+          <SandboxedHtmlFrame
+            html={option.preview.html}
+            title={option.label}
+            interactionMode="passive"
+            fillContainer
+            readonly={false}
+          />
+        );
+      return {
+        id: option.id,
+        label: option.label,
+        badge,
+        role: option.role,
+        content,
+      };
+    });
+  }, [hostId, labels.imageLoadFailed, payload.options]);
+
+  const handleSelectOption = useCallback(
+    (optionId: string): void => {
+      if (isReadonly || submitting) return;
+      setSelectedId(optionId);
+    },
+    [isReadonly, submitting],
+  );
+
+  const handleCommit = useCallback((): void => {
+    if (isReadonly || submitting || !selectedId) return;
+    const trimmedNote = note.trim();
+    onSubmit({
+      kind: "decide",
+      selectedOptionId: selectedId,
+      ...(trimmedNote.length > 0 ? { note: trimmedNote } : {}),
+    });
+  }, [isReadonly, note, onSubmit, selectedId, submitting]);
+
+  const handleRootKeyDown = useCallback(
+    (event: ReactKeyboardEvent<HTMLDivElement>): void => {
+      if (isReadonly || submitting) return;
+      if (
+        event.nativeEvent.isComposing ||
+        compositionGuardRef.current?.guards(event.nativeEvent) === true
+      ) {
+        return;
+      }
+
+      if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+        if (!selectedId) return;
+        event.preventDefault();
+        event.stopPropagation();
+        handleCommit();
+        return;
+      }
+
+      if (
+        !event.metaKey &&
+        !event.ctrlKey &&
+        !event.altKey &&
+        !isEditableElement(event.target) &&
+        event.key >= "1" &&
+        event.key <= "4"
+      ) {
+        const index = Number(event.key) - 1;
+        const targetOption = payload.options[index];
+        if (targetOption !== undefined) {
+          event.preventDefault();
+          setSelectedId(targetOption.id);
+        }
+      }
+    },
+    [handleCommit, isReadonly, payload.options, selectedId, submitting],
+  );
+
+  // Zoom routing (Mandatory Review Fix #3): image -> ImageLightbox, html -> Modal / BottomSheet.
+  const zoomedOption = useMemo(
+    () => (zoomedItemId ? payload.options.find((opt) => opt.id === zoomedItemId) : undefined),
+    [payload.options, zoomedItemId],
+  );
+
+  const imageOptions = useMemo(
+    () =>
+      payload.options.filter(
+        (
+          opt,
+        ): opt is UiCardDecideOption & {
+          readonly preview: Extract<UiCardDecideOption["preview"], { readonly kind: "image" }>;
+        } => opt.preview.kind === "image",
+      ),
+    [payload.options],
+  );
+
+  const zoomedImageIndex =
+    zoomedOption?.preview.kind === "image"
+      ? imageOptions.findIndex((opt) => opt.id === zoomedOption.id)
+      : -1;
+
+  const lightboxNav = useMemo(() => {
+    if (zoomedImageIndex < 0 || imageOptions.length <= 1) return undefined;
+    const step = (delta: -1 | 1): void => {
+      const next =
+        imageOptions[(zoomedImageIndex + delta + imageOptions.length) % imageOptions.length];
+      if (next !== undefined) setZoomedItemId(next.id);
+    };
+    return {
+      itemKey: imageOptions[zoomedImageIndex]!.id,
+      previousLabel: labels.previousOption,
+      nextLabel: labels.nextOption,
+      counter: `${String(zoomedImageIndex + 1)} / ${String(imageOptions.length)}`,
+      onPrevious: () => step(-1),
+      onNext: () => step(1),
+    };
+  }, [imageOptions, labels.nextOption, labels.previousOption, zoomedImageIndex]);
+
+  const showNoteField =
+    payload.allowNote !== false && (!isReadonly || (submission?.note?.trim().length ?? 0) > 0);
+  const submitShortcutKeys = useMemo(() => (isMacPlatform() ? ["⌘", "↵"] : ["Ctrl", "↵"]), []);
+
+  return (
+    <div className={css.root} onKeyDown={handleRootKeyDown}>
+      <div className={css.stageWrap}>
+        <ImageCompareStage
+          items={stageItems}
+          mode={mode as ImageCompareMode}
+          selectedId={selectedId}
+          onSelect={isReadonly ? undefined : handleSelectOption}
+          hoveredId={hoveredId}
+          onHoverChange={setHoveredId}
+          onZoom={(itemId) => setZoomedItemId(itemId)}
+          labels={labels.stage}
+        />
+      </div>
+
+      <div className={css.optionsSection}>
+        <SlidingListHighlight
+          className={css.optionList}
+          itemSelector="[data-slide-item]"
+          disabled={isReadonly || submitting}
+          role="radiogroup"
+          aria-label={payload.title}
+        >
+          {payload.options.map((option, index) => {
+            const isSelected = option.id === selectedId;
+            const isHovered = option.id === hoveredId;
+            const badge = optionBadge(index);
+            return (
+              <button
+                key={option.id}
+                type="button"
+                role="radio"
+                aria-checked={isSelected}
+                disabled={isReadonly || submitting}
+                data-slide-item=""
+                data-selected={isSelected ? "true" : undefined}
+                data-hovered={isHovered ? "true" : undefined}
+                className={clsx(css.optionRow, isSelected && css.optionRowSelected)}
+                onClick={() => handleSelectOption(option.id)}
+                onMouseEnter={() => setHoveredId(option.id)}
+                onMouseLeave={() => setHoveredId(null)}
+                onFocus={() => setHoveredId(option.id)}
+                onBlur={() => setHoveredId(null)}
+              >
+                <span className={css.badge} data-selected={isSelected ? "true" : undefined}>
+                  <span className={css.badgeLetter} aria-hidden={isSelected}>
+                    {badge}
+                  </span>
+                  <span className={css.badgeCheck} aria-hidden={!isSelected}>
+                    <UiIcon icon={Tick02Icon} size={13} strokeWidth={2.2} />
+                  </span>
+                </span>
+
+                <span className={css.optionText}>
+                  <span className={css.optionTitleLine}>
+                    <span className={css.optionLabel}>{option.label}</span>
+                    {option.recommended && <Tag tone="info">{labels.recommendedTag}</Tag>}
+                    {option.role === "current" && <Tag tone="neutral">{labels.currentTag}</Tag>}
+                  </span>
+                  {option.summary.trim().length > 0 && (
+                    <span className={css.optionSummary}>{option.summary}</span>
+                  )}
+                </span>
+              </button>
+            );
+          })}
+        </SlidingListHighlight>
+      </div>
+
+      {(showNoteField || !isReadonly) && (
+        <div className={css.footerSection}>
+          {showNoteField && (
+            <textarea
+              ref={noteRef}
+              className={css.noteInput}
+              rows={1}
+              value={note}
+              readOnly={isReadonly}
+              disabled={submitting}
+              placeholder={payload.notePlaceholder || labels.notePlaceholder}
+              aria-label={labels.noteLabel}
+              onChange={(event) => setNote(event.target.value)}
+            />
+          )}
+
+          {!isReadonly && (
+            <div className={css.commitBar}>
+              <div className={css.liveOutcome} aria-live="polite">
+                {activeOutcomeOption?.then ? (
+                  <>
+                    <span className={css.outcomePrefix}>{labels.thenPrefix}</span>
+                    <span className={css.outcomeText}>{activeOutcomeOption.then}</span>
+                  </>
+                ) : (
+                  <span className={css.outcomeHint}>{labels.selectHint}</span>
+                )}
+              </div>
+
+              <div className={css.commitActions}>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className={css.dismissButton}
+                  disabled={submitting}
+                  onClick={onDismiss}
+                >
+                  {labels.dismissAction}
+                </Button>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  className={css.primaryButton}
+                  disabled={!selectedId || submitting}
+                  onClick={handleCommit}
+                >
+                  {submitting && <StateDot state="ongoing" size={13} inheritColor />}
+                  <span className={css.primaryButtonLabel}>
+                    {submitting
+                      ? labels.submitting
+                      : selectedOption
+                        ? labels.adoptAction(selectedOption.label)
+                        : labels.adoptDefault}
+                  </span>
+                  {!submitting && selectedOption && (
+                    <ShortcutKeys keys={submitShortcutKeys} className={css.submitShortcut} />
+                  )}
+                </Button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {zoomedOption?.preview.kind === "image" && (
+        <ImageLightbox
+          open
+          src={buildUiCardAssetUrl(zoomedOption.preview.assetId, hostId)}
+          alt={zoomedOption.preview.alt || zoomedOption.label}
+          labels={{ dialog: labels.zoomDialogTitle, close: labels.close }}
+          navigation={lightboxNav}
+          onClose={() => setZoomedItemId(null)}
+        />
+      )}
+
+      {zoomedOption?.preview.kind === "html" &&
+        (isNarrow ? (
+          <BottomSheet
+            open
+            title={zoomedOption.label}
+            onClose={() => setZoomedItemId(null)}
+            className={css.htmlZoomSheet}
+            bodyClassName={css.htmlZoomSheetBody}
+            header={
+              <div className={css.htmlZoomSheetHeader}>
+                <span className={css.htmlZoomTitle}>{zoomedOption.label}</span>
+                <button
+                  type="button"
+                  className={css.htmlZoomClose}
+                  aria-label={labels.close}
+                  onClick={() => setZoomedItemId(null)}
+                >
+                  <IconCloseOutlineRegular size={14} />
+                </button>
+              </div>
+            }
+          >
+            <SandboxedHtmlFrame
+              html={zoomedOption.preview.html}
+              title={zoomedOption.label}
+              interactionMode="passive"
+              fillContainer
+              readonly={false}
+            />
+          </BottomSheet>
+        ) : (
+          <Modal
+            open
+            title={zoomedOption.label}
+            closeLabel={labels.close}
+            onClose={() => setZoomedItemId(null)}
+            className={css.htmlZoomModal}
+            contentClassName={css.htmlZoomModalContent}
+          >
+            <div className={css.htmlZoomModalStage}>
+              <SandboxedHtmlFrame
+                html={zoomedOption.preview.html}
+                title={zoomedOption.label}
+                interactionMode="passive"
+                fillContainer
+                readonly={false}
+              />
+            </div>
+          </Modal>
+        ))}
+    </div>
+  );
+}

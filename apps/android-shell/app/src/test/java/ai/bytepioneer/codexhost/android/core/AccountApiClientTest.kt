@@ -1,5 +1,10 @@
 package ai.bytepioneer.codexhost.android.core
 
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.concurrent.thread
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -23,7 +28,7 @@ class AccountApiClientTest {
     private lateinit var api: AccountApiClient
 
     private class InMemoryAccountStorage(
-        private var session: AccountSession? = null,
+        @Volatile private var session: AccountSession? = null,
         private val mobileId: String = "mob_android_test_001",
     ) : AccountSessionStorage {
         override fun loadSession(): AccountSession? = session
@@ -239,6 +244,61 @@ class AccountApiClientTest {
         assertEquals("Bearer acc_1", req.getHeader("Authorization"))
         val body = AccountJson.parseToJsonElement(req.body.readUtf8()) as JsonObject
         assertEquals("ref_1", body["refreshToken"]?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun `logout during in-flight 401 refresh does not resurrect session and revokes rotated token`() {
+        storage.saveSession(
+            AccountSession(
+                accessToken = "acc_old",
+                refreshToken = "ref_old",
+                user = AccountUser(id = "usr_1", displayName = "Carol"),
+            ),
+        )
+        val refreshStarted = CountDownLatch(1)
+        val allowRefreshResponse = CountDownLatch(1)
+        val revokedRefreshTokens = CopyOnWriteArrayList<String>()
+
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse = when {
+                request.method == "GET" && request.path == "/v1/devices" ->
+                    MockResponse().setResponseCode(401).setBody("""{"error":"token_expired"}""")
+                request.method == "POST" && request.path == "/v1/auth/refresh" -> {
+                    refreshStarted.countDown()
+                    allowRefreshResponse.await(5, TimeUnit.SECONDS)
+                    MockResponse().setBody(
+                        """
+                        {
+                          "accessToken": "acc_refreshed",
+                          "refreshToken": "ref_refreshed"
+                        }
+                        """.trimIndent(),
+                    )
+                }
+                request.method == "POST" && request.path == "/v1/auth/logout" -> {
+                    val json = AccountJson.parseToJsonElement(request.body.readUtf8()) as JsonObject
+                    json["refreshToken"]?.jsonPrimitive?.content?.let { revokedRefreshTokens.add(it) }
+                    MockResponse().setBody("""{"ok":true}""")
+                }
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+
+        val failure = AtomicReference<Throwable?>(null)
+        val worker = thread(start = true) {
+            failure.set(runCatching { api.listDevices() }.exceptionOrNull())
+        }
+
+        assertTrue(refreshStarted.await(5, TimeUnit.SECONDS))
+        api.logout()
+        assertNull(storage.loadSession())
+
+        allowRefreshResponse.countDown()
+        worker.join(5_000L)
+        assertTrue(!worker.isAlive)
+        assertNull(storage.loadSession())
+        assertTrue(failure.get() is AccountNotSignedInException)
+        assertEquals(setOf("ref_old", "ref_refreshed"), revokedRefreshTokens.toSet())
     }
 
     @Test

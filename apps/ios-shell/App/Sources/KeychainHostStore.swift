@@ -296,7 +296,11 @@ public final class KeychainHostStore: @unchecked Sendable {
                 return idx
             }
             if payload.relayV2 == nil, let normalizedOrigin,
-               let idx = profiles.firstIndex(where: { $0.relayV2 == nil && $0.origin == normalizedOrigin }) {
+               let idx = profiles.firstIndex(where: {
+                   $0.relayV2 == nil
+                       && $0.origin == normalizedOrigin
+                       && ($0.accountDeviceId == nil || $0.accountDeviceId == accountDeviceId)
+               }) {
                 return idx
             }
             return nil

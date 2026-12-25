@@ -77,6 +77,8 @@ internal class AccountApiClient(
 ) {
     private val normalizedBaseUrl = baseUrl.trimEnd('/')
     private val refreshLock = Any()
+    private val sessionLock = Any()
+    private var sessionEpoch: Long = 0L
 
     fun currentSession(): AccountSession? = storage.loadSession()
 
@@ -144,7 +146,10 @@ internal class AccountApiClient(
                         refreshToken = refreshToken,
                         user = user,
                     )
-                    storage.saveSession(session)
+                    synchronized(sessionLock) {
+                        sessionEpoch += 1L
+                        storage.saveSession(session)
+                    }
                     DeviceLoginPollResult.Approved(session)
                 }
                 else -> DeviceLoginPollResult.Pending
@@ -152,64 +157,107 @@ internal class AccountApiClient(
         }
     }
 
-    fun refreshSession(failedAccessToken: String? = null): AccountSession {
-        synchronized(refreshLock) {
-            val current = storage.loadSession() ?: throw AccountNotSignedInException()
+    fun refreshSession(failedAccessToken: String? = null): AccountSession =
+        refreshSessionWithEpoch(failedAccessToken = failedAccessToken, expectedEpoch = null)
+
+    private fun refreshSessionWithEpoch(
+        failedAccessToken: String?,
+        expectedEpoch: Long?,
+    ): AccountSession {
+        var staleRefreshedSession: AccountSession? = null
+        val refreshed: AccountSession? = synchronized(refreshLock) {
+            val (epoch, current) = synchronized(sessionLock) {
+                if (expectedEpoch != null && sessionEpoch != expectedEpoch) {
+                    throw AccountNotSignedInException()
+                }
+                val loaded = storage.loadSession() ?: throw AccountNotSignedInException()
+                sessionEpoch to loaded
+            }
             // Another thread already refreshed while we were waiting on the lock.
             if (failedAccessToken != null && current.accessToken != failedAccessToken) {
-                return current
-            }
-            val body = buildJsonObject {
-                put("refreshToken", current.refreshToken)
-            }.toString()
-            val request = Request.Builder()
-                .url("$normalizedBaseUrl/v1/auth/refresh")
-                .post(body.toRequestBody(JSON_MEDIA_TYPE))
-                .build()
-            execute(request).use { response ->
-                if (response.code == 400 || response.code == 401 || response.code == 403) {
-                    storage.clearSession()
-                    throw AccountAuthExpiredException(
-                        readServerError(response, "Account session expired"),
+                current
+            } else {
+                val body = buildJsonObject {
+                    put("refreshToken", current.refreshToken)
+                }.toString()
+                val request = Request.Builder()
+                    .url("$normalizedBaseUrl/v1/auth/refresh")
+                    .post(body.toRequestBody(JSON_MEDIA_TYPE))
+                    .build()
+                execute(request).use { response ->
+                    if (response.code == 400 || response.code == 401 || response.code == 403) {
+                        synchronized(sessionLock) {
+                            if (sessionEpoch == epoch) {
+                                storage.clearSession()
+                            }
+                        }
+                        throw AccountAuthExpiredException(
+                            readServerError(response, "Account session expired"),
+                        )
+                    }
+                    if (!response.isSuccessful) {
+                        throw AccountApiException(
+                            readServerError(response, "Failed to refresh session"),
+                            httpStatus = response.code,
+                        )
+                    }
+                    val text = response.body?.string().orEmpty()
+                    val parsed = runCatching {
+                        AccountJson.decodeFromString<AuthRefreshResponse>(text)
+                    }.getOrElse {
+                        throw AccountApiException("Invalid token refresh response", cause = it)
+                    }
+                    if (parsed.accessToken.isBlank() || parsed.refreshToken.isBlank()) {
+                        throw AccountApiException("Incomplete token refresh response")
+                    }
+                    val updated = AccountSession(
+                        accessToken = parsed.accessToken,
+                        refreshToken = parsed.refreshToken,
+                        user = parsed.user ?: current.user,
                     )
+                    val saved = synchronized(sessionLock) {
+                        if (sessionEpoch == epoch) {
+                            storage.saveSession(updated)
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    if (saved) {
+                        updated
+                    } else {
+                        staleRefreshedSession = updated
+                        null
+                    }
                 }
-                if (!response.isSuccessful) {
-                    throw AccountApiException(
-                        readServerError(response, "Failed to refresh session"),
-                        httpStatus = response.code,
-                    )
-                }
-                val text = response.body?.string().orEmpty()
-                val parsed = runCatching {
-                    AccountJson.decodeFromString<AuthRefreshResponse>(text)
-                }.getOrElse {
-                    throw AccountApiException("Invalid token refresh response", cause = it)
-                }
-                if (parsed.accessToken.isBlank() || parsed.refreshToken.isBlank()) {
-                    throw AccountApiException("Incomplete token refresh response")
-                }
-                val updated = AccountSession(
-                    accessToken = parsed.accessToken,
-                    refreshToken = parsed.refreshToken,
-                    user = parsed.user ?: current.user,
-                )
-                storage.saveSession(updated)
-                return updated
             }
         }
+        staleRefreshedSession?.let { stale ->
+            revokeSessionBestEffort(stale)
+            throw AccountNotSignedInException()
+        }
+        return refreshed ?: throw AccountNotSignedInException()
     }
 
     fun logout() {
-        val current = storage.loadSession()
-        storage.clearSession()
+        val current = synchronized(sessionLock) {
+            sessionEpoch += 1L
+            val loaded = storage.loadSession()
+            storage.clearSession()
+            loaded
+        }
         if (current == null) return
+        revokeSessionBestEffort(current)
+    }
+
+    private fun revokeSessionBestEffort(session: AccountSession) {
         runCatching {
             val body = buildJsonObject {
-                put("refreshToken", current.refreshToken)
+                put("refreshToken", session.refreshToken)
             }.toString()
             val request = Request.Builder()
                 .url("$normalizedBaseUrl/v1/auth/logout")
-                .header("Authorization", "Bearer ${current.accessToken}")
+                .header("Authorization", "Bearer ${session.accessToken}")
                 .post(body.toRequestBody(JSON_MEDIA_TYPE))
                 .build()
             httpClient.newCall(request).execute().close()
@@ -331,17 +379,27 @@ internal class AccountApiClient(
     }
 
     private fun executeAuthorized(buildRequest: (accessToken: String) -> Request): Response {
-        val session = storage.loadSession() ?: throw AccountNotSignedInException()
+        val (epoch, session) = synchronized(sessionLock) {
+            val loaded = storage.loadSession() ?: throw AccountNotSignedInException()
+            sessionEpoch to loaded
+        }
         val firstResponse = execute(buildRequest(session.accessToken))
         if (firstResponse.code != 401) {
             return firstResponse
         }
         firstResponse.close()
-        val refreshed = refreshSession(failedAccessToken = session.accessToken)
+        val refreshed = refreshSessionWithEpoch(
+            failedAccessToken = session.accessToken,
+            expectedEpoch = epoch,
+        )
         val retryResponse = execute(buildRequest(refreshed.accessToken))
         if (retryResponse.code == 401) {
             retryResponse.close()
-            storage.clearSession()
+            synchronized(sessionLock) {
+                if (sessionEpoch == epoch && storage.loadSession()?.accessToken == refreshed.accessToken) {
+                    storage.clearSession()
+                }
+            }
             throw AccountAuthExpiredException()
         }
         return retryResponse

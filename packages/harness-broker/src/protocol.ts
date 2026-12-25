@@ -32,6 +32,7 @@ export const harnessBrokerMethodSchema = z.enum([
   "session.readSnapshot",
   "session.readCapabilities",
   "session.readBackgroundWork",
+  "session.stopBackgroundWork",
   "session.readAccountCredits",
   "session.refreshUsage",
   "session.execute",

@@ -96,6 +96,7 @@ interface SessionMetadata {
   readCapabilities: boolean;
   acceptsSteerConfirmation: boolean;
   readBackgroundWork: boolean;
+  stopBackgroundWork: boolean;
   readAccountCredits: boolean;
   supportsIndependentSnapshotRead: boolean;
   initialState: HarnessSessionState;
@@ -179,6 +180,7 @@ function parseSessionMetadata(value: unknown): SessionMetadata {
     readCapabilities: candidate.readCapabilities === true,
     acceptsSteerConfirmation: candidate.acceptsSteerConfirmation === true,
     readBackgroundWork: candidate.readBackgroundWork === true,
+    stopBackgroundWork: candidate.stopBackgroundWork === true,
     readAccountCredits: candidate.readAccountCredits === true,
     supportsIndependentSnapshotRead: candidate.supportsIndependentSnapshotRead === true,
     initialState: state,
@@ -597,6 +599,7 @@ class BrokerConnection {
 
 class BrokeredHarnessSession implements HarnessSession {
   readonly readBackgroundWork?: () => Promise<boolean>;
+  readonly stopBackgroundWork?: () => Promise<HarnessResult<void>>;
   readonly readAccountCredits?: () => Promise<AccountCreditsSnapshot | null>;
   readonly harnessId: HarnessId;
   readonly outputs: AsyncIterable<HarnessOutput>;
@@ -625,6 +628,35 @@ class BrokeredHarnessSession implements HarnessSession {
     if (metadata.readBackgroundWork) {
       this.readBackgroundWork = async () =>
         (await this.#request("session.readBackgroundWork", {})) !== false;
+    }
+    if (metadata.stopBackgroundWork) {
+      this.stopBackgroundWork = async () => {
+        if (this.#closed) {
+          return {
+            ok: false,
+            error: unavailable("Aqua Harness broker Session is closed", false),
+          };
+        }
+        if (!this.#metadata.stopBackgroundWork) {
+          return {
+            ok: false,
+            error: {
+              code: "unsupported",
+              message: "Harness Session does not support stopping background work",
+              retryable: false,
+              stage: "harnessBroker",
+            },
+          };
+        }
+        try {
+          return parseHarnessResult<void>(await this.#request("session.stopBackgroundWork", {}));
+        } catch (error) {
+          return {
+            ok: false,
+            error: unavailable(error instanceof Error ? error.message : String(error)),
+          };
+        }
+      };
     }
     if (metadata.readAccountCredits) {
       this.readAccountCredits = async () =>

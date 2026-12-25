@@ -744,6 +744,9 @@ export interface AppServerHostOptions {
     runPinnedList(read: () => Promise<void>): Promise<void>;
     listRuntimeState(threadId: string): ExternalThreadListRuntimeState | null;
     projectSectionPlacements(placements: StoredSectionPlacementV1[]): StoredSectionPlacementV1[];
+    findInMemoryExternalThread?(
+      threadId: string,
+    ): Pick<StoredThreadRecordV1, "harnessId" | "roleSnapshot"> | undefined;
   };
   /** In-process SSH fronts send external Delegations to the same owner as GUI requests. */
   sharedDelegation?: DelegationControlRegistration;
@@ -2160,7 +2163,9 @@ export class AppServerHost {
         for (const threadId of threadIds) {
           const parsedThreadId = hostThreadIdSchema.safeParse(threadId);
           if (!parsedThreadId.success) continue;
-          const record = await this.#repository.findSummary(threadId);
+          const record =
+            (await this.#repository.findSummary(threadId)) ??
+            sharedStoreOwner.findInMemoryExternalThread?.(threadId);
           if (record) {
             entries.set(threadId, {
               threadId: parsedThreadId.data,
@@ -3438,6 +3443,9 @@ export class AppServerHost {
       runPinnedList: (read) => this.#runSectionOperation(read),
       listRuntimeState: (threadId) => this.#listRuntimeState(threadId),
       projectSectionPlacements: (placements) => this.#sectionDefinitions.project(placements),
+      findInMemoryExternalThread: (threadId) =>
+        this.#externalPrewarms.getSuspended(threadId)?.record ??
+        this.#externalRuntime.get(threadId)?.record,
     };
   }
 
@@ -5838,7 +5846,8 @@ export class AppServerHost {
   }
 
   async #hasLocalThread(threadId: string): Promise<boolean> {
-    if (this.#externalRuntime.get(threadId)) return true;
+    if (this.#externalRuntime.get(threadId) || this.#externalPrewarms.isSuspended(threadId))
+      return true;
     const parsed = hostThreadIdSchema.safeParse(threadId);
     if (parsed.success && (await this.#repository.find(parsed.data)) !== null) return true;
     return this.#hasLocalNativeThread(threadId);
@@ -10228,12 +10237,16 @@ export class AppServerHost {
       const shared = includeRoleSnapshots
         ? undefined
         : await this.#options.sharedThreads?.ownership(params.data.threadIds, requireComplete);
+      const findRecord = async (threadId: HostThreadId) =>
+        (await this.#repository.find(threadId)) ??
+        this.#externalPrewarms.getSuspended(threadId)?.record ??
+        this.#externalRuntime.get(threadId)?.record;
       const threads = await Promise.all(
         params.data.threadIds.map(async (threadId) => {
           if (includeRoleSnapshots) {
             const sharedEntry = sharedDetails?.get(threadId);
             if (sharedEntry?.owner === "external") return sharedEntry;
-            const record = await this.#repository.find(threadId);
+            const record = await findRecord(threadId);
             if (record) {
               return {
                 threadId,
@@ -10255,7 +10268,7 @@ export class AppServerHost {
           const sharedHarness = shared?.get(threadId);
           if (sharedHarness)
             return { threadId, owner: "external" as const, harnessId: sharedHarness };
-          const record = await this.#repository.find(threadId);
+          const record = await findRecord(threadId);
           return record
             ? { threadId, owner: "external" as const, harnessId: record.harnessId }
             : { threadId, owner: "codex" as const };

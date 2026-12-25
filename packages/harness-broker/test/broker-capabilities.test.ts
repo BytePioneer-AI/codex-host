@@ -50,3 +50,91 @@ it("keeps steering conservative on brokers that do not advertise capability read
     await rm(root, { recursive: true, force: true });
   }
 });
+
+it.each([false, true])(
+  "bridges session.stopBackgroundWork only when native Session and broker support it (brokerAdvertises=%s)",
+  async (brokerAdvertises) => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "cx-stop-bg-"));
+    const descriptorPath = path.join(root, "broker.json");
+    const socketPath =
+      process.platform === "win32"
+        ? `\\\\.\\pipe\\cx-stop-bg-${randomUUID()}`
+        : path.join(root, "b.sock");
+    const native = new FakeHarnessAdapter(harnessIdSchema.parse("claude-code"));
+    const originalOpen = native.open.bind(native);
+    const stopBackgroundWork = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: true, value: undefined })
+      .mockResolvedValueOnce({
+        ok: false,
+        error: { code: "nativeFailure", message: "kill failed", retryable: true },
+      });
+    let openedCount = 0;
+    vi.spyOn(native, "open").mockImplementation(async (input) => {
+      const opened = await originalOpen(input);
+      if (!opened.ok) return opened;
+      openedCount += 1;
+      if (openedCount === 1) {
+        Object.assign(opened.value, { stopBackgroundWork });
+      }
+      return opened;
+    });
+    const write = framing.writeBrokerFrame;
+    const frames = vi
+      .spyOn(framing, "writeBrokerFrame")
+      .mockImplementation((socket, value) =>
+        write(
+          socket,
+          brokerAdvertises
+            ? value
+            : JSON.parse(
+                JSON.stringify(value, (key, field) =>
+                  key === "stopBackgroundWork" ? undefined : field,
+                ),
+              ),
+        ),
+      );
+    const server = await startHarnessBrokerServer({ descriptorPath, socketPath, adapter: native });
+    const broker = new BrokeredHarnessAdapter({ harnessId: "claude-code", descriptorPath });
+    try {
+      const first = await broker.open({ kind: "create", cwd: root });
+      if (!first.ok) throw new Error(first.error.message);
+      const second = await broker.open({ kind: "create", cwd: root });
+      if (!second.ok) throw new Error(second.error.message);
+
+      if (brokerAdvertises) {
+        expect(first.value.stopBackgroundWork).toBeTypeOf("function");
+        await expect(first.value.stopBackgroundWork?.()).resolves.toEqual({
+          ok: true,
+          value: undefined,
+        });
+        await expect(first.value.stopBackgroundWork?.()).resolves.toMatchObject({
+          ok: false,
+          error: { code: "nativeFailure", message: "kill failed", retryable: true },
+        });
+        expect(stopBackgroundWork).toHaveBeenCalledTimes(2);
+        await first.value.close();
+        await expect(first.value.stopBackgroundWork?.()).resolves.toMatchObject({
+          ok: false,
+          error: { code: "unavailable", retryable: false },
+        });
+        expect(stopBackgroundWork).toHaveBeenCalledTimes(2);
+        expect(second.value.stopBackgroundWork).toBeUndefined();
+      } else {
+        expect(first.value.stopBackgroundWork).toBeUndefined();
+        expect(second.value.stopBackgroundWork).toBeUndefined();
+        expect(frames).not.toHaveBeenCalledWith(
+          expect.anything(),
+          expect.objectContaining({ method: "session.stopBackgroundWork" }),
+        );
+        await first.value.close();
+      }
+      await second.value.close();
+    } finally {
+      await broker.close();
+      await server.close();
+      frames.mockRestore();
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);

@@ -1,23 +1,37 @@
-/* Same-account devices card — uses SettingsGroup / SettingsRow primitives and --dsw-* tokens. */
+/* Same-account devices card — aligned with SettingsGroup / SettingsRow primitives and --dsw-* tokens. */
 
 .cardGroup {
   width: 100%;
   min-width: 0;
 }
 
+.cardContent {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
 .noticeBanner {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px 12px;
   flex-wrap: wrap;
-  padding: 12px 16px;
+  padding: 10px 16px;
   background: var(--dsw-alias-settings-subpanel-fill);
   min-width: 0;
 }
 
-.noticeBanner:not(:last-child) {
-  border-bottom: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
+.noticeBanner:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  bottom: 0;
+  left: 16px;
+  right: 16px;
+  height: var(--dsw-hairline-width);
+  background: var(--dsw-alias-border-l2);
+  pointer-events: none;
 }
 
 .noticeContent {
@@ -39,12 +53,34 @@
   color: var(--dsw-alias-state-error-primary);
 }
 
-.deviceTitleCore {
+.deviceRow + .deviceRow::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 16px;
+  right: 16px;
+  height: var(--dsw-hairline-width);
+  background: var(--dsw-alias-border-l2);
+  pointer-events: none;
+}
+
+.deviceIdentity {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.deviceIconBadge {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--dsw-radius-sm);
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  min-width: 0;
-  max-width: 100%;
+  justify-content: center;
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 5%, transparent);
+  color: var(--dsw-alias-label-secondary);
 }
 
 .osIcon {
@@ -52,11 +88,28 @@
   color: var(--dsw-alias-label-secondary);
 }
 
+.deviceText {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.deviceNameLine {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
 .deviceName {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   min-width: 0;
+  color: var(--dsw-alias-label-primary);
+  font: var(--dsw-font-xs-strong-13);
 }
 
 .statusDot {
@@ -72,6 +125,9 @@
 }
 
 .deviceMeta {
+  color: var(--dsw-alias-label-tertiary);
+  font: var(--dsw-font-xxs-12);
+  font-weight: 400;
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
@@ -212,6 +268,19 @@
   color: var(--dsw-alias-label-primary-foreground);
 }
 
+@media (max-width: 640px) {
+  .noticeBanner,
+  .emptyNotice {
+    padding-inline: 14px;
+  }
+
+  .noticeBanner:not(:last-child)::after,
+  .deviceRow + .deviceRow::before {
+    left: 14px;
+    right: 14px;
+  }
+}
+
 @media (pointer: coarse) {
   .actionButton,
   .cancelButton {
@@ -222,5 +291,11 @@
   .moreButton {
     width: 44px;
     height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .moreButton {
+    transition: none;
   }
 }

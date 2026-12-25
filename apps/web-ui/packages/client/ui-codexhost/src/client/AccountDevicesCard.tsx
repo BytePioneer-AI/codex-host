@@ -434,7 +434,7 @@ export function AccountDevicesCard({
       description={t("account.devices.description")}
       className={css.cardGroup}
     >
-      <div data-account-devices-card="">
+      <div className={css.cardContent} data-account-devices-card="">
         {actionError !== null && (
           <div className={css.noticeBanner} data-tone="error" role="alert">
             <div className={css.noticeContent}>
@@ -563,33 +563,36 @@ export function AccountDevicesCard({
             return (
               <SettingsRow
                 key={device.deviceId}
+                className={css.deviceRow}
                 data-account-device-id={device.deviceId}
                 data-account-device-online={device.online ? "true" : "false"}
                 title={
-                  <span className={css.deviceTitleCore}>
-                    <PlatformOsIcon
-                      platform={device.platform}
-                      size={osKind === "win32" ? 12 : 13}
-                      className={css.osIcon}
-                    />
-                    <span className={css.deviceName} title={device.name}>
-                      {device.name}
+                  <div className={css.deviceIdentity}>
+                    <span className={css.deviceIconBadge} aria-hidden="true" title={osLabel}>
+                      <PlatformOsIcon
+                        platform={device.platform}
+                        size={osKind === "win32" ? 13 : 15}
+                        className={css.osIcon}
+                      />
                     </span>
-                  </span>
-                }
-                titleAccessory={
-                  <span
-                    className={css.statusDot}
-                    data-online={device.online ? "true" : "false"}
-                    role="img"
-                    aria-label={t(
-                      device.online ? "account.devices.online" : "account.devices.offline",
-                    )}
-                    title={osLabel}
-                  />
-                }
-                description={
-                  <span className={css.deviceMeta}>{formatDeviceDescription(device, t)}</span>
+                    <div className={css.deviceText}>
+                      <div className={css.deviceNameLine}>
+                        <span className={css.deviceName} title={device.name}>
+                          {device.name}
+                        </span>
+                        <span
+                          className={css.statusDot}
+                          data-online={device.online ? "true" : "false"}
+                          role="img"
+                          aria-label={t(
+                            device.online ? "account.devices.online" : "account.devices.offline",
+                          )}
+                          title={osLabel}
+                        />
+                      </div>
+                      <span className={css.deviceMeta}>{formatDeviceDescription(device, t)}</span>
+                    </div>
+                  </div>
                 }
                 control={
                   <div className={css.rowControls}>

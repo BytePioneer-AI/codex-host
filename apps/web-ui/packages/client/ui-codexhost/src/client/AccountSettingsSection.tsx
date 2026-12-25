@@ -2,12 +2,15 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   Alert02Icon,
+  CloudIcon,
+  CloudUploadIcon,
   Copy01Icon,
   Globe02Icon,
-  LaptopPhoneSyncIcon,
+  HardDriveIcon,
+  Key01Icon,
   LinkSquare02Icon,
+  PuzzleIcon,
   RefreshIcon,
-  Shield01Icon,
   Tick02Icon,
   UserIcon,
 } from "@hugeicons/core-free-icons";
@@ -502,28 +505,26 @@ export function AccountSettingsSection({ t }: PropsLocale<"codexhostImport">): R
     if (account === null || !account.supported) {
       return (
         <SettingsGroup aria-label={t("accountSync.unsupportedTitle")}>
-          <div className={css.heroBody} data-account-sync-unsupported="">
-            <div className={css.heroHeader}>
-              <div className={css.heroIcon} aria-hidden="true">
+          <div className={css.cardRow} data-account-sync-unsupported="">
+            <div className={css.rowIdentity}>
+              <div className={css.neutralAvatar} aria-hidden="true">
                 <UiIcon icon={UserIcon} size={18} />
               </div>
-              <div className={css.heroCopy}>
-                <h3 className={css.heroTitle}>{t("accountSync.unsupportedTitle")}</h3>
-                <p className={css.heroSubtitle}>{t("accountSync.unsupportedDescription")}</p>
+              <div className={css.rowCopy}>
+                <h3 className={css.rowTitle}>{t("accountSync.unsupportedTitle")}</h3>
+                <p className={css.rowSubtitle}>{t("accountSync.unsupportedDescription")}</p>
               </div>
             </div>
-            <div className={css.actions}>
-              <Button
-                variant="outline"
-                className={css.inlineAction}
-                onClick={() => {
-                  setLoading(true);
-                  void loadAll();
-                }}
-              >
-                {t("connection.retry")}
-              </Button>
-            </div>
+            <Button
+              variant="outline"
+              className={css.inlineAction}
+              onClick={() => {
+                setLoading(true);
+                void loadAll();
+              }}
+            >
+              {t("connection.retry")}
+            </Button>
           </div>
         </SettingsGroup>
       );
@@ -539,14 +540,12 @@ export function AccountSettingsSection({ t }: PropsLocale<"codexhostImport">): R
       return (
         <SettingsGroup aria-label={t("accountSync.pendingTitle")}>
           <div className={css.pendingBody} data-account-sync-state="signing-in">
-            <div className={css.pendingHeader}>
-              <div className={css.heroCopy}>
-                <div className={css.pendingTitleRow}>
-                  <StateDot state="ongoing" />
-                  <h3 className={css.heroTitle}>{t("accountSync.pendingTitle")}</h3>
-                </div>
-                <p className={css.heroSubtitle}>{t("accountSync.pendingDescription")}</p>
+            <div className={css.rowCopy}>
+              <div className={css.pendingTitleRow}>
+                <StateDot state="ongoing" />
+                <h3 className={css.rowTitle}>{t("accountSync.pendingTitle")}</h3>
               </div>
+              <p className={css.rowSubtitle}>{t("accountSync.pendingDescription")}</p>
             </div>
 
             <div className={css.codeBox}>
@@ -587,18 +586,19 @@ export function AccountSettingsSection({ t }: PropsLocale<"codexhostImport">): R
             </div>
 
             <div className={css.pendingFooter}>
-              <p className={css.meta}>{t("accountSync.pollingHint")}</p>
-              {expiryLabel !== null && <p className={css.meta}>{expiryLabel}</p>}
+              <p className={css.meta}>
+                {t("accountSync.pollingHint")}
+                {expiryLabel !== null ? ` · ${expiryLabel}` : ""}
+              </p>
+              <a
+                className={css.fallbackLink}
+                href={pending.verificationUriComplete}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                {pending.verificationUri}
+              </a>
             </div>
-
-            <a
-              className={css.fallbackLink}
-              href={pending.verificationUriComplete}
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              {pending.verificationUri}
-            </a>
 
             {(actionError ?? account.lastError) !== null && (
               <p className={css.error} role="alert">
@@ -618,87 +618,111 @@ export function AccountSettingsSection({ t }: PropsLocale<"codexhostImport">): R
       const shownSyncError = syncError ?? sync?.lastError ?? null;
       const usage = sync?.usage ?? null;
       const usagePct = usage !== null ? syncUsagePercent(usage) : 0;
+      const authNoticeError = actionError ?? account.lastError;
+      const syncHeaderSubtitle =
+        sync === null
+          ? t("accountSync.loading")
+          : !syncSupported
+            ? t("accountSync.syncUnsupported")
+            : !syncEnabled
+              ? t("accountSync.syncStatusDisabled")
+              : shownSyncError !== null
+                ? shownSyncError
+                : isSyncing
+                  ? t("accountSync.syncStatusEnabled", { status: t("accountSync.syncing") })
+                  : t("accountSync.syncStatusEnabled", {
+                      status: formatLastSynced(sync.lastSyncedAt, t),
+                    });
 
       return (
         <div className={css.stack} data-account-sync-state="signed-in">
-          <SettingsGroup title={t("accountSync.profileGroup")}>
-            <div className={css.profileRow}>
-              <div className={css.profileIdentity}>
-                <ProfileAvatar
-                  displayName={user.displayName}
-                  email={user.email}
-                  avatarUrl={user.avatarUrl}
-                />
-                <div className={css.profileMeta}>
-                  <p className={css.profileName} title={user.displayName}>
-                    {user.displayName}
-                  </p>
-                  {user.email !== null && (
-                    <p className={css.profileEmail} title={user.email}>
-                      {user.email}
-                    </p>
-                  )}
-                  {user.providers.length > 0 && (
-                    <div className={css.providerTags}>
+          <SettingsGroup aria-label={t("accountSync.profileGroup")}>
+            <div className={css.cardBody}>
+              <div className={css.cardRow}>
+                <div className={css.rowIdentity}>
+                  <ProfileAvatar
+                    displayName={user.displayName}
+                    email={user.email}
+                    avatarUrl={user.avatarUrl}
+                  />
+                  <div className={css.rowCopy}>
+                    <div className={css.profileNameRow}>
+                      <p className={css.profileName} title={user.displayName}>
+                        {user.displayName}
+                      </p>
                       {user.providers.map((provider) => (
-                        <Tag key={provider} tone="neutral">
+                        <Tag key={provider} tone="neutral" className={css.providerTag}>
                           {providerDisplayName(provider)}
                         </Tag>
                       ))}
                     </div>
-                  )}
+                    {user.email !== null && (
+                      <p className={css.profileEmail} title={user.email}>
+                        {user.email}
+                      </p>
+                    )}
+                  </div>
                 </div>
+                <Button
+                  variant="outline"
+                  className={css.inlineAction}
+                  disabled={authBusy}
+                  aria-busy={authBusy}
+                  onClick={() => void handleSignOut()}
+                >
+                  {t(authBusy ? "accountSync.signingOut" : "accountSync.signOut")}
+                </Button>
               </div>
-              <Button
-                variant="outline"
-                className={css.inlineAction}
-                disabled={authBusy}
-                aria-busy={authBusy}
-                onClick={() => void handleSignOut()}
-              >
-                {t(authBusy ? "accountSync.signingOut" : "accountSync.signOut")}
-              </Button>
+              {authNoticeError !== null && (
+                <div className={css.hairlineNotice}>
+                  <p className={css.error} role="alert">
+                    {authNoticeError}
+                  </p>
+                </div>
+              )}
             </div>
-            {(actionError ?? account.lastError) !== null && (
-              <div className={css.syncNoticeRow}>
-                <p className={css.error} role="alert">
-                  {actionError ?? account.lastError}
-                </p>
-              </div>
-            )}
           </SettingsGroup>
 
           <SettingsGroup
-            title={t("accountSync.syncGroup")}
+            aria-label={t("accountSync.syncGroup")}
             description={t("accountSync.storageBackendFooter")}
           >
-            {sync === null ? (
-              <p className={css.syncNoticeRow}>{t("accountSync.loading")}</p>
-            ) : !syncSupported ? (
-              <p className={css.syncNoticeRow}>{t("accountSync.syncUnsupported")}</p>
-            ) : (
-              <>
-                <SettingsRow
-                  title={t("accountSync.syncEnableTitle")}
-                  description={t("accountSync.syncEnableDescription")}
-                  control={
-                    <Switch
-                      checked={sync.enabled}
-                      disabled={syncBusy}
-                      label={t("accountSync.syncEnableTitle")}
-                      onChange={(next) => void handleToggleSync(next)}
-                    />
-                  }
-                />
-
-                <SettingsRow title={t("accountSync.syncDomainsTitle")} layout="vertical">
+            <div className={css.cardBody}>
+              <div className={css.cardRow}>
+                <div className={css.rowIdentity}>
                   <div
-                    className={`${css.domainList} ${!syncEnabled ? css.domainDisabled : ""}`.trim()}
+                    className={syncEnabled ? css.brandBadge : css.neutralBadge}
+                    aria-hidden="true"
                   >
+                    <UiIcon icon={CloudUploadIcon} size={18} />
+                  </div>
+                  <div className={css.rowCopy}>
+                    <p className={css.rowTitle}>{t("accountSync.syncGroup")}</p>
+                    <p
+                      className={shownSyncError !== null ? css.rowError : css.rowSubtitle}
+                      role={shownSyncError !== null ? "alert" : undefined}
+                    >
+                      {syncHeaderSubtitle}
+                    </p>
+                  </div>
+                </div>
+                {syncSupported && (
+                  <Switch
+                    checked={sync.enabled}
+                    disabled={syncBusy}
+                    label={t("accountSync.syncEnableTitle")}
+                    onChange={(next) => void handleToggleSync(next)}
+                  />
+                )}
+              </div>
+
+              {syncEnabled && (
+                <>
+                  <div className={css.domainSection}>
                     <div className={css.domainItem}>
                       <Checkbox
                         checked={sync.domains.roles}
-                        disabled={!syncEnabled || syncBusy}
+                        disabled={syncBusy}
                         label={t("accountSync.domainRoles")}
                         onChange={(checked) => void handleToggleDomain("roles", checked)}
                       />
@@ -707,7 +731,7 @@ export function AccountSettingsSection({ t }: PropsLocale<"codexhostImport">): R
                     <div className={css.domainItem}>
                       <Checkbox
                         checked={sync.domains.preferences}
-                        disabled={!syncEnabled || syncBusy}
+                        disabled={syncBusy}
                         label={t("accountSync.domainPreferences")}
                         onChange={(checked) => void handleToggleDomain("preferences", checked)}
                       />
@@ -716,29 +740,35 @@ export function AccountSettingsSection({ t }: PropsLocale<"codexhostImport">): R
                     <div className={css.domainItem}>
                       <Checkbox
                         checked={sync.domains.skills}
-                        disabled={!syncEnabled || syncBusy}
+                        disabled={syncBusy}
                         label={t("accountSync.domainSkills")}
                         onChange={(checked) => void handleToggleDomain("skills", checked)}
                       />
                       <p className={css.domainHint}>{t("accountSync.domainSkillsHint")}</p>
                     </div>
                   </div>
-                </SettingsRow>
 
-                <SettingsRow
-                  title={t("accountSync.syncStatusTitle")}
-                  description={
-                    shownSyncError !== null
-                      ? shownSyncError
-                      : formatLastSynced(sync.lastSyncedAt, t)
-                  }
-                  descriptionTone={shownSyncError !== null ? "error" : "default"}
-                  descriptionRole={shownSyncError !== null ? "alert" : undefined}
-                  control={
+                  <div className={css.syncFooter}>
+                    <div className={css.storageMeter}>
+                      <div className={css.storageHead}>
+                        <span className={css.storageLabel}>{t("accountSync.storageTitle")}</span>
+                        <span className={css.storageText} data-account-sync-usage="">
+                          {usage !== null
+                            ? formatSyncUsage(usage)
+                            : t("accountSync.storageUnavailable")}
+                        </span>
+                      </div>
+                      <div className={css.storageBar} aria-hidden="true">
+                        <div
+                          className={css.storageFill}
+                          style={{ width: `${String(usagePct)}%` }}
+                        />
+                      </div>
+                    </div>
                     <Button
                       variant="tinted"
                       className={settingsControlStyles.tintedAction}
-                      disabled={!syncEnabled || isSyncing}
+                      disabled={isSyncing}
                       aria-busy={isSyncing}
                       onClick={() => void handleSyncNow()}
                     >
@@ -749,37 +779,15 @@ export function AccountSettingsSection({ t }: PropsLocale<"codexhostImport">): R
                       />
                       <span>{t(isSyncing ? "accountSync.syncing" : "accountSync.syncNow")}</span>
                     </Button>
-                  }
-                />
-
-                <SettingsRow
-                  title={t("accountSync.storageTitle")}
-                  description={t("accountSync.storageDescription")}
-                  control={
-                    <div className={css.storageControl}>
-                      <span className={css.storageText} data-account-sync-usage="">
-                        {usage !== null
-                          ? formatSyncUsage(usage)
-                          : t("accountSync.storageUnavailable")}
-                      </span>
-                      {usage !== null && (
-                        <div className={css.storageBar} aria-hidden="true">
-                          <div
-                            className={css.storageFill}
-                            style={{ width: `${String(usagePct)}%` }}
-                          />
-                        </div>
-                      )}
-                    </div>
-                  }
-                />
-              </>
-            )}
+                  </div>
+                </>
+              )}
+            </div>
           </SettingsGroup>
 
           <AccountDevicesCard t={t} signedIn />
 
-          <SettingsGroup title={t("accountSync.dangerGroup")}>
+          <SettingsGroup aria-label={t("accountSync.deleteTitle")}>
             <SettingsRow
               title={t("accountSync.deleteTitle")}
               description={t("accountSync.deleteDescription")}
@@ -811,55 +819,124 @@ export function AccountSettingsSection({ t }: PropsLocale<"codexhostImport">): R
       );
     }
 
-    // Signed-out view
+    // Signed-out view: 3 calm native macOS-inspired groups.
+    const signedOutError = actionError ?? account.lastError;
+    const localFirstItems = [
+      {
+        key: "chats",
+        icon: HardDriveIcon,
+        title: t("accountSync.localItemChatsTitle"),
+        desc: t("accountSync.localItemChatsDesc"),
+      },
+      {
+        key: "keys",
+        icon: Key01Icon,
+        title: t("accountSync.localItemKeysTitle"),
+        desc: t("accountSync.localItemKeysDesc"),
+      },
+      {
+        key: "network",
+        icon: Globe02Icon,
+        title: t("accountSync.localItemNetworkTitle"),
+        desc: t("accountSync.localItemNetworkDesc"),
+      },
+      {
+        key: "agents",
+        icon: PuzzleIcon,
+        title: t("accountSync.localItemAgentsTitle"),
+        desc: t("accountSync.localItemAgentsDesc"),
+      },
+    ] as const;
+
     return (
-      <SettingsGroup aria-label={t("accountSync.signedOutTitle")}>
-        <div className={css.heroBody} data-account-sync-state="signed-out">
-          <div className={css.heroHeader}>
-            <div className={css.heroIcon} aria-hidden="true">
-              <UiIcon icon={UserIcon} size={18} />
+      <div className={css.stack} data-account-sync-state="signed-out">
+        <SettingsGroup
+          aria-label={t("accountSync.profileGroup")}
+          description={t("accountSync.signedOutFooter")}
+        >
+          <div className={css.cardBody}>
+            <div className={css.cardRow}>
+              <div className={css.rowIdentity}>
+                <div className={css.neutralAvatar} aria-hidden="true">
+                  <UiIcon icon={UserIcon} size={18} />
+                </div>
+                <div className={css.rowCopy}>
+                  <p className={css.rowTitle}>{t("accountSync.signedOutTitle")}</p>
+                  <p className={css.rowSubtitle}>{t("accountSync.signedOutSubtitle")}</p>
+                </div>
+              </div>
+              <Button
+                variant="tinted"
+                className={settingsControlStyles.tintedAction}
+                disabled={authBusy}
+                aria-busy={authBusy}
+                onClick={() => void handleStartSignIn()}
+              >
+                {t(authBusy ? "accountSync.startingSignIn" : "accountSync.signIn")}
+              </Button>
             </div>
-            <div className={css.heroCopy}>
-              <h3 className={css.heroTitle}>{t("accountSync.signedOutTitle")}</h3>
-              <p className={css.heroSubtitle}>{t("accountSync.signedOutSubtitle")}</p>
+            {signedOutError !== null && (
+              <div className={css.hairlineNotice}>
+                <p className={css.error} role="alert">
+                  {signedOutError}
+                </p>
+              </div>
+            )}
+          </div>
+        </SettingsGroup>
+
+        <SettingsGroup
+          title={t("accountSync.cloudServicesGroup")}
+          description={t("accountSync.cloudServicesFooter")}
+        >
+          <div className={css.cardBody}>
+            <div className={css.cardRow}>
+              <div className={css.rowIdentity}>
+                <div className={css.brandBadge} aria-hidden="true">
+                  <UiIcon icon={CloudIcon} size={18} />
+                </div>
+                <div className={css.rowCopy}>
+                  <p className={css.rowTitle}>{t("accountSync.cloudServicesGroup")}</p>
+                  <p className={css.rowSubtitle}>{t("accountSync.cloudServicesSignedOut")}</p>
+                </div>
+              </div>
+            </div>
+
+            <div className={css.localFirstSection}>
+              <p className={css.localFirstHeading}>{t("accountSync.localFirstHeading")}</p>
+              <ul className={css.localFirstList}>
+                {localFirstItems.map((item) => (
+                  <li key={item.key} className={css.localFirstItem}>
+                    <UiIcon icon={item.icon} size={15} className={css.localFirstIcon} />
+                    <span className={css.localFirstText}>
+                      <span className={css.localFirstPrimary}>{item.title}</span>
+                      <span className={css.localFirstSep} aria-hidden="true">
+                        {" · "}
+                      </span>
+                      <span className={css.localFirstSecondary}>{item.desc}</span>
+                    </span>
+                  </li>
+                ))}
+              </ul>
             </div>
           </div>
+        </SettingsGroup>
 
-          <ul className={css.benefitList}>
-            <li className={css.benefitItem}>
-              <UiIcon icon={Globe02Icon} size={15} className={css.benefitIcon} />
-              <span>{t("accountSync.benefitRelay")}</span>
-            </li>
-            <li className={css.benefitItem}>
-              <UiIcon icon={LaptopPhoneSyncIcon} size={15} className={css.benefitIcon} />
-              <span>{t("accountSync.benefitSync")}</span>
-            </li>
-          </ul>
-
-          <p className={css.privacyCallout}>
-            <UiIcon icon={Shield01Icon} size={15} className={css.privacyIcon} />
-            <span>{t("accountSync.privacyNote")}</span>
-          </p>
-
-          <div className={css.actions}>
-            <Button
-              variant="primary"
-              className={css.inlineAction}
-              disabled={authBusy}
-              aria-busy={authBusy}
-              onClick={() => void handleStartSignIn()}
-            >
-              {t(authBusy ? "accountSync.startingSignIn" : "accountSync.signIn")}
-            </Button>
+        <SettingsGroup aria-label={t("accountSync.syncGroup")}>
+          <div className={css.cardRow}>
+            <div className={css.rowIdentity}>
+              <div className={css.neutralBadge} aria-hidden="true">
+                <UiIcon icon={CloudUploadIcon} size={18} />
+              </div>
+              <div className={css.rowCopy}>
+                <p className={css.rowTitle}>{t("accountSync.syncGroup")}</p>
+                <p className={css.rowSubtitle}>{t("accountSync.syncTeaserDescription")}</p>
+              </div>
+            </div>
+            <span className={css.teaserStatus}>{t("accountSync.syncEnableAfterSignIn")}</span>
           </div>
-
-          {(actionError ?? account.lastError) !== null && (
-            <p className={css.error} role="alert">
-              {actionError ?? account.lastError}
-            </p>
-          )}
-        </div>
-      </SettingsGroup>
+        </SettingsGroup>
+      </div>
     );
   };
 

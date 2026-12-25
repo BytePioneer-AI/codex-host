@@ -34,9 +34,7 @@ import {
   accountApi,
   accountInitials,
   dispatchAccountAuthUpdatedEvent,
-  formatSyncUsage,
   providerDisplayName,
-  syncUsagePercent,
   type AccountStatus,
   type SyncDomainsConfig,
   type SyncStatus,
@@ -616,8 +614,6 @@ export function AccountSettingsSection({ t }: PropsLocale<"codexhostImport">): R
       const syncEnabled = syncSupported && sync.enabled;
       const isSyncing = syncBusy || (sync?.syncing ?? false);
       const shownSyncError = syncError ?? sync?.lastError ?? null;
-      const usage = sync?.usage ?? null;
-      const usagePct = usage !== null ? syncUsagePercent(usage) : 0;
       const authNoticeError = actionError ?? account.lastError;
       const syncHeaderSubtitle =
         sync === null
@@ -740,22 +736,6 @@ export function AccountSettingsSection({ t }: PropsLocale<"codexhostImport">): R
                   </div>
 
                   <div className={css.syncFooter}>
-                    <div className={css.storageMeter}>
-                      <div className={css.storageHead}>
-                        <span className={css.storageLabel}>{t("accountSync.storageTitle")}</span>
-                        <span className={css.storageText} data-account-sync-usage="">
-                          {usage !== null
-                            ? formatSyncUsage(usage)
-                            : t("accountSync.storageUnavailable")}
-                        </span>
-                      </div>
-                      <div className={css.storageBar} aria-hidden="true">
-                        <div
-                          className={css.storageFill}
-                          style={{ width: `${String(usagePct)}%` }}
-                        />
-                      </div>
-                    </div>
                     <Button
                       variant="tinted"
                       className={settingsControlStyles.tintedAction}

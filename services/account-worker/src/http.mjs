@@ -4,7 +4,7 @@ const MAX_BUCKET_ENTRIES = 4096;
 const BUCKET_IDLE_TIMEOUT_MS = 10 * 60 * 1000;
 
 export const PAGE_CSP =
-  "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
+  "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data: https://dl.chost.dev https://avatars.githubusercontent.com https://lh3.googleusercontent.com; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
 
 export class KeyedRateLimiter {
   constructor(burst, ratePerSec) {

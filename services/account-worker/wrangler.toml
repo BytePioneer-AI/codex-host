@@ -20,5 +20,5 @@ bucket_name = "codexhost-account-sync"
 [vars]
 ACCOUNT_ISSUER = "https://account.chost.dev"
 RELAY_AUDIENCE = "codexhost-relay-v2"
-SYNC_QUOTA_BYTES = "20971520"
+SYNC_QUOTA_BYTES = "104857600"
 ALLOW_DEV_AUTH = "false"

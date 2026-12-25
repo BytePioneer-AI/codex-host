@@ -1,5 +1,48 @@
 import { htmlResponse } from "./http.mjs";
-import { buildLangSwitchHref, COPY, escapeHtml, formatBytes, layoutHtml } from "./page-layout.mjs";
+import {
+  buildLangSwitchHref,
+  COPY,
+  escapeHtml,
+  ICONS,
+  layoutHtml,
+  renderAsidePanel,
+} from "./page-layout.mjs";
+
+const PROVIDER_META = {
+  github: { label: "GitHub", icon: ICONS.github },
+  apple: { label: "Apple", icon: ICONS.apple },
+  google: { label: "Google", icon: ICONS.google },
+};
+
+function computeInitials(displayName, email) {
+  const src = String(displayName || email || "C").trim();
+  const parts = src.split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) {
+    return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+  }
+  return src.slice(0, 2).toUpperCase();
+}
+
+function renderProviderPills(providers) {
+  if (!Array.isArray(providers) || providers.length === 0) return "";
+  const items = providers
+    .map((p) => {
+      const key = String(p).toLowerCase();
+      const meta = PROVIDER_META[key];
+      const icon = meta ? meta.icon : "";
+      const label = meta ? meta.label : escapeHtml(p);
+      return `<span class="pill">${icon}<span>${escapeHtml(label)}</span></span>`;
+    })
+    .join("");
+  return `<div class="provider-pills">${items}</div>`;
+}
+
+function renderOAuthButton({ href, icon, label }) {
+  return `<a class="btn" href="${escapeHtml(href)}">
+    <span class="btn-oauth-icon">${icon}</span>
+    <span>${escapeHtml(label)}</span>
+  </a>`;
+}
 
 export function renderLoginPage({ url, lang, nextPath, allowDevAuth }) {
   const t = COPY[lang] || COPY.en;
@@ -9,11 +52,11 @@ export function renderLoginPage({ url, lang, nextPath, allowDevAuth }) {
        <form method="post" action="/auth/dev/login" class="stack">
          <input type="hidden" name="next" value="${escapeHtml(nextPath)}">
          <label>${escapeHtml(t.devSectionTitle)}</label>
-         <div>
+         <div class="field">
            <label for="dev-email">${escapeHtml(t.devEmailLabel)}</label>
            <input id="dev-email" type="email" name="email" value="dev@codexhost.local" required>
          </div>
-         <div>
+         <div class="field">
            <label for="dev-name">${escapeHtml(t.devNameLabel)}</label>
            <input id="dev-name" type="text" name="displayName" value="Dev User" required>
          </div>
@@ -25,13 +68,22 @@ export function renderLoginPage({ url, lang, nextPath, allowDevAuth }) {
     <h1>${escapeHtml(t.loginTitle)}</h1>
     <p class="sub">${escapeHtml(t.loginSubtitle)}</p>
     <div class="stack">
-      <a class="btn" href="/auth/github/start${escapeHtml(nextQuery)}">${escapeHtml(t.continueGithub)}</a>
-      <a class="btn" href="/auth/apple/start${escapeHtml(nextQuery)}">${escapeHtml(t.continueApple)}</a>
-      <a class="btn" href="/auth/google/start${escapeHtml(nextQuery)}">${escapeHtml(t.continueGoogle)}</a>
+      ${renderOAuthButton({ href: `/auth/github/start${nextQuery}`, icon: ICONS.github, label: t.continueGithub })}
+      ${renderOAuthButton({ href: `/auth/google/start${nextQuery}`, icon: ICONS.google, label: t.continueGoogle })}
+      ${renderOAuthButton({ href: `/auth/apple/start${nextQuery}`, icon: ICONS.apple, label: t.continueApple })}
     </div>
     ${devBlock}
-    <p class="note">${escapeHtml(t.privacyNote)}</p>
+    <p class="privacy-line">
+      ${ICONS.shield}
+      <span>${escapeHtml(t.privacyNote)}</span>
+    </p>
   `;
+
+  const asideHtml = renderAsidePanel({
+    title: t.asideLoginTitle,
+    items: t.asideLoginItems,
+    footnote: t.asideLoginFoot,
+  });
 
   return htmlResponse(
     200,
@@ -40,6 +92,7 @@ export function renderLoginPage({ url, lang, nextPath, allowDevAuth }) {
       title: t.loginTitle,
       switchHref: buildLangSwitchHref(url, t.langTarget),
       bodyHtml,
+      asideHtml,
     }),
   );
 }
@@ -64,9 +117,9 @@ export function renderDevicePage({
     actionBlock = `
       <form method="get" action="/device" class="stack">
         <input type="hidden" name="lang" value="${escapeHtml(lang)}">
-        <div>
+        <div class="field">
           <label for="user-code">${escapeHtml(t.deviceCodeLabel)}</label>
-          <input id="user-code" type="text" name="user_code" placeholder="${escapeHtml(t.deviceCodePlaceholder)}" required>
+          <input id="user-code" class="input-code" type="text" name="user_code" placeholder="${escapeHtml(t.deviceCodePlaceholder)}" autocomplete="off" spellcheck="false" required>
         </div>
         <button class="btn btn-primary" type="submit">${escapeHtml(t.deviceLookupBtn)}</button>
       </form>`;
@@ -77,17 +130,17 @@ export function renderDevicePage({
       <div class="meta">
         <div class="meta-row">
           <span class="meta-key">${escapeHtml(t.deviceClientLabel)}</span>
-          <span class="meta-val">${escapeHtml(deviceRow.client_name)} (${escapeHtml(deviceRow.client_kind)})</span>
+          <span class="meta-val">${escapeHtml(deviceRow.client_name)} <span class="kind-tag">${escapeHtml(deviceRow.client_kind)}</span></span>
         </div>
       </div>
-      <p class="sub">${escapeHtml(t.deviceNeedLogin)}</p>
+      <p class="sub" style="margin-bottom:16px;">${escapeHtml(t.deviceNeedLogin)}</p>
       <a class="btn btn-primary" href="/login?next=${encodeURIComponent(loginNextHref)}&lang=${escapeHtml(lang)}">${escapeHtml(t.deviceSignInBtn)}</a>`;
   } else {
     actionBlock = `
       <div class="meta">
         <div class="meta-row">
           <span class="meta-key">${escapeHtml(t.deviceClientLabel)}</span>
-          <span class="meta-val">${escapeHtml(deviceRow.client_name)} (${escapeHtml(deviceRow.client_kind)})</span>
+          <span class="meta-val">${escapeHtml(deviceRow.client_name)} <span class="kind-tag">${escapeHtml(deviceRow.client_kind)}</span></span>
         </div>
         <div class="meta-row">
           <span class="meta-key">${escapeHtml(t.deviceAccountLabel)}</span>
@@ -99,13 +152,19 @@ export function renderDevicePage({
         <input type="hidden" name="csrf" value="${escapeHtml(session.csrfToken)}">
         <input type="hidden" name="lang" value="${escapeHtml(lang)}">
         <button class="btn btn-primary" type="submit" name="action" value="approve">${escapeHtml(t.deviceApproveBtn)}</button>
-        <button class="btn" type="submit" name="action" value="deny">${escapeHtml(t.deviceDenyBtn)}</button>
+        <button class="btn btn-ghost" type="submit" name="action" value="deny">${escapeHtml(t.deviceDenyBtn)}</button>
       </form>`;
   }
 
   const codeDisplay = normalizedCode
     ? `<div class="code-badge">${escapeHtml(normalizedCode)}</div>`
     : "";
+
+  const asideHtml = renderAsidePanel({
+    title: t.asideDeviceTitle,
+    items: t.asideDeviceItems,
+    footnote: t.asideDeviceFoot,
+  });
 
   return htmlResponse(
     200,
@@ -119,6 +178,7 @@ export function renderDevicePage({
         ${codeDisplay}
         ${actionBlock}
       `,
+      asideHtml,
     }),
   );
 }
@@ -127,7 +187,8 @@ export function renderDeviceResultPage({ url, lang, approved }) {
   const t = COPY[lang] || COPY.en;
   const title = approved ? t.deviceApprovedTitle : t.deviceDeniedTitle;
   const body = approved ? t.deviceApprovedBody : t.deviceDeniedBody;
-  const alertClass = approved ? "alert-success" : "alert-danger";
+  const badgeClass = approved ? "status-badge-success" : "status-badge-danger";
+  const badgeIcon = approved ? ICONS.checkCircle : ICONS.alertCircle;
 
   return htmlResponse(
     200,
@@ -136,18 +197,26 @@ export function renderDeviceResultPage({ url, lang, approved }) {
       title,
       switchHref: buildLangSwitchHref(url, t.langTarget),
       bodyHtml: `
+        <div class="status-badge ${badgeClass}">${badgeIcon}</div>
         <h1>${escapeHtml(title)}</h1>
-        <div class="alert ${alertClass}">${escapeHtml(body)}</div>
-        <a class="btn" href="/account?lang=${escapeHtml(lang)}">${escapeHtml(t.backToAccount)}</a>
+        <p class="sub">${escapeHtml(body)}</p>
+        <a class="btn btn-primary" href="/account?lang=${escapeHtml(lang)}">${escapeHtml(t.backToAccount)}</a>
       `,
     }),
   );
 }
 
-export function renderAccountPage({ url, lang, session, usedBytes, quotaBytes, confirmDelete }) {
+export function renderAccountPage({ url, lang, session, confirmDelete }) {
   const t = COPY[lang] || COPY.en;
   const { user, csrfToken } = session;
-  const providers = user.providers.length > 0 ? user.providers.join(", ") : "-";
+  const initials = computeInitials(user.displayName, user.email);
+  const safeAvatarUrl =
+    typeof user.avatarUrl === "string" && /^https?:\/\//i.test(user.avatarUrl)
+      ? user.avatarUrl
+      : "";
+  const avatarInner = safeAvatarUrl
+    ? `<img src="${escapeHtml(safeAvatarUrl)}" alt="" referrerpolicy="no-referrer">`
+    : escapeHtml(initials);
 
   const dangerBlock = confirmDelete
     ? `<div class="alert alert-danger">${escapeHtml(t.deleteConfirmPrompt)}</div>
@@ -155,9 +224,15 @@ export function renderAccountPage({ url, lang, session, usedBytes, quotaBytes, c
          <input type="hidden" name="csrf" value="${escapeHtml(csrfToken)}">
          <input type="hidden" name="lang" value="${escapeHtml(lang)}">
          <button class="btn btn-danger" type="submit">${escapeHtml(t.deleteConfirmBtn)}</button>
-         <a class="btn" href="/account?lang=${escapeHtml(lang)}">${escapeHtml(t.deleteCancelBtn)}</a>
+         <a class="btn btn-ghost" href="/account?lang=${escapeHtml(lang)}">${escapeHtml(t.deleteCancelBtn)}</a>
        </form>`
-    : `<a class="btn btn-danger" href="/account?confirm_delete=1&lang=${escapeHtml(lang)}">${escapeHtml(t.deleteStartBtn)}</a>`;
+    : `<a class="btn btn-danger-outline" href="/account?confirm_delete=1&lang=${escapeHtml(lang)}">${escapeHtml(t.deleteStartBtn)}</a>`;
+
+  const asideHtml = renderAsidePanel({
+    title: t.asideAccountTitle,
+    items: t.asideAccountItems,
+    footnote: t.asideAccountFoot,
+  });
 
   return htmlResponse(
     200,
@@ -167,23 +242,17 @@ export function renderAccountPage({ url, lang, session, usedBytes, quotaBytes, c
       switchHref: buildLangSwitchHref(url, t.langTarget),
       bodyHtml: `
         <h1>${escapeHtml(t.accountTitle)}</h1>
-        <p class="sub">${escapeHtml(t.accountSubtitle)}</p>
-        <div class="meta">
-          <div class="meta-row">
-            <span class="meta-key">${escapeHtml(t.signedInAs)}</span>
-            <span class="meta-val">${escapeHtml(user.displayName)}${user.email ? ` (${escapeHtml(user.email)})` : ""}</span>
-          </div>
-          <div class="meta-row">
-            <span class="meta-key">${escapeHtml(t.providersLabel)}</span>
-            <span class="meta-val">${escapeHtml(providers)}</span>
-          </div>
-          <div class="meta-row">
-            <span class="meta-key">${escapeHtml(t.syncUsageLabel)}</span>
-            <span class="meta-val">${escapeHtml(formatBytes(usedBytes))} / ${escapeHtml(formatBytes(quotaBytes))}</span>
+        <p class="sub" style="margin-bottom:18px;">${escapeHtml(t.accountSubtitle)}</p>
+        <div class="profile-head">
+          <div class="avatar">${avatarInner}</div>
+          <div class="profile-info">
+            <p class="profile-name">${escapeHtml(user.displayName)}</p>
+            ${user.email ? `<p class="profile-email">${escapeHtml(user.email)}</p>` : ""}
+            ${renderProviderPills(user.providers)}
           </div>
         </div>
         <div class="stack">
-          <a class="btn" href="/device?lang=${escapeHtml(lang)}">${escapeHtml(t.deviceLinkBtn)}</a>
+          <a class="btn btn-primary" href="/device?lang=${escapeHtml(lang)}">${escapeHtml(t.deviceLinkBtn)}</a>
           <form method="post" action="/account/logout">
             <input type="hidden" name="csrf" value="${escapeHtml(csrfToken)}">
             <input type="hidden" name="lang" value="${escapeHtml(lang)}">
@@ -191,10 +260,13 @@ export function renderAccountPage({ url, lang, session, usedBytes, quotaBytes, c
           </form>
         </div>
         <div class="divider"></div>
-        <h2 style="margin: 0 0 6px; font-size: 16px;">${escapeHtml(t.dangerTitle)}</h2>
-        <p class="sub" style="margin-bottom: 12px;">${escapeHtml(t.dangerDesc)}</p>
-        ${dangerBlock}
+        <div class="danger-zone">
+          <h2>${escapeHtml(t.dangerTitle)}</h2>
+          <p class="sub">${escapeHtml(t.dangerDesc)}</p>
+          ${dangerBlock}
+        </div>
       `,
+      asideHtml,
     }),
   );
 }
@@ -208,9 +280,10 @@ export function renderDeletedPage({ url, lang }) {
       title: t.deletedTitle,
       switchHref: buildLangSwitchHref(url, t.langTarget),
       bodyHtml: `
+        <div class="status-badge status-badge-success">${ICONS.checkCircle}</div>
         <h1>${escapeHtml(t.deletedTitle)}</h1>
-        <div class="alert alert-success">${escapeHtml(t.deletedBody)}</div>
-        <a class="btn" href="/login?lang=${escapeHtml(lang)}">${escapeHtml(t.backToLogin)}</a>
+        <p class="sub">${escapeHtml(t.deletedBody)}</p>
+        <a class="btn btn-primary" href="/login?lang=${escapeHtml(lang)}">${escapeHtml(t.backToLogin)}</a>
       `,
     }),
   );
@@ -229,9 +302,10 @@ export function renderErrorPage({ status, url, lang, titleKey, messageKey, backH
       title,
       switchHref,
       bodyHtml: `
+        <div class="status-badge status-badge-danger">${ICONS.alertCircle}</div>
         <h1>${escapeHtml(title)}</h1>
-        <div class="alert alert-danger">${escapeHtml(body)}</div>
-        <a class="btn" href="${escapeHtml(backHref)}">${escapeHtml(t.backToLogin)}</a>
+        <p class="sub">${escapeHtml(body)}</p>
+        <a class="btn btn-primary" href="${escapeHtml(backHref)}">${escapeHtml(t.backToLogin)}</a>
       `,
     }),
   );

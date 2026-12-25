@@ -134,6 +134,7 @@ import { SidebarBrowserDirect, sidebarDirectStunUrls } from "./sidebar-browser-d
 import { SidebarBrowser } from "./sidebar-browser.ts";
 import { registerMisc } from "./misc.ts";
 import { createWebNotificationStack } from "./apns-push.ts";
+import { SHELL_NOTIFICATION_STREAM_PATH } from "./shell-notification-stream.ts";
 import { relayIdentity } from "./remote-relay/identity.ts";
 import { CLIENT_GLOBALS, CLIENT_PLUGINS, HMR_CLIENT_PLUGIN } from "./plugins.ts";
 import { ChSessions } from "./ch-sessions.ts";
@@ -1166,6 +1167,10 @@ const server = createWebServer((request, response) => {
     if (requestAuth !== undefined || auth === undefined) {
       webTelemetry.observeAuthenticatedHttp(request, pathname, trust, relay.access.kind);
     }
+    if (pathname === SHELL_NOTIFICATION_STREAM_PATH) {
+      notifications.shellStream.serve(request, response, trust, auth !== undefined, requestAuth);
+      return;
+    }
     if (isHostExtensionHttpPath(pathname)) {
       await serveHostExtensionHttp(chHost, trust, request, response, pathname, {
         requestAuth,
@@ -1692,6 +1697,7 @@ server.on("upgrade", (request, socket, head) => {
 });
 
 const activeSockets = new Set<Socket>();
+notifications.shellStream.attachServer(server);
 server.on("connection", (socket) => {
   activeSockets.add(socket);
   socket.once("close", () => activeSockets.delete(socket));

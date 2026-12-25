@@ -34,6 +34,7 @@ import type {
   RemotePeerUpgradeState,
 } from "@codexhost/shared-contracts";
 import { remotePeersApi } from "./api.ts";
+import { AccountDevicesCard } from "./AccountDevicesCard.tsx";
 import {
   useConnectDevicesAdapter,
   type ConnectDevicesRemotePeersApi,
@@ -830,6 +831,8 @@ export function RemotePeersPanel({
           t={t}
         />
       )}
+
+      <AccountDevicesCard t={t} />
 
       {view.kind === "loading" ? (
         <SettingsGroup aria-label={t("remotePeers.loading")}>

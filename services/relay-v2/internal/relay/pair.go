@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -41,11 +42,35 @@ type acceptHandoff struct {
 }
 
 type activePair struct {
-	hostID string
-	client *wsConn
-	host   *wsConn
-	ctx    context.Context
-	cancel context.CancelFunc
+	hostID      string
+	hostSession *hostSession
+	clientAuth  *AccountClaims
+	client      *wsConn
+	host        *wsConn
+	ctx         context.Context
+	cancel      context.CancelFunc
+}
+
+const clientRelayTokenSubprotoPrefix = "codexhost-rt."
+
+func extractClientRelayToken(r *http.Request) (token string, matchedSubproto string) {
+	for _, sp := range websocket.Subprotocols(r) {
+		if strings.HasPrefix(sp, clientRelayTokenSubprotoPrefix) {
+			matchedSubproto = sp
+			break
+		}
+	}
+	auth := r.Header.Get("Authorization")
+	const bearerPrefix = "Bearer "
+	if len(auth) > len(bearerPrefix) && strings.EqualFold(auth[:len(bearerPrefix)], bearerPrefix) {
+		if tok := strings.TrimSpace(auth[len(bearerPrefix):]); tok != "" {
+			return tok, matchedSubproto
+		}
+	}
+	if matchedSubproto != "" {
+		return strings.TrimSpace(strings.TrimPrefix(matchedSubproto, clientRelayTokenSubprotoPrefix)), matchedSubproto
+	}
+	return "", ""
 }
 
 const (
@@ -333,6 +358,11 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request, hostID st
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	rawToken, matchedSubproto := extractClientRelayToken(r)
+	var clientAuth *AccountClaims
+	if claims, ok := s.accountVerifier.Verify(rawToken); ok {
+		clientAuth = &claims
+	}
 	if s.isHighLoad() {
 		if s.activeConns.Load() >= int64(s.cfg.MaxConns) {
 			writeBusyRejection(w, http.StatusServiceUnavailable, "service unavailable")
@@ -348,14 +378,16 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request, hostID st
 			writeBusyRejection(w, http.StatusServiceUnavailable, "monthly_quota_draining")
 			return
 		}
-		if s.isHostDailyQuotaExceeded(hostID) {
-			s.stats.RecordQuotaRejected(hostID)
+		s.mu.Lock()
+		hostSess := s.hosts[hostID]
+		overHostLimit := s.hostPairCounts[hostID] >= s.cfg.MaxClientsPerHost
+		s.mu.Unlock()
+		subj, dailyQuota, _, _ := s.resolveQuotaTarget(hostID, hostSess, clientAuth)
+		if s.isSubjectDailyQuotaExceeded(subj, dailyQuota) {
+			s.stats.RecordSubjectQuotaRejected(hostID, subj)
 			writeBusyRejection(w, http.StatusTooManyRequests, "daily_quota_exceeded")
 			return
 		}
-		s.mu.Lock()
-		overHostLimit := s.hostPairCounts[hostID] >= s.cfg.MaxClientsPerHost
-		s.mu.Unlock()
 		if overHostLimit {
 			writeBusyRejection(w, http.StatusTooManyRequests, "too_many")
 			return
@@ -368,7 +400,13 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request, hostID st
 	}
 	defer s.endConn()
 
-	rawConn, err := s.upgrader.Upgrade(w, r, nil)
+	var respHeader http.Header
+	if matchedSubproto != "" {
+		respHeader = http.Header{
+			"Sec-WebSocket-Protocol": []string{matchedSubproto},
+		}
+	}
+	rawConn, err := s.upgrader.Upgrade(w, r, respHeader)
 	if err != nil {
 		return
 	}
@@ -399,13 +437,14 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request, hostID st
 		client.CloseWithCode(CloseTooMany, "monthly_quota_draining")
 		return
 	}
-	if s.isHostDailyQuotaExceeded(hostID) {
+	host, online := s.hosts[hostID]
+	subj, dailyQuota, _, _ := s.resolveQuotaTarget(hostID, host, clientAuth)
+	if s.isSubjectDailyQuotaExceeded(subj, dailyQuota) {
 		s.mu.Unlock()
-		s.stats.RecordQuotaRejected(hostID)
+		s.stats.RecordSubjectQuotaRejected(hostID, subj)
 		client.CloseWithCode(CloseTooMany, "daily_quota_exceeded")
 		return
 	}
-	host, online := s.hosts[hostID]
 	if !online {
 		s.mu.Unlock()
 		client.CloseWithCode(CloseNotFound, "offline")
@@ -459,11 +498,13 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request, hostID st
 
 		pairCtx, pairCancel := context.WithCancel(context.Background())
 		pair := &activePair{
-			hostID: hostID,
-			client: client,
-			host:   slot.conn,
-			ctx:    pairCtx,
-			cancel: pairCancel,
+			hostID:      hostID,
+			hostSession: host,
+			clientAuth:  clientAuth,
+			client:      client,
+			host:        slot.conn,
+			ctx:         pairCtx,
+			cancel:      pairCancel,
 		}
 		handoff := &standbyPairHandoff{
 			client:       client,
@@ -598,11 +639,12 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request, hostID st
 	}
 
 	defer close(handoff.done)
-	s.relayPair(hostID, client, handoff.host)
+	s.relayPair(hostID, client, handoff.host, clientAuth)
 }
 
 func (s *Server) relayStandbyPair(client, host *wsConn, pair *activePair, handoff *standbyPairHandoff) {
-	statsPID := s.stats.OnPairStart(pair.hostID)
+	subj, _, _, tier := s.resolvePairQuotaTarget(pair)
+	statsPID := s.stats.OnPairStartForSubject(pair.hostID, subj, tier)
 	var ka *pairKeepalive
 	defer func() {
 		pair.cancel()
@@ -695,14 +737,15 @@ func (s *Server) handleAccept(w http.ResponseWriter, r *http.Request, hostID, pa
 	<-handoff.done
 }
 
-func (s *Server) relayPair(hostID string, client, host *wsConn) {
+func (s *Server) relayPair(hostID string, client, host *wsConn, clientAuth *AccountClaims) {
 	pairCtx, pairCancel := context.WithCancel(context.Background())
 	pair := &activePair{
-		hostID: hostID,
-		client: client,
-		host:   host,
-		ctx:    pairCtx,
-		cancel: pairCancel,
+		hostID:     hostID,
+		clientAuth: clientAuth,
+		client:     client,
+		host:       host,
+		ctx:        pairCtx,
+		cancel:     pairCancel,
 	}
 
 	s.mu.Lock()
@@ -721,10 +764,12 @@ func (s *Server) relayPair(hostID string, client, host *wsConn) {
 		closePairWithCode(client, host, CloseForbidden, "disabled")
 		return
 	}
+	pair.hostSession = s.hosts[hostID]
 	s.activePairs[pair] = struct{}{}
 	s.mu.Unlock()
 
-	statsPID := s.stats.OnPairStart(hostID)
+	subj, _, _, tier := s.resolvePairQuotaTarget(pair)
+	statsPID := s.stats.OnPairStartForSubject(hostID, subj, tier)
 	var ka *pairKeepalive
 	defer func() {
 		pair.cancel()
@@ -819,14 +864,15 @@ func (s *Server) relayPair(hostID string, client, host *wsConn) {
 }
 
 func (s *Server) forwardPairFrame(pair *activePair, hostID string, isUpload bool, data []byte, src, dst *wsConn) bool {
+	subj, dailyQuota, rateLimit, tier := s.resolvePairQuotaTarget(pair)
 	if s.isMonthlyQuotaExceeded() {
-		s.stats.RecordQuotaRejected(hostID)
+		s.stats.RecordSubjectQuotaRejected(hostID, subj)
 		pair.cancel()
 		closePairWithCode(src, dst, CloseTooMany, "monthly_quota_exceeded")
 		return false
 	}
-	if s.isHostDailyQuotaExceeded(hostID) {
-		s.stats.RecordQuotaRejected(hostID)
+	if s.isSubjectDailyQuotaExceeded(subj, dailyQuota) {
+		s.stats.RecordSubjectQuotaRejected(hostID, subj)
 		pair.cancel()
 		closePairWithCode(src, dst, CloseTooMany, "daily_quota_exceeded")
 		return false
@@ -834,7 +880,7 @@ func (s *Server) forwardPairFrame(pair *activePair, hostID string, isUpload bool
 
 	n := int64(len(data))
 	src.BeginPacing()
-	throttled, waitErr := s.policy.WaitRate(pair.ctx, hostID, n)
+	throttled, waitErr := s.policy.WaitRateWithLimit(pair.ctx, subj, rateLimit, n)
 	src.EndPacing()
 	if waitErr != nil {
 		return false
@@ -844,10 +890,9 @@ func (s *Server) forwardPairFrame(pair *activePair, hostID string, isUpload bool
 	}
 
 	monthlyQuota := s.policy.MonthlyQuotaBytes()
-	dailyQuota := s.policy.DailyQuotaBytes()
-	res, rejectReason := s.stats.ReserveRelayQuota(hostID, n, monthlyQuota, dailyQuota)
+	res, rejectReason := s.stats.ReserveRelayQuotaForSubject(hostID, subj, n, monthlyQuota, dailyQuota)
 	if rejectReason != "" {
-		s.stats.RecordQuotaRejected(hostID)
+		s.stats.RecordSubjectQuotaRejected(hostID, subj)
 		pair.cancel()
 		closePairWithCode(src, dst, CloseTooMany, rejectReason)
 		return false
@@ -865,11 +910,11 @@ func (s *Server) forwardPairFrame(pair *activePair, hostID string, isUpload bool
 	} else {
 		down = n
 	}
-	monthBytes, hostTodayBytes := s.stats.CommitRelayQuota(res, up, down)
+	monthBytes, subjectTodayBytes := s.stats.CommitRelayQuotaWithTier(res, up, down, tier)
 
 	if monthlyQuota := s.policy.MonthlyQuotaBytes(); monthlyQuota > 0 {
 		if monthBytes >= monthlyQuota {
-			s.stats.RecordQuotaRejected(hostID)
+			s.stats.RecordSubjectQuotaRejected(hostID, subj)
 			pair.cancel()
 			closePairWithCode(src, dst, CloseTooMany, "monthly_quota_exceeded")
 			s.closeActivePairsForMonthlyQuota(pair)
@@ -879,11 +924,11 @@ func (s *Server) forwardPairFrame(pair *activePair, hostID string, isUpload bool
 			s.syncSoftDrainState()
 		}
 	}
-	if dailyQuota := s.policy.DailyQuotaBytes(); dailyQuota > 0 && hostTodayBytes >= dailyQuota {
-		s.stats.RecordQuotaRejected(hostID)
+	if dailyQuota > 0 && subjectTodayBytes >= dailyQuota {
+		s.stats.RecordSubjectQuotaRejected(hostID, subj)
 		pair.cancel()
 		closePairWithCode(src, dst, CloseTooMany, "daily_quota_exceeded")
-		s.closeActivePairsForHostDailyQuota(hostID, pair)
+		s.closeActivePairsForDailyQuotaSubject(subj, pair)
 		return false
 	}
 	return true

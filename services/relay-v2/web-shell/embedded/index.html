@@ -1792,10 +1792,13 @@ this._clearAckTimer();
 this._clearActiveProbe(false);
 this._ws = null;
 this._transportReady = false;
+const isDailyQuotaExceeded =
+event.code === CLOSE_CODE_TOO_MANY && lowerCloseReason === "daily_quota_exceeded";
 const preserve =
 !this._closedByUser &&
 event.code !== CLOSE_CODE_UNAUTHORIZED &&
 event.code !== CLOSE_CODE_FORBIDDEN &&
+!isDailyQuotaExceeded &&
 this.state !== "auth-error" &&
 this._hasResumableSession() &&
 (phase === "ready" || this._disconnectedAt > 0);
@@ -1861,6 +1864,19 @@ const reason = isNodeMonthlyQuota
 : lowerCloseReason === "daily_quota_exceeded"
 ? "daily_quota_exceeded"
 : "too-many";
+if (reason === "daily_quota_exceeded") {
+const err = new Error("Daily relay quota exceeded");
+err.code = "DAILY_QUOTA_EXCEEDED";
+this._setState("error", {
+reason,
+closeReason,
+code: event.code,
+retryInMs: 0,
+nodeFailoverEligible: false,
+});
+this._rejectReadyWaiters(err);
+return;
+}
 const waitMs = Math.max(backoff, 4000);
 this._scheduleReconnect(waitMs, "error", {
 reason,
@@ -4440,6 +4456,9 @@ statusReconnectingTitle: "连接已中断",
 statusReconnectingDesc: "隧道已断开，{sec} 秒后自动重试。",
 statusTooManyTitle: "远程连接数已满",
 statusTooManyDesc: "连接名额已满，{sec} 秒后自动重试。",
+statusDailyQuotaTitle: "今日中转额度已达上限",
+statusDailyQuotaDesc:
+"今天通过官方中转传输的数据已达上限，明天会自动恢复。你可以登录账号获取更高额度，或切换局域网 / 自建中转继续使用。",
 statusAuthTitle: "访问密钥无效或已更新",
 statusAuthDesc: "目标电脑可能已更新令牌，请重新配对。",
 statusStagedAuthDesc: "该配对链接或密钥已失效，已保留原有已保存的电脑连接未被覆盖。",
@@ -4448,6 +4467,7 @@ statusErrorDesc: "请检查中转地址与网络后重试。",
 statusNoSwTitle: "浏览器不支持隧道模式",
 statusNoSwDesc: "当前浏览器禁用了 Service Worker，且该中转未配置静态资源 CDN。",
 badgeAutoRetry: "自动重试",
+badgeDailyQuota: "今日上限",
 badgeActionReq: "需重新配对",
 badgeBrowserLimit: "浏览器受限",
 badgeConnFailed: "连接失败",
@@ -4460,6 +4480,8 @@ recOffline: "确认电脑已唤醒且 CodexHost 运行中|检查「设置 → �
 recAuth: "打开「设置 → 连接设备」扫码|或切换电脑粘贴新链接",
 recNoSw: "改用 Safari 普通模式或桌面浏览器|或为中转配置静态资源 CDN",
 recTooMany: "关闭其他设备多余远程标签页|释放后将自动重连",
+recDailyQuota:
+"在电脑端登录 CodexHost 账号获取更高每日额度|或切换至局域网直连、自建中转继续使用|每日额度将在明天自动恢复",
 recTransient: "保持页面打开将自动重连|或点击「立即重试」",
 recError: "确认网络可访问上方中转|重试或切换其他电脑",
 timeJustNow: "刚刚",
@@ -4564,6 +4586,9 @@ statusReconnectingTitle: "Connection interrupted",
 statusReconnectingDesc: "Tunnel dropped. Retrying in {sec}s.",
 statusTooManyTitle: "Session limit reached",
 statusTooManyDesc: "All session slots are in use. Retrying in {sec}s.",
+statusDailyQuotaTitle: "Daily relay limit reached",
+statusDailyQuotaDesc:
+"Today's official relay usage has reached its limit and will reset tomorrow. Sign in for a higher allowance, or switch to LAN / a self-hosted relay to continue.",
 statusAuthTitle: "Access key rejected",
 statusAuthDesc: "This computer may have rotated its token. Re-pair to reconnect.",
 statusStagedAuthDesc:
@@ -4573,6 +4598,7 @@ statusErrorDesc: "Verify the relay URL and network, then retry.",
 statusNoSwTitle: "Browser restricts tunnel mode",
 statusNoSwDesc: "Service Worker is disabled and this relay has no static asset CDN.",
 badgeAutoRetry: "Auto-retry",
+badgeDailyQuota: "Daily limit",
 badgeActionReq: "Action required",
 badgeBrowserLimit: "Browser limit",
 badgeConnFailed: "Failed",
@@ -4588,6 +4614,8 @@ recAuth:
 recNoSw:
 "Open in standard Safari or a desktop browser|Configure a static asset CDN on self-hosted relays",
 recTooMany: "Close unused remote tabs on other devices|This tab reconnects once a slot opens",
+recDailyQuota:
+"Sign in on desktop for a higher daily allowance|Or switch to LAN / a self-hosted relay to continue|Daily usage resets automatically tomorrow",
 recTransient:
 "Keep this tab open for automatic retry|Select Retry now to reconnect immediately",
 recError:
@@ -11191,10 +11219,21 @@ if (ev.nodeFailoverEligible === true) {
 void this._maybeDiscoverHostNode(session, ev.failoverSignal);
 }
 if (this.appMounted) {
-this._updateRuntimeBanner(ev.state === "offline" ? "offline" : "reconnecting");
+const bannerMode =
+ev.reason === "daily_quota_exceeded"
+? "daily-quota"
+: ev.state === "offline"
+? "offline"
+: "reconnecting";
+this._updateRuntimeBanner(bannerMode);
 return;
 }
-const retryInMs = typeof ev.retryInMs === "number" ? ev.retryInMs : 0;
+const retryInMs =
+ev.reason === "daily_quota_exceeded"
+? 0
+: typeof ev.retryInMs === "number"
+? ev.retryInMs
+: 0;
 this.view = {
 kind: ev.state === "error" && !retryInMs ? "error" : ev.state,
 reason: ev.reason || "",
@@ -11427,6 +11466,7 @@ const sec = this.retryRemainingSec || 2;
 if (this.view.kind === "offline") return t("statusOfflineDesc", { sec });
 if (this.view.kind === "draining") return t("statusDrainingDesc", { sec });
 if (this.view.kind === "reconnecting") return t("statusReconnectingDesc", { sec });
+if (this.view.reason === "daily_quota_exceeded") return t("statusDailyQuotaDesc");
 if (this.view.reason === "too-many") return t("statusTooManyDesc", { sec });
 if (this.view.reason === "sw-unsupported") return t("statusNoSwDesc");
 return this.view.message || t("statusErrorDesc");
@@ -11445,7 +11485,9 @@ this.bannerHost.attachShadow({ mode: "open" });
 document.body.appendChild(this.bannerHost);
 }
 const text =
-mode === "offline"
+mode === "daily-quota"
+? t("statusDailyQuotaTitle")
+: mode === "offline"
 ? t("bannerOffline")
 : mode === "auth-error"
 ? t("bannerAuthError")
@@ -12046,6 +12088,8 @@ const key = isAuth
 ? "offline"
 : kind === "draining"
 ? "draining"
+: reason === "daily_quota_exceeded"
+? "dailyQuota"
 : reason === "too-many"
 ? "tooMany"
 : kind === "reconnecting"
@@ -12058,7 +12102,7 @@ const desc = isAuth
 ? t("statusStagedAuthDesc")
 : t("statusAuthDesc")
 : this._statusDescText();
-const isErrTone = isAuth || kind === "error";
+const isErrTone = isAuth || (kind === "error" && reason !== "daily_quota_exceeded");
 const hostName = profile?.label || shortHostLabel(profile?.hostId);
 const official = isOfficialTrustProfile(profile);
 const relayDisplay = official ? t("officialBadge") : formatRelayHost(profile?.relayUrl || "");
@@ -13061,6 +13105,7 @@ noSw: ["statusNoSwTitle", "badgeBrowserLimit", "SW_UNAVAILABLE", "recNoSw"],
 offline: ["statusOfflineTitle", "badgeAutoRetry", "HOST_OFFLINE", "recOffline"],
 draining: ["statusDrainingTitle", "badgeAutoRetry", "RELAY_DRAINING", "recTransient"],
 tooMany: ["statusTooManyTitle", "badgeAutoRetry", "SESSION_LIMIT", "recTooMany"],
+dailyQuota: ["statusDailyQuotaTitle", "badgeDailyQuota", "DAILY_QUOTA_EXCEEDED", "recDailyQuota"],
 reconnecting: [
 "statusReconnectingTitle",
 "badgeAutoRetry",

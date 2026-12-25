@@ -547,6 +547,103 @@ describe("Renderer binding Harness directory diagnostics", () => {
       probe.dispose();
     }
   });
+  it("restores draft Agent selection when the same SSH Host gets a capable client", async () => {
+    installFakeBrowser();
+    testState.modelTarget = ["default"];
+    const hostId = "remote-ssh-discovered:linux";
+    const stock = createRendererModelClient([
+      {
+        sendRequest: async () => {
+          throw Object.assign(new Error("Method not found"), { code: -32601 });
+        },
+      },
+    ]);
+    const local = { listHarnessPlugins: async () => ({ plugins: [] }) };
+    const connected = { listHarnessPlugins, inspectHarness: async () => readyInspection() };
+    let remote: unknown = stock;
+    const { installRendererBindingProbe } = await import("../src/renderer-binding-probe.js");
+    const probe = installRendererBindingProbe({
+      enabledAgents: ["codex", "claude-code"],
+      defaultAgent: "codex",
+    });
+    try {
+      probe.setAdapter(
+        { state: "ready", reason: "ready", modelUpdates: 0, hook: "request-bridge" },
+        undefined,
+        () => true,
+        {
+          currentHostId: () => hostId,
+          clientForHost: (target: string) => (target === "local" ? local : remote),
+        } as never,
+      );
+      const host = () =>
+        testState
+          .getConnectionDiagnostics?.()
+          ?.snapshot()
+          .hosts.find((h) => h.hostId === hostId);
+      await vi.waitFor(() => expect(host()?.directoryUnsupported).toBe(true));
+      remote = connected;
+      testState.notifyMutations?.([
+        { type: "attributes", target: testState.editor } as unknown as MutationRecord,
+      ]);
+      for (const callback of testState.animationFrames.splice(0)) callback(performance.now());
+      await vi.waitFor(() =>
+        expect(host()?.agents.find((a) => a.agent === "claude-code")?.availability).toBe("ready"),
+      );
+      testState.selectAgent?.("claude-code");
+      await vi.waitFor(() => expect(testState.renderedModelViews.at(-1)?.status).toBe("ready"));
+    } finally {
+      probe.dispose();
+    }
+  });
+
+  it.each([null, { totalTokens: 120 }])(
+    "keeps periodic Codex checks out of picker rendering and handoff layout (usage %j)",
+    async (usage) => {
+      vi.useFakeTimers();
+      installFakeBrowser();
+      const { installRendererBindingProbe } = await import("../src/renderer-binding-probe.js");
+      const probe = installRendererBindingProbe({ enabledAgents: ["codex"] });
+      const checks: string[] = [];
+      let layoutRead = false;
+      const client = {
+        listHarnessPlugins: async () => ({ plugins: [] }),
+        inspectThread: async () => ({ owner: "codex", locked: true }),
+        inspectThreadCommands: async () => ({ commands: [] }),
+        inspectThreadUsage: async () => ({ threadId: "thread-a", usage }),
+        usesIndependentNativeInference: async ({ threadId }: { threadId: string }) => {
+          checks.push(threadId);
+          return checks.length === 2;
+        },
+      };
+      try {
+        probe.setAdapter(
+          { state: "ready", reason: "ready", modelUpdates: 0, hook: "request-bridge" },
+          undefined,
+          undefined,
+          { currentHostId: () => "local", clientForHost: () => client } as never,
+          () => true,
+          () => {
+            layoutRead = true;
+            return false;
+          },
+        );
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(layoutRead).toBe(true);
+        layoutRead = false;
+        checks.length = 0;
+        testState.renderedModelViews.length = 0;
+        await vi.advanceTimersByTimeAsync(10000);
+        expect(checks).toEqual(["thread-a", "thread-a"]);
+        expect(layoutRead).toBe(false);
+        expect(testState.renderedModelViews).toEqual([]);
+      } finally {
+        probe.dispose();
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it("keeps stock Codex usable and probes a replacement local connection", async () => {
     installFakeBrowser();
     const request = vi.fn(async (method: string) => {

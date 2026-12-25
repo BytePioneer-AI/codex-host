@@ -149,7 +149,9 @@ export function apply(ctx: Context): void {
         if (control === next) sessions.handleControlFrame(frame);
       },
       failed: (error) => {
-        if (control === next) console.error("[session-controller] control stream failed:", error);
+        if (control === next && !(error instanceof Error && error.name === "AbortError")) {
+          console.error("[session-controller] control stream failed:", error);
+        }
       },
     });
     control = next;

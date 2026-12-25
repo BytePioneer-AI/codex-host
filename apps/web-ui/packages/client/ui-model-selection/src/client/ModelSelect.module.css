@@ -93,16 +93,16 @@
   transform: rotate(180deg);
 }
 
-/* Keep the current effort and a bounded model label together while scrolling. */
+/* Keep the model trigger right-aligned and flexible on narrow/phone toolbars. */
 :global([data-phone-toolbar]) .root {
-  flex: none;
-  order: -1;
+  flex: 0 1 auto;
+  min-width: 0;
 }
 
 :global([data-phone-toolbar]) .trigger {
-  max-width: none;
+  max-width: 100%;
   padding: 0 4px;
-  gap: 4px;
+  gap: 3px;
 }
 
 :global([data-phone]) .triggerLabel {
@@ -116,8 +116,8 @@
 }
 
 :global([data-phone-toolbar]) .triggerLabel {
-  max-width: 100px;
-  max-width: min(100px, 24cqw);
+  flex: 0 1 auto;
+  min-width: 0;
 }
 
 /* Placement measures only the Thinking card, so it stays 8px above the

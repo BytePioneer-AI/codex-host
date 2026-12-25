@@ -605,3 +605,156 @@ func TestHostRegisterDuringMonthlyQuotaDrainingGetsSyncFeedback(t *testing.T) {
 		t.Fatalf("expected immediate monthly_quota_draining warning, got %+v", warning)
 	}
 }
+
+func assertBoolPtr(t *testing.T, label string, got *bool, want *bool) {
+	t.Helper()
+	if want == nil {
+		if got != nil {
+			t.Fatalf("%s: got *%v, want nil", label, *got)
+		}
+		return
+	}
+	if got == nil {
+		t.Fatalf("%s: got nil, want *%v", label, *want)
+	}
+	if *got != *want {
+		t.Fatalf("%s: got *%v, want *%v", label, *got, *want)
+	}
+}
+
+func TestNodesPrimaryEligibleAndLegacyConnectRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	nodesPath := filepath.Join(dir, "nodes.json")
+
+	initial := `{
+		"version": 1,
+		"updated": "2026-12-24T00:00:00Z",
+		"nodes": [
+			{ "id": "hk-default", "url": "https://hk-1.n.chost.dev", "region": "hk", "healthy": true },
+			{ "id": "us-legacy", "url": "https://ws.chost.dev", "region": "us-west", "healthy": false, "primaryEligible": false, "legacyConnect": true },
+			{ "id": "sg-explicit", "url": "https://sg-1.n.chost.dev", "region": "sg", "healthy": true, "primaryEligible": true, "legacyConnect": false }
+		]
+	}`
+	if err := os.WriteFile(nodesPath, []byte(initial), 0o600); err != nil {
+		t.Fatalf("write initial nodes.json: %v", err)
+	}
+
+	const adminToken = "test-admin-nodes-roundtrip-token"
+	srv, err := NewServer(Config{
+		Open:       true,
+		NodesFile:  nodesPath,
+		AdminToken: adminToken,
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	pubTS := httptest.NewServer(srv)
+	defer pubTS.Close()
+	adminTS := httptest.NewServer(srv.AdminHandler())
+	defer adminTS.Close()
+
+	boolPtr := func(v bool) *bool { return &v }
+
+	// 1. File load -> GET /v2/nodes.json strictly preserves nil vs *false vs *true and omits nil keys.
+	res, err := http.Get(pubTS.URL + "/v2/nodes.json")
+	if err != nil {
+		t.Fatalf("GET /v2/nodes.json: %v", err)
+	}
+	var rawBuf bytes.Buffer
+	_, _ = rawBuf.ReadFrom(res.Body)
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("GET /v2/nodes.json status=%d", res.StatusCode)
+	}
+
+	var doc NodesDocument
+	if err := json.Unmarshal(rawBuf.Bytes(), &doc); err != nil {
+		t.Fatalf("decode /v2/nodes.json: %v", err)
+	}
+	if len(doc.Nodes) != 3 {
+		t.Fatalf("expected 3 nodes, got %d", len(doc.Nodes))
+	}
+	assertBoolPtr(t, "hk-default.PrimaryEligible", doc.Nodes[0].PrimaryEligible, nil)
+	assertBoolPtr(t, "hk-default.LegacyConnect", doc.Nodes[0].LegacyConnect, nil)
+	assertBoolPtr(t, "us-legacy.PrimaryEligible", doc.Nodes[1].PrimaryEligible, boolPtr(false))
+	assertBoolPtr(t, "us-legacy.LegacyConnect", doc.Nodes[1].LegacyConnect, boolPtr(true))
+	assertBoolPtr(t, "sg-explicit.PrimaryEligible", doc.Nodes[2].PrimaryEligible, boolPtr(true))
+	assertBoolPtr(t, "sg-explicit.LegacyConnect", doc.Nodes[2].LegacyConnect, boolPtr(false))
+
+	// Verify raw JSON omits nil fields on hk-default while explicitly encoding false/true on the others.
+	var rawMap struct {
+		Nodes []map[string]any `json:"nodes"`
+	}
+	if err := json.Unmarshal(rawBuf.Bytes(), &rawMap); err != nil {
+		t.Fatalf("decode raw map: %v", err)
+	}
+	if _, ok := rawMap.Nodes[0]["primaryEligible"]; ok {
+		t.Fatalf("hk-default must omit primaryEligible when nil")
+	}
+	if _, ok := rawMap.Nodes[0]["legacyConnect"]; ok {
+		t.Fatalf("hk-default must omit legacyConnect when nil")
+	}
+	if v, ok := rawMap.Nodes[1]["primaryEligible"].(bool); !ok || v != false {
+		t.Fatalf("us-legacy raw primaryEligible = %v (present=%v), want false", rawMap.Nodes[1]["primaryEligible"], ok)
+	}
+	if v, ok := rawMap.Nodes[1]["legacyConnect"].(bool); !ok || v != true {
+		t.Fatalf("us-legacy raw legacyConnect = %v (present=%v), want true", rawMap.Nodes[1]["legacyConnect"], ok)
+	}
+	if v, ok := rawMap.Nodes[2]["primaryEligible"].(bool); !ok || v != true {
+		t.Fatalf("sg-explicit raw primaryEligible = %v (present=%v), want true", rawMap.Nodes[2]["primaryEligible"], ok)
+	}
+	if v, ok := rawMap.Nodes[2]["legacyConnect"].(bool); !ok || v != false {
+		t.Fatalf("sg-explicit raw legacyConnect = %v (present=%v), want false", rawMap.Nodes[2]["legacyConnect"], ok)
+	}
+
+	// 2. PUT /api/nodes flips/clears flags -> immediately reflected on /v2/nodes.json and persists to disk.
+	putBody := `{
+		"nodes": [
+			{ "id": "hk-default", "url": "https://hk-1.n.chost.dev", "healthy": true, "primaryEligible": false, "legacyConnect": false },
+			{ "id": "us-legacy", "url": "https://ws.chost.dev", "healthy": false, "legacyConnect": false },
+			{ "id": "sg-explicit", "url": "https://sg-1.n.chost.dev", "healthy": true, "primaryEligible": true }
+		]
+	}`
+	putReq, _ := http.NewRequest(http.MethodPut, adminTS.URL+"/api/nodes", bytes.NewBufferString(putBody))
+	putReq.Header.Set("Authorization", "Bearer "+adminToken)
+	putReq.Header.Set("Content-Type", "application/json")
+	putRes, err := http.DefaultClient.Do(putReq)
+	if err != nil {
+		t.Fatalf("PUT /api/nodes: %v", err)
+	}
+	var putResp AdminNodesResponse
+	if err := json.NewDecoder(putRes.Body).Decode(&putResp); err != nil {
+		t.Fatalf("decode PUT /api/nodes: %v", err)
+	}
+	putRes.Body.Close()
+	if putRes.StatusCode != http.StatusOK {
+		t.Fatalf("PUT /api/nodes status=%d, want 200", putRes.StatusCode)
+	}
+	assertBoolPtr(t, "put hk-default.PrimaryEligible", putResp.Nodes[0].PrimaryEligible, boolPtr(false))
+	assertBoolPtr(t, "put hk-default.LegacyConnect", putResp.Nodes[0].LegacyConnect, boolPtr(false))
+	assertBoolPtr(t, "put us-legacy.PrimaryEligible", putResp.Nodes[1].PrimaryEligible, nil)
+	assertBoolPtr(t, "put us-legacy.LegacyConnect", putResp.Nodes[1].LegacyConnect, boolPtr(false))
+	assertBoolPtr(t, "put sg-explicit.PrimaryEligible", putResp.Nodes[2].PrimaryEligible, boolPtr(true))
+	assertBoolPtr(t, "put sg-explicit.LegacyConnect", putResp.Nodes[2].LegacyConnect, nil)
+
+	// 3. Reloading a brand-new NodeCatalog from disk preserves every nil/*false/*true value.
+	reloadedCatalog, err := NewNodeCatalog(nodesPath, nil, nil)
+	if err != nil {
+		t.Fatalf("NewNodeCatalog reload: %v", err)
+	}
+	reloaded := reloadedCatalog.Document()
+	if len(reloaded.Nodes) != 3 {
+		t.Fatalf("reloaded expected 3 nodes, got %d", len(reloaded.Nodes))
+	}
+	assertBoolPtr(t, "reloaded hk-default.PrimaryEligible", reloaded.Nodes[0].PrimaryEligible, boolPtr(false))
+	assertBoolPtr(t, "reloaded hk-default.LegacyConnect", reloaded.Nodes[0].LegacyConnect, boolPtr(false))
+	assertBoolPtr(t, "reloaded us-legacy.PrimaryEligible", reloaded.Nodes[1].PrimaryEligible, nil)
+	assertBoolPtr(t, "reloaded us-legacy.LegacyConnect", reloaded.Nodes[1].LegacyConnect, boolPtr(false))
+	assertBoolPtr(t, "reloaded sg-explicit.PrimaryEligible", reloaded.Nodes[2].PrimaryEligible, boolPtr(true))
+	assertBoolPtr(t, "reloaded sg-explicit.LegacyConnect", reloaded.Nodes[2].LegacyConnect, nil)
+
+	// Defensive copy check: mutating Document() pointers must not affect the catalog snapshot.
+	*reloaded.Nodes[0].PrimaryEligible = true
+	freshDoc := reloadedCatalog.Document()
+	assertBoolPtr(t, "defensive copy hk-default.PrimaryEligible", freshDoc.Nodes[0].PrimaryEligible, boolPtr(false))
+}

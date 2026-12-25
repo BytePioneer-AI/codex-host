@@ -36,7 +36,7 @@ import { PeerRelayV2Tunnel } from "./peer-relay-v2-tunnel.ts";
 import { OFFICIAL_RELAY_V2_WEB_ENTRY_URL } from "./remote-relay-v2/links.ts";
 import {
   fetchRelayV2NodesResult,
-  findSiblingRelayV2Nodes,
+  findRelayV2PeerFallbackNodes,
   type RelayV2DirectoryNode,
 } from "./remote-relay-v2/nodes.ts";
 import { PeerEndpointError } from "./peer-manifest.ts";
@@ -339,7 +339,13 @@ export class PeerHostManager {
     return isOfficialRelayV2Config(config, this.relayV2NodesCache.nodes);
   }
 
-  private async resolveRelayV2FallbackUrls(failedRelayUrl: string): Promise<readonly string[]> {
+  private async resolveRelayV2FallbackUrls(
+    failedRelayUrl: string,
+    options?: {
+      readonly pin?: string | undefined;
+      readonly trustDomain?: "official" | "self-hosted" | undefined;
+    },
+  ): Promise<readonly string[]> {
     const now = Date.now();
     if (!this.relayV2NodesCache.hasSuccess || now - this.relayV2NodesCache.fetchedAt > 60_000) {
       const fetcher = this.fetchRelayV2NodesOverride ?? fetchRelayV2NodesResult;
@@ -358,7 +364,7 @@ export class PeerHostManager {
         };
       }
     }
-    return findSiblingRelayV2Nodes(failedRelayUrl, this.relayV2NodesCache.nodes);
+    return findRelayV2PeerFallbackNodes(failedRelayUrl, this.relayV2NodesCache.nodes, options);
   }
 
   private createRelayV2Tunnel(record: PeerRecord): PeerRelayV2Tunnel {
@@ -385,7 +391,11 @@ export class PeerHostManager {
       },
       ...(isOfficialPeer
         ? {
-            resolveFallbackRelayUrls: (failedUrl) => this.resolveRelayV2FallbackUrls(failedUrl),
+            resolveFallbackRelayUrls: (failedUrl) =>
+              this.resolveRelayV2FallbackUrls(failedUrl, {
+                pin: record.relayV2?.pin,
+                trustDomain: record.relayV2?.trustDomain,
+              }),
             onRelayUrlChanged: (nextRelayUrl) => {
               // Verify ownership against the currently installed tunnel instance before mutating
               // in-memory state and persisting atomically from live client records.

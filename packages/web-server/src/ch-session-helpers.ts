@@ -1,7 +1,6 @@
 /** Pure data-shaping helpers and internal types extracted from `ch-sessions.ts`. */
 import {
   WEB_FOLLOW_PROJECTION_KEYS,
-  roleSlugSchema,
   type DraftWorktreeSelection,
   type HarnessModelRef,
   type ThreadCatalogReadParams,
@@ -11,7 +10,6 @@ import type { ModelSelection } from "./ch-harness-catalog.ts";
 import type { CatalogPage } from "./ch-session-page.ts";
 import type { ChThread } from "./ch-thread-view.ts";
 import type { ThreadTreeCountNode } from "./thread-tree-counts.ts";
-import { RpcError } from "./transport.ts";
 
 export type CatalogScope = NonNullable<ThreadCatalogReadParams["scope"]>;
 export type WorkspaceCatalog = { workspaceId: string; scope: CatalogScope };
@@ -73,14 +71,6 @@ export function activeFlagsOf(status: ChThread["status"]): readonly string[] {
   return Array.isArray(status.activeFlags)
     ? status.activeFlags.filter((flag): flag is string => typeof flag === "string")
     : [];
-}
-
-/** Absent and `null` both mean "no Role"; anything else must be a valid slug. */
-export function requestedRoleSlug(value: unknown): string | null | undefined {
-  if (value === undefined || value === null) return value;
-  const parsed = roleSlugSchema.safeParse(value);
-  if (!parsed.success) throw new RpcError("session/role-invalid", "Choose a valid Agent Role.");
-  return parsed.data;
 }
 
 export interface ThreadTreeParentLookup {

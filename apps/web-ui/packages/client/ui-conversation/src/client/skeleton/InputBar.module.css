@@ -662,9 +662,9 @@
    It must not establish a containing block: the absolute seats belong to
    .row, outside this descendant scrollport's overflow clip. */
 .row[data-phone-toolbar] {
-  --dsh-composer-edge-inset: 2px;
+  --dsh-composer-edge-inset: 4px;
   --dsh-composer-edge-gap: 2px;
-  --dsh-composer-voice-width: 38px;
+  --dsh-composer-voice-width: 34px;
   padding-inline: var(--dsh-composer-edge-inset);
   flex-wrap: nowrap;
   position: relative;
@@ -718,22 +718,26 @@
 
 .row[data-phone-toolbar] .modes {
   flex: none;
-  gap: 4px;
+  gap: 2px;
   width: max-content;
 }
 
 .row[data-phone-toolbar] .standardControls {
-  order: -1;
+  flex: 0 1 auto;
+  gap: 2px;
+  min-width: 0;
+  margin-left: auto;
+}
+
+/* Measure full intrinsic demand before collapsing overflow actions into +. */
+.row[data-phone-toolbar][data-toolbar-measuring] .standardControls {
   flex: none;
   width: max-content;
-  gap: var(--dsh-composer-edge-gap);
-  min-width: 0;
-  margin-left: 0;
 }
 
 @media (pointer: coarse) {
   .row[data-phone-toolbar] .controlScroll button {
-    min-width: 36px;
+    min-width: 30px;
     min-height: 44px;
   }
 }
@@ -746,7 +750,7 @@
   display: flex;
   flex: none;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
 }
 
 .row[data-phone-toolbar] .addSeat {
@@ -758,19 +762,20 @@
   margin-left: 0;
 }
 
-/* Transparent borders keep the existing 28/30px themed circles inside
-   separate 44px targets, including simultaneous Stop and Send. */
+/* Transparent borders keep the existing 28px themed circles inside
+   separate 38x44 targets, including simultaneous Stop and Send. */
 .row[data-phone-toolbar] .add,
 .row[data-phone-toolbar] .primary {
   box-sizing: border-box;
-  width: 44px;
+  width: 38px;
   height: 44px;
   background-clip: padding-box;
 }
 
 .row[data-phone-toolbar] .add,
 .row[data-phone-toolbar] .primary {
-  border: 8px solid transparent;
+  border-block: 8px solid transparent;
+  border-inline: 5px solid transparent;
 }
 
 .row[data-phone-toolbar] .primary:active:not(:disabled) {

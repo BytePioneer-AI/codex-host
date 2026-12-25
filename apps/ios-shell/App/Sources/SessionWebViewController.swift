@@ -32,6 +32,7 @@ final class SessionWebViewController: UIViewController {
     var onOpenHostSwitcher: (() -> Void)?
     var onOpenNotificationSettings: (() -> Void)?
     var onConsumeNotificationClick: ((UUID) -> Void)?
+    var onStagedPairingCommitted: ((UUID) -> Void)?
     var onPairAgain: ((UUID) -> Void)?
     var onStatusChange: ((SessionStatus) -> Void)?
     var onThemeChange: ((WebChromeTheme?) -> Void)?
@@ -43,6 +44,7 @@ final class SessionWebViewController: UIViewController {
     private let pathMonitorQueue = DispatchQueue(label: "ai.bytepioneer.codexhost.ios.network-monitor")
 
     private var hostID: UUID
+    private var stagedPairing: AppState.StagedRelayV2Pairing?
     private var currentHostName: String = ""
     private var selectedOrigin: Origin?
     private var activeRelayV2: RelayV2Profile?
@@ -104,11 +106,13 @@ final class SessionWebViewController: UIViewController {
     init(
         hostID: UUID,
         store: KeychainHostStore,
-        pushManager: PushNotificationManager? = nil
+        pushManager: PushNotificationManager? = nil,
+        stagedPairing: AppState.StagedRelayV2Pairing? = nil
     ) {
         self.hostID = hostID
         self.store = store
         self.pushManager = pushManager ?? .shared
+        self.stagedPairing = stagedPairing
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -139,12 +143,19 @@ final class SessionWebViewController: UIViewController {
         connect()
     }
 
+    func setStagedPairing(_ pairing: AppState.StagedRelayV2Pairing?) {
+        stagedPairing = pairing
+    }
+
     func switchHost(to nextID: UUID) {
-        if nextID == hostID && !revoked && !failed {
+        if nextID == hostID && !revoked && !failed && stagedPairing?.targetProfileID != nextID {
             return
         }
         voiceRecorder.cancelImmediately()
         hostID = nextID
+        if stagedPairing?.targetProfileID != nextID {
+            stagedPairing = nil
+        }
         revoked = false
         failed = false
         retryWhenOnline = false
@@ -480,6 +491,7 @@ final class SessionWebViewController: UIViewController {
     // MARK: - Connection Flow
 
     func teardownSession() {
+        stagedPairing = nil
         registrationCancellable?.cancel()
         registrationCancellable = nil
         pushManager.onSendTestRequest = nil
@@ -524,7 +536,14 @@ final class SessionWebViewController: UIViewController {
             return
         }
 
-        let relayV2 = profile.relayV2
+        let activeStaged = stagedPairing?.targetProfileID == hostID ? stagedPairing : nil
+        let stagedReplacement: (relayV2: RelayV2Profile, token: String)? = {
+            if case .commitReplacement(let relayV2, let token, _) = activeStaged?.mode {
+                return (relayV2, token)
+            }
+            return nil
+        }()
+        let relayV2 = stagedReplacement?.relayV2 ?? profile.relayV2
         let relayOrigin = relayV2?.relayOrigin
         if relayV2 != nil && relayOrigin == nil {
             showError(title: profile.name, message: L10n.Session.invalidRelay)
@@ -535,7 +554,7 @@ final class SessionWebViewController: UIViewController {
         activeRelayV2 = relayV2
         activeRelayOrigin = relayOrigin
 
-        guard let token = store.token(for: hostID), isValidToken(token) else {
+        guard let token = stagedReplacement?.token ?? store.token(for: hostID), isValidToken(token) else {
             showRevoked()
             return
         }
@@ -622,7 +641,8 @@ final class SessionWebViewController: UIViewController {
             let relayPolicy = RelayTransportPolicy(
                 entryOrigin: origin,
                 pairedRelayOrigin: relayOrigin,
-                pairedRelayPin: relayV2?.pin
+                pairedRelayPin: relayV2?.pin,
+                catalogStore: UserDefaultsOfficialRelayCatalogStore()
             )
             let enableRelayTransport = relayPolicy.shouldExposeBridge
             let webView = self.buildWebView(
@@ -630,7 +650,8 @@ final class SessionWebViewController: UIViewController {
                 allowedOrigins: allowedOrigins,
                 contentRuleList: contentRuleList,
                 observeAuthStatus401: relayV2 == nil,
-                enableNativeRelayTransport: enableRelayTransport
+                enableNativeRelayTransport: enableRelayTransport,
+                stagedAttemptId: activeStaged?.attemptId
             )
             if enableRelayTransport {
                 self.relayTransport = NativeRelayTransport(policy: relayPolicy) { [weak self, weak webView] payloadJSON in
@@ -662,7 +683,8 @@ final class SessionWebViewController: UIViewController {
         allowedOrigins: [Origin],
         contentRuleList: WKContentRuleList?,
         observeAuthStatus401: Bool,
-        enableNativeRelayTransport: Bool
+        enableNativeRelayTransport: Bool,
+        stagedAttemptId: String? = nil
     ) -> WKWebView {
         let controller = WKUserContentController()
         let initialNotificationRegistrationJSON = pushManager.registrationPayloadJSON(
@@ -674,7 +696,8 @@ final class SessionWebViewController: UIViewController {
             allowedOrigins: allowedOrigins,
             observeAuthStatus401: observeAuthStatus401,
             enableNativeRelayTransport: enableNativeRelayTransport,
-            initialNotificationRegistrationJSON: initialNotificationRegistrationJSON
+            initialNotificationRegistrationJSON: initialNotificationRegistrationJSON,
+            stagedAttemptId: stagedAttemptId
         )
         let userScript = WKUserScript(
             source: bridgeSource,
@@ -994,6 +1017,13 @@ final class SessionWebViewController: UIViewController {
         }
     }
 
+    private func handleClearStagedAttempt(attemptId: String) {
+        let cleanId = attemptId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanId.isEmpty, let staged = stagedPairing, staged.attemptId == cleanId else { return }
+        stagedPairing = nil
+        onStagedPairingCommitted?(staged.id)
+    }
+
     private func handleNotifyOfficialRelayHint(hostId reportedHostId: String, nextRelayUrl: String) {
         guard !failed, !revoked, let selectedOrigin, let currentV2 = activeRelayV2 else { return }
         let cachedNodes = relayTransport?.currentCachedNodes() ?? []
@@ -1006,7 +1036,29 @@ final class SessionWebViewController: UIViewController {
         ) else {
             return
         }
-        if currentV2.relayUrl != validatedUrl {
+        var hasActiveReplacement = false
+        if let staged = stagedPairing,
+           staged.targetProfileID == hostID,
+           case .commitReplacement(_, let token, let explicitCustomName) = staged.mode {
+            hasActiveReplacement = true
+            if currentV2.relayUrl != validatedUrl {
+                let updatedV2 = RelayV2Profile(
+                    relayUrl: validatedUrl,
+                    hostId: currentV2.hostId,
+                    entryPath: currentV2.entryPath,
+                    pin: nil
+                )
+                activeRelayV2 = updatedV2
+                activeRelayOrigin = updatedV2.relayOrigin
+                stagedPairing = AppState.StagedRelayV2Pairing(
+                    id: staged.id,
+                    targetProfileID: staged.targetProfileID,
+                    relayV2: updatedV2,
+                    token: token,
+                    explicitCustomName: explicitCustomName
+                )
+            }
+        } else if currentV2.relayUrl != validatedUrl {
             let updatedV2 = RelayV2Profile(
                 relayUrl: validatedUrl,
                 hostId: currentV2.hostId,
@@ -1016,7 +1068,179 @@ final class SessionWebViewController: UIViewController {
             activeRelayV2 = updatedV2
             activeRelayOrigin = updatedV2.relayOrigin
         }
+        if hasActiveReplacement {
+            // Defer persisting until E2EE handshake succeeds (notifySessionReady with matching attemptId).
+            return
+        }
         try? store.updateOfficialRelayHint(id: hostID, hostId: currentV2.hostId, nextRelayUrl: validatedUrl)
+    }
+
+    private func handleNotifySessionReady(
+        hostId reportedHostId: String,
+        relayUrl reportedRelayUrl: String,
+        attemptId reportedAttemptId: String
+    ) {
+        guard !failed, !revoked, let selectedOrigin, let currentV2 = activeRelayV2 else { return }
+        let trimmedHostId = reportedHostId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmedHostId == currentV2.hostId else {
+            return
+        }
+        let cleanAttemptId = reportedAttemptId.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if let staged = stagedPairing {
+            let matchesAttempt =
+                !cleanAttemptId.isEmpty &&
+                cleanAttemptId == staged.attemptId &&
+                staged.targetProfileID == hostID &&
+                staged.expectedHostId == trimmedHostId
+            if !matchesAttempt {
+                // Drop stagedPairing if attemptId is missing or mismatched (e.g. user switched back
+                // to an existing valid card in WebView) without committing or pruning.
+                stagedPairing = nil
+                onStagedPairingCommitted?(staged.id)
+                return
+            }
+
+            let cachedNodes = relayTransport?.currentCachedNodes() ?? []
+            let validatedOfficialUrl: String?
+            if !reportedRelayUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                validatedOfficialUrl = RelayTransportPolicy.validateOfficialRelayHint(
+                    entryOrigin: selectedOrigin,
+                    currentRelayV2: currentV2,
+                    reportedHostId: trimmedHostId,
+                    nextRelayUrl: reportedRelayUrl,
+                    cachedNodes: cachedNodes
+                )
+            } else {
+                validatedOfficialUrl = nil
+            }
+            let committedV2: RelayV2Profile
+            if let validatedOfficialUrl {
+                committedV2 = RelayV2Profile(
+                    relayUrl: validatedOfficialUrl,
+                    hostId: currentV2.hostId,
+                    entryPath: currentV2.entryPath,
+                    pin: nil
+                )
+            } else {
+                committedV2 = currentV2
+            }
+            if committedV2 != currentV2 {
+                activeRelayV2 = committedV2
+                activeRelayOrigin = committedV2.relayOrigin
+            }
+
+            switch staged.mode {
+            case .commitReplacement(_, let token, let explicitCustomName):
+                commitVerifiedReplacement(
+                    staged: staged,
+                    committedV2: committedV2,
+                    token: token,
+                    explicitCustomName: explicitCustomName
+                )
+            case .pruneSuperseded(_, let supersededIds):
+                stagedPairing = nil
+                let keepId = hostID
+                let stagedId = staged.id
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    try? await self.store.pruneSupersededProfiles(
+                        keepProfileId: keepId,
+                        supersededIds: supersededIds
+                    )
+                    self.onStagedPairingCommitted?(stagedId)
+                }
+            }
+            return
+        }
+
+        let cachedNodes = relayTransport?.currentCachedNodes() ?? []
+        let validatedOfficialUrl: String?
+        if !reportedRelayUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            validatedOfficialUrl = RelayTransportPolicy.validateOfficialRelayHint(
+                entryOrigin: selectedOrigin,
+                currentRelayV2: currentV2,
+                reportedHostId: trimmedHostId,
+                nextRelayUrl: reportedRelayUrl,
+                cachedNodes: cachedNodes
+            )
+        } else {
+            validatedOfficialUrl = nil
+        }
+        let committedV2: RelayV2Profile
+        if let validatedOfficialUrl {
+            committedV2 = RelayV2Profile(
+                relayUrl: validatedOfficialUrl,
+                hostId: currentV2.hostId,
+                entryPath: currentV2.entryPath,
+                pin: nil
+            )
+        } else {
+            committedV2 = currentV2
+        }
+        if committedV2 != currentV2 {
+            activeRelayV2 = committedV2
+            activeRelayOrigin = committedV2.relayOrigin
+        }
+        try? store.pruneVerifiedOfficialDuplicates(id: hostID, hostId: committedV2.hostId)
+    }
+
+    private func commitVerifiedReplacement(
+        staged: AppState.StagedRelayV2Pairing,
+        committedV2: RelayV2Profile,
+        token: String,
+        explicitCustomName: String?
+    ) {
+        let updatedStaged = AppState.StagedRelayV2Pairing(
+            id: staged.id,
+            targetProfileID: staged.targetProfileID,
+            relayV2: committedV2,
+            token: token,
+            explicitCustomName: explicitCustomName
+        )
+        do {
+            let updated = try store.commitVerifiedRelayV2Pairing(
+                targetProfileId: hostID,
+                relayV2: committedV2,
+                token: token,
+                explicitCustomName: explicitCustomName
+            )
+            if let updated {
+                currentHostName = updated.name
+                pillTitleLabel.text = updated.name
+            }
+            if stagedPairing?.id == updatedStaged.id {
+                stagedPairing = nil
+            }
+            onStagedPairingCommitted?(updatedStaged.id)
+        } catch {
+            if stagedPairing?.id == updatedStaged.id {
+                stagedPairing = updatedStaged
+            }
+            guard !failed, !revoked, presentedViewController == nil else { return }
+            let alert = UIAlertController(
+                title: nil,
+                message: error.localizedDescription,
+                preferredStyle: .alert
+            )
+            alert.addAction(UIAlertAction(title: L10n.Common.cancel, style: .cancel))
+            alert.addAction(UIAlertAction(title: L10n.Common.retry, style: .default) { [weak self] _ in
+                guard let self,
+                      !self.failed,
+                      !self.revoked,
+                      self.hostID == updatedStaged.targetProfileID,
+                      self.stagedPairing?.id == updatedStaged.id else {
+                    return
+                }
+                self.commitVerifiedReplacement(
+                    staged: updatedStaged,
+                    committedV2: committedV2,
+                    token: token,
+                    explicitCustomName: explicitCustomName
+                )
+            })
+            present(alert, animated: true)
+        }
     }
 
     @objc private func handleOpenSwitcherTap() {
@@ -1134,6 +1358,18 @@ extension SessionWebViewController: WKScriptMessageHandler {
             guard let reportedHostId = body["hostId"] as? String,
                   let nextRelayUrl = body["nextRelayUrl"] as? String else { return }
             handleNotifyOfficialRelayHint(hostId: reportedHostId, nextRelayUrl: nextRelayUrl)
+        case "clearStagedAttempt":
+            guard let attemptId = body["attemptId"] as? String else { return }
+            handleClearStagedAttempt(attemptId: attemptId)
+        case "notifySessionReady":
+            guard let reportedHostId = body["hostId"] as? String else { return }
+            let reportedRelayUrl = body["relayUrl"] as? String ?? ""
+            let reportedAttemptId = body["attemptId"] as? String ?? ""
+            handleNotifySessionReady(
+                hostId: reportedHostId,
+                relayUrl: reportedRelayUrl,
+                attemptId: reportedAttemptId
+            )
         default:
             break
         }
@@ -1287,7 +1523,17 @@ extension SessionWebViewController: WKNavigationDelegate {
         let firstOpen = !opened
         if firstOpen {
             opened = true
-            try? store.markOpened(id: hostID)
+            let isUncommittedReplacement: Bool
+            if let staged = stagedPairing,
+               staged.targetProfileID == hostID,
+               case .commitReplacement = staged.mode {
+                isUncommittedReplacement = true
+            } else {
+                isUncommittedReplacement = false
+            }
+            if !isUncommittedReplacement {
+                try? store.markOpened(id: hostID)
+            }
             pushManager.promptForNotificationsOnFirstSessionOpenIfNeeded()
         } else {
             // A subsequent main-frame commit replaces the JS context, so release any active

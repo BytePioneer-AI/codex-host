@@ -8,6 +8,8 @@
   "card.moreActions": "More actions",
   "card.nextRun": "Next: {time}",
   "card.nextRunNone": "No upcoming run",
+  "card.nextRunToday": "Today {time}",
+  "card.nextRunTomorrow": "Tomorrow {time}",
   "card.resetBinding": "Reset binding",
   "card.resetBindingDone": "Binding cleared — a fresh thread will be created on next run",
   "card.resume": "Resume",

@@ -692,6 +692,13 @@ public enum NativeBridgeScript {
                 if (reason) payload.reason = reason;
                 postNotificationToNative(payload);
               },
+              reportRegistrationSync: function (result) {
+                var ok = !!(result && result.ok);
+                var reason = result && typeof result.reason === "string" ? result.reason : "";
+                var payload = { action: "reportRegistrationSync", ok: ok };
+                if (reason) payload.reason = reason;
+                postNotificationToNative(payload);
+              },
               onNotificationClick: function (listener) {
                 if (typeof listener !== "function") {
                   return function () {};
@@ -1015,7 +1022,7 @@ public enum NativeBridgeScript {
     }
 
     public static func makeNotificationRegistrationDispatchScript(payloadJSON: String) -> String {
-        "window.__codexhostDispatchNotificationEvent && window.__codexhostDispatchNotificationEvent({type:\"registration\",payload:\(payloadJSON)});"
+        "(function(){if(typeof window.__codexhostDispatchNotificationEvent!==\"function\")return false;window.__codexhostDispatchNotificationEvent({type:\"registration\",payload:\(payloadJSON)});return true;})();"
     }
 
     public static func makeNotificationTestRequestDispatchScript(deviceId: String) -> String {

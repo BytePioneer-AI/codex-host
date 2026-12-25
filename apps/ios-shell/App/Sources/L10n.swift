@@ -132,6 +132,7 @@ enum L10n {
         static var toggleLiveActivities: String { L10n.string("notifications.toggle.live_activities") }
         static var liveActivitiesDisabled: String { L10n.string("notifications.live_activities_disabled") }
         static var sectionSystemAndTest: String { L10n.string("notifications.section.system_and_test") }
+        static var statusAwaitingToken: String { L10n.string("notifications.status.awaiting_token") }
         static var rowBannersSoundsBadges: String { L10n.string("notifications.row.banners_sounds_badges") }
         static var actionSendTest: String { L10n.string("notifications.action.send_test") }
         static var openSessionHint: String { L10n.string("notifications.test.open_session_hint") }
@@ -141,6 +142,18 @@ enum L10n {
         static var testErrorDisabled: String { L10n.string("notifications.test.error.disabled") }
         static var testErrorTimeout: String { L10n.string("notifications.test.error.timeout") }
         static var testErrorGeneric: String { L10n.string("notifications.test.error.generic") }
+
+        static func statusApnsError(_ reason: String) -> String {
+            L10n.format("notifications.status.apns_error", reason)
+        }
+
+        static func statusSyncError(_ reason: String) -> String {
+            L10n.format("notifications.status.sync_error", reason)
+        }
+
+        static func statusDiagnostics(_ details: String) -> String {
+            L10n.format("notifications.status.diagnostics", details)
+        }
 
         static func testErrorWithReason(_ reason: String) -> String {
             L10n.format("notifications.test.error.with_reason", reason)

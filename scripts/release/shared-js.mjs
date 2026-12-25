@@ -2,10 +2,16 @@
  * Pure `node:*` staging helpers for prebuilt shared JS release bundles and local payload reuse.
  * Keeps target `package` runners free of `node_modules` installs and repeated Vite/esbuild builds.
  */
-import { chmod, copyFile, lstat, mkdir, readFile, readdir } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { chmod, copyFile, lstat, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { writeDistributionMetadata } from "./distribution-metadata.mjs";
+import {
+  DESKTOP_SHELL_ICON_FILES,
+  DESKTOP_SHELL_VERSION_FILE,
+  ELECTRON_RUNTIME_APP_DIR_RELATIVE,
+} from "./electron-runtime.mjs";
 
 export const SHARED_JS_SCHEMA_VERSION = 1;
 export const SHARED_JS_MANIFEST_FILE = "manifest.json";
@@ -99,6 +105,98 @@ async function ensureDarwinSpawnHelperExecutable(destinationRoot, target) {
 }
 
 /**
+ * Writes the codexhost application release version alongside `main.cjs` so the
+ * business desktop shell knows the product version independently of the Electron
+ * runtime skeleton version stored in `Resources/app/package.json`.
+ */
+export async function writeDesktopShellVersionMetadata(destinationDir, appVersion) {
+  if (typeof appVersion !== "string" || appVersion.trim().length === 0) {
+    throw new Error("desktop-shell appVersion must be a non-empty string");
+  }
+  await mkdir(destinationDir, { recursive: true });
+  await writeFile(
+    path.join(destinationDir, DESKTOP_SHELL_VERSION_FILE),
+    `${JSON.stringify({ appVersion: appVersion.trim() }, null, 2)}\n`,
+    "utf8",
+  );
+}
+
+/**
+ * Copies prebuilt lightweight Electron desktop-shell JS/UI/icon assets from a
+ * staged `desktop-shell/` directory (e.g. inside `shared-js`) into a target destination.
+ */
+export async function stageDesktopShellAssets({
+  sourceDir,
+  destinationDir,
+  includeRuntimeInstaller = false,
+  appVersion,
+}) {
+  await copyTreeStrict(sourceDir, destinationDir, "desktop-shell assets", {
+    skipRelative: (relative) => !includeRuntimeInstaller && relative === "runtime-installer.mjs",
+  });
+  if (appVersion !== undefined) {
+    await writeDesktopShellVersionMetadata(destinationDir, appVersion);
+  }
+}
+
+/**
+ * Copies lightweight Electron desktop-shell JS/UI/icon assets directly from the
+ * repository `apps/desktop-shell/` directory into a target destination.
+ */
+export async function stageDesktopShellFromCheckout({
+  repositoryRoot,
+  destinationDir,
+  includeRuntimeInstaller = false,
+  appVersion,
+}) {
+  const shellRoot = path.join(repositoryRoot, "apps", "desktop-shell");
+  const distRoot = path.join(shellRoot, "dist");
+  await mkdir(path.join(destinationDir, "preload"), { recursive: true });
+  await mkdir(path.join(destinationDir, "icons"), { recursive: true });
+
+  const requiredCopies = [
+    [
+      path.join(distRoot, "main", "main.cjs"),
+      path.join(destinationDir, "main.cjs"),
+      "desktop-shell main.cjs",
+    ],
+    [
+      path.join(distRoot, "preload", "main-preload.cjs"),
+      path.join(destinationDir, "preload", "main-preload.cjs"),
+      "desktop-shell main-preload.cjs",
+    ],
+    [
+      path.join(distRoot, "preload", "extension-window-preload.cjs"),
+      path.join(destinationDir, "preload", "extension-window-preload.cjs"),
+      "desktop-shell extension-window-preload.cjs",
+    ],
+  ];
+  if (includeRuntimeInstaller) {
+    requiredCopies.push([
+      path.join(shellRoot, "runtime-installer.mjs"),
+      path.join(destinationDir, "runtime-installer.mjs"),
+      "desktop-shell runtime-installer.mjs",
+    ]);
+  }
+  for (const [source, destination, label] of requiredCopies) {
+    await requireRegularFile(source, label);
+    await copyFile(source, destination);
+  }
+
+  await copyTreeStrict(
+    path.join(shellRoot, "ui"),
+    path.join(destinationDir, "ui"),
+    "desktop-shell ui",
+  );
+  for (const iconFile of DESKTOP_SHELL_ICON_FILES) {
+    const sourceIcon = path.join(shellRoot, "icons", iconFile);
+    await requireRegularFile(sourceIcon, `desktop-shell icon ${iconFile}`);
+    await copyFile(sourceIcon, path.join(destinationDir, "icons", iconFile));
+  }
+  await writeDesktopShellVersionMetadata(destinationDir, appVersion);
+}
+
+/**
  * Stage prebuilt `app/**`, target-specific `koffi`/`node-pty` native files, and notices
  * from a `build-shared-js.mjs` output directory into an installer payload or npm package root.
  */
@@ -131,6 +229,17 @@ export async function stageSharedJs({
     path.join(destinationRoot, "app"),
     "shared JS app directory",
   );
+
+  const resolvedVersion = version ?? manifest.version;
+  const sharedDesktopShell = path.join(resolvedRoot, "desktop-shell");
+  if (distribution === "npm" && target.hostPlatform !== "linux" && existsSync(sharedDesktopShell)) {
+    await stageDesktopShellAssets({
+      sourceDir: sharedDesktopShell,
+      destinationDir: path.join(destinationRoot, ...ELECTRON_RUNTIME_APP_DIR_RELATIVE.split("/")),
+      includeRuntimeInstaller: true,
+      appVersion: resolvedVersion,
+    });
+  }
 
   const platformNodeModules = path.join(resolvedRoot, "platform-deps", platformKey, "node_modules");
   const destinationWebNodeModules = path.join(

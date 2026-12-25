@@ -62,6 +62,12 @@ export async function handleHostedPageRoute({
     const loginNextHref = userCode
       ? `/device?user_code=${encodeURIComponent(userCode)}`
       : "/device";
+    const isValidPending = Boolean(
+      deviceRow && deviceRow.status === "pending" && nowMs < Number(deviceRow.expires_at),
+    );
+    if (isValidPending && !session) {
+      return redirectResponse(`/login?next=${encodeURIComponent(loginNextHref)}&lang=${lang}`);
+    }
     return renderDevicePage({
       url,
       lang,

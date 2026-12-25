@@ -122,6 +122,15 @@ async function completeDeviceCodeFlow(harness, cookieHeader) {
   const fastJson = await pollFast.json();
   assert.equal(fastJson.status, "slow_down");
 
+  // Unauthenticated visit to valid /device?user_code=... skips the extra prompt and redirects straight to /login
+  const unauthDeviceRes = await harness.req(
+    `/device?user_code=${encodeURIComponent(startData.userCode)}`,
+  );
+  assert.equal(unauthDeviceRes.status, 302);
+  const unauthLocation = unauthDeviceRes.headers.get("location") || "";
+  assert.ok(unauthLocation.startsWith("/login?next="));
+  assert.ok(unauthLocation.includes(encodeURIComponent(startData.userCode)));
+
   // Load device confirmation page with session cookie to read CSRF hidden token
   const pageRes = await harness.req(`/device?user_code=${encodeURIComponent(startData.userCode)}`, {
     headers: { cookie: cookieHeader },

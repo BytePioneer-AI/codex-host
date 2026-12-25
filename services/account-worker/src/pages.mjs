@@ -1,12 +1,5 @@
 import { htmlResponse } from "./http.mjs";
-import {
-  buildLangSwitchHref,
-  COPY,
-  escapeHtml,
-  ICONS,
-  layoutHtml,
-  renderAsidePanel,
-} from "./page-layout.mjs";
+import { buildLangSwitchHref, COPY, escapeHtml, ICONS, layoutHtml } from "./page-layout.mjs";
 
 const PROVIDER_META = {
   github: { label: "GitHub", icon: ICONS.github },
@@ -37,9 +30,9 @@ function renderProviderPills(providers) {
   return `<div class="provider-pills">${items}</div>`;
 }
 
-function renderOAuthButton({ href, icon, label }) {
-  return `<a class="btn" href="${escapeHtml(href)}">
-    <span class="btn-oauth-icon">${icon}</span>
+function renderOAuthButton({ href, icon, label, primary = false }) {
+  return `<a class="btn${primary ? " btn-primary" : ""}" href="${escapeHtml(href)}">
+    <span class="btn-icon">${icon}</span>
     <span>${escapeHtml(label)}</span>
   </a>`;
 }
@@ -65,25 +58,28 @@ export function renderLoginPage({ url, lang, nextPath, allowDevAuth }) {
     : "";
 
   const bodyHtml = `
-    <h1>${escapeHtml(t.loginTitle)}</h1>
-    <p class="sub">${escapeHtml(t.loginSubtitle)}</p>
-    <div class="stack">
-      ${renderOAuthButton({ href: `/auth/github/start${nextQuery}`, icon: ICONS.github, label: t.continueGithub })}
+    <h1 class="work-title">${escapeHtml(t.loginTitle)}</h1>
+    <p class="work-sub">${escapeHtml(t.loginSubtitle)}</p>
+    <div class="oauth-stack">
+      ${renderOAuthButton({ href: `/auth/github/start${nextQuery}`, icon: ICONS.github, label: t.continueGithub, primary: true })}
       ${renderOAuthButton({ href: `/auth/google/start${nextQuery}`, icon: ICONS.google, label: t.continueGoogle })}
       ${renderOAuthButton({ href: `/auth/apple/start${nextQuery}`, icon: ICONS.apple, label: t.continueApple })}
     </div>
     ${devBlock}
-    <p class="privacy-line">
-      ${ICONS.shield}
-      <span>${escapeHtml(t.privacyNote)}</span>
-    </p>
+    <div class="capability-note">
+      <ul class="capability-list">
+        <li>
+          <span class="cap-icon">${ICONS.shield}</span>
+          <span>${escapeHtml(t.capLocal)}</span>
+        </li>
+        <li>
+          <span class="cap-icon">${ICONS.devices}</span>
+          <span>${escapeHtml(t.capSync)}</span>
+        </li>
+      </ul>
+      <p class="local-disclaimer">${escapeHtml(t.localDisclaimer)}</p>
+    </div>
   `;
-
-  const asideHtml = renderAsidePanel({
-    title: t.asideLoginTitle,
-    items: t.asideLoginItems,
-    footnote: t.asideLoginFoot,
-  });
 
   return htmlResponse(
     200,
@@ -92,7 +88,6 @@ export function renderLoginPage({ url, lang, nextPath, allowDevAuth }) {
       title: t.loginTitle,
       switchHref: buildLangSwitchHref(url, t.langTarget),
       bodyHtml,
-      asideHtml,
     }),
   );
 }
@@ -133,7 +128,7 @@ export function renderDevicePage({
           <span class="meta-val">${escapeHtml(deviceRow.client_name)} <span class="kind-tag">${escapeHtml(deviceRow.client_kind)}</span></span>
         </div>
       </div>
-      <p class="sub" style="margin-bottom:16px;">${escapeHtml(t.deviceNeedLogin)}</p>
+      <p class="work-sub" style="margin-bottom:18px;">${escapeHtml(t.deviceNeedLogin)}</p>
       <a class="btn btn-primary" href="/login?next=${encodeURIComponent(loginNextHref)}&lang=${escapeHtml(lang)}">${escapeHtml(t.deviceSignInBtn)}</a>`;
   } else {
     actionBlock = `
@@ -160,12 +155,6 @@ export function renderDevicePage({
     ? `<div class="code-badge">${escapeHtml(normalizedCode)}</div>`
     : "";
 
-  const asideHtml = renderAsidePanel({
-    title: t.asideDeviceTitle,
-    items: t.asideDeviceItems,
-    footnote: t.asideDeviceFoot,
-  });
-
   return htmlResponse(
     200,
     layoutHtml({
@@ -173,12 +162,11 @@ export function renderDevicePage({
       title: t.deviceTitle,
       switchHref: buildLangSwitchHref(url, t.langTarget),
       bodyHtml: `
-        <h1>${escapeHtml(t.deviceTitle)}</h1>
-        <p class="sub">${escapeHtml(t.deviceSubtitle)}</p>
+        <h1 class="work-title">${escapeHtml(t.deviceTitle)}</h1>
+        <p class="work-sub">${escapeHtml(t.deviceSubtitle)}</p>
         ${codeDisplay}
         ${actionBlock}
       `,
-      asideHtml,
     }),
   );
 }
@@ -198,8 +186,8 @@ export function renderDeviceResultPage({ url, lang, approved }) {
       switchHref: buildLangSwitchHref(url, t.langTarget),
       bodyHtml: `
         <div class="status-badge ${badgeClass}">${badgeIcon}</div>
-        <h1>${escapeHtml(title)}</h1>
-        <p class="sub">${escapeHtml(body)}</p>
+        <h1 class="work-title">${escapeHtml(title)}</h1>
+        <p class="work-sub">${escapeHtml(body)}</p>
         <a class="btn btn-primary" href="/account?lang=${escapeHtml(lang)}">${escapeHtml(t.backToAccount)}</a>
       `,
     }),
@@ -228,12 +216,6 @@ export function renderAccountPage({ url, lang, session, confirmDelete }) {
        </form>`
     : `<a class="btn btn-danger-outline" href="/account?confirm_delete=1&lang=${escapeHtml(lang)}">${escapeHtml(t.deleteStartBtn)}</a>`;
 
-  const asideHtml = renderAsidePanel({
-    title: t.asideAccountTitle,
-    items: t.asideAccountItems,
-    footnote: t.asideAccountFoot,
-  });
-
   return htmlResponse(
     200,
     layoutHtml({
@@ -241,8 +223,8 @@ export function renderAccountPage({ url, lang, session, confirmDelete }) {
       title: t.accountTitle,
       switchHref: buildLangSwitchHref(url, t.langTarget),
       bodyHtml: `
-        <h1>${escapeHtml(t.accountTitle)}</h1>
-        <p class="sub" style="margin-bottom:18px;">${escapeHtml(t.accountSubtitle)}</p>
+        <h1 class="work-title">${escapeHtml(t.accountTitle)}</h1>
+        <p class="work-sub" style="margin-bottom:20px;">${escapeHtml(t.accountSubtitle)}</p>
         <div class="profile-head">
           <div class="avatar">${avatarInner}</div>
           <div class="profile-info">
@@ -261,12 +243,11 @@ export function renderAccountPage({ url, lang, session, confirmDelete }) {
         </div>
         <div class="divider"></div>
         <div class="danger-zone">
-          <h2>${escapeHtml(t.dangerTitle)}</h2>
-          <p class="sub">${escapeHtml(t.dangerDesc)}</p>
+          <h2 class="section-title">${escapeHtml(t.dangerTitle)}</h2>
+          <p class="work-sub">${escapeHtml(t.dangerDesc)}</p>
           ${dangerBlock}
         </div>
       `,
-      asideHtml,
     }),
   );
 }
@@ -281,8 +262,8 @@ export function renderDeletedPage({ url, lang }) {
       switchHref: buildLangSwitchHref(url, t.langTarget),
       bodyHtml: `
         <div class="status-badge status-badge-success">${ICONS.checkCircle}</div>
-        <h1>${escapeHtml(t.deletedTitle)}</h1>
-        <p class="sub">${escapeHtml(t.deletedBody)}</p>
+        <h1 class="work-title">${escapeHtml(t.deletedTitle)}</h1>
+        <p class="work-sub">${escapeHtml(t.deletedBody)}</p>
         <a class="btn btn-primary" href="/login?lang=${escapeHtml(lang)}">${escapeHtml(t.backToLogin)}</a>
       `,
     }),
@@ -303,8 +284,8 @@ export function renderErrorPage({ status, url, lang, titleKey, messageKey, backH
       switchHref,
       bodyHtml: `
         <div class="status-badge status-badge-danger">${ICONS.alertCircle}</div>
-        <h1>${escapeHtml(title)}</h1>
-        <p class="sub">${escapeHtml(body)}</p>
+        <h1 class="work-title">${escapeHtml(title)}</h1>
+        <p class="work-sub">${escapeHtml(body)}</p>
         <a class="btn btn-primary" href="${escapeHtml(backHref)}">${escapeHtml(t.backToLogin)}</a>
       `,
     }),

@@ -36,11 +36,81 @@ describe("windowPowerGatePostcssPlugin", () => {
       "animation-iteration-count: INFINITE;\n  animation-play-state: var(--dsh-anim-play-state, running);",
     );
     expect(output).toContain(
-      "animation: fade-in 200ms ease, ring-ripple 2.3s steps(8, end) infinite;\n  animation-play-state: var(--dsh-anim-play-state, running);",
+      "animation: fade-in 200ms ease, ring-ripple 2.3s steps(8, end) infinite;\n  animation-play-state: running, var(--dsh-anim-play-state, running);",
     );
     expect(output).not.toContain(
       "animation-play-state: var(--dsh-anim-play-state, running) !important",
     );
+  });
+
+  it("respects declaration order when an animation shorthand resets an earlier animation-play-state", async () => {
+    const input = `
+.resetAfterPlayState {
+  animation-play-state: running;
+  animation: spin 1s linear infinite;
+}
+
+.resetAfterPaused {
+  animation: spin 1s linear infinite;
+  animation-play-state: paused;
+  animation: pulse 2s steps(8, end) infinite;
+}
+
+.longhandPreservesPlayState {
+  animation-play-state: paused;
+  animation-name: spin;
+  animation-iteration-count: infinite;
+}
+
+.shorthandExplicitPaused {
+  animation: spin 1s linear infinite paused;
+}
+`;
+    const output = await transformCss(input);
+
+    expect(output).toContain(
+      "animation-play-state: running;\n  animation: spin 1s linear infinite;\n  animation-play-state: var(--dsh-anim-play-state, running);",
+    );
+    expect(output).toContain(
+      "animation: pulse 2s steps(8, end) infinite;\n  animation-play-state: var(--dsh-anim-play-state, running);",
+    );
+    expect(output).toContain(
+      ".longhandPreservesPlayState {\n  animation-play-state: paused;\n  animation-name: spin;\n  animation-iteration-count: infinite;\n}",
+    );
+    expect(output).toContain(
+      ".shorthandExplicitPaused {\n  animation: spin 1s linear infinite paused;\n}",
+    );
+  });
+
+  it("handles mixed and all-infinite multi-animation layers without splitting commas inside functions", async () => {
+    const input = `
+.mixedFunctions {
+  animation: enter 200ms cubic-bezier(0.2, 0.8, 0.2, 1), spin 1s steps(8, end) infinite, settle 150ms ease-out;
+}
+
+.allInfinite {
+  animation: spin 1s steps(8, end) infinite, pulse 2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.mixedIterationCounts {
+  animation-name: enter, spin;
+  animation-iteration-count: 1, infinite;
+}
+`;
+    const output = await transformCss(input);
+
+    expect(output).toContain(
+      "animation: enter 200ms cubic-bezier(0.2, 0.8, 0.2, 1), spin 1s steps(8, end) infinite, settle 150ms ease-out;\n  animation-play-state: running, var(--dsh-anim-play-state, running), running;",
+    );
+    expect(output).toContain(
+      "animation: spin 1s steps(8, end) infinite, pulse 2s cubic-bezier(0.4, 0, 0.2, 1) infinite;\n  animation-play-state: var(--dsh-anim-play-state, running);",
+    );
+    expect(output).toContain(
+      "animation-iteration-count: 1, infinite;\n  animation-play-state: running, var(--dsh-anim-play-state, running);",
+    );
+
+    const twice = await transformCss(output);
+    expect(twice).toBe(output);
   });
 
   it("leaves one-shot animations, explicit play-state rules, root gate rules, and keyframes untouched", async () => {

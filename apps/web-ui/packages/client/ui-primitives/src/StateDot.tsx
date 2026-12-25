@@ -16,7 +16,7 @@ export type StateDotState = "done" | "warning" | "ongoing" | "error" | "idle";
  * element's own `animationstart` listener pins each restart.
  * @param element - the mounted loader, or null on unmount.
  */
-function syncSpinner(element: SVGSVGElement | null): (() => void) | void {
+function syncSpinner(element: HTMLElement | null): (() => void) | void {
   if (element === null) return;
   let frameId: number | null = null;
   const onAnimationStart = (): void => {
@@ -42,13 +42,13 @@ function syncSpinner(element: SVGSVGElement | null): (() => void) | void {
 }
 
 /**
- * Set the SVG's spin animation to start at document time zero.
+ * Set the loader's spin animation to start at document time zero.
  * @param element - the mounted loader.
  */
-function pinSpinner(element: SVGSVGElement): void {
+function pinSpinner(element: HTMLElement): void {
   // jsdom (the unit lane) implements no Web Animations despite lib.dom's
   // non-optional typing; the optional call leaves that lane unsynced.
-  const spinner = element as { getAnimations?: SVGSVGElement["getAnimations"] };
+  const spinner = element as { getAnimations?: HTMLElement["getAnimations"] };
   try {
     for (const animation of spinner.getAnimations?.({ subtree: true }) ?? [])
       animation.startTime = 0;
@@ -82,19 +82,25 @@ export function StateDot({
   const edge = size ?? (state === "ongoing" ? 14 : 10);
   if (state === "ongoing") {
     return (
-      <svg
+      <span
         ref={syncSpinner}
         className={clsx(css.spinner, className)}
         data-state="ongoing"
         data-inherit-color={inheritColor || undefined}
-        width={edge}
-        height={edge}
-        viewBox="0 0 24 24"
+        style={{ width: edge, height: edge }}
         aria-hidden="true"
       >
-        <circle className={css.spinnerTrack} cx="12" cy="12" r="9.5" />
-        <circle className={css.spinnerArc} cx="12" cy="12" r="9.5" />
-      </svg>
+        <svg
+          width={edge}
+          height={edge}
+          style={{ width: "100%", height: "100%" }}
+          viewBox="0 0 24 24"
+          aria-hidden="true"
+        >
+          <circle className={css.spinnerTrack} cx="12" cy="12" r="9.5" />
+          <circle className={css.spinnerArc} cx="12" cy="12" r="9.5" />
+        </svg>
+      </span>
     );
   }
   return (

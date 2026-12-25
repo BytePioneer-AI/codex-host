@@ -3,6 +3,7 @@ import type { AtRule, Declaration, Node, Plugin, Rule } from "postcss";
 const ANIM_PLAY_STATE_VALUE = "var(--dsh-anim-play-state, running)";
 const BACKDROP_OVERRIDE_VAR = "--dsh-backdrop-override";
 const STANDALONE_INFINITE_RE = /(?<![\w-])infinite(?![\w-])/iu;
+const STANDALONE_PAUSED_RE = /(?<![\w-])paused(?![\w-])/iu;
 const BACKDROP_OVERRIDE_RE = /(?<![\w-])--dsh-backdrop-override(?![\w-])/u;
 const KEYFRAMES_ATRULE_RE = /^(?:-[a-z]+-)?keyframes$/iu;
 const ROOT_POWER_GATE_SELECTOR_RE = /\[data-codexhost-window-(?:hidden|unfocused)(?:[\]=~\s]|$)/u;
@@ -13,6 +14,70 @@ const INERT_BACKDROP_VALUES: ReadonlySet<string> = new Set([
   "revert",
   "revert-layer",
 ]);
+
+function splitCommaSeparatedLayers(value: string): string[] {
+  const layers: string[] = [];
+  let depth = 0;
+  let quote = "";
+  let escape = false;
+  let start = 0;
+
+  for (let i = 0; i < value.length; i += 1) {
+    const ch = value[i]!;
+    if (escape) {
+      escape = false;
+      continue;
+    }
+    if (ch === "\\") {
+      escape = true;
+      continue;
+    }
+    if (quote !== "") {
+      if (ch === quote) quote = "";
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === "(" || ch === "[") {
+      depth += 1;
+      continue;
+    }
+    if (ch === ")" || ch === "]") {
+      if (depth > 0) depth -= 1;
+      continue;
+    }
+    if (ch === "," && depth === 0) {
+      layers.push(value.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  layers.push(value.slice(start).trim());
+  return layers;
+}
+
+function computePlayStateValue(declValue: string, isShorthand: boolean): string | undefined {
+  const layers = splitCommaSeparatedLayers(declValue);
+  let hasGatedInfinite = false;
+  let allGatedInfinite = layers.length > 0;
+
+  const states = layers.map((layer) => {
+    if (isShorthand && STANDALONE_PAUSED_RE.test(layer)) {
+      allGatedInfinite = false;
+      return "paused";
+    }
+    if (STANDALONE_INFINITE_RE.test(layer)) {
+      hasGatedInfinite = true;
+      return ANIM_PLAY_STATE_VALUE;
+    }
+    allGatedInfinite = false;
+    return "running";
+  });
+
+  if (!hasGatedInfinite) return undefined;
+  return allGatedInfinite ? ANIM_PLAY_STATE_VALUE : states.join(", ");
+}
 
 function isInsideKeyframes(rule: Rule): boolean {
   let parent: Node | undefined = rule.parent;
@@ -50,8 +115,9 @@ export function windowPowerGatePostcssPlugin(): Plugin {
           return;
         }
 
-        let hasExplicitPlayState = false;
+        let playStateDeclaredAfterAnim = false;
         let lastInfiniteAnimDecl: Declaration | undefined;
+        let pendingPlayStateValue: string | undefined;
 
         for (const node of rule.nodes) {
           if (node.type !== "decl") continue;
@@ -71,20 +137,33 @@ export function windowPowerGatePostcssPlugin(): Plugin {
           }
 
           if (prop === "animation-play-state") {
-            hasExplicitPlayState = true;
+            playStateDeclaredAfterAnim = true;
             continue;
           }
 
-          if (prop === "animation" || prop === "animation-iteration-count") {
-            lastInfiniteAnimDecl = STANDALONE_INFINITE_RE.test(node.value) ? node : undefined;
+          if (prop === "animation") {
+            // The `animation` shorthand resets any earlier `animation-play-state`.
+            playStateDeclaredAfterAnim = false;
+            pendingPlayStateValue = computePlayStateValue(node.value, true);
+            lastInfiniteAnimDecl = pendingPlayStateValue !== undefined ? node : undefined;
+            continue;
+          }
+
+          if (prop === "animation-iteration-count") {
+            pendingPlayStateValue = computePlayStateValue(node.value, false);
+            lastInfiniteAnimDecl = pendingPlayStateValue !== undefined ? node : undefined;
           }
         }
 
-        if (!hasExplicitPlayState && lastInfiniteAnimDecl !== undefined) {
+        if (
+          !playStateDeclaredAfterAnim &&
+          lastInfiniteAnimDecl !== undefined &&
+          pendingPlayStateValue !== undefined
+        ) {
           lastInfiniteAnimDecl.after(
             new DeclarationCtor({
               prop: "animation-play-state",
-              value: ANIM_PLAY_STATE_VALUE,
+              value: pendingPlayStateValue,
               source: lastInfiniteAnimDecl.source,
             }),
           );

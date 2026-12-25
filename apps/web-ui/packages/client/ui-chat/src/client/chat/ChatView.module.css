@@ -306,25 +306,9 @@
   }
 }
 
-@keyframes runningIconCoreBreathe {
-  0%,
-  100% {
-    opacity: 0.68;
-  }
-
-  50% {
-    opacity: 1;
-  }
-}
-
 @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
   .runningIconMotion {
     animation: runningIconSway 2.1s steps(8, end) infinite;
-    animation-play-state: var(--dsh-anim-play-state, running);
-  }
-
-  .runningIconCore {
-    animation: runningIconCoreBreathe 2.1s steps(6, end) infinite;
     animation-play-state: var(--dsh-anim-play-state, running);
   }
 }

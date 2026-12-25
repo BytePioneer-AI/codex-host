@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { realpathSync, type Stats } from "node:fs";
-import { lstat, readdir } from "node:fs/promises";
+import { constants, realpathSync, type Stats } from "node:fs";
+import { access, lstat, readdir } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
@@ -52,6 +52,11 @@ function isMissing(error: unknown): boolean {
   return code === "ENOENT" || code === "ENOTDIR";
 }
 
+function isPermissionDenied(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  return code === "EACCES" || code === "EPERM";
+}
+
 /** A missing path is null; any other failure must not hide usage, so it propagates. */
 async function lstatIfPresent(target: string): Promise<Stats | null> {
   try {
@@ -70,7 +75,9 @@ async function transcriptFingerprint(file: string): Promise<string | null> {
     if (!(await lstatIfPresent(directory))?.isDirectory()) return null;
   }
   const info = await lstatIfPresent(file);
-  return info?.isFile() && info.size > 0 ? `${info.ino}:${info.size}:${info.mtimeMs}` : null;
+  if (!info?.isFile() || info.size <= 0) return null;
+  await access(file, constants.R_OK);
+  return `${info.ino}:${info.size}:${info.mtimeMs}`;
 }
 
 const LIST_CONCURRENCY = 32;
@@ -296,7 +303,10 @@ async function listTranscripts(
         try {
           const fileFingerprint = await transcriptFingerprint(file);
           return fileFingerprint ? { id: file, conversationId: entry.name, fileFingerprint } : null;
-        } catch {
+        } catch (error) {
+          // Permission failures make the source listing unreliable. Preserve the
+          // error so the Host can surface it instead of presenting an empty list.
+          if (isPermissionDenied(error)) throw error;
           // Keep healthy Conversations visible, while preventing the Host from
           // deleting a cached source that could not be inspected this round.
           complete = false;
@@ -460,7 +470,6 @@ export function createAntigravityUsageStatistics(
       const nextListed = new Map<string, ListedSourceState>();
       const sources: HarnessUsageSource[] = [];
       const seenSourceIds = new Set<string>();
-      let successfulStoreCount = 0;
       let firstStoreError: unknown;
       const failedStores: Array<{ store: (typeof stores)[number] }> = [];
       for (const [index, result] of listedStores.entries()) {
@@ -470,7 +479,6 @@ export function createAntigravityUsageStatistics(
           if (failedStore) failedStores.push({ store: failedStore });
           continue;
         }
-        successfulStoreCount += 1;
         const { store, listing } = result.value;
         const { transcripts } = listing;
         if (!listing.complete) {
@@ -504,7 +512,7 @@ export function createAntigravityUsageStatistics(
           });
         }
       }
-      if (sources.length === 0 && successfulStoreCount === 0 && firstStoreError) {
+      if (sources.length === 0 && firstStoreError) {
         throw firstStoreError;
       }
       listed = nextListed;

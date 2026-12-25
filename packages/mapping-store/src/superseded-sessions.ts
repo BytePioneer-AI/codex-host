@@ -36,6 +36,17 @@ const storedSupersededSessionV1Schema = z
 
 export type StoredSupersededSessionV1 = z.infer<typeof storedSupersededSessionV1Schema>;
 
+export function nativeSessionSourceKey(ref: {
+  harnessId: string;
+  sourceKey?: string | undefined;
+}): string | undefined {
+  return ref.sourceKey ?? (ref.harnessId === "antigravity" ? "antigravity-cli" : undefined);
+}
+
+export function supersededSessionSourceKey(session: StoredSupersededSessionV1): string | undefined {
+  return nativeSessionSourceKey(session);
+}
+
 const storedSupersededSessionsFileV1Schema = z
   .object({
     formatVersion: z.literal(1),

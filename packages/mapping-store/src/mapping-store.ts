@@ -92,6 +92,8 @@ import {
 } from "./thread-handoffs.js";
 import {
   readSupersededSessionsFile,
+  nativeSessionSourceKey,
+  supersededSessionSourceKey,
   writeSupersededSessionsFile,
   type StoredSupersededSessionV1,
 } from "./superseded-sessions.js";
@@ -2254,19 +2256,11 @@ export class MappingStore {
   ): Promise<void> {
     const current = replaced.nativeSessionRef?.nativeSessionId;
     if (!current || current === previous.nativeSessionId) return;
-    const sourceKey = (ref: NativeSessionRef): string | undefined =>
-      "sourceKey" in ref
-        ? ref.sourceKey
-        : ref.harnessId === "antigravity"
-          ? "antigravity-cli"
-          : undefined;
-    const previousSourceKey = sourceKey(previous);
+    const previousSourceKey = nativeSessionSourceKey(previous);
     const same = (session: StoredSupersededSessionV1, nativeSessionId: string) =>
       session.harnessId === previous.harnessId &&
       session.nativeSessionId === nativeSessionId &&
-      (session.sourceKey ??
-        (session.harnessId === "antigravity" ? "antigravity-cli" : undefined)) ===
-        previousSourceKey;
+      supersededSessionSourceKey(session) === previousSourceKey;
     await this.#enqueue(async () => {
       this.#supersededSessions = await writeSupersededSessionsFile(this.#supersededSessionsPath, [
         // A Session a Thread returned to is current again, and a repeated entry moves to the end.

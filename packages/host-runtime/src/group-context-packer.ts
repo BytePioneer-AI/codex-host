@@ -884,7 +884,7 @@ export function packGroupContextWithImages(
   // the privacy note for private messages outranks optional hints.
   const basePrefixCandidates: string[] = [];
   const browserPromptChoices =
-    includeRules && !isRemoteMember && options?.sidebarBrowserPrompt
+    isFirstWake && !isRemoteMember && options?.sidebarBrowserPrompt
       ? [options.sidebarBrowserPrompt, undefined]
       : [undefined];
   for (const browserPrompt of browserPromptChoices) {

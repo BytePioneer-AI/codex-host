@@ -183,49 +183,76 @@ describe("sidebar-browser-cli", () => {
     ).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
   });
 
-  it("renders prominent [ERRORS DETECTED] banner first when observations.hasErrors is true", () => {
-    const compact = formatSidebarBrowserCompactOutput("run", {
-      tabKey: "collab:1",
-      url: "http://localhost:3000/settings",
-      completedSteps: 1,
-      totalSteps: 1,
-      observations: {
-        rev: "r4",
-        settled: true,
-        hasErrors: true,
-        modalScoped: true,
-        failedRequests: [
-          {
-            seq: 12,
-            method: "POST",
-            url: "http://localhost:3000/api/save",
-            resourceType: "fetch",
-            status: 503,
-            bodyPreview: '{"error":"db down"}',
-            timestamp: 1000,
-          },
-        ],
-        pendingRequests: [],
-        pageErrors: ["TypeError: cannot read properties of undefined"],
-        consoleErrors: ["save failed"],
-        snapshot: {
-          mode: "delta",
-          text: '+ alert "Save failed"',
-          truncated: false,
-          modalScoped: true,
-          file: "/tmp/snap-r4.txt",
+  it("renders prominent [ERRORS DETECTED] banner first for singular observation and formats status errorCounts", () => {
+    const sharedObservation = {
+      rev: "r4",
+      settled: true,
+      hasErrors: true,
+      modalScoped: true,
+      failedRequests: [
+        {
+          seq: 12,
+          method: "POST",
+          url: "http://localhost:3000/api/save",
+          resourceType: "fetch",
+          status: 503,
+          bodyPreview: '{"error":"db down"}',
+          timestamp: 1000,
         },
+      ],
+      pendingRequests: [],
+      pageErrors: ["TypeError: cannot read properties of undefined"],
+      consoleErrors: ["save failed"],
+      snapshot: {
+        mode: "delta",
+        text: '+ alert "Save failed" [ref=e9]',
+        truncated: false,
+        modalScoped: true,
+        file: "/tmp/snap-r4.txt",
       },
-    });
+    };
 
-    const lines = compact.trim().split("\n");
-    expect(lines[0]).toMatch(/^\[ERRORS DETECTED\]/u);
-    expect(compact).toContain("HTTP 503");
-    expect(compact).toContain("db down");
-    expect(compact).toContain("[PAGEERROR]");
-    expect(compact).toContain("[CONSOLE.ERROR]");
-    expect(compact).toContain("[modal-scoped:");
-    expect(compact).toContain('alert "Save failed"');
+    for (const command of ["open", "run", "run-code"] as const) {
+      const compact = formatSidebarBrowserCompactOutput(command, {
+        tabKey: "collab:1",
+        url: "http://localhost:3000/settings",
+        ...(command === "run" ? { completedSteps: 1, totalSteps: 1 } : {}),
+        ...(command === "run-code" ? { result: { saved: false } } : {}),
+        observation: sharedObservation,
+      });
+
+      const lines = compact.trim().split("\n");
+      expect(lines[0]).toMatch(/^\[ERRORS DETECTED\]/u);
+      expect(compact).toContain("rev=r4");
+      expect(compact).toContain("settled=true");
+      expect(compact).toContain("HTTP 503");
+      expect(compact).toContain("db down");
+      expect(compact).toContain("[PAGEERROR]");
+      expect(compact).toContain("[CONSOLE.ERROR]");
+      expect(compact).toContain("[modal-scoped:");
+      expect(compact).toContain('alert "Save failed" [ref=e9]');
+    }
+
+    const statusWithErrors = formatSidebarBrowserCompactOutput("status", {
+      tabKey: "collab:1",
+      controlMode: "idle",
+      rev: "r4",
+      actionSeq: 3,
+      displayUrl: "http://localhost:3000/settings",
+      errorCounts: { console: 1, page: 1, network: 2 },
+    });
+    expect(statusWithErrors).toContain("tab=collab:1");
+    expect(statusWithErrors).toContain("mode=idle");
+    expect(statusWithErrors).toContain("errors=4 (console=1, page=1, network=2)");
+
+    const statusClean = formatSidebarBrowserCompactOutput("status", {
+      tabKey: "collab:1",
+      controlMode: "idle",
+      rev: "r5",
+      actionSeq: 4,
+      errorCounts: { console: 0, page: 0, network: 0 },
+    });
+    expect(statusClean).toContain("errors=0");
   });
 
   it("materializes cross-host inlineFile artifacts safely and blocks path traversal", async () => {

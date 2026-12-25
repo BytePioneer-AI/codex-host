@@ -23,8 +23,8 @@ import {
   type SidebarBrowserInlineFile,
 } from "@codexhost/shared-contracts";
 
-import type { DelegationCallerAuthContext } from "./delegation-types.js";
-import { clientOrigin } from "./external-client-origin.js";
+import { DelegationControlError, type DelegationCallerAuthContext } from "./delegation-types.js";
+import { clientOrigin, originClientName } from "./external-client-origin.js";
 import { codexhostDataDirectory } from "./external-clients.js";
 import { readPeerDelegationBridges } from "./remote-peer-delegation.js";
 
@@ -252,14 +252,12 @@ async function resolveSidebarBrowserCaller(
   readonly agentLabel?: string | undefined;
   readonly originHostId: string;
 }> {
-  const explicitOriginHostId =
-    normalizeOriginHostId(body.originHostId) ??
-    normalizeOriginHostId(environment.CODEXHOST_ORIGIN_HOST_ID);
+  const envOriginHostId = normalizeOriginHostId(environment.CODEXHOST_ORIGIN_HOST_ID);
   if (callerAuth?.kind === "external-client") {
     return {
       callerThreadId: clientOrigin(callerAuth.client),
       agentLabel: callerAuth.client,
-      originHostId: explicitOriginHostId ?? "local",
+      originHostId: envOriginHostId ?? "local",
     };
   }
   if (!callerAuth) {
@@ -306,11 +304,11 @@ async function resolveSidebarBrowserCaller(
     : null;
   const agentLabel = resolveSidebarBrowserAgentLabel(meta, defaultHarnessFallback);
   const originHostId =
-    explicitOriginHostId ??
     normalizeOriginHostId(meta?.originHostId) ??
     normalizeOriginHostId(
       callerThreadId ? api?.resolveExecutionHostId?.(callerThreadId) : undefined,
     ) ??
+    envOriginHostId ??
     "local";
   return {
     callerThreadId: callerThreadId!,
@@ -527,6 +525,16 @@ export async function routeSidebarBrowserControlRequest(input: {
     input.api,
     environment,
   );
+  if (
+    command === "run-code" &&
+    (input.callerAuth?.kind === "external-client" ||
+      originClientName(caller.callerThreadId) !== undefined)
+  ) {
+    throw new DelegationControlError(
+      "FORBIDDEN",
+      "browser run-code is only permitted inside a managed CodexHost session",
+    );
+  }
   return forwardSidebarBrowserBridgeRequest(
     {
       requestId: requestId ?? randomUUID(),

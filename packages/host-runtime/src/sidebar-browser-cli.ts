@@ -315,9 +315,7 @@ async function readBoundedFileOrStdin(
 
 function validateSchema<T>(
   schema: {
-    safeParse(
-      value: unknown,
-    ):
+    safeParse(value: unknown):
       | { success: true; data: T }
       | {
           success: false;
@@ -753,24 +751,24 @@ function extractTabKeyFromResult(value: unknown, fallback?: string): string | un
 }
 
 function formatObservationLines(
-  observations: Record<string, unknown>,
+  observation: Record<string, unknown>,
   materializedPaths: readonly MaterializedInlineFile[],
 ): string[] {
   const lines: string[] = [];
-  const failedRequests = Array.isArray(observations.failedRequests)
-    ? observations.failedRequests.filter(isRecord)
+  const failedRequests = Array.isArray(observation.failedRequests)
+    ? observation.failedRequests.filter(isRecord)
     : [];
-  const pendingRequests = Array.isArray(observations.pendingRequests)
-    ? observations.pendingRequests.filter(isRecord)
+  const pendingRequests = Array.isArray(observation.pendingRequests)
+    ? observation.pendingRequests.filter(isRecord)
     : [];
-  const pageErrors = Array.isArray(observations.pageErrors)
-    ? observations.pageErrors.filter((item): item is string => typeof item === "string")
+  const pageErrors = Array.isArray(observation.pageErrors)
+    ? observation.pageErrors.filter((item): item is string => typeof item === "string")
     : [];
-  const consoleErrors = Array.isArray(observations.consoleErrors)
-    ? observations.consoleErrors.filter((item): item is string => typeof item === "string")
+  const consoleErrors = Array.isArray(observation.consoleErrors)
+    ? observation.consoleErrors.filter((item): item is string => typeof item === "string")
     : [];
   const hasErrors =
-    observations.hasErrors === true ||
+    observation.hasErrors === true ||
     failedRequests.length > 0 ||
     pageErrors.length > 0 ||
     consoleErrors.length > 0;
@@ -805,8 +803,8 @@ function formatObservationLines(
       lines.push(`  [CONSOLE.ERROR] ${clip(err)}`);
     }
   }
-  const snapshot = isRecord(observations.snapshot) ? observations.snapshot : undefined;
-  const modalScoped = observations.modalScoped === true || snapshot?.modalScoped === true;
+  const snapshot = isRecord(observation.snapshot) ? observation.snapshot : undefined;
+  const modalScoped = observation.modalScoped === true || snapshot?.modalScoped === true;
   if (modalScoped) {
     lines.push("[modal-scoped: clear blocking modal first or pass --full for background]");
   }
@@ -875,12 +873,12 @@ export function formatSidebarBrowserCompactOutput(
   }
 
   if (command === "open" || command === "run" || command === "run-code") {
-    const observations = isRecord(data.observations)
-      ? data.observations
+    const observation = isRecord(data.observation)
+      ? data.observation
       : isRecord(data.snapshot) && typeof data.hasErrors === "boolean"
         ? data
         : undefined;
-    const obsLines = observations ? formatObservationLines(observations, materializedFiles) : [];
+    const obsLines = observation ? formatObservationLines(observation, materializedFiles) : [];
     const errorLines: string[] = [];
     const restObsLines: string[] = [];
     if (obsLines[0]?.startsWith("[ERRORS DETECTED]")) {
@@ -906,14 +904,14 @@ export function formatSidebarBrowserCompactOutput(
           : undefined;
     if (url) headerParts.push(`url=${url}`);
     const rev =
-      typeof observations?.rev === "string"
-        ? observations.rev
+      typeof observation?.rev === "string"
+        ? observation.rev
         : typeof data.rev === "string"
           ? data.rev
           : undefined;
     if (rev) headerParts.push(`rev=${rev}`);
-    if (typeof observations?.settled === "boolean") {
-      headerParts.push(`settled=${String(observations.settled)}`);
+    if (typeof observation?.settled === "boolean") {
+      headerParts.push(`settled=${String(observation.settled)}`);
     }
     if (typeof data.completedSteps === "number") {
       const total = typeof data.totalSteps === "number" ? `/${data.totalSteps}` : "";
@@ -1068,7 +1066,20 @@ export function formatSidebarBrowserCompactOutput(
     if (typeof data.controlMode === "string") parts.push(`mode=${data.controlMode}`);
     if (typeof data.rev === "string") parts.push(`rev=${data.rev}`);
     if (typeof data.actionSeq === "number") parts.push(`actionSeq=${data.actionSeq}`);
-    if (typeof data.errorCount === "number") parts.push(`errors=${data.errorCount}`);
+    if (isRecord(data.errorCounts)) {
+      const entries = Object.entries(data.errorCounts).filter(
+        ([, count]) => typeof count === "number" && Number.isFinite(count),
+      ) as Array<[string, number]>;
+      const total = entries.reduce((sum, [, count]) => sum + count, 0);
+      const nonZero = entries
+        .filter(([, count]) => count > 0)
+        .map(([key, count]) => `${key}=${count}`);
+      parts.push(
+        nonZero.length > 0 ? `errors=${total} (${nonZero.join(", ")})` : `errors=${total}`,
+      );
+    } else if (typeof data.errorCount === "number") {
+      parts.push(`errors=${data.errorCount}`);
+    }
     const url =
       typeof data.displayUrl === "string"
         ? data.displayUrl

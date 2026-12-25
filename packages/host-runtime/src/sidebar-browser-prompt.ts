@@ -27,7 +27,7 @@ export interface SidebarBrowserPromptGateContext {
 }
 
 /**
- * Single-paragraph light prompt following the Claude + Codex skill-creator paradigm:
+ * Single-paragraph light prompt following the standard skill-discovery paradigm:
  * 1) Host context (CodexHost-managed session with shared sidebar browser),
  * 2) Natural intent description,
  * 3) Explicit exclusions,
@@ -148,7 +148,7 @@ export async function prepareExternalTurnInjection(input: {
           origin: input.origin,
           threadTurnsLength: input.threadTurnsLength,
           stored: input.stored,
-          isDelegatedChild: await input.hasDelegationParent(input.threadId).catch(() => false),
+          isDelegatedChild: await input.hasDelegationParent(input.threadId).catch(() => true),
           environment: input.environment,
         })
       : [];
@@ -190,7 +190,7 @@ export async function resolveGroupMemberSidebarBrowserPrompt(
   ).getDelegationByChild;
   const isDelegatedChild =
     member.hostId === undefined && typeof lookup === "function"
-      ? Boolean(await lookup.call(options.store, member.threadId).catch(() => null))
+      ? Boolean(await lookup.call(options.store, member.threadId).catch(() => true))
       : false;
   if (
     !shouldInjectSidebarBrowserPrompt({

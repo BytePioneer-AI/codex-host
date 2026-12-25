@@ -582,6 +582,9 @@ describe("group delegation cards", () => {
     expect(firstPlaced.byAfterMessageId.get("m1")?.map((c) => c.id)).toEqual([
       "delegated:t-standalone",
     ]);
+    // Standalone completed threads have no WatchSet delivery receipt, so they show completed rather than reported.
+    expect(firstPlaced.byAfterMessageId.get("m1")?.[0]?.tone).toBe("done");
+    expect(firstPlaced.byAfterMessageId.get("m1")?.[0]?.reportedToLeader).toBe(false);
 
     // Non-active `updatedAt` bump while still completed keeps the card anchored after m1.
     const bumpedSameTurn = [
@@ -640,5 +643,7 @@ describe("group delegation cards", () => {
     expect(secondPlaced.byAfterMessageId.get("m3")?.map((c) => c.id)).toEqual([
       "delegated:t-standalone",
     ]);
+    expect(secondPlaced.byAfterMessageId.get("m3")?.[0]?.tone).toBe("done");
+    expect(secondPlaced.byAfterMessageId.get("m3")?.[0]?.reportedToLeader).toBe(false);
   });
 });

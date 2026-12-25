@@ -221,10 +221,12 @@ function summarizeCard(
             : "muted";
 
   const allCompleted = items.length > 0 && completed === items.length;
+  // Standalone delegated threads carry only child execution status without a WatchSet delivery
+  // receipt, so only delivered/settled WatchSet waves claim "reported to leader".
   const reportedToLeader =
-    source === "watch-set"
-      ? (meta.deliveryState === "delivered" || meta.deliveryState === "settled") && allCompleted
-      : allCompleted;
+    source === "watch-set" &&
+    (meta.deliveryState === "delivered" || meta.deliveryState === "settled") &&
+    allCompleted;
 
   const isRunning = running > 0 || meta.deliveryState === "watching";
   const durationMs = computeDurationMs(

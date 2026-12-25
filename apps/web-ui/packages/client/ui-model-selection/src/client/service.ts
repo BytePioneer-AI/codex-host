@@ -20,9 +20,19 @@ import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { RemoteResult } from "@deepseek-ai/dsh-typert-protocol";
 import { WeakMapWithValues } from "@deepseek-ai/dsh-util-values";
 import { ModelCatalogDirectory } from "./catalog.ts";
+import {
+  clearCatalogSnapshot,
+  readCatalogSnapshot,
+  writeCatalogSnapshot,
+} from "./catalog-snapshot.ts";
 import { preferenceCall } from "./preferences-api.ts";
 import { ModelDirectory } from "./directory.ts";
 import { AgentRoleStore, roleModelSelection, type AgentRole } from "./roles.ts";
+
+function isRemoteSessionId(sessionId: SessionId): boolean {
+  const id = String(sessionId);
+  return id.startsWith("web-remote:") || id.startsWith("remote-control:");
+}
 
 declare module "@deepseek-ai/cordis" {
   interface Context {
@@ -43,6 +53,13 @@ export class ModelDirectoryResolver extends Service {
   private readonly live: LiveState = { directories: new WeakMapWithValues() };
   private readonly catalog: ModelCatalogDirectory;
   private readonly sessionCatalogs = new Map<SessionId, ModelCatalogDirectory>();
+  private lastHostHome: string | undefined;
+  private seededHostHome: string | undefined;
+
+  private readHostHome(): string | undefined {
+    const home = this.ctx.remote.$host?.home;
+    return typeof home === "string" && home.length > 0 ? home : undefined;
+  }
 
   /** Existing ready Harness groups, shared with discovery surfaces without another catalog read. */
   get harnessCatalog() {
@@ -103,14 +120,27 @@ export class ModelDirectoryResolver extends Service {
    */
   constructor(ctx: Context) {
     super(ctx, "modelDirectories");
-    this.catalog = new ModelCatalogDirectory(ctx);
+    const initialHostHome = this.readHostHome();
+    if (initialHostHome !== undefined) this.lastHostHome = initialHostHome;
+    const snapshot = readCatalogSnapshot(initialHostHome);
+    if (snapshot !== undefined && snapshot.hostHome !== null) {
+      this.seededHostHome = snapshot.hostHome;
+    }
+    this.catalog = new ModelCatalogDirectory(ctx, undefined, {
+      ...(snapshot === undefined ? {} : { seed: snapshot.catalog }),
+      onLoaded: (catalog) => {
+        const hostHome = this.readHostHome() ?? this.lastHostHome;
+        if (hostHome === undefined && this.seededHostHome !== undefined) return;
+        writeCatalogSnapshot(catalog, hostHome ?? null);
+      },
+    });
     void this.migrateLegacyFavorites().catch(() => {});
     ctx.remote.$on("codexhost/preferences-changed", () => this.refreshCatalogs());
     ctx.remote.$on("codexhost/display-settings-changed", () => this.refreshCatalogs());
     ctx.remote.$on("codexhost/harness-inspection-changed", () => {
       this.catalog.refresh();
       for (const [id, catalog] of this.sessionCatalogs) {
-        if (!String(id).startsWith("web-remote:")) catalog.refresh();
+        if (!isRemoteSessionId(id)) catalog.refresh();
       }
     });
     ctx.remote.$on("codexhost/roles/changed", (payload) => {
@@ -138,18 +168,30 @@ export class ModelDirectoryResolver extends Service {
         this.sessionCatalogs.clear();
       };
     }, "ui-model-selection: catalog lifecycle");
-    void this.catalog.load().catch(() => {
+    void (snapshot === undefined ? this.catalog.load() : this.catalog.revalidate()).catch(() => {
       /* selectors expose the shared error */
     });
     ctx.on("connection/reset", () => {
-      this.catalog.resetGeneration();
+      const nextHostHome = this.readHostHome();
+      const previousHostHome = this.lastHostHome ?? this.seededHostHome;
+      const hostChanged =
+        previousHostHome !== undefined &&
+        nextHostHome !== undefined &&
+        previousHostHome !== nextHostHome;
+      if (nextHostHome !== undefined) {
+        this.lastHostHome = nextHostHome;
+        this.seededHostHome = undefined;
+      }
+      if (hostChanged) clearCatalogSnapshot();
+      const resetOptions = hostChanged ? { clear: true } : undefined;
+      this.catalog.resetGeneration(resetOptions);
       if (this.roles.store.getSnapshot().status !== "idle")
         void this.roles.refresh().catch(() => undefined);
       for (const store of this.remoteRoles.values()) {
         if (store.store.getSnapshot().status !== "idle")
           void store.refresh().catch(() => undefined);
       }
-      for (const catalog of this.sessionCatalogs.values()) catalog.resetGeneration();
+      for (const catalog of this.sessionCatalogs.values()) catalog.resetGeneration(resetOptions);
       for (const directory of this.live.directories.values) directory.resetConnected();
     });
     ctx.remote.$on("llm/adapters-updated", () => {
@@ -247,10 +289,19 @@ export class ModelDirectoryResolver extends Service {
     const existing = live.directories.get(binding);
     if (existing !== undefined) return existing;
     // Remote and existing non-blank sessions isolate their per-session catalog from the global one.
-    const remote = String(sessionId).startsWith("web-remote:");
+    // Local non-blank sessions seed frame 0 from the ready local catalog while silently fetching their own.
+    const remote = isRemoteSessionId(sessionId);
     const useSessionCatalog = remote || !binding.session.getSnapshot().blank;
+    const localSeed =
+      useSessionCatalog && !remote
+        ? (this.catalog.store.getSnapshot().value ?? undefined)
+        : undefined;
     const catalog = useSessionCatalog
-      ? new ModelCatalogDirectory(this.ctx, sessionId)
+      ? new ModelCatalogDirectory(
+          this.ctx,
+          sessionId,
+          localSeed === undefined ? undefined : { seed: localSeed },
+        )
       : this.catalog;
     if (useSessionCatalog) this.sessionCatalogs.set(sessionId, catalog);
     const directory = new ModelDirectory(
@@ -277,7 +328,7 @@ export class ModelDirectoryResolver extends Service {
       "ui-model-selection: session directory",
     );
     if (useSessionCatalog) {
-      void catalog.load().catch(() => {
+      void (localSeed === undefined ? catalog.load() : catalog.revalidate()).catch(() => {
         /* The directory exposes the failure; opening its menu can retry. */
       });
     }

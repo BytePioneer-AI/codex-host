@@ -129,4 +129,8 @@
     <string name="onboarding_camera_body">扫码配对需要相机权限；局域网直连和加密中继都会自动识别。</string>
     <string name="onboarding_scan">扫码连接电脑</string>
     <string name="onboarding_manual">手动输入连接链接</string>
+
+    <string name="settings_title">设置</string>
+    <string name="settings_keep_alive">后台保持会话</string>
+    <string name="settings_keep_alive_detail">切到后台时优先保留 WebView 渲染进程，避免切换应用后整页重新加载。会占用更多内存和电量；若系统仍回收该进程，会话会自动重连。</string>
 </resources>

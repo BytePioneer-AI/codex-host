@@ -73,6 +73,7 @@ import {
 } from "./group-editor-permissions.ts";
 import { PLAIN_HARNESS_ACCENT, resolveAccentHex, RoleBezelAvatar } from "./GroupAvatarStack.tsx";
 import { GroupMemberManagement } from "./GroupMemberManagement.tsx";
+import { GroupEditorLeaderBar } from "./GroupEditorLeaderBar.tsx";
 import { useImeGuard } from "./ime-guard.ts";
 import type { GroupStore } from "./store.ts";
 import {
@@ -480,6 +481,7 @@ function GroupEditorModalContent({
   }, [permissionModes, draftCwdFor, draftHostIdFor]);
   const [leaderModeEnabled, setLeaderModeEnabled] = useState(false);
   const [leaderDraftKey, setLeaderDraftKey] = useState<string | null>(null);
+  const [lightweightModeEnabled, setLightweightModeEnabled] = useState(false);
   const leaderRadioGroupName = useId();
   const [submitting, setSubmitting] = useState(false);
   const [reviewedRemoteTargets, setReviewedRemoteTargets] = useState<string | null>(null);
@@ -532,6 +534,7 @@ function GroupEditorModalContent({
     setSelected([]);
     setLeaderModeEnabled(false);
     setLeaderDraftKey(null);
+    setLightweightModeEnabled(false);
     setSubmitting(false);
     setReviewedRemoteTargets(null);
     setError(null);
@@ -1490,6 +1493,7 @@ function GroupEditorModalContent({
           allowAgentMentions: true,
           maxAgentHops: DEFAULT_GROUP_MAX_AGENT_HOPS,
           ...(leaderIndex >= 0 ? { leaderMemberIndex: leaderIndex } : {}),
+          ...(leaderIndex >= 0 && lightweightModeEnabled ? { lightweightMode: true } : {}),
           members: memberInputs,
         });
       } else if (mode === "add-member" && onAddMembers) {
@@ -1659,48 +1663,25 @@ function GroupEditorModalContent({
             />
           </div>
 
-          <div
-            className={clsx(css.leaderModeBar, leaderModeEnabled && css.leaderModeBarActive)}
-            data-group-leader-bar=""
-          >
-            <div className={css.leaderModeCopy}>
-              <div className={css.leaderModeTitleRow}>
-                <span className={css.leaderModeTitle}>{t("editor.leaderMode")}</span>
-                <span className={css.optionalTag}>{t("editor.nameOptional")}</span>
-              </div>
-              <span className={css.leaderModeDesc}>{t("editor.leaderModeDesc")}</span>
-            </div>
-            <div className={css.leaderModeControls}>
-              {leaderModeEnabled && (
-                <span
-                  className={clsx(
-                    css.leaderModeStatus,
-                    effectiveLeaderDraft === undefined && css.leaderModeStatusMuted,
-                  )}
-                  data-group-leader-current=""
-                >
-                  {effectiveLeaderDraft !== undefined
-                    ? t("editor.leaderCurrent", {
-                        name:
-                          effectiveLeaderDraft.displayName.trim() ||
-                          effectiveLeaderDraft.defaultName,
-                      })
-                    : t("editor.leaderPickHint")}
-                </span>
-              )}
-              <span data-group-leader-toggle="">
-                <Switch
-                  checked={leaderModeEnabled}
-                  label={t("editor.leaderMode")}
-                  disabled={submitting}
-                  onChange={(checked) => {
-                    setLeaderModeEnabled(checked);
-                    if (!checked) setLeaderDraftKey(null);
-                  }}
-                />
-              </span>
-            </div>
-          </div>
+          <GroupEditorLeaderBar
+            leaderModeEnabled={leaderModeEnabled}
+            lightweightModeEnabled={lightweightModeEnabled}
+            leaderDisplayName={
+              effectiveLeaderDraft !== undefined
+                ? effectiveLeaderDraft.displayName.trim() || effectiveLeaderDraft.defaultName
+                : undefined
+            }
+            submitting={submitting}
+            onLeaderModeChange={(checked) => {
+              setLeaderModeEnabled(checked);
+              if (!checked) {
+                setLeaderDraftKey(null);
+                setLightweightModeEnabled(false);
+              }
+            }}
+            onLightweightModeChange={setLightweightModeEnabled}
+            t={t}
+          />
         </div>
       )}
 

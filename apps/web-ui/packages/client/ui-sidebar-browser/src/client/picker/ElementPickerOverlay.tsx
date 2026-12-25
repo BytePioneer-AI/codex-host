@@ -390,7 +390,7 @@ export function ElementPickerOverlay({
       : undefined;
 
   const handlePointerMove = (event: ReactPointerEvent<HTMLDivElement>): void => {
-    if (instanceIdRef.current !== null) promoteActiveOverlay(instanceIdRef.current);
+    promoteActiveOverlay(instanceId);
     if (state.selected !== null || event.pointerType !== "mouse") return;
     const point = toStreamPoint(event.clientX, event.clientY, picker.getGeometry());
     if (point === undefined) {
@@ -405,7 +405,7 @@ export function ElementPickerOverlay({
   };
 
   const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>): void => {
-    if (instanceIdRef.current !== null) promoteActiveOverlay(instanceIdRef.current);
+    promoteActiveOverlay(instanceId);
     if (event.pointerType === "mouse" && event.button !== 0) return;
     event.preventDefault();
     if (state.selected !== null) {

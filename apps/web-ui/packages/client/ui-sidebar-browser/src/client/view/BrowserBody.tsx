@@ -109,6 +109,7 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
         readonly tabKey?: string;
         readonly collabTab?: boolean;
         readonly attachOnly?: boolean;
+        readonly createdByAgent?: boolean;
       }
     | undefined;
   const attachOnlyParam = useRef(
@@ -125,6 +126,7 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
       saved?.collabTab === true ||
       isCollabTabKey(navParams?.tabKey ?? saved?.remoteTabKey),
   );
+  const createdByAgentParam = useRef(navParams?.createdByAgent ?? saved?.createdByAgent);
   const viewportId = useId();
   const [mountEpoch, setMountEpoch] = useState(0);
   const [cookieImportOpen, setCookieImportOpen] = useState(false);
@@ -160,6 +162,9 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
       initialUrl: initialUrl.current,
       ...(remoteTabKey.current === undefined ? {} : { remoteTabKey: remoteTabKey.current }),
       ...(isCollabParam.current ? { collabTab: true } : {}),
+      ...(createdByAgentParam.current === undefined
+        ? {}
+        : { createdByAgent: createdByAgentParam.current }),
       ...(attachOnlyParam.current ? { attachOnly: true } : {}),
       ...(initialDisplayUrl.current === undefined
         ? {}
@@ -202,7 +207,7 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
       `${tab.id}-${String(Date.now().toString(36))}`,
     );
     tab.actions.openTab("browser", {
-      params: { url: externalUrl, tabKey: nextKey, collabTab: true },
+      params: { url: externalUrl, tabKey: nextKey, collabTab: true, createdByAgent: false },
       revealIfOpened: false,
     });
   };

@@ -7,6 +7,12 @@ import type {
 import type { TabId } from "@deepseek-ai/dsh-client-ui-dockkit";
 import { BrowserController } from "../src/client/browser/BrowserController.ts";
 import {
+  findExistingCollabTabForKey,
+  planCollabTabReconciliation,
+  readPersistedBrowserTabStates,
+  type InspectedBrowserTab,
+} from "../src/client/collab/collab-reconcile.ts";
+import {
   decodeSessionIdentity,
   matchesSessionId,
   SidebarBrowserCollabStore,
@@ -452,5 +458,180 @@ describe("shouldHideControlDock", () => {
         boundTabId: undefined,
       }),
     ).toBe(false);
+  });
+});
+
+describe("collaborative tab deduplication and zombie cleanup", () => {
+  function summary(
+    tabKey: string,
+    overrides: Partial<SidebarBrowserCollabTabSummary> = {},
+  ): SidebarBrowserCollabTabSummary {
+    return {
+      tabKey,
+      pageInstanceId: `page-${tabKey}`,
+      collabTab: true,
+      createdByAgent: true,
+      controlMode: "agent_driving",
+      title: "Live Tab",
+      updatedAt: 200,
+      ...overrides,
+    };
+  }
+
+  it("reuses an unmounted persisted tab with matching tabKey instead of opening a duplicate", () => {
+    const tabs: InspectedBrowserTab[] = [
+      { tabId: "tab1" as TabId, tabKey: "session-1:tab1" },
+      {
+        tabId: "tab2" as TabId,
+        tabKey: "collab:thread-42:1",
+        collabTab: true,
+        createdByAgent: true,
+        hasLiveBinding: false,
+      },
+    ];
+
+    const match = findExistingCollabTabForKey(tabs, "collab:thread-42:1");
+    expect(match?.tabId).toBe("tab2");
+    expect(findExistingCollabTabForKey(tabs, "collab:thread-42:missing")).toBeUndefined();
+  });
+
+  it("merges duplicate tabs sharing the same tabKey, keeping the active or newest tab", () => {
+    const tabs: InspectedBrowserTab[] = [
+      {
+        tabId: "tab2" as TabId,
+        tabKey: "collab:thread-42:graphs",
+        collabTab: true,
+        createdByAgent: true,
+      },
+      {
+        tabId: "tab5" as TabId,
+        tabKey: "collab:thread-42:graphs",
+        collabTab: true,
+        createdByAgent: true,
+      },
+      {
+        tabId: "tab3" as TabId,
+        tabKey: "collab:thread-42:graphs",
+        collabTab: true,
+        createdByAgent: true,
+      },
+    ];
+    const serverTabs = [summary("collab:thread-42:graphs")];
+
+    // Prefers active tab when one duplicate is currently active.
+    expect(planCollabTabReconciliation(tabs, serverTabs, "tab2" as TabId).closeTabIds).toEqual([
+      "tab5",
+      "tab3",
+    ]);
+
+    // Without an active match, keeps the newest tab id (tab5).
+    expect(planCollabTabReconciliation(tabs, serverTabs).closeTabIds).toEqual(["tab2", "tab3"]);
+  });
+
+  it("cleans up expired createdByAgent zombie tabs after server restart while preserving user tabs", () => {
+    const legacyUuidKey = "collab:123e4567-e89b-12d3-a456-426614174000";
+    const tabs: InspectedBrowserTab[] = [
+      // Plain user browser tab (must never be closed).
+      { tabId: "tab1" as TabId, tabKey: "session-1:tab1" },
+      // Plain user tab with no tabKey persisted yet (must never be closed).
+      { tabId: "tab2" as TabId },
+      // User-initiated collab stream tab (createdByAgent === false, must never be closed).
+      {
+        tabId: "tab3" as TabId,
+        tabKey: "collab:session-1:tab1-abc",
+        collabTab: true,
+        createdByAgent: false,
+      },
+      // Expired Agent-created tab (must be closed after server restart).
+      {
+        tabId: "tab4" as TabId,
+        tabKey: "collab:old-dashboards",
+        collabTab: true,
+        createdByAgent: true,
+      },
+      // Legacy persisted server-minted Agent UUID tab (must also be cleaned up).
+      {
+        tabId: "tab5" as TabId,
+        tabKey: legacyUuidKey,
+        collabTab: true,
+      },
+      // Active Agent-created tab still present on server (must stay open).
+      {
+        tabId: "tab6" as TabId,
+        tabKey: "collab:live-graphs",
+        collabTab: true,
+        createdByAgent: true,
+      },
+    ];
+
+    const plan = planCollabTabReconciliation(tabs, [summary("collab:live-graphs")]);
+    expect(plan.closeTabIds).toEqual(["tab4", "tab5"]);
+
+    // Even when server restarts with zero active collab tabs, all user tabs stay intact.
+    const afterEmptyRestart = planCollabTabReconciliation(tabs, []);
+    expect(afterEmptyRestart.closeTabIds).toEqual(["tab4", "tab5", "tab6"]);
+  });
+
+  it("notifies onServerSync before onAutoOpen and supports unbindTab", () => {
+    const store = new SidebarBrowserCollabStore();
+    const order: string[] = [];
+    expect(store.hasServerSnapshot()).toBe(false);
+
+    store.onServerSync((tabs) => {
+      order.push(`sync:${String(tabs.length)}`);
+    });
+    store.onAutoOpen((tab) => {
+      order.push(`open:${tab.tabKey}`);
+    });
+
+    store.bindTab("tab9", "session-1", "collab:stale");
+    expect(store.findBindingForTabId("tab9")?.tabKey).toBe("collab:stale");
+    store.unbindTab("tab9");
+    expect(store.findBindingForTabId("tab9")).toBeUndefined();
+    expect(store.findBindingForKey("collab:stale")).toBeUndefined();
+
+    store.applyServerTabs([summary("collab:fresh")]);
+    expect(store.hasServerSnapshot()).toBe(true);
+    expect(order).toEqual(["sync:1", "open:collab:fresh"]);
+  });
+
+  it("reads persisted browser tab state records safely when storage is populated", () => {
+    const originalStorage = globalThis.localStorage;
+    const data = new Map<string, string>([
+      [
+        "dsh.sidebar-browser.v1.session-42",
+        JSON.stringify({
+          byTab: {
+            tab2: {
+              entries: [],
+              index: -1,
+              request: undefined,
+              navigation: { status: "empty" },
+              failure: undefined,
+              collabTab: true,
+              remoteTabKey: "collab:thread-42:1",
+              createdByAgent: true,
+            },
+          },
+        }),
+      ],
+    ]);
+    Object.defineProperty(globalThis, "localStorage", {
+      value: { getItem: (key: string) => data.get(key) ?? null },
+      configurable: true,
+      writable: true,
+    });
+    try {
+      const restored = readPersistedBrowserTabStates("session-42");
+      expect(restored?.tab2?.remoteTabKey).toBe("collab:thread-42:1");
+      expect(restored?.tab2?.createdByAgent).toBe(true);
+      expect(readPersistedBrowserTabStates("missing-session")).toBeUndefined();
+    } finally {
+      Object.defineProperty(globalThis, "localStorage", {
+        value: originalStorage,
+        configurable: true,
+        writable: true,
+      });
+    }
   });
 });

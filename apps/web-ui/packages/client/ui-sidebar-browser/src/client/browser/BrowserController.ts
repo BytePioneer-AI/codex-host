@@ -52,6 +52,7 @@ export interface BrowserControllerOptions {
   readonly preferences: BrowserPreferences;
   readonly remoteTabKey?: string;
   readonly collabTab?: boolean;
+  readonly createdByAgent?: boolean;
   readonly attachOnly?: boolean;
   readonly initialDisplayUrl?: string;
 }
@@ -79,12 +80,14 @@ export class BrowserController implements HostObservable<BrowserControllerState>
       initial: options.initial,
       ...(options.remoteTabKey === undefined ? {} : { remoteTabKey: options.remoteTabKey }),
       ...(options.collabTab === undefined ? {} : { collabTab: options.collabTab }),
+      ...(options.createdByAgent === undefined ? {} : { createdByAgent: options.createdByAgent }),
       ...(options.attachOnly === undefined ? {} : { attachOnly: options.attachOnly }),
       ...(options.initialDisplayUrl === undefined
         ? {}
         : { initialDisplayUrl: options.initialDisplayUrl }),
       persist: (state) => {
         if (this.disposed) return;
+        const createdByAgent = state.createdByAgent ?? options.createdByAgent;
         const enriched: BrowserTabState = {
           ...state,
           ...(options.collabTab === true || state.collabTab === true ? { collabTab: true } : {}),
@@ -93,6 +96,7 @@ export class BrowserController implements HostObservable<BrowserControllerState>
             : state.remoteTabKey !== undefined
               ? { remoteTabKey: state.remoteTabKey }
               : {}),
+          ...(createdByAgent === undefined ? {} : { createdByAgent }),
         };
         this.checkpoint = enriched;
         this.actions.replace(options.tabId, enriched);
@@ -108,6 +112,24 @@ export class BrowserController implements HostObservable<BrowserControllerState>
       },
     });
     const initialFrame = this.page.frame.getSnapshot();
+    if (
+      this.checkpoint === undefined &&
+      (options.collabTab === true || options.remoteTabKey !== undefined)
+    ) {
+      this.checkpoint = {
+        entries: initialFrame.target === undefined ? [] : [initialFrame.target],
+        index: initialFrame.target === undefined ? -1 : 0,
+        request: undefined,
+        navigation:
+          initialFrame.target === undefined
+            ? { status: "empty" }
+            : { status: "known", revision: 0 },
+        failure: undefined,
+        ...(options.collabTab === true ? { collabTab: true } : {}),
+        ...(options.remoteTabKey === undefined ? {} : { remoteTabKey: options.remoteTabKey }),
+        ...(options.createdByAgent === undefined ? {} : { createdByAgent: options.createdByAgent }),
+      };
+    }
     this.store = createSnapshotStore({
       frame: initialFrame,
       restoreTarget:
@@ -328,6 +350,7 @@ export interface BrowserMountRequest {
   readonly openTab: (url: string) => void;
   readonly remoteTabKey?: string;
   readonly collabTab?: boolean;
+  readonly createdByAgent?: boolean;
   readonly attachOnly?: boolean;
   readonly initialDisplayUrl?: string;
 }

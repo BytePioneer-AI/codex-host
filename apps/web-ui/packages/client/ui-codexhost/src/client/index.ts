@@ -277,7 +277,7 @@ import type { HostSettingsSectionFace } from "./host-settings-loader.ts";
 import { LazyHostSettingsSection } from "./LazyHostSettingsSection.tsx";
 import { SettingsLauncher, type SettingsLauncherFace } from "./SettingsLauncher.tsx";
 import type { QuotaFloatingOrbFace } from "./QuotaFloatingOrb.tsx";
-import { LazyQuotaFloatingOrb } from "./LazyQuotaFloatingOrb.tsx";
+import { createRightSidebarMirror, LazyQuotaFloatingOrb } from "./LazyQuotaFloatingOrb.tsx";
 import { ComputerSwitcher, type ComputerSwitcherFace } from "./ComputerSwitcher.tsx";
 import { SidebarStarCard, type SidebarStarCardFace } from "./SidebarStarCard.tsx";
 import { getCodexDesktopBridge, type CodexDesktopRowFace } from "./codex-desktop-bridge.ts";
@@ -903,7 +903,9 @@ export function apply(ctx: ClientContext): void {
   registerOpenInNewWindowSidebarAction(ctx);
   registerDetachThreadParentAction(ctx);
   registerPreviewFloatingChat(ctx);
+  const quotaOrbRightSidebar = createRightSidebarMirror();
   ctx.inject(["sidebarRight", "sidebarRightTabs"], (scope) => {
+    scope.effect(() => quotaOrbRightSidebar.bind(scope.sidebarRight.expanded));
     registerGitSidebar(scope, gitStore);
     relatedController = registerRelatedThreads(scope, relatedStore);
     pendingRelatedAside?.(relatedController);
@@ -1960,6 +1962,7 @@ export function apply(ctx: ClientContext): void {
             openSection: (id) => scope.settingsNavigation.openSection(id),
             subscribeHarnessAccountsChanged: (listener) =>
               scope.remote.$on(HARNESS_ACCOUNTS_CHANGED_METHOD, listener),
+            rightSidebarExpanded: quotaOrbRightSidebar.expanded,
           }),
         },
         LazyQuotaFloatingOrb,

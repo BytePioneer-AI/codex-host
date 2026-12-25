@@ -4,6 +4,8 @@ import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import type { QuotaFloatingOrbFace } from "./QuotaFloatingOrb.tsx";
 import { opsPreferencesStore } from "./ops-preferences-store.ts";
 
+export { createRightSidebarMirror } from "./quota-orb-visibility.ts";
+
 const LoadedQuotaFloatingOrb = lazy(async () => ({
   default: (await import("./QuotaFloatingOrb.tsx")).QuotaFloatingOrb,
 }));

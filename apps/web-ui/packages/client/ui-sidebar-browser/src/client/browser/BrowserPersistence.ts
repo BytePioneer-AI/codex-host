@@ -25,6 +25,8 @@ export interface BrowserTabState {
   readonly collabTab?: boolean;
   /** Explicit server-side tab key bound to this tab occurrence. */
   readonly remoteTabKey?: string;
+  /** True when the server-side collaborative page was created by an Agent rather than the user. */
+  readonly createdByAgent?: boolean;
 }
 
 /**
@@ -47,7 +49,11 @@ export function currentBrowserTarget(
 export function browserAddressCheckpoint(
   target: BrowserTarget,
   revision: number,
-  meta?: { readonly collabTab?: boolean; readonly remoteTabKey?: string },
+  meta?: {
+    readonly collabTab?: boolean;
+    readonly remoteTabKey?: string;
+    readonly createdByAgent?: boolean;
+  },
 ): BrowserTabState {
   return {
     entries: [target],
@@ -57,5 +63,6 @@ export function browserAddressCheckpoint(
     failure: undefined,
     ...(meta?.collabTab === true ? { collabTab: true } : {}),
     ...(meta?.remoteTabKey === undefined ? {} : { remoteTabKey: meta.remoteTabKey }),
+    ...(meta?.createdByAgent === undefined ? {} : { createdByAgent: meta.createdByAgent }),
   };
 }

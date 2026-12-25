@@ -133,6 +133,7 @@ export interface ExternalThreadStore extends GroupRoomStore {
     batch?: UpsertTurnMappingsMetadataBatch,
   ): Promise<StoredThreadRecordV1>;
   saveFailedTurn: MappingStore["saveFailedTurn"];
+  removeUnmappedFailedTurns?: MappingStore["removeUnmappedFailedTurns"];
   repairAntigravityTurnMappings: MappingStore["repairAntigravityTurnMappings"];
   reconcileTurnMappings(
     hostThreadId: HostThreadId,
@@ -804,6 +805,11 @@ export class ExternalThreadRepository {
     { submissionId, ...failure }: FailedTurn,
   ): Promise<StoredThreadRecordV1> {
     return this.store.saveFailedTurn(record.hostThreadId, failure, submissionId);
+  }
+
+  removeUnmappedFailedTurns(record: StoredThreadRecordV1, hostTurnIds: readonly HostTurnId[]) {
+    if (!this.store.removeUnmappedFailedTurns) throw new Error("Store cannot remove failed Turns");
+    return this.store.removeUnmappedFailedTurns(record.hostThreadId, record.revision, hostTurnIds);
   }
 
   async commitDerivedSnapshot(

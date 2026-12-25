@@ -176,3 +176,130 @@ describe("MappingStore.replaceReadySessionPrefix", () => {
     }
   });
 });
+
+describe("MappingStore.removeUnmappedFailedTurns", () => {
+  it("removes confirmed-unmapped failed turns, skips live-only no-ops, and rejects mapped/submitted/stale entries", async () => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), "codexhost-rm-failed-"));
+    try {
+      const store = new MappingStore({ directory });
+      await store.initialize();
+      const hostThreadId = hostThreadIdSchema.parse("thread-rm-failed");
+      const nativeRef = nativeSessionRefSchema.parse({
+        harnessId,
+        nativeSessionId: "session-orig",
+        formatVersion: 1,
+      });
+      await store.createProvisional({
+        hostThreadId,
+        createRequestId: "create-rm-failed",
+        harnessId,
+        cwd: "/repo",
+        transportModelId: "codexhost/pi-native",
+        ephemeral: false,
+        historyMode: "paginated",
+      });
+      let record = await store.commitReady({
+        hostThreadId,
+        nativeSessionRef: nativeRef,
+        turnMappings: [makeMapping("session-orig", 0)],
+      });
+      record = await store.saveFailedTurn(hostThreadId, {
+        hostTurnId: hostTurnIdSchema.parse("fail-unmapped-1"),
+        afterTurnId: hostTurnIdSchema.parse("turn-0"),
+        error: "executionFailed",
+      });
+      record = await store.saveFailedTurn(hostThreadId, {
+        hostTurnId: hostTurnIdSchema.parse("fail-unmapped-2"),
+        afterTurnId: hostTurnIdSchema.parse("turn-0"),
+        error: "authenticationRequired",
+      });
+      record = await store.saveFailedTurn(hostThreadId, {
+        hostTurnId: hostTurnIdSchema.parse("fail-with-ref"),
+        afterTurnId: hostTurnIdSchema.parse("turn-0"),
+        nativeTurnRef: nativeTurnRefSchema.parse({
+          harnessId,
+          nativeSessionId: "session-orig",
+          nativeTurnKey: "native-turn-99",
+          formatVersion: 1,
+        }),
+        error: "executionFailed",
+      });
+      record = await store.saveFailedTurn(
+        hostThreadId,
+        {
+          hostTurnId: hostTurnIdSchema.parse("fail-with-sub"),
+          afterTurnId: hostTurnIdSchema.parse("turn-0"),
+          error: "executionFailed",
+        },
+        "sub-123",
+      );
+
+      // Unknown (live-only) ID is a no-op and does not bump revision.
+      const unchanged = await store.removeUnmappedFailedTurns(hostThreadId, record.revision, [
+        hostTurnIdSchema.parse("live-only"),
+      ]);
+      expect(unchanged.revision).toBe(record.revision);
+
+      // Rejects stale revision, mapped ID, nativeTurnRef, and submissionId.
+      await expect(
+        store.removeUnmappedFailedTurns(hostThreadId, record.revision - 1, [
+          hostTurnIdSchema.parse("fail-unmapped-1"),
+        ]),
+      ).rejects.toThrow(/stale/i);
+      await expect(
+        store.removeUnmappedFailedTurns(hostThreadId, record.revision, [
+          hostTurnIdSchema.parse("turn-0"),
+        ]),
+      ).rejects.toThrow(/Native mapping/i);
+      await expect(
+        store.removeUnmappedFailedTurns(hostThreadId, record.revision, [
+          hostTurnIdSchema.parse("fail-with-ref"),
+        ]),
+      ).rejects.toThrow(/Native Turn reference/i);
+      await expect(
+        store.removeUnmappedFailedTurns(hostThreadId, record.revision, [
+          hostTurnIdSchema.parse("fail-with-sub"),
+        ]),
+      ).rejects.toThrow(/submission ID/i);
+
+      // Removes only the confirmed-unmapped target.
+      const afterOne = await store.removeUnmappedFailedTurns(hostThreadId, record.revision, [
+        hostTurnIdSchema.parse("fail-unmapped-1"),
+      ]);
+      expect(afterOne.failedTurns?.map((t) => t.hostTurnId)).toEqual([
+        "fail-unmapped-2",
+        "fail-with-ref",
+        "fail-with-sub",
+      ]);
+
+      // Clearing all failedTurns omits the field (undefined).
+      const singleDir = await mkdtemp(path.join(os.tmpdir(), "codexhost-rm-failed-empty-"));
+      try {
+        const single = new MappingStore({ directory: singleDir });
+        await single.initialize();
+        await single.createProvisional({
+          hostThreadId,
+          createRequestId: "create-empty",
+          harnessId,
+          cwd: "/repo",
+          transportModelId: "codexhost/pi-native",
+          ephemeral: false,
+          historyMode: "paginated",
+        });
+        await single.saveFailedTurn(hostThreadId, {
+          hostTurnId: hostTurnIdSchema.parse("only-fail"),
+          error: "executionFailed",
+        });
+        const before = await single.getThread(hostThreadId);
+        const cleared = await single.removeUnmappedFailedTurns(hostThreadId, before!.revision, [
+          hostTurnIdSchema.parse("only-fail"),
+        ]);
+        expect(cleared.failedTurns).toBeUndefined();
+      } finally {
+        await rm(singleDir, { recursive: true, force: true });
+      }
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+});

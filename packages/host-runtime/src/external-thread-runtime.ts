@@ -56,11 +56,13 @@ import { DesktopRequestQueue } from "./desktop-request-queue.js";
 import { ExternalThreadIdleRelease } from "./external-thread-idle-release.js";
 import { projectExternalTurn } from "./external-subagent-threads.js";
 import {
+  pruneLiveFailedTurnsAfterRollback,
   withFailedTurns,
   hasOpenDetachedCommands,
   type LiveFailedTurn,
   type ProjectedTurn,
 } from "./external-turn-projection.js";
+import { removeUnmappedFailedTurnsFromThread } from "./external-thread-rollback.js";
 import { isDeferredPendingRecord, ownTurns } from "./external-thread-side-chat.js";
 import { reconcileExternalTurnItemIds } from "./external-turn-item-ids.js";
 import {
@@ -1096,26 +1098,12 @@ export class ExternalThreadRuntime {
     await this.#usageSnapshotWrites.run(current.id, async () => undefined);
     this.#cancelUsageSnapshotFlush(current.id);
     await this.#retireSubagents(current, true);
-    const live = this.#liveFailures.get(current.id);
-    if (live) {
-      const undone = new Set<string>(
-        current.record.turnMappings
-          .slice(input.record.turnMappings.length)
-          .map(({ hostTurnId }) => hostTurnId),
-      );
-      for (const [id, entry] of live) {
-        const { afterTurnId } = entry.failure;
-        if (undone.has(id) || (afterTurnId && undone.has(afterTurnId))) {
-          live.delete(id);
-        } else {
-          entry.failure = {
-            ...entry.failure,
-            nativeTurnRef: input.record.turnMappings.find(({ hostTurnId }) => hostTurnId === id)
-              ?.nativeTurnRef,
-          };
-        }
-      }
-    }
+    pruneLiveFailedTurnsAfterRollback(
+      this.#liveFailures,
+      current.id,
+      current.record.turnMappings,
+      input.record.turnMappings,
+    );
     const preserveStoredModelOnFallback =
       input.preserveStoredModelOnFallback ?? current.preserveStoredModelOnFallback;
     const replacementState = input.restoredState ?? input.session.initialState;
@@ -1439,7 +1427,7 @@ export class ExternalThreadRuntime {
               cwd: record.cwd,
             });
             if (snapshot.ok) {
-              const aligned = await project(record, snapshot.value, this.#failedTurns(record));
+              const aligned = await project(record, snapshot.value, this.failedTurns(record));
               if (!aligned) return { kind: "unsupported" };
               return this.#buildColdRead(aligned, harnessId, snapshot.value, {
                 cacheHistory,
@@ -1703,7 +1691,7 @@ export class ExternalThreadRuntime {
           let aligned = await this.#alignDetachedSnapshot(
             activeRecord,
             snapshot.value,
-            this.#failedTurns(activeRecord),
+            this.failedTurns(activeRecord),
             { preserveUpdatedAt: true },
           );
           const restoredState = snapshot.value.state;
@@ -1806,7 +1794,7 @@ export class ExternalThreadRuntime {
           const aligned = await this.#repository.alignSnapshot(
             thread.record,
             read,
-            this.#failedTurns(thread.record),
+            this.failedTurns(thread.record),
             {
               ...(options?.preserveUpdatedAt ? { preserveUpdatedAt: true } : {}),
               ...(thread.pendingIdentityTurns.length
@@ -1862,7 +1850,7 @@ export class ExternalThreadRuntime {
     };
   }
 
-  #failedTurns(record: StoredThreadRecordV1) {
+  failedTurns(record: StoredThreadRecordV1) {
     const durable = record.failedTurns ?? [];
     const live = this.#liveFailures.get(record.hostThreadId);
     if (!live?.size) return durable;
@@ -1873,10 +1861,22 @@ export class ExternalThreadRuntime {
     ];
   }
 
+  removeUnmappedFailedTurns(thread: ExternalThread, rev: number, ids: readonly HostTurnId[]) {
+    return this.#historyWrites.run(thread.id, () =>
+      removeUnmappedFailedTurnsFromThread(thread, rev, ids, {
+        isCurrent: () => this.#threads.get(thread.id) === thread,
+        hasActiveWork: () =>
+          this.#hasRunningDescendants(thread.id) || hasOpenDetachedCommands(thread),
+        repository: this.#repository,
+        liveFailures: this.#liveFailures,
+      }),
+    );
+  }
+
   #mergeFailedTurns(record: StoredThreadRecordV1, native: JsonObject[]): JsonObject[] {
     return withFailedTurns(
       native,
-      this.#failedTurns(record),
+      this.failedTurns(record),
       this.#liveFailures.get(record.hostThreadId),
     );
   }
@@ -2264,7 +2264,7 @@ export class ExternalThreadRuntime {
       let aligned = await this.#repository.alignSnapshot(
         currentRecord,
         snapshot.value,
-        this.#failedTurns(currentRecord),
+        this.failedTurns(currentRecord),
         {
           ...(options?.preserveUpdatedAt ? { preserveUpdatedAt: true } : {}),
           ...(thread.pendingIdentityTurns.length
@@ -2878,7 +2878,7 @@ export class ExternalThreadRuntime {
         const aligned = await this.#repository.alignSnapshot(
           thread.record,
           snapshot.value,
-          this.#failedTurns(thread.record),
+          this.failedTurns(thread.record),
           {
             preserveUpdatedAt: true,
             ...(thread.pendingIdentityTurns.length
@@ -3137,7 +3137,7 @@ export class ExternalThreadRuntime {
       let aligned = await this.#alignDetachedSnapshot(
         currentRecord,
         snapshot.value,
-        this.#failedTurns(currentRecord),
+        this.failedTurns(currentRecord),
         options,
       );
       const restoredState = snapshot.value.state;

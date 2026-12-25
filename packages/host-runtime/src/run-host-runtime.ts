@@ -44,6 +44,7 @@ import {
   type ExternalClientServer,
 } from "./external-client-server.js";
 import { installDelegationSkills } from "./delegation-skill.js";
+import { installSidebarBrowserSkill } from "./sidebar-browser-skill.js";
 import type { DelegationControlRegistration } from "./delegation-types.js";
 import { readRemoteDelegationThread } from "./remote-delegation-read.js";
 import { createRemotePeerDelegationClient } from "./remote-peer-delegation.js";
@@ -279,6 +280,17 @@ export async function prepareDelegationRuntime(input: {
     })
     .catch((error) => {
       process.stderr.write(`codexhost delegation Skill installation failed: ${String(error)}\n`);
+    });
+  await installSidebarBrowserSkill({ environment: input.environment })
+    .then((result) => {
+      if (result.status === "conflict") {
+        process.stderr.write(
+          `codexhost browser Skill conflict: preserving user-managed file at ${result.path}\n`,
+        );
+      }
+    })
+    .catch((error) => {
+      process.stderr.write(`codexhost browser Skill installation failed: ${String(error)}\n`);
     });
   try {
     return await input.createHost(environment, (value) => registry.register(value), registry);

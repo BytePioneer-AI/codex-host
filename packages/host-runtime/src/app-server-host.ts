@@ -4,9 +4,12 @@ import { handleHostUpdateRequest } from "./update-rpc.js";
 import { HarnessEnablement } from "./harness-enablement.js";
 import {
   SHARED_DELEGATION_METHOD,
+  delegationMetadataLookupHooks,
   sharedDelegationRegistration,
   dispatchSharedDelegation,
 } from "./shared-delegation.js";
+import { createHostSidebarBrowserMetadataResolver } from "./sidebar-browser-bridge-client.js";
+import { prepareExternalTurnInjection } from "./sidebar-browser-prompt.js";
 import { threadDelegationEnvironment } from "./bearer-token.js";
 import {
   THREAD_QUESTIONS_UPDATED_METHOD,
@@ -471,7 +474,6 @@ import type {
   DelegationThreadStatus,
   DelegationThreadSnapshot,
   DelegationPendingQuestion,
-  PersistedDelegationLookup,
   ThreadAnswerInput,
   ThreadAnswerResult,
   HarnessInspectInput,
@@ -2459,32 +2461,20 @@ export class AppServerHost {
         roleHarness: async (slug) => (await this.#roles.get(slug))?.harnessId,
         canHandleStart: (input) => this.#canHandleDelegationStart(input),
         ownsThread: (threadId) => this.#ownsDelegationThread(threadId),
-        delegationParent: async (threadId) => {
-          const parsed = hostThreadIdSchema.safeParse(threadId);
-          if (!parsed.success) return undefined;
-          const record = await this.#repository.getDelegationByChild(parsed.data);
-          return record?.parentHostThreadId;
-        },
+        ...delegationMetadataLookupHooks(this.#repository),
         activeNativeThreadIds: () => [
           ...new Set([
             ...this.#activeOfficialTurns.keys(),
             ...this.#pendingOfficialDelegationThreads,
           ]),
         ],
-        findDelegationByRequest: async (requestId) => {
-          const record = await this.#repository.findDelegationByRequest(requestId);
-          if (!record) return null;
-          const thread = await this.#repository.find(record.childHostThreadId);
-          return {
-            delegationId: record.delegationId,
-            parentHostThreadId: record.parentHostThreadId,
-            childHostThreadId: record.childHostThreadId,
-            targetHarnessId: record.targetHarnessId as PersistedDelegationLookup["targetHarnessId"],
-            status: record.status,
-            taskDigest: record.taskDigest,
-            ...(thread ? { cwd: thread.cwd, title: thread.title } : {}),
-          };
-        },
+        resolveSidebarBrowserThreadMetadata: createHostSidebarBrowserMetadataResolver(
+          this.#repository,
+          (id) => this.#harnessDisplayLabel(id),
+          (id) =>
+            this.#delegationApi.executionHostId?.(id) ??
+            this.#delegationApi.nativeExecutionHostId?.(id),
+        ),
         executionHostId: (threadId) => {
           const thread = this.#externalRuntime.get(threadId);
           return thread ? this.#executionHosts.get(thread) : undefined;
@@ -2657,12 +2647,12 @@ export class AppServerHost {
       roles: this.#roles,
       roleCatalog: this.#roleCatalog,
       notifyRolesChanged: () => this.#notifyRolesChanged(),
-      handleGroupRequest: (request) =>
+      handleGroupRequest: (request, origin) =>
         dispatchProxiedOrLocalControlRequest(
           request,
           groupProxy,
           requestObject,
-          (req) => handleGroupRoomRequest(req, this.#groups),
+          (req) => handleGroupRoomRequest(req, this.#groups, origin),
           (value) => this.#writer.json(value),
         ),
       handleScheduleRequest: (request) =>
@@ -4496,7 +4486,7 @@ export class AppServerHost {
       return;
     }
     if (await this.#treeWatch.handle(request)) return;
-    if (await this.#desktopControl.handle(request)) return;
+    if (await this.#desktopControl.handle(request, origin)) return;
     if (request.method === "codexhost/thread/tree/read") {
       this.#dispatchDesktopReply(request, async () => {
         await this.#waitForPlugins();
@@ -13161,6 +13151,8 @@ export class AppServerHost {
                 : undefined,
               clientRequest,
               sourceHostId,
+              false,
+              clientRequest ? "client" : "desktop",
             );
       try {
         await this.#writer.json(rpcEnvelope(request, { result: { turn: started.turn } }));
@@ -13883,6 +13875,7 @@ export class AppServerHost {
     publishInput = false,
     sourceHostId?: unknown,
     preserveGroupSticky = false,
+    origin?: HostRequestOrigin,
   ): Promise<{ turnId: HostTurnId; turn: JsonObject; gate: TurnProjectionGate }> {
     if (!this.#externalAdapters.has(thread.harnessId))
       throw new ExternalSteerError(-32070, "Harness is unavailable");
@@ -13894,6 +13887,7 @@ export class AppServerHost {
       sourceHostId,
       assertActive,
       preserveGroupSticky,
+      origin,
     };
     if (!commands || !isExternalCommandCandidate(text)) {
       assertActive?.();
@@ -13977,6 +13971,7 @@ export class AppServerHost {
       assertActive,
       preserveGroupSticky,
       hideInput = false,
+      origin,
     }: {
       clientUserMessageId?: string | undefined;
       publishInput?: boolean;
@@ -13984,6 +13979,7 @@ export class AppServerHost {
       assertActive?: (() => void) | undefined;
       preserveGroupSticky?: boolean;
       hideInput?: boolean;
+      origin?: HostRequestOrigin | undefined;
     },
   ): Promise<{
     turnId: HostTurnId;
@@ -14033,11 +14029,16 @@ export class AppServerHost {
         await this.#notifyExternalThreadStarted(thread.thread);
       }
       const stored = await this.#repository.find(thread.id);
-      const injected = withInjectedText(
+      const injected = await prepareExternalTurnInjection({
         stored,
-        await this.#rewriteExternalDelegationMentions(text),
+        text: await this.#rewriteExternalDelegationMentions(text),
         hideInput,
-      );
+        origin,
+        threadId: thread.id,
+        threadTurnsLength: thread.turns.length,
+        hasDelegationParent: async (id) => Boolean(await this.#repository.getDelegationByChild(id)),
+        environment: this.#options.environment ?? process.env,
+      });
       await this.#drainPendingAutonomousOutputs(thread);
       if (
         (await this.#sharedHarnessDisabled(thread.harnessId)) ||

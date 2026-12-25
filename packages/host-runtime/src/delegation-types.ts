@@ -3,6 +3,10 @@ import type { ThreadExportInput, ThreadExportResult } from "./delegation-thread-
 import type { DelegationWorktree } from "./delegation-worktree.js";
 import type { GroupCliApi } from "./group-cli.js";
 import type { ScheduleCliApi } from "./schedule-cli.js";
+import type {
+  SidebarBrowserControlApi,
+  SidebarBrowserThreadMetadata,
+} from "./sidebar-browser-bridge-client.js";
 import type { JsonObject, JsonValue, RoutedHarnessId } from "@codexhost/protocol-core";
 import type {
   HarnessAccountInspectResult,
@@ -584,6 +588,7 @@ export interface HarnessAccountCliListResult {
 export interface DelegationControlApi {
   groups?: GroupCliApi | undefined;
   schedules?: ScheduleCliApi | undefined;
+  sidebarBrowser?: SidebarBrowserControlApi | undefined;
   listHosts?(): Promise<PeerDelegationHostsResult>;
   listHarnesses(input?: HarnessListInput): Promise<HarnessListResult>;
   inspect(input: HarnessInspectInput): Promise<HarnessInspectResult>;
@@ -624,6 +629,10 @@ export interface DelegationControlRegistration extends DelegationControlApi {
   delegationParent?(threadId: string): Promise<string | undefined>;
   /** Active native Codex Thread IDs eligible to authenticate with the shared Runtime token. */
   activeNativeThreadIds?(): string[] | Promise<string[]>;
+  /** Resolve Role/Group/Harness display metadata for sidebar browser HUD labeling. */
+  resolveSidebarBrowserThreadMetadata?(
+    threadId: string,
+  ): SidebarBrowserThreadMetadata | null | Promise<SidebarBrowserThreadMetadata | null>;
   findDelegationByRequest?(requestId: string): Promise<PersistedDelegationLookup | null>;
   onThreadIdle?(listener: (threadId: string) => void): () => void;
   setTurnNotificationFilter?(filter: DelegationTurnNotificationFilter | undefined): void;

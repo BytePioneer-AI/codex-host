@@ -62,9 +62,10 @@ import {
   groupsRecordInteractionAnswerParamsSchema,
   jsonValueSchema,
 } from "@codexhost/shared-contracts";
-import { rpcEnvelope, rpcError } from "./desktop-rpc.js";
+import { rpcEnvelope, rpcError, type HostRequestOrigin } from "./desktop-rpc.js";
 import { DelegationControlError } from "./delegation-types.js";
 import type { GroupRoomHost } from "./group-room-host.js";
+import { markGroupClientChannelRoom } from "./sidebar-browser-prompt.js";
 
 export type GroupRoomRpc = Pick<
   GroupRoomHost,
@@ -211,12 +212,35 @@ export function isGroupMethod(method: string): method is keyof typeof handlers {
   return Object.hasOwn(handlers, method);
 }
 
-export async function handleGroupRoomRequest(request: JsonRpcRequest, groups: GroupRoomRpc) {
+export async function handleGroupRoomRequest(
+  request: JsonRpcRequest,
+  groups: GroupRoomRpc,
+  origin?: HostRequestOrigin,
+) {
   const { method } = request;
   if (!isGroupMethod(method)) return rpcError(request, -32601, "Unknown Group Room method");
   try {
+    if (
+      origin === "client" &&
+      request.params &&
+      typeof request.params === "object" &&
+      !Array.isArray(request.params) &&
+      typeof (request.params as { roomId?: unknown }).roomId === "string"
+    ) {
+      markGroupClientChannelRoom(groups, (request.params as { roomId: string }).roomId);
+    }
+    const result = await handlers[method](groups, request.params ?? {});
+    if (
+      origin === "client" &&
+      result &&
+      typeof result === "object" &&
+      !Array.isArray(result) &&
+      typeof (result as { room?: { roomId?: unknown } }).room?.roomId === "string"
+    ) {
+      markGroupClientChannelRoom(groups, (result as { room: { roomId: string } }).room.roomId);
+    }
     return rpcEnvelope(request, {
-      result: jsonValueSchema.parse(await handlers[method](groups, request.params ?? {})),
+      result: jsonValueSchema.parse(result),
     });
   } catch (error) {
     if (!(error instanceof DelegationControlError)) throw error;

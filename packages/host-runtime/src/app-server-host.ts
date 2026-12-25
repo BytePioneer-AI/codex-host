@@ -1628,6 +1628,7 @@ export class AppServerHost {
     this.#externalSteering = new ExternalTurnSteering(options.externalSteerTimeoutMs, {
       sharedHarnessDisabled: (thread) => this.#sharedHarnessDisabled(thread.harnessId),
       hasActiveAdapter: (thread) => this.#externalAdapters.has(thread.harnessId),
+      isManualCompactionTurn: (t, id) => this.#manualCompactionTurns.get(t) === id,
     });
     this.#modelPrices = options.modelPrices ?? new ModelPriceCatalog();
     this.#observedSessionUsage = new ObservedSessionUsage(

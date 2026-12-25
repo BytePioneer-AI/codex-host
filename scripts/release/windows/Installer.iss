@@ -30,8 +30,13 @@ ArchitecturesInstallIn64BitMode=arm64
 [Files]
 ; Extract the new helper before touching an existing installation, including older versions.
 Source: "{#PayloadRoot}\libexec\codexhost-updater.exe"; DestName: "codexhost-install-helper.exe"; Flags: dontcopy
-; Includes libexec\codexhost-shell.exe when present in the payload.
+; Recursively includes libexec\codexhost-shell\* (Electron desktop shell runtime and resources).
 Source: "{#PayloadRoot}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
+
+[InstallDelete]
+; Clean up legacy standalone shell binary and prior Electron shell files before extracting the new tree.
+Type: files; Name: "{app}\libexec\codexhost-shell.exe"
+Type: filesandordirs; Name: "{app}\libexec\codexhost-shell"
 
 [Icons]
 Name: "{userdesktop}\codexhost"; Filename: "{app}\bin\codexhost-start.exe"; WorkingDir: "{app}"
@@ -47,6 +52,7 @@ Filename: "{app}\bin\codexhost.exe"; Parameters: "autostart off"; Flags: runhidd
 Filename: "{app}\bin\codexhost.exe"; Parameters: "shortcut remove --windows-taskbar"; Flags: runhidden; RunOnceId: "RemoveCodexhostTaskbarShortcut"
 
 [UninstallDelete]
+Type: filesandordirs; Name: "{app}\libexec\codexhost-shell"
 Type: filesandordirs; Name: "{app}"
 
 [Messages]
@@ -74,4 +80,35 @@ begin
   except
     Result := 'Could not prepare codexhost installation: ' + GetExceptionMessage;
   end;
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  AumidSubKey: String;
+  IconUri: String;
+  NormalizedIconUri: String;
+  AppPrefix: String;
+begin
+  if CurUninstallStep <> usPostUninstall then
+    Exit;
+  AumidSubKey := 'Software\Classes\AppUserModelId\com.codexhost.shell';
+  if not RegKeyExists(HKEY_CURRENT_USER, AumidSubKey) then
+    Exit;
+  IconUri := '';
+  if RegQueryStringValue(HKEY_CURRENT_USER, AumidSubKey, 'IconUri', IconUri) then begin
+    NormalizedIconUri := Trim(IconUri);
+    if CompareText(Copy(NormalizedIconUri, 1, 8), 'file:///') = 0 then
+      Delete(NormalizedIconUri, 1, 8);
+    StringChangeEx(NormalizedIconUri, '/', '\', True);
+  end else
+    NormalizedIconUri := '';
+  AppPrefix := AddBackslash(ExpandConstant('{app}'));
+  if (NormalizedIconUri <> '') and
+     (CompareText(Copy(NormalizedIconUri, 1, Length(AppPrefix)), AppPrefix) = 0) then begin
+    if RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER, AumidSubKey) then
+      Log('Removed HKCU\' + AumidSubKey)
+    else
+      Log('Could not remove HKCU\' + AumidSubKey);
+  end else
+    Log('Retained HKCU\' + AumidSubKey + ' because IconUri is missing or points outside this installation: ' + IconUri);
 end;

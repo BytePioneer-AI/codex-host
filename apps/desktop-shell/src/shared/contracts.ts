@@ -1,0 +1,333 @@
+/**
+ * Frozen cross-track contracts for the CodexHost Electron desktop thin shell.
+ * Shared across shell core (Track A), native capabilities (Track B),
+ * Rust launcher / runtime delivery (Track C), and extension floating windows (Track D).
+ */
+
+export const ELECTRON_PINNED_VERSION = "45.8.2";
+export const SHELL_BUNDLE_ID = "com.codexhost.shell";
+export const SHELL_USER_DATA_DIR_NAME = "desktop-shell-electron";
+
+export const SHELL_READY_FILE = "desktop-shell-ready.json";
+export const SHELL_INSTANCE_FILE = "desktop-shell-instance.json";
+export const SHELL_ZOOM_FILE = "desktop-shell-zoom-v1.json";
+export const SHELL_WINDOW_STATE_FILE = "main-window-state.json";
+export const WEB_READY_FILE = "web-service-ready.json";
+export const RUNTIME_MANIFEST_RELATIVE = "app/desktop-shell-runtime.json";
+export const RUNTIME_READY_FILE = ".runtime-ready.json";
+export const RUNTIME_INSTALL_LOCK_FILE = ".runtime-install.lock";
+
+export const ENV_DATA_DIR = "CODEXHOST_DATA_DIR";
+export const ENV_LAUNCHER_EXECUTABLE = "CODEXHOST_LAUNCHER_EXECUTABLE";
+export const ENV_DESKTOP_SHELL_PATH = "CODEXHOST_DESKTOP_SHELL_PATH";
+export const ENV_SHELL_APP_DIR = "CODEXHOST_SHELL_APP_DIR";
+export const ENV_RUNTIME_CACHE_DIR = "CODEXHOST_RUNTIME_CACHE_DIR";
+export const ENV_DEV_WEB_UI = "CODEXHOST_DEV_WEB_UI";
+
+export const ZOOM_LADDER = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200] as const;
+export const DEFAULT_ZOOM_PERCENT = 100;
+export const MAX_SESSION_WINDOWS = 12;
+export const HIBERNATE_IDLE_MS = 5 * 60 * 1000;
+export const RECOVERY_WINDOW_MS = 60 * 1000;
+export const RECOVERY_MAX_RELOADS = 3;
+export const MEMORY_DIAG_SAMPLE_INTERVAL_MS = 120 * 1000;
+export const MEMORY_DIAG_MAX_SNAPSHOTS = 60;
+export const IPC_MEMORY_DIAG_REQUEST = "codexhost:memory-diag-request";
+export const MACOS_TRAFFIC_LIGHT_POSITION = Object.freeze({ x: 16, y: 18 });
+
+/** Invoke command names authorized through the desktop shell IPC router. */
+export const SHELL_IPC_COMMANDS = [
+  "choose_surface",
+  "codex_desktop_installed",
+  "download_cancel",
+  "download_reveal",
+  "download_start",
+  "ensure_web_access",
+  "get_state",
+  "host_switch_navigate",
+  "host_switch_return_home",
+  "host_switch_state",
+  "list_system_fonts",
+  "memory_diagnostic_report",
+  "notification_get_state",
+  "notification_open_settings",
+  "notification_request_permission",
+  "notification_send",
+  "notification_set_badge_count",
+  "notification_set_enabled",
+  "notification_set_mode",
+  "notification_take_click",
+  "open_codex_desktop",
+  "open_console",
+  "open_web_browser",
+  "resolve_host_route_dispatch",
+  "retry",
+  "shortcut_recording_set",
+  "show_page_menu",
+  "sidebar_browser_close",
+  "sidebar_browser_ensure",
+  "sidebar_browser_nav_action",
+  "sidebar_browser_navigate",
+  "sidebar_browser_set_bounds",
+  "startup_diagnostic_report",
+  "window_allow_foreground",
+  "window_chrome_state",
+  "window_close",
+  "window_minimize",
+  "window_open_session",
+  "window_set_memory_draft",
+  "window_set_theme",
+  "window_start_dragging",
+  "window_toggle_maximize",
+  "window_visibility_get",
+  "window_zoom_get",
+  "window_zoom_set",
+  "window_zoom_step",
+] as const;
+
+export type ShellIpcCommand = (typeof SHELL_IPC_COMMANDS)[number];
+
+/** Origin trust tiers enforced in the main process for every IPC call. */
+export type OriginTier = "embedded" | "active_web" | "home_web" | "untrusted";
+
+export interface ShellReadyRecord {
+  pid: number;
+  started_at_micros: string;
+  executable: string;
+  version: string;
+}
+
+export interface ShellInstanceRecord {
+  pid: number;
+  started_at_micros: string;
+  port: number;
+  nonce: string;
+}
+
+export interface ExtensionWindowOpenPayload {
+  windowId: string;
+  url: string;
+  width: number;
+  height: number;
+  positionPath: string;
+}
+
+export interface ExtensionWindowClosePayload {
+  windowId: string;
+}
+
+export type ShellActivationAction =
+  | "onboarding"
+  | "show"
+  | "tray"
+  | { route: string }
+  | { extensionWindowOpen: ExtensionWindowOpenPayload }
+  | { extensionWindowClose: ExtensionWindowClosePayload };
+
+export interface ShellActivationRequest {
+  nonce: string;
+  action: ShellActivationAction;
+}
+
+export interface ProcessIdentityResult {
+  pid: number;
+  parentPid: number;
+  startedAtMicros: string;
+  executable: string;
+}
+
+export interface DesktopShellRuntimeManifest {
+  schemaVersion: 1;
+  runtimeVersion: string;
+  electronVersion: string;
+  target: string;
+  assetName: string;
+  archiveFormat: "tar.gz" | "zip";
+  executableRelativePath: string;
+  size: number;
+  sha256: string;
+  mirrors: {
+    cnb?: string;
+    r2?: string;
+    github: string;
+  };
+}
+
+export interface DesktopShellRuntimeReadyRecord {
+  schemaVersion: 1;
+  runtimeVersion: string;
+  electronVersion: string;
+  target: string;
+  sha256: string;
+  executableRelativePath: string;
+  installedAt: string;
+}
+
+export interface ZoomStatePayload {
+  percent: number;
+  ladder: readonly number[];
+  revision: number;
+}
+
+export interface WindowVisibilityPayload {
+  hidden: boolean;
+  revision: number;
+}
+
+export interface NotificationClickPayload {
+  sessionId?: string;
+  roomId?: string;
+}
+
+export type NotificationPermissionState = "granted" | "denied" | "prompt" | "unsupported";
+export type NotificationMode = "banner" | "badge" | "both";
+
+export interface NotificationStatePayload {
+  enabled: boolean;
+  permission: NotificationPermissionState;
+  mode: NotificationMode;
+  badgeSupported: boolean;
+}
+
+export interface NotificationSendPayload {
+  title: string;
+  body: string;
+  tag?: string | null;
+  sessionId?: string | null;
+  roomId?: string | null;
+  kind?: string | null;
+}
+
+export interface SidebarBrowserBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  visible: boolean;
+  viewportWidth?: number;
+  viewportHeight?: number;
+}
+
+export type SidebarBrowserNavAction = "back" | "forward" | "reload";
+
+export type SidebarBrowserEvent =
+  | {
+      tabId: string;
+      kind: "state";
+      url?: string;
+      title?: string;
+      loading?: boolean;
+      canGoBack?: boolean;
+      canGoForward?: boolean;
+      error?: string;
+    }
+  | {
+      tabId: string;
+      kind: "openTab";
+      url: string;
+    }
+  | {
+      tabId: string;
+      kind: "closed";
+    };
+
+export interface DownloadStartParams {
+  id: string;
+  sessionId: string;
+  path: string;
+  suggestedName?: string | null;
+}
+
+export interface DownloadEventPayload {
+  id: string;
+  phase: "started" | "progress" | "completed" | "failed" | "cancelled";
+  receivedBytes?: number;
+  totalBytes?: number | null;
+  filePath?: string;
+  fileName?: string;
+  error?: string;
+}
+
+export interface ExtensionHitRegion {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * Dependency injection interface wiring Track B (native integrations) and Track D (extension windows)
+ * cleanly into Track A (shell core) without file overlap during parallel development.
+ */
+export interface NativeSidebarController {
+  ensure(tabId: string, bounds: SidebarBrowserBounds, url?: string | null): Promise<void>;
+  navigate(tabId: string, url: string): Promise<void>;
+  setBounds(tabId: string, bounds: SidebarBrowserBounds): Promise<void>;
+  navAction(tabId: string, action: SidebarBrowserNavAction): Promise<void>;
+  close(tabId: string): Promise<void>;
+  closeAll(): void;
+  setZoomFactor(factor: number): void;
+  hasActiveTab?(): boolean;
+}
+
+export interface NativeDownloadController {
+  start(
+    params: DownloadStartParams,
+    homeOrigin: string,
+    sessionCookieHeader?: string,
+  ): Promise<void>;
+  cancel(id: string): boolean;
+  reveal(id: string): Promise<void>;
+  cancelAll(): void;
+  hasActiveDownloads?(): boolean;
+}
+
+export interface NativeNotificationController {
+  getState(): Promise<NotificationStatePayload>;
+  requestPermission(): Promise<NotificationPermissionState>;
+  setEnabled(enabled: boolean): Promise<boolean>;
+  setMode(mode: NotificationMode): Promise<NotificationMode>;
+  setBadgeCount(count: number): Promise<boolean>;
+  send(payload: NotificationSendPayload): Promise<boolean>;
+  openSettings(): Promise<void>;
+  takePendingClick(): NotificationClickPayload | null;
+  dispose(): void;
+}
+
+export interface NativeTrayAndMenuController {
+  ensureTray(): void;
+  updateTrayMenu(): void;
+  setBadgeCount(count: number): void;
+  setShortcutRecording(windowId: string, active: boolean): void;
+  showPageMenu(windowId: string, x?: number, y?: number): void;
+  dispose(): void;
+}
+
+export interface NativeOcclusionBridge {
+  isOccluded(nativeWindowHandle: Buffer): boolean;
+  observe(nativeWindowHandle: Buffer, onChange: (occluded: boolean) => void): () => void;
+}
+
+export interface ExtensionWindowManager {
+  open(payload: ExtensionWindowOpenPayload): Promise<void>;
+  close(windowId: string): Promise<void>;
+  closeAll(): void;
+  hasOpenWindows?(): boolean;
+  getRendererPids?(): number[];
+}
+
+export interface ShellCoreHostContext {
+  readonly dataDir: string;
+  readonly version: string;
+  readonly platform: NodeJS.Platform;
+  getHomeOrigin(): string | null;
+  getLauncherExecutable(): string | null;
+  emitToMainRenderer(channel: string, payload: unknown): void;
+  dispatchMenuCommand(commandId: string): void;
+  activateMainWindow(action: "show" | "onboarding" | { route: string }): void;
+  quitApp(): void;
+  returnHome?(): void;
+  openWebBrowser?(): Promise<void>;
+  openOfficialDesktop?(): Promise<void>;
+  onNotificationSettingsChanged?(record: { enabled: boolean; mode: NotificationMode }): void;
+}

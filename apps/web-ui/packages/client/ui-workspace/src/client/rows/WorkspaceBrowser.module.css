@@ -118,6 +118,7 @@
   width: 5px;
   height: 5px;
   border-radius: 50%;
+  corner-shape: round;
   background: var(--dsw-alias-state-business-primary);
   box-shadow: 0 0 0 1.5px var(--dsw-specific-sidebar-fill);
   pointer-events: none;
@@ -526,7 +527,7 @@
 }
 
 /* Translucent sidebars must not end in an opaque fill gradient. */
-:global([data-platform="darwin"]:not([data-tauri-shell])) .fade,
+:global([data-platform="darwin"]:not([data-codexhost-shell]):not([data-tauri-shell])) .fade,
 :global([data-phone-drawer]) .fade,
 :global(body[data-codexhost-wallpaper]) .fade {
   display: none;
@@ -584,9 +585,12 @@
 
 .flatList > * > * + *,
 .searchTree > [role="treeitem"] + [role="treeitem"],
-.groupSection > * + *,
 .groupSessions > * + * {
-  margin-top: 1px;
+  margin-top: 4px;
+}
+
+.groupSection > * + * {
+  margin-top: 2px;
 }
 
 .unsectionedZone {

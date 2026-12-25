@@ -30,7 +30,11 @@ export function DropOverlay({
   container?: HTMLElement | null;
 }) {
   return createPortal(
-    <div className={container == null ? css.mask : `${css.mask} ${css.local}`} role="status">
+    <div
+      className={container == null ? css.mask : `${css.mask} ${css.local}`}
+      role="status"
+      data-drop-overlay=""
+    >
       <div className={css.wrap}>
         <div className={css.illustration} aria-hidden="true">
           {disabled ? <UploadDisabledIllustration /> : <UploadIllustration />}

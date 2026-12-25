@@ -961,10 +961,10 @@ button.crumb:hover {
   transition: padding-right 300ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-/* Desktop shell: WKWebView rubber-bands this scroller at its ends, and the
-   sticky composer seat (with the to-bottom pill, Turn navigator and code block
-   banners) rides the bounce instead of staying pinned to the window. */
-:global(html[data-tauri-shell]) .scrollBody {
+/* Desktop shell: prevent edge rubber-banding on this scroller so the sticky
+   composer seat (with the to-bottom pill, Turn navigator and code block
+   banners) stays pinned to the window. */
+:global(html:is([data-codexhost-shell], [data-tauri-shell])) .scrollBody {
   overscroll-behavior-y: none;
 }
 

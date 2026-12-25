@@ -127,18 +127,33 @@ export function developmentAppArtifacts(
   } catch {
     webRuntime = path.join(root, "packages", "web-server", "dist", "main.js");
   }
+  const developmentShell =
+    platform === "darwin"
+      ? path.join(
+          root,
+          "apps",
+          "desktop-shell",
+          "node_modules",
+          "electron",
+          "dist",
+          "Electron.app",
+          "Contents",
+          "MacOS",
+          "Electron",
+        )
+      : path.join(
+          root,
+          "apps",
+          "desktop-shell",
+          "node_modules",
+          "electron",
+          "dist",
+          `electron${executableSuffix}`,
+        );
   return {
     launcher: path.join(root, "target", "debug", `codexhost${executableSuffix}`),
     shim: path.join(root, "target", "debug", `codexhost-shim${executableSuffix}`),
-    shell: path.join(
-      root,
-      "apps",
-      "desktop-shell",
-      "src-tauri",
-      "target",
-      "debug",
-      `codexhost-shell${executableSuffix}`,
-    ),
+    shell: developmentShell,
     node: nodePath,
     hostRuntime: path.join(root, "packages", "host-runtime", "dist", "main.js"),
     webRuntime,

@@ -223,6 +223,114 @@ it("interrupts an active turn and rolls back via codexhost/thread/rewind when th
   assert.equal(source.turns.length, 1);
 });
 
+it("continues rewinding to an earlier turn when the interrupted active turn vanishes uncommitted and still rejects unrelated drift", async (t) => {
+  const { host, source, page, userSeqs } = fixture(t, 3);
+  source.status.type = "active";
+  defined(source.turns[2]).status = "inProgress";
+  const recent = await page();
+  const targetSeq = defined(userSeqs(recent)[1]);
+  const fakeView = {
+    thread: source,
+    ownerSnapshot: { activeTurnId: "native-2" },
+    rewindTargetBySeq: () => ({
+      seq: targetSeq,
+      turnId: "native-1",
+      turnsToDrop: 2,
+      active: false,
+      text: "User prompt 1",
+      rpcId: "rpc-1",
+    }),
+  } as unknown as NonNullable<Parameters<ChThreadRewind["rewind"]>[0]["displayed"]>;
+
+  const origRequest = host.request.bind(host);
+  let rewindAttempts = 0;
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "turn/interrupt") {
+      host.requests.push({ method, params });
+      // Model harness discarding the uncommitted active turn upon interrupt.
+      source.turns.pop();
+      source.status.type = "idle";
+      return {} as T;
+    }
+    if (method === "codexhost/thread/rewind") {
+      rewindAttempts += 1;
+      if (rewindAttempts === 1) {
+        throw new RpcError("host/rejected", "External Thread has an active operation", {
+          hostCode: -32072,
+        });
+      }
+    }
+    return origRequest<T>(method, params);
+  };
+
+  const rewinder = new ChThreadRewind();
+  const result = await rewinder.rewind({
+    host,
+    threadId: source.id,
+    seq: targetSeq,
+    displayed: fakeView,
+    read: async () => fakeView,
+    reconcile: async () => {},
+    busyRetryTimeoutMs: 200,
+    busyRetryPollMs: 5,
+  });
+  assert.deepEqual(result, {
+    status: "rewound",
+    text: "User prompt 1",
+    rpcId: "rpc-1",
+    interrupted: true,
+    turnsRemoved: 2,
+  });
+  assert.equal(rewindAttempts, 2);
+  assert.deepEqual(
+    host.requests.filter((r) => r.method === "codexhost/thread/rewind").map((r) => r.params),
+    [{ threadId: "source", beforeTurnId: "native-1" }],
+  );
+  assert.equal(source.turns.length, 1);
+
+  // Unrelated history mutation during interrupt must still fail closed.
+  const { host: host2, source: source2, page: page2, userSeqs: userSeqs2 } = fixture(t, 3);
+  source2.status.type = "active";
+  defined(source2.turns[2]).status = "inProgress";
+  const targetSeq2 = defined(userSeqs2(await page2())[1]);
+  const fakeView2 = {
+    thread: source2,
+    ownerSnapshot: { activeTurnId: "native-2" },
+    rewindTargetBySeq: () => ({
+      seq: targetSeq2,
+      turnId: "native-1",
+      turnsToDrop: 2,
+      active: false,
+      text: "User prompt 1",
+    }),
+  } as unknown as NonNullable<Parameters<ChThreadRewind["rewind"]>[0]["displayed"]>;
+  const orig2 = host2.request.bind(host2);
+  host2.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "turn/interrupt") {
+      defined(source2.turns[2]).id = "native-99";
+      defined(source2.turns[2]).status = "completed";
+      source2.status.type = "idle";
+      return {} as T;
+    }
+    return orig2<T>(method, params);
+  };
+  const rejected = await rewinder.rewind({
+    host: host2,
+    threadId: source2.id,
+    seq: targetSeq2,
+    displayed: fakeView2,
+    read: async () => fakeView2,
+    reconcile: async () => {},
+  });
+  assert.equal(rejected.status, "rejected");
+  assert.equal(rejected.interrupted, true);
+  assert.match(rejected.message ?? "", /Conversation history changed/);
+  assert.equal(
+    host2.requests.some((r) => r.method === "codexhost/thread/rewind"),
+    false,
+  );
+});
+
 it("fails closed when interrupt times out, capabilities are unsupported, queue is non-empty, or another edit/rewind is busy", async (t) => {
   const { host, source, dispatch, page, userSeqs, rewind } = fixture(t, 2, {
     fork: false,

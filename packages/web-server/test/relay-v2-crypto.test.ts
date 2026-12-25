@@ -318,6 +318,19 @@ it("encodes and decodes all Mux frame types and splits payloads into <= 64 KiB c
     assert.ok(chunk.length <= MUX_MAX_CHUNK_BYTES);
   }
   assert.deepEqual(Buffer.concat(chunks), large);
+
+  // Reject out-of-range HTTP response status codes before they reach ServerResponse.writeHead.
+  for (const badStatus of [-1, 0, 99, 1000, 9999]) {
+    const raw = encodeMuxFrame({
+      type: MUX_HTTP_RES_HEAD,
+      streamId: 10,
+      head: { status: badStatus, headers: {} },
+    });
+    assert.throws(
+      () => decodeMuxFrame(raw),
+      (err: unknown) => err instanceof RelayV2CryptoError && err.code === "format",
+    );
+  }
 });
 
 it("verifies ResumeHello/ResumeOk HMACs cross-language between Node and WebCrypto and enforces replay ring bounds", async () => {

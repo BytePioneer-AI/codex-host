@@ -7,6 +7,7 @@
  */
 
 import type { IncomingMessage } from "node:http";
+import { dirname, join } from "node:path";
 import type { Duplex } from "node:stream";
 
 import type { BrowserContext, Page } from "playwright-core";
@@ -14,12 +15,16 @@ import { WebSocketServer, type WebSocket } from "ws";
 import {
   SIDEBAR_BROWSER_TAB_PARAM,
   isSidebarBrowserTabKey,
+  type SidebarBrowserCollabTabSummary,
+  type SidebarBrowserControlAction,
+  type SidebarBrowserControlState,
 } from "@codexhost/shared-contracts/sidebar-browser";
 
 import {
   DEFAULT_SIDEBAR_BROWSER_QUALITY,
   SidebarBrowserTab,
   type SidebarBrowserQuality,
+  type SidebarBrowserTabOptions,
 } from "./sidebar-browser-tab.ts";
 
 import type { AccessAuth } from "./auth.ts";
@@ -27,6 +32,7 @@ import type { RequestTrust } from "./request-trust.ts";
 import type { SidebarBrowserDirect } from "./sidebar-browser-direct.ts";
 import { SidebarBrowserFrameTotals } from "./sidebar-browser-frame-totals.ts";
 import { sidebarBrowserCandidates } from "./sidebar-browser-candidates.ts";
+import { sanitizeTabArtifactSegment } from "./sidebar-browser-diagnostics.ts";
 
 const MAX_TABS = 12;
 /** A tab without viewers keeps its page this long, so reloads and network switches reattach. */
@@ -39,8 +45,12 @@ const POPUP_URL_TIMEOUT_MS = 5_000;
 export interface SidebarBrowserOptions {
   /** Persistent profile directory owned by the Web server. */
   readonly profileDirectory: string;
+  /** Directory storing per-tab snapshots, console/network NDJSON logs, and screenshots. */
+  readonly artifactsDirectory?: string;
   readonly quality?: Partial<SidebarBrowserQuality>;
   readonly direct?: SidebarBrowserDirect;
+  /** Injectable wall-clock provider for deterministic lifecycle tests. */
+  readonly now?: () => number;
 }
 
 export class SidebarBrowser {
@@ -49,19 +59,120 @@ export class SidebarBrowser {
   private readonly sockets = new WebSocketServer({ noServer: true, maxPayload: 128 * 1024 });
   private readonly alive = new WeakSet<WebSocket>();
   private readonly quality: SidebarBrowserQuality;
+  private readonly artifactsRoot: string;
+  private readonly nowFn: () => number;
+  private readonly collabListeners = new Set<(tabs: SidebarBrowserCollabTabSummary[]) => void>();
   private context: Promise<BrowserContext> | undefined;
   /** Ordinary Chrome user agent learned by the last launch, so the next one starts with it. */
   private userAgent: string | undefined;
-  private idleSince = Date.now();
+  private idleSince: number;
   private readonly sweeper: ReturnType<typeof setInterval>;
   private closed = false;
 
   constructor(private readonly options: SidebarBrowserOptions) {
+    this.nowFn = options.now ?? (() => Date.now());
+    this.idleSince = this.nowFn();
+    this.artifactsRoot =
+      options.artifactsDirectory ?? join(dirname(options.profileDirectory), "browser-artifacts");
     this.quality = { ...DEFAULT_SIDEBAR_BROWSER_QUALITY, ...options.quality };
     this.sweeper = setInterval(() => {
       void this.sweep();
     }, SWEEP_MS);
     this.sweeper.unref();
+  }
+
+  onCollabChanged(listener: (tabs: SidebarBrowserCollabTabSummary[]) => void): () => void {
+    this.collabListeners.add(listener);
+    return () => {
+      this.collabListeners.delete(listener);
+    };
+  }
+
+  getTab(key: string): SidebarBrowserTab | undefined {
+    return this.tabs.get(key);
+  }
+
+  /** List collaborative tabs for sidebar chrome and chat takeover bars. */
+  listCollabTabSummaries(): SidebarBrowserCollabTabSummary[] {
+    const summaries: SidebarBrowserCollabTabSummary[] = [];
+    for (const tab of this.tabs.values()) {
+      if (tab.isCollabTab) summaries.push(tab.summary());
+    }
+    return summaries;
+  }
+
+  /** List all collaborative and live streaming tabs visible to Agent `browser tabs`. */
+  listAllTabSummaries(): SidebarBrowserCollabTabSummary[] {
+    const summaries: SidebarBrowserCollabTabSummary[] = [];
+    for (const tab of this.tabs.values()) {
+      if (tab.isCollabTab || tab.hasPage) summaries.push(tab.summary());
+    }
+    return summaries;
+  }
+
+  /** Create or fetch a collaborative tab while enforcing MAX_TABS protection invariants. */
+  createOrGetTab(
+    key: string,
+    tabInit?: Pick<
+      SidebarBrowserTabOptions,
+      "collabTab" | "createdByAgent" | "boundThreadId" | "boundAgentLabel" | "originHostId"
+    >,
+  ): SidebarBrowserTab | undefined {
+    const existing = this.tabs.get(key);
+    if (existing !== undefined) {
+      if (tabInit?.collabTab) {
+        existing.bindCollab({
+          ...(tabInit.boundThreadId === undefined ? {} : { threadId: tabInit.boundThreadId }),
+          ...(tabInit.boundAgentLabel === undefined ? {} : { agentLabel: tabInit.boundAgentLabel }),
+          ...(tabInit.originHostId === undefined ? {} : { originHostId: tabInit.originHostId }),
+        });
+      }
+      return existing;
+    }
+    return this.createTab(key, tabInit);
+  }
+
+  /** Execute `takeover` or `handback` on a tab via RPC/chat controls. */
+  controlTab(
+    tabKey: string,
+    action: SidebarBrowserControlAction,
+  ): SidebarBrowserControlState | undefined {
+    const tab = this.tabs.get(tabKey);
+    if (tab === undefined) return undefined;
+    return action === "takeover" ? tab.takeover("manual_button") : tab.handback();
+  }
+
+  /** Close and remove one tab explicitly. */
+  async closeTab(tabKey: string): Promise<boolean> {
+    const tab = this.tabs.get(tabKey);
+    if (tab === undefined) return false;
+    this.tabs.delete(tabKey);
+    await tab.close();
+    this.emitCollabChanged();
+    return true;
+  }
+
+  /**
+   * Close temporary tabs created by a finished/archived Thread when no viewers are attached.
+   * User-opened tabs (`createdByAgent === false`) are never closed automatically.
+   */
+  async cleanupThreadTabs(threadId: string): Promise<string[]> {
+    const closedKeys: string[] = [];
+    for (const tab of [...this.tabs.values()]) {
+      const meta = tab.collabMeta;
+      if (meta.createdByAgent && meta.boundThreadId === threadId && tab.viewerCount === 0) {
+        this.tabs.delete(tab.key);
+        await tab.close();
+        closedKeys.push(tab.key);
+      }
+    }
+    if (closedKeys.length > 0) this.emitCollabChanged();
+    return closedKeys;
+  }
+
+  /** Run one lifecycle sweep immediately (also used in deterministic tests). */
+  async sweepNow(): Promise<void> {
+    await this.sweep();
   }
 
   /** Admit a same-origin upgrade and route it using the same tab key. */
@@ -114,11 +225,22 @@ export class SidebarBrowser {
   }
 
   private tab(key: string): SidebarBrowserTab | undefined {
-    let tab = this.tabs.get(key);
-    if (tab !== undefined) return tab;
+    const existing = this.tabs.get(key);
+    if (existing !== undefined) return existing;
+    return this.createTab(key);
+  }
+
+  private createTab(
+    key: string,
+    tabInit?: Pick<
+      SidebarBrowserTabOptions,
+      "collabTab" | "createdByAgent" | "boundThreadId" | "boundAgentLabel" | "originHostId"
+    >,
+  ): SidebarBrowserTab | undefined {
+    const now = this.nowFn();
     if (this.tabs.size >= MAX_TABS) {
       const oldest = [...this.tabs.values()]
-        .filter((candidate) => candidate.detachedAt !== undefined)
+        .filter((candidate) => candidate.detachedAt !== undefined && !candidate.isProtected(now))
         .sort((a, b) => (a.detachedAt ?? 0) - (b.detachedAt ?? 0))[0];
       if (oldest !== undefined) {
         this.tabs.delete(oldest.key);
@@ -126,9 +248,34 @@ export class SidebarBrowser {
       }
     }
     if (this.tabs.size >= MAX_TABS) return undefined;
-    tab = new SidebarBrowserTab(key, () => this.browser(), this.quality, this.frameTotals.add);
+    const tab = new SidebarBrowserTab(
+      key,
+      () => this.browser(),
+      this.quality,
+      this.frameTotals.add,
+      {
+        ...tabInit,
+        artifactsDirectory: join(this.artifactsRoot, sanitizeTabArtifactSegment(key)),
+        onCollabChange: () => this.emitCollabChanged(),
+        getDefaultUserAgent: () => this.userAgent,
+        now: this.nowFn,
+      },
+    );
     this.tabs.set(key, tab);
+    if (tab.isCollabTab) this.emitCollabChanged();
     return tab;
+  }
+
+  private emitCollabChanged(): void {
+    if (this.collabListeners.size === 0) return;
+    const summaries = this.listCollabTabSummaries();
+    for (const listener of this.collabListeners) {
+      try {
+        listener(summaries);
+      } catch {
+        // Isolate subscriber failures.
+      }
+    }
   }
 
   private browser(): Promise<BrowserContext> {
@@ -179,14 +326,18 @@ export class SidebarBrowser {
       this.alive.delete(socket);
       socket.ping();
     }
-    const now = Date.now();
-    for (const tab of this.tabs.values()) {
+    const now = this.nowFn();
+    let collabChanged = false;
+    for (const tab of [...this.tabs.values()]) {
       if (tab.detachedAt === undefined) continue;
+      if (tab.isProtected(now)) continue;
       if (!tab.hasPage || now - tab.detachedAt > DETACHED_TAB_MS) {
         this.tabs.delete(tab.key);
+        if (tab.isCollabTab) collabChanged = true;
         await tab.close();
       }
     }
+    if (collabChanged) this.emitCollabChanged();
     if (this.tabs.size > 0 || this.context === undefined) this.idleSince = now;
     else if (now - this.idleSince > IDLE_BROWSER_MS) await this.stopBrowser();
   }

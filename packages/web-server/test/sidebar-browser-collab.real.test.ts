@@ -1,0 +1,1058 @@
+import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import {
+  createServer,
+  request as httpRequest,
+  type IncomingMessage,
+  type ServerResponse,
+} from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, before, describe, it } from "node:test";
+import { WebSocket } from "ws";
+import {
+  SIDEBAR_BROWSER_BRIDGE_ROUTE,
+  type SidebarBrowserActionObservation,
+  type SidebarBrowserBridgeResponse,
+} from "@codexhost/shared-contracts";
+import {
+  SIDEBAR_BROWSER_COLLAB_CHANGED_EVENT,
+  SIDEBAR_BROWSER_COLLAB_LIST_METHOD,
+  SIDEBAR_BROWSER_CONTROL_METHOD,
+  SIDEBAR_BROWSER_PATH,
+  SIDEBAR_BROWSER_TAB_PARAM,
+  type SidebarBrowserControlState,
+  type SidebarBrowserServerMessage,
+} from "@codexhost/shared-contracts/sidebar-browser";
+import { RequestTrust } from "../src/request-trust.ts";
+import { SidebarBrowser } from "../src/sidebar-browser.ts";
+import { SidebarBrowserCollabController } from "../src/sidebar-browser-collab.ts";
+import {
+  registerSidebarBrowserCollabRpc,
+  startSidebarBrowserBridge,
+} from "../src/sidebar-browser-bridge.ts";
+import type {
+  ForwardBindingResult,
+  PeerPortForwardClient,
+  PeerPortForwardEndpoint,
+} from "../src/peer-port-forward-client.ts";
+
+function asRecord(value: unknown): Record<string, unknown> {
+  assert.ok(typeof value === "object" && value !== null && !Array.isArray(value));
+  return value as Record<string, unknown>;
+}
+
+function extractRef(snapshotText: string, pattern: RegExp): string {
+  const line = snapshotText.split("\n").find((l) => pattern.test(l));
+  assert.ok(line, `Expected line matching ${pattern} in snapshot:\n${snapshotText}`);
+  const match = /ref=([a-z0-9]+)/iu.exec(line);
+  assert.ok(match?.[1], `Expected ref= in line: ${line}`);
+  return match[1];
+}
+
+async function waitForCondition(
+  predicate: () => boolean,
+  timeoutMs = 5_000,
+  intervalMs = 20,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await new Promise((r) => setTimeout(r, intervalMs));
+  }
+  assert.fail(`Condition was not satisfied within ${timeoutMs}ms`);
+}
+
+function startTestFixtureServer(): Promise<{
+  baseUrl: string;
+  port: number;
+  close(): Promise<void>;
+}> {
+  const server = createServer((req: IncomingMessage, res: ServerResponse) => {
+    const pathname = (req.url ?? "/").split("?")[0];
+    if (pathname === "/same-page") {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(`<!doctype html>
+<html><head><title>Same Page</title></head><body>
+  <h1>Shared URL Page</h1>
+  <button id="hit" onclick="window.__clicks = (window.__clicks || 0) + 1; document.getElementById('count').textContent = String(window.__clicks);">Hit Me</button>
+  <span id="count">0</span>
+  <script>window.__clicks = 0;</script>
+</body></html>`);
+      return;
+    }
+
+    if (pathname === "/takeover") {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(`<!doctype html>
+<html><head><title>Takeover Lab</title></head><body style="margin:0;padding:24px;">
+  <div id="hit-area" style="width:200px;height:60px;background:#eee;" onmousedown="window.__userDown = (window.__userDown || 0) + 1;">User Area</div>
+  <button id="submit-btn" disabled onclick="window.__submitCount = (window.__submitCount || 0) + 1;">Submit Order</button>
+  <button id="step2-btn" onclick="window.__step2Count = (window.__step2Count || 0) + 1;">Step Two</button>
+  <script>
+    window.__submitCount = 0;
+    window.__step2Count = 0;
+    window.__userDown = 0;
+  </script>
+</body></html>`);
+      return;
+    }
+
+    if (pathname === "/save-503") {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(`<!doctype html>
+<html><head><title>Save 503 Test</title></head><body>
+  <h1>Editor</h1>
+  <p>Document item 1</p>
+  <p>Document item 2</p>
+  <p>Document item 3</p>
+  <p>Document item 4</p>
+  <p>Document item 5</p>
+  <button id="save-btn">Save</button>
+  <div id="status" role="alert"></div>
+  <script>
+    document.getElementById("save-btn").addEventListener("click", async () => {
+      const resp = await fetch("/api/save", { method: "POST", body: JSON.stringify({ title: "doc" }) });
+      if (!resp.ok) {
+        document.getElementById("status").textContent = "Save failed";
+        console.error("save failed");
+      }
+    });
+  </script>
+</body></html>`);
+      return;
+    }
+
+    if (pathname === "/api/save" && req.method === "POST") {
+      setTimeout(() => {
+        res.writeHead(503, { "content-type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify({ error: "db down" }));
+      }, 200);
+      return;
+    }
+
+    if (pathname === "/extras") {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(`<!doctype html>
+<html><head><title>Extras Page</title><style>
+  body { background: #1e3a8a; color: #ffffff; font-family: sans-serif; padding: 20px; }
+  .sr-only { position: absolute; width: 1px; height: 1px; opacity: 0; overflow: hidden; }
+  #modal { position: fixed; inset: 40px; background: #fff; color: #111; padding: 16px; border: 2px solid #111; }
+</style></head><body>
+  <h1>Background Heading</h1>
+  <button id="bg-btn">Background Action</button>
+  <div>
+    <input id="agree-cb" type="checkbox" class="sr-only" />
+    <label for="agree-cb" style="display:inline-block;padding:8px 12px;background:#334155;">Accept Terms</label>
+  </div>
+  <div>
+    <input id="orphan-cb" type="checkbox" class="sr-only" />
+  </div>
+  <div id="modal" role="dialog" aria-modal="true" aria-label="Cookie Consent">
+    <h2>Cookie Preferences</h2>
+    <button id="accept-cookies" onclick="document.getElementById('modal').remove();">Accept All</button>
+  </div>
+  <script>
+    console.warn("first-open-warning");
+  </script>
+</body></html>`);
+      return;
+    }
+
+    if (pathname === "/page-error") {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(`<!doctype html>
+<html><head><title>Page Error</title></head><body>
+  <h1>Second Navigation</h1>
+  <script>
+    console.error("second-open-console-error");
+    setTimeout(() => { throw new Error("uncaught-boom"); }, 30);
+  </script>
+</body></html>`);
+      return;
+    }
+
+    res.writeHead(404).end("not found");
+  });
+
+  return new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const addr = server.address() as AddressInfo;
+      resolve({
+        baseUrl: `http://127.0.0.1:${addr.port}`,
+        port: addr.port,
+        close: () =>
+          new Promise<void>((resClose) => {
+            server.closeAllConnections();
+            server.close(() => resClose());
+          }),
+      });
+    });
+  });
+}
+
+describe("SidebarBrowser collaborative engine real Chrome regressions", () => {
+  let rootDir: string;
+  let fixture: { baseUrl: string; port: number; close(): Promise<void> };
+  let browser: SidebarBrowser;
+  let controller: SidebarBrowserCollabController;
+  let wsServer: ReturnType<typeof createServer>;
+  let wsPort: number;
+
+  before(async () => {
+    rootDir = await mkdtemp(join(tmpdir(), "codexhost-sb-real-"));
+    fixture = await startTestFixtureServer();
+    browser = new SidebarBrowser({
+      profileDirectory: join(rootDir, "profile"),
+      artifactsDirectory: join(rootDir, "artifacts"),
+    });
+    controller = new SidebarBrowserCollabController({ browser });
+
+    const trust = new RequestTrust(undefined);
+    wsServer = createServer((_req, res) => {
+      res.writeHead(404).end();
+    });
+    wsServer.on("upgrade", (req, socket, head) => {
+      browser.upgrade(req, socket, head, trust);
+    });
+    await new Promise<void>((resolve, reject) => {
+      wsServer.once("error", reject);
+      wsServer.listen(0, "127.0.0.1", () => resolve());
+    });
+    wsPort = (wsServer.address() as AddressInfo).port;
+  });
+
+  after(async () => {
+    await browser?.close();
+    if (wsServer) {
+      await new Promise<void>((resolve) => {
+        wsServer.closeAllConnections();
+        wsServer.close(() => resolve());
+      });
+    }
+    await fixture?.close();
+    if (rootDir) await rm(rootDir, { recursive: true, force: true });
+  });
+
+  it("R1: closing one of two same-URL tabs causes 0 cross-tab misclicks and returns TAB_CLOSED", async () => {
+    const openA = await controller.execute({
+      callerThreadId: "thread-r1",
+      agentLabel: "TestAgent",
+      command: "open",
+      params: { url: `${fixture.baseUrl}/same-page`, newTab: true },
+    });
+    assert.equal(openA.ok, true);
+    const valA = asRecord(openA.value);
+    const tabKeyA = String(valA.tabKey);
+
+    const openB = await controller.execute({
+      callerThreadId: "thread-r1",
+      agentLabel: "TestAgent",
+      command: "open",
+      params: { url: `${fixture.baseUrl}/same-page`, newTab: true },
+    });
+    assert.equal(openB.ok, true);
+    const valB = asRecord(openB.value);
+    const tabKeyB = String(valB.tabKey);
+    assert.notEqual(tabKeyA, tabKeyB);
+
+    const snapB = await controller.execute({
+      callerThreadId: "thread-r1",
+      command: "snapshot",
+      params: { tabKey: tabKeyB },
+    });
+    assert.equal(snapB.ok, true);
+    const hitRef = extractRef(String(asRecord(asRecord(snapB.value).snapshot).text), /Hit Me/u);
+
+    const clickB = await controller.execute({
+      callerThreadId: "thread-r1",
+      command: "run",
+      params: { tabKey: tabKeyB, steps: [{ action: "click", ref: hitRef }] },
+    });
+    assert.equal(clickB.ok, true);
+
+    const tabA = browser.getTab(tabKeyA);
+    const tabB = browser.getTab(tabKeyB);
+    assert.ok(tabA?.currentPage && tabB?.currentPage);
+    const countA1 = await tabA.currentPage.evaluate(
+      () => (window as unknown as { __clicks: number }).__clicks,
+    );
+    const countB1 = await tabB.currentPage.evaluate(
+      () => (window as unknown as { __clicks: number }).__clicks,
+    );
+    assert.equal(countB1, 1);
+    assert.equal(countA1, 0);
+
+    // Close B's real Playwright Page directly; subsequent commands on tabKeyB must NOT jump to A.
+    await tabB.currentPage.close();
+
+    const clickAfterClose = await controller.execute({
+      callerThreadId: "thread-r1",
+      command: "run",
+      params: { tabKey: tabKeyB, steps: [{ action: "click", ref: hitRef }] },
+    });
+    assert.equal(clickAfterClose.ok, false);
+    assert.equal(clickAfterClose.error.code, "TAB_CLOSED");
+    assert.ok(Array.isArray(clickAfterClose.error.details?.aliveTabs));
+
+    const countA2 = await tabA.currentPage.evaluate(
+      () => (window as unknown as { __clicks: number }).__clicks,
+    );
+    assert.equal(countA2, 0, "Page A must receive strictly 0 clicks after Page B closes");
+
+    await controller.execute({
+      callerThreadId: "thread-r1",
+      command: "close",
+      params: { tabKey: tabKeyA },
+    });
+  });
+
+  it("R2: human takeover via WS mouse-down and control:takeover aborts with 0 extra clicks and enforces handoff", async () => {
+    const rpcHandlers = new Map<string, (args: Record<string, unknown>) => unknown>();
+    const rpc = {
+      register(method: string, handler: (args: Record<string, unknown>) => unknown) {
+        rpcHandlers.set(method, handler);
+      },
+      dispatch(method: string, payload: { args?: Record<string, unknown> }) {
+        const handler = rpcHandlers.get(method);
+        assert.ok(handler, `Missing RPC handler for ${method}`);
+        return { ok: true, value: handler(payload.args ?? {}) };
+      },
+    };
+    const emittedCollabEvents: unknown[] = [];
+    const events = {
+      emit(event: string, ...args: unknown[]) {
+        if (event === SIDEBAR_BROWSER_COLLAB_CHANGED_EVENT) emittedCollabEvents.push(args[0]);
+      },
+    };
+    const stopRpc = registerSidebarBrowserCollabRpc(rpc, events, browser);
+
+    try {
+      const opened = await controller.execute({
+        callerThreadId: "thread-r2",
+        agentLabel: "Designer",
+        command: "open",
+        params: { url: `${fixture.baseUrl}/takeover`, newTab: true },
+      });
+      assert.equal(opened.ok, true);
+      const tabKey = String(asRecord(opened.value).tabKey);
+      const tab = browser.getTab(tabKey);
+      assert.ok(tab?.currentPage);
+
+      const snap = await controller.execute({
+        callerThreadId: "thread-r2",
+        command: "snapshot",
+        params: { tabKey },
+      });
+      assert.equal(snap.ok, true);
+      const snapText = String(asRecord(asRecord(snap.value).snapshot).text);
+      const submitRef = extractRef(snapText, /Submit Order/u);
+      const step2Ref = extractRef(snapText, /Step Two/u);
+
+      const controlStates: SidebarBrowserControlState[] = [];
+      const ws = new WebSocket(
+        `ws://127.0.0.1:${wsPort}${SIDEBAR_BROWSER_PATH}?${SIDEBAR_BROWSER_TAB_PARAM}=${encodeURIComponent(tabKey)}`,
+        { origin: `http://127.0.0.1:${wsPort}` },
+      );
+      await new Promise<void>((resolve, reject) => {
+        ws.once("open", () => resolve());
+        ws.once("error", reject);
+      });
+      ws.on("message", (data, isBinary) => {
+        if (isBinary) return;
+        const msg = JSON.parse(String(data)) as SidebarBrowserServerMessage;
+        if (msg.type === "control-state") controlStates.push(msg);
+      });
+
+      try {
+        await waitForCondition(() => controlStates.length >= 1);
+
+        // Start a 2-step run where step 1 waits on a disabled button.
+        const pendingRun = controller.execute({
+          callerThreadId: "thread-r2",
+          agentLabel: "Designer",
+          command: "run",
+          params: {
+            tabKey,
+            steps: [
+              { action: "click", ref: submitRef, label: "Click Submit", timeoutMs: 8_000 },
+              { action: "click", ref: step2Ref, label: "Click Step Two" },
+            ],
+          },
+        });
+
+        await waitForCondition(() =>
+          controlStates.some((s) => s.mode === "agent_driving" && s.targetRect !== undefined),
+        );
+        const drivingState = controlStates.findLast((s) => s.mode === "agent_driving");
+        assert.ok(drivingState && drivingState.mode === "agent_driving");
+        assert.ok(drivingState.targetRect && drivingState.targetRect.width > 0);
+        assert.ok(drivingState.targetRect.viewportWidth > 0);
+
+        // Benign pointer move without buttons held must NOT trigger takeover.
+        ws.send(
+          JSON.stringify({
+            type: "mouse",
+            action: "move",
+            x: 30,
+            y: 30,
+            button: "none",
+            clickCount: 0,
+          }),
+        );
+        await new Promise((r) => setTimeout(r, 80));
+        assert.equal(tab.controlMode, "agent_driving");
+
+        // Human mouse down immediately triggers synchronous takeover.
+        ws.send(
+          JSON.stringify({
+            type: "mouse",
+            action: "down",
+            x: 40,
+            y: 40,
+            button: "left",
+            clickCount: 1,
+          }),
+        );
+
+        const runResult = await pendingRun;
+        assert.equal(runResult.ok, false);
+        assert.equal(runResult.error.code, "USER_TOOK_OVER");
+        assert.equal(runResult.error.details?.completedSteps, 0);
+
+        await waitForCondition(() => controlStates.at(-1)?.mode === "user_control");
+        const takeoverState = controlStates.at(-1);
+        assert.ok(takeoverState && takeoverState.mode === "user_control");
+        assert.equal(takeoverState.reason, "pointer_input");
+
+        // Enable the disabled button and wait 500ms; strictly 0 post-takeover clicks allowed.
+        await tab.currentPage.evaluate(() => {
+          const btn = document.getElementById("submit-btn") as HTMLButtonElement;
+          btn.disabled = false;
+        });
+        await new Promise((r) => setTimeout(r, 500));
+        const countsAfterMouseTakeover = await tab.currentPage.evaluate(() => ({
+          submit: (window as unknown as { __submitCount: number }).__submitCount,
+          step2: (window as unknown as { __step2Count: number }).__step2Count,
+        }));
+        assert.equal(countsAfterMouseTakeover.submit, 0);
+        assert.equal(countsAfterMouseTakeover.step2, 0);
+
+        // Agent write command while user is in control returns USER_IN_CONTROL.
+        const blockedRun = await controller.execute({
+          callerThreadId: "thread-r2",
+          command: "run",
+          params: { tabKey, steps: [{ action: "click", ref: step2Ref }] },
+        });
+        assert.equal(blockedRun.ok, false);
+        assert.equal(blockedRun.error.code, "USER_IN_CONTROL");
+
+        // Handback via WebSocket transitions immediately to idle.
+        ws.send(JSON.stringify({ type: "control", action: "handback" }));
+        await waitForCondition(() => controlStates.at(-1)?.mode === "idle");
+
+        // Using pre-handoff ref returns STALE_AFTER_HANDOFF.
+        const staleRun = await controller.execute({
+          callerThreadId: "thread-r2",
+          command: "run",
+          params: { tabKey, steps: [{ action: "click", ref: submitRef }] },
+        });
+        assert.equal(staleRun.ok, false);
+        assert.equal(staleRun.error.code, "STALE_AFTER_HANDOFF");
+
+        // Subcase B: fresh snapshot + explicit `control: takeover` + RPC handback & collab list.
+        await tab.currentPage.evaluate(() => {
+          const btn = document.getElementById("submit-btn") as HTMLButtonElement;
+          btn.disabled = true;
+        });
+        const freshSnap = await controller.execute({
+          callerThreadId: "thread-r2",
+          command: "snapshot",
+          params: { tabKey },
+        });
+        assert.equal(freshSnap.ok, true);
+        const freshSubmitRef = extractRef(
+          String(asRecord(asRecord(freshSnap.value).snapshot).text),
+          /Submit Order/u,
+        );
+
+        const secondRun = controller.execute({
+          callerThreadId: "thread-r2",
+          agentLabel: "Designer",
+          command: "run",
+          params: {
+            tabKey,
+            steps: [{ action: "click", ref: freshSubmitRef, timeoutMs: 8_000 }],
+          },
+        });
+        await waitForCondition(() => tab.controlMode === "agent_driving");
+        ws.send(JSON.stringify({ type: "control", action: "takeover" }));
+
+        const secondResult = await secondRun;
+        assert.equal(secondResult.ok, false);
+        assert.equal(secondResult.error.code, "USER_TOOK_OVER");
+
+        await tab.currentPage.evaluate(() => {
+          const btn = document.getElementById("submit-btn") as HTMLButtonElement;
+          btn.disabled = false;
+        });
+        await new Promise((r) => setTimeout(r, 400));
+        const submitCountFinal = await tab.currentPage.evaluate(
+          () => (window as unknown as { __submitCount: number }).__submitCount,
+        );
+        assert.equal(submitCountFinal, 0);
+
+        const listRes = await rpc.dispatch(SIDEBAR_BROWSER_COLLAB_LIST_METHOD, {});
+        assert.equal(listRes.ok, true);
+        assert.ok(Array.isArray(asRecord(listRes.value).tabs));
+
+        const handbackRpc = await rpc.dispatch(SIDEBAR_BROWSER_CONTROL_METHOD, {
+          args: { tabKey, action: "handback" },
+        });
+        assert.equal(handbackRpc.ok, true);
+        assert.equal(tab.controlMode, "idle");
+        assert.ok(emittedCollabEvents.length > 0);
+      } finally {
+        ws.close();
+      }
+
+      await controller.execute({
+        callerThreadId: "thread-r2",
+        command: "close",
+        params: { tabKey },
+      });
+    } finally {
+      stopRpc();
+    }
+  });
+
+  it("R3: Save returning delayed 503 sets hasErrors, captures bodyPreview + consoleErrors + delta snapshot", async () => {
+    const opened = await controller.execute({
+      callerThreadId: "thread-r3",
+      agentLabel: "DevAgent",
+      command: "open",
+      params: { url: `${fixture.baseUrl}/save-503`, newTab: true },
+    });
+    assert.equal(opened.ok, true);
+    const tabKey = String(asRecord(opened.value).tabKey);
+
+    const snap = await controller.execute({
+      callerThreadId: "thread-r3",
+      command: "snapshot",
+      params: { tabKey },
+    });
+    assert.equal(snap.ok, true);
+    const saveRef = extractRef(String(asRecord(asRecord(snap.value).snapshot).text), /Save/u);
+
+    const runRes = await controller.execute({
+      callerThreadId: "thread-r3",
+      agentLabel: "DevAgent",
+      command: "run",
+      params: {
+        tabKey,
+        steps: [{ action: "click", ref: saveRef, label: "Click Save" }],
+      },
+    });
+    assert.equal(runRes.ok, true);
+    const runVal = asRecord(runRes.value);
+    assert.equal(runVal.actionExecuted, true);
+
+    const obs = runVal.observation as SidebarBrowserActionObservation;
+    assert.equal(obs.settled, true);
+    assert.equal(obs.hasErrors, true);
+
+    const failedSave = obs.failedRequests.find(
+      (item) => item.method === "POST" && item.url.includes("/api/save"),
+    );
+    assert.ok(
+      failedSave,
+      `Expected failed POST /api/save in ${JSON.stringify(obs.failedRequests)}`,
+    );
+    assert.equal(failedSave.status, 503);
+    assert.equal(failedSave.kind, "httpError");
+    assert.ok(failedSave.bodyPreview?.includes("db down"));
+
+    assert.ok(
+      obs.consoleErrors.some((msg) => msg.includes("save failed")),
+      `Expected console error "save failed" in ${JSON.stringify(obs.consoleErrors)}`,
+    );
+    assert.equal(obs.snapshot.mode, "delta");
+    assert.ok(
+      obs.snapshot.text.includes("Save failed"),
+      `Expected "Save failed" in delta snapshot:\n${obs.snapshot.text}`,
+    );
+
+    await controller.execute({
+      callerThreadId: "thread-r3",
+      command: "close",
+      params: { tabKey },
+    });
+  });
+
+  it("R4: active collab tab survives >5m detached sweep and user-opened tabs are protected from close/cleanup", async () => {
+    const r4Dir = await mkdtemp(join(tmpdir(), "codexhost-sb-r4-"));
+    let fakeNow = 1_700_000_000_000;
+    const clockBrowser = new SidebarBrowser({
+      profileDirectory: join(r4Dir, "profile"),
+      artifactsDirectory: join(r4Dir, "artifacts"),
+      now: () => fakeNow,
+    });
+    const clockController = new SidebarBrowserCollabController({ browser: clockBrowser });
+
+    try {
+      const opened = await clockController.execute({
+        callerThreadId: "thread-r4",
+        agentLabel: "AgentR4",
+        command: "open",
+        params: { url: `${fixture.baseUrl}/same-page`, newTab: true },
+      });
+      assert.equal(opened.ok, true);
+      const collabTabKey = String(asRecord(opened.value).tabKey);
+
+      // Create a user-opened tab (`createdByAgent: false`).
+      const userTab = clockBrowser.createOrGetTab("user-tab-1", {
+        collabTab: false,
+        createdByAgent: false,
+      });
+      assert.ok(userTab);
+      await userTab.ensurePage();
+      await userTab.currentPage!.goto(`${fixture.baseUrl}/same-page`);
+
+      // Advance clock by 6 minutes (> 5 min DETACHED_TAB_MS, < 30 min lease) and sweep.
+      fakeNow += 6 * 60_000;
+      await clockBrowser.sweepNow();
+
+      assert.ok(
+        clockBrowser.getTab(collabTabKey)?.currentPage,
+        "Collab tab within 30m lease must be exempt from 5m detached sweep",
+      );
+      const statusAfter6m = await clockController.execute({
+        callerThreadId: "thread-r4",
+        command: "status",
+        params: { tabKey: collabTabKey },
+      });
+      assert.equal(statusAfter6m.ok, true);
+
+      // Re-create a user tab to verify user tab protection against `close` without `force: true`.
+      const protectedUserTab = clockBrowser.createOrGetTab("user-tab-2", {
+        collabTab: false,
+        createdByAgent: false,
+      });
+      assert.ok(protectedUserTab);
+      await protectedUserTab.ensurePage();
+
+      const refuseClose = await clockController.execute({
+        callerThreadId: "thread-r4",
+        command: "close",
+        params: { tabKey: "user-tab-2" },
+      });
+      assert.equal(refuseClose.ok, false);
+      assert.equal(refuseClose.error.code, "ACTION_FAILED");
+      assert.ok(clockBrowser.getTab("user-tab-2"));
+
+      // Thread cleanup closes agent-created tabs without viewers, never user-opened tabs.
+      const cleaned = await clockBrowser.cleanupThreadTabs("thread-r4");
+      assert.deepEqual(cleaned, [collabTabKey]);
+      assert.equal(clockBrowser.getTab(collabTabKey), undefined);
+      assert.ok(clockBrowser.getTab("user-tab-2"));
+    } finally {
+      await clockBrowser.close();
+      await rm(r4Dir, { recursive: true, force: true });
+    }
+  });
+
+  it("R5: remote Peer localhost never falls back to Hub localhost on offline/forward failure and uses forwarded port when connected", async () => {
+    let hubLocalHits = 0;
+    const hubLocalServer = createServer((_req, res) => {
+      hubLocalHits += 1;
+      res.writeHead(200, { "content-type": "text/html" }).end("<h1>Hub Local Secret</h1>");
+    });
+    await new Promise<void>((resolve, reject) => {
+      hubLocalServer.once("error", reject);
+      hubLocalServer.listen(0, "127.0.0.1", () => resolve());
+    });
+    const hubPort = (hubLocalServer.address() as AddressInfo).port;
+
+    let remoteForwardedHits = 0;
+    const remoteTargetServer = createServer((_req, res) => {
+      remoteForwardedHits += 1;
+      res
+        .writeHead(200, { "content-type": "text/html; charset=utf-8" })
+        .end(
+          "<html><head><title>Remote Peer App</title></head><body><h1>From Peer</h1></body></html>",
+        );
+    });
+    await new Promise<void>((resolve, reject) => {
+      remoteTargetServer.once("error", reject);
+      remoteTargetServer.listen(0, "127.0.0.1", () => resolve());
+    });
+    const forwardedPort = (remoteTargetServer.address() as AddressInfo).port;
+
+    try {
+      let forwardShouldFail = false;
+      const peers = new Map<string, PeerPortForwardEndpoint>([
+        [
+          "remote-peer:offline-1",
+          {
+            hostId: "remote-peer:offline-1",
+            state: "disconnected",
+            manifest: { capabilities: { portForward: 1 } },
+          } as unknown as PeerPortForwardEndpoint,
+        ],
+        [
+          "remote-peer:online-1",
+          {
+            hostId: "remote-peer:online-1",
+            state: "connected",
+            manifest: { capabilities: { portForward: 1 } },
+          } as unknown as PeerPortForwardEndpoint,
+        ],
+      ]);
+
+      const mockForwardClient = {
+        ensureForward: async (): Promise<ForwardBindingResult> => {
+          if (forwardShouldFail) throw new Error("tunnel closed");
+          return { localPort: forwardedPort, remotePort: hubPort, remapped: true };
+        },
+      } as unknown as PeerPortForwardClient;
+
+      const remoteController = new SidebarBrowserCollabController({
+        browser,
+        getPeerClient: (hostId) => peers.get(hostId),
+        forwardClient: mockForwardClient,
+      });
+
+      // Case 1: Peer offline -> PEER_OFFLINE, 0 hits to Hub localhost.
+      const offlineRes = await remoteController.execute({
+        callerThreadId: "thread-r5",
+        originHostId: "remote-peer:offline-1",
+        command: "open",
+        params: { url: `http://localhost:${hubPort}/app`, newTab: true },
+      });
+      assert.equal(offlineRes.ok, false);
+      assert.equal(offlineRes.error.code, "PEER_OFFLINE");
+      assert.equal(hubLocalHits, 0);
+
+      // Case 2: Forward error -> FORWARD_FAILED, 0 hits to Hub localhost.
+      forwardShouldFail = true;
+      const failRes = await remoteController.execute({
+        callerThreadId: "thread-r5",
+        originHostId: "remote-peer:online-1",
+        command: "open",
+        params: { url: `http://127.0.0.1:${hubPort}/app`, newTab: true },
+      });
+      assert.equal(failRes.ok, false);
+      assert.equal(failRes.error.code, "FORWARD_FAILED");
+      assert.equal(hubLocalHits, 0);
+
+      // Case 3: Forward succeeds -> routes to forwarded port, restores displayUrl, Hub stays at 0 hits.
+      forwardShouldFail = false;
+      const okRes = await remoteController.execute({
+        callerThreadId: "thread-r5",
+        originHostId: "remote-peer:online-1",
+        command: "open",
+        params: { url: `http://localhost:${hubPort}/app`, newTab: true },
+      });
+      assert.equal(okRes.ok, true);
+      const val = asRecord(okRes.value);
+      assert.equal(val.forwardScope, "remote");
+      assert.equal(val.url, `http://localhost:${hubPort}/app`);
+      assert.ok(String(val.actualUrl).includes(`127.0.0.1:${forwardedPort}`));
+      assert.equal(val.title, "Remote Peer App");
+      assert.ok(remoteForwardedHits >= 1);
+      assert.equal(hubLocalHits, 0);
+
+      // Remote screenshot includes inlineFile base64 payload.
+      const shotRes = await remoteController.execute({
+        callerThreadId: "thread-r5",
+        originHostId: "remote-peer:online-1",
+        command: "screenshot",
+        params: { tabKey: String(val.tabKey) },
+      });
+      assert.equal(shotRes.ok, true);
+      assert.ok(shotRes.inlineFile);
+      assert.equal(shotRes.inlineFile.encoding, "base64");
+      assert.ok(shotRes.inlineFile.content.length > 100);
+
+      await remoteController.execute({
+        callerThreadId: "thread-r5",
+        command: "close",
+        params: { tabKey: String(val.tabKey) },
+      });
+    } finally {
+      await new Promise<void>((r) => {
+        hubLocalServer.closeAllConnections();
+        hubLocalServer.close(() => r());
+      });
+      await new Promise<void>((r) => {
+        remoteTargetServer.closeAllConnections();
+        remoteTargetServer.close(() => r());
+      });
+    }
+  });
+
+  it("extras: modalScoped, hidden checkbox/label tolerance, --device phone stable screenshot, --since-open logs, and run-code sandbox", async () => {
+    const opened = await controller.execute({
+      callerThreadId: "thread-extras",
+      agentLabel: "QA",
+      command: "open",
+      params: {
+        url: `${fixture.baseUrl}/extras`,
+        newTab: true,
+        device: "phone",
+      },
+    });
+    assert.equal(opened.ok, true);
+    const openVal = asRecord(opened.value);
+    const tabKey = String(openVal.tabKey);
+    assert.equal(openVal.device, "phone");
+    assert.deepEqual(openVal.viewport, { width: 390, height: 844 });
+
+    // Modal-scoped default snapshot focuses on Cookie Consent dialog and hides Background Action.
+    const modalSnap = await controller.execute({
+      callerThreadId: "thread-extras",
+      command: "snapshot",
+      params: { tabKey },
+    });
+    assert.equal(modalSnap.ok, true);
+    const modalVal = asRecord(modalSnap.value);
+    const modalText = String(asRecord(modalVal.snapshot).text);
+    assert.equal(modalVal.modalScoped, true);
+    assert.ok(modalText.startsWith("[modal-scoped: use --full for background]"));
+    assert.ok(modalText.includes("Accept All"));
+    assert.ok(!modalText.includes("Background Action"));
+
+    // `--full` reveals background controls.
+    const fullSnap = await controller.execute({
+      callerThreadId: "thread-extras",
+      command: "snapshot",
+      params: { tabKey, full: true },
+    });
+    assert.equal(fullSnap.ok, true);
+    assert.equal(asRecord(fullSnap.value).modalScoped, false);
+    assert.ok(
+      String(asRecord(asRecord(fullSnap.value).snapshot).text).includes("Background Action"),
+    );
+
+    // Dismiss modal first, then exercise hidden checkbox with visible label + orphan hidden checkbox.
+    const acceptRef = extractRef(modalText, /Accept All/u);
+    const dismissRes = await controller.execute({
+      callerThreadId: "thread-extras",
+      command: "run",
+      params: { tabKey, steps: [{ action: "click", ref: acceptRef }] },
+    });
+    assert.equal(dismissRes.ok, true);
+
+    const hiddenCheckRes = await controller.execute({
+      callerThreadId: "thread-extras",
+      command: "run",
+      params: { tabKey, steps: [{ action: "click", selector: "#agree-cb" }] },
+    });
+    assert.equal(hiddenCheckRes.ok, true);
+    const isChecked = await browser
+      .getTab(tabKey)!
+      .currentPage!.evaluate(
+        () => (document.getElementById("agree-cb") as HTMLInputElement).checked,
+      );
+    assert.equal(isChecked, true);
+
+    // Orphan hidden checkbox without label fails fast instead of waiting 10s.
+    const orphanStart = Date.now();
+    const orphanRes = await controller.execute({
+      callerThreadId: "thread-extras",
+      command: "run",
+      params: { tabKey, steps: [{ action: "click", selector: "#orphan-cb" }], timeoutMs: 8_000 },
+    });
+    assert.equal(orphanRes.ok, false);
+    assert.equal(orphanRes.error.code, "ACTION_FAILED");
+    assert.ok(Date.now() - orphanStart < 3_000, "Hidden checkbox without label must fail fast");
+
+    // Phone screenshot after rAF stabilization produces a real non-empty PNG.
+    const shotRes = await controller.execute({
+      callerThreadId: "thread-extras",
+      command: "screenshot",
+      params: { tabKey },
+    });
+    assert.equal(shotRes.ok, true);
+    const shotVal = asRecord(shotRes.value);
+    const pngBytes = await readFile(String(shotVal.file));
+    assert.equal(pngBytes[0], 0x89);
+    assert.equal(pngBytes[1], 0x50);
+    assert.ok(pngBytes.byteLength > 1_000);
+    assert.ok(Number(shotVal.width) >= 390);
+
+    // `run-code` executes Playwright page operations and blocks `page.context()`.
+    const codeOk = await controller.execute({
+      callerThreadId: "thread-extras",
+      command: "run-code",
+      params: {
+        tabKey,
+        code: "async (page) => ({ title: await page.title(), w: await page.evaluate(() => innerWidth) })",
+      },
+    });
+    assert.equal(codeOk.ok, true);
+    assert.equal(asRecord(asRecord(codeOk.value).result).title, "Extras Page");
+    assert.equal(asRecord(asRecord(codeOk.value).result).w, 390);
+
+    const codeBlocked = await controller.execute({
+      callerThreadId: "thread-extras",
+      command: "run-code",
+      params: { tabKey, code: "return page.context().pages().length;" },
+    });
+    assert.equal(codeBlocked.ok, false);
+    assert.equal(codeBlocked.error.code, "ACTION_FAILED");
+
+    // Navigate to `/page-error` and verify `--since-open` filters out `/extras` warnings and captures `pageerror`.
+    const nav2 = await controller.execute({
+      callerThreadId: "thread-extras",
+      command: "open",
+      params: { tabKey, url: `${fixture.baseUrl}/page-error`, settleMs: 300 },
+    });
+    assert.equal(nav2.ok, true);
+    await new Promise((r) => setTimeout(r, 100));
+
+    const consoleSinceOpen = await controller.execute({
+      callerThreadId: "thread-extras",
+      command: "console",
+      params: { tabKey },
+    });
+    assert.equal(consoleSinceOpen.ok, true);
+    const sinceOpenItems = asRecord(consoleSinceOpen.value).items as Array<Record<string, unknown>>;
+    assert.ok(
+      sinceOpenItems.some(
+        (i) => i.source === "pageerror" && String(i.text).includes("uncaught-boom"),
+      ),
+    );
+    assert.ok(
+      sinceOpenItems.some(
+        (i) => i.level === "error" && String(i.text).includes("second-open-console-error"),
+      ),
+    );
+    assert.ok(!sinceOpenItems.some((i) => String(i.text).includes("first-open-warning")));
+
+    const consoleAll = await controller.execute({
+      callerThreadId: "thread-extras",
+      command: "console",
+      params: { tabKey, sinceOpen: false },
+    });
+    assert.equal(consoleAll.ok, true);
+    const allItems = asRecord(consoleAll.value).items as Array<Record<string, unknown>>;
+    assert.ok(allItems.some((i) => String(i.text).includes("first-open-warning")));
+
+    await browser.getTab(tabKey)?.diagnostics?.flush();
+    const logStat = await stat(String(asRecord(consoleSinceOpen.value).logFile));
+    assert.ok(logStat.size > 0);
+
+    await controller.execute({
+      callerThreadId: "thread-extras",
+      command: "close",
+      params: { tabKey },
+    });
+  });
+
+  it("bridge: enforces 0600 descriptor, Bearer token, rejects Origin header, and aborts on client disconnect", async () => {
+    const bridgeDir = await mkdtemp(join(tmpdir(), "codexhost-sb-bridge-"));
+    let abortObserved = false;
+    let commandStarted!: () => void;
+    const startedPromise = new Promise<void>((resolve) => {
+      commandStarted = resolve;
+    });
+
+    const mockController = {
+      execute: async (
+        req: { command: string },
+        signal?: AbortSignal,
+      ): Promise<SidebarBrowserBridgeResponse> => {
+        if (req.command === "tabs") {
+          return { ok: true, value: { tabs: [] } };
+        }
+        commandStarted();
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, 10_000);
+          signal?.addEventListener(
+            "abort",
+            () => {
+              clearTimeout(timer);
+              abortObserved = true;
+              resolve();
+            },
+            { once: true },
+          );
+        });
+        return { ok: false, error: { code: "ACTION_FAILED", message: "aborted" } };
+      },
+    } as unknown as SidebarBrowserCollabController;
+
+    const bridge = await startSidebarBrowserBridge({
+      controller: mockController,
+      dataDirectory: bridgeDir,
+    });
+
+    try {
+      const descStat = await stat(bridge.descriptorPath);
+      assert.equal(descStat.mode & 0o777, 0o600);
+
+      // Missing auth -> 401
+      const noAuth = await fetch(`${bridge.descriptor.endpoint}${SIDEBAR_BROWSER_BRIDGE_ROUTE}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ callerThreadId: "t1", command: "tabs" }),
+      });
+      assert.equal(noAuth.status, 401);
+
+      // Valid Bearer token + Origin header -> 401 (CSRF guard)
+      const withOrigin = await fetch(
+        `${bridge.descriptor.endpoint}${SIDEBAR_BROWSER_BRIDGE_ROUTE}`,
+        {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            authorization: `Bearer ${bridge.descriptor.token}`,
+            origin: "https://evil.example",
+          },
+          body: JSON.stringify({ callerThreadId: "t1", command: "tabs" }),
+        },
+      );
+      assert.equal(withOrigin.status, 401);
+
+      // Valid Bearer token without Origin -> 200
+      const valid = await fetch(`${bridge.descriptor.endpoint}${SIDEBAR_BROWSER_BRIDGE_ROUTE}`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${bridge.descriptor.token}`,
+        },
+        body: JSON.stringify({ callerThreadId: "t1", command: "tabs" }),
+      });
+      assert.equal(valid.status, 200);
+      const validJson = (await valid.json()) as SidebarBrowserBridgeResponse;
+      assert.equal(validJson.ok, true);
+
+      // Client disconnect triggers AbortSignal propagation.
+      const url = new URL(`${bridge.descriptor.endpoint}${SIDEBAR_BROWSER_BRIDGE_ROUTE}`);
+      const req = httpRequest({
+        hostname: url.hostname,
+        port: url.port,
+        path: url.pathname,
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${bridge.descriptor.token}`,
+        },
+      });
+      req.on("error", () => undefined);
+      req.end(JSON.stringify({ callerThreadId: "t1", command: "status" }));
+      await startedPromise;
+      req.destroy();
+
+      await waitForCondition(() => abortObserved, 3_000);
+      assert.equal(abortObserved, true);
+    } finally {
+      await bridge.close();
+      await assert.rejects(() => stat(bridge.descriptorPath));
+      await rm(bridgeDir, { recursive: true, force: true });
+    }
+  });
+});

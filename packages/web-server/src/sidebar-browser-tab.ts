@@ -6,14 +6,22 @@
  * frames instead of queueing them ahead of state.
  */
 
+import { randomUUID } from "node:crypto";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { BrowserContext, CDPSession, Page } from "playwright-core";
 import type { WebSocket } from "ws";
+import type { SidebarBrowserDevicePreset } from "@codexhost/shared-contracts";
 import {
   encodeSidebarBrowserFrameHeader,
   parseSidebarBrowserClientMessage,
   type SidebarBrowserClientMessage,
+  type SidebarBrowserCollabTabSummary,
+  type SidebarBrowserControlMode,
+  type SidebarBrowserControlState,
   type SidebarBrowserServerMessage,
   type SidebarBrowserState,
+  type SidebarBrowserTakeoverReason,
 } from "@codexhost/shared-contracts/sidebar-browser";
 
 import { SidebarBrowserDelivery } from "./sidebar-browser-delivery.ts";
@@ -30,23 +38,57 @@ import {
 } from "./sidebar-browser-input-batcher.ts";
 import { SidebarDirectFrames, type SidebarDirectFrame } from "./sidebar-browser-direct-frames.ts";
 import type { SidebarDirectSession } from "./sidebar-browser-direct.ts";
+import {
+  BrowserDiagnosticsLog,
+  sanitizeTabArtifactSegment,
+} from "./sidebar-browser-diagnostics.ts";
+import type { SnapshotMemory } from "./sidebar-browser-observe.ts";
+import {
+  SidebarBrowserTabControlState,
+  UserTakeoverError,
+  type AgentRunSession,
+  type CollabTabMetadata,
+} from "./sidebar-browser-control-state.ts";
 
 export {
   DEFAULT_SIDEBAR_BROWSER_QUALITY,
   type SidebarBrowserQuality,
 } from "./sidebar-browser-cast.ts";
+export {
+  UserTakeoverError,
+  type AgentRunSession,
+  type CollabTabMetadata,
+} from "./sidebar-browser-control-state.ts";
 
 const MAX_IN_FLIGHT_FRAMES = 2;
 /** Enough for two typical 2x PNGs; a larger PNG may use the window alone. */
 const MAX_IN_FLIGHT_BYTES = 512 * 1024;
 const NAVIGATION_TIMEOUT_MS = 30_000;
 const TITLE_POLL_MS = 1000;
+const DESKTOP_VIEWPORT_MIN_WIDTH = 768;
+const PHONE_DEVICE_VIEWPORT: Viewport = { width: 390, height: 844 };
+const PHONE_DEVICE_SCALE = 3;
+const PHONE_DEVICE_USER_AGENT =
+  "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
+
+export interface SidebarBrowserTabOptions {
+  readonly artifactsDirectory?: string;
+  readonly collabTab?: boolean;
+  readonly createdByAgent?: boolean;
+  readonly boundThreadId?: string;
+  readonly boundAgentLabel?: string;
+  readonly originHostId?: string;
+  readonly onCollabChange?: () => void;
+  readonly getDefaultUserAgent?: () => string | undefined;
+  readonly now?: () => number;
+}
 
 interface Viewer {
   readonly socket: WebSocket;
   readonly heldKeys: Set<string>;
   readonly heldButtons: Set<"left" | "middle" | "right">;
   visible: boolean;
+  viewport?: Viewport;
   readonly inFlight: { sequence: number; bytes: number; via: "direct" | "socket" }[];
   readonly findDirect: (peer: string) => SidebarDirectSession | undefined;
   binding: number;
@@ -66,8 +108,16 @@ export class SidebarBrowserTab {
   private cdp: CDPSession | undefined;
   private opening: Promise<Page> | undefined;
   private mainFrame: string | undefined;
+  private pageInstanceIdValue: string | undefined;
+  private diagnosticsLog: BrowserDiagnosticsLog | undefined;
+  private lastSnapshotValue: SnapshotMemory | undefined;
   private readonly viewers = new Set<Viewer>();
+  private primaryViewer: Viewer | undefined;
   private viewport: Viewport = { width: 1000, height: 800 };
+  private viewportOwner: "viewer" | "agent" = "viewer";
+  private devicePresetValue: SidebarBrowserDevicePreset = "desktop";
+  private touchEmulationActive = false;
+  private needsFrameStabilization = false;
   private casting: SidebarBrowserCast | undefined;
   private castUpdates = Promise.resolve();
   private freshPicture = false;
@@ -93,14 +143,46 @@ export class SidebarBrowserTab {
   private readonly inputBatcher = new SidebarBrowserInputBatcher<Viewer, Page>();
   private closed = false;
   /** When the last viewer left; the page is kept for reconnects until the owner sweeps it. */
-  detachedAt: number | undefined = Date.now();
+  detachedAt: number | undefined;
+  private readonly control: SidebarBrowserTabControlState;
+  private readonly agentHeldKeys = new Set<string>();
+  private readonly agentHeldButtons = new Set<"left" | "middle" | "right">();
+  private readonly artifactsDir: string;
+  private readonly nowFn: () => number;
 
   constructor(
     readonly key: string,
     private readonly context: () => Promise<BrowserContext>,
     private readonly quality: SidebarBrowserQuality,
     private readonly countFrameBytes: (via: "direct" | "socket", bytes: number) => void = () => {},
+    private readonly tabOptions: SidebarBrowserTabOptions = {},
   ) {
+    this.nowFn = tabOptions.now ?? (() => Date.now());
+    this.detachedAt = this.nowFn();
+    this.control = new SidebarBrowserTabControlState({
+      tabKey: key,
+      ...(tabOptions.collabTab === undefined ? {} : { collabTab: tabOptions.collabTab }),
+      ...(tabOptions.createdByAgent === undefined
+        ? {}
+        : { createdByAgent: tabOptions.createdByAgent }),
+      ...(tabOptions.boundThreadId === undefined
+        ? {}
+        : { boundThreadId: tabOptions.boundThreadId }),
+      ...(tabOptions.boundAgentLabel === undefined
+        ? {}
+        : { boundAgentLabel: tabOptions.boundAgentLabel }),
+      ...(tabOptions.originHostId === undefined ? {} : { originHostId: tabOptions.originHostId }),
+      now: this.nowFn,
+      onBroadcast: (state) => {
+        for (const viewer of this.viewers) this.send(viewer, state);
+      },
+      onCollabChange: () => this.tabOptions.onCollabChange?.(),
+      onActionSeq: (seq) => this.diagnosticsLog?.setActionSeq(seq),
+      onReleaseHeldInput: () => this.releaseAgentHeldInput(),
+    });
+    this.artifactsDir =
+      tabOptions.artifactsDirectory ??
+      join(tmpdir(), "codexhost-browser-artifacts", sanitizeTabArtifactSegment(key));
     this.pictureQuality = new SidebarBrowserQualitySelection(quality.format);
     this.editables = new SidebarBrowserEditables(
       () => {
@@ -122,6 +204,241 @@ export class SidebarBrowserTab {
 
   get hasPage(): boolean {
     return this.page !== undefined || this.opening !== undefined;
+  }
+
+  get pageInstanceId(): string | undefined {
+    return this.pageInstanceIdValue;
+  }
+
+  get currentPage(): Page | undefined {
+    return this.page;
+  }
+
+  get diagnostics(): BrowserDiagnosticsLog | undefined {
+    return this.diagnosticsLog;
+  }
+
+  get artifactsDirectory(): string {
+    return this.artifactsDir;
+  }
+
+  get lastSnapshot(): SnapshotMemory | undefined {
+    return this.lastSnapshotValue;
+  }
+
+  set lastSnapshot(value: SnapshotMemory | undefined) {
+    this.lastSnapshotValue = value;
+  }
+
+  get controlMode(): SidebarBrowserControlMode {
+    return this.control.controlMode;
+  }
+
+  get controlEpoch(): number {
+    return this.control.controlEpoch;
+  }
+
+  get actionSeq(): number {
+    return this.control.actionSeq;
+  }
+
+  get needsFreshSnapshot(): boolean {
+    return this.control.needsFreshSnapshot;
+  }
+
+  get devicePreset(): SidebarBrowserDevicePreset {
+    return this.devicePresetValue;
+  }
+
+  get isCollabTab(): boolean {
+    return this.control.isCollabTab;
+  }
+
+  get viewerCount(): number {
+    return this.viewers.size;
+  }
+
+  get collabMeta(): CollabTabMetadata {
+    return this.control.metadata(this.pageInstanceIdValue);
+  }
+
+  currentViewport(): Viewport {
+    return { ...this.viewport };
+  }
+
+  currentTitle(): string {
+    return this.state.title;
+  }
+
+  currentDisplayUrl(): string | undefined {
+    return this.control.displayUrl(this.state.url);
+  }
+
+  isProtected(now = this.nowFn()): boolean {
+    return this.control.isProtected(now);
+  }
+
+  touchLease(now = this.nowFn()): void {
+    this.control.touchLease(now);
+  }
+
+  bindCollab(info: { threadId?: string; agentLabel?: string; originHostId?: string }): void {
+    this.control.bindCollab(info);
+  }
+
+  setUrlMapping(mapping: { actualUrl: string; displayUrl: string; forwardRemote: boolean }): void {
+    this.control.setUrlMapping(mapping);
+  }
+
+  toDisplayUrl(rawUrl: string): string {
+    return this.control.toDisplayUrl(rawUrl);
+  }
+
+  markFreshSnapshotCaptured(): void {
+    this.control.markFreshSnapshotCaptured();
+  }
+
+  summary(): SidebarBrowserCollabTabSummary {
+    return this.control.summary(this.pageInstanceIdValue, this.state.url, this.state.title);
+  }
+
+  currentControlState(): SidebarBrowserControlState {
+    return this.control.currentState(this.state.url);
+  }
+
+  /** Ensure a real Playwright page is open and return it with its immutable `pageInstanceId`. */
+  async ensurePage(): Promise<{ page: Page; pageInstanceId: string }> {
+    const page = await this.open();
+    if (this.pageInstanceIdValue === undefined || this.page !== page || page.isClosed()) {
+      throw new Error("The browser tab was closed.");
+    }
+    return { page, pageInstanceId: this.pageInstanceIdValue };
+  }
+
+  /** Strict instance-bound page lookup; never falls back to another page. */
+  getBoundPage(expectedPageInstanceId?: string): Page | undefined {
+    const page = this.page;
+    if (page === undefined || page.isClosed()) return undefined;
+    if (
+      expectedPageInstanceId !== undefined &&
+      this.pageInstanceIdValue !== expectedPageInstanceId
+    ) {
+      return undefined;
+    }
+    return page;
+  }
+
+  /** Sync state after an Agent navigation or page mutation. */
+  async refreshState(): Promise<void> {
+    await this.observe();
+  }
+
+  /** Configure viewport and device preset for Agent-driven runs or mobile previews. */
+  async applyAgentViewport(options: {
+    viewport?: Viewport;
+    device?: SidebarBrowserDevicePreset;
+  }): Promise<void> {
+    const previousDevice = this.devicePresetValue;
+    let nextViewport = this.viewport;
+    if (options.device === "phone") {
+      this.devicePresetValue = "phone";
+      this.viewportOwner = "agent";
+      nextViewport = options.viewport ?? PHONE_DEVICE_VIEWPORT;
+    } else if (options.device === "desktop") {
+      this.devicePresetValue = "desktop";
+      if (options.viewport !== undefined) {
+        this.viewportOwner = "agent";
+        nextViewport = options.viewport;
+      } else {
+        this.viewportOwner = "viewer";
+      }
+    } else if (options.viewport !== undefined) {
+      this.viewportOwner = "agent";
+      nextViewport = options.viewport;
+    }
+
+    const width = Math.round(nextViewport.width);
+    const height = Math.round(nextViewport.height);
+    const sizeChanged = width !== this.viewport.width || height !== this.viewport.height;
+    const deviceChanged = previousDevice !== this.devicePresetValue || options.device !== undefined;
+    this.viewport = { width, height };
+    if (sizeChanged || deviceChanged) {
+      this.needsFrameStabilization = true;
+      this.resetPictureQuality();
+      this.editables.invalidate();
+      await this.emulate();
+      this.adapt();
+      await this.updateCasting(true);
+    }
+  }
+
+  /** Wait at least two animation frames after layout/viewport changes before capturing screenshots. */
+  async waitForStableFrame(signal?: AbortSignal): Promise<void> {
+    const page = this.page;
+    if (page === undefined || page.isClosed() || signal?.aborted) return;
+    const waitRaf = page
+      .evaluate(
+        () =>
+          new Promise<void>((resolve) => {
+            requestAnimationFrame(() => {
+              requestAnimationFrame(() => resolve());
+            });
+          }),
+      )
+      .catch(() => undefined);
+    await Promise.race([
+      waitRaf,
+      new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, 1500);
+        signal?.addEventListener(
+          "abort",
+          () => {
+            clearTimeout(timer);
+            resolve();
+          },
+          { once: true },
+        );
+      }),
+    ]);
+    if (this.needsFrameStabilization && !signal?.aborted) {
+      this.needsFrameStabilization = false;
+      await new Promise<void>((resolve) => setTimeout(resolve, 40));
+    }
+  }
+
+  beginAgentRun(params: {
+    threadId: string;
+    agentLabel: string;
+    externalSignal?: AbortSignal;
+  }): Promise<AgentRunSession> {
+    return this.control.beginAgentRun(params, () => this.state.url);
+  }
+
+  takeover(reason: SidebarBrowserTakeoverReason): SidebarBrowserControlState {
+    return this.control.takeover(reason, this.state.url);
+  }
+
+  handback(): SidebarBrowserControlState {
+    return this.control.handback(this.state.url);
+  }
+
+  private releaseAgentHeldInput(): void {
+    const page = this.page;
+    if (
+      page === undefined ||
+      page.isClosed() ||
+      (this.agentHeldKeys.size === 0 && this.agentHeldButtons.size === 0)
+    ) {
+      return;
+    }
+    const keys = [...this.agentHeldKeys];
+    const buttons = [...this.agentHeldButtons];
+    this.agentHeldKeys.clear();
+    this.agentHeldButtons.clear();
+    void (async () => {
+      for (const key of keys) await page.keyboard.up(key).catch(() => undefined);
+      for (const button of buttons) await page.mouse.up({ button }).catch(() => undefined);
+    })();
   }
 
   owns(page: Page): boolean {
@@ -154,13 +471,17 @@ export class SidebarBrowserTab {
     });
     socket.on("close", () => {
       this.viewers.delete(viewer);
+      if (this.primaryViewer === viewer) {
+        this.primaryViewer = this.pickPrimaryViewer();
+      }
       viewer.direct?.dispose();
       this.releaseInput(viewer);
-      if (this.viewers.size === 0) this.detachedAt = Date.now();
+      if (this.viewers.size === 0) this.detachedAt = this.nowFn();
       this.adapt();
       void this.updateCasting();
     });
     this.send(viewer, this.state);
+    this.send(viewer, this.currentControlState());
   }
 
   /** The page opened a window; viewers open its address as another tab. */
@@ -178,11 +499,21 @@ export class SidebarBrowserTab {
     clearInterval(this.titlePoll);
     this.editables.pause();
     this.resetPictureQuality();
+    this.control.abortAll(new Error("The browser tab was closed."));
     for (const viewer of this.viewers) viewer.socket.close(1001, "closed");
     this.viewers.clear();
+    this.primaryViewer = undefined;
+    this.diagnosticsLog?.dispose();
+    this.diagnosticsLog = undefined;
     const page = this.page ?? (await this.opening?.catch(() => undefined));
     this.page = undefined;
+    this.pageInstanceIdValue = undefined;
+    this.lastSnapshotValue = undefined;
     await page?.close().catch(() => undefined);
+  }
+
+  private isDrivingForTakeover(): boolean {
+    return this.control.isDrivingForTakeover;
   }
 
   private receive(viewer: Viewer, message: SidebarBrowserClientMessage): void {
@@ -192,6 +523,14 @@ export class SidebarBrowserTab {
         return;
       case "transport":
         this.changeTransport(viewer, message.binding, message.peer);
+        return;
+      case "control":
+        if (message.action === "takeover") {
+          this.primaryViewer = viewer;
+          this.takeover("manual_button");
+        } else if (message.action === "handback") {
+          this.handback();
+        }
         return;
       case "visible":
         if (viewer.visible === message.visible) return;
@@ -206,20 +545,40 @@ export class SidebarBrowserTab {
         return;
       case "viewport":
         this.inputBatcher.seal();
-        void this.resize(message);
+        void this.resizeFromViewer(viewer, message);
         return;
       case "navigate":
+        this.primaryViewer = viewer;
+        this.touchLease();
+        if (this.isDrivingForTakeover()) this.takeover("navigation");
         this.inputBatcher.seal();
         void this.navigate(message.url);
         return;
       case "back":
       case "forward":
       case "reload":
+        this.primaryViewer = viewer;
+        this.touchLease();
+        if (this.isDrivingForTakeover()) this.takeover("navigation");
         this.inputBatcher.seal();
         void this.history(message.type);
         return;
-      default:
+      default: {
+        // Explicit human interaction while an Agent drives triggers synchronous zero-extra-click takeover.
+        // Mouse hover/move with no button held is intentionally ignored so passing over the sidebar never interrupts.
+        const isTakeoverPointer =
+          (message.type === "mouse" && message.action === "down") || message.type === "wheel";
+        const isTakeoverKeyboard =
+          (message.type === "key" && message.action === "down") || message.type === "text";
+        if (isTakeoverPointer || isTakeoverKeyboard) {
+          this.primaryViewer = viewer;
+          this.touchLease();
+          if (this.isDrivingForTakeover()) {
+            this.takeover(isTakeoverPointer ? "pointer_input" : "keyboard_input");
+          }
+        }
         this.dispatchInput(viewer, message);
+      }
     }
   }
 
@@ -367,6 +726,14 @@ export class SidebarBrowserTab {
         await page.close();
         throw new Error("The browser tab was closed.");
       }
+      // Attach diagnostics immediately after Page creation and before any navigation.
+      this.diagnosticsLog?.dispose();
+      this.diagnosticsLog = new BrowserDiagnosticsLog(page, {
+        artifactsDirectory: this.artifactsDir,
+        rewriteUrl: (rawUrl) => this.toDisplayUrl(rawUrl),
+      });
+      this.pageInstanceIdValue = randomUUID();
+      this.lastSnapshotValue = undefined;
       const cdp = await page.context().newCDPSession(page);
       this.page = page;
       this.cdp = cdp;
@@ -400,11 +767,17 @@ export class SidebarBrowserTab {
         if (this.page !== page) return;
         this.page = undefined;
         this.cdp = undefined;
+        this.pageInstanceIdValue = undefined;
+        this.lastSnapshotValue = undefined;
+        this.diagnosticsLog?.dispose();
+        this.diagnosticsLog = undefined;
         this.casting = undefined;
         this.resetPictureQuality();
         clearInterval(this.titlePoll);
         this.titlePoll = undefined;
+        this.control.abortAll(new Error("The page was closed."));
         this.publish({ ...this.state, loading: false, error: "The page was closed." });
+        this.tabOptions.onCollabChange?.();
       });
       page.on("crash", () => {
         this.publish({ ...this.state, loading: false, error: "The page crashed; reload it." });
@@ -434,11 +807,15 @@ export class SidebarBrowserTab {
       const title = await page.title().catch(() => this.state.title);
       if (this.page !== page) return;
       const failed = url.startsWith("chrome-error:");
+      const displayUrl = failed ? this.state.url : this.toDisplayUrl(url);
+      if (!failed && url !== "about:blank") {
+        this.control.recordObservedUrl(url, displayUrl);
+      }
       // The blank document every new page starts with is not a place to go back to.
       const first = history.entries.findIndex((entry) => entry.url !== "about:blank");
       this.publish({
         ...this.state,
-        url: failed ? this.state.url : url,
+        url: displayUrl,
         title,
         loading: this.state.loading && !failed,
         canGoBack: first >= 0 && history.currentIndex > first,
@@ -449,11 +826,36 @@ export class SidebarBrowserTab {
     }
   }
 
+  private pickPrimaryViewer(): Viewer | undefined {
+    let fallback: Viewer | undefined;
+    for (const candidate of this.viewers) {
+      if ((candidate.viewport?.width ?? 0) >= DESKTOP_VIEWPORT_MIN_WIDTH) return candidate;
+      fallback ??= candidate;
+    }
+    return fallback;
+  }
+
+  private async resizeFromViewer(viewer: Viewer, viewport: Viewport): Promise<void> {
+    const rounded = { width: Math.round(viewport.width), height: Math.round(viewport.height) };
+    viewer.viewport = rounded;
+    if (this.viewportOwner === "agent") return;
+    if (
+      this.primaryViewer === undefined ||
+      this.primaryViewer === viewer ||
+      ((this.primaryViewer.viewport?.width ?? 0) < DESKTOP_VIEWPORT_MIN_WIDTH &&
+        rounded.width >= DESKTOP_VIEWPORT_MIN_WIDTH)
+    ) {
+      this.primaryViewer = viewer;
+      await this.resize(rounded);
+    }
+  }
+
   private async resize(viewport: Viewport): Promise<void> {
     const width = Math.round(viewport.width);
     const height = Math.round(viewport.height);
     if (width === this.viewport.width && height === this.viewport.height) return;
     this.viewport = { width, height };
+    this.needsFrameStabilization = true;
     this.resetPictureQuality();
     this.editables.invalidate();
     await this.emulate();
@@ -462,9 +864,34 @@ export class SidebarBrowserTab {
   }
 
   private async emulate(): Promise<void> {
+    const cdp = this.cdp;
+    if (cdp === undefined) return;
     const { width, height } = this.viewport;
-    await this.cdp
-      ?.send("Emulation.setDeviceMetricsOverride", {
+    if (this.devicePresetValue === "phone") {
+      this.touchEmulationActive = true;
+      await cdp
+        .send("Emulation.setDeviceMetricsOverride", {
+          width,
+          height,
+          deviceScaleFactor: PHONE_DEVICE_SCALE,
+          mobile: true,
+          screenWidth: width,
+          screenHeight: height,
+        })
+        .catch(() => undefined);
+      await cdp
+        .send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 })
+        .catch(() => undefined);
+      await cdp
+        .send("Emulation.setUserAgentOverride", {
+          userAgent: PHONE_DEVICE_USER_AGENT,
+          platform: "iPhone",
+        })
+        .catch(() => undefined);
+      return;
+    }
+    await cdp
+      .send("Emulation.setDeviceMetricsOverride", {
         width,
         height,
         // 0 keeps the browser's real scale, which screencast frames are rendered at.
@@ -472,6 +899,18 @@ export class SidebarBrowserTab {
         mobile: false,
       })
       .catch(() => undefined);
+    if (this.touchEmulationActive) {
+      this.touchEmulationActive = false;
+      await cdp
+        .send("Emulation.setTouchEmulationEnabled", { enabled: false })
+        .catch(() => undefined);
+      const desktopUa = this.tabOptions.getDefaultUserAgent?.();
+      if (desktopUa) {
+        await cdp
+          .send("Emulation.setUserAgentOverride", { userAgent: desktopUa })
+          .catch(() => undefined);
+      }
+    }
   }
 
   private adapt(now = performance.now()): void {

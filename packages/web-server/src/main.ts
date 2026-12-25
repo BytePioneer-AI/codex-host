@@ -892,6 +892,7 @@ peerManager.onPeerRemoved = (hostId) => {
     peerPortForwardClient.closePeer(hostId);
     remoteTerminals.dropPeer(hostId);
     stateVector.bumpMany(["catalogRev", "workspaceRev"]);
+    accountServices.devicePairing?.syncPairedPeersState();
   }
 };
 remoteSessions.install(rpc, streams);
@@ -1582,6 +1583,21 @@ const accountServices = createWebAccountServices({
         peerId: client.record.peerId,
         nodeId: client.manifest?.nodeId ?? client.record.nodeId,
       })),
+    onAfterBidirectionalFinalize: (targetDeviceId) => {
+      const timer = setTimeout(() => {
+        const hostId = peerManager.hostIdForNodeId(targetDeviceId);
+        const client = hostId ? peerManager.client(hostId) : undefined;
+        if (!client || !client.record.enabled) return;
+        void client.probe().then(
+          () => {
+            events.emit(REMOTE_PEERS_CHANGED_EVENT);
+            peerManager.onChange?.(hostId);
+          },
+          () => undefined,
+        );
+      }, 2_000);
+      timer.unref();
+    },
   },
 });
 registerAccountAndSyncRpc(rpc, accountServices);

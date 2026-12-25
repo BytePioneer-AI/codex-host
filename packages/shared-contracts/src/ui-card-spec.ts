@@ -5,7 +5,6 @@ import {
   validateSpecExpressionSyntax,
   type UiCardSpecPrimitive,
   type UiCardSpecState,
-  type UiCardSpecStateValue,
   type UiCardSpecVisibleWhen,
   type UiCardSpecVisibleWhenCondition,
 } from "./ui-card-spec-expr.js";

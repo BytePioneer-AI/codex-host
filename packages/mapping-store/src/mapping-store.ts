@@ -71,7 +71,6 @@ import {
   type TurnMappingsCacheOptions,
   type TurnMappingsCacheStats,
 } from "./turn-mappings-cache.js";
-import { withoutUrlCredentials } from "./url-credentials.js";
 import {
   MAX_PENDING_INJECTED_TEXTS,
   THREAD_METADATA_FIELDS,

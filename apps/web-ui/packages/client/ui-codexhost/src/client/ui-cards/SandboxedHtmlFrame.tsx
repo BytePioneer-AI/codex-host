@@ -21,6 +21,8 @@ const FRAME_CHANNEL = "codexhost-ui-frame";
 const RESIZE_DEADBAND_PX = 2;
 const READY_FALLBACK_MS = 900;
 const NARROW_VIEWPORT_BREAKPOINT_PX = 640;
+const STATE_CHANGE_THROTTLE_MS = 100;
+const MAX_STATE_CHANGE_BYTES = 128 * 1024;
 
 const SANDBOX_CSP =
   "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none';";
@@ -143,6 +145,38 @@ function computeMaxFrameHeight(): number {
 function clampHeight(height: number, maxHeight: number): number {
   if (!Number.isFinite(height)) return UI_CARD_HTML_MIN_HEIGHT;
   return Math.max(UI_CARD_HTML_MIN_HEIGHT, Math.min(maxHeight, Math.ceil(height)));
+}
+
+function isStateWithinByteLimit(value: unknown, maxBytes: number): boolean {
+  let serialized: string | undefined;
+  try {
+    serialized = JSON.stringify(value);
+  } catch {
+    return false;
+  }
+  if (serialized === undefined) return true;
+  if (serialized.length > maxBytes) return false;
+  if (serialized.length * 3 <= maxBytes) return true;
+  return new TextEncoder().encode(serialized).byteLength <= maxBytes;
+}
+
+function serializeThemeSignature(snapshot: HostThemeSnapshot): string {
+  return JSON.stringify(snapshot);
+}
+
+function skipLeadingHtmlTrivia(source: string, start: number): number {
+  let cursor = start;
+  while (cursor < source.length) {
+    while (cursor < source.length && /\s/u.test(source[cursor]!)) cursor += 1;
+    if (source.startsWith("<!--", cursor)) {
+      const close = source.indexOf("-->", cursor + 4);
+      if (close === -1) return source.length;
+      cursor = close + 3;
+      continue;
+    }
+    break;
+  }
+  return cursor;
 }
 
 function buildBridgeScript(options: {
@@ -389,11 +423,41 @@ function buildSandboxedSrcDoc(options: {
   ].join("\n");
 
   const trimmed = options.html.trim();
-  if (/<head[\s>]/iu.test(trimmed)) {
-    return trimmed.replace(/<head([^>]*)>/iu, `<head$1>\n${headInjection}`);
+  let cursor = skipLeadingHtmlTrivia(trimmed, 0);
+  const doctypeMatch = /^<!doctype[^>]*>/iu.exec(trimmed.slice(cursor));
+  if (doctypeMatch) {
+    cursor = skipLeadingHtmlTrivia(trimmed, cursor + doctypeMatch[0].length);
   }
-  if (/<html[\s>]/iu.test(trimmed)) {
-    return trimmed.replace(/<html([^>]*)>/iu, `<html$1>\n<head>${headInjection}</head>`);
+  const afterPrologue = trimmed.slice(cursor);
+  const htmlOpen = /^<html(?:\s[^>]*)?>/iu.exec(afterPrologue);
+  if (htmlOpen) {
+    const afterHtmlCursor = skipLeadingHtmlTrivia(trimmed, cursor + htmlOpen[0].length);
+    const afterHtml = trimmed.slice(afterHtmlCursor);
+    if (/^<head(?:\s[^>]*)?>/iu.test(afterHtml)) {
+      return (
+        trimmed.slice(0, afterHtmlCursor) +
+        afterHtml.replace(
+          /^<head((?:\s[^>]*)?)>/iu,
+          (_match, attrs: string) => `<head${attrs}>\n${headInjection}`,
+        )
+      );
+    }
+    return (
+      trimmed.slice(0, cursor) +
+      afterPrologue.replace(
+        /^<html((?:\s[^>]*)?)>/iu,
+        (_match, attrs: string) => `<html${attrs}>\n<head>${headInjection}</head>`,
+      )
+    );
+  }
+  if (/^<head(?:\s[^>]*)?>/iu.test(afterPrologue)) {
+    return (
+      trimmed.slice(0, cursor) +
+      afterPrologue.replace(
+        /^<head((?:\s[^>]*)?)>/iu,
+        (_match, attrs: string) => `<head${attrs}>\n${headInjection}`,
+      )
+    );
   }
   return `<!DOCTYPE html>\n<html data-theme="${options.initialTheme.colorScheme}">\n<head>\n${headInjection}\n</head>\n<body>\n${options.html}\n</body>\n</html>`;
 }
@@ -437,7 +501,7 @@ export function SandboxedHtmlFrame({
 
   // Token and srcDoc regenerate only when content, readonly mode, fill mode, or explicit reset changes.
   // Theme switches flow strictly through postMessage so form inputs never reset.
-  const { token, srcDoc } = useMemo(() => {
+  const { token, srcDoc, initialThemeSignature } = useMemo(() => {
     const nextToken = randomUUID();
     const initialTheme = readHostThemeSnapshot();
     const doc = buildSandboxedSrcDoc({
@@ -448,7 +512,11 @@ export function SandboxedHtmlFrame({
       readonly,
       fillContainer,
     });
-    return { token: nextToken, srcDoc: doc };
+    return {
+      token: nextToken,
+      srcDoc: doc,
+      initialThemeSignature: serializeThemeSignature(initialTheme),
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [html, readonly, fillContainer, resetKey]);
 
@@ -462,6 +530,9 @@ export function SandboxedHtmlFrame({
   const overflowingRef = useRef(false);
   const rafRef = useRef<number | null>(null);
   const pendingRawHeightRef = useRef<number | null>(null);
+  const stateTimerRef = useRef<number | null>(null);
+  const pendingStateRef = useRef<unknown>(undefined);
+  const hasPendingStateRef = useRef(false);
 
   useEffect(() => {
     setReady(false);
@@ -472,6 +543,12 @@ export function SandboxedHtmlFrame({
     }, READY_FALLBACK_MS);
     return () => {
       window.clearTimeout(timer);
+      if (stateTimerRef.current !== null) {
+        window.clearTimeout(stateTimerRef.current);
+        stateTimerRef.current = null;
+      }
+      pendingStateRef.current = undefined;
+      hasPendingStateRef.current = false;
     };
   }, [token]);
 
@@ -516,6 +593,21 @@ export function SandboxedHtmlFrame({
       });
     };
 
+    const scheduleStateChange = (nextState: unknown): void => {
+      if (!isStateWithinByteLimit(nextState, MAX_STATE_CHANGE_BYTES)) return;
+      pendingStateRef.current = nextState;
+      hasPendingStateRef.current = true;
+      if (stateTimerRef.current !== null) return;
+      stateTimerRef.current = window.setTimeout(() => {
+        stateTimerRef.current = null;
+        if (!hasPendingStateRef.current) return;
+        const latest = pendingStateRef.current;
+        pendingStateRef.current = undefined;
+        hasPendingStateRef.current = false;
+        callbacksRef.current.onStateChange?.(latest);
+      }, STATE_CHANGE_THROTTLE_MS);
+    };
+
     const onMessage = (event: MessageEvent): void => {
       const win = iframeRef.current?.contentWindow;
       if (!win || event.source !== win) return;
@@ -527,20 +619,28 @@ export function SandboxedHtmlFrame({
       switch (record.type) {
         case "ready": {
           setReady(true);
-          if (typeof record.height === "number" && record.height > 0) {
+          if (
+            typeof record.height === "number" &&
+            Number.isFinite(record.height) &&
+            record.height > 0
+          ) {
             scheduleHeight(record.height);
           }
           break;
         }
         case "resize": {
-          if (typeof record.height === "number" && record.height > 0) {
+          if (
+            typeof record.height === "number" &&
+            Number.isFinite(record.height) &&
+            record.height > 0
+          ) {
             scheduleHeight(record.height);
           }
           break;
         }
         case "state": {
           if (!readonly) {
-            callbacksRef.current.onStateChange?.(record.state);
+            scheduleStateChange(record.state);
           }
           break;
         }
@@ -577,14 +677,20 @@ export function SandboxedHtmlFrame({
         rafRef.current = null;
       }
     };
-  }, [fillContainer, interactionMode, readonly, token]);
+  }, [fillContainer, interactionMode, maxHeightProp, readonly, token]);
 
   // Live theme hot-sync via postMessage (never reloads the iframe).
   useEffect(() => {
+    let themeRafId: number | null = null;
+    let lastThemeSignature = initialThemeSignature;
+
     const pushTheme = (): void => {
       const win = iframeRef.current?.contentWindow;
       if (!win) return;
       const snapshot = readHostThemeSnapshot();
+      const signature = serializeThemeSignature(snapshot);
+      if (signature === lastThemeSignature) return;
+      lastThemeSignature = signature;
       win.postMessage(
         {
           channel: HOST_CHANNEL,
@@ -597,13 +703,19 @@ export function SandboxedHtmlFrame({
       );
     };
 
-    const unsubBridge = subscribeUiCardThemeChange(pushTheme);
+    const scheduleThemePush = (): void => {
+      if (themeRafId !== null) return;
+      themeRafId = window.requestAnimationFrame(() => {
+        themeRafId = null;
+        pushTheme();
+      });
+    };
+
+    const unsubBridge = subscribeUiCardThemeChange(scheduleThemePush);
 
     let observer: MutationObserver | null = null;
     if (typeof MutationObserver !== "undefined" && typeof document !== "undefined") {
-      observer = new MutationObserver(() => {
-        pushTheme();
-      });
+      observer = new MutationObserver(scheduleThemePush);
       if (document.body) {
         observer.observe(document.body, {
           attributes: true,
@@ -621,8 +733,12 @@ export function SandboxedHtmlFrame({
     return () => {
       unsubBridge();
       observer?.disconnect();
+      if (themeRafId !== null) {
+        window.cancelAnimationFrame(themeRafId);
+        themeRafId = null;
+      }
     };
-  }, [token]);
+  }, [initialThemeSignature, token]);
 
   const effectiveMaxHeight = maxHeightProp ?? computeMaxFrameHeight();
   const displayHeight =

@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import type { Readable } from "node:stream";
 
@@ -190,14 +190,22 @@ async function readTextSource(
     return Buffer.concat(chunks).toString("utf8");
   }
   const resolved = path.resolve(cwd, source);
-  let data: Buffer;
-  try {
-    data = await readFile(resolved);
-  } catch (error) {
+  const fileStat = await stat(resolved).catch((error: unknown) => {
     throw invalid(
       `Could not read file '${source}': ${error instanceof Error ? error.message : String(error)}`,
     );
+  });
+  if (!fileStat.isFile()) {
+    throw invalid(`File '${source}' must be a regular file`);
   }
+  if (fileStat.size > MAX_SPEC_FILE_BYTES) {
+    throw invalid(`File '${source}' exceeds maximum size of ${MAX_SPEC_FILE_BYTES} bytes`);
+  }
+  const data = await readFile(resolved).catch((error: unknown) => {
+    throw invalid(
+      `Could not read file '${source}': ${error instanceof Error ? error.message : String(error)}`,
+    );
+  });
   if (data.byteLength > MAX_SPEC_FILE_BYTES) {
     throw invalid(`File '${source}' exceeds maximum size of ${MAX_SPEC_FILE_BYTES} bytes`);
   }

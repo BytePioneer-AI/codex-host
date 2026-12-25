@@ -271,6 +271,8 @@ export interface RendererSettingsMessages {
   readonly close: string;
   readonly starOnGitHub: string;
   readonly sectionsLabel: string;
+  readonly scrollSectionsLeft: string;
+  readonly scrollSectionsRight: string;
   readonly generalSection: string;
   readonly pluginsSection: string;
   readonly otherSection: string;
@@ -642,6 +644,8 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
   close: "Close settings",
   starOnGitHub: "Star to support",
   sectionsLabel: "Settings sections",
+  scrollSectionsLeft: "Show previous sections",
+  scrollSectionsRight: "Show more sections",
   generalSection: "General",
   pluginsSection: "Plugin Pages",
   otherSection: "Other",
@@ -1139,6 +1143,8 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   close: "关闭设置",
   starOnGitHub: "Star 支持",
   sectionsLabel: "设置分类",
+  scrollSectionsLeft: "查看前面的分类",
+  scrollSectionsRight: "查看更多分类",
   generalSection: "通用",
   pluginsSection: "插件页面",
   otherSection: "其他",

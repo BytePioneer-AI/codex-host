@@ -2998,6 +2998,48 @@ code,
   background: var(--line-subtle);
 }
 
+.ob-section-foot {
+  display: flex;
+  justify-content: center;
+  padding-top: 2px;
+}
+
+.acct-dev-row--local.is-editing,
+.acct-dev-row--local.is-confirm-delete {
+  cursor: default;
+}
+
+.acct-dev-row--local.is-editing:hover,
+.acct-dev-row--local.is-confirm-delete:hover {
+  background: transparent;
+}
+
+.acct-dev-row--local.is-confirm-delete {
+  flex-wrap: wrap;
+  row-gap: 8px;
+}
+
+.acct-local-action {
+  opacity: 0.68;
+}
+
+.acct-dev-row--local:hover .acct-local-action,
+.acct-local-action:hover,
+.acct-local-action:focus-visible {
+  opacity: 1;
+}
+
+.acct-rename-form {
+  flex: 1;
+  min-width: 0;
+}
+
+.acct-delete-confirm {
+  flex: 1 0 100%;
+  margin-top: 0;
+  padding-top: 8px;
+}
+
 /* ==================== Account Sign-In & Account Computers ==================== */
 .acct-card {
   width: 100%;

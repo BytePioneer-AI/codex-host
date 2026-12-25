@@ -8647,13 +8647,13 @@ export class ShellApp {
     }
   }
 
-  _cancelAccountLogin() {
+  _cancelAccountLogin({ render = true } = {}) {
     this._accountLoginSeq += 1;
     this._stopAccountPoll();
     this.accountLoginStarting = false;
     this.accountLoginPending = null;
     this.accountCodeCopied = false;
-    this.render();
+    if (render) this.render();
   }
 
   _scheduleAccountPoll(delayMs) {
@@ -9059,6 +9059,9 @@ export class ShellApp {
             <span class="acct-btn-spin" aria-hidden="true">${SPINNER_SM_SVG}</span>
             <span>${escapeHtml(t("acctLoadingDevices"))}</span>
           </div>
+          <button type="button" class="ob-secondary-btn" data-action="toggle-manual">
+            ${escapeHtml(t("obManualFallback"))}
+          </button>
         </section>
       `;
     } else if (!hasAnyComputer) {
@@ -9112,35 +9115,101 @@ export class ShellApp {
         const localRows = localOnlyHosts
           .map((host) => {
             const idx = hosts.indexOf(host);
+            const key = hostProfileKey(host);
+            const isEditing = this.editingHostKey === key;
+            const isConfirmDelete = this.confirmDeleteKey === key;
             const name = host.label || shortHostLabel(host.hostId);
             const official = isOfficialTrustProfile(host);
+            const relayHost = official ? "" : formatRelayHost(host.relayUrl);
             const platform = inferHostPlatform(host);
             const seen = host.lastConnectedAt
               ? formatRelativeTime(host.lastConnectedAt)
               : t("neverConnected");
-            const meta = [official ? t("officialBadge") : t("selfHostedBadge"), seen].join(" · ");
+            const routeMeta = official
+              ? t("officialBadge")
+              : relayHost
+                ? `${t("selfHostedBadge")} · ${relayHost}`
+                : t("selfHostedBadge");
+            const meta = [routeMeta, seen, shortHostId(host.hostId)].filter(Boolean).join(" · ");
+
+            if (isEditing) {
+              return `
+                <div class="acct-dev-row acct-dev-row--local is-editing" role="listitem" tabindex="-1" data-host-card data-idx="${idx}" data-editing="true" data-confirm-delete="false">
+                  <span class="acct-dev-os-wrap">
+                    <span class="acct-dev-os" aria-hidden="true">${osIconSvg(platform)}</span>
+                  </span>
+                  <form class="rename-form acct-rename-form" data-rename-form data-idx="${idx}">
+                    <input type="text" class="rename-input" data-rename-input value="${escapeAttr(this.editingDraft)}" maxlength="64" aria-label="${escapeAttr(t("renameAria"))}" ${NO_AUTO} />
+                    <button type="submit" class="icon-action icon-action--save" aria-label="${escapeAttr(t("renameSaveAria"))}" title="${escapeAttr(t("renameSaveAria"))}">${CHECK_SVG}</button>
+                    <button type="button" class="icon-action" data-action="cancel-rename" aria-label="${escapeAttr(t("renameCancelAria"))}" title="${escapeAttr(t("renameCancelAria"))}">${CLOSE_SM_SVG}</button>
+                  </form>
+                </div>
+              `;
+            }
+
+            if (isConfirmDelete) {
+              return `
+                <div class="acct-dev-row acct-dev-row--local is-confirm-delete" role="listitem" tabindex="-1" data-host-card data-idx="${idx}" data-editing="false" data-confirm-delete="true">
+                  <span class="acct-dev-os-wrap">
+                    <span class="acct-dev-os" aria-hidden="true">${osIconSvg(platform)}</span>
+                  </span>
+                  <span class="acct-dev-main">
+                    <span class="acct-dev-name">${escapeHtml(name)}</span>
+                    <span class="acct-dev-meta tnum" title="${escapeAttr(meta)}">${escapeHtml(meta)}</span>
+                  </span>
+                  <span class="acct-dev-right">
+                    <button type="button" class="icon-action icon-action--delete is-active" data-action="cancel-delete" data-idx="${idx}" aria-label="${escapeAttr(t("deleteAria"))}" title="${escapeAttr(t("deleteAria"))}">${TRASH_SVG}</button>
+                  </span>
+                  <div class="delete-confirm-bar acct-delete-confirm" data-delete-confirm>
+                    <span class="delete-confirm-msg">${escapeHtml(t("deleteConfirmMsg"))}</span>
+                    <span class="delete-confirm-actions">
+                      <button type="button" class="confirm-btn confirm-btn--danger" data-action="confirm-delete" data-idx="${idx}">${escapeHtml(t("btnConfirm"))}</button>
+                      <button type="button" class="confirm-btn confirm-btn--cancel" data-action="cancel-delete">${escapeHtml(t("btnCancel"))}</button>
+                    </span>
+                  </div>
+                </div>
+              `;
+            }
+
             return `
-              <div class="acct-dev-row acct-dev-row--relay" role="listitem" tabindex="0" data-host-card data-idx="${idx}" data-editing="false" data-confirm-delete="false">
+              <div class="acct-dev-row acct-dev-row--relay acct-dev-row--local" role="listitem" tabindex="0" data-host-card data-idx="${idx}" data-editing="false" data-confirm-delete="false">
                 <span class="acct-dev-os-wrap">
                   <span class="acct-dev-os" aria-hidden="true">${osIconSvg(platform)}</span>
                 </span>
                 <span class="acct-dev-main">
                   <span class="acct-dev-name">${escapeHtml(name)}</span>
-                  <span class="acct-dev-meta tnum">${escapeHtml(meta)}</span>
+                  <span class="acct-dev-meta tnum" title="${escapeAttr(meta)}">${escapeHtml(meta)}</span>
                 </span>
                 <span class="acct-dev-right">
+                  <button type="button" class="icon-action acct-local-action" data-action="start-rename" data-idx="${idx}" aria-label="${escapeAttr(t("renameAria"))}" title="${escapeAttr(t("renameAria"))}">${PENCIL_SVG}</button>
+                  <button type="button" class="icon-action icon-action--delete acct-local-action" data-action="prompt-delete" data-idx="${idx}" aria-label="${escapeAttr(t("deleteAria"))}" title="${escapeAttr(t("deleteAria"))}">${TRASH_SVG}</button>
                   <span class="acct-row-arrow is-cached" aria-hidden="true">${ARROW_RIGHT_SVG}</span>
                 </span>
               </div>
             `;
           })
           .join("");
+        const clearAllHtml =
+          localOnlyHosts.length >= 2
+            ? this.confirmClearAll
+              ? `
+                <div class="clear-all-confirm" data-clear-all-confirm>
+                  <span>${escapeHtml(t("clearAllConfirmMsg", { n: hosts.length }))}</span>
+                  <button type="button" class="confirm-btn confirm-btn--danger" data-action="confirm-clear-all">${escapeHtml(t("clearAllConfirmBtn"))}</button>
+                  <button type="button" class="confirm-btn confirm-btn--cancel" data-action="cancel-clear-all">${escapeHtml(t("btnCancel"))}</button>
+                </div>
+              `
+              : `
+                <button type="button" class="foot-clear-btn" data-action="prompt-clear-all">${escapeHtml(t("clearAllBtn"))}</button>
+              `
+            : "";
         sections.push(`
           <div class="ob-section">
             ${renderSectionHeader(t("obSectionLocal"), localOnlyHosts.length)}
             <section class="ob-glass ob-group-card">
               <div class="acct-dev-list" role="list">${localRows}</div>
             </section>
+            ${clearAllHtml ? `<div class="ob-section-foot">${clearAllHtml}</div>` : ""}
           </div>
         `);
       }
@@ -9994,6 +10063,7 @@ export class ShellApp {
         } else if (action === "switch-host") {
           this.switchHost();
         } else if (action === "continue-without-account") {
+          this._cancelAccountLogin({ render: false });
           this.showManualForm = true;
           this.accountNotice = null;
           this._resetForm();

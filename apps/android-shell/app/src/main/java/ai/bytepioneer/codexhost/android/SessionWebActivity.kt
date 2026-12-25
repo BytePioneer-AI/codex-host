@@ -56,6 +56,7 @@ import ai.bytepioneer.codexhost.android.core.RelayV2Profile
 import ai.bytepioneer.codexhost.android.core.RenderProcessRecovery
 import ai.bytepioneer.codexhost.android.core.SessionAuthRecovery
 import ai.bytepioneer.codexhost.android.core.SessionNetworkRecovery
+import ai.bytepioneer.codexhost.android.core.SessionRendererPolicy
 import ai.bytepioneer.codexhost.android.core.SpkiPinVerifier
 import ai.bytepioneer.codexhost.android.core.WebChromeTheme
 import ai.bytepioneer.codexhost.android.core.WebChromeThemeParser
@@ -742,6 +743,7 @@ internal class SessionWebActivity : NativeActivity() {
 
     override fun onResume() {
         super.onResume()
+        web?.let(::applyRendererPriorityPolicy)
         notifications.resume(id)
         if (sessionState == SessionState.CONNECTED && !failed && !revoked) {
             followConnectedHost()
@@ -1049,6 +1051,14 @@ internal class SessionWebActivity : NativeActivity() {
             SpkiPinVerifier.isValidPin(it) && SpkiPinVerifier.allowsCustomPinTrust(relayOrigin)
         }
 
+    /** Re-applied on resume so a settings change reaches the mounted session without a reload. */
+    private fun applyRendererPriorityPolicy(view: WebView) {
+        view.setRendererPriorityPolicy(
+            WebView.RENDERER_PRIORITY_IMPORTANT,
+            SessionRendererPolicy.waivedWhenNotVisible(SessionPreferences.keepAliveInBackground(this)),
+        )
+    }
+
     @SuppressLint("SetJavaScriptEnabled") // Only the paired codexhost origin can run inside this WebView.
     private fun createWebView(
         selected: Origin,
@@ -1063,7 +1073,7 @@ internal class SessionWebActivity : NativeActivity() {
         view.overScrollMode = View.OVER_SCROLL_NEVER
         view.isVerticalScrollBarEnabled = false
         view.isHorizontalScrollBarEnabled = false
-        view.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, true)
+        applyRendererPriorityPolicy(view)
         BrowserBoundary.attachProfile(view, id)
         BrowserBoundary.installCompatPolyfills(view, selected)
         themeSyncScriptInstalled = BrowserBoundary.installThemeSync(view, selected)

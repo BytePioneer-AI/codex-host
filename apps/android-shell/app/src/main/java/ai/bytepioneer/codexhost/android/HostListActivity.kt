@@ -72,6 +72,7 @@ internal class HostListActivity : NativeActivity() {
         findViewById<MaterialButton>(R.id.emptyAddButton).setOnClickListener { openPair() }
         findViewById<View>(R.id.viewGuideButton).setOnClickListener { openGuide() }
         findViewById<MaterialButton>(R.id.addHostButton).setOnClickListener { openPair() }
+        findViewById<MaterialButton>(R.id.settingsButton).setOnClickListener { AppSettingsDialog.show(this) }
         findViewById<MaterialButton>(R.id.notificationsButton).setOnClickListener { showNotificationSettings() }
         findViewById<MaterialButton>(R.id.checkUpdateButton).setOnClickListener {
             HostActions.checkForUpdates(this, { checking }, { checking = it }, ::openInBrowser)

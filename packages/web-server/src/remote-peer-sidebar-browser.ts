@@ -12,6 +12,7 @@ import type { Duplex } from "node:stream";
 import { WebSocket, WebSocketServer, type RawData } from "ws";
 import { REMOTE_PEER_HOST_ID_PREFIX } from "@codexhost/shared-contracts";
 import {
+  SIDEBAR_BROWSER_PATH,
   SIDEBAR_BROWSER_SESSION_PARAM,
   SIDEBAR_BROWSER_TAB_PARAM,
   isSidebarBrowserRemoteSessionId,
@@ -24,7 +25,15 @@ import {
 import type { AccessAuth } from "./auth.ts";
 import type { PeerHostClient } from "./peer-host-client.ts";
 import { openPeerWebSocket } from "./peer-outbound-proxy.ts";
-import { PEER_SIDEBAR_BROWSER_PATH } from "./peer-sidebar-browser-server.ts";
+import {
+  PEER_SIDEBAR_BROWSER_PATH,
+  PeerSidebarBrowserServer,
+} from "./peer-sidebar-browser-server.ts";
+import type { RequestTrust } from "./request-trust.ts";
+import {
+  createSidebarBrowserMainStack,
+  type SidebarBrowserStack,
+} from "./sidebar-browser-bridge.ts";
 import { remoteSessionIdentity } from "./remote-sessions.ts";
 
 export type PeerSidebarBrowserEndpoint = Pick<PeerHostClient, "record" | "state" | "manifest"> &
@@ -798,4 +807,53 @@ export class RemotePeerSidebarBrowser {
       }
     })();
   }
+}
+
+/**
+ * Bundles local `SidebarBrowser`, Peer inbound `PeerSidebarBrowserServer`, and Hub outbound
+ * `RemotePeerSidebarBrowser` wiring behind a single upgrade/lifecycle facade for `main.ts`.
+ */
+export function createSidebarBrowserEndpoints(resolver: RemoteSidebarBrowserResolver) {
+  const remote = new RemotePeerSidebarBrowser(resolver);
+  let localStack: SidebarBrowserStack | undefined;
+  let peerServer: PeerSidebarBrowserServer | undefined;
+
+  return {
+    syncPeer: (hostId: string) => remote.syncPeer(hostId),
+    dropPeer: (hostId: string, reason?: SidebarBrowserHostUnavailableReason, retriable?: boolean) =>
+      remote.dropPeer(hostId, reason, retriable),
+    async attachMainStack(
+      ...args: Parameters<typeof createSidebarBrowserMainStack>
+    ): Promise<SidebarBrowserStack> {
+      const stack = await createSidebarBrowserMainStack(...args);
+      localStack = stack;
+      peerServer = new PeerSidebarBrowserServer({ sidebarBrowser: stack.browser });
+      return stack;
+    },
+    tryUpgrade(
+      path: string | undefined,
+      request: IncomingMessage,
+      socket: Duplex,
+      head: Buffer,
+      trust: RequestTrust,
+      auth: AccessAuth | undefined,
+    ): boolean {
+      if (path === SIDEBAR_BROWSER_PATH) {
+        if (!remote.tryUpgrade(request, socket, head, auth)) {
+          localStack?.browser.upgrade(request, socket, head, trust, auth);
+        }
+        return true;
+      }
+      if (path === PEER_SIDEBAR_BROWSER_PATH) {
+        peerServer?.upgrade(request, socket, head, auth);
+        return true;
+      }
+      return false;
+    },
+    async close(): Promise<void> {
+      remote.close();
+      peerServer?.close();
+      await localStack?.close();
+    },
+  };
 }

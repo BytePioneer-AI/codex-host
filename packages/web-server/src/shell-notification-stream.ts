@@ -21,6 +21,7 @@ const DEFAULT_MAX_EVENT_BYTES = 16 * 1024;
 const DEFAULT_MAX_PENDING_BYTES = 64 * 1024;
 const DEFAULT_BACKPRESSURE_TIMEOUT_MS = 5_000;
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 30_000;
+const DEFAULT_DISCONNECT_RETENTION_MS = 90_000;
 const MAX_LAST_EVENT_ID_LENGTH = 128;
 const CURSOR_PATTERN = /^([0-9a-f]{1,64}):(0|[1-9][0-9]*)$/u;
 const STREAM_EPOCH_PATTERN = /^[0-9a-f]{1,64}$/u;
@@ -39,6 +40,7 @@ export interface ShellNotificationStreamOptions {
   readonly maxPendingBytes?: number;
   readonly backpressureTimeoutMs?: number;
   readonly heartbeatIntervalMs?: number;
+  readonly disconnectRetentionMs?: number;
   readonly streamEpoch?: string;
 }
 
@@ -53,6 +55,7 @@ interface StreamClient {
   readonly response: ServerResponse;
   readonly socket: Socket | null;
   readonly credential: string;
+  retainOnDisconnect: boolean;
   backpressured: boolean;
   drainTimer: NodeJS.Timeout | undefined;
   readonly onDrain: () => void;
@@ -111,6 +114,10 @@ function positiveInt(value: number | undefined, fallback: number): number {
   return typeof value === "number" && Number.isInteger(value) && value > 0 ? value : fallback;
 }
 
+function nonNegativeInt(value: number | undefined, fallback: number): number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : fallback;
+}
+
 export class ShellNotificationStream {
   readonly streamEpoch: string;
   private readonly replayLimit: number;
@@ -119,10 +126,14 @@ export class ShellNotificationStream {
   private readonly maxPendingBytes: number;
   private readonly backpressureTimeoutMs: number;
   private readonly heartbeatIntervalMs: number;
+  private readonly disconnectRetentionMs: number;
   private readonly clients = new Set<StreamClient>();
   private readonly buffer: BufferedEvent[] = [];
   private readonly detachCallbacks = new Set<() => void>();
   private heartbeatTimer: NodeJS.Timeout | undefined;
+  private retentionTimer: NodeJS.Timeout | undefined;
+  private retentionActive = false;
+  private retentionCredential: string | undefined;
   private seq = 0;
   private closed = false;
 
@@ -143,10 +154,19 @@ export class ShellNotificationStream {
       options.heartbeatIntervalMs,
       DEFAULT_HEARTBEAT_INTERVAL_MS,
     );
+    this.disconnectRetentionMs = nonNegativeInt(
+      options.disconnectRetentionMs,
+      DEFAULT_DISCONNECT_RETENTION_MS,
+    );
   }
 
   get clientCount(): number {
     return this.clients.size;
+  }
+
+  /** True while at least one SSE client is connected or within the bounded post-disconnect retention lease. */
+  get hasDemand(): boolean {
+    return !this.closed && (this.clients.size > 0 || this.retentionActive);
   }
 
   get currentCursor(): string {
@@ -178,7 +198,7 @@ export class ShellNotificationStream {
     return event;
   }
 
-  /** Serve `GET /api/shell/notifications/stream` after `auth.gate()`. */
+  /** Serve `GET` (SSE stream) and `DELETE` (explicit demand release) on `/api/shell/notifications/stream` after `auth.gate()`. */
   serve(
     request: IncomingMessage,
     response: ServerResponse,
@@ -190,10 +210,30 @@ export class ShellNotificationStream {
       this.reject(response, 403, "local authentication required");
       return false;
     }
+    if (request.method === "DELETE") {
+      request.resume();
+      if (hasDisallowedQueryToken(request.url)) {
+        this.reject(response, 400, "query token is not allowed");
+        return false;
+      }
+      if (this.closed) {
+        this.reject(response, 503, "notification stream closed");
+        return false;
+      }
+      this.releaseDemand();
+      if (!response.destroyed && !response.writableEnded && !response.headersSent) {
+        response
+          .writeHead(204, {
+            "Cache-Control": "no-store",
+          })
+          .end();
+      }
+      return true;
+    }
     if (request.method !== "GET") {
       response
         .writeHead(405, {
-          Allow: "GET",
+          Allow: "GET, DELETE",
           "Content-Type": "text/plain; charset=utf-8",
           "Cache-Control": "no-store",
         })
@@ -244,6 +284,7 @@ export class ShellNotificationStream {
       response,
       socket,
       credential: requestAuth!.credential,
+      retainOnDisconnect: true,
       backpressured: false,
       drainTimer: undefined,
       onDrain: () => {
@@ -256,7 +297,7 @@ export class ShellNotificationStream {
       cleanup: () => undefined,
     };
     const onDisconnect = (): void => {
-      this.dropClient(client, false);
+      this.dropClient(client, false, true);
     };
     client.cleanup = () => {
       if (client.drainTimer !== undefined) {
@@ -282,6 +323,7 @@ export class ShellNotificationStream {
     socket?.once("error", onDisconnect);
 
     this.clients.add(client);
+    this.clearRetention();
     this.ensureHeartbeat();
 
     if (plan.kind === "ready") {
@@ -295,11 +337,22 @@ export class ShellNotificationStream {
     return this.clients.has(client);
   }
 
-  /** Immediately disconnect every stream client authenticated under `credential`. */
+  /** Explicitly release any post-disconnect retention lease and suppress retention for current connections. */
+  releaseDemand(): void {
+    this.clearRetention();
+    for (const client of this.clients) {
+      client.retainOnDisconnect = false;
+    }
+  }
+
+  /** Immediately disconnect every stream client authenticated under `credential` and clear its retention lease. */
   revokeCredential(credential: string): void {
+    if (this.retentionCredential === credential) {
+      this.clearRetention();
+    }
     for (const client of [...this.clients]) {
       if (client.credential === credential) {
-        this.dropClient(client, true);
+        this.dropClient(client, true, false);
       }
     }
   }
@@ -330,16 +383,17 @@ export class ShellNotificationStream {
     return detach;
   }
 
-  /** Close the stream, stop heartbeats, and release all active connections. */
+  /** Close the stream, stop heartbeats, clear retention, and release all active connections. */
   close(): void {
     this.closed = true;
+    this.clearRetention();
     for (const detach of [...this.detachCallbacks]) detach();
     if (this.heartbeatTimer !== undefined) {
       clearInterval(this.heartbeatTimer);
       this.heartbeatTimer = undefined;
     }
     for (const client of [...this.clients]) {
-      this.dropClient(client, true);
+      this.dropClient(client, true, false);
     }
   }
 
@@ -387,7 +441,7 @@ export class ShellNotificationStream {
     for (const client of [...this.clients]) {
       const { response, socket } = client;
       if (response.destroyed || response.writableEnded || response.closed || socket?.destroyed) {
-        this.dropClient(client, true);
+        this.dropClient(client, true, true);
       }
     }
   }
@@ -396,43 +450,68 @@ export class ShellNotificationStream {
     if (!this.clients.has(client)) return false;
     const { response, socket } = client;
     if (response.destroyed || response.writableEnded || response.closed || socket?.destroyed) {
-      this.dropClient(client, true);
+      this.dropClient(client, true, true);
       return false;
     }
     const frameBytes = Buffer.byteLength(frame, "utf8");
     if (response.writableLength + frameBytes > this.maxPendingBytes) {
-      this.dropClient(client, true);
+      this.dropClient(client, true, true);
       return false;
     }
     try {
       const ok = response.write(frame);
       if (!ok) {
         if (response.writableLength > this.maxPendingBytes) {
-          this.dropClient(client, true);
+          this.dropClient(client, true, true);
           return false;
         }
         if (!client.backpressured) {
           client.backpressured = true;
           response.once("drain", client.onDrain);
           client.drainTimer = setTimeout(() => {
-            this.dropClient(client, true);
+            this.dropClient(client, true, true);
           }, this.backpressureTimeoutMs);
           client.drainTimer.unref();
         }
       }
       return true;
     } catch {
-      this.dropClient(client, true);
+      this.dropClient(client, true, true);
       return false;
     }
   }
 
-  private dropClient(client: StreamClient, destroy: boolean): void {
+  private startRetention(credential: string): void {
+    this.clearRetention();
+    if (this.closed || this.clients.size > 0 || this.disconnectRetentionMs <= 0) return;
+    this.retentionActive = true;
+    this.retentionCredential = credential;
+    this.retentionTimer = setTimeout(() => {
+      this.clearRetention();
+    }, this.disconnectRetentionMs);
+    this.retentionTimer.unref();
+  }
+
+  private clearRetention(): void {
+    this.retentionActive = false;
+    this.retentionCredential = undefined;
+    if (this.retentionTimer !== undefined) {
+      clearTimeout(this.retentionTimer);
+      this.retentionTimer = undefined;
+    }
+  }
+
+  private dropClient(client: StreamClient, destroy: boolean, retain: boolean): void {
     if (!this.clients.delete(client)) return;
     client.cleanup();
-    if (this.clients.size === 0 && this.heartbeatTimer !== undefined) {
-      clearInterval(this.heartbeatTimer);
-      this.heartbeatTimer = undefined;
+    if (this.clients.size === 0) {
+      if (this.heartbeatTimer !== undefined) {
+        clearInterval(this.heartbeatTimer);
+        this.heartbeatTimer = undefined;
+      }
+      if (retain && client.retainOnDisconnect && !this.closed) {
+        this.startRetention(client.credential);
+      }
     }
     if (destroy && !client.response.destroyed) {
       client.response.destroy();

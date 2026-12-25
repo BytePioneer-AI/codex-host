@@ -838,7 +838,7 @@ export function createWebNotificationStack(options: {
     events.emit("codexhost/notification", { ...message, eventId: meta.eventId });
     shellStream.publish(meta.eventId, message);
   };
-  const hasListeners = (): boolean => events.clientCount > 0 || shellStream.clientCount > 0;
+  const hasListeners = (): boolean => events.clientCount > 0 || shellStream.hasDemand;
   const liveActivity = realtime ? new ApnsLiveActivityTracker(realtime, apns) : undefined;
   const localNotifications = realtime
     ? new ChPushNotifications(realtime, push, {

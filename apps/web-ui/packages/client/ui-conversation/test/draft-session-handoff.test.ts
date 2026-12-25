@@ -17,7 +17,11 @@ import {
   openInSplit,
   replacePaneSession,
 } from "../src/client/split/state.ts";
-import { readConversationDraft, writeConversationDraft } from "../src/client/stores.ts";
+import {
+  createConversationStore,
+  readConversationDraft,
+  writeConversationDraft,
+} from "../src/client/stores.ts";
 
 const DRAFT_ID = "draft-antigravity-1" as SessionId;
 const THREAD_ID = "thread-antigravity-1" as SessionId;
@@ -405,16 +409,120 @@ describe("InputHub.handoffDraft across draft session binding", () => {
       expect(readConversationDraft(DRAFT_ID).text).toBe("stored source draft");
       expect(targetShell.snapshot.draft).toBe("target already occupied");
 
-      // 5. Live source holding only an attachment cannot persist to an unmounted target.
+      // 5. Live source holding attachments or response annotations (alone or mixed with text)
+      // cannot partially persist to an unmounted target.
       await harness.unmountBinding(THREAD_ID);
       store.removeItem(`dsh.conversation.${THREAD_ID}`);
       const attDraftEntry = harness.mountBinding(DRAFT_ID);
       const attSourceShell = harness.hub.shellFor(attDraftEntry.binding);
       const onlyAtt = "att-only-1" as DraftAttachmentId;
-      attSourceShell.setDraft("");
+      attSourceShell.setDraft("mixed text with attachment");
+      attSourceShell.persistCurrentDraft();
       expect(attSourceShell.addAttachments([onlyAtt])).toBe(true);
       expect(harness.hub.handoffDraft(DRAFT_ID, THREAD_ID)).toBe(false);
+      expect(attSourceShell.snapshot.draft).toBe("mixed text with attachment");
       expect(attSourceShell.snapshot.attachmentIds).toEqual([onlyAtt]);
+      expect(readConversationDraft(DRAFT_ID).text).toBe("mixed text with attachment");
+      expect(readConversationDraft(THREAD_ID).text).toBe("");
+
+      expect(attSourceShell.removeAttachment(onlyAtt)).toBe(true);
+      const annotationId = attSourceShell.addResponseAnnotation({
+        text: "quoted reply",
+        annotation: "keep me",
+      });
+      expect(annotationId).toBeDefined();
+      expect(harness.hub.handoffDraft(DRAFT_ID, THREAD_ID)).toBe(false);
+      expect(attSourceShell.snapshot.draft).toBe("mixed text with attachment");
+      expect(attSourceShell.snapshot.responseAnnotations).toHaveLength(1);
+      expect(readConversationDraft(DRAFT_ID).text).toBe("mixed text with attachment");
+      expect(readConversationDraft(THREAD_ID).text).toBe("");
+
+      // 6. Mounted target (both fallback writer and bound view store) must confirm storage
+      // persistence before mutating target or deleting the source backup.
+      attSourceShell.clearResponseAnnotations();
+      const mountedTargetEntry = harness.mountBinding(THREAD_ID);
+      const mountedTargetShell = harness.hub.shellFor(mountedTargetEntry.binding);
+      vi.stubGlobal("localStorage", failingStorage);
+
+      expect(harness.hub.handoffDraft(DRAFT_ID, THREAD_ID)).toBe(false);
+      expect(mountedTargetShell.snapshot.draft).toBe("");
+      expect(attSourceShell.snapshot.draft).toBe("mixed text with attachment");
+      expect(readConversationDraft(DRAFT_ID).text).toBe("mixed text with attachment");
+
+      // Bound view store subscriber swallows localStorage errors; handoff must still reject.
+      vi.stubGlobal("localStorage", store);
+      const targetViewStore = createConversationStore().create(THREAD_ID);
+      const unbindViewStore = mountedTargetShell.bindDraftPersistence(
+        targetViewStore.actions.setDraft,
+      );
+      try {
+        vi.stubGlobal("localStorage", failingStorage);
+        expect(harness.hub.handoffDraft(DRAFT_ID, THREAD_ID)).toBe(false);
+        expect(mountedTargetShell.snapshot.draft).toBe("");
+        expect(targetViewStore.getSnapshot().draft).toBe("");
+        expect(attSourceShell.snapshot.draft).toBe("mixed text with attachment");
+        expect(readConversationDraft(DRAFT_ID).text).toBe("mixed text with attachment");
+
+        // Stored-only source -> mounted target with failing localStorage must also preserve source.
+        await harness.unmountBinding(DRAFT_ID);
+        expect(harness.hub.handoffDraft(DRAFT_ID, THREAD_ID)).toBe(false);
+        expect(mountedTargetShell.snapshot.draft).toBe("");
+        expect(readConversationDraft(DRAFT_ID).text).toBe("mixed text with attachment");
+      } finally {
+        unbindViewStore();
+      }
+    } finally {
+      await harness.dispose();
+    }
+  });
+
+  it("defers busy source handoff until adjudication settles, then transfers draft and invokes continuation", async () => {
+    const store = initStorage();
+    const harness = setupHubHarness();
+    try {
+      const draftEntry = harness.mountBinding(DRAFT_ID);
+      const threadEntry = harness.mountBinding(THREAD_ID);
+      const sourceShell = harness.hub.shellFor(draftEntry.binding);
+      const targetShell = harness.hub.shellFor(threadEntry.binding);
+
+      let rejectAdjudication: ((error: Error) => void) | undefined;
+      harness.setInputTriggers({
+        track: vi.fn(),
+        arbitrate: () => "pass" as const,
+        onSpace: () => false,
+        serializeReference: async (_s: string, ref: string) => ref,
+        openReference: () => false,
+        adjudicate: () =>
+          new Promise<undefined>((_resolve, reject) => {
+            rejectAdjudication = reject;
+          }),
+        lexicon: createSnapshotStore(new Map()),
+      } as unknown as InputTriggerController);
+
+      const attId = "att-busy-1" as DraftAttachmentId;
+      sourceShell.setDraft("/plan verify");
+      expect(sourceShell.addAttachments([attId])).toBe(true);
+      sourceShell.submit("queue");
+      expect(sourceShell.snapshot.phase).toBe("adjudicating");
+
+      const onDeferredComplete = vi.fn();
+      expect(harness.hub.handoffDraft(DRAFT_ID, THREAD_ID, { onDeferredComplete })).toBe(false);
+      expect(targetShell.snapshot.draft).toBe("");
+      expect(onDeferredComplete).not.toHaveBeenCalled();
+
+      // When adjudication fails, source returns to plain with its draft intact and
+      // the deferred handoff transfers everything to targetShell before invoking onDeferredComplete.
+      rejectAdjudication?.(new Error("trigger timeout"));
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(sourceShell.snapshot.phase).toBe("plain");
+      expect(targetShell.snapshot.draft).toBe("/plan verify");
+      expect(targetShell.snapshot.attachmentIds).toEqual([attId]);
+      expect(readConversationDraft(THREAD_ID).text).toBe("/plan verify");
+      expect(sourceShell.snapshot.draft).toBe("");
+      expect(store.getItem(`dsh.conversation.${DRAFT_ID}`)).toBeNull();
+      expect(onDeferredComplete).toHaveBeenCalledTimes(1);
     } finally {
       await harness.dispose();
     }

@@ -127,8 +127,13 @@ export interface IConversation {
    * Hand off an unsent composer draft (and any open split pane) when a
    * temporary draft session binds to its canonical Host thread.
    * Optional so minimal test fakes remain compatible.
+   * @returns true when handoff completed synchronously; false when deferred or refused.
    */
-  handoffDraft?(sourceId: SessionId, targetId: SessionId): void;
+  handoffDraft?(
+    sourceId: SessionId,
+    targetId: SessionId,
+    options?: { readonly onDeferredComplete?: () => void },
+  ): boolean;
 }
 
 /** Create one browser-only image draft descriptor; only its id enters input state. */
@@ -251,7 +256,12 @@ export class ConversationController extends Service implements IConversation {
   private readonly onFocusSplitSession?: ((sessionId: SessionId) => void) | undefined;
   private readonly onActivateChatView?: ((sessionId: SessionId) => void) | undefined;
   private readonly onHandoffDraft?:
-    ((sourceId: SessionId, targetId: SessionId) => void) | undefined;
+    | ((
+        sourceId: SessionId,
+        targetId: SessionId,
+        options?: { readonly onDeferredComplete?: () => void },
+      ) => boolean)
+    | undefined;
   private readonly messageRevealStore: SnapshotStore<ConversationMessageRevealRequest | null> =
     createSnapshotStore<ConversationMessageRevealRequest | null>(null);
   private messageRevealSeq = 0;
@@ -277,7 +287,11 @@ export class ConversationController extends Service implements IConversation {
       splitWorkspace?: ObservableSnapshot<SplitWorkspaceSummary>;
       focusSplitSession?: (sessionId: SessionId) => void;
       activateChatView?: (sessionId: SessionId) => void;
-      handoffDraft?: (sourceId: SessionId, targetId: SessionId) => void;
+      handoffDraft?: (
+        sourceId: SessionId,
+        targetId: SessionId,
+        options?: { readonly onDeferredComplete?: () => void },
+      ) => boolean;
     },
   ) {
     super(ctx, "conversation");
@@ -975,8 +989,12 @@ export class ConversationController extends Service implements IConversation {
     }
   }
 
-  handoffDraft(sourceId: SessionId, targetId: SessionId): void {
-    this.onHandoffDraft?.(sourceId, targetId);
+  handoffDraft(
+    sourceId: SessionId,
+    targetId: SessionId,
+    options?: { readonly onDeferredComplete?: () => void },
+  ): boolean {
+    return this.onHandoffDraft?.(sourceId, targetId, options) ?? false;
   }
 
   /** Resolve the caller scope's session face or throw on root contexts. */

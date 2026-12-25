@@ -34,8 +34,25 @@ export function handleBoundDraftSession(
       ? deps.sessions.retain(threadId, { source: "controllerOperation" })
       : undefined;
   try {
-    deps.getConversation()?.handoffDraft?.(draftId, threadId);
-    if (inMainView) deps.openSession(threadId);
+    const conversation = deps.getConversation();
+    const onDeferredComplete = inMainView
+      ? () => {
+          const currentById = deps.sessions.list.getSnapshot().byId;
+          const otherInMain = Object.entries(currentById).some(
+            ([id, row]) => id !== draftId && (row.retainedBy.mainView ?? 0) > 0,
+          );
+          if (!otherInMain) deps.openSession(threadId);
+        }
+      : undefined;
+    const handedOff =
+      conversation?.handoffDraft === undefined
+        ? true
+        : conversation.handoffDraft(
+            draftId,
+            threadId,
+            onDeferredComplete === undefined ? undefined : { onDeferredComplete },
+          );
+    if (inMainView && handedOff !== false) deps.openSession(threadId);
   } finally {
     targetRetain?.release();
   }

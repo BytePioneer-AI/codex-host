@@ -32,6 +32,7 @@ describe("handleBoundDraftSession", () => {
     const conversation = {
       handoffDraft: vi.fn(() => {
         order.push("handoffDraft");
+        return true;
       }),
     } as unknown as IConversation;
 
@@ -88,6 +89,7 @@ describe("handleBoundDraftSession", () => {
     const conversation = {
       handoffDraft: vi.fn(() => {
         order.push(`handoffDraft:bound=${String(threadBound)}`);
+        return true;
       }),
     } as unknown as IConversation;
 
@@ -120,7 +122,7 @@ describe("handleBoundDraftSession", () => {
 
   it("still hands off the draft without opening mainView when the draft is not active", () => {
     const openSession = vi.fn();
-    const handoffDraft = vi.fn();
+    const handoffDraft = vi.fn(() => true);
     const sessions = {
       handoffSubmissions: vi.fn(),
       binding: vi.fn(() => undefined),
@@ -146,8 +148,63 @@ describe("handleBoundDraftSession", () => {
       THREAD_ID,
     );
 
-    expect(handoffDraft).toHaveBeenCalledWith(DRAFT_ID, THREAD_ID);
+    expect(handoffDraft).toHaveBeenCalledWith(DRAFT_ID, THREAD_ID, undefined);
     expect(openSession).not.toHaveBeenCalled();
     expect(sessions.retain).not.toHaveBeenCalled();
+  });
+
+  it("defers mainView switch when draft handoff is rejected or deferred, and respects later user navigation", () => {
+    const OTHER_ID = "thread-other" as SessionId;
+    let deferredCallback: (() => void) | undefined;
+    let byId: Record<string, { retainedBy: { mainView?: number } }> = {
+      [DRAFT_ID]: { retainedBy: { mainView: 1 } },
+      [THREAD_ID]: { retainedBy: {} },
+    };
+    const openSession = vi.fn();
+    const handoffDraft = vi.fn(
+      (_source: SessionId, _target: SessionId, options?: { onDeferredComplete?: () => void }) => {
+        deferredCallback = options?.onDeferredComplete;
+        return false;
+      },
+    );
+    const sessions = {
+      handoffSubmissions: vi.fn(),
+      binding: vi.fn((id: SessionId) => (id === THREAD_ID ? ({} as SessionBinding) : undefined)),
+      retain: vi.fn(),
+      list: {
+        getSnapshot: () => ({ byId }),
+      },
+    } as unknown as ISessions;
+
+    handleBoundDraftSession(
+      {
+        sessions,
+        bindVoice: vi.fn(),
+        getConversation: () => ({ handoffDraft }) as unknown as IConversation,
+        openSession,
+      },
+      DRAFT_ID,
+      THREAD_ID,
+    );
+
+    // Refused/deferred handoff must not switch mainView immediately.
+    expect(openSession).not.toHaveBeenCalled();
+    expect(deferredCallback).toBeDefined();
+
+    // Even after api-session/removed clears draftId from the list, completing the
+    // deferred handoff still opens threadId when no other session took mainView.
+    byId = { [THREAD_ID]: { retainedBy: {} } };
+    deferredCallback?.();
+    expect(openSession).toHaveBeenCalledTimes(1);
+    expect(openSession).toHaveBeenCalledWith(THREAD_ID);
+
+    // If the user opened another session while waiting, do not hijack mainView.
+    openSession.mockClear();
+    byId = {
+      [OTHER_ID]: { retainedBy: { mainView: 1 } },
+      [THREAD_ID]: { retainedBy: {} },
+    };
+    deferredCallback?.();
+    expect(openSession).not.toHaveBeenCalled();
   });
 });

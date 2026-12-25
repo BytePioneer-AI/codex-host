@@ -131,7 +131,7 @@ export interface SessionInputDeps {
     unsupportedNotice(token: string): string;
   };
   /** Fallback draft writer used when no view-scoped Conversation store is bound. */
-  fallbackPersistDraft?: ((draft: DraftSnapshot) => void) | undefined;
+  fallbackPersistDraft?: ((draft: DraftSnapshot) => boolean | void) | undefined;
   /** Retain the owning Session binding while an asynchronous submit flight is unsettled. */
   retainSession?: (() => { release(): void } | undefined) | undefined;
   /** Record a default submission once its prompt requestId is minted. */
@@ -314,7 +314,7 @@ export class SessionInputShell implements SessionInput {
   private disposed = false;
   private static readonly memoryDrafts = new Set<SessionInputShell>();
   /** Conversation store writer for the current semantic document. */
-  private persistDraft: ((draft: DraftSnapshot) => void) | undefined;
+  private persistDraft: ((draft: DraftSnapshot) => boolean | void) | undefined;
   private persistDraftTimer: ReturnType<typeof setTimeout> | undefined;
   private pendingPersistDraft: DraftSnapshot | undefined;
   private deferredFlushSeq = 0;
@@ -490,13 +490,14 @@ export class SessionInputShell implements SessionInput {
     return value;
   }
 
-  private get draftWriter(): ((draft: DraftSnapshot) => void) | undefined {
+  private get draftWriter(): ((draft: DraftSnapshot) => boolean | void) | undefined {
     if (this.disposed) return undefined;
     return this.persistDraft ?? this.deps.fallbackPersistDraft;
   }
 
   /** Persist the latest document immediately without waiting for the debounce timer. */
-  persistCurrentDraft(): void {
+  persistCurrentDraft(): boolean {
+    if (this.disposed) return false;
     this.editor.flush();
     const draft = this.draftSnapshot;
     this.lastPublishedDraft = draft;
@@ -504,7 +505,8 @@ export class SessionInputShell implements SessionInput {
     this.deferredFlushSeq += 1;
     this.deferredFlushScheduled = false;
     this.pendingPersistDraft = undefined;
-    this.draftWriter?.(draft);
+    const writer = this.draftWriter;
+    return writer !== undefined && writer(draft) !== false;
   }
 
   /** Flush any pending debounced draft write synchronously. */

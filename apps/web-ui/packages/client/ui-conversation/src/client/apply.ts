@@ -926,11 +926,17 @@ export function apply(ctx: Context, config: Config = Config({})): void {
                 let uploadSessionId = sessionId;
                 let staged = await conversation.stageAndUploadReplacement(uploadSessionId, file);
                 let owner = inputHub.resolveAttachmentReplacementTarget(sessionId, shell, oldId);
-                if (
-                  owner.sessionId !== uploadSessionId &&
-                  sessions.binding(owner.sessionId) !== undefined
-                ) {
+                if (owner.sessionId !== uploadSessionId) {
                   if (staged.ok) conversation.releaseDraftAttachments([staged.draft]);
+                  if (
+                    sessions.binding(owner.sessionId) === undefined ||
+                    owner.shell === undefined ||
+                    owner.shell.isDisposed ||
+                    !owner.shell.snapshot.attachmentIds.includes(oldId) ||
+                    owner.shell.snapshot.replacingAttachmentIds?.includes(oldId) !== true
+                  ) {
+                    return t("attachment.dropBlocked");
+                  }
                   uploadSessionId = owner.sessionId;
                   staged = await conversation.stageAndUploadReplacement(uploadSessionId, file);
                   owner = inputHub.resolveAttachmentReplacementTarget(sessionId, shell, oldId);
@@ -1113,7 +1119,7 @@ export function apply(ctx: Context, config: Config = Config({})): void {
       if (setView !== undefined) setView(active.id);
       else writeConversationViewPreference(sessionId, active.id);
     },
-    handoffDraft: (sourceId, targetId) => {
+    handoffDraft: (sourceId, targetId, options) => {
       const canReplaceSplit =
         splitController.hasSplitSession(sourceId) &&
         (sessions.binding(targetId) !== undefined ||
@@ -1124,10 +1130,24 @@ export function apply(ctx: Context, config: Config = Config({})): void {
           ? sessions.retain(targetId, { source: "controllerOperation" })
           : undefined;
       try {
-        const handedOff = inputHub.handoffDraft(sourceId, targetId);
+        const onDeferredComplete =
+          canReplaceSplit || options?.onDeferredComplete !== undefined
+            ? () => {
+                if (splitController.hasSplitSession(sourceId)) {
+                  splitController.replaceSession(sourceId, targetId);
+                }
+                options?.onDeferredComplete?.();
+              }
+            : undefined;
+        const handedOff = inputHub.handoffDraft(
+          sourceId,
+          targetId,
+          onDeferredComplete === undefined ? undefined : { onDeferredComplete },
+        );
         if (handedOff && canReplaceSplit) {
           splitController.replaceSession(sourceId, targetId);
         }
+        return handedOff;
       } finally {
         targetHold?.release();
       }

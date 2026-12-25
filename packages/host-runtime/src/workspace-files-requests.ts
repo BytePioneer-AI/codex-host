@@ -17,8 +17,11 @@ import {
 import { DelegationControlError } from "./delegation-types.js";
 import { rpcEnvelope, rpcError } from "./desktop-rpc.js";
 import type { ExternalThreadLocation } from "./external-thread-runtime.js";
+import type { GroupRoomRpc } from "./group-room-requests.js";
+import type { ScheduleEngine } from "./schedule-engine.js";
 import { dispatchProxiedOrLocalControlRequest } from "./schedule-host-bridge.js";
 import type { SharedThreadBridge } from "./shared-thread-bridge.js";
+import { createHostControlDispatchers, type UiCardsService } from "./ui-cards-host-bridge.js";
 import {
   listWorkspaceDirectory,
   readWorkspaceFile,
@@ -270,4 +273,30 @@ export async function dispatchAppServerWorkspaceFilesRequest(
     (req) => handleWorkspaceFilesRequest(req, { resolver, fsOps: options.fsOps }),
     options.writeJson,
   );
+}
+
+/**
+ * Bundles AppServerHost's group, schedule, UI-card, and workspace-file control dispatchers so
+ * shared `proxy`, `requestParams`, `writeJson`, and `diagnose` wiring stays in one place.
+ */
+export function createAppServerControlDispatchers(input: {
+  readonly proxy: SharedThreadBridge | undefined;
+  readonly requestParams: (request: JsonRpcRequest) => JsonObject;
+  readonly groups: GroupRoomRpc;
+  readonly schedules: ScheduleEngine;
+  readonly uiCards: UiCardsService;
+  readonly externalOnly: boolean;
+  readonly getGroupRoom: (roomId: string) => Promise<GroupRoom | null>;
+  readonly locateExternalThread: (threadId: string) => Promise<ExternalThreadLocation>;
+  readonly readLocalNativeThread: (threadId: string) => Promise<Record<string, unknown> | null>;
+  readonly writeJson: (value: JsonObject) => Promise<void>;
+  readonly diagnose: (error: unknown) => void;
+}) {
+  return {
+    ...createHostControlDispatchers(input),
+    handleWorkspaceFilesRequest: (request: JsonRpcRequest) =>
+      dispatchAppServerWorkspaceFilesRequest(request, input),
+    writeJson: input.writeJson,
+    diagnose: input.diagnose,
+  };
 }

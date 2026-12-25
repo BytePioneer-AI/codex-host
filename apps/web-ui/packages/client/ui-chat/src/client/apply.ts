@@ -633,9 +633,11 @@ export function apply(ctx: Context): void {
     ),
   );
 
+  // Order before full-width dock cards (todo: 0, watch-set: 5, native-goal: 10, queue: 20)
+  // so the compact floating pill sits above them and its upward hover list never covers them.
   ctx.slots.inject("conversation.input.dock", () =>
     ctx.slots.register(
-      { name: "conversation.input.dock", id: "file-changes", order: 5, locale: NS },
+      { name: "conversation.input.dock", id: "file-changes", order: -10, locale: NS },
       ChangesDock,
     ),
   );

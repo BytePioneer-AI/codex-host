@@ -44,9 +44,10 @@
   --dsw-radius-lg: 14px;
   --dsw-radius-xl: 14px;
   --dsw-radius-panel: 16px;
-  /* Codex-aligned Composer radii, decoupled from the tightened overlay/card scale. */
+  /* Codex-aligned Composer and user message bubble radii, decoupled from the tightened overlay/card scale. */
   --dsw-radius-composer: 22px;
   --dsw-radius-composer-tray: 18px;
+  --dsw-radius-user-bubble: 22px;
   --dsw-radius-pill: 999px;
 }
 

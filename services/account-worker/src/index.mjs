@@ -58,23 +58,25 @@ function getRelayAudience(env) {
   );
 }
 
-async function issueUserTokens({ user, env, keyInfo, nowMs }) {
+async function issueUserTokens({ user, sessionId = null, env, keyInfo, nowMs }) {
   const iat = Math.floor(nowMs / 1000);
   const issuer = getIssuer(env);
   const relayAudience = getRelayAudience(env);
 
-  const accessToken = await signEd25519Jwt(
-    {
-      iss: issuer,
-      aud: ACCESS_TOKEN_AUD,
-      sub: user.id,
-      tier: user.tier || "free",
-      scope: "account sync",
-      iat,
-      exp: iat + ACCESS_TOKEN_TTL_SEC,
-    },
-    keyInfo,
-  );
+  const accessPayload = {
+    iss: issuer,
+    aud: ACCESS_TOKEN_AUD,
+    sub: user.id,
+    tier: user.tier || "free",
+    scope: "account sync",
+    iat,
+    exp: iat + ACCESS_TOKEN_TTL_SEC,
+  };
+  if (typeof sessionId === "string" && sessionId.length > 0) {
+    accessPayload.sid = sessionId;
+  }
+
+  const accessToken = await signEd25519Jwt(accessPayload, keyInfo);
 
   const relayExp = iat + RELAY_TOKEN_TTL_SEC;
   const relayToken = await signEd25519Jwt(
@@ -101,9 +103,27 @@ async function authenticateBearer(request, { env, db, keyInfo, nowMs }) {
     nowMs,
   });
   if (!claims || typeof claims.sub !== "string") return null;
+
+  const sessionId = typeof claims.sid === "string" && claims.sid.length > 0 ? claims.sid : null;
+  if (sessionId) {
+    const sessionRow = await db
+      .prepare("SELECT revoked_at FROM refresh_sessions WHERE id = ? AND user_id = ?")
+      .bind(sessionId, claims.sub)
+      .first();
+    if (!sessionRow || (sessionRow.revoked_at !== null && sessionRow.revoked_at !== undefined)) {
+      return { errorStatus: 401, error: "session_revoked" };
+    }
+  }
+
   const user = await getUserWithProviders(db, claims.sub);
   if (!user) return null;
-  return { user, claims };
+  return {
+    user,
+    userId: user.id,
+    tier: user.tier || "free",
+    sessionId,
+    claims,
+  };
 }
 
 export function createAccountWorkerHandler(options = {}) {
@@ -294,7 +314,13 @@ export function createAccountWorkerHandler(options = {}) {
           clientName: row.client_name,
           nowMs,
         });
-        const tokens = await issueUserTokens({ user, env, keyInfo, nowMs });
+        const tokens = await issueUserTokens({
+          user,
+          sessionId: session.sessionId,
+          env,
+          keyInfo,
+          nowMs,
+        });
         return jsonResponse(200, {
           status: "approved",
           accessToken: tokens.accessToken,
@@ -329,7 +355,13 @@ export function createAccountWorkerHandler(options = {}) {
       if (!user) {
         return jsonResponse(401, { ok: false, error: "user_not_found" });
       }
-      const tokens = await issueUserTokens({ user, env, keyInfo, nowMs });
+      const tokens = await issueUserTokens({
+        user,
+        sessionId: rotated.sessionId,
+        env,
+        keyInfo,
+        nowMs,
+      });
       return jsonResponse(200, {
         accessToken: tokens.accessToken,
         refreshToken: rotated.refreshToken,
@@ -351,7 +383,7 @@ export function createAccountWorkerHandler(options = {}) {
         await revokeRefreshSessionByToken(db, refreshToken);
       } else {
         const auth = await authenticateBearer(request, { env, db, keyInfo, nowMs });
-        if (auth) await revokeAllUserSessions(db, auth.user.id);
+        if (auth && !auth.errorStatus) await revokeAllUserSessions(db, auth.userId);
       }
       return jsonResponse(
         200,
@@ -369,8 +401,11 @@ export function createAccountWorkerHandler(options = {}) {
       pathname.startsWith("/v1/devices/")
     ) {
       const auth = await authenticateBearer(request, { env, db, keyInfo, nowMs });
-      if (!auth) {
-        return jsonResponse(401, { ok: false, error: "unauthorized" });
+      if (!auth || auth.errorStatus) {
+        return jsonResponse(auth?.errorStatus || 401, {
+          ok: false,
+          error: auth?.error || "unauthorized",
+        });
       }
 
       if (pathname === "/v1/devices" || pathname.startsWith("/v1/devices/")) {
@@ -379,7 +414,8 @@ export function createAccountWorkerHandler(options = {}) {
           url,
           pathname,
           db,
-          userId: auth.user.id,
+          userId: auth.userId,
+          sessionId: auth.sessionId,
           nowMs,
         });
         if (deviceResponse) return deviceResponse;
@@ -413,7 +449,13 @@ export function createAccountWorkerHandler(options = {}) {
         if (request.method !== "POST") {
           return jsonResponse(405, { ok: false, error: "method_not_allowed" }, { allow: "POST" });
         }
-        const tokens = await issueUserTokens({ user: auth.user, env, keyInfo, nowMs });
+        const tokens = await issueUserTokens({
+          user: auth.user,
+          sessionId: auth.sessionId,
+          env,
+          keyInfo,
+          nowMs,
+        });
         return jsonResponse(200, {
           relayToken: tokens.relayToken,
           expiresAt: tokens.relayExpiresAt,

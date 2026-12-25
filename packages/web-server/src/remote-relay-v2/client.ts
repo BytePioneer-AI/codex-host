@@ -245,6 +245,7 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
   let controlGeneration = 0;
   let sendRefreshAuth: ((relayToken: string) => void) | undefined;
   let sendUpdateProfile: ((profile: RelayV2AccountProfile) => void) | undefined;
+  let pendingProfile: RelayV2AccountProfile | undefined;
   let standbyEnabled = false;
   let standbyTarget = 0;
   let standbyBackoffMs = STANDBY_INITIAL_BACKOFF_MS;
@@ -734,6 +735,7 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
       finished = true;
       if (attemptGeneration === controlGeneration) {
         sendRefreshAuth = undefined;
+        sendUpdateProfile = undefined;
       }
       clearTimers();
       if (attemptGeneration === controlGeneration) {
@@ -763,6 +765,7 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
     disposeAttempt = () => {
       finished = true;
       sendRefreshAuth = undefined;
+      sendUpdateProfile = undefined;
       clearTimers();
       clearStandbyPool();
       ws.terminate();
@@ -886,6 +889,11 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
             ws.send(JSON.stringify({ type: "update_profile", ...nextProfile }));
           }
         };
+        if (pendingProfile !== undefined) {
+          const queued = pendingProfile;
+          pendingProfile = undefined;
+          sendUpdateProfile(queued);
+        }
         backoff = INITIAL_BACKOFF_MS;
         consecutiveFailures = 0;
         lastLoggedFailure = undefined;
@@ -1142,7 +1150,12 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
     },
     updateProfile(profile: RelayV2AccountProfile): void {
       if (closed || drainingForCutover) return;
-      sendUpdateProfile?.(profile);
+      if (sendUpdateProfile) {
+        pendingProfile = undefined;
+        sendUpdateProfile(profile);
+      } else {
+        pendingProfile = profile;
+      }
     },
     revokeInvalidSessions(): void {
       const valid = new Set(options.getPskCandidates().filter((v) => v.length > 0));

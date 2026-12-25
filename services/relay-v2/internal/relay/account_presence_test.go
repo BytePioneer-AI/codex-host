@@ -347,3 +347,24 @@ func TestAccountPair1RTTAndBidirectionalFinalize(t *testing.T) {
 		t.Fatalf("hostB responder error: %v", err)
 	}
 }
+
+func TestTrimMaxUTF8Boundary(t *testing.T) {
+	// "公司Mac" is 3+3+3 = 9 bytes; truncating at byte 4 or 5 must fall back to byte 3 ("公").
+	got := trimMax("公司Mac", 4)
+	if got != "公" {
+		t.Fatalf("trimMax(公司Mac, 4) = %q, want %q", got, "公")
+	}
+	got2 := trimMax("公司Mac", 5)
+	if got2 != "公" {
+		t.Fatalf("trimMax(公司Mac, 5) = %q, want %q", got2, "公")
+	}
+	if got3 := trimMax("公司", 2); got3 != "" {
+		t.Fatalf("trimMax(公司, 2) = %q, want empty", got3)
+	}
+	if got4 := trimMax("公司", 0); got4 != "" {
+		t.Fatalf("trimMax(公司, 0) = %q, want empty", got4)
+	}
+	if got5 := trimMax("公司Mac", 6); got5 != "公司" {
+		t.Fatalf("trimMax(公司Mac, 6) = %q, want %q", got5, "公司")
+	}
+}

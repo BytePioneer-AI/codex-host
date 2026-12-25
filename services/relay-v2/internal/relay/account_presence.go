@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -118,10 +119,16 @@ func (p *pendingAccountFinalize) cancelOffline() {
 
 func trimMax(raw string, max int) string {
 	trimmed := strings.TrimSpace(raw)
-	if len(trimmed) > max {
-		trimmed = trimmed[:max]
+	if max <= 0 {
+		return ""
 	}
-	return trimmed
+	if len(trimmed) <= max {
+		return trimmed
+	}
+	for max > 0 && !utf8.RuneStart(trimmed[max]) {
+		max--
+	}
+	return trimmed[:max]
 }
 
 func sanitizePrimaryRelayURL(raw string) string {

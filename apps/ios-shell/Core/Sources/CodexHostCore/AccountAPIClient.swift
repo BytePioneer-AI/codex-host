@@ -285,17 +285,32 @@ public actor AccountAPIClient {
         return .response(decoded)
     }
 
+    private func isAllowedRelayBaseURL(_ rawURL: String) -> Bool {
+        guard let components = URLComponents(string: rawURL),
+              let scheme = components.scheme?.lowercased(),
+              let host = components.host, !host.isEmpty else {
+            return false
+        }
+        return scheme == "https"
+    }
+
     private func sendRelayRequest(
         relayOrigin: String,
         method: String,
         path: String,
         encodedBody: Data?
     ) async -> (Data, HTTPURLResponse)? {
-        guard let initialToken = credentials?.relayToken?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !initialToken.isEmpty else {
+        let normalizedOrigin = relayOrigin.hasSuffix("/") ? String(relayOrigin.dropLast()) : relayOrigin
+        guard isAllowedRelayBaseURL(normalizedOrigin) else {
             return nil
         }
-        let normalizedOrigin = relayOrigin.hasSuffix("/") ? String(relayOrigin.dropLast()) : relayOrigin
+        var initialToken = credentials?.relayToken?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if initialToken.isEmpty {
+            initialToken = (await ensureRelayToken())?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        }
+        guard !initialToken.isEmpty else {
+            return nil
+        }
         func perform(token: String) async -> (Data, HTTPURLResponse)? {
             guard let url = URL(string: "\(normalizedOrigin)\(path)") else { return nil }
             var request = URLRequest(url: url)

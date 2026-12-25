@@ -28,6 +28,11 @@ import {
 import { PeerHostManager } from "../src/peer-host-manager.ts";
 import { PeerEndpointError } from "../src/peer-manifest.ts";
 import { PeerHostStore } from "../src/peer-host-store.ts";
+import {
+  RelayAccountPairSessionCache,
+  executeRelayAccountPairInitiator,
+  handleRelayAccountPairFinalize,
+} from "../src/relay-account-pairing.ts";
 import { Settings } from "../src/settings.ts";
 import { DataDir } from "../src/store.ts";
 import { EventHub, RpcRegistry, type StreamSink } from "../src/transport.ts";
@@ -2151,6 +2156,212 @@ describe("AccountDevicePairingService", () => {
       serviceB.stop();
       relayServer.closeAllConnections();
       relayServer.close();
+    }
+  });
+
+  it("coalesces concurrent heartbeats, falls through on 429 to Relay discovery, does not swallow listDevices 401, suppresses revoked devices, and falls back on Relay 502/504", async (t) => {
+    let workerStatus = 429;
+    let devicesStatus = 200;
+    let heartbeatCalls = 0;
+    let incomingCalls = 0;
+    let relayHostsCalls = 0;
+    let localName = "Name-1";
+    const seenHeartbeatNames: string[] = [];
+
+    const accountServer = createServer(async (req, res) => {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      if (url.pathname === "/v1/devices/heartbeat" && req.method === "PUT") {
+        heartbeatCalls += 1;
+        const body = await readJsonBody(req);
+        seenHeartbeatNames.push(String(body.name));
+        if (heartbeatCalls === 1) {
+          await new Promise((r) => setTimeout(r, 40));
+        }
+        if (workerStatus === 429) {
+          res.writeHead(429, { "content-type": "application/json", "retry-after": "1" });
+          res.end(JSON.stringify({ error: "rate limited" }));
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: true, incomingRequests: [] }));
+        return;
+      }
+      if (url.pathname === "/v1/devices" && req.method === "GET") {
+        res.writeHead(devicesStatus, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify(devicesStatus === 200 ? { devices: [] } : { error: "unauthorized" }),
+        );
+        return;
+      }
+      if (url.pathname === "/v1/devices/pair-requests/incoming") {
+        incomingCalls += 1;
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ requests: [] }));
+        return;
+      }
+      if (url.pathname.endsWith("/revoke") && req.method === "POST") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: true, revokedSession: true }));
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    await new Promise<void>((r) => accountServer.listen(0, "127.0.0.1", r));
+    t.after(() => {
+      accountServer.closeAllConnections();
+      accountServer.close();
+    });
+    const accountUrl = `http://127.0.0.1:${String((accountServer.address() as { port: number }).port)}`;
+
+    const relayServer = createServer((req, res) => {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      if (url.pathname === "/v2/account/hosts") {
+        relayHostsCalls += 1;
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ hosts: [] }));
+        return;
+      }
+      if (url.pathname === "/v2/account/pair/host502") {
+        res.writeHead(502, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: false, code: "host_unreachable" }));
+        return;
+      }
+      if (url.pathname === "/v2/account/pair/host504") {
+        res.writeHead(504, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: false, code: "timeout" }));
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    await new Promise<void>((r) => relayServer.listen(0, "127.0.0.1", r));
+    t.after(() => {
+      relayServer.closeAllConnections();
+      relayServer.close();
+    });
+    const relayUrl = `http://127.0.0.1:${String((relayServer.address() as { port: number }).port)}`;
+
+    let fakeNow = 1_000_000;
+    const service = new AccountDevicePairingService({
+      accountClient: {
+        serviceUrl: accountUrl,
+        status: () => ({
+          supported: true,
+          configured: true,
+          serviceUrl: accountUrl,
+          state: "signed-in" as const,
+          user: {
+            id: "u1",
+            displayName: "U",
+            avatarUrl: null,
+            email: null,
+            tier: "free",
+            providers: [],
+          },
+          pendingDeviceCode: null,
+          lastError: null,
+        }),
+        currentAccessToken: () => "acc",
+        currentRelayToken: () => "relay-tok",
+        fetchAuthorized: (path, init) => fetch(`${accountUrl}${path}`, init),
+      },
+      localDeviceId: "dev-self",
+      getLocalName: () => localName,
+      getPrimaryRelayUrl: () => undefined,
+      relayPresenceBaseUrl: relayUrl,
+      now: () => fakeNow,
+      resolveSelfShare: async () => ({
+        origin: "https://self.example",
+        token: "tok-self",
+        name: localName,
+      }),
+      introducePeer: async () => undefined,
+      listPairedPeers: () => [],
+      autoPair: true,
+    });
+
+    try {
+      // 1. In-flight heartbeat returning 429 still discovers Relay hosts, and concurrent change triggers a rerun.
+      const hb1 = service.sendHeartbeat();
+      await new Promise((r) => setTimeout(r, 10));
+      localName = "Name-2";
+      await service.sendHeartbeat();
+      await hb1;
+      await waitFor(() => relayHostsCalls >= 2, 2_000, "coalesced follow-up heartbeat");
+      assert.equal(seenHeartbeatNames[0], "Name-1");
+      assert.ok(relayHostsCalls >= 2, "429 must not block Relay discovery");
+
+      // 2. After 429 backoff expires, when Relay v2 is disconnected, notifyClientActivity triggers a single on-demand /incoming pull.
+      fakeNow += 2_000;
+      service.notifyClientActivity();
+      await waitFor(() => incomingCalls === 1, 2_000, "on-demand incoming pull");
+
+      // 3. listDevices() must NOT swallow 401 directory auth errors even with a valid relayToken.
+      devicesStatus = 401;
+      await assert.rejects(
+        () => service.listDevices(),
+        (err: unknown) => err instanceof Error && /unauthorized/i.test(err.message),
+      );
+
+      // 4. revokeDevice() suppresses future Relay finalize from the revoked device.
+      await service.revokeDevice("dev-revoked");
+      const hooks = service.relayPresenceHooks();
+      const finAck = await hooks.onPairFinalize!({
+        requestId: "req-revoked",
+        fromDeviceId: "dev-revoked",
+        aToBCiphertext: "unused",
+      });
+      assert.equal(finAck.ok, false);
+      assert.equal(finAck.code, "suppressed");
+
+      // 5. SessionCache.deleteByFromDeviceId removes only the matching device sessions.
+      const cache = new RelayAccountPairSessionCache();
+      const pair = await generateEphemeralPairKeyPair();
+      const keys = await derivePairSessionKeys({
+        ownPrivateKey: pair.privateKey,
+        peerPublicKeyBase64Url: pair.publicKeyBase64Url,
+        requestId: "r1",
+        fromDeviceId: "dev-x",
+        toDeviceId: "dev-self",
+      });
+      cache.set("r1", "dev-x", keys.keyAtoB);
+      cache.set("r2", "dev-y", keys.keyAtoB);
+      assert.equal(cache.deleteByFromDeviceId("dev-x"), 1);
+      assert.equal(cache.take("r1"), undefined);
+      assert.ok(cache.take("r2"));
+
+      // 6. handleRelayAccountPairFinalize checks isSuppressed directly.
+      const directAck = await handleRelayAccountPairFinalize({
+        finalize: { requestId: "r3", fromDeviceId: "dev-x", aToBCiphertext: "ct" },
+        localDeviceId: "dev-self",
+        sessionCache: cache,
+        isSuppressed: (id) => id === "dev-x",
+        introducePeer: async () => undefined,
+        nowMs: Date.now(),
+      });
+      assert.equal(directAck.code, "suppressed");
+
+      // 7. Relay 502 and 504 trigger fallback to Worker mailbox.
+      for (const hostId of ["host502", "host504"]) {
+        const res = await executeRelayAccountPairInitiator({
+          relayBaseUrl: relayUrl,
+          relayToken: "relay-tok",
+          targetHostId: hostId,
+          targetDeviceId: "dev-target",
+          localDeviceId: "dev-self",
+          localName: "Self",
+          localPlatform: "darwin",
+          resolveSelfShare: async () => ({ error: "none" }),
+          introducePeer: async () => undefined,
+        });
+        assert.equal(res.kind, "fallback", `${hostId} should fall back`);
+      }
+
+      // Sanity: ensure timer-free workerStatus reference is used.
+      workerStatus = 200;
+      fakeNow += 2_000;
+      assert.ok(workerStatus === 200 && fakeNow > 1_000_000);
+    } finally {
+      service.stop();
     }
   });
 });

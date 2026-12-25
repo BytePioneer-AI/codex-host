@@ -49,6 +49,7 @@ class AccountApiClientTest {
         api = AccountApiClient(
             storage = storage,
             baseUrl = server.url("/").toString().trimEnd('/'),
+            relayBaseUrl = server.url("/").toString().trimEnd('/'),
             httpClient = OkHttpClient.Builder().build(),
         )
     }
@@ -572,6 +573,7 @@ class AccountApiClientTest {
             baseUrl = server.url("/").toString().trimEnd('/'),
             relayBaseUrl = server.url("/").toString().trimEnd('/'),
             httpClient = OkHttpClient.Builder().build(),
+            allowInsecureRelayHttpForTesting = true,
         )
         val devices = relayApi.listDevices()
         assertEquals(1, devices.size)
@@ -589,5 +591,54 @@ class AccountApiClientTest {
         )
         assertEquals("relay_1rtt_android_secret_token", completed.payload.token)
         assertTrue(seenPaths.none { it.startsWith("/v1/devices/pair-requests") })
+    }
+
+    @Test
+    fun `rejects plaintext http relay URLs without sending relayToken and auto-fetches missing relayToken`() {
+        storage.saveSession(
+            AccountSession(
+                accessToken = "acc_legacy",
+                refreshToken = "ref_legacy",
+                relayToken = null,
+                user = AccountUser(id = "usr_1", displayName = "Ada"),
+            ),
+        )
+        val seenPaths = CopyOnWriteArrayList<String>()
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                seenPaths.add(path)
+                return when {
+                    request.method == "POST" && path == "/v1/relay-token" ->
+                        MockResponse().setBody("""{"relayToken":"fetched_android_relay_jwt"}""")
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+
+        // Default client must refuse plaintext http:// relay URLs (both public and loopback/LAN).
+        assertNull(api.fetchRelayOnlineHosts())
+        val pairBlocked = api.sendRelayPairRequest(
+            relayBaseUrlOverride = "http://relay.example.com",
+            hostId = "abcdefghijklmnopqrstuvwx23",
+            requestId = "rpair_http_block",
+            fromDeviceId = storage.getOrCreateMobileDeviceId(),
+            fromName = "Pixel 9",
+            initiatorPubKey = "pub",
+        )
+        assertEquals(RelayPairAttemptResult.Unavailable, pairBlocked)
+        assertTrue(seenPaths.isEmpty())
+
+        // With allowed local HTTP test flag, missing relayToken on legacy session is auto-fetched.
+        val testRelayApi = AccountApiClient(
+            storage = storage,
+            baseUrl = server.url("/").toString().trimEnd('/'),
+            relayBaseUrl = server.url("/").toString().trimEnd('/'),
+            httpClient = OkHttpClient.Builder().build(),
+            allowInsecureRelayHttpForTesting = true,
+        )
+        testRelayApi.fetchRelayOnlineHosts()
+        assertEquals("fetched_android_relay_jwt", storage.loadSession()?.relayToken)
+        assertTrue(seenPaths.contains("/v1/relay-token"))
     }
 }

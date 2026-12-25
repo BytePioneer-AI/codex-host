@@ -12,6 +12,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -81,6 +82,7 @@ internal class AccountApiClient(
     baseUrl: String = DEFAULT_ACCOUNT_SERVICE_URL,
     relayBaseUrl: String = DEFAULT_RELAY_V2_URL,
     private val httpClient: OkHttpClient = defaultHttpClient,
+    private val allowInsecureRelayHttpForTesting: Boolean = false,
 ) {
     private val normalizedBaseUrl = baseUrl.trimEnd('/')
     private val normalizedRelayBaseUrl = relayBaseUrl.trimEnd('/')
@@ -308,12 +310,20 @@ internal class AccountApiClient(
         }.getOrElse { current.relayToken }
     }
 
+    private fun isAllowedRelayBaseUrl(rawUrl: String): Boolean {
+        val parsed = rawUrl.toHttpUrlOrNull() ?: return false
+        if (parsed.isHttps) return true
+        return allowInsecureRelayHttpForTesting && parsed.scheme == "http"
+    }
+
     private fun executeRelayWithTokenRetry(
+        targetBase: String,
         buildRequest: (relayToken: String) -> Request,
     ): Response? {
+        if (!isAllowedRelayBaseUrl(targetBase)) return null
         val initialToken = synchronized(sessionLock) {
             storage.loadSession()?.relayToken?.trim()?.takeIf { it.isNotEmpty() }
-        } ?: return null
+        } ?: ensureRelayToken()?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         val first = runCatching { execute(buildRequest(initialToken)) }.getOrNull() ?: return null
         if (first.code != 401) return first
         first.close()
@@ -323,7 +333,7 @@ internal class AccountApiClient(
     }
 
     fun fetchRelayOnlineHosts(): List<RelayOnlineHost>? {
-        val response = executeRelayWithTokenRetry { token ->
+        val response = executeRelayWithTokenRetry(normalizedRelayBaseUrl) { token ->
             Request.Builder()
                 .url("$normalizedRelayBaseUrl/v2/account/hosts")
                 .header("Authorization", "Bearer $token")
@@ -360,7 +370,7 @@ internal class AccountApiClient(
             put("fromPublicKey", initiatorPubKey)
         }.toString()
 
-        val response = executeRelayWithTokenRetry { token ->
+        val response = executeRelayWithTokenRetry(targetBase) { token ->
             Request.Builder()
                 .url("$targetBase/v2/account/pair/${encodePathSegment(cleanHostId)}")
                 .header("Authorization", "Bearer $token")

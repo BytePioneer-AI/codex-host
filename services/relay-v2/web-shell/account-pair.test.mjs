@@ -539,4 +539,108 @@ describe("AccountPairClient login, 401 refresh, device classification, and 1-cli
     assert.equal(paired.payload.token, "relay_1rtt_secret_token_abc");
     assert.equal(seenUrls.filter((u) => u.includes("/v1/devices/pair-requests")).length, 0);
   });
+
+  it("rejects insecure HTTP relay URLs, auto-fetches missing relayToken, propagates AbortError, and isolates ensureRelayToken by session epoch", async () => {
+    const storage = createMemoryStorage();
+    saveAccountSession(
+      {
+        accessToken: "acc_legacy",
+        refreshToken: "ref_legacy",
+        user: { id: "usr_legacy", displayName: "Legacy" },
+      },
+      storage,
+    );
+
+    const calledUrls = [];
+    let releaseRelayToken;
+    const mockFetch = async (url, init = {}) => {
+      calledUrls.push(String(url));
+      const parsed = new URL(url);
+      if (parsed.pathname === "/v1/relay-token") {
+        if (init.signal?.aborted) {
+          const err = new Error("Aborted");
+          err.name = "AbortError";
+          throw err;
+        }
+        return await new Promise((resolve, reject) => {
+          const onAbort = () => {
+            const err = new Error("Aborted");
+            err.name = "AbortError";
+            reject(err);
+          };
+          init.signal?.addEventListener?.("abort", onAbort, { once: true });
+          releaseRelayToken = (token) => {
+            init.signal?.removeEventListener?.("abort", onAbort);
+            resolve(
+              new Response(JSON.stringify({ relayToken: token }), {
+                status: 200,
+                headers: { "content-type": "application/json" },
+              }),
+            );
+          };
+        });
+      }
+      if (parsed.origin === "https://ws.chost.dev" && parsed.pathname === "/v2/account/hosts") {
+        assert.equal(new Headers(init.headers).get("authorization"), "Bearer fetched_relay_jwt");
+        return new Response(JSON.stringify({ hosts: [] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    };
+
+    const client = new AccountPairClient({
+      baseUrl: "https://account.chost.dev",
+      relayBaseUrl: "https://ws.chost.dev",
+      fetchImpl: mockFetch,
+      storage,
+    });
+
+    // Insecure HTTP relay URLs must be rejected before fetching a token or hitting the network.
+    assert.equal(
+      await client._fetchRelayJson("http://relay.example.com", "/v2/account/hosts"),
+      null,
+    );
+    assert.equal(
+      await client._fetchRelayJson("http://192.168.1.10:3085", "/v2/account/hosts"),
+      null,
+    );
+    assert.equal(calledUrls.length, 0);
+
+    // Missing relayToken on legacy session is auto-fetched once and used for HTTPS relay call.
+    const hostsPromise = client._fetchRelayJson("https://ws.chost.dev", "/v2/account/hosts");
+    await new Promise((r) => setTimeout(r, 10));
+    releaseRelayToken("fetched_relay_jwt");
+    const hostsRes = await hostsPromise;
+    assert.equal(hostsRes.ok, true);
+    assert.equal(client.getSession().relayToken, "fetched_relay_jwt");
+
+    // External AbortError must propagate from ensureRelayToken instead of being swallowed.
+    const ac = new AbortController();
+    ac.abort();
+    await assert.rejects(
+      () => client.ensureRelayToken({ forceRefresh: true, signal: ac.signal }),
+      (err) => err?.name === "AbortError",
+    );
+
+    // Logout while ensureRelayToken is in flight must not write back stale token or share promise across epoch.
+    const stalePromise = client.ensureRelayToken({ forceRefresh: true });
+    await new Promise((r) => setTimeout(r, 10));
+    const releaseStale = releaseRelayToken;
+    await client.logout();
+    saveAccountSession(
+      {
+        accessToken: "acc_new",
+        refreshToken: "ref_new",
+        user: { id: "usr_new", displayName: "New User" },
+      },
+      storage,
+    );
+    // Simulate new login bumping session epoch via internal load/save path by calling pollDeviceLoginOnce?
+    // Even without a new login call, logout already bumped _sessionEpoch.
+    releaseStale("stale_relay_jwt");
+    assert.equal(await stalePromise, null);
+    assert.equal(client.getSession().relayToken, undefined);
+  });
 });

@@ -104,11 +104,14 @@ export class AccountDevicePairingService {
   private lastRegisteredProfileKey: string | undefined;
   private legacyIncomingPollDisabled = false;
   private legacyBackoffUntilMs = 0;
+  private lastRelaySyncFailed = false;
   private outgoing: OutgoingPairSession | undefined;
   private heartbeatTimer: NodeJS.Timeout | undefined;
   private incomingPollTimer: NodeJS.Timeout | undefined;
   private incomingPollInFlight = false;
   private heartbeatInFlight = false;
+  private heartbeatPending = false;
+  private relayPairGeneration = 0;
   private autoDiscoverInFlight = false;
   private started = false;
   private closed = false;
@@ -209,12 +212,8 @@ export class AccountDevicePairingService {
         events.onClientCountChange((count) => {
           const becameActive = this.previousClientCount === 0 && count > 0;
           this.previousClientCount = count;
-          if (
-            becameActive &&
-            this.options.enableLegacyIncomingPollOnClientActive === true &&
-            this.isActive()
-          ) {
-            void this.pollIncomingOnce().catch(() => undefined);
+          if (becameActive && this.isActive()) {
+            this.notifyClientActivity();
           }
           this.reconcileIncomingPollSchedule();
         }),
@@ -226,6 +225,8 @@ export class AccountDevicePairingService {
   stop(): void {
     this.closed = true;
     this.started = false;
+    this.relayPairGeneration += 1;
+    this.heartbeatPending = false;
     for (const cleanup of this.cleanups.splice(0)) cleanup();
     this.stopAllTimers();
     this.relayBridge.clear();
@@ -259,7 +260,20 @@ export class AccountDevicePairingService {
       autoPair: this.autoPair,
       isSuppressed: (id) => this.suppressedAutoPairDeviceIds.has(id),
       resolveSelfShare: () => this.resolveSelfShareSafe(),
-      introducePeer: (input, options) => this.options.introducePeer(input, options),
+      introducePeer: (input, options) => {
+        if (!input.expectedNodeId) {
+          return this.options.introducePeer(input, options);
+        }
+        return this.introduceRemoteShare(
+          {
+            origin: input.origin,
+            token: input.token,
+            name: input.name,
+            ...(input.relayV2 !== undefined ? { relayV2: input.relayV2 } : {}),
+          },
+          input.expectedNodeId,
+        );
+      },
       now: this.now,
     });
   }
@@ -269,6 +283,27 @@ export class AccountDevicePairingService {
     if (!this.isActive()) return;
     this.options.onRelayProfileUpdated?.(this.currentRelayAccountProfile());
     void this.sendHeartbeat().catch(() => undefined);
+  }
+
+  /** Trigger a single on-demand legacy `/incoming` check when Relay presence is unavailable or degraded. */
+  notifyClientActivity(): void {
+    if (!this.isActive()) return;
+    if (
+      this.options.enableLegacyIncomingPollOnClientActive === true ||
+      !this.isRelayPresenceAvailable() ||
+      this.lastRelaySyncFailed
+    ) {
+      void this.pollIncomingOnce().catch(() => undefined);
+    }
+  }
+
+  private isRelayPresenceAvailable(): boolean {
+    const hasToken = Boolean(this.options.accountClient.currentRelayToken?.());
+    if (!hasToken) return false;
+    if (this.options.getPrimaryRelayUrl !== undefined) {
+      return Boolean(this.options.getPrimaryRelayUrl());
+    }
+    return true;
   }
 
   /** Exposed for unit tests to confirm zero ephemeral keys remain in memory after completion/rejection. */
@@ -334,6 +369,8 @@ export class AccountDevicePairingService {
   }
 
   private clearPairingState(emitEvent: boolean, clearPersisted = false): void {
+    this.relayPairGeneration += 1;
+    this.heartbeatPending = false;
     const hadState = this.outgoing !== undefined || this.incoming.size > 0;
     if (this.outgoing) {
       this.outgoing.pollTimer = clearTimer(this.outgoing.pollTimer);
@@ -362,6 +399,7 @@ export class AccountDevicePairingService {
     this.lastRegisteredProfileKey = undefined;
     this.legacyIncomingPollDisabled = false;
     this.legacyBackoffUntilMs = 0;
+    this.lastRelaySyncFailed = false;
     if (clearPersisted) this.clearPersistedPairingState();
     this.lastLocalReachability = undefined;
     if (emitEvent && hadState) this.emitChanged();
@@ -562,7 +600,11 @@ export class AccountDevicePairingService {
   }
 
   async sendHeartbeat(): Promise<void> {
-    if (!this.isActive() || this.heartbeatInFlight) return;
+    if (!this.isActive()) return;
+    if (this.heartbeatInFlight) {
+      this.heartbeatPending = true;
+      return;
+    }
     this.heartbeatInFlight = true;
     try {
       const share = await this.resolveSelfShareSafe();
@@ -577,29 +619,31 @@ export class AccountDevicePairingService {
       this.options.onRelayProfileUpdated?.(this.currentRelayAccountProfile());
 
       if (this.now() >= this.legacyBackoffUntilMs) {
-        const reg = await resolveAndRegisterDirectoryDevice({
-          localDeviceId: this.options.localDeviceId,
-          localName: this.localDeviceName(),
-          platform: this.platform,
-          appVersion: this.appVersion,
-          relayHostId: this.options.getRelayHostId?.(),
-          shareable,
-          reachability,
-          shareFingerprint,
-          forceWrite: this.heartbeatIntervalMs > 0,
-          lastRegisteredProfileKey: this.lastRegisteredProfileKey,
-          sendPut: (body) => this.sendPairJson("/v1/devices/heartbeat", body, "PUT"),
-          nowMs: this.now(),
-        });
-        if (reg.kind === "rate_limited") {
-          this.legacyBackoffUntilMs = reg.backoffUntilMs;
-          return;
-        }
-        if (reg.kind === "ok" && this.isActive()) {
-          this.lastRegisteredProfileKey = reg.profileKey;
-          if (reg.incomingRequests.length > 0) {
-            await this.reconcileIncomingRequests(reg.incomingRequests);
+        try {
+          const reg = await resolveAndRegisterDirectoryDevice({
+            localDeviceId: this.options.localDeviceId,
+            localName: this.localDeviceName(),
+            platform: this.platform,
+            appVersion: this.appVersion,
+            relayHostId: this.options.getRelayHostId?.(),
+            shareable,
+            reachability,
+            shareFingerprint,
+            forceWrite: this.heartbeatIntervalMs > 0,
+            lastRegisteredProfileKey: this.lastRegisteredProfileKey,
+            sendPut: (body) => this.sendPairJson("/v1/devices/heartbeat", body, "PUT"),
+            nowMs: this.now(),
+          });
+          if (reg.kind === "rate_limited") {
+            this.legacyBackoffUntilMs = reg.backoffUntilMs;
+          } else if (reg.kind === "ok" && this.isActive()) {
+            this.lastRegisteredProfileKey = reg.profileKey;
+            if (reg.incomingRequests.length > 0) {
+              await this.reconcileIncomingRequests(reg.incomingRequests);
+            }
           }
+        } catch {
+          // Directory 429 or network failures must not block Relay presence discovery.
         }
       }
       this.syncPairedPeersState();
@@ -613,6 +657,12 @@ export class AccountDevicePairingService {
       // Transient registration failures are retried on the next state change.
     } finally {
       this.heartbeatInFlight = false;
+      if (this.heartbeatPending) {
+        this.heartbeatPending = false;
+        if (this.isActive()) {
+          void this.sendHeartbeat().catch(() => undefined);
+        }
+      }
     }
   }
 
@@ -878,6 +928,9 @@ export class AccountDevicePairingService {
         "Invalid devices list response from account service",
       );
     }
+    if (!this.isActive()) {
+      throw this.rpcError("account/signed-out", "Not signed in to a CodexHost account.");
+    }
     for (const d of parsed.data.devices) {
       this.deviceMetaCache.set(d.deviceId, {
         name: d.name,
@@ -900,20 +953,26 @@ export class AccountDevicePairingService {
     } catch {}
   }
 
-  private fetchRelayHosts(relayToken: string) {
-    return this.relayBridge.fetchAndCacheHosts({
+  private async fetchRelayHosts(relayToken: string) {
+    const hosts = await this.relayBridge.fetchAndCacheHosts({
       relayBaseUrl: this.options.relayPresenceBaseUrl,
       relayToken,
       fetchImpl: this.fetchImpl,
       deviceMetaCache: this.deviceMetaCache,
     });
+    if (!this.isActive()) {
+      this.relayBridge.clear();
+      return null;
+    }
+    this.lastRelaySyncFailed = hosts === null;
+    return hosts;
   }
 
   private async refreshFromRelayHosts(opts: { allowAutoPair: boolean }): Promise<boolean> {
     const relayToken = this.options.accountClient.currentRelayToken?.();
     if (!relayToken || !this.isActive()) return false;
     const hosts = await this.fetchRelayHosts(relayToken);
-    if (hosts === null) return false;
+    if (hosts === null || !this.isActive()) return false;
     const liveDevices = mergeRelayOnlineHostsWithDirectory({
       directoryDevices: [],
       relayHosts: hosts,
@@ -928,18 +987,34 @@ export class AccountDevicePairingService {
   }
 
   async listDevices(): Promise<AccountDevicesListResult> {
-    if (!this.isSignedIn()) {
+    if (!this.isActive()) {
       throw this.rpcError("account/signed-out", "Not signed in to a CodexHost account.");
     }
     const pairedByNodeId = this.syncPairedPeersState();
     const relayToken = this.options.accountClient.currentRelayToken?.();
+    const isAuthError = (err: unknown): boolean => {
+      if (!(err instanceof RpcError)) return false;
+      if (err.code === "account/signed-out") return true;
+      const status = (err.details as { status?: unknown } | undefined)?.status;
+      return status === 401 || status === 403;
+    };
     const [directoryDevices, relayHosts] = await Promise.all([
       this.fetchDevicesFromWorker().catch((err) => {
-        if (!relayToken) throw err;
+        if (!relayToken || isAuthError(err) || !this.isActive()) throw err;
         return null;
       }),
       relayToken ? this.fetchRelayHosts(relayToken) : Promise.resolve(null),
     ]);
+    if (!this.isActive()) {
+      throw this.rpcError("account/signed-out", "Not signed in to a CodexHost account.");
+    }
+    if (
+      !relayToken ||
+      relayHosts === null ||
+      (this.options.getPrimaryRelayUrl !== undefined && !this.options.getPrimaryRelayUrl())
+    ) {
+      void this.pollIncomingOnce().catch(() => undefined);
+    }
     if (directoryDevices === null && relayHosts === null) {
       throw this.rpcError("account/devices-list-failed", "Failed to list account devices");
     }
@@ -952,7 +1027,7 @@ export class AccountDevicePairingService {
     const devices = workerDevices.map((d) =>
       toAccountDeviceView(d, this.options.localDeviceId, pairedByNodeId.get(d.deviceId)?.peerId),
     );
-    if (this.autoPair && !this.closed && !this.hasActiveOutgoing()) {
+    if (this.autoPair && this.isActive() && !this.hasActiveOutgoing()) {
       void this.maybeAutoPairDevices(workerDevices).catch(() => undefined);
     }
     return { supported: true, selfDeviceId: this.options.localDeviceId, devices };
@@ -985,10 +1060,12 @@ export class AccountDevicePairingService {
     this.autoPairBackoff.delete(deviceId);
     const removedFp = this.syncedFingerprints.delete(deviceId);
     this.knownPairedDeviceIds.delete(deviceId);
-    const removedSuppressed = this.suppressedAutoPairDeviceIds.delete(deviceId);
-    if (removedFp || removedSuppressed) {
+    const addedSuppressed = !this.suppressedAutoPairDeviceIds.has(deviceId);
+    this.suppressedAutoPairDeviceIds.add(deviceId);
+    if (removedFp || addedSuppressed) {
       this.persistPairingState();
     }
+    this.relayBridge.deleteSessionsByFromDeviceId(deviceId);
 
     const pairStateChanged = clearRevokedDevicePairSessions({
       deviceId,
@@ -1037,6 +1114,7 @@ export class AccountDevicePairingService {
       this.outgoing = undefined;
     }
 
+    const generation = ++this.relayPairGeneration;
     try {
       const relayToken = this.options.accountClient.currentRelayToken?.();
       if (relayToken) {
@@ -1052,6 +1130,14 @@ export class AccountDevicePairingService {
           fetchImpl: this.fetchImpl,
           deviceMetaCache: this.deviceMetaCache,
         });
+        if (generation !== this.relayPairGeneration || !this.isActive()) {
+          throw this.rpcError(
+            this.isActive() ? "account/pair-cancelled" : "account/signed-out",
+            this.isActive()
+              ? "Device pairing operation was superseded or cancelled."
+              : "Not signed in to a CodexHost account.",
+          );
+        }
         if (relayResult.kind === "completed") {
           const session: OutgoingPairSession = {
             requestId: relayResult.requestId,

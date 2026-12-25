@@ -581,4 +581,72 @@ struct AccountAndDevicePairingTests {
         #expect(payload.toPublicKey == "resp_pub_key")
         #expect(payload.bToACiphertext == "encrypted_b2a")
     }
+
+    @Test func rejectsPlaintextHTTPRelayURLAndAutoFetchesMissingRelayToken() async throws {
+        final class RecordingTransport: AccountHTTPTransport, @unchecked Sendable {
+            private let lock = NSLock()
+            var seenURLs: [String] = []
+            var seenRelayAuths: [String?] = []
+
+            func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+                let url = request.url!
+                lock.withLock {
+                    seenURLs.append(url.absoluteString)
+                }
+                if url.path == "/v1/relay-token" {
+                    let body = #"{"relayToken":"fetched_ios_relay_jwt"}"#
+                    return (
+                        Data(body.utf8),
+                        HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                    )
+                }
+                if url.host == "ws.chost.dev", url.path == "/v2/account/hosts" {
+                    lock.withLock {
+                        seenRelayAuths.append(request.value(forHTTPHeaderField: "Authorization"))
+                    }
+                    return (
+                        Data(#"{"hosts":[]}"#.utf8),
+                        HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                    )
+                }
+                return (
+                    Data(),
+                    HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil, headerFields: nil)!
+                )
+            }
+        }
+
+        let transport = RecordingTransport()
+        let legacyCreds = AccountCredentials(
+            accessToken: "acc_legacy",
+            refreshToken: "ref_legacy",
+            relayToken: nil,
+            user: AccountUser(id: "u1", displayName: "Ada"),
+            mobileDeviceId: "ios_1"
+        )
+        let client = AccountAPIClient(
+            baseURL: "https://account.chost.dev",
+            relayBaseURL: "https://ws.chost.dev",
+            transport: transport,
+            initialCredentials: legacyCreds
+        )
+
+        // Plaintext HTTP relay URLs must be rejected before fetching a token or sending Authorization.
+        let blockedPair = await client.sendRelayPairRequest(
+            relayBaseURL: "http://relay.example.com",
+            hostId: "abcdefghijklmnopqrstuvwx23",
+            requestId: "rpair_http_block",
+            fromDeviceId: "ios_1",
+            fromName: "iPhone",
+            initiatorPubKey: "pub"
+        )
+        #expect(blockedPair == .unavailable)
+        #expect(transport.seenURLs.isEmpty)
+
+        // Legacy session without relayToken auto-fetches /v1/relay-token before calling HTTPS relay.
+        let hosts = await client.fetchRelayOnlineHosts()
+        #expect(hosts?.isEmpty == true)
+        #expect(transport.seenURLs.contains("https://account.chost.dev/v1/relay-token"))
+        #expect(transport.seenRelayAuths == ["Bearer fetched_ios_relay_jwt"])
+    }
 }

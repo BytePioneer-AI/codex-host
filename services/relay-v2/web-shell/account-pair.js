@@ -28,6 +28,16 @@ const PAIR_RELAY_HOST_ID_RE = /^[a-z2-7]{26}$/;
 const PAIR_RELAY_PIN_RE = /^[A-Za-z0-9_-]{43}$/;
 const PAIR_DEFAULT_POLL_INTERVAL_MS = 600;
 const PAIR_DEFAULT_TIMEOUT_MS = 30_000;
+const RELAY_HTTP_TIMEOUT_MS = 8_000;
+
+function isAllowedRelayBaseUrl(rawUrl) {
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.protocol === "https:" && Boolean(parsed.host);
+  } catch {
+    return false;
+  }
+}
 
 function getPairCrypto() {
   const c = globalThis.crypto;
@@ -541,8 +551,10 @@ export class AccountPairClient {
     this._sleep = options.sleep || defaultPairSleep;
     this._clientMeta = options.clientMeta || detectWebShellClientMeta();
     this._session = loadAccountSession(this._storage);
+    this._sessionEpoch = 0;
     this._refreshPromise = null;
     this._relayTokenPromise = null;
+    this._relayTokenEpoch = -1;
   }
 
   getSession() {
@@ -620,6 +632,7 @@ export class AccountPairClient {
       if (!saved) {
         throw makeAccountError("Invalid approved session payload", "INVALID_SESSION", res.status);
       }
+      this._sessionEpoch += 1;
       this._session = saved;
     }
     return res.data;
@@ -631,6 +644,7 @@ export class AccountPairClient {
     }
     const current = this.getSession();
     if (!current?.refreshToken) {
+      this._sessionEpoch += 1;
       this._session = null;
       clearAccountSession(this._storage);
       throw makeAccountError("Session expired", "SESSION_EXPIRED", 401);
@@ -643,6 +657,7 @@ export class AccountPairClient {
       });
       if (!res.ok || !res.data?.accessToken || !res.data?.refreshToken) {
         if (res.status === 401 || res.status === 403 || res.status === 400) {
+          this._sessionEpoch += 1;
           this._session = null;
           clearAccountSession(this._storage);
           throw makeAccountError(
@@ -667,6 +682,7 @@ export class AccountPairClient {
         this._storage,
       );
       if (!next) {
+        this._sessionEpoch += 1;
         this._session = null;
         clearAccountSession(this._storage);
         throw makeAccountError("Invalid refreshed session", "SESSION_EXPIRED", 401);
@@ -701,11 +717,13 @@ export class AccountPairClient {
       res = await doFetch(session.accessToken);
     }
     if (res.status === 401) {
+      this._sessionEpoch += 1;
       this._session = null;
       clearAccountSession(this._storage);
       throw makeAccountError(res.data?.error || "Session expired", "SESSION_EXPIRED", 401);
     }
     if (res.status === 403 && res.data?.error === "account_disabled") {
+      this._sessionEpoch += 1;
       this._session = null;
       clearAccountSession(this._storage);
       throw makeAccountError("Account disabled", "ACCOUNT_DISABLED", 403);
@@ -715,6 +733,7 @@ export class AccountPairClient {
 
   async logout() {
     const current = this.getSession();
+    this._sessionEpoch += 1;
     this._session = null;
     clearAccountSession(this._storage);
     if (!current?.refreshToken) return;
@@ -751,37 +770,49 @@ export class AccountPairClient {
     if (!forceRefresh && current.relayToken) {
       return current.relayToken;
     }
-    if (this._relayTokenPromise) {
+    const epoch = this._sessionEpoch;
+    if (this._relayTokenPromise && this._relayTokenEpoch === epoch) {
       return this._relayTokenPromise;
     }
-    this._relayTokenPromise = (async () => {
+    const promise = (async () => {
       try {
         const res = await this.fetchAuthorizedJson("/v1/relay-token", {
           method: "POST",
           signal,
         });
+        if (this._sessionEpoch !== epoch) return null;
         const token =
           res.ok && typeof res.data?.relayToken === "string" ? res.data.relayToken.trim() : "";
         if (!token) return current.relayToken || null;
         const latest = this.getSession();
-        if (latest) {
+        if (latest && this._sessionEpoch === epoch) {
           const updated = saveAccountSession({ ...latest, relayToken: token }, this._storage);
           if (updated) this._session = updated;
         }
-        return token;
-      } catch {
-        return current.relayToken || null;
+        return this._sessionEpoch === epoch ? token : null;
+      } catch (err) {
+        if (err?.name === "AbortError" || err?.code === "ABORTED") throw err;
+        return this._sessionEpoch === epoch ? current.relayToken || null : null;
       }
     })().finally(() => {
-      this._relayTokenPromise = null;
+      if (this._relayTokenPromise === promise) {
+        this._relayTokenPromise = null;
+        this._relayTokenEpoch = -1;
+      }
     });
-    return this._relayTokenPromise;
+    this._relayTokenPromise = promise;
+    this._relayTokenEpoch = epoch;
+    return promise;
   }
 
   async _fetchRelayJson(relayBaseUrl, path, { method = "GET", body, signal } = {}) {
-    let token = this.getSession()?.relayToken || null;
-    if (!token) return null;
     const base = resolveRelayV2BaseUrl(relayBaseUrl || this.relayBaseUrl);
+    if (!isAllowedRelayBaseUrl(base)) return null;
+    let token = this.getSession()?.relayToken || null;
+    if (!token) {
+      token = await this.ensureRelayToken({ signal });
+      if (!token) return null;
+    }
     const send = async (bearer) => {
       const headers = { authorization: `Bearer ${bearer}` };
       let payload;
@@ -789,16 +820,42 @@ export class AccountPairClient {
         headers["content-type"] = "application/json";
         payload = JSON.stringify(body);
       }
-      const res = await this._fetch(`${base}${path}`, {
-        method,
-        headers,
-        body: payload,
-        signal,
-      });
-      const data = await safeReadAccountJson(res);
-      return { status: res.status, ok: res.ok, data };
+      if (signal?.aborted) {
+        throw createAbortError();
+      }
+      const timeoutController = new AbortController();
+      let timedOut = false;
+      const onExternalAbort = () => timeoutController.abort();
+      signal?.addEventListener?.("abort", onExternalAbort, { once: true });
+      const timer = setTimeout(() => {
+        timedOut = true;
+        timeoutController.abort();
+      }, RELAY_HTTP_TIMEOUT_MS);
+      if (typeof timer?.unref === "function") timer.unref();
+      try {
+        const res = await this._fetch(`${base}${path}`, {
+          method,
+          headers,
+          body: payload,
+          signal: timeoutController.signal,
+        });
+        const data = await safeReadAccountJson(res);
+        return { status: res.status, ok: res.ok, data };
+      } catch (err) {
+        if (timedOut && !signal?.aborted) {
+          return null;
+        }
+        if (signal?.aborted) {
+          throw err?.name === "AbortError" ? err : createAbortError();
+        }
+        throw err;
+      } finally {
+        clearTimeout(timer);
+        signal?.removeEventListener?.("abort", onExternalAbort);
+      }
     };
     let res = await send(token);
+    if (!res) return null;
     if (res.status === 401) {
       const refreshed = await this.ensureRelayToken({ forceRefresh: true, signal });
       if (!refreshed || refreshed === token) return res;

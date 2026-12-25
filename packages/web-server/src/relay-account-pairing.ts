@@ -263,10 +263,15 @@ export class RelayAccountPairingBridge {
   handlePairFinalize(params: {
     finalize: RelayV2AccountPairFinalize;
     localDeviceId: string;
+    isSuppressed?: ((fromDeviceId: string) => boolean) | undefined;
     introducePeer: Parameters<typeof handleRelayAccountPairFinalize>[0]["introducePeer"];
     nowMs: number;
   }): Promise<RelayV2AccountPairFinalizeAck> {
     return handleRelayAccountPairFinalize({ ...params, sessionCache: this.sessions });
+  }
+
+  deleteSessionsByFromDeviceId(deviceId: string): number {
+    return this.sessions.deleteByFromDeviceId(deviceId);
   }
 
   createPresenceHooks(deps: {
@@ -301,6 +306,7 @@ export class RelayAccountPairingBridge {
           ? this.handlePairFinalize({
               finalize,
               localDeviceId: deps.localDeviceId,
+              isSuppressed: deps.isSuppressed,
               introducePeer: deps.introducePeer,
               nowMs: deps.now(),
             })
@@ -387,6 +393,17 @@ export class RelayAccountPairSessionCache {
     if (!entry) return undefined;
     this.sessions.delete(requestId);
     return entry;
+  }
+
+  deleteByFromDeviceId(fromDeviceId: string): number {
+    let removed = 0;
+    for (const [id, entry] of this.sessions.entries()) {
+      if (entry.fromDeviceId === fromDeviceId) {
+        this.sessions.delete(id);
+        removed += 1;
+      }
+    }
+    return removed;
   }
 
   clear(): void {
@@ -517,6 +534,7 @@ export async function handleRelayAccountPairFinalize(params: {
   finalize: RelayV2AccountPairFinalize;
   localDeviceId: string;
   sessionCache: RelayAccountPairSessionCache;
+  isSuppressed?: ((fromDeviceId: string) => boolean) | undefined;
   introducePeer: (
     input: {
       origin: string;
@@ -529,6 +547,10 @@ export async function handleRelayAccountPairFinalize(params: {
   ) => Promise<unknown>;
   nowMs: number;
 }): Promise<RelayV2AccountPairFinalizeAck> {
+  if (params.isSuppressed?.(params.finalize.fromDeviceId)) {
+    params.sessionCache.deleteByFromDeviceId(params.finalize.fromDeviceId);
+    return { ok: false, code: "suppressed", error: "Device pairing was suppressed on this device" };
+  }
   const session = params.sessionCache.take(params.finalize.requestId, params.nowMs);
   if (!session || session.fromDeviceId !== params.finalize.fromDeviceId) {
     return { ok: false, code: "not_found", error: "Pairing session expired or not found" };
@@ -614,7 +636,13 @@ export async function executeRelayAccountPairInitiator(params: {
     };
   }
 
-  if (pairRes.status === 404 || pairRes.status === 501 || pairRes.status === 503) {
+  if (
+    pairRes.status === 404 ||
+    pairRes.status === 501 ||
+    pairRes.status === 502 ||
+    pairRes.status === 503 ||
+    pairRes.status === 504
+  ) {
     return { kind: "fallback", reason: pairRes.data?.code ?? `http_${String(pairRes.status)}` };
   }
   if (

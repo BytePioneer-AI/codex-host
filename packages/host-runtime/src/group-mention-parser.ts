@@ -113,7 +113,13 @@ export function parseGroupMentions(input: {
   senderType: "user" | "agent";
   members: readonly GroupMember[];
   senderMemberId?: string | undefined;
-}): { memberIds: string[]; mentionAll: boolean; addressed: boolean; steerMemberIds?: string[] } {
+}): {
+  memberIds: string[];
+  inactiveMemberIds?: string[];
+  mentionAll: boolean;
+  addressed: boolean;
+  steerMemberIds?: string[];
+} {
   const prose = maskGroupMentionCode(stripResponseAnnotationsPrefix(input.content));
   let mentionAll = false;
   let explicitAddressed = false;
@@ -162,17 +168,22 @@ export function parseGroupMentions(input: {
     }
   }
 
+  const matchingMembers = nonRemoved.filter(
+    (member) =>
+      member.memberId !== input.senderMemberId && (mentionAll || addressedIds.has(member.memberId)),
+  );
+  const memberIds = matchingMembers
+    .filter((member) => member.status === "active")
+    .map(({ memberId }) => memberId);
+  const inactiveMemberIds = matchingMembers
+    .filter((member) => member.status !== "active")
+    .map(({ memberId }) => memberId);
+
   return {
     mentionAll,
     addressed: mentionAll || explicitAddressed,
     ...(steerIds.size > 0 ? { steerMemberIds: [...steerIds] } : {}),
-    memberIds: nonRemoved
-      .filter(
-        (member) =>
-          member.status === "active" &&
-          member.memberId !== input.senderMemberId &&
-          (mentionAll || addressedIds.has(member.memberId)),
-      )
-      .map(({ memberId }) => memberId),
+    ...(inactiveMemberIds.length > 0 ? { inactiveMemberIds } : {}),
+    memberIds,
   };
 }

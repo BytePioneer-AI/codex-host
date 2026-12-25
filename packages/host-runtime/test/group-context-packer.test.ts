@@ -6,10 +6,13 @@ import {
   formatGroupMemberMentionLink,
   parseAnnotatedMessage,
   parseGroupContextMessage,
+  type GroupMember,
+  type GroupRoom,
 } from "@codexhost/shared-contracts";
 import { expect, it } from "vitest";
 import {
   groupRosterFits,
+  isRoutedToGroupMember,
   packGroupContext,
   packGroupContextWithImages,
 } from "../src/group-context-packer.js";
@@ -1134,4 +1137,84 @@ it("filters private whispers by visibleToMemberIds, marks visible ones private, 
   expect(carolCaughtUp.hasPrivateMessages).toBe(false);
   expect(carolCaughtUp.unreadMessageCount).toBe(0);
   expect(carolCaughtUp.packedMessageCount).toBe(0);
+});
+
+it("routes only addressed messages to members of a lightweight room, judged by the recipients recorded at post time", () => {
+  const lead = groupMember("lead", { displayName: "Lead" });
+  const worker = groupMember("worker", { displayName: "Worker" });
+  const peer = groupMember("peer", { displayName: "Peer" });
+  const room = groupRoom([lead, worker, peer], {
+    leaderMemberId: lead.memberId,
+    lightweightMode: true,
+  });
+  const messages = [
+    groupMessage(room.roomId, 1, "for the leader", { recipientMemberIds: [lead.memberId] }),
+    groupMessage(room.roomId, 2, "for the worker", { recipientMemberIds: [worker.memberId] }),
+    groupMessage(room.roomId, 3, "peer report", {
+      senderType: "agent",
+      senderMemberId: peer.memberId,
+      recipientMemberIds: [],
+    }),
+    groupMessage(room.roomId, 4, "everyone", { mentionAll: true, recipientMemberIds: [] }),
+    groupMessage(room.roomId, 5, "posted before the mode was on"),
+  ];
+  const seqs = (target: GroupRoom, member: GroupMember) =>
+    messages.filter((msg) => isRoutedToGroupMember(target, member, msg)).map((msg) => msg.seq);
+
+  expect(seqs(room, worker)).toEqual([2, 4, 5]);
+  expect(seqs(room, lead)).toEqual([1, 2, 3, 4, 5]);
+  expect(seqs({ ...room, lightweightMode: undefined }, worker)).toEqual([1, 2, 3, 4, 5]);
+  expect(seqs({ ...room, leaderMemberId: undefined }, worker)).toEqual([1, 2, 3, 4, 5]);
+
+  const rule = "You only receive messages addressed to you";
+  expect(packGroupContext(room, worker, messages)).toContain(
+    `${rule}; run "$CODEXHOST_CLI_PATH" group read ${room.roomId} if you need the rest of the room.`,
+  );
+  expect(packGroupContext(room, lead, messages)).not.toContain(rule);
+  expect(packGroupContext({ ...room, lightweightMode: undefined }, worker, messages)).not.toContain(
+    rule,
+  );
+  // A remote member's CLI reaches its own Host, which does not hold this room.
+  const remote = packGroupContext(room, { ...worker, hostId: "remote-peer:lab" }, messages);
+  expect(remote).toContain(`${rule}.`);
+  expect(remote).not.toContain("group read");
+});
+
+it("points only the local leader of a lightweight room to background delegation", () => {
+  const lead = groupMember("lead", { displayName: "Lead" });
+  const worker = groupMember("worker", { displayName: "Worker" });
+  const room = groupRoom([lead, worker], { leaderMemberId: lead.memberId, lightweightMode: true });
+  const messages = [groupMessage(room.roomId, 1, "ship it")];
+  const context = packGroupContext(room, lead, messages);
+  // Without --watch false every child wakes the leader separately.
+  expect(context).toContain('"$CODEXHOST_CLI_PATH" delegate start --watch false');
+  expect(context).toContain('"$CODEXHOST_CLI_PATH" thread watch-all with --turn threadId=turnId');
+  expect(context).toContain('"$CODEXHOST_CLI_PATH" thread send');
+  expect(context).toContain('if watch-all fails or deliveryState is "settled"');
+  expect(context).not.toMatch(/&quot;/u);
+
+  const hint = "thread watch-all";
+  const plain = { ...room, lightweightMode: undefined };
+  expect(packGroupContext(plain, lead, messages)).not.toContain(hint);
+  expect(packGroupContext(room, worker, messages)).not.toContain(hint);
+  const remoteLead = { ...lead, hostId: "remote-peer:lab" };
+  expect(
+    packGroupContext({ ...room, members: [remoteLead, worker] }, remoteLead, messages),
+  ).not.toContain(hint);
+
+  // The hint must not lower the largest roster a room accepts.
+  const roomWithNote = (target: GroupRoom, length: number) => ({
+    ...target,
+    members: [lead, { ...worker, note: "n".repeat(length) }],
+  });
+  let lo = 0;
+  let hi = GROUP_CONTEXT_MAX_BYTES;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (groupRosterFits(roomWithNote(plain, mid))) lo = mid;
+    else hi = mid - 1;
+  }
+  const tight = roomWithNote(room, lo);
+  expect(groupRosterFits(tight)).toBe(true);
+  expect(packGroupContext(tight, lead, messages)).not.toContain(hint);
 });

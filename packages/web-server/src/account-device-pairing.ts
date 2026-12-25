@@ -1,6 +1,7 @@
 import { webcrypto } from "node:crypto";
 import {
   ACCOUNT_DEVICE_PAIR_CHANGED_EVENT,
+  outgoingDevicePairStatusSchema,
   type AccountDeviceView,
   type AccountDevicesListResult,
   type DevicePairApproveResult,
@@ -28,6 +29,7 @@ const DEFAULT_APPROVE_FINALIZE_TIMEOUT_MS = 30_000;
 const DEFAULT_TERMINAL_INCOMING_GRACE_MS = 10_000;
 const DEFAULT_PAIR_TTL_MS = 180_000;
 const LOGOUT_DEVICE_DELETE_TIMEOUT_MS = 2_000;
+const AUTO_PAIR_BACKOFF_MS = [15_000, 60_000, 300_000] as const;
 
 const workerDeviceSchema = z.object({
   deviceId: z.string().min(1),
@@ -55,15 +57,7 @@ const rawWorkerPairRequestSchema = z.object({
   toName: z.string().min(1).nullable().optional(),
   targetPlatform: z.string().min(1).nullable().optional(),
   toPlatform: z.string().min(1).nullable().optional(),
-  status: z.enum([
-    "pending",
-    "verifying",
-    "approved",
-    "completed",
-    "rejected",
-    "expired",
-    "failed",
-  ]),
+  status: outgoingDevicePairStatusSchema,
   initiatorPubKey: z.string().nullable().optional(),
   responderPubKey: z.string().nullable().optional(),
   responderCiphertext: z.string().nullable().optional(),
@@ -140,7 +134,13 @@ export interface AccountDevicePairingOptions {
   readonly outgoingPollIntervalMs?: number | undefined;
   readonly approveFinalizeTimeoutMs?: number | undefined;
   readonly terminalIncomingGraceMs?: number | undefined;
+  /** Automatically answer incoming pairing requests and pair online same-account devices (default `true`). */
+  readonly autoPair?: boolean | undefined;
+  /** Invoked on initiator after a bidirectional finalize completes so callers can refresh peer state. */
+  readonly onAfterBidirectionalFinalize?: ((targetDeviceId: string) => void) | undefined;
 }
+
+export type AccountDevicePairingServiceOptions = AccountDevicePairingOptions;
 
 interface OutgoingPairSession {
   requestId: string;
@@ -152,6 +152,7 @@ interface OutgoingPairSession {
   bidirectional?: boolean | undefined;
   error?: string | null | undefined;
   expiresAt: number;
+  automatic?: boolean | undefined;
   privateKey?: webcrypto.CryptoKey | undefined;
   keyBtoA?: webcrypto.CryptoKey | undefined;
   keyAtoB?: webcrypto.CryptoKey | undefined;
@@ -175,6 +176,11 @@ interface IncomingPairSession {
   finalizeTimer?: NodeJS.Timeout | undefined;
   finalizeDeadlineMs?: number | undefined;
   pruneTimer?: NodeJS.Timeout | undefined;
+}
+
+function clearTimer(timer: NodeJS.Timeout | undefined): undefined {
+  if (timer !== undefined) clearTimeout(timer);
+  return undefined;
 }
 
 function normalizePairRequest(
@@ -227,17 +233,23 @@ export class AccountDevicePairingService {
   private readonly outgoingPollIntervalMs: number;
   private readonly approveFinalizeTimeoutMs: number;
   private readonly terminalIncomingGraceMs: number;
+  private readonly autoPair: boolean;
 
   private readonly deviceMetaCache = new Map<string, { name: string; platform: string }>();
   private readonly incoming = new Map<string, IncomingPairSession>();
   private readonly processingHelloIds = new Set<string>();
+  private readonly processingApproveIds = new Set<string>();
   private readonly ignoredIncomingIds = new Set<string>();
+  private readonly knownPairedDeviceIds = new Set<string>();
+  private readonly suppressedAutoPairDeviceIds = new Set<string>();
+  private readonly autoPairBackoff = new Map<string, { failures: number; nextRetryAt: number }>();
 
   private outgoing: OutgoingPairSession | undefined;
   private heartbeatTimer: NodeJS.Timeout | undefined;
   private incomingPollTimer: NodeJS.Timeout | undefined;
   private incomingPollInFlight = false;
   private heartbeatInFlight = false;
+  private autoDiscoverInFlight = false;
   private started = false;
   private closed = false;
   private previousClientCount = 0;
@@ -249,26 +261,41 @@ export class AccountDevicePairingService {
     this.appVersion = options.appVersion;
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch;
     this.now = options.now ?? (() => Date.now());
-    this.heartbeatIntervalMs = Math.max(
+    this.autoPair = options.autoPair ?? true;
+    const clampMs = (v: number | undefined, fallback: number, min: number) =>
+      Math.max(min, v ?? fallback);
+    this.heartbeatIntervalMs = clampMs(
+      options.heartbeatIntervalMs,
+      DEFAULT_HEARTBEAT_INTERVAL_MS,
       50,
-      options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS,
     );
-    this.incomingPollIntervalMs = Math.max(
+    this.incomingPollIntervalMs = clampMs(
+      options.incomingPollIntervalMs,
+      DEFAULT_INCOMING_POLL_INTERVAL_MS,
       20,
-      options.incomingPollIntervalMs ?? DEFAULT_INCOMING_POLL_INTERVAL_MS,
     );
-    this.outgoingPollIntervalMs = Math.max(
+    this.outgoingPollIntervalMs = clampMs(
+      options.outgoingPollIntervalMs,
+      DEFAULT_OUTGOING_POLL_INTERVAL_MS,
       20,
-      options.outgoingPollIntervalMs ?? DEFAULT_OUTGOING_POLL_INTERVAL_MS,
     );
-    this.approveFinalizeTimeoutMs = Math.max(
+    this.approveFinalizeTimeoutMs = clampMs(
+      options.approveFinalizeTimeoutMs,
+      DEFAULT_APPROVE_FINALIZE_TIMEOUT_MS,
       100,
-      options.approveFinalizeTimeoutMs ?? DEFAULT_APPROVE_FINALIZE_TIMEOUT_MS,
     );
-    this.terminalIncomingGraceMs = Math.max(
+    this.terminalIncomingGraceMs = clampMs(
+      options.terminalIncomingGraceMs,
+      DEFAULT_TERMINAL_INCOMING_GRACE_MS,
       0,
-      options.terminalIncomingGraceMs ?? DEFAULT_TERMINAL_INCOMING_GRACE_MS,
     );
+  }
+
+  private beginOnlineSync(): void {
+    this.syncPairedPeersState();
+    this.scheduleNextHeartbeat();
+    void this.sendHeartbeat().catch(() => undefined);
+    this.reconcileIncomingPollSchedule();
   }
 
   start(): void {
@@ -280,9 +307,7 @@ export class AccountDevicePairingService {
       this.cleanups.push(
         this.options.accountClient.onSignedIn(() => {
           if (this.closed || !this.started) return;
-          this.scheduleNextHeartbeat();
-          void this.sendHeartbeat().catch(() => undefined);
-          this.reconcileIncomingPollSchedule();
+          this.beginOnlineSync();
         }),
       );
     }
@@ -294,7 +319,8 @@ export class AccountDevicePairingService {
     if (this.options.accountClient.onSignedOut) {
       this.cleanups.push(
         this.options.accountClient.onSignedOut(() => {
-          this.handleSignedOut();
+          this.stopAllTimers();
+          this.clearPairingState(true);
         }),
       );
     }
@@ -312,9 +338,7 @@ export class AccountDevicePairingService {
     }
 
     if (this.isSignedIn()) {
-      this.scheduleNextHeartbeat();
-      void this.sendHeartbeat().catch(() => undefined);
-      this.reconcileIncomingPollSchedule();
+      this.beginOnlineSync();
     }
   }
 
@@ -332,22 +356,27 @@ export class AccountDevicePairingService {
   hasActiveCryptoMaterial(): boolean {
     if (
       this.outgoing &&
-      (this.outgoing.privateKey !== undefined ||
-        this.outgoing.keyBtoA !== undefined ||
-        this.outgoing.keyAtoB !== undefined)
+      (this.outgoing.privateKey || this.outgoing.keyBtoA || this.outgoing.keyAtoB)
     ) {
       return true;
     }
-    for (const item of this.incoming.values()) {
-      if (item.keyBtoA !== undefined || item.keyAtoB !== undefined) {
-        return true;
-      }
-    }
-    return false;
+    return [...this.incoming.values()].some((item) => Boolean(item.keyBtoA || item.keyAtoB));
   }
 
   private isSignedIn(): boolean {
     return this.options.accountClient.status().state === "signed-in";
+  }
+
+  private isActive(): boolean {
+    return !this.closed && this.isSignedIn();
+  }
+
+  private localDeviceName(): string {
+    return this.options.getLocalName().trim() || this.options.localDeviceId.slice(0, 12);
+  }
+
+  private rpcError(code: string, message: string, details: Record<string, unknown> = {}): RpcError {
+    return new RpcError(code, message, details);
   }
 
   private async requestAuthorized(path: string, init: RequestInit = {}): Promise<Response> {
@@ -355,37 +384,26 @@ export class AccountDevicePairingService {
       return this.options.accountClient.fetchAuthorized(path, init);
     }
     const token = this.options.accountClient.currentAccessToken();
-    if (!token) {
-      throw new RpcError("account/signed-out", "Not signed in to a CodexHost account.", {});
-    }
+    if (!token) throw this.rpcError("account/signed-out", "Not signed in to a CodexHost account.");
     const headers = new Headers(init.headers);
     headers.set("authorization", `Bearer ${token}`);
     const url = `${this.options.accountClient.serviceUrl}${path.startsWith("/") ? path : `/${path}`}`;
     return this.fetchImpl(url, { ...init, headers });
   }
 
+  private stopIncomingTimers(session: IncomingPairSession): void {
+    session.finalizeTimer = clearTimer(session.finalizeTimer);
+    session.pruneTimer = clearTimer(session.pruneTimer);
+  }
+
   private stopAllTimers(): void {
-    if (this.heartbeatTimer !== undefined) {
-      clearTimeout(this.heartbeatTimer);
-      this.heartbeatTimer = undefined;
-    }
-    if (this.incomingPollTimer !== undefined) {
-      clearTimeout(this.incomingPollTimer);
-      this.incomingPollTimer = undefined;
-    }
-    if (this.outgoing?.pollTimer !== undefined) {
-      clearTimeout(this.outgoing.pollTimer);
-      this.outgoing.pollTimer = undefined;
+    this.heartbeatTimer = clearTimer(this.heartbeatTimer);
+    this.incomingPollTimer = clearTimer(this.incomingPollTimer);
+    if (this.outgoing) {
+      this.outgoing.pollTimer = clearTimer(this.outgoing.pollTimer);
     }
     for (const item of this.incoming.values()) {
-      if (item.finalizeTimer !== undefined) {
-        clearTimeout(item.finalizeTimer);
-        item.finalizeTimer = undefined;
-      }
-      if (item.pruneTimer !== undefined) {
-        clearTimeout(item.pruneTimer);
-        item.pruneTimer = undefined;
-      }
+      this.stopIncomingTimers(item);
     }
   }
 
@@ -403,79 +421,241 @@ export class AccountDevicePairingService {
   private clearPairingState(emitEvent: boolean): void {
     const hadState = this.outgoing !== undefined || this.incoming.size > 0;
     if (this.outgoing) {
-      if (this.outgoing.pollTimer !== undefined) {
-        clearTimeout(this.outgoing.pollTimer);
-        this.outgoing.pollTimer = undefined;
-      }
+      this.outgoing.pollTimer = clearTimer(this.outgoing.pollTimer);
       this.outgoing.cancelled = true;
       this.destroyOutgoingKeys(this.outgoing);
       this.outgoing = undefined;
     }
     for (const item of this.incoming.values()) {
-      if (item.finalizeTimer !== undefined) {
-        clearTimeout(item.finalizeTimer);
-        item.finalizeTimer = undefined;
-      }
-      if (item.pruneTimer !== undefined) {
-        clearTimeout(item.pruneTimer);
-        item.pruneTimer = undefined;
-      }
+      this.stopIncomingTimers(item);
       this.destroyIncomingKeys(item);
     }
     this.incoming.clear();
     this.processingHelloIds.clear();
+    this.processingApproveIds.clear();
     this.ignoredIncomingIds.clear();
     this.deviceMetaCache.clear();
+    this.knownPairedDeviceIds.clear();
+    this.suppressedAutoPairDeviceIds.clear();
+    this.autoPairBackoff.clear();
     if (emitEvent && hadState) {
       this.emitChanged();
     }
   }
 
-  private handleSignedOut(): void {
-    this.stopAllTimers();
-    this.clearPairingState(true);
+  /** Reconcile paired peers against previously observed pairings to suppress auto-reconnect after manual removal. */
+  syncPairedPeersState(): Set<string> {
+    const current = new Set<string>();
+    for (const peer of this.options.listPairedPeers()) {
+      if (peer.nodeId) current.add(peer.nodeId);
+    }
+    for (const prevId of [...this.knownPairedDeviceIds]) {
+      if (!current.has(prevId)) {
+        this.knownPairedDeviceIds.delete(prevId);
+        this.suppressedAutoPairDeviceIds.add(prevId);
+      }
+    }
+    for (const id of current) {
+      this.knownPairedDeviceIds.add(id);
+      this.suppressedAutoPairDeviceIds.delete(id);
+      this.autoPairBackoff.delete(id);
+    }
+    return current;
+  }
+
+  private hasActiveOutgoing(): boolean {
+    return (
+      this.outgoing !== undefined &&
+      (this.outgoing.status === "pending" ||
+        this.outgoing.status === "verifying" ||
+        this.outgoing.status === "approved")
+    );
+  }
+
+  private hasActiveIncomingFrom(deviceId: string): boolean {
+    return [...this.incoming.values()].some(
+      (i) => i.fromDeviceId === deviceId && (i.status === "verifying" || i.status === "approved"),
+    );
+  }
+
+  private recordAutoPairFailure(deviceId: string): void {
+    const prev = this.autoPairBackoff.get(deviceId);
+    const failures = (prev?.failures ?? 0) + 1;
+    const delayMs = AUTO_PAIR_BACKOFF_MS[Math.min(failures - 1, AUTO_PAIR_BACKOFF_MS.length - 1)]!;
+    this.autoPairBackoff.set(deviceId, { failures, nextRetryAt: this.now() + delayMs });
+  }
+
+  private isAutoPairBackedOff(deviceId: string, nowMs: number): boolean {
+    const entry = this.autoPairBackoff.get(deviceId);
+    return entry !== undefined && nowMs < entry.nextRetryAt;
+  }
+
+  private markDevicePaired(deviceId: string): void {
+    this.knownPairedDeviceIds.add(deviceId);
+    this.suppressedAutoPairDeviceIds.delete(deviceId);
+    this.autoPairBackoff.delete(deviceId);
+  }
+
+  private terminateOutgoing(
+    session: OutgoingPairSession,
+    status: "expired" | "rejected" | "failed",
+    error: string,
+    emit = true,
+  ): void {
+    session.pollTimer = clearTimer(session.pollTimer);
+    this.destroyOutgoingKeys(session);
+    session.status = status;
+    session.error = error;
+    this.recordAutoPairFailure(session.targetDeviceId);
+    if (emit) {
+      this.emitChanged();
+      this.reconcileIncomingPollSchedule();
+    }
+  }
+
+  private terminateIncoming(
+    requestId: string,
+    entry: IncomingPairSession,
+    status: "expired" | "rejected" | "failed",
+    error?: string | null,
+    emit = true,
+  ): void {
+    entry.finalizeTimer = clearTimer(entry.finalizeTimer);
+    this.destroyIncomingKeys(entry);
+    entry.status = status;
+    if (error !== undefined) entry.error = error;
+    this.ignoredIncomingIds.add(requestId);
+    this.scheduleIncomingPrune(requestId);
+    if (emit) {
+      this.emitChanged();
+      this.reconcileIncomingPollSchedule();
+    }
+  }
+
+  private async resolveSelfShareSafe(): Promise<LocalShareInfo> {
+    try {
+      return await this.options.resolveSelfShare();
+    } catch (error) {
+      return { error: error instanceof Error ? error.message : "Share unavailable" };
+    }
+  }
+
+  private async sendPairJson(
+    path: string,
+    body: Record<string, unknown>,
+    method: "POST" | "PUT" = "POST",
+  ): Promise<Response> {
+    return this.requestAuthorized(path, {
+      method,
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  }
+
+  private pairRequestPath(
+    requestId: string,
+    action?: "hello" | "approve" | "finalize" | "reject",
+  ): string {
+    const base = `/v1/devices/pair-requests/${encodeURIComponent(requestId)}`;
+    return action ? `${base}/${action}` : base;
+  }
+
+  private async introduceRemoteShare(
+    share: {
+      origin: string;
+      token: string;
+      name: string;
+      relayV2?: RemotePeerRelayV2Config | undefined;
+    },
+    expectedNodeId: string,
+  ): Promise<void> {
+    await this.options.introducePeer({
+      origin: share.origin,
+      token: share.token,
+      name: share.name,
+      ...(share.relayV2 !== undefined ? { relayV2: share.relayV2 } : {}),
+      expectedNodeId,
+    });
+    this.markDevicePaired(expectedNodeId);
+  }
+
+  private completeOutgoing(session: OutgoingPairSession, bidirectional: boolean): void {
+    this.destroyOutgoingKeys(session);
+    session.status = "completed";
+    session.bidirectional = bidirectional;
+    session.error = null;
+    this.emitChanged();
+    this.reconcileIncomingPollSchedule();
+  }
+
+  private async rejectPairRequestBestEffort(requestId: string): Promise<void> {
+    await this.sendPairJson(this.pairRequestPath(requestId, "reject"), {
+      deviceId: this.options.localDeviceId,
+    }).catch(() => undefined);
+  }
+
+  private encryptSelfShare(
+    key: webcrypto.CryptoKey,
+    share: Exclude<LocalShareInfo, { error: string }>,
+    requestId: string,
+    fromDeviceId: string,
+    toDeviceId: string,
+    direction: "a2b" | "b2a",
+  ): Promise<string> {
+    return encryptPeerShareEnvelope(
+      key,
+      {
+        v: 1,
+        origin: share.origin,
+        token: share.token,
+        name: share.name,
+        ...(share.relayV2 !== undefined ? { relayV2: share.relayV2 } : {}),
+      },
+      { requestId, fromDeviceId, toDeviceId, direction },
+    );
   }
 
   private async deleteDeviceOnLogout(): Promise<void> {
     if (this.closed) return;
-    try {
-      await this.requestAuthorized(
-        `/v1/devices/${encodeURIComponent(this.options.localDeviceId)}`,
-        {
-          method: "DELETE",
-          signal: AbortSignal.timeout(LOGOUT_DEVICE_DELETE_TIMEOUT_MS),
-        },
-      );
-    } catch {
-      // Logout must stay resilient even when offline or unreachable.
-    }
+    await this.requestAuthorized(`/v1/devices/${encodeURIComponent(this.options.localDeviceId)}`, {
+      method: "DELETE",
+      signal: AbortSignal.timeout(LOGOUT_DEVICE_DELETE_TIMEOUT_MS),
+    }).catch(() => undefined);
   }
 
-  private toOutgoingView(session: OutgoingPairSession): OutgoingDevicePairView {
+  private toPairViewCommon(session: {
+    requestId: string;
+    bidirectional?: boolean | undefined;
+    error?: string | null | undefined;
+    expiresAt: number;
+  }) {
     return {
       requestId: session.requestId,
-      targetDeviceId: session.targetDeviceId,
-      targetName: session.targetName,
-      targetPlatform: session.targetPlatform,
-      status: session.status,
-      sasCode: session.sasCode,
       ...(session.bidirectional !== undefined ? { bidirectional: session.bidirectional } : {}),
       ...(session.error !== undefined ? { error: session.error } : {}),
       expiresAt: session.expiresAt,
     };
   }
 
+  private toOutgoingView(session: OutgoingPairSession): OutgoingDevicePairView {
+    return {
+      ...this.toPairViewCommon(session),
+      targetDeviceId: session.targetDeviceId,
+      targetName: session.targetName,
+      targetPlatform: session.targetPlatform,
+      status: session.status,
+      sasCode: session.sasCode,
+    };
+  }
+
   private toIncomingView(session: IncomingPairSession): IncomingDevicePairView {
     return {
-      requestId: session.requestId,
+      ...this.toPairViewCommon(session),
       fromDeviceId: session.fromDeviceId,
       fromName: session.fromName,
       fromPlatform: session.fromPlatform,
       status: session.status,
       sasCode: session.sasCode,
-      ...(session.bidirectional !== undefined ? { bidirectional: session.bidirectional } : {}),
-      ...(session.error !== undefined ? { error: session.error } : {}),
-      expiresAt: session.expiresAt,
     };
   }
 
@@ -495,33 +675,13 @@ export class AccountDevicePairingService {
   private expireStaleLocalSessions(): void {
     const nowMs = this.now();
     let changed = false;
-    if (
-      this.outgoing &&
-      (this.outgoing.status === "pending" ||
-        this.outgoing.status === "verifying" ||
-        this.outgoing.status === "approved") &&
-      nowMs >= this.outgoing.expiresAt
-    ) {
-      if (this.outgoing.pollTimer !== undefined) {
-        clearTimeout(this.outgoing.pollTimer);
-        this.outgoing.pollTimer = undefined;
-      }
-      this.destroyOutgoingKeys(this.outgoing);
-      this.outgoing.status = "expired";
-      this.outgoing.error = "Device pairing request expired";
+    if (this.outgoing && this.hasActiveOutgoing() && nowMs >= this.outgoing.expiresAt) {
+      this.terminateOutgoing(this.outgoing, "expired", "Device pairing request expired", false);
       changed = true;
     }
     for (const [id, item] of this.incoming.entries()) {
       if ((item.status === "verifying" || item.status === "approved") && nowMs >= item.expiresAt) {
-        if (item.finalizeTimer !== undefined) {
-          clearTimeout(item.finalizeTimer);
-          item.finalizeTimer = undefined;
-        }
-        this.destroyIncomingKeys(item);
-        item.status = "expired";
-        item.error = "Device pairing request expired";
-        this.ignoredIncomingIds.add(id);
-        this.scheduleIncomingPrune(id);
+        this.terminateIncoming(id, item, "expired", "Device pairing request expired", false);
         changed = true;
       }
     }
@@ -530,58 +690,59 @@ export class AccountDevicePairingService {
     }
   }
 
+  private scheduleTimer(
+    current: NodeJS.Timeout | undefined,
+    delayMs: number,
+    onTick: () => void,
+  ): NodeJS.Timeout {
+    clearTimer(current);
+    const timer = setTimeout(onTick, delayMs);
+    timer.unref();
+    return timer;
+  }
+
   private scheduleNextHeartbeat(): void {
-    if (this.heartbeatTimer !== undefined) {
-      clearTimeout(this.heartbeatTimer);
-      this.heartbeatTimer = undefined;
-    }
+    this.heartbeatTimer = clearTimer(this.heartbeatTimer);
     if (this.closed || !this.started || !this.isSignedIn()) return;
-    this.heartbeatTimer = setTimeout(() => {
+    this.heartbeatTimer = this.scheduleTimer(this.heartbeatTimer, this.heartbeatIntervalMs, () => {
       this.heartbeatTimer = undefined;
       void this.sendHeartbeat().finally(() => {
-        if (!this.closed && this.started && this.isSignedIn()) {
-          this.scheduleNextHeartbeat();
-        }
+        if (!this.closed && this.started && this.isSignedIn()) this.scheduleNextHeartbeat();
       });
-    }, this.heartbeatIntervalMs);
-    this.heartbeatTimer.unref();
+    });
   }
 
   async sendHeartbeat(): Promise<void> {
-    if (this.closed || !this.isSignedIn() || this.heartbeatInFlight) return;
+    if (!this.isActive() || this.heartbeatInFlight) return;
     this.heartbeatInFlight = true;
     try {
-      let shareable = false;
-      try {
-        const share = await this.options.resolveSelfShare();
-        shareable = !("error" in share);
-      } catch {
-        shareable = false;
-      }
-      if (this.closed || !this.isSignedIn()) return;
+      const share = await this.resolveSelfShareSafe();
+      const shareable = !("error" in share);
+      if (!this.isActive()) return;
 
       const relayHostId = this.options.getRelayHostId?.();
-      const localName =
-        this.options.getLocalName().trim() || this.options.localDeviceId.slice(0, 12);
-      const body = {
-        deviceId: this.options.localDeviceId,
-        name: localName,
-        platform: this.platform,
-        ...(this.appVersion ? { appVersion: this.appVersion } : {}),
-        ...(relayHostId ? { relayHostId } : {}),
-        shareable,
-      };
-      const response = await this.requestAuthorized("/v1/devices/heartbeat", {
-        method: "PUT",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(body),
-      });
-      if (!response.ok || this.closed || !this.isSignedIn()) return;
+      const response = await this.sendPairJson(
+        "/v1/devices/heartbeat",
+        {
+          deviceId: this.options.localDeviceId,
+          name: this.localDeviceName(),
+          platform: this.platform,
+          ...(this.appVersion ? { appVersion: this.appVersion } : {}),
+          ...(relayHostId ? { relayHostId } : {}),
+          shareable,
+        },
+        "PUT",
+      );
+      if (!response.ok || !this.isActive()) return;
       const parsed = workerHeartbeatResponseSchema.safeParse(await response.json());
       if (parsed.success && parsed.data.incomingRequests) {
         await this.reconcileIncomingRequests(
           parsed.data.incomingRequests.map((req) => normalizePairRequest(req, this.now())),
         );
+      }
+      this.syncPairedPeersState();
+      if (this.autoPair && this.isActive()) {
+        await this.autoDiscoverAndPair();
       }
     } catch {
       // Heartbeat failures are transient and retried on the next 60s tick.
@@ -593,33 +754,26 @@ export class AccountDevicePairingService {
   private shouldRunFastIncomingPoll(): boolean {
     if (this.closed || !this.started || !this.isSignedIn()) return false;
     const clientCount = this.options.events?.clientCount ?? 0;
-    const hasActiveOutgoing =
-      this.outgoing !== undefined &&
-      (this.outgoing.status === "pending" ||
-        this.outgoing.status === "verifying" ||
-        this.outgoing.status === "approved");
     const hasActiveIncoming = [...this.incoming.values()].some(
       (item) => item.status === "verifying" || item.status === "approved",
     );
-    return clientCount > 0 || hasActiveOutgoing || hasActiveIncoming;
+    return clientCount > 0 || this.hasActiveOutgoing() || hasActiveIncoming;
   }
 
   private reconcileIncomingPollSchedule(): void {
     if (!this.shouldRunFastIncomingPoll()) {
-      if (this.incomingPollTimer !== undefined) {
-        clearTimeout(this.incomingPollTimer);
-        this.incomingPollTimer = undefined;
-      }
+      this.incomingPollTimer = clearTimer(this.incomingPollTimer);
       return;
     }
     if (this.incomingPollTimer !== undefined) return;
-    this.incomingPollTimer = setTimeout(() => {
-      this.incomingPollTimer = undefined;
-      void this.pollIncomingOnce().finally(() => {
-        this.reconcileIncomingPollSchedule();
-      });
-    }, this.incomingPollIntervalMs);
-    this.incomingPollTimer.unref();
+    this.incomingPollTimer = this.scheduleTimer(
+      this.incomingPollTimer,
+      this.incomingPollIntervalMs,
+      () => {
+        this.incomingPollTimer = undefined;
+        void this.pollIncomingOnce().finally(() => this.reconcileIncomingPollSchedule());
+      },
+    );
   }
 
   async pollIncomingOnce(): Promise<void> {
@@ -651,10 +805,13 @@ export class AccountDevicePairingService {
     let changed = false;
 
     for (const req of requests) {
-      if (req.toDeviceId !== this.options.localDeviceId) continue;
-      if (req.fromDeviceId === this.options.localDeviceId) continue;
+      if (
+        req.toDeviceId !== this.options.localDeviceId ||
+        req.fromDeviceId === this.options.localDeviceId
+      ) {
+        continue;
+      }
       activeIds.add(req.requestId);
-
       if (this.ignoredIncomingIds.has(req.requestId)) continue;
 
       if (req.status === "pending") {
@@ -666,17 +823,18 @@ export class AccountDevicePairingService {
       if (req.status === "rejected" || req.status === "expired" || req.status === "failed") {
         const existing = this.incoming.get(req.requestId);
         if (existing) {
-          if (existing.finalizeTimer !== undefined) {
-            clearTimeout(existing.finalizeTimer);
-            existing.finalizeTimer = undefined;
-          }
-          this.destroyIncomingKeys(existing);
-          existing.status = req.status;
-          this.ignoredIncomingIds.add(req.requestId);
-          this.scheduleIncomingPrune(req.requestId);
+          this.terminateIncoming(req.requestId, existing, req.status, undefined, false);
           changed = true;
         }
         continue;
+      }
+
+      if (req.status === "verifying") {
+        const existing = this.incoming.get(req.requestId);
+        if (existing && existing.status === "verifying" && this.autoPair) {
+          await this.autoApproveIncomingRequest(req.requestId);
+          continue;
+        }
       }
 
       if (
@@ -686,14 +844,7 @@ export class AccountDevicePairingService {
       ) {
         // Stale server request from before a local restart where ephemeral private key no longer exists.
         this.ignoredIncomingIds.add(req.requestId);
-        void this.requestAuthorized(
-          `/v1/devices/pair-requests/${encodeURIComponent(req.requestId)}/reject`,
-          {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({ deviceId: this.options.localDeviceId }),
-          },
-        ).catch(() => undefined);
+        void this.rejectPairRequestBestEffort(req.requestId);
       }
     }
 
@@ -716,6 +867,7 @@ export class AccountDevicePairingService {
     if (this.processingHelloIds.has(req.requestId) || this.incoming.has(req.requestId)) return;
     if (!req.initiatorPubKey) return;
     this.processingHelloIds.add(req.requestId);
+    let createdEntry = false;
     try {
       const { privateKey, publicKeyBase64Url } = await generateEphemeralPairKeyPair();
       const derived = await derivePairSessionKeys({
@@ -728,17 +880,10 @@ export class AccountDevicePairingService {
       if (this.closed || !this.isSignedIn() || this.ignoredIncomingIds.has(req.requestId)) {
         return;
       }
-      const response = await this.requestAuthorized(
-        `/v1/devices/pair-requests/${encodeURIComponent(req.requestId)}/hello`,
-        {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            deviceId: this.options.localDeviceId,
-            responderPubKey: publicKeyBase64Url,
-          }),
-        },
-      );
+      const response = await this.sendPairJson(this.pairRequestPath(req.requestId, "hello"), {
+        deviceId: this.options.localDeviceId,
+        responderPubKey: publicKeyBase64Url,
+      });
       if (!response.ok) {
         this.ignoredIncomingIds.add(req.requestId);
         return;
@@ -747,6 +892,9 @@ export class AccountDevicePairingService {
         await response.json().catch(() => undefined),
         this.now(),
       );
+      if (this.closed || !this.isSignedIn() || this.ignoredIncomingIds.has(req.requestId)) {
+        return;
+      }
       this.incoming.set(req.requestId, {
         requestId: req.requestId,
         fromDeviceId: req.fromDeviceId,
@@ -758,6 +906,7 @@ export class AccountDevicePairingService {
         keyBtoA: derived.keyBtoA,
         keyAtoB: derived.keyAtoB,
       });
+      createdEntry = true;
       this.emitChanged();
       this.reconcileIncomingPollSchedule();
     } catch {
@@ -765,12 +914,75 @@ export class AccountDevicePairingService {
     } finally {
       this.processingHelloIds.delete(req.requestId);
     }
+
+    if (createdEntry && this.autoPair && this.isActive()) {
+      await this.autoApproveIncomingRequest(req.requestId);
+    }
+  }
+
+  private async autoApproveIncomingRequest(requestId: string): Promise<void> {
+    if (!this.autoPair || !this.isActive() || this.processingApproveIds.has(requestId)) return;
+    const entry = this.incoming.get(requestId);
+    if (!entry || entry.status !== "verifying") return;
+
+    this.processingApproveIds.add(requestId);
+    try {
+      await this.pairApprove(requestId);
+    } catch (error) {
+      const current = this.incoming.get(requestId);
+      if (!current || current !== entry || !this.isActive()) return;
+      if (error instanceof RpcError && error.code === "account/pair-share-unavailable") {
+        this.terminateIncoming(requestId, current, "rejected", error.message);
+        await this.rejectPairRequestBestEffort(requestId);
+      }
+    } finally {
+      this.processingApproveIds.delete(requestId);
+    }
+  }
+
+  private isAutoDiscoverEligible(
+    d: z.infer<typeof workerDeviceSchema>,
+    pairedDeviceIds: ReadonlySet<string>,
+    nowMs: number,
+  ): boolean {
+    return (
+      d.deviceId !== this.options.localDeviceId &&
+      d.online &&
+      d.shareable &&
+      !pairedDeviceIds.has(d.deviceId) &&
+      !this.suppressedAutoPairDeviceIds.has(d.deviceId) &&
+      !this.isAutoPairBackedOff(d.deviceId, nowMs) &&
+      this.options.localDeviceId < d.deviceId &&
+      !this.hasActiveIncomingFrom(d.deviceId)
+    );
+  }
+
+  private async autoDiscoverAndPair(
+    preloadedDevices?: readonly z.infer<typeof workerDeviceSchema>[],
+  ): Promise<void> {
+    if (!this.autoPair || !this.isActive() || this.autoDiscoverInFlight || this.hasActiveOutgoing())
+      return;
+    this.autoDiscoverInFlight = true;
+    try {
+      const pairedDeviceIds = this.syncPairedPeersState();
+      const workerDevices = preloadedDevices ?? (await this.fetchDevicesFromWorker());
+      if (!this.autoPair || !this.isActive() || this.hasActiveOutgoing()) return;
+      const nowMs = this.now();
+      const target = workerDevices
+        .filter((d) => this.isAutoDiscoverEligible(d, pairedDeviceIds, nowMs))
+        .sort((a, b) => (a.deviceId < b.deviceId ? -1 : 1))[0];
+      if (target) await this.startPairingInternal(target.deviceId, { automatic: true });
+    } catch {
+      // Transient discovery errors or backoff-recorded pairStart failures retry on subsequent ticks.
+    } finally {
+      this.autoDiscoverInFlight = false;
+    }
   }
 
   private async fetchDevicesFromWorker(): Promise<z.infer<typeof workerDeviceSchema>[]> {
     const response = await this.requestAuthorized("/v1/devices", { method: "GET" });
     if (!response.ok) {
-      throw new RpcError(
+      throw this.rpcError(
         "account/devices-list-failed",
         await readErrorMessage(response, "Failed to list account devices"),
         { status: response.status },
@@ -778,10 +990,9 @@ export class AccountDevicePairingService {
     }
     const parsed = workerDevicesListResponseSchema.safeParse(await response.json());
     if (!parsed.success) {
-      throw new RpcError(
+      throw this.rpcError(
         "account/invalid-response",
         "Invalid devices list response from account service",
-        {},
       );
     }
     for (const device of parsed.data.devices) {
@@ -792,16 +1003,15 @@ export class AccountDevicePairingService {
 
   async listDevices(): Promise<AccountDevicesListResult> {
     if (!this.isSignedIn()) {
-      throw new RpcError("account/signed-out", "Not signed in to a CodexHost account.", {});
+      throw this.rpcError("account/signed-out", "Not signed in to a CodexHost account.");
     }
+    this.syncPairedPeersState();
     const workerDevices = await this.fetchDevicesFromWorker();
-    const pairedByNodeId = new Map<string, string>();
-    for (const peer of this.options.listPairedPeers()) {
-      if (peer.nodeId) {
-        pairedByNodeId.set(peer.nodeId, peer.peerId);
-      }
-    }
-
+    const pairedByNodeId = new Map(
+      this.options
+        .listPairedPeers()
+        .flatMap((p) => (p.nodeId ? [[p.nodeId, p.peerId] as const] : [])),
+    );
     const devices: AccountDeviceView[] = workerDevices.map((device) => {
       const pairedPeerId = pairedByNodeId.get(device.deviceId);
       return {
@@ -817,101 +1027,99 @@ export class AccountDevicePairingService {
         isSelf: device.deviceId === this.options.localDeviceId,
       };
     });
-
-    return {
-      supported: true,
-      selfDeviceId: this.options.localDeviceId,
-      devices,
-    };
+    if (this.autoPair && !this.closed && !this.hasActiveOutgoing()) {
+      void this.autoDiscoverAndPair(workerDevices).catch(() => undefined);
+    }
+    return { supported: true, selfDeviceId: this.options.localDeviceId, devices };
   }
 
   async pairStart(targetDeviceId: string): Promise<OutgoingDevicePairView> {
+    this.suppressedAutoPairDeviceIds.delete(targetDeviceId);
+    this.autoPairBackoff.delete(targetDeviceId);
+    return this.startPairingInternal(targetDeviceId, { automatic: false });
+  }
+
+  private async startPairingInternal(
+    targetDeviceId: string,
+    opts: { automatic: boolean },
+  ): Promise<OutgoingDevicePairView> {
     if (!this.isSignedIn()) {
-      throw new RpcError("account/signed-out", "Not signed in to a CodexHost account.", {});
+      throw this.rpcError("account/signed-out", "Not signed in to a CodexHost account.");
     }
     if (targetDeviceId === this.options.localDeviceId) {
-      throw new RpcError("account/pair-self", "Cannot pair this device with itself.", {});
+      throw this.rpcError("account/pair-self", "Cannot pair this device with itself.");
     }
 
-    if (
-      this.outgoing &&
-      (this.outgoing.status === "pending" ||
-        this.outgoing.status === "verifying" ||
-        this.outgoing.status === "approved")
-    ) {
-      await this.pairCancel(this.outgoing.requestId).catch(() => undefined);
+    if (this.hasActiveOutgoing()) {
+      await this.pairCancel(this.outgoing!.requestId).catch(() => undefined);
     } else if (this.outgoing) {
       this.destroyOutgoingKeys(this.outgoing);
       this.outgoing = undefined;
     }
 
-    let targetMeta = this.deviceMetaCache.get(targetDeviceId);
-    if (!targetMeta) {
-      await this.fetchDevicesFromWorker().catch(() => []);
-      targetMeta = this.deviceMetaCache.get(targetDeviceId);
-    }
+    try {
+      let targetMeta = this.deviceMetaCache.get(targetDeviceId);
+      if (!targetMeta) {
+        await this.fetchDevicesFromWorker().catch(() => []);
+        targetMeta = this.deviceMetaCache.get(targetDeviceId);
+      }
 
-    const { privateKey, publicKeyBase64Url } = await generateEphemeralPairKeyPair();
-    const localName = this.options.getLocalName().trim() || this.options.localDeviceId.slice(0, 12);
-    const response = await this.requestAuthorized("/v1/devices/pair-requests", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
+      const { privateKey, publicKeyBase64Url } = await generateEphemeralPairKeyPair();
+      const response = await this.sendPairJson("/v1/devices/pair-requests", {
         fromDeviceId: this.options.localDeviceId,
-        fromName: localName,
+        fromName: this.localDeviceName(),
         fromPlatform: this.platform,
         toDeviceId: targetDeviceId,
         initiatorPubKey: publicKeyBase64Url,
-      }),
-    });
-    if (!response.ok) {
-      throw new RpcError(
-        "account/pair-start-failed",
-        await readErrorMessage(response, "Failed to start device pairing"),
-        { status: response.status },
-      );
-    }
+      });
+      if (!response.ok) {
+        throw this.rpcError(
+          "account/pair-start-failed",
+          await readErrorMessage(response, "Failed to start device pairing"),
+          { status: response.status },
+        );
+      }
 
-    const created = unwrapSinglePairRequest(await response.json(), this.now());
-    if (!created) {
-      throw new RpcError(
-        "account/invalid-response",
-        "Invalid pair-start response from account service",
-        {},
-      );
-    }
+      const created = unwrapSinglePairRequest(await response.json(), this.now());
+      if (!created) {
+        throw this.rpcError(
+          "account/invalid-response",
+          "Invalid pair-start response from account service",
+        );
+      }
 
-    const session: OutgoingPairSession = {
-      requestId: created.requestId,
-      targetDeviceId,
-      targetName: created.targetName ?? created.toName ?? targetMeta?.name ?? targetDeviceId,
-      targetPlatform:
-        created.targetPlatform ?? created.toPlatform ?? targetMeta?.platform ?? "unknown",
-      status: created.status,
-      sasCode: null,
-      expiresAt: created.expiresAt,
-      privateKey,
-    };
-    this.outgoing = session;
-    this.emitChanged();
-    this.scheduleOutgoingPoll(session.requestId);
-    this.reconcileIncomingPollSchedule();
-    return this.toOutgoingView(session);
+      const session: OutgoingPairSession = {
+        requestId: created.requestId,
+        targetDeviceId,
+        targetName: created.targetName ?? created.toName ?? targetMeta?.name ?? targetDeviceId,
+        targetPlatform:
+          created.targetPlatform ?? created.toPlatform ?? targetMeta?.platform ?? "unknown",
+        status: created.status,
+        sasCode: null,
+        expiresAt: created.expiresAt,
+        automatic: opts.automatic,
+        privateKey,
+      };
+      this.outgoing = session;
+      this.emitChanged();
+      this.scheduleOutgoingPoll(session.requestId);
+      this.reconcileIncomingPollSchedule();
+      return this.toOutgoingView(session);
+    } catch (error) {
+      if (opts.automatic) {
+        this.recordAutoPairFailure(targetDeviceId);
+      }
+      throw error;
+    }
   }
 
   private scheduleOutgoingPoll(requestId: string): void {
     const session = this.outgoing;
     if (!session || session.requestId !== requestId || session.cancelled || this.closed) return;
-    if (session.pollTimer !== undefined) {
-      clearTimeout(session.pollTimer);
-    }
-    session.pollTimer = setTimeout(() => {
-      if (this.outgoing === session) {
-        session.pollTimer = undefined;
-      }
+    session.pollTimer = this.scheduleTimer(session.pollTimer, this.outgoingPollIntervalMs, () => {
+      if (this.outgoing === session) session.pollTimer = undefined;
       void this.pollOutgoingOnce(requestId);
-    }, this.outgoingPollIntervalMs);
-    session.pollTimer.unref();
+    });
   }
 
   private async pollOutgoingOnce(requestId: string): Promise<void> {
@@ -923,27 +1131,18 @@ export class AccountDevicePairingService {
     }
 
     if (this.now() >= session.expiresAt) {
-      this.destroyOutgoingKeys(session);
-      session.status = "expired";
-      session.error = "Device pairing request expired";
-      this.emitChanged();
-      this.reconcileIncomingPollSchedule();
+      this.terminateOutgoing(session, "expired", "Device pairing request expired");
       return;
     }
 
     try {
-      const response = await this.requestAuthorized(
-        `/v1/devices/pair-requests/${encodeURIComponent(requestId)}`,
-        { method: "GET" },
-      );
+      const response = await this.requestAuthorized(this.pairRequestPath(requestId), {
+        method: "GET",
+      });
       if (this.outgoing !== session || session.cancelled || this.closed) return;
 
       if (response.status === 404 || response.status === 410) {
-        this.destroyOutgoingKeys(session);
-        session.status = "expired";
-        session.error = "Device pairing request no longer exists";
-        this.emitChanged();
-        this.reconcileIncomingPollSchedule();
+        this.terminateOutgoing(session, "expired", "Device pairing request no longer exists");
         return;
       }
       if (!response.ok) {
@@ -964,16 +1163,12 @@ export class AccountDevicePairingService {
       }
 
       if (req.status === "rejected" || req.status === "expired" || req.status === "failed") {
-        this.destroyOutgoingKeys(session);
-        session.status = req.status;
-        session.error =
-          req.status === "rejected"
-            ? "Pairing request was rejected"
-            : req.status === "expired"
-              ? "Device pairing request expired"
-              : "Device pairing failed";
-        this.emitChanged();
-        this.reconcileIncomingPollSchedule();
+        const errors = {
+          rejected: "Pairing request was rejected",
+          expired: "Device pairing request expired",
+          failed: "Device pairing failed",
+        } as const;
+        this.terminateOutgoing(session, req.status, errors[req.status]);
         return;
       }
 
@@ -996,19 +1191,15 @@ export class AccountDevicePairingService {
           session.sasCode = derived.sasCode;
           session.keyBtoA = derived.keyBtoA;
           session.keyAtoB = derived.keyAtoB;
-          if (req.status === "verifying") {
+        }
+        if (req.status === "verifying") {
+          if (session.status !== "verifying") {
             session.status = "verifying";
             this.emitChanged();
           }
-        } else if (req.status === "verifying" && session.status !== "verifying") {
-          session.status = "verifying";
-          this.emitChanged();
+          this.scheduleOutgoingPoll(requestId);
+          return;
         }
-      }
-
-      if (req.status === "verifying") {
-        this.scheduleOutgoingPoll(requestId);
-        return;
       }
 
       if (req.status === "approved") {
@@ -1030,22 +1221,9 @@ export class AccountDevicePairingService {
         });
         session.keyBtoA = undefined;
 
-        await this.options.introducePeer({
-          origin: peerShare.origin,
-          token: peerShare.token,
-          name: peerShare.name,
-          ...(peerShare.relayV2 !== undefined ? { relayV2: peerShare.relayV2 } : {}),
-          expectedNodeId: session.targetDeviceId,
-        });
+        await this.introduceRemoteShare(peerShare, session.targetDeviceId);
 
-        let selfShare: LocalShareInfo;
-        try {
-          selfShare = await this.options.resolveSelfShare();
-        } catch (error) {
-          selfShare = {
-            error: error instanceof Error ? error.message : "Share unavailable",
-          };
-        }
+        const selfShare = await this.resolveSelfShareSafe();
 
         let bidirectional = false;
         let finalizeBody: Record<string, unknown>;
@@ -1055,21 +1233,13 @@ export class AccountDevicePairingService {
             initiatorShareUnavailable: true,
           };
         } else {
-          const initiatorCiphertext = await encryptPeerShareEnvelope(
+          const initiatorCiphertext = await this.encryptSelfShare(
             session.keyAtoB,
-            {
-              v: 1,
-              origin: selfShare.origin,
-              token: selfShare.token,
-              name: selfShare.name,
-              ...(selfShare.relayV2 !== undefined ? { relayV2: selfShare.relayV2 } : {}),
-            },
-            {
-              requestId: session.requestId,
-              fromDeviceId: this.options.localDeviceId,
-              toDeviceId: session.targetDeviceId,
-              direction: "a2b",
-            },
+            selfShare,
+            session.requestId,
+            this.options.localDeviceId,
+            session.targetDeviceId,
+            "a2b",
           );
           bidirectional = true;
           finalizeBody = {
@@ -1080,68 +1250,53 @@ export class AccountDevicePairingService {
         }
         session.keyAtoB = undefined;
 
-        const finalizeResponse = await this.requestAuthorized(
-          `/v1/devices/pair-requests/${encodeURIComponent(requestId)}/finalize`,
-          {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify(finalizeBody),
-          },
+        const finalizeResponse = await this.sendPairJson(
+          this.pairRequestPath(requestId, "finalize"),
+          finalizeBody,
         );
         if (!finalizeResponse.ok) {
           throw new Error(await readErrorMessage(finalizeResponse, "Failed to finalize pairing"));
         }
 
         if (this.outgoing !== session || session.cancelled || this.closed) return;
-        this.destroyOutgoingKeys(session);
-        session.status = "completed";
-        session.bidirectional = bidirectional;
-        session.error = null;
-        this.emitChanged();
-        this.reconcileIncomingPollSchedule();
+        this.completeOutgoing(session, bidirectional);
+        if (bidirectional) {
+          try {
+            this.options.onAfterBidirectionalFinalize?.(session.targetDeviceId);
+          } catch {
+            // Keep pairing completion resilient to post-finalize refresh hook errors.
+          }
+        }
         return;
       }
 
       if (req.status === "completed") {
-        this.destroyOutgoingKeys(session);
-        session.status = "completed";
-        session.bidirectional = !req.initiatorShareUnavailable;
-        this.emitChanged();
-        this.reconcileIncomingPollSchedule();
+        this.markDevicePaired(session.targetDeviceId);
+        this.completeOutgoing(session, !req.initiatorShareUnavailable);
       }
     } catch (error) {
       if (this.outgoing !== session || session.cancelled || this.closed) return;
-      this.destroyOutgoingKeys(session);
-      session.status = "failed";
-      session.error = error instanceof Error ? error.message : String(error);
-      this.emitChanged();
-      this.reconcileIncomingPollSchedule();
+      this.terminateOutgoing(
+        session,
+        "failed",
+        error instanceof Error ? error.message : String(error),
+      );
     }
   }
 
   async pairCancel(requestId: string): Promise<{ ok: true }> {
     const session = this.outgoing;
     if (!session || session.requestId !== requestId) {
-      throw new RpcError("account/pair-not-found", "Outgoing pairing request not found", {});
+      throw this.rpcError("account/pair-not-found", "Outgoing pairing request not found");
     }
     session.cancelled = true;
-    if (session.pollTimer !== undefined) {
-      clearTimeout(session.pollTimer);
-      session.pollTimer = undefined;
-    }
+    session.pollTimer = clearTimer(session.pollTimer);
     this.destroyOutgoingKeys(session);
     this.outgoing = undefined;
     this.emitChanged();
     this.reconcileIncomingPollSchedule();
 
-    await this.requestAuthorized(
-      `/v1/devices/pair-requests/${encodeURIComponent(requestId)}/reject`,
-      {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ deviceId: this.options.localDeviceId }),
-      },
-    ).catch(() => undefined);
+    await this.rejectPairRequestBestEffort(requestId);
 
     return { ok: true };
   }
@@ -1149,52 +1304,31 @@ export class AccountDevicePairingService {
   async pairApprove(requestId: string): Promise<DevicePairApproveResult> {
     const entry = this.incoming.get(requestId);
     if (!entry || entry.status !== "verifying" || !entry.keyBtoA || !entry.keyAtoB) {
-      throw new RpcError("account/pair-not-found", "Incoming pairing request is not active", {});
+      throw this.rpcError("account/pair-not-found", "Incoming pairing request is not active");
     }
     if (this.now() >= entry.expiresAt) {
-      this.destroyIncomingKeys(entry);
-      entry.status = "expired";
-      entry.error = "Device pairing request expired";
-      this.ignoredIncomingIds.add(requestId);
-      this.scheduleIncomingPrune(requestId);
-      this.emitChanged();
-      this.reconcileIncomingPollSchedule();
-      throw new RpcError("account/pair-expired", "Device pairing request expired", {});
+      this.terminateIncoming(requestId, entry, "expired", "Device pairing request expired");
+      throw this.rpcError("account/pair-expired", "Device pairing request expired");
     }
 
-    const share = await this.options.resolveSelfShare();
+    const share = await this.resolveSelfShareSafe();
     if ("error" in share) {
-      throw new RpcError("account/pair-share-unavailable", share.error, {});
+      throw this.rpcError("account/pair-share-unavailable", share.error);
     }
 
-    const responderCiphertext = await encryptPeerShareEnvelope(
+    const responderCiphertext = await this.encryptSelfShare(
       entry.keyBtoA,
-      {
-        v: 1,
-        origin: share.origin,
-        token: share.token,
-        name: share.name,
-        ...(share.relayV2 !== undefined ? { relayV2: share.relayV2 } : {}),
-      },
-      {
-        requestId,
-        fromDeviceId: entry.fromDeviceId,
-        toDeviceId: this.options.localDeviceId,
-        direction: "b2a",
-      },
+      share,
+      requestId,
+      entry.fromDeviceId,
+      this.options.localDeviceId,
+      "b2a",
     );
 
-    const response = await this.requestAuthorized(
-      `/v1/devices/pair-requests/${encodeURIComponent(requestId)}/approve`,
-      {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          deviceId: this.options.localDeviceId,
-          responderCiphertext,
-        }),
-      },
-    );
+    const response = await this.sendPairJson(this.pairRequestPath(requestId, "approve"), {
+      deviceId: this.options.localDeviceId,
+      responderCiphertext,
+    });
     if (!response.ok) {
       if (response.status === 404 || response.status === 409 || response.status === 410) {
         this.destroyIncomingKeys(entry);
@@ -1203,7 +1337,7 @@ export class AccountDevicePairingService {
         this.emitChanged();
         this.reconcileIncomingPollSchedule();
       }
-      throw new RpcError(
+      throw this.rpcError(
         "account/pair-approve-failed",
         await readErrorMessage(response, "Failed to approve device pairing"),
         { status: response.status },
@@ -1219,58 +1353,45 @@ export class AccountDevicePairingService {
     this.emitChanged();
     this.scheduleIncomingFinalizePoll(requestId);
     this.reconcileIncomingPollSchedule();
-
     return { ok: true, status: "approved", bidirectional: false };
   }
 
   private scheduleIncomingFinalizePoll(requestId: string): void {
     const entry = this.incoming.get(requestId);
     if (!entry || entry.status !== "approved" || this.closed) return;
-    if (entry.finalizeTimer !== undefined) {
-      clearTimeout(entry.finalizeTimer);
-    }
-    entry.finalizeTimer = setTimeout(() => {
-      if (this.incoming.get(requestId) === entry) {
-        entry.finalizeTimer = undefined;
-      }
-      void this.pollIncomingFinalizeOnce(requestId);
-    }, this.outgoingPollIntervalMs);
-    entry.finalizeTimer.unref();
+    entry.finalizeTimer = this.scheduleTimer(
+      entry.finalizeTimer,
+      this.outgoingPollIntervalMs,
+      () => {
+        if (this.incoming.get(requestId) === entry) entry.finalizeTimer = undefined;
+        void this.pollIncomingFinalizeOnce(requestId);
+      },
+    );
   }
 
   private async pollIncomingFinalizeOnce(requestId: string): Promise<void> {
     const entry = this.incoming.get(requestId);
-    if (!entry || entry.status !== "approved" || this.closed || !this.isSignedIn()) return;
+    if (!entry || entry.status !== "approved" || !this.isActive()) return;
 
-    const deadlineMs = entry.finalizeDeadlineMs ?? entry.expiresAt;
-    if (this.now() >= deadlineMs) {
-      this.destroyIncomingKeys(entry);
-      entry.status = "failed";
-      entry.error = "Timed out waiting for peer to finalize pairing";
-      this.ignoredIncomingIds.add(requestId);
+    if (this.now() >= (entry.finalizeDeadlineMs ?? entry.expiresAt)) {
       await this.deletePairRequestBestEffort(requestId);
-      this.scheduleIncomingPrune(requestId);
-      this.emitChanged();
-      this.reconcileIncomingPollSchedule();
+      this.terminateIncoming(
+        requestId,
+        entry,
+        "failed",
+        "Timed out waiting for peer to finalize pairing",
+      );
       return;
     }
 
     try {
-      const response = await this.requestAuthorized(
-        `/v1/devices/pair-requests/${encodeURIComponent(requestId)}`,
-        { method: "GET" },
-      );
-      if (this.incoming.get(requestId) !== entry || entry.status !== "approved" || this.closed) {
+      const response = await this.requestAuthorized(this.pairRequestPath(requestId), {
+        method: "GET",
+      });
+      if (this.incoming.get(requestId) !== entry || entry.status !== "approved" || this.closed)
         return;
-      }
       if (response.status === 404 || response.status === 410) {
-        this.destroyIncomingKeys(entry);
-        entry.status = "expired";
-        entry.error = "Device pairing request expired";
-        this.ignoredIncomingIds.add(requestId);
-        this.scheduleIncomingPrune(requestId);
-        this.emitChanged();
-        this.reconcileIncomingPollSchedule();
+        this.terminateIncoming(requestId, entry, "expired", "Device pairing request expired");
         return;
       }
       if (!response.ok) {
@@ -1279,23 +1400,12 @@ export class AccountDevicePairingService {
       }
 
       const req = unwrapSinglePairRequest(await response.json(), this.now());
-      if (!req) {
+      if (!req || req.status === "approved") {
         this.scheduleIncomingFinalizePoll(requestId);
         return;
       }
-
-      if (req.status === "approved") {
-        this.scheduleIncomingFinalizePoll(requestId);
-        return;
-      }
-
       if (req.status === "rejected" || req.status === "expired" || req.status === "failed") {
-        this.destroyIncomingKeys(entry);
-        entry.status = req.status;
-        this.ignoredIncomingIds.add(requestId);
-        this.scheduleIncomingPrune(requestId);
-        this.emitChanged();
-        this.reconcileIncomingPollSchedule();
+        this.terminateIncoming(requestId, entry, req.status);
         return;
       }
 
@@ -1308,9 +1418,8 @@ export class AccountDevicePairingService {
             entry.bidirectional = false;
             entry.error = null;
           } else {
-            if (!req.initiatorCiphertext || !keyAtoB) {
+            if (!req.initiatorCiphertext || !keyAtoB)
               throw new Error("Missing initiator encrypted share");
-            }
             const initiatorShare = await decryptPeerShareEnvelope(
               keyAtoB,
               req.initiatorCiphertext,
@@ -1321,13 +1430,7 @@ export class AccountDevicePairingService {
                 direction: "a2b",
               },
             );
-            await this.options.introducePeer({
-              origin: initiatorShare.origin,
-              token: initiatorShare.token,
-              name: initiatorShare.name,
-              ...(initiatorShare.relayV2 !== undefined ? { relayV2: initiatorShare.relayV2 } : {}),
-              expectedNodeId: entry.fromDeviceId,
-            });
+            await this.introduceRemoteShare(initiatorShare, entry.fromDeviceId);
             entry.status = "completed";
             entry.bidirectional = true;
             entry.error = null;
@@ -1353,57 +1456,37 @@ export class AccountDevicePairingService {
   }
 
   private async deletePairRequestBestEffort(requestId: string): Promise<void> {
-    await this.requestAuthorized(`/v1/devices/pair-requests/${encodeURIComponent(requestId)}`, {
-      method: "DELETE",
-    }).catch(() => undefined);
+    await this.requestAuthorized(this.pairRequestPath(requestId), { method: "DELETE" }).catch(
+      () => undefined,
+    );
   }
 
   private scheduleIncomingPrune(requestId: string): void {
     const entry = this.incoming.get(requestId);
     if (!entry || this.closed) return;
-    if (entry.pruneTimer !== undefined) {
-      clearTimeout(entry.pruneTimer);
-      entry.pruneTimer = undefined;
-    }
+    entry.pruneTimer = clearTimer(entry.pruneTimer);
     if (this.terminalIncomingGraceMs <= 0) return;
-    entry.pruneTimer = setTimeout(() => {
+    entry.pruneTimer = this.scheduleTimer(entry.pruneTimer, this.terminalIncomingGraceMs, () => {
       const current = this.incoming.get(requestId);
       if (current === entry) {
         current.pruneTimer = undefined;
         this.incoming.delete(requestId);
         this.emitChanged();
       }
-    }, this.terminalIncomingGraceMs);
-    entry.pruneTimer.unref();
+    });
   }
 
   async pairReject(requestId: string): Promise<{ ok: true }> {
     const entry = this.incoming.get(requestId);
     if (entry) {
-      if (entry.finalizeTimer !== undefined) {
-        clearTimeout(entry.finalizeTimer);
-        entry.finalizeTimer = undefined;
-      }
-      if (entry.pruneTimer !== undefined) {
-        clearTimeout(entry.pruneTimer);
-        entry.pruneTimer = undefined;
-      }
+      this.stopIncomingTimers(entry);
       this.destroyIncomingKeys(entry);
       this.incoming.delete(requestId);
     }
     this.ignoredIncomingIds.add(requestId);
     this.emitChanged();
     this.reconcileIncomingPollSchedule();
-
-    await this.requestAuthorized(
-      `/v1/devices/pair-requests/${encodeURIComponent(requestId)}/reject`,
-      {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ deviceId: this.options.localDeviceId }),
-      },
-    ).catch(() => undefined);
-
+    await this.rejectPairRequestBestEffort(requestId);
     return { ok: true };
   }
 }

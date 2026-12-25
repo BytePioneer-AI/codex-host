@@ -119,6 +119,7 @@ interface StoredPairRequest {
 class InMemoryDeviceWorker {
   readonly devices = new Map<string, StoredDevice>();
   readonly pairRequests = new Map<string, StoredPairRequest>();
+  readonly createdPairRequests: StoredPairRequest[] = [];
   readonly incomingPollRequests: string[] = [];
   readonly deletedDeviceIds: string[] = [];
   readonly deletedRequestIds: string[] = [];
@@ -218,6 +219,7 @@ class InMemoryDeviceWorker {
           expiresAt: Date.now() + 180_000,
         };
         this.pairRequests.set(id, record);
+        this.createdPairRequests.push({ ...record });
         sendJson(res, 201, record);
         return;
       }
@@ -480,6 +482,7 @@ describe("AccountDevicePairingService", () => {
       heartbeatIntervalMs: 60_000,
       incomingPollIntervalMs: 30,
       outgoingPollIntervalMs: 30,
+      autoPair: false,
     });
 
     const serviceB = new AccountDevicePairingService({
@@ -500,6 +503,7 @@ describe("AccountDevicePairingService", () => {
       incomingPollIntervalMs: 30,
       outgoingPollIntervalMs: 30,
       terminalIncomingGraceMs: 5_000,
+      autoPair: false,
     });
 
     try {
@@ -651,6 +655,7 @@ describe("AccountDevicePairingService", () => {
       events: eventsA,
       incomingPollIntervalMs: 30,
       outgoingPollIntervalMs: 30,
+      autoPair: false,
     });
 
     const serviceB = new AccountDevicePairingService({
@@ -670,6 +675,7 @@ describe("AccountDevicePairingService", () => {
       incomingPollIntervalMs: 30,
       outgoingPollIntervalMs: 30,
       terminalIncomingGraceMs: 5_000,
+      autoPair: false,
     });
 
     try {
@@ -761,9 +767,9 @@ describe("AccountDevicePairingService", () => {
     });
     // Use accountA with explicit pairing service to control timings cleanly; also verify RPC wiring on rpcA.
     registerAccountAndSyncRpc(rpcA, servicesA);
-    assert.equal(rpcA.has(ACCOUNT_DEVICE_RPC.list), true);
-    assert.equal(rpcA.has(ACCOUNT_DEVICE_RPC.pairStart), true);
-    assert.equal(rpcA.has(ACCOUNT_DEVICE_RPC.pairApprove), true);
+    for (const method of Object.values(ACCOUNT_DEVICE_RPC)) {
+      assert.equal(rpcA.has(method), true);
+    }
     servicesA.accountClient.close();
 
     const serviceA = new AccountDevicePairingService({
@@ -776,6 +782,7 @@ describe("AccountDevicePairingService", () => {
       events: eventsA,
       incomingPollIntervalMs: 30,
       outgoingPollIntervalMs: 30,
+      autoPair: false,
     });
     const serviceB = new AccountDevicePairingService({
       accountClient: accountB,
@@ -788,6 +795,7 @@ describe("AccountDevicePairingService", () => {
       heartbeatIntervalMs: 60_000,
       incomingPollIntervalMs: 30,
       outgoingPollIntervalMs: 30,
+      autoPair: false,
     });
 
     let sinkB: ReturnType<typeof createFakeSink> | undefined;
@@ -857,6 +865,477 @@ describe("AccountDevicePairingService", () => {
       assert.equal(serviceA.pairStatus().outgoing, null);
     } finally {
       sinkB?.close();
+      serviceA.stop();
+      serviceB.stop();
+      accountA.close();
+      accountB.close();
+      await close();
+      rmSync(dirA, { recursive: true, force: true });
+      rmSync(dirB, { recursive: true, force: true });
+    }
+  });
+
+  it("zero-click auto-pairs two devices under default autoPair=true via heartbeat + tie-breaker with zero plaintext leaks", async () => {
+    const dirA = mkdtempSync(join(tmpdir(), "codexhost-autopair-a-"));
+    const dirB = mkdtempSync(join(tmpdir(), "codexhost-autopair-b-"));
+    const worker = new InMemoryDeviceWorker();
+    const { url, close } = await worker.start();
+
+    const eventsA = new EventHub(dirA);
+    const eventsB = new EventHub(dirB);
+    const accountA = createSignedInAccountClient({
+      data: new DataDir(dirA),
+      serviceUrl: url,
+      events: eventsA,
+    });
+    const accountB = createSignedInAccountClient({
+      data: new DataDir(dirB),
+      serviceUrl: url,
+      events: eventsB,
+    });
+
+    const introducedOnA: Array<Record<string, unknown>> = [];
+    const introducedOnB: Array<Record<string, unknown>> = [];
+    const pairedOnA: PairedPeerEntry[] = [];
+    const pairedOnB: PairedPeerEntry[] = [];
+    const finalizedTargetsOnA: string[] = [];
+
+    const shareA: LocalShareInfo = {
+      origin: "https://app.chost.dev/#2.aaaaaaaaaaaaaaaaaaaaaaaaaa",
+      token: "auto-secret-token-a-do-not-leak",
+      name: "Machine A",
+      relayV2: { relayUrl: "https://ws.chost.dev", hostId: "aaaaaaaaaaaaaaaaaaaaaaaaaa" },
+    };
+    const shareB: LocalShareInfo = {
+      origin: "https://app.chost.dev/#2.bbbbbbbbbbbbbbbbbbbbbbbbbb",
+      token: "auto-secret-token-b-do-not-leak",
+      name: "Machine B",
+      relayV2: { relayUrl: "https://ws.chost.dev", hostId: "bbbbbbbbbbbbbbbbbbbbbbbbbb" },
+    };
+
+    const serviceA = new AccountDevicePairingService({
+      accountClient: accountA,
+      localDeviceId: "device-a",
+      getLocalName: () => "Machine A",
+      resolveSelfShare: async () => shareA,
+      introducePeer: async (input) => {
+        introducedOnA.push(input);
+        pairedOnA.push({ peerId: "peer-b-1", nodeId: input.expectedNodeId });
+      },
+      listPairedPeers: () => pairedOnA,
+      events: eventsA,
+      heartbeatIntervalMs: 60,
+      incomingPollIntervalMs: 25,
+      outgoingPollIntervalMs: 25,
+      onAfterBidirectionalFinalize: (targetDeviceId) => {
+        finalizedTargetsOnA.push(targetDeviceId);
+      },
+    });
+
+    const serviceB = new AccountDevicePairingService({
+      accountClient: accountB,
+      localDeviceId: "device-b",
+      getLocalName: () => "Machine B",
+      resolveSelfShare: async () => shareB,
+      introducePeer: async (input) => {
+        introducedOnB.push(input);
+        pairedOnB.push({ peerId: "peer-a-1", nodeId: input.expectedNodeId });
+      },
+      listPairedPeers: () => pairedOnB,
+      events: eventsB,
+      heartbeatIntervalMs: 60,
+      incomingPollIntervalMs: 25,
+      outgoingPollIntervalMs: 25,
+    });
+
+    try {
+      accountA.start();
+      accountB.start();
+      // Start B first to verify lexicographical tie-breaker prevents B from initiating to A.
+      serviceB.start();
+      serviceA.start();
+
+      await waitFor(
+        () =>
+          introducedOnA.length === 1 &&
+          introducedOnB.length === 1 &&
+          worker.pairRequests.size === 0 &&
+          worker.deletedRequestIds.length === 1,
+        3_000,
+        "zero-click bidirectional auto-pair completion",
+      );
+
+      assert.equal(worker.createdPairRequests.length, 1);
+      assert.equal(worker.createdPairRequests[0]?.fromDeviceId, "device-a");
+      assert.equal(worker.createdPairRequests[0]?.toDeviceId, "device-b");
+      assert.deepEqual(finalizedTargetsOnA, ["device-b"]);
+
+      assert.deepEqual(introducedOnA[0], {
+        origin: shareB.origin,
+        token: shareB.token,
+        name: shareB.name,
+        relayV2: shareB.relayV2,
+        expectedNodeId: "device-b",
+      });
+      assert.deepEqual(introducedOnB[0], {
+        origin: shareA.origin,
+        token: shareA.token,
+        name: shareA.name,
+        relayV2: shareA.relayV2,
+        expectedNodeId: "device-a",
+      });
+
+      assert.equal(serviceA.hasActiveCryptoMaterial(), false);
+      assert.equal(serviceB.hasActiveCryptoMaterial(), false);
+
+      const combinedWorkerLog = worker.rawPayloads.join("\n");
+      assert.equal(combinedWorkerLog.includes("auto-secret-token-a-do-not-leak"), false);
+      assert.equal(combinedWorkerLog.includes("auto-secret-token-b-do-not-leak"), false);
+      assert.equal(combinedWorkerLog.includes("https://app.chost.dev/#2."), false);
+    } finally {
+      serviceA.stop();
+      serviceB.stop();
+      accountA.close();
+      accountB.close();
+      await close();
+      rmSync(dirA, { recursive: true, force: true });
+      rmSync(dirB, { recursive: true, force: true });
+    }
+  });
+
+  it("auto-completes hello -> approve -> finalize -> introducePeer -> DELETE on unattended peer (clientCount === 0) via heartbeat incomingRequests", async () => {
+    const dirA = mkdtempSync(join(tmpdir(), "codexhost-vps-a-"));
+    const dirB = mkdtempSync(join(tmpdir(), "codexhost-vps-b-"));
+    const worker = new InMemoryDeviceWorker();
+    const { url, close } = await worker.start();
+
+    const eventsA = new EventHub(dirA);
+    const eventsB = new EventHub(dirB);
+    assert.equal(eventsB.clientCount, 0);
+
+    const accountA = createSignedInAccountClient({
+      data: new DataDir(dirA),
+      serviceUrl: url,
+      events: eventsA,
+    });
+    const accountB = createSignedInAccountClient({
+      data: new DataDir(dirB),
+      serviceUrl: url,
+      events: eventsB,
+    });
+
+    const introducedOnA: Array<Record<string, unknown>> = [];
+    const introducedOnB: Array<Record<string, unknown>> = [];
+    const pairedOnA: PairedPeerEntry[] = [];
+    const pairedOnB: PairedPeerEntry[] = [];
+
+    const serviceA = new AccountDevicePairingService({
+      accountClient: accountA,
+      localDeviceId: "device-a",
+      getLocalName: () => "Laptop A",
+      resolveSelfShare: async () => ({
+        origin: "https://192.168.1.10:4400",
+        token: "laptop-token-a",
+        name: "Laptop A",
+      }),
+      introducePeer: async (input) => {
+        introducedOnA.push(input);
+        pairedOnA.push({ peerId: "peer-b-1", nodeId: input.expectedNodeId });
+      },
+      listPairedPeers: () => pairedOnA,
+      events: eventsA,
+      heartbeatIntervalMs: 60,
+      incomingPollIntervalMs: 30,
+      outgoingPollIntervalMs: 25,
+    });
+
+    // Simulate a headless VPS with no browser open (clientCount === 0) and slow incoming poll:
+    // B can only discover the incoming request from heartbeat response's `incomingRequests`.
+    const serviceB = new AccountDevicePairingService({
+      accountClient: accountB,
+      localDeviceId: "device-b",
+      getLocalName: () => "Headless VPS B",
+      resolveSelfShare: async () => ({
+        origin: "https://vps.example.com:4400",
+        token: "vps-token-b",
+        name: "Headless VPS B",
+      }),
+      introducePeer: async (input) => {
+        introducedOnB.push(input);
+        pairedOnB.push({ peerId: "peer-a-1", nodeId: input.expectedNodeId });
+      },
+      listPairedPeers: () => pairedOnB,
+      events: eventsB,
+      heartbeatIntervalMs: 60,
+      incomingPollIntervalMs: 60_000,
+      outgoingPollIntervalMs: 25,
+    });
+
+    try {
+      accountA.start();
+      accountB.start();
+      serviceA.start();
+      serviceB.start();
+
+      await waitFor(
+        () =>
+          introducedOnA.length === 1 &&
+          introducedOnB.length === 1 &&
+          worker.pairRequests.size === 0 &&
+          worker.deletedRequestIds.length === 1,
+        3_000,
+        "unattended VPS auto-pairing via heartbeat",
+      );
+
+      assert.equal(eventsB.clientCount, 0);
+      assert.equal(serviceA.hasActiveCryptoMaterial(), false);
+      assert.equal(serviceB.hasActiveCryptoMaterial(), false);
+    } finally {
+      serviceA.stop();
+      serviceB.stop();
+      accountA.close();
+      accountB.close();
+      await close();
+      rmSync(dirA, { recursive: true, force: true });
+      rmSync(dirB, { recursive: true, force: true });
+    }
+  });
+
+  it("respects manual peer removal across heartbeats and re-pairs immediately on manual pairStart", async () => {
+    const dirA = mkdtempSync(join(tmpdir(), "codexhost-remove-a-"));
+    const dirB = mkdtempSync(join(tmpdir(), "codexhost-remove-b-"));
+    const worker = new InMemoryDeviceWorker();
+    const { url, close } = await worker.start();
+
+    const eventsA = new EventHub(dirA);
+    const eventsB = new EventHub(dirB);
+    const sinkB = createFakeSink();
+    eventsB.handler({}, sinkB.sink);
+    const accountA = createSignedInAccountClient({
+      data: new DataDir(dirA),
+      serviceUrl: url,
+      events: eventsA,
+    });
+    const accountB = createSignedInAccountClient({
+      data: new DataDir(dirB),
+      serviceUrl: url,
+      events: eventsB,
+    });
+
+    const introducedOnA: Array<Record<string, unknown>> = [];
+    const introducedOnB: Array<Record<string, unknown>> = [];
+    const pairedOnA: PairedPeerEntry[] = [];
+    const pairedOnB: PairedPeerEntry[] = [];
+
+    const serviceA = new AccountDevicePairingService({
+      accountClient: accountA,
+      localDeviceId: "device-a",
+      getLocalName: () => "Machine A",
+      resolveSelfShare: async () => ({
+        origin: "https://192.168.1.10:4400",
+        token: "token-a",
+        name: "Machine A",
+      }),
+      introducePeer: async (input) => {
+        introducedOnA.push(input);
+        pairedOnA.push({ peerId: "peer-b-1", nodeId: input.expectedNodeId });
+      },
+      listPairedPeers: () => pairedOnA,
+      events: eventsA,
+      heartbeatIntervalMs: 60_000,
+      incomingPollIntervalMs: 25,
+      outgoingPollIntervalMs: 25,
+    });
+
+    const serviceB = new AccountDevicePairingService({
+      accountClient: accountB,
+      localDeviceId: "device-b",
+      getLocalName: () => "Machine B",
+      resolveSelfShare: async () => ({
+        origin: "https://192.168.1.20:4400",
+        token: "token-b",
+        name: "Machine B",
+      }),
+      introducePeer: async (input) => {
+        introducedOnB.push(input);
+        pairedOnB.push({ peerId: "peer-a-1", nodeId: input.expectedNodeId });
+      },
+      listPairedPeers: () => pairedOnB,
+      events: eventsB,
+      heartbeatIntervalMs: 60_000,
+      incomingPollIntervalMs: 25,
+      outgoingPollIntervalMs: 25,
+    });
+
+    try {
+      accountA.start();
+      accountB.start();
+      serviceB.start();
+      await waitFor(() => worker.devices.has("device-b"), 3_000, "device-b registered");
+      serviceA.start();
+
+      await waitFor(
+        () =>
+          introducedOnA.length === 1 &&
+          introducedOnB.length === 1 &&
+          worker.pairRequests.size === 0,
+        3_000,
+        "initial auto-pair",
+      );
+
+      // User manually deletes B on A.
+      pairedOnA.length = 0;
+      serviceA.syncPairedPeersState();
+      await serviceA.sendHeartbeat();
+      await serviceA.listDevices();
+      await new Promise((r) => setTimeout(r, 80));
+
+      assert.equal(worker.createdPairRequests.length, 1);
+      assert.equal(introducedOnA.length, 1);
+
+      // User manually clicks "立即互联" -> clears suppression and auto-approves without prompt.
+      await serviceA.pairStart("device-b");
+      await waitFor(
+        () =>
+          introducedOnA.length === 2 &&
+          introducedOnB.length === 2 &&
+          worker.pairRequests.size === 0,
+        3_000,
+        "manual reconnect auto-approve",
+      );
+      assert.equal(worker.createdPairRequests.length, 2);
+    } finally {
+      sinkB.close();
+      serviceA.stop();
+      serviceB.stop();
+      accountA.close();
+      accountB.close();
+      await close();
+      rmSync(dirA, { recursive: true, force: true });
+      rmSync(dirB, { recursive: true, force: true });
+    }
+  });
+
+  it("auto-rejects when responder share is unavailable, backs off exponentially, and clears state on logout", async () => {
+    const dirA = mkdtempSync(join(tmpdir(), "codexhost-backoff-a-"));
+    const dirB = mkdtempSync(join(tmpdir(), "codexhost-backoff-b-"));
+    const worker = new InMemoryDeviceWorker();
+    const { url, close } = await worker.start();
+
+    const eventsA = new EventHub(dirA);
+    const eventsB = new EventHub(dirB);
+    const sinkB = createFakeSink();
+    eventsB.handler({}, sinkB.sink);
+    const accountA = createSignedInAccountClient({
+      data: new DataDir(dirA),
+      serviceUrl: url,
+      events: eventsA,
+    });
+    const accountB = createSignedInAccountClient({
+      data: new DataDir(dirB),
+      serviceUrl: url,
+      events: eventsB,
+    });
+
+    let fakeNow = 1_000_000;
+    let bShareable = true;
+
+    const serviceA = new AccountDevicePairingService({
+      accountClient: accountA,
+      localDeviceId: "device-a",
+      getLocalName: () => "Machine A",
+      resolveSelfShare: async () => ({
+        origin: "https://192.168.1.10:4400",
+        token: "token-a",
+        name: "Machine A",
+      }),
+      introducePeer: async () => undefined,
+      listPairedPeers: () => [],
+      events: eventsA,
+      now: () => fakeNow,
+      heartbeatIntervalMs: 60_000,
+      incomingPollIntervalMs: 25,
+      outgoingPollIntervalMs: 25,
+    });
+
+    const serviceB = new AccountDevicePairingService({
+      accountClient: accountB,
+      localDeviceId: "device-b",
+      getLocalName: () => "Machine B",
+      resolveSelfShare: async () =>
+        bShareable
+          ? { origin: "https://192.168.1.20:4400", token: "token-b", name: "Machine B" }
+          : { error: "No shareable address on B" },
+      introducePeer: async () => undefined,
+      listPairedPeers: () => [],
+      events: eventsB,
+      heartbeatIntervalMs: 60_000,
+      incomingPollIntervalMs: 25,
+      outgoingPollIntervalMs: 25,
+      terminalIncomingGraceMs: 5_000,
+    });
+
+    try {
+      accountA.start();
+      accountB.start();
+      serviceB.start();
+      await waitFor(() => worker.devices.has("device-b"), 3_000, "device-b registered");
+
+      // B loses its shareable address right before A discovers it.
+      bShareable = false;
+      serviceA.start();
+
+      await waitFor(
+        () =>
+          serviceA.pairStatus().outgoing?.status === "rejected" &&
+          serviceB.pairStatus().incoming[0]?.status === "rejected",
+        3_000,
+        "auto-reject when responder has no share",
+      );
+      assert.equal(serviceB.pairStatus().incoming[0]?.error, "No shareable address on B");
+      assert.equal(worker.createdPairRequests.length, 1);
+
+      // Failure #1 -> 15s backoff: heartbeat at +10s must NOT retry.
+      fakeNow += 10_000;
+      await serviceA.sendHeartbeat();
+      assert.equal(worker.createdPairRequests.length, 1);
+
+      // Past 15s (+6s => +16s) -> retries (#2), rejected again -> 60s backoff.
+      fakeNow += 6_000;
+      await serviceA.sendHeartbeat();
+      await waitFor(() => worker.createdPairRequests.length === 2, 2_000, "retry after 15s");
+      await waitFor(
+        () => serviceA.pairStatus().outgoing?.status === "rejected",
+        2_000,
+        "2nd rejection",
+      );
+
+      // At +30s (< 60s) -> still backed off.
+      fakeNow += 30_000;
+      await serviceA.sendHeartbeat();
+      assert.equal(worker.createdPairRequests.length, 2);
+
+      // Past 60s (+31s => +61s) -> retries (#3), rejected again -> 5min (300s) backoff.
+      fakeNow += 31_000;
+      await serviceA.sendHeartbeat();
+      await waitFor(() => worker.createdPairRequests.length === 3, 2_000, "retry after 60s");
+      await waitFor(
+        () => serviceA.pairStatus().outgoing?.status === "rejected",
+        2_000,
+        "3rd rejection",
+      );
+
+      // At +200s (< 300s) -> still backed off.
+      fakeNow += 200_000;
+      await serviceA.sendHeartbeat();
+      assert.equal(worker.createdPairRequests.length, 3);
+
+      // Logout clears backoff and state cleanly.
+      await accountA.logout();
+      assert.equal(serviceA.pairStatus().outgoing, null);
+      assert.equal(serviceA.hasActiveCryptoMaterial(), false);
+    } finally {
+      sinkB.close();
       serviceA.stop();
       serviceB.stop();
       accountA.close();

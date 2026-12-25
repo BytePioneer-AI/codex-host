@@ -25,6 +25,8 @@ interface ChatNodeSeatProps extends Omit<ChatNodeOwnerProps, "responseAnnotation
   readonly revealNodeKey?: string | undefined;
   /** Explicit actions reveal mode supplied by the virtual row model (`"hover"` for earlier user rows). */
   readonly actionsReveal?: "hover" | undefined;
+  /** Skip the dynamic empty-slot MutationObserver for virtualized top-level rows. */
+  readonly virtualized?: boolean | undefined;
   /** A replaced Builder must rebind keyed hooks even when references and keys survive. */
   readonly nodeStore: ChatNodeStore;
   readonly useChatNode: ChatViewSlotProps["useChatNode"];
@@ -95,6 +97,7 @@ export const ChatNodeSeat = memo(function ChatNodeSeat({
   nodeKey,
   revealNodeKey,
   actionsReveal,
+  virtualized,
   readOnly,
   groupPart,
   nodeStore,
@@ -186,12 +189,14 @@ export const ChatNodeSeat = memo(function ChatNodeSeat({
   const hasRow = routedNode !== undefined && flowKey !== undefined && !processHidden;
 
   // Keep empty slot wrappers collapsed in direct-flow layouts (Side Chat / group bodies).
+  // Virtualized top-level rows sync the initial empty state on mount/rekey and skip
+  // per-row MutationObservers because ResizeObserver owns virtual row measurement.
   useLayoutEffect(() => {
     const element = wrapperRef.current;
     if (element === null || !hasRow) return;
     const slot = seatSlotOf(element);
     syncSeatEmptyAttribute(element, slot);
-    if (slot === null || typeof MutationObserver === "undefined") return;
+    if (virtualized || slot === null || typeof MutationObserver === "undefined") return;
     const observer = new MutationObserver(() => {
       syncSeatEmptyAttribute(element, slot);
     });
@@ -199,7 +204,7 @@ export const ChatNodeSeat = memo(function ChatNodeSeat({
     return () => {
       observer.disconnect();
     };
-  }, [hasRow, flowKey]);
+  }, [hasRow, flowKey, virtualized]);
 
   const [disclosureReset] = useState(() => createSnapshotStore(0));
   const responseAnnotations = useTurnAnnotations(nodeStore, turn);

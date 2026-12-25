@@ -47,6 +47,8 @@ export interface RemoteFrameStreamOptions {
   readonly forceStream?: boolean;
   /** Marks the tab as an Agent-collaborative stream tab. */
   readonly collabTab?: boolean;
+  /** True when the server-side collaborative page was created by an Agent. */
+  readonly createdByAgent?: boolean;
   /** Attach to an existing server-side page without issuing an initial navigate message. */
   readonly attachOnly?: boolean;
   /** Owning chat session id for syncing live control state into the client collab store. */
@@ -88,6 +90,7 @@ export class RemoteFrame implements BrowserFrame {
   private activeForward: ActiveForwardState | undefined;
   private readonly forceStream: boolean;
   private collabTab: boolean;
+  private createdByAgent: boolean | undefined;
   private readonly sessionId: string | undefined;
   private readonly collabStore: SidebarBrowserCollabStore | undefined;
   private readonly onTouchTakeover: (() => void) | undefined;
@@ -120,6 +123,11 @@ export class RemoteFrame implements BrowserFrame {
     this.collabStore = streamOptions?.collabStore;
     this.onTouchTakeover = streamOptions?.onTouchTakeover;
     const initialSummary = this.collabStore?.getSnapshot().byKey.get(key);
+    this.createdByAgent =
+      streamOptions?.createdByAgent ??
+      options.createdByAgent ??
+      options.initial?.createdByAgent ??
+      initialSummary?.createdByAgent;
     const seedUrl = attachOnly
       ? (options.initialDisplayUrl ?? initialSummary?.displayUrl ?? this.checkpoint?.url)
       : undefined;
@@ -654,11 +662,20 @@ export class RemoteFrame implements BrowserFrame {
   private persist(target: BrowserTarget): void {
     if (target.url === this.checkpoint?.url && target.title === this.checkpoint.title) return;
     this.checkpoint = target;
+    const createdByAgent =
+      this.createdByAgent ?? this.collabStore?.getSnapshot().byKey.get(this.key)?.createdByAgent;
+    if (createdByAgent !== undefined) this.createdByAgent = createdByAgent;
     this.options.persist(
       browserAddressCheckpoint(
         target,
         ++this.revision,
-        this.collabTab ? { collabTab: true, remoteTabKey: this.key } : undefined,
+        this.collabTab
+          ? {
+              collabTab: true,
+              remoteTabKey: this.key,
+              ...(createdByAgent === undefined ? {} : { createdByAgent }),
+            }
+          : undefined,
       ),
     );
   }

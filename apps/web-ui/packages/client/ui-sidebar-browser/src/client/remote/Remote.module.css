@@ -5,7 +5,7 @@
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  background: var(--dsw-alias-bg-base);
+  background: var(--dsw-alias-bg-layer-1);
 }
 
 .root:focus-within {
@@ -14,10 +14,19 @@
 }
 
 .canvas {
+  position: absolute;
+  top: 0;
+  left: 0;
   display: block;
-  margin: 0 auto;
+  box-sizing: border-box;
   touch-action: none;
   user-select: none;
+}
+
+.canvas[data-framed="true"] {
+  border-radius: var(--dsw-radius-sm);
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
+  box-shadow: var(--dsw-elevation-panel);
 }
 
 /* Keyboard and IME focus target; 16px keeps mobile browsers from zooming on focus. */

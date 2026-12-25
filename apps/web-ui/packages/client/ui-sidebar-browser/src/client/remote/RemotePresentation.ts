@@ -20,6 +20,59 @@ const BUTTONS: readonly SidebarBrowserMouseButton[] = ["left", "middle", "right"
 const IS_MAC = /Mac|iPhone|iPad/u.test(navigator.platform);
 /** The viewer's shortcut modifier; the CodexHost machine maps it to its own. */
 const PRIMARY_KEY = IS_MAC ? "Meta" : "Control";
+/** Minimum spare margin (px) before switching from flush fill to a centered device frame. */
+const FRAMED_MARGIN_THRESHOLD_PX = 4;
+
+export interface StreamCanvasLayout extends BrowserStreamMetrics {
+  /** True when visible vertical or horizontal margin surrounds the canvas inside its container. */
+  readonly framed: boolean;
+}
+
+/**
+ * Compute proportional canvas size, centering offsets, and device-frame state for a remote frame.
+ * Guarantees `offsetX`, `offsetY`, `displayWidth`, and `displayHeight` are exact integer CSS pixels
+ * shared by both the positioned `<canvas>` element and overlay `streamMetrics`.
+ */
+export function computeStreamCanvasLayout(
+  sourceWidth: number,
+  sourceHeight: number,
+  containerWidth: number,
+  containerHeight: number,
+): StreamCanvasLayout {
+  const safeSourceWidth = Math.max(1, sourceWidth);
+  const safeSourceHeight = Math.max(1, sourceHeight);
+  const hasContainer = containerWidth > 0 && containerHeight > 0;
+  const needsShrink =
+    hasContainer &&
+    (safeSourceWidth > containerWidth + 1 || safeSourceHeight > containerHeight + 1);
+  const scale = needsShrink
+    ? Math.min(1, containerWidth / safeSourceWidth, containerHeight / safeSourceHeight)
+    : 1;
+  const displayWidth = Math.max(1, Math.round(safeSourceWidth * scale));
+  const displayHeight = Math.max(1, Math.round(safeSourceHeight * scale));
+  const framed =
+    hasContainer &&
+    (displayHeight < containerHeight - FRAMED_MARGIN_THRESHOLD_PX ||
+      displayWidth < containerWidth - FRAMED_MARGIN_THRESHOLD_PX);
+  const offsetX =
+    hasContainer && containerWidth > displayWidth
+      ? Math.round((containerWidth - displayWidth) / 2)
+      : 0;
+  const offsetY =
+    framed && containerHeight > displayHeight
+      ? Math.round((containerHeight - displayHeight) / 2)
+      : 0;
+  return {
+    scale,
+    displayWidth,
+    displayHeight,
+    sourceWidth: safeSourceWidth,
+    sourceHeight: safeSourceHeight,
+    offsetX,
+    offsetY,
+    framed,
+  };
+}
 
 export interface NativeIframeSpec {
   readonly localUrl: string;
@@ -274,26 +327,24 @@ export class RemotePresentation implements BrowserPresentation {
     const hostBounds = this.rootElement?.getBoundingClientRect();
     const hostWidth = hostBounds?.width ?? 0;
     const hostHeight = hostBounds?.height ?? 0;
-    const needsShrink =
-      hostWidth > 0 &&
-      hostHeight > 0 &&
-      (header.width > hostWidth + 1 || header.height > hostHeight + 1);
-    const scale = needsShrink
-      ? Math.min(1, hostWidth / header.width, hostHeight / header.height)
-      : 1;
-    const displayWidth = Math.max(1, Math.round(header.width * scale));
-    const displayHeight = Math.max(1, Math.round(header.height * scale));
-    canvas.style.width = `${String(displayWidth)}px`;
-    canvas.style.height = `${String(displayHeight)}px`;
-    const offsetX = hostWidth > 0 ? Math.max(0, Math.round((hostWidth - displayWidth) / 2)) : 0;
+    const layout = computeStreamCanvasLayout(header.width, header.height, hostWidth, hostHeight);
+    canvas.style.width = `${String(layout.displayWidth)}px`;
+    canvas.style.height = `${String(layout.displayHeight)}px`;
+    canvas.style.left = `${String(layout.offsetX)}px`;
+    canvas.style.top = `${String(layout.offsetY)}px`;
+    if (layout.framed) {
+      canvas.dataset.framed = "true";
+    } else {
+      delete canvas.dataset.framed;
+    }
     this.publishMetrics({
-      scale,
-      displayWidth,
-      displayHeight,
-      sourceWidth: header.width,
-      sourceHeight: header.height,
-      offsetX,
-      offsetY: 0,
+      scale: layout.scale,
+      displayWidth: layout.displayWidth,
+      displayHeight: layout.displayHeight,
+      sourceWidth: layout.sourceWidth,
+      sourceHeight: layout.sourceHeight,
+      offsetX: layout.offsetX,
+      offsetY: layout.offsetY,
     });
   }
 
@@ -328,9 +379,13 @@ export class RemotePresentation implements BrowserPresentation {
     const size = this.picture;
     if (canvas === undefined || size === undefined) return { x: event.offsetX, y: event.offsetY };
     const bounds = canvas.getBoundingClientRect();
+    const borderLeft = canvas.clientLeft;
+    const borderTop = canvas.clientTop;
+    const contentWidth = canvas.clientWidth > 0 ? canvas.clientWidth : bounds.width || 1;
+    const contentHeight = canvas.clientHeight > 0 ? canvas.clientHeight : bounds.height || 1;
     return {
-      x: ((event.clientX - bounds.left) * size.width) / (bounds.width || 1),
-      y: ((event.clientY - bounds.top) * size.height) / (bounds.height || 1),
+      x: ((event.clientX - bounds.left - borderLeft) * size.width) / contentWidth,
+      y: ((event.clientY - bounds.top - borderTop) * size.height) / contentHeight,
     };
   }
 

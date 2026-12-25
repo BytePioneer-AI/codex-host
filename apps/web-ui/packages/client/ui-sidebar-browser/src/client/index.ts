@@ -37,6 +37,12 @@ import {
   parseSidebarBrowserCollabTabsPayload,
   SidebarBrowserCollabStore,
 } from "./collab/collab-store.ts";
+import {
+  findExistingCollabTabForKey,
+  planCollabTabReconciliation,
+  readPersistedBrowserTabStates,
+  type InspectedBrowserTab,
+} from "./collab/collab-reconcile.ts";
 import { BrowserChoiceRow, type BrowserChoiceRowInjected } from "./settings/BrowserChoiceRow.tsx";
 import { DirectSession } from "./remote/DirectSession.ts";
 import { createRemotePage } from "./remote/pages.ts";
@@ -46,7 +52,7 @@ import { createTauriPage } from "./tauri/pages.ts";
 import type { DesktopBrowserBridge } from "../types.ts";
 import { browserWorkspace } from "./electron/workspace.ts";
 import type { BrowserPageFactory, BrowserPageOptions } from "./browser/BrowserPage.ts";
-import { BROWSER_ID, browserDefinition } from "./definition.tsx";
+import { BROWSER_ID, BROWSER_KIND, browserDefinition } from "./definition.tsx";
 import { loaders as localeLoaders } from "./locales.ts";
 import { createBrowserStore } from "./browser/store.ts";
 
@@ -102,6 +108,7 @@ declare module "@deepseek-ai/dsh-client-ui-sidebar-right/client" {
       readonly tabKey?: string;
       readonly collabTab?: boolean;
       readonly attachOnly?: boolean;
+      readonly createdByAgent?: boolean;
     };
   }
 }
@@ -166,7 +173,29 @@ export function apply(ctx: Context): void {
       "ui-sidebar-browser: shortcut",
     );
   });
-  const store = createBrowserStore();
+  const baseStore = createBrowserStore();
+  const sessionBrowserStores = new Map<
+    string,
+    { getSnapshot: () => ReturnType<ReturnType<typeof baseStore.create>["getSnapshot"]> }
+  >();
+  const store: typeof baseStore = {
+    ...baseStore,
+    create: (scopeKey) => {
+      const instance = baseStore.create(scopeKey);
+      if (scopeKey !== undefined) {
+        sessionBrowserStores.set(scopeKey, instance);
+      }
+      return {
+        ...instance,
+        clearPersisted() {
+          instance.clearPersisted();
+          if (scopeKey !== undefined && sessionBrowserStores.get(scopeKey) === instance) {
+            sessionBrowserStores.delete(scopeKey);
+          }
+        },
+      };
+    },
+  };
   const collabStore = new SidebarBrowserCollabStore();
   ctx.effect(() => () => collabStore.dispose(), "ui-sidebar-browser.collab-store");
   const openTabs = ctx.sidebarRight.openTabs;
@@ -262,29 +291,131 @@ export function apply(ctx: Context): void {
   const direct = new DirectSession();
   ctx.effect(() => () => direct.dispose(), "ui-sidebar-browser.direct");
 
-  const revealCollabTab = (
+  const inspectSessionBrowserTabs = (sessionId: SessionId): InspectedBrowserTab[] => {
+    const records = ctx.sidebarRight.tabsIn(sessionId).filter((tab) => tab.kind === BROWSER_KIND);
+    if (records.length === 0) return [];
+    const sessionKey = String(sessionId);
+    const liveByTab = sessionBrowserStores.get(sessionKey)?.getSnapshot().byTab;
+    const persistedByTab = liveByTab ?? readPersistedBrowserTabStates(sessionKey);
+    return records.map((tab) => {
+      const binding = collabStore.findBindingForTabId(tab.id);
+      let navParams:
+        | {
+            readonly tabKey?: string;
+            readonly collabTab?: boolean;
+            readonly createdByAgent?: boolean;
+          }
+        | undefined;
+      try {
+        navParams = ctx.sidebarRight.tabDomain
+          .occurrence(sessionId, { id: tab.id })
+          .navigation.getSnapshot().params as typeof navParams;
+      } catch {
+        navParams = undefined;
+      }
+      const saved = persistedByTab?.[tab.id];
+      const tabKey = binding?.tabKey ?? navParams?.tabKey ?? saved?.remoteTabKey;
+      const collabTab =
+        navParams?.collabTab === true || saved?.collabTab === true || isCollabTabKey(tabKey);
+      const createdByAgent = navParams?.createdByAgent ?? saved?.createdByAgent;
+      return {
+        tabId: tab.id,
+        ...(tabKey === undefined ? {} : { tabKey }),
+        ...(collabTab ? { collabTab: true } : {}),
+        ...(createdByAgent === undefined ? {} : { createdByAgent }),
+        ...(binding !== undefined ? { hasLiveBinding: true } : {}),
+      };
+    });
+  };
+
+  const focusExistingCollabTab = (targetSessionId: string, tabId: TabId): void => {
+    const mounted = ctx.sidebarRight.mounted.getSnapshot();
+    if (mounted !== undefined && matchesSessionId(String(mounted), targetSessionId)) {
+      if (!ctx.sidebarRight.isExpanded()) ctx.sidebarRight.toggleExpanded();
+      ctx.sidebarRight.focus(tabId);
+    }
+  };
+
+  const openOrFocusCollabTab = (
     targetSessionId: string,
     summary: SidebarBrowserCollabTabSummary,
   ): void => {
+    const sessionId = targetSessionId as SessionId;
+    const inspected = inspectSessionBrowserTabs(sessionId);
+    const mounted = ctx.sidebarRight.mounted.getSnapshot();
+    const activeTabId =
+      mounted !== undefined && matchesSessionId(String(mounted), targetSessionId)
+        ? ctx.sidebarRight.activeTab.getSnapshot()?.id
+        : undefined;
+
     const existing = collabStore.findBindingForKey(summary.tabKey);
     if (existing !== undefined && matchesSessionId(existing.sessionId, targetSessionId)) {
-      const mounted = ctx.sidebarRight.mounted.getSnapshot();
-      if (mounted !== undefined && matchesSessionId(String(mounted), targetSessionId)) {
-        if (!ctx.sidebarRight.isExpanded()) ctx.sidebarRight.toggleExpanded();
-        ctx.sidebarRight.focus(existing.tabId as TabId);
+      const stillOpen =
+        inspected.length === 0 || inspected.some((tab) => tab.tabId === existing.tabId);
+      if (stillOpen) {
+        focusExistingCollabTab(targetSessionId, existing.tabId as TabId);
+        return;
       }
+      collabStore.unbindTab(existing.tabId);
+    }
+
+    const existingTab = findExistingCollabTabForKey(inspected, summary.tabKey, activeTabId);
+    if (existingTab !== undefined) {
+      collabStore.bindTab(existingTab.tabId, targetSessionId, summary.tabKey);
+      focusExistingCollabTab(targetSessionId, existingTab.tabId);
       return;
     }
-    ctx.sidebarRight.openTabIn(targetSessionId as SessionId, "browser", {
+
+    ctx.sidebarRight.openTabIn(sessionId, BROWSER_KIND, {
       params: {
         tabKey: summary.tabKey,
         collabTab: true,
         attachOnly: true,
+        createdByAgent: summary.createdByAgent,
         ...(summary.displayUrl === undefined ? {} : { url: summary.displayUrl }),
       },
       revealIfOpened: false,
     });
   };
+
+  const reconcileSessionCollabTabs = (
+    sessionId: SessionId,
+    serverTabs: readonly SidebarBrowserCollabTabSummary[],
+  ): void => {
+    const inspected = inspectSessionBrowserTabs(sessionId);
+    if (inspected.length === 0) return;
+    const activeTabId =
+      ctx.sidebarRight.mounted.getSnapshot() === sessionId
+        ? ctx.sidebarRight.activeTab.getSnapshot()?.id
+        : undefined;
+    const { closeTabIds } = planCollabTabReconciliation(inspected, serverTabs, activeTabId);
+    for (const tabId of closeTabIds) {
+      collabStore.unbindTab(tabId);
+      ctx.sidebarRight.closeIn(sessionId, tabId);
+    }
+  };
+
+  ctx.effect(
+    () =>
+      collabStore.onServerSync((serverTabs) => {
+        const readySession = ctx.sidebarRight.ready.getSnapshot();
+        if (readySession !== undefined) {
+          reconcileSessionCollabTabs(readySession, serverTabs);
+        }
+      }),
+    "ui-sidebar-browser.collab-reconcile-server",
+  );
+
+  ctx.effect(() => {
+    const syncReadySession = (): void => {
+      const readySession = ctx.sidebarRight.ready.getSnapshot();
+      if (readySession !== undefined && collabStore.hasServerSnapshot()) {
+        reconcileSessionCollabTabs(readySession, collabStore.getServerTabs());
+      }
+    };
+    syncReadySession();
+    return ctx.sidebarRight.ready.subscribe(syncReadySession);
+  }, "ui-sidebar-browser.collab-reconcile-ready");
 
   ctx.effect(
     () =>
@@ -298,7 +429,7 @@ export function apply(ctx: Context): void {
         ) {
           return;
         }
-        revealCollabTab(mountedId, summary);
+        openOrFocusCollabTab(mountedId, summary);
       }),
     "ui-sidebar-browser.collab-auto-open",
   );
@@ -335,7 +466,7 @@ export function apply(ctx: Context): void {
               collabStore,
               sidebarExpanded: ctx.sidebarRight.expanded,
               sidebarActiveTab: ctx.sidebarRight.activeTab,
-              onRevealTab: revealCollabTab,
+              onRevealTab: openOrFocusCollabTab,
             }),
           },
           SidebarBrowserControlDock,
@@ -413,6 +544,7 @@ export function apply(ctx: Context): void {
       {
         forceStream: true,
         collabTab: true,
+        ...(options.createdByAgent === undefined ? {} : { createdByAgent: options.createdByAgent }),
         ...(options.attachOnly === true ? { attachOnly: true } : {}),
         collabStore,
         onTouchTakeover,
@@ -449,6 +581,9 @@ export function apply(ctx: Context): void {
         {
           forceStream: collab,
           collabTab: collab,
+          ...(options.createdByAgent === undefined
+            ? {}
+            : { createdByAgent: options.createdByAgent }),
           ...(options.attachOnly === true ? { attachOnly: true } : {}),
           collabStore,
           onTouchTakeover,

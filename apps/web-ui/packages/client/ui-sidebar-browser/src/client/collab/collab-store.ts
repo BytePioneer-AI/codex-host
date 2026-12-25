@@ -299,6 +299,9 @@ export interface SidebarBrowserCollabStoreOptions {
 export class SidebarBrowserCollabStore {
   private readonly listeners = new Set<() => void>();
   private readonly autoOpenListeners = new Set<(tab: SidebarBrowserCollabTabSummary) => void>();
+  private readonly serverSyncListeners = new Set<
+    (tabs: readonly SidebarBrowserCollabTabSummary[]) => void
+  >();
   private readonly serverTabs = new Map<string, SidebarBrowserCollabTabSummary>();
   private readonly localOverrides = new Map<string, SidebarBrowserCollabTabSummary>();
   private readonly bindingsByTabId = new Map<string, TabBinding>();
@@ -308,6 +311,7 @@ export class SidebarBrowserCollabStore {
   private readonly autoOpenedSignatures = new Set<string>();
   private readonly fetchList: typeof fetchSidebarBrowserCollabList;
   private readonly sendControl: typeof sendSidebarBrowserControl;
+  private serverSynced = false;
   private version = 0;
   private snapshot: SidebarBrowserCollabSnapshot = {
     tabs: [],
@@ -337,6 +341,24 @@ export class SidebarBrowserCollabStore {
     };
   }
 
+  /** Subscribe to server-authoritative `collab-changed` / `collab-list` snapshots. */
+  onServerSync(listener: (tabs: readonly SidebarBrowserCollabTabSummary[]) => void): () => void {
+    this.serverSyncListeners.add(listener);
+    return () => {
+      this.serverSyncListeners.delete(listener);
+    };
+  }
+
+  /** True once at least one server-authoritative snapshot has been applied. */
+  hasServerSnapshot(): boolean {
+    return this.serverSynced;
+  }
+
+  /** Latest server-authoritative collaborative tab list. */
+  getServerTabs(): readonly SidebarBrowserCollabTabSummary[] {
+    return [...this.serverTabs.values()];
+  }
+
   /** Register a mounted sidebar tab's binding to its server-side `tabKey`. */
   bindTab(tabId: string, sessionId: string, tabKey: string): () => void {
     const binding: TabBinding = { tabId, sessionId, tabKey };
@@ -352,6 +374,17 @@ export class SidebarBrowserCollabStore {
       }
       this.emit();
     };
+  }
+
+  /** Remove any live binding associated with a closed sidebar tab. */
+  unbindTab(tabId: string): void {
+    const existing = this.bindingsByTabId.get(tabId);
+    if (existing === undefined) return;
+    this.bindingsByTabId.delete(tabId);
+    if (this.bindingsByKey.get(existing.tabKey) === existing) {
+      this.bindingsByKey.delete(existing.tabKey);
+    }
+    this.emit();
   }
 
   /** Register a live `RemoteFrame`'s optimistic control handlers for instant dock takeovers. */
@@ -402,7 +435,11 @@ export class SidebarBrowserCollabStore {
 
     this.serverTabs.clear();
     for (const [key, value] of nextServer) this.serverTabs.set(key, value);
+    this.serverSynced = true;
     this.emit();
+
+    const authoritativeTabs = [...this.serverTabs.values()];
+    for (const listener of this.serverSyncListeners) listener(authoritativeTabs);
 
     for (const tab of newlyDriving) {
       for (const listener of this.autoOpenListeners) listener(tab);
@@ -579,6 +616,7 @@ export class SidebarBrowserCollabStore {
     this.refreshAbort = undefined;
     this.listeners.clear();
     this.autoOpenListeners.clear();
+    this.serverSyncListeners.clear();
     this.frameControls.clear();
   }
 

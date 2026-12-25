@@ -1,4 +1,43 @@
-import type { KnownHarnessAccountKeys } from "./ops-preferences-store.ts";
+import { createSnapshotStore, type ObservableSnapshot } from "@deepseek-ai/dsh-client-store";
+import type { KnownHarnessAccountKeys, QuotaOrbEdge } from "./ops-preferences-store.ts";
+
+/**
+ * Whether a right-edge resting quota capsule should gently recess into a slim edge handle
+ * so it never overlaps the right edge of an expanded right sidebar (e.g. Sidebar Browser).
+ */
+export function shouldAvoidRightSidebarEdge(params: {
+  readonly rightSidebarExpanded: boolean;
+  readonly edge: QuotaOrbEdge | null;
+  readonly dockMode: "dragging" | "compact" | "expanded" | "tucked" | "floating";
+}): boolean {
+  return params.rightSidebarExpanded && params.edge === "right" && params.dockMode === "tucked";
+}
+
+/**
+ * Per-context mirror of `sidebarRight.expanded` so the floating quota orb can subscribe eagerly
+ * without delaying registration when `sidebarRight` binds asynchronously.
+ */
+export function createRightSidebarMirror(): {
+  readonly expanded: ObservableSnapshot<boolean>;
+  readonly bind: (source: ObservableSnapshot<boolean>) => () => void;
+} {
+  const store = createSnapshotStore<boolean>(false);
+  return {
+    expanded: store,
+    bind: (source) => {
+      const sync = (): void => {
+        const next = source.getSnapshot();
+        if (store.getSnapshot() !== next) store.set(next);
+      };
+      sync();
+      const off = source.subscribe(sync);
+      return () => {
+        off();
+        if (store.getSnapshot()) store.set(false);
+      };
+    },
+  };
+}
 
 /** Vertical pixels one orb occupies on the rail (28px orb + 8px list gap, module.css). */
 export const ORB_ROW_STEP_PX = 36;

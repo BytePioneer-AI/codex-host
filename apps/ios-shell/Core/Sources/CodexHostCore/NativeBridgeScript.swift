@@ -552,6 +552,7 @@ public enum NativeBridgeScript {
             var headerChromeBridge = Object.freeze({
               version: 1,
               platform: "ios",
+              hideSafe: true,
               update: function (state) {
                 postToNative({
                   action: "updateHeaderChrome",

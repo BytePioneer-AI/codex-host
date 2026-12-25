@@ -297,7 +297,8 @@ button.crumb:hover {
   --dsh-phone-header-height: calc(env(safe-area-inset-top) + 88px);
 }
 
-:global([data-phone]) .header {
+:global([data-phone]) .header,
+:global([data-phone]) .header.headerSessionless {
   position: relative;
   z-index: 8;
   row-gap: 0;
@@ -305,6 +306,10 @@ button.crumb:hover {
   padding-bottom: 0;
   border-bottom: none;
   background: transparent;
+}
+
+:global([data-phone]) .header.headerSessionless .titleRow {
+  min-height: 44px;
 }
 
 /* Active conversations float the transparent header over the scrollport so messages,

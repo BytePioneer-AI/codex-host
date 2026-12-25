@@ -257,6 +257,7 @@ final class SessionWebViewController: UIViewController {
 
     private func setupHeaderChromeOverlay() {
         headerChromeOverlayContainer.translatesAutoresizingMaskIntoConstraints = false
+        headerChromeOverlayContainer.isHidden = true
         view.addSubview(headerChromeOverlayContainer)
 
         NSLayoutConstraint.activate([
@@ -879,11 +880,13 @@ final class SessionWebViewController: UIViewController {
 
     private func applyHeaderChromeState(_ state: NativeHeaderChromeState) {
         headerChromeOverlayContainer.hitRects = state.hitRects()
+        headerChromeOverlayContainer.isHidden = !state.visible
         headerChromeModel.update(state)
     }
 
     private func hideHeaderChromeImmediately() {
         headerChromeOverlayContainer.hitRects = []
+        headerChromeOverlayContainer.isHidden = true
         headerChromeModel.hideImmediately()
     }
 

@@ -628,6 +628,7 @@ function DesktopRolesApp({
             }
           }}
           onClose={adapter.onClose}
+          onOpenSettings={adapter.onOpenSettings}
           t={t}
         />
       </div>

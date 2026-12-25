@@ -56,7 +56,9 @@ interface WorkBuddyInvocationDependencies {
     mode: number;
     size: number;
     uid: number;
+    mtimeMs?: number;
   };
+  readDirectory?: (directory: string) => string[];
   getuid?: () => number | undefined;
   isFile?: (candidate: string) => boolean;
 }
@@ -399,6 +401,8 @@ export function workBuddyInvocation(
     distribution,
     platform,
     readText,
+    undefined,
+    { readDirectory: dependencies.readDirectory, stat: dependencies.lstat },
   );
   const productConfigPath =
     bundle && rootSnapshot && !hasExplicitProductConfiguration(configuredEnvironment, platform)

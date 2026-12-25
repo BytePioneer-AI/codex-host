@@ -49,7 +49,7 @@ import {
   type RelayV2DirectoryNode,
   type RelayV2RankedNode,
 } from "../remote-relay-v2/nodes.ts";
-import { OfficialV2CatalogCache } from "./v2-catalog-cache.ts";
+import { OfficialV2CatalogCache, previewOfficialV2Nodes } from "./v2-catalog-cache.ts";
 import {
   normalizeNodeUrlKey,
   OfficialV2PinnedChannel,
@@ -547,7 +547,7 @@ export class RemoteRelay {
    * best usable node discovered by the probe.
    */
   async probeV2Nodes(): Promise<WebRelayV2Node[]> {
-    if (!this.isOfficialV2DirectoryAllowed()) return [];
+    if (!this.isOfficialV2DirectoryAllowed()) return previewOfficialV2Nodes(this.v2Options);
     const session = this.v2Session;
     const catalog = await this.refreshV2Nodes(true);
     const healthyNodes = catalog.filter((node) => isRelayV2NodePrimaryEligible(node));

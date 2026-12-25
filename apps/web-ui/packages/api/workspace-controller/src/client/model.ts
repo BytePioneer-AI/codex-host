@@ -119,7 +119,12 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
   /** In-flight archives overlay Host state until their writes settle. */
   private readonly pendingArchives = new Map<
     WorkspaceArchiveSessionRequest["sessionId"],
-    { observed: boolean; promise: Promise<RemoteResult<WorkspaceArchiveValue>> }
+    {
+      observed: boolean;
+      scope: "single" | "tree";
+      stopActivity: boolean;
+      promise: Promise<RemoteResult<WorkspaceArchiveValue>>;
+    }
   >();
   /** Latest pin-set request; a later request or a pushed set supersedes it. */
   private pinRequestSeq = 0;
@@ -236,31 +241,47 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
    * Optimistically archive one Session, rolling back to Host state on failure.
    * Repeated clicks share a write; pushed confirmation supersedes its local overlay.
    * @param sessionId - Session to archive.
-   * @param options - Whether the Host stops the Session's running work instead of refusing.
+   * @param options - `stopActivity` asks the Host to stop the Session's running work instead of
+   *   refusing; `scope: "tree"` archives the delegation tree in one write and applies every
+   *   archived descendant it reports.
    * @returns generated Remote result.
    */
   archiveSession(
     sessionId: WorkspaceArchiveSessionRequest["sessionId"],
-    options: Pick<WorkspaceArchiveSessionRequest, "stopActivity"> = {},
+    options: Pick<WorkspaceArchiveSessionRequest, "stopActivity" | "scope"> = {},
   ): Promise<RemoteResult<WorkspaceArchiveValue>> {
+    const scope = options.scope ?? "single";
+    const stopActivity = options.stopActivity === true;
     const pending = this.pendingArchives.get(sessionId);
-    if (pending !== undefined) return pending.promise;
+    // The same options share one write; other options wait for it instead of borrowing its result.
+    if (pending !== undefined) {
+      if (pending.scope === scope && pending.stopActivity === stopActivity) return pending.promise;
+      return pending.promise
+        .catch(() => undefined)
+        .then(() => this.archiveSession(sessionId, options));
+    }
     this.archiveRequestSeq++;
-    const request: { observed: boolean; promise: Promise<RemoteResult<WorkspaceArchiveValue>> } = {
+    const request = {
       observed: false,
+      scope,
+      stopActivity,
       promise: Promise.resolve().then(async () => {
         try {
           const result = await this.remote.archiveSession({
             sessionId,
-            scope: "single",
+            scope,
             ...(options.stopActivity === true ? { stopActivity: true } : {}),
           });
           if (result.ok && this.pendingArchives.get(sessionId) === request && !request.observed) {
             // Apply this write only: complete unary sets can predate other writes or frames.
-            if (result.value.archivedSessionIds.includes(sessionId)) {
-              this.installArchived([...new Set([...this.archivedSessionIds, sessionId])]);
-            }
-            this.installPinned(this.pinnedSessionIds.filter((id) => id !== sessionId));
+            const archived = result.value.archivedSessionIds;
+            const applied =
+              options.scope === "tree" ? archived : archived.includes(sessionId) ? [sessionId] : [];
+            if (applied.length > 0)
+              this.installArchived([...new Set([...this.archivedSessionIds, ...applied])]);
+            this.installPinned(
+              this.pinnedSessionIds.filter((id) => id !== sessionId && !applied.includes(id)),
+            );
           }
           return result;
         } finally {

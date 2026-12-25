@@ -69,6 +69,7 @@ import { RoleHarnessIcon } from "../roles/RoleHarnessIcon.tsx";
 import {
   canResetScheduleBinding,
   detectLocalTimezone,
+  formatNextRunTime,
   formatScheduleTimestamp,
   formatTriggerSummary,
 } from "./format.ts";
@@ -692,7 +693,7 @@ export function SchedulesPage({
               const resettable = canResetScheduleBinding(schedule);
               const switchChecked = schedule.enabled && schedule.status === "active";
               const triggerText = formatTriggerSummary(schedule.trigger, t, activeLocale);
-              const nextRunLabel =
+              const nextRunTooltipLabel =
                 schedule.nextRunAt !== null
                   ? t("card.nextRun", {
                       time: formatScheduleTimestamp(schedule.nextRunAt, {
@@ -701,11 +702,24 @@ export function SchedulesPage({
                       }),
                     })
                   : null;
+              const rowScheduleLabel =
+                schedule.nextRunAt !== null
+                  ? t("card.nextRun", {
+                      time: formatNextRunTime(schedule.nextRunAt, t, {
+                        timezone: schedule.trigger.timezone,
+                        locale: activeLocale,
+                      }),
+                    })
+                  : schedule.status === "paused"
+                    ? t("status.paused")
+                    : schedule.status === "auto_paused" || schedule.status === "completed"
+                      ? null
+                      : t("card.nextRunNone");
               const lastRunFailed =
                 schedule.lastRunStatus === "failed" || schedule.lastRunStatus === "interrupted";
               const scheduleTooltipParts = [
                 `${triggerText} (${schedule.trigger.timezone})`,
-                nextRunLabel ?? t("card.nextRunNone"),
+                nextRunTooltipLabel ?? t("card.nextRunNone"),
                 ...(schedule.lastRunAt !== undefined
                   ? [
                       `${t("card.lastRun", {
@@ -826,17 +840,11 @@ export function SchedulesPage({
                     </div>
 
                     <div className={css.rowRight}>
-                      <span className={css.rowSchedule} title={scheduleTooltipParts.join(" · ")}>
-                        <span>{triggerText}</span>
-                        {nextRunLabel && (
-                          <>
-                            <span className={css.metaDot} aria-hidden="true">
-                              ·
-                            </span>
-                            <span>{nextRunLabel}</span>
-                          </>
-                        )}
-                      </span>
+                      {rowScheduleLabel !== null && (
+                        <span className={css.rowSchedule} title={scheduleTooltipParts.join(" · ")}>
+                          {rowScheduleLabel}
+                        </span>
+                      )}
 
                       <div className={css.rowControls}>
                         <div className={css.rowQuickActions}>

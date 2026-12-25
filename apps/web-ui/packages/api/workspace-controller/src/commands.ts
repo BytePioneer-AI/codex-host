@@ -165,6 +165,13 @@ export class WorkspaceCommands {
    * @returns the complete resulting archive set.
    */
   async archiveSession(request: WorkspaceArchiveSessionRequest): Promise<WorkspaceArchiveValue> {
+    // The registry holds a flat archive set: it has no tree to cascade along.
+    if (request.scope === "tree")
+      throw new RemoteError(
+        "session/archive-invalid",
+        "Tree archive is not supported by the workspace registry.",
+        {},
+      );
     try {
       await this.ctx.workspaceRegistry.archiveSession(
         request.sessionId,

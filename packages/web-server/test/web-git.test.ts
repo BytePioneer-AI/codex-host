@@ -513,6 +513,46 @@ test("log pagination, merge parents, ref tags, and commitFiles (root and merge)"
   }
 });
 
+test("log and commitFiles ignore log.showSignature output for signed commits", async () => {
+  const repo = await initTempRepo();
+  try {
+    await writeFile(join(repo, "file.txt"), "v1\n", "utf8");
+    await runGit(repo, ["add", "file.txt"]);
+    await runGit(repo, ["commit", "-m", "root commit"]);
+    const rootSha = await runGit(repo, ["rev-parse", "HEAD"]);
+
+    // Git reports on any signature, valid or not, so the test needs no key.
+    const signature = "-----BEGIN SSH SIGNATURE-----\n AAAA\n -----END SSH SIGNATURE-----";
+    const raw = await runGit(repo, ["cat-file", "commit", "HEAD"]);
+    await writeFile(join(repo, "signed"), raw.replace("\n\n", `\ngpgsig ${signature}\n\n`), "utf8");
+    const signedSha = await runGit(repo, ["hash-object", "-t", "commit", "-w", "signed"]);
+    await rm(join(repo, "signed"));
+    assert.notEqual(signedSha, rootSha);
+    await runGit(repo, ["update-ref", "HEAD", signedSha]);
+    await runGit(repo, ["config", "log.showSignature", "true"]);
+
+    const { call } = createHarness({ s1: repo });
+    const logRes = await call(WEB_GIT_METHODS.log, { sessionId: "s1" });
+    assert.equal(logRes.ok, true);
+    const { commits } = webGitLogResultSchema.parse(logRes.value);
+    assert.deepEqual(
+      commits.map(({ sha, subject }) => ({ sha, subject })),
+      [{ sha: signedSha, subject: "root commit" }],
+    );
+
+    const filesRes = await call(WEB_GIT_METHODS.commitFiles, { sessionId: "s1", sha: signedSha });
+    assert.equal(filesRes.ok, true);
+    const files = webGitCommitFilesResultSchema.parse(filesRes.value);
+    assert.equal(files.sha, signedSha);
+    assert.deepEqual(
+      files.files.map((f) => f.path),
+      ["file.txt"],
+    );
+  } finally {
+    await rm(repo, { recursive: true, force: true });
+  }
+});
+
 test("branches, checkout (switch and create), push (setUpstream), and pull work with a bare remote", async () => {
   const repo = await initTempRepo();
   const bare = await mkdtemp(join(tmpdir(), "ch-web-git-bare-"));

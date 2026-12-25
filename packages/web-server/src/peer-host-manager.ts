@@ -11,6 +11,7 @@ import {
 } from "./peer-host-views.ts";
 import type { RemoteSchedulePeer } from "./schedules.ts";
 import { PeerChHostClient } from "./peer-ch-host-client.ts";
+import { executeSshPeerUpdate, getEditablePeer } from "./peer-host-editable.ts";
 import { PeerHostClient } from "./peer-host-client.ts";
 import {
   classifyPeerTransport,
@@ -1631,6 +1632,10 @@ export class PeerHostManager {
             peers: [...this.clients.values()].map((p) => this.summarize(p)),
           };
         }
+        if (action === "getEditable") {
+          const { peerId } = c.remotePeerIdParamsSchema.parse(input);
+          return getEditablePeer(this.clients.get(peerId), this.relayV2NodesCache.nodes);
+        }
         if (action === "setLocalName") {
           if (!options.localNameStore) {
             throw new RpcError(
@@ -1997,38 +2002,36 @@ export class PeerHostManager {
             const p = c.remotePeerUpdateParamsSchema.parse(input);
             const old = client.record;
             if (isSshPeerRecord(old)) {
-              if (p.connectionUrl || p.origin || p.token) {
-                throw new RpcError(
-                  "remote/ssh-invalid-config",
-                  "Cannot modify HTTP origin or token on an SSH peer",
-                );
-              }
-              if (p.enabled === false) this.upgrades.clearPeer(peerId);
-              this.bumpPeerGeneration(peerId);
-              this.cancelInFlightReconnect(peerId);
-              const nextColor = p.color === undefined ? old.color : (p.color ?? undefined);
-              const record: PeerRecord = {
-                ...old,
-                enabled: p.enabled ?? old.enabled,
-                name: p.name ?? old.name,
-                updatedAt: new Date().toISOString(),
-              };
-              if (nextColor !== undefined) {
-                record.color = nextColor;
-              } else {
-                delete record.color;
-              }
-              this.store.save(this.records().map((r) => (r.peerId === peerId ? record : r)));
-              if (record.enabled === old.enabled) {
-                client.record = record;
-                this.emitGroupChange({ hostId: client.hostId });
-                this.emitScheduleChange({ hostId: client.hostId });
-                this.changed(client.hostId);
-                return { peer: this.summarize(client) };
-              }
-              const next = this.install(record);
-              this.changed(next.hostId);
-              return { peer: this.summarize(next) };
+              return executeSshPeerUpdate({
+                client,
+                params: p,
+                signal: ctx.signal,
+                localNodeId: this.localNodeId,
+                keysDir: this.store.dataDir.path("ssh-keys"),
+                askpass: this.askpass,
+                sshRuntime: this.sshRuntime,
+                peerNodeId,
+                isCurrentClient: (id, expected) => this.clients.get(id) === expected,
+                assertUniquePeer: (origin, id, nodeId, relayV2) =>
+                  this.assertUniquePeer(origin, id, nodeId, relayV2),
+                createTunnel: (record) => this.createTunnel(record),
+                createClient: (record, tunnel) => this.createClient(record, undefined, tunnel),
+                saveRecord: (id, record) =>
+                  this.store.save(this.records().map((r) => (r.peerId === id ? record : r))),
+                install: (record, nextClient, nextTunnel) =>
+                  this.install(record, nextClient, nextTunnel),
+                bumpAndCancelReconnect: (id) => {
+                  this.bumpPeerGeneration(id);
+                  this.cancelInFlightReconnect(id);
+                },
+                clearUpgrade: (id) => this.upgrades.clearPeer(id),
+                emitMetadataChanged: (hostId) => {
+                  this.emitGroupChange({ hostId });
+                  this.emitScheduleChange({ hostId });
+                },
+                changed: (hostId) => this.changed(hostId),
+                summarize: (nextClient) => this.summarize(nextClient),
+              });
             }
             const conn =
               p.connectionUrl || p.origin || p.token
@@ -2046,7 +2049,7 @@ export class PeerHostManager {
                   )
                 : old;
             if (conn.origin !== old.origin) {
-              await this.check(conn.origin);
+              await this.check(conn.origin, conn.relayV2);
               if (this.get(peerId) !== client) throw Error("Peer changed");
             }
             const nextColor = p.color === undefined ? old.color : (p.color ?? undefined);

@@ -2,6 +2,24 @@ import CodexHostCore
 import Combine
 import Foundation
 
+#if DEBUG
+enum LaunchPreview {
+    case welcome, connect, emptyHostList
+
+    static let current: LaunchPreview? = {
+        let arguments = ProcessInfo.processInfo.arguments
+        if arguments.contains("--preview-empty-host-list") { return .emptyHostList }
+        guard let flag = arguments.firstIndex(of: "--preview-onboarding-step"),
+              flag + 1 < arguments.count else { return nil }
+        switch arguments[flag + 1] {
+        case "1": return .welcome
+        case "2": return .connect
+        default: return nil
+        }
+    }()
+}
+#endif
+
 struct PendingNotificationClick: Equatable, Identifiable {
     let id: UUID
     let hostProfileID: UUID
@@ -73,9 +91,17 @@ final class AppState: ObservableObject {
         }
     }
 
+    enum OnboardingStep {
+        case welcome, connect
+    }
+
+    private static let onboardingKey = "ai.bytepioneer.codexhost.ios.has-completed-onboarding-v1"
+
     let store: KeychainHostStore
     let pushManager: PushNotificationManager
 
+    @Published var onboardingStep: OnboardingStep?
+    @Published private(set) var pairInitialMode: PairHostView.Mode?
     @Published private(set) var hosts: [HostProfile] = []
     @Published private(set) var pairingRevision = 0
     @Published var stagedRelayV2Pairing: StagedRelayV2Pairing?
@@ -97,7 +123,24 @@ final class AppState: ObservableObject {
     ) {
         self.store = store
         self.pushManager = pushManager ?? .shared
+        #if DEBUG
+        if let preview = LaunchPreview.current {
+            switch preview {
+            case .welcome: onboardingStep = .welcome
+            case .connect: onboardingStep = .connect
+            case .emptyHostList: break
+            }
+            return
+        }
+        #endif
         reloadHosts()
+        if !hasCompletedOnboarding {
+            if hosts.isEmpty {
+                onboardingStep = .welcome
+            } else {
+                completeOnboarding()
+            }
+        }
         self.pushManager.attachDeepLinkHandler { [weak self] deepLink in
             self?.handleNotificationDeepLink(deepLink)
         }
@@ -108,7 +151,24 @@ final class AppState: ObservableObject {
         return hosts.first { $0.id == activeHostID }
     }
 
+    private var hasCompletedOnboarding: Bool {
+        UserDefaults.standard.bool(forKey: Self.onboardingKey)
+    }
+
+    func completeOnboarding() {
+        onboardingStep = nil
+        #if DEBUG
+        if LaunchPreview.current != nil { return }
+        #endif
+        if !hasCompletedOnboarding {
+            UserDefaults.standard.set(true, forKey: Self.onboardingKey)
+        }
+    }
+
     func reloadHosts() {
+        #if DEBUG
+        if LaunchPreview.current != nil { return }
+        #endif
         hosts = store.list()
     }
 
@@ -125,7 +185,8 @@ final class AppState: ObservableObject {
         reloadHosts()
     }
 
-    func presentPairNewHost() {
+    func presentPairNewHost(initialMode: PairHostView.Mode = .scan) {
+        pairInitialMode = initialMode
         repairHostID = nil
         repairSeedAddress = ""
         repairSeedName = ""
@@ -133,6 +194,7 @@ final class AppState: ObservableObject {
     }
 
     func presentRepairHost(_ id: UUID) {
+        pairInitialMode = nil
         repairHostID = id
         if let host = store.get(id: id) {
             repairSeedAddress = host.relayV2?.buildUrl(
@@ -154,6 +216,10 @@ final class AppState: ObservableObject {
         customName: String?,
         isUserEditedName: Bool = false
     ) throws -> HostProfile {
+        #if DEBUG
+        if LaunchPreview.current != nil { throw CancellationError() }
+        #endif
+        let saved: HostProfile
         if link.isRelayV2 {
             let plan = try store.prepareOrUpsertRelayV2(
                 from: link,
@@ -161,14 +227,9 @@ final class AppState: ObservableObject {
                 isUserEditedName: isUserEditedName
             )
             switch plan {
-            case .saveImmediately(let saved):
+            case .saveImmediately(let profile):
                 stagedRelayV2Pairing = nil
-                reloadHosts()
-                pairingRevision += 1
-                activeHostID = saved.id
-                isShowingPairSheet = false
-                repairHostID = nil
-                return saved
+                saved = profile
             case .stageUntilVerified(let existingProfile, let relayV2, let token, let explicitCustomName):
                 stagedRelayV2Pairing = StagedRelayV2Pairing(
                     targetProfileID: existingProfile.id,
@@ -176,12 +237,7 @@ final class AppState: ObservableObject {
                     token: token,
                     explicitCustomName: explicitCustomName
                 )
-                reloadHosts()
-                pairingRevision += 1
-                activeHostID = existingProfile.id
-                isShowingPairSheet = false
-                repairHostID = nil
-                return existingProfile
+                saved = existingProfile
             case .saveWithDeferredCleanup(let newProfile, let supersededProfileIds):
                 stagedRelayV2Pairing = StagedRelayV2Pairing(
                     targetProfileID: newProfile.id,
@@ -190,20 +246,17 @@ final class AppState: ObservableObject {
                         supersededProfileIds: supersededProfileIds
                     )
                 )
-                reloadHosts()
-                pairingRevision += 1
-                activeHostID = newProfile.id
-                isShowingPairSheet = false
-                repairHostID = nil
-                return newProfile
+                saved = newProfile
             }
+        } else {
+            saved = try store.upsert(
+                from: link,
+                customName: customName,
+                isUserEditedName: isUserEditedName
+            )
+            stagedRelayV2Pairing = nil
         }
-        let saved = try store.upsert(
-            from: link,
-            customName: customName,
-            isUserEditedName: isUserEditedName
-        )
-        stagedRelayV2Pairing = nil
+        completeOnboarding()
         reloadHosts()
         pairingRevision += 1
         activeHostID = saved.id

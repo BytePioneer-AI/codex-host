@@ -75,29 +75,116 @@ export function formatTimeHm(hour: number, minute: number): string {
   return `${padTwo(hour)}:${padTwo(minute)}`;
 }
 
+interface ZonedDateTimeParts {
+  readonly year: number;
+  readonly month: number;
+  readonly day: number;
+  readonly hour: number;
+  readonly minute: number;
+}
+
+const MS_PER_DAY = 86_400_000;
+
+function getZonedDateTimeParts(epochMs: number, timezone?: string): ZonedDateTimeParts {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    ...(timezone ? { timeZone: timezone } : {}),
+    calendar: "gregory",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(new Date(epochMs));
+
+  let year = 0;
+  let month = 1;
+  let day = 1;
+  let hour = 0;
+  let minute = 0;
+  for (const part of parts) {
+    if (part.type === "year") year = Number(part.value);
+    else if (part.type === "month") month = Number(part.value);
+    else if (part.type === "day") day = Number(part.value);
+    else if (part.type === "hour") hour = Number(part.value) % 24;
+    else if (part.type === "minute") minute = Number(part.value);
+  }
+  return { year, month, day, hour, minute };
+}
+
 export function formatScheduleTimestamp(
   epochMs: number,
   options?: {
     readonly timezone?: string | undefined;
     readonly locale?: string | undefined;
     readonly includeYear?: boolean | undefined;
+    readonly nowMs?: number | undefined;
   },
 ): string {
   try {
-    const now = new Date();
-    const target = new Date(epochMs);
-    const sameYear = now.getFullYear() === target.getFullYear();
+    const nowMs = options?.nowMs ?? Date.now();
+    const timezone = options?.timezone?.trim() || undefined;
+    const sameYear =
+      timezone !== undefined
+        ? getZonedDateTimeParts(nowMs, timezone).year ===
+          getZonedDateTimeParts(epochMs, timezone).year
+        : new Date(nowMs).getFullYear() === new Date(epochMs).getFullYear();
     return new Intl.DateTimeFormat(options?.locale || undefined, {
-      ...(options?.timezone ? { timeZone: options.timezone } : {}),
+      ...(timezone ? { timeZone: timezone } : {}),
       ...(options?.includeYear || !sameYear ? { year: "numeric" } : {}),
       month: "2-digit",
       day: "2-digit",
       hour: "2-digit",
       minute: "2-digit",
       hourCycle: "h23",
-    }).format(target);
+    }).format(new Date(epochMs));
   } catch {
     return new Date(epochMs).toLocaleString();
+  }
+}
+
+export function formatNextRunTime(
+  epochMs: number,
+  t: TranslateNS<"codexhostSchedules">,
+  options?: {
+    readonly timezone?: string | undefined;
+    readonly locale?: string | undefined;
+    readonly nowMs?: number | undefined;
+  },
+): string {
+  const nowMs = options?.nowMs ?? Date.now();
+  const timezone = options?.timezone?.trim() || undefined;
+  try {
+    const nowParts = getZonedDateTimeParts(nowMs, timezone);
+    const targetParts = getZonedDateTimeParts(epochMs, timezone);
+    const nowDayUtc = Date.UTC(nowParts.year, nowParts.month - 1, nowParts.day);
+    const targetDayUtc = Date.UTC(targetParts.year, targetParts.month - 1, targetParts.day);
+    const dayDiff = Math.round((targetDayUtc - nowDayUtc) / MS_PER_DAY);
+    const time = formatTimeHm(targetParts.hour, targetParts.minute);
+
+    if (dayDiff === 0) {
+      return t("card.nextRunToday", { time });
+    }
+    if (dayDiff === 1) {
+      return t("card.nextRunTomorrow", { time });
+    }
+    if (dayDiff >= 2 && dayDiff <= 6) {
+      const weekday = new Date(targetDayUtc).getUTCDay();
+      const weekdayLabel = `${t("weekday.prefix")}${t(
+        `weekday.${String(weekday)}` as SchedulesLocaleKey,
+      )}`;
+      return `${weekdayLabel} ${time}`;
+    }
+    return formatScheduleTimestamp(epochMs, {
+      timezone,
+      locale: options?.locale,
+      nowMs,
+    });
+  } catch {
+    return formatScheduleTimestamp(epochMs, {
+      locale: options?.locale,
+      nowMs,
+    });
   }
 }
 

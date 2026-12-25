@@ -69,6 +69,8 @@ import { WideTableRegistry } from "./wide-table-registry.ts";
 export { computePreSubmitDistanceFromBottom, OWN_INPUT_FOLLOW_THRESHOLD_PX };
 
 const READING_PERSIST_IDLE_MS = 500;
+/** Breathing room between the last transcript row and the floating composer top edge. */
+const CHAT_BOTTOM_CLEARANCE_PX = 40;
 /** IntersectionObserver rootMargin above top for prefetching older history. */
 const OLDER_HISTORY_PREFETCH_PX = 600;
 /** Keep virtual overscan tight to avoid burst measurements. */
@@ -262,7 +264,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
   const composerHeight = hostGeometry.composerHeight;
   const headerInset = hostGeometry.headerInset;
   const paddingStart = 16 + headerInset;
-  const paddingEnd = 16 + composerHeight;
+  const paddingEnd = CHAT_BOTTOM_CLEARANCE_PX + composerHeight;
 
   const listRef = useRef<HTMLDivElement | null>(null);
   const columnRef = useRef<HTMLDivElement | null>(null);
@@ -598,7 +600,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
     paddingEnd,
     scrollMargin: topChromeHeight,
     scrollPaddingStart: restorePaddingStart ?? 24 + headerInset,
-    scrollPaddingEnd: 16 + composerHeight,
+    scrollPaddingEnd: CHAT_BOTTOM_CLEARANCE_PX + composerHeight,
     // Switch `anchorTo` to "start" during swaps so an in-place session swap
     // never tries to end-anchor an outgoing session's row inside the incoming session.
     anchorTo: swappingSession ? "start" : "end",

@@ -61,6 +61,7 @@ export { UiCardsService } from "./ui-cards-service.js";
 export type {
   CreateDecideCardInput,
   CreateHtmlCardInput,
+  CreateSpecCardInput,
   UiCardsChangedPayload,
   UiCardsServiceOptions,
   UiCardsStoreLike,

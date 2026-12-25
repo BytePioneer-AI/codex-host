@@ -310,6 +310,48 @@ describe("ch-ui-cards projection injection", () => {
     assert.equal(parsedMeta.status, "submitted");
     assert.match(parsedMeta.summary, /Option B/u);
   });
+
+  it("projects kind=spec cards seamlessly and refreshes submitted spec summaries in place", () => {
+    const { events, index } = makeTurnStream();
+    const specCard = makeCard({
+      cardId: "card-spec-1",
+      kind: "spec",
+      interactionMode: "blocking",
+      payload: {
+        kind: "spec",
+        title: "Cache Estimator",
+        interactionMode: "blocking",
+        initialState: { qps: 120 },
+        nodes: [{ type: "slider", stateKey: "qps", label: "QPS", min: 20, max: 500 }],
+      },
+    });
+
+    const first = injectUiCardEvents(events, [specCard], index);
+    const submittedSpec: UiCardRecord = {
+      ...specCard,
+      status: "submitted",
+      submission: { kind: "spec", state: { qps: 300 }, summary: "300 req/s" },
+      submittedAt: "2026-12-25T09:05:00.000Z",
+      updatedAt: "2026-12-25T09:05:00.000Z",
+    };
+    const second = injectUiCardEvents(first, [submittedSpec], index);
+    const matching = second.filter(
+      (event) =>
+        event.type === "user/message" &&
+        (event.data as { id?: string }).id === "ui-card:card-spec-1",
+    );
+    assert.equal(matching.length, 1);
+    assert.deepEqual(
+      JSON.parse((matching[0]!.data as { content: Array<{ text: string }> }).content[0]!.text),
+      {
+        cardId: "card-spec-1",
+        kind: "spec",
+        status: "submitted",
+        title: "Cache Estimator",
+        summary: "300 req/s",
+      },
+    );
+  });
 });
 
 describe("ChThreadHistory & ChRealtime UI card synchronization", () => {

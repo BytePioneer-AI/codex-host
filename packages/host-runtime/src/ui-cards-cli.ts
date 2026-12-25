@@ -9,6 +9,7 @@ import {
   UI_CARD_WAIT_DEFAULT_SECONDS,
   UI_CARD_WAIT_MAX_SECONDS,
   summarizeUiCardSubmission,
+  uiCardSpecPayloadSchema,
   type UiCardRecord,
 } from "@codexhost/shared-contracts";
 
@@ -25,7 +26,7 @@ import {
   UI_CARDS_CLI_WAIT,
   UI_CARDS_CLI_WITHDRAW,
 } from "./ui-cards-control-routes.js";
-import type { WaitForUiCardResult } from "./ui-cards-service.js";
+import { formatUiCardValidationError, type WaitForUiCardResult } from "./ui-cards-service.js";
 
 const MAX_SPEC_FILE_BYTES = 2 * 1024 * 1024;
 
@@ -36,7 +37,7 @@ Only available inside a CodexHost-managed session (requires CODEXHOST_THREAD_ID 
 
 Commands:
   decide    Render a 2-4 option visual comparison decision card (image or offline HTML previews)
-  render    Render an offline sandboxed HTML card (--mode html, passive or blocking)
+  render    Render a native declarative interactive card (--mode spec) or offline sandboxed HTML card (--mode html)
   withdraw  Withdraw a pending UI Card (marks it expired/withdrawn)
 
 Run \`codexhost ui <command> --help\` for detailed usage.
@@ -49,10 +50,16 @@ Create a visual comparison decision card from a JSON spec file (or stdin with --
 Each option preview supports { "image": "<path>", "alt": "..." } (relative paths resolve against cwd; Host ingests into managed assets) or { "html": "<offline-html>" }.
 With --wait [seconds] (default ${UI_CARD_WAIT_DEFAULT_SECONDS}s, max ${UI_CARD_WAIT_MAX_SECONDS}s), waits for submission or dismissal; on timeout exits 0 with status "pending_async" so you can end your turn and let CodexHost deliver the decision asynchronously.
 `,
-  render: `usage: codexhost ui render --mode html --file <path|-> [--title <text>] [--description <text>] [--interaction passive|blocking] [--height <px>] [--wait [seconds]] [--room <roomId>] [--format json|text]
+  render: `usage:
+  codexhost ui render --mode spec --file <path|-> [--title <text>] [--description <text>] [--interaction passive|blocking] [--wait [seconds]] [--room <roomId>] [--format json|text]
+  codexhost ui render --mode html --file <path|-> [--title <text>] [--description <text>] [--interaction passive|blocking] [--height <px>] [--wait [seconds]] [--room <roomId>] [--format json|text]
 
-Create an offline sandboxed HTML interactive card from a raw HTML file/stdin (requires --title) or a full JSON spec file/stdin.
---interaction defaults to passive; use blocking when the HTML calls window.codexhostUi.submit(value, { summary?, state? }) or window.codexhostUi.dismiss().
+Modes:
+  --mode spec  Create a native declarative interactive card from a JSON spec file/stdin (no iframe, native theme & mobile layout, local safe expression evaluation).
+               Explicit --title / --description / --interaction flags override matching JSON fields; --interaction defaults to passive.
+  --mode html  Create an offline sandboxed HTML interactive card from a raw HTML file/stdin (requires --title) or a JSON spec file/stdin.
+               --interaction defaults to passive; use blocking when the HTML calls window.codexhostUi.submit(value, { summary?, state? }) or window.codexhostUi.dismiss().
+
 With --wait [seconds] (default ${UI_CARD_WAIT_DEFAULT_SECONDS}s, max ${UI_CARD_WAIT_MAX_SECONDS}s), waits for blocking submission; on timeout exits 0 with status "pending_async".
 `,
   withdraw: `usage: codexhost ui withdraw <cardId> [--reason <text>] [--format json|text]
@@ -457,58 +464,119 @@ export async function runUiCardsCli(input: {
       throw invalid("ui render takes no positional arguments");
     }
     const mode = parsed.options.get("--mode");
-    if (mode !== "html") {
-      throw invalid("ui render requires --mode html");
+    if (mode !== "html" && mode !== "spec") {
+      throw invalid("ui render requires --mode spec or --mode html");
     }
     const file = parsed.options.get("--file");
     if (!file) throw invalid("ui render requires --file <path|->");
     const rawText = await readTextSource(file, cwd, input.stdin);
-    let jsonSpec: Record<string, unknown> | undefined;
-    if (rawText.trimStart().startsWith("{")) {
-      try {
-        const candidate: unknown = JSON.parse(rawText);
-        if (
-          candidate &&
-          typeof candidate === "object" &&
-          !Array.isArray(candidate) &&
-          typeof (candidate as Record<string, unknown>).html === "string"
-        ) {
-          jsonSpec = candidate as Record<string, unknown>;
-        }
-      } catch {
-        // Treat as raw HTML when not valid JSON.
+
+    let createBody: Record<string, unknown>;
+    if (mode === "spec") {
+      if (parsed.options.has("--height")) {
+        throw invalid("--height is only supported with --mode html");
       }
-    }
-    const html = jsonSpec ? (jsonSpec.html as string) : rawText;
-    if (Buffer.byteLength(html, "utf8") > UI_CARD_MAX_HTML_BYTES) {
-      throw invalid(`HTML payload exceeds ${UI_CARD_MAX_HTML_BYTES} UTF-8 bytes`);
-    }
-    const title =
-      parsed.options.get("--title") ??
-      (typeof jsonSpec?.title === "string" ? jsonSpec.title : undefined);
-    if (!title || !title.trim()) {
-      throw invalid("ui render requires --title <text> (or 'title' in JSON spec)");
-    }
-    const description =
-      parsed.options.get("--description") ??
-      (typeof jsonSpec?.description === "string" ? jsonSpec.description : undefined);
-    const interactionMode =
-      parsed.options.get("--interaction") ??
-      (typeof jsonSpec?.interactionMode === "string" ? jsonSpec.interactionMode : "passive");
-    if (interactionMode !== "passive" && interactionMode !== "blocking") {
-      throw invalid("--interaction must be 'passive' or 'blocking'");
-    }
-    const initialHeight =
-      parseOptionalHeight(parsed.options.get("--height")) ??
-      (typeof jsonSpec?.initialHeight === "number" ? jsonSpec.initialHeight : undefined);
-    const roomId =
-      parsed.options.get("--room") ??
-      (typeof jsonSpec?.roomId === "string" ? jsonSpec.roomId : undefined);
-    const created = await postControlRequest<{ card: UiCardRecord }>({
-      endpoint: session.endpoint,
-      token: session.token,
-      route: UI_CARDS_CLI_CREATE,
-      body: {
+      let parsedJson: unknown;
+      try {
+        parsedJson = JSON.parse(rawText);
+      } catch (error) {
+        throw invalid(
+          `Invalid spec JSON: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+      if (!parsedJson || typeof parsedJson !== "object" || Array.isArray(parsedJson)) {
+        throw invalid("Spec payload must be a JSON object");
+      }
+      const specObj = parsedJson as Record<string, unknown>;
+      if (specObj.kind !== undefined && specObj.kind !== "spec") {
+        throw invalid("Spec JSON 'kind' must be 'spec'");
+      }
+      const title =
+        parsed.options.get("--title") ??
+        (typeof specObj.title === "string" ? specObj.title : undefined);
+      if (!title || !title.trim()) {
+        throw invalid("ui render --mode spec requires --title <text> (or 'title' in JSON spec)");
+      }
+      const description =
+        parsed.options.get("--description") ??
+        (typeof specObj.description === "string" ? specObj.description : undefined);
+      const interactionMode =
+        parsed.options.get("--interaction") ??
+        (typeof specObj.interactionMode === "string" ? specObj.interactionMode : "passive");
+      if (interactionMode !== "passive" && interactionMode !== "blocking") {
+        throw invalid("--interaction must be 'passive' or 'blocking'");
+      }
+      const validated = uiCardSpecPayloadSchema.safeParse({
+        kind: "spec",
+        title,
+        ...(description !== undefined ? { description } : {}),
+        interactionMode,
+        ...(specObj.initialState !== undefined ? { initialState: specObj.initialState } : {}),
+        nodes: specObj.nodes,
+        ...(specObj.submitLabel !== undefined ? { submitLabel: specObj.submitLabel } : {}),
+        ...(specObj.dismissLabel !== undefined ? { dismissLabel: specObj.dismissLabel } : {}),
+        ...(specObj.allowDismiss !== undefined ? { allowDismiss: specObj.allowDismiss } : {}),
+      });
+      if (!validated.success) {
+        throw invalid(
+          formatUiCardValidationError(validated.error.issues, "Invalid spec card payload"),
+        );
+      }
+      const roomId =
+        parsed.options.get("--room") ??
+        (typeof specObj.roomId === "string" ? specObj.roomId : undefined);
+      createBody = {
+        ...validated.data,
+        threadId: session.threadId,
+        ...(roomId ? { roomId } : {}),
+        ...(typeof specObj.turnId === "string" ? { turnId: specObj.turnId } : {}),
+        ...(typeof specObj.anchorAfterItemId === "string"
+          ? { anchorAfterItemId: specObj.anchorAfterItemId }
+          : {}),
+      };
+    } else {
+      let jsonSpec: Record<string, unknown> | undefined;
+      if (rawText.trimStart().startsWith("{")) {
+        try {
+          const candidate: unknown = JSON.parse(rawText);
+          if (
+            candidate &&
+            typeof candidate === "object" &&
+            !Array.isArray(candidate) &&
+            typeof (candidate as Record<string, unknown>).html === "string"
+          ) {
+            jsonSpec = candidate as Record<string, unknown>;
+          }
+        } catch {
+          // Treat as raw HTML when not valid JSON.
+        }
+      }
+      const html = jsonSpec ? (jsonSpec.html as string) : rawText;
+      if (Buffer.byteLength(html, "utf8") > UI_CARD_MAX_HTML_BYTES) {
+        throw invalid(`HTML payload exceeds ${UI_CARD_MAX_HTML_BYTES} UTF-8 bytes`);
+      }
+      const title =
+        parsed.options.get("--title") ??
+        (typeof jsonSpec?.title === "string" ? jsonSpec.title : undefined);
+      if (!title || !title.trim()) {
+        throw invalid("ui render requires --title <text> (or 'title' in JSON spec)");
+      }
+      const description =
+        parsed.options.get("--description") ??
+        (typeof jsonSpec?.description === "string" ? jsonSpec.description : undefined);
+      const interactionMode =
+        parsed.options.get("--interaction") ??
+        (typeof jsonSpec?.interactionMode === "string" ? jsonSpec.interactionMode : "passive");
+      if (interactionMode !== "passive" && interactionMode !== "blocking") {
+        throw invalid("--interaction must be 'passive' or 'blocking'");
+      }
+      const initialHeight =
+        parseOptionalHeight(parsed.options.get("--height")) ??
+        (typeof jsonSpec?.initialHeight === "number" ? jsonSpec.initialHeight : undefined);
+      const roomId =
+        parsed.options.get("--room") ??
+        (typeof jsonSpec?.roomId === "string" ? jsonSpec.roomId : undefined);
+      createBody = {
         kind: "html",
         threadId: session.threadId,
         title,
@@ -517,7 +585,13 @@ export async function runUiCardsCli(input: {
         html,
         ...(initialHeight !== undefined ? { initialHeight } : {}),
         ...(roomId ? { roomId } : {}),
-      },
+      };
+    }
+    const created = await postControlRequest<{ card: UiCardRecord }>({
+      endpoint: session.endpoint,
+      token: session.token,
+      route: UI_CARDS_CLI_CREATE,
+      body: createBody,
       fetchImpl: input.fetchImpl,
     });
     if (parsed.waitPresent) {

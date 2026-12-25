@@ -5,6 +5,7 @@ import { DelegationControlError, type DelegationCallerAuthContext } from "./dele
 import type {
   CreateDecideCardInput,
   CreateHtmlCardInput,
+  CreateSpecCardInput,
   UiCardsService,
 } from "./ui-cards-service.js";
 
@@ -15,7 +16,12 @@ export const UI_CARDS_CLI_GET_PREFIX = "/v1/ui-cards/";
 
 export type UiCardsCliApi = Pick<
   UiCardsService,
-  "createDecideCard" | "createHtmlCard" | "waitForCard" | "withdrawCard" | "getCard"
+  | "createDecideCard"
+  | "createHtmlCard"
+  | "createSpecCard"
+  | "waitForCard"
+  | "withdrawCard"
+  | "getCard"
 >;
 
 function invalid(message: string): DelegationControlError {
@@ -121,7 +127,14 @@ export async function routeUiCardsPostRequest(
         });
         return { card };
       }
-      throw invalid("kind must be 'decide' or 'html'");
+      if (body.kind === "spec") {
+        const card = await uiCards.createSpecCard({
+          ...(body as unknown as Omit<CreateSpecCardInput, "threadId">),
+          threadId,
+        });
+        return { card };
+      }
+      throw invalid("kind must be 'decide', 'html', or 'spec'");
     }
     if (route === UI_CARDS_CLI_WAIT) {
       const parsedId = uiCardIdSchema.safeParse(body.cardId);

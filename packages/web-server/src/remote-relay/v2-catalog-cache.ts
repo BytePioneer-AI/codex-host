@@ -11,12 +11,17 @@ import type { DataDir } from "../store.ts";
 import { OFFICIAL_RELAY_V2_WEB_ENTRY_URL } from "./settings.ts";
 import { isFetchResultEnvelope } from "./v2-pinned-channel.ts";
 import {
+  fetchRelayV2NodesResult,
+  isRelayV2NodePrimaryEligible,
   parseRelayV2NodesPayload,
   parseRelayV2PinnedNodesPayload,
+  probeRelayV2Node,
+  probeRelayV2Nodes,
   toWebRelayV2Nodes,
   type RelayV2DirectoryNode,
   type RelayV2NodeFetcher,
   type RelayV2NodeProbeResult,
+  type RelayV2NodeProber,
   type RelayV2NodesFetchResult,
   type RelayV2PinnedDirectoryNode,
 } from "../remote-relay-v2/nodes.ts";
@@ -87,6 +92,47 @@ export function writeOfficialV2CatalogCache(
   } catch {
     // Best-effort local cache write; never fail relay operations on disk error.
   }
+}
+
+export async function previewOfficialV2Nodes(options?: {
+  fetchNodes?: RelayV2NodeFetcher | undefined;
+  probeNode?: RelayV2NodeProber | undefined;
+  connectV2?: unknown;
+}): Promise<WebRelayV2Node[]> {
+  const fetcher =
+    options?.fetchNodes ?? (options?.connectV2 !== undefined ? undefined : fetchRelayV2NodesResult);
+  if (!fetcher) return [];
+  let raw: Awaited<ReturnType<RelayV2NodeFetcher>>;
+  try {
+    raw = await fetcher(OFFICIAL_RELAY_V2_WEB_ENTRY_URL);
+  } catch {
+    return [];
+  }
+  const result: RelayV2NodesFetchResult = isFetchResultEnvelope(raw)
+    ? raw
+    : Array.isArray(raw)
+      ? { ok: true, nodes: raw }
+      : { ok: false, nodes: [] };
+  const officialNodes =
+    result.ok && Array.isArray(result.nodes)
+      ? result.nodes.filter(
+          (node): node is RelayV2DirectoryNode =>
+            Boolean(node) &&
+            typeof node === "object" &&
+            node.tier === "official" &&
+            typeof node.url === "string",
+        )
+      : [];
+  if (officialNodes.length === 0) return [];
+  const probeMap = new Map<string, RelayV2NodeProbeResult>();
+  const healthyNodes = officialNodes.filter((node) => isRelayV2NodePrimaryEligible(node));
+  if (healthyNodes.length > 0) {
+    const probed = await probeRelayV2Nodes(healthyNodes, options?.probeNode ?? probeRelayV2Node);
+    for (const item of probed) {
+      if (item.probe) probeMap.set(item.url, item.probe);
+    }
+  }
+  return toWebRelayV2Nodes(officialNodes, probeMap);
 }
 
 export class OfficialV2CatalogCache {

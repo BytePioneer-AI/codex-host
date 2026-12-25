@@ -1,0 +1,222 @@
+.root {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding: 12px 14px;
+  border-radius: var(--dsw-radius-md);
+  background: color-mix(in srgb, var(--dsw-alias-bg-module-platform) 50%, transparent);
+}
+
+.root *,
+.root *::before,
+.root *::after {
+  box-sizing: border-box;
+}
+
+.header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px 12px;
+  min-width: 0;
+  min-height: 20px;
+}
+
+.headerSpacer {
+  flex: 1 1 auto;
+}
+
+.title {
+  font: var(--dsw-font-xs-13);
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.readout {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  flex: none;
+  font: var(--dsw-font-xxs-12);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.readoutLabel {
+  color: var(--dsw-alias-label-secondary);
+}
+
+.readoutValue {
+  font-weight: 600;
+  color: var(--dsw-alias-brand-primary);
+}
+
+.readoutValue[data-tone="neutral"] {
+  color: var(--dsw-alias-label-primary);
+}
+
+.readoutValue[data-tone="success"] {
+  color: var(--dsw-alias-state-success-primary);
+}
+
+.readoutValue[data-tone="warn"] {
+  color: var(--dsw-alias-state-warn-label);
+}
+
+.readoutValue[data-tone="error"] {
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.svgStage {
+  width: 100%;
+  min-width: 0;
+}
+
+.axisRow {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 4px;
+  padding-inline: 8px;
+  min-width: 0;
+}
+
+.axisRowLine {
+  padding-inline: 36px 8px;
+}
+
+.axisLabel {
+  font: var(--dsw-font-xxxs-11);
+  color: var(--dsw-alias-label-tertiary);
+  text-align: center;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  transition: color var(--dsw-duration-instant) var(--dsw-ease-out);
+}
+
+.axisLabelActive {
+  color: var(--dsw-alias-label-primary);
+  font-weight: 500;
+}
+
+.axisLabelHidden {
+  visibility: hidden;
+}
+
+/* ==================== Horizontal Bar Variant ==================== */
+
+.horizontalList {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+}
+
+.horizontalRow {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.horizontalMeta {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+
+.horizontalLabel {
+  font: var(--dsw-font-xs-13);
+  color: var(--dsw-alias-label-primary);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.horizontalValue {
+  flex: none;
+  font: var(--dsw-font-xs-strong-13);
+  font-variant-numeric: tabular-nums;
+  color: var(--dsw-alias-brand-primary);
+  white-space: nowrap;
+}
+
+.horizontalValue[data-tone="neutral"] {
+  color: var(--dsw-alias-label-primary);
+}
+
+.horizontalValue[data-tone="success"] {
+  color: var(--dsw-alias-state-success-primary);
+}
+
+.horizontalValue[data-tone="warn"] {
+  color: var(--dsw-alias-state-warn-label);
+}
+
+.horizontalValue[data-tone="error"] {
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.horizontalTrack {
+  position: relative;
+  width: 100%;
+  height: 7px;
+  border-radius: var(--dsw-radius-pill);
+  background: var(--dsw-alias-border-l1);
+  overflow: hidden;
+}
+
+.horizontalFill {
+  height: 100%;
+  width: var(--spec-bar-pct, 0%);
+  min-width: 2px;
+  border-radius: var(--dsw-radius-pill);
+  background: var(--dsw-alias-brand-primary);
+  transition: width var(--dsw-duration-normal) var(--dsw-ease-out);
+}
+
+.horizontalFill[data-tone="neutral"] {
+  background: var(--dsw-alias-label-secondary);
+}
+
+.horizontalFill[data-tone="success"] {
+  background: var(--dsw-alias-state-success-primary);
+}
+
+.horizontalFill[data-tone="warn"] {
+  background: var(--dsw-alias-state-warn-primary);
+}
+
+.horizontalFill[data-tone="error"] {
+  background: var(--dsw-alias-state-error-primary);
+}
+
+@media (max-width: 640px) {
+  .root {
+    padding: 10px 12px;
+  }
+
+  .axisRowLine {
+    padding-inline: 34px 4px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .axisLabel,
+  .horizontalFill {
+    transition: none;
+  }
+}

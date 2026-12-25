@@ -13,6 +13,7 @@ import { randomUUID } from "node:crypto";
 import { requestRemoteSession } from "@codexhost/desktop-control";
 import { PeerHostManager, createCompositeRemoteCall } from "./peer-host-manager.ts";
 import { createWebSchedules } from "./schedules.ts";
+import { createWebUiCards } from "./ui-cards-rpc.ts";
 import { loadOrCreatePeerNodeId, PeerHostStore } from "./peer-host-store.ts";
 import { resolveServerVersion } from "./peer-manifest.ts";
 import { matchesImageETag } from "./peer-image-http.ts";
@@ -145,7 +146,7 @@ import { WebHarnessPreferences } from "./harness-preferences.ts";
 import { createChHostClient } from "./ch-host-client.ts";
 import { RemoteSessions } from "./remote-sessions.ts";
 import { DesktopSshFiles } from "./desktop-ssh-files.ts";
-import { isLocalOwnerRequest, serveChClientGateway } from "./ch-client-gateway.ts";
+import { tryServeChGatewayOrUiCardAsset } from "./ch-client-gateway.ts";
 import { DshWebServices, type WebPluginRuntime } from "./dsh-web-services.ts";
 import { createOfficeEngine } from "./office-engine.ts";
 import { harnessIconStyles } from "./harness-icon-styles.ts";
@@ -980,6 +981,8 @@ remoteSessions.setHiddenGroupVisibilityProvider(() => groups.sidebarVisibility()
 groups.register(rpc);
 const schedules = createWebSchedules(chHost, events, peerManager);
 schedules.register(rpc);
+const uiCards = createWebUiCards(chHost, events, peerManager);
+uiCards.register(rpc);
 displaySettings.register(rpc);
 settings.register(rpc);
 notifications.register(rpc);
@@ -1277,18 +1280,15 @@ const server = createWebServer((request, response) => {
       });
       return;
     }
-    if (pathname.startsWith("/api/ch/v1/")) {
-      if (!trust.sameOrigin(request)) {
-        response
-          .writeHead(403, { "content-type": "text/plain" })
-          .end("cross-origin request rejected");
-        return;
-      }
-      await serveChClientGateway(chHost, request, response, {
-        authenticated: requestAuth !== undefined,
+    if (
+      await tryServeChGatewayOrUiCardAsset(pathname, chHost, request, response, {
+        trust,
+        hasAuth: auth !== undefined,
+        requestAuth,
         safeMode: values["safe-mode"],
-        localOwner: isLocalOwnerRequest(request, trust, auth !== undefined, requestAuth),
-      });
+        resolvePeerHost: (hostId) => peerManager.peerHost(hostId),
+      })
+    ) {
       return;
     }
     if (request.method === "POST" && pathname.startsWith("/api/")) {
@@ -1797,6 +1797,7 @@ function shutdown(exitCode = 0): Promise<void> {
       roles.close();
       groups.close();
       schedules.close();
+      uiCards.close();
       displaySettings.close();
     } catch (error) {
       console.error("[web] shutdown failed", error);

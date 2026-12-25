@@ -128,6 +128,7 @@ it("serves Role CRUD and injects the creation-time Role only on an external Thre
     }
     const native = await fixture.adapter.sessions[0]!.readSnapshot();
     if (!native.ok) throw new Error(native.error.message);
+    // Official Codex Desktop (`origin === "desktop"`) must never inject `<codexhost_ui>`.
     expect(native.value.turns.map(({ input }) => input[0]?.text)).toEqual([
       `${envelope.replace('slug="reviewer"', `slug="${created.slug}"`)}\n\nfirst task`,
       "second task",
@@ -294,6 +295,7 @@ it("creates a native Codex Role Thread from a Desktop draft with hidden instruct
       },
     });
     const start = await readJsonLine(fixture.official.stdin);
+    // Official Codex Desktop (`origin === "desktop"`) must never inject `<codexhost_ui>`.
     expect(start).toMatchObject({
       method: "thread/start",
       params: {
@@ -677,6 +679,7 @@ it("dispatches --role through the CLI and Host with explicit, Role, and Harness 
       );
       const native = await session.readSnapshot();
       if (!native.ok) throw new Error(native.error.message);
+      // Desktop-hosted delegated turns must never inject `<codexhost_ui>`.
       expect(native.value.turns[0]?.input[0]?.text).toBe(
         `${envelope.replace('slug="reviewer"', `slug="${choice.slug}"`)}\n\n${task}`,
       );

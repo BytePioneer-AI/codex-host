@@ -48,6 +48,7 @@ import { useReadOnlyScroll } from "./use-read-only-scroll.ts";
 import { useAssistantReplyHoverReveal } from "./assistant-reply-hover.ts";
 import { ChatMarkdown } from "./ChatMarkdown.tsx";
 import { ChatNodeList } from "./ChatRows.tsx";
+import { collectRenderedUiCardIds, RenderedUiCardIdsContext } from "./MessageItem.tsx";
 import { isCompletedAnswerHost, SelectionActions } from "./SelectionActions.tsx";
 import { SideChatTurnNavigator } from "./SideChatTurnNavigator.tsx";
 import { RunningStatus } from "./RunningStatus.tsx";
@@ -344,6 +345,10 @@ function BoundTranscript({
     conversationSource.getSnapshot,
   );
   const entries: readonly RenderEntry[] = conversationSnapshot.views.grouped("chat")?.entries ?? [];
+  const renderedUiCardIds = useMemo(
+    () => collectRenderedUiCardIds(chatSnapshot.order, chatSnapshot.nodes),
+    [chatSnapshot.order, chatSnapshot.nodes],
+  );
 
   const frameRef = useReadOnlyScroll(
     uiConversation,
@@ -563,34 +568,36 @@ function BoundTranscript({
                   openFile={openFile}
                   t={t}
                 >
-                  <ChatNodeList
-                    entries={entries}
-                    pendingInputs={EMPTY_PENDING}
-                    lastInputTurn={undefined}
-                    readOnly={true}
-                    nodeStore={chatSnapshot.nodes}
-                    useChatGroup={useChatGroup}
-                    useChatNode={useChatNode}
-                    useChatNodeProcess={useChatNodeProcess}
-                    usePresentation={usePresentation}
-                    useStore={useStore}
-                    actions={actions}
-                    cwd={cwd}
-                    openFile={openFile}
-                    openSkill={NOOP_SKILL}
-                    inspectCall={undefined}
-                    forkAt={undefined}
-                    handoffAt={undefined}
-                    bringToMain={bringToMain}
-                    loadTurnDiffs={loadTurnDiffs}
-                    messageEditing={undefined}
-                    messageRewind={undefined}
-                    loadImage={loadImage}
-                    renderMessageImages={renderMessageImages}
-                    fileMentions={EMPTY_MENTIONS}
-                    renderSlot={renderSlot}
-                    t={t}
-                  />
+                  <RenderedUiCardIdsContext.Provider value={renderedUiCardIds}>
+                    <ChatNodeList
+                      entries={entries}
+                      pendingInputs={EMPTY_PENDING}
+                      lastInputTurn={undefined}
+                      readOnly={true}
+                      nodeStore={chatSnapshot.nodes}
+                      useChatGroup={useChatGroup}
+                      useChatNode={useChatNode}
+                      useChatNodeProcess={useChatNodeProcess}
+                      usePresentation={usePresentation}
+                      useStore={useStore}
+                      actions={actions}
+                      cwd={cwd}
+                      openFile={openFile}
+                      openSkill={NOOP_SKILL}
+                      inspectCall={undefined}
+                      forkAt={undefined}
+                      handoffAt={undefined}
+                      bringToMain={bringToMain}
+                      loadTurnDiffs={loadTurnDiffs}
+                      messageEditing={undefined}
+                      messageRewind={undefined}
+                      loadImage={loadImage}
+                      renderMessageImages={renderMessageImages}
+                      fileMentions={EMPTY_MENTIONS}
+                      renderSlot={renderSlot}
+                      t={t}
+                    />
+                  </RenderedUiCardIdsContext.Provider>
                 </ChatMarkdown>
               )}
               {running ? (

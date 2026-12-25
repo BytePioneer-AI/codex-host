@@ -127,6 +127,7 @@ test("All /v1/devices/* endpoints require valid Bearer accessToken", async () =>
     ["GET", "/v1/devices"],
     ["PUT", "/v1/devices/heartbeat"],
     ["DELETE", "/v1/devices/dev-1"],
+    ["POST", "/v1/devices/dev-1/revoke"],
     ["POST", "/v1/devices/pair-requests"],
     ["GET", "/v1/devices/pair-requests/incoming?deviceId=dev-1"],
     ["GET", "/v1/devices/pair-requests/req-1"],
@@ -1000,4 +1001,223 @@ test("startLocalDevServer loads 0002_device_pairing.sql and serves /v1/devices/*
   } finally {
     await server.close();
   }
+});
+
+test("Heartbeat stores and validates shareFingerprint & reachability without leaking sessionId", async () => {
+  const harness = await createTestHarness();
+  const alice = await harness.loginUser({
+    sub: "alice-sub",
+    email: "alice@example.com",
+    displayName: "Alice",
+  });
+
+  // Invalid shareFingerprint (URL, too short, too long, non-string) and invalid reachability -> 400
+  const invalidPayloads = [
+    { shareFingerprint: "https://example.com/share?token=secret" },
+    { shareFingerprint: "short7" },
+    { shareFingerprint: "a".repeat(65) },
+    { shareFingerprint: "bad+char/=" },
+    { shareFingerprint: 12345678 },
+    { reachability: "public" },
+    { reachability: "" },
+  ];
+  for (const extra of invalidPayloads) {
+    const badRes = await harness.req("/v1/devices/heartbeat", {
+      method: "PUT",
+      token: alice.accessToken,
+      body: {
+        deviceId: "dev-fp",
+        name: "Mac",
+        platform: "darwin",
+        ...extra,
+      },
+    });
+    assert.equal(badRes.status, 400, `Expected 400 for ${JSON.stringify(extra)}`);
+    assert.equal((await badRes.json()).error, "invalid_device_payload");
+  }
+
+  // Valid shareFingerprint (8..64 chars) & reachability
+  const okRes = await harness.req("/v1/devices/heartbeat", {
+    method: "PUT",
+    token: alice.accessToken,
+    body: {
+      deviceId: "dev-fp",
+      name: "Mac",
+      platform: "darwin",
+      shareFingerprint: "AbCdEf01_23-4567",
+      reachability: "global",
+    },
+  });
+  assert.equal(okRes.status, 200);
+  const okJson = await okRes.json();
+  assert.equal("sessionId" in okJson, false);
+  assert.equal("session_id" in okJson, false);
+
+  const list1 = await (await harness.req("/v1/devices", { token: alice.accessToken })).json();
+  assert.equal(list1.devices.length, 1);
+  assert.equal(list1.devices[0].shareFingerprint, "AbCdEf01_23-4567");
+  assert.equal(list1.devices[0].reachability, "global");
+  assert.equal("sessionId" in list1.devices[0], false);
+  assert.equal("session_id" in list1.devices[0], false);
+
+  // Update to lan and null fingerprint
+  const okUpdate = await harness.req("/v1/devices/heartbeat", {
+    method: "PUT",
+    token: alice.accessToken,
+    body: {
+      deviceId: "dev-fp",
+      name: "Mac",
+      platform: "darwin",
+      shareFingerprint: null,
+      reachability: "lan",
+    },
+  });
+  assert.equal(okUpdate.status, 200);
+
+  const list2 = await (await harness.req("/v1/devices", { token: alice.accessToken })).json();
+  assert.equal(list2.devices[0].shareFingerprint, null);
+  assert.equal(list2.devices[0].reachability, "lan");
+
+  // Default reachability and shareFingerprint when omitted
+  const okDefault = await harness.req("/v1/devices/heartbeat", {
+    method: "PUT",
+    token: alice.accessToken,
+    body: {
+      deviceId: "dev-none",
+      name: "Headless",
+      platform: "linux",
+      reachability: "none",
+    },
+  });
+  assert.equal(okDefault.status, 200);
+  const list3 = await (await harness.req("/v1/devices", { token: alice.accessToken })).json();
+  const noneDev = list3.devices.find((d) => d.deviceId === "dev-none");
+  assert.equal(noneDev.shareFingerprint, null);
+  assert.equal(noneDev.reachability, "none");
+  assert.equal("sessionId" in noneDev, false);
+  assert.equal("session_id" in noneDev, false);
+});
+
+test("POST /v1/devices/:deviceId/revoke immediately revokes target session without affecting caller or cross-account", async () => {
+  const harness = await createTestHarness();
+  const sessionA = await harness.loginUser({
+    sub: "alice-sub",
+    email: "alice@example.com",
+    displayName: "Alice",
+  });
+  const sessionB = await harness.loginUser({
+    sub: "alice-sub",
+    email: "alice@example.com",
+    displayName: "Alice",
+  });
+  const bob = await harness.loginUser({
+    sub: "bob-sub",
+    email: "bob@example.com",
+    displayName: "Bob",
+  });
+
+  // Register device A with sessionA, device B with sessionB, and device C without session_id
+  await harness.req("/v1/devices/heartbeat", {
+    method: "PUT",
+    token: sessionA.accessToken,
+    body: { deviceId: "dev-a", name: "Machine A", platform: "darwin", reachability: "global" },
+  });
+  await harness.req("/v1/devices/heartbeat", {
+    method: "PUT",
+    token: sessionB.accessToken,
+    body: { deviceId: "dev-b", name: "Machine B", platform: "linux", reachability: "lan" },
+  });
+  await harness.env.DB.prepare(
+    `INSERT INTO account_devices
+      (user_id, device_id, name, platform, shareable, last_seen_at, updated_at)
+     VALUES (?, ?, ?, ?, 1, ?, ?)`,
+  )
+    .bind(sessionA.user.id, "dev-legacy", "Legacy", "win32", harness.getNow(), harness.getNow())
+    .run();
+
+  // Create a pending pair request between dev-a and dev-b
+  const pairReq = await (
+    await harness.req("/v1/devices/pair-requests", {
+      method: "POST",
+      token: sessionA.accessToken,
+      body: {
+        fromDeviceId: "dev-a",
+        fromName: "Machine A",
+        fromPlatform: "darwin",
+        toDeviceId: "dev-b",
+        initiatorPubKey: PUB_KEY_A,
+      },
+    })
+  ).json();
+
+  // Cross-account revoke returns 404 device_not_found and leaves dev-b untouched
+  const crossRevoke = await harness.req("/v1/devices/dev-b/revoke", {
+    method: "POST",
+    token: bob.accessToken,
+  });
+  assert.equal(crossRevoke.status, 404);
+  assert.deepEqual(await crossRevoke.json(), { ok: false, error: "device_not_found" });
+
+  // Revoking non-existent device returns 404
+  const missingRevoke = await harness.req("/v1/devices/dev-unknown/revoke", {
+    method: "POST",
+    token: sessionA.accessToken,
+  });
+  assert.equal(missingRevoke.status, 404);
+  assert.deepEqual(await missingRevoke.json(), { ok: false, error: "device_not_found" });
+
+  // Machine A revokes Machine B -> 200 { ok: true, revokedSession: true }
+  const revokeB = await harness.req("/v1/devices/dev-b/revoke", {
+    method: "POST",
+    token: sessionA.accessToken,
+  });
+  assert.equal(revokeB.status, 200);
+  assert.deepEqual(await revokeB.json(), { ok: true, revokedSession: true });
+
+  // Machine B's existing accessToken is immediately rejected with 401 session_revoked
+  const bMe = await harness.req("/v1/me", { token: sessionB.accessToken });
+  assert.equal(bMe.status, 401);
+  assert.deepEqual(await bMe.json(), { ok: false, error: "session_revoked" });
+
+  const bList = await harness.req("/v1/devices", { token: sessionB.accessToken });
+  assert.equal(bList.status, 401);
+  assert.deepEqual(await bList.json(), { ok: false, error: "session_revoked" });
+
+  // Machine B's refreshToken is also immediately rejected with 401
+  const bRefresh = await harness.req("/v1/auth/refresh", {
+    method: "POST",
+    body: { refreshToken: sessionB.refreshToken },
+  });
+  assert.equal(bRefresh.status, 401);
+  assert.equal((await bRefresh.json()).error, "session_revoked");
+
+  // Machine B disappears from GET /v1/devices and its pair request is rejected
+  const aList = await (await harness.req("/v1/devices", { token: sessionA.accessToken })).json();
+  assert.deepEqual(
+    aList.devices.map((d) => d.deviceId),
+    ["dev-a", "dev-legacy"],
+  );
+  const pairAfter = await (
+    await harness.req(`/v1/devices/pair-requests/${pairReq.id}`, { token: sessionA.accessToken })
+  ).json();
+  assert.equal(pairAfter.status, "rejected");
+
+  // Machine A's own session & refresh remain completely unaffected
+  const aMe = await harness.req("/v1/me", { token: sessionA.accessToken });
+  assert.equal(aMe.status, 200);
+  const aRefresh = await harness.req("/v1/auth/refresh", {
+    method: "POST",
+    body: { refreshToken: sessionA.refreshToken },
+  });
+  assert.equal(aRefresh.status, 200);
+  const aRotated = await aRefresh.json();
+  assert.ok(aRotated.accessToken);
+
+  // Revoking a device without session_id returns revokedSession: false
+  const revokeLegacy = await harness.req("/v1/devices/dev-legacy/revoke", {
+    method: "POST",
+    token: aRotated.accessToken,
+  });
+  assert.equal(revokeLegacy.status, 200);
+  assert.deepEqual(await revokeLegacy.json(), { ok: true, revokedSession: false });
 });

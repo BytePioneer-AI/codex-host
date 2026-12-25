@@ -8,7 +8,29 @@ export const EXPIRED_CLEANUP_GRACE_MS = 300_000;
 export const MAX_CIPHERTEXT_BYTES = 16 * 1024;
 const MAX_CIPHERTEXT_JSON_BYTES = 32 * 1024;
 const BASE64URL_PUBKEY_RE = /^[A-Za-z0-9_-]{40,256}$/;
+const SHARE_FINGERPRINT_RE = /^[A-Za-z0-9_-]{8,64}$/;
+const VALID_REACHABILITY = new Set(["global", "lan", "none"]);
 const textEncoder = new TextEncoder();
+
+function readShareFingerprint(value) {
+  if (value === undefined || value === null) {
+    return { ok: true, value: null };
+  }
+  if (typeof value !== "string" || !SHARE_FINGERPRINT_RE.test(value)) {
+    return { ok: false };
+  }
+  return { ok: true, value };
+}
+
+function readReachability(value) {
+  if (value === undefined || value === null) {
+    return { ok: true, value: null };
+  }
+  if (typeof value !== "string" || !VALID_REACHABILITY.has(value)) {
+    return { ok: false };
+  }
+  return { ok: true, value };
+}
 
 function readTrimmedString(value, maxLen, { required = true } = {}) {
   if (value === undefined || value === null) {
@@ -59,6 +81,8 @@ function formatDeviceView(row, nowMs) {
     appVersion: row.app_version ?? null,
     relayHostId: row.relay_host_id ?? null,
     shareable: Boolean(row.shareable),
+    shareFingerprint: row.share_fingerprint ?? null,
+    reachability: row.reachability ?? null,
     online: nowMs - lastSeenAt <= DEVICE_ONLINE_WINDOW_MS,
     lastSeenAt,
   };
@@ -94,7 +118,7 @@ async function getPairRequestForUser(db, id, userId) {
     .first();
 }
 
-async function handleHeartbeat({ request, db, userId, nowMs }) {
+async function handleHeartbeat({ request, db, userId, sessionId = null, nowMs }) {
   const body = await readJsonBody(request);
   if (body.errorStatus) {
     return jsonResponse(body.errorStatus, { ok: false, error: body.error });
@@ -105,6 +129,8 @@ async function handleHeartbeat({ request, db, userId, nowMs }) {
   const platform = readTrimmedString(body.data.platform, 64);
   const appVersion = readTrimmedString(body.data.appVersion, 64, { required: false });
   const relayHostId = readTrimmedString(body.data.relayHostId, 128, { required: false });
+  const shareFingerprint = readShareFingerprint(body.data.shareFingerprint);
+  const reachability = readReachability(body.data.reachability);
   const shareableRaw = body.data.shareable;
 
   if (
@@ -113,26 +139,32 @@ async function handleHeartbeat({ request, db, userId, nowMs }) {
     !platform.ok ||
     !appVersion.ok ||
     !relayHostId.ok ||
+    !shareFingerprint.ok ||
+    !reachability.ok ||
     (shareableRaw !== undefined && typeof shareableRaw !== "boolean")
   ) {
     return jsonResponse(400, { ok: false, error: "invalid_device_payload" });
   }
 
   const shareableInt = shareableRaw === false ? 0 : 1;
+  const boundSessionId = typeof sessionId === "string" && sessionId.length > 0 ? sessionId : null;
   const cleanupCutoff = nowMs - EXPIRED_CLEANUP_GRACE_MS;
 
   await db.batch([
     db
       .prepare(
         `INSERT INTO account_devices
-          (user_id, device_id, name, platform, app_version, relay_host_id, shareable, last_seen_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+          (user_id, device_id, name, platform, app_version, relay_host_id, shareable, share_fingerprint, reachability, session_id, last_seen_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (user_id, device_id) DO UPDATE SET
            name = excluded.name,
            platform = excluded.platform,
            app_version = excluded.app_version,
            relay_host_id = excluded.relay_host_id,
            shareable = excluded.shareable,
+           share_fingerprint = excluded.share_fingerprint,
+           reachability = excluded.reachability,
+           session_id = COALESCE(excluded.session_id, account_devices.session_id),
            last_seen_at = excluded.last_seen_at,
            updated_at = excluded.updated_at`,
       )
@@ -144,6 +176,9 @@ async function handleHeartbeat({ request, db, userId, nowMs }) {
         appVersion.value,
         relayHostId.value,
         shareableInt,
+        shareFingerprint.value,
+        reachability.value,
+        boundSessionId,
         nowMs,
         nowMs,
       ),
@@ -174,7 +209,7 @@ async function handleListDevices({ db, userId, nowMs }) {
   const onlineCutoff = nowMs - DEVICE_ONLINE_WINDOW_MS;
   const { results } = await db
     .prepare(
-      `SELECT user_id, device_id, name, platform, app_version, relay_host_id, shareable, last_seen_at, updated_at
+      `SELECT user_id, device_id, name, platform, app_version, relay_host_id, shareable, share_fingerprint, reachability, last_seen_at, updated_at
        FROM account_devices
        WHERE user_id = ? AND last_seen_at >= ?
        ORDER BY (CASE WHEN last_seen_at >= ? THEN 1 ELSE 0 END) DESC, last_seen_at DESC, device_id ASC`,
@@ -189,26 +224,63 @@ async function handleListDevices({ db, userId, nowMs }) {
   });
 }
 
+function rejectDevicePairRequestsStatement(db, userId, deviceId, nowMs) {
+  return db
+    .prepare(
+      `UPDATE device_pair_requests
+       SET status = 'rejected',
+           responder_ciphertext = NULL,
+           initiator_ciphertext = NULL,
+           updated_at = ?
+       WHERE user_id = ?
+         AND (from_device_id = ? OR to_device_id = ?)
+         AND status IN ('pending', 'verifying', 'approved')`,
+    )
+    .bind(nowMs, userId, deviceId, deviceId);
+}
+
 async function handleDeleteDevice({ db, userId, deviceId, nowMs }) {
   await db.batch([
     db
       .prepare("DELETE FROM account_devices WHERE user_id = ? AND device_id = ?")
       .bind(userId, deviceId),
-    db
-      .prepare(
-        `UPDATE device_pair_requests
-         SET status = 'rejected',
-             responder_ciphertext = NULL,
-             initiator_ciphertext = NULL,
-             updated_at = ?
-         WHERE user_id = ?
-           AND (from_device_id = ? OR to_device_id = ?)
-           AND status IN ('pending', 'verifying', 'approved')`,
-      )
-      .bind(nowMs, userId, deviceId, deviceId),
+    rejectDevicePairRequestsStatement(db, userId, deviceId, nowMs),
   ]);
 
   return jsonResponse(200, { ok: true });
+}
+
+async function handleRevokeDevice({ db, userId, deviceId, nowMs }) {
+  const row = await db
+    .prepare("SELECT session_id FROM account_devices WHERE user_id = ? AND device_id = ?")
+    .bind(userId, deviceId)
+    .first();
+  if (!row) {
+    return jsonResponse(404, { ok: false, error: "device_not_found" });
+  }
+
+  const hasSession = typeof row.session_id === "string" && row.session_id.length > 0;
+  const statements = [];
+  if (hasSession) {
+    statements.push(
+      db
+        .prepare(
+          `UPDATE refresh_sessions
+           SET revoked_at = COALESCE(revoked_at, ?)
+           WHERE id = ? AND user_id = ?`,
+        )
+        .bind(nowMs, row.session_id, userId),
+    );
+  }
+  statements.push(
+    db
+      .prepare("DELETE FROM account_devices WHERE user_id = ? AND device_id = ?")
+      .bind(userId, deviceId),
+    rejectDevicePairRequestsStatement(db, userId, deviceId, nowMs),
+  );
+
+  await db.batch(statements);
+  return jsonResponse(200, { ok: true, revokedSession: hasSession });
 }
 
 async function handleCreatePairRequest({ request, db, userId, nowMs }) {
@@ -546,7 +618,15 @@ async function handleDeletePairRequest({ db, userId, id }) {
   return jsonResponse(200, { ok: true });
 }
 
-export async function handleDevicesRoute({ request, url, pathname, db, userId, nowMs }) {
+export async function handleDevicesRoute({
+  request,
+  url,
+  pathname,
+  db,
+  userId,
+  sessionId = null,
+  nowMs,
+}) {
   if (pathname === "/v1/devices") {
     if (request.method !== "GET") {
       return jsonResponse(405, { ok: false, error: "method_not_allowed" }, { allow: "GET" });
@@ -558,7 +638,7 @@ export async function handleDevicesRoute({ request, url, pathname, db, userId, n
     if (request.method !== "PUT") {
       return jsonResponse(405, { ok: false, error: "method_not_allowed" }, { allow: "PUT" });
     }
-    return handleHeartbeat({ request, db, userId, nowMs });
+    return handleHeartbeat({ request, db, userId, sessionId, nowMs });
   }
 
   if (pathname === "/v1/devices/pair-requests") {
@@ -605,6 +685,18 @@ export async function handleDevicesRoute({ request, url, pathname, db, userId, n
       return handleDeletePairRequest({ db, userId, id });
     }
     return jsonResponse(405, { ok: false, error: "method_not_allowed" }, { allow: "GET, DELETE" });
+  }
+
+  const deviceRevokeMatch = /^\/v1\/devices\/([^/]+)\/revoke$/.exec(pathname);
+  if (deviceRevokeMatch) {
+    if (request.method !== "POST") {
+      return jsonResponse(405, { ok: false, error: "method_not_allowed" }, { allow: "POST" });
+    }
+    const deviceId = decodePathSegment(deviceRevokeMatch[1]);
+    if (!deviceId || deviceId.length > 128) {
+      return jsonResponse(400, { ok: false, error: "invalid_device_id" });
+    }
+    return handleRevokeDevice({ db, userId, deviceId, nowMs });
   }
 
   const deviceIdMatch = /^\/v1\/devices\/([^/]+)$/.exec(pathname);

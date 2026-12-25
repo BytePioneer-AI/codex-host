@@ -150,13 +150,17 @@ export async function rotateRefreshSession(
   const sessionId = refreshToken.slice(0, dotIdx);
   const row = await db
     .prepare(
-      "SELECT id, user_id, token_hash, client_kind, client_name, expires_at FROM refresh_sessions WHERE id = ?",
+      "SELECT id, user_id, token_hash, client_kind, client_name, expires_at, revoked_at FROM refresh_sessions WHERE id = ?",
     )
     .bind(sessionId)
     .first();
 
   if (!row) {
     return { ok: false, error: "invalid_refresh_token" };
+  }
+
+  if (row.revoked_at !== null && row.revoked_at !== undefined) {
+    return { ok: false, error: "session_revoked" };
   }
 
   const incomingHash = await sha256Hex(refreshToken);
@@ -178,7 +182,7 @@ export async function rotateRefreshSession(
     .prepare(
       `UPDATE refresh_sessions
        SET token_hash = ?, expires_at = ?, last_used_at = ?
-       WHERE id = ? AND token_hash = ?`,
+       WHERE id = ? AND token_hash = ? AND revoked_at IS NULL`,
     )
     .bind(nextHash, nextExpiresAt, nowMs, sessionId, incomingHash)
     .run();
@@ -190,6 +194,7 @@ export async function rotateRefreshSession(
 
   return {
     ok: true,
+    sessionId: row.id,
     userId: row.user_id,
     refreshToken: nextRefreshToken,
     clientKind: row.client_kind,

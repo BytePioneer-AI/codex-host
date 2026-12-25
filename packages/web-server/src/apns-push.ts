@@ -835,7 +835,7 @@ export function createWebNotificationStack(options: {
     });
   }
   const onNotification = (message: PushMessage, meta: ChNotificationMeta): void => {
-    events.emit("codexhost/notification", message);
+    events.emit("codexhost/notification", { ...message, eventId: meta.eventId });
     shellStream.publish(meta.eventId, message);
   };
   const hasListeners = (): boolean => events.clientCount > 0 || shellStream.clientCount > 0;

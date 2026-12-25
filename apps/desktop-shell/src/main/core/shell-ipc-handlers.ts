@@ -99,6 +99,7 @@ export interface ShellIpcBindingState {
   setMainVisible(visible: boolean): void;
   applyZoom(caller: IpcCallerInfo, nextPercent: number): Promise<ZoomStatePayload>;
   setMenuBarIconVisible(visible: boolean): MenuBarIconStatePayload;
+  onNotificationStreamHandoff?: () => void;
   recordMainRendererMemorySample?: (sample: unknown, rendererPid: number | null) => void;
 }
 
@@ -456,6 +457,9 @@ export function createShellIpcHandlers(ctx: ShellIpcBindingState): ShellIpcHandl
     notificationPickSoundFile: async () => ctx.notifications.pickSoundFile(),
     notificationSetBadgeCount: async (count: number) => ctx.notifications.setBadgeCount(count),
     notificationSend: (payload: NotificationSendPayload) => ctx.notifications.send(payload),
+    notificationStreamHandoff: () => {
+      ctx.onNotificationStreamHandoff?.();
+    },
     notificationOpenSettings: () => ctx.notifications.openSettings(),
 
     downloadStart: async (params) => {

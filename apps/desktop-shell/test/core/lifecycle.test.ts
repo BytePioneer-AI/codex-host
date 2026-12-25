@@ -4,7 +4,14 @@ import path from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { HibernateTimer, emptyHibernateBlockers } from "../../src/main/core/hibernate.js";
+import {
+  HibernateTimer,
+  activeHibernateBlockerNames,
+  applyPreHibernateRoute,
+  emptyHibernateBlockers,
+  evaluateNotificationTakeoverPrecheck,
+  extractSafePreHibernateRoute,
+} from "../../src/main/core/hibernate.js";
 import { CRASH_LOOP_ERROR_MESSAGE, WebContentRecovery } from "../../src/main/core/recovery.js";
 import {
   normalizeDiagnosticInput,
@@ -272,6 +279,89 @@ describe("visibility tracker, hibernate timer, and crash-loop recovery", () => {
     const destroyed = timer.evaluateExpire(curGen, { kind: "web" }, emptyHibernateBlockers());
     expect(destroyed.action).toBe("destroy");
     expect(destroyed.nextPage).toEqual({ kind: "hibernated" });
+  });
+
+  it("extracts and reapplies safe same-origin pre-hibernate routes while stripping sensitive params", () => {
+    const homeLogin = "http://127.0.0.1:4400/?token=home-secret";
+
+    // Same-origin business routes preserve path/query/hash and strip token/access_token.
+    expect(
+      extractSafePreHibernateRoute(
+        "http://127.0.0.1:4400/threads/abc?tab=diff&token=leak&ACCESS_TOKEN=leak2#bottom",
+        homeLogin,
+      ),
+    ).toBe("/threads/abc?tab=diff#bottom");
+    expect(extractSafePreHibernateRoute("http://127.0.0.1:4400/groups/xyz", homeLogin)).toBe(
+      "/groups/xyz",
+    );
+    expect(
+      extractSafePreHibernateRoute(
+        "http://127.0.0.1:4400/?session=s1&token=leak#sidechat=sc1",
+        homeLogin,
+      ),
+    ).toBe("/?session=s1#sidechat=sc1");
+    expect(
+      extractSafePreHibernateRoute(
+        "http://127.0.0.1:4400/index.html?room=r1#token=leak&panel=1",
+        homeLogin,
+      ),
+    ).toBe("/?room=r1#panel=1");
+
+    // Default root / index.html without business state returns null.
+    expect(extractSafePreHibernateRoute("http://127.0.0.1:4400/", homeLogin)).toBeNull();
+    expect(
+      extractSafePreHibernateRoute("http://127.0.0.1:4400/?token=home-secret", homeLogin),
+    ).toBeNull();
+    expect(
+      extractSafePreHibernateRoute("http://127.0.0.1:4400/index.html?access_token=abc", homeLogin),
+    ).toBeNull();
+
+    // Cross-origin, embedded, API, preview media, and malformed URLs return null.
+    for (const unsafe of [
+      null,
+      "",
+      "about:blank",
+      "codexhost-app://localhost/loading.html",
+      "https://remote-peer.example.com/threads/abc",
+      "http://127.0.0.1:4401/threads/abc",
+      "http://127.0.0.1:4400/api/file?path=/tmp/a.png",
+      "http://127.0.0.1:4400/role-avatars/a.png",
+      "http://127.0.0.1:4400/photo.png",
+      `http://127.0.0.1:4400/threads/${"a".repeat(2100)}`,
+    ]) {
+      expect(extractSafePreHibernateRoute(unsafe, homeLogin), String(unsafe)).toBeNull();
+    }
+
+    // Reapplying preserves homeLogin token and rejects unsafe routes.
+    expect(applyPreHibernateRoute(homeLogin, "/threads/abc?tab=1#top")).toBe(
+      "http://127.0.0.1:4400/threads/abc?tab=1&token=home-secret#top",
+    );
+    expect(applyPreHibernateRoute(homeLogin, "/?session=s1&token=evil")).toBe(
+      "http://127.0.0.1:4400/?session=s1&token=home-secret",
+    );
+    expect(applyPreHibernateRoute(homeLogin, "//evil.example.com/phish")).toBe(homeLogin);
+    expect(applyPreHibernateRoute(homeLogin, "/api/file?x=1")).toBe(homeLogin);
+
+    expect(
+      activeHibernateBlockerNames(emptyHibernateBlockers({ notifications: true, remote: true })),
+    ).toEqual(["notifications", "remote"]);
+    expect(
+      evaluateNotificationTakeoverPrecheck({ kind: "web" }, emptyHibernateBlockers(), true),
+    ).toBe("takeover");
+    expect(
+      evaluateNotificationTakeoverPrecheck(
+        { kind: "web" },
+        emptyHibernateBlockers({ downloads: true }),
+        true,
+      ),
+    ).toBe("retry");
+    expect(
+      evaluateNotificationTakeoverPrecheck(
+        { kind: "web" },
+        emptyHibernateBlockers({ visible: true }),
+        true,
+      ),
+    ).toBe("cancel");
   });
 
   it("enforces 60s / 3-reload circuit breaker and ignores hibernated/dormant pages", () => {

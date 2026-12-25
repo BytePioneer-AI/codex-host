@@ -30,6 +30,8 @@ import {
   type NotificationSoundPlayer,
 } from "../../src/main/native/notification-sound.js";
 import {
+  EVENT_ID_DEDUP_MAX_ENTRIES,
+  EVENT_ID_DEDUP_WINDOW_MS,
   NOTIFICATIONS_FILE,
   NotificationState,
   WINDOWS_APP_USER_MODEL_ID,
@@ -85,7 +87,32 @@ describe("NotificationState", () => {
     expect(disabled.tryAcquireSendSlot(0)).toBe(false);
   });
 
-  it("sanitizes payloads", () => {
+  it("deduplicates by eventId within 60s, evicts oldest past 256 entries, and preserves same-tag throttling", () => {
+    const state = new NotificationState({ enabled: true, mode: "banner" });
+    expect(state.tryAcquireSendSlot(0, "s1", "evt-1")).toBe(true);
+
+    // Same tag with a distinct eventId still obeys the 1s tag throttle, and a throttled eventId is not poisoned.
+    expect(state.tryAcquireSendSlot(500, "s1", "evt-2")).toBe(false);
+    expect(state.tryAcquireSendSlot(1_500, "s1", "evt-2")).toBe(true);
+
+    // Duplicate eventId is suppressed even after the 1s same-tag window expires or with a different tag.
+    expect(state.tryAcquireSendSlot(2_000, "s1", "evt-1")).toBe(false);
+    expect(state.tryAcquireSendSlot(59_999, "other-tag", "evt-1")).toBe(false);
+
+    // After the 60s window expires, the eventId can be accepted again.
+    expect(state.tryAcquireSendSlot(EVENT_ID_DEDUP_WINDOW_MS, "s1", "evt-1")).toBe(true);
+
+    // Bounded capacity (256 entries): oldest eventId is evicted once capacity is exceeded.
+    const bounded = new NotificationState({ enabled: true, mode: "banner" });
+    let nowMs = 0;
+    for (let i = 0; i < EVENT_ID_DEDUP_MAX_ENTRIES + 1; i += 1) {
+      nowMs += 600;
+      expect(bounded.tryAcquireSendSlot(nowMs, null, `evt-${String(i)}`)).toBe(true);
+    }
+    expect(bounded.tryAcquireSendSlot(nowMs + 600, null, "evt-0")).toBe(true);
+  });
+
+  it("sanitizes payloads and strictly validates optional eventId", () => {
     expect(sanitizeNotificationPayload({ title: "  ", body: "" })).toBeNull();
     expect(
       sanitizeNotificationPayload({
@@ -95,6 +122,29 @@ describe("NotificationState", () => {
         sessionId: "s1",
       }),
     ).toEqual({ title: "t".repeat(200), body: "b", tag: null, sessionId: "s1", roomId: null });
+
+    expect(
+      sanitizeNotificationPayload({
+        title: "Done",
+        body: "ok",
+        eventId: "  0123456789abcdef0123456789abcdef  ",
+      }),
+    ).toEqual({
+      title: "Done",
+      body: "ok",
+      eventId: "0123456789abcdef0123456789abcdef",
+      tag: null,
+      sessionId: null,
+      roomId: null,
+    });
+
+    // Overlong, whitespace-containing, or control-character eventIds are dropped.
+    for (const invalidEventId of ["", "   ", "a".repeat(129), "bad id", "bad\nid"]) {
+      expect(
+        sanitizeNotificationPayload({ title: "Done", body: "ok", eventId: invalidEventId })
+          ?.eventId,
+      ).toBeUndefined();
+    }
   });
 });
 
@@ -421,21 +471,69 @@ describe("notification controller", () => {
     expect(badges.at(-1)).toBe(0);
   });
 
-  it("buffers the latest click, activates the main window and opens settings", async () => {
+  it("buffers the latest click, reports hasPendingClick without consuming, activates the main window and opens settings", async () => {
     const { controller, fake, activations, emitted, opened } = create();
+    expect(controller.hasPendingClick?.()).toBe(false);
     expect(controller.takePendingClick()).toBeNull();
     fake.click({ sessionId: " s-1 ", roomId: "", extra: "ignored" });
     expect(activations).toEqual(["show"]);
     expect(emitted).toEqual([
       { channel: "codexhost://notification-click", payload: { sessionId: "s-1" } },
     ]);
+    expect(controller.hasPendingClick?.()).toBe(true);
     expect(controller.takePendingClick()).toEqual({ sessionId: "s-1" });
+    expect(controller.hasPendingClick?.()).toBe(false);
     expect(controller.takePendingClick()).toBeNull();
 
     await controller.openSettings();
     expect(opened).toEqual([
       "x-apple.systempreferences:com.apple.Notifications-Settings.extension",
     ]);
+  });
+
+  it("suppresses duplicate banner and sound playback when the same eventId arrives twice", async () => {
+    const { controller, fake, played } = create("granted");
+    await controller.setEnabled(true);
+    await controller.setSound({ sound: "chime", soundVolume: 60 });
+
+    const eventId = "0123456789abcdef0123456789abcdef";
+    expect(
+      await controller.send({
+        title: "Approval needed",
+        body: "Run command",
+        tag: "s1",
+        sessionId: "s1",
+        eventId,
+      }),
+    ).toBe(true);
+    expect(fake.shown).toHaveLength(1);
+    expect(played).toHaveLength(1);
+
+    // Second delivery with the same eventId (e.g. wake overlap between SSE and WS) is fully suppressed.
+    expect(
+      await controller.send({
+        title: "Approval needed",
+        body: "Run command",
+        tag: "s1",
+        sessionId: "s1",
+        eventId,
+      }),
+    ).toBe(false);
+    expect(fake.shown).toHaveLength(1);
+    expect(played).toHaveLength(1);
+
+    // Next distinct eventId on the same session succeeds.
+    expect(
+      await controller.send({
+        title: "Turn completed",
+        body: "Done",
+        tag: "s1",
+        sessionId: "s1",
+        eventId: "fedcba9876543210fedcba9876543210",
+      }),
+    ).toBe(true);
+    expect(fake.shown).toHaveLength(2);
+    expect(played).toHaveLength(2);
   });
 
   it("registers Windows AUMID immediately during controller startup", async () => {

@@ -142,6 +142,7 @@ export function installNotificationBridge(
           payload: {
             title: String(payload?.title ?? ""),
             body: String(payload?.body ?? ""),
+            eventId: typeof payload?.eventId === "string" ? payload.eventId : null,
             tag: typeof payload?.tag === "string" ? payload.tag : null,
             sessionId: typeof payload?.sessionId === "string" ? payload.sessionId : null,
             roomId: typeof payload?.roomId === "string" ? payload.roomId : null,
@@ -149,6 +150,9 @@ export function installNotificationBridge(
           },
         }),
       ),
+    notifyReady: async () => {
+      await invoke("notification_stream_handoff");
+    },
     onClick: (listener: (payload: Record<string, string>) => void) => {
       if (typeof listener !== "function") return () => {};
       notificationClickListeners.add(listener);

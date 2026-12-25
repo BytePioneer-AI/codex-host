@@ -91,6 +91,7 @@ export interface ShellIpcHandlers {
   notificationPickSoundFile(): Promise<string | null>;
   notificationSetBadgeCount(count: number): Promise<boolean>;
   notificationSend(payload: NotificationSendPayload): Promise<boolean>;
+  notificationStreamHandoff(): void;
   notificationOpenSettings(): Promise<void>;
   downloadStart(params: DownloadStartParams): Promise<void>;
   downloadCancel(id: string): boolean;
@@ -405,6 +406,8 @@ export function registerShellIpcHandlers(handlers: ShellIpcHandlers): () => void
         return handlers.notificationSetBadgeCount(Number(args.count));
       case "notification_send":
         return handlers.notificationSend(args.payload as NotificationSendPayload);
+      case "notification_stream_handoff":
+        return handlers.notificationStreamHandoff();
       case "notification_open_settings":
         return handlers.notificationOpenSettings();
       case "download_start":

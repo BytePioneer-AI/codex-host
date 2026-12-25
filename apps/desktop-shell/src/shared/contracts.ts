@@ -63,6 +63,7 @@ export const SHELL_IPC_COMMANDS = [
   "notification_set_enabled",
   "notification_set_mode",
   "notification_set_sound",
+  "notification_stream_handoff",
   "notification_take_click",
   "open_codex_desktop",
   "open_console",
@@ -238,6 +239,7 @@ export interface NotificationStatePayload {
 export interface NotificationSendPayload {
   title: string;
   body: string;
+  eventId?: string | null;
   tag?: string | null;
   sessionId?: string | null;
   roomId?: string | null;
@@ -442,6 +444,7 @@ export interface NativeNotificationController {
   send(payload: NotificationSendPayload): Promise<boolean>;
   openSettings(): Promise<void>;
   takePendingClick(): NotificationClickPayload | null;
+  hasPendingClick?(): boolean;
   dispose(): void;
 }
 

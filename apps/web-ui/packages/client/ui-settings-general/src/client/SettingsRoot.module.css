@@ -611,24 +611,46 @@
     touch-action: none;
   }
 
-  .mobileIndexClose {
+  /* iOS 26 sheet controls: a 36px round button on its own surface, icon only, with the
+     44px touch target kept by an invisible ring around it. */
+  .mobileIndexClose,
+  .mobileBack,
+  .close {
+    position: relative;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 44px;
-    height: 44px;
+    width: 36px;
+    height: 36px;
     padding: 0;
     border: 0;
     border-radius: var(--dsw-radius-pill);
-    background: transparent;
-    color: var(--dsw-alias-label-secondary);
+    corner-shape: round;
+    background: var(--dsh-settings-mobile-surface);
+    box-shadow: var(--dsw-control-shadow);
+    color: var(--dsw-alias-label-primary);
     cursor: pointer;
     touch-action: manipulation;
     -webkit-tap-highlight-color: transparent;
   }
 
-  .mobileIndexClose:active {
+  .mobileIndexClose::after,
+  .mobileBack::after,
+  .close::after {
+    content: "";
+    position: absolute;
+    inset: -4px;
+  }
+
+  .mobileIndexClose:active,
+  .mobileBack:active,
+  .close:active {
     background: var(--dsw-alias-interactive-bg-active);
+    transform: scale(var(--dsw-press-scale-sm));
+  }
+
+  .mobileIndexClose {
+    margin-right: 4px;
   }
 
   .navList {
@@ -767,25 +789,7 @@
 
   .mobileBack {
     justify-self: start;
-    display: inline-flex;
-    align-items: center;
-    gap: 2px;
-    min-height: 44px;
-    padding: 0 10px 0 4px;
-    border: 0;
-    border-radius: var(--dsw-radius-sm);
-    background: transparent;
-    color: var(--dsw-alias-state-business-primary);
-    font: inherit;
-    font-size: var(--dsw-font-s-14-font-size);
-    font-weight: 500;
-    cursor: pointer;
-    touch-action: manipulation;
-    -webkit-tap-highlight-color: transparent;
-  }
-
-  .mobileBack:active {
-    background: var(--dsw-alias-interactive-bg-active);
+    margin-left: 4px;
   }
 
   .mobileDetailTitle {
@@ -810,16 +814,13 @@
 
   .close {
     position: absolute;
-    top: 20px;
-    right: 6px;
+    top: 24px;
+    right: 10px;
     z-index: 3;
-    width: 44px;
-    height: 44px;
-    border-radius: var(--dsw-radius-pill);
   }
 
   .panel[data-mobile-view="detail"] .close {
-    top: 2px;
+    top: 6px;
   }
 
   .options {

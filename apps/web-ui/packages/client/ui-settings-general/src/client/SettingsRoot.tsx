@@ -407,8 +407,8 @@ function SettingsPanel({
                 setMobileView("index");
               }}
             >
-              <IconChevronLeftOutlineRegular size={16} />
-              <span>{t("title")}</span>
+              <IconChevronLeftOutlineRegular size={18} />
+              <span className={css.hiddenLabel}>{t("title")}</span>
             </button>
             <div className={css.mobileDetailTitle}>{activeRow?.label}</div>
             <div className={css.actions}>{renderSlot("settings.action", {})}</div>

@@ -67,7 +67,6 @@ const NAVIGATION_TIMEOUT_MS = 30_000;
 const TITLE_POLL_MS = 1000;
 const DESKTOP_VIEWPORT_MIN_WIDTH = 768;
 const PHONE_DEVICE_VIEWPORT: Viewport = { width: 390, height: 844 };
-const PHONE_DEVICE_SCALE = 3;
 const PHONE_DEVICE_USER_AGENT =
   "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
 
@@ -873,7 +872,8 @@ export class SidebarBrowserTab {
         .send("Emulation.setDeviceMetricsOverride", {
           width,
           height,
-          deviceScaleFactor: PHONE_DEVICE_SCALE,
+          // Keep 0 so screencast frames, Playwright hit-testing, and boundingBox share the host scale.
+          deviceScaleFactor: 0,
           mobile: true,
           screenWidth: width,
           screenHeight: height,

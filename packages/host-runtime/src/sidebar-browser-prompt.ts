@@ -1,8 +1,8 @@
 import type { StoredThreadRecordV1 } from "@codexhost/mapping-store";
 import type {
+  GroupMember,
   GroupMessage,
   GroupRoom,
-  GroupRoomMember,
   HostThreadId,
 } from "@codexhost/shared-contracts";
 
@@ -11,7 +11,6 @@ import { withInjectedText, type InjectedTurnText } from "./external-thread-side-
 import {
   packGroupContextWithImages,
   type PackGroupContextOptions,
-  type PackedGroupContextWithImages,
 } from "./group-context-packer.js";
 import { sidebarBrowserSkillPath } from "./sidebar-browser-skill.js";
 
@@ -212,7 +211,7 @@ export async function resolveGroupMemberSidebarBrowserPrompt(
 export async function packGroupContextWithSidebarBrowserPrompt(
   owner: object,
   room: GroupRoom,
-  member: GroupRoomMember,
+  member: GroupMember,
   messages: readonly GroupMessage[],
   input: {
     readonly memoryContent: string | undefined;
@@ -225,7 +224,7 @@ export async function packGroupContextWithSidebarBrowserPrompt(
       readonly environment?: NodeJS.ProcessEnv | undefined;
     };
   },
-): Promise<PackedGroupContextWithImages> {
+): Promise<ReturnType<typeof packGroupContextWithImages>> {
   const includeMemory =
     input.memoryContent !== undefined &&
     (input.compacted ||

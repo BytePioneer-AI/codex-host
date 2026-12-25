@@ -139,7 +139,7 @@ function startTestFixtureServer(): Promise<{
     if (pathname === "/extras") {
       res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
       res.end(`<!doctype html>
-<html><head><title>Extras Page</title><style>
+<html><head><meta name="viewport" content="width=device-width, initial-scale=1"><title>Extras Page</title><style>
   body { background: #1e3a8a; color: #ffffff; font-family: sans-serif; padding: 20px; }
   .sr-only { position: absolute; width: 1px; height: 1px; opacity: 0; overflow: hidden; }
   #modal { position: fixed; inset: 40px; background: #fff; color: #111; padding: 16px; border: 2px solid #111; }
@@ -833,6 +833,22 @@ describe("SidebarBrowser collaborative engine real Chrome regressions", () => {
     const tabKey = String(openVal.tabKey);
     assert.equal(openVal.device, "phone");
     assert.deepEqual(openVal.viewport, { width: 390, height: 844 });
+
+    // Verify phone preset keeps 390x844 CSS layout, touch support, and accurate click hit-testing.
+    const phoneCheck = await controller.execute({
+      callerThreadId: "thread-extras",
+      command: "run-code",
+      params: {
+        tabKey,
+        code: "return await page.evaluate(() => ({ w: window.innerWidth, h: window.innerHeight, touch: navigator.maxTouchPoints, ua: navigator.userAgent }));",
+      },
+    });
+    assert.equal(phoneCheck.ok, true);
+    const phoneMetrics = asRecord(asRecord(phoneCheck.value).result);
+    assert.equal(phoneMetrics.w, 390);
+    assert.equal(phoneMetrics.h, 844);
+    assert.ok(Number(phoneMetrics.touch) > 0);
+    assert.match(String(phoneMetrics.ua), /iPhone/u);
 
     // Modal-scoped default snapshot focuses on Cookie Consent dialog and hides Background Action.
     const modalSnap = await controller.execute({

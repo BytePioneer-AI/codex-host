@@ -118,6 +118,7 @@ import {
   type RendererAdapterStatus,
 } from "./versioned-renderer-adapter.js";
 import type { RendererModelClient } from "./renderer-model-client.js";
+import { createComposerUsageSubscriptions, sameUsageSnapshot } from "./renderer-composer-usage.js";
 import { RendererMethodUnavailableError } from "./renderer-request-sender.js";
 import { thinkingOptionsForModel } from "./renderer-model-picker.js";
 import { readClaudePermissionModePreference } from "./renderer-permission-mode-preference.js";
@@ -1117,14 +1118,6 @@ export function installRendererBindingProbe(
   };
   const controllerTarget = (target: readonly unknown[] | null, hostId: string | null) =>
     scopedComposerTarget(target, hostId);
-  const usageSubscriptions = new Map<
-    string,
-    { client: RendererModelClient; dispose: () => void }
-  >();
-  const usageNotificationDispose = (): void => {
-    for (const subscription of usageSubscriptions.values()) subscription.dispose();
-    usageSubscriptions.clear();
-  };
   const mountedForSidebarThread = (input: {
     hostId: string;
     threadId: string | null;
@@ -2006,9 +1999,9 @@ export function installRendererBindingProbe(
   const renderThreadUsage = (mounted: MountedComposer, result: ThreadUsageInspection): void => {
     const { usage, accountCredits = null, accountBalance = null } = result;
     if (
-      mounted.usage === usage &&
-      mounted.accountCredits === accountCredits &&
-      mounted.accountBalance === accountBalance
+      sameUsageSnapshot(mounted.usage, usage) &&
+      sameUsageSnapshot(mounted.accountCredits, accountCredits) &&
+      sameUsageSnapshot(mounted.accountBalance, accountBalance)
     )
       return;
     mounted.usage = usage;
@@ -2017,20 +2010,17 @@ export function installRendererBindingProbe(
     renderMounted(mounted);
   };
 
-  const applyThreadUsageUpdate = (hostId: string, update: ThreadUsageInspection): void => {
-    for (const mounted of mountedByComposer.values()) {
-      if (
-        mounted.hostId !== hostId ||
-        threadIdFromComposerModelTarget(mounted.modelTarget) !== update.threadId
-      )
-        continue;
+  const usageSubscriptions = createComposerUsageSubscriptions(
+    mountedByComposer,
+    modelClientForHost,
+    (mounted, update) => {
       mounted.usageRequestGeneration += 1;
       if (update.accountCreditsSupported !== undefined)
         mounted.accountCreditsSupported = update.accountCreditsSupported;
       if (hasExternalThreadUsageEvidence(update)) usageRefreshAttempts.delete(mounted.composer);
       renderThreadUsage(mounted, update);
-    }
-  };
+    },
+  );
 
   /**
    * A Thread Composer also starts in the draft phase until its owner is read, and stays there
@@ -4443,28 +4433,7 @@ export function installRendererBindingProbe(
         else void refreshDraftUsage(mounted);
       }
     }
-    let connectionsChanged = false;
-    for (const target of new Set([...mountedByComposer.values()].map((m) => m.hostId))) {
-      if (!target) continue;
-      const client = modelClientForHost(target);
-      const previous = usageSubscriptions.get(target);
-      if (previous?.client === client) continue;
-      connectionsChanged ||= previous !== undefined;
-      previous?.dispose();
-      usageSubscriptions.delete(target);
-      if (!client?.subscribeThreadUsage) continue;
-      try {
-        const dispose = client.subscribeThreadUsage((update) => {
-          if (usageSubscriptions.get(target)?.client !== client) return;
-          if (modelClientForHost(target) !== client) return;
-          applyThreadUsageUpdate(target, update);
-        });
-        usageSubscriptions.set(target, { client, dispose });
-        connectionsChanged = true;
-      } catch {
-        // A missing notification channel must not block request-based usage reads.
-      }
-    }
+    const connectionsChanged = usageSubscriptions.reconcile();
     // A reconnect can replace the client without changing the Composer's Host ID.
     if (connectionsChanged) sidebarAgentIcons.refresh();
     if (
@@ -5631,7 +5600,7 @@ export function installRendererBindingProbe(
       };
     },
     setAdapter(status, dispose, applyAgent, nextModelControl, nextOpenHandoff, nextCanOpenHandoff) {
-      usageNotificationDispose();
+      usageSubscriptions.clear();
       adapterDispose?.();
       adapterDispose = dispose ?? null;
       applyAdapterAgent = applyAgent ?? null;
@@ -5709,7 +5678,7 @@ export function installRendererBindingProbe(
       window.removeEventListener(HARNESS_PREFERENCES_UPDATED_EVENT, onPreferencesChanged);
       questions?.dispose();
       questionAlerts?.dispose();
-      usageNotificationDispose();
+      usageSubscriptions.clear();
       adapterDispose?.();
       adapterDispose = null;
       applyAdapterAgent = null;

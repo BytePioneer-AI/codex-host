@@ -407,7 +407,7 @@ export class V2Session implements HarnessSession {
       active.admitted = true;
       this.#emit({ type: "turn.started", turnId: active.turnId });
       for (const item of active.transient.values())
-        this.#projectItem(active, { item, outcome: { status: "succeeded" } }, false);
+        this.#projectItem(active, { item, outcome: { status: "succeeded" } }, false, false);
       void this.#refresh();
       return { ok: true, value: { turnId: active.turnId } };
     } catch (error) {
@@ -460,7 +460,7 @@ export class V2Session implements HarnessSession {
       };
       active.transient.set(itemId, item);
       if (active.admitted)
-        this.#projectItem(active, { item, outcome: { status: "succeeded" } }, false);
+        this.#projectItem(active, { item, outcome: { status: "succeeded" } }, false, false);
     }
     // Read the durable projection for tool state and terminals, including events missed during admission.
     if (!event.type.endsWith(".delta")) void this.#refresh();
@@ -562,7 +562,7 @@ export class V2Session implements HarnessSession {
       )
         throw new Error("Concurrent native input cannot be assigned to this Host Turn");
       const terminal = turn.outcome.status !== "unknown";
-      for (const item of turn.items) this.#projectItem(active, item, terminal);
+      for (const item of turn.items) this.#projectItem(active, item, terminal, true);
       if (terminal) {
         // A durable idle closes the execution; reject a racing external writer instead of stealing its work.
         if ((await this.client.session.active())[info.id]) return;
@@ -594,7 +594,12 @@ export class V2Session implements HarnessSession {
         this.#closeInteraction(active, id, "expired");
   }
 
-  #projectItem(active: ActiveTurn, snapshot: HostItemSnapshot, terminal: boolean) {
+  #projectItem(
+    active: ActiveTurn,
+    snapshot: HostItemSnapshot,
+    terminal: boolean,
+    durable: boolean,
+  ) {
     const item = snapshot.item;
     if (active.completedItems.has(item.itemId)) return;
     const old = active.live.get(item.itemId);
@@ -609,9 +614,10 @@ export class V2Session implements HarnessSession {
       return;
     }
     if ((item.type === "agentMessage" || item.type === "reasoning") && "text" in old) {
-      if (old.text.startsWith(item.text) && !terminal) return; // Durable text can trail transient deltas.
+      if (old.text.startsWith(item.text) && (!durable || !terminal)) return; // Durable text can trail transient deltas.
       if (!item.text.startsWith(old.text)) {
-        // Ephemeral deltas can be dropped or rewritten; durable history is authoritative.
+        // Ephemeral deltas can be dropped or rewritten; only durable history may replace live text.
+        if (!durable) return;
         active.live.set(item.itemId, item);
         active.transient.set(item.itemId, item);
         this.#emit({

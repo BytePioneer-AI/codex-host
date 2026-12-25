@@ -218,7 +218,7 @@ export class DeepSeekHarnessAdapter implements HarnessAdapter {
     return this.#closePromise;
   }
 
-  /** Report the official DeepSeek API key's prepaid balance, not the DSH sign-in account. */
+  /** Report prepaid balance for the active official DeepSeek API key or DSH Platform account. */
   async inspectAccounts(): Promise<readonly HarnessAccountSnapshot[]> {
     if (this.#closed) return [];
     return this.#balance.inspect();

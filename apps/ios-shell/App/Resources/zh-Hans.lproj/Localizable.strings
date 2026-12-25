@@ -16,20 +16,29 @@
 
 /* 电脑列表 */
 "host_list.add_computer" = "添加电脑";
+"host_list.add_computer_manual_fallback" = "扫码或粘贴连接链接";
 "host_list.delete.confirm_action" = "删除电脑并清除数据";
 "host_list.delete.confirm_message" = "将清除本机保存的访问令牌，以及这台电脑的隔离会话数据。";
 "host_list.delete.confirm_title" = "要删除“%@”吗？";
 "host_list.delete.failed_message" = "部分数据未能清除，该电脑仍保留在列表中，可稍后重试。";
 "host_list.delete.failed_title" = "无法删除电脑";
 "host_list.delete.fallback_name" = "这台电脑";
-"host_list.empty.description" = "扫描电脑端 codexhost 的连接二维码，或手动输入连接信息。";
+"host_list.empty.description" = "登录账号可自动发现名下全部电脑，也可不登录直接扫码或粘贴链接。";
 "host_list.empty.title" = "还没有添加电脑";
+"host_list.empty_signed_in.description" = "在电脑端 CodexHost 登录同一账号并开启远程访问，电脑会自动显示在这里。";
+"host_list.empty_signed_in.title" = "账号下还没有在线电脑";
 "host_list.notifications" = "通知";
 "host_list.rename.placeholder" = "电脑名称";
 "host_list.rename.title" = "重命名电脑";
+"host_list.section.local" = "本地电脑";
+"host_list.section.offline" = "离线电脑";
+"host_list.section.online" = "在线电脑";
 
 /* 首次引导 */
+"onboarding.account_detail" = "登录 CodexHost 账号即可自动发现名下全部电脑，一键建立端到端加密连接；也可完全免登录使用。";
+"onboarding.account_title" = "登录自动发现，或直接扫码";
 "onboarding.back" = "返回";
+"onboarding.continue_without_account" = "暂不登录，扫码或粘贴链接";
 "onboarding.skip" = "跳过";
 "onboarding.step" = "第 %d 步，共 2 步";
 "onboarding.welcome" = "欢迎使用 CodexHost";
@@ -177,3 +186,48 @@
 "live_activity.status.done" = "已完成";
 "live_activity.status.error" = "出错";
 "live_activity.status.running" = "运行中";
+
+/* 账号与自动配对 */
+"account.action.manage_in_browser" = "在网页管理账号";
+"account.action.refresh_devices" = "刷新电脑列表";
+"account.action.sign_out" = "退出登录";
+"account.devices.badge_paired" = "已配对";
+"account.devices.badge_remote_off" = "未开启远程访问";
+"account.devices.last_active" = "最近活跃 %@";
+"account.devices.loading" = "正在刷新账号下的电脑…";
+"account.devices.reachability_lan" = "局域网";
+"account.devices.reachability_relay" = "远程中继";
+"account.devices.status_offline" = "离线";
+"account.devices.status_online" = "在线";
+"account.error.invalid_response" = "账号服务返回了无效响应，请稍后重试。";
+"account.error.login_denied" = "登录请求已被取消或拒绝。";
+"account.error.login_expired" = "配对码已过期，请重新获取。";
+"account.error.network" = "无法连接账号服务，请检查网络后重试。";
+"account.error.pair_crypto" = "端到端加密校验失败，请重试或改为扫码配对。";
+"account.error.pair_failed" = "建立加密连接失败，请稍后重试。";
+"account.error.pair_rejected" = "电脑端拒绝了此次连接请求。";
+"account.error.pair_timeout" = "等待电脑端响应超时，请确认电脑在线并已开启远程访问。";
+"account.error.session_expired" = "账号登录已过期，请重新登录。";
+"account.login.approved" = "登录成功";
+"account.login.code_copied" = "已复制";
+"account.login.code_label" = "8 位配对码";
+"account.login.copy_code" = "复制配对码";
+"account.login.failed_title" = "未能完成登录";
+"account.login.reopen_browser" = "重新打开浏览器";
+"account.login.starting" = "正在准备登录…";
+"account.login.subtitle" = "将打开系统浏览器完成安全登录，登录成功后会自动同步名下全部电脑。";
+"account.login.title" = "登录账号";
+"account.login.verify_description" = "请在刚打开的浏览器中核对下方 8 位配对码并确认登录。";
+"account.login.verify_title" = "在浏览器中确认登录";
+"account.login.waiting_browser" = "等待浏览器确认登录…";
+"account.manage_title" = "账号";
+"account.not_shareable.message" = "“%@”尚未开启远程访问。请在电脑端 CodexHost 开启「远程访问」后下拉刷新再试。";
+"account.not_shareable.title" = "未开启远程访问";
+"account.pairing.establishing" = "正在建立端到端加密连接…";
+"account.provider.connected" = "已绑定";
+"account.section.providers" = "已绑定登录方式";
+"account.sign_in" = "登录账号";
+"account.sign_in_codexhost" = "登录 CodexHost 账号";
+"account.sign_out.confirm_message" = "退出后将不再同步账号下的电脑状态，但本机已配对的电脑会继续保留。";
+"account.sign_out.confirm_title" = "要退出当前账号吗？";
+"account.sign_out.footer" = "退出登录不会清除本机已配对的电脑和会话数据。";

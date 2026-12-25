@@ -663,6 +663,7 @@ internal class SessionWebActivity : NativeActivity() {
             onCheckUpdates = {
                 HostActions.checkForUpdates(this, { checkingUpdate }, { checkingUpdate = it }, ::openInBrowser)
             },
+            openUrl = ::openInBrowser,
         )
 
         findViewById<View>(R.id.hostPill).setOnClickListener { switcherSheet.show() }

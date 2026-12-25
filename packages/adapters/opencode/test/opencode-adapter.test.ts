@@ -1617,6 +1617,138 @@ describe("OpenCode HarnessAdapter", () => {
     },
   );
 
+  it("ignores lagging message.part.updated snapshots and reconciles rewritten or missed-delta text via text.replace instead of faulting", async () => {
+    const { adapter, session, transport } = await openFixture();
+    const outputs: HarnessOutput[] = [];
+    const consumed = (async () => {
+      for await (const output of session.outputs) outputs.push(output);
+    })();
+    try {
+      const turnId = hostTurnIdSchema.parse("turn-v1-reconcile");
+      const started = await session.execute({
+        type: "turn.start",
+        turnId,
+        input: [{ type: "text", text: "Stream with out-of-order and rewritten snapshots" }],
+      });
+      expect(started.ok).toBe(true);
+      const promptID = transport.promptCalls.at(-1)?.messageID;
+      if (!promptID) throw new Error("OpenCode prompt has no Message ID");
+      const info = assistantMessage("assistant-live", promptID).info;
+      if (info.role !== "assistant") throw new Error("Expected an Assistant Message");
+      info.time = { created: 2 };
+      delete info.finish;
+      transport.emit({
+        id: "assistant-stream",
+        type: "message.updated",
+        properties: { sessionID: "session-1", info },
+      });
+
+      const part: Extract<Part, { type: "text" }> = {
+        id: "part-text-reconcile",
+        sessionID: "session-1",
+        messageID: "assistant-live",
+        type: "text",
+        text: "",
+        time: { start: 1 },
+      };
+      transport.emit({
+        id: "part-start",
+        type: "message.part.updated",
+        properties: { sessionID: "session-1", part, time: 1 },
+      });
+      for (const delta of ["first", " second"]) {
+        transport.emit({
+          id: `delta-${delta}`,
+          type: "message.part.delta",
+          properties: {
+            sessionID: "session-1",
+            messageID: "assistant-live",
+            partID: part.id,
+            field: "text",
+            delta,
+          },
+        });
+      }
+      await vi.waitFor(() =>
+        expect(
+          outputs.filter((o) => o.kind === "event" && o.event.type === "item.updated"),
+        ).toHaveLength(2),
+      );
+
+      // 1) Lagging non-terminal snapshot behind streamed deltas must be ignored, not throw or regress.
+      transport.emit({
+        id: "part-lagging",
+        type: "message.part.updated",
+        properties: { sessionID: "session-1", part: { ...part, text: "first" }, time: 1 },
+      });
+
+      // 2) Rewritten / missed-delta snapshot must emit text.replace instead of protocolError.
+      transport.emit({
+        id: "part-rewritten",
+        type: "message.part.updated",
+        properties: {
+          sessionID: "session-1",
+          part: { ...part, text: "first middle second   " },
+          time: 2,
+        },
+      });
+      await vi.waitFor(() =>
+        expect(outputs).toContainEqual(
+          expect.objectContaining({
+            kind: "event",
+            event: expect.objectContaining({
+              type: "item.updated",
+              update: { type: "text.replace", text: "first middle second   " },
+            }),
+          }),
+        ),
+      );
+
+      // 3) Terminal reconciliation trimming trailing whitespace replaces cleanly before completion.
+      const finalPart: Extract<Part, { type: "text" }> = {
+        ...part,
+        text: "first middle second",
+        time: { start: 1, end: 3 },
+      };
+      appendTerminal(transport, [finalPart]);
+      await completeAfterBusy(transport);
+      await vi.waitFor(() =>
+        expect(outputs.some((o) => o.kind === "event" && o.event.type === "turn.completed")).toBe(
+          true,
+        ),
+      );
+
+      const updates = outputs.filter((o) => o.kind === "event" && o.event.type === "item.updated");
+      expect(updates).toMatchObject([
+        { event: { update: { type: "text.append", text: "first" } } },
+        { event: { update: { type: "text.append", text: " second" } } },
+        { event: { update: { type: "text.replace", text: "first middle second   " } } },
+        { event: { update: { type: "text.replace", text: "first middle second" } } },
+      ]);
+      expect(outputs).toContainEqual(
+        expect.objectContaining({
+          kind: "event",
+          event: expect.objectContaining({
+            type: "item.completed",
+            snapshot: expect.objectContaining({
+              item: expect.objectContaining({
+                itemId: "part-text-reconcile",
+                text: "first middle second",
+              }),
+            }),
+          }),
+        }),
+      );
+      expect(outputs.some((o) => o.kind === "event" && o.event.type === "session.faulted")).toBe(
+        false,
+      );
+    } finally {
+      await session.close();
+      await adapter.close();
+      await consumed;
+    }
+  });
+
   it("streams live output when message.updated carries sessionID only on properties.info while isolating other sessions", async () => {
     const { adapter, session, transport } = await openFixture();
     const outputs: HarnessOutput[] = [];

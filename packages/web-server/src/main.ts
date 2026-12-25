@@ -131,17 +131,12 @@ import {
   SIDEBAR_BROWSER_PATH,
 } from "@codexhost/shared-contracts/sidebar-browser";
 import { PeerPortForwardClient } from "./peer-port-forward-client.ts";
-import {
-  PEER_SIDEBAR_BROWSER_PATH,
-  PeerSidebarBrowserServer,
-} from "./peer-sidebar-browser-server.ts";
-import { RemotePeerSidebarBrowser } from "./remote-peer-sidebar-browser.ts";
+import { createSidebarBrowserEndpoints } from "./remote-peer-sidebar-browser.ts";
 import {
   createCodexHostInternalPortsCollector,
   PEER_PORT_FORWARD_PATH,
   PeerPortForwardServer,
 } from "./peer-port-forward-server.ts";
-import { createSidebarBrowserMainStack } from "./sidebar-browser-bridge.ts";
 import { registerMisc } from "./misc.ts";
 import { createWebNotificationStack } from "./apns-push.ts";
 import { SHELL_NOTIFICATION_STREAM_PATH } from "./shell-notification-stream.ts";
@@ -925,7 +920,7 @@ peerManager.onPeerRemoved = (hostId) => {
 remoteSessions.install(rpc, streams);
 const remoteWorkspaceFiles = new RemotePeerWorkspaceFiles(remoteSessions);
 const remoteTerminals = new RemotePeerTerminals(remoteSessions);
-const remoteSidebarBrowser = new RemotePeerSidebarBrowser(remoteSessions);
+const remoteSidebarBrowser = createSidebarBrowserEndpoints(remoteSessions);
 sessions.setRemoteFileSearch((sessionId, query, signal) =>
   remoteWorkspaceFiles.searchFiles(sessionId, query, signal),
 );
@@ -1649,7 +1644,7 @@ if (background) registerRelayPairRpc(rpc, accessTokens, relay);
 if (serviceOptions.relayEnabled) relay.start();
 
 const wss = createBrowserWebSocketServer();
-const sidebarBrowserStack = await createSidebarBrowserMainStack(
+const sidebarBrowserStack = await remoteSidebarBrowser.attachMainStack(
   dataRoot,
   displayDirectory,
   rpc,
@@ -1660,24 +1655,13 @@ const sidebarBrowserStack = await createSidebarBrowserMainStack(
   auth ? { data, connections } : undefined,
   { deferBridgeStart: true, realtime: chHost.realtime, chHost },
 );
-const peerSidebarBrowserServer = new PeerSidebarBrowserServer({
-  sidebarBrowser: sidebarBrowserStack.browser,
-});
 server.on("upgrade", (request, socket, head) => {
   const path = (request.url ?? "").split("?")[0];
   if (!trust.admitsPeer(request))
     return socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
   if (!trust.sameOrigin(request))
     return socket.end("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
-  if (path === SIDEBAR_BROWSER_PATH) {
-    if (remoteSidebarBrowser.tryUpgrade(request, socket, head, auth)) return;
-    sidebarBrowserStack.browser.upgrade(request, socket, head, trust, auth);
-    return;
-  }
-  if (path === PEER_SIDEBAR_BROWSER_PATH) {
-    peerSidebarBrowserServer.upgrade(request, socket, head, auth);
-    return;
-  }
+  if (remoteSidebarBrowser.tryUpgrade(path, request, socket, head, trust, auth)) return;
   if (path === PEER_PORT_FORWARD_PATH || path === PEER_BROWSER_PATH) {
     const handler = path === PEER_BROWSER_PATH ? peerBrowser : peerPortForwardServer;
     handler.upgrade(request, socket, head, auth);
@@ -1805,9 +1789,7 @@ function shutdown(exitCode = 0): Promise<void> {
       accessTokens?.close();
       listener.close();
       desktopScreenshots.close();
-      remoteSidebarBrowser.close();
-      peerSidebarBrowserServer.close();
-      await sidebarBrowserStack.close();
+      await remoteSidebarBrowser.close();
       await dsh?.close();
       await extensions.cleanup(true);
       notifications.close();

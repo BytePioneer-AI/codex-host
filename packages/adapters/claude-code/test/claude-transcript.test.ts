@@ -8,7 +8,11 @@ import { Readable } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { mapClaudeSnapshot } from "../src/claude-history.js";
-import { readClaudeTranscript } from "../src/claude-transcript.js";
+import {
+  normalizeClaudeNativeTitle,
+  readClaudeNativeTitle,
+  readClaudeTranscript,
+} from "../src/claude-transcript.js";
 
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof NodeFs>();
@@ -311,5 +315,103 @@ describe("Claude transcript reader", () => {
         items: [{ item: { type: "agentMessage", text: "second response" } }],
       },
     ]);
+  });
+});
+
+describe("Claude native title reader", () => {
+  it.each([
+    [
+      "the latest ai-title",
+      [
+        {
+          type: "user",
+          uuid: "user-1",
+          sessionId: "session-1",
+          message: { role: "user", content: "hi" },
+        },
+        { type: "ai-title", aiTitle: "毕设数据来源的 C 开头项", sessionId: "session-1" },
+        { type: "ai-title", aiTitle: "毕设数据来源的 C 开头项", sessionId: "session-1" },
+      ],
+      "毕设数据来源的 C 开头项",
+    ],
+    [
+      "a native custom-title over ai-title",
+      [
+        { type: "ai-title", aiTitle: "毕设数据来源的 C 开头项", sessionId: "session-1" },
+        {
+          type: "custom-title",
+          customTitle: "毕设数据来源的 C 开头项 (fork)",
+          sessionId: "session-1",
+        },
+      ],
+      "毕设数据来源的 C 开头项 (fork)",
+    ],
+    [
+      "a legacy summary only while ai-title has none",
+      [
+        { type: "ai-title", aiTitle: "   ", sessionId: "session-1" },
+        { type: "summary", summary: "旧版摘要", leafUuid: "user-1" },
+        { type: "summary", summary: "   ", leafUuid: "user-1" },
+      ],
+      "旧版摘要",
+    ],
+  ])("publishes %s", async (_label, records, expected) => {
+    const { input } = await transcriptFixture(
+      records.map((entry) => JSON.stringify(entry)).join("\n"),
+    );
+
+    expect(await readClaudeNativeTitle(input)).toBe(expected);
+  });
+
+  it("ignores malformed, sidechain, and foreign-Session records", async () => {
+    const { input } = await transcriptFixture(
+      [
+        "not-json",
+        JSON.stringify({ type: "ai-title", aiTitle: "other session", sessionId: "session-other" }),
+        JSON.stringify({
+          type: "ai-title",
+          aiTitle: "subagent",
+          sessionId: "session-1",
+          isSidechain: true,
+        }),
+        JSON.stringify({ type: "ai-title", aiTitle: 42, sessionId: "session-1" }),
+        JSON.stringify({ type: "summary", summary: "旧版摘要", leafUuid: "user-1" }),
+      ].join("\n"),
+    );
+
+    expect(await readClaudeNativeTitle(input)).toBe("旧版摘要");
+  });
+
+  it("normalizes and bounds the title, and treats a missing or title-less transcript as untitled", async () => {
+    const { input } = await transcriptFixture(
+      JSON.stringify({ type: "ai-title", aiTitle: "  MLP\n\t的概念  ", sessionId: "session-1" }),
+    );
+    expect(await readClaudeNativeTitle(input)).toBe("MLP 的概念");
+    expect(normalizeClaudeNativeTitle(`${"长".repeat(130)}\n`)).toBe(`${"长".repeat(119)}\u2026`);
+    expect(normalizeClaudeNativeTitle("   ")).toBeNull();
+
+    const empty = await transcriptFixture(JSON.stringify(message("user", "user-1", "hi")));
+    expect(await readClaudeNativeTitle(empty.input)).toBeNull();
+    await rm(empty.file);
+    expect(await readClaudeNativeTitle(empty.input)).toBeNull();
+  });
+
+  it("degrades to no title when the transcript stream fails", async () => {
+    const { input } = await transcriptFixture(
+      JSON.stringify({
+        type: "ai-title",
+        aiTitle: "毕设数据来源的 C 开头项",
+        sessionId: "session-1",
+      }),
+    );
+    vi.mocked(createReadStream).mockReturnValueOnce(
+      Readable.from(
+        (async function* () {
+          throw new Error("transcript read failed");
+        })(),
+      ) as unknown as NodeFs.ReadStream,
+    );
+
+    await expect(readClaudeNativeTitle(input)).resolves.toBeNull();
   });
 });

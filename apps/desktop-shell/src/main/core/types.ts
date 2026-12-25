@@ -90,6 +90,7 @@ export interface PreloadBootstrapConfig {
   sidebarBrowserVersion: number;
   zoomLadder: readonly number[];
   initialZoomPercent: number;
+  initialMenuBarIconVisible?: boolean;
   bootId: string;
   homeOrigin: string | null;
   homeOriginNonce: string;

@@ -444,6 +444,8 @@
   "settings.updateReady": "Settings · Restart to update to v{version}",
   "settings.updates": "Updates",
   "settings.usage": "Usage",
+  "shellMenuBarIcon.description": "Show CodexHost in the macOS menu bar. When off, reopen the window from the Dock, Spotlight, or the codexhost CLI.",
+  "shellMenuBarIcon.title": "Show menu bar icon",
   "shellZoom.defaultOption": "{percent}% (Default)",
   "shellZoom.description": "Scale window text, icons, and spacing ({shortcuts})",
   "shellZoom.shortcut.reset": "Reset zoom",

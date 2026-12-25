@@ -444,6 +444,8 @@
   "settings.updateReady": "设置 · 重启以更新到 v{version}",
   "settings.updates": "更新",
   "settings.usage": "用量统计",
+  "shellMenuBarIcon.description": "在 macOS 顶部菜单栏显示 CodexHost 图标。关闭后仍可通过 Dock、Spotlight 或 codexhost 命令行重新打开窗口。",
+  "shellMenuBarIcon.title": "在菜单栏显示图标",
   "shellZoom.defaultOption": "{percent}%（默认）",
   "shellZoom.description": "缩放整个窗口的文字、图标与间距（{shortcuts}）",
   "shellZoom.shortcut.reset": "重置缩放",

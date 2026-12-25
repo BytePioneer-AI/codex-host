@@ -11,6 +11,7 @@ export const SHELL_USER_DATA_DIR_NAME = "desktop-shell-electron";
 export const SHELL_READY_FILE = "desktop-shell-ready.json";
 export const SHELL_INSTANCE_FILE = "desktop-shell-instance.json";
 export const SHELL_ZOOM_FILE = "desktop-shell-zoom-v1.json";
+export const SHELL_MENU_BAR_FILE = "desktop-shell-menu-bar-v1.json";
 export const SHELL_WINDOW_STATE_FILE = "main-window-state.json";
 export const WEB_READY_FILE = "web-service-ready.json";
 export const RUNTIME_MANIFEST_RELATIVE = "app/desktop-shell-runtime.json";
@@ -26,6 +27,7 @@ export const ENV_DEV_WEB_UI = "CODEXHOST_DEV_WEB_UI";
 
 export const ZOOM_LADDER = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200] as const;
 export const DEFAULT_ZOOM_PERCENT = 100;
+export const DEFAULT_MENU_BAR_ICON_VISIBLE = true;
 export const MAX_SESSION_WINDOWS = 12;
 export const HIBERNATE_IDLE_MS = 5 * 60 * 1000;
 export const RECOVERY_WINDOW_MS = 60 * 1000;
@@ -49,6 +51,8 @@ export const SHELL_IPC_COMMANDS = [
   "host_switch_state",
   "list_system_fonts",
   "memory_diagnostic_report",
+  "menu_bar_icon_get",
+  "menu_bar_icon_set",
   "notification_get_state",
   "notification_open_settings",
   "notification_request_permission",
@@ -172,6 +176,11 @@ export interface DesktopShellRuntimeReadyRecord {
 export interface ZoomStatePayload {
   percent: number;
   ladder: readonly number[];
+  revision: number;
+}
+
+export interface MenuBarIconStatePayload {
+  visible: boolean;
   revision: number;
 }
 
@@ -404,6 +413,7 @@ export interface NativeNotificationController {
 
 export interface NativeTrayAndMenuController {
   ensureTray(): void;
+  setTrayVisible(visible: boolean): void;
   updateTrayMenu(): void;
   setBadgeCount(count: number): void;
   setShortcutRecording(windowId: string, active: boolean): void;

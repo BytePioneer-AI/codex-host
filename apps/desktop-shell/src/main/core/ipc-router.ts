@@ -3,6 +3,7 @@ import { BrowserWindow, ipcMain, type IpcMainInvokeEvent } from "electron";
 import {
   SHELL_IPC_COMMANDS,
   type DownloadStartParams,
+  type MenuBarIconStatePayload,
   type NotificationMode,
   type NotificationSendPayload,
   type ShellIpcCommand,
@@ -59,6 +60,8 @@ export interface ShellIpcHandlers {
     caller: IpcCallerInfo,
     percent: number,
   ): Promise<{ percent: number; ladder: readonly number[]; revision: number }>;
+  menuBarIconGet(): MenuBarIconStatePayload;
+  menuBarIconSet(visible: boolean): MenuBarIconStatePayload;
   shortcutRecordingSet(caller: IpcCallerInfo, active: boolean): void;
   resolveHostRouteDispatch(revision: number, accepted: boolean): void;
   hostSwitchState(caller: IpcCallerInfo): unknown;
@@ -314,6 +317,10 @@ export function registerShellIpcHandlers(handlers: ShellIpcHandlers): () => void
         return handlers.windowZoomStep(caller, Number(args.delta));
       case "window_zoom_set":
         return handlers.windowZoomSet(caller, Number(args.percent));
+      case "menu_bar_icon_get":
+        return handlers.menuBarIconGet();
+      case "menu_bar_icon_set":
+        return handlers.menuBarIconSet(Boolean(args.visible));
       case "shortcut_recording_set":
         return handlers.shortcutRecordingSet(caller, Boolean(args.active));
       case "resolve_host_route_dispatch":

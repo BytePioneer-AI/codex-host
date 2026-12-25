@@ -68,6 +68,12 @@ function createFakeTransport() {
       if (command === "window_zoom_set") {
         return { percent: Number(args?.percent ?? 100), ladder: ZOOM_LADDER, revision: 1 };
       }
+      if (command === "menu_bar_icon_get") {
+        return { visible: true, revision: 0 };
+      }
+      if (command === "menu_bar_icon_set") {
+        return { visible: Boolean(args?.visible), revision: 1 };
+      }
       if (command === "window_visibility_get") {
         return { hidden: false, revision: 0 };
       }
@@ -352,6 +358,123 @@ describe("preload main-world bridge contract", () => {
     expect(await hostPaths.folderPath(file)).toBe("");
     fake.setFolderPathResult("a".repeat(4097));
     expect(await hostPaths.folderPath(file)).toBe("");
+  });
+
+  it("exposes the macOS menu bar icon bridge only on macOS main web pages and syncs visibility", async () => {
+    const makeWindow = (url: string) =>
+      new JSDOM("<!doctype html><html><body></body></html>", { url })
+        .window as unknown as MainWorldWindow;
+
+    const windowsWin = makeWindow("http://127.0.0.1:4400/");
+    installMainWorldBridge(
+      windowsWin,
+      (windowsWin as unknown as { document: Document }).document,
+      createFakeTransport().transport,
+      createConfig({ isMacos: false, isWindows: true }),
+    );
+    expect(windowsWin.__codexhostMenuBarIcon).toBeUndefined();
+
+    const embeddedWin = makeWindow(`${APP_ORIGIN}${LOADING_PATH}`);
+    installMainWorldBridge(
+      embeddedWin,
+      (embeddedWin as unknown as { document: Document }).document,
+      createFakeTransport().transport,
+      createConfig({ initialMenuBarIconVisible: false }),
+    );
+    expect(embeddedWin.__codexhostMenuBarIcon).toBeUndefined();
+
+    const win = makeWindow("http://127.0.0.1:4400/");
+    const fake = createFakeTransport();
+    const doc = (win as unknown as { document: Document }).document;
+    installMainWorldBridge(
+      win,
+      doc,
+      fake.transport,
+      createConfig({ initialMenuBarIconVisible: false }),
+    );
+    const bridge = win.__codexhostMenuBarIcon as {
+      getState: () => { visible: boolean };
+      refresh: () => Promise<{ visible: boolean }>;
+      setVisible: (visible: boolean) => Promise<{ visible: boolean }>;
+      subscribe: (listener: (state: { visible: boolean }) => void) => () => void;
+    };
+    expect(bridge).toBeDefined();
+    // Reads the shell-provided initial state synchronously so the row does not flash.
+    expect(bridge.getState()).toEqual({ visible: false });
+    await vi.waitFor(() => expect(bridge.getState()).toEqual({ visible: true }));
+    expect(fake.invokeCalls).toContainEqual({ command: "menu_bar_icon_get", args: undefined });
+
+    const states: Array<{ visible: boolean }> = [];
+    const unsubscribe = bridge.subscribe((state) => states.push(state));
+    expect(await bridge.setVisible(false)).toEqual({ visible: false });
+    expect(fake.invokeCalls).toContainEqual({
+      command: "menu_bar_icon_set",
+      args: { visible: false },
+    });
+    expect(states).toEqual([{ visible: false }]);
+    unsubscribe();
+    // An older revision from `menu_bar_icon_get` does not roll back the newer write.
+    expect(await bridge.refresh()).toEqual({ visible: false });
+    expect(await bridge.setVisible(true)).toEqual({ visible: true });
+    expect(states).toEqual([{ visible: false }]);
+  });
+
+  it("gates the macOS menu bar icon bridge on the main window and home origin", async () => {
+    const makeWindow = (url: string) =>
+      new JSDOM("<!doctype html><html><body></body></html>", { url })
+        .window as unknown as MainWorldWindow;
+    const mount = (win: MainWorldWindow, overrides: Partial<PreloadBootstrapConfig> = {}) => {
+      const fake = createFakeTransport();
+      installMainWorldBridge(
+        win,
+        (win as unknown as { document: Document }).document,
+        fake.transport,
+        createConfig(overrides),
+      );
+      return fake;
+    };
+    type MenuBarBridge = {
+      getState: () => { visible: boolean };
+      refresh: () => Promise<{ visible: boolean }>;
+      setVisible: (visible: boolean) => Promise<{ visible: boolean }>;
+      subscribe: (listener: (state: { visible: boolean }) => void) => () => void;
+    };
+
+    // Standalone session windows and remote peer pages never get the bridge.
+    const sessionWin = makeWindow("http://127.0.0.1:4400/");
+    mount(sessionWin, { isMainWindow: false });
+    expect(sessionWin.__codexhostMenuBarIcon).toBeUndefined();
+
+    const remoteWin = makeWindow("http://10.0.0.8:4400/");
+    mount(remoteWin);
+    expect(remoteWin.__codexhostMenuBarIcon).toBeUndefined();
+
+    const win = makeWindow("http://127.0.0.1:4400/");
+    const fake = mount(win);
+    const first = win.__codexhostMenuBarIcon as MenuBarBridge;
+    await vi.waitFor(() => expect(first.getState()).toEqual({ visible: true }));
+    const staleStates: Array<{ visible: boolean }> = [];
+    first.subscribe((state) => staleStates.push(state));
+    expect(await first.setVisible(false)).toEqual({ visible: false });
+
+    // Leaving the home origin removes the bridge.
+    fake.emit({ type: "home-origin", origin: "http://10.0.0.8:4400" });
+    expect(win.__codexhostMenuBarIcon).toBeUndefined();
+
+    // Returning installs a fresh bridge: cached state, no inherited listeners or revisions.
+    fake.emit({ type: "home-origin", origin: "http://127.0.0.1:4400" });
+    const restored = win.__codexhostMenuBarIcon as MenuBarBridge;
+    expect(restored).not.toBe(first);
+    expect(restored.getState()).toEqual({ visible: false });
+    await vi.waitFor(() => expect(restored.getState()).toEqual({ visible: true }));
+    const states: Array<{ visible: boolean }> = [];
+    restored.subscribe((state) => states.push(state));
+    expect(await restored.setVisible(false)).toEqual({ visible: false });
+    expect(states).toEqual([{ visible: false }]);
+    // The listener of the removed bridge is not carried over, and an older revision from
+    // `menu_bar_icon_get` still does not roll back the newer write.
+    expect(await restored.refresh()).toEqual({ visible: false });
+    expect(staleStates).toEqual([{ visible: false }]);
   });
 
   it("sanitizes dropped folder paths and exposes __codexhostShell synchronously on embedded pages without racing", async () => {

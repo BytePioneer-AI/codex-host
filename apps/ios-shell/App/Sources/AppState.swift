@@ -137,6 +137,15 @@ final class AppState: ObservableObject {
             self?.completeOnboarding()
             self?.isShowingAccountLogin = false
         }
+        self.accountManager.onClearAccountCachedHosts = { [weak self] excludingUserId in
+            guard let self else { return }
+            let removed = await self.store.clearAccountCachedHosts(excludingUserId: excludingUserId)
+            if let active = self.activeHostID, removed.contains(active) {
+                self.stagedRelayV2Pairing = nil
+                self.activeHostID = nil
+            }
+            self.reloadHosts()
+        }
         #if DEBUG
         if let preview = LaunchPreview.current {
             switch preview {
@@ -362,8 +371,8 @@ final class AppState: ObservableObject {
         case .directConnect(let profile):
             openHost(profile.id)
             return true
-        case .autoPair(let existingProfile):
-            guard let saved = await accountManager.pairAndConnect(
+        case .directKnock(let existingProfile):
+            guard let saved = await accountManager.connectDirect(
                 device: item.device,
                 existingProfile: existingProfile,
                 hostStore: store
@@ -376,7 +385,7 @@ final class AppState: ObservableObject {
             pairingRevision += 1
             activeHostID = saved.id
             return true
-        case .notShareable, .offlineUnpaired:
+        case .unavailable:
             return false
         }
     }

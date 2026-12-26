@@ -264,15 +264,16 @@ public final class KeychainHostStore: @unchecked Sendable {
         return savedProfile
     }
 
-    /// Saves or updates a `HostProfile` obtained from zero-trust E2EE account device pairing.
-    /// When an existing local profile matches by explicit ID, `accountDeviceId`, `relayV2.hostId`,
-    /// or direct `origin`, it is updated in-place to preserve its original UUID and isolated
-    /// `WKWebsiteDataStore`.
+    /// Saves or updates a `HostProfile` obtained from same-account direct connect.
+    /// Only matches existing account-managed profiles so manually scanned local hosts are never
+    /// converted into account-cached credentials or removed on sign-out.
     @discardableResult
     public func upsertFromAccountPairing(
         payload: PairPeerSharePayload,
         accountDeviceId: String,
+        accountUserId: String? = nil,
         shareFingerprint: String? = nil,
+        fallbackRelayPin: String? = nil,
         existingProfileId: UUID? = nil,
         now: Date = Date()
     ) throws -> HostProfile {
@@ -281,25 +282,38 @@ public final class KeychainHostStore: @unchecked Sendable {
 
         var profiles = loadProfilesLocked()
         let normalizedOrigin = Origin.parse(payload.origin.trimmingCharacters(in: .whitespacesAndNewlines))?.address
+        let normalizedUserId = accountUserId?.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let belongsToSameAccount: (HostProfile) -> Bool = { profile in
+            guard profile.isAccountCachedCredential else { return false }
+            guard let normalizedUserId, !normalizedUserId.isEmpty,
+                  let owner = profile.accountUserId?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !owner.isEmpty else {
+                return true
+            }
+            return owner == normalizedUserId
+        }
 
         let matchedIndex: Int? = {
             if let existingProfileId,
-               let idx = profiles.firstIndex(where: { $0.id == existingProfileId }) {
+               let idx = profiles.firstIndex(where: { $0.id == existingProfileId && belongsToSameAccount($0) }) {
                 return idx
             }
-            if let idx = profiles.firstIndex(where: { $0.accountDeviceId == accountDeviceId }) {
+            if let idx = profiles.firstIndex(where: { $0.accountDeviceId == accountDeviceId && belongsToSameAccount($0) }) {
                 return idx
             }
             if let payloadHostId = payload.relayV2?.hostId.trimmingCharacters(in: .whitespacesAndNewlines),
                !payloadHostId.isEmpty,
-               let idx = profiles.firstIndex(where: { $0.relayV2?.hostId == payloadHostId }) {
+               let idx = profiles.firstIndex(where: {
+                   belongsToSameAccount($0) && $0.relayV2?.hostId == payloadHostId
+               }) {
                 return idx
             }
             if payload.relayV2 == nil, let normalizedOrigin,
                let idx = profiles.firstIndex(where: {
-                   $0.relayV2 == nil
+                   belongsToSameAccount($0)
+                       && $0.relayV2 == nil
                        && $0.origin == normalizedOrigin
-                       && ($0.accountDeviceId == nil || $0.accountDeviceId == accountDeviceId)
                }) {
                 return idx
             }
@@ -310,7 +324,9 @@ public final class KeychainHostStore: @unchecked Sendable {
         let (converted, token) = try payload.toHostProfile(
             existing: existing,
             accountDeviceId: accountDeviceId,
+            accountUserId: accountUserId,
             shareFingerprint: shareFingerprint,
+            fallbackRelayPin: fallbackRelayPin,
             now: now
         )
 
@@ -323,6 +339,32 @@ public final class KeychainHostStore: @unchecked Sendable {
         try saveTokenLocked(token, for: converted.id)
         try persistProfilesLocked(profiles)
         return converted
+    }
+
+    /// Clears all credentials automatically cached by an account sign-in (or belonging to other
+    /// accounts when `excludingUserId` is set), preserving manually scanned local hosts intact.
+    @discardableResult
+    public func clearAccountCachedHosts(excludingUserId: String? = nil) async -> [UUID] {
+        let removedIds: [UUID] = {
+            lock.lock()
+            defer { lock.unlock() }
+            let profiles = loadProfilesLocked()
+            if let excludingUserId {
+                return HostProfile.removingAccountCachedCredentials(
+                    from: profiles,
+                    excludingUserId: excludingUserId
+                ).removedIds
+            }
+            return HostProfile.removingAccountCachedCredentials(from: profiles).removedIds
+        }()
+        guard !removedIds.isEmpty else { return [] }
+
+        for targetId in removedIds {
+            try? await WKWebsiteDataStore.remove(forIdentifier: targetId)
+            try? clearToken(for: targetId)
+        }
+        try? removeProfileMetadata(ids: Set(removedIds))
+        return removedIds
     }
 
     @discardableResult

@@ -21,8 +21,8 @@ CodexHost 提供跨 Harness、跨 1:1 与群聊会话的统一交互卡片引擎
 
 ## 私有 Skill 与三路首轮轻提示
 
-- **私有 Skill 隔离**：Host 启动时幂等将 `codexhost-ui` Skill（v2，涵盖 `decide`、`render --mode spec`、`render --mode html`、积木清单、表达式语法、选型与单步 stdin 用法约束）写至 `<codexhostDataDir>/skills/codexhost-ui/SKILL.md`（默认 `~/.codexhost/skills/codexhost-ui/SKILL.md`），不写入全局 `~/.agents/skills/` 或 `~/.claude/skills/`，避免非托管外部终端误触。
-- **CLI 托管校验**：`codexhost ui decide|render|withdraw` 强制要求托管环境凭据（`CODEXHOST_THREAD_ID` 或原生 Codex `CODEX_THREAD_ID`、`CODEXHOST_RUNTIME_TOKEN`、`CODEXHOST_RUNTIME_ENDPOINT`），拒绝非托管调用。
+- **私有 Skill 隔离**：Host 启动时幂等将 `codexhost-ui` Skill（v3，涵盖 `decide`、`render --mode spec`、`render --mode html`、积木清单、表达式语法、选型、单步 stdin 用法约束以及“改版直接发新卡、保留旧卡供对照、不撤回旧卡”规则）写至 `<codexhostDataDir>/skills/codexhost-ui/SKILL.md`（默认 `~/.codexhost/skills/codexhost-ui/SKILL.md`），不写入全局 `~/.agents/skills/` 或 `~/.claude/skills/`，避免非托管外部终端误触。
+- **CLI 托管校验**：`codexhost ui decide|render` 强制要求托管环境凭据（`CODEXHOST_THREAD_ID` 或原生 Codex `CODEX_THREAD_ID`、`CODEXHOST_RUNTIME_TOKEN`、`CODEXHOST_RUNTIME_ENDPOINT`），拒绝非托管调用。
 - **首轮单句提示（UI 不可见）**：
   - **外部 Harness 1:1**：在首次真实 `turn.start` 动态前置单一 `<codexhost_skills>...</codexhost_skills>` 块（按当前会话门控收口 `codexhost-ui` 与可选 `codexhost-browser`）并记录 `{ offset, length, sha256 }` 到 `injectedTurnPrefixes`，回放时由 `withoutInjectedText` 自动剥离。不预填 `pendingInjectedText`（保持 prewarm 会话可回收），不修改 Antigravity `_meta.antigravity.systemPrompt.append`（保持 1× 计费）。
   - **官方 Codex 1:1**：通过原生 `developerInstructions` 合并写入单一 `<codexhost_skills>` 块，并在 `official-runtime-owner.ts` 校验放行 `<codexhost_skills>` 及老会话遗留的 `<codexhost_ui>` / `<codexhost_browser>` 块（含与 `<codexhost_role>` 组合）。
@@ -45,8 +45,8 @@ CodexHost 提供跨 Harness、跨 1:1 与群聊会话的统一交互卡片引擎
 
 ## 生命周期与唯一回传语义
 
-- **重启保留待决状态**：`UiCardsStore.initialize()` 不将重启前持久化的 `pending` 卡片标为 `expired`。仅当发起方主动撤回（`withdraw`）、所属 Thread 归档/删除或群聊房间被删除时，才将未决卡片转为 `expired`。
-- **折叠与只读回看**：`blocking` 卡片提交或跳过后原地收拢为 44px 单行结果条并卸载内部 iframe（`html`）；重新展开只读回看时，`spec` 卡片直接以 `submission.state` 锁定只读态渲染，`html` 卡片则向 `srcdoc` 注入 `submittedState`（缺省回退 `value`）与 `readonly: true`。`passive` 卡片拒绝提交（返回 `UI_CARD_INVALID_SUBMISSION`），不自动折叠。
-- **唯一投递保证**：`submit` 与 `dismiss` 在状态落盘后通过持久化 `markReceiptDelivered(cardId)` 抢占唯一投递权：
-  - 存在活跃 `--wait` 等待者时同步返回结果并跳过异步通道；
-  - 默认异步模式或 `--wait` 超时（默认 60s、上限 180s，超时 `exit 0` 返回 `status: "pending_async"`）后，1:1 会话通过 `DelegationMailbox`（`dedupeKey: "ui-card:<cardId>"`）投递结构化回执（`decide` 含选项与说明，`spec` 透传 `state`、`summary` 与可选 `action`，`html` 透传 `value` 与 `summary`）并唤醒目标会话，前端 `UiCardReceiptNotice` 将其渲染为单行轻回执（隐藏 `cardId` 与原始 JSON）；群聊房间则写回简洁的 `<标题> · <摘要>` 用户决策消息（引用发卡消息 `seq`）并定向唤醒发卡成员。
+- **重启保留待决状态**：`UiCardsStore.initialize()` 不将重启前持久化的 `pending` 卡片标为 `expired`。需要修订方案时直接发送新卡片，旧卡片保留供用户对照；`ui withdraw` CLI 命令已移除，内部兼容路由 `/v1/ui-cards/withdraw` 仍可将未决卡片标为 `status: "expired"`、`expiredReason: "withdrawn"`，所属 Thread 归档/删除或群聊房间被删除时也会通过内部生命周期钩子将未决卡片转为 `expired`。
+- **折叠与只读回看**：`blocking` 卡片提交或忽略后原地收拢为 44px 单行结果条并卸载内部 iframe（`html`）；重新展开回看时，决策卡（`decide`）始终保留完整的选项切换预览、对比模式切换与宽舞台/放大回看（同时固定标记已采纳方案），`spec` 卡片直接以 `submission.state` 锁定只读态渲染，`html` 卡片则向 `srcdoc` 注入 `submittedState`（缺省回退 `value`）与 `readonly: true`。`passive` 卡片拒绝提交（返回 `UI_CARD_INVALID_SUBMISSION`），不自动折叠。
+- **唯一投递与静默忽略保证**：
+  - `submit` 在状态落盘后通过持久化 `markReceiptDelivered(cardId)` 抢占唯一投递权：存在活跃 `--wait` 等待者时同步返回结果并跳过异步通道；默认异步模式或 `--wait` 超时（默认 60s、上限 180s，超时 `exit 0` 返回 `status: "pending_async"`）后，1:1 会话通过 `DelegationMailbox`（`dedupeKey: "ui-card:<cardId>"`）投递结构化回执（`decide` 含选项与说明，`spec` 透传 `state`、`summary` 与可选 `action`，`html` 透传 `value` 与 `summary`）并唤醒目标会话，前端兼容裸回执与 `[codexhost mailbox]` 包壳回执——若原位卡片已在当前聊天流渲染则静默隐藏回执气泡，否则由 `UiCardReceiptNotice` 渲染为单行轻回执；群聊房间则写回简洁的 `<标题> · <摘要>` 用户决策消息（引用发卡消息 `seq`）并定向唤醒发卡成员。
+  - `dismiss`（忽略）持久化 `dismissed` 状态并立即推送 `uiCardsChanged` 收起卡片与待决浮条；若存在实时 `--wait` 等待者则同步解除等待，否则保持完全静默——不向 1:1 邮箱投递、不向群聊写入消息、不唤醒 Agent。

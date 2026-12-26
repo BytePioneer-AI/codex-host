@@ -425,8 +425,6 @@ export const UiCardView = memo(function UiCardView({
       <Tag tone="success">{shellLabels.submittedReadonly}</Tag>
     ) : card.status === "dismissed" ? (
       <Tag tone="neutral">{shellLabels.dismissed}</Tag>
-    ) : card.status === "expired" ? (
-      <Tag tone="neutral">{shellLabels.expired}</Tag>
     ) : null;
 
   const renderCardBody = (inStage: boolean): ReactNode => {

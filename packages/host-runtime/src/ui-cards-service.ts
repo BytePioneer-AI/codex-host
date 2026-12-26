@@ -911,6 +911,11 @@ export class UiCardsService {
         return candidateCard;
       }
     }
+    // Dismissing/ignoring a card without a live `--wait` caller stays completely silent:
+    // never enqueue async Mailbox deliveries, never post group replies, never wake the Agent.
+    if (card.status === "dismissed") {
+      return card;
+    }
     const delivered = await this.#deliverAsyncReceipt(card);
     if (!delivered) {
       return card;

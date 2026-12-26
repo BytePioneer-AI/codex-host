@@ -1,6 +1,10 @@
-/** Pure parser for 1:1 `[codexhost ui-card receipt]` user-turn delivery envelopes. */
+/** Pure parser for 1:1 `[codexhost ui-card receipt]` user-turn delivery envelopes (bare or mailbox-wrapped). */
 
 export const UI_CARD_RECEIPT_HEADER = "[codexhost ui-card receipt]";
+const MAILBOX_ENVELOPE_HEADER =
+  "[codexhost mailbox] Messages sent to you while you were busy, oldest first:";
+const MAILBOX_SECTION_HEADER_PATTERN =
+  /^--- From .+, sent .+ ago(?: \(merged \d+ updates\))? ---$/u;
 
 export interface ParsedUiCardReceiptMessage {
   readonly cardId: string;
@@ -9,12 +13,7 @@ export interface ParsedUiCardReceiptMessage {
   readonly summary?: string | undefined;
 }
 
-/**
- * Parse a Host-generated 1:1 UI Card receipt envelope so UI surfaces can render
- * a compact human-readable notice without exposing internal IDs or raw JSON payloads.
- */
-export function parseUiCardReceiptMessage(text: string): ParsedUiCardReceiptMessage | null {
-  const normalized = text.replace(/\r\n/gu, "\n").trim();
+function parseBareUiCardReceiptMessage(normalized: string): ParsedUiCardReceiptMessage | null {
   if (!normalized.startsWith(`${UI_CARD_RECEIPT_HEADER}\n`)) return null;
 
   const fields = new Map<string, string>();
@@ -48,7 +47,12 @@ export function parseUiCardReceiptMessage(text: string): ParsedUiCardReceiptMess
       summary = reason;
     }
   }
-  if (status === "dismissed" && (summary === "Dismissed" || summary === "Dismissed: skipped")) {
+  if (
+    status === "dismissed" &&
+    (summary === "Dismissed" ||
+      summary === "Dismissed: skipped" ||
+      summary === "Dismissed: ignored")
+  ) {
     summary = undefined;
   }
 
@@ -58,4 +62,70 @@ export function parseUiCardReceiptMessage(text: string): ParsedUiCardReceiptMess
     status,
     ...(summary ? { summary } : {}),
   };
+}
+
+function extractMailboxSectionBodies(normalized: string): string[] | null {
+  if (!normalized.startsWith(`${MAILBOX_ENVELOPE_HEADER}\n`)) return null;
+  const lines = normalized.slice(MAILBOX_ENVELOPE_HEADER.length + 1).split("\n");
+  let index = 0;
+  while (index < lines.length && lines[index]!.trim() === "") {
+    index += 1;
+  }
+  if (index >= lines.length || !MAILBOX_SECTION_HEADER_PATTERN.test(lines[index]!)) {
+    return null;
+  }
+
+  const sections: string[] = [];
+  let currentLines: string[] = [];
+  for (; index < lines.length; index += 1) {
+    const line = lines[index]!;
+    if (MAILBOX_SECTION_HEADER_PATTERN.test(line)) {
+      if (currentLines.length > 0) {
+        const body = currentLines.join("\n").trim();
+        if (!body) return null;
+        sections.push(body);
+        currentLines = [];
+      }
+      continue;
+    }
+    currentLines.push(line);
+  }
+  const lastBody = currentLines.join("\n").trim();
+  if (!lastBody) return null;
+  sections.push(lastBody);
+  return sections.length > 0 ? sections : null;
+}
+
+/**
+ * Parse one or more Host-generated 1:1 UI Card receipt envelopes, whether delivered
+ * bare or wrapped inside a `[codexhost mailbox]` turn. Returns `null` if any section
+ * in a mailbox envelope is a non-receipt message so ordinary mail is never hidden.
+ */
+export function parseUiCardReceiptMessages(text: string): ParsedUiCardReceiptMessage[] | null {
+  const normalized = text.replace(/\r\n/gu, "\n").trim();
+  if (normalized.startsWith(`${UI_CARD_RECEIPT_HEADER}\n`)) {
+    const bare = parseBareUiCardReceiptMessage(normalized);
+    return bare ? [bare] : null;
+  }
+  if (normalized.startsWith(`${MAILBOX_ENVELOPE_HEADER}\n`)) {
+    const sections = extractMailboxSectionBodies(normalized);
+    if (!sections) return null;
+    const parsed: ParsedUiCardReceiptMessage[] = [];
+    for (const section of sections) {
+      const receipt = parseBareUiCardReceiptMessage(section);
+      if (!receipt) return null;
+      parsed.push(receipt);
+    }
+    return parsed.length > 0 ? parsed : null;
+  }
+  return null;
+}
+
+/**
+ * Parse a Host-generated 1:1 UI Card receipt envelope (bare or mailbox-wrapped) so UI
+ * surfaces can render a compact human-readable notice without exposing internal IDs or raw JSON.
+ */
+export function parseUiCardReceiptMessage(text: string): ParsedUiCardReceiptMessage | null {
+  const receipts = parseUiCardReceiptMessages(text);
+  return receipts?.[0] ?? null;
 }

@@ -47,7 +47,7 @@ describe("ui-cards private Skill", () => {
 
     const first = await ensureUiCardsSkill({ environment: env });
     expect(first.status).toBe("installed");
-    expect(first.version).toBe(2);
+    expect(first.version).toBe(3);
     expect(first.path).toBe(path.join(dataDir, "skills", "codexhost-ui", "SKILL.md"));
     expect(uiCardsSkillPath({ environment: env })).toBe(first.path);
 

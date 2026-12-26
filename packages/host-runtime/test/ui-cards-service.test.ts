@@ -243,6 +243,110 @@ describe("UiCardsService", () => {
     await store.close();
   });
 
+  it("keeps dismiss completely silent without async delivery when no waiter is active, while still resolving active --wait callers", async () => {
+    const dir = await makeTempDir();
+    const store = new MappingStore({ directory: path.join(dir, "store") });
+    await store.initialize();
+
+    const roomId = groupRoomIdSchema.parse(randomUUID());
+    const memberId = groupMemberIdSchema.parse(randomUUID());
+    const groupThreadId = hostThreadIdSchema.parse("thread-silent-group");
+
+    const changedEvents: Array<{ cardId?: string; threadId?: string; roomId?: string }> = [];
+    const mailboxCalls: Array<{ threadId: string; message: string; dedupeKey: string }> = [];
+    const postedDecisions: Array<Record<string, unknown>> = [];
+
+    const service = new UiCardsService({
+      store,
+      changed: (event) => changedEvents.push(event),
+      deliverThreadMailbox: async (input) => {
+        mailboxCalls.push(input);
+      },
+      resolveGroupContextForThread: async (tid) =>
+        tid === groupThreadId
+          ? {
+              roomId,
+              senderMemberId: memberId,
+              senderThreadId: groupThreadId,
+              senderName: "Reviewer",
+              senderHandle: "reviewer",
+            }
+          : null,
+      postGroupCardMessage: async () => ({ seq: 9 }),
+      postGroupDecisionMessage: async (input) => {
+        postedDecisions.push(input as unknown as Record<string, unknown>);
+      },
+    });
+
+    // 1. 1:1 blocking card dismissed with NO waiter -> silent (zero mailbox calls, changed event emitted).
+    const directCard = await service.createDecideCard({
+      threadId: "thread-silent-1",
+      title: "Silent 1:1 ignore",
+      options: [
+        { id: "a", label: "A", summary: "A", preview: { html: "<b>A</b>" } },
+        { id: "b", label: "B", summary: "B", preview: { html: "<b>B</b>" } },
+      ],
+    });
+    changedEvents.length = 0;
+    const dismissedDirect = await service.dismissCard(directCard.cardId);
+    expect(dismissedDirect.status).toBe("dismissed");
+    expect(dismissedDirect.receiptDeliveredAt).toBeUndefined();
+    expect(changedEvents).toEqual([{ cardId: directCard.cardId, threadId: "thread-silent-1" }]);
+    expect(mailboxCalls).toHaveLength(0);
+
+    // 2. Group blocking card dismissed with NO waiter -> silent (zero group decision posts).
+    const groupCard = await service.createDecideCard({
+      threadId: groupThreadId,
+      title: "Silent group ignore",
+      options: [
+        { id: "a", label: "A", summary: "A", preview: { html: "<b>A</b>" } },
+        { id: "b", label: "B", summary: "B", preview: { html: "<b>B</b>" } },
+      ],
+    });
+    changedEvents.length = 0;
+    const dismissedGroup = await service.dismissCard(groupCard.cardId);
+    expect(dismissedGroup.status).toBe("dismissed");
+    expect(changedEvents).toEqual([{ cardId: groupCard.cardId, roomId }]);
+    expect(postedDecisions).toHaveLength(0);
+
+    // 3. Blocking card dismissed WITH an active --wait waiter -> resolves waiter synchronously, zero async delivery.
+    const waitedCard = await service.createHtmlCard({
+      threadId: "thread-silent-wait",
+      title: "Wait ignore",
+      interactionMode: "blocking",
+      html: "<div>wait</div>",
+    });
+    const waitPromise = service.waitForCard(waitedCard.cardId, 30);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await service.dismissCard(waitedCard.cardId, "Ignored by user");
+    const waitResult = await waitPromise;
+    expect(waitResult.status).toBe("dismissed");
+    expect(waitResult.card.status).toBe("dismissed");
+    expect(waitResult.card.receiptDeliveredAt).toBeDefined();
+    expect(mailboxCalls).toHaveLength(0);
+
+    // 4. Blocking card submitted with NO waiter -> still delivers async receipt as usual.
+    const submittedCard = await service.createDecideCard({
+      threadId: "thread-silent-submit",
+      title: "Submit wakes agent",
+      options: [
+        { id: "a", label: "A", summary: "A", preview: { html: "<b>A</b>" } },
+        { id: "b", label: "B", summary: "B", preview: { html: "<b>B</b>" } },
+      ],
+    });
+    const submitted = await service.submitCard(submittedCard.cardId, {
+      kind: "decide",
+      selectedOptionId: "b",
+    });
+    expect(submitted.status).toBe("submitted");
+    expect(submitted.receiptDeliveredAt).toBeDefined();
+    expect(mailboxCalls).toHaveLength(1);
+    expect(mailboxCalls[0]!.threadId).toBe("thread-silent-submit");
+
+    service.close();
+    await store.close();
+  });
+
   it("attaches group cards with uiCardId, updates seq, and posts decision waking senderMemberId", async () => {
     const dir = await makeTempDir();
     const store = new MappingStore({ directory: path.join(dir, "store") });

@@ -111,14 +111,14 @@ mod tests {
     #[test]
     fn ui_dispatches_to_delegation_cli() {
         assert!(is_delegation_cli_command("ui"));
-        assert!(USAGE.contains("codexhost ui decide|render|withdraw ..."));
+        assert!(USAGE.contains("codexhost ui decide|render ..."));
         let cases: &[&[&str]] = &[
             &["ui", "--help"],
             &["ui", "decide", "--file", "-"],
             &[
                 "ui", "render", "--mode", "html", "--title", "Preview", "--file", "-",
             ],
-            &["ui", "withdraw", "card-1"],
+            &["ui", "render", "--mode", "spec", "--file", "-"],
         ];
         for raw_args in cases {
             let args = raw_args

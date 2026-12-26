@@ -423,6 +423,7 @@ describe("platform packagers", () => {
     expect(initialize).toContain("WizardDirValue");
     expect(initialize).toContain("'\\\\?\\'");
     expect(initialize).toContain("WizardForm.DirEdit.Text := Copy(Dir, 5, MaxInt)");
+    expect(initialize).toContain("Length(Dir) > 8");
     expect(initialize).toContain("WizardForm.DirEdit.Text := '\\\\' + Copy(Dir, 9, MaxInt)");
     expect(initialize).not.toMatch(
       /Exec|ExtractTemporaryFile|PrepareToInstall|prepare-install|WizardForm\.(?!DirEdit\.Text :=)/i,

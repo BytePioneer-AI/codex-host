@@ -46,6 +46,44 @@ describe("Session import title", () => {
     const long = sessionImportTitle("x".repeat(HARNESS_SESSION_IMPORT_TITLE_MAX_LENGTH + 50));
     expect(long).toHaveLength(HARNESS_SESSION_IMPORT_TITLE_MAX_LENGTH);
   });
+
+  it("strips leading CodexHost injected prompt blocks before extracting the title", () => {
+    const skills =
+      "<codexhost_skills>\nSession host: CodexHost.\n- codexhost-ui (/tmp/SKILL.md): UI cards.\n</codexhost_skills>";
+    const role =
+      '<codexhost_role slug="reviewer" name="Reviewer">\nReview diffs.\n</codexhost_role>';
+    const legacyUi = "<codexhost_ui>\nlegacy ui\n</codexhost_ui>";
+    const legacyBrowser = "<codexhost_browser>\nlegacy browser\n</codexhost_browser>";
+
+    expect(sessionImportTitle(`${skills}\n\nFix login timeout`)).toBe("Fix login timeout");
+    expect(sessionImportTitle(`  ${role}\n\n${skills}\n\nCheck this PR  `)).toBe("Check this PR");
+    expect(sessionImportTitle(`${legacyUi}\n\n${legacyBrowser}\n\nOpen settings`)).toBe(
+      "Open settings",
+    );
+    // Keep user text that mentions host tags inside the prompt body.
+    expect(
+      sessionImportTitle(
+        `${skills}\n\nFix <codexhost_skills>...</codexhost_skills> leaking into titles`,
+      ),
+    ).toBe("Fix <codexhost_skills>...</codexhost_skills> leaking into titles");
+    expect(sessionImportTitle("Discuss <codexhost_skills> behavior")).toBe(
+      "Discuss <codexhost_skills> behavior",
+    );
+
+    // Block-only and truncated leading previews degrade to null rather than leaking raw tags.
+    for (const value of [
+      skills,
+      `  ${role}\n\n${skills}\n `,
+      "<codexhost_skills>",
+      "<codexhost_ui>",
+      "<codexhost_skills>\nSession host: CodexHost. Truncated preview",
+      '<codexhost_role slug="reviewer" name="Reviewer">\nTruncated role',
+      '<codexhost_role slug="truncated',
+      '<codexhost_group room="Dev" you="Bob">\n<messages></messages>\n</codexhost_group>',
+    ]) {
+      expect(sessionImportTitle(value)).toBeNull();
+    }
+  });
 });
 
 describe("Session import candidate", () => {

@@ -71,6 +71,7 @@ export function PinSessionRowButton(props: SessionRowActionProps<PinSessionInjec
       label={t(pinned ? "actions.unpin" : "actions.pin")}
       side="bottom"
       align="end"
+      portal
       delayMs={500}
     >
       <button

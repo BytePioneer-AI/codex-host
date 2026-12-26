@@ -981,6 +981,10 @@
     }
   }
 
+  :global([data-phone-drawer]) .sessionRow .quickActions {
+    display: none;
+  }
+
   .sessionRow .rowActions {
     opacity: 0;
     transition: opacity var(--dsw-duration-fast) var(--dsw-ease-out);

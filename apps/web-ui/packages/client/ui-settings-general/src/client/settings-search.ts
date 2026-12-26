@@ -1,3 +1,4 @@
+import type { SettingsKey } from "./locales.ts";
 import type { SettingsSectionRow } from "./shell-contract.ts";
 
 export interface SettingsNavGroupBucket {
@@ -6,8 +7,17 @@ export interface SettingsNavGroupBucket {
   readonly rows: readonly SettingsSectionRow[];
 }
 
-/** Bilingual search keywords for the built-in Appearance settings section. */
-export const APPEARANCE_SECTION_KEYWORDS: readonly string[] = [
+/** Existing i18n keys plus dedicated search-keyword key indexed for the Appearance section. */
+export const APPEARANCE_KEYWORD_KEYS: readonly SettingsKey[] = [
+  "appearance.description",
+  "appearance.languageAndTheme",
+  "appearance.typographyAndZoom",
+  "appearance.sidebarAndSessions",
+  "appearance.searchKeywords",
+];
+
+/** English fallback search keywords for the built-in Appearance settings section. */
+export const APPEARANCE_ENGLISH_KEYWORDS: readonly string[] = [
   "appearance",
   "theme",
   "dark",
@@ -31,33 +41,21 @@ export const APPEARANCE_SECTION_KEYWORDS: readonly string[] = [
   "thread tree",
   "navigation",
   "group chat",
-  "外观",
-  "显示",
-  "主题",
-  "深色",
-  "暗色",
-  "浅色",
-  "配色",
-  "强调色",
-  "语言",
-  "中文",
-  "英文",
-  "壁纸",
-  "背景",
-  "背景图片",
-  "字号",
-  "字体",
-  "排版",
-  "缩放",
-  "侧栏",
-  "侧边栏",
-  "布局",
-  "会话列表",
-  "导航",
 ];
 
-/** Bilingual search keywords for the built-in General settings section. */
-export const GENERAL_SECTION_KEYWORDS: readonly string[] = [
+/** Existing i18n keys plus dedicated search-keyword key indexed for the General section. */
+export const GENERAL_KEYWORD_KEYS: readonly SettingsKey[] = [
+  "general.description",
+  "general.appAndNotifications",
+  "general.interaction",
+  "general.advanced",
+  "developerTools.title",
+  "developerTools.description",
+  "general.searchKeywords",
+];
+
+/** English fallback search keywords for the built-in General settings section. */
+export const GENERAL_ENGLISH_KEYWORDS: readonly string[] = [
   "general",
   "notification",
   "notifications",
@@ -94,31 +92,68 @@ export const GENERAL_SECTION_KEYWORDS: readonly string[] = [
   "folder",
   "advanced",
   "interaction",
-  "通用",
-  "通知",
-  "推送",
-  "提醒",
-  "提示音",
-  "菜单栏",
-  "托盘",
-  "快捷键",
-  "热键",
-  "键盘",
-  "开发者",
-  "代码视图",
-  "链接",
-  "浏览器",
-  "搜索引擎",
-  "回车",
-  "发送",
-  "粘贴",
-  "建议",
-  "语音",
-  "麦克风",
-  "工作区",
-  "默认目录",
-  "高级",
 ];
+
+/**
+ * Split a comma/semicolon/newline-separated keyword string (or natural-language
+ * clause list) into trimmed non-empty search terms.
+ */
+export function splitSearchKeywords(raw: string): readonly string[] {
+  return raw
+    .split(/[,，、;；\n]+/u)
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+}
+
+/**
+ * Build deduplicated search keywords from active-locale i18n keys combined with
+ * English fallback terms. Unresolved keys (where `translate(key) === key`) are skipped.
+ */
+export function buildLocalizedSearchKeywords<K extends string>(
+  translate: (key: K) => string,
+  keys: readonly K[],
+  englishFallback: readonly string[],
+): readonly string[] {
+  const seen = new Set<string>();
+  const keywords: string[] = [];
+  const push = (value: string) => {
+    const trimmed = value.trim();
+    if (trimmed === "") return;
+    const folded = trimmed.toLowerCase();
+    if (seen.has(folded)) return;
+    seen.add(folded);
+    keywords.push(trimmed);
+  };
+  for (const key of keys) {
+    const translated = translate(key);
+    if (!translated || translated === key) continue;
+    for (const part of splitSearchKeywords(translated)) {
+      push(part);
+    }
+  }
+  for (const fallback of englishFallback) {
+    push(fallback);
+  }
+  return keywords;
+}
+
+/** Resolve active-locale plus English-fallback keywords for the Appearance section. */
+export function buildAppearanceSectionKeywords(
+  translate: (key: SettingsKey) => string,
+): readonly string[] {
+  return buildLocalizedSearchKeywords(
+    translate,
+    APPEARANCE_KEYWORD_KEYS,
+    APPEARANCE_ENGLISH_KEYWORDS,
+  );
+}
+
+/** Resolve active-locale plus English-fallback keywords for the General section. */
+export function buildGeneralSectionKeywords(
+  translate: (key: SettingsKey) => string,
+): readonly string[] {
+  return buildLocalizedSearchKeywords(translate, GENERAL_KEYWORD_KEYS, GENERAL_ENGLISH_KEYWORDS);
+}
 
 /** Split a raw settings search query into lowercase non-empty tokens. */
 export function tokenizeSettingsQuery(query: string): readonly string[] {

@@ -1,7 +1,25 @@
 import type { ImportLocaleKey } from "./locales.ts";
 
-/** Bilingual search keywords for the Remote Access (`codexhost-connect-devices`) settings section. */
-export const CONNECT_DEVICES_SECTION_KEYWORDS: readonly string[] = [
+/** Existing i18n keys plus dedicated search-keyword key indexed for Remote Access. */
+export const CONNECT_DEVICES_KEYWORD_KEYS: readonly ImportLocaleKey[] = [
+  "remoteAccess",
+  "discovery.remoteHosts",
+  "computerSwitcher.relaySaved",
+  "connectDevices.pageDescription",
+  "connectDevices.tabPeers",
+  "connectDevices.tabShare",
+  "connectDevices.mobile.title",
+  "connectDevices.qrLabel",
+  "connectDevices.relay.title",
+  "connectDevices.selfRelay.title",
+  "connectDevices.tokenTitle",
+  "connectDevices.remote.tunnelTitle",
+  "remotePeers.title",
+  "settings.searchKeywords.connectDevices",
+];
+
+/** English fallback search keywords for the Remote Access (`codexhost-connect-devices`) settings section. */
+export const CONNECT_DEVICES_ENGLISH_KEYWORDS: readonly string[] = [
   "remote",
   "remote access",
   "connect",
@@ -27,26 +45,25 @@ export const CONNECT_DEVICES_SECTION_KEYWORDS: readonly string[] = [
   "token",
   "pair",
   "pairing",
-  "远程",
-  "远程访问",
-  "连接",
-  "设备",
-  "手机",
-  "扫码",
-  "二维码",
-  "局域网",
-  "中转",
-  "隧道",
-  "代理",
-  "反向代理",
-  "令牌",
-  "配对",
-  "互联",
-  "远程主机",
 ];
 
-/** Bilingual search keywords for the Account & Sync (`codexhost-account-sync`) settings section. */
-export const ACCOUNT_SYNC_SECTION_KEYWORDS: readonly string[] = [
+/** Existing i18n keys plus dedicated search-keyword key indexed for Account & Sync. */
+export const ACCOUNT_SYNC_KEYWORD_KEYS: readonly ImportLocaleKey[] = [
+  "accountSync.pageDescription",
+  "accountSync.cloudServicesGroup",
+  "accountSync.syncGroup",
+  "accountSync.domainRoles",
+  "accountSync.storageTitle",
+  "accountSync.signIn",
+  "accountSync.signOut",
+  "accountSync.deleteTitle",
+  "account.devices.title",
+  "account.devices.description",
+  "settings.searchKeywords.accountSync",
+];
+
+/** English fallback search keywords for the Account & Sync (`codexhost-account-sync`) settings section. */
+export const ACCOUNT_SYNC_ENGLISH_KEYWORDS: readonly string[] = [
   "account",
   "sync",
   "cloud",
@@ -61,19 +78,6 @@ export const ACCOUNT_SYNC_SECTION_KEYWORDS: readonly string[] = [
   "backup",
   "roles",
   "storage",
-  "账号",
-  "账户",
-  "同步",
-  "云同步",
-  "云服务",
-  "配置同步",
-  "登录",
-  "退出",
-  "设备",
-  "互联",
-  "备份",
-  "角色",
-  "注销",
 ];
 
 export interface HostSettingsPageSpec {
@@ -83,10 +87,11 @@ export interface HostSettingsPageSpec {
   readonly group: string;
   readonly icon: string;
   readonly hasUpdateBadge?: boolean;
-  readonly keywords: readonly string[];
+  readonly keywordKeys: readonly ImportLocaleKey[];
+  readonly englishKeywords: readonly string[];
 }
 
-/** Console settings pages shown in Web settings, grouped and ordered with dedicated icons and search keywords. */
+/** Console settings pages shown in Web settings, grouped and ordered with dedicated icons and i18n search keywords. */
 export const HOST_SETTINGS_PAGE_SPECS: readonly HostSettingsPageSpec[] = [
   {
     pageId: "connections",
@@ -94,7 +99,12 @@ export const HOST_SETTINGS_PAGE_SPECS: readonly HostSettingsPageSpec[] = [
     order: 10,
     group: "agents",
     icon: "agents",
-    keywords: [
+    keywordKeys: [
+      "discovery.agents",
+      "discovery.selectModel",
+      "settings.searchKeywords.connections",
+    ],
+    englishKeywords: [
       "agent",
       "agents",
       "harness",
@@ -120,19 +130,6 @@ export const HOST_SETTINGS_PAGE_SPECS: readonly HostSettingsPageSpec[] = [
       "path",
       "executable",
       "connection",
-      "引擎",
-      "代理",
-      "环境变量",
-      "模型",
-      "提供商",
-      "权限",
-      "沙箱",
-      "审批",
-      "启动",
-      "安装",
-      "路径",
-      "命令行",
-      "连接",
     ],
   },
   {
@@ -141,7 +138,13 @@ export const HOST_SETTINGS_PAGE_SPECS: readonly HostSettingsPageSpec[] = [
     order: 11,
     group: "agents",
     icon: "delegation",
-    keywords: [
+    keywordKeys: [
+      "discovery.agents",
+      "discovery.defaultThinking",
+      "discovery.selectModel",
+      "settings.searchKeywords.delegation",
+    ],
+    englishKeywords: [
       "delegation",
       "delegate",
       "multi-agent",
@@ -154,14 +157,6 @@ export const HOST_SETTINGS_PAGE_SPECS: readonly HostSettingsPageSpec[] = [
       "fast",
       "handoff",
       "routing",
-      "多agent",
-      "协作",
-      "委派",
-      "子代理",
-      "默认模型",
-      "思考",
-      "推理",
-      "路由",
     ],
   },
   {
@@ -170,7 +165,14 @@ export const HOST_SETTINGS_PAGE_SPECS: readonly HostSettingsPageSpec[] = [
     order: 12,
     group: "agents",
     icon: "accounts",
-    keywords: [
+    keywordKeys: [
+      "opsStrip.popoverTitle",
+      "opsStrip.balance",
+      "usage.quota",
+      "usage.resetCredits.short",
+      "settings.searchKeywords.accounts",
+    ],
+    englishKeywords: [
       "account",
       "accounts",
       "quota",
@@ -189,21 +191,6 @@ export const HOST_SETTINGS_PAGE_SPECS: readonly HostSettingsPageSpec[] = [
       "credential",
       "provider",
       "permission",
-      "账号",
-      "账户",
-      "额度",
-      "配额",
-      "限额",
-      "余额",
-      "套餐",
-      "订阅",
-      "计费",
-      "登录",
-      "授权",
-      "凭据",
-      "密钥",
-      "权限",
-      "重置卡",
     ],
   },
   {
@@ -212,7 +199,15 @@ export const HOST_SETTINGS_PAGE_SPECS: readonly HostSettingsPageSpec[] = [
     order: 13,
     group: "agents",
     icon: "usage",
-    keywords: [
+    keywordKeys: [
+      "usage.details",
+      "usage.cost",
+      "usage.quota",
+      "usage.tokens.total",
+      "usage.group.plan",
+      "settings.searchKeywords.usage",
+    ],
+    englishKeywords: [
       "usage",
       "statistics",
       "stats",
@@ -225,16 +220,6 @@ export const HOST_SETTINGS_PAGE_SPECS: readonly HostSettingsPageSpec[] = [
       "analytics",
       "billing",
       "model",
-      "用量",
-      "统计",
-      "消耗",
-      "花费",
-      "费用",
-      "额度",
-      "配额",
-      "账单",
-      "图表",
-      "模型",
     ],
   },
   {
@@ -243,7 +228,8 @@ export const HOST_SETTINGS_PAGE_SPECS: readonly HostSettingsPageSpec[] = [
     order: 14,
     group: "agents",
     icon: "resources",
-    keywords: [
+    keywordKeys: ["createWorkspace.title", "settings.searchKeywords.resources"],
+    englishKeywords: [
       "resource",
       "resources",
       "memory",
@@ -261,19 +247,6 @@ export const HOST_SETTINGS_PAGE_SPECS: readonly HostSettingsPageSpec[] = [
       "clean",
       "cleanup",
       "session",
-      "资源",
-      "内存",
-      "空闲",
-      "释放",
-      "后台",
-      "进程",
-      "工作区",
-      "工作树",
-      "存储",
-      "目录",
-      "磁盘",
-      "缓存",
-      "清理",
     ],
   },
   {
@@ -283,7 +256,12 @@ export const HOST_SETTINGS_PAGE_SPECS: readonly HostSettingsPageSpec[] = [
     group: "system",
     icon: "updates",
     hasUpdateBadge: true,
-    keywords: [
+    keywordKeys: [
+      "opsStrip.cliSectionTitle",
+      "opsStrip.cliRefresh",
+      "settings.searchKeywords.updates",
+    ],
+    englishKeywords: [
       "update",
       "updates",
       "upgrade",
@@ -297,16 +275,6 @@ export const HOST_SETTINGS_PAGE_SPECS: readonly HostSettingsPageSpec[] = [
       "download",
       "install",
       "restart",
-      "更新",
-      "升级",
-      "版本",
-      "更新日志",
-      "发布说明",
-      "预览版",
-      "测试版",
-      "检查更新",
-      "下载",
-      "安装",
     ],
   },
   {
@@ -315,7 +283,8 @@ export const HOST_SETTINGS_PAGE_SPECS: readonly HostSettingsPageSpec[] = [
     order: 31,
     group: "system",
     icon: "about",
-    keywords: [
+    keywordKeys: ["settings.searchKeywords.about"],
+    englishKeywords: [
       "about",
       "version",
       "info",
@@ -329,16 +298,6 @@ export const HOST_SETTINGS_PAGE_SPECS: readonly HostSettingsPageSpec[] = [
       "feedback",
       "help",
       "console",
-      "关于",
-      "版本",
-      "开源",
-      "协议",
-      "贡献者",
-      "文档",
-      "反馈",
-      "帮助",
-      "问题",
-      "控制台",
     ],
   },
   {
@@ -347,20 +306,72 @@ export const HOST_SETTINGS_PAGE_SPECS: readonly HostSettingsPageSpec[] = [
     order: 32,
     group: "system",
     icon: "sponsor",
-    keywords: [
-      "sponsor",
-      "donate",
-      "donation",
-      "support",
-      "tip",
-      "coffee",
-      "funding",
-      "赞助",
-      "打赏",
-      "捐赠",
-      "支持",
-      "请喝咖啡",
-      "资助",
-    ],
+    keywordKeys: ["settings.searchKeywords.sponsor"],
+    englishKeywords: ["sponsor", "donate", "donation", "support", "tip", "coffee", "funding"],
   },
 ];
+
+function splitKeywordString(raw: string): readonly string[] {
+  return raw
+    .split(/[,，、;；\n]+/u)
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+}
+
+function buildLocalizedKeywords(
+  translate: (key: ImportLocaleKey) => string,
+  keys: readonly ImportLocaleKey[],
+  englishFallback: readonly string[],
+): readonly string[] {
+  const seen = new Set<string>();
+  const keywords: string[] = [];
+  const push = (value: string) => {
+    const trimmed = value.trim();
+    if (trimmed === "") return;
+    const folded = trimmed.toLowerCase();
+    if (seen.has(folded)) return;
+    seen.add(folded);
+    keywords.push(trimmed);
+  };
+  for (const key of keys) {
+    const translated = translate(key);
+    if (!translated || translated === key) continue;
+    for (const part of splitKeywordString(translated)) {
+      push(part);
+    }
+  }
+  for (const fallback of englishFallback) {
+    push(fallback);
+  }
+  return keywords;
+}
+
+/** Resolve active-locale plus English-fallback keywords for Remote Access (`codexhost-connect-devices`). */
+export function buildConnectDevicesSectionKeywords(
+  translate: (key: ImportLocaleKey) => string,
+): readonly string[] {
+  return buildLocalizedKeywords(
+    translate,
+    CONNECT_DEVICES_KEYWORD_KEYS,
+    CONNECT_DEVICES_ENGLISH_KEYWORDS,
+  );
+}
+
+/** Resolve active-locale plus English-fallback keywords for Account & Sync (`codexhost-account-sync`). */
+export function buildAccountSyncSectionKeywords(
+  translate: (key: ImportLocaleKey) => string,
+): readonly string[] {
+  return buildLocalizedKeywords(
+    translate,
+    ACCOUNT_SYNC_KEYWORD_KEYS,
+    ACCOUNT_SYNC_ENGLISH_KEYWORDS,
+  );
+}
+
+/** Resolve active-locale plus English-fallback keywords for a console-backed Host settings page. */
+export function buildHostSettingsPageKeywords(
+  spec: HostSettingsPageSpec,
+  translate: (key: ImportLocaleKey) => string,
+): readonly string[] {
+  return buildLocalizedKeywords(translate, spec.keywordKeys, spec.englishKeywords);
+}

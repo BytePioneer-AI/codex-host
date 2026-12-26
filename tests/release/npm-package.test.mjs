@@ -18,6 +18,7 @@ import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 
 import {
+  DESKTOP_SHELL_ICON_FILES,
   buildDesktopShellRuntimeManifest,
   loadElectronRuntimeConfig,
 } from "../../scripts/release/electron-runtime.mjs";
@@ -1450,11 +1451,7 @@ describe("npm package release", () => {
           "preload/extension-window-preload.cjs",
           "ui/loading.html",
           "ui/onboarding.html",
-          "icons/AppIcon.icns",
-          "icons/dock.png",
-          "icons/icon.ico",
-          "icons/tray-macos.png",
-          "icons/tray.png",
+          ...DESKTOP_SHELL_ICON_FILES.map((iconFile) => `icons/${iconFile}`),
         ]) {
           const full = path.join(shellDir, ...relative.split("/"));
           await mkdir(path.dirname(full), { recursive: true });

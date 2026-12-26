@@ -12,6 +12,13 @@
   "accentColor.purple": "紫色",
   "accentColor.title": "强调色",
   "accentColor.yellow": "黄色",
+  "appIcon.ariaLabel": "应用图标",
+  "appIcon.description": "同步侧边栏、标签页、程序坞与菜单栏",
+  "appIcon.obsidian": "经典墨黑",
+  "appIcon.otterMidnight": "暗夜水獭",
+  "appIcon.otterWave": "深海水獭",
+  "appIcon.otterWhite": "霜白水獭",
+  "appIcon.title": "应用图标",
   "appearance.dark": "深色",
   "appearance.light": "浅色",
   "appearance.system": "跟随系统",
@@ -43,5 +50,11 @@
   "fonts.uiAriaLabel": "界面字体",
   "fonts.uiLabel": "界面",
   "fonts.unsupported": "当前浏览器不支持自动枚举，可直接输入字体名",
-  "fonts.useCustom": "使用“{font}”"
+  "fonts.useCustom": "使用“{font}”",
+  "menuBarIcon.ariaLabel": "菜单栏图标",
+  "menuBarIcon.description": "仅用于 macOS 顶部菜单栏，经典墨黑会随壁纸反色，也可选彩色水獭",
+  "menuBarIcon.follow": "跟随应用图标",
+  "menuBarIcon.obsidian": "经典墨黑",
+  "menuBarIcon.otter": "水獭",
+  "menuBarIcon.title": "菜单栏图标"
 }

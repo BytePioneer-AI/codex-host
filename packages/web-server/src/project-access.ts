@@ -246,8 +246,9 @@ export class ProjectAccess {
   }
 
   private event(frame: Record<string, unknown>, seen: Set<string>): unknown {
-    if (frame.type === "ready" || frame.type === "cancel") return frame;
-    if (frame.type === "waterfall") return this.includes(frame.agentId) ? frame : undefined;
+    // EventHub scopes requests and their cancellations to the same subscribers.
+    if (frame.type === "ready" || frame.type === "cancel" || frame.type === "waterfall")
+      return frame;
     if (frame.type !== "emit" || !Array.isArray(frame.args)) return;
     const [first, second] = frame.args;
     const visible = (id: unknown) => {
@@ -294,6 +295,7 @@ export class ProjectAccess {
     const seen = endpoint === "$events" ? this.sessionIds() : undefined;
     return {
       ...sink,
+      acceptsWaterfall: (agentId) => this.includes(agentId),
       get closed() {
         return sink.closed;
       },

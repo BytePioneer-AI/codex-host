@@ -215,6 +215,8 @@ export class RpcRegistry {
 /** One logical stream as seen by an endpoint handler. */
 export interface StreamSink {
   readonly id: string;
+  /** Limit approval requests, including replay when a client reconnects. */
+  readonly acceptsWaterfall?: (agentId: string) => boolean;
   /** Set by the accepted physical connection, never by a logical open payload. */
   readonly relay?: boolean;
   /** True only when the accepted physical connection authenticated as a local session. */
@@ -524,6 +526,7 @@ export class StreamRegistry {
 }
 
 interface PendingWaterfall {
+  recipients: WeakSet<StreamSink>;
   event: string;
   eventId: string;
   agentId: string;
@@ -585,7 +588,7 @@ export class EventHub {
       host: { home: this.home },
       ...(this.stateVector === undefined ? {} : { stateVector: this.stateVector.snapshot() }),
     });
-    for (const waterfall of this.pending.values()) sink.push(this.frameOf(waterfall));
+    for (const waterfall of this.pending.values()) this.deliver(waterfall, sink);
   };
 
   emit(event: string, ...args: unknown[]): void {
@@ -607,14 +610,17 @@ export class EventHub {
     if (keys.length > 0) this.stateVector.bumpMany(keys);
   }
 
-  private frameOf(waterfall: PendingWaterfall): unknown {
-    return {
+  private deliver(waterfall: PendingWaterfall, sink: StreamSink): void {
+    if (sink.acceptsWaterfall?.(waterfall.agentId) === false) return;
+    // Remember delivery across membership changes without retaining closed connections.
+    waterfall.recipients.add(sink);
+    sink.push({
       type: "waterfall",
       event: waterfall.event,
       eventId: waterfall.eventId,
       agentId: waterfall.agentId,
       request: waterfall.request,
-    };
+    });
   }
 
   /**
@@ -629,6 +635,7 @@ export class EventHub {
     const eventId = randomUUID();
     const completion = Promise.withResolvers<unknown>();
     const waterfall: PendingWaterfall = {
+      recipients: new WeakSet(),
       event,
       eventId,
       agentId,
@@ -639,12 +646,12 @@ export class EventHub {
     };
     this.pending.set(eventId, waterfall);
     this.stateVector?.bump("permissionsRev");
-    const frame = this.frameOf(waterfall);
-    for (const sink of this.sinks.values()) sink.push(frame);
+    for (const sink of this.sinks.values()) this.deliver(waterfall, sink);
     const cancel = (): void => {
       if (!this.pending.delete(eventId)) return;
       this.stateVector?.bump("permissionsRev");
-      for (const sink of this.sinks.values()) sink.push({ type: "cancel", eventId });
+      for (const sink of this.sinks.values())
+        if (waterfall.recipients.has(sink)) sink.push({ type: "cancel", eventId });
       completion.reject(new Error("cancelled"));
     };
     return { result: completion.promise, cancel, eventId };
@@ -669,7 +676,8 @@ export class EventHub {
     this.pending.delete(waterfall.eventId);
     this.stateVector?.bump("permissionsRev");
     for (const [clientId, sink] of this.sinks) {
-      if (clientId !== value.clientId) sink.push({ type: "cancel", eventId: waterfall.eventId });
+      if (clientId !== value.clientId && waterfall.recipients.has(sink))
+        sink.push({ type: "cancel", eventId: waterfall.eventId });
     }
     if (outcome?.kind === "rejected")
       waterfall.reject(

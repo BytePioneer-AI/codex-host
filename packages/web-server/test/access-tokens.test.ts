@@ -17,7 +17,7 @@ import {
   RequestTrust,
 } from "../src/request-trust.ts";
 import { DataDir } from "../src/store.ts";
-import { RpcRegistry } from "../src/transport.ts";
+import { EventHub, RpcRegistry } from "../src/transport.ts";
 import { Workspaces } from "../src/workspaces.ts";
 
 function dataDir(t: TestContext): DataDir {
@@ -117,6 +117,54 @@ it("delivers removal only for sessions visible to the project subscription", (t)
     events.push(removed(id));
   }
   assert.deepEqual(frames, [added, removed("initial"), removed("later")]);
+});
+
+it("only cancels approval requests delivered to the shared project", async (t) => {
+  const data = dataDir(t);
+  const workspaces = new Workspaces(data, data.root);
+  const { workspaceId } = workspaces.attachSession("member", undefined, data.root);
+  const project = new ProjectAccess(workspaces, workspaceId);
+  const hub = new EventHub(data.root);
+  const frames: unknown[] = [];
+  const pending = hub.invoke("approval", "member", {});
+  const privatePending = hub.invoke("approval", "other", {});
+  hub.handler(
+    {},
+    project.stream(
+      "$events",
+      {},
+      {
+        id: "guest",
+        closed: false,
+        push: (frame) => frames.push(frame),
+        end() {},
+        fail: assert.fail,
+        onClose() {},
+      },
+    ),
+  );
+  const live = hub.invoke("approval", "member", {});
+  const privateLive = hub.invoke("approval", "other", {});
+  for (const request of [pending, privatePending]) {
+    hub.settle({ eventId: request.eventId, clientId: "owner", outcome: { kind: "resolved" } });
+    await request.result;
+  }
+  for (const request of [live, privateLive]) {
+    request.cancel();
+    await assert.rejects(request.result, /cancelled/u);
+  }
+  assert.deepEqual(
+    frames.slice(1).map((frame) => {
+      const { type, eventId } = frame as { type: string; eventId: string };
+      return [type, eventId];
+    }),
+    [
+      ["waterfall", pending.eventId],
+      ["waterfall", live.eventId],
+      ["cancel", pending.eventId],
+      ["cancel", live.eventId],
+    ],
+  );
 });
 
 it("keeps the existing local token and tightens its file", (t) => {

@@ -25,6 +25,7 @@ import { executeTolerantCheck } from "../src/sidebar-browser-checkable.ts";
 import { SidebarBrowserCollabController } from "../src/sidebar-browser-collab.ts";
 import { SidebarBrowserTabControlState } from "../src/sidebar-browser-control-state.ts";
 import { SidebarBrowserDialogManager } from "../src/sidebar-browser-dialog.ts";
+import { captureTabScreenshotViaCdp } from "../src/sidebar-browser-popup.ts";
 import {
   DEFAULT_SANDBOX_ACTION_TIMEOUT_MS,
   executeInBrowserSandbox,
@@ -1720,5 +1721,124 @@ describe("SidebarBrowser Wave 4A backend improvements", () => {
     } finally {
       await tab.close();
     }
+  });
+
+  it("filters wait.for=text by visibility only when waiting for visible state", async () => {
+    const events: string[] = [];
+    const createFakeLocator = (path: string) => ({
+      filter(opts?: { visible?: boolean }) {
+        return createFakeLocator(`${path}.filter(${JSON.stringify(opts)})`);
+      },
+      first() {
+        return createFakeLocator(`${path}.first()`);
+      },
+      async waitFor(opts?: { state?: string }) {
+        events.push(`${path}.waitFor(${opts?.state ?? "undefined"})`);
+      },
+    });
+    const fakePage = {
+      getByText(text: string) {
+        return createFakeLocator(`getByText(${text})`);
+      },
+    };
+    const { tab } = createFakeTab({ collabTab: true });
+    const session = await tab.beginAgentRun({ threadId: "t-wait-text", agentLabel: "Agent" });
+    try {
+      await executeSidebarBrowserStep({
+        tab,
+        page: fakePage as never,
+        step: { action: "wait", for: "text", text: "Ready" },
+        session,
+        timeoutMs: 3_000,
+        assertActive: () => undefined,
+        createActionError: (msg) => new Error(msg),
+      });
+      await executeSidebarBrowserStep({
+        tab,
+        page: fakePage as never,
+        step: { action: "wait", for: "text", text: "Loading", state: "hidden" },
+        session,
+        timeoutMs: 3_000,
+        assertActive: () => undefined,
+        createActionError: (msg) => new Error(msg),
+      });
+      await executeSidebarBrowserStep({
+        tab,
+        page: fakePage as never,
+        step: { action: "wait", for: "text", text: "Toast", state: "detached" },
+        session,
+        timeoutMs: 3_000,
+        assertActive: () => undefined,
+        createActionError: (msg) => new Error(msg),
+      });
+      await executeSidebarBrowserStep({
+        tab,
+        page: fakePage as never,
+        step: { action: "wait", for: "text", text: "Mounted", state: "attached" },
+        session,
+        timeoutMs: 3_000,
+        assertActive: () => undefined,
+        createActionError: (msg) => new Error(msg),
+      });
+      assert.deepEqual(events, [
+        'getByText(Ready).filter({"visible":true}).first().waitFor(visible)',
+        "getByText(Loading).first().waitFor(hidden)",
+        "getByText(Toast).first().waitFor(detached)",
+        "getByText(Mounted).first().waitFor(attached)",
+      ]);
+    } finally {
+      session.finish();
+      await tab.close();
+    }
+  });
+
+  it("omits captureBeyondViewport for viewport screenshots while preserving it for fullPage", async () => {
+    const cdpCalls: Array<{ command: string; params?: Record<string, unknown> }> = [];
+    const fakeCdp = {
+      send: async (command: string, params?: Record<string, unknown>) => {
+        cdpCalls.push({ command, ...(params === undefined ? {} : { params }) });
+        if (command === "Page.getLayoutMetrics") {
+          return {
+            cssVisualViewport: { pageX: 0, pageY: 0, clientWidth: 1280, clientHeight: 800 },
+            cssContentSize: { width: 1280, height: 2400 },
+          };
+        }
+        if (command === "Page.captureScreenshot") {
+          return { data: Buffer.from("png").toString("base64") };
+        }
+        return {};
+      },
+    };
+    const fakePage = {
+      isClosed: () => false,
+      evaluate: async () => undefined,
+    };
+
+    const viewportPng = await captureTabScreenshotViaCdp({
+      cdp: fakeCdp as never,
+      page: fakePage as never,
+      fullPage: false,
+    });
+    assert.equal(viewportPng.toString("utf8"), "png");
+    assert.deepEqual(cdpCalls, [{ command: "Page.captureScreenshot", params: { format: "png" } }]);
+
+    cdpCalls.length = 0;
+    const fullPng = await captureTabScreenshotViaCdp({
+      cdp: fakeCdp as never,
+      page: fakePage as never,
+      fullPage: true,
+    });
+    assert.equal(fullPng.toString("utf8"), "png");
+    assert.deepEqual(cdpCalls, [
+      { command: "Page.getLayoutMetrics" },
+      {
+        command: "Page.captureScreenshot",
+        params: {
+          format: "png",
+          captureBeyondViewport: true,
+          clip: { x: 0, y: 0, width: 1280, height: 2400, scale: 1 },
+        },
+      },
+    ]);
   });
 });

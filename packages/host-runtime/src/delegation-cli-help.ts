@@ -18,7 +18,9 @@ Create a new Group Room and return its roomId and member roster (memberId, @hand
 Dissolve and delete a Group Room's metadata and message log. By default, member Threads remain untouched.
 With --archive-threads, archive eligible local member Threads created by this room (never archiving pre-existing attached Threads, remote Peer Threads, Threads still bound to another room, or currently busy Threads) and discard never-started draft Threads. Requires dispatch scope or a managed session.`,
   "group read": `usage: codexhost group read <roomId> [--from <seq>] [--to <seq>] [--limit <n>] [--format text|json|compact]
-Read public messages in ascending sequence order. Ranges are inclusive. With no range or limit, reads the latest 50 messages.`,
+Read public messages in ascending sequence order. Ranges are inclusive. With no range or limit, reads the latest 50 messages. When called by an active group member with queued wakes in this room, JSON includes pendingWakeSeqs (visible triggers only; hidden undelivered private whispers are excluded).`,
+  "group ack": `usage: codexhost group ack <roomId> (--up-to <seq> | --seq <seq>...) [--format text|json|compact]
+Explicitly acknowledge newer group messages that the calling member Thread already read and handled in its current Turn, clearing matching queued wakes (both human and agent-to-agent) so Host does not re-deliver them when this Turn finishes. Self-only: only a managed active member session of the room may acknowledge its own messages; hidden undelivered private whispers during a public Turn are never acknowledged or skipped.`,
   "group post": `usage: codexhost group post <roomId> [--to @handle]... [--notice] (--message <text> | --message-file <path|->) [--format text|json|compact]
 During a 1:1 Turn only the target room's active leader may post while relay is unpaused. Only explicit posts become public. Agent mentions and relay limits still apply. JSON includes message.seq and awakenedMemberIds (including queued wakes).
 Post a public message as the calling member Thread, or as a human from the local CLI. With --notice (non-agent callers only; cannot be combined with --to; max 2000 chars), append a system notice without waking members or changing humanEpoch/relayPaused. Use --message-file - for stdin.`,
@@ -229,6 +231,7 @@ export const DELEGATION_HELP = `usage:
   codexhost group create [--name <title>] [--cwd <path>] (--member <spec> | --member-json <json> | --thread <threadId>)...
   codexhost group delete <roomId> [--archive-threads]
   codexhost group read <roomId>
+  codexhost group ack <roomId> (--up-to <seq> | --seq <seq>...)
   codexhost group post <roomId> [--notice] (--message <text> | --message-file <path|->)
   codexhost group member add <roomId> (--member <spec> | --member-json <json> | --thread <threadId>)
   codexhost group member remove <roomId> --member <@handle|@name|memberId>

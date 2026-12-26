@@ -1242,4 +1242,73 @@ describe("Group Chat contracts", () => {
       roomAvatar: true,
     });
   });
+
+  it("validates group ack params/results, member acknowledgedSeqs, and read pendingWakeSeqs", () => {
+    const member = {
+      memberId: "659761c5-45e0-45e9-86fb-c2f0c3c401fb",
+      threadId: "thread-1",
+      harnessId: "pi" as const,
+      handle: "pi",
+      displayName: "Pi",
+      status: "active" as const,
+      joinedAtSeq: 0,
+      lastDeliveredSeq: 2,
+      lastRosterVersion: 1,
+      lastMemoryVersion: 0,
+      createdAt: "2026-12-19T00:00:00.000Z",
+    };
+    expect(contracts.groupMemberSchema.parse(member).acknowledgedSeqs).toBeUndefined();
+    expect(
+      contracts.groupMemberSchema.parse({ ...member, acknowledgedSeqs: [4, 5] }).acknowledgedSeqs,
+    ).toEqual([4, 5]);
+    expect(
+      contracts.groupMemberSchema.safeParse({ ...member, acknowledgedSeqs: [0] }).success,
+    ).toBe(false);
+
+    expect(
+      contracts.groupsReadMessagesResultSchema.parse({
+        roomId,
+        messages: [],
+        totalSeq: 4,
+        pendingWakeSeqs: [3, 4],
+      }).pendingWakeSeqs,
+    ).toEqual([3, 4]);
+
+    expect(contracts.groupCliAckParamsSchema.parse({ roomId, upToSeq: 4 })).toEqual({
+      roomId,
+      upToSeq: 4,
+    });
+    expect(contracts.groupCliAckParamsSchema.parse({ roomId, seqs: [3, 5] })).toEqual({
+      roomId,
+      seqs: [3, 5],
+    });
+    for (const invalidAck of [
+      { roomId },
+      { roomId, upToSeq: 4, seqs: [4] },
+      { roomId, upToSeq: 0 },
+      { roomId, seqs: [] },
+      { roomId, seqs: [0] },
+      { roomId, seqs: Array.from({ length: 201 }, (_, idx) => idx + 1) },
+    ]) {
+      expect(contracts.groupCliAckParamsSchema.safeParse(invalidAck).success).toBe(false);
+    }
+
+    expect(
+      contracts.groupCliAckResultSchema.parse({
+        roomId,
+        memberId: member.memberId,
+        acknowledgedSeqs: [3, 4],
+        clearedWakeSeqs: [4],
+        remainingPendingWakeSeqs: [],
+        lastDeliveredSeq: 4,
+      }),
+    ).toEqual({
+      roomId,
+      memberId: member.memberId,
+      acknowledgedSeqs: [3, 4],
+      clearedWakeSeqs: [4],
+      remainingPendingWakeSeqs: [],
+      lastDeliveredSeq: 4,
+    });
+  });
 });

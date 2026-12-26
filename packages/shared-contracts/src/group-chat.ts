@@ -208,6 +208,8 @@ export const groupMemberSchema = z.object({
   lastDeliveredSeq: nonnegativeInteger,
   /** Out-of-order group inputs reserved against replay until a known refusal or the next normal wake. */
   steeredSeqs: z.array(positiveInteger).optional(),
+  /** Out-of-order group message sequences explicitly acknowledged by this member via CLI. */
+  acknowledgedSeqs: z.array(positiveInteger).optional(),
   lastDeliveredPrivate: z.boolean().optional(),
   lastRosterVersion: nonnegativeInteger,
   lastMemoryVersion: nonnegativeInteger.default(0),
@@ -791,6 +793,25 @@ export const groupsReadMessagesResultSchema = z.object({
   ...roomIdentity,
   messages: z.array(groupMessageSchema),
   totalSeq: nonnegativeInteger,
+  pendingWakeSeqs: z.array(positiveInteger).optional(),
+});
+export const groupCliAckParamsSchema = z
+  .strictObject({
+    ...roomIdentity,
+    upToSeq: positiveInteger.optional(),
+    seqs: z.array(positiveInteger).min(1).max(200).optional(),
+  })
+  .refine(
+    (value) => (value.upToSeq !== undefined) !== (value.seqs !== undefined),
+    "Provide exactly one of upToSeq or seqs",
+  );
+export const groupCliAckResultSchema = z.object({
+  ...roomIdentity,
+  memberId: groupMemberIdSchema,
+  acknowledgedSeqs: z.array(positiveInteger),
+  clearedWakeSeqs: z.array(positiveInteger),
+  remainingPendingWakeSeqs: z.array(positiveInteger),
+  lastDeliveredSeq: nonnegativeInteger,
 });
 export const groupsReadMemoryParamsSchema = z.strictObject(roomIdentity);
 export const groupsReadMemoryResultSchema = z.object({
@@ -1116,6 +1137,8 @@ export type GroupsPostMessageParams = z.infer<typeof groupsPostMessageParamsSche
 export type GroupsPostMessageResult = z.infer<typeof groupsPostMessageResultSchema>;
 export type GroupsReadMessagesParams = z.infer<typeof groupsReadMessagesParamsSchema>;
 export type GroupsReadMessagesResult = z.infer<typeof groupsReadMessagesResultSchema>;
+export type GroupCliAckParams = z.infer<typeof groupCliAckParamsSchema>;
+export type GroupCliAckResult = z.infer<typeof groupCliAckResultSchema>;
 export type GroupsReadMemoryParams = z.infer<typeof groupsReadMemoryParamsSchema>;
 export type GroupsReadMemoryResult = z.infer<typeof groupsReadMemoryResultSchema>;
 export type GroupsUpdateMemoryParams = z.infer<typeof groupsUpdateMemoryParamsSchema>;

@@ -5,6 +5,8 @@ import {
   GROUP_MEMORY_MIN_BYTES,
   GROUP_NOTICE_MAX_LENGTH,
   MAX_GROUP_AGENT_HOPS,
+  groupCliAckParamsSchema,
+  groupCliAckResultSchema,
   groupCliAddMemberParamsSchema,
   groupCliCreateParamsSchema,
   groupCliDeleteParamsSchema,
@@ -41,6 +43,7 @@ import {
   hostThreadIdSchema,
   roleModelSchema,
   roleSlugSchema,
+  type GroupCliAckResult,
   type GroupCliDeleteResult,
   type GroupCliListEntry,
   type GroupCliMemberInput,
@@ -66,6 +69,7 @@ export const GROUP_CLI_LIST = "/v1/group/list";
 export const GROUP_CLI_CREATE = "/v1/group/create";
 export const GROUP_CLI_DELETE = "/v1/group/delete";
 export const GROUP_CLI_READ = "/v1/group/read";
+export const GROUP_CLI_ACK = "/v1/group/ack";
 export const GROUP_CLI_POST = "/v1/group/post";
 export const GROUP_CLI_RESET = "/v1/group/reset";
 export const GROUP_CLI_MEMBER_ADD = "/v1/group/member/add";
@@ -82,6 +86,7 @@ export type GroupCliApi = Pick<
   | "removeMemberFromCli"
   | "deleteFromCli"
   | "read"
+  | "ackFromCli"
   | "readMemoryFromCli"
   | "updateMemoryFromCli"
   | "postFromCli"
@@ -126,7 +131,7 @@ function resolveAgentThreadId(
   api: Pick<GroupCliApi, "activeNativeThreadIds">,
   auth: Extract<DelegationCallerAuthContext, { kind: "agent" }>,
   callerThreadId: unknown,
-  action: "list" | "read" | "post" | "memoryRead" | "memoryUpdate",
+  action: "list" | "read" | "ack" | "post" | "memoryRead" | "memoryUpdate",
 ): string {
   let threadId = auth.boundThreadId;
   if (!threadId && typeof callerThreadId === "string") {
@@ -140,7 +145,9 @@ function resolveAgentThreadId(
             ? "Multiple native Codex Threads are active; group list requires an unambiguous Thread identity"
             : action === "read"
               ? "Multiple native Codex Threads are active; group read requires an unambiguous Thread identity"
-              : "Multiple native Codex Threads are active; group memory requires an unambiguous Thread identity",
+              : action === "ack"
+                ? "Multiple native Codex Threads are active; group ack requires an unambiguous Thread identity"
+                : "Multiple native Codex Threads are active; group memory requires an unambiguous Thread identity",
       );
     }
     if (activeNative.length === 1 && activeNative[0] === callerThreadId) {
@@ -156,7 +163,9 @@ function resolveAgentThreadId(
           ? "Group listing from a managed session requires an active Thread identity"
           : action === "read"
             ? "Group reading from a managed session requires an active Thread identity"
-            : "Group memory access from a managed session requires an active Thread identity",
+            : action === "ack"
+              ? "Group ack requires an active member Thread identity"
+              : "Group memory access from a managed session requires an active Thread identity",
     );
   }
   return threadId;
@@ -248,6 +257,21 @@ export function routeGroupCliRequest(
     const agentThreadId =
       auth?.kind === "agent" ? resolveAgentThreadId(api, auth, callerThreadId, "read") : undefined;
     return api.read(parsed.data, agentThreadId);
+  }
+  if (route === GROUP_CLI_ACK) {
+    if (auth?.kind !== "agent") {
+      throw new DelegationControlError(
+        "FORBIDDEN",
+        "Group ack is only available to a managed group member session acknowledging its own messages",
+      );
+    }
+    const { callerThreadId, ...ackParams } = body;
+    const parsed = groupCliAckParamsSchema.safeParse(ackParams);
+    if (!parsed.success) {
+      throw invalid(parsed.error.issues[0]?.message ?? "Invalid group ack parameters");
+    }
+    const agentThreadId = resolveAgentThreadId(api, auth, callerThreadId, "ack");
+    return api.ackFromCli(parsed.data, agentThreadId);
   }
   if (route === GROUP_CLI_MEMBER_REBIND) {
     const { callerThreadId: _callerThreadId, ...params } = body;
@@ -589,6 +613,11 @@ function formatMemoryRead(result: GroupsReadMemoryResult): string {
 function formatMemoryUpdate(result: GroupsUpdateMemoryResult): string {
   const byteCount = groupUtf8ByteLength(result.content);
   return `Updated memory for ${result.room.roomId} (memoryVersion=${result.memoryVersion}, bytes=${byteCount})`;
+}
+
+function formatAck(result: GroupCliAckResult): string {
+  const formatSeqs = (seqs: readonly number[]) => `[${seqs.join(", ")}]`;
+  return `Acknowledged ${formatSeqs(result.acknowledgedSeqs)} in ${result.roomId} (clearedWakes=${formatSeqs(result.clearedWakeSeqs)}, remainingPendingWakes=${formatSeqs(result.remainingPendingWakeSeqs)}, lastDeliveredSeq=${result.lastDeliveredSeq})`;
 }
 
 function parseFormat(options: ReadonlyMap<string, string>): "json" | "compact" | "text" {
@@ -1063,10 +1092,50 @@ export async function runGroupCli(input: {
     return renderOutput(format, result, formatMemoryUpdate(result));
   }
 
+  if (input.command === "ack") {
+    const { positionals, options, repeated } = parseDelegationArguments(input.arguments, ["--seq"]);
+    const roomId = groupRoomIdSchema.safeParse(positionals[0]);
+    if (positionals.length !== 1 || !roomId.success) throw invalid("Provide one Group Room UUID");
+    const format = parseFormat(options);
+    assertAllowedOptions(options, new Set(["--up-to", "--seq"]));
+    const rawUpTo = options.get("--up-to");
+    const rawSeqs = repeated.get("--seq") ?? [];
+    if ((rawUpTo !== undefined) === rawSeqs.length > 0) {
+      throw invalid("group ack requires exactly one of --up-to <seq> or --seq <seq>");
+    }
+    const parsePositiveSeq = (raw: string, flag: string): number => {
+      const value = /^[0-9]+$/u.test(raw) ? Number(raw) : Number.NaN;
+      if (!Number.isSafeInteger(value) || value < 1) {
+        throw invalid(`${flag} must be a positive integer`);
+      }
+      return value;
+    };
+    const upToSeq = rawUpTo !== undefined ? parsePositiveSeq(rawUpTo, "--up-to") : undefined;
+    const seqs =
+      rawSeqs.length > 0
+        ? [...new Set(rawSeqs.map((raw) => parsePositiveSeq(raw, "--seq")))].sort((a, b) => a - b)
+        : undefined;
+    const parsed = groupCliAckParamsSchema.safeParse({
+      roomId: roomId.data,
+      ...(upToSeq !== undefined ? { upToSeq } : {}),
+      ...(seqs !== undefined ? { seqs } : {}),
+    });
+    if (!parsed.success) {
+      throw invalid(parsed.error.issues[0]?.message ?? "Invalid group ack parameters");
+    }
+    const result = groupCliAckResultSchema.parse(
+      await input.request(GROUP_CLI_ACK, {
+        ...parsed.data,
+        ...(input.callerThreadId ? { callerThreadId: input.callerThreadId } : {}),
+      }),
+    );
+    return renderOutput(format, result, formatAck(result));
+  }
+
   const post = input.command === "post";
   if (!post && input.command !== "read")
     throw invalid(
-      "Use group list, group create, group delete, group read, group post, group reset, group member add|remove|rebind|reset or group memory; see group --help",
+      "Use group list, group create, group delete, group read, group ack, group post, group reset, group member add|remove|rebind|reset or group memory; see group --help",
     );
   const { positionals, options, repeated } = parseDelegationArguments(
     input.arguments,
@@ -1132,5 +1201,12 @@ export async function runGroupCli(input: {
       ...(input.callerThreadId ? { callerThreadId: input.callerThreadId } : {}),
     }),
   );
-  return renderOutput(format, result, result.messages.map(formatMessage).join("\n"));
+  const messageLines = result.messages.map(formatMessage);
+  if (result.pendingWakeSeqs?.length) {
+    const latestPending = result.pendingWakeSeqs[result.pendingWakeSeqs.length - 1]!;
+    messageLines.push(
+      `(pending wakes for you: ${result.pendingWakeSeqs.map((seq) => `#${seq}`).join(", ")}; run "codexhost group ack ${result.roomId} --up-to ${latestPending}" if already handled)`,
+    );
+  }
+  return renderOutput(format, result, messageLines.join("\n"));
 }

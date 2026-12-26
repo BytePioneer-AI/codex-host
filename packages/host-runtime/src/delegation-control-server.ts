@@ -28,6 +28,7 @@ import { verifyDelegationBearerToken } from "./bearer-token.js";
 import type { HostInventory } from "./host-inventory.js";
 import { validateThreadExportInput, type ThreadExportInput } from "./delegation-thread-export.js";
 import {
+  GROUP_CLI_ACK,
   GROUP_CLI_CREATE,
   GROUP_CLI_DELETE,
   GROUP_CLI_LIST,
@@ -319,6 +320,7 @@ export async function routeDelegationRequest(
     case GROUP_CLI_CREATE:
     case GROUP_CLI_DELETE:
     case GROUP_CLI_READ:
+    case GROUP_CLI_ACK:
     case GROUP_CLI_POST:
     case GROUP_CLI_MEMBER_ADD:
     case GROUP_CLI_MEMBER_REMOVE:

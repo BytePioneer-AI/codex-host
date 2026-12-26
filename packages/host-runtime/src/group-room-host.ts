@@ -18,6 +18,8 @@ import {
   resolveGroupMemoryMaxBytes,
   splitGroupMentionSegments,
   type ClientInteraction,
+  type GroupCliAckParams,
+  type GroupCliAckResult,
   type GroupCliAddMemberParams,
   type GroupCliCreateParams,
   type GroupCliDeleteParams,
@@ -106,6 +108,7 @@ import type { GroupMemberActivity } from "./group-context-packer.js";
 import { GroupRoomLocks } from "./group-room-locks.js";
 import {
   ThreadBindingLock,
+  acknowledgeGroupMemberFromCli,
   addGroupMemberFromCli,
   assertGroupCliMemoryReadAccess,
   assertGroupCliMemoryWriteAccess,
@@ -1183,7 +1186,25 @@ export class GroupRoomHost {
         callerThreadId,
         this.options.store,
         (key) => this.#flights.get(key),
+        this.#pending,
       ),
+    );
+  }
+
+  ackFromCli(input: GroupCliAckParams, callerThreadId: string): Promise<GroupCliAckResult> {
+    return this.#lock(input.roomId, async () =>
+      acknowledgeGroupMemberFromCli(await this.#room(input.roomId), input, callerThreadId, {
+        store: this.options.store,
+        pending: this.#pending,
+        getFlight: (k) => this.#flights.get(k),
+        save: (room) => this.#save(room),
+        clearTransientRetryForWake: (k, w) => this.#clearTransientRetryForWake(k, w),
+        clearRetry: (k) => this.#clearRetry(k),
+        notifyChanged: (id) => {
+          this.#pendingNotifyRooms.delete(id);
+          this.options.changed(id);
+        },
+      }),
     );
   }
 
@@ -2063,7 +2084,12 @@ export class GroupRoomHost {
     )
       return;
     const target = await this.#eligible(threadId, wake);
-    if (!target || target.member.lastDeliveredSeq >= seq) return;
+    if (
+      !target ||
+      target.member.lastDeliveredSeq >= seq ||
+      target.member.acknowledgedSeqs?.includes(seq)
+    )
+      return;
     if (!releaseGroupSteer(target.member, seq)) return;
     // The pending trigger overrides an unsaved reservation when draining the next wake.
     await this.#savePostedRoom(target.room);
@@ -3289,6 +3315,7 @@ export class GroupRoomHost {
     if (options.preserveSidebarVisibility !== true) member.showInSidebar = true;
     if (options.keepCursor !== true) {
       delete member.steeredSeqs;
+      delete member.acknowledgedSeqs;
       member.lastDeliveredSeq =
         options.redeliverFrom !== undefined ? options.redeliverFrom - 1 : room.lastSeq;
     }

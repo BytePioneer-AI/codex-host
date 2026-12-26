@@ -5,6 +5,8 @@ import {
   isGroupMessageVisibleToMember,
   resolveGroupMemoryMaxBytes,
   roleSlugSchema,
+  type GroupCliAckParams,
+  type GroupCliAckResult,
   type GroupCliAddMemberParams,
   type GroupCliCreateParams,
   type GroupCliDeleteFailedThread,
@@ -32,6 +34,11 @@ import {
 } from "@codexhost/shared-contracts";
 import { DelegationControlError } from "./delegation-types.js";
 import type { GroupRoomStore } from "./group-room-host.js";
+import {
+  pruneAcknowledgedPendingWakes,
+  visiblePendingWakeSeqsForMember,
+  type Wake,
+} from "./group-wakes.js";
 
 const invalid = (message: string) => new DelegationControlError("INVALID_ARGUMENT", message);
 const memberThreadKey = (member: Pick<GroupMember, "hostId" | "threadId">) =>
@@ -132,7 +139,13 @@ export async function readGroupMessagesForCaller(
   callerThreadId: string | undefined,
   store: Pick<GroupRoomStore, "readGroupMessages">,
   getFlight: (threadKey: string) => { readonly isPrivate?: boolean } | undefined,
-): Promise<{ roomId: string; messages: GroupMessage[]; totalSeq: number }> {
+  pending?: ReadonlyMap<string, ReadonlyMap<string, Wake>>,
+): Promise<{
+  roomId: string;
+  messages: GroupMessage[];
+  totalSeq: number;
+  pendingWakeSeqs?: number[];
+}> {
   if (fromSeq !== undefined && toSeq !== undefined && fromSeq > toSeq)
     throw invalid("fromSeq must not exceed toSeq");
   if (callerThreadId === undefined) {
@@ -147,7 +160,8 @@ export async function readGroupMessagesForCaller(
     (m) => m.hostId === undefined && m.threadId === callerThreadId && m.status !== "removed",
   );
   const callerMemberId = callerMember?.memberId;
-  const callerFlight = callerMember ? getFlight(memberThreadKey(callerMember)) : undefined;
+  const callerKey = callerMember ? memberThreadKey(callerMember) : undefined;
+  const callerFlight = callerKey ? getFlight(callerKey) : undefined;
   const hideUndeliveredPrivate = Boolean(
     callerMember !== undefined && callerFlight !== undefined && !callerFlight.isPrivate,
   );
@@ -166,10 +180,262 @@ export async function readGroupMessagesForCaller(
     }
     return true;
   });
+  const pendingWakeSeqs =
+    callerMember !== undefined && callerMember.status === "active" && callerKey !== undefined
+      ? visiblePendingWakeSeqsForMember(
+          pending?.get(callerKey),
+          roomId,
+          callerMember.memberId,
+          hideUndeliveredPrivate,
+        )
+      : undefined;
   return {
     roomId,
     messages: limit !== undefined && visible.length > limit ? visible.slice(-limit) : visible,
     totalSeq: room.lastSeq,
+    ...(pendingWakeSeqs && pendingWakeSeqs.length > 0 ? { pendingWakeSeqs } : {}),
+  };
+}
+
+export interface GroupMemberAckPlan {
+  readonly member: GroupMember;
+  readonly threadKey: string;
+  readonly hideUndeliveredPrivate: boolean;
+  readonly acknowledgedSeqs: number[];
+  readonly ackedSet: ReadonlySet<number>;
+  readonly memberChanged: boolean;
+  readonly applyMember: () => void;
+  readonly restoreMember: () => void;
+}
+
+/**
+ * Validate and plan a self-only member acknowledgement against the room's stored
+ * messages. Hidden undelivered private whispers during a public Turn are never
+ * acknowledged and never crossed by `lastDeliveredSeq`.
+ */
+export async function planGroupMemberAck(
+  room: GroupRoom,
+  input: GroupCliAckParams,
+  callerThreadId: string,
+  store: Pick<GroupRoomStore, "readGroupMessages">,
+  getFlight: (threadKey: string) => { readonly isPrivate?: boolean } | undefined,
+): Promise<GroupMemberAckPlan> {
+  const member = room.members.find(
+    (m) => m.hostId === undefined && m.threadId === callerThreadId && m.status !== "removed",
+  );
+  if (!member) {
+    throw new DelegationControlError(
+      "FORBIDDEN",
+      "The calling Thread is not a member of this room",
+    );
+  }
+  if (member.status !== "active") {
+    throw new DelegationControlError(
+      "FORBIDDEN",
+      "Muted group members cannot acknowledge group messages",
+    );
+  }
+  const requestedSeqs =
+    input.seqs !== undefined ? [...new Set(input.seqs)].sort((a, b) => a - b) : undefined;
+  const maxRequestedSeq =
+    input.upToSeq !== undefined ? input.upToSeq : requestedSeqs![requestedSeqs!.length - 1]!;
+  if (maxRequestedSeq > room.lastSeq) {
+    throw invalid(
+      input.upToSeq !== undefined
+        ? `upToSeq (${input.upToSeq}) exceeds room lastSeq (${room.lastSeq})`
+        : `seq (${maxRequestedSeq}) exceeds room lastSeq (${room.lastSeq})`,
+    );
+  }
+  const threadKey = memberThreadKey(member);
+  const callerFlight = getFlight(threadKey);
+  const hideUndeliveredPrivate = Boolean(callerFlight !== undefined && !callerFlight.isPrivate);
+  const previousDeliveredSeq = member.lastDeliveredSeq;
+  const previousAcknowledged = member.acknowledgedSeqs ? [...member.acknowledgedSeqs] : undefined;
+  const previousSteered = member.steeredSeqs ? [...member.steeredSeqs] : undefined;
+  const previousDeliveredPrivate = member.lastDeliveredPrivate;
+
+  const isHiddenPrivate = (msg: GroupMessage): boolean =>
+    hideUndeliveredPrivate &&
+    isGroupMessageVisibleToMember(msg, member.memberId) &&
+    msg.visibleToMemberIds !== undefined &&
+    msg.seq > previousDeliveredSeq;
+
+  const ackedSet = new Set<number>(previousAcknowledged ?? []);
+  const newlyAcked: number[] = [];
+  let ackedPrivateMessage = false;
+  let nextDeliveredSeq = previousDeliveredSeq;
+
+  const maxScanSeq = Math.min(
+    room.lastSeq,
+    Math.max(maxRequestedSeq, ...(previousAcknowledged ?? [])),
+  );
+  if (maxScanSeq > previousDeliveredSeq) {
+    const { messages } = await store.readGroupMessages(room.roomId, {
+      fromSeq: previousDeliveredSeq + 1,
+      toSeq: maxScanSeq,
+    });
+    const bySeq = new Map<number, GroupMessage>(messages.map((msg) => [msg.seq, msg]));
+
+    if (input.upToSeq !== undefined) {
+      for (let seq = previousDeliveredSeq + 1; seq <= input.upToSeq; seq += 1) {
+        const msg = bySeq.get(seq);
+        if (!msg || !isGroupMessageVisibleToMember(msg, member.memberId)) continue;
+        if (isHiddenPrivate(msg)) continue;
+        if (!ackedSet.has(seq)) {
+          newlyAcked.push(seq);
+          ackedSet.add(seq);
+        }
+        if (msg.visibleToMemberIds !== undefined) ackedPrivateMessage = true;
+      }
+      let cursor = previousDeliveredSeq;
+      for (let seq = previousDeliveredSeq + 1; seq <= maxScanSeq; seq += 1) {
+        const msg = bySeq.get(seq);
+        if (msg && isHiddenPrivate(msg)) break;
+        if (!msg || !isGroupMessageVisibleToMember(msg, member.memberId)) {
+          cursor = seq;
+          if (seq <= input.upToSeq) nextDeliveredSeq = cursor;
+          continue;
+        }
+        if (seq <= input.upToSeq || ackedSet.has(seq)) {
+          cursor = seq;
+          nextDeliveredSeq = cursor;
+        } else {
+          break;
+        }
+      }
+    } else {
+      for (const seq of requestedSeqs!) {
+        if (seq <= previousDeliveredSeq) continue;
+        const msg = bySeq.get(seq);
+        if (!msg || !isGroupMessageVisibleToMember(msg, member.memberId)) continue;
+        if (isHiddenPrivate(msg)) continue;
+        if (!ackedSet.has(seq)) {
+          newlyAcked.push(seq);
+          ackedSet.add(seq);
+        }
+        if (msg.visibleToMemberIds !== undefined) ackedPrivateMessage = true;
+      }
+      let cursor = previousDeliveredSeq;
+      for (let seq = previousDeliveredSeq + 1; seq <= maxScanSeq; seq += 1) {
+        const msg = bySeq.get(seq);
+        if (!msg || !isGroupMessageVisibleToMember(msg, member.memberId)) {
+          cursor = seq;
+          continue;
+        }
+        if (isHiddenPrivate(msg)) break;
+        if (ackedSet.has(seq)) {
+          cursor = seq;
+          nextDeliveredSeq = cursor;
+        } else {
+          break;
+        }
+      }
+    }
+  }
+
+  const nextAcknowledged = [...ackedSet]
+    .filter((seq) => seq > nextDeliveredSeq)
+    .sort((a, b) => a - b);
+  const nextSteered = previousSteered?.filter((seq) => seq > nextDeliveredSeq);
+  const nextDeliveredPrivate = ackedPrivateMessage ? true : previousDeliveredPrivate;
+  const sameNumberArray = (
+    left: readonly number[] | undefined,
+    right: readonly number[] | undefined,
+  ) =>
+    (left?.length ?? 0) === (right?.length ?? 0) &&
+    (left ?? []).every((val, idx) => val === right?.[idx]);
+  const memberChanged =
+    nextDeliveredSeq !== previousDeliveredSeq ||
+    !sameNumberArray(
+      previousAcknowledged,
+      nextAcknowledged.length ? nextAcknowledged : undefined,
+    ) ||
+    !sameNumberArray(previousSteered, nextSteered?.length ? nextSteered : undefined) ||
+    nextDeliveredPrivate !== previousDeliveredPrivate;
+
+  return {
+    member,
+    threadKey,
+    hideUndeliveredPrivate,
+    acknowledgedSeqs: newlyAcked,
+    ackedSet,
+    memberChanged,
+    applyMember: () => {
+      member.lastDeliveredSeq = nextDeliveredSeq;
+      if (nextAcknowledged.length > 0) member.acknowledgedSeqs = nextAcknowledged;
+      else delete member.acknowledgedSeqs;
+      if (nextSteered && nextSteered.length > 0) member.steeredSeqs = nextSteered;
+      else delete member.steeredSeqs;
+      if (nextDeliveredPrivate !== undefined) member.lastDeliveredPrivate = nextDeliveredPrivate;
+    },
+    restoreMember: () => {
+      member.lastDeliveredSeq = previousDeliveredSeq;
+      if (previousAcknowledged !== undefined) member.acknowledgedSeqs = previousAcknowledged;
+      else delete member.acknowledgedSeqs;
+      if (previousSteered !== undefined) member.steeredSeqs = previousSteered;
+      else delete member.steeredSeqs;
+      if (previousDeliveredPrivate !== undefined) {
+        member.lastDeliveredPrivate = previousDeliveredPrivate;
+      } else {
+        delete member.lastDeliveredPrivate;
+      }
+    },
+  };
+}
+
+export async function acknowledgeGroupMemberFromCli(
+  room: GroupRoom,
+  input: GroupCliAckParams,
+  callerThreadId: string,
+  deps: {
+    readonly store: Pick<GroupRoomStore, "readGroupMessages">;
+    readonly pending: Map<string, Map<string, Wake>>;
+    readonly getFlight: (threadKey: string) => { readonly isPrivate?: boolean } | undefined;
+    readonly save: (room: GroupRoom) => Promise<GroupRoom>;
+    readonly clearTransientRetryForWake: (threadKey: string, wakeKey: string) => void;
+    readonly clearRetry: (threadKey: string) => void;
+    readonly notifyChanged: (roomId: string) => void;
+  },
+): Promise<GroupCliAckResult> {
+  const plan = await planGroupMemberAck(room, input, callerThreadId, deps.store, deps.getFlight);
+  const threadWakes = deps.pending.get(plan.threadKey);
+  const hadThreadWakes = threadWakes !== undefined;
+  plan.applyMember();
+  const pruned = pruneAcknowledgedPendingWakes(
+    threadWakes,
+    room.roomId,
+    plan.member.memberId,
+    (seq) => seq <= plan.member.lastDeliveredSeq || plan.ackedSet.has(seq),
+  );
+  if (threadWakes && !threadWakes.size) deps.pending.delete(plan.threadKey);
+  try {
+    if (plan.memberChanged) await deps.save(room);
+  } catch (error) {
+    plan.restoreMember();
+    pruned.restore();
+    if (hadThreadWakes && threadWakes && threadWakes.size)
+      deps.pending.set(plan.threadKey, threadWakes);
+    throw error;
+  }
+  for (const removedKey of pruned.removedKeys) {
+    deps.clearTransientRetryForWake(plan.threadKey, removedKey);
+  }
+  if (threadWakes && !threadWakes.size) deps.clearRetry(plan.threadKey);
+  if (!plan.memberChanged && pruned.clearedWakeSeqs.length > 0) {
+    deps.notifyChanged(room.roomId);
+  }
+  return {
+    roomId: room.roomId,
+    memberId: plan.member.memberId,
+    acknowledgedSeqs: plan.acknowledgedSeqs,
+    clearedWakeSeqs: pruned.clearedWakeSeqs,
+    remainingPendingWakeSeqs: visiblePendingWakeSeqsForMember(
+      deps.pending.get(plan.threadKey),
+      room.roomId,
+      plan.member.memberId,
+      plan.hideUndeliveredPrivate,
+    ),
+    lastDeliveredSeq: plan.member.lastDeliveredSeq,
   };
 }
 

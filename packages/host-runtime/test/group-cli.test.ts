@@ -11,6 +11,7 @@ import {
   GROUP_MEMORY_HARD_MAX_BYTES,
   ROLES_SAVE_METHOD,
   formatGroupMemberMentionLink,
+  groupCliAckResultSchema,
   groupCliDeleteResultSchema,
   groupCliListResultSchema,
   groupCliRemoveMemberResultSchema,
@@ -29,6 +30,7 @@ import { cliCredentialsPath } from "../src/cli-credentials.js";
 import { runDelegationCli } from "../src/delegation-cli.js";
 import { DelegationControlRegistry } from "../src/delegation-control-registry.js";
 import {
+  GROUP_CLI_ACK,
   GROUP_CLI_DELETE,
   GROUP_CLI_MEMBER_ADD,
   GROUP_CLI_MEMBER_REBIND,
@@ -1281,6 +1283,7 @@ it("keeps group post fail-closed when multiple native Codex Threads are active w
     removeMemberFromCli: vi.fn().mockReturnValue({ ok: "remove" }),
     deleteFromCli: vi.fn().mockReturnValue({ ok: "delete" }),
     read: vi.fn(),
+    ackFromCli: vi.fn(),
     readMemoryFromCli: vi.fn(),
     updateMemoryFromCli: vi.fn(),
     postFromCli: vi.fn(),
@@ -1302,6 +1305,28 @@ it("keeps group post fail-closed when multiple native Codex Threads are active w
     ),
   ).toThrow(/Multiple native Codex Threads are active/u);
   expect(api.postFromCli).not.toHaveBeenCalled();
+
+  expect(() =>
+    routeGroupCliRequest(
+      api,
+      GROUP_CLI_ACK,
+      {
+        roomId,
+        upToSeq: 1,
+        callerThreadId: "native-1",
+      },
+      { kind: "agent" },
+    ),
+  ).toThrow(/Multiple native Codex Threads are active/u);
+  expect(() =>
+    routeGroupCliRequest(
+      api,
+      GROUP_CLI_ACK,
+      { roomId, upToSeq: 1 },
+      { kind: "external-client", client: "ext" },
+    ),
+  ).toThrow(/only available to a managed group member session/u);
+  expect(api.ackFromCli).not.toHaveBeenCalled();
 
   // All 6 management routes do not require a unique Thread identity and strip any callerThreadId.
   expect(
@@ -2653,6 +2678,564 @@ it("archives and discards official Codex room members on a normal Desktop Host v
     expect(archivedCalls.sort()).toEqual(["codex-room-member-1", "codex-room-member-2"]);
   } finally {
     await local?.close();
+    await stopFixture(fixture);
+  }
+});
+
+it("lets a busy member pull newer group messages and explicitly ack both agent and human queued wakes without duplicate delivery", async () => {
+  const registry = new DelegationControlRegistry();
+  const fixture = createFixture({
+    onDelegationApi: (api) => registry.register(api, { harnessCatalog: true }),
+  });
+  const token = "test-control-token";
+  const internal = await startDelegationControlServer({ api: registry, token });
+  try {
+    await fixture.ready;
+    const created = await fixture.host.handleClientRequest(GROUPS_CREATE_METHOD, {
+      defaultCwd: "/synthetic",
+      members: [
+        { kind: "harness", harnessId: "pi", handle: "alice", displayName: "Alice" },
+        { kind: "harness", harnessId: "pi", handle: "bob", displayName: "Bob" },
+      ],
+    });
+    if ("error" in created) throw new Error(created.error.message);
+    const { roomId, members } = groupsCreateResultSchema.parse(created.result).room;
+    const alice = members[0]!;
+    const bob = members[1]!;
+
+    const roomNow = async () => {
+      const res = await fixture.host.handleClientRequest(GROUPS_GET_METHOD, { roomId });
+      if ("error" in res) throw new Error(res.error.message);
+      return groupsGetResultSchema.parse(res.result).room!;
+    };
+    const seenTurns = new Set<string>();
+    const waitTurnStarted = async (threadId: string) => {
+      const event = await fixture.collector.waitFor((message) => {
+        if (message.method !== "turn/started") return false;
+        const params = messageParams(message);
+        const turnId = (params.turn as { id?: unknown } | undefined)?.id;
+        return params.threadId === threadId && typeof turnId === "string" && !seenTurns.has(turnId);
+      });
+      const turnId = String((messageParams(event).turn as { id: string }).id);
+      seenTurns.add(turnId);
+      return turnId;
+    };
+    const waitTurnCompleted = async (threadId: string, turnId: string) => {
+      await fixture.collector.waitFor((message) => {
+        if (message.method !== "turn/completed") return false;
+        const params = messageParams(message);
+        return (
+          params.threadId === threadId &&
+          (params.turn as { id?: unknown } | undefined)?.id === turnId
+        );
+      });
+    };
+    const sessionTurns = async (session: (typeof fixture.adapter.sessions)[number]) => {
+      const snap = await session.readSnapshot();
+      if (!snap.ok) throw new Error(snap.error.message);
+      return snap.value.turns;
+    };
+
+    const aliceSession = fixture.adapter.sessions[0]!;
+    const bobSession = fixture.adapter.sessions[1]!;
+
+    // Start Bob's Turn 1 (seq 1).
+    const post1 = await fixture.host.handleClientRequest(GROUPS_POST_MESSAGE_METHOD, {
+      roomId,
+      content: `${formatGroupMemberMentionLink("Bob", bob.memberId)} start task`,
+    });
+    if ("error" in post1) throw new Error(post1.error.message);
+    const bobTurn1 = await waitTurnStarted(bob.threadId);
+
+    // While Bob is busy, Alice replies mentioning @Bob (agent->agent, hop=1, seq 3).
+    const post2 = await fixture.host.handleClientRequest(GROUPS_POST_MESSAGE_METHOD, {
+      roomId,
+      content: `${formatGroupMemberMentionLink("Alice", alice.memberId)} coordinate with Bob`,
+    });
+    if ("error" in post2) throw new Error(post2.error.message);
+    const aliceTurn1 = await waitTurnStarted(alice.threadId);
+    aliceSession.appendText("@Bob please also verify X");
+    aliceSession.succeedTurn();
+    await waitTurnCompleted(alice.threadId, aliceTurn1);
+    await vi.waitFor(async () => expect((await roomNow()).lastSeq).toBe(3));
+
+    // Also queue a human mention to Bob without steering (human->agent, hop=0, seq 4).
+    const post4 = await fixture.host.handleClientRequest(GROUPS_POST_MESSAGE_METHOD, {
+      roomId,
+      content: `${formatGroupMemberMentionLink("Bob", bob.memberId)} also verify Y`,
+    });
+    if ("error" in post4) throw new Error(post4.error.message);
+    await vi.waitFor(async () =>
+      expect((await roomNow()).pendingWakes?.some((w) => w.memberId === bob.memberId)).toBe(true),
+    );
+
+    const bobEnv = {
+      CODEXHOST_RUNTIME_ENDPOINT: internal.endpoint,
+      CODEXHOST_RUNTIME_TOKEN: boundDelegationToken(token, bob.threadId),
+    };
+
+    // Bob actively reads group messages and sees both pending wake seqs [3, 4].
+    const readJson = await cli(bobEnv, ["group", "read", roomId, "--format", "json"]);
+    expect(readJson.code, readJson.error).toBe(0);
+    const readResult = groupsReadMessagesResultSchema.parse(JSON.parse(readJson.output));
+    expect(readResult.messages.map((m) => m.seq)).toEqual([1, 2, 3, 4]);
+    expect(readResult.pendingWakeSeqs).toEqual([3, 4]);
+
+    const readText = await cli(bobEnv, ["group", "read", roomId, "--format", "text"]);
+    expect(readText.code, readText.error).toBe(0);
+    expect(readText.output).toContain("pending wakes for you: #3, #4");
+
+    // Partial ack up to seq 3 clears agent->agent wake #3 while retaining human wake #4.
+    const ack3Res = await cli(bobEnv, ["group", "ack", roomId, "--up-to", "3", "--format", "json"]);
+    expect(ack3Res.code, ack3Res.error).toBe(0);
+    const ack3 = groupCliAckResultSchema.parse(JSON.parse(ack3Res.output));
+    expect(ack3).toEqual({
+      roomId,
+      memberId: bob.memberId,
+      acknowledgedSeqs: [2, 3],
+      clearedWakeSeqs: [3],
+      remainingPendingWakeSeqs: [4],
+      lastDeliveredSeq: 3,
+    });
+    expect((await roomNow()).pendingWakes).toEqual([
+      expect.objectContaining({ memberId: bob.memberId, triggerSeq: 4, hop: 0 }),
+    ]);
+
+    // Explicit ack up to seq 4 also clears human wake #4.
+    const ack4Res = await cli(bobEnv, ["group", "ack", roomId, "--up-to", "4", "--format", "json"]);
+    expect(ack4Res.code, ack4Res.error).toBe(0);
+    const ack4 = groupCliAckResultSchema.parse(JSON.parse(ack4Res.output));
+    expect(ack4).toEqual({
+      roomId,
+      memberId: bob.memberId,
+      acknowledgedSeqs: [4],
+      clearedWakeSeqs: [4],
+      remainingPendingWakeSeqs: [],
+      lastDeliveredSeq: 4,
+    });
+    expect((await roomNow()).pendingWakes).toBeUndefined();
+
+    // Bob finishes Turn 1: Host must NOT start a duplicate Turn 2 for seq 3 or seq 4.
+    bobSession.appendText("Handled task plus X and Y");
+    bobSession.succeedTurn();
+    await waitTurnCompleted(bob.threadId, bobTurn1);
+    await vi.waitFor(async () => expect((await roomNow()).lastSeq).toBe(5));
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(await sessionTurns(bobSession)).toHaveLength(1);
+
+    // Next message (seq 6) wakes Bob with only seq 6 (no re-delivery of acked seq 3 or 4).
+    const post6 = await fixture.host.handleClientRequest(GROUPS_POST_MESSAGE_METHOD, {
+      roomId,
+      content: `${formatGroupMemberMentionLink("Bob", bob.memberId)} next step Z`,
+    });
+    if ("error" in post6) throw new Error(post6.error.message);
+    const bobTurn2 = await waitTurnStarted(bob.threadId);
+    bobSession.appendText("Done Z");
+    bobSession.succeedTurn();
+    await waitTurnCompleted(bob.threadId, bobTurn2);
+    const turns = await sessionTurns(bobSession);
+    expect(turns).toHaveLength(2);
+    const turn2Input = turns[1]!.input[0]?.text ?? "";
+    expect(turn2Input).toContain("next step Z");
+    expect(turn2Input).not.toContain("please also verify X");
+    expect(turn2Input).not.toContain("also verify Y");
+  } finally {
+    await internal.close();
+    await stopFixture(fixture);
+  }
+});
+
+it("preserves hidden undelivered private whispers during a public turn and supports selective --seq ack", async () => {
+  const registry = new DelegationControlRegistry();
+  const fixture = createFixture({
+    onDelegationApi: (api) => registry.register(api, { harnessCatalog: true }),
+  });
+  const token = "test-control-token";
+  const internal = await startDelegationControlServer({ api: registry, token });
+  try {
+    await fixture.ready;
+    const created = await fixture.host.handleClientRequest(GROUPS_CREATE_METHOD, {
+      defaultCwd: "/synthetic",
+      members: [
+        { kind: "harness", harnessId: "pi", handle: "alice", displayName: "Alice" },
+        { kind: "harness", harnessId: "pi", handle: "bob", displayName: "Bob" },
+      ],
+    });
+    if ("error" in created) throw new Error(created.error.message);
+    const { roomId, members } = groupsCreateResultSchema.parse(created.result).room;
+    const alice = members[0]!;
+    const bob = members[1]!;
+
+    const roomNow = async () => {
+      const res = await fixture.host.handleClientRequest(GROUPS_GET_METHOD, { roomId });
+      if ("error" in res) throw new Error(res.error.message);
+      return groupsGetResultSchema.parse(res.result).room!;
+    };
+    const seenTurns = new Set<string>();
+    const waitTurnStarted = async (threadId: string) => {
+      const event = await fixture.collector.waitFor((message) => {
+        if (message.method !== "turn/started") return false;
+        const params = messageParams(message);
+        const turnId = (params.turn as { id?: unknown } | undefined)?.id;
+        return params.threadId === threadId && typeof turnId === "string" && !seenTurns.has(turnId);
+      });
+      const turnId = String((messageParams(event).turn as { id: string }).id);
+      seenTurns.add(turnId);
+      return turnId;
+    };
+    const waitTurnCompleted = async (threadId: string, turnId: string) => {
+      await fixture.collector.waitFor((message) => {
+        if (message.method !== "turn/completed") return false;
+        const params = messageParams(message);
+        return (
+          params.threadId === threadId &&
+          (params.turn as { id?: unknown } | undefined)?.id === turnId
+        );
+      });
+    };
+    const sessionTurns = async (session: (typeof fixture.adapter.sessions)[number]) => {
+      const snap = await session.readSnapshot();
+      if (!snap.ok) throw new Error(snap.error.message);
+      return snap.value.turns;
+    };
+    const bobSession = fixture.adapter.sessions[1]!;
+
+    // Start Bob's public Turn 1 (seq 1).
+    await fixture.host.handleClientRequest(GROUPS_POST_MESSAGE_METHOD, {
+      roomId,
+      content: `${formatGroupMemberMentionLink("Bob", bob.memberId)} public task`,
+    });
+    const bobTurn1 = await waitTurnStarted(bob.threadId);
+
+    // While Bob runs a public turn, enqueue:
+    // - seq 2: private whisper to Bob (hidden during public turn)
+    // - seq 3: public follow-up 1
+    // - seq 4: private whisper to Alice only (invisible to Bob; must not leak)
+    // - seq 5: public follow-up 2
+    await fixture.host.handleClientRequest(GROUPS_POST_MESSAGE_METHOD, {
+      roomId,
+      content: `${formatGroupMemberMentionLink("Bob", bob.memberId)} secret whisper`,
+      targetMemberIds: [bob.memberId],
+      private: true,
+    });
+    await fixture.host.handleClientRequest(GROUPS_POST_MESSAGE_METHOD, {
+      roomId,
+      content: `${formatGroupMemberMentionLink("Bob", bob.memberId)} public follow-up 1`,
+    });
+    await fixture.host.handleClientRequest(GROUPS_POST_MESSAGE_METHOD, {
+      roomId,
+      content: `${formatGroupMemberMentionLink("Alice", alice.memberId)} alice private note`,
+      targetMemberIds: [alice.memberId],
+      private: true,
+    });
+    await fixture.host.handleClientRequest(GROUPS_POST_MESSAGE_METHOD, {
+      roomId,
+      content: `${formatGroupMemberMentionLink("Bob", bob.memberId)} public follow-up 2`,
+    });
+
+    const bobEnv = {
+      CODEXHOST_RUNTIME_ENDPOINT: internal.endpoint,
+      CODEXHOST_RUNTIME_TOKEN: boundDelegationToken(token, bob.threadId),
+    };
+
+    // group read must hide Bob's undelivered whisper (#2) and Alice's whisper (#4).
+    const readRes = await cli(bobEnv, ["group", "read", roomId, "--format", "json"]);
+    expect(readRes.code, readRes.error).toBe(0);
+    const read = groupsReadMessagesResultSchema.parse(JSON.parse(readRes.output));
+    expect(read.messages.map((m) => m.seq)).toEqual([1, 3, 5]);
+    expect(read.pendingWakeSeqs).toEqual([3, 5]);
+
+    // Selective --seq 5 ack clears wake #5 without touching #3 or hidden #2.
+    const ack5Res = await cli(bobEnv, ["group", "ack", roomId, "--seq", "5", "--format", "json"]);
+    expect(ack5Res.code, ack5Res.error).toBe(0);
+    const ack5 = groupCliAckResultSchema.parse(JSON.parse(ack5Res.output));
+    expect(ack5).toEqual({
+      roomId,
+      memberId: bob.memberId,
+      acknowledgedSeqs: [5],
+      clearedWakeSeqs: [5],
+      remainingPendingWakeSeqs: [3],
+      lastDeliveredSeq: 1,
+    });
+
+    // --up-to 5 clears #3, leaves hidden private whisper #2 queued, and holds lastDeliveredSeq at 1.
+    const ackUpTo5Res = await cli(bobEnv, [
+      "group",
+      "ack",
+      roomId,
+      "--up-to",
+      "5",
+      "--format",
+      "json",
+    ]);
+    expect(ackUpTo5Res.code, ackUpTo5Res.error).toBe(0);
+    const ackUpTo5 = groupCliAckResultSchema.parse(JSON.parse(ackUpTo5Res.output));
+    expect(ackUpTo5).toEqual({
+      roomId,
+      memberId: bob.memberId,
+      acknowledgedSeqs: [3],
+      clearedWakeSeqs: [3],
+      remainingPendingWakeSeqs: [],
+      lastDeliveredSeq: 1,
+    });
+
+    // When Bob finishes the public turn, Host drains ONLY the hidden private whisper #2
+    // and skips already-acknowledged #3 and #5.
+    bobSession.appendText("Public reply");
+    bobSession.succeedTurn();
+    await waitTurnCompleted(bob.threadId, bobTurn1);
+    const bobTurn2 = await waitTurnStarted(bob.threadId);
+    bobSession.appendText("Private reply");
+    bobSession.succeedTurn();
+    await waitTurnCompleted(bob.threadId, bobTurn2);
+
+    const turns = await sessionTurns(bobSession);
+    expect(turns).toHaveLength(2);
+    const turn2Input = turns[1]!.input[0]?.text ?? "";
+    expect(turn2Input).toContain("secret whisper");
+    expect(turn2Input).not.toContain("public follow-up 1");
+    expect(turn2Input).not.toContain("public follow-up 2");
+    expect(turn2Input).not.toContain("alice private note");
+
+    await vi.waitFor(async () => {
+      const updatedBob = (await roomNow()).members.find((m) => m.memberId === bob.memberId)!;
+      expect(updatedBob.lastDeliveredSeq).toBeGreaterThanOrEqual(5);
+      expect(updatedBob.acknowledgedSeqs).toBeUndefined();
+    });
+  } finally {
+    await internal.close();
+    await stopFixture(fixture);
+  }
+});
+
+it("enforces self-only auth, scope limits, and range bounds on group ack", async () => {
+  const registry = new DelegationControlRegistry();
+  const fixture = createFixture({
+    onDelegationApi: (api) => registry.register(api, { harnessCatalog: true }),
+  });
+  const token = "test-control-token";
+  const localToken = "test-local-token";
+  const internal = await startDelegationControlServer({ api: registry, token });
+  const environment = { CODEXHOST_DATA_DIR: fixture.mappingStoreDirectory };
+  let local: Awaited<ReturnType<typeof startExternalClientServer>> | undefined;
+  try {
+    const clients = new ExternalClientRegistry(
+      path.join(fixture.mappingStoreDirectory, "clients.json"),
+      localToken,
+    );
+    const readClient = await clients.add("reader", "read");
+    const dispatchClient = await clients.add("dispatcher", "dispatch");
+    local = await startExternalClientServer({
+      port: 0,
+      route: externalClientRouter({ api: registry }),
+      descriptorPath: externalClientDescriptorPath(environment),
+      clients,
+      cliCredentials: { path: cliCredentialsPath(environment), token: localToken },
+    });
+    await fixture.ready;
+
+    const created = await fixture.host.handleClientRequest(GROUPS_CREATE_METHOD, {
+      defaultCwd: "/synthetic",
+      members: [
+        { kind: "harness", harnessId: "pi", handle: "alice", displayName: "Alice" },
+        { kind: "harness", harnessId: "pi", handle: "bob", displayName: "Bob" },
+      ],
+    });
+    if ("error" in created) throw new Error(created.error.message);
+    const { roomId, members } = groupsCreateResultSchema.parse(created.result).room;
+    const alice = members[0]!;
+    const bob = members[1]!;
+    const outsiderThreadId = await startExternalThread(fixture, "codexhost/pi-native", 77);
+
+    // Start Bob's Turn 1 and queue seq 2 for Bob.
+    await fixture.host.handleClientRequest(GROUPS_POST_MESSAGE_METHOD, {
+      roomId,
+      content: `${formatGroupMemberMentionLink("Bob", bob.memberId)} busy turn`,
+    });
+    await fixture.collector.waitFor(
+      (message) =>
+        message.method === "turn/started" && messageParams(message).threadId === bob.threadId,
+    );
+    await fixture.host.handleClientRequest(GROUPS_POST_MESSAGE_METHOD, {
+      roomId,
+      content: `${formatGroupMemberMentionLink("Bob", bob.memberId)} queued for bob`,
+    });
+
+    const roomNow = async () => {
+      const res = await fixture.host.handleClientRequest(GROUPS_GET_METHOD, { roomId });
+      if ("error" in res) throw new Error(res.error.message);
+      return groupsGetResultSchema.parse(res.result).room!;
+    };
+
+    // Alice acknowledging up to seq 2 only affects Alice, never clears Bob's queued wake.
+    const aliceEnv = {
+      CODEXHOST_RUNTIME_ENDPOINT: internal.endpoint,
+      CODEXHOST_RUNTIME_TOKEN: boundDelegationToken(token, alice.threadId),
+    };
+    const aliceAck = await cli(aliceEnv, [
+      "group",
+      "ack",
+      roomId,
+      "--up-to",
+      "2",
+      "--format",
+      "json",
+    ]);
+    expect(aliceAck.code, aliceAck.error).toBe(0);
+    expect(groupCliAckResultSchema.parse(JSON.parse(aliceAck.output)).memberId).toBe(
+      alice.memberId,
+    );
+    expect((await roomNow()).pendingWakes).toEqual([
+      expect.objectContaining({ memberId: bob.memberId, triggerSeq: 2 }),
+    ]);
+
+    // Non-member managed agent gets FORBIDDEN.
+    const outsiderEnv = {
+      CODEXHOST_RUNTIME_ENDPOINT: internal.endpoint,
+      CODEXHOST_RUNTIME_TOKEN: boundDelegationToken(token, outsiderThreadId),
+    };
+    const outsiderAck = await cli(outsiderEnv, ["group", "ack", roomId, "--up-to", "2"]);
+    expect(outsiderAck.code).toBe(1);
+    expect(outsiderAck.error).toContain("FORBIDDEN");
+
+    // External clients (both read and dispatch scopes) cannot call group ack.
+    for (const clientToken of [readClient.token, dispatchClient.token]) {
+      const extAck = await cli(
+        {
+          ...environment,
+          CODEXHOST_CLIENT_TOKEN: clientToken,
+        },
+        ["group", "ack", roomId, "--up-to", "2"],
+      );
+      expect(extAck.code).toBe(1);
+      expect(extAck.error).toContain("FORBIDDEN");
+    }
+
+    // Muted member gets FORBIDDEN.
+    await fixture.host.handleClientRequest(GROUPS_UPDATE_MEMBER_METHOD, {
+      roomId,
+      memberId: alice.memberId,
+      status: "muted",
+    });
+    const mutedAck = await cli(aliceEnv, ["group", "ack", roomId, "--up-to", "2"]);
+    expect(mutedAck.code).toBe(1);
+    expect(mutedAck.error).toContain("FORBIDDEN");
+
+    // Invalid bounds & mutually exclusive flags are rejected.
+    const bobEnv = {
+      CODEXHOST_RUNTIME_ENDPOINT: internal.endpoint,
+      CODEXHOST_RUNTIME_TOKEN: boundDelegationToken(token, bob.threadId),
+    };
+    const futureAck = await cli(bobEnv, ["group", "ack", roomId, "--up-to", "99"]);
+    expect(futureAck.code).toBe(1);
+    expect(futureAck.error).toContain("INVALID_ARGUMENT");
+
+    const bothFlags = await cli(bobEnv, ["group", "ack", roomId, "--up-to", "2", "--seq", "2"]);
+    expect(bothFlags.code).toBe(1);
+    expect(bothFlags.error).toContain("INVALID_ARGUMENT");
+
+    const missingFlags = await cli(bobEnv, ["group", "ack", roomId]);
+    expect(missingFlags.code).toBe(1);
+    expect(missingFlags.error).toContain("INVALID_ARGUMENT");
+  } finally {
+    await local?.close();
+    await internal.close();
+    await stopFixture(fixture);
+  }
+});
+
+it("clears queued priority steer wakes via group ack and rolls back state if room save fails", async () => {
+  const registry = new DelegationControlRegistry();
+  const fixture = createFixture({
+    onDelegationApi: (api) => registry.register(api, { harnessCatalog: true }),
+  });
+  const token = "test-control-token";
+  const internal = await startDelegationControlServer({ api: registry, token });
+  try {
+    await fixture.ready;
+    const created = await fixture.host.handleClientRequest(GROUPS_CREATE_METHOD, {
+      defaultCwd: "/synthetic",
+      members: [{ kind: "harness", harnessId: "pi", handle: "bob", displayName: "Bob" }],
+    });
+    if ("error" in created) throw new Error(created.error.message);
+    const { roomId, members } = groupsCreateResultSchema.parse(created.result).room;
+    const bob = members[0]!;
+    const bobSession = fixture.adapter.sessions[0]!;
+
+    const roomNow = async () => {
+      const res = await fixture.host.handleClientRequest(GROUPS_GET_METHOD, { roomId });
+      if ("error" in res) throw new Error(res.error.message);
+      return groupsGetResultSchema.parse(res.result).room!;
+    };
+
+    // Start Bob's Turn 1 (seq 1).
+    await fixture.host.handleClientRequest(GROUPS_POST_MESSAGE_METHOD, {
+      roomId,
+      content: `${formatGroupMemberMentionLink("Bob", bob.memberId)} initial task`,
+    });
+    const turn1Event = await fixture.collector.waitFor(
+      (message) =>
+        message.method === "turn/started" && messageParams(message).threadId === bob.threadId,
+    );
+    const bobTurn1 = String((messageParams(turn1Event).turn as { id: string }).id);
+
+    // Human posts a steer follow-up (seq 2); pi fake session has steer=false, so Host queues a
+    // priority wake while Turn 1 is still active (cancellation not yet completed).
+    const post2 = await fixture.host.handleClientRequest(GROUPS_POST_MESSAGE_METHOD, {
+      roomId,
+      content: `${formatGroupMemberMentionLink("Bob", bob.memberId)} urgent correction`,
+      steer: { memberId: bob.memberId },
+    });
+    if ("error" in post2) throw new Error(post2.error.message);
+    await vi.waitFor(async () =>
+      expect((await roomNow()).pendingWakes).toEqual([
+        expect.objectContaining({ memberId: bob.memberId, triggerSeq: 2 }),
+      ]),
+    );
+
+    const bobEnv = {
+      CODEXHOST_RUNTIME_ENDPOINT: internal.endpoint,
+      CODEXHOST_RUNTIME_TOKEN: boundDelegationToken(token, bob.threadId),
+    };
+
+    // Simulate a persistence failure during saveGroupRoom: ack must fail and roll back both
+    // member cursor and pendingWakes.
+    const saveSpy = vi
+      .spyOn(fixture.mappingStore, "saveGroupRoom")
+      .mockRejectedValueOnce(new Error("Synthetic disk full"));
+    const failedAck = await cli(bobEnv, ["group", "ack", roomId, "--up-to", "2"]);
+    expect(failedAck.code).toBe(1);
+    expect(failedAck.error).toContain("Synthetic disk full");
+    saveSpy.mockRestore();
+
+    const roomAfterFailure = await roomNow();
+    expect(roomAfterFailure.members[0]?.lastDeliveredSeq).toBe(1);
+    expect(roomAfterFailure.pendingWakes).toEqual([
+      expect.objectContaining({ memberId: bob.memberId, triggerSeq: 2 }),
+    ]);
+
+    // Retrying ack succeeds and clears the queued wake cleanly.
+    const okAck = await cli(bobEnv, ["group", "ack", roomId, "--up-to", "2", "--format", "text"]);
+    expect(okAck.code, okAck.error).toBe(0);
+    expect(okAck.output).toContain("Acknowledged [2]");
+    expect(okAck.output).toContain("clearedWakes=[2]");
+    expect((await roomNow()).pendingWakes).toBeUndefined();
+
+    // Completing the interrupted Turn 1 does not trigger a duplicate Turn 2 for the acked
+    // priority wake.
+    bobSession.completeCancellation();
+    await fixture.collector.waitFor(
+      (message) =>
+        message.method === "turn/completed" &&
+        messageParams(message).threadId === bob.threadId &&
+        (messageParams(message).turn as { id?: unknown } | undefined)?.id === bobTurn1,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect((await roomNow()).lastSeq).toBe(2);
+    const snap = await bobSession.readSnapshot();
+    expect(snap.ok && snap.value.turns.length === 1).toBe(true);
+  } finally {
+    await internal.close();
     await stopFixture(fixture);
   }
 });

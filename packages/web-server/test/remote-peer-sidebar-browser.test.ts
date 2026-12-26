@@ -319,9 +319,17 @@ it("relays mobile/remote/relay and Peer intranet browser streams to target Peer,
   const hubAuth = new AccessAuth(hubTokens, hubTrust, hubConnections);
 
   // Synthetic Peer B SidebarBrowser target recording commands and replying with Peer B frames/state.
-  const peerReceived: Array<{ key: string; message: unknown }> = [];
+  const peerReceived: Array<{ key: string; message: { type?: string } }> = [];
   const peerClosedKeys: string[] = [];
   const peerActiveSockets = new Set<WebSocket>();
+  const takeoverState = {
+    type: "control-state",
+    mode: "user_control",
+    reason: "manual_button",
+    revision: 2,
+    collabTab: true,
+    tookOverAt: 1000,
+  };
   const peerSbServer = new PeerSidebarBrowserServer({
     sidebarBrowser: {
       attachPeerTabSocket(ws, key) {
@@ -355,6 +363,9 @@ it("relays mobile/remote/relay and Peer intranet browser streams to target Peer,
               Buffer.from("peer-b-frame-bytes"),
             ]);
             ws.send(frame, { binary: true });
+          } else if (msg.type === "control") {
+            ws.send(JSON.stringify({ ...takeoverState, revision: -1 }));
+            ws.send(JSON.stringify(takeoverState));
           }
         });
         ws.once("close", () => {
@@ -517,7 +528,8 @@ it("relays mobile/remote/relay and Peer intranet browser streams to target Peer,
 
   // Send preconnect commands including a Hub WebRTC transport message that MUST be stripped.
   browserWs.send(JSON.stringify({ type: "viewport", width: 390, height: 640 }));
-  browserWs.send(JSON.stringify({ type: "visible", visible: true }));
+  const visible = { type: "visible", visible: true, touch: true };
+  browserWs.send(JSON.stringify(visible));
   browserWs.send(JSON.stringify({ type: "transport", binding: 1, peer: "hub-webrtc-peer" }));
   browserWs.send(JSON.stringify({ type: "navigate", url: "http://10.20.30.40:8080/internal" }));
 
@@ -539,8 +551,21 @@ it("relays mobile/remote/relay and Peer intranet browser streams to target Peer,
   const firstBinary = events.binaries[0];
   assert.ok(firstBinary);
   assert.equal(firstBinary.subarray(17).toString("utf8"), "peer-b-frame-bytes");
+  // The Peer must receive frame ACKs and explicit takeover, and only valid control state returns.
+  const ack = { type: "ack", sequence: 1 };
+  const takeover = { type: "control", action: "takeover" };
+  browserWs.send(JSON.stringify(ack));
+  browserWs.send(JSON.stringify(takeover));
+  await events.waitFor(() => events.texts.length >= 3);
+  assert.deepEqual(events.texts[2], takeoverState);
+  const commands = peerReceived.map((entry) => entry.message);
+  assert.deepEqual(
+    commands.find((message) => message.type === "visible"),
+    visible,
+  );
+  assert.deepEqual(commands.slice(-2), [ack, takeover]);
   assert.equal(
-    peerReceived.some((entry) => (entry.message as { type?: string }).type === "transport"),
+    commands.some((message) => message.type === "transport"),
     false,
     "Hub-local WebRTC transport messages must never reach Peer B",
   );

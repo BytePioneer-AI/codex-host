@@ -274,6 +274,7 @@ import {
   createRendererSessionImportClient,
   type RendererSessionImportClient,
 } from "./renderer-session-import-client.js";
+import { subscribeUsageRefresh } from "./renderer-usage-refresh.js";
 
 export const HARNESS_INSPECT_METHOD = "codexhost/harness/inspect";
 export const HARNESS_PLUGIN_LIST_METHOD = "codexhost/harness/plugins/list";
@@ -490,10 +491,11 @@ export interface RendererModelClient
   executeThreadCommand(input: ThreadCommandExecuteParams): Promise<ThreadCommandExecuteResult>;
   listThreadOwnership(input: ThreadOwnershipListParams): Promise<ThreadOwnershipListResult>;
   inspectThreadUsage(input: ThreadUsageInspectionParams): Promise<ThreadUsageInspection>;
-  /** A per-Host consumer can restrict inspection to its currently mounted Threads. */
+  /** A Composer subscription can restrict reads to mounted Threads and defer them while its window is hidden. */
   subscribeThreadUsage?(
     listener: (update: ThreadUsageInspection) => void,
     isInterested?: (threadId: HostThreadId) => boolean,
+    visibility?: Document,
   ): () => void;
   selectThreadModel(input: ThreadModelSelectParams): Promise<HarnessModelSelectionState>;
   selectThreadThinking(input: ThreadThinkingSelectParams): Promise<HarnessModelSelectionState>;
@@ -1127,46 +1129,24 @@ export function createRendererModelClient(
     subscribeThreadUsage(
       listener: (update: ThreadUsageInspection) => void,
       isInterested: (threadId: HostThreadId) => boolean = () => true,
+      visibility?: Document,
     ): () => void {
       const notifications = notificationTarget(source);
       if (!notifications?.addNotificationCallback) {
         throw new Error("Renderer Usage notification callback is unavailable");
       }
-      let disposed = false;
-      // Coalesce a burst into one trailing read. Interest may change while the first read is in flight.
-      const inFlight = new Map<HostThreadId, { pending: boolean }>();
-      const refresh = async (threadId: HostThreadId): Promise<void> => {
-        if (disposed || !isInterested(threadId)) return;
-        const current = inFlight.get(threadId);
-        if (current) {
-          current.pending = true;
-          return;
-        }
-        const state = { pending: false };
-        inFlight.set(threadId, state);
-        try {
-          const update = await inspectThreadUsage({ threadId });
-          if (!disposed && update.threadId === threadId && isInterested(threadId)) listener(update);
-        } catch {
-          // A later notification can retry an unavailable inspection.
-        } finally {
-          inFlight.delete(threadId);
-          if (state.pending) void refresh(threadId);
-        }
-      };
-      const removeNotificationCallback = notifications.addNotificationCallback(
-        THREAD_USAGE_REFRESH_METHODS,
-        (notification) => {
-          const threadId = notifiedThreadId(notification);
-          if (threadId) void refresh(threadId);
-        },
+      const subscribe = notifications.addNotificationCallback.bind(notifications);
+      return subscribeUsageRefresh(
+        (notify) =>
+          subscribe(THREAD_USAGE_REFRESH_METHODS, (notification) => {
+            const threadId = notifiedThreadId(notification);
+            if (threadId) notify(threadId);
+          }),
+        inspectThreadUsage,
+        listener,
+        isInterested,
+        visibility,
       );
-      return () => {
-        if (disposed) return;
-        disposed = true;
-        inFlight.clear();
-        removeNotificationCallback();
-      };
     },
     selectThreadModel,
     selectThreadThinking,

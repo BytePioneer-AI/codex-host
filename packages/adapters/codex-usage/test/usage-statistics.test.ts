@@ -127,6 +127,19 @@ describe("Codex native counters", () => {
     expect(entries.map((e) => [e.inputTokens, e.outputTokens])).toEqual([[100, 10]]);
   });
 
+  it("keeps late token markers in the preview of a padded event", async () => {
+    const source = await file("event.jsonl", [meta(), context()]);
+    const amount = tokens(100, 10);
+    const event = row("event_msg", {
+      info: { total_token_usage: amount, last_token_usage: amount },
+      note: "n".repeat(12_000),
+      type: "token_count",
+    });
+    appendFileSync(source, JSON.stringify(event) + " ".repeat(2048) + "\n");
+    const entries = await readCodexRollouts([source], THREAD, signal);
+    expect(entries.map((e) => [e.inputTokens, e.outputTokens])).toEqual([[100, 10]]);
+  });
+
   it("reads a user message title when the role sits past the first kibibyte", async () => {
     const entries = await read([
       meta(),

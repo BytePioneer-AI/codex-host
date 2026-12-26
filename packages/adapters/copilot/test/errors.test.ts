@@ -39,6 +39,16 @@ describe("Copilot error diagnostics", () => {
       false,
       /authentication/,
     ],
+    [
+      {
+        code: -32603,
+        message:
+          "Request models.list failed with message: Not authenticated. Please authenticate first.",
+      },
+      "authenticationRequired",
+      false,
+      /native CLI login/,
+    ],
   ])(
     "classifies native errors without replacing the reason with one generic message",
     (error, code, retryable, message) => {

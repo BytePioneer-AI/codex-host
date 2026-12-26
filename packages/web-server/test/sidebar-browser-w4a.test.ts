@@ -602,6 +602,9 @@ describe("SidebarBrowser Wave 4A backend improvements", () => {
 
     assert.equal(pageLocatorCalled, false);
     assert.equal(labelClicked, true);
-    assert.equal(relativeSelectors[0], `xpath=//label[@for=concat('it', "'", 's "tricky"')]`);
+    assert.equal(
+      relativeSelectors[0],
+      `xpath=ancestor::*[last()]//label[@for=concat('it', "'", 's "tricky"')]`,
+    );
   });
 });

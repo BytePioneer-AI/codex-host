@@ -130,7 +130,9 @@ function resolveLabelLocator(
   labelTarget: NonNullable<CheckableProbe["labelTarget"]>,
 ): Locator {
   return labelTarget.kind === "for-id"
-    ? inputLocator.locator(`xpath=//label[@for=${toXPathStringLiteral(labelTarget.id)}]`).first()
+    ? inputLocator
+        .locator(`xpath=ancestor::*[last()]//label[@for=${toXPathStringLiteral(labelTarget.id)}]`)
+        .first()
     : inputLocator.locator("xpath=ancestor::label[1]");
 }
 

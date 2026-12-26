@@ -1410,3 +1410,89 @@ it("replays 64 large UTF-8 notifications exceeding maxPendingBytes across drain 
     "ev-live-after-replay",
   ]);
 });
+
+it("retries partially-filled replay backpressure on a bounded timer instead of tight setImmediate spinning and disarms drain timeout once flushed", async (t) => {
+  const epoch = "aa11bb22cc33dd44";
+  const maxPendingBytes = 8 * 1024;
+  const stream = new ShellNotificationStream({
+    streamEpoch: epoch,
+    replayLimit: 8,
+    maxEventBytes: 8 * 1024,
+    maxPendingBytes,
+    backpressureTimeoutMs: 120,
+    heartbeatIntervalMs: 60_000,
+  });
+  t.after(() => stream.close());
+
+  const payload = "x".repeat(5 * 1024);
+  for (let i = 1; i <= 2; i += 1) {
+    assert.ok(stream.publish(`ev-partial-${String(i)}`, sampleMessage(i, { body: payload })));
+  }
+
+  const req = new EventEmitter() as IncomingMessage & EventEmitter;
+  req.method = "GET";
+  req.url = SHELL_NOTIFICATION_STREAM_PATH;
+  req.headers = {
+    host: "127.0.0.1:4400",
+    authorization: "Bearer local-test-token",
+    "last-event-id": `${epoch}:0`,
+  };
+  const socket = Object.assign(new EventEmitter(), {
+    remoteAddress: "127.0.0.1",
+    localPort: 4400,
+    destroyed: false,
+    setNoDelay: () => socket,
+  }) as unknown as Socket;
+  req.socket = socket;
+
+  const chunks: string[] = [];
+  const res = new EventEmitter() as ServerResponse & EventEmitter;
+  let destroyed = false;
+  let writableLength = 0;
+  let writableLengthReads = 0;
+  Object.defineProperties(res, {
+    destroyed: { get: () => destroyed },
+    writableEnded: { get: () => false },
+    closed: { get: () => destroyed },
+    headersSent: { get: () => false },
+    writableNeedDrain: { get: () => false },
+    writableLength: {
+      get: () => {
+        writableLengthReads += 1;
+        return writableLength;
+      },
+    },
+  });
+  res.writeHead = (() => res) as unknown as ServerResponse["writeHead"];
+  res.flushHeaders = () => undefined;
+  res.write = ((chunk: string) => {
+    chunks.push(chunk);
+    writableLength += Buffer.byteLength(chunk, "utf8");
+    return true;
+  }) as unknown as ServerResponse["write"];
+  res.destroy = (() => {
+    if (!destroyed) {
+      destroyed = true;
+      res.emit("close");
+    }
+    return res;
+  }) as unknown as ServerResponse["destroy"];
+
+  const trust = new RequestTrust(undefined);
+  const localAuth = { credential: LOCAL_CREDENTIAL, local: true };
+  assert.equal(stream.serve(req, res, trust, true, localAuth), true);
+
+  await delay(60);
+  assert.ok(
+    writableLengthReads < 20,
+    `expected bounded timer retries without setImmediate spinning, saw ${String(writableLengthReads)} reads`,
+  );
+  assert.equal(destroyed, false);
+
+  // Release socket buffer without emitting "drain": bounded timer finishes flushing and clears drainTimer.
+  writableLength = 0;
+  await waitForCondition(() => chunks.join("").includes("ev-partial-2"), 300, 10);
+  await delay(150);
+  assert.equal(destroyed, false);
+  assert.equal(stream.clientCount, 1);
+});

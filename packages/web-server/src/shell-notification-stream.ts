@@ -20,6 +20,7 @@ const DEFAULT_MAX_CONNECTIONS = 8;
 const DEFAULT_MAX_EVENT_BYTES = 16 * 1024;
 const DEFAULT_MAX_PENDING_BYTES = 64 * 1024;
 const DEFAULT_BACKPRESSURE_TIMEOUT_MS = 5_000;
+const DEFAULT_BACKPRESSURE_RETRY_MS = 25;
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 30_000;
 const DEFAULT_DISCONNECT_RETENTION_MS = 90_000;
 const DEFAULT_MAX_QUEUED_FRAMES = 128;
@@ -66,7 +67,7 @@ interface StreamClient {
   retainOnDisconnect: boolean;
   backpressured: boolean;
   drainTimer: NodeJS.Timeout | undefined;
-  retryTimer: NodeJS.Immediate | undefined;
+  retryTimer: NodeJS.Timeout | undefined;
   readonly onDrain: () => void;
   cleanup: () => void;
 }
@@ -322,7 +323,7 @@ export class ShellNotificationStream {
           client.drainTimer = undefined;
         }
         if (client.retryTimer !== undefined) {
-          clearImmediate(client.retryTimer);
+          clearTimeout(client.retryTimer);
           client.retryTimer = undefined;
         }
         client.backpressured = false;
@@ -339,7 +340,7 @@ export class ShellNotificationStream {
         client.drainTimer = undefined;
       }
       if (client.retryTimer !== undefined) {
-        clearImmediate(client.retryTimer);
+        clearTimeout(client.retryTimer);
         client.retryTimer = undefined;
       }
       client.pendingFrames.length = 0;
@@ -488,6 +489,21 @@ export class ShellNotificationStream {
     }
   }
 
+  private clearBackpressure(client: StreamClient): void {
+    if (client.drainTimer !== undefined) {
+      clearTimeout(client.drainTimer);
+      client.drainTimer = undefined;
+    }
+    if (client.retryTimer !== undefined) {
+      clearTimeout(client.retryTimer);
+      client.retryTimer = undefined;
+    }
+    if (client.backpressured) {
+      client.response.off("drain", client.onDrain);
+      client.backpressured = false;
+    }
+  }
+
   private armBackpressure(client: StreamClient, scheduleRetry: boolean): void {
     if (!client.backpressured) {
       client.backpressured = true;
@@ -497,13 +513,13 @@ export class ShellNotificationStream {
       }, this.backpressureTimeoutMs);
       client.drainTimer.unref();
     }
-    if (scheduleRetry && client.retryTimer === undefined) {
-      const retryTimer = setImmediate(() => {
+    if (scheduleRetry && client.retryTimer === undefined && !client.response.writableNeedDrain) {
+      const retryDelayMs = Math.min(DEFAULT_BACKPRESSURE_RETRY_MS, this.backpressureTimeoutMs);
+      client.retryTimer = setTimeout(() => {
         client.retryTimer = undefined;
         this.flushPendingFrames(client);
-      });
-      retryTimer.unref?.();
-      client.retryTimer = retryTimer;
+      }, retryDelayMs);
+      client.retryTimer.unref();
     }
   }
 
@@ -555,6 +571,14 @@ export class ShellNotificationStream {
         this.dropClient(client, true, true);
         return;
       }
+    }
+    if (
+      this.clients.has(client) &&
+      client.pendingFrames.length === 0 &&
+      client.backpressured &&
+      !response.writableNeedDrain
+    ) {
+      this.clearBackpressure(client);
     }
   }
 

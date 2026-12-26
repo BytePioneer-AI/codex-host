@@ -42,7 +42,7 @@ import { DeveloperToolsRow, type DeveloperToolsRowInjected } from "./DeveloperTo
 import { SettingsDocumentAction } from "./SettingsDocumentAction.tsx";
 import type { SettingsDocumentActionInjected } from "./SettingsDocumentAction.tsx";
 import { SettingsDocumentStore } from "./settings-document-store.ts";
-import { APPEARANCE_SECTION_KEYWORDS, GENERAL_SECTION_KEYWORDS } from "./settings-search.ts";
+import { buildAppearanceSectionKeywords, buildGeneralSectionKeywords } from "./settings-search.ts";
 import { type SettingsKey, loaders as localeLoaders } from "./locales.ts";
 
 export type { CloseLabelProps, HeaderContentProps, TriggerContentProps } from "./chrome.tsx";
@@ -356,7 +356,7 @@ export function apply(ctx: ClientContext): void {
         group: "preferences",
         icon: "appearance",
         label: () => t("appearance.nav"),
-        keywords: () => [...APPEARANCE_SECTION_KEYWORDS, t("appearance.description")],
+        keywords: () => buildAppearanceSectionKeywords(t),
         locale: NS,
         inject: createPreferenceItemsInjected,
       },
@@ -372,7 +372,7 @@ export function apply(ctx: ClientContext): void {
         group: "preferences",
         icon: "settings",
         label: () => t("general.nav"),
-        keywords: () => [...GENERAL_SECTION_KEYWORDS, t("general.description")],
+        keywords: () => buildGeneralSectionKeywords(t),
         locale: NS,
         inject: createPreferenceItemsInjected,
       },

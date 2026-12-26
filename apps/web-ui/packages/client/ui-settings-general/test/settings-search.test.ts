@@ -1,88 +1,195 @@
 import { describe, expect, it } from "vitest";
 import { SlotCore, resolveSlotKeywords } from "@deepseek-ai/dsh-client-ui-slots";
 import {
-  APPEARANCE_SECTION_KEYWORDS,
-  GENERAL_SECTION_KEYWORDS,
+  APPEARANCE_KEYWORD_KEYS,
+  GENERAL_KEYWORD_KEYS,
+  buildAppearanceSectionKeywords,
+  buildGeneralSectionKeywords,
+  buildLocalizedSearchKeywords,
   filterSettingsGroups,
+  splitSearchKeywords,
   type SettingsNavGroupBucket,
 } from "../src/client/settings-search.ts";
 import {
-  ACCOUNT_SYNC_SECTION_KEYWORDS,
-  CONNECT_DEVICES_SECTION_KEYWORDS,
+  ACCOUNT_SYNC_KEYWORD_KEYS,
+  CONNECT_DEVICES_KEYWORD_KEYS,
   HOST_SETTINGS_PAGE_SPECS,
+  buildAccountSyncSectionKeywords,
+  buildConnectDevicesSectionKeywords,
+  buildHostSettingsPageKeywords,
 } from "../../ui-codexhost/src/client/host-settings-pages.ts";
+import {
+  buildCommandPaletteResults,
+  buildPaletteSettingKeywords,
+} from "../../ui-codexhost/src/client/command-palette/model.ts";
+import type { SettingsKey } from "../src/client/locales.ts";
+import type { ImportLocaleKey } from "../../ui-codexhost/src/client/locales.ts";
+import settingsEn from "../src/client/locales/en.json";
+import settingsJa from "../src/client/locales/ja.json";
+import settingsKo from "../src/client/locales/ko.json";
 import settingsZh from "../src/client/locales/zh.json";
-import codexhostZh from "../../ui-codexhost/src/client/locales/zh.json";
+import settingsZhTw from "../src/client/locales/zh-TW.json";
+import codexhostCoreEn from "../../ui-codexhost/src/client/locales/en.json";
+import codexhostCoreJa from "../../ui-codexhost/src/client/locales/ja.json";
+import codexhostCoreKo from "../../ui-codexhost/src/client/locales/ko.json";
+import codexhostCoreZh from "../../ui-codexhost/src/client/locales/zh.json";
+import codexhostCoreZhTw from "../../ui-codexhost/src/client/locales/zh-TW.json";
+import codexhostSettingsEn from "../../ui-codexhost/src/client/settings-locales/en.json";
+import codexhostSettingsJa from "../../ui-codexhost/src/client/settings-locales/ja.json";
+import codexhostSettingsKo from "../../ui-codexhost/src/client/settings-locales/ko.json";
+import codexhostSettingsZh from "../../ui-codexhost/src/client/settings-locales/zh.json";
+import codexhostSettingsZhTw from "../../ui-codexhost/src/client/settings-locales/zh-TW.json";
+import paletteEn from "../../ui-codexhost/src/client/command-palette/locales/en.json";
+import paletteJa from "../../ui-codexhost/src/client/command-palette/locales/ja.json";
+import paletteKo from "../../ui-codexhost/src/client/command-palette/locales/ko.json";
+import paletteZh from "../../ui-codexhost/src/client/command-palette/locales/zh.json";
+import paletteZhTw from "../../ui-codexhost/src/client/command-palette/locales/zh-TW.json";
 
-function buildBuiltInGroups(): readonly SettingsNavGroupBucket[] {
+type Dict = Readonly<Record<string, string>>;
+
+interface LocaleBundle {
+  readonly settings: Dict;
+  readonly codexhost: Dict;
+  readonly palette: Dict;
+  readonly fallbackSettings?: Dict;
+  readonly fallbackCodexhost?: Dict;
+}
+
+const CODEXHOST_EN: Dict = { ...codexhostCoreEn, ...codexhostSettingsEn };
+const CODEXHOST_ZH: Dict = { ...codexhostCoreZh, ...codexhostSettingsZh };
+
+const LOCALE_BUNDLES: Readonly<Record<"en" | "zh" | "zh-TW" | "ja" | "ko", LocaleBundle>> = {
+  en: {
+    settings: settingsEn,
+    codexhost: CODEXHOST_EN,
+    palette: paletteEn,
+  },
+  zh: {
+    settings: settingsZh,
+    codexhost: CODEXHOST_ZH,
+    palette: paletteZh,
+    fallbackSettings: settingsEn,
+    fallbackCodexhost: CODEXHOST_EN,
+  },
+  "zh-TW": {
+    settings: settingsZhTw,
+    codexhost: { ...codexhostCoreZhTw, ...codexhostSettingsZhTw },
+    palette: paletteZhTw,
+    fallbackSettings: settingsZh,
+    fallbackCodexhost: CODEXHOST_ZH,
+  },
+  ja: {
+    settings: settingsJa,
+    codexhost: { ...codexhostCoreJa, ...codexhostSettingsJa },
+    palette: paletteJa,
+    fallbackSettings: settingsEn,
+    fallbackCodexhost: CODEXHOST_EN,
+  },
+  ko: {
+    settings: settingsKo,
+    codexhost: { ...codexhostCoreKo, ...codexhostSettingsKo },
+    palette: paletteKo,
+    fallbackSettings: settingsEn,
+    fallbackCodexhost: CODEXHOST_EN,
+  },
+};
+
+function createTranslator<K extends string>(
+  primary: Dict,
+  ...fallbacks: readonly (Dict | undefined)[]
+) {
+  return (key: K): string => {
+    if (Object.hasOwn(primary, key)) return primary[key]!;
+    for (const fallback of fallbacks) {
+      if (fallback && Object.hasOwn(fallback, key)) return fallback[key]!;
+    }
+    return key;
+  };
+}
+
+function buildBuiltInGroups(
+  locale: keyof typeof LOCALE_BUNDLES = "zh",
+): readonly SettingsNavGroupBucket[] {
+  const bundle = LOCALE_BUNDLES[locale];
+  const tSettings = createTranslator<SettingsKey>(
+    bundle.settings,
+    bundle.fallbackSettings,
+    settingsEn,
+  );
+  const tHost = createTranslator<ImportLocaleKey>(
+    bundle.codexhost,
+    bundle.fallbackCodexhost,
+    CODEXHOST_EN,
+  );
+
   const hostRowsByGroup = (group: string) =>
     HOST_SETTINGS_PAGE_SPECS.filter((spec) => spec.group === group).map((spec) => ({
       id: `codexhost-${spec.pageId}`,
       order: spec.order,
-      label: codexhostZh[spec.label as keyof typeof codexhostZh] ?? spec.label,
+      label: tHost(spec.label),
       group: spec.group,
       icon: spec.icon,
-      keywords: spec.keywords,
+      keywords: buildHostSettingsPageKeywords(spec, tHost),
     }));
 
   return [
     {
       key: "preferences",
-      label: settingsZh["group.preferences"],
+      label: tSettings("group.preferences"),
       rows: [
         {
           id: "appearance",
           order: 0,
-          label: settingsZh["appearance.nav"],
+          label: tSettings("appearance.nav"),
           group: "preferences",
           icon: "appearance",
-          keywords: [...APPEARANCE_SECTION_KEYWORDS, settingsZh["appearance.description"]],
+          keywords: buildAppearanceSectionKeywords(tSettings),
         },
         {
           id: "general",
           order: 1,
-          label: settingsZh["general.nav"],
+          label: tSettings("general.nav"),
           group: "preferences",
           icon: "settings",
-          keywords: [...GENERAL_SECTION_KEYWORDS, settingsZh["general.description"]],
+          keywords: buildGeneralSectionKeywords(tSettings),
         },
       ],
     },
     {
       key: "agents",
-      label: settingsZh["group.agents"],
+      label: tSettings("group.agents"),
       rows: hostRowsByGroup("agents"),
     },
     {
       key: "connectivity",
-      label: settingsZh["group.connectivity"],
+      label: tSettings("group.connectivity"),
       rows: [
         {
           id: "codexhost-connect-devices",
           order: 20,
-          label: codexhostZh.remoteAccess,
+          label: tHost("remoteAccess"),
           group: "connectivity",
           icon: "remote",
-          keywords: CONNECT_DEVICES_SECTION_KEYWORDS,
+          keywords: buildConnectDevicesSectionKeywords(tHost),
         },
         {
           id: "codexhost-account-sync",
           order: 21,
-          label: codexhostZh["settings.accountSync"],
+          label: tHost("settings.accountSync"),
           group: "connectivity",
           icon: "accounts",
-          keywords: ACCOUNT_SYNC_SECTION_KEYWORDS,
+          keywords: buildAccountSyncSectionKeywords(tHost),
         },
       ],
     },
     {
       key: "system",
-      label: settingsZh["group.system"],
+      label: tSettings("group.system"),
       rows: hostRowsByGroup("system"),
     },
     {
       key: "extensions",
-      label: settingsZh["group.extensions"],
+      label: tSettings("group.extensions"),
       rows: [
         {
           id: "cx-ext-settings:demo:panel",
@@ -100,7 +207,7 @@ function matchedRowIds(groups: readonly SettingsNavGroupBucket[], query: string)
 }
 
 describe("settings navigation search", () => {
-  const groups = buildBuiltInGroups();
+  const zhGroups = buildBuiltInGroups("zh");
 
   it.each([
     ["主题", "appearance"],
@@ -126,7 +233,7 @@ describe("settings navigation search", () => {
     ["关于", "codexhost-about"],
     ["赞助", "codexhost-sponsor"],
   ])("matches Chinese keyword %s to section %s", (query, expectedId) => {
-    expect(matchedRowIds(groups, query)).toContain(expectedId);
+    expect(matchedRowIds(zhGroups, query)).toContain(expectedId);
   });
 
   it.each([
@@ -145,29 +252,154 @@ describe("settings navigation search", () => {
     ["sync", "codexhost-account-sync"],
     ["remote", "codexhost-connect-devices"],
     ["update", "codexhost-updates"],
-  ])("matches English keyword %s to section %s", (query, expectedId) => {
-    expect(matchedRowIds(groups, query)).toContain(expectedId);
+  ])("matches English keyword %s to section %s under Chinese locale", (query, expectedId) => {
+    expect(matchedRowIds(zhGroups, query)).toContain(expectedId);
+  });
+
+  it.each([
+    ["ja", "テーマ", "appearance"],
+    ["ja", "壁紙", "appearance"],
+    ["ja", "フォントサイズ", "appearance"],
+    ["ja", "通知", "general"],
+    ["ja", "コーディングビュー", "general"],
+    ["ja", "スマートフォン", "codexhost-connect-devices"],
+    ["ja", "QR コード", "codexhost-connect-devices"],
+    ["ja", "リモート", "codexhost-connect-devices"],
+    ["zh-TW", "主題", "appearance"],
+    ["zh-TW", "字型", "appearance"],
+    ["zh-TW", "側邊欄", "appearance"],
+    ["zh-TW", "通知", "general"],
+    ["zh-TW", "遠端", "codexhost-connect-devices"],
+    ["ko", "테마", "appearance"],
+    ["ko", "배경화면", "appearance"],
+    ["ko", "글꼴", "appearance"],
+    ["ko", "알림", "general"],
+    ["ko", "원격", "codexhost-connect-devices"],
+  ] as const)(
+    "matches native %s dictionary keyword %s to section %s",
+    (locale, query, expectedId) => {
+      const groups = buildBuiltInGroups(locale);
+      expect(matchedRowIds(groups, query)).toContain(expectedId);
+    },
+  );
+
+  it.each(["zh", "zh-TW", "ja", "ko"] as const)(
+    "preserves English fallback keywords under non-English locale %s",
+    (locale) => {
+      const groups = buildBuiltInGroups(locale);
+      expect(matchedRowIds(groups, "theme")).toContain("appearance");
+      expect(matchedRowIds(groups, "proxy")).toContain("codexhost-connections");
+      expect(matchedRowIds(groups, "tailscale")).toContain("codexhost-connect-devices");
+      expect(matchedRowIds(groups, "sandbox")).toContain("codexhost-connections");
+      expect(matchedRowIds(groups, "worktree")).toContain("codexhost-resources");
+    },
+  );
+
+  it("splits delimited keywords cleanly, deduplicates, and ignores unresolved raw keys", () => {
+    expect(splitSearchKeywords(" theme, 壁紙、테마; proxy \n dark ")).toEqual([
+      "theme",
+      "壁紙",
+      "테마",
+      "proxy",
+      "dark",
+    ]);
+
+    const keywords = buildLocalizedSearchKeywords(
+      (key) => (key === "known.key" ? "Theme, テーマ" : key),
+      ["known.key", "missing.deferred.key"],
+      ["theme", "wallpaper"],
+    );
+    expect(keywords).toEqual(["Theme", "テーマ", "wallpaper"]);
+    expect(keywords).not.toContain("missing.deferred.key");
+  });
+
+  it("defines non-empty searchKeywords entries in both en.json and zh.json for every built-in section", () => {
+    const requiredSettingsKeys = [...APPEARANCE_KEYWORD_KEYS, ...GENERAL_KEYWORD_KEYS];
+    for (const key of requiredSettingsKeys) {
+      expect(settingsEn[key]?.trim().length).toBeGreaterThan(0);
+      expect(settingsZh[key]?.trim().length).toBeGreaterThan(0);
+    }
+
+    const requiredHostKeys = [
+      ...CONNECT_DEVICES_KEYWORD_KEYS,
+      ...ACCOUNT_SYNC_KEYWORD_KEYS,
+      ...HOST_SETTINGS_PAGE_SPECS.flatMap((spec) => spec.keywordKeys),
+    ];
+    for (const key of requiredHostKeys) {
+      expect(CODEXHOST_EN[key]?.trim().length).toBeGreaterThan(0);
+      expect(CODEXHOST_ZH[key]?.trim().length).toBeGreaterThan(0);
+    }
+
+    expect(
+      HOST_SETTINGS_PAGE_SPECS.every((spec) =>
+        spec.keywordKeys.some((key) => key.startsWith("settings.searchKeywords.")),
+      ),
+    ).toBe(true);
+  });
+
+  it("feeds dynamic locale keywords and localized settings label into command palette search", () => {
+    const buildPaletteSourcesFor = (locale: keyof typeof LOCALE_BUNDLES) => {
+      const groups = buildBuiltInGroups(locale);
+      const localizedSettingsLabel = LOCALE_BUNDLES[locale].palette["scope.settings"] ?? "Settings";
+      const settings = groups.flatMap((group) =>
+        group.rows.map((row) => ({
+          id: row.id,
+          title: row.label,
+          category: "settings" as const,
+          sectionId: row.id,
+          keywords: buildPaletteSettingKeywords(
+            { id: row.id, group: row.group, keywords: row.keywords ?? [] },
+            localizedSettingsLabel,
+          ),
+        })),
+      );
+      return {
+        threads: [],
+        messages: [],
+        projects: [],
+        settings,
+      };
+    };
+
+    const jaTheme = buildCommandPaletteResults(buildPaletteSourcesFor("ja"), "テーマ", "settings");
+    expect(jaTheme.flatItems.map((item) => item.source.id)).toContain("appearance");
+
+    const jaSettings = buildCommandPaletteResults(buildPaletteSourcesFor("ja"), "設定", "settings");
+    expect(jaSettings.flatItems.map((item) => item.source.id)).toContain("codexhost-connections");
+
+    const koSettings = buildCommandPaletteResults(buildPaletteSourcesFor("ko"), "설정", "settings");
+    expect(koSettings.flatItems.map((item) => item.source.id)).toContain("appearance");
+
+    const koProxy = buildCommandPaletteResults(buildPaletteSourcesFor("ko"), "proxy", "settings");
+    expect(koProxy.flatItems.map((item) => item.source.id)).toContain("codexhost-connections");
+
+    const zhTwTheme = buildCommandPaletteResults(
+      buildPaletteSourcesFor("zh-TW"),
+      "主題",
+      "settings",
+    );
+    expect(zhTwTheme.flatItems.map((item) => item.source.id)).toContain("appearance");
   });
 
   it("supports multi-word whitespace-tokenized queries and group labels", () => {
-    expect(matchedRowIds(groups, "dark theme")).toEqual(["appearance"]);
-    expect(matchedRowIds(groups, "偏好 主题")).toEqual(["appearance"]);
-    expect(matchedRowIds(groups, "偏好")).toEqual(["appearance", "general"]);
-    expect(matchedRowIds(groups, "   ")).toEqual(
-      groups.flatMap((group) => group.rows.map((row) => row.id)),
+    expect(matchedRowIds(zhGroups, "dark theme")).toEqual(["appearance"]);
+    expect(matchedRowIds(zhGroups, "偏好 主题")).toEqual(["appearance"]);
+    expect(matchedRowIds(zhGroups, "偏好")).toEqual(["appearance", "general"]);
+    expect(matchedRowIds(zhGroups, "   ")).toEqual(
+      zhGroups.flatMap((group) => group.rows.map((row) => row.id)),
     );
   });
 
   it("returns empty results for unrelated queries", () => {
-    expect(filterSettingsGroups(groups, "完全不存在的设置项")).toEqual([]);
-    expect(filterSettingsGroups(groups, "zzzzzz-no-match")).toEqual([]);
-    expect(filterSettingsGroups(groups, "theme zzzzzz")).toEqual([]);
+    expect(filterSettingsGroups(zhGroups, "完全不存在的设置项")).toEqual([]);
+    expect(filterSettingsGroups(zhGroups, "zzzzzz-no-match")).toEqual([]);
+    expect(filterSettingsGroups(zhGroups, "theme zzzzzz")).toEqual([]);
   });
 
   it("remains backward compatible for extension sections without keywords", () => {
-    expect(matchedRowIds(groups, "Demo Plugin")).toEqual(["cx-ext-settings:demo:panel"]);
-    expect(matchedRowIds(groups, "cx-ext-settings:demo")).toEqual(["cx-ext-settings:demo:panel"]);
-    expect(matchedRowIds(groups, "扩展设置")).toEqual(["cx-ext-settings:demo:panel"]);
+    expect(matchedRowIds(zhGroups, "Demo Plugin")).toEqual(["cx-ext-settings:demo:panel"]);
+    expect(matchedRowIds(zhGroups, "cx-ext-settings:demo")).toEqual(["cx-ext-settings:demo:panel"]);
+    expect(matchedRowIds(zhGroups, "扩展设置")).toEqual(["cx-ext-settings:demo:panel"]);
   });
 
   it("preserves and resolves optional static and thunk keywords through SlotCore", () => {
@@ -181,7 +413,7 @@ describe("settings navigation search", () => {
       },
       () => null,
     );
-    let currentLang: "en" | "zh" = "zh";
+    let currentLang: "en" | "zh" | "ja" = "zh";
     core.register(
       {
         name: "settings.section" as never,
@@ -198,7 +430,10 @@ describe("settings navigation search", () => {
         id: "thunk-section",
         order: 1,
         label: "Thunk",
-        keywords: () => (currentLang === "zh" ? ["主题"] : ["theme"]),
+        keywords: () =>
+          buildAppearanceSectionKeywords(
+            createTranslator<SettingsKey>(LOCALE_BUNDLES[currentLang].settings, settingsEn),
+          ),
       } as never,
       () => null,
     );
@@ -214,10 +449,12 @@ describe("settings navigation search", () => {
 
     const entries = core.entries("settings.section");
     expect(resolveSlotKeywords(entries[0]?.options.keywords)).toEqual(["proxy", "代理"]);
-    expect(resolveSlotKeywords(entries[1]?.options.keywords)).toEqual(["主题"]);
+    expect(resolveSlotKeywords(entries[1]?.options.keywords)).toContain("主题");
+    expect(resolveSlotKeywords(entries[1]?.options.keywords)).toContain("theme");
     expect(resolveSlotKeywords(entries[2]?.options.keywords)).toBeUndefined();
 
-    currentLang = "en";
-    expect(resolveSlotKeywords(entries[1]?.options.keywords)).toEqual(["theme"]);
+    currentLang = "ja";
+    expect(resolveSlotKeywords(entries[1]?.options.keywords)).toContain("テーマ");
+    expect(resolveSlotKeywords(entries[1]?.options.keywords)).toContain("theme");
   });
 });

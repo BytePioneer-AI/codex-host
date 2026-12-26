@@ -29,9 +29,6 @@ export function createRemotePage(
     },
     inputLabel,
     {
-      onUserInteract: (reason, isTouch) => {
-        frame.handleUserInteract(reason, isTouch);
-      },
       onStreamMetrics: (metrics) => {
         frame.updateStreamMetrics(metrics);
       },

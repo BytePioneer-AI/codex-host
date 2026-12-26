@@ -17,7 +17,7 @@
   "collab.scaleTooltip": "已按 {percent}% 等比缩放以适配侧栏",
   "collab.takenOver": "已接管",
   "collab.takeover": "接管",
-  "collab.takeoverTooltip": "点击或直接操作页面即可接管 · Esc",
+  "collab.takeoverTooltip": "点击接管页面控制 · Esc",
   "cookieImport.action": "从其他浏览器带来登录",
   "cookieImport.chip.label": "使用 {browser} 登录",
   "cookieImport.chip.tooltip": "从 {browser} ({profile}) 使用 {site} 的登录",

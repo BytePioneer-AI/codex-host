@@ -28,6 +28,12 @@ async function openTab(
   const lifecycleStates: string[] = [];
   const acks: Array<{ at: number; sessionId: number }> = [];
   const sessions: EventEmitter[] = [];
+  const mouseMoves: Array<{ x: number; y: number }> = [];
+  const mouseDowns: number[] = [];
+  const mouseUps: string[] = [];
+  const wheels: Array<{ deltaX: number; deltaY: number }> = [];
+  const keyDowns: string[] = [];
+  const keyUps: string[] = [];
   const context = {
     newCDPSession: async () => {
       const cdp = Object.assign(new EventEmitter(), {
@@ -54,6 +60,7 @@ async function openTab(
   let editableChanged!: () => void;
   const page = Object.assign(new EventEmitter(), {
     close: async () => undefined,
+    isClosed: () => false,
     context: () => context,
     frames,
     mainFrame: () => frames()[0],
@@ -64,9 +71,27 @@ async function openTab(
     url: () => "https://example.test/",
     title: async () => "Example",
     mouse: {
-      move: async () => undefined,
-      down: async () => undefined,
-      up: async () => undefined,
+      move: async (x: number, y: number) => {
+        mouseMoves.push({ x, y });
+      },
+      down: async () => {
+        mouseDowns.push(1);
+      },
+      up: async (options?: { button?: string }) => {
+        mouseUps.push(options?.button ?? "left");
+      },
+      wheel: async (deltaX: number, deltaY: number) => {
+        wheels.push({ deltaX, deltaY });
+      },
+    },
+    keyboard: {
+      down: async (key: string) => {
+        keyDowns.push(key);
+      },
+      up: async (key: string) => {
+        keyUps.push(key);
+      },
+      insertText: async () => undefined,
     },
   });
   const tab = new SidebarBrowserTab(
@@ -116,6 +141,12 @@ async function openTab(
     screenshots,
     lifecycleStates,
     acks,
+    mouseMoves,
+    mouseDowns,
+    mouseUps,
+    wheels,
+    keyDowns,
+    keyUps,
     changeContent: () => editableChanged(),
   };
 }
@@ -377,6 +408,188 @@ it("still delivers a newer frame in motion mode after an earlier same-slot arriv
   t.mock.timers.tick(40);
   await paint(7, 100, 1, 4);
   assert.equal(viewer.frames.length, deliveredBefore);
+});
+
+it("cancels delayed idle ACK immediately on fresh input and acknowledges each frame once", async (t) => {
+  let now = 1000;
+  t.mock.method(performance, "now", () => now);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { viewer, paint, acks } = await openTab(t, () => [], {
+    ...DEFAULT_SIDEBAR_BROWSER_QUALITY,
+    maxFps: 20, // 50ms base interval
+  });
+  viewer.receive({ type: "ack", sequence: sequence(viewer.frames.at(-1)) });
+
+  await paint(1, 20 * 1024, 0, 1);
+  now += 0;
+  t.mock.timers.tick(0);
+  await setImmediate();
+  assert.equal(acks.length, 1);
+
+  // Static duplicate frame queues a 100ms delayed ACK within the same sessionId.
+  await paint(1, 20 * 1024, 0, 1);
+  assert.equal(acks.length, 1);
+
+  // Fresh wheel input wakes up immediately and flushes the pending frame without waiting 100ms.
+  viewer.receive({ type: "wheel", x: 100, y: 100, deltaX: 0, deltaY: 120 });
+  assert.equal(acks.length, 2);
+  assert.equal(acks.at(-1)?.sessionId, 1);
+
+  // Advancing past the original backoff deadline must not re-ACK the flushed frame.
+  now += 600;
+  t.mock.timers.tick(600);
+  await setImmediate();
+  assert.equal(acks.length, 2);
+});
+
+it("acknowledges every frame that shares the same screencast sessionId", async (t) => {
+  let now = 1000;
+  t.mock.method(performance, "now", () => now);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { viewer, paint, acks } = await openTab(t, () => [], {
+    ...DEFAULT_SIDEBAR_BROWSER_QUALITY,
+    maxFps: 20, // 50ms base interval
+  });
+  viewer.receive({ type: "ack", sequence: sequence(viewer.frames.at(-1)) });
+
+  // First frame sets lastAck = 1000.
+  await paint(1, 20 * 1024, 0, 7);
+  now += 0;
+  t.mock.timers.tick(0);
+  await setImmediate();
+  assert.equal(acks.length, 1);
+
+  // Three more frames arrive with the exact same sessionId before any delayed ACK timer fires.
+  await paint(2, 20 * 1024, 0, 7);
+  await paint(3, 20 * 1024, 0, 7);
+  await paint(4, 20 * 1024, 0, 7);
+  assert.equal(acks.length, 1);
+
+  now += 50;
+  t.mock.timers.tick(50);
+  await setImmediate();
+  assert.equal(acks.length, 4);
+  assert.deepEqual(
+    acks.map((ack) => ack.sessionId),
+    [7, 7, 7, 7],
+  );
+});
+
+it("decouples fixed collab screencast capture size from logical 1280x800 viewport", async (t) => {
+  const { tab, viewer, paint, starts } = await openTab(
+    t,
+    () => [],
+    DEFAULT_SIDEBAR_BROWSER_QUALITY,
+    { collabTab: true },
+  );
+  assert.equal(tab.viewportMode, "fixed");
+  assert.deepEqual(tab.currentViewport(), { width: 1280, height: 800 });
+
+  // Narrow 500x800 viewer shrinks screencast capture pixels to 1000x625 (2x of 500x312.5)
+  // while keeping logical page viewport and frame header at 1280x800.
+  viewer.receive({ type: "viewport", width: 500, height: 800 });
+  await setImmediate();
+  assert.deepEqual(tab.currentViewport(), { width: 1280, height: 800 });
+  assert.equal(starts.at(-1)?.maxWidth, 1000);
+  assert.equal(starts.at(-1)?.maxHeight, 625);
+
+  viewer.receive({ type: "ack", sequence: sequence(viewer.frames.at(-1)) });
+  await paint(1);
+  assert.equal(header(viewer.frames.at(-1)).width, 1280);
+  assert.equal(header(viewer.frames.at(-1)).height, 800);
+});
+
+it("skips editable DOM scans when only desktop non-touch viewers are visible, and enables on touch", async (t) => {
+  let scanCount = 0;
+  const main = {
+    evaluate: async () => {
+      scanCount += 1;
+      return { regions: [], width: 1000, height: 800 };
+    },
+  } as unknown as Frame;
+  const { tab, viewer } = await openTab(t, () => [main]);
+  // Switch viewer to desktop non-touch immediately before the 100ms debounce timer fires.
+  viewer.receive({ type: "visible", visible: true, touch: false });
+  await new Promise((r) => setTimeout(r, 150));
+  assert.equal(scanCount, 0);
+
+  // Switching to a touch viewer enables editable scans on demand.
+  viewer.receive({ type: "visible", visible: true, touch: true });
+  await new Promise((r) => setTimeout(r, 150));
+  assert.ok(scanCount >= 1);
+  await tab.close();
+});
+
+it("omits redundant mouse.move for consecutive wheel events at the same coordinate and shields agent_driving input", async (t) => {
+  const { tab, viewer, mouseMoves, mouseDowns, wheels, keyDowns } = await openTab(
+    t,
+    () => [],
+    DEFAULT_SIDEBAR_BROWSER_QUALITY,
+    { collabTab: true },
+  );
+
+  // Consecutive wheel events at the same (x, y) only move the mouse once.
+  viewer.receive({ type: "wheel", x: 120, y: 240, deltaX: 0, deltaY: 80 });
+  await setImmediate();
+  viewer.receive({ type: "wheel", x: 120, y: 240, deltaX: 0, deltaY: -40 });
+  await setImmediate();
+  assert.equal(wheels.length, 2);
+  assert.equal(mouseMoves.length, 1);
+
+  // While agent_driving, canvas mouse/wheel/key inputs are ignored without interrupting the Agent.
+  const run = await tab.beginAgentRun({ threadId: "t-shield", agentLabel: "Agent" });
+  viewer.receive({ type: "mouse", action: "down", x: 50, y: 50, button: "left", clickCount: 1 });
+  viewer.receive({ type: "wheel", x: 50, y: 50, deltaX: 0, deltaY: 100 });
+  viewer.receive({ type: "key", action: "down", key: "Enter", code: "Enter" });
+  await setImmediate();
+  assert.equal(tab.controlMode, "agent_driving");
+  assert.equal(run.signal.aborted, false);
+  assert.equal(mouseDowns.length, 0);
+  assert.equal(wheels.length, 2);
+  assert.equal(keyDowns.length, 0);
+
+  // Explicit control:takeover aborts the Agent and unlocks user input (and resets cached mouse position).
+  viewer.receive({ type: "control", action: "takeover" });
+  assert.equal(tab.controlMode, "user_control");
+  assert.equal(run.signal.aborted, true);
+  viewer.receive({ type: "wheel", x: 120, y: 240, deltaX: 0, deltaY: 60 });
+  await setImmediate();
+  assert.equal(wheels.length, 3);
+  assert.equal(mouseMoves.length, 2);
+});
+
+it("releases viewer held keys and buttons when entering agent_driving without disturbing mouse position", async (t) => {
+  const { tab, viewer, mouseMoves, mouseDowns, mouseUps, keyDowns, keyUps } = await openTab(
+    t,
+    () => [],
+    DEFAULT_SIDEBAR_BROWSER_QUALITY,
+    { collabTab: true },
+  );
+
+  // User presses Shift and left mouse button while idle.
+  viewer.receive({ type: "key", action: "down", key: "Shift", code: "ShiftLeft" });
+  viewer.receive({ type: "mouse", action: "down", x: 40, y: 60, button: "left", clickCount: 1 });
+  await setImmediate();
+  assert.deepEqual(keyDowns, ["Shift"]);
+  assert.equal(mouseDowns.length, 1);
+  assert.equal(mouseMoves.length, 1);
+
+  // Entering agent_driving immediately releases held viewer modifiers and buttons.
+  const run = await tab.beginAgentRun({ threadId: "t-release", agentLabel: "Agent" });
+  await setImmediate();
+  assert.deepEqual(keyUps, ["Shift"]);
+  assert.deepEqual(mouseUps, ["left"]);
+
+  // Subsequent viewer release events (including unheld keys/buttons) do not move the mouse or double-release.
+  viewer.receive({ type: "key", action: "up", key: "Shift", code: "ShiftLeft" });
+  viewer.receive({ type: "key", action: "up", key: "Control", code: "ControlLeft" });
+  viewer.receive({ type: "mouse", action: "up", x: 99, y: 99, button: "left", clickCount: 1 });
+  await setImmediate();
+  assert.deepEqual(keyUps, ["Shift"]);
+  assert.deepEqual(mouseUps, ["left"]);
+  assert.equal(mouseMoves.length, 1);
+
+  run.finish();
 });
 
 it("freezes hidden idle pages via CDP lifecycle state and resumes before viewer or agent activity", async (t) => {

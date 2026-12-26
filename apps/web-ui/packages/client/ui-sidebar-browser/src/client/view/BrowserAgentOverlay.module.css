@@ -122,6 +122,18 @@
   }
 }
 
+@keyframes takeoverButtonNudge {
+  0% {
+    transform: scale(1);
+  }
+  35% {
+    transform: scale(1.045);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
 .overlayRoot {
   --sb-aura-core: color-mix(
     in oklch,
@@ -152,6 +164,12 @@
   user-select: none;
 }
 
+.overlayRoot[data-control-mode="agent_driving"] {
+  pointer-events: auto;
+  cursor: default;
+  outline: none;
+}
+
 :global(body[data-ds-dark-theme]) .overlayRoot {
   --sb-aura-core: var(--dsw-alias-brand-primary);
   --sb-aura-cyan: color-mix(
@@ -177,6 +195,10 @@
   z-index: 2;
   overflow: hidden;
   pointer-events: none;
+}
+
+.stage[data-framed="true"] {
+  border-radius: var(--dsw-radius-md);
 }
 
 /* ==================== Three-Layer GPU Liquid Optical Aura ==================== */
@@ -760,6 +782,24 @@
   border-color: color-mix(in srgb, var(--dsw-alias-link) 72%, transparent);
 }
 
+.hudActionButton.hudTakeoverButton[data-nudged="true"] {
+  background: color-mix(
+    in srgb,
+    var(--dsw-alias-brand-primary) 16%,
+    var(--dsw-alias-bg-layer-1) 84%
+  );
+  border-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 72%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--dsw-alias-brand-primary) 24%, transparent);
+  animation: takeoverButtonNudge 420ms var(--dsw-ease-snappy);
+}
+
+:global(body[data-ds-dark-theme]) .hudActionButton.hudTakeoverButton[data-nudged="true"] {
+  color: var(--dsw-static-blue-300);
+  background: color-mix(in srgb, var(--dsw-alias-link) 20%, transparent);
+  border-color: color-mix(in srgb, var(--dsw-alias-link) 76%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--dsw-alias-link) 28%, transparent);
+}
+
 .hudActionButton.hudHandbackButton {
   color: var(--dsw-alias-label-primary);
   background: var(--dsw-alias-bg-layer-1);
@@ -982,6 +1022,10 @@
 /* ==================== 390px Narrow Mobile & Touch Adaptations ==================== */
 
 @media (max-width: 480px) {
+  .stage[data-framed="true"] {
+    border-radius: var(--dsw-radius-sm);
+  }
+
   .auraBloom {
     -webkit-mask-image:
       linear-gradient(
@@ -1110,7 +1154,8 @@
   .clickRingEcho,
   .clickDot,
   .targetBox,
-  .cursorPointerWrap[data-pressing="true"] {
+  .cursorPointerWrap[data-pressing="true"],
+  .hudActionButton.hudTakeoverButton[data-nudged="true"] {
     animation: none;
   }
 

@@ -17,7 +17,7 @@
   "collab.scaleTooltip": "Scaled to {percent}% to fit sidebar",
   "collab.takenOver": "Taken over",
   "collab.takeover": "Take over",
-  "collab.takeoverTooltip": "Click or interact with the page · Esc",
+  "collab.takeoverTooltip": "Take over control · Esc",
   "cookieImport.action": "Bring sign-ins from another browser",
   "cookieImport.chip.label": "Use {browser}",
   "cookieImport.chip.tooltip": "Use {site} sign-in from {browser} ({profile})",

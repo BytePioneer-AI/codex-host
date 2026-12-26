@@ -167,3 +167,71 @@ export function formatBrowserError(error: unknown): string {
   const network = /net::ERR_[A-Z_]+/u.exec(text);
   return network?.[0] ?? text.split("\n")[0] ?? text;
 }
+
+export interface SidebarBrowserViewerInput {
+  readonly heldKeys: Set<string>;
+  readonly heldButtons: Set<"left" | "middle" | "right">;
+}
+
+/** Release keys and mouse buttons currently held by any viewer in the provided set. */
+export async function releaseAllViewersHeldInput(
+  page: Page | undefined,
+  isCurrentPage: () => boolean,
+  viewers: Iterable<SidebarBrowserViewerInput>,
+): Promise<void> {
+  if (page === undefined || page.isClosed() || !isCurrentPage()) return;
+  const keys = new Set<string>();
+  const buttons = new Set<"left" | "middle" | "right">();
+  for (const viewer of viewers) {
+    for (const key of viewer.heldKeys) keys.add(key);
+    for (const button of viewer.heldButtons) buttons.add(button);
+    viewer.heldKeys.clear();
+    viewer.heldButtons.clear();
+  }
+  for (const key of keys) await page.keyboard.up(key).catch(() => undefined);
+  for (const button of buttons) await page.mouse.up({ button }).catch(() => undefined);
+}
+
+/** Release one held key or button for a viewer while driving, without moving the pointer. */
+export async function releaseMatchingViewerInput(
+  page: Page | undefined,
+  isCurrentPage: () => boolean,
+  viewer: SidebarBrowserViewerInput,
+  viewers: readonly SidebarBrowserViewerInput[],
+  release:
+    | { readonly kind: "key"; readonly key: string }
+    | { readonly kind: "mouse"; readonly button: "left" | "middle" | "right" },
+): Promise<void> {
+  if (page === undefined || page.isClosed() || !isCurrentPage()) return;
+  if (release.kind === "key") {
+    if (!viewer.heldKeys.delete(release.key)) return;
+    if (!viewers.some((other) => other.heldKeys.has(release.key))) {
+      await page.keyboard.up(release.key).catch(() => undefined);
+    }
+    return;
+  }
+  if (!viewer.heldButtons.delete(release.button)) return;
+  if (!viewers.some((other) => other.heldButtons.has(release.button))) {
+    await page.mouse.up({ button: release.button }).catch(() => undefined);
+  }
+}
+
+/** Release a single viewer's held keys and mouse buttons not held by any remaining viewer. */
+export async function releaseDisconnectedViewerInput(
+  page: Page | undefined,
+  isCurrentPage: () => boolean,
+  viewer: SidebarBrowserViewerInput,
+  remaining: readonly SidebarBrowserViewerInput[],
+): Promise<void> {
+  if (page === undefined || !isCurrentPage()) return;
+  for (const key of viewer.heldKeys) {
+    if (!remaining.some((other) => other.heldKeys.has(key))) {
+      await page.keyboard.up(key).catch(() => undefined);
+    }
+  }
+  for (const button of viewer.heldButtons) {
+    if (!remaining.some((other) => other.heldButtons.has(button))) {
+      await page.mouse.up({ button }).catch(() => undefined);
+    }
+  }
+}

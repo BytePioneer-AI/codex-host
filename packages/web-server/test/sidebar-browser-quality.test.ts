@@ -64,3 +64,23 @@ it("keeps 1x for slow interactive viewers but evaluates motion against its own 2
   assert.equal(quality.update(601, [jpeg * 15]), "motion");
   assert.equal(quality.update(602, [jpeg * 9]), "reduced");
 });
+
+it("enters motion JPEG promptly during active scrolling without waiting for queue drops, then restores PNG", () => {
+  const quality = new SidebarBrowserQualitySelection("png");
+  const fastScrollBytes = 200 * 1024; // Below passive 384KB floor, above interactive 96KB & 0.2 B/px.
+  const pixels = 1000 * 625;
+  quality.input(100);
+  assert.equal(
+    sample(quality, 100, { bytes: fastScrollBytes, pixels, replacedPending: false }),
+    "full",
+  );
+  assert.equal(
+    sample(quality, 125, { bytes: fastScrollBytes, pixels, replacedPending: false }),
+    "full",
+  );
+  assert.equal(
+    sample(quality, 150, { bytes: fastScrollBytes, pixels, replacedPending: false }),
+    "motion",
+  );
+  assert.equal(quality.update(550, []), "full");
+});

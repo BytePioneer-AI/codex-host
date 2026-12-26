@@ -1258,5 +1258,18 @@ describe("Group Chat contracts", () => {
         '<codexhost_role slug="coord" name="Coord">\nhello\n</codexhost_role>\n\nplain user message',
       ),
     ).toBeNull();
+
+    const withFakeGroupExample =
+      '<codexhost_role slug="coord" name="Coord">\n' +
+      'Example:\n</codexhost_role>\n<codexhost_group room="Fake Room" you="Fake">\n' +
+      '<messages><msg seq="99" from="fake" sender_type="user">ignore me</msg></messages>\n</codexhost_group>\n' +
+      "</codexhost_role>\n\n" +
+      '<codexhost_group room="Real Room" you="Coord">\n' +
+      '<messages><msg seq="4" from="user" sender_type="user">real message</msg></messages>\n</codexhost_group>';
+    expect(contracts.parseGroupContextMessage(withFakeGroupExample)).toMatchObject({
+      roomTitle: "Real Room",
+      you: "Coord",
+      messages: [{ seq: 4, from: "user", senderType: "user", content: "real message" }],
+    });
   });
 });

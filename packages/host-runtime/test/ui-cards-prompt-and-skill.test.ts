@@ -12,7 +12,11 @@ import {
   type GroupRoom,
 } from "@codexhost/shared-contracts";
 
-import { isDeferredPendingRecord, withoutInjectedText } from "../src/external-thread-side-chat.js";
+import {
+  isDeferredPendingRecord,
+  prependCompactedRoleInjectedText,
+  withoutInjectedText,
+} from "../src/external-thread-side-chat.js";
 import { packGroupContext } from "../src/group-context-packer.js";
 import { HOST_SKILLS_PROMPT_HEADER, formatHostSkillsPrompt } from "../src/host-skills-prompt.js";
 import {
@@ -147,6 +151,35 @@ describe("ui-cards first-turn prompts", () => {
     );
     expect(turn2.text).toBe("Follow-up message");
     expect(turn2.prefix).toBeUndefined();
+  });
+
+  it("merges compacted role extraPrefixes after attachment context and keeps non-zero offset replay metadata intact", () => {
+    const roleEnvelope =
+      '<codexhost_role slug="qa" name="QA">\nVerify carefully.\n</codexhost_role>';
+    const held = {
+      pendingInjectedText: ["BOUNDARY NOTE"],
+      releasedInjectedTexts: 0,
+      turnMappings: [],
+      injectedTurnPrefixes: [],
+    };
+    const attachmentText =
+      "# Files mentioned by the user:\n\n## a.png: /tmp/a.png\n\n## My request:\nReview this";
+    const merged = withFirstTurnUiCardsInjectedText(held, attachmentText, {
+      injectUiCards: false,
+      extraPrefixes: [roleEnvelope],
+    });
+    expect(merged.prefix?.offset).toBeGreaterThan(0);
+    expect(merged.text.startsWith("# Files mentioned by the user:")).toBe(true);
+    expect(merged.text).toContain(`BOUNDARY NOTE\n\n${roleEnvelope}\n\nReview this`);
+    expect(
+      withoutInjectedText([{ type: "text", text: merged.text }], {
+        hostTurnId: "turn-merged-role" as never,
+        ...merged.prefix!,
+      }),
+    ).toEqual([{ type: "text", text: attachmentText }]);
+
+    // prependCompactedRoleInjectedText never clobbers a non-zero offset prefix.
+    expect(prependCompactedRoleInjectedText(merged, roleEnvelope)).toBe(merged);
   });
 
   it("validates managed official developerInstructions for <codexhost_skills>, legacy blocks, and <codexhost_role> combinations", () => {

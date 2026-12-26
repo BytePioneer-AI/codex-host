@@ -1019,6 +1019,71 @@ it("re-injects the Role card on the next official Codex turn after compaction an
 
     const turn4 = await sendTurn("after item contextCompaction", "t4");
     expect(turn4.input[0]?.text).toBe(`${envelope}\n\nafter item contextCompaction`);
+
+    // Rejected turn/start (JSON-RPC error) must NOT clear the compaction token.
+    writeRequest(fixture.official.stdout, {
+      method: "thread/compacted",
+      params: { threadId: "codex-compact-role" },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const rejectedPending = call("turn/start", {
+      threadId: "codex-compact-role",
+      input: [{ type: "text", text: "rejected attempt" }],
+    });
+    const rejectedReq = await readJsonLine(fixture.official.stdin);
+    expect((rejectedReq.params as { input: Array<{ text?: string }> }).input[0]?.text).toBe(
+      `${envelope}\n\nrejected attempt`,
+    );
+    writeRequest(fixture.official.stdout, {
+      id: requiredMessageId(rejectedReq),
+      error: { code: -32000, message: "busy" },
+    });
+    expect(await rejectedPending).toHaveProperty("error");
+
+    const retryAfterError = await sendTurn("retry after error", "t5");
+    expect(retryAfterError.input[0]?.text).toBe(`${envelope}\n\nretry after error`);
+
+    // Non-array input cannot receive the Role envelope and must NOT consume the compaction token.
+    writeRequest(fixture.official.stdout, {
+      method: "thread/compacted",
+      params: { threadId: "codex-compact-role" },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const nonArrayPending = call("turn/start", {
+      threadId: "codex-compact-role",
+      input: "invalid-non-array",
+    });
+    const nonArrayReq = await readJsonLine(fixture.official.stdin);
+    expect((nonArrayReq.params as { input: unknown }).input).toBe("invalid-non-array");
+    writeRequest(fixture.official.stdout, {
+      id: requiredMessageId(nonArrayReq),
+      result: { turn: { id: "t-non-array", status: "inProgress", items: [] } },
+    });
+    await nonArrayPending;
+    writeRequest(fixture.official.stdout, {
+      method: "turn/completed",
+      params: {
+        threadId: "codex-compact-role",
+        turn: { id: "t-non-array", status: "completed", items: [] },
+      },
+    });
+
+    const afterNonArray = await sendTurn("valid after non-array", "t6");
+    expect(afterNonArray.input[0]?.text).toBe(`${envelope}\n\nvalid after non-array`);
+
+    // Role re-injection must read from the already-rewritten frame params (preserving delegation rewrites).
+    writeRequest(fixture.official.stdout, {
+      method: "thread/compacted",
+      params: { threadId: "codex-compact-role" },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const delegationTurn = await sendTurn(
+      "First ask [@审查官](subagent://codexhost-role/reviewer), then summarize.",
+      "t7",
+    );
+    expect(delegationTurn.input[0]?.text).toContain(envelope);
+    expect(delegationTurn.input[0]?.text).toContain("First ask @审查官, then summarize.");
+    expect(JSON.stringify(delegationTurn)).toContain("delegate start --role reviewer");
   } finally {
     await stopFixture(fixture);
   }

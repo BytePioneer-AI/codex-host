@@ -648,7 +648,7 @@ function stripLeadingRoleEnvelopeForGroup(text: string): string {
     const closeIndex = text.indexOf(closeTag, searchFrom);
     if (closeIndex === -1) return text;
     const rest = text.slice(closeIndex + closeTag.length).trimStart();
-    if (rest.startsWith("<codexhost_group ")) return rest;
+    if (rest.startsWith("<codexhost_group ") && !rest.includes(closeTag)) return rest;
     searchFrom = closeIndex + closeTag.length;
   }
   return text;

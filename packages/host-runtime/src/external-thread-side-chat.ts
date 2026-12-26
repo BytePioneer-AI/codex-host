@@ -180,6 +180,8 @@ export function prependCompactedRoleInjectedText(
   envelope: string,
 ): InjectedTurnText {
   if (injected.text.trimStart().startsWith("<codexhost_role ")) return injected;
+  // Never shift or drop a non-zero offset prefix (e.g. after Desktop attachment context).
+  if (injected.prefix && injected.prefix.offset !== 0) return injected;
   const lead = `${envelope}\n\n`;
   const existingLength = injected.prefix?.offset === 0 ? injected.prefix.length : 0;
   const combinedPrefix = `${lead}${injected.text.slice(0, existingLength)}`;

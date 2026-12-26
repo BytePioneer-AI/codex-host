@@ -158,6 +158,7 @@ export async function prepareOfficialRoleTurnStart(input: {
     input.compactions.clear(threadId, token);
     return undefined;
   }
+  if (!Array.isArray(input.params.input)) return undefined;
   const params = prependRoleToTurnStartParams(input.params, envelope);
   return params ? { threadId, token, params } : { threadId, token };
 }

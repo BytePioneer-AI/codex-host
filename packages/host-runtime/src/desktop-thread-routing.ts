@@ -97,7 +97,11 @@ export interface DesktopThreadRoutingHost {
   /** Native Turn starts awaiting their response, keyed by JSON-RPC request ID. */
   readonly pendingOfficialTurnStarts: Map<
     unknown,
-    { threadId: string; completedTurnIds: Set<string> }
+    {
+      threadId: string;
+      completedTurnIds: Set<string>;
+      roleCompaction?: { threadId: string; token: number };
+    }
   >;
   locateExternalThread(threadId: string): Promise<ExternalThreadLocation>;
   resolveExternalThread(

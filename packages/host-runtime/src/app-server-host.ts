@@ -1531,7 +1531,11 @@ export class AppServerHost {
   readonly #replyGuards = new Map<unknown, Set<{ answered: boolean }>>();
   #pendingOfficialTurnStarts = new Map<
     unknown,
-    { threadId: string; completedTurnIds: Set<string> }
+    {
+      threadId: string;
+      completedTurnIds: Set<string>;
+      roleCompaction?: { threadId: string; token: number };
+    }
   >();
   #activeWorkDrainWaiters = new Set<() => void>();
   #pendingOfficialDelegationThreads = new Set<string>();
@@ -3480,6 +3484,9 @@ export class AppServerHost {
     const pending = this.#pendingOfficialTurnStarts.get(value.id);
     if (!pending) return;
     this.#pendingOfficialTurnStarts.delete(value.id);
+    if (pending.roleCompaction && !isRecord(value.error)) {
+      this.#roleCompactions.clear(pending.roleCompaction.threadId, pending.roleCompaction.token);
+    }
     const result = isRecord(value.result) ? value.result : null;
     const turn = result && isRecord(result.turn) ? result.turn : null;
     if (
@@ -4882,18 +4889,27 @@ export class AppServerHost {
           return;
         }
       }
-      let preparedRole: Awaited<ReturnType<typeof prepareOfficialRoleTurnStart>>;
       if (request.method === "turn/start") {
         this.#options.productTelemetry?.recordHarness("codex");
         if (isRecord(request.params) && typeof request.params.threadId === "string") {
           this.#unmaterializedOfficialRoleThreads.delete(request.params.threadId);
-          preparedRole = await this.#prepareOfficialRoleTurn(
-            request.method,
-            request.params as JsonObject,
-          );
-          if (preparedRole?.params) {
-            const o = parseJsonFrame(frame);
-            if (isRecord(o)) frame = encodeJsonFrame({ ...o, params: preparedRole.params });
+          const currentFrame = parseJsonFrame(frame);
+          const currentParams =
+            isRecord(currentFrame) && isRecord(currentFrame.params)
+              ? (currentFrame.params as JsonObject)
+              : (request.params as JsonObject);
+          const preparedRole = await this.#prepareOfficialRoleTurn(request.method, currentParams);
+          if (preparedRole?.params && isRecord(currentFrame)) {
+            frame = encodeJsonFrame({ ...currentFrame, params: preparedRole.params });
+          }
+          if (preparedRole) {
+            const pending = this.#pendingOfficialTurnStarts.get(request.id);
+            if (pending) {
+              pending.roleCompaction = {
+                threadId: preparedRole.threadId,
+                token: preparedRole.token,
+              };
+            }
           }
         }
       }
@@ -4935,7 +4951,6 @@ export class AppServerHost {
         this.#pendingOfficialDeletes.set(request.id, request.params.threadId);
       }
       await this.#officialRuntime.sendFrame(frame);
-      if (preparedRole) this.#roleCompactions.clear(preparedRole.threadId, preparedRole.token);
       this.#markDesktopRequestAnswered(request.id);
     } catch (error) {
       this.#pendingOfficialDeletes.delete(request.id);
@@ -12946,8 +12961,10 @@ export class AppServerHost {
             await this.#rewriteExternalDelegationMentions(text),
             this.#options.externalOnly === true,
             this.#options.environment,
+            false,
+            compactedRole.envelope ? [compactedRole.envelope] : undefined,
           );
-      if (compactedRole.envelope)
+      if (beforeGroupStart && compactedRole.envelope)
         injected = prependCompactedRoleInjectedText(injected, compactedRole.envelope);
       if (
         (await this.#sharedHarnessDisabled(thread.harnessId)) ||

@@ -5,10 +5,56 @@
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  background: var(--dsw-alias-bg-layer-1);
+  background: var(--dsw-alias-bg-base);
 }
 
-.root:focus-within {
+/* Recessed monitor stage shown only when the remote viewport is framed inside spare container area. */
+.root[data-framed="true"] {
+  background-color: color-mix(
+    in srgb,
+    var(--dsw-static-neutral-bluish-60) 64%,
+    var(--dsw-static-neutral-bluish-100) 36%
+  );
+  background-image:
+    radial-gradient(
+      ellipse 88% 72% at 50% 42%,
+      color-mix(in srgb, var(--dsw-static-neutral-00) 42%, transparent) 0%,
+      transparent 74%
+    ),
+    radial-gradient(
+      circle,
+      color-mix(in srgb, var(--dsw-static-neutral-bluish-1000) 6.5%, transparent) 1px,
+      transparent 1px
+    );
+  background-size:
+    100% 100%,
+    16px 16px;
+  background-position: center, center;
+  box-shadow: inset 0 1px 3px
+    color-mix(in srgb, var(--dsw-static-neutral-bluish-1000) 4.5%, transparent);
+}
+
+:global(body[data-ds-dark-theme]) .root[data-framed="true"] {
+  background-color: color-mix(
+    in srgb,
+    var(--dsw-static-neutral-bluish-950) 52%,
+    var(--dsw-static-neutral-1000) 48%
+  );
+  background-image:
+    radial-gradient(
+      ellipse 84% 68% at 50% 42%,
+      color-mix(in srgb, var(--dsw-static-neutral-00) 3.2%, transparent) 0%,
+      transparent 72%
+    ),
+    radial-gradient(
+      circle,
+      color-mix(in srgb, var(--dsw-static-neutral-00) 7%, transparent) 1px,
+      transparent 1px
+    );
+  box-shadow: inset 0 1px 4px color-mix(in srgb, var(--dsw-static-neutral-1000) 42%, transparent);
+}
+
+.root:not([data-framed="true"]):focus-within {
   outline: 1px solid var(--dsw-alias-border-l3);
   outline-offset: -1px;
 }
@@ -19,14 +65,54 @@
   left: 0;
   display: block;
   box-sizing: border-box;
+  border: 0;
   touch-action: none;
   user-select: none;
 }
 
+/* Framed desktop monitor card: zero-layout-width outer hairline stroke so canvas content
+   matches BrowserAgentOverlay .stage to the exact integer CSS pixel. */
 .canvas[data-framed="true"] {
-  border-radius: var(--dsw-radius-sm);
-  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
-  box-shadow: var(--dsw-elevation-panel);
+  background: var(--dsw-alias-bg-base);
+  border-radius: var(--dsw-radius-md);
+  --dsw-elevation-stroke-color: color-mix(
+    in srgb,
+    var(--dsw-static-neutral-bluish-1000) 15%,
+    transparent
+  );
+  box-shadow:
+    var(--dsw-elevation-stroke),
+    0 2px 6px -1px color-mix(in srgb, var(--dsw-static-neutral-bluish-1000) 7%, transparent),
+    0 14px 32px -10px color-mix(in srgb, var(--dsw-static-neutral-bluish-1000) 13%, transparent),
+    0 28px 56px -18px color-mix(in srgb, var(--dsw-static-neutral-bluish-1000) 9%, transparent);
+}
+
+:global(body[data-ds-dark-theme]) .canvas[data-framed="true"] {
+  --dsw-elevation-stroke-color: color-mix(in srgb, var(--dsw-static-neutral-00) 14%, transparent);
+  box-shadow:
+    var(--dsw-elevation-stroke),
+    0 4px 12px -2px color-mix(in srgb, var(--dsw-static-neutral-1000) 46%, transparent),
+    0 20px 44px -12px color-mix(in srgb, var(--dsw-static-neutral-1000) 58%, transparent);
+}
+
+.root[data-framed="true"]:focus-within .canvas[data-framed="true"] {
+  --dsw-elevation-stroke-color: color-mix(
+    in srgb,
+    var(--dsw-static-neutral-bluish-1000) 22%,
+    transparent
+  );
+}
+
+:global(body[data-ds-dark-theme])
+  .root[data-framed="true"]:focus-within
+  .canvas[data-framed="true"] {
+  --dsw-elevation-stroke-color: color-mix(in srgb, var(--dsw-static-neutral-00) 22%, transparent);
+}
+
+@media (max-width: 480px) {
+  .canvas[data-framed="true"] {
+    border-radius: var(--dsw-radius-sm);
+  }
 }
 
 /* Keyboard and IME focus target; 16px keeps mobile browsers from zooming on focus. */

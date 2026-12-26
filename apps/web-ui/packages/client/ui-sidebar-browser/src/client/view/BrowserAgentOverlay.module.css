@@ -196,6 +196,10 @@
   pointer-events: none;
 }
 
+.stage[data-framed="true"] {
+  border-radius: var(--dsw-radius-md);
+}
+
 /* ==================== Three-Layer GPU Liquid Optical Aura ==================== */
 
 /* Layer 1: 32px exponentially-feathered flowing aurora wash (zero hard edge, zero blur repaint). */
@@ -1017,6 +1021,10 @@
 /* ==================== 390px Narrow Mobile & Touch Adaptations ==================== */
 
 @media (max-width: 480px) {
+  .stage[data-framed="true"] {
+    border-radius: var(--dsw-radius-sm);
+  }
+
   .auraBloom {
     -webkit-mask-image:
       linear-gradient(

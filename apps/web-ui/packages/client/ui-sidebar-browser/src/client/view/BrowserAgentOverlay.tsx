@@ -131,6 +131,8 @@ export function BrowserAgentOverlay({
     control?.mode === "agent_driving" ? control.agentLabel : t("collab.defaultAgent");
   const operatingCopy = t("collab.operating", { agent: agentLabel });
   const stageStyle = stageStyleFor(streamMetrics);
+  const isFramedStage =
+    streamMetrics !== undefined && (streamMetrics.offsetX > 0 || streamMetrics.offsetY > 0);
 
   return (
     <div
@@ -179,7 +181,11 @@ export function BrowserAgentOverlay({
           : undefined
       }
     >
-      <div className={css.stage} style={stageStyle}>
+      <div
+        className={css.stage}
+        data-framed={isFramedStage ? "true" : undefined}
+        style={stageStyle}
+      >
         <BrowserTargetRipple
           active={isDriving}
           actionSeq={control?.mode === "agent_driving" ? control.actionSeq : 0}

@@ -22,11 +22,25 @@ const IS_MAC = /Mac|iPhone|iPad/u.test(navigator.platform);
 const PRIMARY_KEY = IS_MAC ? "Meta" : "Control";
 /** Minimum spare margin (px) before switching from flush fill to a centered device frame. */
 const FRAMED_MARGIN_THRESHOLD_PX = 4;
+/** Compact viewport width breakpoint matching the narrow mobile HUD rules. */
+const FRAMED_COMPACT_BREAKPOINT_PX = 480;
+/** Horizontal and top stage breathing inset bounds (px) around a framed monitor card. */
+const FRAMED_MIN_INSET_PX = 12;
+const FRAMED_MAX_INSET_PX = 24;
+const FRAMED_INSET_RATIO = 0.032;
+/** Extra bottom lane (px) so the floating HUD pill stays clear of the monitor card. */
+const FRAMED_BOTTOM_CLEARANCE_DESKTOP_PX = 68;
+const FRAMED_BOTTOM_CLEARANCE_COMPACT_PX = 60;
+const FRAMED_BOTTOM_CLEARANCE_MAX_RATIO = 0.14;
 const MAX_WHEEL_SCALE_COMPENSATION = 3;
 const MAX_WHEEL_DELTA = 10_000;
 
+function clamp(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, value));
+}
+
 function clampWheelDelta(value: number): number {
-  return Math.max(-MAX_WHEEL_DELTA, Math.min(MAX_WHEEL_DELTA, value));
+  return clamp(value, -MAX_WHEEL_DELTA, MAX_WHEEL_DELTA);
 }
 
 function detectCoarsePointer(): boolean {
@@ -56,26 +70,67 @@ export function computeStreamCanvasLayout(
   const safeSourceWidth = Math.max(1, sourceWidth);
   const safeSourceHeight = Math.max(1, sourceHeight);
   const hasContainer = containerWidth > 0 && containerHeight > 0;
-  const needsShrink =
+  const rawNeedsShrink =
     hasContainer &&
     (safeSourceWidth > containerWidth + 1 || safeSourceHeight > containerHeight + 1);
-  const scale = needsShrink
+  const rawScale = rawNeedsShrink
     ? Math.min(1, containerWidth / safeSourceWidth, containerHeight / safeSourceHeight)
     : 1;
-  const displayWidth = Math.max(1, Math.round(safeSourceWidth * scale));
-  const displayHeight = Math.max(1, Math.round(safeSourceHeight * scale));
+  const rawDisplayWidth = Math.max(1, Math.round(safeSourceWidth * rawScale));
+  const rawDisplayHeight = Math.max(1, Math.round(safeSourceHeight * rawScale));
   const framed =
     hasContainer &&
-    (displayHeight < containerHeight - FRAMED_MARGIN_THRESHOLD_PX ||
-      displayWidth < containerWidth - FRAMED_MARGIN_THRESHOLD_PX);
+    (rawDisplayHeight < containerHeight - FRAMED_MARGIN_THRESHOLD_PX ||
+      rawDisplayWidth < containerWidth - FRAMED_MARGIN_THRESHOLD_PX);
+
+  if (!framed) {
+    return {
+      scale: rawScale,
+      displayWidth: rawDisplayWidth,
+      displayHeight: rawDisplayHeight,
+      sourceWidth: safeSourceWidth,
+      sourceHeight: safeSourceHeight,
+      offsetX: 0,
+      offsetY: 0,
+      framed: false,
+    };
+  }
+
+  const maxInsetX = Math.max(0, Math.floor((containerWidth - 1) / 4));
+  const maxInsetY = Math.max(0, Math.floor((containerHeight - 1) / 4));
+  const padX = Math.min(
+    maxInsetX,
+    Math.round(
+      clamp(containerWidth * FRAMED_INSET_RATIO, FRAMED_MIN_INSET_PX, FRAMED_MAX_INSET_PX),
+    ),
+  );
+  const padTop = Math.min(maxInsetY, padX);
+  const targetBottom =
+    containerWidth <= FRAMED_COMPACT_BREAKPOINT_PX
+      ? FRAMED_BOTTOM_CLEARANCE_COMPACT_PX
+      : FRAMED_BOTTOM_CLEARANCE_DESKTOP_PX;
+  const padBottom = Math.min(
+    Math.max(padTop, Math.floor(containerHeight * FRAMED_BOTTOM_CLEARANCE_MAX_RATIO)),
+    targetBottom,
+    Math.max(padTop, Math.floor(containerHeight - padTop - 1)),
+  );
+  const availableWidth = Math.max(1, containerWidth - padX * 2);
+  const availableHeight = Math.max(1, containerHeight - padTop - padBottom);
+  const scale = Math.min(1, availableWidth / safeSourceWidth, availableHeight / safeSourceHeight);
+  const displayWidth = Math.max(
+    1,
+    Math.min(Math.floor(containerWidth), Math.round(safeSourceWidth * scale)),
+  );
+  const displayHeight = Math.max(
+    1,
+    Math.min(Math.floor(containerHeight), Math.round(safeSourceHeight * scale)),
+  );
   const offsetX =
-    hasContainer && containerWidth > displayWidth
-      ? Math.round((containerWidth - displayWidth) / 2)
-      : 0;
-  const offsetY =
-    framed && containerHeight > displayHeight
-      ? Math.round((containerHeight - displayHeight) / 2)
-      : 0;
+    containerWidth > displayWidth ? Math.round((containerWidth - displayWidth) / 2) : 0;
+  const spareVertical = Math.max(0, availableHeight - displayHeight);
+  const maxOffsetY = Math.max(0, Math.floor(containerHeight - displayHeight));
+  const offsetY = Math.min(maxOffsetY, padTop + Math.round(spareVertical / 2));
+
   return {
     scale,
     displayWidth,
@@ -84,7 +139,7 @@ export function computeStreamCanvasLayout(
     sourceHeight: safeSourceHeight,
     offsetX,
     offsetY,
-    framed,
+    framed: true,
   };
 }
 
@@ -391,8 +446,10 @@ export class RemotePresentation implements BrowserPresentation {
     canvas.style.top = `${String(layout.offsetY)}px`;
     if (layout.framed) {
       canvas.dataset.framed = "true";
+      if (this.rootElement !== undefined) this.rootElement.dataset.framed = "true";
     } else {
       delete canvas.dataset.framed;
+      if (this.rootElement !== undefined) delete this.rootElement.dataset.framed;
     }
     this.publishMetrics({
       scale: layout.scale,

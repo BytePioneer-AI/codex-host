@@ -140,14 +140,20 @@
   align-items: center;
   height: 20px;
   margin-right: 4px;
-  padding: 0 5px;
-  color: var(--dsw-alias-label-tertiary);
+  padding: 0 6px;
+  color: var(--dsw-alias-label-secondary);
   font: var(--dsw-font-xxxs-11);
   font-variant-numeric: tabular-nums;
   line-height: 20px;
-  background: var(--dsw-alias-bg-layer-2);
+  background: var(--dsw-static-neutral-bluish-60);
+  box-shadow: inset 0 0 0 var(--dsw-hairline-width) var(--dsw-alias-border-l1);
   border-radius: var(--dsw-radius-xs);
   user-select: none;
+}
+
+:global(body[data-ds-dark-theme]) .addressScaleBadge {
+  background: color-mix(in srgb, var(--dsw-static-neutral-00) 8%, transparent);
+  box-shadow: inset 0 0 0 var(--dsw-hairline-width) var(--dsw-alias-border-l2);
 }
 
 .addressBox:has(.address:focus, .addressGo:focus, .addressGo:active) .addressScaleBadge {

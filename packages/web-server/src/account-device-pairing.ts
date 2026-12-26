@@ -605,7 +605,7 @@ export class AccountDevicePairingService {
       if (this.now() >= this.legacyBackoffUntilMs) {
         try {
           const shareRelay = !("error" in share) ? share.relayV2 : undefined;
-          const relayUrl = shareRelay?.relayUrl ?? this.options.getPrimaryRelayUrl?.();
+          const relayUrl = this.options.getPrimaryRelayUrl?.() ?? shareRelay?.relayUrl;
           const relayHostId = shareRelay?.hostId ?? this.options.getRelayHostId?.();
           const relayPin = shareRelay?.pin ?? this.options.getRelayPin?.();
           let directOrigin = await this.options.getDirectOrigin?.();

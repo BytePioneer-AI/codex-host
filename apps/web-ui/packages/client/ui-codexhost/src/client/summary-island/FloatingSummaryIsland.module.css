@@ -443,6 +443,7 @@
   background: transparent;
   font-family: inherit;
   text-align: left;
+  cursor: pointer;
   padding: 2px 0 2px 26px;
   font-size: 12px;
   line-height: 16px;

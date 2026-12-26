@@ -59,6 +59,25 @@ Type: filesandordirs; Name: "{app}"
 UninstalledAll=%1 was successfully removed from your computer.%n%nTailscale Serve configuration is still retained. Run "tailscale serve status" to check it. If the HTTPS 443 root path points to codexhost, remove only that path with "tailscale serve --https=443 --set-path=/ off" (use the actual HTTPS port if different).
 
 [Code]
+procedure InitializeWizard;
+var
+  Dir, Drive: String;
+begin
+  { Released Updaters pass canonical Windows paths in /DIR. Both Inno's
+    directory validation and the helper's trailing \. need a normal path. }
+  Dir := WizardDirValue;
+  if Copy(Dir, 1, 4) <> '\\?\' then
+    Exit;
+  { Do not redirect a verbatim-only name to a different directory. }
+  if (Pos('.\', AddBackslash(Dir)) <> 0) or (Pos(' \', AddBackslash(Dir)) <> 0) then
+    Exit;
+  Drive := UpperCase(Copy(Dir, 5, 1));
+  if SameText(Copy(Dir, 5, 4), 'UNC\') then
+    WizardForm.DirEdit.Text := '\\' + Copy(Dir, 9, MaxInt)
+  else if (Drive >= 'A') and (Drive <= 'Z') and (Copy(Dir, 6, 2) = ':\') then
+    WizardForm.DirEdit.Text := Copy(Dir, 5, MaxInt);
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   ResultCode: Integer;

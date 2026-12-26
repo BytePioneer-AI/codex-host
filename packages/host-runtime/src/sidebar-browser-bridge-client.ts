@@ -450,8 +450,19 @@ export async function forwardPeerBrowserRequest(
 ): Promise<SidebarBrowserBridgeCommandResult> {
   if (!originClientName(payload.callerThreadId)) {
     for (const descriptor of await readPeerDelegationBridges(environment)) {
-      const response = await sendBridgeHttpRequest(descriptor, payload, { signal });
-      if (response.result) return response.result;
+      try {
+        const response = await sendBridgeHttpRequest(descriptor, payload, { signal });
+        if (response.result) return response.result;
+      } catch (error) {
+        if (
+          error instanceof SidebarBrowserBridgeClientError &&
+          error.code === "SIDEBAR_BROWSER_UNAVAILABLE" &&
+          error.details?.notDispatched === true
+        ) {
+          continue;
+        }
+        throw error;
+      }
     }
   }
   throw new SidebarBrowserBridgeClientError(

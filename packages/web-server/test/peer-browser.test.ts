@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import { once } from "node:events";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { createServer, type Server } from "node:http";
@@ -6,6 +7,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it, type TestContext } from "node:test";
+import type { BrowserContext } from "playwright-core";
 import { WebSocket } from "ws";
 import {
   ClientChannelEvents,
@@ -16,6 +18,7 @@ import type { SidebarBrowserBridgeRequest } from "@codexhost/shared-contracts";
 import { AccessTokenStore } from "../src/access-tokens.ts";
 import { AccessAuth, CredentialConnections } from "../src/auth.ts";
 import { PeerBrowserServer, PEER_BROWSER_PATH, PeerBrowserLinks } from "../src/peer-browser.ts";
+import { executePeerBrowserCommand, peerBrowserCommands } from "../src/peer-browser-command.ts";
 import { startPeerDelegationBridge } from "../src/peer-delegation-bridge.ts";
 import {
   PeerPortForwardClient,
@@ -30,6 +33,8 @@ import {
   startSidebarBrowserBridge,
 } from "../src/sidebar-browser-bridge.ts";
 import { DataDir } from "../src/store.ts";
+import { DEFAULT_SIDEBAR_BROWSER_QUALITY, SidebarBrowserTab } from "../src/sidebar-browser-tab.ts";
+import type { SidebarBrowser } from "../src/sidebar-browser.ts";
 
 async function listen(t: TestContext, server: Server) {
   server.listen(0, "127.0.0.1");
@@ -80,15 +85,19 @@ async function setup(t: TestContext) {
     await bridge.close();
     rmSync(dir, { recursive: true, force: true });
   });
-  return { dir, send, connect, token, origin, http };
+  return { dir, server, send, connect, token, origin, http };
 }
 
 it("fails closed without a unique Hub, cancels on abort and settles pending calls on disconnect", async (t) => {
-  const { send, connect, origin } = await setup(t);
+  const { server, send, connect, origin } = await setup(t);
   const anonymous = new WebSocket(origin.replace("http:", "ws:") + PEER_BROWSER_PATH);
   await assert.rejects(once(anonymous, "open"), /401/u);
   const unavailable = { code: "SIDEBAR_BROWSER_UNAVAILABLE" };
   const req = { callerThreadId: "thread", command: "tabs" } as const;
+  const zeroHub = await server.forward(req, AbortSignal.timeout(5000));
+  assert.equal(zeroHub.ok, false);
+  assert.equal(zeroHub.error.code, "SIDEBAR_BROWSER_UNAVAILABLE");
+  assert.deepEqual(zeroHub.error.details, { notDispatched: true });
   await assert.rejects(send(req), unavailable);
   const ws = await connect();
   const abort = new AbortController();
@@ -101,6 +110,10 @@ it("fails closed without a unique Hub, cancels on abort and settles pending call
   const failed = assert.rejects(send(req), unavailable);
   await once(ws, "message");
   await connect();
+  const multiHub = await server.forward(req, AbortSignal.timeout(5000));
+  assert.equal(multiHub.ok, false);
+  assert.equal(multiHub.error.code, "SIDEBAR_BROWSER_UNAVAILABLE");
+  assert.deepEqual(multiHub.error.details, { notDispatched: true });
   await assert.rejects(send(req), unavailable);
   ws.terminate();
   await failed;
@@ -200,12 +213,44 @@ it("executes structured Peer commands in a scoped Chrome tab through the authent
     send({ ...base, command: "close", params: { tabKey: "collab:local", force: true } }),
     { code: "TAB_CLOSED" },
   );
+  await assert.rejects(
+    send({
+      ...base,
+      command: "open",
+      params: { url: `http://127.0.0.1:${port}/`, tabKey: "collab:local" },
+    }),
+    { code: "TAB_CLOSED" },
+  );
+  await assert.rejects(
+    send({ ...base, command: "snapshot", params: { tabKey: "collab:missing" } }),
+    {
+      code: "TAB_CLOSED",
+    },
+  );
   await assert.rejects(send({ ...base, command: "run-code", params: { code: "return 1" } }), {
     code: "INVALID_ARGUMENT",
   });
   await assert.rejects(send({ ...base, command: "open", params: { url: "file:///private.txt" } }), {
     code: "INVALID_ARGUMENT",
   });
+  const namedKey = "collab:peer-named";
+  const namedOpened = await send({
+    ...base,
+    command: "open",
+    params: { url: `http://127.0.0.1:${port}/`, tabKey: namedKey },
+  });
+  assert.equal((namedOpened.value as { tabKey: string }).tabKey, namedKey);
+  assert.equal(stack.browser.peerTab(hostId, namedKey)?.collabMeta.originHostId, hostId);
+  await send({ ...base, command: "close", params: { tabKey: namedKey, force: true } });
+  assert.equal(stack.browser.getTab(namedKey), undefined);
+  const namedReopened = await send({
+    ...base,
+    command: "open",
+    params: { url: `http://127.0.0.1:${port}/`, tabKey: namedKey },
+  });
+  assert.equal((namedReopened.value as { tabKey: string }).tabKey, namedKey);
+  assert.equal(stack.browser.peerTab(hostId, namedKey)?.collabMeta.originHostId, hostId);
+  await send({ ...base, command: "close", params: { tabKey: namedKey, force: true } });
   const opened = await send({
     ...base,
     command: "open",
@@ -242,4 +287,173 @@ it("executes structured Peer commands in a scoped Chrome tab through the authent
   await send({ ...base, command: "handoff", params: { reason: "Review" } });
   life("thread/archived");
   assert.equal(tab.controlMode, "idle");
+});
+
+it("allows remote open --tab for a missing key, allows reopen after close, and refuses other owners", async () => {
+  const hostId = "remote-peer:box";
+  const otherHostId = "remote-peer:other";
+  const tabs = new Map<string, SidebarBrowserTab>();
+  const owners = new WeakMap<SidebarBrowserTab, string>();
+
+  const makeTab = (
+    key: string,
+    owner: string | undefined,
+    init?: Parameters<SidebarBrowser["createOrGetTab"]>[1],
+  ) => {
+    const context = {
+      newCDPSession: async () =>
+        Object.assign(new EventEmitter(), {
+          send: async (command: string) => {
+            if (command === "Page.getFrameTree") return { frameTree: { frame: { id: "main" } } };
+            if (command === "Page.getNavigationHistory") return { entries: [], currentIndex: 0 };
+          },
+          detach: async () => undefined,
+        }),
+      newPage: async () =>
+        Object.assign(new EventEmitter(), {
+          close: async () => undefined,
+          isClosed: () => false,
+          context: () => context,
+          frames: () => [],
+          mainFrame: () => undefined,
+          exposeBinding: async () => undefined,
+          goto: async () => undefined,
+          evaluate: async () => ({ hasVisibleModal: false, names: [] }),
+          url: () => "https://example.com/",
+          title: async () => "Example",
+          ariaSnapshotJSON: async () => [{ role: "document", name: "Example" }],
+          mouse: {
+            move: async () => undefined,
+            down: async () => undefined,
+            up: async () => undefined,
+          },
+        }),
+    } as unknown as BrowserContext;
+    const tab = new SidebarBrowserTab(
+      key,
+      async () => context,
+      DEFAULT_SIDEBAR_BROWSER_QUALITY,
+      () => {},
+      init,
+    );
+    tabs.set(key, tab);
+    if (owner) owners.set(tab, owner);
+    return tab;
+  };
+
+  const browser = {
+    getTab: (key: string) => tabs.get(key),
+    peerTab: (owner: string, key: string) => {
+      const tab = tabs.get(key);
+      return tab && owners.get(tab) === owner ? tab : undefined;
+    },
+    createPeerTab: (
+      owner: string,
+      key: string,
+      init?: Parameters<SidebarBrowser["createOrGetTab"]>[1],
+    ) => (tabs.has(key) ? undefined : makeTab(key, owner, init)),
+    closeTab: async (key: string) => {
+      const tab = tabs.get(key);
+      if (!tab) return false;
+      tabs.delete(key);
+      await tab.close();
+      return true;
+    },
+    listCollabTabSummaries: () => [...tabs.values()].map((tab) => tab.summary()),
+    onPopupAdopted: () => () => undefined,
+    waitForPendingPopups: async () => undefined,
+  } as unknown as SidebarBrowser;
+
+  const stack = { browser, peerController: peerBrowserCommands(browser, {}) };
+  const signal = AbortSignal.timeout(5000);
+
+  makeTab("collab:local", undefined, { collabTab: true, boundThreadId: "t-local" });
+  makeTab("collab:other", otherHostId, {
+    collabTab: true,
+    boundThreadId: "t-other",
+    originHostId: otherHostId,
+  });
+
+  // Other-owner tabKeys remain strictly rejected on open.
+  const localOpen = await executePeerBrowserCommand(
+    stack,
+    hostId,
+    {
+      callerThreadId: "t",
+      command: "open",
+      params: { url: "https://example.com/", tabKey: "collab:local" },
+    },
+    signal,
+  );
+  assert.equal(localOpen.ok, false);
+  assert.equal(localOpen.error.code, "TAB_CLOSED");
+  assert.equal(owners.get(tabs.get("collab:local")!), undefined);
+
+  const otherOpen = await executePeerBrowserCommand(
+    stack,
+    hostId,
+    {
+      callerThreadId: "t",
+      command: "open",
+      params: { url: "https://example.com/", tabKey: "collab:other" },
+    },
+    signal,
+  );
+  assert.equal(otherOpen.ok, false);
+  assert.equal(otherOpen.error.code, "TAB_CLOSED");
+  assert.equal(owners.get(tabs.get("collab:other")!), otherHostId);
+
+  // Non-open commands targeting a missing tabKey still return TAB_CLOSED.
+  const missingSnap = await executePeerBrowserCommand(
+    stack,
+    hostId,
+    { callerThreadId: "t", command: "snapshot", params: { tabKey: "collab:missing" } },
+    signal,
+  );
+  assert.equal(missingSnap.ok, false);
+  assert.equal(missingSnap.error.code, "TAB_CLOSED");
+
+  // Missing tabKey on open creates a new tab owned by this Peer, and can be reopened after close.
+  const namedKey = "collab:peer-named";
+  const created = await executePeerBrowserCommand(
+    stack,
+    hostId,
+    {
+      callerThreadId: "t",
+      command: "open",
+      params: { url: "https://example.com/", tabKey: namedKey },
+    },
+    signal,
+  );
+  assert.equal(created.ok, true);
+  assert.equal((created.value as { tabKey: string }).tabKey, namedKey);
+  const firstTab = browser.peerTab(hostId, namedKey);
+  assert.ok(firstTab);
+  assert.equal(firstTab.collabMeta.originHostId, hostId);
+
+  const closed = await executePeerBrowserCommand(
+    stack,
+    hostId,
+    { callerThreadId: "t", command: "close", params: { tabKey: namedKey, force: true } },
+    signal,
+  );
+  assert.equal(closed.ok, true);
+  assert.equal(tabs.get(namedKey), undefined);
+
+  const reopened = await executePeerBrowserCommand(
+    stack,
+    hostId,
+    {
+      callerThreadId: "t",
+      command: "open",
+      params: { url: "https://example.com/", tabKey: namedKey },
+    },
+    signal,
+  );
+  assert.equal(reopened.ok, true);
+  assert.equal((reopened.value as { tabKey: string }).tabKey, namedKey);
+  const secondTab = browser.peerTab(hostId, namedKey);
+  assert.ok(secondTab);
+  assert.notEqual(secondTab, firstTab);
+  assert.equal(secondTab.collabMeta.originHostId, hostId);
 });

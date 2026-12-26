@@ -55,7 +55,11 @@ export async function executePeerBrowserCommand(
       },
     };
   const key = request.params?.tabKey;
-  if (typeof key === "string" && !stack.browser.peerTab(hostId, key))
+  if (
+    typeof key === "string" &&
+    !stack.browser.peerTab(hostId, key) &&
+    (request.command !== "open" || stack.browser.getTab(key) !== undefined)
+  )
     return { ok: false, error: { code: "TAB_CLOSED", message: "Unknown Peer tab." } };
   signal.throwIfAborted();
   const response = await stack.peerController(hostId).execute(

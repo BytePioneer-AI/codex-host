@@ -32,6 +32,14 @@ const unavailable: SidebarBrowserBridgeResponse = {
     message: "A single connected browser Hub is required.",
   },
 };
+const notDispatchedUnavailable: SidebarBrowserBridgeResponse = {
+  ok: false,
+  error: {
+    code: "SIDEBAR_BROWSER_UNAVAILABLE",
+    message: "A single connected browser Hub is required.",
+    details: { notDispatched: true },
+  },
+};
 
 function monitorSocket(ws: WebSocket): void {
   let alive = true;
@@ -93,13 +101,8 @@ export class PeerBrowserServer {
     const [socket, other] = [...this.sockets.clients].filter(
       (ws) => ws.readyState === WebSocket.OPEN,
     );
-    if (
-      !socket ||
-      other ||
-      signal.aborted ||
-      this.pending.size >= MAX_PENDING ||
-      socket.bufferedAmount > MAX_MESSAGE
-    )
+    if (!socket || other) return Promise.resolve(notDispatchedUnavailable);
+    if (signal.aborted || this.pending.size >= MAX_PENDING || socket.bufferedAmount > MAX_MESSAGE)
       return Promise.resolve(unavailable);
     const id = randomUUID();
     return new Promise((resolve) => {

@@ -891,4 +891,184 @@ describe("SidebarBrowser Wave 4A backend improvements", () => {
       await tab.close();
     }
   });
+
+  it("cleans up tab state and listeners on attachPage failure and removes failed popup tabs unconditionally", async () => {
+    const fakeCdp = Object.assign(new EventEmitter(), {
+      send: async (command: string) => {
+        if (command === "Page.enable") {
+          throw new Error("Target closed during Page.enable");
+        }
+        return {};
+      },
+      detach: async () => undefined,
+    });
+    const fakeContext = {
+      newCDPSession: async () => fakeCdp,
+      newPage: async () => fakePage,
+    };
+    const fakePage = Object.assign(new EventEmitter(), {
+      close: async () => undefined,
+      isClosed: () => false,
+      context: () => fakeContext,
+      frames: () => [],
+      mainFrame: () => undefined,
+      exposeBinding: async () => undefined,
+      url: () => "https://example.test/",
+      title: async () => "Example",
+    });
+
+    const tab = new SidebarBrowserTab(
+      "collab:attach-fail",
+      async () => fakeContext as unknown as BrowserContext,
+      DEFAULT_SIDEBAR_BROWSER_QUALITY,
+      () => {},
+      { collabTab: true },
+    );
+
+    await assert.rejects(() => tab.ensurePage(), /Target closed during Page\.enable/);
+    assert.equal(tab.hasPage, false);
+    assert.equal(tab.currentPage, undefined);
+    assert.equal(tab.diagnostics, undefined);
+    assert.equal(tab.dialogManager, undefined);
+    assert.equal(tab.pageInstanceId, undefined);
+    for (const event of fakePage.eventNames()) {
+      assert.equal(
+        fakePage.listenerCount(event),
+        0,
+        `Expected page listener '${String(event)}' to be detached`,
+      );
+    }
+    for (const event of fakeCdp.eventNames()) {
+      assert.equal(
+        fakeCdp.listenerCount(event),
+        0,
+        `Expected cdp listener '${String(event)}' to be detached`,
+      );
+    }
+
+    // Verify popup() unconditionally removes adopted tab even if adoptPage rejects while hasPage is true.
+    const dir = await mkdtemp(join(tmpdir(), "codexhost-sb-popup-fail-"));
+    const browser = new SidebarBrowser({
+      profileDirectory: join(dir, "profile"),
+      artifactsDirectory: join(dir, "artifacts"),
+    });
+    try {
+      const { tab: openerTab } = createFakeTab({ collabTab: true });
+      const { page: openerPage } = await openerTab.ensurePage();
+      const browserInternal = browser as unknown as {
+        tabs: Map<string, SidebarBrowserTab>;
+        popup(page: unknown): Promise<void>;
+        createTab: SidebarBrowser["createOrGetTab"];
+      };
+      browserInternal.tabs.set(openerTab.key, openerTab);
+
+      let adoptedKey: string | undefined;
+      let adoptedCloseCalls = 0;
+      const origCreateTab = browserInternal.createTab.bind(browser);
+      browserInternal.createTab = (key, init) => {
+        const created = origCreateTab(key, init);
+        if (created) {
+          adoptedKey = key;
+          Object.defineProperty(created, "hasPage", { get: () => true });
+          created.adoptPage = async () => {
+            throw new Error("Simulated post-attach failure");
+          };
+          const origClose = created.close.bind(created);
+          created.close = async () => {
+            adoptedCloseCalls += 1;
+            await origClose();
+          };
+        }
+        return created;
+      };
+
+      const fakePopup = {
+        opener: async () => openerPage,
+        url: () => "https://example.test/popup",
+        close: async () => undefined,
+      };
+      await browserInternal.popup(fakePopup);
+
+      assert.ok(adoptedKey);
+      assert.equal(browser.getTab(adoptedKey), undefined);
+      assert.equal(adoptedCloseCalls, 1);
+      await openerTab.close();
+    } finally {
+      await browser.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("deduplicates concurrent dialog clear() calls so takeover and same-tick navigation wait for dismiss", async () => {
+    let resolveDismiss!: () => void;
+    const dismissPending = new Promise<void>((resolve) => {
+      resolveDismiss = resolve;
+    });
+    let dismissCalls = 0;
+
+    const fakePage = Object.assign(new EventEmitter(), {
+      isClosed: () => false,
+    });
+    const manager = new SidebarBrowserDialogManager(fakePage as never);
+    fakePage.emit("dialog", {
+      type: () => "confirm",
+      message: () => "Leave page?",
+      defaultValue: () => "",
+      accept: async () => undefined,
+      dismiss: async () => {
+        dismissCalls += 1;
+        await dismissPending;
+      },
+    });
+
+    let secondResolved = false;
+    const firstClear = manager.clear("user_takeover");
+    const secondClear = manager.clear("navigation").then(() => {
+      secondResolved = true;
+    });
+    await setImmediate();
+    assert.equal(dismissCalls, 1);
+    assert.equal(secondResolved, false);
+
+    resolveDismiss();
+    await Promise.all([firstClear, secondClear]);
+    assert.equal(secondResolved, true);
+    assert.equal(manager.hasPendingDialog, false);
+    await manager.dispose();
+
+    // Tab-level same-tick takeover + navigate must wait for in-flight dismiss before calling page.goto.
+    const { tab, attachViewer } = createFakeTab({ collabTab: true });
+    try {
+      const { page } = await tab.ensurePage();
+      let resolveTabDismiss!: () => void;
+      const tabDismissPending = new Promise<void>((resolve) => {
+        resolveTabDismiss = resolve;
+      });
+      let gotoCalled = false;
+      (page as unknown as { goto: () => Promise<void> }).goto = async () => {
+        gotoCalled = true;
+      };
+      page.emit("dialog", {
+        type: () => "alert",
+        message: () => "Blocking alert",
+        defaultValue: () => "",
+        accept: async () => undefined,
+        dismiss: async () => {
+          await tabDismissPending;
+        },
+      });
+      const session = await tab.beginAgentRun({ threadId: "t-race", agentLabel: "Agent" });
+      const viewer = attachViewer();
+      viewer.receive({ type: "navigate", url: "https://example.test/next" });
+      await setImmediate();
+      assert.equal(tab.controlMode, "user_control");
+      assert.equal(gotoCalled, false);
+
+      resolveTabDismiss();
+      await waitForCondition(() => gotoCalled);
+      session.finish();
+    } finally {
+      await tab.close();
+    }
+  });
 });

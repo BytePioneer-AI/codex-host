@@ -1017,7 +1017,7 @@ export class SidebarBrowserCollabController {
       );
     }
     const params = parsed.data;
-    const { tab, page, pageInstanceId } = this.resolveBoundTab(req.callerThreadId, params.tabKey);
+    const { tab, pageInstanceId } = this.resolveBoundTab(req.callerThreadId, params.tabKey);
     tab.touchLease();
 
     const makeDialogBlockedResponse = (pendingDialog: SidebarBrowserPendingDialog) => {

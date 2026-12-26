@@ -106,10 +106,17 @@ export class SidebarBrowser {
 
   async waitForPendingPopups(timeoutMs = 1_500): Promise<void> {
     if (this.pendingPopupChecks.size === 0) return;
-    await Promise.race([
-      Promise.allSettled([...this.pendingPopupChecks]),
-      new Promise<void>((resolve) => setTimeout(resolve, Math.max(0, timeoutMs))),
-    ]);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        Promise.allSettled([...this.pendingPopupChecks]),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, Math.max(0, timeoutMs));
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
   }
 
   getTab(key: string): SidebarBrowserTab | undefined {
@@ -390,7 +397,7 @@ export class SidebarBrowser {
             this.emitCollabChanged();
           })
           .catch(async () => {
-            if (this.tabs.get(newKey) === adoptedTab && !adoptedTab.hasPage) {
+            if (this.tabs.get(newKey) === adoptedTab) {
               this.tabs.delete(newKey);
               await adoptedTab.close().catch(() => undefined);
               this.emitCollabChanged();

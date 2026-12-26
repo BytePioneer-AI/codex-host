@@ -63,10 +63,17 @@ export function trackAdoptedPopups(
           await browser.waitForPendingPopups(Math.min(timeoutMs, 1_500));
         }
         if (captured.length === 0) return [];
-        await Promise.race([
-          Promise.allSettled(captured.map((entry) => entry.ready)),
-          new Promise<void>((resolve) => setTimeout(resolve, timeoutMs)),
-        ]);
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          await Promise.race([
+            Promise.allSettled(captured.map((entry) => entry.ready)),
+            new Promise<void>((resolve) => {
+              timer = setTimeout(resolve, timeoutMs);
+            }),
+          ]);
+        } finally {
+          if (timer !== undefined) clearTimeout(timer);
+        }
         const summaries: SidebarBrowserOpenedTab[] = [];
         for (const entry of captured) {
           const page = entry.tab.currentPage;
@@ -128,21 +135,27 @@ async function waitForFontsReadyBounded(page: Page, signal?: AbortSignal): Promi
   const fontsReady = page
     .evaluate(() => document.fonts?.ready.then(() => undefined))
     .catch(() => undefined);
-  await Promise.race([
-    fontsReady,
-    new Promise<void>((resolve) => {
-      const timer = setTimeout(resolve, FONTS_READY_TIMEOUT_MS);
-      const onAbort = () => {
-        clearTimeout(timer);
-        resolve();
-      };
-      if (signal?.aborted) {
-        onAbort();
-        return;
-      }
-      signal?.addEventListener("abort", onAbort, { once: true });
-    }),
-  ]);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
+  try {
+    await Promise.race([
+      fontsReady,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, FONTS_READY_TIMEOUT_MS);
+        onAbort = () => {
+          resolve();
+        };
+        if (signal?.aborted) {
+          onAbort();
+          return;
+        }
+        signal?.addEventListener("abort", onAbort, { once: true });
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    if (onAbort !== undefined) signal?.removeEventListener("abort", onAbort);
+  }
 }
 
 function racePromiseWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {

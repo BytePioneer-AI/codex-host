@@ -643,7 +643,6 @@
   background: var(--sb-tab-core);
   opacity: 0.34;
   transform: scale(0.76);
-  will-change: transform, opacity;
   animation: titleActivityWave 1.8s var(--dsw-ease-out) infinite;
   animation-play-state: var(--dsh-anim-play-state, running);
 }
@@ -929,6 +928,7 @@
     animation: none;
     opacity: 0.65;
     transform: none;
+    will-change: auto;
   }
 
   .titleActivityDot:nth-child(3),

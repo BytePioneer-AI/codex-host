@@ -81,6 +81,7 @@ export class SidebarBrowserDialogManager {
   private active: ActivePendingDialog | undefined;
   private generationValue = 0;
   private disposed = false;
+  private inFlightClear: Promise<void> | undefined;
   private readonly waiters = new Set<DialogWaiter>();
   private readonly nowFn: () => number;
 
@@ -379,23 +380,37 @@ export class SidebarBrowserDialogManager {
       this.waiters.delete(waiter);
       waiter.onCancel(cancelError);
     }
-    for (let attempt = 0; attempt < MAX_CLEAR_CHAIN; attempt += 1) {
-      const current = this.active;
-      if (current === undefined || current.handled) {
-        this.active = undefined;
-        break;
-      }
-      current.handled = true;
-      this.active = undefined;
-      if (this.page.isClosed()) break;
-      try {
-        await dismissDialogBounded(current.dialog, CLEAR_DISMISS_TIMEOUT_MS);
-      } catch {
-        // Underlying page or dialog may already be detached; never block cleanup.
-      }
+    if (this.inFlightClear !== undefined) {
+      await this.inFlightClear;
+      return;
     }
-    if (this.active !== undefined && (this.active.handled || this.page.isClosed())) {
-      this.active = undefined;
+    const clearing = (async () => {
+      for (let attempt = 0; attempt < MAX_CLEAR_CHAIN; attempt += 1) {
+        const current = this.active;
+        if (current === undefined || current.handled) {
+          this.active = undefined;
+          break;
+        }
+        current.handled = true;
+        this.active = undefined;
+        if (this.page.isClosed()) break;
+        try {
+          await dismissDialogBounded(current.dialog, CLEAR_DISMISS_TIMEOUT_MS);
+        } catch {
+          // Underlying page or dialog may already be detached; never block cleanup.
+        }
+      }
+      if (this.active !== undefined && (this.active.handled || this.page.isClosed())) {
+        this.active = undefined;
+      }
+    })();
+    this.inFlightClear = clearing;
+    try {
+      await clearing;
+    } finally {
+      if (this.inFlightClear === clearing) {
+        this.inFlightClear = undefined;
+      }
     }
   }
 

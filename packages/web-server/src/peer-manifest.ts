@@ -67,6 +67,7 @@ export interface PeerEndpointOptions {
   attachments?: boolean;
   groupAttachments?: boolean;
   workspaceFiles?: boolean;
+  gitReadonly?: boolean;
   officePreview?: boolean;
   terminals?: boolean;
   delegation?: boolean;
@@ -109,6 +110,7 @@ export async function peerEndpoint(
       ...(options?.attachments ? { attachments: 1 } : {}),
       ...(options?.groupAttachments ? { groupAttachments: 1 } : {}),
       ...(options?.workspaceFiles ? { workspaceFiles: 1 } : {}),
+      ...(options?.gitReadonly ? { gitReadonly: 1 } : {}),
       ...(options?.officePreview ? { officePreview: 1 } : {}),
       ...(options?.terminals ? { terminals: 1 } : {}),
       ...(options?.delegation ? { delegation: 1 } : {}),

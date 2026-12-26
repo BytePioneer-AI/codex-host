@@ -18,6 +18,7 @@ import {
   servePeerWorkspaceFiles,
   type PeerWorkspaceFilesDeps,
 } from "./peer-workspace-files-http.ts";
+import { servePeerGitReadonly, type PeerGitReadonlyBackend } from "./peer-git-readonly-http.ts";
 import type { Workspaces } from "./workspaces.ts";
 import type { RpcRegistry } from "./transport.ts";
 
@@ -43,6 +44,7 @@ export interface PeerV1HandlerDeps {
   readonly images: PeerAttachmentsDeps["images"];
   readonly rpc: RpcRegistry;
   readonly workspaces: Workspaces;
+  readonly webGit?: PeerGitReadonlyBackend | undefined;
   readonly dsh: (NonNullable<PeerWorkspaceFilesDeps["dsh"]> & PeerTerminalsDsh) | undefined;
   readonly searchCache: NonNullable<PeerWorkspaceFilesDeps["searchCache"]>;
   readonly resolveTerminalWorkspaceRoot: (
@@ -94,6 +96,7 @@ export async function servePeerV1Request(deps: PeerV1HandlerDeps): Promise<void>
   };
   const peerAttachmentsAvailable = Boolean(deps.files && deps.images);
   const peerWorkspaceFilesAvailable = Boolean(deps.dsh);
+  const peerGitReadonlyAvailable = Boolean(deps.webGit);
   const peerTerminalsAvailable = isPeerTerminalsEnabled(deps.dsh);
   const peerDelegationAvailable =
     process.env.CODEXHOST_DISABLE_PEER_DELEGATION !== "1" && deps.peerDelegationSupported;
@@ -130,6 +133,15 @@ export async function servePeerV1Request(deps: PeerV1HandlerDeps): Promise<void>
       files: deps.files,
       images: deps.images,
       rpc: deps.rpc,
+    });
+    return;
+  }
+  if (peerRoute === "git/rpc") {
+    await servePeerGitReadonly(request, response, {
+      enabled: peerGitReadonlyAvailable,
+      webGit: deps.webGit,
+      resolveWorkspaceRoot: (threadId, signal) =>
+        deps.sessions.ensureLocalWorkspaceRoot(threadId, signal),
     });
     return;
   }
@@ -173,6 +185,7 @@ export async function servePeerV1Request(deps: PeerV1HandlerDeps): Promise<void>
         attachments: peerAttachmentsAvailable,
         groupAttachments: peerAttachmentsAvailable,
         workspaceFiles: peerWorkspaceFilesAvailable,
+        gitReadonly: peerGitReadonlyAvailable,
         officePreview: peerWorkspaceFilesAvailable,
         terminals: peerTerminalsAvailable,
         delegation: peerDelegationAvailable,

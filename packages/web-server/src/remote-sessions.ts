@@ -848,6 +848,10 @@ export class RemoteSessions {
   peerClient(hostId: string): PeerAttachmentEndpoint | undefined {
     return this.peerEndpoint(hostId);
   }
+  isRemoteHostOffline(hostId: string): boolean {
+    const host = this.hosts.get(hostId);
+    return host !== undefined && !host.online;
+  }
   setHiddenGroupVisibilityProvider(provider: () => WebGroupsSidebarVisibility): void {
     this.hiddenGroupVisibilityProvider = provider;
   }

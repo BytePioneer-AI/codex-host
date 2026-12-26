@@ -17,6 +17,7 @@ import {
   RequestTrust,
 } from "../src/request-trust.ts";
 import { DataDir } from "../src/store.ts";
+import { StateVectorTracker } from "../src/state-vector.ts";
 import { EventHub, RpcRegistry } from "../src/transport.ts";
 import { Workspaces } from "../src/workspaces.ts";
 
@@ -152,7 +153,7 @@ it("only cancels approval requests delivered to the shared project", async (t) =
   const workspaces = new Workspaces(data, data.root);
   const { workspaceId } = workspaces.attachSession("member", undefined, data.root);
   const project = new ProjectAccess(workspaces, workspaceId);
-  const hub = new EventHub(data.root);
+  const hub = new EventHub(data.root, new StateVectorTracker());
   const frames: unknown[] = [];
   const pending = hub.invoke("approval", "member", {});
   const privatePending = hub.invoke("approval", "other", {});
@@ -171,6 +172,11 @@ it("only cancels approval requests delivered to the shared project", async (t) =
       },
     ),
   );
+  assert.deepEqual(frames[0], {
+    type: "ready",
+    clientId: (frames[0] as { clientId: string }).clientId,
+    host: { home: "" },
+  });
   const live = hub.invoke("approval", "member", {});
   const privateLive = hub.invoke("approval", "other", {});
   for (const request of [pending, privatePending]) {

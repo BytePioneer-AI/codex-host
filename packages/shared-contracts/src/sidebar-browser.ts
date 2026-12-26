@@ -9,6 +9,8 @@
 export const SIDEBAR_BROWSER_PATH = "/api/sidebar-browser";
 /** HTTP endpoint resolving whether a sidebar browser URL can be proxied/forwarded locally. */
 export const SIDEBAR_BROWSER_FORWARD_PATH = "/api/sidebar-browser/forward";
+/** Authenticated HTTP prefix serving controlled files downloaded inside the sidebar browser. */
+export const SIDEBAR_BROWSER_DOWNLOADS_PATH = "/api/sidebar-browser/downloads";
 /** Remote event pushing updated Agent-collaborative sidebar browser tab summaries to Web clients. */
 export const SIDEBAR_BROWSER_COLLAB_CHANGED_EVENT = "codexhost/sidebar-browser/collab-changed";
 /** Remote RPC method listing active Agent-collaborative sidebar browser tabs on connect/reconnect. */
@@ -268,6 +270,42 @@ export interface SidebarBrowserEditableRegion {
   readonly height: number;
 }
 
+export type SidebarBrowserDownloadState = "started" | "completed" | "failed";
+
+/** Server-pushed status update for a file download triggered inside a streamed sidebar browser tab. */
+export interface SidebarBrowserDownloadEvent {
+  readonly type: "download";
+  readonly downloadId: string;
+  readonly tabId: string;
+  readonly fileName: string;
+  readonly state: SidebarBrowserDownloadState;
+  readonly sizeBytes?: number;
+  readonly error?: string;
+}
+
+/**
+ * Global symbol key linking `ui-sidebar-browser` download lifecycle events into the host app's
+ * unified `DownloadTray` without introducing cross-plugin package imports.
+ */
+export const SIDEBAR_BROWSER_DOWNLOAD_BRIDGE_SYMBOL = Symbol.for(
+  "codexhost.sidebarBrowserDownloadBridge",
+);
+
+/** Resolved client-side lifecycle payload forwarded from a streamed sidebar browser tab. */
+export interface SidebarBrowserRemoteDownloadLifecycleEvent {
+  readonly downloadId: string;
+  readonly tabId: string;
+  readonly fileName: string;
+  readonly state: SidebarBrowserDownloadState;
+  readonly url: string;
+  readonly sizeBytes?: number;
+  readonly error?: string;
+}
+
+export type SidebarBrowserDownloadEventHandler = (
+  event: SidebarBrowserRemoteDownloadLifecycleEvent,
+) => void | Promise<void>;
+
 export type SidebarBrowserServerMessage =
   | SidebarBrowserState
   /** Replaces the touch hit areas; applies only to frames of this viewport/geometry generation. */
@@ -279,7 +317,8 @@ export type SidebarBrowserServerMessage =
   /** The page opened a window; the viewer opens it as another tab. */
   | { readonly type: "open"; readonly url: string }
   | SidebarBrowserTransport
-  | SidebarBrowserControlState;
+  | SidebarBrowserControlState
+  | SidebarBrowserDownloadEvent;
 
 export type SidebarBrowserTransport =
   | { readonly type: "transport"; readonly binding: number; readonly via: "socket" }
@@ -416,6 +455,48 @@ export function decodeSidebarBrowserFrameHeader(bytes: ArrayBuffer): SidebarBrow
 /** @returns whether the value can address one tab's page on the server. */
 export function isSidebarBrowserTabKey(value: string | null): value is string {
   return value !== null && value.length <= MAX_TAB_KEY_LENGTH && /^[\w:.-]+$/u.test(value);
+}
+
+/** @returns whether the value is an opaque, path-safe download identifier. */
+export function isSidebarBrowserDownloadId(value: string | null): value is string {
+  return value !== null && /^[A-Za-z0-9_-]{8,128}$/u.test(value);
+}
+
+const SIDEBAR_BROWSER_DOWNLOAD_STATES: readonly SidebarBrowserDownloadState[] = [
+  "started",
+  "completed",
+  "failed",
+];
+
+export function parseSidebarBrowserDownloadEvent(
+  value: unknown,
+): SidebarBrowserDownloadEvent | undefined {
+  const message = record(value);
+  if (message?.type !== "download") return undefined;
+  const { downloadId, tabId, fileName, state, sizeBytes, error } = message;
+  if (
+    typeof downloadId !== "string" ||
+    !isSidebarBrowserDownloadId(downloadId) ||
+    !text(tabId, MAX_TAB_KEY_LENGTH) ||
+    tabId === "" ||
+    !text(fileName, 512) ||
+    fileName === "" ||
+    typeof state !== "string" ||
+    !(SIDEBAR_BROWSER_DOWNLOAD_STATES as readonly string[]).includes(state)
+  ) {
+    return undefined;
+  }
+  if (sizeBytes !== undefined && !integer(sizeBytes, 0)) return undefined;
+  if (error !== undefined && !text(error, 1024)) return undefined;
+  return {
+    type: "download",
+    downloadId,
+    tabId,
+    fileName,
+    state: state as SidebarBrowserDownloadState,
+    ...(sizeBytes === undefined ? {} : { sizeBytes }),
+    ...(error === undefined ? {} : { error }),
+  };
 }
 
 const finite = (value: unknown, min: number, max: number): value is number =>

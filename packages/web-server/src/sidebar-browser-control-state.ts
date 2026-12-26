@@ -92,7 +92,7 @@ interface TakeoverDetails {
   readonly tookOverAt: number;
 }
 
-interface UrlForwardMapping {
+export interface UrlForwardMapping {
   readonly actualOrigin: string;
   readonly displayOrigin: string;
 }
@@ -224,6 +224,14 @@ export class SidebarBrowserTabControlState {
       this.forwardMapping = undefined;
     }
     this.updatedAtValue = this.init.now();
+  }
+
+  get urlForwardMapping(): UrlForwardMapping | undefined {
+    return this.forwardMapping;
+  }
+
+  inheritUrlForwardMapping(mapping: UrlForwardMapping | undefined): void {
+    this.forwardMapping = mapping;
   }
 
   recordObservedUrl(actualUrl: string, displayUrl: string | undefined): void {

@@ -10,6 +10,7 @@ import {
   SIDEBAR_BROWSER_ERROR_CODES,
   SIDEBAR_BROWSER_VIEWPORT_MODES,
   clientChannelEventSchema,
+  formatSidebarBrowserZodError,
   sidebarBrowserActionObservationSchema,
   sidebarBrowserActionStepSchema,
   sidebarBrowserBridgeDescriptorSchema,
@@ -19,7 +20,10 @@ import {
   sidebarBrowserControlResultSchema,
   sidebarBrowserDialogParamsSchema,
   sidebarBrowserOpenParamsSchema,
+  sidebarBrowserOpenedTabSchema,
   sidebarBrowserPendingDialogSchema,
+  sidebarBrowserRunCodeParamsSchema,
+  sidebarBrowserRunParamsSchema,
 } from "@codexhost/shared-contracts";
 
 describe("sidebar browser bridge and client-channel contracts", () => {
@@ -143,6 +147,58 @@ describe("sidebar browser bridge and client-channel contracts", () => {
         action: "click",
       }).success,
     ).toBe(false);
+
+    // Select step supports single `value` string or `values` string[], with clear error when omitted
+    expect(
+      sidebarBrowserActionStepSchema.parse({
+        action: "select",
+        ref: "e5",
+        value: "available",
+      }),
+    ).toMatchObject({ action: "select", ref: "e5", value: "available" });
+    expect(
+      sidebarBrowserActionStepSchema.parse({
+        action: "select",
+        selector: "#tags",
+        values: ["a", "b"],
+      }),
+    ).toMatchObject({ action: "select", selector: "#tags", values: ["a", "b"] });
+    const badSelect = sidebarBrowserRunParamsSchema.safeParse({
+      steps: [{ action: "select", ref: "e5" }],
+    });
+    expect(badSelect.success).toBe(false);
+    if (!badSelect.success) {
+      expect(formatSidebarBrowserZodError(badSelect.error)).toContain(
+        'select step requires "value" (string) or "values" (string[])',
+      );
+    }
+
+    // run-code timeoutMs bounds (1..120000) and openedTabs summary schema
+    expect(
+      sidebarBrowserRunCodeParamsSchema.parse({
+        code: "return await page.title();",
+        timeoutMs: 120_000,
+      }),
+    ).toMatchObject({ timeoutMs: 120_000 });
+    expect(
+      sidebarBrowserRunCodeParamsSchema.safeParse({
+        code: "return 1;",
+        timeoutMs: 120_001,
+      }).success,
+    ).toBe(false);
+    expect(
+      sidebarBrowserRunCodeParamsSchema.safeParse({
+        code: "return 1;",
+        timeoutMs: 0,
+      }).success,
+    ).toBe(false);
+    expect(
+      sidebarBrowserOpenedTabSchema.parse({
+        tabKey: "collab:popup-1",
+        url: "http://127.0.0.1:3000/new",
+        title: "New Window",
+      }),
+    ).toMatchObject({ tabKey: "collab:popup-1", title: "New Window" });
 
     // Drag and dialog step contracts
     expect(

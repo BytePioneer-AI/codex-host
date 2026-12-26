@@ -1,385 +1,128 @@
-/** Unified workspace file download manager for Tauri desktop shell, Web browsers, and iOS PWA. */
+/**
+ * Unified workspace, URL, and Blob download manager for Tauri desktop shell,
+ * iOS/Android native shells (`__codexhostMobileDownloads`), Web browsers, and iOS Safari/PWA.
+ */
 import { isRelayV2Active, isRelayV2NoSw } from "@deepseek-ai/dsh-client-store";
+import {
+  getMobileDownloadBridge,
+  streamBlobToMobileBridge,
+  type MobileDownloadBridge,
+} from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  SPEED_SAMPLE_MIN_MS,
+  computeEtaSeconds,
+  fileBaseName,
+  formatBytes,
+  formatSpeed,
+  inferFileNameFromUrl,
+  inferMimeType,
+  mapHttpStatusToErrorCode,
+  parseContentDispositionFilename,
+  readResponseStreamWithProgress,
+  readShortErrorText,
+  streamResponseToMobileBridge,
+  streamResponseToWritableHandle,
+  updateEmaSpeed,
+  workspaceDownloadKey,
+  workspaceDownloadUrl,
+  type DownloadErrorCode,
+  type FileSystemFileHandleLike,
+  type FileSystemWritableFileStreamLike,
+} from "./workspace-download-stream.ts";
+import {
+  completeIosBlobTransfer,
+  runIosPwaWorkspaceDownload,
+  runIosSafariFetchDownload,
+  type IosDownloadCallbacks,
+} from "./workspace-download-ios.ts";
+
+import {
+  applyDesktopNativeEvent,
+  buildFallbackDesktopDownloadItem,
+  getShellDownloadBridge,
+  isActiveDownloadPhase,
+  summarizeDownloadTray,
+  type DownloadItem,
+  type DownloadPhase,
+  type DownloadTransport,
+  type DownloadTraySummary,
+  type DownloadTraySummaryKind,
+  type IosReadyAction,
+  type MobileDownloadDestination,
+  type MobileDownloadPlatform,
+  type NativeDownloadEvent,
+  type SaveBlobParams,
+  type ShellDownloadBridge,
+  type StartDownloadParams,
+  type StartUrlDownloadParams,
+  type WorkspaceDownloadManagerOptions,
+  type WorkspaceDownloadState,
+} from "./workspace-download-model.ts";
+
+export {
+  MOBILE_DOWNLOAD_CHUNK_BYTES,
+  getMobileDownloadBridge,
+  type MobileDownloadBeginParams,
+  type MobileDownloadBridge,
+  type MobileDownloadFinishResult,
+  type MobileDownloadWriteChunkParams,
+} from "@deepseek-ai/dsh-client-ui-primitives";
+
+export {
+  computeEtaSeconds,
+  fileBaseName,
+  formatBytes,
+  formatSpeed,
+  inferFileNameFromUrl,
+  inferMimeType,
+  mapHttpStatusToErrorCode,
+  parseContentDispositionFilename,
+  updateEmaSpeed,
+  workspaceDownloadKey,
+  workspaceDownloadUrl,
+  type DownloadErrorCode,
+  type FileSystemFileHandleLike,
+  type FileSystemWritableFileStreamLike,
+};
+
+export {
+  getShellDownloadBridge,
+  isActiveDownloadPhase,
+  summarizeDownloadTray,
+  type DownloadItem,
+  type DownloadPhase,
+  type DownloadTransport,
+  type DownloadTraySummary,
+  type DownloadTraySummaryKind,
+  type IosReadyAction,
+  type MobileDownloadDestination,
+  type MobileDownloadPlatform,
+  type NativeDownloadEvent,
+  type SaveBlobParams,
+  type ShellDownloadBridge,
+  type StartDownloadParams,
+  type StartUrlDownloadParams,
+  type WorkspaceDownloadManagerOptions,
+  type WorkspaceDownloadState,
+};
 
 export const DESKTOP_BROWSER_MEMORY_LIMIT_BYTES = 200 * 1024 * 1024;
 export const MOBILE_BROWSER_MEMORY_LIMIT_BYTES = 50 * 1024 * 1024;
-const SPEED_SAMPLE_MIN_MS = 180;
-const SPEED_EMA_ALPHA = 0.3;
 const OBJECT_URL_REVOKE_DELAY_MS = 60_000;
 const HANDOFF_DEDUP_WINDOW_MS = 2_000;
 const MAX_HISTORY_ITEMS = 20;
 
-const EXTENSION_MIME: Readonly<Record<string, string>> = {
-  aac: "audio/aac",
-  avif: "image/avif",
-  bmp: "image/bmp",
-  css: "text/css",
-  csv: "text/csv",
-  doc: "application/msword",
-  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-  flac: "audio/flac",
-  gif: "image/gif",
-  gz: "application/gzip",
-  htm: "text/html",
-  html: "text/html",
-  jpeg: "image/jpeg",
-  jpg: "image/jpeg",
-  js: "text/javascript",
-  json: "application/json",
-  log: "text/plain",
-  m4a: "audio/mp4",
-  md: "text/markdown",
-  mjs: "text/javascript",
-  mov: "video/quicktime",
-  mp3: "audio/mpeg",
-  mp4: "video/mp4",
-  ogg: "audio/ogg",
-  opus: "audio/ogg",
-  pdf: "application/pdf",
-  png: "image/png",
-  ppt: "application/vnd.ms-powerpoint",
-  pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-  py: "text/plain",
-  sh: "text/plain",
-  svg: "image/svg+xml",
-  tar: "application/x-tar",
-  ts: "text/plain",
-  tsx: "text/plain",
-  txt: "text/plain",
-  wav: "audio/wav",
-  webm: "video/webm",
-  webp: "image/webp",
-  xls: "application/vnd.ms-excel",
-  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-  xml: "application/xml",
-  yaml: "text/plain",
-  yml: "text/plain",
-  zip: "application/zip",
-};
-
-export interface NativeDownloadEvent {
-  readonly id: string;
-  readonly phase: "connecting" | "downloading" | "completed" | "failed" | "cancelled";
-  readonly fileName?: string;
-  readonly downloadedBytes?: number;
-  readonly totalBytes?: number | null;
-  readonly speedBytesPerSec?: number | null;
-  readonly savedPath?: string;
-  readonly error?: string;
-  readonly httpStatus?: number;
-}
-
-export interface ShellDownloadBridge {
-  start(params: {
-    readonly id: string;
-    readonly sessionId: string;
-    readonly path: string;
-    readonly suggestedName?: string;
-  }): Promise<void>;
-  cancel(id: string): Promise<boolean>;
-  reveal(id: string): Promise<void>;
-  subscribe(listener: (event: NativeDownloadEvent) => void): () => void;
-}
-
-type DownloadBridgeWindow = Window & {
-  __codexhostDownloads?: Partial<ShellDownloadBridge>;
-};
-
-export function getShellDownloadBridge(
-  targetWindow: Window | undefined = typeof window === "undefined" ? undefined : window,
-): ShellDownloadBridge | undefined {
-  const candidate = (targetWindow as DownloadBridgeWindow | undefined)?.__codexhostDownloads;
-  if (
-    candidate === undefined ||
-    typeof candidate.start !== "function" ||
-    typeof candidate.cancel !== "function" ||
-    typeof candidate.reveal !== "function" ||
-    typeof candidate.subscribe !== "function"
-  ) {
-    return undefined;
-  }
-  return candidate as ShellDownloadBridge;
-}
-
-export type DownloadPhase =
-  | "connecting"
-  | "downloading"
-  | "completed"
-  | "handed_off"
-  | "ready_action"
-  | "failed"
-  | "cancelled";
-
-export type DownloadTransport = "desktop" | "browser" | "browser-native" | "ios-pwa";
-
-export type DownloadErrorCode =
-  | "auth"
-  | "forbidden"
-  | "not_found"
-  | "rate_limited"
-  | "upgrade_required"
-  | "remote_unavailable"
-  | "too_large"
-  | "http_error"
-  | "network"
-  | "native"
-  | "unknown";
-
-export interface FileSystemWritableFileStreamLike {
-  write(data: Uint8Array<ArrayBuffer> | Blob): Promise<void>;
-  close(): Promise<void>;
-  abort?(reason?: unknown): Promise<void>;
-}
-
-export interface FileSystemFileHandleLike {
-  createWritable(): Promise<FileSystemWritableFileStreamLike>;
-}
-
-export type IosReadyAction =
-  | { readonly kind: "share"; readonly file: File; readonly name: string }
-  | { readonly kind: "open"; readonly url: string; readonly name: string };
-
-export interface DownloadItem {
-  readonly id: string;
-  readonly key: string;
-  readonly sessionId: string;
-  readonly filePath: string;
-  readonly fileName: string;
-  readonly isRemote: boolean;
-  readonly transport: DownloadTransport;
-  readonly phase: DownloadPhase;
-  readonly downloadedBytes: number;
-  readonly totalBytes: number | null;
-  readonly speedBytesPerSec: number | null;
-  readonly etaSeconds: number | null;
-  readonly savedPath?: string;
-  readonly canReveal: boolean;
-  readonly errorCode?: DownloadErrorCode;
-  readonly errorDetail?: string;
-  readonly httpStatus?: number;
-  readonly iosReady?: IosReadyAction;
-  readonly startedAt: number;
-  readonly finishedAt?: number;
-  readonly highlightSeq: number;
-}
-
-export interface WorkspaceDownloadState {
-  readonly items: readonly DownloadItem[];
-  readonly collapsed: boolean;
-  readonly isDesktopShell: boolean;
-  readonly highlightedId: string | null;
-  readonly highlightSeq: number;
-}
-
-export interface StartDownloadParams {
-  readonly saveAs?: boolean;
-  readonly sessionId: string;
-  readonly filePath: string;
-  readonly fileName?: string;
-  readonly sizeBytes?: number;
-}
-
-export interface WorkspaceDownloadManagerOptions {
-  readonly desktopBridge?: ShellDownloadBridge | null;
-  readonly fetchImpl?: typeof fetch;
-  readonly now?: () => number;
-  readonly isIosPwa?: () => boolean;
-  readonly isMobileBrowser?: () => boolean;
-  readonly isRelayV2NoSw?: () => boolean;
-  readonly isRelayV2Active?: () => boolean;
-  readonly memoryLimitBytes?: number;
-  readonly triggerNativeDownload?: (url: string, fileName: string) => void;
-  readonly saveBlob?: (blob: Blob, fileName: string) => void;
-  readonly showSaveFilePicker?:
-    ((options?: { readonly suggestedName?: string }) => Promise<FileSystemFileHandleLike>) | null;
-  readonly openWindow?: (url: string, target: string) => Window | null;
-  readonly shareFile?: (file: File) => Promise<void>;
-  readonly canShareFile?: (file: File) => boolean;
-}
-
-export function workspaceDownloadKey(sessionId: string, filePath: string): string {
-  return `${sessionId}\0${filePath}`;
-}
-
-export function workspaceDownloadUrl(sessionId: string, filePath: string): string {
-  const query = new URLSearchParams({ sessionId, path: filePath });
-  return `/api/workspace-file/download?${query}`;
-}
-
-export function fileBaseName(filePath: string): string {
-  const trimmed = filePath.replace(/[\\/]+$/u, "");
-  const parts = trimmed.split(/[\\/]/u);
-  return parts[parts.length - 1] || "download";
-}
-
-export function inferMimeType(name: string): string {
-  const dot = name.lastIndexOf(".");
-  if (dot <= 0 || dot === name.length - 1) return "application/octet-stream";
-  const ext = name.slice(dot + 1).toLowerCase();
-  return EXTENSION_MIME[ext] ?? "application/octet-stream";
-}
-
-/** Smooth instantaneous throughput using an exponential moving average. */
-export function updateEmaSpeed(
-  previous: number | null,
-  instant: number,
-  alpha = SPEED_EMA_ALPHA,
-): number {
-  if (!Number.isFinite(instant) || instant < 0) return previous ?? 0;
-  if (previous === null || !Number.isFinite(previous) || previous <= 0) return instant;
-  return previous * (1 - alpha) + instant * alpha;
-}
-
-export function computeEtaSeconds(
-  downloadedBytes: number,
-  totalBytes: number | null,
-  speedBytesPerSec: number | null,
-): number | null {
-  if (
-    totalBytes === null ||
-    totalBytes <= 0 ||
-    downloadedBytes >= totalBytes ||
-    speedBytesPerSec === null ||
-    !Number.isFinite(speedBytesPerSec) ||
-    speedBytesPerSec <= 0
-  ) {
-    return null;
-  }
-  return Math.max(1, Math.ceil((totalBytes - downloadedBytes) / speedBytesPerSec));
-}
-
-export function formatBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes < 0) return "0 B";
-  if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
-  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  if (bytes >= 1024) return `${(bytes / 1024).toFixed(bytes >= 100 * 1024 ? 0 : 1)} KB`;
-  return `${Math.round(bytes)} B`;
-}
-
-export function formatSpeed(bytesPerSec: number): string {
-  if (!Number.isFinite(bytesPerSec) || bytesPerSec <= 0) return "0 KB/s";
-  if (bytesPerSec >= 1024 * 1024 * 1024) {
-    return `${(bytesPerSec / (1024 * 1024 * 1024)).toFixed(2)} GB/s`;
-  }
-  if (bytesPerSec >= 1024 * 1024) {
-    return `${(bytesPerSec / (1024 * 1024)).toFixed(1)} MB/s`;
-  }
-  if (bytesPerSec >= 1024) {
-    return `${(bytesPerSec / 1024).toFixed(bytesPerSec >= 100 * 1024 ? 0 : 1)} KB/s`;
-  }
-  return `${Math.round(bytesPerSec)} B/s`;
-}
-
-export function parseContentDispositionFilename(header: string | null): string | null {
-  if (!header) return null;
-  const starMatch = /filename\*\s*=\s*(?:UTF-8|utf-8)''([^;]+)/u.exec(header);
-  if (starMatch?.[1]) {
-    try {
-      const decoded = decodeURIComponent(starMatch[1].trim().replace(/^"(.*)"$/u, "$1"));
-      const base = sanitizeDisplayFileName(decoded);
-      if (base) return base;
-    } catch {
-      // Fall through to plain filename parameter.
-    }
-  }
-  const plainMatch = /filename\s*=\s*(?:"([^"]+)"|([^;\s]+))/iu.exec(header);
-  const raw = plainMatch?.[1] ?? plainMatch?.[2];
-  if (raw) {
-    const base = sanitizeDisplayFileName(raw);
-    if (base) return base;
-  }
-  return null;
-}
-
-function sanitizeDisplayFileName(raw: string): string | null {
-  const cleaned = raw.replace(/[\u0000-\u001f\u007f]/gu, "").trim();
-  if (!cleaned) return null;
-  const parts = cleaned.split(/[\\/]/u);
-  const base = parts[parts.length - 1]?.trim();
-  if (!base || base === "." || base === "..") return null;
-  return base;
-}
-
-export function mapHttpStatusToErrorCode(status: number): DownloadErrorCode {
-  if (status === 401) return "auth";
-  if (status === 403) return "forbidden";
-  if (status === 404) return "not_found";
-  if (status === 429) return "rate_limited";
-  if (status === 501) return "upgrade_required";
-  if (status === 502 || status === 503 || status === 504) return "remote_unavailable";
-  return "http_error";
-}
-
-export function isActiveDownloadPhase(phase: DownloadPhase): boolean {
-  return phase === "connecting" || phase === "downloading";
-}
-
-export type DownloadTraySummaryKind =
-  "active" | "failed" | "ready_action" | "completed" | "cancelled";
-
-export interface DownloadTraySummary {
-  readonly kind: DownloadTraySummaryKind;
-  readonly activeCount: number;
-  readonly failedCount: number;
-  readonly readyCount: number;
-  readonly completedCount: number;
-  readonly cancelledCount: number;
-  readonly totalSpeedBytesPerSec: number;
-}
-
-export function summarizeDownloadTray(items: readonly DownloadItem[]): DownloadTraySummary {
-  let activeCount = 0;
-  let failedCount = 0;
-  let readyCount = 0;
-  let completedCount = 0;
-  let cancelledCount = 0;
-  let totalSpeedBytesPerSec = 0;
-
-  for (const item of items) {
-    if (isActiveDownloadPhase(item.phase)) {
-      activeCount += 1;
-      if (item.speedBytesPerSec !== null && item.speedBytesPerSec > 0) {
-        totalSpeedBytesPerSec += item.speedBytesPerSec;
-      }
-    } else if (item.phase === "failed") {
-      failedCount += 1;
-    } else if (item.phase === "ready_action") {
-      readyCount += 1;
-    } else if (item.phase === "completed" || item.phase === "handed_off") {
-      completedCount += 1;
-    } else if (item.phase === "cancelled") {
-      cancelledCount += 1;
-    }
-  }
-
-  const kind: DownloadTraySummaryKind =
-    activeCount > 0
-      ? "active"
-      : failedCount > 0
-        ? "failed"
-        : readyCount > 0
-          ? "ready_action"
-          : completedCount > 0
-            ? "completed"
-            : "cancelled";
-
-  return {
-    kind,
-    activeCount,
-    failedCount,
-    readyCount,
-    completedCount,
-    cancelledCount,
-    totalSpeedBytesPerSec,
-  };
+function defaultIsIosBrowser(): boolean {
+  if (typeof navigator === "undefined") return false;
+  return (
+    /iPad|iPhone|iPod/u.test(navigator.userAgent) ||
+    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)
+  );
 }
 
 function defaultIsIosStandalonePwa(): boolean {
   if (typeof window === "undefined" || typeof navigator === "undefined") return false;
-  const ios =
-    /iPad|iPhone|iPod/u.test(navigator.userAgent) ||
-    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
-  if (!ios) return false;
+  if (!defaultIsIosBrowser()) return false;
   return (
     window.matchMedia?.("(display-mode: standalone)").matches === true ||
     (navigator as Navigator & { standalone?: boolean }).standalone === true
@@ -389,6 +132,12 @@ function defaultIsIosStandalonePwa(): boolean {
 function defaultIsMobileBrowser(): boolean {
   if (typeof navigator === "undefined") return false;
   return /Android|iPhone|iPad|iPod|Mobile/iu.test(navigator.userAgent);
+}
+
+function defaultMobileBrowserPlatform(): MobileDownloadPlatform | null {
+  if (defaultIsIosBrowser()) return "ios";
+  if (typeof navigator !== "undefined" && /Android/iu.test(navigator.userAgent)) return "android";
+  return null;
 }
 
 function defaultTriggerNativeDownload(url: string, fileName: string): void {
@@ -412,31 +161,28 @@ function defaultSaveBlob(blob: Blob, fileName: string): void {
   }, OBJECT_URL_REVOKE_DELAY_MS);
 }
 
-async function readShortErrorText(response: Response): Promise<string | undefined> {
-  try {
-    const text = (await response.text()).trim();
-    if (!text) return undefined;
-    return text.length > 180 ? `${text.slice(0, 180)}…` : text;
-  } catch {
-    return undefined;
-  }
-}
-
 export class WorkspaceDownloadManager {
   private state: WorkspaceDownloadState;
   private readonly listeners = new Set<() => void>();
   private readonly abortControllers = new Map<string, AbortController>();
+  private readonly mobileAbortCallbacks = new Map<string, () => void>();
+  private readonly readyObjectUrls = new Map<string, string>();
   private readonly desktopBridge: ShellDownloadBridge | undefined;
+  private readonly mobileBridge: MobileDownloadBridge | undefined;
   private readonly unsubscribeDesktop: (() => void) | undefined;
   private readonly fetchImpl: typeof fetch;
   private readonly now: () => number;
   private readonly isIosPwa: () => boolean;
+  private readonly isIosBrowserImpl: () => boolean;
   private readonly isMobileBrowser: () => boolean;
+  private readonly mobileBrowserPlatformImpl: () => MobileDownloadPlatform | null;
   private readonly isRelayV2NoSwImpl: () => boolean;
   private readonly isRelayV2ActiveImpl: () => boolean;
   private readonly explicitMemoryLimitBytes: number | undefined;
   private readonly triggerNativeDownload: (url: string, fileName: string) => void;
-  private readonly saveBlob: (blob: Blob, fileName: string) => void;
+  private readonly saveBlobImpl: (blob: Blob, fileName: string) => void;
+  private readonly createObjectUrl: (blob: Blob) => string;
+  private readonly revokeObjectUrl: (url: string) => void;
   private readonly showSaveFilePickerImpl:
     | ((options?: { readonly suggestedName?: string }) => Promise<FileSystemFileHandleLike>)
     | null
@@ -451,15 +197,32 @@ export class WorkspaceDownloadManager {
       options.desktopBridge === null
         ? undefined
         : (options.desktopBridge ?? getShellDownloadBridge());
+    this.mobileBridge =
+      options.mobileBridge === null
+        ? undefined
+        : (options.mobileBridge ?? getMobileDownloadBridge());
     this.fetchImpl = options.fetchImpl ?? ((...args) => fetch(...args));
     this.now = options.now ?? (() => Date.now());
     this.isIosPwa = options.isIosPwa ?? defaultIsIosStandalonePwa;
+    this.isIosBrowserImpl =
+      options.isIosBrowser ?? (() => this.isIosPwa() || defaultIsIosBrowser());
     this.isMobileBrowser = options.isMobileBrowser ?? defaultIsMobileBrowser;
+    this.mobileBrowserPlatformImpl =
+      options.mobileBrowserPlatform ??
+      (() => {
+        if (this.mobileBridge !== undefined) return this.mobileBridge.platform;
+        if (this.isIosPwa() || this.isIosBrowserImpl()) return "ios";
+        const detected = defaultMobileBrowserPlatform();
+        if (detected !== null) return detected;
+        return this.isMobileBrowser() ? "android" : null;
+      });
     this.isRelayV2NoSwImpl = options.isRelayV2NoSw ?? isRelayV2NoSw;
     this.isRelayV2ActiveImpl = options.isRelayV2Active ?? isRelayV2Active;
     this.explicitMemoryLimitBytes = options.memoryLimitBytes;
     this.triggerNativeDownload = options.triggerNativeDownload ?? defaultTriggerNativeDownload;
-    this.saveBlob = options.saveBlob ?? defaultSaveBlob;
+    this.saveBlobImpl = options.saveBlob ?? defaultSaveBlob;
+    this.createObjectUrl = options.createObjectUrl ?? ((blob) => URL.createObjectURL(blob));
+    this.revokeObjectUrl = options.revokeObjectUrl ?? ((url) => URL.revokeObjectURL(url));
     this.showSaveFilePickerImpl = options.showSaveFilePicker;
     this.openWindow =
       options.openWindow ??
@@ -467,10 +230,19 @@ export class WorkspaceDownloadManager {
     this.shareFileImpl = options.shareFile;
     this.canShareFileImpl = options.canShareFile;
 
+    const mobileShellPlatform = this.mobileBridge?.platform ?? null;
+    const isMobileClient =
+      mobileShellPlatform !== null ||
+      this.isIosPwa() ||
+      this.isIosBrowserImpl() ||
+      this.isMobileBrowser();
+
     this.state = {
       items: [],
       collapsed: false,
       isDesktopShell: this.desktopBridge !== undefined,
+      mobileShellPlatform,
+      isMobileClient,
       highlightedId: null,
       highlightSeq: 0,
     };
@@ -493,10 +265,12 @@ export class WorkspaceDownloadManager {
 
   dispose(): void {
     this.unsubscribeDesktop?.();
-    for (const controller of this.abortControllers.values()) {
-      controller.abort();
-    }
+    for (const controller of this.abortControllers.values()) controller.abort();
     this.abortControllers.clear();
+    for (const abortMobile of this.mobileAbortCallbacks.values()) abortMobile();
+    this.mobileAbortCallbacks.clear();
+    for (const url of this.readyObjectUrls.values()) this.revokeObjectUrl(url);
+    this.readyObjectUrls.clear();
     this.listeners.clear();
   }
 
@@ -505,20 +279,28 @@ export class WorkspaceDownloadManager {
     return this.state.items.find((item) => item.key === key);
   }
 
+  whenSettled(id: string): Promise<DownloadItem | undefined> {
+    const current = this.state.items.find((entry) => entry.id === id);
+    if (!current || !isActiveDownloadPhase(current.phase)) {
+      return Promise.resolve(current);
+    }
+    return new Promise((resolve) => {
+      const unsubscribe = this.subscribe(() => {
+        const next = this.state.items.find((entry) => entry.id === id);
+        if (!next || !isActiveDownloadPhase(next.phase)) {
+          unsubscribe();
+          resolve(next);
+        }
+      });
+    });
+  }
+
   start(params: StartDownloadParams): string {
     const key = workspaceDownloadKey(params.sessionId, params.filePath);
-    const nowMs = this.now();
-    const existingActive = this.state.items.find(
-      (item) =>
-        item.key === key &&
-        (isActiveDownloadPhase(item.phase) ||
-          (item.phase === "handed_off" &&
-            item.finishedAt !== undefined &&
-            nowMs - item.finishedAt < HANDOFF_DEDUP_WINDOW_MS)),
-    );
-    if (existingActive) {
-      this.focusItem(existingActive.id);
-      return existingActive.id;
+    const existing = this.findDedupItem(key);
+    if (existing) {
+      this.focusItem(existing.id);
+      return existing.id;
     }
 
     const id = `dl-${this.now()}-${this.nextId++}`;
@@ -531,81 +313,108 @@ export class WorkspaceDownloadManager {
       params.sizeBytes >= 0
         ? params.sizeBytes
         : null;
-
+    const url = workspaceDownloadUrl(params.sessionId, params.filePath);
     const savePicker = params.saveAs ? this.resolveSaveFilePicker() : undefined;
+
     if (this.desktopBridge && !savePicker) {
-      this.insertItem({
-        id,
-        key,
-        sessionId: params.sessionId,
-        filePath: params.filePath,
-        fileName,
-        isRemote,
-        transport: "desktop",
-        phase: "connecting",
-        downloadedBytes: 0,
-        totalBytes: knownSize,
-        speedBytesPerSec: null,
-        etaSeconds: null,
-        canReveal: false,
-        startedAt: this.now(),
-        highlightSeq: 0,
-      });
+      this.insertItem(
+        this.createBaseItem({
+          id,
+          key,
+          sessionId: params.sessionId,
+          filePath: params.filePath,
+          fileName,
+          isRemote,
+          transport: "desktop",
+          totalBytes: knownSize,
+        }),
+      );
       void this.startDesktopDownload(id, params.sessionId, params.filePath, fileName);
       return id;
     }
 
+    if (this.mobileBridge && !savePicker) {
+      this.insertItem(
+        this.createBaseItem({
+          id,
+          key,
+          sessionId: params.sessionId,
+          filePath: params.filePath,
+          sourceUrl: url,
+          fileName,
+          isRemote,
+          transport: "mobile-shell",
+          mobilePlatform: this.mobileBridge.platform,
+          totalBytes: knownSize,
+        }),
+      );
+      void this.startMobileBridgeUrlDownload(id, url, fileName, undefined, knownSize);
+      return id;
+    }
+
     if (this.isIosPwa()) {
-      this.insertItem({
+      this.insertItem(
+        this.createBaseItem({
+          id,
+          key,
+          sessionId: params.sessionId,
+          filePath: params.filePath,
+          fileName,
+          isRemote,
+          transport: "ios-pwa",
+          mobilePlatform: "ios",
+          totalBytes: knownSize,
+        }),
+      );
+      void runIosPwaWorkspaceDownload(this.iosCallbacks(), {
+        id,
+        sessionId: params.sessionId,
+        filePath: params.filePath,
+        initialFileName: fileName,
+        knownSize,
+        memoryLimitBytes: MOBILE_BROWSER_MEMORY_LIMIT_BYTES,
+      });
+      return id;
+    }
+
+    const noSw = this.isRelayV2NoSwImpl();
+    if (!savePicker && this.isIosBrowserImpl()) {
+      return this.startIosSafariUrlDownload({
         id,
         key,
         sessionId: params.sessionId,
         filePath: params.filePath,
+        url,
         fileName,
         isRemote,
-        transport: "ios-pwa",
-        phase: "connecting",
-        downloadedBytes: 0,
-        totalBytes: knownSize,
-        speedBytesPerSec: null,
-        etaSeconds: null,
-        canReveal: false,
-        startedAt: this.now(),
-        highlightSeq: 0,
+        knownSize,
+        gestureMayHaveExpired: false,
       });
-      void this.startIosPwaDownload(id, params.sessionId, params.filePath, fileName, knownSize);
-      return id;
     }
 
     const memoryLimit = this.memoryLimitBytes();
-    const noSw = this.isRelayV2NoSwImpl();
+    const browserMobilePlatform = this.detectBrowserMobilePlatform();
     if (savePicker || (knownSize !== null && knownSize > memoryLimit)) {
       if (savePicker || noSw) {
         const picker = savePicker ?? this.resolveSaveFilePicker();
         if (picker !== undefined) {
-          this.insertItem({
-            id,
-            key,
-            sessionId: params.sessionId,
-            filePath: params.filePath,
-            fileName,
-            isRemote,
-            transport: "browser",
-            phase: "connecting",
-            downloadedBytes: 0,
-            totalBytes: knownSize,
-            speedBytesPerSec: null,
-            etaSeconds: null,
-            canReveal: false,
-            startedAt: this.now(),
-            highlightSeq: 0,
-          });
-          // Invoke picker synchronously inside user click activation before any async fetch.
+          this.insertItem(
+            this.createBaseItem({
+              id,
+              key,
+              sessionId: params.sessionId,
+              filePath: params.filePath,
+              fileName,
+              isRemote,
+              transport: "browser",
+              mobilePlatform: browserMobilePlatform,
+              totalBytes: knownSize,
+            }),
+          );
           const pickerPromise = picker({ suggestedName: fileName });
           void this.startPickerStreamDownload(
             id,
-            params.sessionId,
-            params.filePath,
+            url,
             fileName,
             knownSize,
             savePicker ? undefined : memoryLimit,
@@ -614,69 +423,336 @@ export class WorkspaceDownloadManager {
           return id;
         }
         this.insertItem({
+          ...this.createBaseItem({
+            id,
+            key,
+            sessionId: params.sessionId,
+            filePath: params.filePath,
+            fileName,
+            isRemote,
+            transport: "browser",
+            mobilePlatform: browserMobilePlatform,
+            totalBytes: knownSize,
+          }),
+          phase: "failed",
+          errorCode: "too_large",
+          errorDetail: formatBytes(memoryLimit),
+          finishedAt: this.now(),
+        });
+        return id;
+      }
+      this.triggerNativeDownload(url, fileName);
+      this.insertItem({
+        ...this.createBaseItem({
           id,
           key,
           sessionId: params.sessionId,
           filePath: params.filePath,
           fileName,
           isRemote,
-          transport: "browser",
-          phase: "failed",
-          downloadedBytes: 0,
+          transport: "browser-native",
+          mobilePlatform: browserMobilePlatform,
           totalBytes: knownSize,
-          speedBytesPerSec: null,
-          etaSeconds: null,
-          canReveal: false,
-          errorCode: "too_large",
-          errorDetail: formatBytes(memoryLimit),
-          startedAt: this.now(),
-          finishedAt: this.now(),
-          highlightSeq: 0,
-        });
-        return id;
-      }
-      const url = workspaceDownloadUrl(params.sessionId, params.filePath);
-      this.triggerNativeDownload(url, fileName);
-      this.insertItem({
+        }),
+        phase: "handed_off",
+        finishedAt: this.now(),
+      });
+      return id;
+    }
+
+    this.insertItem(
+      this.createBaseItem({
         id,
         key,
         sessionId: params.sessionId,
         filePath: params.filePath,
         fileName,
         isRemote,
-        transport: "browser-native",
-        phase: "handed_off",
-        downloadedBytes: 0,
+        transport: "browser",
+        mobilePlatform: browserMobilePlatform,
         totalBytes: knownSize,
-        speedBytesPerSec: null,
-        etaSeconds: null,
-        canReveal: false,
-        startedAt: this.now(),
+      }),
+    );
+    void this.startBrowserDownload(id, url, fileName, memoryLimit);
+    return id;
+  }
+
+  /** Start a tracked download for any same-origin or tunnel URL (group attachments, avatars, etc.). */
+  startUrlDownload(params: StartUrlDownloadParams): string {
+    const key = params.key ?? `url:${params.url}`;
+    const existing = this.findDedupItem(key);
+    if (existing) {
+      this.focusItem(existing.id);
+      return existing.id;
+    }
+
+    const id = `dl-${this.now()}-${this.nextId++}`;
+    const fileName = params.fileName?.trim() || inferFileNameFromUrl(params.url);
+    const isRemote = params.isRemote === true;
+    const knownSize =
+      typeof params.sizeBytes === "number" &&
+      Number.isFinite(params.sizeBytes) &&
+      params.sizeBytes >= 0
+        ? params.sizeBytes
+        : null;
+
+    if (this.mobileBridge) {
+      this.insertItem(
+        this.createBaseItem({
+          id,
+          key,
+          sessionId: "",
+          filePath: fileName,
+          sourceUrl: params.url,
+          mimeType: params.mimeType,
+          fileName,
+          isRemote,
+          transport: "mobile-shell",
+          mobilePlatform: this.mobileBridge.platform,
+          totalBytes: knownSize,
+        }),
+      );
+      void this.startMobileBridgeUrlDownload(id, params.url, fileName, params.mimeType, knownSize);
+      return id;
+    }
+
+    if (this.isIosPwa() || this.isIosBrowserImpl()) {
+      return this.startIosSafariUrlDownload({
+        id,
+        key,
+        sessionId: "",
+        filePath: fileName,
+        url: params.url,
+        fileName,
+        mimeType: params.mimeType,
+        isRemote,
+        knownSize,
+        transport: this.isIosPwa() ? "ios-pwa" : undefined,
+        gestureMayHaveExpired: params.gestureMayHaveExpired === true || this.isIosPwa(),
+      });
+    }
+
+    const memoryLimit = this.memoryLimitBytes();
+    const noSw = this.isRelayV2NoSwImpl();
+    const browserMobilePlatform = this.detectBrowserMobilePlatform();
+    if (knownSize !== null && knownSize > memoryLimit) {
+      if (noSw) {
+        this.insertItem({
+          ...this.createBaseItem({
+            id,
+            key,
+            sessionId: "",
+            filePath: fileName,
+            sourceUrl: params.url,
+            mimeType: params.mimeType,
+            fileName,
+            isRemote,
+            transport: "browser",
+            mobilePlatform: browserMobilePlatform,
+            totalBytes: knownSize,
+          }),
+          phase: "failed",
+          errorCode: "too_large",
+          errorDetail: formatBytes(memoryLimit),
+          finishedAt: this.now(),
+        });
+        return id;
+      }
+      this.triggerNativeDownload(params.url, fileName);
+      this.insertItem({
+        ...this.createBaseItem({
+          id,
+          key,
+          sessionId: "",
+          filePath: fileName,
+          sourceUrl: params.url,
+          mimeType: params.mimeType,
+          fileName,
+          isRemote,
+          transport: "browser-native",
+          mobilePlatform: browserMobilePlatform,
+          totalBytes: knownSize,
+        }),
+        phase: "handed_off",
         finishedAt: this.now(),
-        highlightSeq: 0,
       });
       return id;
     }
 
-    this.insertItem({
-      id,
-      key,
-      sessionId: params.sessionId,
-      filePath: params.filePath,
-      fileName,
-      isRemote,
-      transport: "browser",
-      phase: "connecting",
-      downloadedBytes: 0,
-      totalBytes: knownSize,
-      speedBytesPerSec: null,
-      etaSeconds: null,
-      canReveal: false,
-      startedAt: this.now(),
-      highlightSeq: 0,
-    });
-    void this.startBrowserDownload(id, params.sessionId, params.filePath, fileName, memoryLimit);
+    this.insertItem(
+      this.createBaseItem({
+        id,
+        key,
+        sessionId: "",
+        filePath: fileName,
+        sourceUrl: params.url,
+        mimeType: params.mimeType,
+        fileName,
+        isRemote,
+        transport: "browser",
+        mobilePlatform: browserMobilePlatform,
+        totalBytes: knownSize,
+      }),
+    );
+    void this.startBrowserDownload(id, params.url, fileName, memoryLimit, params.mimeType);
     return id;
+  }
+
+  /** Save an in-memory Blob (Mermaid PNG, annotated image, screenshot, etc.) via unified transport + tray. */
+  async saveBlob(params: SaveBlobParams): Promise<string> {
+    const id = `dl-${this.now()}-${this.nextId++}`;
+    const fileName = params.fileName.trim() || "download";
+    const mimeType = params.mimeType || params.blob.type || inferMimeType(fileName);
+    const totalBytes = params.blob.size;
+    const key = `blob:${id}`;
+
+    if (this.mobileBridge) {
+      const bridge = this.mobileBridge;
+      const controller = new AbortController();
+      this.abortControllers.set(id, controller);
+      this.insertItem({
+        ...this.createBaseItem({
+          id,
+          key,
+          sessionId: "",
+          filePath: fileName,
+          mimeType,
+          fileName,
+          isRemote: false,
+          transport: "mobile-shell",
+          mobilePlatform: bridge.platform,
+          totalBytes,
+        }),
+        phase: "downloading",
+      });
+
+      let lastSampleTime = this.now();
+      let lastSampleBytes = 0;
+      let emaSpeed: number | null = null;
+      let aborted = false;
+      this.mobileAbortCallbacks.set(id, () => {
+        aborted = true;
+      });
+
+      try {
+        const result = await streamBlobToMobileBridge(bridge, id, params.blob, {
+          fileName,
+          mimeType,
+          signal: controller.signal,
+          onProgress: (writtenBytes) => {
+            if (controller.signal.aborted) return;
+            const nowMs = this.now();
+            const deltaMs = nowMs - lastSampleTime;
+            if (deltaMs >= SPEED_SAMPLE_MIN_MS) {
+              const instant = ((writtenBytes - lastSampleBytes) * 1000) / deltaMs;
+              emaSpeed = updateEmaSpeed(emaSpeed, instant);
+              lastSampleTime = nowMs;
+              lastSampleBytes = writtenBytes;
+            }
+            this.updateItem(id, (current) => ({
+              ...current,
+              phase: "downloading",
+              downloadedBytes: writtenBytes,
+              totalBytes,
+              speedBytesPerSec: emaSpeed,
+              etaSeconds: computeEtaSeconds(writtenBytes, totalBytes, emaSpeed),
+            }));
+          },
+        });
+        if (controller.signal.aborted || aborted) return id;
+        const destination: MobileDownloadDestination =
+          result?.destination ?? (bridge.platform === "ios" ? "share_sheet" : "downloads");
+        const canOpen =
+          result?.canOpen ?? (destination === "share_sheet" || Boolean(result?.savedPath));
+        this.updateItem(id, (current) => ({
+          ...current,
+          phase: "completed",
+          downloadedBytes: totalBytes,
+          totalBytes,
+          speedBytesPerSec: null,
+          etaSeconds: null,
+          savedPath: result?.savedPath,
+          destination,
+          canOpen,
+          finishedAt: this.now(),
+        }));
+        return id;
+      } catch (error) {
+        if (controller.signal.aborted || aborted) {
+          this.markCancelled(id, fileName);
+          return id;
+        }
+        const detail = error instanceof Error ? error.message : String(error);
+        this.markFailed(id, "native", undefined, detail);
+        throw error;
+      } finally {
+        if (this.abortControllers.get(id) === controller) this.abortControllers.delete(id);
+        this.mobileAbortCallbacks.delete(id);
+      }
+    }
+
+    if (this.isIosPwa() || this.isIosBrowserImpl()) {
+      this.insertItem({
+        ...this.createBaseItem({
+          id,
+          key,
+          sessionId: "",
+          filePath: fileName,
+          mimeType,
+          fileName,
+          isRemote: false,
+          transport: this.isIosPwa() ? "ios-pwa" : "browser",
+          mobilePlatform: "ios",
+          totalBytes,
+        }),
+        phase: "downloading",
+        downloadedBytes: totalBytes,
+      });
+      await completeIosBlobTransfer(this.iosCallbacks(), {
+        id,
+        blob: params.blob,
+        fileName,
+        downloadedBytes: totalBytes,
+        totalBytes,
+      });
+      return id;
+    }
+
+    const browserMobilePlatform = this.detectBrowserMobilePlatform();
+    this.insertItem({
+      ...this.createBaseItem({
+        id,
+        key,
+        sessionId: "",
+        filePath: fileName,
+        mimeType,
+        fileName,
+        isRemote: false,
+        transport: "browser",
+        mobilePlatform: browserMobilePlatform,
+        totalBytes,
+      }),
+      phase: "downloading",
+      downloadedBytes: totalBytes,
+    });
+
+    try {
+      this.saveBlobImpl(params.blob, fileName);
+      this.updateItem(id, (current) => ({
+        ...current,
+        phase: "completed",
+        downloadedBytes: totalBytes,
+        totalBytes,
+        speedBytesPerSec: null,
+        etaSeconds: null,
+        finishedAt: this.now(),
+      }));
+      return id;
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      this.markFailed(id, "unknown", undefined, detail);
+      throw error;
+    }
   }
 
   focusItem(id: string): void {
@@ -736,6 +812,11 @@ export class WorkspaceDownloadManager {
       this.abortControllers.delete(id);
       controller.abort();
     }
+    const abortMobile = this.mobileAbortCallbacks.get(id);
+    if (abortMobile) {
+      this.mobileAbortCallbacks.delete(id);
+      abortMobile();
+    }
     this.updateItem(id, (current) => ({
       ...current,
       phase: "cancelled",
@@ -747,14 +828,27 @@ export class WorkspaceDownloadManager {
 
   retry(id: string): string | undefined {
     const item = this.state.items.find((entry) => entry.id === id);
-    if (!item || !item.sessionId || !item.filePath) return undefined;
-    this.dismiss(id);
-    return this.start({
-      sessionId: item.sessionId,
-      filePath: item.filePath,
-      fileName: item.fileName,
-      ...(item.totalBytes !== null ? { sizeBytes: item.totalBytes } : {}),
-    });
+    if (!item) return undefined;
+    if (item.sessionId && item.filePath) {
+      this.dismiss(id);
+      return this.start({
+        sessionId: item.sessionId,
+        filePath: item.filePath,
+        fileName: item.fileName,
+        ...(item.totalBytes !== null ? { sizeBytes: item.totalBytes } : {}),
+      });
+    }
+    if (item.sourceUrl) {
+      this.dismiss(id);
+      return this.startUrlDownload({
+        url: item.sourceUrl,
+        fileName: item.fileName,
+        ...(item.mimeType !== undefined ? { mimeType: item.mimeType } : {}),
+        ...(item.totalBytes !== null ? { sizeBytes: item.totalBytes } : {}),
+        isRemote: item.isRemote,
+      });
+    }
+    return undefined;
   }
 
   async reveal(id: string): Promise<boolean> {
@@ -769,10 +863,27 @@ export class WorkspaceDownloadManager {
     }
   }
 
+  async open(id: string): Promise<boolean> {
+    if (!this.mobileBridge) return false;
+    const item = this.state.items.find((entry) => entry.id === id);
+    if (!item || item.transport !== "mobile-shell" || !item.canOpen) return false;
+    try {
+      await this.mobileBridge.open({ id });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   async triggerIosReadyAction(id: string): Promise<boolean> {
     const item = this.state.items.find((entry) => entry.id === id);
     if (!item?.iosReady) return false;
-    if (item.iosReady.kind === "open") {
+    if (item.iosReady.kind === "open" || item.iosReady.kind === "download") {
+      const heldUrl = this.readyObjectUrls.get(id);
+      if (heldUrl !== undefined) {
+        this.readyObjectUrls.delete(id);
+        setTimeout(() => this.revokeObjectUrl(heldUrl), OBJECT_URL_REVOKE_DELAY_MS);
+      }
       this.updateItem(id, (current) => ({
         ...current,
         phase: "completed",
@@ -787,13 +898,13 @@ export class WorkspaceDownloadManager {
       this.updateItem(id, (current) => ({
         ...current,
         phase: "completed",
+        destination: "share_sheet",
         iosReady: undefined,
         finishedAt: this.now(),
       }));
       return true;
     } catch (cause) {
       if (cause instanceof DOMException && cause.name === "AbortError") {
-        // User dismissed the iOS share sheet; keep `ready_action` so they can retry saving.
         return false;
       }
       this.updateItem(id, (current) => ({
@@ -812,6 +923,16 @@ export class WorkspaceDownloadManager {
     if (controller) {
       this.abortControllers.delete(id);
       controller.abort();
+    }
+    const abortMobile = this.mobileAbortCallbacks.get(id);
+    if (abortMobile) {
+      this.mobileAbortCallbacks.delete(id);
+      abortMobile();
+    }
+    const heldUrl = this.readyObjectUrls.get(id);
+    if (heldUrl !== undefined) {
+      this.readyObjectUrls.delete(id);
+      this.revokeObjectUrl(heldUrl);
     }
     const nextItems = this.state.items.filter((entry) => entry.id !== id);
     if (nextItems.length === this.state.items.length) return;
@@ -847,11 +968,301 @@ export class WorkspaceDownloadManager {
     this.setCollapsed(!this.state.collapsed);
   }
 
+  private iosCallbacks(): IosDownloadCallbacks {
+    return {
+      fetchImpl: this.fetchImpl,
+      now: this.now,
+      isRelayV2Active: this.isRelayV2ActiveImpl,
+      isRelayV2NoSw: this.isRelayV2NoSwImpl,
+      openWindow: this.openWindow,
+      saveBlobImpl: this.saveBlobImpl,
+      createObjectUrl: this.createObjectUrl,
+      trackReadyObjectUrl: (id, url) => {
+        this.readyObjectUrls.set(id, url);
+      },
+      supportsShare: () => this.supportsShare(),
+      pickShareableFile: (blob, name) => this.pickShareableFile(blob, name),
+      invokeShare: (file) => this.invokeShare(file),
+      registerController: (id, controller) => {
+        this.abortControllers.set(id, controller);
+      },
+      releaseController: (id, controller) => {
+        if (this.abortControllers.get(id) === controller) this.abortControllers.delete(id);
+      },
+      updateItem: (id, updater) => this.updateItem(id, updater),
+      markCancelled: (id, fileName) => this.markCancelled(id, fileName),
+      markFailed: (id, code, status, detail) => this.markFailed(id, code, status, detail),
+    };
+  }
+
+  private findDedupItem(key: string): DownloadItem | undefined {
+    const nowMs = this.now();
+    return this.state.items.find(
+      (item) =>
+        item.key === key &&
+        (isActiveDownloadPhase(item.phase) ||
+          (item.phase === "handed_off" &&
+            item.finishedAt !== undefined &&
+            nowMs - item.finishedAt < HANDOFF_DEDUP_WINDOW_MS)),
+    );
+  }
+
+  private createBaseItem(params: {
+    readonly id: string;
+    readonly key: string;
+    readonly sessionId: string;
+    readonly filePath: string;
+    readonly sourceUrl?: string;
+    readonly mimeType?: string;
+    readonly fileName: string;
+    readonly isRemote: boolean;
+    readonly transport: DownloadTransport;
+    readonly mobilePlatform?: MobileDownloadPlatform;
+    readonly totalBytes: number | null;
+  }): DownloadItem {
+    return {
+      id: params.id,
+      key: params.key,
+      sessionId: params.sessionId,
+      filePath: params.filePath,
+      ...(params.sourceUrl !== undefined ? { sourceUrl: params.sourceUrl } : {}),
+      ...(params.mimeType !== undefined ? { mimeType: params.mimeType } : {}),
+      fileName: params.fileName,
+      isRemote: params.isRemote,
+      transport: params.transport,
+      ...(params.mobilePlatform !== undefined ? { mobilePlatform: params.mobilePlatform } : {}),
+      phase: "connecting",
+      downloadedBytes: 0,
+      totalBytes: params.totalBytes,
+      speedBytesPerSec: null,
+      etaSeconds: null,
+      canReveal: false,
+      startedAt: this.now(),
+      highlightSeq: 0,
+    };
+  }
+
+  private detectBrowserMobilePlatform(): MobileDownloadPlatform | undefined {
+    return this.mobileBrowserPlatformImpl() ?? undefined;
+  }
+
   private memoryLimitBytes(): number {
     if (this.explicitMemoryLimitBytes !== undefined) return this.explicitMemoryLimitBytes;
-    return this.isMobileBrowser()
+    return this.isMobileBrowser() || this.isIosBrowserImpl()
       ? MOBILE_BROWSER_MEMORY_LIMIT_BYTES
       : DESKTOP_BROWSER_MEMORY_LIMIT_BYTES;
+  }
+
+  private async startMobileBridgeUrlDownload(
+    id: string,
+    url: string,
+    initialFileName: string,
+    explicitMimeType: string | undefined,
+    knownSize: number | null,
+  ): Promise<void> {
+    const bridge = this.mobileBridge;
+    if (!bridge) return;
+    const controller = new AbortController();
+    this.abortControllers.set(id, controller);
+
+    try {
+      const response = await this.fetchImpl(url, {
+        credentials: "same-origin",
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted) return;
+      if (!response.ok) {
+        const detail = await readShortErrorText(response);
+        if (controller.signal.aborted) return;
+        this.markFailed(id, mapHttpStatusToErrorCode(response.status), response.status, detail);
+        return;
+      }
+
+      const fileName =
+        parseContentDispositionFilename(response.headers.get("content-disposition")) ??
+        initialFileName;
+      const rawLength = response.headers.get("content-length");
+      const parsedLength = rawLength !== null && rawLength !== "" ? Number(rawLength) : Number.NaN;
+      const totalBytes =
+        Number.isFinite(parsedLength) && parsedLength >= 0 ? parsedLength : knownSize;
+      const rawContentType = response.headers.get("content-type")?.split(";")[0]?.trim();
+      const mimeType =
+        (rawContentType && rawContentType.length > 0 ? rawContentType : undefined) ??
+        explicitMimeType ??
+        inferMimeType(fileName);
+
+      this.updateItem(id, (current) => ({
+        ...current,
+        fileName,
+        phase: "downloading",
+        totalBytes,
+      }));
+
+      const outcome = await streamResponseToMobileBridge({
+        bridge,
+        id,
+        response,
+        fileName,
+        mimeType,
+        totalBytes,
+        controller,
+        now: this.now,
+        registerAbort: (abortFn) => {
+          this.mobileAbortCallbacks.set(id, abortFn);
+        },
+        onProgress: ({ downloadedBytes, speedBytesPerSec, etaSeconds }) => {
+          this.updateItem(id, (current) => ({
+            ...current,
+            fileName,
+            phase: "downloading",
+            downloadedBytes,
+            totalBytes,
+            speedBytesPerSec,
+            etaSeconds,
+          }));
+        },
+      });
+
+      if (outcome.kind === "aborted") return;
+      if (outcome.kind === "error") {
+        this.markFailed(id, outcome.errorCode, undefined, outcome.detail);
+        return;
+      }
+
+      const { downloadedBytes, finishResult } = outcome;
+      const destination: MobileDownloadDestination =
+        finishResult?.destination ?? (bridge.platform === "ios" ? "share_sheet" : "downloads");
+      const canOpen =
+        finishResult?.canOpen ??
+        (destination === "share_sheet" || Boolean(finishResult?.savedPath));
+      this.updateItem(id, (current) => ({
+        ...current,
+        fileName,
+        phase: "completed",
+        downloadedBytes,
+        totalBytes: totalBytes ?? downloadedBytes,
+        speedBytesPerSec: null,
+        etaSeconds: null,
+        savedPath: finishResult?.savedPath,
+        destination,
+        canOpen,
+        finishedAt: this.now(),
+      }));
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      const detail = error instanceof Error ? error.message : String(error);
+      this.markFailed(id, "network", undefined, detail);
+    } finally {
+      if (this.abortControllers.get(id) === controller) this.abortControllers.delete(id);
+      this.mobileAbortCallbacks.delete(id);
+    }
+  }
+
+  private startIosSafariUrlDownload(params: {
+    readonly id: string;
+    readonly key: string;
+    readonly sessionId: string;
+    readonly filePath: string;
+    readonly url: string;
+    readonly fileName: string;
+    readonly mimeType?: string;
+    readonly isRemote: boolean;
+    readonly knownSize: number | null;
+    readonly transport?: DownloadTransport;
+    readonly gestureMayHaveExpired: boolean;
+  }): string {
+    const noSw = this.isRelayV2NoSwImpl();
+    const relayActive = this.isRelayV2ActiveImpl();
+    const memoryLimit = this.memoryLimitBytes();
+
+    if (!params.gestureMayHaveExpired && !noSw && !relayActive && params.transport !== "ios-pwa") {
+      this.triggerNativeDownload(params.url, params.fileName);
+      this.insertItem({
+        ...this.createBaseItem({
+          id: params.id,
+          key: params.key,
+          sessionId: params.sessionId,
+          filePath: params.filePath,
+          sourceUrl: params.url,
+          mimeType: params.mimeType,
+          fileName: params.fileName,
+          isRemote: params.isRemote,
+          transport: "browser-native",
+          mobilePlatform: "ios",
+          totalBytes: params.knownSize,
+        }),
+        phase: "handed_off",
+        finishedAt: this.now(),
+      });
+      return params.id;
+    }
+
+    if (params.knownSize !== null && params.knownSize > memoryLimit) {
+      if (noSw || relayActive) {
+        this.insertItem({
+          ...this.createBaseItem({
+            id: params.id,
+            key: params.key,
+            sessionId: params.sessionId,
+            filePath: params.filePath,
+            sourceUrl: params.url,
+            mimeType: params.mimeType,
+            fileName: params.fileName,
+            isRemote: params.isRemote,
+            transport: params.transport ?? "browser",
+            mobilePlatform: "ios",
+            totalBytes: params.knownSize,
+          }),
+          phase: "failed",
+          errorCode: "too_large",
+          errorDetail: formatBytes(memoryLimit),
+          finishedAt: this.now(),
+        });
+        return params.id;
+      }
+      this.insertItem({
+        ...this.createBaseItem({
+          id: params.id,
+          key: params.key,
+          sessionId: params.sessionId,
+          filePath: params.filePath,
+          sourceUrl: params.url,
+          mimeType: params.mimeType,
+          fileName: params.fileName,
+          isRemote: params.isRemote,
+          transport: params.transport ?? "browser",
+          mobilePlatform: "ios",
+          totalBytes: params.knownSize,
+        }),
+        phase: "ready_action",
+        iosReady: { kind: "open", url: params.url, name: params.fileName },
+      });
+      return params.id;
+    }
+
+    this.insertItem(
+      this.createBaseItem({
+        id: params.id,
+        key: params.key,
+        sessionId: params.sessionId,
+        filePath: params.filePath,
+        sourceUrl: params.url,
+        mimeType: params.mimeType,
+        fileName: params.fileName,
+        isRemote: params.isRemote,
+        transport: params.transport ?? "browser",
+        mobilePlatform: "ios",
+        totalBytes: params.knownSize,
+      }),
+    );
+    void runIosSafariFetchDownload(this.iosCallbacks(), {
+      id: params.id,
+      url: params.url,
+      initialFileName: params.fileName,
+      memoryLimit,
+      explicitMimeType: params.mimeType,
+    });
+    return params.id;
   }
 
   private async startDesktopDownload(
@@ -889,136 +1300,22 @@ export class WorkspaceDownloadManager {
     if (!event || typeof event.id !== "string" || event.id.length === 0) return;
     const existing = this.state.items.find((entry) => entry.id === event.id);
     if (!existing) {
-      // Fallback downloads initiated by WKWebView/WebView2 `on_download` (e.g. blob exports).
-      if (event.phase !== "completed" && event.phase !== "failed") return;
-      const name = event.fileName?.trim() || "download";
-      this.insertItem({
-        id: event.id,
-        key: `native:${event.id}`,
-        sessionId: "",
-        filePath: event.savedPath ?? name,
-        fileName: name,
-        isRemote: false,
-        transport: "desktop",
-        phase: event.phase,
-        downloadedBytes: event.downloadedBytes ?? 0,
-        totalBytes: event.totalBytes ?? null,
-        speedBytesPerSec: null,
-        etaSeconds: null,
-        savedPath: event.savedPath,
-        canReveal: event.phase === "completed" && Boolean(event.savedPath),
-        ...(event.phase === "failed"
-          ? {
-              errorCode:
-                typeof event.httpStatus === "number"
-                  ? mapHttpStatusToErrorCode(event.httpStatus)
-                  : "native",
-              errorDetail: event.error,
-              httpStatus: event.httpStatus,
-            }
-          : {}),
-        startedAt: this.now(),
-        finishedAt: this.now(),
-        highlightSeq: 0,
-      });
+      const fallback = buildFallbackDesktopDownloadItem(event, this.now());
+      if (fallback !== null) this.insertItem(fallback);
       return;
     }
-
-    this.updateItem(event.id, (current) => {
-      if (current.phase === "completed" && event.phase !== "completed") {
-        return current;
-      }
-      if (current.phase === "cancelled" && event.phase !== "cancelled") {
-        // If native already committed the file to disk before cancellation took effect, honor `completed`.
-        if (!(current.transport === "desktop" && event.phase === "completed")) {
-          return current;
-        }
-      }
-      const downloadedBytes =
-        typeof event.downloadedBytes === "number" && Number.isFinite(event.downloadedBytes)
-          ? event.downloadedBytes
-          : current.downloadedBytes;
-      const totalBytes =
-        event.totalBytes === null
-          ? null
-          : typeof event.totalBytes === "number" && Number.isFinite(event.totalBytes)
-            ? event.totalBytes
-            : current.totalBytes;
-      const fileName = event.fileName?.trim() || current.fileName;
-
-      if (event.phase === "completed") {
-        const finalBytes =
-          totalBytes !== null && downloadedBytes === 0 ? totalBytes : downloadedBytes;
-        return {
-          ...current,
-          fileName,
-          phase: "completed",
-          downloadedBytes: finalBytes,
-          totalBytes: totalBytes ?? (finalBytes > 0 ? finalBytes : null),
-          speedBytesPerSec: null,
-          etaSeconds: null,
-          savedPath: event.savedPath ?? current.savedPath,
-          canReveal: Boolean(event.savedPath ?? current.savedPath),
-          finishedAt: this.now(),
-        };
-      }
-      if (event.phase === "cancelled") {
-        return {
-          ...current,
-          fileName,
-          phase: "cancelled",
-          speedBytesPerSec: null,
-          etaSeconds: null,
-          finishedAt: this.now(),
-        };
-      }
-      if (event.phase === "failed") {
-        return {
-          ...current,
-          fileName,
-          phase: "failed",
-          speedBytesPerSec: null,
-          etaSeconds: null,
-          httpStatus: event.httpStatus,
-          errorCode:
-            typeof event.httpStatus === "number"
-              ? mapHttpStatusToErrorCode(event.httpStatus)
-              : "native",
-          errorDetail: event.error,
-          finishedAt: this.now(),
-        };
-      }
-
-      const rawSpeed =
-        typeof event.speedBytesPerSec === "number" && Number.isFinite(event.speedBytesPerSec)
-          ? event.speedBytesPerSec
-          : null;
-      const speedBytesPerSec =
-        rawSpeed !== null
-          ? updateEmaSpeed(current.speedBytesPerSec, rawSpeed)
-          : current.speedBytesPerSec;
-      return {
-        ...current,
-        fileName,
-        phase: event.phase,
-        downloadedBytes,
-        totalBytes,
-        speedBytesPerSec,
-        etaSeconds: computeEtaSeconds(downloadedBytes, totalBytes, speedBytesPerSec),
-      };
-    });
+    this.updateItem(event.id, (current) => applyDesktopNativeEvent(current, event, this.now()));
   }
 
   private async startBrowserDownload(
     id: string,
-    sessionId: string,
-    filePath: string,
+    url: string,
     initialFileName: string,
     memoryLimit: number,
+    explicitMimeType?: string,
   ): Promise<void> {
     const controller = new AbortController();
     this.abortControllers.set(id, controller);
-    const url = workspaceDownloadUrl(sessionId, filePath);
 
     try {
       const response = await this.fetchImpl(url, {
@@ -1057,14 +1354,7 @@ export class WorkspaceDownloadManager {
               return;
             }
             if (controller.signal.aborted) return;
-            await this.streamResponseToFileHandle(
-              id,
-              response,
-              fileName,
-              totalBytes,
-              handle,
-              controller,
-            );
+            await this.streamToFileHandle(id, response, fileName, totalBytes, handle, controller);
             return;
           }
           controller.abort();
@@ -1087,14 +1377,32 @@ export class WorkspaceDownloadManager {
         return;
       }
 
-      const streamed = await this.readStreamWithProgress(
-        id,
+      const streamed = await readResponseStreamWithProgress({
         response,
-        fileName,
         totalBytes,
         memoryLimit,
         controller,
-      );
+        now: this.now,
+        onStart: () => {
+          this.updateItem(id, (current) => ({
+            ...current,
+            fileName,
+            phase: "downloading",
+            totalBytes,
+          }));
+        },
+        onProgress: ({ downloadedBytes, speedBytesPerSec, etaSeconds }) => {
+          this.updateItem(id, (current) => ({
+            ...current,
+            fileName,
+            phase: "downloading",
+            downloadedBytes,
+            totalBytes,
+            speedBytesPerSec,
+            etaSeconds,
+          }));
+        },
+      });
       if (!streamed) return;
       if (streamed.kind === "exceeded") {
         if (this.isRelayV2NoSwImpl()) {
@@ -1115,9 +1423,16 @@ export class WorkspaceDownloadManager {
       }
 
       const blob = new Blob(streamed.chunks, {
-        type: response.headers.get("content-type") || "application/octet-stream",
+        type:
+          response.headers.get("content-type") || explicitMimeType || "application/octet-stream",
       });
-      this.saveBlob(blob, fileName);
+      try {
+        this.saveBlobImpl(blob, fileName);
+      } catch (saveError) {
+        const detail = saveError instanceof Error ? saveError.message : String(saveError);
+        this.markFailed(id, "unknown", undefined, detail);
+        return;
+      }
       this.updateItem(id, (current) => ({
         ...current,
         fileName,
@@ -1133,95 +1448,8 @@ export class WorkspaceDownloadManager {
       const detail = error instanceof Error ? error.message : String(error);
       this.markFailed(id, "network", undefined, detail);
     } finally {
-      if (this.abortControllers.get(id) === controller) {
-        this.abortControllers.delete(id);
-      }
+      if (this.abortControllers.get(id) === controller) this.abortControllers.delete(id);
     }
-  }
-
-  private async readStreamWithProgress(
-    id: string,
-    response: Response,
-    fileName: string,
-    totalBytes: number | null,
-    memoryLimit: number,
-    controller: AbortController,
-  ): Promise<
-    | { readonly kind: "ok"; readonly chunks: Uint8Array<ArrayBuffer>[]; readonly bytes: number }
-    | { readonly kind: "exceeded" }
-    | null
-  > {
-    this.updateItem(id, (current) => ({
-      ...current,
-      fileName,
-      phase: "downloading",
-      totalBytes,
-    }));
-
-    if (!response.body || typeof response.body.getReader !== "function") {
-      const buffer = await response.arrayBuffer();
-      if (controller.signal.aborted) return null;
-      if (buffer.byteLength > memoryLimit) {
-        return { kind: "exceeded" };
-      }
-      return {
-        kind: "ok",
-        chunks: [new Uint8Array(buffer)],
-        bytes: buffer.byteLength,
-      };
-    }
-
-    const reader = response.body.getReader();
-    const chunks: Uint8Array<ArrayBuffer>[] = [];
-    let downloadedBytes = 0;
-    let lastSampleTime = this.now();
-    let lastSampleBytes = 0;
-    let emaSpeed: number | null = null;
-
-    try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (controller.signal.aborted) {
-          void reader.cancel().catch(() => undefined);
-          return null;
-        }
-        if (done) break;
-        if (value && value.byteLength > 0) {
-          downloadedBytes += value.byteLength;
-          if (downloadedBytes > memoryLimit) {
-            controller.abort();
-            void reader.cancel().catch(() => undefined);
-            return { kind: "exceeded" };
-          }
-          // Copy into a standalone ArrayBuffer-backed Uint8Array so BlobPart stays strictly typed.
-          const copy = new Uint8Array(new ArrayBuffer(value.byteLength));
-          copy.set(value);
-          chunks.push(copy);
-
-          const nowMs = this.now();
-          const deltaMs = nowMs - lastSampleTime;
-          if (deltaMs >= SPEED_SAMPLE_MIN_MS) {
-            const deltaBytes = downloadedBytes - lastSampleBytes;
-            const instant = (deltaBytes * 1000) / deltaMs;
-            emaSpeed = updateEmaSpeed(emaSpeed, instant);
-            lastSampleTime = nowMs;
-            lastSampleBytes = downloadedBytes;
-            this.updateItem(id, (current) => ({
-              ...current,
-              fileName,
-              phase: "downloading",
-              downloadedBytes,
-              totalBytes,
-              speedBytesPerSec: emaSpeed,
-              etaSeconds: computeEtaSeconds(downloadedBytes, totalBytes, emaSpeed),
-            }));
-          }
-        }
-      }
-    } finally {
-      reader.releaseLock();
-    }
-    return { kind: "ok", chunks, bytes: downloadedBytes };
   }
 
   private resolveSaveFilePicker():
@@ -1242,8 +1470,7 @@ export class WorkspaceDownloadManager {
 
   private async startPickerStreamDownload(
     id: string,
-    sessionId: string,
-    filePath: string,
+    url: string,
     initialFileName: string,
     knownSize: number | null,
     memoryLimit: number | undefined,
@@ -1251,7 +1478,6 @@ export class WorkspaceDownloadManager {
   ): Promise<void> {
     const controller = new AbortController();
     this.abortControllers.set(id, controller);
-    const url = workspaceDownloadUrl(sessionId, filePath);
 
     try {
       let handle: FileSystemFileHandleLike;
@@ -1288,19 +1514,17 @@ export class WorkspaceDownloadManager {
       const totalBytes =
         Number.isFinite(parsedLength) && parsedLength >= 0 ? parsedLength : knownSize;
 
-      await this.streamResponseToFileHandle(id, response, fileName, totalBytes, handle, controller);
+      await this.streamToFileHandle(id, response, fileName, totalBytes, handle, controller);
     } catch (error) {
       if (controller.signal.aborted) return;
       const detail = error instanceof Error ? error.message : String(error);
       this.markFailed(id, "network", undefined, detail);
     } finally {
-      if (this.abortControllers.get(id) === controller) {
-        this.abortControllers.delete(id);
-      }
+      if (this.abortControllers.get(id) === controller) this.abortControllers.delete(id);
     }
   }
 
-  private async streamResponseToFileHandle(
+  private async streamToFileHandle(
     id: string,
     response: Response,
     fileName: string,
@@ -1308,303 +1532,43 @@ export class WorkspaceDownloadManager {
     handle: FileSystemFileHandleLike,
     controller: AbortController,
   ): Promise<void> {
+    const result = await streamResponseToWritableHandle({
+      response,
+      totalBytes,
+      handle,
+      controller,
+      now: this.now,
+      onStart: () => {
+        this.updateItem(id, (current) => ({
+          ...current,
+          fileName,
+          phase: "downloading",
+          totalBytes,
+        }));
+      },
+      onProgress: ({ downloadedBytes, speedBytesPerSec, etaSeconds }) => {
+        this.updateItem(id, (current) => ({
+          ...current,
+          fileName,
+          phase: "downloading",
+          downloadedBytes,
+          totalBytes,
+          speedBytesPerSec,
+          etaSeconds,
+        }));
+      },
+    });
+    if (!result.completed) return;
     this.updateItem(id, (current) => ({
       ...current,
       fileName,
-      phase: "downloading",
-      totalBytes,
+      phase: "completed",
+      downloadedBytes: result.downloadedBytes,
+      totalBytes: totalBytes ?? result.downloadedBytes,
+      speedBytesPerSec: null,
+      etaSeconds: null,
+      finishedAt: this.now(),
     }));
-
-    const writable = await handle.createWritable();
-    let downloadedBytes = 0;
-    let lastSampleTime = this.now();
-    let lastSampleBytes = 0;
-    let emaSpeed: number | null = null;
-    let completed = false;
-
-    try {
-      if (!response.body || typeof response.body.getReader !== "function") {
-        const buffer = await response.arrayBuffer();
-        if (controller.signal.aborted) return;
-        downloadedBytes = buffer.byteLength;
-        await writable.write(new Uint8Array(buffer));
-      } else {
-        const reader = response.body.getReader();
-        try {
-          while (true) {
-            const { done, value } = await reader.read();
-            if (controller.signal.aborted) {
-              void reader.cancel().catch(() => undefined);
-              return;
-            }
-            if (done) break;
-            if (value && value.byteLength > 0) {
-              const copy = new Uint8Array(new ArrayBuffer(value.byteLength));
-              copy.set(value);
-              await writable.write(copy);
-              if (controller.signal.aborted) {
-                void reader.cancel().catch(() => undefined);
-                return;
-              }
-              downloadedBytes += value.byteLength;
-              const nowMs = this.now();
-              const deltaMs = nowMs - lastSampleTime;
-              if (deltaMs >= SPEED_SAMPLE_MIN_MS) {
-                const deltaBytes = downloadedBytes - lastSampleBytes;
-                const instant = (deltaBytes * 1000) / deltaMs;
-                emaSpeed = updateEmaSpeed(emaSpeed, instant);
-                lastSampleTime = nowMs;
-                lastSampleBytes = downloadedBytes;
-                this.updateItem(id, (current) => ({
-                  ...current,
-                  fileName,
-                  phase: "downloading",
-                  downloadedBytes,
-                  totalBytes,
-                  speedBytesPerSec: emaSpeed,
-                  etaSeconds: computeEtaSeconds(downloadedBytes, totalBytes, emaSpeed),
-                }));
-              }
-            }
-          }
-        } finally {
-          reader.releaseLock();
-        }
-      }
-      await writable.close();
-      completed = true;
-      this.updateItem(id, (current) => ({
-        ...current,
-        fileName,
-        phase: "completed",
-        downloadedBytes,
-        totalBytes: totalBytes ?? downloadedBytes,
-        speedBytesPerSec: null,
-        etaSeconds: null,
-        finishedAt: this.now(),
-      }));
-    } finally {
-      if (!completed) {
-        await (writable.abort?.() ?? writable.close()).catch(() => undefined);
-      }
-    }
-  }
-
-  private async startIosPwaDownload(
-    id: string,
-    sessionId: string,
-    filePath: string,
-    initialFileName: string,
-    knownSize: number | null,
-  ): Promise<void> {
-    let activeController = new AbortController();
-    this.abortControllers.set(id, activeController);
-    const url = workspaceDownloadUrl(sessionId, filePath);
-    const tunnelOnly = this.isRelayV2ActiveImpl() || this.isRelayV2NoSwImpl();
-    const canTryShare = this.supportsShare();
-    const preopenedWindow =
-      tunnelOnly || canTryShare ? null : this.openWindow("about:blank", "_blank");
-
-    const openTicketSheet = async (win: Window | null, signal: AbortSignal): Promise<void> => {
-      const response = await this.fetchImpl("/api/workspace-file/download-ticket", {
-        method: "POST",
-        credentials: "same-origin",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ sessionId, path: filePath }),
-        signal,
-      });
-      if (signal.aborted) {
-        if (win && !win.closed) win.close();
-        return;
-      }
-      if (!response.ok) {
-        if (win && !win.closed) win.close();
-        const detail = await readShortErrorText(response);
-        if (signal.aborted) return;
-        this.markFailed(id, mapHttpStatusToErrorCode(response.status), response.status, detail);
-        return;
-      }
-      const payload = (await response.json()) as { ticket?: unknown; name?: unknown };
-      if (signal.aborted) {
-        if (win && !win.closed) win.close();
-        return;
-      }
-      if (typeof payload.ticket !== "string" || payload.ticket.length === 0) {
-        if (win && !win.closed) win.close();
-        this.markFailed(id, "unknown", undefined, "missing download ticket");
-        return;
-      }
-      const ticketUrl = `/api/workspace-file/download?ticket=${encodeURIComponent(payload.ticket)}`;
-      const resolvedName =
-        typeof payload.name === "string" && payload.name.length > 0
-          ? payload.name
-          : initialFileName;
-      if (win && !win.closed) {
-        win.location.replace(ticketUrl);
-        this.updateItem(id, (current) => ({
-          ...current,
-          fileName: resolvedName,
-          phase: "handed_off",
-          speedBytesPerSec: null,
-          etaSeconds: null,
-          finishedAt: this.now(),
-        }));
-        return;
-      }
-      this.updateItem(id, (current) => ({
-        ...current,
-        fileName: resolvedName,
-        phase: "ready_action",
-        speedBytesPerSec: null,
-        etaSeconds: null,
-        iosReady: { kind: "open", url: ticketUrl, name: resolvedName },
-      }));
-    };
-
-    try {
-      if (!tunnelOnly && !canTryShare) {
-        await openTicketSheet(preopenedWindow, activeController.signal);
-        return;
-      }
-      if (knownSize !== null && knownSize > MOBILE_BROWSER_MEMORY_LIMIT_BYTES) {
-        if (tunnelOnly) {
-          this.markFailed(
-            id,
-            "too_large",
-            undefined,
-            formatBytes(MOBILE_BROWSER_MEMORY_LIMIT_BYTES),
-          );
-          return;
-        }
-        await openTicketSheet(null, activeController.signal);
-        return;
-      }
-      const response = await this.fetchImpl(url, {
-        credentials: "same-origin",
-        signal: activeController.signal,
-      });
-      if (activeController.signal.aborted) return;
-      if (!response.ok) {
-        const detail = await readShortErrorText(response);
-        if (activeController.signal.aborted) return;
-        this.markFailed(id, mapHttpStatusToErrorCode(response.status), response.status, detail);
-        return;
-      }
-      const fileName =
-        parseContentDispositionFilename(response.headers.get("content-disposition")) ??
-        initialFileName;
-      const rawLength = response.headers.get("content-length");
-      const parsedLength = rawLength !== null && rawLength !== "" ? Number(rawLength) : Number.NaN;
-      const totalBytes = Number.isFinite(parsedLength) && parsedLength >= 0 ? parsedLength : null;
-      if (totalBytes !== null && totalBytes > MOBILE_BROWSER_MEMORY_LIMIT_BYTES) {
-        activeController.abort();
-        if (tunnelOnly) {
-          this.markFailed(
-            id,
-            "too_large",
-            undefined,
-            formatBytes(MOBILE_BROWSER_MEMORY_LIMIT_BYTES),
-          );
-          return;
-        }
-        activeController = new AbortController();
-        this.abortControllers.set(id, activeController);
-        await openTicketSheet(null, activeController.signal);
-        return;
-      }
-      const streamed = await this.readStreamWithProgress(
-        id,
-        response,
-        fileName,
-        totalBytes,
-        MOBILE_BROWSER_MEMORY_LIMIT_BYTES,
-        activeController,
-      );
-      if (!streamed) return;
-      if (streamed.kind === "exceeded") {
-        if (tunnelOnly) {
-          this.markFailed(
-            id,
-            "too_large",
-            undefined,
-            formatBytes(MOBILE_BROWSER_MEMORY_LIMIT_BYTES),
-          );
-          return;
-        }
-        activeController = new AbortController();
-        this.abortControllers.set(id, activeController);
-        await openTicketSheet(null, activeController.signal);
-        return;
-      }
-      const blob = new Blob(streamed.chunks, { type: inferMimeType(fileName) });
-      const completeWithBlob = (): void => {
-        this.saveBlob(blob, fileName);
-        this.updateItem(id, (current) => ({
-          ...current,
-          fileName,
-          phase: "completed",
-          downloadedBytes: streamed.bytes,
-          totalBytes: totalBytes ?? streamed.bytes,
-          speedBytesPerSec: null,
-          etaSeconds: null,
-          finishedAt: this.now(),
-        }));
-      };
-      const shareFile = this.pickShareableFile(blob, fileName);
-      if (!shareFile) {
-        if (tunnelOnly) {
-          completeWithBlob();
-          return;
-        }
-        await openTicketSheet(null, activeController.signal);
-        return;
-      }
-      try {
-        await this.invokeShare(shareFile);
-        this.updateItem(id, (current) => ({
-          ...current,
-          fileName,
-          phase: "completed",
-          downloadedBytes: streamed.bytes,
-          totalBytes: totalBytes ?? streamed.bytes,
-          speedBytesPerSec: null,
-          etaSeconds: null,
-          finishedAt: this.now(),
-        }));
-      } catch (cause) {
-        if (cause instanceof DOMException && cause.name === "AbortError") {
-          this.markCancelled(id, fileName);
-          return;
-        }
-        if (cause instanceof DOMException && cause.name === "NotAllowedError") {
-          this.updateItem(id, (current) => ({
-            ...current,
-            fileName,
-            phase: "ready_action",
-            downloadedBytes: streamed.bytes,
-            totalBytes: totalBytes ?? streamed.bytes,
-            speedBytesPerSec: null,
-            etaSeconds: null,
-            iosReady: { kind: "share", file: shareFile, name: fileName },
-          }));
-          return;
-        }
-        if (tunnelOnly) {
-          completeWithBlob();
-          return;
-        }
-        await openTicketSheet(null, activeController.signal);
-      }
-    } catch (error) {
-      if (preopenedWindow && !preopenedWindow.closed) preopenedWindow.close();
-      if (activeController.signal.aborted) return;
-      const detail = error instanceof Error ? error.message : String(error);
-      this.markFailed(id, "network", undefined, detail);
-    } finally {
-      if (this.abortControllers.get(id) === activeController) {
-        this.abortControllers.delete(id);
-      }
-    }
   }
 
   private supportsShare(): boolean {

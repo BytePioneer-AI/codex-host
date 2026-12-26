@@ -24,7 +24,6 @@ import type {
   GroupMessage,
   ResponseAnnotation,
 } from "@codexhost/shared-contracts";
-import { isRelayV2NoSw } from "@deepseek-ai/dsh-client-store";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   clampMultiClickSelection,
@@ -42,7 +41,7 @@ import {
   type ResponseAnnotationLabels,
   UiIcon,
 } from "@deepseek-ai/dsh-client-ui-primitives";
-import { downloadViaBlobFetch } from "../relay-v2-download.ts";
+import { startUnifiedUrlDownload } from "../download-dispatch.ts";
 import { RoleHarnessIcon } from "../roles/RoleHarnessIcon.tsx";
 import { UiCardView } from "../ui-cards/UiCardView.tsx";
 import {
@@ -622,9 +621,22 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
             className={clsx(css.msgFileCard, css.msgFileCardBtn)}
             title={item.path}
             onClick={(event) => {
-              if (!isRelayV2NoSw()) return;
+              if (
+                event.metaKey ||
+                event.ctrlKey ||
+                event.shiftKey ||
+                event.altKey ||
+                event.button !== 0
+              ) {
+                return;
+              }
               event.preventDefault();
-              void downloadViaBlobFetch(downloadUrl, item.name).catch(() => undefined);
+              void startUnifiedUrlDownload({
+                url: downloadUrl,
+                fileName: item.name,
+                sizeBytes: item.bytes,
+                isRemote: isRemoteRoom,
+              }).catch(() => undefined);
             }}
             onContextMenu={(event) => onOpenAttachmentContextMenu(event, item)}
           >

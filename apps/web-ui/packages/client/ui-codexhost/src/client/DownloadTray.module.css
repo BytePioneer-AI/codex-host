@@ -337,6 +337,26 @@
     width: 100%;
     max-width: 420px;
   }
+
+  .metaLine {
+    white-space: normal;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    word-break: break-word;
+  }
+}
+
+@media (pointer: coarse) {
+  .iconBtn {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .iosActionBtn {
+    min-height: 44px;
+    padding: 0 16px;
+  }
 }
 
 @media (prefers-reduced-transparency: reduce) {

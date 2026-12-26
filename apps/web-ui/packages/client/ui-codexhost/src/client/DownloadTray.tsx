@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   FileTypeIcon,
@@ -22,8 +23,17 @@ import {
 } from "./workspace-downloads.ts";
 import css from "./DownloadTray.module.css";
 
-const WEB_AUTO_HIDE_MS = 4500;
-const DESKTOP_AUTO_HIDE_MS = 6000;
+export const WEB_AUTO_HIDE_MS = 4500;
+export const DESKTOP_AUTO_HIDE_MS = 6000;
+export const MOBILE_AUTO_HIDE_MS = 15000;
+
+export function resolveDownloadTrayAutoHideMs(state: {
+  readonly isDesktopShell: boolean;
+  readonly isMobileClient: boolean;
+}): number {
+  if (state.isMobileClient) return MOBILE_AUTO_HIDE_MS;
+  return state.isDesktopShell ? DESKTOP_AUTO_HIDE_MS : WEB_AUTO_HIDE_MS;
+}
 
 export interface DownloadTrayFace {
   readonly downloads: WorkspaceDownloadManager;
@@ -93,7 +103,7 @@ function errorSubtitle(item: DownloadItem, t: TranslateFn): string {
   }
 }
 
-function itemSubtitle(item: DownloadItem, t: TranslateFn): string {
+export function itemSubtitle(item: DownloadItem, t: TranslateFn): string {
   switch (item.phase) {
     case "connecting":
       return item.isRemote ? t("file.download.connectingRemote") : t("file.download.connecting");
@@ -119,13 +129,50 @@ function itemSubtitle(item: DownloadItem, t: TranslateFn): string {
           ? t("file.download.savedDesktopSize", { size: formatBytes(sizeBytes) })
           : t("file.download.savedDesktop");
       }
+      if (item.transport === "mobile-shell") {
+        if (item.destination === "share_sheet") {
+          return sizeBytes > 0
+            ? t("file.download.savedIosShareSize", { size: formatBytes(sizeBytes) })
+            : t("file.download.savedIosShare");
+        }
+        return sizeBytes > 0
+          ? t("file.download.savedAndroidSize", { size: formatBytes(sizeBytes) })
+          : t("file.download.savedAndroid");
+      }
+      if (item.transport === "ios-pwa" || item.mobilePlatform === "ios") {
+        if (item.destination === "share_sheet") {
+          return sizeBytes > 0
+            ? t("file.download.completedIosShareSize", { size: formatBytes(sizeBytes) })
+            : t("file.download.completedIosShare");
+        }
+        return sizeBytes > 0
+          ? t("file.download.completedIosSize", { size: formatBytes(sizeBytes) })
+          : t("file.download.completedIos");
+      }
+      if (item.mobilePlatform === "android") {
+        return sizeBytes > 0
+          ? t("file.download.completedAndroidSize", { size: formatBytes(sizeBytes) })
+          : t("file.download.completedAndroid");
+      }
       return sizeBytes > 0
         ? t("file.download.completedSize", { size: formatBytes(sizeBytes) })
         : t("file.download.completed");
     }
     case "handed_off":
+      if (item.transport === "ios-pwa" || item.mobilePlatform === "ios") {
+        return t("file.download.handedOffIos");
+      }
+      if (item.mobilePlatform === "android") {
+        return t("file.download.handedOffAndroid");
+      }
       return t("file.download.handedOff");
     case "ready_action":
+      if (item.iosReady?.kind === "share") {
+        return t("file.download.readyShare");
+      }
+      if (item.iosReady?.kind === "download" || item.iosReady?.kind === "open") {
+        return t("file.download.readyDownload");
+      }
       return t("file.download.ready", { name: item.fileName });
     case "cancelled":
       return t("file.download.cancelled");
@@ -165,12 +212,20 @@ export function DownloadTray({
 
   useEffect(() => {
     if (!canAutoHide || paused) return;
-    const delay = state.isDesktopShell ? DESKTOP_AUTO_HIDE_MS : WEB_AUTO_HIDE_MS;
+    const delay = resolveDownloadTrayAutoHideMs(state);
     const timer = window.setTimeout(() => {
       downloads.clearFinished();
     }, delay);
     return () => window.clearTimeout(timer);
-  }, [canAutoHide, paused, state.isDesktopShell, latestFinishedAt, state.items.length, downloads]);
+  }, [
+    canAutoHide,
+    paused,
+    state.isDesktopShell,
+    state.isMobileClient,
+    latestFinishedAt,
+    state.items.length,
+    downloads,
+  ]);
 
   if (state.items.length === 0) return null;
 
@@ -234,48 +289,44 @@ export function DownloadTray({
 
   const revealLabel = revealTooltipLabel(t);
 
-  if (state.collapsed) {
-    return (
-      <aside
-        ref={trayRef}
-        className={css.trayAnchor}
-        aria-label={t("file.download.trayLabel")}
-        data-download-tray="collapsed"
-        data-download-tray-state={summary.kind}
-        onMouseEnter={() => {
-          hoveredRef.current = true;
+  const content: ReactNode = state.collapsed ? (
+    <aside
+      ref={trayRef}
+      className={css.trayAnchor}
+      aria-label={t("file.download.trayLabel")}
+      data-download-tray="collapsed"
+      data-download-tray-state={summary.kind}
+      onMouseEnter={() => {
+        hoveredRef.current = true;
+        updatePaused();
+      }}
+      onMouseLeave={() => {
+        hoveredRef.current = false;
+        updatePaused();
+      }}
+      onFocusCapture={() => {
+        focusedRef.current = true;
+        updatePaused();
+      }}
+      onBlurCapture={(event) => {
+        if (!trayRef.current?.contains(event.relatedTarget as Node | null)) {
+          focusedRef.current = false;
           updatePaused();
-        }}
-        onMouseLeave={() => {
-          hoveredRef.current = false;
-          updatePaused();
-        }}
-        onFocusCapture={() => {
-          focusedRef.current = true;
-          updatePaused();
-        }}
-        onBlurCapture={(event) => {
-          if (!trayRef.current?.contains(event.relatedTarget as Node | null)) {
-            focusedRef.current = false;
-            updatePaused();
-          }
-        }}
+        }
+      }}
+    >
+      <button
+        type="button"
+        className={css.collapsedPill}
+        aria-label={t("file.download.trayExpand")}
+        onClick={() => downloads.setCollapsed(false)}
       >
-        <button
-          type="button"
-          className={css.collapsedPill}
-          aria-label={t("file.download.trayExpand")}
-          onClick={() => downloads.setCollapsed(false)}
-        >
-          <span className={collapsedDotClass} aria-hidden="true" />
-          <span className={css.collapsedText}>{headerTitle}</span>
-          <IconChevronUpOutlineRegular size={14} className={css.collapsedChevron} />
-        </button>
-      </aside>
-    );
-  }
-
-  return (
+        <span className={collapsedDotClass} aria-hidden="true" />
+        <span className={css.collapsedText}>{headerTitle}</span>
+        <IconChevronUpOutlineRegular size={14} className={css.collapsedChevron} />
+      </button>
+    </aside>
+  ) : (
     <aside
       ref={trayRef}
       className={css.trayAnchor}
@@ -412,22 +463,52 @@ export function DownloadTray({
                     </div>
                   )}
 
+                  {item.phase === "completed" &&
+                    item.transport === "mobile-shell" &&
+                    item.canOpen === true && (
+                      <div className={css.iosActionRow}>
+                        <button
+                          type="button"
+                          className={css.iosActionBtn}
+                          data-download-open-action={item.destination ?? "downloads"}
+                          onClick={() => void downloads.open(item.id)}
+                        >
+                          {item.destination === "share_sheet"
+                            ? t("file.download.saveAction")
+                            : t("file.download.openFileAction")}
+                        </button>
+                      </div>
+                    )}
+
                   {item.phase === "ready_action" && item.iosReady && (
                     <div className={css.iosActionRow}>
                       {item.iosReady.kind === "share" ? (
                         <button
                           type="button"
                           className={css.iosActionBtn}
+                          data-download-ready-action="share"
                           onClick={() => void downloads.triggerIosReadyAction(item.id)}
                         >
                           {t("file.download.saveAction")}
                         </button>
+                      ) : item.iosReady.kind === "download" ? (
+                        <a
+                          href={item.iosReady.url}
+                          download={item.iosReady.name}
+                          rel="noopener"
+                          className={css.iosActionBtn}
+                          data-download-ready-action="download"
+                          onClick={() => void downloads.triggerIosReadyAction(item.id)}
+                        >
+                          {t("file.download.saveFileAction")}
+                        </a>
                       ) : (
                         <a
                           href={item.iosReady.url}
                           target="_blank"
                           rel="noopener noreferrer"
                           className={css.iosActionBtn}
+                          data-download-ready-action="open"
                           onClick={() => void downloads.triggerIosReadyAction(item.id)}
                         >
                           {t("file.download.openAction")}
@@ -465,8 +546,8 @@ export function DownloadTray({
                   )}
 
                   {(item.phase === "failed" || item.phase === "cancelled") &&
-                    item.sessionId.length > 0 &&
-                    item.filePath.length > 0 && (
+                    ((item.sessionId.length > 0 && item.filePath.length > 0) ||
+                      Boolean(item.sourceUrl)) && (
                       <Tooltip label={t("file.download.retry")} side="top" delayMs={400}>
                         <button
                           type="button"
@@ -499,4 +580,8 @@ export function DownloadTray({
       </div>
     </aside>
   );
+
+  // Portal to `document.body` so `z-index: 1120` escapes `shell.overlay`'s lower stacking context
+  // and stays visible above mobile full-screen sidebars, modals, and image lightboxes.
+  return typeof document === "undefined" ? content : createPortal(content, document.body);
 }

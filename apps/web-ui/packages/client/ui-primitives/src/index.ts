@@ -208,6 +208,23 @@ export type {
 } from "./image-viewport-math.ts";
 export { PortalContainerProvider, usePortalContainer } from "./PortalContainer.tsx";
 export { PhoneSidebarProvider, usePhoneSidebar, usePhoneSidebarOpen } from "./PhoneSidebarView.tsx";
+export {
+  MOBILE_DOWNLOAD_CHUNK_BYTES,
+  bytesToBase64,
+  getMobileDownloadBridge,
+  registerUnifiedBlobDownloadHandler,
+  saveExportedBlob,
+  streamBlobToMobileBridge,
+} from "./mobile-download-bridge.ts";
+export type {
+  MobileDownloadBeginParams,
+  MobileDownloadBridge,
+  MobileDownloadFinishResult,
+  MobileDownloadWriteChunkParams,
+  SaveBlobDownloadRequest,
+  StreamBlobToMobileBridgeOptions,
+  UnifiedBlobDownloadHandler,
+} from "./mobile-download-bridge.ts";
 
 /* ==================== Data Display, Status & Conversation ==================== */
 

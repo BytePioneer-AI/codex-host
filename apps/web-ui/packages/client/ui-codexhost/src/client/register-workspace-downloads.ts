@@ -1,0 +1,80 @@
+/** Register workspace download slots and unified URL/Blob download hooks. */
+import type { Context as ClientContext } from "@deepseek-ai/cordis";
+import { allowNativeForegroundHandoff } from "@deepseek-ai/dsh-client-store";
+import { registerUnifiedBlobDownloadHandler } from "@deepseek-ai/dsh-client-ui-primitives";
+import type { SessionId } from "@deepseek-ai/dsh-session/types";
+import { setActiveWorkspaceDownloads } from "./download-dispatch.ts";
+import {
+  LazyDocumentDownloadAction,
+  LazyDocumentOpenWith,
+  type LazyDocumentDownloadActionFace,
+  type LazyDocumentOpenWithFace,
+} from "./LazyDocumentActions.tsx";
+import { LazyDownloadTray, type LazyDownloadTrayFace } from "./LazyDownloadTray.tsx";
+import { LazyWorkspaceDownloadManager } from "./workspace-downloads-loader.ts";
+
+export function registerWorkspaceDownloads(ctx: ClientContext, ns: "codexhostImport"): void {
+  const downloads = new LazyWorkspaceDownloadManager();
+  ctx.effect(() => () => downloads.dispose(), "ui-codexhost: workspace downloads");
+  ctx.effect(
+    () => setActiveWorkspaceDownloads(downloads),
+    "ui-codexhost: active workspace downloads",
+  );
+  ctx.effect(
+    () =>
+      registerUnifiedBlobDownloadHandler(async ({ blob, fileName, mimeType }) => {
+        const manager = await downloads.load();
+        if (manager === null) throw new Error("Download manager unavailable");
+        await manager.saveBlob({
+          blob,
+          fileName,
+          ...(mimeType !== undefined ? { mimeType } : {}),
+        });
+      }),
+    "ui-codexhost: unified blob downloads",
+  );
+  ctx.slots.inject("shell.overlay", () =>
+    ctx.slots.register(
+      {
+        name: "shell.overlay",
+        id: "codexhost.download-tray",
+        locale: ns,
+        inject: (): LazyDownloadTrayFace => ({ downloads }),
+      },
+      LazyDownloadTray,
+    ),
+  );
+  ctx.slots.inject("sidebar.right.tab.document.actions", () =>
+    ctx.slots.register(
+      {
+        name: "sidebar.right.tab.document.actions",
+        id: "codexhost-open-with",
+        locale: ns,
+        inject: (): LazyDocumentOpenWithFace => ({
+          downloads,
+          listApplications: (path, signal) =>
+            ctx.remote.session.workspacePathApplications({ path }, signal),
+          openPath: async ({ sessionId, ...request }) => {
+            await allowNativeForegroundHandoff();
+            return ctx.remote.session.openWorkspacePath({
+              sessionId: sessionId as SessionId,
+              ...request,
+            });
+          },
+        }),
+      },
+      LazyDocumentOpenWith,
+    ),
+  );
+  ctx.slots.inject("sidebar.right.tab.document.unpreviewable", () =>
+    ctx.slots.register(
+      {
+        name: "sidebar.right.tab.document.unpreviewable",
+        id: "codexhost-download-action",
+        locale: ns,
+        inject: (): LazyDocumentDownloadActionFace => ({ downloads }),
+      },
+      LazyDocumentDownloadAction,
+    ),
+  );
+}

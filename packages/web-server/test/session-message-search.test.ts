@@ -95,6 +95,25 @@ it("supports CJK 1-2 char instr fallback, >=3 char FTS5 trigram, and multi-term 
   assert.equal(shortNum.items.length, 1);
   assert.equal(shortNum.items[0]?.sessionId, "sess-cn");
 
+  // Both SQL paths must exclude unrelated sessions before ranking and JS eligibility checks.
+  for (const query of ["40", "权限拦截"]) {
+    const checked: string[] = [];
+    const scoped = index.search(query, {
+      sessionIds: new Set(["sess-en"]),
+      allowSession: (id) => {
+        checked.push(id);
+        return true;
+      },
+    });
+    assert.deepEqual(checked, []);
+    assert.deepEqual(scoped, { items: [], hasMore: false });
+    assert.equal(
+      index.search(query, { sessionIds: new Set(["sess-cn"]) }).items[0]?.sessionId,
+      "sess-cn",
+    );
+    assert.deepEqual(index.search(query, { sessionIds: new Set() }).items, []);
+  }
+
   // >=3-char CJK (FTS5 `trigram`)
   const longCn = index.search("权限拦截");
   assert.equal(longCn.items.length, 1);

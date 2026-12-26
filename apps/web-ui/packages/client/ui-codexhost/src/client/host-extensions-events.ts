@@ -301,6 +301,11 @@ function createSharedEventStream(
         signal: controller.signal,
       });
 
+      // Project links have a scoped mux, without the Host-wide event feed.
+      if (response.status === 403) {
+        controller.abort();
+        return;
+      }
       if (!response.ok || response.body === null) {
         scheduleReconnect();
         return;

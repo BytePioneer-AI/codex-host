@@ -71,7 +71,7 @@
     "packages/web-server/src/ch-sessions.ts": 5277,
     "packages/web-server/src/ch-thread-view.ts": 1725,
     "packages/web-server/src/groups.ts": 1916,
-    "packages/web-server/src/main.ts": 1925,
+    "packages/web-server/src/main.ts": 1896,
     "packages/web-server/src/peer-host-client.ts": 1692,
     "packages/web-server/src/peer-host-manager.ts": 2236,
     "packages/web-server/src/peer-relay-v2-tunnel.ts": 1587,

@@ -1,18 +1,22 @@
 /** Named tokens through the real Web entry point: sign-in, local access, and immediate revocation. */
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { request as httpRequest, type IncomingHttpHeaders } from "node:http";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { request as httpRequest, type IncomingHttpHeaders, type IncomingMessage } from "node:http";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { it, type TestContext } from "node:test";
 
 import WebSocket from "ws";
+import type { WebProjectLink } from "@codexhost/shared-contracts";
 
 import { FakeChHost, startFakeChDebugger } from "./support/ch-host.ts";
 import { PNG } from "./support/image.ts";
 import { startServer } from "./support/server.ts";
+import type { WorkspaceView } from "../src/workspaces.ts";
+import { AccessTokenStore } from "../src/access-tokens.ts";
+import { DataDir } from "../src/store.ts";
 
 const LOCAL_TOKEN = "local-token-for-http-tests";
 
@@ -102,10 +106,288 @@ async function start(
 }
 
 interface AccessState {
+  projectLinks: WebProjectLink[];
   secret: string;
   lastUsedAt: number | null;
   networkUrls: Array<{ kind: string; url: string }>;
 }
+
+it("issues a local project's own link only after enabling sharing on a configured route", async (t) => {
+  const host = new FakeChHost();
+  const request = host.request.bind(host);
+  host.request = async <T>(method: string, params: Record<string, unknown>) =>
+    method === "codexhost/groups/list" ? ({ rooms: [] } as T) : request<T>(method, params);
+  const fixture = mkdtempSync(join(tmpdir(), "codexhost-project-"));
+  t.after(() => rmSync(fixture, { recursive: true, force: true }));
+  const directory = join(fixture, "project");
+  const second = join(fixture, "second");
+  const worktree = join(fixture, "worktree");
+  for (const folder of [directory, second, worktree]) {
+    mkdirSync(folder);
+    writeFileSync(join(folder, "clip.mp4"), "clip");
+  }
+  const image = join(directory, "image.png");
+  const linked = [image, join(second, "linked.png"), join(worktree, "reply.png")];
+  for (const path of [...linked, join(directory, "other.png")])
+    writeFileSync(path, Buffer.from(PNG, "base64"));
+  // Other projects must not consume the first 20 matches of an unpaginated search.
+  for (let i = 0; i < 20; i++) host.add(`private-${i}`, join(tmpdir(), `private-${i}`));
+  const alpha = host.add("alpha", worktree);
+  host.projectSnapshot.projects.find((p) => p.id === "project-alpha")!.rootPaths = [
+    directory,
+    second,
+  ];
+  alpha.turns[0]!.items.push({
+    id: "images",
+    type: "agentMessage",
+    text: [
+      `![chart](${encodeURI(image.replaceAll("\\", "/"))})`,
+      `![diagram](<${linked[1]!.replaceAll("\\", "/")}> 'diagram')`,
+      '![chart](./reply.png "chart")',
+      `[ordinary link](${encodeURI(join(directory, "other.png").replaceAll("\\", "/"))})`,
+    ].join("\n"),
+  });
+  host.add("private", join(tmpdir(), "private"));
+  const debug = await startFakeChDebugger(host);
+  t.after(() => debug.close());
+  const { base, access, data } = await start(t, [
+    "--ch-cdp",
+    debug.endpoint,
+    "--public-url",
+    "https://example.org",
+  ]);
+  const machine = await access();
+  const call = async (method: string, args: Record<string, unknown> = {}, token = LOCAL_TOKEN) =>
+    resultOf(await rpcCall(base, method, args, bearer(token)));
+  const openStream = async (
+    token: string,
+    endpoint: string,
+    args: Record<string, unknown> = {},
+  ) => {
+    const socket = new WebSocket(new URL("/api/remote.mux", base), { headers: bearer(token) });
+    t.after(() => socket.terminate());
+    const signal = AbortSignal.timeout(5000);
+    await once(socket, "open", { signal });
+    const message = once(socket, "message", { signal });
+    socket.send(JSON.stringify({ type: "open", streamId: "ws", endpoint, payload: { args } }));
+    const frame = JSON.parse(String((await message)[0])) as {
+      value: { value: { items: WorkspaceView[]; projections: Record<string, unknown> } };
+      error?: { code: string };
+    };
+    return { socket, frame };
+  };
+  assert.ok((await call("session/list")).ok);
+  const { items } = (await openStream(LOCAL_TOKEN, "workspace/follow")).frame.value.value;
+  const target = items.find((item) => item.sessionIds.includes("alpha"));
+  const other = items.find((item) => item.sessionIds.includes("private"));
+  assert.ok(target && other);
+  const workspaceId = target.workspaceId;
+  const copy = () => call("codexhost/projectLink", { workspaceId });
+  assert.equal((await copy()).ok, false);
+  assert.equal(
+    (await call("codexhost/projectSharingSet", { enabled: true }, machine.secret)).ok,
+    false,
+  );
+  assert.ok((await call("codexhost/projectSharingSet", { enabled: true })).ok);
+  assert.equal((await call("codexhost/projectLink", { workspaceId: "missing" })).ok, false);
+  const reply = await copy();
+  assert.ok(reply.ok, reply.error?.code);
+  const url = new URL(String(reply.value?.url));
+  assert.equal(url.origin, "https://example.org");
+  const secret = new URLSearchParams(url.hash.slice(1)).get("token");
+  assert.ok(secret && secret !== machine.secret);
+  const links = async () => (await access()).projectLinks;
+  const [link] = await links();
+  assert.ok(link);
+  assert.equal(link.workspaceId, workspaceId);
+  assert.equal(link.lastConnectedAt, null);
+  assert.equal(link.lastIp, null);
+  assert.equal(JSON.stringify(link).includes(secret), false);
+  assert.equal(
+    (await call("codexhost/accessTokenGet", {}, machine.secret)).value?.projectLinks,
+    undefined,
+  );
+  const peer = await call("codexhost/projectLink", { workspaceId: other.workspaceId });
+  const peerUrl = new URL(String(peer.value?.url));
+  const peerSecret = new URLSearchParams(peerUrl.hash.slice(1)).get("token");
+  assert.ok(peerSecret);
+  assert.equal((await links()).length, 2);
+  const login = await send(base, "/api/auth/login", {
+    method: "POST",
+    headers: { "x-forwarded-for": "203.0.113.77" },
+    body: JSON.stringify({ token: secret }),
+  });
+  assert.equal(login.status, 200);
+  const used = (await links()).find((item) => item.id === link.id);
+  assert.ok(used?.lastConnectedAt);
+  assert.equal(used.lastIp, "127.0.0.1");
+  const guest = await openStream(secret, "workspace/follow");
+  const guestPage = await send(base, "/?extensions=on", { headers: bearer(secret) });
+  assert.equal(guestPage.status, 200);
+  const builtInPage = await send(base, "/?extensions=off", { headers: bearer(machine.secret) });
+  assert.equal(guestPage.body, builtInPage.body);
+  for (const path of ["/extensions", "/plugins/events"])
+    assert.equal((await send(base, path, { headers: bearer(secret) })).status, 403);
+  assert.equal((await send(base, "/extensions", { headers: bearer(machine.secret) })).status, 200);
+  for (const path of [
+    "/group-avatars/custom/team.png",
+    "/role-avatars/custom/person.png",
+    "/role-avatars/peer/test/avatar.png",
+  ]) {
+    for (const method of ["GET", "HEAD"]) {
+      assert.equal((await send(base, path, { method, headers: bearer(secret) })).status, 403);
+    }
+  }
+  assert.deepEqual(
+    guest.frame.value.value.items.map((item) => item.workspaceId),
+    [workspaceId],
+  );
+  const scoped = (method: string, request: Record<string, unknown> = {}) =>
+    call(method, { request }, secret);
+  const list = await scoped("session/list");
+  assert.ok(list.ok);
+  assert.match(JSON.stringify(list), /alpha/u);
+  assert.doesNotMatch(JSON.stringify(list), /private/u);
+  assert.match(JSON.stringify(await call("session/list", {}, machine.secret)), /private/u);
+  const search = await scoped("session/search", { query: "" });
+  assert.ok(search.ok, JSON.stringify(search.error));
+  assert.match(JSON.stringify(search), /alpha/u);
+  assert.doesNotMatch(JSON.stringify(search), /private/u);
+  assert.equal(search.value?.hasMore, false);
+  for (const sessionId of ["alpha", ...Array.from({ length: 20 }, (_, i) => `private-${i}`)]) {
+    assert.ok((await call("session/projections", { request: { sessionId } })).ok);
+  }
+  const messages = await scoped("session/search", { query: "earlier question", scope: "messages" });
+  assert.match(JSON.stringify(messages), /alpha/u);
+  assert.doesNotMatch(JSON.stringify(messages), /private/u);
+  assert.equal(messages.value?.hasMore, false);
+  const outside = join(data, "outside.png");
+  writeFileSync(outside, Buffer.from(PNG, "base64"));
+  assert.equal(
+    (
+      await send(base, `/api/file?sessionId=alpha&path=${encodeURIComponent(outside)}`, {
+        headers: bearer(secret),
+      })
+    ).status,
+    403,
+  );
+  const imageUrl = `/api/file?path=${encodeURIComponent(image)}`;
+  for (const path of ["/api/codexhost/groups/avatar", "/api/codexhost/groups/upload"]) {
+    assert.equal((await send(base, path, { method: "POST", headers: bearer(secret) })).status, 403);
+  }
+  const readImage = (suffix: string) => send(base, imageUrl + suffix, { headers: bearer(secret) });
+  assert.equal((await readImage("")).status, 403);
+  assert.equal((await readImage("&sessionId=private")).status, 403);
+  assert.equal((await readImage("&sessionId=alpha")).status, 200);
+  const asset = (route: string, path: string) =>
+    send(base, `/api/${route}?sessionId=alpha&path=${encodeURIComponent(path)}`, {
+      headers: bearer(secret),
+    });
+  assert.equal((await asset("file", join(directory, "other.png"))).status, 403);
+  for (const path of linked) assert.equal((await asset("file", path)).status, 200, path);
+  for (const folder of [directory, second, worktree]) {
+    assert.equal((await asset("workspace-file/media", join(folder, "clip.mp4"))).status, 200);
+  }
+  writeFileSync(join(data, "external.mp4"), "external");
+  symlinkSync(data, join(worktree, "link"), "junction");
+  assert.equal((await asset("workspace-file/media", join(data, "external.mp4"))).status, 403);
+  assert.equal((await asset("workspace-file/video", "link/external.mp4")).status, 403);
+  const ticketFor = (sessionId: string, path = image) =>
+    send(base, "/api/workspace-file/download-ticket", {
+      method: "POST",
+      headers: bearer(secret),
+      body: JSON.stringify({ sessionId, path }),
+    });
+  assert.equal((await ticketFor("private")).status, 403);
+  assert.equal((await ticketFor("alpha", "link/external.mp4")).status, 403);
+  assert.equal((await asset("workspace-file/download", join(data, "external.mp4"))).status, 403);
+  const ticket = await ticketFor("alpha");
+  assert.equal(ticket.status, 200);
+  const download = () =>
+    send(base, "/api/workspace-file/download?ticket=" + JSON.parse(ticket.body).ticket);
+  assert.equal((await download()).status, 200);
+  const blocked = await openStream(secret, "session/follow", { address: { sessionId: "private" } });
+  assert.equal(blocked.frame.error?.code, "project-share/forbidden");
+  assert.equal((await scoped("session/projections", { sessionId: "private" })).ok, false);
+  assert.equal((await scoped("codexhost/accessTokenGet")).ok, false);
+  assert.equal((await scoped("workspace/create", { path: tmpdir() })).ok, false);
+  assert.deepEqual(await scoped("session/modelCatalog"), await call("session/modelCatalog"));
+  const unrelated = await call("session/create", { request: { workspaceId: other.workspaceId } });
+  assert.ok(unrelated.ok && unrelated.value?.sessionId);
+  const created = await scoped("session/create");
+  assert.ok(created.ok, created.error?.code);
+  assert.ok(created.value?.sessionId);
+  assert.ok((await scoped("session/projections", { sessionId: created.value?.sessionId })).ok);
+  const control = await openStream(secret, "session/control");
+  const { projections } = control.frame.value.value;
+  assert.ok(Object.hasOwn(projections, created.value.sessionId));
+  assert.equal(Object.hasOwn(projections, unrelated.value.sessionId), false);
+  // Pause a ticket-only download so the response is still open when the link is revoked.
+  const large = join(directory, "large.bin");
+  writeFileSync(large, "");
+  truncateSync(large, 32 * 1024 * 1024);
+  const largeTicket = JSON.parse((await ticketFor("alpha", large)).body).ticket;
+  const ongoing = await new Promise<IncomingMessage>((resolve, reject) => {
+    const url = new URL("/api/workspace-file/download?ticket=" + largeTicket, base);
+    httpRequest(url, { agent: false }, resolve).on("error", reject).end();
+  });
+  t.after(() => {
+    ongoing.destroy();
+  });
+  assert.equal(ongoing.statusCode, 200);
+  const ended = new Promise<void>((resolve) => ongoing.once("close", resolve));
+  ongoing.on("error", () => {}); // Revocation interrupts the body.
+  const closed = once(guest.socket, "close", { signal: AbortSignal.timeout(5000) });
+  const revoke = (token = LOCAL_TOKEN) =>
+    call("codexhost/projectLinkRevoke", { id: link.id }, token);
+  assert.equal((await revoke(machine.secret)).ok, false);
+  assert.equal((await revoke(peerSecret)).ok, false);
+  assert.ok((await revoke()).ok);
+  await closed;
+  ongoing.resume();
+  await ended;
+  assert.equal(ongoing.complete, false);
+  assert.equal((await download()).status, 401);
+  assert.equal((await send(base, "/api/auth/status", { headers: bearer(secret) })).status, 401);
+  assert.equal((await links()).length, 1);
+  assert.equal((await send(base, "/api/auth/status", { headers: bearer(peerSecret) })).status, 200);
+  assert.equal(
+    (await send(base, "/api/auth/status", { headers: bearer(machine.secret) })).status,
+    200,
+  );
+  const replacement = await copy();
+  assert.ok(replacement.ok);
+  const nextSecret = new URLSearchParams(new URL(String(replacement.value?.url)).hash.slice(1)).get(
+    "token",
+  );
+  assert.ok(nextSecret);
+  assert.equal((await revoke()).ok, false);
+  assert.equal(
+    (await links()).find((item) => item.workspaceId === workspaceId)?.lastConnectedAt,
+    null,
+  );
+  const otherGuest = await openStream(peerSecret, "workspace/follow");
+  const nextTicket = await send(base, "/api/workspace-file/download-ticket", {
+    method: "POST",
+    headers: bearer(nextSecret),
+    body: JSON.stringify({ sessionId: "alpha", path: image }),
+  });
+  assert.equal(nextTicket.status, 200);
+  const owner = new AccessTokenStore(new DataDir(data));
+  t.after(() => owner.close());
+  const current = owner.projectLinks().find((item) => item.workspaceId === workspaceId)!;
+  assert.ok(owner.revokeProjectLink(current.id));
+  assert.ok(owner.projectSecret(workspaceId));
+  assert.equal(
+    (await send(base, "/api/workspace-file/download?ticket=" + JSON.parse(nextTicket.body).ticket))
+      .status,
+    401,
+  );
+  const disconnected = once(otherGuest.socket, "close", { signal: AbortSignal.timeout(5000) });
+  assert.ok((await call("codexhost/projectSharingSet", { enabled: false })).ok);
+  await disconnected;
+  assert.equal((await send(base, "/api/auth/status", { headers: bearer(peerSecret) })).status, 401);
+});
 
 it("signs in with links, cookies, and bearer tokens, keeping the access token out of URLs", async (t) => {
   const { base, access } = await start(t);
@@ -420,6 +702,17 @@ it("gives network addresses without any token only when listening on the network
 
   const loopback = await start(t);
   assert.deepEqual((await loopback.access()).networkUrls, []);
+  assert.equal(
+    resultOf(
+      await rpcCall(
+        loopback.base,
+        "codexhost/projectSharingSet",
+        { enabled: true },
+        bearer(LOCAL_TOKEN),
+      ),
+    ).error?.code,
+    "project-share/unavailable",
+  );
 });
 
 it("trusts forwarding headers only from a configured proxy", async (t) => {

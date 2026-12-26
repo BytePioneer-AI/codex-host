@@ -15,6 +15,7 @@ import {
 export { SessionRuntimeError as RpcError } from "@codexhost/session-runtime";
 import { SessionRuntimeError as RpcError } from "@codexhost/session-runtime";
 import type { RequestAuth } from "./auth.ts";
+import type { ProjectAccess } from "./project-access.ts";
 import { BROWSER_WEBSOCKET_OPTIONS } from "./browser-websocket.ts";
 import { SessionListTiming } from "./session-list-timing.ts";
 import {
@@ -120,7 +121,11 @@ export class RpcRegistry {
           ...(signal === undefined ? {} : { signal }),
           ...(loopback === undefined ? {} : { loopback }),
         });
-      const value = this.around ? await this.around(method, args ?? {}, next) : await next();
+      const value = auth?.project
+        ? await auth.project.rpc(method, args ?? {}, next)
+        : this.around
+          ? await this.around(method, args ?? {}, next)
+          : await next();
       if (this.stateVector !== undefined) {
         const keys = stateVectorKeysForRpcMutation(method);
         if (keys.length > 0) this.stateVector.bumpMany(keys);
@@ -210,6 +215,8 @@ export class RpcRegistry {
 /** One logical stream as seen by an endpoint handler. */
 export interface StreamSink {
   readonly id: string;
+  /** Limit approval requests, including replay when a client reconnects. */
+  readonly acceptsWaterfall?: (agentId: string) => boolean;
   /** Set by the accepted physical connection, never by a logical open payload. */
   readonly relay?: boolean;
   /** True only when the accepted physical connection authenticated as a local session. */
@@ -348,7 +355,7 @@ export class StreamRegistry {
   }
 
   /** Attach the mux protocol to one WebSocket. */
-  attach(socket: WebSocket, relay = false, local = false): void {
+  attach(socket: WebSocket, relay = false, local = false, project?: ProjectAccess): void {
     const inputBytes = 256 * 1024;
     const streams = new Map<
       string,
@@ -470,13 +477,15 @@ export class StreamRegistry {
         const args = payload?.args ?? {};
         const handler = this.handlers.get(endpoint);
         if (handler === undefined) {
-          if (this.fallback?.(endpoint, args, sink) === true) return;
+          const target = project ? project.backendStream(endpoint, args, sink) : sink;
+          if (!target || this.fallback?.(endpoint, args, target) === true) return;
           this.unhandled.set(endpoint, (this.unhandled.get(endpoint) ?? 0) + 1);
           // Keep unknown streams open and silent: most DSH followers tolerate an idle stream better than an error.
           return;
         }
         Promise.resolve()
           .then(async () => {
+            if (project) return handler(args, project.stream(endpoint, args, sink));
             if (
               await this.sessionRouter?.(endpoint, args, sink, async (forward) =>
                 handler(args, forward),
@@ -514,6 +523,7 @@ export class StreamRegistry {
 }
 
 interface PendingWaterfall {
+  recipients: WeakSet<StreamSink>;
   event: string;
   eventId: string;
   agentId: string;
@@ -575,7 +585,7 @@ export class EventHub {
       host: { home: this.home },
       ...(this.stateVector === undefined ? {} : { stateVector: this.stateVector.snapshot() }),
     });
-    for (const waterfall of this.pending.values()) sink.push(this.frameOf(waterfall));
+    for (const waterfall of this.pending.values()) this.deliver(waterfall, sink);
   };
 
   emit(event: string, ...args: unknown[]): void {
@@ -597,14 +607,17 @@ export class EventHub {
     if (keys.length > 0) this.stateVector.bumpMany(keys);
   }
 
-  private frameOf(waterfall: PendingWaterfall): unknown {
-    return {
+  private deliver(waterfall: PendingWaterfall, sink: StreamSink): void {
+    if (sink.acceptsWaterfall?.(waterfall.agentId) === false) return;
+    // Remember delivery across membership changes without retaining closed connections.
+    waterfall.recipients.add(sink);
+    sink.push({
       type: "waterfall",
       event: waterfall.event,
       eventId: waterfall.eventId,
       agentId: waterfall.agentId,
       request: waterfall.request,
-    };
+    });
   }
 
   /**
@@ -619,6 +632,7 @@ export class EventHub {
     const eventId = randomUUID();
     const completion = Promise.withResolvers<unknown>();
     const waterfall: PendingWaterfall = {
+      recipients: new WeakSet(),
       event,
       eventId,
       agentId,
@@ -629,25 +643,28 @@ export class EventHub {
     };
     this.pending.set(eventId, waterfall);
     this.stateVector?.bump("permissionsRev");
-    const frame = this.frameOf(waterfall);
-    for (const sink of this.sinks.values()) sink.push(frame);
+    for (const sink of this.sinks.values()) this.deliver(waterfall, sink);
     const cancel = (): void => {
       if (!this.pending.delete(eventId)) return;
       this.stateVector?.bump("permissionsRev");
-      for (const sink of this.sinks.values()) sink.push({ type: "cancel", eventId });
+      for (const sink of this.sinks.values())
+        if (waterfall.recipients.has(sink)) sink.push({ type: "cancel", eventId });
       completion.reject(new Error("cancelled"));
     };
     return { result: completion.promise, cancel, eventId };
   }
 
   /** Handle one `$events/result` RPC. */
-  settle(value: {
-    clientId?: string;
-    eventId?: string;
-    outcome?: { kind?: string; value?: unknown; error?: { code?: string; message?: string } };
-  }): null {
+  settle(
+    value: {
+      clientId?: string;
+      eventId?: string;
+      outcome?: { kind?: string; value?: unknown; error?: { code?: string; message?: string } };
+    },
+    project?: ProjectAccess,
+  ): null {
     const waterfall = this.pending.get(String(value.eventId ?? ""));
-    if (waterfall === undefined) return null;
+    if (waterfall === undefined || (project && !project.includes(waterfall.agentId))) return null;
     const outcome = value.outcome;
     if (outcome?.kind === "next") {
       waterfall.delegatedBy.add(String(value.clientId ?? ""));
@@ -656,7 +673,8 @@ export class EventHub {
     this.pending.delete(waterfall.eventId);
     this.stateVector?.bump("permissionsRev");
     for (const [clientId, sink] of this.sinks) {
-      if (clientId !== value.clientId) sink.push({ type: "cancel", eventId: waterfall.eventId });
+      if (clientId !== value.clientId && waterfall.recipients.has(sink))
+        sink.push({ type: "cancel", eventId: waterfall.eventId });
     }
     if (outcome?.kind === "rejected")
       waterfall.reject(

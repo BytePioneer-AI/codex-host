@@ -21,6 +21,8 @@ type hostSession struct {
 	hostID      string
 	publicKey   ed25519.PublicKey
 	appVersion  string
+	ipLookup    bool
+	peerIPs     sync.Map // one-shot references scoped to this control connection
 	region      string
 	connectedAt time.Time
 	conn        *wsConn
@@ -194,6 +196,7 @@ func (s *Server) handleHost(w http.ResponseWriter, r *http.Request) {
 		hostID:      reg.HostID,
 		publicKey:   ed25519.PublicKey(append([]byte(nil), pubKey...)),
 		appVersion:  reg.AppVersion,
+		ipLookup:    s.accessKeyRequired && reg.SupportsIPLookup,
 		region:      reg.Region,
 		connectedAt: time.Now(),
 		conn:        conn,
@@ -410,6 +413,15 @@ func (s *Server) handleHostControlFrame(session *hostSession, payload []byte) {
 		return
 	}
 	switch envelope.Type {
+	case "get_client_ip":
+		var msg ClientIPMessage
+		if !session.ipLookup || json.Unmarshal(payload, &msg) != nil || len(msg.Ref) != 22 {
+			return
+		}
+		if ip, ok := session.peerIPs.LoadAndDelete(msg.Ref); ok {
+			_ = session.conn.WriteJSON(ClientIPMessage{Type: "client_ip", Ref: msg.Ref, ClientIP: ip.(string)})
+		}
+		return
 	case "update_profile":
 		s.handleHostUpdateProfile(session, payload)
 		return

@@ -1,4 +1,5 @@
 import type { WorkspaceId, WorkspaceView } from "@deepseek-ai/dsh-api-workspace-controller/client";
+import { workspaceDisplayTitle } from "@deepseek-ai/dsh-api-workspace-controller/default-workspace";
 import { workspaceTitleOf } from "@deepseek-ai/dsh-util-workspace-path";
 
 /** Target workspace metadata tracked while the rename modal is open. */
@@ -28,6 +29,28 @@ export function defaultWorkspaceStoredTitle(path: string | undefined): string {
   }
   const segment = workspaceTitleOf(trimmed);
   return segment !== "" ? segment : trimmed;
+}
+
+export function workspaceRenameTarget(
+  stored: WorkspaceView | undefined,
+  workspaceId: WorkspaceId,
+  displayTitle: string,
+  defaultWorkspaceName: string,
+): WorkspaceRenameTarget {
+  const path = stored?.path ?? "";
+  const defaultStoredTitle = defaultWorkspaceStoredTitle(path);
+  return {
+    workspaceId,
+    storedTitle: stored?.title ?? displayTitle,
+    displayTitle,
+    path,
+    remoteHostId: stored?.remote?.hostId,
+    defaultStoredTitle,
+    defaultDisplayTitle:
+      defaultStoredTitle === ""
+        ? ""
+        : workspaceDisplayTitle(defaultStoredTitle, defaultWorkspaceName),
+  };
 }
 
 /** Whether a workspace currently uses a display alias that differs from its default folder name. */

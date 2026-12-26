@@ -149,7 +149,7 @@ export function RowActionToast({
     <Toast
       key={`toast-${String(toast.seq)}`}
       text={plainNoticeText(toast, t)}
-      {...(toast.kind === "workingDirectoryCopied"
+      {...(toast.kind === "workingDirectoryCopied" || toast.kind === "projectLinkCopied"
         ? { tone: "success" as const }
         : { icon: <IconWarningOutlineRegular /> })}
       onDone={dismissToast}
@@ -191,6 +191,10 @@ function plainNoticeText(
       return t("defaultWorkspace.failed");
     case "archivedNotOpenable":
       return t("toast.archivedNotOpenable");
+    case "projectLinkCopied":
+      return t("toast.projectLinkCopied");
+    case "projectLinkCopyFailed":
+      return t("toast.projectLinkCopyFailed");
     case "sessionLinkCopied":
       return t("toast.sessionLinkCopied");
     case "sessionLinkCopyFailed":

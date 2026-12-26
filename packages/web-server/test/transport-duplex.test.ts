@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { it, type TestContext } from "node:test";
@@ -13,12 +16,15 @@ import {
   type StreamHandler,
 } from "../src/transport.ts";
 import { StateVectorTracker } from "../src/state-vector.ts";
+import { ProjectAccess } from "../src/project-access.ts";
+import { DataDir } from "../src/store.ts";
+import { Workspaces } from "../src/workspaces.ts";
 
-async function connect(t: TestContext, handler: StreamHandler) {
+async function connect(t: TestContext, handler: StreamHandler, project?: ProjectAccess) {
   const registry = new StreamRegistry();
   registry.register("test/duplex", handler);
   const server = new WebSocketServer({ port: 0, host: "127.0.0.1" });
-  server.on("connection", (socket) => registry.attach(socket));
+  server.on("connection", (socket) => registry.attach(socket, false, false, project));
   await once(server, "listening");
   const address = server.address();
   assert.ok(typeof address === "object" && address !== null);
@@ -47,8 +53,46 @@ async function connect(t: TestContext, handler: StreamHandler) {
       await new Promise((resolve) => setTimeout(resolve, 5));
     }
   };
-  return { socket, send, open, frames, wait };
+  return { socket, send, open, frames, wait, registry };
 }
+
+it("closes both directions of project fallback streams when a session leaves", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "mux-project-"));
+  t.after(() => rmSync(root, { force: true, recursive: true }));
+  const workspaces = new Workspaces(new DataDir(root), root);
+  const { workspaceId } = workspaces.attachSession("member", undefined, root);
+  workspaces.attachSession("sibling", workspaceId, root);
+  const h = await connect(t, assert.fail, new ProjectAccess(workspaces, workspaceId));
+  const sinks = new Map<string, Parameters<StreamHandler>[1]>();
+  const inputs: unknown[] = [];
+  h.registry.setFallback((_endpoint, _args, sink) => {
+    sinks.set(sink.id, sink);
+    void (async () => {
+      for await (const input of sink.input!.items) inputs.push(input);
+    })();
+    sink.push("connected");
+    return true;
+  });
+  const open = (streamId: string, endpoint: string, args: object) =>
+    h.send({ type: "open", streamId, endpoint, payload: { args } });
+  open("term", "terminal/attach", { agentId: "member" });
+  open("watch", "workspaceFiles/changes", { workspaceFileScopeId: "member" });
+  open("other", "terminal/attach", { agentId: "sibling" });
+  h.send({ type: "item", streamId: "term", value: "before" });
+  await h.wait(() => h.frames.length === 3 && inputs.length === 1);
+  workspaces.detachSession("member");
+  h.send({ type: "item", streamId: "term", value: "after" });
+  for (const sink of sinks.values()) sink.push("later");
+  h.send({ type: "item", streamId: "other", value: "still here" });
+  await h.wait(() => inputs.includes("still here") && h.frames.some((f) => f.value === "later"));
+  assert.deepEqual(inputs, ["before", "still here"]);
+  assert.deepEqual(
+    h.frames.filter((f) => f.value === "later").map((f) => f.streamId),
+    ["other"],
+  );
+  assert.ok(sinks.get("term")?.closed && sinks.get("watch")?.closed);
+  assert.equal(sinks.get("other")?.closed, false);
+});
 
 it("answers application heartbeats without opening a logical stream or invoking a handler", async (t) => {
   let called = false;

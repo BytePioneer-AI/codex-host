@@ -8,6 +8,7 @@ import { it, type TestContext } from "node:test";
 
 import { AccessTokenStore } from "../src/access-tokens.ts";
 import { CredentialConnections, FailedSignInLimit } from "../src/auth.ts";
+import { ProjectAccess } from "../src/project-access.ts";
 import { PushNotifier } from "../src/push.ts";
 import {
   isLocalConnection,
@@ -16,7 +17,9 @@ import {
   RequestTrust,
 } from "../src/request-trust.ts";
 import { DataDir } from "../src/store.ts";
-import { RpcRegistry } from "../src/transport.ts";
+import { StateVectorTracker } from "../src/state-vector.ts";
+import { EventHub, RpcRegistry } from "../src/transport.ts";
+import { Workspaces } from "../src/workspaces.ts";
 
 function dataDir(t: TestContext): DataDir {
   const root = mkdtempSync(join(tmpdir(), "codexhost-access-tokens-"));
@@ -55,6 +58,167 @@ it("creates the access token when first viewed and keeps it after reopening the 
     assert.equal(statSync(data.path("access-token.json")).mode & 0o777, 0o600);
     assert.equal(statSync(data.path("auth.json")).mode & 0o777, 0o600);
   }
+});
+
+it("keeps project links distinct and revokes them across processes on disable or rotation", (t) => {
+  const data = dataDir(t);
+  const owner = store(t, data);
+  const web = store(t, data);
+  const full = owner.current().secret;
+  assert.equal(owner.projectSecret("a"), undefined);
+  owner.setProjectSharing(true);
+  const a = owner.projectSecret("a")!;
+  const b = owner.projectSecret("b")!;
+  assert.ok(a && b && a !== b && a !== full);
+  assert.equal(web.projectSecret("a"), a);
+  assert.deepEqual(web.relaySecrets(), [full, a, b]);
+  const id = web.resolve(a)!;
+  assert.equal(id, "project:a");
+  const revoked: string[] = [];
+  web.onRevoked((credential) => revoked.push(credential));
+  owner.setProjectSharing(false);
+  assert.equal(web.resolve(a), undefined);
+  assert.deepEqual(revoked, [id, "project:b"]);
+  assert.ok(web.resolve(full));
+  owner.setProjectSharing(true);
+  const replacement = owner.projectSecret("a")!;
+  assert.notEqual(replacement, a);
+  assert.ok(web.resolve(replacement));
+  owner.regenerate();
+  assert.equal(web.resolve(replacement), undefined);
+  assert.equal(web.projectSharing, false);
+});
+
+it("serializes project link creation with revocation and disabling across Web stores", (t) => {
+  const data = dataDir(t);
+  const owner = store(t, data);
+  const second = new DataDir(data.root);
+  const web = store(t, second);
+  owner.setProjectSharing(true);
+  const secret = owner.projectSecret("first")!;
+  const id = owner.projectLinks()[0]!.id;
+  // Pause a writer after reading the table, immediately before its atomic replacement.
+  const write = second.writeJson.bind(second);
+  second.writeJson = (file, value, options) => {
+    if (file === "project-links.json") {
+      assert.throws(() => owner.revokeProjectLink(id), { code: "project-share/busy" });
+      assert.throws(() => owner.setProjectSharing(false), { code: "project-share/busy" });
+    }
+    write(file, value, options);
+  };
+  const other = web.projectSecret("second")!;
+  second.writeJson = write;
+  assert.ok(owner.revokeProjectLink(id));
+  assert.ok(web.projectSecret("third"));
+  assert.equal(owner.resolve(secret), undefined);
+  assert.ok(owner.resolve(other));
+  owner.setProjectSharing(false);
+  assert.equal(web.projectSecret("fourth"), undefined);
+  assert.equal(web.resolve(other), undefined);
+});
+
+it("keeps concurrent link activity updates independent across stores", (t) => {
+  const data = dataDir(t);
+  const a = store(t, data);
+  a.setProjectSharing(true);
+  a.projectSecret("a");
+  a.projectSecret("b");
+  const b = store(t, new DataDir(data.root));
+  const write = data.writeJson.bind(data);
+  data.writeJson = (file, value, options) => {
+    b.recordProjectConnection("b", "192.0.2.2");
+    write(file, value, options);
+  };
+  a.recordProjectConnection("a", "192.0.2.1");
+  data.writeJson = write;
+  assert.deepEqual(
+    a.projectLinks().map((link) => link.lastIp),
+    ["192.0.2.1", "192.0.2.2"],
+  );
+});
+
+it("delivers removal only for sessions visible to the project subscription", (t) => {
+  const data = dataDir(t);
+  const workspaces = new Workspaces(data, data.root);
+  const { workspaceId } = workspaces.attachSession("initial", undefined, data.root);
+  const project = new ProjectAccess(workspaces, workspaceId);
+  const frames: unknown[] = [];
+  const events = project.stream(
+    "$events",
+    {},
+    {
+      id: "guest",
+      closed: false,
+      push: (frame) => frames.push(frame),
+      end() {},
+      fail: assert.fail,
+      onClose() {},
+    },
+  );
+  workspaces.attachSession("later", workspaceId, data.root);
+  const added = { type: "emit", event: "api-session/added", args: [{ sessionId: "later" }] };
+  events.push(added);
+  const removed = (id: string) => ({ type: "emit", event: "api-session/removed", args: [id] });
+  for (const id of ["initial", "later", "unrelated"]) {
+    workspaces.forgetSession(id);
+    events.push({ type: "emit", event: "api-session/status", args: [id] });
+    events.push(removed(id));
+    events.push(removed(id));
+  }
+  assert.deepEqual(frames, [added, removed("initial"), removed("later")]);
+});
+
+it("only cancels approval requests delivered to the shared project", async (t) => {
+  const data = dataDir(t);
+  const workspaces = new Workspaces(data, data.root);
+  const { workspaceId } = workspaces.attachSession("member", undefined, data.root);
+  const project = new ProjectAccess(workspaces, workspaceId);
+  const hub = new EventHub(data.root, new StateVectorTracker());
+  const frames: unknown[] = [];
+  const pending = hub.invoke("approval", "member", {});
+  const privatePending = hub.invoke("approval", "other", {});
+  hub.handler(
+    {},
+    project.stream(
+      "$events",
+      {},
+      {
+        id: "guest",
+        closed: false,
+        push: (frame) => frames.push(frame),
+        end() {},
+        fail: assert.fail,
+        onClose() {},
+      },
+    ),
+  );
+  assert.deepEqual(frames[0], {
+    type: "ready",
+    clientId: (frames[0] as { clientId: string }).clientId,
+    host: { home: "" },
+  });
+  const live = hub.invoke("approval", "member", {});
+  const privateLive = hub.invoke("approval", "other", {});
+  for (const request of [pending, privatePending]) {
+    hub.settle({ eventId: request.eventId, clientId: "owner", outcome: { kind: "resolved" } });
+    await request.result;
+  }
+  for (const request of [live, privateLive]) {
+    request.cancel();
+    await assert.rejects(request.result, /cancelled/u);
+  }
+  assert.deepEqual(
+    frames.slice(1).map((frame) => {
+      const { type, eventId } = frame as { type: string; eventId: string };
+      return [type, eventId];
+    }),
+    [
+      ["waterfall", pending.eventId],
+      ["waterfall", live.eventId],
+      ["cancel", pending.eventId],
+      ["cancel", live.eventId],
+    ],
+  );
 });
 
 it("keeps the existing local token and tightens its file", (t) => {
@@ -158,6 +322,14 @@ it("reads forwarding headers only from a configured proxy", () => {
   assert.equal(trusted.sameOrigin(request(forwarded)), true);
   assert.equal(trusted.secure(request(forwarded)), true);
   assert.equal(trusted.clientAddress(request(forwarded)), "203.0.113.9");
+  assert.equal(trusted.connectionIp(request(forwarded)), "203.0.113.9");
+  assert.equal(trusted.connectionIp(request({ ...forwarded, "x-forwarded-for": "unknown" })), null);
+  assert.equal(
+    trusted.connectionIp(
+      request({ ...forwarded, [RELAY_V2_BRIDGE_HEADER]: relayV2BridgeHeaderValue() }),
+    ),
+    null,
+  );
   // A different direct peer gains nothing from a neighbouring entry in the list.
   const other = request(forwarded, { remoteAddress: "10.0.0.2" });
   assert.equal(trusted.sameOrigin(other), false);

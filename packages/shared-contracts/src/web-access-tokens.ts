@@ -187,12 +187,25 @@ export const webRelayNameSchema = z.string().regex(/^(?:[a-z0-9](?:[a-z0-9-]{0,6
 export const webRelayKindSchema = z.enum(["official", "self-hosted"]);
 export type WebRelayKind = z.infer<typeof webRelayKindSchema>;
 
+/** Owner-visible metadata. A settings refresh must never return a project credential. */
+const webProjectLinkSchema = z.object({
+  id: z.string().min(1),
+  workspaceId: z.string().min(1),
+  title: z.string(),
+  lastConnectedAt: z.number().nullable(),
+  lastIp: z.string().nullable(),
+});
+export type WebProjectLink = z.infer<typeof webProjectLinkSchema>;
+
 /** What the connection page shows. */
 export const webAccessStateSchema = z
   .object({
     /** The access token other devices sign in with. */
     secret: z.string().min(1),
     lastUsedAt: z.number().nullable(),
+    /** Only the local owner can manage single-project links. */
+    projectSharing: z.boolean().optional(),
+    projectLinks: z.array(webProjectLinkSchema).optional(),
     /** Addresses for other devices; empty when Web listens only on this computer. */
     networkUrls: z.array(webNetworkAccessUrlSchema),
     /** Preview addresses for managed direct access; not usable until present in networkUrls. */

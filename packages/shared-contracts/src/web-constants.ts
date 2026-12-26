@@ -35,6 +35,9 @@ export const WEB_CONNECT_DEVICES_METHOD = "codexhost/web/connect-devices/request
 export const WEB_CONNECT_DEVICES_ALLOWED_METHODS = [
   "codexhost/accessTokenGet",
   "codexhost/accessTokenRegenerate",
+  "codexhost/projectSharingSet",
+  "codexhost/projectLink",
+  "codexhost/projectLinkRevoke",
   "codexhost/lanSet",
   "codexhost/autostartSet",
   "codexhost/tailscaleServeSet",

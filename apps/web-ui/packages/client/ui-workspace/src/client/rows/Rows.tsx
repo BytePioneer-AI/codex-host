@@ -12,12 +12,14 @@
  */
 import { type CSSProperties, memo, useEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
+import { LinkSquare02Icon } from "@hugeicons/core-free-icons";
 import { resolveRemotePeerColor } from "@codexhost/shared-contracts/remote-peers";
 import type { PropsRenderSlots } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   HoverCard,
   IconArchiveOutlineRegular,
   IconCopyOutlineRegular,
+  UiIcon,
   IconEditOutlineRegular,
   IconEllipsisOutlineRegular,
   IconFolderCloseRegular,
@@ -292,6 +294,7 @@ export function ProjectRowItem({
   actions?:
     | {
         rename: () => void;
+        copyProjectLink?: () => void;
         defaultHarness?: (returnFocusTo: HTMLElement | null) => void;
         moveToSection?: () => void;
         delete: () => void;
@@ -347,6 +350,15 @@ export function ProjectRowItem({
       : []),
     ...(actions
       ? [
+          ...(actions.copyProjectLink
+            ? [
+                {
+                  id: "copy-project-link",
+                  label: t("menu.copyProjectLink"),
+                  icon: <UiIcon icon={LinkSquare02Icon} size={16} />,
+                },
+              ]
+            : []),
           { id: "rename", label: t("rename"), icon: <IconEditOutlineRegular /> },
           ...(actions.defaultHarness
             ? [
@@ -489,6 +501,7 @@ export function ProjectRowItem({
               if (id === "pin") pin?.toggle();
               if (id === "copy-working-directory" && row.cwd !== undefined)
                 copyWorkingDirectory(row.cwd);
+              if (id === "copy-project-link") actions?.copyProjectLink?.();
               if (id === "rename") actions?.rename();
               if (id === "defaultHarness") actions?.defaultHarness?.(menuTriggerRef.current);
               if (id === "move") actions?.moveToSection?.();

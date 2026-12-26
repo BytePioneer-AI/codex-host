@@ -1224,6 +1224,7 @@ export class SidebarBrowserCollabController {
                   isRemote,
                   assertActive: checkSandboxActive,
                 }),
+                getViewport: () => tab.currentViewport(),
                 reportAction: (kind, text, targetRect) => {
                   session.reportAction(kind, text, targetRect);
                 },

@@ -11,7 +11,7 @@
 import {
   forwardRef,
   useCallback,
-  useEffect,
+  useLayoutEffect,
   useRef,
   type ComponentPropsWithoutRef,
   type FocusEvent as ReactFocusEvent,
@@ -124,7 +124,7 @@ export const SlidingListHighlight = forwardRef<HTMLDivElement, SlidingListHighli
       lastGeomRef.current = { top, height };
     }, []);
 
-    useEffect(() => {
+    useLayoutEffect(() => {
       if (disabled || inactive) hide();
     }, [disabled, inactive, hide]);
 

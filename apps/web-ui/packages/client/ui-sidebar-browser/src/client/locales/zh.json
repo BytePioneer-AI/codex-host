@@ -146,6 +146,7 @@
   "sandbox.disable": "关闭沙箱限制",
   "sandbox.enable": "恢复沙箱限制",
   "sandbox.warning": "沙箱限制已关闭；页面可以导航顶层应用，并使用下载、模态对话框与输入锁定。",
+  "select.options": "选择选项",
   "settings.addressOpening.description": "在侧边栏地址栏回车后网页的打开位置",
   "settings.addressOpening.newTab": "默认浏览器",
   "settings.addressOpening.sidebar": "应用内侧边栏",

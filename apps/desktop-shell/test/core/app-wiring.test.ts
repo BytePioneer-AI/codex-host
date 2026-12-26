@@ -1011,6 +1011,12 @@ describe("startDesktopShell / ShellApplication real wiring", () => {
     });
     expect(mockEnv.cookieImportListSitesSpy).toHaveBeenCalledWith("chrome", "Default");
 
+    await invokeIpc("sidebar_browser_import_list_sites", mainWin.webContents, `${homeOrigin}/`, {
+      browserId: "ego-lite",
+      profileId: "Profile 3",
+    });
+    expect(mockEnv.cookieImportListSitesSpy).toHaveBeenCalledWith("ego-lite", "Profile 3");
+
     await invokeIpc("sidebar_browser_import_run", mainWin.webContents, `${homeOrigin}/`, {
       browserId: "chrome",
       profileId: "Default",

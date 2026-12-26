@@ -444,6 +444,12 @@ export function discoverBrowserSourcesDetailed(
         dir: path.join(appSupport, "BraveSoftware", "Brave-Browser"),
         keychainService: "Brave Safe Storage",
       },
+      {
+        browserId: "ego-lite",
+        label: "Ego Lite",
+        dir: path.join(appSupport, "Citro Labs", "ego lite"),
+        keychainService: "ego safe storage",
+      },
     ];
 
     for (const def of chromiumDefs) {

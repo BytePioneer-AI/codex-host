@@ -304,7 +304,21 @@ export type SidebarBrowserEvent =
       kind: "closed";
     };
 
-export type SidebarCookieBrowserId = "chrome" | "arc" | "edge" | "brave" | "firefox" | "safari";
+const SIDEBAR_COOKIE_BROWSER_IDS = [
+  "chrome",
+  "arc",
+  "edge",
+  "brave",
+  "ego-lite",
+  "firefox",
+  "safari",
+] as const;
+
+export type SidebarCookieBrowserId = (typeof SIDEBAR_COOKIE_BROWSER_IDS)[number];
+
+export function isSidebarCookieBrowserId(value: unknown): value is SidebarCookieBrowserId {
+  return SIDEBAR_COOKIE_BROWSER_IDS.some((id) => id === value);
+}
 
 export type SidebarCookieSourceUnavailableReason =
   "windows_locked" | "safari_fda" | "linux_keyring" | "not_installed";

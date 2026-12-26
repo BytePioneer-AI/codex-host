@@ -1091,7 +1091,22 @@
 :global([data-phone-drawer]) .sessionRow:has(> [data-thread-summary]) .trailing {
   grid-column: 3;
   grid-row: 1 / span 2;
-  align-self: center;
+  align-self: stretch;
+  align-items: start;
+}
+
+:global([data-phone-drawer]) .sessionRow:has(> [data-thread-summary]) .time {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+}
+
+/* Keep the 44x44px touch target inside the row while aligning its 16px glyph to the 24px title row. */
+:global([data-phone-drawer]) .sessionRow:has(> [data-thread-summary]) .iconButton {
+  box-sizing: border-box;
+  align-items: flex-start;
+  padding-top: 4px;
+  transform-origin: center 12px;
 }
 
 :global([data-phone-drawer]) .sessionRow > [data-thread-summary] {

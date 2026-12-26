@@ -229,6 +229,15 @@ it("issues a local project's own link only after enabling sharing on a configure
   for (const path of ["/extensions", "/plugins/events"])
     assert.equal((await send(base, path, { headers: bearer(secret) })).status, 403);
   assert.equal((await send(base, "/extensions", { headers: bearer(machine.secret) })).status, 200);
+  for (const path of [
+    "/group-avatars/custom/team.png",
+    "/role-avatars/custom/person.png",
+    "/role-avatars/peer/test/avatar.png",
+  ]) {
+    for (const method of ["GET", "HEAD"]) {
+      assert.equal((await send(base, path, { method, headers: bearer(secret) })).status, 403);
+    }
+  }
   assert.deepEqual(
     guest.frame.value.value.items.map((item) => item.workspaceId),
     [workspaceId],

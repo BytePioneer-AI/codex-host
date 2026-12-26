@@ -129,6 +129,12 @@ export class ProjectAccess {
       );
     }
     if (path === "/extensions" || path === "/plugins/events") return false;
+    // Guests have no group, role or Peer catalog. Only the bundled avatars are public to them.
+    if (
+      /^\/(?:group|role)-avatars\/(?!builtin\/)/u.test(path) ||
+      path.startsWith("/harness-icons/peer/")
+    )
+      return false;
     // The shell and its bundles are both served from the built-in registry for project guests.
     return request.method === "GET" || request.method === "HEAD";
   }

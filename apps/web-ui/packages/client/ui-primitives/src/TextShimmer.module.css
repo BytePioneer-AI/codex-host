@@ -1,3 +1,6 @@
+/* Adapted from ibelick/motion-primitives TextShimmer (MIT License, Copyright (c) 2024 ibelick)
+   Source: https://github.com/ibelick/motion-primitives/blob/120f64f6ca60348e251f929e9c81f11ccbe45eda/components/core/text-shimmer.tsx */
+
 .root {
   position: relative;
   display: inline-grid;
@@ -18,28 +21,32 @@
   color: inherit;
 }
 
-/* Pure-CSS horizontal text shimmer sweep (background-clip: text + background-position):
-   keeps selectable glyphs crisp in both themes with zero duplicated DOM nodes and
-   leaves [data-shimmer-decoration] separator dots unaffected. */
+/* Dual-layer pure-CSS text shimmer sweep (background-clip: text + background-position):
+   the 250%-wide gleam layer keeps its half-width <= 10% (min(9.5%, 64px)) so the highlight
+   enters off the left edge at 0% and exits past the right edge at 100% with no wrap-around
+   jump across short or long strings, while [data-shimmer-decoration] stays unaffected. */
 .root[data-shimmer="true"] {
-  --dsh-shimmer-base: color-mix(in srgb, var(--dsw-alias-label-primary) 36%, transparent);
+  --dsh-shimmer-base: color-mix(in srgb, var(--dsw-alias-label-primary) 38%, transparent);
   --dsh-shimmer-highlight: var(--dsw-alias-label-primary);
+  --dsh-shimmer-spread: min(9.5%, 64px);
 }
 
 .root[data-shimmer="true"] .text {
-  background-image: linear-gradient(
-    105deg,
-    var(--dsh-shimmer-base) 0%,
-    var(--dsh-shimmer-base) 28%,
-    color-mix(in srgb, var(--dsh-shimmer-highlight) 86%, var(--dsh-shimmer-base)) 44%,
-    var(--dsh-shimmer-highlight) 50%,
-    color-mix(in srgb, var(--dsh-shimmer-highlight) 86%, var(--dsh-shimmer-base)) 56%,
-    var(--dsh-shimmer-base) 72%,
-    var(--dsh-shimmer-base) 100%
-  );
-  background-size: 220% 100%;
+  background-image:
+    linear-gradient(
+      90deg,
+      transparent calc(50% - var(--dsh-shimmer-spread)),
+      var(--dsh-shimmer-highlight) 50%,
+      transparent calc(50% + var(--dsh-shimmer-spread))
+    ),
+    linear-gradient(var(--dsh-shimmer-base), var(--dsh-shimmer-base));
+  background-size:
+    250% 100%,
+    100% 100%;
   background-repeat: no-repeat;
-  background-position: 100% 0;
+  background-position:
+    100% center,
+    0 0;
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
@@ -56,10 +63,14 @@
 
 @keyframes dsh-text-shimmer {
   0% {
-    background-position: 100% 0;
+    background-position:
+      100% center,
+      0 0;
   }
   100% {
-    background-position: 0% 0;
+    background-position:
+      0% center,
+      0 0;
   }
 }
 

@@ -7,7 +7,7 @@
  */
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { isIP, type Socket } from "node:net";
-import type { IncomingMessage } from "node:http";
+import type { IncomingMessage, ServerResponse } from "node:http";
 
 import { isLocalNetworkAddress, isSharedAddressSpace } from "./network-urls.ts";
 
@@ -34,6 +34,25 @@ export const INTERNET_PEER_REFUSED = [
   "需要通过互联网访问时，请在「连接设备」中使用加密中转或 Tailscale，或使用 --public-url 启动 Web。",
   "",
 ].join("\n");
+
+/** Reject untrusted HTTP peers before handling any application route. */
+export function rejectUntrustedHttpPeer(
+  request: IncomingMessage,
+  response: ServerResponse,
+  trust: RequestTrust,
+): boolean {
+  if (trust.admitsPeer(request)) {
+    return false;
+  }
+  response
+    .writeHead(403, {
+      "content-type": "text/plain; charset=utf-8",
+      "cache-control": "no-store",
+      connection: "close",
+    })
+    .end(INTERNET_PEER_REFUSED);
+  return true;
+}
 
 /**
  * One spelling per address, so configured proxies match the peer addresses Node reports:

@@ -21,6 +21,7 @@ export * from "./skills.js";
 export * from "./dropped-folders.js";
 export * from "./skill-reference.js";
 export * from "./web-access-tokens.js";
+export * from "./preview-images.js";
 export * from "./delegation-read.js";
 export * from "./peer-delegation.js";
 export * from "./credential-imports.js";

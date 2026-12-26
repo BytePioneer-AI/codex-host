@@ -17,7 +17,11 @@ export function decodeText(data: Uint8Array<ArrayBuffer>): string {
  * @returns base64 of its UTF-8 bytes.
  */
 export function encodeText(text: string): string {
-  const bytes = new TextEncoder().encode(text);
+  return encodeBytes(new TextEncoder().encode(text));
+}
+
+/** Encode binary bytes without interpreting them as text. */
+export function encodeBytes(bytes: Uint8Array): string {
   const chunks: string[] = [];
   for (let offset = 0; offset < bytes.length; offset += BASE64_CHUNK_BYTES) {
     chunks.push(String.fromCharCode(...bytes.subarray(offset, offset + BASE64_CHUNK_BYTES)));

@@ -1,6 +1,8 @@
 {
   "failed": "This HTML document could not be previewed.",
   "frame": "HTML document preview",
+  "imageUnavailable": "Some local images could not be loaded safely. Retry or switch to basic preview.",
+  "insecureImages": "Interactive local images require HTTPS or localhost. Use basic preview over HTTP.",
   "loading": "Rendering document...",
   "title": "HTML"
 }

@@ -154,6 +154,7 @@ export class AccessAuth {
     private readonly tokens: AccessTokenStore,
     private readonly trust: RequestTrust,
     private readonly connections: CredentialConnections,
+    private readonly onLogout?: (credential: string) => readonly string[],
   ) {
     this.instanceScope = createHash("sha256")
       .update(COOKIE_SCOPE_DOMAIN)
@@ -373,29 +374,33 @@ export class AccessAuth {
   private serveLogout(request: IncomingMessage, response: ServerResponse): void {
     request.resume();
     const sameOrigin = this.trust.sameOrigin(request);
-    let setCookie: string | string[] | undefined;
+    const clearCookies: string[] = [];
     if (sameOrigin) {
       const { primary, fallback } = this.cookieNames(request);
-      const clearPrimary = this.cookie(request, "", 0, primary);
+      clearCookies.push(this.cookie(request, "", 0, primary));
       if (fallback !== undefined) {
         const fallbackToken = parseCookies(request.headers.cookie).get(fallback);
         if (
           fallbackToken !== undefined &&
           this.credentialFor(fallbackToken, request) !== undefined
         ) {
-          setCookie = [clearPrimary, this.cookie(request, "", 0, fallback)];
-        } else {
-          setCookie = clearPrimary;
+          clearCookies.push(this.cookie(request, "", 0, fallback));
         }
-      } else {
-        setCookie = clearPrimary;
+      }
+      if (this.onLogout !== undefined) {
+        const presented = this.presentedToken(request);
+        const credential =
+          presented === undefined ? undefined : this.credentialFor(presented.token, request);
+        if (credential !== undefined) {
+          clearCookies.push(...this.onLogout(credential));
+        }
       }
     }
     response
       .writeHead(sameOrigin ? 200 : 403, {
         "content-type": "application/json",
         "cache-control": "no-store",
-        ...(setCookie === undefined ? {} : { "set-cookie": setCookie }),
+        ...(clearCookies.length === 0 ? {} : { "set-cookie": clearCookies }),
       })
       .end(JSON.stringify(sameOrigin ? { ok: true } : { error: { code: "auth/cross-origin" } }));
   }

@@ -4,6 +4,7 @@ import type {} from "../index.ts";
 import type { DocumentPreviewDefinition } from "../document/registry.ts";
 import { hostFileOf } from "../rpc.ts";
 import { LazyHtmlBody } from "./LazyHtmlBody.tsx";
+import { createHtmlImageRegistrar } from "./preview-image-client.ts";
 import type { HtmlBodyInjected } from "./HtmlBody.tsx";
 import type {} from "@deepseek-ai/dsh-client-ui-settings/client";
 import { loaders as localeLoaders } from "./locales.ts";
@@ -44,15 +45,16 @@ export function apply(ctx: Context): void {
           locale: "documentHtml",
           inject: (): HtmlBodyInjected => ({
             hooks: { interactivePreview: ctx.configForms.developerTools.enabled },
-            readRelated: (address, relativePath, signal) => {
+            readRelated: (address, relativePath, signal, absolute, range) => {
               const file = hostFileOf(address);
               return ctx.remote.workspaceFiles.readBytes(
                 file.sessionId,
                 relativePath,
-                { baseFile: file.path },
+                { ...(absolute ? {} : { baseFile: file.path }), ...(range ? { range } : {}) },
                 signal,
               );
             },
+            ...createHtmlImageRegistrar(document.baseURI),
           }),
         },
         LazyHtmlBody,

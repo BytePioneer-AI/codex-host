@@ -13,7 +13,7 @@ import {
   ROLES_SAVE_METHOD,
 } from "@codexhost/shared-contracts";
 import { AppServerHost } from "../src/app-server-host.js";
-import { appendUiCardsDeveloperInstructions } from "../src/ui-cards-prompt.js";
+import { formatHostSkillsPrompt } from "../src/host-skills-prompt.js";
 import { OfficialRuntimeScope } from "../src/codex-runtime/official-runtime-scope.js";
 import { runDelegationCli } from "../src/delegation-cli.js";
 import { routeDelegationRequest } from "../src/delegation-control-server.js";
@@ -332,10 +332,12 @@ it("supports native and saved defaults for headless Codex delegations and export
     expect(standalone).toMatchObject({
       result: { thread: { roleSnapshot: { slug: role.slug, avatar: role.avatar } } },
     });
-    // Standalone ClientChannel threads (`origin === "client"`) receive `<codexhost_ui>`.
-    const clientDeveloperInstructions = appendUiCardsDeveloperInstructions(roleEnvelope, {
+    // Standalone ClientChannel threads (`origin === "client"`) receive a single `<codexhost_skills>` block.
+    const clientDeveloperInstructions = `${roleEnvelope}\n\n${formatHostSkillsPrompt({
+      uiCards: true,
+      sidebarBrowser: true,
       dataDirectory: directory,
-    });
+    })}`;
     expect(threadStarts.at(-1)).toMatchObject({
       developerInstructions: clientDeveloperInstructions,
     });

@@ -3,6 +3,7 @@ import type {
   RendererHostRouting,
 } from "@codexhost/desktop-control/renderer-bindings";
 import { describe, expect, it, vi } from "vitest";
+import { createComposerUsageSubscriptions } from "../src/renderer-composer-usage.js";
 import { createRendererHostClients } from "../src/renderer-host-clients.js";
 import type { RendererMessageTarget } from "../src/renderer-manual-compaction.js";
 import {
@@ -138,6 +139,44 @@ describe("Host usage notifications before Desktop's method filter", () => {
       expect(f.manager.sendRequest).toHaveBeenCalledTimes(1);
       expect(f.removeNative).toHaveBeenCalledTimes(1);
     } finally {
+      f.clients.dispose();
+    }
+  });
+
+  it("coalesces hidden-window usage updates and rechecks mounted Threads on return", async () => {
+    const f = fixture();
+    const doc = Object.assign(new EventTarget(), { visibilityState: "hidden" });
+    vi.stubGlobal("document", doc);
+    const composer = { isConnected: true } as Element;
+    const mounted = { composer, hostId: "local", modelTarget: ["conversation", "thread"] };
+    const received: string[] = [];
+    const subscriptions = createComposerUsageSubscriptions(
+      new Map([[composer, mounted]]),
+      () => f.client,
+      (_, update) => received.push(update.threadId),
+    );
+    const visible = (show: boolean) => {
+      doc.visibilityState = show ? "visible" : "hidden";
+      doc.dispatchEvent(new Event("visibilitychange"));
+    };
+    try {
+      subscriptions.reconcile();
+      f.post();
+      mounted.modelTarget = ["conversation", "next"];
+      for (let i = 0; i < 10; i++) f.post({ ...f.notification, params: { threadId: "next" } });
+      expect(f.manager.sendRequest).not.toHaveBeenCalled();
+      visible(true);
+      await vi.waitFor(() => expect(received).toEqual(["next"]));
+      visible(false);
+      f.post({ ...f.notification, params: { threadId: "next" } });
+      subscriptions.clear();
+      visible(true);
+      expect(f.manager.sendRequest.mock.calls.map(([, params]) => params)).toEqual([
+        { threadId: "next" },
+      ]);
+    } finally {
+      subscriptions.clear();
+      vi.unstubAllGlobals();
       f.clients.dispose();
     }
   });

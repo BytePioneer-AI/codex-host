@@ -1,3 +1,4 @@
+import type { IncomingMessage, ServerResponse } from "node:http";
 import {
   ACCOUNT_DEVICE_RPC,
   ACCOUNT_RPC,
@@ -8,8 +9,18 @@ import {
   deviceRevokeParamsSchema,
   syncRunNowParamsSchema,
   syncSetConfigParamsSchema,
+  type WebAccessState,
+  type WebNetworkAccessUrl,
+  type WebRelayState,
 } from "@codexhost/shared-contracts";
 import { AccountClient } from "./account-client.ts";
+import {
+  ACCOUNT_CONNECT_PAIR_HTTP_PATH,
+  createAccountConnectPairHandler,
+  loadOrCreateAccountConnectIdentity,
+  serveAccountConnectPairHttp,
+  type AccountConnectPairHandler,
+} from "./account-connect-pair.ts";
 import {
   AccountDevicePairingService,
   type AccountDevicePairingOptions,
@@ -23,6 +34,50 @@ export interface WebAccountServices {
   readonly accountClient: AccountClient;
   readonly syncEngine: CloudSyncEngine;
   readonly devicePairing?: AccountDevicePairingService | undefined;
+  readonly accountConnectPair?: AccountConnectPairHandler | undefined;
+}
+
+const DIRECT_ORIGIN_PRIORITY = ["public", "tailscale-funnel", "tailscale-https", "lan"] as const;
+
+export function pickDirectOriginFromNetworkUrls(
+  urls: readonly WebNetworkAccessUrl[],
+): string | undefined {
+  for (const kind of DIRECT_ORIGIN_PRIORITY) {
+    for (const entry of urls) {
+      if (entry.kind !== kind) continue;
+      const parsed = URL.parse(entry.url);
+      if (parsed && (parsed.protocol === "https:" || parsed.protocol === "http:")) {
+        return parsed.origin;
+      }
+    }
+  }
+  return undefined;
+}
+
+export function createRelayDirectoryEntryGetters(
+  getRelay: () =>
+    { state: WebRelayState; access: NonNullable<WebAccessState["relay"]> } | undefined,
+  getRelayHostId: () => string,
+  readNetworkUrls: () => Promise<readonly WebNetworkAccessUrl[]>,
+): Pick<
+  AccountDevicePairingOptions,
+  "getRelayHostId" | "getPrimaryRelayUrl" | "getRelayPin" | "getDirectOrigin"
+> {
+  const activeV2 = () => {
+    const relay = getRelay();
+    return relay && relay.state.status === "connected" && relay.state.protocol === "v2"
+      ? { relay, state: relay.state }
+      : undefined;
+  };
+  return {
+    getRelayHostId: () => (activeV2() ? getRelayHostId() : undefined),
+    getPrimaryRelayUrl: () => activeV2()?.state.relayUrl,
+    getRelayPin: () => {
+      const hit = activeV2();
+      return hit?.relay.access.kind === "self-hosted" ? hit.relay.access.v2CustomPin : undefined;
+    },
+    getDirectOrigin: async () => pickDirectOriginFromNetworkUrls(await readNetworkUrls()),
+  };
 }
 
 export function createPeerPairingBridgeOptions(
@@ -90,17 +145,46 @@ export function createPeerPairingBridgeOptions(
   };
 }
 
+export async function tryServeAccountConnectPair(
+  pathname: string,
+  request: IncomingMessage,
+  response: ServerResponse,
+  services: WebAccountServices,
+): Promise<boolean> {
+  if (pathname !== ACCOUNT_CONNECT_PAIR_HTTP_PATH || !services.accountConnectPair) return false;
+  await serveAccountConnectPairHttp(request, response, services.accountConnectPair);
+  return true;
+}
+
+export function createRelayAccountOptions(
+  services: WebAccountServices,
+  onStateChanged: () => void,
+) {
+  return {
+    getRelayToken: () => services.accountClient.currentRelayToken(),
+    accountPresence: services.devicePairing?.relayPresenceHooks(),
+    handleAccountPairHello: services.accountConnectPair,
+    onStateChanged: () => {
+      onStateChanged();
+      services.accountClient.notifyOfficialRelayActivityChanged();
+      services.devicePairing?.notifyLocalStateChanged();
+    },
+  };
+}
+
 export function createWebAccountServices(options: {
   data: DataDir;
   displayDirectory: string;
   events: EventHub;
   settings: Settings;
+  isOfficialRelayActive?: (() => boolean) | undefined;
   devicePairing?: Omit<AccountDevicePairingOptions, "accountClient" | "events"> | undefined;
 }): WebAccountServices {
   const syncEngineRef: { current?: CloudSyncEngine } = {};
   const accountClient = new AccountClient({
     data: options.data,
     events: options.events,
+    isOfficialRelayActive: options.isOfficialRelayActive,
     onAccountDeleted: () => {
       syncEngineRef.current?.resetLocalSyncState();
     },
@@ -123,15 +207,36 @@ export function createWebAccountServices(options: {
     },
   });
   syncEngineRef.current = syncEngine;
+  const connectIdentity = options.devicePairing
+    ? loadOrCreateAccountConnectIdentity(options.data)
+    : undefined;
   const devicePairing = options.devicePairing
     ? new AccountDevicePairingService({
         data: options.data,
         ...options.devicePairing,
+        getHostPublicKey:
+          options.devicePairing.getHostPublicKey ?? (() => connectIdentity?.publicKeyBase64Url),
         accountClient,
         events: options.events,
       })
     : undefined;
-  return { accountClient, syncEngine, ...(devicePairing ? { devicePairing } : {}) };
+  const accountConnectPair =
+    options.devicePairing && connectIdentity && devicePairing
+      ? createAccountConnectPairHandler({
+          accountServiceUrl: accountClient.serviceUrl,
+          localDeviceId: options.devicePairing.localDeviceId,
+          identity: connectIdentity,
+          getLocalAccountUserId: () => accountClient.status().user?.id,
+          isAutoPairEnabled: () => devicePairing.isAutoPairEnabled(),
+          resolveSelfShare: options.devicePairing.resolveSelfShare,
+        })
+      : undefined;
+  return {
+    accountClient,
+    syncEngine,
+    ...(devicePairing ? { devicePairing } : {}),
+    ...(accountConnectPair ? { accountConnectPair } : {}),
+  };
 }
 
 export function registerAccountAndSyncRpc(rpc: RpcRegistry, services: WebAccountServices): void {

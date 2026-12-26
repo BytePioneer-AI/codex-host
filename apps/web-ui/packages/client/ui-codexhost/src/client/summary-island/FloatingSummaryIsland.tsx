@@ -193,11 +193,7 @@ function SubagentsSection({
               ))}
             </span>
             <span className={css.subagentSummary}>
-              {workingText ? (
-                <span className={css.subagentWorkingShimmer} data-text={workingText}>
-                  {workingText}
-                </span>
-              ) : null}
+              {workingText ? <span>{workingText}</span> : null}
               {workingText && doneText ? <span className={css.subagentDot}>·</span> : null}
               {doneText ? <span>{doneText}</span> : null}
               {!workingText && !doneText ? (

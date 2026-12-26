@@ -2171,6 +2171,7 @@ describe("AccountDevicePairingService", () => {
     const accountServer = createServer(async (req, res) => {
       const url = new URL(req.url ?? "/", "http://127.0.0.1");
       if (url.pathname === "/v1/devices/heartbeat" && req.method === "PUT") {
+        assert.equal(url.searchParams.get("dir"), "1", "new client heartbeat must pass ?dir=1");
         heartbeatCalls += 1;
         const body = await readJsonBody(req);
         seenHeartbeatNames.push(String(body.name));
@@ -2229,6 +2230,18 @@ describe("AccountDevicePairingService", () => {
       if (url.pathname === "/v2/account/pair/host504") {
         res.writeHead(504, { "content-type": "application/json" });
         res.end(JSON.stringify({ ok: false, code: "timeout" }));
+        return;
+      }
+      if (url.pathname === "/v2/account/pair/hostMismatch") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            ok: true,
+            toDeviceId: "dev-spoofed",
+            toPublicKey: "pub-spoofed",
+            bToACiphertext: "ct-spoofed",
+          }),
+        );
         return;
       }
       res.writeHead(404).end();
@@ -2290,10 +2303,11 @@ describe("AccountDevicePairingService", () => {
       assert.equal(seenHeartbeatNames[0], "Name-1");
       assert.ok(relayHostsCalls >= 2, "429 must not block Relay discovery");
 
-      // 2. After 429 backoff expires, when Relay v2 is disconnected, notifyClientActivity triggers a single on-demand /incoming pull.
+      // 2. Even when Relay v2 is disconnected, notifyClientActivity makes zero legacy /incoming D1 polls by default.
       fakeNow += 2_000;
       service.notifyClientActivity();
-      await waitFor(() => incomingCalls === 1, 2_000, "on-demand incoming pull");
+      await new Promise((r) => setTimeout(r, 40));
+      assert.equal(incomingCalls, 0);
 
       // 3. listDevices() must NOT swallow 401 directory auth errors even with a valid relayToken.
       devicesStatus = 401;
@@ -2340,7 +2354,7 @@ describe("AccountDevicePairingService", () => {
       });
       assert.equal(directAck.code, "suppressed");
 
-      // 7. Relay 502 and 504 trigger fallback to Worker mailbox.
+      // 7. Relay 502 and 504 trigger fallback to Worker mailbox; mismatched responder toDeviceId fails closed.
       for (const hostId of ["host502", "host504"]) {
         const res = await executeRelayAccountPairInitiator({
           relayBaseUrl: relayUrl,
@@ -2354,6 +2368,21 @@ describe("AccountDevicePairingService", () => {
           introducePeer: async () => undefined,
         });
         assert.equal(res.kind, "fallback", `${hostId} should fall back`);
+      }
+      const mismatchRes = await executeRelayAccountPairInitiator({
+        relayBaseUrl: relayUrl,
+        relayToken: "relay-tok",
+        targetHostId: "hostMismatch",
+        targetDeviceId: "dev-target",
+        localDeviceId: "dev-self",
+        localName: "Self",
+        localPlatform: "darwin",
+        resolveSelfShare: async () => ({ error: "none" }),
+        introducePeer: async () => undefined,
+      });
+      assert.equal(mismatchRes.kind, "failed");
+      if (mismatchRes.kind === "failed") {
+        assert.equal(mismatchRes.code, "device_id_mismatch");
       }
 
       // Sanity: ensure timer-free workerStatus reference is used.

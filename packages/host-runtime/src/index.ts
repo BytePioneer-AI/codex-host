@@ -76,6 +76,15 @@ export {
   uiCardsSkillPath,
 } from "./ui-cards-skill.js";
 export {
+  HOST_SKILLS_PROMPT_CLOSE,
+  HOST_SKILLS_PROMPT_HEADER,
+  HOST_SKILLS_PROMPT_OPEN,
+  formatGroupSidebarBrowserRule,
+  formatHostSkillsPrompt,
+  mergeDeveloperInstructionsWithHostSkills,
+} from "./host-skills-prompt.js";
+export type { HostSkillLocationOptions, HostSkillsPromptOptions } from "./host-skills-prompt.js";
+export {
   appendUiCardsDeveloperInstructions,
   formatGroupUiCardsRule,
   formatUiCardsFirstTurnPrompt,
@@ -93,6 +102,45 @@ export type {
 } from "./group-remote-members.js";
 export { startDelegationControlServer } from "./delegation-control-server.js";
 export { installDelegationSkills, CODEXHOST_DELEGATION_SKILL } from "./delegation-skill.js";
+export {
+  CODEXHOST_BROWSER_SKILL,
+  SIDEBAR_BROWSER_SKILL_NAME,
+  installSidebarBrowserSkill,
+  sidebarBrowserSkillPath,
+} from "./sidebar-browser-skill.js";
+export type {
+  SidebarBrowserSkillInstallResult,
+  SidebarBrowserSkillInstallStatus,
+} from "./sidebar-browser-skill.js";
+export {
+  formatSidebarBrowserPrompt,
+  mergeDeveloperInstructionsWithSidebarBrowserPrompt,
+  shouldInjectSidebarBrowserPrompt,
+} from "./sidebar-browser-prompt.js";
+export type { SidebarBrowserPromptGateContext } from "./sidebar-browser-prompt.js";
+export {
+  SIDEBAR_BROWSER_CONTROL_ROUTE,
+  SidebarBrowserBridgeClientError,
+  forwardSidebarBrowserBridgeRequest,
+  readSidebarBrowserBridgeDescriptor,
+  resolveSidebarBrowserAgentLabel,
+  routeSidebarBrowserControlRequest,
+  sidebarBrowserBridgeDescriptorPath,
+} from "./sidebar-browser-bridge-client.js";
+export type {
+  SidebarBrowserBridgeClientOptions,
+  SidebarBrowserBridgeCommandResult,
+  SidebarBrowserControlApi,
+  SidebarBrowserThreadMetadata,
+} from "./sidebar-browser-bridge-client.js";
+export {
+  SIDEBAR_BROWSER_HELP,
+  formatSidebarBrowserCompactOutput,
+  materializeSidebarBrowserInlineFiles,
+  parseSidebarBrowserCommand,
+  runSidebarBrowserCli,
+  sidebarBrowserCliHelp,
+} from "./sidebar-browser-cli.js";
 export {
   DELEGATION_CLI_PATH_ENV,
   DELEGATION_CLI_NODE_PATH_ENV,

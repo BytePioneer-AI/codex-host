@@ -12,6 +12,7 @@ import {
   type NotificationMode,
   type NotificationSendPayload,
   type NotificationSoundPatch,
+  type NotificationStreamHandoffPayload,
   type SidebarBrowserBounds,
   type SidebarBrowserNavAction,
   type ZoomStatePayload,
@@ -44,7 +45,11 @@ import type {
   ShellStatus,
   WindowThemeSource,
 } from "./types.js";
-import { computeWindowHidden, type WindowVisibilityTracker } from "./visibility.js";
+import {
+  computeWindowFocused,
+  computeWindowHidden,
+  type WindowVisibilityTracker,
+} from "./visibility.js";
 import type { ZoomController } from "./zoom.js";
 
 const MAIN_LABEL = "main";
@@ -85,6 +90,7 @@ export interface ShellIpcBindingState {
   getHomeMeta(): HomeComputerMeta;
   getHostRouteRevision(): number;
   takeHostRouteFallback(): string | null;
+  setMediaActivity?: (source: string, active: boolean) => void;
   setMemoryDraft(active: boolean): void;
   setActiveDownloads(active: boolean): void;
   setActiveSidebarTab(active: boolean): void;
@@ -95,6 +101,7 @@ export interface ShellIpcBindingState {
   setMainVisible(visible: boolean): void;
   applyZoom(caller: IpcCallerInfo, nextPercent: number): Promise<ZoomStatePayload>;
   setMenuBarIconVisible(visible: boolean): MenuBarIconStatePayload;
+  onNotificationStreamHandoff?: (payload?: NotificationStreamHandoffPayload) => void;
   recordMainRendererMemorySample?: (sample: unknown, rendererPid: number | null) => void;
 }
 
@@ -295,16 +302,23 @@ export function createShellIpcHandlers(ctx: ShellIpcBindingState): ShellIpcHandl
             occluded = false;
           }
         }
+        const hidden = computeWindowHidden(
+          caller.window.isVisible(),
+          caller.window.isMinimized(),
+          occluded,
+        );
+        const focused = computeWindowFocused(
+          hidden,
+          typeof caller.window.isFocused === "function" ? caller.window.isFocused() : true,
+        );
         return {
-          hidden: computeWindowHidden(
-            caller.window.isVisible(),
-            caller.window.isMinimized(),
-            occluded,
-          ),
+          hidden,
+          focused,
           revision: 0,
         };
       }
-      ctx.visibility.update(ctx.mainWindow.computeHidden());
+      const { hidden, focused } = ctx.mainWindow.computeVisibilityState();
+      ctx.visibility.update(hidden, focused);
       return ctx.visibility.getState();
     },
 
@@ -406,6 +420,10 @@ export function createShellIpcHandlers(ctx: ShellIpcBindingState): ShellIpcHandl
       ctx.recordMainRendererMemorySample?.(sample, safeGetOsProcessId(caller.window.webContents));
     },
 
+    windowSetMediaActivity: (source: string, active: boolean) => {
+      ctx.setMediaActivity?.(source, active);
+    },
+
     windowSetMemoryDraft: (active: boolean) => {
       ctx.setMemoryDraft(active);
     },
@@ -445,6 +463,9 @@ export function createShellIpcHandlers(ctx: ShellIpcBindingState): ShellIpcHandl
     notificationPickSoundFile: async () => ctx.notifications.pickSoundFile(),
     notificationSetBadgeCount: async (count: number) => ctx.notifications.setBadgeCount(count),
     notificationSend: (payload: NotificationSendPayload) => ctx.notifications.send(payload),
+    notificationStreamHandoff: (payload?: NotificationStreamHandoffPayload) => {
+      ctx.onNotificationStreamHandoff?.(payload);
+    },
     notificationOpenSettings: () => ctx.notifications.openSettings(),
 
     downloadStart: async (params) => {

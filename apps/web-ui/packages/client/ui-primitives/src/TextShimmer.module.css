@@ -1,3 +1,6 @@
+/* Adapted from ibelick/motion-primitives TextShimmer (MIT License, Copyright (c) 2024 ibelick)
+   Source: https://github.com/ibelick/motion-primitives/blob/120f64f6ca60348e251f929e9c81f11ccbe45eda/components/core/text-shimmer.tsx */
+
 .root {
   position: relative;
   display: inline-grid;
@@ -18,91 +21,66 @@
   color: inherit;
 }
 
-.text[data-shimmer-text]::after {
-  content: attr(data-shimmer-text);
+/* Dual-layer pure-CSS text shimmer sweep (background-clip: text + background-position):
+   the 250%-wide gleam layer keeps its half-width <= 10% (min(9.5%, 64px)) so the highlight
+   enters off the left edge at 0% and exits past the right edge at 100% with no wrap-around
+   jump across short or long strings, while [data-shimmer-decoration] stays unaffected. */
+.root[data-shimmer="true"] {
+  --dsh-shimmer-base: color-mix(in srgb, var(--dsw-alias-label-primary) 38%, transparent);
+  --dsh-shimmer-highlight: var(--dsw-alias-label-primary);
+  --dsh-shimmer-spread: min(9.5%, 64px);
 }
 
-.decoration {
-  position: absolute;
-  inset: 0;
-  /* The moving mask must not enlarge any ancestor's scrollable area. */
-  overflow: clip;
-  contain: layout style paint;
-  pointer-events: none;
-  user-select: none;
+.root[data-shimmer="true"] .text {
+  background-image:
+    linear-gradient(
+      90deg,
+      transparent calc(50% - var(--dsh-shimmer-spread)),
+      var(--dsh-shimmer-highlight) 50%,
+      transparent calc(50% + var(--dsh-shimmer-spread))
+    ),
+    linear-gradient(var(--dsh-shimmer-base), var(--dsh-shimmer-base));
+  background-size:
+    250% 100%,
+    100% 100%;
+  background-repeat: no-repeat;
+  background-position:
+    100% center,
+    0 0;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  animation: dsh-text-shimmer 1.6s linear infinite;
+  animation-play-state: var(--dsh-anim-play-state, running);
 }
 
-.sweep {
-  position: absolute;
-  inset: 0;
-  overflow: hidden;
-  color: var(--dsw-alias-label-shimmer);
-  mask-image: linear-gradient(
-    105deg,
-    transparent 0%,
-    rgb(0 0 0 / 55%) 34%,
-    black 50%,
-    rgb(0 0 0 / 55%) 66%,
-    transparent 100%
-  );
-  transform: translateX(-100%);
-  will-change: transform;
-  animation-name: dsh-row-shimmer-sweep;
+.root[data-shimmer="true"] .text::selection,
+.root[data-shimmer="true"] .text *::selection {
+  color: var(--dsw-alias-label-primary);
+  -webkit-text-fill-color: var(--dsw-alias-label-primary);
 }
 
-/* Semantic base colors stay on the real content; the overlay supplies one tint. */
-.sweep * {
-  color: inherit !important;
-}
-
-.sweep [data-shimmer-decoration] {
-  background: currentColor;
-}
-
-/* Opposite transforms keep every glyph aligned while their shared mask moves. */
-.highlight {
-  width: 100%;
-  height: 100%;
-  transform: translateX(100%);
-  will-change: transform;
-  animation-name: dsh-row-shimmer-highlight;
-}
-
-.sweep,
-.highlight {
-  animation-duration: 1.65s;
-  animation-delay: 0.25s;
-  animation-timing-function: cubic-bezier(0.35, 0, 0.25, 1);
-  animation-iteration-count: infinite;
-}
-
-@keyframes dsh-row-shimmer-sweep {
+@keyframes dsh-text-shimmer {
   0% {
-    transform: translateX(-100%);
+    background-position:
+      100% center,
+      0 0;
   }
-  66.6667%,
   100% {
-    transform: translateX(100%);
+    background-position:
+      0% center,
+      0 0;
   }
 }
 
-@keyframes dsh-row-shimmer-highlight {
-  0% {
-    transform: translateX(100%);
-  }
-  66.6667%,
-  100% {
-    transform: translateX(-100%);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .decoration {
-    display: none;
-  }
-
-  .sweep,
-  .highlight {
+@media (prefers-reduced-motion: reduce), (forced-colors: active) {
+  .root[data-shimmer="true"] .text {
+    background-image: none;
+    -webkit-background-clip: border-box;
+    background-clip: border-box;
+    color: inherit;
+    -webkit-text-fill-color: currentColor;
     animation: none;
   }
 }

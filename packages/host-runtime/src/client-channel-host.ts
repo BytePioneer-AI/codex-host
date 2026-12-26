@@ -84,8 +84,9 @@ import { officialCodexModelSelection } from "./official-codex-model-ref.js";
 import { nativeThreadSkillInput } from "./codex-runtime/native-thread-controls.js";
 import { isGroupMethod } from "./group-room-requests.js";
 import { isScheduleMethod } from "./schedule-requests.js";
+import { mergeDeveloperInstructionsWithHostSkills } from "./host-skills-prompt.js";
+import { shouldInjectSidebarBrowserPrompt } from "./sidebar-browser-prompt.js";
 import { isUiCardsMethod } from "./ui-cards-requests.js";
-import { appendUiCardsDeveloperInstructions } from "./ui-cards-prompt.js";
 
 const OFFICIAL_METHODS: Readonly<Record<string, "native" | "host">> = {
   "codexhost/thread/collaboration-mode/select": "native",
@@ -170,11 +171,21 @@ export async function prepareClientNativeThreadStart(
     }
     delete nativeParams.projectlessWorkspace;
   }
-  if (nativeParams.ephemeral !== true) {
-    nativeParams.developerInstructions = appendUiCardsDeveloperInstructions(
-      nativeParams.developerInstructions,
-      { environment },
-    );
+  const allowUiCards = nativeParams.ephemeral !== true;
+  const allowSidebarBrowser = shouldInjectSidebarBrowserPrompt({
+    origin: "client",
+    isEphemeral: params.ephemeral === true,
+  });
+  const mergedInstructions = mergeDeveloperInstructionsWithHostSkills(
+    nativeParams.developerInstructions,
+    {
+      uiCards: allowUiCards,
+      sidebarBrowser: allowSidebarBrowser,
+      environment,
+    },
+  );
+  if (mergedInstructions !== undefined) {
+    nativeParams.developerInstructions = mergedInstructions;
   }
   return { params: nativeParams };
 }

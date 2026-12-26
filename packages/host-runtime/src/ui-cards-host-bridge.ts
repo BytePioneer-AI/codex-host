@@ -12,6 +12,7 @@ import type {
 } from "./delegation-types.js";
 import type { ExternalThreadRepository } from "./external-thread-repository.js";
 import type { GroupCliApi } from "./group-cli.js";
+import type { HostRequestOrigin } from "./desktop-rpc.js";
 import { handleGroupRoomRequest, type GroupRoomRpc } from "./group-room-requests.js";
 import type { HarnessDelegationCoordinator } from "./harness-delegation-coordinator.js";
 import type { ScheduleEngine } from "./schedule-engine.js";
@@ -31,6 +32,7 @@ import {
   UiCardsService,
   type PostGroupCardMessageInput,
   type ResolvedGroupCardContext,
+  type UiCardActiveTurnResolver,
   type UiCardsStoreLike,
 } from "./ui-cards-service.js";
 
@@ -59,6 +61,7 @@ export async function handleGroupRoomRequestWithUiCards(
   groups: GroupRoomRpc,
   uiCards: UiCardsService,
   diagnose: (error: unknown) => void,
+  origin?: HostRequestOrigin,
 ) {
   if (
     request.method === GROUPS_DELETE_METHOD &&
@@ -72,13 +75,13 @@ export async function handleGroupRoomRequestWithUiCards(
       diagnose(error);
       return [];
     });
-    const response = await handleGroupRoomRequest(request, groups);
+    const response = await handleGroupRoomRequest(request, groups, origin);
     if (isDeletedGroupRoomRpcResponse(response)) {
       await uiCards.expireForRoom(roomId, pendingSnapshot).catch(diagnose);
     }
     return response;
   }
-  return handleGroupRoomRequest(request, groups);
+  return handleGroupRoomRequest(request, groups, origin);
 }
 
 export function wrapGroupCliApiForUiCards(
@@ -88,12 +91,12 @@ export function wrapGroupCliApiForUiCards(
 ): GroupCliApi {
   return {
     ...api,
-    deleteFromCli: async (input, callerThreadId) => {
+    deleteFromCli: async (input) => {
       const pendingSnapshot = await uiCards.listPendingForRoom(input.roomId).catch((error) => {
         diagnose(error);
         return [];
       });
-      const result = await api.deleteFromCli(input, callerThreadId);
+      const result = await api.deleteFromCli(input);
       if (result.deleted === true) {
         await uiCards.expireForRoom(input.roomId, pendingSnapshot).catch(diagnose);
       }
@@ -133,6 +136,7 @@ export type HostUiCardsStore = UiCardsStoreLike &
 
 export interface CreateHostUiCardsBindingInput {
   readonly sharedUiCards?: UiCardsService | undefined;
+  readonly repository?: ExternalThreadRepository | undefined;
   readonly store: unknown;
   readonly groups: GroupRoomHost;
   readonly roomLocks: Map<string, Promise<unknown>>;
@@ -141,6 +145,7 @@ export interface CreateHostUiCardsBindingInput {
   readonly waitForPlugins: () => Promise<void>;
   readonly mailDirectThread?:
     ((input: ThreadMailInput) => Promise<ThreadSendResult | ThreadSendMailboxResult>) | undefined;
+  readonly resolveActiveTurnId?: UiCardActiveTurnResolver | undefined;
   readonly clientEvents: ClientChannelEvents;
   readonly diagnose: (error: unknown) => void;
 }
@@ -182,11 +187,17 @@ export function createHostUiCardsService(input: CreateHostUiCardsBindingInput): 
 
   if (input.sharedUiCards) {
     const shared = input.sharedUiCards;
-    const unsubscribe = shared.subscribeChanged(emitChanged);
+    const unsubscribeChanged = shared.subscribeChanged(emitChanged);
+    const unsubscribeTurnResolver = input.resolveActiveTurnId
+      ? shared.registerActiveTurnResolver(input.resolveActiveTurnId)
+      : undefined;
     return {
       service: shared,
       owns: false,
-      close: unsubscribe,
+      close: () => {
+        unsubscribeTurnResolver?.();
+        unsubscribeChanged();
+      },
       expireArchived: (threadId) => expireArchivedThreadUiCards(shared, threadId, input.diagnose),
       observeOfficialArchived: (method, params) =>
         observeOfficialArchivedUiCards(method, params, shared, input.diagnose),
@@ -198,6 +209,13 @@ export function createHostUiCardsService(input: CreateHostUiCardsBindingInput): 
     store: capableStore ?? NOOP_UI_CARDS_STORE,
     changed: emitChanged,
     diagnose: input.diagnose,
+    ...(input.resolveActiveTurnId ? { resolveActiveTurnId: input.resolveActiveTurnId } : {}),
+    ...(input.repository
+      ? {
+          resolveFallbackTurnId: async (threadId) =>
+            (await input.repository!.find(threadId))?.turnMappings.at(-1)?.hostTurnId,
+        }
+      : {}),
     resolveGroupContextForThread: async (
       threadId,
       explicitRoomId,
@@ -310,6 +328,7 @@ export function createHostAuxiliaryEngines(input: {
   readonly mailDirectThread?:
     ((input: ThreadMailInput) => Promise<ThreadSendResult | ThreadSendMailboxResult>) | undefined;
   readonly isThreadWaiting: (threadId: string) => boolean;
+  readonly resolveActiveTurnId?: UiCardActiveTurnResolver | undefined;
   readonly clientEvents: ClientChannelEvents;
   readonly writeNotification: (message: JsonObject) => Promise<void>;
   readonly diagnose: (error: unknown) => void;
@@ -328,6 +347,7 @@ export function createHostAuxiliaryEngines(input: {
   });
   const uiCards = createHostUiCardsService({
     sharedUiCards: input.sharedUiCards,
+    repository: input.repository,
     store: input.store,
     groups: input.groups,
     roomLocks: input.roomLocks,
@@ -335,6 +355,7 @@ export function createHostAuxiliaryEngines(input: {
     delegationCoordinator: input.delegationCoordinator,
     waitForPlugins: input.waitForPlugins,
     ...(input.mailDirectThread ? { mailDirectThread: input.mailDirectThread } : {}),
+    ...(input.resolveActiveTurnId ? { resolveActiveTurnId: input.resolveActiveTurnId } : {}),
     clientEvents: input.clientEvents,
     diagnose: input.diagnose,
   });
@@ -361,13 +382,19 @@ export function createHostControlDispatchers(input: {
   readonly diagnose: (error: unknown) => void;
 }) {
   return {
-    handleGroupRequest: (request: JsonRpcRequest) =>
+    handleGroupRequest: (request: JsonRpcRequest, origin?: HostRequestOrigin) =>
       dispatchProxiedOrLocalControlRequest(
         request,
         input.proxy,
         input.requestParams,
         (req) =>
-          handleGroupRoomRequestWithUiCards(req, input.groups, input.uiCards, input.diagnose),
+          handleGroupRoomRequestWithUiCards(
+            req,
+            input.groups,
+            input.uiCards,
+            input.diagnose,
+            origin,
+          ),
         input.writeJson,
       ),
     handleScheduleRequest: (request: JsonRpcRequest) =>

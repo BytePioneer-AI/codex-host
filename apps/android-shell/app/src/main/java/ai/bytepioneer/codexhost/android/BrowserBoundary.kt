@@ -194,7 +194,7 @@ internal object BrowserBoundary {
     private var serviceWorkerOwner: Any? = null // Accessed on the main thread; scopes process-wide SW fallback.
     private val profileServiceWorkerOwners = mutableMapOf<String, Any>() // Main thread; per-profile SW owners.
 
-    fun installPinnedServiceWorkerClient(
+    fun installServiceWorkerClient(
         profileId: String,
         session: Any,
         onIntercept: (WebResourceRequest) -> WebResourceResponse?,
@@ -221,7 +221,7 @@ internal object BrowserBoundary {
         ServiceWorkerController.getInstance().setServiceWorkerClient(client)
     }
 
-    fun clearPinnedServiceWorkerClient(profileId: String, session: Any) {
+    fun clearServiceWorkerClient(profileId: String, session: Any) {
         if (supportsMultiProfile()) {
             if (profileServiceWorkerOwners[profileId] !== session) return
             profileServiceWorkerOwners.remove(profileId)

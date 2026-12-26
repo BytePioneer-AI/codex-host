@@ -1,12 +1,17 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  BROWSER_BLUR_DEBOUNCE_MS,
+  BUILTIN_STYLE_ATTRIBUTE,
+  SHELL_WINDOW_FOCUS_EVENT,
   SHELL_WINDOW_HIDDEN_EVENT,
   SUSTAINED_WINDOW_HIDDEN_DELAY_MS,
   SUSTAINED_WINDOW_HIDDEN_EVENT,
   WINDOW_HIDDEN_ATTRIBUTE,
   WINDOW_HIDDEN_GATE_STYLE_ID,
+  WINDOW_UNFOCUSED_ATTRIBUTE,
   collectDynamicEffectGateCss,
   installWindowVisibilityGate,
+  isBuiltinAppStyleSheet,
   onSustainedWindowHidden,
   type WindowVisibilityDocument,
   type WindowVisibilityStyleElement,
@@ -14,16 +19,32 @@ import {
 } from "../src/window-visibility.ts";
 import { installWindowDragRecall } from "../src/window-drag/recall.ts";
 
-function createHarness(initial: { documentHidden?: boolean; shellHidden?: boolean } = {}) {
+function createHarness(
+  initial: {
+    documentHidden?: boolean;
+    documentHasFocus?: boolean;
+    shellHidden?: boolean;
+    shellFocused?: boolean;
+    shellFocusAuthority?: boolean;
+    top?: unknown;
+    locationOrigin?: string;
+  } = {},
+) {
   const attributes = new Map<string, string>();
   const docListeners = new Set<() => void>();
   const winListeners = new Map<string, Set<(event: Event) => void>>();
 
   let documentHidden = initial.documentHidden ?? false;
+  let documentHasFocus = initial.documentHasFocus ?? true;
   const doc: WindowVisibilityDocument = {
     get hidden() {
       return documentHidden;
     },
+    ...(initial.documentHasFocus === undefined
+      ? {}
+      : {
+          hasFocus: () => documentHasFocus,
+        }),
     documentElement: {
       setAttribute: (name, value) => {
         attributes.set(name, value);
@@ -43,6 +64,16 @@ function createHarness(initial: { documentHidden?: boolean; shellHidden?: boolea
   const dispatchedEvents: string[] = [];
   const win: WindowVisibilityTarget = {
     ...(initial.shellHidden === undefined ? {} : { __codexhostWindowHidden: initial.shellHidden }),
+    ...(initial.shellFocused === undefined
+      ? {}
+      : { __codexhostWindowFocused: initial.shellFocused }),
+    ...(initial.shellFocusAuthority === undefined
+      ? {}
+      : { __codexhostShellFocusAuthority: initial.shellFocusAuthority }),
+    ...(initial.top === undefined ? {} : { top: initial.top }),
+    ...(initial.locationOrigin === undefined
+      ? {}
+      : { location: { origin: initial.locationOrigin, href: `${initial.locationOrigin}/` } }),
     addEventListener: (type, listener) => {
       let set = winListeners.get(type);
       if (set === undefined) {
@@ -68,25 +99,56 @@ function createHarness(initial: { documentHidden?: boolean; shellHidden?: boolea
     win,
     dispatchedEvents,
     isMarkedHidden: () => attributes.has(WINDOW_HIDDEN_ATTRIBUTE),
+    isMarkedUnfocused: () => attributes.has(WINDOW_UNFOCUSED_ATTRIBUTE),
     setDocumentHidden: (next: boolean) => {
       documentHidden = next;
       for (const listener of [...docListeners]) listener();
     },
-    emitShellHidden: (next: boolean, options?: { omitDetail?: boolean }) => {
+    setDocumentHasFocus: (next: boolean) => {
+      documentHasFocus = next;
+    },
+    emitWindowEvent: (type: "focus" | "blur") => {
+      const event = { type } as Event;
+      for (const listener of [...(winListeners.get(type) ?? [])]) {
+        listener(event);
+      }
+    },
+    emitShellHidden: (next: boolean, options?: { omitDetail?: boolean; focused?: boolean }) => {
       win.__codexhostWindowHidden = next;
+      if (options?.focused !== undefined) {
+        win.__codexhostWindowFocused = options.focused;
+      }
       const event = options?.omitDetail
         ? ({ type: SHELL_WINDOW_HIDDEN_EVENT } as Event)
         : ({
             type: SHELL_WINDOW_HIDDEN_EVENT,
-            detail: { hidden: next },
+            detail: {
+              hidden: next,
+              ...(options?.focused === undefined ? {} : { focused: options.focused }),
+            },
           } as unknown as Event);
       for (const listener of [...(winListeners.get(SHELL_WINDOW_HIDDEN_EVENT) ?? [])]) {
+        listener(event);
+      }
+    },
+    emitShellFocus: (next: boolean, options?: { omitDetail?: boolean }) => {
+      win.__codexhostWindowFocused = next;
+      const event = options?.omitDetail
+        ? ({ type: SHELL_WINDOW_FOCUS_EVENT } as Event)
+        : ({
+            type: SHELL_WINDOW_FOCUS_EVENT,
+            detail: { focused: next },
+          } as unknown as Event);
+      for (const listener of [...(winListeners.get(SHELL_WINDOW_FOCUS_EVENT) ?? [])]) {
         listener(event);
       }
     },
     listenerCounts: () => ({
       document: docListeners.size,
       window: winListeners.get(SHELL_WINDOW_HIDDEN_EVENT)?.size ?? 0,
+      focus: winListeners.get("focus")?.size ?? 0,
+      blur: winListeners.get("blur")?.size ?? 0,
+      shellFocus: winListeners.get(SHELL_WINDOW_FOCUS_EVENT)?.size ?? 0,
     }),
   };
 }
@@ -161,10 +223,22 @@ describe("installWindowVisibilityGate", () => {
     const harness = createHarness({ documentHidden: true });
     const dispose = installWindowVisibilityGate({ document: harness.doc, window: harness.win });
     expect(harness.isMarkedHidden()).toBe(true);
-    expect(harness.listenerCounts()).toEqual({ document: 1, window: 1 });
+    expect(harness.listenerCounts()).toEqual({
+      document: 1,
+      window: 1,
+      focus: 1,
+      blur: 1,
+      shellFocus: 1,
+    });
 
     dispose();
-    expect(harness.listenerCounts()).toEqual({ document: 0, window: 0 });
+    expect(harness.listenerCounts()).toEqual({
+      document: 0,
+      window: 0,
+      focus: 0,
+      blur: 0,
+      shellFocus: 0,
+    });
     expect(harness.isMarkedHidden()).toBe(false);
 
     harness.setDocumentHidden(true);
@@ -600,6 +674,577 @@ describe("installWindowVisibilityGate", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("treats Desktop Shell focus as authoritative: ignores main-document blur (sidebar WebContentsView/iframe) and never triggers sustained hidden or WAAPI pauses on unfocused", () => {
+    vi.useFakeTimers();
+    try {
+      const harness = createHarness({
+        documentHidden: false,
+        documentHasFocus: false,
+        shellHidden: false,
+        shellFocused: true,
+        shellFocusAuthority: true,
+      });
+      const onSustained = vi.fn();
+      const unsub = onSustainedWindowHidden(onSustained);
+
+      const runningAnim = {
+        playState: "running" as AnimationPlayState,
+        pause: vi.fn(function (this: { playState: AnimationPlayState }) {
+          this.playState = "paused";
+        }),
+        play: vi.fn(function (this: { playState: AnimationPlayState }) {
+          this.playState = "running";
+        }),
+      };
+      const createElement = vi.fn(() => ({
+        id: "",
+        textContent: "",
+        isConnected: false,
+        remove() {},
+      }));
+      const doc: WindowVisibilityDocument = {
+        ...harness.doc,
+        head: { appendChild: vi.fn((node) => node) },
+        createElement,
+        getAnimations: () => [runningAnim] as unknown as Animation[],
+      };
+
+      const dispose = installWindowVisibilityGate({ document: doc, window: harness.win });
+
+      // Even though document.hasFocus() is false and window.blur fires (clicking into
+      // embedded sidebar WebContentsView or preview iframe), Shell says focused -> stay focused.
+      expect(harness.isMarkedHidden()).toBe(false);
+      expect(harness.isMarkedUnfocused()).toBe(false);
+      harness.emitWindowEvent("blur");
+      vi.advanceTimersByTime(BROWSER_BLUR_DEBOUNCE_MS + 100);
+      expect(harness.isMarkedUnfocused()).toBe(false);
+      expect(harness.isMarkedHidden()).toBe(false);
+
+      // Shell reports unfocused -> sets data-codexhost-window-unfocused ONLY.
+      // Does NOT pause WAAPI animations, does NOT inject hidden gate style, and does NOT arm 60s cleanup.
+      harness.emitShellFocus(false);
+      expect(harness.isMarkedUnfocused()).toBe(true);
+      expect(harness.isMarkedHidden()).toBe(false);
+      expect(runningAnim.pause).not.toHaveBeenCalled();
+      expect(createElement).not.toHaveBeenCalled();
+
+      vi.advanceTimersByTime(SUSTAINED_WINDOW_HIDDEN_DELAY_MS * 2);
+      expect(onSustained).not.toHaveBeenCalled();
+      expect(harness.dispatchedEvents).toEqual([]);
+
+      // Transition unfocused -> hidden swaps attributes, pauses WAAPI, and injects hidden gate style.
+      harness.emitShellHidden(true, { focused: false });
+      expect(harness.isMarkedHidden()).toBe(true);
+      expect(harness.isMarkedUnfocused()).toBe(false);
+      expect(runningAnim.pause).toHaveBeenCalledTimes(1);
+      expect(createElement).toHaveBeenCalledTimes(1);
+
+      // Transition hidden -> unfocused restores unfocused attribute and resumes gate-paused WAAPI.
+      harness.emitShellHidden(false, { focused: false });
+      expect(harness.isMarkedHidden()).toBe(false);
+      expect(harness.isMarkedUnfocused()).toBe(true);
+      expect(runningAnim.play).toHaveBeenCalledTimes(1);
+
+      // Shell regains focus -> clears unfocused attribute.
+      harness.emitShellFocus(true);
+      expect(harness.isMarkedHidden()).toBe(false);
+      expect(harness.isMarkedUnfocused()).toBe(false);
+
+      unsub();
+      dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("debounces standalone browser blur by 250ms, recovers at 0ms on focus, re-evaluates on visibilitychange, and stays focused in cross-origin iframes", () => {
+    vi.useFakeTimers();
+    try {
+      expect(BROWSER_BLUR_DEBOUNCE_MS).toBe(250);
+      const harness = createHarness({
+        documentHidden: false,
+        documentHasFocus: true,
+        locationOrigin: "https://app.example.com",
+      });
+      const dispose = installWindowVisibilityGate({
+        document: harness.doc,
+        window: harness.win,
+      });
+
+      expect(harness.isMarkedUnfocused()).toBe(false);
+
+      // Brief blur followed by focus before 250ms cancels timer and never marks unfocused.
+      harness.setDocumentHasFocus(false);
+      harness.emitWindowEvent("blur");
+      vi.advanceTimersByTime(249);
+      expect(harness.isMarkedUnfocused()).toBe(false);
+
+      harness.setDocumentHasFocus(true);
+      harness.emitWindowEvent("focus");
+      vi.advanceTimersByTime(500);
+      expect(harness.isMarkedUnfocused()).toBe(false);
+
+      // Blur while document.hasFocus() stays true (e.g., clicking into same-origin child iframe) stays focused.
+      harness.emitWindowEvent("blur");
+      vi.advanceTimersByTime(250);
+      expect(harness.isMarkedUnfocused()).toBe(false);
+
+      // True blur where document.hasFocus() is false marks unfocused at 250ms.
+      harness.setDocumentHasFocus(false);
+      harness.emitWindowEvent("blur");
+      vi.advanceTimersByTime(249);
+      expect(harness.isMarkedUnfocused()).toBe(false);
+      vi.advanceTimersByTime(1);
+      expect(harness.isMarkedUnfocused()).toBe(true);
+      expect(harness.isMarkedHidden()).toBe(false);
+
+      // Focus recovers at 0ms synchronously.
+      harness.setDocumentHasFocus(true);
+      harness.emitWindowEvent("focus");
+      expect(harness.isMarkedUnfocused()).toBe(false);
+
+      // Returning from hidden tab re-evaluates document.hasFocus() via visibilitychange.
+      harness.setDocumentHasFocus(false);
+      harness.setDocumentHidden(true);
+      expect(harness.isMarkedHidden()).toBe(true);
+      expect(harness.isMarkedUnfocused()).toBe(false);
+
+      harness.setDocumentHidden(false);
+      expect(harness.isMarkedHidden()).toBe(false);
+      expect(harness.isMarkedUnfocused()).toBe(true);
+
+      dispose();
+
+      // Cross-origin embedded frame: window.top.location throws SecurityError -> stay conservatively focused.
+      const crossOriginTop = {
+        get location() {
+          throw new DOMException("Blocked cross-origin frame access", "SecurityError");
+        },
+      };
+      const embedded = createHarness({
+        documentHidden: false,
+        documentHasFocus: false,
+        top: crossOriginTop,
+        locationOrigin: "https://embed.example.com",
+      });
+      const disposeEmbedded = installWindowVisibilityGate({
+        document: embedded.doc,
+        window: embedded.win,
+      });
+      expect(embedded.isMarkedUnfocused()).toBe(false);
+      embedded.emitWindowEvent("blur");
+      vi.advanceTimersByTime(500);
+      expect(embedded.isMarkedUnfocused()).toBe(false);
+
+      // Still responds reliably to document.hidden.
+      embedded.setDocumentHidden(true);
+      expect(embedded.isMarkedHidden()).toBe(true);
+      embedded.setDocumentHidden(false);
+      expect(embedded.isMarkedHidden()).toBe(false);
+      expect(embedded.isMarkedUnfocused()).toBe(false);
+
+      disposeEmbedded();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("skips built-in bundled and tagged stylesheets without touching cssRules while scanning external/extension sheets and detecting same-rule-count content mutations", () => {
+    const builtinRulesGetter = vi.fn(() => []);
+    const taggedBuiltinRulesGetter = vi.fn(() => []);
+
+    const makeRule = (selectorText: string, props: Record<string, string>): CSSRule =>
+      ({
+        selectorText,
+        style: {
+          animation: props.animation ?? "",
+          getPropertyValue: (name: string) => props[name] ?? "",
+        },
+      }) as unknown as CSSRule;
+
+    const builtinViteSheet = {
+      href: "http://127.0.0.1:4400/assets/index-AbC123.css",
+      get cssRules() {
+        return builtinRulesGetter();
+      },
+    } as unknown as CSSStyleSheet;
+
+    const taggedBuiltinSheet = {
+      ownerNode: {
+        hasAttribute: (name: string) => name === BUILTIN_STYLE_ATTRIBUTE,
+      },
+      get cssRules() {
+        return taggedBuiltinRulesGetter();
+      },
+    } as unknown as CSSStyleSheet;
+
+    const extensionPluginSheet = {
+      href: "http://127.0.0.1:4400/plugins/ext-demo/assets/widget.css",
+      cssRules: [makeRule(".plugin-spin", { "animation-name": "spin" })],
+    } as unknown as CSSStyleSheet;
+
+    const hostWebExtSheet = {
+      href: "http://127.0.0.1:4400/api/ch/v1/extensions/demo/assets/ext.css",
+      ownerNode: {
+        hasAttribute: (name: string) => name === "data-cx-web-ext",
+      },
+      cssRules: [makeRule(".host-ext-blur", { "backdrop-filter": "blur(10px)" })],
+    } as unknown as CSSStyleSheet;
+
+    const mutableInlineSheet = {
+      ownerNode: { textContent: ".inline-v1 { animation: pulse 1s infinite; }" },
+      cssRules: [makeRule(".inline-v1", { "animation-name": "pulse" })],
+    };
+
+    const appended = {
+      style: null as (WindowVisibilityStyleElement & { isConnected: boolean }) | null,
+    };
+    let documentHidden = false;
+    const docListeners = new Set<() => void>();
+    const doc: WindowVisibilityDocument = {
+      get hidden() {
+        return documentHidden;
+      },
+      // Simulate SPA history.pushState route to ensure root /assets/*.css is still recognized as built-in.
+      location: { origin: "http://127.0.0.1:4400", href: "http://127.0.0.1:4400/sessions/abc" },
+      documentElement: { setAttribute: () => {}, removeAttribute: () => {} },
+      head: {
+        appendChild(node: unknown) {
+          appended.style = node as WindowVisibilityStyleElement & { isConnected: boolean };
+          appended.style.isConnected = true;
+          return node;
+        },
+      },
+      styleSheets: [
+        builtinViteSheet,
+        taggedBuiltinSheet,
+        extensionPluginSheet,
+        hostWebExtSheet,
+        mutableInlineSheet as unknown as CSSStyleSheet,
+      ],
+      createElement: () => {
+        const el = {
+          id: "",
+          textContent: "",
+          isConnected: false,
+          remove() {
+            el.isConnected = false;
+          },
+        };
+        return el;
+      },
+      getElementById: (id) =>
+        appended.style?.isConnected && appended.style.id === id ? appended.style : null,
+      addEventListener: (_type, listener) => docListeners.add(listener),
+      removeEventListener: (_type, listener) => docListeners.delete(listener),
+    };
+
+    expect(isBuiltinAppStyleSheet(builtinViteSheet, doc)).toBe(true);
+    expect(isBuiltinAppStyleSheet(taggedBuiltinSheet, doc)).toBe(true);
+    expect(isBuiltinAppStyleSheet(extensionPluginSheet, doc)).toBe(false);
+    expect(isBuiltinAppStyleSheet(hostWebExtSheet, doc)).toBe(false);
+
+    const setHidden = (next: boolean) => {
+      documentHidden = next;
+      for (const listener of [...docListeners]) listener();
+    };
+
+    const dispose = installWindowVisibilityGate({ document: doc, window: undefined });
+
+    setHidden(true);
+    // Built-in sheets must NEVER have cssRules accessed (zero Oilpan CSSStyleRule materialization).
+    expect(builtinRulesGetter).not.toHaveBeenCalled();
+    expect(taggedBuiltinRulesGetter).not.toHaveBeenCalled();
+    expect(appended.style?.textContent).toContain(".plugin-spin");
+    expect(appended.style?.textContent).toContain(".host-ext-blur");
+    expect(appended.style?.textContent).toContain(".inline-v1");
+
+    // Mutate inline sheet content in-place while keeping the exact same sheet instance and rule count (1 -> 1).
+    setHidden(false);
+    mutableInlineSheet.ownerNode.textContent = ".inline-v2 { animation: spin 1s infinite; }";
+    mutableInlineSheet.cssRules = [makeRule(".inline-v2", { "animation-name": "spin" })];
+
+    setHidden(true);
+    expect(builtinRulesGetter).not.toHaveBeenCalled();
+    expect(taggedBuiltinRulesGetter).not.toHaveBeenCalled();
+    expect(appended.style?.textContent).toContain(".inline-v2");
+    expect(appended.style?.textContent).not.toContain(".inline-v1");
+
+    dispose();
+  });
+
+  it("never resumes animations that were cancelled, finished, or detached while hidden", () => {
+    const createMockAnim = (options: { connected?: boolean } = {}) => {
+      const listeners = new Map<string, Set<() => void>>();
+      const anim = {
+        playState: "running" as AnimationPlayState,
+        effect:
+          options.connected === undefined
+            ? undefined
+            : { target: { isConnected: options.connected } },
+        pauseCalls: 0,
+        playCalls: 0,
+        pause() {
+          this.pauseCalls += 1;
+          this.playState = "paused";
+        },
+        play() {
+          this.playCalls += 1;
+          this.playState = "running";
+        },
+        addEventListener(type: string, cb: () => void) {
+          let set = listeners.get(type);
+          if (!set) {
+            set = new Set();
+            listeners.set(type, set);
+          }
+          set.add(cb);
+        },
+        removeEventListener(type: string, cb: () => void) {
+          listeners.get(type)?.delete(cb);
+        },
+        emit(type: "cancel" | "finish") {
+          for (const cb of [...(listeners.get(type) ?? [])]) {
+            cb();
+          }
+        },
+      };
+      return anim;
+    };
+
+    const cancelledThenRepaused = createMockAnim();
+    const finishedAnim = createMockAnim();
+    const detachedAnim = createMockAnim({ connected: true });
+    const liveAnim = createMockAnim({ connected: true });
+
+    let documentHidden = false;
+    const docListeners = new Set<() => void>();
+    const doc: WindowVisibilityDocument = {
+      get hidden() {
+        return documentHidden;
+      },
+      documentElement: { setAttribute: () => {}, removeAttribute: () => {} },
+      getAnimations: () =>
+        [cancelledThenRepaused, finishedAnim, detachedAnim, liveAnim] as unknown as Animation[],
+      addEventListener: (_type, listener) => docListeners.add(listener),
+      removeEventListener: (_type, listener) => docListeners.delete(listener),
+    };
+    const setHidden = (next: boolean) => {
+      documentHidden = next;
+      for (const listener of [...docListeners]) listener();
+    };
+
+    const dispose = installWindowVisibilityGate({ document: doc, window: undefined });
+    setHidden(true);
+
+    // While hidden:
+    // 1. Business cancels an animation, then re-pauses the same Animation instance -> gate lost ownership.
+    cancelledThenRepaused.playState = "idle";
+    cancelledThenRepaused.emit("cancel");
+    cancelledThenRepaused.playState = "paused";
+
+    // 2. Business finishes an animation -> playState is finished.
+    finishedAnim.playState = "finished";
+    finishedAnim.emit("finish");
+
+    // 3. Target element is removed from DOM while hidden.
+    detachedAnim.effect!.target.isConnected = false;
+
+    setHidden(false);
+
+    expect(cancelledThenRepaused.playCalls).toBe(0);
+    expect(finishedAnim.playCalls).toBe(0);
+    expect(detachedAnim.playCalls).toBe(0);
+    expect(liveAnim.playCalls).toBe(1);
+    expect(liveAnim.playState).toBe("running");
+
+    dispose();
+  });
+
+  it("prunes disconnected tracked animations during hidden style refreshes without waiting for restore", async () => {
+    const originalMO = globalThis.MutationObserver;
+    const originalNode = globalThis.Node;
+    const originalElement = globalThis.Element;
+    class FakeNode {}
+    class FakeElement extends FakeNode {
+      id = "";
+      tagName: string;
+      constructor(tagName: string) {
+        super();
+        this.tagName = tagName;
+      }
+      getAttribute() {
+        return "";
+      }
+    }
+    let observerCallback: MutationCallback | null = null;
+    class FakeMutationObserver {
+      constructor(cb: MutationCallback) {
+        observerCallback = cb;
+      }
+      observe() {}
+      disconnect() {}
+    }
+    globalThis.Node = FakeNode as unknown as typeof Node;
+    globalThis.Element = FakeElement as unknown as typeof Element;
+    globalThis.MutationObserver = FakeMutationObserver as unknown as typeof MutationObserver;
+
+    try {
+      const listeners = new Map<string, Set<() => void>>();
+      let removeCount = 0;
+      const detachedAnim = {
+        playState: "running" as AnimationPlayState,
+        effect: { target: { isConnected: true } },
+        pauseCalls: 0,
+        playCalls: 0,
+        pause() {
+          this.pauseCalls += 1;
+          this.playState = "paused";
+        },
+        play() {
+          this.playCalls += 1;
+          this.playState = "running";
+        },
+        addEventListener(type: string, cb: () => void) {
+          let set = listeners.get(type);
+          if (!set) {
+            set = new Set();
+            listeners.set(type, set);
+          }
+          set.add(cb);
+        },
+        removeEventListener(type: string, cb: () => void) {
+          if (listeners.get(type)?.delete(cb)) {
+            removeCount += 1;
+          }
+        },
+      };
+
+      const head = Object.assign(new FakeNode(), {
+        appendChild(node: unknown) {
+          (node as { isConnected: boolean }).isConnected = true;
+          return node;
+        },
+      });
+      let documentHidden = false;
+      const docListeners = new Set<() => void>();
+      const doc: WindowVisibilityDocument = {
+        get hidden() {
+          return documentHidden;
+        },
+        documentElement: { setAttribute: () => {}, removeAttribute: () => {} },
+        head,
+        styleSheets: [],
+        createElement: () => {
+          const el = {
+            id: "",
+            textContent: "",
+            isConnected: false,
+            remove() {
+              el.isConnected = false;
+            },
+          };
+          return el;
+        },
+        getAnimations: () => [detachedAnim] as unknown as Animation[],
+        addEventListener: (_type, listener) => docListeners.add(listener),
+        removeEventListener: (_type, listener) => docListeners.delete(listener),
+      };
+      const setHidden = (next: boolean) => {
+        documentHidden = next;
+        for (const listener of [...docListeners]) listener();
+      };
+
+      const dispose = installWindowVisibilityGate({ document: doc, window: undefined });
+
+      setHidden(true);
+      expect(detachedAnim.pauseCalls).toBe(1);
+      expect(listeners.get("cancel")?.size).toBe(1);
+      expect(listeners.get("finish")?.size).toBe(1);
+
+      // Target unmounts while hidden without emitting cancel/finish; a hidden style refresh
+      // must eagerly detach listeners and drop the entry before visibility is restored.
+      detachedAnim.effect.target.isConnected = false;
+      observerCallback?.(
+        [
+          {
+            type: "childList",
+            target: head,
+            addedNodes: [new FakeElement("STYLE")],
+            removedNodes: [],
+          } as unknown as MutationRecord,
+        ],
+        {} as MutationObserver,
+      );
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      expect(removeCount).toBe(2);
+      expect(listeners.get("cancel")?.size).toBe(0);
+      expect(listeners.get("finish")?.size).toBe(0);
+
+      // Even if the target were later reconnected before showing, the dropped animation is not resumed.
+      detachedAnim.effect.target.isConnected = true;
+      setHidden(false);
+      expect(detachedAnim.playCalls).toBe(0);
+      expect(detachedAnim.playState).toBe("paused");
+
+      dispose();
+    } finally {
+      globalThis.MutationObserver = originalMO;
+      globalThis.Node = originalNode;
+      globalThis.Element = originalElement;
+    }
+  });
+
+  it("never resumes business-paused WAAPI animations across visible -> hidden -> visible cycles", () => {
+    const businessPausedAnim = {
+      playState: "paused" as AnimationPlayState,
+      effect: { target: { isConnected: true } },
+      pause: vi.fn(),
+      play: vi.fn(),
+    };
+    const runningAnim = {
+      playState: "running" as AnimationPlayState,
+      effect: { target: { isConnected: true } },
+      pause: vi.fn(function (this: { playState: AnimationPlayState }) {
+        this.playState = "paused";
+      }),
+      play: vi.fn(function (this: { playState: AnimationPlayState }) {
+        this.playState = "running";
+      }),
+    };
+
+    let documentHidden = false;
+    const docListeners = new Set<() => void>();
+    const doc: WindowVisibilityDocument = {
+      get hidden() {
+        return documentHidden;
+      },
+      documentElement: { setAttribute: () => {}, removeAttribute: () => {} },
+      getAnimations: () => [businessPausedAnim, runningAnim] as unknown as Animation[],
+      addEventListener: (_type, listener) => docListeners.add(listener),
+      removeEventListener: (_type, listener) => docListeners.delete(listener),
+    };
+    const setHidden = (next: boolean) => {
+      documentHidden = next;
+      for (const listener of [...docListeners]) listener();
+    };
+
+    const dispose = installWindowVisibilityGate({ document: doc, window: undefined });
+
+    setHidden(true);
+    expect(businessPausedAnim.pause).not.toHaveBeenCalled();
+    expect(runningAnim.pause).toHaveBeenCalledTimes(1);
+
+    setHidden(false);
+    expect(businessPausedAnim.play).not.toHaveBeenCalled();
+    expect(businessPausedAnim.playState).toBe("paused");
+    expect(runningAnim.play).toHaveBeenCalledTimes(1);
+    expect(runningAnim.playState).toBe("running");
+
+    dispose();
   });
 });
 

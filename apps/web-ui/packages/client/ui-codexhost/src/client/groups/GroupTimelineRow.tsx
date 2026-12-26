@@ -358,6 +358,7 @@ export interface GroupTimelineRowProps {
   readonly onOpenContextMenu: (state: GroupLinkMenuState) => void;
   readonly onPreviewImage: (image: GroupPreviewImageState) => void;
   readonly onImageLoad: () => void;
+  readonly onAdjustRelayLimit?: ((message: GroupMessage) => void) | undefined;
   readonly t: TranslateNS<"codexhostGroups">;
 }
 
@@ -400,6 +401,7 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
   onOpenContextMenu,
   onPreviewImage,
   onImageLoad,
+  onAdjustRelayLimit,
   t,
 }: GroupTimelineRowProps): ReactNode {
   const answerRef = useRef<HTMLDivElement>(null);
@@ -480,27 +482,15 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
   const isPrivate = privateVisibilityLabel !== undefined;
 
   if (msg.senderType === "system") {
-    const hopLimitMatch =
-      systemNotice === undefined
-        ? /^Automatic relay reached the (\d+)-hop limit\. Waiting for human input\.$/u.exec(
-            msg.content.trim(),
-          )
-        : null;
-    const systemText =
-      systemNotice?.text ??
-      (hopLimitMatch
-        ? t("timeline.hopLimitReached", { hops: hopLimitMatch[1] ?? "" })
-        : msg.content);
-    const isErrorSystem =
-      systemNotice?.isError ??
-      /^(?:Could not deliver|Delivery failed|Failed to deliver|Remote host )|failed to reply\b/iu.test(
-        msg.content.trim(),
-      );
+    const systemText = systemNotice?.text ?? msg.content;
+    const isErrorSystem = systemNotice?.isError === true;
+    const isRelayLimit = systemNotice?.kind === "relay_limit";
     return (
       <div
         className={css.systemRow}
         data-group-msg-seq={msg.seq}
         data-group-msg-private={isPrivate ? "true" : undefined}
+        data-group-system-kind={systemNotice?.kind}
       >
         {isPrivate && (
           <span
@@ -512,8 +502,24 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
             <span className={css.privateBadgeText}>{privateVisibilityLabel}</span>
           </span>
         )}
-        <span className={clsx(css.systemPill, isErrorSystem && css.systemPillError)}>
-          {systemText}
+        <span
+          className={clsx(
+            css.systemPill,
+            isErrorSystem && css.systemPillError,
+            isRelayLimit && css.systemPillWarn,
+          )}
+        >
+          <span className={isRelayLimit ? css.systemPillWarnText : undefined}>{systemText}</span>
+          {isRelayLimit && onAdjustRelayLimit !== undefined && (
+            <button
+              type="button"
+              className={css.systemPillAction}
+              data-group-relay-limit-adjust=""
+              onClick={() => onAdjustRelayLimit(msg)}
+            >
+              {t("timeline.adjustRelayLimit")}
+            </button>
+          )}
         </span>
       </div>
     );

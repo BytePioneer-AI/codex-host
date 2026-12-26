@@ -11,6 +11,7 @@ import {
   discoverRecentCompletedUpdateStatus,
   isUpdateOperationActive,
   recoverUpdateOperationLock,
+  type BackgroundUpdateInstallation,
 } from "@codexhost/update-manager";
 
 const roots: string[] = [];
@@ -22,6 +23,7 @@ async function status(
   phase: "prepared" | "waiting-for-exit" | "installing" | "restarting" | "succeeded" | "failed",
   updatedAt: number,
   serviceStopOutput?: string,
+  installation: BackgroundUpdateInstallation = "npm",
 ): Promise<string> {
   const directory = path.join(root, name);
   await mkdir(directory, { recursive: true });
@@ -31,7 +33,7 @@ async function status(
     JSON.stringify({
       schemaVersion: 1,
       version: "1.2.3",
-      installation: "npm",
+      installation,
       phase,
       updatedAt,
       ...(serviceStopOutput === undefined ? {} : { serviceStopOutput }),
@@ -233,6 +235,39 @@ describe("update operation state", () => {
       error: "Background Updater stopped unexpectedly during installing; retry the update",
     });
   });
+
+  it.each([
+    ["windows-installer", "update.exe"],
+    ["macos-dmg", "update.dmg"],
+    ["linux-archive", "update.tar.gz"],
+  ] as const)(
+    "keeps only the latest completed %s package without losing diagnostics",
+    async (kind, file) => {
+      const root = await mkdtemp(path.join(os.tmpdir(), "codexhost-update-packages-"));
+      roots.push(root);
+      const previous = await status(root, "update-1.2.3-old", "succeeded", 10, undefined, kind);
+      const log = path.join(path.dirname(previous), "updater.log");
+      await writeFile(log, "diagnostics");
+      const retry = await status(root, "update-1.2.3-retry", "failed", 20, undefined, kind);
+      const latest = await status(root, "update-1.2.3-latest", "failed", 30, undefined, kind);
+      const active = await status(root, "update-1.2.3-active", "installing", 5, undefined, kind);
+      await status(root, "update-1.2.3-incomplete", "failed", 40, undefined, kind);
+      const installer = (record: string) => path.join(path.dirname(record), file);
+      for (const record of [previous, retry, latest, active])
+        await writeFile(installer(record), "package");
+
+      await cleanupTerminalUpdateState(root, { now: 50_000 });
+
+      for (const record of [previous, retry]) {
+        await expect(readFile(installer(record))).rejects.toMatchObject({ code: "ENOENT" });
+        await expect(readFile(record, "utf8")).resolves.toContain("1.2.3");
+      }
+      await expect(readFile(log, "utf8")).resolves.toBe("diagnostics");
+      for (const record of [latest, active]) {
+        await expect(readFile(installer(record), "utf8")).resolves.toBe("package");
+      }
+    },
+  );
 
   it("cleans only old terminal operation directories", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "codexhost-update-clean-"));

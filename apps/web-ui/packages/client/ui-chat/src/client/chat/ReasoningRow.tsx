@@ -4,7 +4,9 @@ import {
   DisclosureRow,
   IconThinkOutlineRegular,
   MarkdownText,
+  StateDot,
   TextShimmer,
+  useRowRunningFocus,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ChatViewSlotProps, UseDisclosure, UsePresentation } from "../contract/slots.ts";
 import { markdownLabels } from "../markdown-labels.ts";
@@ -160,6 +162,10 @@ export const ReasoningRow = memo(function ReasoningRow({
   t: ChatViewSlotProps["t"];
 }) {
   const { expanded, toggle } = useDisclosure();
+  const focus = useRowRunningFocus();
+  const shimmer = running && (focus === null ? true : focus.shimmer);
+  const trailingMeta = shimmer ? focus?.trailingMeta : undefined;
+  const icon = running && !shimmer ? <StateDot state="ongoing" size={12} /> : THINK_ICON;
   const labels = useMemo(() => markdownLabels(t), [t]);
   const summaryTrackerRef = useRef<ReasoningSummaryTracker | null>(null);
   const summaryText = running
@@ -205,9 +211,11 @@ export const ReasoningRow = memo(function ReasoningRow({
         rowClassName={css.row}
         leadingClassName={css.leading}
         titleClassName={css.title}
-        icon={THINK_ICON}
+        icon={icon}
         title={t("message.think")}
         running={running}
+        shimmer={shimmer}
+        trailingMeta={trailingMeta}
         open={expanded}
         expandable
         expandOnRowClick

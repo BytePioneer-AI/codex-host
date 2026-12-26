@@ -152,6 +152,7 @@ export class AccountDevicePairingService {
       this.syncedFingerprints.set(id, fp);
       this.knownPairedDeviceIds.add(id);
     }
+    this.lastRegisteredProfileKey = loaded.lastRegisteredProfileKey;
   }
 
   private persistPairingState(): void {
@@ -159,6 +160,7 @@ export class AccountDevicePairingService {
       this.options.data,
       this.suppressedAutoPairDeviceIds,
       this.syncedFingerprints,
+      this.lastRegisteredProfileKey,
     );
   }
 
@@ -182,6 +184,7 @@ export class AccountDevicePairingService {
     if (accountClient.onSignedIn) {
       this.cleanups.push(
         accountClient.onSignedIn(() => {
+          this.lastRegisteredProfileKey = undefined;
           if (this.isActive()) this.beginOnlineSync();
         }),
       );
@@ -285,6 +288,11 @@ export class AccountDevicePairingService {
     ) {
       void this.pollIncomingOnce().catch(() => undefined);
     }
+  }
+
+  /** Whether this host allows same-account auto-connect / auto-pairing. */
+  isAutoPairEnabled(): boolean {
+    return this.autoPair;
   }
 
   /** Exposed for unit tests to confirm zero ephemeral keys remain in memory after completion/rejection. */
@@ -596,24 +604,38 @@ export class AccountDevicePairingService {
 
       if (this.now() >= this.legacyBackoffUntilMs) {
         try {
+          const shareRelay = !("error" in share) ? share.relayV2 : undefined;
+          const relayUrl = this.options.getPrimaryRelayUrl?.() ?? shareRelay?.relayUrl;
+          const relayHostId = shareRelay?.hostId ?? this.options.getRelayHostId?.();
+          const relayPin = shareRelay?.pin ?? this.options.getRelayPin?.();
+          let directOrigin = await this.options.getDirectOrigin?.();
+          if (!directOrigin && !("error" in share) && !shareRelay && share.origin) {
+            directOrigin = URL.parse(share.origin)?.origin;
+          }
           const reg = await resolveAndRegisterDirectoryDevice({
+            userId: this.options.accountClient.status().user?.id,
             localDeviceId: this.options.localDeviceId,
             localName: this.localDeviceName(),
             platform: this.platform,
             appVersion: this.appVersion,
-            relayHostId: this.options.getRelayHostId?.(),
+            relayHostId,
+            relayUrl,
+            relayPin,
+            directOrigin,
+            hostPublicKey: this.options.getHostPublicKey?.(),
             shareable,
             reachability,
             shareFingerprint,
             forceWrite: this.heartbeatIntervalMs > 0,
             lastRegisteredProfileKey: this.lastRegisteredProfileKey,
-            sendPut: (body) => this.sendPairJson("/v1/devices/heartbeat", body, "PUT"),
+            sendPut: (body) => this.sendPairJson("/v1/devices/heartbeat?dir=1", body, "PUT"),
             nowMs: this.now(),
           });
           if (reg.kind === "rate_limited") {
             this.legacyBackoffUntilMs = reg.backoffUntilMs;
           } else if (reg.kind === "ok" && this.isActive()) {
             this.lastRegisteredProfileKey = reg.profileKey;
+            this.persistPairingState();
             if (reg.incomingRequests.length > 0) {
               await this.reconcileIncomingRequests(reg.incomingRequests);
             }

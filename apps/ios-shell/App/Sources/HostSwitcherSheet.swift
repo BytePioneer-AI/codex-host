@@ -3,6 +3,12 @@ import SwiftUI
 import UIKit
 
 struct HostSwitcherSheet: View {
+    private struct UnavailableAlertItem: Identifiable {
+        let id = UUID()
+        let name: String
+        let reason: AccountDeviceUnavailableReason
+    }
+
     @Environment(\.dismiss) private var dismiss
 
     @ObservedObject var appState: AppState
@@ -16,7 +22,7 @@ struct HostSwitcherSheet: View {
     @State private var renameDraft = ""
     @State private var isShowingLocalAccountLogin = false
     @State private var isShowingLocalAccountSheet = false
-    @State private var notShareableDeviceName: String?
+    @State private var unavailableAlert: UnavailableAlertItem?
 
     var body: some View {
         NavigationStack {
@@ -106,15 +112,22 @@ struct HostSwitcherSheet: View {
                     hostToRename = nil
                 }
             }
-            .alert(L10n.Account.notShareableTitle, isPresented: Binding(
-                get: { notShareableDeviceName != nil },
-                set: { if !$0 { notShareableDeviceName = nil } }
-            )) {
+            .alert(
+                unavailableAlertTitle(for: unavailableAlert?.reason),
+                isPresented: Binding(
+                    get: { unavailableAlert != nil },
+                    set: { if !$0 { unavailableAlert = nil } }
+                )
+            ) {
+                Button(L10n.HostList.addComputerManualFallback) {
+                    unavailableAlert = nil
+                    onAddHost()
+                }
                 Button(L10n.Common.ok, role: .cancel) {
-                    notShareableDeviceName = nil
+                    unavailableAlert = nil
                 }
             } message: {
-                Text(L10n.Account.notShareableMessage(name: notShareableDeviceName ?? ""))
+                Text(unavailableAlertMessage(for: unavailableAlert))
             }
         }
     }
@@ -131,9 +144,9 @@ struct HostSwitcherSheet: View {
             }
         }
 
-        if !catalog.onlineDevices.isEmpty {
-            Section(L10n.HostList.sectionOnlineComputers) {
-                ForEach(catalog.onlineDevices) { item in
+        if !catalog.accountDevices.isEmpty {
+            Section(L10n.HostList.sectionAccountComputers) {
+                ForEach(catalog.accountDevices) { item in
                     switcherAccountRow(item)
                 }
             }
@@ -143,14 +156,6 @@ struct HostSwitcherSheet: View {
             Section(L10n.HostList.sectionLocalComputers) {
                 ForEach(catalog.localOnlyHosts) { host in
                     localHostRow(host)
-                }
-            }
-        }
-
-        if !catalog.offlineDevices.isEmpty {
-            Section(L10n.HostList.sectionOfflineComputers) {
-                ForEach(catalog.offlineDevices) { item in
-                    switcherAccountRow(item)
                 }
             }
         }
@@ -167,19 +172,22 @@ struct HostSwitcherSheet: View {
             handleAccountDeviceTap(item, isActive: isActive)
         } label: {
             HStack(spacing: 12) {
-                Circle()
-                    .fill(
-                        isActive
-                            ? activeStatusColor
-                            : (item.device.online ? Color.green : Color.secondary.opacity(0.35))
-                    )
-                    .frame(width: 9, height: 9)
+                if isActive {
+                    Circle()
+                        .fill(activeStatusColor)
+                        .frame(width: 9, height: 9)
+                } else {
+                    Image(systemName: item.device.platformSymbolName)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .frame(width: 14)
+                }
 
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
                         Text(item.displayName)
                             .font(.body.weight(isActive ? .semibold : .regular))
-                            .foregroundStyle(item.device.online || item.isPairedLocally ? .primary : .secondary)
+                            .foregroundStyle(.primary)
                             .lineLimit(1)
 
                         if isActive {
@@ -219,7 +227,7 @@ struct HostSwitcherSheet: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled((isAnyPairing && !isPairingThis) || item.action == .offlineUnpaired)
+        .disabled(isAnyPairing && !isPairingThis)
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             if let local = item.localProfile {
                 Button {
@@ -299,17 +307,36 @@ struct HostSwitcherSheet: View {
                 UISelectionFeedbackGenerator().selectionChanged()
             }
             onSelectHost(profile.id)
-        case .autoPair:
+        case .directKnock:
             Task {
                 if await appState.connectAccountDevice(item) {
                     UISelectionFeedbackGenerator().selectionChanged()
                     dismiss()
                 }
             }
-        case .notShareable:
-            notShareableDeviceName = item.displayName
-        case .offlineUnpaired:
-            break
+        case .unavailable(let reason):
+            unavailableAlert = UnavailableAlertItem(name: item.displayName, reason: reason)
+        }
+    }
+
+    private func unavailableAlertTitle(for reason: AccountDeviceUnavailableReason?) -> String {
+        switch reason {
+        case .remoteAccessDisabled:
+            return L10n.Account.notShareableTitle
+        case .missingHostPublicKey, .missingEndpoint, .none:
+            return L10n.Account.unavailableTitle
+        }
+    }
+
+    private func unavailableAlertMessage(for alert: UnavailableAlertItem?) -> String {
+        guard let alert else { return "" }
+        switch alert.reason {
+        case .remoteAccessDisabled:
+            return L10n.Account.notShareableMessage(name: alert.name)
+        case .missingHostPublicKey:
+            return L10n.Account.errorHostKeyMissing(name: alert.name)
+        case .missingEndpoint:
+            return L10n.Account.errorMissingEndpoint(name: alert.name)
         }
     }
 
@@ -317,17 +344,23 @@ struct HostSwitcherSheet: View {
         var parts: [String] = []
         if isActive {
             parts.append(activeStatusLabel)
-        } else if item.device.online {
-            parts.append(L10n.Account.statusOnline)
-        } else {
-            parts.append(L10n.Account.statusOffline)
         }
         parts.append(item.device.platformDisplayName)
-        if let reachability = item.device.reachability, item.device.online {
-            switch reachability {
-            case .global: parts.append(L10n.Account.reachabilityRelay)
-            case .lan: parts.append(L10n.Account.reachabilityLan)
-            case .none: break
+        switch item.device.endpointKind {
+        case .relay:
+            parts.append(L10n.Account.reachabilityRelay)
+        case .direct:
+            parts.append(L10n.Account.reachabilityLan)
+        case .unavailable:
+            if case .unavailable(let reason) = item.action {
+                switch reason {
+                case .remoteAccessDisabled:
+                    parts.append(L10n.Account.badgeRemoteOff)
+                case .missingHostPublicKey:
+                    parts.append(L10n.Account.badgeUpdateRequired)
+                case .missingEndpoint:
+                    parts.append(L10n.Account.badgeNoEndpoint)
+                }
             }
         }
         return parts.joined(separator: " · ")

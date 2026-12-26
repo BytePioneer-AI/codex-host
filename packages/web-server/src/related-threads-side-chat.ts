@@ -50,6 +50,9 @@ function hostErrorCode(error: unknown): number | undefined {
 function isForkUnsupportedFallbackError(error: unknown): boolean {
   const code = hostErrorCode(error);
   if (code === -32076 || code === -32080) return true;
+  if (code === -32072 && error instanceof Error) {
+    return /busy|active operation|active turn/iu.test(error.message);
+  }
   if (code === -32602 && error instanceof Error) {
     return /paginated|fork/iu.test(error.message);
   }

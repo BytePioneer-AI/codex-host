@@ -40,6 +40,9 @@ interface AssistantState {
   /** Missing indices are invisible; same-kind appends preserve already-visible blocks. */
   readonly visibleByIndex: readonly boolean[];
   readonly visibleBlocks: number;
+  /** Missing indices are closed; tracks open non-reasoning, non-tool-call reply blocks. */
+  readonly openReplyByIndex: readonly boolean[];
+  readonly openReplyBlocks: number;
   readonly firstVisibleSeq: number | undefined;
   readonly firstVisibleTime: number | undefined;
   readonly firstTokenTime: number | undefined;
@@ -54,6 +57,8 @@ function initialState(turn: number, step: number): AssistantState {
     blocks: [],
     visibleByIndex: [],
     visibleBlocks: 0,
+    openReplyByIndex: [],
+    openReplyBlocks: 0,
     firstVisibleSeq: undefined,
     firstVisibleTime: undefined,
     firstTokenTime: undefined,
@@ -110,39 +115,48 @@ function updateChunk(
   let changedIndex = -1;
   let previousVisible = false;
   let nextVisible = false;
+  let previousOpenReply = false;
+  let nextOpenReply = false;
   switch (chunk.type) {
     case "block-start":
       changedIndex = chunk.index;
       previousVisible = state.visibleByIndex[chunk.index] === true;
+      previousOpenReply = state.openReplyByIndex[chunk.index] === true;
       blocks[chunk.index] = emptyAssistantBlock(chunk.blockType);
       nextVisible = blockIsVisible(blocks[chunk.index]);
+      nextOpenReply = chunk.blockType !== "reasoning" && chunk.blockType !== "tool-call";
       break;
     case "text-delta": {
       const previous = blocks[chunk.index];
       changedIndex = chunk.index;
       previousVisible = state.visibleByIndex[chunk.index] === true;
+      previousOpenReply = state.openReplyByIndex[chunk.index] === true;
       blocks[chunk.index] = {
         kind: "text",
         text: (previous?.kind === "text" ? previous.text : "") + chunk.text,
       };
       nextVisible = (previous?.kind === "text" && previousVisible) || chunk.text.trim() !== "";
+      nextOpenReply = true;
       break;
     }
     case "reasoning-delta": {
       const previous = blocks[chunk.index];
       changedIndex = chunk.index;
       previousVisible = state.visibleByIndex[chunk.index] === true;
+      previousOpenReply = state.openReplyByIndex[chunk.index] === true;
       blocks[chunk.index] = {
         kind: "reasoning",
         text: (previous?.kind === "reasoning" ? previous.text : "") + chunk.text,
       };
       nextVisible = (previous?.kind === "reasoning" && previousVisible) || chunk.text.trim() !== "";
+      nextOpenReply = false;
       break;
     }
     case "tool-call-delta": {
       const previous = blocks[chunk.index];
       changedIndex = chunk.index;
       previousVisible = state.visibleByIndex[chunk.index] === true;
+      previousOpenReply = state.openReplyByIndex[chunk.index] === true;
       // Tool Nodes own streamed arguments; Assistant protocol blocks retain identity until full settlement.
       blocks[chunk.index] = {
         kind: "tool-call",
@@ -150,13 +164,16 @@ function updateChunk(
         name: chunk.name ?? (previous?.kind === "tool-call" ? previous.name : ""),
         argsRaw: previous?.kind === "tool-call" ? previous.argsRaw : "",
       };
+      nextOpenReply = false;
       break;
     }
     case "block-end":
       changedIndex = chunk.index;
       previousVisible = state.visibleByIndex[chunk.index] === true;
+      previousOpenReply = state.openReplyByIndex[chunk.index] === true;
       blocks[chunk.index] = toAssistantBlock(chunk.block);
       nextVisible = blockIsVisible(blocks[chunk.index]);
+      nextOpenReply = false;
       break;
     case "usage":
       return { ...state, usage: chunk.usage };
@@ -170,12 +187,21 @@ function updateChunk(
     next[changedIndex] = nextVisible;
     visibleByIndex = next;
   }
+  const openReplyBlocks = state.openReplyBlocks - Number(previousOpenReply) + Number(nextOpenReply);
+  let openReplyByIndex = state.openReplyByIndex;
+  if (previousOpenReply !== nextOpenReply) {
+    const next = [...openReplyByIndex];
+    next[changedIndex] = nextOpenReply;
+    openReplyByIndex = next;
+  }
   const firstToken = isTokenDelta(chunk);
   return {
     ...state,
     blocks,
     visibleByIndex,
     visibleBlocks,
+    openReplyByIndex,
+    openReplyBlocks,
     ...(visibleBlocks > 0 && state.firstVisibleSeq === undefined
       ? { firstVisibleSeq: seq, firstVisibleTime: time }
       : {}),
@@ -195,6 +221,8 @@ function settleMessage(
     blocks,
     visibleByIndex,
     visibleBlocks: visibleByIndex.reduce((count, visible) => count + Number(visible), 0),
+    openReplyByIndex: [],
+    openReplyBlocks: 0,
     final: match,
     usage: event.data.usage,
   };
@@ -302,6 +330,7 @@ function projectAssistant(
     context.matches[0]?.event.seq ??
     0;
   const time = settled?.time ?? state.firstVisibleTime ?? context.matches[0]?.event.time ?? 0;
+  const hasOpenReplyBlock = settled === undefined && state.openReplyBlocks > 0;
   return {
     anchorSeq,
     visible,
@@ -312,6 +341,7 @@ function projectAssistant(
       step: state.step,
       blocks,
       time,
+      hasOpenReplyBlock,
       ...(state.usage === undefined ? {} : { usage: state.usage }),
       ...(settled === undefined ? {} : { finalNode: settled }),
     },
@@ -363,7 +393,8 @@ export const assistantDefinition: ConversationNodeDefinition<AssistantState> = {
     if (match.event.type === "step/start") return "none";
     if (match.event.type !== "assistant/live-chunk") return "immediate";
     const type = match.event.data.chunk.type;
-    return type === "usage" || type === "finish" ? "none" : "animation-frame";
+    if (type === "usage" || type === "finish") return "none";
+    return type === "block-end" ? "immediate" : "animation-frame";
   },
   buildLocationData: (context, scope) => {
     if (scope !== "step") return null;

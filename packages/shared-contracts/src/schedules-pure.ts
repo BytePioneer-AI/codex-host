@@ -514,7 +514,8 @@ function parseCronField(
   mapSevenToZero = false,
 ): { readonly values: readonly number[]; readonly wildcard: boolean } | null {
   if (!field) return null;
-  const wildcard = field === "*";
+  // Vixie cron uses a leading star (including a step such as */2) to combine the two day fields.
+  const wildcard = field.startsWith("*");
   const result = new Set<number>();
   const parts = field.split(",");
   for (const part of parts) {
@@ -608,12 +609,15 @@ function dayMatchesCron(
   day: number,
 ): boolean {
   const domMatch = parsed.daysOfMonth.includes(day);
-  const dowMatch = parsed.daysOfWeek.includes(weekdayOfDate(year, month, day));
-  if (!parsed.dayOfMonthWildcard && !parsed.dayOfWeekWildcard) {
-    return domMatch || dowMatch;
-  }
-  return domMatch && dowMatch;
+  const requireBoth = parsed.dayOfMonthWildcard || parsed.dayOfWeekWildcard;
+  if (requireBoth && !domMatch) return false;
+  if (!requireBoth && domMatch) return true;
+  return parsed.daysOfWeek.includes(weekdayOfDate(year, month, day));
 }
+
+// A stepped day and a weekday may align more than eight years apart.
+// The Gregorian calendar repeats after 400 years, including leap days and weekdays.
+const CRON_SEARCH_HORIZON_YEARS = 400;
 
 function computeNextCronRunAt(
   parsed: ParsedCronExpression,
@@ -628,7 +632,7 @@ function computeNextCronRunAt(
   let day = start.day;
   let hour = start.hour;
   let minute = start.minute;
-  const maxYear = start.year + 8;
+  const maxYear = start.year + CRON_SEARCH_HORIZON_YEARS;
 
   while (year <= maxYear) {
     const nextMonth = nextAtOrAfter(parsed.months, month);
@@ -813,7 +817,7 @@ export function sameNewThreadCreationConfig(
 /**
  * Validate a `ScheduleTrigger`: IANA timezone, structural bounds, 5-field Cron syntax + macros,
  * and minimum 5-minute interval enforcement (`every` >= 5m; `cron` checks the first 200
- * consecutive pairs within the next 5 years).
+ * consecutive pairs within 5 years of the first occurrence).
  */
 export function validateScheduleTrigger(
   trigger: ScheduleTrigger,
@@ -892,13 +896,12 @@ export function validateScheduleTrigger(
       if (first === null) {
         return {
           ok: false,
-          message: "Cron expression produces no future occurrences within 8 years",
+          message: `Cron expression produces no future occurrences within ${CRON_SEARCH_HORIZON_YEARS} years`,
         };
       }
-      const horizonMs = nowMs + FIVE_YEARS_MS;
+      const horizonMs = first + FIVE_YEARS_MS;
       let prev = first;
       for (let i = 0; i < CRON_MIN_INTERVAL_SAMPLE_COUNT; i += 1) {
-        if (prev > horizonMs) break;
         const next = computeNextCronRunAt(parsed, trigger.timezone, prev);
         if (next === null || next > horizonMs) break;
         if (next - prev < SCHEDULE_MIN_INTERVAL_MS) {

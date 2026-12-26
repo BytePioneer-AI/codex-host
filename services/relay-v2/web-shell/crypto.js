@@ -13,6 +13,9 @@ export const PACKET_ENCRYPTED_MUX = 0x03;
 export const PACKET_RESUME_HELLO = 0x04;
 export const PACKET_RESUME_OK = 0x05;
 export const PACKET_RESUME_REJECT = 0x06;
+export const PACKET_ACCOUNT_PAIR_HELLO = 0x07;
+export const PACKET_ACCOUNT_PAIR_OK = 0x08;
+export const PACKET_ACCOUNT_PAIR_ERROR = 0x09;
 
 export const MUX_HTTP_REQ_HEAD = 0x10;
 export const MUX_HTTP_REQ_BODY = 0x11;
@@ -309,9 +312,10 @@ export class E2eeChannel {
     const seq = decodeUint64BE(bytes, 1);
     const watermark =
       this._lastSeenRecvSeq > this._lastRecvSeq ? this._lastSeenRecvSeq : this._lastRecvSeq;
-    if (seq <= watermark) {
+    const expectedSeq = watermark + 1n;
+    if (seq !== expectedSeq) {
       throw new Error(
-        `Replay or out-of-order frame rejected (seq=${seq.toString()}, last=${watermark.toString()})`,
+        `Replay or out-of-order frame rejected (seq=${seq.toString()}, expected=${expectedSeq.toString()})`,
       );
     }
     this._lastSeenRecvSeq = seq;
@@ -334,15 +338,29 @@ export class E2eeChannel {
       throw new Error(`Unexpected packet type: 0x${bytes[0].toString(16)}`);
     }
     const seq = decodeUint64BE(bytes, 1);
-    if (seq <= this._lastRecvSeq) {
+    const watermark =
+      this._lastSeenRecvSeq > this._lastRecvSeq ? this._lastSeenRecvSeq : this._lastRecvSeq;
+    const expectedSeq = watermark + 1n;
+    if (seq !== expectedSeq) {
       throw new Error(
-        `Replay or out-of-order frame rejected (seq=${seq.toString()}, last=${this._lastRecvSeq.toString()})`,
+        `Replay or out-of-order frame rejected (seq=${seq.toString()}, expected=${expectedSeq.toString()})`,
       );
     }
+    this._lastSeenRecvSeq = seq;
     const ciphertext = bytes.subarray(9);
-    const plaintext = await aesGcmDecrypt(this._recvKey, seq, ciphertext);
+    let plaintext;
+    try {
+      plaintext = await aesGcmDecrypt(this._recvKey, seq, ciphertext);
+    } catch (err) {
+      if (this._lastSeenRecvSeq === seq) {
+        this._lastSeenRecvSeq = this._lastRecvSeq;
+      }
+      throw err;
+    }
     // Advance watermark only after AEAD authentication succeeds.
-    this._lastRecvSeq = seq;
+    if (seq > this._lastRecvSeq) {
+      this._lastRecvSeq = seq;
+    }
     if (seq > this._lastSeenRecvSeq) {
       this._lastSeenRecvSeq = seq;
     }

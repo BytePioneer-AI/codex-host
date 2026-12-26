@@ -19,6 +19,7 @@ import { LOCAL_CLI_CLIENT_NAME, type ExternalClientRegistry } from "./external-c
 import type { HostInventory } from "./host-inventory.js";
 import { GROUP_CLI_LIST, GROUP_CLI_MEMORY_READ, GROUP_CLI_READ } from "./group-cli.js";
 import { SCHEDULE_CLI_GET, SCHEDULE_CLI_LIST, SCHEDULE_CLI_RUNS } from "./schedule-cli.js";
+import { SIDEBAR_BROWSER_CONTROL_ROUTE } from "./sidebar-browser-bridge-client.js";
 
 const MAX_POLL_MS = 60_000;
 const MAX_EVENTS_PER_READ = 100;
@@ -211,10 +212,37 @@ export function externalClientRouter(handlers: {
         throw new DelegationControlError("INVALID_ARGUMENT", "This Runtime keeps no client events");
       return pollEvents(handlers.events, call.client, body);
     }
-    return routeDelegationRequest(handlers, route, forClient(call.client, route, body), {
-      kind: "external-client",
-      client: call.client,
-    });
+    if (route === SIDEBAR_BROWSER_CONTROL_ROUTE && body.command === "run-code") {
+      throw new DelegationControlError(
+        "FORBIDDEN",
+        "browser run-code is only permitted inside a managed CodexHost session",
+      );
+    }
+    const abortController = new AbortController();
+    const responseEvents =
+      call.response &&
+      typeof call.response.once === "function" &&
+      typeof call.response.off === "function"
+        ? call.response
+        : undefined;
+    const onClose = () => {
+      if (!call.response?.writableEnded) abortController.abort(new Error("Client disconnected"));
+    };
+    responseEvents?.once("close", onClose);
+    try {
+      return await routeDelegationRequest(
+        handlers,
+        route,
+        forClient(call.client, route, body),
+        {
+          kind: "external-client",
+          client: call.client,
+        },
+        abortController.signal,
+      );
+    } finally {
+      responseEvents?.off("close", onClose);
+    }
   };
 }
 

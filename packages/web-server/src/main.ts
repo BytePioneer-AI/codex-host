@@ -52,8 +52,11 @@ import { IMMUTABLE_CACHE, sendAsset as send, sendShellIndex } from "./static-res
 import { registerAccessTokenRpc } from "./access-token-rpc.ts";
 import {
   createPeerPairingBridgeOptions,
+  createRelayAccountOptions,
+  createRelayDirectoryEntryGetters,
   createWebAccountServices,
   registerAccountAndSyncRpc,
+  tryServeAccountConnectPair,
 } from "./account-rpc.ts";
 import {
   autostartState,
@@ -125,16 +128,16 @@ import {
   SIDEBAR_BROWSER_FORWARD_PATH,
   SIDEBAR_BROWSER_PATH,
 } from "@codexhost/shared-contracts/sidebar-browser";
-import { PeerPortForwardClient, serveSidebarBrowserForward } from "./peer-port-forward-client.ts";
+import { PeerPortForwardClient } from "./peer-port-forward-client.ts";
 import {
   createCodexHostInternalPortsCollector,
   PEER_PORT_FORWARD_PATH,
   PeerPortForwardServer,
 } from "./peer-port-forward-server.ts";
-import { SidebarBrowserDirect, sidebarDirectStunUrls } from "./sidebar-browser-direct.ts";
-import { SidebarBrowser } from "./sidebar-browser.ts";
+import { createSidebarBrowserMainStack } from "./sidebar-browser-bridge.ts";
 import { registerMisc } from "./misc.ts";
 import { createWebNotificationStack } from "./apns-push.ts";
+import { SHELL_NOTIFICATION_STREAM_PATH } from "./shell-notification-stream.ts";
 import { relayIdentity } from "./remote-relay/identity.ts";
 import { CLIENT_GLOBALS, CLIENT_PLUGINS, HMR_CLIENT_PLUGIN } from "./plugins.ts";
 import { ChSessions } from "./ch-sessions.ts";
@@ -343,7 +346,6 @@ const dataRoot = resolve(
     ),
 );
 const data = new DataDir(dataRoot);
-const directIceServers = sidebarDirectStunUrls(process.env.CODEXHOST_WEB_STUN_URLS);
 if (values["save-service-options"]) {
   try {
     process.exit(saveServiceOptions(data, values) ? SETTINGS_CHANGED_EXIT_CODE : 0);
@@ -859,12 +861,14 @@ const chControlDirectory = values["ch-control-directory"]
   : values["ch-data"]
     ? join(resolve(values["ch-data"]), "client-hosts")
     : undefined;
+const sidebarBridge: { port: number | undefined } = { port: undefined };
 const collectStaticInternalPorts = createCodexHostInternalPortsCollector({
   dataDirectory: displayDirectory,
   ...(chControlDirectory === undefined ? {} : { controlDirectory: chControlDirectory }),
   extraPorts: () => [
     listeningPort,
     ...(bridgePort === undefined ? [] : [bridgePort]),
+    ...(sidebarBridge.port === undefined ? [] : [sidebarBridge.port]),
     ...peerManager.managedLoopbackPorts(),
   ],
 });
@@ -1160,6 +1164,7 @@ const server = createWebServer((request, response) => {
         return;
       }
     }
+    if (await tryServeAccountConnectPair(pathname, request, response, accountServices)) return;
     let requestAuth: RequestAuth | undefined;
     if (auth !== undefined) {
       const admission = await auth.gate(request, response, pathname);
@@ -1168,6 +1173,10 @@ const server = createWebServer((request, response) => {
     }
     if (requestAuth !== undefined || auth === undefined) {
       webTelemetry.observeAuthenticatedHttp(request, pathname, trust, relay.access.kind);
+    }
+    if (pathname === SHELL_NOTIFICATION_STREAM_PATH) {
+      notifications.shellStream.serve(request, response, trust, auth !== undefined, requestAuth);
+      return;
     }
     if (isHostExtensionHttpPath(pathname)) {
       await serveHostExtensionHttp(chHost, trust, request, response, pathname, {
@@ -1303,12 +1312,7 @@ const server = createWebServer((request, response) => {
         return;
       }
       if (pathname === SIDEBAR_BROWSER_FORWARD_PATH) {
-        await serveSidebarBrowserForward(request, response, {
-          resolveDraftHostId: (id) => remoteSessions.resolveDraftCanonicalId(id).hostId,
-          getPeerClient: (hostId) => peerManager.client(hostId),
-          forwardClient: peerPortForwardClient,
-          isRelaySocket: trust.isRelay(request),
-        });
+        await sidebarBrowserStack.serveForward?.(request, response, trust.isRelay(request));
         return;
       }
       if (pathname === DESKTOP_SCREENSHOT_DISPLAYS_PATH) {
@@ -1601,16 +1605,17 @@ const accountServices = createWebAccountServices({
   displayDirectory,
   events,
   settings,
+  isOfficialRelayActive: () => relayRef.current?.isOfficialV2Active() === true,
   devicePairing: {
     localDeviceId: localPeerNodeId,
     getLocalName: () => localComputerNameStore.get().localHostname,
     platform: process.platform,
     appVersion: SERVER_VERSION,
-    getRelayHostId: () => (cachedRelayHostId ??= relayIdentity(data).id),
-    getPrimaryRelayUrl: () =>
-      relayRef.current?.state.status === "connected" && relayRef.current.state.protocol === "v2"
-        ? relayRef.current.state.relayUrl
-        : undefined,
+    ...createRelayDirectoryEntryGetters(
+      () => relayRef.current,
+      () => (cachedRelayHostId ??= relayIdentity(data).id),
+      async () => (await readNetworkAccess()).networkUrls,
+    ),
     onRelayProfileUpdated: (profile) => relayRef.current?.updateAccountProfile(profile),
     resolveSelfShare: () => resolveSelfShare(),
     ...createPeerPairingBridgeOptions(peerManager, events, REMOTE_PEERS_CHANGED_EVENT),
@@ -1622,12 +1627,7 @@ const relay = new RemoteRelay(data, accessTokens !== undefined, server, trust, u
   appVersion: SERVER_VERSION,
   peerId: localPeerNodeId,
   accessTokens,
-  getRelayToken: () => accountServices.accountClient.currentRelayToken(),
-  accountPresence: accountServices.devicePairing?.relayPresenceHooks(),
-  onStateChanged: () => {
-    events.emit(WEB_RELAY_STATE_CHANGED_EVENT);
-    accountServices.devicePairing?.notifyLocalStateChanged();
-  },
+  ...createRelayAccountOptions(accountServices, () => events.emit(WEB_RELAY_STATE_CHANGED_EVENT)),
 });
 relayRef.current = relay;
 accountServices.accountClient.onRelayTokenChange((token) => relay.refreshRelayAuth(token));
@@ -1637,12 +1637,17 @@ if (background) registerRelayPairRpc(rpc, accessTokens, relay);
 if (serviceOptions.relayEnabled) relay.start();
 
 const wss = createBrowserWebSocketServer();
-const sidebarBrowser = new SidebarBrowser({
-  profileDirectory: join(dataRoot, "sidebar-browser"),
-  ...(auth === undefined
-    ? {}
-    : { direct: new SidebarBrowserDirect(data, connections, directIceServers) }),
-});
+const sidebarBrowserStack = await createSidebarBrowserMainStack(
+  dataRoot,
+  displayDirectory,
+  rpc,
+  events,
+  peerManager,
+  peerPortForwardClient,
+  (id) => remoteSessions.resolveDraftCanonicalId(id).hostId,
+  auth ? { data, connections } : undefined,
+  { deferBridgeStart: true, realtime: chHost.realtime },
+);
 server.on("upgrade", (request, socket, head) => {
   const path = (request.url ?? "").split("?")[0];
   if (!trust.admitsPeer(request)) {
@@ -1656,7 +1661,7 @@ server.on("upgrade", (request, socket, head) => {
     return;
   }
   if (path === SIDEBAR_BROWSER_PATH) {
-    sidebarBrowser.upgrade(request, socket, head, trust, auth);
+    sidebarBrowserStack.browser.upgrade(request, socket, head, trust, auth);
     return;
   }
   if (path === PEER_PORT_FORWARD_PATH) {
@@ -1692,6 +1697,7 @@ server.on("upgrade", (request, socket, head) => {
 });
 
 const activeSockets = new Set<Socket>();
+notifications.shellStream.attachServer(server);
 server.on("connection", (socket) => {
   activeSockets.add(socket);
   socket.once("close", () => activeSockets.delete(socket));
@@ -1783,7 +1789,7 @@ function shutdown(exitCode = 0): Promise<void> {
       accessTokens?.close();
       listener.close();
       desktopScreenshots.close();
-      await sidebarBrowser.close();
+      await sidebarBrowserStack.close();
       await dsh?.close();
       await extensions.cleanup(true);
       notifications.close();
@@ -1849,6 +1855,7 @@ if (bound.fallbackFrom !== undefined) {
 }
 const { port, host } = bound;
 listeningPort = port;
+sidebarBridge.port = await sidebarBrowserStack.startBridge();
 listenHost = host;
 values.host = host;
 accountServices.devicePairing?.start();

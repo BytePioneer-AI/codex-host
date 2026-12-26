@@ -11,6 +11,7 @@ import {
   isUserDisabled,
   revokeAllUserSessions,
   revokeRefreshSessionByToken,
+  revokeUserDeviceOrSession,
   rotateRefreshSession,
   toPublicUser,
   updateDeviceCodeInterval,
@@ -58,6 +59,7 @@ function isBearerCorsPath(pathname) {
     pathname === "/v1/auth/refresh" ||
     pathname === "/v1/auth/logout" ||
     pathname === "/v1/me" ||
+    pathname === "/v1/relay-token" ||
     pathname === "/v1/devices" ||
     pathname.startsWith("/v1/devices/")
   );
@@ -480,7 +482,17 @@ export function createAccountWorkerHandler(options = {}) {
         await revokeRefreshSessionByToken(db, refreshToken);
       } else {
         const auth = await authenticateBearer(request, { env, db, keyInfo, nowMs });
-        if (auth && !auth.errorStatus) await revokeAllUserSessions(db, auth.userId, nowMs);
+        if (auth && !auth.errorStatus) {
+          if (auth.sessionId) {
+            await revokeUserDeviceOrSession(db, {
+              userId: auth.userId,
+              sessionId: auth.sessionId,
+              nowMs,
+            });
+          } else {
+            await revokeAllUserSessions(db, auth.userId, nowMs);
+          }
+        }
       }
       return jsonResponse(
         200,
@@ -513,6 +525,8 @@ export function createAccountWorkerHandler(options = {}) {
           db,
           userId: auth.userId,
           sessionId: auth.sessionId,
+          issuer: getIssuer(env),
+          keyInfo,
           nowMs,
         });
         if (deviceResponse) return deviceResponse;

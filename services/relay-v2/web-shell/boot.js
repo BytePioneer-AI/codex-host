@@ -266,18 +266,20 @@ const I18N = {
     acctRefreshAria: "刷新账号电脑",
     acctSignOutBtn: "退出",
     acctLoadingDevices: "正在加载账号下的电脑…",
-    acctEmptyDevices: "当前账号下暂无在线或近期活跃的电脑，请在电脑端登录 CodexHost 账号。",
+    acctEmptyDevices: "当前账号下暂无已绑定电脑，请在电脑端登录 CodexHost 账号。",
     acctBadgeRelay: "远程中继",
-    acctBadgeLan: "仅局域网",
+    acctBadgeLan: "局域网直连",
     acctBadgeOffline: "离线",
     acctConnectBtn: "直连",
-    acctPairing: "安全配对中…",
+    acctPairing: "正在连接…",
     acctLanOnlyNotice:
-      "「{name}」仅启用局域网访问，未开启远程中继。请在电脑端「设置 → 连接设备」开启远程中继，或在同一局域网下直接访问其局域网地址。",
-    acctOfflineNotice: "「{name}」当前离线，请确认电脑已开机且 CodexHost 正在运行后刷新重试。",
-    acctPairDenied: "配对请求已被取消或拒绝，请重试。",
-    acctPairTimeout: "等待「{name}」响应超时，请确认该电脑在线后重试。",
-    acctPairFailed: "安全配对失败，请稍后重试或改用扫码连接。",
+      "「{name}」尚未上报可用连接入口，请确认电脑端 CodexHost 已开启远程中继或局域网访问。",
+    acctOfflineNotice: "「{name}」当前无法连接，请确认电脑已开机且 CodexHost 正在运行后点击重试。",
+    acctPairDenied: "「{name}」已关闭同账号自动直连，请在电脑端开启或改用扫码连接。",
+    acctHostKeyMissing: "「{name}」尚未升级支持同账号免扫码直连，请升级电脑端后重试。",
+    acctSigInvalid: "「{name}」主机身份签名校验失败，已拦截本次连接。",
+    acctPairTimeout: "「{name}」当前无法连接，请确认电脑已开机且 CodexHost 正在运行后重试。",
+    acctPairFailed: "「{name}」直连失败，请重试或改用扫码连接。",
     acctLoginDenied: "登录已取消或授权被拒绝。",
     acctLoginExpired: "登录配对码已过期，请重新发起登录。",
     acctLoginFailed: "无法连接账号服务，请检查网络后重试。",
@@ -460,19 +462,23 @@ const I18N = {
     acctSignOutBtn: "Sign out",
     acctLoadingDevices: "Loading account computers…",
     acctEmptyDevices:
-      "No active computers found under this account yet. Sign in to CodexHost on your computer first.",
+      "No computers bound to this account yet. Sign in to CodexHost on your computer first.",
     acctBadgeRelay: "Relay",
-    acctBadgeLan: "LAN only",
+    acctBadgeLan: "Direct LAN",
     acctBadgeOffline: "Offline",
     acctConnectBtn: "Connect",
-    acctPairing: "Pairing…",
+    acctPairing: "Connecting…",
     acctLanOnlyNotice:
-      '"{name}" is only reachable on LAN without Remote Relay enabled. Enable Remote Relay in Settings → Connect devices on that computer, or open its LAN address directly.',
+      '"{name}" has no reachable connect endpoint yet. Enable Remote Relay or LAN access in CodexHost on that computer.',
     acctOfflineNotice:
-      '"{name}" is currently offline. Confirm the computer is awake with CodexHost running, then refresh.',
-    acctPairDenied: "Pairing request was rejected or cancelled.",
-    acctPairTimeout: 'Timed out waiting for "{name}" to respond. Confirm it is online and retry.',
-    acctPairFailed: "Encrypted pairing failed. Retry or pair with a QR code / link instead.",
+      'Unable to connect to "{name}". Confirm the computer is awake with CodexHost running, then tap to retry.',
+    acctPairDenied: 'Same-account auto-connect is disabled on "{name}".',
+    acctHostKeyMissing:
+      '"{name}" does not support direct account connect yet. Update CodexHost on that computer and retry.',
+    acctSigInvalid: 'Host identity verification failed for "{name}". Connection blocked.',
+    acctPairTimeout:
+      'Unable to connect to "{name}". Confirm the computer is awake with CodexHost running, then retry.',
+    acctPairFailed: 'Direct connect failed for "{name}". Retry or pair with a QR code / link.',
     acctLoginDenied: "Sign-in was cancelled or denied.",
     acctLoginExpired: "Verification code expired. Start sign-in again.",
     acctLoginFailed: "Unable to reach the account service. Check your network and retry.",
@@ -1876,12 +1882,28 @@ function upsertHost(profile) {
       : typeof existing?.accountDeviceId === "string" && existing.accountDeviceId.trim()
         ? existing.accountDeviceId.trim()
         : "";
+  const accountUserId =
+    typeof cleanIncoming.accountUserId === "string" && cleanIncoming.accountUserId.trim()
+      ? cleanIncoming.accountUserId.trim()
+      : typeof existing?.accountUserId === "string" && existing.accountUserId.trim()
+        ? existing.accountUserId.trim()
+        : "";
   const shareFingerprint =
     typeof cleanIncoming.shareFingerprint === "string" && cleanIncoming.shareFingerprint.trim()
       ? cleanIncoming.shareFingerprint.trim()
       : typeof existing?.shareFingerprint === "string" && existing.shareFingerprint.trim()
         ? existing.shareFingerprint.trim()
         : "";
+  const credentialSource =
+    cleanIncoming.credentialSource === "manual"
+      ? ""
+      : existing
+        ? existing.credentialSource === "account"
+          ? "account"
+          : ""
+        : cleanIncoming.credentialSource === "account"
+          ? "account"
+          : "";
   const entry = {
     ...(existing && typeof existing === "object" ? stripTransientProfileFields(existing) : {}),
     hostId: cleanIncoming.hostId,
@@ -1895,8 +1917,14 @@ function upsertHost(profile) {
     ...(trustDomain ? { trustDomain } : {}),
     ...(platform ? { platform } : {}),
     ...(accountDeviceId ? { accountDeviceId } : {}),
+    ...(accountUserId ? { accountUserId } : {}),
     ...(shareFingerprint ? { shareFingerprint } : {}),
   };
+  if (credentialSource === "account") {
+    entry.credentialSource = "account";
+  } else {
+    delete entry.credentialSource;
+  }
   delete entry.preserveExistingCustomLabel;
   delete entry.clearFallbackKeys;
   if (fallbackKeys.length > 0) {
@@ -1979,6 +2007,7 @@ export function prepareIncomingLinkProfile(
       ...candidate,
       label: rawLabel,
       customLabel: hasNonDefaultIncomingLabel,
+      credentialSource: "manual",
     });
   }
 
@@ -1998,6 +2027,7 @@ export function prepareIncomingLinkProfile(
       customLabel: nextCustomLabel,
       preserveExistingCustomLabel: keepCustom,
       lastConnectedAt: existing.lastConnectedAt ?? null,
+      credentialSource: "manual",
     });
   }
 
@@ -2191,6 +2221,17 @@ function maskAccessKey(key) {
  * without invoking native brand-checked getters/setters and tracks outbound `bufferedAmount`.
  */
 export function createProxiedWebSocketClass(getSession, BaseWebSocket = NativeWebSocket) {
+  const createCloseEvent = (code, reason, wasClean) => {
+    if (typeof CloseEvent === "function") {
+      return new CloseEvent("close", { code, reason, wasClean });
+    }
+    const ev = new Event("close");
+    ev.code = code;
+    ev.reason = reason;
+    ev.wasClean = wasClean;
+    return ev;
+  };
+
   class TunnelWebSocket extends EventTarget {
     static CONNECTING = 0;
     static OPEN = 1;
@@ -2212,13 +2253,14 @@ export function createProxiedWebSocketClass(getSession, BaseWebSocket = NativeWe
       this._onmessage = null;
       this._onerror = null;
       this._onclose = null;
+      this._sendQueue = Promise.resolve();
 
       const session = getSession();
       if (!session) {
         queueMicrotask(() => {
           this._readyState = 3;
           this._emit("error", new Event("error"));
-          this._emit("close", new CloseEvent("close", { code: 1006, reason: "Tunnel inactive" }));
+          this._emit("close", createCloseEvent(1006, "Tunnel inactive", false));
         });
         return;
       }
@@ -2256,11 +2298,7 @@ export function createProxiedWebSocketClass(getSession, BaseWebSocket = NativeWe
           this._readyState = 3;
           this._emit(
             "close",
-            new CloseEvent("close", {
-              code: typeof code === "number" ? code : 1000,
-              reason: reason || "",
-              wasClean: code === 1000,
-            }),
+            createCloseEvent(typeof code === "number" ? code : 1000, reason || "", code === 1000),
           );
         },
       });
@@ -2356,58 +2394,59 @@ export function createProxiedWebSocketClass(getSession, BaseWebSocket = NativeWe
       this.dispatchEvent(event);
     }
 
+    _enqueueSend(byteLen, sendFn) {
+      this._bufferedAmount += byteLen;
+      const run = () => Promise.resolve().then(sendFn);
+      const next = this._sendQueue.then(run, run);
+      this._sendQueue = next.catch(() => {});
+      void next
+        .catch(() => {})
+        .finally(() => {
+          this._bufferedAmount = Math.max(0, this._bufferedAmount - byteLen);
+        });
+    }
+
     send(data) {
       if (this._readyState !== 1 || !this._handle) {
         throw new DOMException("WebSocket is not open", "InvalidStateError");
       }
+      const handle = this._handle;
       if (typeof data === "string") {
         const byteLen = utf8Encode(data).byteLength;
-        this._bufferedAmount += byteLen;
-        void Promise.resolve(this._handle.sendText(data))
-          .catch(() => {})
-          .finally(() => {
-            this._bufferedAmount = Math.max(0, this._bufferedAmount - byteLen);
-          });
+        this._enqueueSend(byteLen, () => handle.sendText(data));
       } else if (typeof Blob !== "undefined" && data instanceof Blob) {
         const byteLen = data.size;
-        this._bufferedAmount += byteLen;
-        void data
-          .arrayBuffer()
-          .then((buf) => this._handle.sendBinary(new Uint8Array(buf)))
-          .catch(() => {})
-          .finally(() => {
-            this._bufferedAmount = Math.max(0, this._bufferedAmount - byteLen);
-          });
+        this._enqueueSend(byteLen, async () => {
+          const buf = await data.arrayBuffer();
+          return handle.sendBinary(new Uint8Array(buf));
+        });
       } else if (data instanceof ArrayBuffer || ArrayBuffer.isView(data)) {
-        const byteLen = data.byteLength;
-        this._bufferedAmount += byteLen;
-        void Promise.resolve(this._handle.sendBinary(data))
-          .catch(() => {})
-          .finally(() => {
-            this._bufferedAmount = Math.max(0, this._bufferedAmount - byteLen);
-          });
+        const copy =
+          data instanceof ArrayBuffer
+            ? new Uint8Array(data).slice()
+            : new Uint8Array(data.buffer, data.byteOffset, data.byteLength).slice();
+        this._enqueueSend(copy.byteLength, () => handle.sendBinary(copy));
       } else {
         const str = String(data);
         const byteLen = utf8Encode(str).byteLength;
-        this._bufferedAmount += byteLen;
-        void Promise.resolve(this._handle.sendText(str))
-          .catch(() => {})
-          .finally(() => {
-            this._bufferedAmount = Math.max(0, this._bufferedAmount - byteLen);
-          });
+        this._enqueueSend(byteLen, () => handle.sendText(str));
       }
     }
 
     close(code = 1000, reason = "") {
       if (this._readyState === 2 || this._readyState === 3) return;
       this._readyState = 2;
-      if (this._handle) {
-        this._handle.close(code, reason);
-      }
-      queueMicrotask(() => {
+      const handle = this._handle;
+      const closeDone = this._sendQueue
+        .catch(() => {})
+        .then(() => {
+          if (handle) handle.close(code, reason);
+        });
+      this._sendQueue = closeDone.catch(() => {});
+      void closeDone.finally(() => {
         if (this._readyState !== 3) {
           this._readyState = 3;
-          this._emit("close", new CloseEvent("close", { code, reason, wasClean: code === 1000 }));
+          this._emit("close", createCloseEvent(code, reason, code === 1000));
         }
       });
     }
@@ -8736,6 +8775,7 @@ export class ShellApp {
       this.accountDevicesLoading = false;
       if (err?.code === "SESSION_EXPIRED" || err?.code === "ACCOUNT_DISABLED") {
         this._cancelAccountPairing();
+        this._clearAccountCachedCredentials();
         this.accountDevices = [];
         this.accountDevicesLoadedOnce = false;
         this.accountNotice = { tone: "warn", text: t("acctSessionExpired") };
@@ -8746,9 +8786,36 @@ export class ShellApp {
     }
   }
 
+  _clearAccountCachedCredentials() {
+    this._directCredsCache?.clear?.();
+    const hosts = loadSavedHosts();
+    let changed = false;
+    const kept = [];
+    for (const h of hosts) {
+      if (h.credentialSource === "account") {
+        changed = true;
+        continue;
+      }
+      if (h.accountDeviceId || h.accountUserId || h.shareFingerprint) {
+        const copy = { ...h };
+        delete copy.accountDeviceId;
+        delete copy.accountUserId;
+        delete copy.shareFingerprint;
+        kept.push(copy);
+        changed = true;
+      } else {
+        kept.push(h);
+      }
+    }
+    if (changed) {
+      saveHosts(kept);
+    }
+  }
+
   async _signOutAccount() {
     this._cancelAccountPairing();
     this._cancelAccountLogin();
+    this._clearAccountCachedCredentials();
     this.accountDevices = [];
     this.accountDevicesLoadedOnce = false;
     this.accountDevicesLoading = false;
@@ -8765,16 +8832,7 @@ export class ShellApp {
     if (this.pairingDeviceId === dev.deviceId) return;
 
     const kind = classifyAccountDevice(dev);
-    if (kind === "offline") {
-      this.accountNotice = {
-        tone: "info",
-        text: t("acctOfflineNotice", { name: dev.name || dev.deviceId }),
-      };
-      this.render();
-      return;
-    }
-
-    if (kind !== "relay") {
+    if (kind === "unavailable") {
       this.accountNotice = {
         tone: "warn",
         text: t("acctLanOnlyNotice", { name: dev.name || dev.deviceId }),
@@ -8783,13 +8841,30 @@ export class ShellApp {
       return;
     }
 
+    const currentUserId = this.accountClient.getSession()?.user?.id || "";
     const { host: savedMatch, fingerprintMatch } = findMatchingSavedHostForDevice(
       loadSavedHosts(),
       dev,
+      currentUserId,
     );
     if (savedMatch && fingerprintMatch) {
       this.accountNotice = null;
       this.connect(savedMatch);
+      return;
+    }
+
+    const cachedDirect = this._directCredsCache?.get?.(dev.deviceId);
+    if (
+      kind === "direct" &&
+      cachedDirect &&
+      cachedDirect.userId === currentUserId &&
+      (!dev.shareFingerprint || cachedDirect.shareFingerprint === dev.shareFingerprint)
+    ) {
+      this.accountNotice = null;
+      const targetOrigin = cachedDirect.origin.replace(/\/+$/, "");
+      if (typeof window !== "undefined" && window.location) {
+        window.location.href = `${targetOrigin}/#token=${encodeURIComponent(cachedDirect.token)}`;
+      }
       return;
     }
 
@@ -8801,39 +8876,48 @@ export class ShellApp {
     this.render();
 
     try {
-      const { payload } = await this.accountClient.pairAndGetRelayProfile(dev, {
+      const { payload } = await this.accountClient.connectDeviceDirect(dev, {
         signal: abortCtrl.signal,
       });
       if (this._pairingAbort !== abortCtrl) return;
       this._pairingAbort = null;
       this.pairingDeviceId = "";
 
-      if (!payload.relayV2) {
-        this.accountNotice = {
-          tone: "warn",
-          text: t("acctLanOnlyNotice", { name: payload.name || dev.name || dev.deviceId }),
-        };
-        this.render();
+      if (payload.relayV2) {
+        const relayUrl = payload.relayV2.relayUrl;
+        const trustDomain =
+          payload.relayV2.trustDomain ||
+          (isOfficialRelayUrl(relayUrl) ? "official" : "self-hosted");
+        const saved = upsertHost({
+          relayUrl,
+          hostId: payload.relayV2.hostId,
+          key: payload.token,
+          pin: payload.relayV2.pin || "",
+          label: payload.name || dev.name || "",
+          platform: normalizeRemotePlatform(dev.platform),
+          trustDomain,
+          credentialSource: "account",
+          accountDeviceId: dev.deviceId,
+          accountUserId: currentUserId,
+          shareFingerprint: dev.shareFingerprint || "",
+          lastAppVersion: dev.appVersion || "",
+          clearFallbackKeys: true,
+        });
+        this.connect(saved);
         return;
       }
 
-      const relayUrl = payload.relayV2.relayUrl;
-      const trustDomain =
-        payload.relayV2.trustDomain || (isOfficialRelayUrl(relayUrl) ? "official" : "self-hosted");
-      const saved = upsertHost({
-        relayUrl,
-        hostId: payload.relayV2.hostId,
-        key: payload.token,
-        pin: payload.relayV2.pin || "",
-        label: payload.name || dev.name || "",
-        platform: normalizeRemotePlatform(dev.platform),
-        trustDomain,
-        accountDeviceId: dev.deviceId,
+      if (!this._directCredsCache) this._directCredsCache = new Map();
+      this._directCredsCache.set(dev.deviceId, {
+        userId: currentUserId,
+        origin: payload.origin,
+        token: payload.token,
         shareFingerprint: dev.shareFingerprint || "",
-        lastAppVersion: dev.appVersion || "",
-        clearFallbackKeys: true,
       });
-      this.connect(saved);
+      const targetOrigin = payload.origin.replace(/\/+$/, "");
+      if (typeof window !== "undefined" && window.location) {
+        window.location.href = `${targetOrigin}/#token=${encodeURIComponent(payload.token)}`;
+      }
     } catch (err) {
       if (this._pairingAbort !== abortCtrl) return;
       this._pairingAbort = null;
@@ -8842,19 +8926,26 @@ export class ShellApp {
         this.render();
         return;
       }
+      const devName = dev.name || dev.deviceId;
       if (err?.code === "SESSION_EXPIRED" || err?.code === "ACCOUNT_DISABLED") {
+        this._clearAccountCachedCredentials();
         this.accountDevices = [];
         this.accountDevicesLoadedOnce = false;
         this.accountNotice = { tone: "warn", text: t("acctSessionExpired") };
       } else if (err?.code === "PAIR_REJECTED") {
-        this.accountNotice = { tone: "warn", text: t("acctPairDenied") };
-      } else if (err?.code === "PAIR_TIMEOUT" || err?.code === "PAIR_EXPIRED") {
-        this.accountNotice = {
-          tone: "warn",
-          text: t("acctPairTimeout", { name: dev.name || dev.deviceId }),
-        };
+        this.accountNotice = { tone: "warn", text: t("acctPairDenied", { name: devName }) };
+      } else if (err?.code === "HOST_KEY_MISSING") {
+        this.accountNotice = { tone: "warn", text: t("acctHostKeyMissing", { name: devName }) };
+      } else if (err?.code === "HOST_SIGNATURE_INVALID") {
+        this.accountNotice = { tone: "error", text: t("acctSigInvalid", { name: devName }) };
+      } else if (
+        err?.code === "HOST_UNREACHABLE" ||
+        err?.code === "PAIR_TIMEOUT" ||
+        err?.code === "PAIR_EXPIRED"
+      ) {
+        this.accountNotice = { tone: "warn", text: t("acctOfflineNotice", { name: devName }) };
       } else {
-        this.accountNotice = { tone: "error", text: t("acctPairFailed") };
+        this.accountNotice = { tone: "error", text: t("acctPairFailed", { name: devName }) };
       }
       this.render();
     }
@@ -8974,19 +9065,20 @@ export class ShellApp {
             ? t("acctPlatformLinux")
             : t("acctPlatformOther");
     const isPairing = this.pairingDeviceId === dev.deviceId;
-    const isOnline = Boolean(dev.online);
-    const { fingerprintMatch } = findMatchingSavedHostForDevice(savedHosts, dev);
+    const currentUserId = this.accountClient.getSession()?.user?.id || "";
+    const { fingerprintMatch } = findMatchingSavedHostForDevice(savedHosts, dev, currentUserId);
 
-    const statusText =
+    const routeLabel =
       kind === "relay"
-        ? t("acctBadgeRelay")
-        : kind === "lan-only"
+        ? dev.relayUrl && !isOfficialRelayUrl(dev.relayUrl)
+          ? `${t("selfHostedBadge")} · ${formatRelayHost(dev.relayUrl)}`
+          : t("acctBadgeRelay")
+        : kind === "direct"
           ? t("acctBadgeLan")
-          : dev.lastSeenAt
-            ? formatRelativeTime(dev.lastSeenAt)
-            : t("acctBadgeOffline");
+          : "";
 
-    const metaParts = [platformLabel, statusText].filter(Boolean);
+    const metaParts = [platformLabel, routeLabel].filter(Boolean);
+    const connectable = kind === "relay" || kind === "direct";
 
     const actionHtml = isPairing
       ? `
@@ -8996,15 +9088,14 @@ export class ShellApp {
         </span>
         <button type="button" class="acct-cancel-pair" data-action="acct-cancel-pair" aria-label="${escapeAttr(t("btnCancel"))}">${CLOSE_SM_SVG}</button>
       `
-      : kind === "relay"
+      : connectable
         ? `<span class="acct-row-arrow${fingerprintMatch ? " is-cached" : ""}" aria-hidden="true">${ARROW_RIGHT_SVG}</span>`
         : "";
 
     return `
-      <div class="acct-dev-row acct-dev-row--${kind}${isPairing ? " is-pairing" : ""}" role="listitem" tabindex="0" data-acct-device="${escapeAttr(dev.deviceId)}">
+      <div class="acct-dev-row acct-dev-row--${connectable ? "relay" : "lan-only"}${isPairing ? " is-pairing" : ""}" role="listitem" tabindex="0" data-acct-device="${escapeAttr(dev.deviceId)}">
         <span class="acct-dev-os-wrap">
           <span class="acct-dev-os" aria-hidden="true">${osIconSvg(platform)}</span>
-          <span class="acct-presence-dot acct-presence-dot--${isOnline ? "online" : "offline"}" aria-hidden="true"></span>
         </span>
         <span class="acct-dev-main">
           <span class="acct-dev-name">${escapeHtml(dev.name || dev.deviceId)}</span>
@@ -9024,16 +9115,14 @@ export class ShellApp {
       : `<span class="acct-avatar-fallback" aria-hidden="true">${escapeHtml(initial)}</span>`;
     const noticeHtml = this._renderAccountNotice();
 
-    const onlineDevices = this.accountDevices.filter((d) => Boolean(d.online));
-    const offlineDevices = this.accountDevices.filter((d) => !d.online);
+    const accountDevices = this.accountDevices;
     const localOnlyHosts = hosts.filter(
       (host) =>
-        !this.accountDevices.some((dev) =>
-          Boolean(findMatchingSavedHostForDevice([host], dev).host),
+        !accountDevices.some((dev) =>
+          Boolean(findMatchingSavedHostForDevice([host], dev, user.id).host),
         ),
     );
-    const hasAnyComputer =
-      onlineDevices.length > 0 || offlineDevices.length > 0 || localOnlyHosts.length > 0;
+    const hasAnyComputer = accountDevices.length > 0 || localOnlyHosts.length > 0;
 
     const accountBarHtml = `
       <section class="ob-glass ob-account-bar" aria-label="${escapeAttr(t("acctDevicesTitle"))}">
@@ -9098,13 +9187,13 @@ export class ShellApp {
       };
 
       const sections = [];
-      if (onlineDevices.length > 0) {
+      if (accountDevices.length > 0) {
         sections.push(`
           <div class="ob-section">
-            ${renderSectionHeader(t("obSectionOnline"), onlineDevices.length)}
+            ${renderSectionHeader(t("acctDevicesTitle"), accountDevices.length)}
             <section class="ob-glass ob-group-card">
               <div class="acct-dev-list" role="list">
-                ${onlineDevices.map((dev) => this._renderAccountDeviceRow(dev, hosts)).join("")}
+                ${accountDevices.map((dev) => this._renderAccountDeviceRow(dev, hosts)).join("")}
               </div>
             </section>
           </div>
@@ -9210,19 +9299,6 @@ export class ShellApp {
               <div class="acct-dev-list" role="list">${localRows}</div>
             </section>
             ${clearAllHtml ? `<div class="ob-section-foot">${clearAllHtml}</div>` : ""}
-          </div>
-        `);
-      }
-
-      if (offlineDevices.length > 0) {
-        sections.push(`
-          <div class="ob-section">
-            ${renderSectionHeader(t("obSectionOffline"), offlineDevices.length)}
-            <section class="ob-glass ob-group-card">
-              <div class="acct-dev-list" role="list">
-                ${offlineDevices.map((dev) => this._renderAccountDeviceRow(dev, hosts)).join("")}
-              </div>
-            </section>
           </div>
         `);
       }

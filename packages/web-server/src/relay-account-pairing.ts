@@ -658,7 +658,19 @@ export async function executeRelayAccountPairInitiator(params: {
     };
   }
 
-  const toDeviceId = pairRes.data.toDeviceId || params.targetDeviceId;
+  const reportedToDeviceId = pairRes.data.toDeviceId?.trim() || "";
+  const expectStrictDeviceId =
+    params.targetDeviceId.length > 0 && params.targetDeviceId !== params.targetHostId;
+  if (expectStrictDeviceId && reportedToDeviceId && reportedToDeviceId !== params.targetDeviceId) {
+    return {
+      kind: "failed",
+      code: "device_id_mismatch",
+      error: "Relay pairing response deviceId does not match target device",
+    };
+  }
+  const toDeviceId = expectStrictDeviceId
+    ? params.targetDeviceId
+    : reportedToDeviceId || params.targetDeviceId;
   const keys = await derivePairSessionKeys({
     ownPrivateKey: privateKey,
     peerPublicKeyBase64Url: pairRes.data.toPublicKey,

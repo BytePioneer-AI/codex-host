@@ -14,7 +14,7 @@ import { DesktopRequestQueue } from "../src/desktop-request-queue.js";
 import { NativeThreadIdleRelease } from "../src/native-thread-idle-release.js";
 import { ClientChannelEvents } from "../src/client-channel-events.js";
 import { officialCodexModelRef } from "../src/official-codex-model-ref.js";
-import { appendUiCardsDeveloperInstructions } from "../src/ui-cards-prompt.js";
+import { formatHostSkillsPrompt } from "../src/host-skills-prompt.js";
 import {
   createFixture,
   startPiThread,
@@ -257,7 +257,9 @@ it("routes official and external fork, metadata, queue, configuration, command, 
   const calls = request.mock.calls.length;
   expect(await host.handleClientRequest("turn/start", queuedInput)).toEqual(acceptedQueue);
   expect(request).toHaveBeenCalledTimes(calls);
-  const expectedDeveloperInstructions = appendUiCardsDeveloperInstructions(undefined, {
+  const expectedDeveloperInstructions = formatHostSkillsPrompt({
+    uiCards: true,
+    sidebarBrowser: true,
     environment: { HOME: home, USERPROFILE: home },
   });
   await host.handleClientRequest("thread/start", {

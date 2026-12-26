@@ -33,7 +33,10 @@ const OAUTH_STATE_TTL_SEC = 600;
 const WEB_SESSION_AUD = "codexhost-web-session";
 const OAUTH_STATE_AUD = "codexhost-oauth-state";
 
-export async function createSessionCookieHeader(userId, { env, keyInfo, nowMs, isHttps }) {
+export async function createSessionCookieHeader(
+  userId,
+  { env, keyInfo, nowMs, isHttps, webSessionVersion = 0 },
+) {
   const iat = Math.floor(nowMs / 1000);
   const issuer = (env.ACCOUNT_ISSUER || "https://account.chost.dev").trim();
   const jwt = await signEd25519Jwt(
@@ -41,6 +44,7 @@ export async function createSessionCookieHeader(userId, { env, keyInfo, nowMs, i
       iss: issuer,
       aud: WEB_SESSION_AUD,
       sub: userId,
+      sv: Number(webSessionVersion ?? 0),
       iat,
       exp: iat + SESSION_TTL_SEC,
     },
@@ -80,6 +84,8 @@ export async function readWebSessionState(request, { env, db, keyInfo, nowMs }) 
 
   const user = await getUserWithProviders(db, claims.sub);
   if (!user) return null;
+  const tokenSv = typeof claims.sv === "number" && Number.isInteger(claims.sv) ? claims.sv : 0;
+  if (tokenSv !== Number(user.webSessionVersion ?? 0)) return null;
 
   const csrfToken = (await sha256Hex(`csrf:${raw}`)).slice(0, 32);
   if (isUserDisabled(user)) {
@@ -311,7 +317,13 @@ export async function handleOAuthCallback(provider, ctx) {
     return resp;
   }
 
-  const sessionCookie = await createSessionCookieHeader(userId, { env, keyInfo, nowMs, isHttps });
+  const sessionCookie = await createSessionCookieHeader(userId, {
+    env,
+    keyInfo,
+    nowMs,
+    isHttps,
+    webSessionVersion: user?.webSessionVersion ?? 0,
+  });
   const nextPath = sanitizeNextPath(stateClaims.next, "/account");
 
   return redirectResponse(nextPath, [
@@ -396,7 +408,13 @@ export async function handleDevLogin(ctx) {
     return resp;
   }
 
-  const sessionCookie = await createSessionCookieHeader(userId, { env, keyInfo, nowMs, isHttps });
+  const sessionCookie = await createSessionCookieHeader(userId, {
+    env,
+    keyInfo,
+    nowMs,
+    isHttps,
+    webSessionVersion: user?.webSessionVersion ?? 0,
+  });
 
   if (wantsJson) {
     return jsonResponse(

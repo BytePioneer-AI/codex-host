@@ -56,6 +56,11 @@ import {
   routeScheduleCliRequest,
 } from "./schedule-cli.js";
 import {
+  SIDEBAR_BROWSER_CONTROL_ROUTE,
+  SidebarBrowserBridgeClientError,
+  routeSidebarBrowserControlRequest,
+} from "./sidebar-browser-bridge-client.js";
+import {
   isUiCardsControlPostRoute,
   parseUiCardsGetRoute,
   routeUiCardsGetRequest,
@@ -76,7 +81,7 @@ const MAX_REQUEST_BYTES = 2 * 1024 * 1024;
 export function errorBody(error: unknown): {
   error: { code: string; message: string; details?: unknown };
 } {
-  if (error instanceof DelegationControlError) {
+  if (error instanceof DelegationControlError || error instanceof SidebarBrowserBridgeClientError) {
     return {
       error: {
         code: error.code,
@@ -302,6 +307,14 @@ export async function routeDelegationRequest(
   signal?: AbortSignal,
 ): Promise<unknown> {
   switch (route) {
+    case SIDEBAR_BROWSER_CONTROL_ROUTE:
+      return routeSidebarBrowserControlRequest({
+        api: handlers.api.sidebarBrowser,
+        body,
+        callerAuth,
+        environment: handlers.environment,
+        signal,
+      });
     case GROUP_CLI_LIST:
     case GROUP_CLI_CREATE:
     case GROUP_CLI_DELETE:
@@ -637,11 +650,12 @@ export async function startDelegationControlServer(input: {
     })()
       .catch((error) => {
         if (!response.writableEnded && !response.destroyed) {
-          writeJson(
-            response,
-            error instanceof DelegationControlError ? 400 : 500,
-            errorBody(error),
-          );
+          const status =
+            error instanceof DelegationControlError ||
+            error instanceof SidebarBrowserBridgeClientError
+              ? 400
+              : 500;
+          writeJson(response, status, errorBody(error));
         }
       })
       .finally(() => {

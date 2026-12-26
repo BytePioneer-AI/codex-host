@@ -310,7 +310,7 @@ interface PendingSteer {
  */
 export class ExternalTurnSteering<Thread extends SteeringThread = SteeringThread> {
   readonly #pending = new Map<string, PendingSteer>();
-  /** Turns the user stopped while a presented steer was waiting for its natural end. */
+  /** A user Stop applies to every pending steer for the same Turn. */
   readonly #interruptedTurns = new Set<string>();
   readonly #receipts = new Map<
     string,
@@ -448,19 +448,19 @@ export class ExternalTurnSteering<Thread extends SteeringThread = SteeringThread
         text: input.text,
         ...(input.clientUserMessageId ? { clientUserMessageId: input.clientUserMessageId } : {}),
       }).then((admitted) => ({ ...admitted, delivery: "activeTurn" as const }));
-      if (input.delivery === "activeTurn") {
-        // The Renderer already presented this input as a steer. If the native side refused it,
-        // stopping the Turn would be the very interruption the user avoided; wait for that Turn
-        // to end on its own and start the input as the next one. A canonical queue entry owns its
-        // own replay, so a queued submission keeps refusing and lets that queue advance instead.
-        return native.catch(async (error: unknown) => {
-          if (!(error instanceof ExternalSteerNotTakenError)) throw error;
-          if (beforeQueueAdvance) throw error;
-          return this.#startAfterNaturalEnd(thread, input, start, beforeQueueAdvance);
-        });
-      }
       return native.catch(async (error: unknown) => {
         if (!(error instanceof ExternalSteerNotTakenError)) throw error;
+        if (this.wasInterrupted(thread.id, input.expectedTurnId))
+          throw new ExternalSteerError(
+            -32074,
+            "External steering target was stopped before the input could start",
+            true,
+          );
+        if (input.delivery === "activeTurn") {
+          // A presented steer waits for natural completion. A queued submission owns its replay.
+          if (beforeQueueAdvance) throw error;
+          return this.#startAfterNaturalEnd(thread, input, start, beforeQueueAdvance);
+        }
         if (thread.running || thread.activeTurnId) return admit("newTurn");
         if (input.strictTarget)
           throw new ExternalSteerError(
@@ -531,12 +531,6 @@ export class ExternalTurnSteering<Thread extends SteeringThread = SteeringThread
   ): Promise<ExternalSteerStarted> {
     if (input.strictTarget)
       throw new ExternalSteerError(-32074, "External steering target is no longer active", true);
-    if (this.#interruptedTurns.delete(`${thread.id}\u0000${input.expectedTurnId}`))
-      throw new ExternalSteerError(
-        -32074,
-        "External steering target was stopped before the presented input could start",
-        true,
-      );
     let failureReason: Error | null = null;
     const assertActive = (): void => {
       if (failureReason) throw failureReason;

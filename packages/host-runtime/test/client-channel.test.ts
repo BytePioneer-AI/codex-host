@@ -39,7 +39,7 @@ import { routeDelegationRequest } from "../src/delegation-control-server.js";
 import { DelegationControlRegistry } from "../src/delegation-control-registry.js";
 import { ClientCommandReceipts } from "../src/client-command-receipts.js";
 import { startClientChannelServer } from "../src/client-channel-server.js";
-import { formatUiCardsFirstTurnPrompt } from "../src/ui-cards-prompt.js";
+import { formatHostSkillsPrompt } from "../src/host-skills-prompt.js";
 import { compactClientSnapshot } from "../src/client-snapshot-compaction.js";
 import type { ExternalHistoryPage } from "../src/external-thread-history.js";
 import { PINNED_THREAD_SECTION_ID } from "../src/external-thread-pins.js";
@@ -2271,9 +2271,13 @@ describe("bounded invalidation recovery", () => {
     const snapshot = await session.readSnapshot();
     expect(snapshot.ok).toBe(true);
     if (snapshot.ok) {
-      const uiHint = formatUiCardsFirstTurnPrompt({ dataDirectory: fixture.mappingStoreDirectory });
+      const skillsHint = formatHostSkillsPrompt({
+        uiCards: true,
+        sidebarBrowser: true,
+        dataDirectory: fixture.mappingStoreDirectory,
+      });
       expect(snapshot.value.turns[0]?.input[0]?.text).toBe(
-        `<side_chat_context>note</side_chat_context>\n\n${uiHint}\n\nHello`,
+        `<side_chat_context>note</side_chat_context>\n\n${skillsHint}\n\nHello`,
       );
     }
 

@@ -1,4 +1,4 @@
-/** Full-window viewing of a passive Mermaid image with bounded PNG export. */
+/** Shared Mermaid zoom and pan, with bounded PNG export in fullscreen. */
 import { useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { Modal } from "../Modal.tsx";
@@ -31,14 +31,9 @@ export function DiagramViewer({
   readonly labels: DiagramViewerLabels;
   readonly onClose: () => void;
 }): ReactNode {
-  const viewport = useRef<HTMLDivElement>(null);
+  const zoom = useDiagramZoom(image, 24);
   const mounted = useRef(true);
-  const drag = useRef<{ x: number; y: number; left: number; top: number } | undefined>(undefined);
-  const [fit, setFit] = useState(1);
-  const [zoom, setZoom] = useState<number | null>(null);
   const [download, setDownload] = useState<"idle" | "busy" | "failed">("idle");
-  const scale = zoom ?? fit;
-  const minimum = Math.min(0.1, fit);
 
   useLayoutEffect(() => {
     mounted.current = true;
@@ -46,22 +41,6 @@ export function DiagramViewer({
       mounted.current = false;
     };
   }, []);
-
-  useLayoutEffect(() => {
-    const element = viewport.current;
-    if (element === null) return;
-    const observer = new ResizeObserver(() => {
-      setFit(
-        Math.min(
-          1,
-          Math.max(1, element.clientWidth - 48) / image.width,
-          Math.max(1, element.clientHeight - 48) / image.height,
-        ),
-      );
-    });
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, [image]);
 
   const save = async (): Promise<void> => {
     setDownload("busy");
@@ -92,22 +71,22 @@ export function DiagramViewer({
             type="button"
             aria-label={labels.zoomOut}
             title={labels.zoomOut}
-            disabled={scale <= minimum}
-            onClick={() => setZoom(Math.max(minimum, scale / 1.25))}
+            disabled={zoom.atMin}
+            onClick={zoom.zoomOut}
           >
             −
           </button>
-          <output className={css.scale}>{Math.round(scale * 100)}%</output>
+          <output className={css.scale}>{Math.round(zoom.scale * 100)}%</output>
           <button
             type="button"
             aria-label={labels.zoomIn}
             title={labels.zoomIn}
-            disabled={scale >= 4}
-            onClick={() => setZoom(Math.min(4, scale * 1.25))}
+            disabled={zoom.atMax}
+            onClick={zoom.zoomIn}
           >
             +
           </button>
-          <button type="button" onClick={() => setZoom(null)}>
+          <button type="button" onClick={zoom.fit}>
             {labels.fit}
           </button>
           <button type="button" disabled={download === "busy"} onClick={() => void save()}>
@@ -124,54 +103,136 @@ export function DiagramViewer({
           {labels.downloadFailed}
         </div>
       )}
-      <div
-        ref={viewport}
-        className={css.viewport}
-        tabIndex={0}
-        role="region"
-        aria-label={title}
-        onPointerDown={(event) => {
-          if (event.pointerType !== "mouse" || event.button !== 0) return;
-          const element = event.currentTarget;
-          const bounds = element.getBoundingClientRect();
-          const x = event.clientX - bounds.left - element.clientLeft;
-          const y = event.clientY - bounds.top - element.clientTop;
-          // Leave scrollbar tracks, thumbs, and borders to the browser.
-          if (x < 0 || y < 0 || x >= element.clientWidth || y >= element.clientHeight) return;
-          drag.current = {
-            x: event.clientX,
-            y: event.clientY,
-            left: element.scrollLeft,
-            top: element.scrollTop,
-          };
-          element.setPointerCapture(event.pointerId);
-          element.dataset.dragging = "true";
-          event.preventDefault();
-        }}
-        onPointerMove={(event) => {
-          if (drag.current === undefined) return;
-          event.currentTarget.scrollLeft = drag.current.left + drag.current.x - event.clientX;
-          event.currentTarget.scrollTop = drag.current.top + drag.current.y - event.clientY;
-        }}
-        onPointerUp={(event) => {
-          if (event.currentTarget.hasPointerCapture(event.pointerId))
-            event.currentTarget.releasePointerCapture(event.pointerId);
-        }}
-        onLostPointerCapture={(event) => {
-          drag.current = undefined;
-          delete event.currentTarget.dataset.dragging;
-        }}
-      >
-        <div className={css.surface}>
-          <img
-            src={image.src}
-            alt={title}
-            draggable={false}
-            className={css.image}
-            style={{ width: image.width * scale, height: image.height * scale }}
-          />
-        </div>
-      </div>
+      <DiagramViewport image={image} title={title} zoom={zoom} />
     </Modal>
+  );
+}
+
+/** The card and fullscreen viewer each keep their own zoom and scroll position. */
+export function useDiagramZoom(image: MermaidImage, padding: number) {
+  const viewport = useRef<HTMLDivElement>(null);
+  const [availableScale, setAvailableScale] = useState(1);
+  const [zoom, setZoom] = useState<number | null>(null);
+  const fit = Math.min(1, availableScale);
+  const scale = zoom ?? fit;
+  const minimum = Math.min(0.1, fit);
+  const center = useRef<{ x: number; y: number } | null>(null);
+
+  useLayoutEffect(() => {
+    const element = viewport.current;
+    if (!element) return;
+    const measure = () => {
+      setAvailableScale(
+        Math.min(
+          Math.max(1, element.clientWidth - 2 * padding) / image.width,
+          Math.max(1, element.clientHeight - 2 * padding) / image.height,
+        ),
+      );
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [image, padding]);
+
+  // Keep the point under the center in view, even when only one axis overflows.
+  function step(next: number): void {
+    const element = viewport.current;
+    if (!element || next === scale) return;
+    center.current = {
+      x: (element.scrollLeft - (element.scrollWidth - element.clientWidth) / 2) / scale,
+      y: (element.scrollTop - (element.scrollHeight - element.clientHeight) / 2) / scale,
+    };
+    setZoom(next);
+  }
+
+  useLayoutEffect(() => {
+    const element = viewport.current;
+    if (!element || !center.current) return;
+    element.scrollLeft = (element.scrollWidth - element.clientWidth) / 2 + center.current.x * scale;
+    element.scrollTop =
+      (element.scrollHeight - element.clientHeight) / 2 + center.current.y * scale;
+    center.current = null;
+  }, [scale]);
+
+  return {
+    viewport,
+    scale,
+    padding,
+    canPan: scale > availableScale,
+    atMin: scale <= minimum,
+    atMax: scale >= 4,
+    zoomOut: () => step(Math.max(minimum, scale / 1.25)),
+    zoomIn: () => step(Math.min(4, scale * 1.25)),
+    fit: () => setZoom(null),
+  };
+}
+
+export function DiagramViewport({
+  image,
+  title,
+  zoom,
+  className = css.fullscreen,
+  onError,
+}: {
+  readonly image: MermaidImage;
+  readonly title: string;
+  readonly zoom: ReturnType<typeof useDiagramZoom>;
+  readonly className?: string;
+  readonly onError?: () => void;
+}): ReactNode {
+  const drag = useRef<{ x: number; y: number; left: number; top: number } | undefined>(undefined);
+  const { viewport, scale, padding } = zoom;
+  return (
+    <div
+      ref={viewport}
+      className={`${css.viewport} ${className}`}
+      data-pannable={zoom.canPan || undefined}
+      tabIndex={0}
+      role="region"
+      aria-label={title}
+      onPointerDown={(event) => {
+        if (!zoom.canPan || event.pointerType !== "mouse" || event.button !== 0) return;
+        const element = event.currentTarget;
+        const bounds = element.getBoundingClientRect();
+        const x = event.clientX - bounds.left - element.clientLeft;
+        const y = event.clientY - bounds.top - element.clientTop;
+        // Leave scrollbar tracks, thumbs, and borders to the browser.
+        if (x < 0 || y < 0 || x >= element.clientWidth || y >= element.clientHeight) return;
+        drag.current = {
+          x: event.clientX,
+          y: event.clientY,
+          left: element.scrollLeft,
+          top: element.scrollTop,
+        };
+        element.setPointerCapture(event.pointerId);
+        element.dataset.dragging = "true";
+        event.preventDefault();
+      }}
+      onPointerMove={(event) => {
+        if (drag.current === undefined) return;
+        event.currentTarget.scrollLeft = drag.current.left + drag.current.x - event.clientX;
+        event.currentTarget.scrollTop = drag.current.top + drag.current.y - event.clientY;
+      }}
+      onPointerUp={(event) => {
+        if (event.currentTarget.hasPointerCapture(event.pointerId))
+          event.currentTarget.releasePointerCapture(event.pointerId);
+      }}
+      onLostPointerCapture={(event) => {
+        drag.current = undefined;
+        delete event.currentTarget.dataset.dragging;
+      }}
+    >
+      <div className={css.surface} style={{ padding }}>
+        <img
+          src={image.src}
+          alt={title}
+          onError={onError}
+          draggable={false}
+          className={css.image}
+          style={{ width: image.width * scale, height: image.height * scale }}
+        />
+      </div>
+    </div>
   );
 }

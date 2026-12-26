@@ -283,6 +283,18 @@ export class BrowserController implements HostObservable<BrowserControllerState>
     this.page.frame.dismiss?.();
   }
 
+  /** Commit an option index into the active streamed native `<select>` popup. */
+  selectOption(popupId: number, optionIndex: number): void {
+    if (this.disposed) return;
+    this.page.frame.selectOption?.(popupId, optionIndex);
+  }
+
+  /** Dismiss the active streamed native `<select>` popup without changing its value. */
+  dismissSelectPopup(popupId?: number): void {
+    if (this.disposed) return;
+    this.page.frame.dismissSelectPopup?.(popupId);
+  }
+
   /**
    * Apply the optional embedding-sandbox control; unsupported providers remain unchanged.
    * @param enabled - whether to enforce the provider's embedding sandbox.
@@ -394,6 +406,10 @@ export interface BrowserInjected {
   handback(tabId: TabId): void;
   /** @param tabId - owning tab dismissing user takeover or handoff without waking the Agent. */
   dismiss(tabId: TabId): void;
+  /** @param tabId - owning tab committing a choice to its active `<select>` popup. */
+  selectOption(tabId: TabId, popupId: number, optionIndex: number): void;
+  /** @param tabId - owning tab dismissing its active `<select>` popup. */
+  dismissSelectPopup(tabId: TabId, popupId?: number): void;
 }
 
 /**
@@ -494,6 +510,12 @@ export function createBrowserControllers(
     },
     dismiss: (id) => {
       controller(id)?.dismiss();
+    },
+    selectOption: (id, popupId, optionIndex) => {
+      controller(id)?.selectOption(popupId, optionIndex);
+    },
+    dismissSelectPopup: (id, popupId) => {
+      controller(id)?.dismissSelectPopup(popupId);
     },
   };
 }

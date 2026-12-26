@@ -1,4 +1,6 @@
 import type { CDPSession, Page } from "playwright-core";
+import type { JsonValue } from "@codexhost/shared-contracts";
+import type { SidebarBrowserClientMessage } from "@codexhost/shared-contracts/sidebar-browser";
 
 export const DEFAULT_HIDDEN_FREEZE_DELAY_MS = 5_000;
 
@@ -192,15 +194,32 @@ export async function releaseAllViewersHeldInput(
   for (const button of buttons) await page.mouse.up({ button }).catch(() => undefined);
 }
 
+export type SidebarBrowserHeldInputRelease =
+  | { readonly kind: "key"; readonly key: string }
+  | { readonly kind: "mouse"; readonly button: "left" | "middle" | "right" };
+
+/** Match an incoming key/mouse release against input currently held by this viewer. */
+export function matchHeldInputRelease(
+  viewer: SidebarBrowserViewerInput,
+  message: SidebarBrowserClientMessage,
+): SidebarBrowserHeldInputRelease | null {
+  if (message.type === "key" && message.action === "up" && viewer.heldKeys.has(message.key)) {
+    return { kind: "key", key: message.key };
+  }
+  if (message.type === "mouse" && message.action === "up") {
+    const button = message.button === "none" ? "left" : message.button;
+    return viewer.heldButtons.has(button) ? { kind: "mouse", button } : null;
+  }
+  return null;
+}
+
 /** Release one held key or button for a viewer while driving, without moving the pointer. */
 export async function releaseMatchingViewerInput(
   page: Page | undefined,
   isCurrentPage: () => boolean,
   viewer: SidebarBrowserViewerInput,
   viewers: readonly SidebarBrowserViewerInput[],
-  release:
-    | { readonly kind: "key"; readonly key: string }
-    | { readonly kind: "mouse"; readonly button: "left" | "middle" | "right" },
+  release: SidebarBrowserHeldInputRelease,
 ): Promise<void> {
   if (page === undefined || page.isClosed() || !isCurrentPage()) return;
   if (release.kind === "key") {
@@ -236,33 +255,16 @@ export async function releaseDisconnectedViewerInput(
   }
 }
 
-/** Extract a held key/button release matching an incoming viewer message while driving. */
-export function matchHeldViewerInputRelease(
-  viewer: SidebarBrowserViewerInput,
-  message: {
-    readonly type: string;
-    readonly action?: string;
-    readonly key?: string;
-    readonly button?: string;
-  },
-):
-  | { readonly kind: "key"; readonly key: string }
-  | { readonly kind: "mouse"; readonly button: "left" | "middle" | "right" }
-  | null {
-  if (
-    message.type === "key" &&
-    message.action === "up" &&
-    typeof message.key === "string" &&
-    viewer.heldKeys.has(message.key)
-  ) {
-    return { kind: "key", key: message.key };
+/** Coerce an arbitrary sandbox return value into a JSON-safe value. */
+export function toSandboxJsonValue(value: unknown): JsonValue {
+  if (value === undefined || value === null) return null;
+  if (typeof value === "string" || typeof value === "boolean") return value;
+  if (typeof value === "number") return Number.isFinite(value) ? value : String(value);
+  try {
+    return JSON.parse(JSON.stringify(value)) as JsonValue;
+  } catch {
+    return String(value);
   }
-  if (message.type === "mouse" && message.action === "up") {
-    const button =
-      message.button === "middle" || message.button === "right" ? message.button : "left";
-    if (viewer.heldButtons.has(button)) return { kind: "mouse", button };
-  }
-  return null;
 }
 
 /** Release keys and mouse buttons held by the Agent on takeover or handoff. */

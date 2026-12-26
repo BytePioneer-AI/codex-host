@@ -1,7 +1,12 @@
 /** Common browser chrome; a presentation adapter attaches the page inside its content container. */
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent, ReactNode } from "react";
-import { Globe02Icon, Key01Icon } from "@hugeicons/core-free-icons";
+import {
+  ArrowExpand01Icon,
+  ArrowShrink01Icon,
+  Globe02Icon,
+  Key01Icon,
+} from "@hugeicons/core-free-icons";
 import {
   Button,
   IconChevronLeftOutlineRegular,
@@ -32,6 +37,7 @@ import {
 } from "../collab/collab-store.ts";
 import { getSidebarCookieImportBridge, type SidebarBrowserCookieOffer } from "../tauri/bridge.ts";
 import { BrowserAgentOverlay, BrowserDegradedControlBar } from "./BrowserAgentOverlay.tsx";
+import { BrowserSelectOverlay } from "./BrowserSelectOverlay.tsx";
 import { AddressBarSignInChip, BrowserEmptySignInOffer } from "./BrowserSignInChrome.tsx";
 import { CookieImportModal } from "./CookieImportModal.tsx";
 import { extractSiteFromUrl } from "./cookie-import-helpers.ts";
@@ -68,7 +74,12 @@ function SandboxPolicyIcon({ sandboxed }: { readonly sandboxed: boolean }): Reac
 export type BrowserBodyProps = PropsRuntime<"sidebar.right.pane.tab"> &
   PropsStore<BrowserStore> &
   PropsLocale<"sidebarBrowser"> &
-  InjectFace<BrowserInjected & { readonly collabStore?: SidebarBrowserCollabStore }>;
+  InjectFace<
+    BrowserInjected & {
+      readonly collabStore?: SidebarBrowserCollabStore;
+      readonly toggleFullscreen?: (element?: Element | null) => void;
+    }
+  >;
 
 /** Render provider-neutral navigation state and optional controls. */
 export function BrowserBody(props: BrowserBodyProps): ReactNode {
@@ -85,14 +96,17 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
     takeover,
     handback,
     dismiss,
+    selectOption,
+    dismissSelectPopup,
     collabStore,
+    toggleFullscreen,
     useBrowserState,
     useStore,
     useTabInfo,
     sessionId,
     t,
   } = props;
-  const { tab } = useTabInfo();
+  const { sidebar, panel, tab } = useTabInfo();
   useEffect(
     () =>
       tab.actions.bindCommands({
@@ -129,6 +143,7 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
   );
   const createdByAgentParam = useRef(navParams?.createdByAgent ?? saved?.createdByAgent);
   const viewportId = useId();
+  const contentRef = useRef<HTMLDivElement>(null);
   const [mountEpoch, setMountEpoch] = useState(0);
   const [cookieImportOpen, setCookieImportOpen] = useState(false);
   const [cookieModalOffer, setCookieModalOffer] = useState<SidebarBrowserCookieOffer | null>(null);
@@ -190,12 +205,23 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
       : undefined;
   const canOpenInCollabStream =
     frame.collabTab !== true && !isCollabParam.current && externalUrl !== undefined;
+  const isFullscreen = sidebar.fullscreen;
+  const canToggleFullscreen = toggleFullscreen !== undefined && panel.host !== "float";
+  const fullscreenLabel = t(isFullscreen ? "fullscreen.exit" : "fullscreen.enter");
   const submit = (event: FormEvent): void => {
     event.preventDefault();
     submitAddress(tab.id, draft);
   };
+  const isAgentDriving = frame.agentControl?.mode === "agent_driving";
+  const visibleSelectPopup = isAgentDriving ? undefined : frame.selectPopup;
   const handleKeyDownCapture = (event: KeyboardEvent<HTMLDivElement>): void => {
-    if (event.key === "Escape" && frame.agentControl?.mode === "agent_driving") {
+    if (event.key === "Escape" && visibleSelectPopup !== undefined) {
+      event.preventDefault();
+      event.stopPropagation();
+      dismissSelectPopup(tab.id, visibleSelectPopup.id);
+      return;
+    }
+    if (event.key === "Escape" && isAgentDriving) {
       event.preventDefault();
       event.stopPropagation();
       takeover(tab.id, "manual_button");
@@ -370,6 +396,27 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
             <SandboxPolicyIcon sandboxed={sandboxed} />
           </button>
         )}
+        {canToggleFullscreen && (
+          <Tooltip label={fullscreenLabel} side="bottom" delayMs={500}>
+            <button
+              type="button"
+              className={css.tool}
+              aria-label={fullscreenLabel}
+              aria-pressed={isFullscreen}
+              data-browser-fullscreen={isFullscreen ? "true" : "false"}
+              onClick={(event) => {
+                toggleFullscreen(event.currentTarget);
+              }}
+            >
+              <UiIcon
+                icon={isFullscreen ? ArrowShrink01Icon : ArrowExpand01Icon}
+                size={14}
+                strokeWidth={1.7}
+                aria-hidden="true"
+              />
+            </button>
+          </Tooltip>
+        )}
       </form>
       {!isStreamCarrier && (
         <BrowserDegradedControlBar
@@ -439,7 +486,7 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
           {t(`error.${failure}`)}
         </div>
       )}
-      <div className={css.content} aria-busy={frame.loading}>
+      <div ref={contentRef} className={css.content} aria-busy={frame.loading}>
         <div id={viewportId} className={css.viewport} aria-label={t("type.label")} />
         {isStreamCarrier && (
           <BrowserAgentOverlay
@@ -453,6 +500,20 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
             }}
             onDismiss={() => {
               dismiss(tab.id);
+            }}
+            t={t}
+          />
+        )}
+        {isStreamCarrier && visibleSelectPopup !== undefined && (
+          <BrowserSelectOverlay
+            popup={visibleSelectPopup}
+            streamMetrics={frame.streamMetrics}
+            containerRef={contentRef}
+            onSelect={(popupId, optionIndex) => {
+              selectOption(tab.id, popupId, optionIndex);
+            }}
+            onDismiss={(popupId) => {
+              dismissSelectPopup(tab.id, popupId);
             }}
             t={t}
           />

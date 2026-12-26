@@ -19,6 +19,7 @@
   <b><a href="#下载与安装">下载</a></b> &nbsp;·&nbsp;
   <a href="https://chost.dev">官网</a> &nbsp;·&nbsp;
   <a href="#常见问题">常见问题</a> &nbsp;·&nbsp;
+  <a href="https://t.me/codexhost_ai">Telegram 群</a> &nbsp;·&nbsp;
   <a href="#微信交流群">加入微信群</a> &nbsp;·&nbsp;
   <a href="../../README.md">English</a>
 </p>
@@ -27,6 +28,7 @@
   <a href="https://github.com/BytePioneer-AI/codex-host/releases"><img alt="release" src="https://img.shields.io/github/v/release/BytePioneer-AI/codex-host?label=release&style=flat-square&labelColor=262a30&color=0d9488" /></a>
   <a href="https://github.com/BytePioneer-AI/codex-host/releases"><img alt="downloads" src="https://img.shields.io/endpoint?url=https%3A%2F%2Fext-stats.chost.dev%2Fbadges%2Fdownloads.json&style=flat-square&labelColor=262a30" /></a>
   <a href="#下载与安装"><img alt="platform" src="https://img.shields.io/badge/platform-macOS%20%C2%B7%20Win%20%C2%B7%20Linux%20%C2%B7%20iOS%20%C2%B7%20Android-444c56?style=flat-square&labelColor=262a30" /></a>
+  <a href="https://t.me/codexhost_ai"><img alt="Telegram" src="https://img.shields.io/badge/Telegram-%40codexhost__ai-26A5E4?style=flat-square&logo=telegram&logoColor=white&labelColor=262a30" /></a>
   <a href="https://linux.do"><img alt="LINUX DO" src="../imgs/badge-linuxdo.svg" /></a>
 </p>
 
@@ -455,15 +457,16 @@ CodexHost 基于 LGPL-3.0 完全免费开源，不绑定账号也不转卖额度
 
 ---
 
+<a id="community"></a>
 <a id="微信交流群"></a>
 
-## 微信交流群
+## 交流社区与微信群
 
 <table align="center">
   <tr>
     <td>
-      <strong>微信交流群</strong><br />
-      <sub>扫码加入微信交流群，也可添加个人微信 <code>a28417416</code>（备注「CodexHost」）拉群，或直接提 <a href="https://github.com/BytePioneer-AI/codex-host/issues">GitHub Issue</a>：</sub>
+      <strong>交流社区</strong><br />
+      <sub>加入 <strong>Telegram 群</strong>：<a href="https://t.me/codexhost_ai">t.me/codexhost_ai</a>；或扫码加入微信交流群（如二维码过期或群满，也可添加个人微信 <code>a28417416</code>，备注「CodexHost」拉群），也可直接提 <a href="https://github.com/BytePioneer-AI/codex-host/issues">GitHub Issue</a>：</sub>
       <ul>
         <li><sub>安装配置、远程连机与多 Agent 使用交流</sub></li>
         <li><sub>新 Agent 适配需求、功能建议与开发讨论</sub></li>

@@ -19,6 +19,7 @@
   <b><a href="#download--install">Download</a></b> &nbsp;·&nbsp;
   <a href="https://chost.dev/en">Website</a> &nbsp;·&nbsp;
   <a href="#faq">FAQ</a> &nbsp;·&nbsp;
+  <a href="https://t.me/codexhost_ai">Telegram</a> &nbsp;·&nbsp;
   <a href="#微信交流群">加入微信群</a> &nbsp;·&nbsp;
   <a href="docs/project/README.zh-CN.md">简体中文</a>
 </p>
@@ -27,6 +28,7 @@
   <a href="https://github.com/BytePioneer-AI/codex-host/releases"><img alt="release" src="https://img.shields.io/github/v/release/BytePioneer-AI/codex-host?label=release&style=flat-square&labelColor=262a30&color=0d9488" /></a>
   <a href="https://github.com/BytePioneer-AI/codex-host/releases"><img alt="downloads" src="https://img.shields.io/endpoint?url=https%3A%2F%2Fext-stats.chost.dev%2Fbadges%2Fdownloads.json&style=flat-square&labelColor=262a30" /></a>
   <a href="#download--install"><img alt="platform" src="https://img.shields.io/badge/platform-macOS%20%C2%B7%20Win%20%C2%B7%20Linux%20%C2%B7%20iOS%20%C2%B7%20Android-444c56?style=flat-square&labelColor=262a30" /></a>
+  <a href="https://t.me/codexhost_ai"><img alt="Telegram" src="https://img.shields.io/badge/Telegram-%40codexhost__ai-26A5E4?style=flat-square&logo=telegram&logoColor=white&labelColor=262a30" /></a>
   <a href="https://linux.do"><img alt="LINUX DO" src="docs/imgs/badge-linuxdo.svg" /></a>
 </p>
 
@@ -453,11 +455,13 @@ Desktop apps for macOS, Windows, and Linux; responsive Web UI; plus native iOS (
 
 ---
 
+<a id="community"></a>
 <a id="微信交流群"></a>
 
-## 微信交流群
+## Community & 微信交流群
 
-- **微信交流群**：扫码加入微信交流群；也可添加个人微信 `a28417416`（备注「CodexHost」）拉你进群。
+- **Telegram**: Join our Telegram group at [@codexhost_ai](https://t.me/codexhost_ai) for live discussion, tips, and updates.
+- **微信交流群**：扫码加入微信交流群；如二维码过期或群满，也可添加个人微信 `a28417416`（备注「CodexHost」）拉你进群。
 - **GitHub**: Report bugs or request new agent adapters via [Issues](https://github.com/BytePioneer-AI/codex-host/issues), and share workflows or ideas in [Discussions](https://github.com/BytePioneer-AI/codex-host/discussions).
 
 <p align="center">

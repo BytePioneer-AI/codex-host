@@ -28,7 +28,7 @@ import { ThemePresenter } from "./theme-presenter.ts";
 // against; the frame components and the store factory are package-internal.
 export { LayoutController } from "./service.ts";
 export type { ILayout, MainPanelId, PanelInfo } from "./service.ts";
-export type { RightbarDefaultWidth } from "./stores.ts";
+export type { RightbarDefaultWidth, RightbarFocusPolicy } from "./stores.ts";
 
 /** Selector hook over root-scoped panel selection. */
 export type UsePanelInfo = SnapshotSelectorHook<PanelInfo>;

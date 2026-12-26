@@ -25,6 +25,7 @@ import { executeTolerantCheck } from "../src/sidebar-browser-checkable.ts";
 import { SidebarBrowserCollabController } from "../src/sidebar-browser-collab.ts";
 import { SidebarBrowserTabControlState } from "../src/sidebar-browser-control-state.ts";
 import { SidebarBrowserDialogManager } from "../src/sidebar-browser-dialog.ts";
+import { captureTabScreenshotViaCdp } from "../src/sidebar-browser-popup.ts";
 import {
   DEFAULT_SANDBOX_ACTION_TIMEOUT_MS,
   executeInBrowserSandbox,
@@ -1720,5 +1721,276 @@ describe("SidebarBrowser Wave 4A backend improvements", () => {
     } finally {
       await tab.close();
     }
+  });
+
+  it("filters wait.for=text by visibility only when waiting for visible state", async () => {
+    const events: string[] = [];
+    const createFakeLocator = (path: string) => ({
+      filter(opts?: { visible?: boolean }) {
+        return createFakeLocator(`${path}.filter(${JSON.stringify(opts)})`);
+      },
+      first() {
+        return createFakeLocator(`${path}.first()`);
+      },
+      async waitFor(opts?: { state?: string }) {
+        events.push(`${path}.waitFor(${opts?.state ?? "undefined"})`);
+      },
+    });
+    const fakePage = {
+      getByText(text: string) {
+        return createFakeLocator(`getByText(${text})`);
+      },
+    };
+    const { tab } = createFakeTab({ collabTab: true });
+    const session = await tab.beginAgentRun({ threadId: "t-wait-text", agentLabel: "Agent" });
+    try {
+      await executeSidebarBrowserStep({
+        tab,
+        page: fakePage as never,
+        step: { action: "wait", for: "text", text: "Ready" },
+        session,
+        timeoutMs: 3_000,
+        assertActive: () => undefined,
+        createActionError: (msg) => new Error(msg),
+      });
+      await executeSidebarBrowserStep({
+        tab,
+        page: fakePage as never,
+        step: { action: "wait", for: "text", text: "Loading", state: "hidden" },
+        session,
+        timeoutMs: 3_000,
+        assertActive: () => undefined,
+        createActionError: (msg) => new Error(msg),
+      });
+      await executeSidebarBrowserStep({
+        tab,
+        page: fakePage as never,
+        step: { action: "wait", for: "text", text: "Toast", state: "detached" },
+        session,
+        timeoutMs: 3_000,
+        assertActive: () => undefined,
+        createActionError: (msg) => new Error(msg),
+      });
+      await executeSidebarBrowserStep({
+        tab,
+        page: fakePage as never,
+        step: { action: "wait", for: "text", text: "Mounted", state: "attached" },
+        session,
+        timeoutMs: 3_000,
+        assertActive: () => undefined,
+        createActionError: (msg) => new Error(msg),
+      });
+      assert.deepEqual(events, [
+        'getByText(Ready).filter({"visible":true}).first().waitFor(visible)',
+        "getByText(Loading).first().waitFor(hidden)",
+        "getByText(Toast).first().waitFor(detached)",
+        "getByText(Mounted).first().waitFor(attached)",
+      ]);
+    } finally {
+      session.finish();
+      await tab.close();
+    }
+  });
+
+  it("omits captureBeyondViewport for viewport screenshots while preserving it for fullPage", async () => {
+    const cdpCalls: Array<{ command: string; params?: Record<string, unknown> }> = [];
+    const fakeCdp = {
+      send: async (command: string, params?: Record<string, unknown>) => {
+        cdpCalls.push({ command, ...(params === undefined ? {} : { params }) });
+        if (command === "Page.getLayoutMetrics") {
+          return {
+            cssVisualViewport: { pageX: 0, pageY: 0, clientWidth: 1280, clientHeight: 800 },
+            cssContentSize: { width: 1280, height: 2400 },
+          };
+        }
+        if (command === "Page.captureScreenshot") {
+          return { data: Buffer.from("png").toString("base64") };
+        }
+        return {};
+      },
+    };
+    const fakePage = {
+      isClosed: () => false,
+      evaluate: async () => undefined,
+    };
+
+    const viewportPng = await captureTabScreenshotViaCdp({
+      cdp: fakeCdp as never,
+      page: fakePage as never,
+      fullPage: false,
+    });
+    assert.equal(viewportPng.toString("utf8"), "png");
+    assert.deepEqual(cdpCalls, [{ command: "Page.captureScreenshot", params: { format: "png" } }]);
+
+    cdpCalls.length = 0;
+    const fullPng = await captureTabScreenshotViaCdp({
+      cdp: fakeCdp as never,
+      page: fakePage as never,
+      fullPage: true,
+    });
+    assert.equal(fullPng.toString("utf8"), "png");
+    assert.deepEqual(cdpCalls, [
+      { command: "Page.getLayoutMetrics" },
+      {
+        command: "Page.captureScreenshot",
+        params: {
+          format: "png",
+          captureBeyondViewport: true,
+          clip: { x: 0, y: 0, width: 1280, height: 2400, scale: 1 },
+        },
+      },
+    ]);
+  });
+
+  it("reports best-effort virtual cursor target rects for sandbox locator, page, and mouse actions", async () => {
+    const reported: Array<{ kind: string; text: string; targetRect?: unknown }> = [];
+    const makeLocator = (
+      box: { x: number; y: number; width: number; height: number } | null | "throw",
+    ): Record<string, unknown> => {
+      const loc: Record<string, unknown> = {
+        first: () => loc,
+        boundingBox: async () => {
+          if (box === "throw") throw new Error("not attached");
+          return box;
+        },
+        click: async () => undefined,
+        fill: async () => undefined,
+        dragTo: async () => undefined,
+      };
+      return loc;
+    };
+
+    const locators: Record<string, Record<string, unknown>> = {
+      "#btn": makeLocator({ x: 100, y: 200, width: 80, height: 36 }),
+      "#input": makeLocator({ x: 120, y: 260, width: 240, height: 32 }),
+      "#broken": makeLocator("throw"),
+      "#dst": makeLocator({ x: 400, y: 300, width: 90, height: 40 }),
+    };
+    const fakePage = {
+      viewportSize: () => ({ width: 1280, height: 800 }),
+      locator: (sel: string) => locators[sel] ?? makeLocator(null),
+      click: async () => undefined,
+      mouse: {
+        move: async () => undefined,
+        click: async () => undefined,
+        wheel: async () => undefined,
+      },
+      keyboard: {},
+    };
+
+    await executeInBrowserSandbox({
+      code: `
+        await page.locator('#btn').click();
+        await page.locator('#input').fill('hello');
+        await page.locator('#broken').click();
+        await page.locator('#btn').dragTo(page.locator('#dst'));
+        await page.click('#btn');
+        await page.mouse.move(320, 180);
+        await page.mouse.click(320, 180);
+        await page.mouse.wheel(0, 120);
+      `,
+      page: fakePage as never,
+      signal: new AbortController().signal,
+      timeoutMs: 10_000,
+      assertActive: () => {},
+      reportAction: (kind, text, targetRect) => {
+        reported.push({ kind, text, ...(targetRect === undefined ? {} : { targetRect }) });
+      },
+    });
+
+    assert.deepEqual(reported, [
+      {
+        kind: "click",
+        text: "Click element",
+        targetRect: {
+          x: 100,
+          y: 200,
+          width: 80,
+          height: 36,
+          viewportWidth: 1280,
+          viewportHeight: 800,
+        },
+      },
+      {
+        kind: "fill",
+        text: "Fill input",
+        targetRect: {
+          x: 120,
+          y: 260,
+          width: 240,
+          height: 32,
+          viewportWidth: 1280,
+          viewportHeight: 800,
+        },
+      },
+      {
+        kind: "click",
+        text: "Click element",
+      },
+      {
+        kind: "drag",
+        text: "Drag element",
+        targetRect: {
+          x: 100,
+          y: 200,
+          width: 80,
+          height: 36,
+          viewportWidth: 1280,
+          viewportHeight: 800,
+        },
+      },
+      {
+        kind: "drag",
+        text: "Drop element",
+        targetRect: {
+          x: 400,
+          y: 300,
+          width: 90,
+          height: 40,
+          viewportWidth: 1280,
+          viewportHeight: 800,
+        },
+      },
+      {
+        kind: "click",
+        text: "Click element",
+        targetRect: {
+          x: 100,
+          y: 200,
+          width: 80,
+          height: 36,
+          viewportWidth: 1280,
+          viewportHeight: 800,
+        },
+      },
+      {
+        kind: "hover",
+        text: "Move pointer",
+        targetRect: {
+          x: 320,
+          y: 180,
+          width: 1,
+          height: 1,
+          viewportWidth: 1280,
+          viewportHeight: 800,
+        },
+      },
+      {
+        kind: "click",
+        text: "Click point",
+        targetRect: {
+          x: 320,
+          y: 180,
+          width: 1,
+          height: 1,
+          viewportWidth: 1280,
+          viewportHeight: 800,
+        },
+      },
+      {
+        kind: "scroll",
+        text: "Scroll page",
+      },
+    ]);
   });
 });

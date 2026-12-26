@@ -150,14 +150,23 @@ export function SidebarBrowserControlDock({
               <Button
                 variant="ghost"
                 size="sm"
-                icon={<UiIcon icon={Cursor02Icon} size={14} strokeWidth={1.7} />}
-                className={`${css.actionButton} ${css.takeoverButton}`}
+                className={css.actionButton}
                 onClick={() => {
                   onRevealTab(String(sessionId), primary);
-                  void collabStore.takeover(primary.tabKey);
                 }}
               >
-                {t("collab.takeover")}
+                {t("collab.view")}
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                icon={<IconSwapOutlineRegular size={14} />}
+                className={`${css.actionButton} ${css.handbackButton}`}
+                onClick={() => {
+                  void collabStore.handback(primary.tabKey);
+                }}
+              >
+                {t("collab.handback")}
               </Button>
               <button
                 type="button"

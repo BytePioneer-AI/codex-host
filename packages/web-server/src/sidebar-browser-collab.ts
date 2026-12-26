@@ -51,8 +51,8 @@ import {
   executeInBrowserSandbox,
   persistTabScreenshot,
   raceWithTimeoutAndSignal,
-  toSandboxJsonValue,
 } from "./sidebar-browser-sandbox.ts";
+import { toSandboxJsonValue } from "./sidebar-browser-lifecycle.ts";
 import {
   executeSidebarBrowserStep,
   raceActionWithDialog,
@@ -1228,6 +1228,9 @@ export class SidebarBrowserCollabController {
                   isRemote,
                   assertActive: checkSandboxActive,
                 }),
+                reportAction: (kind, text, targetRect) => {
+                  session.reportAction(kind, text, targetRect);
+                },
               }),
               timeoutMs,
               actionSignal,

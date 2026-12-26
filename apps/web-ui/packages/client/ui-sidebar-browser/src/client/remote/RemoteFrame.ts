@@ -5,6 +5,7 @@ import {
   decodeSidebarBrowserFrameHeader,
   parseSidebarBrowserControlState,
   parseSidebarBrowserDownloadEvent,
+  parseSidebarBrowserSelectPopup,
   parseSidebarBrowserTransport,
   type SidebarBrowserClientMessage,
   type SidebarBrowserControlState,
@@ -228,11 +229,13 @@ export class RemoteFrame implements BrowserFrame {
 
   goBack(): void {
     if (this.activeForward !== undefined) return;
+    this.clearSelectPopup();
     this.command({ type: "back" });
   }
 
   goForward(): void {
     if (this.activeForward !== undefined) return;
+    this.clearSelectPopup();
     this.command({ type: "forward" });
   }
 
@@ -249,6 +252,7 @@ export class RemoteFrame implements BrowserFrame {
     }
     const target = this.store.getSnapshot().target;
     if (target === undefined) return;
+    this.clearSelectPopup();
     if (this.store.getSnapshot().address === "requested") this.loadUrl(target);
     else this.command({ type: "reload" });
   }
@@ -278,6 +282,21 @@ export class RemoteFrame implements BrowserFrame {
     if (this.disposed) return;
     this.send({ type: "control", action: "takeover" });
     this.applyOptimisticTakeover(reason);
+  }
+
+  selectOption(popupId: number, optionIndex: number): void {
+    if (this.disposed) return;
+    this.clearSelectPopup();
+    this.send({ type: "select-option", id: popupId, index: optionIndex });
+  }
+
+  dismissSelectPopup(popupId?: number): void {
+    if (this.disposed) return;
+    const activeId = popupId ?? this.store.getSnapshot().selectPopup?.id;
+    this.clearSelectPopup();
+    if (activeId !== undefined) {
+      this.send({ type: "select-dismiss", id: activeId });
+    }
   }
 
   handback(): void {
@@ -455,6 +474,7 @@ export class RemoteFrame implements BrowserFrame {
       carrierKind: "forwarded",
       streamScale: undefined,
       streamMetrics: undefined,
+      selectPopup: undefined,
       portForward: {
         localUrl: result.localUrl,
         localPort: result.localPort,
@@ -496,6 +516,7 @@ export class RemoteFrame implements BrowserFrame {
       error: undefined,
       externalUrl: undefined,
       portForward: undefined,
+      selectPopup: undefined,
       carrierKind: "stream",
     });
     this.persist(target);
@@ -518,6 +539,7 @@ export class RemoteFrame implements BrowserFrame {
     this.socket = undefined;
     socket?.close(1000);
     this.presentation.setEditables(undefined);
+    this.clearSelectPopup();
   }
 
   private command(message: SidebarBrowserClientMessage): void {
@@ -557,6 +579,7 @@ export class RemoteFrame implements BrowserFrame {
       this.socket = undefined;
       this.detachDirect();
       this.presentation.setEditables(undefined);
+      this.clearSelectPopup();
       const current = this.store.getSnapshot();
       if (current.target !== undefined)
         this.store.set({
@@ -707,6 +730,20 @@ export class RemoteFrame implements BrowserFrame {
       this.presentation.setEditables(message);
       return;
     }
+    if (message.type === "select-popup") {
+      const parsed = parseSidebarBrowserSelectPopup(message);
+      if (parsed !== undefined) {
+        const current = this.store.getSnapshot();
+        if (parsed.popup !== null && current.agentControl?.mode === "agent_driving") {
+          return;
+        }
+        const next = parsed.popup ?? undefined;
+        if (current.selectPopup !== next) {
+          this.store.set({ ...current, selectPopup: next });
+        }
+      }
+      return;
+    }
     if (message.type === "open") {
       this.options.openRequested(message.url);
       return;
@@ -765,6 +802,7 @@ export class RemoteFrame implements BrowserFrame {
       ...current,
       agentControl: controlState,
       collabTab: this.collabTab,
+      ...(controlState.mode === "agent_driving" ? { selectPopup: undefined } : {}),
     });
     this.collabStore?.reportLocalControlState(this.key, this.sessionId, controlState, {
       url: current.target?.url,
@@ -792,6 +830,12 @@ export class RemoteFrame implements BrowserFrame {
       collabTab: this.collabTab,
     });
     if (parsed?.ok && target !== undefined) this.persist(target);
+  }
+
+  private clearSelectPopup(): void {
+    const current = this.store.getSnapshot();
+    if (current.selectPopup === undefined) return;
+    this.store.set({ ...current, selectPopup: undefined });
   }
 
   private persist(target: BrowserTarget): void {

@@ -46,6 +46,10 @@ import {
   SidebarBrowserInputBatcher,
   type SidebarBrowserInput,
 } from "./sidebar-browser-input-batcher.ts";
+import {
+  applySidebarBrowserInput,
+  SidebarBrowserSelectPopupManager,
+} from "./sidebar-browser-select.ts";
 import { SidebarDirectFrames, type SidebarDirectFrame } from "./sidebar-browser-direct-frames.ts";
 import type { SidebarDirectSession } from "./sidebar-browser-direct.ts";
 import {
@@ -68,7 +72,7 @@ import {
   formatBrowserError as message,
   hasSpareSlot as hasViewerSpareSlot,
   inFlightBytes,
-  matchHeldViewerInputRelease,
+  matchHeldInputRelease,
   releaseAgentHeldPageInput,
   releaseAllViewersHeldInput,
   releaseDisconnectedViewerInput,
@@ -178,6 +182,7 @@ export class SidebarBrowserTab {
   private sequence = 0;
   private latest: { cast: SidebarBrowserCast; picture: SidebarDirectFrame } | undefined;
   private readonly editables: SidebarBrowserEditables;
+  private readonly selectPopups: SidebarBrowserSelectPopupManager;
   private input: Promise<unknown> = Promise.resolve();
   private readonly inputBatcher = new SidebarBrowserInputBatcher<Viewer, Page>();
   private lastMousePosition: { x: number; y: number } | undefined;
@@ -274,6 +279,11 @@ export class SidebarBrowserTab {
       },
       (2 * 1000) / quality.maxFps,
     );
+    this.selectPopups = new SidebarBrowserSelectPopupManager((popup) => {
+      for (const viewer of this.viewers) {
+        if (viewer.visible || popup === null) this.send(viewer, { type: "select-popup", popup });
+      }
+    });
   }
 
   get hasPage(): boolean {
@@ -508,7 +518,7 @@ export class SidebarBrowserTab {
     if (next.needsUpdate) {
       this.needsFrameStabilization = true;
       this.resetPictureQuality();
-      this.editables.invalidate();
+      this.invalidateDocumentState();
       await this.emulate();
       this.adapt();
       await this.updateCasting(true);
@@ -534,6 +544,7 @@ export class SidebarBrowserTab {
     externalSignal?: AbortSignal;
   }): Promise<AgentRunSession> {
     this.lastMousePosition = undefined;
+    this.selectPopups.clear();
     const session = await this.control.beginAgentRun(params, this.getFallbackUrl);
     await this.idleLifecycle.resume();
     return session;
@@ -618,7 +629,9 @@ export class SidebarBrowserTab {
         this.primaryViewer = this.pickPrimaryViewer();
       }
       viewer.direct?.dispose();
+      this.selectPopups.clearViewer(viewer);
       this.releaseInput(viewer);
+      if (!this.hasVisibleViewer()) this.selectPopups.clear();
       if (this.viewers.size === 0) this.detachedAt = this.nowFn();
       if (!this.hasTouchVisibleViewer()) this.editables.pause();
       if (
@@ -652,6 +665,7 @@ export class SidebarBrowserTab {
     this.idleLifecycle.reset();
     clearInterval(this.titlePoll);
     this.editables.pause();
+    this.selectPopups.clear();
     this.resetPictureQuality();
     this.control.abortAll(new Error("The browser tab was closed."));
     for (const viewer of this.viewers) viewer.socket.close(1001, "closed");
@@ -703,6 +717,7 @@ export class SidebarBrowserTab {
         if (!viewer.visible) {
           viewer.pending = undefined;
           viewer.delivery = new SidebarBrowserDelivery();
+          if (!this.hasVisibleViewer()) this.selectPopups.clear();
         }
         if (!hasTouch) this.editables.pause();
         else if (!hadTouch) this.editables.refresh();
@@ -713,6 +728,7 @@ export class SidebarBrowserTab {
         return;
       }
       case "viewport":
+        this.selectPopups.clear();
         this.inputBatcher.seal();
         void this.resizeFromViewer(viewer, message);
         return;
@@ -721,6 +737,7 @@ export class SidebarBrowserTab {
         this.touchLease();
         if (this.isDrivingForTakeover() || this.controlMode === "awaiting_user")
           this.takeover("navigation");
+        this.selectPopups.clear();
         this.inputBatcher.seal();
         void this.navigate(message.url);
         return;
@@ -731,8 +748,12 @@ export class SidebarBrowserTab {
         this.touchLease();
         if (this.isDrivingForTakeover() || this.controlMode === "awaiting_user")
           this.takeover("navigation");
+        this.selectPopups.clear();
         this.inputBatcher.seal();
         void this.history(message.type);
+        return;
+      case "select-dismiss":
+        this.selectPopups.dismiss(message.id);
         return;
       default: {
         if (this.isDrivingForTakeover()) {
@@ -747,6 +768,7 @@ export class SidebarBrowserTab {
         const isUserActivity =
           (message.type === "mouse" && message.action === "down") ||
           message.type === "wheel" ||
+          message.type === "select-option" ||
           (message.type === "key" && message.action === "down") ||
           message.type === "text";
         if (isUserActivity) {
@@ -949,6 +971,7 @@ export class SidebarBrowserTab {
       if (cdp !== undefined && this.cdp === cdp) this.cdp = undefined;
       if (this.page === undefined) {
         this.idleLifecycle.reset();
+        this.selectPopups.clear();
         this.pageInstanceIdValue = undefined;
         this.lastSnapshotValue = undefined;
         this.lastMousePosition = undefined;
@@ -985,7 +1008,7 @@ export class SidebarBrowserTab {
         void this.observe();
       });
       bindPage("framenavigated", (frame: ReturnType<Page["mainFrame"]>) => {
-        this.editables.invalidate();
+        this.invalidateDocumentState();
         if (frame === page.mainFrame()) {
           if (this.dialogManagerValue?.hasPendingDialog) {
             void this.dialogManagerValue.clear("navigation_committed");
@@ -995,8 +1018,8 @@ export class SidebarBrowserTab {
           void this.observe();
         }
       });
-      bindPage("frameattached", () => this.editables.invalidate());
-      bindPage("framedetached", () => this.editables.invalidate());
+      bindPage("frameattached", () => this.invalidateDocumentState());
+      bindPage("framedetached", () => this.invalidateDocumentState());
       bindPage("load", () => {
         this.editables.refresh();
         void this.observe();
@@ -1110,7 +1133,7 @@ export class SidebarBrowserTab {
     this.viewport = { width, height };
     this.needsFrameStabilization = true;
     this.resetPictureQuality();
-    this.editables.invalidate();
+    this.invalidateDocumentState();
     await this.emulate();
     this.adapt();
     await this.updateCasting(true);
@@ -1399,38 +1422,13 @@ export class SidebarBrowserTab {
       .then(async () => {
         const message = take();
         if (this.page !== page) return;
-        switch (message.type) {
-          case "mouse": {
-            await page.mouse.move(message.x, message.y);
-            this.lastMousePosition = { x: message.x, y: message.y };
-            if (message.action === "move") return;
-            const button = message.button === "none" ? "left" : message.button;
-            const options = { button, clickCount: Math.max(1, message.clickCount) };
-            await (message.action === "down" ? page.mouse.down(options) : page.mouse.up(options));
-            if (message.action === "down") viewer.heldButtons.add(button);
-            else viewer.heldButtons.delete(button);
-            return;
-          }
-          case "wheel":
-            if (
-              this.lastMousePosition?.x !== message.x ||
-              this.lastMousePosition?.y !== message.y
-            ) {
-              await page.mouse.move(message.x, message.y);
-              this.lastMousePosition = { x: message.x, y: message.y };
-            }
-            await page.mouse.wheel(message.deltaX, message.deltaY);
-            return;
-          case "key":
-            await (message.action === "down"
-              ? page.keyboard.down(message.key)
-              : page.keyboard.up(message.key));
-            if (message.action === "down") viewer.heldKeys.add(message.key);
-            else viewer.heldKeys.delete(message.key);
-            return;
-          case "text":
-            await page.keyboard.insertText(message.text);
-        }
+        this.lastMousePosition = await applySidebarBrowserInput(
+          page,
+          viewer,
+          message,
+          this.selectPopups,
+          this.lastMousePosition,
+        );
       })
       .catch(() => undefined);
   }
@@ -1445,7 +1443,7 @@ export class SidebarBrowserTab {
   }
 
   private releaseHeldInputIfMatching(viewer: Viewer, message: SidebarBrowserClientMessage): void {
-    const release = matchHeldViewerInputRelease(viewer, message);
+    const release = matchHeldInputRelease(viewer, message);
     if (release === null) return;
     const page = this.page;
     this.inputBatcher.seal();
@@ -1460,6 +1458,11 @@ export class SidebarBrowserTab {
         ),
       )
       .catch(() => undefined);
+  }
+
+  private invalidateDocumentState(): void {
+    this.editables.invalidate();
+    this.selectPopups.clear();
   }
 
   /** Release only this viewer's held input, after all its already queued events. */

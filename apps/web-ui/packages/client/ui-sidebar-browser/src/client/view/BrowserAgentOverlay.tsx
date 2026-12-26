@@ -312,14 +312,14 @@ export function BrowserAgentOverlay({
               <Button
                 variant="ghost"
                 size="sm"
-                icon={<UiIcon icon={Cursor02Icon} size={14} strokeWidth={1.7} />}
-                className={`${css.hudActionButton} ${css.hudTakeoverButton}`}
+                icon={<IconSwapOutlineRegular size={14} />}
+                className={`${css.hudActionButton} ${css.hudHandbackButton}`}
                 onClick={(event) => {
                   event.stopPropagation();
-                  onTakeover();
+                  onHandback();
                 }}
               >
-                {t("collab.takeover")}
+                {t("collab.handback")}
               </Button>
               {onDismiss !== undefined && (
                 <button
@@ -507,7 +507,7 @@ export function BrowserDegradedControlBar({
           )}
         </span>
         <div className={css.hudControls}>
-          {isDriving || isAwaitingUser ? (
+          {isDriving ? (
             <Button
               variant="ghost"
               size="sm"
@@ -517,7 +517,7 @@ export function BrowserDegradedControlBar({
             >
               {t("collab.takeover")}
             </Button>
-          ) : control.canHandback !== false ? (
+          ) : isAwaitingUser || control.canHandback !== false ? (
             <Button
               variant="ghost"
               size="sm"

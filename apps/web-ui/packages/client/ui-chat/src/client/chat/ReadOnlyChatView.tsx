@@ -378,6 +378,7 @@ export function useReadOnlyFind({
     setTotalMatches(result.totalMatches);
 
     if (result.totalMatches <= 0) {
+      jumpSeqRef.current += 1;
       clearFindHighlights(highlightOwner);
       onRevealNodeKeyRef.current(undefined);
       setActiveIndex(-1);
@@ -614,6 +615,8 @@ function SnapshotTranscript({ events, ...props }: ReadOnlyChatViewProps) {
     });
   });
   const committedEventsRef = useRef(events);
+  const expectedFeedRevision =
+    committedEventsRef.current === events ? revisionRef.current : revisionRef.current + 1;
   useLayoutEffect(() => {
     if (committedEventsRef.current === events) return;
     committedEventsRef.current = events;
@@ -626,7 +629,9 @@ function SnapshotTranscript({ events, ...props }: ReadOnlyChatViewProps) {
       change: { kind: "replace", entries: nextEntries },
     });
   }, [events, feed]);
-  return <ReadOnlyChatViewInner {...props} feed={feed} />;
+  return (
+    <ReadOnlyChatViewInner {...props} feed={feed} expectedFeedRevision={expectedFeedRevision} />
+  );
 }
 
 export interface SessionPreviewInjected extends ReadOnlyChatInjected {
@@ -681,6 +686,7 @@ export function ReadOnlySessionPreview({
 
 type TranscriptProps = Omit<ReadOnlyChatViewProps, "events"> & {
   readonly feed: SessionEventSource;
+  readonly expectedFeedRevision?: number;
   readonly live?: boolean;
   readonly autoLoadOlder?: boolean;
 };
@@ -714,6 +720,7 @@ function BoundTranscript({
   detached,
   readOnlyId,
   feed,
+  expectedFeedRevision,
   live,
   autoLoadOlder,
   showTurnNavigation,
@@ -758,6 +765,10 @@ function BoundTranscript({
   const [localStore] = useState(() => createSnapshotStore<ChatStoreState>({ turnProcesses: [] }));
   const previousTurnIds = useRef(turnIds);
   const pendingOlderTurnAnchorRef = useRef<ReadOnlyReadingPosition | null>(null);
+  const pendingOlderRestoreRef = useRef<{
+    readonly anchor: ReadOnlyReadingPosition;
+    readonly turnIds: readonly string[];
+  } | null>(null);
   const scrollControllerRef = useRef<ReadOnlyScrollController | null>(null);
 
   useLayoutEffect(() => {
@@ -785,7 +796,7 @@ function BoundTranscript({
     const pendingAnchor = pendingOlderTurnAnchorRef.current;
     if (pendingAnchor !== null && turnIds.length > previous.length) {
       pendingOlderTurnAnchorRef.current = null;
-      restoreReadOnlyReadingPosition(scrollControllerRef.current, turnIds, pendingAnchor);
+      pendingOlderRestoreRef.current = { anchor: pendingAnchor, turnIds };
     }
   }, [localStore, turnIds]);
 
@@ -916,6 +927,19 @@ function BoundTranscript({
     onProgrammaticScrollEnd: live ? handleProgrammaticScrollEnd : undefined,
   });
   scrollControllerRef.current = scrollController;
+
+  // SnapshotTranscript updates `feed` in a parent layout effect, which runs after
+  // child layout effects. Wait until `feed` reaches the expected revision so
+  // `scrollControllerRef.current.rowIndex` reflects the prepended rows.
+  useLayoutEffect(() => {
+    const pending = pendingOlderRestoreRef.current;
+    if (pending === null) return;
+    if (expectedFeedRevision !== undefined && feed.getSnapshot().revision < expectedFeedRevision) {
+      return;
+    }
+    pendingOlderRestoreRef.current = null;
+    restoreReadOnlyReadingPosition(scrollControllerRef.current, pending.turnIds, pending.anchor);
+  }, [expectedFeedRevision, feed, scrollController.rowIndex, turnIds]);
 
   const frameRef = useReadOnlyScroll(
     uiConversation,
@@ -1088,6 +1112,7 @@ function BoundTranscript({
 
   const handleLoadOlderClick = useCallback(() => {
     if (!onLoadOlder) return;
+    pendingOlderRestoreRef.current = null;
     if (!live && listRef.current !== null && listRef.current.scrollTop > 0) {
       pendingOlderTurnAnchorRef.current = captureReadOnlyReadingPosition(
         listRef.current,

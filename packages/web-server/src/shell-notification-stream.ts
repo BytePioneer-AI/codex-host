@@ -75,10 +75,19 @@ type HandshakePlan =
   | { readonly kind: "ready"; readonly cursor: string; readonly replay: readonly BufferedEvent[] }
   | { readonly kind: "reset"; readonly cursor: string };
 
+function hasBearerAuthorizationHeader(header: string | string[] | undefined): boolean {
+  return (
+    typeof header === "string" &&
+    header.startsWith("Bearer ") &&
+    header.slice("Bearer ".length).trim().length > 0
+  );
+}
+
 /**
  * Verifies that a shell notification stream request is directly from this computer with verified
- * local-credential authentication. Rejects `--no-auth`, remote access credentials, relay sockets,
- * proxied/forwarded requests, non-loopback sockets, and cross-origin browser requests.
+ * local Bearer-token authentication. Rejects `--no-auth`, cookie-only requests, remote access
+ * credentials, relay sockets, proxied/forwarded requests, non-loopback sockets, and cross-origin
+ * browser requests.
  */
 export function isLocalShellNotificationRequest(
   request: IncomingMessage,
@@ -88,6 +97,7 @@ export function isLocalShellNotificationRequest(
 ): boolean {
   if (!authEnabled || requestAuth === undefined) return false;
   if (!requestAuth.local || requestAuth.credential !== LOCAL_CREDENTIAL) return false;
+  if (!hasBearerAuthorizationHeader(request.headers.authorization)) return false;
   if (trust.isRelay(request)) return false;
   if (!isLocalConnection(request)) return false;
   if (!trust.sameOrigin(request)) return false;

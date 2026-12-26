@@ -31,6 +31,7 @@ import {
   type ReadOnlyScrollController,
   type ReadOnlyVisibleRowSnapshot,
 } from "../src/client/chat/use-read-only-virtualizer.ts";
+import { findMountedReadOnlyRowElement } from "../src/client/chat/read-only-row-index.ts";
 import { useReadOnlyFind } from "../src/client/chat/ReadOnlyChatView.tsx";
 import type { ChatFindState } from "../src/client/chat/find/ChatFindBar.tsx";
 import { ChatVirtualUiState } from "../src/client/chat/virtual-state-context.tsx";
@@ -133,6 +134,27 @@ describe("use-read-only-virtualizer data index and bounded host gating", () => {
     const sparseIndex = buildReadOnlyRowIndex([makeNodeRow("u1", 1), makeNodeRow("u4", 4)]);
     expect(findReadOnlyTurnRowIndex(sparseIndex, 2, false)).toBe(-1);
     expect(findReadOnlyTurnRowIndex(sparseIndex, 2, true)).toBe(1);
+  });
+
+  it("never substitutes a mounted sibling row from the same turn when the target row is unmounted", () => {
+    const firstRow = makeNodeRow("u1", 1);
+    const secondRow = makeNodeRow("a1", 1, "response");
+    const dom = new JSDOM(`
+      <div id="col">
+        <div data-index="1"><div data-chat-anchor-key="a1" data-chat-turn="1">Reply</div></div>
+      </div>
+    `);
+    const column = dom.window.document.getElementById("col") as HTMLElement;
+    const fakeVirtualizer = {
+      options: { getItemKey: (idx: number) => `k:${idx}` },
+      elementsCache: new Map<string, HTMLDivElement>(),
+    } as never;
+
+    expect(findMountedReadOnlyRowElement(column, fakeVirtualizer, true, 0, firstRow)).toBeNull();
+    expect(
+      findMountedReadOnlyRowElement(column, fakeVirtualizer, true, 1, secondRow),
+    ).not.toBeNull();
+    dom.window.close();
   });
 
   it("keeps small transcripts and unbounded scroll hosts in direct flow without height collapse", () => {

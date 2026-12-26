@@ -181,7 +181,7 @@ export function SideChatTurnNavigator({
         pendingTargetTurnRef.current = item.turn;
         const navigated = scrollSideChatToTurn(listRef.current, columnRef.current, item.turn, {
           controller: scrollControllerRef?.current ?? null,
-          anchorKey: item.anchor.kind === "loaded" ? item.anchor.anchorKey : undefined,
+          anchorKey: item.anchor.kind === "loaded" ? item.anchor.key : undefined,
           onAligned: () => {
             if (pendingTargetTurnRef.current === item.turn) {
               pendingTargetTurnRef.current = null;

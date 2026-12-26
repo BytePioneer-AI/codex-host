@@ -536,6 +536,33 @@ describe("notification controller", () => {
     expect(played).toHaveLength(2);
   });
 
+  it("releases eventId dedup when platform.show() throws so retries are not suppressed", async () => {
+    const { controller, fake } = create("granted");
+    await controller.setEnabled(true);
+    const eventId = "11111111222222223333333344444444";
+
+    vi.mocked(fake.platform.show).mockRejectedValueOnce(new Error("native show failed"));
+    await expect(
+      controller.send({
+        title: "Retry me",
+        body: "Transient failure",
+        sessionId: "s-retry",
+        eventId,
+      }),
+    ).rejects.toThrow("native show failed");
+    expect(fake.shown).toHaveLength(0);
+
+    expect(
+      await controller.send({
+        title: "Retry me",
+        body: "Succeeded on retry",
+        sessionId: "s-retry",
+        eventId,
+      }),
+    ).toBe(true);
+    expect(fake.shown).toHaveLength(1);
+  });
+
   it("registers Windows AUMID immediately during controller startup", async () => {
     const setAppUserModelId = vi.fn();
     const registerWindowsAumid = vi.fn();

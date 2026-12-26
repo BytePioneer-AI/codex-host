@@ -245,12 +245,37 @@ it("enforces strict local loopback authentication and rejects remote, proxy, rel
   // Pure predicate unit checks for direct trust boundaries (non-loopback socket, relay, proxy headers, cross-origin, --no-auth).
   const trust = new RequestTrust("10.0.0.5");
   const makeReq = (
-    headers: Record<string, string> = { host: "127.0.0.1:4400" },
+    headers: Record<string, string> = {
+      host: "127.0.0.1:4400",
+      authorization: "Bearer local-test-token",
+    },
     socket: Partial<Socket> = { remoteAddress: "127.0.0.1", localPort: 4400 },
   ) => ({ headers, socket }) as unknown as IncomingMessage;
 
   const localAuth = { credential: LOCAL_CREDENTIAL, local: true };
   assert.equal(isLocalShellNotificationRequest(makeReq(), trust, true, localAuth), true);
+  assert.equal(
+    isLocalShellNotificationRequest(makeReq({ host: "127.0.0.1:4400" }), trust, true, localAuth),
+    false,
+  );
+  assert.equal(
+    isLocalShellNotificationRequest(
+      makeReq({ host: "127.0.0.1:4400", authorization: "Bearer   " }),
+      trust,
+      true,
+      localAuth,
+    ),
+    false,
+  );
+  assert.equal(
+    isLocalShellNotificationRequest(
+      makeReq({ host: "127.0.0.1:4400", authorization: "Basic abc" }),
+      trust,
+      true,
+      localAuth,
+    ),
+    false,
+  );
   assert.equal(isLocalShellNotificationRequest(makeReq(), trust, false, undefined), false);
   assert.equal(isLocalShellNotificationRequest(makeReq(), trust, false, localAuth), false);
   assert.equal(
@@ -262,25 +287,10 @@ it("enforces strict local loopback authentication and rejects remote, proxy, rel
   );
   assert.equal(
     isLocalShellNotificationRequest(
-      makeReq({ host: "127.0.0.1:4400" }, { remoteAddress: "192.168.1.50", localPort: 4400 }),
-      trust,
-      true,
-      localAuth,
-    ),
-    false,
-  );
-  assert.equal(
-    isLocalShellNotificationRequest(
-      makeReq({ host: "127.0.0.1:4400", "x-forwarded-for": "1.2.3.4" }),
-      trust,
-      true,
-      localAuth,
-    ),
-    false,
-  );
-  assert.equal(
-    isLocalShellNotificationRequest(
-      makeReq({ host: "127.0.0.1:4400", forwarded: "for=1.2.3.4" }),
+      makeReq(
+        { host: "127.0.0.1:4400", authorization: "Bearer local-test-token" },
+        { remoteAddress: "192.168.1.50", localPort: 4400 },
+      ),
       trust,
       true,
       localAuth,
@@ -291,6 +301,33 @@ it("enforces strict local loopback authentication and rejects remote, proxy, rel
     isLocalShellNotificationRequest(
       makeReq({
         host: "127.0.0.1:4400",
+        authorization: "Bearer local-test-token",
+        "x-forwarded-for": "1.2.3.4",
+      }),
+      trust,
+      true,
+      localAuth,
+    ),
+    false,
+  );
+  assert.equal(
+    isLocalShellNotificationRequest(
+      makeReq({
+        host: "127.0.0.1:4400",
+        authorization: "Bearer local-test-token",
+        forwarded: "for=1.2.3.4",
+      }),
+      trust,
+      true,
+      localAuth,
+    ),
+    false,
+  );
+  assert.equal(
+    isLocalShellNotificationRequest(
+      makeReq({
+        host: "127.0.0.1:4400",
+        authorization: "Bearer local-test-token",
         [RELAY_V2_BRIDGE_HEADER]: relayV2BridgeHeaderValue(),
       }),
       trust,
@@ -301,7 +338,11 @@ it("enforces strict local loopback authentication and rejects remote, proxy, rel
   );
   assert.equal(
     isLocalShellNotificationRequest(
-      makeReq({ host: "127.0.0.1:4400", origin: "https://evil.example" }),
+      makeReq({
+        host: "127.0.0.1:4400",
+        authorization: "Bearer local-test-token",
+        origin: "https://evil.example",
+      }),
       trust,
       true,
       localAuth,
@@ -322,6 +363,22 @@ it("enforces strict local loopback authentication and rejects remote, proxy, rel
   const unauth = await srv.open({ token: null });
   assert.equal(unauth.res.statusCode, 401);
   await unauth.bodyText();
+
+  // Valid local session cookie without Authorization: Bearer header must be rejected.
+  const cookieOnlyGet = await srv.open({
+    token: null,
+    headers: { cookie: `codexhost_token=${encodeURIComponent(srv.accessTokens!.localToken)}` },
+  });
+  assert.equal(cookieOnlyGet.res.statusCode, 403);
+  await cookieOnlyGet.bodyText();
+
+  const cookieOnlyDelete = await srv.open({
+    method: "DELETE",
+    token: null,
+    headers: { cookie: `codexhost_token=${encodeURIComponent(srv.accessTokens!.localToken)}` },
+  });
+  assert.equal(cookieOnlyDelete.res.statusCode, 403);
+  await cookieOnlyDelete.bodyText();
 
   const remote = await srv.open({ token: remoteToken });
   assert.equal(remote.res.statusCode, 403);
@@ -546,7 +603,7 @@ it("enforces connection limits, max event bytes, slow-consumer backpressure disc
     const req = new EventEmitter() as IncomingMessage & EventEmitter;
     req.method = "GET";
     req.url = SHELL_NOTIFICATION_STREAM_PATH;
-    req.headers = { host: "127.0.0.1:4400" };
+    req.headers = { host: "127.0.0.1:4400", authorization: "Bearer local-test-token" };
     const socket = Object.assign(new EventEmitter(), {
       remoteAddress: "127.0.0.1",
       localPort: 4400,
@@ -1279,7 +1336,11 @@ it("replays 64 large UTF-8 notifications exceeding maxPendingBytes across drain 
   const req = new EventEmitter() as IncomingMessage & EventEmitter;
   req.method = "GET";
   req.url = SHELL_NOTIFICATION_STREAM_PATH;
-  req.headers = { host: "127.0.0.1:4400", "last-event-id": `${epoch}:0` };
+  req.headers = {
+    host: "127.0.0.1:4400",
+    authorization: "Bearer local-test-token",
+    "last-event-id": `${epoch}:0`,
+  };
   const socket = Object.assign(new EventEmitter(), {
     remoteAddress: "127.0.0.1",
     localPort: 4400,

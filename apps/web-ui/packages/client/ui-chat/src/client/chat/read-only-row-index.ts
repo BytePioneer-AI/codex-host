@@ -235,11 +235,6 @@ export function findMountedReadOnlyRowElement(
   for (const el of findDirectReadOnlyRowElements(column)) {
     if (el.dataset.chatAnchorKey === anchorKey) return el;
   }
-  if (row.turn !== null) {
-    for (const el of findDirectReadOnlyRowElements(column)) {
-      if (Number(el.dataset.chatTurn) === row.turn) return el;
-    }
-  }
   return null;
 }
 

@@ -1317,4 +1317,101 @@ describe("ShellApplication Phase 1 banner-only hibernation takeover & wake route
     expect(dupAccepted).toBe(false);
     expect(mockEnv.sentNotifications).toHaveLength(3);
   });
+
+  it("recovers from 401/403 during wake loading before handoff, preserving cursor and re-arming handoff completion", async () => {
+    const dataDir = makeTempDir();
+    const fakeLauncher = path.join(dataDir, "codexhost");
+    fs.writeFileSync(fakeLauncher, "#!/bin/sh\n", { mode: 0o755 });
+    process.env[ENV_LAUNCHER_EXECUTABLE] = fakeLauncher;
+    process.argv = [process.execPath, "--data-dir", dataDir];
+
+    let activeToken = "wake-tok-v1";
+    let firstRes: ServerResponse | null = null;
+    let recoveredRes: ServerResponse | null = null;
+    let recoveredClosed = false;
+    let seenLastEventId: string | null = null;
+    const { port } = await startSseServer((req, res) => {
+      if (req.url !== SHELL_NOTIFICATION_STREAM_PATH || req.method !== "GET") {
+        res.writeHead(404).end();
+        return;
+      }
+      if (req.headers.authorization !== `Bearer ${activeToken}`) {
+        res.writeHead(401, { "Content-Type": "text/plain" }).end("unauthorized");
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      if (firstRes === null) {
+        firstRes = res;
+        res.write('id: w1:0\nevent: ready\ndata: {"cursor":"w1:0"}\n\n');
+        return;
+      }
+      recoveredRes = res;
+      res.once("close", () => {
+        recoveredClosed = true;
+      });
+      seenLastEventId =
+        typeof req.headers["last-event-id"] === "string" ? req.headers["last-event-id"] : null;
+      res.write(
+        `id: ${seenLastEventId ?? "w1:0"}\nevent: ready\ndata: {"cursor":"${seenLastEventId ?? "w1:0"}"}\n\n`,
+      );
+      if (seenLastEventId === "w1:1") {
+        res.write(
+          `id: w1:2\nevent: notification\ndata: ${JSON.stringify({
+            eventId: "aaaaaaaaaaaaaaaa1111111111111111",
+            cursor: "w1:2",
+            message: {
+              title: "Wake Replay",
+              body: "Missed during wake loading 401",
+              kind: "approval",
+              sessionId: "s-wake-replay",
+            },
+          })}\n\n`,
+        );
+      }
+    });
+
+    const loginUrlV1 = writeLiveWebReadyFile(dataDir, port, "wake-tok-v1");
+    const homeOrigin = `http://127.0.0.1:${port}`;
+    mockEnv.setNotificationState(true, "banner");
+
+    const application = await startDesktopShell({ version: "0.61.0" });
+    startedApps.push(application as unknown as { cleanupSync(): void });
+    const mainWin = mockEnv.windows[0]!;
+    await vi.waitFor(() => expect(mainWin.loadedUrls).toContain(loginUrlV1));
+
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    mainWin.emit("close", { preventDefault: vi.fn() });
+    await vi.advanceTimersByTimeAsync(5 * 60 * 1000 + 50);
+    await vi.waitFor(() => expect(mainWin.isDestroyed()).toBe(true));
+
+    firstRes!.write(
+      `id: w1:1\nevent: notification\ndata: ${JSON.stringify({
+        eventId: "bbbbbbbbbbbbbbbb2222222222222222",
+        cursor: "w1:1",
+        message: { title: "Before Wake", body: "Initial", kind: "turn", sessionId: "s-before" },
+      })}\n\n`,
+    );
+    await vi.waitFor(() => expect(mockEnv.sentNotifications).toHaveLength(1));
+
+    // Wake window -> page becomes "loading" while SSE awaits Web UI handoff.
+    mockEnv.getCapturedNativeHost()!.activateMainWindow("show");
+    await vi.waitFor(() => expect(mockEnv.windows.length).toBe(2));
+    const wokenWin = mockEnv.windows[1]!;
+
+    // Rotate token and drop SSE while still in loading phase before notification_stream_handoff.
+    activeToken = "wake-tok-v2";
+    writeLiveWebReadyFile(dataDir, port, "wake-tok-v2");
+    firstRes!.destroy();
+
+    await vi.advanceTimersByTimeAsync(1_200);
+    await vi.waitFor(() => expect(recoveredRes).not.toBeNull());
+    expect(seenLastEventId).toBe("w1:1");
+    await vi.advanceTimersByTimeAsync(2_600);
+    await vi.waitFor(() => expect(mockEnv.sentNotifications).toHaveLength(2));
+    expect(mockEnv.sentNotifications[1]?.eventId).toBe("aaaaaaaaaaaaaaaa1111111111111111");
+
+    // Re-armed wake handoff still closes the recovered stream cleanly on IPC confirmation.
+    await invokeIpc("notification_stream_handoff", wokenWin.webContents, `${homeOrigin}/`);
+    await vi.waitFor(() => expect(recoveredClosed).toBe(true));
+  });
 });

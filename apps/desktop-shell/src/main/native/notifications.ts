@@ -364,6 +364,13 @@ export class NotificationState {
     }
     return true;
   }
+
+  releaseEventId(eventId: string, acquiredAtMs?: number): void {
+    if (acquiredAtMs !== undefined && this.recentEventIds.get(eventId) !== acquiredAtMs) {
+      return;
+    }
+    this.recentEventIds.delete(eventId);
+  }
 }
 
 // --------------------------------------------------------------------------
@@ -729,7 +736,12 @@ export function createNotificationController(
       const previewBadge = state.badgeEnabled && payload.kind === "test";
       if (!state.bannerEnabled && !previewBadge) return false;
       if ((await queryPermission()) !== "granted") return false;
-      const allowed = state.tryAcquireSendSlot(now(), sanitized.tag, sanitized.eventId ?? null);
+      const acquiredAt = now();
+      const allowed = state.tryAcquireSendSlot(
+        acquiredAt,
+        sanitized.tag,
+        sanitized.eventId ?? null,
+      );
       if (!allowed && !previewBadge) return false;
       if (allowed) {
         const soundSnapshot = state.soundConfig();
@@ -742,7 +754,14 @@ export function createNotificationController(
           soundSnapshot.soundVolume > 0 &&
           deps.soundPlayer?.resolvePlayableFile(soundSnapshot) !== null;
         const silent = explicitSilent || playableMedia;
-        await platform.show({ ...sanitized, ...(silent ? { silent: true } : {}) });
+        try {
+          await platform.show({ ...sanitized, ...(silent ? { silent: true } : {}) });
+        } catch (error) {
+          if (sanitized.eventId !== undefined) {
+            state.releaseEventId(sanitized.eventId, acquiredAt);
+          }
+          throw error;
+        }
         if (playableMedia) {
           void deps.soundPlayer?.play(soundSnapshot).catch(() => {});
         }

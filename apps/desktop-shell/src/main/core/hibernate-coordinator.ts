@@ -251,8 +251,10 @@ export class HibernateCoordinator {
 
   onMainWindowVisible(): void {
     this.timer.cancel();
-    this.resetRecoveryState();
-    if (!this.bridge.isAwaitingWakeHandoff()) {
+    if (!this.isWakeHandoffPending()) {
+      this.resetRecoveryState();
+    }
+    if (!this.bridge.isAwaitingWakeHandoff() && !this.isWakeHandoffPending()) {
       this.stopNotifications();
     }
   }
@@ -288,18 +290,25 @@ export class HibernateCoordinator {
   }
 
   completeWakeHandoff(handoff?: NotificationStreamHandoffPayload): boolean {
-    if (!this.bridge.isAwaitingWakeHandoff()) {
-      return false;
+    if (this.bridge.isAwaitingWakeHandoff()) {
+      const completed = this.bridge.completeWakeHandoff(
+        this.activeWakeHandoffGeneration ?? undefined,
+      );
+      if (!completed) {
+        return false;
+      }
+      this.resetRecoveryState();
+      this.activeWakeHandoffGeneration = null;
+      this.drainPendingWakeNotifications(handoff);
+      return true;
     }
-    const completed = this.bridge.completeWakeHandoff(
-      this.activeWakeHandoffGeneration ?? undefined,
-    );
-    if (!completed) {
-      return false;
+    if (this.activeWakeHandoffGeneration !== null) {
+      this.resetRecoveryState();
+      this.activeWakeHandoffGeneration = null;
+      this.drainPendingWakeNotifications(handoff);
+      return true;
     }
-    this.activeWakeHandoffGeneration = null;
-    this.drainPendingWakeNotifications(handoff);
-    return true;
+    return false;
   }
 
   handleHibernatedWebConnected(previousLogin: string | null, nextLogin: string): void {
@@ -339,6 +348,20 @@ export class HibernateCoordinator {
       this.cb.getPage().kind === "hibernated" &&
       this.isBannerNotificationMode()
     );
+  }
+
+  private isWakeHandoffPending(): boolean {
+    const kind = this.cb.getPage().kind;
+    return (
+      !this.cb.isStopping() &&
+      (kind === "loading" || kind === "web") &&
+      this.activeWakeHandoffGeneration !== null &&
+      this.isBannerNotificationMode()
+    );
+  }
+
+  private canRecoverBridge(): boolean {
+    return this.canRunHibernatedBridge() || this.isWakeHandoffPending();
   }
 
   private resetRecoveryState(): void {
@@ -438,7 +461,7 @@ export class HibernateCoordinator {
   }
 
   private handleBridgeAuthRejected(statusCode: number, lastCursor: string | null): void {
-    if (!this.canRunHibernatedBridge()) {
+    if (!this.canRecoverBridge()) {
       return;
     }
     if (lastCursor) {
@@ -449,7 +472,7 @@ export class HibernateCoordinator {
   }
 
   private scheduleBridgeRecovery(reason: string, delayMs: number): void {
-    if (!this.canRunHibernatedBridge()) {
+    if (!this.canRecoverBridge()) {
       return;
     }
     if (this.recoveryTimer !== null) {
@@ -472,17 +495,18 @@ export class HibernateCoordinator {
   }
 
   private async runBridgeRecovery(reason: string): Promise<void> {
-    if (this.recoveryInFlight || !this.canRunHibernatedBridge()) {
+    if (this.recoveryInFlight || !this.canRecoverBridge()) {
       return;
     }
     this.recoveryInFlight = true;
     const gen = this.recoveryGeneration;
     let nextRetryDelayMs: number | null = null;
     let shouldWakeUnrecoverable = false;
+    let exhaustedDuringWake = false;
 
     try {
       const liveLogin = await this.cb.readLiveWebLogin().catch(() => null);
-      if (gen !== this.recoveryGeneration || !this.canRunHibernatedBridge()) {
+      if (gen !== this.recoveryGeneration || !this.canRecoverBridge()) {
         return;
       }
       if (this.bridge.isActive()) {
@@ -498,8 +522,8 @@ export class HibernateCoordinator {
           liveLogin,
           this.recoveryResumeCursor ? { resumeCursor: this.recoveryResumeCursor } : undefined,
         );
-        if (gen !== this.recoveryGeneration) {
-          if (started.ok && this.cb.getPage().kind !== "hibernated") {
+        if (gen !== this.recoveryGeneration || !this.canRecoverBridge()) {
+          if (started.ok) {
             this.bridge.stop();
           }
           return;
@@ -508,6 +532,12 @@ export class HibernateCoordinator {
           this.recoveryAttempts = 0;
           this.lastRejectedLogin = null;
           this.recoveryResumeCursor = null;
+          if (
+            this.cb.getPage().kind !== "hibernated" &&
+            this.activeWakeHandoffGeneration !== null
+          ) {
+            this.activeWakeHandoffGeneration = this.bridge.beginWakeHandoff();
+          }
           return;
         }
         if (started.reason === "http_401" || started.reason === "http_403") {
@@ -515,7 +545,7 @@ export class HibernateCoordinator {
         }
       }
 
-      if (!this.canRunHibernatedBridge()) {
+      if (!this.canRecoverBridge()) {
         return;
       }
       if (this.recoveryAttempts < this.recoveryMaxAttempts) {
@@ -524,17 +554,25 @@ export class HibernateCoordinator {
         nextRetryDelayMs = this.recoveryBackoffMs * this.recoveryAttempts;
       } else {
         this.recoveryAttempts = 0;
-        shouldWakeUnrecoverable = true;
+        if (this.cb.getPage().kind === "hibernated") {
+          shouldWakeUnrecoverable = true;
+        } else {
+          exhaustedDuringWake = true;
+        }
       }
     } finally {
       this.recoveryInFlight = false;
     }
 
-    if (gen !== this.recoveryGeneration || !this.canRunHibernatedBridge()) {
+    if (gen !== this.recoveryGeneration || !this.canRecoverBridge()) {
       return;
     }
     if (shouldWakeUnrecoverable) {
       this.cb.wakeHiddenAfterUnrecoverableBridge(reason);
+    } else if (exhaustedDuringWake) {
+      this.activeWakeHandoffGeneration = null;
+      this.recoveryResumeCursor = null;
+      this.flushPendingWakeNotifications();
     } else if (nextRetryDelayMs !== null) {
       this.scheduleBridgeRecovery(reason, nextRetryDelayMs);
     }

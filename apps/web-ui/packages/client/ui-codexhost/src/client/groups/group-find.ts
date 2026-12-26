@@ -18,7 +18,7 @@ export interface GroupFindHit {
 }
 
 const EXCLUDED_ANCESTOR_SELECTOR = [
-  ".katex-mathml",
+  ".katex",
   "annotation",
   "math",
   "[data-code-block-banner]",
@@ -147,7 +147,10 @@ const foldedMessageTextCache = new WeakMap<GroupMessage, string>();
 function getFoldedMessageText(msg: GroupMessage): string {
   const cached = foldedMessageTextCache.get(msg);
   if (cached !== undefined) return cached;
-  const rawText = msg.senderType === "agent" ? extractMarkdownPlainText(msg.content) : msg.content;
+  const rawText =
+    msg.senderType === "agent"
+      ? extractMarkdownPlainText(msg.content, { math: true })
+      : msg.content;
   const folded = rawText.replace(/\s+/gu, " ").toLowerCase();
   foldedMessageTextCache.set(msg, folded);
   return folded;

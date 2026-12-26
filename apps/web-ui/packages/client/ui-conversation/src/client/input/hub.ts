@@ -44,7 +44,11 @@ import {
 import type { PendingDraftBuffer } from "./pending-draft.ts";
 import { restoreQueuedTextAndAnnotations } from "../queue/edit-queue.ts";
 import { reportMessageSubmission } from "./submission-analytics.ts";
-import { readConversationDraft, writeConversationDraft } from "../stores.ts";
+import {
+  clearConversationDraft,
+  readConversationDraft,
+  writeConversationDraft,
+} from "../stores.ts";
 
 /** Structural command face for per-session popup resolution. */
 interface CommandFace {
@@ -72,6 +76,7 @@ interface ConversationAttachmentFace {
   serializeDraftAttachments(
     attachmentIds: readonly DraftAttachmentId[],
   ): Promise<DraftAttachmentSerializationResult>;
+  rebindDraftFiles(sessionId: SessionId, ids: readonly DraftAttachmentId[]): void;
   releaseDraftAttachment(id: DraftAttachmentId): void;
   releaseDraftAttachments(attachments: readonly ComposerAttachment[]): void;
 }
@@ -85,11 +90,33 @@ interface PendingCancelledRestore {
   unsubscribe: () => void;
 }
 
+/** Optional continuation invoked when a busy-deferred draft handoff later completes. */
+export interface DraftHandoffOptions {
+  readonly onDeferredComplete?: () => void;
+}
+
+/** Deferred draft handoff waiting for a busy source or target composer to settle to `"plain"`. */
+interface PendingDraftHandoff {
+  readonly sourceId: SessionId;
+  readonly targetId: SessionId;
+  readonly sourceBinding: SessionBinding | undefined;
+  readonly targetBinding: SessionBinding | undefined;
+  readonly sourceHold: { release(): void } | undefined;
+  readonly targetHold: { release(): void } | undefined;
+  readonly subscribedShells: Set<SessionInputShell>;
+  readonly unsubscribes: Array<() => void>;
+  readonly onComplete: (() => void) | undefined;
+  applying: boolean;
+  disposed: boolean;
+}
+
 /** Session-addressed input facade registry (SessionInputResolver face + composer-layer extras). */
 export class InputHub implements SessionInputResolver {
   private readonly shells = new WeakMap<SessionBinding, SessionInputShell>();
   private readonly cancelledRecovery = new CancelledPromptRecovery();
   private readonly pendingCancelledRestores = new Map<SessionId, PendingCancelledRestore>();
+  private readonly pendingDraftHandoffs = new Map<SessionId, PendingDraftHandoff>();
+  private readonly replacementTargets = new Map<DraftAttachmentId, SessionId>();
 
   /**
    * @param ctx - client root context (services resolved lazily per call — boot order stays free).
@@ -199,6 +226,315 @@ export class InputHub implements SessionInputResolver {
   }
 
   /**
+   * Hand off any unsent composer draft (editor document, selection, inline
+   * references, draft attachments, response annotations, or persisted storage)
+   * when a temporary draft session binds to its canonical Host thread.
+   * When the source or target composer is temporarily busy (`adjudicating` /
+   * `submitting`), keeps the live bindings retained, retries automatically once
+   * idle, and invokes `options.onDeferredComplete` if the retry succeeds.
+   * @returns true when the handoff completed synchronously (or no source draft
+   *   existed); false when deferred or refused, leaving the source draft untouched.
+   */
+  handoffDraft(sourceId: SessionId, targetId: SessionId, options?: DraftHandoffOptions): boolean {
+    const previousPending = this.pendingDraftHandoffs.get(sourceId);
+    const outcome = this.attemptHandoffDraft(sourceId, targetId);
+    if (outcome === "succeeded") {
+      if (previousPending !== undefined) this.clearPendingDraftHandoff(sourceId);
+      return true;
+    }
+    if (outcome === "busy") {
+      const mergedOnComplete =
+        previousPending?.targetId === targetId && previousPending.onComplete !== undefined
+          ? options?.onDeferredComplete === undefined
+            ? previousPending.onComplete
+            : () => {
+                previousPending.onComplete?.();
+                options.onDeferredComplete?.();
+              }
+          : options?.onDeferredComplete;
+      // Schedule replacement before releasing previous retainers so live bindings
+      // never dip to zero references on duplicate session-bound events.
+      if (previousPending !== undefined) this.detachPendingDraftHandoff(previousPending);
+      this.schedulePendingDraftHandoff(sourceId, targetId, mergedOnComplete);
+      if (previousPending !== undefined) this.releasePendingHandoffRetainers(previousPending);
+      return false;
+    }
+    if (previousPending !== undefined) this.clearPendingDraftHandoff(sourceId);
+    return false;
+  }
+
+  private attemptHandoffDraft(
+    sourceId: SessionId,
+    targetId: SessionId,
+  ): "succeeded" | "busy" | "rejected" {
+    if (sourceId === targetId) return "rejected";
+    const sessions = this.sessions();
+    const sourceBinding = sessions.binding(sourceId);
+    const sourceShell = sourceBinding === undefined ? undefined : this.shells.get(sourceBinding);
+    if (sourceShell !== undefined && !sourceShell.isDisposed) {
+      sourceShell.editor.flush();
+      const phase = sourceShell.snapshot.phase;
+      if (phase === "adjudicating" || phase === "submitting") return "busy";
+      const hasEditor = !sourceShell.isEmptyEditor();
+      const attachmentIds = [...sourceShell.snapshot.attachmentIds];
+      const annotations = [...sourceShell.snapshot.responseAnnotations];
+      if (!hasEditor && attachmentIds.length === 0 && annotations.length === 0) {
+        clearConversationDraft(sourceId);
+        return "succeeded";
+      }
+      const targetBinding = sessions.binding(targetId);
+      if (targetBinding !== undefined) {
+        const targetShell = this.shellFor(targetBinding);
+        if (targetShell.isDisposed) return "rejected";
+        const targetPhase = targetShell.snapshot.phase;
+        if (targetPhase === "adjudicating" || targetPhase === "submitting") return "busy";
+        if (!targetShell.isEmptyDraft()) return "rejected";
+        const snapshot = sourceShell.draftSnapshot;
+        const needsStorageWrite =
+          typeof localStorage !== "undefined" &&
+          (snapshot.text !== "" || snapshot.references.length > 0);
+        // Confirm target persistence before mutating targetShell or deleting sourceId so
+        // quota/storage failures leave both shells and the source backup untouched — even
+        // when targetShell uses a mounted view store whose subscriber swallows setItem errors.
+        if (needsStorageWrite && !writeConversationDraft(targetId, snapshot)) {
+          return "rejected";
+        }
+        if (hasEditor && !targetShell.adoptEditorFrom(sourceShell)) {
+          return "rejected";
+        }
+        if (attachmentIds.length > 0) {
+          const replacingAttachmentIds = sourceShell.snapshot.replacingAttachmentIds;
+          const failedReplacementAttachments = sourceShell.snapshot.failedReplacementAttachments;
+          if (
+            !targetShell.addAttachments(attachmentIds, {
+              ...(replacingAttachmentIds === undefined
+                ? {}
+                : { replacing: replacingAttachmentIds }),
+              ...(failedReplacementAttachments === undefined
+                ? {}
+                : { failed: failedReplacementAttachments }),
+            })
+          ) {
+            return "rejected";
+          }
+          if (replacingAttachmentIds !== undefined) {
+            for (const id of replacingAttachmentIds) {
+              this.replacementTargets.set(id, targetId);
+            }
+          }
+          this.conversation().rebindDraftFiles(targetId, attachmentIds);
+          for (const id of attachmentIds) sourceShell.removeAttachment(id);
+        }
+        if (annotations.length > 0) {
+          targetShell.addResponseAnnotations(annotations);
+          sourceShell.clearResponseAnnotations();
+        }
+        if (hasEditor) {
+          targetShell.persistCurrentDraft();
+        }
+        sourceShell.clearTransferredDraft();
+        clearConversationDraft(sourceId);
+        return "succeeded";
+      }
+      const existingTarget = readConversationDraft(targetId);
+      if (existingTarget.text !== "" || existingTarget.references.length > 0) {
+        return "rejected";
+      }
+      // Browser storage only carries text and inline references; refuse partial handoff
+      // when an unmounted target cannot receive live attachments or response annotations.
+      if (attachmentIds.length > 0 || annotations.length > 0) {
+        return "rejected";
+      }
+      const snapshot = sourceShell.draftSnapshot;
+      if (snapshot.text === "" && snapshot.references.length === 0) {
+        return "rejected";
+      }
+      if (!writeConversationDraft(targetId, snapshot)) {
+        return "rejected";
+      }
+      sourceShell.clearTransferredDraft();
+      clearConversationDraft(sourceId);
+      return "succeeded";
+    }
+
+    const stored = readConversationDraft(sourceId);
+    if (stored.text === "" && stored.references.length === 0) {
+      clearConversationDraft(sourceId);
+      return "succeeded";
+    }
+    const targetBinding = sessions.binding(targetId);
+    if (targetBinding !== undefined) {
+      const targetShell = this.shellFor(targetBinding);
+      if (targetShell.isDisposed) return "rejected";
+      const targetPhase = targetShell.snapshot.phase;
+      if (targetPhase === "adjudicating" || targetPhase === "submitting") return "busy";
+      if (!targetShell.isEmptyDraft()) return "rejected";
+      if (!writeConversationDraft(targetId, stored)) {
+        return "rejected";
+      }
+      targetShell.setDraft(stored);
+      targetShell.persistCurrentDraft();
+      clearConversationDraft(sourceId);
+      return "succeeded";
+    }
+    const existingTarget = readConversationDraft(targetId);
+    if (existingTarget.text !== "" || existingTarget.references.length > 0) {
+      return "rejected";
+    }
+    if (!writeConversationDraft(targetId, stored)) {
+      return "rejected";
+    }
+    clearConversationDraft(sourceId);
+    return "succeeded";
+  }
+
+  private schedulePendingDraftHandoff(
+    sourceId: SessionId,
+    targetId: SessionId,
+    onComplete: (() => void) | undefined,
+  ): void {
+    const sessions = this.sessions();
+    const sourceBinding = sessions.binding(sourceId);
+    const targetBinding = sessions.binding(targetId);
+    const sourceHold =
+      sourceBinding === undefined ? undefined : this.retainForDeferredHandoff(sourceId);
+    const targetHold =
+      targetBinding === undefined ? undefined : this.retainForDeferredHandoff(targetId);
+    const entry: PendingDraftHandoff = {
+      sourceId,
+      targetId,
+      sourceBinding,
+      targetBinding,
+      sourceHold,
+      targetHold,
+      subscribedShells: new Set(),
+      unsubscribes: [],
+      onComplete,
+      applying: false,
+      disposed: false,
+    };
+    this.pendingDraftHandoffs.set(sourceId, entry);
+    this.subscribePendingHandoffShells(entry);
+    if (entry.subscribedShells.size === 0) {
+      this.clearPendingDraftHandoff(sourceId);
+    }
+  }
+
+  private subscribePendingHandoffShells(entry: PendingDraftHandoff): void {
+    const sessions = this.sessions();
+    for (const id of [entry.sourceId, entry.targetId]) {
+      const binding = sessions.binding(id);
+      const shell = binding === undefined ? undefined : this.shells.get(binding);
+      if (shell === undefined || shell.isDisposed || entry.subscribedShells.has(shell)) continue;
+      entry.subscribedShells.add(shell);
+      entry.unsubscribes.push(
+        shell.state.subscribe(() => {
+          this.flushPendingDraftHandoff(entry.sourceId);
+        }),
+      );
+    }
+  }
+
+  private flushPendingDraftHandoff(sourceId: SessionId): void {
+    const entry = this.pendingDraftHandoffs.get(sourceId);
+    if (entry === undefined || entry.applying || entry.disposed) return;
+    entry.applying = true;
+    try {
+      const outcome = this.attemptHandoffDraft(entry.sourceId, entry.targetId);
+      if (outcome === "busy") {
+        this.subscribePendingHandoffShells(entry);
+        return;
+      }
+      const onComplete = outcome === "succeeded" ? entry.onComplete : undefined;
+      this.detachPendingDraftHandoff(entry);
+      try {
+        onComplete?.();
+      } finally {
+        this.releasePendingHandoffRetainers(entry);
+      }
+    } finally {
+      entry.applying = false;
+    }
+  }
+
+  private detachPendingDraftHandoff(entry: PendingDraftHandoff): void {
+    if (entry.disposed) return;
+    entry.disposed = true;
+    if (this.pendingDraftHandoffs.get(entry.sourceId) === entry) {
+      this.pendingDraftHandoffs.delete(entry.sourceId);
+    }
+    for (const unsubscribe of entry.unsubscribes) unsubscribe();
+    entry.unsubscribes.length = 0;
+    entry.subscribedShells.clear();
+  }
+
+  private releasePendingHandoffRetainers(entry: PendingDraftHandoff): void {
+    try {
+      entry.targetHold?.release();
+    } catch {
+      // Session already released.
+    }
+    try {
+      entry.sourceHold?.release();
+    } catch {
+      // Session already released.
+    }
+  }
+
+  private clearPendingDraftHandoff(sourceId: SessionId): void {
+    const entry = this.pendingDraftHandoffs.get(sourceId);
+    if (entry === undefined) return;
+    this.detachPendingDraftHandoff(entry);
+    this.releasePendingHandoffRetainers(entry);
+  }
+
+  private clearPendingDraftHandoffForBinding(binding: SessionBinding): void {
+    for (const entry of [...this.pendingDraftHandoffs.values()]) {
+      if (entry.sourceBinding === binding || entry.targetBinding === binding) {
+        this.detachPendingDraftHandoff(entry);
+        this.releasePendingHandoffRetainers(entry);
+      }
+    }
+  }
+
+  private retainForDeferredHandoff(sessionId: SessionId): { release(): void } | undefined {
+    try {
+      const sessions = this.sessions();
+      const target = sessions.subagentAddress?.(sessionId) ?? sessionId;
+      const ref = sessions.retain(target, { source: "controllerOperation" });
+      void ref.ready?.catch(() => undefined);
+      return ref;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * Resolve the live session and shell currently owning an in-flight attachment
+   * replacement, following any draft -> canonical handoff that occurred mid-upload.
+   */
+  resolveAttachmentReplacementTarget(
+    initialSessionId: SessionId,
+    initialShell: SessionInputShell,
+    attachmentId: DraftAttachmentId,
+  ): { readonly sessionId: SessionId; readonly shell: SessionInputShell | undefined } {
+    const redirectedId = this.replacementTargets.get(attachmentId);
+    if (redirectedId === undefined || redirectedId === initialSessionId) {
+      return { sessionId: initialSessionId, shell: initialShell };
+    }
+    const binding = this.sessions().binding(redirectedId);
+    return {
+      sessionId: redirectedId,
+      shell: binding === undefined ? undefined : this.shells.get(binding),
+    };
+  }
+
+  /** Release tracking for a settled in-flight attachment replacement. */
+  clearAttachmentReplacementTarget(attachmentId: DraftAttachmentId): void {
+    this.replacementTargets.delete(attachmentId);
+  }
+
+  /**
    * Resolve the resident shell for an already-retained, addressable Session binding.
    * Draft import completes before return. The Session scope owns input listeners,
    * the inject-managed catalog subscription, and shell teardown.
@@ -269,9 +605,7 @@ export class InputHub implements SessionInputResolver {
             command: token.trim().replace(/^\//u, ""),
           }),
       },
-      fallbackPersistDraft: (draft) => {
-        writeConversationDraft(binding.sessionId, draft);
-      },
+      fallbackPersistDraft: (draft) => writeConversationDraft(binding.sessionId, draft),
       retainSession: () => {
         const sessions = this.sessions();
         const target = sessions.subagentAddress?.(binding.sessionId) ?? binding.sessionId;
@@ -335,6 +669,7 @@ export class InputHub implements SessionInputResolver {
         for (const off of offs) off();
         this.cancelledRecovery.clearWatch(binding.sessionId);
         this.clearPendingCancelledRestore(binding.sessionId, binding);
+        this.clearPendingDraftHandoffForBinding(binding);
         const drafts = shell.dispose();
         this.shells.delete(binding);
         const conversation = this.rootCtx.get("conversation") as
@@ -426,6 +761,10 @@ export class InputHub implements SessionInputResolver {
     for (const [sessionId] of [...this.pendingCancelledRestores.entries()]) {
       this.clearPendingCancelledRestore(sessionId);
     }
+    for (const [sessionId] of [...this.pendingDraftHandoffs.entries()]) {
+      this.clearPendingDraftHandoff(sessionId);
+    }
+    this.replacementTargets.clear();
     this.cancelledRecovery.dispose();
   }
 

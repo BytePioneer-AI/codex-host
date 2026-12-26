@@ -66,19 +66,14 @@ import {
   composeAnnotatedMessage,
   type ResponseAnnotation,
 } from "@codexhost/shared-contracts/annotations";
-
-function copyAnnotationInput(
-  annotation: DraftResponseAnnotationInput,
-): DraftResponseAnnotationInput {
-  return {
-    text: annotation.text.trim(),
-    ...(annotation.annotation === undefined ? {} : { annotation: annotation.annotation }),
-    ...(annotation.from === undefined ? {} : { from: annotation.from }),
-    ...(annotation.sourceId === undefined ? {} : { sourceId: annotation.sourceId }),
-    ...(annotation.seq === undefined ? {} : { seq: annotation.seq }),
-    ...(annotation.anchor === undefined ? {} : { anchor: annotation.anchor }),
-  };
-}
+import {
+  applyAttachmentReplacementState,
+  copyAnnotationInput,
+  loadedPrompts,
+  pruneAttachmentReplacementState,
+  type AttachmentReplacementTransfer,
+  type LoadedPrompt,
+} from "./facade-helpers.ts";
 
 /** Popup face the shell needs (dismissal only; typed structurally to avoid a value import). */
 export interface PopupDismissFace {
@@ -136,7 +131,7 @@ export interface SessionInputDeps {
     unsupportedNotice(token: string): string;
   };
   /** Fallback draft writer used when no view-scoped Conversation store is bound. */
-  fallbackPersistDraft?: ((draft: DraftSnapshot) => void) | undefined;
+  fallbackPersistDraft?: ((draft: DraftSnapshot) => boolean | void) | undefined;
   /** Retain the owning Session binding while an asynchronous submit flight is unsettled. */
   retainSession?: (() => { release(): void } | undefined) | undefined;
   /** Record a default submission once its prompt requestId is minted. */
@@ -174,41 +169,6 @@ function projectionContentChanged(prev: EditorProjection, next: EditorProjection
 
 const EMPTY_QUEUE: InboxState["next-turn"] = [];
 const MAX_SUBMITTED_ANNOTATION_ANCHORS = 32;
-
-/** One recallable prompt; a run of consecutive identical prompts folds into one, spanning `oldest`..`newest`. */
-interface LoadedPrompt {
-  readonly text: string;
-  readonly newest: SessionSeq;
-  oldest: SessionSeq;
-}
-
-/**
- * The recallable human prompts of a loaded event window, newest first:
- * their joined text blocks, skipping prompts without text and folding
- * consecutive repeats.
- * @param entries - the loaded window, oldest first.
- * @returns prompts newest first.
- */
-function loadedPrompts(entries: readonly SessionEventLikeEntry[]): readonly LoadedPrompt[] {
-  const prompts: LoadedPrompt[] = [];
-  for (let index = entries.length - 1; index >= 0; index -= 1) {
-    const entry = entries[index];
-    if (
-      entry?.type !== "event" ||
-      entry.event.type !== "user/message" ||
-      entry.event.data.source.kind !== "user"
-    )
-      continue;
-    const text = entry.event.data.content
-      .flatMap((block) => (block.type === "text" ? [block.text] : []))
-      .join("");
-    if (text.trim() === "") continue;
-    const last = prompts.at(-1);
-    if (last?.text === text) last.oldest = entry.event.seq;
-    else prompts.push({ text, newest: entry.event.seq, oldest: entry.event.seq });
-  }
-  return prompts;
-}
 
 /** Coalesce synchronous localStorage draft writes during continuous typing. */
 export const DRAFT_PERSIST_DEBOUNCE_MS = 180;
@@ -354,7 +314,7 @@ export class SessionInputShell implements SessionInput {
   private disposed = false;
   private static readonly memoryDrafts = new Set<SessionInputShell>();
   /** Conversation store writer for the current semantic document. */
-  private persistDraft: ((draft: DraftSnapshot) => void) | undefined;
+  private persistDraft: ((draft: DraftSnapshot) => boolean | void) | undefined;
   private persistDraftTimer: ReturnType<typeof setTimeout> | undefined;
   private pendingPersistDraft: DraftSnapshot | undefined;
   private deferredFlushSeq = 0;
@@ -483,6 +443,40 @@ export class SessionInputShell implements SessionInput {
     else this.draftEditor.restoreDraft(draft.text, draft.references);
   }
 
+  /** Whether the editor itself holds no text, chips, or rich Markdown blocks. */
+  isEmptyEditor(): boolean {
+    this.editor.flush();
+    return this.draftEditor.isEmpty();
+  }
+
+  /** Whether the composer holds no editor content, draft attachments, or annotations. */
+  isEmptyDraft(): boolean {
+    return (
+      this.isEmptyEditor() &&
+      this.attachmentIds.length === 0 &&
+      this.responseAnnotations.length === 0
+    );
+  }
+
+  /** Copy another shell's ProseMirror document and selection losslessly into this shell. */
+  adoptEditorFrom(source: SessionInputShell): boolean {
+    this.editor.flush();
+    this.generation += 1;
+    return this.draftEditor.adoptFrom(source.draftEditor);
+  }
+
+  /** Clear this shell after its draft was handed off without writing an orphaned storage key. */
+  clearTransferredDraft(): void {
+    this.generation += 1;
+    this.draftEditor.setDraft("");
+    this.draftEditor.clearHistory();
+    this.clearPersistTimer();
+    this.deferredFlushSeq += 1;
+    this.deferredFlushScheduled = false;
+    this.pendingPersistDraft = undefined;
+    this.lastPublishedDraft = this.draftSnapshot;
+  }
+
   /** Reconnect optional catalog notifications without waiting for another edit. */
   refreshLexiconSubscription(): void {
     if (!this.disposed) this.draftEditor.refreshLexiconSubscription();
@@ -496,13 +490,14 @@ export class SessionInputShell implements SessionInput {
     return value;
   }
 
-  private get draftWriter(): ((draft: DraftSnapshot) => void) | undefined {
+  private get draftWriter(): ((draft: DraftSnapshot) => boolean | void) | undefined {
     if (this.disposed) return undefined;
     return this.persistDraft ?? this.deps.fallbackPersistDraft;
   }
 
   /** Persist the latest document immediately without waiting for the debounce timer. */
-  persistCurrentDraft(): void {
+  persistCurrentDraft(): boolean {
+    if (this.disposed) return false;
     this.editor.flush();
     const draft = this.draftSnapshot;
     this.lastPublishedDraft = draft;
@@ -510,7 +505,8 @@ export class SessionInputShell implements SessionInput {
     this.deferredFlushSeq += 1;
     this.deferredFlushScheduled = false;
     this.pendingPersistDraft = undefined;
-    this.draftWriter?.(draft);
+    const writer = this.draftWriter;
+    return writer !== undefined && writer(draft) !== false;
   }
 
   /** Flush any pending debounced draft write synchronously. */
@@ -634,7 +630,10 @@ export class SessionInputShell implements SessionInput {
   }
 
   /** Append ordered attachment ids unless the shell is disposed or an admission transaction is locked. */
-  addAttachments(ids: readonly DraftAttachmentId[]): boolean {
+  addAttachments(
+    ids: readonly DraftAttachmentId[],
+    replacementState?: AttachmentReplacementTransfer,
+  ): boolean {
     if (
       this.disposed ||
       this.snapshot.phase === "adjudicating" ||
@@ -643,6 +642,12 @@ export class SessionInputShell implements SessionInput {
       return false;
     if (ids.length === 0) return true;
     this.attachmentIds = [...this.attachmentIds, ...ids];
+    applyAttachmentReplacementState(
+      ids,
+      replacementState,
+      this.replacingAttachments,
+      this.failedReplacementAttachments,
+    );
     this.publish();
     return true;
   }
@@ -744,19 +749,11 @@ export class SessionInputShell implements SessionInput {
   pruneAttachments(available: readonly DraftAttachmentId[]): void {
     const keep = new Set(available);
     const next = this.attachmentIds.filter((id) => keep.has(id));
-    let replacingChanged = false;
-    for (const id of [...this.replacingAttachments]) {
-      if (!keep.has(id)) {
-        this.replacingAttachments.delete(id);
-        replacingChanged = true;
-      }
-    }
-    for (const id of [...this.failedReplacementAttachments.keys()]) {
-      if (!keep.has(id)) {
-        this.failedReplacementAttachments.delete(id);
-        replacingChanged = true;
-      }
-    }
+    const replacingChanged = pruneAttachmentReplacementState(
+      keep,
+      this.replacingAttachments,
+      this.failedReplacementAttachments,
+    );
     if (next.length === this.attachmentIds.length && !replacingChanged) return;
     this.attachmentIds = next;
     this.publish();

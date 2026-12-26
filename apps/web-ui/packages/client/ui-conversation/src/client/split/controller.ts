@@ -9,6 +9,7 @@ import {
   focusPane,
   openInSplit,
   pruneInvalidPanes,
+  replacePaneSession,
   resizeAdjacentPanes,
   selectVisiblePanes,
   syncMainSession,
@@ -225,6 +226,25 @@ export class SplitPaneController {
     const target = this.state.panes.find((pane) => pane.sessionId === sessionId);
     if (target === undefined) return;
     this.focusPane(target.id);
+  }
+
+  /** Whether `sessionId` currently occupies a pane in an active multi-pane split layout. */
+  hasSplitSession(sessionId: SessionId): boolean {
+    return (
+      !this.closed &&
+      this.state.panes.length > 1 &&
+      this.state.panes.some((pane) => pane.sessionId === sessionId)
+    );
+  }
+
+  /** Replace a bound draft session id in any open split pane without losing pane layout. */
+  replaceSession(sourceId: SessionId, targetId: SessionId): boolean {
+    if (this.closed || sourceId === targetId || this.state.panes.length <= 1) return false;
+    const next = replacePaneSession(this.state, sourceId, targetId);
+    if (next === this.state) return false;
+    if (this.lastMainSessionId === sourceId) this.lastMainSessionId = targetId;
+    this.commit(next, { syncMain: false });
+    return true;
   }
 
   /** Open a session via drag-to-split or explicit split intent. */

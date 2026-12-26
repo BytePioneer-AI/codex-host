@@ -923,18 +923,42 @@ export function apply(ctx: Context, config: Config = Config({})): void {
               if (!shell.beginAttachmentReplacement(oldId)) return t("attachment.dropBlocked");
               let replacementDraft: ComposerAttachment | undefined;
               try {
-                const staged = await conversation.stageAndUploadReplacement(sessionId, file);
+                let uploadSessionId = sessionId;
+                let staged = await conversation.stageAndUploadReplacement(uploadSessionId, file);
+                let owner = inputHub.resolveAttachmentReplacementTarget(sessionId, shell, oldId);
+                if (owner.sessionId !== uploadSessionId) {
+                  if (staged.ok) conversation.releaseDraftAttachments([staged.draft]);
+                  if (
+                    sessions.binding(owner.sessionId) === undefined ||
+                    owner.shell === undefined ||
+                    owner.shell.isDisposed ||
+                    !owner.shell.snapshot.attachmentIds.includes(oldId) ||
+                    owner.shell.snapshot.replacingAttachmentIds?.includes(oldId) !== true
+                  ) {
+                    return t("attachment.dropBlocked");
+                  }
+                  uploadSessionId = owner.sessionId;
+                  staged = await conversation.stageAndUploadReplacement(uploadSessionId, file);
+                  owner = inputHub.resolveAttachmentReplacementTarget(sessionId, shell, oldId);
+                }
+                const targetShell = owner.shell;
                 if (!staged.ok) {
                   const message = staged.message ?? t("attachment.dropBlocked");
-                  shell.finishAttachmentReplacement(oldId, null, message);
+                  targetShell?.finishAttachmentReplacement(oldId, null, message);
                   return message;
                 }
                 replacementDraft = staged.draft;
+                if (targetShell === undefined || sessions.binding(owner.sessionId) === undefined) {
+                  const message = t("attachment.dropBlocked");
+                  targetShell?.finishAttachmentReplacement(oldId, null, message);
+                  conversation.releaseDraftAttachments([replacementDraft]);
+                  return message;
+                }
                 if (replacementDraft.kind === "image") {
                   // Re-validate image count and total bytes against the latest draft right before
                   // atomic commit so concurrent additions while uploading cannot exceed the cap.
                   const latestAttachments = conversation.resolveDraftAttachments(
-                    shell.snapshot.attachmentIds,
+                    targetShell.snapshot.attachmentIds,
                   );
                   const remainingImages = latestAttachments.filter(
                     (attachment) => attachment.kind === "image" && attachment.id !== oldId,
@@ -945,7 +969,7 @@ export function apply(ctx: Context, config: Config = Config({})): void {
                     remainingImages.length + 1 > limits.maxImagesPerMessage
                   ) {
                     const message = t("image.tooMany", { count: limits.maxImagesPerMessage });
-                    shell.finishAttachmentReplacement(oldId, null, message);
+                    targetShell.finishAttachmentReplacement(oldId, null, message);
                     conversation.releaseDraftAttachments([replacementDraft]);
                     return message;
                   }
@@ -956,17 +980,14 @@ export function apply(ctx: Context, config: Config = Config({})): void {
                     const message = t("image.totalTooLarge", {
                       size: imageSizeText(maxMessageBytes),
                     });
-                    shell.finishAttachmentReplacement(oldId, null, message);
+                    targetShell.finishAttachmentReplacement(oldId, null, message);
                     conversation.releaseDraftAttachments([replacementDraft]);
                     return message;
                   }
                 }
-                if (
-                  sessions.binding(sessionId) === undefined ||
-                  !shell.finishAttachmentReplacement(oldId, replacementDraft.id)
-                ) {
+                if (!targetShell.finishAttachmentReplacement(oldId, replacementDraft.id)) {
                   const message = t("attachment.dropBlocked");
-                  shell.finishAttachmentReplacement(oldId, null, message);
+                  targetShell.finishAttachmentReplacement(oldId, null, message);
                   conversation.releaseDraftAttachments([replacementDraft]);
                   return message;
                 }
@@ -974,11 +995,18 @@ export function apply(ctx: Context, config: Config = Config({})): void {
                 return null;
               } catch (error: unknown) {
                 const message = error instanceof Error ? error.message : String(error);
-                shell.finishAttachmentReplacement(oldId, null, message);
+                const latestOwner = inputHub.resolveAttachmentReplacementTarget(
+                  sessionId,
+                  shell,
+                  oldId,
+                );
+                latestOwner.shell?.finishAttachmentReplacement(oldId, null, message);
                 if (replacementDraft !== undefined) {
                   conversation.releaseDraftAttachments([replacementDraft]);
                 }
                 return message;
+              } finally {
+                inputHub.clearAttachmentReplacementTarget(oldId);
               }
             },
             resolveDraftAttachments: (ids) => conversation.resolveDraftAttachments(ids),
@@ -1090,6 +1118,39 @@ export function apply(ctx: Context, config: Config = Config({})): void {
       const setView = viewSetters.get(sessionId);
       if (setView !== undefined) setView(active.id);
       else writeConversationViewPreference(sessionId, active.id);
+    },
+    handoffDraft: (sourceId, targetId, options) => {
+      const canReplaceSplit =
+        splitController.hasSplitSession(sourceId) &&
+        (sessions.binding(targetId) !== undefined ||
+          sessions.list.getSnapshot().byId[targetId] !== undefined ||
+          sessions.syncSummary?.(targetId) === true);
+      const targetHold =
+        canReplaceSplit && sessions.binding(targetId) === undefined
+          ? sessions.retain(targetId, { source: "controllerOperation" })
+          : undefined;
+      try {
+        const onDeferredComplete =
+          canReplaceSplit || options?.onDeferredComplete !== undefined
+            ? () => {
+                if (splitController.hasSplitSession(sourceId)) {
+                  splitController.replaceSession(sourceId, targetId);
+                }
+                options?.onDeferredComplete?.();
+              }
+            : undefined;
+        const handedOff = inputHub.handoffDraft(
+          sourceId,
+          targetId,
+          onDeferredComplete === undefined ? undefined : { onDeferredComplete },
+        );
+        if (handedOff && canReplaceSplit) {
+          splitController.replaceSession(sourceId, targetId);
+        }
+        return handedOff;
+      } finally {
+        targetHold?.release();
+      }
     },
   });
   ctx.plugin(todoDockEntry);

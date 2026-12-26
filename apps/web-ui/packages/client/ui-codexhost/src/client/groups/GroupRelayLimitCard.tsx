@@ -109,9 +109,7 @@ export function GroupRelayLimitCard({
       }
     } finally {
       savingRef.current = false;
-      if (mountedRoomIdRef.current === targetRoomId) {
-        setSaving(false);
-      }
+      setSaving(false);
     }
   }, [draft, groupStore, onClose, room.roomId, t]);
 

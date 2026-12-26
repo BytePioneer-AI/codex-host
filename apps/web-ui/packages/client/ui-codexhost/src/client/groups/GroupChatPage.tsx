@@ -2063,7 +2063,13 @@ export function GroupChatPage({
               />
             )}
 
-            <GroupRelayLimitCard popup={relayLimit} room={room} groupStore={groupStore} t={t} />
+            <GroupRelayLimitCard
+              key={room.roomId}
+              popup={relayLimit}
+              room={room}
+              groupStore={groupStore}
+              t={t}
+            />
             <GroupComposer
               key={room.roomId}
               room={room}

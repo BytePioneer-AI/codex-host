@@ -36,6 +36,9 @@ const VERIFIED_VERSIONS = [
   "0.3.0-rc.1",
   "0.3.0-rc.2",
   "0.3.0-rc.3",
+  "0.3.0-rc.4",
+  "0.3.0-rc.5",
+  "0.4.0-rc.1",
 ] as const;
 
 const readyInspection: HarnessInspection = {

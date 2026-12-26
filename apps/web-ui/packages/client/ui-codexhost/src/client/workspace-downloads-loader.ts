@@ -9,6 +9,8 @@ const EMPTY_DOWNLOAD_STATE: WorkspaceDownloadState = Object.freeze({
   items: [],
   collapsed: false,
   isDesktopShell: false,
+  mobileShellPlatform: null,
+  isMobileClient: false,
   highlightedId: null,
   highlightSeq: 0,
 });

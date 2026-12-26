@@ -3,6 +3,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { Modal } from "../Modal.tsx";
 import { IconCloseOutlineRegular, IconDownloadOutlineRegular } from "../icons/index.tsx";
+import { saveExportedBlob } from "../mobile-download-bridge.ts";
 import { diagramPng } from "./diagram-png.ts";
 import type { MermaidImage } from "./mermaid.ts";
 import css from "./DiagramViewer.module.css";
@@ -47,16 +48,12 @@ export function DiagramViewer({
     try {
       const blob = await diagramPng(image, dark);
       if (!mounted.current) return;
-      const url = URL.createObjectURL(blob);
-      const anchor = document.createElement("a");
-      anchor.href = url;
-      anchor.download = "mermaid-diagram.png";
-      document.body.appendChild(anchor);
-      anchor.click();
-      anchor.remove();
-      // Keep the Blob alive until the browser has begun the download.
-      window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
-      setDownload("idle");
+      await saveExportedBlob({
+        blob,
+        fileName: "mermaid-diagram.png",
+        mimeType: "image/png",
+      });
+      if (mounted.current) setDownload("idle");
     } catch {
       if (mounted.current) setDownload("failed");
     }

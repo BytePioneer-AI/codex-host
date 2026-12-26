@@ -150,14 +150,7 @@ import {
   type WatchSetProgressDockInjected,
 } from "./watch-sets/WatchSetProgressDock.tsx";
 import { chatFileMentions } from "./file-mentions.ts";
-import {
-  LazyDocumentDownloadAction,
-  LazyDocumentOpenWith,
-  type LazyDocumentDownloadActionFace,
-  type LazyDocumentOpenWithFace,
-} from "./LazyDocumentActions.tsx";
-import { LazyDownloadTray, type LazyDownloadTrayFace } from "./LazyDownloadTray.tsx";
-import { LazyWorkspaceDownloadManager } from "./workspace-downloads-loader.ts";
+import { registerWorkspaceDownloads } from "./register-workspace-downloads.ts";
 import { RemoteAccessAction, type RemoteAccessActionFace } from "./RemoteAccessAction.tsx";
 import { watchLocalRemoteAccessShortcut } from "./local-web-access.ts";
 import type {} from "@deepseek-ai/dsh-api-session-controller/client";
@@ -395,52 +388,7 @@ export function apply(ctx: ClientContext): void {
     schedulesPanelId: SCHEDULES_PANEL_ID,
     importPanelId: PANEL_ID,
   });
-  const downloads = new LazyWorkspaceDownloadManager();
-  ctx.effect(() => () => downloads.dispose(), "ui-codexhost: workspace downloads");
-  ctx.slots.inject("shell.overlay", () =>
-    ctx.slots.register(
-      {
-        name: "shell.overlay",
-        id: "codexhost.download-tray",
-        locale: NS,
-        inject: (): LazyDownloadTrayFace => ({ downloads }),
-      },
-      LazyDownloadTray,
-    ),
-  );
-  ctx.slots.inject("sidebar.right.tab.document.actions", () =>
-    ctx.slots.register(
-      {
-        name: "sidebar.right.tab.document.actions",
-        id: "codexhost-open-with",
-        locale: NS,
-        inject: (): LazyDocumentOpenWithFace => ({
-          downloads,
-          listApplications: (path, signal) =>
-            ctx.remote.session.workspacePathApplications({ path }, signal),
-          openPath: async ({ sessionId, ...request }) => {
-            await allowNativeForegroundHandoff();
-            return ctx.remote.session.openWorkspacePath({
-              sessionId: sessionId as SessionId,
-              ...request,
-            });
-          },
-        }),
-      },
-      LazyDocumentOpenWith,
-    ),
-  );
-  ctx.slots.inject("sidebar.right.tab.document.unpreviewable", () =>
-    ctx.slots.register(
-      {
-        name: "sidebar.right.tab.document.unpreviewable",
-        id: "codexhost-download-action",
-        locale: NS,
-        inject: (): LazyDocumentDownloadActionFace => ({ downloads }),
-      },
-      LazyDocumentDownloadAction,
-    ),
-  );
+  registerWorkspaceDownloads(ctx, NS);
   const wallpaper = new LazyWallpaperController();
   ctx.effect(() => () => wallpaper.dispose(), "ui-codexhost: wallpaper");
   ctx.slots.inject("settings.general.item", () =>

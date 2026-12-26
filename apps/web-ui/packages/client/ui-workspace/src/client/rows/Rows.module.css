@@ -807,8 +807,8 @@
   color: var(--dsw-alias-label-tertiary);
 }
 
-/* Only metadata reserves space. Desktop actions float above the trailing
-   edge rather than taking three button widths from every title. */
+/* Time/status and actions share one grid cell. Both size the column even
+   when hidden so the visible end of the title never changes on hover. */
 .trailing {
   flex: none;
   display: grid;
@@ -944,14 +944,12 @@
   flex: none;
 }
 
+/* Let the strip own the gaps, including when no quick action is visible. */
 .quickActions {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
+  display: contents;
 }
 
-/* On touch these remain in flow with a 44px menu target. Fine-pointer
-   actions are overlaid below, so hiding them also frees the title width. */
+/* Touch rows keep a visible 44px menu target. */
 .rowActions {
   flex: none;
   display: inline-flex;
@@ -975,9 +973,33 @@
 }
 
 @media (hover: hover) and (pointer: fine) {
-  /* Hide trailing timestamps, status dots, and host badges whenever hover/focus/menu
-     actions take the trailing edge, so timestamps stay crisp at rest and yield completely
-     to the action strip without colliding. */
+  /* In the phone drawer a summary uses display: contents on .sessionMain. */
+  .sessionRow {
+    container-type: inline-size;
+  }
+
+  /* Only our archive and pin buttons have menu equivalents. A plugin
+     can register a row action without a corresponding menu item. */
+  @container (width < 192px) {
+    .sessionRow .quickActions .iconButton {
+      display: none;
+    }
+  }
+
+  :global([data-phone-drawer]) .sessionRow .quickActions .iconButton {
+    display: none;
+  }
+
+  .sessionRow .rowActions {
+    opacity: 0;
+    transition: opacity var(--dsw-duration-fast) var(--dsw-ease-out);
+  }
+
+  .sessionRow:is([data-hovered="true"], :focus-visible, :has(:focus-visible), .menuOpen)
+    .rowActions {
+    opacity: 1;
+  }
+
   .sessionRow:not(.disabledMember):is(
       [data-hovered="true"],
       :focus-visible,
@@ -995,10 +1017,9 @@
     pointer-events: none;
   }
 
-  .projectRow > .rowActions,
-  .sessionRow .rowActions {
+  .projectRow > .rowActions {
+    inset-inline-end: 8px;
     position: absolute;
-    inset-inline-end: 0;
     top: 50%;
     z-index: 1;
     opacity: 0;
@@ -1009,9 +1030,7 @@
   }
 
   .projectRow:is([data-hovered="true"], :focus-visible, :has(:focus-visible), .menuOpen)
-    > .rowActions,
-  .sessionRow:is([data-hovered="true"], :focus-visible, :has(:focus-visible), .menuOpen)
-    .rowActions {
+    > .rowActions {
     opacity: 1;
     transform: translateY(-50%) translateX(0);
     transition:
@@ -1020,12 +1039,7 @@
       visibility 0s linear 0s;
   }
 
-  .projectRow > .rowActions {
-    inset-inline-end: 8px;
-  }
-
-  .projectRow > .rowActions::before,
-  .sessionRow .rowActions::before {
+  .projectRow > .rowActions::before {
     content: "";
     position: absolute;
     inset-block: 0;
@@ -1317,23 +1331,18 @@
 }
 
 @media (hover: hover) and (pointer: fine) {
-  :global(body[data-codexhost-wallpaper]) :is(.projectRow > .rowActions, .sessionRow .rowActions) {
+  :global(body[data-codexhost-wallpaper]) .projectRow > .rowActions {
     background: color-mix(in srgb, var(--dsw-specific-sidebar-fill) 82%, transparent);
   }
 
   :global(body[data-codexhost-wallpaper])
-    :is(
-      .projectRow:is([data-hovered="true"], :focus-visible, :has(:focus-visible), .menuOpen)
-        > .rowActions,
-      .sessionRow:is([data-hovered="true"], :focus-visible, :has(:focus-visible), .menuOpen)
-        .rowActions
-    ) {
+    .projectRow:is([data-hovered="true"], :focus-visible, :has(:focus-visible), .menuOpen)
+    > .rowActions {
     -webkit-backdrop-filter: blur(10px);
     backdrop-filter: blur(10px);
   }
 
-  :global(body[data-codexhost-wallpaper])
-    :is(.projectRow > .rowActions::before, .sessionRow .rowActions::before) {
+  :global(body[data-codexhost-wallpaper]) .projectRow > .rowActions::before {
     display: none;
   }
 }

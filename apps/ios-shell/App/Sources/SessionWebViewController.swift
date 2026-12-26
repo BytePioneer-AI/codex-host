@@ -21,6 +21,26 @@ private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
     }
 }
 
+private final class WeakScriptMessageHandlerWithReply: NSObject, WKScriptMessageHandlerWithReply {
+    weak var target: WKScriptMessageHandlerWithReply?
+
+    init(target: WKScriptMessageHandlerWithReply) {
+        self.target = target
+    }
+
+    func userContentController(
+        _ userContentController: WKUserContentController,
+        didReceive message: WKScriptMessage,
+        replyHandler: @escaping (Any?, String?) -> Void
+    ) {
+        guard let target else {
+            replyHandler(nil, "unavailable")
+            return
+        }
+        target.userContentController(userContentController, didReceive: message, replyHandler: replyHandler)
+    }
+}
+
 @MainActor
 final class SessionWebViewController: UIViewController {
     enum SessionStatus: Equatable {
@@ -53,6 +73,7 @@ final class SessionWebViewController: UIViewController {
     private var webView: WKWebView?
     private var relayTransport: NativeRelayTransport?
     private let voiceRecorder = NativeVoiceRecorder()
+    private let mobileDownloadsBridge = NativeMobileDownloadsBridge()
     private var registrationCancellable: AnyCancellable?
     private var lastDispatchedRegistrationJSON: String?
     private var pendingNotificationClick: PendingNotificationClick?
@@ -127,6 +148,7 @@ final class SessionWebViewController: UIViewController {
 
     deinit {
         voiceRecorder.cancelImmediatelyFromDeinit()
+        mobileDownloadsBridge.cleanupAllFromDeinit()
         relayTransport?.invalidateAll()
         pathMonitor.cancel()
         NotificationCenter.default.removeObserver(self)
@@ -725,6 +747,11 @@ final class SessionWebViewController: UIViewController {
         controller.addUserScript(userScript)
         controller.add(WeakScriptMessageHandler(target: self), name: NativeBridgeScript.messageHandlerName)
         controller.add(WeakScriptMessageHandler(target: self), name: NativeBridgeScript.notificationsMessageHandlerName)
+        controller.addScriptMessageHandler(
+            WeakScriptMessageHandlerWithReply(target: self),
+            contentWorld: .page,
+            name: NativeBridgeScript.downloadsMessageHandlerName
+        )
         if let contentRuleList {
             controller.add(contentRuleList)
         }
@@ -767,6 +794,11 @@ final class SessionWebViewController: UIViewController {
 
     private func teardownWebView() {
         voiceRecorder.cancelImmediately()
+        mobileDownloadsBridge.cleanupAll()
+        for fileURL in downloadDestinations.values {
+            try? FileManager.default.removeItem(at: fileURL.deletingLastPathComponent())
+        }
+        downloadDestinations.removeAll()
         hideHeaderChromeImmediately()
         clearPendingRelayEvents()
         relayTransport?.invalidateAll()
@@ -781,6 +813,10 @@ final class SessionWebViewController: UIViewController {
         )
         existing.configuration.userContentController.removeScriptMessageHandler(
             forName: NativeBridgeScript.notificationsMessageHandlerName
+        )
+        existing.configuration.userContentController.removeScriptMessageHandler(
+            forName: NativeBridgeScript.downloadsMessageHandlerName,
+            contentWorld: .page
         )
         existing.removeFromSuperview()
         webView = nil
@@ -1524,7 +1560,12 @@ extension SessionWebViewController: WKNavigationDelegate {
         let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? true
 
         if navigationAction.shouldPerformDownload {
-            if selectedOrigin.allowsWebDownload(target: target) {
+            let sourceIsTrustedMainFrame =
+                navigationAction.sourceFrame.isMainFrame &&
+                BrowserBoundary.matchesSecurityOrigin(navigationAction.sourceFrame.securityOrigin, expected: selectedOrigin)
+            let isMainFrameBlob = isMainFrame && target.lowercased().hasPrefix("blob:")
+            if selectedOrigin.allowsWebDownload(target: target),
+               (!isMainFrameBlob || sourceIsTrustedMainFrame) {
                 decisionHandler(.download)
                 return
             }
@@ -1565,7 +1606,10 @@ extension SessionWebViewController: WKNavigationDelegate {
             }
         }
 
-        if !navigationResponse.canShowMIMEType {
+        let isAttachment = (navigationResponse.response as? HTTPURLResponse)
+            .map { HTTPContentDisposition.isAttachment(in: $0) } ?? false
+
+        if !navigationResponse.canShowMIMEType || isAttachment {
             if let url = navigationResponse.response.url,
                selectedOrigin.allowsWebRequest(
                    target: url.absoluteString,
@@ -1613,8 +1657,9 @@ extension SessionWebViewController: WKNavigationDelegate {
             pushManager.promptForNotificationsOnFirstSessionOpenIfNeeded()
         } else {
             // A subsequent main-frame commit replaces the JS context, so release any active
-            // recording from the previous document to avoid leaving the recorder stuck busy.
+            // recording and in-flight mobile downloads from the previous document.
             voiceRecorder.cancelImmediately()
+            mobileDownloadsBridge.abortActiveDownloads()
         }
         dispatchNotificationRegistration(
             pushManager.registrationPayloadJSON(forHostId: currentNotificationHostId),
@@ -1747,25 +1792,105 @@ extension SessionWebViewController: WKUIDelegate {
     }
 }
 
+// MARK: - WKScriptMessageHandlerWithReply
+
+extension SessionWebViewController: WKScriptMessageHandlerWithReply {
+    func userContentController(
+        _ userContentController: WKUserContentController,
+        didReceive message: WKScriptMessage,
+        replyHandler: @escaping (Any?, String?) -> Void
+    ) {
+        guard message.name == NativeBridgeScript.downloadsMessageHandlerName,
+              let webView,
+              message.webView === webView,
+              message.frameInfo.isMainFrame,
+              let selectedOrigin,
+              BrowserBoundary.matchesSecurityOrigin(message.frameInfo.securityOrigin, expected: selectedOrigin),
+              !failed,
+              !revoked,
+              let body = message.body as? [String: Any] else {
+            replyHandler(nil, "unauthorized")
+            return
+        }
+
+        mobileDownloadsBridge.handleMessage(
+            body: body,
+            isSessionActive: { [weak self, weak webView] in
+                guard let self, let webView else { return false }
+                return self.webView === webView && !self.failed && !self.revoked
+            },
+            presentShareSheet: { [weak self] fileURL in
+                guard let self else { return false }
+                return self.presentDownloadShareSheet(for: fileURL, cleanupDirectoryOnComplete: false)
+            },
+            replyHandler: replyHandler
+        )
+    }
+}
+
 // MARK: - WKDownloadDelegate
 
 extension SessionWebViewController: WKDownloadDelegate {
+    private func presentDownloadShareSheet(for fileURL: URL, cleanupDirectoryOnComplete: Bool) -> Bool {
+        guard view.window != nil else { return false }
+        let presenter = topmostPresenter()
+        guard !(presenter is UIActivityViewController) else {
+            return false
+        }
+        let activity = UIActivityViewController(activityItems: [fileURL], applicationActivities: nil)
+        if cleanupDirectoryOnComplete {
+            let folderURL = fileURL.deletingLastPathComponent()
+            activity.completionWithItemsHandler = { _, _, _, _ in
+                try? FileManager.default.removeItem(at: folderURL)
+            }
+        }
+        if let popover = activity.popoverPresentationController {
+            popover.sourceView = presenter.view
+            popover.sourceRect = CGRect(
+                x: presenter.view.bounds.midX,
+                y: presenter.view.bounds.midY,
+                width: 1,
+                height: 1
+            )
+            popover.permittedArrowDirections = []
+        }
+        presenter.present(activity, animated: true)
+        return true
+    }
+
+    private func presentDownloadFailureAlert() {
+        guard !failed, !revoked, view.window != nil else { return }
+        let presenter = topmostPresenter()
+        guard !(presenter is UIAlertController) else { return }
+        let alert = UIAlertController(
+            title: L10n.Session.downloadFailedTitle,
+            message: L10n.Session.downloadFailedMessage,
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: L10n.Common.ok, style: .default))
+        presenter.present(alert, animated: true)
+    }
+
+    private func topmostPresenter() -> UIViewController {
+        var top: UIViewController = self
+        while let presented = top.presentedViewController, !presented.isBeingDismissed {
+            top = presented
+        }
+        return top
+    }
+
     func download(
         _ download: WKDownload,
         decideDestinationUsing response: URLResponse,
         suggestedFilename: String,
         completionHandler: @escaping (URL?) -> Void
     ) {
-        let sanitized = suggestedFilename
-            .replacingOccurrences(of: "/", with: "_")
-            .replacingOccurrences(of: "\\", with: "_")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let filename = sanitized.isEmpty || sanitized == "." || sanitized == ".." ? "download" : sanitized
-        let folder = FileManager.default.temporaryDirectory
-            .appendingPathComponent("codexhost-downloads-\(UUID().uuidString)", isDirectory: true)
+        let filename = MobileDownloadStore.sanitizeFileName(suggestedFilename)
+        let folder = MobileDownloadStore.defaultBaseDirectory
+            .appendingPathComponent("wk-\(UUID().uuidString)", isDirectory: true)
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            let destination = folder.appendingPathComponent(filename)
+            let destination = folder.appendingPathComponent(filename, isDirectory: false)
             downloadDestinations[ObjectIdentifier(download)] = destination
             completionHandler(destination)
         } catch {
@@ -1777,13 +1902,9 @@ extension SessionWebViewController: WKDownloadDelegate {
     func downloadDidFinish(_ download: WKDownload) {
         let key = ObjectIdentifier(download)
         guard let fileURL = downloadDestinations.removeValue(forKey: key) else { return }
-        let activity = UIActivityViewController(activityItems: [fileURL], applicationActivities: nil)
-        if let popover = activity.popoverPresentationController {
-            popover.sourceView = view
-            popover.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
-            popover.permittedArrowDirections = []
+        if !presentDownloadShareSheet(for: fileURL, cleanupDirectoryOnComplete: true) {
+            try? FileManager.default.removeItem(at: fileURL.deletingLastPathComponent())
         }
-        present(activity, animated: true)
     }
 
     func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
@@ -1796,16 +1917,5 @@ extension SessionWebViewController: WKDownloadDelegate {
             return
         }
         presentDownloadFailureAlert()
-    }
-
-    private func presentDownloadFailureAlert() {
-        guard !failed, !revoked, view.window != nil, presentedViewController == nil else { return }
-        let alert = UIAlertController(
-            title: L10n.Session.downloadFailedTitle,
-            message: L10n.Session.downloadFailedMessage,
-            preferredStyle: .alert
-        )
-        alert.addAction(UIAlertAction(title: L10n.Common.ok, style: .default))
-        present(alert, animated: true)
     }
 }

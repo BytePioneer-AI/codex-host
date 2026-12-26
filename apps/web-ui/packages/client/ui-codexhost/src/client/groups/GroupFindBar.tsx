@@ -488,9 +488,12 @@ export function GroupFindBar({
           className={css.input}
           value={query}
           onChange={(event) => {
-            setQuery(event.target.value);
-            activeHitIdentityRef.current = null;
-            setActiveIndex(-1);
+            const next = event.target.value;
+            setQuery(next);
+            if (foldGroupFindQuery(next) !== foldedQuery) {
+              activeHitIdentityRef.current = null;
+              setActiveIndex(-1);
+            }
           }}
           onKeyDown={handleInputKeyDown}
           placeholder={t("find.placeholder")}

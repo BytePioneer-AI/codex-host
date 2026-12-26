@@ -59,6 +59,8 @@ async function body(request: IncomingMessage): Promise<Record<string, unknown>> 
   return value as Record<string, unknown>;
 }
 
+const CLIENT_CHANNEL_KEEP_ALIVE_TIMEOUT_MS = 120_000;
+
 /** Only loopback, authenticated Node peers can reach the owner. Apps connect via
  * their authenticated gateway, never receive this private discovery token. */
 export async function startClientChannelServer(options: {
@@ -91,170 +93,173 @@ export async function startClientChannelServer(options: {
     const right = Buffer.from(token);
     return !request.headers.origin && left.length === right.length && timingSafeEqual(left, right);
   };
-  const server = createServer((request, response) => {
-    const reply = (status: number, value: unknown) => {
-      response.writeHead(status, {
-        "content-type": "application/json",
-        "cache-control": "no-store",
-      });
-      response.end(JSON.stringify(value));
-    };
-    const heartbeatUntilClose = (unsubscribe: () => void) => {
-      const heartbeat = setInterval(() => response.write("\n"), 15_000);
-      heartbeat.unref();
-      response.once("close", () => {
-        clearInterval(heartbeat);
-        unsubscribe();
-      });
-    };
-    void (async () => {
-      if (!authorized(request)) {
-        reply(401, { error: { code: -32001, message: "Unauthorized" } });
-        return;
-      }
-      const url = new URL(request.url ?? "/", "http://127.0.0.1");
-      if (request.method === "GET" && url.pathname === "/v1/events") {
-        const after = url.searchParams.has("epoch")
-          ? clientChannelCursorSchema.parse({
-              epoch: url.searchParams.get("epoch"),
-              sequence: Number(url.searchParams.get("after")),
-            })
-          : undefined;
-        const supportsSections = url.searchParams.get(THREAD_SECTION_CAPABILITY) === "1";
-        const supportsGroups = url.searchParams.get(GROUP_ROOMS_CAPABILITY) === "1";
-        const supportsSchedules = url.searchParams.get(SCHEDULES_CAPABILITY) === "1";
-        const supportsUiCards = url.searchParams.get(UI_CARDS_CAPABILITY) === "1";
-        const supportsRoles = url.searchParams.get(AGENT_ROLES_CAPABILITY) === "1";
-        const supportsGroupTurnNotifications =
-          url.searchParams.get(GROUP_TURN_NOTIFICATIONS_CAPABILITY) === "1";
-        const supportsHarnessAccountsChanged =
-          url.searchParams.get(HARNESS_ACCOUNTS_CHANGED_CAPABILITY) === "1";
-        const supportsRelatedThreadsChanged =
-          url.searchParams.get(RELATED_THREADS_CHANGED_CAPABILITY) === "1";
-        const supportsWatchSetsChanged =
-          url.searchParams.get(WATCH_SETS_CHANGED_CAPABILITY) === "1";
-        const supportsLiveDelta = url.searchParams.get(LIVE_DELTA_CAPABILITY) === "1";
-        const supportsComposerSuggestion =
-          url.searchParams.get(COMPOSER_SUGGESTION_CAPABILITY) === "1";
-        response.writeHead(200, {
-          "content-type": "application/x-ndjson",
+  const server = createServer(
+    { keepAliveTimeout: CLIENT_CHANNEL_KEEP_ALIVE_TIMEOUT_MS },
+    (request, response) => {
+      const reply = (status: number, value: unknown) => {
+        response.writeHead(status, {
+          "content-type": "application/json",
           "cache-control": "no-store",
         });
-        const SLOW_CLIENT_BUFFER_LIMIT_BYTES = 256 * 1024;
-        const remove = options.target.clientEvents.subscribe(
-          (event) => {
-            if (event.type === "item-delta") {
-              const serialized = JSON.stringify(event) + "\n";
-              if (
-                response.writableLength + Buffer.byteLength(serialized, "utf8") >
-                SLOW_CLIENT_BUFFER_LIMIT_BYTES
-              ) {
+        response.end(JSON.stringify(value));
+      };
+      const heartbeatUntilClose = (unsubscribe: () => void) => {
+        const heartbeat = setInterval(() => response.write("\n"), 15_000);
+        heartbeat.unref();
+        response.once("close", () => {
+          clearInterval(heartbeat);
+          unsubscribe();
+        });
+      };
+      void (async () => {
+        if (!authorized(request)) {
+          reply(401, { error: { code: -32001, message: "Unauthorized" } });
+          return;
+        }
+        const url = new URL(request.url ?? "/", "http://127.0.0.1");
+        if (request.method === "GET" && url.pathname === "/v1/events") {
+          const after = url.searchParams.has("epoch")
+            ? clientChannelCursorSchema.parse({
+                epoch: url.searchParams.get("epoch"),
+                sequence: Number(url.searchParams.get("after")),
+              })
+            : undefined;
+          const supportsSections = url.searchParams.get(THREAD_SECTION_CAPABILITY) === "1";
+          const supportsGroups = url.searchParams.get(GROUP_ROOMS_CAPABILITY) === "1";
+          const supportsSchedules = url.searchParams.get(SCHEDULES_CAPABILITY) === "1";
+          const supportsUiCards = url.searchParams.get(UI_CARDS_CAPABILITY) === "1";
+          const supportsRoles = url.searchParams.get(AGENT_ROLES_CAPABILITY) === "1";
+          const supportsGroupTurnNotifications =
+            url.searchParams.get(GROUP_TURN_NOTIFICATIONS_CAPABILITY) === "1";
+          const supportsHarnessAccountsChanged =
+            url.searchParams.get(HARNESS_ACCOUNTS_CHANGED_CAPABILITY) === "1";
+          const supportsRelatedThreadsChanged =
+            url.searchParams.get(RELATED_THREADS_CHANGED_CAPABILITY) === "1";
+          const supportsWatchSetsChanged =
+            url.searchParams.get(WATCH_SETS_CHANGED_CAPABILITY) === "1";
+          const supportsLiveDelta = url.searchParams.get(LIVE_DELTA_CAPABILITY) === "1";
+          const supportsComposerSuggestion =
+            url.searchParams.get(COMPOSER_SUGGESTION_CAPABILITY) === "1";
+          response.writeHead(200, {
+            "content-type": "application/x-ndjson",
+            "cache-control": "no-store",
+          });
+          const SLOW_CLIENT_BUFFER_LIMIT_BYTES = 256 * 1024;
+          const remove = options.target.clientEvents.subscribe(
+            (event) => {
+              if (event.type === "item-delta") {
+                const serialized = JSON.stringify(event) + "\n";
+                if (
+                  response.writableLength + Buffer.byteLength(serialized, "utf8") >
+                  SLOW_CLIENT_BUFFER_LIMIT_BYTES
+                ) {
+                  return;
+                }
+                response.write(serialized);
                 return;
               }
-              response.write(serialized);
-              return;
-            }
-            if (response.writableLength > SLOW_CLIENT_BUFFER_LIMIT_BYTES) {
-              response.destroy();
-              throw new Error("Slow client detached");
-            }
-            // A legacy client still needs to advance past hidden capability-gated sequences.
-            const hidden =
-              (event.type === "sections-changed" && !supportsSections) ||
-              (event.type === "groups-changed" && !supportsGroups) ||
-              (event.type === "schedules-changed" && !supportsSchedules) ||
-              (event.type === "ui-cards-changed" && !supportsUiCards) ||
-              (event.type === "roles-changed" && !supportsRoles) ||
-              (event.type === "group-turn-notification" && !supportsGroupTurnNotifications) ||
-              (event.type === "harness-accounts-changed" && !supportsHarnessAccountsChanged) ||
-              (event.type === "watch-sets-changed" && !supportsWatchSetsChanged) ||
-              (event.type === "related-threads-changed" && !supportsRelatedThreadsChanged);
-            const frame = !hidden
-              ? event
-              : event.type === "related-threads-changed" || event.type === "watch-sets-changed"
-                ? { type: "projects-changed", cursor: event.cursor }
-                : { type: "hello", version: 1, cursor: event.cursor, reset: true };
-            response.write(JSON.stringify(frame) + "\n");
-          },
-          after,
-          { liveDelta: supportsLiveDelta, composerSuggestion: supportsComposerSuggestion },
-        );
-        heartbeatUntilClose(remove);
-        return;
-      }
-      if (request.method === "GET" && url.pathname === "/v1/follow" && followNativeThread) {
-        const threadId = url.searchParams.get("threadId");
-        if (!threadId) {
-          reply(400, { error: { code: -32602, message: "threadId is required" } });
+              if (response.writableLength > SLOW_CLIENT_BUFFER_LIMIT_BYTES) {
+                response.destroy();
+                throw new Error("Slow client detached");
+              }
+              // A legacy client still needs to advance past hidden capability-gated sequences.
+              const hidden =
+                (event.type === "sections-changed" && !supportsSections) ||
+                (event.type === "groups-changed" && !supportsGroups) ||
+                (event.type === "schedules-changed" && !supportsSchedules) ||
+                (event.type === "ui-cards-changed" && !supportsUiCards) ||
+                (event.type === "roles-changed" && !supportsRoles) ||
+                (event.type === "group-turn-notification" && !supportsGroupTurnNotifications) ||
+                (event.type === "harness-accounts-changed" && !supportsHarnessAccountsChanged) ||
+                (event.type === "watch-sets-changed" && !supportsWatchSetsChanged) ||
+                (event.type === "related-threads-changed" && !supportsRelatedThreadsChanged);
+              const frame = !hidden
+                ? event
+                : event.type === "related-threads-changed" || event.type === "watch-sets-changed"
+                  ? { type: "projects-changed", cursor: event.cursor }
+                  : { type: "hello", version: 1, cursor: event.cursor, reset: true };
+              response.write(JSON.stringify(frame) + "\n");
+            },
+            after,
+            { liveDelta: supportsLiveDelta, composerSuggestion: supportsComposerSuggestion },
+          );
+          heartbeatUntilClose(remove);
           return;
         }
-        const unfollow = followNativeThread(threadId);
-        if (unfollow) {
-          heartbeatUntilClose(unfollow);
-          response.writeHead(200, { "cache-control": "no-store" }).flushHeaders();
-          return;
-        }
-      }
-      if (request.method !== "POST") {
-        reply(404, { error: { code: -32601, message: "Not found" } });
-        return;
-      }
-      const input = await body(request);
-      const shutdown = options.shutdown;
-      if (url.pathname === "/v1/shutdown" && shutdown) {
-        const runningTasks = shutdown.runningTasks();
-        response.once("finish", () => setImmediate(() => shutdown.stop()));
-        reply(200, { result: { stopping: true, runningTasks } });
-        return;
-      }
-      if (url.pathname === "/v1/rpc" && typeof input.method === "string") {
-        if (input.method === PEER_DELEGATION_CHANNEL_METHOD) {
-          if (options.peerDelegation) {
-            reply(200, await options.peerDelegation(input.params));
-          } else {
-            reply(200, { error: { code: -32601, message: "Client method is not available" } });
-          }
-        } else if (input.method === WATCH_SETS_HOST_LIST_METHOD) {
-          if (!options.watchSets) {
-            reply(200, { error: { code: -32601, message: "Client method is not available" } });
+        if (request.method === "GET" && url.pathname === "/v1/follow" && followNativeThread) {
+          const threadId = url.searchParams.get("threadId");
+          if (!threadId) {
+            reply(400, { error: { code: -32602, message: "threadId is required" } });
             return;
           }
-          const parsed = watchSetsHostListParamsSchema.safeParse(input.params);
-          if (!parsed.success || isSyntheticOrigin(parsed.data.threadId)) {
-            throw new ClientChannelRequestError(-32602, "Invalid watch set receiver");
+          const unfollow = followNativeThread(threadId);
+          if (unfollow) {
+            heartbeatUntilClose(unfollow);
+            response.writeHead(200, { "cache-control": "no-store" }).flushHeaders();
+            return;
           }
-          const { threadId } = parsed.data;
-          reply(200, {
-            result: { threadId, watchSets: await options.watchSets.listWatchSets(threadId) },
-          });
-        } else if (input.method === PEER_WATCH_NUDGE_METHOD) {
-          if (options.peerWatchNudge) {
-            reply(200, await options.peerWatchNudge(input.params));
-          } else {
-            reply(200, { error: { code: -32601, message: "Client method is not available" } });
-          }
-        } else {
-          reply(200, await options.target.handleClientRequest(input.method, input.params));
         }
-      } else if (url.pathname === "/v1/snapshot" && typeof input.threadId === "string") {
-        const { threadId, ...snapshotOptions } = clientSnapshotRequestSchema.parse(input);
-        reply(200, { result: await options.target.clientSnapshot(threadId, snapshotOptions) });
-      } else if (url.pathname === "/v1/respond")
-        reply(200, {
-          result: await options.target.respondClient(clientChannelResponseSchema.parse(input)),
-        });
-      else reply(404, { error: { code: -32601, message: "Not found" } });
-    })().catch((error: unknown) => {
-      if (!response.headersSent)
-        reply(400, {
-          error: {
-            code: error instanceof ClientChannelRequestError ? error.code : -32602,
-            message: error instanceof Error ? error.message : "Client operation failed",
-          },
-        });
-      else response.destroy();
-    });
-  });
+        if (request.method !== "POST") {
+          reply(404, { error: { code: -32601, message: "Not found" } });
+          return;
+        }
+        const input = await body(request);
+        const shutdown = options.shutdown;
+        if (url.pathname === "/v1/shutdown" && shutdown) {
+          const runningTasks = shutdown.runningTasks();
+          response.once("finish", () => setImmediate(() => shutdown.stop()));
+          reply(200, { result: { stopping: true, runningTasks } });
+          return;
+        }
+        if (url.pathname === "/v1/rpc" && typeof input.method === "string") {
+          if (input.method === PEER_DELEGATION_CHANNEL_METHOD) {
+            if (options.peerDelegation) {
+              reply(200, await options.peerDelegation(input.params));
+            } else {
+              reply(200, { error: { code: -32601, message: "Client method is not available" } });
+            }
+          } else if (input.method === WATCH_SETS_HOST_LIST_METHOD) {
+            if (!options.watchSets) {
+              reply(200, { error: { code: -32601, message: "Client method is not available" } });
+              return;
+            }
+            const parsed = watchSetsHostListParamsSchema.safeParse(input.params);
+            if (!parsed.success || isSyntheticOrigin(parsed.data.threadId)) {
+              throw new ClientChannelRequestError(-32602, "Invalid watch set receiver");
+            }
+            const { threadId } = parsed.data;
+            reply(200, {
+              result: { threadId, watchSets: await options.watchSets.listWatchSets(threadId) },
+            });
+          } else if (input.method === PEER_WATCH_NUDGE_METHOD) {
+            if (options.peerWatchNudge) {
+              reply(200, await options.peerWatchNudge(input.params));
+            } else {
+              reply(200, { error: { code: -32601, message: "Client method is not available" } });
+            }
+          } else {
+            reply(200, await options.target.handleClientRequest(input.method, input.params));
+          }
+        } else if (url.pathname === "/v1/snapshot" && typeof input.threadId === "string") {
+          const { threadId, ...snapshotOptions } = clientSnapshotRequestSchema.parse(input);
+          reply(200, { result: await options.target.clientSnapshot(threadId, snapshotOptions) });
+        } else if (url.pathname === "/v1/respond")
+          reply(200, {
+            result: await options.target.respondClient(clientChannelResponseSchema.parse(input)),
+          });
+        else reply(404, { error: { code: -32601, message: "Not found" } });
+      })().catch((error: unknown) => {
+        if (!response.headersSent)
+          reply(400, {
+            error: {
+              code: error instanceof ClientChannelRequestError ? error.code : -32602,
+              message: error instanceof Error ? error.message : "Client operation failed",
+            },
+          });
+        else response.destroy();
+      });
+    },
+  );
   const desktop = new WebSocketServer({ noServer: true, maxPayload: 128 * 1024 * 1024 });
   const desktopSessions = new Set<ReturnType<typeof attachRemoteAppServerSession>>();
   let closing: Promise<void> | undefined;

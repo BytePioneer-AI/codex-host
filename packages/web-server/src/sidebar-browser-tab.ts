@@ -55,6 +55,13 @@ import {
   type UrlForwardMapping,
 } from "./sidebar-browser-control-state.ts";
 import { captureTabScreenshotViaCdp } from "./sidebar-browser-popup.ts";
+import {
+  SidebarBrowserIdleLifecycle,
+  formatBrowserError as message,
+  hasSpareSlot as hasViewerSpareSlot,
+  inFlightBytes,
+  waitForStableBrowserFrame,
+} from "./sidebar-browser-lifecycle.ts";
 
 export {
   DEFAULT_SIDEBAR_BROWSER_QUALITY,
@@ -111,6 +118,8 @@ export interface SidebarBrowserTabOptions {
   readonly onCollabChange?: () => void;
   readonly getDefaultUserAgent?: () => string | undefined;
   readonly thinkingHoldMs?: number;
+  /** Grace delay before freezing a hidden idle page via CDP WebLifecycleState. */
+  readonly hiddenFreezeDelayMs?: number;
   readonly now?: () => number;
 }
 
@@ -153,6 +162,8 @@ export class SidebarBrowserTab {
   private needsFrameStabilization = false;
   private casting: SidebarBrowserCast | undefined;
   private castUpdates = Promise.resolve();
+  private readonly idleLifecycle: SidebarBrowserIdleLifecycle;
+  private activeLifecycleOps = 0;
   private freshPicture = false;
   private pictureQuality: SidebarBrowserQualitySelection;
   private qualityTimer: ReturnType<typeof setTimeout> | undefined;
@@ -191,6 +202,18 @@ export class SidebarBrowserTab {
     private readonly tabOptions: SidebarBrowserTabOptions = {},
   ) {
     this.nowFn = tabOptions.now ?? (() => Date.now());
+    this.idleLifecycle = new SidebarBrowserIdleLifecycle({
+      delayMs: tabOptions.hiddenFreezeDelayMs,
+      canFreeze: () =>
+        !this.closed &&
+        this.cdp !== undefined &&
+        this.page !== undefined &&
+        !this.hasVisibleViewer() &&
+        !this.isDrivingForTakeover() &&
+        this.activeLifecycleOps === 0 &&
+        !this.dialogManagerValue?.hasPendingDialog,
+      getCdp: () => (this.closed ? undefined : this.cdp),
+    });
     this.detachedAt = this.nowFn();
     if (tabOptions.initialViewport !== undefined) {
       this.viewport = {
@@ -228,6 +251,8 @@ export class SidebarBrowserTab {
       now: this.nowFn,
       onBroadcast: (state) => {
         for (const viewer of this.viewers) this.send(viewer, state);
+        if (state.mode === "idle") this.idleLifecycle.schedule();
+        else void this.idleLifecycle.resume();
       },
       onCollabChange: () => this.tabOptions.onCollabChange?.(),
       onActionSeq: (seq) => this.diagnosticsLog?.setActionSeq(seq),
@@ -381,6 +406,7 @@ export class SidebarBrowserTab {
   /** Ensure a real Playwright page is open and return it with its immutable `pageInstanceId`. */
   async ensurePage(): Promise<{ page: Page; pageInstanceId: string }> {
     const page = await this.open();
+    await this.idleLifecycle.resume();
     if (this.pageInstanceIdValue === undefined || this.page !== page || page.isClosed()) {
       throw new Error("The browser tab was closed.");
     }
@@ -415,6 +441,17 @@ export class SidebarBrowserTab {
     return { page: adopted, pageInstanceId: this.pageInstanceIdValue };
   }
 
+  private async withLifecycleOp<T>(work: () => Promise<T>): Promise<T> {
+    this.activeLifecycleOps += 1;
+    try {
+      await this.idleLifecycle.resume();
+      return await work();
+    } finally {
+      this.activeLifecycleOps -= 1;
+      this.idleLifecycle.schedule();
+    }
+  }
+
   /** Capture a PNG screenshot through this tab's own CDP session after frame stabilization. */
   async captureScreenshot(options: {
     readonly fullPage?: boolean | undefined;
@@ -424,13 +461,15 @@ export class SidebarBrowserTab {
     if (page === undefined || page.isClosed()) {
       throw new Error("The browser tab was closed.");
     }
-    await this.waitForStableFrame(options.signal);
-    return await captureTabScreenshotViaCdp({
-      cdp: this.cdp,
-      page,
-      fullPage: options.fullPage === true,
-      signal: options.signal,
-      onFallbackReemulate: () => this.emulate(),
+    return await this.withLifecycleOp(async () => {
+      await this.waitForStableFrame(options.signal);
+      return await captureTabScreenshotViaCdp({
+        cdp: this.cdp,
+        page,
+        fullPage: options.fullPage === true,
+        signal: options.signal,
+        onFallbackReemulate: () => this.emulate(),
+      });
     });
   }
 
@@ -449,7 +488,7 @@ export class SidebarBrowserTab {
 
   /** Sync state after an Agent navigation or page mutation. */
   async refreshState(): Promise<void> {
-    await this.observe();
+    await this.withLifecycleOp(() => this.observe());
   }
 
   /** Configure viewport, viewport mode (`auto` / `fixed`), and device preset for Agent-driven runs. */
@@ -522,55 +561,30 @@ export class SidebarBrowserTab {
   }
 
   /** Wait at least two animation frames after layout/viewport changes before capturing screenshots. */
-  async waitForStableFrame(signal?: AbortSignal): Promise<void> {
-    const page = this.page;
-    if (
-      page === undefined ||
-      page.isClosed() ||
-      signal?.aborted ||
-      this.dialogManagerValue?.hasPendingDialog
-    ) {
-      return;
-    }
-    const waitRaf = page
-      .evaluate(
-        () =>
-          new Promise<void>((resolve) => {
-            requestAnimationFrame(() => {
-              requestAnimationFrame(() => resolve());
-            });
-          }),
-      )
-      .catch(() => undefined);
-    await Promise.race([
-      waitRaf,
-      new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, 1500);
-        signal?.addEventListener(
-          "abort",
-          () => {
-            clearTimeout(timer);
-            resolve();
-          },
-          { once: true },
-        );
-      }),
-    ]);
-    if (this.needsFrameStabilization && !signal?.aborted) {
-      this.needsFrameStabilization = false;
-      await new Promise<void>((resolve) => setTimeout(resolve, 40));
-    }
+  waitForStableFrame(signal?: AbortSignal): Promise<void> {
+    return waitForStableBrowserFrame({
+      page: this.page,
+      hasPendingDialog: this.dialogManagerValue?.hasPendingDialog === true,
+      needsFrameStabilization: this.needsFrameStabilization,
+      clearFrameStabilization: () => {
+        this.needsFrameStabilization = false;
+      },
+      signal,
+    });
   }
 
-  beginAgentRun(params: {
+  async beginAgentRun(params: {
     threadId: string;
     agentLabel: string;
     externalSignal?: AbortSignal;
   }): Promise<AgentRunSession> {
-    return this.control.beginAgentRun(params, () => this.state.url);
+    const session = await this.control.beginAgentRun(params, () => this.state.url);
+    await this.idleLifecycle.resume();
+    return session;
   }
 
   takeover(reason: SidebarBrowserTakeoverReason): SidebarBrowserControlState {
+    void this.idleLifecycle.resume();
     void this.dialogManagerValue?.clear("user_takeover");
     return this.control.takeover(reason, this.state.url);
   }
@@ -671,6 +685,7 @@ export class SidebarBrowserTab {
 
   async close(): Promise<void> {
     this.closed = true;
+    this.idleLifecycle.reset();
     clearInterval(this.titlePoll);
     this.editables.pause();
     this.resetPictureQuality();
@@ -860,6 +875,7 @@ export class SidebarBrowserTab {
     let page: Page;
     try {
       page = await this.open();
+      await this.idleLifecycle.resume();
     } catch (error) {
       this.fail(message(error));
       return;
@@ -884,6 +900,7 @@ export class SidebarBrowserTab {
       if (command === "reload" && this.state.url !== undefined) await this.navigate(this.state.url);
       return;
     }
+    await this.idleLifecycle.resume();
     this.publish({ ...this.state, error: undefined });
     this.editables.invalidate();
     await this.dialogManagerValue?.clear("navigation");
@@ -947,6 +964,7 @@ export class SidebarBrowserTab {
       if (this.page === page) this.page = undefined;
       if (cdp !== undefined && this.cdp === cdp) this.cdp = undefined;
       if (this.page === undefined) {
+        this.idleLifecycle.reset();
         this.pageInstanceIdValue = undefined;
         this.lastSnapshotValue = undefined;
         this.mainFrame = undefined;
@@ -1217,8 +1235,11 @@ export class SidebarBrowserTab {
       this.casting = undefined;
       this.resetPictureQuality();
       await casting?.stop(cdp);
+      this.idleLifecycle.schedule();
       return;
     }
+    await this.idleLifecycle.resume();
+    if (this.cdp !== cdp || this.closed || !this.hasVisibleViewer()) return;
     this.titlePoll ??= setInterval(() => {
       void this.observe();
     }, TITLE_POLL_MS);
@@ -1474,22 +1495,6 @@ export class SidebarBrowserTab {
   }
 }
 
-function inFlightBytes(viewer: Viewer, via?: "socket" | "direct"): number {
-  return viewer.inFlight.reduce(
-    (sum, frame) => sum + (via === undefined || frame.via === via ? frame.bytes : 0),
-    0,
-  );
-}
-
 function hasSpareSlot(viewer: Viewer, bytes: number): boolean {
-  return (
-    viewer.inFlight.length === 1 && viewer.pending === undefined && 2 * bytes <= MAX_IN_FLIGHT_BYTES
-  );
-}
-
-/** First line of a browser error, e.g. `net::ERR_CONNECTION_REFUSED at http://…`. */
-function message(error: unknown): string {
-  const text = error instanceof Error ? error.message : String(error);
-  const network = /net::ERR_[A-Z_]+/u.exec(text);
-  return network?.[0] ?? text.split("\n")[0] ?? text;
+  return hasViewerSpareSlot(viewer, bytes, MAX_IN_FLIGHT_BYTES);
 }

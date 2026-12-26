@@ -1,12 +1,14 @@
 /**
  * Markdown-to-plain-text projection for compact summaries and labels.
  * Parsing shares the renderer's streaming GFM grammar ({@link parseGfm}), so
- * the projection strips exactly the markup the renderer would draw; raw HTML
- * stays literal, links keep their labels, images keep alt text, and code
- * keeps its source text.
+ * the projection strips exactly the markup the renderer would draw; exact
+ * `<br>` HTML tags project as line breaks while other raw HTML stays literal,
+ * links keep their labels, images keep alt text, and code keeps its source text.
  */
 
 import { parseGfm } from "./parse.ts";
+
+const HTML_LINE_BREAK_PATTERN = /^<br\s*\/?>$/i;
 
 /** Amount of parsed Markdown content returned by the extractor. */
 export type MarkdownPlainTextMode = "all" | "first-line" | "first-paragraph";
@@ -38,7 +40,9 @@ function inlineText(node: MarkdownNode): string {
     case "break":
       return "\n";
     case "html":
-      return node.value ?? "";
+      return node.value !== undefined && HTML_LINE_BREAK_PATTERN.test(node.value)
+        ? "\n"
+        : (node.value ?? "");
     // An annotation reference is drawn by the renderer that resolves it; the
     // projection has no annotation owner to name, so it contributes nothing.
     case "codexAnnotation":
@@ -77,7 +81,9 @@ function blockText(node: MarkdownNode): string {
     case "tableCell":
       return compactInline(inlineText(node));
     case "html":
-      return node.value ?? "";
+      return node.value !== undefined && HTML_LINE_BREAK_PATTERN.test(node.value)
+        ? "\n"
+        : (node.value ?? "");
     case "thematicBreak":
     case "definition":
       return "";

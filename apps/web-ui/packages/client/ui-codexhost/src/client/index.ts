@@ -20,7 +20,6 @@ import { GROUPS_CHANGED_EVENT } from "@codexhost/shared-contracts/group-chat";
 import {
   RELAY_MIGRATION_PROGRESS_EVENT,
   RELAY_V2_READY_EVENT,
-  REMOTE_PEERS_CHANGED_EVENT,
 } from "@codexhost/shared-contracts/remote-peers";
 import {
   HARNESS_ACCOUNTS_CHANGED_METHOD,
@@ -212,8 +211,8 @@ import {
   RemoteSessionChip,
   type RemoteSessionBannerFace,
 } from "./RemoteSessionBanner.tsx";
+import { bindRemotePeerIconAvailability } from "./remote-peer-icon-availability.ts";
 import {
-  dispatchRemotePeersServerChanged,
   dispatchRemotePeersUpdated,
   OPEN_ADD_REMOTE_WORKSPACE_EVENT,
   OPEN_REMOTE_PEERS_SETTINGS_EVENT,
@@ -2051,10 +2050,7 @@ export function apply(ctx: ClientContext): void {
   );
   const sshAuthController = new RemotePeerSshAuthController();
   ctx.effect(
-    () =>
-      ctx.remote.$on(REMOTE_PEERS_CHANGED_EVENT, () => {
-        dispatchRemotePeersServerChanged();
-      }),
+    () => bindRemotePeerIconAvailability(ctx),
     "ui-codexhost: remote peers server changed",
   );
   ctx.effect(

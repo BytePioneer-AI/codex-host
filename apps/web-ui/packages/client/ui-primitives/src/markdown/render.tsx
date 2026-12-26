@@ -7,8 +7,9 @@
  * External link and image destinations pass a protocol allowlist; application
  * links resolve through the owner to allowlisted URLs, and settled local file
  * links use an explicit owner callback. Images additionally require
- * absolute HTTP(S), raw HTML renders as literal text (no HTML enters the
- * DOM), and KaTeX runs without trusted commands. Fragment-anchor URLs fail
+ * absolute HTTP(S), raw HTML renders as literal text (no HTML parser enters
+ * the pipeline; only exact `<br>` tags render as `<br />` elements), and
+ * KaTeX runs without trusted commands. Fragment-anchor URLs fail
  * the allowlist, so footnote references and back-references render as plain
  * text rather than in-page links.
  *
@@ -415,6 +416,8 @@ function renderChildren(
   });
 }
 
+const HTML_LINE_BREAK_PATTERN = /^<br\s*\/?>$/i;
+
 function renderNode(node: Md.RootContent, key: Key, context: MarkdownRenderContext): ReactNode {
   switch (node.type) {
     case "text":
@@ -506,7 +509,8 @@ function renderNode(node: Md.RootContent, key: Key, context: MarkdownRenderConte
       return <Fragment key={key}>{fileCitationMarker(node)}</Fragment>;
     }
     case "html":
-      // No HTML parser enters the pipeline: raw HTML stays literal text.
+      if (HTML_LINE_BREAK_PATTERN.test(node.value)) return <br key={key} />;
+      // No HTML parser enters the pipeline: all other raw HTML stays literal text.
       return node.value;
     case "code":
       return renderCode(node, key, context);

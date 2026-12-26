@@ -961,14 +961,64 @@ function parseRemotePeerAddResult(value: unknown): {
   return rawPairing === undefined ? { peer } : { peer, pairing: rawPairing };
 }
 
+export type RemotePeerAvailabilityListener = (
+  availability: readonly (readonly [string, boolean])[],
+  options?: { readonly retryUnavailable?: boolean },
+) => void;
+
+let remotePeerAvailabilityListener: RemotePeerAvailabilityListener | undefined;
+let remotePeersListRequestSeq = 0;
+let remotePeersListAppliedSeq = 0;
+let remotePeersRetryUnavailableMinSeq = 0;
+
+/** Register the listener that syncs peer connectivity snapshots returned by `remotePeersApi.list()`. */
+export function setRemotePeerAvailabilityListener(
+  listener: RemotePeerAvailabilityListener | undefined,
+): () => void {
+  remotePeerAvailabilityListener = listener;
+  return () => {
+    if (remotePeerAvailabilityListener === listener) {
+      remotePeerAvailabilityListener = undefined;
+    }
+  };
+}
+
 export const remotePeersApi = {
-  list: async (options?: { refreshLatest?: boolean }) =>
-    parseRemotePeerListResultWithSsh(
-      await call<unknown>(
-        REMOTE_PEERS_METHODS.list,
-        options?.refreshLatest ? { refreshLatest: true } : {},
-      ),
-    ),
+  list: async (options?: { refreshLatest?: boolean; retryUnavailable?: boolean }) => {
+    const requestSeq = (remotePeersListRequestSeq += 1);
+    if (options?.retryUnavailable && requestSeq > remotePeersRetryUnavailableMinSeq) {
+      remotePeersRetryUnavailableMinSeq = requestSeq;
+    }
+    let result: ReturnType<typeof parseRemotePeerListResultWithSsh>;
+    try {
+      result = parseRemotePeerListResultWithSsh(
+        await call<unknown>(
+          REMOTE_PEERS_METHODS.list,
+          options?.refreshLatest ? { refreshLatest: true } : {},
+        ),
+      );
+    } catch (error) {
+      if (remotePeersRetryUnavailableMinSeq === requestSeq) {
+        remotePeersRetryUnavailableMinSeq = 0;
+      }
+      throw error;
+    }
+    if (requestSeq > remotePeersListAppliedSeq) {
+      remotePeersListAppliedSeq = requestSeq;
+      const retryUnavailable =
+        remotePeersRetryUnavailableMinSeq > 0 && requestSeq >= remotePeersRetryUnavailableMinSeq;
+      if (retryUnavailable) {
+        remotePeersRetryUnavailableMinSeq = 0;
+      }
+      remotePeerAvailabilityListener?.(
+        result.peers.map(
+          (peer) => [peer.peerId, peer.enabled && peer.state === "connected"] as const,
+        ),
+        retryUnavailable ? { retryUnavailable: true } : undefined,
+      );
+    }
+    return result;
+  },
   getEditable: async (peerId: string): Promise<RemotePeerEditableResult> =>
     parseRemotePeerEditableResult(
       await call<unknown>(REMOTE_PEERS_METHODS.getEditable, { peerId }),

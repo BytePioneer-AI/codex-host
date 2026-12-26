@@ -44,6 +44,7 @@ describe("TextShimmer", () => {
     expect(shimmerRoot?.textContent).toBe("Running task");
     const overlay = shimmerRoot?.querySelector<HTMLElement>('[aria-hidden="true"]');
     expect(overlay).not.toBeNull();
+    expect(overlay?.hasAttribute("inert")).toBe(true);
     expect(overlay?.querySelector('[data-shimmer-text="Running task"]')).not.toBeNull();
   });
 

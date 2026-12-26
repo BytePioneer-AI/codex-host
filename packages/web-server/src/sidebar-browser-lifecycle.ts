@@ -60,6 +60,8 @@ export class SidebarBrowserIdleLifecycle {
   private frozen = false;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private updates = Promise.resolve();
+  private resuming: Promise<void> | undefined;
+  private generation = 0;
 
   constructor(private readonly options: SidebarBrowserIdleLifecycleOptions) {
     this.delayMs = Math.max(0, options.delayMs ?? DEFAULT_HIDDEN_FREEZE_DELAY_MS);
@@ -78,7 +80,9 @@ export class SidebarBrowserIdleLifecycle {
 
   reset(): void {
     this.cancel();
+    this.generation += 1;
     this.frozen = false;
+    this.resuming = undefined;
   }
 
   schedule(): void {
@@ -86,7 +90,7 @@ export class SidebarBrowserIdleLifecycle {
       this.cancel();
       return;
     }
-    if (this.frozen || this.timer !== undefined) return;
+    if (this.frozen || this.resuming !== undefined || this.timer !== undefined) return;
     this.timer = setTimeout(() => {
       this.timer = undefined;
       void this.freezeNow();
@@ -96,7 +100,7 @@ export class SidebarBrowserIdleLifecycle {
 
   private freezeNow(): Promise<void> {
     this.updates = this.updates.then(async () => {
-      if (!this.options.canFreeze() || this.frozen) return;
+      if (!this.options.canFreeze() || this.frozen || this.resuming !== undefined) return;
       const cdp = this.options.getCdp();
       if (cdp === undefined) return;
       this.frozen = true;
@@ -109,15 +113,26 @@ export class SidebarBrowserIdleLifecycle {
 
   resume(): Promise<void> {
     this.cancel();
+    if (this.resuming !== undefined) return this.resuming;
     if (!this.frozen) return Promise.resolve();
-    this.updates = this.updates.then(async () => {
-      if (!this.frozen) return;
-      const cdp = this.options.getCdp();
-      this.frozen = false;
-      if (cdp === undefined) return;
-      await cdp.send("Page.setWebLifecycleState", { state: "active" }).catch(() => undefined);
-    });
-    return this.updates;
+    const generation = this.generation;
+    const resuming = this.updates
+      .then(async () => {
+        if (this.generation !== generation || !this.frozen) return;
+        const cdp = this.options.getCdp();
+        if (cdp === undefined) {
+          if (this.generation === generation) this.frozen = false;
+          return;
+        }
+        await cdp.send("Page.setWebLifecycleState", { state: "active" }).catch(() => undefined);
+        if (this.generation === generation) this.frozen = false;
+      })
+      .finally(() => {
+        if (this.resuming === resuming) this.resuming = undefined;
+      });
+    this.resuming = resuming;
+    this.updates = resuming;
+    return resuming;
   }
 }
 

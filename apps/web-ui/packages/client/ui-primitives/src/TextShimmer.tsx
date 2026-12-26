@@ -63,7 +63,7 @@ export const TextShimmer = memo(function TextShimmer({
         <span className={clsx(css.content, contentClassName)}>{baseContent}</span>
       </TextShimmerMode.Provider>
       {active ? (
-        <span className={css.decoration} aria-hidden="true">
+        <span className={css.decoration} aria-hidden="true" inert>
           <span className={css.sweep}>
             <span className={css.highlight}>
               <TextShimmerMode.Provider value="overlay">

@@ -163,6 +163,7 @@ export class SidebarBrowserTab {
   private casting: SidebarBrowserCast | undefined;
   private castUpdates = Promise.resolve();
   private readonly idleLifecycle: SidebarBrowserIdleLifecycle;
+  private activeLifecycleOps = 0;
   private freshPicture = false;
   private pictureQuality: SidebarBrowserQualitySelection;
   private qualityTimer: ReturnType<typeof setTimeout> | undefined;
@@ -209,6 +210,7 @@ export class SidebarBrowserTab {
         this.page !== undefined &&
         !this.hasVisibleViewer() &&
         !this.isDrivingForTakeover() &&
+        this.activeLifecycleOps === 0 &&
         !this.dialogManagerValue?.hasPendingDialog,
       getCdp: () => (this.closed ? undefined : this.cdp),
     });
@@ -404,8 +406,7 @@ export class SidebarBrowserTab {
   /** Ensure a real Playwright page is open and return it with its immutable `pageInstanceId`. */
   async ensurePage(): Promise<{ page: Page; pageInstanceId: string }> {
     const page = await this.open();
-    if (this.idleLifecycle.isFrozen) await this.idleLifecycle.resume();
-    else this.idleLifecycle.cancel();
+    await this.idleLifecycle.resume();
     if (this.pageInstanceIdValue === undefined || this.page !== page || page.isClosed()) {
       throw new Error("The browser tab was closed.");
     }
@@ -440,6 +441,17 @@ export class SidebarBrowserTab {
     return { page: adopted, pageInstanceId: this.pageInstanceIdValue };
   }
 
+  private async withLifecycleOp<T>(work: () => Promise<T>): Promise<T> {
+    this.activeLifecycleOps += 1;
+    try {
+      await this.idleLifecycle.resume();
+      return await work();
+    } finally {
+      this.activeLifecycleOps -= 1;
+      this.idleLifecycle.schedule();
+    }
+  }
+
   /** Capture a PNG screenshot through this tab's own CDP session after frame stabilization. */
   async captureScreenshot(options: {
     readonly fullPage?: boolean | undefined;
@@ -449,15 +461,15 @@ export class SidebarBrowserTab {
     if (page === undefined || page.isClosed()) {
       throw new Error("The browser tab was closed.");
     }
-    if (this.idleLifecycle.isFrozen) await this.idleLifecycle.resume();
-    else this.idleLifecycle.cancel();
-    await this.waitForStableFrame(options.signal);
-    return await captureTabScreenshotViaCdp({
-      cdp: this.cdp,
-      page,
-      fullPage: options.fullPage === true,
-      signal: options.signal,
-      onFallbackReemulate: () => this.emulate(),
+    return await this.withLifecycleOp(async () => {
+      await this.waitForStableFrame(options.signal);
+      return await captureTabScreenshotViaCdp({
+        cdp: this.cdp,
+        page,
+        fullPage: options.fullPage === true,
+        signal: options.signal,
+        onFallbackReemulate: () => this.emulate(),
+      });
     });
   }
 
@@ -476,9 +488,7 @@ export class SidebarBrowserTab {
 
   /** Sync state after an Agent navigation or page mutation. */
   async refreshState(): Promise<void> {
-    if (this.idleLifecycle.isFrozen) await this.idleLifecycle.resume();
-    else this.idleLifecycle.cancel();
-    await this.observe();
+    await this.withLifecycleOp(() => this.observe());
   }
 
   /** Configure viewport, viewport mode (`auto` / `fixed`), and device preset for Agent-driven runs. */
@@ -563,13 +573,14 @@ export class SidebarBrowserTab {
     });
   }
 
-  beginAgentRun(params: {
+  async beginAgentRun(params: {
     threadId: string;
     agentLabel: string;
     externalSignal?: AbortSignal;
   }): Promise<AgentRunSession> {
-    void this.idleLifecycle.resume();
-    return this.control.beginAgentRun(params, () => this.state.url);
+    const session = await this.control.beginAgentRun(params, () => this.state.url);
+    await this.idleLifecycle.resume();
+    return session;
   }
 
   takeover(reason: SidebarBrowserTakeoverReason): SidebarBrowserControlState {
@@ -864,8 +875,7 @@ export class SidebarBrowserTab {
     let page: Page;
     try {
       page = await this.open();
-      if (this.idleLifecycle.isFrozen) await this.idleLifecycle.resume();
-      else this.idleLifecycle.cancel();
+      await this.idleLifecycle.resume();
     } catch (error) {
       this.fail(message(error));
       return;
@@ -890,8 +900,7 @@ export class SidebarBrowserTab {
       if (command === "reload" && this.state.url !== undefined) await this.navigate(this.state.url);
       return;
     }
-    if (this.idleLifecycle.isFrozen) await this.idleLifecycle.resume();
-    else this.idleLifecycle.cancel();
+    await this.idleLifecycle.resume();
     this.publish({ ...this.state, error: undefined });
     this.editables.invalidate();
     await this.dialogManagerValue?.clear("navigation");
@@ -1229,12 +1238,8 @@ export class SidebarBrowserTab {
       this.idleLifecycle.schedule();
       return;
     }
-    if (this.idleLifecycle.isFrozen) {
-      await this.idleLifecycle.resume();
-      if (this.cdp !== cdp || this.closed || !this.hasVisibleViewer()) return;
-    } else {
-      this.idleLifecycle.cancel();
-    }
+    await this.idleLifecycle.resume();
+    if (this.cdp !== cdp || this.closed || !this.hasVisibleViewer()) return;
     this.titlePoll ??= setInterval(() => {
       void this.observe();
     }, TITLE_POLL_MS);

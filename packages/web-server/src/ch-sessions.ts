@@ -4699,9 +4699,11 @@ export class ChSessions {
         cachedState!.historyReadAt = followAt;
         // Clear any stale per-thread `reconnecting` left behind when an earlier retry was
         // cancelled on unfollow while the shared Host event channel stayed online.
-        const currentNativeConnection = cachedView.log.projections.nativeConnection as
+        const previousNativeConnection = cachedView.log.projections.nativeConnection as
           { state?: unknown } | undefined;
-        if (this.hostOnline && currentNativeConnection?.state === "reconnecting") {
+        const clearedStaleReconnect =
+          this.hostOnline && previousNativeConnection?.state === "reconnecting";
+        if (clearedStaleReconnect) {
           cachedView.log.setProjection("nativeConnection", { state: "connected" });
         }
         scheduleFollowUsage(cachedView);
@@ -4709,6 +4711,16 @@ export class ChSessions {
         // Push the cached window immediately (SWR) and reconcile against Host in the background
         // so changes made while unfollowed stream in cursor order without blocking first paint.
         const onReconcileError = (error: unknown) => {
+          if (
+            clearedStaleReconnect &&
+            !(error instanceof RpcError && error.code === "host/resync") &&
+            !this.closed &&
+            this.threads.view(threadId) === cachedView &&
+            (cachedView.log.projections.nativeConnection as { state?: unknown } | undefined)
+              ?.state === "connected"
+          ) {
+            cachedView.log.setProjection("nativeConnection", previousNativeConnection);
+          }
           if (sink.closed || this.closed) return;
           sink.fail(
             error instanceof RpcError ? error.code : "host/disconnected",

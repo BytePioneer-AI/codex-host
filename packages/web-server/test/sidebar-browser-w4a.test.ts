@@ -1841,4 +1841,156 @@ describe("SidebarBrowser Wave 4A backend improvements", () => {
       },
     ]);
   });
+
+  it("reports best-effort virtual cursor target rects for sandbox locator, page, and mouse actions", async () => {
+    const reported: Array<{ kind: string; text: string; targetRect?: unknown }> = [];
+    const makeLocator = (
+      box: { x: number; y: number; width: number; height: number } | null | "throw",
+    ): Record<string, unknown> => {
+      const loc: Record<string, unknown> = {
+        first: () => loc,
+        boundingBox: async () => {
+          if (box === "throw") throw new Error("not attached");
+          return box;
+        },
+        click: async () => undefined,
+        fill: async () => undefined,
+        dragTo: async () => undefined,
+      };
+      return loc;
+    };
+
+    const locators: Record<string, Record<string, unknown>> = {
+      "#btn": makeLocator({ x: 100, y: 200, width: 80, height: 36 }),
+      "#input": makeLocator({ x: 120, y: 260, width: 240, height: 32 }),
+      "#broken": makeLocator("throw"),
+      "#dst": makeLocator({ x: 400, y: 300, width: 90, height: 40 }),
+    };
+    const fakePage = {
+      viewportSize: () => ({ width: 1280, height: 800 }),
+      locator: (sel: string) => locators[sel] ?? makeLocator(null),
+      click: async () => undefined,
+      mouse: {
+        move: async () => undefined,
+        click: async () => undefined,
+        wheel: async () => undefined,
+      },
+      keyboard: {},
+    };
+
+    await executeInBrowserSandbox({
+      code: `
+        await page.locator('#btn').click();
+        await page.locator('#input').fill('hello');
+        await page.locator('#broken').click();
+        await page.locator('#btn').dragTo(page.locator('#dst'));
+        await page.click('#btn');
+        await page.mouse.move(320, 180);
+        await page.mouse.click(320, 180);
+        await page.mouse.wheel(0, 120);
+      `,
+      page: fakePage as never,
+      signal: new AbortController().signal,
+      timeoutMs: 10_000,
+      assertActive: () => {},
+      reportAction: (kind, text, targetRect) => {
+        reported.push({ kind, text, ...(targetRect === undefined ? {} : { targetRect }) });
+      },
+    });
+
+    assert.deepEqual(reported, [
+      {
+        kind: "click",
+        text: "Click element",
+        targetRect: {
+          x: 100,
+          y: 200,
+          width: 80,
+          height: 36,
+          viewportWidth: 1280,
+          viewportHeight: 800,
+        },
+      },
+      {
+        kind: "fill",
+        text: "Fill input",
+        targetRect: {
+          x: 120,
+          y: 260,
+          width: 240,
+          height: 32,
+          viewportWidth: 1280,
+          viewportHeight: 800,
+        },
+      },
+      {
+        kind: "click",
+        text: "Click element",
+      },
+      {
+        kind: "drag",
+        text: "Drag element",
+        targetRect: {
+          x: 100,
+          y: 200,
+          width: 80,
+          height: 36,
+          viewportWidth: 1280,
+          viewportHeight: 800,
+        },
+      },
+      {
+        kind: "drag",
+        text: "Drop element",
+        targetRect: {
+          x: 400,
+          y: 300,
+          width: 90,
+          height: 40,
+          viewportWidth: 1280,
+          viewportHeight: 800,
+        },
+      },
+      {
+        kind: "click",
+        text: "Click element",
+        targetRect: {
+          x: 100,
+          y: 200,
+          width: 80,
+          height: 36,
+          viewportWidth: 1280,
+          viewportHeight: 800,
+        },
+      },
+      {
+        kind: "hover",
+        text: "Move pointer",
+        targetRect: {
+          x: 320,
+          y: 180,
+          width: 1,
+          height: 1,
+          viewportWidth: 1280,
+          viewportHeight: 800,
+        },
+      },
+      {
+        kind: "click",
+        text: "Click point",
+        targetRect: {
+          x: 320,
+          y: 180,
+          width: 1,
+          height: 1,
+          viewportWidth: 1280,
+          viewportHeight: 800,
+        },
+      },
+      {
+        kind: "scroll",
+        text: "Scroll page",
+      },
+    ]);
+  });
 });

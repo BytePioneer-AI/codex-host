@@ -1,4 +1,12 @@
-import { memo, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import {
+  createContext,
+  memo,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import type { ReactNode } from "react";
 import { PencilEdit01Icon } from "@hugeicons/core-free-icons";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
@@ -24,6 +32,7 @@ import {
   StateDot,
   TextShimmer,
   useMarkdownDelegate,
+  useRowRunningFocus,
   UiIcon,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type {
@@ -34,9 +43,15 @@ import type {
   ChatViewSlotProps,
 } from "../contract/slots.ts";
 import { annotationLabels } from "../markdown-labels.ts";
-import type { ModelRetryNode, TurnErrorNode, UserMessageNode } from "../contract/snapshot.ts";
+import type {
+  ChatNodeStore,
+  ModelRetryNode,
+  TurnErrorNode,
+  UserMessageNode,
+} from "../contract/snapshot.ts";
 import { GroupContextMessage } from "./GroupContextMessage.tsx";
 import { ScheduledRunNotice } from "./ScheduledRunNotice.tsx";
+import { UiCardReceiptNotice } from "./UiCardReceiptNotice.tsx";
 import { ThreadWatchNotice } from "./ThreadWatchNotice.tsx";
 import { CompactionItem } from "./CompactionItem.tsx";
 import { ContextInjectionRow } from "./ContextInjectionRow.tsx";
@@ -57,6 +72,76 @@ type PresentedAttachment = (
   | { readonly type: "image"; readonly image: MessageImageSource }
   | { readonly type: "file"; readonly file: UserFile["attachment"] }
 ) & { readonly upload?: PendingSubmissionAttachment["upload"] };
+
+const UI_CARD_NODE_SOURCE_KIND = "codexhost-ui-card";
+const EMPTY_RENDERED_UI_CARD_IDS: ReadonlySet<string> = new Set();
+
+/** Card IDs currently rendered in the active chat transcript so duplicate 1:1 receipt bubbles stay hidden. */
+export const RenderedUiCardIdsContext = createContext<ReadonlySet<string>>(
+  EMPTY_RENDERED_UI_CARD_IDS,
+);
+
+function uiCardIdOfNode(node: ReturnType<ChatNodeStore["get"]>): string | undefined {
+  if (node === undefined || node.visibility === "hidden") return undefined;
+  if (node.kind === "ui-card") {
+    const data = node.data as { readonly cardId?: unknown } | undefined;
+    return typeof data?.cardId === "string" && data.cardId.length > 0 ? data.cardId : undefined;
+  }
+  if (node.kind === "user") {
+    const data = node.data as {
+      readonly source?: { readonly kind?: unknown; readonly cardId?: unknown };
+    };
+    if (
+      data.source?.kind === UI_CARD_NODE_SOURCE_KIND &&
+      typeof data.source.cardId === "string" &&
+      data.source.cardId.length > 0
+    ) {
+      return data.source.cardId;
+    }
+  }
+  return undefined;
+}
+
+/** Collect all UI Card IDs present in the currently loaded transcript window. */
+export function collectRenderedUiCardIds(
+  order: readonly string[],
+  nodeStore: ChatNodeStore,
+): ReadonlySet<string> {
+  let ids: Set<string> | undefined;
+  for (const key of order) {
+    const cardId = uiCardIdOfNode(nodeStore.get(key));
+    if (cardId !== undefined) {
+      ids ??= new Set();
+      ids.add(cardId);
+    }
+  }
+  return ids ?? EMPTY_RENDERED_UI_CARD_IDS;
+}
+
+/** Whether a transcript node is a plain 1:1 UI Card receipt already represented by a rendered card. */
+export function isSuppressedUiCardReceiptNode(
+  node: ReturnType<ChatNodeStore["get"]>,
+  renderedUiCardIds: ReadonlySet<string>,
+): boolean {
+  if (renderedUiCardIds.size === 0 || node === undefined) return false;
+  if (node.kind !== "user" && node.kind !== "steering") return false;
+  const data = node.data as {
+    readonly content?: readonly unknown[];
+    readonly responseAnnotations?: readonly unknown[];
+  };
+  if (!Array.isArray(data.content)) return false;
+  if (Array.isArray(data.responseAnnotations) && data.responseAnnotations.length > 0) {
+    return false;
+  }
+  const { rawTexts, attachments, rest } = contentParts(data.content);
+  if (attachments.length > 0 || rest.length > 0) return false;
+  const { uiCardReceipts } = resolveUserBubbleEnvelope(rawTexts);
+  return (
+    uiCardReceipts !== null &&
+    uiCardReceipts.length > 0 &&
+    uiCardReceipts.every((receipt) => renderedUiCardIds.has(receipt.cardId))
+  );
+}
 
 function subscribeToNothing(): () => void {
   return () => undefined;
@@ -216,11 +301,14 @@ function ModelRetryItem({
         : t("message.retry.scheduled");
   const seconds = active ? remainingSeconds : scheduledSeconds;
 
+  const focus = useRowRunningFocus();
+  const shimmer = active && (focus === null ? true : focus.shimmer);
+
   return (
     <details className={css.retryRow} data-active={active || undefined}>
       <summary className={css.retrySummary}>
         <span className={css.retryText} role="status">
-          <TextShimmer active={active}>
+          <TextShimmer active={shimmer}>
             {t("message.retry.status", { label, retry: node.retry, maximum, seconds })}
           </TextShimmer>
         </span>
@@ -316,19 +404,36 @@ function UserStyleBubble({
   t: ChatViewSlotProps["t"];
 }): ReactNode {
   const { rawTexts, attachments: contentAttachments, rest } = contentParts(content);
-  const { text, notice, groupContext, scheduleDelivery } = resolveUserBubbleEnvelope(rawTexts);
+  const { text, notice, groupContext, scheduleDelivery, uiCardReceipts } =
+    resolveUserBubbleEnvelope(rawTexts);
+  const renderedUiCardIds = useContext(RenderedUiCardIdsContext);
+  const visibleUiCardReceipts = uiCardReceipts
+    ? uiCardReceipts.filter((receipt) => !renderedUiCardIds.has(receipt.cardId))
+    : null;
   const { resolveLink } = useMarkdownDelegate();
   const { copyText, editText = text, replies } = userBubbleText(text);
   const attachments = previewAttachments ?? contentAttachments;
   const compactImages = attachments.length > 1;
   const truncated = (total: number): string => t("json.truncated", { total });
   const showBubble = text !== "" || rest.length > 0;
-  const canCollapse = !notice && !groupContext && !scheduleDelivery && !editor && showBubble;
+  const canCollapse =
+    !notice && !groupContext && !scheduleDelivery && !uiCardReceipts && !editor && showBubble;
   const collapse = useUserBubbleCollapse(
     canCollapse,
     `${editText ?? text}\0${String(rest.length)}`,
     bubbleKey,
   );
+  if (
+    uiCardReceipts &&
+    visibleUiCardReceipts !== null &&
+    visibleUiCardReceipts.length === 0 &&
+    !editor &&
+    attachments.length === 0 &&
+    rest.length === 0 &&
+    responseAnnotations.length === 0
+  ) {
+    return null;
+  }
   return (
     <div
       className={notice ? css.noticeRow : css.userRow}
@@ -414,6 +519,25 @@ function UserStyleBubble({
                 }}
               >
                 <ScheduledRunNotice delivery={scheduleDelivery} t={t} />
+                {rest.map((block, i) => (
+                  <JsonBlock
+                    key={i}
+                    label={t("message.extraBlock")}
+                    payload={block}
+                    truncatedLabel={truncated}
+                  />
+                ))}
+              </div>
+            ) : uiCardReceipts ? (
+              <div
+                className={css.structuredEnvelope}
+                onClick={(event) => {
+                  if (event.detail >= 2) clampMultiClickSelection(event.currentTarget);
+                }}
+              >
+                {(visibleUiCardReceipts ?? uiCardReceipts).map((receipt) => (
+                  <UiCardReceiptNotice key={receipt.cardId} receipt={receipt} t={t} />
+                ))}
                 {rest.map((block, i) => (
                   <JsonBlock
                     key={i}

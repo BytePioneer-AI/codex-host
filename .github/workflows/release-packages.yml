@@ -35,6 +35,15 @@ on:
           - binary
           - web-shell
           - skip
+      macos_runner:
+        description: "macOS runner label (default macos-26; switch to macos-15 or macos-15-intel during capacity crunches)"
+        required: false
+        default: "macos-26"
+        type: choice
+        options:
+          - macos-26
+          - macos-15
+          - macos-15-intel
 
 permissions:
   contents: read
@@ -183,22 +192,24 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - target: macos-arm64
-            runner: macos-15
-            rustTarget: aarch64-apple-darwin
-          - target: macos-x64
-            runner: macos-15
-            rustTarget: x86_64-apple-darwin
+          - target: macos
+            targets: "macos-arm64 macos-x64"
+            runner: ${{ github.event_name == 'workflow_dispatch' && inputs.macos_runner || 'macos-26' }}
+            rustTarget: aarch64-apple-darwin,x86_64-apple-darwin
           - target: windows-x64
+            targets: windows-x64
             runner: windows-latest
             rustTarget: x86_64-pc-windows-msvc
           - target: windows-arm64
+            targets: windows-arm64
             runner: windows-latest
             rustTarget: aarch64-pc-windows-msvc
           - target: linux-x64
+            targets: linux-x64
             runner: ubuntu-22.04
             rustTarget: x86_64-unknown-linux-gnu
           - target: linux-arm64
+            targets: linux-arm64
             runner: ubuntu-22.04-arm
             rustTarget: aarch64-unknown-linux-gnu
 
@@ -251,7 +262,7 @@ jobs:
         id: electron-runtime
         if: runner.os != 'Linux'
         env:
-          TARGET: ${{ matrix.target }}
+          TARGETS: ${{ matrix.targets }}
           CODEXHOST_ALLOW_UNPINNED_ELECTRON_RUNTIME: ${{ vars.CODEXHOST_ALLOW_UNPINNED_ELECTRON_RUNTIME || '' }}
         run: |
           node --input-type=module -e '
@@ -264,22 +275,35 @@ jobs:
             } from "./scripts/release/electron-runtime.mjs";
 
             const cfg = loadElectronRuntimeConfig();
-            const entry = requireElectronRuntimeTarget(process.env.TARGET, cfg);
-            const pinned = getPinnedElectronRuntimeIntegrity(entry.key, { config: cfg });
             const allowUnpinned = process.env.CODEXHOST_ALLOW_UNPINNED_ELECTRON_RUNTIME === "1";
-            if (!pinned.pinned && !allowUnpinned) {
-              throw new Error(
-                `Electron runtime sha256/size for ${entry.key} is not pinned in scripts/release/electron-runtime-config.json. Publish the skeleton with build-electron-runtime.yml and pin its sha256/size before releasing (or set CODEXHOST_ALLOW_UNPINNED_ELECTRON_RUNTIME=1 only for initial bootstrap).`,
-              );
+            const targets = (process.env.TARGETS || "").trim().split(/\s+/).filter(Boolean);
+            if (targets.length === 0) {
+              throw new Error("TARGETS must specify at least one release target");
             }
             const tag = electronRuntimeTag(cfg.runtimeVersion, { config: cfg });
+            const resolved = [];
+            const cacheKeyParts = [];
+            for (const target of targets) {
+              const entry = requireElectronRuntimeTarget(target, cfg);
+              const pinned = getPinnedElectronRuntimeIntegrity(entry.key, { config: cfg });
+              if (!pinned.pinned && !allowUnpinned) {
+                throw new Error(
+                  `Electron runtime sha256/size for ${entry.key} is not pinned in scripts/release/electron-runtime-config.json. Publish the skeleton with build-electron-runtime.yml and pin its sha256/size before releasing (or set CODEXHOST_ALLOW_UNPINNED_ELECTRON_RUNTIME=1 only for initial bootstrap).`,
+                );
+              }
+              resolved.push({
+                target,
+                runtimeKey: entry.key,
+                releaseTag: tag,
+                assetName: entry.assetName,
+                archiveFormat: entry.archiveFormat,
+              });
+              cacheKeyParts.push(`${entry.key}-${pinned.pinned ? pinned.sha256 : "unpinned"}`);
+            }
             const out = process.env.GITHUB_OUTPUT;
             fs.appendFileSync(out, `runtime_version=${cfg.runtimeVersion}\n`);
-            fs.appendFileSync(out, `runtime_key=${entry.key}\n`);
-            fs.appendFileSync(out, `release_tag=${tag}\n`);
-            fs.appendFileSync(out, `asset_name=${entry.assetName}\n`);
-            fs.appendFileSync(out, `archive_format=${entry.archiveFormat}\n`);
-            fs.appendFileSync(out, `pinned_sha256=${pinned.pinned ? pinned.sha256 : "unpinned"}\n`);
+            fs.appendFileSync(out, `cache_key=${cacheKeyParts.join("-")}\n`);
+            fs.appendFileSync(out, `targets_json=${JSON.stringify(resolved)}\n`);
           '
 
       - name: Cache Electron runtime skeleton archive
@@ -287,7 +311,7 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: .codexhost/release-cache/electron-runtime/${{ steps.electron-runtime.outputs.runtime_version }}
-          key: electron-runtime-${{ steps.electron-runtime.outputs.runtime_version }}-${{ steps.electron-runtime.outputs.runtime_key }}-${{ steps.electron-runtime.outputs.pinned_sha256 }}-${{ hashFiles('scripts/release/electron-runtime-config.json') }}
+          key: electron-runtime-${{ steps.electron-runtime.outputs.runtime_version }}-${{ steps.electron-runtime.outputs.cache_key }}-${{ hashFiles('scripts/release/electron-runtime-config.json') }}
 
       - name: Fetch and unpack prebuilt Electron runtime skeleton
         if: runner.os != 'Linux'
@@ -295,44 +319,49 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RUNTIME_VERSION: ${{ steps.electron-runtime.outputs.runtime_version }}
-          RUNTIME_KEY: ${{ steps.electron-runtime.outputs.runtime_key }}
-          RELEASE_TAG: ${{ steps.electron-runtime.outputs.release_tag }}
-          ASSET_NAME: ${{ steps.electron-runtime.outputs.asset_name }}
-          ARCHIVE_FORMAT: ${{ steps.electron-runtime.outputs.archive_format }}
-          TARGET: ${{ matrix.target }}
+          TARGETS_JSON: ${{ steps.electron-runtime.outputs.targets_json }}
           CODEXHOST_ALLOW_UNPINNED_ELECTRON_RUNTIME: ${{ vars.CODEXHOST_ALLOW_UNPINNED_ELECTRON_RUNTIME || '' }}
         run: |
           set -euo pipefail
           CACHE_DIR=".codexhost/release-cache/electron-runtime/${RUNTIME_VERSION}"
-          EXTRACT_DIR="build/electron-runtime/${TARGET}"
-          MANIFEST_NAME="desktop-shell-runtime-${RUNTIME_KEY}.json"
-          mkdir -p "$CACHE_DIR" "$EXTRACT_DIR"
-          if [[ ! -s "${CACHE_DIR}/${ASSET_NAME}" || ! -s "${CACHE_DIR}/${MANIFEST_NAME}" ]]; then
-            gh release download "$RELEASE_TAG" \
-              --repo "${{ github.repository }}" \
-              --pattern "$ASSET_NAME" \
-              --pattern "$MANIFEST_NAME" \
-              --dir "$CACHE_DIR" \
-              --clobber
-          fi
-          node --input-type=module -e '
-            import { verifyElectronRuntimeArchive } from "./scripts/release/electron-runtime.mjs";
-            await verifyElectronRuntimeArchive({
-              manifestPath: process.argv[1],
-              archivePath: process.argv[2],
-              targetOrKey: process.argv[3],
-              requirePinned: true,
-              allowUnpinned: process.env.CODEXHOST_ALLOW_UNPINNED_ELECTRON_RUNTIME === "1",
-            });
-          ' "${CACHE_DIR}/${MANIFEST_NAME}" "${CACHE_DIR}/${ASSET_NAME}" "${RUNTIME_KEY}"
-          cp "${CACHE_DIR}/${MANIFEST_NAME}" "${EXTRACT_DIR}/desktop-shell-runtime.json"
-          if [[ "$ARCHIVE_FORMAT" == "tar.gz" ]]; then
-            /usr/bin/tar -xzf "${CACHE_DIR}/${ASSET_NAME}" -C "$EXTRACT_DIR"
-          elif [[ "${RUNNER_OS:-}" == "Windows" ]]; then
-            /c/Windows/System32/tar.exe -xf "${CACHE_DIR}/${ASSET_NAME}" -C "$EXTRACT_DIR"
-          else
-            unzip -q "${CACHE_DIR}/${ASSET_NAME}" -d "$EXTRACT_DIR"
-          fi
+          mkdir -p "$CACHE_DIR"
+          while IFS=$'\t' read -r TARGET RUNTIME_KEY RELEASE_TAG ASSET_NAME ARCHIVE_FORMAT; do
+            [[ -n "$TARGET" ]] || continue
+            EXTRACT_DIR="build/electron-runtime/${TARGET}"
+            MANIFEST_NAME="desktop-shell-runtime-${RUNTIME_KEY}.json"
+            mkdir -p "$EXTRACT_DIR"
+            if [[ ! -s "${CACHE_DIR}/${ASSET_NAME}" || ! -s "${CACHE_DIR}/${MANIFEST_NAME}" ]]; then
+              gh release download "$RELEASE_TAG" \
+                --repo "${{ github.repository }}" \
+                --pattern "$ASSET_NAME" \
+                --pattern "$MANIFEST_NAME" \
+                --dir "$CACHE_DIR" \
+                --clobber
+            fi
+            node --input-type=module -e '
+              import { verifyElectronRuntimeArchive } from "./scripts/release/electron-runtime.mjs";
+              await verifyElectronRuntimeArchive({
+                manifestPath: process.argv[1],
+                archivePath: process.argv[2],
+                targetOrKey: process.argv[3],
+                requirePinned: true,
+                allowUnpinned: process.env.CODEXHOST_ALLOW_UNPINNED_ELECTRON_RUNTIME === "1",
+              });
+            ' "${CACHE_DIR}/${MANIFEST_NAME}" "${CACHE_DIR}/${ASSET_NAME}" "${RUNTIME_KEY}"
+            cp "${CACHE_DIR}/${MANIFEST_NAME}" "${EXTRACT_DIR}/desktop-shell-runtime.json"
+            if [[ "$ARCHIVE_FORMAT" == "tar.gz" ]]; then
+              /usr/bin/tar -xzf "${CACHE_DIR}/${ASSET_NAME}" -C "$EXTRACT_DIR"
+            elif [[ "${RUNNER_OS:-}" == "Windows" ]]; then
+              /c/Windows/System32/tar.exe -xf "${CACHE_DIR}/${ASSET_NAME}" -C "$EXTRACT_DIR"
+            else
+              unzip -q "${CACHE_DIR}/${ASSET_NAME}" -d "$EXTRACT_DIR"
+            fi
+          done < <(node -e '
+            const items = JSON.parse(process.env.TARGETS_JSON || "[]");
+            for (const item of items) {
+              process.stdout.write([item.target, item.runtimeKey, item.releaseTag, item.assetName, item.archiveFormat].join("\t") + "\n");
+            }
+          ')
 
       - name: Import macOS signing certificate
         if: runner.os == 'macOS'
@@ -421,29 +450,39 @@ jobs:
 
       - name: Build installer package
         if: runner.os != 'Linux'
+        shell: bash
         env:
+          TARGETS: ${{ matrix.targets }}
           CODEXHOST_REQUIRE_ELECTRON_RUNTIME_INTEGRITY: "1"
           CODEXHOST_ALLOW_UNPINNED_ELECTRON_RUNTIME: ${{ vars.CODEXHOST_ALLOW_UNPINNED_ELECTRON_RUNTIME || '' }}
-        run: >
-          npm run release:package --
-          --target ${{ matrix.target }}
-          --reuse-shared-js build/shared-js
-          --electron-runtime-dir build/electron-runtime/${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          for TARGET in ${TARGETS}; do
+            npm run release:package -- \
+              --target "$TARGET" \
+              --reuse-shared-js build/shared-js \
+              --electron-runtime-dir "build/electron-runtime/${TARGET}"
+          done
 
       - name: Build npm package from installer outputs
         if: runner.os != 'Linux'
         shell: bash
         env:
+          TARGETS: ${{ matrix.targets }}
+          VERSION: ${{ needs.prepare.outputs.version }}
           CODEXHOST_REQUIRE_ELECTRON_RUNTIME_INTEGRITY: "1"
           CODEXHOST_ALLOW_UNPINNED_ELECTRON_RUNTIME: ${{ vars.CODEXHOST_ALLOW_UNPINNED_ELECTRON_RUNTIME || '' }}
-        run: >
-          npm run release:npm --
-          --target ${{ matrix.target }}
-          --version ${{ needs.prepare.outputs.version }}
-          --pack
-          --skip-build
-          --reuse-shared-js build/shared-js
-          --electron-runtime-manifest build/electron-runtime/${{ matrix.target }}/desktop-shell-runtime.json
+        run: |
+          set -euo pipefail
+          for TARGET in ${TARGETS}; do
+            npm run release:npm -- \
+              --target "$TARGET" \
+              --version "$VERSION" \
+              --pack \
+              --skip-build \
+              --reuse-shared-js build/shared-js \
+              --electron-runtime-manifest "build/electron-runtime/${TARGET}/desktop-shell-runtime.json"
+          done
 
       - name: Setup cargo-zigbuild
         if: runner.os == 'Linux'
@@ -470,7 +509,7 @@ jobs:
           --reuse-shared-js build/shared-js
 
       - name: Build npm meta package
-        if: matrix.target == 'macos-arm64'
+        if: matrix.target == 'macos'
         shell: bash
         run: >
           npm run release:npm:meta --
@@ -482,74 +521,77 @@ jobs:
         shell: bash
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
-          TARGET: ${{ matrix.target }}
+          TARGETS: ${{ matrix.targets }}
           APPLE_API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
         run: |
           set -euo pipefail
-          DMG_PATH="build/release/${VERSION}/${TARGET}/codexhost-${VERSION}-${TARGET}.dmg"
-          if [[ ! -s "$DMG_PATH" ]]; then
-            echo "error: expected macOS DMG at ${DMG_PATH}" >&2
-            exit 1
-          fi
-
           NOTARY_OUTPUT="${RUNNER_TEMP}/notarytool-submit.json"
           KEY_PATH="${RUNNER_TEMP}/AuthKey.p8"
           trap 'rm -f "$KEY_PATH" "$NOTARY_OUTPUT"' EXIT
           install -m 0600 /dev/null "$KEY_PATH"
           printf '%s' "$APPLE_API_KEY_P8_BASE64" | base64 --decode > "$KEY_PATH"
 
-          set +e
-          xcrun notarytool submit "$DMG_PATH" \
-            --key "$KEY_PATH" \
-            --key-id "$APPLE_API_KEY_ID" \
-            --issuer "$APPLE_API_ISSUER_ID" \
-            --wait \
-            --timeout 30m \
-            --output-format json > "$NOTARY_OUTPUT"
-          NOTARY_EXIT=$?
-          set -e
-
-          cat "$NOTARY_OUTPUT"
-          NOTARY_STATUS="$(node -e '
-            const fs = require("node:fs");
-            try {
-              const data = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
-              process.stdout.write(typeof data.status === "string" ? data.status : "");
-            } catch {}
-          ' "$NOTARY_OUTPUT")"
-          NOTARY_ID="$(node -e '
-            const fs = require("node:fs");
-            try {
-              const data = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
-              process.stdout.write(typeof data.id === "string" ? data.id : "");
-            } catch {}
-          ' "$NOTARY_OUTPUT")"
-
-          if [[ "$NOTARY_EXIT" -ne 0 || "$NOTARY_STATUS" != "Accepted" ]]; then
-            echo "error: Apple notarization failed (exit=${NOTARY_EXIT}, status=${NOTARY_STATUS:-unknown}, id=${NOTARY_ID:-none})" >&2
-            if [[ -n "$NOTARY_ID" ]]; then
-              xcrun notarytool log "$NOTARY_ID" \
-                --key "$KEY_PATH" \
-                --key-id "$APPLE_API_KEY_ID" \
-                --issuer "$APPLE_API_ISSUER_ID" >&2 || true
+          for TARGET in ${TARGETS}; do
+            DMG_PATH="build/release/${VERSION}/${TARGET}/codexhost-${VERSION}-${TARGET}.dmg"
+            if [[ ! -s "$DMG_PATH" ]]; then
+              echo "error: expected macOS DMG at ${DMG_PATH}" >&2
+              exit 1
             fi
-            exit 1
-          fi
 
-          xcrun stapler staple "$DMG_PATH"
-          xcrun stapler validate "$DMG_PATH"
-          spctl --assess --type open --context context:primary-signature -vv "$DMG_PATH"
+            set +e
+            xcrun notarytool submit "$DMG_PATH" \
+              --key "$KEY_PATH" \
+              --key-id "$APPLE_API_KEY_ID" \
+              --issuer "$APPLE_API_ISSUER_ID" \
+              --wait \
+              --timeout 30m \
+              --output-format json > "$NOTARY_OUTPUT"
+            NOTARY_EXIT=$?
+            set -e
+
+            cat "$NOTARY_OUTPUT"
+            NOTARY_STATUS="$(node -e '
+              const fs = require("node:fs");
+              try {
+                const data = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+                process.stdout.write(typeof data.status === "string" ? data.status : "");
+              } catch {}
+            ' "$NOTARY_OUTPUT")"
+            NOTARY_ID="$(node -e '
+              const fs = require("node:fs");
+              try {
+                const data = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+                process.stdout.write(typeof data.id === "string" ? data.id : "");
+              } catch {}
+            ' "$NOTARY_OUTPUT")"
+
+            if [[ "$NOTARY_EXIT" -ne 0 || "$NOTARY_STATUS" != "Accepted" ]]; then
+              echo "error: Apple notarization failed for ${TARGET} (exit=${NOTARY_EXIT}, status=${NOTARY_STATUS:-unknown}, id=${NOTARY_ID:-none})" >&2
+              if [[ -n "$NOTARY_ID" ]]; then
+                xcrun notarytool log "$NOTARY_ID" \
+                  --key "$KEY_PATH" \
+                  --key-id "$APPLE_API_KEY_ID" \
+                  --issuer "$APPLE_API_ISSUER_ID" >&2 || true
+              fi
+              exit 1
+            fi
+
+            xcrun stapler staple "$DMG_PATH"
+            xcrun stapler validate "$DMG_PATH"
+            spctl --assess --type open --context context:primary-signature -vv "$DMG_PATH"
+          done
 
       - name: Upload packaged artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: codexhost-${{ matrix.target }}
           path: |
-            build/release/${{ needs.prepare.outputs.version }}/${{ matrix.target }}/codexhost-*.dmg
+            build/release/${{ needs.prepare.outputs.version }}/macos-*/codexhost-*.dmg
             build/release/${{ needs.prepare.outputs.version }}/${{ matrix.target }}/codexhost-*.exe
             build/release/${{ needs.prepare.outputs.version }}/${{ matrix.target }}/codexhost-*.tar.gz
+            build/npm/${{ needs.prepare.outputs.version }}/macos-*/codexhost-cli-*.tgz
             build/npm/${{ needs.prepare.outputs.version }}/${{ matrix.target }}/codexhost-cli-*-${{ matrix.target }}.tgz
             build/npm/${{ needs.prepare.outputs.version }}/meta/codexhost-cli-${{ needs.prepare.outputs.version }}.tgz
           if-no-files-found: error

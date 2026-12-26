@@ -44,6 +44,7 @@ import {
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { downloadViaBlobFetch } from "../relay-v2-download.ts";
 import { RoleHarnessIcon } from "../roles/RoleHarnessIcon.tsx";
+import { UiCardView } from "../ui-cards/UiCardView.tsx";
 import {
   formatAttachmentBytes,
   groupAttachmentDownloadUrl,
@@ -330,6 +331,7 @@ export interface GroupTimelineRowProps {
   readonly replyToExcerpt: string | undefined;
   readonly defaultCwd: string;
   readonly isRemoteRoom: boolean;
+  readonly roomHostId?: string | undefined;
   readonly isRemoteSender?: boolean | undefined;
   readonly remoteAttachments?: boolean | undefined;
   readonly remoteFilePreview: boolean;
@@ -356,6 +358,7 @@ export interface GroupTimelineRowProps {
   readonly onOpenContextMenu: (state: GroupLinkMenuState) => void;
   readonly onPreviewImage: (image: GroupPreviewImageState) => void;
   readonly onImageLoad: () => void;
+  readonly onAdjustRelayLimit?: ((message: GroupMessage) => void) | undefined;
   readonly t: TranslateNS<"codexhostGroups">;
 }
 
@@ -374,6 +377,7 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
   replyToExcerpt,
   defaultCwd,
   isRemoteRoom,
+  roomHostId,
   isRemoteSender,
   remoteAttachments = false,
   remoteFilePreview,
@@ -397,6 +401,7 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
   onOpenContextMenu,
   onPreviewImage,
   onImageLoad,
+  onAdjustRelayLimit,
   t,
 }: GroupTimelineRowProps): ReactNode {
   const answerRef = useRef<HTMLDivElement>(null);
@@ -477,27 +482,15 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
   const isPrivate = privateVisibilityLabel !== undefined;
 
   if (msg.senderType === "system") {
-    const hopLimitMatch =
-      systemNotice === undefined
-        ? /^Automatic relay reached the (\d+)-hop limit\. Waiting for human input\.$/u.exec(
-            msg.content.trim(),
-          )
-        : null;
-    const systemText =
-      systemNotice?.text ??
-      (hopLimitMatch
-        ? t("timeline.hopLimitReached", { hops: hopLimitMatch[1] ?? "" })
-        : msg.content);
-    const isErrorSystem =
-      systemNotice?.isError ??
-      /^(?:Could not deliver|Delivery failed|Failed to deliver|Remote host )|failed to reply\b/iu.test(
-        msg.content.trim(),
-      );
+    const systemText = systemNotice?.text ?? msg.content;
+    const isErrorSystem = systemNotice?.isError === true;
+    const isRelayLimit = systemNotice?.kind === "relay_limit";
     return (
       <div
         className={css.systemRow}
         data-group-msg-seq={msg.seq}
         data-group-msg-private={isPrivate ? "true" : undefined}
+        data-group-system-kind={systemNotice?.kind}
       >
         {isPrivate && (
           <span
@@ -509,8 +502,24 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
             <span className={css.privateBadgeText}>{privateVisibilityLabel}</span>
           </span>
         )}
-        <span className={clsx(css.systemPill, isErrorSystem && css.systemPillError)}>
-          {systemText}
+        <span
+          className={clsx(
+            css.systemPill,
+            isErrorSystem && css.systemPillError,
+            isRelayLimit && css.systemPillWarn,
+          )}
+        >
+          <span className={isRelayLimit ? css.systemPillWarnText : undefined}>{systemText}</span>
+          {isRelayLimit && onAdjustRelayLimit !== undefined && (
+            <button
+              type="button"
+              className={css.systemPillAction}
+              data-group-relay-limit-adjust=""
+              onClick={() => onAdjustRelayLimit(msg)}
+            >
+              {t("timeline.adjustRelayLimit")}
+            </button>
+          )}
         </span>
       </div>
     );
@@ -788,6 +797,14 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
             </div>
           )
         )}
+        {msg.uiCardId !== undefined && msg.uiCardId.length > 0 && (
+          <UiCardView
+            cardId={msg.uiCardId}
+            roomId={msg.roomId}
+            hostId={roomHostId}
+            className={hasText ? css.groupUiCardSpaced : css.groupUiCard}
+          />
+        )}
         {(clock || receiptNodes || (interactionAnswer === undefined && hasText)) && (
           <div className={css.userMeta}>
             {clock && <span>{clock}</span>}
@@ -922,32 +939,43 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
           data-selection-seq={String(msg.seq)}
           onClick={onAnswerClick}
         >
-          <AgentMessageMarkdown
-            content={msg.content}
-            roomId={msg.roomId}
-            defaultCwd={defaultCwd}
-            isRemoteRoom={effectiveRemoteSender}
-            remoteFilePreview={remoteFilePreview}
-            remoteProxySessionId={
-              effectiveRemoteSender
-                ? (resolvedThreadId ?? remoteProxySessionId)
-                : remoteProxySessionId
-            }
-            threadId={resolvedThreadId}
-            cwd={messageCwd}
-            canOpenFiles={canOpenFiles}
-            hideLocalFileActions={effectiveHideLocalFileActions}
-            mdLabels={mdLabels}
-            imageLabels={imageLabels}
-            onInsertAnnotatedImage={onInsertAnnotatedImage}
-            responseAnnotations={replyCitations}
-            expandCodeLabel={expandCodeLabel}
-            collapseCodeLabel={collapseCodeLabel}
-            onOpenExternalLink={onOpenExternalLink}
-            onOpenFileLink={onOpenFileLink}
-            onOpenContextMenu={onOpenContextMenu}
-            onJumpThread={onJumpThread}
-          />
+          {(!msg.uiCardId || msg.uiCardId.length === 0) && msg.content.trim().length > 0 && (
+            <AgentMessageMarkdown
+              content={msg.content}
+              roomId={msg.roomId}
+              defaultCwd={defaultCwd}
+              isRemoteRoom={effectiveRemoteSender}
+              remoteFilePreview={remoteFilePreview}
+              remoteProxySessionId={
+                effectiveRemoteSender
+                  ? (resolvedThreadId ?? remoteProxySessionId)
+                  : remoteProxySessionId
+              }
+              threadId={resolvedThreadId}
+              cwd={messageCwd}
+              canOpenFiles={canOpenFiles}
+              hideLocalFileActions={effectiveHideLocalFileActions}
+              mdLabels={mdLabels}
+              imageLabels={imageLabels}
+              onInsertAnnotatedImage={onInsertAnnotatedImage}
+              responseAnnotations={replyCitations}
+              expandCodeLabel={expandCodeLabel}
+              collapseCodeLabel={collapseCodeLabel}
+              onOpenExternalLink={onOpenExternalLink}
+              onOpenFileLink={onOpenFileLink}
+              onOpenContextMenu={onOpenContextMenu}
+              onJumpThread={onJumpThread}
+            />
+          )}
+          {msg.uiCardId !== undefined && msg.uiCardId.length > 0 && (
+            <UiCardView
+              cardId={msg.uiCardId}
+              roomId={msg.roomId}
+              hostId={senderHostId ?? roomHostId}
+              recipientName={displayName}
+              className={css.groupUiCard}
+            />
+          )}
           {draftStore !== undefined && (
             <GroupResponseAnnotationMarks
               answer={answerRef}

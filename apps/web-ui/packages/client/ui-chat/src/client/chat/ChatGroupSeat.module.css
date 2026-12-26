@@ -5,6 +5,7 @@
 .title {
   display: flex;
   max-width: 100%;
+  min-width: 0;
   align-items: center;
   gap: 6px;
   padding: 0;
@@ -129,6 +130,12 @@
   min-width: 0;
 }
 
+.shimmer {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+
 .label {
   min-width: 0;
   overflow: hidden;
@@ -169,6 +176,7 @@
   .title,
   .activityIcon,
   .chevron,
+  .loadMore,
   .body:not([hidden]):not(.expandedBody) {
     transition: none;
     animation: none;
@@ -195,4 +203,74 @@
   width: 100%;
   contain: strict;
   pointer-events: none;
+}
+
+.loadMore {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-height: 28px;
+  padding: 4px 10px;
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  font: inherit;
+  font-size: var(--dsh-content-font-size-secondary, var(--dsw-font-xs-13-font-size));
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    color var(--dsw-duration-fast) var(--dsw-ease-out),
+    border-color var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+@media (hover: hover) {
+  .loadMore:hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+    color: var(--dsw-alias-label-secondary);
+    border-color: var(--dsw-alias-border-l3);
+  }
+}
+
+.loadMore:active {
+  background: var(--dsw-alias-interactive-bg-active);
+  color: var(--dsw-alias-label-secondary);
+}
+
+.loadMore:focus-visible {
+  outline-style: solid;
+  outline-offset: 2px;
+}
+
+.loadMoreIcon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: calc(14px + var(--dsh-content-font-delta-secondary, 0px));
+  height: calc(14px + var(--dsh-content-font-delta-secondary, 0px));
+}
+
+.loadMoreIcon svg {
+  width: 100%;
+  height: 100%;
+}
+
+.loadMoreLabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (pointer: coarse) {
+  .loadMore {
+    min-height: 44px;
+    padding: 8px 12px;
+  }
 }

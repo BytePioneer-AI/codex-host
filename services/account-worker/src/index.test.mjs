@@ -507,14 +507,23 @@ test("Apple OAuth callback supports form_post and validates state cookie against
   const sessionVal = extractCookieValue(okRes.headers.get("set-cookie") || "", "chost_session");
   assert.ok(sessionVal);
 
-  // Verify /account renders user info and linked apple provider
-  const accountRes = await harness.req("/account", {
+  // Verify /account redirects to official website account portal and /v1/web/account exposes apple provider
+  const accountRedirect = await harness.req("/account", {
     headers: { cookie: `chost_session=${encodeURIComponent(sessionVal)}` },
   });
-  assert.equal(accountRes.status, 200);
-  const accountHtml = await accountRes.text();
-  assert.ok(accountHtml.includes("Grace Hopper"));
-  assert.ok(accountHtml.includes("apple"));
+  assert.equal(accountRedirect.status, 302);
+  assert.equal(accountRedirect.headers.get("location"), "https://chost.dev/en/account");
+
+  const accountApiRes = await harness.req("/v1/web/account", {
+    headers: {
+      cookie: `chost_session=${encodeURIComponent(sessionVal)}`,
+      origin: "https://chost.dev",
+    },
+  });
+  assert.equal(accountApiRes.status, 200);
+  const accountData = await accountApiRes.json();
+  assert.equal(accountData.user.displayName, "Grace Hopper");
+  assert.deepEqual(accountData.user.providers, ["apple"]);
 });
 
 test("sanitizeNextPath blocks normalized protocol-relative open redirects", () => {
@@ -762,6 +771,57 @@ test("Sync enforces per-object 2 MiB cap, 100-object cap, atomic If-Match, and p
       .first(),
     null,
   );
+
+  // Simulate post-write concurrent quota breach when OVERWRITING an existing key -> restores BOTH D1 metadata AND previous R2 bytes
+  const overwriteHarness = await createTestHarness({
+    envOverrides: {
+      ALLOW_DEV_AUTH: "true",
+      SYNC_QUOTA_BYTES: "100",
+    },
+  });
+  const owCookie = await devLoginAndGetCookie(overwriteHarness);
+  const owAuth = await completeDeviceCodeFlow(overwriteHarness, owCookie);
+  const seedRes = await overwriteHarness.req("/v1/sync/object?key=v1%2Froles.json", {
+    method: "PUT",
+    headers: { authorization: `Bearer ${owAuth.accessToken}` },
+    body: '{"v":1}',
+  });
+  assert.equal(seedRes.status, 200);
+  const seedMeta = await seedRes.json();
+
+  const origOwPut = overwriteHarness.env.SYNC_BUCKET.put.bind(overwriteHarness.env.SYNC_BUCKET);
+  let injectedRace = false;
+  overwriteHarness.env.SYNC_BUCKET.put = async (...args) => {
+    const out = await origOwPut(...args);
+    if (!injectedRace) {
+      injectedRace = true;
+      await overwriteHarness.env.DB.prepare(
+        "INSERT INTO sync_metadata (user_id, object_key, etag, size_bytes, updated_at) VALUES (?, ?, ?, ?, ?)",
+      )
+        .bind(
+          owAuth.user.id,
+          "v1/preferences.json",
+          '"concurrent-ow"',
+          90,
+          overwriteHarness.getNow(),
+        )
+        .run();
+    }
+    return out;
+  };
+
+  const owRaceRes = await overwriteHarness.req("/v1/sync/object?key=v1%2Froles.json", {
+    method: "PUT",
+    headers: { authorization: `Bearer ${owAuth.accessToken}` },
+    body: '{"v":2,"pad":"1234567890"}',
+  });
+  assert.equal(owRaceRes.status, 413);
+  const restoredGet = await overwriteHarness.req("/v1/sync/object?key=v1%2Froles.json", {
+    headers: { authorization: `Bearer ${owAuth.accessToken}` },
+  });
+  assert.equal(restoredGet.status, 200);
+  assert.equal(restoredGet.headers.get("etag"), seedMeta.etag);
+  assert.equal(await restoredGet.text(), '{"v":1}');
   void user;
   void etag;
 });
@@ -856,25 +916,27 @@ test("startLocalDevServer serves HTTP health, JWKS, and full dev-login + account
     const cookieVal = extractCookieValue(loginRes.headers.get("set-cookie") || "", "chost_session");
     assert.ok(cookieVal);
 
-    const accountConfirm = await fetch(`${server.origin}/account?confirm_delete=1`, {
-      headers: { cookie: `chost_session=${encodeURIComponent(cookieVal)}` },
+    const webAccountRes = await fetch(`${server.origin}/v1/web/account`, {
+      headers: {
+        cookie: `chost_session=${encodeURIComponent(cookieVal)}`,
+        origin: "https://chost.dev",
+      },
     });
-    assert.equal(accountConfirm.status, 200);
-    const html = await accountConfirm.text();
-    assert.ok(html.includes("E2E User"));
-    const csrfMatch = /action="\/account\/delete"[\s\S]*?name="csrf"\s+value="([^"]+)"/.exec(html);
-    assert.ok(csrfMatch);
+    assert.equal(webAccountRes.status, 200);
+    const webAccount = await webAccountRes.json();
+    assert.equal(webAccount.user.displayName, "E2E User");
+    assert.ok(webAccount.csrfToken);
 
-    const deleteRes = await fetch(`${server.origin}/account/delete`, {
+    const deleteRes = await fetch(`${server.origin}/v1/web/delete`, {
       method: "POST",
       headers: {
         cookie: `chost_session=${encodeURIComponent(cookieVal)}`,
-        "content-type": "application/x-www-form-urlencoded",
+        origin: "https://chost.dev",
+        "x-csrf-token": webAccount.csrfToken,
       },
-      body: new URLSearchParams({ csrf: csrfMatch[1], lang: "en" }),
     });
     assert.equal(deleteRes.status, 200);
-    assert.ok((await deleteRes.text()).includes("Account Deleted"));
+    assert.equal((await deleteRes.json()).deleted, true);
   } finally {
     await server.close();
   }

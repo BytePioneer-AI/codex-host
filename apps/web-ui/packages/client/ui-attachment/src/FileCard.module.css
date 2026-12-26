@@ -26,22 +26,6 @@
   height: 28px;
 }
 
-.spinner {
-  width: 20px;
-  height: 20px;
-  border: 2px solid currentColor;
-  border-top-color: transparent;
-  border-radius: 50%;
-  corner-shape: round;
-  animation: file-card-spin 0.8s linear infinite;
-}
-
-@keyframes file-card-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
 .body {
   display: flex;
   flex: 1;

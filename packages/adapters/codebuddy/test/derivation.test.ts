@@ -152,7 +152,7 @@ async function setup(
           contents + jsonl([{ type: "session-meta", sessionId: "source", meta: {} }]),
         );
       context.handlers.update({
-        sessionId: "derived",
+        sessionId: context.temporarySessionId ?? "",
         update: {
           sessionUpdate: "session_info_update",
           _meta: { "codebuddy.ai/sessionReset": true, "codebuddy.ai/newSessionId": "derived" },

@@ -195,6 +195,19 @@
             android:layout_marginHorizontal="20dp" />
 
         <com.google.android.material.button.MaterialButton
+            android:id="@+id/skipLoginButton"
+            style="@style/Widget.Codexhost.Button.Secondary"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginHorizontal="20dp"
+            android:layout_marginTop="10dp"
+            android:text="@string/account_skip_login_cta"
+            app:icon="@drawable/ic_qr_scan"
+            app:iconGravity="textStart"
+            app:iconPadding="8dp"
+            app:iconSize="18dp" />
+
+        <com.google.android.material.button.MaterialButton
             android:id="@+id/manualButton"
             style="@style/OnboardingSecondary"
             android:text="@string/onboarding_manual"

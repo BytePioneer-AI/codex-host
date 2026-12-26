@@ -88,7 +88,9 @@ export async function upsertOAuthUser(
 
 export async function getUserWithProviders(db, userId) {
   const user = await db
-    .prepare("SELECT id, display_name, avatar_url, email, tier FROM users WHERE id = ?")
+    .prepare(
+      "SELECT id, display_name, avatar_url, email, tier, created_at, updated_at, disabled_at, web_session_version FROM users WHERE id = ?",
+    )
     .bind(userId)
     .first();
   if (!user) return null;
@@ -104,7 +106,28 @@ export async function getUserWithProviders(db, userId) {
     avatarUrl: user.avatar_url ?? null,
     email: user.email ?? null,
     tier: user.tier || "free",
+    createdAt: Number(user.created_at ?? 0),
+    updatedAt: Number(user.updated_at ?? 0),
+    disabledAt:
+      user.disabled_at !== null && user.disabled_at !== undefined ? Number(user.disabled_at) : null,
+    webSessionVersion: Number(user.web_session_version ?? 0),
     providers: Array.isArray(results) ? results.map((r) => r.provider) : [],
+  };
+}
+
+export function isUserDisabled(user) {
+  return Boolean(user && user.disabledAt !== null && user.disabledAt !== undefined);
+}
+
+export function toPublicUser(user) {
+  if (!user) return null;
+  return {
+    id: user.id,
+    displayName: user.displayName,
+    avatarUrl: user.avatarUrl ?? null,
+    email: user.email ?? null,
+    tier: user.tier || "free",
+    providers: Array.isArray(user.providers) ? user.providers : [],
   };
 }
 
@@ -222,6 +245,17 @@ export async function rotateRefreshSession(
     return { ok: false, error: "invalid_refresh_token", status: 401 };
   }
 
+  const userRow = await db
+    .prepare("SELECT disabled_at FROM users WHERE id = ?")
+    .bind(row.user_id)
+    .first();
+  if (!userRow) {
+    return { ok: false, error: "user_not_found", status: 401 };
+  }
+  if (userRow.disabled_at !== null && userRow.disabled_at !== undefined) {
+    return { ok: false, error: "account_disabled", status: 403 };
+  }
+
   if (row.revoked_at !== null && row.revoked_at !== undefined) {
     return { ok: false, error: "session_revoked", status: 401 };
   }
@@ -287,8 +321,143 @@ export async function revokeRefreshSessionByToken(db, refreshToken) {
   await db.prepare("DELETE FROM refresh_sessions WHERE token_hash = ?").bind(tokenHash).run();
 }
 
-export async function revokeAllUserSessions(db, userId) {
-  await db.prepare("DELETE FROM refresh_sessions WHERE user_id = ?").bind(userId).run();
+export async function revokeAllUserSessions(db, userId, nowMs = Date.now()) {
+  await db.batch([
+    db
+      .prepare(
+        `UPDATE users
+         SET web_session_version = COALESCE(web_session_version, 0) + 1
+         WHERE id = ?`,
+      )
+      .bind(userId),
+    db
+      .prepare(
+        `UPDATE refresh_sessions
+         SET revoked_at = COALESCE(revoked_at, ?)
+         WHERE user_id = ?`,
+      )
+      .bind(nowMs, userId),
+    db.prepare("DELETE FROM device_codes WHERE user_id = ?").bind(userId),
+    db.prepare("DELETE FROM account_devices WHERE user_id = ?").bind(userId),
+    db
+      .prepare(
+        `UPDATE device_pair_requests
+         SET status = 'rejected',
+             responder_ciphertext = NULL,
+             initiator_ciphertext = NULL,
+             updated_at = ?
+         WHERE user_id = ?
+           AND status IN ('pending', 'verifying', 'approved')`,
+      )
+      .bind(nowMs, userId),
+  ]);
+}
+
+export async function revokeUserDeviceOrSession(
+  db,
+  { userId, deviceId = null, sessionId = null, nowMs },
+) {
+  if (deviceId) {
+    const row = await db
+      .prepare("SELECT session_id FROM account_devices WHERE user_id = ? AND device_id = ?")
+      .bind(userId, deviceId)
+      .first();
+    if (!row) return { ok: false, reason: "device_not_found" };
+    const boundSessionId =
+      typeof row.session_id === "string" && row.session_id.length > 0 ? row.session_id : null;
+    const statements = [];
+    if (boundSessionId) {
+      statements.push(
+        db
+          .prepare(
+            `UPDATE refresh_sessions
+             SET revoked_at = COALESCE(revoked_at, ?)
+             WHERE id = ? AND user_id = ?`,
+          )
+          .bind(nowMs, boundSessionId, userId),
+      );
+    }
+    statements.push(
+      db
+        .prepare("DELETE FROM account_devices WHERE user_id = ? AND device_id = ?")
+        .bind(userId, deviceId),
+      db
+        .prepare(
+          `UPDATE device_pair_requests
+           SET status = 'rejected',
+               responder_ciphertext = NULL,
+               initiator_ciphertext = NULL,
+               updated_at = ?
+           WHERE user_id = ?
+             AND (from_device_id = ? OR to_device_id = ?)
+             AND status IN ('pending', 'verifying', 'approved')`,
+        )
+        .bind(nowMs, userId, deviceId, deviceId),
+    );
+    await db.batch(statements);
+    return { ok: true, revokedSession: Boolean(boundSessionId) };
+  }
+
+  if (sessionId) {
+    const row = await db
+      .prepare("SELECT id FROM refresh_sessions WHERE id = ? AND user_id = ?")
+      .bind(sessionId, userId)
+      .first();
+    if (!row) return { ok: false, reason: "session_not_found" };
+    await db.batch([
+      db
+        .prepare(
+          `UPDATE refresh_sessions
+           SET revoked_at = COALESCE(revoked_at, ?)
+           WHERE id = ? AND user_id = ?`,
+        )
+        .bind(nowMs, sessionId, userId),
+      db
+        .prepare("DELETE FROM account_devices WHERE user_id = ? AND session_id = ?")
+        .bind(userId, sessionId),
+    ]);
+    return { ok: true, revokedSession: true };
+  }
+
+  return { ok: false, reason: "missing_target" };
+}
+
+export async function clearUserSyncData(db, bucket, userId) {
+  const prefix = `users/${userId}/`;
+  const keysToDelete = new Set();
+
+  if (bucket) {
+    let cursor;
+    do {
+      const listed = await bucket.list(cursor ? { prefix, cursor } : { prefix });
+      if (Array.isArray(listed?.objects)) {
+        for (const obj of listed.objects) {
+          if (obj?.key) keysToDelete.add(obj.key);
+        }
+      }
+      cursor = listed?.truncated ? listed.cursor : undefined;
+    } while (cursor);
+  }
+
+  const metaRows = await db
+    .prepare("SELECT object_key FROM sync_metadata WHERE user_id = ?")
+    .bind(userId)
+    .all();
+  if (Array.isArray(metaRows?.results)) {
+    for (const row of metaRows.results) {
+      if (row?.object_key) keysToDelete.add(`${prefix}${row.object_key}`);
+    }
+  }
+
+  if (bucket && keysToDelete.size > 0) {
+    const allKeys = [...keysToDelete];
+    for (let i = 0; i < allKeys.length; i += 500) {
+      await bucket.delete(allKeys.slice(i, i + 500));
+    }
+  }
+
+  await db.prepare("DELETE FROM sync_metadata WHERE user_id = ?").bind(userId).run();
+  return { deletedObjects: keysToDelete.size };
 }
 
 export async function createDeviceCode(
@@ -396,38 +565,7 @@ export async function consumeApprovedDeviceCode(db, deviceCodeHash) {
 }
 
 export async function deleteUserCascade(db, bucket, userId) {
-  const prefix = `users/${userId}/`;
-  const keysToDelete = new Set();
-
-  if (bucket) {
-    let cursor;
-    do {
-      const listed = await bucket.list(cursor ? { prefix, cursor } : { prefix });
-      if (Array.isArray(listed?.objects)) {
-        for (const obj of listed.objects) {
-          if (obj?.key) keysToDelete.add(obj.key);
-        }
-      }
-      cursor = listed?.truncated ? listed.cursor : undefined;
-    } while (cursor);
-  }
-
-  const metaRows = await db
-    .prepare("SELECT object_key FROM sync_metadata WHERE user_id = ?")
-    .bind(userId)
-    .all();
-  if (Array.isArray(metaRows?.results)) {
-    for (const row of metaRows.results) {
-      if (row?.object_key) keysToDelete.add(`${prefix}${row.object_key}`);
-    }
-  }
-
-  if (bucket && keysToDelete.size > 0) {
-    const allKeys = [...keysToDelete];
-    for (let i = 0; i < allKeys.length; i += 500) {
-      await bucket.delete(allKeys.slice(i, i + 500));
-    }
-  }
+  await clearUserSyncData(db, bucket, userId);
 
   await db.batch([
     db.prepare("DELETE FROM sync_metadata WHERE user_id = ?").bind(userId),

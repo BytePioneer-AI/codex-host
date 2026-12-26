@@ -30,9 +30,12 @@ import {
   harnessPermissionModeIdSchema,
 } from "./harness-permission-modes.js";
 import {
+  groupMemberIdSchema,
+  groupRoomIdSchema,
   harnessIdSchema,
   harnessThinkingOptionIdSchema,
   hostThreadIdSchema,
+  remoteGroupRoomIdSchema,
   remotePeerHostIdSchema,
 } from "./ids.js";
 import { threadTreeNodeSchema } from "./thread-tree-watch.js";
@@ -133,9 +136,7 @@ export {
   type SanitizeGroupAttachmentFilenameOptions,
 } from "./group-chat-pure.js";
 
-export const remoteGroupRoomIdSchema = z.string().regex(/^remote:[A-Za-z0-9_-]{8,512}$/u);
-export const groupRoomIdSchema = z.union([z.uuidv4(), remoteGroupRoomIdSchema]);
-export const groupMemberIdSchema = z.uuidv4();
+export { groupMemberIdSchema, groupRoomIdSchema, remoteGroupRoomIdSchema };
 export const groupMemberHandleSchema = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,47}$/u);
 export const groupUnmentionedPolicySchema = z.enum(["none", "last_speaker", "all"]);
 export const groupMemberStatusSchema = z.enum(["active", "muted", "removed"]);
@@ -349,6 +350,21 @@ export const groupMessageScheduleSchema = z.object({
   runNumber: positiveInteger,
 });
 
+export const groupSystemNoticeSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("relay_limit"),
+    reason: z.enum(["hop", "budget"]),
+    limit: positiveInteger,
+    used: nonnegativeInteger.optional(),
+    requested: positiveInteger.optional(),
+  }),
+  z.object({
+    kind: z.literal("member_reply_failed"),
+    memberName: nonblankString,
+    reason: z.string().optional(),
+  }),
+]);
+
 export const groupMessageSchema = z.object({
   roomId: groupRoomIdSchema,
   seq: positiveInteger,
@@ -372,6 +388,8 @@ export const groupMessageSchema = z.object({
   source: z.literal("direct_turn").optional(),
   durationMs: nonnegativeInteger.optional(),
   schedule: groupMessageScheduleSchema.optional().catch(undefined),
+  systemNotice: groupSystemNoticeSchema.optional().catch(undefined),
+  uiCardId: z.string().min(1).optional(),
   createdAt: timestamp,
 });
 
@@ -1043,6 +1061,7 @@ export function normalizeGroupRoomMaxAgentHops(room: GroupRoom): GroupRoom {
 }
 export type GroupAttachment = z.infer<typeof groupAttachmentSchema>;
 export type GroupInteractionAnswer = z.infer<typeof groupInteractionAnswerSchema>;
+export type GroupSystemNotice = z.infer<typeof groupSystemNoticeSchema>;
 export type GroupMessage = z.infer<typeof groupMessageSchema>;
 export type GroupCreateMemberInput = z.infer<typeof groupCreateMemberInputSchema>;
 export type GroupCliAutoMemberInput = z.infer<typeof groupCliAutoMemberInputSchema>;

@@ -11,6 +11,7 @@ export const SHELL_USER_DATA_DIR_NAME = "desktop-shell-electron";
 export const SHELL_READY_FILE = "desktop-shell-ready.json";
 export const SHELL_INSTANCE_FILE = "desktop-shell-instance.json";
 export const SHELL_ZOOM_FILE = "desktop-shell-zoom-v1.json";
+export const SHELL_MENU_BAR_FILE = "desktop-shell-menu-bar-v1.json";
 export const SHELL_WINDOW_STATE_FILE = "main-window-state.json";
 export const WEB_READY_FILE = "web-service-ready.json";
 export const RUNTIME_MANIFEST_RELATIVE = "app/desktop-shell-runtime.json";
@@ -26,6 +27,7 @@ export const ENV_DEV_WEB_UI = "CODEXHOST_DEV_WEB_UI";
 
 export const ZOOM_LADDER = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200] as const;
 export const DEFAULT_ZOOM_PERCENT = 100;
+export const DEFAULT_MENU_BAR_ICON_VISIBLE = true;
 export const MAX_SESSION_WINDOWS = 12;
 export const HIBERNATE_IDLE_MS = 5 * 60 * 1000;
 export const RECOVERY_WINDOW_MS = 60 * 1000;
@@ -49,13 +51,19 @@ export const SHELL_IPC_COMMANDS = [
   "host_switch_state",
   "list_system_fonts",
   "memory_diagnostic_report",
+  "menu_bar_icon_get",
+  "menu_bar_icon_set",
   "notification_get_state",
   "notification_open_settings",
+  "notification_pick_sound_file",
+  "notification_preview_sound",
   "notification_request_permission",
   "notification_send",
   "notification_set_badge_count",
   "notification_set_enabled",
   "notification_set_mode",
+  "notification_set_sound",
+  "notification_stream_handoff",
   "notification_take_click",
   "open_codex_desktop",
   "open_console",
@@ -81,6 +89,7 @@ export const SHELL_IPC_COMMANDS = [
   "window_close",
   "window_minimize",
   "window_open_session",
+  "window_set_media_activity",
   "window_set_memory_draft",
   "window_set_theme",
   "window_start_dragging",
@@ -175,8 +184,14 @@ export interface ZoomStatePayload {
   revision: number;
 }
 
+export interface MenuBarIconStatePayload {
+  visible: boolean;
+  revision: number;
+}
+
 export interface WindowVisibilityPayload {
   hidden: boolean;
+  focused: boolean;
   revision: number;
 }
 
@@ -187,21 +202,54 @@ export interface NotificationClickPayload {
 
 export type NotificationPermissionState = "granted" | "denied" | "prompt" | "unsupported";
 export type NotificationMode = "banner" | "badge" | "both";
+export const BUILTIN_NOTIFICATION_SOUNDS = ["chime", "bell", "ping", "pop", "drop"] as const;
+export type BuiltinNotificationSound = (typeof BUILTIN_NOTIFICATION_SOUNDS)[number];
+export const NOTIFICATION_SOUND_PRESETS = [
+  "system",
+  "none",
+  ...BUILTIN_NOTIFICATION_SOUNDS,
+  "custom",
+] as const;
+export type NotificationSoundPreset = (typeof NOTIFICATION_SOUND_PRESETS)[number];
+export const DEFAULT_NOTIFICATION_SOUND: NotificationSoundPreset = "system";
+export const DEFAULT_NOTIFICATION_SOUND_VOLUME = 70;
+
+export interface NotificationSoundConfig {
+  sound: NotificationSoundPreset;
+  soundVolume: number;
+  customSoundPath: string | null;
+}
+
+export interface NotificationSoundPatch {
+  sound?: NotificationSoundPreset;
+  soundVolume?: number;
+  customSoundPath?: string | null;
+}
 
 export interface NotificationStatePayload {
   enabled: boolean;
   permission: NotificationPermissionState;
   mode: NotificationMode;
   badgeSupported: boolean;
+  soundSupported: boolean;
+  sound: NotificationSoundPreset;
+  soundVolume: number;
+  customSoundPath: string | null;
 }
 
 export interface NotificationSendPayload {
   title: string;
   body: string;
+  eventId?: string | null;
   tag?: string | null;
   sessionId?: string | null;
   roomId?: string | null;
   kind?: string | null;
+}
+
+export interface NotificationStreamHandoffPayload {
+  viewingSessionId?: string | null;
+  viewingRoomId?: string | null;
 }
 
 export interface SidebarBrowserBounds {
@@ -395,15 +443,20 @@ export interface NativeNotificationController {
   requestPermission(): Promise<NotificationPermissionState>;
   setEnabled(enabled: boolean): Promise<boolean>;
   setMode(mode: NotificationMode): Promise<NotificationMode>;
+  setSound(patch: NotificationSoundPatch): Promise<NotificationSoundConfig>;
+  previewSound(override?: NotificationSoundPatch): Promise<boolean>;
+  pickSoundFile(): Promise<string | null>;
   setBadgeCount(count: number): Promise<boolean>;
   send(payload: NotificationSendPayload): Promise<boolean>;
   openSettings(): Promise<void>;
   takePendingClick(): NotificationClickPayload | null;
+  hasPendingClick?(): boolean;
   dispose(): void;
 }
 
 export interface NativeTrayAndMenuController {
   ensureTray(): void;
+  setTrayVisible(visible: boolean): void;
   updateTrayMenu(): void;
   setBadgeCount(count: number): void;
   setShortcutRecording(windowId: string, active: boolean): void;

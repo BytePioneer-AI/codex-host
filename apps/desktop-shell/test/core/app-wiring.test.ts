@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   ENV_LAUNCHER_EXECUTABLE,
+  SHELL_MENU_BAR_FILE,
   SHELL_READY_FILE,
   WEB_READY_FILE,
   type NotificationMode,
@@ -77,6 +78,7 @@ const mockEnv = vi.hoisted(() => {
   const exitSpy = vi.fn();
   const quitSpy = vi.fn();
   const setActivationPolicySpy = vi.fn();
+  const traySetVisibleSpy = vi.fn();
   const openExternalSpy = vi.fn(async () => {});
   const showMessageBoxSpy = vi.fn(async () => ({ response: 0 }));
 
@@ -257,6 +259,10 @@ const mockEnv = vi.hoisted(() => {
     permission: "granted" as const,
     mode: initialNotificationState.mode,
     badgeSupported: true,
+    soundSupported: true,
+    sound: "system" as const,
+    soundVolume: 70,
+    customSoundPath: null,
   }));
 
   const createNativeCapabilitiesMock = vi.fn(
@@ -311,6 +317,13 @@ const mockEnv = vi.hoisted(() => {
             initialNotificationState = { ...initialNotificationState, mode };
             return mode;
           }),
+          setSound: vi.fn(async () => ({
+            sound: "system" as const,
+            soundVolume: 70,
+            customSoundPath: null,
+          })),
+          previewSound: vi.fn(async () => false),
+          pickSoundFile: vi.fn(async () => null),
           setBadgeCount: vi.fn(async () => true),
           send: vi.fn(async () => true),
           openSettings: vi.fn(async () => {}),
@@ -319,6 +332,7 @@ const mockEnv = vi.hoisted(() => {
         },
         trayMenu: {
           ensureTray: vi.fn(),
+          setTrayVisible: traySetVisibleSpy,
           updateTrayMenu: vi.fn(),
           setBadgeCount: vi.fn(),
           setShortcutRecording: vi.fn(),
@@ -346,6 +360,7 @@ const mockEnv = vi.hoisted(() => {
     exitSpy,
     quitSpy,
     setActivationPolicySpy,
+    traySetVisibleSpy,
     openExternalSpy,
     showMessageBoxSpy,
     createNativeCapabilitiesMock,
@@ -391,6 +406,7 @@ const mockEnv = vi.hoisted(() => {
       exitSpy.mockClear();
       quitSpy.mockClear();
       setActivationPolicySpy.mockClear();
+      traySetVisibleSpy.mockClear();
       openExternalSpy.mockClear();
       showMessageBoxSpy.mockClear();
       createNativeCapabilitiesMock.mockClear();
@@ -625,6 +641,66 @@ describe("startDesktopShell / ShellApplication real wiring", () => {
       expect(mockEnv.setActivationPolicySpy).toHaveBeenCalledWith("accessory");
     }
     deps!.onNotificationSettingsChanged!({ enabled: true, mode: "both" });
+    if (process.platform === "darwin") {
+      expect(mockEnv.setActivationPolicySpy).toHaveBeenCalledWith("regular");
+    }
+  });
+
+  it("toggles the macOS menu bar icon over IPC, persists it, and keeps the Dock policy regular while hidden", async () => {
+    const dataDir = makeTempDir();
+    const fakeLauncher = path.join(dataDir, "codexhost");
+    fs.writeFileSync(fakeLauncher, "#!/bin/sh\n", { mode: 0o755 });
+    process.env[ENV_LAUNCHER_EXECUTABLE] = fakeLauncher;
+    process.argv = [process.execPath, "--data-dir", dataDir];
+
+    const port = await startDummyLoopbackServer();
+    const loginUrl = writeLiveWebReadyFile(dataDir, port, "menu-bar-token");
+
+    const application = await startDesktopShell({ version: "0.57.0" });
+    startedApps.push(application as unknown as { cleanupSync(): void });
+
+    expect(mockEnv.traySetVisibleSpy).toHaveBeenCalledWith(true);
+
+    const mainWin = mockEnv.windows[0]!;
+    await vi.waitFor(() => {
+      expect(mainWin.loadedUrls).toContain(loginUrl);
+    });
+
+    expect(await invokeIpc("menu_bar_icon_get", mainWin.webContents, loginUrl)).toEqual({
+      visible: true,
+      revision: 0,
+    });
+
+    mainWin.hide();
+    mockEnv.setActivationPolicySpy.mockClear();
+    expect(
+      await invokeIpc("menu_bar_icon_set", mainWin.webContents, loginUrl, { visible: false }),
+    ).toEqual({ visible: false, revision: 1 });
+    expect(mockEnv.traySetVisibleSpy).toHaveBeenLastCalledWith(false);
+    expect(JSON.parse(fs.readFileSync(path.join(dataDir, SHELL_MENU_BAR_FILE), "utf8"))).toEqual({
+      visible: false,
+    });
+    if (process.platform === "darwin") {
+      expect(mockEnv.setActivationPolicySpy).toHaveBeenCalledWith("regular");
+    }
+
+    // Notification changes must not drop the Dock icon while the menu bar icon is hidden.
+    mockEnv.setActivationPolicySpy.mockClear();
+    mockEnv.getCapturedNativeHost()!.onNotificationSettingsChanged!({
+      enabled: true,
+      mode: "banner",
+    });
+    if (process.platform === "darwin") {
+      expect(mockEnv.setActivationPolicySpy).toHaveBeenCalledWith("regular");
+    }
+
+    (application as unknown as { cleanupSync(): void }).cleanupSync();
+    mockEnv.reset();
+
+    process.argv = [process.execPath, "--data-dir", dataDir, "--tray"];
+    const restarted = await startDesktopShell({ version: "0.57.0" });
+    startedApps.push(restarted as unknown as { cleanupSync(): void });
+    expect(mockEnv.traySetVisibleSpy).toHaveBeenCalledWith(false);
     if (process.platform === "darwin") {
       expect(mockEnv.setActivationPolicySpy).toHaveBeenCalledWith("regular");
     }
@@ -1033,6 +1109,10 @@ describe("startDesktopShell / ShellApplication real wiring", () => {
       permission: "granted";
       mode: NotificationMode;
       badgeSupported: boolean;
+      soundSupported: boolean;
+      sound: "system";
+      soundVolume: number;
+      customSoundPath: null;
     }) => void;
     mockEnv.notificationGetStateSpy.mockImplementationOnce(
       () =>
@@ -1055,6 +1135,10 @@ describe("startDesktopShell / ShellApplication real wiring", () => {
       permission: "granted",
       mode: "banner",
       badgeSupported: true,
+      soundSupported: true,
+      sound: "system",
+      soundVolume: 70,
+      customSoundPath: null,
     });
 
     const application = await startPromise;

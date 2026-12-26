@@ -160,6 +160,7 @@ import type {} from "@deepseek-ai/dsh-api-session-controller/client";
 import { SessionHarnessIcon, SessionRoleBadge } from "./SessionHarnessIcon.tsx";
 import { NativeGoalBar } from "./NativeGoalBar.tsx";
 import { registerComposerSuggestion } from "./register-composer-suggestion.ts";
+import { registerUiCards } from "./ui-cards/register-ui-cards.ts";
 import {
   dispatchRelayMigrationProgress,
   dispatchRelayStateChanged,
@@ -243,11 +244,14 @@ import {
 } from "./shell-badge.ts";
 import {
   createAndroidNotificationBridge,
+  deliverShellNotificationMessage,
   getAndroidNotificationPort,
   getMobileNotificationsBridge,
   getShellNotificationBridge,
   isNativeShell,
   listenServiceWorkerSessionOpen,
+  resolveShellHandoffViewingTarget,
+  watchShellNotificationHandoff,
   type AndroidNotificationReceipt,
   type ShellNotificationClickPayload,
 } from "./shell-notifications.ts";
@@ -269,14 +273,14 @@ import {
   ShellZoomController,
 } from "./shell-zoom.ts";
 import type { ShellZoomFace } from "./ShellZoomRow.tsx";
+import { registerShellMenuBarIconSetting } from "./shell-menu-bar-setting.ts";
 import { installMenuCommands } from "./menu-commands.ts";
 import type { ImportPageFace } from "./ImportPage.tsx";
 import { LazyImportPage } from "./LazyImportPage.tsx";
 import type { HostSettingsSectionFace } from "./host-settings-loader.ts";
 import { LazyHostSettingsSection } from "./LazyHostSettingsSection.tsx";
 import { SettingsLauncher, type SettingsLauncherFace } from "./SettingsLauncher.tsx";
-import type { QuotaFloatingOrbFace } from "./QuotaFloatingOrb.tsx";
-import { LazyQuotaFloatingOrb } from "./LazyQuotaFloatingOrb.tsx";
+import * as quotaOrb from "./LazyQuotaFloatingOrb.tsx";
 import { ComputerSwitcher, type ComputerSwitcherFace } from "./ComputerSwitcher.tsx";
 import { SidebarStarCard, type SidebarStarCardFace } from "./SidebarStarCard.tsx";
 import { getCodexDesktopBridge, type CodexDesktopRowFace } from "./codex-desktop-bridge.ts";
@@ -433,6 +437,7 @@ export function apply(ctx: ClientContext): void {
     "ui-codexhost: groups dictionaries",
   );
   registerComposerSuggestion(ctx, NS);
+  registerUiCards(ctx, NS);
   const t = ctx.locale.bind(NS);
   const schedules = registerSchedules(ctx);
   registerMediaPreview(ctx);
@@ -533,6 +538,7 @@ export function apply(ctx: ClientContext): void {
       );
     });
   }
+  registerShellMenuBarIconSetting(ctx, NS);
   ctx.inject(["shortcuts"], (scope) => {
     scope.effect(
       () => installMenuCommands(window, (commandId) => scope.shortcuts.invokeCommand(commandId)),
@@ -901,7 +907,9 @@ export function apply(ctx: ClientContext): void {
   registerOpenInNewWindowSidebarAction(ctx);
   registerDetachThreadParentAction(ctx);
   registerPreviewFloatingChat(ctx);
+  const quotaOrbRightSidebar = quotaOrb.createRightSidebarMirror();
   ctx.inject(["sidebarRight", "sidebarRightTabs"], (scope) => {
+    scope.effect(() => quotaOrbRightSidebar.bind(scope.sidebarRight.expanded));
     registerGitSidebar(scope, gitStore);
     relatedController = registerRelatedThreads(scope, relatedStore);
     pendingRelatedAside?.(relatedController);
@@ -1953,14 +1961,15 @@ export function apply(ctx: ClientContext): void {
           name: "shell.overlay",
           id: "codexhost.quota-floating-orb",
           locale: NS,
-          inject: (): QuotaFloatingOrbFace => ({
-            connection: scope.get("connection") as ConnectionHandle,
-            openSection: (id) => scope.settingsNavigation.openSection(id),
-            subscribeHarnessAccountsChanged: (listener) =>
-              scope.remote.$on(HARNESS_ACCOUNTS_CHANGED_METHOD, listener),
-          }),
+          inject: () =>
+            quotaOrb.createQuotaOrbFace(
+              scope.get("connection") as ConnectionHandle,
+              (id) => scope.settingsNavigation.openSection(id),
+              (listener) => scope.remote.$on(HARNESS_ACCOUNTS_CHANGED_METHOD, listener),
+              quotaOrbRightSidebar,
+            ),
         },
-        LazyQuotaFloatingOrb,
+        quotaOrb.LazyQuotaFloatingOrb,
       ),
     );
     scope.slots.inject("settings.general.item", () =>
@@ -2496,43 +2505,40 @@ export function apply(ctx: ClientContext): void {
         };
       }, "ui-codexhost: application badge window focus");
     });
-    ctx.effect(
-      () =>
-        ctx.remote.$on("codexhost/notification", (message) => {
-          void (async () => {
-            const state = await shellNotifications.getState().catch(() => undefined);
-            if (state === undefined || !state.enabled) return;
-            const viewingTarget = isViewingNotificationTarget({
+    ctx.effect(() => {
+      const offDelivery = ctx.remote.$on("codexhost/notification", (message) => {
+        void deliverShellNotificationMessage({
+          bridge: shellNotifications,
+          message,
+          recordBadgeNotification: recordShellBadgeNotification,
+          isViewingTarget: () =>
+            isViewingNotificationTarget({
               visibilityState: document.visibilityState,
               hasFocus: document.hasFocus(),
               ...(message.sessionId === undefined ? {} : { sessionId: message.sessionId }),
               ...(message.roomId === undefined ? {} : { roomId: message.roomId }),
-              // The badge tracker relies on the same predicate: a covered main view is not seen.
               isSessionInMainView: (sessionId) => isViewingMainSession(mainViewSource, sessionId),
               isRoomInMainView: (roomId) => activeGroupStore?.isViewingRoom(roomId) === true,
-            });
-            if (viewingTarget) return;
-            // Dock badge counting does not require banner permission; record before gating banners.
-            recordShellBadgeNotification(message.sessionId);
-            if (state.permission !== "granted") return;
-            await shellNotifications
-              .send({
-                kind: message.kind,
-                title: message.title,
-                body: message.body,
-                ...(message.tag === undefined ? {} : { tag: message.tag }),
-                ...(message.sessionId === undefined ? {} : { sessionId: message.sessionId }),
-                ...(message.roomId === undefined ? {} : { roomId: message.roomId }),
-              })
-              .catch(() => undefined);
-          })();
-        }),
-      "ui-codexhost: shell notifications delivery",
-    );
-    ctx.effect(
-      () => shellNotifications.onClick(openNotification),
-      "ui-codexhost: shell notification clicks",
-    );
+            }),
+        });
+      });
+      const offHandoff = watchShellNotificationHandoff(
+        shellNotifications,
+        (ctx.get("connection") as ConnectionHandle).state,
+        () =>
+          resolveShellHandoffViewingTarget({
+            isMainViewCovered: mainViewSource.isMainViewCovered,
+            sessionsById: () => ctx.sessions.list.getSnapshot().byId,
+            groupStore: activeGroupStore,
+          }),
+      );
+      const offClick = shellNotifications.onClick(openNotification);
+      return () => {
+        offDelivery();
+        offHandoff();
+        offClick();
+      };
+    }, "ui-codexhost: shell notifications delivery and handoff");
   }
   ctx.effect(
     () => watchAuthentication((ctx.get("connection") as ConnectionHandle).state),

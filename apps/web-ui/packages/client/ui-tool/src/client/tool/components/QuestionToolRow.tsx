@@ -3,7 +3,9 @@ import {
   DisclosureRow,
   IconInspectOutlineRegular,
   IconQuestionOutlineRegular,
+  StateDot,
   TextShimmer,
+  useRowRunningFocus,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ToolRowProps } from "./ToolRow.tsx";
 import { formatToolBody } from "../models/tool-call-model.ts";
@@ -39,6 +41,12 @@ export function QuestionToolRow({
   const { expanded, toggle } = useDisclosure();
   const expandable = bodyRaw != null || output != null || askQuestion != null;
   const open = expanded && expandable;
+  const running = state === "running";
+  const focus = useRowRunningFocus();
+  const shimmer = running && (focus === null ? true : focus.shimmer);
+  const trailingMeta = shimmer ? focus?.trailingMeta : undefined;
+  const icon =
+    running && !shimmer ? <StateDot state="ongoing" size={12} /> : <IconQuestionOutlineRegular />;
   return (
     <div
       className={css.root}
@@ -52,9 +60,11 @@ export function QuestionToolRow({
         leadingClassName={css.leading}
         titleClassName={css.title}
         chevronClassName={css.chevron}
-        icon={<IconQuestionOutlineRegular />}
+        icon={icon}
         title={t("ask.rowTitle")}
-        running={state === "running"}
+        running={running}
+        shimmer={shimmer}
+        trailingMeta={trailingMeta}
         open={open}
         expandable={expandable}
         keepContentWhenOpen
@@ -65,7 +75,7 @@ export function QuestionToolRow({
               <>
                 <span className={css.sep} aria-hidden />
                 <span className={css.summary}>
-                  <TextShimmer active={state === "running"}>{summary}</TextShimmer>
+                  <TextShimmer>{summary}</TextShimmer>
                 </span>
               </>
             )}

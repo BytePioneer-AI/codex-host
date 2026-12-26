@@ -279,6 +279,7 @@ export interface TrayMenuDeps {
 export interface TrayAndMenuController extends NativeTrayAndMenuController {
   readonly shortcutSuppressed: boolean;
   readonly badgeCount: number;
+  readonly trayVisible: boolean;
   /** Installs (or rebuilds) the macOS application menu, or clears the default menu elsewhere. */
   installApplicationMenu(): void;
   /**
@@ -315,6 +316,7 @@ export function createTrayAndMenuController(
     height: number;
   } | null = null;
   let appMenuInstalled = false;
+  let trayVisible = true;
   let badgeCount = 0;
   let pendingTimers: Array<() => void> = [];
 
@@ -503,8 +505,15 @@ export function createTrayAndMenuController(
     }
   };
 
+  const destroyTray = () => {
+    if (tray && !tray.isDestroyed()) tray.destroy();
+    tray = null;
+    trayMenu = null;
+  };
+
   const ensureTray = () => {
     if (!appMenuInstalled) installApplicationMenu();
+    if (!trayVisible) return;
     if (tray && !tray.isDestroyed()) return;
     const created = new electron.Tray(loadTrayBase().image);
     tray = created;
@@ -531,9 +540,21 @@ export function createTrayAndMenuController(
       return badgeCount;
     },
 
+    get trayVisible() {
+      return trayVisible;
+    },
+
     installApplicationMenu,
 
     ensureTray,
+
+    setTrayVisible(visible) {
+      const next = visible === true;
+      if (next === trayVisible) return;
+      trayVisible = next;
+      if (next) ensureTray();
+      else destroyTray();
+    },
 
     updateTrayMenu() {
       trayMenu = electron.Menu.buildFromTemplate(buildTrayMenuTemplate(deps.locale, dispatchTray));
@@ -598,9 +619,7 @@ export function createTrayAndMenuController(
     dispose() {
       for (const cancel of pendingTimers) cancel();
       pendingTimers = [];
-      if (tray && !tray.isDestroyed()) tray.destroy();
-      tray = null;
-      trayMenu = null;
+      destroyTray();
     },
   };
 }

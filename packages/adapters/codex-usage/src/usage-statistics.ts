@@ -48,9 +48,15 @@ const EVENT_OF_INTEREST =
  * `type`); its head then holds nested types such as `base_instructions.provenance.type`.
  */
 function rowKindFromEdges(headSlice: string, tailSlice: string): string | undefined {
-  const head = HEAD_TYPE.exec(headSlice)?.[1];
-  if (head && ROW_KINDS.has(head)) return head;
-  return TAIL_TYPE.exec(tailSlice)?.[1] ?? head;
+  const head = HEAD_TYPE.exec(headSlice);
+  // A leading row type stays authoritative even if the writer stopped inside the payload.
+  const payload = headSlice.indexOf('"payload"');
+  if (head && (payload < 0 || head.index < payload)) return head[1];
+  // A sorted row may stop just after a nested message. An unknown suffix alone
+  // cannot establish that the outer record is complete, even if the head has no type.
+  const tail = TAIL_TYPE.exec(tailSlice)?.[1];
+  if (payload >= 0 && tail && !ROW_KINDS.has(tail)) return undefined;
+  return tail ?? head?.[1];
 }
 
 function rowKind(line: string): string | undefined {
@@ -68,7 +74,7 @@ function markerIn(pattern: RegExp, line: string): boolean {
 
 function shouldDecodeUnboundedLine(headSlice: string, tailSlice: string): boolean {
   const kind = rowKindFromEdges(headSlice, tailSlice);
-  // Keep lines with no recognized `type` so `onIncomplete` still observes malformed tails.
+  // Keep ambiguous lines for JSON validation, including truncated replacement history.
   if (!kind) return true;
   if (!ROW_KINDS.has(kind)) return false;
   if (kind === "response_item") return markerInEdges(USER_ROLE, headSlice, tailSlice);
@@ -91,7 +97,12 @@ async function dirStamp(directory: string): Promise<string> {
   }
 }
 function fingerprint(files: readonly SourceFile[], extra = ""): string {
-  return createHash("sha256").update(JSON.stringify(files)).update(extra).digest("hex");
+  // Rebuild cached Codex totals that could have skipped padded compaction records.
+  return createHash("sha256")
+    .update("codex-rollout-v2:")
+    .update(JSON.stringify(files))
+    .update(extra)
+    .digest("hex");
 }
 
 const DATE_BUCKET_DIR = /^\d{2,4}$/u;
@@ -326,13 +337,14 @@ export async function readCodexRollouts(
         lastOrdinal = Math.max(lastOrdinal, ordinal);
         if (ordinal >= options.endOrdinalExclusive) break reading;
       }
-      const kind = rowKind(line);
-      if (!kind && line.trim()) options.onIncomplete?.();
-      if (!kind || !ROW_KINDS.has(kind)) continue;
+      const preview = line.trimEnd();
+      if (!preview) continue;
+      const kind = rowKind(preview);
+      if (kind && !ROW_KINDS.has(kind)) continue;
       // Avoid decoding large tool outputs or conversation bodies which cannot contain usage.
       // The row kind is already known, so a marker pushed past 1 KiB can still match the tail.
-      if (kind === "response_item" && !markerIn(USER_ROLE, line)) continue;
-      if (kind === "event_msg" && !markerIn(EVENT_OF_INTEREST, line)) continue;
+      if (kind === "response_item" && !markerIn(USER_ROLE, preview)) continue;
+      if (kind === "event_msg" && !markerIn(EVENT_OF_INTEREST, preview)) continue;
       let row: Record<string, unknown> | null;
       try {
         row = object(JSON.parse(line));
@@ -340,6 +352,11 @@ export async function readCodexRollouts(
         options.onIncomplete?.();
         continue;
       } // a writer may leave a partial tail
+      if (!kind) {
+        const actual = text(row?.type);
+        if (!actual) options.onIncomplete?.();
+        if (!ROW_KINDS.has(actual)) continue;
+      }
       const p = object(row?.payload);
       const at = nativeTimeMs(row?.timestamp);
       if (!row || !p || at === null) {

@@ -32,7 +32,7 @@ import {
   type MainWorldWindow,
   type PreloadBridgeTransport,
 } from "../../src/preload/main-world-bridge.js";
-import { ZOOM_LADDER } from "../../src/shared/contracts.js";
+import { IPC_MEMORY_DIAG_REQUEST, ZOOM_LADDER } from "../../src/shared/contracts.js";
 
 function createConfig(overrides: Partial<PreloadBootstrapConfig> = {}): PreloadBootstrapConfig {
   return {
@@ -68,8 +68,14 @@ function createFakeTransport() {
       if (command === "window_zoom_set") {
         return { percent: Number(args?.percent ?? 100), ladder: ZOOM_LADDER, revision: 1 };
       }
+      if (command === "menu_bar_icon_get") {
+        return { visible: true, revision: 0 };
+      }
+      if (command === "menu_bar_icon_set") {
+        return { visible: Boolean(args?.visible), revision: 1 };
+      }
       if (command === "window_visibility_get") {
-        return { hidden: false, revision: 0 };
+        return { hidden: false, focused: true, revision: 0 };
       }
       if (command === "window_chrome_state") {
         return { maximized: false, fullscreen: false };
@@ -148,6 +154,16 @@ describe("preload main-world bridge contract", () => {
     expect(win.__CODEXHOST_DESKTOP_SHELL__).toBe(true);
     expect(win.__CODEXHOST_ELECTRON_SHELL__).toBe(true);
     expect(win.__CODEXHOST_NATIVE_SHELL__).toBeUndefined();
+    // Embedded pages do not claim shell focus authority or inject unfocused pause styles.
+    expect(win.__codexhostShellFocusAuthority).toBe(false);
+    expect(
+      dom.window.document.documentElement.hasAttribute("data-codexhost-window-unfocused"),
+    ).toBe(false);
+    const embeddedHiddenGateStyle = dom.window.document.getElementById(
+      "codexhost-hidden-animation-gate",
+    );
+    expect(embeddedHiddenGateStyle?.textContent).toContain("html[data-codexhost-window-hidden]");
+    expect(embeddedHiddenGateStyle?.textContent).not.toContain("data-codexhost-window-unfocused");
     expect(typeof (win.__codexhostShell as Record<string, unknown>)?.chooseSurface).toBe(
       "function",
     );
@@ -174,6 +190,7 @@ describe("preload main-world bridge contract", () => {
     const dom = new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>", {
       url: "http://127.0.0.1:4400/?session=s1",
     });
+    Object.defineProperty(dom.window.document, "hidden", { value: false, configurable: true });
     const win = dom.window as unknown as MainWorldWindow;
     const fake = createFakeTransport();
 
@@ -307,10 +324,30 @@ describe("preload main-world bridge contract", () => {
     expect(notifEvents).toEqual([{ sessionId: "sess-9" }]);
 
     const replayedClicks: unknown[] = [];
-    (win.__codexhostNotifications as { onClick: (cb: (p: unknown) => void) => () => void }).onClick(
-      (payload) => replayedClicks.push(payload),
-    );
+    const notifications = win.__codexhostNotifications as {
+      onClick: (cb: (p: unknown) => void) => () => void;
+      setSound: (patch: Record<string, unknown>) => Promise<unknown>;
+      previewSound: (override?: Record<string, unknown>) => Promise<boolean>;
+      pickSoundFile: () => Promise<string | null>;
+    };
+    notifications.onClick((payload) => replayedClicks.push(payload));
     expect(replayedClicks).toEqual([{ sessionId: "sess-9" }]);
+
+    await notifications.setSound({ sound: "chime", soundVolume: 60 });
+    await notifications.previewSound({ sound: "ping" });
+    await notifications.pickSoundFile();
+    expect(
+      fake.invokeCalls.filter(
+        (c) =>
+          c.command === "notification_set_sound" ||
+          c.command === "notification_preview_sound" ||
+          c.command === "notification_pick_sound_file",
+      ),
+    ).toEqual([
+      { command: "notification_set_sound", args: { patch: { sound: "chime", soundVolume: 60 } } },
+      { command: "notification_preview_sound", args: { patch: { sound: "ping" } } },
+      { command: "notification_pick_sound_file", args: undefined },
+    ]);
 
     // Verify elevated drag style specificity and reduced-motion zoom toast CSS
     const dragStyle = dom.window.document.getElementById("codexhost-electron-drag-style");
@@ -352,6 +389,123 @@ describe("preload main-world bridge contract", () => {
     expect(await hostPaths.folderPath(file)).toBe("");
     fake.setFolderPathResult("a".repeat(4097));
     expect(await hostPaths.folderPath(file)).toBe("");
+  });
+
+  it("exposes the macOS menu bar icon bridge only on macOS main web pages and syncs visibility", async () => {
+    const makeWindow = (url: string) =>
+      new JSDOM("<!doctype html><html><body></body></html>", { url })
+        .window as unknown as MainWorldWindow;
+
+    const windowsWin = makeWindow("http://127.0.0.1:4400/");
+    installMainWorldBridge(
+      windowsWin,
+      (windowsWin as unknown as { document: Document }).document,
+      createFakeTransport().transport,
+      createConfig({ isMacos: false, isWindows: true }),
+    );
+    expect(windowsWin.__codexhostMenuBarIcon).toBeUndefined();
+
+    const embeddedWin = makeWindow(`${APP_ORIGIN}${LOADING_PATH}`);
+    installMainWorldBridge(
+      embeddedWin,
+      (embeddedWin as unknown as { document: Document }).document,
+      createFakeTransport().transport,
+      createConfig({ initialMenuBarIconVisible: false }),
+    );
+    expect(embeddedWin.__codexhostMenuBarIcon).toBeUndefined();
+
+    const win = makeWindow("http://127.0.0.1:4400/");
+    const fake = createFakeTransport();
+    const doc = (win as unknown as { document: Document }).document;
+    installMainWorldBridge(
+      win,
+      doc,
+      fake.transport,
+      createConfig({ initialMenuBarIconVisible: false }),
+    );
+    const bridge = win.__codexhostMenuBarIcon as {
+      getState: () => { visible: boolean };
+      refresh: () => Promise<{ visible: boolean }>;
+      setVisible: (visible: boolean) => Promise<{ visible: boolean }>;
+      subscribe: (listener: (state: { visible: boolean }) => void) => () => void;
+    };
+    expect(bridge).toBeDefined();
+    // Reads the shell-provided initial state synchronously so the row does not flash.
+    expect(bridge.getState()).toEqual({ visible: false });
+    await vi.waitFor(() => expect(bridge.getState()).toEqual({ visible: true }));
+    expect(fake.invokeCalls).toContainEqual({ command: "menu_bar_icon_get", args: undefined });
+
+    const states: Array<{ visible: boolean }> = [];
+    const unsubscribe = bridge.subscribe((state) => states.push(state));
+    expect(await bridge.setVisible(false)).toEqual({ visible: false });
+    expect(fake.invokeCalls).toContainEqual({
+      command: "menu_bar_icon_set",
+      args: { visible: false },
+    });
+    expect(states).toEqual([{ visible: false }]);
+    unsubscribe();
+    // An older revision from `menu_bar_icon_get` does not roll back the newer write.
+    expect(await bridge.refresh()).toEqual({ visible: false });
+    expect(await bridge.setVisible(true)).toEqual({ visible: true });
+    expect(states).toEqual([{ visible: false }]);
+  });
+
+  it("gates the macOS menu bar icon bridge on the main window and home origin", async () => {
+    const makeWindow = (url: string) =>
+      new JSDOM("<!doctype html><html><body></body></html>", { url })
+        .window as unknown as MainWorldWindow;
+    const mount = (win: MainWorldWindow, overrides: Partial<PreloadBootstrapConfig> = {}) => {
+      const fake = createFakeTransport();
+      installMainWorldBridge(
+        win,
+        (win as unknown as { document: Document }).document,
+        fake.transport,
+        createConfig(overrides),
+      );
+      return fake;
+    };
+    type MenuBarBridge = {
+      getState: () => { visible: boolean };
+      refresh: () => Promise<{ visible: boolean }>;
+      setVisible: (visible: boolean) => Promise<{ visible: boolean }>;
+      subscribe: (listener: (state: { visible: boolean }) => void) => () => void;
+    };
+
+    // Standalone session windows and remote peer pages never get the bridge.
+    const sessionWin = makeWindow("http://127.0.0.1:4400/");
+    mount(sessionWin, { isMainWindow: false });
+    expect(sessionWin.__codexhostMenuBarIcon).toBeUndefined();
+
+    const remoteWin = makeWindow("http://10.0.0.8:4400/");
+    mount(remoteWin);
+    expect(remoteWin.__codexhostMenuBarIcon).toBeUndefined();
+
+    const win = makeWindow("http://127.0.0.1:4400/");
+    const fake = mount(win);
+    const first = win.__codexhostMenuBarIcon as MenuBarBridge;
+    await vi.waitFor(() => expect(first.getState()).toEqual({ visible: true }));
+    const staleStates: Array<{ visible: boolean }> = [];
+    first.subscribe((state) => staleStates.push(state));
+    expect(await first.setVisible(false)).toEqual({ visible: false });
+
+    // Leaving the home origin removes the bridge.
+    fake.emit({ type: "home-origin", origin: "http://10.0.0.8:4400" });
+    expect(win.__codexhostMenuBarIcon).toBeUndefined();
+
+    // Returning installs a fresh bridge: cached state, no inherited listeners or revisions.
+    fake.emit({ type: "home-origin", origin: "http://127.0.0.1:4400" });
+    const restored = win.__codexhostMenuBarIcon as MenuBarBridge;
+    expect(restored).not.toBe(first);
+    expect(restored.getState()).toEqual({ visible: false });
+    await vi.waitFor(() => expect(restored.getState()).toEqual({ visible: true }));
+    const states: Array<{ visible: boolean }> = [];
+    restored.subscribe((state) => states.push(state));
+    expect(await restored.setVisible(false)).toEqual({ visible: false });
+    expect(states).toEqual([{ visible: false }]);
+    // The listener of the removed bridge is not carried over, and an older revision from
+    // `menu_bar_icon_get` still does not roll back the newer write.
+    expect(await restored.refresh()).toEqual({ visible: false });
+    expect(staleStates).toEqual([{ visible: false }]);
   });
 
   it("sanitizes dropped folder paths and exposes __codexhostShell synchronously on embedded pages without racing", async () => {
@@ -441,6 +595,7 @@ describe("preload main-world bridge contract", () => {
     const dom = new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>", {
       url: "http://127.0.0.1:4400/?session=s1",
     });
+    Object.defineProperty(dom.window.document, "hidden", { value: false, configurable: true });
     const win = dom.window as unknown as MainWorldWindow;
     const fake = createFakeTransport();
 
@@ -522,5 +677,158 @@ describe("preload main-world bridge contract", () => {
     expect(win.__codexhostNotifications).toBeDefined();
     // Subsequent claim attempts always return null even with the right token
     expect(claimer.claim(claimToken)).toBeNull();
+  });
+
+  it("synchronizes authoritative shell focus/hidden states with revision anti-reordering on main windows and keeps session windows on browser fallback", async () => {
+    const dom = new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>", {
+      url: "http://127.0.0.1:4400/?session=s1",
+    });
+    Object.defineProperty(dom.window.document, "hidden", { value: false, configurable: true });
+    const win = dom.window as unknown as MainWorldWindow;
+    const root = dom.window.document.documentElement;
+    let initialVisibility = { hidden: false, focused: false, revision: 2 };
+    const listeners = new Set<(event: MainWorldShellEvent) => void>();
+    const transport: PreloadBridgeTransport = {
+      invoke: vi.fn(async (command: string) => {
+        if (command === "window_visibility_get") return initialVisibility;
+        if (command === "window_zoom_get")
+          return { percent: 100, ladder: ZOOM_LADDER, revision: 0 };
+        if (command === "menu_bar_icon_get") return { visible: true, revision: 0 };
+        if (command === "window_chrome_state") return { maximized: false, fullscreen: false };
+        return undefined;
+      }),
+      subscribe(listener) {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      getFolderPath: () => "",
+    };
+    const emit = (event: MainWorldShellEvent) => {
+      for (const listener of [...listeners]) listener(event);
+    };
+
+    const hiddenEvents: Array<{ hidden: boolean }> = [];
+    const focusEvents: Array<{ focused: boolean }> = [];
+    win.addEventListener("codexhost:window-hidden-change", (event) => {
+      hiddenEvents.push((event as CustomEvent<{ hidden: boolean }>).detail);
+    });
+    win.addEventListener("codexhost:window-focus-change", (event) => {
+      focusEvents.push((event as CustomEvent<{ focused: boolean }>).detail);
+    });
+
+    installMainWorldBridge(win, dom.window.document, transport, createConfig());
+    expect(win.__codexhostShellFocusAuthority).toBe(true);
+
+    // Initial reload sync pulls unfocused visible state from shell.
+    await vi.waitFor(() => expect(win.__codexhostWindowFocused).toBe(false));
+    expect(root.hasAttribute("data-codexhost-window-unfocused")).toBe(true);
+    expect(root.hasAttribute("data-codexhost-window-hidden")).toBe(false);
+    expect(hiddenEvents).toEqual([]);
+    expect(focusEvents).toEqual([{ focused: false }]);
+
+    // Stale lower revision is ignored.
+    emit({ type: "window-hidden", hidden: false, focused: true, revision: 1 });
+    expect(win.__codexhostWindowFocused).toBe(false);
+    expect(root.hasAttribute("data-codexhost-window-unfocused")).toBe(true);
+
+    // Transitioning unfocused -> hidden clears unfocused and sets hidden.
+    emit({ type: "window-hidden", hidden: true, focused: false, revision: 3 });
+    expect(win.__codexhostWindowHidden).toBe(true);
+    expect(win.__codexhostWindowFocused).toBe(false);
+    expect(root.hasAttribute("data-codexhost-window-hidden")).toBe(true);
+    expect(root.hasAttribute("data-codexhost-window-unfocused")).toBe(false);
+    expect(hiddenEvents).toEqual([{ hidden: true }]);
+    expect(focusEvents).toEqual([{ focused: false }]);
+
+    // Restoring to focused clears both attributes and dispatches both events.
+    emit({ type: "window-hidden", hidden: false, focused: true, revision: 4 });
+    expect(win.__codexhostWindowHidden).toBe(false);
+    expect(win.__codexhostWindowFocused).toBe(true);
+    expect(root.hasAttribute("data-codexhost-window-hidden")).toBe(false);
+    expect(root.hasAttribute("data-codexhost-window-unfocused")).toBe(false);
+    expect(hiddenEvents).toEqual([{ hidden: true }, { hidden: false }]);
+    expect(focusEvents).toEqual([{ focused: false }, { focused: true }]);
+
+    // Session windows do not receive live focus IPC, so they disable shell focus authority.
+    initialVisibility = { hidden: false, focused: false, revision: 0 };
+    const sessionDom = new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>", {
+      url: "http://127.0.0.1:4400/?session=s2",
+    });
+    const sessionWin = sessionDom.window as unknown as MainWorldWindow;
+    installMainWorldBridge(
+      sessionWin,
+      sessionDom.window.document,
+      transport,
+      createConfig({ isMainWindow: false }),
+    );
+    expect(sessionWin.__codexhostShellFocusAuthority).toBe(false);
+    expect(sessionWin.__codexhostWindowFocused).toBeUndefined();
+    await Promise.resolve();
+    expect(
+      sessionDom.window.document.documentElement.hasAttribute("data-codexhost-window-unfocused"),
+    ).toBe(false);
+  });
+
+  it("samples jsHeapUsedKiB in main-web preload without invoking DOM traversal or reading page privacy fields", async () => {
+    const dom = new JSDOM(
+      "<!doctype html><html><head><title>Secret Chat</title></head><body></body></html>",
+      {
+        url: "http://127.0.0.1:4400/?session=secret-thread",
+      },
+    );
+    const queryAllSpy = vi.spyOn(dom.window.document, "querySelectorAll");
+    const getAnimationsSpy = vi.fn(() => []);
+    Object.defineProperty(dom.window.document, "getAnimations", {
+      value: getAnimationsSpy,
+      configurable: true,
+    });
+    Object.defineProperty(dom.window, "performance", {
+      value: { memory: { usedJSHeapSize: 32 * 1024 * 1024 } },
+      configurable: true,
+    });
+
+    const listeners = new Map<string, Array<(event: unknown, payload: unknown) => void>>();
+    const invokeCalls: Array<{ channel: string; args: unknown[] }> = [];
+    const deps: MainPreloadElectronDeps = {
+      contextBridge: { exposeInMainWorld: vi.fn() },
+      ipcRenderer: {
+        sendSync: () => createConfig({ isMainWindow: true }),
+        invoke: vi.fn(async (channel: string, ...args: unknown[]) => {
+          invokeCalls.push({ channel, args });
+          return undefined;
+        }),
+        on: (channel, listener) => {
+          const list = listeners.get(channel) ?? [];
+          list.push(listener);
+          listeners.set(channel, list);
+        },
+      },
+      webFrame: { executeJavaScript: vi.fn(async () => {}) },
+      webUtils: { getPathForFile: () => "" },
+      getProcessMemoryInfo: async () => ({ private: 180_000, residentSet: 200_000, shared: 4_000 }),
+    };
+
+    bootstrapPreload(deps, dom.window);
+    for (const listener of listeners.get(IPC_MEMORY_DIAG_REQUEST) ?? []) {
+      listener({}, undefined);
+    }
+    await vi.waitFor(() => {
+      expect(invokeCalls).toHaveLength(1);
+    });
+    expect(invokeCalls[0]).toEqual({
+      channel: "codexhost:cmd:memory_diagnostic_report",
+      args: [
+        {
+          sample: {
+            private: 180_000,
+            residentSet: 200_000,
+            shared: 4_000,
+            jsHeapUsedKiB: 32_768,
+          },
+        },
+      ],
+    });
+    expect(queryAllSpy).not.toHaveBeenCalled();
+    expect(getAnimationsSpy).not.toHaveBeenCalled();
   });
 });

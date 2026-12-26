@@ -207,7 +207,7 @@ pub(super) fn ensure(
     fs::create_dir_all(&launches)?;
     let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
     let ready = launches.join(format!("web-{}-{nonce}.ready", std::process::id()));
-    let current_exe = env::current_exe()?;
+    let current_exe = node_entrypoint_path(&env::current_exe()?);
     let mut command = Command::new(&current_exe);
     clean(&mut command);
     #[cfg(target_os = "macos")]
@@ -262,32 +262,37 @@ pub(super) fn ensure(
 }
 
 fn serve_command(options: &Options, node_ready: &Path) -> Result<Command, Box<dyn Error>> {
-    let mut command = Command::new(&options.node);
+    let node = node_entrypoint_path(&options.node);
+    let host_node = node_entrypoint_path(&options.host_node);
+    let runtime = node_entrypoint_path(&options.runtime);
+    let host_runtime = node_entrypoint_path(&options.host_runtime);
+    let data = node_entrypoint_path(&options.data);
+    let launcher_executable = node_entrypoint_path(&env::current_exe()?);
+    let mut command = Command::new(&node);
     clean(&mut command);
     command
-        .current_dir(&options.data)
+        .current_dir(&data)
         .args(crate::NODE_RUNTIME_ARGS)
-        .arg(node_entrypoint_path(&options.runtime))
+        .arg(&runtime)
         .arg("--background")
         .arg("--ready-file")
         .arg(node_ready)
         .arg("--ch-data")
-        .arg(&options.data)
+        .arg(&data)
         .arg("--ch-node")
-        .arg(&options.host_node)
+        .arg(&host_node)
         .arg("--ch-host-runtime")
-        .arg(&options.host_runtime)
+        .arg(&host_runtime)
         .arg("--ch-plugins")
         .arg(
-            options
-                .host_runtime
+            host_runtime
                 .parent()
                 .ok_or("Host Runtime has no parent")?
                 .join("plugins"),
         )
         .arg("--ch-launcher")
-        .arg(env::current_exe()?)
-        .env("CODEXHOST_DATA_DIR", &options.data)
+        .arg(&launcher_executable)
+        .env("CODEXHOST_DATA_DIR", &data)
         .envs(codexhost_platform::proxy_environment())
         .stderr(Stdio::piped());
     if let Some(dev_web_ui) = &options.dev_web_ui {

@@ -80,6 +80,26 @@ export interface SummaryIslandResolvedState {
   readonly isOverlay: boolean;
 }
 
+const CSS_WIDTH_VALUE_PATTERN = /^([+-]?(?:\d+\.?\d*|\.\d+))(px|%)$/i;
+
+/**
+ * Parse an explicit CSS length (`<number>px`) or percentage (`<number>%`) width into pixels.
+ * Unresolved expressions (`calc(...)`, `min(...)`, `auto`, unitless numbers, empty strings)
+ * return `undefined` so `computeSummaryIslandLayout` uses its safe fallback width.
+ */
+export function parseSummaryIslandChatWidthPx(raw: string, hostWidth: number): number | undefined {
+  const match = CSS_WIDTH_VALUE_PATTERN.exec(raw.trim());
+  if (match === null) return undefined;
+  const value = Number(match[1]);
+  if (!Number.isFinite(value) || value <= 0) return undefined;
+  if (match[2] === "%") {
+    if (!Number.isFinite(hostWidth) || hostWidth <= 0) return undefined;
+    const px = (value / 100) * hostWidth;
+    return Number.isFinite(px) && px > 0 ? px : undefined;
+  }
+  return value;
+}
+
 /**
  * Compute Codex-aligned floating-island geometry & display mode (`gutter` / `shift` / `overlay`)
  * from the main column width and centered chat column width.
@@ -284,6 +304,23 @@ export interface SummaryIslandSubagentsSectionData {
   readonly totalCount: number;
 }
 
+export interface SummaryIslandUiCardItem {
+  readonly cardId: string;
+  readonly title: string;
+  readonly cardKind: "decide" | "spec" | "html";
+  readonly status: "pending" | "submitted" | "dismissed" | "expired";
+  readonly passive: boolean;
+  readonly summary?: string | undefined;
+  readonly updatedAt: number;
+}
+
+export interface SummaryIslandUiCardsSectionData {
+  readonly kind: "ui-cards";
+  readonly items: readonly SummaryIslandUiCardItem[];
+  readonly pendingCount: number;
+  readonly totalCount: number;
+}
+
 export interface SummaryIslandChangesSectionData {
   readonly kind: "changes";
   readonly repoName: string;
@@ -297,6 +334,7 @@ export interface SummaryIslandChangesSectionData {
 export type SummaryIslandSection =
   | SummaryIslandMemorySectionData
   | SummaryIslandSubagentsSectionData
+  | SummaryIslandUiCardsSectionData
   | SummaryIslandSubsessionsSectionData
   | SummaryIslandChangesSectionData;
 
@@ -816,7 +854,7 @@ export function deriveRelatedSubagentsSummary(
 }
 
 export interface BuildSummaryIslandSectionsInput {
-  readonly order: readonly ("memory" | "subagents" | "subsessions" | "changes")[];
+  readonly order: readonly ("memory" | "subagents" | "ui-cards" | "subsessions" | "changes")[];
   readonly memory?:
     | {
         readonly version: number;
@@ -825,6 +863,7 @@ export interface BuildSummaryIslandSectionsInput {
     | null
     | undefined;
   readonly subagents?: SummaryIslandSubagentsSectionData | null | undefined;
+  readonly uiCards?: SummaryIslandUiCardsSectionData | null | undefined;
   readonly subsessions?: readonly SummaryIslandSubsessionInput[] | undefined;
   readonly changes?: SummaryIslandChangesSectionData | null | undefined;
   readonly maxVisibleSubsessions?: number | undefined;
@@ -852,6 +891,8 @@ export function buildSummaryIslandSections(
       });
     } else if (kind === "subagents" && input.subagents != null && input.subagents.totalCount > 0) {
       sections.push(input.subagents);
+    } else if (kind === "ui-cards" && input.uiCards != null && input.uiCards.totalCount > 0) {
+      sections.push(input.uiCards);
     } else if (kind === "subsessions" && input.subsessions !== undefined) {
       const selection = selectActiveSubsessionsForIsland(
         input.subsessions,

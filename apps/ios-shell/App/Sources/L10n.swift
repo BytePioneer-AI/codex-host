@@ -31,8 +31,14 @@ enum L10n {
     enum HostList {
         static var emptyTitle: String { L10n.string("host_list.empty.title") }
         static var emptyDescription: String { L10n.string("host_list.empty.description") }
+        static var emptySignedInTitle: String { L10n.string("host_list.empty_signed_in.title") }
+        static var emptySignedInDescription: String { L10n.string("host_list.empty_signed_in.description") }
         static var addComputer: String { L10n.string("host_list.add_computer") }
+        static var addComputerManualFallback: String { L10n.string("host_list.add_computer_manual_fallback") }
+        static var sectionAccountComputers: String { L10n.string("host_list.section.account") }
+        static var sectionLocalComputers: String { L10n.string("host_list.section.local") }
         static var notifications: String { L10n.string("host_list.notifications") }
+        static var moreActions: String { L10n.string("host_list.more_actions") }
         static var renameTitle: String { L10n.string("host_list.rename.title") }
         static var renamePlaceholder: String { L10n.string("host_list.rename.placeholder") }
         static var deleteFallbackName: String { L10n.string("host_list.delete.fallback_name") }
@@ -57,6 +63,9 @@ enum L10n {
         static var local: String { L10n.string("onboarding.local") }
         static var start: String { L10n.string("onboarding.start") }
         static var connect: String { L10n.string("onboarding.connect") }
+        static var accountTitle: String { L10n.string("onboarding.account_title") }
+        static var accountDetail: String { L10n.string("onboarding.account_detail") }
+        static var continueWithoutAccount: String { L10n.string("onboarding.continue_without_account") }
         static var qrTitle: String { L10n.string("onboarding.qr_title") }
         static var qrDetail: String { L10n.string("onboarding.qr_detail") }
         static var alertsTitle: String { L10n.string("onboarding.alerts_title") }
@@ -196,6 +205,70 @@ enum L10n {
 
         static func failure(_ status: OSStatus) -> String {
             L10n.format("keychain.error.failure", Int32(status))
+        }
+    }
+
+    enum Account {
+        static var signIn: String { L10n.string("account.sign_in") }
+        static var signInCodexHost: String { L10n.string("account.sign_in_codexhost") }
+        static var manageTitle: String { L10n.string("account.manage_title") }
+        static var loginTitle: String { L10n.string("account.login.title") }
+        static var loginStarting: String { L10n.string("account.login.starting") }
+        static var loginSubtitle: String { L10n.string("account.login.subtitle") }
+        static var loginVerifyTitle: String { L10n.string("account.login.verify_title") }
+        static var loginVerifyDescription: String { L10n.string("account.login.verify_description") }
+        static var loginCodeLabel: String { L10n.string("account.login.code_label") }
+        static var copyCode: String { L10n.string("account.login.copy_code") }
+        static var codeCopied: String { L10n.string("account.login.code_copied") }
+        static var loginWaitingBrowser: String { L10n.string("account.login.waiting_browser") }
+        static var reopenBrowser: String { L10n.string("account.login.reopen_browser") }
+        static var loginApproved: String { L10n.string("account.login.approved") }
+        static var loginFailedTitle: String { L10n.string("account.login.failed_title") }
+        static var sectionProviders: String { L10n.string("account.section.providers") }
+        static var providerConnected: String { L10n.string("account.provider.connected") }
+        static var manageInBrowser: String { L10n.string("account.action.manage_in_browser") }
+        static var refreshDevices: String { L10n.string("account.action.refresh_devices") }
+        static var signOut: String { L10n.string("account.action.sign_out") }
+        static var signOutFooter: String { L10n.string("account.sign_out.footer") }
+        static var signOutConfirmTitle: String { L10n.string("account.sign_out.confirm_title") }
+        static var signOutConfirmMessage: String { L10n.string("account.sign_out.confirm_message") }
+        static var loadingDevices: String { L10n.string("account.devices.loading") }
+        static var reachabilityRelay: String { L10n.string("account.devices.reachability_relay") }
+        static var reachabilityLan: String { L10n.string("account.devices.reachability_lan") }
+        static var badgePaired: String { L10n.string("account.devices.badge_paired") }
+        static var badgeRemoteOff: String { L10n.string("account.devices.badge_remote_off") }
+        static var badgeUpdateRequired: String { L10n.string("account.devices.badge_update_required") }
+        static var badgeNoEndpoint: String { L10n.string("account.devices.badge_no_endpoint") }
+        static var pairingEstablishing: String { L10n.string("account.pairing.establishing") }
+        static var notShareableTitle: String { L10n.string("account.not_shareable.title") }
+        static var unavailableTitle: String { L10n.string("account.unavailable.title") }
+        static var errorLoginExpired: String { L10n.string("account.error.login_expired") }
+        static var errorLoginDenied: String { L10n.string("account.error.login_denied") }
+        static var errorInvalidResponse: String { L10n.string("account.error.invalid_response") }
+        static var errorSessionExpired: String { L10n.string("account.error.session_expired") }
+        static var errorNetwork: String { L10n.string("account.error.network") }
+        static var errorPairRejected: String { L10n.string("account.error.pair_rejected") }
+        static var errorPairFailed: String { L10n.string("account.error.pair_failed") }
+        static var errorPairCrypto: String { L10n.string("account.error.pair_crypto") }
+
+        static func notShareableMessage(name: String) -> String {
+            L10n.format("account.not_shareable.message", name)
+        }
+
+        static func errorHostUnreachable(name: String) -> String {
+            L10n.format("account.error.host_unreachable", name)
+        }
+
+        static func errorHostSignatureInvalid(name: String) -> String {
+            L10n.format("account.error.host_signature_invalid", name)
+        }
+
+        static func errorHostKeyMissing(name: String) -> String {
+            L10n.format("account.error.host_key_missing", name)
+        }
+
+        static func errorMissingEndpoint(name: String) -> String {
+            L10n.format("account.error.missing_endpoint", name)
         }
     }
 

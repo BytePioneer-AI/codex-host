@@ -1211,6 +1211,14 @@ export function mountRendererAgentPicker(
   return control;
 }
 
+function setAttributeIfChanged(element: HTMLElement, name: string, value: string): void {
+  if (element.getAttribute(name) !== value) element.setAttribute(name, value);
+}
+
+function setDisabled(button: HTMLButtonElement, disabled: boolean): void {
+  if (button.disabled !== disabled) button.disabled = disabled;
+}
+
 export function renderRendererAgentPicker(
   control: RendererAgentPickerControl,
   state: { agent: RendererAgent; phase: ComposerAgentPhase },
@@ -1259,11 +1267,12 @@ export function renderRendererAgentPicker(
     );
     control.iconSlot.dataset.agent = iconKey;
   }
-  control.trigger.disabled = view.triggerDisabled || ownershipError;
-  control.trigger.setAttribute("aria-busy", String(switching));
+  setDisabled(control.trigger, view.triggerDisabled || ownershipError);
+  setAttributeIfChanged(control.trigger, "aria-busy", String(switching));
   const roleName = role?.name.trim();
   const ariaLabelTarget = roleName ? `${roleName} (${view.label})` : view.label;
-  control.trigger.setAttribute(
+  setAttributeIfChanged(
+    control.trigger,
     "aria-label",
     ownershipError
       ? pickerGroupMessages().ownershipErrorLabel
@@ -1271,7 +1280,7 @@ export function renderRendererAgentPicker(
         ? `Agent: ${ariaLabelTarget}`
         : `Select Agent, current ${ariaLabelTarget}`,
   );
-  control.trigger.title = ownershipError
+  const title = ownershipError
     ? pickerGroupMessages().ownershipErrorLabel
     : rendererAgentPickerTooltip(
         state,
@@ -1280,6 +1289,7 @@ export function renderRendererAgentPicker(
         effectiveHandoff,
         role,
       );
+  if (control.trigger.title !== title) control.trigger.title = title;
   control.trigger.style.cursor = control.trigger.disabled ? "not-allowed" : "pointer";
   control.trigger.style.opacity = control.trigger.disabled && !switching ? "0.72" : "1";
   control.iconSlot.style.display = switching || ownershipError ? "none" : "inline-flex";
@@ -1296,48 +1306,41 @@ export function renderRendererAgentPicker(
     const showInstall = externalAgent !== null && view.downloadVisible[externalAgent] === true;
     const showError = externalAgent !== null && view.errorVisible[externalAgent] === true;
     const actionVisible = showInstall || showError;
-    option.button.disabled = view.optionDisabled[agent] ?? true;
-    option.button.setAttribute("aria-checked", String(selected));
-    option.button.setAttribute("aria-pressed", String(selected));
+    setDisabled(option.button, view.optionDisabled[agent] ?? true);
+    setAttributeIfChanged(option.button, "aria-checked", String(selected));
+    setAttributeIfChanged(option.button, "aria-pressed", String(selected));
     option.button.style.background = selected ? "rgba(127, 127, 127, 0.16)" : "transparent";
     option.button.style.cursor = option.button.disabled ? "not-allowed" : "pointer";
     option.button.style.opacity = option.button.disabled && !selected ? "0.5" : "1";
     option.check.style.visibility = selected ? "visible" : "hidden";
     option.swap.style.visibility =
       boundHandoff && !selected && !option.button.disabled && !actionVisible ? "visible" : "hidden";
-    if (option.action) {
-      const visible = actionVisible;
-      option.action.hidden = false;
-      option.action.disabled = !visible;
-      option.action.style.display = "inline-flex";
-      option.action.style.visibility = visible ? "visible" : "hidden";
-      option.action.style.pointerEvents = visible ? "auto" : "none";
-      if (showError) {
-        option.action.dataset.mode = "error";
-        option.action.textContent = "!";
-        option.action.style.color = "#f87171";
-        option.action.style.font = "800 13px/1 system-ui, sans-serif";
-        option.action.style.opacity = "1";
-        const label = `${rendererAgentLabel(
-          agent,
-          control.plugins.find(({ id }) => id === agent),
-        )} connection error — open Settings for details`;
-        option.action.setAttribute("aria-label", label);
-        option.action.title = label;
-      } else {
-        option.action.dataset.mode = "install";
-        option.action.textContent = "+";
-        option.action.style.color = "inherit";
-        option.action.style.font = "600 18px/1 system-ui, sans-serif";
-        option.action.style.opacity = "0.72";
-        const label = `Install ${rendererAgentLabel(
-          agent,
-          control.plugins.find(({ id }) => id === agent),
-        )}`;
-        option.action.setAttribute("aria-label", label);
-        option.action.title = label;
-      }
-      option.action.setAttribute("aria-hidden", String(!visible));
+    const action = option.action;
+    if (action) {
+      if (action.hidden) action.hidden = false;
+      setDisabled(action, !actionVisible);
+      action.style.display = "inline-flex";
+      action.style.visibility = actionVisible ? "visible" : "hidden";
+      action.style.pointerEvents = actionVisible ? "auto" : "none";
+      const mode = showError ? "error" : "install";
+      const text = showError ? "!" : "+";
+      if (action.dataset.mode !== mode) action.dataset.mode = mode;
+      if (action.textContent !== text) action.textContent = text;
+      action.style.color = showError ? "#f87171" : "inherit";
+      action.style.font = showError
+        ? "800 13px/1 system-ui, sans-serif"
+        : "600 18px/1 system-ui, sans-serif";
+      action.style.opacity = showError ? "1" : "0.72";
+      const name = rendererAgentLabel(
+        agent,
+        control.plugins.find(({ id }) => id === agent),
+      );
+      const label = showError
+        ? `${name} connection error — open Settings for details`
+        : `Install ${name}`;
+      setAttributeIfChanged(action, "aria-label", label);
+      if (action.title !== label) action.title = label;
+      setAttributeIfChanged(action, "aria-hidden", String(!actionVisible));
     }
   }
   return view;

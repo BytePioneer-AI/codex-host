@@ -17,6 +17,7 @@ import {
   AGENT_ROLES_CAPABILITY,
   GROUP_ROOMS_CAPABILITY,
   SCHEDULES_CAPABILITY,
+  UI_CARDS_CAPABILITY,
   GROUP_TURN_NOTIFICATIONS_CAPABILITY,
   HARNESS_ACCOUNTS_CHANGED_CAPABILITY,
   LIVE_DELTA_CAPABILITY,
@@ -122,6 +123,7 @@ export async function startClientChannelServer(options: {
         const supportsSections = url.searchParams.get(THREAD_SECTION_CAPABILITY) === "1";
         const supportsGroups = url.searchParams.get(GROUP_ROOMS_CAPABILITY) === "1";
         const supportsSchedules = url.searchParams.get(SCHEDULES_CAPABILITY) === "1";
+        const supportsUiCards = url.searchParams.get(UI_CARDS_CAPABILITY) === "1";
         const supportsRoles = url.searchParams.get(AGENT_ROLES_CAPABILITY) === "1";
         const supportsGroupTurnNotifications =
           url.searchParams.get(GROUP_TURN_NOTIFICATIONS_CAPABILITY) === "1";
@@ -161,6 +163,7 @@ export async function startClientChannelServer(options: {
               (event.type === "sections-changed" && !supportsSections) ||
               (event.type === "groups-changed" && !supportsGroups) ||
               (event.type === "schedules-changed" && !supportsSchedules) ||
+              (event.type === "ui-cards-changed" && !supportsUiCards) ||
               (event.type === "roles-changed" && !supportsRoles) ||
               (event.type === "group-turn-notification" && !supportsGroupTurnNotifications) ||
               (event.type === "harness-accounts-changed" && !supportsHarnessAccountsChanged) ||

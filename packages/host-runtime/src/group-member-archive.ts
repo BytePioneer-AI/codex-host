@@ -258,18 +258,16 @@ export function createDelegationGroupHandlers(
     listForThread: (threadId, callerThreadId) => groups.listForThread(threadId, callerThreadId),
     createFromCli: (input, callerThreadId) =>
       waitForPlugins().then(() => groups.createFromCli(input, callerThreadId)),
-    addMemberFromCli: (input, callerThreadId) =>
-      waitForPlugins().then(() => groups.addMemberFromCli(input, callerThreadId)),
-    removeMemberFromCli: (input, callerThreadId) =>
-      groups.removeMemberFromCli(input, callerThreadId),
-    deleteFromCli: (input, callerThreadId) => groups.deleteFromCli(input, callerThreadId),
+    addMemberFromCli: (input) => waitForPlugins().then(() => groups.addMemberFromCli(input)),
+    removeMemberFromCli: (input) => groups.removeMemberFromCli(input),
+    deleteFromCli: (input) => groups.deleteFromCli(input),
     read: (input, callerThreadId) => groups.read(input, callerThreadId),
     readMemoryFromCli: (input, callerThreadId) => groups.readMemoryFromCli(input, callerThreadId),
     updateMemoryFromCli: (input, callerThreadId) =>
       groups.updateMemoryFromCli(input, callerThreadId),
     postFromCli: (input, handles, threadId) => groups.postFromCli(input, handles, threadId),
     rebindMemberFromCli: (input) => groups.rebindMemberFromCli(input),
-    resetMemberFromCli: (input, callerThreadId) => groups.resetMemberFromCli(input, callerThreadId),
+    resetMemberFromCli: (input) => groups.resetMemberFromCli(input),
     resetMembers: (input) => groups.resetMembers(input),
     activeNativeThreadIds,
   };

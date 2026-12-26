@@ -5,8 +5,11 @@ import {
   WEB_REALTIME_TRANSCRIPT_PROJECTION,
   type ClientSnapshotOptions,
   type ClientThreadSnapshot,
+  type UiCardRecord,
 } from "@codexhost/shared-contracts";
 import { ChThreadView, type ChThread, type ChTurn } from "./ch-thread-view.ts";
+import { fetchThreadUiCards, type FetchThreadUiCardsResult } from "./ch-ui-cards.ts";
+import { threadRolloutPath } from "./codex-rollout-images.ts";
 import { threadListTitle } from "./ch-thread-title.ts";
 import { ChRealtimeTimeline } from "./codex-realtime-voice/ch-realtime-timeline.ts";
 import { ChCommandPresentation } from "./ch-command-presentation.ts";
@@ -69,7 +72,8 @@ export class ChThreadHistory extends ChThreadView {
   private readonly queueProjection = new ChQueueProjectionCache();
   private readonly hasProjectInput: boolean;
   private readonly canEditQueueItem: QueueEditEvaluator | undefined;
-  private readonly prewarmImages: ((turns: readonly ChTurn[]) => Promise<void>) | undefined;
+  private readonly prewarmImages:
+    ((turns: readonly ChTurn[], rolloutPath?: string) => Promise<void>) | undefined;
   private readonly firstHistory: (() => ClientSnapshotOptions["nativeFirstHistory"]) | undefined;
   ownerSnapshot: ClientThreadSnapshot | undefined;
   private lastHeadReadAt = 0;
@@ -84,6 +88,8 @@ export class ChThreadHistory extends ChThreadView {
   private readonly viewId: string;
   private readonly viewCwd: string;
   private readonly turnPageCursors = new Map<string, string | null>();
+  private uiCardsSupported = true;
+  private uiCards: readonly UiCardRecord[] = [];
 
   constructor(
     private readonly host: ChHostClient,
@@ -98,7 +104,7 @@ export class ChThreadHistory extends ChThreadView {
       remoteHostId?: string;
       canEditQueueItem?: QueueEditEvaluator;
       projectText?: (text: string) => string;
-      prewarmImages?: (turns: readonly ChTurn[]) => Promise<void>;
+      prewarmImages?: (turns: readonly ChTurn[], rolloutPath?: string) => Promise<void>;
       retryRealtimeTranscript?: () => void;
       /** Read-time first-turn hint of a just-created official Thread; see `nativeFirstHistory`. */
       firstHistory?: () => ClientSnapshotOptions["nativeFirstHistory"];
@@ -225,7 +231,18 @@ export class ChThreadHistory extends ChThreadView {
   /** After a Host `reset`, the next read uses full snapshot semantics. */
   forgetKnownTurns(): void {
     for (const turn of this.thread.turns) delete turn.fingerprint;
+    this.uiCardsSupported = true;
     this.invalidateRefresh();
+  }
+
+  private applyFetchedUiCards(fetched: FetchThreadUiCardsResult): void {
+    if (!fetched.supported) {
+      this.uiCardsSupported = false;
+      this.uiCards = [];
+    } else if (fetched.cards !== undefined) {
+      this.uiCards = fetched.cards;
+    }
+    this.syncUiCards(this.uiCards, this.hasMoreHistory);
   }
 
   /** Ask the Host to replace completed Turns this window already holds with
@@ -316,12 +333,16 @@ export class ChThreadHistory extends ChThreadView {
    */
   refresh(
     force = false,
-    realtime?: { reset: boolean; realtimeTranscriptChanged?: boolean },
+    realtime?: { reset: boolean; realtimeTranscriptChanged?: boolean; uiCardsChanged?: boolean },
   ): Promise<void> {
     if (this.refreshing) return this.refreshing;
     const generation = this.refreshGeneration;
     const isStale = () => generation !== this.refreshGeneration;
     const run: Promise<void> = (async () => {
+      const uiCardsPromise: Promise<FetchThreadUiCardsResult> =
+        this.host.realtime && this.uiCardsSupported
+          ? fetchThreadUiCards(this.host, this.hostThreadId)
+          : Promise.resolve({ supported: false, cards: [] });
       const snapshot = this.host.realtime ? await this.snapshot(this.host.realtime) : undefined;
       if (isStale()) return;
       const { thread: rawThread } = snapshot
@@ -367,6 +388,7 @@ export class ChThreadHistory extends ChThreadView {
       if (
         !snapshot &&
         !force &&
+        !realtime?.uiCardsChanged &&
         this.loaded &&
         Date.now() - this.lastHeadReadAt < 60_000 &&
         thread.updatedAt === this.thread.updatedAt &&
@@ -429,7 +451,7 @@ export class ChThreadHistory extends ChThreadView {
       if (isStale()) return;
       if (!this.loaded) {
         const chronological = [...descending].reverse();
-        await this.prewarmImages?.(chronological);
+        await this.prewarmImages?.(chronological, threadRolloutPath(thread));
         if (isStale()) return;
         this.ensureCurrent();
         this.pagination.cursor = recent.nextCursor;
@@ -443,7 +465,7 @@ export class ChThreadHistory extends ChThreadView {
         );
         this.loaded = true;
       } else {
-        await this.prewarmImages?.(descending);
+        await this.prewarmImages?.(descending, threadRolloutPath(thread));
         if (isStale()) return;
         this.ensureCurrent();
         if (!newestKnown) this.pagination.cursor = recent.nextCursor;
@@ -482,6 +504,10 @@ export class ChThreadHistory extends ChThreadView {
           },
         };
       }
+      const fetchedUiCards = await uiCardsPromise;
+      if (isStale()) return;
+      this.ensureCurrent();
+      this.applyFetchedUiCards(fetchedUiCards);
       this.publishRealtimeTranscript();
       this.commands.update(snapshot, this.thread.turns);
       this.lastHeadReadAt = Date.now();
@@ -530,15 +556,18 @@ export class ChThreadHistory extends ChThreadView {
       if (page.nextCursor && this.seenCursors.has(page.nextCursor))
         throw new RpcError("host/history-invalid", "CH history cursor did not advance.");
       const olderTurns = [...page.data].reverse();
-      await this.prewarmImages?.(olderTurns);
+      await this.prewarmImages?.(olderTurns, threadRolloutPath(this.thread));
       if (olderTurns[0]) await this.realtimeTimeline?.refresh(olderTurns[0].id);
       if (generation !== this.refreshGeneration) return;
       this.ensureCurrent();
       this.prepend(olderTurns);
-      this.publishRealtimeTranscript();
       this.rememberPageCursors(page.data, cursor);
       this.seenCursors.add(cursor);
       this.pagination.cursor = page.nextCursor;
+      if (this.uiCards.length > 0) {
+        this.syncUiCards(this.uiCards, this.hasMoreHistory);
+      }
+      this.publishRealtimeTranscript();
     })().finally(() => {
       if (this.loadingOlder === run) this.loadingOlder = undefined;
     });

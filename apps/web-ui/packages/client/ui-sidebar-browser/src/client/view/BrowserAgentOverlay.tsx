@@ -1,0 +1,322 @@
+/** Optical edge aura, collaborative virtual cursor, action ripples, and smart-sidestep HUD. */
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import type { SidebarBrowserControlState } from "@codexhost/shared-contracts/sidebar-browser";
+import type { TranslateNS } from "@deepseek-ai/dsh-client-locale/client";
+import { Cursor02Icon } from "@hugeicons/core-free-icons";
+import {
+  Button,
+  IconCloseOutlineRegular,
+  IconSwapOutlineRegular,
+  Tooltip,
+  UiIcon,
+} from "@deepseek-ai/dsh-client-ui-primitives";
+import type { BrowserStreamMetrics } from "../browser/BrowserFrame.ts";
+import type {} from "../locales.ts";
+import { AgentHarnessIcon } from "./agent-harness-icon.tsx";
+import { BrowserTargetRipple } from "./BrowserTargetRipple.tsx";
+import { BrowserVirtualCursor } from "./BrowserVirtualCursor.tsx";
+import { resolveHudDockPlacement, type HudDockPlacement } from "./collab-layout.ts";
+import css from "./BrowserAgentOverlay.module.css";
+
+export { resolveHudDockPlacement, type HudDockPlacement };
+
+const USER_CONTROL_AUTO_COLLAPSE_MS = 6_000;
+const TAKEOVER_FLASH_MS = 180;
+
+export interface BrowserAgentOverlayProps {
+  readonly control?: SidebarBrowserControlState;
+  readonly streamMetrics?: BrowserStreamMetrics;
+  readonly onTakeover: () => void;
+  readonly onHandback: () => void;
+  readonly t: TranslateNS<"sidebarBrowser">;
+}
+
+function stageStyleFor(metrics: BrowserStreamMetrics | undefined): CSSProperties | undefined {
+  if (metrics === undefined || metrics.displayWidth <= 0 || metrics.displayHeight <= 0) {
+    return undefined;
+  }
+  return {
+    left: `${String(metrics.offsetX)}px`,
+    top: `${String(metrics.offsetY)}px`,
+    width: `${String(metrics.displayWidth)}px`,
+    height: `${String(metrics.displayHeight)}px`,
+    right: "auto",
+    bottom: "auto",
+  };
+}
+
+/** Full stream-canvas overlay for collaborative tabs (zero pointer blocking on the viewport). */
+export function BrowserAgentOverlay({
+  control,
+  streamMetrics,
+  onTakeover,
+  onHandback,
+  t,
+}: BrowserAgentOverlayProps): ReactNode {
+  const mode = control?.mode ?? "idle";
+  const isDriving = control?.mode === "agent_driving";
+  const isUserControl = control?.mode === "user_control";
+  const canHandback = control?.mode === "user_control" && control.canHandback !== false;
+  const tookOverAt = control?.mode === "user_control" ? control.tookOverAt : undefined;
+
+  const previousModeRef = useRef(mode);
+  const [takeoverFlash, setTakeoverFlash] = useState(false);
+  const [collapsedUserPill, setCollapsedUserPill] = useState(false);
+
+  // Brief neutral edge flash when transitioning directly from Agent control to user takeover.
+  useEffect(() => {
+    const previousMode = previousModeRef.current;
+    previousModeRef.current = mode;
+    if (previousMode === "agent_driving" && mode === "user_control") {
+      setTakeoverFlash(true);
+      const timer = setTimeout(() => {
+        setTakeoverFlash(false);
+      }, TAKEOVER_FLASH_MS);
+      return () => {
+        clearTimeout(timer);
+      };
+    }
+    return undefined;
+  }, [mode]);
+
+  // Collapse the user-control capsule into a quiet corner button after 6s so the page stays clear.
+  useEffect(() => {
+    if (!isUserControl) {
+      setCollapsedUserPill(false);
+      return;
+    }
+    setCollapsedUserPill(false);
+    const timer = setTimeout(() => {
+      setCollapsedUserPill(true);
+    }, USER_CONTROL_AUTO_COLLAPSE_MS);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [isUserControl, tookOverAt]);
+
+  if (!isDriving && !isUserControl && !takeoverFlash) {
+    return null;
+  }
+
+  const hudPlacement = resolveHudDockPlacement(control);
+  const agentLabel =
+    control?.mode === "agent_driving" ? control.agentLabel : t("collab.defaultAgent");
+  const operatingCopy = t("collab.operating", { agent: agentLabel });
+  const stageStyle = stageStyleFor(streamMetrics);
+
+  return (
+    <div className={css.overlayRoot} data-control-mode={mode}>
+      <div className={css.stage} style={stageStyle}>
+        <BrowserTargetRipple
+          active={isDriving}
+          actionSeq={control?.mode === "agent_driving" ? control.actionSeq : 0}
+          actionKind={control?.mode === "agent_driving" ? control.actionKind : undefined}
+          targetRect={control?.mode === "agent_driving" ? control.targetRect : undefined}
+        />
+        <BrowserVirtualCursor
+          visible={isDriving}
+          agentLabel={agentLabel}
+          targetRect={control?.mode === "agent_driving" ? control.targetRect : undefined}
+        />
+      </div>
+
+      <div
+        className={css.auraBloom}
+        data-active={isDriving ? "true" : "false"}
+        aria-hidden="true"
+      />
+      <div className={css.auraRim} data-active={isDriving ? "true" : "false"} aria-hidden="true" />
+      <div
+        className={css.auraTopSeam}
+        data-active={isDriving ? "true" : "false"}
+        aria-hidden="true"
+      />
+      {takeoverFlash && <div className={css.takeoverFlash} aria-hidden="true" />}
+
+      {isDriving && (
+        <div className={css.hudDock} data-placement={hudPlacement} role="status" aria-live="polite">
+          <div
+            className={css.hudPill}
+            data-mode="driving"
+            onPointerDown={(event) => {
+              event.stopPropagation();
+            }}
+          >
+            <span className={css.identityBadge} aria-hidden="true">
+              <AgentHarnessIcon
+                agentLabel={agentLabel}
+                size={17}
+                className={css.harnessGlyph}
+                fallbackClassName={css.fallbackGlyph}
+              />
+            </span>
+            <span className={css.hudText}>
+              <span className={css.agentName}>{operatingCopy}</span>
+            </span>
+            <Tooltip
+              label={t("collab.takeoverTooltip")}
+              side={hudPlacement === "top-right" ? "bottom" : "top"}
+            >
+              <Button
+                variant="ghost"
+                size="sm"
+                icon={<UiIcon icon={Cursor02Icon} size={14} strokeWidth={1.7} />}
+                className={`${css.hudActionButton} ${css.hudTakeoverButton}`}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onTakeover();
+                }}
+              >
+                {t("collab.takeover")}
+              </Button>
+            </Tooltip>
+          </div>
+        </div>
+      )}
+
+      {isUserControl && !collapsedUserPill && (
+        <div
+          className={css.hudDock}
+          data-placement="bottom-center"
+          role="status"
+          aria-live="polite"
+        >
+          <div
+            className={css.hudPill}
+            data-mode="user"
+            onPointerDown={(event) => {
+              event.stopPropagation();
+            }}
+          >
+            <span className={`${css.identityBadge} ${css.userIdentityBadge}`} aria-hidden="true">
+              <UiIcon icon={Cursor02Icon} size={14} strokeWidth={1.65} />
+            </span>
+            <span className={css.userLabel}>{t("collab.takenOver")}</span>
+            <div className={css.hudControls}>
+              {canHandback && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  icon={<IconSwapOutlineRegular size={14} />}
+                  className={`${css.hudActionButton} ${css.hudHandbackButton}`}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    onHandback();
+                  }}
+                >
+                  {t("collab.handback")}
+                </Button>
+              )}
+              <button
+                type="button"
+                className={css.hudDismissButton}
+                aria-label={t("collab.dismiss")}
+                title={t("collab.dismiss")}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  setCollapsedUserPill(true);
+                }}
+              >
+                <IconCloseOutlineRegular size={14} />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {isUserControl && collapsedUserPill && canHandback && (
+        <div className={css.cornerDock}>
+          <Tooltip label={t("collab.handback")} side="top">
+            <Button
+              variant="ghost"
+              size="sm"
+              icon={<IconSwapOutlineRegular size={14} />}
+              className={css.cornerHandbackButton}
+              onPointerDown={(event) => {
+                event.stopPropagation();
+              }}
+              onClick={(event) => {
+                event.stopPropagation();
+                onHandback();
+              }}
+            >
+              {t("collab.handbackShort")}
+            </Button>
+          </Tooltip>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export interface BrowserDegradedControlBarProps {
+  readonly control?: SidebarBrowserControlState;
+  readonly onTakeover: () => void;
+  readonly onHandback: () => void;
+  readonly t: TranslateNS<"sidebarBrowser">;
+}
+
+/**
+ * Non-overlapping top edge shimmer + status bar for native WebView carriers where
+ * DOM overlays inside `.viewport` would be occluded by OS-hosted child views.
+ */
+export function BrowserDegradedControlBar({
+  control,
+  onTakeover,
+  onHandback,
+  t,
+}: BrowserDegradedControlBarProps): ReactNode {
+  if (control === undefined || control.mode === "idle") return null;
+  const isDriving = control.mode === "agent_driving";
+  const label = isDriving
+    ? t("collab.operating", { agent: control.agentLabel })
+    : t("collab.takenOver");
+  return (
+    <div className={css.degradedWrap} data-mode={control.mode} role="status" aria-live="polite">
+      {isDriving && <div className={css.degradedBeam} aria-hidden="true" />}
+      <div className={css.degradedRow}>
+        <span
+          className={
+            isDriving ? css.identityBadge : `${css.identityBadge} ${css.userIdentityBadge}`
+          }
+          aria-hidden="true"
+        >
+          {isDriving ? (
+            <AgentHarnessIcon
+              agentLabel={control.agentLabel}
+              size={17}
+              className={css.harnessGlyph}
+              fallbackClassName={css.fallbackGlyph}
+            />
+          ) : (
+            <UiIcon icon={Cursor02Icon} size={14} strokeWidth={1.65} />
+          )}
+        </span>
+        <span className={css.degradedText}>
+          <span className={css.agentName}>{label}</span>
+        </span>
+        {isDriving ? (
+          <Button
+            variant="ghost"
+            size="sm"
+            icon={<UiIcon icon={Cursor02Icon} size={14} strokeWidth={1.7} />}
+            className={`${css.degradedAction} ${css.hudActionButton} ${css.hudTakeoverButton}`}
+            onClick={onTakeover}
+          >
+            {t("collab.takeover")}
+          </Button>
+        ) : control.canHandback !== false ? (
+          <Button
+            variant="ghost"
+            size="sm"
+            icon={<IconSwapOutlineRegular size={14} />}
+            className={`${css.degradedAction} ${css.hudActionButton} ${css.hudHandbackButton}`}
+            onClick={onHandback}
+          >
+            {t("collab.handback")}
+          </Button>
+        ) : null}
+      </div>
+    </div>
+  );
+}

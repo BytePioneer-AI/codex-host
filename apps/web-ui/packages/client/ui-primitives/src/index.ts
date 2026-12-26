@@ -10,6 +10,12 @@ export type { ButtonVariant } from "./Button.tsx";
 export { Input } from "./Input.tsx";
 export { NumberInput } from "./NumberInput.tsx";
 export type { NumberInputProps } from "./NumberInput.tsx";
+export { Slider } from "./Slider.tsx";
+export type { SliderPreset, SliderProps } from "./Slider.tsx";
+export { DateField } from "./DateField.tsx";
+export type { DateFieldProps } from "./DateField.tsx";
+export { FormField } from "./FormField.tsx";
+export type { FormFieldProps } from "./FormField.tsx";
 export { ColorPickerPanel } from "./ColorPickerPanel.tsx";
 export type { ColorPickerPanelProps, ColorPreset } from "./ColorPickerPanel.tsx";
 export { Textarea } from "./Textarea.tsx";
@@ -60,6 +66,13 @@ export { HoverCard } from "./HoverCard.tsx";
 export { Toast } from "./Toast.tsx";
 export { ImageLightbox } from "./ImageLightbox.tsx";
 export type { ImageLightboxLabels, ImageLightboxNavigation } from "./ImageLightbox.tsx";
+export { ImageCompareStage } from "./ImageCompareStage.tsx";
+export type {
+  ImageCompareItem,
+  ImageCompareMode,
+  ImageCompareStageLabels,
+  ImageCompareStageProps,
+} from "./ImageCompareStage.tsx";
 export {
   ImageLightboxGalleryProvider,
   OPEN_IMAGE_LIGHTBOX_EVENT,
@@ -194,7 +207,7 @@ export type {
   ZoomPreset,
 } from "./image-viewport-math.ts";
 export { PortalContainerProvider, usePortalContainer } from "./PortalContainer.tsx";
-export { PhoneSidebarProvider, usePhoneSidebar } from "./PhoneSidebarView.tsx";
+export { PhoneSidebarProvider, usePhoneSidebar, usePhoneSidebarOpen } from "./PhoneSidebarView.tsx";
 
 /* ==================== Data Display, Status & Conversation ==================== */
 
@@ -210,6 +223,16 @@ export { DisclosureRow } from "./DisclosureRow.tsx";
 export type { DisclosureRowProps } from "./DisclosureRow.tsx";
 export { TextShimmer } from "./TextShimmer.tsx";
 export type { TextShimmerProps } from "./TextShimmer.tsx";
+export {
+  LoadingSurfaceRegistry,
+  LoadingSurfaceRegistryProvider,
+  RowRunningFocusProvider,
+  SUPPRESSED_ROW_RUNNING_FOCUS,
+  useLoadingSurfaceIds,
+  useRegisterLoadingSurface,
+  useRowRunningFocus,
+} from "./RowRunningFocus.tsx";
+export type { RowRunningFocusValue } from "./RowRunningFocus.tsx";
 export { Skeleton } from "./Skeleton.tsx";
 export type { SkeletonProps } from "./Skeleton.tsx";
 export { ShortcutKeys } from "./ShortcutKeys.tsx";

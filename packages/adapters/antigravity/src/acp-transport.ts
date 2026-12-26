@@ -104,6 +104,10 @@ async function sweepPosixProcessGroup(pid: number, timeoutMs: number): Promise<v
 }
 
 const ACTIVE_ACP_CHILDREN = new Set<ChildProcessWithoutNullStreams>();
+const DEFAULT_COMMAND_TIMEOUT_MS = 30_000;
+// agy acp lazily boots its embedded backend on the first session/new or session/resume
+// and may block up to 30s on its post-sign-in experiment poll before falling back.
+const DEFAULT_OPEN_SESSION_TIMEOUT_MS = 45_000;
 let parentExitHookInstalled = false;
 
 function cleanupActiveAcpChildrenOnParentExit(): void {
@@ -364,7 +368,9 @@ export class AntigravityAcpTransport implements AntigravityAcpTransportLike {
           clientCapabilities: { elicitation: { form: {} } },
         }),
         "initialize",
-        this.options.initializeTimeoutMs ?? this.options.commandTimeoutMs ?? 30_000,
+        this.options.initializeTimeoutMs ??
+          this.options.commandTimeoutMs ??
+          DEFAULT_COMMAND_TIMEOUT_MS,
       );
       if (response.protocolVersion !== 1)
         throw new AntigravityTransportError(
@@ -417,6 +423,9 @@ export class AntigravityAcpTransport implements AntigravityAcpTransportLike {
       const result = await this.#request(
         request,
         `session/${input.kind === "create" ? "new" : input.kind}`,
+        this.options.openSessionTimeoutMs ??
+          this.options.commandTimeoutMs ??
+          DEFAULT_OPEN_SESSION_TIMEOUT_MS,
       );
       const raw = result as unknown as Omit<AntigravityAcpSessionOpenResult, "sessionId"> & {
         sessionId?: string;
@@ -762,7 +771,7 @@ export class AntigravityAcpTransport implements AntigravityAcpTransportLike {
   async #request<T>(
     promise: Promise<T>,
     operation: string,
-    timeoutMs: number | null = this.options.commandTimeoutMs ?? 30_000,
+    timeoutMs: number | null = this.options.commandTimeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS,
     signal?: AbortSignal,
   ): Promise<T> {
     let timer: NodeJS.Timeout | undefined;

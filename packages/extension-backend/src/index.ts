@@ -1,4 +1,6 @@
 import { spawn, spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import type {
   ExtensionBackendServices,
@@ -505,6 +507,32 @@ const reapAll = () => {
   for (const reap of reapOnExit) reap();
 };
 
+/**
+ * Compose the child bootstrap once and hand it to Node as a temp module file.
+ * Windows caps a command line at 32767 characters, so the backend source and its
+ * constants cannot travel through `--eval`.
+ */
+let bootstrapFile: string | undefined;
+function backendBootstrapFile(): string {
+  if (bootstrapFile !== undefined) return bootstrapFile;
+  const directory = mkdtempSync(path.join(tmpdir(), "codexhost-extension-backend-"));
+  const file = path.join(directory, "bootstrap.mjs");
+  writeFileSync(
+    file,
+    `(${backendChild.toString()})(url => import(url), ${MAX_IPC_BYTES}, ${JSON.stringify(HOST_CALL_LIMITS)}, ${JSON.stringify(IPC_ERRORS)}, ${JSON.stringify(BACKEND_ENTRY_CHANGED)}, ${createExtensionWindows.toString()})`,
+    "utf8",
+  );
+  process.once("exit", () => {
+    try {
+      rmSync(directory, { recursive: true, force: true, maxRetries: 3 });
+    } catch {
+      // Temp dir cleanup must never change the Host exit code.
+    }
+  });
+  bootstrapFile = file;
+  return file;
+}
+
 export class ExtensionBackendProcess {
   readonly #child;
   readonly #env: NodeJS.ProcessEnv;
@@ -556,13 +584,7 @@ export class ExtensionBackendProcess {
     };
     this.#child = spawn(
       process.execPath,
-      [
-        "--unhandled-rejections=strict",
-        "--max-old-space-size=128",
-        "--input-type=module",
-        "--eval",
-        `(${backendChild.toString()})(url => import(url), ${MAX_IPC_BYTES}, ${JSON.stringify(HOST_CALL_LIMITS)}, ${JSON.stringify(IPC_ERRORS)}, ${JSON.stringify(BACKEND_ENTRY_CHANGED)}, ${createExtensionWindows.toString()})`,
-      ],
+      ["--unhandled-rejections=strict", "--max-old-space-size=128", backendBootstrapFile()],
       {
         stdio: ["ignore", "ignore", "ignore", "ipc"],
         serialization: "advanced",

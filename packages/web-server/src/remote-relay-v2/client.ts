@@ -3,10 +3,20 @@ import { hostname as osHostname } from "node:os";
 import type { WebRelayConnectionErrorCode } from "@codexhost/shared-contracts";
 import { WebSocket, type RawData } from "ws";
 import type { relayIdentity } from "../remote-relay/identity.ts";
-import { attachRelayV2Bridge, type RelayV2BridgeHandle } from "./bridge.ts";
+import type {
+  RelayV2AccountPresenceHooks,
+  RelayV2AccountProfile,
+} from "../relay-account-pairing.ts";
+import type { AccountConnectPairHandler } from "../account-connect-pair.ts";
+import {
+  attachRelayV2Bridge,
+  handleRelayV2AccountPairHandshake,
+  type RelayV2BridgeHandle,
+} from "./bridge.ts";
 import {
   completeServerHandshake,
   createResumeReject,
+  PACKET_ACCOUNT_PAIR_HELLO,
   PACKET_RESUME_HELLO,
   parseResumeHello,
   RELAY_V2_MAX_FRAME_BYTES,
@@ -101,6 +111,8 @@ export interface ConnectRelayV2Options {
   localPort: () => number | undefined;
   getPskCandidates: () => readonly string[];
   getRelayToken?: (() => string | undefined) | undefined;
+  accountPresence?: RelayV2AccountPresenceHooks | undefined;
+  handleAccountPairHello?: AccountConnectPairHandler | undefined;
   connecting(reason?: RelayV2ConnectingReason, detail?: RelayV2ConnectingDetail): void;
   registered(info: RelayV2RegisteredInfo): void;
   stopped(reason: RelayV2StopReason): void;
@@ -137,6 +149,7 @@ export interface RelayV2ClientHandle {
   activeBridgeCount?(): number;
   hasActiveTunnels?(): boolean;
   refreshAuth?(relayToken: string): void;
+  updateProfile?(profile: RelayV2AccountProfile): void;
   revokeInvalidSessions(): void;
 }
 
@@ -238,6 +251,8 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
   let disposeAttempt: (() => void) | undefined;
   let controlGeneration = 0;
   let sendRefreshAuth: ((relayToken: string) => void) | undefined;
+  let sendUpdateProfile: ((profile: RelayV2AccountProfile) => void) | undefined;
+  let pendingProfile: RelayV2AccountProfile | undefined;
   let standbyEnabled = false;
   let standbyTarget = 0;
   let standbyBackoffMs = STANDBY_INITIAL_BACKOFF_MS;
@@ -354,6 +369,19 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
       }
 
       const rawBuf = rawDataToBuffer(data);
+
+      // 0x07 AccountPairHello one-shot knock: verify ticket, return 0x08/0x09, and close cleanly.
+      if (rawBuf.length > 0 && rawBuf[0] === PACKET_ACCOUNT_PAIR_HELLO) {
+        handshakeDone = true;
+        finishHandshakeCleanup();
+        acceptWs.off("message", onHandshakeMessage);
+        void handleRelayV2AccountPairHandshake({
+          ws: acceptWs,
+          frame: rawBuf,
+          handleAccountPairHello: options.handleAccountPairHello,
+        });
+        return;
+      }
 
       // 0x04 ResumeHello fast path: bind new WebSocket to existing TunnelBridge within 60s grace.
       if (rawBuf.length > 0 && rawBuf[0] === PACKET_RESUME_HELLO) {
@@ -727,6 +755,7 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
       finished = true;
       if (attemptGeneration === controlGeneration) {
         sendRefreshAuth = undefined;
+        sendUpdateProfile = undefined;
       }
       clearTimers();
       if (attemptGeneration === controlGeneration) {
@@ -756,6 +785,7 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
     disposeAttempt = () => {
       finished = true;
       sendRefreshAuth = undefined;
+      sendUpdateProfile = undefined;
       clearTimers();
       clearStandbyPool();
       ws.terminate();
@@ -853,6 +883,16 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
         if (options.region) payload.region = options.region;
         const relayToken = options.getRelayToken?.();
         if (relayToken) payload.relayToken = relayToken;
+        const profile = options.accountPresence?.getProfile();
+        if (profile) {
+          payload.deviceId = profile.deviceId;
+          payload.name = profile.name;
+          payload.platform = profile.platform;
+          if (profile.primaryRelayUrl) payload.primaryRelayUrl = profile.primaryRelayUrl;
+          if (profile.shareFingerprint) payload.shareFingerprint = profile.shareFingerprint;
+          payload.shareable = profile.shareable;
+          payload.supportsAccountPair = profile.supportsAccountPair;
+        }
         ws.send(JSON.stringify(payload));
         return;
       }
@@ -864,6 +904,16 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
             ws.send(JSON.stringify({ type: "refresh_auth", relayToken: nextRelayToken }));
           }
         };
+        sendUpdateProfile = (nextProfile: RelayV2AccountProfile) => {
+          if (!finished && !closed && ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: "update_profile", ...nextProfile }));
+          }
+        };
+        if (pendingProfile !== undefined) {
+          const queued = pendingProfile;
+          pendingProfile = undefined;
+          sendUpdateProfile(queued);
+        }
         backoff = INITIAL_BACKOFF_MS;
         consecutiveFailures = 0;
         lastLoggedFailure = undefined;
@@ -947,6 +997,83 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
         if (typeof pairToken === "string" && pairToken.length > 0 && pairToken.length <= 256) {
           openAcceptSocket(pairToken);
         }
+        return;
+      }
+
+      if (type === "account_hosts_changed" && registered) {
+        options.accountPresence?.onHostsChanged?.();
+        return;
+      }
+
+      if (type === "account_pair_request" && registered) {
+        const requestId = typeof message.requestId === "string" ? message.requestId : "";
+        const fromDeviceId = typeof message.fromDeviceId === "string" ? message.fromDeviceId : "";
+        const fromName = typeof message.fromName === "string" ? message.fromName : "";
+        const fromPlatform = typeof message.fromPlatform === "string" ? message.fromPlatform : "";
+        const fromPublicKey =
+          typeof message.fromPublicKey === "string" ? message.fromPublicKey : "";
+        if (!requestId || !fromDeviceId || !fromPublicKey) return;
+        const handler = options.accountPresence?.onPairRequest;
+        if (!handler) {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(
+              JSON.stringify({
+                type: "account_pair_response",
+                requestId,
+                ok: false,
+                code: "unsupported",
+                error: "Account pairing handler is not active",
+              }),
+            );
+          }
+          return;
+        }
+        void handler({ requestId, fromDeviceId, fromName, fromPlatform, fromPublicKey })
+          .catch((error: unknown) => ({
+            ok: false,
+            code: "failed",
+            error: error instanceof Error ? error.message : "Account pairing failed",
+          }))
+          .then((resp) => {
+            if (!finished && !closed && ws.readyState === WebSocket.OPEN) {
+              ws.send(JSON.stringify({ type: "account_pair_response", requestId, ...resp }));
+            }
+          });
+        return;
+      }
+
+      if (type === "account_pair_finalize" && registered) {
+        const requestId = typeof message.requestId === "string" ? message.requestId : "";
+        const fromDeviceId = typeof message.fromDeviceId === "string" ? message.fromDeviceId : "";
+        const aToBCiphertext =
+          typeof message.aToBCiphertext === "string" ? message.aToBCiphertext : "";
+        if (!requestId || !fromDeviceId || !aToBCiphertext) return;
+        const handler = options.accountPresence?.onPairFinalize;
+        if (!handler) {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(
+              JSON.stringify({
+                type: "account_pair_finalize_ack",
+                requestId,
+                ok: false,
+                code: "unsupported",
+                error: "Account pairing finalize handler is not active",
+              }),
+            );
+          }
+          return;
+        }
+        void handler({ requestId, fromDeviceId, aToBCiphertext })
+          .catch((error: unknown) => ({
+            ok: false,
+            code: "failed",
+            error: error instanceof Error ? error.message : "Finalize failed",
+          }))
+          .then((ack) => {
+            if (!finished && !closed && ws.readyState === WebSocket.OPEN) {
+              ws.send(JSON.stringify({ type: "account_pair_finalize_ack", requestId, ...ack }));
+            }
+          });
         return;
       }
 
@@ -1040,6 +1167,15 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
     refreshAuth(relayToken: string): void {
       if (closed || drainingForCutover) return;
       sendRefreshAuth?.(relayToken);
+    },
+    updateProfile(profile: RelayV2AccountProfile): void {
+      if (closed || drainingForCutover) return;
+      if (sendUpdateProfile) {
+        pendingProfile = undefined;
+        sendUpdateProfile(profile);
+      } else {
+        pendingProfile = profile;
+      }
     },
     revokeInvalidSessions(): void {
       const valid = new Set(options.getPskCandidates().filter((v) => v.length > 0));

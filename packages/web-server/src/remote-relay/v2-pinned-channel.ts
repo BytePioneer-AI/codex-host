@@ -8,6 +8,11 @@
  *   and draining pinned bridges.
  */
 import type { AccessTokenStore } from "../access-tokens.ts";
+import type { AccountConnectPairHandler } from "../account-connect-pair.ts";
+import type {
+  RelayV2AccountPresenceHooks,
+  RelayV2AccountProfile,
+} from "../relay-account-pairing.ts";
 import type { WebRelayKind, WebRelayProtocol, WebRelayState } from "@codexhost/shared-contracts";
 import type { relayIdentity } from "./identity.ts";
 import { OFFICIAL_RELAY_V2_URL, OFFICIAL_RELAY_V2_WEB_ENTRY_URL } from "./settings.ts";
@@ -37,6 +42,8 @@ export interface RemoteRelayV2Options {
   accessTokens?: AccessTokenStore | undefined;
   getPskCandidates?: (() => readonly string[]) | undefined;
   getRelayToken?: (() => string | undefined) | undefined;
+  accountPresence?: RelayV2AccountPresenceHooks | undefined;
+  handleAccountPairHello?: AccountConnectPairHandler | undefined;
   connectV2?: typeof connectRelayV2 | undefined;
   fetchNodes?: RelayV2NodeFetcher | undefined;
   probeNode?: RelayV2NodeProber | undefined;
@@ -140,6 +147,8 @@ export interface OfficialV2PinnedChannelDeps {
   readonly resolveLocalPort: () => number | undefined;
   readonly resolvePskCandidates: () => readonly string[];
   readonly getRelayToken?: (() => string | undefined) | undefined;
+  readonly accountPresence?: RelayV2AccountPresenceHooks | undefined;
+  readonly handleAccountPairHello?: AccountConnectPairHandler | undefined;
   readonly isOfficialActive: () => boolean;
   readonly getConnectV2: () => typeof connectRelayV2;
   readonly getProbeNode: () => RelayV2NodeProber;
@@ -230,6 +239,11 @@ export class OfficialV2PinnedChannel {
   refreshAuth(relayToken: string): void {
     if (!this.deps.isOfficialActive()) return;
     this.activeSlot?.handle.refreshAuth?.(relayToken);
+  }
+
+  updateProfile(profile: RelayV2AccountProfile): void {
+    if (!this.deps.isOfficialActive()) return;
+    this.activeSlot?.handle.updateProfile?.(profile);
   }
 
   stop(): void {
@@ -426,6 +440,10 @@ export class OfficialV2PinnedChannel {
       localPort: this.deps.resolveLocalPort,
       getPskCandidates: this.deps.resolvePskCandidates,
       ...(this.deps.getRelayToken ? { getRelayToken: this.deps.getRelayToken } : {}),
+      ...(this.deps.accountPresence ? { accountPresence: this.deps.accountPresence } : {}),
+      ...(this.deps.handleAccountPairHello
+        ? { handleAccountPairHello: this.deps.handleAccountPairHello }
+        : {}),
       onDrained: () => {
         if (handleRef.current) this.drainingHandles.delete(handleRef.current);
       },

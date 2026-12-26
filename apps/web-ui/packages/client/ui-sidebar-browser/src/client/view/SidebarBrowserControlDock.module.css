@@ -1,0 +1,306 @@
+/* Architectural floating co-driving control bar above the conversation composer when the collab tab is off-screen. */
+
+.root {
+  box-sizing: border-box;
+  flex: none;
+  overflow: hidden;
+  width: fit-content;
+  max-width: min(460px, calc(100% - 24px));
+  margin: 0 auto;
+  min-height: 44px;
+  border: 0;
+  border-radius: var(--dsw-radius-panel);
+  background: color-mix(in srgb, var(--dsw-alias-bg-layer-1) 96%, var(--dsw-static-neutral-50) 4%);
+  -webkit-backdrop-filter: var(--dsw-menu-backdrop-filter);
+  backdrop-filter: var(--dsw-menu-backdrop-filter);
+  --dsw-elevation-stroke-color: var(--dsw-alias-border-l4);
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--dsw-static-neutral-00) 92%, transparent),
+    var(--dsw-elevation-prominent);
+}
+
+:global(body[data-ds-dark-theme]) .root {
+  background: color-mix(
+    in srgb,
+    color-mix(
+        in srgb,
+        var(--dsw-static-neutral-bluish-950) 58%,
+        var(--dsw-static-neutral-bluish-900) 42%
+      )
+      96%,
+    transparent
+  );
+  --dsw-elevation-stroke-color: color-mix(in srgb, var(--dsw-static-neutral-00) 14%, transparent);
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--dsw-static-neutral-00) 8%, transparent),
+    var(--dsw-elevation-prominent);
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  min-height: 44px;
+  box-sizing: border-box;
+  padding: 6px 6px 6px 14px;
+}
+
+.identityBadge {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.userIdentityBadge {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.harnessGlyph {
+  display: block;
+  flex: none;
+}
+
+.fallbackGlyph {
+  color: var(--dsw-alias-label-secondary);
+}
+
+.headline {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--dsw-alias-label-primary);
+  font: var(--dsw-font-xs-strong-13);
+  letter-spacing: var(--dsw-tracking-ui);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+:global(body[data-ds-dark-theme]) .headline {
+  color: color-mix(in srgb, var(--dsw-alias-label-primary) 90%, transparent);
+}
+
+.actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+/* Concentric 10px (16px outer - 6px inset) outlined precision controls. */
+.actions .actionButton {
+  flex: none;
+  box-sizing: border-box;
+  height: 32px;
+  min-height: 32px;
+  padding: 0 14px 0 12px;
+  gap: 6px;
+  font: var(--dsw-font-xs-strong-13);
+  letter-spacing: var(--dsw-tracking-control);
+  border-radius: var(--dsw-radius-md);
+  white-space: nowrap;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    border-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    box-shadow var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
+}
+
+.actions .viewButton {
+  padding: 0 12px 0 10px;
+  color: var(--dsw-alias-label-secondary);
+  background: transparent;
+  border: 1px solid var(--dsw-alias-border-l3);
+  box-shadow: none;
+}
+
+:global(body[data-ds-dark-theme]) .actions .viewButton {
+  color: color-mix(in srgb, var(--dsw-alias-label-primary) 82%, transparent);
+  background: color-mix(in srgb, var(--dsw-static-neutral-00) 4%, transparent);
+  border: 1px solid color-mix(in srgb, var(--dsw-static-neutral-00) 15%, transparent);
+}
+
+.actions .viewButton:active:not(:disabled) {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-interactive-bg-active);
+  border-color: var(--dsw-alias-border-l4);
+}
+
+:global(body[data-ds-dark-theme]) .actions .viewButton:active:not(:disabled) {
+  color: var(--dsw-alias-label-primary);
+  background: color-mix(in srgb, var(--dsw-static-neutral-00) 12%, transparent);
+  border-color: color-mix(in srgb, var(--dsw-static-neutral-00) 26%, transparent);
+}
+
+.actionButton.takeoverButton {
+  color: var(--dsw-alias-brand-primary);
+  background: color-mix(
+    in srgb,
+    var(--dsw-alias-brand-primary) 7%,
+    var(--dsw-alias-bg-layer-1) 93%
+  );
+  border: 1px solid color-mix(in srgb, var(--dsw-alias-brand-primary) 38%, transparent);
+  box-shadow: none;
+}
+
+:global(body[data-ds-dark-theme]) .actionButton.takeoverButton {
+  color: color-mix(in srgb, var(--dsw-alias-link) 92%, var(--dsw-static-neutral-00) 8%);
+  background: color-mix(in srgb, var(--dsw-alias-link) 9%, transparent);
+  border: 1px solid color-mix(in srgb, var(--dsw-alias-link) 46%, transparent);
+}
+
+.actionButton.takeoverButton:active:not(:disabled) {
+  background: color-mix(
+    in srgb,
+    var(--dsw-alias-brand-primary) 16%,
+    var(--dsw-alias-bg-layer-1) 84%
+  );
+  border-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 62%, transparent);
+}
+
+:global(body[data-ds-dark-theme]) .actionButton.takeoverButton:active:not(:disabled) {
+  background: color-mix(in srgb, var(--dsw-alias-link) 20%, transparent);
+  border-color: color-mix(in srgb, var(--dsw-alias-link) 72%, transparent);
+}
+
+.actionButton.handbackButton {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-layer-1);
+  border: 1px solid var(--dsw-alias-border-l3);
+  box-shadow: var(--dsw-control-shadow);
+}
+
+:global(body[data-ds-dark-theme]) .actionButton.handbackButton {
+  color: color-mix(in srgb, var(--dsw-alias-label-primary) 94%, transparent);
+  background: color-mix(in srgb, var(--dsw-static-neutral-00) 7%, transparent);
+  border: 1px solid color-mix(in srgb, var(--dsw-static-neutral-00) 20%, transparent);
+  box-shadow: none;
+}
+
+.actionButton.handbackButton:active:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-active);
+  border-color: var(--dsw-alias-border-l4);
+  box-shadow: var(--dsw-control-shadow-active);
+}
+
+:global(body[data-ds-dark-theme]) .actionButton.handbackButton:active:not(:disabled) {
+  background: color-mix(in srgb, var(--dsw-static-neutral-00) 15%, transparent);
+  border-color: color-mix(in srgb, var(--dsw-static-neutral-00) 32%, transparent);
+  box-shadow: none;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .actions .viewButton:hover:not(:disabled) {
+    color: var(--dsw-alias-label-primary);
+    background: var(--dsw-alias-interactive-bg-hover);
+    border-color: var(--dsw-alias-border-l4);
+  }
+
+  :global(body[data-ds-dark-theme]) .actions .viewButton:hover:not(:disabled) {
+    color: var(--dsw-alias-label-primary);
+    background: color-mix(in srgb, var(--dsw-static-neutral-00) 9%, transparent);
+    border-color: color-mix(in srgb, var(--dsw-static-neutral-00) 24%, transparent);
+  }
+
+  .actionButton.takeoverButton:hover:not(:disabled) {
+    background: color-mix(
+      in srgb,
+      var(--dsw-alias-brand-primary) 12%,
+      var(--dsw-alias-bg-layer-1) 88%
+    );
+    border-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 56%, transparent);
+  }
+
+  :global(body[data-ds-dark-theme]) .actionButton.takeoverButton:hover:not(:disabled) {
+    color: var(--dsw-static-blue-300);
+    background: color-mix(in srgb, var(--dsw-alias-link) 15%, transparent);
+    border-color: color-mix(in srgb, var(--dsw-alias-link) 66%, transparent);
+  }
+
+  .actionButton.handbackButton:hover:not(:disabled) {
+    background: var(--dsw-static-neutral-50);
+    border-color: var(--dsw-alias-border-l4);
+  }
+
+  :global(body[data-ds-dark-theme]) .actionButton.handbackButton:hover:not(:disabled) {
+    color: var(--dsw-alias-label-primary);
+    background: color-mix(in srgb, var(--dsw-static-neutral-00) 12%, transparent);
+    border-color: color-mix(in srgb, var(--dsw-static-neutral-00) 30%, transparent);
+  }
+}
+
+.dismissButton {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  color: var(--dsw-alias-label-secondary);
+  background: transparent;
+  border: 0;
+  border-radius: var(--dsw-radius-md);
+  cursor: pointer;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    color var(--dsw-duration-fast) var(--dsw-ease-snappy);
+}
+
+.dismissButton:hover {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.dismissButton:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid
+    var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: -2px;
+}
+
+@media (max-width: 480px) {
+  .root {
+    max-width: calc(100% - 16px);
+  }
+
+  .row {
+    gap: 8px;
+    min-height: 42px;
+    padding: 5px 5px 5px 12px;
+  }
+
+  .actions {
+    gap: 4px;
+  }
+
+  .actions .actionButton {
+    padding: 0 11px 0 9px;
+  }
+
+  .actions .viewButton {
+    padding: 0 9px 0 8px;
+  }
+}
+
+@media (pointer: coarse) {
+  .actions .actionButton {
+    min-height: 44px;
+  }
+
+  .dismissButton {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .actions .actionButton,
+  .dismissButton {
+    transition: none;
+  }
+}

@@ -7,11 +7,11 @@ import {
   IconCheckOutlineRegular,
   IconCopyOutlineRegular,
   IconInfoOutlineRegular,
-  IconLoadingOutlineRegular,
   IconRightUpOutlineRegular,
   IconWarningOutlineRegular,
   Modal,
   SegmentedControl,
+  StateDot,
   Tag,
   settingsControlStyles,
 } from "@deepseek-ai/dsh-client-ui-primitives";
@@ -391,7 +391,7 @@ export function RelayMigrationModal({
             <div className={css.stackSm}>
               {inspecting ? (
                 <div className={css.callout} role="status">
-                  <IconLoadingOutlineRegular size={14} className={css.spin} />
+                  <StateDot state="ongoing" size={14} inheritColor />
                   <span>{t("connectDevices.relay.v2Migrate.inspecting")}</span>
                 </div>
               ) : inspectError !== null ? (
@@ -473,7 +473,7 @@ export function RelayMigrationModal({
                     {stepStatus === "done" ? (
                       <IconCheckCircleOutlineRegular size={16} />
                     ) : stepStatus === "active" ? (
-                      <IconLoadingOutlineRegular size={15} className={css.spin} />
+                      <StateDot state="ongoing" size={15} inheritColor />
                     ) : (
                       <span className={css.v2MigrateStepDot} />
                     )}

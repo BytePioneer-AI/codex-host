@@ -16,20 +16,29 @@
 
 /* Host List */
 "host_list.add_computer" = "Add Computer";
+"host_list.add_computer_manual_fallback" = "Scan QR or Paste Link";
 "host_list.delete.confirm_action" = "Delete Computer & Clear Data";
 "host_list.delete.confirm_message" = "This deletes the saved access token from Keychain and clears this computer’s isolated session data.";
 "host_list.delete.confirm_title" = "Remove %@?";
 "host_list.delete.failed_message" = "Some data could not be removed. The computer is still listed so you can try again.";
 "host_list.delete.failed_title" = "Couldn’t Remove Computer";
 "host_list.delete.fallback_name" = "this computer";
-"host_list.empty.description" = "Scan the connection QR code from codexhost on your computer, or enter it manually.";
+"host_list.empty.description" = "Sign in to discover all computers under your account, or scan a QR code without signing in.";
 "host_list.empty.title" = "No Computers Connected";
+"host_list.empty_signed_in.description" = "Sign in to the same CodexHost account on your computer with Remote Access enabled, and it will appear here automatically.";
+"host_list.empty_signed_in.title" = "No Computers in Your Account";
+"host_list.more_actions" = "More Actions";
 "host_list.notifications" = "Notifications";
 "host_list.rename.placeholder" = "Computer name";
 "host_list.rename.title" = "Rename Computer";
+"host_list.section.account" = "Account Computers";
+"host_list.section.local" = "Local Computers";
 
 /* First launch */
+"onboarding.account_detail" = "Sign in to automatically discover all your computers with one-tap end-to-end encrypted pairing, or stay completely account-free.";
+"onboarding.account_title" = "Sign In or Scan Directly";
 "onboarding.back" = "Back";
+"onboarding.continue_without_account" = "Continue Without Signing In (Scan or Paste Link)";
 "onboarding.skip" = "Skip";
 "onboarding.step" = "Step %d of 2";
 "onboarding.welcome" = "Welcome to CodexHost";
@@ -177,3 +186,51 @@
 "live_activity.status.done" = "Done";
 "live_activity.status.error" = "Error";
 "live_activity.status.running" = "Running";
+
+/* Account & Auto-Pairing */
+"account.action.manage_in_browser" = "Manage Account";
+"account.action.refresh_devices" = "Refresh Computers";
+"account.action.sign_out" = "Sign Out";
+"account.devices.badge_no_endpoint" = "No Endpoint";
+"account.devices.badge_paired" = "Paired";
+"account.devices.badge_remote_off" = "Remote Access Off";
+"account.devices.badge_update_required" = "Update Needed";
+"account.devices.loading" = "Loading your computers…";
+"account.devices.reachability_lan" = "Local Network";
+"account.devices.reachability_relay" = "Remote Relay";
+"account.error.host_key_missing" = "%@ does not support direct account connect yet. Update CodexHost on that computer or scan a QR code.";
+"account.error.host_signature_invalid" = "Host identity verification failed for %@. Connection blocked.";
+"account.error.host_unreachable" = "Unable to connect to %@. Make sure the computer is awake with CodexHost running, then retry.";
+"account.error.invalid_response" = "Received an invalid response from the account service. Please try again.";
+"account.error.login_denied" = "Sign-in request was denied.";
+"account.error.login_expired" = "Verification code expired. Please try again.";
+"account.error.missing_endpoint" = "%@ has no reachable endpoint yet. Enable Remote Relay or Local Network access in CodexHost on that computer, or scan a QR code.";
+"account.error.network" = "Couldn’t reach the account service. Check your connection and try again.";
+"account.error.pair_crypto" = "End-to-end encryption verification failed. Try again or pair with a QR code.";
+"account.error.pair_failed" = "Couldn’t establish a direct connection. Please try again or pair with a QR code.";
+"account.error.pair_rejected" = "Same-account direct connect is disabled on this computer.";
+"account.error.session_expired" = "Your session expired. Please sign in again.";
+"account.login.approved" = "Signed In";
+"account.login.code_copied" = "Copied";
+"account.login.code_label" = "8-Character Code";
+"account.login.copy_code" = "Copy Code";
+"account.login.failed_title" = "Couldn’t Sign In";
+"account.login.reopen_browser" = "Open Browser Again";
+"account.login.starting" = "Preparing Sign-In…";
+"account.login.subtitle" = "We’ll open your browser to sign in securely and automatically discover all computers under your account.";
+"account.login.title" = "Sign In";
+"account.login.verify_description" = "Confirm the 8-character code below in the browser window that just opened.";
+"account.login.verify_title" = "Approve Sign-In in Browser";
+"account.login.waiting_browser" = "Waiting for approval in browser…";
+"account.manage_title" = "Account";
+"account.not_shareable.message" = "Remote Access is turned off on %@. Enable Remote Access in CodexHost on that computer, then pull to refresh.";
+"account.not_shareable.title" = "Remote Access Off";
+"account.pairing.establishing" = "Connecting…";
+"account.provider.connected" = "Linked";
+"account.section.providers" = "Sign-In Methods";
+"account.sign_in" = "Sign In";
+"account.sign_in_codexhost" = "Sign In to CodexHost";
+"account.sign_out.confirm_message" = "Credentials automatically cached by this account will be cleared. Manually scanned computers stay saved on this device.";
+"account.sign_out.confirm_title" = "Sign out of this account?";
+"account.sign_out.footer" = "Signing out clears credentials cached by this account while keeping manually scanned computers.";
+"account.unavailable.title" = "Direct Connect Unavailable";

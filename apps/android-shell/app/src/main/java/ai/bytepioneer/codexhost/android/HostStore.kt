@@ -60,6 +60,11 @@ internal class HostStore private constructor(context: Context) {
             .sortedByDescending { it.lastOpenedAtMillis }
     }
 
+    fun listStored(): List<StoredHost> = synchronized(lock) {
+        HostProfile.foldOfficialStoredHostsForDisplay(hostsLocked())
+            .sortedByDescending { it.profile.lastOpenedAtMillis }
+    }
+
     fun get(id: String): StoredHost? = synchronized(lock) { getLocked(id) }
 
     // Serialize the final check and asynchronous socket enqueue with pairing changes.
@@ -145,31 +150,42 @@ internal class HostStore private constructor(context: Context) {
     }
 
     fun save(profile: HostProfile, token: String?, pruneDistinctKeyOfficialDuplicates: Boolean = false) {
-        val changed = synchronized(lock) {
+        val (changed, removedIds) = synchronized(lock) {
             val old = getLocked(profile.id)
             writeLocked(profile, token)
-            if (profile.isUnpinnedOfficialRelayV2()) {
+            val redundantIds = if (profile.isUnpinnedOfficialRelayV2()) {
                 val targetHostId = profile.relayV2?.hostId
-                val redundantIds = hostsLocked()
+                hostsLocked()
                     .filter {
                         it.profile.id != profile.id &&
                             it.profile.isUnpinnedOfficialRelayV2() &&
                             it.profile.origin == profile.origin &&
                             it.profile.relayV2?.hostId == targetHostId &&
+                            (
+                                !profile.isAccountCached ||
+                                    (it.profile.isAccountCached && it.profile.accountUserId == profile.accountUserId)
+                                ) &&
                             (pruneDistinctKeyOfficialDuplicates || it.token.isNullOrEmpty() || it.token == token)
                     }
                     .map { it.profile.id }
-                if (redundantIds.isNotEmpty()) {
-                    val editor = entries.edit()
-                    for (dupId in redundantIds) {
-                        editor.remove(dupId)
+                    .also { ids ->
+                        if (ids.isNotEmpty()) {
+                            val editor = entries.edit()
+                            for (dupId in ids) {
+                                editor.remove(dupId)
+                            }
+                            check(editor.commit())
+                        }
                     }
-                    check(editor.commit())
-                }
+            } else {
+                emptyList()
             }
-            old != null && !old.sameConnectionAs(StoredHost(profile, token))
+            (old != null && !old.sameConnectionAs(StoredHost(profile, token))) to redundantIds
         }
         if (changed) DirectNotificationService.stop(app, profile.id)
+        for (dupId in removedIds) {
+            DirectNotificationService.stop(app, dupId)
+        }
     }
 
     fun commitVerifiedRelayV2Pairing(
@@ -305,6 +321,28 @@ internal class HostStore private constructor(context: Context) {
             DirectNotificationService.stop(app, targetId)
         }
         return targetIds
+    }
+
+    /**
+     * Erases credentials auto-cached by a signed-in CodexHost account on sign-out (`keepUserId == null`)
+     * or when switching accounts (`keepUserId != null`). Manually QR-scanned or manually entered
+     * computers are never modified or removed.
+     */
+    fun clearAccountCachedHosts(keepUserId: String? = null): List<String> {
+        val removedIds = synchronized(lock) {
+            val ids = HostProfile.accountCachedHostIdsToClear(hostsLocked(), keepUserId = keepUserId)
+            if (ids.isEmpty()) return@synchronized emptyList<String>()
+            val editor = entries.edit()
+            for (targetId in ids) {
+                editor.remove(targetId)
+            }
+            check(editor.commit())
+            ids
+        }
+        for (targetId in removedIds) {
+            DirectNotificationService.stop(app, targetId)
+        }
+        return removedIds
     }
 
     companion object {

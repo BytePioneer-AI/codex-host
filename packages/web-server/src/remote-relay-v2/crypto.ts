@@ -15,6 +15,10 @@ export const PACKET_ENCRYPTED_MUX = 0x03;
 export const PACKET_RESUME_HELLO = 0x04;
 export const PACKET_RESUME_OK = 0x05;
 export const PACKET_RESUME_REJECT = 0x06;
+export const PACKET_ACCOUNT_PAIR_HELLO = 0x07;
+export const PACKET_ACCOUNT_PAIR_OK = 0x08;
+export const PACKET_ACCOUNT_PAIR_ERROR = 0x09;
+export const MAX_ACCOUNT_PAIR_FRAME_BYTES = 32 * 1024;
 
 export const MUX_HTTP_REQ_HEAD = 0x10;
 export const MUX_HTTP_REQ_BODY = 0x11;
@@ -962,6 +966,34 @@ export class RelayV2ReplayRing {
   }
 }
 
+const HTTP_TOKEN_PATTERN = /^[!#$%&'*+\-.^_`|~0-9a-zA-Z]+$/u;
+const INVALID_HTTP_HEADER_VALUE_CHAR = /[^\t\x20-\x7e\x80-\xff]/u;
+
+export function isValidHttpToken(value: string): boolean {
+  return value.length > 0 && HTTP_TOKEN_PATTERN.test(value);
+}
+
+export function sanitizeHttpHeaderValue(value: string | string[]): string | string[] | undefined {
+  if (typeof value === "string") {
+    return INVALID_HTTP_HEADER_VALUE_CHAR.test(value) ? undefined : value;
+  }
+  const filtered = value.filter((item) => !INVALID_HTTP_HEADER_VALUE_CHAR.test(item));
+  return filtered.length > 0 ? filtered : undefined;
+}
+
+export function truncateWsCloseReason(reason: string, maxBytes = 123): string {
+  if (Buffer.byteLength(reason, "utf8") <= maxBytes) return reason;
+  let out = "";
+  let bytes = 0;
+  for (const ch of reason) {
+    const chBytes = Buffer.byteLength(ch, "utf8");
+    if (bytes + chBytes > maxBytes) break;
+    out += ch;
+    bytes += chBytes;
+  }
+  return out;
+}
+
 function normalizeDecodedHeaders(raw: unknown): MuxHeaders {
   const result: MuxHeaders = {};
   const append = (key: string, value: string): void => {
@@ -1128,8 +1160,13 @@ export function decodeMuxFrame(buf: Buffer): MuxFrame {
       return { type, streamId };
     case MUX_HTTP_RES_HEAD: {
       const obj = parseJsonObject(payload, "HTTP_RES_HEAD");
-      if (typeof obj.status !== "number" || !Number.isInteger(obj.status)) {
-        throw new RelayV2CryptoError("format", "HTTP_RES_HEAD missing integer status");
+      if (
+        typeof obj.status !== "number" ||
+        !Number.isInteger(obj.status) ||
+        obj.status < 100 ||
+        obj.status > 999
+      ) {
+        throw new RelayV2CryptoError("format", "HTTP_RES_HEAD missing valid HTTP status");
       }
       return {
         type,
@@ -1211,6 +1248,50 @@ export function decodeMuxFrame(buf: Buffer): MuxFrame {
       return { type, streamId, lastRecvSeq: payload.readBigUInt64BE(0) };
     default:
       throw new RelayV2CryptoError("format", `Unknown mux frame type 0x${type.toString(16)}`);
+  }
+}
+
+export type AccountPairPacketType =
+  | typeof PACKET_ACCOUNT_PAIR_HELLO
+  | typeof PACKET_ACCOUNT_PAIR_OK
+  | typeof PACKET_ACCOUNT_PAIR_ERROR;
+
+/** Encode `[packetType (1 byte) | UTF-8 JSON]` for Relay v2 account direct-connect handshakes. */
+export function encodeAccountPairPacket(type: AccountPairPacketType, payload: unknown): Buffer {
+  const jsonBytes = Buffer.from(JSON.stringify(payload), "utf8");
+  if (jsonBytes.length + 1 > MAX_ACCOUNT_PAIR_FRAME_BYTES) {
+    throw new RelayV2CryptoError("format", "Account pair frame exceeds maximum allowed size");
+  }
+  const out = Buffer.allocUnsafe(1 + jsonBytes.length);
+  out[0] = type;
+  jsonBytes.copy(out, 1);
+  return out;
+}
+
+/** Decode `[packetType (1 byte) | UTF-8 JSON]` for Relay v2 account direct-connect handshakes. */
+export function decodeAccountPairPacket(frame: Buffer): {
+  type: AccountPairPacketType;
+  payload: unknown;
+} {
+  if (frame.length < 2 || frame.length > MAX_ACCOUNT_PAIR_FRAME_BYTES) {
+    throw new RelayV2CryptoError("format", "Invalid account pair frame length");
+  }
+  const type = frame[0];
+  if (
+    type !== PACKET_ACCOUNT_PAIR_HELLO &&
+    type !== PACKET_ACCOUNT_PAIR_OK &&
+    type !== PACKET_ACCOUNT_PAIR_ERROR
+  ) {
+    throw new RelayV2CryptoError(
+      "format",
+      `Unexpected account pair packet type 0x${type!.toString(16)}`,
+    );
+  }
+  try {
+    const payload: unknown = JSON.parse(frame.subarray(1).toString("utf8"));
+    return { type, payload };
+  } catch {
+    throw new RelayV2CryptoError("format", "Invalid UTF-8 JSON in account pair frame");
   }
 }
 

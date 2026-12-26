@@ -26,6 +26,7 @@ export interface MacosNotificationPayload {
   tag?: string | null;
   sessionId?: string | null;
   roomId?: string | null;
+  silent?: boolean;
 }
 
 /** Raw exports of `codexhost_macos_bridge.node` (see `native/codexhost_macos_bridge.c`). */
@@ -183,6 +184,7 @@ export function createMacosBridge(
           ...(payload.tag ? { tag: payload.tag } : {}),
           ...(payload.sessionId ? { sessionId: payload.sessionId } : {}),
           ...(payload.roomId ? { roomId: payload.roomId } : {}),
+          ...(payload.silent === true ? { silent: true } : {}),
         }),
         timeoutMs,
         () => new Error("Timed out delivering macOS notification"),

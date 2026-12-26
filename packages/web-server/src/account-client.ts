@@ -191,6 +191,9 @@ export class AccountClient {
   private transientRefreshFailures = 0;
   private lastTransientRefreshStatus: number | undefined;
   private lastTransientRetryAfterMs = 0;
+  private signalTokenRetryAfterUntilMs = 0;
+  private signalTokenRetryAfterStatus = 429;
+  private signalTokenRetryAfterError = "rate_limited";
   private closed = false;
 
   constructor(private readonly options: AccountClientOptions) {
@@ -272,6 +275,7 @@ export class AccountClient {
     this.clearRefreshTimer();
     this.signalTokensByDevice.clear();
     this.inflightSignalMints.clear();
+    this.signalTokenRetryAfterUntilMs = 0;
   }
 
   onRelayTokenChange(listener: (relayToken: string) => void): () => void {
@@ -500,6 +504,7 @@ export class AccountClient {
     this.transientRefreshFailures = 0;
     this.lastTransientRefreshStatus = undefined;
     this.lastTransientRetryAfterMs = 0;
+    this.signalTokenRetryAfterUntilMs = 0;
     this.accessToken = undefined;
     this.accessTokenExpiresAtMs = undefined;
     this.accessTokenIssuedAtMs = undefined;
@@ -510,6 +515,7 @@ export class AccountClient {
     this.relayTokenReceivedAtMs = undefined;
     this.signalTokensByDevice.clear();
     this.inflightSignalMints.clear();
+    this.signalTokenRetryAfterUntilMs = 0;
     this.lastRefreshSucceededAtMs = undefined;
     this.lastError = errorMessage;
     this.session = this.store.clearAuth();
@@ -1013,6 +1019,20 @@ export class AccountClient {
       return cached;
     }
 
+    const remainingRetryAfterMs = this.signalTokenRetryAfterUntilMs - this.now();
+    if (remainingRetryAfterMs > 0) {
+      throw new RpcError(
+        "account/signal-token-failed",
+        `Signal token minting backed off (${this.signalTokenRetryAfterError})`,
+        {
+          status: this.signalTokenRetryAfterStatus,
+          error: this.signalTokenRetryAfterError,
+          retryAfterMs: remainingRetryAfterMs,
+          rateLimited: true,
+        },
+      );
+    }
+
     if (!options?.forceRefresh) {
       const inflight = this.inflightSignalMints.get(trimmedDeviceId);
       if (inflight) return inflight;
@@ -1060,6 +1080,14 @@ export class AccountClient {
         } catch {
           // ignore non-json error body
         }
+        if (retryAfterMs > 0) {
+          this.signalTokenRetryAfterUntilMs = Math.max(
+            this.signalTokenRetryAfterUntilMs,
+            this.now() + retryAfterMs,
+          );
+          this.signalTokenRetryAfterStatus = response.status;
+          this.signalTokenRetryAfterError = errorCode;
+        }
         throw new RpcError(
           "account/signal-token-failed",
           `Failed to mint signalToken (${errorCode})`,
@@ -1070,6 +1098,8 @@ export class AccountClient {
           },
         );
       }
+
+      this.signalTokenRetryAfterUntilMs = 0;
 
       const parsed = signalTokenResponseSchema.safeParse(await response.json());
       if (!parsed.success) {
@@ -1204,6 +1234,7 @@ export class AccountClient {
     this.relayTokenReceivedAtMs = undefined;
     this.signalTokensByDevice.clear();
     this.inflightSignalMints.clear();
+    this.signalTokenRetryAfterUntilMs = 0;
     this.lastRefreshSucceededAtMs = undefined;
     this.lastError = undefined;
     this.session = this.store.resetAll();

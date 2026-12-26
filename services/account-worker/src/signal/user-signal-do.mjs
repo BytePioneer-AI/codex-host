@@ -174,6 +174,19 @@ export class UserSignalDO {
     const byDevice = new Map();
 
     for (const { ws, attachment } of this._getAllSocketEntries()) {
+      if (!isSignalEnabledForUser(this.env, attachment.userId)) {
+        this._abortPairsAndNotify(
+          this.store.takePairSessionsForDevice(attachment.deviceId, {
+            connEpoch: attachment.connEpoch,
+          }),
+          "signal_disabled",
+          nowMs,
+          attachment.deviceId,
+        );
+        safeCloseSocket(ws, WS_CLOSE_SIGNAL_DISABLED, "signal_disabled");
+        continue;
+      }
+
       const currentEpoch = this.store.getCurrentConnEpoch(attachment.deviceId);
       if (attachment.connEpoch < currentEpoch) {
         safeCloseSocket(ws, WS_CLOSE_REPLACED_BY_NEWER, "replaced_by_newer_connection");
@@ -661,6 +674,19 @@ export class UserSignalDO {
       return;
     }
 
+    if (!isSignalEnabledForUser(this.env, attachment.userId)) {
+      this._abortPairsAndNotify(
+        this.store.takePairSessionsForDevice(attachment.deviceId, {
+          connEpoch: attachment.connEpoch,
+        }),
+        "signal_disabled",
+        nowMs,
+        attachment.deviceId,
+      );
+      safeCloseSocket(ws, WS_CLOSE_SIGNAL_DISABLED, "signal_disabled");
+      return;
+    }
+
     const currentEpoch = this.store.getCurrentConnEpoch(attachment.deviceId);
     if (attachment.connEpoch < currentEpoch) {
       safeCloseSocket(ws, WS_CLOSE_REPLACED_BY_NEWER, "replaced_by_newer_connection");
@@ -903,6 +929,19 @@ export class UserSignalDO {
     const nowMs = this._nowMs();
     const attachment = this._readAttachment(ws);
     if (!attachment) return;
+
+    if (!isSignalEnabledForUser(this.env, attachment.userId)) {
+      this._abortPairsAndNotify(
+        this.store.takePairSessionsForDevice(attachment.deviceId, {
+          connEpoch: attachment.connEpoch,
+        }),
+        "signal_disabled",
+        nowMs,
+        attachment.deviceId,
+      );
+      safeCloseSocket(ws, WS_CLOSE_SIGNAL_DISABLED, "signal_disabled");
+      return;
+    }
 
     const currentEpoch = this.store.getCurrentConnEpoch(attachment.deviceId);
     const aborted = this.store.takePairSessionsForDevice(attachment.deviceId, {

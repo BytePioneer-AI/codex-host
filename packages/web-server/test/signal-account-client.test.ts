@@ -838,10 +838,16 @@ describe("Desktop SignalAccountClient (Phase 2)", () => {
     }
   });
 
-  it("honors Retry-After on 429/503 and backs off cleanly on server-side signal_disabled rollback", async () => {
+  it("honors Retry-After on 429/503 across connect + directory sync for full 15m window and recovers after server re-enables", async (t) => {
     const harness = await createLocalSignalTestHarness();
     const tmp = makeTempData("codexhost-rollback-");
     const baseFetch = createHarnessFetch(harness);
+
+    const flushAsync = async (rounds = 8) => {
+      for (let i = 0; i < rounds; i += 1) {
+        await new Promise<void>((r) => setImmediate(r));
+      }
+    };
 
     try {
       const sess = await createWorkerSession(harness, "Rollback Mac");
@@ -861,6 +867,8 @@ describe("Desktop SignalAccountClient (Phase 2)", () => {
         return baseFetch(input, init);
       }) as typeof fetch;
 
+      t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+
       const account = new AccountClient({
         data: tmp.data,
         serviceUrl: "https://account.chost.dev",
@@ -869,7 +877,7 @@ describe("Desktop SignalAccountClient (Phase 2)", () => {
         now: () => harness.getNow(),
       });
 
-      // Flip server-side kill-switch: /v1/signal/token returns 503 signal_disabled + Retry-After: 900.
+      // Flip server-side kill-switch: /v1/signal/token returns 503 signal_disabled + Retry-After: 900 (15m).
       harness.env.SIGNAL_ENABLED = "false";
       await assert.rejects(
         () => account.mintSignalToken("dev-rb", { clientRole: "host" }),
@@ -884,9 +892,10 @@ describe("Desktop SignalAccountClient (Phase 2)", () => {
           );
         },
       );
+      assert.equal(tokenCalls, 1, "initial mint attempt made 1 HTTP call");
 
-      // SignalAccountClient starting while server-side rollback is active must NOT tight-loop!
-      const callsBefore = tokenCalls;
+      // Start SignalAccountClient (triggers BOTH connectOnce AND syncDirectoryIfNeeded) while
+      // server-side Retry-After: 900 (15 min) is active, then simulate 14 full minutes!
       const client = new SignalAccountClient({
         accountClient: account,
         localDeviceId: "dev-rb",
@@ -897,22 +906,44 @@ describe("Desktop SignalAccountClient (Phase 2)", () => {
         createWebSocket: createHarnessWebSocketFactory(harness),
         fetchImpl: wrappedFetch,
         now: () => harness.getNow(),
-        reconnectBaseMs: 20,
-        reconnectMaxMs: 60_000,
       });
 
       try {
         client.start();
-        await new Promise((r) => setTimeout(r, 180));
+        await flushAsync();
+
+        // Advance minute-by-minute across 14 full minutes (well past the 6-minute window where
+        // directory retry previously fired 5 extra requests!): ZERO extra /v1/signal/token calls!
+        for (let m = 0; m < 14; m += 1) {
+          harness.advanceTime(60_000);
+          t.mock.timers.tick(60_000);
+          await flushAsync(6);
+        }
         assert.equal(client.isConnected, false);
         assert.equal(
-          tokenCalls - callsBefore,
+          tokenCalls,
           1,
-          "client must honor 900s Retry-After instead of hot-looping during server-side rollback",
+          "ZERO additional /v1/signal/token HTTP requests allowed during the entire 15-minute Retry-After window",
         );
+
+        // Server re-enables signaling at minute 15 -> client recovers automatically after Retry-After expires!
+        harness.env.SIGNAL_ENABLED = "true";
+        harness.evictAllDoInstances();
+        for (let m = 0; m < 3 && !client.isConnected; m += 1) {
+          harness.advanceTime(60_000);
+          t.mock.timers.tick(60_000);
+          await flushAsync(10);
+        }
+        assert.equal(
+          client.isConnected,
+          true,
+          "client must recover once Retry-After elapses and server re-enables",
+        );
+        assert.ok(tokenCalls >= 2);
       } finally {
         client.stop();
         account.close();
+        t.mock.timers.reset();
       }
     } finally {
       tmp.cleanup();

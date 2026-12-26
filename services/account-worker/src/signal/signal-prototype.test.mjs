@@ -2116,7 +2116,20 @@ test("Phase 2 review round 2: zero runtime D1 DDL on DO cold wake, empty-array b
         reachability: "global",
       },
     });
+    const peerSession = await loginAndCreateSession(harness, { clientName: "Peer Host" });
+    const peerConn = await openAndRegisterDevice(harness, {
+      accessToken: peerSession.accessToken,
+      deviceId: "dev-peer-rb",
+      profile: {
+        name: "Peer Host",
+        platform: "linux",
+        remoteAccessEnabled: true,
+        reachability: "global",
+      },
+    });
     assert.equal(allowedConn.ws.readyState, 1);
+    assert.equal(peerConn.ws.readyState, 1);
+    const peerMsgsBefore = peerConn.ws.messages.length;
 
     // Flip global SIGNAL_ENABLED=false + redeploy DO instance (instant server-side rollback).
     harness.env.SIGNAL_ENABLED = "false";
@@ -2130,12 +2143,28 @@ test("Phase 2 review round 2: zero runtime D1 DDL on DO cold wake, empty-array b
     assert.equal((await killedRes.json()).error, "signal_disabled");
     assert.equal(killedRes.headers.get("retry-after"), "900");
 
-    // Active WS attempting auth_refresh after rollback closes cleanly with 4410 signal_disabled.
+    // Existing open WS attempting pair_request after server-side rollback MUST be blocked
+    // immediately (4410 signal_disabled) and NEVER forward pair_request to peer!
     await allowedConn.ws.send(
-      JSON.stringify({ type: "auth_refresh", signalToken: allowedConn.signalToken }),
+      JSON.stringify({
+        type: "pair_request",
+        requestId: "req-after-rollback-1",
+        toDeviceId: "dev-peer-rb",
+        fromPublicKey: "A".repeat(64),
+        fromName: "Controller 2",
+        fromPlatform: "darwin",
+      }),
     );
     assert.equal(allowedConn.ws.readyState, 3);
     assert.equal(allowedConn.ws.closeInfo.code, WS_CLOSE_SIGNAL_DISABLED);
+    const peerForwarded = peerConn.ws.messages
+      .slice(peerMsgsBefore)
+      .filter((raw) => String(raw).includes("pair_request"));
+    assert.equal(
+      peerForwarded.length,
+      0,
+      "existing WS must NEVER forward pair_request after server-side rollback",
+    );
   } finally {
     harness.close();
   }

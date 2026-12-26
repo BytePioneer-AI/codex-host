@@ -629,6 +629,7 @@ export interface DelegationControlRegistration extends DelegationControlApi {
   executionHostId?(threadId: string): string | undefined;
   nativeExecutionHostId?(threadId: string): string | undefined;
   delegationParent?(threadId: string): Promise<string | undefined>;
+  attachedParent?(threadId: string): Promise<string | undefined>;
   /** Active native Codex Thread IDs eligible to authenticate with the shared Runtime token. */
   activeNativeThreadIds?(): string[] | Promise<string[]>;
   /** Resolve Role/Group/Harness display metadata for sidebar browser HUD labeling. */

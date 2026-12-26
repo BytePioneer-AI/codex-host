@@ -1,4 +1,5 @@
 import { LOCAL_CLI_CLIENT_NAME } from "./external-clients.js";
+import { assertCallerMayMutateThread } from "./side-chat-write-guard.js";
 import { watchSetRecord } from "./delegation-watch-set.js";
 import type { DelegationWatchSetStore } from "./delegation-watch-set-store.js";
 import { randomUUID } from "node:crypto";
@@ -883,6 +884,7 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
         ? this.#watchService.holdNotifications(local.threadId, sendRemote, hostId)
         : sendRemote();
     }
+    await assertCallerMayMutateThread(this.#registrations, input);
     const registration = await this.#registrationForThread(local.threadId);
     const send = sameSshHost ? { ...local, sourceHostId: hostId } : local;
     if (!local.interrupt) return registration.send(send);
@@ -910,6 +912,7 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
         hostId,
       );
     }
+    await assertCallerMayMutateThread(this.#registrations, input);
     return this.#watchService.cancel(local.threadId, async () =>
       (await this.#registrationForThread(local.threadId)).cancel(local),
     );
@@ -922,6 +925,7 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
     if (typeof input.title !== "string" || !input.title.trim()) {
       throw new DelegationControlError("INVALID_ARGUMENT", "Title must not be empty");
     }
+    await assertCallerMayMutateThread(this.#registrations, input);
     const registration = await this.#registrationForThread(input.threadId);
     if (!registration.rename) {
       throw new DelegationControlError("UNSUPPORTED", "Thread renaming is unavailable");
@@ -1109,6 +1113,7 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
         next: remoteNextHints(result.threadId, hostId),
       };
     }
+    await assertCallerMayMutateThread(this.#registrations, input);
     return (await this.#registrationForThread(local.threadId)).answer(local);
   }
 
@@ -1199,6 +1204,7 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
   async mail(input: ThreadMailInput) {
     const authContext = getCallerAuthContext(input);
     const { callerThreadId, ...local } = input;
+    await assertCallerMayMutateThread(this.#registrations, input);
     // The sender is only a label in the delivered Turn; Host-verified identity comes first.
     const from =
       authContext?.kind === "external-client"

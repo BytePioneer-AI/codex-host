@@ -20,13 +20,22 @@ export function delegationMetadataLookupHooks(
     ExternalThreadRepository,
     "getDelegationByChild" | "findDelegationByRequest" | "find"
   >,
-): Pick<DelegationControlRegistration, "delegationParent" | "findDelegationByRequest"> {
+): Pick<
+  DelegationControlRegistration,
+  "delegationParent" | "attachedParent" | "findDelegationByRequest"
+> {
   return {
     delegationParent: async (threadId) => {
       const parsed = hostThreadIdSchema.safeParse(threadId);
       if (!parsed.success) return undefined;
       const record = await repository.getDelegationByChild(parsed.data);
       return record?.parentHostThreadId;
+    },
+    attachedParent: async (threadId) => {
+      const parsed = hostThreadIdSchema.safeParse(threadId);
+      if (!parsed.success) return undefined;
+      const record = await repository.find(parsed.data);
+      return record?.attachedToThreadId;
     },
     findDelegationByRequest: async (requestId) => {
       const record = await repository.findDelegationByRequest(requestId);
@@ -59,11 +68,13 @@ const operations = [
   "answer",
   "list",
   "delegationParent",
+  "attachedParent",
   "findDelegationByRequest",
 ] as const;
 type Operation = (typeof operations)[number];
 type SharedDelegationLookupApi = {
   delegationParent(input: { threadId: string }): Promise<string | null>;
+  attachedParent(input: { threadId: string }): Promise<string | null>;
   findDelegationByRequest(input: { requestId: string }): Promise<PersistedDelegationLookup | null>;
 };
 type OperationApi = Required<DelegationControlApi> & SharedDelegationLookupApi;
@@ -213,6 +224,12 @@ export function sharedDelegationRegistration(
       const sharedParent = await call("delegationParent", { threadId });
       return typeof sharedParent === "string" ? sharedParent : undefined;
     },
+    attachedParent: async (threadId) => {
+      const localParent = await local.attachedParent?.(threadId);
+      if (localParent !== undefined) return localParent;
+      const sharedParent = await call("attachedParent", { threadId });
+      return typeof sharedParent === "string" ? sharedParent : undefined;
+    },
     findDelegationByRequest: async (requestId) => {
       const localMatch = await local.findDelegationByRequest?.(requestId);
       if (localMatch) return localMatch;
@@ -224,7 +241,12 @@ export function sharedDelegationRegistration(
 /** Private, authenticated owner transport; coordinator methods validate their inputs. */
 export async function dispatchSharedDelegation(
   api: DelegationControlApi &
-    Partial<Pick<DelegationControlRegistration, "delegationParent" | "findDelegationByRequest">>,
+    Partial<
+      Pick<
+        DelegationControlRegistration,
+        "delegationParent" | "attachedParent" | "findDelegationByRequest"
+      >
+    >,
   params: JsonObject,
 ) {
   if (
@@ -237,11 +259,11 @@ export async function dispatchSharedDelegation(
   }
   try {
     const operation = params.operation as Operation;
-    if (operation === "delegationParent") {
+    if (operation === "delegationParent" || operation === "attachedParent") {
       const threadId = (params.input as { threadId?: unknown }).threadId;
       if (typeof threadId !== "string" || !threadId)
         throw new DelegationControlError("INVALID_ARGUMENT", "threadId is required");
-      const parent = (await api.delegationParent?.(threadId)) ?? null;
+      const parent = (await api[operation]?.(threadId)) ?? null;
       return { value: jsonValueSchema.parse(parent) };
     }
     if (operation === "findDelegationByRequest") {

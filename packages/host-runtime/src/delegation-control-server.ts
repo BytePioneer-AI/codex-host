@@ -488,7 +488,7 @@ export async function routeDelegationRequest(
         threadId: normalized.threadId as string,
         title: normalized.title.trim(),
       };
-      return handlers.api.rename(input);
+      return handlers.api.rename(attachCallerAuth(input, callerAuth));
     }
     case "/v1/thread/export": {
       const normalized = normalizeThreadTargetBody(body);

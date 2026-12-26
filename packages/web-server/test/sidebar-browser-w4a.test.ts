@@ -21,8 +21,11 @@ import {
   subscribeSidebarBrowserTurnSettlement,
   type SidebarBrowserRealtimeSource,
 } from "../src/sidebar-browser-bridge.ts";
-import type { SidebarBrowserCollabController } from "../src/sidebar-browser-collab.ts";
+import { executeTolerantCheck } from "../src/sidebar-browser-checkable.ts";
+import { SidebarBrowserCollabController } from "../src/sidebar-browser-collab.ts";
 import { SidebarBrowserTabControlState } from "../src/sidebar-browser-control-state.ts";
+import { SidebarBrowserDialogManager } from "../src/sidebar-browser-dialog.ts";
+import { executeInBrowserSandbox } from "../src/sidebar-browser-sandbox.ts";
 import {
   DEFAULT_SIDEBAR_BROWSER_QUALITY,
   SidebarBrowserTab,
@@ -359,5 +362,246 @@ describe("SidebarBrowser Wave 4A backend improvements", () => {
       await browser.close();
       await rm(dir, { recursive: true, force: true });
     }
+  });
+
+  it("aborts actionSignal when a native dialog opens and marks finished sessions inactive", async () => {
+    const fakePage = Object.assign(new EventEmitter(), {
+      isClosed: () => false,
+    });
+    const manager = new SidebarBrowserDialogManager(fakePage as never);
+    let capturedSignal: AbortSignal | undefined;
+    let resolveAction!: () => void;
+    const racePromise = manager.raceWithDialog(manager.generation, (actionSignal) => {
+      capturedSignal = actionSignal;
+      return new Promise<string>((resolve) => {
+        resolveAction = () => resolve("stale");
+      });
+    });
+
+    fakePage.emit("dialog", {
+      type: () => "alert",
+      message: () => "Wait!",
+      defaultValue: () => "",
+      accept: async () => undefined,
+      dismiss: async () => undefined,
+    });
+
+    const outcome = await racePromise;
+    assert.equal(outcome.kind, "dialog");
+    assert.equal(capturedSignal?.aborted, true);
+    resolveAction();
+    await manager.dispose();
+  });
+
+  it("keeps single-writer mutual exclusion when a stale run finishes or concurrent runs wake up", async () => {
+    const broadcasts: SidebarBrowserControlState[] = [];
+    const control = new SidebarBrowserTabControlState({
+      tabKey: "collab:mutex",
+      collabTab: true,
+      now: () => Date.now(),
+      thinkingHoldMs: 120,
+      onBroadcast: (state) => broadcasts.push(state),
+      onCollabChange: () => {},
+    });
+
+    const run1 = await control.beginAgentRun(
+      { threadId: "t1", agentLabel: "A1" },
+      () => "http://localhost:3000",
+    );
+    const run2Promise = control.beginAgentRun(
+      { threadId: "t2", agentLabel: "A2" },
+      () => "http://localhost:3000",
+    );
+
+    // Takeover invalidates run1 and rejects queued run2.
+    control.takeover("manual_button", "http://localhost:3000");
+    await assert.rejects(() => run2Promise);
+    assert.equal(control.controlMode, "user_control");
+
+    // Stale run1.finish() must abort its session signal, mark isFinished, and stay a no-op on control state.
+    const broadcastCountAfterTakeover = broadcasts.length;
+    run1.finish();
+    assert.equal(run1.isFinished, true);
+    assert.equal(run1.signal.aborted, true);
+    assert.equal(control.controlMode, "user_control");
+    assert.equal(broadcasts.length, broadcastCountAfterTakeover);
+
+    // Handback then test concurrent queue re-check when an external abort races with wakeup.
+    control.handback("http://localhost:3000");
+    const run3 = await control.beginAgentRun(
+      { threadId: "t3", agentLabel: "A3" },
+      () => "http://localhost:3000",
+    );
+    const abort4 = new AbortController();
+    const run4Promise = control.beginAgentRun(
+      { threadId: "t4", agentLabel: "A4", externalSignal: abort4.signal },
+      () => "http://localhost:3000",
+    );
+    const run5Promise = control.beginAgentRun(
+      { threadId: "t5", agentLabel: "A5" },
+      () => "http://localhost:3000",
+    );
+
+    // Finishing run3 wakes run4; aborting run4 right after must reject run4 and still wake run5.
+    run3.finish();
+    abort4.abort();
+    await assert.rejects(() => run4Promise);
+    const run5 = await run5Promise;
+    assert.equal(control.controlMode, "agent_driving");
+    assert.equal(run5.isFinished, false);
+    run5.finish();
+    assert.equal(run5.isFinished, true);
+  });
+
+  it("handles named helper declarations in run-code without miswrapping them as function expressions", async () => {
+    const fakePage = {
+      url: () => "https://example.test/",
+      viewportSize: () => ({ width: 1280, height: 800 }),
+      title: async () => "Example",
+      keyboard: {},
+      mouse: {},
+    };
+
+    const helperResult = await executeInBrowserSandbox({
+      code: "function helper() { return 41; }\nreturn helper() + 1;",
+      page: fakePage as never,
+      signal: new AbortController().signal,
+      timeoutMs: 2_000,
+      assertActive: () => {},
+    });
+    assert.equal(helperResult.value, 42);
+
+    const arrowResult = await executeInBrowserSandbox({
+      code: "async (page) => await page.title()",
+      page: fakePage as never,
+      signal: new AbortController().signal,
+      timeoutMs: 2_000,
+      assertActive: () => {},
+    });
+    assert.equal(arrowResult.value, "Example");
+
+    const anonFnResult = await executeInBrowserSandbox({
+      code: "async function(page) { return page.url(); }",
+      page: fakePage as never,
+      signal: new AbortController().signal,
+      timeoutMs: 2_000,
+      assertActive: () => {},
+    });
+    assert.equal(anonFnResult.value, "https://example.test/");
+
+    const namedSingleFnResult = await executeInBrowserSandbox({
+      code: "async function main(page) { return await page.title(); };",
+      page: fakePage as never,
+      signal: new AbortController().signal,
+      timeoutMs: 2_000,
+      assertActive: () => {},
+    });
+    assert.equal(namedSingleFnResult.value, "Example");
+  });
+
+  it("races handleRunCode against native dialogs and returns pendingDialog immediately", async () => {
+    const { tab } = createFakeTab({ collabTab: true });
+    try {
+      const { page } = await tab.ensurePage();
+      const pageAny = page as unknown as Record<string, unknown>;
+      let capturedSignal: AbortSignal | undefined;
+      pageAny.click = async (_selector: string, opts?: { signal?: AbortSignal }) => {
+        capturedSignal = opts?.signal;
+        page.emit("dialog", {
+          type: () => "confirm",
+          message: () => "Delete item?",
+          defaultValue: () => "",
+          accept: async () => undefined,
+          dismiss: async () => undefined,
+        });
+        await new Promise(() => {});
+      };
+      pageAny.locator = () => ({});
+      pageAny.viewportSize = () => ({ width: 1280, height: 800 });
+
+      const fakeBrowser = {
+        getTab: (key: string) => (key === tab.key ? tab : undefined),
+        listAllTabSummaries: () => [],
+      } as unknown as SidebarBrowser;
+      const controller = new SidebarBrowserCollabController({ browser: fakeBrowser });
+
+      const startedAt = Date.now();
+      const response = await controller.execute({
+        command: "run-code",
+        callerThreadId: "thread-1",
+        originHostId: "local",
+        params: { tabKey: tab.key, code: "await page.click('#del');", timeoutMs: 10_000 },
+      });
+      const elapsedMs = Date.now() - startedAt;
+
+      assert.equal(response.ok, true);
+      assert.ok(
+        elapsedMs < 2_000,
+        `Expected dialog race to return immediately, got ${elapsedMs}ms`,
+      );
+      assert.equal(capturedSignal?.aborted, true);
+      const val = response.value as Record<string, unknown>;
+      assert.equal((val.pendingDialog as Record<string, unknown>)?.type, "confirm");
+      assert.equal((val.pendingDialog as Record<string, unknown>)?.message, "Delete item?");
+    } finally {
+      await tab.close();
+    }
+  });
+
+  it("resolves hidden checkable labels relative to inputLocator (same frame) with XPath escaping", async () => {
+    let pageLocatorCalled = false;
+    const relativeSelectors: string[] = [];
+    let labelClicked = false;
+    const fakePage = {
+      locator: () => {
+        pageLocatorCalled = true;
+        throw new Error("Must not query top-level page for iframe label");
+      },
+    };
+    const idWithQuotes = `it's "tricky"`;
+    let evalCount = 0;
+    const fakeInputLocator = {
+      evaluate: async () => {
+        evalCount += 1;
+        if (evalCount === 1) {
+          return {
+            isNativeCheckable: true,
+            isHiddenCheckable: true,
+            inputType: "checkbox",
+            checked: false,
+            labelTarget: { kind: "for-id" as const, id: idWithQuotes },
+            labelBox: { x: 0, y: 0, width: 40, height: 20 },
+          };
+        }
+        return true;
+      },
+      locator: (selector: string) => {
+        relativeSelectors.push(selector);
+        return {
+          first: () => ({
+            click: async () => {
+              labelClicked = true;
+            },
+          }),
+        };
+      },
+    };
+
+    await executeTolerantCheck({
+      page: fakePage as never,
+      locator: fakeInputLocator as never,
+      desired: true,
+      force: undefined,
+      label: "agree",
+      timeoutMs: 1_000,
+      signal: new AbortController().signal,
+      toTargetRect: (box) => ({ ...box, viewportWidth: 1280, viewportHeight: 800 }),
+      reportAction: () => {},
+      assertActive: () => {},
+    });
+
+    assert.equal(pageLocatorCalled, false);
+    assert.equal(labelClicked, true);
+    assert.equal(relativeSelectors[0], `xpath=//label[@for=concat('it', "'", 's "tricky"')]`);
   });
 });

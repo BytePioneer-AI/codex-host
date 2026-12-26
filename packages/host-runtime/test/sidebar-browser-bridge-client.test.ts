@@ -327,6 +327,45 @@ describe("sidebar-browser-bridge-client", () => {
     expect(discovered).toBeUndefined();
   });
 
+  it("does not fall back to peer-delegation-bridges when sidebar-browser-bridge.json is missing", async () => {
+    const dataDir = await makeTempDir("ch-sb-no-peer-fallback-");
+    const peerDir = path.join(dataDir, "peer-delegation-bridges");
+    await import("node:fs/promises").then((fs) => fs.mkdir(peerDir, { recursive: true }));
+    let peerHitCount = 0;
+    const fakePeer = await startMockBridgeServer(async () => {
+      peerHitCount += 1;
+      return { body: { ok: true, value: { tabs: [] } } };
+    });
+    await writeFile(
+      path.join(peerDir, "peer-1.json"),
+      JSON.stringify({
+        version: 1,
+        instanceId: "peer-inst-1",
+        pid: process.pid,
+        endpoint: fakePeer.endpoint,
+        token: randomBytes(32).toString("hex"),
+        startedAt: Date.now(),
+      }),
+      { mode: 0o600 },
+    );
+
+    const prevDataDir = process.env.CODEXHOST_DATA_DIR;
+    process.env.CODEXHOST_DATA_DIR = dataDir;
+    try {
+      await expect(
+        routeSidebarBrowserControlRequest({
+          body: { command: "tabs", params: {} },
+          callerAuth: { kind: "agent", boundThreadId: "t1" },
+          environment: { ...process.env, CODEXHOST_DATA_DIR: dataDir },
+        }),
+      ).rejects.toMatchObject({ code: "SIDEBAR_BROWSER_UNAVAILABLE" });
+      expect(peerHitCount).toBe(0);
+    } finally {
+      if (prevDataDir === undefined) delete process.env.CODEXHOST_DATA_DIR;
+      else process.env.CODEXHOST_DATA_DIR = prevDataDir;
+    }
+  });
+
   it("propagates AbortSignal when CLI/client disconnects mid-command", async () => {
     const dataDir = await makeTempDir("ch-sb-abort-");
     const bridgeToken = randomBytes(32).toString("hex");

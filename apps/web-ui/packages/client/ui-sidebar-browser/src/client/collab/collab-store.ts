@@ -295,6 +295,10 @@ export interface SidebarBrowserCollabStoreOptions {
   readonly sendControl?: typeof sendSidebarBrowserControl;
 }
 
+function tabBindingKey(sessionId: string, tabId: string): string {
+  return `${sessionId}\0${tabId}`;
+}
+
 /** Lightweight reactive store bridging WebSocket control-state, Host collab events, and chat dock. */
 export class SidebarBrowserCollabStore {
   private readonly listeners = new Set<() => void>();
@@ -304,7 +308,7 @@ export class SidebarBrowserCollabStore {
   >();
   private readonly serverTabs = new Map<string, SidebarBrowserCollabTabSummary>();
   private readonly localOverrides = new Map<string, SidebarBrowserCollabTabSummary>();
-  private readonly bindingsByTabId = new Map<string, TabBinding>();
+  private readonly bindingsBySessionAndTab = new Map<string, TabBinding>();
   private readonly bindingsByKey = new Map<string, TabBinding>();
   private readonly frameControls = new Map<string, SidebarBrowserLocalFrameControl>();
   private readonly dismissedDockTokens = new Map<string, number>();
@@ -361,13 +365,18 @@ export class SidebarBrowserCollabStore {
 
   /** Register a mounted sidebar tab's binding to its server-side `tabKey`. */
   bindTab(tabId: string, sessionId: string, tabKey: string): () => void {
+    const compositeKey = tabBindingKey(sessionId, tabId);
     const binding: TabBinding = { tabId, sessionId, tabKey };
-    this.bindingsByTabId.set(tabId, binding);
+    const previous = this.bindingsBySessionAndTab.get(compositeKey);
+    if (previous !== undefined && this.bindingsByKey.get(previous.tabKey) === previous) {
+      this.bindingsByKey.delete(previous.tabKey);
+    }
+    this.bindingsBySessionAndTab.set(compositeKey, binding);
     this.bindingsByKey.set(tabKey, binding);
     this.emit();
     return () => {
-      if (this.bindingsByTabId.get(tabId) === binding) {
-        this.bindingsByTabId.delete(tabId);
+      if (this.bindingsBySessionAndTab.get(compositeKey) === binding) {
+        this.bindingsBySessionAndTab.delete(compositeKey);
       }
       if (this.bindingsByKey.get(tabKey) === binding) {
         this.bindingsByKey.delete(tabKey);
@@ -376,11 +385,12 @@ export class SidebarBrowserCollabStore {
     };
   }
 
-  /** Remove any live binding associated with a closed sidebar tab. */
-  unbindTab(tabId: string): void {
-    const existing = this.bindingsByTabId.get(tabId);
+  /** Remove any live binding associated with a closed sidebar tab in one session. */
+  unbindTab(sessionId: string, tabId: string): void {
+    const compositeKey = tabBindingKey(sessionId, tabId);
+    const existing = this.bindingsBySessionAndTab.get(compositeKey);
     if (existing === undefined) return;
-    this.bindingsByTabId.delete(tabId);
+    this.bindingsBySessionAndTab.delete(compositeKey);
     if (this.bindingsByKey.get(existing.tabKey) === existing) {
       this.bindingsByKey.delete(existing.tabKey);
     }
@@ -401,8 +411,8 @@ export class SidebarBrowserCollabStore {
     return this.bindingsByKey.get(tabKey);
   }
 
-  findBindingForTabId(tabId: string): TabBinding | undefined {
-    return this.bindingsByTabId.get(tabId);
+  findBindingForTabId(sessionId: string, tabId: string): TabBinding | undefined {
+    return this.bindingsBySessionAndTab.get(tabBindingKey(sessionId, tabId));
   }
 
   /** Replace the server-authoritative summary list from `collab-changed` or `collab-list`. */
@@ -549,20 +559,47 @@ export class SidebarBrowserCollabStore {
     return token !== undefined && token >= tab.updatedAt;
   }
 
-  /** Look up live collaborative state for a sidebar tab chip or body. */
+  private tabBelongsToSession(tab: SidebarBrowserCollabTabSummary, sessionId: string): boolean {
+    if (!sessionId) return false;
+    const decodedSession = decodeSessionIdentity(sessionId);
+    const threadPrefix =
+      decodedSession.threadId !== undefined && decodedSession.threadId !== sessionId
+        ? decodedSession.threadId
+        : undefined;
+    const binding = this.bindingsByKey.get(tab.tabKey);
+    return (
+      matchesSessionId(tab.boundThreadId, sessionId) ||
+      matchesSessionId(binding?.sessionId, sessionId) ||
+      tab.tabKey.startsWith(`${sessionId}:`) ||
+      tab.tabKey.startsWith(`${COLLAB_TAB_PREFIX}${sessionId}:`) ||
+      (threadPrefix !== undefined &&
+        (tab.tabKey.startsWith(`${threadPrefix}:`) ||
+          tab.tabKey.startsWith(`${COLLAB_TAB_PREFIX}${threadPrefix}:`)))
+    );
+  }
+
+  /** Look up live collaborative state for a sidebar tab chip or body within one session. */
   getSummaryForTab(
+    sessionId: string,
     tabId: string,
     fallbackTabKey?: string,
   ): SidebarBrowserCollabTabSummary | undefined {
-    const binding = this.bindingsByTabId.get(tabId);
+    if (!sessionId) return undefined;
+    const binding = this.findBindingForTabId(sessionId, tabId);
     const key = binding?.tabKey ?? fallbackTabKey;
     if (key !== undefined) {
       const direct = this.snapshot.byKey.get(key);
-      if (direct !== undefined) return direct;
+      if (
+        direct !== undefined &&
+        (binding !== undefined || this.tabBelongsToSession(direct, sessionId))
+      ) {
+        return direct;
+      }
     }
-    // Fallback match by suffix `:<tabId>` when tab was restored before binding fired.
+    // Fallback match by suffix `:<tabId>` only when the tab belongs to the same session.
     const suffix = `:${tabId}`;
     for (const tab of this.snapshot.tabs) {
+      if (!this.tabBelongsToSession(tab, sessionId)) continue;
       if (tab.tabKey === tabId || tab.tabKey.endsWith(suffix)) return tab;
     }
     return undefined;
@@ -571,25 +608,11 @@ export class SidebarBrowserCollabStore {
   /** Active (`agent_driving` or non-dismissed `user_control`) tabs associated with one session. */
   getActiveTabsForSession(sessionId: string): readonly SidebarBrowserCollabTabSummary[] {
     if (!sessionId) return [];
-    const decodedSession = decodeSessionIdentity(sessionId);
-    const threadPrefix =
-      decodedSession.threadId !== undefined && decodedSession.threadId !== sessionId
-        ? decodedSession.threadId
-        : undefined;
     const results: SidebarBrowserCollabTabSummary[] = [];
     for (const tab of this.snapshot.tabs) {
       if (tab.controlMode === "idle") continue;
       if (tab.controlMode === "user_control" && this.isDockDismissed(tab)) continue;
-      const binding = this.bindingsByKey.get(tab.tabKey);
-      const belongs =
-        matchesSessionId(tab.boundThreadId, sessionId) ||
-        matchesSessionId(binding?.sessionId, sessionId) ||
-        tab.tabKey.startsWith(`${sessionId}:`) ||
-        tab.tabKey.startsWith(`${COLLAB_TAB_PREFIX}${sessionId}:`) ||
-        (threadPrefix !== undefined &&
-          (tab.tabKey.startsWith(`${threadPrefix}:`) ||
-            tab.tabKey.startsWith(`${COLLAB_TAB_PREFIX}${threadPrefix}:`)));
-      if (belongs) results.push(tab);
+      if (this.tabBelongsToSession(tab, sessionId)) results.push(tab);
     }
     // Prioritize `agent_driving` tabs first, then most recently updated.
     results.sort((a, b) => {

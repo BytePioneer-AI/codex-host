@@ -31,12 +31,25 @@ export interface ExecuteSidebarBrowserStepParams {
 
 export async function raceActionWithDialog<T>(
   tab: SidebarBrowserTab,
-  startAction: () => Promise<T>,
+  startAction: (actionSignal: AbortSignal) => Promise<T>,
   signal?: AbortSignal,
 ): Promise<DialogRaceOutcome<T>> {
   const manager = tab.dialogManager;
   if (manager === undefined) {
-    return { kind: "completed", value: await startAction() };
+    const controller = new AbortController();
+    const onAbort = () => {
+      if (!controller.signal.aborted) controller.abort(signal?.reason);
+    };
+    if (signal?.aborted) {
+      onAbort();
+    } else {
+      signal?.addEventListener("abort", onAbort, { once: true });
+    }
+    try {
+      return { kind: "completed", value: await startAction(controller.signal) };
+    } finally {
+      signal?.removeEventListener("abort", onAbort);
+    }
   }
   return await manager.raceWithDialog(manager.generation, startAction, signal);
 }
@@ -117,11 +130,11 @@ export async function executeSidebarBrowserStep(
     assertActive();
     const outcome = await raceActionWithDialog(
       tab,
-      () =>
+      (actionSignal) =>
         fromLocator.dragTo(toLocator, {
           ...(step.force === undefined ? {} : { force: step.force }),
           timeout: timeoutMs,
-          signal,
+          signal: actionSignal,
         }),
       signal,
     );
@@ -136,11 +149,19 @@ export async function executeSidebarBrowserStep(
   }
 
   const locator = resolveStepLocator(page, step);
+  const assertActionActive = (actionSignal: AbortSignal) => {
+    assertActive();
+    if (actionSignal.aborted) {
+      throw actionSignal.reason instanceof Error
+        ? actionSignal.reason
+        : new Error("Action superseded by native dialog");
+    }
+  };
 
   if (step.action === "check" && locator !== undefined) {
     const outcome = await raceActionWithDialog(
       tab,
-      () =>
+      (actionSignal) =>
         executeTolerantCheck({
           page,
           locator,
@@ -148,12 +169,12 @@ export async function executeSidebarBrowserStep(
           force: step.force,
           label,
           timeoutMs,
-          signal,
+          signal: actionSignal,
           toTargetRect: (box) => toTargetRect(box, tab.currentViewport()),
           reportAction: (text, rect) => {
             session.reportAction("check", text, rect);
           },
-          assertActive,
+          assertActive: () => assertActionActive(actionSignal),
         }),
       signal,
     );
@@ -163,19 +184,19 @@ export async function executeSidebarBrowserStep(
   if (step.action === "click" && locator !== undefined) {
     const outcome = await raceActionWithDialog(
       tab,
-      () =>
+      (actionSignal) =>
         tryHandleHiddenCheckableClick({
           page,
           locator,
           force: step.force,
           label,
           timeoutMs,
-          signal,
+          signal: actionSignal,
           toTargetRect: (box) => toTargetRect(box, tab.currentViewport()),
           reportAction: (text, rect) => {
             session.reportAction("click", text, rect);
           },
-          assertActive,
+          assertActive: () => assertActionActive(actionSignal),
           createActionError,
         }),
       signal,
@@ -192,7 +213,8 @@ export async function executeSidebarBrowserStep(
 
   const outcome = await raceActionWithDialog(
     tab,
-    async () => {
+    async (actionSignal) => {
+      const checkActive = () => assertActionActive(actionSignal);
       switch (step.action) {
         case "click":
           await locator!.click({
@@ -200,63 +222,63 @@ export async function executeSidebarBrowserStep(
             ...(step.clickCount === undefined ? {} : { clickCount: step.clickCount }),
             ...(step.force === undefined ? {} : { force: step.force }),
             timeout: timeoutMs,
-            signal,
+            signal: actionSignal,
           });
           return;
         case "fill":
-          await locator!.fill(step.value, { timeout: timeoutMs, signal });
+          await locator!.fill(step.value, { timeout: timeoutMs, signal: actionSignal });
           return;
         case "type":
           if (locator) {
             await locator.pressSequentially(step.text, {
               ...(step.delayMs === undefined ? {} : { delay: step.delayMs }),
               timeout: timeoutMs,
-              signal,
+              signal: actionSignal,
             });
           } else {
-            // Type one character at a time so takeover aborts immediately without residual keystrokes.
+            // Type one character at a time so takeover or dialog aborts immediately without residual keystrokes.
             for (const char of Array.from(step.text)) {
-              assertActive();
+              checkActive();
               if (tab.pendingDialog !== undefined) return;
               await page.keyboard.type(char);
-              if (tab.pendingDialog !== undefined) return;
+              if (actionSignal.aborted || tab.pendingDialog !== undefined) return;
               if (step.delayMs !== undefined && step.delayMs > 0) {
-                await sleepWithSignal(step.delayMs, signal);
+                await sleepWithSignal(step.delayMs, actionSignal);
               }
             }
           }
-          if (step.submit && tab.pendingDialog === undefined) {
-            assertActive();
+          if (step.submit && !actionSignal.aborted && tab.pendingDialog === undefined) {
+            checkActive();
             await page.keyboard.press("Enter");
           }
           return;
         case "press":
           if (locator) {
-            await locator.press(step.key, { timeout: timeoutMs, signal });
+            await locator.press(step.key, { timeout: timeoutMs, signal: actionSignal });
           } else {
-            assertActive();
+            checkActive();
             await page.keyboard.press(step.key);
           }
           return;
         case "hover":
-          await locator!.hover({ timeout: timeoutMs, signal });
+          await locator!.hover({ timeout: timeoutMs, signal: actionSignal });
           return;
         case "select":
-          await locator!.selectOption(step.values, { timeout: timeoutMs, signal });
+          await locator!.selectOption(step.values, { timeout: timeoutMs, signal: actionSignal });
           return;
         case "scroll": {
           const dx = step.deltaX ?? 0;
           const dy = step.deltaY ?? 0;
           if (locator && box) {
-            assertActive();
+            checkActive();
             await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-            assertActive();
+            checkActive();
             await page.mouse.wheel(dx, dy);
           } else {
-            assertActive();
+            checkActive();
             await raceWithSignal(
               page.evaluate(({ x, y }) => window.scrollBy(x, y), { x: dx, y: dy }),
-              signal,
+              actionSignal,
             );
           }
           return;
@@ -266,11 +288,19 @@ export async function executeSidebarBrowserStep(
             await page
               .getByText(step.text)
               .first()
-              .waitFor({ state: step.state ?? "visible", timeout: timeoutMs, signal });
+              .waitFor({
+                state: step.state ?? "visible",
+                timeout: timeoutMs,
+                signal: actionSignal,
+              });
             return;
           }
           if (step.for === "selector") {
-            await locator!.waitFor({ state: step.state ?? "visible", timeout: timeoutMs, signal });
+            await locator!.waitFor({
+              state: step.state ?? "visible",
+              timeout: timeoutMs,
+              signal: actionSignal,
+            });
             return;
           }
           if (step.for === "response") {
@@ -278,16 +308,19 @@ export async function executeSidebarBrowserStep(
               (res) =>
                 res.url().includes(step.urlIncludes) &&
                 (step.status === undefined || res.status() === step.status),
-              { timeout: timeoutMs, signal },
+              { timeout: timeoutMs, signal: actionSignal },
             );
             return;
           }
           if (step.for === "timeout") {
-            await sleepWithSignal(step.ms, signal);
+            await sleepWithSignal(step.ms, actionSignal);
             return;
           }
           if (step.for === "load") {
-            await page.waitForLoadState(step.state ?? "load", { timeout: timeoutMs, signal });
+            await page.waitForLoadState(step.state ?? "load", {
+              timeout: timeoutMs,
+              signal: actionSignal,
+            });
           }
       }
     },

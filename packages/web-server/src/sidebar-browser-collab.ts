@@ -434,11 +434,11 @@ export class SidebarBrowserCollabController {
       }
       await raceActionWithDialog(
         tab,
-        () =>
+        (actionSignal) =>
           page.goto(resolvedUrl.actualUrl, {
             waitUntil: "domcontentloaded",
             timeout: navTimeout,
-            signal: session.signal,
+            signal: actionSignal,
           }),
         session.signal,
       );
@@ -519,8 +519,13 @@ export class SidebarBrowserCollabController {
       }
       const outcome = await raceActionWithDialog(
         tab,
-        async () => {
+        async (actionSignal) => {
           await tab.refreshState();
+          if (actionSignal.aborted) {
+            throw actionSignal.reason instanceof Error
+              ? actionSignal.reason
+              : new Error("Action superseded by native dialog");
+          }
           const displayUrl = tab.currentDisplayUrl() ?? tab.toDisplayUrl(page.url());
           const snap = await captureSidebarBrowserSnapshot({
             page,
@@ -531,8 +536,13 @@ export class SidebarBrowserCollabController {
             full: params.full ?? false,
             ...(params.maxDepth === undefined ? {} : { maxDepth: params.maxDepth }),
             preferDelta: false,
-            ...(signal === undefined ? {} : { signal }),
+            signal: actionSignal,
           });
+          if (actionSignal.aborted) {
+            throw actionSignal.reason instanceof Error
+              ? actionSignal.reason
+              : new Error("Action superseded by native dialog");
+          }
           const title = await page.title().catch(() => tab.currentTitle());
           return { displayUrl, snap, title };
         },
@@ -540,6 +550,9 @@ export class SidebarBrowserCollabController {
       );
       if (outcome.kind === "dialog") {
         return buildDialogSnapshotResponse(outcome.dialog);
+      }
+      if (signal?.aborted) {
+        throw signal.reason instanceof Error ? signal.reason : new UserTakeoverError();
       }
       const { displayUrl, snap, title } = outcome.value;
       tab.lastSnapshot = snap.memory;
@@ -820,7 +833,7 @@ export class SidebarBrowserCollabController {
     if (actionWindow && diagnostics) {
       const settleOutcome = await raceActionWithDialog(
         tab,
-        () => diagnostics.waitForSettle(actionWindow, params.settleMs, session.signal),
+        (actionSignal) => diagnostics.waitForSettle(actionWindow, params.settleMs, actionSignal),
         session.signal,
       );
       if (settleOutcome.kind === "dialog") {
@@ -832,9 +845,14 @@ export class SidebarBrowserCollabController {
 
     const observeOutcome = await raceActionWithDialog(
       tab,
-      async () => {
+      async (actionSignal) => {
         await tab.refreshState();
         this.assertSessionActive(tab, session, pageInstanceId);
+        if (actionSignal.aborted) {
+          throw actionSignal.reason instanceof Error
+            ? actionSignal.reason
+            : new Error("Action superseded by native dialog");
+        }
         const displayUrl =
           tab.currentDisplayUrl() ?? params.fallbackDisplayUrl ?? tab.toDisplayUrl(page.url());
         const snap = await captureSidebarBrowserSnapshot({
@@ -845,8 +863,14 @@ export class SidebarBrowserCollabController {
           interactive: true,
           full: false,
           preferDelta: params.preferDelta,
-          signal: session.signal,
+          signal: actionSignal,
         });
+        this.assertSessionActive(tab, session, pageInstanceId);
+        if (actionSignal.aborted) {
+          throw actionSignal.reason instanceof Error
+            ? actionSignal.reason
+            : new Error("Action superseded by native dialog");
+        }
         const title = await page.title().catch(() => tab.currentTitle());
         return { displayUrl, snap, title };
       },
@@ -855,6 +879,7 @@ export class SidebarBrowserCollabController {
     if (observeOutcome.kind === "dialog") {
       return makeDialogResult(observeOutcome.dialog);
     }
+    this.assertSessionActive(tab, session, pageInstanceId);
 
     const { displayUrl, snap, title } = observeOutcome.value;
     tab.lastSnapshot = snap.memory;
@@ -888,6 +913,9 @@ export class SidebarBrowserCollabController {
   ): void {
     if (tab.controlMode === "user_control" || tab.controlEpoch !== session.epoch) {
       throw new UserTakeoverError("User took over control of the browser tab.");
+    }
+    if (session.isFinished) {
+      throw new Error("Agent run session finished");
     }
     if (session.signal.aborted) {
       throw session.signal.reason instanceof Error
@@ -995,11 +1023,16 @@ export class SidebarBrowserCollabController {
     // Ensure at least two animation frames and layout stabilization before grabbing pixels.
     const shotOutcome = await raceActionWithDialog(
       tab,
-      async () => {
-        await tab.waitForStableFrame(externalSignal);
+      async (actionSignal) => {
+        await tab.waitForStableFrame(actionSignal);
+        if (actionSignal.aborted) {
+          throw actionSignal.reason instanceof Error
+            ? actionSignal.reason
+            : new Error("Action superseded by native dialog");
+        }
         return await raceWithSignal(
           page.screenshot({ type: "png", fullPage: params.fullPage === true }),
-          externalSignal,
+          actionSignal,
         );
       },
       externalSignal,
@@ -1114,26 +1147,62 @@ export class SidebarBrowserCollabController {
       const timeoutTimer = setTimeout(() => {
         revokeRun(`Action timed out after ${timeoutMs}ms`);
       }, timeoutMs);
-      let sandboxOutcome;
+      let sandboxRace:
+        | Awaited<
+            ReturnType<
+              typeof raceActionWithDialog<Awaited<ReturnType<typeof executeInBrowserSandbox>>>
+            >
+          >
+        | undefined;
       try {
-        sandboxOutcome = await raceWithTimeoutAndSignal(
-          executeInBrowserSandbox({
-            code: params.code,
-            page,
-            signal: runController.signal,
-            timeoutMs,
-            assertActive: assertRunActive,
-          }),
-          timeoutMs,
+        sandboxRace = await raceActionWithDialog(
+          tab,
+          (actionSignal) =>
+            raceWithTimeoutAndSignal(
+              executeInBrowserSandbox({
+                code: params.code,
+                page,
+                signal: actionSignal,
+                timeoutMs,
+                assertActive: () => {
+                  assertRunActive();
+                  if (actionSignal.aborted) {
+                    throw new Error("Script execution was terminated");
+                  }
+                },
+              }),
+              timeoutMs,
+              actionSignal,
+            ),
           runController.signal,
         );
       } finally {
         clearTimeout(timeoutTimer);
-        // Immediately revoke guest script capabilities once execution finishes or times out so
-        // dangling microtasks/callbacks cannot mutate the page during a subsequent Agent turn.
-        revokeRun("Script execution completed");
+        // Immediately revoke guest script capabilities once execution finishes, times out, or
+        // pauses on a native dialog so dangling callbacks cannot mutate the page later.
+        revokeRun(sandboxRace?.kind === "dialog" ? "native_dialog" : "Script execution completed");
       }
       assertActive();
+
+      if (sandboxRace.kind === "dialog") {
+        const dialog = sandboxRace.dialog;
+        return okResponse({
+          tabKey: tab.key,
+          pageInstanceId,
+          result: null,
+          url: tab.currentDisplayUrl() ?? tab.toDisplayUrl(page.url()),
+          title: tab.currentTitle(),
+          pendingDialog: dialog as unknown as JsonValue,
+          observation: buildPendingDialogObservation({
+            dialog,
+            rev: tab.lastSnapshot?.rev ?? "r0",
+            previousRev: tab.lastSnapshot?.rev,
+            diagnostics,
+            actionWindow,
+          }) as unknown as JsonValue,
+        });
+      }
+      const sandboxOutcome = sandboxRace.value;
 
       const finished = await this.finishWithObservation({
         tab,

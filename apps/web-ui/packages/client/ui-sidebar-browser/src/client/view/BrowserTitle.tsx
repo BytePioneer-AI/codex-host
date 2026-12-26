@@ -19,7 +19,12 @@ export type BrowserTitleProps = PropsRuntime<"sidebar.right.pane.tab.title"> &
 const NOOP_SUBSCRIBE = () => () => {};
 
 /** Browser icon, collaborative status indicator, and current host name. */
-export function BrowserTitle({ useTabInfo, useStore, collabStore }: BrowserTitleProps): ReactNode {
+export function BrowserTitle({
+  sessionId,
+  useTabInfo,
+  useStore,
+  collabStore,
+}: BrowserTitleProps): ReactNode {
   const { tab } = useTabInfo();
   const saved = useStore((state) => state.byTab[tab.id]);
   const entry = currentBrowserTarget(saved);
@@ -36,7 +41,7 @@ export function BrowserTitle({ useTabInfo, useStore, collabStore }: BrowserTitle
   const fallbackKey =
     (tab.navigation.params as { readonly tabKey?: string } | undefined)?.tabKey ??
     saved?.remoteTabKey;
-  const summary = collabStore?.getSummaryForTab(tab.id, fallbackKey);
+  const summary = collabStore?.getSummaryForTab(String(sessionId), tab.id, fallbackKey);
   const controlMode = summary?.controlMode ?? "idle";
   const label = entry?.title ?? (summary?.title || tab.title);
 

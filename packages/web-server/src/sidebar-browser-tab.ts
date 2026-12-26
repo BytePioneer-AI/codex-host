@@ -50,7 +50,6 @@ import { SidebarBrowserDialogManager } from "./sidebar-browser-dialog.ts";
 import type { SnapshotMemory } from "./sidebar-browser-observe.ts";
 import {
   SidebarBrowserTabControlState,
-  UserTakeoverError,
   type AgentRunSession,
   type CollabTabMetadata,
 } from "./sidebar-browser-control-state.ts";

@@ -102,7 +102,7 @@ import {
   startWithDelegationWorktree,
 } from "./delegation-worktree.js";
 import { resolvePathComparison, resolvePathComparisonKey } from "./delegation-worktree-paths.js";
-import { packGroupContextWithImages, type GroupMemberActivity } from "./group-context-packer.js";
+import type { GroupMemberActivity } from "./group-context-packer.js";
 import { GroupRoomLocks } from "./group-room-locks.js";
 import {
   ThreadBindingLock,

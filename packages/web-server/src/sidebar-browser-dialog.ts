@@ -206,12 +206,12 @@ export class SidebarBrowserDialogManager {
 
   /**
    * Race an action that may trigger a synchronous native JS dialog against the dialog-open signal.
-   * When a dialog opens before the action completes, returns immediately and suppresses any late
-   * rejection on the background Playwright action promise.
+   * When a dialog opens before the action completes, aborts `actionSignal` immediately, returns
+   * the dialog summary without waiting for the paused action, and suppresses late rejections.
    */
   async raceWithDialog<T>(
     sinceGeneration: number,
-    startAction: () => Promise<T>,
+    startAction: (actionSignal: AbortSignal) => Promise<T>,
     signal?: AbortSignal,
   ): Promise<DialogRaceOutcome<T>> {
     const existing = this.active;
@@ -225,12 +225,31 @@ export class SidebarBrowserDialogManager {
       return { kind: "dialog", dialog: existing.summary };
     }
 
-    const actionPromise = startAction();
+    const actionController = new AbortController();
+    const onExternalAbort = () => {
+      if (!actionController.signal.aborted) {
+        actionController.abort(signal?.reason);
+      }
+    };
+    if (signal?.aborted) {
+      onExternalAbort();
+    } else {
+      signal?.addEventListener("abort", onExternalAbort, { once: true });
+    }
+
+    const actionPromise = startAction(actionController.signal);
     return await new Promise<DialogRaceOutcome<T>>((resolve, reject) => {
       let settled = false;
 
       const cleanup = () => {
+        signal?.removeEventListener("abort", onExternalAbort);
         this.waiters.delete(waiter);
+      };
+
+      const abortForDialog = () => {
+        if (!actionController.signal.aborted) {
+          actionController.abort(new DialogWaitCancelledError("Native dialog opened"));
+        }
       };
 
       const waiter: DialogWaiter = {
@@ -239,6 +258,7 @@ export class SidebarBrowserDialogManager {
           if (settled) return;
           settled = true;
           cleanup();
+          abortForDialog();
           // The underlying Playwright action remains pending until the dialog is dismissed/accepted.
           void actionPromise.catch(() => undefined);
           resolve({ kind: "dialog", dialog: summary });
@@ -263,6 +283,7 @@ export class SidebarBrowserDialogManager {
             !this.disposed &&
             !this.page.isClosed()
           ) {
+            abortForDialog();
             resolve({ kind: "dialog", dialog: opened.summary });
             return;
           }
@@ -281,6 +302,7 @@ export class SidebarBrowserDialogManager {
             !this.disposed &&
             !this.page.isClosed()
           ) {
+            abortForDialog();
             resolve({ kind: "dialog", dialog: opened.summary });
             return;
           }

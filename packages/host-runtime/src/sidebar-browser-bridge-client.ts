@@ -26,7 +26,6 @@ import {
 import { DelegationControlError, type DelegationCallerAuthContext } from "./delegation-types.js";
 import { clientOrigin, originClientName } from "./external-client-origin.js";
 import { codexhostDataDirectory } from "./external-clients.js";
-import { readPeerDelegationBridges } from "./remote-peer-delegation.js";
 
 export const SIDEBAR_BROWSER_CONTROL_ROUTE = "/v1/browser/command";
 const DEFAULT_BRIDGE_TIMEOUT_MS = 65_000;
@@ -443,15 +442,6 @@ export async function forwardSidebarBrowserBridgeRequest(
   if (descriptor) {
     const response = await sendBridgeHttpRequest(descriptor, validated.data, options);
     if (response.result) return response.result;
-  }
-  // Fallback: check if a paired Peer Delegation loopback bridge hosts the browser route.
-  if (options.dataDirectory === undefined) {
-    const peerBridges = await readPeerDelegationBridges(environment);
-    for (const bridge of peerBridges) {
-      if (options.isProcessAlive && !options.isProcessAlive(bridge.pid)) continue;
-      const response = await sendBridgeHttpRequest(bridge, validated.data, options);
-      if (response.result) return response.result;
-    }
   }
   if (options.forwardRemote) {
     return options.forwardRemote(validated.data, { signal: options.signal });

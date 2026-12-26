@@ -264,7 +264,6 @@
   width: max(165%, 165cqmax);
   aspect-ratio: 1;
   translate: -50% -50%;
-  will-change: transform;
   background: conic-gradient(
     from 28deg,
     color-mix(in srgb, var(--sb-aura-cyan) 34%, transparent) 0deg,
@@ -299,7 +298,8 @@
 }
 
 .auraBloom[data-active="true"]::before {
-  animation-play-state: running;
+  will-change: transform;
+  animation-play-state: var(--dsh-anim-play-state, running);
 }
 
 /* Layer 2: 1.5px counter-rotating specular rim with ~54% quiet negative space. */
@@ -333,7 +333,6 @@
   width: max(165%, 165cqmax);
   aspect-ratio: 1;
   translate: -50% -50%;
-  will-change: transform;
   background: conic-gradient(
     from 140deg,
     color-mix(in srgb, var(--sb-aura-core) 8%, transparent) 0deg 88deg,
@@ -355,7 +354,8 @@
 }
 
 .auraRim[data-active="true"]::before {
-  animation-play-state: running;
+  will-change: transform;
+  animation-play-state: var(--dsh-anim-play-state, running);
 }
 
 /* Layer 3: soft top seam reflection fusing the toolbar hairline with the viewport aura. */
@@ -931,8 +931,11 @@
   }
 
   .auraBloom::before,
-  .auraRim::before {
+  .auraRim::before,
+  .auraBloom[data-active="true"]::before,
+  .auraRim[data-active="true"]::before {
     animation: none;
+    will-change: auto;
   }
 
   .auraRim[data-active="true"] {

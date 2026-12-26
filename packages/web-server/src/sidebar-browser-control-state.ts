@@ -40,6 +40,7 @@ export interface CollabTabMetadata {
 export interface AgentRunSession {
   readonly signal: AbortSignal;
   readonly epoch: number;
+  readonly isFinished: boolean;
   reportAction(
     kind: SidebarBrowserActionKind,
     text: string,
@@ -333,7 +334,13 @@ export class SidebarBrowserTabControlState {
       throw new Error("Caller aborted browser command");
     }
 
-    if (this.activeRun !== undefined) {
+    while (this.activeRun !== undefined) {
+      if ((this.controlModeValue as SidebarBrowserControlMode) === "user_control") {
+        throw new UserTakeoverError("User is currently in control");
+      }
+      if (params.externalSignal?.aborted) {
+        throw new Error("Caller aborted browser command");
+      }
       await new Promise<void>((resolve, reject) => {
         const entry = {
           resolve: () => {
@@ -356,7 +363,12 @@ export class SidebarBrowserTabControlState {
     }
 
     if ((this.controlModeValue as SidebarBrowserControlMode) === "user_control") {
+      this.wakeNextWaiter();
       throw new UserTakeoverError("User is currently in control");
+    }
+    if (params.externalSignal?.aborted) {
+      this.wakeNextWaiter();
+      throw new Error("Caller aborted browser command");
     }
 
     this.clearThinkingTimers();
@@ -392,8 +404,11 @@ export class SidebarBrowserTabControlState {
     return {
       signal: controller.signal,
       epoch,
+      get isFinished(): boolean {
+        return finished;
+      },
       reportAction: (kind, text, targetRect) => {
-        if (this.activeRun !== run || this.controlModeValue !== "agent_driving") {
+        if (finished || this.activeRun !== run || this.controlModeValue !== "agent_driving") {
           return this.actionSeqValue;
         }
         this.actionSeqValue += 1;
@@ -410,16 +425,12 @@ export class SidebarBrowserTabControlState {
         if (finished) return;
         finished = true;
         params.externalSignal?.removeEventListener("abort", onExternalAbort);
-        if (this.activeRun === run) {
-          this.activeRun = undefined;
+        if (!controller.signal.aborted) {
+          controller.abort(new Error("Agent run session finished"));
         }
-        const nextWaiter = this.pendingQueue.shift();
-        if (nextWaiter !== undefined) {
-          if (this.controlModeValue === "user_control") {
-            nextWaiter.reject(new UserTakeoverError());
-          } else {
-            nextWaiter.resolve();
-          }
+        if (this.activeRun !== run) return;
+        this.activeRun = undefined;
+        if (this.wakeNextWaiter()) {
           return;
         }
         if (this.controlModeValue === "agent_driving") {
@@ -568,6 +579,17 @@ export class SidebarBrowserTabControlState {
     for (const waiter of this.pendingQueue.splice(0, this.pendingQueue.length)) {
       waiter.reject(reason);
     }
+  }
+
+  private wakeNextWaiter(): boolean {
+    const nextWaiter = this.pendingQueue.shift();
+    if (nextWaiter === undefined) return false;
+    if (this.controlModeValue === "user_control") {
+      nextWaiter.reject(new UserTakeoverError());
+    } else {
+      nextWaiter.resolve();
+    }
+    return true;
   }
 
   private clearThinkingTimers(): void {

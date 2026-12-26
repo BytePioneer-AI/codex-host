@@ -118,13 +118,19 @@ export async function probeCheckable(
   }
 }
 
+function toXPathStringLiteral(value: string): string {
+  if (!value.includes("'")) return `'${value}'`;
+  if (!value.includes('"')) return `"${value}"`;
+  const parts = value.split("'").map((part) => `'${part}'`);
+  return `concat(${parts.join(`, "'", `)})`;
+}
+
 function resolveLabelLocator(
-  page: Page,
   inputLocator: Locator,
   labelTarget: NonNullable<CheckableProbe["labelTarget"]>,
 ): Locator {
   return labelTarget.kind === "for-id"
-    ? page.locator(`label[for=${JSON.stringify(labelTarget.id)}]`).first()
+    ? inputLocator.locator(`xpath=//label[@for=${toXPathStringLiteral(labelTarget.id)}]`).first()
     : inputLocator.locator("xpath=ancestor::label[1]");
 }
 
@@ -194,20 +200,26 @@ export async function executeTolerantCheck(params: {
   readonly reportAction: (label: string, targetRect?: SidebarBrowserTargetRect) => void;
   readonly assertActive: () => void;
 }): Promise<void> {
-  const { page, locator, desired, force, label, timeoutMs, signal } = params;
+  const { locator, desired, force, label, timeoutMs, signal } = params;
+  const checkActive = () => {
+    params.assertActive();
+    if (signal.aborted) {
+      throw signal.reason instanceof Error ? signal.reason : new Error("Action aborted");
+    }
+  };
   const probe = await probeCheckable(locator, timeoutMs);
-  params.assertActive();
+  checkActive();
 
   if (force === true) {
     const box = probe?.labelBox ?? probe?.elementBox;
     params.reportAction(label, box ? params.toTargetRect(box) : undefined);
-    params.assertActive();
+    checkActive();
     await setCheckedWithForceFallback({
       locator,
       desired,
       timeoutMs,
       signal,
-      assertActive: params.assertActive,
+      assertActive: checkActive,
     });
     return;
   }
@@ -220,33 +232,33 @@ export async function executeTolerantCheck(params: {
     }
     if (force === false) {
       params.reportAction(label, preferredBox ? params.toTargetRect(preferredBox) : undefined);
-      params.assertActive();
+      checkActive();
       await locator.setChecked(desired, { force: false, timeout: timeoutMs, signal });
       return;
     }
     if (probe.labelTarget !== undefined) {
       params.reportAction(label, probe.labelBox ? params.toTargetRect(probe.labelBox) : undefined);
-      params.assertActive();
-      const labelLocator = resolveLabelLocator(page, locator, probe.labelTarget);
+      checkActive();
+      const labelLocator = resolveLabelLocator(locator, probe.labelTarget);
       try {
         await labelLocator.click({
           timeout: Math.min(timeoutMs, CHECK_FORCE_FALLBACK_TIMEOUT_MS),
           signal,
         });
-        params.assertActive();
+        checkActive();
         const after = await readNativeChecked(locator, timeoutMs);
         if (after === desired) return;
       } catch (error) {
-        params.assertActive();
+        checkActive();
         if (signal.aborted) throw error;
       }
-      params.assertActive();
+      checkActive();
       await setCheckedWithForceFallback({
         locator,
         desired,
         timeoutMs,
         signal,
-        assertActive: params.assertActive,
+        assertActive: checkActive,
       });
       return;
     }
@@ -254,13 +266,13 @@ export async function executeTolerantCheck(params: {
       label,
       probe.elementBox ? params.toTargetRect(probe.elementBox) : undefined,
     );
-    params.assertActive();
+    checkActive();
     await setCheckedWithForceFallback({
       locator,
       desired,
       timeoutMs,
       signal,
-      assertActive: params.assertActive,
+      assertActive: checkActive,
     });
     return;
   }
@@ -269,9 +281,9 @@ export async function executeTolerantCheck(params: {
     probe?.elementBox ??
     (await locator.boundingBox({ timeout: 400 }).catch(() => null)) ??
     undefined;
-  params.assertActive();
+  checkActive();
   params.reportAction(label, box ? params.toTargetRect(box) : undefined);
-  params.assertActive();
+  checkActive();
 
   try {
     await locator.setChecked(desired, {
@@ -280,7 +292,7 @@ export async function executeTolerantCheck(params: {
       signal,
     });
   } catch (error) {
-    params.assertActive();
+    checkActive();
     if (signal.aborted || force === false || !probe?.isNativeCheckable) {
       throw error;
     }
@@ -289,7 +301,7 @@ export async function executeTolerantCheck(params: {
       desired,
       timeoutMs: Math.min(timeoutMs, CHECK_FORCE_FALLBACK_TIMEOUT_MS),
       signal,
-      assertActive: params.assertActive,
+      assertActive: checkActive,
     });
   }
 }
@@ -311,15 +323,21 @@ export async function tryHandleHiddenCheckableClick(params: {
   readonly assertActive: () => void;
   readonly createActionError: (message: string) => Error;
 }): Promise<boolean> {
-  const { page, locator, force, label, timeoutMs, signal } = params;
+  const { locator, force, label, timeoutMs, signal } = params;
+  const checkActive = () => {
+    params.assertActive();
+    if (signal.aborted) {
+      throw signal.reason instanceof Error ? signal.reason : new Error("Action aborted");
+    }
+  };
   const probe = await probeCheckable(locator, timeoutMs);
-  params.assertActive();
+  checkActive();
   if (!probe?.isHiddenCheckable) return false;
 
   if (probe.labelTarget !== undefined) {
     params.reportAction(label, probe.labelBox ? params.toTargetRect(probe.labelBox) : undefined);
-    params.assertActive();
-    const labelLocator = resolveLabelLocator(page, locator, probe.labelTarget);
+    checkActive();
+    const labelLocator = resolveLabelLocator(locator, probe.labelTarget);
     await labelLocator.click({ timeout: timeoutMs, signal });
     return true;
   }
@@ -328,7 +346,7 @@ export async function tryHandleHiddenCheckableClick(params: {
       label,
       probe.elementBox ? params.toTargetRect(probe.elementBox) : undefined,
     );
-    params.assertActive();
+    checkActive();
     await locator.click({ force: true, timeout: timeoutMs, signal });
     return true;
   }

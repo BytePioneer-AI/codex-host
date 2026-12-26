@@ -572,7 +572,7 @@ describe("collaborative tab deduplication and zombie cleanup", () => {
     expect(afterEmptyRestart.closeTabIds).toEqual(["tab4", "tab5", "tab6"]);
   });
 
-  it("notifies onServerSync before onAutoOpen and supports unbindTab", () => {
+  it("notifies onServerSync before onAutoOpen and supports session-scoped bindings", () => {
     const store = new SidebarBrowserCollabStore();
     const order: string[] = [];
     expect(store.hasServerSnapshot()).toBe(false);
@@ -585,14 +585,54 @@ describe("collaborative tab deduplication and zombie cleanup", () => {
     });
 
     store.bindTab("tab9", "session-1", "collab:stale");
-    expect(store.findBindingForTabId("tab9")?.tabKey).toBe("collab:stale");
-    store.unbindTab("tab9");
-    expect(store.findBindingForTabId("tab9")).toBeUndefined();
+    expect(store.findBindingForTabId("session-1", "tab9")?.tabKey).toBe("collab:stale");
+    expect(store.findBindingForTabId("session-2", "tab9")).toBeUndefined();
+    store.unbindTab("session-2", "tab9");
+    expect(store.findBindingForTabId("session-1", "tab9")?.tabKey).toBe("collab:stale");
+    store.unbindTab("session-1", "tab9");
+    expect(store.findBindingForTabId("session-1", "tab9")).toBeUndefined();
     expect(store.findBindingForKey("collab:stale")).toBeUndefined();
 
     store.applyServerTabs([summary("collab:fresh")]);
     expect(store.hasServerSnapshot()).toBe(true);
     expect(order).toEqual(["sync:1", "open:collab:fresh"]);
+  });
+
+  it("isolates same-named tab1 bindings and suffix lookups across different sessions", () => {
+    const store = new SidebarBrowserCollabStore();
+    store.applyServerTabs([
+      summary("collab:session-a:tab1", {
+        boundThreadId: "session-a",
+        controlMode: "agent_driving",
+        title: "Session A Tab",
+      }),
+      summary("collab:session-b:tab1", {
+        boundThreadId: "session-b",
+        controlMode: "user_control",
+        title: "Session B Tab",
+      }),
+    ]);
+
+    store.bindTab("tab1", "session-a", "collab:session-a:tab1");
+    store.bindTab("tab1", "session-b", "collab:session-b:tab1");
+
+    expect(store.getSummaryForTab("session-a", "tab1")?.tabKey).toBe("collab:session-a:tab1");
+    expect(store.getSummaryForTab("session-b", "tab1")?.tabKey).toBe("collab:session-b:tab1");
+    expect(store.getSummaryForTab("session-c", "tab1")).toBeUndefined();
+    expect(store.getSummaryForTab("session-c", "tab1", "collab:session-a:tab1")).toBeUndefined();
+
+    // Unbinding session-b's tab1 must not affect session-a's binding or summary.
+    store.unbindTab("session-b", "tab1");
+    expect(store.findBindingForTabId("session-a", "tab1")?.tabKey).toBe("collab:session-a:tab1");
+    expect(store.findBindingForTabId("session-b", "tab1")).toBeUndefined();
+    expect(store.getSummaryForTab("session-a", "tab1")?.title).toBe("Session A Tab");
+    expect(store.getSummaryForTab("session-c", "tab1")).toBeUndefined();
+
+    // Even before bindTab runs, suffix fallback must stay scoped to the matching session.
+    store.unbindTab("session-a", "tab1");
+    expect(store.getSummaryForTab("session-a", "tab1")?.tabKey).toBe("collab:session-a:tab1");
+    expect(store.getSummaryForTab("session-b", "tab1")?.tabKey).toBe("collab:session-b:tab1");
+    expect(store.getSummaryForTab("session-c", "tab1")).toBeUndefined();
   });
 
   it("reads persisted browser tab state records safely when storage is populated", () => {

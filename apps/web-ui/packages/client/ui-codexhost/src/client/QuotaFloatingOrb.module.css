@@ -215,7 +215,7 @@
    slim translucent edge tab so it stays clear of webpage controls; hover or focus restores it. */
 .dock[data-edge="right"][data-sidebar-avoid="true"][data-mode="tucked"] .dockSurface {
   opacity: 0.42;
-  transform: translateX(calc(100% + 4px));
+  transform: translateX(calc(100% - 4px));
 }
 
 .dock[data-edge="right"][data-sidebar-avoid="true"][data-mode="tucked"] .dockSurface:hover,

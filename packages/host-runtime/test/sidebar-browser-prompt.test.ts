@@ -283,6 +283,28 @@ describe("sidebar-browser-prompt", () => {
     });
     expect(packedWithPrompt.context).toContain(sidebarBrowserSkillPath({ dataDirectory: dataDir }));
 
+    // Preserve literal <codexhost_browser> XML tags and special characters like `&` in paths
+    const ampDataDir = "/tmp/R&D-ch-group-prompt";
+    const ampPrompt = await resolveGroupMemberSidebarBrowserPrompt(
+      owner,
+      "room-client",
+      { threadId: localThreadId },
+      { store, dataDir: ampDataDir },
+    );
+    const packedWithAmpPrompt = packGroupContextWithImages(room, member, [msg], {
+      sidebarBrowserPrompt: ampPrompt,
+    });
+    expect(packedWithAmpPrompt.context).toContain(
+      sidebarBrowserSkillPath({ dataDirectory: ampDataDir }),
+    );
+    expect(packedWithAmpPrompt.context).not.toContain("&amp;");
+    expect(packedWithAmpPrompt.context).not.toContain("&lt;codexhost_browser&gt;");
+    expect(packedWithAmpPrompt.context).not.toContain("&lt;/codexhost_browser&gt;");
+    if (ampPrompt?.includes("<codexhost_browser>")) {
+      expect(packedWithAmpPrompt.context).toContain("<codexhost_browser>");
+      expect(packedWithAmpPrompt.context).toContain("</codexhost_browser>");
+    }
+
     const packedWithoutPrompt = packGroupContextWithImages(room, member, [msg]);
     expect(packedWithoutPrompt.context).not.toContain("codexhost-browser");
 

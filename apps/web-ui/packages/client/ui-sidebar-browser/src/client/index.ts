@@ -298,7 +298,7 @@ export function apply(ctx: Context): void {
     const liveByTab = sessionBrowserStores.get(sessionKey)?.getSnapshot().byTab;
     const persistedByTab = liveByTab ?? readPersistedBrowserTabStates(sessionKey);
     return records.map((tab) => {
-      const binding = collabStore.findBindingForTabId(tab.id);
+      const binding = collabStore.findBindingForTabId(sessionKey, tab.id);
       let navParams:
         | {
             readonly tabKey?: string;
@@ -356,7 +356,7 @@ export function apply(ctx: Context): void {
         focusExistingCollabTab(targetSessionId, existing.tabId as TabId);
         return;
       }
-      collabStore.unbindTab(existing.tabId);
+      collabStore.unbindTab(existing.sessionId, existing.tabId);
     }
 
     const existingTab = findExistingCollabTabForKey(inspected, summary.tabKey, activeTabId);
@@ -390,7 +390,7 @@ export function apply(ctx: Context): void {
         : undefined;
     const { closeTabIds } = planCollabTabReconciliation(inspected, serverTabs, activeTabId);
     for (const tabId of closeTabIds) {
-      collabStore.unbindTab(tabId);
+      collabStore.unbindTab(String(sessionId), tabId);
       ctx.sidebarRight.closeIn(sessionId, tabId);
     }
   };

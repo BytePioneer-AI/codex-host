@@ -651,6 +651,27 @@ function racePromiseWithAbort<T>(
   });
 }
 
+function buildWrappedSandboxSource(trimmed: string): string {
+  const isArrow = /^(?:async\s+)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>/u.test(trimmed);
+  if (isArrow) {
+    return `"use strict";\n(async (page, signal) => {\n  const __fn = (${trimmed});\n  return await __fn(page, signal);\n})(page, signal);`;
+  }
+  if (/^(?:async\s+)?function\b/u.test(trimmed)) {
+    const candidate = trimmed.replace(/;+\s*$/u, "").trimEnd();
+    if (candidate.endsWith("}")) {
+      try {
+        // Accept single function expressions (`function(page) {}`, `async function run(page) {}`)
+        // while keeping multi-statement scripts (`function helper() {}\nreturn helper();`) as bodies.
+        new vm.Script(`"use strict";\nconst __fn = (${candidate});`);
+        return `"use strict";\n(async (page, signal) => {\n  const __fn = (${candidate});\n  return await __fn(page, signal);\n})(page, signal);`;
+      } catch {
+        // Fall through to statement-body wrapping.
+      }
+    }
+  }
+  return `"use strict";\n(async (page, signal) => {\n${trimmed}\n})(page, signal);`;
+}
+
 /**
  * Execute user-provided `run-code` script inside a strict allowlisted `node:vm` context.
  * No host prototypes, Playwright handles, `process`, `require`, `Buffer`, `eval`, or `Function`
@@ -743,13 +764,7 @@ export async function executeInBrowserSandbox(
   });
 
   const trimmed = options.code.trim();
-  const isFnExpr =
-    /^(?:async\s+)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>/u.test(trimmed) ||
-    /^(?:async\s+)?function\b/u.test(trimmed);
-
-  const wrappedSource = isFnExpr
-    ? `"use strict";\n(async (page, signal) => {\n  const __fn = (${trimmed});\n  return await __fn(page, signal);\n})(page, signal);`
-    : `"use strict";\n(async (page, signal) => {\n${trimmed}\n})(page, signal);`;
+  const wrappedSource = buildWrappedSandboxSource(trimmed);
 
   const script = new vm.Script(wrappedSource, { filename: "sidebar-browser-run-code.js" });
   const executionPromise = Promise.resolve(

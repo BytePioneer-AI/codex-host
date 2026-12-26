@@ -857,14 +857,14 @@ const chControlDirectory = values["ch-control-directory"]
   : values["ch-data"]
     ? join(resolve(values["ch-data"]), "client-hosts")
     : undefined;
-let sidebarBridgePort: number | undefined;
+const sidebarBridge: { port: number | undefined } = { port: undefined };
 const collectStaticInternalPorts = createCodexHostInternalPortsCollector({
   dataDirectory: displayDirectory,
   ...(chControlDirectory === undefined ? {} : { controlDirectory: chControlDirectory }),
   extraPorts: () => [
     listeningPort,
     ...(bridgePort === undefined ? [] : [bridgePort]),
-    ...(sidebarBridgePort === undefined ? [] : [sidebarBridgePort]),
+    ...(sidebarBridge.port === undefined ? [] : [sidebarBridge.port]),
     ...peerManager.managedLoopbackPorts(),
   ],
 });
@@ -1849,7 +1849,7 @@ if (bound.fallbackFrom !== undefined) {
 }
 const { port, host } = bound;
 listeningPort = port;
-sidebarBridgePort = await sidebarBrowserStack.startBridge();
+sidebarBridge.port = await sidebarBrowserStack.startBridge();
 listenHost = host;
 values.host = host;
 accountServices.devicePairing?.start();

@@ -60,6 +60,12 @@
   animation: menu-enter var(--dsw-duration-fast) var(--dsw-ease-snappy);
 }
 
+/* Menus hosting fixed-position component submenu cards fade in without a
+ * transform so the list never becomes a containing block for an open card. */
+.list[data-placed="true"]:not(.phoneList):has([data-menu-submenu-component]) {
+  animation-name: menu-enter-fade;
+}
+
 .list[data-leaving="true"]:not(.phoneList) {
   pointer-events: none;
   animation: menu-exit var(--dsw-duration-fast) var(--dsw-ease-in) both;
@@ -481,6 +487,15 @@
   to {
     opacity: 1;
     transform: translate(0, 0) scale(1);
+  }
+}
+
+@keyframes menu-enter-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
   }
 }
 

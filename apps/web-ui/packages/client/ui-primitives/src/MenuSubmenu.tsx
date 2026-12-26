@@ -154,8 +154,12 @@ export function MenuSubmenu({
   const [placement, setPlacement] = useState<SubmenuPlacement | null>(null);
 
   const open = context?.openSubmenuId === id;
-  const { mounted, leaving } = usePresenceExit(open && !phoneView, SUBMENU_EXIT_MS);
-  const showCard = phoneView ? open : mounted;
+  const menuLeaving = context?.menuLeaving ?? false;
+  const { mounted, leaving } = usePresenceExit(
+    open && !phoneView && !menuLeaving,
+    menuLeaving ? 0 : SUBMENU_EXIT_MS,
+  );
+  const showCard = phoneView ? open : mounted && !menuLeaving;
 
   // Count rendered rows before paint; a slot entry that flips from null to a
   // row (or back) re-runs the same decision through the MutationObserver. The
@@ -365,7 +369,7 @@ export function MenuSubmenu({
             : undefined
         }
         animateAlign={inCard && !phoneView ? "start" : undefined}
-        leaving={inCard && !phoneView ? leaving : false}
+        leaving={inCard && !phoneView ? leaving && !menuLeaving : false}
         className={
           inCard
             ? clsx(css.submenu, dense && css.denseList, compact && css.compactList)

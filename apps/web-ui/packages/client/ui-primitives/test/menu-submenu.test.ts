@@ -1128,6 +1128,61 @@ describe("MenuSubmenu", () => {
     expect(card.style.left).toBe("310px");
     expect(card.style.top).toBe("162px");
   });
+
+  it("hides an expanded desktop submenu card immediately when the parent menu starts leaving", async () => {
+    vi.useFakeTimers();
+    const originalMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockReturnValue({
+      matches: false,
+      media: "",
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }) as unknown as typeof window.matchMedia;
+    try {
+      const renderOpen = async (open: boolean) => {
+        await act(async () => {
+          root.render(
+            createElement(
+              Menu,
+              {
+                open,
+                onClose: vi.fn(),
+                anchor: createElement("button", { type: "button" }, "Open"),
+              },
+              createElement(
+                MenuSubmenu,
+                { label: "Copy" },
+                createElement(Row, { key: "a" }, "First"),
+                createElement(Row, { key: "b" }, "Second"),
+              ),
+            ),
+          );
+        });
+      };
+      await renderOpen(true);
+      const parent = host.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')!;
+      await act(async () => {
+        parent.click();
+      });
+      const card = cardElement()!;
+      expect(cardHidden()).toBe(false);
+      expect(card.style.display).not.toBe("none");
+
+      // Closing starts the parent exit transform; the fixed card must hide on that same frame.
+      await renderOpen(false);
+      expect(primaryList()?.getAttribute("data-leaving")).toBe("true");
+      expect(cardHidden()).toBe(true);
+      expect(card.style.display).toBe("none");
+      expect(card.getAttribute("data-leaving")).toBeNull();
+    } finally {
+      window.matchMedia = originalMatchMedia;
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("resolveSubmenuPlacement", () => {

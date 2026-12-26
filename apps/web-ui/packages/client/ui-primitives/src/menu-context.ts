@@ -7,6 +7,8 @@ export interface MenuContextValue {
   openSubmenuId: string | null;
   /** Open or close a submenu by id (the list keeps one open at a time). */
   setOpenSubmenuId: (next: string | null) => void;
+  /** True when the primary menu is playing its exit animation (component submenus hide immediately). */
+  menuLeaving: boolean;
   /** True when the menu is projected into the phone drawer's detail view. */
   phoneView: boolean;
   /** Resolved side of the primary menu card. */

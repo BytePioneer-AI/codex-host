@@ -1066,6 +1066,7 @@ export function Menu({
       setOpenSubmenuId(next);
     },
     phoneView,
+    menuLeaving,
     side: effectiveSide,
     anchoredPlacement: fixedPlacement,
     compact,

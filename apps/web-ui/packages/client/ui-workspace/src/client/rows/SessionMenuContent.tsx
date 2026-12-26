@@ -95,10 +95,22 @@ export function SessionMenuContent({
     const children =
       group.id === "copyReference"
         ? [
-            ...group.items.slice(0, -1).map(renderEntry),
+            <MenuSubmenu
+              key="copy-entries"
+              inline
+              onVisibilityChange={(visible) => {
+                handleGroupVisibility("copyEntries", visible);
+              }}
+            >
+              {group.items.slice(0, -1).map(renderEntry)}
+            </MenuSubmenu>,
             // The reference row starts its own hairline-separated section inside
-            // the group, and disappears (with the hairline) when unavailable.
-            <MenuSubmenu key="reference-draft" inline separatorBefore>
+            // the group only when another copy row precedes it.
+            <MenuSubmenu
+              key="reference-draft"
+              inline
+              separatorBefore={visibleGroups.copyEntries === true}
+            >
               {group.items.slice(-1).map(renderEntry)}
             </MenuSubmenu>,
           ]

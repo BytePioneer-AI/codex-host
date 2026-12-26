@@ -207,4 +207,9 @@ describe("SessionMenuContent", () => {
     expect(moveToRoot?.querySelector(':scope > [role="separator"]')).toBeNull();
     expect(host.querySelectorAll('[role="separator"]').length).toBe(1);
   });
+
+  it("draws only one hairline when copyReference flattens to reference-current-draft alone", async () => {
+    await renderWithVisible(["pin", "codexhost.reference-current-draft"]);
+    expect(host.querySelectorAll('[role="separator"]').length).toBe(1);
+  });
 });

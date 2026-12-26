@@ -203,6 +203,7 @@
   "find.next": "Next match",
   "find.placeholder": "Find in group chat…",
   "find.prev": "Previous match",
+  "find.selectedSendersCount": "{count} selected",
   "find.senderFilterAria": "Filter matches by member",
   "generalSettings.showGroups.description": "Display the Group Chats section and entries in the sidebar",
   "generalSettings.showGroups.title": "Show Group Chats in sidebar",

@@ -203,6 +203,7 @@
   "find.next": "下一个匹配项",
   "find.placeholder": "在群聊中查找…",
   "find.prev": "上一个匹配项",
+  "find.selectedSendersCount": "已选 {count} 人",
   "find.senderFilterAria": "按成员筛选查找范围",
   "generalSettings.showGroups.description": "在侧边栏展示「群聊」分组及入口",
   "generalSettings.showGroups.title": "侧边栏显示群聊",

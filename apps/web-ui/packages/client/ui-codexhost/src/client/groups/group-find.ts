@@ -141,20 +141,20 @@ export function stepGroupFindIndex(current: number, total: number, delta: 1 | -1
   return (current + delta + total) % total;
 }
 
-/** Collect all loaded message hits matching `foldedQuery` and optional `senderId` filter. */
+/** Collect all loaded message hits matching `foldedQuery` and optional `senderIds` filter. */
 export function collectGroupMessageMatches(
   messages: readonly GroupMessage[],
   foldedQuery: string,
-  senderId: string,
+  senderIds: ReadonlySet<string>,
 ): GroupFindHit[] {
   if (foldedQuery.length === 0) return [];
-  const selectedIds = senderId === "" ? null : new Set([senderId]);
+  const hasSenderFilter = senderIds.size > 0;
   const hits: GroupFindHit[] = [];
   const needleLen = foldedQuery.length;
 
   for (const msg of messages) {
     if (msg.senderType === "system") continue;
-    if (selectedIds !== null && !matchesSenderFilter(msg, selectedIds)) continue;
+    if (hasSenderFilter && !matchesSenderFilter(msg, senderIds)) continue;
     const haystack = msg.content.replace(/\s+/gu, " ").toLowerCase();
     if (haystack.length < needleLen) continue;
     let occurrence = 0;

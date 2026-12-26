@@ -4,15 +4,23 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode, RefObject } from "react";
+import clsx from "clsx";
 import {
   ArrowDown01Icon,
   ArrowUp01Icon,
   Cancel01Icon,
   Search01Icon,
+  UserIcon,
 } from "@hugeicons/core-free-icons";
 import type { GroupMessage } from "@codexhost/shared-contracts";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-core";
-import { SelectField, type SelectFieldOption, UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  IconChevronDownOutlineRegular,
+  Menu,
+  type MenuEntry,
+  UiIcon,
+} from "@deepseek-ai/dsh-client-ui-primitives";
+import { MemberAvatar } from "./MemberAvatar.tsx";
 import {
   applyGroupFindHighlights,
   clearGroupFindHighlights,
@@ -25,9 +33,15 @@ import {
   stepGroupFindIndex,
   type GroupFindHit,
 } from "./group-find.ts";
-import type { GroupSenderFilterOption } from "./sender-filter.ts";
+import {
+  EMPTY_SENDER_FILTER,
+  formatSelectedSenderLabels,
+  toggleSenderFilter,
+  type GroupSenderFilterOption,
+} from "./sender-filter.ts";
 import css from "./GroupFindBar.module.css";
 
+const ALL_SENDERS_MENU_ID = "__all_find_senders__";
 const FIND_SCROLL_TOP_MARGIN_PX = 76;
 
 function isMacPlatform(): boolean {
@@ -75,7 +89,8 @@ export function GroupFindBar({
 }: GroupFindBarProps): ReactNode {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
-  const [senderFilterId, setSenderFilterId] = useState("");
+  const [senderFilterIds, setSenderFilterIds] = useState<ReadonlySet<string>>(EMPTY_SENDER_FILTER);
+  const [senderMenuOpen, setSenderMenuOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(-1);
 
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -91,30 +106,81 @@ export function GroupFindBar({
     return senderFilterOptions.filter((option) => selectedSenderIds.has(option.id));
   }, [senderFilterOptions, selectedSenderIds]);
 
-  const effectiveSenderId = useMemo(() => {
-    if (senderFilterId === "") return "";
-    return availableSenderOptions.some((option) => option.id === senderFilterId)
-      ? senderFilterId
-      : "";
-  }, [availableSenderOptions, senderFilterId]);
+  const effectiveSenderIds = useMemo<ReadonlySet<string>>(() => {
+    if (senderFilterIds.size === 0) return EMPTY_SENDER_FILTER;
+    const availableIds = new Set(availableSenderOptions.map((option) => option.id));
+    const filtered = new Set<string>();
+    for (const id of senderFilterIds) {
+      if (availableIds.has(id)) filtered.add(id);
+    }
+    return filtered.size === 0 ? EMPTY_SENDER_FILTER : filtered;
+  }, [availableSenderOptions, senderFilterIds]);
 
-  const senderSelectOptions = useMemo<readonly SelectFieldOption<string>[]>(
-    () => [
-      { value: "", label: t("find.allSenders") },
-      ...availableSenderOptions.map((option) => ({
-        value: option.id,
+  const senderMenuItems = useMemo<readonly MenuEntry[]>(() => {
+    const entries: MenuEntry[] = [
+      {
+        id: ALL_SENDERS_MENU_ID,
+        label: t("find.allSenders"),
+      },
+      { type: "separator", id: "find-sender-sep" },
+    ];
+    for (const option of availableSenderOptions) {
+      entries.push({
+        id: option.id,
+        role: "menuitemcheckbox",
+        icon:
+          option.kind === "user" ? (
+            <UiIcon icon={UserIcon} size={14} />
+          ) : (
+            <MemberAvatar
+              member={
+                option.member ?? {
+                  displayName: option.label,
+                  harnessId: "codex",
+                }
+              }
+              size={14}
+            />
+          ),
         label: option.label,
-      })),
-    ],
-    [availableSenderOptions, t],
+      });
+    }
+    return entries;
+  }, [availableSenderOptions, t]);
+
+  const senderMenuSelectedIds = useMemo(
+    () => (effectiveSenderIds.size === 0 ? [ALL_SENDERS_MENU_ID] : Array.from(effectiveSenderIds)),
+    [effectiveSenderIds],
   );
+
+  const selectedSenderNames = useMemo(
+    () => formatSelectedSenderLabels(availableSenderOptions, effectiveSenderIds, "、"),
+    [availableSenderOptions, effectiveSenderIds],
+  );
+
+  const senderButtonLabel = useMemo(() => {
+    if (effectiveSenderIds.size === 0) return t("find.allSenders");
+    if (effectiveSenderIds.size === 1) return selectedSenderNames;
+    return t("find.selectedSendersCount", { count: String(effectiveSenderIds.size) });
+  }, [effectiveSenderIds.size, selectedSenderNames, t]);
+
+  const handleSelectSenderMenuItem = useCallback((id: string) => {
+    if (id === ALL_SENDERS_MENU_ID) {
+      setSenderFilterIds(EMPTY_SENDER_FILTER);
+      setSenderMenuOpen(false);
+      setActiveIndex(-1);
+      return;
+    }
+    setSenderFilterIds((prev) => toggleSenderFilter(prev, id));
+    setActiveIndex(-1);
+  }, []);
 
   const foldedQuery = useMemo(() => foldGroupFindQuery(query), [query]);
 
   const hits = useMemo<readonly GroupFindHit[]>(() => {
     if (!open || foldedQuery.length === 0) return [];
-    return collectGroupMessageMatches(messages, foldedQuery, effectiveSenderId);
-  }, [open, messages, foldedQuery, effectiveSenderId]);
+    return collectGroupMessageMatches(messages, foldedQuery, effectiveSenderIds);
+  }, [open, messages, foldedQuery, effectiveSenderIds]);
 
   const matchedSeqSet = useMemo(() => {
     const set = new Set<number>();
@@ -126,6 +192,7 @@ export function GroupFindBar({
     jumpSeqRef.current += 1;
     clearGroupFindHighlights();
     openRef.current = false;
+    setSenderMenuOpen(false);
     setOpen(false);
     const prevFocus = restoreFocusRef.current;
     restoreFocusRef.current = null;
@@ -139,9 +206,10 @@ export function GroupFindBar({
     jumpSeqRef.current += 1;
     clearGroupFindHighlights();
     openRef.current = false;
+    setSenderMenuOpen(false);
     setOpen(false);
     setQuery("");
-    setSenderFilterId("");
+    setSenderFilterIds(EMPTY_SENDER_FILTER);
     setActiveIndex(-1);
   }, [roomId]);
 
@@ -384,19 +452,33 @@ export function GroupFindBar({
 
       {availableSenderOptions.length > 0 && (
         <div className={css.senderSelectWrap}>
-          <SelectField<string>
-            size="sm"
-            portal
+          <Menu
+            open={senderMenuOpen}
+            onClose={() => setSenderMenuOpen(false)}
             align="end"
-            value={effectiveSenderId}
-            options={senderSelectOptions}
-            ariaLabel={t("find.senderFilterAria")}
-            menuLabel={t("find.senderFilterAria")}
-            className={css.senderSelect}
-            onChange={(next) => {
-              setSenderFilterId(next);
-              setActiveIndex(-1);
-            }}
+            portal
+            items={senderMenuItems}
+            selectedIds={senderMenuSelectedIds}
+            onSelect={handleSelectSenderMenuItem}
+            anchor={
+              <button
+                type="button"
+                className={clsx(
+                  css.senderTrigger,
+                  effectiveSenderIds.size > 0 && css.senderTriggerActive,
+                )}
+                aria-label={t("find.senderFilterAria")}
+                aria-haspopup="menu"
+                aria-expanded={senderMenuOpen}
+                title={
+                  selectedSenderNames !== "" ? selectedSenderNames : t("find.senderFilterAria")
+                }
+                onClick={() => setSenderMenuOpen((prev) => !prev)}
+              >
+                <span className={css.senderTriggerLabel}>{senderButtonLabel}</span>
+                <IconChevronDownOutlineRegular size={12} className={css.senderTriggerChevron} />
+              </button>
+            }
           />
         </div>
       )}

@@ -13,6 +13,7 @@
       "types": "./src/client/index.ts",
       "default": "./lib/client.js"
     },
+    "./image-preview": "./src/client/image/DocumentImagePreview.tsx",
     "./src/*": "./src/*",
     "./package.json": "./package.json"
   },

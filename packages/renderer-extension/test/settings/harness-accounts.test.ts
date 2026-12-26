@@ -274,4 +274,22 @@ describe("Harness Account silent re-read", () => {
     expect(rows(accounts)).toEqual(["pi:cached", "sample-agent:cached"]);
     expect(accounts.refreshing).toBe(false);
   });
+
+  it("drops cached rows for one harness on clearHarness and ignores earlier in-flight probes for it", async () => {
+    const host = fakeHost(true);
+    const { accounts } = mount(host);
+    await accounts.refresh();
+    expect(rows(accounts)).toEqual(["pi:cached", "sample-agent:cached"]);
+
+    const pendingInspect = host.hold("inspect");
+    const refreshing = accounts.refresh(true);
+    await settle();
+
+    accounts.clearHarness("pi" as never);
+    expect(rows(accounts)).toEqual(["sample-agent:cached"]);
+
+    host.release(pendingInspect, "stale");
+    await refreshing;
+    expect(rows(accounts)).toEqual(["sample-agent:stale"]);
+  });
 });

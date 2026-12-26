@@ -100,6 +100,7 @@ import {
 import {
   GroupLiveObserver,
   inspectSessionLatestTurn,
+  sameLiveTargetList,
   type GroupLiveObserverTarget,
   type GroupLiveStopToken,
 } from "./live-observer.ts";
@@ -176,32 +177,6 @@ export type GroupChatPageProps = GroupChatPageFace &
 const noopUnsubscribe = (): void => {};
 const STOP_PENDING_TIMEOUT_MS = 8_000;
 const EMPTY_MESSAGES: readonly GroupMessage[] = [];
-
-function sameLiveTarget(a: GroupLiveObserverTarget, b: GroupLiveObserverTarget): boolean {
-  return (
-    a.status === b.status &&
-    a.pendingKind === b.pendingKind &&
-    a.member.memberId === b.member.memberId &&
-    a.member.threadId === b.member.threadId &&
-    a.member.displayName === b.member.displayName &&
-    a.member.harnessId === b.member.harnessId &&
-    a.member.roleSlug === b.member.roleSlug &&
-    a.member.roleSnapshot?.name === b.member.roleSnapshot?.name &&
-    a.member.roleSnapshot?.accentColor === b.member.roleSnapshot?.accentColor &&
-    JSON.stringify(a.member.roleSnapshot?.avatar) === JSON.stringify(b.member.roleSnapshot?.avatar)
-  );
-}
-
-function sameLiveTargetList(
-  prev: readonly GroupLiveObserverTarget[],
-  next: readonly GroupLiveObserverTarget[],
-): boolean {
-  if (prev.length !== next.length) return false;
-  for (let i = 0; i < prev.length; i += 1) {
-    if (!sameLiveTarget(prev[i]!, next[i]!)) return false;
-  }
-  return true;
-}
 
 function sameStringMap(
   prev: ReadonlyMap<string, string>,

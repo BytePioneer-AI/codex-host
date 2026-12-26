@@ -5265,12 +5265,13 @@ describe("Relay v2 Add Computer minimal UI state machine", () => {
       const app = new ShellApp({ WebSocketImpl: InertWs });
       const bridge = globalThis.__CODEXHOST_RELAY_V2__;
 
-      // 1) Empty state (0 hosts) lands directly on pairing screen without back link.
+      // 1) Empty state (0 hosts, unsigned-in) lands on iOS-aligned onboarding gate without back link.
       app.render();
       assert.match(fakeRoot.innerHTML, /\/cove-otter-day\.webp/);
       assert.match(fakeRoot.innerHTML, /\/cove-otter-night\.webp/);
       assert.doesNotMatch(fakeRoot.innerHTML, /class="back-row"/);
-      assert.match(fakeRoot.innerHTML, /name="paste"/);
+      assert.match(fakeRoot.innerHTML, /data-action="acct-start-login"/);
+      assert.match(fakeRoot.innerHTML, /data-action="continue-without-account"/);
       assert.match(fakeRoot.innerHTML, /id="sync-hub"/);
 
       // 2) Ephemeral session leaves ZERO localStorage writes across connect, ready (auto-hostname), updateCurrentHostKey, and signOut.
@@ -5441,12 +5442,13 @@ describe("Relay v2 Add Computer minimal UI state machine", () => {
         true,
       );
 
-      // Clear all saved hosts wipes localStorage and transitions directly back to Empty State.
+      // Clear all saved hosts wipes localStorage and transitions directly back to Empty State (onboarding).
       app.clearAllSavedHosts();
       app.render();
       assert.deepEqual(JSON.parse(store.get("codexhost.relayV2.hosts.v1")), []);
       assert.equal(store.get("codexhost.relayV2.activeHost.v1"), undefined);
-      assert.match(fakeRoot.innerHTML, /name="paste"/);
+      assert.match(fakeRoot.innerHTML, /data-action="acct-start-login"/);
+      assert.match(fakeRoot.innerHTML, /data-action="continue-without-account"/);
       assert.doesNotMatch(fakeRoot.innerHTML, /class="back-row"/);
 
       // clearAllHosts export works cleanly too.

@@ -152,6 +152,18 @@
     -webkit-backdrop-filter: blur(14px);
     backdrop-filter: blur(14px);
   }
+
+  /* Suspend composer backdrop blur while the phone stage translates/scales so
+     WebKit avoids per-frame offscreen blur re-sampling inside the rounded clip. */
+  :global([data-phone-stage-active]) .root:not(.hero) .card::before {
+    background: color-mix(
+      in srgb,
+      var(--composer-surface, var(--dsw-specific-input-major)) 94%,
+      transparent
+    );
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
 }
 
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
@@ -303,7 +315,8 @@
   border-radius: 50%;
   corner-shape: round;
   background: var(--dsw-alias-state-business-primary);
-  animation: input-pending 1s ease-in-out infinite alternate;
+  animation: input-pending 1s steps(6, end) infinite alternate;
+  animation-play-state: var(--dsh-anim-play-state, running);
 }
 
 @keyframes input-pending {

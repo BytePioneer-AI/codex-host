@@ -102,7 +102,7 @@ import {
   startWithDelegationWorktree,
 } from "./delegation-worktree.js";
 import { resolvePathComparison, resolvePathComparisonKey } from "./delegation-worktree-paths.js";
-import { packGroupContextWithImages, type GroupMemberActivity } from "./group-context-packer.js";
+import type { GroupMemberActivity } from "./group-context-packer.js";
 import { GroupRoomLocks } from "./group-room-locks.js";
 import {
   ThreadBindingLock,
@@ -169,6 +169,7 @@ import {
   type ProjectlessWorkspace,
 } from "./projectless-workspace.js";
 import { roleSnapshot } from "./role-threads.js";
+import { packGroupContextWithSidebarBrowserPrompt } from "./sidebar-browser-prompt.js";
 
 export type GroupRoomStore = Pick<
   MappingStore,
@@ -4392,20 +4393,19 @@ export class GroupRoomHost {
         const compactedToken = this.#compactedRoomThreads.get(compactionKey) ?? 0;
         const compacted = compactedToken > 0;
         const memoryUnavailable = memoryContent === undefined;
-        const includeMemory =
-          !memoryUnavailable &&
-          (compacted ||
-            activeMember.lastRosterVersion === 0 ||
-            activeMember.lastMemoryVersion !== activeRoom.memoryVersion);
-        const packed = packGroupContextWithImages(activeRoom, activeMember, messages, {
-          ...(memoryContent !== undefined
-            ? { memory: { version: activeRoom.memoryVersion, content: memoryContent } }
-            : {}),
-          includeMemory,
-          forceRules: compacted,
-          activities: this.#roomActivities(activeRoom),
-          ...(supersededBySelfSeq !== undefined ? { supersededBySelfSeq } : {}),
-        });
+        const packed = await packGroupContextWithSidebarBrowserPrompt(
+          this,
+          activeRoom,
+          activeMember,
+          messages,
+          {
+            memoryContent,
+            compacted,
+            activities: this.#roomActivities(activeRoom),
+            supersededBySelfSeq,
+            hostOptions: this.options,
+          },
+        );
         const needsMetadataSync = compacted || activeMember.lastRosterVersion === 0;
         if (packed.unreadMessageCount === 0 && !needsMetadataSync) {
           wakes.delete(key);

@@ -97,10 +97,12 @@ export function withInjectedText(
     Pick<StoredThreadRecordV1, "pendingInjectedText" | "releasedInjectedTexts"> | null | undefined,
   text: string,
   hideInput = false,
+  extraPrefixes: readonly string[] = [],
 ): InjectedTurnText {
   const pending = held?.pendingInjectedText ?? [];
   const released = held?.releasedInjectedTexts ?? 0;
-  const heldPrefix = pending.length ? `${pending.join("\n\n")}\n\n` : "";
+  const allPrefixes = extraPrefixes.length ? [...pending, ...extraPrefixes] : pending;
+  const heldPrefix = allPrefixes.length ? `${allPrefixes.join("\n\n")}\n\n` : "";
   const attachmentContext = splitAttachmentContext(text);
   // A request heading at the very end has no newline for the held text to follow. Supply one so
   // the heading still closes the attachment context, and include it in the prefix so replay

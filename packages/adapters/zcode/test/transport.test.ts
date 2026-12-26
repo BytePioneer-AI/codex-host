@@ -586,6 +586,57 @@ return reply(snapshot);}reply(null);`);
     }
   });
 
+  it.each([
+    { code: -32603, message: "project.session-lineage-invalid", kind: "sessionNotFound" },
+    { code: -32603, message: "project.session-lineage-changed", kind: "nativeFailure" },
+    { code: -32004, message: "Session not found", kind: "sessionNotFound" },
+  ])(
+    "classifies JSON-RPC error $code ($message) as $kind without exposing the native message",
+    async ({ code, message, kind }) => {
+      const { options } = await fixture(`send({id,error:${JSON.stringify({ code, message })}})`);
+      const transport = await started(options());
+      try {
+        await expect(transport.request("resumeSession", { sessionId: "s" })).rejects.toMatchObject({
+          code: kind,
+          message: `ZCode rejected the operation (${code})`,
+        });
+      } finally {
+        await transport.close();
+      }
+    },
+  );
+
+  it("reports a resume rejected for an unpersisted deferred draft as sessionNotFound", async () => {
+    const { root, options, appDir } = await fixture(
+      `if(method==='session/resume')send({id,error:{code:-32603,message:'project.session-lineage-invalid'}});else reply(null)`,
+    );
+    const adapter = new ZcodeAdapter({ environment: options().environment, app: appDir });
+    try {
+      expect(
+        await adapter.open({
+          kind: "resume",
+          cwd: root,
+          environment: options().environment,
+          nativeRef: {
+            harnessId: "zcode",
+            formatVersion: 1,
+            nativeSessionId: "sess_unpersisted",
+            locator: { backend: "local-service", cwd: root },
+          },
+        }),
+      ).toEqual({
+        ok: false,
+        error: {
+          code: "sessionNotFound",
+          message: "ZCode rejected the operation (-32603)",
+          retryable: false,
+        },
+      });
+    } finally {
+      await adapter.close();
+    }
+  });
+
   describe("Start Plan request headers", () => {
     const headerRequest = `reply(await ask('interaction/requestProviderRuntimeHeaders',{requestId:'h1',sessionId:'s',workspace:{workspacePath:'/w',workspaceKey:'/w'},modelSelection:{providerId:'p',modelId:'m'},providerId:'p',accountAccess:{mode:params.sessionId},reason:'model-request'}))`;
     const verifier = (headers = { "X-Aliyun-Captcha-Verify-Param": "proof" }) => {

@@ -12,7 +12,8 @@ import { request as httpsRequest } from "node:https";
 import { isIP } from "node:net";
 import type { ChHostClient } from "./ch-host-client.ts";
 import type { AccessTokenStore } from "./access-tokens.ts";
-import { ChPushNotifications } from "./ch-push-notifications.ts";
+import { ChPushNotifications, type ChNotificationMeta } from "./ch-push-notifications.ts";
+import { ShellNotificationStream } from "./shell-notification-stream.ts";
 import { remoteGroupRoomId } from "./groups.ts";
 import { PushNotifier, type PushMessage } from "./push.ts";
 import { remoteSessionId } from "./remote-sessions.ts";
@@ -755,6 +756,7 @@ export interface WebNotificationStack {
   readonly push: PushNotifier;
   readonly apns: ApnsPushNotifier;
   readonly liveActivity: ApnsLiveActivityTracker | undefined;
+  readonly shellStream: ShellNotificationStream;
   watchPeer(hostId: string, realtime: NonNullable<ChHostClient["realtime"]>): { close(): void };
   register(rpc: RpcRegistry): void;
   close(): void;
@@ -802,9 +804,11 @@ export function createWebNotificationStack(options: {
   gatewayAuthToken?: string | undefined;
   gatewayAuthOrigin?: string | undefined;
   fetchImpl?: typeof fetch | undefined;
+  shellStream?: ShellNotificationStream | undefined;
 }): WebNotificationStack {
   const { data, events, realtime, accessTokens, localCredential, hostId, hostName } = options;
   const push = new PushNotifier(data);
+  const shellStream = options.shellStream ?? new ShellNotificationStream();
   const isOwnerValid =
     accessTokens === undefined
       ? undefined
@@ -827,12 +831,14 @@ export function createWebNotificationStack(options: {
     accessTokens.onRevoked((id) => {
       push.dropOwner(id);
       apns.dropOwner(id);
+      shellStream.revokeCredential(id);
     });
   }
-  const onNotification = (message: PushMessage): void => {
-    events.emit("codexhost/notification", message);
+  const onNotification = (message: PushMessage, meta: ChNotificationMeta): void => {
+    events.emit("codexhost/notification", { ...message, eventId: meta.eventId });
+    shellStream.publish(meta.eventId, message);
   };
-  const hasListeners = (): boolean => events.clientCount > 0;
+  const hasListeners = (): boolean => events.clientCount > 0 || shellStream.hasDemand;
   const liveActivity = realtime ? new ApnsLiveActivityTracker(realtime, apns) : undefined;
   const localNotifications = realtime
     ? new ChPushNotifications(realtime, push, {
@@ -846,6 +852,7 @@ export function createWebNotificationStack(options: {
     push,
     apns,
     liveActivity,
+    shellStream,
     watchPeer: (peerHostId, peerRealtime) =>
       new ChPushNotifications(peerRealtime, push, {
         apns,
@@ -861,6 +868,7 @@ export function createWebNotificationStack(options: {
     close: () => {
       localNotifications?.close();
       liveActivity?.close();
+      shellStream.close();
     },
   };
 }

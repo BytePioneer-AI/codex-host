@@ -3,6 +3,7 @@ import Foundation
 
 public enum AccountServiceConstants {
     public static let defaultBaseURL = "https://account.chost.dev"
+    public static let defaultRelayBaseURL = "https://ws.chost.dev"
     public static let accountManageURL = "https://chost.dev/account"
     public static let clientKind = "ios"
 }
@@ -64,17 +65,20 @@ public struct AccountUser: Codable, Equatable, Hashable, Sendable {
 public struct AccountCredentials: Codable, Equatable, Sendable {
     public let accessToken: String
     public let refreshToken: String
+    public let relayToken: String?
     public let user: AccountUser
     public let mobileDeviceId: String
 
     public init(
         accessToken: String,
         refreshToken: String,
+        relayToken: String? = nil,
         user: AccountUser,
         mobileDeviceId: String
     ) {
         self.accessToken = accessToken
         self.refreshToken = refreshToken
+        self.relayToken = relayToken
         self.user = user
         self.mobileDeviceId = mobileDeviceId
     }
@@ -121,17 +125,20 @@ public struct DeviceCodePollResponse: Codable, Equatable, Sendable {
     public let status: DeviceCodePollStatus
     public let accessToken: String?
     public let refreshToken: String?
+    public let relayToken: String?
     public let user: AccountUser?
 
     public init(
         status: DeviceCodePollStatus,
         accessToken: String? = nil,
         refreshToken: String? = nil,
+        relayToken: String? = nil,
         user: AccountUser? = nil
     ) {
         self.status = status
         self.accessToken = accessToken
         self.refreshToken = refreshToken
+        self.relayToken = relayToken
         self.user = user
     }
 }
@@ -139,16 +146,131 @@ public struct DeviceCodePollResponse: Codable, Equatable, Sendable {
 public struct AuthRefreshResponse: Codable, Equatable, Sendable {
     public let accessToken: String
     public let refreshToken: String
+    public let relayToken: String?
     public let user: AccountUser?
 
     public init(
         accessToken: String,
         refreshToken: String,
+        relayToken: String? = nil,
         user: AccountUser? = nil
     ) {
         self.accessToken = accessToken
         self.refreshToken = refreshToken
+        self.relayToken = relayToken
         self.user = user
+    }
+}
+
+public struct RelayTokenResponse: Codable, Equatable, Sendable {
+    public let relayToken: String
+    public let expiresAt: Int64?
+
+    public init(relayToken: String, expiresAt: Int64? = nil) {
+        self.relayToken = relayToken
+        self.expiresAt = expiresAt
+    }
+}
+
+public struct RelayOnlineHost: Codable, Equatable, Hashable, Sendable {
+    public let hostId: String
+    public let deviceId: String?
+    public let name: String?
+    public let platform: String?
+    public let appVersion: String?
+    public let primaryRelayUrl: String?
+    public let shareFingerprint: String?
+    public let shareable: Bool
+    public let supportsAccountPair: Bool
+    public let online: Bool
+    public let connectedAt: Int64
+
+    enum CodingKeys: String, CodingKey {
+        case hostId
+        case deviceId
+        case name
+        case platform
+        case appVersion
+        case primaryRelayUrl
+        case shareFingerprint
+        case shareable
+        case supportsAccountPair
+        case online
+        case connectedAt
+    }
+
+    public init(
+        hostId: String,
+        deviceId: String? = nil,
+        name: String? = nil,
+        platform: String? = nil,
+        appVersion: String? = nil,
+        primaryRelayUrl: String? = nil,
+        shareFingerprint: String? = nil,
+        shareable: Bool = true,
+        supportsAccountPair: Bool = false,
+        online: Bool = true,
+        connectedAt: Int64 = 0
+    ) {
+        self.hostId = hostId
+        self.deviceId = deviceId
+        self.name = name
+        self.platform = platform
+        self.appVersion = appVersion
+        self.primaryRelayUrl = primaryRelayUrl
+        self.shareFingerprint = shareFingerprint
+        self.shareable = shareable
+        self.supportsAccountPair = supportsAccountPair
+        self.online = online
+        self.connectedAt = connectedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        hostId = try container.decode(String.self, forKey: .hostId)
+        deviceId = try container.decodeIfPresent(String.self, forKey: .deviceId)
+        name = try container.decodeIfPresent(String.self, forKey: .name)
+        platform = try container.decodeIfPresent(String.self, forKey: .platform)
+        appVersion = try container.decodeIfPresent(String.self, forKey: .appVersion)
+        primaryRelayUrl = try container.decodeIfPresent(String.self, forKey: .primaryRelayUrl)
+        shareFingerprint = try container.decodeIfPresent(String.self, forKey: .shareFingerprint)
+        shareable = try container.decodeIfPresent(Bool.self, forKey: .shareable) ?? true
+        supportsAccountPair = try container.decodeIfPresent(Bool.self, forKey: .supportsAccountPair) ?? false
+        online = try container.decodeIfPresent(Bool.self, forKey: .online) ?? true
+        connectedAt = try container.decodeIfPresent(Int64.self, forKey: .connectedAt) ?? 0
+    }
+}
+
+public struct RelayAccountHostsResponse: Codable, Equatable, Sendable {
+    public let hosts: [RelayOnlineHost]
+
+    public init(hosts: [RelayOnlineHost]) {
+        self.hosts = hosts
+    }
+}
+
+public struct RelayAccountPairResponse: Codable, Equatable, Sendable {
+    public let ok: Bool
+    public let error: String?
+    public let code: String?
+    public let toDeviceId: String?
+    public let toPublicKey: String?
+    public let bToACiphertext: String?
+
+    public init(
+        ok: Bool,
+        error: String? = nil,
+        code: String? = nil,
+        toDeviceId: String? = nil,
+        toPublicKey: String? = nil,
+        bToACiphertext: String? = nil
+    ) {
+        self.ok = ok
+        self.error = error
+        self.code = code
+        self.toDeviceId = toDeviceId
+        self.toPublicKey = toPublicKey
+        self.bToACiphertext = bToACiphertext
     }
 }
 
@@ -166,6 +288,8 @@ public struct AccountDevice: Identifiable, Codable, Equatable, Hashable, Sendabl
     public let platform: String
     public let appVersion: String?
     public let relayHostId: String?
+    public let relayUrl: String?
+    public let supportsAccountPair: Bool
     public let shareable: Bool
     public let shareFingerprint: String?
     public let reachability: DeviceReachability?
@@ -178,6 +302,8 @@ public struct AccountDevice: Identifiable, Codable, Equatable, Hashable, Sendabl
         case platform
         case appVersion
         case relayHostId
+        case relayUrl
+        case supportsAccountPair
         case shareable
         case shareFingerprint
         case reachability
@@ -191,6 +317,8 @@ public struct AccountDevice: Identifiable, Codable, Equatable, Hashable, Sendabl
         platform: String,
         appVersion: String? = nil,
         relayHostId: String? = nil,
+        relayUrl: String? = nil,
+        supportsAccountPair: Bool = false,
         shareable: Bool = false,
         shareFingerprint: String? = nil,
         reachability: DeviceReachability? = nil,
@@ -202,6 +330,8 @@ public struct AccountDevice: Identifiable, Codable, Equatable, Hashable, Sendabl
         self.platform = platform
         self.appVersion = appVersion
         self.relayHostId = relayHostId
+        self.relayUrl = relayUrl
+        self.supportsAccountPair = supportsAccountPair
         self.shareable = shareable
         self.shareFingerprint = shareFingerprint
         self.reachability = reachability
@@ -216,6 +346,8 @@ public struct AccountDevice: Identifiable, Codable, Equatable, Hashable, Sendabl
         platform = try container.decode(String.self, forKey: .platform)
         appVersion = try container.decodeIfPresent(String.self, forKey: .appVersion)
         relayHostId = try container.decodeIfPresent(String.self, forKey: .relayHostId)
+        relayUrl = try container.decodeIfPresent(String.self, forKey: .relayUrl)
+        supportsAccountPair = try container.decodeIfPresent(Bool.self, forKey: .supportsAccountPair) ?? false
         shareable = try container.decodeIfPresent(Bool.self, forKey: .shareable) ?? false
         shareFingerprint = try container.decodeIfPresent(String.self, forKey: .shareFingerprint)
         reachability = try container.decodeIfPresent(DeviceReachability.self, forKey: .reachability)
@@ -278,6 +410,82 @@ public struct AccountDevicesResponse: Codable, Equatable, Sendable {
 
     public init(devices: [AccountDevice]) {
         self.devices = devices
+    }
+}
+
+public enum AccountDeviceRelayMerger {
+    public static func merge(
+        directoryDevices: [AccountDevice],
+        relayHosts: [RelayOnlineHost]?,
+        defaultRelayBaseURL: String = AccountServiceConstants.defaultRelayBaseURL
+    ) -> [AccountDevice] {
+        guard let relayHosts else { return directoryDevices }
+        let normalizedDefaultRelay = defaultRelayBaseURL.hasSuffix("/")
+            ? String(defaultRelayBaseURL.dropLast())
+            : defaultRelayBaseURL
+
+        var result = directoryDevices
+        var matchedIndices = Set<Int>()
+
+        for host in relayHosts {
+            let hostId = host.hostId.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !hostId.isEmpty else { continue }
+            let hostDeviceId = host.deviceId?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+            let hostRelayURL = host.primaryRelayUrl?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+                .map { $0.hasSuffix("/") ? String($0.dropLast()) : $0 }
+                ?? normalizedDefaultRelay
+
+            let matchIdx = result.indices.first { idx in
+                if matchedIndices.contains(idx) { return false }
+                let existing = result[idx]
+                if let hostDeviceId, existing.deviceId == hostDeviceId { return true }
+                if let existingHostId = existing.relayHostId?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   existingHostId.caseInsensitiveCompare(hostId) == .orderedSame {
+                    return true
+                }
+                return false
+            }
+
+            if let idx = matchIdx {
+                matchedIndices.insert(idx)
+                let existing = result[idx]
+                result[idx] = AccountDevice(
+                    deviceId: existing.deviceId,
+                    name: host.name?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty ?? existing.name,
+                    platform: host.platform?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty ?? existing.platform,
+                    appVersion: host.appVersion?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty ?? existing.appVersion,
+                    relayHostId: hostId,
+                    relayUrl: hostRelayURL,
+                    supportsAccountPair: host.supportsAccountPair,
+                    shareable: host.shareable,
+                    shareFingerprint: host.shareFingerprint?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty ?? existing.shareFingerprint,
+                    reachability: .global,
+                    online: true,
+                    lastSeenAt: max(existing.lastSeenAt, host.connectedAt)
+                )
+            } else {
+                let synthId = hostDeviceId ?? hostId
+                let fallbackName = String(hostId.prefix(12))
+                result.append(
+                    AccountDevice(
+                        deviceId: synthId,
+                        name: host.name?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty ?? fallbackName,
+                        platform: host.platform?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty ?? "unknown",
+                        appVersion: host.appVersion?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty,
+                        relayHostId: hostId,
+                        relayUrl: hostRelayURL,
+                        supportsAccountPair: host.supportsAccountPair,
+                        shareable: host.shareable,
+                        shareFingerprint: host.shareFingerprint?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty,
+                        reachability: .global,
+                        online: true,
+                        lastSeenAt: host.connectedAt > 0 ? host.connectedAt : Int64(Date().timeIntervalSince1970 * 1000)
+                    )
+                )
+            }
+        }
+
+        return result
     }
 }
 

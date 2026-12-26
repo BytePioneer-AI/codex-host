@@ -1,11 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  DEFAULT_FOOTPRINT_JUMP_THRESHOLD_KIB,
   MemoryDiagnosticsSampler,
   buildMemoryDiagnosticSnapshot,
   classifyProcessMetric,
   normalizeRendererMemorySample,
   type AppMetricLike,
+  type MemoryDiagnosticHibernateContext,
+  type MemoryDiagnosticWindowState,
+  type MemoryFootprintJumpEvent,
   type WindowPidInventory,
 } from "../../src/main/core/memory-diagnostics.js";
 import { APP_ORIGIN, LOADING_PATH, ONBOARDING_PATH } from "../../src/main/core/security.js";
@@ -262,6 +266,174 @@ describe("memory-diagnostics process attribution and platform metrics", () => {
     expect(sampler.isRunning()).toBe(false);
     expect(sampler.sampleNow()).toBeNull();
   });
+
+  it("records window/hibernate context, skips occluded/hidden ticks until idleIntervalMs, triggers footprint-jump independently, and logs hibernate-destroyed", () => {
+    let nowMs = 2_000_000;
+    let windowState: MemoryDiagnosticWindowState = "focused";
+    let hibernateContext: MemoryDiagnosticHibernateContext | null = {
+      state: "armed",
+      blockers: [
+        "active-downloads",
+        "memory-draft",
+        "active-downloads", // duplicate
+        "https://secret.example/chat?token=abc",
+        "/Users/alice/private/file.txt",
+        ...Array.from({ length: 20 }, (_, i) => `blocker-${String(i)}`),
+      ],
+    };
+    let intervalFn: (() => void) | null = null;
+    const snapshots: ReturnType<MemoryDiagnosticsSampler["getSnapshots"]>[number][] = [];
+    const jumpEvents: MemoryFootprintJumpEvent[] = [];
+
+    const sampler = new MemoryDiagnosticsSampler({
+      getAppMetrics: () => [
+        {
+          pid: 4001,
+          type: "Tab",
+          memory: { workingSetSize: 220_000, peakWorkingSetSize: 240_000 },
+        },
+      ],
+      collectWindowPids: () => ({
+        mainPid: 4001,
+        sessionPids: [],
+        previewPids: [],
+        extensionPids: [],
+        sidebarPids: [],
+      }),
+      hasActiveWindows: () => true,
+      isStopping: () => false,
+      getWindowState: () => windowState,
+      getHibernateContext: () => hibernateContext,
+      onSnapshot: (snap) => snapshots.push(snap),
+      onFootprintJump: (event) => jumpEvents.push(event),
+      intervalMs: 120_000,
+      maxSnapshots: 4,
+      platform: "darwin",
+      now: () => nowMs,
+      timers: {
+        setInterval: (fn) => {
+          intervalFn = fn;
+          return 99 as unknown as ReturnType<typeof setInterval>;
+        },
+        clearInterval: () => {
+          intervalFn = null;
+        },
+      },
+    });
+
+    sampler.syncActiveState();
+    // Initial focused tick captures context, sanitized blockers capped at 16, and default eventReason.
+    intervalFn!();
+    expect(snapshots).toHaveLength(1);
+    expect(snapshots[0]!.eventReason).toBe("interval");
+    expect(snapshots[0]!.windowState).toBe("focused");
+    expect(snapshots[0]!.hibernateState).toBe("armed");
+    expect(snapshots[0]!.hibernateBlockers).toHaveLength(16);
+    expect(snapshots[0]!.hibernateBlockers).toContain("active-downloads");
+    expect(snapshots[0]!.hibernateBlockers).toContain("memory-draft");
+    expect(snapshots[0]!.hibernateBlockers?.some((b) => b.includes("token="))).toBe(false);
+    expect(snapshots[0]!.hibernateBlockers?.some((b) => b.includes("/Users/alice"))).toBe(false);
+
+    // Occluded/hidden skips ticks until idleIntervalMs (default 5 * 120s = 600s).
+    windowState = "occluded";
+    for (let i = 1; i <= 4; i += 1) {
+      nowMs += 120_000;
+      intervalFn!();
+      expect(snapshots).toHaveLength(1);
+    }
+    // At 600s elapsed, one idle-cadence snapshot is taken.
+    nowMs += 120_000;
+    intervalFn!();
+    expect(snapshots).toHaveLength(2);
+    expect(snapshots[1]!.windowState).toBe("occluded");
+
+    // Returning to hidden skips again, then restoring to focused immediately resumes on syncActiveState.
+    windowState = "hidden";
+    nowMs += 120_000;
+    intervalFn!();
+    expect(snapshots).toHaveLength(2);
+    windowState = "focused";
+    sampler.syncActiveState();
+    expect(snapshots).toHaveLength(3);
+    expect(snapshots[2]!.windowState).toBe("focused");
+
+    // Baseline renderer sample with optional jsHeapUsedKiB.
+    nowMs += 1_000;
+    const baseSample = sampler.recordRendererMemorySample(
+      { private: 200_000, shared: 10_000, jsHeapUsedKiB: 48_123 },
+      4001,
+    );
+    expect(baseSample).toMatchObject({
+      pid: 4001,
+      privateFootprintKiB: 200_000,
+      jsHeapUsedKiB: 48_123,
+    });
+
+    // Jump >= 128 MiB arrives within 30s (< 0.8 * 120s): accepted via independent jump channel!
+    nowMs += 30_000;
+    const jumpSample = sampler.recordRendererMemorySample(
+      { private: 200_000 + DEFAULT_FOOTPRINT_JUMP_THRESHOLD_KIB, jsHeapUsedKiB: 160_000 },
+      4001,
+    );
+    expect(jumpSample).not.toBeNull();
+    expect(jumpEvents).toHaveLength(1);
+    expect(jumpEvents[0]).toMatchObject({
+      timestampMs: nowMs,
+      previousKiB: 200_000,
+      currentKiB: 200_000 + DEFAULT_FOOTPRINT_JUMP_THRESHOLD_KIB,
+      deltaKiB: DEFAULT_FOOTPRINT_JUMP_THRESHOLD_KIB,
+    });
+    expect(jumpEvents[0]!.snapshot.eventReason).toBe("footprint-jump");
+    expect(jumpEvents[0]!.snapshot.mainRendererPrivateFootprint).toEqual(jumpSample);
+
+    // Another huge jump 20s later is suppressed by 60s jump cooldown (prevents spam).
+    nowMs += 20_000;
+    expect(
+      sampler.recordRendererMemorySample(
+        { private: 200_000 + DEFAULT_FOOTPRINT_JUMP_THRESHOLD_KIB * 3 },
+        4001,
+      ),
+    ).toBeNull();
+    expect(jumpEvents).toHaveLength(1);
+
+    // Next normal periodic sample at 120s after baseline (only 70s after the jump) is NOT disrupted by minAcceptGapMs.
+    nowMs += 70_000;
+    const nextPeriodic = sampler.recordRendererMemorySample({ private: 340_000 }, 4001);
+    expect(nextPeriodic).not.toBeNull();
+    expect(jumpEvents).toHaveLength(1);
+
+    // PID change across renderer restart does not emit a false footprint jump.
+    nowMs += 120_000;
+    expect(sampler.recordRendererMemorySample({ private: 600_000 }, 5555)).not.toBeNull();
+    expect(jumpEvents).toHaveLength(1);
+
+    // recordHibernateDestroyed appends hibernate-destroyed snapshot and respects maxSnapshots ring buffer.
+    hibernateContext = { state: "hibernated", blockers: [] };
+    nowMs += 10_000;
+    const hibernatedSnap = sampler.recordHibernateDestroyed();
+    expect(hibernatedSnap).not.toBeNull();
+    expect(hibernatedSnap!.eventReason).toBe("hibernate-destroyed");
+    expect(hibernatedSnap!.windowState).toBe("hibernated");
+    expect(hibernatedSnap!.hibernateState).toBe("hibernated");
+    expect(sampler.getLatestSnapshot()).toEqual(hibernatedSnap);
+    expect(sampler.getSnapshots()).toHaveLength(4); // bounded by maxSnapshots: 4
+
+    // jsHeapUsedKiB normalization enforces non-negative finite 1 TiB bounds.
+    expect(normalizeRendererMemorySample({ private: 100, jsHeapUsedKiB: 256.4 })).toEqual({
+      privateFootprintKiB: 100,
+      jsHeapUsedKiB: 256,
+    });
+    expect(normalizeRendererMemorySample({ private: 100, jsHeapUsedKiB: -1 })).toEqual({
+      privateFootprintKiB: 100,
+    });
+    expect(
+      normalizeRendererMemorySample({ private: 100, jsHeapUsedKiB: 1_024 * 1_024 * 1_024 + 1 }),
+    ).toEqual({
+      privateFootprintKiB: 100,
+    });
+
+    sampler.dispose();
+  });
 });
 
 describe("preload narrow HOME_WEB_MAIN_ONLY memory sampling path", () => {
@@ -271,6 +443,7 @@ describe("preload narrow HOME_WEB_MAIN_ONLY memory sampling path", () => {
     options: {
       getProcessMemoryInfo?: () => Promise<{ private?: unknown; shared?: unknown }>;
       now?: () => number;
+      usedJSHeapSize?: unknown;
     } = {},
   ) {
     const parsed = new URL(url);
@@ -281,6 +454,9 @@ describe("preload narrow HOME_WEB_MAIN_ONLY memory sampling path", () => {
         host: parsed.host,
         pathname: parsed.pathname,
       },
+      ...(options.usedJSHeapSize !== undefined
+        ? { performance: { memory: { usedJSHeapSize: options.usedJSHeapSize } } }
+        : {}),
     };
     (targetWindow as { top: unknown }).top = targetWindow;
 
@@ -394,5 +570,41 @@ describe("preload narrow HOME_WEB_MAIN_ONLY memory sampling path", () => {
     await Promise.resolve();
     await Promise.resolve();
     expect(failing.invokeCalls).toHaveLength(0);
+  });
+
+  it("attaches numeric jsHeapUsedKiB when performance.memory.usedJSHeapSize is present and omits invalid values", async () => {
+    const withHeap = setupPreloadHarness(
+      "http://127.0.0.1:4400/",
+      {},
+      {
+        getProcessMemoryInfo: async () => ({ private: 262_144 }),
+        usedJSHeapSize: 48 * 1024 * 1024,
+      },
+    );
+    withHeap.emitIpc(IPC_MEMORY_DIAG_REQUEST);
+    await vi.waitFor(() => {
+      expect(withHeap.invokeCalls).toHaveLength(1);
+    });
+    expect(withHeap.invokeCalls[0]).toEqual({
+      channel: "codexhost:cmd:memory_diagnostic_report",
+      args: [{ sample: { private: 262_144, jsHeapUsedKiB: 49_152 } }],
+    });
+
+    const invalidHeap = setupPreloadHarness(
+      "http://127.0.0.1:4400/",
+      {},
+      {
+        getProcessMemoryInfo: async () => ({ private: 262_144 }),
+        usedJSHeapSize: Number.NaN,
+      },
+    );
+    invalidHeap.emitIpc(IPC_MEMORY_DIAG_REQUEST);
+    await vi.waitFor(() => {
+      expect(invalidHeap.invokeCalls).toHaveLength(1);
+    });
+    expect(invalidHeap.invokeCalls[0]).toEqual({
+      channel: "codexhost:cmd:memory_diagnostic_report",
+      args: [{ sample: { private: 262_144 } }],
+    });
   });
 });

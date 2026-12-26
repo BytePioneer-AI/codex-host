@@ -258,7 +258,7 @@
   color: color-mix(in srgb, var(--dsw-alias-label-primary) 40%, transparent);
 }
 
-/* Pure CSS cadencedShimmer: 1s light sweep every 3s (matches Codex Desktop wbOy). */
+/* Pure CSS cadencedShimmer: 1s stepped highlight pulse every 3s (2s rest). */
 .shimmer {
   position: relative;
   display: inline-block;
@@ -269,43 +269,24 @@
   content: attr(data-text);
   position: absolute;
   inset: 0;
-  color: color-mix(in srgb, var(--dsw-alias-label-primary) 92%, white);
+  color: var(--dsw-alias-label-primary);
   pointer-events: none;
-  mask-image: linear-gradient(
-    90deg,
-    transparent 0%,
-    #000 22%,
-    #000 30%,
-    transparent 52%,
-    transparent 100%
-  );
-  mask-size: 260% 100%;
-  mask-position: 125% 0;
-  -webkit-mask-image: linear-gradient(
-    90deg,
-    transparent 0%,
-    #000 22%,
-    #000 30%,
-    transparent 52%,
-    transparent 100%
-  );
-  -webkit-mask-size: 260% 100%;
-  -webkit-mask-position: 125% 0;
-  animation: subagent-cadenced-shimmer 3000ms steps(48, end) infinite;
+  user-select: none;
+  opacity: 0;
+  animation: subagent-cadenced-shimmer 3000ms steps(12, end) infinite;
+  animation-play-state: var(--dsh-anim-play-state, running);
 }
 
 @keyframes subagent-cadenced-shimmer {
   0% {
-    mask-position: 125% 0;
-    -webkit-mask-position: 125% 0;
+    opacity: 0;
   }
-  33.33% {
-    mask-position: -50% 0;
-    -webkit-mask-position: -50% 0;
+  16.67% {
+    opacity: 1;
   }
+  33.33%,
   100% {
-    mask-position: -50% 0;
-    -webkit-mask-position: -50% 0;
+    opacity: 0;
   }
 }
 
@@ -326,6 +307,13 @@
   .agentButton,
   .agentNameText {
     transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .shimmer::after {
+    animation: none;
+    display: none;
   }
 }
 

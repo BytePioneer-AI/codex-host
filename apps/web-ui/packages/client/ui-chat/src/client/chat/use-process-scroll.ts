@@ -39,6 +39,7 @@ export class ProcessScrollController {
   private lastLogicalTop: number | null = null;
   private lastRawTop: number | null = null;
   private lastFloor: number | null = null;
+  private skipNextDriftCompensation = false;
 
   initialize(position: "top" | "bottom"): void {
     this.initialPosition = position;
@@ -46,6 +47,12 @@ export class ProcessScrollController {
     this.lastLogicalTop = null;
     this.lastRawTop = null;
     this.lastFloor = null;
+    this.skipNextDriftCompensation = false;
+  }
+
+  /** Skip the next resize anti-drift adjustment so head-prepended nodes stay natively anchored in `column-reverse`. */
+  preserveAnchorOnNextResize(): void {
+    this.skipNextDriftCompensation = true;
   }
 
   reset(): void {
@@ -54,6 +61,7 @@ export class ProcessScrollController {
     this.lastLogicalTop = null;
     this.lastRawTop = null;
     this.lastFloor = null;
+    this.skipNextDriftCompensation = false;
   }
 
   sync(body: HTMLElement | null, cause: "resize" | "scroll"): ScrollEdges {
@@ -66,6 +74,7 @@ export class ProcessScrollController {
 
     if (cause === "scroll") {
       this.initialPosition = null;
+      this.skipNextDriftCompensation = false;
       this.pinnedToBottom = metrics.distanceFromBottom <= PIN_BOTTOM_THRESHOLD_PX;
       this.recordMetrics(metrics);
       return this.edgesFrom(metrics);
@@ -84,6 +93,14 @@ export class ProcessScrollController {
         this.initialPosition = null;
       } else {
         this.pinnedToBottom = false;
+      }
+      this.recordMetrics(metrics);
+      return this.edgesFrom(metrics);
+    }
+
+    if (this.skipNextDriftCompensation) {
+      if (this.lastFloor === null || metrics.floor > this.lastFloor + 0.5) {
+        this.skipNextDriftCompensation = false;
       }
       this.recordMetrics(metrics);
       return this.edgesFrom(metrics);
@@ -143,6 +160,7 @@ export function useProcessScroll(
   edges: ScrollEdges;
   events: Pick<DOMAttributes<HTMLDivElement>, "onScroll">;
   initialize: (position: "top" | "bottom") => void;
+  preserveAnchorOnNextResize: () => void;
 } {
   const [controller] = useState(() => new ProcessScrollController());
   const [edges, setEdges] = useState<ScrollEdges>(AT_REST);
@@ -153,6 +171,10 @@ export function useProcessScroll(
     },
     [controller],
   );
+
+  const preserveAnchorOnNextResize = useCallback(() => {
+    controller.preserveAnchorOnNextResize();
+  }, [controller]);
 
   const sync = useCallback(
     (cause: "resize" | "scroll") => {
@@ -197,5 +219,5 @@ export function useProcessScroll(
     };
   }, [bodyRef, contentRef, grouped, open, sync]);
 
-  return { edges, events, initialize };
+  return { edges, events, initialize, preserveAnchorOnNextResize };
 }

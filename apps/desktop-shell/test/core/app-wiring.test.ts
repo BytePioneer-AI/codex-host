@@ -259,6 +259,10 @@ const mockEnv = vi.hoisted(() => {
     permission: "granted" as const,
     mode: initialNotificationState.mode,
     badgeSupported: true,
+    soundSupported: true,
+    sound: "system" as const,
+    soundVolume: 70,
+    customSoundPath: null,
   }));
 
   const createNativeCapabilitiesMock = vi.fn(
@@ -313,6 +317,13 @@ const mockEnv = vi.hoisted(() => {
             initialNotificationState = { ...initialNotificationState, mode };
             return mode;
           }),
+          setSound: vi.fn(async () => ({
+            sound: "system" as const,
+            soundVolume: 70,
+            customSoundPath: null,
+          })),
+          previewSound: vi.fn(async () => false),
+          pickSoundFile: vi.fn(async () => null),
           setBadgeCount: vi.fn(async () => true),
           send: vi.fn(async () => true),
           openSettings: vi.fn(async () => {}),
@@ -1098,6 +1109,10 @@ describe("startDesktopShell / ShellApplication real wiring", () => {
       permission: "granted";
       mode: NotificationMode;
       badgeSupported: boolean;
+      soundSupported: boolean;
+      sound: "system";
+      soundVolume: number;
+      customSoundPath: null;
     }) => void;
     mockEnv.notificationGetStateSpy.mockImplementationOnce(
       () =>
@@ -1120,6 +1135,10 @@ describe("startDesktopShell / ShellApplication real wiring", () => {
       permission: "granted",
       mode: "banner",
       badgeSupported: true,
+      soundSupported: true,
+      sound: "system",
+      soundVolume: 70,
+      customSoundPath: null,
     });
 
     const application = await startPromise;

@@ -55,11 +55,15 @@ export const SHELL_IPC_COMMANDS = [
   "menu_bar_icon_set",
   "notification_get_state",
   "notification_open_settings",
+  "notification_pick_sound_file",
+  "notification_preview_sound",
   "notification_request_permission",
   "notification_send",
   "notification_set_badge_count",
   "notification_set_enabled",
   "notification_set_mode",
+  "notification_set_sound",
+  "notification_stream_handoff",
   "notification_take_click",
   "open_codex_desktop",
   "open_console",
@@ -85,6 +89,7 @@ export const SHELL_IPC_COMMANDS = [
   "window_close",
   "window_minimize",
   "window_open_session",
+  "window_set_media_activity",
   "window_set_memory_draft",
   "window_set_theme",
   "window_start_dragging",
@@ -186,6 +191,7 @@ export interface MenuBarIconStatePayload {
 
 export interface WindowVisibilityPayload {
   hidden: boolean;
+  focused: boolean;
   revision: number;
 }
 
@@ -196,21 +202,54 @@ export interface NotificationClickPayload {
 
 export type NotificationPermissionState = "granted" | "denied" | "prompt" | "unsupported";
 export type NotificationMode = "banner" | "badge" | "both";
+export const BUILTIN_NOTIFICATION_SOUNDS = ["chime", "bell", "ping", "pop", "drop"] as const;
+export type BuiltinNotificationSound = (typeof BUILTIN_NOTIFICATION_SOUNDS)[number];
+export const NOTIFICATION_SOUND_PRESETS = [
+  "system",
+  "none",
+  ...BUILTIN_NOTIFICATION_SOUNDS,
+  "custom",
+] as const;
+export type NotificationSoundPreset = (typeof NOTIFICATION_SOUND_PRESETS)[number];
+export const DEFAULT_NOTIFICATION_SOUND: NotificationSoundPreset = "system";
+export const DEFAULT_NOTIFICATION_SOUND_VOLUME = 70;
+
+export interface NotificationSoundConfig {
+  sound: NotificationSoundPreset;
+  soundVolume: number;
+  customSoundPath: string | null;
+}
+
+export interface NotificationSoundPatch {
+  sound?: NotificationSoundPreset;
+  soundVolume?: number;
+  customSoundPath?: string | null;
+}
 
 export interface NotificationStatePayload {
   enabled: boolean;
   permission: NotificationPermissionState;
   mode: NotificationMode;
   badgeSupported: boolean;
+  soundSupported: boolean;
+  sound: NotificationSoundPreset;
+  soundVolume: number;
+  customSoundPath: string | null;
 }
 
 export interface NotificationSendPayload {
   title: string;
   body: string;
+  eventId?: string | null;
   tag?: string | null;
   sessionId?: string | null;
   roomId?: string | null;
   kind?: string | null;
+}
+
+export interface NotificationStreamHandoffPayload {
+  viewingSessionId?: string | null;
+  viewingRoomId?: string | null;
 }
 
 export interface SidebarBrowserBounds {
@@ -404,10 +443,14 @@ export interface NativeNotificationController {
   requestPermission(): Promise<NotificationPermissionState>;
   setEnabled(enabled: boolean): Promise<boolean>;
   setMode(mode: NotificationMode): Promise<NotificationMode>;
+  setSound(patch: NotificationSoundPatch): Promise<NotificationSoundConfig>;
+  previewSound(override?: NotificationSoundPatch): Promise<boolean>;
+  pickSoundFile(): Promise<string | null>;
   setBadgeCount(count: number): Promise<boolean>;
   send(payload: NotificationSendPayload): Promise<boolean>;
   openSettings(): Promise<void>;
   takePendingClick(): NotificationClickPayload | null;
+  hasPendingClick?(): boolean;
   dispose(): void;
 }
 

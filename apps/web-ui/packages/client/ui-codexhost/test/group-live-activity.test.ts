@@ -29,7 +29,11 @@ import {
   LiveActivityTracker,
   shouldPromoteStreamingReply,
 } from "../src/client/groups/live-activity.ts";
-import { GroupLiveObserver, inspectSessionLatestTurn } from "../src/client/groups/live-observer.ts";
+import {
+  GroupLiveObserver,
+  MAX_GROUP_LIVE_RETAINS,
+  inspectSessionLatestTurn,
+} from "../src/client/groups/live-observer.ts";
 import groupsEn from "../src/client/groups/locales/en.json";
 import groupsZh from "../src/client/groups/locales/zh.json";
 import { type GroupsLocaleKey } from "../src/client/groups/locales.ts";
@@ -1888,6 +1892,144 @@ describe("GroupLiveObserver", () => {
       expect(observer.getSnapshot().entries[0]?.activity.streamingText).toBe("Alpha Beta");
 
       observer.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reports accurate live diagnostics and releases all groupLivePreview refs cleanly on exit, room switch, grace expiry, and dispose", () => {
+    vi.useFakeTimers();
+    try {
+      expect(MAX_GROUP_LIVE_RETAINS).toBe(6);
+
+      const fake = createFakeSessions();
+      const bytesByThread = new Map<string, number>([
+        ["t-a", 12_000],
+        ["t-b", 34_000],
+        ["t-c", -500],
+      ]);
+      fake.sessions.estimatedBytes = (id) => bytesByThread.get(String(id)) ?? 0;
+
+      const observer = new GroupLiveObserver(fake.sessions, {
+        graceMs: 2_500,
+        throttleMs: 0,
+        now: () => 10_000,
+      });
+
+      expect(observer.getDiagnostics()).toEqual({
+        activeRoomId: null,
+        retainedCount: 0,
+        graceCount: 0,
+        estimatedBytes: 0,
+      });
+
+      const alice = makeMember("m-a", "t-a", "Alice");
+      const bob = makeMember("m-b", "t-b", "Bob");
+      const carol = makeMember("m-c", "t-c", "Carol");
+
+      observer.sync({
+        active: true,
+        roomId: "room-1",
+        targets: [
+          { member: alice, status: "running" },
+          { member: bob, status: "running" },
+          { member: carol, status: "running" },
+        ],
+        messages: [],
+      });
+      expect(observer.getDiagnostics()).toEqual({
+        activeRoomId: "room-1",
+        retainedCount: 3,
+        graceCount: 0,
+        estimatedBytes: 46_000,
+      });
+      expect(fake.retained.size).toBe(3);
+
+      // Alice streams and exits targets -> enters grace period while releasing her SessionReference immediately.
+      const aliceSource = fake.sources.get("t-a")!;
+      aliceSource.append(durable("turn/start", { turn: 1 }, 10_100));
+      aliceSource.append(liveChunk({ type: "text-delta", index: 0, text: "Done." }));
+      observer.sync({
+        active: true,
+        roomId: "room-1",
+        targets: [{ member: bob, status: "running" }],
+        messages: [],
+      });
+      expect(observer.getDiagnostics()).toEqual({
+        activeRoomId: "room-1",
+        retainedCount: 1,
+        graceCount: 1,
+        estimatedBytes: 34_000,
+      });
+      expect(fake.retained.get("t-a")).toBeUndefined();
+      expect(fake.retained.get("t-c")).toBeUndefined();
+      expect(fake.retained.get("t-b")).toBe(1);
+
+      // Grace timer expires -> grace slot is removed cleanly.
+      vi.advanceTimersByTime(2_500);
+      expect(observer.getDiagnostics()).toEqual({
+        activeRoomId: "room-1",
+        retainedCount: 1,
+        graceCount: 0,
+        estimatedBytes: 34_000,
+      });
+
+      // Switching rooms releases previous room's retains immediately.
+      observer.sync({
+        active: true,
+        roomId: "room-2",
+        targets: [],
+        messages: [],
+      });
+      expect(observer.getDiagnostics()).toEqual({
+        activeRoomId: "room-2",
+        retainedCount: 0,
+        graceCount: 0,
+        estimatedBytes: 0,
+      });
+      expect(fake.retained.size).toBe(0);
+
+      // Leaving panel (active: false) releases everything and clears activeRoomId.
+      observer.sync({
+        active: true,
+        roomId: "room-2",
+        targets: [{ member: alice, status: "running" }],
+        messages: [],
+      });
+      expect(observer.getDiagnostics().retainedCount).toBe(1);
+      observer.sync({
+        active: false,
+        roomId: "room-2",
+        targets: [{ member: alice, status: "running" }],
+        messages: [],
+      });
+      expect(observer.getDiagnostics()).toEqual({
+        activeRoomId: null,
+        retainedCount: 0,
+        graceCount: 0,
+        estimatedBytes: 0,
+      });
+      expect(fake.retained.size).toBe(0);
+
+      // Disposing while active releases all refs and resets activeRoomId.
+      observer.sync({
+        active: true,
+        roomId: "room-3",
+        targets: [
+          { member: alice, status: "running" },
+          { member: bob, status: "running" },
+        ],
+        messages: [],
+      });
+      expect(observer.getDiagnostics().retainedCount).toBe(2);
+      observer.dispose();
+      expect(observer.getDiagnostics()).toEqual({
+        activeRoomId: null,
+        retainedCount: 0,
+        graceCount: 0,
+        estimatedBytes: 0,
+      });
+      expect(fake.retained.size).toBe(0);
     } finally {
       vi.useRealTimers();
     }

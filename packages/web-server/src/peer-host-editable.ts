@@ -260,6 +260,12 @@ export interface ExecuteSshPeerUpdateDeps {
   readonly createTunnel: (record: PeerRecord) => SshTunnel;
   readonly createClient: (record: PeerRecord, tunnel: SshTunnel) => PeerHostClient;
   readonly saveRecord: (peerId: string, record: PeerRecord) => void;
+  readonly applyLocalRename?: (
+    record: PeerRecord,
+    previousName: string,
+    nextName: string | undefined,
+    manifest: c.RemotePeerManifest | undefined,
+  ) => void;
   readonly install: (
     record: PeerRecord,
     client?: PeerHostClient,
@@ -297,6 +303,7 @@ export async function executeSshPeerUpdate(
       name: nextName,
       updatedAt: new Date().toISOString(),
     };
+    deps.applyLocalRename?.(record, old.name, params.name, client.manifest);
     if (nextColor !== undefined) {
       record.color = nextColor;
     } else {
@@ -338,6 +345,7 @@ export async function executeSshPeerUpdate(
       nodeId: resolved.origin === old.origin ? deps.peerNodeId(client) : undefined,
       updatedAt: new Date().toISOString(),
     };
+    deps.applyLocalRename?.(record, old.name, params.name, client.manifest);
     if (nextColor !== undefined) record.color = nextColor;
     else delete record.color;
     if (resolved.keepManagedKey && old.sshKeyPath !== undefined) {
@@ -451,6 +459,12 @@ export async function executeSshPeerUpdate(
     await candidateClient.probe(deps.signal);
     deps.signal?.throwIfAborted();
     record.nodeId = candidateClient.manifest?.nodeId ?? record.nodeId;
+    deps.applyLocalRename?.(
+      record,
+      old.name,
+      params.name,
+      candidateClient.manifest ?? client.manifest,
+    );
 
     if (!deps.isCurrentClient(peerId, client) || client.record !== old) {
       throw new RpcError("remote/offline", "Remote peer changed during SSH update");

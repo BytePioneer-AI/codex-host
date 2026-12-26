@@ -198,17 +198,23 @@ API_AVAILABLE(macos(10.14))
        willPresentNotification:(UNNotification *)notification
          withCompletionHandler:(void (^)(UNNotificationPresentationOptions options))completionHandler {
     (void)center;
-    (void)notification;
+    BOOL hasSound = notification.request.content.sound != nil;
     if (@available(macOS 11.0, *)) {
-        completionHandler(
+        UNNotificationPresentationOptions options =
             UNNotificationPresentationOptionBanner |
-            UNNotificationPresentationOptionList |
-            UNNotificationPresentationOptionSound
-        );
+            UNNotificationPresentationOptionList;
+        if (hasSound) {
+            options |= UNNotificationPresentationOptionSound;
+        }
+        completionHandler(options);
     } else {
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-        completionHandler(UNNotificationPresentationOptionAlert | UNNotificationPresentationOptionSound);
+        UNNotificationPresentationOptions options = UNNotificationPresentationOptionAlert;
+        if (hasSound) {
+            options |= UNNotificationPresentationOptionSound;
+        }
+        completionHandler(options);
 #pragma clang diagnostic pop
     }
 }
@@ -290,14 +296,17 @@ UNNotificationRequest *codexhost_macos_notifications_build_un_request(
     NSString * _Nullable body,
     NSString * _Nullable tag,
     NSString * _Nullable sessionId,
-    NSString * _Nullable roomId
+    NSString * _Nullable roomId,
+    BOOL silent
 ) {
     UNMutableNotificationContent *content = [[UNMutableNotificationContent alloc] init];
     content.title = title.length > 0 ? title : @"CodexHost";
     if (body.length > 0) {
         content.body = body;
     }
-    content.sound = [UNNotificationSound defaultSound];
+    if (!silent) {
+        content.sound = [UNNotificationSound defaultSound];
+    }
     if (tag.length > 0) {
         content.threadIdentifier = tag;
     }
@@ -317,7 +326,8 @@ NSUserNotification *codexhost_macos_notifications_build_legacy_notification(
     NSString * _Nullable body,
     NSString * _Nullable tag,
     NSString * _Nullable sessionId,
-    NSString * _Nullable roomId
+    NSString * _Nullable roomId,
+    BOOL silent
 ) {
     (void)tag;
     NSUserNotification *notification = [[NSUserNotification alloc] init];
@@ -326,7 +336,9 @@ NSUserNotification *codexhost_macos_notifications_build_legacy_notification(
         notification.informativeText = body;
     }
     notification.identifier = NSUUID.UUID.UUIDString;
-    notification.soundName = NSUserNotificationDefaultSoundName;
+    if (!silent) {
+        notification.soundName = NSUserNotificationDefaultSoundName;
+    }
     NSDictionary *userInfo = buildNotificationUserInfo(sessionId, roomId);
     if (userInfo != nil) {
         notification.userInfo = userInfo;
@@ -339,7 +351,8 @@ static BOOL deliverViaLegacyCenter(
     NSString * _Nullable body,
     NSString * _Nullable tag,
     NSString * _Nullable sessionId,
-    NSString * _Nullable roomId
+    NSString * _Nullable roomId,
+    BOOL silent
 ) {
     NSUserNotificationCenter *center = legacyCenterOrNil();
     if (center == nil) {
@@ -347,7 +360,7 @@ static BOOL deliverViaLegacyCenter(
     }
     @try {
         NSUserNotification *notification =
-            codexhost_macos_notifications_build_legacy_notification(title, body, tag, sessionId, roomId);
+            codexhost_macos_notifications_build_legacy_notification(title, body, tag, sessionId, roomId, silent);
         [center deliverNotification:notification];
         return YES;
     } @catch (NSException *exception) {
@@ -489,6 +502,7 @@ void codexhost_macos_notifications_show(
     const char *tag_utf8,
     const char *session_id_utf8,
     const char *room_id_utf8,
+    int silent_flag,
     void *ctx,
     CHShowCallback callback
 ) {
@@ -499,6 +513,7 @@ void codexhost_macos_notifications_show(
         NSString *tag = optionalUTF8String(tag_utf8);
         NSString *sessionId = optionalUTF8String(session_id_utf8);
         NSString *roomId = optionalUTF8String(room_id_utf8);
+        BOOL silent = silent_flag != 0;
 
         if (backend == CH_BACKEND_USER_NOTIFICATIONS) {
             if (@available(macOS 10.14, *)) {
@@ -506,7 +521,7 @@ void codexhost_macos_notifications_show(
                 if (center != nil) {
                     @try {
                         UNNotificationRequest *request =
-                            codexhost_macos_notifications_build_un_request(title, body, tag, sessionId, roomId);
+                            codexhost_macos_notifications_build_un_request(title, body, tag, sessionId, roomId, silent);
                         [center addNotificationRequest:request withCompletionHandler:^(NSError * _Nullable error) {
                             @autoreleasepool {
                                 callback(ctx, error != nil ? error.localizedDescription.UTF8String : NULL);
@@ -520,7 +535,7 @@ void codexhost_macos_notifications_show(
             }
         }
 
-        if (deliverViaLegacyCenter(title, body, tag, sessionId, roomId)) {
+        if (deliverViaLegacyCenter(title, body, tag, sessionId, roomId, silent)) {
             callback(ctx, NULL);
             return;
         }

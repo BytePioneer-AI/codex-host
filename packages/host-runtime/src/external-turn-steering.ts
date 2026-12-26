@@ -34,6 +34,7 @@ interface SteeringThread {
   running: boolean;
   activeTurnId: HostTurnId | null;
   admittingTurnId?: HostTurnId | null;
+  ephemeralTurnIds?: ReadonlySet<HostTurnId>;
   persistenceError: Error | null;
   session: {
     readonly capabilities: Pick<HarnessSessionCapabilities, "steer" | "confirmedSteer">;
@@ -47,10 +48,18 @@ interface SteeringThread {
 export interface NativeSteeringThread {
   pendingSteerProjections: Set<Promise<void>>;
   steeredTurnIds: Set<HostTurnId>;
+  ephemeralTurnIds?: ReadonlySet<HostTurnId>;
   session: {
     executeQueuedSteer?: HarnessSession["executeQueuedSteer"];
     execute(command: TurnSteerCommand): Promise<HarnessResult<TurnSteerAccepted>>;
   };
+}
+
+/** Ephemeral command Turns render via command cards, never as steerable conversation Turns. */
+function isEphemeralActiveTurn(
+  thread: Pick<SteeringThread, "activeTurnId" | "ephemeralTurnIds">,
+): boolean {
+  return thread.activeTurnId !== null && thread.ephemeralTurnIds?.has(thread.activeTurnId) === true;
 }
 
 /** A Harness command keeps the stop-then-start path, which resolves and runs commands. */
@@ -69,6 +78,7 @@ export function externalSteeringDelivery(
   thread: SteeringThread,
   text?: string,
 ): ThreadSteerDelivery | Promise<ThreadSteerDelivery> {
+  if (isEphemeralActiveTurn(thread)) return "newTurn";
   if (text !== undefined && isHarnessCommand(thread, text)) return "newTurn";
   if (thread.session.readCapabilities) {
     return thread.session
@@ -83,6 +93,7 @@ export async function canConfirmGroupSteer(
   thread: SteeringThread,
   hasImages: boolean,
 ): Promise<boolean> {
+  if (isEphemeralActiveTurn(thread)) return false;
   const capabilities = thread.session.readCapabilities
     ? await thread.session.readCapabilities({ requireConfirmation: true })
     : thread.session.capabilities;
@@ -200,6 +211,9 @@ export async function insertNativeSteer(
     },
   ];
   host.beforeExecute?.();
+  if (thread.ephemeralTurnIds?.has(input.turnId)) {
+    throw new ExternalSteerNotTakenError("External command Turn does not accept native steering");
+  }
   const { session } = thread;
   let handedOff = false;
   const beforeSend = () => {
@@ -309,6 +323,7 @@ export class ExternalTurnSteering<Thread extends SteeringThread = SteeringThread
     private readonly admission?: {
       sharedHarnessDisabled(thread: Thread): Promise<boolean>;
       hasActiveAdapter(thread: Thread): boolean;
+      isManualCompactionTurn?: (thread: Thread, turnId: HostTurnId) => boolean;
     },
   ) {}
 
@@ -366,6 +381,13 @@ export class ExternalTurnSteering<Thread extends SteeringThread = SteeringThread
           true,
         );
       }
+      if (this.admission?.isManualCompactionTurn?.(thread, thread.activeTurnId) === true) {
+        throw new ExternalSteerError(
+          -32074,
+          "Cannot steer while context compaction is in progress",
+          true,
+        );
+      }
       const result = this.#deliver(thread, input, start, insert, beforeQueueAdvance);
       if (key) {
         const receipt = { fingerprint: steerFingerprint(params), result, settled: false };
@@ -410,6 +432,13 @@ export class ExternalTurnSteering<Thread extends SteeringThread = SteeringThread
       // A broker capability read may have yielded while the target ended or another request won.
       if (this.#closed || !thread.running || thread.activeTurnId !== input.expectedTurnId) {
         throw new ExternalSteerError(-32074, "External steering target is no longer active", true);
+      }
+      if (this.admission?.isManualCompactionTurn?.(thread, thread.activeTurnId) === true) {
+        throw new ExternalSteerError(
+          -32074,
+          "Cannot steer while context compaction is in progress",
+          true,
+        );
       }
       if (this.hasPending(thread.id))
         throw new ExternalSteerError(-32072, "External Thread is already changing direction", true);

@@ -307,6 +307,7 @@ export function QueueDock({
 }: QueueDockProps) {
   const inbox = useProjection("inbox") as unknown as InboxState | undefined;
   const queueState = useProjection("queueState") as unknown as QueueState | undefined;
+  const compacting = useProjection("compacting") === true;
   const pendingSubmissions = useSession((s) => s.pendingSubmissions);
   const rows = inbox?.["next-turn"] ?? EMPTY_QUEUE;
   const queue = useMemo(() => {
@@ -480,7 +481,7 @@ export function QueueDock({
                     <IconTrashOutlineRegular size={14} />
                   </button>
                 </Tooltip>
-                {(!previewOnly || !running) && (
+                {(!previewOnly || !running) && !(running && compacting) && (
                   <Tooltip
                     portal
                     label={t(running ? "queue.steer" : "queue.resume")}

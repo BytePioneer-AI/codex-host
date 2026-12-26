@@ -289,6 +289,26 @@ const I18N = {
     acctPlatformWin: "Windows",
     acctPlatformLinux: "Linux",
     acctPlatformOther: "电脑",
+    obSubtitle: "电脑上的 Codex、Claude Code 等智能体，离开电脑也能随时接管。",
+    obAccountTitle: "登录自动发现，或直接扫码",
+    obAccountDetail:
+      "登录 CodexHost 账号即可自动发现名下全部电脑，一键建立端到端加密连接；也可完全免登录使用。",
+    obQrTitle: "电脑端打开二维码",
+    obQrDetail:
+      "在电脑版 CodexHost 打开「设置 → 连接设备」复制链接或扫码，中转仅转发密文，密钥留存本机。",
+    obSignInPrimary: "登录 CodexHost 账号",
+    obContinueWithoutAccount: "暂不登录，扫码或粘贴链接",
+    obTrustNoAccount: "免注册",
+    obTrustRelay: "端到端加密中继",
+    obTrustLocal: "代码留在本机",
+    obBack: "返回",
+    obEmptySignedInTitle: "账号下还没有在线电脑",
+    obEmptySignedInDesc: "在电脑端 CodexHost 登录同一账号并开启远程访问，电脑会自动显示在这里。",
+    obRefreshDevicesBtn: "刷新设备列表",
+    obManualFallback: "扫码或粘贴连接链接",
+    obSectionOnline: "在线电脑",
+    obSectionLocal: "本地电脑",
+    obSectionOffline: "离线电脑",
   },
   en: {
     pageTitle: "CodexHost — Remote Connect",
@@ -464,6 +484,27 @@ const I18N = {
     acctPlatformWin: "Windows",
     acctPlatformLinux: "Linux",
     acctPlatformOther: "Computer",
+    obSubtitle: "Stay connected to Codex, Claude Code, and your local agents anywhere.",
+    obAccountTitle: "Sign In or Scan Directly",
+    obAccountDetail:
+      "Sign in to automatically discover all your computers with one-tap end-to-end encrypted pairing, or stay completely account-free.",
+    obQrTitle: "Open QR on Your Computer",
+    obQrDetail:
+      "Open Settings → Connect devices in CodexHost on your computer to copy a link or scan a QR code. Keys stay on your device.",
+    obSignInPrimary: "Sign in to CodexHost",
+    obContinueWithoutAccount: "Continue without signing in",
+    obTrustNoAccount: "No sign-up",
+    obTrustRelay: "Encrypted",
+    obTrustLocal: "Code stays local",
+    obBack: "Back",
+    obEmptySignedInTitle: "No Computers in Your Account",
+    obEmptySignedInDesc:
+      "Sign in to the same CodexHost account on your computer with Remote Access enabled, and it will appear here automatically.",
+    obRefreshDevicesBtn: "Refresh Computers",
+    obManualFallback: "Scan QR or Paste Link",
+    obSectionOnline: "Online Computers",
+    obSectionLocal: "Local Computers",
+    obSectionOffline: "Offline Computers",
   },
 };
 
@@ -8615,13 +8656,13 @@ export class ShellApp {
     }
   }
 
-  _cancelAccountLogin() {
+  _cancelAccountLogin({ render = true } = {}) {
     this._accountLoginSeq += 1;
     this._stopAccountPoll();
     this.accountLoginStarting = false;
     this.accountLoginPending = null;
     this.accountCodeCopied = false;
-    this.render();
+    if (render) this.render();
   }
 
   _scheduleAccountPoll(delayMs) {
@@ -8828,56 +8869,402 @@ export class ShellApp {
     }
   }
 
+  _renderAccountNotice() {
+    if (!this.accountNotice) return "";
+    return `
+      <div class="acct-notice acct-notice--${this.accountNotice.tone}" role="${this.accountNotice.tone === "error" ? "alert" : "status"}">
+        ${ALERT_SM_SVG}
+        <span class="acct-notice-text">${escapeHtml(this.accountNotice.text)}</span>
+        <button type="button" class="acct-notice-close" data-action="acct-dismiss-notice" aria-label="${escapeAttr(t("btnClose"))}">${CLOSE_SM_SVG}</button>
+      </div>
+    `;
+  }
+
+  _renderAccountPendingCard() {
+    const p = this.accountLoginPending;
+    if (!p) return "";
+    return `
+      <section class="ob-glass ob-pending-card" aria-live="polite">
+        <div class="acct-pending-head">
+          <div class="acct-pending-title-wrap">
+            <span class="ob-row-icon" aria-hidden="true">${USER_SVG}</span>
+            <div class="acct-copy">
+              <h2 class="acct-title">${escapeHtml(t("acctPendingTitle"))}</h2>
+              <p class="acct-sub">${escapeHtml(t("acctPendingHint"))}</p>
+            </div>
+          </div>
+          <button type="button" class="icon-action" data-action="acct-cancel-login" aria-label="${escapeAttr(t("btnCancel"))}" title="${escapeAttr(t("btnCancel"))}">${CLOSE_SM_SVG}</button>
+        </div>
+        <div class="acct-code-row">
+          <code class="acct-user-code mono">${escapeHtml(p.userCode)}</code>
+          <button type="button" class="btn btn--secondary acct-copy-btn" data-action="acct-copy-code">
+            ${this.accountCodeCopied ? CHECK_SVG : CLIPBOARD_SVG}
+            <span>${escapeHtml(this.accountCodeCopied ? t("acctCopied") : t("acctCopyCode"))}</span>
+          </button>
+        </div>
+        <a class="ob-btn" href="${escapeAttr(p.verificationUriComplete)}" target="_blank" rel="noopener noreferrer">
+          ${EXT_LINK_SVG}<span>${escapeHtml(t("acctOpenAuthBtn"))}</span>
+        </a>
+        <div class="ob-poll-row">
+          <span class="acct-poll-status">
+            <span class="acct-poll-dot" aria-hidden="true"></span>
+            <span>${escapeHtml(t("acctWaitingApproval"))}</span>
+          </span>
+        </div>
+      </section>
+    `;
+  }
+
+  _renderOnboardingView() {
+    const noticeHtml = this._renderAccountNotice();
+    const pending = Boolean(this.accountLoginPending);
+
+    return `
+      <main id="view-onboarding" class="body body--onboarding">
+        <div class="ob-head">
+          <h1 class="ob-title">${escapeHtml(t("addEmptyTitle"))}</h1>
+          <p class="ob-subtitle">${escapeHtml(t("obSubtitle"))}</p>
+        </div>
+
+        ${
+          pending
+            ? `${this._renderAccountPendingCard()}${noticeHtml}`
+            : `
+          <section class="ob-glass ob-guide-card" aria-label="${escapeAttr(t("addEmptyTitle"))}">
+            <div class="ob-guide-row">
+              <span class="ob-row-icon" aria-hidden="true">${USER_SVG}</span>
+              <div class="ob-guide-copy">
+                <h2 class="ob-guide-title">${escapeHtml(t("obAccountTitle"))}</h2>
+                <p class="ob-guide-detail">${escapeHtml(t("obAccountDetail"))}</p>
+              </div>
+            </div>
+            <div class="ob-guide-divider" aria-hidden="true"></div>
+            <div class="ob-guide-row">
+              <span class="ob-row-icon" aria-hidden="true">${QR_SVG}</span>
+              <div class="ob-guide-copy">
+                <h2 class="ob-guide-title">${escapeHtml(t("obQrTitle"))}</h2>
+                <p class="ob-guide-detail">${escapeHtml(t("obQrDetail"))}</p>
+              </div>
+            </div>
+          </section>
+
+          ${noticeHtml}
+
+          <div class="ob-actions">
+            <button type="button" class="ob-btn" data-action="acct-start-login" ${this.accountLoginStarting ? "disabled" : ""}>
+              ${this.accountLoginStarting ? `<span class="acct-btn-spin" aria-hidden="true">${SPINNER_SM_SVG}</span>` : USER_SVG}
+              <span>${escapeHtml(this.accountLoginStarting ? t("acctStarting") : t("obSignInPrimary"))}</span>
+            </button>
+            <button type="button" class="ob-secondary-btn" data-action="continue-without-account">
+              ${escapeHtml(t("obContinueWithoutAccount"))}
+            </button>
+          </div>
+        `
+        }
+
+        <div class="ob-trust-row" id="sync-hub">
+          <span class="ob-trust-item"><span class="ob-trust-dot" aria-hidden="true"></span>${escapeHtml(t("obTrustNoAccount"))}</span>
+          <span class="ob-trust-item"><span class="ob-trust-dot" aria-hidden="true"></span>${escapeHtml(t("obTrustRelay"))}</span>
+          <span class="ob-trust-item"><span class="ob-trust-dot" aria-hidden="true"></span>${escapeHtml(t("obTrustLocal"))}</span>
+        </div>
+      </main>
+    `;
+  }
+
+  _renderAccountDeviceRow(dev, savedHosts) {
+    const kind = classifyAccountDevice(dev);
+    const platform = normalizeRemotePlatform(dev.platform) || "unknown";
+    const platformLabel =
+      platform === "mac"
+        ? t("acctPlatformMac")
+        : platform === "windows"
+          ? t("acctPlatformWin")
+          : platform === "linux"
+            ? t("acctPlatformLinux")
+            : t("acctPlatformOther");
+    const isPairing = this.pairingDeviceId === dev.deviceId;
+    const isOnline = Boolean(dev.online);
+    const { fingerprintMatch } = findMatchingSavedHostForDevice(savedHosts, dev);
+
+    const statusText =
+      kind === "relay"
+        ? t("acctBadgeRelay")
+        : kind === "lan-only"
+          ? t("acctBadgeLan")
+          : dev.lastSeenAt
+            ? formatRelativeTime(dev.lastSeenAt)
+            : t("acctBadgeOffline");
+
+    const metaParts = [platformLabel, statusText].filter(Boolean);
+
+    const actionHtml = isPairing
+      ? `
+        <span class="acct-pairing-pill">
+          <span class="acct-btn-spin" aria-hidden="true">${SPINNER_SM_SVG}</span>
+          <span>${escapeHtml(t("acctPairing"))}</span>
+        </span>
+        <button type="button" class="acct-cancel-pair" data-action="acct-cancel-pair" aria-label="${escapeAttr(t("btnCancel"))}">${CLOSE_SM_SVG}</button>
+      `
+      : kind === "relay"
+        ? `<span class="acct-row-arrow${fingerprintMatch ? " is-cached" : ""}" aria-hidden="true">${ARROW_RIGHT_SVG}</span>`
+        : "";
+
+    return `
+      <div class="acct-dev-row acct-dev-row--${kind}${isPairing ? " is-pairing" : ""}" role="listitem" tabindex="0" data-acct-device="${escapeAttr(dev.deviceId)}">
+        <span class="acct-dev-os-wrap">
+          <span class="acct-dev-os" aria-hidden="true">${osIconSvg(platform)}</span>
+          <span class="acct-presence-dot acct-presence-dot--${isOnline ? "online" : "offline"}" aria-hidden="true"></span>
+        </span>
+        <span class="acct-dev-main">
+          <span class="acct-dev-name">${escapeHtml(dev.name || dev.deviceId)}</span>
+          <span class="acct-dev-meta tnum">${escapeHtml(metaParts.join(" · "))}</span>
+        </span>
+        <span class="acct-dev-right">${actionHtml}</span>
+      </div>
+    `;
+  }
+
+  _renderSignedInHostsView(hosts) {
+    const session = this.accountClient.getSession();
+    const user = session.user;
+    const initial = (user.displayName || user.email || "U").trim().slice(0, 1).toUpperCase();
+    const avatarHtml = user.avatarUrl
+      ? `<img class="acct-avatar-img" src="${escapeAttr(user.avatarUrl)}" alt="" referrerpolicy="no-referrer" />`
+      : `<span class="acct-avatar-fallback" aria-hidden="true">${escapeHtml(initial)}</span>`;
+    const noticeHtml = this._renderAccountNotice();
+
+    const onlineDevices = this.accountDevices.filter((d) => Boolean(d.online));
+    const offlineDevices = this.accountDevices.filter((d) => !d.online);
+    const localOnlyHosts = hosts.filter(
+      (host) =>
+        !this.accountDevices.some((dev) =>
+          Boolean(findMatchingSavedHostForDevice([host], dev).host),
+        ),
+    );
+    const hasAnyComputer =
+      onlineDevices.length > 0 || offlineDevices.length > 0 || localOnlyHosts.length > 0;
+
+    const accountBarHtml = `
+      <section class="ob-glass ob-account-bar" aria-label="${escapeAttr(t("acctDevicesTitle"))}">
+        <div class="acct-user">
+          <span class="acct-avatar">${avatarHtml}</span>
+          <div class="acct-user-copy">
+            <span class="acct-user-name">${escapeHtml(user.displayName)}</span>
+            ${user.email ? `<span class="acct-user-email">${escapeHtml(user.email)}</span>` : ""}
+          </div>
+        </div>
+        <div class="acct-bar-actions">
+          <button type="button" class="icon-action acct-refresh-btn${this.accountDevicesLoading ? " is-spinning" : ""}" data-action="acct-refresh-devices" aria-label="${escapeAttr(t("acctRefreshAria"))}" title="${escapeAttr(t("acctRefreshAria"))}" ${this.accountDevicesLoading ? "disabled" : ""}>${RETRY_SVG}</button>
+          <button type="button" class="btn btn--ghost acct-signout-btn" data-action="acct-sign-out">${escapeHtml(t("acctSignOutBtn"))}</button>
+        </div>
+      </section>
+    `;
+
+    let contentHtml = "";
+    if (this.accountDevicesLoading && !this.accountDevicesLoadedOnce && !hasAnyComputer) {
+      contentHtml = `
+        <section class="ob-glass ob-empty-card">
+          <div class="acct-empty-state">
+            <span class="acct-btn-spin" aria-hidden="true">${SPINNER_SM_SVG}</span>
+            <span>${escapeHtml(t("acctLoadingDevices"))}</span>
+          </div>
+          <button type="button" class="ob-secondary-btn" data-action="toggle-manual">
+            ${escapeHtml(t("obManualFallback"))}
+          </button>
+        </section>
+      `;
+    } else if (!hasAnyComputer) {
+      contentHtml = `
+        <section class="ob-glass ob-empty-card">
+          <h1 class="ob-empty-title">${escapeHtml(t("obEmptySignedInTitle"))}</h1>
+          <p class="ob-empty-desc">${escapeHtml(t("obEmptySignedInDesc"))}</p>
+          ${this.accountDevicesError ? `<p class="ob-empty-err">${escapeHtml(this.accountDevicesError)}</p>` : ""}
+          <button type="button" class="ob-btn" data-action="acct-refresh-devices" ${this.accountDevicesLoading ? "disabled" : ""}>
+            ${this.accountDevicesLoading ? `<span class="acct-btn-spin" aria-hidden="true">${SPINNER_SM_SVG}</span>` : RETRY_SVG}
+            <span>${escapeHtml(t("obRefreshDevicesBtn"))}</span>
+          </button>
+          <button type="button" class="ob-secondary-btn" data-action="toggle-manual">
+            ${escapeHtml(t("obManualFallback"))}
+          </button>
+        </section>
+      `;
+    } else {
+      let addActionPlaced = false;
+      const renderSectionHeader = (title, count) => {
+        const addBtn = !addActionPlaced
+          ? `<button type="button" class="acct-add-link" data-action="toggle-manual">${PLUS_SVG}<span>${escapeHtml(t("btnAddHost"))}</span></button>`
+          : "";
+        addActionPlaced = true;
+        return `
+          <div class="ob-section-head">
+            <div class="acct-devices-head-left">
+              <span class="ob-section-title">${escapeHtml(title)}</span>
+              <span class="acct-devices-count tnum">${count}</span>
+            </div>
+            ${addBtn}
+          </div>
+        `;
+      };
+
+      const sections = [];
+      if (onlineDevices.length > 0) {
+        sections.push(`
+          <div class="ob-section">
+            ${renderSectionHeader(t("obSectionOnline"), onlineDevices.length)}
+            <section class="ob-glass ob-group-card">
+              <div class="acct-dev-list" role="list">
+                ${onlineDevices.map((dev) => this._renderAccountDeviceRow(dev, hosts)).join("")}
+              </div>
+            </section>
+          </div>
+        `);
+      }
+
+      if (localOnlyHosts.length > 0) {
+        const localRows = localOnlyHosts
+          .map((host) => {
+            const idx = hosts.indexOf(host);
+            const key = hostProfileKey(host);
+            const isEditing = this.editingHostKey === key;
+            const isConfirmDelete = this.confirmDeleteKey === key;
+            const name = host.label || shortHostLabel(host.hostId);
+            const official = isOfficialTrustProfile(host);
+            const relayHost = official ? "" : formatRelayHost(host.relayUrl);
+            const platform = inferHostPlatform(host);
+            const seen = host.lastConnectedAt
+              ? formatRelativeTime(host.lastConnectedAt)
+              : t("neverConnected");
+            const routeMeta = official
+              ? t("officialBadge")
+              : relayHost
+                ? `${t("selfHostedBadge")} · ${relayHost}`
+                : t("selfHostedBadge");
+            const meta = [routeMeta, seen, shortHostId(host.hostId)].filter(Boolean).join(" · ");
+
+            if (isEditing) {
+              return `
+                <div class="acct-dev-row acct-dev-row--local is-editing" role="listitem" tabindex="-1" data-host-card data-idx="${idx}" data-editing="true" data-confirm-delete="false">
+                  <span class="acct-dev-os-wrap">
+                    <span class="acct-dev-os" aria-hidden="true">${osIconSvg(platform)}</span>
+                  </span>
+                  <form class="rename-form acct-rename-form" data-rename-form data-idx="${idx}">
+                    <input type="text" class="rename-input" data-rename-input value="${escapeAttr(this.editingDraft)}" maxlength="64" aria-label="${escapeAttr(t("renameAria"))}" ${NO_AUTO} />
+                    <button type="submit" class="icon-action icon-action--save" aria-label="${escapeAttr(t("renameSaveAria"))}" title="${escapeAttr(t("renameSaveAria"))}">${CHECK_SVG}</button>
+                    <button type="button" class="icon-action" data-action="cancel-rename" aria-label="${escapeAttr(t("renameCancelAria"))}" title="${escapeAttr(t("renameCancelAria"))}">${CLOSE_SM_SVG}</button>
+                  </form>
+                </div>
+              `;
+            }
+
+            if (isConfirmDelete) {
+              return `
+                <div class="acct-dev-row acct-dev-row--local is-confirm-delete" role="listitem" tabindex="-1" data-host-card data-idx="${idx}" data-editing="false" data-confirm-delete="true">
+                  <span class="acct-dev-os-wrap">
+                    <span class="acct-dev-os" aria-hidden="true">${osIconSvg(platform)}</span>
+                  </span>
+                  <span class="acct-dev-main">
+                    <span class="acct-dev-name">${escapeHtml(name)}</span>
+                    <span class="acct-dev-meta tnum" title="${escapeAttr(meta)}">${escapeHtml(meta)}</span>
+                  </span>
+                  <span class="acct-dev-right">
+                    <button type="button" class="icon-action icon-action--delete is-active" data-action="cancel-delete" data-idx="${idx}" aria-label="${escapeAttr(t("deleteAria"))}" title="${escapeAttr(t("deleteAria"))}">${TRASH_SVG}</button>
+                  </span>
+                  <div class="delete-confirm-bar acct-delete-confirm" data-delete-confirm>
+                    <span class="delete-confirm-msg">${escapeHtml(t("deleteConfirmMsg"))}</span>
+                    <span class="delete-confirm-actions">
+                      <button type="button" class="confirm-btn confirm-btn--danger" data-action="confirm-delete" data-idx="${idx}">${escapeHtml(t("btnConfirm"))}</button>
+                      <button type="button" class="confirm-btn confirm-btn--cancel" data-action="cancel-delete">${escapeHtml(t("btnCancel"))}</button>
+                    </span>
+                  </div>
+                </div>
+              `;
+            }
+
+            return `
+              <div class="acct-dev-row acct-dev-row--relay acct-dev-row--local" role="listitem" tabindex="0" data-host-card data-idx="${idx}" data-editing="false" data-confirm-delete="false">
+                <span class="acct-dev-os-wrap">
+                  <span class="acct-dev-os" aria-hidden="true">${osIconSvg(platform)}</span>
+                </span>
+                <span class="acct-dev-main">
+                  <span class="acct-dev-name">${escapeHtml(name)}</span>
+                  <span class="acct-dev-meta tnum" title="${escapeAttr(meta)}">${escapeHtml(meta)}</span>
+                </span>
+                <span class="acct-dev-right">
+                  <button type="button" class="icon-action acct-local-action" data-action="start-rename" data-idx="${idx}" aria-label="${escapeAttr(t("renameAria"))}" title="${escapeAttr(t("renameAria"))}">${PENCIL_SVG}</button>
+                  <button type="button" class="icon-action icon-action--delete acct-local-action" data-action="prompt-delete" data-idx="${idx}" aria-label="${escapeAttr(t("deleteAria"))}" title="${escapeAttr(t("deleteAria"))}">${TRASH_SVG}</button>
+                  <span class="acct-row-arrow is-cached" aria-hidden="true">${ARROW_RIGHT_SVG}</span>
+                </span>
+              </div>
+            `;
+          })
+          .join("");
+        const clearAllHtml =
+          localOnlyHosts.length >= 2
+            ? this.confirmClearAll
+              ? `
+                <div class="clear-all-confirm" data-clear-all-confirm>
+                  <span>${escapeHtml(t("clearAllConfirmMsg", { n: hosts.length }))}</span>
+                  <button type="button" class="confirm-btn confirm-btn--danger" data-action="confirm-clear-all">${escapeHtml(t("clearAllConfirmBtn"))}</button>
+                  <button type="button" class="confirm-btn confirm-btn--cancel" data-action="cancel-clear-all">${escapeHtml(t("btnCancel"))}</button>
+                </div>
+              `
+              : `
+                <button type="button" class="foot-clear-btn" data-action="prompt-clear-all">${escapeHtml(t("clearAllBtn"))}</button>
+              `
+            : "";
+        sections.push(`
+          <div class="ob-section">
+            ${renderSectionHeader(t("obSectionLocal"), localOnlyHosts.length)}
+            <section class="ob-glass ob-group-card">
+              <div class="acct-dev-list" role="list">${localRows}</div>
+            </section>
+            ${clearAllHtml ? `<div class="ob-section-foot">${clearAllHtml}</div>` : ""}
+          </div>
+        `);
+      }
+
+      if (offlineDevices.length > 0) {
+        sections.push(`
+          <div class="ob-section">
+            ${renderSectionHeader(t("obSectionOffline"), offlineDevices.length)}
+            <section class="ob-glass ob-group-card">
+              <div class="acct-dev-list" role="list">
+                ${offlineDevices.map((dev) => this._renderAccountDeviceRow(dev, hosts)).join("")}
+              </div>
+            </section>
+          </div>
+        `);
+      }
+
+      contentHtml = sections.join("");
+    }
+
+    return `
+      <main id="view-hosts" class="body body--narrow body--signed-in">
+        ${accountBarHtml}
+        ${noticeHtml}
+        ${
+          this.accountDevicesError && hasAnyComputer
+            ? `<div class="acct-notice acct-notice--warn" role="status">${ALERT_SM_SVG}<span class="acct-notice-text">${escapeHtml(this.accountDevicesError)}</span></div>`
+            : ""
+        }
+        ${contentHtml}
+        ${this._renderE2eeHub(true)}
+      </main>
+    `;
+  }
+
   _renderAccountSection() {
     const session = this.accountClient.getSession();
-
-    const noticeHtml = this.accountNotice
-      ? `
-        <div class="acct-notice acct-notice--${this.accountNotice.tone}" role="${this.accountNotice.tone === "error" ? "alert" : "status"}">
-          ${ALERT_SM_SVG}
-          <span class="acct-notice-text">${escapeHtml(this.accountNotice.text)}</span>
-          <button type="button" class="acct-notice-close" data-action="acct-dismiss-notice" aria-label="${escapeAttr(t("btnClose"))}">${CLOSE_SM_SVG}</button>
-        </div>
-      `
-      : "";
+    const noticeHtml = this._renderAccountNotice();
 
     if (!session) {
       if (this.accountLoginPending) {
-        const p = this.accountLoginPending;
-        return `
-          <section class="acct-card acct-card--pending" aria-live="polite">
-            <div class="acct-pending-head">
-              <div class="acct-pending-title-wrap">
-                <span class="acct-icon-badge" aria-hidden="true">${USER_SVG}</span>
-                <div class="acct-copy">
-                  <h2 class="acct-title">${escapeHtml(t("acctPendingTitle"))}</h2>
-                  <p class="acct-sub">${escapeHtml(t("acctPendingHint"))}</p>
-                </div>
-              </div>
-              <button type="button" class="icon-action" data-action="acct-cancel-login" aria-label="${escapeAttr(t("btnCancel"))}" title="${escapeAttr(t("btnCancel"))}">${CLOSE_SM_SVG}</button>
-            </div>
-            <div class="acct-code-row">
-              <code class="acct-user-code mono">${escapeHtml(p.userCode)}</code>
-              <button type="button" class="btn btn--secondary acct-copy-btn" data-action="acct-copy-code">
-                ${this.accountCodeCopied ? CHECK_SVG : CLIPBOARD_SVG}
-                <span>${escapeHtml(this.accountCodeCopied ? t("acctCopied") : t("acctCopyCode"))}</span>
-              </button>
-            </div>
-            <div class="acct-pending-actions">
-              <a class="btn btn--primary" href="${escapeAttr(p.verificationUriComplete)}" target="_blank" rel="noopener noreferrer">
-                ${EXT_LINK_SVG}<span>${escapeHtml(t("acctOpenAuthBtn"))}</span>
-              </a>
-              <span class="acct-poll-status">
-                <span class="acct-poll-dot" aria-hidden="true"></span>
-                <span>${escapeHtml(t("acctWaitingApproval"))}</span>
-              </span>
-            </div>
-          </section>
-        `;
+        return this._renderAccountPendingCard();
       }
 
       return `
-        <section class="acct-strip acct-card--signed-out">
+        <section class="ob-glass acct-strip acct-card--signed-out">
           <div class="acct-strip-main">
             <span class="acct-strip-icon" aria-hidden="true">${USER_SVG}</span>
             <span class="acct-strip-text">${escapeHtml(t("acctBannerTitle"))}</span>
@@ -8891,122 +9278,7 @@ export class ShellApp {
       `;
     }
 
-    const user = session.user;
-    const initial = (user.displayName || user.email || "U").trim().slice(0, 1).toUpperCase();
-    const avatarHtml = user.avatarUrl
-      ? `<img class="acct-avatar-img" src="${escapeAttr(user.avatarUrl)}" alt="" referrerpolicy="no-referrer" />`
-      : `<span class="acct-avatar-fallback" aria-hidden="true">${escapeHtml(initial)}</span>`;
-
-    const savedHosts = loadSavedHosts();
-    let devicesBodyHtml = "";
-
-    if (this.accountDevicesLoading && !this.accountDevicesLoadedOnce) {
-      devicesBodyHtml = `
-        <div class="acct-empty-state">
-          <span class="acct-btn-spin" aria-hidden="true">${SPINNER_SM_SVG}</span>
-          <span>${escapeHtml(t("acctLoadingDevices"))}</span>
-        </div>
-      `;
-    } else if (this.accountDevicesError && this.accountDevices.length === 0) {
-      devicesBodyHtml = `
-        <div class="acct-empty-state acct-empty-state--err">
-          <span>${escapeHtml(this.accountDevicesError)}</span>
-          <button type="button" class="btn btn--secondary acct-retry-btn" data-action="acct-refresh-devices">${escapeHtml(t("acctRetry"))}</button>
-        </div>
-      `;
-    } else if (this.accountDevices.length === 0) {
-      devicesBodyHtml = `<p class="acct-empty-text">${escapeHtml(t("acctEmptyDevices"))}</p>`;
-    } else {
-      devicesBodyHtml = `
-        <div class="acct-dev-list" role="list">
-          ${this.accountDevices
-            .map((dev) => {
-              const kind = classifyAccountDevice(dev);
-              const platform = normalizeRemotePlatform(dev.platform) || "unknown";
-              const platformLabel =
-                platform === "mac"
-                  ? t("acctPlatformMac")
-                  : platform === "windows"
-                    ? t("acctPlatformWin")
-                    : platform === "linux"
-                      ? t("acctPlatformLinux")
-                      : t("acctPlatformOther");
-              const isPairing = this.pairingDeviceId === dev.deviceId;
-              const isOnline = Boolean(dev.online);
-              const { fingerprintMatch } = findMatchingSavedHostForDevice(savedHosts, dev);
-
-              const statusText =
-                kind === "relay"
-                  ? t("acctBadgeRelay")
-                  : kind === "lan-only"
-                    ? t("acctBadgeLan")
-                    : dev.lastSeenAt
-                      ? formatRelativeTime(dev.lastSeenAt)
-                      : t("acctBadgeOffline");
-
-              const metaParts = [platformLabel, statusText].filter(Boolean);
-
-              const actionHtml = isPairing
-                ? `
-                  <span class="acct-pairing-pill">
-                    <span class="acct-btn-spin" aria-hidden="true">${SPINNER_SM_SVG}</span>
-                    <span>${escapeHtml(t("acctPairing"))}</span>
-                  </span>
-                  <button type="button" class="acct-cancel-pair" data-action="acct-cancel-pair" aria-label="${escapeAttr(t("btnCancel"))}">${CLOSE_SM_SVG}</button>
-                `
-                : kind === "relay"
-                  ? `<span class="acct-row-arrow${fingerprintMatch ? " is-cached" : ""}" aria-hidden="true">${ARROW_RIGHT_SVG}</span>`
-                  : "";
-
-              return `
-                <div class="acct-dev-row acct-dev-row--${kind}${isPairing ? " is-pairing" : ""}" role="listitem" tabindex="0" data-acct-device="${escapeAttr(dev.deviceId)}">
-                  <span class="acct-dev-os-wrap">
-                    <span class="acct-dev-os" aria-hidden="true">${osIconSvg(platform)}</span>
-                    <span class="acct-presence-dot acct-presence-dot--${isOnline ? "online" : "offline"}" aria-hidden="true"></span>
-                  </span>
-                  <span class="acct-dev-main">
-                    <span class="acct-dev-name">${escapeHtml(dev.name || dev.deviceId)}</span>
-                    <span class="acct-dev-meta tnum">${escapeHtml(metaParts.join(" · "))}</span>
-                  </span>
-                  <span class="acct-dev-right">${actionHtml}</span>
-                </div>
-              `;
-            })
-            .join("")}
-        </div>
-      `;
-    }
-
-    return `
-      <section class="acct-card acct-card--signed-in" aria-label="${escapeAttr(t("acctDevicesTitle"))}">
-        <div class="acct-bar">
-          <div class="acct-user">
-            <span class="acct-avatar">${avatarHtml}</span>
-            <div class="acct-user-copy">
-              <span class="acct-user-name">${escapeHtml(user.displayName)}</span>
-              ${user.email ? `<span class="acct-user-email">${escapeHtml(user.email)}</span>` : ""}
-            </div>
-          </div>
-          <div class="acct-bar-actions">
-            <button type="button" class="icon-action acct-refresh-btn${this.accountDevicesLoading ? " is-spinning" : ""}" data-action="acct-refresh-devices" aria-label="${escapeAttr(t("acctRefreshAria"))}" title="${escapeAttr(t("acctRefreshAria"))}" ${this.accountDevicesLoading ? "disabled" : ""}>${RETRY_SVG}</button>
-            <button type="button" class="btn btn--ghost acct-signout-btn" data-action="acct-sign-out">${escapeHtml(t("acctSignOutBtn"))}</button>
-          </div>
-        </div>
-
-        <div class="acct-devices-head">
-          <div class="acct-devices-head-left">
-            <span class="acct-devices-title">${escapeHtml(t("acctDevicesTitle"))}</span>
-            <span class="acct-devices-count tnum">${this.accountDevices.length}</span>
-          </div>
-          <button type="button" class="acct-add-link" data-action="toggle-manual">
-            ${PLUS_SVG}<span>${escapeHtml(t("btnAddHost"))}</span>
-          </button>
-        </div>
-
-        ${noticeHtml}
-        ${devicesBodyHtml}
-      </section>
-    `;
+    return "";
   }
 
   _renderLangToggle() {
@@ -9068,9 +9340,20 @@ export class ShellApp {
     }
 
     const hosts = loadSavedHosts();
-    const isHostsList = hosts.length > 0 && !this.showManualForm;
-    const immersiveView = isHostsList ? "hosts" : "add";
-    const stageHtml = isHostsList ? this._renderHostsList(hosts) : this._renderAddView(hosts);
+    const isSignedIn = this.accountClient.isSignedIn();
+    const wantsManualAdd = this.showManualForm || this.qrScannerOpen || this.parsedFromLink;
+    const isSignedInHosts = isSignedIn && !wantsManualAdd;
+    const isSavedHostsList = !isSignedIn && hosts.length > 0 && !wantsManualAdd;
+    const isOnboarding = !isSignedIn && hosts.length === 0 && !wantsManualAdd;
+    const immersiveView =
+      isSignedInHosts || isSavedHostsList ? "hosts" : isOnboarding ? "onboarding" : "add";
+    const stageHtml = isSignedInHosts
+      ? this._renderSignedInHostsView(hosts)
+      : isSavedHostsList
+        ? this._renderHostsList(hosts)
+        : isOnboarding
+          ? this._renderOnboardingView()
+          : this._renderAddView(hosts);
 
     const existingImmersive = this.root.querySelector?.("[data-immersive-shell]");
     const existingStageSlot = existingImmersive?.querySelector?.("[data-stage-slot]");
@@ -9102,7 +9385,7 @@ export class ShellApp {
     }
 
     this._wireEvents();
-    if (isHostsList) {
+    if (isSavedHostsList) {
       this._startBeams();
     } else {
       this._stopBeams();
@@ -9434,6 +9717,9 @@ export class ShellApp {
 
   _renderAddView(hosts) {
     const hasSaved = hosts.length > 0;
+    const isSignedIn = this.accountClient.isSignedIn();
+    const showBackToHosts = hasSaved || isSignedIn || this.showManualForm;
+    const backLabel = hasSaved ? t("backHosts") : t("obBack");
     const isSelfHosted = this.relayMode === "self-hosted";
     const showPin =
       isSelfHosted &&
@@ -9442,11 +9728,11 @@ export class ShellApp {
     const showParsedSummary = this.parsedFromLink && !this.editingParsed;
     const submitLabel = this.formState.ephemeral ? t("ephemeralSubmit") : t("manualSubmit");
 
-    const backRowHtml = hasSaved
+    const backRowHtml = showBackToHosts
       ? `
         <div class="back-row">
           <button type="button" class="back-btn" data-action="toggle-manual">
-            ${BACK_SVG}<span>${escapeHtml(t("backHosts"))}</span>
+            ${BACK_SVG}<span>${escapeHtml(backLabel)}</span>
           </button>
         </div>
       `
@@ -9458,7 +9744,6 @@ export class ShellApp {
         <h1 class="heading">${escapeHtml(hasSaved ? t("addTitle") : t("addEmptyTitle"))}</h1>
         <p class="subheading">${escapeHtml(t("addSub"))}</p>
       </div>
-      ${!hasSaved ? this._renderAccountSection() : ""}
     `;
 
     if (this.qrScannerOpen) {
@@ -9786,6 +10071,12 @@ export class ShellApp {
           this.session?.retryNow();
         } else if (action === "switch-host") {
           this.switchHost();
+        } else if (action === "continue-without-account") {
+          this._cancelAccountLogin({ render: false });
+          this.showManualForm = true;
+          this.accountNotice = null;
+          this._resetForm();
+          this.render();
         } else if (action === "toggle-manual") {
           this.showManualForm = !this.showManualForm;
           this.editingHostKey = null;

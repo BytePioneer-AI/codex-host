@@ -15,7 +15,7 @@ codexhost 对外部 Harness Thread 保留一个「调整方向」操作，按当
 - `TurnSteerCommand { turnId, input }` 定义在 `packages/harness-adapter/src/text-session.ts`。Adapter 在 Harness 确认接受或入队后返回 `{ accepted: true }`，不等待插入实际执行完毕。返回失败即表示 Harness **没有收下**这条输入。已经写入但丢失回执不能作为未收下处理；Broker 对无法确认结果的请求抛错，不转换成触发停止后重发的拒绝结果。没有原生插入的 Adapter 用 `unsupportedSteer()` 拒绝。
 - `ExternalTurnSteering`（`packages/host-runtime/src/external-turn-steering.ts`）对两种送达方式统一校验非空文本、`expectedTurnId` 和 `threadId + clientUserMessageId` 去重，并按以下顺序决定送达方式：
   1. `turn/steer` 带有 `codexhostSteerDelivery`（Renderer 已经按该方式展示）时照它执行：`newTurn` 停止后重发；`activeTurn` 原生插入，Harness 没收下时报错、不改走退路，避免和 Desktop 已有的展示不一致。
-  2. 输入是 Harness 命令（Session 提供命令、文本以 `/命令` 开头）时停止后重发，命令照常解析和执行。
+  2. 输入是 Harness 命令（Session 提供命令、文本以 `/命令` 开头）或当前活动 Turn 为临时命令 Turn（`ephemeralTurnIds`）时不走原生同轮插入。当前活动 Turn 为手动 `/compact` 压缩 Turn 时，`ExternalTurnSteering` 直接拒绝 `turn/steer`（不取消压缩、也不把输入塞进压缩 Turn）；Web 输入栏在 `compacting` 投影为真时自动按排队提交跟进消息，待压缩结束后自动启动新轮。
   3. 其余情况读取实时的 `capabilities.steer`：为 `true` 时原生插入，Harness 没收下就改走停止后重发；如果当前 Turn 在此期间已经结束，直接把输入作为下一个 Turn 启动。
 - 本机和远程 Web 插话要求所属 Host 在外部 Thread 的头部返回 `codexhostSupportsStrictSteer: true`。本机 Web 通过 Client Channel 写入，远程 Web 经 Desktop Controller 写入，两者都发送 `expectedTurnId` 和 `codexhostSteerStrictTarget: true`。目标自然结束或发生切换时，Host 拒绝迟到的输入。只有目标仍有效时，Host 才能选择原生同轮插入或取消目标后开始替换 Turn。缺少能力声明时保留草稿。
 - 原生调用抛错表示交付结果不确定，不触发停止后重发。Host 保留有界的失败回执，防止同一消息身份被自动重试；若输入来自队列，恢复原位置并禁止 Host 自动推进它，包括后续其他 Turn 完成之后。输入钩子的副作用不能假定已撤销；用户应检查影响后再决定手动发送或删除，见[队列执行语义](external-thread-queue.md#执行语义)。

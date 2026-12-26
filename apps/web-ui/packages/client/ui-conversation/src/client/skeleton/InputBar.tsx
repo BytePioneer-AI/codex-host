@@ -1472,14 +1472,16 @@ export const InputBar = memo(function InputBar({
           </div>
         </div>
       </div>
-      <div className={css.dock} data-composer-dock data-cx-region="composer-dock">
-        {variant === "hero" && hasInput && sessionId !== undefined
-          ? renderSlot("conversation.hero.dock", { setSubmitHold: setHeroDockSubmitHold })
-          : null}
-        {variant === "composer" && hasInput && sessionId !== undefined
-          ? renderSlot("conversation.composer.dock", {})
-          : null}
-        {activity ? null : <ContextMeter useProjection={useProjection} t={t} />}
+      <div className={css.dockSurface}>
+        <div className={css.dock} data-composer-dock data-cx-region="composer-dock">
+          {variant === "hero" && hasInput && sessionId !== undefined
+            ? renderSlot("conversation.hero.dock", { setSubmitHold: setHeroDockSubmitHold })
+            : null}
+          {variant === "composer" && hasInput && sessionId !== undefined
+            ? renderSlot("conversation.composer.dock", {})
+            : null}
+          {activity ? null : <ContextMeter useProjection={useProjection} t={t} />}
+        </div>
       </div>
     </div>
   );

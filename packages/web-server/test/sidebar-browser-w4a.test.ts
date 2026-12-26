@@ -200,13 +200,22 @@ describe("SidebarBrowser Wave 4A backend improvements", () => {
       const viewer = attachViewer();
       viewer.receive({ type: "visible", visible: true });
 
-      // Auto mode on narrow sidebar (700x820) expands to 1280x1499 to fill height without mobile collapse.
+      // Collaborative tabs default to a fixed 1280x800 desktop viewport unaffected by viewer resize.
+      assert.equal(tab.viewportMode, "fixed");
+      assert.deepEqual(tab.currentViewport(), { width: 1280, height: 800 });
+
       viewer.receive({ type: "viewport", width: 700, height: 820 });
       await setImmediate();
+      assert.equal(tab.viewportMode, "fixed");
+      assert.deepEqual(tab.currentViewport(), { width: 1280, height: 800 });
+
+      // Calling `--viewport auto` opts into fill-height using the latest viewer dimensions.
+      await tab.applyAgentViewport({ viewportMode: "auto" });
       assert.equal(tab.viewportMode, "auto");
+      assert.equal(tab.devicePreset, "desktop");
       assert.deepEqual(tab.currentViewport(), { width: 1280, height: 1499 });
 
-      // Dragging the sidebar recalculates height dynamically.
+      // Dragging the sidebar recalculates height dynamically while in auto mode.
       viewer.receive({ type: "viewport", width: 640, height: 800 });
       await setImmediate();
       assert.deepEqual(tab.currentViewport(), { width: 1280, height: 1600 });
@@ -219,12 +228,6 @@ describe("SidebarBrowser Wave 4A backend improvements", () => {
       viewer.receive({ type: "viewport", width: 700, height: 820 });
       await setImmediate();
       assert.deepEqual(tab.currentViewport(), { width: 1280, height: 800 });
-
-      // Calling `--viewport auto` immediately restores auto fill-height using the latest viewer dimensions.
-      await tab.applyAgentViewport({ viewportMode: "auto" });
-      assert.equal(tab.viewportMode, "auto");
-      assert.equal(tab.devicePreset, "desktop");
-      assert.deepEqual(tab.currentViewport(), { width: 1280, height: 1499 });
 
       // Switching to phone locks 390x844, and `--viewport auto` switches back to desktop fill-height.
       await tab.applyAgentViewport({ device: "phone" });

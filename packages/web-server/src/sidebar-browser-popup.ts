@@ -199,14 +199,30 @@ export async function captureTabScreenshotViaCdp(options: {
     throw signal.reason instanceof Error ? signal.reason : new Error("Aborted");
   }
   if (cdp !== undefined) {
+    const metrics = await racePromiseWithSignal(cdp.send("Page.getLayoutMetrics"), signal);
     if (!fullPage) {
+      const visual = metrics?.cssVisualViewport;
       const result = await racePromiseWithSignal(
-        cdp.send("Page.captureScreenshot", { format: "png" }),
+        cdp.send(
+          "Page.captureScreenshot",
+          visual !== undefined && visual.clientWidth > 0 && visual.clientHeight > 0
+            ? {
+                format: "png",
+                captureBeyondViewport: true,
+                clip: {
+                  x: visual.pageX,
+                  y: visual.pageY,
+                  width: visual.clientWidth,
+                  height: visual.clientHeight,
+                  scale: 1,
+                },
+              }
+            : { format: "png" },
+        ),
         signal,
       );
       return Buffer.from(result.data, "base64");
     }
-    const metrics = await racePromiseWithSignal(cdp.send("Page.getLayoutMetrics"), signal);
     const width = Math.max(1, Math.ceil(metrics.cssContentSize.width));
     const height = Math.max(1, Math.ceil(metrics.cssContentSize.height));
     const result = await racePromiseWithSignal(

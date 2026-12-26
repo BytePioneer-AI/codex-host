@@ -22,6 +22,20 @@ const IS_MAC = /Mac|iPhone|iPad/u.test(navigator.platform);
 const PRIMARY_KEY = IS_MAC ? "Meta" : "Control";
 /** Minimum spare margin (px) before switching from flush fill to a centered device frame. */
 const FRAMED_MARGIN_THRESHOLD_PX = 4;
+const MAX_WHEEL_SCALE_COMPENSATION = 3;
+const MAX_WHEEL_DELTA = 10_000;
+
+function clampWheelDelta(value: number): number {
+  return Math.max(-MAX_WHEEL_DELTA, Math.min(MAX_WHEEL_DELTA, value));
+}
+
+function detectCoarsePointer(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(pointer: coarse)").matches
+  );
+}
 
 export interface StreamCanvasLayout extends BrowserStreamMetrics {
   /** True when visible vertical or horizontal margin surrounds the canvas inside its container. */
@@ -83,8 +97,6 @@ export interface NativeIframeSpec {
 }
 
 export interface RemotePresentationCallbacks {
-  /** Fired on direct user input (pointer press, wheel, keyboard, text — never hover/mousemove). */
-  readonly onUserInteract?: (reason: "pointer_input" | "keyboard_input", isTouch: boolean) => void;
   /** Fired when the displayed canvas geometry or proportional shrink scale changes. */
   readonly onStreamMetrics?: (metrics: BrowserStreamMetrics | undefined) => void;
 }
@@ -99,8 +111,18 @@ export class RemotePresentation implements BrowserPresentation {
   private canvas: HTMLCanvasElement | undefined;
   private picture: SidebarBrowserFrameHeader | undefined;
   private lastMetrics: BrowserStreamMetrics | undefined;
+  private containerSize: { width: number; height: number } = { width: 0, height: 0 };
+  private appliedLayoutInput:
+    | {
+        readonly sourceWidth: number;
+        readonly sourceHeight: number;
+        readonly containerWidth: number;
+        readonly containerHeight: number;
+      }
+    | undefined;
   private viewportMessage: Extract<ViewerMessage, { type: "viewport" }> | undefined;
   private visibleValue = false;
+  private touchEnabled = detectCoarsePointer();
   private readonly heldKeys = new Set<string>();
   private editables: Extract<SidebarBrowserServerMessage, { type: "editable" }> | undefined;
 
@@ -119,7 +141,7 @@ export class RemotePresentation implements BrowserPresentation {
   get current(): readonly ViewerMessage[] {
     return [
       ...(this.viewportMessage === undefined ? [] : [this.viewportMessage]),
-      { type: "visible", visible: this.visibleValue },
+      { type: "visible", visible: this.visibleValue, touch: this.touchEnabled },
     ];
   }
 
@@ -214,6 +236,8 @@ export class RemotePresentation implements BrowserPresentation {
     this.rootElement = root;
     this.canvas = canvas;
     this.picture = undefined;
+    this.containerSize = { width: 0, height: 0 };
+    this.appliedLayoutInput = undefined;
     this.publishMetrics(undefined);
 
     const measure = (): void => {
@@ -221,6 +245,7 @@ export class RemotePresentation implements BrowserPresentation {
       const bounds = root.getBoundingClientRect();
       const width = Math.round(bounds.width);
       const height = Math.round(bounds.height);
+      this.containerSize = { width: bounds.width, height: bounds.height };
       if (width > 0 && height > 0) {
         const previous = this.viewportMessage;
         if (previous?.width !== width || previous.height !== height) {
@@ -228,7 +253,7 @@ export class RemotePresentation implements BrowserPresentation {
           this.send(this.viewportMessage);
         }
       }
-      this.applyCanvasLayout();
+      this.applyCanvasLayout(false);
       this.setVisible(
         width > 0 &&
           height > 0 &&
@@ -263,6 +288,8 @@ export class RemotePresentation implements BrowserPresentation {
       if (this.rootElement === root) this.rootElement = undefined;
       if (this.canvas === canvas) {
         this.canvas = undefined;
+        this.containerSize = { width: 0, height: 0 };
+        this.appliedLayoutInput = undefined;
         this.publishMetrics(undefined);
         this.setVisible(false);
       }
@@ -293,7 +320,15 @@ export class RemotePresentation implements BrowserPresentation {
       if (canvas.height !== image.height) canvas.height = image.height;
       canvas.getContext("2d")?.drawImage(image, 0, 0);
       this.picture = header;
-      this.applyCanvasLayout();
+      const unmeasured = this.containerSize.width <= 0 || this.containerSize.height <= 0;
+      if (
+        unmeasured ||
+        this.appliedLayoutInput === undefined ||
+        this.appliedLayoutInput.sourceWidth !== header.width ||
+        this.appliedLayoutInput.sourceHeight !== header.height
+      ) {
+        this.applyCanvasLayout(unmeasured);
+      }
     } finally {
       image.close();
     }
@@ -304,6 +339,7 @@ export class RemotePresentation implements BrowserPresentation {
     // A reconnect must paint a picture before using the new connection's hit areas.
     if (editables === undefined) {
       this.picture = undefined;
+      this.appliedLayoutInput = undefined;
       this.publishMetrics(undefined);
     }
   }
@@ -316,17 +352,38 @@ export class RemotePresentation implements BrowserPresentation {
     this.teardownIframe();
     this.teardownStream();
     this.canvas = undefined;
+    this.containerSize = { width: 0, height: 0 };
+    this.appliedLayoutInput = undefined;
     this.publishMetrics(undefined);
     this.setVisible(false);
   }
 
-  private applyCanvasLayout(): void {
+  private applyCanvasLayout(remeasure = false): void {
     const canvas = this.canvas;
     const header = this.picture;
     if (canvas === undefined || header === undefined) return;
-    const hostBounds = this.rootElement?.getBoundingClientRect();
-    const hostWidth = hostBounds?.width ?? 0;
-    const hostHeight = hostBounds?.height ?? 0;
+    if (remeasure && this.rootElement !== undefined) {
+      const bounds = this.rootElement.getBoundingClientRect();
+      this.containerSize = { width: bounds.width, height: bounds.height };
+    }
+    const hostWidth = this.containerSize.width;
+    const hostHeight = this.containerSize.height;
+    const prev = this.appliedLayoutInput;
+    if (
+      prev !== undefined &&
+      prev.sourceWidth === header.width &&
+      prev.sourceHeight === header.height &&
+      prev.containerWidth === hostWidth &&
+      prev.containerHeight === hostHeight
+    ) {
+      return;
+    }
+    this.appliedLayoutInput = {
+      sourceWidth: header.width,
+      sourceHeight: header.height,
+      containerWidth: hostWidth,
+      containerHeight: hostHeight,
+    };
     const layout = computeStreamCanvasLayout(header.width, header.height, hostWidth, hostHeight);
     canvas.style.width = `${String(layout.displayWidth)}px`;
     canvas.style.height = `${String(layout.displayHeight)}px`;
@@ -371,7 +428,15 @@ export class RemotePresentation implements BrowserPresentation {
   private setVisible(visible: boolean): void {
     if (visible === this.visibleValue) return;
     this.visibleValue = visible;
-    this.send({ type: "visible", visible });
+    this.send({ type: "visible", visible, touch: this.touchEnabled });
+  }
+
+  private enableTouch(): void {
+    if (this.touchEnabled) return;
+    this.touchEnabled = true;
+    if (this.visibleValue) {
+      this.send({ type: "visible", visible: true, touch: true });
+    }
   }
 
   private point(event: MouseEvent): { x: number; y: number } {
@@ -406,6 +471,12 @@ export class RemotePresentation implements BrowserPresentation {
     let touch: TouchScroll | undefined;
     let pointerType = "mouse";
     const focusAt = (event: MouseEvent): void => {
+      if (!this.touchEnabled) {
+        // Desktop browsers have no virtual keyboard; keeping the hidden textarea focused lets
+        // printable text, IME, and paste work without server-side editable DOM scanning.
+        input.focus({ preventScroll: true });
+        return;
+      }
       const at = this.point(event);
       const editable =
         this.editables !== undefined &&
@@ -431,10 +502,7 @@ export class RemotePresentation implements BrowserPresentation {
           event.preventDefault();
           // Some touch browsers still emit compatibility mouse events after a tap.
           if (pointerType !== "mouse") return;
-          if (action === "down") {
-            this.callbacks?.onUserInteract?.("pointer_input", false);
-            focusAt(event);
-          }
+          if (action === "down") focusAt(event);
           this.send({
             type: "mouse",
             action,
@@ -453,7 +521,7 @@ export class RemotePresentation implements BrowserPresentation {
         if (event.pointerType === "mouse") {
           focusAt(event);
         } else {
-          this.callbacks?.onUserInteract?.("pointer_input", true);
+          this.enableTouch();
         }
         canvas.setPointerCapture(event.pointerId);
         if (event.pointerType !== "mouse") {
@@ -497,18 +565,23 @@ export class RemotePresentation implements BrowserPresentation {
       "wheel",
       (event) => {
         event.preventDefault();
-        this.callbacks?.onUserInteract?.("pointer_input", false);
-        const scale =
+        const unitScale =
           event.deltaMode === WheelEvent.DOM_DELTA_LINE
             ? 16
             : event.deltaMode === WheelEvent.DOM_DELTA_PAGE
               ? (this.picture?.height ?? 800)
               : 1;
+        const displayScale = this.lastMetrics?.scale ?? 1;
+        const zoomCompensation =
+          displayScale > 0 && displayScale < 1
+            ? Math.min(MAX_WHEEL_SCALE_COMPENSATION, 1 / displayScale)
+            : 1;
+        const deltaFactor = unitScale * zoomCompensation;
         this.send({
           type: "wheel",
           ...this.point(event),
-          deltaX: event.deltaX * scale,
-          deltaY: event.deltaY * scale,
+          deltaX: clampWheelDelta(event.deltaX * deltaFactor),
+          deltaY: clampWheelDelta(event.deltaY * deltaFactor),
         });
       },
       false,
@@ -539,7 +612,6 @@ export class RemotePresentation implements BrowserPresentation {
         if ((event.key === "v" || event.key === "V") && (IS_MAC ? event.metaKey : event.ctrlKey))
           return;
         event.preventDefault();
-        this.callbacks?.onUserInteract?.("keyboard_input", false);
         this.heldKeys.add(key);
         this.send({ type: "key", action: "down", key, code: event.code });
       },
@@ -559,7 +631,6 @@ export class RemotePresentation implements BrowserPresentation {
     const commit = (text: string): void => {
       input.value = "";
       if (text !== "") {
-        this.callbacks?.onUserInteract?.("keyboard_input", false);
         this.send({ type: "text", text });
       }
     };

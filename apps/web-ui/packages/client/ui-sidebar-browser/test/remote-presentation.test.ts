@@ -212,11 +212,52 @@ describe("RemotePresentation centered frame metrics and pointer coordinate align
     expect(mouseEvent).toMatchObject({ type: "mouse", action: "down", x: 640, y: 400 });
     expect(focusSpy).toHaveBeenCalledTimes(1);
 
-    // Switching to a full-fill frame removes the device frame and resets offsets to (0, 0).
+    // Desktop visible reports touch: false so the server skips touch-only editable DOM scans.
+    expect(presentation.current).toContainEqual({
+      type: "visible",
+      visible: false,
+      touch: false,
+    });
+
+    // Wheel delta is compensated by 1/scale (scale=0.5 => 2x) for 1:1 scroll feel in scaled sidebars.
+    canvas.dispatchEvent(
+      new WheelEvent("wheel", {
+        bubbles: true,
+        cancelable: true,
+        clientX: 420,
+        clientY: 480,
+        deltaX: 10,
+        deltaY: 50,
+        deltaMode: WheelEvent.DOM_DELTA_PIXEL,
+      }),
+    );
+    const wheelEvent = sent.find(
+      (msg): msg is { type: "wheel"; deltaX: number; deltaY: number } =>
+        typeof msg === "object" && msg !== null && (msg as { type?: string }).type === "wheel",
+    );
+    expect(wheelEvent).toMatchObject({ type: "wheel", deltaX: 20, deltaY: 100 });
+
+    // Repeating the same frame dimensions does not re-read root getBoundingClientRect().
+    const rootRectSpy = vi.spyOn(root, "getBoundingClientRect");
+    rootRectSpy.mockClear();
     await presentation.draw(
       frameBuffer,
       {
         sequence: 2,
+        generation: 1,
+        width: 1280,
+        height: 800,
+        format: "jpeg",
+      },
+      () => true,
+    );
+    expect(rootRectSpy).not.toHaveBeenCalled();
+
+    // Switching to a full-fill frame removes the device frame and resets offsets to (0, 0).
+    await presentation.draw(
+      frameBuffer,
+      {
+        sequence: 3,
         generation: 2,
         width: 640,
         height: 860,

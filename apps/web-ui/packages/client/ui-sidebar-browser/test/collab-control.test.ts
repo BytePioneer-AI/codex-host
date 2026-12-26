@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type {
-  SidebarBrowserCollabTabSummary,
-  SidebarBrowserControlState,
-  SidebarBrowserState,
+import {
+  encodeSidebarBrowserFrameHeader,
+  type SidebarBrowserCollabTabSummary,
+  type SidebarBrowserControlState,
+  type SidebarBrowserState,
 } from "@codexhost/shared-contracts/sidebar-browser";
 import type { TabId } from "@deepseek-ai/dsh-client-ui-dockkit";
 import { BrowserController } from "../src/client/browser/BrowserController.ts";
@@ -61,6 +62,12 @@ class FakeSocket {
   emitJson(payload: unknown): void {
     for (const listener of this.listeners.get("message") ?? []) {
       listener({ data: JSON.stringify(payload) });
+    }
+  }
+
+  emitBinary(data: ArrayBuffer): void {
+    for (const listener of this.listeners.get("message") ?? []) {
+      listener({ data });
     }
   }
 }
@@ -211,6 +218,107 @@ describe("collaborative attach-only RemoteFrame & BrowserController", () => {
     ]);
 
     void controller.dispose();
+  });
+
+  it("drops intermediate queued frames during decode, ACKs skipped frames, and shields canvas input while agent_driving", async () => {
+    setupBrowserEnv();
+    const drawnSequences: number[] = [];
+    let releaseFirstDraw!: () => void;
+    const firstDrawGate = new Promise<void>((resolve) => {
+      releaseFirstDraw = resolve;
+    });
+    const presentation = {
+      current: [{ type: "visible", visible: true, touch: false }],
+      mount: vi.fn(() => () => {}),
+      setNativeIframe: vi.fn(),
+      setEditables: vi.fn(),
+      dispose: vi.fn(),
+      draw: vi.fn(async (_data: ArrayBuffer, header: { sequence: number }) => {
+        drawnSequences.push(header.sequence);
+        if (header.sequence === 1) await firstDrawGate;
+      }),
+    } as unknown as RemotePresentation;
+    const direct = {
+      subscribe: vi.fn(() => () => {}),
+    } as unknown as DirectSession;
+
+    const frame = new RemoteFrame(
+      {
+        initial: undefined,
+        persist: vi.fn(),
+        openRequested: vi.fn(),
+      },
+      "collab:perf-1",
+      presentation,
+      direct,
+      undefined,
+      { forceStream: true, collabTab: true },
+    );
+    const socket = FakeSocket.instances[0]!;
+    socket.emitOpen();
+
+    const makeBinaryFrame = (sequence: number): ArrayBuffer => {
+      const header = encodeSidebarBrowserFrameHeader({
+        format: "jpeg",
+        width: 1280,
+        height: 800,
+        sequence,
+        generation: 1,
+      });
+      const buf = new Uint8Array(header.byteLength + 4);
+      buf.set(header, 0);
+      return buf.buffer;
+    };
+
+    // Frame 1 starts decoding; frames 2 and 3 arrive before frame 1 finishes.
+    socket.emitBinary(makeBinaryFrame(1));
+    socket.emitBinary(makeBinaryFrame(2));
+    socket.emitBinary(makeBinaryFrame(3));
+    releaseFirstDraw();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    // Only frame 1 and newest frame 3 are decoded; skipped frame 2 was still acknowledged.
+    expect(drawnSequences).toEqual([1, 3]);
+    const acks = socket.sent
+      .map((raw) => JSON.parse(raw) as { type: string; sequence?: number })
+      .filter((msg) => msg.type === "ack")
+      .map((msg) => msg.sequence);
+    expect(acks).toContain(2);
+    expect(acks).toContain(3);
+
+    // During agent_driving, canvas mouse/wheel/key/text messages are dropped while explicit takeover succeeds.
+    socket.emitJson({
+      type: "control-state",
+      mode: "agent_driving",
+      revision: 1,
+      collabTab: true,
+      threadId: "thread-1",
+      agentLabel: "Assistant",
+      actionText: "Clicking",
+      actionKind: "click",
+      actionSeq: 1,
+      startedAt: 1000,
+    } satisfies SidebarBrowserControlState);
+
+    const beforeShield = socket.sent.length;
+    frame.send({ type: "mouse", action: "down", x: 10, y: 10, button: "left", clickCount: 1 });
+    frame.send({ type: "wheel", x: 10, y: 10, deltaX: 0, deltaY: 120 });
+    frame.send({ type: "key", action: "down", key: "Enter", code: "Enter" });
+    frame.send({ type: "text", text: "abc" });
+    expect(socket.sent.length).toBe(beforeShield);
+
+    frame.takeover("manual_button");
+    expect(frame.getSnapshot().agentControl?.mode).toBe("user_control");
+    frame.send({ type: "mouse", action: "down", x: 10, y: 10, button: "left", clickCount: 1 });
+    const sentAfterTakeover = socket.sent
+      .slice(beforeShield)
+      .map((raw) => JSON.parse(raw) as { type: string; action?: string });
+    expect(sentAfterTakeover).toEqual([
+      { type: "control", action: "takeover" },
+      expect.objectContaining({ type: "mouse", action: "down" }),
+    ]);
+
+    await frame.dispose();
   });
 });
 

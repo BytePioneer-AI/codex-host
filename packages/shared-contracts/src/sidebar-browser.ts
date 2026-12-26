@@ -210,7 +210,7 @@ export type SidebarBrowserClientMessage =
   /** CSS size of the viewer's drawing area. */
   | { readonly type: "viewport"; readonly width: number; readonly height: number }
   /** Frames are sent only while some viewer is visible. */
-  | { readonly type: "visible"; readonly visible: boolean }
+  | { readonly type: "visible"; readonly visible: boolean; readonly touch?: boolean }
   | { readonly type: "navigate"; readonly url: string }
   | { readonly type: "back" | "forward" | "reload" }
   | {
@@ -757,8 +757,13 @@ export function parseSidebarBrowserClientMessage(
         ? { type: "viewport", width: message.width, height: message.height }
         : undefined;
     case "visible":
-      return typeof message.visible === "boolean"
-        ? { type: "visible", visible: message.visible }
+      return typeof message.visible === "boolean" &&
+        (message.touch === undefined || typeof message.touch === "boolean")
+        ? {
+            type: "visible",
+            visible: message.visible,
+            ...(message.touch === undefined ? {} : { touch: message.touch }),
+          }
         : undefined;
     case "navigate":
       return text(message.url, SIDEBAR_BROWSER_MAX_URL_LENGTH)

@@ -70,6 +70,13 @@ interface ActiveForwardState {
   readonly reloadNonce: number;
 }
 
+interface PendingDraw {
+  readonly socket: WebSocket;
+  readonly data: ArrayBuffer;
+  readonly direct?: DirectFrames;
+  readonly header: SidebarBrowserFrameHeader;
+}
+
 /** Owns the connection; the server owns the page, its history and its lifetime between connects. */
 export class RemoteFrame implements BrowserFrame {
   private readonly store: SnapshotStore<BrowserFrameState>;
@@ -80,7 +87,8 @@ export class RemoteFrame implements BrowserFrame {
   private queued: SidebarBrowserClientMessage | undefined;
   private checkpoint: BrowserTarget | undefined;
   private revision = 0;
-  private drawing: Promise<void> = Promise.resolve();
+  private drawActive = false;
+  private pendingDraw: PendingDraw | undefined;
   private presented = 0;
   private direct: DirectFrames | undefined;
   private lastBinding = 0;
@@ -93,7 +101,6 @@ export class RemoteFrame implements BrowserFrame {
   private createdByAgent: boolean | undefined;
   private readonly sessionId: string | undefined;
   private readonly collabStore: SidebarBrowserCollabStore | undefined;
-  private readonly onTouchTakeover: (() => void) | undefined;
   private optimisticTakeoverBaseRevision: number | undefined;
   private unregisterCollabControl: (() => void) | undefined;
   private disposed = false;
@@ -121,7 +128,6 @@ export class RemoteFrame implements BrowserFrame {
     this.forceStream = streamOptions?.forceStream === true || this.collabTab || attachOnly;
     this.sessionId = streamOptions?.sessionId ?? forward?.sessionId;
     this.collabStore = streamOptions?.collabStore;
-    this.onTouchTakeover = streamOptions?.onTouchTakeover;
     const initialSummary = this.collabStore?.getSnapshot().byKey.get(key);
     this.createdByAgent =
       streamOptions?.createdByAgent ??
@@ -162,8 +168,17 @@ export class RemoteFrame implements BrowserFrame {
   getSnapshot = (): BrowserFrameState => this.store.getSnapshot();
   subscribe = (listener: () => void): (() => void) => this.store.subscribe(listener);
 
-  /** @param message - viewer input or state; dropped while disconnected. */
+  /** @param message - viewer input or state; dropped while disconnected or shielded. */
   send(message: SidebarBrowserClientMessage): void {
+    if (
+      this.store.getSnapshot().agentControl?.mode === "agent_driving" &&
+      (message.type === "mouse" ||
+        message.type === "wheel" ||
+        message.type === "key" ||
+        message.type === "text")
+    ) {
+      return;
+    }
     if (this.socket?.readyState === WebSocket.OPEN) this.socket.send(JSON.stringify(message));
   }
 
@@ -223,19 +238,6 @@ export class RemoteFrame implements BrowserFrame {
       streamScale: nextScale,
       streamMetrics: metrics,
     });
-  }
-
-  /** Zero-latency optimistic takeover when the user touches, clicks, scrolls, or types on canvas. */
-  handleUserInteract(reason: "pointer_input" | "keyboard_input", isTouch: boolean): void {
-    if (this.disposed) return;
-    const currentControl = this.store.getSnapshot().agentControl;
-    if (currentControl?.mode !== "agent_driving") return;
-    if (isTouch) {
-      this.onTouchTakeover?.();
-      // Touch pointerdown waits for tap/drag before forwarding mouse/wheel, so notify server right away.
-      this.send({ type: "control", action: "takeover" });
-    }
-    this.applyOptimisticTakeover(reason);
   }
 
   takeover(reason: SidebarBrowserTakeoverReason = "manual_button"): void {
@@ -456,6 +458,7 @@ export class RemoteFrame implements BrowserFrame {
     clearTimeout(this.retryTimer);
     this.retryTimer = undefined;
     this.queued = undefined;
+    this.pendingDraw = undefined;
     this.detachDirect();
     const socket = this.socket;
     this.socket = undefined;
@@ -475,6 +478,7 @@ export class RemoteFrame implements BrowserFrame {
     const socket = new WebSocket(url);
     socket.binaryType = "arraybuffer";
     this.socket = socket;
+    this.pendingDraw = undefined;
     this.presented = 0;
     this.lastBinding = 0;
     socket.addEventListener("open", () => {
@@ -571,25 +575,72 @@ export class RemoteFrame implements BrowserFrame {
     direct?: DirectFrames,
     frameHeader?: SidebarBrowserFrameHeader,
   ): void {
-    const current = (): boolean => this.socket === socket && (!direct || this.direct === direct);
-    // Serialize presentation on both routes and acknowledge old frames without repainting them.
-    this.drawing = this.drawing
-      .then(async () => {
-        if (!current()) return;
-        const header = frameHeader ?? decodeSidebarBrowserFrameHeader(data);
-        if (header.sequence > this.presented) {
-          await this.presentation.draw(data, header, current);
-          if (!current()) return;
-          this.presented = header.sequence;
+    const isActiveRoute = (s: WebSocket, d?: DirectFrames): boolean =>
+      this.socket === s && (!d || this.direct === d);
+    if (!isActiveRoute(socket, direct)) return;
+    let header: SidebarBrowserFrameHeader;
+    try {
+      header = frameHeader ?? decodeSidebarBrowserFrameHeader(data);
+    } catch {
+      if (direct) direct.ready.failed("frame-decode");
+      else socket.close();
+      return;
+    }
+    const incoming: PendingDraw = {
+      socket,
+      data,
+      ...(direct === undefined ? {} : { direct }),
+      header,
+    };
+    const previous = this.pendingDraw;
+    if (previous !== undefined) {
+      const sameRoute = previous.socket === socket && previous.direct === direct;
+      if (sameRoute && incoming.header.sequence <= previous.header.sequence) {
+        this.ackFrame(incoming);
+        return;
+      }
+      if (isActiveRoute(previous.socket, previous.direct)) {
+        this.ackFrame(previous);
+      }
+    }
+    this.pendingDraw = incoming;
+    if (!this.drawActive) void this.drainDrawQueue();
+  }
+
+  private async drainDrawQueue(): Promise<void> {
+    this.drawActive = true;
+    try {
+      while (this.pendingDraw !== undefined) {
+        const item = this.pendingDraw;
+        this.pendingDraw = undefined;
+        const current = (): boolean =>
+          this.socket === item.socket && (!item.direct || this.direct === item.direct);
+        if (!current()) continue;
+        try {
+          if (item.header.sequence > this.presented) {
+            await this.presentation.draw(item.data, item.header, current);
+            if (!current()) continue;
+            this.presented = item.header.sequence;
+          }
+          if (current()) this.ackFrame(item);
+        } catch {
+          if (!current()) continue;
+          if (item.direct) item.direct.ready.failed("frame-decode");
+          else item.socket.close();
         }
-        if (direct) direct.acknowledge(header.sequence);
-        else this.send({ type: "ack", sequence: header.sequence });
-      })
-      .catch(() => {
-        if (!current()) return;
-        if (direct) direct.ready.failed("frame-decode");
-        else socket.close();
-      });
+      }
+    } finally {
+      this.drawActive = false;
+    }
+  }
+
+  private ackFrame(item: PendingDraw): void {
+    if (this.socket !== item.socket) return;
+    if (item.direct) {
+      if (this.direct === item.direct) item.direct.acknowledge(item.header.sequence);
+    } else {
+      this.send({ type: "ack", sequence: item.header.sequence });
+    }
   }
 
   private receive(message: SidebarBrowserServerMessage): void {

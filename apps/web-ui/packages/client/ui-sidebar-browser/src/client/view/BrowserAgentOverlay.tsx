@@ -22,6 +22,7 @@ export { resolveHudDockPlacement, type HudDockPlacement };
 
 const USER_CONTROL_AUTO_COLLAPSE_MS = 6_000;
 const TAKEOVER_FLASH_MS = 180;
+const TAKEOVER_NUDGE_MS = 420;
 
 export interface BrowserAgentOverlayProps {
   readonly control?: SidebarBrowserControlState;
@@ -45,7 +46,10 @@ function stageStyleFor(metrics: BrowserStreamMetrics | undefined): CSSProperties
   };
 }
 
-/** Full stream-canvas overlay for collaborative tabs (zero pointer blocking on the viewport). */
+/**
+ * Full stream-canvas overlay for collaborative tabs: shields accidental pointer/wheel input while
+ * the Agent is driving and stays fully pass-through once control is idle or handed to the user.
+ */
 export function BrowserAgentOverlay({
   control,
   streamMetrics,
@@ -60,7 +64,9 @@ export function BrowserAgentOverlay({
   const tookOverAt = control?.mode === "user_control" ? control.tookOverAt : undefined;
 
   const previousModeRef = useRef(mode);
+  const nudgeTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [takeoverFlash, setTakeoverFlash] = useState(false);
+  const [nudgeTakeover, setNudgeTakeover] = useState(false);
   const [collapsedUserPill, setCollapsedUserPill] = useState(false);
 
   // Brief neutral edge flash when transitioning directly from Agent control to user takeover.
@@ -78,6 +84,28 @@ export function BrowserAgentOverlay({
     }
     return undefined;
   }, [mode]);
+
+  useEffect(() => {
+    if (!isDriving) {
+      clearTimeout(nudgeTimerRef.current);
+      nudgeTimerRef.current = undefined;
+      setNudgeTakeover(false);
+    }
+    return () => {
+      clearTimeout(nudgeTimerRef.current);
+      nudgeTimerRef.current = undefined;
+    };
+  }, [isDriving]);
+
+  const triggerTakeoverNudge = (): void => {
+    if (!isDriving) return;
+    clearTimeout(nudgeTimerRef.current);
+    setNudgeTakeover(true);
+    nudgeTimerRef.current = setTimeout(() => {
+      nudgeTimerRef.current = undefined;
+      setNudgeTakeover(false);
+    }, TAKEOVER_NUDGE_MS);
+  };
 
   // Collapse the user-control capsule into a quiet corner button after 6s so the page stays clear.
   useEffect(() => {
@@ -105,7 +133,52 @@ export function BrowserAgentOverlay({
   const stageStyle = stageStyleFor(streamMetrics);
 
   return (
-    <div className={css.overlayRoot} data-control-mode={mode}>
+    <div
+      className={css.overlayRoot}
+      data-control-mode={mode}
+      onPointerDown={
+        isDriving
+          ? (event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              triggerTakeoverNudge();
+            }
+          : undefined
+      }
+      onMouseDown={
+        isDriving
+          ? (event) => {
+              event.preventDefault();
+              event.stopPropagation();
+            }
+          : undefined
+      }
+      onClick={
+        isDriving
+          ? (event) => {
+              event.preventDefault();
+              event.stopPropagation();
+            }
+          : undefined
+      }
+      onContextMenu={
+        isDriving
+          ? (event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              triggerTakeoverNudge();
+            }
+          : undefined
+      }
+      onWheel={
+        isDriving
+          ? (event) => {
+              event.stopPropagation();
+              triggerTakeoverNudge();
+            }
+          : undefined
+      }
+    >
       <div className={css.stage} style={stageStyle}>
         <BrowserTargetRipple
           active={isDriving}
@@ -141,6 +214,15 @@ export function BrowserAgentOverlay({
             onPointerDown={(event) => {
               event.stopPropagation();
             }}
+            onMouseDown={(event) => {
+              event.stopPropagation();
+            }}
+            onClick={(event) => {
+              event.stopPropagation();
+            }}
+            onWheel={(event) => {
+              event.stopPropagation();
+            }}
           >
             <span className={css.identityBadge} aria-hidden="true">
               <AgentHarnessIcon
@@ -162,6 +244,7 @@ export function BrowserAgentOverlay({
                 size="sm"
                 icon={<UiIcon icon={Cursor02Icon} size={14} strokeWidth={1.7} />}
                 className={`${css.hudActionButton} ${css.hudTakeoverButton}`}
+                data-nudged={nudgeTakeover ? "true" : undefined}
                 onClick={(event) => {
                   event.stopPropagation();
                   onTakeover();

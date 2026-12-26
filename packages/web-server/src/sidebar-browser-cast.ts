@@ -1,4 +1,5 @@
 import type { CDPSession } from "playwright-core";
+import type { SidebarBrowserDevicePreset } from "@codexhost/shared-contracts";
 import type { SidebarBrowserFrameFormat } from "@codexhost/shared-contracts/sidebar-browser";
 import {
   SIDEBAR_MOTION_JPEG_QUALITY,
@@ -6,6 +7,89 @@ import {
   SidebarBrowserQualitySelection,
   type SidebarPictureMode,
 } from "./sidebar-browser-quality.ts";
+
+const COLLAB_AUTO_NARROW_THRESHOLD = 1000;
+const COLLAB_AUTO_MIN_DESKTOP_WIDTH = 1280;
+const COLLAB_AUTO_MIN_HEIGHT = 600;
+const COLLAB_AUTO_MAX_HEIGHT = 2400;
+export const DEFAULT_COLLAB_DESKTOP_VIEWPORT: SidebarBrowserViewport = { width: 1280, height: 800 };
+export const PHONE_DEVICE_VIEWPORT: SidebarBrowserViewport = { width: 390, height: 844 };
+const PHONE_DEVICE_USER_AGENT =
+  "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
+
+/**
+ * Compute collaborative desktop viewport that fills the sidebar container height without
+ * squashing narrow sidebars into mobile layouts.
+ */
+export function computeCollabAutoViewport(
+  viewerViewport: SidebarBrowserViewport,
+): SidebarBrowserViewport {
+  const viewerW = Math.max(1, Math.round(viewerViewport.width));
+  const viewerH = Math.max(1, Math.round(viewerViewport.height));
+  const logicalW =
+    viewerW >= COLLAB_AUTO_NARROW_THRESHOLD
+      ? viewerW
+      : Math.max(viewerW, COLLAB_AUTO_MIN_DESKTOP_WIDTH);
+  const rawH = Math.round((logicalW * viewerH) / viewerW);
+  const logicalH = Math.min(COLLAB_AUTO_MAX_HEIGHT, Math.max(COLLAB_AUTO_MIN_HEIGHT, rawH));
+  return { width: logicalW, height: logicalH };
+}
+
+/** Apply CDP device metrics, touch emulation, and UA overrides for desktop or phone presets. */
+export async function applyTabDeviceEmulation(options: {
+  readonly cdp: CDPSession;
+  readonly viewport: SidebarBrowserViewport;
+  readonly devicePreset: SidebarBrowserDevicePreset;
+  readonly touchEmulationActive: boolean;
+  readonly getDefaultUserAgent?: () => string | undefined;
+}): Promise<boolean> {
+  const { cdp, viewport, devicePreset, touchEmulationActive, getDefaultUserAgent } = options;
+  const { width, height } = viewport;
+  if (devicePreset === "phone") {
+    await cdp
+      .send("Emulation.setDeviceMetricsOverride", {
+        width,
+        height,
+        // Keep 0 so screencast frames, Playwright hit-testing, and boundingBox share the host scale.
+        deviceScaleFactor: 0,
+        mobile: true,
+        screenWidth: width,
+        screenHeight: height,
+      })
+      .catch(() => undefined);
+    await cdp
+      .send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 })
+      .catch(() => undefined);
+    await cdp
+      .send("Emulation.setUserAgentOverride", {
+        userAgent: PHONE_DEVICE_USER_AGENT,
+        platform: "iPhone",
+      })
+      .catch(() => undefined);
+    return true;
+  }
+  await cdp
+    .send("Emulation.setDeviceMetricsOverride", {
+      width,
+      height,
+      // 0 keeps the browser's real scale, which screencast frames are rendered at.
+      deviceScaleFactor: 0,
+      mobile: false,
+      screenWidth: width,
+      screenHeight: height,
+    })
+    .catch(() => undefined);
+  if (touchEmulationActive) {
+    await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: false }).catch(() => undefined);
+    const desktopUa = getDefaultUserAgent?.();
+    if (desktopUa) {
+      await cdp
+        .send("Emulation.setUserAgentOverride", { userAgent: desktopUa })
+        .catch(() => undefined);
+    }
+  }
+  return false;
+}
 
 /**
  * Acknowledgements are paced at full frame rate while the picture changes, and back off to at
@@ -25,7 +109,7 @@ export interface SidebarBrowserQuality {
 export const DEFAULT_SIDEBAR_BROWSER_QUALITY: SidebarBrowserQuality = {
   format: "png",
   jpegQuality: 85,
-  maxFps: 30,
+  maxFps: 60,
   deviceScale: 2,
   maxPixels: 3200,
 };
@@ -35,12 +119,48 @@ export interface SidebarBrowserViewport {
   readonly height: number;
 }
 
+/**
+ * Compute the largest CSS display scale needed across visible viewers that reported a container
+ * viewport, bounded to `(0, 1]`. Falls back to `1` when no visible viewer has reported dimensions.
+ */
+export function computeVisibleDisplayScale(
+  logicalViewport: SidebarBrowserViewport,
+  viewerViewports: Iterable<SidebarBrowserViewport | undefined>,
+): number {
+  const logicalW = Math.max(1, logicalViewport.width);
+  const logicalH = Math.max(1, logicalViewport.height);
+  let maxScale = 0;
+  for (const viewer of viewerViewports) {
+    if (viewer === undefined || viewer.width <= 0 || viewer.height <= 0) continue;
+    const scale = Math.min(1, viewer.width / logicalW, viewer.height / logicalH);
+    if (scale > maxScale) maxScale = scale;
+  }
+  return maxScale > 0 ? maxScale : 1;
+}
+
+export function computeCastDimensions(
+  viewport: SidebarBrowserViewport,
+  mode: SidebarPictureMode,
+  quality: SidebarBrowserQuality,
+  displayScale = 1,
+): { readonly scale: number; readonly width: number; readonly height: number } {
+  const clampedDisplayScale = Math.min(1, Math.max(0.1, displayScale));
+  const scale = Math.min(
+    (mode === "reduced" ? 1 : quality.deviceScale) * clampedDisplayScale,
+    quality.maxPixels / Math.max(1, viewport.width, viewport.height),
+  );
+  return {
+    scale,
+    width: Math.max(1, Math.round(viewport.width * scale)),
+    height: Math.max(1, Math.round(viewport.height * scale)),
+  };
+}
+
 export class SidebarBrowserCast {
   readonly format: SidebarBrowserFrameFormat;
+  readonly width: number;
+  readonly height: number;
   private readonly jpegQuality: number;
-  private readonly scale: number;
-  private readonly width: number;
-  private readonly height: number;
   private readonly interval: number;
   private lastAck = -Infinity;
   private nextAck = -Infinity;
@@ -48,21 +168,23 @@ export class SidebarBrowserCast {
   private lastPicture: string | undefined;
   private lastDelivered: string | undefined;
   private idleSteps = 0;
+  private readonly pendingAcks = new Map<
+    number,
+    { readonly timer: ReturnType<typeof setTimeout>; readonly current: () => boolean }
+  >();
 
   constructor(
     readonly cdp: CDPSession,
     readonly viewport: SidebarBrowserViewport,
     readonly mode: SidebarPictureMode,
     private readonly quality: SidebarBrowserQuality,
+    displayScale = 1,
   ) {
     this.format = mode === "motion" ? "jpeg" : quality.format;
     this.jpegQuality = mode === "motion" ? SIDEBAR_MOTION_JPEG_QUALITY : quality.jpegQuality;
-    this.scale = Math.min(
-      mode === "reduced" ? 1 : quality.deviceScale,
-      quality.maxPixels / Math.max(viewport.width, viewport.height),
-    );
-    this.width = Math.round(viewport.width * this.scale);
-    this.height = Math.round(viewport.height * this.scale);
+    const dimensions = computeCastDimensions(viewport, mode, quality, displayScale);
+    this.width = dimensions.width;
+    this.height = dimensions.height;
     this.interval =
       1000 /
       (mode === "motion" ? Math.min(quality.maxFps, SIDEBAR_MOTION_MAX_FPS) : quality.maxFps);
@@ -84,17 +206,19 @@ export class SidebarBrowserCast {
   }
 
   async stop(control: CDPSession): Promise<void> {
+    for (const { timer } of this.pendingAcks.values()) clearTimeout(timer);
+    this.pendingAcks.clear();
     await this.cdp.send("Page.stopScreencast").catch(() => undefined);
     if (this.cdp !== control) await this.cdp.detach().catch(() => undefined);
   }
 
   snapshot(control: CDPSession): Promise<{ data: string }> {
+    // Never pass `clip.scale < 1` on the tab's control CDP session: if a navigation commits while
+    // a scaled capture is in flight, Chromium can leave the new document permanently shrunk to the
+    // top-left corner for all subsequent screencast frames. `Page.startScreencast` downscales safely.
     return control.send("Page.captureScreenshot", {
       format: this.format,
       ...(this.format === "jpeg" ? { quality: this.jpegQuality } : {}),
-      ...(this.scale < this.quality.deviceScale
-        ? { clip: { x: 0, y: 0, ...this.viewport, scale: this.scale / this.quality.deviceScale } }
-        : {}),
     });
   }
 
@@ -133,16 +257,24 @@ export class SidebarBrowserCast {
     return true;
   }
 
-  /** Fresh input or motion ends idle pacing immediately. */
+  /** Fresh input or motion ends idle pacing immediately and flushes any delayed ACK. */
   resetPace(): void {
     this.idleSteps = 0;
     this.nextAck = Math.min(this.nextAck, this.lastAck + this.interval);
+    if (this.pendingAcks.size === 0) return;
+    const pending = [...this.pendingAcks.entries()];
+    this.pendingAcks.clear();
+    for (const [sessionId, { timer, current }] of pending) {
+      clearTimeout(timer);
+      this.sendAck(sessionId, current);
+    }
   }
 
   acknowledge(sessionId: number, now: number, current: () => boolean, changed = true): void {
     // Chrome re-captures and re-encodes after every acknowledgement, so a static page would keep
     // the encoder busy at full frame rate. Back off when consecutive frames are identical and
     // resume the base pace as soon as the picture changes again.
+    if (this.pendingAcks.has(sessionId)) return;
     if (changed) this.idleSteps = 0;
     else this.idleSteps = Math.min(this.idleSteps + 1, 16);
     const gap = changed
@@ -151,10 +283,19 @@ export class SidebarBrowserCast {
     // Reserve separate ACK times in motion mode to pace Chrome's encodes, not just delivery.
     const due = Math.max(now, this.mode === "motion" ? this.nextAck : this.lastAck + gap);
     this.nextAck = due + gap;
-    setTimeout(() => {
-      if (!current()) return;
-      this.lastAck = performance.now();
-      void this.cdp.send("Page.screencastFrameAck", { sessionId }).catch(() => undefined);
-    }, due - now);
+    const timer = setTimeout(
+      () => {
+        if (!this.pendingAcks.delete(sessionId)) return;
+        this.sendAck(sessionId, current);
+      },
+      Math.max(0, due - now),
+    );
+    this.pendingAcks.set(sessionId, { timer, current });
+  }
+
+  private sendAck(sessionId: number, current: () => boolean): void {
+    if (!current()) return;
+    this.lastAck = performance.now();
+    void this.cdp.send("Page.screencastFrameAck", { sessionId }).catch(() => undefined);
   }
 }

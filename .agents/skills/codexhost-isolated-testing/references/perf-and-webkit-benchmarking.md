@@ -41,7 +41,7 @@
 
 ## 3. 原生 macOS WKWebView 压测与内存采样
 
-codexhost 的 Tauri macOS 桌面壳与 macOS/iOS Safari 均使用 **WebKit**，而 `ego-browser` 与 Chrome 均为 Chromium。凡涉及滚动锚定、橡皮筋回弹、大 DOM 渲染延迟或内存增长，必须在真实 `WKWebView` 上补测。
+codexhost 的 Tauri macOS 桌面壳与 macOS/iOS Safari 均使用 **WebKit**，而 CodexHost 内置侧栏浏览器与 Chrome 均为 Chromium。凡涉及滚动锚定、橡皮筋回弹、大 DOM 渲染延迟或内存增长，必须在真实 `WKWebView` 上补测。
 
 ### 3.1 关键工程不变量
 

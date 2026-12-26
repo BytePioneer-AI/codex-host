@@ -1592,11 +1592,9 @@ server.on("upgrade", (request, socket, head) => {
   if (!trust.admitsPeer(request)) return rejectUpgrade(socket, 403, "Forbidden");
   if (!trust.sameOrigin(request)) return rejectUpgrade(socket, 401, "Unauthorized");
   if (remoteSidebarBrowser.tryUpgrade(path, request, socket, head, trust, auth)) return;
-  if (path === PEER_PORT_FORWARD_PATH || path === PEER_BROWSER_PATH) {
-    const handler = path === PEER_BROWSER_PATH ? peerBrowser : peerPortForwardServer;
-    handler.upgrade(request, socket, head, auth);
-    return;
-  }
+  if (path === PEER_BROWSER_PATH) return peerBrowser.upgrade(request, socket, head, auth);
+  if (path === PEER_PORT_FORWARD_PATH)
+    return peerPortForwardServer.upgrade(request, socket, head, auth);
   const upgradeCredential = auth?.admitUpgrade(request, socket);
   if (auth !== undefined && upgradeCredential === undefined) return;
   const upgradeLocal =

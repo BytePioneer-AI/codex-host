@@ -310,10 +310,34 @@ internal class AccountApiClient(
         }.getOrElse { current.relayToken }
     }
 
+    private fun isTrustedOfficialRelayHost(host: String): Boolean {
+        val lower = host.lowercase()
+        if (lower == "ws.chost.dev") return true
+        val suffix = ".n.chost.dev"
+        if (!lower.endsWith(suffix)) return false
+        val label = lower.removeSuffix(suffix)
+        if (label.isEmpty() || label.length > 63 || label.startsWith('-') || label.endsWith('-')) {
+            return false
+        }
+        return label.all { ch -> ch in 'a'..'z' || ch in '0'..'9' || ch == '-' }
+    }
+
     private fun isAllowedRelayBaseUrl(rawUrl: String): Boolean {
         val parsed = rawUrl.toHttpUrlOrNull() ?: return false
-        if (parsed.isHttps) return true
-        return allowInsecureRelayHttpForTesting && parsed.scheme == "http"
+        if (parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) return false
+        if (parsed.isHttps && parsed.port == 443 && isTrustedOfficialRelayHost(parsed.host)) {
+            return true
+        }
+        val configured = normalizedRelayBaseUrl.toHttpUrlOrNull()
+        if (configured != null &&
+            parsed.scheme == configured.scheme &&
+            parsed.host.equals(configured.host, ignoreCase = true) &&
+            parsed.port == configured.port
+        ) {
+            if (parsed.isHttps) return true
+            if (allowInsecureRelayHttpForTesting && parsed.scheme == "http") return true
+        }
+        return false
     }
 
     private fun executeRelayWithTokenRetry(
@@ -643,8 +667,19 @@ internal class AccountDevicePairer(
                 }
                 is RelayPairAttemptResult.Approved -> {
                     val resp = fastAttempt.response
-                    val resolvedToDeviceId = resp.toDeviceId?.trim()?.takeIf { it.isNotEmpty() }
-                        ?: targetDeviceId
+                    val reportedToDeviceId = resp.toDeviceId?.trim().orEmpty()
+                    val expectStrictDeviceId = targetDeviceId.isNotEmpty() && targetDeviceId != targetRelayHostId
+                    if (expectStrictDeviceId && reportedToDeviceId.isNotEmpty() && reportedToDeviceId != targetDeviceId) {
+                        throw DevicePairException(
+                            DevicePairErrorCode.FAILED,
+                            "Pairing response deviceId does not match target device",
+                        )
+                    }
+                    val resolvedToDeviceId = if (expectStrictDeviceId) {
+                        targetDeviceId
+                    } else {
+                        reportedToDeviceId.ifEmpty { targetDeviceId }
+                    }
                     val keys = DevicePairCrypto.deriveSessionKeys(
                         ownPrivateKey = keyPair.privateKey,
                         peerPublicKeyBase64Url = resp.toPublicKey.orEmpty(),

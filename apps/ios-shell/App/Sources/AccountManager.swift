@@ -292,8 +292,14 @@ final class AccountManager: ObservableObject {
                     case .rejected:
                         throw PairingFailure.rejected
                     case .response(let fastResp):
-                        let toDeviceId = (fastResp.toDeviceId?.trimmingCharacters(in: .whitespacesAndNewlines))
-                            .flatMap { $0.isEmpty ? nil : $0 } ?? device.deviceId
+                        let reportedToDeviceId = fastResp.toDeviceId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                        let expectStrictDeviceId = !device.deviceId.isEmpty && device.deviceId != relayHostId
+                        if expectStrictDeviceId, !reportedToDeviceId.isEmpty, reportedToDeviceId != device.deviceId {
+                            throw AccountAPIError.invalidResponse
+                        }
+                        let toDeviceId = expectStrictDeviceId
+                            ? device.deviceId
+                            : (reportedToDeviceId.isEmpty ? device.deviceId : reportedToDeviceId)
                         guard let responderPubKey = fastResp.toPublicKey,
                               let ciphertext = fastResp.bToACiphertext else {
                             throw AccountAPIError.invalidResponse

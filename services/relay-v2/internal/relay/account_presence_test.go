@@ -348,6 +348,75 @@ func TestAccountPair1RTTAndBidirectionalFinalize(t *testing.T) {
 	}
 }
 
+func TestAccountPairCanceledOnAccountChange(t *testing.T) {
+	now := time.Unix(1_766_600_000, 0)
+	k1 := newTestAccountKeypair(t, "k1")
+	env := startTestRelay(t, Config{
+		Open:           true,
+		AccountPubkeys: k1.spec(),
+		Now:            func() time.Time { return now },
+	})
+	hdr := map[string]any{"alg": "EdDSA", "typ": "JWT", "kid": k1.kid}
+	tokAlice := signTestRelayToken(t, k1.priv, hdr, map[string]any{
+		"iss": DefaultAccountIssuer,
+		"aud": DefaultAccountAudience,
+		"sub": "usr_alice",
+		"exp": now.Add(time.Hour).Unix(),
+	})
+
+	hostB := newTestHostIdentity(t)
+	connB := registerHostWithProfile(t, env, hostB, tokAlice, HostAccountProfile{
+		DeviceID:     "dev-b",
+		Name:         "Office Mac",
+		Platform:     "darwin",
+		Shareable:    true,
+		SupportsPair: true,
+	})
+	defer connB.Close()
+
+	reqReceived := make(chan struct{}, 1)
+	go func() {
+		_, raw, err := connB.ReadMessage()
+		if err != nil {
+			return
+		}
+		var envMsg struct {
+			Type string `json:"type"`
+		}
+		if json.Unmarshal(raw, &envMsg) == nil && envMsg.Type == "account_pair_request" {
+			reqReceived <- struct{}{}
+			// Host signs out mid-flight via refresh_auth; pending request must cancel immediately.
+			_ = connB.WriteJSON(RefreshAuthMessage{Type: "refresh_auth", RelayToken: ""})
+		}
+	}()
+
+	pairBody, _ := json.Marshal(AccountPairHTTPRequest{
+		RequestID:     "req-cancel-on-logout",
+		FromDeviceID:  "dev-a",
+		FromName:      "Phone",
+		FromPlatform:  "ios",
+		FromPublicKey: "pub-a",
+	})
+	pairReq, _ := http.NewRequest(http.MethodPost, env.baseHTTP+"/v2/account/pair/"+hostB.hostID, bytes.NewReader(pairBody))
+	pairReq.Header.Set("Authorization", "Bearer "+tokAlice)
+
+	res, err := http.DefaultClient.Do(pairReq)
+	if err != nil {
+		t.Fatalf("POST /v2/account/pair: %v", err)
+	}
+	defer res.Body.Close()
+
+	select {
+	case <-reqReceived:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("hostB never received account_pair_request")
+	}
+
+	if res.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 host_offline on account logout mid-pair, got %d", res.StatusCode)
+	}
+}
+
 func TestTrimMaxUTF8Boundary(t *testing.T) {
 	// "公司Mac" is 3+3+3 = 9 bytes; truncating at byte 4 or 5 must fall back to byte 3 ("公").
 	got := trimMax("公司Mac", 4)

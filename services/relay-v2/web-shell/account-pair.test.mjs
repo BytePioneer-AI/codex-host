@@ -597,7 +597,7 @@ describe("AccountPairClient login, 401 refresh, device classification, and 1-cli
       storage,
     });
 
-    // Insecure HTTP relay URLs must be rejected before fetching a token or hitting the network.
+    // Insecure HTTP and untrusted third-party HTTPS relay URLs must be rejected before fetching a token or hitting the network.
     assert.equal(
       await client._fetchRelayJson("http://relay.example.com", "/v2/account/hosts"),
       null,
@@ -606,7 +606,141 @@ describe("AccountPairClient login, 401 refresh, device classification, and 1-cli
       await client._fetchRelayJson("http://192.168.1.10:3085", "/v2/account/hosts"),
       null,
     );
+    assert.equal(await client._fetchRelayJson("https://evil.example", "/v2/account/hosts"), null);
+    assert.equal(
+      await client._fetchRelayJson("https://ws.chost.dev.evil.example", "/v2/account/hosts"),
+      null,
+    );
     assert.equal(calledUrls.length, 0);
+
+    // Mismatched responder toDeviceId must throw DEVICE_ID_MISMATCH and MUST NOT fall back to Worker mailbox.
+    const mismatchCalls = [];
+    const mismatchClient = new AccountPairClient({
+      baseUrl: "https://account.chost.dev",
+      relayBaseUrl: "https://ws.chost.dev",
+      storage: (() => {
+        const s = createMemoryStorage();
+        saveAccountSession(
+          {
+            accessToken: "acc_m",
+            refreshToken: "ref_m",
+            relayToken: "rel_m",
+            user: { id: "usr_m", displayName: "M" },
+          },
+          s,
+        );
+        return s;
+      })(),
+      fetchImpl: async (url) => {
+        mismatchCalls.push(String(url));
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            toDeviceId: "spoofed_device_id",
+            toPublicKey:
+              "BAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            bToACiphertext: "AAAA",
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      },
+    });
+    await assert.rejects(
+      () =>
+        mismatchClient.pairAndGetRelayProfile({
+          deviceId: "expected_device_id",
+          relayHostId: "abcdefghijklmnopqrstuvwx23",
+          relayUrl: "https://hk-1.n.chost.dev",
+          supportsAccountPair: true,
+        }),
+      (err) => err?.code === "DEVICE_ID_MISMATCH",
+    );
+    assert.equal(mismatchCalls.filter((u) => u.includes("/v1/devices/pair-requests")).length, 0);
+
+    // Multi-tab refresh adopts newer tokens from storage; logout during in-flight refresh does not resurrect session.
+    const tabStorage = createMemoryStorage();
+    saveAccountSession(
+      {
+        accessToken: "acc_tab_old",
+        refreshToken: "ref_tab_old",
+        user: { id: "usr_tab", displayName: "Tab" },
+      },
+      tabStorage,
+    );
+    const tabB = new AccountPairClient({
+      baseUrl: "https://account.chost.dev",
+      relayBaseUrl: "https://ws.chost.dev",
+      storage: tabStorage,
+      fetchImpl: async () => {
+        throw new Error("tabB should adopt rotated token from storage without network refresh");
+      },
+    });
+    // Simulate Tab A rotating tokens in shared localStorage before Tab B refreshes
+    saveAccountSession(
+      {
+        accessToken: "acc_tab_new",
+        refreshToken: "ref_tab_new",
+        user: { id: "usr_tab", displayName: "Tab" },
+      },
+      tabStorage,
+    );
+    const adopted = await tabB.refreshSession();
+    assert.equal(adopted.accessToken, "acc_tab_new");
+
+    const logoutRaceStorage = createMemoryStorage();
+    saveAccountSession(
+      {
+        accessToken: "acc_race",
+        refreshToken: "ref_race",
+        user: { id: "usr_race", displayName: "Race" },
+      },
+      logoutRaceStorage,
+    );
+    let releaseRaceRefresh;
+    const revokedTokens = [];
+    const raceClient = new AccountPairClient({
+      baseUrl: "https://account.chost.dev",
+      relayBaseUrl: "https://ws.chost.dev",
+      storage: logoutRaceStorage,
+      fetchImpl: async (url, init = {}) => {
+        const parsed = new URL(url);
+        if (parsed.pathname === "/v1/auth/refresh") {
+          return await new Promise((resolve) => {
+            releaseRaceRefresh = () =>
+              resolve(
+                new Response(
+                  JSON.stringify({
+                    accessToken: "acc_orphan",
+                    refreshToken: "ref_orphan",
+                    user: { id: "usr_race", displayName: "Race" },
+                  }),
+                  { status: 200, headers: { "content-type": "application/json" } },
+                ),
+              );
+          });
+        }
+        if (parsed.pathname === "/v1/auth/logout") {
+          revokedTokens.push(JSON.parse(String(init.body)).refreshToken);
+          return new Response(JSON.stringify({ ok: true }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        throw new Error(`Unexpected ${url}`);
+      },
+    });
+    const inflight = raceClient.refreshSession();
+    await new Promise((r) => setTimeout(r, 5));
+    await raceClient.logout();
+    releaseRaceRefresh();
+    await assert.rejects(
+      () => inflight,
+      (err) => err?.code === "SESSION_EXPIRED",
+    );
+    await new Promise((r) => setTimeout(r, 5));
+    assert.equal(raceClient.getSession(), null);
+    assert.equal(loadAccountSession(logoutRaceStorage), null);
+    assert.ok(revokedTokens.includes("ref_orphan"));
 
     // Missing relayToken on legacy session is auto-fetched once and used for HTTPS relay call.
     const hostsPromise = client._fetchRelayJson("https://ws.chost.dev", "/v2/account/hosts");

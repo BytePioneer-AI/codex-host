@@ -978,11 +978,24 @@ describe("Host update coordinator", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("recovers a stale active-update-v1.lock from a crashed run during background cycles", async () => {
+  it("recovers a stale active-update-v1.lock and cleans expired operations during background cycles", async () => {
     vi.useFakeTimers();
     const fixture = await macFixture();
     const stateDirectory = defaultUpdateStateDirectory("darwin", fixture.environment);
     const staleStatusPath = path.join(stateDirectory, "update-1.2.2-stale", "status-v1.json");
+    const expired = path.join(stateDirectory, "update-1.2.1-old");
+    await mkdir(expired, { recursive: true });
+    await writeFile(
+      path.join(expired, "status-v1.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        version: "1.2.1",
+        installation: "macos-dmg",
+        phase: "succeeded",
+        updatedAt: 1,
+      }),
+    );
+    await writeFile(path.join(expired, "update.dmg"), "old");
     await mkdir(path.dirname(staleStatusPath), { recursive: true });
     await writeFile(
       staleStatusPath,
@@ -1038,6 +1051,10 @@ describe("Host update coordinator", () => {
       await vi.advanceTimersByTimeAsync(500);
       await vi.waitFor(async () => {
         expect(download).toHaveBeenCalledTimes(1);
+        // The silent cycle must clean up even if nobody opens the update page.
+        await expect(readFile(path.join(expired, "update.dmg"))).rejects.toMatchObject({
+          code: "ENOENT",
+        });
         expect((await coordinator.check()).backgroundPhase).toBe("ready");
       });
     } finally {

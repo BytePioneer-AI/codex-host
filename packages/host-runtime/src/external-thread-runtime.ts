@@ -837,6 +837,15 @@ export class ExternalThreadRuntime {
     });
   }
 
+  /** Runs Thread ownership work behind the same per-Thread lifecycle barrier as resolve/restore. */
+  runLifecycle<T>(
+    threadId: string,
+    operation: () => Promise<T>,
+    options?: { retryRelease: boolean },
+  ): Promise<T> {
+    return this.#withLifecycle(threadId, operation, options);
+  }
+
   #withLifecycle<T>(
     threadId: string,
     operation: () => Promise<T>,

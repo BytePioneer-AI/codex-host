@@ -1981,7 +1981,7 @@ it("recovers a zero-turn deferred creating group seat across restart and commits
     );
   try {
     let adapter = makeAdapter();
-    let { fixture, call, post, read, started, answer } = await setup({
+    let { fixture, call, post, read, started } = await setup({
       externalAdapters: new Map([["pi", adapter]]),
     });
     deferNativeRefOnCreate(adapter);
@@ -2014,7 +2014,7 @@ it("recovers a zero-turn deferred creating group seat across restart and commits
     fixtures.splice(fixtures.indexOf(fixture), 1);
 
     adapter = makeAdapter();
-    ({ fixture, post, read, started, answer } = await setup({
+    ({ fixture, post, read, started } = await setup({
       mappingStoreDirectory,
       externalAdapters: new Map([["pi", adapter]]),
     }));

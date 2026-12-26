@@ -938,5 +938,18 @@ export function mapClaudeSubagentSnapshot(
     });
     index = end;
   }
+  // The SDK exposes the child Assistant's actual Model, but not its Thinking.
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message?.type !== "assistant" || message.failed) continue;
+    const model = message.message.model;
+    if (
+      typeof model === "string" &&
+      /^[a-z0-9][a-z0-9._:/@-]{0,255}$/iu.test(model) &&
+      !["auto", "default", "synthetic"].includes(model.toLowerCase())
+    ) {
+      return { turns, observedSubagentModel: model };
+    }
+  }
   return { turns };
 }

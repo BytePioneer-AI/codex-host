@@ -47,6 +47,10 @@ is deliberate: the CLI did not provide evidence for a more precise value.
 ## Child transcripts and status
 
 Existing native child identities and transcript readers remain unchanged.
+On a cold read, the Web detail header uses the last concrete Model reported by
+the Claude child's own Assistant transcript, when available. This is a
+historical observation, not routing configuration. The read does not resume
+the Harness or infer a Thinking level from the parent.
 Kiro's ACP does not expose the child's internal tool stream. Its read-only child
 thread displays only the captured task prompt and result, with an explicit
 unknown/running outcome until completion. The reader verifies the task belongs

@@ -859,6 +859,8 @@ describe("Desktop SignalAccountClient (Phase 2)", () => {
 
       let tokenCalls = 0;
       let devicesCalls = 0;
+      let directoryCalls = 0;
+      let currentName = "Rollback Mac";
       const wrappedFetch: typeof fetch = (async (input, init) => {
         const url =
           typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
@@ -866,6 +868,8 @@ describe("Desktop SignalAccountClient (Phase 2)", () => {
           tokenCalls += 1;
         } else if (url.endsWith("/v1/signal/devices")) {
           devicesCalls += 1;
+        } else if (url.endsWith("/v1/signal/directory")) {
+          directoryCalls += 1;
         }
         return baseFetch(input, init);
       }) as typeof fetch;
@@ -903,7 +907,7 @@ describe("Desktop SignalAccountClient (Phase 2)", () => {
         accountClient: account,
         localDeviceId: "dev-rb",
         getProfile: () =>
-          buildDesktopSignalProfile({ name: "Rollback Mac", platform: "darwin", share: undefined }),
+          buildDesktopSignalProfile({ name: currentName, platform: "darwin", share: undefined }),
         resolveSelfShare: async () => undefined,
         introducePeer: async () => undefined,
         createWebSocket: createHarnessWebSocketFactory(harness),
@@ -955,22 +959,35 @@ describe("Desktop SignalAccountClient (Phase 2)", () => {
         // Let any in-flight startup directory sync settle cleanly while signaling is enabled.
         await flushAsync(20);
 
-        // Now simulate server rollback WHILE client holds a valid cached signalToken and user
-        // pulls to refresh `listDevices()` repeatedly: first 503 sets 15m cooldown, subsequent
-        // manual refreshes make ZERO additional HTTP requests!
+        // Now simulate server rollback WHILE client holds a valid cached signalToken and over
+        // 6 consecutive minutes the user repeatedly pulls to refresh (`listDevices()`) AND
+        // device profile/state changes (`syncDirectoryIfNeeded("change")`):
+        // first 503 sets 15m cooldown; all subsequent listDevices + directory syncs make ZERO HTTP requests!
         harness.env.SIGNAL_ENABLED = "false";
         harness.evictAllDoInstances();
         const devicesBeforeRollbackPull = devicesCalls;
+        const directoryBeforeRollbackPull = directoryCalls;
         const tokensBeforeRollbackPull = tokenCalls;
         await assert.rejects(() => client.listDevices(), /HTTP 503/);
         assert.equal(devicesCalls, devicesBeforeRollbackPull + 1);
-        for (let i = 0; i < 5; i += 1) {
+        for (let m = 1; m <= 6; m += 1) {
+          harness.advanceTime(60_000);
+          t.mock.timers.tick(60_000);
+          await flushAsync(6);
+          currentName = `Rollback Mac Renamed ${String(m)}`;
           await assert.rejects(() => client.listDevices(), /Retry-After/);
+          const synced = await client.syncDirectoryIfNeeded("change");
+          assert.equal(synced, false);
         }
         assert.equal(
           devicesCalls,
           devicesBeforeRollbackPull + 1,
           "manual listDevices() after 503 signal_disabled must NOT bypass 15m cooldown even with cached token",
+        );
+        assert.equal(
+          directoryCalls,
+          directoryBeforeRollbackPull,
+          "device profile/state changes (syncDirectoryIfNeeded) must NOT bypass 15m cooldown even with cached token",
         );
         assert.equal(tokensBeforeRollbackPull, tokenCalls);
       } finally {

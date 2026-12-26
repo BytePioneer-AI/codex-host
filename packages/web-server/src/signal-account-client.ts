@@ -783,6 +783,13 @@ export class SignalAccountClient {
   async syncDirectoryIfNeeded(trigger: "startup" | "change" | "renew"): Promise<boolean> {
     if (this.closed || !this.started || this.directoryInFlight) return false;
     if (this.options.accountClient.status().state !== "signed-in") return false;
+    const gateRemainingMs = this.retryAfterUntilMs - this.now();
+    if (gateRemainingMs > 0) {
+      if (!this.directoryTimer) {
+        this.armDirectoryRenewal(gateRemainingMs);
+      }
+      return false;
+    }
 
     const profile = await this.options.getProfile();
     const profileKey = JSON.stringify([
@@ -829,18 +836,9 @@ export class SignalAccountClient {
         if (res.status === 401 || res.status === 403 || res.status === 409) {
           return false;
         }
-        const retryHeader = res.headers.get("retry-after")?.trim();
-        let headerRetryMs = 0;
-        if (retryHeader) {
-          const secs = Number(retryHeader);
-          if (Number.isFinite(secs) && secs > 0) {
-            headerRetryMs = Math.min(MAX_RETRY_AFTER_MS, Math.round(secs * 1000));
-          }
-        }
-        if (headerRetryMs > 0) {
-          this.retryAfterUntilMs = Math.max(this.retryAfterUntilMs, this.now() + headerRetryMs);
-        }
-        this.scheduleDirectoryRetry(headerRetryMs);
+        const backoffMs =
+          res.status === 429 || res.status === 503 ? await this.recordHttpBackoff(res) : 0;
+        this.scheduleDirectoryRetry(backoffMs);
         return false;
       }
 

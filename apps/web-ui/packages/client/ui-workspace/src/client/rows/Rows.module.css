@@ -1175,11 +1175,30 @@
   overflow-wrap: break-word;
 }
 
+.hoverPathList {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
 .hoverPath {
   font-size: var(--dsw-font-xxs-12-font-size);
   line-height: 16px;
   color: var(--dsw-alias-label-secondary);
   word-break: break-all;
+}
+
+.folderCountBadge {
+  flex: none;
+  padding: 1px 6px;
+  margin-inline-start: 4px;
+  border-radius: var(--dsw-radius-pill);
+  font-size: var(--dsw-font-xxxs-11-font-size);
+  line-height: var(--dsw-font-xxxs-11-line-height);
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  color: var(--dsw-alias-label-tertiary);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 6%, transparent);
 }
 
 .hoverTime {

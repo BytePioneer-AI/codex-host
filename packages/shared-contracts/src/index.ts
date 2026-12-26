@@ -975,7 +975,12 @@ export {
   officialCodexModelSelection,
   normalizeOfficialCodexModelRef,
 } from "./official-codex-model-ref.js";
-export { desktopProjectDefinitions, desktopProjectPathKey } from "./desktop-project-definitions.js";
+export {
+  MAX_WORKSPACE_ROOT_PATHS,
+  desktopProjectDefinitions,
+  desktopProjectPathKey,
+  workspaceRootPathKey,
+} from "./desktop-project-definitions.js";
 
 export * from "./harness-enablement.js";
 export * from "./worktree.js";

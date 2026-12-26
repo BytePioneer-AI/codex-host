@@ -79,6 +79,13 @@ type FilesActions = {
   loaded: (draft: FilesState, tabId: TabId, path: string, level: DirLevel) => void;
   failed: (draft: FilesState, tabId: TabId, path: string, failure: RemoteFailure) => void;
   toggled: (draft: FilesState, tabId: TabId, path: string) => void;
+  pruneRoot: (
+    draft: FilesState,
+    tabId: TabId,
+    rootPath: string,
+    retainedRoots: readonly string[],
+  ) => void;
+  ensureExpanded: (draft: FilesState, tabId: TabId, path: string) => void;
   scrolled: (draft: FilesState, tabId: TabId, scrollTop: number) => void;
   reset: (draft: FilesState, tabId: TabId) => void;
   forget: (draft: FilesState, tabId: TabId) => void;
@@ -172,6 +179,29 @@ export function createFilesStore(): EngineStoreHandle<FilesState, FilesActions> 
         const at = state.expanded.indexOf(path);
         if (at >= 0) state.expanded.splice(at, 1);
         else state.expanded.push(path);
+      },
+      ensureExpanded: (d, tabId: TabId, path: string) => {
+        const state = d.byTab[tabId];
+        if (state !== undefined && !state.expanded.includes(path)) {
+          state.expanded.push(path);
+        }
+      },
+      pruneRoot: (d, tabId: TabId, rootPath: string, retainedRoots: readonly string[]) => {
+        const state = d.byTab[tabId];
+        if (state === undefined) return;
+        const inside = (path: string, base: string): boolean =>
+          path === base || path.startsWith(base.endsWith("/") ? base : base + "/");
+        const keep = (entry: string) => {
+          const path = entry.replaceAll("\\", "/");
+          return (
+            !inside(path, rootPath.replaceAll("\\", "/")) ||
+            retainedRoots.some((root) => inside(path, root.replaceAll("\\", "/")))
+          );
+        };
+        state.expanded = state.expanded.filter(keep);
+        state.levels = Object.fromEntries(
+          Object.entries(state.levels).filter(([key]) => keep(key)),
+        );
       },
       /**
        * Record where one tab's body is scrolled to.

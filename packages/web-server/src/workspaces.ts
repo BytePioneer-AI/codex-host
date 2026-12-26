@@ -1,30 +1,45 @@
 /** Workspace registry and the `workspace/*` Remote surface. */
 
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, statSync } from "node:fs";
-import { basename, isAbsolute, relative, resolve, sep } from "node:path";
+import { mkdirSync } from "node:fs";
+import { basename, resolve } from "node:path";
 import {
   THREAD_SECTION_CAPABILITY,
-  desktopProjectPathKey,
   harnessIdSchema,
+  workspaceRootPathKey,
   projectHarnessSelectionSchema,
   type ClientThreadSectionAppearance,
   type ProjectHarnessSelection,
   type ThreadCatalogReadParams,
 } from "@codexhost/shared-contracts";
 
-import { nativeProjectRootOwners } from "./ch-project-groups.ts";
-import { expandHomePath } from "./data-paths.ts";
 import { remoteWorkspaceHostId } from "./remote-workspaces.ts";
 import { type DataDir, requestOf } from "./store.ts";
 import { RpcError, type RpcRegistry, type StreamRegistry, type StreamSink } from "./transport.ts";
 import * as workspaceOverrides from "./workspace-overrides.ts";
 import type { PinnedWorkspaceOverride } from "./workspace-overrides.ts";
+import {
+  assertWorkspaceRootRevision,
+  buildWorkspaceCatalogScope,
+  createLocalWorkspaceRootIndex,
+  findLocalWorkspaceByRootPath,
+  findNativeWorkspaceByExactPath,
+  findNativeWorkspaceByPath,
+  orderSyncedLocalWorkspaces,
+  orderedWorkspaceRootPaths,
+  parseWorkspaceCreateRequest,
+  patchLocalWorkspaceAtomically,
+  projectVisibleLocalWorkspaces,
+  resolveAbsoluteWorkspacePath as workspacePath,
+  resolveLocalWorkspaceCreateSpec,
+} from "./workspace-roots.ts";
 
 export interface WorkspaceView {
   remote?: { hostId: string; displayName: string; state: string; color?: string };
   workspaceId: string;
   path: string;
+  /** Ordered source folders for multi-root projects; first entry matches `path`. */
+  rootPaths?: string[];
   title: string;
   sessionIds: string[];
   createdAt: string;
@@ -34,8 +49,15 @@ export interface WorkspaceView {
 }
 
 export interface ProjectCommands {
-  create(path: string): Promise<{ workspace: WorkspaceView; created: boolean } | undefined>;
+  create(
+    path: string,
+    options?: { title?: string; rootPaths?: readonly string[] },
+  ): Promise<{ workspace: WorkspaceView; created: boolean } | undefined>;
   rename(workspaceId: string, title: string): Promise<{ workspace: WorkspaceView } | undefined>;
+  update?(
+    workspaceId: string,
+    patch: { title?: string; rootPaths?: readonly string[]; expectedRootPaths?: readonly string[] },
+  ): Promise<{ workspace: WorkspaceView } | undefined>;
   delete(workspaceId: string): Promise<{ deleted: true } | undefined>;
   insertBefore(
     workspaceId: string,
@@ -155,15 +177,6 @@ function mergeDisplayOrder(
   }
   merged.push(...tail);
   return merged;
-}
-
-function workspacePath(path: string): string {
-  const expanded = expandHomePath(path);
-  if (!isAbsolute(expanded))
-    throw new RpcError("workspace/invalid-path", `Workspace path must be absolute: ${path}`, {
-      path,
-    });
-  return resolve(expanded);
 }
 
 interface NativeProject {
@@ -438,37 +451,14 @@ export class Workspaces {
     } else if (!references) {
       base = [...this.remoteGroups, ...items];
     } else {
-      const allowedRoots = new Set(
-        [...references.values()].filter((path): path is string => path !== undefined),
-      );
       base = [
         ...this.remoteGroups,
-        ...items
-          .filter((workspace) => {
-            // Legacy automatic rows from the previous build are hidden, not deleted.
-            const legacyReference =
-              workspace.origin === undefined &&
-              workspace.sessionIds.length > 0 &&
-              workspace.sessionIds.some((id) => references.has(id)) &&
-              workspace.sessionIds.every((id) => references.has(id) || id.startsWith("draft-"));
-            return (
-              workspace.origin === "web" ||
-              !(workspace.origin === "codexhost" || legacyReference) ||
-              allowedRoots.has(workspace.path) ||
-              this.referenceProjectRoots.has(workspace.path)
-            );
-          })
-          .map((workspace) => ({
-            ...workspace,
-            sessionIds: workspace.sessionIds.filter(
-              (id) =>
-                !references.has(id) ||
-                references.get(id) === workspace.path ||
-                (workspace.origin === "web" &&
-                  references.get(id) === undefined &&
-                  !this.referenceProjectless.has(id)),
-            ),
-          })),
+        ...projectVisibleLocalWorkspaces(
+          items,
+          references,
+          this.referenceProjectRoots,
+          this.referenceProjectless,
+        ),
       ];
     }
     if (!this.state.displayOrder || this.state.displayOrder.length === 0) return base;
@@ -597,6 +587,7 @@ export class Workspaces {
         workspaceId,
         projectId: project.id,
         path: project.rootPaths[0] ?? "",
+        ...(project.rootPaths.length > 0 ? { rootPaths: [...project.rootPaths] } : {}),
         title: validTitleOverrides[workspaceId]?.target ?? project.name,
         sessionIds: [...kept, ...current.filter((id) => !keptIds.has(id))],
         createdAt: previous.get(project.id)?.createdAt ?? now,
@@ -1484,43 +1475,40 @@ export class Workspaces {
 
   byExactPath(path: string): WorkspaceView | undefined {
     if (this.nativeWorkspaces) {
-      if (!isAbsolute(path)) return undefined;
-      const absolute = resolve(path);
-      let multiRootMatch: WorkspaceView | undefined;
-      for (const item of this.nativeWorkspaces) {
-        if (!item.projectId) continue;
-        const roots = this.nativeRoots.get(item.projectId);
-        if (!roots?.some((root) => isAbsolute(root) && resolve(root) === absolute)) continue;
-        if (roots.length === 1) return item;
-        multiRootMatch ??= item;
-      }
-      return multiRootMatch;
+      return findNativeWorkspaceByExactPath(this.nativeWorkspaces, this.nativeRoots, path);
     }
-    return this.state.items.find((item) => item.path === path);
+    return findLocalWorkspaceByRootPath(this.state.items, path, false);
   }
 
   byPath(path: string): WorkspaceView | undefined {
     if (this.nativeWorkspaces) {
-      const key = desktopProjectPathKey(path);
-      const owner = this.nativeRootOwners.get(key);
-      if (owner) return this.byProjectId(owner.projectId);
-      if (this.nativeRootOwners.size > 0) return undefined;
-      const fallback = nativeProjectRootOwners(
-        this.nativeWorkspaces.flatMap((item) =>
-          item.projectId
-            ? [
-                {
-                  id: item.projectId,
-                  name: item.title,
-                  rootPaths: this.nativeRoots.get(item.projectId) ?? [],
-                },
-              ]
-            : [],
-        ),
-      ).get(key);
-      return fallback ? this.byProjectId(fallback.projectId) : undefined;
+      return findNativeWorkspaceByPath(
+        this.nativeWorkspaces,
+        this.nativeRoots,
+        this.nativeRootOwners,
+        (projectId) => this.byProjectId(projectId),
+        path,
+      );
     }
-    return this.state.items.find((item) => item.path === path);
+    return findLocalWorkspaceByRootPath(this.state.items, path, true);
+  }
+
+  private projectCommands: ProjectCommands | undefined;
+
+  rootPathsOf(workspaceId: string): string[] {
+    return orderedWorkspaceRootPaths(this.get(workspaceId), this.nativeRoots);
+  }
+
+  async updateWorkspace(
+    workspaceId: string,
+    patch: { title?: string; rootPaths?: readonly string[]; expectedRootPaths?: readonly string[] },
+  ): Promise<{ workspace: WorkspaceView }> {
+    const native = await this.projectCommands?.update?.(workspaceId, patch);
+    if (native) return native;
+    const workspace = this.require(workspaceId);
+    assertWorkspaceRootRevision(patch.expectedRootPaths, this.rootPathsOf(workspaceId));
+    patchLocalWorkspaceAtomically(workspace, patch, workspacePath, (w) => this.touch(w));
+    return { workspace };
   }
 
   /**
@@ -1528,30 +1516,12 @@ export class Workspaces {
    * Workspaces, which list their own Threads. Remote or unknown Workspaces have none.
    */
   catalogScope(workspaceId: string): ThreadCatalogReadParams["scope"] {
-    const local = this.list().filter((item) => !item.remote);
-    const workspace = local.find((item) => item.workspaceId === workspaceId);
-    if (!workspace) return undefined;
-    if (workspace.projectId)
-      return {
-        projectId: workspace.projectId,
-        legacyThreadIds: Object.keys(this.legacyAssignments)
-          .filter((id) => this.legacyAssignments[id] === workspace.projectId)
-          .slice(0, 1024),
-        rootPaths: [...this.nativeRootOwners.values()]
-          .filter((root) => root.projectId === workspace.projectId)
-          .slice(0, 1024)
-          .map((root) => root.path),
-      };
-    const excludeCwds = local.flatMap((item) => {
-      const nested = relative(workspace.path, item.path);
-      return nested !== "" &&
-        !isAbsolute(nested) &&
-        nested !== ".." &&
-        !nested.startsWith(`..${sep}`)
-        ? [item.path]
-        : [];
-    });
-    return { cwd: workspace.path, excludeCwds: excludeCwds.slice(0, 1_024) };
+    return buildWorkspaceCatalogScope(
+      this.list().filter((item) => !item.remote),
+      workspaceId,
+      this.legacyAssignments,
+      this.nativeRootOwners,
+    );
   }
 
   ownerOf(sessionId: string): WorkspaceView | undefined {
@@ -1577,24 +1547,36 @@ export class Workspaces {
     return [...new Set([...this.localArchivedSessionIds(), ...this.remoteArchives])];
   }
 
-  create(path: string, referenceOnly = false): { workspace: WorkspaceView; created: boolean } {
-    const absolute = workspacePath(path);
-    if (!referenceOnly && (!existsSync(absolute) || !statSync(absolute).isDirectory())) {
-      throw new RpcError("workspace/invalid-path", `Not a directory: ${absolute}`, { path });
-    }
-    const existing = this.byPath(absolute);
-    if (existing !== undefined) {
-      if (!referenceOnly && existing.origin !== "web") {
-        existing.origin = "web";
-        this.touch(existing);
+  create(
+    path: string,
+    referenceOnly = false,
+    options?: { title?: string; rootPaths?: readonly string[] },
+  ): { workspace: WorkspaceView; created: boolean } {
+    const spec = resolveLocalWorkspaceCreateSpec({
+      path,
+      referenceOnly,
+      title: options?.title,
+      rootPaths: options?.rootPaths,
+      existingItems: this.state.items,
+      resolveWorkspacePath: workspacePath,
+    });
+    const { absolute } = spec;
+    if (spec.singleRoot) {
+      const existing = this.byPath(absolute);
+      if (existing !== undefined) {
+        if (!referenceOnly && existing.origin !== "web") {
+          existing.origin = "web";
+          this.touch(existing);
+        }
+        return { workspace: existing, created: false };
       }
-      return { workspace: existing, created: false };
     }
     const now = new Date().toISOString();
     const workspace: WorkspaceView = {
       workspaceId: randomUUID(),
       path: absolute,
-      title: basename(absolute) || absolute,
+      ...(spec.rootPaths ? { rootPaths: spec.rootPaths } : {}),
+      title: spec.title,
       sessionIds: [],
       createdAt: now,
       updatedAt: now,
@@ -1684,8 +1666,8 @@ export class Workspaces {
       ...workspace,
       sessionIds: [...workspace.sessionIds],
     }));
+    const rootIndex = createLocalWorkspaceRootIndex(items);
     const customTitles = workspaceOverrides.readCustomTitles(this.state.customTitles);
-    const byPath = new Map(items.map((workspace) => [workspace.path, workspace]));
     const members = new Map<string, Set<string>>();
     const now = new Date().toISOString();
     const deletedPaths = new Set(this.state.deletedPaths);
@@ -1693,7 +1675,7 @@ export class Workspaces {
     const rootPaths = new Set(roots.map((root) => root.path));
     for (const { path, title, listings } of roots) {
       if (deletedPaths.has(path)) continue;
-      let workspace = byPath.get(path);
+      let workspace = rootIndex.get(path);
       if (!workspace) {
         workspace = {
           workspaceId: randomUUID(),
@@ -1705,7 +1687,7 @@ export class Workspaces {
           origin: "codexhost",
         };
         items.push(workspace);
-        byPath.set(path, workspace);
+        rootIndex.register(workspace);
       } else {
         workspace.title = workspaceOverrides.resolveSyncedWorkspaceTitle(
           workspace,
@@ -1715,12 +1697,24 @@ export class Workspaces {
         );
       }
     }
+    const multiRootOwner = new Map(
+      items
+        .filter((item) => item.origin === "web" && (item.rootPaths?.length ?? 0) > 1)
+        .flatMap((workspace) => workspace.sessionIds.map((id) => [id, workspace] as const)),
+    );
     for (const { sessionId, cwd, title } of sessions) {
-      let workspace = byPath.get(resolve(cwd));
+      const explicit = multiRootOwner.get(sessionId);
+      let workspace =
+        explicit &&
+        explicit.rootPaths?.some(
+          (root) => workspaceRootPathKey(root) === workspaceRootPathKey(resolve(cwd)),
+        )
+          ? explicit
+          : rootIndex.get(resolve(cwd));
       if (!workspace) {
         const path = workspacePath(cwd);
         if (deletedPaths.has(path)) continue;
-        workspace = byPath.get(path);
+        workspace = rootIndex.get(path);
         if (!workspace) {
           workspace = {
             workspaceId: randomUUID(),
@@ -1732,7 +1726,7 @@ export class Workspaces {
             origin: "codexhost",
           };
           items.push(workspace);
-          byPath.set(path, workspace);
+          rootIndex.register(workspace);
         }
       }
       workspace.title = workspaceOverrides.resolveSyncedWorkspaceTitle(
@@ -1754,10 +1748,7 @@ export class Workspaces {
     // every other workspace keeps its place after them.
     const ordered = this.state.manualOrder
       ? items
-      : [
-          ...roots.flatMap((root) => byPath.get(root.path) ?? []),
-          ...items.filter((workspace) => !rootPaths.has(workspace.path)),
-        ];
+      : orderSyncedLocalWorkspaces(roots, items, rootIndex.get);
     let changed =
       ordered.length !== this.state.items.length ||
       ordered.some(
@@ -1876,9 +1867,10 @@ export class Workspaces {
   }
 
   register(rpc: RpcRegistry, streams: StreamRegistry, commands?: ProjectCommands): void {
+    this.projectCommands = commands;
     rpc.register("workspace/create", async (args) => {
-      const { path } = requestOf<{ path: string }>(args);
-      return (await commands?.create(path)) ?? this.create(path);
+      const { primary, options } = parseWorkspaceCreateRequest(requestOf(args));
+      return (await commands?.create(primary, options)) ?? this.create(primary, false, options);
     });
     rpc.register("workspace/initializeDefault", async () => {
       if (this.usesNativeProjects) return undefined;

@@ -18,7 +18,6 @@ import {
   HoverCard,
   IconArchiveOutlineRegular,
   IconCopyOutlineRegular,
-  IconEditOutlineRegular,
   IconEllipsisOutlineRegular,
   IconFolderCloseRegular,
   IconFolderOpenRegular,
@@ -30,13 +29,14 @@ import {
   IconTrashOutlineRegular,
   IconUnarchiveOutlineRegular,
   Menu,
+  type MenuEntry,
   relativeTime,
   StateDot,
   Tooltip,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ShortcutCatalogEntry } from "@deepseek-ai/dsh-client-shortcuts/client";
 import { SessionId } from "@deepseek-ai/dsh-session/types";
-import { abbreviateHomePath } from "@deepseek-ai/dsh-util-workspace-path";
+import { abbreviateHomePath, workspaceTitleOf } from "@deepseek-ai/dsh-util-workspace-path";
 import type {
   MenuOpenState,
   SessionOpenOptions,
@@ -166,22 +166,35 @@ function RelativeTimeLabel({
   return <>{label}</>;
 }
 
-/** Hover-card body: workspace title, optional directory path, optional creation time. */
+/** Hover-card body: workspace title, optional directory path(s), optional creation time. */
 function WorkspaceHoverContent({
   label,
   cwd,
+  rootPaths,
   createdAt,
   t,
 }: {
   label: string;
   cwd: string | undefined;
+  rootPaths?: readonly string[] | undefined;
   createdAt: number | undefined;
   t: RowTranslate;
 }) {
+  const paths = rootPaths && rootPaths.length > 1 ? rootPaths : cwd ? [cwd] : [];
   return (
     <div className={css.hoverContent}>
       <div className={css.hoverTitle}>{label}</div>
-      {cwd !== undefined && cwd !== "" && <div className={css.hoverPath}>{cwd}</div>}
+      {paths.length > 0 && (
+        <div className={css.hoverPathList}>
+          {paths.map((itemPath, index) => (
+            <div key={itemPath} className={css.hoverPath}>
+              {paths.length > 1 && index === 0
+                ? `${itemPath} (${t("workspaceSettings.primary")})`
+                : itemPath}
+            </div>
+          ))}
+        </div>
+      )}
       {createdAt !== undefined && <div className={css.hoverTime}>{createdLabel(createdAt, t)}</div>}
     </div>
   );
@@ -291,8 +304,7 @@ export function ProjectRowItem({
   /** Local Workspace actions; absent for the ungrouped bucket and remote Workspaces. */
   actions?:
     | {
-        rename: () => void;
-        defaultHarness?: (returnFocusTo: HTMLElement | null) => void;
+        settings?: (returnFocusTo: HTMLElement | null) => void;
         moveToSection?: () => void;
         delete: () => void;
       }
@@ -334,32 +346,53 @@ export function ProjectRowItem({
   const menuTriggerRef = useRef<HTMLButtonElement>(null);
   const pinLabel = t(pin?.pinned ? "menu.unpinWorkspace" : "menu.pinWorkspace");
   const PinIcon = pin?.pinned ? IconPinFillRegular : IconPinOutlineRegular;
-  const workspaceMenuItems = [
+  const folderPaths =
+    row.rootPaths && row.rootPaths.length > 0
+      ? row.rootPaths
+      : row.cwd !== undefined && row.cwd.trim() !== ""
+        ? [row.cwd]
+        : [];
+  const multiRoot = folderPaths.length > 1;
+  const workspaceMenuItems: MenuEntry[] = [
     ...(pin ? [{ id: "pin", label: pinLabel, icon: <PinIcon /> }] : []),
-    ...(row.cwd !== undefined && row.cwd.trim() !== ""
+    ...(actions?.settings
       ? [
           {
-            id: "copy-working-directory",
-            label: t("menu.copyWorkingDirectory"),
-            icon: <IconCopyOutlineRegular />,
+            id: "settings",
+            label: t("menu.workspaceSettings"),
+            icon: <IconSettingsOutlineRegular />,
           },
         ]
       : []),
+    ...(folderPaths.length > 0
+      ? [
+          multiRoot
+            ? {
+                id: "copy-working-directory",
+                label: t("menu.copyWorkingDirectory"),
+                icon: <IconCopyOutlineRegular />,
+                submenu: folderPaths.map((folderPath, index) => ({
+                  id: `copy-root:${index}`,
+                  label:
+                    index === 0
+                      ? `${workspaceTitleOf(folderPath) || folderPath} (${t("workspaceSettings.primary")})`
+                      : workspaceTitleOf(folderPath) || folderPath,
+                  icon: <IconFolderCloseRegular />,
+                })),
+              }
+            : {
+                id: "copy-working-directory",
+                label: t("menu.copyWorkingDirectory"),
+                icon: <IconCopyOutlineRegular />,
+              },
+        ]
+      : []),
+    ...(actions?.moveToSection
+      ? [{ id: "move", label: t("menu.moveToSection"), icon: <IconFolderCloseRegular /> }]
+      : []),
     ...(actions
       ? [
-          { id: "rename", label: t("rename"), icon: <IconEditOutlineRegular /> },
-          ...(actions.defaultHarness
-            ? [
-                {
-                  id: "defaultHarness",
-                  label: t("defaultHarness.title"),
-                  icon: <IconSettingsOutlineRegular />,
-                },
-              ]
-            : []),
-          ...(actions.moveToSection
-            ? [{ id: "move", label: t("menu.moveToSection"), icon: <IconFolderCloseRegular /> }]
-            : []),
+          { type: "separator" as const, id: "workspace-danger-sep" },
           {
             id: "delete",
             label: t("delete.workspace"),
@@ -463,6 +496,11 @@ export function ProjectRowItem({
           </span>
         </span>
       )}
+      {!showRemoteIndicator && multiRoot && (
+        <span className={css.folderCountBadge} data-workspace-folder-count={folderPaths.length}>
+          {t("workspaceSettings.folderCount", { n: folderPaths.length })}
+        </span>
+      )}
       {activityState !== undefined && foldedActivity !== undefined && (
         <span className={css.projectActivity} data-project-activity={activityState}>
           <StateDot state={activityState} size={activityState === "ongoing" ? 16 : undefined} />
@@ -487,10 +525,14 @@ export function ProjectRowItem({
               setMenuOpen(false);
               setContextPoint(null);
               if (id === "pin") pin?.toggle();
-              if (id === "copy-working-directory" && row.cwd !== undefined)
-                copyWorkingDirectory(row.cwd);
-              if (id === "rename") actions?.rename();
-              if (id === "defaultHarness") actions?.defaultHarness?.(menuTriggerRef.current);
+              if (id === "settings") actions?.settings?.(menuTriggerRef.current);
+              if (id === "copy-working-directory" && folderPaths[0] !== undefined)
+                copyWorkingDirectory(folderPaths[0]);
+              if (id.startsWith("copy-root:")) {
+                const idx = Number.parseInt(id.slice("copy-root:".length), 10);
+                const targetPath = Number.isInteger(idx) ? folderPaths[idx] : undefined;
+                if (targetPath !== undefined) copyWorkingDirectory(targetPath);
+              }
               if (id === "move") actions?.moveToSection?.();
               if (id === "delete") actions?.delete();
             }}
@@ -553,6 +595,11 @@ export function ProjectRowItem({
         <WorkspaceHoverContent
           label={label}
           cwd={cwd === undefined ? undefined : abbreviateHomePath(cwd, home)}
+          rootPaths={
+            folderPaths.length > 1
+              ? folderPaths.map((itemPath) => abbreviateHomePath(itemPath, home))
+              : undefined
+          }
           createdAt={row.createdAt}
           t={t}
         />

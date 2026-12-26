@@ -66,6 +66,7 @@ export function withoutThreadMetadata(record: StoredThreadRecordV1): StoredThrea
     turnTimes,
     preview,
     projectId,
+    runtimeWorkspaceRoots,
     projectlessWorkspace,
     daybreakEnabled,
     gitInfo,
@@ -76,6 +77,7 @@ export function withoutThreadMetadata(record: StoredThreadRecordV1): StoredThrea
     turnTimes,
     preview,
     projectId,
+    runtimeWorkspaceRoots,
     projectlessWorkspace,
     daybreakEnabled,
     gitInfo,
@@ -112,6 +114,13 @@ export function applyThreadMetadataPatch(
   if (patch.projectId !== undefined) {
     if (patch.projectId === null) delete next.projectId;
     else next.projectId = patch.projectId;
+  }
+  if (patch.runtimeWorkspaceRoots !== undefined) {
+    if (patch.runtimeWorkspaceRoots === null || patch.runtimeWorkspaceRoots.length === 0) {
+      delete next.runtimeWorkspaceRoots;
+    } else {
+      next.runtimeWorkspaceRoots = [...patch.runtimeWorkspaceRoots];
+    }
   }
   if (patch.projectlessWorkspace !== undefined) {
     if (patch.projectlessWorkspace === null) delete next.projectlessWorkspace;

@@ -104,6 +104,8 @@ export type HarnessExecutionPolicy = "default" | "unattended-full-access";
 export interface CreateSessionInput {
   kind: "create";
   cwd: string;
+  /** Additional local workspace roots granted alongside `cwd` for multi-root projects. */
+  additionalDirectories?: readonly string[];
   environment?: Record<string, string | undefined>;
   executionPolicy?: HarnessExecutionPolicy;
   /** Speculative draft creation, without an explicit request to run this Harness. */
@@ -123,6 +125,8 @@ export interface ResumeSessionInput {
   kind: "resume";
   nativeRef: NativeSessionRef;
   cwd: string;
+  /** Additional local workspace roots granted alongside `cwd` for multi-root projects. */
+  additionalDirectories?: readonly string[];
   environment?: Record<string, string | undefined>;
   knownTurnRefs?: NativeTurnRef[];
   permissionModeId?: HarnessPermissionModeId;
@@ -849,6 +853,8 @@ export interface HarnessAdapter {
    * without them that they load after its first message.
    */
   readonly liveCommandCatalog?: boolean;
+  /** True when `open()` natively forwards `additionalDirectories` to the Harness runtime. */
+  readonly supportsAdditionalDirectories?: boolean;
   readonly sessionImport?: HarnessSessionImportCapability;
   /** Read-only local usage for the machine-wide statistics; never starts a native process. */
   readonly usageStatistics?: HarnessUsageStatisticsCapability;

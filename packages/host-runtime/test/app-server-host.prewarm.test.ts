@@ -837,6 +837,8 @@ describe("external Thread prewarm lifecycle", () => {
       null,
       permissionModes,
     );
+    (customAdapter as { supportsAdditionalDirectories?: boolean }).supportsAdditionalDirectories =
+      true;
     const openSpy = vi.spyOn(customAdapter, "open");
     const f = createFixture({
       externalAdapters: new Map([["pi", customAdapter]]),
@@ -853,7 +855,15 @@ describe("external Thread prewarm lifecycle", () => {
 
       const threadId = await startExternalThread(f, "codexhost/pi-native", 1, {
         codexhostPrewarm: true,
+        cwd: "/workspace/main",
+        runtimeWorkspaceRoots: ["/workspace/main", "/workspace/extra"],
       });
+      expect(openSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          kind: "create",
+          additionalDirectories: ["/workspace/extra"],
+        }),
+      );
       const initialSession = firstSession(f);
       const initialClose = vi.spyOn(initialSession, "close");
 
@@ -918,6 +928,7 @@ describe("external Thread prewarm lifecycle", () => {
       expect(openSpy).toHaveBeenLastCalledWith(
         expect.objectContaining({
           kind: "create",
+          additionalDirectories: ["/workspace/extra"],
           model: { id: "fake-model-v1.secondary" },
           thinkingOptionId: "low",
           permissionModeId: "plan",

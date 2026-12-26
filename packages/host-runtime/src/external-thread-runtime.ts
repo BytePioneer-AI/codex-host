@@ -43,7 +43,17 @@ import {
   type ExternalThreadRepository,
   type PendingTurnIdentityHint,
 } from "./external-thread-repository.js";
-import { openWithMissingCwdRecovery, type ProjectRootsResolver } from "./external-thread-cwd.js";
+import {
+  additionalDirectoriesForRoots,
+  buildExternalSessionOpeners,
+  liveWorkspaceDirectoriesChanged,
+  workspaceRootRetry,
+  openWithMissingCwdRecovery,
+  resolveExternalRuntimeRoots,
+  syncStoredRuntimeWorkspaceRoots,
+  type ExternalThreadRestoreOptions,
+  type ProjectRootsResolver,
+} from "./external-thread-cwd.js";
 import { threadDelegationEnvironment } from "./bearer-token.js";
 import {
   normalizeStoredSelection,
@@ -102,6 +112,8 @@ export interface ExternalThread {
   requestedThinkingOptionId?: HarnessThinkingOptionId;
   requestedPermissionModeId?: HarnessPermissionModeId;
   record: StoredThreadRecordV1;
+  /** Additional directories attached to the live native Session (not just metadata). */
+  openDirectories?: readonly string[];
   /** Keep a draft's Native identity in memory until the user submits work. */
   unsubmittedPrewarm: boolean;
   sessionId: string;
@@ -925,6 +937,7 @@ export class ExternalThreadRuntime {
   }
 
   register(input: {
+    openDirectories?: readonly string[] | undefined;
     record: StoredThreadRecordV1;
     session: HarnessSession;
     sessionId: string;
@@ -993,6 +1006,7 @@ export class ExternalThreadRuntime {
         ? { requestedPermissionModeId: effectivePermissionModeId }
         : {}),
       record: input.record,
+      ...(input.openDirectories ? { openDirectories: input.openDirectories } : {}),
       unsubmittedPrewarm: input.unsubmittedPrewarm === true,
       sessionId: input.sessionId,
       stateObserver: new SessionStateObserver(observerState),
@@ -1273,13 +1287,7 @@ export class ExternalThreadRuntime {
 
   async resolve(
     threadId: string,
-    options?: {
-      touch?: boolean;
-      preserveUpdatedAt?: boolean;
-      skipInitialSnapshot?: boolean;
-      cwd?: string;
-      recreateEmptySessionOnNotFound?: boolean;
-    },
+    options?: ExternalThreadRestoreOptions,
   ): Promise<ExternalThreadResolution> {
     try {
       return await this.#withLifecycle(threadId, async () => {
@@ -1287,15 +1295,33 @@ export class ExternalThreadRuntime {
         const location = await this.#locate(threadId);
         if (location.kind !== "external") return location;
         if (location.thread) {
-          if (location.thread.sessionUnavailable && this.#idleForRestore(location.thread)) {
-            await this.#dropIdleSession(location.thread);
-            // register/remove can be used by other Host lifecycle owners. A late close must
-            // neither remove their replacement nor open a second owner over it.
-            const current = this.#threads.get(threadId);
-            if (current) return { kind: "external", thread: current, historyFresh: false };
+          const thread = location.thread;
+          const directoriesChanged = liveWorkspaceDirectoriesChanged(
+            this.#adapters.get(thread.harnessId),
+            thread,
+            options?.runtimeWorkspaceRoots,
+          );
+          if (
+            directoriesChanged &&
+            (!this.#idleForRestore(thread) || thread.pendingIdentityTurns.length > 0)
+          )
+            return workspaceRootRetry;
+          if (directoriesChanged || (thread.sessionUnavailable && this.#idleForRestore(thread))) {
+            await this.#dropIdleSession(thread);
+            const replacement = this.#threads.get(threadId);
+            if (replacement && directoriesChanged) return workspaceRootRetry;
+            if (replacement) return { kind: "external", thread: replacement, historyFresh: false };
           } else {
-            if (options?.touch !== false) this.idleRelease.touch(location.thread);
-            return { kind: "external", thread: location.thread, historyFresh: false };
+            if (options?.runtimeWorkspaceRoots?.length) {
+              thread.record = await syncStoredRuntimeWorkspaceRoots({
+                record: thread.record,
+                requestedRoots: options.runtimeWorkspaceRoots,
+                persist: (id, runtimeWorkspaceRoots) =>
+                  this.#repository.updateMetadata(id, { runtimeWorkspaceRoots }),
+              });
+            }
+            if (options?.touch !== false) this.idleRelease.touch(thread);
+            return { kind: "external", thread, historyFresh: false };
           }
         }
         return this.#restore(location.record, undefined, options);
@@ -2203,37 +2229,23 @@ export class ExternalThreadRuntime {
     }
     const restore = await this.#storedSelection(adapter, thread.record);
     const restoredSelection = restore.selection;
+    const runtimeRoots = await resolveExternalRuntimeRoots(
+      adapter,
+      thread.record,
+      undefined,
+      this.#resolveProjectRoots,
+    );
+    const { openCreate, openResume } = buildExternalSessionOpeners({
+      adapter,
+      environment: this.#environment,
+      runtimeRoots,
+      ...(restoredSelection ? { restoredSelection } : {}),
+      threadEnvironment: threadDelegationEnvironment,
+    });
     const opened = await openWithMissingCwdRecovery({
       record: thread.record,
       operation: isDeferredCreate ? "create" : "resume",
-      open: (target) =>
-        isDeferredCreate
-          ? adapter.open({
-              kind: "create",
-              cwd: target.cwd,
-              environment: threadDelegationEnvironment(this.#environment, target.hostThreadId),
-              ...(restoredSelection?.model ? { model: restoredSelection.model } : {}),
-              ...(restoredSelection?.thinkingOptionId
-                ? { thinkingOptionId: restoredSelection.thinkingOptionId }
-                : {}),
-              ...(restoredSelection?.permissionModeId
-                ? { permissionModeId: restoredSelection.permissionModeId }
-                : {}),
-            })
-          : adapter.open({
-              kind: "resume",
-              cwd: target.cwd,
-              environment: threadDelegationEnvironment(this.#environment, target.hostThreadId),
-              nativeRef: target.nativeSessionRef as NativeSessionRef,
-              knownTurnRefs: target.turnMappings.map(({ nativeTurnRef }) => nativeTurnRef),
-              ...(restoredSelection?.model ? { model: restoredSelection.model } : {}),
-              ...(restoredSelection?.thinkingOptionId
-                ? { thinkingOptionId: restoredSelection.thinkingOptionId }
-                : {}),
-              ...(restoredSelection?.permissionModeId
-                ? { permissionModeId: restoredSelection.permissionModeId }
-                : {}),
-            }),
+      open: isDeferredCreate ? openCreate : openResume,
       persistCwd: (hostThreadId, cwd, conditions) =>
         this.#repository.updateMetadata(hostThreadId, { cwd }, conditions),
       releaseSession: (session) => this.#lifecycle.release(thread.id, session, Promise.resolve()),
@@ -2315,6 +2327,7 @@ export class ExternalThreadRuntime {
       );
       const previousNativeSessionRef = thread.record.nativeSessionRef;
       thread.session = session;
+      thread.openDirectories = additionalDirectoriesForRoots(opened.record.cwd, runtimeRoots);
       thread.record = aligned.record;
       thread.cwd = aligned.record.cwd;
       thread.turns = turns;
@@ -2936,12 +2949,7 @@ export class ExternalThreadRuntime {
   async #restore(
     record: StoredThreadRecordV1,
     preparedSession?: HarnessSession,
-    options?: {
-      preserveUpdatedAt?: boolean;
-      skipInitialSnapshot?: boolean;
-      cwd?: string;
-      recreateEmptySessionOnNotFound?: boolean;
-    },
+    options?: ExternalThreadRestoreOptions,
   ): Promise<Extract<ExternalThreadResolution, { kind: "external" }>> {
     const harnessId = record.harnessId as ExternalHarnessId;
     const adapter = this.#adapters.get(harnessId);
@@ -3004,34 +3012,19 @@ export class ExternalThreadRuntime {
     }
     const restore = await this.#storedSelection(adapter, record);
     const restoredSelection = restore.selection;
-    const openCreate = (target: StoredThreadRecordV1) =>
-      adapter.open({
-        kind: "create",
-        cwd: target.cwd,
-        environment: threadDelegationEnvironment(this.#environment, target.hostThreadId),
-        ...(restoredSelection?.model ? { model: restoredSelection.model } : {}),
-        ...(restoredSelection?.thinkingOptionId
-          ? { thinkingOptionId: restoredSelection.thinkingOptionId }
-          : {}),
-        ...(restoredSelection?.permissionModeId
-          ? { permissionModeId: restoredSelection.permissionModeId }
-          : {}),
-      });
-    const openResume = (target: StoredThreadRecordV1) =>
-      adapter.open({
-        kind: "resume",
-        cwd: target.cwd,
-        environment: threadDelegationEnvironment(this.#environment, target.hostThreadId),
-        nativeRef: target.nativeSessionRef as NativeSessionRef,
-        knownTurnRefs: target.turnMappings.map(({ nativeTurnRef }) => nativeTurnRef),
-        ...(restoredSelection?.model ? { model: restoredSelection.model } : {}),
-        ...(restoredSelection?.thinkingOptionId
-          ? { thinkingOptionId: restoredSelection.thinkingOptionId }
-          : {}),
-        ...(restoredSelection?.permissionModeId
-          ? { permissionModeId: restoredSelection.permissionModeId }
-          : {}),
-      });
+    const runtimeRoots = await resolveExternalRuntimeRoots(
+      adapter,
+      record,
+      options?.runtimeWorkspaceRoots,
+      this.#resolveProjectRoots,
+    );
+    const { openCreate, openResume } = buildExternalSessionOpeners({
+      adapter,
+      environment: this.#environment,
+      runtimeRoots,
+      ...(restoredSelection ? { restoredSelection } : {}),
+      threadEnvironment: threadDelegationEnvironment,
+    });
     const openSession = (operation: "create" | "resume") =>
       openWithMissingCwdRecovery({
         record,
@@ -3069,7 +3062,12 @@ export class ExternalThreadRuntime {
     }
     const session = opened.session;
     try {
-      let currentRecord = opened.record;
+      let currentRecord = await syncStoredRuntimeWorkspaceRoots({
+        record: opened.record,
+        requestedRoots: options?.runtimeWorkspaceRoots,
+        persist: (id, nextRoots) =>
+          this.#repository.updateMetadata(id, { runtimeWorkspaceRoots: nextRoots }),
+      });
       const createdNewSession = isDeferredCreate || recreatedEmpty;
       if (createdNewSession && session.initialState.nativeRef) {
         currentRecord = await this.#repository.commitNative(
@@ -3107,6 +3105,7 @@ export class ExternalThreadRuntime {
         const historicalPlans = reuseCached ? new Map(cachedCold.historicalPlans) : new Map();
         const historyHydrated = Boolean(reuseCached) || createdNewSession;
         const thread = this.register({
+          openDirectories: additionalDirectoriesForRoots(record.cwd, runtimeRoots),
           record: finalRecord,
           session,
           sessionId,
@@ -3161,6 +3160,7 @@ export class ExternalThreadRuntime {
       const sessionId = await this.#repository.sessionTreeId(aligned.record);
       const turns = this.#mergeFailedTurns(aligned.record, aligned.turns);
       const thread = this.register({
+        openDirectories: additionalDirectoriesForRoots(record.cwd, runtimeRoots),
         record: aligned.record,
         session,
         sessionId,

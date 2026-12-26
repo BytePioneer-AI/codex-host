@@ -23,6 +23,8 @@ export const threadCatalogReadParamsSchema = z
         z
           .object({
             cwd: z.string().min(1).max(4_096),
+            /** Full ordered source folders for multi-root Web-owned workspaces. */
+            rootPaths: z.array(z.string().min(1).max(4_096)).max(1_024).optional(),
             excludeCwds: z.array(z.string().min(1).max(4_096)).max(1_024),
           })
           .strict(),

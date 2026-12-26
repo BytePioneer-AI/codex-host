@@ -743,3 +743,223 @@ it("preserves a real Harness mode whose native ID is default", async (t) => {
   f.host.modes.set("existing", "default");
   assert.equal((await f.controls("existing")).permissions.currentValue, "default");
 });
+
+it("reads and updates unified workspace/settings (name, multi-root folders, default Harness) and forwards runtimeWorkspaceRoots", async (t) => {
+  const f = setup(t);
+  const folderA = join(f.root, "folder-a");
+  const folderB = join(f.root, "folder-b");
+  mkdirSync(folderA, { recursive: true });
+  mkdirSync(folderB, { recursive: true });
+
+  const created = f.workspaces.create(folderA);
+  const readInitial = await f.call<{
+    workspaceId: string;
+    title: string;
+    rootPaths: string[];
+    selection: { mode: string };
+  }>("workspace/settings", { request: { workspaceId: created.workspace.workspaceId } });
+  assert.equal(readInitial.workspaceId, created.workspace.workspaceId);
+  assert.deepEqual(readInitial.rootPaths, [folderA]);
+  assert.deepEqual(readInitial.selection, { mode: "global" });
+
+  // Update name, add secondary folder (with duplicate ignored), and set fixed default Harness.
+  const updated = await f.call<{
+    workspace: { workspaceId: string; title: string; path: string; rootPaths?: string[] };
+    title: string;
+    rootPaths: string[];
+    selection: { mode: string; harnessId?: string };
+  }>("workspace/settings", {
+    request: {
+      workspaceId: created.workspace.workspaceId,
+      title: "Etch Workspace",
+      rootPaths: [folderA, folderB, folderA],
+      selection: { mode: "manual", harnessId: "codex" },
+    },
+  });
+  assert.equal(updated.title, "Etch Workspace");
+  assert.deepEqual(updated.rootPaths, [folderA, folderB]);
+  assert.deepEqual(updated.workspace.rootPaths, [folderA, folderB]);
+  assert.deepEqual(updated.selection, { mode: "manual", harnessId: "codex" });
+
+  const rejected = await f.rpc.dispatch("workspace/settings", {
+    args: {
+      request: {
+        workspaceId: created.workspace.workspaceId,
+        title: "Not applied",
+        rootPaths: [folderA, join(f.root, "missing")],
+      },
+    },
+  });
+  assert.equal(rejected.ok, false);
+  assert.equal(f.workspaces.get(created.workspace.workspaceId)?.title, updated.title);
+
+  // Persistence survives Workspaces reload.
+  const reopened = new Workspaces(f.data, f.root);
+  const reloaded = reopened.get(created.workspace.workspaceId);
+  assert.ok(reloaded);
+  assert.equal(reloaded.title, "Etch Workspace");
+  assert.deepEqual(reloaded.rootPaths, [folderA, folderB]);
+  assert.deepEqual(reopened.harnessPreference(created.workspace.workspaceId).selection, {
+    mode: "manual",
+    harnessId: "codex",
+  });
+
+  // Opening a session in the multi-root workspace forwards runtimeWorkspaceRoots on thread/start & turn/start.
+  const { sessionId } = await f.call<{ sessionId: string }>("session/create", {
+    request: { workspaceId: created.workspace.workspaceId },
+  });
+  await f.call("session/prompt", {
+    request: { sessionId, content: [{ type: "text", text: "check multi-root" }] },
+  });
+  const threadStart = f.host.requests.find(({ method }) => method === "thread/start");
+  assert.ok(threadStart);
+  assert.deepEqual(threadStart.params.runtimeWorkspaceRoots, [folderA, folderB]);
+  const turnStart = f.host.requests.find(({ method }) => method === "turn/start");
+  assert.ok(turnStart);
+  assert.deepEqual(turnStart.params.runtimeWorkspaceRoots, [folderA, folderB]);
+
+  // Reordering primary folder updates workspace.path and rootPaths order while keeping session membership & catalog scope.
+  f.workspaces.syncReferencedSessions(
+    [{ sessionId: "legacy-a", cwd: folderA }],
+    new Map([["legacy-a", folderA]]),
+  );
+  assert.ok(f.workspaces.ownerOf("legacy-a")?.workspaceId === created.workspace.workspaceId);
+
+  const reordered = await f.call<{
+    workspace: { path: string; rootPaths?: string[]; sessionIds: string[] };
+    rootPaths: string[];
+  }>("workspace/settings", {
+    request: {
+      workspaceId: created.workspace.workspaceId,
+      rootPaths: [folderB, folderA],
+      expectedRootPaths: [folderA, folderB],
+    },
+  });
+  assert.equal(reordered.workspace.path, folderB);
+  assert.deepEqual(reordered.rootPaths, [folderB, folderA]);
+  assert.equal(f.workspaces.ownerOf("legacy-a")?.workspaceId, created.workspace.workspaceId);
+
+  // Sync after reorder must keep legacy-a attached to the multi-root workspace instead of creating a duplicate.
+  f.workspaces.syncReferencedSessions(
+    [{ sessionId: "legacy-a", cwd: folderA }],
+    new Map([["legacy-a", folderA]]),
+  );
+  assert.equal(f.workspaces.list().length, 1);
+  assert.equal(f.workspaces.ownerOf("legacy-a")?.workspaceId, created.workspace.workspaceId);
+
+  // Catalog scope includes both roots so pagination covers primary and secondary folders.
+  const scope = f.workspaces.catalogScope(created.workspace.workspaceId);
+  assert.ok(scope && "cwd" in scope);
+  assert.equal(scope.cwd, folderB);
+  assert.deepEqual(scope.rootPaths, [folderB, folderA]);
+
+  // Stale expectedRootPaths is rejected with workspace/conflict, while title-only saves leave roots untouched.
+  const stale = await f.rpc.dispatch("workspace/settings", {
+    args: {
+      request: {
+        workspaceId: created.workspace.workspaceId,
+        rootPaths: [folderA, folderB],
+        expectedRootPaths: [folderA, folderB],
+      },
+    },
+  });
+  assert.equal(stale.ok, false);
+  assert.equal(stale.error.code, "workspace/conflict");
+  assert.deepEqual(f.workspaces.rootPathsOf(created.workspace.workspaceId), [folderB, folderA]);
+
+  const titleOnly = await f.call<{ title: string; rootPaths: string[] }>("workspace/settings", {
+    request: { workspaceId: created.workspace.workspaceId, title: "Renamed Safely" },
+  });
+  assert.equal(titleOnly.title, "Renamed Safely");
+  assert.deepEqual(titleOnly.rootPaths, [folderB, folderA]);
+
+  // Persistence failure during updateWorkspace rolls back in-memory mutations atomically.
+  const origWriteJson = f.data.writeJson.bind(f.data);
+  f.data.writeJson = () => {
+    throw new Error("disk full");
+  };
+  try {
+    const failedSave = await f.rpc.dispatch("workspace/settings", {
+      args: {
+        request: {
+          workspaceId: created.workspace.workspaceId,
+          title: "Should Roll Back",
+          rootPaths: [folderA],
+        },
+      },
+    });
+    assert.equal(failedSave.ok, false);
+    assert.equal(f.workspaces.get(created.workspace.workspaceId)?.title, "Renamed Safely");
+    assert.deepEqual(f.workspaces.rootPathsOf(created.workspace.workspaceId), [folderB, folderA]);
+  } finally {
+    f.data.writeJson = origWriteJson;
+  }
+
+  // Enforces the 128 source folder limit matching Broker validation.
+  const tooMany: string[] = [];
+  for (let idx = 0; idx < 129; idx += 1) {
+    const dir = join(f.root, `cap-${idx}`);
+    mkdirSync(dir, { recursive: true });
+    tooMany.push(dir);
+  }
+  const overLimit = await f.rpc.dispatch("workspace/settings", {
+    args: { request: { workspaceId: created.workspace.workspaceId, rootPaths: tooMany } },
+  });
+  assert.equal(overLimit.ok, false);
+  assert.equal(overLimit.error.code, "workspace/invalid-path");
+
+  // Two editors start from the same root order; only one replacement may commit.
+  const expected = f.workspaces.rootPathsOf(created.workspace.workspaceId);
+  const saveRoots = (rootPaths: string[]) =>
+    f.rpc.dispatch("workspace/settings", {
+      args: {
+        request: {
+          workspaceId: created.workspace.workspaceId,
+          expectedRootPaths: expected,
+          rootPaths,
+        },
+      },
+    });
+  const results = await Promise.all([saveRoots([folderA]), saveRoots([folderB])]);
+  assert.equal(results.filter((result) => result.ok).length, 1);
+  assert.equal(
+    results.filter((result) => !result.ok && result.error.code === "workspace/conflict").length,
+    1,
+  );
+
+  // Atomic multi-root workspace/create persists custom title and ordered rootPaths in one call.
+  const folderC = join(f.root, "folder-c");
+  const folderD = join(f.root, "folder-d");
+  mkdirSync(folderC, { recursive: true });
+  mkdirSync(folderD, { recursive: true });
+  f.workspaces.register(f.rpc, new StreamRegistry());
+  const singleOwner = await f.call<{ workspace: { workspaceId: string } }>("workspace/create", {
+    request: { path: folderC },
+  });
+  const multiCreated = await f.call<{
+    workspace: { workspaceId: string; title: string; path: string; rootPaths?: string[] };
+    created: boolean;
+  }>("workspace/create", {
+    request: { path: folderC, title: "Multi Created", rootPaths: [folderC, folderD] },
+  });
+  assert.equal(multiCreated.created, true);
+  assert.equal(multiCreated.workspace.title, "Multi Created");
+  assert.equal(multiCreated.workspace.path, folderC);
+  assert.deepEqual(multiCreated.workspace.rootPaths, [folderC, folderD]);
+  const nested = await f.call<{ sessionId: string }>("session/create", {
+    request: { workspaceId: multiCreated.workspace.workspaceId },
+  });
+  assert.equal(
+    f.workspaces.ownerOf(nested.sessionId)?.workspaceId,
+    multiCreated.workspace.workspaceId,
+  );
+  assert.notEqual(multiCreated.workspace.workspaceId, singleOwner.workspace.workspaceId);
+  await f.call("session/prompt", {
+    request: {
+      sessionId: nested.sessionId,
+      content: [{ type: "text", text: "use selected workspace" }],
+    },
+  });
+  const scoped = f.host.requests.filter(({ method }) => method === "thread/start").at(-1);
+  assert.deepEqual(scoped?.params.runtimeWorkspaceRoots, [folderC, folderD]);
+});

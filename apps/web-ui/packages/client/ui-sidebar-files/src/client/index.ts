@@ -10,8 +10,10 @@
  * it draws (`FilesBody.tsx`, `FilesTitle.tsx`), what it says (`locales.ts`),
  * and this module, which only wires them together.
  */
+import { useSyncExternalStore } from "react";
 import type { ShortcutCommandId } from "@deepseek-ai/dsh-client-shortcuts/client";
 import type { Context as ClientContext } from "@deepseek-ai/cordis";
+import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type {} from "@deepseek-ai/dsh-api-remotes/client";
 import type {} from "@deepseek-ai/dsh-client-ui-renderer/client";
 import type {} from "@deepseek-ai/dsh-client-ui-session/client";
@@ -169,7 +171,86 @@ export function apply(ctx: ClientContext): void {
           },
         })
       : fileRefs.list(id, query, signal);
-  const inject = filesFace(createList(ctx.remote), createWatch(ctx.remote), searchPaths);
+
+  interface WorkspaceSnapshotItem {
+    readonly path: string;
+    readonly rootPaths?: readonly string[];
+    readonly sessionIds: readonly SessionId[];
+    readonly remote?: unknown;
+  }
+  interface WorkspacesListLike {
+    readonly getSnapshot: () => { readonly items: readonly WorkspaceSnapshotItem[] };
+    readonly subscribe: (listener: () => void) => () => void;
+  }
+  const EMPTY_ROOTS: readonly string[] = [];
+  const normalizePathKey = (raw: string): string => {
+    const clean = raw.replaceAll("\\", "/").replace(/\/+$/u, "");
+    return clean === "" ? "/" : clean;
+  };
+  let workspacesList: WorkspacesListLike | undefined;
+  const workspaceListeners = new Set<() => void>();
+  const notifyWorkspaceListeners = (): void => {
+    for (const listener of workspaceListeners) listener();
+  };
+  ctx.inject(["workspaces" as never], (scope) => {
+    const list = (
+      scope as unknown as { readonly workspaces?: { readonly list?: WorkspacesListLike } }
+    ).workspaces?.list;
+    workspacesList = list;
+    const unsubscribe = list?.subscribe(notifyWorkspaceListeners);
+    notifyWorkspaceListeners();
+    return () => {
+      unsubscribe?.();
+      if (workspacesList === list) workspacesList = undefined;
+      notifyWorkspaceListeners();
+    };
+  });
+  const subscribeWorkspaces = (listener: () => void): (() => void) => {
+    workspaceListeners.add(listener);
+    return () => {
+      workspaceListeners.delete(listener);
+    };
+  };
+  const workspaceRootsFor = (sessionId: SessionId) => {
+    let lastKey = "";
+    let lastRoots: readonly string[] = EMPTY_ROOTS;
+    return (cwd?: string): readonly string[] => {
+      const getSnapshot = (): readonly string[] => {
+        if (workspacesList === undefined) return EMPTY_ROOTS;
+        const items = workspacesList.getSnapshot().items;
+        let owner = items.find((item) => item.sessionIds.includes(sessionId));
+        if (owner === undefined && cwd !== undefined && cwd !== "") {
+          const cwdKey = normalizePathKey(cwd);
+          owner =
+            items.find((item) => item.remote == null && normalizePathKey(item.path) === cwdKey) ??
+            items.find(
+              (item) =>
+                item.remote == null &&
+                (item.rootPaths ?? []).some((rootPath) => normalizePathKey(rootPath) === cwdKey),
+            );
+        }
+        const next =
+          owner === undefined
+            ? EMPTY_ROOTS
+            : owner.rootPaths !== undefined && owner.rootPaths.length > 0
+              ? owner.rootPaths
+              : [owner.path];
+        const key = next.join("\0");
+        if (key === lastKey) return lastRoots;
+        lastKey = key;
+        lastRoots = next;
+        return lastRoots;
+      };
+      return useSyncExternalStore(subscribeWorkspaces, getSnapshot, getSnapshot);
+    };
+  };
+
+  const inject = filesFace(
+    createList(ctx.remote),
+    createWatch(ctx.remote),
+    searchPaths,
+    workspaceRootsFor,
+  );
   ctx.effect(
     () =>
       ctx.slots.inject("sidebar.right.pane.tab", () =>

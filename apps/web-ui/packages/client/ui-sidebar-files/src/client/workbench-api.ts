@@ -2,6 +2,7 @@
 import {
   WEB_GIT_METHODS,
   WORKSPACE_CONTENT_SEARCH_METHOD,
+  type WebGitReposResult,
   type WebGitStatusResult,
   type WorkspaceContentSearchResult,
 } from "@codexhost/shared-contracts";
@@ -58,11 +59,20 @@ async function callWorkbenchRpc<T>(
   return envelope.result.value;
 }
 
+export function fetchGitRepos(sessionId: string, signal?: AbortSignal): Promise<WebGitReposResult> {
+  return callWorkbenchRpc<WebGitReposResult>(WEB_GIT_METHODS.repos, { sessionId }, signal);
+}
+
 export function fetchGitStatus(
   sessionId: string,
   signal?: AbortSignal,
+  repoPath?: string,
 ): Promise<WebGitStatusResult> {
-  return callWorkbenchRpc<WebGitStatusResult>(WEB_GIT_METHODS.status, { sessionId }, signal);
+  return callWorkbenchRpc<WebGitStatusResult>(
+    WEB_GIT_METHODS.status,
+    repoPath === undefined ? { sessionId } : { sessionId, repoPath },
+    signal,
+  );
 }
 
 export function searchWorkspaceContentRpc(

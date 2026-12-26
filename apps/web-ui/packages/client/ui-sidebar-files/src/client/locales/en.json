@@ -25,6 +25,8 @@
   "guide.title": "Workspace files",
   "loading": "Reading…",
   "mention.noMatches": "No matching files or directories.",
+  "multiRoot.folderCount": "{n} folders",
+  "multiRoot.primary": "Primary",
   "noWorkspace": "This session has no workspace directory.",
   "reload": "Reload",
   "search.aria": "Search workspace files or content",

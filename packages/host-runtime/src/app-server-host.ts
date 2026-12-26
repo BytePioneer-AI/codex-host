@@ -235,6 +235,15 @@ import {
   threadReferenceSourceHost,
 } from "@codexhost/shared-contracts";
 import { HarnessAccountInspectionCache } from "./harness-accounts.js";
+import {
+  additionalDirectoriesParam,
+  parseOfficialProjectReadResponse,
+  prewarmOpenSelectionFields,
+  prewarmRequestedSelectionFields,
+  prewarmRestoreRecordFields,
+  resolveExternalRuntimeRoots,
+  storedRuntimeWorkspaceRoots,
+} from "./external-thread-cwd.js";
 import type { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import os from "node:os";
@@ -9427,37 +9436,19 @@ export class AppServerHost {
     }
   }
 
-  #projectExists(projectId: string): Promise<boolean> {
+  #readProject(projectId: string): Promise<{ exists: boolean; rootPaths: string[] }> {
     return this.#requestOfficial("project/read", { projectId }).then(
-      (response) =>
-        !isRecord(response.error) &&
-        isRecord(response.result) &&
-        isRecord(response.result.project) &&
-        response.result.project.id === projectId,
-      () => false,
+      (response) => parseOfficialProjectReadResponse(projectId, response),
+      () => ({ exists: false, rootPaths: [] }),
     );
   }
 
+  #projectExists(projectId: string): Promise<boolean> {
+    return this.#readProject(projectId).then((project) => project.exists);
+  }
+
   #readProjectRootPaths(projectId: string): Promise<string[]> {
-    return this.#requestOfficial("project/read", { projectId }).then(
-      (response) => {
-        if (
-          isRecord(response.error) ||
-          !isRecord(response.result) ||
-          !isRecord(response.result.project) ||
-          response.result.project.id !== projectId ||
-          !Array.isArray(response.result.project.roots)
-        ) {
-          return [];
-        }
-        return response.result.project.roots.flatMap((root) =>
-          isRecord(root) && typeof root.path === "string" && root.path.length > 0
-            ? [root.path]
-            : [],
-        );
-      },
-      () => [],
-    );
+    return this.#readProject(projectId).then((project) => project.rootPaths);
   }
 
   async #listDelegationNativeProjects() {
@@ -11522,10 +11513,15 @@ export class AppServerHost {
       );
       return;
     }
-    if (projectId !== undefined && !(await this.#projectExists(projectId))) {
-      this.#routeObservationTracker.rejectCreate(request.id);
-      await write(rpcError(request, -32602, "Project is unavailable"));
-      return;
+    let projectRootPaths: string[] | undefined;
+    if (projectId !== undefined) {
+      const projectInfo = await this.#readProject(projectId);
+      if (!projectInfo.exists) {
+        this.#routeObservationTracker.rejectCreate(request.id);
+        await write(rpcError(request, -32602, "Project is unavailable"));
+        return;
+      }
+      projectRootPaths = projectInfo.rootPaths;
     }
     let attachedToThreadId: HostThreadId | undefined;
     if (params.attachedToThreadId !== undefined) {
@@ -11576,11 +11572,13 @@ export class AppServerHost {
             ...(requestedPermissionModeId ? { permissionModeId: requestedPermissionModeId } : {}),
           })
         : (external?.transportModelId ?? transportModelIdForHarness(harnessId));
+    const storedRoots = storedRuntimeWorkspaceRoots(cwd, projectId, params.runtimeWorkspaceRoots);
     const recordInput = createExternalThreadRecordInput({
       harnessId: adapter.harnessId,
       cwd,
       transportModelId,
       ...(projectId === undefined ? {} : { projectId }),
+      ...(storedRoots ? { runtimeWorkspaceRoots: storedRoots } : {}),
       ...(projectlessWorkspace ? { projectlessWorkspace } : {}),
       ...(attachedToThreadId ? { attachedToThreadId, inheritedTurnCount: 0 } : {}),
       ephemeral: params.ephemeral === true,
@@ -11600,6 +11598,7 @@ export class AppServerHost {
     const sessionResult = await adapter.open({
       kind: "create",
       cwd,
+      ...additionalDirectoriesParam(adapter, cwd, params.runtimeWorkspaceRoots, projectRootPaths),
       ...(prewarm ? { prewarm: true } : {}),
       environment: threadDelegationEnvironment(
         this.#options.environment ?? process.env,
@@ -11636,6 +11635,12 @@ export class AppServerHost {
           sessionId: record.hostThreadId,
         });
         const externalThread = this.#registerExternalThread({
+          openDirectories: additionalDirectoriesParam(
+            adapter,
+            cwd,
+            params.runtimeWorkspaceRoots,
+            projectRootPaths,
+          ).additionalDirectories,
           record,
           session,
           unsubmittedPrewarm: prewarm,
@@ -11701,6 +11706,7 @@ export class AppServerHost {
   }
 
   #registerExternalThread(input: {
+    openDirectories?: readonly string[] | undefined;
     record: StoredThreadRecordV1;
     session: HarnessSession;
     sessionId: string;
@@ -11735,14 +11741,21 @@ export class AppServerHost {
     options?: {
       skipInitialSnapshot?: boolean;
       cwd?: string;
+      runtimeWorkspaceRoots?: readonly string[];
       recreateEmptySessionOnNotFound?: boolean;
     },
   ): Promise<ExternalThreadResolution> {
-    const initialRestoreError = await this.#restoreSuspendedPrewarmIfNeeded(threadId);
+    const initialRestoreError = await this.#restoreSuspendedPrewarmIfNeeded(
+      threadId,
+      options?.runtimeWorkspaceRoots,
+    );
     if (initialRestoreError) return initialRestoreError;
     const location = await this.#locateExternalThread(threadId);
     if (location.kind !== "external") return location;
-    const lateRestoreError = await this.#restoreSuspendedPrewarmIfNeeded(threadId);
+    const lateRestoreError = await this.#restoreSuspendedPrewarmIfNeeded(
+      threadId,
+      options?.runtimeWorkspaceRoots,
+    );
     if (lateRestoreError) return lateRestoreError;
     await this.#waitForPlugins();
     return this.#externalRuntime.resolve(threadId, options);
@@ -11750,10 +11763,11 @@ export class AppServerHost {
 
   async #restoreSuspendedPrewarmIfNeeded(
     threadId: string,
+    requestedRoots?: readonly string[],
   ): Promise<Extract<ExternalThreadResolution, { kind: "error" }> | undefined> {
     if (!this.#externalPrewarms.isSuspended(threadId)) return undefined;
     const restored = await this.#externalPrewarms.restore(threadId, (draft) =>
-      this.#restoreSuspendedPrewarm(draft),
+      this.#restoreSuspendedPrewarm(draft, requestedRoots),
     );
     return restored && !restored.ok ? { kind: "error", error: restored.error } : undefined;
   }
@@ -11762,7 +11776,10 @@ export class AppServerHost {
    * Rebuild an idle-reclaimed draft under the Thread ID the client still holds, with the Model,
    * Thinking and Permission Mode it had selected, so the first submission does not fail.
    */
-  async #restoreSuspendedPrewarm(draft: SuspendedPrewarmDraft): Promise<PrewarmRestoreResult> {
+  async #restoreSuspendedPrewarm(
+    draft: SuspendedPrewarmDraft,
+    requestedRoots?: readonly string[],
+  ): Promise<PrewarmRestoreResult> {
     await this.#waitForPlugins();
     const adapter = this.#externalAdapters.get(draft.harnessId);
     if (!adapter) {
@@ -11771,24 +11788,10 @@ export class AppServerHost {
         error: { code: -32070, message: `External Harness '${draft.harnessId}' is unavailable` },
       };
     }
-    const previous = draft.record;
     let record: StoredThreadRecordV1;
     try {
       record = await this.#repository.createProvisional(
-        createExternalThreadRecordInput({
-          hostThreadId: previous.hostThreadId,
-          harnessId: previous.harnessId,
-          cwd: previous.cwd,
-          ...(previous.title ? { title: previous.title } : {}),
-          transportModelId: previous.transportModelId,
-          ephemeral: previous.ephemeral,
-          historyMode: previous.historyMode,
-          ...(previous.projectId === undefined ? {} : { projectId: previous.projectId }),
-          ...(previous.projectlessWorkspace
-            ? { projectlessWorkspace: previous.projectlessWorkspace }
-            : {}),
-          ...(previous.roleSnapshot ? { roleSnapshot: previous.roleSnapshot } : {}),
-        }),
+        createExternalThreadRecordInput(prewarmRestoreRecordFields(draft.record, requestedRoots)),
       );
     } catch (error) {
       this.#diagnose(error);
@@ -11797,21 +11800,19 @@ export class AppServerHost {
         error: { code: -32081, message: "External Thread could not be persisted" },
       };
     }
+    const runtimeRoots = await resolveExternalRuntimeRoots(adapter, record, requestedRoots, (id) =>
+      this.#readProjectRootPaths(id),
+    );
     const opened = await adapter.open({
       kind: "create",
       cwd: record.cwd,
+      ...additionalDirectoriesParam(adapter, record.cwd, runtimeRoots),
       prewarm: true,
       environment: threadDelegationEnvironment(
         this.#options.environment ?? process.env,
         record.hostThreadId,
       ),
-      ...(draft.requestedModel ? { model: draft.requestedModel } : {}),
-      ...(draft.requestedThinkingOptionId
-        ? { thinkingOptionId: draft.requestedThinkingOptionId }
-        : {}),
-      ...(draft.requestedPermissionModeId
-        ? { permissionModeId: draft.requestedPermissionModeId }
-        : {}),
+      ...prewarmOpenSelectionFields(draft),
     });
     if (!opened.ok) {
       await this.#repository.removeProvisional(record.hostThreadId).catch(() => undefined);
@@ -11825,6 +11826,8 @@ export class AppServerHost {
           const current = await this.#repository.find(record.hostThreadId);
           if (!current) throw new Error("Missing provisional External Thread");
           return this.#registerExternalThread({
+            openDirectories: additionalDirectoriesParam(adapter, record.cwd, runtimeRoots)
+              .additionalDirectories,
             record: current,
             session,
             unsubmittedPrewarm: true,
@@ -11835,13 +11838,7 @@ export class AppServerHost {
               sessionId: current.hostThreadId,
             }),
             turns: [],
-            ...(draft.requestedModel ? { requestedModel: draft.requestedModel } : {}),
-            ...(draft.requestedThinkingOptionId
-              ? { requestedThinkingOptionId: draft.requestedThinkingOptionId }
-              : {}),
-            ...(draft.requestedPermissionModeId
-              ? { requestedPermissionModeId: draft.requestedPermissionModeId }
-              : {}),
+            ...prewarmRequestedSelectionFields(draft),
           });
         },
       );

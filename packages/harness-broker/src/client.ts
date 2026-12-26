@@ -350,6 +350,7 @@ class BrokerConnection {
   #inputSequence = 1;
   #outputSequence = 0;
   #supportsRestoreSelection = false;
+  #supportsAdditionalDirectories = false;
   #supportsCreatePrewarm = false;
   #closed = false;
   #failed = false;
@@ -410,6 +411,8 @@ class BrokerConnection {
       const parsedHello = harnessBrokerHelloValueSchema.safeParse(helloValue);
       connection.#supportsRestoreSelection =
         parsedHello.success && parsedHello.data.supportsRestoreSelection === true;
+      connection.#supportsAdditionalDirectories =
+        parsedHello.success && parsedHello.data.supportsAdditionalDirectories === true;
       connection.#supportsCreatePrewarm =
         parsedHello.success && parsedHello.data.supportsCreatePrewarm === true;
     } catch (error) {
@@ -432,6 +435,10 @@ class BrokerConnection {
 
   get supportsRestoreSelection(): boolean {
     return this.#supportsRestoreSelection;
+  }
+
+  get supportsAdditionalDirectories(): boolean {
+    return this.#supportsAdditionalDirectories;
   }
 
   get supportsCreatePrewarm(): boolean {
@@ -843,6 +850,11 @@ class BrokeredHarnessSession implements HarnessSession {
             kind: "resume",
             ...(connection.supportsRestoreSelection ? { restoreSelection: true } : {}),
             cwd: this.openInput.cwd,
+            ...(connection.supportsAdditionalDirectories &&
+            (this.openInput.kind === "create" || this.openInput.kind === "resume") &&
+            this.openInput.additionalDirectories?.length
+              ? { additionalDirectories: this.openInput.additionalDirectories }
+              : {}),
             nativeRef,
             ...(this.openInput.environment ? { environment: this.openInput.environment } : {}),
             ...(this.#state.effectiveModel ? { model: this.#state.effectiveModel } : {}),
@@ -950,6 +962,7 @@ export class BrokeredHarnessAdapter implements HarnessAdapter {
   readonly #sessions = new Set<BrokeredHarnessSession>();
   readonly commandCatalog?: HarnessCommandCatalog;
   readonly liveCommandCatalog?: boolean;
+  readonly supportsAdditionalDirectories?: boolean;
   readonly harnessId: HarnessId;
   readonly auth?: HarnessAuthCapability;
   readonly availabilityTimeoutMs?: number;
@@ -1017,6 +1030,7 @@ export class BrokeredHarnessAdapter implements HarnessAdapter {
       environment?: NodeJS.ProcessEnv;
       commandCatalog?: HarnessCommandCatalog;
       liveCommandCatalog?: boolean;
+      supportsAdditionalDirectories?: boolean;
       /** Broker request budget for availability inspections. */
       availabilityTimeoutMs?: number;
       /** Cheap local check; a broker is never started for a CLI that is not installed. */
@@ -1107,6 +1121,7 @@ export class BrokeredHarnessAdapter implements HarnessAdapter {
     this.#forwardEnvironment = input.forwardDelegationEnvironment === true;
     if (input.commandCatalog) this.commandCatalog = input.commandCatalog;
     if (input.liveCommandCatalog) this.liveCommandCatalog = true;
+    if (input.supportsAdditionalDirectories) this.supportsAdditionalDirectories = true;
     this.#descriptorPath =
       input.descriptorPath ?? defaultHarnessBrokerDescriptorPath(input.environment, this.harnessId);
     this.#isInstalled = input.isInstalled;
@@ -1242,7 +1257,18 @@ export class BrokeredHarnessAdapter implements HarnessAdapter {
             ? (({ prewarm: _prewarm, ...rest }) => rest)(safeInput)
             : safeInput;
         try {
-          value = await connection.request("adapter.open", requestInput);
+          const wireInput = (() => {
+            if (
+              connection.supportsAdditionalDirectories ||
+              !("additionalDirectories" in requestInput)
+            ) {
+              return requestInput;
+            }
+            const { additionalDirectories: _ignored, ...rest } = requestInput;
+            void _ignored;
+            return rest;
+          })();
+          value = await connection.request("adapter.open", wireInput);
           break;
         } catch (error) {
           // Only a refusal or an undelivered frame proves the open never ran; a plain

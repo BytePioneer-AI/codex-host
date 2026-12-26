@@ -16,6 +16,8 @@ export type WorkspaceCatalog = { workspaceId: string; scope: CatalogScope };
 
 export interface Draft {
   id: string;
+  /** Preserve the explicit owner when a folder belongs to several local workspaces. */
+  workspaceId?: string;
   cwd?: string;
   projectId?: string;
   projectHarnessId?: string;

@@ -1345,6 +1345,7 @@ export function createExternalThreadRecordInput(input: {
   ephemeral: boolean;
   historyMode: "legacy" | "paginated";
   projectId?: CreateProvisionalThreadInput["projectId"];
+  runtimeWorkspaceRoots?: CreateProvisionalThreadInput["runtimeWorkspaceRoots"];
   projectlessWorkspace?: CreateProvisionalThreadInput["projectlessWorkspace"];
   forkSource?: CreateProvisionalThreadInput["forkSource"];
   attachedToThreadId?: CreateProvisionalThreadInput["attachedToThreadId"];
@@ -1366,6 +1367,9 @@ export function createExternalThreadRecordInput(input: {
     ephemeral: input.ephemeral,
     historyMode: input.historyMode,
     ...(input.projectId === undefined ? {} : { projectId: input.projectId }),
+    ...(input.runtimeWorkspaceRoots?.length
+      ? { runtimeWorkspaceRoots: input.runtimeWorkspaceRoots }
+      : {}),
     ...(input.projectlessWorkspace ? { projectlessWorkspace: input.projectlessWorkspace } : {}),
     ...(input.forkSource ? { forkSource: input.forkSource } : {}),
     ...(input.attachedToThreadId ? { attachedToThreadId: input.attachedToThreadId } : {}),

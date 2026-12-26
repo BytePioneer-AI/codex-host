@@ -827,6 +827,9 @@ export class MappingStore {
           ephemeral: input.ephemeral,
           historyMode: input.historyMode,
           ...(input.projectId === undefined ? {} : { projectId: input.projectId }),
+          ...(input.runtimeWorkspaceRoots?.length
+            ? { runtimeWorkspaceRoots: [...input.runtimeWorkspaceRoots] }
+            : {}),
           ...(input.projectlessWorkspace
             ? { projectlessWorkspace: input.projectlessWorkspace }
             : {}),

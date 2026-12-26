@@ -1,6 +1,14 @@
 import { registerRealtimeVoice } from "./codex-realtime-voice/realtime-voice.ts";
 import type { WorkspaceFileApplication } from "./workspace-file-actions.ts";
 import {
+  extractStartedTurnId,
+  matchesLocalWorkspaceCatalogMember,
+  rememberAcceptedTurnHarness,
+  resolveSessionWorkspaceRoots,
+  runtimeWorkspaceRootsSpread,
+  turnStartWorkspaceRootsSpread,
+} from "./workspace-roots.ts";
+import {
   projectHarnessId as resolveProjectHarnessId,
   registerProjectHarnessDefault,
 } from "./project-harness-default.ts";
@@ -275,7 +283,7 @@ export class ChSessions {
   ) {
     this.threads = new WebThreadStates(viewBudget);
     this.fileReferences = new WebFileReferences(
-      (id) => this.fileWorkspaceRoot(id),
+      (id) => this.fileWorkspaceRoots(id),
       undefined,
       fileSearchCache,
     );
@@ -861,6 +869,8 @@ export class ChSessions {
     ]);
     const target = this.workspaces.get(workspaceId);
     if (this.closed || !target) return;
+    const scopeRoots =
+      "projectId" in scope ? undefined : scope.rootPaths?.length ? scope.rootPaths : [scope.cwd];
     const candidates = page.threads.filter((row) =>
       "projectId" in scope
         ? row.projectId === scope.projectId ||
@@ -870,7 +880,7 @@ export class ChSessions {
               (root) => desktopProjectPathKey(root) === desktopProjectPathKey(row.cwd),
             ))
         : row.cwd &&
-          insideProjectFolder(scope.cwd, row.cwd) &&
+          scopeRoots!.some((root) => insideProjectFolder(root, row.cwd)) &&
           !scope.excludeCwds.some((root) => insideProjectFolder(root, row.cwd)),
     );
     if (candidates.length === 0) return { ...page, workspaceItems: [] };
@@ -880,6 +890,7 @@ export class ChSessions {
     const projectFor = this.nativeProjectResolver(projects);
     const indexed = new Map(page.threads.map((row) => [row.id, row]));
     const ownership = catalogOwnership(page, indexed);
+    const targetRoots = target.projectId ? [] : this.workspaces.rootPathsOf(target.workspaceId);
     const members = new Map<string, ChThread>();
     for (const row of candidates) {
       if (!ownership.has(row.id)) continue;
@@ -889,15 +900,8 @@ export class ChSessions {
         if (!projects.nativeProjects) continue;
         const projectId = projectFor(row);
         if (projectId !== target.projectId) continue;
-      } else {
-        if (
-          !row.cwd ||
-          (row.workspaceKind === "projectless" &&
-            !row.projectId &&
-            !projects.assignments[row.id]) ||
-          projectGroupRoot(projects, row.id, row.cwd) !== target.path
-        )
-          continue;
+      } else if (!matchesLocalWorkspaceCatalogMember({ row, target, projects, targetRoots })) {
+        continue;
       }
       members.set(row.id, row);
     }
@@ -2174,6 +2178,7 @@ export class ChSessions {
       !existing.creating &&
       !existing.started &&
       existing.cwd === cwd &&
+      existing.workspaceId === workspace?.workspaceId &&
       existing.projectId === projectId
     ) {
       // Reusing a blank candidate for a new draft must match the project default; restoring keeps its own.
@@ -2271,6 +2276,7 @@ export class ChSessions {
       );
     const draft: Draft = {
       id,
+      ...(workspace ? { workspaceId: workspace.workspaceId } : {}),
       ...(cwd ? { cwd } : {}),
       ...(projectId ? { projectId } : {}),
       ...(projectHarnessId ? { projectHarnessId } : {}),
@@ -2315,7 +2321,8 @@ export class ChSessions {
     if (this.workspaces.usesNativeProjects) {
       this.workspaces.updateNativeProjectMember(id, projectId);
     } else {
-      if (cwd) this.workspaces.attachReferencedSession(id, cwd);
+      if (workspace) this.workspaces.attachSession(id, workspace.workspaceId, cwd);
+      else if (cwd) this.workspaces.attachReferencedSession(id, cwd);
       this.workspaces.addDraftReference(id, cwd);
     }
     this.events.emit("api-session/added", await this.draftSummary(draft, false));
@@ -2383,7 +2390,12 @@ export class ChSessions {
         ...(draft.roleSlug ? { roleSlug: draft.roleSlug } : {}),
         ...(draft.projectId ? { projectId: draft.projectId } : {}),
         ...(targetCwd
-          ? { cwd: targetCwd }
+          ? {
+              cwd: targetCwd,
+              ...runtimeWorkspaceRootsSpread(
+                resolveSessionWorkspaceRoots(this.workspaces, targetCwd, draft.projectId, draft.id),
+              ),
+            }
           : { projectlessWorkspace: { prompt: prompt.slice(0, 16_384) } }),
         ...(draft.roleSlug && draft.thinkingCleared && !draft.selection.reasoningEffort
           ? { thinkingOptionId: null }
@@ -2457,11 +2469,15 @@ export class ChSessions {
     if (this.workspaces.usesNativeProjects) {
       this.workspaces.updateNativeProjectMember(thread.id, draft.projectId);
     } else if (draft.cwd) {
-      this.workspaces.selectReferenceWorkspace(draft.cwd);
-      this.workspaces.attachReferencedSession(
-        thread.id,
-        draft.createdWorktree ? draft.cwd : thread.cwd,
-      );
+      const owner = draft.workspaceId ? this.workspaces.get(draft.workspaceId) : undefined;
+      if (owner) this.workspaces.attachSession(thread.id, owner.workspaceId, draft.cwd);
+      else {
+        this.workspaces.selectReferenceWorkspace(draft.cwd);
+        this.workspaces.attachReferencedSession(
+          thread.id,
+          draft.createdWorktree ? draft.cwd : thread.cwd,
+        );
+      }
       this.workspaces.addDraftReference(thread.id, draft.cwd);
     } else {
       this.workspaces.addDraftReference(thread.id, undefined);
@@ -2577,6 +2593,14 @@ export class ChSessions {
   fileWorkspaceRoot(sessionId: string): string | undefined {
     const id = this.id(sessionId);
     return this.drafts.get(id)?.cwd ?? this.localWorkspaceRoot(id);
+  }
+
+  fileWorkspaceRoots(sessionId: string): string[] {
+    const id = this.id(sessionId);
+    const draft = this.drafts.get(id);
+    const cwd = draft?.cwd ?? this.localWorkspaceRoot(id);
+    const projectId = draft?.projectId ?? this.rows.get(id)?.projectId;
+    return resolveSessionWorkspaceRoots(this.workspaces, cwd, projectId, id);
   }
 
   setRemoteFileSearch(search: RemoteFileReferencesSearch | undefined): void {
@@ -4134,45 +4158,22 @@ export class ChSessions {
         const startedRaw = await this.host.request("turn/start", {
           threadId,
           input,
+          ...turnStartWorkspaceRootsSpread(owner.owner, this.fileWorkspaceRoots(threadId)),
           ...(request.mode === "queue"
             ? { delivery: "queue", presentationInput: presentation }
             : {}),
           ...(request.requestId ? { clientUserMessageId: request.requestId } : {}),
         });
-        if (typeof startedRaw === "object" && startedRaw !== null) {
-          const rec = startedRaw as Record<string, unknown>;
-          const turn =
-            typeof rec.turn === "object" && rec.turn !== null
-              ? (rec.turn as Record<string, unknown>)
-              : undefined;
-          if (typeof turn?.id === "string" && turn.id.length > 0) {
-            startedTurnId = turn.id;
-          } else if (typeof rec.turnId === "string" && rec.turnId.length > 0) {
-            startedTurnId = rec.turnId;
-          }
-        }
+        startedTurnId = extractStartedTurnId(startedRaw);
       }
       if (startedTurnId) this.noteTurnSeen(threadId);
-      // Record only accepted user submissions, including continuations of existing Threads.
-      const row = this.rows.get(threadId);
-      const confirmedProjectId = row?.projectId;
-      const project =
-        row?.workspaceKind === "projectless"
-          ? undefined
-          : ((this.workspaces.usesNativeProjects && confirmedProjectId
-              ? this.workspaces.byProjectId(confirmedProjectId)
-              : undefined) ?? this.workspaces.ownerOf(threadId));
-      if (project) {
-        try {
-          this.workspaces.rememberHarness(project.workspaceId, owner.harnessId);
-        } catch {
-          // Sending already succeeded; a preference failure must not invite a duplicate send.
-          this.events.emit(
-            "codexhost/preferences-error",
-            "The project's last Harness could not be saved.",
-          );
-        }
-      }
+      rememberAcceptedTurnHarness({
+        row: this.rows.get(threadId),
+        threadId,
+        harnessId: owner.harnessId,
+        workspaces: this.workspaces,
+        onError: (m) => this.events.emit("codexhost/preferences-error", m),
+      });
       if (draft && !draft.started?.nativeAutoTitle && !draft.titleRequested) {
         draft.titleRequested = true;
         const row = this.rows.get(threadId);

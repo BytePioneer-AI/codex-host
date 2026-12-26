@@ -105,6 +105,7 @@ export interface DesktopThreadRoutingHost {
     options?: {
       skipInitialSnapshot?: boolean;
       cwd?: string;
+      runtimeWorkspaceRoots?: readonly string[];
       recreateEmptySessionOnNotFound?: boolean;
     },
   ): Promise<ExternalThreadResolution>;
@@ -752,9 +753,17 @@ export class DesktopThreadRouting {
       ) {
         return true;
       }
+      const requestedRoots = Array.isArray(params.runtimeWorkspaceRoots)
+        ? params.runtimeWorkspaceRoots.filter(
+            (value): value is string => typeof value === "string" && value.trim().length > 0,
+          )
+        : undefined;
       const resolution =
         typeof threadId === "string"
-          ? await this.#host.resolveExternalThread(threadId, { skipInitialSnapshot: true })
+          ? await this.#host.resolveExternalThread(threadId, {
+              skipInitialSnapshot: true,
+              ...(requestedRoots?.length ? { runtimeWorkspaceRoots: requestedRoots } : {}),
+            })
           : ({ kind: "official" } as const);
       if (typeof threadId === "string") {
         this.#host.routeCallbacks.onRequestRoute?.(
@@ -863,12 +872,19 @@ export class DesktopThreadRouting {
         params.cwd.length > 0
           ? params.cwd
           : undefined;
+      const requestedRoots =
+        request.method === "thread/resume" && Array.isArray(params.runtimeWorkspaceRoots)
+          ? params.runtimeWorkspaceRoots.filter(
+              (value): value is string => typeof value === "string" && value.length > 0,
+            )
+          : undefined;
       // Reading or resuming a never-run Thread rebuilds its Native Session instead of reporting
       // the missing Session forever, as a group wake does. Nothing was persisted in it.
       const resolution =
         typeof params.threadId === "string"
           ? await this.#host.resolveExternalThread(params.threadId, {
               recreateEmptySessionOnNotFound: true,
+              ...(requestedRoots?.length ? { runtimeWorkspaceRoots: requestedRoots } : {}),
               ...(requestedCwd ? { cwd: requestedCwd } : {}),
             })
           : ({ kind: "official" } as const);

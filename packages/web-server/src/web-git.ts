@@ -42,7 +42,6 @@ import {
   type GitFileEntry,
   type GitFileStatus,
   type GitInProgressOperation,
-  type GitRepoDescriptor,
   type GitRepoKind,
   type WebGitBranchesResult,
   type WebGitCheckoutResult,
@@ -62,6 +61,12 @@ import { requestOf, type DataDir } from "./store.ts";
 import { RpcError, type RpcContext, type RpcRegistry } from "./transport.ts";
 import { extractPatchHeaderPaths, parseStashListOutput } from "./web-git-patch.ts";
 import {
+  clearSessionPrefixedCaches,
+  collectExtraWorkspaceGitRepos,
+  formatDiscoveredGitRepos,
+  putBoundedTtlCache,
+} from "./workspace-roots.ts";
+import {
   CONTROL_CHAR_PATTERN,
   isInsideRoot,
   isManagedWorktreeRepoRoot,
@@ -77,6 +82,7 @@ export { isManagedWorktreeRepoRoot, type WebGitWorktreeStorageClient };
 
 export interface WebGitWorkspaceResolver {
   fileWorkspaceRoot(sessionId: string): string | undefined;
+  fileWorkspaceRoots?(sessionId: string): readonly string[] | undefined;
   ensureLocalWorkspaceRoot(sessionId: string, signal?: AbortSignal): Promise<string | undefined>;
 }
 
@@ -1019,45 +1025,36 @@ export class WebGit {
   }
 
   async discoverRepos(sessionId: string, _signal?: AbortSignal): Promise<WebGitReposResult> {
-    const existing = this.discoverInFlight.get(sessionId);
+    const initialRoots = this.workspaces.fileWorkspaceRoots?.(sessionId) ?? [];
+    const rootsKey = initialRoots.join("\0");
+    const flightKey = `${sessionId}\0${rootsKey}`;
+    const existing = this.discoverInFlight.get(flightKey);
     if (existing) return existing;
-
-    const task = this.computeDiscoverRepos(sessionId)
+    const task = this.computeDiscoverRepos(sessionId, undefined, initialRoots)
       .then((result) => {
-        if (result.workspaceRoot && result.repos.length > 0) {
-          this.setAllowedReposCache(
-            `${sessionId}\0${result.workspaceRoot}`,
-            new Set(result.repos.map((entry) => entry.repoRoot)),
+        const currentKey = (this.workspaces.fileWorkspaceRoots?.(sessionId) ?? []).join("\0");
+        if (result.workspaceRoot && result.repos.length > 0 && currentKey === rootsKey) {
+          putBoundedTtlCache(
+            this.allowedReposCache,
+            `${sessionId}\0${result.workspaceRoot}\0${rootsKey}`,
+            new Set(result.repos.map((e) => e.repoRoot)),
+            MAX_ALLOWED_REPOS_CACHE,
+            3_000,
           );
         }
         return result;
       })
       .finally(() => {
-        if (this.discoverInFlight.get(sessionId) === task) {
-          this.discoverInFlight.delete(sessionId);
-        }
+        if (this.discoverInFlight.get(flightKey) === task) this.discoverInFlight.delete(flightKey);
       });
-    this.discoverInFlight.set(sessionId, task);
+    this.discoverInFlight.set(flightKey, task);
     return task;
-  }
-
-  private setAllowedReposCache(key: string, roots: ReadonlySet<string>): void {
-    const now = Date.now();
-    this.allowedReposCache.delete(key);
-    for (const [entryKey, entry] of this.allowedReposCache) {
-      if (entry.expiresAt <= now) this.allowedReposCache.delete(entryKey);
-    }
-    while (this.allowedReposCache.size >= MAX_ALLOWED_REPOS_CACHE) {
-      const oldestKey = this.allowedReposCache.keys().next().value;
-      if (oldestKey === undefined) break;
-      this.allowedReposCache.delete(oldestKey);
-    }
-    this.allowedReposCache.set(key, { expiresAt: now + 3_000, roots });
   }
 
   private async computeDiscoverRepos(
     sessionId: string,
     signal?: AbortSignal,
+    extraRoots?: readonly string[],
   ): Promise<WebGitReposResult> {
     const ws = await this.resolveCanonicalWorkspace(sessionId, signal);
     if (ws.kind === "remote") {
@@ -1083,6 +1080,16 @@ export class WebGit {
 
     // 2. Bounded shallow scan for sub-repositories / submodules.
     const subrepos = await this.scanShallowSubrepos(workspaceRoot, candidates, signal);
+
+    await collectExtraWorkspaceGitRepos({
+      workspaceRoot,
+      extraRoots: extraRoots ?? this.workspaces.fileWorkspaceRoots?.(sessionId) ?? [],
+      candidates,
+      maxRepos: MAX_DISCOVERED_REPOS,
+      signal,
+      resolveTopLevel: (dir, sig) => this.resolveTopLevel(dir, sig),
+      scanShallowSubrepos: (dir, map, sig) => this.scanShallowSubrepos(dir, map, sig),
+    });
 
     // When the workspace itself is a non-Git parent directory, also discover linked worktrees
     // of discovered subrepos (bounded by MAX_DISCOVERED_REPOS).
@@ -1137,61 +1144,17 @@ export class WebGit {
       }),
     );
 
-    // 5. Assign friendly names & disambiguate colliding base names.
-    const preliminary = list.map((item) => {
-      const formatted = formatDisplayPath(item.repoRoot, workspaceRoot);
-      return { item, name: formatted.name, displayPath: formatted.displayPath };
-    });
-
-    const nameCounts = new Map<string, number>();
-    for (const entry of preliminary) {
-      nameCounts.set(entry.name, (nameCounts.get(entry.name) ?? 0) + 1);
-    }
-
-    const hasWorktreeCandidate = preliminary.some(
-      ({ item }) =>
-        item.isMainWorktree !== true && (item.kind === "worktree" || item.kind === "current"),
-    );
-    const hostManagedRoots = hasWorktreeCandidate ? await this.readHostManagedWorktreeRoots() : [];
-
-    const repos: GitRepoDescriptor[] = preliminary.map(({ item, name, displayPath }) => {
-      let finalName = name;
-      if ((nameCounts.get(name) ?? 0) > 1 && !name.includes("/")) {
-        const parentName = basename(dirname(item.repoRoot));
-        if (parentName) finalName = `${parentName}/${name}`;
-      }
-      const managedWorktree =
-        item.isMainWorktree !== true &&
-        (item.kind === "worktree" || item.kind === "current") &&
-        isManagedWorktreeRepoRoot(item.repoRoot, this.environment, hostManagedRoots);
-      return {
-        repoRoot: item.repoRoot,
-        name: finalName,
-        displayPath,
-        kind: item.kind,
-        ...(item.branch ? { branch: item.branch } : {}),
-        ...(item.detached === undefined ? {} : { detached: item.detached }),
-        ...(item.headSha ? { headSha: item.headSha } : {}),
-        ...(item.isMainWorktree === undefined ? {} : { isMainWorktree: item.isMainWorktree }),
-        ...(managedWorktree ? { managedWorktree: true } : {}),
-        canWrite: true,
-        removable: item.removable,
-      };
-    });
-
-    repos.sort((a, b) => {
-      const pa = REPO_KIND_PRIORITY[a.kind];
-      const pb = REPO_KIND_PRIORITY[b.kind];
-      if (pa !== pb) return pa - pb;
-      return a.name.localeCompare(b.name);
-    });
-
-    const defaultRepoRoot = repos[0]?.repoRoot;
-    return {
+    const candidate = (item: (typeof list)[number]) =>
+      item.isMainWorktree !== true && (item.kind === "worktree" || item.kind === "current");
+    const hosts = list.some(candidate) ? await this.readHostManagedWorktreeRoots() : [];
+    return formatDiscoveredGitRepos(
+      list,
       workspaceRoot,
-      repos,
-      ...(defaultRepoRoot ? { defaultRepoRoot } : {}),
-    };
+      formatDisplayPath,
+      REPO_KIND_PRIORITY,
+      (item) =>
+        candidate(item) && isManagedWorktreeRepoRoot(item.repoRoot, this.environment, hosts),
+    );
   }
 
   async addRepo(
@@ -1243,8 +1206,7 @@ export class WebGit {
       this.writeManualReposMap(map);
     }
 
-    this.allowedReposCache.delete(`${sessionId}\0${ws.workspaceRoot}`);
-    this.discoverInFlight.delete(sessionId);
+    clearSessionPrefixedCaches(sessionId, this.allowedReposCache, this.discoverInFlight);
     return this.discoverRepos(sessionId, signal);
   }
 
@@ -1288,8 +1250,7 @@ export class WebGit {
       this.writeManualReposMap(map);
     }
 
-    this.allowedReposCache.delete(`${sessionId}\0${ws.workspaceRoot}`);
-    this.discoverInFlight.delete(sessionId);
+    clearSessionPrefixedCaches(sessionId, this.allowedReposCache, this.discoverInFlight);
     return this.discoverRepos(sessionId, signal);
   }
 
@@ -1371,7 +1332,7 @@ export class WebGit {
       return { kind: "invalid-repo" };
     }
 
-    const cacheKey = `${sessionId}\0${ws.workspaceRoot}`;
+    const cacheKey = `${sessionId}\0${ws.workspaceRoot}\0${(this.workspaces.fileWorkspaceRoots?.(sessionId) ?? []).join("\0")}`;
     const cached = this.allowedReposCache.get(cacheKey);
     if (cached) {
       if (cached.expiresAt <= Date.now()) {

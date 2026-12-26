@@ -58,6 +58,37 @@ struct OriginAndTransportTests {
         #expect(!entry.allowsWebRequest(target: "https://evil.example/v2/info", isMainFrame: false, extraSubresourceOrigins: [relay]))
     }
 
+    @Test func webDownloadBoundaryAllowsOnlySameOriginAndLocalBlobDownloads() {
+        let selected = Origin.parse("https://desktop.example:4400")!
+        let localBlob = "blob:\(selected.address)/550e8400-e29b-41d4-a716-446655440000"
+
+        // Same-origin HTTP(S) and same-origin blob: are allowed for downloads.
+        #expect(selected.allowsWebDownload(target: "\(selected.address)/api/workspace-file/download?path=a.txt"))
+        #expect(selected.allowsWebDownload(target: localBlob))
+        #expect(selected.allowsWebDownload(target: "BLOB:\(selected.address)/550e8400-e29b-41d4-a716-446655440000"))
+
+        // Ordinary main-frame blob: navigation must remain blocked.
+        #expect(!selected.allowsWebNavigation(target: localBlob, isMainFrame: true))
+        #expect(selected.allowsWebNavigation(target: localBlob, isMainFrame: false))
+
+        // Cross-origin, opaque, nested blob:, data:, and file: URLs must be blocked for downloads.
+        for blocked in [
+            "https://other.example:4400/file.txt",
+            "http://desktop.example:4400/file.txt",
+            "https://desktop.example/file.txt",
+            "blob:null/id",
+            "blob:blob:\(selected.address)/id",
+            "blob:http://desktop.example:4400/id",
+            "blob:https://desktop.example/id",
+            "blob:https://other.example:4400/id",
+            "data:text/plain,hello",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+        ] {
+            #expect(!selected.allowsWebDownload(target: blocked), "\(blocked)")
+        }
+    }
+
     @Test func transportSecurityClassificationAndLabels() {
         let httpsOrigin = Origin.parse("https://example.com")!
         #expect(TransportSecurity.classify(httpsOrigin) == .https)

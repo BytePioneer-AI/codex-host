@@ -1523,12 +1523,13 @@ extension SessionWebViewController: WKNavigationDelegate {
         let target = url.absoluteString
         let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? true
 
-        if selectedOrigin.allowsWebNavigation(target: target, isMainFrame: isMainFrame) {
-            if navigationAction.shouldPerformDownload {
+        if navigationAction.shouldPerformDownload {
+            if selectedOrigin.allowsWebDownload(target: target) {
                 decisionHandler(.download)
-            } else {
-                decisionHandler(.allow)
+                return
             }
+        } else if selectedOrigin.allowsWebNavigation(target: target, isMainFrame: isMainFrame) {
+            decisionHandler(.allow)
             return
         }
 
@@ -1759,7 +1760,7 @@ extension SessionWebViewController: WKDownloadDelegate {
             .replacingOccurrences(of: "/", with: "_")
             .replacingOccurrences(of: "\\", with: "_")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        let filename = sanitized.isEmpty ? "download" : sanitized
+        let filename = sanitized.isEmpty || sanitized == "." || sanitized == ".." ? "download" : sanitized
         let folder = FileManager.default.temporaryDirectory
             .appendingPathComponent("codexhost-downloads-\(UUID().uuidString)", isDirectory: true)
         do {
@@ -1769,6 +1770,7 @@ extension SessionWebViewController: WKDownloadDelegate {
             completionHandler(destination)
         } catch {
             completionHandler(nil)
+            presentDownloadFailureAlert()
         }
     }
 
@@ -1789,5 +1791,21 @@ extension SessionWebViewController: WKDownloadDelegate {
         if let fileURL = downloadDestinations.removeValue(forKey: key) {
             try? FileManager.default.removeItem(at: fileURL.deletingLastPathComponent())
         }
+        let nsError = error as NSError
+        if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled {
+            return
+        }
+        presentDownloadFailureAlert()
+    }
+
+    private func presentDownloadFailureAlert() {
+        guard !failed, !revoked, view.window != nil, presentedViewController == nil else { return }
+        let alert = UIAlertController(
+            title: L10n.Session.downloadFailedTitle,
+            message: L10n.Session.downloadFailedMessage,
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: L10n.Common.ok, style: .default))
+        present(alert, animated: true)
     }
 }

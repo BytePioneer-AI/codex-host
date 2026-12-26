@@ -81,6 +81,13 @@ public struct Origin: Hashable, Sendable, CustomStringConvertible {
         return !isMainFrame && isLocalBlob(target)
     }
 
+    public func allowsWebDownload(target: String) -> Bool {
+        if Self.parse(target) == self {
+            return true
+        }
+        return isLocalBlob(target)
+    }
+
     public func allowsWebRequest(
         target: String,
         isMainFrame: Bool,

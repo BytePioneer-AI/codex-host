@@ -423,7 +423,7 @@ export class PeerPortForwardClient {
     };
   }
 
-  private portMappingsForHost(hostId: string): PortMapEntry[] {
+  portMappingsForHost(hostId: string): PortMapEntry[] {
     const mappings: PortMapEntry[] = [];
     for (const entry of this.listeners.values()) {
       if (entry.hostId === hostId && entry.localPort !== null) {

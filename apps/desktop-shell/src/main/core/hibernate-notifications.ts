@@ -47,6 +47,8 @@ export type HibernateNotificationStartResult =
 export interface HibernateNotificationStartOptions {
   /** Optional opaque `epoch:seq` cursor preserved across an auth-refresh reconnect on the same Home server. */
   readonly resumeCursor?: string | null;
+  /** Keep wake-handoff state armed from the start so same-chunk `ready` + replay events enter the wake queue. */
+  readonly awaitingWakeHandoff?: boolean;
 }
 
 export interface HibernateNotificationBridgeOptions {
@@ -267,13 +269,29 @@ export class HibernateNotificationBridge {
     if (expectedGeneration !== undefined && expectedGeneration !== this.wakeHandoffGeneration) {
       return false;
     }
-    const releaseUrl = this.streamUrl;
-    const releaseToken = this.bearerToken;
+    this.stopAndRelease();
+    return true;
+  }
+
+  /**
+   * Stops any active or in-flight stream connection and sends a best-effort `DELETE`
+   * to release the server's post-disconnect retention lease.
+   */
+  stopAndRelease(fallbackHomeLogin?: string | null): void {
+    let releaseUrl = this.streamUrl;
+    let releaseToken = this.bearerToken;
     this.stop();
+    if ((!releaseUrl || !releaseToken) && fallbackHomeLogin) {
+      const validated = validateLoginUrl(fallbackHomeLogin);
+      const token = validated.ok ? validated.url.searchParams.get("token") : null;
+      if (validated.ok && token) {
+        releaseUrl = new URL(SHELL_NOTIFICATION_STREAM_PATH, validated.url.origin);
+        releaseToken = token;
+      }
+    }
     if (releaseUrl && releaseToken) {
       this.sendBestEffortStreamRelease(releaseUrl, releaseToken);
     }
-    return true;
   }
 
   start(
@@ -304,6 +322,10 @@ export class HibernateNotificationBridge {
     this.bearerToken = token;
     this.lastCursor = resumeCursor;
     this.reconnectAttempt = 0;
+    if (options?.awaitingWakeHandoff === true) {
+      this.wakeHandoffGeneration += 1;
+      this.awaitingWakeHandoff = true;
+    }
 
     return new Promise<HibernateNotificationStartResult>((resolve) => {
       this.pendingHandshakeResolve = resolve;

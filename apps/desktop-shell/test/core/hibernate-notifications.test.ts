@@ -1414,4 +1414,186 @@ describe("ShellApplication Phase 1 banner-only hibernation takeover & wake route
     await invokeIpc("notification_stream_handoff", wokenWin.webContents, `${homeOrigin}/`);
     await vi.waitFor(() => expect(recoveredClosed).toBe(true));
   });
+
+  it("aborts in-flight wake 401 recovery and releases server demand when handoff completes before ready, and buffers same-chunk ready+replay for foreground filtering", async () => {
+    const dataDir = makeTempDir();
+    const fakeLauncher = path.join(dataDir, "codexhost");
+    fs.writeFileSync(fakeLauncher, "#!/bin/sh\n", { mode: 0o755 });
+    process.env[ENV_LAUNCHER_EXECUTABLE] = fakeLauncher;
+    process.argv = [process.execPath, "--data-dir", dataDir];
+
+    // Part A: Same-chunk ready + replayed notifications during wake 401 recovery must enter wake queue
+    // so the foreground viewed thread is suppressed on handoff while other threads still deliver.
+    let activeToken = "chunk-tok-v1";
+    let firstRes: ServerResponse | null = null;
+    let recoveredRes: ServerResponse | null = null;
+    let recoveredClosed = false;
+    const deleteHits: number[] = [];
+    const { port } = await startSseServer((req, res) => {
+      if (req.url === SHELL_NOTIFICATION_STREAM_PATH && req.method === "DELETE") {
+        deleteHits.push(1);
+        res.writeHead(204).end();
+        return;
+      }
+      if (req.url !== SHELL_NOTIFICATION_STREAM_PATH || req.method !== "GET") {
+        res.writeHead(404).end();
+        return;
+      }
+      if (req.headers.authorization !== `Bearer ${activeToken}`) {
+        res.writeHead(401, { "Content-Type": "text/plain" }).end("unauthorized");
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      if (firstRes === null) {
+        firstRes = res;
+        res.write('id: c1:0\nevent: ready\ndata: {"cursor":"c1:0"}\n\n');
+        return;
+      }
+      recoveredRes = res;
+      res.once("close", () => {
+        recoveredClosed = true;
+      });
+      // Write ready + viewed-session replay + other-session replay in ONE single synchronous chunk!
+      res.write(
+        'id: c1:1\nevent: ready\ndata: {"cursor":"c1:1"}\n\n' +
+          `id: c1:2\nevent: notification\ndata: ${JSON.stringify({
+            eventId: "1111111111111111aaaaaaaaaaaaaaaa",
+            cursor: "c1:2",
+            message: {
+              title: "Viewed Replay",
+              body: "Must be suppressed",
+              kind: "turn",
+              sessionId: "thread-viewed",
+            },
+          })}\n\n` +
+          `id: c1:3\nevent: notification\ndata: ${JSON.stringify({
+            eventId: "2222222222222222bbbbbbbbbbbbbbbb",
+            cursor: "c1:3",
+            message: {
+              title: "Other Replay",
+              body: "Must be delivered",
+              kind: "approval",
+              sessionId: "thread-other",
+            },
+          })}\n\n`,
+      );
+    });
+
+    const loginUrlV1 = writeLiveWebReadyFile(dataDir, port, "chunk-tok-v1");
+    const homeOrigin = `http://127.0.0.1:${port}`;
+    mockEnv.setNotificationState(true, "banner");
+
+    const application = await startDesktopShell({ version: "0.61.0" });
+    startedApps.push(application as unknown as { cleanupSync(): void });
+    const mainWin = mockEnv.windows[0]!;
+    await vi.waitFor(() => expect(mainWin.loadedUrls).toContain(loginUrlV1));
+
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    mainWin.emit("close", { preventDefault: vi.fn() });
+    await vi.advanceTimersByTimeAsync(5 * 60 * 1000 + 50);
+    await vi.waitFor(() => expect(mainWin.isDestroyed()).toBe(true));
+
+    firstRes!.write(
+      `id: c1:1\nevent: notification\ndata: ${JSON.stringify({
+        eventId: "0000000000000000cccccccccccccccc",
+        cursor: "c1:1",
+        message: { title: "Before Wake", body: "Initial", kind: "turn", sessionId: "s-init" },
+      })}\n\n`,
+    );
+    await vi.waitFor(() => expect(mockEnv.sentNotifications).toHaveLength(1));
+
+    mockEnv.getCapturedNativeHost()!.activateMainWindow("show");
+    await vi.waitFor(() => expect(mockEnv.windows.length).toBe(2));
+    const wokenWin = mockEnv.windows[1]!;
+
+    activeToken = "chunk-tok-v2";
+    writeLiveWebReadyFile(dataDir, port, "chunk-tok-v2");
+    firstRes!.destroy();
+
+    await vi.advanceTimersByTimeAsync(1_200);
+    await vi.waitFor(() => expect(recoveredRes).not.toBeNull());
+    // Both same-chunk replayed notifications must be buffered (NOT delivered yet!).
+    await vi.advanceTimersByTimeAsync(100);
+    expect(mockEnv.sentNotifications).toHaveLength(1);
+
+    // Web confirms handoff with viewingSessionId: "thread-viewed" -> c1:2 suppressed, c1:3 delivered!
+    await invokeIpc("notification_stream_handoff", wokenWin.webContents, `${homeOrigin}/`, {
+      viewingSessionId: "thread-viewed",
+    });
+    await vi.waitFor(() => expect(recoveredClosed).toBe(true));
+    await vi.waitFor(() => expect(mockEnv.sentNotifications).toHaveLength(2));
+    expect(mockEnv.sentNotifications[1]?.eventId).toBe("2222222222222222bbbbbbbbbbbbbbbb");
+    await vi.waitFor(() => expect(deleteHits.length).toBeGreaterThanOrEqual(1));
+  });
+
+  it("cancels an in-flight wake recovery request and sends DELETE when handoff completes before ready", async () => {
+    const dataDir = makeTempDir();
+    const fakeLauncher = path.join(dataDir, "codexhost");
+    fs.writeFileSync(fakeLauncher, "#!/bin/sh\n", { mode: 0o755 });
+    process.env[ENV_LAUNCHER_EXECUTABLE] = fakeLauncher;
+    process.argv = [process.execPath, "--data-dir", dataDir];
+
+    let activeToken = "inflight-tok-v1";
+    let firstRes: ServerResponse | null = null;
+    let inFlightStarted = false;
+    let inFlightAborted = false;
+    const deleteHits: number[] = [];
+    const { port } = await startSseServer((req, res) => {
+      if (req.url === SHELL_NOTIFICATION_STREAM_PATH && req.method === "DELETE") {
+        deleteHits.push(1);
+        res.writeHead(204).end();
+        return;
+      }
+      if (req.url !== SHELL_NOTIFICATION_STREAM_PATH || req.method !== "GET") {
+        res.writeHead(404).end();
+        return;
+      }
+      if (req.headers.authorization !== `Bearer ${activeToken}`) {
+        res.writeHead(401, { "Content-Type": "text/plain" }).end("unauthorized");
+        return;
+      }
+      if (firstRes === null) {
+        firstRes = res;
+        res.writeHead(200, { "Content-Type": "text/event-stream" });
+        res.write('id: f1:0\nevent: ready\ndata: {"cursor":"f1:0"}\n\n');
+        return;
+      }
+      // Deliberately hold the recovery GET before writing headers/ready to simulate an in-flight handshake.
+      inFlightStarted = true;
+      req.once("close", () => {
+        if (!res.writableEnded) inFlightAborted = true;
+      });
+    });
+
+    const loginUrlV1 = writeLiveWebReadyFile(dataDir, port, "inflight-tok-v1");
+    const homeOrigin = `http://127.0.0.1:${port}`;
+    mockEnv.setNotificationState(true, "banner");
+
+    const application = await startDesktopShell({ version: "0.61.0" });
+    startedApps.push(application as unknown as { cleanupSync(): void });
+    const mainWin = mockEnv.windows[0]!;
+    await vi.waitFor(() => expect(mainWin.loadedUrls).toContain(loginUrlV1));
+
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    mainWin.emit("close", { preventDefault: vi.fn() });
+    await vi.advanceTimersByTimeAsync(5 * 60 * 1000 + 50);
+    await vi.waitFor(() => expect(mainWin.isDestroyed()).toBe(true));
+
+    mockEnv.getCapturedNativeHost()!.activateMainWindow("show");
+    await vi.waitFor(() => expect(mockEnv.windows.length).toBe(2));
+    const wokenWin = mockEnv.windows[1]!;
+
+    activeToken = "inflight-tok-v2";
+    writeLiveWebReadyFile(dataDir, port, "inflight-tok-v2");
+    firstRes!.destroy();
+
+    await vi.advanceTimersByTimeAsync(1_200);
+    await vi.waitFor(() => expect(inFlightStarted).toBe(true));
+
+    // Web confirms handoff BEFORE the in-flight recovery GET receives headers/ready.
+    await invokeIpc("notification_stream_handoff", wokenWin.webContents, `${homeOrigin}/`);
+    await vi.waitFor(() => expect(inFlightAborted).toBe(true));
+    await vi.waitFor(() => expect(deleteHits).toHaveLength(1));
+    expect(mockEnv.sentNotifications).toHaveLength(0);
+  });
 });

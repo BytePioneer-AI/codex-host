@@ -303,6 +303,7 @@ export class HibernateCoordinator {
       return true;
     }
     if (this.activeWakeHandoffGeneration !== null) {
+      this.bridge.stopAndRelease(this.cb.getHomeLogin());
       this.resetRecoveryState();
       this.activeWakeHandoffGeneration = null;
       this.drainPendingWakeNotifications(handoff);
@@ -518,10 +519,15 @@ export class HibernateCoordinator {
 
       if (liveLogin && liveLogin !== this.lastRejectedLogin) {
         this.cb.setHomeLogin(liveLogin);
-        const started = await this.bridge.start(
-          liveLogin,
-          this.recoveryResumeCursor ? { resumeCursor: this.recoveryResumeCursor } : undefined,
-        );
+        const preserveWakeHandoff = this.isWakeHandoffPending();
+        const startPromise = this.bridge.start(liveLogin, {
+          ...(this.recoveryResumeCursor ? { resumeCursor: this.recoveryResumeCursor } : {}),
+          ...(preserveWakeHandoff ? { awaitingWakeHandoff: true } : {}),
+        });
+        if (preserveWakeHandoff && this.bridge.isAwaitingWakeHandoff()) {
+          this.activeWakeHandoffGeneration = this.bridge.getWakeHandoffGeneration();
+        }
+        const started = await startPromise;
         if (gen !== this.recoveryGeneration || !this.canRecoverBridge()) {
           if (started.ok) {
             this.bridge.stop();
@@ -532,11 +538,8 @@ export class HibernateCoordinator {
           this.recoveryAttempts = 0;
           this.lastRejectedLogin = null;
           this.recoveryResumeCursor = null;
-          if (
-            this.cb.getPage().kind !== "hibernated" &&
-            this.activeWakeHandoffGeneration !== null
-          ) {
-            this.activeWakeHandoffGeneration = this.bridge.beginWakeHandoff();
+          if (preserveWakeHandoff && this.bridge.isAwaitingWakeHandoff()) {
+            this.activeWakeHandoffGeneration = this.bridge.getWakeHandoffGeneration();
           }
           return;
         }
@@ -582,7 +585,8 @@ export class HibernateCoordinator {
     if (!this.isBannerNotificationMode()) {
       return;
     }
-    if (!this.bridge.isAwaitingWakeHandoff() || !this.cb.isMainWindowVisibleAndFocused()) {
+    const awaitingHandoff = this.bridge.isAwaitingWakeHandoff() || this.isWakeHandoffPending();
+    if (!awaitingHandoff || !this.cb.isMainWindowVisibleAndFocused()) {
       this.deliverNotification(event);
       return;
     }

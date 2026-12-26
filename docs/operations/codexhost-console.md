@@ -189,6 +189,10 @@ npm 的 Launcher 和 Node 分别来自更新请求的平台包根目录与 `node
 
 ### Windows 安装包覆盖安装
 
+启动时若提示 `An update is installing; wait for it to restore the services`，表示更新仍在进行，本次启动未能继续。安装期间控制台可能断线或退出，无法实时显示进度；请先等待更新完成并恢复服务后再查看结果，期间不要重复运行安装器。更新完成后若 CodexHost 没有自动打开，请手动打开一次。
+
+若确认更新已结束但仍无法启动，可从 [GitHub Releases](https://github.com/BytePioneer-AI/codex-host/releases/latest) 下载对应架构的 Windows 安装包，覆盖安装到原目录。若问题仍在，请按下方“诊断包与 Issue”导出诊断包，分享前检查并移除敏感信息。
+
 用户点击“安装”后、覆盖文件之前，安装器使用包内提取到临时目录的原生 Updater 自动关闭目标安装的 Launcher、内置 Node（包括独立控制台）、Shim 和 Updater 进程。关闭目标按完整可执行文件路径筛选，以 PID 和创建时间标识进程实例；优先通过 Windows Restart Manager 关闭，不支持该机制的无界面进程按原进程实例终止。运行中的任务可能被中断。
 
 安装界面不增加关闭提示或确认；只打开安装器、在点击“安装”之前取消，都不会关闭进程。其他安装目录或系统 Node 不属于关闭目标。无法完成关闭时停止安装并报告错误，仍保留安装器对其他文件占用的检查。安装器本身不自动重启应用；由更新流程启动的安装仍由外层 Updater 完成重启。

@@ -1410,6 +1410,27 @@ fn matches_packaged_desktop_key(candidate_key: &str, expected_key: &str) -> bool
     candidate_key == expected_key || is_windows_store_desktop_path(candidate_key)
 }
 
+#[cfg(any(target_os = "windows", test))]
+#[derive(Debug, PartialEq, Eq)]
+enum StoreDesktopProbeOutcome {
+    /// The process exited after the snapshot was taken; it is safe to skip it.
+    Exited,
+    /// The path could not be read, so a running packaged Desktop may own it.
+    Conflict,
+    /// Any other inspection failure is reported as-is.
+    Inspect,
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn classify_store_desktop_probe_error(raw_os_error: Option<i32>) -> StoreDesktopProbeOutcome {
+    // Windows error codes: 5 = ERROR_ACCESS_DENIED, 87 = ERROR_INVALID_PARAMETER.
+    match raw_os_error {
+        Some(5) => StoreDesktopProbeOutcome::Conflict,
+        Some(87) => StoreDesktopProbeOutcome::Exited,
+        _ => StoreDesktopProbeOutcome::Inspect,
+    }
+}
+
 #[cfg(target_os = "windows")]
 pub(crate) fn require_no_running_store_desktop(
     installation: &DesktopInstallation,
@@ -1423,19 +1444,19 @@ pub(crate) fn require_no_running_store_desktop(
         // failures are not proof that it is safe to start another Desktop.
         let path = match windows_process::process_image_path(entry.id) {
             Ok(path) => path,
-            Err(error)
-                if error.raw_os_error()
-                    == Some(windows::Win32::Foundation::ERROR_INVALID_PARAMETER.0 as i32) =>
-            {
-                continue;
-            }
-            Err(source) => {
-                return Err(PlatformError::ProcessInspection {
-                    process_id: entry.id,
-                    operation: "check for a running Codex Desktop before Store launch",
-                    source,
-                });
-            }
+            Err(error) => match classify_store_desktop_probe_error(error.raw_os_error()) {
+                StoreDesktopProbeOutcome::Exited => continue,
+                StoreDesktopProbeOutcome::Conflict => {
+                    return Err(PlatformError::UnmanagedDesktopConflict);
+                }
+                StoreDesktopProbeOutcome::Inspect => {
+                    return Err(PlatformError::ProcessInspection {
+                        process_id: entry.id,
+                        operation: "check for a running Codex Desktop before Store launch",
+                        source: error,
+                    });
+                }
+            },
         };
         let key = windows_executable_key(&path);
         // Store updates can leave the previous version running.
@@ -1736,8 +1757,29 @@ mod windows_tests {
     use std::path::Path;
 
     use super::{
+        StoreDesktopProbeOutcome, classify_store_desktop_probe_error,
         is_windows_store_desktop_path, matches_packaged_desktop_key, windows_executable_key,
     };
+
+    #[test]
+    fn classifies_store_desktop_probe_errors() {
+        // ERROR_INVALID_PARAMETER: the snapshotted process has exited.
+        assert_eq!(
+            classify_store_desktop_probe_error(Some(87)),
+            StoreDesktopProbeOutcome::Exited
+        );
+        // ERROR_ACCESS_DENIED from an AppX container still means a Desktop may run.
+        assert_eq!(
+            classify_store_desktop_probe_error(Some(5)),
+            StoreDesktopProbeOutcome::Conflict
+        );
+        for raw in [Some(6), Some(0), None] {
+            assert_eq!(
+                classify_store_desktop_probe_error(raw),
+                StoreDesktopProbeOutcome::Inspect
+            );
+        }
+    }
 
     #[test]
     fn matches_store_desktop_across_versions_and_volumes_but_not_portable_copies() {

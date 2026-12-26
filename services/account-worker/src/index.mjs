@@ -525,6 +525,8 @@ export function createAccountWorkerHandler(options = {}) {
           db,
           userId: auth.userId,
           sessionId: auth.sessionId,
+          issuer: getIssuer(env),
+          keyInfo,
           nowMs,
         });
         if (deviceResponse) return deviceResponse;

@@ -159,6 +159,7 @@ export class RemoteRelay {
       resolveLocalPort: this.resolveLocalPort,
       resolvePskCandidates: this.resolvePskCandidates,
       ...this.officialAccountConnectOpts(),
+      ...this.accountPairConnectOpts(),
       isOfficialActive: () => this.authenticated && this.isOfficialV2DirectoryAllowed(),
       getConnectV2: () => this.v2Options?.connectV2 ?? connectRelayV2,
     };
@@ -228,6 +229,12 @@ export class RemoteRelay {
     return isOfficialV2DirectoryAllowedForConfig(readServiceOptions(this.data));
   }
 
+  /** True only when Official Relay v2 is enabled and authenticated (requires 1h `relayToken` renewal). */
+  isOfficialV2Active(): boolean {
+    const saved = readServiceOptions(this.data);
+    return this.authenticated && saved.relayEnabled && isOfficialV2SavedConfig(saved);
+  }
+
   get access(): NonNullable<WebAccessState["relay"]> {
     const saved = readServiceOptions(this.data);
     const connectedRelayUrl =
@@ -275,6 +282,11 @@ export class RemoteRelay {
   private officialAccountConnectOpts = () => ({
     getRelayToken: this.resolveOfficialRelayToken,
     ...(this.v2Options?.accountPresence ? { accountPresence: this.v2Options.accountPresence } : {}),
+  });
+  private accountPairConnectOpts = () => ({
+    ...(this.v2Options?.handleAccountPairHello
+      ? { handleAccountPairHello: this.v2Options.handleAccountPairHello }
+      : {}),
   });
   private officialV2ChannelTargets = () => ({
     isOfficialV2Saved: isOfficialV2SavedConfig(readServiceOptions(this.data)),
@@ -1057,6 +1069,7 @@ export class RemoteRelay {
         localPort: this.resolveLocalPort,
         getPskCandidates: this.resolvePskCandidates,
         ...this.officialAccountConnectOpts(),
+        ...this.accountPairConnectOpts(),
         onDrained: () => {
           if (handleRef.current) this.drainingV2Handles.delete(handleRef.current);
         },
@@ -1280,6 +1293,7 @@ export class RemoteRelay {
       localPort: this.resolveLocalPort,
       getPskCandidates: this.resolvePskCandidates,
       ...(isOfficial ? this.officialAccountConnectOpts() : {}),
+      ...this.accountPairConnectOpts(),
       onDrained: () => {
         this.drainingV2Handles.delete(handle);
       },
@@ -1561,6 +1575,7 @@ export class RemoteRelay {
       localPort: this.resolveLocalPort,
       getPskCandidates: this.resolvePskCandidates,
       ...(kind === "official" ? this.officialAccountConnectOpts() : {}),
+      ...this.accountPairConnectOpts(),
       onDrained: () => {
         if (handleRef.current) this.drainingV2Handles.delete(handleRef.current);
       },

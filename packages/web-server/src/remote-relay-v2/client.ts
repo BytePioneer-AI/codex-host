@@ -7,10 +7,16 @@ import type {
   RelayV2AccountPresenceHooks,
   RelayV2AccountProfile,
 } from "../relay-account-pairing.ts";
-import { attachRelayV2Bridge, type RelayV2BridgeHandle } from "./bridge.ts";
+import type { AccountConnectPairHandler } from "../account-connect-pair.ts";
+import {
+  attachRelayV2Bridge,
+  handleRelayV2AccountPairHandshake,
+  type RelayV2BridgeHandle,
+} from "./bridge.ts";
 import {
   completeServerHandshake,
   createResumeReject,
+  PACKET_ACCOUNT_PAIR_HELLO,
   PACKET_RESUME_HELLO,
   parseResumeHello,
   RELAY_V2_MAX_FRAME_BYTES,
@@ -106,6 +112,7 @@ export interface ConnectRelayV2Options {
   getPskCandidates: () => readonly string[];
   getRelayToken?: (() => string | undefined) | undefined;
   accountPresence?: RelayV2AccountPresenceHooks | undefined;
+  handleAccountPairHello?: AccountConnectPairHandler | undefined;
   connecting(reason?: RelayV2ConnectingReason, detail?: RelayV2ConnectingDetail): void;
   registered(info: RelayV2RegisteredInfo): void;
   stopped(reason: RelayV2StopReason): void;
@@ -362,6 +369,19 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
       }
 
       const rawBuf = rawDataToBuffer(data);
+
+      // 0x07 AccountPairHello one-shot knock: verify ticket, return 0x08/0x09, and close cleanly.
+      if (rawBuf.length > 0 && rawBuf[0] === PACKET_ACCOUNT_PAIR_HELLO) {
+        handshakeDone = true;
+        finishHandshakeCleanup();
+        acceptWs.off("message", onHandshakeMessage);
+        void handleRelayV2AccountPairHandshake({
+          ws: acceptWs,
+          frame: rawBuf,
+          handleAccountPairHello: options.handleAccountPairHello,
+        });
+        return;
+      }
 
       // 0x04 ResumeHello fast path: bind new WebSocket to existing TunnelBridge within 60s grace.
       if (rawBuf.length > 0 && rawBuf[0] === PACKET_RESUME_HELLO) {

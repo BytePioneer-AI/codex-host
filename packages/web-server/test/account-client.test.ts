@@ -297,6 +297,7 @@ describe("AccountClient & Official Relay v2 relayToken integration", () => {
     const client = new AccountClient({
       data: tmp.data,
       serviceUrl: `http://127.0.0.1:${port}`,
+      isOfficialRelayActive: () => true,
       onRelayTokenChanged: (t) => relayTokens.push(t),
     });
 
@@ -537,6 +538,102 @@ describe("AccountClient & Official Relay v2 relayToken integration", () => {
       await client.ensureValidAccessToken();
       assert.equal(refreshCalls, 1);
       assert.ok(relayListenerEvents.at(-1));
+    } finally {
+      client.close();
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      tmp.cleanup();
+    }
+  });
+
+  it("refreshes accessToken strictly on demand with zero periodic requests when official Relay v2 is inactive", async () => {
+    const tmp = makeTempDir("codexhost-ondemand-refresh-");
+    let refreshCalls = 0;
+    let fakeNowMs = 1_766_600_000_000;
+    let officialRelayActive = false;
+
+    const server = createServer(async (req, res) => {
+      if (req.method === "POST" && req.url === "/v1/auth/refresh") {
+        refreshCalls += 1;
+        const nowSec = Math.floor(fakeNowMs / 1000);
+        sendJson(res, 200, {
+          accessToken: makeFakeJwt({
+            sub: "u-od",
+            n: refreshCalls,
+            iat: nowSec,
+            exp: nowSec + 900,
+          }),
+          refreshToken: `rt-od-${refreshCalls}`,
+          relayToken: makeFakeJwt({
+            sub: "u-od",
+            n: refreshCalls,
+            iat: nowSec,
+            exp: nowSec + 3600,
+          }),
+          user: { id: "u-od", displayName: "OnDemand", tier: "free" },
+        });
+        return;
+      }
+      sendJson(res, 404, { error: "not found" });
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+    writeFileSync(
+      tmp.data.path(ACCOUNT_SESSION_FILENAME),
+      JSON.stringify({
+        version: 1,
+        refreshToken: "rt-od-0",
+        user: { id: "u-od", displayName: "OnDemand", tier: "free" },
+      }),
+      { mode: 0o600 },
+    );
+
+    const client = new AccountClient({
+      data: tmp.data,
+      serviceUrl: `http://127.0.0.1:${port}`,
+      isOfficialRelayActive: () => officialRelayActive,
+      now: () => fakeNowMs,
+      refreshLeadMs: 5 * 60_000,
+    });
+
+    try {
+      // Startup with official Relay v2 inactive -> 0 Cloudflare requests
+      client.start();
+      await new Promise((r) => setTimeout(r, 80));
+      assert.equal(refreshCalls, 0);
+      assert.equal(client.currentAccessToken(), undefined);
+
+      // On-demand call fetches accessToken once
+      const tok1 = await client.ensureValidAccessToken();
+      assert.ok(tok1);
+      assert.equal(refreshCalls, 1);
+
+      // Calling again while valid does not refresh
+      const tok1Again = await client.ensureValidAccessToken();
+      assert.equal(tok1Again, tok1);
+      assert.equal(refreshCalls, 1);
+
+      // Even after 11 minutes (past 15m - 5m lead), NO background timer fires while idle
+      fakeNowMs += 11 * 60_000;
+      await new Promise((r) => setTimeout(r, 80));
+      assert.equal(refreshCalls, 1);
+
+      // Next explicit on-demand call refreshes accessToken
+      const tok2 = await client.ensureValidAccessToken();
+      assert.notEqual(tok2, tok1);
+      assert.equal(refreshCalls, 2);
+
+      // Turning official Relay v2 on schedules renewal (not immediate since relayToken still has >45m)
+      officialRelayActive = true;
+      client.notifyOfficialRelayActivityChanged();
+      await new Promise((r) => setTimeout(r, 40));
+      assert.equal(refreshCalls, 2);
+
+      // Turning official Relay v2 off clears timer cleanly
+      officialRelayActive = false;
+      client.notifyOfficialRelayActivityChanged();
+      assert.equal(refreshCalls, 2);
     } finally {
       client.close();
       server.closeAllConnections();

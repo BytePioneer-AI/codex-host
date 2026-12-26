@@ -2303,10 +2303,11 @@ describe("AccountDevicePairingService", () => {
       assert.equal(seenHeartbeatNames[0], "Name-1");
       assert.ok(relayHostsCalls >= 2, "429 must not block Relay discovery");
 
-      // 2. After 429 backoff expires, when Relay v2 is disconnected, notifyClientActivity triggers a single on-demand /incoming pull.
+      // 2. Even when Relay v2 is disconnected, notifyClientActivity makes zero legacy /incoming D1 polls by default.
       fakeNow += 2_000;
       service.notifyClientActivity();
-      await waitFor(() => incomingCalls === 1, 2_000, "on-demand incoming pull");
+      await new Promise((r) => setTimeout(r, 40));
+      assert.equal(incomingCalls, 0);
 
       // 3. listDevices() must NOT swallow 401 directory auth errors even with a valid relayToken.
       devicesStatus = 401;

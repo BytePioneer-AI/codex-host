@@ -13,6 +13,9 @@ export const PACKET_ENCRYPTED_MUX = 0x03;
 export const PACKET_RESUME_HELLO = 0x04;
 export const PACKET_RESUME_OK = 0x05;
 export const PACKET_RESUME_REJECT = 0x06;
+export const PACKET_ACCOUNT_PAIR_HELLO = 0x07;
+export const PACKET_ACCOUNT_PAIR_OK = 0x08;
+export const PACKET_ACCOUNT_PAIR_ERROR = 0x09;
 
 export const MUX_HTTP_REQ_HEAD = 0x10;
 export const MUX_HTTP_REQ_BODY = 0x11;

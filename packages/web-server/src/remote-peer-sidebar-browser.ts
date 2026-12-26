@@ -19,6 +19,7 @@ import {
   isSidebarBrowserTabKey,
   parseSidebarBrowserClientMessage,
   parseSidebarBrowserControlState,
+  parseSidebarBrowserSelectPopup,
   type SidebarBrowserHostMessage,
   type SidebarBrowserHostUnavailableReason,
   type SidebarBrowserUnavailableMessage,
@@ -88,7 +89,7 @@ const MAX_UPSTREAM_FRAME_BYTES = 16 * 1024 * 1024;
 const MAX_UPSTREAM_TEXT_BYTES = 1024 * 1024;
 const DOWNLINK_HIGH_WATER_MARK = 4 * 1024 * 1024;
 const DOWNLINK_HARD_LIMIT = 16 * 1024 * 1024;
-const ALLOWED_UPSTREAM_TEXT_TYPES = new Set(["state", "editable", "open", "control-state"]);
+const PASSTHROUGH_TEXT_TYPES = new Set(["state", "editable", "open"]);
 
 interface ActivePeerStream {
   readonly terminate: (reason: SidebarBrowserHostUnavailableReason, retriable: boolean) => void;
@@ -773,17 +774,19 @@ export class RemotePeerSidebarBrowser {
             return;
           }
           const messageType = (parsed as { type: string }).type;
-          if (!ALLOWED_UPSTREAM_TEXT_TYPES.has(messageType)) {
+          if (PASSTHROUGH_TEXT_TYPES.has(messageType)) {
+            forwardToBrowser(text, bytes.byteLength, false);
             return;
           }
-          if (messageType === "control-state") {
-            const controlState = parseSidebarBrowserControlState(parsed);
-            if (!controlState) return;
-            const serialized = JSON.stringify(controlState);
+          if (messageType === "control-state" || messageType === "select-popup") {
+            const validated =
+              messageType === "control-state"
+                ? parseSidebarBrowserControlState(parsed)
+                : parseSidebarBrowserSelectPopup(parsed);
+            if (!validated) return;
+            const serialized = JSON.stringify(validated);
             forwardToBrowser(serialized, Buffer.byteLength(serialized, "utf8"), false);
-            return;
           }
-          forwardToBrowser(text, bytes.byteLength, false);
         });
 
         ws.once("unexpected-response", (_req, res) => {

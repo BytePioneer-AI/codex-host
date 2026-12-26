@@ -322,6 +322,12 @@ it("relays mobile/remote/relay and Peer intranet browser streams to target Peer,
   const peerReceived: Array<{ key: string; message: { type?: string } }> = [];
   const peerClosedKeys: string[] = [];
   const peerActiveSockets = new Set<WebSocket>();
+  const popup = {
+    id: 3,
+    rect: { x: 10, y: 20, width: 120, height: 32 },
+    selectedIndex: -1,
+    options: [{ index: 0, label: "First", disabled: false }],
+  };
   const takeoverState = {
     type: "control-state",
     mode: "user_control",
@@ -352,6 +358,8 @@ it("relays mobile/remote/relay and Peer intranet browser streams to target Peer,
                 error: undefined,
               }),
             );
+            ws.send(JSON.stringify({ type: "select-popup", popup: { ...popup, id: -1 } }));
+            ws.send(JSON.stringify({ type: "select-popup", popup, extra: "discard" }));
             const frame = Buffer.concat([
               encodeSidebarBrowserFrameHeader({
                 format: "png",
@@ -363,6 +371,8 @@ it("relays mobile/remote/relay and Peer intranet browser streams to target Peer,
               Buffer.from("peer-b-frame-bytes"),
             ]);
             ws.send(frame, { binary: true });
+          } else if (msg.type === "select-option") {
+            ws.send(JSON.stringify({ type: "select-popup", popup: null }));
           } else if (msg.type === "control") {
             ws.send(JSON.stringify({ ...takeoverState, revision: -1 }));
             ws.send(JSON.stringify(takeoverState));
@@ -551,19 +561,23 @@ it("relays mobile/remote/relay and Peer intranet browser streams to target Peer,
   const firstBinary = events.binaries[0];
   assert.ok(firstBinary);
   assert.equal(firstBinary.subarray(17).toString("utf8"), "peer-b-frame-bytes");
+  // Only the validated popup reaches the viewer. A choice goes back to its owning peer.
+  assert.deepEqual(events.texts.slice(2), [{ type: "select-popup", popup }]);
+  const choice = { type: "select-option", id: popup.id, index: 0 };
+  browserWs.send(JSON.stringify(choice));
   // The Peer must receive frame ACKs and explicit takeover, and only valid control state returns.
   const ack = { type: "ack", sequence: 1 };
   const takeover = { type: "control", action: "takeover" };
   browserWs.send(JSON.stringify(ack));
   browserWs.send(JSON.stringify(takeover));
-  await events.waitFor(() => events.texts.length >= 3);
-  assert.deepEqual(events.texts[2], takeoverState);
+  await events.waitFor(() => events.texts.length >= 5);
+  assert.deepEqual(events.texts.slice(3), [{ type: "select-popup", popup: null }, takeoverState]);
   const commands = peerReceived.map((entry) => entry.message);
   assert.deepEqual(
     commands.find((message) => message.type === "visible"),
     visible,
   );
-  assert.deepEqual(commands.slice(-2), [ack, takeover]);
+  assert.deepEqual(commands.slice(-3), [choice, ack, takeover]);
   assert.equal(
     commands.some((message) => message.type === "transport"),
     false,

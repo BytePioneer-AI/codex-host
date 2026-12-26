@@ -60,6 +60,12 @@
   animation: menu-enter var(--dsw-duration-fast) var(--dsw-ease-snappy);
 }
 
+/* Menus hosting fixed-position component submenu cards fade in without a
+ * transform so the list never becomes a containing block for an open card. */
+.list[data-placed="true"]:not(.phoneList):has([data-menu-submenu-component]) {
+  animation-name: menu-enter-fade;
+}
+
 .list[data-leaving="true"]:not(.phoneList) {
   pointer-events: none;
   animation: menu-exit var(--dsw-duration-fast) var(--dsw-ease-in) both;
@@ -90,9 +96,9 @@
 /* Viewport fit: the card stops 12px short of the viewport's top/bottom edges
  * (the portal MARGIN in Menu.tsx; the top side widens to the frame's published
  * overlay inset) and taller content scrolls inside
- * .viewport, so a pinned .footer stays visible. Menus with submenu rows skip
- * this class — the overflow clip would crop the side card, so they rely on
- * staying short. */
+ * .viewport, so a pinned .footer stays visible. Menus with data-driven submenu
+ * rows skip this class — their absolute side card would be cropped by the
+ * overflow clip; component submenu cards are fixed-positioned and unaffected. */
 .scrollable {
   max-height: calc(100vh - 12px - max(12px, var(--dsh-frame-overlay-top, 12px)));
 }
@@ -407,6 +413,16 @@
   bottom: -4px;
 }
 
+/* Outside a card (hidden, single-row, and inline groups) the submenu surface
+ * only groups its rows in the tree and takes no box or paint. */
+.submenuInline {
+  display: contents;
+}
+
+.submenuInline > [aria-hidden="true"] {
+  display: none;
+}
+
 .submenu::before {
   content: "";
   position: absolute;
@@ -414,6 +430,11 @@
   bottom: 0;
   left: -10px;
   width: 10px;
+}
+
+.submenu[data-side="left"]::before {
+  left: auto;
+  right: -10px;
 }
 
 /* Only menus explicitly projected into the phone sidebar use this layout. */
@@ -466,6 +487,15 @@
   to {
     opacity: 1;
     transform: translate(0, 0) scale(1);
+  }
+}
+
+@keyframes menu-enter-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
   }
 }
 

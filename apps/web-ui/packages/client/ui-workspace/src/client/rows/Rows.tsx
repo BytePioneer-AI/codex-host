@@ -51,6 +51,7 @@ import {
   threadReferenceInsert,
 } from "@deepseek-ai/dsh-client-ui-conversation/thread-reference";
 import { SessionRowContent } from "./SessionRowContent.tsx";
+import { SessionMenuContent } from "./SessionMenuContent.tsx";
 import { InvertedClickGuard } from "./inverted-click.ts";
 import { useRelativeTimeText } from "./relative-time-clock.ts";
 import { sessionStatuses, SessionStatusDots } from "./session-status.tsx";
@@ -1212,16 +1213,15 @@ export const SessionNodeItem = memo(
                       </button>
                     }
                   >
-                    {renderSlot(
-                      "sidebar.workspaces.session.menu.item",
-                      {
-                        sessionId: node.id,
-                        displayTitle: row.title,
-                        threadTreeChild: depth > 0,
-                        ...(markChildThreadsRead === undefined ? {} : { markChildThreadsRead }),
-                      },
-                      { hookContext: menuOpenState },
-                    )}
+                    <SessionMenuContent
+                      sessionId={node.id}
+                      displayTitle={row.title}
+                      threadTreeChild={depth > 0}
+                      markChildThreadsRead={markChildThreadsRead}
+                      renderSlot={renderSlot}
+                      menuOpenState={menuOpenState}
+                      t={t}
+                    />
                   </Menu>
                   <span className={css.quickActions}>
                     {renderSlot("sidebar.workspaces.session.row.action", {

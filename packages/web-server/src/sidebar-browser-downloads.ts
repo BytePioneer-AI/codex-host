@@ -24,6 +24,7 @@ import { formatAttachmentContentDisposition } from "./workspace-file-actions.ts"
 export const DEFAULT_SIDEBAR_BROWSER_MAX_DOWNLOAD_BYTES = 100 * 1024 * 1024;
 export const DEFAULT_SIDEBAR_BROWSER_MAX_TOTAL_BYTES = 500 * 1024 * 1024;
 export const DEFAULT_SIDEBAR_BROWSER_MAX_ENTRIES = 64;
+export const DEFAULT_SIDEBAR_BROWSER_MAX_CONCURRENT_DOWNLOADS = 8;
 export const DEFAULT_SIDEBAR_BROWSER_DOWNLOAD_TTL_MS = 30 * 60_000;
 
 const MAX_FILENAME_LENGTH = 180;
@@ -62,6 +63,7 @@ export interface SidebarBrowserDownloadsOptions {
   readonly maxFileBytes?: number;
   readonly maxTotalBytes?: number;
   readonly maxEntries?: number;
+  readonly maxConcurrentDownloads?: number;
   readonly ttlMs?: number;
   readonly now?: () => number;
   readonly watchIntervalMs?: number;
@@ -125,13 +127,16 @@ export class SidebarBrowserDownloads {
   private readonly maxFileBytes: number;
   private readonly maxTotalBytes: number;
   private readonly maxEntries: number;
+  private readonly maxConcurrentDownloads: number;
   private readonly ttlMs: number;
   private readonly nowFn: () => number;
   private readonly watchIntervalMs: number;
   private readonly entries = new Map<string, SidebarBrowserDownloadEntry>();
   private readonly activeDownloads = new Set<ActiveDownloadState>();
+  private readonly handledOversizedStagingFiles = new Set<string>();
   private stagingWatcher: ReturnType<typeof setInterval> | undefined;
   private totalBytes = 0;
+  private browserEpoch = 0;
   private closed = false;
 
   constructor(options: SidebarBrowserDownloadsOptions) {
@@ -147,6 +152,10 @@ export class SidebarBrowserDownloads {
       options.maxTotalBytes ?? DEFAULT_SIDEBAR_BROWSER_MAX_TOTAL_BYTES,
     );
     this.maxEntries = Math.max(1, options.maxEntries ?? DEFAULT_SIDEBAR_BROWSER_MAX_ENTRIES);
+    this.maxConcurrentDownloads = Math.max(
+      1,
+      options.maxConcurrentDownloads ?? DEFAULT_SIDEBAR_BROWSER_MAX_CONCURRENT_DOWNLOADS,
+    );
     this.ttlMs = Math.max(1, options.ttlMs ?? DEFAULT_SIDEBAR_BROWSER_DOWNLOAD_TTL_MS);
     this.nowFn = options.now ?? (() => Date.now());
     this.watchIntervalMs = Math.max(25, options.watchIntervalMs ?? STAGING_WATCH_INTERVAL_MS);
@@ -163,6 +172,8 @@ export class SidebarBrowserDownloads {
   /** Clear stale artifacts from previous runs and create fresh staging and storage directories. */
   async prepareForLaunch(): Promise<void> {
     if (this.closed) return;
+    this.browserEpoch += 1;
+    this.handledOversizedStagingFiles.clear();
     await this.clearStoredEntries();
     await rm(this.stagingDirectory, { recursive: true, force: true }).catch(() => undefined);
     await rm(this.filesDirectory, { recursive: true, force: true }).catch(() => undefined);
@@ -183,6 +194,21 @@ export class SidebarBrowserDownloads {
     }
     const downloadId = randomUUID();
     const fileName = sanitizeSidebarBrowserDownloadFilename(download.suggestedFilename());
+    if (this.activeDownloads.size >= this.maxConcurrentDownloads) {
+      await download.cancel().catch(() => undefined);
+      await download.delete().catch(() => undefined);
+      emit({
+        type: "download",
+        downloadId,
+        tabId,
+        fileName,
+        state: "failed",
+        error: "Too many concurrent downloads.",
+      });
+      return;
+    }
+
+    const epoch = this.browserEpoch;
     emit({
       type: "download",
       downloadId,
@@ -195,88 +221,21 @@ export class SidebarBrowserDownloads {
     this.activeDownloads.add(active);
     this.ensureStagingWatcher();
 
-    let failure: string | null = null;
     try {
-      failure = await download.failure();
-    } catch (error) {
-      failure = error instanceof Error ? error.message : String(error);
-    } finally {
-      this.activeDownloads.delete(active);
-      this.stopStagingWatcherIfIdle();
-    }
-
-    if (this.closed) {
-      await download.delete().catch(() => undefined);
-      return;
-    }
-
-    if (active.exceededSizeLimit) {
-      await download.delete().catch(() => undefined);
-      emit({
-        type: "download",
-        downloadId,
-        tabId,
-        fileName,
-        state: "failed",
-        error: formatSizeLimitError(this.maxFileBytes),
-      });
-      return;
-    }
-
-    if (failure !== null) {
-      await download.delete().catch(() => undefined);
-      emit({
-        type: "download",
-        downloadId,
-        tabId,
-        fileName,
-        state: "failed",
-        error: formatDownloadFailure(failure),
-      });
-      return;
-    }
-
-    // Check staged file size before copying into controlled storage when a local path is exposed.
-    if (typeof download.path === "function") {
-      const stagedPath = await download.path().catch(() => null);
-      if (stagedPath !== null) {
-        const stagedMeta = await stat(stagedPath).catch(() => undefined);
-        if (stagedMeta !== undefined && stagedMeta.size > this.maxFileBytes) {
-          await download.delete().catch(() => undefined);
-          emit({
-            type: "download",
-            downloadId,
-            tabId,
-            fileName,
-            state: "failed",
-            error: formatSizeLimitError(this.maxFileBytes),
-          });
-          return;
-        }
+      let failure: string | null = null;
+      try {
+        failure = await download.failure();
+      } catch (error) {
+        failure = error instanceof Error ? error.message : String(error);
       }
-    }
 
-    const destPath = join(this.filesDirectory, downloadId);
-    try {
-      await mkdir(this.filesDirectory, { recursive: true });
-      await download.saveAs(destPath);
-      await download.delete().catch(() => undefined);
-
-      const meta = await stat(destPath);
-      if (!meta.isFile()) {
-        await rm(destPath, { force: true }).catch(() => undefined);
-        emit({
-          type: "download",
-          downloadId,
-          tabId,
-          fileName,
-          state: "failed",
-          error: "Downloaded item is not a regular file.",
-        });
+      if (this.closed || epoch !== this.browserEpoch) {
+        await download.delete().catch(() => undefined);
         return;
       }
-      if (meta.size > this.maxFileBytes) {
-        await rm(destPath, { force: true }).catch(() => undefined);
+
+      if (active.exceededSizeLimit) {
+        await download.delete().catch(() => undefined);
         emit({
           type: "download",
           downloadId,
@@ -287,45 +246,122 @@ export class SidebarBrowserDownloads {
         });
         return;
       }
-      if (this.closed) {
-        await rm(destPath, { force: true }).catch(() => undefined);
+
+      if (failure !== null) {
+        await download.delete().catch(() => undefined);
+        emit({
+          type: "download",
+          downloadId,
+          tabId,
+          fileName,
+          state: "failed",
+          error: formatDownloadFailure(failure),
+        });
         return;
       }
 
-      await this.prune();
-      await this.evictToFit(meta.size);
+      // Check staged file size before copying into controlled storage when a local path is exposed.
+      if (typeof download.path === "function") {
+        const stagedPath = await download.path().catch(() => null);
+        if (stagedPath !== null) {
+          const stagedMeta = await stat(stagedPath).catch(() => undefined);
+          if (stagedMeta !== undefined && stagedMeta.size > this.maxFileBytes) {
+            await download.delete().catch(() => undefined);
+            emit({
+              type: "download",
+              downloadId,
+              tabId,
+              fileName,
+              state: "failed",
+              error: formatSizeLimitError(this.maxFileBytes),
+            });
+            return;
+          }
+        }
+      }
 
-      const now = this.nowFn();
-      this.entries.set(downloadId, {
-        downloadId,
-        tabId,
-        fileName,
-        filePath: destPath,
-        sizeBytes: meta.size,
-        createdAt: now,
-        expiresAt: now + this.ttlMs,
-      });
-      this.totalBytes += meta.size;
+      const destPath = join(this.filesDirectory, downloadId);
+      try {
+        await mkdir(this.filesDirectory, { recursive: true });
+        await download.saveAs(destPath);
+        await download.delete().catch(() => undefined);
 
-      emit({
-        type: "download",
-        downloadId,
-        tabId,
-        fileName,
-        state: "completed",
-        sizeBytes: meta.size,
-      });
-    } catch (error) {
-      await rm(destPath, { force: true }).catch(() => undefined);
-      await download.delete().catch(() => undefined);
-      emit({
-        type: "download",
-        downloadId,
-        tabId,
-        fileName,
-        state: "failed",
-        error: formatDownloadFailure(error instanceof Error ? error.message : String(error)),
-      });
+        const meta = await stat(destPath);
+        if (!meta.isFile()) {
+          await rm(destPath, { force: true }).catch(() => undefined);
+          emit({
+            type: "download",
+            downloadId,
+            tabId,
+            fileName,
+            state: "failed",
+            error: "Downloaded item is not a regular file.",
+          });
+          return;
+        }
+        if (meta.size > this.maxFileBytes) {
+          await rm(destPath, { force: true }).catch(() => undefined);
+          emit({
+            type: "download",
+            downloadId,
+            tabId,
+            fileName,
+            state: "failed",
+            error: formatSizeLimitError(this.maxFileBytes),
+          });
+          return;
+        }
+        if (this.closed || epoch !== this.browserEpoch) {
+          await rm(destPath, { force: true }).catch(() => undefined);
+          return;
+        }
+
+        await this.prune();
+        await this.evictToFit(meta.size);
+        if (this.closed || epoch !== this.browserEpoch) {
+          await rm(destPath, { force: true }).catch(() => undefined);
+          return;
+        }
+
+        const now = this.nowFn();
+        this.entries.set(downloadId, {
+          downloadId,
+          tabId,
+          fileName,
+          filePath: destPath,
+          sizeBytes: meta.size,
+          createdAt: now,
+          expiresAt: now + this.ttlMs,
+        });
+        this.totalBytes += meta.size;
+
+        emit({
+          type: "download",
+          downloadId,
+          tabId,
+          fileName,
+          state: "completed",
+          sizeBytes: meta.size,
+        });
+      } catch (error) {
+        await rm(destPath, { force: true }).catch(() => undefined);
+        await download.delete().catch(() => undefined);
+        if (this.closed || epoch !== this.browserEpoch) return;
+        emit({
+          type: "download",
+          downloadId,
+          tabId,
+          fileName,
+          state: "failed",
+          error: formatDownloadFailure(error instanceof Error ? error.message : String(error)),
+        });
+      }
+    } finally {
+      this.activeDownloads.delete(active);
+      this.stopStagingWatcherIfIdle();
+      if (this.activeDownloads.size === 0 && !this.closed && epoch === this.browserEpoch) {
+        await this.cleanupStagingDirectory();
+      }
     }
   }
 
@@ -356,6 +392,8 @@ export class SidebarBrowserDownloads {
 
   /** Clean up staging and stored files when the idle browser instance stops. */
   async clearOnBrowserStop(): Promise<void> {
+    this.browserEpoch += 1;
+    this.handledOversizedStagingFiles.clear();
     await this.cancelActiveDownloads();
     await this.clearStoredEntries();
     await rm(this.stagingDirectory, { recursive: true, force: true }).catch(() => undefined);
@@ -364,6 +402,7 @@ export class SidebarBrowserDownloads {
 
   async close(): Promise<void> {
     this.closed = true;
+    this.handledOversizedStagingFiles.clear();
     this.stopStagingWatcher();
     await this.cancelActiveDownloads();
     await this.clearStoredEntries();
@@ -429,20 +468,41 @@ export class SidebarBrowserDownloads {
     }
   }
 
+  private async cleanupStagingDirectory(): Promise<void> {
+    const names = await readdir(this.stagingDirectory).catch(() => []);
+    await Promise.all(
+      names.map(async (name) => {
+        const removed = await rm(join(this.stagingDirectory, name), {
+          recursive: true,
+          force: true,
+        }).then(
+          () => true,
+          () => false,
+        );
+        if (removed) this.handledOversizedStagingFiles.delete(name);
+      }),
+    );
+  }
+
   /** Abort in-flight browser downloads early if a staged file grows past the per-file cap. */
   private async checkStagingSizes(): Promise<void> {
     if (this.activeDownloads.size === 0 || this.closed) return;
     const names = await readdir(this.stagingDirectory).catch(() => []);
+    let exceeded = false;
     for (const name of names) {
+      if (this.handledOversizedStagingFiles.has(name)) continue;
       const info = await stat(join(this.stagingDirectory, name)).catch(() => undefined);
       if (info !== undefined && info.isFile() && info.size > this.maxFileBytes) {
-        for (const active of this.activeDownloads) {
-          if (!active.exceededSizeLimit) {
-            active.exceededSizeLimit = true;
-            void active.download.cancel().catch(() => undefined);
-          }
+        this.handledOversizedStagingFiles.add(name);
+        exceeded = true;
+      }
+    }
+    if (exceeded) {
+      for (const active of [...this.activeDownloads]) {
+        if (!active.exceededSizeLimit) {
+          active.exceededSizeLimit = true;
+          void active.download.cancel().catch(() => undefined);
         }
-        return;
       }
     }
   }

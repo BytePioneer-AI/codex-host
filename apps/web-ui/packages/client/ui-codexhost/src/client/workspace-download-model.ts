@@ -179,6 +179,22 @@ export type SidebarBrowserDownloadAction =
       readonly error?: string;
     };
 
+export const SIDEBAR_BROWSER_KEY_PREFIX = "sidebar-browser:";
+export const MAX_SUPPRESSED_SIDEBAR_DOWNLOAD_IDS = 256;
+
+export function recordSuppressedSidebarDownloadId(target: Set<string>, key: string): void {
+  if (!key.startsWith(SIDEBAR_BROWSER_KEY_PREFIX)) return;
+  const downloadId = key.slice(SIDEBAR_BROWSER_KEY_PREFIX.length);
+  if (!downloadId) return;
+  target.delete(downloadId);
+  target.add(downloadId);
+  while (target.size > MAX_SUPPRESSED_SIDEBAR_DOWNLOAD_IDS) {
+    const oldest = target.values().next().value;
+    if (oldest === undefined) break;
+    target.delete(oldest);
+  }
+}
+
 export function planSidebarBrowserDownloadEvent(params: {
   readonly event: SidebarBrowserRemoteDownloadLifecycleEvent;
   readonly existing: DownloadItem | undefined;
@@ -188,7 +204,7 @@ export function planSidebarBrowserDownloadEvent(params: {
   readonly now: number;
 }): SidebarBrowserDownloadAction {
   const { event, existing, transport, mobilePlatform, now } = params;
-  const key = `sidebar-browser:${event.downloadId}`;
+  const key = `${SIDEBAR_BROWSER_KEY_PREFIX}${event.downloadId}`;
   if (event.state === "started") {
     if (existing) return { kind: "focus", id: existing.id };
     return {

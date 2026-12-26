@@ -3,7 +3,7 @@ import { EventEmitter } from "node:events";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { existsSync } from "node:fs";
-import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it, type TestContext } from "node:test";
@@ -257,6 +257,160 @@ it("cancels an in-flight download when its staged file exceeds the per-file limi
   assert.equal(events.length, 2);
   assert.equal(events[1]?.state, "failed");
   assert.match(events[1]?.error ?? "", /limit/iu);
+  assert.deepEqual(await readdir(manager.stagingDirectory), []);
+});
+
+it("ignores already-handled oversized staging files and cleans residuals when idle", async (t) => {
+  const root = await makeTempDir(t, "codexhost-sb-dl-poison-");
+  const manager = new SidebarBrowserDownloads({
+    rootDirectory: root,
+    maxFileBytes: 512,
+    watchIntervalMs: 25,
+  });
+  t.after(() => manager.close());
+  await manager.prepareForLaunch();
+
+  const firstDeferred = Promise.withResolvers<string | null>();
+  const secondEvents: SidebarBrowserDownloadEvent[] = [];
+  let secondHandling: Promise<void> | undefined;
+
+  const first = makeFakeDownload({
+    suggestedFilename: "oversized.bin",
+    failurePromise: firstDeferred.promise,
+    onCancel: () => {
+      // Launch a healthy download before the first download finishes so staging still contains
+      // the oversized file across multiple watcher ticks (activeDownloads.size stays >= 1).
+      const secondDeferred = Promise.withResolvers<string | null>();
+      const second = makeFakeDownload({
+        suggestedFilename: "healthy-after-poison.txt",
+        content: "fresh",
+        failurePromise: secondDeferred.promise,
+      });
+      secondHandling = manager.handleDownload("tab-1", second, (ev) => secondEvents.push(ev));
+      setTimeout(() => secondDeferred.resolve(null), 100);
+      firstDeferred.resolve("canceled");
+    },
+  });
+
+  const firstEvents: SidebarBrowserDownloadEvent[] = [];
+  const firstHandling = manager.handleDownload("tab-1", first, (ev) => firstEvents.push(ev));
+
+  await writeFile(join(manager.stagingDirectory, "lingering-oversized"), Buffer.alloc(1024, 0x78));
+  let guardTimer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      firstHandling,
+      new Promise<never>((_, reject) => {
+        guardTimer = setTimeout(
+          () => reject(new Error("Timed out waiting for oversized staging download cancellation")),
+          2_000,
+        );
+      }),
+    ]);
+  } finally {
+    if (guardTimer !== undefined) clearTimeout(guardTimer);
+  }
+  assert.ok(secondHandling);
+  await secondHandling;
+
+  assert.equal(firstEvents.at(-1)?.state, "failed");
+  assert.match(firstEvents.at(-1)?.error ?? "", /limit/iu);
+  assert.equal(secondEvents.at(-1)?.state, "completed");
+  assert.equal(secondEvents.at(-1)?.fileName, "healthy-after-poison.txt");
+  assert.deepEqual(await readdir(manager.stagingDirectory), []);
+});
+
+it("enforces maxConcurrentDownloads by rejecting excess downloads immediately", async (t) => {
+  const root = await makeTempDir(t, "codexhost-sb-dl-concurrency-");
+  const manager = new SidebarBrowserDownloads({
+    rootDirectory: root,
+    maxConcurrentDownloads: 2,
+  });
+  t.after(() => manager.close());
+  await manager.prepareForLaunch();
+
+  const d1 = Promise.withResolvers<string | null>();
+  const d2 = Promise.withResolvers<string | null>();
+  const ev1: SidebarBrowserDownloadEvent[] = [];
+  const ev2: SidebarBrowserDownloadEvent[] = [];
+  const ev3: SidebarBrowserDownloadEvent[] = [];
+
+  const h1 = manager.handleDownload(
+    "tab-1",
+    makeFakeDownload({ suggestedFilename: "one.bin", content: "1", failurePromise: d1.promise }),
+    (ev) => ev1.push(ev),
+  );
+  const h2 = manager.handleDownload(
+    "tab-1",
+    makeFakeDownload({ suggestedFilename: "two.bin", content: "2", failurePromise: d2.promise }),
+    (ev) => ev2.push(ev),
+  );
+
+  const excess = makeFakeDownload({ suggestedFilename: "three.bin", content: "3" });
+  await manager.handleDownload("tab-1", excess, (ev) => ev3.push(ev));
+  assert.equal(excess.canceled(), true);
+  assert.equal(excess.deleted(), true);
+  assert.equal(ev3.length, 1);
+  assert.equal(ev3[0]?.state, "failed");
+  assert.match(ev3[0]?.error ?? "", /concurrent/iu);
+
+  d1.resolve(null);
+  d2.resolve(null);
+  await Promise.all([h1, h2]);
+  assert.equal(ev1.at(-1)?.state, "completed");
+  assert.equal(ev2.at(-1)?.state, "completed");
+
+  // Slot is released so a subsequent download succeeds.
+  const ev4: SidebarBrowserDownloadEvent[] = [];
+  await manager.handleDownload(
+    "tab-1",
+    makeFakeDownload({ suggestedFilename: "four.bin", content: "4" }),
+    (ev) => ev4.push(ev),
+  );
+  assert.equal(ev4.at(-1)?.state, "completed");
+});
+
+it("drops in-flight download silently and deletes destPath when browserEpoch changes during saveAs", async (t) => {
+  const root = await makeTempDir(t, "codexhost-sb-dl-epoch-");
+  const manager = new SidebarBrowserDownloads({ rootDirectory: root });
+  t.after(() => manager.close());
+  await manager.prepareForLaunch();
+
+  const saveStarted = Promise.withResolvers<void>();
+  const releaseSave = Promise.withResolvers<void>();
+  let savedDestPath = "";
+  const events: SidebarBrowserDownloadEvent[] = [];
+  const slowSave: SidebarBrowserDownloadLike = {
+    suggestedFilename: () => "late.bin",
+    failure: async () => null,
+    saveAs: async (destPath) => {
+      savedDestPath = destPath;
+      saveStarted.resolve();
+      await releaseSave.promise;
+      await writeFile(destPath, "stale bytes");
+    },
+    cancel: async () => undefined,
+    delete: async () => undefined,
+  };
+
+  const handling = manager.handleDownload("tab-1", slowSave, (ev) => events.push(ev));
+  await saveStarted.promise;
+
+  // Browser stops and restarts while saveAs is paused.
+  await manager.clearOnBrowserStop();
+  await manager.prepareForLaunch();
+
+  releaseSave.resolve();
+  await handling;
+
+  assert.ok(savedDestPath);
+  assert.equal(existsSync(savedDestPath), false);
+  assert.equal(manager.entryCount, 0);
+  assert.equal(manager.storedBytes, 0);
+  assert.equal(
+    events.some((ev) => ev.state === "completed" || ev.state === "failed"),
+    false,
+  );
 });
 
 it("broadcasts page download events over SidebarBrowserTab to attached viewers", async (t) => {

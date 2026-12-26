@@ -47,6 +47,8 @@ import {
   getShellDownloadBridge,
   isActiveDownloadPhase,
   planSidebarBrowserDownloadEvent,
+  recordSuppressedSidebarDownloadId,
+  SIDEBAR_BROWSER_KEY_PREFIX,
   summarizeDownloadTray,
   type DownloadItem,
   type DownloadPhase,
@@ -145,6 +147,7 @@ export class WorkspaceDownloadManager {
   private readonly abortControllers = new Map<string, AbortController>();
   private readonly mobileAbortCallbacks = new Map<string, () => void>();
   private readonly readyObjectUrls = new Map<string, string>();
+  private readonly suppressedSidebarDownloadIds = new Set<string>();
   private readonly desktopBridge: ShellDownloadBridge | undefined;
   private readonly mobileBridge: MobileDownloadBridge | undefined;
   private readonly unsubscribeDesktop: (() => void) | undefined;
@@ -249,6 +252,7 @@ export class WorkspaceDownloadManager {
     this.mobileAbortCallbacks.clear();
     for (const url of this.readyObjectUrls.values()) this.revokeObjectUrl(url);
     this.readyObjectUrls.clear();
+    this.suppressedSidebarDownloadIds.clear();
     this.listeners.clear();
   }
 
@@ -471,10 +475,14 @@ export class WorkspaceDownloadManager {
   handleSidebarBrowserDownloadEvent(
     event: SidebarBrowserRemoteDownloadLifecycleEvent,
   ): string | undefined {
-    const key = `sidebar-browser:${event.downloadId}`;
+    const key = `${SIDEBAR_BROWSER_KEY_PREFIX}${event.downloadId}`;
+    const existing = this.state.items.find((entry) => entry.key === key);
+    if (event.state !== "started" && this.suppressedSidebarDownloadIds.has(event.downloadId)) {
+      return existing?.id;
+    }
     const action = planSidebarBrowserDownloadEvent({
       event,
-      existing: this.state.items.find((entry) => entry.key === key),
+      existing,
       nextId: () => `dl-${this.now()}-${this.nextId++}`,
       transport: this.mobileBridge ? "mobile-shell" : this.isIosPwa() ? "ios-pwa" : "browser",
       mobilePlatform: this.mobileBridge?.platform ?? this.detectBrowserMobilePlatform(),
@@ -826,6 +834,7 @@ export class WorkspaceDownloadManager {
         });
       return;
     }
+    recordSuppressedSidebarDownloadId(this.suppressedSidebarDownloadIds, item.key);
     const controller = this.abortControllers.get(id);
     if (controller) {
       this.abortControllers.delete(id);
@@ -938,6 +947,9 @@ export class WorkspaceDownloadManager {
   }
 
   dismiss(id: string): void {
+    const item = this.state.items.find((entry) => entry.id === id);
+    if (item && isActiveDownloadPhase(item.phase))
+      recordSuppressedSidebarDownloadId(this.suppressedSidebarDownloadIds, item.key);
     const controller = this.abortControllers.get(id);
     if (controller) {
       this.abortControllers.delete(id);

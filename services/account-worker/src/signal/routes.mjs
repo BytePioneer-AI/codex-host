@@ -1,0 +1,413 @@
+/**
+ * Independent /v1/signal/* HTTP + WebSocket routes and internal DO RPC bridge.
+ *
+ * Keeps signaling completely isolated from production /v1/devices/* and /v1/relay-token:
+ *  - POST /v1/signal/token      (Bearer accessToken -> isolated signalToken)
+ *  - GET  /v1/signal/ws         (Bearer signalToken or Sec-WebSocket-Protocol -> UserSignalDO)
+ *  - GET  /v1/signal/devices    (Bearer signalToken -> DO real-time presence + offline D1 directory)
+ *  - PUT  /v1/signal/directory  (Bearer signalToken -> low-frequency D1 directory upsert)
+ *  - POST /v1/signal/reconcile  (Bearer signalToken -> explicit D1-to-DO revocation reconciliation)
+ */
+
+import { jsonResponse, readJsonBody } from "../http.mjs";
+import {
+  authenticateAccountAccessBearer,
+  authenticateSignalRequest,
+  issueSignalToken,
+} from "./auth.mjs";
+import {
+  getSignalPublicWsUrl,
+  normalizeDeviceProfile,
+  readTrimmedString,
+  SIGNAL_DIRECTORY_RENEW_INTERVAL_MS,
+  SIGNAL_DIRECTORY_STALE_WINDOW_MS,
+  SIGNAL_KEEPALIVE_INTERVAL_MS,
+  SIGNAL_ONLINE_TIMEOUT_MS,
+} from "./constants.mjs";
+
+const SIGNAL_CORS_METHODS = "GET, POST, PUT, OPTIONS";
+const SIGNAL_CORS_HEADERS = "Authorization, Content-Type";
+const REVOKE_RPC_MAX_ATTEMPTS = 2;
+
+export function isSignalPath(pathname) {
+  return pathname === "/v1/signal" || pathname.startsWith("/v1/signal/");
+}
+
+function isAllowedSignalCorsOrigin(origin, env) {
+  if (typeof origin !== "string" || !origin) return false;
+  try {
+    const parsed = new URL(origin);
+    if (parsed.origin !== origin) return false;
+    if (parsed.protocol === "https:") return true;
+    if (
+      env?.ALLOW_DEV_AUTH === "true" &&
+      parsed.protocol === "http:" &&
+      (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1")
+    ) {
+      return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+export function withSignalCorsHeaders(response, origin, env) {
+  if (!response || response.status === 101) return response;
+  const headers = new Headers(response.headers);
+  const existingVary = headers.get("vary");
+  if (!existingVary) {
+    headers.set("vary", "Origin");
+  } else if (
+    !existingVary
+      .toLowerCase()
+      .split(",")
+      .map((part) => part.trim())
+      .includes("origin")
+  ) {
+    headers.set("vary", `${existingVary}, Origin`);
+  }
+  headers.delete("access-control-allow-credentials");
+  if (origin && isAllowedSignalCorsOrigin(origin, env)) {
+    headers.set("access-control-allow-origin", origin);
+  } else {
+    headers.delete("access-control-allow-origin");
+  }
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
+function getUserSignalStub(env, userId) {
+  const ns = env?.SIGNAL_HUB;
+  if (!ns || typeof ns.idFromName !== "function" || typeof ns.get !== "function") {
+    return null;
+  }
+  const id = ns.idFromName(`user:${userId}`);
+  return ns.get(id);
+}
+
+/**
+ * Notify UserSignalDO via internal binding RPC after authoritative D1 revocation.
+ * Bounded retry; never throws so caller HTTP response remains deterministic even on DO fault.
+ */
+export async function notifySignalRevoke(
+  env,
+  { userId, scope = "device", deviceId = null, sessionId = null, reason = "session_revoked" },
+) {
+  if (!userId) return { ok: false, error: "missing_user_id" };
+  const stub = getUserSignalStub(env, userId);
+  if (!stub) return { ok: false, error: "signal_hub_not_configured" };
+
+  let lastError = "rpc_failed";
+  for (let attempt = 1; attempt <= REVOKE_RPC_MAX_ATTEMPTS; attempt += 1) {
+    try {
+      const res = await stub.fetch(
+        new Request("https://signal.internal/internal/revoke", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "x-signal-user-id": userId,
+          },
+          body: JSON.stringify({
+            scope,
+            ...(deviceId ? { deviceId } : {}),
+            ...(sessionId ? { sessionId } : {}),
+            reason,
+          }),
+        }),
+      );
+      if (res.ok) {
+        const data = await res.json().catch(() => ({ ok: true }));
+        return { ok: true, attempts: attempt, ...data };
+      }
+      lastError = `http_${res.status}`;
+    } catch (err) {
+      lastError = err?.message || "rpc_exception";
+    }
+  }
+  return { ok: false, error: lastError, attempts: REVOKE_RPC_MAX_ATTEMPTS };
+}
+
+function mapDirectoryReachabilityToLegacy(reachability) {
+  if (reachability === "global") return "global";
+  if (reachability === "tailscale" || reachability === "lan") return "lan";
+  return "none";
+}
+
+function mergeSignalLiveAndDirectoryDevices(liveDevices, directoryRows) {
+  const merged = [];
+  const seenDeviceIds = new Set();
+
+  for (const dev of liveDevices) {
+    seenDeviceIds.add(dev.deviceId);
+    merged.push({
+      ...dev,
+      source: "signal_live",
+    });
+  }
+
+  for (const row of directoryRows) {
+    const deviceId = String(row.device_id);
+    if (seenDeviceIds.has(deviceId)) continue;
+    seenDeviceIds.add(deviceId);
+    const remoteAccessEnabled = Boolean(row.shareable);
+    merged.push({
+      deviceId,
+      name: String(row.name),
+      platform: String(row.platform),
+      appVersion: row.app_version ?? null,
+      clientRole: "host",
+      // Directory rows NEVER overwrite real-time online status.
+      signalOnline: false,
+      remoteAccessEnabled,
+      reachability: remoteAccessEnabled ? (row.reachability ?? "none") : "none",
+      transportKinds: [],
+      relayHostId: remoteAccessEnabled ? (row.relay_host_id ?? null) : null,
+      shareFingerprint: remoteAccessEnabled ? (row.share_fingerprint ?? null) : null,
+      supportsSignalPair: false,
+      connEpoch: 0,
+      connectedAt: null,
+      lastSeenAt: Number(row.last_seen_at ?? 0),
+      registered: false,
+      source: "directory_cache",
+    });
+  }
+
+  return merged;
+}
+
+export async function handleSignalRoute({ request, url, pathname, env, db, keyInfo, nowMs }) {
+  if (!isSignalPath(pathname)) return null;
+
+  const origin = request.headers.get("origin") || "";
+  if (request.method === "OPTIONS") {
+    if (!isAllowedSignalCorsOrigin(origin, env)) {
+      return new Response(null, { status: 403, headers: { vary: "Origin" } });
+    }
+    return new Response(null, {
+      status: 204,
+      headers: {
+        "access-control-allow-origin": origin,
+        vary: "Origin",
+        "access-control-allow-methods": SIGNAL_CORS_METHODS,
+        "access-control-allow-headers": SIGNAL_CORS_HEADERS,
+        "access-control-max-age": "600",
+      },
+    });
+  }
+
+  const respond = (res) => withSignalCorsHeaders(res, origin, env);
+
+  if (pathname === "/v1/signal/token") {
+    if (request.method !== "POST") {
+      return respond(
+        jsonResponse(405, { ok: false, error: "method_not_allowed" }, { allow: "POST" }),
+      );
+    }
+    if (!keyInfo) {
+      return respond(jsonResponse(503, { ok: false, error: "signing_key_not_configured" }));
+    }
+    const auth = await authenticateAccountAccessBearer(request, { env, db, keyInfo, nowMs });
+    if (!auth || auth.errorStatus) {
+      return respond(
+        jsonResponse(auth?.errorStatus || 401, { ok: false, error: auth?.error || "unauthorized" }),
+      );
+    }
+    const body = await readJsonBody(request);
+    if (body.errorStatus) {
+      return respond(jsonResponse(body.errorStatus, { ok: false, error: body.error }));
+    }
+    const deviceId = readTrimmedString(body.data.deviceId, 128);
+    if (!deviceId.ok) {
+      return respond(jsonResponse(400, { ok: false, error: "invalid_device_id" }));
+    }
+
+    const minted = await issueSignalToken({
+      userId: auth.userId,
+      sessionId: auth.sessionId,
+      deviceId: deviceId.value,
+      env,
+      keyInfo,
+      nowMs,
+    });
+    return respond(
+      jsonResponse(200, {
+        signalToken: minted.signalToken,
+        expiresAt: minted.expiresAt,
+        signalUrl: getSignalPublicWsUrl(url, env),
+        keepaliveIntervalMs: SIGNAL_KEEPALIVE_INTERVAL_MS,
+        onlineTimeoutMs: SIGNAL_ONLINE_TIMEOUT_MS,
+        directoryRenewIntervalMs: SIGNAL_DIRECTORY_RENEW_INTERVAL_MS,
+      }),
+    );
+  }
+
+  if (!keyInfo) {
+    return respond(jsonResponse(503, { ok: false, error: "signing_key_not_configured" }));
+  }
+
+  const sigAuth = await authenticateSignalRequest(request, url, { env, db, keyInfo, nowMs });
+  if (!sigAuth.ok) {
+    // Compensation: if D1 says this user/session is revoked, best-effort evict any lingering live socket in DO.
+    if (sigAuth.revokeScope && sigAuth.userId) {
+      await notifySignalRevoke(env, {
+        userId: sigAuth.userId,
+        scope: sigAuth.revokeScope === "user" ? "user" : "session",
+        sessionId: sigAuth.sessionId,
+        deviceId: sigAuth.deviceId,
+        reason: sigAuth.error,
+      });
+    }
+    return respond(jsonResponse(sigAuth.status || 401, { ok: false, error: sigAuth.error }));
+  }
+
+  const stub = getUserSignalStub(env, sigAuth.userId);
+  if (!stub) {
+    return respond(jsonResponse(503, { ok: false, error: "signal_hub_not_configured" }));
+  }
+
+  if (pathname === "/v1/signal/ws") {
+    if (request.method !== "GET") {
+      return respond(
+        jsonResponse(405, { ok: false, error: "method_not_allowed" }, { allow: "GET" }),
+      );
+    }
+    const headers = new Headers();
+    const upgrade = request.headers.get("upgrade");
+    if (upgrade) headers.set("upgrade", upgrade);
+    headers.set("x-signal-user-id", sigAuth.userId);
+    headers.set("x-signal-session-id", sigAuth.sessionId);
+    headers.set("x-signal-device-id", sigAuth.deviceId);
+    headers.set("x-signal-token-iat", String(sigAuth.iat));
+    headers.set("x-signal-token-exp", String(sigAuth.exp));
+    headers.set("x-signal-session-created-at", String(sigAuth.sessionCreatedAt));
+    if (sigAuth.selectedProtocol) {
+      headers.set("x-signal-selected-protocol", sigAuth.selectedProtocol);
+    }
+    const doRes = await stub.fetch(
+      new Request("https://signal.internal/internal/ws", { method: "GET", headers }),
+    );
+    return doRes.status === 101 ? doRes : respond(doRes);
+  }
+
+  if (pathname === "/v1/signal/devices") {
+    if (request.method !== "GET") {
+      return respond(
+        jsonResponse(405, { ok: false, error: "method_not_allowed" }, { allow: "GET" }),
+      );
+    }
+    const doRes = await stub.fetch(
+      new Request("https://signal.internal/internal/devices", {
+        method: "GET",
+        headers: { "x-signal-user-id": sigAuth.userId },
+      }),
+    );
+    if (!doRes.ok) {
+      return respond(jsonResponse(502, { ok: false, error: "signal_hub_unavailable" }));
+    }
+    const livePayload = await doRes.json();
+    const liveDevices = Array.isArray(livePayload?.devices) ? livePayload.devices : [];
+
+    const staleCutoff = nowMs - SIGNAL_DIRECTORY_STALE_WINDOW_MS;
+    const { results } = await db
+      .prepare(
+        `SELECT device_id, name, platform, app_version, relay_host_id, shareable, share_fingerprint, reachability, last_seen_at
+         FROM account_devices
+         WHERE user_id = ? AND last_seen_at >= ?
+         ORDER BY last_seen_at DESC, device_id ASC`,
+      )
+      .bind(sigAuth.userId, staleCutoff)
+      .all();
+    const directoryRows = Array.isArray(results) ? results : [];
+    const devices = mergeSignalLiveAndDirectoryDevices(liveDevices, directoryRows);
+
+    return respond(
+      jsonResponse(200, {
+        serverTime: nowMs,
+        devices,
+      }),
+    );
+  }
+
+  if (pathname === "/v1/signal/directory") {
+    if (request.method !== "PUT") {
+      return respond(
+        jsonResponse(405, { ok: false, error: "method_not_allowed" }, { allow: "PUT" }),
+      );
+    }
+    const body = await readJsonBody(request);
+    if (body.errorStatus) {
+      return respond(jsonResponse(body.errorStatus, { ok: false, error: body.error }));
+    }
+    const requestedDeviceId = readTrimmedString(body.data.deviceId ?? sigAuth.deviceId, 128);
+    if (!requestedDeviceId.ok || requestedDeviceId.value !== sigAuth.deviceId) {
+      return respond(jsonResponse(403, { ok: false, error: "device_id_mismatch" }));
+    }
+    const normalized = normalizeDeviceProfile(body.data);
+    if (!normalized.ok) {
+      return respond(jsonResponse(400, { ok: false, error: normalized.error }));
+    }
+    const p = normalized.profile;
+    await db
+      .prepare(
+        `INSERT INTO account_devices
+          (user_id, device_id, name, platform, app_version, relay_host_id, shareable, share_fingerprint, reachability, session_id, last_seen_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (user_id, device_id) DO UPDATE SET
+           name = excluded.name,
+           platform = excluded.platform,
+           app_version = excluded.app_version,
+           relay_host_id = excluded.relay_host_id,
+           shareable = excluded.shareable,
+           share_fingerprint = excluded.share_fingerprint,
+           reachability = excluded.reachability,
+           session_id = excluded.session_id,
+           last_seen_at = excluded.last_seen_at,
+           updated_at = excluded.updated_at`,
+      )
+      .bind(
+        sigAuth.userId,
+        sigAuth.deviceId,
+        p.name,
+        p.platform,
+        p.appVersion,
+        p.relayHostId,
+        p.remoteAccessEnabled ? 1 : 0,
+        p.shareFingerprint,
+        mapDirectoryReachabilityToLegacy(p.reachability),
+        sigAuth.sessionId,
+        nowMs,
+        nowMs,
+      )
+      .run();
+
+    return respond(
+      jsonResponse(200, {
+        ok: true,
+        deviceId: sigAuth.deviceId,
+        serverTime: nowMs,
+        nextRenewAfterMs: SIGNAL_DIRECTORY_RENEW_INTERVAL_MS,
+      }),
+    );
+  }
+
+  if (pathname === "/v1/signal/reconcile") {
+    if (request.method !== "POST") {
+      return respond(
+        jsonResponse(405, { ok: false, error: "method_not_allowed" }, { allow: "POST" }),
+      );
+    }
+    const doRes = await stub.fetch(
+      new Request("https://signal.internal/internal/reconcile", {
+        method: "POST",
+        headers: { "x-signal-user-id": sigAuth.userId },
+      }),
+    );
+    return respond(doRes);
+  }
+
+  return respond(jsonResponse(404, { ok: false, error: "not_found" }));
+}

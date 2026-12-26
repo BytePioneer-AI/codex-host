@@ -1,0 +1,40 @@
+# Isolated Wrangler configuration for the PR 1 UserSignalDO signaling prototype.
+# Production services/account-worker/wrangler.toml remains completely untouched.
+# Operators deploy / bind this only to an isolated prototype / staging environment.
+
+name = "codexhost-account-signal-proto"
+main = "src/signal-prototype-entry.mjs"
+compatibility_date = "2026-01-01"
+workers_dev = false
+
+# Reserved formal custom domain (provisioned exclusively by CF ops after review):
+# [[routes]]
+# pattern = "signal.chost.dev"
+# custom_domain = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "codexhost-account-signal-proto"
+database_id = "REPLACE_WITH_PROTO_D1_DATABASE_ID"
+migrations_dir = "migrations"
+
+[[r2_buckets]]
+binding = "SYNC_BUCKET"
+bucket_name = "codexhost-account-sync-proto"
+
+[[durable_objects.bindings]]
+name = "SIGNAL_HUB"
+class_name = "UserSignalDO"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["UserSignalDO"]
+
+[vars]
+ACCOUNT_ISSUER = "https://account.chost.dev"
+RELAY_AUDIENCE = "codexhost-relay-v2"
+SIGNAL_AUDIENCE = "codexhost-signal"
+SIGNAL_PUBLIC_URL = "https://signal.chost.dev"
+SIGNAL_TOKEN_TTL_SEC = "3600"
+SYNC_QUOTA_BYTES = "104857600"
+ALLOW_DEV_AUTH = "false"

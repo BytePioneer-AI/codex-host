@@ -1,0 +1,1035 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { test } from "node:test";
+import { verifyEd25519Jwt } from "../crypto.mjs";
+import { createAccountWorkerHandler } from "../index.mjs";
+import { createLocalEnvironment } from "../local-dev-server.mjs";
+import {
+  SIGNAL_DIRECTORY_RENEW_INTERVAL_MS,
+  SIGNAL_KEEPALIVE_INTERVAL_MS,
+  SIGNAL_ONLINE_TIMEOUT_MS,
+  SIGNAL_WS_SUBPROTOCOL,
+  WS_CLOSE_KEEPALIVE_TIMEOUT,
+  WS_CLOSE_REPLACED_BY_NEWER,
+  WS_CLOSE_SESSION_REVOKED,
+} from "./constants.mjs";
+import { createLocalSignalTestHarness } from "./local-signal-runtime.mjs";
+import {
+  decryptPeerShareEnvelope,
+  derivePairSessionKeys,
+  encryptPeerShareEnvelope,
+  generateEphemeralPairKeyPair,
+} from "./pair-crypto.mjs";
+
+function extractCookieValue(setCookieHeader, cookieName) {
+  for (const part of String(setCookieHeader || "").split(",")) {
+    const match = new RegExp(`(?:^|\\s)${cookieName}=([^;]+)`).exec(part);
+    if (match) return decodeURIComponent(match[1]);
+  }
+  return null;
+}
+
+async function loginAndCreateSession(
+  harness,
+  {
+    email = "alice@codexhost.local",
+    displayName = "Alice",
+    sub = "alice-dev",
+    clientName = "Mac",
+  } = {},
+) {
+  const devRes = await harness.req("/auth/dev/login", {
+    method: "POST",
+    body: { email, displayName, sub },
+  });
+  assert.equal(devRes.status, 200);
+  const cookieVal = extractCookieValue(devRes.headers.get("set-cookie"), "chost_session");
+  assert.ok(cookieVal);
+  const cookieHeader = `chost_session=${encodeURIComponent(cookieVal)}`;
+
+  const startRes = await harness.req("/v1/device/start", {
+    method: "POST",
+    body: { clientKind: "desktop", clientName },
+  });
+  assert.equal(startRes.status, 200);
+  const { deviceCode, userCode } = await startRes.json();
+
+  const pageRes = await harness.req(`/device?user_code=${encodeURIComponent(userCode)}`, {
+    headers: { cookie: cookieHeader },
+  });
+  assert.equal(pageRes.status, 200);
+  const pageHtml = await pageRes.text();
+  const csrfMatch = /name="csrf"\s+value="([^"]+)"/.exec(pageHtml);
+  assert.ok(csrfMatch, "expected csrf hidden input on /device");
+
+  const approveRes = await harness.req("/device/approve", {
+    method: "POST",
+    headers: {
+      cookie: cookieHeader,
+      "content-type": "application/x-www-form-urlencoded",
+    },
+    body: new URLSearchParams({
+      user_code: userCode,
+      csrf: csrfMatch[1],
+      action: "approve",
+      lang: "en",
+    }).toString(),
+  });
+  assert.equal(approveRes.status, 200);
+
+  const pollRes = await harness.req("/v1/device/poll", {
+    method: "POST",
+    body: { deviceCode },
+  });
+  assert.equal(pollRes.status, 200);
+  const tokens = await pollRes.json();
+  assert.equal(tokens.status, "approved");
+  return { ...tokens, cookieHeader };
+}
+
+async function mintSignalToken(harness, accessToken, deviceId) {
+  const res = await harness.req("/v1/signal/token", {
+    method: "POST",
+    headers: { authorization: `Bearer ${accessToken}` },
+    body: { deviceId },
+  });
+  return { status: res.status, data: await res.json() };
+}
+
+async function openAndRegisterDevice(
+  harness,
+  { accessToken, deviceId, profile, useSubprotocol = false },
+) {
+  const minted = await mintSignalToken(harness, accessToken, deviceId);
+  assert.equal(minted.status, 200);
+  const wsRes = await harness.connectSignalWs({
+    signalToken: minted.data.signalToken,
+    useSubprotocol,
+  });
+  assert.equal(wsRes.status, 101);
+  const ws = wsRes.webSocket;
+  const welcomeMsgs = ws.drainJsonMessages();
+  assert.equal(welcomeMsgs.length, 1);
+  assert.equal(welcomeMsgs[0].type, "welcome");
+
+  await ws.sendJson({ type: "register", profile });
+  const regMsgs = ws.drainJsonMessages();
+  assert.equal(regMsgs.length, 1);
+  assert.equal(regMsgs[0].type, "registered");
+  return {
+    ws,
+    wsRes,
+    signalToken: minted.data.signalToken,
+    welcome: welcomeMsgs[0],
+    registered: regMsgs[0],
+  };
+}
+
+function stripJsComments(source) {
+  return source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:\\])\/\/.*$/gm, "$1");
+}
+
+test("Hibernation red lines: UserSignalDO forbids ws.accept(), timers, and addEventListener()", async () => {
+  const doSource = stripJsComments(
+    readFileSync(resolve(import.meta.dirname, "user-signal-do.mjs"), "utf8"),
+  );
+  const storeSource = stripJsComments(
+    readFileSync(resolve(import.meta.dirname, "signal-do-store.mjs"), "utf8"),
+  );
+  const pairingSource = stripJsComments(
+    readFileSync(resolve(import.meta.dirname, "signal-do-pairing.mjs"), "utf8"),
+  );
+  const combined = `${doSource}\n${storeSource}\n${pairingSource}`;
+
+  assert.equal(/\bsetInterval\s*\(/.test(combined), false, "setInterval is forbidden in DO");
+  assert.equal(/\bsetTimeout\s*\(/.test(combined), false, "setTimeout is forbidden in DO");
+  assert.equal(/\.accept\s*\(\s*\)/.test(combined), false, "ws.accept() is forbidden in DO");
+  assert.equal(
+    /\.addEventListener\s*\(/.test(combined),
+    false,
+    "ws.addEventListener() is forbidden in DO",
+  );
+  assert.ok(doSource.includes("this.ctx.acceptWebSocket("), "must use ctx.acceptWebSocket");
+  assert.ok(doSource.includes("ws.serializeAttachment("), "must use ws.serializeAttachment");
+  assert.ok(doSource.includes("ws.deserializeAttachment("), "must use ws.deserializeAttachment");
+  assert.ok(
+    doSource.includes("this.ctx.setWebSocketAutoResponse("),
+    "must configure WebSocket auto-response",
+  );
+
+  // Runtime verification: auto-responded ping causes 0 DO wakeups.
+  const harness = await createLocalSignalTestHarness();
+  try {
+    const auth = await loginAndCreateSession(harness, { clientName: "Office Mac" });
+    const conn = await openAndRegisterDevice(harness, {
+      accessToken: auth.accessToken,
+      deviceId: "dev-office",
+      profile: {
+        name: "Office Mac",
+        platform: "darwin",
+        remoteAccessEnabled: true,
+        reachability: "global",
+        transportKinds: ["official_relay"],
+      },
+    });
+    harness.resetMetrics();
+    harness.evictAllDoInstances();
+    harness.advanceTime(SIGNAL_KEEPALIVE_INTERVAL_MS);
+    await conn.ws.send("ping");
+    assert.deepEqual(conn.ws.drainMessages(), ["pong"]);
+    assert.equal(harness.metrics.doWakeups, 0, "auto-responded ping must wake DO 0 times");
+    assert.equal(harness.metrics.autoRespondedPings, 1);
+    assert.equal(harness.metrics.d1Reads, 0);
+    assert.equal(harness.metrics.d1Writes, 0);
+  } finally {
+    harness.close();
+  }
+});
+
+test("Token isolation: accessToken, relayToken, and signalToken cannot cross boundaries", async () => {
+  const harness = await createLocalSignalTestHarness();
+  try {
+    const auth = await loginAndCreateSession(harness);
+    const minted = await mintSignalToken(harness, auth.accessToken, "dev-mac-1");
+    assert.equal(minted.status, 200);
+    const {
+      signalToken,
+      signalUrl,
+      keepaliveIntervalMs,
+      onlineTimeoutMs,
+      directoryRenewIntervalMs,
+    } = minted.data;
+    assert.equal(signalUrl, "wss://signal.chost.dev/v1/signal/ws");
+    assert.equal(keepaliveIntervalMs, SIGNAL_KEEPALIVE_INTERVAL_MS);
+    assert.equal(onlineTimeoutMs, SIGNAL_ONLINE_TIMEOUT_MS);
+    assert.equal(directoryRenewIntervalMs, SIGNAL_DIRECTORY_RENEW_INTERVAL_MS);
+
+    // Verify exact signalToken claims.
+    const claims = await verifyEd25519Jwt(signalToken, harness.signingKeyPair.publicKey, {
+      issuer: "https://account.chost.dev",
+      audience: "codexhost-signal",
+      nowMs: harness.getNow(),
+    });
+    assert.ok(claims);
+    assert.equal(claims.sub, auth.user.id);
+    assert.equal(claims.did, "dev-mac-1");
+    assert.equal(claims.scope, "signal");
+    assert.ok(typeof claims.sid === "string" && claims.sid.startsWith("rs_"));
+    assert.equal(claims.exp - claims.iat, 3600);
+
+    // signalToken MUST NOT access account, sync, devices, or relay-token endpoints.
+    for (const [method, path] of [
+      ["GET", "/v1/me"],
+      ["GET", "/v1/sync/list"],
+      ["GET", "/v1/devices"],
+      ["POST", "/v1/relay-token"],
+      ["POST", "/v1/signal/token"],
+    ]) {
+      const res = await harness.req(path, {
+        method,
+        headers: { authorization: `Bearer ${signalToken}` },
+        body: method === "POST" ? { deviceId: "dev-mac-1" } : undefined,
+      });
+      assert.equal(res.status, 401, `signalToken must be rejected on ${method} ${path}`);
+    }
+
+    // relayToken MUST NOT mint signalToken or access /v1/signal/*.
+    const mintWithRelay = await mintSignalToken(harness, auth.relayToken, "dev-mac-1");
+    assert.equal(mintWithRelay.status, 401);
+
+    for (const badToken of [auth.accessToken, auth.relayToken]) {
+      const wsRes = await harness.connectSignalWs({ signalToken: badToken });
+      assert.equal(wsRes.status, 401);
+      const devRes = await harness.req("/v1/signal/devices", {
+        headers: { authorization: `Bearer ${badToken}` },
+      });
+      assert.equal(devRes.status, 401);
+    }
+
+    // Query-string token MUST be rejected.
+    const queryRes = await harness.connectSignalWs({
+      query: `?token=${encodeURIComponent(signalToken)}`,
+    });
+    assert.equal(queryRes.status, 400);
+    assert.equal((await queryRes.json()).error, "token_in_query_forbidden");
+
+    // Browser Sec-WebSocket-Protocol upgrades cleanly and echoes ONLY non-secret subprotocol.
+    const subRes = await harness.connectSignalWs({
+      signalToken,
+      useSubprotocol: true,
+    });
+    assert.equal(subRes.status, 101);
+    assert.equal(subRes.headers.get("sec-websocket-protocol"), SIGNAL_WS_SUBPROTOCOL);
+  } finally {
+    harness.close();
+  }
+});
+
+test("Cross-account isolation across DO instances, presence, pairing, and revocation", async () => {
+  const harness = await createLocalSignalTestHarness();
+  try {
+    const alice = await loginAndCreateSession(harness, {
+      email: "alice@codexhost.local",
+      displayName: "Alice",
+      sub: "alice-sub",
+    });
+    const bob = await loginAndCreateSession(harness, {
+      email: "bob@codexhost.local",
+      displayName: "Bob",
+      sub: "bob-sub",
+    });
+
+    const aliceConn = await openAndRegisterDevice(harness, {
+      accessToken: alice.accessToken,
+      deviceId: "dev-alice-1",
+      profile: {
+        name: "Alice Mac",
+        platform: "darwin",
+        remoteAccessEnabled: true,
+        reachability: "global",
+        transportKinds: ["official_relay"],
+      },
+    });
+    const bobConn = await openAndRegisterDevice(harness, {
+      accessToken: bob.accessToken,
+      deviceId: "dev-bob-1",
+      profile: {
+        name: "Bob PC",
+        platform: "linux",
+        remoteAccessEnabled: true,
+        reachability: "global",
+        transportKinds: ["self_hosted_relay"],
+      },
+    });
+
+    // Alice only sees Alice's device.
+    const aliceList = await harness.req("/v1/signal/devices", {
+      headers: { authorization: `Bearer ${aliceConn.signalToken}` },
+    });
+    assert.equal(aliceList.status, 200);
+    const aliceDevices = (await aliceList.json()).devices;
+    assert.deepEqual(
+      aliceDevices.map((d) => d.deviceId),
+      ["dev-alice-1"],
+    );
+
+    // Alice cannot pair with Bob's deviceId.
+    const kp = await generateEphemeralPairKeyPair();
+    await aliceConn.ws.sendJson({
+      type: "pair_request",
+      requestId: "req_cross_account_1",
+      toDeviceId: "dev-bob-1",
+      fromPublicKey: kp.publicKeyBase64Url,
+    });
+    const msgs = aliceConn.ws.drainJsonMessages();
+    assert.equal(msgs[0].type, "pair_error");
+    assert.equal(msgs[0].code, "target_offline");
+    assert.equal(bobConn.ws.drainJsonMessages().length, 0);
+
+    // Direct misrouted DO call with wrong user header is blocked inside UserSignalDO.
+    const aliceStub = harness.env.SIGNAL_HUB.get(
+      harness.env.SIGNAL_HUB.idFromName(`user:${alice.user.id}`),
+    );
+    const crossDoRes = await aliceStub.fetch(
+      new Request("https://signal.internal/internal/devices", {
+        method: "GET",
+        headers: { "x-signal-user-id": bob.user.id },
+      }),
+    );
+    assert.equal(crossDoRes.status, 403);
+    assert.equal((await crossDoRes.json()).error, "cross_account_do_mismatch");
+  } finally {
+    harness.close();
+  }
+});
+
+test("Same-device reconnect increments connEpoch and ignores out-of-order stale close", async () => {
+  const harness = await createLocalSignalTestHarness();
+  try {
+    const sessA = await loginAndCreateSession(harness, { clientName: "MacBook" });
+    const sessB = await loginAndCreateSession(harness, { clientName: "iPhone" });
+
+    const observer = await openAndRegisterDevice(harness, {
+      accessToken: sessB.accessToken,
+      deviceId: "dev-phone",
+      profile: {
+        name: "iPhone",
+        platform: "ios",
+        clientRole: "client",
+        remoteAccessEnabled: false,
+        reachability: "none",
+        transportKinds: [],
+      },
+    });
+    observer.ws.drainJsonMessages();
+
+    // First connection (epoch 1).
+    const conn1 = await openAndRegisterDevice(harness, {
+      accessToken: sessA.accessToken,
+      deviceId: "dev-mac",
+      profile: {
+        name: "MacBook Pro",
+        platform: "darwin",
+        remoteAccessEnabled: true,
+        reachability: "global",
+        transportKinds: ["official_relay"],
+      },
+    });
+    assert.equal(conn1.welcome.connEpoch, 1);
+    observer.ws.drainJsonMessages();
+
+    // Simulate abrupt network drop where ws1's close event is delayed until AFTER ws2 connects.
+    const deliverStaleClose = conn1.ws.closeWithoutDelivering(1006, "network_switch");
+
+    // Device reconnects on new network -> epoch 2.
+    const conn2 = await openAndRegisterDevice(harness, {
+      accessToken: sessA.accessToken,
+      deviceId: "dev-mac",
+      profile: {
+        name: "MacBook Pro",
+        platform: "darwin",
+        remoteAccessEnabled: true,
+        reachability: "tailscale",
+        transportKinds: ["tailscale", "lan"],
+      },
+    });
+    assert.equal(conn2.welcome.connEpoch, 2);
+    observer.ws.drainJsonMessages();
+
+    // Now deliver the delayed close from epoch 1 (out-of-order).
+    await deliverStaleClose();
+
+    // Observer MUST NOT receive device_offline!
+    const observerAfter = observer.ws.drainJsonMessages();
+    assert.equal(
+      observerAfter.some((m) => m.type === "device_offline"),
+      false,
+      "stale epoch-1 close must not emit device_offline",
+    );
+
+    // Device stays online at epoch 2 with deduplicated count = 2 total devices (mac + phone).
+    const listRes = await harness.req("/v1/signal/devices", {
+      headers: { authorization: `Bearer ${observer.signalToken}` },
+    });
+    const devices = (await listRes.json()).devices;
+    const mac = devices.find((d) => d.deviceId === "dev-mac");
+    assert.ok(mac);
+    assert.equal(mac.signalOnline, true);
+    assert.equal(mac.connEpoch, 2);
+    assert.equal(mac.reachability, "tailscale");
+    assert.equal(devices.filter((d) => d.deviceId === "dev-mac").length, 1);
+
+    // Duplicate connection while epoch 2 is live -> epoch 2 immediately kicked with 4409.
+    const conn3 = await openAndRegisterDevice(harness, {
+      accessToken: sessA.accessToken,
+      deviceId: "dev-mac",
+      profile: {
+        name: "MacBook Pro",
+        platform: "darwin",
+        remoteAccessEnabled: true,
+        reachability: "lan",
+        transportKinds: ["lan"],
+      },
+    });
+    assert.equal(conn3.welcome.connEpoch, 3);
+    assert.equal(conn2.ws.readyState, 3);
+    assert.equal(conn2.ws.closeInfo.code, WS_CLOSE_REPLACED_BY_NEWER);
+  } finally {
+    harness.close();
+  }
+});
+
+test("Hibernation cold eviction preserves state, auto-ping keeps alive past 150s, and silent socket lazily times out", async () => {
+  const harness = await createLocalSignalTestHarness();
+  try {
+    const sess1 = await loginAndCreateSession(harness, { clientName: "Active PC" });
+    const sess2 = await loginAndCreateSession(harness, { clientName: "Silent PC" });
+
+    const activePc = await openAndRegisterDevice(harness, {
+      accessToken: sess1.accessToken,
+      deviceId: "dev-active",
+      profile: {
+        name: "Active PC",
+        platform: "darwin",
+        remoteAccessEnabled: true,
+        reachability: "global",
+        transportKinds: ["official_relay"],
+      },
+    });
+    const silentPc = await openAndRegisterDevice(harness, {
+      accessToken: sess2.accessToken,
+      deviceId: "dev-silent",
+      profile: {
+        name: "Silent PC",
+        platform: "linux",
+        remoteAccessEnabled: true,
+        reachability: "global",
+        transportKinds: ["self_hosted_relay"],
+      },
+    });
+
+    // Save low-frequency D1 directory entry for Silent PC so we verify it falls back to offline cache.
+    const dirRes = await harness.req("/v1/signal/directory", {
+      method: "PUT",
+      headers: { authorization: `Bearer ${silentPc.signalToken}` },
+      body: {
+        deviceId: "dev-silent",
+        name: "Silent PC",
+        platform: "linux",
+        remoteAccessEnabled: true,
+        reachability: "global",
+        transportKinds: ["self_hosted_relay"],
+      },
+    });
+    assert.equal(dirRes.status, 200);
+    assert.equal((await dirRes.json()).nextRenewAfterMs, SIGNAL_DIRECTORY_RENEW_INTERVAL_MS);
+
+    // Drain initial device_online broadcast before measuring hibernation keepalive.
+    activePc.ws.drainMessages();
+    silentPc.ws.drainMessages();
+
+    // Evict DO completely to simulate Cloudflare Hibernation.
+    harness.resetMetrics();
+    harness.evictAllDoInstances();
+    assert.equal(harness.metrics.hibernationEvictions, 1);
+
+    // 60s -> Active PC pings (auto-responded, 0 DO wakeups).
+    harness.advanceTime(60_000);
+    await activePc.ws.send("ping");
+    assert.deepEqual(activePc.ws.drainMessages(), ["pong"]);
+
+    // 120s -> Active PC pings again (auto-responded, 0 DO wakeups).
+    harness.advanceTime(60_000);
+    await activePc.ws.send("ping");
+    assert.deepEqual(activePc.ws.drainMessages(), ["pong"]);
+    assert.equal(harness.metrics.doWakeups, 0);
+    assert.equal(harness.metrics.autoRespondedPings, 2);
+
+    // 180s -> > 150s since Silent PC was last heard; Active PC last pinged 60s ago.
+    harness.advanceTime(60_000);
+    assert.ok(180_000 > SIGNAL_ONLINE_TIMEOUT_MS);
+
+    const listRes = await harness.req("/v1/signal/devices", {
+      headers: { authorization: `Bearer ${activePc.signalToken}` },
+    });
+    assert.equal(listRes.status, 200);
+    const devices = (await listRes.json()).devices;
+    const activeView = devices.find((d) => d.deviceId === "dev-active");
+    const silentView = devices.find((d) => d.deviceId === "dev-silent");
+
+    assert.equal(activeView.signalOnline, true);
+    assert.equal(activeView.source, "signal_live");
+    assert.equal(
+      silentView.signalOnline,
+      false,
+      "D1 directory must NOT overwrite real-time offline",
+    );
+    assert.equal(silentView.source, "directory_cache");
+    assert.equal(silentPc.ws.readyState, 3);
+    assert.equal(silentPc.ws.closeInfo.code, WS_CLOSE_KEEPALIVE_TIMEOUT);
+  } finally {
+    harness.close();
+  }
+});
+
+test("3-axis status separation and D1 directory deviceId ownership guard", async () => {
+  const harness = await createLocalSignalTestHarness();
+  try {
+    const sess1 = await loginAndCreateSession(harness, { clientName: "Local Only Mac" });
+    const sess2 = await loginAndCreateSession(harness, { clientName: "Offline Dir PC" });
+
+    const localMac = await openAndRegisterDevice(harness, {
+      accessToken: sess1.accessToken,
+      deviceId: "dev-local-only",
+      profile: {
+        name: "Local Only Mac",
+        platform: "darwin",
+        remoteAccessEnabled: false,
+        reachability: "global",
+        transportKinds: ["official_relay"],
+      },
+    });
+    // remoteAccessEnabled=false forces reachability="none" and transportKinds=[] while signalOnline=true.
+    assert.equal(localMac.registered.device.signalOnline, true);
+    assert.equal(localMac.registered.device.remoteAccessEnabled, false);
+    assert.equal(localMac.registered.device.reachability, "none");
+    assert.deepEqual(localMac.registered.device.transportKinds, []);
+
+    // Mint token for Offline Dir PC, write D1 directory ONLY (never connect WS).
+    const minted2 = await mintSignalToken(harness, sess2.accessToken, "dev-dir-only");
+    assert.equal(minted2.status, 200);
+
+    // Cross-deviceId directory write is rejected with 403.
+    const badDir = await harness.req("/v1/signal/directory", {
+      method: "PUT",
+      headers: { authorization: `Bearer ${minted2.data.signalToken}` },
+      body: {
+        deviceId: "dev-local-only",
+        name: "Spoofed",
+        platform: "linux",
+        remoteAccessEnabled: true,
+        reachability: "global",
+      },
+    });
+    assert.equal(badDir.status, 403);
+
+    const goodDir = await harness.req("/v1/signal/directory", {
+      method: "PUT",
+      headers: { authorization: `Bearer ${minted2.data.signalToken}` },
+      body: {
+        deviceId: "dev-dir-only",
+        name: "Offline Dir PC",
+        platform: "linux",
+        remoteAccessEnabled: true,
+        reachability: "lan",
+      },
+    });
+    assert.equal(goodDir.status, 200);
+
+    const listRes = await harness.req("/v1/signal/devices", {
+      headers: { authorization: `Bearer ${localMac.signalToken}` },
+    });
+    const devices = (await listRes.json()).devices;
+    const dirOnly = devices.find((d) => d.deviceId === "dev-dir-only");
+    assert.equal(dirOnly.signalOnline, false);
+    assert.equal(dirOnly.remoteAccessEnabled, true);
+    assert.equal(dirOnly.reachability, "lan");
+    assert.equal(dirOnly.source, "directory_cache");
+
+    // Trying to pair with remoteAccessEnabled=false host returns target_remote_access_disabled.
+    const phone = await openAndRegisterDevice(harness, {
+      accessToken: sess2.accessToken,
+      deviceId: "dev-dir-only",
+      profile: {
+        name: "Phone",
+        platform: "ios",
+        clientRole: "client",
+        remoteAccessEnabled: false,
+        reachability: "none",
+      },
+    });
+    const kp = await generateEphemeralPairKeyPair();
+    await phone.ws.sendJson({
+      type: "pair_request",
+      requestId: "req_disabled_remote",
+      toDeviceId: "dev-local-only",
+      fromPublicKey: kp.publicKeyBase64Url,
+    });
+    const errMsg = phone.ws.drainJsonMessages().find((m) => m.type === "pair_error");
+    assert.equal(errMsg.code, "target_remote_access_disabled");
+  } finally {
+    harness.close();
+  }
+});
+
+test("Mixed official + self-hosted E2EE pairing across hibernation stores zero credentials in DO SQLite", async () => {
+  const harness = await createLocalSignalTestHarness();
+  try {
+    const officialSess = await loginAndCreateSession(harness, { clientName: "Official PC" });
+    const selfHostSess = await loginAndCreateSession(harness, { clientName: "Self-Hosted PC" });
+    const mobileSess = await loginAndCreateSession(harness, { clientName: "Mobile" });
+
+    const officialPc = await openAndRegisterDevice(harness, {
+      accessToken: officialSess.accessToken,
+      deviceId: "dev-official-pc",
+      profile: {
+        name: "Official PC",
+        platform: "darwin",
+        remoteAccessEnabled: true,
+        reachability: "global",
+        transportKinds: ["official_relay", "lan"],
+        relayHostId: "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+        shareFingerprint: "fp_official_0001",
+      },
+    });
+    const selfHostPc = await openAndRegisterDevice(harness, {
+      accessToken: selfHostSess.accessToken,
+      deviceId: "dev-selfhost-pc",
+      profile: {
+        name: "Self-Hosted PC",
+        platform: "linux",
+        remoteAccessEnabled: true,
+        reachability: "tailscale",
+        transportKinds: ["self_hosted_relay", "tailscale"],
+        relayHostId: "bbbbbbbbbbbbbbbbbbbbbbbbbb",
+        shareFingerprint: "fp_selfhost_0002",
+      },
+    });
+    const mobile = await openAndRegisterDevice(harness, {
+      accessToken: mobileSess.accessToken,
+      deviceId: "dev-mobile-1",
+      profile: {
+        name: "iPhone 16",
+        platform: "ios",
+        clientRole: "client",
+        remoteAccessEnabled: false,
+        reachability: "none",
+        transportKinds: [],
+      },
+    });
+    officialPc.ws.drainJsonMessages();
+    selfHostPc.ws.drainJsonMessages();
+    mobile.ws.drainJsonMessages();
+
+    async function runE2eePair(targetConn, targetDeviceId, secretSharePayload) {
+      const requestId = `pair_${targetDeviceId}_1`;
+      const initKp = await generateEphemeralPairKeyPair();
+      await mobile.ws.sendJson({
+        type: "pair_request",
+        requestId,
+        toDeviceId: targetDeviceId,
+        fromPublicKey: initKp.publicKeyBase64Url,
+        fromName: "iPhone 16",
+        fromPlatform: "ios",
+      });
+
+      const ack = mobile.ws.drainJsonMessages().find((m) => m.type === "pair_request_ack");
+      assert.ok(ack && ack.requestId === requestId);
+
+      const incoming = targetConn.ws.drainJsonMessages().find((m) => m.type === "pair_request");
+      assert.ok(incoming && incoming.fromDeviceId === "dev-mobile-1");
+
+      // Evict DO mid-pairing to verify Hibernation recovery of pair_sessions metadata.
+      harness.evictAllDoInstances();
+
+      const respKp = await generateEphemeralPairKeyPair();
+      const respKeys = await derivePairSessionKeys({
+        ownPrivateKey: respKp.privateKey,
+        peerPublicKeyBase64Url: incoming.fromPublicKey,
+        requestId,
+        fromDeviceId: "dev-mobile-1",
+        toDeviceId: targetDeviceId,
+      });
+      const bToACiphertext = await encryptPeerShareEnvelope(respKeys.keyBtoA, secretSharePayload, {
+        requestId,
+        fromDeviceId: "dev-mobile-1",
+        toDeviceId: targetDeviceId,
+        direction: "b2a",
+      });
+
+      await targetConn.ws.sendJson({
+        type: "pair_response",
+        requestId,
+        ok: true,
+        toPublicKey: respKp.publicKeyBase64Url,
+        bToACiphertext,
+      });
+
+      const pairResp = mobile.ws.drainJsonMessages().find((m) => m.type === "pair_response");
+      assert.equal(pairResp.ok, true);
+
+      const initKeys = await derivePairSessionKeys({
+        ownPrivateKey: initKp.privateKey,
+        peerPublicKeyBase64Url: pairResp.toPublicKey,
+        requestId,
+        fromDeviceId: "dev-mobile-1",
+        toDeviceId: targetDeviceId,
+      });
+      assert.equal(initKeys.sasCode, respKeys.sasCode);
+
+      const decrypted = await decryptPeerShareEnvelope(initKeys.keyBtoA, pairResp.bToACiphertext, {
+        requestId,
+        fromDeviceId: "dev-mobile-1",
+        toDeviceId: targetDeviceId,
+        direction: "b2a",
+      });
+      assert.deepEqual(decrypted, secretSharePayload);
+
+      // Finalize one-way (mobile has no shareable host endpoint).
+      await mobile.ws.sendJson({
+        type: "pair_finalize",
+        requestId,
+        initiatorShareUnavailable: true,
+      });
+      const finAck = mobile.ws.drainJsonMessages().find((m) => m.type === "pair_finalized");
+      assert.ok(finAck);
+      const targetFin = targetConn.ws.drainJsonMessages().find((m) => m.type === "pair_finalize");
+      assert.equal(targetFin.initiatorShareUnavailable, true);
+
+      // Verify DO SQLite cleaned up pair_sessions and never persisted any credentials.
+      const remaining = harness.inspectDoSql(mobileSess.user.id, "SELECT * FROM pair_sessions");
+      assert.equal(remaining.length, 0);
+      const tableCols = harness.inspectDoSql(
+        mobileSess.user.id,
+        "PRAGMA table_info(pair_sessions)",
+      );
+      const colNames = tableCols.map((c) => c.name);
+      assert.equal(
+        colNames.some((n) => /cipher|token|secret|origin/i.test(n)),
+        false,
+      );
+      return decrypted;
+    }
+
+    const officialDecrypted = await runE2eePair(officialPc, "dev-official-pc", {
+      v: 1,
+      origin: "https://app.chost.dev",
+      token: "secret-official-psk-token",
+      name: "Official PC",
+      relayV2: {
+        relayUrl: "https://ws.chost.dev",
+        hostId: "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+        trustDomain: "official",
+      },
+    });
+    assert.equal(officialDecrypted.relayV2.trustDomain, "official");
+
+    const selfHostDecrypted = await runE2eePair(selfHostPc, "dev-selfhost-pc", {
+      v: 1,
+      origin: "https://relay.my-corp.internal",
+      token: "secret-selfhost-psk-token",
+      name: "Self-Hosted PC",
+      relayV2: {
+        relayUrl: "https://relay.my-corp.internal",
+        hostId: "bbbbbbbbbbbbbbbbbbbbbbbbbb",
+        trustDomain: "self-hosted",
+      },
+    });
+    assert.equal(selfHostDecrypted.relayV2.trustDomain, "self-hosted");
+    assert.equal(selfHostDecrypted.relayV2.relayUrl, "https://relay.my-corp.internal");
+  } finally {
+    harness.close();
+  }
+});
+
+test("Active revocation closed loop, in-flight pair abort, RPC failure compensation, and post-revoke fresh login", async () => {
+  const harness = await createLocalSignalTestHarness();
+  try {
+    const sessA = await loginAndCreateSession(harness, { clientName: "Controller Mac" });
+    const sessB = await loginAndCreateSession(harness, { clientName: "Target PC" });
+
+    const devA = await openAndRegisterDevice(harness, {
+      accessToken: sessA.accessToken,
+      deviceId: "dev-a",
+      profile: {
+        name: "Controller Mac",
+        platform: "darwin",
+        remoteAccessEnabled: true,
+        reachability: "global",
+        transportKinds: ["official_relay"],
+      },
+    });
+    const devB = await openAndRegisterDevice(harness, {
+      accessToken: sessB.accessToken,
+      deviceId: "dev-b",
+      profile: {
+        name: "Target PC",
+        platform: "linux",
+        remoteAccessEnabled: true,
+        reachability: "global",
+        transportKinds: ["self_hosted_relay"],
+      },
+    });
+
+    // Register dev-b in D1 directory so POST /v1/devices/dev-b/revoke finds its session_id.
+    const dirRes = await harness.req("/v1/signal/directory", {
+      method: "PUT",
+      headers: { authorization: `Bearer ${devB.signalToken}` },
+      body: {
+        deviceId: "dev-b",
+        name: "Target PC",
+        platform: "linux",
+        remoteAccessEnabled: true,
+        reachability: "global",
+      },
+    });
+    assert.equal(dirRes.status, 200);
+    devA.ws.drainJsonMessages();
+    devB.ws.drainJsonMessages();
+
+    // Start an in-flight pair_request from A -> B before revoking B.
+    const kp = await generateEphemeralPairKeyPair();
+    await devA.ws.sendJson({
+      type: "pair_request",
+      requestId: "req_inflight_revoke",
+      toDeviceId: "dev-b",
+      fromPublicKey: kp.publicKeyBase64Url,
+    });
+    devA.ws.drainJsonMessages();
+    devB.ws.drainJsonMessages();
+
+    // 1. Normal active revocation via existing POST /v1/devices/dev-b/revoke.
+    const revokeRes = await harness.req("/v1/devices/dev-b/revoke", {
+      method: "POST",
+      headers: { authorization: `Bearer ${sessA.accessToken}` },
+    });
+    assert.equal(revokeRes.status, 200);
+    assert.deepEqual(await revokeRes.json(), { ok: true, revokedSession: true });
+
+    // Target socket kicked immediately with 4401.
+    assert.equal(devB.ws.readyState, 3);
+    assert.equal(devB.ws.closeInfo.code, WS_CLOSE_SESSION_REVOKED);
+
+    // Surviving peer receives both pair_aborted and device_offline.
+    const aMsgs = devA.ws.drainJsonMessages();
+    assert.ok(
+      aMsgs.some((m) => m.type === "pair_aborted" && m.requestId === "req_inflight_revoke"),
+    );
+    assert.ok(aMsgs.some((m) => m.type === "device_offline" && m.deviceId === "dev-b"));
+
+    // Old signalToken reconnect is blocked at Worker Gate by D1 authoritative check.
+    const reconnectOld = await harness.connectSignalWs({ signalToken: devB.signalToken });
+    assert.equal(reconnectOld.status, 401);
+    assert.equal((await reconnectOld.json()).error, "session_revoked");
+
+    // 2. Post-revoke fresh login on SAME deviceId ("dev-b") with brand-new sessionId succeeds!
+    harness.advanceTime(1000);
+    const sessBFresh = await loginAndCreateSession(harness, { clientName: "Target PC Re-authed" });
+    const devBFresh = await openAndRegisterDevice(harness, {
+      accessToken: sessBFresh.accessToken,
+      deviceId: "dev-b",
+      profile: {
+        name: "Target PC Re-authed",
+        platform: "linux",
+        remoteAccessEnabled: true,
+        reachability: "global",
+        transportKinds: ["self_hosted_relay"],
+      },
+    });
+    assert.equal(devBFresh.welcome.connEpoch, 2);
+
+    // Put fresh dev-b in D1 directory.
+    await harness.req("/v1/signal/directory", {
+      method: "PUT",
+      headers: { authorization: `Bearer ${devBFresh.signalToken}` },
+      body: {
+        deviceId: "dev-b",
+        name: "Target PC Re-authed",
+        platform: "linux",
+        remoteAccessEnabled: true,
+        reachability: "global",
+      },
+    });
+
+    // 3. RPC FAILURE COMPENSATION: fail ALL 2 retry attempts of DO /internal/revoke!
+    harness.setNextRevokeRpcFailures(2);
+    const revokeWithRpcFault = await harness.req("/v1/devices/dev-b/revoke", {
+      method: "POST",
+      headers: { authorization: `Bearer ${sessA.accessToken}` },
+    });
+    assert.equal(revokeWithRpcFault.status, 200, "D1 authoritative revoke must still succeed");
+    assert.equal(harness.metrics.injectedRevokeFailures, 2);
+    // Socket is transiently still open because DO revoke RPC failed.
+    assert.equal(devBFresh.ws.readyState, 1);
+
+    // Compensation layer A: old token reconnect is blocked by D1 AND triggers compensating kick!
+    // First verify Compensation layer B (live socket attempting pair_request is caught by DO D1 check!).
+    const kp2 = await generateEphemeralPairKeyPair();
+    await devBFresh.ws.sendJson({
+      type: "pair_request",
+      requestId: "req_revoked_live_attempt",
+      toDeviceId: "dev-a",
+      fromPublicKey: kp2.publicKeyBase64Url,
+    });
+    assert.equal(
+      devBFresh.ws.readyState,
+      3,
+      "DO D1 check on pairing must immediately evict revoked live socket",
+    );
+    assert.equal(devBFresh.ws.closeInfo.code, WS_CLOSE_SESSION_REVOKED);
+    assert.equal(
+      devA.ws.drainJsonMessages().some((m) => m.type === "pair_request"),
+      false,
+      "revoked socket must not deliver pair_request to peer",
+    );
+
+    // 4. Token expiry and in-place auth_refresh (refresh accessToken via /v1/auth/refresh first).
+    harness.advanceTime(3000 * 1000); // 50 min elapsed (accessToken 15m expired, signalToken 60m still valid)
+    const refreshResA = await harness.req("/v1/auth/refresh", {
+      method: "POST",
+      body: { refreshToken: sessA.refreshToken },
+    });
+    assert.equal(refreshResA.status, 200);
+    const refreshedSessA = await refreshResA.json();
+    const freshTokenA = await mintSignalToken(harness, refreshedSessA.accessToken, "dev-a");
+    assert.equal(freshTokenA.status, 200);
+    await devA.ws.sendJson({
+      type: "auth_refresh",
+      signalToken: freshTokenA.data.signalToken,
+    });
+    const refreshedMsg = devA.ws.drainJsonMessages().find((m) => m.type === "auth_refreshed");
+    assert.ok(refreshedMsg && refreshedMsg.expiresAt === freshTokenA.data.expiresAt);
+
+    // Advance past refreshed expiry -> DO lazily closes socket on activity.
+    harness.advanceTime(3700 * 1000);
+    await devA.ws.sendJson({ type: "list_devices" });
+    assert.equal(devA.ws.readyState, 3);
+    assert.equal(devA.ws.closeInfo.code, WS_CLOSE_SESSION_REVOKED);
+    assert.equal(devA.ws.closeInfo.reason, "token_expired");
+  } finally {
+    harness.close();
+  }
+});
+
+test("Logout and DELETE /v1/me kick active signaling WebSockets", async () => {
+  const harness = await createLocalSignalTestHarness();
+  try {
+    const sess1 = await loginAndCreateSession(harness, { clientName: "Dev 1" });
+    const sess2 = await loginAndCreateSession(harness, { clientName: "Dev 2" });
+
+    const c1 = await openAndRegisterDevice(harness, {
+      accessToken: sess1.accessToken,
+      deviceId: "dev-logout-1",
+      profile: {
+        name: "Dev 1",
+        platform: "darwin",
+        remoteAccessEnabled: true,
+        reachability: "global",
+      },
+    });
+    const c2 = await openAndRegisterDevice(harness, {
+      accessToken: sess2.accessToken,
+      deviceId: "dev-logout-2",
+      profile: {
+        name: "Dev 2",
+        platform: "linux",
+        remoteAccessEnabled: true,
+        reachability: "global",
+      },
+    });
+
+    // POST /v1/auth/logout with refreshToken kicks ONLY sess1's socket.
+    const logoutRes = await harness.req("/v1/auth/logout", {
+      method: "POST",
+      body: { refreshToken: sess1.refreshToken },
+    });
+    assert.equal(logoutRes.status, 200);
+    assert.equal(c1.ws.readyState, 3);
+    assert.equal(c1.ws.closeInfo.code, WS_CLOSE_SESSION_REVOKED);
+    assert.equal(c2.ws.readyState, 1, "sibling session must remain connected");
+
+    // DELETE /v1/me kicks all remaining user sockets.
+    const delRes = await harness.req("/v1/me", {
+      method: "DELETE",
+      headers: { authorization: `Bearer ${sess2.accessToken}` },
+    });
+    assert.equal(delRes.status, 200);
+    assert.equal(c2.ws.readyState, 3);
+    assert.equal(c2.ws.closeInfo.code, WS_CLOSE_SESSION_REVOKED);
+  } finally {
+    harness.close();
+  }
+});
+
+test("Production index.mjs entry point remains completely untouched and does not expose /v1/signal/*", async () => {
+  const signingKeyPair = await crypto.subtle.generateKey({ name: "Ed25519" }, true, [
+    "sign",
+    "verify",
+  ]);
+  const localEnv = createLocalEnvironment();
+  try {
+    const prodHandler = createAccountWorkerHandler({ signingKeyPair });
+    const res = await prodHandler(
+      new Request("https://account.chost.dev/v1/signal/token", { method: "POST" }),
+      {
+        DB: localEnv.DB,
+        SYNC_BUCKET: localEnv.SYNC_BUCKET,
+        ACCOUNT_ISSUER: "https://account.chost.dev",
+      },
+    );
+    assert.equal(res.status, 404);
+  } finally {
+    localEnv.sqlite.close();
+  }
+});

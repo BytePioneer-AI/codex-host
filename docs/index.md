@@ -241,6 +241,7 @@
 | [`proposals/独立 Web 控制台方案.md`](proposals/独立%20Web%20控制台方案.md) | 不依赖 Codex 启动的本地控制台：方案、第一阶段实现与后续阶段；扩展控制台时阅读。 |
 | [`proposals/relay-v2-pinned-ip-mobile-nodes.md`](proposals/relay-v2-pinned-ip-mobile-nodes.md) | Relay v2 移动端免备案裸 IP 高位端口 SPKI 节点方案：双轨分流、`pinnedNodes[]` 目录安全边界、`window.__codexhostNativeRelayTransport` v1 跨端契约、iOS `Network.framework` / Android OkHttp 实现与四阶段路线。 |
 | [`proposals/account-and-cloud-sync.md`](proposals/account-and-cloud-sync.md) | 轻量账号体系（CF Workers + D1 + R2，纯 OAuth + Device Code）与基础配置云同步方案：Ed25519 离线验签 `relayToken`、Relay v2 `u:<userId>` / `h:<hostId>` 双轨配额、可插拔 `SyncStorageBackend` 与 Web UI 账号同步设置。 |
+| [`proposals/account-signal-do-prototype.md`](proposals/account-signal-do-prototype.md) | PR 1 独立隔离信令原型方案：复用 `services/account-worker` 的 SQLite-backed `UserSignalDO`（WebSocket Hibernation）、独立 `signalToken`、三轴状态、主动撤销与 RPC 失败补偿、三端仿真与 CF 实测边界。 |
 | [`proposals/unified-client-entrypoints-roadmap.md`](proposals/unified-client-entrypoints-roadmap.md) | 统一用户入口收口、单安装包双桌面模式（自有薄壳 + 托盘 + 官方 Codex Desktop 共存）、Console 退居幕后及 Android 轻量 APK / iOS PWA 移动端路线图；路线图与分阶段边界参考。 |
 
 ## 历史归档

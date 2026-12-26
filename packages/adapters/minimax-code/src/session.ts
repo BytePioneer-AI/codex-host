@@ -219,6 +219,8 @@ export class MiniMaxSession implements HarnessSession {
   #newSessionObservations: NativeObservation[] | undefined;
   #sessionId?: string;
   #nativeRef?: NativeSessionRef;
+  #kind: "create" | "resume" = "create";
+  #hasDurableHistory = false;
   #active: Turn | undefined;
   #configuring = false;
   #configUnsupported = false;
@@ -279,6 +281,7 @@ export class MiniMaxSession implements HarnessSession {
     const initialized = await this.#transport.initialize(version);
     this.#closeSession = initialized.agentCapabilities?.sessionCapabilities?.close != null;
     if (input.kind === "resume") {
+      this.#kind = "resume";
       if (initialized.agentCapabilities?.loadSession !== true)
         throw new MiniMaxError("unsupported", "MiniMax Code does not advertise Session load");
       const id = validateSessionRef(input.nativeRef, this.root);
@@ -360,6 +363,12 @@ export class MiniMaxSession implements HarnessSession {
           "MiniMax Code did not confirm bypassPermissions for unattended execution",
         );
     }
+    // A delegated Thread needs the native identity immediately, while an
+    // interactive Session keeps waiting for verified durable history so a
+    // zero-history Session is never exposed as resumable.
+    if (input.executionPolicy === "unattended-full-access") {
+      this.#nativeRef = sessionRef(this.#sessionId, this.root);
+    }
   }
 
   #state() {
@@ -380,8 +389,19 @@ export class MiniMaxSession implements HarnessSession {
       const snapshot = this.#nativeRef
         ? readHistory(this.root, this.cwd, this.#nativeRef.nativeSessionId)
         : { turns: [] };
+      if (snapshot.turns.length) this.#hasDurableHistory = true;
       return { ok: true, value: { ...snapshot, state: this.#state() } };
     } catch (error) {
+      // Only a freshly created Session with no confirmed durable history may treat
+      // sessionNotFound as an empty Thread. Resumed or previously persisted Sessions
+      // must keep reporting a missing history so callers never clear Turn mappings.
+      if (
+        this.#kind === "create" &&
+        !this.#hasDurableHistory &&
+        error instanceof MiniMaxError &&
+        error.code === "sessionNotFound"
+      )
+        return { ok: true, value: { turns: [], state: this.#state() } };
       return failure(error);
     }
   }
@@ -732,9 +752,11 @@ export class MiniMaxSession implements HarnessSession {
         ),
       };
     }
+    if (nativeTurnRef) this.#hasDurableHistory = true;
     if (!this.#nativeRef) {
       try {
         if (nativeTurnRef || readHistory(this.root, this.cwd, sessionId, false).turns.length) {
+          this.#hasDurableHistory = true;
           this.#nativeRef = sessionRef(sessionId, this.root);
           this.#stateChanged();
         }

@@ -1,5 +1,5 @@
 // Adapted from karlorz/codex-host@07d8f010, LGPL-3.0-only.
-// This upstream variant handles multi-select groups only; native timers are not projected.
+// This upstream variant handles shared groups (multi-select, and explicitly shared text questions); native timers are not projected.
 import type { ThreadQuestion } from "@codexhost/shared-contracts";
 import type { IconNode } from "lucide";
 import createElement from "lucide/dist/esm/createElement.mjs";

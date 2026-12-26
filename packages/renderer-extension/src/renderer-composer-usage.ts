@@ -59,7 +59,7 @@ export function createComposerUsageSubscriptions<T extends ComposerTarget>(
   const subscriptions = new Map<string, { client: RendererModelClient; dispose: () => void }>();
 
   // Read the live target instead of caching Thread IDs. Desktop can reuse the same Composer
-  // for another Thread, and a hidden but still mounted Composer must keep its usage current.
+  // for another Thread. Inactive tabs stay current while their Desktop window is visible.
   function* targets(hostId: string, threadId: HostThreadId) {
     for (const mounted of composers.values()) {
       if (
@@ -103,6 +103,7 @@ export function createComposerUsageSubscriptions<T extends ComposerTarget>(
               for (const mounted of targets(hostId, update.threadId)) apply(mounted, update);
             },
             (threadId) => !targets(hostId, threadId).next().done,
+            globalThis.document,
           );
           subscriptions.set(hostId, { client, dispose });
           changed = true;

@@ -16,7 +16,6 @@ import {
   IconChevronRightOutlineRegular,
   IconSparkleRegular,
   StateDot,
-  TextShimmer,
   UiIcon,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { GitBranchIcon } from "../git/GitIcon.tsx";
@@ -199,7 +198,7 @@ function SubagentsSection({
               ))}
             </span>
             <span className={css.subagentSummary}>
-              {workingText ? <TextShimmer active>{workingText}</TextShimmer> : null}
+              {workingText ? <span>{workingText}</span> : null}
               {workingText && doneText ? <span className={css.subagentDot}>·</span> : null}
               {doneText ? <span>{doneText}</span> : null}
               {!workingText && !doneText ? (

@@ -7,6 +7,9 @@ const PACKET_ENCRYPTED_MUX = 0x03;
 const PACKET_RESUME_HELLO = 0x04;
 const PACKET_RESUME_OK = 0x05;
 const PACKET_RESUME_REJECT = 0x06;
+const PACKET_ACCOUNT_PAIR_HELLO = 0x07;
+const PACKET_ACCOUNT_PAIR_OK = 0x08;
+const PACKET_ACCOUNT_PAIR_ERROR = 0x09;
 const MUX_HTTP_REQ_HEAD = 0x10;
 const MUX_HTTP_REQ_BODY = 0x11;
 const MUX_HTTP_REQ_END = 0x12;
@@ -4318,43 +4321,15 @@ const ACCOUNT_STORAGE_KEY = "codexhost.relayV2.account.v1";
 const MOBILE_DEVICE_ID_STORAGE_KEY = "codexhost.relayV2.mobileDeviceId.v1";
 const DEFAULT_ACCOUNT_API_URL = "https://account.chost.dev";
 const DEFAULT_RELAY_V2_URL = "https://ws.chost.dev";
+const ACCOUNT_CONNECT_PAIR_TRANSCRIPT_PREFIX = "codexhost-account-connect-pair-v1";
 const PAIR_ECDH_RAW_PUBLIC_KEY_BYTES = 65;
 const PAIR_AES_GCM_IV_BYTES = 12;
 const PAIR_AES_GCM_TAG_BYTES = 16;
 const PAIR_RELAY_HOST_ID_RE = /^[a-z2-7]{26}$/;
 const PAIR_RELAY_PIN_RE = /^[A-Za-z0-9_-]{43}$/;
-const PAIR_DEFAULT_POLL_INTERVAL_MS = 600;
-const PAIR_DEFAULT_TIMEOUT_MS = 30_000;
-const RELAY_HTTP_TIMEOUT_MS = 8_000;
-const OFFICIAL_RELAY_NODE_HOST_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.n\.chost\.dev$/;
-function isTrustedOfficialRelayUrl(parsed) {
-if (parsed.protocol !== "https:" || parsed.username || parsed.password) return false;
-if (parsed.port && parsed.port !== "443") return false;
-const host = parsed.hostname.toLowerCase();
-return host === "ws.chost.dev" || OFFICIAL_RELAY_NODE_HOST_RE.test(host);
-}
-function isAllowedRelayBaseUrl(rawUrl, configuredRelayBaseUrl = "") {
-try {
-const parsed = new URL(rawUrl);
-if (isTrustedOfficialRelayUrl(parsed)) return true;
-if (configuredRelayBaseUrl) {
-const configured = new URL(configuredRelayBaseUrl);
-if (
-parsed.origin === configured.origin &&
-(parsed.protocol === "https:" ||
-(parsed.protocol === "http:" &&
-(parsed.hostname === "localhost" ||
-parsed.hostname === "127.0.0.1" ||
-parsed.hostname === "::1")))
-) {
-return true;
-}
-}
-return false;
-} catch {
-return false;
-}
-}
+const ED25519_PUBKEY_RE = /^[A-Za-z0-9_-]{43}$/;
+const ED25519_SIG_RE = /^[A-Za-z0-9_-]{86}$/;
+const DIRECT_CONNECT_TIMEOUT_MS = 12_000;
 function getPairCrypto() {
 const c = globalThis.crypto;
 if (!c?.subtle) {
@@ -4364,6 +4339,78 @@ return c;
 }
 function buildPairEnvelopeAad(ctx) {
 return utf8Encode(`${ctx.requestId}:${ctx.fromDeviceId}:${ctx.toDeviceId}:${ctx.direction}`);
+}
+function buildAccountConnectTranscript({
+requestId,
+toDeviceId,
+fromDeviceId,
+clientPubKey,
+serverPubKey,
+ciphertext,
+}) {
+return utf8Encode(
+[
+ACCOUNT_CONNECT_PAIR_TRANSCRIPT_PREFIX,
+requestId,
+toDeviceId,
+fromDeviceId,
+clientPubKey,
+serverPubKey,
+ciphertext,
+].join("\n"),
+);
+}
+async function verifyHostConnectSignature(
+hostPublicKeyBase64Url,
+signatureBase64Url,
+fields,
+) {
+if (
+typeof hostPublicKeyBase64Url !== "string" ||
+!ED25519_PUBKEY_RE.test(hostPublicKeyBase64Url) ||
+typeof signatureBase64Url !== "string" ||
+!ED25519_SIG_RE.test(signatureBase64Url)
+) {
+return false;
+}
+try {
+const subtle = getPairCrypto().subtle;
+const sigBytes = base64UrlToBytes(signatureBase64Url);
+if (sigBytes.byteLength !== 64) return false;
+const pubKey = await subtle.importKey(
+"jwk",
+{ kty: "OKP", crv: "Ed25519", x: hostPublicKeyBase64Url },
+{ name: "Ed25519" },
+false,
+["verify"],
+);
+return await subtle.verify("Ed25519", pubKey, sigBytes, buildAccountConnectTranscript(fields));
+} catch {
+return false;
+}
+}
+function encodeAccountPairHelloFrame(payload) {
+const jsonBytes = utf8Encode(JSON.stringify(payload));
+return concatBytes(new Uint8Array([PACKET_ACCOUNT_PAIR_HELLO]), jsonBytes);
+}
+function decodeAccountPairReplyFrame(rawBytes) {
+const bytes =
+rawBytes instanceof Uint8Array
+? rawBytes
+: rawBytes instanceof ArrayBuffer
+? new Uint8Array(rawBytes)
+: ArrayBuffer.isView(rawBytes)
+? new Uint8Array(rawBytes.buffer, rawBytes.byteOffset, rawBytes.byteLength)
+: null;
+if (!bytes || bytes.byteLength < 2) {
+throw new Error("Invalid account pair reply frame");
+}
+const type = bytes[0];
+if (type !== PACKET_ACCOUNT_PAIR_OK && type !== PACKET_ACCOUNT_PAIR_ERROR) {
+throw new Error(`Unexpected account pair reply packet 0x${type.toString(16)}`);
+}
+const data = JSON.parse(utf8Decode(bytes.subarray(1)));
+return { type, data };
 }
 function validatePeerSharePayload(raw) {
 if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
@@ -4664,20 +4711,32 @@ return { clientName: "CodexHost Web (Linux)", platform: "web-linux" };
 }
 return { clientName: "CodexHost Web", platform: "web" };
 }
+function isHttpUrl(raw) {
+if (typeof raw !== "string" || !raw.trim()) return false;
+try {
+const parsed = new URL(raw.trim());
+return parsed.protocol === "https:" || parsed.protocol === "http:";
+} catch {
+return false;
+}
+}
 function classifyAccountDevice(device) {
-if (!device || typeof device !== "object") return "offline";
-if (!device.online) return "offline";
+if (!device || typeof device !== "object") return "unavailable";
 const hasRelayHostId =
 typeof device.relayHostId === "string" && PAIR_RELAY_HOST_ID_RE.test(device.relayHostId.trim());
-if (hasRelayHostId && device.shareable !== false) {
+const hasRelayUrl = isHttpUrl(device.relayUrl);
+if (hasRelayHostId && hasRelayUrl) {
 return "relay";
 }
-if (device.reachability === "lan" || device.shareable !== false) {
-return "lan-only";
+if (isHttpUrl(device.directOrigin)) {
+return "direct";
 }
-return "lan-only";
+if (hasRelayHostId) {
+return "relay";
 }
-function findMatchingSavedHostForDevice(savedHosts, device) {
+return "unavailable";
+}
+function findMatchingSavedHostForDevice(savedHosts, device, currentUserId = "") {
 if (!Array.isArray(savedHosts) || !device || typeof device !== "object") {
 return { host: null, fingerprintMatch: false };
 }
@@ -4685,34 +4744,19 @@ const relayHostId =
 typeof device.relayHostId === "string" ? device.relayHostId.trim().toLowerCase() : "";
 const deviceId = typeof device.deviceId === "string" ? device.deviceId.trim() : "";
 const matched =
-savedHosts.find(
-(h) =>
+savedHosts.find((h) => {
+if (currentUserId && h.accountUserId && h.accountUserId !== currentUserId) return false;
+return (
 (deviceId && h.accountDeviceId === deviceId) ||
-(relayHostId && typeof h.hostId === "string" && h.hostId.toLowerCase() === relayHostId),
-) || null;
+(relayHostId && typeof h.hostId === "string" && h.hostId.toLowerCase() === relayHostId)
+);
+}) || null;
 const deviceFp =
 typeof device.shareFingerprint === "string" ? device.shareFingerprint.trim() : "";
 const savedFp =
 matched && typeof matched.shareFingerprint === "string" ? matched.shareFingerprint.trim() : "";
-const fingerprintMatch = Boolean(matched && deviceFp && savedFp && deviceFp === savedFp);
+const fingerprintMatch = Boolean(matched && (!deviceFp || (savedFp && deviceFp === savedFp)));
 return { host: matched, fingerprintMatch };
-}
-function defaultPairSleep(ms, signal) {
-return new Promise((resolve, reject) => {
-if (signal?.aborted) {
-reject(createAbortError());
-return;
-}
-const timer = setTimeout(() => {
-signal?.removeEventListener?.("abort", onAbort);
-resolve();
-}, ms);
-const onAbort = () => {
-clearTimeout(timer);
-reject(createAbortError());
-};
-signal?.addEventListener?.("abort", onAbort, { once: true });
-});
 }
 function createAbortError() {
 const err = new Error("Aborted");
@@ -4733,84 +4777,71 @@ return await response.json();
 return null;
 }
 }
-function mergeRelayOnlineHostsWithDirectory(
-directoryDevices,
-relayHosts,
-defaultRelayUrl = DEFAULT_RELAY_V2_URL,
-) {
-const baseDevices = Array.isArray(directoryDevices)
-? directoryDevices.map((d) => ({ ...d }))
-: [];
-if (!Array.isArray(relayHosts)) {
-return baseDevices;
+function buildAccountPairRelayWsUrl(relayUrl, hostId) {
+const parsed = new URL(relayUrl.trim());
+parsed.protocol = parsed.protocol === "http:" ? "ws:" : "wss:";
+const basePath = parsed.pathname.replace(/\/+$/, "");
+parsed.pathname = `${basePath}/v2/connect/${encodeURIComponent(hostId)}`;
+parsed.search = "";
+parsed.hash = "";
+return parsed.toString();
 }
-const normalizedDefaultRelay = resolveRelayV2BaseUrl(defaultRelayUrl);
-const matchedIndices = new Set();
-for (const host of relayHosts) {
-if (!host || typeof host !== "object") continue;
-const hostId = typeof host.hostId === "string" ? host.hostId.trim() : "";
-if (!PAIR_RELAY_HOST_ID_RE.test(hostId)) continue;
-const hostDeviceId = typeof host.deviceId === "string" ? host.deviceId.trim() : "";
-const relayUrl =
-typeof host.primaryRelayUrl === "string" && host.primaryRelayUrl.trim()
-? host.primaryRelayUrl.trim().replace(/\/+$/, "")
-: normalizedDefaultRelay;
-const supportsAccountPair = Boolean(host.supportsAccountPair);
-const connectedAt = Number(host.connectedAt) || 0;
-const matchIdx = baseDevices.findIndex((dev, idx) => {
-if (matchedIndices.has(idx)) return false;
-if (hostDeviceId && dev.deviceId === hostDeviceId) return true;
-return (
-typeof dev.relayHostId === "string" &&
-dev.relayHostId.trim().toLowerCase() === hostId.toLowerCase()
+function mapHostPairError(code, message, status = 0) {
+if (code === "rejected") {
+return makeAccountError(
+message || "Same-account auto-connect is disabled",
+"PAIR_REJECTED",
+403,
 );
-});
-if (matchIdx >= 0) {
-matchedIndices.add(matchIdx);
-const existing = baseDevices[matchIdx];
-baseDevices[matchIdx] = {
-...existing,
-name: (typeof host.name === "string" && host.name.trim()) || existing.name,
-platform: (typeof host.platform === "string" && host.platform.trim()) || existing.platform,
-appVersion:
-(typeof host.appVersion === "string" && host.appVersion.trim()) || existing.appVersion,
-relayHostId: hostId,
-relayUrl,
-supportsAccountPair,
-shareable: typeof host.shareable === "boolean" ? host.shareable : existing.shareable,
-shareFingerprint:
-(typeof host.shareFingerprint === "string" && host.shareFingerprint.trim()) ||
-existing.shareFingerprint,
-reachability: "global",
-online: true,
-lastSeenAt: Math.max(Number(existing.lastSeenAt) || 0, connectedAt),
+}
+if (code === "signed_out" || code === "account_mismatch" || code === "device_mismatch") {
+return makeAccountError(message || "Account verification failed", "PAIR_REJECTED", 403);
+}
+if (code === "invalid_ticket" || code === "replay") {
+return makeAccountError(message || "Connect ticket rejected", "TICKET_INVALID", status || 401);
+}
+if (code === "share_unavailable") {
+return makeAccountError(
+message || "Remote access is unavailable on host",
+"HOST_UNREACHABLE",
+503,
+);
+}
+return makeAccountError(message || "Direct connect handshake failed", "PAIR_FAILED", status);
+}
+function normalizeDirectoryDevice(raw) {
+if (!raw || typeof raw !== "object") return null;
+const deviceId = typeof raw.deviceId === "string" ? raw.deviceId.trim() : "";
+if (!deviceId) return null;
+const relayHostId = typeof raw.relayHostId === "string" ? raw.relayHostId.trim() : "";
+const relayUrl = typeof raw.relayUrl === "string" ? raw.relayUrl.trim().replace(/\/+$/, "") : "";
+const relayPin = typeof raw.relayPin === "string" ? raw.relayPin.trim() : "";
+const directOrigin =
+typeof raw.directOrigin === "string" ? raw.directOrigin.trim().replace(/\/+$/, "") : "";
+const hostPublicKey = typeof raw.hostPublicKey === "string" ? raw.hostPublicKey.trim() : "";
+return {
+deviceId,
+name: typeof raw.name === "string" && raw.name.trim() ? raw.name.trim() : deviceId,
+platform:
+typeof raw.platform === "string" && raw.platform.trim() ? raw.platform.trim() : "unknown",
+appVersion: typeof raw.appVersion === "string" ? raw.appVersion.trim() : "",
+relayHostId: relayHostId || null,
+relayUrl: relayUrl || null,
+relayPin: relayPin || null,
+directOrigin: directOrigin || null,
+hostPublicKey: hostPublicKey || null,
+shareable: raw.shareable !== false,
+shareFingerprint: typeof raw.shareFingerprint === "string" ? raw.shareFingerprint.trim() : "",
+reachability: typeof raw.reachability === "string" ? raw.reachability.trim() : null,
+lastSeenAt: Number(raw.lastSeenAt) || 0,
 };
-} else {
-const synthDeviceId = hostDeviceId || hostId;
-baseDevices.push({
-deviceId: synthDeviceId,
-name: (typeof host.name === "string" && host.name.trim()) || hostId.slice(0, 12),
-platform: (typeof host.platform === "string" && host.platform.trim()) || "unknown",
-appVersion: (typeof host.appVersion === "string" && host.appVersion.trim()) || "",
-relayHostId: hostId,
-relayUrl,
-supportsAccountPair,
-shareable: host.shareable !== false,
-shareFingerprint:
-(typeof host.shareFingerprint === "string" && host.shareFingerprint.trim()) || "",
-reachability: "global",
-online: true,
-lastSeenAt: connectedAt || Date.now(),
-});
-}
-}
-return baseDevices;
 }
 class AccountPairClient {
 constructor(options = {}) {
 this.baseUrl = resolveAccountApiBaseUrl(options.baseUrl);
 this.relayBaseUrl = resolveRelayV2BaseUrl(options.relayBaseUrl);
 this._fetch = options.fetchImpl || ((input, init) => globalThis.fetch(input, init));
+this._wsFactory = options.webSocketFactory || ((url) => new globalThis.WebSocket(url));
 this._storage =
 options.storage !== undefined
 ? options.storage
@@ -4818,13 +4849,10 @@ options.storage !== undefined
 ? localStorage
 : null;
 this._now = options.now || (() => Date.now());
-this._sleep = options.sleep || defaultPairSleep;
 this._clientMeta = options.clientMeta || detectWebShellClientMeta();
 this._session = loadAccountSession(this._storage);
 this._sessionEpoch = 0;
 this._refreshPromise = null;
-this._relayTokenPromise = null;
-this._relayTokenEpoch = -1;
 }
 getSession() {
 if (!this._session) {
@@ -5054,341 +5082,283 @@ if (updated) this._session = updated;
 }
 return res.data;
 }
-async ensureRelayToken({ forceRefresh = false, signal } = {}) {
-const current = this.getSession();
-if (!current) return null;
-if (!forceRefresh && current.relayToken) {
-return current.relayToken;
-}
-const epoch = this._sessionEpoch;
-if (this._relayTokenPromise && this._relayTokenEpoch === epoch) {
-return this._relayTokenPromise;
-}
-const promise = (async () => {
-try {
-const res = await this.fetchAuthorizedJson("/v1/relay-token", {
-method: "POST",
-signal,
-});
-if (this._sessionEpoch !== epoch) return null;
-const token =
-res.ok && typeof res.data?.relayToken === "string" ? res.data.relayToken.trim() : "";
-if (!token) return current.relayToken || null;
-const latest = this.getSession();
-if (latest && this._sessionEpoch === epoch) {
-const updated = saveAccountSession({ ...latest, relayToken: token }, this._storage);
-if (updated) this._session = updated;
-}
-return this._sessionEpoch === epoch ? token : null;
-} catch (err) {
-if (err?.name === "AbortError" || err?.code === "ABORTED") throw err;
-return this._sessionEpoch === epoch ? current.relayToken || null : null;
-}
-})().finally(() => {
-if (this._relayTokenPromise === promise) {
-this._relayTokenPromise = null;
-this._relayTokenEpoch = -1;
-}
-});
-this._relayTokenPromise = promise;
-this._relayTokenEpoch = epoch;
-return promise;
-}
-async _fetchRelayJson(relayBaseUrl, path, { method = "GET", body, signal } = {}) {
-const base = resolveRelayV2BaseUrl(relayBaseUrl || this.relayBaseUrl);
-if (!isAllowedRelayBaseUrl(base, this.relayBaseUrl)) return null;
-let token = this.getSession()?.relayToken || null;
-if (!token) {
-token = await this.ensureRelayToken({ signal });
-if (!token) return null;
-}
-const send = async (bearer) => {
-const headers = { authorization: `Bearer ${bearer}` };
-let payload;
-if (body !== undefined) {
-headers["content-type"] = "application/json";
-payload = JSON.stringify(body);
-}
-if (signal?.aborted) {
-throw createAbortError();
-}
-const timeoutController = new AbortController();
-let timedOut = false;
-const onExternalAbort = () => timeoutController.abort();
-signal?.addEventListener?.("abort", onExternalAbort, { once: true });
-const timer = setTimeout(() => {
-timedOut = true;
-timeoutController.abort();
-}, RELAY_HTTP_TIMEOUT_MS);
-if (typeof timer?.unref === "function") timer.unref();
-try {
-const res = await this._fetch(`${base}${path}`, {
-method,
-headers,
-body: payload,
-signal: timeoutController.signal,
-});
-const data = await safeReadAccountJson(res);
-return { status: res.status, ok: res.ok, data };
-} catch (err) {
-if (timedOut && !signal?.aborted) {
-return null;
-}
-if (signal?.aborted) {
-throw err?.name === "AbortError" ? err : createAbortError();
-}
-throw err;
-} finally {
-clearTimeout(timer);
-signal?.removeEventListener?.("abort", onExternalAbort);
-}
-};
-let res = await send(token);
-if (!res) return null;
-if (res.status === 401) {
-const refreshed = await this.ensureRelayToken({ forceRefresh: true, signal });
-if (!refreshed || refreshed === token) return res;
-token = refreshed;
-res = await send(token);
-}
-return res;
-}
-async fetchRelayOnlineHosts({ signal } = {}) {
-try {
-const res = await this._fetchRelayJson(this.relayBaseUrl, "/v2/account/hosts", {
-method: "GET",
-signal,
-});
-if (!res || !res.ok || !Array.isArray(res.data?.hosts)) {
-return null;
-}
-return res.data.hosts;
-} catch {
-return null;
-}
-}
 async listDevices({ signal } = {}) {
-const [dirOutcome, relayOutcome] = await Promise.allSettled([
-this.fetchAuthorizedJson("/v1/devices", { method: "GET", signal }),
-this.fetchRelayOnlineHosts({ signal }),
-]);
-const relayHosts = relayOutcome.status === "fulfilled" ? relayOutcome.value : null;
-if (dirOutcome.status === "rejected") {
-const err = dirOutcome.reason;
-if (
-err?.code === "SESSION_EXPIRED" ||
-err?.code === "ACCOUNT_DISABLED" ||
-err?.code === "NOT_SIGNED_IN"
-) {
-throw err;
-}
-if (relayHosts !== null) {
-return {
-serverTime: this._now(),
-devices: mergeRelayOnlineHostsWithDirectory([], relayHosts, this.relayBaseUrl),
-};
-}
-throw err;
-}
-const res = dirOutcome.value;
+const res = await this.fetchAuthorizedJson("/v1/devices", { method: "GET", signal });
 if (!res.ok || !Array.isArray(res.data?.devices)) {
-if (relayHosts !== null) {
-return {
-serverTime: this._now(),
-devices: mergeRelayOnlineHostsWithDirectory([], relayHosts, this.relayBaseUrl),
-};
-}
 throw makeAccountError(
 res.data?.error || `Failed to load devices (${res.status})`,
 res.data?.error || "DEVICES_FAILED",
 res.status,
 );
 }
+const devices = res.data.devices.map(normalizeDirectoryDevice).filter(Boolean);
 return {
 serverTime: Number(res.data.serverTime) || this._now(),
-devices: mergeRelayOnlineHostsWithDirectory(res.data.devices, relayHosts, this.relayBaseUrl),
+devices,
 };
 }
-async _tryPairViaRelay1RTT(device, { signal, onPhase } = {}) {
-const hostId = typeof device?.relayHostId === "string" ? device.relayHostId.trim() : "";
-if (!PAIR_RELAY_HOST_ID_RE.test(hostId) || !device?.supportsAccountPair) {
-return null;
-}
-const fromDeviceId = this.getDeviceId();
-const { privateKey, publicKeyBase64Url } = await generateEphemeralPairKeyPair();
-const reqBytes = getPairCrypto().getRandomValues(new Uint8Array(12));
-const requestId = `rpair_${bytesToBase64Url(reqBytes)}`;
-const relayBase =
-typeof device.relayUrl === "string" && device.relayUrl.trim()
-? device.relayUrl.trim()
-: this.relayBaseUrl;
-onPhase?.("requesting");
-let res;
-try {
-res = await this._fetchRelayJson(
-relayBase,
-`/v2/account/pair/${encodeURIComponent(hostId)}`,
+async requestConnectTicket(deviceId, { signal } = {}) {
+const res = await this.fetchAuthorizedJson(
+`/v1/devices/${encodeURIComponent(deviceId)}/connect-ticket`,
 {
 method: "POST",
 body: {
-requestId,
-fromDeviceId,
-fromName: this._clientMeta.clientName,
-fromPlatform: this._clientMeta.platform,
-fromPublicKey: publicKeyBase64Url,
+clientDeviceId: this.getDeviceId(),
+clientName: this._clientMeta.clientName,
+clientPlatform: this._clientMeta.platform,
 },
 signal,
 },
 );
-} catch (err) {
-if (err?.name === "AbortError" || err?.code === "ABORTED") throw err;
-return null;
-}
-if (!res) return null;
-if (res.status === 403 && (res.data?.code === "rejected" || res.data?.code === "suppressed")) {
-throw makeAccountError(res.data?.error || "Pairing rejected", "PAIR_REJECTED", 403);
-}
-if (!res.ok || !res.data?.ok || !res.data?.toPublicKey || !res.data?.bToACiphertext) {
-return null;
-}
-const reportedToDeviceId =
-typeof res.data.toDeviceId === "string" ? res.data.toDeviceId.trim() : "";
-const expectStrictDeviceId = Boolean(device.deviceId && device.deviceId !== hostId);
-if (expectStrictDeviceId && reportedToDeviceId && reportedToDeviceId !== device.deviceId) {
+if (!res.ok || typeof res.data?.ticket !== "string" || !res.data.ticket) {
 throw makeAccountError(
-"Pairing response deviceId does not match target device",
-"DEVICE_ID_MISMATCH",
-409,
+res.data?.error || `Failed to issue connect ticket (${res.status})`,
+res.data?.error || "CONNECT_TICKET_FAILED",
+res.status,
 );
 }
-const toDeviceId = expectStrictDeviceId
-? device.deviceId
-: reportedToDeviceId || device.deviceId;
-onPhase?.("decrypting");
-const { sasCode, keyBtoA } = await derivePairSessionKeys({
-ownPrivateKey: privateKey,
-peerPublicKeyBase64Url: res.data.toPublicKey,
-requestId,
-fromDeviceId,
-toDeviceId,
-});
-const payload = await decryptPeerShareEnvelope(keyBtoA, res.data.bToACiphertext, {
-requestId,
-fromDeviceId,
-toDeviceId,
-direction: "b2a",
-});
-return { requestId, sasCode, payload };
+return res.data;
 }
-async pairAndGetRelayProfile(
+async _knockViaRelayV2(relayUrl, hostId, helloPayload, { signal, timeoutMs }) {
+const wsUrl = buildAccountPairRelayWsUrl(relayUrl, hostId);
+const frameBytes = encodeAccountPairHelloFrame(helloPayload);
+return new Promise((resolve, reject) => {
+if (signal?.aborted) {
+reject(createAbortError());
+return;
+}
+let ws;
+try {
+ws = this._wsFactory(wsUrl);
+} catch (err) {
+reject(
+makeAccountError(
+err instanceof Error ? err.message : "Unable to connect to relay",
+"HOST_UNREACHABLE",
+),
+);
+return;
+}
+try {
+ws.binaryType = "arraybuffer";
+} catch {
+}
+let settled = false;
+let sentHello = false;
+const cleanup = () => {
+clearTimeout(timer);
+signal?.removeEventListener?.("abort", onAbort);
+ws.removeEventListener?.("message", onMessage);
+ws.removeEventListener?.("error", onError);
+ws.removeEventListener?.("close", onClose);
+};
+const closeQuietly = () => {
+try {
+if (ws.readyState === 0 || ws.readyState === 1) ws.close(1000, "done");
+} catch {
+}
+};
+const finishResolve = (value) => {
+if (settled) return;
+settled = true;
+cleanup();
+closeQuietly();
+resolve(value);
+};
+const finishReject = (err) => {
+if (settled) return;
+settled = true;
+cleanup();
+closeQuietly();
+reject(err);
+};
+const onAbort = () => finishReject(createAbortError());
+signal?.addEventListener?.("abort", onAbort, { once: true });
+const timer = setTimeout(() => {
+finishReject(makeAccountError("Timed out connecting to computer", "HOST_UNREACHABLE"));
+}, timeoutMs);
+if (typeof timer?.unref === "function") timer.unref();
+const onMessage = async (event) => {
+if (settled) return;
+const payload = event?.data ?? event;
+if (typeof payload === "string") {
+let msg;
+try {
+msg = JSON.parse(payload);
+} catch {
+return;
+}
+if (msg?.type === "paired" && !sentHello) {
+sentHello = true;
+try {
+ws.send(frameBytes);
+} catch {
+finishReject(
+makeAccountError("Failed to send direct-connect handshake", "HOST_UNREACHABLE"),
+);
+}
+}
+return;
+}
+let bytes;
+try {
+if (payload instanceof ArrayBuffer) {
+bytes = new Uint8Array(payload);
+} else if (ArrayBuffer.isView(payload)) {
+bytes = new Uint8Array(payload.buffer, payload.byteOffset, payload.byteLength);
+} else if (typeof Blob !== "undefined" && payload instanceof Blob) {
+bytes = new Uint8Array(await payload.arrayBuffer());
+} else {
+return;
+}
+const decoded = decodeAccountPairReplyFrame(bytes);
+if (decoded.type === PACKET_ACCOUNT_PAIR_OK) {
+finishResolve(decoded.data);
+} else {
+finishReject(mapHostPairError(decoded.data?.code, decoded.data?.error));
+}
+} catch {
+finishReject(makeAccountError("Malformed direct-connect response", "PAIR_FAILED"));
+}
+};
+const onError = () => {
+finishReject(makeAccountError("Unable to reach computer via relay", "HOST_UNREACHABLE"));
+};
+const onClose = (event) => {
+if (settled) return;
+const code = typeof event?.code === "number" ? event.code : 1006;
+finishReject(
+makeAccountError(
+`Computer is unreachable (close ${code})`,
+"HOST_UNREACHABLE",
+code === 4404 ? 404 : 0,
+),
+);
+};
+ws.addEventListener("message", onMessage);
+ws.addEventListener("error", onError);
+ws.addEventListener("close", onClose);
+});
+}
+async _knockViaDirectHttp(directOrigin, helloPayload, { signal, timeoutMs }) {
+if (signal?.aborted) throw createAbortError();
+const base = directOrigin.trim().replace(/\/+$/, "");
+const timeoutController = new AbortController();
+let timedOut = false;
+const onAbort = () => timeoutController.abort();
+signal?.addEventListener?.("abort", onAbort, { once: true });
+const timer = setTimeout(() => {
+timedOut = true;
+timeoutController.abort();
+}, timeoutMs);
+if (typeof timer?.unref === "function") timer.unref();
+try {
+const res = await this._fetch(`${base}/api/account-connect-pair`, {
+method: "POST",
+headers: { "content-type": "application/json" },
+body: JSON.stringify(helloPayload),
+signal: timeoutController.signal,
+});
+const data = await safeReadAccountJson(res);
+if (res.ok && data?.ok === true) {
+return data;
+}
+throw mapHostPairError(data?.code, data?.error, res.status);
+} catch (err) {
+if (err?.code && err.code !== "ABORTED") throw err;
+if (signal?.aborted && !timedOut) throw createAbortError();
+throw makeAccountError("Unable to reach computer over direct origin", "HOST_UNREACHABLE");
+} finally {
+clearTimeout(timer);
+signal?.removeEventListener?.("abort", onAbort);
+}
+}
+async connectDeviceDirect(
 device,
-{
-signal,
-pollIntervalMs = PAIR_DEFAULT_POLL_INTERVAL_MS,
-timeoutMs = PAIR_DEFAULT_TIMEOUT_MS,
-onPhase,
-} = {},
+{ signal, timeoutMs = DIRECT_CONNECT_TIMEOUT_MS, onPhase } = {},
 ) {
 if (!device?.deviceId) {
 throw makeAccountError("Invalid target device", "INVALID_DEVICE");
 }
-const fastResult = await this._tryPairViaRelay1RTT(device, { signal, onPhase });
-if (fastResult) {
-return fastResult;
+const hostPublicKey =
+typeof device.hostPublicKey === "string" ? device.hostPublicKey.trim() : "";
+if (!ED25519_PUBKEY_RE.test(hostPublicKey)) {
+throw makeAccountError(
+"Target computer does not advertise a hostPublicKey yet",
+"HOST_KEY_MISSING",
+);
 }
+const relayHostId = typeof device.relayHostId === "string" ? device.relayHostId.trim() : "";
+const hasValidRelayHostId = PAIR_RELAY_HOST_ID_RE.test(relayHostId);
+const hasDeviceRelayUrl = isHttpUrl(device.relayUrl);
+const directOrigin = isHttpUrl(device.directOrigin) ? device.directOrigin.trim() : "";
+const useRelay =
+hasValidRelayHostId && (hasDeviceRelayUrl || (!directOrigin && isHttpUrl(this.relayBaseUrl)));
+const relayUrl = hasDeviceRelayUrl ? device.relayUrl.trim() : this.relayBaseUrl;
+if (!useRelay && !directOrigin) {
+throw makeAccountError("Target computer has no reachable endpoint", "HOST_UNREACHABLE");
+}
+onPhase?.("ticket");
+const { ticket } = await this.requestConnectTicket(device.deviceId, { signal });
 const fromDeviceId = this.getDeviceId();
-const { privateKey, publicKeyBase64Url } = await generateEphemeralPairKeyPair();
-onPhase?.("requesting");
-const createRes = await this.fetchAuthorizedJson("/v1/devices/pair-requests", {
-method: "POST",
-body: {
+const { privateKey, publicKeyBase64Url: clientPubKey } = await generateEphemeralPairKeyPair();
+const reqBytes = getPairCrypto().getRandomValues(new Uint8Array(12));
+const requestId = `ac_${bytesToBase64Url(reqBytes)}`;
+const helloPayload = {
+v: 1,
+requestId,
+ticket,
 fromDeviceId,
-fromName: this._clientMeta.clientName,
-fromPlatform: this._clientMeta.platform,
-toDeviceId: device.deviceId,
-initiatorPubKey: publicKeyBase64Url,
-},
-signal,
-});
-if (!createRes.ok || !createRes.data?.id) {
-throw makeAccountError(
-createRes.data?.error || `Pairing request failed (${createRes.status})`,
-createRes.data?.error || "PAIR_CREATE_FAILED",
-createRes.status,
-);
-}
-const requestId = createRes.data.id;
-const deadline = Math.min(
-this._now() + timeoutMs,
-Number(createRes.data.expiresAt) || this._now() + timeoutMs,
-);
-const reqPath = `/v1/devices/pair-requests/${encodeURIComponent(requestId)}`;
-const cancelOnServer = () => {
-void this.fetchAuthorizedJson(`${reqPath}/reject`, {
-method: "POST",
-body: { deviceId: fromDeviceId },
-}).catch(() => {});
+clientPubKey,
+clientName: this._clientMeta.clientName,
+clientPlatform: this._clientMeta.platform,
 };
-try {
-let current = createRes.data;
-while (current.status === "pending" || current.status === "verifying") {
-onPhase?.(current.status);
-if (this._now() >= deadline) {
-cancelOnServer();
-throw makeAccountError("Pairing timed out waiting for computer", "PAIR_TIMEOUT");
+onPhase?.("knocking");
+const reply = useRelay
+? await this._knockViaRelayV2(relayUrl, relayHostId, helloPayload, { signal, timeoutMs })
+: await this._knockViaDirectHttp(directOrigin, helloPayload, { signal, timeoutMs });
+onPhase?.("verifying");
+if (
+!reply ||
+reply.v !== 1 ||
+reply.ok !== true ||
+reply.requestId !== requestId ||
+reply.toDeviceId !== device.deviceId ||
+typeof reply.serverPubKey !== "string" ||
+typeof reply.ciphertext !== "string" ||
+typeof reply.hostSignature !== "string"
+) {
+throw makeAccountError("Incomplete direct-connect response", "PAIR_FAILED");
 }
-await this._sleep(pollIntervalMs, signal);
-const pollRes = await this.fetchAuthorizedJson(reqPath, { method: "GET", signal });
-if (!pollRes.ok || !pollRes.data?.status) {
-if (pollRes.status === 404 || pollRes.status === 410) {
-throw makeAccountError("Pairing request expired", "PAIR_EXPIRED", pollRes.status);
-}
-continue;
-}
-current = pollRes.data;
-}
-if (current.status !== "approved") {
+const validSig = await verifyHostConnectSignature(hostPublicKey, reply.hostSignature, {
+requestId,
+toDeviceId: device.deviceId,
+fromDeviceId,
+clientPubKey,
+serverPubKey: reply.serverPubKey,
+ciphertext: reply.ciphertext,
+});
+if (!validSig) {
 throw makeAccountError(
-`Pairing ${current.status}`,
-current.status === "rejected" ? "PAIR_REJECTED" : "PAIR_EXPIRED",
+"Host identity signature verification failed",
+"HOST_SIGNATURE_INVALID",
 );
-}
-if (!current.responderPubKey || !current.responderCiphertext) {
-throw makeAccountError("Incomplete pairing response from computer", "PAIR_INVALID");
 }
 onPhase?.("decrypting");
 const { sasCode, keyBtoA } = await derivePairSessionKeys({
 ownPrivateKey: privateKey,
-peerPublicKeyBase64Url: current.responderPubKey,
+peerPublicKeyBase64Url: reply.serverPubKey,
 requestId,
 fromDeviceId,
 toDeviceId: device.deviceId,
 });
-const payload = await decryptPeerShareEnvelope(keyBtoA, current.responderCiphertext, {
+const payload = await decryptPeerShareEnvelope(keyBtoA, reply.ciphertext, {
 requestId,
 fromDeviceId,
 toDeviceId: device.deviceId,
 direction: "b2a",
 });
-onPhase?.("finalizing");
-try {
-await this.fetchAuthorizedJson(`${reqPath}/finalize`, {
-method: "POST",
-body: {
-deviceId: fromDeviceId,
-initiatorShareUnavailable: true,
-},
-signal,
-});
-} catch {
-}
 return { requestId, sasCode, payload };
-} catch (err) {
-if (err?.name === "AbortError" || err?.code === "ABORTED") {
-cancelOnServer();
-}
-throw err;
-}
 }
 }
 const STORAGE_KEY = "codexhost.relayV2.hosts.v1";
@@ -5620,18 +5590,20 @@ acctDevicesTitle: "账号下的电脑",
 acctRefreshAria: "刷新账号电脑",
 acctSignOutBtn: "退出",
 acctLoadingDevices: "正在加载账号下的电脑…",
-acctEmptyDevices: "当前账号下暂无在线或近期活跃的电脑，请在电脑端登录 CodexHost 账号。",
+acctEmptyDevices: "当前账号下暂无已绑定电脑，请在电脑端登录 CodexHost 账号。",
 acctBadgeRelay: "远程中继",
-acctBadgeLan: "仅局域网",
+acctBadgeLan: "局域网直连",
 acctBadgeOffline: "离线",
 acctConnectBtn: "直连",
-acctPairing: "安全配对中…",
+acctPairing: "正在连接…",
 acctLanOnlyNotice:
-"「{name}」仅启用局域网访问，未开启远程中继。请在电脑端「设置 → 连接设备」开启远程中继，或在同一局域网下直接访问其局域网地址。",
-acctOfflineNotice: "「{name}」当前离线，请确认电脑已开机且 CodexHost 正在运行后刷新重试。",
-acctPairDenied: "配对请求已被取消或拒绝，请重试。",
-acctPairTimeout: "等待「{name}」响应超时，请确认该电脑在线后重试。",
-acctPairFailed: "安全配对失败，请稍后重试或改用扫码连接。",
+"「{name}」尚未上报可用连接入口，请确认电脑端 CodexHost 已开启远程中继或局域网访问。",
+acctOfflineNotice: "「{name}」当前无法连接，请确认电脑已开机且 CodexHost 正在运行后点击重试。",
+acctPairDenied: "「{name}」已关闭同账号自动直连，请在电脑端开启或改用扫码连接。",
+acctHostKeyMissing: "「{name}」尚未升级支持同账号免扫码直连，请升级电脑端后重试。",
+acctSigInvalid: "「{name}」主机身份签名校验失败，已拦截本次连接。",
+acctPairTimeout: "「{name}」当前无法连接，请确认电脑已开机且 CodexHost 正在运行后重试。",
+acctPairFailed: "「{name}」直连失败，请重试或改用扫码连接。",
 acctLoginDenied: "登录已取消或授权被拒绝。",
 acctLoginExpired: "登录配对码已过期，请重新发起登录。",
 acctLoginFailed: "无法连接账号服务，请检查网络后重试。",
@@ -5814,19 +5786,23 @@ acctRefreshAria: "Refresh account computers",
 acctSignOutBtn: "Sign out",
 acctLoadingDevices: "Loading account computers…",
 acctEmptyDevices:
-"No active computers found under this account yet. Sign in to CodexHost on your computer first.",
+"No computers bound to this account yet. Sign in to CodexHost on your computer first.",
 acctBadgeRelay: "Relay",
-acctBadgeLan: "LAN only",
+acctBadgeLan: "Direct LAN",
 acctBadgeOffline: "Offline",
 acctConnectBtn: "Connect",
-acctPairing: "Pairing…",
+acctPairing: "Connecting…",
 acctLanOnlyNotice:
-'"{name}" is only reachable on LAN without Remote Relay enabled. Enable Remote Relay in Settings → Connect devices on that computer, or open its LAN address directly.',
+'"{name}" has no reachable connect endpoint yet. Enable Remote Relay or LAN access in CodexHost on that computer.',
 acctOfflineNotice:
-'"{name}" is currently offline. Confirm the computer is awake with CodexHost running, then refresh.',
-acctPairDenied: "Pairing request was rejected or cancelled.",
-acctPairTimeout: 'Timed out waiting for "{name}" to respond. Confirm it is online and retry.',
-acctPairFailed: "Encrypted pairing failed. Retry or pair with a QR code / link instead.",
+'Unable to connect to "{name}". Confirm the computer is awake with CodexHost running, then tap to retry.',
+acctPairDenied: 'Same-account auto-connect is disabled on "{name}".',
+acctHostKeyMissing:
+'"{name}" does not support direct account connect yet. Update CodexHost on that computer and retry.',
+acctSigInvalid: 'Host identity verification failed for "{name}". Connection blocked.',
+acctPairTimeout:
+'Unable to connect to "{name}". Confirm the computer is awake with CodexHost running, then retry.',
+acctPairFailed: 'Direct connect failed for "{name}". Retry or pair with a QR code / link.',
 acctLoginDenied: "Sign-in was cancelled or denied.",
 acctLoginExpired: "Verification code expired. Start sign-in again.",
 acctLoginFailed: "Unable to reach the account service. Check your network and retry.",
@@ -7095,11 +7071,27 @@ typeof cleanIncoming.accountDeviceId === "string" && cleanIncoming.accountDevice
 : typeof existing?.accountDeviceId === "string" && existing.accountDeviceId.trim()
 ? existing.accountDeviceId.trim()
 : "";
+const accountUserId =
+typeof cleanIncoming.accountUserId === "string" && cleanIncoming.accountUserId.trim()
+? cleanIncoming.accountUserId.trim()
+: typeof existing?.accountUserId === "string" && existing.accountUserId.trim()
+? existing.accountUserId.trim()
+: "";
 const shareFingerprint =
 typeof cleanIncoming.shareFingerprint === "string" && cleanIncoming.shareFingerprint.trim()
 ? cleanIncoming.shareFingerprint.trim()
 : typeof existing?.shareFingerprint === "string" && existing.shareFingerprint.trim()
 ? existing.shareFingerprint.trim()
+: "";
+const credentialSource =
+cleanIncoming.credentialSource === "manual"
+? ""
+: existing
+? existing.credentialSource === "account"
+? "account"
+: ""
+: cleanIncoming.credentialSource === "account"
+? "account"
 : "";
 const entry = {
 ...(existing && typeof existing === "object" ? stripTransientProfileFields(existing) : {}),
@@ -7114,8 +7106,14 @@ lastAppVersion: cleanIncoming.lastAppVersion ?? existing?.lastAppVersion ?? "",
 ...(trustDomain ? { trustDomain } : {}),
 ...(platform ? { platform } : {}),
 ...(accountDeviceId ? { accountDeviceId } : {}),
+...(accountUserId ? { accountUserId } : {}),
 ...(shareFingerprint ? { shareFingerprint } : {}),
 };
+if (credentialSource === "account") {
+entry.credentialSource = "account";
+} else {
+delete entry.credentialSource;
+}
 delete entry.preserveExistingCustomLabel;
 delete entry.clearFallbackKeys;
 if (fallbackKeys.length > 0) {
@@ -7193,6 +7191,7 @@ return upsertHost({
 ...candidate,
 label: rawLabel,
 customLabel: hasNonDefaultIncomingLabel,
+credentialSource: "manual",
 });
 }
 if (existing && existing.key === candidate.key && !cleanNativeAttemptId) {
@@ -7211,6 +7210,7 @@ label: nextLabel,
 customLabel: nextCustomLabel,
 preserveExistingCustomLabel: keepCustom,
 lastConnectedAt: existing.lastConnectedAt ?? null,
+credentialSource: "manual",
 });
 }
 const preserveExistingCustomLabel = Boolean(existing?.customLabel) && !explicitUserLabel;
@@ -13408,6 +13408,7 @@ this.render();
 this.accountDevicesLoading = false;
 if (err?.code === "SESSION_EXPIRED" || err?.code === "ACCOUNT_DISABLED") {
 this._cancelAccountPairing();
+this._clearAccountCachedCredentials();
 this.accountDevices = [];
 this.accountDevicesLoadedOnce = false;
 this.accountNotice = { tone: "warn", text: t("acctSessionExpired") };
@@ -13417,9 +13418,35 @@ this.accountDevicesError = t("acctLoadFailed");
 this.render();
 }
 }
+_clearAccountCachedCredentials() {
+this._directCredsCache?.clear?.();
+const hosts = loadSavedHosts();
+let changed = false;
+const kept = [];
+for (const h of hosts) {
+if (h.credentialSource === "account") {
+changed = true;
+continue;
+}
+if (h.accountDeviceId || h.accountUserId || h.shareFingerprint) {
+const copy = { ...h };
+delete copy.accountDeviceId;
+delete copy.accountUserId;
+delete copy.shareFingerprint;
+kept.push(copy);
+changed = true;
+} else {
+kept.push(h);
+}
+}
+if (changed) {
+saveHosts(kept);
+}
+}
 async _signOutAccount() {
 this._cancelAccountPairing();
 this._cancelAccountLogin();
+this._clearAccountCachedCredentials();
 this.accountDevices = [];
 this.accountDevicesLoadedOnce = false;
 this.accountDevicesLoading = false;
@@ -13433,15 +13460,7 @@ const dev = this.accountDevices.find((d) => d.deviceId === deviceId);
 if (!dev) return;
 if (this.pairingDeviceId === dev.deviceId) return;
 const kind = classifyAccountDevice(dev);
-if (kind === "offline") {
-this.accountNotice = {
-tone: "info",
-text: t("acctOfflineNotice", { name: dev.name || dev.deviceId }),
-};
-this.render();
-return;
-}
-if (kind !== "relay") {
+if (kind === "unavailable") {
 this.accountNotice = {
 tone: "warn",
 text: t("acctLanOnlyNotice", { name: dev.name || dev.deviceId }),
@@ -13449,13 +13468,29 @@ text: t("acctLanOnlyNotice", { name: dev.name || dev.deviceId }),
 this.render();
 return;
 }
+const currentUserId = this.accountClient.getSession()?.user?.id || "";
 const { host: savedMatch, fingerprintMatch } = findMatchingSavedHostForDevice(
 loadSavedHosts(),
 dev,
+currentUserId,
 );
 if (savedMatch && fingerprintMatch) {
 this.accountNotice = null;
 this.connect(savedMatch);
+return;
+}
+const cachedDirect = this._directCredsCache?.get?.(dev.deviceId);
+if (
+kind === "direct" &&
+cachedDirect &&
+cachedDirect.userId === currentUserId &&
+(!dev.shareFingerprint || cachedDirect.shareFingerprint === dev.shareFingerprint)
+) {
+this.accountNotice = null;
+const targetOrigin = cachedDirect.origin.replace(/\/+$/, "");
+if (typeof window !== "undefined" && window.location) {
+window.location.href = `${targetOrigin}/#token=${encodeURIComponent(cachedDirect.token)}`;
+}
 return;
 }
 this._cancelAccountPairing();
@@ -13465,23 +13500,17 @@ this.pairingDeviceId = dev.deviceId;
 this.accountNotice = null;
 this.render();
 try {
-const { payload } = await this.accountClient.pairAndGetRelayProfile(dev, {
+const { payload } = await this.accountClient.connectDeviceDirect(dev, {
 signal: abortCtrl.signal,
 });
 if (this._pairingAbort !== abortCtrl) return;
 this._pairingAbort = null;
 this.pairingDeviceId = "";
-if (!payload.relayV2) {
-this.accountNotice = {
-tone: "warn",
-text: t("acctLanOnlyNotice", { name: payload.name || dev.name || dev.deviceId }),
-};
-this.render();
-return;
-}
+if (payload.relayV2) {
 const relayUrl = payload.relayV2.relayUrl;
 const trustDomain =
-payload.relayV2.trustDomain || (isOfficialRelayUrl(relayUrl) ? "official" : "self-hosted");
+payload.relayV2.trustDomain ||
+(isOfficialRelayUrl(relayUrl) ? "official" : "self-hosted");
 const saved = upsertHost({
 relayUrl,
 hostId: payload.relayV2.hostId,
@@ -13490,12 +13519,27 @@ pin: payload.relayV2.pin || "",
 label: payload.name || dev.name || "",
 platform: normalizeRemotePlatform(dev.platform),
 trustDomain,
+credentialSource: "account",
 accountDeviceId: dev.deviceId,
+accountUserId: currentUserId,
 shareFingerprint: dev.shareFingerprint || "",
 lastAppVersion: dev.appVersion || "",
 clearFallbackKeys: true,
 });
 this.connect(saved);
+return;
+}
+if (!this._directCredsCache) this._directCredsCache = new Map();
+this._directCredsCache.set(dev.deviceId, {
+userId: currentUserId,
+origin: payload.origin,
+token: payload.token,
+shareFingerprint: dev.shareFingerprint || "",
+});
+const targetOrigin = payload.origin.replace(/\/+$/, "");
+if (typeof window !== "undefined" && window.location) {
+window.location.href = `${targetOrigin}/#token=${encodeURIComponent(payload.token)}`;
+}
 } catch (err) {
 if (this._pairingAbort !== abortCtrl) return;
 this._pairingAbort = null;
@@ -13504,19 +13548,26 @@ if (err?.name === "AbortError" || err?.code === "ABORTED") {
 this.render();
 return;
 }
+const devName = dev.name || dev.deviceId;
 if (err?.code === "SESSION_EXPIRED" || err?.code === "ACCOUNT_DISABLED") {
+this._clearAccountCachedCredentials();
 this.accountDevices = [];
 this.accountDevicesLoadedOnce = false;
 this.accountNotice = { tone: "warn", text: t("acctSessionExpired") };
 } else if (err?.code === "PAIR_REJECTED") {
-this.accountNotice = { tone: "warn", text: t("acctPairDenied") };
-} else if (err?.code === "PAIR_TIMEOUT" || err?.code === "PAIR_EXPIRED") {
-this.accountNotice = {
-tone: "warn",
-text: t("acctPairTimeout", { name: dev.name || dev.deviceId }),
-};
+this.accountNotice = { tone: "warn", text: t("acctPairDenied", { name: devName }) };
+} else if (err?.code === "HOST_KEY_MISSING") {
+this.accountNotice = { tone: "warn", text: t("acctHostKeyMissing", { name: devName }) };
+} else if (err?.code === "HOST_SIGNATURE_INVALID") {
+this.accountNotice = { tone: "error", text: t("acctSigInvalid", { name: devName }) };
+} else if (
+err?.code === "HOST_UNREACHABLE" ||
+err?.code === "PAIR_TIMEOUT" ||
+err?.code === "PAIR_EXPIRED"
+) {
+this.accountNotice = { tone: "warn", text: t("acctOfflineNotice", { name: devName }) };
 } else {
-this.accountNotice = { tone: "error", text: t("acctPairFailed") };
+this.accountNotice = { tone: "error", text: t("acctPairFailed", { name: devName }) };
 }
 this.render();
 }
@@ -13627,17 +13678,18 @@ platform === "mac"
 ? t("acctPlatformLinux")
 : t("acctPlatformOther");
 const isPairing = this.pairingDeviceId === dev.deviceId;
-const isOnline = Boolean(dev.online);
-const { fingerprintMatch } = findMatchingSavedHostForDevice(savedHosts, dev);
-const statusText =
+const currentUserId = this.accountClient.getSession()?.user?.id || "";
+const { fingerprintMatch } = findMatchingSavedHostForDevice(savedHosts, dev, currentUserId);
+const routeLabel =
 kind === "relay"
-? t("acctBadgeRelay")
-: kind === "lan-only"
+? dev.relayUrl && !isOfficialRelayUrl(dev.relayUrl)
+? `${t("selfHostedBadge")} · ${formatRelayHost(dev.relayUrl)}`
+: t("acctBadgeRelay")
+: kind === "direct"
 ? t("acctBadgeLan")
-: dev.lastSeenAt
-? formatRelativeTime(dev.lastSeenAt)
-: t("acctBadgeOffline");
-const metaParts = [platformLabel, statusText].filter(Boolean);
+: "";
+const metaParts = [platformLabel, routeLabel].filter(Boolean);
+const connectable = kind === "relay" || kind === "direct";
 const actionHtml = isPairing
 ? `
 <span class="acct-pairing-pill">
@@ -13646,14 +13698,13 @@ const actionHtml = isPairing
 </span>
 <button type="button" class="acct-cancel-pair" data-action="acct-cancel-pair" aria-label="${escapeAttr(t("btnCancel"))}">${CLOSE_SM_SVG}</button>
 `
-: kind === "relay"
+: connectable
 ? `<span class="acct-row-arrow${fingerprintMatch ? " is-cached" : ""}" aria-hidden="true">${ARROW_RIGHT_SVG}</span>`
 : "";
 return `
-<div class="acct-dev-row acct-dev-row--${kind}${isPairing ? " is-pairing" : ""}" role="listitem" tabindex="0" data-acct-device="${escapeAttr(dev.deviceId)}">
+<div class="acct-dev-row acct-dev-row--${connectable ? "relay" : "lan-only"}${isPairing ? " is-pairing" : ""}" role="listitem" tabindex="0" data-acct-device="${escapeAttr(dev.deviceId)}">
 <span class="acct-dev-os-wrap">
 <span class="acct-dev-os" aria-hidden="true">${osIconSvg(platform)}</span>
-<span class="acct-presence-dot acct-presence-dot--${isOnline ? "online" : "offline"}" aria-hidden="true"></span>
 </span>
 <span class="acct-dev-main">
 <span class="acct-dev-name">${escapeHtml(dev.name || dev.deviceId)}</span>
@@ -13671,16 +13722,14 @@ const avatarHtml = user.avatarUrl
 ? `<img class="acct-avatar-img" src="${escapeAttr(user.avatarUrl)}" alt="" referrerpolicy="no-referrer" />`
 : `<span class="acct-avatar-fallback" aria-hidden="true">${escapeHtml(initial)}</span>`;
 const noticeHtml = this._renderAccountNotice();
-const onlineDevices = this.accountDevices.filter((d) => Boolean(d.online));
-const offlineDevices = this.accountDevices.filter((d) => !d.online);
+const accountDevices = this.accountDevices;
 const localOnlyHosts = hosts.filter(
 (host) =>
-!this.accountDevices.some((dev) =>
-Boolean(findMatchingSavedHostForDevice([host], dev).host),
+!accountDevices.some((dev) =>
+Boolean(findMatchingSavedHostForDevice([host], dev, user.id).host),
 ),
 );
-const hasAnyComputer =
-onlineDevices.length > 0 || offlineDevices.length > 0 || localOnlyHosts.length > 0;
+const hasAnyComputer = accountDevices.length > 0 || localOnlyHosts.length > 0;
 const accountBarHtml = `
 <section class="ob-glass ob-account-bar" aria-label="${escapeAttr(t("acctDevicesTitle"))}">
 <div class="acct-user">
@@ -13742,13 +13791,13 @@ ${addBtn}
 `;
 };
 const sections = [];
-if (onlineDevices.length > 0) {
+if (accountDevices.length > 0) {
 sections.push(`
 <div class="ob-section">
-${renderSectionHeader(t("obSectionOnline"), onlineDevices.length)}
+${renderSectionHeader(t("acctDevicesTitle"), accountDevices.length)}
 <section class="ob-glass ob-group-card">
 <div class="acct-dev-list" role="list">
-${onlineDevices.map((dev) => this._renderAccountDeviceRow(dev, hosts)).join("")}
+${accountDevices.map((dev) => this._renderAccountDeviceRow(dev, hosts)).join("")}
 </div>
 </section>
 </div>
@@ -13850,18 +13899,6 @@ ${renderSectionHeader(t("obSectionLocal"), localOnlyHosts.length)}
 <div class="acct-dev-list" role="list">${localRows}</div>
 </section>
 ${clearAllHtml ? `<div class="ob-section-foot">${clearAllHtml}</div>` : ""}
-</div>
-`);
-}
-if (offlineDevices.length > 0) {
-sections.push(`
-<div class="ob-section">
-${renderSectionHeader(t("obSectionOffline"), offlineDevices.length)}
-<section class="ob-glass ob-group-card">
-<div class="acct-dev-list" role="list">
-${offlineDevices.map((dev) => this._renderAccountDeviceRow(dev, hosts)).join("")}
-</div>
-</section>
 </div>
 `);
 }

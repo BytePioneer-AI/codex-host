@@ -52,8 +52,11 @@ import { IMMUTABLE_CACHE, sendAsset as send, sendShellIndex } from "./static-res
 import { registerAccessTokenRpc } from "./access-token-rpc.ts";
 import {
   createPeerPairingBridgeOptions,
+  createRelayAccountOptions,
+  createRelayDirectoryEntryGetters,
   createWebAccountServices,
   registerAccountAndSyncRpc,
+  tryServeAccountConnectPair,
 } from "./account-rpc.ts";
 import {
   autostartState,
@@ -1161,6 +1164,7 @@ const server = createWebServer((request, response) => {
         return;
       }
     }
+    if (await tryServeAccountConnectPair(pathname, request, response, accountServices)) return;
     let requestAuth: RequestAuth | undefined;
     if (auth !== undefined) {
       const admission = await auth.gate(request, response, pathname);
@@ -1601,16 +1605,17 @@ const accountServices = createWebAccountServices({
   displayDirectory,
   events,
   settings,
+  isOfficialRelayActive: () => relayRef.current?.isOfficialV2Active() === true,
   devicePairing: {
     localDeviceId: localPeerNodeId,
     getLocalName: () => localComputerNameStore.get().localHostname,
     platform: process.platform,
     appVersion: SERVER_VERSION,
-    getRelayHostId: () => (cachedRelayHostId ??= relayIdentity(data).id),
-    getPrimaryRelayUrl: () =>
-      relayRef.current?.state.status === "connected" && relayRef.current.state.protocol === "v2"
-        ? relayRef.current.state.relayUrl
-        : undefined,
+    ...createRelayDirectoryEntryGetters(
+      () => relayRef.current,
+      () => (cachedRelayHostId ??= relayIdentity(data).id),
+      async () => (await readNetworkAccess()).networkUrls,
+    ),
     onRelayProfileUpdated: (profile) => relayRef.current?.updateAccountProfile(profile),
     resolveSelfShare: () => resolveSelfShare(),
     ...createPeerPairingBridgeOptions(peerManager, events, REMOTE_PEERS_CHANGED_EVENT),
@@ -1622,12 +1627,7 @@ const relay = new RemoteRelay(data, accessTokens !== undefined, server, trust, u
   appVersion: SERVER_VERSION,
   peerId: localPeerNodeId,
   accessTokens,
-  getRelayToken: () => accountServices.accountClient.currentRelayToken(),
-  accountPresence: accountServices.devicePairing?.relayPresenceHooks(),
-  onStateChanged: () => {
-    events.emit(WEB_RELAY_STATE_CHANGED_EVENT);
-    accountServices.devicePairing?.notifyLocalStateChanged();
-  },
+  ...createRelayAccountOptions(accountServices, () => events.emit(WEB_RELAY_STATE_CHANGED_EVENT)),
 });
 relayRef.current = relay;
 accountServices.accountClient.onRelayTokenChange((token) => relay.refreshRelayAuth(token));

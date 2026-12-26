@@ -35,10 +35,10 @@ enum L10n {
         static var emptySignedInDescription: String { L10n.string("host_list.empty_signed_in.description") }
         static var addComputer: String { L10n.string("host_list.add_computer") }
         static var addComputerManualFallback: String { L10n.string("host_list.add_computer_manual_fallback") }
-        static var sectionOnlineComputers: String { L10n.string("host_list.section.online") }
+        static var sectionAccountComputers: String { L10n.string("host_list.section.account") }
         static var sectionLocalComputers: String { L10n.string("host_list.section.local") }
-        static var sectionOfflineComputers: String { L10n.string("host_list.section.offline") }
         static var notifications: String { L10n.string("host_list.notifications") }
+        static var moreActions: String { L10n.string("host_list.more_actions") }
         static var renameTitle: String { L10n.string("host_list.rename.title") }
         static var renamePlaceholder: String { L10n.string("host_list.rename.placeholder") }
         static var deleteFallbackName: String { L10n.string("host_list.delete.fallback_name") }
@@ -233,30 +233,42 @@ enum L10n {
         static var signOutConfirmTitle: String { L10n.string("account.sign_out.confirm_title") }
         static var signOutConfirmMessage: String { L10n.string("account.sign_out.confirm_message") }
         static var loadingDevices: String { L10n.string("account.devices.loading") }
-        static var statusOnline: String { L10n.string("account.devices.status_online") }
-        static var statusOffline: String { L10n.string("account.devices.status_offline") }
         static var reachabilityRelay: String { L10n.string("account.devices.reachability_relay") }
         static var reachabilityLan: String { L10n.string("account.devices.reachability_lan") }
         static var badgePaired: String { L10n.string("account.devices.badge_paired") }
         static var badgeRemoteOff: String { L10n.string("account.devices.badge_remote_off") }
+        static var badgeUpdateRequired: String { L10n.string("account.devices.badge_update_required") }
+        static var badgeNoEndpoint: String { L10n.string("account.devices.badge_no_endpoint") }
         static var pairingEstablishing: String { L10n.string("account.pairing.establishing") }
         static var notShareableTitle: String { L10n.string("account.not_shareable.title") }
+        static var unavailableTitle: String { L10n.string("account.unavailable.title") }
         static var errorLoginExpired: String { L10n.string("account.error.login_expired") }
         static var errorLoginDenied: String { L10n.string("account.error.login_denied") }
         static var errorInvalidResponse: String { L10n.string("account.error.invalid_response") }
         static var errorSessionExpired: String { L10n.string("account.error.session_expired") }
         static var errorNetwork: String { L10n.string("account.error.network") }
         static var errorPairRejected: String { L10n.string("account.error.pair_rejected") }
-        static var errorPairTimeout: String { L10n.string("account.error.pair_timeout") }
         static var errorPairFailed: String { L10n.string("account.error.pair_failed") }
         static var errorPairCrypto: String { L10n.string("account.error.pair_crypto") }
 
-        static func lastActive(_ relativeTime: String) -> String {
-            L10n.format("account.devices.last_active", relativeTime)
-        }
-
         static func notShareableMessage(name: String) -> String {
             L10n.format("account.not_shareable.message", name)
+        }
+
+        static func errorHostUnreachable(name: String) -> String {
+            L10n.format("account.error.host_unreachable", name)
+        }
+
+        static func errorHostSignatureInvalid(name: String) -> String {
+            L10n.format("account.error.host_signature_invalid", name)
+        }
+
+        static func errorHostKeyMissing(name: String) -> String {
+            L10n.format("account.error.host_key_missing", name)
+        }
+
+        static func errorMissingEndpoint(name: String) -> String {
+            L10n.format("account.error.missing_endpoint", name)
         }
     }
 

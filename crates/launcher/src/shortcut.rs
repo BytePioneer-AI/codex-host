@@ -747,9 +747,10 @@ pub(crate) fn leave_npm_platform_working_directory() {
 
 #[cfg(target_os = "windows")]
 fn install_shortcuts() -> Result<Vec<PathBuf>, Box<dyn Error>> {
-    // current_exe is absolute on Windows. canonicalize adds a verbatim prefix
-    // that WScript.Shell rejects when setting TargetPath.
-    let executable = env::current_exe()?;
+    // current_exe is absolute on Windows, and canonicalize or a verbatim
+    // parent launch can add a `\\?\` prefix that WScript.Shell rejects when
+    // setting TargetPath.
+    let executable = codexhost_platform::node_entrypoint_path(&env::current_exe()?);
     let install_root = executable
         .parent()
         .and_then(Path::parent)

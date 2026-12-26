@@ -22,6 +22,7 @@ import {
   findAnnotationRevealTarget,
   findMessageRevealTarget,
 } from "../src/client/chat/virtual-rows.ts";
+import { messageIdOfNode } from "../src/client/chat/chat-row-visibility.ts";
 import {
   readSideChatVisibleTurn,
   scrollSideChatToTurn,
@@ -504,6 +505,49 @@ describe("virtual-rows semantic projection", () => {
       rowKey: '["group","g1"]',
       turnToExpand: { turn: 1, answerStep: 2 },
       groupKeyToExpand: "g1",
+    });
+  });
+
+  it("recognizes ui-card nodes in messageIdOfNode and findMessageRevealTarget", () => {
+    const uiCardNode = {
+      key: "card-node-1",
+      kind: "ui-card",
+      id: "ui-card:card-abc",
+      target: "chat",
+      anchorSeq: 20,
+      location: { kind: "unresolved" },
+      visibility: "visible",
+      data: {
+        cardId: "card-abc",
+        fallbackText: "",
+        time: 2000,
+      },
+    } as unknown as ChatNode;
+
+    expect(messageIdOfNode(uiCardNode)).toBe("ui-card:card-abc");
+
+    const nodes = new Map<string, ChatNode>([
+      ["u1", userNode("u1", "msg-u1", 1, "Compare options", 10)],
+      ["card-node-1", uiCardNode],
+    ]);
+    const entries: RenderEntry[] = [
+      { kind: "node", key: "u1" as NodeKey },
+      { kind: "node", key: "card-node-1" as NodeKey },
+    ];
+    const nodeStore = makeNodeStore(nodes);
+
+    expect(
+      findMessageRevealTarget({
+        entries,
+        groupedView: undefined,
+        nodeStore,
+        messageId: "ui-card:card-abc",
+        query: "",
+        snippet: "",
+      }),
+    ).toEqual({
+      rowKey: '["node","card-node-1",null]',
+      turnToExpand: undefined,
     });
   });
 });

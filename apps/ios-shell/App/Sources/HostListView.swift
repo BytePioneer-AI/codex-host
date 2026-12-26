@@ -2,13 +2,21 @@ import CodexHostCore
 import SwiftUI
 
 struct HostListView: View {
+    private struct UnavailableAlertItem: Identifiable {
+        let id = UUID()
+        let name: String
+        let reason: AccountDeviceUnavailableReason
+    }
+
     @ObservedObject var appState: AppState
 
     @State private var hostToRename: HostProfile?
     @State private var renameDraft = ""
     @State private var hostToDelete: HostProfile?
+    @State private var isDeletingHost = false
     @State private var deleteFailed = false
-    @State private var notShareableDeviceName: String?
+    @State private var unavailableAlert: UnavailableAlertItem?
+    @State private var lastFailedDevice: MergedAccountDevice?
 
     var body: some View {
         NavigationStack {
@@ -40,6 +48,8 @@ struct HostListView: View {
                 .task(id: appState.accountManager.isSignedIn) {
                     if appState.accountManager.isSignedIn {
                         await appState.refreshAccountDevices()
+                    } else {
+                        lastFailedDevice = nil
                     }
                 }
                 .alert(L10n.HostList.renameTitle, isPresented: Binding(
@@ -62,44 +72,49 @@ struct HostListView: View {
                 } message: {
                     Text(L10n.HostList.deleteFailedMessage)
                 }
-                .alert(L10n.Account.notShareableTitle, isPresented: Binding(
-                    get: { notShareableDeviceName != nil },
-                    set: { if !$0 { notShareableDeviceName = nil } }
-                )) {
-                    Button(L10n.Common.ok, role: .cancel) {
-                        notShareableDeviceName = nil
-                    }
-                } message: {
-                    Text(L10n.Account.notShareableMessage(name: notShareableDeviceName ?? ""))
-                }
-                .confirmationDialog(
-                    L10n.HostList.deleteConfirmTitle(
-                        name: hostToDelete?.name ?? L10n.HostList.deleteFallbackName
-                    ),
+                .alert(
+                    unavailableAlertTitle(for: unavailableAlert?.reason),
                     isPresented: Binding(
-                        get: { hostToDelete != nil },
-                        set: { if !$0 { hostToDelete = nil } }
-                    ),
-                    titleVisibility: .visible
+                        get: { unavailableAlert != nil },
+                        set: { if !$0 { unavailableAlert = nil } }
+                    )
                 ) {
-                    Button(L10n.HostList.deleteConfirmAction, role: .destructive) {
-                        if let target = hostToDelete {
-                            Task {
-                                do {
-                                    try await appState.deleteHost(id: target.id)
-                                } catch {
-                                    deleteFailed = true
-                                }
-                            }
-                        }
-                        hostToDelete = nil
+                    Button(L10n.HostList.addComputerManualFallback) {
+                        unavailableAlert = nil
+                        appState.presentPairNewHost()
                     }
-                    Button(L10n.Common.cancel, role: .cancel) {
-                        hostToDelete = nil
+                    Button(L10n.Common.ok, role: .cancel) {
+                        unavailableAlert = nil
                     }
                 } message: {
-                    Text(L10n.HostList.deleteConfirmMessage)
+                    Text(unavailableAlertMessage(for: unavailableAlert))
                 }
+        }
+        .alert(
+            L10n.HostList.deleteConfirmTitle(
+                name: hostToDelete?.name ?? L10n.HostList.deleteFallbackName
+            ),
+            isPresented: Binding(
+                get: { hostToDelete != nil },
+                set: { if !$0 { hostToDelete = nil } }
+            ),
+            presenting: hostToDelete
+        ) { target in
+            Button(L10n.HostList.deleteConfirmAction, role: .destructive) {
+                guard !isDeletingHost else { return }
+                isDeletingHost = true
+                Task {
+                    defer { isDeletingHost = false }
+                    do {
+                        try await appState.deleteHost(id: target.id)
+                    } catch {
+                        deleteFailed = true
+                    }
+                }
+            }
+            Button(L10n.Common.cancel, role: .cancel) {}
+        } message: { _ in
+            Text(L10n.HostList.deleteConfirmMessage)
         }
     }
 
@@ -136,13 +151,25 @@ struct HostListView: View {
                     HStack(alignment: .top, spacing: 10) {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .foregroundStyle(.orange)
-                        Text(errorMessage)
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(errorMessage)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                            if appState.accountManager.pairingError != nil,
+                               let retryDevice = lastFailedDevice {
+                                Button(L10n.Common.retry) {
+                                    handleAccountDeviceTap(retryDevice)
+                                }
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(OnboardingStyle.accent)
+                                .buttonStyle(.plain)
+                            }
+                        }
                         Spacer(minLength: 4)
                         Button {
                             appState.accountManager.pairingError = nil
                             appState.accountManager.devicesError = nil
+                            lastFailedDevice = nil
                         } label: {
                             Image(systemName: "xmark.circle.fill")
                                 .foregroundStyle(.tertiary)
@@ -165,9 +192,9 @@ struct HostListView: View {
                 }
             }
 
-            if !catalog.onlineDevices.isEmpty {
-                Section(L10n.HostList.sectionOnlineComputers) {
-                    ForEach(catalog.onlineDevices) { item in
+            if !catalog.accountDevices.isEmpty {
+                Section(L10n.HostList.sectionAccountComputers) {
+                    ForEach(catalog.accountDevices) { item in
                         accountDeviceRow(item)
                     }
                 }
@@ -177,14 +204,6 @@ struct HostListView: View {
                 Section(L10n.HostList.sectionLocalComputers) {
                     ForEach(catalog.localOnlyHosts) { host in
                         localHostRow(host)
-                    }
-                }
-            }
-
-            if !catalog.offlineDevices.isEmpty {
-                Section(L10n.HostList.sectionOfflineComputers) {
-                    ForEach(catalog.offlineDevices) { item in
-                        accountDeviceRow(item)
                     }
                 }
             }
@@ -218,29 +237,36 @@ struct HostListView: View {
         let isPairingThis = appState.accountManager.pairingDeviceId == item.device.deviceId
         let isAnyPairing = appState.accountManager.pairingDeviceId != nil
 
-        Button {
-            guard !isPairingThis else { return }
-            handleAccountDeviceTap(item)
-        } label: {
-            AccountDeviceRowView(
-                item: item,
-                isPairing: isPairingThis,
-                pairingStatus: isPairingThis ? appState.accountManager.pairingStatusMessage : nil,
-                pairingSasCode: isPairingThis ? appState.accountManager.pairingSasCode : nil,
-                onCancelPairing: isPairingThis ? {
-                    appState.accountManager.cancelActivePairing()
-                } : nil
-            )
+        HStack(alignment: .center, spacing: 8) {
+            Button {
+                guard !isPairingThis else { return }
+                handleAccountDeviceTap(item)
+            } label: {
+                AccountDeviceRowView(
+                    item: item,
+                    isPairing: isPairingThis,
+                    pairingStatus: isPairingThis ? appState.accountManager.pairingStatusMessage : nil,
+                    onCancelPairing: isPairingThis ? {
+                        appState.accountManager.cancelActivePairing()
+                    } : nil
+                )
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .buttonStyle(.plain)
+            .disabled(isAnyPairing && !isPairingThis)
+
+            if let local = item.localProfile, !isPairingThis {
+                hostActionsMenu(for: local)
+            }
         }
-        .buttonStyle(.plain)
-        .disabled((isAnyPairing && !isPairingThis) || item.action == .offlineUnpaired)
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             if let local = item.localProfile {
-                Button(role: .destructive) {
+                Button {
                     hostToDelete = local
                 } label: {
                     Label(L10n.Common.delete, systemImage: "trash")
                 }
+                .tint(.red)
                 Button {
                     beginRename(local)
                 } label: {
@@ -266,18 +292,24 @@ struct HostListView: View {
     }
 
     private func localHostRow(_ host: HostProfile) -> some View {
-        Button {
-            appState.openHost(host.id)
-        } label: {
-            HostRowView(host: host)
+        HStack(alignment: .center, spacing: 8) {
+            Button {
+                appState.openHost(host.id)
+            } label: {
+                HostRowView(host: host)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .buttonStyle(.plain)
+
+            hostActionsMenu(for: host)
         }
-        .buttonStyle(.plain)
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-            Button(role: .destructive) {
+            Button {
                 hostToDelete = host
             } label: {
                 Label(L10n.Common.delete, systemImage: "trash")
             }
+            .tint(.red)
             Button {
                 beginRename(host)
             } label: {
@@ -299,18 +331,62 @@ struct HostListView: View {
         }
     }
 
+    private func hostActionsMenu(for host: HostProfile) -> some View {
+        Menu {
+            Button {
+                beginRename(host)
+            } label: {
+                Label(L10n.Common.rename, systemImage: "pencil")
+            }
+            Button(role: .destructive) {
+                hostToDelete = host
+            } label: {
+                Label(L10n.Common.delete, systemImage: "trash")
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.body)
+                .foregroundStyle(.secondary)
+                .frame(width: 32, height: 32)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel(L10n.HostList.moreActions)
+    }
+
     private func handleAccountDeviceTap(_ item: MergedAccountDevice) {
         switch item.action {
         case .directConnect(let profile):
+            lastFailedDevice = nil
             appState.openHost(profile.id)
-        case .autoPair:
+        case .directKnock:
             Task {
-                _ = await appState.connectAccountDevice(item)
+                let connected = await appState.connectAccountDevice(item)
+                lastFailedDevice = connected ? nil : item
             }
-        case .notShareable:
-            notShareableDeviceName = item.displayName
-        case .offlineUnpaired:
-            break
+        case .unavailable(let reason):
+            unavailableAlert = UnavailableAlertItem(name: item.displayName, reason: reason)
+        }
+    }
+
+    private func unavailableAlertTitle(for reason: AccountDeviceUnavailableReason?) -> String {
+        switch reason {
+        case .remoteAccessDisabled:
+            return L10n.Account.notShareableTitle
+        case .missingHostPublicKey, .missingEndpoint, .none:
+            return L10n.Account.unavailableTitle
+        }
+    }
+
+    private func unavailableAlertMessage(for alert: UnavailableAlertItem?) -> String {
+        guard let alert else { return "" }
+        switch alert.reason {
+        case .remoteAccessDisabled:
+            return L10n.Account.notShareableMessage(name: alert.name)
+        case .missingHostPublicKey:
+            return L10n.Account.errorHostKeyMissing(name: alert.name)
+        case .missingEndpoint:
+            return L10n.Account.errorMissingEndpoint(name: alert.name)
         }
     }
 
@@ -321,65 +397,28 @@ struct HostListView: View {
 }
 
 struct AccountDeviceRowView: View {
-    private static let relativeFormatter: RelativeDateTimeFormatter = {
-        let formatter = RelativeDateTimeFormatter()
-        formatter.locale = .autoupdatingCurrent
-        formatter.unitsStyle = .short
-        formatter.dateTimeStyle = .named
-        return formatter
-    }()
-
     let item: MergedAccountDevice
     let isPairing: Bool
     let pairingStatus: String?
-    let pairingSasCode: String?
     let onCancelPairing: (() -> Void)?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack(alignment: .center, spacing: 8) {
-                Circle()
-                    .fill(item.device.online ? Color.green : Color.secondary.opacity(0.4))
-                    .frame(width: 9, height: 9)
+                Image(systemName: item.device.platformSymbolName)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 18)
 
                 Text(item.displayName)
                     .font(.headline)
-                    .foregroundStyle(item.device.online || item.isPairedLocally ? .primary : .secondary)
+                    .foregroundStyle(.primary)
                     .lineLimit(1)
 
                 Spacer(minLength: 6)
 
-                if item.device.online {
-                    Text(L10n.Account.statusOnline)
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.green)
-                } else if item.device.lastSeenAt > 0 {
-                    Text(L10n.Account.lastActive(
-                        Self.relativeFormatter.localizedString(
-                            for: item.device.lastSeenDate,
-                            relativeTo: Date()
-                        )
-                    ))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                } else {
-                    Text(L10n.Account.statusOffline)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            HStack(spacing: 6) {
-                Label(item.device.platformDisplayName, systemImage: item.device.platformSymbolName)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-
                 if let version = item.device.appVersion?.trimmingCharacters(in: .whitespacesAndNewlines),
                    !version.isEmpty {
-                    Text("·")
-                        .font(.caption)
-                        .foregroundStyle(.tertiary)
                     Text(version.hasPrefix("v") ? version : "v\(version)")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -387,22 +426,23 @@ struct AccountDeviceRowView: View {
             }
 
             HStack(spacing: 6) {
-                if let reachability = item.device.reachability, reachability != .none {
-                    reachabilityBadge(reachability)
-                }
+                Text(item.device.platformDisplayName)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
 
-                if case .directConnect = item.action {
+                endpointBadge
+
+                switch item.action {
+                case .directConnect:
                     statusPill(
                         text: L10n.Account.badgePaired,
                         symbol: "checkmark.shield.fill",
                         tint: OnboardingStyle.accent
                     )
-                } else if case .notShareable = item.action {
-                    statusPill(
-                        text: L10n.Account.badgeRemoteOff,
-                        symbol: "lock.slash",
-                        tint: .orange
-                    )
+                case .directKnock:
+                    EmptyView()
+                case .unavailable(let reason):
+                    unavailablePill(reason)
                 }
             }
 
@@ -413,11 +453,6 @@ struct AccountDeviceRowView: View {
                     Text(pairingStatus ?? L10n.Account.pairingEstablishing)
                         .font(.caption.weight(.medium))
                         .foregroundStyle(OnboardingStyle.accent)
-                    if let sas = pairingSasCode, !sas.isEmpty {
-                        Text(sas)
-                            .font(.caption.monospaced().weight(.semibold))
-                            .foregroundStyle(.secondary)
-                    }
                     Spacer(minLength: 4)
                     if let onCancelPairing {
                         Button(L10n.Common.cancel) {
@@ -435,25 +470,45 @@ struct AccountDeviceRowView: View {
         .contentShape(Rectangle())
     }
 
-    private func reachabilityBadge(_ reachability: DeviceReachability) -> some View {
-        switch reachability {
-        case .global:
-            return statusPill(
+    @ViewBuilder
+    private var endpointBadge: some View {
+        switch item.device.endpointKind {
+        case .relay:
+            statusPill(
                 text: L10n.Account.reachabilityRelay,
                 symbol: "lock.fill",
                 tint: .green
             )
-        case .lan:
-            return statusPill(
+        case .direct:
+            statusPill(
                 text: L10n.Account.reachabilityLan,
                 symbol: "wifi",
                 tint: .blue
             )
-        case .none:
+        case .unavailable:
+            EmptyView()
+        }
+    }
+
+    private func unavailablePill(_ reason: AccountDeviceUnavailableReason) -> some View {
+        switch reason {
+        case .remoteAccessDisabled:
             return statusPill(
-                text: L10n.Account.statusOffline,
+                text: L10n.Account.badgeRemoteOff,
+                symbol: "lock.slash",
+                tint: .orange
+            )
+        case .missingHostPublicKey:
+            return statusPill(
+                text: L10n.Account.badgeUpdateRequired,
+                symbol: "arrow.triangle.2.circlepath",
+                tint: .orange
+            )
+        case .missingEndpoint:
+            return statusPill(
+                text: L10n.Account.badgeNoEndpoint,
                 symbol: "network.slash",
-                tint: .secondary
+                tint: .orange
             )
         }
     }

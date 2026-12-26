@@ -76,7 +76,7 @@ export function installRendererQuestions(
   };
   const schedulePoll = (): void => {
     clearPollTimer();
-    if (disposed) return;
+    if (disposed || window.document?.visibilityState === "hidden") return;
     const delay = pollDelayMs();
     scheduledDelayMs = delay;
     timer = window.setTimeout(() => {
@@ -175,8 +175,11 @@ export function installRendererQuestions(
         { threadId: current.threadId },
         { priority: "background", timeoutMs: 5000 },
       );
-      if (disposed || revision !== startedRevision || !same(current, readContext())) return;
+      if (disposed || revision !== startedRevision) return;
       const question = threadQuestionsResultSchema.parse(raw).questions[0];
+      // An empty poll with no card has nothing to project. Avoid remeasuring the Composer.
+      if (!question && !card) return;
+      if (!same(current, readContext())) return;
       if (!question) {
         if (cardKey) drafts.delete(cardKey);
         clear(false);
@@ -242,7 +245,12 @@ export function installRendererQuestions(
     }
   };
   const onVisibilityOrFocus = (): void => {
-    if (disposed || window.document?.visibilityState === "hidden") return;
+    if (disposed) return;
+    if (window.document?.visibilityState === "hidden") {
+      clearPollTimer();
+      return;
+    }
+    if (timer === null) schedulePoll();
     if (inFlight) {
       pendingRefresh = true;
       return;

@@ -1,19 +1,22 @@
 package ai.bytepioneer.codexhost.android.core
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ComputerListMergerTest {
+    private val validHostPubKey = "o-8lZlcK3LawV-19FMck1mmtUpiNnVLsLEa6LeLwnmg"
+
     @Test
-    fun `merges deduplicates sorts online first and decides direct open vs E2EE re-pair`() {
+    fun `merges all computers without fake online offline buckets and selects direct open vs direct connect`() {
         val relayHostIdMac = "mac1234567890abcdefghijklm"
         val tokenMac = "SecretMacToken123"
         val expectedMacFp = computeShareFingerprint("https://app.chost.dev", tokenMac)
 
-        // Locally paired Mac (originally via QR code without accountDeviceId, matched by relayHostId!)
+        // Locally QR-paired Mac (no accountDeviceId, matched by relayHostId) -> OPEN_DIRECTLY
         val localQrMac = StoredHost(
             profile = HostProfile(
                 id = "profile-mac-1",
@@ -25,7 +28,7 @@ class ComputerListMergerTest {
             token = tokenMac,
         )
 
-        // Locally paired Linux with stale fingerprint -> must trigger PAIR_AND_OPEN
+        // Account-cached Linux whose remote shareFingerprint rotated -> DIRECT_CONNECT_AND_OPEN
         val localStaleLinux = StoredHost(
             profile = HostProfile(
                 id = "profile-linux-1",
@@ -34,12 +37,13 @@ class ComputerListMergerTest {
                 lastOpenedAtMillis = 5_000L,
                 relayV2 = RelayV2Profile("https://ws.chost.dev", "linuxhostid1234567890abcde"),
                 accountDeviceId = "desk_linux",
+                accountUserId = "usr_alice",
                 shareFingerprint = "old_fingerprint_11",
             ),
             token = "OldLinuxToken",
         )
 
-        // Local-only manually added LAN host not on account
+        // Manual LAN host not on account -> OPEN_DIRECTLY
         val localOnlyLan = StoredHost(
             profile = HostProfile(
                 id = "profile-lan-1",
@@ -52,44 +56,50 @@ class ComputerListMergerTest {
 
         val accountDevices = listOf(
             AccountDevice(
-                deviceId = "desk_offline_win",
-                name = "Home Windows",
+                deviceId = "desk_no_entry",
+                name = "No Remote Entry Win",
                 platform = "win32",
-                appVersion = "0.4.9",
-                shareable = true,
-                online = false,
+                appVersion = "0.62.0",
+                hostPublicKey = validHostPubKey,
                 lastSeenAt = 1_766_500_000_000L,
+            ),
+            AccountDevice(
+                deviceId = "desk_no_key",
+                name = "Legacy Mac",
+                platform = "darwin",
+                relayHostId = "legacyhostid1234567890abcd",
+                relayUrl = "https://ws.chost.dev",
+                hostPublicKey = null,
+                lastSeenAt = 1_766_550_000_000L,
             ),
             AccountDevice(
                 deviceId = "desk_mac",
                 name = "MacBook Pro",
                 platform = "darwin",
-                appVersion = "0.5.0",
+                appVersion = "0.62.1",
                 relayHostId = relayHostIdMac,
-                shareable = true,
+                relayUrl = "https://ws.chost.dev",
+                hostPublicKey = validHostPubKey,
                 shareFingerprint = expectedMacFp,
-                reachability = "global",
-                online = true,
                 lastSeenAt = 1_766_600_000_000L,
             ),
             AccountDevice(
                 deviceId = "desk_linux",
                 name = "Linux Server",
                 platform = "linux",
-                appVersion = "0.5.0",
-                shareable = true,
+                appVersion = "0.62.1",
+                relayHostId = "linuxhostid1234567890abcde",
+                relayUrl = "https://ws.chost.dev",
+                hostPublicKey = validHostPubKey,
                 shareFingerprint = "new_fingerprint_22",
-                reachability = "global",
-                online = true,
                 lastSeenAt = 1_766_590_000_000L,
             ),
             AccountDevice(
-                deviceId = "desk_new_unpaired",
-                name = "Brand New Mac",
+                deviceId = "desk_new_lan",
+                name = "Brand New LAN Mac",
                 platform = "darwin",
-                shareable = true,
-                reachability = "lan",
-                online = true,
+                directOrigin = "http://192.168.1.88:4400",
+                hostPublicKey = validHostPubKey,
                 lastSeenAt = 1_766_580_000_000L,
             ),
         )
@@ -97,101 +107,184 @@ class ComputerListMergerTest {
         val merged = ComputerListMerger.merge(
             localHosts = listOf(localQrMac, localStaleLinux, localOnlyLan),
             accountDevices = accountDevices,
+            currentUserId = "usr_alice",
         )
 
-        // 4 account devices + 1 local-only = 5 (no duplicate for Mac or Linux!)
-        assertEquals(5, merged.size)
+        // 5 account devices + 1 local-only = 6 (no duplicate for Mac or Linux!)
+        assertEquals(6, merged.size)
 
-        // Bucket 0: Online account devices first (ordered by lastOpenedAt desc, then lastSeenAt desc)
-        assertEquals("desk_linux", merged[0].accountDevice?.deviceId)
-        assertEquals("profile-linux-1", merged[0].localProfile?.id)
-        assertEquals(ComputerTapAction.PAIR_AND_OPEN, merged[0].action)
+        // Unified sort by lastOpenedAtMillis desc, then lastSeenAtMillis desc (zero online/offline buckets!)
+        assertEquals("profile-lan-1", merged[0].localProfile?.id)
+        assertEquals(ComputerTapAction.OPEN_DIRECTLY, merged[0].action)
 
-        assertEquals("desk_mac", merged[1].accountDevice?.deviceId)
-        assertEquals("profile-mac-1", merged[1].localProfile?.id)
-        assertEquals("My Work Mac", merged[1].displayName)
-        assertEquals(ComputerTapAction.OPEN_DIRECTLY, merged[1].action)
+        assertEquals("desk_linux", merged[1].accountDevice?.deviceId)
+        assertEquals(ComputerTapAction.DIRECT_CONNECT_AND_OPEN, merged[1].action)
 
-        assertEquals("desk_new_unpaired", merged[2].accountDevice?.deviceId)
-        assertNull(merged[2].localProfile)
-        assertEquals(ComputerTapAction.PAIR_AND_OPEN, merged[2].action)
+        assertEquals("desk_mac", merged[2].accountDevice?.deviceId)
+        assertEquals("My Work Mac", merged[2].displayName)
+        assertEquals(ComputerTapAction.OPEN_DIRECTLY, merged[2].action)
 
-        // Bucket 1: Local-only hosts
-        assertNull(merged[3].accountDevice)
-        assertEquals("profile-lan-1", merged[3].localProfile?.id)
-        assertEquals(ComputerTapAction.OPEN_DIRECTLY, merged[3].action)
+        assertEquals("desk_new_lan", merged[3].accountDevice?.deviceId)
+        assertNull(merged[3].localProfile)
+        assertEquals(ComputerTapAction.DIRECT_CONNECT_AND_OPEN, merged[3].action)
 
-        // Bucket 2: Offline account devices last
-        assertEquals("desk_offline_win", merged[4].accountDevice?.deviceId)
-        assertEquals(ComputerTapAction.OFFLINE_UNPAIRED, merged[4].action)
+        assertEquals("desk_no_key", merged[4].accountDevice?.deviceId)
+        assertEquals(ComputerTapAction.HOST_KEY_MISSING, merged[4].action)
+
+        assertEquals("desk_no_entry", merged[5].accountDevice?.deviceId)
+        assertEquals(ComputerTapAction.NO_ENTRY, merged[5].action)
     }
 
     @Test
-    fun `converts PairPeerSharePayload to HostProfile preserving profile id on in-place update`() {
-        val payload = PairPeerSharePayload(
+    fun `preserves self-hosted trustDomain and pin and isolates from official folding`() {
+        val selfPin = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef0123456789_"
+        val selfPayload = PairPeerSharePayload(
             v = 1,
-            origin = "https://app.chost.dev",
-            token = "NewRelayKeyBase64UrlValue1234567890",
-            name = "MacBook Pro M4",
+            origin = "https://relay.self.example",
+            token = "SelfHostedKeyBase64UrlValue1234567890",
+            name = "Self-Hosted Studio",
             relayV2 = PairPeerRelayV2(
-                relayUrl = "wss://ws.chost.dev/",
+                relayUrl = "wss://relay.self.example/",
                 hostId = "abcdefghijklmnopqrstuvwx23",
-                trustDomain = "official",
+                pin = selfPin,
+                trustDomain = "self-hosted",
             ),
         )
 
-        // Fresh pairing creates a new HostProfile with normalized relayUrl and fingerprint.
-        val (freshProfile, freshToken) = payload.toHostProfileAndToken(
+        val (profile, token) = selfPayload.toHostProfileAndToken(
             existingProfile = null,
-            accountDeviceId = "desk_mac_001",
-            shareFingerprint = "fp_server_0001",
+            accountDeviceId = "desk_self_001",
+            accountUserId = "usr_alice",
+            shareFingerprint = "fp_self_0001",
             nowMillis = 123_456L,
         )
-        assertEquals("MacBook Pro M4", freshProfile.name)
-        assertEquals("https://app.chost.dev", freshProfile.origin)
-        assertEquals("NewRelayKeyBase64UrlValue1234567890", freshToken)
-        assertEquals("https://ws.chost.dev", freshProfile.relayV2?.relayUrl)
-        assertEquals("abcdefghijklmnopqrstuvwx23", freshProfile.relayV2?.hostId)
-        assertEquals("desk_mac_001", freshProfile.accountDeviceId)
-        assertEquals("fp_server_0001", freshProfile.shareFingerprint)
-        assertEquals(123_456L, freshProfile.lastOpenedAtMillis)
+        assertEquals("Self-Hosted Studio", profile.name)
+        assertEquals("https://relay.self.example", profile.origin)
+        assertEquals("SelfHostedKeyBase64UrlValue1234567890", token)
+        assertEquals("https://relay.self.example", profile.relayV2?.relayUrl)
+        assertEquals("abcdefghijklmnopqrstuvwx23", profile.relayV2?.hostId)
+        assertEquals(selfPin, profile.relayV2?.pin)
+        assertEquals("self-hosted", profile.relayV2?.trustDomain)
+        assertEquals("desk_self_001", profile.accountDeviceId)
+        assertEquals("usr_alice", profile.accountUserId)
+        assertTrue(profile.isAccountCached)
+        assertFalse(profile.isUnpinnedOfficialRelayV2())
 
-        // Updating an existing profile preserves its ID (WebView isolated storage) & custom name.
-        val existing = HostProfile(
-            id = "stable-webview-profile-id",
-            name = "Custom Studio Name",
+        // Even if origin looks official, trustDomain == "self-hosted" MUST NEVER be treated as official
+        val sneakySelfHosted = RelayV2Profile(
+            relayUrl = "https://ws.chost.dev",
+            hostId = "abcdefghijklmnopqrstuvwx23",
+            pin = null,
+            trustDomain = "self-hosted",
+        )
+        assertFalse(
+            HostProfile.isUnpinnedOfficialRelayV2(
+                Origin.parse("https://app.chost.dev"),
+                sneakySelfHosted,
+            ),
+        )
+
+        // Serialization round-trip preserves trustDomain & accountUserId
+        val restored = StoredHost.deserialize(StoredHost(profile, token).serialize())
+        assertEquals(profile, restored.profile)
+        assertEquals(token, restored.token)
+    }
+
+    @Test
+    fun `clears only account-cached hosts on logout or account switch while preserving manual QR hosts`() {
+        val manualQrRelay = StoredHost(
+            profile = HostProfile(
+                id = "manual-qr-1",
+                name = "Manual QR Mac",
+                origin = "https://app.chost.dev",
+                relayV2 = RelayV2Profile("https://ws.chost.dev", "aaaaaaaaaaaaaaaaaaaaaaaaaa"),
+            ),
+            token = "ManualQrToken",
+        )
+        val manualLan = StoredHost(
+            profile = HostProfile(
+                id = "manual-lan-1",
+                name = "Manual LAN",
+                origin = "http://192.168.1.10:4400",
+            ),
+            token = "ManualLanToken",
+        )
+        val aliceCached = StoredHost(
+            profile = HostProfile(
+                id = "alice-cached-1",
+                name = "Alice Mac",
+                origin = "https://app.chost.dev",
+                relayV2 = RelayV2Profile("https://ws.chost.dev", "bbbbbbbbbbbbbbbbbbbbbbbbbb", trustDomain = "official"),
+                accountDeviceId = "desk_alice_1",
+                accountUserId = "usr_alice",
+            ),
+            token = "AliceCachedToken",
+        )
+        val bobCached = StoredHost(
+            profile = HostProfile(
+                id = "bob-cached-1",
+                name = "Bob Linux",
+                origin = "https://relay.bob.example",
+                relayV2 = RelayV2Profile("https://relay.bob.example", "cccccccccccccccccccccccccc", trustDomain = "self-hosted"),
+                accountDeviceId = "desk_bob_1",
+                accountUserId = "usr_bob",
+            ),
+            token = "BobCachedToken",
+        )
+        val legacyAccountCached = StoredHost(
+            profile = HostProfile(
+                id = "legacy-cached-1",
+                name = "Legacy Synced",
+                origin = "https://app.chost.dev",
+                accountDeviceId = "desk_legacy_1",
+                accountUserId = null,
+            ),
+            token = "LegacyToken",
+        )
+
+        val all = listOf(manualQrRelay, manualLan, aliceCached, bobCached, legacyAccountCached)
+
+        // Sign-out (keepUserId = null) -> clears all account-cached hosts, NEVER manual QR/LAN hosts
+        val onLogout = HostProfile.accountCachedHostIdsToClear(all, keepUserId = null)
+        assertEquals(setOf("alice-cached-1", "bob-cached-1", "legacy-cached-1"), onLogout.toSet())
+        assertFalse("manual-qr-1" in onLogout)
+        assertFalse("manual-lan-1" in onLogout)
+
+        // Account switch to Bob (keepUserId = "usr_bob") -> clears Alice + legacy, keeps Bob + manual hosts
+        val onSwitchToBob = HostProfile.accountCachedHostIdsToClear(all, keepUserId = "usr_bob")
+        assertEquals(setOf("alice-cached-1", "legacy-cached-1"), onSwitchToBob.toSet())
+
+        // findExistingProfileForPairing must NEVER overwrite a manual QR host
+        val payloadMatchingManualQr = PairPeerSharePayload(
+            v = 1,
             origin = "https://app.chost.dev",
-            lastOpenedAtMillis = 99_999L,
-            relayV2 = RelayV2Profile("https://hk-1.n.chost.dev", "abcdefghijklmnopqrstuvwx23", entryPath = "/app/"),
-            accountDeviceId = "desk_mac_001",
-            shareFingerprint = "fp_old_0000",
+            token = "NewToken1234",
+            name = "Manual QR Mac",
+            relayV2 = PairPeerRelayV2("https://ws.chost.dev", "aaaaaaaaaaaaaaaaaaaaaaaaaa", trustDomain = "official"),
         )
-        val matched = ComputerListMerger.findExistingProfileForPairing(
-            localHosts = listOf(StoredHost(existing, "OldToken")),
-            accountDeviceId = "desk_mac_001",
-            payload = payload,
-        )
-        assertEquals("stable-webview-profile-id", matched?.id)
-
-        val (updatedProfile, updatedToken) = payload.toHostProfileAndToken(
-            existingProfile = matched,
-            accountDeviceId = "desk_mac_001",
-            shareFingerprint = null, // Falls back to SHA-256 fingerprint
-        )
-        assertEquals("stable-webview-profile-id", updatedProfile.id)
-        assertEquals("Custom Studio Name", updatedProfile.name)
-        assertEquals(99_999L, updatedProfile.lastOpenedAtMillis)
-        assertEquals("/app/", updatedProfile.relayV2?.entryPath)
-        assertEquals("https://ws.chost.dev", updatedProfile.relayV2?.relayUrl)
-        assertEquals(
-            computeShareFingerprint("https://app.chost.dev", updatedToken),
-            updatedProfile.shareFingerprint,
+        assertNull(
+            ComputerListMerger.findExistingProfileForPairing(
+                localHosts = listOf(manualQrRelay),
+                accountDeviceId = "desk_new_1",
+                accountUserId = "usr_alice",
+                payload = payloadMatchingManualQr,
+            ),
         )
 
-        // Serialization round-trip preserves new optional fields.
-        val restored = StoredHost.deserialize(StoredHost(updatedProfile, updatedToken).serialize())
-        assertEquals(updatedProfile, restored.profile)
-        assertEquals(updatedToken, restored.token)
+        // Updating an existing account-cached profile preserves its profile ID and custom name
+        val existingAlice = ComputerListMerger.findExistingProfileForPairing(
+            localHosts = all,
+            accountDeviceId = "desk_alice_1",
+            accountUserId = "usr_alice",
+            payload = PairPeerSharePayload(
+                v = 1,
+                origin = "https://app.chost.dev",
+                token = "RotatedAliceToken",
+                name = "Alice Mac",
+                relayV2 = PairPeerRelayV2("https://ws.chost.dev", "bbbbbbbbbbbbbbbbbbbbbbbbbb", trustDomain = "official"),
+            ),
+        )
+        assertEquals("alice-cached-1", existingAlice?.id)
     }
 
     @Test
@@ -206,11 +299,13 @@ class ComputerListMergerTest {
         val (profile, token) = lanPayload.toHostProfileAndToken(
             existingProfile = null,
             accountDeviceId = "desk_lan_01",
+            accountUserId = "usr_alice",
         )
         assertEquals("http://192.168.1.50:4400", profile.origin)
         assertEquals("DirectLanToken1234", token)
         assertNull(profile.relayV2)
         assertEquals("desk_lan_01", profile.accountDeviceId)
+        assertEquals("usr_alice", profile.accountUserId)
         assertNotNull(profile.shareFingerprint)
         assertEquals(16, profile.shareFingerprint?.length)
 
@@ -218,5 +313,47 @@ class ComputerListMergerTest {
         assertEquals("Samsung SM-S928U", formatAndroidClientName("Samsung", "Samsung SM-S928U"))
         assertEquals("CodexHost Android", formatAndroidClientName("", "  "))
         assertTrue(AccountUser("u1", "  zhang").badgeInitial == "Z")
+    }
+
+    @Test
+    fun `treats shareable false devices as unavailable and avoids re-knocking stale local cache`() {
+        val disabledDevice = AccountDevice(
+            deviceId = "desk_disabled",
+            name = "Disabled Mac",
+            platform = "darwin",
+            relayHostId = "disabledhost1234567890abcd",
+            relayUrl = "https://ws.chost.dev",
+            hostPublicKey = validHostPubKey,
+            shareable = false,
+            shareFingerprint = "new_fp_disabled",
+            lastSeenAt = 1_766_600_000_000L,
+        )
+        assertFalse(disabledDevice.isDirectConnectReady)
+
+        val uncachedMerged = ComputerListMerger.merge(
+            localHosts = emptyList(),
+            accountDevices = listOf(disabledDevice),
+            currentUserId = "usr_alice",
+        )
+        assertEquals(ComputerTapAction.NO_ENTRY, uncachedMerged.single().action)
+
+        val cachedHost = StoredHost(
+            profile = HostProfile(
+                id = "profile-disabled-1",
+                name = "Disabled Mac",
+                origin = "https://app.chost.dev",
+                relayV2 = RelayV2Profile("https://ws.chost.dev", "disabledhost1234567890abcd"),
+                accountDeviceId = "desk_disabled",
+                accountUserId = "usr_alice",
+                shareFingerprint = "old_fp_disabled",
+            ),
+            token = "ExistingCachedToken",
+        )
+        val cachedMerged = ComputerListMerger.merge(
+            localHosts = listOf(cachedHost),
+            accountDevices = listOf(disabledDevice),
+            currentUserId = "usr_alice",
+        )
+        assertEquals(ComputerTapAction.OPEN_DIRECTLY, cachedMerged.single().action)
     }
 }

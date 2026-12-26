@@ -7,6 +7,7 @@ import {
   realpath,
   rename,
   rm,
+  unlink,
   writeFile,
   type FileHandle,
 } from "node:fs/promises";
@@ -25,6 +26,12 @@ const STATUS_FILE = "status-v1.json";
 const UPDATER_LOG_FILE = "updater.log";
 const TERMINAL_PHASES = new Set(["succeeded", "failed"]);
 const WINDOWS_RENAME_RETRY_DELAYS_MS = [10, 30, 70, 150, 300] as const;
+
+export const OPERATION_ARTIFACT_FILES = {
+  "windows-installer": "update.exe",
+  "macos-dmg": "update.dmg",
+  "linux-archive": "update.tar.gz",
+} as const;
 
 export interface DiscoveredUpdateStatus {
   statusPath: string;
@@ -122,6 +129,7 @@ export async function cleanupTerminalUpdateState(
 ): Promise<void> {
   const now = Math.floor((options.now ?? Date.now()) / 1000);
   const retentionSeconds = options.retentionSeconds ?? 7 * 24 * 60 * 60;
+  const artifacts: { file: string; updatedAt: number }[] = [];
   let entries;
   try {
     entries = await readdir(stateDirectory, { withFileTypes: true });
@@ -135,13 +143,27 @@ export async function cleanupTerminalUpdateState(
     const directory = path.join(stateDirectory, entry.name);
     const statusPath = path.join(directory, STATUS_FILE);
     try {
+      if (!(await regularFile(statusPath))) continue;
       const status = parseUpdateStatus(JSON.parse(await readFile(statusPath, "utf8")));
-      if (TERMINAL_PHASES.has(status.phase) && now - status.updatedAt > retentionSeconds) {
+      if (!TERMINAL_PHASES.has(status.phase)) continue;
+      if (now - status.updatedAt > retentionSeconds) {
         await rm(directory, { recursive: true, force: true });
+        continue;
       }
+      if (status.installation === "npm" || !entry.name.startsWith(`update-${status.version}-`))
+        continue;
+      const file = path.join(directory, OPERATION_ARTIFACT_FILES[status.installation]);
+      if (await regularFile(file)) artifacts.push({ file, updatedAt: status.updatedAt });
     } catch {
       // Preserve malformed state for bounded diagnostics rather than deleting unknown files.
     }
+  }
+
+  // Keep one installer for manual recovery. A failed download may have no package at all.
+  artifacts.sort((a, b) => b.updatedAt - a.updatedAt || a.file.localeCompare(b.file));
+  for (const { file } of artifacts.slice(1)) {
+    // A busy installer can be retried on the next check.
+    await unlink(file).catch(() => undefined);
   }
 }
 

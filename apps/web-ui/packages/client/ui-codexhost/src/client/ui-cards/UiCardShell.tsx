@@ -14,6 +14,7 @@ import {
   StateDot,
   Tag,
   TextShimmer,
+  useRowRunningFocus,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { UiCardStatus } from "@codexhost/shared-contracts";
 import css from "./UiCardShell.module.css";
@@ -90,7 +91,9 @@ export function UiCardShell({
     };
   }, [collapsed]);
 
+  const focus = useRowRunningFocus();
   const isLoading = status === "loading";
+  const loadingShimmer = focus === null ? true : focus.shimmer;
   const isPending = status === "pending";
   const isSubmitted = status === "submitted";
   const isDismissed = status === "dismissed";
@@ -110,7 +113,7 @@ export function UiCardShell({
           <header className={css.headerRow}>
             <div className={css.loadingLead}>
               <StateDot state="ongoing" size={14} />
-              <TextShimmer active className={css.loadingLabel}>
+              <TextShimmer active={loadingShimmer} className={css.loadingLabel}>
                 {title ? `${title} · ${labels.loading}` : labels.loading}
               </TextShimmer>
             </div>
@@ -145,9 +148,9 @@ export function UiCardShell({
           >
             <span className={css.collapsedDot}>
               {isSubmitted ? (
-                <StateDot state="done" appearance="step" size={14} />
+                <StateDot state="done" appearance="step" size={13} />
               ) : (
-                <StateDot state="idle" size={9} />
+                <StateDot state="idle" size={7} />
               )}
             </span>
             <span className={css.collapsedTitle}>{title}</span>
@@ -161,7 +164,7 @@ export function UiCardShell({
             )}
             <span className={css.collapsedAction}>
               <span>{isSubmitted ? labels.expandReview : labels.expandView}</span>
-              <IconChevronDownOutlineRegular size={13} />
+              <IconChevronDownOutlineRegular size={12} className={css.collapsedChevron} />
             </span>
           </button>
         </div>

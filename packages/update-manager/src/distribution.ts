@@ -102,20 +102,83 @@ export function parseDistributionMetadata(value: unknown): DistributionMetadata 
   };
 }
 
-function absoluteEnvironmentPath(environment: NodeJS.ProcessEnv, name: string): string {
-  const value = environment[name];
-  if (!value || !path.isAbsolute(value)) throw new Error(`${name} must be an absolute path`);
+interface BuildInstalledUpdateContextOptions {
+  hostRuntimePath: string;
+  metadata: DistributionMetadata;
+  environment?: NodeJS.ProcessEnv;
+  platform?: NodeJS.Platform;
+  architecture?: string;
+  stateDirectory?: string;
+  nodeExecutable?: string;
+}
+
+const WINDOWS_MAX_PATH = 260;
+
+function isAbsoluteForPlatform(value: string, platform: NodeJS.Platform): boolean {
+  return platform === "win32" ? path.win32.isAbsolute(value) : path.isAbsolute(value);
+}
+
+function usesWindowsPathSemantics(value: string, platform: NodeJS.Platform): boolean {
+  return (
+    platform === "win32" &&
+    (process.platform === "win32" || value.includes("\\") || /^[a-z]:/iu.test(value))
+  );
+}
+
+function normalizePathForPlatform(value: string, platform: NodeJS.Platform): string {
+  if (platform === "win32") {
+    const ordinary = ordinaryWindowsPath(value);
+    if (ordinary.startsWith("\\\\?\\")) {
+      return ordinary;
+    }
+    if (usesWindowsPathSemantics(ordinary, platform)) {
+      return path.win32.normalize(ordinary);
+    }
+  }
   return path.normalize(value);
+}
+
+function dirnameForPlatform(value: string, platform: NodeJS.Platform): string {
+  return usesWindowsPathSemantics(value, platform)
+    ? path.win32.dirname(value)
+    : path.dirname(value);
+}
+
+function joinForPlatform(base: string, platform: NodeJS.Platform, ...segments: string[]): string {
+  if (platform === "win32") {
+    if (base.startsWith("\\\\?\\")) {
+      return `${base.replace(/\\+$/u, "")}\\${segments.join("\\")}`;
+    }
+    if (usesWindowsPathSemantics(base, platform)) {
+      return path.win32.join(base, ...segments);
+    }
+  }
+  return path.join(base, ...segments);
+}
+
+function absoluteEnvironmentPath(
+  environment: NodeJS.ProcessEnv,
+  name: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  const value = environment[name];
+  if (!value || !isAbsoluteForPlatform(value, platform)) {
+    throw new Error(`${name} must be an absolute path`);
+  }
+  return normalizePathForPlatform(value, platform);
 }
 
 function explicitAbsoluteEnvironmentPath(
   environment: NodeJS.ProcessEnv,
   name: string,
+  platform: NodeJS.Platform = process.platform,
 ): string | undefined {
   const value = environment[name];
   if (value === undefined) return undefined;
-  if (!value || !path.isAbsolute(value)) throw new Error(`${name} must be an absolute path`);
-  return path.normalize(value);
+  if (!value || !isAbsoluteForPlatform(value, platform)) {
+    throw new Error(`${name} must be an absolute path`);
+  }
+  return normalizePathForPlatform(value, platform);
 }
 
 function npmPackageLayout(
@@ -265,8 +328,39 @@ async function discoverNpmCliPath(
   });
 }
 
-function ordinaryWindowsPath(value: string): string {
-  return value.replace(/^\\\\\?\\UNC\\/iu, "\\\\").replace(/^\\\\\?\\(?=[a-z]:[\\/])/iu, "");
+export function ordinaryWindowsPath(value: string): string {
+  if (!value.startsWith("\\\\?\\") || value.includes("/")) {
+    return value;
+  }
+  let normalized: string;
+  let relativeBody: string;
+  let minSegments: number;
+  if (/^UNC\\/iu.test(value.slice(4, 8))) {
+    const rest = value.slice(8);
+    normalized = `\\\\${rest}`;
+    relativeBody = rest;
+    minSegments = 2;
+  } else if (/^[a-z]:\\/iu.test(value.slice(4, 7))) {
+    normalized = value.slice(4);
+    relativeBody = value.slice(7);
+    minSegments = 0;
+  } else {
+    return value;
+  }
+  if (normalized.length >= WINDOWS_MAX_PATH || relativeBody.startsWith("\\")) {
+    return value;
+  }
+  const trimmed = relativeBody.endsWith("\\") ? relativeBody.slice(0, -1) : relativeBody;
+  const segments = trimmed.length === 0 ? [] : trimmed.split("\\");
+  if (segments.length < minSegments) {
+    return value;
+  }
+  for (const segment of segments) {
+    if (segment.length === 0 || segment.endsWith(".") || segment.endsWith(" ")) {
+      return value;
+    }
+  }
+  return normalized;
 }
 
 async function canonicalWindowsNpmPackageRoot(root: string): Promise<string> {
@@ -295,18 +389,22 @@ export async function resolveNpmRuntimePaths(
   const explicitNodePath = explicitAbsoluteEnvironmentPath(
     environment,
     UPDATE_RUNTIME_ENV.npmNodePath,
+    platform,
   );
   const explicitNpmCliPath = explicitAbsoluteEnvironmentPath(
     environment,
     UPDATE_RUNTIME_ENV.npmCliPath,
+    platform,
   );
   const explicitLauncherPath = explicitAbsoluteEnvironmentPath(
     environment,
     UPDATE_RUNTIME_ENV.npmLauncherPath,
+    platform,
   );
   const explicitPackageRoot = explicitAbsoluteEnvironmentPath(
     environment,
     UPDATE_RUNTIME_ENV.npmPackageRoot,
+    platform,
   );
   const windows = platform === "win32" && process.platform === "win32";
   const ordinaryPackageRoot = windows ? ordinaryWindowsPath(resourcesRoot) : resourcesRoot;
@@ -397,8 +495,15 @@ export function defaultUpdateStateDirectory(
 ): string {
   if (platform === "win32") {
     const root = environment.LOCALAPPDATA;
-    if (!root || !path.isAbsolute(root)) throw new Error("LOCALAPPDATA is unavailable");
-    return path.join(root, "codexhost", "updates");
+    if (!root || !isAbsoluteForPlatform(root, platform)) {
+      throw new Error("LOCALAPPDATA is unavailable");
+    }
+    return joinForPlatform(
+      normalizePathForPlatform(root, platform),
+      platform,
+      "codexhost",
+      "updates",
+    );
   }
   const home = environment.HOME;
   if (!home || !path.isAbsolute(home)) throw new Error("HOME is unavailable");
@@ -407,24 +512,17 @@ export function defaultUpdateStateDirectory(
     : path.join(home, ".codexhost", "updates");
 }
 
-export async function resolveInstalledUpdateContext(
-  options: ResolveInstalledUpdateContextOptions,
+export async function buildInstalledUpdateContext(
+  options: BuildInstalledUpdateContextOptions,
 ): Promise<InstalledUpdateContext> {
   const environment = options.environment ?? process.env;
   const platform = options.platform ?? process.platform;
   const architecture = options.architecture ?? process.arch;
-  if (!path.isAbsolute(options.hostRuntimePath)) {
+  if (!isAbsoluteForPlatform(options.hostRuntimePath, platform)) {
     throw new Error("Host Runtime path must be absolute");
   }
-  const hostRuntimePath = path.normalize(options.hostRuntimePath);
-  const runtimeMetadata = await lstat(hostRuntimePath);
-  if (!runtimeMetadata.isFile() || runtimeMetadata.isSymbolicLink()) {
-    throw new Error("Host Runtime must be a regular file");
-  }
-  const appDirectory = path.dirname(hostRuntimePath);
-  const metadata = parseDistributionMetadata(
-    JSON.parse(await readFile(path.join(appDirectory, "codexhost-distribution.json"), "utf8")),
-  );
+  const hostRuntimePath = normalizePathForPlatform(options.hostRuntimePath, platform);
+  const { metadata } = options;
   const target = expectedTarget(platform, architecture);
   if (metadata.target !== target) {
     throw new Error(`installed target ${metadata.target} does not match ${target}`);
@@ -433,19 +531,29 @@ export async function resolveInstalledUpdateContext(
   const launcherExecutable = absoluteEnvironmentPath(
     environment,
     UPDATE_RUNTIME_ENV.launcherExecutable,
+    platform,
   );
   const runtimeDescriptorPath = absoluteEnvironmentPath(
     environment,
     UPDATE_RUNTIME_ENV.runtimeDescriptorPath,
+    platform,
   );
-  const stateDirectory = path.normalize(
+  const stateDirectory = normalizePathForPlatform(
     options.stateDirectory ?? defaultUpdateStateDirectory(platform, environment),
+    platform,
   );
-  const resourcesRoot = path.dirname(appDirectory);
+  const appDirectory = dirnameForPlatform(hostRuntimePath, platform);
+  const resourcesRoot = normalizePathForPlatform(
+    dirnameForPlatform(appDirectory, platform),
+    platform,
+  );
   const installationRoot =
-    platform === "darwin" ? path.dirname(path.dirname(resourcesRoot)) : resourcesRoot;
-  const updaterExecutable = path.join(
+    platform === "darwin"
+      ? dirnameForPlatform(dirnameForPlatform(resourcesRoot, platform), platform)
+      : resourcesRoot;
+  const updaterExecutable = joinForPlatform(
     resourcesRoot,
+    platform,
     "libexec",
     platform === "win32" ? "codexhost-updater.exe" : "codexhost-updater",
   );
@@ -461,7 +569,7 @@ export async function resolveInstalledUpdateContext(
       ? {
           serviceManaged: true,
           restartTarget: "web" as const,
-          dataDirectory: absoluteEnvironmentPath(environment, "CODEXHOST_DATA_DIR"),
+          dataDirectory: absoluteEnvironmentPath(environment, "CODEXHOST_DATA_DIR", platform),
         }
       : {}),
   };
@@ -485,7 +593,7 @@ export async function resolveInstalledUpdateContext(
       common,
       installation: {
         kind: "windows-installer",
-        options: { ...common, installRoot: installationRoot },
+        options: { ...common, installRoot: ordinaryWindowsPath(installationRoot) },
       },
     };
   }
@@ -510,4 +618,32 @@ export async function resolveInstalledUpdateContext(
     };
   }
   throw new Error("installer updates require Windows, macOS, or Linux");
+}
+
+export async function resolveInstalledUpdateContext(
+  options: ResolveInstalledUpdateContextOptions,
+): Promise<InstalledUpdateContext> {
+  const platform = options.platform ?? process.platform;
+  if (!path.isAbsolute(options.hostRuntimePath)) {
+    throw new Error("Host Runtime path must be absolute");
+  }
+  const hostRuntimePath = normalizePathForPlatform(options.hostRuntimePath, platform);
+  const runtimeMetadata = await lstat(hostRuntimePath);
+  if (!runtimeMetadata.isFile() || runtimeMetadata.isSymbolicLink()) {
+    throw new Error("Host Runtime must be a regular file");
+  }
+  const appDirectory = dirnameForPlatform(hostRuntimePath, platform);
+  const metadata = parseDistributionMetadata(
+    JSON.parse(
+      await readFile(
+        joinForPlatform(appDirectory, platform, "codexhost-distribution.json"),
+        "utf8",
+      ),
+    ),
+  );
+  return buildInstalledUpdateContext({
+    ...options,
+    hostRuntimePath,
+    metadata,
+  });
 }

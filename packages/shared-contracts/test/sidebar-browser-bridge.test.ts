@@ -173,13 +173,20 @@ describe("sidebar browser bridge and client-channel contracts", () => {
       );
     }
 
-    // run-code timeoutMs bounds (1..120000) and openedTabs summary schema
+    // run-code timeoutMs bounds (1..120000), optional noSnapshot flag, and openedTabs summary schema
     expect(
       sidebarBrowserRunCodeParamsSchema.parse({
         code: "return await page.title();",
         timeoutMs: 120_000,
+        noSnapshot: true,
       }),
-    ).toMatchObject({ timeoutMs: 120_000 });
+    ).toMatchObject({ timeoutMs: 120_000, noSnapshot: true });
+    expect(
+      sidebarBrowserRunCodeParamsSchema.safeParse({
+        code: "return 1;",
+        noSnapshot: "yes",
+      }).success,
+    ).toBe(false);
     expect(
       sidebarBrowserRunCodeParamsSchema.safeParse({
         code: "return 1;",
@@ -308,6 +315,11 @@ describe("sidebar browser bridge and client-channel contracts", () => {
       },
     };
     expect(sidebarBrowserActionObservationSchema.parse(observation)).toEqual(observation);
+
+    const { snapshot: _omittedSnapshot, ...observationWithoutSnapshot } = observation;
+    expect(sidebarBrowserActionObservationSchema.parse(observationWithoutSnapshot)).toEqual(
+      observationWithoutSnapshot,
+    );
 
     const request = {
       requestId: "req-1",

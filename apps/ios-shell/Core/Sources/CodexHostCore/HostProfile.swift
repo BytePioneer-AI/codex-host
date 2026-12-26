@@ -5,12 +5,24 @@ public struct RelayV2Profile: Hashable, Codable, Sendable {
     public let hostId: String
     public let entryPath: String
     public let pin: String?
+    public let trustDomain: String?
 
-    public init(relayUrl: String, hostId: String, entryPath: String = "/", pin: String? = nil) {
+    public init(
+        relayUrl: String,
+        hostId: String,
+        entryPath: String = "/",
+        pin: String? = nil,
+        trustDomain: String? = nil
+    ) {
         self.relayUrl = relayUrl
         self.hostId = hostId
         self.entryPath = entryPath
         self.pin = pin
+        self.trustDomain = trustDomain
+    }
+
+    public var isSelfHostedTrustDomain: Bool {
+        trustDomain?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "self-hosted"
     }
 
     public var relayOrigin: Origin? {
@@ -47,6 +59,7 @@ public struct HostProfile: Identifiable, Hashable, Codable, Sendable {
     public var lastOpenedAt: Date?
     public var relayV2: RelayV2Profile?
     public var accountDeviceId: String?
+    public var accountUserId: String?
     public var shareFingerprint: String?
 
     public init(
@@ -56,6 +69,7 @@ public struct HostProfile: Identifiable, Hashable, Codable, Sendable {
         lastOpenedAt: Date? = nil,
         relayV2: RelayV2Profile? = nil,
         accountDeviceId: String? = nil,
+        accountUserId: String? = nil,
         shareFingerprint: String? = nil
     ) {
         self.id = id
@@ -64,7 +78,14 @@ public struct HostProfile: Identifiable, Hashable, Codable, Sendable {
         self.lastOpenedAt = lastOpenedAt
         self.relayV2 = relayV2
         self.accountDeviceId = accountDeviceId
+        self.accountUserId = accountUserId
         self.shareFingerprint = shareFingerprint
+    }
+
+    public var isAccountCachedCredential: Bool {
+        let hasDeviceId = accountDeviceId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+        let hasUserId = accountUserId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+        return hasDeviceId || hasUserId
     }
 
     public var isRelayV2: Bool {
@@ -79,7 +100,7 @@ public struct HostProfile: Identifiable, Hashable, Codable, Sendable {
         guard let v2 = relayV2 else { return origin }
         let parsedRelay = Origin.parse(v2.relayUrl)
         let labelHost: String
-        if let parsedRelay, Self.isOfficialRelayHost(parsedRelay.host) {
+        if !v2.isSelfHostedTrustDomain, let parsedRelay, Self.isOfficialRelayHost(parsedRelay.host) {
             labelHost = Origin.parse(origin)?.socketHost ?? Self.officialWebEntryHost
         } else {
             labelHost = parsedRelay?.socketHost ?? v2.relayUrl
@@ -139,6 +160,9 @@ public struct HostProfile: Identifiable, Hashable, Codable, Sendable {
     }
 
     public static func isUnpinnedOfficialRelayV2(entryOrigin: Origin?, profile: RelayV2Profile) -> Bool {
+        if profile.isSelfHostedTrustDomain {
+            return false
+        }
         guard entryOrigin?.address == officialWebEntryOriginAddress else { return false }
         if let pin = profile.pin, !pin.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return false
@@ -186,6 +210,10 @@ public struct HostProfile: Identifiable, Hashable, Codable, Sendable {
         if merged.accountDeviceId == nil,
            let candidateDeviceId = candidates.compactMap(\.accountDeviceId).first {
             merged.accountDeviceId = candidateDeviceId
+        }
+        if merged.accountUserId == nil,
+           let candidateUserId = candidates.compactMap(\.accountUserId).first {
+            merged.accountUserId = candidateUserId
         }
         if merged.shareFingerprint == nil,
            let candidateFingerprint = candidates.compactMap(\.shareFingerprint).first {
@@ -342,6 +370,48 @@ public struct HostProfile: Identifiable, Hashable, Codable, Sendable {
             }
         }
         return ids
+    }
+
+    /// Removes all credentials automatically cached through account sign-in while preserving
+    /// manually scanned or manually added local hosts untouched.
+    public static func removingAccountCachedCredentials(
+        from profiles: [HostProfile]
+    ) -> (kept: [HostProfile], removedIds: [UUID]) {
+        var kept: [HostProfile] = []
+        var removedIds: [UUID] = []
+        for profile in profiles {
+            if profile.isAccountCachedCredential {
+                removedIds.append(profile.id)
+            } else {
+                kept.append(profile)
+            }
+        }
+        return (kept, removedIds)
+    }
+
+    /// Removes account-cached credentials that belong to a different account (or legacy
+    /// unattributed account caches) when switching accounts, while preserving both the new
+    /// account's hosts and manually scanned local hosts.
+    public static func removingAccountCachedCredentials(
+        from profiles: [HostProfile],
+        excludingUserId currentUserId: String
+    ) -> (kept: [HostProfile], removedIds: [UUID]) {
+        let normalizedCurrent = currentUserId.trimmingCharacters(in: .whitespacesAndNewlines)
+        var kept: [HostProfile] = []
+        var removedIds: [UUID] = []
+        for profile in profiles {
+            guard profile.isAccountCachedCredential else {
+                kept.append(profile)
+                continue
+            }
+            let owner = profile.accountUserId?.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let owner, !owner.isEmpty, owner == normalizedCurrent {
+                kept.append(profile)
+            } else {
+                removedIds.append(profile.id)
+            }
+        }
+        return (kept, removedIds)
     }
 
     private static let officialRelayV2Host = "ws.chost.dev"

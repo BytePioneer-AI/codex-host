@@ -5,15 +5,13 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -49,7 +47,6 @@ class AccountApiClientTest {
         api = AccountApiClient(
             storage = storage,
             baseUrl = server.url("/").toString().trimEnd('/'),
-            relayBaseUrl = server.url("/").toString().trimEnd('/'),
             httpClient = OkHttpClient.Builder().build(),
         )
     }
@@ -132,7 +129,7 @@ class AccountApiClientTest {
     }
 
     @Test
-    fun `refreshes access token automatically on 401 and retries listDevices`() {
+    fun `refreshes access token on 401 and parses directory connect entry fields without calling relay hosts`() {
         storage.saveSession(
             AccountSession(
                 accessToken = "expired_access",
@@ -140,6 +137,8 @@ class AccountApiClientTest {
                 user = AccountUser(id = "usr_1", displayName = "Bob"),
             ),
         )
+        val hostPubKey = "o-8lZlcK3LawV-19FMck1mmtUpiNnVLsLEa6LeLwnmg"
+        val relayPin = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef0123456789_"
 
         // 1st GET /v1/devices -> 401
         server.enqueue(MockResponse().setResponseCode(401).setBody("""{"error":"token_expired"}"""))
@@ -155,7 +154,7 @@ class AccountApiClientTest {
                 """.trimIndent(),
             ),
         )
-        // Retried GET /v1/devices -> 200
+        // Retried GET /v1/devices -> 200 with new public entry fields and cloud online=false (must be ignored!)
         server.enqueue(
             MockResponse().setBody(
                 """
@@ -165,12 +164,16 @@ class AccountApiClientTest {
                       "deviceId": "desk_mac_01",
                       "name": "Studio Mac",
                       "platform": "darwin",
-                      "appVersion": "0.5.0",
+                      "appVersion": "0.62.1",
                       "relayHostId": "hostid1234567890abcdefghij",
+                      "relayUrl": "https://relay.selfhosted.example",
+                      "relayPin": "$relayPin",
+                      "directOrigin": "http://192.168.1.50:4400",
+                      "hostPublicKey": "$hostPubKey",
                       "shareable": true,
                       "shareFingerprint": "fp1234567890abcd",
                       "reachability": "global",
-                      "online": true,
+                      "online": false,
                       "lastSeenAt": 1766600000000
                     }
                   ]
@@ -181,9 +184,17 @@ class AccountApiClientTest {
 
         val devices = api.listDevices()
         assertEquals(1, devices.size)
-        assertEquals("desk_mac_01", devices[0].deviceId)
-        assertEquals("macOS", devices[0].normalizedPlatform)
-        assertTrue(devices[0].online)
+        val dev = devices[0]
+        assertEquals("desk_mac_01", dev.deviceId)
+        assertEquals("macOS", dev.normalizedPlatform)
+        assertEquals("https://relay.selfhosted.example", dev.relayUrl)
+        assertEquals(relayPin, dev.relayPin)
+        assertEquals("http://192.168.1.50:4400", dev.directOrigin)
+        assertEquals(hostPubKey, dev.hostPublicKey)
+        assertTrue(dev.hasRelayEntry)
+        assertTrue(dev.hasDirectOriginEntry)
+        assertTrue(dev.hasValidHostPublicKey)
+        assertTrue(dev.isDirectConnectReady)
 
         val saved = storage.loadSession()
         assertNotNull(saved)
@@ -191,6 +202,9 @@ class AccountApiClientTest {
         assertEquals("refresh_v2", saved?.refreshToken)
         assertEquals("Bob Updated", saved?.user?.displayName)
 
+        // Exactly 3 requests total: GET /v1/devices (401), POST /v1/auth/refresh, GET /v1/devices (200)
+        // ZERO /v2/account/hosts or /v1/relay-token requests!
+        assertEquals(3, server.requestCount)
         val req1 = server.takeRequest()
         assertEquals("GET", req1.method)
         assertEquals("/v1/devices", req1.path)
@@ -206,6 +220,46 @@ class AccountApiClientTest {
         assertEquals("GET", req3.method)
         assertEquals("/v1/devices", req3.path)
         assertEquals("Bearer fresh_access", req3.getHeader("Authorization"))
+    }
+
+    @Test
+    fun `requests single-target connect-ticket with bearer token and client metadata`() {
+        storage.saveSession(
+            AccountSession(
+                accessToken = "acc_ticket_tok",
+                refreshToken = "ref_ticket_tok",
+                user = AccountUser(id = "usr_1", displayName = "Alice"),
+            ),
+        )
+        server.enqueue(
+            MockResponse().setBody(
+                """
+                {
+                  "ticket": "eyJ.ed25519.ticket",
+                  "expiresAt": 1766600060000,
+                  "targetDeviceId": "desk_target_01"
+                }
+                """.trimIndent(),
+            ),
+        )
+
+        val res = api.requestConnectTicket(
+            deviceId = "desk_target_01",
+            clientName = "Google Pixel 9",
+            clientPlatform = "android",
+        )
+        assertEquals("eyJ.ed25519.ticket", res.ticket)
+        assertEquals(1766600060000L, res.expiresAt)
+        assertEquals("desk_target_01", res.targetDeviceId)
+
+        val req = server.takeRequest()
+        assertEquals("POST", req.method)
+        assertEquals("/v1/devices/desk_target_01/connect-ticket", req.path)
+        assertEquals("Bearer acc_ticket_tok", req.getHeader("Authorization"))
+        val body = AccountJson.parseToJsonElement(req.body.readUtf8()) as JsonObject
+        assertEquals("mob_android_test_001", body["clientDeviceId"]?.jsonPrimitive?.content)
+        assertEquals("Google Pixel 9", body["clientName"]?.jsonPrimitive?.content)
+        assertEquals("android", body["clientPlatform"]?.jsonPrimitive?.content)
     }
 
     @Test
@@ -260,8 +314,8 @@ class AccountApiClientTest {
         val allowRefreshResponse = CountDownLatch(1)
         val revokedRefreshTokens = CopyOnWriteArrayList<String>()
 
-        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
-            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse = when {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when {
                 request.method == "GET" && request.path == "/v1/devices" ->
                     MockResponse().setResponseCode(401).setBody("""{"error":"token_expired"}""")
                 request.method == "POST" && request.path == "/v1/auth/refresh" -> {
@@ -300,345 +354,5 @@ class AccountApiClientTest {
         assertNull(storage.loadSession())
         assertTrue(failure.get() is AccountNotSignedInException)
         assertEquals(setOf("ref_old", "ref_refreshed"), revokedRefreshTokens.toSet())
-    }
-
-    @Test
-    fun `completes full E2EE device pairing handshake and finalizes with initiatorShareUnavailable`() = runBlocking {
-        storage.saveSession(
-            AccountSession(
-                accessToken = "acc_pair",
-                refreshToken = "ref_pair",
-                user = AccountUser(id = "usr_1", displayName = "Dana"),
-            ),
-        )
-
-        val requestId = "pair_req_e2e_01"
-        val fromDeviceId = storage.getOrCreateMobileDeviceId()
-        val toDeviceId = "desk_mac_target"
-        val responderKeys = DevicePairCrypto.generateEphemeralKeyPair()
-
-        // Use a custom dispatcher so the mock server dynamically reads the Android initiator's
-        // freshly generated ephemeral public key, derives the real ECDH+HKDF session key, and
-        // encrypts the PairPeerSharePayload just like desktop `AccountDevicePairingService`!
-        val expectedPayload = PairPeerSharePayload(
-            v = 1,
-            origin = "https://app.chost.dev",
-            token = "LiveDecryptedRelayE2EEKey1234567890",
-            name = "MacBook Air M3",
-            relayV2 = PairPeerRelayV2(
-                relayUrl = "https://ws.chost.dev",
-                hostId = "mnbvcxzlkjhgfdsapoiuytrewq",
-                trustDomain = "official",
-            ),
-        )
-        var capturedInitiatorPubKey: String? = null
-        var expectedSas: String? = null
-        var pollCount = 0
-        var finalizeBody: String? = null
-
-        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
-            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
-                return when {
-                    request.method == "POST" && request.path == "/v1/devices/pair-requests" -> {
-                        val json = AccountJson.parseToJsonElement(request.body.readUtf8()) as JsonObject
-                        assertEquals(fromDeviceId, json["fromDeviceId"]?.jsonPrimitive?.content)
-                        assertEquals("android", json["fromPlatform"]?.jsonPrimitive?.content)
-                        assertEquals(toDeviceId, json["toDeviceId"]?.jsonPrimitive?.content)
-                        capturedInitiatorPubKey = json["initiatorPubKey"]?.jsonPrimitive?.content
-                        MockResponse().setBody(
-                            """{"request":{"id":"$requestId","status":"pending","expiresAt":${System.currentTimeMillis() + 120_000}}}""",
-                        )
-                    }
-                    request.method == "GET" && request.path == "/v1/devices/pair-requests/$requestId" -> {
-                        pollCount += 1
-                        when (pollCount) {
-                            1 -> MockResponse().setBody(
-                                """{"request":{"id":"$requestId","status":"pending"}}""",
-                            )
-                            2 -> MockResponse().setBody(
-                                """{"request":{"id":"$requestId","status":"verifying","responderPubKey":"${responderKeys.publicKeyBase64Url}"}}""",
-                            )
-                            else -> {
-                                val derived = DevicePairCrypto.deriveSessionKeys(
-                                    ownPrivateKey = responderKeys.privateKey,
-                                    peerPublicKeyBase64Url = capturedInitiatorPubKey!!,
-                                    requestId = requestId,
-                                    fromDeviceId = fromDeviceId,
-                                    toDeviceId = toDeviceId,
-                                )
-                                expectedSas = derived.sasCode
-                                val ciphertext = DevicePairCrypto.encryptPeerShareEnvelope(
-                                    key = derived.keyBtoA,
-                                    payload = expectedPayload,
-                                    requestId = requestId,
-                                    fromDeviceId = fromDeviceId,
-                                    toDeviceId = toDeviceId,
-                                    direction = "b2a",
-                                )
-                                derived.clear()
-                                MockResponse().setBody(
-                                    """{"request":{"id":"$requestId","status":"approved","responderPubKey":"${responderKeys.publicKeyBase64Url}","responderCiphertext":"$ciphertext"}}""",
-                                )
-                            }
-                        }
-                    }
-                    request.method == "POST" && request.path == "/v1/devices/pair-requests/$requestId/finalize" -> {
-                        finalizeBody = request.body.readUtf8()
-                        MockResponse().setBody("""{"ok":true}""")
-                    }
-                    else -> MockResponse().setResponseCode(404)
-                }
-            }
-        }
-
-        val observedProgress = mutableListOf<PairProgress>()
-        val pairer = AccountDevicePairer(api = api)
-        val completed = pairer.pairWithDevice(
-            targetDeviceId = toDeviceId,
-            fromName = "Pixel 9",
-            pollIntervalMs = 10L,
-            timeoutMs = 5_000L,
-            onProgress = { observedProgress.add(it) },
-        )
-
-        assertEquals(requestId, completed.requestId)
-        assertEquals(expectedSas, completed.sasCode)
-        assertEquals(expectedPayload, completed.payload)
-        assertTrue(observedProgress.any { it is PairProgress.Verifying && it.sasCode == expectedSas })
-
-        assertNotNull(finalizeBody)
-        val finalizeJson = AccountJson.parseToJsonElement(finalizeBody!!) as JsonObject
-        assertEquals(fromDeviceId, finalizeJson["deviceId"]?.jsonPrimitive?.content)
-        assertEquals("true", finalizeJson["initiatorShareUnavailable"]?.jsonPrimitive?.content)
-    }
-
-    @Test
-    fun `sends reject best-effort when E2EE pairing coroutine is cancelled`() = runBlocking {
-        storage.saveSession(
-            AccountSession(
-                accessToken = "acc_cancel",
-                refreshToken = "ref_cancel",
-                user = AccountUser(id = "usr_1", displayName = "Eve"),
-            ),
-        )
-
-        val requestId = "pair_req_cancel_01"
-        var rejectedBody: String? = null
-        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
-            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse = when {
-                request.method == "POST" && request.path == "/v1/devices/pair-requests" ->
-                    MockResponse().setBody("""{"request":{"id":"$requestId","status":"pending"}}""")
-                request.method == "GET" && request.path == "/v1/devices/pair-requests/$requestId" ->
-                    MockResponse().setBody("""{"request":{"id":"$requestId","status":"pending"}}""")
-                request.method == "POST" && request.path == "/v1/devices/pair-requests/$requestId/reject" -> {
-                    rejectedBody = request.body.readUtf8()
-                    MockResponse().setBody("""{"ok":true}""")
-                }
-                else -> MockResponse().setResponseCode(404)
-            }
-        }
-
-        val pairer = AccountDevicePairer(api = api)
-        val job = launch {
-            pairer.pairWithDevice(
-                targetDeviceId = "desk_mac_01",
-                fromName = "Pixel 9",
-                pollIntervalMs = 50L,
-                timeoutMs = 5_000L,
-            )
-        }
-        // Let pair request creation + first poll happen, then cancel.
-        delay(80L)
-        job.cancel(CancellationException("User cancelled"))
-        job.join()
-
-        assertNotNull(rejectedBody)
-        val rejectJson = AccountJson.parseToJsonElement(rejectedBody!!) as JsonObject
-        assertEquals(storage.getOrCreateMobileDeviceId(), rejectJson["deviceId"]?.jsonPrimitive?.content)
-    }
-
-    @Test
-    fun `merges live Relay v2 online hosts and completes 1-RTT E2EE pairing without account-worker pairing calls`() = runBlocking {
-        storage.saveSession(
-            AccountSession(
-                accessToken = "acc_live",
-                refreshToken = "ref_live",
-                relayToken = "relay_jwt_live",
-                user = AccountUser(id = "usr_1", displayName = "Ada"),
-            ),
-        )
-
-        val desktopKeyPair = DevicePairCrypto.generateEphemeralKeyPair()
-        val seenPaths = CopyOnWriteArrayList<String>()
-
-        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
-            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
-                val path = request.path.orEmpty()
-                seenPaths.add(path)
-                return when {
-                    request.method == "GET" && path == "/v1/devices" -> MockResponse().setBody(
-                        """
-                        {
-                          "devices": [
-                            {
-                              "deviceId": "desk_mac_live",
-                              "name": "Stale Mac",
-                              "platform": "darwin",
-                              "relayHostId": "abcdefghijklmnopqrstuvwx23",
-                              "shareable": true,
-                              "shareFingerprint": "old_fp",
-                              "reachability": "global",
-                              "online": false,
-                              "lastSeenAt": 1760000000000
-                            }
-                          ]
-                        }
-                        """.trimIndent(),
-                    )
-                    request.method == "GET" && path == "/v2/account/hosts" -> {
-                        assertEquals("Bearer relay_jwt_live", request.getHeader("Authorization"))
-                        MockResponse().setBody(
-                            """
-                            {
-                              "hosts": [
-                                {
-                                  "hostId": "abcdefghijklmnopqrstuvwx23",
-                                  "deviceId": "desk_mac_live",
-                                  "name": "Studio Mac",
-                                  "platform": "darwin",
-                                  "appVersion": "0.58.0",
-                                  "primaryRelayUrl": "${server.url("/").toString().trimEnd('/')}",
-                                  "shareFingerprint": "live_fp_1234",
-                                  "shareable": true,
-                                  "supportsAccountPair": true,
-                                  "online": true,
-                                  "connectedAt": 1766700000000
-                                }
-                              ]
-                            }
-                            """.trimIndent(),
-                        )
-                    }
-                    request.method == "POST" && path == "/v2/account/pair/abcdefghijklmnopqrstuvwx23" -> {
-                        assertEquals("Bearer relay_jwt_live", request.getHeader("Authorization"))
-                        val bodyJson = AccountJson.parseToJsonElement(request.body.readUtf8()) as JsonObject
-                        val reqId = bodyJson["requestId"]?.jsonPrimitive?.content.orEmpty()
-                        val fromDeviceId = bodyJson["fromDeviceId"]?.jsonPrimitive?.content.orEmpty()
-                        val fromPubKey = bodyJson["fromPublicKey"]?.jsonPrimitive?.content.orEmpty()
-                        val derived = DevicePairCrypto.deriveSessionKeys(
-                            ownPrivateKey = desktopKeyPair.privateKey,
-                            peerPublicKeyBase64Url = fromPubKey,
-                            requestId = reqId,
-                            fromDeviceId = fromDeviceId,
-                            toDeviceId = "desk_mac_live",
-                        )
-                        val sharePayload = PairPeerSharePayload(
-                            v = 1,
-                            origin = "https://app.chost.dev",
-                            token = "relay_1rtt_android_secret_token",
-                            name = "Studio Mac",
-                            relayV2 = PairPeerRelayV2(
-                                relayUrl = "https://ws.chost.dev",
-                                hostId = "abcdefghijklmnopqrstuvwx23",
-                                trustDomain = "official",
-                            ),
-                        )
-                        val ciphertext = DevicePairCrypto.encryptPeerShareEnvelope(
-                            key = derived.keyBtoA,
-                            payload = sharePayload,
-                            requestId = reqId,
-                            fromDeviceId = fromDeviceId,
-                            toDeviceId = "desk_mac_live",
-                            direction = "b2a",
-                        )
-                        derived.clear()
-                        MockResponse().setBody(
-                            """
-                            {
-                              "ok": true,
-                              "toDeviceId": "desk_mac_live",
-                              "toPublicKey": "${desktopKeyPair.publicKeyBase64Url}",
-                              "bToACiphertext": "$ciphertext"
-                            }
-                            """.trimIndent(),
-                        )
-                    }
-                    else -> MockResponse().setResponseCode(404)
-                }
-            }
-        }
-
-        val relayApi = AccountApiClient(
-            storage = storage,
-            baseUrl = server.url("/").toString().trimEnd('/'),
-            relayBaseUrl = server.url("/").toString().trimEnd('/'),
-            httpClient = OkHttpClient.Builder().build(),
-            allowInsecureRelayHttpForTesting = true,
-        )
-        val devices = relayApi.listDevices()
-        assertEquals(1, devices.size)
-        assertTrue(devices[0].online)
-        assertEquals("Studio Mac", devices[0].name)
-        assertTrue(devices[0].supportsAccountPair)
-
-        val pairer = AccountDevicePairer(api = relayApi)
-        val completed = pairer.pairWithDevice(
-            targetDeviceId = devices[0].deviceId,
-            fromName = "Pixel 9",
-            targetRelayHostId = devices[0].relayHostId,
-            targetRelayUrl = devices[0].relayUrl,
-            supportsRelayAccountPair = devices[0].supportsAccountPair,
-        )
-        assertEquals("relay_1rtt_android_secret_token", completed.payload.token)
-        assertTrue(seenPaths.none { it.startsWith("/v1/devices/pair-requests") })
-    }
-
-    @Test
-    fun `rejects plaintext http relay URLs without sending relayToken and auto-fetches missing relayToken`() {
-        storage.saveSession(
-            AccountSession(
-                accessToken = "acc_legacy",
-                refreshToken = "ref_legacy",
-                relayToken = null,
-                user = AccountUser(id = "usr_1", displayName = "Ada"),
-            ),
-        )
-        val seenPaths = CopyOnWriteArrayList<String>()
-        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
-            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
-                val path = request.path.orEmpty()
-                seenPaths.add(path)
-                return when {
-                    request.method == "POST" && path == "/v1/relay-token" ->
-                        MockResponse().setBody("""{"relayToken":"fetched_android_relay_jwt"}""")
-                    else -> MockResponse().setResponseCode(404)
-                }
-            }
-        }
-
-        // Default client must refuse plaintext http:// relay URLs (both public and loopback/LAN).
-        assertNull(api.fetchRelayOnlineHosts())
-        val pairBlocked = api.sendRelayPairRequest(
-            relayBaseUrlOverride = "http://relay.example.com",
-            hostId = "abcdefghijklmnopqrstuvwx23",
-            requestId = "rpair_http_block",
-            fromDeviceId = storage.getOrCreateMobileDeviceId(),
-            fromName = "Pixel 9",
-            initiatorPubKey = "pub",
-        )
-        assertEquals(RelayPairAttemptResult.Unavailable, pairBlocked)
-        assertTrue(seenPaths.isEmpty())
-
-        // With allowed local HTTP test flag, missing relayToken on legacy session is auto-fetched.
-        val testRelayApi = AccountApiClient(
-            storage = storage,
-            baseUrl = server.url("/").toString().trimEnd('/'),
-            relayBaseUrl = server.url("/").toString().trimEnd('/'),
-            httpClient = OkHttpClient.Builder().build(),
-            allowInsecureRelayHttpForTesting = true,
-        )
-        testRelayApi.fetchRelayOnlineHosts()
-        assertEquals("fetched_android_relay_jwt", storage.loadSession()?.relayToken)
-        assertTrue(seenPaths.contains("/v1/relay-token"))
     }
 }

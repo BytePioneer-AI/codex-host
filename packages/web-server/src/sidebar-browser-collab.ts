@@ -7,9 +7,7 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { mkdir, writeFile } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
-import { imageSize } from "image-size";
+import { join } from "node:path";
 import type { Page } from "playwright-core";
 import {
   REMOTE_PEER_HOST_ID_PREFIX,
@@ -31,7 +29,6 @@ import {
   type SidebarBrowserBridgeRequest,
   type SidebarBrowserBridgeResponse,
   type SidebarBrowserErrorCode,
-  type SidebarBrowserInlineFile,
   type SidebarBrowserPendingDialog,
 } from "@codexhost/shared-contracts";
 import { isSidebarBrowserTabKey } from "@codexhost/shared-contracts/sidebar-browser";
@@ -47,7 +44,13 @@ import type {
 } from "./sidebar-browser-diagnostics.ts";
 import { captureSidebarBrowserSnapshot } from "./sidebar-browser-observe.ts";
 import { trackAdoptedPopups } from "./sidebar-browser-popup.ts";
-import { classifyRemotePeerUrl, executeInBrowserSandbox } from "./sidebar-browser-sandbox.ts";
+import {
+  classifyRemotePeerUrl,
+  createRunCodeSandboxCallbacks,
+  executeInBrowserSandbox,
+  persistTabScreenshot,
+  raceWithTimeoutAndSignal,
+} from "./sidebar-browser-sandbox.ts";
 import {
   executeSidebarBrowserStep,
   raceActionWithDialog,
@@ -819,6 +822,7 @@ export class SidebarBrowserCollabController {
     readonly actionWindow?: ActionDiagnosticsWindow | undefined;
     readonly settleMs: number;
     readonly preferDelta: boolean;
+    readonly skipSnapshot?: boolean | undefined;
     readonly fallbackDisplayUrl?: string | undefined;
   }): Promise<{
     readonly displayUrl: string;
@@ -873,16 +877,18 @@ export class SidebarBrowserCollabController {
         }
         const displayUrl =
           tab.currentDisplayUrl() ?? params.fallbackDisplayUrl ?? tab.toDisplayUrl(page.url());
-        const snap = await captureSidebarBrowserSnapshot({
-          page,
-          displayUrl,
-          artifactsDirectory: tab.artifactsDirectory,
-          previous: tab.lastSnapshot,
-          interactive: true,
-          full: false,
-          preferDelta: params.preferDelta,
-          signal: actionSignal,
-        });
+        const snap = params.skipSnapshot
+          ? undefined
+          : await captureSidebarBrowserSnapshot({
+              page,
+              displayUrl,
+              artifactsDirectory: tab.artifactsDirectory,
+              previous: tab.lastSnapshot,
+              interactive: true,
+              full: false,
+              preferDelta: params.preferDelta,
+              signal: actionSignal,
+            });
         this.assertSessionActive(tab, session, pageInstanceId);
         if (actionSignal.aborted) {
           throw actionSignal.reason instanceof Error
@@ -900,25 +906,27 @@ export class SidebarBrowserCollabController {
     this.assertSessionActive(tab, session, pageInstanceId);
 
     const { displayUrl, snap, title } = observeOutcome.value;
-    tab.lastSnapshot = snap.memory;
-    if (!params.preferDelta) {
-      tab.markFreshSnapshotCaptured();
+    if (snap !== undefined) {
+      tab.lastSnapshot = snap.memory;
+      if (!params.preferDelta) {
+        tab.markFreshSnapshotCaptured();
+      }
     }
 
     const observation: SidebarBrowserActionObservation = {
-      rev: snap.rev,
-      ...(snap.previousRev === undefined ? {} : { previousRev: snap.previousRev }),
+      rev: snap?.rev ?? tab.lastSnapshot?.rev ?? "r0",
+      ...(snap?.previousRev === undefined ? {} : { previousRev: snap.previousRev }),
       settled: settled.settled,
       hasErrors:
         settled.failedRequests.length > 0 ||
         settled.pageErrors.length > 0 ||
         settled.consoleErrors.length > 0,
-      ...(snap.modalScoped ? { modalScoped: true } : {}),
+      ...(snap?.modalScoped ? { modalScoped: true } : {}),
       failedRequests: settled.failedRequests,
       pendingRequests: settled.pendingRequests,
       pageErrors: settled.pageErrors,
       consoleErrors: settled.consoleErrors,
-      snapshot: snap.snapshot,
+      ...(snap === undefined ? {} : { snapshot: snap.snapshot }),
     };
 
     return { displayUrl, title, observation };
@@ -1058,39 +1066,27 @@ export class SidebarBrowserCollabController {
     if (shotOutcome.kind === "dialog") {
       return makeDialogBlockedResponse(shotOutcome.dialog);
     }
-    const png = shotOutcome.value;
-
     const isRemote = req.originHostId?.startsWith(REMOTE_PEER_HOST_ID_PREFIX) === true;
-    const outPath =
-      !isRemote && params.out !== undefined
-        ? params.out
-        : join(tab.artifactsDirectory, `shot-${Date.now()}.png`);
-    await mkdir(dirname(outPath), { recursive: true });
-    await writeFile(outPath, png);
-
-    const dims = imageSize(png);
-    const viewport = tab.currentViewport();
-    const inlineFile: SidebarBrowserInlineFile | undefined = isRemote
-      ? {
-          name: basename(outPath),
-          encoding: "base64",
-          content: png.toString("base64"),
-          mediaType: "image/png",
-        }
-      : undefined;
+    const persisted = await persistTabScreenshot({
+      tab,
+      png: shotOutcome.value,
+      isRemote,
+      out: params.out,
+      includeInlineFile: true,
+    });
 
     return {
       ok: true,
       value: {
         tabKey: tab.key,
         pageInstanceId,
-        file: outPath,
-        width: dims.width ?? viewport.width,
-        height: dims.height ?? viewport.height,
-        viewport: { width: viewport.width, height: viewport.height },
-        device: tab.devicePreset,
+        file: persisted.file,
+        width: persisted.width,
+        height: persisted.height,
+        viewport: persisted.viewport,
+        device: persisted.device,
       },
-      ...(inlineFile === undefined ? {} : { inlineFile }),
+      ...(persisted.inlineFile === undefined ? {} : { inlineFile: persisted.inlineFile }),
     };
   }
 
@@ -1173,26 +1169,34 @@ export class SidebarBrowserCollabController {
             >
           >
         | undefined;
+      const isRemote = req.originHostId?.startsWith(REMOTE_PEER_HOST_ID_PREFIX) === true;
       try {
         sandboxRace = await raceActionWithDialog(
           tab,
-          (actionSignal) =>
-            raceWithTimeoutAndSignal(
+          (actionSignal) => {
+            const checkSandboxActive = () => {
+              assertRunActive();
+              if (actionSignal.aborted) {
+                throw new Error("Script execution was terminated");
+              }
+            };
+            return raceWithTimeoutAndSignal(
               executeInBrowserSandbox({
                 code: params.code,
                 page,
                 signal: actionSignal,
                 timeoutMs,
-                assertActive: () => {
-                  assertRunActive();
-                  if (actionSignal.aborted) {
-                    throw new Error("Script execution was terminated");
-                  }
-                },
+                assertActive: checkSandboxActive,
+                ...createRunCodeSandboxCallbacks({
+                  tab,
+                  isRemote,
+                  assertActive: checkSandboxActive,
+                }),
               }),
               timeoutMs,
               actionSignal,
-            ),
+            );
+          },
           runController.signal,
         );
       } finally {
@@ -1231,6 +1235,7 @@ export class SidebarBrowserCollabController {
         actionWindow,
         settleMs: DEFAULT_SETTLE_MS,
         preferDelta: true,
+        skipSnapshot: params.noSnapshot === true,
       });
       const openedTabs = await popupTracker.finalize();
 
@@ -1414,41 +1419,6 @@ function emptySettled(): SettledActionDiagnostics {
     pageErrors: [],
     consoleErrors: [],
   };
-}
-
-async function raceWithTimeoutAndSignal<T>(
-  promise: Promise<T>,
-  timeoutMs: number,
-  signal: AbortSignal,
-): Promise<T> {
-  if (signal.aborted) {
-    throw signal.reason instanceof Error ? signal.reason : new Error("Aborted");
-  }
-  return await new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => {
-      signal.removeEventListener("abort", onAbort);
-      const err = new Error(`run-code timed out after ${timeoutMs}ms`);
-      err.name = "TimeoutError";
-      reject(err);
-    }, timeoutMs);
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(signal.reason instanceof Error ? signal.reason : new Error("Aborted"));
-    };
-    signal.addEventListener("abort", onAbort, { once: true });
-    promise.then(
-      (value) => {
-        clearTimeout(timer);
-        signal.removeEventListener("abort", onAbort);
-        resolve(value);
-      },
-      (error) => {
-        clearTimeout(timer);
-        signal.removeEventListener("abort", onAbort);
-        reject(error);
-      },
-    );
-  });
 }
 
 function toJsonValue(value: unknown): JsonValue {

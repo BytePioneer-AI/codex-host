@@ -10,6 +10,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { after, before, describe, it } from "node:test";
+import { inflateSync } from "node:zlib";
 import { WebSocket } from "ws";
 import {
   SIDEBAR_BROWSER_BRIDGE_ROUTE,
@@ -66,6 +67,67 @@ async function waitForCondition(
     await new Promise((r) => setTimeout(r, intervalMs));
   }
   assert.fail(`Condition was not satisfied within ${timeoutMs}ms`);
+}
+
+function decodePngPixelSampler(buf: Buffer): {
+  width: number;
+  height: number;
+  sample(x: number, y: number): [number, number, number];
+} {
+  let pos = 8;
+  let width = 0;
+  let height = 0;
+  let colorType = 0;
+  const idats: Buffer[] = [];
+  while (pos < buf.length) {
+    const len = buf.readUInt32BE(pos);
+    const type = buf.toString("ascii", pos + 4, pos + 8);
+    const data = buf.subarray(pos + 8, pos + 8 + len);
+    if (type === "IHDR") {
+      width = data.readUInt32BE(0);
+      height = data.readUInt32BE(4);
+      colorType = data[9]!;
+    } else if (type === "IDAT") {
+      idats.push(data);
+    }
+    pos += 12 + len;
+  }
+  const raw = inflateSync(Buffer.concat(idats));
+  const bpp = colorType === 6 ? 4 : colorType === 2 ? 3 : 1;
+  const stride = width * bpp;
+  const recon = Buffer.alloc(height * stride);
+  const paeth = (a: number, b: number, c: number) => {
+    const p = a + b - c;
+    const pa = Math.abs(p - a);
+    const pb = Math.abs(p - b);
+    const pc = Math.abs(p - c);
+    return pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+  };
+  for (let y = 0; y < height; y += 1) {
+    const filter = raw[y * (stride + 1)]!;
+    const rowIn = y * (stride + 1) + 1;
+    const rowOut = y * stride;
+    for (let i = 0; i < stride; i += 1) {
+      const x = raw[rowIn + i]!;
+      const a = i >= bpp ? recon[rowOut + i - bpp]! : 0;
+      const b = y > 0 ? recon[rowOut - stride + i]! : 0;
+      const c = y > 0 && i >= bpp ? recon[rowOut - stride + i - bpp]! : 0;
+      let val = x;
+      if (filter === 1) val = (x + a) & 0xff;
+      else if (filter === 2) val = (x + b) & 0xff;
+      else if (filter === 3) val = (x + ((a + b) >> 1)) & 0xff;
+      else if (filter === 4) val = (x + paeth(a, b, c)) & 0xff;
+      recon[rowOut + i] = val;
+    }
+  }
+  return {
+    width,
+    height,
+    sample(x: number, y: number): [number, number, number] {
+      const offset = y * stride + x * bpp;
+      return [recon[offset]!, recon[offset + 1]!, recon[offset + 2]!];
+    },
+  };
 }
 
 function startTestFixtureServer(): Promise<{
@@ -278,6 +340,58 @@ function startTestFixtureServer(): Promise<{
       }
     });
   </script>
+</body></html>`);
+      return;
+    }
+
+    if (pathname === "/windows") {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(`<!doctype html>
+<html><head><title>Windows Origin</title><style>
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #ff3366; font-family: sans-serif; }
+  .hero { padding: 24px; color: #fff; }
+  #open-link { display: inline-block; padding: 12px 18px; background: #fff; color: #111; text-decoration: none; }
+  #bottom-left-band { position: fixed; left: 0; bottom: 0; width: 45vw; height: 220px; background: #00cc66; }
+  #bottom-right-band { position: fixed; right: 0; bottom: 0; width: 45vw; height: 220px; background: #0055ff; }
+</style></head><body>
+  <div class="hero">
+    <h1>Opening a new window</h1>
+    <a id="open-link" href="/windows/new" target="_blank">Click Here</a>
+  </div>
+  <div id="bottom-left-band">Bottom Left Region</div>
+  <div id="bottom-right-band">Bottom Right Region</div>
+</body></html>`);
+      return;
+    }
+
+    if (pathname === "/windows/new") {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(`<!doctype html>
+<html><head><title>New Window</title><style>
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #0f766e; color: #fff; font-family: sans-serif; }
+  h1 { margin: 0; padding: 32px; }
+</style></head><body>
+  <h1>New Window</h1>
+</body></html>`);
+      return;
+    }
+
+    if (pathname === "/select-lab") {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(`<!doctype html>
+<html><head><title>Select Lab</title></head><body>
+  <label for="status-select">Status</label>
+  <select id="status-select">
+    <option value="draft">Draft</option>
+    <option value="available">Available</option>
+    <option value="archived">Archived</option>
+  </select>
+  <label for="tags-select">Tags</label>
+  <select id="tags-select" multiple>
+    <option value="a">Tag A</option>
+    <option value="b">Tag B</option>
+    <option value="c">Tag C</option>
+  </select>
 </body></html>`);
       return;
     }
@@ -1899,6 +2013,210 @@ describe("SidebarBrowser collaborative engine real Chrome regressions", () => {
 
     await controller.execute({
       callerThreadId: "thread-drag",
+      command: "close",
+      params: { tabKey },
+    });
+  });
+
+  it("popup & screenshot: adopts target=_blank as a collab tab, reports openedTabs, and captures full uncropped desktop screenshots", async () => {
+    // Open desktop page, exercise phone->desktop switch, then click target=_blank.
+    const opened = await controller.execute({
+      callerThreadId: "thread-popup",
+      agentLabel: "PopupAgent",
+      command: "open",
+      params: { url: `${fixture.baseUrl}/windows`, newTab: true, device: "phone" },
+    });
+    assert.equal(opened.ok, true);
+    const origTabKey = String(asRecord(opened.value).tabKey);
+
+    const backDesktop = await controller.execute({
+      callerThreadId: "thread-popup",
+      agentLabel: "PopupAgent",
+      command: "open",
+      params: { tabKey: origTabKey, url: `${fixture.baseUrl}/windows`, device: "desktop" },
+    });
+    assert.equal(backDesktop.ok, true);
+
+    // Take an initial screenshot before clicking target=_blank (historically triggered CDP metrics wipe).
+    const preShot = await controller.execute({
+      callerThreadId: "thread-popup",
+      command: "screenshot",
+      params: { tabKey: origTabKey },
+    });
+    assert.equal(preShot.ok, true);
+
+    const snapOrig = await controller.execute({
+      callerThreadId: "thread-popup",
+      command: "snapshot",
+      params: { tabKey: origTabKey },
+    });
+    assert.equal(snapOrig.ok, true);
+    const clickRef = extractRef(
+      String(asRecord(asRecord(snapOrig.value).snapshot).text),
+      /Click Here/u,
+    );
+
+    const clickRes = await controller.execute({
+      callerThreadId: "thread-popup",
+      agentLabel: "PopupAgent",
+      command: "run",
+      params: {
+        tabKey: origTabKey,
+        steps: [{ action: "click", ref: clickRef }],
+      },
+    });
+    assert.equal(clickRes.ok, true);
+    const clickVal = asRecord(clickRes.value);
+    const openedTabs = clickVal.openedTabs as Array<Record<string, unknown>> | undefined;
+    assert.ok(
+      Array.isArray(openedTabs) && openedTabs.length === 1,
+      `Expected 1 openedTab: ${JSON.stringify(clickVal.openedTabs)}`,
+    );
+    const popupTabKey = String(openedTabs[0]!.tabKey);
+    assert.ok(popupTabKey.startsWith("collab:"));
+    assert.ok(String(openedTabs[0]!.url).endsWith("/windows/new"));
+    assert.equal(openedTabs[0]!.title, "New Window");
+
+    // `tabs` lists both original and adopted popup tabs under the same thread.
+    const tabsRes = await controller.execute({
+      callerThreadId: "thread-popup",
+      command: "tabs",
+      params: {},
+    });
+    assert.equal(tabsRes.ok, true);
+    const tabsList = asRecord(tabsRes.value).tabs as Array<Record<string, unknown>>;
+    const origEntry = tabsList.find((t) => t.tabKey === origTabKey);
+    const popupEntry = tabsList.find((t) => t.tabKey === popupTabKey);
+    assert.ok(origEntry && popupEntry);
+    assert.equal(popupEntry.boundThreadId, "thread-popup");
+    assert.equal(popupEntry.createdByAgent, true);
+
+    // Switch to adopted popup tab via --tab <popupTabKey> and verify content.
+    const popupSnap = await controller.execute({
+      callerThreadId: "thread-popup",
+      command: "snapshot",
+      params: { tabKey: popupTabKey, full: true },
+    });
+    assert.equal(popupSnap.ok, true);
+    assert.ok(
+      String(asRecord(asRecord(popupSnap.value).snapshot).text).includes("New Window"),
+      "Popup snapshot should contain 'New Window'",
+    );
+
+    // Close the adopted popup tab cleanly; original tab must remain intact.
+    const closePopup = await controller.execute({
+      callerThreadId: "thread-popup",
+      command: "close",
+      params: { tabKey: popupTabKey },
+    });
+    assert.equal(closePopup.ok, true);
+    assert.equal(browser.getTab(popupTabKey), undefined);
+
+    // Original tab snapshot still reads "Opening a new window".
+    const origSnapAfter = await controller.execute({
+      callerThreadId: "thread-popup",
+      command: "snapshot",
+      params: { tabKey: origTabKey, full: true },
+    });
+    assert.equal(origSnapAfter.ok, true);
+    assert.ok(
+      String(asRecord(asRecord(origSnapAfter.value).snapshot).text).includes(
+        "Opening a new window",
+      ),
+      "Original page snapshot must still contain 'Opening a new window'",
+    );
+
+    // Screenshot of original page must be full 2560x1600 with rendered bottom-left green & bottom-right blue bands (no 500x170 top-left crop).
+    const postShot = await controller.execute({
+      callerThreadId: "thread-popup",
+      command: "screenshot",
+      params: { tabKey: origTabKey },
+    });
+    assert.equal(postShot.ok, true);
+    const shotVal = asRecord(postShot.value);
+    const shotBuf = await readFile(String(shotVal.file));
+    const decoded = decodePngPixelSampler(shotBuf);
+    assert.equal(decoded.width, 2560);
+    assert.equal(decoded.height, 1600);
+
+    const midPixel = decoded.sample(Math.floor(decoded.width / 2), Math.floor(decoded.height / 2));
+    const bottomLeftPixel = decoded.sample(200, decoded.height - 150);
+    const bottomRightPixel = decoded.sample(decoded.width - 200, decoded.height - 150);
+    // Mid-screen is #ff3366, bottom-left band is #00cc66, bottom-right band is #0055ff.
+    assert.ok(midPixel[0] > 220 && midPixel[1] < 80, `Expected #ff3366 mid pixel, got ${midPixel}`);
+    assert.ok(
+      bottomLeftPixel[1] > 170 && bottomLeftPixel[0] < 40,
+      `Expected #00cc66 bottom-left pixel (uncropped), got ${bottomLeftPixel}`,
+    );
+    assert.ok(
+      bottomRightPixel[2] > 200 && bottomRightPixel[0] < 40,
+      `Expected #0055ff bottom-right pixel (uncropped), got ${bottomRightPixel}`,
+    );
+
+    await controller.execute({
+      callerThreadId: "thread-popup",
+      command: "close",
+      params: { tabKey: origTabKey },
+    });
+  });
+
+  it("passkey & select: suppresses platform Passkey probes and supports select value + values in real Chrome", async () => {
+    const opened = await controller.execute({
+      callerThreadId: "thread-passkey",
+      agentLabel: "AuthAgent",
+      command: "open",
+      params: { url: `${fixture.baseUrl}/select-lab`, newTab: true },
+    });
+    assert.equal(opened.ok, true);
+    const tabKey = String(asRecord(opened.value).tabKey);
+    const page = browser.getTab(tabKey)!.currentPage!;
+
+    const passkeyProbe = await page.evaluate(async () => {
+      const hasPkc = typeof PublicKeyCredential !== "undefined";
+      const uvpa = hasPkc
+        ? await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()
+        : null;
+      const hasConditional =
+        hasPkc && typeof PublicKeyCredential.isConditionalMediationAvailable === "function";
+      const conditional = hasConditional
+        ? await PublicKeyCredential.isConditionalMediationAvailable()
+        : null;
+      return { hasPkc, uvpa, hasConditional, conditional };
+    });
+    assert.equal(
+      passkeyProbe.hasPkc,
+      true,
+      "127.0.0.1 is a secure context exposing PublicKeyCredential",
+    );
+    assert.equal(passkeyProbe.uvpa, false);
+    if (passkeyProbe.hasConditional) {
+      assert.equal(passkeyProbe.conditional, false);
+    }
+
+    // Verify `select` step works with single `value` and array `values` in real Chrome.
+    const selectRun = await controller.execute({
+      callerThreadId: "thread-passkey",
+      agentLabel: "AuthAgent",
+      command: "run",
+      params: {
+        tabKey,
+        steps: [
+          { action: "select", selector: "#status-select", value: "available" },
+          { action: "select", selector: "#tags-select", values: ["a", "b"] },
+        ],
+      },
+    });
+    assert.equal(selectRun.ok, true);
+    const selectedState = await page.evaluate(() => ({
+      status: (document.getElementById("status-select") as HTMLSelectElement).value,
+      tags: Array.from(
+        (document.getElementById("tags-select") as HTMLSelectElement).selectedOptions,
+      ).map((opt) => opt.value),
+    }));
+    assert.deepEqual(selectedState, { status: "available", tags: ["a", "b"] });
+
+    await controller.execute({
+      callerThreadId: "thread-passkey",
       command: "close",
       params: { tabKey },
     });

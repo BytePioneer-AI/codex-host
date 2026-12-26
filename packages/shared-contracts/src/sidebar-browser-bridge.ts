@@ -132,9 +132,13 @@ export const sidebarBrowserActionStepSchema = z.union([
       action: z.literal("select"),
       ...stepLocatorFields,
       ...stepCommonFields,
-      values: z.array(z.string().max(2048)).min(1).max(128),
+      value: z.string().max(2048).optional(),
+      values: z.array(z.string().max(2048)).min(1).max(128).optional(),
     })
-    .refine(hasStepTarget, targetedStepRefinement),
+    .refine(hasStepTarget, targetedStepRefinement)
+    .refine((step) => step.value !== undefined || step.values !== undefined, {
+      message: 'select step requires "value" (string) or "values" (string[])',
+    }),
   z
     .strictObject({
       action: z.literal("check"),
@@ -431,6 +435,63 @@ export const sidebarBrowserBridgeRequestSchema = z.strictObject({
   timeoutMs: z.number().int().min(1).max(120_000).optional(),
 });
 export type SidebarBrowserBridgeRequest = z.infer<typeof sidebarBrowserBridgeRequestSchema>;
+
+export const sidebarBrowserOpenedTabSchema = z.strictObject({
+  tabKey: z.string().min(1).max(256),
+  url: z.string().max(SIDEBAR_BROWSER_MAX_URL_LENGTH),
+  title: z.string().max(1024),
+});
+export type SidebarBrowserOpenedTab = z.infer<typeof sidebarBrowserOpenedTabSchema>;
+
+interface ZodLikeIssue {
+  readonly code?: string | undefined;
+  readonly message: string;
+  readonly path: readonly PropertyKey[];
+  readonly errors?: readonly (readonly ZodLikeIssue[])[] | undefined;
+}
+
+function selectBestUnionBranch(
+  branches: readonly (readonly ZodLikeIssue[])[],
+): readonly ZodLikeIssue[] | undefined {
+  const actionMatched = branches.filter(
+    (branch) =>
+      branch.length > 0 &&
+      !branch.some((issue) => issue.path.length === 1 && issue.path[0] === "action"),
+  );
+  if (actionMatched.length === 1) return actionMatched[0];
+  if (actionMatched.length > 1) {
+    const forMatched = actionMatched.filter(
+      (branch) => !branch.some((issue) => issue.path.length === 1 && issue.path[0] === "for"),
+    );
+    if (forMatched.length > 0) return forMatched[0];
+    return actionMatched[0];
+  }
+  return undefined;
+}
+
+/**
+ * Format a Zod validation error into a concise, self-explanatory message, unwrapping
+ * `invalid_union` step errors onto the matching `action` (and `for`) branch.
+ */
+export function formatSidebarBrowserZodError(
+  error: { readonly issues: readonly ZodLikeIssue[] },
+  fallback = "Invalid sidebar browser arguments",
+): string {
+  const first = error.issues[0];
+  if (!first) return fallback;
+  let pathParts: readonly PropertyKey[] = first.path;
+  let message = first.message;
+  if (first.code === "invalid_union" && Array.isArray(first.errors)) {
+    const branch = selectBestUnionBranch(first.errors);
+    const detail = branch?.[0];
+    if (detail) {
+      pathParts = [...first.path, ...detail.path];
+      message = detail.message;
+    }
+  }
+  const loc = pathParts.length > 0 ? `${pathParts.map(String).join(".")}: ` : "";
+  return `${loc}${message || fallback}`;
+}
 
 export const sidebarBrowserBridgeResponseSchema = z.union([
   z.strictObject({

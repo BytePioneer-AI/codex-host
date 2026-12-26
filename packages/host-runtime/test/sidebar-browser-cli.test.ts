@@ -113,6 +113,8 @@ describe("sidebar-browser-cli", () => {
         "--steps",
         JSON.stringify([
           { action: "fill", ref: "e1", value: "hello" },
+          { action: "select", ref: "e5", value: "available" },
+          { action: "select", selector: "#multi", values: ["a", "b"] },
           { action: "check", selector: ".toggle", force: true },
           { action: "drag", fromRef: "e2", toRef: "e3" },
           { action: "dialog", decision: "accept", promptText: "ok" },
@@ -126,6 +128,18 @@ describe("sidebar-browser-cli", () => {
     expect(runInline.params).toMatchObject({
       stopOnHttpError: true,
       settleMs: 1500,
+    });
+
+    await expect(
+      parseSidebarBrowserCommand({
+        command: "run",
+        arguments: ["--steps", JSON.stringify([{ action: "select", ref: "e5" }])],
+      }),
+    ).rejects.toMatchObject({
+      code: "INVALID_ARGUMENT",
+      message: expect.stringContaining(
+        'select step requires "value" (string) or "values" (string[])',
+      ),
     });
 
     // Dialog command parsing (accept positional text, --text, empty --text, dismiss, validation)
@@ -234,9 +248,28 @@ describe("sidebar-browser-cli", () => {
 
     const runCode = await parseSidebarBrowserCommand({
       command: "run-code",
-      arguments: ["--file", codeFile, "--timeout-ms", "10000"],
+      arguments: ["--file", codeFile, "--timeout-ms", "90000"],
     });
-    expect(runCode.params).toEqual({ code: "return await page.title();", timeoutMs: 10000 });
+    expect(runCode).toMatchObject({
+      command: "run-code",
+      params: { code: "return await page.title();", timeoutMs: 90_000 },
+      timeoutMs: 90_000,
+    });
+
+    const runCodeMax = await parseSidebarBrowserCommand({
+      command: "run-code",
+      arguments: ["--code", "return 1;", "--timeout-ms", "120000"],
+    });
+    expect(runCodeMax.timeoutMs).toBe(120_000);
+
+    for (const badTimeout of ["0", "120001", "-5", "abc"]) {
+      await expect(
+        parseSidebarBrowserCommand({
+          command: "run-code",
+          arguments: ["--code", "return 1;", "--timeout-ms", badTimeout],
+        }),
+      ).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+    }
 
     const closed = await parseSidebarBrowserCommand({
       command: "close",
@@ -379,9 +412,28 @@ describe("sidebar-browser-cli", () => {
     });
     expect(statusWithDialog).toContain("[PENDING DIALOG] prompt:");
 
+    const runWithOpenedTabs = formatSidebarBrowserCompactOutput("run", {
+      tabKey: "collab:orig",
+      url: "http://127.0.0.1:3000/windows",
+      completedSteps: 1,
+      totalSteps: 1,
+      openedTabs: [
+        {
+          tabKey: "collab:popup-1",
+          url: "http://127.0.0.1:3000/windows/new",
+          title: "New Window",
+        },
+      ],
+    });
+    expect(runWithOpenedTabs).toContain(
+      '[OPENED TABS] collab:popup-1 http://127.0.0.1:3000/windows/new "New Window" (use --tab collab:popup-1 to switch)',
+    );
+
     expect(sidebarBrowserCliHelp("dialog", ["--help"])).toContain("accept [text] | dismiss");
+    expect(sidebarBrowserCliHelp("run", ["--help"])).toContain('"action":"select"');
     expect(sidebarBrowserCliHelp("run", ["--help"])).toContain('"action":"drag"');
     expect(sidebarBrowserCliHelp("run", ["--help"])).toContain('"for":"response"');
+    expect(sidebarBrowserCliHelp("run-code", ["--help"])).toContain("120000");
     expect(sidebarBrowserCliHelp("run-code", ["--help"])).toContain("dragTo(target, opts?)");
   });
 

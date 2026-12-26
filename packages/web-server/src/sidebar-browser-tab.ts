@@ -52,7 +52,9 @@ import {
   SidebarBrowserTabControlState,
   type AgentRunSession,
   type CollabTabMetadata,
+  type UrlForwardMapping,
 } from "./sidebar-browser-control-state.ts";
+import { captureTabScreenshotViaCdp } from "./sidebar-browser-popup.ts";
 
 export {
   DEFAULT_SIDEBAR_BROWSER_QUALITY,
@@ -102,6 +104,10 @@ export interface SidebarBrowserTabOptions {
   readonly boundThreadId?: string;
   readonly boundAgentLabel?: string;
   readonly originHostId?: string;
+  readonly initialViewport?: Viewport;
+  readonly initialDevicePreset?: SidebarBrowserDevicePreset;
+  readonly initialViewportMode?: SidebarBrowserViewportMode;
+  readonly initialForwardMapping?: UrlForwardMapping;
   readonly onCollabChange?: () => void;
   readonly getDefaultUserAgent?: () => string | undefined;
   readonly thinkingHoldMs?: number;
@@ -186,8 +192,22 @@ export class SidebarBrowserTab {
   ) {
     this.nowFn = tabOptions.now ?? (() => Date.now());
     this.detachedAt = this.nowFn();
-    if (tabOptions.collabTab === true) {
+    if (tabOptions.initialViewport !== undefined) {
+      this.viewport = {
+        width: Math.round(tabOptions.initialViewport.width),
+        height: Math.round(tabOptions.initialViewport.height),
+      };
+    } else if (tabOptions.collabTab === true) {
       this.viewport = { ...DEFAULT_COLLAB_DESKTOP_VIEWPORT };
+    }
+    if (tabOptions.initialDevicePreset !== undefined) {
+      this.devicePresetValue = tabOptions.initialDevicePreset;
+    }
+    if (tabOptions.initialViewportMode !== undefined) {
+      this.viewportModeValue = tabOptions.initialViewportMode;
+      if (tabOptions.initialViewportMode === "fixed") {
+        this.viewportOwner = "agent";
+      }
     }
     this.control = new SidebarBrowserTabControlState({
       tabKey: key,
@@ -216,6 +236,9 @@ export class SidebarBrowserTab {
     this.artifactsDir =
       tabOptions.artifactsDirectory ??
       resolveTabArtifactsDirectory(join(tmpdir(), "codexhost-browser-artifacts"), key);
+    if (tabOptions.initialForwardMapping !== undefined) {
+      this.control.inheritUrlForwardMapping(tabOptions.initialForwardMapping);
+    }
     this.pictureQuality = new SidebarBrowserQualitySelection(quality.format);
     this.editables = new SidebarBrowserEditables(
       () => {
@@ -331,6 +354,10 @@ export class SidebarBrowserTab {
     this.control.bindCollab(info);
   }
 
+  get urlForwardMapping(): UrlForwardMapping | undefined {
+    return this.control.urlForwardMapping;
+  }
+
   setUrlMapping(mapping: { actualUrl: string; displayUrl: string; forwardRemote: boolean }): void {
     this.control.setUrlMapping(mapping);
   }
@@ -358,6 +385,53 @@ export class SidebarBrowserTab {
       throw new Error("The browser tab was closed.");
     }
     return { page, pageInstanceId: this.pageInstanceIdValue };
+  }
+
+  /** Adopt an already-created Playwright popup page into this tab without closing it. */
+  async adoptPage(page: Page): Promise<{ page: Page; pageInstanceId: string }> {
+    const adopted = await (this.opening ??= (async () => {
+      await this.attachPage(page);
+      if (page.url() === "about:blank" && !page.isClosed()) {
+        await page
+          .waitForURL((url) => url.href !== "about:blank", {
+            waitUntil: "commit",
+            timeout: 2_000,
+          })
+          .catch(() => undefined);
+      }
+      if (!page.isClosed()) {
+        await page.waitForLoadState("domcontentloaded", { timeout: 2_000 }).catch(() => undefined);
+        await this.observe();
+        this.editables.refresh();
+        this.tabOptions.onCollabChange?.();
+      }
+      return page;
+    })().finally(() => {
+      this.opening = undefined;
+    }));
+    if (this.pageInstanceIdValue === undefined || this.page !== adopted || adopted.isClosed()) {
+      throw new Error("The adopted browser page was closed.");
+    }
+    return { page: adopted, pageInstanceId: this.pageInstanceIdValue };
+  }
+
+  /** Capture a PNG screenshot through this tab's own CDP session after frame stabilization. */
+  async captureScreenshot(options: {
+    readonly fullPage?: boolean | undefined;
+    readonly signal?: AbortSignal | undefined;
+  }): Promise<Buffer> {
+    const page = this.page;
+    if (page === undefined || page.isClosed()) {
+      throw new Error("The browser tab was closed.");
+    }
+    await this.waitForStableFrame(options.signal);
+    return await captureTabScreenshotViaCdp({
+      cdp: this.cdp,
+      page,
+      fullPage: options.fullPage === true,
+      signal: options.signal,
+      onFallbackReemulate: () => this.emulate(),
+    });
   }
 
   /** Strict instance-bound page lookup; never falls back to another page. */
@@ -838,89 +912,93 @@ export class SidebarBrowserTab {
     if (this.page !== undefined) return Promise.resolve(this.page);
     this.opening ??= (async () => {
       const page = await (await this.context()).newPage();
-      if (this.closed) {
-        await page.close();
-        throw new Error("The browser tab was closed.");
-      }
-      // Attach diagnostics and native dialog management immediately after Page creation.
-      this.diagnosticsLog?.dispose();
-      this.diagnosticsLog = new BrowserDiagnosticsLog(page, {
-        artifactsDirectory: this.artifactsDir,
-        rewriteUrl: (rawUrl) => this.toDisplayUrl(rawUrl),
-      });
-      void this.dialogManagerValue?.dispose("page_replaced");
-      this.dialogManagerValue = new SidebarBrowserDialogManager(page, { now: this.nowFn });
-      this.pageInstanceIdValue = randomUUID();
-      this.lastSnapshotValue = undefined;
-      const cdp = await page.context().newCDPSession(page);
-      this.page = page;
-      this.cdp = cdp;
-      cdp.on("Page.screencastFrame", (frame: ScreencastFrame) => {
-        this.screencastFrame(cdp, frame);
-      });
-      cdp.on("Page.frameStartedLoading", ({ frameId }: { frameId: string }) => {
-        if (this.page === page && frameId === this.mainFrame)
-          this.publish({ ...this.state, loading: true, error: undefined });
-      });
-      cdp.on("Page.frameStoppedLoading", ({ frameId }: { frameId: string }) => {
-        if (this.page !== page || frameId !== this.mainFrame) return;
-        this.publish({ ...this.state, loading: false });
-        void this.observe();
-      });
-      page.on("framenavigated", (frame) => {
-        this.editables.invalidate();
-        if (frame === page.mainFrame()) {
-          if (this.dialogManagerValue?.hasPendingDialog) {
-            void this.dialogManagerValue.clear("navigation_committed");
-          }
-          this.resetPictureQuality();
-          void this.updateCasting();
-          void this.observe();
-        }
-      });
-      page.on("frameattached", () => this.editables.invalidate());
-      page.on("framedetached", () => this.editables.invalidate());
-      page.on("load", () => {
-        this.editables.refresh();
-        void this.observe();
-      });
-      page.on("close", () => {
-        if (this.page !== page) return;
-        this.page = undefined;
-        this.cdp = undefined;
-        this.pageInstanceIdValue = undefined;
-        this.lastSnapshotValue = undefined;
-        this.diagnosticsLog?.dispose();
-        this.diagnosticsLog = undefined;
-        void this.dialogManagerValue?.dispose("page_closed");
-        this.dialogManagerValue = undefined;
-        this.casting = undefined;
-        this.resetPictureQuality();
-        clearInterval(this.titlePoll);
-        this.titlePoll = undefined;
-        this.control.abortAll(new Error("The page was closed."));
-        this.publish({ ...this.state, loading: false, error: "The page was closed." });
-        this.tabOptions.onCollabChange?.();
-      });
-      page.on("crash", () => {
-        if (this.page === page) {
-          void this.dialogManagerValue?.clear("page_crashed");
-        }
-        this.publish({ ...this.state, loading: false, error: "The page crashed; reload it." });
-      });
-      // Untrusted page content can only request a refresh; it never supplies the hit areas.
-      await page.exposeBinding(EDITABLE_CHANGE_BINDING, () => {
-        if (this.page === page) this.editables.refresh();
-      });
-      await cdp.send("Page.enable");
-      this.mainFrame = (await cdp.send("Page.getFrameTree")).frameTree.frame.id;
-      await this.emulate();
-      await this.updateCasting(true);
-      return page;
+      return await this.attachPage(page);
     })().finally(() => {
       this.opening = undefined;
     });
     return this.opening;
+  }
+
+  private async attachPage(page: Page): Promise<Page> {
+    if (this.closed || (typeof page.isClosed === "function" && page.isClosed())) {
+      await page.close().catch(() => undefined);
+      throw new Error("The browser tab was closed.");
+    }
+    // Attach diagnostics and native dialog management immediately after Page creation.
+    this.diagnosticsLog?.dispose();
+    this.diagnosticsLog = new BrowserDiagnosticsLog(page, {
+      artifactsDirectory: this.artifactsDir,
+      rewriteUrl: (rawUrl) => this.toDisplayUrl(rawUrl),
+    });
+    void this.dialogManagerValue?.dispose("page_replaced");
+    this.dialogManagerValue = new SidebarBrowserDialogManager(page, { now: this.nowFn });
+    this.pageInstanceIdValue = randomUUID();
+    this.lastSnapshotValue = undefined;
+    const cdp = await page.context().newCDPSession(page);
+    this.page = page;
+    this.cdp = cdp;
+    cdp.on("Page.screencastFrame", (frame: ScreencastFrame) => {
+      this.screencastFrame(cdp, frame);
+    });
+    cdp.on("Page.frameStartedLoading", ({ frameId }: { frameId: string }) => {
+      if (this.page === page && frameId === this.mainFrame)
+        this.publish({ ...this.state, loading: true, error: undefined });
+    });
+    cdp.on("Page.frameStoppedLoading", ({ frameId }: { frameId: string }) => {
+      if (this.page !== page || frameId !== this.mainFrame) return;
+      this.publish({ ...this.state, loading: false });
+      void this.observe();
+    });
+    page.on("framenavigated", (frame) => {
+      this.editables.invalidate();
+      if (frame === page.mainFrame()) {
+        if (this.dialogManagerValue?.hasPendingDialog) {
+          void this.dialogManagerValue.clear("navigation_committed");
+        }
+        this.resetPictureQuality();
+        void this.updateCasting();
+        void this.observe();
+      }
+    });
+    page.on("frameattached", () => this.editables.invalidate());
+    page.on("framedetached", () => this.editables.invalidate());
+    page.on("load", () => {
+      this.editables.refresh();
+      void this.observe();
+    });
+    page.on("close", () => {
+      if (this.page !== page) return;
+      this.page = undefined;
+      this.cdp = undefined;
+      this.pageInstanceIdValue = undefined;
+      this.lastSnapshotValue = undefined;
+      this.diagnosticsLog?.dispose();
+      this.diagnosticsLog = undefined;
+      void this.dialogManagerValue?.dispose("page_closed");
+      this.dialogManagerValue = undefined;
+      this.casting = undefined;
+      this.resetPictureQuality();
+      clearInterval(this.titlePoll);
+      this.titlePoll = undefined;
+      this.control.abortAll(new Error("The page was closed."));
+      this.publish({ ...this.state, loading: false, error: "The page was closed." });
+      this.tabOptions.onCollabChange?.();
+    });
+    page.on("crash", () => {
+      if (this.page === page) {
+        void this.dialogManagerValue?.clear("page_crashed");
+      }
+      this.publish({ ...this.state, loading: false, error: "The page crashed; reload it." });
+    });
+    // Untrusted page content can only request a refresh; it never supplies the hit areas.
+    await page.exposeBinding(EDITABLE_CHANGE_BINDING, () => {
+      if (this.page === page) this.editables.refresh();
+    });
+    await cdp.send("Page.enable");
+    this.mainFrame = (await cdp.send("Page.getFrameTree")).frameTree.frame.id;
+    await this.emulate();
+    await this.updateCasting(true);
+    return page;
   }
 
   private async observe(): Promise<void> {
@@ -1039,6 +1117,8 @@ export class SidebarBrowserTab {
         // 0 keeps the browser's real scale, which screencast frames are rendered at.
         deviceScaleFactor: 0,
         mobile: false,
+        screenWidth: width,
+        screenHeight: height,
       })
       .catch(() => undefined);
     if (this.touchEmulationActive) {

@@ -263,9 +263,12 @@ export async function executeSidebarBrowserStep(
         case "hover":
           await locator!.hover({ timeout: timeoutMs, signal: actionSignal });
           return;
-        case "select":
-          await locator!.selectOption(step.values, { timeout: timeoutMs, signal: actionSignal });
+        case "select": {
+          const selection =
+            step.values !== undefined ? step.values : step.value !== undefined ? [step.value] : [];
+          await locator!.selectOption(selection, { timeout: timeoutMs, signal: actionSignal });
           return;
+        }
         case "scroll": {
           const dx = step.deltaX ?? 0;
           const dy = step.deltaY ?? 0;

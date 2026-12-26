@@ -26,6 +26,7 @@ import { SidebarBrowserCollabController } from "../src/sidebar-browser-collab.ts
 import { SidebarBrowserTabControlState } from "../src/sidebar-browser-control-state.ts";
 import { SidebarBrowserDialogManager } from "../src/sidebar-browser-dialog.ts";
 import { executeInBrowserSandbox } from "../src/sidebar-browser-sandbox.ts";
+import { executeSidebarBrowserStep } from "../src/sidebar-browser-steps.ts";
 import {
   DEFAULT_SIDEBAR_BROWSER_QUALITY,
   SidebarBrowserTab,
@@ -846,6 +847,47 @@ describe("SidebarBrowser Wave 4A backend improvements", () => {
       assert.equal(failedOpen.ok, false);
       assert.equal(tab.pendingDialog, undefined);
     } finally {
+      await tab.close();
+    }
+  });
+
+  it("executes select step with either single value string or values string[]", async () => {
+    const calls: string[][] = [];
+    const fakeLocator = {
+      boundingBox: async () => ({ x: 10, y: 10, width: 100, height: 32 }),
+      selectOption: async (values: string[]) => {
+        calls.push(values);
+        return values;
+      },
+    };
+    const fakePage = {
+      getByRef: () => fakeLocator,
+      locator: () => fakeLocator,
+    };
+    const { tab } = createFakeTab({ collabTab: true });
+    const session = await tab.beginAgentRun({ threadId: "t-select", agentLabel: "Agent" });
+    try {
+      await executeSidebarBrowserStep({
+        tab,
+        page: fakePage as never,
+        step: { action: "select", ref: "e5", value: "available" },
+        session,
+        timeoutMs: 5_000,
+        assertActive: () => undefined,
+        createActionError: (msg) => new Error(msg),
+      });
+      await executeSidebarBrowserStep({
+        tab,
+        page: fakePage as never,
+        step: { action: "select", selector: "#multi", values: ["a", "b"] },
+        session,
+        timeoutMs: 5_000,
+        assertActive: () => undefined,
+        createActionError: (msg) => new Error(msg),
+      });
+      assert.deepEqual(calls, [["available"], ["a", "b"]]);
+    } finally {
+      session.finish();
       await tab.close();
     }
   });

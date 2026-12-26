@@ -186,6 +186,10 @@ function reachedAnchor(window: SessionEventWindow, anchor: PreviewScrollAnchor):
 export interface PreviewScrollAttachment {
   setAutoLoad(value: boolean): void;
   setLoadingOlder(value: boolean): void;
+  /** Exit tail-following and guard programmatic jumps against eager loadEarlier triggers. */
+  pauseFollowing(): void;
+  /** End the programmatic-scroll guard after post-mount alignment settles. */
+  endProgrammaticScroll(): void;
   /** Reconcile after React commits virtual row or size changes. */
   notifyLayout(): void;
   dispose(): void;
@@ -206,6 +210,8 @@ export function attachPreviewScroll(params: {
   let loadingOlder = params.loadingOlder;
   let following = true;
   if (followingRef) followingRef.current = true;
+  let programmaticScroll = false;
+  let internalAligning = false;
   let previousTop = 0;
   let pendingPrepend: PendingPrependAnchor | undefined;
   let restore: PreviewScrollAnchor | undefined;
@@ -251,50 +257,55 @@ export function attachPreviewScroll(params: {
 
   const align = () => {
     const ctrl = currentController();
-    if (restore) {
-      if (!alignToPreviewScrollAnchor(list, column, restore, ctrl)) {
-        list.scrollTop = restore.top;
-      }
-    } else if (pendingPrepend !== undefined) {
-      if (ctrl?.virtualized) {
-        const currentRowCount = ctrl.rowIndex.rows.length;
-        const nextAnchorIdx =
-          pendingPrepend.anchor.anchorKey !== undefined
-            ? findReadOnlyAnchorRowIndex(ctrl.rowIndex, pendingPrepend.anchor.anchorKey)
-            : -1;
-        const rowsCommitted =
-          !pendingPrepend.virtualizedAtCapture ||
-          currentRowCount !== pendingPrepend.previousRowCount ||
-          (nextAnchorIdx >= 0 && nextAnchorIdx !== pendingPrepend.previousAnchorIndex);
-        if (!rowsCommitted) {
-          previousTop = list.scrollTop;
-          return;
+    internalAligning = true;
+    try {
+      if (restore) {
+        if (!alignToPreviewScrollAnchor(list, column, restore, ctrl)) {
+          list.scrollTop = restore.top;
         }
-        const aligned = alignToPreviewScrollAnchor(list, column, pendingPrepend.anchor, ctrl);
-        if (!aligned) {
-          list.scrollTop = Math.max(0, list.scrollHeight - pendingPrepend.distanceFromBottom);
+      } else if (pendingPrepend !== undefined) {
+        if (ctrl?.virtualized) {
+          const currentRowCount = ctrl.rowIndex.rows.length;
+          const nextAnchorIdx =
+            pendingPrepend.anchor.anchorKey !== undefined
+              ? findReadOnlyAnchorRowIndex(ctrl.rowIndex, pendingPrepend.anchor.anchorKey)
+              : -1;
+          const rowsCommitted =
+            !pendingPrepend.virtualizedAtCapture ||
+            currentRowCount !== pendingPrepend.previousRowCount ||
+            (nextAnchorIdx >= 0 && nextAnchorIdx !== pendingPrepend.previousAnchorIndex);
+          if (!rowsCommitted) {
+            previousTop = list.scrollTop;
+            return;
+          }
+          const aligned = alignToPreviewScrollAnchor(list, column, pendingPrepend.anchor, ctrl);
+          if (!aligned) {
+            list.scrollTop = Math.max(0, list.scrollHeight - pendingPrepend.distanceFromBottom);
+          }
+          pendingPrepend = undefined;
+          setFollowing(list.scrollHeight - list.clientHeight - list.scrollTop <= 4);
+        } else {
+          list.scrollTop = list.scrollHeight - pendingPrepend.distanceFromBottom;
+          pendingPrepend = undefined;
+          setFollowing(list.scrollHeight - list.clientHeight - list.scrollTop <= 4);
         }
-        pendingPrepend = undefined;
-        setFollowing(list.scrollHeight - list.clientHeight - list.scrollTop <= 4);
-      } else {
-        list.scrollTop = list.scrollHeight - pendingPrepend.distanceFromBottom;
-        pendingPrepend = undefined;
-        setFollowing(list.scrollHeight - list.clientHeight - list.scrollTop <= 4);
+      } else if (following) {
+        if (ctrl?.virtualized) {
+          ctrl.scrollToBottom();
+        } else {
+          list.scrollTop = list.scrollHeight;
+        }
       }
-    } else if (following) {
-      if (ctrl?.virtualized) {
-        ctrl.scrollToBottom();
-      } else {
-        list.scrollTop = list.scrollHeight;
-      }
+      previousTop = list.scrollTop;
+    } finally {
+      internalAligning = false;
     }
-    previousTop = list.scrollTop;
   };
 
   const onScroll = () => {
     const top = Math.max(0, list.scrollTop);
     if (top === previousTop) return;
-    if (restore) {
+    if (restore || programmaticScroll) {
       previousTop = top;
       return;
     }
@@ -315,6 +326,7 @@ export function attachPreviewScroll(params: {
   };
 
   const onUserInput = (event?: Event) => {
+    programmaticScroll = false;
     cancelRestore();
     pendingPrepend = undefined;
     currentController()?.cancelPendingAlign();
@@ -426,10 +438,23 @@ export function attachPreviewScroll(params: {
       loadingOlder = value;
       if (!loadingOlder) wakeIdleWaiters();
     },
+    pauseFollowing() {
+      if (internalAligning) return;
+      cancelRestore();
+      pendingPrepend = undefined;
+      programmaticScroll = true;
+      setFollowing(false);
+      previousTop = Math.max(0, list.scrollTop);
+    },
+    endProgrammaticScroll() {
+      programmaticScroll = false;
+      previousTop = Math.max(0, list.scrollTop);
+    },
     notifyLayout() {
       align();
     },
     dispose() {
+      programmaticScroll = false;
       cancelRestore();
       pendingPrepend = undefined;
       currentController()?.cancelPendingAlign();
@@ -454,7 +479,11 @@ export function usePreviewScroll(
   loadingOlder = false,
   controllerRef?: RefObject<PreviewScrollController | null>,
   followingRef?: { current: boolean },
-): { readonly notifyLayout: () => void } {
+): {
+  readonly notifyLayout: () => void;
+  readonly pauseFollowing: () => void;
+  readonly endProgrammaticScroll: () => void;
+} {
   const attachmentRef = useRef<PreviewScrollAttachment | null>(null);
   const latestRef = useRef({ autoLoad, loadingOlder });
 
@@ -489,5 +518,13 @@ export function usePreviewScroll(
     attachmentRef.current?.notifyLayout();
   }, []);
 
-  return { notifyLayout };
+  const pauseFollowing = useCallback(() => {
+    attachmentRef.current?.pauseFollowing();
+  }, []);
+
+  const endProgrammaticScroll = useCallback(() => {
+    attachmentRef.current?.endProgrammaticScroll();
+  }, []);
+
+  return { notifyLayout, pauseFollowing, endProgrammaticScroll };
 }

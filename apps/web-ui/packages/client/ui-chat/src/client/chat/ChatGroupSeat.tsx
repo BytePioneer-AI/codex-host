@@ -442,7 +442,12 @@ const ChatGroupBody = memo(function ChatGroupBody({
   const bodyRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const bodyId = useId();
-  const { edges, events, initialize } = useProcessScroll(bodyRef, contentRef, open, grouped);
+  const { edges, events, initialize, preserveAnchorOnNextResize } = useProcessScroll(
+    bodyRef,
+    contentRef,
+    open,
+    grouped,
+  );
   const toggle = useCallback(() => {
     if (!open) initialize(closed === false ? "bottom" : "top");
     setOpen(!open);
@@ -463,8 +468,11 @@ const ChatGroupBody = memo(function ChatGroupBody({
     [effectiveWindow, members],
   );
   const loadMore = useCallback(() => {
+    if (effectiveWindow.anchor === "tail") {
+      preserveAnchorOnNextResize();
+    }
     setVisibleWindow(computeNextGroupVisibleWindow(members, effectiveWindow));
-  }, [effectiveWindow, members, setVisibleWindow]);
+  }, [effectiveWindow, members, preserveAnchorOnNextResize, setVisibleWindow]);
   const loadMoreLabel =
     slice.hiddenCount === 0
       ? ""

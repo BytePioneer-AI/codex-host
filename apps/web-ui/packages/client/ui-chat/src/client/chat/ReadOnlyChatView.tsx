@@ -882,6 +882,27 @@ function BoundTranscript({
   const columnRef = useRef<HTMLDivElement>(null);
   const topChromeRef = useRef<HTMLDivElement>(null);
   const isFollowingTailRef = useRef(live === true);
+  const previewScrollHandlersRef = useRef<{
+    readonly pauseFollowing: () => void;
+    readonly endProgrammaticScroll: () => void;
+  } | null>(null);
+
+  const handleProgrammaticScrollStart = useCallback(() => {
+    if (!live) return;
+    previewScrollHandlersRef.current?.pauseFollowing();
+  }, [live]);
+
+  const handleProgrammaticScrollEnd = useCallback(() => {
+    if (!live) return;
+    const end = () => {
+      previewScrollHandlersRef.current?.endProgrammaticScroll();
+    };
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(end);
+    } else {
+      end();
+    }
+  }, [live]);
 
   const scrollController = useReadOnlyVirtualizer({
     readOnlyId,
@@ -891,6 +912,8 @@ function BoundTranscript({
     topChromeRef,
     hasTopChrome: hasOlderButton || Boolean(topBanner),
     isFollowingTailRef: live ? isFollowingTailRef : undefined,
+    onProgrammaticScrollStart: live ? handleProgrammaticScrollStart : undefined,
+    onProgrammaticScrollEnd: live ? handleProgrammaticScrollEnd : undefined,
   });
   scrollControllerRef.current = scrollController;
 
@@ -1088,6 +1111,7 @@ function BoundTranscript({
     scrollControllerRef,
     isFollowingTailRef,
   );
+  previewScrollHandlersRef.current = previewScroll;
 
   useLayoutEffect(() => {
     if (!live) return;

@@ -22,6 +22,7 @@ const DEFAULT_MAX_PENDING_BYTES = 64 * 1024;
 const DEFAULT_BACKPRESSURE_TIMEOUT_MS = 5_000;
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 30_000;
 const DEFAULT_DISCONNECT_RETENTION_MS = 90_000;
+const DEFAULT_MAX_QUEUED_FRAMES = 128;
 const MAX_LAST_EVENT_ID_LENGTH = 128;
 const CURSOR_PATTERN = /^([0-9a-f]{1,64}):(0|[1-9][0-9]*)$/u;
 const STREAM_EPOCH_PATTERN = /^[0-9a-f]{1,64}$/u;
@@ -50,14 +51,22 @@ interface BufferedEvent {
   readonly frame: string;
 }
 
+interface QueuedFrame {
+  readonly frame: string;
+  readonly bytes: number;
+}
+
 interface StreamClient {
   readonly request: IncomingMessage;
   readonly response: ServerResponse;
   readonly socket: Socket | null;
   readonly credential: string;
+  readonly pendingFrames: QueuedFrame[];
+  pendingBytes: number;
   retainOnDisconnect: boolean;
   backpressured: boolean;
   drainTimer: NodeJS.Timeout | undefined;
+  retryTimer: NodeJS.Immediate | undefined;
   readonly onDrain: () => void;
   cleanup: () => void;
 }
@@ -124,6 +133,8 @@ export class ShellNotificationStream {
   private readonly maxConnections: number;
   private readonly maxEventBytes: number;
   private readonly maxPendingBytes: number;
+  private readonly maxQueuedFrames: number;
+  private readonly maxQueuedBytes: number;
   private readonly backpressureTimeoutMs: number;
   private readonly heartbeatIntervalMs: number;
   private readonly disconnectRetentionMs: number;
@@ -146,6 +157,11 @@ export class ShellNotificationStream {
     this.maxConnections = positiveInt(options.maxConnections, DEFAULT_MAX_CONNECTIONS);
     this.maxEventBytes = positiveInt(options.maxEventBytes, DEFAULT_MAX_EVENT_BYTES);
     this.maxPendingBytes = positiveInt(options.maxPendingBytes, DEFAULT_MAX_PENDING_BYTES);
+    this.maxQueuedFrames = Math.max(this.replayLimit * 2 + 16, DEFAULT_MAX_QUEUED_FRAMES);
+    this.maxQueuedBytes = Math.max(
+      this.maxPendingBytes * 2,
+      this.replayLimit * this.maxEventBytes + this.maxPendingBytes,
+    );
     this.backpressureTimeoutMs = positiveInt(
       options.backpressureTimeoutMs,
       DEFAULT_BACKPRESSURE_TIMEOUT_MS,
@@ -284,15 +300,23 @@ export class ShellNotificationStream {
       response,
       socket,
       credential: requestAuth!.credential,
+      pendingFrames: [],
+      pendingBytes: 0,
       retainOnDisconnect: true,
       backpressured: false,
       drainTimer: undefined,
+      retryTimer: undefined,
       onDrain: () => {
         if (client.drainTimer !== undefined) {
           clearTimeout(client.drainTimer);
           client.drainTimer = undefined;
         }
+        if (client.retryTimer !== undefined) {
+          clearImmediate(client.retryTimer);
+          client.retryTimer = undefined;
+        }
         client.backpressured = false;
+        this.flushPendingFrames(client);
       },
       cleanup: () => undefined,
     };
@@ -304,6 +328,12 @@ export class ShellNotificationStream {
         clearTimeout(client.drainTimer);
         client.drainTimer = undefined;
       }
+      if (client.retryTimer !== undefined) {
+        clearImmediate(client.retryTimer);
+        client.retryTimer = undefined;
+      }
+      client.pendingFrames.length = 0;
+      client.pendingBytes = 0;
       client.backpressured = false;
       request.off("close", onDisconnect);
       request.off("error", onDisconnect);
@@ -327,10 +357,11 @@ export class ShellNotificationStream {
     this.ensureHeartbeat();
 
     if (plan.kind === "ready") {
-      if (!this.writeFrame(client, formatControlFrame("ready", plan.cursor))) return false;
+      if (!this.enqueueFrame(client, formatControlFrame("ready", plan.cursor))) return false;
       for (const entry of plan.replay) {
-        if (!this.writeFrame(client, entry.frame)) return false;
+        if (!this.enqueueFrame(client, entry.frame)) return false;
       }
+      this.flushPendingFrames(client);
     } else {
       if (!this.writeFrame(client, formatControlFrame("reset", plan.cursor))) return false;
     }
@@ -431,6 +462,7 @@ export class ShellNotificationStream {
     if (this.heartbeatTimer !== undefined || this.clients.size === 0) return;
     this.heartbeatTimer = setInterval(() => {
       for (const client of [...this.clients]) {
+        if (client.pendingFrames.length > 0) continue;
         this.writeFrame(client, HEARTBEAT_FRAME);
       }
     }, this.heartbeatIntervalMs);
@@ -446,12 +478,87 @@ export class ShellNotificationStream {
     }
   }
 
+  private armBackpressure(client: StreamClient, scheduleRetry: boolean): void {
+    if (!client.backpressured) {
+      client.backpressured = true;
+      client.response.once("drain", client.onDrain);
+      client.drainTimer = setTimeout(() => {
+        this.dropClient(client, true, true);
+      }, this.backpressureTimeoutMs);
+      client.drainTimer.unref();
+    }
+    if (scheduleRetry && client.retryTimer === undefined) {
+      const retryTimer = setImmediate(() => {
+        client.retryTimer = undefined;
+        this.flushPendingFrames(client);
+      });
+      retryTimer.unref?.();
+      client.retryTimer = retryTimer;
+    }
+  }
+
+  private enqueueFrame(client: StreamClient, frame: string): boolean {
+    if (!this.clients.has(client)) return false;
+    const bytes = Buffer.byteLength(frame, "utf8");
+    if (
+      client.pendingFrames.length >= this.maxQueuedFrames ||
+      client.pendingBytes + bytes > this.maxQueuedBytes
+    ) {
+      this.dropClient(client, true, true);
+      return false;
+    }
+    client.pendingFrames.push({ frame, bytes });
+    client.pendingBytes += bytes;
+    return true;
+  }
+
+  private flushPendingFrames(client: StreamClient): void {
+    if (!this.clients.has(client)) return;
+    const { response, socket } = client;
+    if (response.destroyed || response.writableEnded || response.closed || socket?.destroyed) {
+      this.dropClient(client, true, true);
+      return;
+    }
+    while (client.pendingFrames.length > 0 && this.clients.has(client)) {
+      const head = client.pendingFrames[0]!;
+      if (response.writableLength + head.bytes > this.maxPendingBytes) {
+        if (response.writableLength === 0) {
+          this.dropClient(client, true, true);
+          return;
+        }
+        this.armBackpressure(client, true);
+        return;
+      }
+      client.pendingFrames.shift();
+      client.pendingBytes = Math.max(0, client.pendingBytes - head.bytes);
+      try {
+        const ok = response.write(head.frame);
+        if (!ok) {
+          if (response.writableLength > this.maxPendingBytes && client.pendingFrames.length === 0) {
+            this.dropClient(client, true, true);
+            return;
+          }
+          this.armBackpressure(client, false);
+          return;
+        }
+      } catch {
+        this.dropClient(client, true, true);
+        return;
+      }
+    }
+  }
+
   private writeFrame(client: StreamClient, frame: string): boolean {
     if (!this.clients.has(client)) return false;
     const { response, socket } = client;
     if (response.destroyed || response.writableEnded || response.closed || socket?.destroyed) {
       this.dropClient(client, true, true);
       return false;
+    }
+    if (client.pendingFrames.length > 0) {
+      if (!this.enqueueFrame(client, frame)) return false;
+      this.flushPendingFrames(client);
+      return this.clients.has(client);
     }
     const frameBytes = Buffer.byteLength(frame, "utf8");
     if (response.writableLength + frameBytes > this.maxPendingBytes) {
@@ -465,14 +572,7 @@ export class ShellNotificationStream {
           this.dropClient(client, true, true);
           return false;
         }
-        if (!client.backpressured) {
-          client.backpressured = true;
-          response.once("drain", client.onDrain);
-          client.drainTimer = setTimeout(() => {
-            this.dropClient(client, true, true);
-          }, this.backpressureTimeoutMs);
-          client.drainTimer.unref();
-        }
+        this.armBackpressure(client, false);
       }
       return true;
     } catch {

@@ -1241,3 +1241,111 @@ it("clears retention on authenticated local DELETE, timeout expiry, and credenti
   await delay(20);
   assert.equal(expirySrv.localHost.snapshots, snapshotsAfterExpiry);
 });
+
+it("replays 64 large UTF-8 notifications exceeding maxPendingBytes across drain without disconnecting and preserves live event order", async (t) => {
+  const epoch = "ff00ee11dd22cc33";
+  const maxPendingBytes = 64 * 1024;
+  const maxEventBytes = 16 * 1024;
+  const replayCount = 64;
+  const stream = new ShellNotificationStream({
+    streamEpoch: epoch,
+    replayLimit: replayCount,
+    maxEventBytes,
+    maxPendingBytes,
+    backpressureTimeoutMs: 500,
+    heartbeatIntervalMs: 60_000,
+  });
+  t.after(() => stream.close());
+
+  // 4000 CJK chars = ~12 KiB UTF-8 per frame; 64 frames ≈ 768 KiB (12x maxPendingBytes).
+  const largeTitlePrefix = "中文通知".repeat(1000);
+  let totalFrameBytes = 0;
+  for (let i = 1; i <= replayCount; i += 1) {
+    const published = stream.publish(
+      `ev-utf8-${String(i)}`,
+      sampleMessage(i, { title: `${largeTitlePrefix}-${String(i)}` }),
+    );
+    assert.ok(published !== undefined, `expected event ${String(i)} to fit within maxEventBytes`);
+    totalFrameBytes += Buffer.byteLength(
+      `id: ${published.cursor}\nevent: notification\ndata: ${JSON.stringify(published)}\n\n`,
+      "utf8",
+    );
+  }
+  assert.ok(
+    totalFrameBytes > maxPendingBytes * 8,
+    `expected total replay bytes (${String(totalFrameBytes)}) to greatly exceed maxPendingBytes (${String(maxPendingBytes)})`,
+  );
+
+  const req = new EventEmitter() as IncomingMessage & EventEmitter;
+  req.method = "GET";
+  req.url = SHELL_NOTIFICATION_STREAM_PATH;
+  req.headers = { host: "127.0.0.1:4400", "last-event-id": `${epoch}:0` };
+  const socket = Object.assign(new EventEmitter(), {
+    remoteAddress: "127.0.0.1",
+    localPort: 4400,
+    destroyed: false,
+    setNoDelay: () => socket,
+  }) as unknown as Socket;
+  req.socket = socket;
+
+  const chunks: string[] = [];
+  const res = new EventEmitter() as ServerResponse & EventEmitter;
+  let destroyed = false;
+  let writableLength = 0;
+  Object.defineProperties(res, {
+    destroyed: { get: () => destroyed },
+    writableEnded: { get: () => false },
+    closed: { get: () => destroyed },
+    headersSent: { get: () => false },
+    writableLength: { get: () => writableLength },
+  });
+  res.writeHead = (() => res) as unknown as ServerResponse["writeHead"];
+  res.flushHeaders = () => undefined;
+  res.write = ((chunk: string) => {
+    chunks.push(chunk);
+    writableLength += Buffer.byteLength(chunk, "utf8");
+    return writableLength < 32 * 1024;
+  }) as unknown as ServerResponse["write"];
+  res.destroy = (() => {
+    if (!destroyed) {
+      destroyed = true;
+      res.emit("close");
+    }
+    return res;
+  }) as unknown as ServerResponse["destroy"];
+
+  const trust = new RequestTrust(undefined);
+  const localAuth = { credential: LOCAL_CREDENTIAL, local: true };
+  assert.equal(stream.serve(req, res, trust, true, localAuth), true);
+  assert.equal(destroyed, false);
+  assert.equal(stream.clientCount, 1);
+
+  // Publish a live event while replay is still backpressured; it must queue behind all 64 replayed frames.
+  const liveEvent = stream.publish("ev-live-after-replay", sampleMessage(65));
+  assert.ok(liveEvent !== undefined);
+
+  // Repeatedly drain socket buffer until every queued frame finishes writing.
+  for (let i = 0; i < 64 && writableLength > 0; i += 1) {
+    writableLength = 0;
+    res.emit("drain");
+    assert.equal(destroyed, false, "backpressured replay must never force-destroy the client");
+  }
+
+  assert.equal(stream.clientCount, 1);
+  const frames = chunks
+    .join("")
+    .split("\n\n")
+    .filter((block) => block.trim().length > 0)
+    .map(parseSseBlock);
+  assert.equal(frames[0]?.event, "ready");
+  assert.equal(frames[0]?.id, `${epoch}:0`);
+
+  const deliveredIds = frames
+    .slice(1)
+    .map((frame) => (JSON.parse(frame.data!) as ShellNotificationEvent).eventId);
+  assert.equal(deliveredIds.length, replayCount + 1);
+  assert.deepEqual(deliveredIds, [
+    ...Array.from({ length: replayCount }, (_, idx) => `ev-utf8-${String(idx + 1)}`),
+    "ev-live-after-replay",
+  ]);
+});

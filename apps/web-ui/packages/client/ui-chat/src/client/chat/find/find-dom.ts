@@ -2,6 +2,7 @@
  * Zero-DOM-mutation visible-text range walker, collapsed-container auto-expander,
  * and CSS Custom Highlight API manager for in-conversation search.
  */
+import { logicalToRawScrollTop, normalizedScrollMetrics } from "../scroll-metrics.ts";
 
 export const FIND_HIGHLIGHT_ALL = "codexhost-find-match";
 export const FIND_HIGHLIGHT_ACTIVE = "codexhost-find-active";
@@ -540,8 +541,9 @@ export function scrollRangeIntoViewWithMargin(target: Range | Element, topMargin
     }
     const desiredOffset = Math.max(topMarginPx, scrollerRect.height * 0.35);
     const delta = targetRect.top - (scrollerRect.top + desiredOffset);
+    const metrics = normalizedScrollMetrics(scroller);
     scroller.scrollTo({
-      top: Math.max(0, scroller.scrollTop + delta),
+      top: logicalToRawScrollTop(metrics.top + delta, metrics.floor, metrics.reversed),
       behavior,
     });
     return;

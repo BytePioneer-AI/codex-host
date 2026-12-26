@@ -780,13 +780,16 @@ describe("ReadOnlyChatView virtualized in-view find (unmounted history)", () => 
 
     // Verify shortcut scoping never hijacks main ChatView when focus is outside frameEl.
     const dom = new JSDOM(`
-      <div id="main-chat"><textarea id="composer"></textarea></div>
-      <div id="readonly-frame"><button id="ro-btn">Inside</button></div>
+      <div id="main-chat" data-chat-find-scope><textarea id="composer"></textarea><div id="main-text">Main</div></div>
+      <div id="readonly-frame"><button id="ro-btn">Inside</button><span id="ro-text">Selected read-only text</span></div>
     `);
     const doc = dom.window.document;
     const composer = doc.getElementById("composer") as HTMLElement;
+    const mainText = doc.getElementById("main-text") as HTMLElement;
     const frame = doc.getElementById("readonly-frame") as HTMLElement;
     const roBtn = doc.getElementById("ro-btn") as HTMLElement;
+    const roText = doc.getElementById("ro-text")!.firstChild!;
+    const roSelection = { isCollapsed: false, anchorNode: roText };
 
     composer.focus();
     expect(
@@ -797,6 +800,39 @@ describe("ReadOnlyChatView virtualized in-view find (unmounted history)", () => 
         lastPointerInside: false,
       }),
     ).toBe(false);
+
+    // Even when a non-collapsed selection lingers inside the read-only view, focus in main ChatView
+    // input or another [data-chat-find-scope] must NOT be hijacked.
+    expect(
+      shouldHandleReadOnlyFindKeyEvent({
+        event: { target: composer },
+        doc,
+        frameEl: frame,
+        lastPointerInside: true,
+        selection: roSelection,
+      }),
+    ).toBe(false);
+    expect(
+      shouldHandleReadOnlyFindKeyEvent({
+        event: { target: mainText },
+        doc,
+        frameEl: frame,
+        lastPointerInside: true,
+        selection: roSelection,
+      }),
+    ).toBe(false);
+
+    // When focus is on document.body (not another control or scope), selection still owns shortcuts.
+    composer.blur();
+    expect(
+      shouldHandleReadOnlyFindKeyEvent({
+        event: { target: doc.body },
+        doc,
+        frameEl: frame,
+        lastPointerInside: false,
+        selection: roSelection,
+      }),
+    ).toBe(true);
 
     roBtn.focus();
     expect(

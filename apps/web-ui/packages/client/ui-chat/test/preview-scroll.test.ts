@@ -705,4 +705,55 @@ describe("attachPreviewScroll (virtualized controller)", () => {
     expect(loadEarlier).not.toHaveBeenCalled();
     expect(harness.remeasureSpy).not.toHaveBeenCalled();
   });
+
+  it("exits tail-following and suppresses eager loadEarlier on programmatic jumps to an upper turn", () => {
+    const initialTurns = Array.from({ length: 20 }, (_, i) => i + 1);
+    const harness = createVirtualPreviewHarness(initialTurns, 200);
+    const source = createSnapshotStore(makeWindow(initialTurns, 1, "replace", true));
+    const loadEarlier = vi.fn();
+
+    const attachment = attachPreviewScroll({
+      list: harness.viewport.list,
+      column: harness.viewport.column,
+      source,
+      loadEarlier,
+      autoLoad: true,
+      loadingOlder: false,
+      controllerRef: harness.controllerRef,
+      followingRef: harness.followingRef,
+    });
+
+    // Starts following at bottom.
+    expect(harness.followingRef.current).toBe(true);
+    expect(harness.viewport.list.scrollTop).toBe(20 * 200 - 300);
+    harness.scrollToBottomSpy.mockClear();
+
+    // Programmatic jump (turn navigator / find) pauses following and jumps to Turn 1 (top = 0).
+    attachment.pauseFollowing();
+    expect(harness.followingRef.current).toBe(false);
+    harness.controllerRef.current.scrollToTurn(1, { insetPx: 0 });
+    harness.viewport.list.dispatchEvent(new harness.viewport.dom.window.Event("scroll"));
+
+    // Synchronous notifyLayout() must NOT yank back to bottom or trigger eager loadEarlier().
+    attachment.notifyLayout();
+    expect(harness.scrollToBottomSpy).not.toHaveBeenCalled();
+    expect(harness.viewport.list.scrollTop).toBe(0);
+    expect(harness.followingRef.current).toBe(false);
+    expect(loadEarlier).not.toHaveBeenCalled();
+
+    // Same guarantee when jumping to a middle row (e.g. Cmd/Ctrl+F hit) after resuming follow.
+    attachment.endProgrammaticScroll();
+    harness.viewport.setScrollTop(20 * 200 - 300);
+    expect(harness.followingRef.current).toBe(true);
+    harness.scrollToBottomSpy.mockClear();
+
+    attachment.pauseFollowing();
+    harness.controllerRef.current.scrollToAnchorKey("turn-5", 0);
+    attachment.notifyLayout();
+    expect(harness.scrollToBottomSpy).not.toHaveBeenCalled();
+    expect(harness.viewport.list.scrollTop).toBe(4 * 200);
+    expect(harness.followingRef.current).toBe(false);
+
+    attachment.dispose();
+  });
 });

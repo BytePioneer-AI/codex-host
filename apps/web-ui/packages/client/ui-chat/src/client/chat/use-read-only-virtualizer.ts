@@ -131,6 +131,10 @@ export interface UseReadOnlyVirtualizerInput {
   readonly isFollowingTailRef?: RefObject<boolean> | undefined;
   /** Optional callback invoked after width-resize settling remeasures offscreen rows. */
   readonly onWidthResize?: (() => void) | undefined;
+  /** Optional callback invoked before a non-bottom programmatic jump (`scrollToRowIndex` / `scrollToTurn` / `scrollToAnchorKey`). */
+  readonly onProgrammaticScrollStart?: (() => void) | undefined;
+  /** Optional callback invoked after post-mount alignment for a programmatic jump completes. */
+  readonly onProgrammaticScrollEnd?: (() => void) | undefined;
 }
 
 export function useReadOnlyVirtualizer({
@@ -142,6 +146,8 @@ export function useReadOnlyVirtualizer({
   hasTopChrome,
   isFollowingTailRef,
   onWidthResize,
+  onProgrammaticScrollStart,
+  onProgrammaticScrollEnd,
 }: UseReadOnlyVirtualizerInput): ReadOnlyScrollController {
   const [boundedScrollHost, setBoundedScrollHost] = useState(true);
   const [topChromeHeight, setTopChromeHeight] = useState(0);
@@ -156,12 +162,16 @@ export function useReadOnlyVirtualizer({
   const virtualizedRef = useRef(virtualized);
   const readOnlyIdRef = useRef(readOnlyId);
   const onWidthResizeRef = useRef(onWidthResize);
+  const onProgrammaticScrollStartRef = useRef(onProgrammaticScrollStart);
+  const onProgrammaticScrollEndRef = useRef(onProgrammaticScrollEnd);
   const pinnedSelectionRef = useRef<ReadOnlySelectionRange | null>(pinnedSelection);
   rowsRef.current = rows;
   rowIndexRef.current = rowIndex;
   virtualizedRef.current = virtualized;
   readOnlyIdRef.current = readOnlyId;
   onWidthResizeRef.current = onWidthResize;
+  onProgrammaticScrollStartRef.current = onProgrammaticScrollStart;
+  onProgrammaticScrollEndRef.current = onProgrammaticScrollEnd;
   pinnedSelectionRef.current = pinnedSelection;
 
   const deferredMeasureKeysRef = useRef<Set<string | number | bigint>>(new Set());
@@ -561,6 +571,12 @@ export function useReadOnlyVirtualizer({
       const insetPx = options?.insetPx ?? 0;
       const align = options?.align ?? "start";
       const targetRow = currentRows[index]!;
+      const finishAlign = (): void => {
+        onProgrammaticScrollEndRef.current?.();
+        options?.onAligned?.();
+      };
+
+      onProgrammaticScrollStartRef.current?.();
 
       const refineMounted = (): boolean =>
         refineReadOnlyRowScrollPosition({
@@ -579,15 +595,15 @@ export function useReadOnlyVirtualizer({
           v.setOptions({ ...v.options, scrollPaddingStart: insetPx });
         }
         v.scrollToIndex(index, { align, behavior: "auto" });
-        schedulePostMountAlign(refineMounted, options?.onAligned);
+        schedulePostMountAlign(refineMounted, finishAlign);
         return true;
       }
 
       if (refineMounted()) {
-        options?.onAligned?.();
+        finishAlign();
         return true;
       }
-      schedulePostMountAlign(refineMounted, options?.onAligned);
+      schedulePostMountAlign(refineMounted, finishAlign);
       return true;
     },
     [listRef, columnRef, schedulePostMountAlign],
@@ -614,6 +630,12 @@ export function useReadOnlyVirtualizer({
         const lastIndex = range?.lastIndex ?? fallbackIndex;
         let resolvedTargetIndex = firstIndex;
         let resolvedPadStart = -requestedOffset;
+        const finishAlign = (): void => {
+          onProgrammaticScrollEndRef.current?.();
+          options.onAligned?.();
+        };
+
+        onProgrammaticScrollStartRef.current?.();
 
         if (virtualizedRef.current && v !== null && v.scrollElement !== null) {
           v.getTotalSize();
@@ -646,15 +668,15 @@ export function useReadOnlyVirtualizer({
             v.setOptions({ ...v.options, scrollPaddingStart: resolvedPadStart });
           }
           v.scrollToIndex(resolvedTargetIndex, { align: "start", behavior: "auto" });
-          schedulePostMountAlign(refineTurnOffset, options.onAligned);
+          schedulePostMountAlign(refineTurnOffset, finishAlign);
           return true;
         }
 
         if (refineTurnOffset()) {
-          options.onAligned?.();
+          finishAlign();
           return true;
         }
-        schedulePostMountAlign(refineTurnOffset, options.onAligned);
+        schedulePostMountAlign(refineTurnOffset, finishAlign);
         return true;
       }
 

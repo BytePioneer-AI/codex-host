@@ -31,6 +31,7 @@ import {
   ChatVirtualStateContext,
   ChatVirtualUiState,
 } from "../src/client/chat/virtual-state-context.tsx";
+import { ProcessScrollController } from "../src/client/chat/use-process-scroll.ts";
 import en from "../src/client/locales/en.json";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -732,5 +733,46 @@ describe("ChatGroupSeat progressive member mounting", () => {
     });
     expect(mountedMemberKeys()).toHaveLength(48);
     expect(loadMoreButton()?.textContent).toContain("12");
+  });
+
+  it("preserves native column-reverse anchor when clicking show-earlier on a running tail-anchored group", async () => {
+    const bodyEl = document.createElement("div");
+    bodyEl.setAttribute("data-process-scroll-reversed", "");
+    let scrollHeight = 1000;
+    const clientHeight = 400;
+    let rawScrollTop = -600; // scrolled to logical top (floor = 600, rawTop = -600)
+    Object.defineProperty(bodyEl, "scrollHeight", {
+      configurable: true,
+      get: () => scrollHeight,
+    });
+    Object.defineProperty(bodyEl, "clientHeight", {
+      configurable: true,
+      get: () => clientHeight,
+    });
+    Object.defineProperty(bodyEl, "scrollTop", {
+      configurable: true,
+      get: () => rawScrollTop,
+      set: (value: number) => {
+        rawScrollTop = value;
+      },
+    });
+
+    const controller = new ProcessScrollController();
+    controller.initialize("bottom");
+    controller.sync(bodyEl, "resize");
+    rawScrollTop = -600;
+    controller.sync(bodyEl, "scroll");
+
+    // Head-prepending 24 earlier items grows floor from 600 -> 1100 while native column-reverse keeps rawTop = -600.
+    controller.preserveAnchorOnNextResize();
+    scrollHeight = 1500;
+    controller.sync(bodyEl, "resize");
+    expect(rawScrollTop).toBe(-600);
+
+    // Subsequent bottom append (without preserveAnchorOnNextResize) resumes anti-drift compensation normally.
+    // Reading at rawTop = -600 (logicalTop = 500), floor grows 1100 -> 1300 -> compensates rawTop to -800.
+    scrollHeight = 1700;
+    controller.sync(bodyEl, "resize");
+    expect(rawScrollTop).toBe(-800);
   });
 });

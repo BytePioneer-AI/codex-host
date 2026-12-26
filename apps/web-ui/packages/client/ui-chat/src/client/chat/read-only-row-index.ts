@@ -1016,11 +1016,29 @@ export function shouldHandleReadOnlyFindKeyEvent(params: {
 
   const targetEl = isDomElement(event.target) ? event.target : null;
   const activeEl = isDomElement(doc.activeElement) ? doc.activeElement : null;
+  const isInOtherFindScope = (el: Element | null): boolean => {
+    if (el === null || frameEl.contains(el)) return false;
+    const scope = typeof el.closest === "function" ? el.closest("[data-chat-find-scope]") : null;
+    return scope !== null && scope !== frameEl && !frameEl.contains(scope);
+  };
+  if (isInOtherFindScope(targetEl) || isInOtherFindScope(activeEl)) {
+    return false;
+  }
+
   if (
     (targetEl !== null && frameEl.contains(targetEl)) ||
     (activeEl !== null && frameEl.contains(activeEl))
   ) {
     return true;
+  }
+
+  const activeInOtherControl =
+    activeEl !== null &&
+    activeEl !== doc.body &&
+    activeEl !== doc.documentElement &&
+    !frameEl.contains(activeEl);
+  if (activeInOtherControl) {
+    return false;
   }
 
   if (
@@ -1032,10 +1050,5 @@ export function shouldHandleReadOnlyFindKeyEvent(params: {
     return true;
   }
 
-  const activeInOtherControl =
-    activeEl !== null &&
-    activeEl !== doc.body &&
-    activeEl !== doc.documentElement &&
-    !frameEl.contains(activeEl);
-  return lastPointerInside && !activeInOtherControl;
+  return lastPointerInside;
 }

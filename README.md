@@ -464,7 +464,7 @@ Desktop apps for macOS, Windows, and Linux; responsive Web UI; plus native iOS (
 - **GitHub**: Report bugs or request new agent adapters via [Issues](https://github.com/BytePioneer-AI/codex-host/issues), and share workflows or ideas in [Discussions](https://github.com/BytePioneer-AI/codex-host/discussions).
 
 <p align="center">
-  <img width="210" alt="WeChat Group QR Code" src="docs/imgs/wechat-group-qrcode.jpg" />
+  <img width="280" alt="WeChat Group QR Code" src="docs/imgs/wechat-group-qrcode.jpg" />
 </p>
 
 <details>

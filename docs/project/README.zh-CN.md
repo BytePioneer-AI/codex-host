@@ -473,7 +473,7 @@ CodexHost 基于 LGPL-3.0 完全免费开源，不绑定账号也不转卖额度
       </ul>
     </td>
     <td align="center">
-      <img width="200" alt="微信交流群二维码" src="../imgs/wechat-group-qrcode.jpg" />
+      <img width="240" alt="微信交流群二维码" src="../imgs/wechat-group-qrcode.jpg" />
     </td>
   </tr>
 </table>

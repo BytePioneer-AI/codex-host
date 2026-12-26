@@ -320,6 +320,9 @@ describe("platform packagers", () => {
     );
 
     expect(workflow).toContain("codexhost-*.dmg");
+    expect(workflow).toContain('targets: "macos-arm64 macos-x64"');
+    expect(workflow).toContain("rustTarget: aarch64-apple-darwin,x86_64-apple-darwin");
+    expect(workflow).toContain("inputs.macos_runner || 'macos-26'");
     expect(workflow).toContain("Import macOS signing certificate");
     expect(workflow).toContain("secrets.MACOS_SIGN_P12_BASE64");
     expect(workflow).toContain("secrets.MACOS_SIGN_P12_PASSWORD");

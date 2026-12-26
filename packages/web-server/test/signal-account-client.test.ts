@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { AccountClient } from "../src/account-client.ts";
+import { AccountDevicePairingService } from "../src/account-device-pairing.ts";
 import { ACCOUNT_SESSION_FILENAME } from "../src/account-store.ts";
 import {
   buildDesktopSignalProfile,
@@ -263,7 +264,13 @@ describe("Desktop SignalAccountClient (Phase 2)", () => {
     const tmpA = makeTempData("codexhost-sig-a-");
     const tmpB = makeTempData("codexhost-sig-b-");
     const fetchImpl = createHarnessFetch(harness);
-    const createWs = createHarnessWebSocketFactory(harness);
+    const baseCreateWs = createHarnessWebSocketFactory(harness);
+    const openedSockets: SignalWebSocketLike[] = [];
+    const createWs = (url: string, headers: Record<string, string>) => {
+      const sock = baseCreateWs(url, headers);
+      openedSockets.push(sock);
+      return sock;
+    };
 
     try {
       const sessA = await createWorkerSession(harness, "Official Mac");
@@ -328,6 +335,7 @@ describe("Desktop SignalAccountClient (Phase 2)", () => {
         introducePeer: async (input) => {
           introducedByA.push(input as Record<string, unknown>);
         },
+        autoPair: true,
         createWebSocket: createWs,
         fetchImpl,
         now: () => harness.getNow(),
@@ -345,6 +353,7 @@ describe("Desktop SignalAccountClient (Phase 2)", () => {
         introducePeer: async (input) => {
           introducedByB.push(input as Record<string, unknown>);
         },
+        autoPair: true,
         createWebSocket: createWs,
         fetchImpl,
         now: () => harness.getNow(),
@@ -398,6 +407,433 @@ describe("Desktop SignalAccountClient (Phase 2)", () => {
     } finally {
       tmpA.cleanup();
       tmpB.cleanup();
+      harness.close();
+    }
+  });
+
+  it("AccountDevicePairingService with enableSignalChannel shows self-hosted desktop online past 2.5m D1 threshold and pairs via pairStart", async () => {
+    const harness = await createLocalSignalTestHarness();
+    const tmpA = makeTempData("codexhost-svc-a-");
+    const tmpB = makeTempData("codexhost-svc-b-");
+    const fetchImpl = createHarnessFetch(harness);
+    const baseCreateWs = createHarnessWebSocketFactory(harness);
+    const openedSockets: SignalWebSocketLike[] = [];
+    const createWs = (url: string, headers: Record<string, string>) => {
+      const sock = baseCreateWs(url, headers);
+      openedSockets.push(sock);
+      return sock;
+    };
+
+    try {
+      const sessA = await createWorkerSession(harness, "Mac Studio");
+      const sessB = await createWorkerSession(harness, "SelfHosted MacBook");
+      writeFileSync(
+        tmpA.data.path(ACCOUNT_SESSION_FILENAME),
+        JSON.stringify({ version: 1, refreshToken: sessA.refreshToken, user: sessA.user }),
+        { mode: 0o600 },
+      );
+      writeFileSync(
+        tmpB.data.path(ACCOUNT_SESSION_FILENAME),
+        JSON.stringify({ version: 1, refreshToken: sessB.refreshToken, user: sessB.user }),
+        { mode: 0o600 },
+      );
+
+      const accountA = new AccountClient({
+        data: tmpA.data,
+        serviceUrl: "https://account.chost.dev",
+        fetchImpl,
+        isRelayTokenNeeded: () => false,
+        now: () => harness.getNow(),
+      });
+      const accountB = new AccountClient({
+        data: tmpB.data,
+        serviceUrl: "https://account.chost.dev",
+        fetchImpl,
+        isRelayTokenNeeded: () => false,
+        now: () => harness.getNow(),
+      });
+
+      const pairedOnA: Array<{
+        peerId: string;
+        nodeId: string;
+        relayV2?: Record<string, unknown>;
+      }> = [];
+      const pairedOnB: Array<{
+        peerId: string;
+        nodeId: string;
+        relayV2?: Record<string, unknown>;
+      }> = [];
+
+      const shareA = {
+        origin: "https://relay-a.corp.internal",
+        token: "tok-a",
+        name: "Mac Studio",
+        relayV2: {
+          relayUrl: "https://relay-a.corp.internal",
+          hostId: "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+          trustDomain: "self-hosted" as const,
+        },
+      };
+      const shareB = {
+        origin: "https://relay-b.corp.internal",
+        token: "tok-b",
+        name: "SelfHosted MacBook",
+        relayV2: {
+          relayUrl: "https://relay-b.corp.internal",
+          hostId: "bbbbbbbbbbbbbbbbbbbbbbbbbb",
+          trustDomain: "self-hosted" as const,
+        },
+      };
+
+      const serviceA = new AccountDevicePairingService({
+        accountClient: accountA,
+        localDeviceId: "dev-svc-a",
+        getLocalName: () => "Mac Studio",
+        platform: "darwin",
+        appVersion: "0.62.0",
+        resolveSelfShare: async () => shareA,
+        introducePeer: async (input) => {
+          pairedOnA.push({
+            peerId: `peer-${input.expectedNodeId}`,
+            nodeId: input.expectedNodeId ?? "",
+            ...(input.relayV2 ? { relayV2: input.relayV2 as Record<string, unknown> } : {}),
+          });
+        },
+        listPairedPeers: () => pairedOnA.map((p) => ({ peerId: p.peerId, nodeId: p.nodeId })),
+        heartbeatIntervalMs: 0,
+        autoPair: false,
+        enableSignalChannel: true,
+        createSignalWebSocket: createWs,
+        fetchImpl,
+        now: () => harness.getNow(),
+      });
+      const serviceB = new AccountDevicePairingService({
+        accountClient: accountB,
+        localDeviceId: "dev-svc-b",
+        getLocalName: () => "SelfHosted MacBook",
+        platform: "darwin",
+        appVersion: "0.62.0",
+        resolveSelfShare: async () => shareB,
+        introducePeer: async (input) => {
+          pairedOnB.push({
+            peerId: `peer-${input.expectedNodeId}`,
+            nodeId: input.expectedNodeId ?? "",
+            ...(input.relayV2 ? { relayV2: input.relayV2 as Record<string, unknown> } : {}),
+          });
+        },
+        listPairedPeers: () => pairedOnB.map((p) => ({ peerId: p.peerId, nodeId: p.nodeId })),
+        heartbeatIntervalMs: 0,
+        autoPair: true,
+        enableSignalChannel: true,
+        createSignalWebSocket: createWs,
+        fetchImpl,
+        now: () => harness.getNow(),
+      });
+
+      try {
+        serviceA.start();
+        serviceB.start();
+        await waitFor(
+          () => openedSockets.length === 2 && openedSockets.every((s) => s.readyState === 1),
+        );
+        await new Promise((r) => setTimeout(r, 80));
+
+        // Advance time by 5 minutes (well beyond legacy 2.5m D1 offline threshold),
+        // simulating 60s keepalive pings so DO knows both sockets are live.
+        for (let step = 0; step < 5; step += 1) {
+          harness.advanceTime(60_000);
+          for (const sock of openedSockets) {
+            sock.send("ping");
+          }
+          await new Promise((r) => setTimeout(r, 15));
+        }
+
+        // Real Desktop RPC entry point: listDevices() MUST show self-hosted B as online!
+        const listed = await serviceA.listDevices();
+        const foundB = listed.devices.find((d) => d.deviceId === "dev-svc-b");
+        assert.ok(
+          foundB,
+          "self-hosted desktop B must appear in AccountDevicePairingService.listDevices()",
+        );
+        assert.equal(
+          foundB.online,
+          true,
+          "self-hosted desktop B must be online via DO signal channel",
+        );
+        assert.equal(foundB.shareable, true);
+        assert.equal(foundB.reachability, "global");
+
+        // Real Desktop RPC entry point: pairStart() pairs over DO signal channel without official relay!
+        const pairView = await serviceA.pairStart("dev-svc-b");
+        assert.equal(pairView.status, "completed");
+        assert.equal(pairView.targetDeviceId, "dev-svc-b");
+        assert.equal(pairView.bidirectional, true);
+        await waitFor(() => pairedOnA.length === 1 && pairedOnB.length === 1);
+        assert.equal(pairedOnA[0]?.nodeId, "dev-svc-b");
+        assert.equal(pairedOnA[0]?.relayV2?.trustDomain, "self-hosted");
+        assert.equal(pairedOnA[0]?.relayV2?.relayUrl, "https://relay-b.corp.internal");
+        assert.equal(pairedOnB[0]?.nodeId, "dev-svc-a");
+      } finally {
+        serviceA.stop();
+        serviceB.stop();
+        accountA.close();
+        accountB.close();
+      }
+    } finally {
+      tmpA.cleanup();
+      tmpB.cleanup();
+      harness.close();
+    }
+  });
+
+  it("AccountDevicePairingService with autoPair=false rejects incoming signal pairing without returning encrypted credentials", async () => {
+    const harness = await createLocalSignalTestHarness();
+    const tmpA = makeTempData("codexhost-noauto-a-");
+    const tmpB = makeTempData("codexhost-noauto-b-");
+    const fetchImpl = createHarnessFetch(harness);
+    const baseCreateWs = createHarnessWebSocketFactory(harness);
+    const openedSockets: SignalWebSocketLike[] = [];
+    const createWs = (url: string, headers: Record<string, string>) => {
+      const sock = baseCreateWs(url, headers);
+      openedSockets.push(sock);
+      return sock;
+    };
+
+    try {
+      const sessA = await createWorkerSession(harness, "Initiator");
+      const sessB = await createWorkerSession(harness, "Locked Responder");
+      writeFileSync(
+        tmpA.data.path(ACCOUNT_SESSION_FILENAME),
+        JSON.stringify({ version: 1, refreshToken: sessA.refreshToken, user: sessA.user }),
+        { mode: 0o600 },
+      );
+      writeFileSync(
+        tmpB.data.path(ACCOUNT_SESSION_FILENAME),
+        JSON.stringify({ version: 1, refreshToken: sessB.refreshToken, user: sessB.user }),
+        { mode: 0o600 },
+      );
+
+      const accountA = new AccountClient({
+        data: tmpA.data,
+        serviceUrl: "https://account.chost.dev",
+        fetchImpl,
+        isRelayTokenNeeded: () => false,
+        now: () => harness.getNow(),
+      });
+      const accountB = new AccountClient({
+        data: tmpB.data,
+        serviceUrl: "https://account.chost.dev",
+        fetchImpl,
+        isRelayTokenNeeded: () => false,
+        now: () => harness.getNow(),
+      });
+
+      const introducedOnA: unknown[] = [];
+      const introducedOnB: unknown[] = [];
+      const share = {
+        origin: "https://relay.corp.internal",
+        token: "top-secret-token",
+        name: "Locked Responder",
+        relayV2: {
+          relayUrl: "https://relay.corp.internal",
+          hostId: "cccccccccccccccccccccccccc",
+          trustDomain: "self-hosted" as const,
+        },
+      };
+
+      const serviceA = new AccountDevicePairingService({
+        accountClient: accountA,
+        localDeviceId: "dev-noauto-a",
+        getLocalName: () => "Initiator",
+        platform: "darwin",
+        resolveSelfShare: async () => share,
+        introducePeer: async (input) => {
+          introducedOnA.push(input);
+        },
+        listPairedPeers: () => [],
+        heartbeatIntervalMs: 0,
+        autoPair: true,
+        enableSignalChannel: true,
+        createSignalWebSocket: createWs,
+        fetchImpl,
+        now: () => harness.getNow(),
+      });
+      const serviceB = new AccountDevicePairingService({
+        accountClient: accountB,
+        localDeviceId: "dev-noauto-b",
+        getLocalName: () => "Locked Responder",
+        platform: "darwin",
+        resolveSelfShare: async () => share,
+        introducePeer: async (input) => {
+          introducedOnB.push(input);
+        },
+        listPairedPeers: () => [],
+        heartbeatIntervalMs: 0,
+        autoPair: false,
+        enableSignalChannel: true,
+        createSignalWebSocket: createWs,
+        fetchImpl,
+        now: () => harness.getNow(),
+      });
+
+      try {
+        serviceA.start();
+        serviceB.start();
+        await waitFor(
+          () => openedSockets.length === 2 && openedSockets.every((s) => s.readyState === 1),
+        );
+        await new Promise((r) => setTimeout(r, 80));
+
+        await assert.rejects(
+          () => serviceA.pairStart("dev-noauto-b"),
+          (err: unknown) =>
+            err instanceof Error &&
+            (err as { code?: string; details?: { code?: string } }).code ===
+              "account/pair-start-failed" &&
+            (err as { details?: { code?: string } }).details?.code === "rejected",
+        );
+        assert.equal(introducedOnA.length, 0, "initiator must not receive peer credentials");
+        assert.equal(
+          introducedOnB.length,
+          0,
+          "responder must not introduce peer when autoPair=false",
+        );
+      } finally {
+        serviceA.stop();
+        serviceB.stop();
+        accountA.close();
+        accountB.close();
+      }
+    } finally {
+      tmpA.cleanup();
+      tmpB.cleanup();
+      harness.close();
+    }
+  });
+
+  it("retries transient minute-55 auth_refresh failures and forces reconnect when outage outlasts signalToken expiry", async () => {
+    const harness = await createLocalSignalTestHarness();
+    const tmp = makeTempData("codexhost-authretry-");
+    const baseFetch = createHarnessFetch(harness);
+    const createWs = createHarnessWebSocketFactory(harness);
+
+    try {
+      const sess = await createWorkerSession(harness, "Retry Mac");
+      writeFileSync(
+        tmp.data.path(ACCOUNT_SESSION_FILENAME),
+        JSON.stringify({ version: 1, refreshToken: sess.refreshToken, user: sess.user }),
+        { mode: 0o600 },
+      );
+
+      let mintAttempts = 0;
+      let failMintsRemaining = 0;
+      const account = new AccountClient({
+        data: tmp.data,
+        serviceUrl: "https://account.chost.dev",
+        fetchImpl: baseFetch,
+        isRelayTokenNeeded: () => false,
+        now: () => harness.getNow(),
+      });
+
+      const realMint = account.mintSignalToken.bind(account);
+      let shortExpiryOverrideMs: number | undefined;
+      const fakeAccount = {
+        status: () => account.status(),
+        mintSignalToken: async (
+          deviceId: string,
+          opts?: { clientRole?: "host" | "client"; forceRefresh?: boolean },
+        ) => {
+          mintAttempts += 1;
+          if (failMintsRemaining > 0) {
+            failMintsRemaining -= 1;
+            throw new Error("Simulated minute-55 transient network failure");
+          }
+          const minted = await realMint(deviceId, opts);
+          if (shortExpiryOverrideMs !== undefined) {
+            return {
+              ...minted,
+              issuedAtMs: harness.getNow(),
+              expiresAtMs: harness.getNow() + shortExpiryOverrideMs,
+              receivedAtMs: harness.getNow(),
+            };
+          }
+          return minted;
+        },
+      };
+
+      // Part A: transient failure at renewal window retries with backoff and heals in-place before expiry!
+      shortExpiryOverrideMs = 400;
+      const client = new SignalAccountClient({
+        accountClient: fakeAccount,
+        localDeviceId: "dev-auth-retry",
+        getProfile: () =>
+          buildDesktopSignalProfile({ name: "Retry Mac", platform: "darwin", share: undefined }),
+        resolveSelfShare: async () => undefined,
+        introducePeer: async () => undefined,
+        autoPair: false,
+        createWebSocket: createWs,
+        fetchImpl: baseFetch,
+        now: () => harness.getNow(),
+        authRefreshLeadMs: 250,
+        minAuthRefreshDelayMs: 30,
+        authRefreshRetryBaseMs: 30,
+        authRefreshRetryMaxMs: 60,
+        authRefreshAckTimeoutMs: 120,
+        reconnectBaseMs: 30,
+        reconnectMaxMs: 60,
+      });
+
+      try {
+        client.start();
+        await waitFor(() => client.isConnected);
+        const initialEpoch = client.currentConnEpoch;
+        const initialExp = client.activeTokenExpiresAtMs ?? 0;
+
+        // Fail the next 2 auth_refresh attempts transiently, then succeed on the 3rd!
+        failMintsRemaining = 2;
+        shortExpiryOverrideMs = 600;
+        await waitFor(() => (client.activeTokenExpiresAtMs ?? 0) > initialExp, 2_000);
+        assert.equal(
+          client.currentConnEpoch,
+          initialEpoch,
+          "transient failure before expiry must recover in-place via auth_refresh without disconnecting",
+        );
+        assert.ok(
+          mintAttempts >= 4,
+          "must have retried failed auth_refresh attempts automatically",
+        );
+
+        // Part B: prolonged outage past token expiry (simulating minute 55 -> minute 67 outage).
+        // Client must NOT keep a zombie socket open with expired token; it must close (4001) and
+        // reconnect automatically once network recovers!
+        const expBeforeOutage = client.activeTokenExpiresAtMs ?? 0;
+        failMintsRemaining = 100;
+        // Advance virtual clock past expiry so remainingMs <= 0 on next renewal tick.
+        harness.advanceTime(1_000);
+        await waitFor(() => !client.isConnected, 2_000);
+        assert.equal(
+          client.isConnected,
+          false,
+          "expired socket must be closed instead of staying zombie",
+        );
+
+        // Network recovers (minute 67): allow minting again and verify automatic reconnect!
+        failMintsRemaining = 0;
+        shortExpiryOverrideMs = 60_000;
+        await waitFor(
+          () => client.isConnected && (client.activeTokenExpiresAtMs ?? 0) > expBeforeOutage,
+          2_500,
+        );
+        assert.ok(
+          client.currentConnEpoch > initialEpoch,
+          "reconnected socket after expiry must establish a fresh connEpoch with fresh token",
+        );
+      } finally {
+        client.stop();
+        account.close();
+      }
+    } finally {
+      tmp.cleanup();
       harness.close();
     }
   });

@@ -90,6 +90,7 @@ export interface SignalAccountClientOptions {
     options?: { allowSameAccountUpdate?: boolean },
   ) => Promise<unknown>;
   readonly isSuppressed?: ((deviceId: string) => boolean) | undefined;
+  readonly autoPair?: boolean | undefined;
   readonly onDevicesChanged?: ((devices: SignalDeviceView[]) => void) | undefined;
   readonly onDeviceEvent?: ((event: Record<string, unknown>) => void) | undefined;
   readonly createWebSocket?:
@@ -100,6 +101,10 @@ export interface SignalAccountClientOptions {
   readonly reconnectBaseMs?: number | undefined;
   readonly reconnectMaxMs?: number | undefined;
   readonly authRefreshLeadMs?: number | undefined;
+  readonly authRefreshRetryBaseMs?: number | undefined;
+  readonly authRefreshRetryMaxMs?: number | undefined;
+  readonly authRefreshAckTimeoutMs?: number | undefined;
+  readonly minAuthRefreshDelayMs?: number | undefined;
 }
 
 const DEFAULT_KEEPALIVE_MS = 60_000;
@@ -107,12 +112,34 @@ const DEFAULT_ONLINE_TIMEOUT_MS = 150_000;
 const DEFAULT_DIRECTORY_RENEW_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_AUTH_REFRESH_LEAD_MS = 5 * 60_000;
 const MIN_AUTH_REFRESH_DELAY_MS = 30_000;
+const DEFAULT_AUTH_REFRESH_RETRY_BASE_MS = 30_000;
+const DEFAULT_AUTH_REFRESH_RETRY_MAX_MS = 120_000;
+const DEFAULT_AUTH_REFRESH_ACK_TIMEOUT_MS = 15_000;
 const DEFAULT_PAIR_TIMEOUT_MS = 25_000;
 const DEFAULT_RECONNECT_BASE_MS = 1_000;
 const DEFAULT_RECONNECT_MAX_MS = 60_000;
 const DIRECTORY_RETRY_BASE_MS = 30_000;
 const DIRECTORY_RETRY_MAX_MS = 30 * 60_000;
 const MAX_INCOMING_PAIR_KEYS = 32;
+
+export class SignalPairError extends Error {
+  constructor(
+    readonly code: string,
+    message: string,
+    readonly fallbackable: boolean,
+  ) {
+    super(message);
+    this.name = "SignalPairError";
+  }
+}
+
+export interface SignalPairResult {
+  readonly requestId: string;
+  readonly toDeviceId: string;
+  readonly sasCode: string;
+  readonly bidirectional: boolean;
+  readonly shareFingerprint?: string | null | undefined;
+}
 
 const signalDeviceViewSchema = z.object({
   deviceId: z.string().min(1),
@@ -236,9 +263,11 @@ interface PendingOutgoingPair {
   readonly privateKey: webcrypto.CryptoKey;
   readonly timer: NodeJS.Timeout;
   stage: "awaiting_response" | "awaiting_finalized";
-  resolve: (result: { requestId: string; toDeviceId: string; sasCode: string }) => void;
+  resolve: (result: SignalPairResult) => void;
   reject: (err: Error) => void;
   sasCode?: string | undefined;
+  bidirectional?: boolean | undefined;
+  shareFingerprint?: string | null | undefined;
 }
 
 interface PendingIncomingPair {
@@ -262,14 +291,23 @@ export class SignalAccountClient {
   private readonly reconnectBaseMs: number;
   private readonly reconnectMaxMs: number;
   private readonly authRefreshLeadMs: number;
+  private readonly authRefreshRetryBaseMs: number;
+  private readonly authRefreshRetryMaxMs: number;
+  private readonly authRefreshAckTimeoutMs: number;
+  private readonly minAuthRefreshDelayMs: number;
+  private readonly autoPair: boolean;
 
   private started = false;
   private closed = false;
+  private fatalAuthStopped = false;
   private ws: SignalWebSocketLike | undefined;
   private currentToken: MintedSignalToken | undefined;
+  private pendingAuthRefreshToken: MintedSignalToken | undefined;
   private connEpoch = 0;
   private lastPongAtMs = 0;
   private reconnectAttempts = 0;
+  private authRefreshRetryAttempts = 0;
+  private authRefreshInFlight = false;
   private lastDirectoryProfileKey = "";
   private lastDirectorySyncedAtMs = 0;
   private directoryRetryAttempts = 0;
@@ -277,6 +315,7 @@ export class SignalAccountClient {
 
   private keepaliveTimer: NodeJS.Timeout | undefined;
   private authRefreshTimer: NodeJS.Timeout | undefined;
+  private authRefreshAckTimer: NodeJS.Timeout | undefined;
   private reconnectTimer: NodeJS.Timeout | undefined;
   private directoryTimer: NodeJS.Timeout | undefined;
 
@@ -294,6 +333,23 @@ export class SignalAccountClient {
       options.reconnectMaxMs ?? DEFAULT_RECONNECT_MAX_MS,
     );
     this.authRefreshLeadMs = Math.max(0, options.authRefreshLeadMs ?? DEFAULT_AUTH_REFRESH_LEAD_MS);
+    this.authRefreshRetryBaseMs = Math.max(
+      20,
+      options.authRefreshRetryBaseMs ?? DEFAULT_AUTH_REFRESH_RETRY_BASE_MS,
+    );
+    this.authRefreshRetryMaxMs = Math.max(
+      this.authRefreshRetryBaseMs,
+      options.authRefreshRetryMaxMs ?? DEFAULT_AUTH_REFRESH_RETRY_MAX_MS,
+    );
+    this.authRefreshAckTimeoutMs = Math.max(
+      50,
+      options.authRefreshAckTimeoutMs ?? DEFAULT_AUTH_REFRESH_ACK_TIMEOUT_MS,
+    );
+    this.minAuthRefreshDelayMs = Math.max(
+      10,
+      options.minAuthRefreshDelayMs ?? MIN_AUTH_REFRESH_DELAY_MS,
+    );
+    this.autoPair = options.autoPair === true;
   }
 
   get isConnected(): boolean {
@@ -302,6 +358,10 @@ export class SignalAccountClient {
 
   get currentConnEpoch(): number {
     return this.connEpoch;
+  }
+
+  get activeTokenExpiresAtMs(): number | undefined {
+    return this.currentToken?.expiresAtMs;
   }
 
   hasActiveCryptoMaterial(): boolean {
@@ -341,14 +401,7 @@ export class SignalAccountClient {
   }
 
   private clearTimers(): void {
-    if (this.keepaliveTimer) {
-      clearInterval(this.keepaliveTimer);
-      this.keepaliveTimer = undefined;
-    }
-    if (this.authRefreshTimer) {
-      clearTimeout(this.authRefreshTimer);
-      this.authRefreshTimer = undefined;
-    }
+    this.clearSocketTimers();
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = undefined;
@@ -368,6 +421,12 @@ export class SignalAccountClient {
       clearTimeout(this.authRefreshTimer);
       this.authRefreshTimer = undefined;
     }
+    if (this.authRefreshAckTimer) {
+      clearTimeout(this.authRefreshAckTimer);
+      this.authRefreshAckTimer = undefined;
+    }
+    this.pendingAuthRefreshToken = undefined;
+    this.authRefreshInFlight = false;
   }
 
   private rejectAllPendingPairs(err: Error): void {
@@ -428,6 +487,8 @@ export class SignalAccountClient {
     sock.on("open", () => {
       if (this.ws !== sock || this.closed) return;
       this.reconnectAttempts = 0;
+      this.authRefreshRetryAttempts = 0;
+      this.fatalAuthStopped = false;
       this.lastPongAtMs = this.now();
       this.armKeepalive(minted);
       this.armAuthRefresh(minted);
@@ -445,13 +506,15 @@ export class SignalAccountClient {
       if (this.ws !== sock) return;
       this.ws = undefined;
       this.clearSocketTimers();
-      this.rejectAllPendingPairs(new Error(`Signal connection closed (${String(code)})`));
+      this.rejectAllPendingPairs(
+        new SignalPairError("not_connected", `Signal connection closed (${String(code)})`, true),
+      );
       const reason = typeof rawReason === "string" ? rawReason : rawReason.toString("utf8");
-      if (this.closed || !this.started) return;
+      if (this.closed || !this.started || this.fatalAuthStopped) return;
       if (code === 1000 || code === 4403) return;
       if (code === 4409 && reason === "device_session_superseded") return;
-      if (code === 4401) {
-        // Attempt one fresh token mint; if session is truly revoked, mintSignalToken stops cleanly.
+      if (code === 4401 || code === 4001) {
+        // Attempt a fresh token mint; if the session is truly revoked, mintSignalToken stops cleanly.
         this.scheduleReconnect(true);
         return;
       }
@@ -486,14 +549,75 @@ export class SignalAccountClient {
     this.keepaliveTimer.unref();
   }
 
+  private tokenRemainingMs(token: MintedSignalToken): number {
+    if (token.issuedAtMs !== undefined && token.expiresAtMs > token.issuedAtMs) {
+      return token.receivedAtMs + (token.expiresAtMs - token.issuedAtMs) - this.now();
+    }
+    return token.expiresAtMs - this.now();
+  }
+
   private armAuthRefresh(token: MintedSignalToken): void {
-    if (this.authRefreshTimer) clearTimeout(this.authRefreshTimer);
-    const remainingMs =
-      token.issuedAtMs !== undefined && token.expiresAtMs > token.issuedAtMs
-        ? token.receivedAtMs + (token.expiresAtMs - token.issuedAtMs) - this.now()
-        : token.expiresAtMs - this.now();
+    if (this.authRefreshTimer) {
+      clearTimeout(this.authRefreshTimer);
+      this.authRefreshTimer = undefined;
+    }
+    if (this.authRefreshAckTimer) {
+      clearTimeout(this.authRefreshAckTimer);
+      this.authRefreshAckTimer = undefined;
+    }
+    const remainingMs = this.tokenRemainingMs(token);
+    if (remainingMs <= 0) {
+      this.authRefreshTimer = setTimeout(() => {
+        this.authRefreshTimer = undefined;
+        void this.refreshAuthInPlace();
+      }, this.minAuthRefreshDelayMs);
+      this.authRefreshTimer.unref();
+      return;
+    }
     const leadMs = Math.min(this.authRefreshLeadMs, Math.max(0, Math.floor(remainingMs * 0.25)));
-    const delayMs = Math.max(MIN_AUTH_REFRESH_DELAY_MS, remainingMs - leadMs);
+    const delayMs = Math.max(this.minAuthRefreshDelayMs, remainingMs - leadMs);
+    this.authRefreshTimer = setTimeout(() => {
+      this.authRefreshTimer = undefined;
+      void this.refreshAuthInPlace();
+    }, delayMs);
+    this.authRefreshTimer.unref();
+  }
+
+  private isFatalAuthError(err: unknown): boolean {
+    const rpcCode = (err as { code?: unknown })?.code;
+    const detailError = (err as { details?: { error?: unknown } })?.details?.error;
+    const status = (err as { details?: { status?: unknown } })?.details?.status;
+    return (
+      rpcCode === "account/signed-out" ||
+      rpcCode === "account/auth-expired" ||
+      detailError === "account_disabled" ||
+      detailError === "device_session_superseded" ||
+      detailError === "session_revoked" ||
+      status === 401 ||
+      status === 403
+    );
+  }
+
+  private handleAuthRefreshFailure(sock: SignalWebSocketLike): void {
+    if (this.closed || !this.started || this.ws !== sock || sock.readyState !== 1) return;
+    const remainingMs = this.currentToken ? this.tokenRemainingMs(this.currentToken) : 0;
+    if (remainingMs <= 0) {
+      // Never leave a live WebSocket running past signalToken expiry; reconnect forces a fresh token.
+      this.clearSocketTimers();
+      try {
+        sock.close(4001, "signal_token_expired");
+      } catch {
+        // ignore close error
+      }
+      return;
+    }
+    const exp = Math.min(
+      this.authRefreshRetryBaseMs * 2 ** Math.min(this.authRefreshRetryAttempts, 8),
+      this.authRefreshRetryMaxMs,
+    );
+    this.authRefreshRetryAttempts += 1;
+    const delayMs = Math.min(exp, Math.max(this.minAuthRefreshDelayMs, remainingMs));
+    if (this.authRefreshTimer) clearTimeout(this.authRefreshTimer);
     this.authRefreshTimer = setTimeout(() => {
       this.authRefreshTimer = undefined;
       void this.refreshAuthInPlace();
@@ -502,18 +626,48 @@ export class SignalAccountClient {
   }
 
   private async refreshAuthInPlace(): Promise<void> {
-    if (this.closed || !this.started || !this.ws || this.ws.readyState !== 1) return;
+    if (
+      this.closed ||
+      !this.started ||
+      !this.ws ||
+      this.ws.readyState !== 1 ||
+      this.authRefreshInFlight
+    ) {
+      return;
+    }
+    const sock = this.ws;
+    this.authRefreshInFlight = true;
     try {
       const fresh = await this.options.accountClient.mintSignalToken(this.options.localDeviceId, {
         clientRole: "host",
         forceRefresh: true,
       });
-      if (this.closed || !this.ws || this.ws.readyState !== 1) return;
-      this.currentToken = fresh;
-      this.ws.send(JSON.stringify({ type: "auth_refresh", signalToken: fresh.signalToken }));
-      this.armAuthRefresh(fresh);
-    } catch {
-      // If auth_refresh fails transiently, next reconnect or retry will recover cleanly.
+      if (this.closed || !this.started || this.ws !== sock || sock.readyState !== 1) return;
+      this.pendingAuthRefreshToken = fresh;
+      sock.send(JSON.stringify({ type: "auth_refresh", signalToken: fresh.signalToken }));
+      if (this.authRefreshAckTimer) clearTimeout(this.authRefreshAckTimer);
+      this.authRefreshAckTimer = setTimeout(() => {
+        this.authRefreshAckTimer = undefined;
+        if (this.ws !== sock || !this.pendingAuthRefreshToken) return;
+        this.pendingAuthRefreshToken = undefined;
+        this.handleAuthRefreshFailure(sock);
+      }, this.authRefreshAckTimeoutMs);
+      this.authRefreshAckTimer.unref();
+    } catch (err) {
+      if (this.closed || !this.started || this.ws !== sock || sock.readyState !== 1) return;
+      if (this.isFatalAuthError(err)) {
+        this.fatalAuthStopped = true;
+        this.clearSocketTimers();
+        try {
+          sock.close(4401, "auth_revoked");
+        } catch {
+          // ignore
+        }
+        return;
+      }
+      this.handleAuthRefreshFailure(sock);
+    } finally {
+      this.authRefreshInFlight = false;
     }
   }
 
@@ -670,11 +824,9 @@ export class SignalAccountClient {
   }
 
   /** Run a full 1-RTT E2EE pairing handshake over the active DO WebSocket. */
-  async pairDevice(
-    toDeviceId: string,
-  ): Promise<{ requestId: string; toDeviceId: string; sasCode: string }> {
+  async pairDevice(toDeviceId: string): Promise<SignalPairResult> {
     if (!this.ws || this.ws.readyState !== 1) {
-      throw new Error("Signal WebSocket is not connected");
+      throw new SignalPairError("not_connected", "Signal WebSocket is not connected", true);
     }
     const requestId = `sigpair_${randomUUID()}`;
     const { privateKey, publicKeyBase64Url } = await generateEphemeralPairKeyPair();
@@ -690,7 +842,7 @@ export class SignalAccountClient {
         } catch {
           // ignore
         }
-        reject(new Error("Signal pairing timed out"));
+        reject(new SignalPairError("timeout", "Signal pairing timed out", false));
       }, this.pairTimeoutMs);
       timer.unref();
 
@@ -718,7 +870,13 @@ export class SignalAccountClient {
       } catch (err) {
         clearTimeout(timer);
         this.outgoingPairs.delete(requestId);
-        reject(err instanceof Error ? err : new Error(String(err)));
+        reject(
+          new SignalPairError(
+            "not_connected",
+            err instanceof Error ? err.message : String(err),
+            true,
+          ),
+        );
       }
     });
   }
@@ -743,6 +901,46 @@ export class SignalAccountClient {
 
     if (type === "welcome") {
       if (typeof msg.connEpoch === "number") this.connEpoch = msg.connEpoch;
+      return;
+    }
+    if (type === "auth_refreshed") {
+      if (this.authRefreshAckTimer) {
+        clearTimeout(this.authRefreshAckTimer);
+        this.authRefreshAckTimer = undefined;
+      }
+      this.authRefreshRetryAttempts = 0;
+      const promoted = this.pendingAuthRefreshToken ?? this.currentToken;
+      this.pendingAuthRefreshToken = undefined;
+      if (promoted) {
+        this.currentToken = promoted;
+        this.armAuthRefresh(promoted);
+      }
+      return;
+    }
+    if (type === "error") {
+      const code = typeof msg.code === "string" ? msg.code : "unknown_error";
+      if (this.pendingAuthRefreshToken) {
+        if (this.authRefreshAckTimer) {
+          clearTimeout(this.authRefreshAckTimer);
+          this.authRefreshAckTimer = undefined;
+        }
+        this.pendingAuthRefreshToken = undefined;
+        if (
+          code === "session_revoked" ||
+          code === "account_disabled" ||
+          code === "device_session_superseded"
+        ) {
+          this.fatalAuthStopped = true;
+          this.clearSocketTimers();
+          try {
+            sock.close(4401, code);
+          } catch {
+            // ignore
+          }
+          return;
+        }
+        this.handleAuthRefreshFailure(sock);
+      }
       return;
     }
     if (type === "device_online" || type === "device_updated" || type === "device_offline") {
@@ -771,6 +969,8 @@ export class SignalAccountClient {
           requestId,
           toDeviceId: pending.toDeviceId,
           sasCode: pending.sasCode ?? "",
+          bidirectional: pending.bidirectional === true,
+          shareFingerprint: pending.shareFingerprint,
         });
       }
       return;
@@ -788,7 +988,8 @@ export class SignalAccountClient {
             : typeof msg.reason === "string"
               ? msg.reason
               : type;
-        pending.reject(new Error(`Signal pairing failed: ${code}`));
+        const fallbackable = code === "target_offline" || code === "target_unreachable";
+        pending.reject(new SignalPairError(code, `Signal pairing failed: ${code}`, fallbackable));
       }
     }
   }
@@ -801,6 +1002,19 @@ export class SignalAccountClient {
     const fromDeviceId = typeof msg.fromDeviceId === "string" ? msg.fromDeviceId : "";
     const fromPublicKey = typeof msg.fromPublicKey === "string" ? msg.fromPublicKey : "";
     if (!requestId || !fromDeviceId || !fromPublicKey) return;
+
+    if (!this.autoPair) {
+      sock.send(
+        JSON.stringify({
+          type: "pair_response",
+          requestId,
+          ok: false,
+          code: "rejected",
+          error: "Auto-pairing is disabled on this device",
+        }),
+      );
+      return;
+    }
 
     if (this.options.isSuppressed?.(fromDeviceId)) {
       sock.send(
@@ -892,7 +1106,11 @@ export class SignalAccountClient {
       clearTimeout(pending.timer);
       this.outgoingPairs.delete(requestId);
       const code = typeof msg.code === "string" ? msg.code : "rejected";
-      pending.reject(new Error(`Signal pairing rejected: ${code}`));
+      const errMsg =
+        typeof msg.error === "string" && msg.error.trim()
+          ? msg.error.trim()
+          : `Signal pairing rejected: ${code}`;
+      pending.reject(new SignalPairError(code, errMsg, false));
       return;
     }
 
@@ -945,6 +1163,8 @@ export class SignalAccountClient {
 
       pending.stage = "awaiting_finalized";
       pending.sasCode = keys.sasCode;
+      pending.bidirectional = Boolean(aToBCiphertext);
+      pending.shareFingerprint = computeShareFingerprint(peerShare);
       sock.send(
         JSON.stringify({
           type: "pair_finalize",
@@ -996,47 +1216,4 @@ export class SignalAccountClient {
       if (item.expiresAt <= nowMs) this.incomingPairs.delete(id);
     }
   }
-}
-
-export function createSignalClientForPairing(params: {
-  accountClient: {
-    status: AccountClient["status"];
-    mintSignalToken?: AccountClient["mintSignalToken"] | undefined;
-  };
-  localDeviceId: string;
-  getLocalName: () => string;
-  platform: string;
-  appVersion?: string | undefined;
-  getRelayHostId?: (() => string | undefined) | undefined;
-  resolveSelfShare: () => Promise<LocalShareInfo | undefined>;
-  introducePeer: SignalAccountClientOptions["introducePeer"];
-  isSuppressed: (deviceId: string) => boolean;
-  createWebSocket?: SignalAccountClientOptions["createWebSocket"] | undefined;
-  fetchImpl: typeof fetch;
-  now: () => number;
-}): SignalAccountClient | undefined {
-  const mintSignalToken = params.accountClient.mintSignalToken;
-  if (!mintSignalToken) return undefined;
-  return new SignalAccountClient({
-    accountClient: {
-      status: () => params.accountClient.status(),
-      mintSignalToken: (deviceId, opts) =>
-        mintSignalToken.call(params.accountClient, deviceId, opts),
-    },
-    localDeviceId: params.localDeviceId,
-    getProfile: async () =>
-      buildDesktopSignalProfile({
-        name: params.getLocalName(),
-        platform: params.platform,
-        appVersion: params.appVersion,
-        share: await params.resolveSelfShare(),
-        relayHostId: params.getRelayHostId?.(),
-      }),
-    resolveSelfShare: params.resolveSelfShare,
-    introducePeer: params.introducePeer,
-    isSuppressed: params.isSuppressed,
-    ...(params.createWebSocket ? { createWebSocket: params.createWebSocket } : {}),
-    fetchImpl: params.fetchImpl,
-    now: params.now,
-  });
 }

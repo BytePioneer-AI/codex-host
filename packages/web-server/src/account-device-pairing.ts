@@ -12,7 +12,6 @@ import {
   LOGOUT_DEVICE_DELETE_TIMEOUT_MS,
   OUTGOING_TERMINAL_ERRORS,
   applyRevokedDeviceLocalTracking,
-  buildCompletedRelayOutgoingSession,
   buildInitialOutgoingSession,
   buildNextAutoPairBackoff,
   buildRelayAccountProfile,
@@ -73,7 +72,12 @@ import {
   type RelayV2AccountPresenceHooks,
   type RelayV2AccountProfile,
 } from "./relay-account-pairing.ts";
-import { createSignalClientForPairing, type SignalAccountClient } from "./signal-account-client.ts";
+import {
+  createSignalClientForPairing,
+  fetchAndMergeAccountDevices,
+  tryFastChannelPair,
+} from "./signal-pairing-bridge.ts";
+import type { SignalAccountClient } from "./signal-account-client.ts";
 import { RpcError } from "./transport.ts";
 
 export {
@@ -164,9 +168,19 @@ export class AccountDevicePairingService {
     );
   }
 
-  private clearPersistedPairingState(): void {
-    clearPersistedDevicePairingState(this.options.data);
+  private requireActive(): void {
+    if (!this.isActive()) {
+      throw this.rpcError("account/signed-out", "Not signed in to a CodexHost account.");
+    }
   }
+
+  private readonly introduceIncomingPeer = (
+    input: ShareEndpoint & { readonly expectedNodeId?: string | undefined },
+    options?: { allowSameAccountUpdate?: boolean },
+  ): Promise<unknown> =>
+    input.expectedNodeId
+      ? this.introduceRemoteShare(input, input.expectedNodeId)
+      : this.options.introducePeer(input, options);
 
   private startSignalClientIfEnabled(): void {
     if (!this.options.enableSignalChannel || this.signalClient) return;
@@ -178,8 +192,16 @@ export class AccountDevicePairingService {
       appVersion: this.appVersion,
       getRelayHostId: this.options.getRelayHostId,
       resolveSelfShare: () => this.resolveSelfShareSafe(),
-      introducePeer: (input, opts) => this.options.introducePeer(input, opts),
+      introducePeer: this.introduceIncomingPeer,
       isSuppressed: (id) => this.suppressedAutoPairDeviceIds.has(id),
+      autoPair: this.autoPair,
+      isActive: () => this.isActive(),
+      deviceMetaCache: this.deviceMetaCache,
+      notifyDevicesObserved: (devices) => this.notifyDevicesObserved(devices),
+      maybeAutoPair: this.autoPair
+        ? (devices) =>
+            !this.hasActiveOutgoing() ? this.maybeAutoPairDevices(devices) : Promise.resolve()
+        : undefined,
       createWebSocket: this.options.createSignalWebSocket,
       fetchImpl: this.fetchImpl,
       now: this.now,
@@ -188,8 +210,7 @@ export class AccountDevicePairingService {
   }
 
   private stopSignalClient(): void {
-    if (!this.signalClient) return;
-    this.signalClient.stop();
+    this.signalClient?.stop();
     this.signalClient = undefined;
   }
 
@@ -277,20 +298,7 @@ export class AccountDevicePairingService {
       autoPair: this.autoPair,
       isSuppressed: (id) => this.suppressedAutoPairDeviceIds.has(id),
       resolveSelfShare: () => this.resolveSelfShareSafe(),
-      introducePeer: (input, options) => {
-        if (!input.expectedNodeId) {
-          return this.options.introducePeer(input, options);
-        }
-        return this.introduceRemoteShare(
-          {
-            origin: input.origin,
-            token: input.token,
-            name: input.name,
-            ...(input.relayV2 !== undefined ? { relayV2: input.relayV2 } : {}),
-          },
-          input.expectedNodeId,
-        );
-      },
+      introducePeer: this.introduceIncomingPeer,
       now: this.now,
     });
   }
@@ -412,7 +420,7 @@ export class AccountDevicePairingService {
     this.legacyIncomingPollDisabled = false;
     this.legacyBackoffUntilMs = 0;
     this.lastRelaySyncFailed = false;
-    if (clearPersisted) this.clearPersistedPairingState();
+    if (clearPersisted) clearPersistedDevicePairingState(this.options.data);
     this.lastLocalReachability = undefined;
     if (emitEvent && hadState) this.emitChanged();
   }
@@ -917,9 +925,7 @@ export class AccountDevicePairingService {
         "Invalid devices list response from account service",
       );
     }
-    if (!this.isActive()) {
-      throw this.rpcError("account/signed-out", "Not signed in to a CodexHost account.");
-    }
+    this.requireActive();
     cacheWorkerDeviceMeta(this.deviceMetaCache, parsed.data.devices);
     this.notifyDevicesObserved(parsed.data.devices);
     return parsed.data.devices;
@@ -969,37 +975,25 @@ export class AccountDevicePairingService {
   }
 
   async listDevices(): Promise<AccountDevicesListResult> {
-    if (!this.isActive()) {
-      throw this.rpcError("account/signed-out", "Not signed in to a CodexHost account.");
-    }
+    this.requireActive();
     const pairedByNodeId = this.syncPairedPeersState();
-    const relayToken = this.options.accountClient.currentRelayToken?.();
-    const [directoryDevices, relayHosts] = await Promise.all([
-      this.fetchDevicesFromWorker().catch((err) => {
-        if (!relayToken || isPairingAuthError(err) || !this.isActive()) throw err;
-        return null;
-      }),
-      relayToken ? this.fetchRelayHosts(relayToken) : Promise.resolve(null),
-    ]);
-    if (!this.isActive()) {
-      throw this.rpcError("account/signed-out", "Not signed in to a CodexHost account.");
-    }
-    if (
-      !relayToken ||
-      relayHosts === null ||
-      (this.options.getPrimaryRelayUrl !== undefined && !this.options.getPrimaryRelayUrl())
-    ) {
-      void this.pollIncomingOnce().catch(() => undefined);
-    }
-    if (directoryDevices === null && relayHosts === null) {
-      throw this.rpcError("account/devices-list-failed", "Failed to list account devices");
-    }
-    const workerDevices = mergeRelayOnlineHostsWithDirectory({
-      directoryDevices: directoryDevices ?? [],
-      relayHosts: relayHosts ?? [],
+    const workerDevices = await fetchAndMergeAccountDevices({
+      signalClient: this.signalClient,
+      relayToken: this.options.accountClient.currentRelayToken?.(),
+      fetchDirectory: () => this.fetchDevicesFromWorker(),
+      fetchRelayHosts: (token) => this.fetchRelayHosts(token),
+      isPairingAuthError,
+      isActive: () => this.isActive(),
       localDeviceId: this.options.localDeviceId,
       nowMs: this.now(),
+      deviceMetaCache: this.deviceMetaCache,
+      getPrimaryRelayUrl: this.options.getPrimaryRelayUrl,
+      onFallbackPollIncoming: () => void this.pollIncomingOnce().catch(() => undefined),
     });
+    this.requireActive();
+    if (!workerDevices) {
+      throw this.rpcError("account/devices-list-failed", "Failed to list account devices");
+    }
     const devices = workerDevices.map((d) =>
       toAccountDeviceView(d, this.options.localDeviceId, pairedByNodeId.get(d.deviceId)?.peerId),
     );
@@ -1010,9 +1004,7 @@ export class AccountDevicePairingService {
   }
 
   async revokeDevice(deviceId: string): Promise<DeviceRevokeResult> {
-    if (!this.isSignedIn()) {
-      throw this.rpcError("account/signed-out", "Not signed in to a CodexHost account.");
-    }
+    this.requireActive();
     const response = await this.requestAuthorized(
       `/v1/devices/${encodeURIComponent(deviceId)}/revoke`,
       { method: "POST" },
@@ -1075,13 +1067,39 @@ export class AccountDevicePairingService {
     return this.startPairingInternal(targetDeviceId, { automatic: false });
   }
 
+  private assertFastPairGeneration(generation: number): void {
+    if (generation === this.relayPairGeneration && this.isActive()) return;
+    const active = this.isActive();
+    throw this.rpcError(
+      active ? "account/pair-cancelled" : "account/signed-out",
+      active
+        ? "Device pairing operation was superseded or cancelled."
+        : "Not signed in to a CodexHost account.",
+    );
+  }
+
+  private commitCompletedFastPair(
+    session: OutgoingPairSession,
+    targetDeviceId: string,
+    bidirectional: boolean,
+    shareFingerprint?: string | null,
+  ): OutgoingDevicePairView {
+    this.outgoing = session;
+    this.markDevicePaired(targetDeviceId);
+    if (shareFingerprint) {
+      this.syncedFingerprints.set(targetDeviceId, shareFingerprint);
+      this.persistPairingState();
+    }
+    this.emitChanged();
+    if (bidirectional) this.options.onAfterBidirectionalFinalize?.(targetDeviceId);
+    return toOutgoingPairView(session);
+  }
+
   private async startPairingInternal(
     targetDeviceId: string,
     opts: { automatic: boolean },
   ): Promise<OutgoingDevicePairView> {
-    if (!this.isSignedIn()) {
-      throw this.rpcError("account/signed-out", "Not signed in to a CodexHost account.");
-    }
+    this.requireActive();
     if (targetDeviceId === this.options.localDeviceId) {
       throw this.rpcError("account/pair-self", "Cannot pair this device with itself.");
     }
@@ -1095,52 +1113,34 @@ export class AccountDevicePairingService {
 
     const generation = ++this.relayPairGeneration;
     try {
-      const relayToken = this.options.accountClient.currentRelayToken?.();
-      if (relayToken) {
-        const relayResult = await this.relayBridge.tryInitiatePair({
-          relayBaseUrl: this.options.relayPresenceBaseUrl,
-          relayToken,
+      const fastResult = await tryFastChannelPair({
+        signalClient: this.signalClient,
+        relayBridge: this.relayBridge,
+        relayToken: this.options.accountClient.currentRelayToken?.(),
+        relayPresenceBaseUrl: this.options.relayPresenceBaseUrl,
+        targetDeviceId,
+        localDeviceId: this.options.localDeviceId,
+        localName: this.localDeviceName(),
+        localPlatform: this.platform,
+        resolveSelfShare: () => this.resolveSelfShareSafe(),
+        introducePeer: (input, options) => this.options.introducePeer(input, options),
+        fetchImpl: this.fetchImpl,
+        deviceMetaCache: this.deviceMetaCache,
+        expiresAt: this.now() + 60_000,
+        automatic: opts.automatic,
+        assertActive: () => this.assertFastPairGeneration(generation),
+      });
+      if (fastResult.kind === "completed")
+        return this.commitCompletedFastPair(
+          fastResult.session,
           targetDeviceId,
-          localDeviceId: this.options.localDeviceId,
-          localName: this.localDeviceName(),
-          localPlatform: this.platform,
-          resolveSelfShare: () => this.resolveSelfShareSafe(),
-          introducePeer: (input, options) => this.options.introducePeer(input, options),
-          fetchImpl: this.fetchImpl,
-          deviceMetaCache: this.deviceMetaCache,
+          fastResult.bidirectional,
+          fastResult.shareFingerprint,
+        );
+      if (fastResult.kind === "failed")
+        throw this.rpcError("account/pair-start-failed", fastResult.error, {
+          code: fastResult.code,
         });
-        if (generation !== this.relayPairGeneration || !this.isActive()) {
-          throw this.rpcError(
-            this.isActive() ? "account/pair-cancelled" : "account/signed-out",
-            this.isActive()
-              ? "Device pairing operation was superseded or cancelled."
-              : "Not signed in to a CodexHost account.",
-          );
-        }
-        if (relayResult.kind === "completed") {
-          const session = buildCompletedRelayOutgoingSession({
-            ...relayResult,
-            targetDeviceId,
-            expiresAt: this.now() + 60_000,
-            automatic: opts.automatic,
-          });
-          this.outgoing = session;
-          this.markDevicePaired(targetDeviceId);
-          if (relayResult.shareFingerprint) {
-            this.syncedFingerprints.set(targetDeviceId, relayResult.shareFingerprint);
-            this.persistPairingState();
-          }
-          this.emitChanged();
-          if (relayResult.bidirectional)
-            this.options.onAfterBidirectionalFinalize?.(targetDeviceId);
-          return toOutgoingPairView(session);
-        }
-        if (relayResult.kind === "failed") {
-          throw this.rpcError("account/pair-start-failed", relayResult.error, {
-            code: relayResult.code,
-          });
-        }
-      }
 
       let targetMeta = this.deviceMetaCache.get(targetDeviceId);
       if (!targetMeta) {

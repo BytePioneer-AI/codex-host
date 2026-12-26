@@ -1916,3 +1916,86 @@ test("Phase 2: 0007 formal migration + DO batched D1 reconciliation collapses N 
     harness.close();
   }
 });
+
+test("Phase 2 review regression: 0007 migration upgrades pre-existing prototype table to enforce ON DELETE CASCADE and cleans orphans", async () => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const { readdirSync, readFileSync } = await import("node:fs");
+  const { fileURLToPath } = await import("node:url");
+  const { dirname, join } = await import("node:path");
+
+  const migrationsDir = join(dirname(fileURLToPath(import.meta.url)), "../../migrations");
+  const preMigrations = readdirSync(migrationsDir)
+    .filter((f) => f.endsWith(".sql") && !f.startsWith("0007_"))
+    .sort();
+  const sqlite = new DatabaseSync(":memory:");
+  try {
+    sqlite.exec("PRAGMA foreign_keys = ON;");
+    for (const file of preMigrations) {
+      sqlite.exec(readFileSync(join(migrationsDir, file), "utf8"));
+    }
+
+    // Simulate a Phase 1 prototype DB where lazy ensureSignalOwnershipTable created the table
+    // WITHOUT FOREIGN KEY ... ON DELETE CASCADE.
+    sqlite.exec(`
+      CREATE TABLE signal_device_ownership (
+        user_id TEXT NOT NULL,
+        device_id TEXT NOT NULL,
+        owner_session_id TEXT NOT NULL,
+        owner_created_at INTEGER NOT NULL,
+        owner_rowid INTEGER NOT NULL,
+        revoked_at INTEGER,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (user_id, device_id)
+      );
+    `);
+
+    const nowMs = Date.now();
+    sqlite
+      .prepare(
+        "INSERT INTO users (id, display_name, tier, created_at, updated_at) VALUES (?, ?, 'free', ?, ?)",
+      )
+      .run("u-live", "Live User", nowMs, nowMs);
+    sqlite
+      .prepare(
+        `INSERT INTO signal_device_ownership
+         (user_id, device_id, owner_session_id, owner_created_at, owner_rowid, revoked_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, NULL, ?)`,
+      )
+      .run("u-live", "dev-1", "sess-1", nowMs, 1, nowMs);
+    sqlite
+      .prepare(
+        `INSERT INTO signal_device_ownership
+         (user_id, device_id, owner_session_id, owner_created_at, owner_rowid, revoked_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, NULL, ?)`,
+      )
+      .run("u-deleted-orphan", "dev-orphan", "sess-old", nowMs, 2, nowMs);
+
+    // Apply formal 0007 migration on top of the pre-existing prototype table.
+    sqlite.exec(readFileSync(join(migrationsDir, "0007_signal_device_ownership.sql"), "utf8"));
+
+    // 1. Live user's ownership row preserved; pre-existing orphan row removed.
+    const rowsAfterUpgrade = sqlite
+      .prepare("SELECT user_id, device_id, owner_session_id FROM signal_device_ownership")
+      .all()
+      .map((r) => ({ ...r }));
+    assert.deepEqual(rowsAfterUpgrade, [
+      { user_id: "u-live", device_id: "dev-1", owner_session_id: "sess-1" },
+    ]);
+
+    // 2. Foreign key constraint with ON DELETE CASCADE is now enforced.
+    const fks = sqlite.prepare("PRAGMA foreign_key_list(signal_device_ownership)").all();
+    assert.ok(
+      fks.some((fk) => fk.table === "users" && fk.on_delete === "CASCADE"),
+      "upgraded signal_device_ownership must enforce FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE",
+    );
+
+    // 3. Deleting the user cascades and leaves zero residual ownership rows.
+    sqlite.prepare("DELETE FROM users WHERE id = ?").run("u-live");
+    const rowsAfterDelete = sqlite
+      .prepare("SELECT COUNT(*) AS n FROM signal_device_ownership")
+      .get();
+    assert.equal(rowsAfterDelete.n, 0, "deleting user must cascade-delete signal_device_ownership");
+  } finally {
+    sqlite.close();
+  }
+});

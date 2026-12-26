@@ -18,10 +18,11 @@ const CREATE_SIGNAL_OWNERSHIP_TABLE_SQL = `CREATE TABLE IF NOT EXISTS signal_dev
   device_id TEXT NOT NULL,
   owner_session_id TEXT NOT NULL,
   owner_created_at INTEGER NOT NULL,
-  owner_rowid INTEGER NOT NULL,
+  owner_rowid INTEGER NOT NULL DEFAULT 0,
   revoked_at INTEGER,
   updated_at INTEGER NOT NULL,
-  PRIMARY KEY (user_id, device_id)
+  PRIMARY KEY (user_id, device_id),
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 )`;
 
 /**

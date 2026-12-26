@@ -98,7 +98,14 @@ function getUserSignalStub(env, userId) {
  */
 export async function notifySignalRevoke(
   env,
-  { userId, scope = "device", deviceId = null, sessionId = null, reason = "session_revoked" },
+  {
+    userId,
+    scope = "device",
+    deviceId = null,
+    sessionId = null,
+    reason = "session_revoked",
+    persistTombstone = true,
+  },
 ) {
   if (!userId) return { ok: false, error: "missing_user_id" };
   const ns = env?.SIGNAL_HUB;
@@ -122,6 +129,7 @@ export async function notifySignalRevoke(
             ...(scope === "device" && deviceId ? { deviceId } : {}),
             ...(scope !== "user" && sessionId ? { sessionId } : {}),
             reason,
+            persistTombstone,
           }),
         }),
       );

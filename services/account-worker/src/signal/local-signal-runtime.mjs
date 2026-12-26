@@ -114,8 +114,16 @@ function createInstrumentedD1(baseD1, metrics) {
       return wrapStatement(baseD1.prepare(sql));
     },
     async exec(sql) {
-      countSql(sql);
-      return baseD1.exec(sql);
+      // Faithfully emulate Cloudflare D1 `exec()` semantics: D1 splits SQL by newline and
+      // executes each line independently, rejecting multi-line DDL with `incomplete input`.
+      const lines = String(sql)
+        .split(/\r?\n/u)
+        .map((line) => line.trim())
+        .filter((line) => line.length > 0 && !line.startsWith("--"));
+      for (const line of lines) {
+        countSql(line);
+        await baseD1.exec(line);
+      }
     },
     async batch(statements) {
       for (const s of statements) countSql(s._sql);

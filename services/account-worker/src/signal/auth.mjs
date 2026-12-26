@@ -13,25 +13,27 @@ import {
 const ACCESS_TOKEN_AUD = "codexhost-account";
 const initializedOwnershipDbs = new WeakSet();
 
+const CREATE_SIGNAL_OWNERSHIP_TABLE_SQL = `CREATE TABLE IF NOT EXISTS signal_device_ownership (
+  user_id TEXT NOT NULL,
+  device_id TEXT NOT NULL,
+  owner_session_id TEXT NOT NULL,
+  owner_created_at INTEGER NOT NULL,
+  owner_rowid INTEGER NOT NULL,
+  revoked_at INTEGER,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, device_id)
+)`;
+
 /**
  * Lazily ensure the prototype-only authoritative device-session ownership table in D1.
  * Kept separate from the deletable `account_devices` display directory so revoking/deleting
  * a device never erases the monotonic session high-water mark.
+ * Uses `prepare().run()` instead of `db.exec()` because Cloudflare D1's `exec()` splits
+ * SQL by newline and rejects multi-line DDL statements with `incomplete input`.
  */
 export async function ensureSignalOwnershipTable(db) {
   if (!db || initializedOwnershipDbs.has(db)) return;
-  await db.exec(`
-    CREATE TABLE IF NOT EXISTS signal_device_ownership (
-      user_id TEXT NOT NULL,
-      device_id TEXT NOT NULL,
-      owner_session_id TEXT NOT NULL,
-      owner_created_at INTEGER NOT NULL,
-      owner_rowid INTEGER NOT NULL,
-      revoked_at INTEGER,
-      updated_at INTEGER NOT NULL,
-      PRIMARY KEY (user_id, device_id)
-    );
-  `);
+  await db.prepare(CREATE_SIGNAL_OWNERSHIP_TABLE_SQL).run();
   initializedOwnershipDbs.add(db);
 }
 
@@ -79,6 +81,65 @@ export async function getAuthoritativeDeviceOwnerSessionId(db, { userId, deviceI
   return typeof row?.owner_session_id === "string" && row.owner_session_id.length > 0
     ? row.owner_session_id
     : null;
+}
+
+/**
+ * Verify whether `sessionId` is permitted to execute self-cleanup (`DELETE /v1/devices/:deviceId`).
+ * Rejects superseded or non-owning sessions when a different session owns `deviceId`, so a
+ * delayed logout from an older session cannot delete the directory row or kick a newer login.
+ * Active remote kicking remains on `POST /v1/devices/:deviceId/revoke`.
+ */
+export async function verifyDeviceSelfDeleteOwnership(db, { userId, deviceId, sessionId, nowMs }) {
+  if (!db || !userId || !deviceId || !sessionId) return { ok: true };
+  await ensureSignalOwnershipTable(db);
+
+  const ownerRow = await db
+    .prepare(
+      `SELECT owner_session_id, revoked_at
+       FROM signal_device_ownership
+       WHERE user_id = ? AND device_id = ?`,
+    )
+    .bind(userId, deviceId)
+    .first();
+  if (ownerRow) {
+    const ownerSid = String(ownerRow.owner_session_id);
+    if (ownerSid !== sessionId) {
+      return {
+        ok: false,
+        status: 409,
+        error: "device_session_superseded",
+        ownerSessionId: ownerSid,
+      };
+    }
+    return { ok: true, ownerSessionId: ownerSid };
+  }
+
+  const dirRow = await db
+    .prepare(
+      `SELECT d.session_id AS cur_sid, s.revoked_at AS cur_revoked_at, s.expires_at AS cur_expires_at
+       FROM account_devices d
+       LEFT JOIN refresh_sessions s
+         ON s.id = d.session_id AND s.user_id = d.user_id
+       WHERE d.user_id = ? AND d.device_id = ?`,
+    )
+    .bind(userId, deviceId)
+    .first();
+  if (
+    dirRow &&
+    typeof dirRow.cur_sid === "string" &&
+    dirRow.cur_sid.length > 0 &&
+    dirRow.cur_sid !== sessionId &&
+    (dirRow.cur_revoked_at === null || dirRow.cur_revoked_at === undefined) &&
+    Number(dirRow.cur_expires_at) > nowMs
+  ) {
+    return {
+      ok: false,
+      status: 409,
+      error: "device_session_superseded",
+      ownerSessionId: dirRow.cur_sid,
+    };
+  }
+  return { ok: true, ownerSessionId: sessionId };
 }
 
 export function getAccountIssuer(env) {

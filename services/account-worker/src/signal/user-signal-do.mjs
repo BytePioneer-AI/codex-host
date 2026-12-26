@@ -515,34 +515,26 @@ export class UserSignalDO {
       typeof body.data.reason === "string" && body.data.reason.trim()
         ? body.data.reason.trim()
         : "session_revoked";
+    const persistTombstone = body.data.persistTombstone !== false;
     const expiresAt = nowMs + SIGNAL_REVOCATION_RETENTION_MS;
 
     if (scope === "user") {
-      this.store.recordRevocation({
-        kind: "user",
-        targetId: userId,
-        revokedAt: nowMs,
-        expiresAt,
-        reason,
-      });
+      if (persistTombstone) {
+        this.store.recordRevocation({
+          kind: "user",
+          targetId: userId,
+          revokedAt: nowMs,
+          expiresAt,
+          reason,
+        });
+      }
     } else if (scope === "session") {
       if (!sessionId) {
         return jsonResponse(400, { ok: false, error: "missing_session_id" });
       }
       // Session-scoped revocation MUST strictly target only this sessionId and never
       // write a device tombstone or affect a freshly re-authenticated session on the same device.
-      this.store.recordRevocation({
-        kind: "session",
-        targetId: sessionId,
-        revokedAt: nowMs,
-        expiresAt,
-        reason,
-      });
-    } else {
-      if (!deviceId && !sessionId) {
-        return jsonResponse(400, { ok: false, error: "missing_revoke_target" });
-      }
-      if (sessionId) {
+      if (persistTombstone) {
         this.store.recordRevocation({
           kind: "session",
           targetId: sessionId,
@@ -551,7 +543,20 @@ export class UserSignalDO {
           reason,
         });
       }
-      if (deviceId) {
+    } else {
+      if (!deviceId && !sessionId) {
+        return jsonResponse(400, { ok: false, error: "missing_revoke_target" });
+      }
+      if (persistTombstone && sessionId) {
+        this.store.recordRevocation({
+          kind: "session",
+          targetId: sessionId,
+          revokedAt: nowMs,
+          expiresAt,
+          reason,
+        });
+      }
+      if (persistTombstone && deviceId) {
         this.store.recordRevocation({
           kind: "device",
           targetId: deviceId,

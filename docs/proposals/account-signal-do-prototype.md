@@ -88,8 +88,8 @@ PR 1 严格保持现有生产配置 `services/account-worker/wrangler.toml` 与�
 ## 4. 主动撤销闭环与 RPC 失败补偿
 
 1. **D1 权威源 + 独立设备归属表 + 内部 binding 主动踢线**：
-   - 原型在 D1 中维护独立于可删除展示名录 `account_devices` 的权威归属高水位表 `signal_device_ownership(user_id, device_id, owner_session_id, owner_created_at, owner_rowid, revoked_at, updated_at)`：撤销设备时仅标记 `revoked_at` 而不删除高水位记录（仅用户销号时级联清理），彻底避免目录删除后旧会话重新登记复活。
-   - `POST /v1/signal/token`、`GET /v1/signal/ws`、`PUT /v1/signal/directory`、DO `register/update_profile`、`checkSessionActiveInD1` 以及原型入口拦截的旧版 `PUT /v1/devices/heartbeat`（含 `?dir=1`）全部统一按 `(refresh_sessions.created_at, refresh_sessions.rowid)` 执行单调 CAS 归属校验；被新会话取代的旧会话通过任何新旧路径尝试夺回归属均直接返回 `409 device_session_superseded`（或在 DO 侧以 `4409` 关闭并驱逐），即使新会话仅签发 Token 尚未建连 WS 且撤销 RPC 失败，旧会话亦无法重连或保持在线。
+   - 原型在 D1 中通过 `db.prepare(...).run()`（避免 CF D1 `db.exec()` 按换行拆分多行 DDL 报 `incomplete input`）懒建独立于可删除展示名录 `account_devices` 的权威归属高水位表 `signal_device_ownership(user_id, device_id, owner_session_id, owner_created_at, owner_rowid, revoked_at, updated_at)`：撤销设备时仅标记 `revoked_at` 而不删除高水位记录（仅用户销号时级联清理），彻底避免目录删除后旧会话重新登记复活。
+   - `POST /v1/signal/token`、`GET /v1/signal/ws`、`PUT /v1/signal/directory`、DO `register/update_profile`、`checkSessionActiveInD1` 以及原型入口拦截的旧版 `PUT /v1/devices/heartbeat`（含 `?dir=1`）与旧版自清理退出 `DELETE /v1/devices/:deviceId` 全部统一执行归属校验：被取代的旧会话通过任何新旧路径均返回 `409 device_session_superseded`，绝不误踢或锁死新登录会话；远程主动踢设备仍统一走 `POST /v1/devices/:deviceId/revoke`。
    - 既有撤销入口落库 D1 后，通过内部 `SIGNAL_HUB` binding 调用 `/internal/revoke`（最多 2 次重试，每次重新调用 `SIGNAL_HUB.get(id)` 获取新 stub，严禁复用抛错后的损坏 stub）。
 2. **会话级撤销与设备级撤销严格隔离**：`scope: "session"` 仅写 `session` 墓碑并只踢匹配 `sessionId` 的连接与在途配对，绝不写 `device` 墓碑、绝不误伤同设备重新登录后的新会话。
 3. **RPC 失败三层补偿**：即使 DO `/internal/revoke` 全部失败，D1 撤销响应不受影响，且由三层防线兜底：

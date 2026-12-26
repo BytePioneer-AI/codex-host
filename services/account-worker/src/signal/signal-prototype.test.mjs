@@ -1731,3 +1731,108 @@ test("Review regression round 3: decoupled signal_device_ownership closes all 3 
     harness.close();
   }
 });
+
+test("Review regression round 4: legacy DELETE /v1/devices/:id enforces ownership without breaking active revoke, and D1 DDL avoids multi-line db.exec()", async () => {
+  const harness = await createLocalSignalTestHarness();
+  try {
+    // 1. Verify CF-faithful D1 simulator rejects multi-line db.exec() (locking in real CF D1 behavior),
+    //    while ensureSignalOwnershipTable (using prepare().run()) succeeds cleanly across all requests.
+    await assert.rejects(
+      () =>
+        harness.env.DB.exec(
+          "CREATE TABLE IF NOT EXISTS _multiline_probe (\n  id TEXT PRIMARY KEY\n);",
+        ),
+      /incomplete input/i,
+    );
+
+    const controller = await loginAndCreateSession(harness, { clientName: "Controller" });
+
+    // 2. Device logs in as Session A, then re-logs in as Session B.
+    const sessA = await loginAndCreateSession(harness, { clientName: "Mac A" });
+    await openAndRegisterDevice(harness, {
+      accessToken: sessA.accessToken,
+      deviceId: "dev-del-guard",
+      profile: {
+        name: "Mac",
+        platform: "darwin",
+        remoteAccessEnabled: true,
+        reachability: "global",
+      },
+    });
+    const sessB = await loginAndCreateSession(harness, { clientName: "Mac B" });
+    const connB = await openAndRegisterDevice(harness, {
+      accessToken: sessB.accessToken,
+      deviceId: "dev-del-guard",
+      profile: {
+        name: "Mac",
+        platform: "darwin",
+        remoteAccessEnabled: true,
+        reachability: "global",
+      },
+    });
+    assert.equal(connB.ws.readyState, 1);
+
+    // 3. Delayed legacy logout cleanup `DELETE /v1/devices/dev-del-guard` from superseded Session A:
+    const staleDeleteA = await harness.req("/v1/devices/dev-del-guard", {
+      method: "DELETE",
+      headers: { authorization: `Bearer ${sessA.accessToken}` },
+    });
+    assert.equal(staleDeleteA.status, 409);
+    assert.equal((await staleDeleteA.json()).error, "device_session_superseded");
+
+    // Session B MUST stay connected, remain in directory, and be able to mint fresh signalToken!
+    assert.equal(connB.ws.readyState, 1, "delayed DELETE from old session must not kick Session B");
+    const freshMintB = await mintSignalToken(harness, sessB.accessToken, "dev-del-guard");
+    assert.equal(
+      freshMintB.status,
+      200,
+      "Session B must still be able to mint signalToken (not 401)",
+    );
+    const listStillHasB = await harness.req("/v1/devices", {
+      headers: { authorization: `Bearer ${controller.accessToken}` },
+    });
+    assert.ok(
+      (await listStillHasB.json()).devices.some((d) => d.deviceId === "dev-del-guard"),
+      "directory row must remain intact after rejected stale DELETE",
+    );
+
+    // 4. Current owner Session B voluntarily calling DELETE /v1/devices/dev-del-guard succeeds,
+    //    disconnects B's socket without locking out B's active account session or allowing A back.
+    const selfDeleteB = await harness.req("/v1/devices/dev-del-guard", {
+      method: "DELETE",
+      headers: { authorization: `Bearer ${sessB.accessToken}` },
+    });
+    assert.equal(selfDeleteB.status, 200);
+    assert.equal(connB.ws.readyState, 3);
+    // Session B (still logged-in account) can re-mint signalToken cleanly if desktop restarts;
+    // superseded Session A STILL gets 409!
+    const reMintB = await mintSignalToken(harness, sessB.accessToken, "dev-del-guard");
+    assert.equal(reMintB.status, 200);
+    const reMintA = await mintSignalToken(harness, sessA.accessToken, "dev-del-guard");
+    assert.equal(reMintA.status, 409);
+
+    // 5. Active remote kick via POST /v1/devices/dev-del-guard/revoke from Controller still works!
+    const connB2 = await openAndRegisterDevice(harness, {
+      accessToken: sessB.accessToken,
+      deviceId: "dev-del-guard",
+      profile: {
+        name: "Mac",
+        platform: "darwin",
+        remoteAccessEnabled: true,
+        reachability: "global",
+      },
+    });
+    const activeKick = await harness.req("/v1/devices/dev-del-guard/revoke", {
+      method: "POST",
+      headers: { authorization: `Bearer ${controller.accessToken}` },
+    });
+    assert.equal(activeKick.status, 200);
+    assert.deepEqual(await activeKick.json(), { ok: true, revokedSession: true });
+    assert.equal(connB2.ws.readyState, 3);
+    assert.equal(connB2.ws.closeInfo.code, WS_CLOSE_SESSION_REVOKED);
+    const kickedMintB = await mintSignalToken(harness, sessB.accessToken, "dev-del-guard");
+    assert.equal(kickedMintB.status, 401);
+  } finally {
+    harness.close();
+  }
+});

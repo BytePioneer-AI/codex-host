@@ -20,6 +20,7 @@ import {
   getAuthoritativeDeviceOwnerSessionId,
   markSignalDeviceOwnershipRevoked,
   markSignalUserOwnershipRevoked,
+  verifyDeviceSelfDeleteOwnership,
 } from "./signal/auth.mjs";
 import { readTrimmedString } from "./signal/constants.mjs";
 import {
@@ -90,13 +91,16 @@ async function captureRevocationIntent(request, pathname, { env, db, keyInfo, no
     const deviceId = decodePathSegment(deviceDeleteMatch[1]);
     const identity = await resolveBearerIdentity(request, { env, keyInfo, nowMs });
     if (!identity || !deviceId) return null;
+    // Self-cleanup DELETE /v1/devices/:id only disconnects the caller's own session on DO;
+    // it does NOT revoke the refresh_session or set revoked_at on signal_device_ownership.
     return {
       userId: identity.userId,
-      scope: "device",
+      scope: identity.sessionId ? "session" : "device",
       deviceId,
-      sessionId: null,
+      sessionId: identity.sessionId,
       reason: "device_removed",
-      markOwnership: "device",
+      persistTombstone: false,
+      markOwnership: null,
     };
   }
 
@@ -326,6 +330,39 @@ export function createSignalPrototypeHandler(options = {}) {
               sessionId: ownership.supersededSessionId,
               reason: "device_session_superseded",
             });
+          }
+        }
+      }
+    }
+
+    // Prototype ownership gate for legacy DELETE /v1/devices/:deviceId (self-cleanup on logout):
+    // prevent a superseded older session from deleting the directory row or kicking a newer login
+    // while keeping active remote kicking on POST /v1/devices/:deviceId/revoke intact.
+    const legacyDeviceDeleteMatch =
+      request.method === "DELETE" ? /^\/v1\/devices\/([^/]+)$/.exec(pathname) : null;
+    if (legacyDeviceDeleteMatch && env.DB && keyInfo) {
+      const targetDeviceId = decodePathSegment(legacyDeviceDeleteMatch[1]);
+      if (targetDeviceId) {
+        const auth = await authenticateAccountAccessBearer(request, {
+          env,
+          db: env.DB,
+          keyInfo,
+          nowMs,
+        });
+        if (auth && !auth.errorStatus) {
+          const check = await verifyDeviceSelfDeleteOwnership(env.DB, {
+            userId: auth.userId,
+            deviceId: targetDeviceId,
+            sessionId: auth.sessionId,
+            nowMs,
+          });
+          if (!check.ok) {
+            const origin = request.headers.get("origin") || "";
+            return withSignalCorsHeaders(
+              jsonResponse(check.status || 409, { ok: false, error: check.error }),
+              origin,
+              env,
+            );
           }
         }
       }

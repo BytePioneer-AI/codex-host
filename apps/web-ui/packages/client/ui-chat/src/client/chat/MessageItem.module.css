@@ -251,7 +251,8 @@
       [data-chat-flow-key]:not([data-chat-flow-key] *, [data-chat-near-viewport])
   )
   .compactionRow:has(.compactionBody)
-  .compactionButton {
+  .compactionButton,
+:global([data-phone-stage-active]) .compactionRow:has(.compactionBody) .compactionButton {
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
 }

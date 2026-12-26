@@ -1,7 +1,9 @@
 import { parseAnnotatedMessage } from "@codexhost/shared-contracts/annotations";
 import {
   parseThreadWatchNoticeSections,
+  parseUiCardReceiptMessage,
   type ParsedThreadWatchNoticeSection,
+  type ParsedUiCardReceiptMessage,
 } from "@codexhost/shared-contracts/constants";
 import {
   parseGroupContextMessage,
@@ -22,13 +24,14 @@ export interface ResolvedUserBubbleEnvelope {
   readonly notice: ParsedThreadWatchNoticeSection[] | undefined;
   readonly groupContext: ParsedGroupContextMessage | null;
   readonly scheduleDelivery: ParsedScheduleDeliveryMessage | null;
+  readonly uiCardReceipt: ParsedUiCardReceiptMessage | null;
 }
 
 /**
  * Detect structured user envelopes (watch notices, group wakes, schedule
- * deliveries) on raw text blocks first so nested `## My request:` lines inside
- * annotated group entries do not truncate the outer envelope. When raw text
- * does not match an envelope, strip ordinary annotation/Desktop request headers
+ * deliveries, UI card receipts) on raw text blocks first so nested `## My request:`
+ * lines inside annotated group entries do not truncate the outer envelope. When raw
+ * text does not match an envelope, strip ordinary annotation/Desktop request headers
  * and check the restored body for structured envelopes as well.
  */
 export function resolveUserBubbleEnvelope(rawTexts: readonly string[]): ResolvedUserBubbleEnvelope {
@@ -37,19 +40,24 @@ export function resolveUserBubbleEnvelope(rawTexts: readonly string[]): Resolved
   const rawGroupContext = rawNotice ? null : parseGroupContextMessage(rawText);
   const rawScheduleDelivery =
     rawNotice || rawGroupContext ? null : parseScheduleDeliveryMessage(rawText);
-  if (rawNotice || rawGroupContext || rawScheduleDelivery) {
+  const rawUiCardReceipt =
+    rawNotice || rawGroupContext || rawScheduleDelivery ? null : parseUiCardReceiptMessage(rawText);
+  if (rawNotice || rawGroupContext || rawScheduleDelivery || rawUiCardReceipt) {
     return {
       text: rawText,
       notice: rawNotice,
       groupContext: rawGroupContext,
       scheduleDelivery: rawScheduleDelivery,
+      uiCardReceipt: rawUiCardReceipt,
     };
   }
   const text = rawTexts.map((part) => parseAnnotatedMessage(part).body).join("");
   const notice = parseThreadWatchNoticeSections(text);
   const groupContext = notice ? null : parseGroupContextMessage(text);
   const scheduleDelivery = notice || groupContext ? null : parseScheduleDeliveryMessage(text);
-  return { text, notice, groupContext, scheduleDelivery };
+  const uiCardReceipt =
+    notice || groupContext || scheduleDelivery ? null : parseUiCardReceiptMessage(text);
+  return { text, notice, groupContext, scheduleDelivery, uiCardReceipt };
 }
 
 interface QuestionReply {

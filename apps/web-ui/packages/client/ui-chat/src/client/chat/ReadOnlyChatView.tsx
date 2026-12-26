@@ -92,6 +92,7 @@ import { ChatGroupSeat } from "./ChatGroupSeat.tsx";
 import { ChatMarkdown } from "./ChatMarkdown.tsx";
 import { ChatNodeSeat } from "./ChatNodeSeat.tsx";
 import { ChatNodeList } from "./ChatRows.tsx";
+import { collectRenderedUiCardIds, RenderedUiCardIdsContext } from "./MessageItem.tsx";
 import { isCompletedAnswerHost, SelectionActions } from "./SelectionActions.tsx";
 import { SideChatTurnNavigator } from "./SideChatTurnNavigator.tsx";
 import { RunningStatus } from "./RunningStatus.tsx";
@@ -840,6 +841,10 @@ function BoundTranscript({
   );
   const groupedView = conversationSnapshot.views.grouped("chat");
   const entries: readonly RenderEntry[] = groupedView?.entries ?? [];
+  const renderedUiCardIds = useMemo(
+    () => collectRenderedUiCardIds(chatSnapshot.order, chatSnapshot.nodes),
+    [chatSnapshot.order, chatSnapshot.nodes],
+  );
   const hasOlderButton = Boolean(hasOlder && onLoadOlder);
 
   const rows = useMemo(
@@ -1249,53 +1254,55 @@ function BoundTranscript({
                       openFile={openFile}
                       t={t}
                     >
-                      {beforeSpacerHeight > 0 && (
+                      <RenderedUiCardIdsContext.Provider value={renderedUiCardIds}>
+                        {beforeSpacerHeight > 0 && (
+                          <div
+                            style={{ height: beforeSpacerHeight, flex: "none" }}
+                            data-virtual-spacer="before"
+                            aria-hidden="true"
+                          />
+                        )}
+                        {virtualItems.map((vItem, idx) => {
+                          const row = rows[vItem.index];
+                          if (row === undefined) return null;
+                          const prevItem = idx > 0 ? virtualItems[idx - 1] : undefined;
+                          const gapHeight =
+                            prevItem === undefined ? 0 : Math.max(0, vItem.start - prevItem.end);
+                          return (
+                            <Fragment key={vItem.key}>
+                              {gapHeight > 0 && (
+                                <div
+                                  style={{ height: gapHeight, flex: "none" }}
+                                  data-virtual-spacer="gap"
+                                  aria-hidden="true"
+                                />
+                              )}
+                              <div
+                                data-index={vItem.index}
+                                ref={scrollController.virtualizer.measureElement}
+                                className={css.virtualRow}
+                                style={
+                                  row.gapBefore > 0 || (idx === 0 && negativeLeadMargin < 0)
+                                    ? {
+                                        ...(row.gapBefore > 0 ? { paddingTop: row.gapBefore } : {}),
+                                        ...(idx === 0 && negativeLeadMargin < 0
+                                          ? { marginTop: negativeLeadMargin }
+                                          : {}),
+                                      }
+                                    : undefined
+                                }
+                              >
+                                {renderVirtualRowContent(row)}
+                              </div>
+                            </Fragment>
+                          );
+                        })}
                         <div
-                          style={{ height: beforeSpacerHeight, flex: "none" }}
-                          data-virtual-spacer="before"
+                          style={{ height: afterSpacerHeight, flex: "none" }}
+                          data-virtual-spacer="after"
                           aria-hidden="true"
                         />
-                      )}
-                      {virtualItems.map((vItem, idx) => {
-                        const row = rows[vItem.index];
-                        if (row === undefined) return null;
-                        const prevItem = idx > 0 ? virtualItems[idx - 1] : undefined;
-                        const gapHeight =
-                          prevItem === undefined ? 0 : Math.max(0, vItem.start - prevItem.end);
-                        return (
-                          <Fragment key={vItem.key}>
-                            {gapHeight > 0 && (
-                              <div
-                                style={{ height: gapHeight, flex: "none" }}
-                                data-virtual-spacer="gap"
-                                aria-hidden="true"
-                              />
-                            )}
-                            <div
-                              data-index={vItem.index}
-                              ref={scrollController.virtualizer.measureElement}
-                              className={css.virtualRow}
-                              style={
-                                row.gapBefore > 0 || (idx === 0 && negativeLeadMargin < 0)
-                                  ? {
-                                      ...(row.gapBefore > 0 ? { paddingTop: row.gapBefore } : {}),
-                                      ...(idx === 0 && negativeLeadMargin < 0
-                                        ? { marginTop: negativeLeadMargin }
-                                        : {}),
-                                    }
-                                  : undefined
-                              }
-                            >
-                              {renderVirtualRowContent(row)}
-                            </div>
-                          </Fragment>
-                        );
-                      })}
-                      <div
-                        style={{ height: afterSpacerHeight, flex: "none" }}
-                        data-virtual-spacer="after"
-                        aria-hidden="true"
-                      />
+                      </RenderedUiCardIdsContext.Provider>
                     </ChatMarkdown>
                   </>
                 ) : (
@@ -1314,34 +1321,36 @@ function BoundTranscript({
                         openFile={openFile}
                         t={t}
                       >
-                        <ChatNodeList
-                          entries={entries}
-                          pendingInputs={EMPTY_PENDING}
-                          lastInputTurn={undefined}
-                          readOnly={true}
-                          nodeStore={chatSnapshot.nodes}
-                          useChatGroup={useChatGroup}
-                          useChatNode={useChatNode}
-                          useChatNodeProcess={useChatNodeProcess}
-                          usePresentation={usePresentation}
-                          useStore={useStore}
-                          actions={actions}
-                          cwd={cwd}
-                          openFile={openFile}
-                          openSkill={NOOP_SKILL}
-                          inspectCall={undefined}
-                          forkAt={undefined}
-                          handoffAt={undefined}
-                          bringToMain={bringToMain}
-                          loadTurnDiffs={loadTurnDiffs}
-                          messageEditing={undefined}
-                          messageRewind={undefined}
-                          loadImage={loadImage}
-                          renderMessageImages={renderMessageImages}
-                          fileMentions={EMPTY_MENTIONS}
-                          renderSlot={renderSlot}
-                          t={t}
-                        />
+                        <RenderedUiCardIdsContext.Provider value={renderedUiCardIds}>
+                          <ChatNodeList
+                            entries={entries}
+                            pendingInputs={EMPTY_PENDING}
+                            lastInputTurn={undefined}
+                            readOnly={true}
+                            nodeStore={chatSnapshot.nodes}
+                            useChatGroup={useChatGroup}
+                            useChatNode={useChatNode}
+                            useChatNodeProcess={useChatNodeProcess}
+                            usePresentation={usePresentation}
+                            useStore={useStore}
+                            actions={actions}
+                            cwd={cwd}
+                            openFile={openFile}
+                            openSkill={NOOP_SKILL}
+                            inspectCall={undefined}
+                            forkAt={undefined}
+                            handoffAt={undefined}
+                            bringToMain={bringToMain}
+                            loadTurnDiffs={loadTurnDiffs}
+                            messageEditing={undefined}
+                            messageRewind={undefined}
+                            loadImage={loadImage}
+                            renderMessageImages={renderMessageImages}
+                            fileMentions={EMPTY_MENTIONS}
+                            renderSlot={renderSlot}
+                            t={t}
+                          />
+                        </RenderedUiCardIdsContext.Provider>
                       </ChatMarkdown>
                     )}
                     {running ? (

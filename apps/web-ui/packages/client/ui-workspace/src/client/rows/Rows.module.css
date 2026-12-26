@@ -1041,6 +1041,12 @@
   min-height: 44px;
 }
 
+/* Skip offscreen layout/paint for long phone history lists while preserving measured scroll height. */
+:global([data-phone-drawer]) :is(.projectRow, .sessionRow) {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 44px;
+}
+
 /* Keep a collapsed Thread's title and summary inside one phone-height row. */
 :global([data-phone-drawer]) .sessionRow:has(> [data-thread-summary]) {
   display: grid;

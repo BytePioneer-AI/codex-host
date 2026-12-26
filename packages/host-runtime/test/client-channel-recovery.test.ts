@@ -1,5 +1,6 @@
 import { FakeHarnessSession } from "@codexhost/harness-adapter/testing";
 import { expect, it, vi } from "vitest";
+import { formatUiCardsFirstTurnPrompt } from "../src/ui-cards-prompt.js";
 import { createFixture, startPiThread, stopFixture } from "./app-server-host-fixture.js";
 
 it("keeps the shared queue paused while an idle faulted Session is closed and restored", async () => {
@@ -62,10 +63,11 @@ it("keeps the shared queue paused while an idle faulted Session is closed and re
         queuedSubmissionId: queued.id,
       }),
     ).not.toHaveProperty("error");
+    const uiHint = formatUiCardsFirstTurnPrompt({ dataDirectory: f.mappingStoreDirectory });
     expect(restored.execute).toHaveBeenCalledWith(
       expect.objectContaining({
         type: "turn.start",
-        input: [{ type: "text", text: "do not replay automatically" }],
+        input: [{ type: "text", text: `${uiHint}\n\ndo not replay automatically` }],
       }),
     );
     expect((await f.host.clientSnapshot(threadId)).queue?.items).toEqual([]);

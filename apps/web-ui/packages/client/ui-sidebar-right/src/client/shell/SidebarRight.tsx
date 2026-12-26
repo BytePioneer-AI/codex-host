@@ -685,7 +685,9 @@ export function RightbarSeat({
         }
       }
       for (const target of nextTargets) {
-        target.setAttribute("data-sidebar-right-motion-target", "");
+        if (!target.hasAttribute("data-sidebar-right-motion-target")) {
+          target.setAttribute("data-sidebar-right-motion-target", "");
+        }
       }
       motionTargets = nextTargets;
       lastOffset = Number.NaN;

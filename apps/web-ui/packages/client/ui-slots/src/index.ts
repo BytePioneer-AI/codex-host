@@ -22,9 +22,17 @@ import type {
   StoreDecl,
 } from "@deepseek-ai/dsh-client-store";
 import type { HostObservable, KeyedStandardSource } from "./renderer.ts";
+import {
+  resolveSlotKeywords,
+  resolveSlotLabel,
+  type SlotBadge,
+  type SlotKeywords,
+  type SlotLabel,
+} from "./slot-metadata.ts";
 
 export * from "./store.ts";
 export * from "./renderer.ts";
+export { resolveSlotKeywords, resolveSlotLabel, type SlotBadge, type SlotKeywords, type SlotLabel };
 
 /** Slot contract table. Owners extend via declaration merging; entries are {@link SlotEntryDef}. */
 export interface SlotMap {}
@@ -809,22 +817,8 @@ export interface StoredFactory {
 }
 
 /**
- * A list-entry display label: a plain string, or a thunk re-evaluated per
- * read so registration-time text (nav rows, tabs) follows the active locale
- * without re-registration. Owners resolve through {@link resolveSlotLabel}.
- */
-export type SlotLabel = string | (() => string);
-
-/**
- * A list-entry badge indicator: either a static boolean or a reactive
- * HostObservable<boolean> so badges (such as update availability) stay live
- * without re-registering or remounting the slot entry.
- */
-export type SlotBadge = boolean | HostObservable<boolean>;
-
-/**
  * Kind shape fields carried in register options (keyed dispatch key; list
- * id/order/label/group/icon/badge; chain select/priority; non-chain priority = cell shadowing rank).
+ * id/order/label/group/icon/badge/keywords; chain select/priority; non-chain priority = cell shadowing rank).
  */
 export type KindOptions<
   K extends keyof SlotMap & string,
@@ -844,6 +838,7 @@ export type KindOptions<
         group?: string;
         icon?: string;
         badge?: SlotBadge;
+        keywords?: SlotKeywords;
         /** Cell shadowing rank (ascending, default 0, lowest renders; same id + same priority throws — see {@link SlotCore.register}). */
         priority?: number;
       }
@@ -924,6 +919,7 @@ export interface StoredEntry {
     group?: string;
     icon?: string;
     badge?: SlotBadge;
+    keywords?: SlotKeywords;
     priority?: number;
   };
   /** Chain routing selector (type-erased like `inject`; present exactly on chain-slot entries). */
@@ -941,17 +937,6 @@ export interface StoredEntry {
 }
 
 /**
- * Resolve a possibly-thunked list label at read time (thunks follow the
- * active locale; owners projecting ledger rows call this instead of reading
- * `options.label` raw).
- * @param label - the stored label.
- * @returns the display string, or undefined when the entry declared none.
- */
-export function resolveSlotLabel(label: SlotLabel | undefined): string | undefined {
-  return typeof label === "function" ? label() : label;
-}
-
-/**
  * Type-erased options view the implementation works with. Optional members
  * carry explicit `| undefined`: under exactOptionalPropertyTypes the public
  * overloads (whose generics admit undefined) would otherwise fail
@@ -966,6 +951,7 @@ interface ErasedOptions {
   group?: string | undefined;
   icon?: string | undefined;
   badge?: SlotBadge | undefined;
+  keywords?: SlotKeywords | undefined;
   select?: ((owner: never) => unknown) | undefined;
   priority?: number | undefined;
   children?: Record<string, SlotSpec<SlotEntryDef>> | undefined;
@@ -1404,6 +1390,7 @@ export class SlotCore {
         ...(options.group !== undefined ? { group: options.group } : {}),
         ...(options.icon !== undefined ? { icon: options.icon } : {}),
         ...(options.badge !== undefined ? { badge: options.badge } : {}),
+        ...(options.keywords !== undefined ? { keywords: options.keywords } : {}),
         ...(options.priority !== undefined ? { priority: options.priority } : {}),
       },
       ...(options.select !== undefined ? { select: options.select } : {}),

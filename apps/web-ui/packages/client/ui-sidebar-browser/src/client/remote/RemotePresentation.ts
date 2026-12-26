@@ -250,6 +250,21 @@ export class RemotePresentation implements BrowserPresentation {
       visibility.observe(ancestor, { attributeFilter: ["inert"] });
     window.addEventListener("resize", scheduleMeasure, { signal });
     document.addEventListener("visibilitychange", measure, { signal });
+    const releaseCanvasBackingStore = (): void => {
+      if (canvas.width !== 0) canvas.width = 0;
+      if (canvas.height !== 0) canvas.height = 0;
+      if (this.canvas === canvas) {
+        this.picture = undefined;
+        this.publishMetrics(undefined);
+      }
+    };
+    const onSustainedHidden = (): void => {
+      if (this.canvas !== canvas) return;
+      if (!this.visibleValue || document.visibilityState !== "visible") {
+        releaseCanvasBackingStore();
+      }
+    };
+    window.addEventListener("codexhost:window-hidden-sustained", onSustainedHidden, { signal });
     measure();
 
     this.captureInput(root, canvas, input, signal);
@@ -259,6 +274,7 @@ export class RemotePresentation implements BrowserPresentation {
       visibility.disconnect();
       clearTimeout(pendingMeasure);
       this.releaseKeys();
+      releaseCanvasBackingStore();
       root.remove();
       if (this.rootElement === root) this.rootElement = undefined;
       if (this.canvas === canvas) {

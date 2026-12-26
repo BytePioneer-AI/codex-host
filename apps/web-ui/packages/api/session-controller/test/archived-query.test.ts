@@ -726,7 +726,9 @@ it("evicts oldest RecentSessionViews under byte budget before 8 entries and reje
   expect(cache.remember(s5, makeView(1_000))).toEqual([]);
   expect(cache.remember(s6, makeView(100, 4_500))).toEqual([s4, s5]);
   expect(cache.size).toBe(1);
-  expect(cache.take(s6)).toBeDefined();
+  expect(cache.clear()).toEqual([s6]);
+  expect(cache.size).toBe(0);
+  expect(cache.totalBytes).toBe(0);
 });
 
 it("refreshes LRU order on ToolOutputCache hits and evicts oldest entries above the byte budget", async () => {

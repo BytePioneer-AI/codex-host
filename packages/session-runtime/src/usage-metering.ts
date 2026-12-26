@@ -292,8 +292,9 @@ export class UsageMeter {
 
   /** Restore completed request facts without starting a clock or changing the latest Turn TPS. */
   restoreOutputTimings(values: readonly UsageOutputTiming[]): void {
-    for (const value of mergeUsageOutputTimings([...this.#outputTimings.values()], values))
-      this.#outputTimings.set(value.requestId, value);
+    const merged = mergeUsageOutputTimings([...this.#outputTimings.values()], values);
+    this.#outputTimings.clear();
+    for (const value of merged) this.#outputTimings.set(value.requestId, value);
   }
 
   get outputTimingTurnId(): string | undefined {

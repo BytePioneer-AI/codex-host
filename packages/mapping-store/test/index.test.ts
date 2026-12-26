@@ -1641,6 +1641,11 @@ it("stores latest measurements only in existing metadata without changing identi
   expect(
     JSON.parse(await readFile(path.join(directory, "thread-metadata", `${threadId}.json`), "utf8")),
   ).toMatchObject({ projectId: "project", usageMeasurements: { values } });
+  // Subsequent core writes must keep usageMeasurements out of the core thread file.
+  await store.upsertTurnMappings(threadId, [mapping(1)]);
+  expect(
+    JSON.parse(await readFile(path.join(directory, "threads", `${threadId}.json`), "utf8")),
+  ).not.toHaveProperty("usageMeasurements");
   const metadataPath = path.join(directory, "thread-metadata", `${threadId}.json`);
   const stamp = await stat(metadataPath, { bigint: true });
   await store.saveUsageMeasurements(threadId, nativeRef, values);

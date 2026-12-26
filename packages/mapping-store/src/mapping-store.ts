@@ -1045,6 +1045,13 @@ export class MappingStore {
     const retained = new Set<string>(current.turnMappings.map((mapping) => mapping.hostTurnId));
     const prior = current.usageMeasurements;
     const merged: UsageMeasurementsSnapshot = {};
+    const outputTimings = mergeUsageOutputTimings(
+      prior && sameJson(prior.nativeSessionRef, expectedNativeSessionRef)
+        ? prior.values.outputTimings
+        : undefined,
+      parsed.outputTimings,
+    ).filter((value) => retained.has(value.turnId));
+    if (outputTimings.length) merged.outputTimings = outputTimings;
     if (prior && sameJson(prior.nativeSessionRef, expectedNativeSessionRef)) {
       for (const field of ["outputTokensPerSecond", "timeToFirstOutputMs"] as const) {
         const value = prior.values[field];
@@ -1056,13 +1063,6 @@ export class MappingStore {
       if (value && retained.has(value.turnId) && (!merged[field] || value.at >= merged[field].at))
         merged[field] = value;
     }
-    const outputTimings = mergeUsageOutputTimings(
-      prior && sameJson(prior.nativeSessionRef, expectedNativeSessionRef)
-        ? prior.values.outputTimings
-        : undefined,
-      parsed.outputTimings,
-    ).filter((value) => retained.has(value.turnId));
-    if (outputTimings.length) merged.outputTimings = outputTimings;
     const next = { ...current };
     if (Object.keys(merged).length)
       next.usageMeasurements = { nativeSessionRef: expectedNativeSessionRef, values: merged };

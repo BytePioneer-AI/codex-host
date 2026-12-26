@@ -1550,4 +1550,30 @@ describe("HistoricalImageCache", () => {
     expect(harness.cache.peek("sess-retired-budget" as SessionId, firstRef)).toBeUndefined();
     expect(harness.revokedUrls).toEqual(["blob:test-2", "blob:test-1"]);
   });
+
+  it("evicts unleased cached images on sustained window hidden while preserving active leases", async () => {
+    const fakeWindow = new EventTarget();
+    vi.stubGlobal("window", fakeWindow);
+    const harness = createHarness();
+    cleanups.push(() => {
+      vi.unstubAllGlobals();
+      harness.dispose();
+      harness.restoreUrls();
+    });
+    harness.mountSession("sess-hidden");
+    const leasedRef = makeRef("img-leased", { bytes: 512, width: 100, height: 100 });
+    const unleasedRef = makeRef("img-unleased", { bytes: 512, width: 100, height: 100 });
+    harness.cache.seed("sess-hidden" as SessionId, leasedRef, "blob:leased-1", 512);
+    harness.cache.seed("sess-hidden" as SessionId, unleasedRef, "blob:unleased-1", 512);
+
+    const lease = harness.cache.peekLease("sess-hidden" as SessionId, leasedRef);
+    expect(lease?.url).toBe("blob:leased-1");
+
+    fakeWindow.dispatchEvent(new Event("codexhost:window-hidden-sustained"));
+    expect(harness.revokedUrls).toEqual(["blob:unleased-1"]);
+    expect(harness.cache.peek("sess-hidden" as SessionId, leasedRef)).toBe("blob:leased-1");
+    expect(harness.cache.peek("sess-hidden" as SessionId, unleasedRef)).toBeUndefined();
+
+    lease?.release();
+  });
 });

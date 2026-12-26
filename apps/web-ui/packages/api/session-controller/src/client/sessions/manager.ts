@@ -170,6 +170,7 @@ const LIST_IGNORED_PROJECTION_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 const SYNC_BRIDGE_KEY = Symbol.for("codexhost.connection.sync-bridge.v1");
+const SUSTAINED_WINDOW_HIDDEN_EVENT = "codexhost:window-hidden-sustained";
 
 interface LatestConnectionGeneration {
   readonly id: number;
@@ -246,10 +247,40 @@ export class SessionManager {
   private readonly notifier = new Notifier(() => {
     this.listSnapshotCache = this.buildListSnapshot();
   });
+  private readonly stopSustainedHiddenTrim: (() => void) | undefined;
 
   /** @param remote - generated Remote namespaces used by catalog and history readers. */
   constructor(private readonly remote: SessionRemotes) {
     this.listSnapshotCache = this.buildListSnapshot();
+    if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+      const onSustainedHidden = (): void => {
+        this.trimDetachedViews();
+        // Also sweep detached views created synchronously by downstream listeners
+        // (e.g. SessionKeepalive releasing stopped warm sessions on the same event).
+        queueMicrotask(() => {
+          if (!this.disposed) this.trimDetachedViews();
+        });
+      };
+      window.addEventListener(SUSTAINED_WINDOW_HIDDEN_EVENT, onSustainedHidden);
+      this.stopSustainedHiddenTrim = () => {
+        window.removeEventListener(SUSTAINED_WINDOW_HIDDEN_EVENT, onSustainedHidden);
+      };
+    }
+  }
+
+  /**
+   * Drop detached cached session views and their follow-scoped projection keys
+   * while leaving currently resident sessions intact.
+   */
+  trimDetachedViews(): number {
+    if (this.disposed) return 0;
+    const evicted = this.recentViews.clear();
+    for (const sessionId of evicted) {
+      if (!this.sessions.has(sessionId)) {
+        this.projectionStores.get(sessionId)?.discard(WEB_FOLLOW_PROJECTION_KEYS);
+      }
+    }
+    return evicted.length;
   }
 
   /**
@@ -331,6 +362,7 @@ export class SessionManager {
    */
   async dispose(): Promise<void> {
     this.disposed = true;
+    this.stopSustainedHiddenTrim?.();
     this.resetListQueries();
     this.engagedSessions.clear();
     const reads = [...this.projectionInflight.values()];

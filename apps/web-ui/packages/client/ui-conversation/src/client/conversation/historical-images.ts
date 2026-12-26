@@ -20,6 +20,7 @@ const DEFAULT_MAX_DECODED_BYTES = 96 * 1024 * 1024;
 const DEFAULT_GALLERY_DISPLAY_WIDTH_PX = 240;
 const DEFAULT_ATTACHMENT_FETCH_ESTIMATE_BYTES = 512 * 1024;
 const WEB_IMAGE_PREFIX = "web-image:";
+const SUSTAINED_WINDOW_HIDDEN_EVENT = "codexhost:window-hidden-sustained";
 
 /** Memory budget configuration for the shared browser image URL cache. */
 export interface HistoricalImageCacheOptions {
@@ -133,12 +134,36 @@ export class HistoricalImageCache {
       Math.floor(options.galleryDisplayWidth ?? DEFAULT_GALLERY_DISPLAY_WIDTH_PX),
     );
     this.decodeQueue = options.decodeQueue ?? sharedImageDecodeQueue;
+    const onSustainedHidden = (): void => {
+      this.evictUnleased();
+    };
+    const browserWindow =
+      typeof window !== "undefined" && typeof window.addEventListener === "function"
+        ? window
+        : undefined;
+    browserWindow?.addEventListener(SUSTAINED_WINDOW_HIDDEN_EVENT, onSustainedHidden);
     ctx.effect(
       () => () => {
+        browserWindow?.removeEventListener(SUSTAINED_WINDOW_HIDDEN_EVENT, onSustainedHidden);
         this.dispose();
       },
       "ui-conversation historical image cache",
     );
+  }
+
+  /**
+   * Evict all cached preview records that have no active lease and were not handed
+   * out as raw unleased URLs. Returns the number of evicted records.
+   */
+  evictUnleased(): number {
+    if (this.disposed) return 0;
+    let evicted = 0;
+    for (const candidate of [...this.lru]) {
+      if (candidate.activeLeases.size > 0 || candidate.exposedWithoutLease) continue;
+      this.deleteRecord(candidate);
+      evicted += 1;
+    }
+    return evicted;
   }
 
   /**

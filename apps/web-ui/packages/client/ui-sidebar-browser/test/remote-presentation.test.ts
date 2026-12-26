@@ -237,7 +237,39 @@ describe("RemotePresentation centered frame metrics and pointer coordinate align
       offsetY: 0,
     });
 
+    // Sustained hidden while not visible releases the canvas backing store.
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      value: "hidden",
+    });
+    document.dispatchEvent(new Event("visibilitychange"));
+    window.dispatchEvent(new Event("codexhost:window-hidden-sustained"));
+    expect(canvas.width).toBe(0);
+    expect(canvas.height).toBe(0);
+
+    // Restoring visibility and drawing a new frame repaints cleanly, then unmount releases backing store.
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      value: "visible",
+    });
+    document.dispatchEvent(new Event("visibilitychange"));
+    await presentation.draw(
+      frameBuffer,
+      {
+        sequence: 3,
+        generation: 3,
+        width: 640,
+        height: 860,
+        format: "jpeg",
+      },
+      () => true,
+    );
+    expect(canvas.width).toBeGreaterThan(0);
+    expect(canvas.height).toBeGreaterThan(0);
+
     unmount();
+    expect(canvas.width).toBe(0);
+    expect(canvas.height).toBe(0);
     presentation.dispose();
   });
 });

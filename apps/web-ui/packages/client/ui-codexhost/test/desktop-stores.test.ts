@@ -1616,11 +1616,20 @@ describe("createDesktopStores harnessCatalog lifecycle", () => {
       originalLease.release();
       expect(revoked).toEqual(["blob:grp-rpc-2"]);
 
+      // Sustained hidden evicts unpinned cached entries while keeping pinned entries intact.
+      const unpinnedSource = { roomId, attachmentId: "web-image:unpinned.png" } as const;
+      const unpinnedUrl = await loadGroupAttachmentImage(unpinnedSource);
+      expect(unpinnedUrl).toBe("blob:grp-rpc-3");
+      window.dispatchEvent(new Event("codexhost:window-hidden-sustained"));
+      expect(revoked).toEqual(["blob:grp-rpc-2", "blob:grp-rpc-3"]);
+      expect(peekGroupAttachmentImage(source)).toBe("blob:grp-rpc-1");
+      expect(peekGroupAttachmentImage(unpinnedSource)).toBeUndefined();
+
       // Clearing the cache while thumbnail is still pinned marks it pendingRevoke instead of revoking early.
       clearGroupAttachmentImageCache();
-      expect(revoked).toEqual(["blob:grp-rpc-2"]);
+      expect(revoked).toEqual(["blob:grp-rpc-2", "blob:grp-rpc-3"]);
       releasePin();
-      expect(revoked).toEqual(["blob:grp-rpc-2", "blob:grp-rpc-1"]);
+      expect(revoked).toEqual(["blob:grp-rpc-2", "blob:grp-rpc-3", "blob:grp-rpc-1"]);
     } finally {
       URL.createObjectURL = origCreate;
       URL.revokeObjectURL = origRevoke;

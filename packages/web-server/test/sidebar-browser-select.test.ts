@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import type { Browser, Page } from "playwright-core";
-import type { SidebarBrowserSelectPopup } from "@codexhost/shared-contracts/sidebar-browser";
+import {
+  parseSidebarBrowserClientMessage,
+  parseSidebarBrowserSelectPopup,
+  SIDEBAR_BROWSER_MAX_SELECT_OPTIONS,
+  type SidebarBrowserSelectPopup,
+} from "@codexhost/shared-contracts/sidebar-browser";
 import { sidebarBrowserCandidates } from "../src/sidebar-browser-candidates.ts";
 import {
   applySidebarBrowserInput,
@@ -325,5 +330,175 @@ describe("SidebarBrowserSelectPopupManager (real Chromium)", () => {
     );
     assert.equal(broadcasts.at(-1), null);
     assert.equal(manager.current, undefined);
+  });
+
+  it("allows native indices above visible option cap when hidden options precede visible options", async (t) => {
+    if (!browser) {
+      t.skip("No local Chromium/Chrome/Edge executable available");
+      return;
+    }
+    const page = await browser.newPage({ viewport: { width: 800, height: 600 } });
+    t.after(() => page.close());
+
+    await page.setContent(`
+      <select id="large" style="width: 220px; height: 34px;"></select>
+      <script>
+        const sel = document.getElementById("large");
+        const frag = document.createDocumentFragment();
+        for (let i = 0; i < 50; i += 1) {
+          const opt = document.createElement("option");
+          opt.hidden = true;
+          opt.value = "h-" + i;
+          opt.textContent = "Hidden " + i;
+          frag.appendChild(opt);
+        }
+        for (let i = 0; i < ${String(SIDEBAR_BROWSER_MAX_SELECT_OPTIONS)}; i += 1) {
+          const opt = document.createElement("option");
+          opt.value = "v-" + i;
+          opt.textContent = "Visible " + i;
+          if (i === ${String(SIDEBAR_BROWSER_MAX_SELECT_OPTIONS - 1)}) opt.selected = true;
+          frag.appendChild(opt);
+        }
+        sel.appendChild(frag);
+      </script>
+    `);
+
+    const broadcasts: Array<SidebarBrowserSelectPopup | null> = [];
+    const manager = new SidebarBrowserSelectPopupManager((popup) => broadcasts.push(popup));
+    const viewer = createViewer();
+    const box = await page.locator("#large").boundingBox();
+    assert.ok(box);
+
+    await clickCenter(page, viewer, manager, box);
+    const opened = broadcasts.at(-1);
+    assert.ok(opened !== null && opened !== undefined);
+    assert.equal(opened.options.length, SIDEBAR_BROWSER_MAX_SELECT_OPTIONS);
+    const lastIndex = 50 + SIDEBAR_BROWSER_MAX_SELECT_OPTIONS - 1;
+    assert.equal(opened.selectedIndex, lastIndex);
+    assert.equal(opened.options.at(-1)?.index, lastIndex);
+    assert.ok(parseSidebarBrowserSelectPopup({ type: "select-popup", popup: opened }));
+    assert.ok(
+      parseSidebarBrowserClientMessage({
+        type: "select-option",
+        id: opened.id,
+        index: lastIndex,
+      }),
+    );
+
+    const committed = await manager.selectOption(page, opened.id, 50);
+    assert.equal(committed, true);
+    assert.equal(await page.locator("#large").inputValue(), "v-0");
+  });
+
+  it("drops pending mouse down state on clear so queued mouse up cannot reopen popup", async (t) => {
+    if (!browser) {
+      t.skip("No local Chromium/Chrome/Edge executable available");
+      return;
+    }
+    const page = await browser.newPage({ viewport: { width: 800, height: 600 } });
+    t.after(() => page.close());
+
+    await page.setContent(`
+      <select id="race" style="width: 180px; height: 32px;">
+        <option value="a">Alpha</option>
+        <option value="b">Beta</option>
+      </select>
+    `);
+
+    const broadcasts: Array<SidebarBrowserSelectPopup | null> = [];
+    const manager = new SidebarBrowserSelectPopupManager((popup) => broadcasts.push(popup));
+    const viewer = createViewer();
+    const box = await page.locator("#race").boundingBox();
+    assert.ok(box);
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+
+    manager.recordMouseDown(viewer, x, y, "left");
+    // Simulate beginAgentRun clearing popup state before queued mouse up runs.
+    manager.clear();
+    const reopened = await manager.inspectAfterMouseUp(viewer, page, x, y, "left");
+    assert.equal(reopened, undefined);
+    assert.equal(manager.current, undefined);
+    assert.equal(broadcasts.length, 0);
+  });
+
+  it("rejects stale option index without firing events when DOM options shift before commit", async (t) => {
+    if (!browser) {
+      t.skip("No local Chromium/Chrome/Edge executable available");
+      return;
+    }
+    const page = await browser.newPage({ viewport: { width: 800, height: 600 } });
+    t.after(() => page.close());
+
+    await page.setContent(`
+      <select id="dynamic" style="width: 180px; height: 32px;">
+        <option value="a">Alpha</option>
+        <option value="b">Beta</option>
+      </select>
+      <script>
+        window.events = [];
+        const sel = document.getElementById("dynamic");
+        sel.addEventListener("input", () => window.events.push("input:" + sel.value));
+        sel.addEventListener("change", () => window.events.push("change:" + sel.value));
+      </script>
+    `);
+
+    const broadcasts: Array<SidebarBrowserSelectPopup | null> = [];
+    const manager = new SidebarBrowserSelectPopupManager((popup) => broadcasts.push(popup));
+    const viewer = createViewer();
+    const box = await page.locator("#dynamic").boundingBox();
+    assert.ok(box);
+
+    // 1. Prepending a new option shifts index 1 from Beta -> Alpha.
+    await clickCenter(page, viewer, manager, box);
+    const first = broadcasts.at(-1);
+    assert.ok(first !== null && first !== undefined);
+    await page.evaluate(() => {
+      const sel = document.getElementById("dynamic") as HTMLSelectElement;
+      const inserted = document.createElement("option");
+      inserted.value = "new";
+      inserted.textContent = "New";
+      sel.insertBefore(inserted, sel.firstChild);
+      sel.selectedIndex = 0;
+    });
+    assert.equal(await manager.selectOption(page, first.id, 1), false);
+    assert.equal(broadcasts.at(-1), null);
+    assert.equal(await page.locator("#dynamic").inputValue(), "new");
+    assert.deepEqual(
+      await page.evaluate(() => (window as unknown as { events: string[] }).events),
+      [],
+    );
+
+    // 2. Replacing value while keeping the same label at index 1 also fails identity check.
+    await clickCenter(page, viewer, manager, box);
+    const second = broadcasts.at(-1);
+    assert.ok(second !== null && second !== undefined);
+    await page.evaluate(() => {
+      const sel = document.getElementById("dynamic") as HTMLSelectElement;
+      sel.options[1]!.value = "tampered";
+    });
+    assert.equal(await manager.selectOption(page, second.id, 1), false);
+    assert.equal(broadcasts.at(-1), null);
+    assert.equal(await page.locator("#dynamic").inputValue(), "new");
+    assert.deepEqual(
+      await page.evaluate(() => (window as unknown as { events: string[] }).events),
+      [],
+    );
+
+    // 3. Replacing label while keeping the same value at index 1 also fails identity check.
+    await clickCenter(page, viewer, manager, box);
+    const third = broadcasts.at(-1);
+    assert.ok(third !== null && third !== undefined);
+    await page.evaluate(() => {
+      const sel = document.getElementById("dynamic") as HTMLSelectElement;
+      sel.options[1]!.textContent = "Renamed";
+    });
+    assert.equal(await manager.selectOption(page, third.id, 1), false);
+    assert.equal(broadcasts.at(-1), null);
+    assert.equal(await page.locator("#dynamic").inputValue(), "new");
+    assert.deepEqual(
+      await page.evaluate(() => (window as unknown as { events: string[] }).events),
+      [],
+    );
   });
 });

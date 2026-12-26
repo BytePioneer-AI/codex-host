@@ -197,14 +197,16 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
     event.preventDefault();
     submitAddress(tab.id, draft);
   };
+  const isAgentDriving = frame.agentControl?.mode === "agent_driving";
+  const visibleSelectPopup = isAgentDriving ? undefined : frame.selectPopup;
   const handleKeyDownCapture = (event: KeyboardEvent<HTMLDivElement>): void => {
-    if (event.key === "Escape" && frame.selectPopup !== undefined) {
+    if (event.key === "Escape" && visibleSelectPopup !== undefined) {
       event.preventDefault();
       event.stopPropagation();
-      dismissSelectPopup(tab.id, frame.selectPopup.id);
+      dismissSelectPopup(tab.id, visibleSelectPopup.id);
       return;
     }
-    if (event.key === "Escape" && frame.agentControl?.mode === "agent_driving") {
+    if (event.key === "Escape" && isAgentDriving) {
       event.preventDefault();
       event.stopPropagation();
       takeover(tab.id, "manual_button");
@@ -460,9 +462,9 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
             t={t}
           />
         )}
-        {isStreamCarrier && frame.selectPopup !== undefined && (
+        {isStreamCarrier && visibleSelectPopup !== undefined && (
           <BrowserSelectOverlay
-            popup={frame.selectPopup}
+            popup={visibleSelectPopup}
             streamMetrics={frame.streamMetrics}
             containerRef={contentRef}
             onSelect={(popupId, optionIndex) => {

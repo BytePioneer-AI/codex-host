@@ -22,6 +22,7 @@ const MAX_TAB_KEY_LENGTH = 256;
 const MAX_TEXT_LENGTH = 64 * 1024;
 const MAX_VIEWPORT = 4096;
 export const SIDEBAR_BROWSER_MAX_SELECT_OPTIONS = 2000;
+export const SIDEBAR_BROWSER_MAX_SELECT_INDEX = 100_000;
 export const SIDEBAR_BROWSER_MAX_SELECT_LABEL_LENGTH = 512;
 
 export const SIDEBAR_BROWSER_STUN_URLS = [
@@ -793,7 +794,7 @@ export function parseSidebarBrowserSelectPopup(
   const rect = record(popup.rect);
   if (
     !integer(id, 1) ||
-    !integer(selectedIndex, -1, SIDEBAR_BROWSER_MAX_SELECT_OPTIONS - 1) ||
+    !integer(selectedIndex, -1, SIDEBAR_BROWSER_MAX_SELECT_INDEX) ||
     !rect ||
     !finite(rect.x, -MAX_VIEWPORT * 4, MAX_VIEWPORT * 4) ||
     !finite(rect.y, -MAX_VIEWPORT * 4, MAX_VIEWPORT * 4) ||
@@ -810,7 +811,7 @@ export function parseSidebarBrowserSelectPopup(
     const opt = record(rawOption);
     if (!opt) return undefined;
     if (
-      !integer(opt.index, 0, SIDEBAR_BROWSER_MAX_SELECT_OPTIONS - 1) ||
+      !integer(opt.index, 0, SIDEBAR_BROWSER_MAX_SELECT_INDEX) ||
       !text(opt.label, SIDEBAR_BROWSER_MAX_SELECT_LABEL_LENGTH) ||
       typeof opt.disabled !== "boolean" ||
       (opt.group !== undefined && !text(opt.group, SIDEBAR_BROWSER_MAX_SELECT_LABEL_LENGTH))
@@ -879,8 +880,7 @@ export function parseSidebarBrowserClientMessage(
         ? { type: "control", action: message.action }
         : undefined;
     case "select-option":
-      return integer(message.id, 1) &&
-        integer(message.index, 0, SIDEBAR_BROWSER_MAX_SELECT_OPTIONS - 1)
+      return integer(message.id, 1) && integer(message.index, 0, SIDEBAR_BROWSER_MAX_SELECT_INDEX)
         ? { type: "select-option", id: message.id, index: message.index }
         : undefined;
     case "select-dismiss":

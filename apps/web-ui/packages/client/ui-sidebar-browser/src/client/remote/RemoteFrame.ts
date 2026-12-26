@@ -684,6 +684,9 @@ export class RemoteFrame implements BrowserFrame {
       const parsed = parseSidebarBrowserSelectPopup(message);
       if (parsed !== undefined) {
         const current = this.store.getSnapshot();
+        if (parsed.popup !== null && current.agentControl?.mode === "agent_driving") {
+          return;
+        }
         const next = parsed.popup ?? undefined;
         if (current.selectPopup !== next) {
           this.store.set({ ...current, selectPopup: next });

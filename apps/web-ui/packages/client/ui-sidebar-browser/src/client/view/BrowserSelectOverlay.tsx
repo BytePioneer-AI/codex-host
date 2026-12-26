@@ -197,6 +197,9 @@ export function BrowserSelectOverlay({
   const glowVisibleRef = useRef(false);
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const typedRef = useRef<{ text: string; at: number }>({ text: "", at: 0 });
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const suppressRestoreRef = useRef(false);
+  const restoreOnUnmountRef = useRef(false);
 
   const [activePos, setActivePos] = useState(() =>
     findInitialActivePosition(popup.options, popup.selectedIndex),
@@ -209,6 +212,7 @@ export function BrowserSelectOverlay({
 
   useEffect(() => {
     glowVisibleRef.current = false;
+    suppressRestoreRef.current = false;
     typedRef.current = { text: "", at: 0 };
     setActivePos(findInitialActivePosition(popup.options, popup.selectedIndex));
     setMeasuredWidth(undefined);
@@ -237,6 +241,52 @@ export function BrowserSelectOverlay({
       observer.disconnect();
     };
   }, [containerRef, popup.id]);
+
+  // Preserve focus inside the browser container so closing the menu via select, Escape, or
+  // backdrop restores remote keyboard control without stealing focus from external UI or closed tabs.
+  useLayoutEffect(() => {
+    const active = document.activeElement;
+    const container = containerRef.current;
+    if (
+      active instanceof HTMLElement &&
+      container?.contains(active) &&
+      !menuRef.current?.contains(active) &&
+      !backdropRef.current?.contains(active)
+    ) {
+      previousFocusRef.current = active;
+    }
+    return () => {
+      const current = document.activeElement;
+      restoreOnUnmountRef.current =
+        !suppressRestoreRef.current &&
+        (current === null ||
+          current === document.body ||
+          current === document.documentElement ||
+          Boolean(menuRef.current?.contains(current)) ||
+          Boolean(backdropRef.current?.contains(current)));
+    };
+  }, [containerRef]);
+
+  useEffect(() => {
+    return () => {
+      const target = previousFocusRef.current;
+      const container = containerRef.current;
+      if (
+        !restoreOnUnmountRef.current ||
+        suppressRestoreRef.current ||
+        target === null ||
+        !target.isConnected ||
+        !container?.isConnected ||
+        !container.contains(target)
+      ) {
+        return;
+      }
+      const current = document.activeElement;
+      if (current === null || current === document.body || current === document.documentElement) {
+        target.focus({ preventScroll: true });
+      }
+    };
+  }, [containerRef]);
 
   useLayoutEffect(() => {
     menuRef.current?.focus({ preventScroll: true });
@@ -294,6 +344,7 @@ export function BrowserSelectOverlay({
       const target = event.target as Node | null;
       if (target === null) return;
       if (menuRef.current?.contains(target) || backdropRef.current?.contains(target)) return;
+      suppressRestoreRef.current = true;
       onDismiss(popup.id);
     };
     window.addEventListener("pointerdown", onWindowPointerDown, { capture: true });
@@ -355,9 +406,11 @@ export function BrowserSelectOverlay({
       case "Escape":
         event.preventDefault();
         event.stopPropagation();
+        suppressRestoreRef.current = false;
         onDismiss(popup.id);
         return;
       case "Tab":
+        suppressRestoreRef.current = true;
         onDismiss(popup.id);
         return;
       case "ArrowDown": {

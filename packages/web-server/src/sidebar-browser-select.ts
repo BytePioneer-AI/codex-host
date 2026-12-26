@@ -10,6 +10,7 @@
 
 import type { ElementHandle, Page } from "playwright-core";
 import {
+  SIDEBAR_BROWSER_MAX_SELECT_INDEX,
   SIDEBAR_BROWSER_MAX_SELECT_LABEL_LENGTH,
   SIDEBAR_BROWSER_MAX_SELECT_OPTIONS,
   type SidebarBrowserSelectOption,
@@ -21,17 +22,24 @@ import type { SidebarBrowserInput } from "./sidebar-browser-input-batcher.ts";
 const MAX_FRAME_DEPTH = 12;
 const CLICK_RECT_TOLERANCE_PX = 4;
 
+interface SelectOptionIdentity {
+  readonly value: string;
+  readonly label: string;
+}
+
 interface ActiveSelectPopup {
   readonly id: number;
   readonly page: Page;
   readonly handle: ElementHandle<HTMLSelectElement>;
   readonly popup: SidebarBrowserSelectPopup;
+  readonly identities: ReadonlyMap<number, SelectOptionIdentity>;
 }
 
 interface ExtractedSelectPayload {
   readonly rect: SidebarBrowserSelectRect;
   readonly selectedIndex: number;
   readonly options: readonly SidebarBrowserSelectOption[];
+  readonly identities: readonly (readonly [number, SelectOptionIdentity])[];
 }
 
 export interface SidebarBrowserInputViewer {
@@ -44,7 +52,7 @@ export class SidebarBrowserSelectPopupManager {
   private active: ActiveSelectPopup | undefined;
   private nextId = 0;
   private generation = 0;
-  private readonly pendingDown = new WeakMap<object, { readonly x: number; readonly y: number }>();
+  private pendingDown = new WeakMap<object, { readonly x: number; readonly y: number }>();
 
   constructor(private readonly broadcast: (popup: SidebarBrowserSelectPopup | null) => void) {}
 
@@ -92,6 +100,7 @@ export class SidebarBrowserSelectPopupManager {
           maxDepth,
           tolerance,
           maxOptions,
+          maxIndex,
           maxLabelLength,
         }) => {
           let currentDoc: Document = document;
@@ -186,8 +195,9 @@ export class SidebarBrowserSelectPopupManager {
             }
 
             const options: SidebarBrowserSelectOption[] = [];
+            const identities: Array<readonly [number, SelectOptionIdentity]> = [];
             for (const opt of Array.from(selectEl.options)) {
-              if (options.length >= maxOptions) break;
+              if (options.length >= maxOptions || opt.index > maxIndex) break;
               if (opt.hidden) continue;
               if (view.getComputedStyle(opt).display === "none") continue;
               const parent = opt.parentElement;
@@ -215,6 +225,7 @@ export class SidebarBrowserSelectPopupManager {
               const disabled = Boolean(
                 opt.disabled || groupEl?.disabled || opt.matches(":disabled"),
               );
+              identities.push([opt.index, { value: opt.value, label: rawLabel }]);
               options.push({
                 index: opt.index,
                 label,
@@ -223,13 +234,17 @@ export class SidebarBrowserSelectPopupManager {
               });
             }
             if (options.length === 0) return null;
+            const rawSelectedIndex = selectEl.selectedIndex;
+            const selectedIndex =
+              rawSelectedIndex >= -1 && rawSelectedIndex <= maxIndex ? rawSelectedIndex : -1;
 
             return {
               element: selectEl,
               payload: {
                 rect,
-                selectedIndex: selectEl.selectedIndex,
+                selectedIndex,
                 options,
+                identities,
               },
             };
           }
@@ -243,6 +258,7 @@ export class SidebarBrowserSelectPopupManager {
           maxDepth: MAX_FRAME_DEPTH,
           tolerance: CLICK_RECT_TOLERANCE_PX,
           maxOptions: SIDEBAR_BROWSER_MAX_SELECT_OPTIONS,
+          maxIndex: SIDEBAR_BROWSER_MAX_SELECT_INDEX,
           maxLabelLength: SIDEBAR_BROWSER_MAX_SELECT_LABEL_LENGTH,
         },
       );
@@ -273,7 +289,13 @@ export class SidebarBrowserSelectPopupManager {
         selectedIndex: payload.selectedIndex,
         options: payload.options,
       };
-      this.active = { id, page, handle: elementHandle, popup };
+      this.active = {
+        id,
+        page,
+        handle: elementHandle,
+        popup,
+        identities: new Map(payload.identities),
+      };
       elementHandle = undefined;
       this.broadcast(popup);
       return popup;
@@ -291,21 +313,33 @@ export class SidebarBrowserSelectPopupManager {
     this.active = undefined;
     this.generation += 1;
     this.broadcast(null);
+    const expected = active.identities.get(index);
+    if (expected === undefined) {
+      await active.handle.dispose().catch(() => undefined);
+      return false;
+    }
     try {
-      return await active.handle.evaluate((select, optionIndex) => {
-        if (!select.isConnected || select.matches(":disabled")) return false;
-        const option = select.options[optionIndex];
-        if (option === undefined || option.disabled || option.matches(":disabled")) return false;
-        const changed = select.selectedIndex !== optionIndex;
-        select.selectedIndex = optionIndex;
-        option.selected = true;
-        if (changed) {
-          const win = select.ownerDocument.defaultView ?? window;
-          select.dispatchEvent(new win.Event("input", { bubbles: true, composed: true }));
-          select.dispatchEvent(new win.Event("change", { bubbles: true }));
-        }
-        return true;
-      }, index);
+      return await active.handle.evaluate(
+        (select, { optionIndex, expectedValue, expectedLabel }) => {
+          if (!select.isConnected || select.matches(":disabled")) return false;
+          const option = select.options[optionIndex];
+          if (option === undefined || option.disabled || option.matches(":disabled")) return false;
+          const currentLabel = (option.label || option.textContent || "")
+            .replace(/\s+/gu, " ")
+            .trim();
+          if (option.value !== expectedValue || currentLabel !== expectedLabel) return false;
+          const changed = select.selectedIndex !== optionIndex;
+          select.selectedIndex = optionIndex;
+          option.selected = true;
+          if (changed) {
+            const win = select.ownerDocument.defaultView ?? window;
+            select.dispatchEvent(new win.Event("input", { bubbles: true, composed: true }));
+            select.dispatchEvent(new win.Event("change", { bubbles: true }));
+          }
+          return true;
+        },
+        { optionIndex: index, expectedValue: expected.value, expectedLabel: expected.label },
+      );
     } catch {
       return false;
     } finally {
@@ -320,6 +354,7 @@ export class SidebarBrowserSelectPopupManager {
 
   clear(): void {
     this.generation += 1;
+    this.pendingDown = new WeakMap();
     if (this.active === undefined) return;
     this.disposeActiveHandle();
     this.broadcast(null);

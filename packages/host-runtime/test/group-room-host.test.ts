@@ -217,6 +217,7 @@ it("lists current and earlier local seat Threads without requiring a tree edge",
   await nativeInitialize();
   const previous = hostThreadIdSchema.parse(await startPiThread(fixture));
   const room = await create([{ kind: "existing", threadId: previous }]);
+  expect(room).not.toHaveProperty("formerSeatHistoryVersion");
   const native = { id: "native-replacement", name: "New draft", status: { type: "idle" } };
   const rebind = call(GROUPS_REBIND_MEMBER_METHOD, {
     roomId: room.roomId,
@@ -7492,8 +7493,6 @@ it("preserves memberId identity during CLI/turn dedup, serializes dedup inside r
   >();
   let memoryOnlyRoomId: string | null = null;
   const wrappedStore = {
-    listGroupRoomIds: async () => [...(await rawStore.listGroupRoomIds()), ...memoryRooms.keys()],
-    readFormerGroupSeatThreads: rawStore.readFormerGroupSeatThreads.bind(rawStore),
     listGroupRooms: async () => {
       const diskRooms = await rawStore.listGroupRooms();
       return [...diskRooms, ...memoryRooms.values().map((r) => structuredClone(r))];

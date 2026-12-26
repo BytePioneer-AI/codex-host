@@ -141,6 +141,43 @@ export class ProjectAccess {
     return false;
   }
 
+  /** Stop idle followers on a move, and recheck queued DSH input before consumption. */
+  backendStream(
+    method: string,
+    args: Record<string, unknown>,
+    sink: StreamSink,
+  ): StreamSink | undefined {
+    const active = () => {
+      if (sink.closed) return false;
+      if (this.allowsBackend(method, args)) return true;
+      sink.fail("project-share/forbidden", "Stream unavailable through a project link.");
+      return false;
+    };
+    if (!active()) return;
+    sink.onClose(this.workspaces.onMembershipChange(active));
+    const input = sink.input;
+    return {
+      ...sink,
+      get closed() {
+        return sink.closed;
+      },
+      push(value) {
+        if (active()) sink.push(value);
+      },
+      ...(input && {
+        input: {
+          window: input.window,
+          items: (async function* () {
+            for await (const item of input.items) {
+              if (!active()) return;
+              yield item;
+            }
+          })(),
+        },
+      }),
+    };
+  }
+
   async rpc(
     method: string,
     args: Record<string, unknown>,

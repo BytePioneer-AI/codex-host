@@ -281,17 +281,7 @@ function sectionRootPaths(
   return result;
 }
 
-/** Title the pre-deduplication logic assigned to a project root. */
-function legacyProjectRootTitle(project: { name: string }, index: number, path: string): string {
-  return index === 0 ? project.name : basename(path);
-}
-
-/**
- * Whether a Web workspace title is a default an older build gave this folder, not a custom one.
- * Older builds used the project name for every root, then folder names, then the full path for
- * a folder shared by several projects; a shared folder could get its default from any project
- * listing it.
- */
+/** Earlier defaults used the full path, a listing project's name, or a secondary root's basename. */
 function isLegacyDefaultTitle(
   title: string,
   path: string,
@@ -300,8 +290,7 @@ function isLegacyDefaultTitle(
   return (
     title === path ||
     listings.some(
-      ({ project, index }) =>
-        title === project.name || title === legacyProjectRootTitle(project, index, path),
+      ({ project, index }) => title === project.name || (index !== 0 && title === basename(path)),
     )
   );
 }
@@ -313,6 +302,7 @@ export class Workspaces {
   private nativeRootOwners: ReadonlyMap<string, { path: string; projectId: string }> = new Map();
   private legacyAssignments: Readonly<Record<string, string>> = {};
   private readonly followers = new Map<StreamSink, boolean>();
+  private readonly membershipListeners = new Set<() => void>();
   private referenceGroups: Map<string, string | undefined> | undefined;
   private referenceProjectless: ReadonlySet<string> = new Set();
   private referencePins: string[] | undefined;
@@ -399,6 +389,12 @@ export class Workspaces {
 
   private save(): void {
     this.data.writeJson(FILE, this.state);
+    for (const listener of this.membershipListeners) listener();
+  }
+
+  onMembershipChange(listener: () => void): () => void {
+    this.membershipListeners.add(listener);
+    return () => this.membershipListeners.delete(listener);
   }
 
   /** Resolve a derived data file path under the Web server data directory. */
@@ -426,6 +422,7 @@ export class Workspaces {
   }
 
   private broadcast(frame: unknown, sectionCapability?: boolean): void {
+    for (const listener of this.membershipListeners) listener();
     for (const [sink, capable] of this.followers)
       if (sectionCapability === undefined || capable === sectionCapability) sink.push(frame);
   }

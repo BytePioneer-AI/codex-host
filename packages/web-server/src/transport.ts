@@ -477,11 +477,8 @@ export class StreamRegistry {
         const args = payload?.args ?? {};
         const handler = this.handlers.get(endpoint);
         if (handler === undefined) {
-          if (project && !project.allowsBackend(endpoint, args)) {
-            sink.fail("project-share/forbidden", "Stream unavailable through a project link.");
-            return;
-          }
-          if (this.fallback?.(endpoint, args, sink) === true) return;
+          const target = project ? project.backendStream(endpoint, args, sink) : sink;
+          if (!target || this.fallback?.(endpoint, args, target) === true) return;
           this.unhandled.set(endpoint, (this.unhandled.get(endpoint) ?? 0) + 1);
           // Keep unknown streams open and silent: most DSH followers tolerate an idle stream better than an error.
           return;

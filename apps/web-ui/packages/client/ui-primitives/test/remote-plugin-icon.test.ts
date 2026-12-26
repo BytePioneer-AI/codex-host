@@ -227,11 +227,12 @@ describe("RemotePluginIcon", () => {
     expect(fetchSpy).toHaveBeenCalledTimes(1);
 
     // Exhaust remaining bounded retries (3s, 6s, 12s -> 3 more calls, total 4).
+    // The 1.5s slot was cancelled on unmount while keeping attempt=1 so mount/unmount cycles do not reset backoff.
     await act(async () => {
       await vi.advanceTimersByTimeAsync(60_000);
     });
     const callsAfterExhausted = fetchSpy.mock.calls.length;
-    expect(callsAfterExhausted).toBeLessThanOrEqual(5);
+    expect(callsAfterExhausted).toBe(4);
 
     // Remounting after retry budget is exhausted must not start a new retry burst.
     await act(async () => {
@@ -308,5 +309,157 @@ describe("RemotePluginIcon", () => {
     expect(host.querySelector("img")?.getAttribute("src")).toBe(
       "/harness-icons/peer/peer-c/bmp-agent",
     );
+  });
+
+  it("discards stale in-flight 404 responses from before reconnect so recovered icons do not stick on fallback", async () => {
+    let resolveStale!: (response: Response) => void;
+    const staleRequest = new Promise<Response>((resolve) => {
+      resolveStale = resolve;
+    });
+    let callCount = 0;
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(() => {
+      callCount += 1;
+      if (callCount === 1) return staleRequest;
+      return Promise.resolve(jsonResponse({ "claude-code": VECTOR_PRESENTATION }));
+    });
+
+    await act(async () => {
+      root.render(
+        createElement(RemotePluginIcon, {
+          id: "claude-code",
+          src: "/harness-icons/peer/peer-race/claude-code",
+          presentationUrl: "/harness-icons/peer/peer-race/presentation.json",
+          size: 16,
+          fallback: createElement("span", { "data-fallback": "" }, "fb"),
+        }),
+      );
+      await Promise.resolve();
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    // Peer cycles offline -> online while the pre-reconnect catalog request is still pending.
+    await act(async () => {
+      syncRemotePeerIconAvailability({ "peer-race": false });
+    });
+    await act(async () => {
+      syncRemotePeerIconAvailability({ "peer-race": true });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    expect(host.querySelector("svg path")?.getAttribute("d")).toBe("M2 2h12v12H2z");
+
+    // Late 404 from the superseded request must not poison unavailable or break future syncs.
+    await act(async () => {
+      resolveStale(emptyResponse(404));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(hasPendingRemotePeerIconRecovery()).toBe(false);
+    expect(host.querySelector("svg path")?.getAttribute("d")).toBe("M2 2h12v12H2z");
+
+    // Also verify a fresh request stays healthy after a stale 404 resolves before reconnect finishes.
+    resetRemotePluginIconStateForTest();
+    let resolveStale2!: (response: Response) => void;
+    const staleRequest2 = new Promise<Response>((resolve) => {
+      resolveStale2 = resolve;
+    });
+    let resolveFresh2!: (response: Response) => void;
+    const freshRequest2 = new Promise<Response>((resolve) => {
+      resolveFresh2 = resolve;
+    });
+    let callCount2 = 0;
+    fetchSpy.mockReset().mockImplementation(() => {
+      callCount2 += 1;
+      return callCount2 === 1 ? staleRequest2 : freshRequest2;
+    });
+
+    await act(async () => {
+      root.render(null);
+    });
+    await act(async () => {
+      root.render(
+        createElement(RemotePluginIcon, {
+          id: "claude-code",
+          src: "/harness-icons/peer/peer-race-2/claude-code",
+          presentationUrl: "/harness-icons/peer/peer-race-2/presentation.json",
+          size: 16,
+          fallback: createElement("span", { "data-fallback": "" }, "fb"),
+        }),
+      );
+      await Promise.resolve();
+    });
+    await act(async () => {
+      syncRemotePeerIconAvailability({ "peer-race-2": false });
+      syncRemotePeerIconAvailability({ "peer-race-2": true });
+      await Promise.resolve();
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      resolveStale2(emptyResponse(404));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(hasPendingRemotePeerIconRecovery()).toBe(false);
+
+    await act(async () => {
+      resolveFresh2(jsonResponse({ "claude-code": VECTOR_PRESENTATION }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(host.querySelector("svg path")?.getAttribute("d")).toBe("M2 2h12v12H2z");
+    expect(hasPendingRemotePeerIconRecovery()).toBe(false);
+  });
+
+  it("retries negative-cached 404 catalogs for already-online peers only when retryUnavailable is set", async () => {
+    let status = 404;
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      if (status === 404) return emptyResponse(404);
+      return jsonResponse({ "claude-code": VECTOR_PRESENTATION });
+    });
+
+    syncRemotePeerIconAvailability({ "peer-online": true });
+    await act(async () => {
+      root.render(
+        createElement(RemotePluginIcon, {
+          id: "claude-code",
+          src: "/harness-icons/peer/peer-online/claude-code",
+          presentationUrl: "/harness-icons/peer/peer-online/presentation.json",
+          size: 16,
+          fallback: createElement("span", { "data-fallback": "" }, "fb"),
+        }),
+      );
+      await Promise.resolve();
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(hasPendingRemotePeerIconRecovery()).toBe(true);
+    expect(host.querySelector("[data-fallback]")).not.toBeNull();
+
+    // Routine availability syncs for an already-online peer must not retry-storm 404s.
+    status = 200;
+    await act(async () => {
+      syncRemotePeerIconAvailability({ "peer-online": true });
+      await Promise.resolve();
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(hasPendingRemotePeerIconRecovery()).toBe(true);
+
+    // Explicit recovery clears unavailable and retries the already-online peer catalog.
+    await act(async () => {
+      syncRemotePeerIconAvailability({ "peer-online": true }, { retryUnavailable: true });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    expect(host.querySelector("svg path")?.getAttribute("d")).toBe("M2 2h12v12H2z");
+    expect(hasPendingRemotePeerIconRecovery()).toBe(false);
+
+    // Subsequent explicit syncs do not re-fetch once recovered.
+    await act(async () => {
+      syncRemotePeerIconAvailability({ "peer-online": true }, { retryUnavailable: true });
+      await Promise.resolve();
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
   });
 });

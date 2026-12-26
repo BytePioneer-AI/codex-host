@@ -11,6 +11,7 @@ type Presentations = Record<string, Presentation | null>;
 type CatalogEntry = { icons: Presentations; stale: boolean; freshRevision: number };
 const PEER_HARNESS_ICON_PREFIX = "/harness-icons/peer/";
 const pending = new Map<string, Promise<CatalogEntry | null>>();
+const catalogGeneration = new Map<string, number>();
 const resolved = new Map<string, CatalogEntry>();
 const unavailable = new Set<string>();
 const subscribers = new Map<string, Set<() => void>>();
@@ -68,6 +69,11 @@ function clearScheduledRetry(url: string): void {
   if (!state) return;
   if (state.timer !== undefined) clearTimeout(state.timer);
   scheduledRetries.delete(url);
+}
+
+function invalidatePendingCatalog(url: string): void {
+  catalogGeneration.set(url, (catalogGeneration.get(url) ?? 0) + 1);
+  pending.delete(url);
 }
 
 function scheduleCatalogFetch(url: string): void {
@@ -141,6 +147,8 @@ function load(url: string): Promise<CatalogEntry | null> {
   if (cached && !cached.stale) return Promise.resolve(cached);
   const existing = pending.get(url);
   if (existing) return existing;
+  const generation = catalogGeneration.get(url) ?? 0;
+  const isCurrent = () => (catalogGeneration.get(url) ?? 0) === generation;
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 20_000);
   const request = fetch(url, {
@@ -149,6 +157,7 @@ function load(url: string): Promise<CatalogEntry | null> {
     signal: controller.signal,
   })
     .then(async (response) => {
+      if (!isCurrent()) return null;
       if (response.status === 404 || response.status === 410) {
         unavailable.add(url);
         clearScheduledRetry(url);
@@ -157,6 +166,7 @@ function load(url: string): Promise<CatalogEntry | null> {
       }
       if (!response.ok) throw new Error("Icon presentation unavailable");
       const value: unknown = await response.json();
+      if (!isCurrent()) return null;
       if (!value || typeof value !== "object" || Array.isArray(value))
         throw new Error("Invalid icon catalog");
       const stale = response.headers.get("x-codexhost-icon-stale") === "1";
@@ -180,13 +190,20 @@ function load(url: string): Promise<CatalogEntry | null> {
       return entry;
     })
     .catch((error) => {
-      pending.delete(url);
-      scheduleCatalogFetch(url);
+      if (isCurrent()) {
+        pending.delete(url);
+        scheduleCatalogFetch(url);
+      }
       throw error;
     })
     .finally(() => clearTimeout(timeout));
   pending.set(url, request);
   return request;
+}
+
+export interface SyncRemotePeerIconAvailabilityOptions {
+  /** Retry negative-cached 404 catalogs for Peers already recorded as online. */
+  readonly retryUnavailable?: boolean;
 }
 
 /**
@@ -195,30 +212,45 @@ function load(url: string): Promise<CatalogEntry | null> {
  */
 export function syncRemotePeerIconAvailability(
   availability: Iterable<readonly [string, boolean]> | Readonly<Record<string, boolean>>,
+  options?: SyncRemotePeerIconAvailabilityOptions,
 ): void {
   const entries: Iterable<readonly [string, boolean]> =
     Symbol.iterator in availability
       ? (availability as Iterable<readonly [string, boolean]>)
       : Object.entries(availability);
+  const retryUnavailable = options?.retryUnavailable === true;
   let stateChanged = false;
   const recoveredUrls: string[] = [];
   for (const [rawId, online] of entries) {
     const peerId = normalizePeerId(rawId);
     if (!peerId) continue;
     const prev = peerOnlineById.get(peerId);
-    if (prev === online) continue;
+    const url = remotePeerHarnessPresentationPath(peerId);
+    if (prev === online) {
+      if (online && retryUnavailable && unavailable.delete(url)) {
+        clearScheduledRetry(url);
+        invalidatePendingCatalog(url);
+        if (subscribers.get(url)?.size) {
+          recoveredUrls.push(url);
+        }
+      }
+      continue;
+    }
     peerOnlineById.set(peerId, online);
     stateChanged = true;
-    const url = remotePeerHarnessPresentationPath(peerId);
     if (online) {
       const wasUnavailable = unavailable.delete(url);
       clearScheduledRetry(url);
+      if (prev === false || wasUnavailable) {
+        invalidatePendingCatalog(url);
+      }
       const existing = resolved.get(url);
       if (subscribers.get(url)?.size && (wasUnavailable || !existing || existing.stale)) {
         recoveredUrls.push(url);
       }
     } else {
       pauseScheduledRetry(url);
+      invalidatePendingCatalog(url);
     }
   }
   if (stateChanged) {
@@ -247,6 +279,7 @@ export function resetRemotePluginIconStateForTest(): void {
     clearScheduledRetry(url);
   }
   pending.clear();
+  catalogGeneration.clear();
   resolved.clear();
   unavailable.clear();
   subscribers.clear();

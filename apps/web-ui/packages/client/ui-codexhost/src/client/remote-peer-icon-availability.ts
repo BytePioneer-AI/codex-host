@@ -4,7 +4,7 @@ import {
   hasPendingRemotePeerIconRecovery,
   syncRemotePeerIconAvailability,
 } from "@deepseek-ai/dsh-client-ui-primitives";
-import { remotePeersApi } from "./api.ts";
+import { remotePeersApi, setRemotePeerAvailabilityListener } from "./api.ts";
 import { dispatchRemotePeersServerChanged } from "./remote-peers-events.ts";
 
 interface WorkspaceListLike {
@@ -43,8 +43,12 @@ export interface RemotePeerIconAvailabilityHost {
 
 export function bindRemotePeerIconAvailability(
   host: RemotePeerIconAvailabilityHost,
-  refreshPeers: () => Promise<unknown> = () => remotePeersApi.list(),
+  refreshPeers: () => Promise<unknown> = () => remotePeersApi.list({ retryUnavailable: true }),
 ): () => void {
+  const offAvailabilityListener = setRemotePeerAvailabilityListener((availability, options) => {
+    syncRemotePeerIconAvailability(availability, options);
+  });
+
   const syncFromStores = () => {
     const peerOnline = new Map<string, boolean>();
     for (const item of host.workspaces.list.getSnapshot().items) {
@@ -79,6 +83,7 @@ export function bindRemotePeerIconAvailability(
   });
 
   return () => {
+    offAvailabilityListener();
     offWorkspaces();
     offSessions();
     offServerChanged();

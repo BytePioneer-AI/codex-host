@@ -6,6 +6,7 @@ import {
   type ModernJournalOptions,
   type ModernJournalRemote,
 } from "../../src/modern/journal.js";
+import { deepSeekModernProfile } from "../../src/profiles/profile.js";
 import { ModernRemoteConnectionError } from "../../src/modern/remote-connection.js";
 import type { ModernRemoteResult } from "../../src/modern/wire.js";
 
@@ -194,6 +195,46 @@ describe("DeepSeek Harness Modern journal", () => {
     } finally {
       await setup.journal.close();
     }
+  });
+
+  it.each([
+    ["0.2.1-rc.5", "session/page"],
+    ["0.2.2-rc.1", "session/events"],
+    ["0.4.0-rc.1", "session/events"],
+  ])("reads the fixed history cut on DSH %s via %s", async (version, endpoint) => {
+    const { journal, remote } = await openWith(
+      snapshot(3, records(2, 3), true),
+      [
+        () => ({
+          ok: true,
+          value: {
+            ...(endpoint === "session/page" ? {} : { cursor: 3 }),
+            records: records(0, 1),
+            hasMore: false,
+          },
+        }),
+      ],
+      { profile: deepSeekModernProfile(version) },
+    );
+    try {
+      expect(remote.pageCalls).toMatchObject([
+        { endpoint, args: { request: { throughSeq: 3, beforeSeq: 2 } } },
+      ]);
+      expect(journal.events.map(({ seq }) => seq)).toEqual([0, 1, 2, 3]);
+    } finally {
+      await journal.close();
+    }
+  });
+
+  it("requires session/events to echo the opening cursor", async () => {
+    await expect(
+      openWith(snapshot(3, records(2, 3), true), [() => page(records(0, 1), false)], {
+        profile: deepSeekModernProfile("0.4.0-rc.1"),
+      }),
+    ).rejects.toMatchObject({
+      code: "protocolError",
+      message: expect.stringContaining("session/events"),
+    });
   });
 
   it("reconstructs a long history across multiple fixed-cut pages", async () => {

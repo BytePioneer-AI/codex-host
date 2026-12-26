@@ -40,7 +40,7 @@
     }
   },
   "notice": {
-    "en": "Minimum version: 0.1.7-rc.1\nLatest verified: 0.3.0-rc.5\nSession format: V4",
-    "zh-CN": "最低版本：0.1.7-rc.1\n最近验证：0.3.0-rc.5\n会话格式：V4"
+    "en": "Minimum version: 0.1.7-rc.1\nLatest verified: 0.4.0-rc.1\nSession format: V4",
+    "zh-CN": "最低版本：0.1.7-rc.1\n最近验证：0.4.0-rc.1\n会话格式：V4"
   }
 }

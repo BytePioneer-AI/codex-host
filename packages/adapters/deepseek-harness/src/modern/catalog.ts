@@ -264,11 +264,45 @@ function validateBadge(value: unknown): void {
   ) {
     throw catalogError("protocolError", "DeepSeek Harness returned an invalid Model badge");
   }
-  const texts = typeof value.text === "string" ? { en: value.text } : value.text;
+  validateLocalizedText(value.text, "Model badge");
+}
+
+function validateLocalizedText(value: unknown, area: string): void {
+  const texts = typeof value === "string" ? { en: value } : value;
   if (!isPlainRecord(texts) || !Object.hasOwn(texts, "en")) {
-    throw catalogError("protocolError", "DeepSeek Harness returned an invalid Model badge");
+    throw catalogError("protocolError", `DeepSeek Harness returned an invalid ${area}`);
   }
-  for (const text of Object.values(texts)) boundedString(text, MAX_NAME_LENGTH, "Model badge");
+  for (const text of Object.values(texts)) boundedString(text, MAX_NAME_LENGTH, area);
+}
+
+/** Auxiliary tasks have their own model policy. Never promote it to the conversation default. */
+function validateAuxiliaryCatalog(value: Record<string, unknown>): void {
+  const automatic = value.auxiliaryAutomatic;
+  if (automatic !== undefined && automatic !== null && automatic !== "primary")
+    selection(automatic);
+  if (value.auxiliarySlots === undefined) return;
+  for (const slot of array(value.auxiliarySlots, MAX_CATALOG_NODES, "auxiliary task list")) {
+    if (
+      !isPlainRecord(slot) ||
+      !exactKeys(
+        slot,
+        ["id", "settingsNs", "label", "defaultModel", "defaultEffort"],
+        ["rowId", "notice"],
+      ) ||
+      (slot.defaultModel !== "primary" && slot.defaultModel !== "auxiliary") ||
+      (slot.defaultEffort !== "lowest" && slot.defaultEffort !== "inherit") ||
+      (slot.notice !== undefined &&
+        slot.notice !== "history" &&
+        slot.notice !== "fullAccess" &&
+        slot.notice !== "sessionLog")
+    ) {
+      throw catalogError("protocolError", "DeepSeek Harness returned an invalid auxiliary task");
+    }
+    boundedString(slot.id, MAX_ID_LENGTH, "auxiliary task id");
+    boundedString(slot.settingsNs, MAX_ID_LENGTH, "auxiliary settings namespace");
+    if (slot.rowId !== undefined) boundedString(slot.rowId, MAX_ID_LENGTH, "auxiliary row id");
+    validateLocalizedText(slot.label, "auxiliary task label");
+  }
 }
 
 function groups(value: unknown, routable: ReadonlySet<string>): DeepSeekModelProviderGroup[] {
@@ -374,10 +408,15 @@ export function parseModernModelCatalog(value: unknown): ModernModelCatalogSnaps
   assertBoundedJson(value);
   if (
     !isPlainRecord(value) ||
-    !exactKeys(value, ["default", "routableProviders", "groups", "failures"])
+    !exactKeys(
+      value,
+      ["default", "routableProviders", "groups", "failures"],
+      ["auxiliarySlots", "auxiliaryAutomatic"],
+    )
   ) {
     throw catalogError("protocolError", "DeepSeek Harness returned an invalid model catalog");
   }
+  validateAuxiliaryCatalog(value);
   const defaultSelection = selection(value.default);
   const routableProviders = array(
     value.routableProviders,

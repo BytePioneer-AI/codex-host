@@ -36,7 +36,7 @@
     "packages/adapters/claude-code/src/claude-code-adapter.ts": 4433,
     "packages/adapters/claude-code/src/sdk-transport.ts": 1766,
     "packages/adapters/deepseek-harness/src/modern/deepseek-harness-adapter.ts": 1688,
-    "packages/adapters/deepseek-harness/src/modern/history.ts": 1968,
+    "packages/adapters/deepseek-harness/src/modern/history.ts": 1900,
     "packages/adapters/deepseek-harness/src/modern/session.ts": 3731,
     "packages/adapters/grok/src/grok-adapter.ts": 2175,
     "packages/adapters/kimi-code/src/auth.ts": 1563,

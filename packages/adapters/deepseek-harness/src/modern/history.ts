@@ -46,7 +46,7 @@ import {
   structuredDiffs,
 } from "../projection.js";
 import type { ModernJournalEvent } from "./journal.js";
-import { modernCompactionOutcome } from "./compaction.js";
+import { modernCompactionOutcome, validateCompaction } from "./compaction.js";
 import { DEEPSEEK_V4_PROFILE, type DeepSeekModernProfile } from "../profiles/profile.js";
 import {
   boundedInteger,
@@ -60,6 +60,7 @@ import {
   requiredOptionalKeys,
   requiredString,
   validateLlmFailure,
+  validateSeqArray,
 } from "../profiles/validation.js";
 export { ModernHistoryError, type ModernHistoryErrorCode } from "../profiles/validation.js";
 import {
@@ -70,7 +71,6 @@ import {
   ptcDispatchOutput,
 } from "./ptc-dispatch.js";
 import { redactModernCredential } from "./wire.js";
-import { validModernUsage } from "./usage.js";
 
 export const MODERN_HISTORY_MAX_EVENTS = 1_000_000;
 export const MODERN_TOOL_OUTPUT_LIMIT = 64_000;
@@ -94,6 +94,7 @@ const KNOWN_EVENT_TYPES = new Set([
   "compaction/summary",
   "deliverables/presented",
   "developer/message",
+  "environment/change",
   "feedback/record",
   "feedback/message-put",
   "feedback/message-delete",
@@ -334,6 +335,7 @@ export class ModernEventValidator {
         validateImageOffload(data, trace);
         return;
       case "workspace/changes":
+      case "environment/change":
       case "workspace-root/change":
       case "action-cards/decision":
         return;
@@ -1384,12 +1386,6 @@ function requiredFields(value: Record<string, unknown>, fields: readonly string[
   }
 }
 
-function validateUsage(value: unknown): void {
-  if (!validModernUsage(value)) {
-    fail("Modern history usage is malformed");
-  }
-}
-
 function validateTurnReason(value: unknown): void {
   if (!isRecord(value) || typeof value.kind !== "string") {
     fail("Modern history turn/end reason is malformed");
@@ -1787,64 +1783,6 @@ function validatePtcDispatch(
   }
 }
 
-function validateCompaction(type: string, data: Record<string, unknown>): void {
-  if (type === "compaction/start" || type === "compaction/end") {
-    requiredOptionalKeys(
-      data,
-      ["compactionId", "turn"],
-      type === "compaction/start" ? ["sourceCommandId"] : ["sourceCommandId", "error"],
-    );
-    requiredString(data.compactionId, "compaction id");
-    if (data.turn !== null) positiveInteger(data.turn, "compaction turn");
-    if (data.sourceCommandId !== undefined)
-      requiredString(data.sourceCommandId, "compaction commandId");
-    if (data.error !== undefined && typeof data.error !== "string") {
-      fail("Modern history compaction error is malformed");
-    }
-    return;
-  }
-  if (type === "compaction/prune") {
-    exactKeys(data, ["shadowedRange", "shadowedSeqs", "shadowedTokenCount"]);
-    validateShadow(data);
-    return;
-  }
-  requiredOptionalKeys(
-    data,
-    [
-      "compactionId",
-      "summary",
-      "shadowedRange",
-      "shadowedSeqs",
-      "shadowedTokenCount",
-      "provider",
-      "model",
-    ],
-    ["sourceCommandId", "maxTokens", "usage", "rawOutput", "llmStreamCall"],
-  );
-  requiredString(data.compactionId, "compaction summary id");
-  requiredString(data.provider, "compaction summary provider");
-  requiredString(data.model, "compaction summary model");
-  if (!Array.isArray(data.summary)) fail("Modern history compaction summary is malformed");
-  validateShadow(data);
-  if (data.maxTokens !== undefined) positiveInteger(data.maxTokens, "compaction maxTokens");
-  if (data.usage !== undefined) validateUsage(data.usage);
-  if (data.rawOutput !== undefined && !Array.isArray(data.rawOutput)) {
-    fail("Modern history compaction rawOutput is malformed");
-  }
-  if (data.llmStreamCall !== undefined && data.llmStreamCall !== true) {
-    fail("Modern history compaction llmStreamCall is malformed");
-  }
-}
-
-function validateShadow(data: Record<string, unknown>): void {
-  if (!isRecord(data.shadowedRange)) fail("Modern history compaction shadowedRange is malformed");
-  exactKeys(data.shadowedRange, ["start", "end"]);
-  nonNegativeInteger(data.shadowedRange.start, "compaction shadow start");
-  nonNegativeInteger(data.shadowedRange.end, "compaction shadow end");
-  validateSeqArray(data.shadowedSeqs, "compaction shadowedSeqs");
-  nonNegativeInteger(data.shadowedTokenCount, "compaction shadowedTokenCount");
-}
-
 function validateGoalChange(data: Record<string, unknown>): void {
   if (data.kind !== "goal/change" || data.version !== 1) {
     fail("Modern history goal/change tag is malformed");
@@ -1953,12 +1891,6 @@ function validateSearchRequest(data: Record<string, unknown>): void {
 function validateModelRoute(value: unknown, label: string): void {
   if (!isRecord(value)) fail(`Modern history ${label} is malformed`);
   if (!nonBlankString(value.provider) || !nonBlankString(value.model)) {
-    fail(`Modern history ${label} is malformed`);
-  }
-}
-
-function validateSeqArray(value: unknown, label: string): void {
-  if (!Array.isArray(value) || value.some((seq) => !Number.isSafeInteger(seq) || seq < 0)) {
     fail(`Modern history ${label} is malformed`);
   }
 }

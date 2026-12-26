@@ -852,7 +852,6 @@ export function ChatFindBar({ find, t, topOffset = 0 }: ChatFindBarProps) {
   const noMatches = hasQuery && !find.searching && !find.jumping && find.totalMatches === 0;
   const hasMatches = hasQuery && !find.searching && !find.jumping && find.totalMatches > 0;
   const showFallback = find.error && hasQuery && !find.searching && !find.jumping;
-  const showDivider = countText.length > 0 || showFallback;
 
   const handleContainerKeyDown = (event: KeyboardEvent<HTMLElement>): void => {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
@@ -898,7 +897,7 @@ export function ChatFindBar({ find, t, topOffset = 0 }: ChatFindBarProps) {
           find.inputRef.current?.focus();
         }}
       >
-        <UiIcon icon={Search01Icon} className={css.searchIcon} size={14} />
+        <UiIcon icon={Search01Icon} className={css.searchIcon} size={16} />
         <input
           ref={find.inputRef}
           type="text"
@@ -922,10 +921,6 @@ export function ChatFindBar({ find, t, topOffset = 0 }: ChatFindBarProps) {
           {countText}
         </span>
       )}
-      <span
-        className={showDivider ? `${css.divider} ${css.dividerVisible}` : css.divider}
-        aria-hidden="true"
-      />
       <div className={css.actions}>
         <button
           type="button"
@@ -935,7 +930,7 @@ export function ChatFindBar({ find, t, topOffset = 0 }: ChatFindBarProps) {
           disabled={find.totalMatches <= 0 || find.searching || find.jumping}
           onClick={() => find.step(-1)}
         >
-          <UiIcon icon={ArrowUp01Icon} size={15} />
+          <UiIcon icon={ArrowUp01Icon} size={16} />
         </button>
         <button
           type="button"
@@ -945,7 +940,7 @@ export function ChatFindBar({ find, t, topOffset = 0 }: ChatFindBarProps) {
           disabled={find.totalMatches <= 0 || find.searching || find.jumping}
           onClick={() => find.step(1)}
         >
-          <UiIcon icon={ArrowDown01Icon} size={15} />
+          <UiIcon icon={ArrowDown01Icon} size={16} />
         </button>
         <button
           type="button"
@@ -954,7 +949,7 @@ export function ChatFindBar({ find, t, topOffset = 0 }: ChatFindBarProps) {
           title={t("find.close")}
           onClick={find.close}
         >
-          <UiIcon icon={Cancel01Icon} size={15} />
+          <UiIcon icon={Cancel01Icon} size={16} />
         </button>
       </div>
     </search>

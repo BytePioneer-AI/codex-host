@@ -435,6 +435,14 @@ export class SidebarBrowserCollabStore {
       if (local !== undefined && tab.updatedAt >= local.updatedAt) {
         this.localOverrides.delete(tab.tabKey);
       }
+      if (tab.controlMode === "idle" || tab.controlMode === "agent_driving") {
+        const prefix = `${tab.tabKey}::`;
+        for (const sig of this.autoOpenedSignatures) {
+          if (sig.startsWith(prefix) && sig.includes("::awaiting_user::")) {
+            this.autoOpenedSignatures.delete(sig);
+          }
+        }
+      }
       if (tab.controlMode === "agent_driving" || tab.controlMode === "awaiting_user") {
         this.dismissedDockTokens.delete(tab.tabKey);
         const signature =
@@ -586,13 +594,6 @@ export class SidebarBrowserCollabStore {
       }
     }
     await this.sendControl(tabKey, "dismiss");
-  }
-
-  /** Dismiss the `user_control` chat dock strip for a tab until its next state change. */
-  dismissDockTab(tabKey: string): void {
-    const current = this.snapshot.byKey.get(tabKey);
-    this.dismissedDockTokens.set(tabKey, current?.updatedAt ?? Date.now());
-    this.emit();
   }
 
   isDockDismissed(tab: SidebarBrowserCollabTabSummary): boolean {

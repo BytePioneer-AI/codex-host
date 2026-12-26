@@ -303,24 +303,22 @@ export class RemoteFrame implements BrowserFrame {
     if (this.disposed) return;
     this.optimisticTakeoverBaseRevision = undefined;
     this.send({ type: "control", action: "handback" });
-    this.applyOptimisticIdleFrom("user_control");
+    this.applyOptimisticIdle();
   }
 
   dismiss(): void {
     if (this.disposed) return;
     this.optimisticTakeoverBaseRevision = undefined;
     this.send({ type: "control", action: "dismiss" });
-    this.applyOptimisticIdleFrom("any_user");
+    this.applyOptimisticIdle();
   }
 
-  private applyOptimisticIdleFrom(scope: "user_control" | "any_user"): void {
+  private applyOptimisticIdle(): void {
     const current = this.store.getSnapshot();
     const previous = current.agentControl;
     if (
       previous === undefined ||
-      (scope === "user_control"
-        ? previous.mode !== "user_control"
-        : previous.mode !== "user_control" && previous.mode !== "awaiting_user")
+      (previous.mode !== "user_control" && previous.mode !== "awaiting_user")
     ) {
       return;
     }

@@ -150,12 +150,13 @@ export function SidebarBrowserControlDock({
               <Button
                 variant="ghost"
                 size="sm"
-                className={css.actionButton}
+                icon={<IconRightUpOutlineRegular size={14} />}
+                className={`${css.actionButton} ${css.viewButton}`}
                 onClick={() => {
                   onRevealTab(String(sessionId), primary);
                 }}
               >
-                {t("collab.view")}
+                {t("collab.dock.view")}
               </Button>
               <Button
                 variant="ghost"

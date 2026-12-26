@@ -5,7 +5,7 @@
   "back": "后退",
   "collab.awaitingUser": "需要你协助",
   "collab.defaultAgent": "助手",
-  "collab.dismiss": "收起",
+  "collab.dismiss": "忽略",
   "collab.dock.awaitingUser": "{agent} 需要你在右侧栏浏览器中协助",
   "collab.dock.awaitingUserWithReason": "{agent}：{reason}",
   "collab.dock.driving": "{agent} 正在使用右侧栏浏览器",

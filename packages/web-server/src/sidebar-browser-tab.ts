@@ -207,10 +207,10 @@ export class SidebarBrowserTab {
       delayMs: tabOptions.hiddenFreezeDelayMs,
       canFreeze: () =>
         !this.closed &&
-        this.cdp !== undefined &&
-        this.page !== undefined &&
+        Boolean(this.cdp && this.page) &&
         !this.hasVisibleViewer() &&
         !this.isDrivingForTakeover() &&
+        !(this.controlMode === "awaiting_user" || this.controlMode === "user_control") &&
         this.activeLifecycleOps === 0 &&
         !this.dialogManagerValue?.hasPendingDialog,
       getCdp: () => (this.closed ? undefined : this.cdp),

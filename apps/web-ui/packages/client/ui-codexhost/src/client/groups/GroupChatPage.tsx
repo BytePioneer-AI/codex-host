@@ -2043,14 +2043,14 @@ export function GroupChatPage({
             )}
 
             <GroupRelayLimitCard
-              key={room.roomId}
+              key={`relay-limit:${room.roomId}`}
               popup={relayLimit}
               room={room}
               groupStore={groupStore}
               t={t}
             />
             <GroupComposer
-              key={room.roomId}
+              key={`composer:${room.roomId}`}
               room={room}
               workspacesSnapshot={workspacesSnapshot}
               peersByHostId={remotePeersByHostId}

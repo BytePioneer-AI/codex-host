@@ -1,8 +1,10 @@
 {
   "annotation.chipLabel": "{index}.",
   "annotation.clearAll": "Clear all",
+  "annotation.collapse": "Collapse comments",
   "annotation.editHint": "Edit annotation {index}",
   "annotation.emptyComment": "Quote only · click to add a note",
+  "annotation.expand": "Expand comments",
   "annotation.label": "Annotation {index}",
   "annotation.rail": "Selected text attached to this message",
   "annotation.remove": "Remove annotation {index}",

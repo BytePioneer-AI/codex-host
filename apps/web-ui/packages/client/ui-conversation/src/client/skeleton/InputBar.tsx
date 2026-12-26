@@ -182,6 +182,8 @@ export const InputBar = memo(function InputBar({
       regionAria: t("annotation.rail"),
       count: (count) => t("annotation.trayCount", { count }),
       clearAll: t("annotation.clearAll"),
+      collapse: t("annotation.collapse"),
+      expand: t("annotation.expand"),
       emptyComment: t("annotation.emptyComment"),
       editHint: (index) => t("annotation.editHint", { index }),
       revealHint: (index) => t("annotation.revealHint", { index }),

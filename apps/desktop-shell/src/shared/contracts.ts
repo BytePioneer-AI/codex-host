@@ -63,6 +63,7 @@ export const SHELL_IPC_COMMANDS = [
   "notification_set_enabled",
   "notification_set_mode",
   "notification_set_sound",
+  "notification_stream_handoff",
   "notification_take_click",
   "open_codex_desktop",
   "open_console",
@@ -88,6 +89,7 @@ export const SHELL_IPC_COMMANDS = [
   "window_close",
   "window_minimize",
   "window_open_session",
+  "window_set_media_activity",
   "window_set_memory_draft",
   "window_set_theme",
   "window_start_dragging",
@@ -189,6 +191,7 @@ export interface MenuBarIconStatePayload {
 
 export interface WindowVisibilityPayload {
   hidden: boolean;
+  focused: boolean;
   revision: number;
 }
 
@@ -237,10 +240,16 @@ export interface NotificationStatePayload {
 export interface NotificationSendPayload {
   title: string;
   body: string;
+  eventId?: string | null;
   tag?: string | null;
   sessionId?: string | null;
   roomId?: string | null;
   kind?: string | null;
+}
+
+export interface NotificationStreamHandoffPayload {
+  viewingSessionId?: string | null;
+  viewingRoomId?: string | null;
 }
 
 export interface SidebarBrowserBounds {
@@ -441,6 +450,7 @@ export interface NativeNotificationController {
   send(payload: NotificationSendPayload): Promise<boolean>;
   openSettings(): Promise<void>;
   takePendingClick(): NotificationClickPayload | null;
+  hasPendingClick?(): boolean;
   dispose(): void;
 }
 

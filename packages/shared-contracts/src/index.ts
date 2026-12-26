@@ -191,6 +191,7 @@ export {
 export * from "./group-chat.js";
 export * from "./schedules-pure.js";
 export * from "./schedules.js";
+export * from "./ui-cards.js";
 export * from "./web.js";
 export * from "./web-git.js";
 export * from "./workspace-content-search.js";
@@ -979,3 +980,13 @@ export { desktopProjectDefinitions, desktopProjectPathKey } from "./desktop-proj
 export * from "./harness-enablement.js";
 export * from "./worktree.js";
 export * from "./account.js";
+export * from "./sidebar-browser-bridge.js";
+export type {
+  SidebarBrowserActionKind,
+  SidebarBrowserCollabTabSummary,
+  SidebarBrowserControlAction,
+  SidebarBrowserControlMode,
+  SidebarBrowserControlState,
+  SidebarBrowserTakeoverReason,
+  SidebarBrowserTargetRect,
+} from "./sidebar-browser.js";

@@ -49,6 +49,7 @@ class AccountApiClientTest {
         api = AccountApiClient(
             storage = storage,
             baseUrl = server.url("/").toString().trimEnd('/'),
+            relayBaseUrl = server.url("/").toString().trimEnd('/'),
             httpClient = OkHttpClient.Builder().build(),
         )
     }
@@ -454,5 +455,190 @@ class AccountApiClientTest {
         assertNotNull(rejectedBody)
         val rejectJson = AccountJson.parseToJsonElement(rejectedBody!!) as JsonObject
         assertEquals(storage.getOrCreateMobileDeviceId(), rejectJson["deviceId"]?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun `merges live Relay v2 online hosts and completes 1-RTT E2EE pairing without account-worker pairing calls`() = runBlocking {
+        storage.saveSession(
+            AccountSession(
+                accessToken = "acc_live",
+                refreshToken = "ref_live",
+                relayToken = "relay_jwt_live",
+                user = AccountUser(id = "usr_1", displayName = "Ada"),
+            ),
+        )
+
+        val desktopKeyPair = DevicePairCrypto.generateEphemeralKeyPair()
+        val seenPaths = CopyOnWriteArrayList<String>()
+
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                seenPaths.add(path)
+                return when {
+                    request.method == "GET" && path == "/v1/devices" -> MockResponse().setBody(
+                        """
+                        {
+                          "devices": [
+                            {
+                              "deviceId": "desk_mac_live",
+                              "name": "Stale Mac",
+                              "platform": "darwin",
+                              "relayHostId": "abcdefghijklmnopqrstuvwx23",
+                              "shareable": true,
+                              "shareFingerprint": "old_fp",
+                              "reachability": "global",
+                              "online": false,
+                              "lastSeenAt": 1760000000000
+                            }
+                          ]
+                        }
+                        """.trimIndent(),
+                    )
+                    request.method == "GET" && path == "/v2/account/hosts" -> {
+                        assertEquals("Bearer relay_jwt_live", request.getHeader("Authorization"))
+                        MockResponse().setBody(
+                            """
+                            {
+                              "hosts": [
+                                {
+                                  "hostId": "abcdefghijklmnopqrstuvwx23",
+                                  "deviceId": "desk_mac_live",
+                                  "name": "Studio Mac",
+                                  "platform": "darwin",
+                                  "appVersion": "0.58.0",
+                                  "primaryRelayUrl": "${server.url("/").toString().trimEnd('/')}",
+                                  "shareFingerprint": "live_fp_1234",
+                                  "shareable": true,
+                                  "supportsAccountPair": true,
+                                  "online": true,
+                                  "connectedAt": 1766700000000
+                                }
+                              ]
+                            }
+                            """.trimIndent(),
+                        )
+                    }
+                    request.method == "POST" && path == "/v2/account/pair/abcdefghijklmnopqrstuvwx23" -> {
+                        assertEquals("Bearer relay_jwt_live", request.getHeader("Authorization"))
+                        val bodyJson = AccountJson.parseToJsonElement(request.body.readUtf8()) as JsonObject
+                        val reqId = bodyJson["requestId"]?.jsonPrimitive?.content.orEmpty()
+                        val fromDeviceId = bodyJson["fromDeviceId"]?.jsonPrimitive?.content.orEmpty()
+                        val fromPubKey = bodyJson["fromPublicKey"]?.jsonPrimitive?.content.orEmpty()
+                        val derived = DevicePairCrypto.deriveSessionKeys(
+                            ownPrivateKey = desktopKeyPair.privateKey,
+                            peerPublicKeyBase64Url = fromPubKey,
+                            requestId = reqId,
+                            fromDeviceId = fromDeviceId,
+                            toDeviceId = "desk_mac_live",
+                        )
+                        val sharePayload = PairPeerSharePayload(
+                            v = 1,
+                            origin = "https://app.chost.dev",
+                            token = "relay_1rtt_android_secret_token",
+                            name = "Studio Mac",
+                            relayV2 = PairPeerRelayV2(
+                                relayUrl = "https://ws.chost.dev",
+                                hostId = "abcdefghijklmnopqrstuvwx23",
+                                trustDomain = "official",
+                            ),
+                        )
+                        val ciphertext = DevicePairCrypto.encryptPeerShareEnvelope(
+                            key = derived.keyBtoA,
+                            payload = sharePayload,
+                            requestId = reqId,
+                            fromDeviceId = fromDeviceId,
+                            toDeviceId = "desk_mac_live",
+                            direction = "b2a",
+                        )
+                        derived.clear()
+                        MockResponse().setBody(
+                            """
+                            {
+                              "ok": true,
+                              "toDeviceId": "desk_mac_live",
+                              "toPublicKey": "${desktopKeyPair.publicKeyBase64Url}",
+                              "bToACiphertext": "$ciphertext"
+                            }
+                            """.trimIndent(),
+                        )
+                    }
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+
+        val relayApi = AccountApiClient(
+            storage = storage,
+            baseUrl = server.url("/").toString().trimEnd('/'),
+            relayBaseUrl = server.url("/").toString().trimEnd('/'),
+            httpClient = OkHttpClient.Builder().build(),
+            allowInsecureRelayHttpForTesting = true,
+        )
+        val devices = relayApi.listDevices()
+        assertEquals(1, devices.size)
+        assertTrue(devices[0].online)
+        assertEquals("Studio Mac", devices[0].name)
+        assertTrue(devices[0].supportsAccountPair)
+
+        val pairer = AccountDevicePairer(api = relayApi)
+        val completed = pairer.pairWithDevice(
+            targetDeviceId = devices[0].deviceId,
+            fromName = "Pixel 9",
+            targetRelayHostId = devices[0].relayHostId,
+            targetRelayUrl = devices[0].relayUrl,
+            supportsRelayAccountPair = devices[0].supportsAccountPair,
+        )
+        assertEquals("relay_1rtt_android_secret_token", completed.payload.token)
+        assertTrue(seenPaths.none { it.startsWith("/v1/devices/pair-requests") })
+    }
+
+    @Test
+    fun `rejects plaintext http relay URLs without sending relayToken and auto-fetches missing relayToken`() {
+        storage.saveSession(
+            AccountSession(
+                accessToken = "acc_legacy",
+                refreshToken = "ref_legacy",
+                relayToken = null,
+                user = AccountUser(id = "usr_1", displayName = "Ada"),
+            ),
+        )
+        val seenPaths = CopyOnWriteArrayList<String>()
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                seenPaths.add(path)
+                return when {
+                    request.method == "POST" && path == "/v1/relay-token" ->
+                        MockResponse().setBody("""{"relayToken":"fetched_android_relay_jwt"}""")
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+
+        // Default client must refuse plaintext http:// relay URLs (both public and loopback/LAN).
+        assertNull(api.fetchRelayOnlineHosts())
+        val pairBlocked = api.sendRelayPairRequest(
+            relayBaseUrlOverride = "http://relay.example.com",
+            hostId = "abcdefghijklmnopqrstuvwx23",
+            requestId = "rpair_http_block",
+            fromDeviceId = storage.getOrCreateMobileDeviceId(),
+            fromName = "Pixel 9",
+            initiatorPubKey = "pub",
+        )
+        assertEquals(RelayPairAttemptResult.Unavailable, pairBlocked)
+        assertTrue(seenPaths.isEmpty())
+
+        // With allowed local HTTP test flag, missing relayToken on legacy session is auto-fetched.
+        val testRelayApi = AccountApiClient(
+            storage = storage,
+            baseUrl = server.url("/").toString().trimEnd('/'),
+            relayBaseUrl = server.url("/").toString().trimEnd('/'),
+            httpClient = OkHttpClient.Builder().build(),
+            allowInsecureRelayHttpForTesting = true,
+        )
+        testRelayApi.fetchRelayOnlineHosts()
+        assertEquals("fetched_android_relay_jwt", storage.loadSession()?.relayToken)
+        assertTrue(seenPaths.contains("/v1/relay-token"))
     }
 }

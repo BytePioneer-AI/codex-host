@@ -1,9 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type PointerEvent } from "react";
 import { createPortal } from "react-dom";
-import {
-  IconCloseOutlineRegular,
-  IconLoadingOutlineRegular,
-} from "@deepseek-ai/dsh-client-ui-primitives";
+import { IconCloseOutlineRegular, StateDot } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   DesktopScreenshotButton,
@@ -187,9 +184,7 @@ export function DesktopScreenshotPreview({
             {image !== undefined && <img src={image.url} alt="" draggable={false} />}
             {pending && (
               <span className={css.busy}>
-                <span className={css.spinner} aria-hidden="true">
-                  <IconLoadingOutlineRegular size={16} />
-                </span>
+                <StateDot state="ongoing" size={16} inheritColor />
                 <span className={css.elapsed}>{seconds}s</span>
               </span>
             )}

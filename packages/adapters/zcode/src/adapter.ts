@@ -53,13 +53,22 @@ export interface ZcodeAdapterOptions {
   createVerifier?: (options: ZcodeVerifierOptions) => ZcodeVerifier;
   createTransport?: (options: TransportOptions) => CliTransport;
 }
+/** How long a deferred draft's best-effort close may wait for a native acknowledgement. */
+const DRAFT_CLOSE_ACK_TIMEOUT_MS = 1_000;
+
 /** A deferred native draft yields the full model catalog and is discarded unpersisted. */
 async function readCatalog(transport: CliTransport) {
   const draft = snapshotSchema.parse(await transport.request("createDraftSession"));
-  await transport.request("closeSession", {
-    sessionId: draft.session.sessionId,
-    expectedPersistence: "deferred",
-  });
+  // A deferred draft never persists before its first input. Cleanup is best effort: a
+  // silent or failed session/close must not hold an inspection or session creation, nor
+  // fault a live transport later.
+  await transport
+    .request(
+      "closeSession",
+      { sessionId: draft.session.sessionId, expectedPersistence: "deferred" },
+      { timeoutMs: DRAFT_CLOSE_ACK_TIMEOUT_MS, softTimeout: true },
+    )
+    .catch(() => undefined);
   return draft.settings;
 }
 

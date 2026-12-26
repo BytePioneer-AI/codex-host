@@ -251,15 +251,17 @@ export function AppFrame({
     setPhoneViewCount((count) => count + 1);
     return () => setPhoneViewCount((count) => count - 1);
   }, []);
+  const sidebarCollapsedRef = useRef(sidebarCollapsed);
+  sidebarCollapsedRef.current = sidebarCollapsed;
   const setPhoneOpen = useCallback(
     (open: boolean) => {
       if (narrow) {
         actions.setNarrowExpanded(open);
-      } else if (open === sidebarCollapsed) {
+      } else if (open === sidebarCollapsedRef.current) {
         actions.toggleSidebar();
       }
     },
-    [actions, narrow, sidebarCollapsed],
+    [actions, narrow],
   );
   const closePhoneSidebar = useCallback(() => setPhoneOpen(false), [setPhoneOpen]);
   const drawerPresent = usePhoneDrawerMotion(

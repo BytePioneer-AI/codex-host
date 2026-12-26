@@ -118,8 +118,6 @@ const OBSERVED_ATTRIBUTES = [
  */
 const STYLE_TARGET_SELECTOR = [
   "[data-phone]",
-  "[data-phone-stage]",
-  "[data-phone-drawer]",
   "[data-sidebar-right-panel]",
   "[data-group-chat-page]",
   '[data-mode="overlay"]',
@@ -630,6 +628,9 @@ function isRelevantMutation(record: MutationRecord, win: Window): boolean {
   if (target.matches(RELEVANT_NODE_SELECTOR) || target.closest(STYLE_SUBTREE_SELECTOR) !== null) {
     return true;
   }
+  if ((name === "inert" || name === "aria-hidden") && target.matches("[data-phone-drawer]")) {
+    return true;
+  }
   // Hiding a wrapper can hide the chrome or a covering layer inside it; these toggles are rare,
   // unlike style/class/label churn on chat rows, so a subtree lookup is affordable here.
   return (
@@ -679,16 +680,12 @@ export function startNativeHeaderChromeBridge(
 
   const computeState = (): NativeHeaderChromeState => {
     const phone = doc.querySelector<HTMLElement>("[data-phone]");
-    const inGroupChat = isGroupChatVisible(doc, win);
     const covered = isCovered(options.panelInfo.getSnapshot().activePanelId);
 
-    if (phone === null || inGroupChat || covered) return HIDDEN_STATE;
+    if (phone === null || covered) return HIDDEN_STATE;
 
     if (phone.hasAttribute("data-dragging")) return HIDDEN_STATE;
     if (doc.querySelector("[data-phone-drawer][data-open]") !== null) return HIDDEN_STATE;
-
-    const drawer = doc.querySelector<HTMLElement>("[data-phone-drawer]");
-    if (drawer !== null && drawer.style.visibility === "visible") return HIDDEN_STATE;
 
     const stage = doc.querySelector<HTMLElement>("[data-phone-stage]");
     if (stage !== null) {
@@ -697,6 +694,11 @@ export function startNativeHeaderChromeBridge(
         return HIDDEN_STATE;
       }
     }
+
+    const drawer = doc.querySelector<HTMLElement>("[data-phone-drawer]");
+    if (drawer !== null && drawer.style.visibility === "visible") return HIDDEN_STATE;
+
+    if (isGroupChatVisible(doc, win)) return HIDDEN_STATE;
 
     if (isRightbarVisibleOnPhone(phone, doc, win)) return HIDDEN_STATE;
 
@@ -748,8 +750,10 @@ export function startNativeHeaderChromeBridge(
 
   const sync = (): void => {
     if (disposed) return;
-    refreshResizeTargets();
     const next = computeState();
+    if (next.visible) {
+      refreshResizeTargets();
+    }
     syncHtmlActiveAttribute(next.visible);
     emitState(next);
   };

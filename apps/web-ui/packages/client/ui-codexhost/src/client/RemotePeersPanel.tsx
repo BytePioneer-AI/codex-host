@@ -5,7 +5,6 @@ import {
   Button,
   IconEditOutlineRegular,
   IconEllipsisOutlineRegular,
-  IconLoadingOutlineRegular,
   IconPlusOutlineRegular,
   IconRefreshOutlineRegular,
   IconTrashOutlineRegular,
@@ -13,6 +12,7 @@ import {
   MenuItemButton,
   SettingsGroup,
   SettingsRow,
+  StateDot,
   Switch,
   Tag,
   Tooltip,
@@ -789,9 +789,7 @@ export function RemotePeersPanel({
               onClick={() => void loadPeers("background", true, true)}
             >
               {refreshing ? (
-                <span className={css.spinner}>
-                  <IconLoadingOutlineRegular size={15} />
-                </span>
+                <StateDot state="ongoing" size={15} inheritColor />
               ) : (
                 <IconRefreshOutlineRegular size={15} />
               )}
@@ -1160,9 +1158,7 @@ export function RemotePeersPanel({
                               role="status"
                               data-peer-upgrade-state={activeUpgradePhase ?? "starting"}
                             >
-                              <span className={css.spinner}>
-                                <IconLoadingOutlineRegular size={12} />
-                              </span>
+                              <StateDot state="ongoing" size={12} inheritColor />
                               <span className={css.updateStatusPillLabel}>
                                 {activeUpgradeLabel}
                               </span>
@@ -1283,9 +1279,7 @@ export function RemotePeersPanel({
                             <MenuItemButton
                               icon={
                                 pairingBack ? (
-                                  <span className={css.spinner}>
-                                    <IconLoadingOutlineRegular size={14} />
-                                  </span>
+                                  <StateDot state="ongoing" size={14} inheritColor />
                                 ) : (
                                   <BidirectionalIcon size={14} />
                                 )
@@ -1306,9 +1300,7 @@ export function RemotePeersPanel({
                           <MenuItemButton
                             icon={
                               reconnecting ? (
-                                <span className={css.spinner}>
-                                  <IconLoadingOutlineRegular size={14} />
-                                </span>
+                                <StateDot state="ongoing" size={14} inheritColor />
                               ) : (
                                 <IconRefreshOutlineRegular size={14} />
                               )

@@ -117,10 +117,10 @@ it("keeps the newest messages under the UTF-8 budget and indexes omitted history
   const room = groupRoom([self]);
   // Each message stays within GROUP_SINGLE_MESSAGE_MAX_BYTES, while 6 combined exceed GROUP_CONTEXT_MAX_BYTES.
   const messages = [
-    "一".repeat(1_200),
-    "二".repeat(1_200),
-    "三".repeat(1_200),
-    "四".repeat(1_200),
+    "一".repeat(1_160),
+    "二".repeat(1_160),
+    "三".repeat(1_160),
+    "四".repeat(1_160),
     "🌙".repeat(900),
     "latest",
   ].map((text, i) => groupMessage(room.roomId, i + 1, text));

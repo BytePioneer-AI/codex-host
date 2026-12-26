@@ -102,14 +102,13 @@ import {
   startWithDelegationWorktree,
 } from "./delegation-worktree.js";
 import { resolvePathComparison, resolvePathComparisonKey } from "./delegation-worktree-paths.js";
-import { packGroupContextWithImages, type GroupMemberActivity } from "./group-context-packer.js";
+import type { GroupMemberActivity } from "./group-context-packer.js";
 import { GroupRoomLocks } from "./group-room-locks.js";
 import {
   ThreadBindingLock,
   addGroupMemberFromCli,
   assertGroupCliMemoryReadAccess,
   assertGroupCliMemoryWriteAccess,
-  authorizeGroupCliLeaderReset,
   createGroupRoomFromCli,
   deleteGroupRoomFromCli,
   listGroupRoomsForThread,
@@ -169,6 +168,7 @@ import {
   type ProjectlessWorkspace,
 } from "./projectless-workspace.js";
 import { roleSnapshot } from "./role-threads.js";
+import { packGroupContextWithSidebarBrowserPrompt } from "./sidebar-browser-prompt.js";
 
 export type GroupRoomStore = Pick<
   MappingStore,
@@ -2242,11 +2242,8 @@ export class GroupRoomHost {
     return this.#lock(roomId, () => this.#deleteRoomLocked(roomId));
   }
 
-  deleteFromCli(
-    input: GroupCliDeleteParams,
-    callerThreadId?: string,
-  ): Promise<GroupCliDeleteResult> {
-    return deleteGroupRoomFromCli(input, callerThreadId, {
+  deleteFromCli(input: GroupCliDeleteParams): Promise<GroupCliDeleteResult> {
+    return deleteGroupRoomFromCli(input, {
       store: this.options.store,
       lockRoom: (roomId, work) => this.#lock(roomId, work),
       deleteRoomLocked: (roomId) => this.#deleteRoomLocked(roomId),
@@ -2323,8 +2320,8 @@ export class GroupRoomHost {
     });
   }
 
-  addMemberFromCli(input: GroupCliAddMemberParams, callerThreadId?: string) {
-    return addGroupMemberFromCli(input, callerThreadId, {
+  addMemberFromCli(input: GroupCliAddMemberParams) {
+    return addGroupMemberFromCli(input, {
       getRole: (slug) => this.options.getRole(slug),
       getRemoteRole: this.options.getRemoteRole,
       knownHarnesses: this.options.knownHarnesses,
@@ -2425,11 +2422,8 @@ export class GroupRoomHost {
     return { room: (await this.updateMember({ ...input, status: "removed" })).room };
   }
 
-  removeMemberFromCli(
-    input: GroupCliRemoveMemberParams,
-    callerThreadId?: string,
-  ): Promise<GroupCliRemoveMemberResult> {
-    return removeGroupMemberFromCli(input, callerThreadId, {
+  removeMemberFromCli(input: GroupCliRemoveMemberParams): Promise<GroupCliRemoveMemberResult> {
+    return removeGroupMemberFromCli(input, {
       lockRoom: (roomId, work) => this.#lock(roomId, work),
       getRoom: (roomId) => this.#room(roomId),
       selectSeatMember: (room, target, options) => this.#seatMember(room, target, options),
@@ -3506,24 +3500,8 @@ export class GroupRoomHost {
     );
   }
 
-  /**
-   * `group member reset` entry: with a `callerThreadId` the reset is attributed to that Thread and
-   * must satisfy the leader rules; without one the caller is a dispatch-scoped client or the local
-   * CLI, which keeps the unrestricted behavior the RPC method already has.
-   */
-  resetMemberFromCli(
-    input: GroupCliResetMemberParams,
-    callerThreadId?: string,
-  ): Promise<GroupsResetMemberResult> {
-    return this.#lock(input.roomId, async () => {
-      const room = await this.#room(input.roomId);
-      if (callerThreadId !== undefined) {
-        authorizeGroupCliLeaderReset(room, input, callerThreadId, (r, target, options) =>
-          this.#seatMember(r, target, options),
-        );
-      }
-      return this.#resetMemberLocked(room, input);
-    });
+  resetMemberFromCli(input: GroupCliResetMemberParams): Promise<GroupsResetMemberResult> {
+    return this.resetMember(input);
   }
 
   /** Live Turn state the Host already treats as busy, independent of this room's bookkeeping. */
@@ -4392,20 +4370,19 @@ export class GroupRoomHost {
         const compactedToken = this.#compactedRoomThreads.get(compactionKey) ?? 0;
         const compacted = compactedToken > 0;
         const memoryUnavailable = memoryContent === undefined;
-        const includeMemory =
-          !memoryUnavailable &&
-          (compacted ||
-            activeMember.lastRosterVersion === 0 ||
-            activeMember.lastMemoryVersion !== activeRoom.memoryVersion);
-        const packed = packGroupContextWithImages(activeRoom, activeMember, messages, {
-          ...(memoryContent !== undefined
-            ? { memory: { version: activeRoom.memoryVersion, content: memoryContent } }
-            : {}),
-          includeMemory,
-          forceRules: compacted,
-          activities: this.#roomActivities(activeRoom),
-          ...(supersededBySelfSeq !== undefined ? { supersededBySelfSeq } : {}),
-        });
+        const packed = await packGroupContextWithSidebarBrowserPrompt(
+          this,
+          activeRoom,
+          activeMember,
+          messages,
+          {
+            memoryContent,
+            compacted,
+            activities: this.#roomActivities(activeRoom),
+            supersededBySelfSeq,
+            hostOptions: this.options,
+          },
+        );
         const needsMetadataSync = compacted || activeMember.lastRosterVersion === 0;
         if (packed.unreadMessageCount === 0 && !needsMetadataSync) {
           wakes.delete(key);

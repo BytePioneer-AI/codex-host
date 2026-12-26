@@ -942,6 +942,7 @@
 .memberSubsessionBadgeRunning {
   background: var(--dsw-alias-state-business-primary);
   animation: group-status-pulse 1.5s ease-in-out infinite;
+  animation-play-state: var(--dsh-anim-play-state, running);
 }
 
 .memberSubsessionBadgeWarning {
@@ -1008,6 +1009,7 @@
 .statusRunning {
   background: var(--dsw-alias-state-business-primary);
   animation: group-status-pulse 1.5s ease-in-out infinite;
+  animation-play-state: var(--dsh-anim-play-state, running);
 }
 
 .statusNeedsYou {
@@ -2033,6 +2035,17 @@
   margin-bottom: 0;
 }
 
+.groupUiCard {
+  width: 100%;
+  min-width: 0;
+}
+
+.groupUiCardSpaced {
+  width: 100%;
+  min-width: 0;
+  margin-top: 8px;
+}
+
 .agentFooter {
   display: flex;
   align-items: center;
@@ -2413,7 +2426,8 @@
   vertical-align: -1px;
   border-radius: 1.5px;
   background: var(--dsw-alias-label-tertiary);
-  animation: group-stream-caret 1.1s ease-in-out infinite;
+  animation: group-stream-caret 1.1s step-end infinite;
+  animation-play-state: var(--dsh-anim-play-state, running);
 }
 
 .liveProgressTimeline {
@@ -2518,7 +2532,8 @@
   margin-top: 4px;
   border-radius: 2px;
   background: var(--dsw-alias-label-tertiary);
-  animation: group-stream-caret 1.1s ease-in-out infinite;
+  animation: group-stream-caret 1.1s step-end infinite;
+  animation-play-state: var(--dsh-anim-play-state, running);
 }
 
 @keyframes group-stream-caret {
@@ -3809,6 +3824,10 @@
 }
 
 /* ==================== Mobile Plan B Header (<= 720px) ==================== */
+
+.pageMain:has(> .headerMobilePlanB) {
+  --csp-top: 90px;
+}
 
 .headerMobilePlanB {
   gap: 4px;

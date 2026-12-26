@@ -316,7 +316,7 @@ async function setup(
           contents + jsonl([{ type: "session-meta", sessionId: "source" }]),
         );
       context.handlers.update({
-        sessionId: currentDerivedId,
+        sessionId: context.temporarySessionId ?? "",
         update: {
           sessionUpdate: "session_info_update",
           _meta: {

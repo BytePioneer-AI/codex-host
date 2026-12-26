@@ -229,6 +229,7 @@ describe("three-tier origin IPC permission matrix", () => {
   const homePrivilegedCommands: ShellIpcCommand[] = [
     "host_switch_navigate",
     "window_allow_foreground",
+    "window_set_media_activity",
     "window_set_memory_draft",
     "resolve_host_route_dispatch",
     "startup_diagnostic_report",
@@ -245,6 +246,7 @@ describe("three-tier origin IPC permission matrix", () => {
     "notification_pick_sound_file",
     "notification_set_badge_count",
     "notification_send",
+    "notification_stream_handoff",
     "notification_open_settings",
     "download_start",
     "download_cancel",

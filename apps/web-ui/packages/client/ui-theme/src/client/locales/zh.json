@@ -51,11 +51,10 @@
   "fonts.uiLabel": "界面",
   "fonts.unsupported": "当前浏览器不支持自动枚举，可直接输入字体名",
   "fonts.useCustom": "使用“{font}”",
-  "menuBarIconStyle.ariaLabel": "菜单栏图标样式",
-  "menuBarIconStyle.auto": "自动反色",
-  "menuBarIconStyle.black": "纯黑",
-  "menuBarIconStyle.color": "彩色跟随",
-  "menuBarIconStyle.description": "显示在系统顶部菜单栏，默认随浅/深色壁纸自动反色",
-  "menuBarIconStyle.title": "菜单栏图标",
-  "menuBarIconStyle.white": "纯白"
+  "menuBarIcon.ariaLabel": "菜单栏图标",
+  "menuBarIcon.description": "显示在系统顶部菜单栏，可选原生单色 C 或彩色水獭",
+  "menuBarIcon.follow": "跟随应用图标",
+  "menuBarIcon.obsidian": "经典墨黑",
+  "menuBarIcon.otter": "水獭",
+  "menuBarIcon.title": "菜单栏图标"
 }

@@ -51,11 +51,10 @@
   "fonts.uiLabel": "UI",
   "fonts.unsupported": "Auto-scan unavailable here — type a font name",
   "fonts.useCustom": "Use \"{font}\"",
-  "menuBarIconStyle.ariaLabel": "Menu bar icon style",
-  "menuBarIconStyle.auto": "Auto",
-  "menuBarIconStyle.black": "Black",
-  "menuBarIconStyle.color": "Color",
-  "menuBarIconStyle.description": "Top menu bar icon; auto-inverts with system wallpaper",
-  "menuBarIconStyle.title": "Menu bar icon",
-  "menuBarIconStyle.white": "White"
+  "menuBarIcon.ariaLabel": "Menu bar icon",
+  "menuBarIcon.description": "Top menu bar icon; choose monochrome C or color otter",
+  "menuBarIcon.follow": "Follow app icon",
+  "menuBarIcon.obsidian": "Classic",
+  "menuBarIcon.otter": "Otter",
+  "menuBarIcon.title": "Menu bar icon"
 }

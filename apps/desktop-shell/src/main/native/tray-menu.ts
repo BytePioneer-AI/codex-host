@@ -21,15 +21,16 @@ import type {
 
 import {
   DEFAULT_APP_ICON,
-  DEFAULT_MENU_BAR_ICON_STYLE,
+  DEFAULT_MENU_BAR_ICON,
   type AppIconPreset,
-  type MenuBarIconStyle,
+  type MenuBarIconPreset,
   type NativeTrayAndMenuController,
   type ShellCoreHostContext,
 } from "../../shared/contracts.js";
 import {
+  isMacOsTemplateMenuBarIcon,
   normalizeAppIcon,
-  normalizeMenuBarIconStyle,
+  normalizeMenuBarIcon,
   resolveTrayIconFilename,
 } from "../core/app-icon.js";
 import { resolveIconsDir } from "../core/shell-paths.js";
@@ -330,7 +331,7 @@ export function createTrayAndMenuController(
   let appMenuInstalled = false;
   let trayVisible = true;
   let currentAppIcon: AppIconPreset = DEFAULT_APP_ICON;
-  let currentMenuBarStyle: MenuBarIconStyle = DEFAULT_MENU_BAR_ICON_STYLE;
+  let currentMenuBarIcon: MenuBarIconPreset = DEFAULT_MENU_BAR_ICON;
   let badgeCount = 0;
   let pendingTimers: Array<() => void> = [];
 
@@ -433,13 +434,16 @@ export function createTrayAndMenuController(
     const iconsDir = deps.iconsDir ?? resolveIconsDir(__dirname);
     let file = path.join(
       iconsDir,
-      resolveTrayIconFilename(currentAppIcon, isMac, currentMenuBarStyle),
+      resolveTrayIconFilename(currentAppIcon, isMac, currentMenuBarIcon),
     );
     let image = electron.nativeImage.createFromPath(file);
-    if (image.isEmpty() && currentAppIcon !== DEFAULT_APP_ICON) {
+    if (
+      image.isEmpty() &&
+      (currentAppIcon !== DEFAULT_APP_ICON || currentMenuBarIcon !== DEFAULT_MENU_BAR_ICON)
+    ) {
       file = path.join(
         iconsDir,
-        resolveTrayIconFilename(DEFAULT_APP_ICON, isMac, currentMenuBarStyle),
+        resolveTrayIconFilename(DEFAULT_APP_ICON, isMac, DEFAULT_MENU_BAR_ICON),
       );
       image = electron.nativeImage.createFromPath(file);
     }
@@ -459,28 +463,11 @@ export function createTrayAndMenuController(
         });
         const bitmap = resized.toBitmap({ scaleFactor: 1 });
         if (bitmap.length === pixelWidth * pixelHeight * 4) {
-          if (currentMenuBarStyle === "white" || currentMenuBarStyle === "black") {
-            const tinted = Buffer.from(bitmap);
-            const tintChannel = currentMenuBarStyle === "white" ? 255 : 0;
-            for (let i = 0; i < tinted.length; i += 4) {
-              const alpha = tinted[i + 3] ?? 0;
-              const premul = tintChannel === 255 ? alpha : 0;
-              tinted[i] = premul;
-              tinted[i + 1] = premul;
-              tinted[i + 2] = premul;
-            }
-            image = electron.nativeImage.createFromBitmap(tinted, {
-              width: pixelWidth,
-              height: pixelHeight,
-              scaleFactor: MACOS_TRAY_ICON_SCALE_FACTOR,
-            });
-          } else {
-            image = electron.nativeImage.createFromBitmap(bitmap, {
-              width: pixelWidth,
-              height: pixelHeight,
-              scaleFactor: MACOS_TRAY_ICON_SCALE_FACTOR,
-            });
-          }
+          image = electron.nativeImage.createFromBitmap(bitmap, {
+            width: pixelWidth,
+            height: pixelHeight,
+            scaleFactor: MACOS_TRAY_ICON_SCALE_FACTOR,
+          });
         } else {
           image = image.resize({
             width: targetWidthPt,
@@ -489,7 +476,7 @@ export function createTrayAndMenuController(
           });
         }
       }
-      image.setTemplateImage(currentMenuBarStyle === "auto");
+      image.setTemplateImage(isMacOsTemplateMenuBarIcon(currentAppIcon, currentMenuBarIcon));
     }
     let rgba: Uint8Array | null = null;
     let width = 0;
@@ -597,12 +584,12 @@ export function createTrayAndMenuController(
       else destroyTray();
     },
 
-    setAppIcon(icon, menuBarStyle = currentMenuBarStyle) {
+    setAppIcon(icon, menuBarIcon = currentMenuBarIcon) {
       const nextIcon = normalizeAppIcon(icon);
-      const nextStyle = normalizeMenuBarIconStyle(menuBarStyle);
-      if (nextIcon === currentAppIcon && nextStyle === currentMenuBarStyle) return;
+      const nextMenuBarIcon = normalizeMenuBarIcon(menuBarIcon);
+      if (nextIcon === currentAppIcon && nextMenuBarIcon === currentMenuBarIcon) return;
       currentAppIcon = nextIcon;
-      currentMenuBarStyle = nextStyle;
+      currentMenuBarIcon = nextMenuBarIcon;
       trayBase = null;
       if (!tray || tray.isDestroyed()) return;
       if (isWindows && badgeCount > 0) {

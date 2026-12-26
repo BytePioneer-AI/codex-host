@@ -37,9 +37,9 @@ export const APP_ICON_PRESETS = [
 ] as const;
 export type AppIconPreset = (typeof APP_ICON_PRESETS)[number];
 export const DEFAULT_APP_ICON: AppIconPreset = "obsidian";
-export const MENU_BAR_ICON_STYLES = ["auto", "color", "white", "black"] as const;
-export type MenuBarIconStyle = (typeof MENU_BAR_ICON_STYLES)[number];
-export const DEFAULT_MENU_BAR_ICON_STYLE: MenuBarIconStyle = "auto";
+export const MENU_BAR_ICON_PRESETS = ["follow", "obsidian", "otter"] as const;
+export type MenuBarIconPreset = (typeof MENU_BAR_ICON_PRESETS)[number];
+export const DEFAULT_MENU_BAR_ICON: MenuBarIconPreset = "follow";
 export const MAX_SESSION_WINDOWS = 12;
 export const HIBERNATE_IDLE_MS = 5 * 60 * 1000;
 export const RECOVERY_WINDOW_MS = 60 * 1000;
@@ -204,7 +204,7 @@ export interface MenuBarIconStatePayload {
 
 export interface AppIconStatePayload {
   icon: AppIconPreset;
-  menuBarStyle: MenuBarIconStyle;
+  menuBarIcon: MenuBarIconPreset;
   revision: number;
 }
 
@@ -476,7 +476,7 @@ export interface NativeNotificationController {
 export interface NativeTrayAndMenuController {
   ensureTray(): void;
   setTrayVisible(visible: boolean): void;
-  setAppIcon?(icon: AppIconPreset, menuBarStyle?: MenuBarIconStyle): void;
+  setAppIcon?(icon: AppIconPreset, menuBarIcon?: MenuBarIconPreset): void;
   updateTrayMenu(): void;
   setBadgeCount(count: number): void;
   setShortcutRecording(windowId: string, active: boolean): void;

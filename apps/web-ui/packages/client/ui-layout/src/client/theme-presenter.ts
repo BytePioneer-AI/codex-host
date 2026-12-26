@@ -101,7 +101,7 @@ export class ThemePresenter {
     }
     const appIcon = snapshot.appIcon ?? "obsidian";
     root.dataset.dshAppIcon = appIcon;
-    root.dataset.dshMenuBarIconStyle = snapshot.menuBarIconStyle ?? "auto";
+    root.dataset.dshMenuBarIcon = snapshot.menuBarIcon ?? "follow";
     if (
       appIcon !== "obsidian" &&
       typeof snapshot.appIconDataUri === "string" &&
@@ -165,7 +165,7 @@ export class ThemePresenter {
     delete root.dataset.dshCodeFont;
     delete root.dataset.dshAccentColor;
     delete root.dataset.dshAppIcon;
-    delete root.dataset.dshMenuBarIconStyle;
+    delete root.dataset.dshMenuBarIcon;
     const body = document.body;
     body.removeAttribute(DARK_ATTRIBUTE);
     body.style.removeProperty(CONTENT_FONT_SIZE_VARIABLE);

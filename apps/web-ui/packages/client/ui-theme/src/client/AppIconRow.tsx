@@ -2,11 +2,10 @@
  * Application icon and menu bar icon preference rows registered into the
  * Appearance settings group: uses PickUI AffectUI-derived SlidingTabs trays
  * to choose the brand logo (syncing sidebar, tab favicon, Dock/window icon)
- * and the top menu bar icon style (auto monochrome template, color, white, or
- * black) with live species-aware silhouette previews.
+ * and the top menu bar icon (follow app icon, native monochrome Classic C, or
+ * original full-color Otter).
  */
 import { useMemo } from "react";
-import clsx from "clsx";
 import {
   SettingsRow,
   SlidingTabs,
@@ -17,10 +16,10 @@ import type {} from "@deepseek-ai/dsh-client-ui-settings/client";
 import {
   APP_ICON_DATA_URIS,
   APP_ICON_PRESETS,
-  MENU_BAR_ICON_STYLES,
-  MENU_BAR_SILHOUETTE_DATA_URIS,
+  MENU_BAR_ICON_PRESETS,
+  MENU_BAR_OBSIDIAN_DATA_URIS,
   type AppIconPreset,
-  type MenuBarIconStyle,
+  type MenuBarIconPreset,
 } from "../theme-settings.ts";
 import type { ThemeKey } from "./locales.ts";
 import type { createAppIconRowStore } from "./settings-store.ts";
@@ -33,19 +32,18 @@ const PRESET_LABEL_KEYS: Readonly<Record<AppIconPreset, ThemeKey>> = {
   "otter-midnight": "appIcon.otterMidnight",
 };
 
-const MENU_BAR_STYLE_LABEL_KEYS: Readonly<Record<MenuBarIconStyle, ThemeKey>> = {
-  auto: "menuBarIconStyle.auto",
-  color: "menuBarIconStyle.color",
-  white: "menuBarIconStyle.white",
-  black: "menuBarIconStyle.black",
+const MENU_BAR_LABEL_KEYS: Readonly<Record<MenuBarIconPreset, ThemeKey>> = {
+  follow: "menuBarIcon.follow",
+  obsidian: "menuBarIcon.obsidian",
+  otter: "menuBarIcon.otter",
 };
 
-/** Injected business face: persisted writers for app icon and menu bar icon style. */
+/** Injected business face: persisted writers for app icon and menu bar icon. */
 export interface AppIconRowInjected {
   /** Persist one built-in application icon preset id. */
   setAppIcon: (value: AppIconPreset) => void;
-  /** Persist one built-in menu bar icon rendering style. */
-  setMenuBarIconStyle: (value: MenuBarIconStyle) => void;
+  /** Persist one built-in menu bar icon choice. */
+  setMenuBarIcon: (value: MenuBarIconPreset) => void;
 }
 
 /** Full component props: runtime share + store share + locale seat + injected face. */
@@ -54,47 +52,37 @@ export type AppIconRowComponentProps = PropsRuntime<"settings.general.item"> &
   PropsLocale<"settings.theme"> &
   AppIconRowInjected;
 
-function MenuBarStyleGlyph({
-  style,
-  appIcon,
-}: {
-  readonly style: MenuBarIconStyle;
-  readonly appIcon: AppIconPreset;
-}) {
-  const family = appIcon === "obsidian" ? "obsidian" : "otter";
-  const silhouettes = MENU_BAR_SILHOUETTE_DATA_URIS[family];
-
-  if (style === "color") {
-    return <img src={APP_ICON_DATA_URIS[appIcon]} alt="" className={css.icon} draggable={false} />;
-  }
-  if (style === "auto") {
-    return (
-      <span className={clsx(css.menuBarChip, css.menuBarChipAuto)} aria-hidden="true">
-        <span className={css.menuBarHalfLight}>
-          <img src={silhouettes.black} alt="" className={css.menuBarGlyph} draggable={false} />
-        </span>
-        <span className={css.menuBarHalfDark}>
-          <img src={silhouettes.white} alt="" className={css.menuBarGlyph} draggable={false} />
-        </span>
-      </span>
-    );
-  }
+function ObsidianMenuBarGlyph() {
   return (
-    <span
-      className={clsx(
-        css.menuBarChip,
-        style === "white" ? css.menuBarChipDarkWell : css.menuBarChipLightWell,
-      )}
-      aria-hidden="true"
-    >
+    <span className={css.menuBarObsidian} aria-hidden="true">
       <img
-        src={style === "white" ? silhouettes.white : silhouettes.black}
+        src={MENU_BAR_OBSIDIAN_DATA_URIS.black}
         alt=""
-        className={css.menuBarGlyph}
+        className={css.menuBarObsidianLight}
+        draggable={false}
+      />
+      <img
+        src={MENU_BAR_OBSIDIAN_DATA_URIS.white}
+        alt=""
+        className={css.menuBarObsidianDark}
         draggable={false}
       />
     </span>
   );
+}
+
+function MenuBarOptionGlyph({
+  choice,
+  appIcon,
+}: {
+  readonly choice: MenuBarIconPreset;
+  readonly appIcon: AppIconPreset;
+}) {
+  if (choice === "obsidian" || (choice === "follow" && appIcon === "obsidian")) {
+    return <ObsidianMenuBarGlyph />;
+  }
+  const src = choice === "otter" ? APP_ICON_DATA_URIS["otter-white"] : APP_ICON_DATA_URIS[appIcon];
+  return <img src={src} alt="" className={css.icon} draggable={false} />;
 }
 
 /**
@@ -102,14 +90,9 @@ function MenuBarStyleGlyph({
  * @param props - composed slot props.
  * @returns the row element tree.
  */
-export function AppIconRow({
-  t,
-  setAppIcon,
-  setMenuBarIconStyle,
-  useStore,
-}: AppIconRowComponentProps) {
+export function AppIconRow({ t, setAppIcon, setMenuBarIcon, useStore }: AppIconRowComponentProps) {
   const appIcon = useStore((s) => s.appIcon);
-  const menuBarIconStyle = useStore((s) => s.menuBarIconStyle);
+  const menuBarIcon = useStore((s) => s.menuBarIcon);
 
   const iconOptions = useMemo<readonly SlidingTabOption<AppIconPreset>[]>(
     () =>
@@ -123,12 +106,12 @@ export function AppIconRow({
     [t],
   );
 
-  const menuBarOptions = useMemo<readonly SlidingTabOption<MenuBarIconStyle>[]>(
+  const menuBarOptions = useMemo<readonly SlidingTabOption<MenuBarIconPreset>[]>(
     () =>
-      MENU_BAR_ICON_STYLES.map((style) => ({
-        value: style,
-        label: t(MENU_BAR_STYLE_LABEL_KEYS[style]),
-        icon: <MenuBarStyleGlyph style={style} appIcon={appIcon} />,
+      MENU_BAR_ICON_PRESETS.map((choice) => ({
+        value: choice,
+        label: t(MENU_BAR_LABEL_KEYS[choice]),
+        icon: <MenuBarOptionGlyph choice={choice} appIcon={appIcon} />,
       })),
     [appIcon, t],
   );
@@ -153,18 +136,18 @@ export function AppIconRow({
         }
       />
       <SettingsRow
-        title={t("menuBarIconStyle.title")}
-        description={t("menuBarIconStyle.description")}
+        title={t("menuBarIcon.title")}
+        description={t("menuBarIcon.description")}
         controlClassName={css.control}
         control={
           <SlidingTabs
-            value={menuBarIconStyle}
+            value={menuBarIcon}
             options={menuBarOptions}
-            onChange={setMenuBarIconStyle}
+            onChange={setMenuBarIcon}
             variant="tray"
             kind="radio"
             size="lg"
-            aria-label={t("menuBarIconStyle.ariaLabel")}
+            aria-label={t("menuBarIcon.ariaLabel")}
             className={css.tray}
           />
         }

@@ -11,7 +11,7 @@ import {
   type AppIconPreset,
   type ExtensionWindowManager,
   type MenuBarIconStatePayload,
-  type MenuBarIconStyle,
+  type MenuBarIconPreset,
   type NativeDownloadController,
   type NativeNotificationController,
   type NativeOcclusionBridge,
@@ -511,7 +511,7 @@ export class ShellApplication {
         setMainVisible: (visible) => this.setMainVisible(visible),
         applyZoom: (caller, nextPercent) => this.applyZoom(caller, nextPercent),
         setMenuBarIconVisible: (visible) => this.applyMenuBarIconVisible(visible),
-        setAppIcon: (icon, menuBarStyle) => this.applyAppIcon(icon, menuBarStyle),
+        setAppIcon: (icon, menuBarIcon) => this.applyAppIcon(icon, menuBarIcon),
         onNotificationStreamHandoff: (payload) => {
           this.hibernateCoordinator.completeWakeHandoff(payload);
         },
@@ -534,10 +534,10 @@ export class ShellApplication {
       this.version,
       this.processIdentity,
     );
-    this.trayAndMenu.setAppIcon?.(this.appIcon.getIcon(), this.appIcon.getMenuBarStyle());
+    this.trayAndMenu.setAppIcon?.(this.appIcon.getIcon(), this.appIcon.getMenuBarIcon());
     this.trayAndMenu.setTrayVisible(this.menuBarIcon.getVisible());
     this.trayAndMenu.ensureTray();
-    this.applyAppIconToNativeShell(this.appIcon.getIcon(), this.appIcon.getMenuBarStyle());
+    this.applyAppIconToNativeShell(this.appIcon.getIcon(), this.appIcon.getMenuBarIcon());
 
     this.watcher = new WebReadinessWatcher(this.launcher, this.processIdentity, (event) =>
       this.handleWebEvent(event),
@@ -866,8 +866,8 @@ export class ShellApplication {
     }
   }
 
-  private applyAppIconToNativeShell(icon: AppIconPreset, menuBarStyle: MenuBarIconStyle): void {
-    this.trayAndMenu.setAppIcon?.(icon, menuBarStyle);
+  private applyAppIconToNativeShell(icon: AppIconPreset, menuBarIcon: MenuBarIconPreset): void {
+    this.trayAndMenu.setAppIcon?.(icon, menuBarIcon);
     if (process.platform === "darwin") {
       if (icon === DEFAULT_APP_ICON && !this.appIcon.getState().revision) {
         return;
@@ -886,11 +886,11 @@ export class ShellApplication {
     this.applyWindowIcon(icon);
   }
 
-  private applyAppIcon(icon: AppIconPreset, menuBarStyle: MenuBarIconStyle): void {
-    const { state, changed } = this.appIcon.commit(icon, menuBarStyle);
+  private applyAppIcon(icon: AppIconPreset, menuBarIcon: MenuBarIconPreset): void {
+    const { state, changed } = this.appIcon.commit(icon, menuBarIcon);
     if (changed) {
       this.appIcon.persistIfChanged(this.canonicalDataDir);
-      this.applyAppIconToNativeShell(state.icon, state.menuBarStyle);
+      this.applyAppIconToNativeShell(state.icon, state.menuBarIcon);
     }
   }
 

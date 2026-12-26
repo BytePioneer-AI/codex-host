@@ -47,7 +47,7 @@ import {
   DEFAULT_APP_ICON,
   DEFAULT_CODE_FONT,
   DEFAULT_FONT_SIZE,
-  DEFAULT_MENU_BAR_ICON_STYLE,
+  DEFAULT_MENU_BAR_ICON,
   DEFAULT_PREFERENCE,
   DEFAULT_UI_FONT,
   FONT_SIZE_FIELD,
@@ -55,15 +55,15 @@ import {
   FONT_SIZE_MIN,
   getAppIconDataUri,
   isAppIconPreset,
-  isMenuBarIconStyle,
+  isMenuBarIconPreset,
   isThemePreference,
-  MENU_BAR_ICON_STYLE_FIELD,
-  MENU_BAR_ICON_STYLES,
-  MENU_BAR_SILHOUETTE_DATA_URIS,
+  MENU_BAR_ICON_FIELD,
+  MENU_BAR_ICON_PRESETS,
+  MENU_BAR_OBSIDIAN_DATA_URIS,
   normalizeAccentColor,
   normalizeAppIcon,
   normalizeFontName,
-  normalizeMenuBarIconStyle,
+  normalizeMenuBarIcon,
   parseAccentColorInput,
   parseFontNameInput,
   resolveAccentColorTokens,
@@ -72,7 +72,7 @@ import {
   UI_FONT_FIELD,
   type AccentColorPreference,
   type AppIconPreset,
-  type MenuBarIconStyle,
+  type MenuBarIconPreset,
   type ThemePreference,
   type ThemeSettings,
 } from "../theme-settings.ts";
@@ -81,14 +81,14 @@ export {
   APP_ICON_DATA_URIS,
   APP_ICON_PRESETS,
   DEFAULT_APP_ICON,
-  DEFAULT_MENU_BAR_ICON_STYLE,
+  DEFAULT_MENU_BAR_ICON,
   getAppIconDataUri,
   isAppIconPreset,
-  isMenuBarIconStyle,
-  MENU_BAR_ICON_STYLES,
-  MENU_BAR_SILHOUETTE_DATA_URIS,
+  isMenuBarIconPreset,
+  MENU_BAR_ICON_PRESETS,
+  MENU_BAR_OBSIDIAN_DATA_URIS,
   normalizeAppIcon,
-  normalizeMenuBarIconStyle,
+  normalizeMenuBarIcon,
 };
 export type { AccentColorRowComponentProps, AccentColorRowInjected } from "./AccentColorRow.tsx";
 export type { AppIconRowComponentProps, AppIconRowInjected } from "./AppIconRow.tsx";
@@ -107,7 +107,7 @@ export type {
   AccentColorPreference,
   AccentColorPreset,
   AppIconPreset,
-  MenuBarIconStyle,
+  MenuBarIconPreset,
   ThemePreference,
   ThemeSettings,
 } from "../theme-settings.ts";
@@ -167,8 +167,8 @@ export interface ThemeSnapshot {
   accentColor: AccentColorPreference;
   /** Persisted application icon preset id. */
   appIcon: AppIconPreset;
-  /** Persisted menu bar icon rendering style. */
-  menuBarIconStyle: MenuBarIconStyle;
+  /** Persisted menu bar icon choice. */
+  menuBarIcon: MenuBarIconPreset;
   /** Compact lossless PNG data URI for the active application icon. */
   appIconDataUri: string;
   /** Resolved CSS value for `--dsw-font-family`, or `undefined` for base default. */
@@ -343,7 +343,7 @@ export class ThemeRuntime {
   private codeFont: string = bootstrapFont("dshCodeFont", DEFAULT_CODE_FONT);
   private accentColor: AccentColorPreference = bootstrapAccentColor();
   private appIcon: AppIconPreset = bootstrapAppIcon();
-  private menuBarIconStyle: MenuBarIconStyle = bootstrapMenuBarIconStyle();
+  private menuBarIcon: MenuBarIconPreset = bootstrapMenuBarIcon();
   private revision = 0;
   private snapshot: ThemeSnapshot;
   private readonly media: MediaQueryList | undefined;
@@ -502,16 +502,16 @@ export class ThemeRuntime {
   }
 
   /**
-   * Change the menu bar icon rendering style.
-   * @param style - one built-in menu bar icon style id.
+   * Change the menu bar icon choice.
+   * @param choice - one built-in menu bar icon choice id.
    */
-  setMenuBarIconStyle(style: string): void {
-    if (!isMenuBarIconStyle(style)) {
-      throw new Error(`invalid menu bar icon style: ${JSON.stringify(style)}`);
+  setMenuBarIcon(choice: string): void {
+    if (!isMenuBarIconPreset(choice)) {
+      throw new Error(`invalid menu bar icon: ${JSON.stringify(choice)}`);
     }
-    if (this.menuBarIconStyle === style) return;
-    this.menuBarIconStyle = style;
-    void this.host.set(MENU_BAR_ICON_STYLE_FIELD, style);
+    if (this.menuBarIcon === choice) return;
+    this.menuBarIcon = choice;
+    void this.host.set(MENU_BAR_ICON_FIELD, choice);
     this.publish();
   }
 
@@ -523,7 +523,7 @@ export class ThemeRuntime {
     const nextCodeFont = normalizeFontName(section.codeFont);
     const nextAccentColor = normalizeAccentColor(section.accentColor);
     const nextAppIcon = normalizeAppIcon(section.appIcon);
-    const nextMenuBarIconStyle = normalizeMenuBarIconStyle(section.menuBarIconStyle);
+    const nextMenuBarIcon = normalizeMenuBarIcon(section.menuBarIcon);
     if (
       this.preference === section.preference &&
       this.fontSize === section.fontSize &&
@@ -531,7 +531,7 @@ export class ThemeRuntime {
       this.codeFont === nextCodeFont &&
       this.accentColor === nextAccentColor &&
       this.appIcon === nextAppIcon &&
-      this.menuBarIconStyle === nextMenuBarIconStyle
+      this.menuBarIcon === nextMenuBarIcon
     ) {
       return;
     }
@@ -541,7 +541,7 @@ export class ThemeRuntime {
     this.codeFont = nextCodeFont;
     this.accentColor = nextAccentColor;
     this.appIcon = nextAppIcon;
-    this.menuBarIconStyle = nextMenuBarIconStyle;
+    this.menuBarIcon = nextMenuBarIcon;
     this.publish();
   }
 
@@ -617,7 +617,7 @@ export class ThemeRuntime {
       codeFont: this.codeFont,
       accentColor: this.accentColor,
       appIcon: this.appIcon,
-      menuBarIconStyle: this.menuBarIconStyle,
+      menuBarIcon: this.menuBarIcon,
       appIconDataUri: getAppIconDataUri(this.appIcon),
       uiFontFamily: buildUiFontFamilyStack(this.uiFont),
       codeFontFamily: buildCodeFontFamilyStack(this.codeFont),
@@ -698,13 +698,13 @@ function bootstrapAppIcon(): AppIconPreset {
 }
 
 /**
- * Read the menu bar icon style stamped onto `documentElement.dataset` by the
+ * Read the menu bar icon choice stamped onto `documentElement.dataset` by the
  * boot script before any plugin ran so initial snapshots match first paint.
  */
-function bootstrapMenuBarIconStyle(): MenuBarIconStyle {
+function bootstrapMenuBarIcon(): MenuBarIconPreset {
   /* v8 ignore next -- needs a documentless run */
-  if (typeof document === "undefined") return DEFAULT_MENU_BAR_ICON_STYLE;
-  return normalizeMenuBarIconStyle(document.documentElement.dataset.dshMenuBarIconStyle);
+  if (typeof document === "undefined") return DEFAULT_MENU_BAR_ICON;
+  return normalizeMenuBarIcon(document.documentElement.dataset.dshMenuBarIcon);
 }
 
 /**
@@ -784,7 +784,7 @@ export function apply(ctx: ClientContext): void {
   const sync = (snapshot: ThemeSnapshot): void => {
     bound?.sync(snapshot.preference, snapshot.revision);
     accentBound?.sync(snapshot.accentColor, snapshot.revision);
-    appIconBound?.sync(snapshot.appIcon, snapshot.menuBarIconStyle, snapshot.revision);
+    appIconBound?.sync(snapshot.appIcon, snapshot.menuBarIcon, snapshot.revision);
     fontSizeBound?.sync(snapshot.fontSize, snapshot.revision);
     fontsBound?.sync(snapshot.uiFont, snapshot.codeFont, snapshot.revision);
   };
@@ -844,8 +844,8 @@ export function apply(ctx: ClientContext): void {
       setAppIcon: (value) => {
         theme.setAppIcon(value);
       },
-      setMenuBarIconStyle: (value) => {
-        theme.setMenuBarIconStyle(value);
+      setMenuBarIcon: (value) => {
+        theme.setMenuBarIcon(value);
       },
     };
   };

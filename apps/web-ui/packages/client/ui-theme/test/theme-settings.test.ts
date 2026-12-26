@@ -11,16 +11,16 @@ import {
   DEFAULT_ACCENT_COLOR,
   DEFAULT_APP_ICON,
   DEFAULT_CODE_FONT_STACK,
-  DEFAULT_MENU_BAR_ICON_STYLE,
+  DEFAULT_MENU_BAR_ICON,
   DEFAULT_UI_FONT_STACK,
   FONT_NAME_MAX_LENGTH,
   getAccentSwatchColor,
   getAppIconDataUri,
-  MENU_BAR_ICON_STYLES,
+  MENU_BAR_ICON_PRESETS,
   normalizeAccentColor,
   normalizeAppIcon,
   normalizeFontName,
-  normalizeMenuBarIconStyle,
+  normalizeMenuBarIcon,
   parseAccentColorInput,
   parseFontNameInput,
   resolveAccentColorTokens,
@@ -38,7 +38,7 @@ describe("ui-theme font settings", () => {
       codeFont: "",
       accentColor: DEFAULT_ACCENT_COLOR,
       appIcon: DEFAULT_APP_ICON,
-      menuBarIconStyle: DEFAULT_MENU_BAR_ICON_STYLE,
+      menuBarIcon: DEFAULT_MENU_BAR_ICON,
     });
   });
 
@@ -103,7 +103,7 @@ describe("ui-theme font settings", () => {
         codeFont: "Fira Code",
         accentColor: "purple",
         appIcon: "otter-wave",
-        menuBarIconStyle: "white",
+        menuBarIcon: "obsidian",
       }),
     ).toEqual({
       preference: "light",
@@ -112,7 +112,7 @@ describe("ui-theme font settings", () => {
       codeFont: "Fira Code",
       accentColor: "purple",
       appIcon: "otter-wave",
-      menuBarIconStyle: "white",
+      menuBarIcon: "obsidian",
     });
     expect(rehydrated({ preference: "dark" })).toEqual({
       preference: "dark",
@@ -121,7 +121,7 @@ describe("ui-theme font settings", () => {
       codeFont: "",
       accentColor: "default",
       appIcon: DEFAULT_APP_ICON,
-      menuBarIconStyle: DEFAULT_MENU_BAR_ICON_STYLE,
+      menuBarIcon: DEFAULT_MENU_BAR_ICON,
     });
   });
 
@@ -242,7 +242,7 @@ describe("ui-theme font settings", () => {
     expect(defaultScript).not.toContain("--ds-font-family-code");
     expect(defaultScript).not.toContain("dshAccentColor");
     expect(defaultScript).not.toContain("dshAppIcon");
-    expect(defaultScript).not.toContain("dshMenuBarIconStyle");
+    expect(defaultScript).not.toContain("dshMenuBarIcon");
 
     const customScript =
       bootThemeInjections(
@@ -252,7 +252,7 @@ describe("ui-theme font settings", () => {
         "JetBrains Mono",
         "green",
         "otter-wave",
-        "color",
+        "otter",
       )[1]?.text ?? "";
     expect(customScript).toContain("--dsw-font-family");
     expect(customScript).toContain("--dsh-ui-font-family");
@@ -263,8 +263,8 @@ describe("ui-theme font settings", () => {
     expect(customScript).toContain("dshAccentColor");
     expect(customScript).toContain("dshAppIcon");
     expect(customScript).toContain("otter-wave");
-    expect(customScript).toContain("dshMenuBarIconStyle");
-    expect(customScript).toContain("color");
+    expect(customScript).toContain("dshMenuBarIcon");
+    expect(customScript).toContain("otter");
     expect(customScript).toContain("#def3e5");
     expect(customScript).toContain("#2c6732");
 
@@ -287,12 +287,12 @@ describe("ui-theme font settings", () => {
     expect(normalizeAppIcon(null)).toBe(DEFAULT_APP_ICON);
     expect(ThemeSettingsSchema({}).appIcon).toBe(DEFAULT_APP_ICON);
     expect(ThemeSettingsSchema({ appIcon: "otter-white" }).appIcon).toBe("otter-white");
-    for (const style of MENU_BAR_ICON_STYLES) {
-      expect(normalizeMenuBarIconStyle(style)).toBe(style);
+    for (const preset of MENU_BAR_ICON_PRESETS) {
+      expect(normalizeMenuBarIcon(preset)).toBe(preset);
     }
-    expect(normalizeMenuBarIconStyle(" WHITE ")).toBe("white");
-    expect(normalizeMenuBarIconStyle("unknown")).toBe(DEFAULT_MENU_BAR_ICON_STYLE);
-    expect(ThemeSettingsSchema({}).menuBarIconStyle).toBe(DEFAULT_MENU_BAR_ICON_STYLE);
+    expect(normalizeMenuBarIcon(" OTTER ")).toBe("otter");
+    expect(normalizeMenuBarIcon("unknown")).toBe(DEFAULT_MENU_BAR_ICON);
+    expect(ThemeSettingsSchema({}).menuBarIcon).toBe(DEFAULT_MENU_BAR_ICON);
   });
 
   it("stamps data-dsh-os for Windows without setting data-platform when installing theme styles", () => {

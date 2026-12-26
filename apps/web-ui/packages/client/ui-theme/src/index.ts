@@ -5,7 +5,7 @@ import type { Volatile } from "@deepseek-ai/cordis";
 import type {
   AccentColorPreference,
   AppIconPreset,
-  MenuBarIconStyle,
+  MenuBarIconPreset,
   ThemePreference,
 } from "./theme-settings.ts";
 import z from "@deepseek-ai/schemastery";
@@ -20,14 +20,14 @@ import {
   DEFAULT_APP_ICON,
   DEFAULT_CODE_FONT,
   DEFAULT_FONT_SIZE,
-  DEFAULT_MENU_BAR_ICON_STYLE,
+  DEFAULT_MENU_BAR_ICON,
   DEFAULT_PREFERENCE,
   DEFAULT_UI_FONT,
   FONT_NAME_MAX_LENGTH,
   FONT_NAME_PATTERN,
   FONT_SIZE_MIN,
   FONT_SIZE_MAX,
-  MENU_BAR_ICON_STYLES,
+  MENU_BAR_ICON_PRESETS,
   THEME_PREFERENCES,
 } from "./theme-settings.ts";
 
@@ -48,7 +48,7 @@ export {
   DEFAULT_CODE_FONT,
   DEFAULT_CODE_FONT_STACK,
   DEFAULT_FONT_SIZE,
-  DEFAULT_MENU_BAR_ICON_STYLE,
+  DEFAULT_MENU_BAR_ICON,
   DEFAULT_PREFERENCE,
   DEFAULT_UI_FONT,
   DEFAULT_UI_FONT_STACK,
@@ -57,19 +57,19 @@ export {
   FONT_SIZE_FIELD,
   FONT_SIZE_MAX,
   FONT_SIZE_MIN,
-  MENU_BAR_ICON_STYLE_FIELD,
-  MENU_BAR_ICON_STYLES,
-  MENU_BAR_SILHOUETTE_DATA_URIS,
+  MENU_BAR_ICON_FIELD,
+  MENU_BAR_ICON_PRESETS,
+  MENU_BAR_OBSIDIAN_DATA_URIS,
   MONO_FONT_VARIABLE,
   getAccentSwatchColor,
   getAppIconDataUri,
   isAccentColorPreset,
   isAppIconPreset,
-  isMenuBarIconStyle,
+  isMenuBarIconPreset,
   normalizeAccentColor,
   normalizeAppIcon,
   normalizeFontName,
-  normalizeMenuBarIconStyle,
+  normalizeMenuBarIcon,
   parseAccentColorInput,
   parseFontNameInput,
   resolveAccentColorTokens,
@@ -83,7 +83,7 @@ export {
   type AccentColorPreference,
   type AccentColorPreset,
   type AppIconPreset,
-  type MenuBarIconStyle,
+  type MenuBarIconPreset,
   type ThemePreference,
   type ThemeSettings,
 } from "./theme-settings.ts";
@@ -102,8 +102,8 @@ export interface Config {
   accentColor: Volatile<AccentColorPreference>;
   /** Selected application icon preset id. */
   appIcon: Volatile<AppIconPreset>;
-  /** Selected menu bar icon rendering style. */
-  menuBarIconStyle: Volatile<MenuBarIconStyle>;
+  /** Selected menu bar icon choice. */
+  menuBarIcon: Volatile<MenuBarIconPreset>;
 }
 
 /** Live theme and typography preferences. */
@@ -140,9 +140,9 @@ export const Config = z.object({
     .union([...APP_ICON_PRESETS])
     .default(DEFAULT_APP_ICON)
     .volatile(),
-  menuBarIconStyle: z
-    .union([...MENU_BAR_ICON_STYLES])
-    .default(DEFAULT_MENU_BAR_ICON_STYLE)
+  menuBarIcon: z
+    .union([...MENU_BAR_ICON_PRESETS])
+    .default(DEFAULT_MENU_BAR_ICON)
     .volatile(),
 });
 
@@ -165,7 +165,7 @@ export function apply(ctx: Context, config: Config): void {
           config.codeFont.get(),
           config.accentColor.get(),
           config.appIcon.get(),
-          config.menuBarIconStyle.get(),
+          config.menuBarIcon.get(),
         ),
       );
     },

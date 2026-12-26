@@ -9,11 +9,11 @@ import {
   DEFAULT_APP_ICON,
   DEFAULT_CODE_FONT,
   DEFAULT_FONT_SIZE,
-  DEFAULT_MENU_BAR_ICON_STYLE,
+  DEFAULT_MENU_BAR_ICON,
   DEFAULT_UI_FONT,
   type AccentColorPreference,
   type AppIconPreset,
-  type MenuBarIconStyle,
+  type MenuBarIconPreset,
   type ThemePreference,
 } from "../theme-settings.ts";
 
@@ -157,8 +157,8 @@ export function createAccentColorRowStore(): EngineStoreHandle<
 export interface AppIconRowState {
   /** Persisted application icon preset id. */
   appIcon: AppIconPreset;
-  /** Persisted menu bar icon rendering style. */
-  menuBarIconStyle: MenuBarIconStyle;
+  /** Persisted menu bar icon choice. */
+  menuBarIcon: MenuBarIconPreset;
   /** Service revision; -1 until first sync so revision 0 lands as a change. */
   revision: number;
 }
@@ -168,7 +168,7 @@ type AppIconRowActions = {
   sync: (
     draft: AppIconRowState,
     appIcon: AppIconPreset,
-    menuBarIconStyle: MenuBarIconStyle,
+    menuBarIcon: MenuBarIconPreset,
     revision: number,
   ) => void;
 };
@@ -181,14 +181,14 @@ export function createAppIconRowStore(): EngineStoreHandle<AppIconRowState, AppI
   return defineStore({
     init: (): AppIconRowState => ({
       appIcon: DEFAULT_APP_ICON,
-      menuBarIconStyle: DEFAULT_MENU_BAR_ICON_STYLE,
+      menuBarIcon: DEFAULT_MENU_BAR_ICON,
       revision: -1,
     }),
     actions: {
-      sync: (d, appIcon: AppIconPreset, menuBarIconStyle: MenuBarIconStyle, revision: number) => {
+      sync: (d, appIcon: AppIconPreset, menuBarIcon: MenuBarIconPreset, revision: number) => {
         if (revision <= d.revision) return;
         d.appIcon = appIcon;
-        d.menuBarIconStyle = menuBarIconStyle;
+        d.menuBarIcon = menuBarIcon;
         d.revision = revision;
       },
     },

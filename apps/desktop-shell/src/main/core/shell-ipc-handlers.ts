@@ -3,8 +3,8 @@ import { app, nativeTheme, shell } from "electron";
 import {
   ZOOM_LADDER,
   type AppIconPreset,
+  type MenuBarIconPreset,
   type MenuBarIconStatePayload,
-  type MenuBarIconStyle,
   type NativeDownloadController,
   type NativeNotificationController,
   type NativeOcclusionBridge,
@@ -103,7 +103,7 @@ export interface ShellIpcBindingState {
   setMainVisible(visible: boolean): void;
   applyZoom(caller: IpcCallerInfo, nextPercent: number): Promise<ZoomStatePayload>;
   setMenuBarIconVisible(visible: boolean): MenuBarIconStatePayload;
-  setAppIcon?: (icon: AppIconPreset, menuBarStyle: MenuBarIconStyle) => void;
+  setAppIcon?: (icon: AppIconPreset, menuBarIcon: MenuBarIconPreset) => void;
   onNotificationStreamHandoff?: (payload?: NotificationStreamHandoffPayload) => void;
   recordMainRendererMemorySample?: (sample: unknown, rendererPid: number | null) => void;
 }
@@ -281,8 +281,8 @@ export function createShellIpcHandlers(ctx: ShellIpcBindingState): ShellIpcHandl
 
     windowAllowForeground: () => ctx.allowForeground(),
 
-    windowSetAppIcon: (icon: AppIconPreset, menuBarStyle: MenuBarIconStyle) => {
-      ctx.setAppIcon?.(icon, menuBarStyle);
+    windowSetAppIcon: (icon: AppIconPreset, menuBarIcon: MenuBarIconPreset) => {
+      ctx.setAppIcon?.(icon, menuBarIcon);
     },
 
     windowSetTheme: (_caller: IpcCallerInfo, theme: WindowThemeSource) => {

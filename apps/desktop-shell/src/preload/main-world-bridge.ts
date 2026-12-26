@@ -1052,11 +1052,11 @@ export function installMainWorldBridge(
     if (!root) return;
     const rawIcon = root.getAttribute("data-dsh-app-icon");
     if (!rawIcon) return;
-    const rawStyle = root.getAttribute("data-dsh-menu-bar-icon-style") || "auto";
-    const key = `${rawIcon}:${rawStyle}`;
+    const rawMenuBar = root.getAttribute("data-dsh-menu-bar-icon") || "follow";
+    const key = `${rawIcon}:${rawMenuBar}`;
     if (key === lastSyncedAppIcon) return;
     lastSyncedAppIcon = key;
-    invoke("window_set_app_icon", { icon: rawIcon, menuBarStyle: rawStyle })?.catch(() => {
+    invoke("window_set_app_icon", { icon: rawIcon, menuBarIcon: rawMenuBar })?.catch(() => {
       if (lastSyncedAppIcon === key) lastSyncedAppIcon = null;
     });
   };
@@ -1074,7 +1074,7 @@ export function installMainWorldBridge(
         "data-ds-theme-source",
         "data-theme",
         "data-dsh-app-icon",
-        "data-dsh-menu-bar-icon-style",
+        "data-dsh-menu-bar-icon",
       ],
     });
     syncWindowTheme(false);

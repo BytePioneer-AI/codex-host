@@ -14,20 +14,20 @@ import {
   DEFAULT_APP_ICON,
   DEFAULT_CODE_FONT,
   DEFAULT_FONT_SIZE,
-  DEFAULT_MENU_BAR_ICON_STYLE,
+  DEFAULT_MENU_BAR_ICON,
   DEFAULT_PREFERENCE,
   DEFAULT_UI_FONT,
   MONO_FONT_VARIABLE,
   normalizeAccentColor,
   normalizeAppIcon,
   normalizeFontName,
-  normalizeMenuBarIconStyle,
+  normalizeMenuBarIcon,
   resolveAccentColorTokens,
   UI_FONT_OVERRIDE_VARIABLE,
   UI_FONT_VARIABLE,
   type AccentColorPreference,
   type AppIconPreset,
-  type MenuBarIconStyle,
+  type MenuBarIconPreset,
   type ThemePreference,
 } from "./theme-settings.ts";
 
@@ -55,13 +55,13 @@ function bootThemeBodyScript(
   codeFont: string,
   accentColor: AccentColorPreference,
   appIcon: AppIconPreset,
-  menuBarIconStyle: MenuBarIconStyle,
+  menuBarIcon: MenuBarIconPreset,
 ): string {
   const normalizedUiFont = normalizeFontName(uiFont);
   const normalizedCodeFont = normalizeFontName(codeFont);
   const normalizedAccent = normalizeAccentColor(accentColor);
   const normalizedAppIcon = normalizeAppIcon(appIcon);
-  const normalizedMenuBarIconStyle = normalizeMenuBarIconStyle(menuBarIconStyle);
+  const normalizedMenuBarIcon = normalizeMenuBarIcon(menuBarIcon);
   const uiStack = buildUiFontFamilyStack(normalizedUiFont);
   const codeStack = buildCodeFontFamilyStack(normalizedCodeFont);
   const extraLines: string[] = [];
@@ -93,9 +93,9 @@ function bootThemeBodyScript(
       `  document.documentElement.dataset.dshAppIcon = ${safeScriptJson(normalizedAppIcon)}`,
     );
   }
-  if (normalizedMenuBarIconStyle !== DEFAULT_MENU_BAR_ICON_STYLE) {
+  if (normalizedMenuBarIcon !== DEFAULT_MENU_BAR_ICON) {
     extraLines.push(
-      `  document.documentElement.dataset.dshMenuBarIconStyle = ${safeScriptJson(normalizedMenuBarIconStyle)}`,
+      `  document.documentElement.dataset.dshMenuBarIcon = ${safeScriptJson(normalizedMenuBarIcon)}`,
     );
   }
   return `(() => {
@@ -129,7 +129,7 @@ export function bootThemeInjections(
   codeFont: string = DEFAULT_CODE_FONT,
   accentColor: AccentColorPreference = DEFAULT_ACCENT_COLOR,
   appIcon: AppIconPreset = DEFAULT_APP_ICON,
-  menuBarIconStyle: MenuBarIconStyle = DEFAULT_MENU_BAR_ICON_STYLE,
+  menuBarIcon: MenuBarIconPreset = DEFAULT_MENU_BAR_ICON,
 ): IndexInjection[] {
   return [
     { kind: "style", text: bootThemeStyle(preference) },
@@ -143,7 +143,7 @@ export function bootThemeInjections(
         codeFont,
         accentColor,
         appIcon,
-        menuBarIconStyle,
+        menuBarIcon,
       ),
     },
   ];

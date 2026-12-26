@@ -4,17 +4,17 @@ import path from "node:path";
 import {
   APP_ICON_PRESETS,
   DEFAULT_APP_ICON,
-  DEFAULT_MENU_BAR_ICON_STYLE,
-  MENU_BAR_ICON_STYLES,
+  DEFAULT_MENU_BAR_ICON,
+  MENU_BAR_ICON_PRESETS,
   SHELL_APP_ICON_FILE,
   type AppIconPreset,
   type AppIconStatePayload,
-  type MenuBarIconStyle,
+  type MenuBarIconPreset,
 } from "../../shared/contracts.js";
 import { writeJsonAtomicSync } from "./fs-atomic.js";
 
 const VALID_APP_ICONS = new Set<string>(APP_ICON_PRESETS);
-const VALID_MENU_BAR_STYLES = new Set<string>(MENU_BAR_ICON_STYLES);
+const VALID_MENU_BAR_ICONS = new Set<string>(MENU_BAR_ICON_PRESETS);
 
 export function normalizeAppIcon(value: unknown): AppIconPreset {
   if (typeof value !== "string") return DEFAULT_APP_ICON;
@@ -22,12 +22,10 @@ export function normalizeAppIcon(value: unknown): AppIconPreset {
   return VALID_APP_ICONS.has(trimmed) ? (trimmed as AppIconPreset) : DEFAULT_APP_ICON;
 }
 
-export function normalizeMenuBarIconStyle(value: unknown): MenuBarIconStyle {
-  if (typeof value !== "string") return DEFAULT_MENU_BAR_ICON_STYLE;
+export function normalizeMenuBarIcon(value: unknown): MenuBarIconPreset {
+  if (typeof value !== "string") return DEFAULT_MENU_BAR_ICON;
   const trimmed = value.trim().toLowerCase();
-  return VALID_MENU_BAR_STYLES.has(trimmed)
-    ? (trimmed as MenuBarIconStyle)
-    : DEFAULT_MENU_BAR_ICON_STYLE;
+  return VALID_MENU_BAR_ICONS.has(trimmed) ? (trimmed as MenuBarIconPreset) : DEFAULT_MENU_BAR_ICON;
 }
 
 export function resolveDockIconFilename(icon: AppIconPreset): string {
@@ -43,15 +41,32 @@ export function resolveDockIconFilename(icon: AppIconPreset): string {
   }
 }
 
+export function resolveEffectiveMenuBarIcon(
+  icon: AppIconPreset,
+  menuBarIcon: MenuBarIconPreset = DEFAULT_MENU_BAR_ICON,
+): AppIconPreset {
+  if (menuBarIcon === "obsidian") return "obsidian";
+  if (menuBarIcon === "otter") return "otter-white";
+  return icon;
+}
+
+export function isMacOsTemplateMenuBarIcon(
+  icon: AppIconPreset,
+  menuBarIcon: MenuBarIconPreset = DEFAULT_MENU_BAR_ICON,
+): boolean {
+  return resolveEffectiveMenuBarIcon(icon, menuBarIcon) === "obsidian";
+}
+
 export function resolveTrayIconFilename(
   icon: AppIconPreset,
   isMac: boolean,
-  menuBarStyle: MenuBarIconStyle = DEFAULT_MENU_BAR_ICON_STYLE,
+  menuBarIcon: MenuBarIconPreset = DEFAULT_MENU_BAR_ICON,
 ): string {
-  if (isMac && menuBarStyle !== "color") {
-    return icon === "obsidian" ? "tray-macos.png" : "tray-macos-otter.png";
+  const effective = resolveEffectiveMenuBarIcon(icon, menuBarIcon);
+  if (isMac && effective === "obsidian") {
+    return "tray-macos.png";
   }
-  switch (icon) {
+  switch (effective) {
     case "otter-white":
       return "tray-otter-white.png";
     case "otter-wave":
@@ -66,26 +81,26 @@ export function resolveTrayIconFilename(
 export function persistAppIcon(
   dataDir: string,
   icon: AppIconPreset,
-  menuBarStyle: MenuBarIconStyle = DEFAULT_MENU_BAR_ICON_STYLE,
+  menuBarIcon: MenuBarIconPreset = DEFAULT_MENU_BAR_ICON,
 ): string {
   const filePath = path.join(dataDir, SHELL_APP_ICON_FILE);
-  writeJsonAtomicSync(filePath, { icon, menuBarStyle }, 0o600);
+  writeJsonAtomicSync(filePath, { icon, menuBarIcon }, 0o600);
   return filePath;
 }
 
 export class AppIconController {
   private icon: AppIconPreset;
-  private menuBarStyle: MenuBarIconStyle;
+  private menuBarIcon: MenuBarIconPreset;
   private revision = 0;
-  private lastPersisted: { icon: AppIconPreset; menuBarStyle: MenuBarIconStyle } | null;
+  private lastPersisted: { icon: AppIconPreset; menuBarIcon: MenuBarIconPreset } | null;
 
   private constructor(
     icon: AppIconPreset,
-    menuBarStyle: MenuBarIconStyle,
-    persisted: { icon: AppIconPreset; menuBarStyle: MenuBarIconStyle } | null,
+    menuBarIcon: MenuBarIconPreset,
+    persisted: { icon: AppIconPreset; menuBarIcon: MenuBarIconPreset } | null,
   ) {
     this.icon = icon;
-    this.menuBarStyle = menuBarStyle;
+    this.menuBarIcon = menuBarIcon;
     this.lastPersisted = persisted;
   }
 
@@ -94,26 +109,26 @@ export class AppIconController {
     try {
       const raw = JSON.parse(fs.readFileSync(filePath, "utf8")) as {
         icon?: unknown;
-        menuBarStyle?: unknown;
+        menuBarIcon?: unknown;
       };
-      if (typeof raw?.icon === "string" || typeof raw?.menuBarStyle === "string") {
+      if (typeof raw?.icon === "string" || typeof raw?.menuBarIcon === "string") {
         const icon = normalizeAppIcon(raw.icon);
-        const menuBarStyle = normalizeMenuBarIconStyle(raw.menuBarStyle);
-        return new AppIconController(icon, menuBarStyle, { icon, menuBarStyle });
+        const menuBarIcon = normalizeMenuBarIcon(raw.menuBarIcon);
+        return new AppIconController(icon, menuBarIcon, { icon, menuBarIcon });
       }
     } catch {
       // ignore missing or corrupt file
     }
-    return new AppIconController(DEFAULT_APP_ICON, DEFAULT_MENU_BAR_ICON_STYLE, {
+    return new AppIconController(DEFAULT_APP_ICON, DEFAULT_MENU_BAR_ICON, {
       icon: DEFAULT_APP_ICON,
-      menuBarStyle: DEFAULT_MENU_BAR_ICON_STYLE,
+      menuBarIcon: DEFAULT_MENU_BAR_ICON,
     });
   }
 
   getState(): AppIconStatePayload {
     return {
       icon: this.icon,
-      menuBarStyle: this.menuBarStyle,
+      menuBarIcon: this.menuBarIcon,
       revision: this.revision,
     };
   }
@@ -122,21 +137,21 @@ export class AppIconController {
     return this.icon;
   }
 
-  getMenuBarStyle(): MenuBarIconStyle {
-    return this.menuBarStyle;
+  getMenuBarIcon(): MenuBarIconPreset {
+    return this.menuBarIcon;
   }
 
   commit(
     icon: AppIconPreset,
-    menuBarStyle: MenuBarIconStyle = this.menuBarStyle,
+    menuBarIcon: MenuBarIconPreset = this.menuBarIcon,
   ): { state: AppIconStatePayload; changed: boolean } {
     const nextIcon = normalizeAppIcon(icon);
-    const nextStyle = normalizeMenuBarIconStyle(menuBarStyle);
-    if (nextIcon === this.icon && nextStyle === this.menuBarStyle) {
+    const nextMenuBarIcon = normalizeMenuBarIcon(menuBarIcon);
+    if (nextIcon === this.icon && nextMenuBarIcon === this.menuBarIcon) {
       return { state: this.getState(), changed: false };
     }
     this.icon = nextIcon;
-    this.menuBarStyle = nextStyle;
+    this.menuBarIcon = nextMenuBarIcon;
     this.revision += 1;
     return { state: this.getState(), changed: true };
   }
@@ -144,13 +159,13 @@ export class AppIconController {
   persistIfChanged(dataDir: string): void {
     if (
       this.lastPersisted?.icon === this.icon &&
-      this.lastPersisted?.menuBarStyle === this.menuBarStyle
+      this.lastPersisted?.menuBarIcon === this.menuBarIcon
     ) {
       return;
     }
     try {
-      persistAppIcon(dataDir, this.icon, this.menuBarStyle);
-      this.lastPersisted = { icon: this.icon, menuBarStyle: this.menuBarStyle };
+      persistAppIcon(dataDir, this.icon, this.menuBarIcon);
+      this.lastPersisted = { icon: this.icon, menuBarIcon: this.menuBarIcon };
     } catch (error) {
       console.error("CodexHost: could not save desktop shell app icon setting:", error);
     }

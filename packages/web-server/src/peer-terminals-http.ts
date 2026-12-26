@@ -57,7 +57,9 @@ export function upgradePeerTerminalsMux(
   head: Buffer,
   upgradeCredential: unknown,
   wss: WebSocketServer,
-  deps: Pick<PeerTerminalsDeps, "dsh" | "resolveTerminalWorkspaceRoot">,
+  deps: Pick<PeerTerminalsDeps, "dsh" | "resolveTerminalWorkspaceRoot"> & {
+    onUpgrade: (ws: WebSocket) => void;
+  },
 ): void {
   if (upgradeCredential === undefined) {
     socket.write("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
@@ -70,13 +72,14 @@ export function upgradePeerTerminalsMux(
     return;
   }
   const dsh = deps.dsh;
-  wss.handleUpgrade(request, socket, head, (ws) =>
+  wss.handleUpgrade(request, socket, head, (ws) => {
+    deps.onUpgrade(ws);
     attachPeerTerminalsMux(ws, {
       enabled: true,
       dsh,
       resolveTerminalWorkspaceRoot: deps.resolveTerminalWorkspaceRoot,
-    }),
-  );
+    });
+  });
 }
 
 export const PEER_TERMINAL_RPC_METHODS = new Set<string>([

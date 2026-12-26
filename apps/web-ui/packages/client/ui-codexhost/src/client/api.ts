@@ -86,6 +86,7 @@ import type {
   VoiceConfigUpdateParams,
   VoiceStatusResult,
   VoiceTranscribeResult,
+  WebAccessRouteKind,
   WebAccessState,
   WebBackgroundState,
   WebFileDiff,
@@ -863,6 +864,8 @@ export const accessTokenApi = {
   serve: async (enabled: boolean): Promise<{ state: WebTailscaleState; error?: string }> =>
     call<{ state: WebTailscaleState; error?: string }>("codexhost/tailscaleServeSet", { enabled }),
   get: async (): Promise<WebAccessState> => call<WebAccessState>("codexhost/accessTokenGet", {}),
+  activeRoutes: (signal: AbortSignal) =>
+    call<WebAccessRouteKind[]>("codexhost/accessRoutesGet", {}, { signal }),
   regenerate: async (): Promise<WebAccessState> => {
     const next = await call<WebAccessState>("codexhost/accessTokenRegenerate", {});
     const relayV2 = getRelayV2Global();

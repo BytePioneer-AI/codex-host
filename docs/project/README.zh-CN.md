@@ -463,17 +463,26 @@ CodexHost 基于 LGPL-3.0 完全免费开源，不绑定账号也不转卖额度
 
 <table align="center">
   <tr>
-    <td>
-      <strong>交流社区</strong><br />
-      <sub>加入 <strong>Telegram 群</strong>：<a href="https://t.me/codexhost_ai">t.me/codexhost_ai</a>；或扫码加入微信交流群（如二维码过期或群满，也可添加个人微信 <code>a28417416</code>，备注「CodexHost」拉群），也可直接提 <a href="https://github.com/BytePioneer-AI/codex-host/issues">GitHub Issue</a>：</sub>
+    <td valign="top">
+      <h3>Telegram 交流群</h3>
+      <p>
+        <a href="https://t.me/codexhost_ai">
+          <img height="32" alt="加入 Telegram 群 @codexhost_ai" src="https://img.shields.io/badge/Join%20Telegram-%40codexhost__ai-26A5E4?style=for-the-badge&logo=telegram&logoColor=white" />
+        </a>
+      </p>
+      <p>
+        点击加入 <a href="https://t.me/codexhost_ai"><strong>t.me/codexhost_ai</strong></a>，实时交流使用技巧与版本动态：
+      </p>
       <ul>
-        <li><sub>安装配置、远程连机与多 Agent 使用交流</sub></li>
-        <li><sub>新 Agent 适配需求、功能建议与开发讨论</sub></li>
-        <li><sub>Bug 反馈建议直接提交 <strong>GitHub Issue</strong></sub></li>
+        <li>安装配置、远程连机与多 Agent 使用交流</li>
+        <li>新 Agent 适配需求、功能建议与开发讨论</li>
+        <li>Bug 反馈建议直接提交 <a href="https://github.com/BytePioneer-AI/codex-host/issues"><strong>GitHub Issue</strong></a></li>
       </ul>
     </td>
-    <td align="center">
-      <img width="240" alt="微信交流群二维码" src="../imgs/wechat-group-qrcode.jpg" />
+    <td align="center" width="280">
+      <strong>微信交流群</strong><br /><br />
+      <img width="240" alt="微信交流群二维码" src="../imgs/wechat-group-qrcode.jpg" /><br />
+      <sub>扫码加入微信交流群；如二维码过期或群满，可添加个人微信 <code>a28417416</code>（备注「CodexHost」）拉群。</sub>
     </td>
   </tr>
 </table>

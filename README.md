@@ -459,13 +459,31 @@ Desktop apps for macOS, Windows, and Linux; responsive Web UI; plus native iOS (
 
 ## Community & 微信交流群
 
-- **Telegram**: Join our Telegram group at [@codexhost_ai](https://t.me/codexhost_ai) for live discussion, tips, and updates.
-- **微信交流群**：扫码加入微信交流群；如二维码过期或群满，也可添加个人微信 `a28417416`（备注「CodexHost」）拉你进群。
-- **GitHub**: Report bugs or request new agent adapters via [Issues](https://github.com/BytePioneer-AI/codex-host/issues), and share workflows or ideas in [Discussions](https://github.com/BytePioneer-AI/codex-host/discussions).
-
-<p align="center">
-  <img width="280" alt="WeChat Group QR Code" src="docs/imgs/wechat-group-qrcode.jpg" />
-</p>
+<table align="center">
+  <tr>
+    <td valign="top">
+      <h3>Telegram</h3>
+      <p>
+        <a href="https://t.me/codexhost_ai">
+          <img height="32" alt="Join Telegram @codexhost_ai" src="https://img.shields.io/badge/Join%20Telegram-%40codexhost__ai-26A5E4?style=for-the-badge&logo=telegram&logoColor=white" />
+        </a>
+      </p>
+      <p>
+        Join <a href="https://t.me/codexhost_ai"><strong>t.me/codexhost_ai</strong></a> for live discussion, setup tips, and release updates.
+      </p>
+      <h3>GitHub</h3>
+      <ul>
+        <li>Report bugs or request new agent adapters via <a href="https://github.com/BytePioneer-AI/codex-host/issues"><strong>Issues</strong></a></li>
+        <li>Share workflows and ideas in <a href="https://github.com/BytePioneer-AI/codex-host/discussions"><strong>Discussions</strong></a></li>
+      </ul>
+    </td>
+    <td align="center" width="280">
+      <strong>微信交流群</strong><br /><br />
+      <img width="240" alt="WeChat Group QR Code" src="docs/imgs/wechat-group-qrcode.jpg" /><br />
+      <sub>扫码加入微信交流群；如二维码过期或群满，可添加个人微信 <code>a28417416</code>（备注「CodexHost」）拉你进群。</sub>
+    </td>
+  </tr>
+</table>
 
 <details>
 <summary><b>Build from Source &amp; Development</b></summary>

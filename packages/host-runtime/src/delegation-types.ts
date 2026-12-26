@@ -7,6 +7,7 @@ import type {
   SidebarBrowserControlApi,
   SidebarBrowserThreadMetadata,
 } from "./sidebar-browser-bridge-client.js";
+import type { UiCardsCliApi } from "./ui-cards-control-routes.js";
 import type { JsonObject, JsonValue, RoutedHarnessId } from "@codexhost/protocol-core";
 import type {
   HarnessAccountInspectResult,
@@ -589,6 +590,7 @@ export interface DelegationControlApi {
   groups?: GroupCliApi | undefined;
   schedules?: ScheduleCliApi | undefined;
   sidebarBrowser?: SidebarBrowserControlApi | undefined;
+  uiCards?: UiCardsCliApi | undefined;
   listHosts?(): Promise<PeerDelegationHostsResult>;
   listHarnesses(input?: HarnessListInput): Promise<HarnessListResult>;
   inspect(input: HarnessInspectInput): Promise<HarnessInspectResult>;

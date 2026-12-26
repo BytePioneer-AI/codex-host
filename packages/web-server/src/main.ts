@@ -13,6 +13,7 @@ import { randomUUID } from "node:crypto";
 import { requestRemoteSession } from "@codexhost/desktop-control";
 import { PeerHostManager, createCompositeRemoteCall } from "./peer-host-manager.ts";
 import { createWebSchedules } from "./schedules.ts";
+import { createWebUiCards } from "./ui-cards-rpc.ts";
 import { loadOrCreatePeerNodeId, PeerHostStore } from "./peer-host-store.ts";
 import { resolveServerVersion } from "./peer-manifest.ts";
 import { matchesImageETag } from "./peer-image-http.ts";
@@ -49,7 +50,11 @@ import { compressResponse } from "./compression.ts";
 import { IMMUTABLE_CACHE, sendAsset as send, sendShellIndex } from "./static-response.ts";
 
 import { registerAccessTokenRpc } from "./access-token-rpc.ts";
-import { createWebAccountServices, registerAccountAndSyncRpc } from "./account-rpc.ts";
+import {
+  createPeerPairingBridgeOptions,
+  createWebAccountServices,
+  registerAccountAndSyncRpc,
+} from "./account-rpc.ts";
 import {
   autostartState,
   registerBackgroundControls,
@@ -140,7 +145,7 @@ import { WebHarnessPreferences } from "./harness-preferences.ts";
 import { createChHostClient } from "./ch-host-client.ts";
 import { RemoteSessions } from "./remote-sessions.ts";
 import { DesktopSshFiles } from "./desktop-ssh-files.ts";
-import { isLocalOwnerRequest, serveChClientGateway } from "./ch-client-gateway.ts";
+import { tryServeChGatewayOrUiCardAsset } from "./ch-client-gateway.ts";
 import { DshWebServices, type WebPluginRuntime } from "./dsh-web-services.ts";
 import { createOfficeEngine } from "./office-engine.ts";
 import { harnessIconStyles } from "./harness-icon-styles.ts";
@@ -750,10 +755,17 @@ const peerLatestRelease = new PeerLatestReleaseCache({
   },
 });
 const defaultLocalComputerName = resolveDefaultLocalComputerName();
+const relayRef: { current?: RemoteRelay } = {};
 const localComputerNameStore: LocalComputerNameStore = {
   get: () => resolveLocalComputerNameState(readLocalComputerName(data), defaultLocalComputerName),
-  set: (name) =>
-    resolveLocalComputerNameState(saveLocalComputerName(data, name), defaultLocalComputerName),
+  set: (name) => {
+    const next = resolveLocalComputerNameState(
+      saveLocalComputerName(data, name),
+      defaultLocalComputerName,
+    );
+    accountServices?.devicePairing?.notifyLocalStateChanged();
+    return next;
+  },
 };
 const resolveSelfShare: ResolvePeerSelfShare = async (preferredOrigin) => {
   if (!accessTokens) return { error: "Remote access tokens are disabled on this Host" };
@@ -969,6 +981,8 @@ remoteSessions.setHiddenGroupVisibilityProvider(() => groups.sidebarVisibility()
 groups.register(rpc);
 const schedules = createWebSchedules(chHost, events, peerManager);
 schedules.register(rpc);
+const uiCards = createWebUiCards(chHost, events, peerManager);
+uiCards.register(rpc);
 displaySettings.register(rpc);
 settings.register(rpc);
 notifications.register(rpc);
@@ -1266,18 +1280,15 @@ const server = createWebServer((request, response) => {
       });
       return;
     }
-    if (pathname.startsWith("/api/ch/v1/")) {
-      if (!trust.sameOrigin(request)) {
-        response
-          .writeHead(403, { "content-type": "text/plain" })
-          .end("cross-origin request rejected");
-        return;
-      }
-      await serveChClientGateway(chHost, request, response, {
-        authenticated: requestAuth !== undefined,
+    if (
+      await tryServeChGatewayOrUiCardAsset(pathname, chHost, request, response, {
+        trust,
+        hasAuth: auth !== undefined,
+        requestAuth,
         safeMode: values["safe-mode"],
-        localOwner: isLocalOwnerRequest(request, trust, auth !== undefined, requestAuth),
-      });
+        resolvePeerHost: (hostId) => peerManager.peerHost(hostId),
+      })
+    ) {
       return;
     }
     if (request.method === "POST" && pathname.startsWith("/api/")) {
@@ -1591,36 +1602,13 @@ const accountServices = createWebAccountServices({
     platform: process.platform,
     appVersion: SERVER_VERSION,
     getRelayHostId: () => (cachedRelayHostId ??= relayIdentity(data).id),
+    getPrimaryRelayUrl: () =>
+      relayRef.current?.state.status === "connected" && relayRef.current.state.protocol === "v2"
+        ? relayRef.current.state.relayUrl
+        : undefined,
+    onRelayProfileUpdated: (profile) => relayRef.current?.updateAccountProfile(profile),
     resolveSelfShare: () => resolveSelfShare(),
-    introducePeer: (input, options) =>
-      peerManager.introducePeer(input, undefined, undefined, options),
-    listPairedPeers: () =>
-      peerManager.allPeerClients().map((client) => ({
-        peerId: client.record.peerId,
-        nodeId: client.manifest?.nodeId ?? client.record.nodeId,
-        online: client.record.enabled ? client.isHttpReady : false,
-        enabled: client.record.enabled,
-      })),
-    removePairedPeerByNodeId: (nodeId) => {
-      for (const c of peerManager.allPeerClients())
-        if ((c.manifest?.nodeId ?? c.record.nodeId) === nodeId) peerManager.remove(c.record.peerId);
-    },
-    onDevicesObserved: (devices) => peerManager.syncObservedDeviceNames(devices),
-    onAfterBidirectionalFinalize: (targetDeviceId) => {
-      const timer = setTimeout(() => {
-        const hostId = peerManager.hostIdForNodeId(targetDeviceId);
-        const client = hostId ? peerManager.client(hostId) : undefined;
-        if (!client || !client.record.enabled) return;
-        void client.probe().then(
-          () => {
-            events.emit(REMOTE_PEERS_CHANGED_EVENT);
-            peerManager.onChange?.(hostId);
-          },
-          () => undefined,
-        );
-      }, 2_000);
-      timer.unref();
-    },
+    ...createPeerPairingBridgeOptions(peerManager, events, REMOTE_PEERS_CHANGED_EVENT),
   },
 });
 registerAccountAndSyncRpc(rpc, accountServices);
@@ -1630,10 +1618,13 @@ const relay = new RemoteRelay(data, accessTokens !== undefined, server, trust, u
   peerId: localPeerNodeId,
   accessTokens,
   getRelayToken: () => accountServices.accountClient.currentRelayToken(),
+  accountPresence: accountServices.devicePairing?.relayPresenceHooks(),
   onStateChanged: () => {
     events.emit(WEB_RELAY_STATE_CHANGED_EVENT);
+    accountServices.devicePairing?.notifyLocalStateChanged();
   },
 });
+relayRef.current = relay;
 accountServices.accountClient.onRelayTokenChange((token) => relay.refreshRelayAuth(token));
 accountServices.accountClient.start();
 registerRelayRpc(rpc, accessTokens, relay);
@@ -1806,6 +1797,7 @@ function shutdown(exitCode = 0): Promise<void> {
       roles.close();
       groups.close();
       schedules.close();
+      uiCards.close();
       displaySettings.close();
     } catch (error) {
       console.error("[web] shutdown failed", error);

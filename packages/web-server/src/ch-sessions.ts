@@ -4071,6 +4071,11 @@ export class ChSessions {
           (request.expectedTurnId !== undefined && request.expectedTurnId !== activeTurnId)
         )
           throw new RpcError("remote/turn-changed", "The selected Turn has ended or changed.");
+        if (view.log.projections.compacting === true)
+          throw new RpcError(
+            "session/busy",
+            "Wait for context compaction to finish before steering.",
+          );
         if (
           existingOwner.owner === "external" &&
           view.thread[THREAD_STEER_STRICT_TARGET_FIELD] !== true

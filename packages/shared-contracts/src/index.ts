@@ -191,6 +191,7 @@ export {
 export * from "./group-chat.js";
 export * from "./schedules-pure.js";
 export * from "./schedules.js";
+export * from "./ui-cards.js";
 export * from "./web.js";
 export * from "./web-git.js";
 export * from "./workspace-content-search.js";

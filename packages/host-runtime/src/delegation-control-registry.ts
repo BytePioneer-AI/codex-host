@@ -630,6 +630,13 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
     };
   }
 
+  get uiCards() {
+    return (
+      this.#harnessCatalog?.uiCards ??
+      [...this.#registrations].find((registration) => registration.uiCards)?.uiCards
+    );
+  }
+
   get size(): number {
     return this.#registrations.size;
   }

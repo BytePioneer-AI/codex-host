@@ -398,10 +398,249 @@ describe("AccountPairClient login, 401 refresh, device classification, and 1-cli
       {
         accessToken: "t1",
         refreshToken: "r1",
+        relayToken: "rt1",
         user: { id: "u1", displayName: "Bob", avatarUrl: "javascript:alert(1)" },
       },
       storage,
     );
     assert.equal(savedSess.user.avatarUrl, null);
+    assert.equal(savedSess.relayToken, "rt1");
+    assert.equal(loadAccountSession(storage).relayToken, "rt1");
+  });
+
+  it("merges real-time Relay v2 online hosts and completes 1-RTT E2EE pairing with zero account-worker pairing calls", async () => {
+    const storage = createMemoryStorage();
+    const desktopKeys = await generateEphemeralPairKeyPair();
+    saveAccountSession(
+      {
+        accessToken: "acc_live",
+        refreshToken: "ref_live",
+        relayToken: "relay_jwt_valid",
+        user: { id: "usr_live", displayName: "Dana", tier: "pro" },
+      },
+      storage,
+    );
+
+    const seenUrls = [];
+    const mockFetch = async (url, init = {}) => {
+      const parsed = new URL(url);
+      seenUrls.push(`${parsed.origin}${parsed.pathname}`);
+      const headers = new Headers(init.headers || {});
+      const body = init.body ? JSON.parse(init.body) : null;
+
+      if (parsed.origin === "https://account.chost.dev" && parsed.pathname === "/v1/devices") {
+        // Directory shows the host as stale/offline (no periodic heartbeat)
+        return new Response(
+          JSON.stringify({
+            serverTime: 1_766_700_000_000,
+            devices: [
+              {
+                deviceId: "desk_mac_live",
+                name: "Old Name",
+                platform: "darwin",
+                relayHostId: "abcdefghijklmnopqrstuvwx23",
+                shareable: true,
+                shareFingerprint: "old_fp",
+                reachability: "global",
+                online: false,
+                lastSeenAt: 1_766_600_000_000,
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+
+      if (parsed.origin === "https://ws.chost.dev" && parsed.pathname === "/v2/account/hosts") {
+        assert.equal(headers.get("authorization"), "Bearer relay_jwt_valid");
+        return new Response(
+          JSON.stringify({
+            hosts: [
+              {
+                hostId: "abcdefghijklmnopqrstuvwx23",
+                deviceId: "desk_mac_live",
+                name: "Studio Mac",
+                platform: "darwin",
+                appVersion: "0.58.0",
+                primaryRelayUrl: "https://ws.chost.dev",
+                shareFingerprint: "live_fp_12345678",
+                shareable: true,
+                supportsAccountPair: true,
+                online: true,
+                connectedAt: 1_766_699_999_000,
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+
+      if (
+        parsed.origin === "https://ws.chost.dev" &&
+        parsed.pathname === "/v2/account/pair/abcdefghijklmnopqrstuvwx23"
+      ) {
+        assert.equal(headers.get("authorization"), "Bearer relay_jwt_valid");
+        const derived = await derivePairSessionKeys({
+          ownPrivateKey: desktopKeys.privateKey,
+          peerPublicKeyBase64Url: body.fromPublicKey,
+          requestId: body.requestId,
+          fromDeviceId: body.fromDeviceId,
+          toDeviceId: "desk_mac_live",
+        });
+        const ct = await encryptPeerShareEnvelope(
+          derived.keyBtoA,
+          {
+            v: 1,
+            origin: "https://app.chost.dev",
+            token: "relay_1rtt_secret_token_abc",
+            name: "Studio Mac",
+            relayV2: {
+              relayUrl: "https://ws.chost.dev",
+              hostId: "abcdefghijklmnopqrstuvwx23",
+              trustDomain: "official",
+            },
+          },
+          {
+            requestId: body.requestId,
+            fromDeviceId: body.fromDeviceId,
+            toDeviceId: "desk_mac_live",
+            direction: "b2a",
+          },
+        );
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            toDeviceId: "desk_mac_live",
+            toPublicKey: desktopKeys.publicKeyBase64Url,
+            bToACiphertext: ct,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+
+      throw new Error(`Unexpected request: ${url}`);
+    };
+
+    const client = new AccountPairClient({
+      baseUrl: "https://account.chost.dev",
+      relayBaseUrl: "https://ws.chost.dev",
+      fetchImpl: mockFetch,
+      storage,
+    });
+
+    const list = await client.listDevices();
+    assert.equal(list.devices.length, 1);
+    assert.equal(list.devices[0].online, true);
+    assert.equal(list.devices[0].name, "Studio Mac");
+    assert.equal(list.devices[0].shareFingerprint, "live_fp_12345678");
+    assert.equal(list.devices[0].supportsAccountPair, true);
+
+    const paired = await client.pairAndGetRelayProfile(list.devices[0]);
+    assert.equal(paired.payload.token, "relay_1rtt_secret_token_abc");
+    assert.equal(seenUrls.filter((u) => u.includes("/v1/devices/pair-requests")).length, 0);
+  });
+
+  it("rejects insecure HTTP relay URLs, auto-fetches missing relayToken, propagates AbortError, and isolates ensureRelayToken by session epoch", async () => {
+    const storage = createMemoryStorage();
+    saveAccountSession(
+      {
+        accessToken: "acc_legacy",
+        refreshToken: "ref_legacy",
+        user: { id: "usr_legacy", displayName: "Legacy" },
+      },
+      storage,
+    );
+
+    const calledUrls = [];
+    let releaseRelayToken;
+    const mockFetch = async (url, init = {}) => {
+      calledUrls.push(String(url));
+      const parsed = new URL(url);
+      if (parsed.pathname === "/v1/relay-token") {
+        if (init.signal?.aborted) {
+          const err = new Error("Aborted");
+          err.name = "AbortError";
+          throw err;
+        }
+        return await new Promise((resolve, reject) => {
+          const onAbort = () => {
+            const err = new Error("Aborted");
+            err.name = "AbortError";
+            reject(err);
+          };
+          init.signal?.addEventListener?.("abort", onAbort, { once: true });
+          releaseRelayToken = (token) => {
+            init.signal?.removeEventListener?.("abort", onAbort);
+            resolve(
+              new Response(JSON.stringify({ relayToken: token }), {
+                status: 200,
+                headers: { "content-type": "application/json" },
+              }),
+            );
+          };
+        });
+      }
+      if (parsed.origin === "https://ws.chost.dev" && parsed.pathname === "/v2/account/hosts") {
+        assert.equal(new Headers(init.headers).get("authorization"), "Bearer fetched_relay_jwt");
+        return new Response(JSON.stringify({ hosts: [] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    };
+
+    const client = new AccountPairClient({
+      baseUrl: "https://account.chost.dev",
+      relayBaseUrl: "https://ws.chost.dev",
+      fetchImpl: mockFetch,
+      storage,
+    });
+
+    // Insecure HTTP relay URLs must be rejected before fetching a token or hitting the network.
+    assert.equal(
+      await client._fetchRelayJson("http://relay.example.com", "/v2/account/hosts"),
+      null,
+    );
+    assert.equal(
+      await client._fetchRelayJson("http://192.168.1.10:3085", "/v2/account/hosts"),
+      null,
+    );
+    assert.equal(calledUrls.length, 0);
+
+    // Missing relayToken on legacy session is auto-fetched once and used for HTTPS relay call.
+    const hostsPromise = client._fetchRelayJson("https://ws.chost.dev", "/v2/account/hosts");
+    await new Promise((r) => setTimeout(r, 10));
+    releaseRelayToken("fetched_relay_jwt");
+    const hostsRes = await hostsPromise;
+    assert.equal(hostsRes.ok, true);
+    assert.equal(client.getSession().relayToken, "fetched_relay_jwt");
+
+    // External AbortError must propagate from ensureRelayToken instead of being swallowed.
+    const ac = new AbortController();
+    ac.abort();
+    await assert.rejects(
+      () => client.ensureRelayToken({ forceRefresh: true, signal: ac.signal }),
+      (err) => err?.name === "AbortError",
+    );
+
+    // Logout while ensureRelayToken is in flight must not write back stale token or share promise across epoch.
+    const stalePromise = client.ensureRelayToken({ forceRefresh: true });
+    await new Promise((r) => setTimeout(r, 10));
+    const releaseStale = releaseRelayToken;
+    await client.logout();
+    saveAccountSession(
+      {
+        accessToken: "acc_new",
+        refreshToken: "ref_new",
+        user: { id: "usr_new", displayName: "New User" },
+      },
+      storage,
+    );
+    // Simulate new login bumping session epoch via internal load/save path by calling pollDeviceLoginOnce?
+    // Even without a new login call, logout already bumped _sessionEpoch.
+    releaseStale("stale_relay_jwt");
+    assert.equal(await stalePromise, null);
+    assert.equal(client.getSession().relayToken, undefined);
   });
 });

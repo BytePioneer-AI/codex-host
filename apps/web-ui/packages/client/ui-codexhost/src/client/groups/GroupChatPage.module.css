@@ -909,7 +909,7 @@
   color: var(--dsw-alias-label-primary);
   font-size: 12px;
   font-weight: 500;
-  cursor: pointer;
+  cursor: grab;
   touch-action: manipulation;
   -webkit-tap-highlight-color: transparent;
 }
@@ -2031,6 +2031,17 @@
 
 .agentBody :last-child {
   margin-bottom: 0;
+}
+
+.groupUiCard {
+  width: 100%;
+  min-width: 0;
+}
+
+.groupUiCardSpaced {
+  width: 100%;
+  min-width: 0;
+  margin-top: 8px;
 }
 
 .agentFooter {
@@ -3810,6 +3821,10 @@
 
 /* ==================== Mobile Plan B Header (<= 720px) ==================== */
 
+.pageMain:has(> .headerMobilePlanB) {
+  --csp-top: 90px;
+}
+
 .headerMobilePlanB {
   gap: 4px;
   padding: calc(7px + env(safe-area-inset-top)) 10px 7px 8px;
@@ -4075,7 +4090,7 @@
   font-weight: 500;
   line-height: 1;
   white-space: nowrap;
-  cursor: pointer;
+  cursor: grab;
   touch-action: manipulation;
   -webkit-app-region: no-drag;
   -webkit-tap-highlight-color: transparent;

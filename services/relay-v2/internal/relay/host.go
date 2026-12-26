@@ -18,17 +18,19 @@ import (
 const refreshAuthMaxPerSecond = 4
 
 type hostSession struct {
-	hostID     string
-	publicKey  ed25519.PublicKey
-	appVersion string
-	region     string
-	conn       *wsConn
-	standby    []*standbySlot
-	done       chan struct{}
-	closeDone  sync.Once
+	hostID      string
+	publicKey   ed25519.PublicKey
+	appVersion  string
+	region      string
+	connectedAt time.Time
+	conn        *wsConn
+	standby     []*standbySlot
+	done        chan struct{}
+	closeDone   sync.Once
 
 	nowFn       func() time.Time
 	accountAuth *atomic.Pointer[AccountClaims]
+	profile     atomic.Pointer[HostAccountProfile]
 
 	// Owned exclusively by handleHost's control read loop.
 	refreshWindowStart time.Time
@@ -189,14 +191,27 @@ func (s *Server) handleHost(w http.ResponseWriter, r *http.Request) {
 		nowFn = s.accountVerifier.nowFn
 	}
 	session := &hostSession{
-		hostID:     reg.HostID,
-		publicKey:  ed25519.PublicKey(append([]byte(nil), pubKey...)),
-		appVersion: reg.AppVersion,
-		region:     reg.Region,
-		conn:       conn,
-		done:       make(chan struct{}),
-		nowFn:      nowFn,
+		hostID:      reg.HostID,
+		publicKey:   ed25519.PublicKey(append([]byte(nil), pubKey...)),
+		appVersion:  reg.AppVersion,
+		region:      reg.Region,
+		connectedAt: time.Now(),
+		conn:        conn,
+		done:        make(chan struct{}),
+		nowFn:       nowFn,
 	}
+	if nowFn != nil {
+		session.connectedAt = nowFn()
+	}
+	session.setProfile(HostAccountProfile{
+		DeviceID:         reg.DeviceID,
+		Name:             reg.Name,
+		Platform:         reg.Platform,
+		PrimaryRelayURL:  reg.PrimaryRelayURL,
+		ShareFingerprint: reg.ShareFingerprint,
+		Shareable:        reg.Shareable,
+		SupportsPair:     reg.SupportsAccountPair,
+	})
 	var initialClaims *AccountClaims
 	if claims, ok := s.verifyHostRelayToken(reg.RelayToken); ok {
 		cp := claims
@@ -234,6 +249,9 @@ func (s *Server) handleHost(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 
 	statsSID := s.stats.OnHostOnline(session.hostID, session.appVersion, replaced != nil, onlineCount)
+	if initialClaims != nil && initialClaims.UserID != "" {
+		s.notifyAccountHostsChanged(initialClaims.UserID, session.hostID)
+	}
 
 	if replaced != nil {
 		replaced.conn.CloseWithCode(CloseReplaced, "replaced")
@@ -245,17 +263,34 @@ func (s *Server) handleHost(w http.ResponseWriter, r *http.Request) {
 	defer func() {
 		session.markDone()
 		var orphaned []*pendingPair
+		var orphanedAccountPairs []*pendingAccountPair
+		var orphanedAccountFinalizes []*pendingAccountFinalize
 		var orphanedStandby []*standbySlot
 		var remainingHosts int
+		offlineClaims, hadOfflineClaims := session.getAccountAuth()
+		wasCurrentHost := false
 		s.mu.Lock()
 		orphanedStandby = session.standby
 		session.standby = nil
 		if s.hosts[session.hostID] == session {
+			wasCurrentHost = true
 			delete(s.hosts, session.hostID)
 			for token, p := range s.pendingPairs {
 				if p.hostID == session.hostID {
 					delete(s.pendingPairs, token)
 					orphaned = append(orphaned, p)
+				}
+			}
+			for reqID, p := range s.pendingAccountPairs {
+				if p.hostID == session.hostID {
+					delete(s.pendingAccountPairs, reqID)
+					orphanedAccountPairs = append(orphanedAccountPairs, p)
+				}
+			}
+			for reqID, p := range s.pendingAccountFinalizes {
+				if p.hostID == session.hostID {
+					delete(s.pendingAccountFinalizes, reqID)
+					orphanedAccountFinalizes = append(orphanedAccountFinalizes, p)
 				}
 			}
 		}
@@ -265,8 +300,17 @@ func (s *Server) handleHost(w http.ResponseWriter, r *http.Request) {
 		for _, p := range orphaned {
 			p.cancelOffline()
 		}
+		for _, p := range orphanedAccountPairs {
+			p.cancelOffline()
+		}
+		for _, p := range orphanedAccountFinalizes {
+			p.cancelOffline()
+		}
 		for _, slot := range orphanedStandby {
 			slot.conn.CloseWithCode(websocket.CloseGoingAway, "host_offline")
+		}
+		if wasCurrentHost && hadOfflineClaims && offlineClaims.UserID != "" {
+			s.notifyAccountHostsChanged(offlineClaims.UserID, session.hostID)
 		}
 	}()
 
@@ -359,11 +403,29 @@ func (s *Server) verifyHostRelayToken(rawToken string) (AccountClaims, bool) {
 }
 
 func (s *Server) handleHostControlFrame(session *hostSession, payload []byte) {
-	var msg RefreshAuthMessage
-	if err := json.Unmarshal(payload, &msg); err != nil {
+	var envelope struct {
+		Type string `json:"type"`
+	}
+	if err := json.Unmarshal(payload, &envelope); err != nil {
 		return
 	}
-	if msg.Type != "refresh_auth" {
+	switch envelope.Type {
+	case "update_profile":
+		s.handleHostUpdateProfile(session, payload)
+		return
+	case "account_pair_response":
+		s.handleHostAccountPairResponse(session, payload)
+		return
+	case "account_pair_finalize_ack":
+		s.handleHostAccountPairFinalizeAck(session, payload)
+		return
+	case "refresh_auth":
+		// handled below
+	default:
+		return
+	}
+	var msg RefreshAuthMessage
+	if err := json.Unmarshal(payload, &msg); err != nil {
 		return
 	}
 	if !session.allowRefreshAuth(session.now()) {
@@ -390,6 +452,14 @@ func (s *Server) handleHostControlFrame(session *hostSession, payload []byte) {
 		prevClaims.DailyQuotaBytes != nextClaims.DailyQuotaBytes
 	if subjectOrQuotaChanged {
 		s.enforceHostActiveQuotas(session.hostID)
+	}
+	if hadPrev != hasNext || prevClaims.UserID != nextClaims.UserID {
+		if hadPrev && prevClaims.UserID != "" {
+			s.notifyAccountHostsChanged(prevClaims.UserID, session.hostID)
+		}
+		if hasNext && nextClaims.UserID != "" {
+			s.notifyAccountHostsChanged(nextClaims.UserID, session.hostID)
+		}
 	}
 }
 

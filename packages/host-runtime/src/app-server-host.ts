@@ -56,7 +56,6 @@ import { confirmNativeThreadArchived } from "./native-thread-archive-confirm.js"
 import { recoverZeroTurnOfficialHandoffArchive } from "./native-handoff-zero-turn-archive.js";
 import {
   archiveGroupMemberThread,
-  createDelegationGroupHandlers,
   createRemoteGroupMemberHooks,
   discardUnstartedExternalDraft,
 } from "./group-member-archive.js";
@@ -192,16 +191,12 @@ import {
   type RemoteGroupMemberBridge,
 } from "./group-remote-members.js";
 import type { NewGroupThread } from "./group-room-members.js";
-import { handleGroupRoomRequest } from "./group-room-requests.js";
+import * as uiCardsBridge from "./ui-cards-host-bridge.js";
 import type { ScheduleEngine } from "./schedule-engine.js";
 import {
-  createHostScheduleCliApi,
-  createHostScheduleEngine,
-  dispatchProxiedOrLocalControlRequest,
   ensureOfficialThreadSubscribedForSend,
   officialDelegationPermissionSettings,
 } from "./schedule-host-bridge.js";
-import { handleScheduleRequest } from "./schedule-requests.js";
 import { handleSharedHostNotification } from "./shared-host-notifications.js";
 import {
   createCachedMemberHarnessInspector,
@@ -365,7 +360,6 @@ import {
   ownTurns,
   releaseInjectedText,
   isDeferredPendingRecord,
-  withInjectedText,
   withRoleOnlyInjectedText,
   type InjectedTurnText,
 } from "./external-thread-side-chat.js";
@@ -776,6 +770,7 @@ export interface AppServerHostOptions {
   remoteControlGroupRooms?: { locks: Map<string, Promise<unknown>>; primary: boolean };
   /** Shared schedule engine owned by the primary Remote Control Host in the same process. */
   sharedSchedules?: ScheduleEngine;
+  sharedUiCards?: uiCardsBridge.UiCardsService;
   /** Defaults to true. A listener that shares one store across sessions owns closing it. */
   closeMappingStoreOnExit?: boolean;
   /** Optional override for the loopback remote group-member bridge (defaults to auto-discovery). */
@@ -1499,6 +1494,7 @@ export class AppServerHost {
   readonly #schedules: ScheduleEngine;
   readonly #ownsSchedules: boolean;
   readonly #closeSchedules: () => void;
+  readonly #uiCardsHost: uiCardsBridge.HostUiCardsBinding;
   readonly #remoteGroupMembers: RemoteGroupMemberCoordinator;
   readonly #unsubscribeGroupTurns: () => void;
   #unsubscribeRoleLookup?: () => void;
@@ -1630,6 +1626,7 @@ export class AppServerHost {
     this.#externalSteering = new ExternalTurnSteering(options.externalSteerTimeoutMs, {
       sharedHarnessDisabled: (thread) => this.#sharedHarnessDisabled(thread.harnessId),
       hasActiveAdapter: (thread) => this.#externalAdapters.has(thread.harnessId),
+      isManualCompactionTurn: (t, id) => this.#manualCompactionTurns.get(t) === id,
     });
     this.#modelPrices = options.modelPrices ?? new ModelPriceCatalog();
     this.#observedSessionUsage = new ObservedSessionUsage(
@@ -1742,6 +1739,7 @@ export class AppServerHost {
       onNativeTurnStart: () => this.#options.productTelemetry?.recordHarness("codex"),
       onNativeDirectInput: (threadId) => this.#groups.clearStickyReply(threadId),
       onNativeThreadDeleted: (threadId) => this.#forgetDeletedThread(threadId),
+      onNativeThreadArchived: (threadId) => this.#uiCardsHost.expireArchived(threadId),
       ...(this.#options.externalOnly
         ? {
             native: {
@@ -2228,10 +2226,11 @@ export class AppServerHost {
         })
         .catch((error) => this.#diagnose(error));
     };
+    const roomLocks = options.remoteControlGroupRooms?.locks ?? new Map<string, Promise<unknown>>();
     this.#groups = new GroupRoomHost({
       store: this.#repository,
       dataDir: codexhostHome,
-      roomLocks: options.remoteControlGroupRooms?.locks,
+      roomLocks,
       environment: hostEnv,
       allocateDefaultCwd: (prompt) => allocateProjectlessWorkspace(hostEnv, prompt),
       getRole: (slug) => this.#roles.get(slug),
@@ -2297,11 +2296,15 @@ export class AppServerHost {
       },
       diagnose: (error) => this.#diagnose(error),
     });
-    const scheduleBinding = createHostScheduleEngine({
+    const aux = uiCardsBridge.createHostAuxiliaryEngines({
       sharedSchedules: options.sharedSchedules,
+      sharedUiCards: options.sharedUiCards,
       repository: this.#repository,
+      store: mappingStore,
       delegationCoordinator: this.#delegationCoordinator,
       groups: this.#groups,
+      roomLocks,
+      groupsChanged,
       waitForPlugins: () => this.#waitForPlugins(),
       ...(options.watchRebindRegistry?.mail
         ? { mailDirectThread: (mailInput) => options.watchRebindRegistry!.mail!(mailInput) }
@@ -2311,9 +2314,10 @@ export class AppServerHost {
       writeNotification: (message) => this.#writer.json(message),
       diagnose: (error) => this.#diagnose(error),
     });
-    this.#schedules = scheduleBinding.engine;
-    this.#ownsSchedules = scheduleBinding.owns;
-    this.#closeSchedules = scheduleBinding.close;
+    this.#schedules = aux.schedules.engine;
+    this.#ownsSchedules = aux.schedules.owns;
+    this.#closeSchedules = aux.schedules.close;
+    this.#uiCardsHost = aux.uiCards;
     let suppressDelegationNotification: DelegationTurnNotificationFilter | undefined;
     this.clientEvents.setTurnNotificationClassifier((threadId, turnId, status) => {
       const group = this.#groups.classifyTurnNotification(threadId, turnId);
@@ -2429,27 +2433,20 @@ export class AppServerHost {
         exportThread: (input: ThreadExportInput) =>
           this.#waitForPlugins().then(() => this.#delegationCoordinator.exportThread(input)),
         ...(!groupProxy
-          ? {
-              groups: createDelegationGroupHandlers(
-                this.#groups,
-                () => this.#waitForPlugins(),
-                () =>
-                  [...this.#activeOfficialTurns.keys()].filter((id) =>
-                    this.#hasLiveActiveOfficialTurn(id),
-                  ),
-              ),
-              schedules: createHostScheduleCliApi({
-                schedules: this.#schedules,
-                groups: this.#groups,
-                repository: this.#repository,
-                delegationCoordinator: this.#delegationCoordinator,
-                activeNativeThreadIds: () =>
-                  [...this.#activeOfficialTurns.keys()].filter((id) =>
-                    this.#hasLiveActiveOfficialTurn(id),
-                  ),
-                isScheduleOriginatedTurn: (threadId) => this.isScheduleOriginatedTurn(threadId),
-              }),
-            }
+          ? uiCardsBridge.createHostDelegationSubsystemApis({
+              groups: this.#groups,
+              waitForPlugins: () => this.#waitForPlugins(),
+              schedules: this.#schedules,
+              uiCards: this.#uiCardsHost.service,
+              repository: this.#repository,
+              delegationCoordinator: this.#delegationCoordinator,
+              activeNativeThreadIds: () =>
+                [...this.#activeOfficialTurns.keys()].filter((id) =>
+                  this.#hasLiveActiveOfficialTurn(id),
+                ),
+              isScheduleOriginatedTurn: (threadId) => this.isScheduleOriginatedTurn(threadId),
+              diagnose: (error) => this.#diagnose(error),
+            })
           : {}),
         wait: (input) => this.#waitForPlugins().then(() => this.#delegationCoordinator.wait(input)),
         answer: (input) => this.#waitForPlugins().then(() => this.#answerDelegationQuestion(input)),
@@ -2647,22 +2644,15 @@ export class AppServerHost {
       roles: this.#roles,
       roleCatalog: this.#roleCatalog,
       notifyRolesChanged: () => this.#notifyRolesChanged(),
-      handleGroupRequest: (request, origin) =>
-        dispatchProxiedOrLocalControlRequest(
-          request,
-          groupProxy,
-          requestObject,
-          (req) => handleGroupRoomRequest(req, this.#groups, origin),
-          (value) => this.#writer.json(value),
-        ),
-      handleScheduleRequest: (request) =>
-        dispatchProxiedOrLocalControlRequest(
-          request,
-          groupProxy,
-          requestObject,
-          (req) => handleScheduleRequest(req, this.#schedules),
-          (value) => this.#writer.json(value),
-        ),
+      ...uiCardsBridge.createHostControlDispatchers({
+        proxy: groupProxy,
+        requestParams: requestObject,
+        groups: this.#groups,
+        schedules: this.#schedules,
+        uiCards: this.#uiCardsHost.service,
+        writeJson: (value) => this.#writer.json(value),
+        diagnose: (error) => this.#diagnose(error),
+      }),
       writeJson: (value) => this.#writer.json(value),
       dispatchReply: (request, run, threadId) => this.#dispatchDesktopReply(request, run, threadId),
       waitForPlugins: () => this.#waitForPlugins(),
@@ -2891,6 +2881,9 @@ export class AppServerHost {
   get schedules(): ScheduleEngine {
     return this.#schedules;
   }
+  get uiCards(): uiCardsBridge.UiCardsService {
+    return this.#uiCardsHost.service;
+  }
 
   /** True while a schedule-originated Turn is executing on `threadId`. */
   isScheduleOriginatedTurn(threadId: string): boolean {
@@ -2914,6 +2907,7 @@ export class AppServerHost {
   async #closeOfficialRuntime(): Promise<void> {
     this.#remoteGroupMembers.close();
     this.#closeSchedules();
+    this.#uiCardsHost.close();
     this.#groups.close();
     this.#unsubscribeGroupTurns();
     this.#unsubscribeRoleLookup?.();
@@ -3506,20 +3500,12 @@ export class AppServerHost {
   async #forgetDeletedThread(threadId: string): Promise<void> {
     this.#announcedOfficialThreadIds.delete(threadId);
     this.#groups.forgetThread(threadId);
-    const id = hostThreadIdSchema.parse(threadId);
-    const own = await this.#repository.getDelegationByChild(id, { includeDetached: true });
-    if (own) await this.#repository.removeDelegation(own.delegationId);
-    for (const child of await this.#repository.listDelegations(id)) {
-      await this.#repository.removeDelegation(child.delegationId);
-    }
-    try {
-      await Promise.all([
-        this.#repository.removeThreadHandoff(threadId),
-        this.#repository.removeOfficialRoleSnapshot(threadId),
-      ]);
-    } catch (error) {
-      this.#diagnose(error);
-    }
+    await uiCardsBridge.cleanupDeletedThreadPersistence({
+      threadId,
+      repository: this.#repository,
+      uiCards: this.#uiCardsHost.service,
+      diagnose: (error) => this.#diagnose(error),
+    });
     this.#treeWatch.forget(threadId);
     this.#clearDelegatedActivity(threadId);
     this.#delegationChildMembership.delete(threadId);
@@ -5397,6 +5383,7 @@ export class AppServerHost {
         this.#clearOfficialBlockingRequestsForThread(closedThreadId);
       }
     }
+    this.#uiCardsHost.observeOfficialArchived(forwarded.method, params);
     if (
       forwarded.method === "item/tool/requestUserInput" &&
       typeof forwarded.id === "string" &&
@@ -6944,10 +6931,12 @@ export class AppServerHost {
     const { roleSlug: _slug, developerInstructions, ...params } = requestObject(request);
     const nativeParams = {
       ...params,
-      developerInstructions:
-        typeof developerInstructions === "string" && developerInstructions
-          ? `${developerInstructions}\n\n${roleInstructions(role)}`
-          : roleInstructions(role),
+      developerInstructions: uiCardsBridge.roleThreadDeveloperInstructions(
+        developerInstructions,
+        roleInstructions(role),
+        origin === "client" || this.#options.externalOnly === true,
+        this.#options.environment,
+      ),
     };
     let started: JsonObject;
     if (origin === "client") {
@@ -9385,8 +9374,9 @@ export class AppServerHost {
       method: archived ? "thread/archived" : "thread/unarchived",
       params: { threadId: updated.record.hostThreadId },
     });
-    if (archived && location.thread) {
-      this.#externalRuntime.idleRelease.releaseArchived(location.thread);
+    if (archived) {
+      if (location.thread) this.#externalRuntime.idleRelease.releaseArchived(location.thread);
+      void this.#uiCardsHost.expireArchived(updated.record.hostThreadId);
     }
   }
 
@@ -12975,7 +12965,12 @@ export class AppServerHost {
       }
       const injected = beforeGroupStart
         ? withRoleOnlyInjectedText(stored, text, { handoffPreview })
-        : withInjectedText(stored, await this.#rewriteExternalDelegationMentions(text));
+        : uiCardsBridge.externalFirstTurnUiCardsText(
+            stored,
+            await this.#rewriteExternalDelegationMentions(text),
+            this.#options.externalOnly === true,
+            this.#options.environment,
+          );
       if (
         (await this.#sharedHarnessDisabled(thread.harnessId)) ||
         !this.#externalAdapters.has(thread.harnessId)
@@ -14032,6 +14027,7 @@ export class AppServerHost {
       const injected = await prepareExternalTurnInjection({
         stored,
         text: await this.#rewriteExternalDelegationMentions(text),
+        allowUiCards: publishInput === true || this.#options.externalOnly === true,
         hideInput,
         origin,
         threadId: thread.id,

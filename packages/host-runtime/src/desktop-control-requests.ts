@@ -123,6 +123,7 @@ import { codexhostDataDirectory } from "./external-clients.js";
 import { ProjectlessWorkspaceSettingsStore } from "./projectless-workspace.js";
 import { isGroupMethod } from "./group-room-requests.js";
 import { isScheduleMethod } from "./schedule-requests.js";
+import { isUiCardsMethod } from "./ui-cards-requests.js";
 import type { RoleCatalogService } from "./role-catalog.js";
 import type { RoleStore } from "./role-store.js";
 import { handleCredentialImports } from "./credential-imports.js";
@@ -233,6 +234,7 @@ export interface DesktopControlRequestHost {
   notifyRolesChanged?: () => void;
   handleGroupRequest(request: JsonRpcRequest, origin?: HostRequestOrigin): Promise<void>;
   handleScheduleRequest(request: JsonRpcRequest): Promise<void>;
+  handleUiCardsRequest(request: JsonRpcRequest): Promise<void>;
   handleUpdateRequest(request: JsonRpcRequest): Promise<void>;
   handleConsoleOpen(request: JsonRpcRequest): Promise<void>;
   handleWebOpen(request: JsonRpcRequest): Promise<void>;
@@ -369,6 +371,10 @@ export class DesktopControlRequests {
     }
     if (isScheduleMethod(request.method)) {
       this.#host.dispatchReply(request, () => this.#host.handleScheduleRequest(request));
+      return true;
+    }
+    if (isUiCardsMethod(request.method)) {
+      this.#host.dispatchReply(request, () => this.#host.handleUiCardsRequest(request));
       return true;
     }
     if (isRoleMethod(request.method)) {

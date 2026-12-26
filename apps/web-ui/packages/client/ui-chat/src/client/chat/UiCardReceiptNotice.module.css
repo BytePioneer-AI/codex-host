@@ -1,0 +1,47 @@
+.pill {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: min(100%, 560px);
+  padding: 7px 14px;
+  border: 0;
+  border-radius: var(--dsw-radius-lg);
+  background: var(--dsw-alias-bg-module-platform);
+  box-shadow: var(--dsw-elevation-stroke);
+  color: var(--dsw-alias-label-secondary);
+  font-family: var(--dsw-font-family);
+  font-size: var(--dsw-font-xs-13-font-size);
+  line-height: 1.4;
+}
+
+.icon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.iconSubmitted {
+  color: var(--dsw-alias-state-success-primary);
+}
+
+.label {
+  flex-shrink: 0;
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+}
+
+.dot {
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.summary {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dsw-alias-label-secondary);
+}

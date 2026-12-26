@@ -45,6 +45,7 @@ import {
 } from "./external-client-server.js";
 import { installDelegationSkills } from "./delegation-skill.js";
 import { installSidebarBrowserSkill } from "./sidebar-browser-skill.js";
+import { ensureUiCardsSkill } from "./ui-cards-skill.js";
 import type { DelegationControlRegistration } from "./delegation-types.js";
 import { readRemoteDelegationThread } from "./remote-delegation-read.js";
 import { createRemotePeerDelegationClient } from "./remote-peer-delegation.js";
@@ -292,6 +293,9 @@ export async function prepareDelegationRuntime(input: {
     .catch((error) => {
       process.stderr.write(`codexhost browser Skill installation failed: ${String(error)}\n`);
     });
+  await ensureUiCardsSkill({ environment: input.environment }).catch((error) => {
+    process.stderr.write(`codexhost ui Skill installation failed: ${String(error)}\n`);
+  });
   try {
     return await input.createHost(environment, (value) => registry.register(value), registry);
   } finally {
@@ -587,6 +591,7 @@ export async function runFullHostRuntime(
                   ...common,
                   remoteControlGroupRooms: { locks: roomLocks, primary: false },
                   sharedSchedules: host.schedules,
+                  sharedUiCards: host.uiCards,
                   hostExtensions: host.hostExtensions,
                   arguments: [],
                   desktopInput,

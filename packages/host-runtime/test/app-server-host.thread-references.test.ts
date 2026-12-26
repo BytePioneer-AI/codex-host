@@ -9,6 +9,8 @@ import { startDelegationControlServer } from "../src/delegation-control-server.j
 import { runDelegationCli } from "../src/delegation-cli.js";
 import { boundDelegationToken } from "../src/bearer-token.js";
 import { SharedThreadBridge } from "../src/shared-thread-bridge.js";
+import { formatSidebarBrowserPrompt } from "../src/sidebar-browser-prompt.js";
+import { formatUiCardsFirstTurnPrompt } from "../src/ui-cards-prompt.js";
 import type { SharedThreadPeer } from "../src/shared-thread-peer.js";
 import type { JsonObject } from "@codexhost/protocol-core";
 import { FakeHarnessAdapter } from "@codexhost/harness-adapter/testing";
@@ -101,8 +103,15 @@ it.each([
           },
         });
       }
+      const expectedExecutedText =
+        origin === "client" && method === "turn/start"
+          ? `${formatUiCardsFirstTurnPrompt({ dataDirectory: f.mappingStoreDirectory })}\n\n${formatSidebarBrowserPrompt({ dataDirectory: f.mappingStoreDirectory })}\n\n${reference}`
+          : reference;
       expect(execute).toHaveBeenCalledWith(
-        expect.objectContaining({ type: "turn.start", input: [{ type: "text", text: reference }] }),
+        expect.objectContaining({
+          type: "turn.start",
+          input: [{ type: "text", text: expectedExecutedText }],
+        }),
       );
       const run = async (args: string[], authenticatedThreadId = threadId) => {
         const output = new PassThrough();

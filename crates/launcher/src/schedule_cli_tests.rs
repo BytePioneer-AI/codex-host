@@ -11,6 +11,7 @@ pub(crate) fn is_delegation_cli_command(command: &str) -> bool {
             | "role"
             | "schedule"
             | "browser"
+            | "ui"
     )
 }
 
@@ -103,6 +104,30 @@ mod tests {
                     OsStr::new(crate::CODEXHOST_CLI_PATH_ENV),
                     Some(OsStr::new("/opt/codexhost/codexhost"))
                 )]
+            );
+        }
+    }
+
+    #[test]
+    fn ui_dispatches_to_delegation_cli() {
+        assert!(is_delegation_cli_command("ui"));
+        assert!(USAGE.contains("codexhost ui decide|render|withdraw ..."));
+        let cases: &[&[&str]] = &[
+            &["ui", "--help"],
+            &["ui", "decide", "--file", "-"],
+            &[
+                "ui", "render", "--mode", "html", "--title", "Preview", "--file", "-",
+            ],
+            &["ui", "withdraw", "card-1"],
+        ];
+        for raw_args in cases {
+            let args = raw_args
+                .iter()
+                .map(|arg| (*arg).to_owned())
+                .collect::<Vec<_>>();
+            assert!(
+                crate::cli_help::subcommand_usage(&args).is_none(),
+                "launcher must not intercept {args:?}"
             );
         }
     }

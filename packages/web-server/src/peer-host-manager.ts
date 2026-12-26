@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import * as c from "@codexhost/shared-contracts";
+import type { UiCardsPeerChangeEvent } from "./ui-cards-rpc.ts";
 import type { RemoteGroupPeer } from "./groups.ts";
 import {
   buildGroupPeer,
@@ -112,6 +113,7 @@ export class PeerHostManager {
   private peerGroupCleanups = new Map<string, () => void>();
   private groupChangeListeners = new PeerEventChannel<{ hostId: string; roomId?: string }>();
   private scheduleChangeListeners = new PeerEventChannel<{ hostId: string; scheduleId?: string }>();
+  private uiCardChangeListeners = new PeerEventChannel<UiCardsPeerChangeEvent>();
   private roleChangeListeners = new PeerEventChannel<{ hostId: string }>();
   private readonly allowLoopback: boolean;
   private readonly localNodeId: string | undefined;
@@ -542,11 +544,15 @@ export class PeerHostManager {
               hostId: next.hostId,
               ...(event.scheduleId !== undefined ? { scheduleId: event.scheduleId } : {}),
             });
+          } else if (event.type === "ui-cards-changed") {
+            const { cardId, threadId, roomId } = event;
+            this.uiCardChangeListeners.emit({ hostId: next.hostId, cardId, threadId, roomId });
           } else if (event.type === "roles-changed") {
             this.roleChangeListeners.emit({ hostId: next.hostId });
           } else if (event.type === "hello") {
             this.groupChangeListeners.emit({ hostId: next.hostId });
             this.scheduleChangeListeners.emit({ hostId: next.hostId });
+            this.uiCardChangeListeners.emit({ hostId: next.hostId });
             this.roleChangeListeners.emit({ hostId: next.hostId });
           }
         }),
@@ -569,6 +575,9 @@ export class PeerHostManager {
   }
   onScheduleChange(listener: (event: { hostId: string; scheduleId?: string }) => void): () => void {
     return this.scheduleChangeListeners.subscribe(listener);
+  }
+  onUiCardChange(listener: (event: UiCardsPeerChangeEvent) => void): () => void {
+    return this.uiCardChangeListeners.subscribe(listener);
   }
   onRolesChange(listener: (event: { hostId: string }) => void): () => void {
     return this.roleChangeListeners.subscribe(listener);
@@ -2197,6 +2206,7 @@ export class PeerHostManager {
     }
     this.groupChangeListeners.clear();
     this.scheduleChangeListeners.clear();
+    this.uiCardChangeListeners.clear();
     this.roleChangeListeners.clear();
     for (const p of this.clients.values()) p.close();
     this.askpass.close();

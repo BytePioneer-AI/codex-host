@@ -3,6 +3,15 @@ import type { TurnStartCommand } from "@codexhost/harness-adapter";
 import type { AntigravityPromptInputPart, AntigravityPromptResult } from "./acp-types.js";
 import { readSteerInput, steerInputBoundary } from "./native-replay.js";
 
+/** Reject empty prompt text or missing Turn IDs before submitting to ACP. */
+export function hasValidPromptInput(command: Pick<TurnStartCommand, "turnId" | "input">): boolean {
+  return Boolean(
+    command.turnId &&
+    command.input.length &&
+    command.input.some((part) => typeof part.text === "string" && part.text.trim()),
+  );
+}
+
 /** Host text input can carry inline image data URIs without changing the public text contract. */
 export function promptParts(
   command: Pick<TurnStartCommand, "input">,
@@ -21,6 +30,18 @@ export function promptParts(
         ]
       : [{ type: "text", text: part.text }];
   });
+}
+
+/** Local slash commands (`/compact`, `/help`) do not write an ordinary user Turn and must not be steered. */
+export function isLocalAntigravityCommandPrompt(
+  parts: readonly AntigravityPromptInputPart[],
+): boolean {
+  const part = parts[0];
+  return (
+    parts.length === 1 &&
+    part?.type === "text" &&
+    /^\/(?:compact|help)(?:\s|$)/u.test(part.text.trimStart())
+  );
 }
 
 const STEER_RECEIPT_TIMEOUT_MS = 15_000;

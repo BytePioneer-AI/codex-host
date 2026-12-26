@@ -131,7 +131,12 @@ vi.mock("../src/renderer-composer-dom.js", async (importOriginal) => {
         nativePermissionModeControl: null,
         nativeContextUsageControl: null,
         nativePermissionModeControlVerified: false,
-        credits: { anchor: null, place: vi.fn(), root: { remove: vi.fn() } },
+        credits: {
+          anchor: null,
+          place: vi.fn(),
+          refreshCountdown: () => {},
+          root: { remove: vi.fn() },
+        },
         usage: null,
         harnessCommands: {
           setCommands: vi.fn(),
@@ -383,6 +388,29 @@ function installFakeBrowser(): void {
       }
     },
   );
+}
+
+function scanComposer(): void {
+  testState.notifyMutations?.([
+    {
+      type: "attributes",
+      target: testState.sendButton,
+      addedNodes: [],
+      removedNodes: [],
+    } as unknown as MutationRecord,
+  ]);
+  for (const callback of testState.animationFrames.splice(0)) callback(performance.now());
+}
+
+// Keep the DOM node connected while React temporarily publishes a tree without its Fiber.
+function unpublishEditor(): () => void {
+  const root = { stateNode: { current: null as unknown }, child: null as unknown };
+  root.stateNode.current = root;
+  const editor = { return: root, memoizedProps: { isOrbit: false } };
+  Object.assign(testState.editor, { __reactFiber$editor: editor });
+  return () => {
+    root.child = editor;
+  };
 }
 
 afterEach(() => {
@@ -1454,6 +1482,17 @@ describe("Renderer binding Host-scoped Claude catalogs", () => {
         accountCredits = { ...quota, creditBalance: { balance: 12 } };
         await push("thread-a");
         expect(testState.renderedCredits).toEqual(accountCredits);
+
+        const restore = unpublishEditor();
+        const previous = accountCredits;
+        accountCredits = { ...quota, usedPercent: 40 };
+        await push("thread-a");
+        accountCredits = undefined;
+        await push("thread-a");
+        expect(testState.renderedCredits).toEqual(previous);
+        restore();
+        scanComposer();
+        expect(testState.renderedCredits).toBeNull();
       } finally {
         probe.dispose();
       }
@@ -2796,6 +2835,8 @@ describe("Renderer binding Host-scoped Claude catalogs", () => {
       getHarnessEnablement?: () => Promise<unknown>;
       inspectCodexStatus?: (request: { refresh?: boolean }) => Promise<unknown>;
       sendDesktopSurfaceRequest?: () => Promise<unknown>;
+      inspectThread?: () => Promise<unknown>;
+      inspectThreadUsage?: (input: { threadId: string }) => Promise<unknown>;
     } = {},
     prepareDraft?: () => void,
   ) {
@@ -2862,6 +2903,56 @@ describe("Renderer binding Host-scoped Claude catalogs", () => {
       },
     });
   }
+
+  it.each([false, true])("reads Role draft quota on owner error (recovery %s)", async (recover) => {
+    const role = {
+      slug: "reviewer",
+      name: "Reviewer",
+      harnessId: "claude-code",
+      model: "role-model",
+      avatar: "builtin:reviewer-otter",
+    };
+    const credits = { periodType: "weekly", usedPercent: 37 };
+    const { availability } = await installChangeNotifyingProbe(
+      async () => readyInspection(role.model),
+      {
+        listHarnessPlugins: async () => ({
+          plugins: [{ id: role.harnessId, name: "Claude Code", version: "1" }],
+        }),
+        sendDesktopSurfaceRequest: async () => ({ roles: [role] }),
+        inspectThread: async () => {
+          throw new Error("Owner unavailable");
+        },
+        inspectThreadUsage: async ({ threadId }) => ({
+          threadId,
+          usage: { totalTokens: 12 },
+          accountCredits: credits,
+        }),
+      },
+      prepareLocalRoleDraft,
+    );
+    await vi.waitFor(() => {
+      expect(availability()).toBe("ready");
+      expect(testState.selectRole).not.toBeNull();
+    });
+    testState.selectRole?.(role.slug);
+    await vi.waitFor(() => expect(testState.renderedModelViews.at(-1)?.status).toBe("ready"));
+    const event = new Event("click", { cancelable: true });
+    Object.defineProperty(event, "target", { value: testState.sendButton });
+    testState.documentListeners.get("click")!(event);
+    expect(event.defaultPrevented).toBe(false);
+    testState.modelTarget = ["conversation", "created"];
+    scanComposer();
+    if (recover) {
+      // The first inspection settles while the same editor is absent from the published tree.
+      const restore = unpublishEditor();
+      await Promise.resolve();
+      scanComposer();
+      restore();
+      scanComposer();
+    }
+    await vi.waitFor(() => expect(testState.renderedCredits).toEqual(credits));
+  });
 
   it("rebuilds the Host execution directory and discards inspections for a disabled Harness", async () => {
     const plugin = { id: "claude-code", name: "Claude Code", version: "1" };

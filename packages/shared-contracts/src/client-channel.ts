@@ -4,6 +4,7 @@ import {
 } from "./harness-enablement.js";
 import { STORAGE_RPC_METHODS } from "./worktree-storage.js";
 import { SCHEDULES_RPC_METHODS } from "./schedules-pure.js";
+import { UI_CARDS_CAPABILITY, UI_CARDS_RPC_METHODS, uiCardIdSchema } from "./ui-cards.js";
 import { jsonObjectSchema } from "./json-value.js";
 import { z } from "zod";
 import { RELATED_THREADS_HOST_READ_METHOD, relatedThreadKindSchema } from "./related-threads.js";
@@ -123,6 +124,7 @@ export const THREAD_QUEUE_START_IF_EMPTY_PARAM = "codexhostQueueStartIfEmpty";
 export const THREAD_SECTION_CAPABILITY = "threadSectionsV1";
 export const GROUP_ROOMS_CAPABILITY = "groupRoomsV1";
 export const SCHEDULES_CAPABILITY = "schedulesV1";
+export { UI_CARDS_CAPABILITY };
 export const AGENT_ROLES_CAPABILITY = "agentRolesV1";
 export const GROUP_TURN_NOTIFICATIONS_CAPABILITY = "groupTurnNotificationsV1";
 export const HARNESS_ACCOUNTS_CHANGED_CAPABILITY = "harnessAccountsChangedV1";
@@ -259,6 +261,7 @@ export const CLIENT_CHANNEL_METHODS = [
   GROUPS_RESPOND_INTERACTION_METHOD,
   GROUP_RECORD_INTERACTION_ANSWER_METHOD,
   ...SCHEDULES_RPC_METHODS,
+  ...UI_CARDS_RPC_METHODS,
   "codexhost/voice/status",
   "codexhost/voice/transcribe",
   VOICE_CONFIG_GET_METHOD,
@@ -545,6 +548,13 @@ export const clientChannelEventSchema = z.discriminatedUnion("type", [
     type: z.literal("schedules-changed"),
     cursor: clientChannelCursorSchema,
     scheduleId: z.string().optional(),
+  }),
+  z.object({
+    type: z.literal("ui-cards-changed"),
+    cursor: clientChannelCursorSchema,
+    cardId: uiCardIdSchema.optional(),
+    threadId: z.string().min(1).optional(),
+    roomId: z.string().min(1).optional(),
   }),
   z.object({ type: z.literal("roles-changed"), cursor: clientChannelCursorSchema }),
   z.object({

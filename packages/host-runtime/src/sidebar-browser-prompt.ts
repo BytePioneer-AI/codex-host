@@ -13,6 +13,11 @@ import {
   type PackGroupContextOptions,
 } from "./group-context-packer.js";
 import { sidebarBrowserSkillPath } from "./sidebar-browser-skill.js";
+import {
+  UI_CARDS_PROMPT_OPEN,
+  formatUiCardsFirstTurnPrompt,
+  shouldInjectFirstTurnUiCardsPrompt,
+} from "./ui-cards-prompt.js";
 
 export interface SidebarBrowserPromptGateContext {
   readonly origin: HostRequestOrigin | "delegation" | "group" | "schedule";
@@ -32,6 +37,9 @@ export interface SidebarBrowserPromptGateContext {
  * 3) Explicit exclusions,
  * 4) Unique read-first host-private Skill path in native OS syntax.
  */
+export const SIDEBAR_BROWSER_PROMPT_OPEN = "<codexhost_browser>";
+export const SIDEBAR_BROWSER_PROMPT_CLOSE = "</codexhost_browser>";
+
 export function formatSidebarBrowserPrompt(
   input: {
     dataDirectory?: string | undefined;
@@ -41,6 +49,7 @@ export function formatSidebarBrowserPrompt(
 ): string {
   const skillPath = sidebarBrowserSkillPath(input);
   return (
+    `${SIDEBAR_BROWSER_PROMPT_OPEN}` +
     "This CodexHost-managed session includes a built-in sidebar browser shared live with the user. " +
     "When a task calls for opening or debugging a local web app, interacting with rendered pages, " +
     "capturing desktop or mobile screenshots for visual verification, or inspecting and operating " +
@@ -49,7 +58,7 @@ export function formatSidebarBrowserPrompt(
     "Do not use it for static code reading, ordinary CLI or unit tests, or simple HTTP requests " +
     "that do not require a real browser. " +
     `Before running \`codexhost browser\`, read this host's private skill file at ${skillPath} ` +
-    "for exact cross-platform commands and user-takeover rules."
+    `for exact cross-platform commands and user-takeover rules.${SIDEBAR_BROWSER_PROMPT_CLOSE}`
   );
 }
 
@@ -130,27 +139,39 @@ export function resolveExternalFirstTurnSidebarBrowserPrefixes(input: {
   ];
 }
 
-/** Combine held injected texts with an optional ephemeral Turn-1 sidebar browser prompt. */
+/** Combine held injected texts with optional ephemeral Turn-1 UI cards and sidebar browser prompts. */
 export async function prepareExternalTurnInjection(input: {
   readonly stored: StoredThreadRecordV1 | null | undefined;
   readonly text: string;
   readonly hideInput: boolean;
+  readonly allowUiCards?: boolean | undefined;
   readonly origin?: HostRequestOrigin | undefined;
   readonly threadId: HostThreadId;
   readonly threadTurnsLength: number;
   readonly hasDelegationParent: (threadId: HostThreadId) => Promise<boolean>;
   readonly environment?: NodeJS.ProcessEnv | undefined;
 }): Promise<InjectedTurnText> {
-  const extraPrefixes =
-    input.origin === "client" && !input.hideInput
-      ? resolveExternalFirstTurnSidebarBrowserPrefixes({
-          origin: input.origin,
-          threadTurnsLength: input.threadTurnsLength,
-          stored: input.stored,
-          isDelegatedChild: await input.hasDelegationParent(input.threadId).catch(() => true),
-          environment: input.environment,
-        })
-      : [];
+  const extraPrefixes: string[] = [];
+  if (
+    input.allowUiCards === true &&
+    shouldInjectFirstTurnUiCardsPrompt(input.stored, { hideInput: input.hideInput })
+  ) {
+    const pending = input.stored?.pendingInjectedText ?? [];
+    if (!pending.some((entry) => entry.includes(UI_CARDS_PROMPT_OPEN))) {
+      extraPrefixes.push(formatUiCardsFirstTurnPrompt({ environment: input.environment }));
+    }
+  }
+  if (input.origin === "client" && !input.hideInput) {
+    extraPrefixes.push(
+      ...resolveExternalFirstTurnSidebarBrowserPrefixes({
+        origin: input.origin,
+        threadTurnsLength: input.threadTurnsLength,
+        stored: input.stored,
+        isDelegatedChild: await input.hasDelegationParent(input.threadId).catch(() => true),
+        environment: input.environment,
+      }),
+    );
+  }
   return withInjectedText(input.stored, input.text, input.hideInput, extraPrefixes);
 }
 

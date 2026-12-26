@@ -160,6 +160,7 @@ import type {} from "@deepseek-ai/dsh-api-session-controller/client";
 import { SessionHarnessIcon, SessionRoleBadge } from "./SessionHarnessIcon.tsx";
 import { NativeGoalBar } from "./NativeGoalBar.tsx";
 import { registerComposerSuggestion } from "./register-composer-suggestion.ts";
+import { registerUiCards } from "./ui-cards/register-ui-cards.ts";
 import {
   dispatchRelayMigrationProgress,
   dispatchRelayStateChanged,
@@ -276,8 +277,7 @@ import { LazyImportPage } from "./LazyImportPage.tsx";
 import type { HostSettingsSectionFace } from "./host-settings-loader.ts";
 import { LazyHostSettingsSection } from "./LazyHostSettingsSection.tsx";
 import { SettingsLauncher, type SettingsLauncherFace } from "./SettingsLauncher.tsx";
-import type { QuotaFloatingOrbFace } from "./QuotaFloatingOrb.tsx";
-import { createRightSidebarMirror, LazyQuotaFloatingOrb } from "./LazyQuotaFloatingOrb.tsx";
+import * as quotaOrb from "./LazyQuotaFloatingOrb.tsx";
 import { ComputerSwitcher, type ComputerSwitcherFace } from "./ComputerSwitcher.tsx";
 import { SidebarStarCard, type SidebarStarCardFace } from "./SidebarStarCard.tsx";
 import { getCodexDesktopBridge, type CodexDesktopRowFace } from "./codex-desktop-bridge.ts";
@@ -434,6 +434,7 @@ export function apply(ctx: ClientContext): void {
     "ui-codexhost: groups dictionaries",
   );
   registerComposerSuggestion(ctx, NS);
+  registerUiCards(ctx, NS);
   const t = ctx.locale.bind(NS);
   const schedules = registerSchedules(ctx);
   registerMediaPreview(ctx);
@@ -903,7 +904,7 @@ export function apply(ctx: ClientContext): void {
   registerOpenInNewWindowSidebarAction(ctx);
   registerDetachThreadParentAction(ctx);
   registerPreviewFloatingChat(ctx);
-  const quotaOrbRightSidebar = createRightSidebarMirror();
+  const quotaOrbRightSidebar = quotaOrb.createRightSidebarMirror();
   ctx.inject(["sidebarRight", "sidebarRightTabs"], (scope) => {
     scope.effect(() => quotaOrbRightSidebar.bind(scope.sidebarRight.expanded));
     registerGitSidebar(scope, gitStore);
@@ -1957,15 +1958,15 @@ export function apply(ctx: ClientContext): void {
           name: "shell.overlay",
           id: "codexhost.quota-floating-orb",
           locale: NS,
-          inject: (): QuotaFloatingOrbFace => ({
-            connection: scope.get("connection") as ConnectionHandle,
-            openSection: (id) => scope.settingsNavigation.openSection(id),
-            subscribeHarnessAccountsChanged: (listener) =>
-              scope.remote.$on(HARNESS_ACCOUNTS_CHANGED_METHOD, listener),
-            rightSidebarExpanded: quotaOrbRightSidebar.expanded,
-          }),
+          inject: () =>
+            quotaOrb.createQuotaOrbFace(
+              scope.get("connection") as ConnectionHandle,
+              (id) => scope.settingsNavigation.openSection(id),
+              (listener) => scope.remote.$on(HARNESS_ACCOUNTS_CHANGED_METHOD, listener),
+              quotaOrbRightSidebar,
+            ),
         },
-        LazyQuotaFloatingOrb,
+        quotaOrb.LazyQuotaFloatingOrb,
       ),
     );
     scope.slots.inject("settings.general.item", () =>

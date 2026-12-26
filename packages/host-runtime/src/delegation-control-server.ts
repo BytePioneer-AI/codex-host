@@ -60,6 +60,12 @@ import {
   SidebarBrowserBridgeClientError,
   routeSidebarBrowserControlRequest,
 } from "./sidebar-browser-bridge-client.js";
+import {
+  isUiCardsControlPostRoute,
+  parseUiCardsGetRoute,
+  routeUiCardsGetRequest,
+  routeUiCardsPostRequest,
+} from "./ui-cards-control-routes.js";
 import { readThreadResultFile } from "./thread-result-file.js";
 import { validateReadOptions } from "./delegation-snapshot.js";
 import { startWithDelegationWorktree } from "./delegation-worktree.js";
@@ -588,6 +594,9 @@ export async function routeDelegationRequest(
       return handlers.api.list(attachCallerAuth(body, callerAuth) as unknown as ThreadListInput);
     }
     default:
+      if (isUiCardsControlPostRoute(route)) {
+        return routeUiCardsPostRequest(handlers.api.uiCards, route!, body, callerAuth, signal);
+      }
       throw new DelegationControlError("INVALID_ARGUMENT", "Unknown Runtime control route");
   }
 }
@@ -600,8 +609,14 @@ export async function startDelegationControlServer(input: {
   environment?: NodeJS.ProcessEnv;
 }): Promise<DelegationControlServer> {
   const server = createServer((request, response) => {
+    const abortController = new AbortController();
+    const onClose = () => {
+      if (!response.writableEnded) abortController.abort();
+    };
+    response.once("close", onClose);
     void (async () => {
-      if (request.method !== "POST") {
+      const uiCardsGet = request.method === "GET" ? parseUiCardsGetRoute(request.url) : null;
+      if (request.method !== "POST" && !uiCardsGet) {
         writeJson(response, 405, {
           error: { code: "INVALID_ARGUMENT", message: "POST is required" },
         });
@@ -618,35 +633,34 @@ export async function startDelegationControlServer(input: {
         verified.kind === "thread"
           ? { kind: "agent", boundThreadId: verified.threadId }
           : { kind: "agent" };
-      const body = await jsonBody(request);
-      const abortController = new AbortController();
-      const onClose = () => {
-        if (!response.writableEnded) abortController.abort(new Error("Client disconnected"));
-      };
-      response.once("close", onClose);
-      try {
+      if (uiCardsGet) {
         writeJson(
           response,
           200,
-          await routeDelegationRequest(
-            input,
-            request.url,
-            body,
-            callerAuth,
-            abortController.signal,
-          ),
+          await routeUiCardsGetRequest(input.api.uiCards, uiCardsGet, callerAuth),
         );
-      } finally {
-        response.off("close", onClose);
+        return;
       }
-    })().catch((error) => {
-      if (response.destroyed || response.writableEnded) return;
-      const status =
-        error instanceof DelegationControlError || error instanceof SidebarBrowserBridgeClientError
-          ? 400
-          : 500;
-      writeJson(response, status, errorBody(error));
-    });
+      const body = await jsonBody(request);
+      writeJson(
+        response,
+        200,
+        await routeDelegationRequest(input, request.url, body, callerAuth, abortController.signal),
+      );
+    })()
+      .catch((error) => {
+        if (!response.writableEnded && !response.destroyed) {
+          const status =
+            error instanceof DelegationControlError ||
+            error instanceof SidebarBrowserBridgeClientError
+              ? 400
+              : 500;
+          writeJson(response, status, errorBody(error));
+        }
+      })
+      .finally(() => {
+        response.off("close", onClose);
+      });
   });
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);

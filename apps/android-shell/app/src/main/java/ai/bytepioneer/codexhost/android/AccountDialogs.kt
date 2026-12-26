@@ -266,6 +266,9 @@ internal object AccountDialogs {
                 val result = accountStore.pairer.pairWithDevice(
                     targetDeviceId = targetDevice.deviceId,
                     fromName = fromName,
+                    targetRelayHostId = targetDevice.relayHostId,
+                    targetRelayUrl = targetDevice.relayUrl,
+                    supportsRelayAccountPair = targetDevice.supportsAccountPair,
                     onProgress = { progress ->
                         if (progress is PairProgress.Verifying && dialog.isShowing) {
                             sasCodeText.text = progress.sasCode

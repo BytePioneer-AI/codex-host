@@ -1601,6 +1601,7 @@ const accountServices = createWebAccountServices({
   displayDirectory,
   events,
   settings,
+  relayRef,
   devicePairing: {
     localDeviceId: localPeerNodeId,
     getLocalName: () => localComputerNameStore.get().localHostname,
@@ -1626,15 +1627,16 @@ const relay = new RemoteRelay(data, accessTokens !== undefined, server, trust, u
   accountPresence: accountServices.devicePairing?.relayPresenceHooks(),
   onStateChanged: () => {
     events.emit(WEB_RELAY_STATE_CHANGED_EVENT);
+    accountServices.accountClient.notifyRelayDemandChanged();
     accountServices.devicePairing?.notifyLocalStateChanged();
   },
 });
 relayRef.current = relay;
 accountServices.accountClient.onRelayTokenChange((token) => relay.refreshRelayAuth(token));
-accountServices.accountClient.start();
 registerRelayRpc(rpc, accessTokens, relay);
 if (background) registerRelayPairRpc(rpc, accessTokens, relay);
 if (serviceOptions.relayEnabled) relay.start();
+accountServices.accountClient.start();
 
 const wss = createBrowserWebSocketServer();
 const sidebarBrowserStack = await createSidebarBrowserMainStack(

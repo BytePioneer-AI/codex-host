@@ -1,0 +1,1042 @@
+/**
+ * Desktop unified account signaling client for Cloudflare UserSignalDO (Phase 2).
+ *
+ * Connects all Desktop network modes (official relay, self-hosted relay, Tailscale, LAN,
+ * and local-only) through one Hibernation-compatible WebSocket channel (`/v1/signal/ws`)
+ * using isolated `signalToken` credentials, low-frequency D1 directory renewal (24h),
+ * in-place `auth_refresh`, and end-to-end encrypted PeerShare pairing.
+ *
+ * Self-hosted business traffic is NEVER redirected to the official relay: PeerShare
+ * payloads carry the host's own declared transport (`trustDomain: "self-hosted"` etc.)
+ * strictly inside AES-256-GCM ciphertexts.
+ */
+
+import { randomUUID, type webcrypto } from "node:crypto";
+import type { RemotePeerRelayV2Config } from "@codexhost/shared-contracts";
+import WebSocket from "ws";
+import { z } from "zod";
+import type { AccountClient, MintedSignalToken } from "./account-client.ts";
+import {
+  classifyShareReachability,
+  computeShareFingerprint,
+  encryptSelfShare,
+  type LocalShareInfo,
+  type ShareEndpoint,
+} from "./account-device-pairing-helpers.ts";
+import {
+  decryptPeerShareEnvelope,
+  derivePairSessionKeys,
+  generateEphemeralPairKeyPair,
+} from "./device-pair-crypto.ts";
+
+export type SignalReachability = "global" | "tailscale" | "lan" | "none";
+export type SignalTransportKind =
+  "official_relay" | "self_hosted_relay" | "tailscale" | "lan" | "direct";
+
+export interface DesktopSignalProfile {
+  readonly name: string;
+  readonly platform: string;
+  readonly appVersion?: string | undefined;
+  readonly clientRole: "host";
+  readonly remoteAccessEnabled: boolean;
+  readonly reachability: SignalReachability;
+  readonly transportKinds: readonly SignalTransportKind[];
+  readonly relayHostId?: string | null | undefined;
+  readonly shareFingerprint?: string | null | undefined;
+  readonly supportsSignalPair: boolean;
+}
+
+export interface SignalDeviceView {
+  readonly deviceId: string;
+  readonly name: string;
+  readonly platform: string;
+  readonly appVersion: string | null;
+  readonly clientRole: "host" | "client";
+  readonly signalOnline: boolean;
+  readonly remoteAccessEnabled: boolean;
+  readonly reachability: SignalReachability;
+  readonly transportKinds: readonly string[];
+  readonly relayHostId: string | null;
+  readonly shareFingerprint: string | null;
+  readonly supportsSignalPair: boolean;
+  readonly connEpoch: number;
+  readonly lastSeenAt: number;
+  readonly source?: "signal_live" | "directory_cache" | undefined;
+}
+
+export interface SignalWebSocketLike {
+  readonly readyState: number;
+  send(data: string): void;
+  close(code?: number, reason?: string): void;
+  on(event: "open", listener: () => void): void;
+  on(event: "message", listener: (data: WebSocket.RawData | string) => void): void;
+  on(event: "close", listener: (code: number, reason: Buffer | string) => void): void;
+  on(event: "error", listener: (err: Error) => void): void;
+}
+
+export interface SignalAccountClientOptions {
+  readonly accountClient: Pick<AccountClient, "status" | "mintSignalToken">;
+  readonly localDeviceId: string;
+  readonly getProfile: () => Promise<DesktopSignalProfile> | DesktopSignalProfile;
+  readonly resolveSelfShare: () => Promise<LocalShareInfo | undefined>;
+  readonly introducePeer: (
+    input: {
+      origin: string;
+      token: string;
+      name: string;
+      relayV2?: RemotePeerRelayV2Config | undefined;
+      expectedNodeId?: string | undefined;
+    },
+    options?: { allowSameAccountUpdate?: boolean },
+  ) => Promise<unknown>;
+  readonly isSuppressed?: ((deviceId: string) => boolean) | undefined;
+  readonly onDevicesChanged?: ((devices: SignalDeviceView[]) => void) | undefined;
+  readonly onDeviceEvent?: ((event: Record<string, unknown>) => void) | undefined;
+  readonly createWebSocket?:
+    ((url: string, headers: Record<string, string>) => SignalWebSocketLike) | undefined;
+  readonly fetchImpl?: typeof fetch | undefined;
+  readonly now?: (() => number) | undefined;
+  readonly pairTimeoutMs?: number | undefined;
+  readonly reconnectBaseMs?: number | undefined;
+  readonly reconnectMaxMs?: number | undefined;
+  readonly authRefreshLeadMs?: number | undefined;
+}
+
+const DEFAULT_KEEPALIVE_MS = 60_000;
+const DEFAULT_ONLINE_TIMEOUT_MS = 150_000;
+const DEFAULT_DIRECTORY_RENEW_MS = 24 * 60 * 60 * 1000;
+const DEFAULT_AUTH_REFRESH_LEAD_MS = 5 * 60_000;
+const MIN_AUTH_REFRESH_DELAY_MS = 30_000;
+const DEFAULT_PAIR_TIMEOUT_MS = 25_000;
+const DEFAULT_RECONNECT_BASE_MS = 1_000;
+const DEFAULT_RECONNECT_MAX_MS = 60_000;
+const DIRECTORY_RETRY_BASE_MS = 30_000;
+const DIRECTORY_RETRY_MAX_MS = 30 * 60_000;
+const MAX_INCOMING_PAIR_KEYS = 32;
+
+const signalDeviceViewSchema = z.object({
+  deviceId: z.string().min(1),
+  name: z.string().default(""),
+  platform: z.string().default("unknown"),
+  appVersion: z.string().nullable().optional().default(null),
+  clientRole: z.enum(["host", "client"]).optional().default("host"),
+  signalOnline: z.boolean().optional().default(false),
+  remoteAccessEnabled: z.boolean().optional().default(false),
+  reachability: z.enum(["global", "tailscale", "lan", "none"]).optional().default("none"),
+  transportKinds: z.array(z.string()).optional().default([]),
+  relayHostId: z.string().nullable().optional().default(null),
+  shareFingerprint: z.string().nullable().optional().default(null),
+  supportsSignalPair: z.boolean().optional().default(false),
+  connEpoch: z.number().optional().default(0),
+  lastSeenAt: z.number().optional().default(0),
+  source: z.enum(["signal_live", "directory_cache"]).optional(),
+});
+
+const signalDevicesResponseSchema = z.object({
+  serverTime: z.number().optional(),
+  devices: z.array(signalDeviceViewSchema),
+});
+
+function isTailscaleOrigin(origin: string): boolean {
+  try {
+    const host = new URL(origin).hostname.toLowerCase();
+    if (host.endsWith(".ts.net")) return true;
+    const m = /^100\.(\d+)\.(\d+)\.(\d+)$/.exec(host);
+    if (m) {
+      const second = Number.parseInt(m[1]!, 10);
+      if (second >= 64 && second <= 127) return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+function isOfficialRelayUrl(relayUrl: string): boolean {
+  try {
+    const host = new URL(relayUrl).hostname.toLowerCase();
+    return host === "ws.chost.dev" || host.endsWith(".n.chost.dev");
+  } catch {
+    return false;
+  }
+}
+
+function asShareEndpoint(share: LocalShareInfo | undefined): ShareEndpoint | undefined {
+  if (!share || "error" in share) return undefined;
+  return share;
+}
+
+/** Build the non-sensitive 3-axis signaling profile from local host state and share info. */
+export function buildDesktopSignalProfile(params: {
+  name: string;
+  platform: string;
+  appVersion?: string | undefined;
+  share?: LocalShareInfo | undefined;
+  relayHostId?: string | undefined;
+}): DesktopSignalProfile {
+  const { name, platform, appVersion, relayHostId } = params;
+  const share = asShareEndpoint(params.share);
+  if (!share) {
+    return {
+      name,
+      platform,
+      ...(appVersion ? { appVersion } : {}),
+      clientRole: "host",
+      remoteAccessEnabled: false,
+      reachability: "none",
+      transportKinds: [],
+      relayHostId: null,
+      shareFingerprint: null,
+      supportsSignalPair: false,
+    };
+  }
+
+  const transportKinds: SignalTransportKind[] = [];
+  let reachability: SignalReachability = "none";
+
+  if (share.relayV2) {
+    const isOfficial =
+      share.relayV2.trustDomain === "official" ||
+      (share.relayV2.trustDomain === undefined && isOfficialRelayUrl(share.relayV2.relayUrl));
+    transportKinds.push(isOfficial ? "official_relay" : "self_hosted_relay");
+    reachability = "global";
+  }
+
+  if (isTailscaleOrigin(share.origin)) {
+    if (!transportKinds.includes("tailscale")) transportKinds.push("tailscale");
+    if (reachability === "none") reachability = "tailscale";
+  } else {
+    const baseReach = classifyShareReachability(share);
+    if (baseReach === "lan") {
+      if (!transportKinds.includes("lan")) transportKinds.push("lan");
+      if (reachability === "none") reachability = "lan";
+    } else if (baseReach === "global" && !share.relayV2) {
+      transportKinds.push("direct");
+      reachability = "global";
+    }
+  }
+
+  return {
+    name,
+    platform,
+    ...(appVersion ? { appVersion } : {}),
+    clientRole: "host",
+    remoteAccessEnabled: true,
+    reachability,
+    transportKinds,
+    relayHostId: share.relayV2?.hostId ?? relayHostId ?? null,
+    shareFingerprint: computeShareFingerprint(share),
+    supportsSignalPair: true,
+  };
+}
+
+interface PendingOutgoingPair {
+  readonly requestId: string;
+  readonly toDeviceId: string;
+  readonly privateKey: webcrypto.CryptoKey;
+  readonly timer: NodeJS.Timeout;
+  stage: "awaiting_response" | "awaiting_finalized";
+  resolve: (result: { requestId: string; toDeviceId: string; sasCode: string }) => void;
+  reject: (err: Error) => void;
+  sasCode?: string | undefined;
+}
+
+interface PendingIncomingPair {
+  readonly fromDeviceId: string;
+  readonly keyAtoB: webcrypto.CryptoKey;
+  readonly expiresAt: number;
+}
+
+function defaultCreateWebSocket(url: string, headers: Record<string, string>): SignalWebSocketLike {
+  return new WebSocket(url, { headers });
+}
+
+export class SignalAccountClient {
+  private readonly fetchImpl: typeof fetch;
+  private readonly now: () => number;
+  private readonly createWebSocket: (
+    url: string,
+    headers: Record<string, string>,
+  ) => SignalWebSocketLike;
+  private readonly pairTimeoutMs: number;
+  private readonly reconnectBaseMs: number;
+  private readonly reconnectMaxMs: number;
+  private readonly authRefreshLeadMs: number;
+
+  private started = false;
+  private closed = false;
+  private ws: SignalWebSocketLike | undefined;
+  private currentToken: MintedSignalToken | undefined;
+  private connEpoch = 0;
+  private lastPongAtMs = 0;
+  private reconnectAttempts = 0;
+  private lastDirectoryProfileKey = "";
+  private lastDirectorySyncedAtMs = 0;
+  private directoryRetryAttempts = 0;
+  private directoryInFlight = false;
+
+  private keepaliveTimer: NodeJS.Timeout | undefined;
+  private authRefreshTimer: NodeJS.Timeout | undefined;
+  private reconnectTimer: NodeJS.Timeout | undefined;
+  private directoryTimer: NodeJS.Timeout | undefined;
+
+  private readonly outgoingPairs = new Map<string, PendingOutgoingPair>();
+  private readonly incomingPairs = new Map<string, PendingIncomingPair>();
+
+  constructor(private readonly options: SignalAccountClientOptions) {
+    this.fetchImpl = options.fetchImpl ?? globalThis.fetch;
+    this.now = options.now ?? (() => Date.now());
+    this.createWebSocket = options.createWebSocket ?? defaultCreateWebSocket;
+    this.pairTimeoutMs = Math.max(1_000, options.pairTimeoutMs ?? DEFAULT_PAIR_TIMEOUT_MS);
+    this.reconnectBaseMs = Math.max(20, options.reconnectBaseMs ?? DEFAULT_RECONNECT_BASE_MS);
+    this.reconnectMaxMs = Math.max(
+      this.reconnectBaseMs,
+      options.reconnectMaxMs ?? DEFAULT_RECONNECT_MAX_MS,
+    );
+    this.authRefreshLeadMs = Math.max(0, options.authRefreshLeadMs ?? DEFAULT_AUTH_REFRESH_LEAD_MS);
+  }
+
+  get isConnected(): boolean {
+    return Boolean(this.ws && this.ws.readyState === 1);
+  }
+
+  get currentConnEpoch(): number {
+    return this.connEpoch;
+  }
+
+  hasActiveCryptoMaterial(): boolean {
+    return this.outgoingPairs.size > 0 || this.incomingPairs.size > 0;
+  }
+
+  start(): void {
+    if (this.closed || this.started) return;
+    this.started = true;
+    void this.connectOnce(false);
+    void this.syncDirectoryIfNeeded("startup");
+  }
+
+  stop(): void {
+    this.closed = true;
+    this.started = false;
+    this.clearTimers();
+    this.rejectAllPendingPairs(new Error("Signal client stopped"));
+    this.incomingPairs.clear();
+    if (this.ws) {
+      const sock = this.ws;
+      this.ws = undefined;
+      try {
+        sock.close(1000, "client_stopped");
+      } catch {
+        // ignore close error
+      }
+    }
+    this.currentToken = undefined;
+  }
+
+  /** Push local profile change (name / relay / reachability) to live DO WS and low-freq D1 directory. */
+  notifyProfileChanged(): void {
+    if (this.closed || !this.started) return;
+    void this.sendProfileUpdate();
+    void this.syncDirectoryIfNeeded("change");
+  }
+
+  private clearTimers(): void {
+    if (this.keepaliveTimer) {
+      clearInterval(this.keepaliveTimer);
+      this.keepaliveTimer = undefined;
+    }
+    if (this.authRefreshTimer) {
+      clearTimeout(this.authRefreshTimer);
+      this.authRefreshTimer = undefined;
+    }
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = undefined;
+    }
+    if (this.directoryTimer) {
+      clearTimeout(this.directoryTimer);
+      this.directoryTimer = undefined;
+    }
+  }
+
+  private clearSocketTimers(): void {
+    if (this.keepaliveTimer) {
+      clearInterval(this.keepaliveTimer);
+      this.keepaliveTimer = undefined;
+    }
+    if (this.authRefreshTimer) {
+      clearTimeout(this.authRefreshTimer);
+      this.authRefreshTimer = undefined;
+    }
+  }
+
+  private rejectAllPendingPairs(err: Error): void {
+    for (const pending of this.outgoingPairs.values()) {
+      clearTimeout(pending.timer);
+      pending.reject(err);
+    }
+    this.outgoingPairs.clear();
+  }
+
+  private resolveHttpOrigin(): string | null {
+    const raw = this.currentToken?.signalUrl;
+    if (!raw) return null;
+    try {
+      const u = new URL(raw);
+      const protocol =
+        u.protocol === "wss:" ? "https:" : u.protocol === "ws:" ? "http:" : u.protocol;
+      return `${protocol}//${u.host}`;
+    } catch {
+      return null;
+    }
+  }
+
+  private async connectOnce(forceTokenRefresh: boolean): Promise<void> {
+    if (this.closed || !this.started) return;
+    if (this.options.accountClient.status().state !== "signed-in") return;
+
+    let minted: MintedSignalToken;
+    try {
+      minted = await this.options.accountClient.mintSignalToken(this.options.localDeviceId, {
+        clientRole: "host",
+        forceRefresh: forceTokenRefresh,
+      });
+    } catch (err) {
+      const code = (err as { code?: string; details?: { error?: string } })?.details?.error;
+      const rpcCode = (err as { code?: string })?.code;
+      if (
+        rpcCode === "account/signed-out" ||
+        rpcCode === "account/auth-expired" ||
+        code === "account_disabled" ||
+        code === "device_session_superseded"
+      ) {
+        return;
+      }
+      this.scheduleReconnect();
+      return;
+    }
+
+    if (this.closed || !this.started) return;
+    this.currentToken = minted;
+
+    const sock = this.createWebSocket(minted.signalUrl, {
+      authorization: `Bearer ${minted.signalToken}`,
+    });
+    this.ws = sock;
+    this.lastPongAtMs = this.now();
+
+    sock.on("open", () => {
+      if (this.ws !== sock || this.closed) return;
+      this.reconnectAttempts = 0;
+      this.lastPongAtMs = this.now();
+      this.armKeepalive(minted);
+      this.armAuthRefresh(minted);
+      void this.sendRegister(sock);
+    });
+
+    sock.on("message", (raw) => {
+      if (this.ws !== sock || this.closed) return;
+      const text =
+        typeof raw === "string" ? raw : Buffer.isBuffer(raw) ? raw.toString("utf8") : String(raw);
+      void this.handleMessage(sock, text);
+    });
+
+    sock.on("close", (code, rawReason) => {
+      if (this.ws !== sock) return;
+      this.ws = undefined;
+      this.clearSocketTimers();
+      this.rejectAllPendingPairs(new Error(`Signal connection closed (${String(code)})`));
+      const reason = typeof rawReason === "string" ? rawReason : rawReason.toString("utf8");
+      if (this.closed || !this.started) return;
+      if (code === 1000 || code === 4403) return;
+      if (code === 4409 && reason === "device_session_superseded") return;
+      if (code === 4401) {
+        // Attempt one fresh token mint; if session is truly revoked, mintSignalToken stops cleanly.
+        this.scheduleReconnect(true);
+        return;
+      }
+      this.scheduleReconnect(false);
+    });
+
+    sock.on("error", () => {
+      // Close event handles cleanup & reconnect backoff.
+    });
+  }
+
+  private armKeepalive(token: MintedSignalToken): void {
+    if (this.keepaliveTimer) clearInterval(this.keepaliveTimer);
+    const intervalMs = Math.max(5_000, token.keepaliveIntervalMs || DEFAULT_KEEPALIVE_MS);
+    const timeoutMs = Math.max(intervalMs * 2, token.onlineTimeoutMs || DEFAULT_ONLINE_TIMEOUT_MS);
+    this.keepaliveTimer = setInterval(() => {
+      if (this.closed || !this.ws || this.ws.readyState !== 1) return;
+      if (this.now() - this.lastPongAtMs > timeoutMs) {
+        try {
+          this.ws.close(4000, "pong_timeout");
+        } catch {
+          // ignore
+        }
+        return;
+      }
+      try {
+        this.ws.send("ping");
+      } catch {
+        // close listener handles reconnect
+      }
+    }, intervalMs);
+    this.keepaliveTimer.unref();
+  }
+
+  private armAuthRefresh(token: MintedSignalToken): void {
+    if (this.authRefreshTimer) clearTimeout(this.authRefreshTimer);
+    const remainingMs =
+      token.issuedAtMs !== undefined && token.expiresAtMs > token.issuedAtMs
+        ? token.receivedAtMs + (token.expiresAtMs - token.issuedAtMs) - this.now()
+        : token.expiresAtMs - this.now();
+    const leadMs = Math.min(this.authRefreshLeadMs, Math.max(0, Math.floor(remainingMs * 0.25)));
+    const delayMs = Math.max(MIN_AUTH_REFRESH_DELAY_MS, remainingMs - leadMs);
+    this.authRefreshTimer = setTimeout(() => {
+      this.authRefreshTimer = undefined;
+      void this.refreshAuthInPlace();
+    }, delayMs);
+    this.authRefreshTimer.unref();
+  }
+
+  private async refreshAuthInPlace(): Promise<void> {
+    if (this.closed || !this.started || !this.ws || this.ws.readyState !== 1) return;
+    try {
+      const fresh = await this.options.accountClient.mintSignalToken(this.options.localDeviceId, {
+        clientRole: "host",
+        forceRefresh: true,
+      });
+      if (this.closed || !this.ws || this.ws.readyState !== 1) return;
+      this.currentToken = fresh;
+      this.ws.send(JSON.stringify({ type: "auth_refresh", signalToken: fresh.signalToken }));
+      this.armAuthRefresh(fresh);
+    } catch {
+      // If auth_refresh fails transiently, next reconnect or retry will recover cleanly.
+    }
+  }
+
+  private scheduleReconnect(forceTokenRefresh = false): void {
+    if (this.closed || !this.started || this.reconnectTimer) return;
+    const exp = Math.min(
+      this.reconnectBaseMs * 2 ** Math.min(this.reconnectAttempts, 10),
+      this.reconnectMaxMs,
+    );
+    this.reconnectAttempts += 1;
+    const jitter = Math.floor(exp * 0.2 * Math.random());
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = undefined;
+      void this.connectOnce(forceTokenRefresh);
+    }, exp + jitter);
+    this.reconnectTimer.unref();
+  }
+
+  private async sendRegister(sock: SignalWebSocketLike): Promise<void> {
+    if (this.ws !== sock || sock.readyState !== 1 || this.closed) return;
+    const profile = await this.options.getProfile();
+    if (this.ws !== sock || sock.readyState !== 1 || this.closed) return;
+    sock.send(JSON.stringify({ type: "register", profile }));
+  }
+
+  private async sendProfileUpdate(): Promise<void> {
+    if (!this.ws || this.ws.readyState !== 1 || this.closed) return;
+    const profile = await this.options.getProfile();
+    if (!this.ws || this.ws.readyState !== 1 || this.closed) return;
+    this.ws.send(JSON.stringify({ type: "update_profile", profile }));
+  }
+
+  /** Low-frequency D1 directory renewal (startup, profile change, or every 24h) with failure backoff. */
+  async syncDirectoryIfNeeded(trigger: "startup" | "change" | "renew"): Promise<boolean> {
+    if (this.closed || !this.started || this.directoryInFlight) return false;
+    if (this.options.accountClient.status().state !== "signed-in") return false;
+
+    const profile = await this.options.getProfile();
+    const profileKey = JSON.stringify([
+      profile.name,
+      profile.platform,
+      profile.appVersion ?? "",
+      profile.remoteAccessEnabled,
+      profile.reachability,
+      profile.relayHostId ?? "",
+      profile.shareFingerprint ?? "",
+    ]);
+    const renewMs = this.currentToken?.directoryRenewIntervalMs ?? DEFAULT_DIRECTORY_RENEW_MS;
+    const elapsed = this.now() - this.lastDirectorySyncedAtMs;
+    if (
+      trigger !== "startup" &&
+      profileKey === this.lastDirectoryProfileKey &&
+      this.lastDirectorySyncedAtMs > 0 &&
+      elapsed < renewMs
+    ) {
+      return false;
+    }
+
+    this.directoryInFlight = true;
+    try {
+      const minted = await this.options.accountClient.mintSignalToken(this.options.localDeviceId, {
+        clientRole: "host",
+      });
+      this.currentToken = minted;
+      const origin = this.resolveHttpOrigin();
+      if (!origin) return false;
+
+      const res = await this.fetchImpl(`${origin}/v1/signal/directory`, {
+        method: "PUT",
+        headers: {
+          authorization: `Bearer ${minted.signalToken}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          deviceId: this.options.localDeviceId,
+          ...profile,
+        }),
+      });
+      if (!res.ok) {
+        if (res.status === 401 || res.status === 403 || res.status === 409) {
+          return false;
+        }
+        this.scheduleDirectoryRetry();
+        return false;
+      }
+
+      const data = (await res.json().catch(() => ({}))) as { nextRenewAfterMs?: unknown };
+      this.lastDirectoryProfileKey = profileKey;
+      this.lastDirectorySyncedAtMs = this.now();
+      this.directoryRetryAttempts = 0;
+      const nextDelay =
+        typeof data.nextRenewAfterMs === "number" && data.nextRenewAfterMs >= 60_000
+          ? data.nextRenewAfterMs
+          : renewMs;
+      this.armDirectoryRenewal(nextDelay);
+      return true;
+    } catch {
+      this.scheduleDirectoryRetry();
+      return false;
+    } finally {
+      this.directoryInFlight = false;
+    }
+  }
+
+  private armDirectoryRenewal(delayMs: number): void {
+    if (this.directoryTimer) clearTimeout(this.directoryTimer);
+    if (this.closed || !this.started) return;
+    this.directoryTimer = setTimeout(() => {
+      this.directoryTimer = undefined;
+      void this.syncDirectoryIfNeeded("renew");
+    }, delayMs);
+    this.directoryTimer.unref();
+  }
+
+  private scheduleDirectoryRetry(): void {
+    const delayMs = Math.min(
+      DIRECTORY_RETRY_BASE_MS * 2 ** Math.min(this.directoryRetryAttempts, 8),
+      DIRECTORY_RETRY_MAX_MS,
+    );
+    this.directoryRetryAttempts += 1;
+    this.armDirectoryRenewal(delayMs);
+  }
+
+  /** Fetch live DO presence merged with offline D1 directory cache via `GET /v1/signal/devices`. */
+  async listDevices(): Promise<SignalDeviceView[]> {
+    const minted = await this.options.accountClient.mintSignalToken(this.options.localDeviceId, {
+      clientRole: "host",
+    });
+    this.currentToken = minted;
+    const origin = this.resolveHttpOrigin();
+    if (!origin) return [];
+
+    const doFetch = (token: string) =>
+      this.fetchImpl(`${origin}/v1/signal/devices`, {
+        method: "GET",
+        headers: { authorization: `Bearer ${token}` },
+      });
+
+    let res = await doFetch(minted.signalToken);
+    if (res.status === 401) {
+      const fresh = await this.options.accountClient.mintSignalToken(this.options.localDeviceId, {
+        clientRole: "host",
+        forceRefresh: true,
+      });
+      this.currentToken = fresh;
+      res = await doFetch(fresh.signalToken);
+    }
+    if (!res.ok) {
+      throw new Error(`Failed to list signal devices (HTTP ${String(res.status)})`);
+    }
+    const parsed = signalDevicesResponseSchema.parse(await res.json());
+    this.options.onDevicesChanged?.(parsed.devices);
+    return parsed.devices;
+  }
+
+  /** Run a full 1-RTT E2EE pairing handshake over the active DO WebSocket. */
+  async pairDevice(
+    toDeviceId: string,
+  ): Promise<{ requestId: string; toDeviceId: string; sasCode: string }> {
+    if (!this.ws || this.ws.readyState !== 1) {
+      throw new Error("Signal WebSocket is not connected");
+    }
+    const requestId = `sigpair_${randomUUID()}`;
+    const { privateKey, publicKeyBase64Url } = await generateEphemeralPairKeyPair();
+    const profile = await this.options.getProfile();
+
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        const pending = this.outgoingPairs.get(requestId);
+        if (!pending) return;
+        this.outgoingPairs.delete(requestId);
+        try {
+          this.ws?.send(JSON.stringify({ type: "pair_cancel", requestId, reason: "timeout" }));
+        } catch {
+          // ignore
+        }
+        reject(new Error("Signal pairing timed out"));
+      }, this.pairTimeoutMs);
+      timer.unref();
+
+      this.outgoingPairs.set(requestId, {
+        requestId,
+        toDeviceId,
+        privateKey,
+        timer,
+        stage: "awaiting_response",
+        resolve,
+        reject,
+      });
+
+      try {
+        this.ws!.send(
+          JSON.stringify({
+            type: "pair_request",
+            requestId,
+            toDeviceId,
+            fromPublicKey: publicKeyBase64Url,
+            fromName: profile.name,
+            fromPlatform: profile.platform,
+          }),
+        );
+      } catch (err) {
+        clearTimeout(timer);
+        this.outgoingPairs.delete(requestId);
+        reject(err instanceof Error ? err : new Error(String(err)));
+      }
+    });
+  }
+
+  private async handleMessage(sock: SignalWebSocketLike, text: string): Promise<void> {
+    if (text === "pong") {
+      this.lastPongAtMs = this.now();
+      return;
+    }
+
+    let msg: Record<string, unknown>;
+    try {
+      const parsed = JSON.parse(text) as unknown;
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
+      msg = parsed as Record<string, unknown>;
+    } catch {
+      return;
+    }
+
+    this.lastPongAtMs = this.now();
+    const type = typeof msg.type === "string" ? msg.type : "";
+
+    if (type === "welcome") {
+      if (typeof msg.connEpoch === "number") this.connEpoch = msg.connEpoch;
+      return;
+    }
+    if (type === "device_online" || type === "device_updated" || type === "device_offline") {
+      this.options.onDeviceEvent?.(msg);
+      return;
+    }
+    if (type === "pair_request") {
+      await this.handleIncomingPairRequest(sock, msg);
+      return;
+    }
+    if (type === "pair_response") {
+      await this.handleIncomingPairResponse(sock, msg);
+      return;
+    }
+    if (type === "pair_finalize") {
+      await this.handleIncomingPairFinalize(msg);
+      return;
+    }
+    if (type === "pair_finalized") {
+      const requestId = typeof msg.requestId === "string" ? msg.requestId : "";
+      const pending = this.outgoingPairs.get(requestId);
+      if (pending && pending.stage === "awaiting_finalized") {
+        clearTimeout(pending.timer);
+        this.outgoingPairs.delete(requestId);
+        pending.resolve({
+          requestId,
+          toDeviceId: pending.toDeviceId,
+          sasCode: pending.sasCode ?? "",
+        });
+      }
+      return;
+    }
+    if (type === "pair_error" || type === "pair_aborted") {
+      const requestId = typeof msg.requestId === "string" ? msg.requestId : "";
+      this.incomingPairs.delete(requestId);
+      const pending = this.outgoingPairs.get(requestId);
+      if (pending) {
+        clearTimeout(pending.timer);
+        this.outgoingPairs.delete(requestId);
+        const code =
+          typeof msg.code === "string"
+            ? msg.code
+            : typeof msg.reason === "string"
+              ? msg.reason
+              : type;
+        pending.reject(new Error(`Signal pairing failed: ${code}`));
+      }
+    }
+  }
+
+  private async handleIncomingPairRequest(
+    sock: SignalWebSocketLike,
+    msg: Record<string, unknown>,
+  ): Promise<void> {
+    const requestId = typeof msg.requestId === "string" ? msg.requestId : "";
+    const fromDeviceId = typeof msg.fromDeviceId === "string" ? msg.fromDeviceId : "";
+    const fromPublicKey = typeof msg.fromPublicKey === "string" ? msg.fromPublicKey : "";
+    if (!requestId || !fromDeviceId || !fromPublicKey) return;
+
+    if (this.options.isSuppressed?.(fromDeviceId)) {
+      sock.send(
+        JSON.stringify({
+          type: "pair_response",
+          requestId,
+          ok: false,
+          code: "suppressed",
+          error: "Pairing suppressed by user",
+        }),
+      );
+      return;
+    }
+
+    const share = asShareEndpoint(await this.options.resolveSelfShare());
+    if (!share) {
+      sock.send(
+        JSON.stringify({
+          type: "pair_response",
+          requestId,
+          ok: false,
+          code: "share_unavailable",
+          error: "Local remote share unavailable",
+        }),
+      );
+      return;
+    }
+
+    try {
+      const { privateKey, publicKeyBase64Url } = await generateEphemeralPairKeyPair();
+      const keys = await derivePairSessionKeys({
+        ownPrivateKey: privateKey,
+        peerPublicKeyBase64Url: fromPublicKey,
+        requestId,
+        fromDeviceId,
+        toDeviceId: this.options.localDeviceId,
+      });
+      const bToACiphertext = await encryptSelfShare(
+        keys.keyBtoA,
+        share,
+        requestId,
+        fromDeviceId,
+        this.options.localDeviceId,
+        "b2a",
+      );
+
+      this.purgeExpiredIncomingPairs();
+      if (this.incomingPairs.size >= MAX_INCOMING_PAIR_KEYS) {
+        const oldestKey = this.incomingPairs.keys().next().value;
+        if (oldestKey) this.incomingPairs.delete(oldestKey);
+      }
+      this.incomingPairs.set(requestId, {
+        fromDeviceId,
+        keyAtoB: keys.keyAtoB,
+        expiresAt: typeof msg.expiresAt === "number" ? msg.expiresAt : this.now() + 60_000,
+      });
+
+      sock.send(
+        JSON.stringify({
+          type: "pair_response",
+          requestId,
+          ok: true,
+          toPublicKey: publicKeyBase64Url,
+          bToACiphertext,
+        }),
+      );
+    } catch {
+      sock.send(
+        JSON.stringify({
+          type: "pair_response",
+          requestId,
+          ok: false,
+          code: "crypto_error",
+          error: "Failed to build encrypted pairing response",
+        }),
+      );
+    }
+  }
+
+  private async handleIncomingPairResponse(
+    sock: SignalWebSocketLike,
+    msg: Record<string, unknown>,
+  ): Promise<void> {
+    const requestId = typeof msg.requestId === "string" ? msg.requestId : "";
+    const pending = this.outgoingPairs.get(requestId);
+    if (!pending || pending.stage !== "awaiting_response") return;
+
+    if (msg.ok !== true) {
+      clearTimeout(pending.timer);
+      this.outgoingPairs.delete(requestId);
+      const code = typeof msg.code === "string" ? msg.code : "rejected";
+      pending.reject(new Error(`Signal pairing rejected: ${code}`));
+      return;
+    }
+
+    const toPublicKey = typeof msg.toPublicKey === "string" ? msg.toPublicKey : "";
+    const bToACiphertext = typeof msg.bToACiphertext === "string" ? msg.bToACiphertext : "";
+    if (!toPublicKey || !bToACiphertext) {
+      clearTimeout(pending.timer);
+      this.outgoingPairs.delete(requestId);
+      pending.reject(new Error("Incomplete signal pair_response"));
+      return;
+    }
+
+    try {
+      const keys = await derivePairSessionKeys({
+        ownPrivateKey: pending.privateKey,
+        peerPublicKeyBase64Url: toPublicKey,
+        requestId,
+        fromDeviceId: this.options.localDeviceId,
+        toDeviceId: pending.toDeviceId,
+      });
+      const peerShare = await decryptPeerShareEnvelope(keys.keyBtoA, bToACiphertext, {
+        requestId,
+        fromDeviceId: this.options.localDeviceId,
+        toDeviceId: pending.toDeviceId,
+        direction: "b2a",
+      });
+      await this.options.introducePeer(
+        {
+          origin: peerShare.origin,
+          token: peerShare.token,
+          name: peerShare.name,
+          ...(peerShare.relayV2 ? { relayV2: peerShare.relayV2 } : {}),
+          expectedNodeId: pending.toDeviceId,
+        },
+        { allowSameAccountUpdate: true },
+      );
+
+      const selfShare = asShareEndpoint(await this.options.resolveSelfShare());
+      let aToBCiphertext: string | undefined;
+      if (selfShare) {
+        aToBCiphertext = await encryptSelfShare(
+          keys.keyAtoB,
+          selfShare,
+          requestId,
+          this.options.localDeviceId,
+          pending.toDeviceId,
+          "a2b",
+        );
+      }
+
+      pending.stage = "awaiting_finalized";
+      pending.sasCode = keys.sasCode;
+      sock.send(
+        JSON.stringify({
+          type: "pair_finalize",
+          requestId,
+          ...(aToBCiphertext ? { aToBCiphertext } : { initiatorShareUnavailable: true }),
+        }),
+      );
+    } catch (err) {
+      clearTimeout(pending.timer);
+      this.outgoingPairs.delete(requestId);
+      pending.reject(err instanceof Error ? err : new Error(String(err)));
+    }
+  }
+
+  private async handleIncomingPairFinalize(msg: Record<string, unknown>): Promise<void> {
+    const requestId = typeof msg.requestId === "string" ? msg.requestId : "";
+    const entry = this.incomingPairs.get(requestId);
+    if (!entry) return;
+    this.incomingPairs.delete(requestId);
+
+    const aToBCiphertext = typeof msg.aToBCiphertext === "string" ? msg.aToBCiphertext : "";
+    if (!aToBCiphertext || msg.initiatorShareUnavailable === true) return;
+
+    try {
+      const peerShare = await decryptPeerShareEnvelope(entry.keyAtoB, aToBCiphertext, {
+        requestId,
+        fromDeviceId: entry.fromDeviceId,
+        toDeviceId: this.options.localDeviceId,
+        direction: "a2b",
+      });
+      await this.options.introducePeer(
+        {
+          origin: peerShare.origin,
+          token: peerShare.token,
+          name: peerShare.name,
+          ...(peerShare.relayV2 ? { relayV2: peerShare.relayV2 } : {}),
+          expectedNodeId: entry.fromDeviceId,
+        },
+        { allowSameAccountUpdate: true },
+      );
+    } catch {
+      // Decryption / peer introduction errors do not crash the signaling loop.
+    }
+  }
+
+  private purgeExpiredIncomingPairs(): void {
+    const nowMs = this.now();
+    for (const [id, item] of this.incomingPairs.entries()) {
+      if (item.expiresAt <= nowMs) this.incomingPairs.delete(id);
+    }
+  }
+}
+
+export function createSignalClientForPairing(params: {
+  accountClient: {
+    status: AccountClient["status"];
+    mintSignalToken?: AccountClient["mintSignalToken"] | undefined;
+  };
+  localDeviceId: string;
+  getLocalName: () => string;
+  platform: string;
+  appVersion?: string | undefined;
+  getRelayHostId?: (() => string | undefined) | undefined;
+  resolveSelfShare: () => Promise<LocalShareInfo | undefined>;
+  introducePeer: SignalAccountClientOptions["introducePeer"];
+  isSuppressed: (deviceId: string) => boolean;
+  createWebSocket?: SignalAccountClientOptions["createWebSocket"] | undefined;
+  fetchImpl: typeof fetch;
+  now: () => number;
+}): SignalAccountClient | undefined {
+  const mintSignalToken = params.accountClient.mintSignalToken;
+  if (!mintSignalToken) return undefined;
+  return new SignalAccountClient({
+    accountClient: {
+      status: () => params.accountClient.status(),
+      mintSignalToken: (deviceId, opts) =>
+        mintSignalToken.call(params.accountClient, deviceId, opts),
+    },
+    localDeviceId: params.localDeviceId,
+    getProfile: async () =>
+      buildDesktopSignalProfile({
+        name: params.getLocalName(),
+        platform: params.platform,
+        appVersion: params.appVersion,
+        share: await params.resolveSelfShare(),
+        relayHostId: params.getRelayHostId?.(),
+      }),
+    resolveSelfShare: params.resolveSelfShare,
+    introducePeer: params.introducePeer,
+    isSuppressed: params.isSuppressed,
+    ...(params.createWebSocket ? { createWebSocket: params.createWebSocket } : {}),
+    fetchImpl: params.fetchImpl,
+    now: params.now,
+  });
+}

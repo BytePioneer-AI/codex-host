@@ -73,6 +73,7 @@ import {
   type RelayV2AccountPresenceHooks,
   type RelayV2AccountProfile,
 } from "./relay-account-pairing.ts";
+import { createSignalClientForPairing, type SignalAccountClient } from "./signal-account-client.ts";
 import { RpcError } from "./transport.ts";
 
 export {
@@ -107,6 +108,7 @@ export class AccountDevicePairingService {
   private readonly autoPairBackoff = new Map<string, AutoPairBackoffEntry>();
   private readonly syncedFingerprints = new Map<string, string>();
   private readonly relayBridge = new RelayAccountPairingBridge();
+  private signalClient: SignalAccountClient | undefined;
 
   private lastLocalReachability: DeviceReachability | undefined;
   private lastLocalShareable = false;
@@ -166,8 +168,34 @@ export class AccountDevicePairingService {
     clearPersistedDevicePairingState(this.options.data);
   }
 
+  private startSignalClientIfEnabled(): void {
+    if (!this.options.enableSignalChannel || this.signalClient) return;
+    this.signalClient = createSignalClientForPairing({
+      accountClient: this.options.accountClient,
+      localDeviceId: this.options.localDeviceId,
+      getLocalName: () => this.localDeviceName(),
+      platform: this.platform,
+      appVersion: this.appVersion,
+      getRelayHostId: this.options.getRelayHostId,
+      resolveSelfShare: () => this.resolveSelfShareSafe(),
+      introducePeer: (input, opts) => this.options.introducePeer(input, opts),
+      isSuppressed: (id) => this.suppressedAutoPairDeviceIds.has(id),
+      createWebSocket: this.options.createSignalWebSocket,
+      fetchImpl: this.fetchImpl,
+      now: this.now,
+    });
+    this.signalClient?.start();
+  }
+
+  private stopSignalClient(): void {
+    if (!this.signalClient) return;
+    this.signalClient.stop();
+    this.signalClient = undefined;
+  }
+
   private beginOnlineSync(): void {
     this.syncPairedPeersState();
+    this.startSignalClientIfEnabled();
     this.scheduleNextHeartbeat();
     void this.sendHeartbeat().catch(() => undefined);
     this.reconcileIncomingPollSchedule();
@@ -192,6 +220,7 @@ export class AccountDevicePairingService {
     if (accountClient.onSignedOut) {
       this.cleanups.push(
         accountClient.onSignedOut(() => {
+          this.stopSignalClient();
           this.stopAllTimers();
           this.clearPairingState(true, true);
         }),
@@ -218,6 +247,7 @@ export class AccountDevicePairingService {
     this.relayPairGeneration += 1;
     this.heartbeatPending = false;
     for (const cleanup of this.cleanups.splice(0)) cleanup();
+    this.stopSignalClient();
     this.stopAllTimers();
     this.relayBridge.clear();
     this.clearPairingState(false);
@@ -269,6 +299,7 @@ export class AccountDevicePairingService {
   notifyLocalStateChanged(): void {
     if (!this.isActive()) return;
     this.options.onRelayProfileUpdated?.(this.currentRelayAccountProfile());
+    this.signalClient?.notifyProfileChanged();
     void this.sendHeartbeat().catch(() => undefined);
   }
 

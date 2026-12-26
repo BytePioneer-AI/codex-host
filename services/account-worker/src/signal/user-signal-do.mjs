@@ -13,6 +13,7 @@ import { createSigningKeyCache } from "../crypto.mjs";
 import { jsonResponse, readJsonBody } from "../http.mjs";
 import {
   checkSessionActiveInD1,
+  checkSessionsActiveBatchInD1,
   claimOrVerifyDeviceSessionOwnership,
   verifySignalJwtOnly,
 } from "./auth.mjs";
@@ -270,23 +271,7 @@ export class UserSignalDO {
     }
   }
 
-  async _verifySocketActiveInD1(ws, attachment, nowMs, { force = false } = {}) {
-    if (!this.env?.DB) return { ok: true };
-    if (!force && nowMs - Number(attachment.authCheckedAt || 0) < SIGNAL_AUTH_RECHECK_INTERVAL_MS) {
-      return { ok: true };
-    }
-    const d1 = await checkSessionActiveInD1(this.env.DB, {
-      userId: attachment.userId,
-      sessionId: attachment.sessionId,
-      deviceId: attachment.deviceId,
-      nowMs,
-    });
-    if (d1.ok) {
-      attachment.authCheckedAt = nowMs;
-      this._saveAttachment(ws, attachment);
-      return { ok: true };
-    }
-
+  _applySocketD1Failure(ws, attachment, d1, nowMs) {
     const kind = d1.revokeScope === "user" ? "user" : "session";
     const targetId = kind === "user" ? attachment.userId : attachment.sessionId;
     this.store.recordRevocation({
@@ -332,17 +317,56 @@ export class UserSignalDO {
     return { ok: false, error: d1.error || "session_revoked" };
   }
 
+  async _verifySocketActiveInD1(ws, attachment, nowMs, { force = false } = {}) {
+    if (!this.env?.DB) return { ok: true };
+    if (!force && nowMs - Number(attachment.authCheckedAt || 0) < SIGNAL_AUTH_RECHECK_INTERVAL_MS) {
+      return { ok: true };
+    }
+    const d1 = await checkSessionActiveInD1(this.env.DB, {
+      userId: attachment.userId,
+      sessionId: attachment.sessionId,
+      deviceId: attachment.deviceId,
+      nowMs,
+    });
+    if (d1.ok) {
+      attachment.authCheckedAt = nowMs;
+      this._saveAttachment(ws, attachment);
+      return { ok: true };
+    }
+    return this._applySocketD1Failure(ws, attachment, d1, nowMs);
+  }
+
   async _reconcileActiveSocketsWithD1(nowMs) {
     const active = this._collectHealthyActiveByDevice(nowMs);
+    if (active.size === 0 || !this.env?.DB) {
+      return { verified: active, kickedSockets: 0 };
+    }
+
+    const activeEntries = [...active.values()];
+    const userId = activeEntries[0].attachment.userId;
+    const batchResults = await checkSessionsActiveBatchInD1(this.env.DB, {
+      userId,
+      entries: activeEntries.map((entry) => ({
+        deviceId: entry.attachment.deviceId,
+        sessionId: entry.attachment.sessionId,
+      })),
+      nowMs,
+    });
+
     let kickedSockets = 0;
     const verified = new Map();
     for (const [deviceId, entry] of active.entries()) {
-      const check = await this._verifySocketActiveInD1(entry.ws, entry.attachment, nowMs, {
-        force: true,
-      });
+      const check = batchResults.get(deviceId) ?? {
+        ok: false,
+        error: "session_revoked",
+        revokeScope: "session",
+      };
       if (check.ok) {
+        entry.attachment.authCheckedAt = nowMs;
+        this._saveAttachment(entry.ws, entry.attachment);
         verified.set(deviceId, entry);
       } else {
+        this._applySocketD1Failure(entry.ws, entry.attachment, check, nowMs);
         kickedSockets += 1;
       }
     }

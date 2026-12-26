@@ -544,4 +544,155 @@ describe("AccountClient & Official Relay v2 relayToken integration", () => {
       tmp.cleanup();
     }
   });
+
+  it("decouples credential lifecycles: on-demand accessToken, demand-driven relayToken via /v1/relay-token, and isolated mintSignalToken", async () => {
+    const tmp = makeTempDir("codexhost-lifecycle-split-");
+    let nowMs = 1_766_600_000_000;
+    let refreshCalls = 0;
+    let relayTokenCalls = 0;
+    let signalTokenCalls = 0;
+    let relayNeeded = false;
+
+    const server = createServer(async (req, res) => {
+      const url = req.url ?? "/";
+      const nowSec = Math.floor(nowMs / 1000);
+      if (req.method === "POST" && url === "/v1/auth/refresh") {
+        refreshCalls += 1;
+        sendJson(res, 200, {
+          accessToken: makeFakeJwt({ sub: "u-lc", iat: nowSec, exp: nowSec + 900 }),
+          refreshToken: `rt-lc-${refreshCalls}`,
+          relayToken: makeFakeJwt({
+            sub: "u-lc",
+            aud: "codexhost-relay-v2",
+            iat: nowSec,
+            exp: nowSec + 3600,
+          }),
+          user: { id: "u-lc", displayName: "Lifecycle", tier: "free" },
+        });
+        return;
+      }
+      if (req.method === "POST" && url === "/v1/relay-token") {
+        relayTokenCalls += 1;
+        sendJson(res, 200, {
+          relayToken: makeFakeJwt({
+            sub: "u-lc",
+            aud: "codexhost-relay-v2",
+            n: relayTokenCalls,
+            iat: nowSec,
+            exp: nowSec + 3600,
+          }),
+          expiresAt: (nowSec + 3600) * 1000,
+        });
+        return;
+      }
+      if (req.method === "POST" && url === "/v1/signal/token") {
+        signalTokenCalls += 1;
+        const body = await readJsonBody(req);
+        sendJson(res, 200, {
+          signalToken: makeFakeJwt({
+            sub: "u-lc",
+            did: body.deviceId,
+            aud: "codexhost-signal",
+            n: signalTokenCalls,
+            iat: nowSec,
+            exp: nowSec + 3600,
+          }),
+          expiresAt: (nowSec + 3600) * 1000,
+          signalUrl: "wss://signal.chost.dev/v1/signal/ws",
+          keepaliveIntervalMs: 60_000,
+          onlineTimeoutMs: 150_000,
+          directoryRenewIntervalMs: 86_400_000,
+        });
+        return;
+      }
+      if (req.method === "GET" && url === "/v1/me") {
+        sendJson(res, 200, {
+          user: { id: "u-lc", displayName: "Lifecycle", tier: "free" },
+        });
+        return;
+      }
+      sendJson(res, 404, { error: "not found" });
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+    writeFileSync(
+      tmp.data.path(ACCOUNT_SESSION_FILENAME),
+      JSON.stringify({
+        version: 1,
+        refreshToken: "rt-lc-0",
+        user: { id: "u-lc", displayName: "Lifecycle", tier: "free" },
+      }),
+      { mode: 0o600 },
+    );
+
+    const relayEvents: string[] = [];
+    const client = new AccountClient({
+      data: tmp.data,
+      serviceUrl: `http://127.0.0.1:${port}`,
+      now: () => nowMs,
+      isRelayTokenNeeded: () => relayNeeded,
+      onRelayTokenChanged: (t) => relayEvents.push(t),
+    });
+
+    try {
+      // 1. Self-hosted / Relay OFF: start() triggers 0 background /v1/auth/refresh writes!
+      client.start();
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      assert.equal(client.status().state, "signed-in");
+      assert.equal(refreshCalls, 0, "idle non-official-relay start must trigger 0 refreshes");
+      assert.equal(relayTokenCalls, 0);
+
+      // 2. On-demand API call refreshes accessToken ONCE; subsequent mintSignalToken reuses it (0 extra refresh).
+      await client.fetchProfileAndUsage();
+      assert.equal(refreshCalls, 1);
+
+      const sig1 = await client.mintSignalToken("dev-mac-lc", { clientRole: "host" });
+      assert.equal(signalTokenCalls, 1);
+      assert.equal(
+        refreshCalls,
+        1,
+        "mintSignalToken must reuse valid accessToken (0 D1 refresh writes)",
+      );
+      assert.equal(sig1.signalUrl, "wss://signal.chost.dev/v1/signal/ws");
+
+      // Cached signalToken is reused without hitting server again.
+      const sigCached = await client.mintSignalToken("dev-mac-lc", { clientRole: "host" });
+      assert.equal(sigCached.signalToken, sig1.signalToken);
+      assert.equal(signalTokenCalls, 1);
+
+      // 3. Switching Official Relay ON with fresh accessToken uses zero-D1-write /v1/relay-token!
+      relayNeeded = true;
+      client.notifyRelayDemandChanged();
+      await waitFor(() => relayEvents.length >= 1, 2_000, "relay token hydration");
+      assert.equal(refreshCalls, 1);
+
+      // Force relayToken renewal while accessToken is still fresh -> calls /v1/relay-token (0 D1 writes)!
+      const renewedRelay = await client.ensureValidRelayToken(true);
+      assert.ok(renewedRelay);
+      assert.equal(relayTokenCalls, 1);
+      assert.equal(
+        refreshCalls,
+        1,
+        "fresh accessToken must mint relayToken via /v1/relay-token without rotating refreshToken",
+      );
+
+      // Advance 20 min (accessToken 15m expired, relayToken 60m still valid):
+      // ensureValidRelayToken(false) stays cached with 0 refreshes!
+      nowMs += 20 * 60_000;
+      await client.ensureValidRelayToken(false);
+      assert.equal(refreshCalls, 1);
+      assert.equal(relayTokenCalls, 1);
+
+      // Turning Official Relay OFF stops background timer cleanly.
+      relayNeeded = false;
+      client.notifyRelayDemandChanged();
+      assert.equal(refreshCalls, 1);
+    } finally {
+      client.close();
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      tmp.cleanup();
+    }
+  });
 });

@@ -382,6 +382,160 @@ export async function checkSessionActiveInD1(db, { userId, sessionId, deviceId =
   };
 }
 
+/**
+ * Batched authoritative D1 session + device-ownership verification for a single user's
+ * active DO sockets. Collapses N sequential per-socket D1 queries into a single `db.batch`
+ * round-trip (3 indexed SELECTs regardless of active device count up to 64).
+ */
+export async function checkSessionsActiveBatchInD1(db, { userId, entries, nowMs }) {
+  const results = new Map();
+  if (!Array.isArray(entries) || entries.length === 0) {
+    return results;
+  }
+  if (!db) {
+    for (const entry of entries) {
+      results.set(entry.deviceId, { ok: false, status: 503, error: "storage_not_configured" });
+    }
+    return results;
+  }
+  if (entries.length === 1) {
+    const only = entries[0];
+    results.set(
+      only.deviceId,
+      await checkSessionActiveInD1(db, {
+        userId,
+        sessionId: only.sessionId,
+        deviceId: only.deviceId,
+        nowMs,
+      }),
+    );
+    return results;
+  }
+
+  await ensureSignalOwnershipTable(db);
+
+  const uniqueSessionIds = [...new Set(entries.map((e) => e.sessionId).filter(Boolean))];
+  const uniqueDeviceIds = [...new Set(entries.map((e) => e.deviceId).filter(Boolean))];
+  const sessPlaceholders = uniqueSessionIds.map(() => "?").join(", ");
+  const devPlaceholders = uniqueDeviceIds.map(() => "?").join(", ");
+
+  const [userBatch, sessionsBatch, ownersBatch] = await db.batch([
+    db.prepare("SELECT id, disabled_at FROM users WHERE id = ?").bind(userId),
+    db
+      .prepare(
+        `SELECT id, rowid AS session_rowid, revoked_at, expires_at, created_at
+         FROM refresh_sessions
+         WHERE user_id = ? AND id IN (${sessPlaceholders})`,
+      )
+      .bind(userId, ...uniqueSessionIds),
+    db
+      .prepare(
+        `SELECT device_id, owner_session_id, owner_created_at, owner_rowid, revoked_at
+         FROM signal_device_ownership
+         WHERE user_id = ? AND device_id IN (${devPlaceholders})`,
+      )
+      .bind(userId, ...uniqueDeviceIds),
+  ]);
+
+  const userRow = Array.isArray(userBatch?.results) ? (userBatch.results[0] ?? null) : null;
+  if (!userRow) {
+    for (const entry of entries) {
+      results.set(entry.deviceId, {
+        ok: false,
+        status: 401,
+        error: "user_not_found",
+        revokeScope: "user",
+      });
+    }
+    return results;
+  }
+  if (userRow.disabled_at !== null && userRow.disabled_at !== undefined) {
+    for (const entry of entries) {
+      results.set(entry.deviceId, {
+        ok: false,
+        status: 403,
+        error: "account_disabled",
+        revokeScope: "user",
+      });
+    }
+    return results;
+  }
+
+  const sessionMap = new Map();
+  for (const row of Array.isArray(sessionsBatch?.results) ? sessionsBatch.results : []) {
+    sessionMap.set(String(row.id), row);
+  }
+  const ownerMap = new Map();
+  for (const row of Array.isArray(ownersBatch?.results) ? ownersBatch.results : []) {
+    ownerMap.set(String(row.device_id), row);
+  }
+
+  for (const entry of entries) {
+    const sessRow = sessionMap.get(entry.sessionId);
+    if (
+      !sessRow ||
+      (sessRow.revoked_at !== null && sessRow.revoked_at !== undefined) ||
+      Number(sessRow.expires_at) <= nowMs
+    ) {
+      results.set(entry.deviceId, {
+        ok: false,
+        status: 401,
+        error: "session_revoked",
+        revokeScope: "session",
+      });
+      continue;
+    }
+
+    const sessionCreatedAt = Number(sessRow.created_at ?? 0);
+    const sessionRowId = Number(sessRow.session_rowid ?? 0);
+    const ownerRow = ownerMap.get(entry.deviceId);
+    if (
+      ownerRow &&
+      typeof ownerRow.owner_session_id === "string" &&
+      ownerRow.owner_session_id.length > 0
+    ) {
+      if (
+        ownerRow.owner_session_id !== entry.sessionId &&
+        isSessionStrictlyOlder(
+          sessionCreatedAt,
+          sessionRowId,
+          ownerRow.owner_created_at,
+          ownerRow.owner_rowid,
+        )
+      ) {
+        results.set(entry.deviceId, {
+          ok: false,
+          status: 409,
+          error: "device_session_superseded",
+          revokeScope: "session",
+        });
+        continue;
+      }
+      if (
+        ownerRow.owner_session_id === entry.sessionId &&
+        ownerRow.revoked_at !== null &&
+        ownerRow.revoked_at !== undefined
+      ) {
+        results.set(entry.deviceId, {
+          ok: false,
+          status: 401,
+          error: "session_revoked",
+          revokeScope: "session",
+        });
+        continue;
+      }
+    }
+
+    results.set(entry.deviceId, {
+      ok: true,
+      sessionCreatedAt,
+      sessionRowId,
+    });
+  }
+
+  return results;
+}
+
 export function isSessionStrictlyOlder(
   candidateCreatedAt,
   candidateRowId,

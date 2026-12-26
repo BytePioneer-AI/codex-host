@@ -15,6 +15,7 @@ import { existsSync, rmSync } from "node:fs";
 import { z } from "zod";
 import { atomicWriteFileSync, readJsonSafe } from "./sync-domain-helpers.ts";
 import type { AccountClient } from "./account-client.ts";
+import type { SignalAccountClientOptions } from "./signal-account-client.ts";
 import {
   encryptPeerShareEnvelope,
   type decryptPeerShareEnvelope,
@@ -127,6 +128,7 @@ export interface AccountDevicePairingAccountClient extends Pick<
   "serviceUrl" | "status" | "currentAccessToken" | "fetchAuthorized"
 > {
   currentRelayToken?: (() => string | undefined) | undefined;
+  mintSignalToken?: AccountClient["mintSignalToken"] | undefined;
   onSignedIn?: ((listener: () => void) => () => void) | undefined;
   onSignedOut?: ((listener: () => void) => () => void) | undefined;
   onBeforeLogout?: ((hook: () => Promise<void>) => () => void) | undefined;
@@ -737,6 +739,9 @@ export interface AccountDevicePairingOptions {
   readonly onRelayProfileUpdated?: ((profile: RelayV2AccountProfile) => void) | undefined;
   /** Enable legacy 2.5s incoming polling whenever a browser UI is open (default `false` — zero idle polling). */
   readonly enableLegacyIncomingPollOnClientActive?: boolean | undefined;
+  /** Opt-in staged rollout flag for the DO unified signaling channel (default `false` — keeps legacy production traffic untouched). */
+  readonly enableSignalChannel?: boolean | undefined;
+  readonly createSignalWebSocket?: SignalAccountClientOptions["createWebSocket"] | undefined;
   readonly resolveSelfShare: () => Promise<LocalShareInfo>;
   readonly introducePeer: (
     input: {

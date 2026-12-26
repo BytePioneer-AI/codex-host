@@ -95,12 +95,38 @@ export function createWebAccountServices(options: {
   displayDirectory: string;
   events: EventHub;
   settings: Settings;
+  isRelayTokenNeeded?: (() => boolean) | undefined;
+  relayRef?:
+    | {
+        readonly current?:
+          | {
+              readonly state: { readonly status: string; readonly protocol?: string | undefined };
+              readonly access: { readonly kind: string };
+            }
+          | undefined;
+      }
+    | undefined;
   devicePairing?: Omit<AccountDevicePairingOptions, "accountClient" | "events"> | undefined;
 }): WebAccountServices {
   const syncEngineRef: { current?: CloudSyncEngine } = {};
+  const isRelayTokenNeeded =
+    options.isRelayTokenNeeded ??
+    (options.relayRef
+      ? () => {
+          const relay = options.relayRef?.current;
+          return Boolean(
+            relay &&
+            relay.state.status !== "off" &&
+            relay.state.status !== "stopped" &&
+            relay.state.protocol !== "v1" &&
+            relay.access.kind === "official",
+          );
+        }
+      : undefined);
   const accountClient = new AccountClient({
     data: options.data,
     events: options.events,
+    ...(isRelayTokenNeeded ? { isRelayTokenNeeded } : {}),
     onAccountDeleted: () => {
       syncEngineRef.current?.resetLocalSyncState();
     },

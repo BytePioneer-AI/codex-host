@@ -126,6 +126,7 @@ function createInstrumentedD1(baseD1, metrics) {
       }
     },
     async batch(statements) {
+      metrics.d1BatchCalls += 1;
       for (const s of statements) countSql(s._sql);
       return baseD1.batch(statements.map((s) => s._raw ?? s));
     },
@@ -290,6 +291,7 @@ export async function createLocalSignalTestHarness({
     workerRequests: 0,
     d1Reads: 0,
     d1Writes: 0,
+    d1BatchCalls: 0,
     doWakeups: 0,
     autoRespondedPings: 0,
     hibernationEvictions: 0,

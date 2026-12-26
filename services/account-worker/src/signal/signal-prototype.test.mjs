@@ -1836,3 +1836,83 @@ test("Review regression round 4: legacy DELETE /v1/devices/:id enforces ownershi
     harness.close();
   }
 });
+
+test("Phase 2: 0007 formal migration + DO batched D1 reconciliation collapses N devices into 1 db.batch", async () => {
+  const harness = await createLocalSignalTestHarness();
+  try {
+    // Verify 0007_signal_device_ownership.sql created table & index at DB init (before any signal calls).
+    const idxRow = harness.localEnv.sqlite
+      .prepare(
+        "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_signal_device_ownership_user'",
+      )
+      .get();
+    assert.ok(
+      idxRow,
+      "0007_signal_device_ownership.sql must create idx_signal_device_ownership_user",
+    );
+
+    // Connect 6 distinct devices under the same user.
+    const sessions = [];
+    const conns = [];
+    for (let i = 1; i <= 6; i += 1) {
+      const sess = await loginAndCreateSession(harness, { clientName: `Host ${i}` });
+      const conn = await openAndRegisterDevice(harness, {
+        accessToken: sess.accessToken,
+        deviceId: `dev-batch-${i}`,
+        profile: {
+          name: `Host ${i}`,
+          platform: "darwin",
+          remoteAccessEnabled: true,
+          reachability: "global",
+        },
+      });
+      sessions.push(sess);
+      conns.push(conn);
+    }
+
+    // Revoke device #2 while injecting 2 DO RPC failures so its WS stays transiently open.
+    harness.setNextRevokeRpcFailures(2);
+    const rev2 = await harness.req("/v1/devices/dev-batch-2/revoke", {
+      method: "POST",
+      headers: { authorization: `Bearer ${sessions[0].accessToken}` },
+    });
+    assert.equal(rev2.status, 200);
+    assert.equal(conns[1].ws.readyState, 1);
+
+    // Supersede device #3 via token mint while injecting 2 DO RPC failures so old WS stays open.
+    const sess3New = await loginAndCreateSession(harness, { clientName: "Host 3 New" });
+    harness.setNextRevokeRpcFailures(2);
+    const minted3New = await mintSignalToken(harness, sess3New.accessToken, "dev-batch-3");
+    assert.equal(minted3New.status, 200);
+    assert.equal(conns[2].ws.readyState, 1);
+
+    // Measure exact D1 round-trips & reads during POST /v1/signal/reconcile across all 6 sockets!
+    harness.resetMetrics();
+    const recRes = await harness.req("/v1/signal/reconcile", {
+      method: "POST",
+      headers: { authorization: `Bearer ${conns[0].signalToken}` },
+    });
+    assert.equal(recRes.status, 200);
+    const recData = await recRes.json();
+    assert.equal(
+      recData.kickedSockets,
+      2,
+      "must kick both revoked #2 and superseded #3 in one batch",
+    );
+    assert.equal(recData.activeSockets, 4);
+    assert.equal(conns[1].ws.readyState, 3);
+    assert.equal(conns[1].ws.closeInfo.code, WS_CLOSE_SESSION_REVOKED);
+    assert.equal(conns[2].ws.readyState, 3);
+    assert.equal(conns[2].ws.closeInfo.code, WS_CLOSE_REPLACED_BY_NEWER);
+    // Worker gate (1 D1 read) + DO reconcile (1 db.batch = 3 D1 reads) = 4 total reads for 6 devices!
+    assert.equal(harness.metrics.d1BatchCalls, 1, "reconcile must use a single db.batch call");
+    assert.equal(
+      harness.metrics.d1Reads,
+      4,
+      "1 worker auth read + 3 batched DO reads for 6 sockets",
+    );
+    assert.equal(harness.metrics.d1Writes, 0);
+  } finally {
+    harness.close();
+  }
+});

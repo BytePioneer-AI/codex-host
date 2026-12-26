@@ -53,6 +53,31 @@ const meResponseSchema = z.object({
   syncUsage: syncUsageSchema.optional(),
 });
 
+const relayTokenResponseSchema = z.object({
+  relayToken: z.string().min(1),
+  expiresAt: z.number().positive().optional(),
+});
+
+const signalTokenResponseSchema = z.object({
+  signalToken: z.string().min(1),
+  expiresAt: z.number().positive(),
+  signalUrl: z.string().min(1),
+  keepaliveIntervalMs: z.number().positive().optional(),
+  onlineTimeoutMs: z.number().positive().optional(),
+  directoryRenewIntervalMs: z.number().positive().optional(),
+});
+
+export interface MintedSignalToken {
+  readonly signalToken: string;
+  readonly expiresAtMs: number;
+  readonly issuedAtMs?: number | undefined;
+  readonly receivedAtMs: number;
+  readonly signalUrl: string;
+  readonly keepaliveIntervalMs: number;
+  readonly onlineTimeoutMs: number;
+  readonly directoryRenewIntervalMs: number;
+}
+
 export interface AccountClientOptions {
   data: DataDir;
   events?: Pick<EventHub, "emit"> | undefined;
@@ -63,6 +88,7 @@ export interface AccountClientOptions {
   refreshLeadMs?: number | undefined;
   minPollIntervalMs?: number | undefined;
   now?: (() => number) | undefined;
+  isRelayTokenNeeded?: (() => boolean) | undefined;
   onRelayTokenChanged?: ((relayToken: string) => void) | undefined;
   onAccountDeleted?: (() => void) | undefined;
   onSignedIn?: (() => void) | undefined;
@@ -159,6 +185,9 @@ export class AccountClient {
 
   private refreshTimer: NodeJS.Timeout | undefined;
   private inflightRefresh: Promise<boolean> | undefined;
+  private inflightRelayRefresh: Promise<string | undefined> | undefined;
+  private readonly signalTokensByDevice = new Map<string, MintedSignalToken>();
+  private readonly inflightSignalMints = new Map<string, Promise<MintedSignalToken>>();
   private transientRefreshFailures = 0;
   private closed = false;
 
@@ -191,10 +220,47 @@ export class AccountClient {
     this.configured = Boolean(resolved);
   }
 
+  private needsRelayToken(): boolean {
+    if (this.options.isRelayTokenNeeded) {
+      try {
+        return Boolean(this.options.isRelayTokenNeeded());
+      } catch {
+        return false;
+      }
+    }
+    return this.relayTokenListeners.size > 0;
+  }
+
   start(): void {
     if (this.closed) return;
-    if (this.session.refreshToken) {
-      void this.refreshSession().catch(() => undefined);
+    // Access tokens are refreshed strictly on demand; only proactively hydrate on startup
+    // when an active official Relay v2 channel actually needs a relayToken.
+    if (this.session.refreshToken && this.needsRelayToken()) {
+      void this.ensureValidRelayToken().catch(() => undefined);
+    }
+  }
+
+  /** Notify AccountClient when official Relay v2 demand toggles on/off (e.g. self-hosted vs official). */
+  notifyRelayDemandChanged(): void {
+    if (this.closed || !this.session.refreshToken) {
+      this.clearRefreshTimer();
+      return;
+    }
+    if (!this.needsRelayToken()) {
+      this.clearRefreshTimer();
+      return;
+    }
+    if (
+      !this.relayToken ||
+      this.isTokenExpiringSoon(
+        this.relayTokenExpiresAtMs,
+        this.relayTokenIssuedAtMs,
+        this.relayTokenReceivedAtMs,
+      )
+    ) {
+      void this.ensureValidRelayToken().catch(() => undefined);
+    } else {
+      this.scheduleRelayRefresh();
     }
   }
 
@@ -202,6 +268,8 @@ export class AccountClient {
     this.closed = true;
     this.cancelPendingLoginInternal(false);
     this.clearRefreshTimer();
+    this.signalTokensByDevice.clear();
+    this.inflightSignalMints.clear();
   }
 
   onRelayTokenChange(listener: (relayToken: string) => void): () => void {
@@ -353,49 +421,28 @@ export class AccountClient {
     return expMs - nowMs;
   }
 
-  private scheduleRefresh(): void {
+  private scheduleRelayRefresh(): void {
     this.clearRefreshTimer();
-    if (this.closed || !this.session.refreshToken) return;
+    if (this.closed || !this.session.refreshToken || !this.needsRelayToken()) return;
 
-    const candidates: Array<{ expMs: number; iatMs?: number; receivedAtMs?: number }> = [];
-    if (this.accessTokenExpiresAtMs !== undefined && Number.isFinite(this.accessTokenExpiresAtMs)) {
-      candidates.push({
-        expMs: this.accessTokenExpiresAtMs,
-        ...(this.accessTokenIssuedAtMs !== undefined ? { iatMs: this.accessTokenIssuedAtMs } : {}),
-        ...(this.accessTokenReceivedAtMs !== undefined
-          ? { receivedAtMs: this.accessTokenReceivedAtMs }
-          : {}),
-      });
+    // Schedule background renewal strictly on the 1-hour relayToken TTL — NEVER on the
+    // 15-minute accessToken TTL, which is refreshed lazily on demand to eliminate idle D1 writes.
+    if (this.relayTokenExpiresAtMs === undefined || !Number.isFinite(this.relayTokenExpiresAtMs)) {
+      return;
     }
-    if (this.relayTokenExpiresAtMs !== undefined && Number.isFinite(this.relayTokenExpiresAtMs)) {
-      candidates.push({
-        expMs: this.relayTokenExpiresAtMs,
-        ...(this.relayTokenIssuedAtMs !== undefined ? { iatMs: this.relayTokenIssuedAtMs } : {}),
-        ...(this.relayTokenReceivedAtMs !== undefined
-          ? { receivedAtMs: this.relayTokenReceivedAtMs }
-          : {}),
-      });
-    }
-    if (candidates.length === 0) return;
-
-    let earliestRemainingToTrigger = Number.POSITIVE_INFINITY;
-    for (const item of candidates) {
-      const remainingMs = this.tokenRemainingMs(item.expMs, item.iatMs, item.receivedAtMs);
-      if (remainingMs === undefined) continue;
-      const leadMs = this.effectiveLeadMs(item.expMs, item.iatMs);
-      const remainingToTrigger = remainingMs - leadMs;
-      if (remainingToTrigger < earliestRemainingToTrigger) {
-        earliestRemainingToTrigger = remainingToTrigger;
-      }
-    }
-    if (!Number.isFinite(earliestRemainingToTrigger)) return;
-
-    const delayMs = Math.max(MIN_REFRESH_DELAY_MS, earliestRemainingToTrigger);
+    const remainingMs = this.tokenRemainingMs(
+      this.relayTokenExpiresAtMs,
+      this.relayTokenIssuedAtMs,
+      this.relayTokenReceivedAtMs,
+    );
+    if (remainingMs === undefined) return;
+    const leadMs = this.effectiveLeadMs(this.relayTokenExpiresAtMs, this.relayTokenIssuedAtMs);
+    const delayMs = Math.max(MIN_REFRESH_DELAY_MS, remainingMs - leadMs);
 
     this.refreshTimer = setTimeout(() => {
       this.refreshTimer = undefined;
-      if (!this.closed && this.session.refreshToken) {
-        void this.refreshSession().catch(() => undefined);
+      if (!this.closed && this.session.refreshToken && this.needsRelayToken()) {
+        void this.ensureValidRelayToken().catch(() => undefined);
       }
     }, delayMs);
     this.refreshTimer.unref();
@@ -443,7 +490,7 @@ export class AccountClient {
     if (!hadAccessToken) {
       this.notifySignedIn();
     }
-    this.scheduleRefresh();
+    this.scheduleRelayRefresh();
   }
 
   private clearSignedInState(errorMessage?: string): void {
@@ -457,6 +504,8 @@ export class AccountClient {
     this.relayTokenExpiresAtMs = undefined;
     this.relayTokenIssuedAtMs = undefined;
     this.relayTokenReceivedAtMs = undefined;
+    this.signalTokensByDevice.clear();
+    this.inflightSignalMints.clear();
     this.lastRefreshSucceededAtMs = undefined;
     this.lastError = errorMessage;
     this.session = this.store.clearAuth();
@@ -735,7 +784,7 @@ export class AccountClient {
   }
 
   private scheduleTransientRetry(retryAfterHeader?: string | null): void {
-    if (this.closed || !this.session.refreshToken) return;
+    if (this.closed || !this.session.refreshToken || !this.needsRelayToken()) return;
     this.clearRefreshTimer();
     const expDelay = Math.min(
       REFRESH_RETRY_ON_TRANSIENT_ERROR_MS * 2 ** this.transientRefreshFailures,
@@ -752,8 +801,8 @@ export class AccountClient {
     const delayMs = Math.max(expDelay, retryAfterMs);
     this.refreshTimer = setTimeout(() => {
       this.refreshTimer = undefined;
-      if (!this.closed && this.session.refreshToken) {
-        void this.refreshSession().catch(() => undefined);
+      if (!this.closed && this.session.refreshToken && this.needsRelayToken()) {
+        void this.ensureValidRelayToken().catch(() => undefined);
       }
     }, delayMs);
     this.refreshTimer.unref();
@@ -781,17 +830,11 @@ export class AccountClient {
       forceRefresh ||
       !this.accessToken ||
       (!recentlyRefreshed &&
-        (this.isTokenExpiringSoon(
+        this.isTokenExpiringSoon(
           this.accessTokenExpiresAtMs,
           this.accessTokenIssuedAtMs,
           this.accessTokenReceivedAtMs,
-        ) ||
-          (this.relayToken !== undefined &&
-            this.isTokenExpiringSoon(
-              this.relayTokenExpiresAtMs,
-              this.relayTokenIssuedAtMs,
-              this.relayTokenReceivedAtMs,
-            ))));
+        ));
 
     if (needsRefresh) {
       const ok = await this.refreshSession();
@@ -804,6 +847,190 @@ export class AccountClient {
       }
     }
     return this.accessToken!;
+  }
+
+  /**
+   * Ensure a valid 1-hour Relay v2 quota token.
+   * Prefers zero-D1-write `POST /v1/relay-token` when `accessToken` is still fresh,
+   * falling back to a single `POST /v1/auth/refresh` round-trip when `accessToken` is expired.
+   */
+  async ensureValidRelayToken(forceRefresh = false): Promise<string | undefined> {
+    if (this.closed || !this.session.refreshToken) return undefined;
+    if (
+      !forceRefresh &&
+      this.relayToken &&
+      !this.isTokenExpiringSoon(
+        this.relayTokenExpiresAtMs,
+        this.relayTokenIssuedAtMs,
+        this.relayTokenReceivedAtMs,
+      )
+    ) {
+      this.scheduleRelayRefresh();
+      return this.relayToken;
+    }
+    if (this.inflightRelayRefresh) return this.inflightRelayRefresh;
+
+    const execute = async (): Promise<string | undefined> => {
+      const currentRefreshToken = this.session.refreshToken;
+      if (!currentRefreshToken) return undefined;
+      const accessFresh =
+        Boolean(this.accessToken) &&
+        !this.isTokenExpiringSoon(
+          this.accessTokenExpiresAtMs,
+          this.accessTokenIssuedAtMs,
+          this.accessTokenReceivedAtMs,
+        );
+
+      if (accessFresh && this.accessToken) {
+        try {
+          const response = await this.fetchImpl(`${this.serviceUrl}/v1/relay-token`, {
+            method: "POST",
+            headers: { authorization: `Bearer ${this.accessToken}` },
+          });
+          if (this.closed || this.session.refreshToken !== currentRefreshToken) {
+            return this.relayToken;
+          }
+          if (response.ok) {
+            const parsed = relayTokenResponseSchema.safeParse(await response.json());
+            if (parsed.success) {
+              const receivedAtMs = this.now();
+              const prev = this.relayToken;
+              const times = parseJwtTimesMs(parsed.data.relayToken);
+              this.relayToken = parsed.data.relayToken;
+              this.relayTokenExpiresAtMs = times.expMs ?? parsed.data.expiresAt;
+              this.relayTokenIssuedAtMs = times.iatMs;
+              this.relayTokenReceivedAtMs = receivedAtMs;
+              this.transientRefreshFailures = 0;
+              if (this.relayToken !== prev) {
+                this.notifyRelayToken(this.relayToken);
+              }
+              this.scheduleRelayRefresh();
+              return this.relayToken;
+            }
+          } else if (response.status === 403) {
+            this.clearSignedInState(
+              "Your account session expired or was revoked. Please sign in again.",
+            );
+            this.emitAccountChanged();
+            return undefined;
+          } else if (response.status !== 401) {
+            this.scheduleTransientRetry(response.headers.get("retry-after"));
+            return this.relayToken;
+          }
+        } catch {
+          this.scheduleTransientRetry();
+          return this.relayToken;
+        }
+      }
+
+      const ok = await this.refreshSession();
+      return ok ? this.relayToken : undefined;
+    };
+
+    const run = execute().finally(() => {
+      if (this.inflightRelayRefresh === run) {
+        this.inflightRelayRefresh = undefined;
+      }
+    });
+    this.inflightRelayRefresh = run;
+    return run;
+  }
+
+  /**
+   * Mint or reuse an isolated short-lived `signalToken` (`aud: codexhost-signal`) bound to `deviceId`.
+   * Reuses an existing valid `accessToken` (0 D1 writes) or performs an on-demand refresh once.
+   */
+  async mintSignalToken(
+    deviceId: string,
+    options?: {
+      clientRole?: "host" | "client" | undefined;
+      forceRefresh?: boolean | undefined;
+      signal?: AbortSignal | undefined;
+    },
+  ): Promise<MintedSignalToken> {
+    if (this.closed) {
+      throw new RpcError("account/closed", "Account client is closed", {});
+    }
+    if (!this.session.refreshToken) {
+      throw new RpcError("account/signed-out", "Not signed in to a CodexHost account.", {});
+    }
+    const trimmedDeviceId = deviceId.trim();
+    if (!trimmedDeviceId) {
+      throw new RpcError("account/invalid-device-id", "Device ID is required for signalToken.", {});
+    }
+
+    const cached = this.signalTokensByDevice.get(trimmedDeviceId);
+    if (
+      !options?.forceRefresh &&
+      cached &&
+      !this.isTokenExpiringSoon(cached.expiresAtMs, cached.issuedAtMs, cached.receivedAtMs)
+    ) {
+      return cached;
+    }
+
+    if (!options?.forceRefresh) {
+      const inflight = this.inflightSignalMints.get(trimmedDeviceId);
+      if (inflight) return inflight;
+    }
+
+    const currentRefreshToken = this.session.refreshToken;
+    const execute = async (): Promise<MintedSignalToken> => {
+      const response = await this.fetchAuthorized("/v1/signal/token", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          deviceId: trimmedDeviceId,
+          ...(options?.clientRole ? { clientRole: options.clientRole } : {}),
+        }),
+        ...(options?.signal ? { signal: options.signal } : {}),
+      });
+      if (!response.ok) {
+        let errorCode = `http_${String(response.status)}`;
+        try {
+          const errJson = (await response.json()) as { error?: unknown };
+          if (typeof errJson?.error === "string" && errJson.error.trim()) {
+            errorCode = errJson.error.trim();
+          }
+        } catch {
+          // ignore non-json error body
+        }
+        throw new RpcError(
+          "account/signal-token-failed",
+          `Failed to mint signalToken (${errorCode})`,
+          { status: response.status, error: errorCode },
+        );
+      }
+
+      const parsed = signalTokenResponseSchema.safeParse(await response.json());
+      if (!parsed.success) {
+        throw new RpcError("account/invalid-response", "Invalid signalToken response payload.", {});
+      }
+
+      const receivedAtMs = this.now();
+      const times = parseJwtTimesMs(parsed.data.signalToken);
+      const minted: MintedSignalToken = {
+        signalToken: parsed.data.signalToken,
+        expiresAtMs: times.expMs ?? parsed.data.expiresAt,
+        ...(times.iatMs !== undefined ? { issuedAtMs: times.iatMs } : {}),
+        receivedAtMs,
+        signalUrl: parsed.data.signalUrl,
+        keepaliveIntervalMs: parsed.data.keepaliveIntervalMs ?? 60_000,
+        onlineTimeoutMs: parsed.data.onlineTimeoutMs ?? 150_000,
+        directoryRenewIntervalMs: parsed.data.directoryRenewIntervalMs ?? 24 * 60 * 60 * 1000,
+      };
+      if (!this.closed && this.session.refreshToken === currentRefreshToken) {
+        this.signalTokensByDevice.set(trimmedDeviceId, minted);
+      }
+      return minted;
+    };
+
+    const run = execute().finally(() => {
+      if (this.inflightSignalMints.get(trimmedDeviceId) === run) {
+        this.inflightSignalMints.delete(trimmedDeviceId);
+      }
+    });
+    this.inflightSignalMints.set(trimmedDeviceId, run);
+    return run;
   }
 
   async fetchAuthorized(path: string, init: RequestInit = {}): Promise<Response> {
@@ -905,6 +1132,8 @@ export class AccountClient {
     this.relayTokenExpiresAtMs = undefined;
     this.relayTokenIssuedAtMs = undefined;
     this.relayTokenReceivedAtMs = undefined;
+    this.signalTokensByDevice.clear();
+    this.inflightSignalMints.clear();
     this.lastRefreshSucceededAtMs = undefined;
     this.lastError = undefined;
     this.session = this.store.resetAll();

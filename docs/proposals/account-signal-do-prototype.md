@@ -120,3 +120,14 @@ PR 1 严格保持现有生产配置 `services/account-worker/wrangler.toml` 与�
 - **CF Free Plan 真实并发容量与限额压测**：实测每日 100k Worker 请求与 SQLite DO 读写行数在 800–3,000 台在线设备规模下的真实消耗曲线与 70% 预警水位。
 - **真实网络栈与边缘路由验证**：`signal.chost.dev` 自定义域名 TLS/WSS 升级、WAF 规则放行、跨运营商/弱网/移动蜂窝切网下真实 TCP 半开连接检测与重连延迟。
 - **真实多实例 D1 读写延迟与一致性的端到端延迟**：跨区域边缘节点访问 D1 校验会话与 DO SQLite 写入的 P95 延迟。
+
+---
+
+## 6. Phase 2 落地内容（PR 2：凭据生命周期拆分、D1 正式迁移、批量查询与 Desktop 灰度接入）
+
+| 能力项 | 实现位置 | 核心收益与边界 |
+| --- | --- | --- |
+| **D1 正式迁移** | `services/account-worker/migrations/0007_signal_device_ownership.sql` | 正式落地 `signal_device_ownership` 表与 `(user_id, owner_session_id)` 索引，含 `ON DELETE CASCADE` 外键约束 |
+| **DO 批量 D1 对账查询** | `services/account-worker/src/signal/auth.mjs`（`checkSessionsActiveBatchInD1`）、`user-signal-do.mjs` | 将 `_reconcileActiveSocketsWithD1` 从 $N$ 次串行 D1 查询折叠为 **1 次 `db.batch`**（3 条索引查询，≤64 设备常数级往返） |
+| **三类凭据生命周期拆分** | `packages/web-server/src/account-client.ts`、`account-rpc.ts`、`main.ts` | `accessToken`（15m）彻底改为**纯按需刷新**（消除闲置桌面端每 10 分钟、每日 ~144 次 D1 写入）；`relayToken`（1h）仅在官方中转活跃时按 1h 周期独立续期（优先零 D1 写 `POST /v1/relay-token`）；新增独立 `mintSignalToken` |
+| **Desktop 统一信令客户端（灰度门禁默认关闭）** | `packages/web-server/src/signal-account-client.ts`、`account-device-pairing.ts` | 统一覆盖官方中转、自建中转、Tailscale、局域网与本地模式；60s 自动回复保活 + 150s 超时重连 + 原位 `auth_refresh` + 24h 低频名录续期与失败退避 + 双向 E2EE 配对（自建保持 `trustDomain: "self-hosted"`）；通过 `enableSignalChannel` 灰度开关控制（默认 `false`，**暂不切换生产流量**） |

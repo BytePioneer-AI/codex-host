@@ -1185,6 +1185,7 @@ const server = createWebServer((request, response) => {
       });
       return;
     }
+    if (await sidebarBrowserStack.serveDownload?.(request, response, pathname, trust)) return;
     if (
       pathname === "/api/workspace-file/download" &&
       (request.method === "GET" || request.method === "HEAD")

@@ -1,4 +1,8 @@
 /** Register workspace download slots and unified URL/Blob download hooks. */
+import {
+  SIDEBAR_BROWSER_DOWNLOAD_BRIDGE_SYMBOL,
+  type SidebarBrowserDownloadEventHandler,
+} from "@codexhost/shared-contracts/sidebar-browser";
 import type { Context as ClientContext } from "@deepseek-ai/cordis";
 import { allowNativeForegroundHandoff } from "@deepseek-ai/dsh-client-store";
 import { registerUnifiedBlobDownloadHandler } from "@deepseek-ai/dsh-client-ui-primitives";
@@ -33,6 +37,33 @@ export function registerWorkspaceDownloads(ctx: ClientContext, ns: "codexhostImp
       }),
     "ui-codexhost: unified blob downloads",
   );
+  ctx.effect(() => {
+    type BridgeGlobal = typeof globalThis & {
+      [SIDEBAR_BROWSER_DOWNLOAD_BRIDGE_SYMBOL]?: SidebarBrowserDownloadEventHandler;
+    };
+    const host = globalThis as BridgeGlobal;
+    // Serialize events per downloadId while lazy-loading so `started` always lands before `completed`/`failed`.
+    let pendingQueue: Promise<void> = Promise.resolve();
+    const handler: SidebarBrowserDownloadEventHandler = (event) => {
+      const peeked = downloads.peek();
+      if (peeked !== undefined) {
+        peeked.handleSidebarBrowserDownloadEvent(event);
+        return;
+      }
+      pendingQueue = pendingQueue
+        .then(async () => {
+          const manager = await downloads.load();
+          manager?.handleSidebarBrowserDownloadEvent(event);
+        })
+        .catch(() => undefined);
+    };
+    host[SIDEBAR_BROWSER_DOWNLOAD_BRIDGE_SYMBOL] = handler;
+    return () => {
+      if (host[SIDEBAR_BROWSER_DOWNLOAD_BRIDGE_SYMBOL] === handler) {
+        delete host[SIDEBAR_BROWSER_DOWNLOAD_BRIDGE_SYMBOL];
+      }
+    };
+  }, "ui-codexhost: sidebar browser downloads");
   ctx.slots.inject("shell.overlay", () =>
     ctx.slots.register(
       {

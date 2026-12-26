@@ -4,9 +4,12 @@ import {
   SIDEBAR_BROWSER_TAB_PARAM,
   decodeSidebarBrowserFrameHeader,
   parseSidebarBrowserControlState,
+  parseSidebarBrowserDownloadEvent,
   parseSidebarBrowserTransport,
   type SidebarBrowserClientMessage,
   type SidebarBrowserControlState,
+  type SidebarBrowserDownloadEvent,
+  type SidebarBrowserDownloadEventHandler,
   type SidebarBrowserForwardResponse,
   type SidebarBrowserFrameHeader,
   type SidebarBrowserServerMessage,
@@ -26,6 +29,12 @@ import { parseBrowserAddress, type BrowserTarget } from "../browser/url.ts";
 import { isCollabTabKey, type SidebarBrowserCollabStore } from "../collab/collab-store.ts";
 import { DirectFrames } from "./DirectFrames.ts";
 import type { DirectSession } from "./DirectSession.ts";
+import {
+  dispatchSidebarBrowserDownloadEvent,
+  sidebarBrowserDownloadUrl,
+  type DispatchSidebarBrowserDownloadEventOptions,
+  type RemoteDownloadHandler,
+} from "./downloads.ts";
 import {
   isLocalBrowserHostname,
   isLoopbackNavigationUrl,
@@ -57,6 +66,15 @@ export interface RemoteFrameStreamOptions {
   readonly collabStore?: SidebarBrowserCollabStore;
   /** Optional callback triggered on touch-initiated takeover (e.g. mobile haptic feedback). */
   readonly onTouchTakeover?: () => void;
+  /** Optional lifecycle handler for `started` / `completed` / `failed` host-side downloads. */
+  readonly onDownloadEvent?: SidebarBrowserDownloadEventHandler;
+  /** Optional upper-layer callback invoked when a host-side download completes (fallback if no lifecycle handler). */
+  readonly onRemoteDownload?: RemoteDownloadHandler;
+  /** Optional overrides for remote download dispatch (used by unit tests). */
+  readonly downloadDispatch?: Omit<
+    DispatchSidebarBrowserDownloadEventOptions,
+    "onRemoteDownload" | "onDownloadEvent"
+  >;
 }
 
 interface ActiveForwardState {
@@ -101,6 +119,12 @@ export class RemoteFrame implements BrowserFrame {
   private createdByAgent: boolean | undefined;
   private readonly sessionId: string | undefined;
   private readonly collabStore: SidebarBrowserCollabStore | undefined;
+  private readonly onDownloadEvent: SidebarBrowserDownloadEventHandler | undefined;
+  private readonly onRemoteDownload: RemoteDownloadHandler | undefined;
+  private readonly downloadDispatch:
+    | Omit<DispatchSidebarBrowserDownloadEventOptions, "onRemoteDownload" | "onDownloadEvent">
+    | undefined;
+  private readonly completedDownloadIds = new Set<string>();
   private optimisticTakeoverBaseRevision: number | undefined;
   private unregisterCollabControl: (() => void) | undefined;
   private disposed = false;
@@ -128,6 +152,9 @@ export class RemoteFrame implements BrowserFrame {
     this.forceStream = streamOptions?.forceStream === true || this.collabTab || attachOnly;
     this.sessionId = streamOptions?.sessionId ?? forward?.sessionId;
     this.collabStore = streamOptions?.collabStore;
+    this.onDownloadEvent = streamOptions?.onDownloadEvent;
+    this.onRemoteDownload = streamOptions?.onRemoteDownload;
+    this.downloadDispatch = streamOptions?.downloadDispatch;
     const initialSummary = this.collabStore?.getSnapshot().byKey.get(key);
     this.createdByAgent =
       streamOptions?.createdByAgent ??
@@ -666,7 +693,37 @@ export class RemoteFrame implements BrowserFrame {
       if (control !== undefined) this.applyControlState(control);
       return;
     }
+    if (message.type === "download") {
+      const download = parseSidebarBrowserDownloadEvent(message);
+      if (download !== undefined) this.applyDownloadEvent(download);
+      return;
+    }
     this.apply(message);
+  }
+
+  private applyDownloadEvent(event: SidebarBrowserDownloadEvent): void {
+    if (event.state === "completed") {
+      if (this.completedDownloadIds.has(event.downloadId)) return;
+      this.completedDownloadIds.add(event.downloadId);
+    }
+    void dispatchSidebarBrowserDownloadEvent(
+      {
+        downloadId: event.downloadId,
+        tabId: event.tabId,
+        fileName: event.fileName,
+        state: event.state,
+        url: sidebarBrowserDownloadUrl(event.downloadId),
+        ...(event.sizeBytes === undefined ? {} : { sizeBytes: event.sizeBytes }),
+        ...(event.error === undefined ? {} : { error: event.error }),
+      },
+      {
+        ...this.downloadDispatch,
+        ...(this.onDownloadEvent === undefined ? {} : { onDownloadEvent: this.onDownloadEvent }),
+        ...(this.onRemoteDownload === undefined ? {} : { onRemoteDownload: this.onRemoteDownload }),
+      },
+    ).catch(() => {
+      // Delivery failures are surfaced by the active download manager/tray.
+    });
   }
 
   private applyControlState(controlState: SidebarBrowserControlState): void {

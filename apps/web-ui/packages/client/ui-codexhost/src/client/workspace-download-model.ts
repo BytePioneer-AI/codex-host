@@ -2,6 +2,7 @@
  * Shared types, tray summary helpers, and desktop native bridge transitions for
  * `WorkspaceDownloadManager`.
  */
+import type { SidebarBrowserRemoteDownloadLifecycleEvent } from "@codexhost/shared-contracts/sidebar-browser";
 import type { MobileDownloadBridge } from "@deepseek-ai/dsh-client-ui-primitives";
 import {
   computeEtaSeconds,
@@ -159,6 +160,148 @@ export interface WorkspaceDownloadManagerOptions {
   readonly openWindow?: (url: string, target: string) => Window | null;
   readonly shareFile?: (file: File) => Promise<void>;
   readonly canShareFile?: (file: File) => boolean;
+}
+
+export type SidebarBrowserDownloadAction =
+  | { readonly kind: "focus"; readonly id: string }
+  | { readonly kind: "noop"; readonly id: string }
+  | { readonly kind: "insert"; readonly item: DownloadItem }
+  | {
+      readonly kind: "launch";
+      readonly id: string;
+      readonly key: string;
+      readonly params: StartUrlDownloadParams;
+    }
+  | {
+      readonly kind: "fail";
+      readonly id: string;
+      readonly fileName: string;
+      readonly error?: string;
+    };
+
+export function planSidebarBrowserDownloadEvent(params: {
+  readonly event: SidebarBrowserRemoteDownloadLifecycleEvent;
+  readonly existing: DownloadItem | undefined;
+  readonly nextId: () => string;
+  readonly transport: DownloadTransport;
+  readonly mobilePlatform?: MobileDownloadPlatform;
+  readonly now: number;
+}): SidebarBrowserDownloadAction {
+  const { event, existing, transport, mobilePlatform, now } = params;
+  const key = `sidebar-browser:${event.downloadId}`;
+  if (event.state === "started") {
+    if (existing) return { kind: "focus", id: existing.id };
+    return {
+      kind: "insert",
+      item: buildSidebarBrowserDownloadItem({
+        id: params.nextId(),
+        key,
+        event,
+        transport,
+        ...(mobilePlatform !== undefined ? { mobilePlatform } : {}),
+        now,
+      }),
+    };
+  }
+  if (event.state === "completed") {
+    if (existing && existing.phase !== "connecting") return { kind: "noop", id: existing.id };
+    return {
+      kind: "launch",
+      id: existing?.id ?? params.nextId(),
+      key,
+      params: {
+        key,
+        url: event.url,
+        fileName: event.fileName,
+        ...(event.sizeBytes === undefined ? {} : { sizeBytes: event.sizeBytes }),
+        gestureMayHaveExpired: true,
+      },
+    };
+  }
+  if (existing) {
+    return {
+      kind: "fail",
+      id: existing.id,
+      fileName: event.fileName || existing.fileName,
+      ...(event.error === undefined ? {} : { error: event.error }),
+    };
+  }
+  return {
+    kind: "insert",
+    item: buildSidebarBrowserDownloadItem({
+      id: params.nextId(),
+      key,
+      event,
+      transport,
+      ...(mobilePlatform !== undefined ? { mobilePlatform } : {}),
+      now,
+      failed: true,
+    }),
+  };
+}
+
+export function buildSidebarBrowserDownloadItem(params: {
+  readonly id: string;
+  readonly key: string;
+  readonly event: SidebarBrowserRemoteDownloadLifecycleEvent;
+  readonly transport: DownloadTransport;
+  readonly mobilePlatform?: MobileDownloadPlatform;
+  readonly now: number;
+  readonly failed?: boolean;
+}): DownloadItem {
+  return {
+    id: params.id,
+    key: params.key,
+    sessionId: "",
+    filePath: params.event.fileName,
+    fileName: params.event.fileName,
+    isRemote: false,
+    transport: params.transport,
+    ...(params.mobilePlatform !== undefined ? { mobilePlatform: params.mobilePlatform } : {}),
+    phase: params.failed ? "failed" : "connecting",
+    downloadedBytes: 0,
+    totalBytes: null,
+    speedBytesPerSec: null,
+    etaSeconds: null,
+    canReveal: false,
+    ...(params.failed
+      ? {
+          errorCode: "native" as const,
+          errorDetail: params.event.error,
+          finishedAt: params.now,
+        }
+      : {}),
+    startedAt: params.now,
+    highlightSeq: 0,
+  };
+}
+
+export function defaultIsIosBrowser(): boolean {
+  if (typeof navigator === "undefined") return false;
+  return (
+    /iPad|iPhone|iPod/u.test(navigator.userAgent) ||
+    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)
+  );
+}
+
+export function defaultIsIosStandalonePwa(): boolean {
+  if (typeof window === "undefined" || typeof navigator === "undefined") return false;
+  if (!defaultIsIosBrowser()) return false;
+  return (
+    window.matchMedia?.("(display-mode: standalone)").matches === true ||
+    (navigator as Navigator & { standalone?: boolean }).standalone === true
+  );
+}
+
+export function defaultIsMobileBrowser(): boolean {
+  if (typeof navigator === "undefined") return false;
+  return /Android|iPhone|iPad|iPod|Mobile/iu.test(navigator.userAgent);
+}
+
+export function defaultMobileBrowserPlatform(): MobileDownloadPlatform | null {
+  if (defaultIsIosBrowser()) return "ios";
+  if (typeof navigator !== "undefined" && /Android/iu.test(navigator.userAgent)) return "android";
+  return null;
 }
 
 export function isActiveDownloadPhase(phase: DownloadPhase): boolean {

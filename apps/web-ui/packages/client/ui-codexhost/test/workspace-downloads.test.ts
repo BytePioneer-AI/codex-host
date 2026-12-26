@@ -1111,4 +1111,100 @@ describe("WorkspaceDownloadManager", () => {
       WEB_AUTO_HIDE_MS,
     );
   });
+
+  test("maps sidebar browser started -> completed / failed lifecycle onto one unified tray item", async () => {
+    const saved: Array<{ size: number; name: string }> = [];
+    const fetchSpy = vi.fn(async () =>
+      makeStreamResponse([new TextEncoder().encode("browser payload")], {
+        "content-length": "15",
+        "content-disposition": 'attachment; filename="sample-report.txt"',
+      }),
+    );
+
+    const mgr = new WorkspaceDownloadManager({
+      desktopBridge: null,
+      mobileBridge: null,
+      fetchImpl: fetchSpy as unknown as typeof fetch,
+      isIosPwa: () => false,
+      isIosBrowser: () => false,
+      isMobileBrowser: () => false,
+      saveBlob: (blob, name) => saved.push({ size: blob.size, name }),
+      triggerNativeDownload: vi.fn(),
+    });
+
+    const dlId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const url = `/api/sidebar-browser/downloads/${dlId}`;
+    const startedItemId = mgr.handleSidebarBrowserDownloadEvent({
+      downloadId: dlId,
+      tabId: "session-1:tab-1",
+      fileName: "sample-report.txt",
+      state: "started",
+      url,
+    });
+    expect(startedItemId).toBeDefined();
+    expect(mgr.getSnapshot().items).toHaveLength(1);
+    expect(mgr.getSnapshot().items[0]?.phase).toBe("connecting");
+
+    const completedItemId = mgr.handleSidebarBrowserDownloadEvent({
+      downloadId: dlId,
+      tabId: "session-1:tab-1",
+      fileName: "sample-report.txt",
+      state: "completed",
+      url,
+      sizeBytes: 15,
+    });
+    expect(completedItemId).toBe(startedItemId);
+    const settled = await mgr.whenSettled(startedItemId!);
+    expect(mgr.getSnapshot().items).toHaveLength(1);
+    expect(settled?.phase).toBe("completed");
+    expect(saved).toEqual([{ size: 15, name: "sample-report.txt" }]);
+
+    // Host failure transitions the same tray item to failed with clear detail and no retry sourceUrl.
+    const failDlId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    const failUrl = `/api/sidebar-browser/downloads/${failDlId}`;
+    const failItemId = mgr.handleSidebarBrowserDownloadEvent({
+      downloadId: failDlId,
+      tabId: "session-1:tab-1",
+      fileName: "too-large.bin",
+      state: "started",
+      url: failUrl,
+    });
+    mgr.handleSidebarBrowserDownloadEvent({
+      downloadId: failDlId,
+      tabId: "session-1:tab-1",
+      fileName: "too-large.bin",
+      state: "failed",
+      url: failUrl,
+      error: "File exceeds the 100 MB download limit.",
+    });
+    const failedItem = mgr.getSnapshot().items.find((entry) => entry.id === failItemId);
+    expect(failedItem?.phase).toBe("failed");
+    expect(failedItem?.errorDetail).toBe("File exceeds the 100 MB download limit.");
+    expect(failedItem?.sourceUrl).toBeUndefined();
+
+    // Cancelling while host is preparing suppresses subsequent completed fetch.
+    const cancelDlId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+    const cancelItemId = mgr.handleSidebarBrowserDownloadEvent({
+      downloadId: cancelDlId,
+      tabId: "session-1:tab-1",
+      fileName: "slow.zip",
+      state: "started",
+      url: `/api/sidebar-browser/downloads/${cancelDlId}`,
+    });
+    mgr.cancel(cancelItemId!);
+    mgr.handleSidebarBrowserDownloadEvent({
+      downloadId: cancelDlId,
+      tabId: "session-1:tab-1",
+      fileName: "slow.zip",
+      state: "completed",
+      url: `/api/sidebar-browser/downloads/${cancelDlId}`,
+      sizeBytes: 100,
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(mgr.getSnapshot().items.find((entry) => entry.id === cancelItemId)?.phase).toBe(
+      "cancelled",
+    );
+
+    mgr.dispose();
+  });
 });

@@ -1,4 +1,4 @@
-/* Centered floating micro-pill above the conversation composer when the collab tab is off-screen. */
+/* Centered floating liquid-glass co-driving pill above the conversation composer when the collab tab is off-screen. */
 
 @keyframes dockDotHalo {
   0% {
@@ -13,63 +13,126 @@
 }
 
 .root {
+  --sb-dock-cyan: color-mix(
+    in oklch,
+    var(--dsw-static-blue-450) 64%,
+    var(--dsw-static-green-400) 36%
+  );
+  --sb-dock-iris: color-mix(
+    in oklch,
+    var(--dsw-static-deepseek-450) 58%,
+    var(--dsw-static-red-400) 42%
+  );
+  --sb-dock-crest: color-mix(
+    in srgb,
+    var(--dsw-static-neutral-00) 68%,
+    var(--dsw-static-blue-400) 32%
+  );
   box-sizing: border-box;
   flex: none;
   overflow: hidden;
   width: fit-content;
-  max-width: min(380px, calc(100% - 24px));
+  max-width: min(440px, calc(100% - 24px));
   margin: 0 auto;
-  min-height: 36px;
+  min-height: 44px;
   border: 0;
-  border-radius: calc(var(--dsw-radius-lg) - 2px);
-  background: var(--dsw-menu-surface-fill);
+  border-radius: var(--dsw-radius-pill);
+  background: color-mix(in srgb, var(--dsw-menu-surface-fill) 92%, var(--dsw-static-neutral-00) 8%);
   -webkit-backdrop-filter: var(--dsw-menu-backdrop-filter);
   backdrop-filter: var(--dsw-menu-backdrop-filter);
+  --dsw-elevation-stroke-color: var(--dsw-alias-border-l4);
   box-shadow:
-    inset 0 0.5px 0 color-mix(in srgb, var(--dsw-static-neutral-00) 65%, transparent),
-    var(--dsw-elevation-panel);
+    inset 0 1px 0 color-mix(in srgb, var(--dsw-static-neutral-00) 88%, transparent),
+    inset 0 0 0 var(--dsw-hairline-width)
+      color-mix(in srgb, var(--dsw-static-neutral-00) 56%, transparent),
+    var(--dsw-elevation-prominent);
+}
+
+.root[data-mode="agent_driving"] {
+  --dsw-elevation-stroke-color: color-mix(
+    in srgb,
+    var(--dsw-alias-border-l4) 68%,
+    var(--dsw-alias-brand-primary) 32%
+  );
 }
 
 :global(body[data-ds-dark-theme]) .root {
+  --sb-dock-cyan: color-mix(
+    in oklch,
+    var(--dsw-static-blue-400) 66%,
+    var(--dsw-static-green-400) 34%
+  );
+  --sb-dock-iris: color-mix(
+    in oklch,
+    var(--dsw-static-deepseek-450) 54%,
+    var(--dsw-static-red-400) 46%
+  );
+  --sb-dock-crest: color-mix(
+    in srgb,
+    var(--dsw-static-neutral-00) 76%,
+    var(--dsw-static-blue-300) 24%
+  );
+  background: color-mix(in srgb, var(--dsw-menu-surface-fill) 86%, transparent);
+  --dsw-elevation-stroke-color: color-mix(in srgb, var(--dsw-static-neutral-00) 18%, transparent);
   box-shadow:
-    inset 0 0.5px 0 color-mix(in srgb, var(--dsw-static-neutral-00) 10%, transparent),
-    var(--dsw-elevation-panel);
+    inset 0 1px 0 color-mix(in srgb, var(--dsw-static-neutral-00) 16%, transparent),
+    inset 0 0 0 var(--dsw-hairline-width)
+      color-mix(in srgb, var(--dsw-static-neutral-00) 10%, transparent),
+    var(--dsw-elevation-prominent);
+}
+
+:global(body[data-ds-dark-theme]) .root[data-mode="agent_driving"] {
+  --dsw-elevation-stroke-color: color-mix(
+    in srgb,
+    var(--dsw-static-neutral-00) 16%,
+    var(--sb-dock-cyan) 24%
+  );
 }
 
 .row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 12px;
   min-width: 0;
-  min-height: 36px;
+  min-height: 44px;
   box-sizing: border-box;
-  padding: 4px 5px 4px 12px;
+  padding: 6px 6px 6px 16px;
 }
 
 .drivingDot {
   position: relative;
   flex: none;
-  width: 6px;
-  height: 6px;
+  width: 8px;
+  height: 8px;
   border-radius: var(--dsw-radius-pill);
-  background: var(--dsw-alias-brand-primary);
+  background: radial-gradient(
+    circle at 35% 35%,
+    var(--sb-dock-crest) 0%,
+    var(--dsw-alias-brand-primary) 72%
+  );
+  box-shadow:
+    0 0 0 3px color-mix(in srgb, var(--dsw-alias-brand-primary) 22%, transparent),
+    var(--dsw-control-shadow);
 }
 
 .drivingDot::after {
   content: "";
   position: absolute;
-  inset: -2px;
+  inset: -3px;
   border-radius: var(--dsw-radius-pill);
-  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 42%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 46%, transparent);
   animation: dockDotHalo 2.2s var(--dsw-ease-out) infinite;
 }
 
 .userDot {
   flex: none;
-  width: 6px;
-  height: 6px;
+  width: 8px;
+  height: 8px;
   border-radius: var(--dsw-radius-pill);
   background: var(--dsw-alias-label-tertiary);
+  box-shadow:
+    0 0 0 3px color-mix(in srgb, var(--dsw-alias-label-tertiary) 18%, transparent),
+    var(--dsw-control-shadow);
 }
 
 .headline {
@@ -77,7 +140,8 @@
   min-width: 0;
   overflow: hidden;
   color: var(--dsw-alias-label-primary);
-  font: var(--dsw-font-xxs-strong-12);
+  font: var(--dsw-font-xs-strong-13);
+  letter-spacing: var(--dsw-tracking-ui);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -85,56 +149,84 @@
 .actions {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
   flex: none;
 }
 
-.actionButton {
+.actions .actionButton {
   flex: none;
-  height: 26px;
-  min-height: 26px;
-  padding: 0 11px;
-  font: var(--dsw-font-xxs-strong-12);
-  border-radius: var(--dsw-radius-sm);
+  height: 32px;
+  min-height: 32px;
+  padding: 0 15px 0 12px;
+  gap: 6px;
+  font: var(--dsw-font-xs-strong-13);
+  letter-spacing: var(--dsw-tracking-control);
+  border-radius: var(--dsw-radius-pill);
+  white-space: nowrap;
 }
 
-.actionButton.takeoverButton {
-  color: var(--dsw-alias-label-primary-inverted);
-  background: var(--dsw-alias-label-primary);
-  box-shadow:
-    inset 0 0.5px 0 color-mix(in srgb, var(--dsw-alias-label-primary-inverted) 18%, transparent),
-    var(--dsw-control-shadow);
-}
-
-.actionButton.takeoverButton:active:not(:disabled) {
-  background: color-mix(in srgb, var(--dsw-alias-label-primary) 78%, var(--dsw-alias-bg-base));
-  box-shadow: var(--dsw-control-shadow-active);
-}
-
-.actionButton.handbackButton {
+.actions .viewButton {
+  padding: 0 13px 0 11px;
   color: var(--dsw-alias-label-primary);
-  background: var(--dsw-alias-button-elevated-fill);
+  background: color-mix(in srgb, var(--dsw-alias-interactive-bg-hover) 95%, transparent);
   box-shadow:
     inset 0 0 0 var(--dsw-hairline-width) var(--dsw-alias-border-l3),
     var(--dsw-control-shadow);
 }
 
-.actionButton.handbackButton:active:not(:disabled) {
+.actions .viewButton:active:not(:disabled) {
   background: var(--dsw-alias-interactive-bg-active);
   box-shadow:
     inset 0 0 0 var(--dsw-hairline-width) var(--dsw-alias-border-l4),
     var(--dsw-control-shadow-active);
 }
 
-@media (hover: hover) and (pointer: fine) {
-  .actionButton.takeoverButton:hover:not(:disabled) {
-    background: color-mix(in srgb, var(--dsw-alias-label-primary) 86%, var(--dsw-alias-bg-base));
-  }
+.actionButton.takeoverButton,
+.actionButton.handbackButton {
+  color: var(--dsw-alias-label-primary-foreground);
+  background: linear-gradient(
+    135deg,
+    color-mix(in oklch, var(--dsw-alias-brand-primary) 86%, var(--sb-dock-cyan) 14%) 0%,
+    var(--dsw-alias-brand-primary) 54%,
+    color-mix(in oklch, var(--dsw-alias-brand-primary) 82%, var(--sb-dock-iris) 18%) 100%
+  );
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--dsw-static-neutral-00) 30%, transparent),
+    0 4px 12px -2px color-mix(in srgb, var(--dsw-alias-brand-primary) 44%, transparent),
+    var(--dsw-control-shadow);
+}
 
-  .actionButton.handbackButton:hover:not(:disabled) {
-    background: var(--dsw-alias-button-floating-hover);
+.actionButton.takeoverButton:active:not(:disabled),
+.actionButton.handbackButton:active:not(:disabled) {
+  background: color-mix(
+    in srgb,
+    var(--dsw-alias-brand-primary) 88%,
+    var(--dsw-static-neutral-1000) 12%
+  );
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--dsw-static-neutral-00) 18%, transparent),
+    var(--dsw-control-shadow-active);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .actions .viewButton:hover:not(:disabled) {
+    background: var(--dsw-alias-interactive-bg-hover-accent);
     box-shadow:
       inset 0 0 0 var(--dsw-hairline-width) var(--dsw-alias-border-l4),
+      var(--dsw-control-shadow);
+  }
+
+  .actionButton.takeoverButton:hover:not(:disabled),
+  .actionButton.handbackButton:hover:not(:disabled) {
+    background: linear-gradient(
+      135deg,
+      color-mix(in oklch, var(--dsw-alias-brand-primary) 76%, var(--sb-dock-cyan) 24%) 0%,
+      color-mix(in oklch, var(--dsw-alias-brand-primary) 90%, var(--dsw-static-neutral-00) 10%) 54%,
+      color-mix(in oklch, var(--dsw-alias-brand-primary) 74%, var(--sb-dock-iris) 26%) 100%
+    );
+    box-shadow:
+      inset 0 1px 0 color-mix(in srgb, var(--dsw-static-neutral-00) 38%, transparent),
+      0 6px 16px -2px color-mix(in srgb, var(--dsw-alias-brand-primary) 56%, transparent),
       var(--dsw-control-shadow);
   }
 }
@@ -144,13 +236,13 @@
   flex: none;
   align-items: center;
   justify-content: center;
-  width: 26px;
-  height: 26px;
+  width: 32px;
+  height: 32px;
   padding: 0;
-  color: var(--dsw-alias-label-tertiary);
+  color: var(--dsw-alias-label-secondary);
   background: transparent;
   border: 0;
-  border-radius: var(--dsw-radius-sm);
+  border-radius: var(--dsw-radius-pill);
   cursor: pointer;
   transition:
     background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
@@ -169,14 +261,23 @@
 }
 
 @media (max-width: 480px) {
+  .root {
+    max-width: calc(100% - 16px);
+  }
+
   .row {
-    gap: 6px;
-    padding: 4px 5px 4px 10px;
+    gap: 8px;
+    min-height: 42px;
+    padding: 5px 5px 5px 13px;
+  }
+
+  .actions .actionButton {
+    padding: 0 12px 0 10px;
   }
 }
 
 @media (pointer: coarse) {
-  .actionButton {
+  .actions .actionButton {
     min-height: 44px;
   }
 

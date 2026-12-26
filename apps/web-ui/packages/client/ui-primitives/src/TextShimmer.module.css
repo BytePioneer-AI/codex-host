@@ -22,27 +22,29 @@
    keeps selectable glyphs crisp in both themes with zero duplicated DOM nodes and
    leaves [data-shimmer-decoration] separator dots unaffected. */
 .root[data-shimmer="true"] {
-  --dsh-shimmer-base: var(--dsw-alias-label-tertiary);
+  --dsh-shimmer-base: color-mix(in srgb, var(--dsw-alias-label-primary) 36%, transparent);
   --dsh-shimmer-highlight: var(--dsw-alias-label-primary);
 }
 
 .root[data-shimmer="true"] .text {
   background-image: linear-gradient(
-    110deg,
+    105deg,
     var(--dsh-shimmer-base) 0%,
-    var(--dsh-shimmer-base) 38%,
+    var(--dsh-shimmer-base) 28%,
+    color-mix(in srgb, var(--dsh-shimmer-highlight) 86%, var(--dsh-shimmer-base)) 44%,
     var(--dsh-shimmer-highlight) 50%,
-    var(--dsh-shimmer-base) 62%,
+    color-mix(in srgb, var(--dsh-shimmer-highlight) 86%, var(--dsh-shimmer-base)) 56%,
+    var(--dsh-shimmer-base) 72%,
     var(--dsh-shimmer-base) 100%
   );
-  background-size: 280% 100%;
+  background-size: 220% 100%;
   background-repeat: no-repeat;
   background-position: 100% 0;
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
   -webkit-text-fill-color: transparent;
-  animation: dsh-text-shimmer 2.1s ease-in-out infinite;
+  animation: dsh-text-shimmer 1.6s linear infinite;
   animation-play-state: var(--dsh-anim-play-state, running);
 }
 
@@ -56,7 +58,6 @@
   0% {
     background-position: 100% 0;
   }
-  76%,
   100% {
     background-position: 0% 0;
   }

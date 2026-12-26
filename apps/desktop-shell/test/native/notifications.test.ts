@@ -342,6 +342,28 @@ describe("notification controller", () => {
     });
   });
 
+  it("returns the latest notification settings when sound discovery finishes", async () => {
+    const { controller, soundPlayer } = create();
+    await controller.setEnabled(true);
+    let finishLookup!: () => void;
+    soundPlayer.builtinSounds = () =>
+      new Promise((resolve) => {
+        finishLookup = () => resolve([{ sound: "classic", available: true }]);
+      });
+
+    const pending = controller.getState(true);
+    await vi.waitFor(() => expect(finishLookup).toBeDefined());
+    await controller.setMode("badge");
+    await controller.setEnabled(false);
+    finishLookup();
+
+    expect(await pending).toMatchObject({
+      enabled: false,
+      mode: "badge",
+      builtinSounds: [{ sound: "classic", available: true }],
+    });
+  });
+
   it("silences the OS banner and plays media audio for built-in or silent sound settings", async () => {
     const { controller, fake, played } = create("granted", {
       pickedFile: "/tmp/custom-chime.wav",

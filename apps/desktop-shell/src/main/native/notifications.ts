@@ -632,15 +632,14 @@ export function createNotificationController(
 
     async getState(includeSounds = false): Promise<NotificationStatePayload> {
       const permission = await queryPermission();
+      const builtinSounds = includeSounds ? await deps.soundPlayer?.builtinSounds() : undefined;
       return {
         enabled: state.enabled,
         permission,
         mode: state.mode,
         badgeSupported: platform.badgeSupported,
         soundSupported: deps.soundPlayer?.supported === true,
-        ...(includeSounds && deps.soundPlayer
-          ? { builtinSounds: await deps.soundPlayer.builtinSounds() }
-          : {}),
+        ...(builtinSounds !== undefined ? { builtinSounds } : {}),
         sound: state.sound,
         soundVolume: state.soundVolume,
         customSoundPath: state.customSoundPath,

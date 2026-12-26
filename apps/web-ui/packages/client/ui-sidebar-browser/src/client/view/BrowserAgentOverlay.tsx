@@ -138,11 +138,13 @@ export function BrowserAgentOverlay({
     <div
       className={css.overlayRoot}
       data-control-mode={mode}
+      tabIndex={isDriving ? -1 : undefined}
       onPointerDown={
         isDriving
           ? (event) => {
               event.preventDefault();
               event.stopPropagation();
+              event.currentTarget.focus({ preventScroll: true });
               triggerTakeoverNudge();
             }
           : undefined
@@ -152,6 +154,7 @@ export function BrowserAgentOverlay({
           ? (event) => {
               event.preventDefault();
               event.stopPropagation();
+              event.currentTarget.focus({ preventScroll: true });
             }
           : undefined
       }
@@ -168,6 +171,7 @@ export function BrowserAgentOverlay({
           ? (event) => {
               event.preventDefault();
               event.stopPropagation();
+              event.currentTarget.focus({ preventScroll: true });
               triggerTakeoverNudge();
             }
           : undefined

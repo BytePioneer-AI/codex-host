@@ -63,6 +63,7 @@ export interface TabControlStateInit {
   readonly onCollabChange: () => void;
   readonly onActionSeq?: (seq: number) => void;
   readonly onReleaseHeldInput?: () => void;
+  readonly onReleaseViewerHeldInput?: () => void;
 }
 
 interface ActiveAgentRun {
@@ -121,8 +122,9 @@ export class SidebarBrowserTabControlState {
   private thinkingHold: ThinkingHoldState | undefined;
   private takeoverInfo: TakeoverDetails | undefined;
   private readonly pendingQueue: Array<{
-    resolve: () => void;
-    reject: (error: Error) => void;
+    readonly threadId: string;
+    readonly resolve: () => void;
+    readonly reject: (error: Error) => void;
   }> = [];
   private thinkingTransitionTimer: ReturnType<typeof setTimeout> | undefined;
   private thinkingHoldTimer: ReturnType<typeof setTimeout> | undefined;
@@ -352,6 +354,7 @@ export class SidebarBrowserTabControlState {
       }
       await new Promise<void>((resolve, reject) => {
         const entry = {
+          threadId: params.threadId,
           resolve: () => {
             params.externalSignal?.removeEventListener("abort", onExternalAbort);
             resolve();
@@ -402,12 +405,16 @@ export class SidebarBrowserTabControlState {
       actionSeq: this.actionSeqValue,
       startedAt,
     };
+    const previousMode = this.controlModeValue;
     this.activeRun = run;
     this.controlModeValue = "agent_driving";
     this.collabTabFlag = true;
     this.boundThreadIdValue = params.threadId;
     this.boundAgentLabelValue = params.agentLabel;
     this.touchLease(startedAt);
+    if (previousMode !== "agent_driving") {
+      this.init.onReleaseViewerHeldInput?.();
+    }
 
     let finished = false;
     return {
@@ -529,19 +536,46 @@ export class SidebarBrowserTabControlState {
   /** A turn can settle before the last command's finally block runs. */
   settleThinkingHold(threadId: string, fallbackUrl: string | undefined): boolean {
     if (this.controlModeValue !== "agent_driving") return false;
+    const reason = new Error("Browser command's turn ended");
     if (this.activeRun !== undefined) {
-      if (this.activeRun.threadId !== threadId) return false;
-      this.abortAll(new Error("Browser command's turn ended"));
+      if (this.activeRun.threadId !== threadId) {
+        return this.abortQueuedForThread(threadId, reason);
+      }
+      this.clearThinkingTimers();
+      this.thinkingHold = undefined;
+      const active = this.activeRun;
+      if (!active.controller.signal.aborted) {
+        active.controller.abort(reason);
+      }
+      this.abortQueuedForThread(threadId, reason);
+      // Keep activeRun until its finish() runs when another thread is still queued so that
+      // finish() wakes the next waiter instead of dropping it or overlapping teardown.
+      if (this.pendingQueue.length === 0) {
+        this.activeRun = undefined;
+      }
       this.init.onReleaseHeldInput?.();
     } else {
       if (this.thinkingHold?.threadId !== threadId) return false;
       this.clearThinkingTimers();
       this.thinkingHold = undefined;
+      this.abortQueuedForThread(threadId, reason);
     }
     this.controlModeValue = "idle";
     this.touchLease();
     this.broadcast(fallbackUrl);
     return true;
+  }
+
+  private abortQueuedForThread(threadId: string, reason: Error): boolean {
+    let aborted = false;
+    for (let i = this.pendingQueue.length - 1; i >= 0; i -= 1) {
+      const waiter = this.pendingQueue[i];
+      if (waiter?.threadId !== threadId) continue;
+      this.pendingQueue.splice(i, 1);
+      waiter.reject(reason);
+      aborted = true;
+    }
+    return aborted;
   }
 
   /**

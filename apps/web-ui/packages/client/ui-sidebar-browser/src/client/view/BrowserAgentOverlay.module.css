@@ -167,6 +167,7 @@
 .overlayRoot[data-control-mode="agent_driving"] {
   pointer-events: auto;
   cursor: default;
+  outline: none;
 }
 
 :global(body[data-ds-dark-theme]) .overlayRoot {

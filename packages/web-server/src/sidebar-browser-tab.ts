@@ -221,6 +221,7 @@ export class SidebarBrowserTab {
       onCollabChange: () => this.tabOptions.onCollabChange?.(),
       onActionSeq: (seq) => this.diagnosticsLog?.setActionSeq(seq),
       onReleaseHeldInput: () => this.releaseAgentHeldInput(),
+      onReleaseViewerHeldInput: () => this.releaseAllViewerHeldInput(),
     });
     this.artifactsDir =
       tabOptions.artifactsDirectory ??
@@ -741,7 +742,10 @@ export class SidebarBrowserTab {
         void this.history(message.type);
         return;
       default: {
-        if (this.isDrivingForTakeover()) return;
+        if (this.isDrivingForTakeover()) {
+          this.releaseHeldInputIfMatching(viewer, message);
+          return;
+        }
         const isUserActivity =
           (message.type === "mouse" && message.action === "down") ||
           message.type === "wheel" ||
@@ -1422,6 +1426,61 @@ export class SidebarBrowserTab {
         }
       })
       .catch(() => undefined);
+  }
+
+  /** Release keys and mouse buttons held by viewers when control shifts to the Agent. */
+  private releaseAllViewerHeldInput(): void {
+    const page = this.page;
+    this.inputBatcher.seal();
+    this.input = this.input
+      .then(async () => {
+        if (page === undefined || page.isClosed() || this.page !== page) return;
+        const keys = new Set<string>();
+        const buttons = new Set<"left" | "middle" | "right">();
+        for (const viewer of this.viewers) {
+          for (const key of viewer.heldKeys) keys.add(key);
+          for (const button of viewer.heldButtons) buttons.add(button);
+          viewer.heldKeys.clear();
+          viewer.heldButtons.clear();
+        }
+        for (const key of keys) await page.keyboard.up(key).catch(() => undefined);
+        for (const button of buttons) await page.mouse.up({ button }).catch(() => undefined);
+      })
+      .catch(() => undefined);
+  }
+
+  /** Allow an already-held key/button release through while driving without moving the pointer. */
+  private releaseHeldInputIfMatching(viewer: Viewer, message: SidebarBrowserClientMessage): void {
+    if (message.type === "key" && message.action === "up") {
+      if (!viewer.heldKeys.has(message.key)) return;
+      const page = this.page;
+      this.inputBatcher.seal();
+      this.input = this.input
+        .then(async () => {
+          if (page === undefined || page.isClosed() || this.page !== page) return;
+          if (!viewer.heldKeys.delete(message.key)) return;
+          if (![...this.viewers].some((other) => other.heldKeys.has(message.key))) {
+            await page.keyboard.up(message.key).catch(() => undefined);
+          }
+        })
+        .catch(() => undefined);
+      return;
+    }
+    if (message.type === "mouse" && message.action === "up") {
+      const button = message.button === "none" ? "left" : message.button;
+      if (!viewer.heldButtons.has(button)) return;
+      const page = this.page;
+      this.inputBatcher.seal();
+      this.input = this.input
+        .then(async () => {
+          if (page === undefined || page.isClosed() || this.page !== page) return;
+          if (!viewer.heldButtons.delete(button)) return;
+          if (![...this.viewers].some((other) => other.heldButtons.has(button))) {
+            await page.mouse.up({ button }).catch(() => undefined);
+          }
+        })
+        .catch(() => undefined);
+    }
   }
 
   /** Release only this viewer's held input, after all its already queued events. */

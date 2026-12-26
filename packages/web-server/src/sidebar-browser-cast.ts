@@ -168,10 +168,11 @@ export class SidebarBrowserCast {
   private lastPicture: string | undefined;
   private lastDelivered: string | undefined;
   private idleSteps = 0;
-  private readonly pendingAcks = new Map<
-    number,
-    { readonly timer: ReturnType<typeof setTimeout>; readonly current: () => boolean }
-  >();
+  private readonly pendingAcks = new Set<{
+    readonly sessionId: number;
+    readonly current: () => boolean;
+    timer?: ReturnType<typeof setTimeout>;
+  }>();
 
   constructor(
     readonly cdp: CDPSession,
@@ -206,7 +207,7 @@ export class SidebarBrowserCast {
   }
 
   async stop(control: CDPSession): Promise<void> {
-    for (const { timer } of this.pendingAcks.values()) clearTimeout(timer);
+    for (const entry of this.pendingAcks) clearTimeout(entry.timer);
     this.pendingAcks.clear();
     await this.cdp.send("Page.stopScreencast").catch(() => undefined);
     if (this.cdp !== control) await this.cdp.detach().catch(() => undefined);
@@ -262,11 +263,11 @@ export class SidebarBrowserCast {
     this.idleSteps = 0;
     this.nextAck = Math.min(this.nextAck, this.lastAck + this.interval);
     if (this.pendingAcks.size === 0) return;
-    const pending = [...this.pendingAcks.entries()];
+    const pending = [...this.pendingAcks];
     this.pendingAcks.clear();
-    for (const [sessionId, { timer, current }] of pending) {
-      clearTimeout(timer);
-      this.sendAck(sessionId, current);
+    for (const entry of pending) {
+      clearTimeout(entry.timer);
+      this.sendAck(entry.sessionId, entry.current);
     }
   }
 
@@ -274,7 +275,8 @@ export class SidebarBrowserCast {
     // Chrome re-captures and re-encodes after every acknowledgement, so a static page would keep
     // the encoder busy at full frame rate. Back off when consecutive frames are identical and
     // resume the base pace as soon as the picture changes again.
-    if (this.pendingAcks.has(sessionId)) return;
+    // Every screencast frame shares the same sessionId within one startScreencast session, so
+    // track each frame independently to avoid dropping ACKs and stalling frames_in_flight_.
     if (changed) this.idleSteps = 0;
     else this.idleSteps = Math.min(this.idleSteps + 1, 16);
     const gap = changed
@@ -283,14 +285,19 @@ export class SidebarBrowserCast {
     // Reserve separate ACK times in motion mode to pace Chrome's encodes, not just delivery.
     const due = Math.max(now, this.mode === "motion" ? this.nextAck : this.lastAck + gap);
     this.nextAck = due + gap;
-    const timer = setTimeout(
+    const entry: {
+      readonly sessionId: number;
+      readonly current: () => boolean;
+      timer?: ReturnType<typeof setTimeout>;
+    } = { sessionId, current };
+    entry.timer = setTimeout(
       () => {
-        if (!this.pendingAcks.delete(sessionId)) return;
+        if (!this.pendingAcks.delete(entry)) return;
         this.sendAck(sessionId, current);
       },
       Math.max(0, due - now),
     );
-    this.pendingAcks.set(sessionId, { timer, current });
+    this.pendingAcks.add(entry);
   }
 
   private sendAck(sessionId: number, current: () => boolean): void {

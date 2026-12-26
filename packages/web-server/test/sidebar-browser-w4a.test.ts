@@ -547,6 +547,52 @@ describe("SidebarBrowser Wave 4A backend improvements", () => {
     assert.equal(run5.isFinished, true);
   });
 
+  it("cancels only the settled thread's waiters on settleThinkingHold and wakes other queued threads", async () => {
+    const control = new SidebarBrowserTabControlState({
+      tabKey: "collab:cross-thread-settle",
+      collabTab: true,
+      now: () => Date.now(),
+      thinkingHoldMs: 120,
+      onBroadcast: () => {},
+      onCollabChange: () => {},
+    });
+
+    const runA = await control.beginAgentRun(
+      { threadId: "thread-a", agentLabel: "A" },
+      () => "http://localhost:3000",
+    );
+    const queuedA = control.beginAgentRun(
+      { threadId: "thread-a", agentLabel: "A" },
+      () => "http://localhost:3000",
+    );
+    const queuedB = control.beginAgentRun(
+      { threadId: "thread-b", agentLabel: "B" },
+      () => "http://localhost:3000",
+    );
+    const queuedC = control.beginAgentRun(
+      { threadId: "thread-c", agentLabel: "C" },
+      () => "http://localhost:3000",
+    );
+
+    // Settling queued thread-c while thread-a is active rejects only thread-c.
+    assert.equal(control.settleThinkingHold("thread-c", "http://localhost:3000"), true);
+    await assert.rejects(() => queuedC);
+    assert.equal(runA.signal.aborted, false);
+    assert.equal(control.controlMode, "agent_driving");
+
+    // Settling active thread-a aborts runA and thread-a's queued waiter, while preserving thread-b.
+    assert.equal(control.settleThinkingHold("thread-a", "http://localhost:3000"), true);
+    assert.equal(runA.signal.aborted, true);
+    await assert.rejects(() => queuedA);
+
+    // When runA finishes, thread-b wakes cleanly instead of receiving ACTION_FAILED.
+    runA.finish();
+    const runB = await queuedB;
+    assert.equal(control.controlMode, "agent_driving");
+    assert.equal(runB.isFinished, false);
+    runB.finish();
+  });
+
   it("handles named helper declarations in run-code without miswrapping them as function expressions", async () => {
     const fakePage = {
       url: () => "https://example.test/",

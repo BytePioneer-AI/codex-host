@@ -307,11 +307,24 @@ describe("collaborative attach-only RemoteFrame & BrowserController", () => {
     frame.send({ type: "text", text: "abc" });
     expect(socket.sent.length).toBe(beforeShield);
 
+    // Key and mouse releases pass through while driving so modifiers held before driving never stick.
+    frame.send({ type: "key", action: "up", key: "Shift", code: "ShiftLeft" });
+    frame.send({ type: "mouse", action: "up", x: 10, y: 10, button: "left", clickCount: 1 });
+    expect(
+      socket.sent
+        .slice(beforeShield)
+        .map((raw) => JSON.parse(raw) as { type: string; action?: string; key?: string }),
+    ).toEqual([
+      expect.objectContaining({ type: "key", action: "up", key: "Shift" }),
+      expect.objectContaining({ type: "mouse", action: "up" }),
+    ]);
+
+    const beforeTakeover = socket.sent.length;
     frame.takeover("manual_button");
     expect(frame.getSnapshot().agentControl?.mode).toBe("user_control");
     frame.send({ type: "mouse", action: "down", x: 10, y: 10, button: "left", clickCount: 1 });
     const sentAfterTakeover = socket.sent
-      .slice(beforeShield)
+      .slice(beforeTakeover)
       .map((raw) => JSON.parse(raw) as { type: string; action?: string });
     expect(sentAfterTakeover).toEqual([
       { type: "control", action: "takeover" },

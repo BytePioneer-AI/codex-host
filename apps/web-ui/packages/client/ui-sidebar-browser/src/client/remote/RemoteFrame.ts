@@ -177,7 +177,11 @@ export class RemoteFrame implements BrowserFrame {
         message.type === "key" ||
         message.type === "text")
     ) {
-      return;
+      // Allow key/button releases through so modifiers held before agent_driving never stick.
+      const isRelease =
+        (message.type === "key" && message.action === "up") ||
+        (message.type === "mouse" && message.action === "up");
+      if (!isRelease) return;
     }
     if (this.socket?.readyState === WebSocket.OPEN) this.socket.send(JSON.stringify(message));
   }

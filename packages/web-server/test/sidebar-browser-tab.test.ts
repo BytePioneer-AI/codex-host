@@ -24,8 +24,10 @@ async function openTab(
   const sessions: EventEmitter[] = [];
   const mouseMoves: Array<{ x: number; y: number }> = [];
   const mouseDowns: number[] = [];
+  const mouseUps: string[] = [];
   const wheels: Array<{ deltaX: number; deltaY: number }> = [];
   const keyDowns: string[] = [];
+  const keyUps: string[] = [];
   const context = {
     newCDPSession: async () => {
       const cdp = Object.assign(new EventEmitter(), {
@@ -67,7 +69,9 @@ async function openTab(
       down: async () => {
         mouseDowns.push(1);
       },
-      up: async () => undefined,
+      up: async (options?: { button?: string }) => {
+        mouseUps.push(options?.button ?? "left");
+      },
       wheel: async (deltaX: number, deltaY: number) => {
         wheels.push({ deltaX, deltaY });
       },
@@ -76,7 +80,9 @@ async function openTab(
       down: async (key: string) => {
         keyDowns.push(key);
       },
-      up: async () => undefined,
+      up: async (key: string) => {
+        keyUps.push(key);
+      },
       insertText: async () => undefined,
     },
   });
@@ -128,8 +134,10 @@ async function openTab(
     acks,
     mouseMoves,
     mouseDowns,
+    mouseUps,
     wheels,
     keyDowns,
+    keyUps,
     changeContent: () => editableChanged(),
   };
 }
@@ -393,7 +401,7 @@ it("still delivers a newer frame in motion mode after an earlier same-slot arriv
   assert.equal(viewer.frames.length, deliveredBefore);
 });
 
-it("cancels delayed idle ACK immediately on fresh input and acknowledges each sessionId at most once", async (t) => {
+it("cancels delayed idle ACK immediately on fresh input and acknowledges each frame once", async (t) => {
   let now = 1000;
   t.mock.method(performance, "now", () => now);
   t.mock.timers.enable({ apis: ["setTimeout"] });
@@ -409,20 +417,53 @@ it("cancels delayed idle ACK immediately on fresh input and acknowledges each se
   await setImmediate();
   assert.equal(acks.length, 1);
 
-  // Static duplicate frame queues a 100ms delayed ACK for sessionId 99.
-  await paint(1, 20 * 1024, 0, 99);
+  // Static duplicate frame queues a 100ms delayed ACK within the same sessionId.
+  await paint(1, 20 * 1024, 0, 1);
   assert.equal(acks.length, 1);
 
-  // Fresh wheel input wakes up immediately and flushes sessionId 99 without waiting 100ms.
+  // Fresh wheel input wakes up immediately and flushes the pending frame without waiting 100ms.
   viewer.receive({ type: "wheel", x: 100, y: 100, deltaX: 0, deltaY: 120 });
   assert.equal(acks.length, 2);
-  assert.equal(acks.at(-1)?.sessionId, 99);
+  assert.equal(acks.at(-1)?.sessionId, 1);
 
-  // Advancing past the original backoff deadline must not re-ACK sessionId 99.
+  // Advancing past the original backoff deadline must not re-ACK the flushed frame.
   now += 600;
   t.mock.timers.tick(600);
   await setImmediate();
-  assert.equal(acks.filter((ack) => ack.sessionId === 99).length, 1);
+  assert.equal(acks.length, 2);
+});
+
+it("acknowledges every frame that shares the same screencast sessionId", async (t) => {
+  let now = 1000;
+  t.mock.method(performance, "now", () => now);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { viewer, paint, acks } = await openTab(t, () => [], {
+    ...DEFAULT_SIDEBAR_BROWSER_QUALITY,
+    maxFps: 20, // 50ms base interval
+  });
+  viewer.receive({ type: "ack", sequence: sequence(viewer.frames.at(-1)) });
+
+  // First frame sets lastAck = 1000.
+  await paint(1, 20 * 1024, 0, 7);
+  now += 0;
+  t.mock.timers.tick(0);
+  await setImmediate();
+  assert.equal(acks.length, 1);
+
+  // Three more frames arrive with the exact same sessionId before any delayed ACK timer fires.
+  await paint(2, 20 * 1024, 0, 7);
+  await paint(3, 20 * 1024, 0, 7);
+  await paint(4, 20 * 1024, 0, 7);
+  assert.equal(acks.length, 1);
+
+  now += 50;
+  t.mock.timers.tick(50);
+  await setImmediate();
+  assert.equal(acks.length, 4);
+  assert.deepEqual(
+    acks.map((ack) => ack.sessionId),
+    [7, 7, 7, 7],
+  );
 });
 
 it("decouples fixed collab screencast capture size from logical 1280x800 viewport", async (t) => {
@@ -506,4 +547,38 @@ it("omits redundant mouse.move for consecutive wheel events at the same coordina
   await setImmediate();
   assert.equal(wheels.length, 3);
   assert.equal(mouseMoves.length, 2);
+});
+
+it("releases viewer held keys and buttons when entering agent_driving without disturbing mouse position", async (t) => {
+  const { tab, viewer, mouseMoves, mouseDowns, mouseUps, keyDowns, keyUps } = await openTab(
+    t,
+    () => [],
+    DEFAULT_SIDEBAR_BROWSER_QUALITY,
+    { collabTab: true },
+  );
+
+  // User presses Shift and left mouse button while idle.
+  viewer.receive({ type: "key", action: "down", key: "Shift", code: "ShiftLeft" });
+  viewer.receive({ type: "mouse", action: "down", x: 40, y: 60, button: "left", clickCount: 1 });
+  await setImmediate();
+  assert.deepEqual(keyDowns, ["Shift"]);
+  assert.equal(mouseDowns.length, 1);
+  assert.equal(mouseMoves.length, 1);
+
+  // Entering agent_driving immediately releases held viewer modifiers and buttons.
+  const run = await tab.beginAgentRun({ threadId: "t-release", agentLabel: "Agent" });
+  await setImmediate();
+  assert.deepEqual(keyUps, ["Shift"]);
+  assert.deepEqual(mouseUps, ["left"]);
+
+  // Subsequent viewer release events (including unheld keys/buttons) do not move the mouse or double-release.
+  viewer.receive({ type: "key", action: "up", key: "Shift", code: "ShiftLeft" });
+  viewer.receive({ type: "key", action: "up", key: "Control", code: "ControlLeft" });
+  viewer.receive({ type: "mouse", action: "up", x: 99, y: 99, button: "left", clickCount: 1 });
+  await setImmediate();
+  assert.deepEqual(keyUps, ["Shift"]);
+  assert.deepEqual(mouseUps, ["left"]);
+  assert.equal(mouseMoves.length, 1);
+
+  run.finish();
 });

@@ -4,6 +4,26 @@ import type { SidebarBrowserClientMessage } from "@codexhost/shared-contracts/si
 
 export const DEFAULT_HIDDEN_FREEZE_DELAY_MS = 5_000;
 
+async function waitBounded(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
+  try {
+    await new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, ms);
+      onAbort = () => resolve();
+      if (signal?.aborted) {
+        onAbort();
+        return;
+      }
+      signal?.addEventListener("abort", onAbort, { once: true });
+    });
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    if (onAbort !== undefined) signal?.removeEventListener("abort", onAbort);
+  }
+}
+
 /** Wait at least two animation frames after layout/viewport changes before capturing screenshots. */
 export async function waitForStableBrowserFrame(options: {
   readonly page: Page | undefined;
@@ -27,23 +47,28 @@ export async function waitForStableBrowserFrame(options: {
         }),
     )
     .catch(() => undefined);
-  await Promise.race([
-    waitRaf,
-    new Promise<void>((resolve) => {
-      const timer = setTimeout(resolve, 1500);
-      signal?.addEventListener(
-        "abort",
-        () => {
-          clearTimeout(timer);
-          resolve();
-        },
-        { once: true },
-      );
-    }),
-  ]);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
+  try {
+    await Promise.race([
+      waitRaf,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, 1500);
+        onAbort = () => resolve();
+        if (signal?.aborted) {
+          onAbort();
+          return;
+        }
+        signal?.addEventListener("abort", onAbort, { once: true });
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    if (onAbort !== undefined) signal?.removeEventListener("abort", onAbort);
+  }
   if (needsFrameStabilization && !signal?.aborted) {
     clearFrameStabilization();
-    await new Promise<void>((resolve) => setTimeout(resolve, 40));
+    await waitBounded(40, signal);
   }
 }
 

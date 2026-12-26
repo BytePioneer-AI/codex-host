@@ -463,15 +463,54 @@
   box-shadow: inset 0 0 0 0.5px var(--dsw-alias-border-l1);
 }
 
+.trayCollapsed {
+  padding: 4px;
+}
+
 .trayHead {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 0 4px 4px 8px;
+  padding: 0 4px 4px 4px;
   font-size: 11.5px;
   line-height: 16px;
   color: var(--dsw-alias-label-tertiary);
+}
+
+.trayHeadCollapsed {
+  padding-bottom: 0;
+}
+
+.trayToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  border: 0;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  padding: 2px 6px 2px 4px;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    color var(--dsw-duration-fast) var(--dsw-ease-snappy);
+}
+
+.trayToggle:focus-visible {
+  outline: 1.5px solid var(--dsw-alias-state-business-primary);
+  outline-offset: 0;
+}
+
+.trayChevron {
+  flex: none;
+  transition: transform var(--dsw-duration-fast) var(--dsw-ease-snappy);
+}
+
+.trayChevronCollapsed {
+  transform: rotate(-90deg);
 }
 
 .trayCount {
@@ -504,6 +543,7 @@
 }
 
 @media (hover: hover) and (pointer: fine) {
+  .trayToggle:hover,
   .trayClear:hover {
     background: var(--dsw-alias-interactive-bg-hover);
     color: var(--dsw-alias-label-primary);
@@ -516,7 +556,7 @@
   margin: 0;
   padding: 0;
   list-style: none;
-  max-height: 196px;
+  max-height: min(196px, 24vh);
   overflow-y: auto;
   overscroll-behavior: contain;
 }
@@ -756,6 +796,8 @@
   .trayNumber,
   .trayQuote,
   .trayComment,
+  .trayToggle,
+  .trayChevron,
   .trayClear,
   .trayEditBtn,
   .trayRemove,

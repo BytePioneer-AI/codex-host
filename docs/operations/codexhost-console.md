@@ -177,6 +177,7 @@ npm 的 Launcher 和 Node 分别来自更新请求的平台包根目录与 `node
 
 没有可用 Host 时，Console/CLI 使用独立更新流程，下载、准备后等待 Updater 校验进程身份并确认就绪，转移更新锁，再退出；Updater 等发起进程退出后安装。没有安装 Desktop 时恢复 Web，否则沿用 Desktop 启动方式。创建子进程或获得 PID 不代表交接成功；启动报错、提前退出或交接超时都会报告失败。源码构建不支持自更新。
 
+- Host 和 Console 检查更新时（包括 Host 后台静默检查），会清理已成功或失败的更新工作目录。状态和日志默认保留 7 天。期间，所有已结束的更新合计只留一份安装包，供手动恢复。清理按更新时间选择仍有安装包的最近一次记录，跳过未生成安装包的失败尝试。此规则不涉及进行中的更新、`staged/` 预下载、npm 缓存和回滚备份。
 - Windows 安装包更新以 `/DIR` 固定当前安装目录，启动安装器前由 Updater 关闭仍从该安装目录运行的 Launcher、内置 Node（包括独立控制台）、Shim 和 node_repl 包装器，规则与下文的覆盖安装相同；npm 更新前关闭仍从该平台包运行的 codexhost 可执行文件，不关闭共享的系统 Node。安装器和 npm 的输出分别写入本次更新目录的 `installer.log`、`npm-install.log`。失败时保留手动更新入口。
 - npm 安装保留 Node、npm CLI、wrapper 和平台包根目录的绝对路径。Updater 在交接并停止服务之前执行 `npm root --global`，确认平台包位于该全局目录下的 CLI 子目录，或作为独立全局包安装。使用其他 npm 全局目录的安装会在交接前被拒绝。更新时在同一条 npm 命令中显式安装同版本的 CLI 和本机平台包，让平台包下载或解包失败时 npm 返回错误并恢复旧安装。平台包可能移到全局目录。Updater 校验新位置的 `codexhost-distribution.json` 后，用实际加载的平台包路径重启服务。远程 SSH Host 的更新仍使用更新前的平台包路径。
 - 官方安装包的更新版本发现会并发查询 GitHub Releases 与官方 CNB 镜像（`BytePioneer-AI/codex-host`），并在两者之间并发测速择优下载目标安装包（失败时自动回退另一源，均经过 SHA-256 校验）；npm 安装的版本发现同样结合 GitHub / CNB（在 GitHub 与 CNB 均不可用时回退 npm registry），实际包检查、缓存预热与安装仍从 npm CLI 所在目录以全局模式执行 `npm view`、`npm cache add`、prefix 校验与安装，统一使用用户和全局 npm 配置（含 npm / npmmirror 等镜像、代理和缓存）。更新固定预热使用的 registry、cache 和 prefix，并在停服前验证配置未变化；更新请求（`request-v1.json`）只保存配置摘要的哈希。`npm view` 用于确认 CLI 和本机平台包的该版本都已可装，才显示更新按钮和“有新版本”提示；镜像尚未同步时设置页说明需等待同步，查询失败时报告错误。确认可装的结果在 Host 内保留，未同步的结果 5 分钟后重新查询。点击更新后，更新管理器在交接前用 `npm cache add` 把两个包下载并校验到 npm 缓存，失败则不停止任何服务；Updater 停止服务后以 `--prefer-offline` 从缓存安装。

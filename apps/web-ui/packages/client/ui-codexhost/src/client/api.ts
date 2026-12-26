@@ -1,5 +1,6 @@
 /** Thin client for the CodexHost server's `codexhost/*` RPC methods. */
 import { getRelayV2Global } from "@deepseek-ai/dsh-client-store";
+import { syncRemotePeerIconAvailability } from "@deepseek-ai/dsh-client-ui-primitives";
 import { randomUUID } from "@deepseek-ai/dsh-util-crypto";
 import {
   DELEGATION_HOST_HARNESSES_METHOD,
@@ -962,13 +963,20 @@ function parseRemotePeerAddResult(value: unknown): {
 }
 
 export const remotePeersApi = {
-  list: async (options?: { refreshLatest?: boolean }) =>
-    parseRemotePeerListResultWithSsh(
+  list: async (options?: { refreshLatest?: boolean }) => {
+    const result = parseRemotePeerListResultWithSsh(
       await call<unknown>(
         REMOTE_PEERS_METHODS.list,
         options?.refreshLatest ? { refreshLatest: true } : {},
       ),
-    ),
+    );
+    syncRemotePeerIconAvailability(
+      result.peers.map(
+        (peer) => [peer.peerId, peer.enabled && peer.state === "connected"] as const,
+      ),
+    );
+    return result;
+  },
   getEditable: async (peerId: string): Promise<RemotePeerEditableResult> =>
     parseRemotePeerEditableResult(
       await call<unknown>(REMOTE_PEERS_METHODS.getEditable, { peerId }),

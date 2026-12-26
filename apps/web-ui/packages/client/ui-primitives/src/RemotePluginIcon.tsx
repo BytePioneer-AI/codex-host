@@ -1,19 +1,67 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { HarnessPluginDescriptor } from "@codexhost/shared-contracts";
+import {
+  peerIdFromRemoteHostId,
+  remotePeerHarnessPresentationPath,
+} from "@codexhost/shared-contracts/remote-peers";
 import { harnessIconSources } from "./harness-icon-sources.ts";
 
 type Presentation = NonNullable<HarnessPluginDescriptor["iconStyle"]>;
 type Presentations = Record<string, Presentation | null>;
 type CatalogEntry = { icons: Presentations; stale: boolean; freshRevision: number };
-const pending = new Map<string, Promise<CatalogEntry>>();
+const PEER_HARNESS_ICON_PREFIX = "/harness-icons/peer/";
+const pending = new Map<string, Promise<CatalogEntry | null>>();
 const resolved = new Map<string, CatalogEntry>();
+const unavailable = new Set<string>();
 const subscribers = new Map<string, Set<() => void>>();
 const scheduledRetries = new Map<
   string,
   { attempt: number; timer: ReturnType<typeof setTimeout> | undefined }
 >();
+const peerOnlineById = new Map<string, boolean>();
+const peerAvailabilityListeners = new Set<() => void>();
 const CATALOG_RETRY_DELAYS_MS = [1_500, 3_000, 6_000, 12_000] as const;
 const BITMAP_RETRY_DELAYS_MS = [2_000, 4_000, 8_000] as const;
+
+function peerIdFromIconUrl(url: string): string | undefined {
+  if (!url.startsWith(PEER_HARNESS_ICON_PREFIX)) return undefined;
+  const rest = url.slice(PEER_HARNESS_ICON_PREFIX.length);
+  const slash = rest.indexOf("/");
+  if (slash <= 0) return undefined;
+  try {
+    return decodeURIComponent(rest.slice(0, slash));
+  } catch {
+    return undefined;
+  }
+}
+
+function normalizePeerId(idOrHostId: string): string | undefined {
+  if (!idOrHostId) return undefined;
+  return peerIdFromRemoteHostId(idOrHostId) ?? idOrHostId;
+}
+
+function isPeerUrlKnownOffline(url: string): boolean {
+  const peerId = peerIdFromIconUrl(url);
+  return peerId !== undefined && peerOnlineById.get(peerId) === false;
+}
+
+function subscribePeerAvailability(listener: () => void): () => void {
+  peerAvailabilityListeners.add(listener);
+  return () => {
+    peerAvailabilityListeners.delete(listener);
+  };
+}
+
+function notifyPeerAvailability(): void {
+  for (const listener of [...peerAvailabilityListeners]) listener();
+}
+
+function pauseScheduledRetry(url: string): void {
+  const state = scheduledRetries.get(url);
+  if (!state || state.timer === undefined) return;
+  clearTimeout(state.timer);
+  state.timer = undefined;
+}
 
 function clearScheduledRetry(url: string): void {
   const state = scheduledRetries.get(url);
@@ -23,6 +71,14 @@ function clearScheduledRetry(url: string): void {
 }
 
 function scheduleCatalogFetch(url: string): void {
+  if (unavailable.has(url)) {
+    clearScheduledRetry(url);
+    return;
+  }
+  if (isPeerUrlKnownOffline(url)) {
+    pauseScheduledRetry(url);
+    return;
+  }
   const existing = resolved.get(url);
   if (existing && !existing.stale) {
     clearScheduledRetry(url);
@@ -30,7 +86,7 @@ function scheduleCatalogFetch(url: string): void {
   }
   const activeSubs = subscribers.get(url);
   if (!activeSubs || activeSubs.size === 0) {
-    clearScheduledRetry(url);
+    pauseScheduledRetry(url);
     return;
   }
   let state = scheduledRetries.get(url);
@@ -48,10 +104,8 @@ function scheduleCatalogFetch(url: string): void {
   state.attempt += 1;
   state.timer = setTimeout(() => {
     state.timer = undefined;
-    if (!subscribers.get(url)?.size) {
-      scheduledRetries.delete(url);
-      return;
-    }
+    if (!subscribers.get(url)?.size) return;
+    if (unavailable.has(url) || isPeerUrlKnownOffline(url)) return;
     void load(url).catch(() => undefined);
   }, delay);
 }
@@ -67,7 +121,9 @@ function subscribeCatalog(url: string, listener: () => void): () => void {
     set.delete(listener);
     if (set.size === 0 && subscribers.get(url) === set) {
       subscribers.delete(url);
-      clearScheduledRetry(url);
+      // Cancel pending timers while nothing is mounted, keeping backoff attempt counts so
+      // mount/unmount cycles do not reset retries back to 0.
+      pauseScheduledRetry(url);
     }
   };
 }
@@ -79,7 +135,8 @@ function notifyCatalog(url: string): void {
 }
 
 /** One metadata request per catalog URL, shared by rows and picker entries. */
-function load(url: string): Promise<CatalogEntry> {
+function load(url: string): Promise<CatalogEntry | null> {
+  if (unavailable.has(url)) return Promise.resolve(null);
   const cached = resolved.get(url);
   if (cached && !cached.stale) return Promise.resolve(cached);
   const existing = pending.get(url);
@@ -92,6 +149,12 @@ function load(url: string): Promise<CatalogEntry> {
     signal: controller.signal,
   })
     .then(async (response) => {
+      if (response.status === 404 || response.status === 410) {
+        unavailable.add(url);
+        clearScheduledRetry(url);
+        pending.delete(url);
+        return null;
+      }
       if (!response.ok) throw new Error("Icon presentation unavailable");
       const value: unknown = await response.json();
       if (!value || typeof value !== "object" || Array.isArray(value))
@@ -105,6 +168,7 @@ function load(url: string): Promise<CatalogEntry> {
         stale,
         freshRevision,
       };
+      unavailable.delete(url);
       resolved.set(url, entry);
       pending.delete(url);
       if (entry.stale) {
@@ -125,6 +189,71 @@ function load(url: string): Promise<CatalogEntry> {
   return request;
 }
 
+/**
+ * Publish known online/offline state for remote Peers so offline Peers skip catalog fetches
+ * and Peers transitioning back to connected invalidate negative-cached 404s.
+ */
+export function syncRemotePeerIconAvailability(
+  availability: Iterable<readonly [string, boolean]> | Readonly<Record<string, boolean>>,
+): void {
+  const entries: Iterable<readonly [string, boolean]> =
+    Symbol.iterator in availability
+      ? (availability as Iterable<readonly [string, boolean]>)
+      : Object.entries(availability);
+  let stateChanged = false;
+  const recoveredUrls: string[] = [];
+  for (const [rawId, online] of entries) {
+    const peerId = normalizePeerId(rawId);
+    if (!peerId) continue;
+    const prev = peerOnlineById.get(peerId);
+    if (prev === online) continue;
+    peerOnlineById.set(peerId, online);
+    stateChanged = true;
+    const url = remotePeerHarnessPresentationPath(peerId);
+    if (online) {
+      const wasUnavailable = unavailable.delete(url);
+      clearScheduledRetry(url);
+      const existing = resolved.get(url);
+      if (subscribers.get(url)?.size && (wasUnavailable || !existing || existing.stale)) {
+        recoveredUrls.push(url);
+      }
+    } else {
+      pauseScheduledRetry(url);
+    }
+  }
+  if (stateChanged) {
+    notifyPeerAvailability();
+  }
+  for (const url of recoveredUrls) {
+    void load(url).catch(() => undefined);
+  }
+}
+
+/** True when any peer catalog is negative-cached or has mounted subscribers waiting for reconnect. */
+export function hasPendingRemotePeerIconRecovery(): boolean {
+  for (const url of unavailable) {
+    if (peerIdFromIconUrl(url) !== undefined) return true;
+  }
+  for (const url of subscribers.keys()) {
+    const peerId = peerIdFromIconUrl(url);
+    if (peerId !== undefined && peerOnlineById.get(peerId) === false) return true;
+  }
+  return false;
+}
+
+/** Reset module-level catalog caches and timers (for isolated unit tests). */
+export function resetRemotePluginIconStateForTest(): void {
+  for (const url of [...scheduledRetries.keys()]) {
+    clearScheduledRetry(url);
+  }
+  pending.clear();
+  resolved.clear();
+  unavailable.clear();
+  subscribers.clear();
+  peerOnlineById.clear();
+  peerAvailabilityListeners.clear();
+}
+
 /** A display-only consumer of validated plugin presentation data. Never insert
  * plugin SVG markup; render only the contract's path primitives. */
 export function RemotePluginIcon({
@@ -132,6 +261,7 @@ export function RemotePluginIcon({
   src,
   presentationUrl,
   presentation: presentationProp,
+  hostOnline,
   size,
   className,
   fallback,
@@ -140,10 +270,22 @@ export function RemotePluginIcon({
   src: string;
   presentationUrl: string;
   presentation?: Presentation | null | undefined;
+  /** False when the owning remote Peer is known offline; skips requests until reconnected. */
+  hostOnline?: boolean | undefined;
   size: number;
   className?: string;
   fallback: ReactNode;
 }): ReactNode {
+  const peerId = peerIdFromIconUrl(presentationUrl) ?? peerIdFromIconUrl(src);
+  const knownPeerOnline = useSyncExternalStore(
+    subscribePeerAvailability,
+    () => (peerId === undefined ? undefined : peerOnlineById.get(peerId)),
+    () => (peerId === undefined ? undefined : peerOnlineById.get(peerId)),
+  );
+  const peerOffline =
+    peerId !== undefined &&
+    (hostOnline === false || (hostOnline === undefined && knownPeerOnline === false));
+
   const [catalog, setCatalog] = useState<{
     url: string;
     icons: Presentations;
@@ -154,7 +296,16 @@ export function RemotePluginIcon({
       ? { url: presentationUrl, icons: entry.icons, freshRevision: entry.freshRevision }
       : null;
   });
+  const prevStateRef = useRef<{ url: string; peerOffline: boolean }>({
+    url: presentationUrl,
+    peerOffline,
+  });
+
   useEffect(() => {
+    const prev = prevStateRef.current;
+    prevStateRef.current = { url: presentationUrl, peerOffline };
+    const recoveredFromOffline = prev.url === presentationUrl && prev.peerOffline && !peerOffline;
+
     if (presentationUrl === "") return;
     let active = true;
 
@@ -170,7 +321,29 @@ export function RemotePluginIcon({
       }
     });
 
+    if (peerOffline) {
+      pauseScheduledRetry(presentationUrl);
+      const existing = resolved.get(presentationUrl);
+      if (existing) {
+        setCatalog({
+          url: presentationUrl,
+          icons: existing.icons,
+          freshRevision: existing.freshRevision,
+        });
+      }
+      return () => {
+        active = false;
+        unsubscribe();
+      };
+    }
+
+    if (recoveredFromOffline) {
+      unavailable.delete(presentationUrl);
+      clearScheduledRetry(presentationUrl);
+    }
+
     const onOnline = () => {
+      if (unavailable.has(presentationUrl)) return;
       const entry = resolved.get(presentationUrl);
       if (!entry || entry.stale) {
         clearScheduledRetry(presentationUrl);
@@ -188,25 +361,30 @@ export function RemotePluginIcon({
         icons: existing.icons,
         freshRevision: existing.freshRevision,
       });
-      if (existing.stale) {
+      if (existing.stale && !unavailable.has(presentationUrl)) {
         scheduleCatalogFetch(presentationUrl);
       }
-    } else {
-      void load(presentationUrl).then(
-        (entry) => {
-          if (active)
-            setCatalog({
-              url: presentationUrl,
-              icons: entry.icons,
-              freshRevision: entry.freshRevision,
-            });
-        },
-        () => {
-          if (active) {
-            setCatalog((current) => (current?.url === presentationUrl ? current : null));
-          }
-        },
-      );
+    } else if (!unavailable.has(presentationUrl)) {
+      if (scheduledRetries.has(presentationUrl)) {
+        scheduleCatalogFetch(presentationUrl);
+      } else {
+        void load(presentationUrl).then(
+          (entry) => {
+            if (active && entry) {
+              setCatalog({
+                url: presentationUrl,
+                icons: entry.icons,
+                freshRevision: entry.freshRevision,
+              });
+            }
+          },
+          () => {
+            if (active) {
+              setCatalog((current) => (current?.url === presentationUrl ? current : null));
+            }
+          },
+        );
+      }
     }
 
     return () => {
@@ -216,7 +394,7 @@ export function RemotePluginIcon({
         window.removeEventListener("online", onOnline);
       }
     };
-  }, [presentationUrl]);
+  }, [presentationUrl, peerOffline]);
   // Avoid flashing a fixed-black, padded source image while vector metadata loads.
   const activeCatalog = catalog?.url === presentationUrl ? catalog : null;
   const inlinePresentation =
@@ -246,7 +424,7 @@ export function RemotePluginIcon({
       </svg>
     );
   }
-  if (!src) return fallback;
+  if (!src || peerOffline) return fallback;
   const revision = activeCatalog?.freshRevision ?? 0;
   const bitmapSrc = revision > 0 ? `${src}${src.includes("?") ? "&" : "?"}v=${revision}` : src;
   return (

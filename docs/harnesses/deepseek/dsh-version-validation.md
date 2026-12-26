@@ -9,7 +9,7 @@
 维护者在仓库根目录安装依赖后，指定要核对的精确版本和已安装的 DSH CLI 绝对路径：
 
 ```bash
-npm run gate:dsh -- 0.3.0-rc.3 /path/to/node_modules/.bin/dsh
+npm run gate:dsh -- 0.4.0-rc.1 /path/to/node_modules/.bin/dsh
 ```
 
 Windows 可传入桌面端内置的 `dsh.cmd`。命令构建相关包，运行版本选择、Remote、V4 历史和会话回归测试，并用真实 CLI、临时 `DSH_HOME` 和本地 SSE 模型桩验证生命周期。新建、空历史冷恢复和保留历史冷恢复都核对原生会话引用里的 CLI 版本。任何必测文件缺失、用例跳过、失败或版本不符都会以非零状态退出。只想单跑生命周期时仍可使用[原命令](#生命周期-gate)。
@@ -53,12 +53,15 @@ codexhost 只对接写 Session Format V4 的 DSH，最低版本为 `0.1.7-rc.1`�
 | `0.3.0-rc.3` | `181d6850adc0aee018af2e4d66def7f42f23e3be` | Computer use 默认开启，其提问带由 DSH 执行的截止时间 `timeout` |
 | `0.3.0-rc.4` | `22a53e17f6b4c38096bfa655da76c46f2f9887b3` | [#2580](https://github.com/BytePioneer-AI/codex-host/pull/2580) 记录了真实 DSH 委派与适配器回归验证。 |
 | `0.3.0-rc.5` | `42235f1263a2e7bd2e07617d27f498dcbb77a261` | Windows 桌面端内置 CLI 会话生命周期、真实模型流式回复和冷恢复。 |
+| `0.4.0-rc.1` | `a27af8b2726eccfcbdbffc1c79b5100248bb81bc` | 辅助模型目录、历史分页、响应标识、工作区环境和摘要请求裁剪。 |
 
 - 版本门槛只拦低版本，不拦高版本。
 - `dsh --version` 必须输出单行规范 SemVer。低于 `0.1.7-rc.1` 的版本（包括 `0.1.7-alpha.*` 等更早的预发布）在启动托管 Web 前返回 `unsupported`：stage 为 `version`，不可重试。提示给出当前版本、最低版本和升级方式。桌面端内置 CLI 通过桌面应用升级，独立 CLI 沿用 npm `latest`。
-- 不低于门槛但未验证的版本（例如以后的 `0.3.0` 正式版）按 V4 尝试。托管 Web、Remote、历史和流式数据仍逐项严格校验，不符合就明确失败。插件说明只显示最低版本、最近验证版本和会话格式，完整验证名单见上表。`0.2.0-rc.2` 与 `0.2.1-rc.1` 之间的 `0.2.1-alpha.*`、`0.2.1-rc.5` 与 `0.2.2-rc.1` 之间的 `0.2.2-alpha.*`，以及 `0.2.2-rc.5` 与 `0.3.0-rc.1` 之间的 `0.2.3-alpha.*`、`0.3.0-alpha.*` 不低于门槛，会按 V4 尝试，但未经验证。
-- 首次安装、安装指引及连接页的“更新 CLI”均跟随 npm `latest`；保留既有安装管理策略，不因协议合并重新固定版本。安装最新版不代表已验证兼容，连接仍须通过 V4 协议校验。截至 2026-12-16，`latest` 为 `0.3.0-rc.2`，`next` 为 `0.3.0-rc.3`（当天发布），`alpha` 为 `0.3.0-alpha.1`。
+- 不低于门槛但未验证的版本（例如 `0.4.0-alpha.3`）按 V4 尝试。托管 Web、Remote、历史和流式数据仍逐项严格校验，不符合就明确失败。插件说明只显示最低版本、最近验证版本和会话格式，完整验证名单见上表。`0.2.0-rc.2` 与 `0.2.1-rc.1` 之间的 `0.2.1-alpha.*`、`0.2.1-rc.5` 与 `0.2.2-rc.1` 之间的 `0.2.2-alpha.*`，以及 `0.2.2-rc.5` 与 `0.3.0-rc.1` 之间的 `0.2.3-alpha.*`、`0.3.0-alpha.*` 不低于门槛，会按 V4 尝试，但未经验证。
+- 首次安装、安装指引及连接页的“更新 CLI”均跟随 npm `latest`；保留既有安装管理策略，不因协议合并重新固定版本。安装最新版不代表已验证兼容，连接仍须通过 V4 协议校验。截至 2026-12-27（北京时间），`latest` 为 `0.3.0-rc.5`，`next` 为 `0.4.0-rc.1`，`alpha` 为 `0.4.0-alpha.3`。
 - 旧 Session Ref 没有 locator（V0 时期）或带任意合法 SemVer locator（V3/V4 时期）时，都可以尝试恢复。Fork checkpoint 必须带 `v4-turn-end:` 前缀，且 locator 与当前 CLI 版本一致。
+
+**回退注意事项。** 从 `0.3.0-rc.5` 试用 `0.4.0-rc.1` 时，建议先隔离 `DSH_HOME`。新版启动可能将工作区和计划任务存储迁移到版本 3，即使连接检查随后失败也可能已经写盘。需要回退的用户应在首次启动前备份 `storages/workspace.json`、`storages/schedule.json`（使用 SQLite 时备份相应数据库）及会话数据。旧版无法读取含 `environment/change` 的日志。参见上游[工作区迁移](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.4.0-rc.1/docs/upgrade-guide/v0.4.0-alpha.1/workspace-environment/guide.md)与[计划任务迁移](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.4.0-rc.1/docs/upgrade-guide/v0.4.0-alpha.1/workspace-identity-by-id/guide.md)。
 
 ## Thread 委派凭据桥接（0.2.2-rc.5 起）
 
@@ -84,6 +87,39 @@ Session 自发故障时，后台清理立即接收 Promise 拒绝，保留绑定
 - Remote 定向回归覆盖撤销失败后以不完整环境复用 Session 时再次发送清除请求、清除失败向上传播，以及服务恢复后的清除成功；Adapter 生命周期测试确认撤销失败使关闭操作拒绝，清理失败的恢复操作不会交付 Session。局部日志故障与撤销失败同时发生时，延迟关闭不会产生未处理的 Promise 拒绝，重复关闭仍报告原撤销错误。
 - 真实 DSH 的故障注入在 Adapter HTTP 边界阻断撤销并返回 503：撤销未完成时，同 ID 恢复返回 sessionBusy；撤销失败使关闭操作拒绝；持续清除失败时不交付恢复的 Session；恢复 HTTP 后可重新绑定同一原生 Session 并关闭。
 - 真实 DSH 进程已启动的情况下，在进程管理依赖边界模拟 SIGTERM 无效和进程树终止 EPERM，确认连接关闭返回错误、进程仍存活且临时桥接文件已删除，再由探针直接终止隔离进程。此测试没有制造操作系统实际拒绝 kill 的权限条件，也不覆盖全部 Fork 路径。
+
+## 0.4.0-rc.1 源码审计
+
+[固定标签对比](https://github.com/deepseek-ai/deepseek-harness/compare/dsh-v0.3.0-rc.5...dsh-v0.4.0-rc.1)共 1,125 个提交，其中 892 个非合并提交，旧标签是新标签的祖先。`session-format-catalog` 仍为 V4，迁移链未变。按 `key` 和 `kind` 比较 `docs/persistence-schema.json` 的摘要，持久化根从 68 个增至 69 个，新增 `environment/change`，13 个已有根发生变化，没有删除。
+
+| 对接点 | 上游变化 | codexhost 处理 |
+| --- | --- | --- |
+| 模型目录 | `models/catalog` 在辅助模型服务启用时返回 `auxiliarySlots` 和 `auxiliaryAutomatic`。默认 Web 配置包含该服务 | 校验任务描述和自动选择，允许具体模型、`primary` 或 `null`。对话仍使用原来的默认模型和推理选项 |
+| 历史分页 | 移除 `session/page`，`session/events` 回显固定截止点 | 从 `0.2.2-rc.1` 起用 `session/events` 并要求 `cursor` 匹配 `throughSeq`。更早版本继续用 `session/page`，允许不回显截止点 |
+| 响应标识 | `assistant/message`、`assistant/attempt` 的 `finish` 可带 `requestId`、`traceId`。失败对象新增 `traceId`，涉及尝试、`llm/retry` 和 `turn/end` | 实时流和历史共用非空字符串校验，两个标识可以单独出现，不改变回合结果或重试策略 |
+| 工作区环境 | 工作区会话在首次跟随已保存环境时写入必读事件 `environment/change` | 只接受非空 `id`，不生成 Item，不更改目录和授权。工作目录仍以原有目录事件为准 |
+| 摘要请求 | `compaction/summary` 记录省略节点 `omittedSeqs` 和工具结果裁剪预算 `toolResultLimits` | 省略节点须来自 `shadowedSeqs` 且不重复。头尾保留长度与原生裁剪标记必须放得进预算。摘要请求的裁剪不改变历史替换范围 |
+| 图片与输出上限 | 图片引用可带 `coordinateSpace`，影响 11 个持久化根。助手 `max-tokens` 结束原因可带实际降低后的 `maxTokens` | 现有解析已兼容。各项持久化变化涉及的根有重叠 |
+| 启动与凭据 | npm 包、`dsh web` 参数、就绪行与登录 cookie 保持兼容。凭据服务加载失败时 Web 直接启动失败 | 沿用托管启动与鉴权。有效的 `.credentials.yaml` 仍为版本 1，账号余额读取无需改动 |
+| Remote 与消息来源 | `$events` 增加 `auxiliary-model/changed` 通知，搜索切到 `searchStream`，新增 `resumeQueue`。普通 Fork 只接受已存储的切点，不再通过 `origin` 创建旁支 | 通知走已有 emit 路径。Adapter 不调用搜索或 `resumeQueue`，Fork 传明确的 `atSeq`。新建、列表、跟随、控制、提示、取消、改模型、权限目录、命令与问答的现用参数保持兼容。用户输入仍按原生来源投影 |
+
+## 0.4.0-rc.1 真实 CLI 验证
+
+macOS 27.3.1 arm64、Node.js `v24.23.0`、npm `11.21.3`。两版均从 npm 按精确版本隔离安装，核对 `dsh --version` 和包版本（含 CLI，新版 381 个、旧版 378 个）。使用临时 `DSH_HOME` 和本地 Messages SSE 模型桩。生命周期命令见下文“生命周期 Gate”。
+
+修复前，原版 Adapter 的版本探测正常，完整连接、新建、列出导入候选与恢复都在模型目录检查处失败。为单独验证后续路径，修复前的专项探针只在测试连接中滤掉两个辅助模型字段。连接、升级和生命周期对照均保留原始响应。修复后全部使用原始响应。
+
+| 场景 | 修复前 | 修复后 |
+| --- | --- | --- |
+| 新版生命周期 Gate | 1 次在 `model-catalog` 失败 | 连续 10 次通过，单次约 5.23–5.59 秒，涵盖流式输出、取消、两种回退、冷恢复和活动关闭 |
+| 旧版回归与升级 | 旧版创建后换新版，恢复被模型目录阻断 | 旧版 Gate 连续 3 次通过，约 5.15–5.53 秒。旧版创建后新版冷恢复，带两种响应标识继续对话成功 |
+| 长历史 | 将分页窗口设为 1，`session/page` 返回 HTTP 404 | 相同探针成功。另用默认窗口创建 101 轮，冷恢复时调用 `session/events`，读回全部历史并继续到第 102 轮 |
+| `x-ds-request-id` 或 `x-ds-trace-id` | 分别触发实时协议故障，冷恢复失败 | 两种情况均完成对话，冷恢复后继续成功 |
+| HTTP 400 带追踪标识 | 报协议错误，历史无法打开 | 正确报告原生失败，冷恢复后继续成功 |
+| 原生工作区会话 | 日志中的 `environment/change` 被当作未知必读事件 | 通过导入候选解析引用，读回原有回合并继续成功 |
+| `/compact` 后首次摘要请求返回上下文超限 | 长工具结果与长输入两种会话均在压缩后冷恢复失败 | DSH 重试分别写入 `toolResultLimits` 和 `omittedSeqs`。两种会话都成功恢复并续聊 |
+
+用 Adapter 的 V4 历史投影回放两版全部 `*.v4.jsonl`，按 fixture 约定补齐工具声明。旧版修复前后均为 393/395。新版从 337/371 提升到 369/371，新增的 31 份环境事件失败和 1 份摘要失败全部消失。两版剩余的 `web-search-account-billing` 和 `web-search-account-signout` 均使用非原生的 `tool-use` 结束原因，校验仍拒绝它们。
 
 ## 0.3.0-rc.5 源码审计与真实 CLI 验证
 
@@ -529,6 +565,12 @@ CodeRabbit 在 #412 上建议拒绝 catalog `options` 中的 `auto`，本变更�
 
 `npm run test:deepseek:coverage` 先构建 TypeScript，再运行整个 DSH Adapter。统计范围为 `packages/adapters/deepseek-harness/src/**/*.ts`，包含未执行文件，四项门槛均为 80%。HTML 与 JSON 摘要生成到 `coverage/deepseek-harness/`，不纳入 Git。
 
+### 0.4.0-rc.1 对接
+
+- `npm run test:deepseek:coverage` 通过 34 个文件、1,319 项测试。语句 88.62%，分支 83.95%，函数 93.48%，行 91.66%。
+- `npx vitest run --config tests/vitest.config.js packages/adapters/deepseek-harness packages/renderer-extension/test/settings` 通过 61 个文件、1,597 项测试。保留上游实现、只加首轮回归用例时有 14 项失败。
+- `npm run lint`、`npm run typecheck`、`npm run build:renderer` 通过。连接页从插件清单读取中英文版本说明。
+
 ### 0.3.0-rc.3 对接（含 0.3.0-rc.2）
 
 在本次对接的最终代码上运行：**33 个文件、1221 项测试全部通过**。
@@ -669,8 +711,10 @@ V4 回放夹具 `packages/adapters/deepseek-harness/test/fixtures/dsh-020rc2-too
 
 ## 未验证的边界
 
+- `0.4.0-rc.1` 使用 macOS arm64 的 npm CLI 与本地模型桩。未测试 Windows、Linux、真实计费模型、浏览器账号登录与余额查询、Computer use 系统授权或完整 Desktop 外壳。连接页截图只覆盖隔离 Chrome 中的实际 Renderer 组件。
+
 - 除上述 Thread 委派链路的真实模型验收外，其余版本对接场景未使用真实计费模型；Desktop 端到端显示（权限选择器、PTC 子调用卡片、回合继续输出时仍打开的提问、崩溃恢复后的 Thread、`unsupported` 提示）需人工在 Desktop 中验证。
-- 0.2.0 系列的真实 CLI 验证只在 Linux 上运行；`0.2.1` 系列、`0.2.2` 系列、`0.3.0` 系列以及 `0.2.0-rc.2`、`0.1.7-rc.1` 的复验只在 macOS arm64 上运行，没有在 Windows 或 Linux 上复验 `0.2.1`、`0.2.2` 与 `0.3.0` 系列。
+- 0.2.0 系列的真实 CLI 验证只在 Linux 上运行；`0.2.1` 系列、`0.2.2` 系列、`0.3.0-rc.1` 至 `0.3.0-rc.3` 以及 `0.2.0-rc.2`、`0.1.7-rc.1` 的复验只在 macOS arm64 上运行，这些复验未覆盖其他平台。`0.3.0-rc.4` 与 `0.3.0-rc.5` 的验证范围见上表。
 - `0.3.0-rc.3` 的提问截止时间只在 macOS 上用首次使用说明与应用访问授权触发，系统输入授权与 Windows 版 CUA 没有用真实 CLI 触发。codexhost 不显示 DSH 的倒计时，也不像 DSH Web 那样在用户切到该会话时永久取消截止（`holdTimeout`），所以未作答的 CUA 提问到期后一定按超时结束；Desktop 中这类提问的显示没有手测。
 - `0.3.0-rc.1` 的授权提问 `remember` 已在 `0.3.0-rc.2`、`rc.3` 的 CUA 探测中由真实 CLI 发出，只选过拒绝，没有选择“始终”动作；会话来源 `rewind`（产生它的插件已在 rc.1 移除）只由单元测试覆盖；`action-cards/decision` 由单元测试与快照回放覆盖，没有在 DSH Web 中点击推荐卡片；`workspace-root/change` 只用 `enter_worktree` 触发，没有覆盖 SSH 等远程执行主机（`host`）。
 - 会话目录只在打开时解析一次真实路径。Thread 建立后把项目路径上的符号链接改指别处，或目录删除后原有链接也不在，`0.3.0` 起新建的会话会因 header 不一致而拒绝打开，没有单独处理。

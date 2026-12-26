@@ -28,6 +28,7 @@ export const SIDEBAR_BROWSER_BRIDGE_COMMANDS = [
   "network",
   "screenshot",
   "run-code",
+  "handoff",
   "close",
   "status",
 ] as const;
@@ -414,6 +415,12 @@ export const sidebarBrowserRunCodeParamsSchema = z.strictObject({
   noSnapshot: z.boolean().optional(),
 });
 export type SidebarBrowserRunCodeParams = z.infer<typeof sidebarBrowserRunCodeParamsSchema>;
+
+export const sidebarBrowserHandoffParamsSchema = z.strictObject({
+  tabKey: z.string().min(1).max(256).optional(),
+  reason: z.string().trim().min(1).max(512),
+});
+export type SidebarBrowserHandoffParams = z.infer<typeof sidebarBrowserHandoffParamsSchema>;
 
 export const sidebarBrowserCloseParamsSchema = z.strictObject({
   tabKey: z.string().min(1).max(256).optional(),

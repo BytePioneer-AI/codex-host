@@ -141,7 +141,12 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
 }
 
 function isControlMode(value: unknown): value is SidebarBrowserControlMode {
-  return value === "idle" || value === "agent_driving" || value === "user_control";
+  return (
+    value === "idle" ||
+    value === "agent_driving" ||
+    value === "awaiting_user" ||
+    value === "user_control"
+  );
 }
 
 /** Validate a single collaborative tab summary without pulling in zod. */
@@ -159,6 +164,7 @@ export function parseSidebarBrowserCollabTabSummary(
     boundAgentLabel,
     controlMode,
     actionText,
+    handoffReason,
     displayUrl,
     title,
     updatedAt,
@@ -179,6 +185,7 @@ export function parseSidebarBrowserCollabTabSummary(
   if (boundThreadId !== undefined && typeof boundThreadId !== "string") return undefined;
   if (boundAgentLabel !== undefined && typeof boundAgentLabel !== "string") return undefined;
   if (actionText !== undefined && typeof actionText !== "string") return undefined;
+  if (handoffReason !== undefined && typeof handoffReason !== "string") return undefined;
   if (displayUrl !== undefined && typeof displayUrl !== "string") return undefined;
   return {
     tabKey,
@@ -189,6 +196,7 @@ export function parseSidebarBrowserCollabTabSummary(
     ...(boundAgentLabel === undefined ? {} : { boundAgentLabel }),
     controlMode,
     ...(actionText === undefined ? {} : { actionText }),
+    ...(handoffReason === undefined ? {} : { handoffReason }),
     ...(displayUrl === undefined ? {} : { displayUrl }),
     title,
     updatedAt,
@@ -282,6 +290,7 @@ export interface SidebarBrowserCollabSnapshot {
 export interface SidebarBrowserLocalFrameControl {
   readonly takeover: () => void;
   readonly handback: () => void;
+  readonly dismiss: () => void;
 }
 
 interface TabBinding {
@@ -426,9 +435,12 @@ export class SidebarBrowserCollabStore {
       if (local !== undefined && tab.updatedAt >= local.updatedAt) {
         this.localOverrides.delete(tab.tabKey);
       }
-      if (tab.controlMode === "agent_driving") {
+      if (tab.controlMode === "agent_driving" || tab.controlMode === "awaiting_user") {
         this.dismissedDockTokens.delete(tab.tabKey);
-        const signature = `${tab.tabKey}::${tab.pageInstanceId}`;
+        const signature =
+          tab.controlMode === "awaiting_user"
+            ? `${tab.tabKey}::${tab.pageInstanceId}::awaiting_user::${tab.handoffReason ?? ""}`
+            : `${tab.tabKey}::${tab.pageInstanceId}`;
         if (!this.autoOpenedSignatures.has(signature)) {
           this.autoOpenedSignatures.add(signature);
           newlyDriving.push(tab);
@@ -466,17 +478,23 @@ export class SidebarBrowserCollabStore {
     const existing = this.localOverrides.get(tabKey) ?? this.serverTabs.get(tabKey);
     const now = Date.now();
     const boundThreadId =
-      state.mode === "agent_driving"
+      state.mode === "agent_driving" || state.mode === "awaiting_user"
         ? state.threadId
         : state.mode === "user_control"
           ? (state.previousThreadId ?? existing?.boundThreadId ?? sessionId)
           : (state.boundThreadId ?? existing?.boundThreadId ?? sessionId);
     const boundAgentLabel =
-      state.mode === "agent_driving"
+      state.mode === "agent_driving" || state.mode === "awaiting_user"
         ? state.agentLabel
         : state.mode === "user_control"
           ? (state.previousAgentLabel ?? existing?.boundAgentLabel)
           : (state.boundAgentLabel ?? existing?.boundAgentLabel);
+    const handoffReason =
+      state.mode === "awaiting_user"
+        ? state.reason
+        : state.mode === "user_control"
+          ? state.handoffReason
+          : undefined;
 
     const summary: SidebarBrowserCollabTabSummary = {
       tabKey,
@@ -487,6 +505,7 @@ export class SidebarBrowserCollabStore {
       ...(boundAgentLabel === undefined ? {} : { boundAgentLabel }),
       controlMode: state.mode,
       ...(state.mode === "agent_driving" ? { actionText: state.actionText } : {}),
+      ...(handoffReason === undefined ? {} : { handoffReason }),
       ...(meta?.url !== undefined
         ? { displayUrl: meta.url }
         : state.mode === "idle" && state.displayUrl !== undefined
@@ -498,7 +517,7 @@ export class SidebarBrowserCollabStore {
       updatedAt: now,
     };
 
-    if (state.mode === "agent_driving") {
+    if (state.mode === "agent_driving" || state.mode === "awaiting_user") {
       this.dismissedDockTokens.delete(tabKey);
     }
     this.localOverrides.set(tabKey, summary);
@@ -538,12 +557,35 @@ export class SidebarBrowserCollabStore {
           ...existing,
           controlMode: "idle",
           actionText: undefined,
+          handoffReason: undefined,
           updatedAt: Date.now(),
         });
         this.emit();
       }
     }
     await this.sendControl(tabKey, "handback");
+  }
+
+  /** Dismiss `user_control` or `awaiting_user` back to `idle` without waking the Agent. */
+  async dismiss(tabKey: string): Promise<void> {
+    this.dismissedDockTokens.delete(tabKey);
+    const frameControl = this.frameControls.get(tabKey);
+    if (frameControl !== undefined) {
+      frameControl.dismiss();
+    } else {
+      const existing = this.snapshot.byKey.get(tabKey);
+      if (existing !== undefined) {
+        this.localOverrides.set(tabKey, {
+          ...existing,
+          controlMode: "idle",
+          actionText: undefined,
+          handoffReason: undefined,
+          updatedAt: Date.now(),
+        });
+        this.emit();
+      }
+    }
+    await this.sendControl(tabKey, "dismiss");
   }
 
   /** Dismiss the `user_control` chat dock strip for a tab until its next state change. */
@@ -554,7 +596,7 @@ export class SidebarBrowserCollabStore {
   }
 
   isDockDismissed(tab: SidebarBrowserCollabTabSummary): boolean {
-    if (tab.controlMode === "agent_driving") return false;
+    if (tab.controlMode === "agent_driving" || tab.controlMode === "awaiting_user") return false;
     const token = this.dismissedDockTokens.get(tab.tabKey);
     return token !== undefined && token >= tab.updatedAt;
   }
@@ -605,7 +647,7 @@ export class SidebarBrowserCollabStore {
     return undefined;
   }
 
-  /** Active (`agent_driving` or non-dismissed `user_control`) tabs associated with one session. */
+  /** Active (`awaiting_user`, `agent_driving`, or non-dismissed `user_control`) tabs associated with one session. */
   getActiveTabsForSession(sessionId: string): readonly SidebarBrowserCollabTabSummary[] {
     if (!sessionId) return [];
     const results: SidebarBrowserCollabTabSummary[] = [];
@@ -614,10 +656,11 @@ export class SidebarBrowserCollabStore {
       if (tab.controlMode === "user_control" && this.isDockDismissed(tab)) continue;
       if (this.tabBelongsToSession(tab, sessionId)) results.push(tab);
     }
-    // Prioritize `agent_driving` tabs first, then most recently updated.
+    const rank = (mode: SidebarBrowserControlMode): number =>
+      mode === "awaiting_user" ? 0 : mode === "agent_driving" ? 1 : 2;
     results.sort((a, b) => {
       if (a.controlMode !== b.controlMode) {
-        return a.controlMode === "agent_driving" ? -1 : 1;
+        return rank(a.controlMode) - rank(b.controlMode);
       }
       return b.updatedAt - a.updatedAt;
     });

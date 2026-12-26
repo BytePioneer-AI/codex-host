@@ -24,6 +24,7 @@ import {
 import {
   DEFAULT_SIDEBAR_BROWSER_QUALITY,
   SidebarBrowserTab,
+  type BrowserHandbackResumePayload,
   type SidebarBrowserQuality,
   type SidebarBrowserTabOptions,
 } from "./sidebar-browser-tab.ts";
@@ -59,6 +60,8 @@ export interface SidebarBrowserOptions {
   readonly direct?: SidebarBrowserDirect;
   /** Inter-command thinking hold duration in milliseconds before returning to `idle`. */
   readonly thinkingHoldMs?: number;
+  /** Optional wake-up callback fired once when user handback consumes a resume token. */
+  readonly onHandbackResume?: (payload: BrowserHandbackResumePayload) => Promise<void> | void;
   /** Injectable wall-clock provider for deterministic lifecycle tests. */
   readonly now?: () => number;
 }
@@ -172,14 +175,16 @@ export class SidebarBrowser {
     return this.createTab(key, tabInit);
   }
 
-  /** Execute `takeover` or `handback` on a tab via RPC/chat controls. */
+  /** Execute `takeover`, `handback`, or `dismiss` on a tab via RPC/chat controls. */
   controlTab(
     tabKey: string,
     action: SidebarBrowserControlAction,
   ): SidebarBrowserControlState | undefined {
     const tab = this.tabs.get(tabKey);
     if (tab === undefined) return undefined;
-    return action === "takeover" ? tab.takeover("manual_button") : tab.handback();
+    if (action === "takeover") return tab.takeover("manual_button");
+    if (action === "dismiss") return tab.dismiss();
+    return tab.handback();
   }
 
   notifyThreadActivity(threadId: string): void {
@@ -195,13 +200,22 @@ export class SidebarBrowser {
     return settled;
   }
 
-  /** Implicitly hand back `user_control` on tabs bound to a thread when a new turn starts. */
+  /** Implicitly hand back `user_control` or `awaiting_user` on tabs bound to a thread when a new turn starts. */
   notifyThreadTurnStarted(threadId: string): number {
     let handedBack = 0;
     for (const tab of this.tabs.values()) {
       if (tab.handbackOnTurnStart(threadId)) handedBack += 1;
     }
     return handedBack;
+  }
+
+  /** Invalidate thinking holds, `awaiting_user`, and resume tokens when a thread is closed/deleted/archived. */
+  notifyThreadClosed(threadId: string): number {
+    let updated = 0;
+    for (const tab of this.tabs.values()) {
+      if (tab.invalidateThreadControl(threadId)) updated += 1;
+    }
+    return updated;
   }
 
   /** Close and remove one tab explicitly. */
@@ -329,6 +343,9 @@ export class SidebarBrowser {
         artifactsDirectory: resolveTabArtifactsDirectory(this.artifactsRoot, key),
         downloads: this.downloads,
         onCollabChange: () => this.emitCollabChanged(),
+        ...(this.options.onHandbackResume === undefined
+          ? {}
+          : { onHandbackResume: this.options.onHandbackResume }),
         getDefaultUserAgent: () => this.userAgent,
         ...(this.options.thinkingHoldMs === undefined
           ? {}

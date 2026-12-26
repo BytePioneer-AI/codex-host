@@ -654,6 +654,13 @@ export {
 export { desktopImageAttachmentPaths } from "./desktop-attachments.js";
 
 export {
+  BROWSER_HANDBACK_NOTICE_PREFIX,
+  formatBrowserHandbackNotice,
+  parseBrowserHandbackNotice,
+  type BrowserHandbackNotice,
+} from "./browser-handback-notice.js";
+
+export {
   THREAD_WATCH_NOTICE_HEADER,
   THREAD_WATCH_NOTICE_OUTCOMES,
   THREAD_WATCH_SET_MEMBER_OUTCOMES,

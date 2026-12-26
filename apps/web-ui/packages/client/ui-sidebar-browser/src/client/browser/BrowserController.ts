@@ -277,6 +277,12 @@ export class BrowserController implements HostObservable<BrowserControllerState>
     this.page.frame.handback?.();
   }
 
+  /** Dismiss user takeover or handoff prompt back to idle without waking the Agent. */
+  dismiss(): void {
+    if (this.disposed) return;
+    this.page.frame.dismiss?.();
+  }
+
   /**
    * Apply the optional embedding-sandbox control; unsupported providers remain unchanged.
    * @param enabled - whether to enforce the provider's embedding sandbox.
@@ -386,6 +392,8 @@ export interface BrowserInjected {
   takeover(tabId: TabId, reason?: SidebarBrowserTakeoverReason): void;
   /** @param tabId - owning tab handing control back to an Agent. */
   handback(tabId: TabId): void;
+  /** @param tabId - owning tab dismissing user takeover or handoff without waking the Agent. */
+  dismiss(tabId: TabId): void;
 }
 
 /**
@@ -483,6 +491,9 @@ export function createBrowserControllers(
     },
     handback: (id) => {
       controller(id)?.handback();
+    },
+    dismiss: (id) => {
+      controller(id)?.dismiss();
     },
   };
 }

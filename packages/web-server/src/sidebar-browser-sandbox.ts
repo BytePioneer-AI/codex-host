@@ -11,6 +11,7 @@ import * as vm from "node:vm";
 import { imageSize } from "image-size";
 import type { FrameLocator, Locator, Page } from "playwright-core";
 import type {
+  JsonValue,
   SidebarBrowserDevicePreset,
   SidebarBrowserInlineFile,
   SidebarBrowserViewportMode,
@@ -1250,6 +1251,17 @@ function isLocalOrLoopbackHost(host: string): boolean {
  * Guarantees no loopback or local-interface variant can ever bypass port forwarding and fall back
  * to the Hub machine's own localhost/local ports.
  */
+export function toSandboxJsonValue(value: unknown): JsonValue {
+  if (value === undefined || value === null) return null;
+  if (typeof value === "string" || typeof value === "boolean") return value;
+  if (typeof value === "number") return Number.isFinite(value) ? value : String(value);
+  try {
+    return JSON.parse(JSON.stringify(value)) as JsonValue;
+  } catch {
+    return String(value);
+  }
+}
+
 export function classifyRemotePeerUrl(parsed: URL): RemotePeerLoopbackClassification {
   const host = normalizeHostname(parsed.hostname);
   if (!isLocalOrLoopbackHost(host)) {

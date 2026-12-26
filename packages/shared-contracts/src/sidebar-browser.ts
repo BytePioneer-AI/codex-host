@@ -126,10 +126,10 @@ export interface SidebarBrowserDirectFragment {
 
 export type SidebarBrowserMouseButton = "none" | "left" | "middle" | "right";
 
-export type SidebarBrowserControlMode = "idle" | "agent_driving" | "user_control";
+export type SidebarBrowserControlMode = "idle" | "agent_driving" | "awaiting_user" | "user_control";
 export type SidebarBrowserTakeoverReason =
   "manual_button" | "pointer_input" | "keyboard_input" | "navigation";
-export type SidebarBrowserControlAction = "takeover" | "handback";
+export type SidebarBrowserControlAction = "takeover" | "handback" | "dismiss";
 
 export type SidebarBrowserActionKind =
   | "navigate"
@@ -183,6 +183,17 @@ export type SidebarBrowserControlState =
     }
   | {
       readonly type: "control-state";
+      readonly mode: "awaiting_user";
+      readonly revision: number;
+      readonly collabTab: boolean;
+      readonly threadId: string;
+      readonly agentLabel: string;
+      readonly reason: string;
+      readonly requestedAt: number;
+      readonly canTakeover: true;
+    }
+  | {
+      readonly type: "control-state";
       readonly mode: "user_control";
       readonly revision: number;
       readonly collabTab: boolean;
@@ -191,6 +202,8 @@ export type SidebarBrowserControlState =
       readonly previousAgentLabel?: string;
       readonly tookOverAt: number;
       readonly canHandback?: boolean;
+      readonly canResume?: boolean;
+      readonly handoffReason?: string;
     };
 
 /** Compact summary of a collaborative sidebar browser tab for sidebar chrome and chat takeovers. */
@@ -203,6 +216,7 @@ export interface SidebarBrowserCollabTabSummary {
   readonly boundAgentLabel?: string | undefined;
   readonly controlMode: SidebarBrowserControlMode;
   readonly actionText?: string | undefined;
+  readonly handoffReason?: string | undefined;
   readonly displayUrl?: string | undefined;
   readonly title: string;
   readonly updatedAt: number;
@@ -793,18 +807,48 @@ export function parseSidebarBrowserControlState(
       startedAt,
     };
   }
+  if (mode === "awaiting_user") {
+    const { threadId, agentLabel, reason, requestedAt, canTakeover } = message;
+    if (
+      !text(threadId, 1024) ||
+      threadId === "" ||
+      !text(agentLabel, 256) ||
+      agentLabel === "" ||
+      !text(reason, 512) ||
+      reason.trim() === "" ||
+      !integer(requestedAt, 0) ||
+      canTakeover !== true
+    ) {
+      return undefined;
+    }
+    return {
+      type: "control-state",
+      mode: "awaiting_user",
+      revision,
+      collabTab,
+      threadId,
+      agentLabel,
+      reason,
+      requestedAt,
+      canTakeover: true,
+    };
+  }
   if (mode === "user_control") {
     const { reason, tookOverAt } = message;
     const previousThreadId = optionalBoundedString(message.previousThreadId, 1024);
     const previousAgentLabel = optionalBoundedString(message.previousAgentLabel, 256);
     const canHandback = optionalBoolean(message.canHandback);
+    const canResume = optionalBoolean(message.canResume);
+    const handoffReason = optionalBoundedString(message.handoffReason, 512);
     if (
       typeof reason !== "string" ||
       !(SIDEBAR_BROWSER_TAKEOVER_REASONS as readonly string[]).includes(reason) ||
       !integer(tookOverAt, 0) ||
       previousThreadId === null ||
       previousAgentLabel === null ||
-      canHandback === null
+      canHandback === null ||
+      canResume === null ||
+      handoffReason === null
     ) {
       return undefined;
     }
@@ -818,6 +862,8 @@ export function parseSidebarBrowserControlState(
       ...(previousAgentLabel === undefined ? {} : { previousAgentLabel }),
       tookOverAt,
       ...(canHandback === undefined ? {} : { canHandback }),
+      ...(canResume === undefined ? {} : { canResume }),
+      ...(handoffReason === undefined ? {} : { handoffReason }),
     };
   }
   return undefined;
@@ -863,7 +909,9 @@ export function parseSidebarBrowserClientMessage(
         ? { type: "transport", binding: message.binding, peer: message.peer }
         : undefined;
     case "control":
-      return message.action === "takeover" || message.action === "handback"
+      return message.action === "takeover" ||
+        message.action === "handback" ||
+        message.action === "dismiss"
         ? { type: "control", action: message.action }
         : undefined;
     case "mouse": {

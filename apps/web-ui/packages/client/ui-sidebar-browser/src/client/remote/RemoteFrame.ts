@@ -186,6 +186,9 @@ export class RemoteFrame implements BrowserFrame {
       handback: () => {
         this.handback();
       },
+      dismiss: () => {
+        this.dismiss();
+      },
     });
     if (!this.canAttemptForward()) {
       this.connect();
@@ -281,20 +284,38 @@ export class RemoteFrame implements BrowserFrame {
     if (this.disposed) return;
     this.optimisticTakeoverBaseRevision = undefined;
     this.send({ type: "control", action: "handback" });
+    this.applyOptimisticIdleFrom("user_control");
+  }
+
+  dismiss(): void {
+    if (this.disposed) return;
+    this.optimisticTakeoverBaseRevision = undefined;
+    this.send({ type: "control", action: "dismiss" });
+    this.applyOptimisticIdleFrom("any_user");
+  }
+
+  private applyOptimisticIdleFrom(scope: "user_control" | "any_user"): void {
     const current = this.store.getSnapshot();
     const previous = current.agentControl;
-    if (previous?.mode !== "user_control") return;
+    if (
+      previous === undefined ||
+      (scope === "user_control"
+        ? previous.mode !== "user_control"
+        : previous.mode !== "user_control" && previous.mode !== "awaiting_user")
+    ) {
+      return;
+    }
+    const boundThreadId =
+      previous.mode === "awaiting_user" ? previous.threadId : previous.previousThreadId;
+    const boundAgentLabel =
+      previous.mode === "awaiting_user" ? previous.agentLabel : previous.previousAgentLabel;
     const nextControl: SidebarBrowserControlState = {
       type: "control-state",
       mode: "idle",
       revision: previous.revision,
       collabTab: previous.collabTab || this.collabTab,
-      ...(previous.previousThreadId === undefined
-        ? {}
-        : { boundThreadId: previous.previousThreadId }),
-      ...(previous.previousAgentLabel === undefined
-        ? {}
-        : { boundAgentLabel: previous.previousAgentLabel }),
+      ...(boundThreadId === undefined ? {} : { boundThreadId }),
+      ...(boundAgentLabel === undefined ? {} : { boundAgentLabel }),
       ...(current.target?.url === undefined ? {} : { displayUrl: current.target.url }),
       canHandback: false,
     };
@@ -330,7 +351,7 @@ export class RemoteFrame implements BrowserFrame {
   private applyOptimisticTakeover(reason: SidebarBrowserTakeoverReason): void {
     const current = this.store.getSnapshot();
     const previous = current.agentControl;
-    if (previous?.mode !== "agent_driving") return;
+    if (previous?.mode !== "agent_driving" && previous?.mode !== "awaiting_user") return;
     this.optimisticTakeoverBaseRevision = previous.revision;
     const nextControl: SidebarBrowserControlState = {
       type: "control-state",
@@ -342,6 +363,8 @@ export class RemoteFrame implements BrowserFrame {
       previousAgentLabel: previous.agentLabel,
       tookOverAt: Date.now(),
       canHandback: true,
+      canResume: true,
+      ...(previous.mode === "awaiting_user" ? { handoffReason: previous.reason } : {}),
     };
     this.store.set({
       ...current,
@@ -729,7 +752,7 @@ export class RemoteFrame implements BrowserFrame {
   private applyControlState(controlState: SidebarBrowserControlState): void {
     if (this.optimisticTakeoverBaseRevision !== undefined) {
       if (
-        controlState.mode === "agent_driving" &&
+        (controlState.mode === "agent_driving" || controlState.mode === "awaiting_user") &&
         controlState.revision <= this.optimisticTakeoverBaseRevision
       ) {
         return;

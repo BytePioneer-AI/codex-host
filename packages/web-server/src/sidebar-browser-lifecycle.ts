@@ -235,3 +235,51 @@ export async function releaseDisconnectedViewerInput(
     }
   }
 }
+
+/** Extract a held key/button release matching an incoming viewer message while driving. */
+export function matchHeldViewerInputRelease(
+  viewer: SidebarBrowserViewerInput,
+  message: {
+    readonly type: string;
+    readonly action?: string;
+    readonly key?: string;
+    readonly button?: string;
+  },
+):
+  | { readonly kind: "key"; readonly key: string }
+  | { readonly kind: "mouse"; readonly button: "left" | "middle" | "right" }
+  | null {
+  if (
+    message.type === "key" &&
+    message.action === "up" &&
+    typeof message.key === "string" &&
+    viewer.heldKeys.has(message.key)
+  ) {
+    return { kind: "key", key: message.key };
+  }
+  if (message.type === "mouse" && message.action === "up") {
+    const button =
+      message.button === "middle" || message.button === "right" ? message.button : "left";
+    if (viewer.heldButtons.has(button)) return { kind: "mouse", button };
+  }
+  return null;
+}
+
+/** Release keys and mouse buttons held by the Agent on takeover or handoff. */
+export function releaseAgentHeldPageInput(
+  page: Page | undefined,
+  heldKeys: Set<string>,
+  heldButtons: Set<"left" | "middle" | "right">,
+): void {
+  if (page === undefined || page.isClosed() || (heldKeys.size === 0 && heldButtons.size === 0)) {
+    return;
+  }
+  const keys = [...heldKeys];
+  const buttons = [...heldButtons];
+  heldKeys.clear();
+  heldButtons.clear();
+  void (async () => {
+    for (const key of keys) await page.keyboard.up(key).catch(() => undefined);
+    for (const button of buttons) await page.mouse.up({ button }).catch(() => undefined);
+  })();
+}

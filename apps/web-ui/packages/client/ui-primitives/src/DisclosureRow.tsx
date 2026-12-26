@@ -19,9 +19,6 @@ type DisclosurePhase = "closed" | "entering" | "open" | "closing";
 const CLOSE_FALLBACK_MS = 230;
 
 function prefersReducedMotion(): boolean {
-  const shimmerActive = shimmer ?? running;
-  const hasTrailingMeta = hasRenderableContent(trailingMeta);
-
   return (
     typeof window !== "undefined" &&
     typeof window.matchMedia === "function" &&
@@ -137,9 +134,6 @@ export const DisclosureRow = memo(function DisclosureRow({
           setPhase("open");
         });
       });
-      const shimmerActive = shimmer ?? running;
-      const hasTrailingMeta = hasRenderableContent(trailingMeta);
-
       return () => {
         cancelAnimationFrame(outerFrame);
         cancelAnimationFrame(innerFrame);
@@ -151,9 +145,6 @@ export const DisclosureRow = memo(function DisclosureRow({
         retainedChildrenRef.current = null;
         setPhase("closed");
       }, CLOSE_FALLBACK_MS);
-      const shimmerActive = shimmer ?? running;
-      const hasTrailingMeta = hasRenderableContent(trailingMeta);
-
       return () => {
         clearTimeout(timer);
       };

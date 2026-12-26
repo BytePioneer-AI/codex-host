@@ -1053,4 +1053,88 @@ describe("UiCardsService", () => {
     service.close();
     await store.close();
   });
+
+  it("auto-populates scope.turnId from active turn resolvers (preferring live secondary resolvers over fallback)", async () => {
+    const dir = await makeTempDir();
+    const store = new MappingStore({ directory: path.join(dir, "store") });
+    await store.initialize();
+
+    let primaryLiveTurn: string | null = "turn-live-primary";
+    let secondaryLiveTurn: string | null = null;
+    const service = new UiCardsService({
+      store,
+      resolveActiveTurnId: () => primaryLiveTurn,
+      resolveFallbackTurnId: () => "turn-fallback-stored",
+    });
+    const unregisterSecondary = service.registerActiveTurnResolver(() => secondaryLiveTurn);
+
+    // 1. Primary live active turn wins when caller omits turnId.
+    const decideCard = await service.createDecideCard({
+      threadId: "thread-turn-anchor",
+      title: "Primary live turn",
+      options: [
+        { id: "a", label: "A", summary: "Option A", preview: { html: "<div>A</div>" } },
+        { id: "b", label: "B", summary: "Option B", preview: { html: "<div>B</div>" } },
+      ],
+    });
+    expect(decideCard.scope).toEqual({
+      kind: "thread",
+      threadId: "thread-turn-anchor",
+      turnId: "turn-live-primary",
+    });
+
+    // 2. Explicit turnId always takes precedence over resolvers.
+    const explicitCard = await service.createHtmlCard({
+      threadId: "thread-turn-anchor",
+      turnId: "turn-explicit",
+      title: "Explicit turn",
+      interactionMode: "passive",
+      html: "<div>explicit</div>",
+    });
+    expect(explicitCard.scope).toEqual({
+      kind: "thread",
+      threadId: "thread-turn-anchor",
+      turnId: "turn-explicit",
+    });
+
+    // 3. When primary has no live turn, a registered secondary live resolver beats the fallback.
+    primaryLiveTurn = null;
+    secondaryLiveTurn = "turn-live-secondary";
+    const secondaryCard = await service.createSpecCard({
+      threadId: "thread-turn-anchor",
+      title: "Secondary live turn",
+      interactionMode: "passive",
+      nodes: [{ type: "text", content: "hello" }],
+    });
+    expect(secondaryCard.scope).toEqual({
+      kind: "thread",
+      threadId: "thread-turn-anchor",
+      turnId: "turn-live-secondary",
+    });
+
+    // 4. After secondary unregisters, falls back to resolveFallbackTurnId.
+    unregisterSecondary();
+    const fallbackCard = await service.createHtmlCard({
+      threadId: "thread-turn-anchor",
+      title: "Fallback turn",
+      interactionMode: "passive",
+      html: "<div>fallback</div>",
+    });
+    expect(fallbackCard.scope).toEqual({
+      kind: "thread",
+      threadId: "thread-turn-anchor",
+      turnId: "turn-fallback-stored",
+    });
+
+    // Persisted card on disk retains its resolved turnId across reload.
+    const reloaded = await service.getCard(secondaryCard.cardId);
+    expect(reloaded?.scope).toEqual({
+      kind: "thread",
+      threadId: "thread-turn-anchor",
+      turnId: "turn-live-secondary",
+    });
+
+    service.close();
+    await store.close();
+  });
 });

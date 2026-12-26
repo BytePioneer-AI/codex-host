@@ -7,6 +7,7 @@
  * own registries.
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
+import type { ProjectAccess } from "./project-access.ts";
 
 import {
   createDshWebBackend,
@@ -91,6 +92,7 @@ export class DshWebServices {
     request: IncomingMessage,
     body: string,
     response: ServerResponse,
+    project?: ProjectAccess,
   ): Promise<boolean> {
     let parsed: unknown;
     try {
@@ -100,6 +102,11 @@ export class DshWebServices {
     }
     const method = isPlainObject(parsed) ? parsed.method : undefined;
     if (typeof method !== "string" || !this.backend.handles(method)) return false;
+    if (project) {
+      const payload = isPlainObject(parsed) ? parsed.payload : undefined;
+      const args = isPlainObject(payload) ? payload.args : undefined;
+      if (!isPlainObject(args) || !project.allowsBackend(method, args)) return false;
+    }
     // A browser that navigates away must cancel the DSH read or conversion it
     // started instead of leaving it running to completion.
     const lifetime = new AbortController();

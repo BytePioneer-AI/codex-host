@@ -1,5 +1,5 @@
 import { canReorderWorkspaces, resolveWorkspaceDropAnchor } from "./workspace-reorder.ts";
-import { defaultWorkspaceStoredTitle, type WorkspaceRenameTarget } from "./workspace-rename.ts";
+import { workspaceRenameTarget, type WorkspaceRenameTarget } from "./workspace-rename.ts";
 import { WorkspaceRenameDialog } from "./WorkspaceRenameDialog.tsx";
 import {
   partitionRootWorkspaceGroups,
@@ -462,6 +462,7 @@ type SessionTreeProps = Pick<
   | "useMovingSectionSessions"
   | "startSession"
   | "copyWorkingDirectory"
+  | "copyProjectLink"
   | "open"
   | "insertWorkspaceBefore"
   | "moveWorkspaceToSection"
@@ -510,6 +511,7 @@ type SessionTreeProps = Pick<
     /** Whether the current Workspace stream has a complete Host baseline. */
     workspaceReady: boolean;
     canStartProjectless: boolean;
+    projectAccess: "owner" | "guest" | undefined;
     /** Grouping, ordering, and filter changes replace the view without row motion. */
     animationResetKey: string;
     sessionLimits: Readonly<Record<string, number>>;
@@ -637,6 +639,8 @@ function SessionTree({
   useSessionStatus,
   startSession,
   copyWorkingDirectory,
+  copyProjectLink,
+  projectAccess,
   open,
   onOpenMemberThread,
   workspaces,
@@ -1619,7 +1623,7 @@ function SessionTree({
                 startSession(group.workspaceId);
               }
             }}
-            drag={workspaceDragProps}
+            drag={projectAccess === "guest" ? undefined : workspaceDragProps}
             pin={
               setWorkspacePinned
                 ? {
@@ -1635,8 +1639,11 @@ function SessionTree({
                 : undefined
             }
             actions={
-              localWorkspace
+              localWorkspace && projectAccess !== "guest"
                 ? {
+                    ...(projectAccess === "owner"
+                      ? { copyProjectLink: () => copyProjectLink(workspaceId) }
+                      : {}),
                     ...(canMoveToSection
                       ? { moveToSection: () => setSectionMoveId(workspaceId) }
                       : {}),
@@ -2475,6 +2482,7 @@ function WorkspaceBrowserContent({
   useWorkspaces,
   useStore,
   actions,
+  copyProjectLink,
   startSession,
   copyWorkingDirectory,
   open,
@@ -2534,6 +2542,8 @@ function WorkspaceBrowserContent({
   const finePointer = useFinePointer();
   // Ordering remains live while the rail or search replaces the list body.
   const list = useSessions((state) => state);
+  const projectAccess = useWorkspaces((state) => state.projectAccess);
+  const guest = projectAccess === "guest";
   const storedWorkspaces = useWorkspaces((state) => state.items);
   const canStartProjectless = useWorkspaces((state) => state.canStartProjectless === true);
   // The resolved names, not `t`, are the memo dependencies: the bound seat keeps
@@ -2567,7 +2577,7 @@ function WorkspaceBrowserContent({
   const manageThreadSection = canManageThreadSections ? requestManageThreadSection : undefined;
   // Live occupancy of this surface's directory-flow hole (the same source the
   // flow reads): a composition without a picking affordance can add nothing.
-  const directoryFlowAvailable = useDirectoryFlow((occupied) => occupied);
+  const directoryFlowAvailable = useDirectoryFlow((occupied) => occupied) && !guest;
   const orderBy = useStore((s) => (s.orderBy === "manual" ? "manual" : "updated"));
   const projectOrderBy = useStore((s): ProjectOrderBy =>
     s.projectOrderBy === "activity" ? "activity" : "default",
@@ -3886,7 +3896,7 @@ function WorkspaceBrowserContent({
               usePanelInfo={usePanelInfo}
               list={scopedList}
               groupRooms={scopedGroupRooms}
-              showGroupsSection={showGroupsSection}
+              showGroupsSection={!guest && showGroupsSection}
               scopedRemoteHostIds={scopedRemoteHostIds}
               shortcuts={shortcuts}
               useSessionStatus={useSessionStatus}
@@ -3912,7 +3922,9 @@ function WorkspaceBrowserContent({
               setSectionExpanded={actions.setSectionExpanded}
               setSessionOrder={saveSessionOrder}
               pinnedWorkspaceIds={pinnedWorkspaceIds}
-              setWorkspacePinned={setWorkspacePinned}
+              setWorkspacePinned={guest ? undefined : setWorkspacePinned}
+              projectAccess={projectAccess}
+              copyProjectLink={copyProjectLink}
               rowState={rowState}
               nativeSections={scopedNativeSections}
               nativeThreadIds={nativeThreadIds}
@@ -3948,21 +3960,9 @@ function WorkspaceBrowserContent({
               t={t}
               onRenameRequest={(workspaceId, displayTitle) => {
                 const stored = storedWorkspaces.find((w) => w.workspaceId === workspaceId);
-                const path = stored?.path ?? "";
-                const defaultStoredTitle = defaultWorkspaceStoredTitle(path);
-                const defaultDisplayTitle =
-                  defaultStoredTitle === ""
-                    ? ""
-                    : workspaceDisplayTitle(defaultStoredTitle, defaultWorkspaceName);
-                setRenameTarget({
-                  workspaceId,
-                  storedTitle: stored?.title ?? displayTitle,
-                  displayTitle,
-                  path,
-                  remoteHostId: stored?.remote?.hostId,
-                  defaultStoredTitle,
-                  defaultDisplayTitle,
-                });
+                setRenameTarget(
+                  workspaceRenameTarget(stored, workspaceId, displayTitle, defaultWorkspaceName),
+                );
               }}
               onDeleteRequest={(workspaceId, title) => {
                 setDeleteTarget({ workspaceId, title });

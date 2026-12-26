@@ -128,6 +128,9 @@ export function createWorkspaceStateStream(
 
 function acceptIncrement(accept: WorkspaceFollowSink, frame: WorkspaceFollowIncrement): void {
   switch (frame.type) {
+    case "projectSharing":
+      accept.setProjectSharing(frame.enabled);
+      return;
     case "upsert":
       accept.upsertView(frame.workspace);
       return;

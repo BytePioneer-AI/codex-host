@@ -845,6 +845,14 @@ export async function copyText(text: string): Promise<void> {
 }
 
 export const accessTokenApi = {
+  projectLink: (workspaceId: string, id: string) =>
+    call<{ url: string }>("codexhost/projectLink", { workspaceId, id }),
+  revokeProjectLink: async (id: string): Promise<void> => {
+    await call("codexhost/projectLinkRevoke", { id });
+  },
+  setProjectSharing: async (enabled: boolean): Promise<void> => {
+    await call("codexhost/projectSharingSet", { enabled });
+  },
   relay: async (enabled: boolean, settings?: WebRelaySetSettings): Promise<WebRelayState> =>
     call<WebRelayState>("codexhost/relaySet", { enabled, ...compactRelaySettings(settings) }),
   probeRelayNodes: async (): Promise<WebRelayV2Node[]> =>

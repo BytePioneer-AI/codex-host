@@ -434,6 +434,7 @@ export type WorkspaceBrowserInjected = {
   startSession: (workspaceId?: WorkspaceId, options?: { readonly sectionId?: string }) => void;
   /** Copy the source Host's exact directory path without opening its Workspace or Session. */
   copyWorkingDirectory: (cwd: string) => void;
+  copyProjectLink: (workspaceId: WorkspaceId) => void;
   /** Open a Session or split pane; report when the Session still needs asynchronous resolution. */
   open: (sessionId: SessionId, options?: SessionOpenOptions) => "pending" | void;
   /** Open a Group Chat member (or delegated) Thread while preserving source-group return context. */
@@ -533,6 +534,8 @@ export type RowToast =
   | { kind: "unpinFailed"; message: string }
   | { kind: "archivedNotOpenable" }
   | { kind: "defaultWorkspaceFailed" }
+  | { kind: "projectLinkCopied" }
+  | { kind: "projectLinkCopyFailed" }
   | { kind: "sessionLinkCopied" }
   | { kind: "sessionLinkCopyFailed" }
   | { kind: "workingDirectoryCopied" }

@@ -8,11 +8,21 @@
  */
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { chmodSync, statSync } from "node:fs";
+import type { WebProjectLink } from "@codexhost/shared-contracts";
 
 import type { DataDir } from "./store.ts";
 
 const LOCAL_FILE = "auth.json";
 const TOKEN_FILE = "access-token.json";
+// Bind project links to a generation without ever rewriting the machine credential.
+const PROJECT_FILE = "project-links.json";
+const PROJECT_USAGE_FILE = "project-link-usage.json";
+const PROJECT_PREFIX = "project:";
+export function sharedWorkspace(credential?: string): string | undefined {
+  return credential?.startsWith(PROJECT_PREFIX)
+    ? credential.slice(PROJECT_PREFIX.length)
+    : undefined;
+}
 /** Kept apart from the token so a stale usage write can never restore a replaced token. */
 const USAGE_FILE = "access-token-usage.json";
 const SECRET_MODE = 0o600;
@@ -24,6 +34,12 @@ interface StoredToken {
   id: string;
   secret: string;
 }
+
+interface StoredProject extends StoredToken {
+  title: string;
+}
+
+type ProjectUsage = Record<string, Pick<WebProjectLink, "lastConnectedAt" | "lastIp">>;
 
 export interface TokenRevocationContext {
   /**
@@ -47,7 +63,14 @@ export class AccessTokenStore {
   private readonly localHash: Buffer;
   private token: (StoredToken & { hash: string }) | undefined;
   private signature: string | undefined;
+  private projects: Map<string, StoredProject> | undefined;
   private lastUsageWrite = 0;
+  private sharingChanged?: (enabled: boolean) => void;
+
+  onProjectSharingChanged(listener: (enabled: boolean) => void): void {
+    this.sharingChanged = listener;
+    listener(this.projectSharing);
+  }
   private readonly revocationListeners = new Set<
     (id: string, context?: TokenRevocationContext) => void
   >();
@@ -91,14 +114,101 @@ export class AccessTokenStore {
   /** @returns the id of the access token when this value matches it, recording its use. */
   resolve(candidate: string): string | undefined {
     this.sync();
-    if (this.token === undefined || hashOf(candidate) !== this.token.hash) return undefined;
+    if (this.token === undefined) return undefined;
+    if (hashOf(candidate) !== this.token.hash) {
+      for (const [workspaceId, link] of this.projects ?? [])
+        if (candidate === link.secret) return PROJECT_PREFIX + workspaceId;
+      return undefined;
+    }
     this.recordUse(this.token.id);
     return this.token.id;
   }
 
   has(id: string): boolean {
     this.sync();
-    return this.token?.id === id;
+    const project = sharedWorkspace(id);
+    return project === undefined ? this.token?.id === id : this.projects?.has(project) === true;
+  }
+
+  get projectSharing(): boolean {
+    this.sync();
+    return this.projects !== undefined;
+  }
+
+  setProjectSharing(enabled: boolean): void {
+    this.current();
+    if (enabled !== this.projectSharing) this.saveProjects(enabled ? new Map() : undefined);
+  }
+
+  projectSecret(workspaceId: string, title = workspaceId, expectedId?: string): string | undefined {
+    this.sync();
+    if (!this.projects) return undefined;
+    const existing = this.projects.get(workspaceId);
+    if (expectedId !== undefined && existing?.id !== expectedId) return undefined;
+    if (existing) return existing.secret;
+    const secret = randomBytes(32).toString("base64url");
+    this.saveProjects(new Map(this.projects).set(workspaceId, { id: randomUUID(), title, secret }));
+    return secret;
+  }
+
+  projectLinks(): WebProjectLink[] {
+    this.sync();
+    if (!this.projects?.size) return [];
+    const usage = this.data.readJson<ProjectUsage>(PROJECT_USAGE_FILE, {});
+    return Array.from(this.projects, ([workspaceId, { id, title }]) => ({
+      id,
+      workspaceId,
+      title,
+      lastConnectedAt: usage[id]?.lastConnectedAt ?? null,
+      lastIp: usage[id]?.lastIp ?? null,
+    }));
+  }
+
+  revokeProjectLink(id: string): boolean {
+    this.sync();
+    const links = new Map(this.projects);
+    for (const [workspaceId, link] of links) {
+      if (link.id !== id) continue;
+      links.delete(workspaceId);
+      this.saveProjects(links);
+      return true;
+    }
+    return false;
+  }
+
+  recordProjectConnection(workspaceId: string, lastIp: string | null): void {
+    const link = this.projects?.get(workspaceId);
+    if (link) this.updateProjectUsage(link.id, lastIp);
+  }
+
+  // Keep connection writes separate from grants. A stale connection can neither
+  // restore a revoked link nor mark its replacement as previously connected.
+  private updateProjectUsage(id?: string, lastIp: string | null = null): void {
+    try {
+      const usage = this.data.readJson<ProjectUsage>(PROJECT_USAGE_FILE, {});
+      const active = new Set(Array.from(this.projects?.values() ?? [], (link) => link.id));
+      for (const key of Object.keys(usage)) if (!active.has(key)) delete usage[key];
+      if (id) usage[id] = { lastConnectedAt: Date.now(), lastIp };
+      this.data.writeJson(PROJECT_USAGE_FILE, usage, { mode: SECRET_MODE });
+    } catch (error) {
+      console.error("[auth] could not update project link activity", error);
+    }
+  }
+
+  relaySecrets(): string[] {
+    return [
+      this.current().secret,
+      ...Array.from(this.projects?.values() ?? [], (link) => link.secret),
+    ];
+  }
+
+  private saveProjects(links: Map<string, StoredProject> | undefined): void {
+    this.data.writeJson(
+      PROJECT_FILE,
+      links ? { owner: this.token?.id, links: Object.fromEntries(links) } : {},
+      { mode: SECRET_MODE },
+    );
+    this.sync();
   }
 
   /** @returns the access token, creating it on first use, and when another device last used it. */
@@ -124,7 +234,16 @@ export class AccessTokenStore {
   private sync(context?: TokenRevocationContext): void {
     if (this.fileSignature() === this.signature) return;
     const previous = this.token?.id;
+    const projects = this.projects;
     this.load();
+    if (Boolean(projects) !== Boolean(this.projects)) this.sharingChanged?.(Boolean(this.projects));
+    let removed = false;
+    for (const [id, link] of projects ?? []) {
+      if (this.projects?.get(id)?.id === link.id) continue;
+      removed = true;
+      for (const listener of this.revocationListeners) listener(PROJECT_PREFIX + id, context);
+    }
+    if (removed) this.updateProjectUsage();
     if (previous === undefined || previous === this.token?.id) return;
     this.lastUsageWrite = 0;
     for (const listener of this.revocationListeners) listener(previous, context);
@@ -134,6 +253,22 @@ export class AccessTokenStore {
     this.signature = this.fileSignature();
     const stored = this.data.readJson<unknown>(TOKEN_FILE, undefined);
     this.token = isStoredToken(stored) ? { ...stored, hash: hashOf(stored.secret) } : undefined;
+    const saved = this.data.readJson<{ owner?: string; links?: Record<string, StoredProject> }>(
+      PROJECT_FILE,
+      {},
+    );
+    this.projects =
+      this.token && saved?.owner === this.token.id && saved.links && typeof saved.links === "object"
+        ? new Map(
+            Object.entries(saved.links).filter(
+              ([id, link]) =>
+                id &&
+                isStoredToken(link) &&
+                link.secret.length >= 32 &&
+                typeof link.title === "string",
+            ),
+          )
+        : undefined;
   }
 
   private write(): void {
@@ -143,12 +278,17 @@ export class AccessTokenStore {
 
   /** Replacing the file changes its inode, which also covers same-millisecond rewrites. */
   private fileSignature(): string | undefined {
-    try {
-      const { ino, mtimeMs, size } = statSync(this.data.path(TOKEN_FILE));
-      return `${String(ino)}:${String(mtimeMs)}:${String(size)}`;
-    } catch {
-      return undefined;
-    }
+    return [TOKEN_FILE, PROJECT_FILE]
+      .map((file) => {
+        try {
+          const { ino, mtimeMs, size } =
+            statSync(this.data.path(file), { throwIfNoEntry: false }) ?? {};
+          return `${String(ino)}:${String(mtimeMs)}:${String(size)}`;
+        } catch {
+          return undefined;
+        }
+      })
+      .join("/");
   }
 
   private readUsage(): Record<string, number> {

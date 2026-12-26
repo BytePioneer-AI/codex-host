@@ -57,6 +57,35 @@ it("creates the access token when first viewed and keeps it after reopening the 
   }
 });
 
+it("keeps project links distinct and revokes them across processes on disable or rotation", (t) => {
+  const data = dataDir(t);
+  const owner = store(t, data);
+  const web = store(t, data);
+  const full = owner.current().secret;
+  assert.equal(owner.projectSecret("a"), undefined);
+  owner.setProjectSharing(true);
+  const a = owner.projectSecret("a")!;
+  const b = owner.projectSecret("b")!;
+  assert.ok(a && b && a !== b && a !== full);
+  assert.equal(web.projectSecret("a"), a);
+  assert.deepEqual(web.relaySecrets(), [full, a, b]);
+  const id = web.resolve(a)!;
+  assert.equal(id, "project:a");
+  const revoked: string[] = [];
+  web.onRevoked((credential) => revoked.push(credential));
+  owner.setProjectSharing(false);
+  assert.equal(web.resolve(a), undefined);
+  assert.deepEqual(revoked, [id, "project:b"]);
+  assert.ok(web.resolve(full));
+  owner.setProjectSharing(true);
+  const replacement = owner.projectSecret("a")!;
+  assert.notEqual(replacement, a);
+  assert.ok(web.resolve(replacement));
+  owner.regenerate();
+  assert.equal(web.resolve(replacement), undefined);
+  assert.equal(web.projectSharing, false);
+});
+
 it("keeps the existing local token and tightens its file", (t) => {
   const data = dataDir(t);
   writeFileSync(data.path("auth.json"), JSON.stringify({ token: "existing-local-token" }), {
@@ -158,6 +187,14 @@ it("reads forwarding headers only from a configured proxy", () => {
   assert.equal(trusted.sameOrigin(request(forwarded)), true);
   assert.equal(trusted.secure(request(forwarded)), true);
   assert.equal(trusted.clientAddress(request(forwarded)), "203.0.113.9");
+  assert.equal(trusted.connectionIp(request(forwarded)), "203.0.113.9");
+  assert.equal(trusted.connectionIp(request({ ...forwarded, "x-forwarded-for": "unknown" })), null);
+  assert.equal(
+    trusted.connectionIp(
+      request({ ...forwarded, [RELAY_V2_BRIDGE_HEADER]: relayV2BridgeHeaderValue() }),
+    ),
+    null,
+  );
   // A different direct peer gains nothing from a neighbouring entry in the list.
   const other = request(forwarded, { remoteAddress: "10.0.0.2" });
   assert.equal(trusted.sameOrigin(other), false);

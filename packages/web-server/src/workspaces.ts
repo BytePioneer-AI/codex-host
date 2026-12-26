@@ -417,6 +417,13 @@ export class Workspaces {
     return projectId === "" ? null : projectId;
   }
 
+  private projectSharing = false;
+  setProjectSharing(enabled: boolean): void {
+    this.projectSharing = enabled;
+    for (const sink of this.followers.keys())
+      if (sink.local) sink.push({ type: "projectSharing", enabled });
+  }
+
   private broadcast(frame: unknown, sectionCapability?: boolean): void {
     for (const [sink, capable] of this.followers)
       if (sectionCapability === undefined || capable === sectionCapability) sink.push(frame);
@@ -2059,6 +2066,7 @@ export class Workspaces {
         type: "baseline",
         value: {
           items: this.list(),
+          ...(sink.local && this.projectSharing ? { projectAccess: "owner" } : {}),
           pinnedSessionIds: this.pinnedSessionIds(),
           pinnedWorkspaceIds: this.pinnedWorkspaceIds(),
           threadSections: capable ? this.referenceThreadSections : this.legacyThreadSections,

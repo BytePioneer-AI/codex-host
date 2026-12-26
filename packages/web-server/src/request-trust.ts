@@ -211,6 +211,13 @@ export class RequestTrust {
     return forwarded ?? normalizedAddress(request.socket.remoteAddress);
   }
 
+  /** The v2 loopback bridge carries no verified client IP. Never report the bridge as the user. */
+  connectionIp(request: IncomingMessage): string | null {
+    if (this.isRelay(request) && !this.relaySockets.has(request.socket)) return null;
+    const address = this.clientAddress(request);
+    return isIP(address) ? address : null;
+  }
+
   /** Whether the browser reached this server over HTTPS, as far as can be trusted. */
   secure(request: IncomingMessage): boolean {
     if (this.isRelay(request)) return true;

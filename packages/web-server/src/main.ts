@@ -402,7 +402,6 @@ const accessTokens =
     ? undefined
     : new AccessTokenStore(data, values.token === undefined ? {} : { token: values.token });
 const connections = new CredentialConnections();
-const auth = accessTokens && new AccessAuth(accessTokens, trust, connections);
 const stateVector = new StateVectorTracker();
 const rpc = new RpcRegistry(stateVector);
 const streams = new StreamRegistry();
@@ -419,6 +418,7 @@ const enabledHarnesses =
     ? undefined
     : new Set(values.harness.split(","));
 const workspaces = new Workspaces(data, resolve(values.workspace as string), true);
+const auth = accessTokens && new AccessAuth(accessTokens, trust, connections, workspaces);
 const packagedHost =
   PACKED && !values["ch-cdp"] && !values["ch-host-runtime"]
     ? await (async () => {
@@ -1045,6 +1045,7 @@ async function readNetworkAccess(options?: { forceRefresh?: boolean }) {
   return (await readNetworkAccessSnapshot(options)).access;
 }
 registerAccessTokenRpc(rpc, accessTokens, {
+  projects: { workspaces, pairingUrl: (secret) => relay.pairingUrl(secret) },
   port: () => listeningPort,
   onTailscaleState: (state) => {
     trust.trustLoopback = state.status === "serving";
@@ -1056,11 +1057,7 @@ registerAccessTokenRpc(rpc, accessTokens, {
     ]);
     return {
       ...access,
-      ...(autostart === undefined
-        ? {}
-        : {
-            background: { lan: isWildcardHost(host), autostart },
-          }),
+      ...(autostart && { background: { lan: isWildcardHost(host), autostart } }),
     };
   },
 });
@@ -1359,9 +1356,11 @@ const server = createWebServer((request, response) => {
       }
       const body = await readBody(request, response);
       if (body === undefined) return;
-      if (await remoteWorkspaceFiles.handleApiRequest(request, body, response)) return;
-      if (await remoteTerminals.handleApiRequest(request, body, response)) return;
-      if (dsh && (await dsh.handleApiRequest(request, body, response))) return;
+      if (!requestAuth?.project) {
+        if (await remoteWorkspaceFiles.handleApiRequest(request, body, response)) return;
+        if (await remoteTerminals.handleApiRequest(request, body, response)) return;
+      }
+      if (await dsh?.handleApiRequest(request, body, response, requestAuth?.project)) return;
       let listTiming: SessionListTiming | undefined;
       let listOk = false;
       const rpcAbort = new AbortController();
@@ -1678,7 +1677,7 @@ server.on("upgrade", (request, socket, head) => {
   if (path === "/api/remote.mux") {
     webTelemetry.observeAuthenticatedUpgrade(request, trust, relay.access.kind);
     wss.handleUpgrade(request, socket, head, (ws) =>
-      streams.attach(ws, trust.isRelay(request), upgradeLocal),
+      streams.attach(ws, trust.isRelay(request), upgradeLocal, auth?.project(upgradeCredential)),
     );
   } else if (path === PEER_TERMINALS_MUX_PATH) {
     upgradePeerTerminalsMux(request, socket, head, upgradeCredential, wss, {

@@ -270,8 +270,7 @@ export class RemoteRelay {
 
   private resolvePskCandidates = (): readonly string[] => {
     if (this.v2Options?.getPskCandidates) return this.v2Options.getPskCandidates();
-    const secret = this.v2Options?.accessTokens?.current().secret;
-    return secret ? [secret] : [];
+    return this.v2Options?.accessTokens?.relaySecrets() ?? [];
   };
 
   private resolveOfficialRelayToken = (): string | undefined =>

@@ -571,7 +571,8 @@ it("registers via Ed25519, rejects invalid PSK with 4401, bridges HTTP/streaming
   t.after(() => tokens.close());
   const validPsk = tokens.current().secret;
   const trust = new RequestTrust(undefined);
-  const auth = new AccessAuth(tokens, trust, new CredentialConnections());
+  const workspaces = new Workspaces(data, data.root);
+  const auth = new AccessAuth(tokens, trust, new CredentialConnections(), workspaces);
 
   let backendHitCount = 0;
   let canceledStreamAborted = false;
@@ -718,6 +719,39 @@ it("registers via Ed25519, rejects invalid PSK with 4401, bridges HTTP/streaming
     (err: unknown) => (err as { code?: number }).code === 4401,
   );
   assert.equal(backendHitCount, 0);
+
+  // A project link must also negotiate its own key through the relay. The
+  // bridge carries that key, so the local gateway still enforces project scope.
+  registerAccessTokenRpc(rpc, tokens, {
+    projects: { workspaces, pairingUrl: (secret) => relay.pairingUrl(secret) },
+    port: () => backendPort,
+    access: async () => ({
+      networkUrls: [{ kind: "relay", url: pairResult.url }],
+      tailscale: { status: "not-installed" },
+      relay: relay.access,
+    }),
+  });
+  const workspaceId = workspaces.create(data.root).workspace.workspaceId;
+  tokens.setProjectSharing(true);
+  const project = await rpc.dispatch("codexhost/projectLink", { args: { workspaceId } }, localAuth);
+  assert.ok(project.ok);
+  const link = parseRelayV2PeerLink((project.value as { url: string }).url);
+  assert.ok(link && link.key !== validPsk);
+  const guest = await openDirectE2eeClient({
+    relayUrl: relayServer.baseUrl,
+    hostId: expectedHostId,
+    psk: link.key,
+  });
+  t.after(() => guest.close());
+  guest.sendMux({
+    type: MUX_HTTP_REQ_HEAD,
+    streamId: 1,
+    head: { method: "GET", path: "/api/hello", headers: {}, hasBody: false },
+  });
+  const forbidden = await guest.nextMux();
+  assert.equal(forbidden.type, MUX_HTTP_RES_HEAD);
+  assert.equal(forbidden.head.status, 403);
+  tokens.setProjectSharing(false);
 
   // 2) Valid PSK -> HTTP GET, POST, large chunked streaming download, unsafe path block, STREAM_RST, PING/PONG, WS.
   const client = await openDirectE2eeClient({

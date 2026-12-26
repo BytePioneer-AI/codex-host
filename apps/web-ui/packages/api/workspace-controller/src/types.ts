@@ -295,6 +295,7 @@ export interface WorkspaceThreadSection {
 export interface WorkspaceBaseline {
   /** Shared owner allocates no-project cwd on first submission. */
   readonly canStartProjectless?: boolean;
+  readonly projectAccess?: "owner" | "guest";
   readonly items: readonly WorkspaceView[];
   readonly archivedSessionIds: readonly SessionId[];
   /** Registry-global pin set, most recently pinned first. */
@@ -309,6 +310,7 @@ export interface WorkspaceBaseline {
 
 /** One ordered Workspace change after a generation's baseline. */
 export type WorkspaceFollowIncrement =
+  | { readonly type: "projectSharing"; readonly enabled: boolean }
   | { readonly type: "upsert"; readonly workspace: WorkspaceView }
   | { readonly type: "remove"; readonly workspaceId: WorkspaceId }
   | { readonly type: "order"; readonly workspaceIds: readonly WorkspaceId[] }

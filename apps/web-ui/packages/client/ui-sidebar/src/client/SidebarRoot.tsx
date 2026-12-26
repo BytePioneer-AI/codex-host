@@ -157,6 +157,7 @@ export function SidebarRoot({
   useNavigationHistory,
   usePanels,
   usePrimaryActions,
+  useWorkspaces,
   useHiddenEntries,
   useEntryOrder,
   useShortcuts,
@@ -168,7 +169,8 @@ export function SidebarRoot({
   const primaryActions = usePrimaryActions((snapshot) => snapshot);
   const hiddenEntries = useHiddenEntries((snapshot) => snapshot);
   const order = useEntryOrder((snapshot) => snapshot);
-  const navigationEntries = orderedNavigation(panels, primaryActions, order);
+  const projectGuest = useWorkspaces((state) => state.projectAccess === "guest");
+  const navigationEntries = projectGuest ? [] : orderedNavigation(panels, primaryActions, order);
   const visibleEntries = navigationEntries.filter(({ id }) => !hiddenEntries.has(id));
   const phoneSidebar = usePhoneSidebar();
   const [contextMenuPoint, setContextMenuPoint] = useState<DOMRect | null>(null);

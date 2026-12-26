@@ -147,6 +147,7 @@ async function connectFeed(): Promise<void> {
       headers: { accept: "application/x-ndjson" },
       signal: controller.signal,
     });
+    if (response.status === 403) return;
     if (!response.ok || response.body === null)
       throw new Error("Composer suggestion feed unavailable");
     feedReady = true;

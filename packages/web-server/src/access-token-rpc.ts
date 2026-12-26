@@ -4,7 +4,13 @@ import { z } from "zod";
 import { setTailscaleServe } from "./tailscale-serve.ts";
 
 import type { AccessTokenStore } from "./access-tokens.ts";
-import { RpcError, type RpcRegistry } from "./transport.ts";
+import { RpcError, type RpcContext, type RpcRegistry } from "./transport.ts";
+import type { Workspaces } from "./workspaces.ts";
+
+function requireOwner(context: RpcContext): void {
+  if (!context.auth?.local || context.relay)
+    throw new RpcError("auth/local-required", "Project sharing requires local access.");
+}
 
 export function managedAccessTokens(tokens: AccessTokenStore | undefined): AccessTokenStore {
   if (tokens === undefined)
@@ -22,6 +28,7 @@ export function registerAccessTokenRpc(
   tokens: AccessTokenStore | undefined,
   listener: {
     port(): number;
+    projects?: { workspaces: Workspaces; pairingUrl(secret: string): string | undefined };
     access(): Promise<
       Pick<
         WebAccessState,
@@ -35,6 +42,9 @@ export function registerAccessTokenRpc(
     ) => Promise<{ state: WebTailscaleState; error?: string }>;
   },
 ): void {
+  tokens?.onProjectSharingChanged((enabled) =>
+    listener.projects?.workspaces.setProjectSharing(enabled),
+  );
   rpc.register("codexhost/tailscaleServeSet", async (args) => {
     managedAccessTokens(tokens);
     const { enabled } = z.object({ enabled: z.boolean() }).strict().parse(args);
@@ -47,9 +57,73 @@ export function registerAccessTokenRpc(
     }
     return result;
   });
-  rpc.register("codexhost/accessTokenGet", async (): Promise<WebAccessState> => {
+  rpc.register("codexhost/projectSharingSet", async (args, context) => {
+    requireOwner(context);
     const store = managedAccessTokens(tokens);
-    return { ...store.current(), ...(await listener.access()) };
+    const { enabled } = z.object({ enabled: z.boolean() }).strict().parse(args);
+    if (enabled && !(await listener.access()).networkUrls.length)
+      throw new RpcError("project-share/unavailable", "Enable remote access first.");
+    store.setProjectSharing(enabled);
+    return { enabled: store.projectSharing };
+  });
+  rpc.register("codexhost/projectLinkRevoke", async (args, context) => {
+    requireOwner(context);
+    const { id } = z.object({ id: z.string().uuid() }).strict().parse(args);
+    if (!managedAccessTokens(tokens).revokeProjectLink(id))
+      throw new RpcError("project-share/not-found", "This project link no longer exists.");
+    return { revoked: true };
+  });
+  rpc.register("codexhost/projectLink", async (args, context) => {
+    requireOwner(context);
+    const store = managedAccessTokens(tokens);
+    const { workspaceId, id } = z
+      .object({ workspaceId: z.string().min(1), id: z.string().uuid().optional() })
+      .strict()
+      .parse(args);
+    const { networkUrls, relay } = await listener.access();
+    const address = networkUrls[0];
+    const workspace = listener.projects?.workspaces
+      .list()
+      .find((item) => item.workspaceId === workspaceId);
+    if (!workspace || workspace.remote || !workspace.path || !address)
+      throw new RpcError(
+        "project-share/unavailable",
+        "A local project and an active route are required.",
+      );
+    const secret = store.projectSecret(workspaceId, workspace.title, id);
+    if (!secret) throw new RpcError("project-share/disabled", "Project sharing is disabled.");
+    if (address.kind === "relay" && (relay?.state.protocol === "v2" || relay?.protocol === "v2")) {
+      const url = listener.projects?.pairingUrl(secret);
+      if (!url) throw new RpcError("project-share/unavailable", "Relay is not connected.");
+      return { url };
+    }
+    const url = new URL(address.url);
+    url.hash = new URLSearchParams({ token: secret }).toString();
+    return { url: url.href };
+  });
+  function projectState(store: AccessTokenStore, context: RpcContext) {
+    if (!context.auth?.local || context.relay) return {};
+    const links = store.projectLinks();
+    const titles = new Map(
+      links.length
+        ? listener.projects?.workspaces.list().map((w) => [w.workspaceId, w.title] as const)
+        : [],
+    );
+    return {
+      projectSharing: store.projectSharing,
+      projectLinks: links.map((link) => ({
+        ...link,
+        title: titles.get(link.workspaceId) ?? link.title,
+      })),
+    };
+  }
+  rpc.register("codexhost/accessTokenGet", async (_args, context): Promise<WebAccessState> => {
+    const store = managedAccessTokens(tokens);
+    return {
+      ...store.current(),
+      ...(await listener.access()),
+      ...projectState(store, context),
+    };
   });
   rpc.register(
     "codexhost/accessTokenRegenerate",
@@ -62,7 +136,11 @@ export function registerAccessTokenRpc(
         context.afterResponse ? { afterResponse: context.afterResponse } : undefined,
       );
       context.auth?.renewCookie?.(next.secret);
-      return { ...next, ...(await listener.access()) };
+      return {
+        ...next,
+        ...(await listener.access()),
+        ...projectState(store, context),
+      };
     },
   );
 }

@@ -9,10 +9,12 @@ import { join, resolve } from "node:path";
 import { it, type TestContext } from "node:test";
 
 import WebSocket from "ws";
+import type { WebProjectLink } from "@codexhost/shared-contracts";
 
 import { FakeChHost, startFakeChDebugger } from "./support/ch-host.ts";
 import { PNG } from "./support/image.ts";
 import { startServer } from "./support/server.ts";
+import type { WorkspaceView } from "../src/workspaces.ts";
 
 const LOCAL_TOKEN = "local-token-for-http-tests";
 
@@ -102,10 +104,150 @@ async function start(
 }
 
 interface AccessState {
+  projectLinks: WebProjectLink[];
   secret: string;
   lastUsedAt: number | null;
   networkUrls: Array<{ kind: string; url: string }>;
 }
+
+it("issues a local project's own link only after enabling sharing on a configured route", async (t) => {
+  const host = new FakeChHost();
+  const request = host.request.bind(host);
+  host.request = async <T>(method: string, params: Record<string, unknown>) =>
+    method === "codexhost/groups/list" ? ({ rooms: [] } as T) : request<T>(method, params);
+  host.add("alpha", join(tmpdir(), "alpha"));
+  host.add("private", join(tmpdir(), "private"));
+  const debug = await startFakeChDebugger(host);
+  t.after(() => debug.close());
+  const { base, access } = await start(t, [
+    "--ch-cdp",
+    debug.endpoint,
+    "--public-url",
+    "https://example.org",
+  ]);
+  const machine = await access();
+  const call = async (method: string, args: Record<string, unknown> = {}, token = LOCAL_TOKEN) =>
+    resultOf(await rpcCall(base, method, args, bearer(token)));
+  const openStream = async (
+    token: string,
+    endpoint: string,
+    args: Record<string, unknown> = {},
+  ) => {
+    const socket = new WebSocket(new URL("/api/remote.mux", base), { headers: bearer(token) });
+    t.after(() => socket.terminate());
+    const signal = AbortSignal.timeout(5000);
+    await once(socket, "open", { signal });
+    const message = once(socket, "message", { signal });
+    socket.send(JSON.stringify({ type: "open", streamId: "ws", endpoint, payload: { args } }));
+    const frame = JSON.parse(String((await message)[0])) as {
+      value: { value: { items: WorkspaceView[]; projections: Record<string, unknown> } };
+      error?: { code: string };
+    };
+    return { socket, frame };
+  };
+  assert.ok((await call("session/list")).ok);
+  const { items } = (await openStream(LOCAL_TOKEN, "workspace/follow")).frame.value.value;
+  const target = items.find((item) => item.sessionIds.includes("alpha"));
+  const other = items.find((item) => item.sessionIds.includes("private"));
+  assert.ok(target && other);
+  const workspaceId = target.workspaceId;
+  const copy = () => call("codexhost/projectLink", { workspaceId });
+  assert.equal((await copy()).ok, false);
+  assert.equal(
+    (await call("codexhost/projectSharingSet", { enabled: true }, machine.secret)).ok,
+    false,
+  );
+  assert.ok((await call("codexhost/projectSharingSet", { enabled: true })).ok);
+  assert.equal((await call("codexhost/projectLink", { workspaceId: "missing" })).ok, false);
+  const reply = await copy();
+  assert.ok(reply.ok, reply.error?.code);
+  const url = new URL(String(reply.value?.url));
+  assert.equal(url.origin, "https://example.org");
+  const secret = new URLSearchParams(url.hash.slice(1)).get("token");
+  assert.ok(secret && secret !== machine.secret);
+  const links = async () => (await access()).projectLinks;
+  const [link] = await links();
+  assert.ok(link);
+  assert.equal(link.workspaceId, workspaceId);
+  assert.equal(link.lastConnectedAt, null);
+  assert.equal(link.lastIp, null);
+  assert.equal(JSON.stringify(link).includes(secret), false);
+  assert.equal(
+    (await call("codexhost/accessTokenGet", {}, machine.secret)).value?.projectLinks,
+    undefined,
+  );
+  const peer = await call("codexhost/projectLink", { workspaceId: other.workspaceId });
+  const peerUrl = new URL(String(peer.value?.url));
+  const peerSecret = new URLSearchParams(peerUrl.hash.slice(1)).get("token");
+  assert.ok(peerSecret);
+  assert.equal((await links()).length, 2);
+  const login = await send(base, "/api/auth/login", {
+    method: "POST",
+    headers: { "x-forwarded-for": "203.0.113.77" },
+    body: JSON.stringify({ token: secret }),
+  });
+  assert.equal(login.status, 200);
+  const used = (await links()).find((item) => item.id === link.id);
+  assert.ok(used?.lastConnectedAt);
+  assert.equal(used.lastIp, "127.0.0.1");
+  const guest = await openStream(secret, "workspace/follow");
+  assert.deepEqual(
+    guest.frame.value.value.items.map((item) => item.workspaceId),
+    [workspaceId],
+  );
+  const scoped = (method: string, request: Record<string, unknown> = {}) =>
+    call(method, { request }, secret);
+  const list = await scoped("session/list");
+  assert.ok(list.ok);
+  assert.match(JSON.stringify(list), /alpha/u);
+  assert.doesNotMatch(JSON.stringify(list), /private/u);
+  assert.match(JSON.stringify(await call("session/list", {}, machine.secret)), /private/u);
+  const search = await scoped("session/search", { query: "" });
+  assert.ok(search.ok, JSON.stringify(search.error));
+  assert.match(JSON.stringify(search), /alpha/u);
+  assert.doesNotMatch(JSON.stringify(search), /private/u);
+  const blocked = await openStream(secret, "session/follow", { address: { sessionId: "private" } });
+  assert.equal(blocked.frame.error?.code, "project-share/forbidden");
+  assert.equal((await scoped("session/projections", { sessionId: "private" })).ok, false);
+  assert.equal((await scoped("codexhost/accessTokenGet")).ok, false);
+  assert.equal((await scoped("workspace/create", { path: tmpdir() })).ok, false);
+  assert.deepEqual(await scoped("session/modelCatalog"), await call("session/modelCatalog"));
+  const unrelated = await call("session/create", { request: { workspaceId: other.workspaceId } });
+  assert.ok(unrelated.ok && unrelated.value?.sessionId);
+  const created = await scoped("session/create");
+  assert.ok(created.ok, created.error?.code);
+  assert.ok(created.value?.sessionId);
+  assert.ok((await scoped("session/projections", { sessionId: created.value?.sessionId })).ok);
+  const control = await openStream(secret, "session/control");
+  const { projections } = control.frame.value.value;
+  assert.ok(Object.hasOwn(projections, created.value.sessionId));
+  assert.equal(Object.hasOwn(projections, unrelated.value.sessionId), false);
+  const closed = once(guest.socket, "close", { signal: AbortSignal.timeout(5000) });
+  const revoke = (token = LOCAL_TOKEN) =>
+    call("codexhost/projectLinkRevoke", { id: link.id }, token);
+  assert.equal((await revoke(machine.secret)).ok, false);
+  assert.equal((await revoke(peerSecret)).ok, false);
+  assert.ok((await revoke()).ok);
+  await closed;
+  assert.equal((await send(base, "/api/auth/status", { headers: bearer(secret) })).status, 401);
+  assert.equal((await links()).length, 1);
+  assert.equal((await send(base, "/api/auth/status", { headers: bearer(peerSecret) })).status, 200);
+  assert.equal(
+    (await send(base, "/api/auth/status", { headers: bearer(machine.secret) })).status,
+    200,
+  );
+  assert.ok((await copy()).ok);
+  assert.equal((await revoke()).ok, false);
+  assert.equal(
+    (await links()).find((item) => item.workspaceId === workspaceId)?.lastConnectedAt,
+    null,
+  );
+  const otherGuest = await openStream(peerSecret, "workspace/follow");
+  const disconnected = once(otherGuest.socket, "close", { signal: AbortSignal.timeout(5000) });
+  assert.ok((await call("codexhost/projectSharingSet", { enabled: false })).ok);
+  await disconnected;
+  assert.equal((await send(base, "/api/auth/status", { headers: bearer(peerSecret) })).status, 401);
+});
 
 it("signs in with links, cookies, and bearer tokens, keeping the access token out of URLs", async (t) => {
   const { base, access } = await start(t);
@@ -420,6 +562,17 @@ it("gives network addresses without any token only when listening on the network
 
   const loopback = await start(t);
   assert.deepEqual((await loopback.access()).networkUrls, []);
+  assert.equal(
+    resultOf(
+      await rpcCall(
+        loopback.base,
+        "codexhost/projectSharingSet",
+        { enabled: true },
+        bearer(LOCAL_TOKEN),
+      ),
+    ).error?.code,
+    "project-share/unavailable",
+  );
 });
 
 it("trusts forwarding headers only from a configured proxy", async (t) => {

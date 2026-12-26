@@ -322,7 +322,9 @@ macOS 或 npm 卸载前，先运行 `codexhost stop` 和 `codexhost autostart of
 
 除 `--no-auth` 外，所有请求都要通过访问令牌认证。令牌只校验持有者，不绑定设备或浏览器，也不过期；不细分权限，因为持有者可以通过终端在电脑上执行命令，细分不构成真正的边界。
 
-**访问令牌：** 其他设备共用一个，第一次查看时生成（32 字节随机值的 base64url），明文保存在 `access-token.json`，已认证页面可随时查看、复制。最近使用时间单独保存在 `access-token-usage.json`，按分钟节流。
+**访问令牌：** 整机访问共用一个令牌，第一次查看时生成（32 字节随机值的 base64url），明文保存在 `access-token.json`，具有整机权限的页面可查看、复制。最近使用时间单独保存在 `access-token-usage.json`，按分钟节流。[单项目共享](web-remote-access.md#单项目共享)由本机开启，各项目的独立令牌保存在 `project-links.json`，随整机令牌重新生成或关闭单项目共享而失效。
+
+项目链接的最近连接时间和可用的来源 IP 单独保存在 `project-link-usage.json`，按链接 ID 记录。仅本机可查看，撤销时清理对应记录。
 
 **本机令牌：** 保存在 `auth.json`，不在界面中展示，不随重新生成改变，只用于启动输出第一行的本机链接（`?token=`），`--token` 只设置它。令牌文件权限均为 `0600`（Windows 上依赖用户目录权限）。
 

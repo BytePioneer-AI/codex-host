@@ -87,6 +87,11 @@ export function deepSeekModelCatalogEndpoint(version: string): string {
   return isAtLeast(version, "0.2.3-alpha.4") ? "models/catalog" : "session/modelCatalog";
 }
 
+/** DSH 0.2.2 introduced session/events alongside page. DSH 0.4 removed the alias. */
+export function deepSeekHistoryEndpoint(version: string): "session/events" | "session/page" {
+  return isAtLeast(version, "0.2.2-rc.1") ? "session/events" : "session/page";
+}
+
 /** Session Format V4 rules, bound to the probed CLI version that native locators record. */
 export interface DeepSeekModernProfile {
   readonly version: DeepSeekModernVersion;

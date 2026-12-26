@@ -297,7 +297,7 @@ export const sidebarBrowserActionObservationSchema = z.strictObject({
   pendingRequests: z.array(sidebarBrowserNetworkSummaryItemSchema),
   pageErrors: z.array(z.string()),
   consoleErrors: z.array(z.string()),
-  snapshot: sidebarBrowserSnapshotPayloadSchema,
+  snapshot: sidebarBrowserSnapshotPayloadSchema.optional(),
 });
 export type SidebarBrowserActionObservation = z.infer<typeof sidebarBrowserActionObservationSchema>;
 
@@ -411,6 +411,7 @@ export const sidebarBrowserRunCodeParamsSchema = z.strictObject({
     .min(1)
     .max(64 * 1024),
   timeoutMs: z.number().int().min(1).max(120_000).optional(),
+  noSnapshot: z.boolean().optional(),
 });
 export type SidebarBrowserRunCodeParams = z.infer<typeof sidebarBrowserRunCodeParamsSchema>;
 

@@ -396,6 +396,28 @@ function startTestFixtureServer(): Promise<{
       return;
     }
 
+    if (pathname === "/run-code-batch") {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(`<!doctype html>
+<html><head><meta name="viewport" content="width=device-width, initial-scale=1"><title>Run Code Batch</title><style>
+  body { margin: 0; padding: 16px; font-family: sans-serif; background: #0f172a; color: #f8fafc; }
+  .batch-item { padding: 8px 12px; margin: 6px 0; background: #1e293b; border-radius: 6px; }
+  @media (max-width: 500px) { body { background: #14532d; } }
+</style></head><body>
+  <h1 id="heading">Batch Regression</h1>
+  <ul id="items">
+    <li class="batch-item" data-active="false">Alpha</li>
+    <li class="batch-item" data-active="true">Beta</li>
+    <li class="batch-item" data-active="false">Gamma</li>
+  </ul>
+  <script>
+    window.__batchCount = 0;
+    setTimeout(() => { window.__batchCount = 3; }, 60);
+  </script>
+</body></html>`);
+      return;
+    }
+
     res.writeHead(404).end("not found");
   });
 
@@ -801,10 +823,10 @@ describe("SidebarBrowser collaborative engine real Chrome regressions", () => {
       obs.consoleErrors.some((msg) => msg.includes("save failed")),
       `Expected console error "save failed" in ${JSON.stringify(obs.consoleErrors)}`,
     );
-    assert.equal(obs.snapshot.mode, "delta");
+    assert.equal(obs.snapshot?.mode, "delta");
     assert.ok(
-      obs.snapshot.text.includes("Save failed"),
-      `Expected "Save failed" in delta snapshot:\n${obs.snapshot.text}`,
+      obs.snapshot?.text.includes("Save failed"),
+      `Expected "Save failed" in delta snapshot:\n${obs.snapshot?.text}`,
     );
 
     await controller.execute({
@@ -2220,5 +2242,145 @@ describe("SidebarBrowser collaborative engine real Chrome regressions", () => {
       command: "close",
       params: { tabKey },
     });
+  });
+
+  it("run-code --no-snapshot batch: runs setViewport/screenshot/locator.or+and+all+allInnerTexts/waitForFunction in one call faster than multi-step CLI commands", async () => {
+    const opened = await controller.execute({
+      callerThreadId: "thread-batch",
+      agentLabel: "BatchAgent",
+      command: "open",
+      params: { url: `${fixture.baseUrl}/run-code-batch`, newTab: true },
+    });
+    assert.equal(opened.ok, true);
+    const tabKey = String(asRecord(opened.value).tabKey);
+
+    try {
+      // 1. Baseline: multi-command sequence (open phone -> screenshot -> open desktop -> screenshot -> run-code inspect)
+      const multiStart = performance.now();
+      const m1 = await controller.execute({
+        callerThreadId: "thread-batch",
+        command: "open",
+        params: { tabKey, url: `${fixture.baseUrl}/run-code-batch`, device: "phone" },
+      });
+      assert.equal(m1.ok, true);
+      const m2 = await controller.execute({
+        callerThreadId: "thread-batch",
+        command: "screenshot",
+        params: { tabKey },
+      });
+      assert.equal(m2.ok, true);
+      const m3 = await controller.execute({
+        callerThreadId: "thread-batch",
+        command: "open",
+        params: { tabKey, url: `${fixture.baseUrl}/run-code-batch`, device: "desktop" },
+      });
+      assert.equal(m3.ok, true);
+      const m4 = await controller.execute({
+        callerThreadId: "thread-batch",
+        command: "screenshot",
+        params: { tabKey },
+      });
+      assert.equal(m4.ok, true);
+      const m5 = await controller.execute({
+        callerThreadId: "thread-batch",
+        command: "run-code",
+        params: {
+          tabKey,
+          code: `
+            const texts = await page.locator('#nonexistent').or(page.locator('.batch-item')).allInnerTexts();
+            const ready = await page.waitForFunction((min) => window.__batchCount >= min ? { count: window.__batchCount } : false, 2);
+            return { texts, ready };
+          `,
+        },
+      });
+      assert.equal(m5.ok, true);
+      const multiElapsedMs = Math.round(performance.now() - multiStart);
+
+      // 2. Single batched `run-code --no-snapshot` doing the full viewport + screenshot + locator + waitForFunction workflow
+      const singleStart = performance.now();
+      const batched = await controller.execute({
+        callerThreadId: "thread-batch",
+        agentLabel: "BatchAgent",
+        command: "run-code",
+        params: {
+          tabKey,
+          noSnapshot: true,
+          code: `
+            const phoneVp = await page.setViewport("phone");
+            const phoneShot = await page.screenshot();
+            const desktopVp = await page.setViewport("desktop");
+            const desktopShot = await page.screenshot();
+            const combined = page.locator("#missing-alt").or(page.locator(".batch-item"));
+            const texts = await combined.allInnerTexts();
+            const contents = await combined.allTextContents();
+            const activeText = await page.locator(".batch-item").and(page.locator('[data-active="true"]')).innerText();
+            const items = await page.locator(".batch-item").all();
+            const allCount = items.length;
+            const ready = await page.waitForFunction(
+              (min) => (window.__batchCount >= min ? { ok: true, count: window.__batchCount } : false),
+              2,
+            );
+            const hasDispose = typeof ready?.dispose === "function";
+            return {
+              phoneVp,
+              phoneShot,
+              desktopVp,
+              desktopShot,
+              texts,
+              contents,
+              activeText,
+              allCount,
+              ready,
+              hasDispose,
+            };
+          `,
+        },
+      });
+      const singleElapsedMs = Math.round(performance.now() - singleStart);
+
+      assert.equal(batched.ok, true);
+      const val = asRecord(batched.value);
+      const obs = asRecord(val.observation);
+      assert.equal(obs.snapshot, undefined, "--no-snapshot must omit trailing snapshot");
+      assert.equal(obs.hasErrors, false);
+
+      const res = asRecord(val.result);
+      assert.deepEqual(res.phoneVp, {
+        width: 390,
+        height: 844,
+        device: "phone",
+        viewportMode: "fixed",
+      });
+      assert.equal(asRecord(res.desktopVp).device, "desktop");
+      assert.deepEqual(res.texts, ["Alpha", "Beta", "Gamma"]);
+      assert.deepEqual(res.contents, ["Alpha", "Beta", "Gamma"]);
+      assert.equal(res.activeText, "Beta");
+      assert.equal(res.allCount, 3);
+      assert.deepEqual(res.ready, { ok: true, count: 3 });
+      assert.equal(res.hasDispose, false);
+
+      const phoneShot = asRecord(res.phoneShot);
+      const desktopShot = asRecord(res.desktopShot);
+      assert.notEqual(phoneShot.file, desktopShot.file);
+      const phoneImg = decodePngPixelSampler(await readFile(String(phoneShot.file)));
+      const desktopImg = decodePngPixelSampler(await readFile(String(desktopShot.file)));
+      assert.ok(
+        phoneImg.width < desktopImg.width,
+        `Expected phone width (${phoneImg.width}) < desktop width (${desktopImg.width})`,
+      );
+      console.log(
+        `[run-code benchmark] multi-step CLI equivalent=${multiElapsedMs}ms vs single run-code --no-snapshot=${singleElapsedMs}ms (speedup=${(multiElapsedMs / Math.max(1, singleElapsedMs)).toFixed(2)}x)`,
+      );
+      assert.ok(
+        singleElapsedMs < multiElapsedMs,
+        `Expected single run-code --no-snapshot (${singleElapsedMs}ms) to beat multi-step CLI (${multiElapsedMs}ms)`,
+      );
+    } finally {
+      await controller.execute({
+        callerThreadId: "thread-batch",
+        command: "close",
+        params: { tabKey },
+      });
+    }
   });
 });

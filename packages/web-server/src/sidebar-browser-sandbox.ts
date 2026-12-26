@@ -4,10 +4,51 @@
  * plus strict remote-peer loopback URL classification.
  */
 
+import { randomUUID } from "node:crypto";
+import { mkdir, writeFile } from "node:fs/promises";
+import { basename, dirname, resolve, sep } from "node:path";
 import * as vm from "node:vm";
+import { imageSize } from "image-size";
 import type { FrameLocator, Locator, Page } from "playwright-core";
+import type {
+  SidebarBrowserDevicePreset,
+  SidebarBrowserInlineFile,
+  SidebarBrowserViewportMode,
+} from "@codexhost/shared-contracts";
 import type { RemoteLoopbackHost } from "./peer-port-forward-client.ts";
-import { UserTakeoverError } from "./sidebar-browser-tab.ts";
+import { UserTakeoverError, type SidebarBrowserTab } from "./sidebar-browser-tab.ts";
+
+export const DEFAULT_SANDBOX_ACTION_TIMEOUT_MS = 6_000;
+
+export interface SandboxScreenshotRequest {
+  readonly out?: string | undefined;
+  readonly fullPage?: boolean | undefined;
+  readonly signal: AbortSignal;
+}
+
+export interface SandboxScreenshotResult {
+  readonly file: string;
+  readonly width: number;
+  readonly height: number;
+  readonly viewport: { readonly width: number; readonly height: number };
+  readonly device: SidebarBrowserDevicePreset;
+}
+
+export interface PersistedTabScreenshot extends SandboxScreenshotResult {
+  readonly inlineFile?: SidebarBrowserInlineFile | undefined;
+}
+
+export type SandboxViewportRequest =
+  | { readonly device: "phone" | "desktop" }
+  | { readonly viewportMode: "auto" }
+  | { readonly viewport: { readonly width: number; readonly height: number } };
+
+export interface SandboxViewportResult {
+  readonly width: number;
+  readonly height: number;
+  readonly device: SidebarBrowserDevicePreset;
+  readonly viewportMode: SidebarBrowserViewportMode;
+}
 
 export interface SandboxExecutionOptions {
   readonly code: string;
@@ -15,6 +56,97 @@ export interface SandboxExecutionOptions {
   readonly signal: AbortSignal;
   readonly timeoutMs: number;
   readonly assertActive: () => void;
+  readonly captureScreenshot?:
+    ((request: SandboxScreenshotRequest) => Promise<SandboxScreenshotResult>) | undefined;
+  readonly setViewport?:
+    | ((request: SandboxViewportRequest, signal: AbortSignal) => Promise<SandboxViewportResult>)
+    | undefined;
+}
+
+export async function persistTabScreenshot(options: {
+  readonly tab: SidebarBrowserTab;
+  readonly png: Buffer;
+  readonly isRemote: boolean;
+  readonly out?: string | undefined;
+  readonly includeInlineFile?: boolean | undefined;
+}): Promise<PersistedTabScreenshot> {
+  const { tab, png, isRemote, out, includeInlineFile } = options;
+  const artifactsDir = resolve(tab.artifactsDirectory);
+  let outPath: string;
+  if (!isRemote && out !== undefined) {
+    outPath = resolve(out);
+  } else {
+    const fileName = `shot-${Date.now()}-${randomUUID().slice(0, 8)}.png`;
+    outPath = resolve(artifactsDir, fileName);
+    const prefix = artifactsDir.endsWith(sep) ? artifactsDir : `${artifactsDir}${sep}`;
+    if (!outPath.startsWith(prefix)) {
+      throw new Error("Resolved screenshot path escaped tab artifacts directory");
+    }
+  }
+  await mkdir(dirname(outPath), { recursive: true });
+  await writeFile(outPath, png);
+
+  const dims = imageSize(png);
+  const viewport = tab.currentViewport();
+  const inlineFile: SidebarBrowserInlineFile | undefined =
+    includeInlineFile && isRemote
+      ? {
+          name: basename(outPath),
+          encoding: "base64",
+          content: png.toString("base64"),
+          mediaType: "image/png",
+        }
+      : undefined;
+
+  return {
+    file: outPath,
+    width: dims.width ?? viewport.width,
+    height: dims.height ?? viewport.height,
+    viewport: { width: viewport.width, height: viewport.height },
+    device: tab.devicePreset,
+    ...(inlineFile === undefined ? {} : { inlineFile }),
+  };
+}
+
+export function createRunCodeSandboxCallbacks(options: {
+  readonly tab: SidebarBrowserTab;
+  readonly isRemote: boolean;
+  readonly assertActive: () => void;
+}): Pick<SandboxExecutionOptions, "captureScreenshot" | "setViewport"> {
+  const { tab, isRemote, assertActive } = options;
+  return {
+    captureScreenshot: async ({ out, fullPage, signal }) => {
+      assertActive();
+      if (tab.pendingDialog !== undefined) {
+        throw new Error(
+          `Page is paused by a native ${tab.pendingDialog.type} dialog; handle it before capturing a screenshot.`,
+        );
+      }
+      const png = await tab.captureScreenshot({ fullPage: fullPage === true, signal });
+      assertActive();
+      const persisted = await persistTabScreenshot({ tab, png, isRemote, out });
+      assertActive();
+      return {
+        file: persisted.file,
+        width: persisted.width,
+        height: persisted.height,
+        viewport: persisted.viewport,
+        device: persisted.device,
+      };
+    },
+    setViewport: async (request, signal) => {
+      assertActive();
+      await racePromiseWithAbort(tab.applyAgentViewport(request), signal, assertActive);
+      assertActive();
+      const viewport = tab.currentViewport();
+      return {
+        width: viewport.width,
+        height: viewport.height,
+        device: tab.devicePreset,
+        viewportMode: tab.viewportMode,
+      };
+    },
+  };
 }
 
 export interface SandboxExecutionResult {
@@ -24,6 +156,7 @@ export interface SandboxExecutionResult {
 
 interface RealmHelpers {
   readonly cloneIntoVm: (value: unknown) => unknown;
+  readonly createVmArray: (items: readonly unknown[]) => unknown;
   readonly createVmError: (message: string) => unknown;
   readonly createVmPromise: <T>(work: () => Promise<T>) => unknown;
   readonly wrapHostFn: (fn: (...args: unknown[]) => unknown) => unknown;
@@ -38,7 +171,12 @@ function toSafeCloneable(value: unknown, depth = 0): unknown {
   if (kind === "bigint") return String(value);
   if (kind === "function" || kind === "symbol") return undefined;
   if (Array.isArray(value)) {
-    return value.slice(0, 500).map((item) => toSafeCloneable(item, depth + 1));
+    const out: unknown[] = [];
+    const limit = Math.min(value.length, 500);
+    for (let i = 0; i < limit; i += 1) {
+      out.push(toSafeCloneable(value[i], depth + 1));
+    }
+    return out;
   }
   if (value instanceof Uint8Array || Buffer.isBuffer(value)) {
     return Buffer.from(value).toString("base64");
@@ -77,6 +215,16 @@ function createRealmHelpers(
     })`,
     context,
   ) as (hostFn: (...args: unknown[]) => unknown) => unknown;
+  const vmArrayFactory = vm.runInContext(
+    `(function(length, getItem) {
+      const out = [];
+      for (let i = 0; i < length; i += 1) {
+        out.push(getItem(i));
+      }
+      return out;
+    })`,
+    context,
+  ) as (length: number, getItem: (index: number) => unknown) => unknown;
 
   const cloneIntoVm = (value: unknown): unknown => {
     if (value === undefined || value === null) return value;
@@ -124,19 +272,117 @@ function createRealmHelpers(
     });
   };
 
-  return { cloneIntoVm, createVmError, createVmPromise, wrapHostFn };
+  const createVmArray = (items: readonly unknown[]): unknown =>
+    vmArrayFactory(items.length, (index) => items[index]);
+
+  return { cloneIntoVm, createVmArray, createVmError, createVmPromise, wrapHostFn };
 }
 
-function injectSignalOption(args: unknown[], optionsIndex: number, signal: AbortSignal): unknown[] {
+function resolveDefaultActionTimeout(timeoutMs: number): number {
+  return Math.max(1, Math.min(DEFAULT_SANDBOX_ACTION_TIMEOUT_MS, Math.floor(timeoutMs)));
+}
+
+function injectCallOptions(
+  args: unknown[],
+  optionsIndex: number,
+  signal: AbortSignal,
+  timeoutMs: number,
+  useFastFailTimeout: boolean,
+): unknown[] {
   const next = args.slice();
   while (next.length < optionsIndex) next.push(undefined);
   const existing = next[optionsIndex];
-  if (existing !== undefined && typeof existing === "object" && existing !== null) {
-    next[optionsIndex] = { ...(existing as Record<string, unknown>), signal };
-  } else {
-    next[optionsIndex] = { signal };
+  const base =
+    existing !== undefined && typeof existing === "object" && existing !== null
+      ? { ...(existing as Record<string, unknown>) }
+      : {};
+  const maxTimeout = Math.max(1, Math.floor(timeoutMs));
+  if (typeof base.timeout === "number" && Number.isFinite(base.timeout) && base.timeout > 0) {
+    base.timeout = Math.min(maxTimeout, Math.floor(base.timeout));
+  } else if (useFastFailTimeout) {
+    base.timeout = resolveDefaultActionTimeout(maxTimeout);
   }
+  base.signal = signal;
+  next[optionsIndex] = base;
   return next;
+}
+
+function parseScreenshotOptions(raw: unknown): {
+  readonly out?: string | undefined;
+  readonly fullPage?: boolean | undefined;
+} {
+  if (raw === undefined) return {};
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    throw new Error("page.screenshot(opts) expects an options object");
+  }
+  const opts = raw as { out?: unknown; fullPage?: unknown };
+  let out: string | undefined;
+  if (opts.out !== undefined) {
+    if (typeof opts.out !== "string" || opts.out.trim().length === 0 || opts.out.includes("\0")) {
+      throw new Error("page.screenshot({ out }) requires a non-empty file path string");
+    }
+    out = opts.out.trim();
+  }
+  let fullPage: boolean | undefined;
+  if (opts.fullPage !== undefined) {
+    if (typeof opts.fullPage !== "boolean") {
+      throw new Error("page.screenshot({ fullPage }) requires a boolean");
+    }
+    fullPage = opts.fullPage;
+  }
+  return {
+    ...(out === undefined ? {} : { out }),
+    ...(fullPage === undefined ? {} : { fullPage }),
+  };
+}
+
+function parseSetViewportTarget(target: unknown): SandboxViewportRequest {
+  if (target === "phone") return { device: "phone" };
+  if (target === "desktop") return { device: "desktop" };
+  if (target === "auto") return { viewportMode: "auto" };
+  if (typeof target === "object" && target !== null && !Array.isArray(target)) {
+    const { width, height } = target as { width?: unknown; height?: unknown };
+    if (
+      typeof width === "number" &&
+      Number.isFinite(width) &&
+      Number.isInteger(width) &&
+      width >= 1 &&
+      width <= 4096 &&
+      typeof height === "number" &&
+      Number.isFinite(height) &&
+      Number.isInteger(height) &&
+      height >= 1 &&
+      height <= 4096
+    ) {
+      return { viewport: { width, height } };
+    }
+    throw new Error(
+      "page.setViewport({ width, height }) requires positive finite integers between 1 and 4096",
+    );
+  }
+  throw new Error(
+    'page.setViewport(target) expects "phone", "desktop", "auto", or { width, height }',
+  );
+}
+
+function sanitizeWaitForFunctionOptions(
+  raw: unknown,
+  maxTimeoutMs: number,
+  signal: AbortSignal,
+): { polling?: number | "raf"; timeout?: number; signal: AbortSignal } {
+  const out: { polling?: number | "raf"; timeout?: number; signal: AbortSignal } = { signal };
+  if (typeof raw !== "object" || raw === null) return out;
+  const opts = raw as Record<string, unknown>;
+  if (
+    opts.polling === "raf" ||
+    (typeof opts.polling === "number" && Number.isFinite(opts.polling) && opts.polling > 0)
+  ) {
+    out.polling = opts.polling;
+  }
+  if (typeof opts.timeout === "number" && Number.isFinite(opts.timeout) && opts.timeout > 0) {
+    out.timeout = Math.min(Math.max(1, Math.floor(maxTimeoutMs)), Math.floor(opts.timeout));
+  }
+  return out;
 }
 
 function sleepAbortable(
@@ -197,8 +443,9 @@ function sanitizeDragToOptions(
   maxTimeoutMs: number,
   signal: AbortSignal,
 ): Parameters<Locator["dragTo"]>[1] {
+  const boundedMax = Math.max(1, Math.floor(maxTimeoutMs));
   const out: NonNullable<Parameters<Locator["dragTo"]>[1]> = {
-    timeout: Math.max(1, maxTimeoutMs),
+    timeout: resolveDefaultActionTimeout(boundedMax),
     signal,
   };
   if (typeof raw !== "object" || raw === null) return out;
@@ -211,7 +458,7 @@ function sanitizeDragToOptions(
     out.steps = Math.min(200, opts.steps);
   }
   if (typeof opts.timeout === "number" && Number.isFinite(opts.timeout) && opts.timeout > 0) {
-    out.timeout = Math.min(Math.max(1, maxTimeoutMs), Math.floor(opts.timeout));
+    out.timeout = Math.min(boundedMax, Math.floor(opts.timeout));
   }
   const sourcePosition = sanitizePointOption(opts.sourcePosition);
   if (sourcePosition !== undefined) out.sourcePosition = sourcePosition;
@@ -232,6 +479,7 @@ function createWhitelistedLocator(
     method: string,
     signalOptIdx: number | undefined,
     cloneResult = true,
+    fastFailTimeout = false,
   ): unknown =>
     realm.wrapHostFn((...args: unknown[]) =>
       realm.createVmPromise(async () => {
@@ -241,8 +489,14 @@ function createWhitelistedLocator(
           throw new Error(`Unsupported locator method: ${method}`);
         }
         const callArgs =
-          signalOptIdx === undefined ? args : injectSignalOption(args, signalOptIdx, signal);
-        const result = await (fn as (...a: unknown[]) => Promise<unknown>).apply(locator, callArgs);
+          signalOptIdx === undefined
+            ? args
+            : injectCallOptions(args, signalOptIdx, signal, timeoutMs, fastFailTimeout);
+        const result = await racePromiseWithAbort(
+          (fn as (...a: unknown[]) => Promise<unknown>).apply(locator, callArgs),
+          signal,
+          assertActive,
+        );
         assertActive();
         return cloneResult ? realm.cloneIntoVm(result) : undefined;
       }),
@@ -266,6 +520,26 @@ function createWhitelistedLocator(
       );
     });
 
+  const combineLocator = (method: "or" | "and"): unknown =>
+    realm.wrapHostFn((other: unknown) => {
+      assertActive();
+      const otherLocator =
+        typeof other === "object" && other !== null ? locatorRegistry.get(other) : undefined;
+      if (otherLocator === undefined) {
+        throw new Error(
+          `locator.${method}(other) requires a locator created from the same sandbox page`,
+        );
+      }
+      return createWhitelistedLocator(
+        locator[method](otherLocator),
+        signal,
+        timeoutMs,
+        assertActive,
+        realm,
+        locatorRegistry,
+      );
+    });
+
   const proxy = buildObject({
     // Chained locators (allowlisted only — never exposes `.page()`, `.context()`, or raw handles)
     locator: chainLocator("locator"),
@@ -280,6 +554,19 @@ function createWhitelistedLocator(
     last: chainLocator("last"),
     nth: chainLocator("nth"),
     filter: chainLocator("filter"),
+    or: combineLocator("or"),
+    and: combineLocator("and"),
+    all: realm.wrapHostFn(() =>
+      realm.createVmPromise(async () => {
+        assertActive();
+        const items = await racePromiseWithAbort(locator.all(), signal, assertActive);
+        assertActive();
+        const wrapped = items.map((item) =>
+          createWhitelistedLocator(item, signal, timeoutMs, assertActive, realm, locatorRegistry),
+        );
+        return realm.createVmArray(wrapped);
+      }),
+    ),
     frameLocator: realm.wrapHostFn((selector: unknown) => {
       assertActive();
       return createWhitelistedFrameLocator(
@@ -291,9 +578,9 @@ function createWhitelistedLocator(
         locatorRegistry,
       );
     }),
-    // Actions with AbortSignal propagation
-    click: asyncAction("click", 0, false),
-    dblclick: asyncAction("dblclick", 0, false),
+    // Actions with AbortSignal propagation and fast-fail default timeout
+    click: asyncAction("click", 0, false, true),
+    dblclick: asyncAction("dblclick", 0, false, true),
     dragTo: realm.wrapHostFn((target: unknown, opts?: unknown) =>
       realm.createVmPromise(async () => {
         assertActive();
@@ -309,41 +596,41 @@ function createWhitelistedLocator(
         assertActive();
       }),
     ),
-    fill: asyncAction("fill", 1, false),
-    type: asyncAction("type", 1, false),
-    pressSequentially: asyncAction("pressSequentially", 1, false),
-    press: asyncAction("press", 1, false),
-    hover: asyncAction("hover", 0, false),
-    focus: asyncAction("focus", 0, false),
-    blur: asyncAction("blur", 0, false),
-    clear: asyncAction("clear", 0, false),
-    check: asyncAction("check", 0, false),
-    uncheck: asyncAction("uncheck", 0, false),
-    setChecked: asyncAction("setChecked", 1, false),
-    selectOption: asyncAction("selectOption", 1, true),
-    selectText: asyncAction("selectText", 0, false),
-    tap: asyncAction("tap", 0, false),
-    scrollIntoViewIfNeeded: asyncAction("scrollIntoViewIfNeeded", 0, false),
-    waitFor: asyncAction("waitFor", 0, false),
+    fill: asyncAction("fill", 1, false, true),
+    type: asyncAction("type", 1, false, true),
+    pressSequentially: asyncAction("pressSequentially", 1, false, true),
+    press: asyncAction("press", 1, false, true),
+    hover: asyncAction("hover", 0, false, true),
+    focus: asyncAction("focus", 0, false, true),
+    blur: asyncAction("blur", 0, false, true),
+    clear: asyncAction("clear", 0, false, true),
+    check: asyncAction("check", 0, false, true),
+    uncheck: asyncAction("uncheck", 0, false, true),
+    setChecked: asyncAction("setChecked", 1, false, true),
+    selectOption: asyncAction("selectOption", 1, true, true),
+    selectText: asyncAction("selectText", 0, false, true),
+    tap: asyncAction("tap", 0, false, true),
+    scrollIntoViewIfNeeded: asyncAction("scrollIntoViewIfNeeded", 0, false, true),
+    waitFor: asyncAction("waitFor", 0, false, false),
     // Data inspection (strictly JSON-cloned into VM)
-    count: asyncAction("count", undefined, true),
-    innerText: asyncAction("innerText", 0, true),
-    innerHTML: asyncAction("innerHTML", 0, true),
-    textContent: asyncAction("textContent", 0, true),
-    allInnerTexts: asyncAction("allInnerTexts", undefined, true),
-    allTextContents: asyncAction("allTextContents", undefined, true),
-    inputValue: asyncAction("inputValue", 0, true),
-    getAttribute: asyncAction("getAttribute", 1, true),
-    isVisible: asyncAction("isVisible", 0, true),
-    isHidden: asyncAction("isHidden", 0, true),
-    isEnabled: asyncAction("isEnabled", 0, true),
-    isDisabled: asyncAction("isDisabled", 0, true),
-    isEditable: asyncAction("isEditable", 0, true),
-    isChecked: asyncAction("isChecked", 0, true),
-    boundingBox: asyncAction("boundingBox", 0, true),
-    ariaSnapshot: asyncAction("ariaSnapshot", 0, true),
-    evaluate: asyncAction("evaluate", undefined, true),
-    evaluateAll: asyncAction("evaluateAll", undefined, true),
+    count: asyncAction("count", undefined, true, false),
+    innerText: asyncAction("innerText", 0, true, true),
+    innerHTML: asyncAction("innerHTML", 0, true, true),
+    textContent: asyncAction("textContent", 0, true, true),
+    allInnerTexts: asyncAction("allInnerTexts", undefined, true, false),
+    allTextContents: asyncAction("allTextContents", undefined, true, false),
+    inputValue: asyncAction("inputValue", 0, true, true),
+    getAttribute: asyncAction("getAttribute", 1, true, true),
+    isVisible: asyncAction("isVisible", 0, true, true),
+    isHidden: asyncAction("isHidden", 0, true, true),
+    isEnabled: asyncAction("isEnabled", 0, true, true),
+    isDisabled: asyncAction("isDisabled", 0, true, true),
+    isEditable: asyncAction("isEditable", 0, true, true),
+    isChecked: asyncAction("isChecked", 0, true, true),
+    boundingBox: asyncAction("boundingBox", 0, true, true),
+    ariaSnapshot: asyncAction("ariaSnapshot", 0, true, false),
+    evaluate: asyncAction("evaluate", undefined, true, false),
+    evaluateAll: asyncAction("evaluateAll", undefined, true, false),
   });
   locatorRegistry.set(proxy, locator);
   return proxy;
@@ -491,12 +778,14 @@ function createWhitelistedPage(
   timeoutMs: number,
   assertActive: () => void,
   realm: RealmHelpers,
+  callbacks: Pick<SandboxExecutionOptions, "captureScreenshot" | "setViewport">,
 ): Record<string, unknown> {
   const locatorRegistry = new WeakMap<object, Locator>();
   const asyncAction = (
     method: string,
     signalOptIdx: number | undefined,
     cloneResult = true,
+    fastFailTimeout = false,
   ): unknown =>
     realm.wrapHostFn((...args: unknown[]) =>
       realm.createVmPromise(async () => {
@@ -506,8 +795,14 @@ function createWhitelistedPage(
           throw new Error(`Unsupported page method: ${method}`);
         }
         const callArgs =
-          signalOptIdx === undefined ? args : injectSignalOption(args, signalOptIdx, signal);
-        const result = await (fn as (...a: unknown[]) => Promise<unknown>).apply(page, callArgs);
+          signalOptIdx === undefined
+            ? args
+            : injectCallOptions(args, signalOptIdx, signal, timeoutMs, fastFailTimeout);
+        const result = await racePromiseWithAbort(
+          (fn as (...a: unknown[]) => Promise<unknown>).apply(page, callArgs),
+          signal,
+          assertActive,
+        );
         assertActive();
         return cloneResult ? realm.cloneIntoVm(result) : undefined;
       }),
@@ -537,16 +832,40 @@ function createWhitelistedPage(
       assertActive();
       return realm.cloneIntoVm(page.url());
     }),
-    title: asyncAction("title", undefined, true),
-    content: asyncAction("content", undefined, true),
+    title: asyncAction("title", undefined, true, false),
+    content: asyncAction("content", undefined, true, false),
     viewportSize: realm.wrapHostFn(() => {
       assertActive();
       return realm.cloneIntoVm(page.viewportSize());
     }),
-    goto: asyncAction("goto", 1, false),
-    reload: asyncAction("reload", 0, false),
-    goBack: asyncAction("goBack", 0, false),
-    goForward: asyncAction("goForward", 0, false),
+    setViewport: realm.wrapHostFn((target: unknown) =>
+      realm.createVmPromise(async () => {
+        assertActive();
+        if (callbacks.setViewport === undefined) {
+          throw new Error("page.setViewport is unavailable in this sandbox context");
+        }
+        const request = parseSetViewportTarget(target);
+        const result = await callbacks.setViewport(request, signal);
+        assertActive();
+        return realm.cloneIntoVm(result);
+      }),
+    ),
+    screenshot: realm.wrapHostFn((opts?: unknown) =>
+      realm.createVmPromise(async () => {
+        assertActive();
+        if (callbacks.captureScreenshot === undefined) {
+          throw new Error("page.screenshot is unavailable in this sandbox context");
+        }
+        const parsed = parseScreenshotOptions(opts);
+        const result = await callbacks.captureScreenshot({ ...parsed, signal });
+        assertActive();
+        return realm.cloneIntoVm(result);
+      }),
+    ),
+    goto: asyncAction("goto", 1, false, false),
+    reload: asyncAction("reload", 0, false, false),
+    goBack: asyncAction("goBack", 0, false, false),
+    goForward: asyncAction("goForward", 0, false, false),
     // Allowlisted locator / frame factories
     locator: locatorFactory("locator"),
     getByRole: locatorFactory("getByRole"),
@@ -571,45 +890,93 @@ function createWhitelistedPage(
     // Input devices
     keyboard: createWhitelistedKeyboard(page, signal, assertActive, realm),
     mouse: createWhitelistedMouse(page, assertActive, realm),
-    // Direct selector actions (all propagate AbortSignal)
-    click: asyncAction("click", 1, false),
-    dblclick: asyncAction("dblclick", 1, false),
-    fill: asyncAction("fill", 2, false),
-    type: asyncAction("type", 2, false),
-    press: asyncAction("press", 2, false),
-    hover: asyncAction("hover", 1, false),
-    focus: asyncAction("focus", 1, false),
-    check: asyncAction("check", 1, false),
-    uncheck: asyncAction("uncheck", 1, false),
-    selectOption: asyncAction("selectOption", 2, true),
-    tap: asyncAction("tap", 1, false),
+    // Direct selector actions (all propagate AbortSignal with fast-fail default timeout)
+    click: asyncAction("click", 1, false, true),
+    dblclick: asyncAction("dblclick", 1, false, true),
+    fill: asyncAction("fill", 2, false, true),
+    type: asyncAction("type", 2, false, true),
+    press: asyncAction("press", 2, false, true),
+    hover: asyncAction("hover", 1, false, true),
+    focus: asyncAction("focus", 1, false, true),
+    check: asyncAction("check", 1, false, true),
+    uncheck: asyncAction("uncheck", 1, false, true),
+    setChecked: asyncAction("setChecked", 2, false, true),
+    selectOption: asyncAction("selectOption", 2, true, true),
+    tap: asyncAction("tap", 1, false, true),
     // Inspection & waits (strictly JSON-cloned; no raw Response/JSHandle/Context exposure)
-    innerText: asyncAction("innerText", 1, true),
-    innerHTML: asyncAction("innerHTML", 1, true),
-    textContent: asyncAction("textContent", 1, true),
-    inputValue: asyncAction("inputValue", 1, true),
-    getAttribute: asyncAction("getAttribute", 2, true),
-    isVisible: asyncAction("isVisible", 1, true),
-    isHidden: asyncAction("isHidden", 1, true),
-    isEnabled: asyncAction("isEnabled", 1, true),
-    isDisabled: asyncAction("isDisabled", 1, true),
-    isEditable: asyncAction("isEditable", 1, true),
-    isChecked: asyncAction("isChecked", 1, true),
-    ariaSnapshot: asyncAction("ariaSnapshot", 0, true),
-    ariaSnapshotJSON: asyncAction("ariaSnapshotJSON", 0, true),
-    evaluate: asyncAction("evaluate", undefined, true),
-    waitForLoadState: asyncAction("waitForLoadState", 1, false),
-    waitForURL: asyncAction("waitForURL", 1, false),
+    innerText: asyncAction("innerText", 1, true, true),
+    innerHTML: asyncAction("innerHTML", 1, true, true),
+    textContent: asyncAction("textContent", 1, true, true),
+    inputValue: asyncAction("inputValue", 1, true, true),
+    getAttribute: asyncAction("getAttribute", 2, true, true),
+    isVisible: asyncAction("isVisible", 1, true, true),
+    isHidden: asyncAction("isHidden", 1, true, true),
+    isEnabled: asyncAction("isEnabled", 1, true, true),
+    isDisabled: asyncAction("isDisabled", 1, true, true),
+    isEditable: asyncAction("isEditable", 1, true, true),
+    isChecked: asyncAction("isChecked", 1, true, true),
+    ariaSnapshot: asyncAction("ariaSnapshot", 0, true, false),
+    ariaSnapshotJSON: asyncAction("ariaSnapshotJSON", 0, true, false),
+    evaluate: asyncAction("evaluate", undefined, true, false),
+    waitForLoadState: asyncAction("waitForLoadState", 1, false, false),
+    waitForURL: asyncAction("waitForURL", 1, false, false),
+    waitForFunction: realm.wrapHostFn((fnOrExpr: unknown, arg?: unknown, opts?: unknown) =>
+      realm.createVmPromise(async () => {
+        assertActive();
+        if (typeof fnOrExpr !== "function" && typeof fnOrExpr !== "string") {
+          throw new Error("page.waitForFunction expects a function or string expression");
+        }
+        const safeOpts = sanitizeWaitForFunctionOptions(opts, timeoutMs, signal);
+        const handle = await racePromiseWithAbort(
+          page.waitForFunction(
+            fnOrExpr as Parameters<Page["waitForFunction"]>[0],
+            toSafeCloneable(arg),
+            safeOpts,
+          ),
+          signal,
+          assertActive,
+        );
+        let cloned: unknown;
+        try {
+          if (handle && typeof (handle as { jsonValue?: unknown }).jsonValue === "function") {
+            cloned = await (handle as { jsonValue: () => Promise<unknown> })
+              .jsonValue()
+              .catch(() => undefined);
+          } else {
+            cloned = handle;
+          }
+        } finally {
+          if (handle && typeof (handle as { dispose?: unknown }).dispose === "function") {
+            await (handle as { dispose: () => Promise<void> }).dispose().catch(() => undefined);
+          }
+        }
+        assertActive();
+        return realm.cloneIntoVm(cloned);
+      }),
+    ),
     waitForSelector: realm.wrapHostFn((selector: unknown, opts?: unknown) =>
       realm.createVmPromise(async () => {
         assertActive();
-        await page
-          .locator(String(selector))
-          .first()
-          .waitFor({
-            ...(opts && typeof opts === "object" ? (opts as Record<string, unknown>) : {}),
-            signal,
-          });
+        const safeOpts =
+          opts && typeof opts === "object" ? { ...(opts as Record<string, unknown>) } : {};
+        if (
+          typeof safeOpts.timeout === "number" &&
+          Number.isFinite(safeOpts.timeout) &&
+          safeOpts.timeout > 0
+        ) {
+          safeOpts.timeout = Math.min(
+            Math.max(1, Math.floor(timeoutMs)),
+            Math.floor(safeOpts.timeout),
+          );
+        }
+        await racePromiseWithAbort(
+          page
+            .locator(String(selector))
+            .first()
+            .waitFor({ ...safeOpts, signal }),
+          signal,
+          assertActive,
+        );
         assertActive();
       }),
     ),
@@ -650,6 +1017,41 @@ function racePromiseWithAbort<T>(
         }
       },
       (error) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
+export async function raceWithTimeoutAndSignal<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  signal: AbortSignal,
+): Promise<T> {
+  if (signal.aborted) {
+    throw signal.reason instanceof Error ? signal.reason : new Error("Aborted");
+  }
+  return await new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      const err = new Error(`run-code timed out after ${timeoutMs}ms`);
+      err.name = "TimeoutError";
+      reject(err);
+    }, timeoutMs);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal.reason instanceof Error ? signal.reason : new Error("Aborted"));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error) => {
+        clearTimeout(timer);
         signal.removeEventListener("abort", onAbort);
         reject(error);
       },
@@ -751,6 +1153,10 @@ export async function executeInBrowserSandbox(
     options.timeoutMs,
     options.assertActive,
     realm,
+    {
+      captureScreenshot: options.captureScreenshot,
+      setViewport: options.setViewport,
+    },
   );
   sandbox.console = safeConsole;
   sandbox.URL = realm.wrapHostFn((input: unknown, base?: unknown) => {

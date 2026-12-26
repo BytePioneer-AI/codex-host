@@ -96,6 +96,7 @@ export interface ElementPickerOverlayProps {
   readonly state: ElementPickerState;
   readonly pageUrl: string | undefined;
   readonly disabled: boolean;
+  readonly suspended?: boolean;
   readonly onAppendDraft: (text: string) => boolean;
   readonly onFocusComposer: () => void;
   readonly t: TranslateNS<"sidebarBrowser">;
@@ -181,6 +182,7 @@ export function ElementPickerOverlay({
   state,
   pageUrl,
   disabled,
+  suspended,
   onAppendDraft,
   onFocusComposer,
   t,
@@ -193,6 +195,8 @@ export function ElementPickerOverlay({
   const compositionRef = useRef<ReturnType<typeof observeComposition> | null>(null);
   const [instanceId] = useState(() => Symbol("element-picker-overlay"));
   const pickerRef = useRef(picker);
+  // Yield the canvas and Escape to the takeover controls without discarding the note.
+  const active = state.active && !disabled && !suspended;
 
   useEffect(() => {
     pickerRef.current = picker;
@@ -233,15 +237,15 @@ export function ElementPickerOverlay({
 
   // Focus the note field when the popover opens.
   useEffect(() => {
-    if (!state.active || state.selected === null) return;
+    if (!active || state.selected === null) return;
     if (topModal(document) !== undefined) return;
     noteRef.current?.focus({ preventScroll: true });
-  }, [state.active, state.selected]);
+  }, [active, state.selected]);
 
   // Track active overlay ownership, install IME guard across the entire active picking session,
   // and intercept Escape ONLY when no foreground modal or external editable field owns focus.
   useEffect(() => {
-    if (!state.active) return;
+    if (!active) return;
     const observer = observeComposition(document);
     compositionRef.current = observer;
     const unregister = registerActiveOverlay({
@@ -272,11 +276,11 @@ export function ElementPickerOverlay({
       if (compositionRef.current === observer) compositionRef.current = null;
       window.removeEventListener("keydown", onKeyDown, true);
     };
-  }, [instanceId, state.active]);
+  }, [instanceId, active]);
 
   // Recompute projected coordinates when the sidebar viewport resizes or zooms.
   useEffect(() => {
-    if (!state.active) return;
+    if (!active) return;
     const overlay = overlayRef.current;
     const bump = (): void => {
       setLayoutTick((value) => value + 1);
@@ -291,11 +295,11 @@ export function ElementPickerOverlay({
       resize?.disconnect();
       window.removeEventListener("resize", bump);
     };
-  }, [state.active]);
+  }, [active]);
 
   // Forward wheel scroll while hovering so users can scroll the page to reach lower elements.
   useEffect(() => {
-    if (!state.active) return;
+    if (!active) return;
     const capture = captureRef.current;
     if (capture === null) return;
     const onWheel = (event: WheelEvent): void => {
@@ -316,11 +320,11 @@ export function ElementPickerOverlay({
     return () => {
       capture.removeEventListener("wheel", onWheel);
     };
-  }, [state.active]);
+  }, [active]);
 
   // Re-measure popover and hover badge dimensions once rendered so edge clamping uses live sizes.
   useLayoutEffect(() => {
-    if (!state.active) return;
+    if (!active) return;
     if (state.selected !== null) {
       const nextHeight =
         popoverRef.current?.offsetHeight ||
@@ -330,9 +334,9 @@ export function ElementPickerOverlay({
       const nextWidth = badgeRef.current?.offsetWidth || 200;
       setMeasuredBadgeWidth((prev) => (prev === nextWidth ? prev : nextWidth));
     }
-  }, [state.active, state.selected, state.hovered, composerError]);
+  }, [active, state.selected, state.hovered, composerError]);
 
-  if (!state.active || disabled) return null;
+  if (!active) return null;
 
   void layoutTick;
   const geometry = picker.getGeometry();

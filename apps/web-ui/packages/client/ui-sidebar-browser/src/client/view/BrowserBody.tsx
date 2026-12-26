@@ -231,6 +231,7 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
   };
   const isAgentDriving = frame.agentControl?.mode === "agent_driving";
   const visibleSelectPopup = isAgentDriving ? undefined : frame.selectPopup;
+  const pickerSuspended = isAgentDriving || visibleSelectPopup !== undefined;
   const handleKeyDownCapture = (event: KeyboardEvent<HTMLDivElement>): void => {
     if (event.key === "Escape" && visibleSelectPopup !== undefined) {
       event.preventDefault();
@@ -368,7 +369,7 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
               className={[css.tool, pickerActive ? css.toolActive : ""].join(" ")}
               aria-label={t(pickerActive ? "picker.stop" : "picker.start")}
               aria-pressed={pickerActive}
-              disabled={pickerDisabled}
+              disabled={pickerDisabled || pickerSuspended}
               data-testid="sidebar-browser-pick-element"
               onClick={() => {
                 elementPicker.toggle();
@@ -567,6 +568,7 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
             state={pickerState}
             pageUrl={externalUrl}
             disabled={pickerDisabled}
+            suspended={pickerSuspended}
             onAppendDraft={appendElementPick}
             onFocusComposer={focusComposer}
             t={t}

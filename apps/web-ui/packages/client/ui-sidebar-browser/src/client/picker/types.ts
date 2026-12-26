@@ -14,7 +14,7 @@ export interface ElementPickerState {
   readonly active: boolean;
   readonly hovered: SidebarBrowserPickedElement | null;
   readonly selected: SidebarBrowserPickedElement | null;
-  /** True after a viewport resize when the locked element's cached highlight box is stale. */
+  /** True when a resize or Agent action may have moved the locked element. */
   readonly selectionBoxStale: boolean;
   readonly inspecting: boolean;
   readonly pickedCount: number;

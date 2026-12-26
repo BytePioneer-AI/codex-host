@@ -212,7 +212,7 @@ export class ElementPickerController implements BrowserElementPicker {
     this.store.set({ ...current, hovered: message.element });
   }
 
-  invalidate(reason: SidebarBrowserPickerResetReason): void {
+  invalidate(reason: SidebarBrowserPickerResetReason | "agent_driving"): void {
     if (this.disposed) return;
     this.clearHoverTimer();
     this.lastHoverKey = undefined;
@@ -225,8 +225,8 @@ export class ElementPickerController implements BrowserElementPicker {
       this.store.set(IDLE_PICKER_STATE);
       return;
     }
-    if (reason === "resize") {
-      // Keep an open selection popover and its unsent note intact across mobile keyboard / sidebar resizes.
+    if (reason === "resize" || reason === "agent_driving") {
+      // The page may move. Keep the selected element and its unsent note, but discard old bounds.
       if (
         current.hovered !== null ||
         current.inspecting ||

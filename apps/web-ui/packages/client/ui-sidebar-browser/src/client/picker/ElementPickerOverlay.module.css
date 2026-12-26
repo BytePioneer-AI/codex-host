@@ -1,7 +1,7 @@
 .overlay {
+  /* Keep the capture layer below the collaboration controls, with the popover above them. */
   position: absolute;
   inset: 0;
-  z-index: 12;
   overflow: hidden;
   pointer-events: none;
 }
@@ -85,6 +85,12 @@
   box-shadow: var(--dsw-elevation-prominent);
   transform: translateX(-50%);
   pointer-events: auto;
+}
+
+/* The handback controls occupy the bottom of the stream during user control. */
+[data-control-mode="user_control"] ~ .overlay .statusBar {
+  top: 10px;
+  bottom: auto;
 }
 
 .statusLeadIcon {

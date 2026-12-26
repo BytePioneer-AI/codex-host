@@ -194,6 +194,8 @@ export class RemoteFrame implements BrowserFrame {
           !this.disposed &&
           this.activeForward === undefined &&
           this.socket?.readyState === WebSocket.OPEN &&
+          snap.agentControl?.mode !== "agent_driving" &&
+          snap.selectPopup === undefined &&
           snap.target !== undefined &&
           !snap.loading &&
           snap.address === "observed"
@@ -832,6 +834,9 @@ export class RemoteFrame implements BrowserFrame {
     }
     if (controlState.collabTab) this.collabTab = true;
     const current = this.store.getSnapshot();
+    if (controlState.mode === "agent_driving" && current.agentControl?.mode !== "agent_driving") {
+      this.elementPicker.invalidate("agent_driving");
+    }
     this.store.set({
       ...current,
       agentControl: controlState,

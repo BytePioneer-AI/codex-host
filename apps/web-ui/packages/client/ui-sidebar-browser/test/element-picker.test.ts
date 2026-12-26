@@ -416,6 +416,42 @@ describe("carrier gating for Stage 1 server-CDP stream mode", () => {
     expect(frame.elementPicker.getSnapshot().active).toBe(false);
     expect(lastSocket?.sent.some((raw) => raw.includes('"picker-cancel"'))).toBe(true);
 
+    // Agent control owns the canvas until explicit takeover, even on an observed, idle page.
+    const driving = {
+      type: "control-state",
+      mode: "agent_driving",
+      revision: 1,
+      collabTab: true,
+      threadId: "thread-1",
+      agentLabel: "Assistant",
+      actionText: "Clicking",
+      actionKind: "click",
+      actionSeq: 1,
+      startedAt: 1000,
+    };
+    const emit = (message: unknown) => {
+      for (const listener of messageListeners) listener({ data: JSON.stringify(message) });
+    };
+    emit(driving);
+    frame.elementPicker.setActive(true);
+    expect(frame.elementPicker.getSnapshot().active).toBe(false);
+    frame.takeover();
+    frame.elementPicker.setActive(true);
+    expect(frame.elementPicker.getSnapshot().active).toBe(true);
+    frame.elementPicker.select(60, 70);
+    const inspect = JSON.parse(lastSocket?.sent.at(-1) ?? "{}") as { requestId: number };
+    emit({
+      type: "picker-result",
+      action: "select",
+      requestId: inspect.requestId,
+      element: SAMPLE_BUTTON,
+    });
+    const selected = frame.elementPicker.getSnapshot().selected;
+    expect(selected).not.toBeNull();
+    emit({ ...driving, revision: 2 });
+    expect(frame.elementPicker.getSnapshot().selected).toBe(selected);
+    expect(frame.elementPicker.getSnapshot().selectionBoxStale).toBe(true);
+
     await frame.dispose();
   });
 });

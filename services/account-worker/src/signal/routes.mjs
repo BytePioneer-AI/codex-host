@@ -300,6 +300,15 @@ export async function handleSignalRoute({ request, url, pathname, env, db, keyIn
       return respond(jsonResponse(ownership.status || 409, { ok: false, error: ownership.error }));
     }
 
+    if (ownership.supersededSessionId) {
+      await notifySignalRevoke(env, {
+        userId: auth.userId,
+        scope: "session",
+        sessionId: ownership.supersededSessionId,
+        reason: "device_session_superseded",
+      });
+    }
+
     const minted = await issueSignalToken({
       userId: auth.userId,
       sessionId: auth.sessionId,
@@ -370,6 +379,15 @@ export async function handleSignalRoute({ request, url, pathname, env, db, keyIn
     });
     if (!ownership.ok) {
       return respond(jsonResponse(ownership.status || 409, { ok: false, error: ownership.error }));
+    }
+
+    if (ownership.supersededSessionId) {
+      await notifySignalRevoke(env, {
+        userId: sigAuth.userId,
+        scope: "session",
+        sessionId: ownership.supersededSessionId,
+        reason: "device_session_superseded",
+      });
     }
     const headers = new Headers();
     const upgrade = request.headers.get("upgrade");
@@ -475,6 +493,15 @@ export async function handleSignalRoute({ request, url, pathname, env, db, keyIn
     });
     if (!ownership.ok) {
       return respond(jsonResponse(ownership.status || 409, { ok: false, error: ownership.error }));
+    }
+
+    if (ownership.supersededSessionId) {
+      await notifySignalRevoke(env, {
+        userId: sigAuth.userId,
+        scope: "session",
+        sessionId: ownership.supersededSessionId,
+        reason: "device_session_superseded",
+      });
     }
 
     return respond(

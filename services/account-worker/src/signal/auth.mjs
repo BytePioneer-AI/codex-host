@@ -11,6 +11,75 @@ import {
 } from "./constants.mjs";
 
 const ACCESS_TOKEN_AUD = "codexhost-account";
+const initializedOwnershipDbs = new WeakSet();
+
+/**
+ * Lazily ensure the prototype-only authoritative device-session ownership table in D1.
+ * Kept separate from the deletable `account_devices` display directory so revoking/deleting
+ * a device never erases the monotonic session high-water mark.
+ */
+export async function ensureSignalOwnershipTable(db) {
+  if (!db || initializedOwnershipDbs.has(db)) return;
+  await db.exec(`
+    CREATE TABLE IF NOT EXISTS signal_device_ownership (
+      user_id TEXT NOT NULL,
+      device_id TEXT NOT NULL,
+      owner_session_id TEXT NOT NULL,
+      owner_created_at INTEGER NOT NULL,
+      owner_rowid INTEGER NOT NULL,
+      revoked_at INTEGER,
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (user_id, device_id)
+    );
+  `);
+  initializedOwnershipDbs.add(db);
+}
+
+export async function markSignalDeviceOwnershipRevoked(db, { userId, deviceId, nowMs }) {
+  if (!db || !userId || !deviceId) return;
+  await ensureSignalOwnershipTable(db);
+  await db
+    .prepare(
+      `UPDATE signal_device_ownership
+       SET revoked_at = COALESCE(revoked_at, ?), updated_at = ?
+       WHERE user_id = ? AND device_id = ?`,
+    )
+    .bind(nowMs, nowMs, userId, deviceId)
+    .run();
+}
+
+export async function markSignalUserOwnershipRevoked(db, { userId, nowMs }) {
+  if (!db || !userId) return;
+  await ensureSignalOwnershipTable(db);
+  await db
+    .prepare(
+      `UPDATE signal_device_ownership
+       SET revoked_at = COALESCE(revoked_at, ?), updated_at = ?
+       WHERE user_id = ?`,
+    )
+    .bind(nowMs, nowMs, userId)
+    .run();
+}
+
+export async function deleteSignalUserOwnership(db, { userId }) {
+  if (!db || !userId) return;
+  await ensureSignalOwnershipTable(db);
+  await db.prepare("DELETE FROM signal_device_ownership WHERE user_id = ?").bind(userId).run();
+}
+
+export async function getAuthoritativeDeviceOwnerSessionId(db, { userId, deviceId }) {
+  if (!db || !userId || !deviceId) return null;
+  await ensureSignalOwnershipTable(db);
+  const row = await db
+    .prepare(
+      "SELECT owner_session_id FROM signal_device_ownership WHERE user_id = ? AND device_id = ?",
+    )
+    .bind(userId, deviceId)
+    .first();
+  return typeof row?.owner_session_id === "string" && row.owner_session_id.length > 0
+    ? row.owner_session_id
+    : null;
+}
 
 export function getAccountIssuer(env) {
   return (
@@ -181,23 +250,31 @@ export async function verifySignalJwtOnly(token, { env, keyInfo, nowMs }) {
 }
 
 /**
- * Authoritative D1 check for whether a user + session is currently active (not disabled / not revoked).
+ * Authoritative D1 check for whether a user + session is currently active (not disabled / not revoked)
+ * and, when deviceId is provided, has not been superseded by a newer session in `signal_device_ownership`.
  */
-export async function checkSessionActiveInD1(db, { userId, sessionId, nowMs }) {
+export async function checkSessionActiveInD1(db, { userId, sessionId, deviceId = null, nowMs }) {
   if (!db) {
     return { ok: false, status: 503, error: "storage_not_configured" };
   }
+  await ensureSignalOwnershipTable(db);
   const row = await db
     .prepare(
       `SELECT u.id AS user_id, u.disabled_at AS disabled_at,
               s.id AS session_id, s.rowid AS session_rowid, s.revoked_at AS revoked_at,
-              s.expires_at AS expires_at, s.created_at AS created_at
+              s.expires_at AS expires_at, s.created_at AS created_at,
+              o.owner_session_id AS owner_session_id,
+              o.owner_created_at AS owner_created_at,
+              o.owner_rowid AS owner_rowid,
+              o.revoked_at AS owner_revoked_at
        FROM users u
        LEFT JOIN refresh_sessions s
          ON s.id = ? AND s.user_id = u.id
+       LEFT JOIN signal_device_ownership o
+         ON o.user_id = u.id AND o.device_id = ?
        WHERE u.id = ?`,
     )
-    .bind(sessionId, userId)
+    .bind(sessionId, deviceId ?? "", userId)
     .first();
   if (!row) {
     return { ok: false, status: 401, error: "user_not_found", revokeScope: "user" };
@@ -213,10 +290,34 @@ export async function checkSessionActiveInD1(db, { userId, sessionId, nowMs }) {
     return { ok: false, status: 401, error: "session_revoked", revokeScope: "session" };
   }
 
+  const sessionCreatedAt = Number(row.created_at ?? 0);
+  const sessionRowId = Number(row.session_rowid ?? 0);
+
+  if (deviceId && typeof row.owner_session_id === "string" && row.owner_session_id.length > 0) {
+    if (
+      row.owner_session_id !== sessionId &&
+      isSessionStrictlyOlder(sessionCreatedAt, sessionRowId, row.owner_created_at, row.owner_rowid)
+    ) {
+      return {
+        ok: false,
+        status: 409,
+        error: "device_session_superseded",
+        revokeScope: "session",
+      };
+    }
+    if (
+      row.owner_session_id === sessionId &&
+      row.owner_revoked_at !== null &&
+      row.owner_revoked_at !== undefined
+    ) {
+      return { ok: false, status: 401, error: "session_revoked", revokeScope: "session" };
+    }
+  }
+
   return {
     ok: true,
-    sessionCreatedAt: Number(row.created_at ?? 0),
-    sessionRowId: Number(row.session_rowid ?? 0),
+    sessionCreatedAt,
+    sessionRowId,
   };
 }
 
@@ -235,11 +336,13 @@ export function isSessionStrictlyOlder(
 }
 
 /**
- * Unified monotonic device-to-session ownership rule in D1 (`account_devices.session_id`).
+ * Unified monotonic device-to-session ownership rule backed by `signal_device_ownership`
+ * (independent of the deletable `account_devices` display directory).
  *
  * Ordering uses `(refresh_sessions.created_at, refresh_sessions.rowid)` so a superseded older
  * session can NEVER reclaim ownership via delayed token mint, WS reconnect, directory renewal,
- * or DO profile registration — even when two sessions were created in the same millisecond.
+ * legacy heartbeat, or DO profile registration — even after the newer session is revoked and
+ * `account_devices` is deleted.
  */
 export async function claimOrVerifyDeviceSessionOwnership(
   db,
@@ -256,56 +359,137 @@ export async function claimOrVerifyDeviceSessionOwnership(
   },
 ) {
   if (!db || !userId || !deviceId || !sessionId) {
-    return { ok: true };
+    return { ok: true, supersededSessionId: null };
   }
+  await ensureSignalOwnershipTable(db);
+
+  let supersededSessionId = null;
 
   for (let attempt = 0; attempt < 2; attempt += 1) {
-    const existing = await db
+    // 1. Authoritative monotonic check/claim in `signal_device_ownership` (persists across revoke).
+    const ownerRow = await db
       .prepare(
-        `SELECT d.session_id AS cur_sid,
-                s.rowid AS cur_rowid,
-                s.created_at AS cur_created_at,
-                s.revoked_at AS cur_revoked_at,
-                s.expires_at AS cur_expires_at
-         FROM account_devices d
-         LEFT JOIN refresh_sessions s
-           ON s.id = d.session_id AND s.user_id = d.user_id
-         WHERE d.user_id = ? AND d.device_id = ?`,
+        `SELECT owner_session_id, owner_created_at, owner_rowid, revoked_at
+         FROM signal_device_ownership
+         WHERE user_id = ? AND device_id = ?`,
       )
       .bind(userId, deviceId)
       .first();
 
-    if (existing) {
-      const curSid =
-        typeof existing.cur_sid === "string" && existing.cur_sid.length > 0
-          ? existing.cur_sid
-          : null;
-      const curActive =
-        Boolean(curSid) &&
-        existing.cur_rowid !== null &&
-        existing.cur_rowid !== undefined &&
-        (existing.cur_revoked_at === null || existing.cur_revoked_at === undefined) &&
-        Number(existing.cur_expires_at) > nowMs;
-
-      if (
-        curSid &&
-        curSid !== sessionId &&
-        curActive &&
+    if (ownerRow) {
+      const ownerSid = String(ownerRow.owner_session_id);
+      if (ownerSid === sessionId) {
+        if (ownerRow.revoked_at !== null && ownerRow.revoked_at !== undefined) {
+          return { ok: false, status: 401, error: "session_revoked" };
+        }
+      } else if (
         isSessionStrictlyOlder(
           sessionCreatedAt,
           sessionRowId,
-          existing.cur_created_at,
-          existing.cur_rowid,
+          ownerRow.owner_created_at,
+          ownerRow.owner_rowid,
         )
       ) {
         return {
           ok: false,
           status: 409,
           error: "device_session_superseded",
-          ownerSessionId: curSid,
+          ownerSessionId: ownerSid,
+        };
+      } else {
+        // Strictly newer session claims monotonic ownership via conditional CAS.
+        const claimRes = await db
+          .prepare(
+            `UPDATE signal_device_ownership
+             SET owner_session_id = ?,
+                 owner_created_at = ?,
+                 owner_rowid = ?,
+                 revoked_at = NULL,
+                 updated_at = ?
+             WHERE user_id = ? AND device_id = ?
+               AND (owner_created_at < ? OR (owner_created_at = ? AND owner_rowid < ?))`,
+          )
+          .bind(
+            sessionId,
+            sessionCreatedAt,
+            sessionRowId,
+            nowMs,
+            userId,
+            deviceId,
+            sessionCreatedAt,
+            sessionCreatedAt,
+            sessionRowId,
+          )
+          .run();
+        if ((claimRes?.meta?.changes ?? 0) !== 1) {
+          continue;
+        }
+        supersededSessionId = ownerSid;
+      }
+    } else {
+      // Seed check: respect any pre-existing active newer row in `account_devices` (e.g. legacy heartbeat before signal).
+      const legacyRow = await db
+        .prepare(
+          `SELECT d.session_id AS cur_sid, s.rowid AS cur_rowid, s.created_at AS cur_created_at,
+                  s.revoked_at AS cur_revoked_at, s.expires_at AS cur_expires_at
+           FROM account_devices d
+           LEFT JOIN refresh_sessions s
+             ON s.id = d.session_id AND s.user_id = d.user_id
+           WHERE d.user_id = ? AND d.device_id = ?`,
+        )
+        .bind(userId, deviceId)
+        .first();
+      if (
+        legacyRow &&
+        typeof legacyRow.cur_sid === "string" &&
+        legacyRow.cur_sid.length > 0 &&
+        legacyRow.cur_sid !== sessionId &&
+        legacyRow.cur_rowid !== null &&
+        legacyRow.cur_rowid !== undefined &&
+        (legacyRow.cur_revoked_at === null || legacyRow.cur_revoked_at === undefined) &&
+        Number(legacyRow.cur_expires_at) > nowMs &&
+        isSessionStrictlyOlder(
+          sessionCreatedAt,
+          sessionRowId,
+          legacyRow.cur_created_at,
+          legacyRow.cur_rowid,
+        )
+      ) {
+        return {
+          ok: false,
+          status: 409,
+          error: "device_session_superseded",
+          ownerSessionId: legacyRow.cur_sid,
         };
       }
 
+      const insOwner = await db
+        .prepare(
+          `INSERT OR IGNORE INTO signal_device_ownership
+            (user_id, device_id, owner_session_id, owner_created_at, owner_rowid, revoked_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, NULL, ?)`,
+        )
+        .bind(userId, deviceId, sessionId, sessionCreatedAt, sessionRowId, nowMs)
+        .run();
+      if ((insOwner?.meta?.changes ?? 0) !== 1) {
+        continue;
+      }
+      if (legacyRow && typeof legacyRow.cur_sid === "string" && legacyRow.cur_sid !== sessionId) {
+        supersededSessionId = legacyRow.cur_sid;
+      }
+    }
+
+    // 2. Now that `sessionId` is verified/claimed as authoritative owner, sync `account_devices` directory.
+    const existingDir = await db
+      .prepare("SELECT session_id FROM account_devices WHERE user_id = ? AND device_id = ?")
+      .bind(userId, deviceId)
+      .first();
+
+    if (existingDir) {
+      const curSid =
+        typeof existingDir.session_id === "string" && existingDir.session_id.length > 0
+          ? existingDir.session_id
+          : null;
       if (directoryUpdate) {
         const res = await db
           .prepare(
@@ -342,15 +526,13 @@ export async function claimOrVerifyDeviceSessionOwnership(
           )
           .run();
         if ((res?.meta?.changes ?? 0) === 1) {
-          return { ok: true };
+          return { ok: true, supersededSessionId };
         }
         continue;
       }
-
       if (curSid === sessionId) {
-        return { ok: true };
+        return { ok: true, supersededSessionId };
       }
-
       const res = await db
         .prepare(
           `UPDATE account_devices
@@ -362,21 +544,19 @@ export async function claimOrVerifyDeviceSessionOwnership(
         .bind(sessionId, nowMs, userId, deviceId, curSid, curSid)
         .run();
       if ((res?.meta?.changes ?? 0) === 1) {
-        return { ok: true };
+        return { ok: true, supersededSessionId };
       }
       continue;
     }
 
     if (!createIfMissing && !directoryUpdate) {
-      return { ok: true };
+      return { ok: true, supersededSessionId };
     }
-
     const row = directoryUpdate ?? insertRow;
     if (!row) {
-      return { ok: true };
+      return { ok: true, supersededSessionId };
     }
-
-    const ins = await db
+    const insDir = await db
       .prepare(
         `INSERT OR IGNORE INTO account_devices
           (user_id, device_id, name, platform, app_version, relay_host_id, shareable, share_fingerprint, reachability, session_id, last_seen_at, updated_at)
@@ -397,8 +577,8 @@ export async function claimOrVerifyDeviceSessionOwnership(
         nowMs,
       )
       .run();
-    if ((ins?.meta?.changes ?? 0) === 1) {
-      return { ok: true };
+    if ((insDir?.meta?.changes ?? 0) === 1) {
+      return { ok: true, supersededSessionId };
     }
   }
 
@@ -423,6 +603,7 @@ export async function authenticateSignalRequest(request, url, { env, db, keyInfo
   const d1State = await checkSessionActiveInD1(db, {
     userId: verified.userId,
     sessionId: verified.sessionId,
+    deviceId: verified.deviceId,
     nowMs,
   });
   if (!d1State.ok) {

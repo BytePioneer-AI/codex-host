@@ -1457,8 +1457,9 @@ test("Review regression: superseded older session cannot reclaim ownership via d
 
     // 2. Same computer re-logs in as Session B (even in the same ms!) -> B replaces A.
     const sessB = await loginAndCreateSession(harness, { clientName: "Studio Mac B" });
-    // First test the race where B mints token (claims D1 ownership) BEFORE opening WS,
-    // and A's still-open WS sends a delayed update_profile!
+    // First test the race where B mints token (claims D1 ownership) BEFORE opening WS while
+    // DO proactive kick RPC fails, and A's still-open WS sends a delayed update_profile!
+    harness.setNextRevokeRpcFailures(2);
     const mintedB = await mintSignalToken(harness, sessB.accessToken, "dev-studio-relogin");
     assert.equal(mintedB.status, 200);
     await connA.ws.sendJson({
@@ -1564,6 +1565,168 @@ test("Review regression: superseded older session cannot reclaim ownership via d
       },
     });
     assert.equal(connC.ws.readyState, 1);
+  } finally {
+    harness.close();
+  }
+});
+
+test("Review regression round 3: decoupled signal_device_ownership closes all 3 gaps (post-revoke delayed directory, token-before-WS revoke+RPC fault, legacy heartbeat?dir=1)", async () => {
+  const harness = await createLocalSignalTestHarness();
+  try {
+    const controller = await loginAndCreateSession(harness, { clientName: "Controller" });
+
+    // --- Gap 1: B supersedes A -> B is revoked -> A delayed PUT /v1/signal/directory MUST fail & NOT re-add device ---
+    const g1A = await loginAndCreateSession(harness, { clientName: "Gap1 Mac A" });
+    const g1ConnA = await openAndRegisterDevice(harness, {
+      accessToken: g1A.accessToken,
+      deviceId: "dev-gap-1",
+      profile: {
+        name: "Gap1 Mac",
+        platform: "darwin",
+        remoteAccessEnabled: true,
+        reachability: "global",
+      },
+    });
+    const g1B = await loginAndCreateSession(harness, { clientName: "Gap1 Mac B" });
+    const g1ConnB = await openAndRegisterDevice(harness, {
+      accessToken: g1B.accessToken,
+      deviceId: "dev-gap-1",
+      profile: {
+        name: "Gap1 Mac",
+        platform: "darwin",
+        remoteAccessEnabled: true,
+        reachability: "global",
+      },
+    });
+    assert.equal(g1ConnB.ws.readyState, 1);
+
+    const g1Revoke = await harness.req("/v1/devices/dev-gap-1/revoke", {
+      method: "POST",
+      headers: { authorization: `Bearer ${controller.accessToken}` },
+    });
+    assert.equal(g1Revoke.status, 200);
+
+    // Delayed directory PUT from A after B was revoked and account_devices deleted:
+    const g1DelayedDirA = await harness.req("/v1/signal/directory", {
+      method: "PUT",
+      headers: { authorization: `Bearer ${g1ConnA.signalToken}` },
+      body: {
+        deviceId: "dev-gap-1",
+        name: "Gap1 Zombie A",
+        platform: "darwin",
+        remoteAccessEnabled: true,
+        reachability: "global",
+      },
+    });
+    assert.equal(g1DelayedDirA.status, 409);
+    assert.equal((await g1DelayedDirA.json()).error, "device_session_superseded");
+
+    // Deleted device MUST NOT reappear in D1 directory (/v1/devices)!
+    const g1LegacyList = await harness.req("/v1/devices", {
+      headers: { authorization: `Bearer ${controller.accessToken}` },
+    });
+    const g1LegacyDevices = (await g1LegacyList.json()).devices;
+    assert.equal(
+      g1LegacyDevices.some((d) => d.deviceId === "dev-gap-1"),
+      false,
+      "revoked device must not reappear in directory via delayed old-session PUT",
+    );
+
+    // --- Gap 2: A is online -> B mints signalToken WITHOUT opening WS -> device revoked + DO RPC fails ---
+    const g2A = await loginAndCreateSession(harness, { clientName: "Gap2 Mac A" });
+    const g2ConnA = await openAndRegisterDevice(harness, {
+      accessToken: g2A.accessToken,
+      deviceId: "dev-gap-2",
+      profile: {
+        name: "Gap2 Mac",
+        platform: "darwin",
+        remoteAccessEnabled: true,
+        reachability: "global",
+      },
+    });
+
+    const g2B = await loginAndCreateSession(harness, { clientName: "Gap2 Mac B" });
+    // Fail proactive kick on token mint AND fail revoke RPC on device revoke!
+    harness.setNextRevokeRpcFailures(2);
+    const g2MintedB = await mintSignalToken(harness, g2B.accessToken, "dev-gap-2");
+    assert.equal(g2MintedB.status, 200);
+    // B has NOT connected WS yet! Now revoke dev-gap-2 while DO RPC fails too!
+    harness.setNextRevokeRpcFailures(2);
+    const g2Revoke = await harness.req("/v1/devices/dev-gap-2/revoke", {
+      method: "POST",
+      headers: { authorization: `Bearer ${controller.accessToken}` },
+    });
+    assert.equal(g2Revoke.status, 200);
+
+    // B is revoked in D1:
+    const g2BMe = await harness.req("/v1/me", {
+      headers: { authorization: `Bearer ${g2B.accessToken}` },
+    });
+    assert.equal(g2BMe.status, 401);
+
+    // A MUST NOT be able to reconnect (409, NOT 101!) AND its lingering socket is evicted!
+    const g2AReconnect = await harness.connectSignalWs({ signalToken: g2ConnA.signalToken });
+    assert.equal(g2AReconnect.status, 409);
+    assert.equal((await g2AReconnect.json()).error, "device_session_superseded");
+    assert.equal(
+      g2ConnA.ws.readyState,
+      3,
+      "lingering superseded session A socket must be evicted even if B never opened WS and revoke RPC failed",
+    );
+
+    // --- Gap 3: B is online -> A sends legacy PUT /v1/devices/heartbeat?dir=1 -> revoke MUST still hit B ---
+    const g3A = await loginAndCreateSession(harness, { clientName: "Gap3 Mac A" });
+    const g3ConnA = await openAndRegisterDevice(harness, {
+      accessToken: g3A.accessToken,
+      deviceId: "dev-gap-3",
+      profile: {
+        name: "Gap3 Mac",
+        platform: "darwin",
+        remoteAccessEnabled: true,
+        reachability: "global",
+      },
+    });
+    const g3B = await loginAndCreateSession(harness, { clientName: "Gap3 Mac B" });
+    const g3ConnB = await openAndRegisterDevice(harness, {
+      accessToken: g3B.accessToken,
+      deviceId: "dev-gap-3",
+      profile: {
+        name: "Gap3 Mac",
+        platform: "darwin",
+        remoteAccessEnabled: true,
+        reachability: "global",
+      },
+    });
+    assert.equal(g3ConnB.ws.readyState, 1);
+
+    // Old session A sends delayed legacy PUT /v1/devices/heartbeat?dir=1:
+    const g3LegacyHbA = await harness.req("/v1/devices/heartbeat?dir=1", {
+      method: "PUT",
+      headers: { authorization: `Bearer ${g3A.accessToken}` },
+      body: {
+        deviceId: "dev-gap-3",
+        name: "Gap3 Mac Stale A",
+        platform: "darwin",
+        shareable: true,
+        reachability: "global",
+      },
+    });
+    assert.equal(g3LegacyHbA.status, 409);
+    assert.equal((await g3LegacyHbA.json()).error, "device_session_superseded");
+
+    // Revoke dev-gap-3 -> MUST revoke B (B's /v1/me returns 401, NOT 200)!
+    const g3Revoke = await harness.req("/v1/devices/dev-gap-3/revoke", {
+      method: "POST",
+      headers: { authorization: `Bearer ${controller.accessToken}` },
+    });
+    assert.equal(g3Revoke.status, 200);
+    const g3BMe = await harness.req("/v1/me", {
+      headers: { authorization: `Bearer ${g3B.accessToken}` },
+    });
+    assert.equal(g3BMe.status, 401);
+    assert.equal((await g3BMe.json()).error, "session_revoked");
+    assert.equal(g3ConnB.ws.readyState, 3);
+    assert.equal(g3ConnA.ws.readyState, 3);
   } finally {
     harness.close();
   }

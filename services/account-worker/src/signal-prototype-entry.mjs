@@ -9,11 +9,25 @@
  */
 
 import { createSigningKeyCache, sha256Hex, verifyEd25519Jwt } from "./crypto.mjs";
-import { parseBearerToken, readJsonBody } from "./http.mjs";
+import { jsonResponse, parseBearerToken, readJsonBody } from "./http.mjs";
 import { createAccountWorkerHandler } from "./index.mjs";
 import { readWebSessionState } from "./oauth.mjs";
-import { getAccountIssuer } from "./signal/auth.mjs";
-import { handleSignalRoute, isSignalPath, notifySignalRevoke } from "./signal/routes.mjs";
+import {
+  authenticateAccountAccessBearer,
+  claimOrVerifyDeviceSessionOwnership,
+  deleteSignalUserOwnership,
+  getAccountIssuer,
+  getAuthoritativeDeviceOwnerSessionId,
+  markSignalDeviceOwnershipRevoked,
+  markSignalUserOwnershipRevoked,
+} from "./signal/auth.mjs";
+import { readTrimmedString } from "./signal/constants.mjs";
+import {
+  handleSignalRoute,
+  isSignalPath,
+  notifySignalRevoke,
+  withSignalCorsHeaders,
+} from "./signal/routes.mjs";
 import { UserSignalDO } from "./signal/user-signal-do.mjs";
 
 export { UserSignalDO };
@@ -58,12 +72,16 @@ async function captureRevocationIntent(request, pathname, { env, db, keyInfo, no
       .prepare("SELECT session_id FROM account_devices WHERE user_id = ? AND device_id = ?")
       .bind(identity.userId, deviceId)
       .first();
+    const ownerSessionId =
+      (typeof row?.session_id === "string" && row.session_id) ||
+      (await getAuthoritativeDeviceOwnerSessionId(db, { userId: identity.userId, deviceId }));
     return {
       userId: identity.userId,
       scope: "device",
       deviceId,
-      sessionId: typeof row?.session_id === "string" ? row.session_id : null,
+      sessionId: ownerSessionId || null,
       reason: "session_revoked",
+      markOwnership: "device",
     };
   }
 
@@ -78,6 +96,7 @@ async function captureRevocationIntent(request, pathname, { env, db, keyInfo, no
       deviceId,
       sessionId: null,
       reason: "device_removed",
+      markOwnership: "device",
     };
   }
 
@@ -123,6 +142,7 @@ async function captureRevocationIntent(request, pathname, { env, db, keyInfo, no
       sessionId: null,
       deviceId: null,
       reason: "account_deleted",
+      markOwnership: "delete_user",
     };
   }
 
@@ -141,6 +161,7 @@ async function captureRevocationIntent(request, pathname, { env, db, keyInfo, no
         sessionId: null,
         deviceId: null,
         reason: pathname === "/v1/web/delete" ? "account_deleted" : "session_revoked",
+        markOwnership: pathname === "/v1/web/delete" ? "delete_user" : "user",
       };
     }
     const body = await readJsonBody(request.clone());
@@ -152,7 +173,10 @@ async function captureRevocationIntent(request, pathname, { env, db, keyInfo, no
         .prepare("SELECT session_id FROM account_devices WHERE user_id = ? AND device_id = ?")
         .bind(webState.user.id, deviceId)
         .first();
-      if (typeof row?.session_id === "string") sessionId = row.session_id;
+      sessionId =
+        (typeof row?.session_id === "string" && row.session_id) ||
+        (await getAuthoritativeDeviceOwnerSessionId(db, { userId: webState.user.id, deviceId })) ||
+        "";
     }
     if (!deviceId && !sessionId) return null;
     return {
@@ -161,6 +185,7 @@ async function captureRevocationIntent(request, pathname, { env, db, keyInfo, no
       deviceId: deviceId || null,
       sessionId: sessionId || null,
       reason: "session_revoked",
+      markOwnership: deviceId ? "device" : null,
     };
   }
 
@@ -174,6 +199,7 @@ async function captureRevocationIntent(request, pathname, { env, db, keyInfo, no
       sessionId: null,
       deviceId: null,
       reason: adminUserActionMatch[2] === "disable" ? "account_disabled" : "session_revoked",
+      markOwnership: "user",
     };
   }
 
@@ -187,6 +213,7 @@ async function captureRevocationIntent(request, pathname, { env, db, keyInfo, no
       sessionId: null,
       deviceId: null,
       reason: "account_deleted",
+      markOwnership: "delete_user",
     };
   }
 
@@ -201,12 +228,16 @@ async function captureRevocationIntent(request, pathname, { env, db, keyInfo, no
       .prepare("SELECT session_id FROM account_devices WHERE user_id = ? AND device_id = ?")
       .bind(userId, deviceId)
       .first();
+    const ownerSessionId =
+      (typeof row?.session_id === "string" && row.session_id) ||
+      (await getAuthoritativeDeviceOwnerSessionId(db, { userId, deviceId }));
     return {
       userId,
       scope: "device",
       deviceId,
-      sessionId: typeof row?.session_id === "string" ? row.session_id : null,
+      sessionId: ownerSessionId || null,
       reason: "session_revoked",
+      markOwnership: "device",
     };
   }
 
@@ -254,6 +285,52 @@ export function createSignalPrototypeHandler(options = {}) {
     }
 
     const keyInfo = await getSigningKeyInfo(env);
+
+    // Prototype ownership gate for legacy PUT /v1/devices/heartbeat (including ?dir=1):
+    // prevent a superseded older session from overwriting `account_devices.session_id`
+    // in untouched production devices.mjs while preserving identical legacy error handling.
+    if (pathname === "/v1/devices/heartbeat" && request.method === "PUT" && env.DB && keyInfo) {
+      const auth = await authenticateAccountAccessBearer(request, {
+        env,
+        db: env.DB,
+        keyInfo,
+        nowMs,
+      });
+      if (auth && !auth.errorStatus) {
+        const clonedBody = await readJsonBody(request.clone());
+        const deviceId = !clonedBody.errorStatus
+          ? readTrimmedString(clonedBody.data.deviceId, 128)
+          : { ok: false };
+        if (deviceId.ok) {
+          const ownership = await claimOrVerifyDeviceSessionOwnership(env.DB, {
+            userId: auth.userId,
+            deviceId: deviceId.value,
+            sessionId: auth.sessionId,
+            sessionCreatedAt: auth.sessionCreatedAt,
+            sessionRowId: auth.sessionRowId,
+            createIfMissing: false,
+            nowMs,
+          });
+          if (!ownership.ok) {
+            const origin = request.headers.get("origin") || "";
+            return withSignalCorsHeaders(
+              jsonResponse(ownership.status || 409, { ok: false, error: ownership.error }),
+              origin,
+              env,
+            );
+          }
+          if (ownership.supersededSessionId) {
+            await notifySignalRevoke(env, {
+              userId: auth.userId,
+              scope: "session",
+              sessionId: ownership.supersededSessionId,
+              reason: "device_session_superseded",
+            });
+          }
+        }
+      }
+    }
+
     const revokeIntent = await captureRevocationIntent(request, pathname, {
       env,
       db: env.DB,
@@ -264,6 +341,22 @@ export function createSignalPrototypeHandler(options = {}) {
     const response = await baseHandler(request, env, ctx);
 
     if (revokeIntent && response.ok) {
+      if (env.DB) {
+        if (revokeIntent.markOwnership === "device" && revokeIntent.deviceId) {
+          await markSignalDeviceOwnershipRevoked(env.DB, {
+            userId: revokeIntent.userId,
+            deviceId: revokeIntent.deviceId,
+            nowMs,
+          });
+        } else if (revokeIntent.markOwnership === "user") {
+          await markSignalUserOwnershipRevoked(env.DB, {
+            userId: revokeIntent.userId,
+            nowMs,
+          });
+        } else if (revokeIntent.markOwnership === "delete_user") {
+          await deleteSignalUserOwnership(env.DB, { userId: revokeIntent.userId });
+        }
+      }
       await notifySignalRevoke(env, revokeIntent);
     }
 

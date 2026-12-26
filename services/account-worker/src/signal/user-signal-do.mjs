@@ -278,6 +278,7 @@ export class UserSignalDO {
     const d1 = await checkSessionActiveInD1(this.env.DB, {
       userId: attachment.userId,
       sessionId: attachment.sessionId,
+      deviceId: attachment.deviceId,
       nowMs,
     });
     if (d1.ok) {
@@ -296,26 +297,38 @@ export class UserSignalDO {
       reason: d1.error || "session_revoked",
     });
     const closeCode =
-      d1.error === "account_disabled" ? WS_CLOSE_ACCOUNT_DISABLED : WS_CLOSE_SESSION_REVOKED;
+      d1.error === "account_disabled"
+        ? WS_CLOSE_ACCOUNT_DISABLED
+        : d1.error === "device_session_superseded"
+          ? WS_CLOSE_REPLACED_BY_NEWER
+          : WS_CLOSE_SESSION_REVOKED;
     safeCloseSocket(ws, closeCode, d1.error || "session_revoked");
     this._abortPairsAndNotify(
       this.store.takePairSessionsForDevice(attachment.deviceId, {
         connEpoch: attachment.connEpoch,
       }),
-      "peer_revoked",
+      d1.error === "device_session_superseded" ? "peer_reconnected" : "peer_revoked",
       nowMs,
       attachment.deviceId,
     );
-    this._broadcastToOthers(
-      attachment.deviceId,
-      {
-        type: "device_offline",
-        deviceId: attachment.deviceId,
-        reason: "revoked",
-        serverTime: nowMs,
-      },
-      nowMs,
+    const hasNewerLiveSocket = this._getAllSocketEntries().some(
+      (entry) =>
+        entry.ws !== ws &&
+        entry.attachment.deviceId === attachment.deviceId &&
+        entry.attachment.connEpoch > attachment.connEpoch,
     );
+    if (!hasNewerLiveSocket) {
+      this._broadcastToOthers(
+        attachment.deviceId,
+        {
+          type: "device_offline",
+          deviceId: attachment.deviceId,
+          reason: d1.error === "device_session_superseded" ? "superseded" : "revoked",
+          serverTime: nowMs,
+        },
+        nowMs,
+      );
+    }
     return { ok: false, error: d1.error || "session_revoked" };
   }
 
@@ -804,14 +817,17 @@ export class UserSignalDO {
     const d1 = await checkSessionActiveInD1(this.env.DB, {
       userId: verified.userId,
       sessionId: verified.sessionId,
+      deviceId: verified.deviceId,
       nowMs,
     });
     if (!d1.ok) {
-      safeCloseSocket(
-        ws,
-        d1.error === "account_disabled" ? WS_CLOSE_ACCOUNT_DISABLED : WS_CLOSE_SESSION_REVOKED,
-        d1.error || "session_revoked",
-      );
+      const closeCode =
+        d1.error === "account_disabled"
+          ? WS_CLOSE_ACCOUNT_DISABLED
+          : d1.error === "device_session_superseded"
+            ? WS_CLOSE_REPLACED_BY_NEWER
+            : WS_CLOSE_SESSION_REVOKED;
+      safeCloseSocket(ws, closeCode, d1.error || "session_revoked");
       return;
     }
 

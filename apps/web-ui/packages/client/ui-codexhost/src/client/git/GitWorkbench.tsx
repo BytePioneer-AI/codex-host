@@ -527,13 +527,16 @@ export function GitWorkbench({
   // Initial fetch & fetch when the Git tab becomes visible.
   useEffect(() => {
     if (!isVisible) return;
+    const controller = new AbortController();
     const current = store.getSnapshot(sessionId);
     void store
       .refreshStatus(sessionId, {
         silent: current.status !== undefined,
         refreshDiff: current.selectedTarget !== undefined,
+        signal: controller.signal,
       })
       .then((st) => {
+        if (controller.signal.aborted) return;
         if (st?.isGitRepo && !store.getSnapshot(sessionId).stashesLoaded) {
           void store.loadStashes(sessionId, { silent: true });
         }
@@ -541,6 +544,9 @@ export function GitWorkbench({
     if (current.activeSection === "commits" && !current.commitsLoaded && !current.commitsLoading) {
       void store.loadCommits(sessionId);
     }
+    return () => {
+      controller.abort();
+    };
   }, [isVisible, sessionId, store]);
 
   // Register right-sidebar native refresh command (Cmd/Ctrl+R).

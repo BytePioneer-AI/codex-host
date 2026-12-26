@@ -79,7 +79,8 @@ type QuotaFloatingOrbProps = PropsLocale<"codexhostImport"> & QuotaFloatingOrbFa
 const INITIAL_FETCH_DELAY_MS = 2_500;
 const REFRESH_INTERVAL_MS = 12 * 60_000;
 const QUOTA_INSPECT_CONCURRENCY = 2;
-const RPC_TIMEOUT_MS = 12_000;
+/** Exceeds the Host's 12s per-Harness account probe timeout so Host fallbacks settle before browser abort. */
+const RPC_TIMEOUT_MS = 15_000;
 const HOVER_RETREAT_DELAY_MS = 80;
 const DRAG_THRESHOLD_PX = 6;
 

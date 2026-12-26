@@ -462,6 +462,16 @@ export function apply(ctx: Context): void {
             },
             loadModelCatalog: canHandoff
               ? async () => {
+                  const modelDirectories = ctx.get("modelDirectories" as never) as
+                    | {
+                        loadCatalog?: () => Promise<
+                          import("@deepseek-ai/dsh-api-remotes/client").ModelCatalog
+                        >;
+                      }
+                    | undefined;
+                  if (typeof modelDirectories?.loadCatalog === "function") {
+                    return modelDirectories.loadCatalog();
+                  }
                   const response = await ctx.remote.session.modelCatalog(undefined);
                   if (!response.ok) throw new Error(response.error.message);
                   return response.value;

@@ -121,9 +121,15 @@ export interface DeliverThreadCardMailboxInput {
   readonly dedupeKey: string;
 }
 
+export type UiCardActiveTurnResolver = (
+  threadId: HostThreadId,
+) => Promise<string | null | undefined> | string | null | undefined;
+
 export interface UiCardsServiceOptions {
   readonly store: UiCardsStoreLike;
   readonly changed?: ((event: UiCardsChangedPayload) => void) | undefined;
+  readonly resolveActiveTurnId?: UiCardActiveTurnResolver | undefined;
+  readonly resolveFallbackTurnId?: UiCardActiveTurnResolver | undefined;
   readonly resolveGroupContextForThread?:
     | ((threadId: HostThreadId, roomId?: GroupRoomId) => Promise<ResolvedGroupCardContext | null>)
     | undefined;
@@ -367,11 +373,15 @@ export class UiCardsService {
   readonly #waiters = new Map<UiCardId, Set<ActiveWaiter>>();
   readonly #cardChains = new Map<UiCardId, Promise<void>>();
   readonly #changeListeners = new Set<(event: UiCardsChangedPayload) => void>();
+  readonly #activeTurnResolvers = new Set<UiCardActiveTurnResolver>();
 
   constructor(options: UiCardsServiceOptions) {
     this.#store = options.store;
     this.#options = options;
     this.#now = options.now ?? (() => new Date());
+    if (options.resolveActiveTurnId) {
+      this.#activeTurnResolvers.add(options.resolveActiveTurnId);
+    }
   }
 
   subscribeChanged(listener: (event: UiCardsChangedPayload) => void): () => void {
@@ -379,6 +389,39 @@ export class UiCardsService {
     return () => {
       this.#changeListeners.delete(listener);
     };
+  }
+
+  registerActiveTurnResolver(resolver: UiCardActiveTurnResolver): () => void {
+    this.#activeTurnResolvers.add(resolver);
+    return () => {
+      this.#activeTurnResolvers.delete(resolver);
+    };
+  }
+
+  async #resolveActiveTurnId(threadId: HostThreadId): Promise<string | undefined> {
+    for (const resolver of this.#activeTurnResolvers) {
+      try {
+        const candidate = await resolver(threadId);
+        if (typeof candidate === "string") {
+          const trimmed = candidate.trim();
+          if (trimmed.length > 0) return trimmed;
+        }
+      } catch (error) {
+        this.#options.diagnose?.(error);
+      }
+    }
+    if (this.#options.resolveFallbackTurnId) {
+      try {
+        const fallback = await this.#options.resolveFallbackTurnId(threadId);
+        if (typeof fallback === "string") {
+          const trimmed = fallback.trim();
+          if (trimmed.length > 0) return trimmed;
+        }
+      } catch (error) {
+        this.#options.diagnose?.(error);
+      }
+    }
+    return undefined;
   }
 
   #emitChanged(event: UiCardsChangedPayload): void {
@@ -457,10 +500,13 @@ export class UiCardsService {
       };
     }
 
+    const explicitTurnId = input.turnId?.trim();
+    const resolvedTurnId = explicitTurnId || (await this.#resolveActiveTurnId(parsedThreadId.data));
+
     return {
       kind: "thread",
       threadId: parsedThreadId.data,
-      ...(input.turnId?.trim() ? { turnId: input.turnId.trim() } : {}),
+      ...(resolvedTurnId ? { turnId: resolvedTurnId } : {}),
       ...(input.anchorAfterItemId?.trim()
         ? { anchorAfterItemId: input.anchorAfterItemId.trim() }
         : {}),
@@ -911,6 +957,11 @@ export class UiCardsService {
         return candidateCard;
       }
     }
+    // Dismissing/ignoring a card without a live `--wait` caller stays completely silent:
+    // never enqueue async Mailbox deliveries, never post group replies, never wake the Agent.
+    if (card.status === "dismissed") {
+      return card;
+    }
     const delivered = await this.#deliverAsyncReceipt(card);
     if (!delivered) {
       return card;
@@ -1041,5 +1092,6 @@ export class UiCardsService {
       this.#waiters.delete(cardId);
     }
     this.#changeListeners.clear();
+    this.#activeTurnResolvers.clear();
   }
 }

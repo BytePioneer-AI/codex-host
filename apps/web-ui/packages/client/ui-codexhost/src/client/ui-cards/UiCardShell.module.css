@@ -32,10 +32,6 @@
   box-sizing: border-box;
 }
 
-.expiredCard {
-  opacity: 0.78;
-}
-
 .loadingCard {
   min-height: 316px;
 }

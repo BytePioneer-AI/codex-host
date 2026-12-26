@@ -62,6 +62,11 @@ interface ActivePreviewLease {
   readonly handleUrlSwap: (nextUrl: string) => void;
 }
 
+interface PendingImageLoad {
+  readonly ready: Promise<void>;
+  readonly readers: Array<(record: CacheRecord) => void>;
+}
+
 interface CacheRecord {
   url: string;
   bytes: number;
@@ -100,7 +105,7 @@ export class HistoricalImageCache {
   private readonly byLeaf = new Map<string, CacheRecord>();
   private readonly byNameBytes = new Map<string, Set<CacheRecord>>();
   private readonly byPendingName = new Map<string, Set<CacheRecord>>();
-  private readonly inflight = new Map<string, Promise<CacheRecord>>();
+  private readonly inflight = new Map<string, PendingImageLoad>();
   private readonly urlRefs = new Map<string, number>();
   private readonly disposeController = new AbortController();
   private totalBytes = 0;
@@ -144,7 +149,7 @@ export class HistoricalImageCache {
    * @returns browser URL valid while retained in the bounded LRU cache.
    */
   resolve(sessionId: SessionId, attachment: ImageAttachmentRef): Promise<string> {
-    return this.resolveRecord(sessionId, attachment).then((record) => {
+    return this.resolveRecord(sessionId, attachment, (record) => {
       this.markExposedWithoutLease(record);
       return record.url;
     });
@@ -159,9 +164,7 @@ export class HistoricalImageCache {
     sessionId: SessionId,
     attachment: ImageAttachmentRef,
   ): Promise<HistoricalImageLease> {
-    return this.resolveRecord(sessionId, attachment).then((record) =>
-      this.createPreviewLease(record),
-    );
+    return this.resolveRecord(sessionId, attachment, (record) => this.createPreviewLease(record));
   }
 
   /**
@@ -178,10 +181,11 @@ export class HistoricalImageCache {
     return this.createPreviewLease(record);
   }
 
-  private resolveRecord(
+  private resolveRecord<T>(
     sessionId: SessionId,
     attachment: ImageAttachmentRef,
-  ): Promise<CacheRecord> {
+    read: (record: CacheRecord) => T,
+  ): Promise<T> {
     if (this.disposed) return Promise.reject(new Error("ui-conversation image cache is disposed"));
     const binding = this.sessions.binding(sessionId);
     if (binding === undefined) {
@@ -189,12 +193,24 @@ export class HistoricalImageCache {
     }
     const existing = this.lookup(sessionId, attachment, true);
     if (existing !== undefined) {
-      return Promise.resolve(existing);
+      return Promise.resolve(read(existing));
     }
 
     const key = cacheKey(sessionId, attachment.attachmentId);
     const pending = this.inflight.get(key);
-    if (pending !== undefined) return pending;
+    const readers = pending?.readers ?? [];
+    let value: T;
+    readers.push((record) => {
+      value = read(record);
+    });
+    if (pending !== undefined) return pending.ready.then(() => value);
+
+    // Give every waiting lease its own URL ref before another decode can evict
+    // this record. The callers still wait for the raw byte budget to be released.
+    const publish = (record: CacheRecord): void => {
+      this.inflight.delete(key);
+      for (const reader of readers) reader(record);
+    };
 
     const estimatedBytes =
       normalizePositiveBytes(attachment.bytes) || DEFAULT_ATTACHMENT_FETCH_ESTIMATE_BYTES;
@@ -211,7 +227,7 @@ export class HistoricalImageCache {
         const alreadyCachedBeforeDecode = this.byKey.get(key);
         if (alreadyCachedBeforeDecode !== undefined) {
           this.touch(alreadyCachedBeforeDecode);
-          return alreadyCachedBeforeDecode;
+          return publish(alreadyCachedBeforeDecode);
         }
         const knownWidth = result.value.attachment.width ?? attachment.width;
         const knownHeight = result.value.attachment.height ?? attachment.height;
@@ -221,7 +237,9 @@ export class HistoricalImageCache {
           const naturalWidth = normalizePositiveDimension(knownWidth);
           const naturalHeight = normalizePositiveDimension(knownHeight);
           const decodedBytes = estimateDecodedImageBytes(size, naturalWidth, naturalHeight);
-          return this.insertRecord(key, url, size, decodedBytes, naturalWidth, naturalHeight, true);
+          return publish(
+            this.insertRecord(key, url, size, decodedBytes, naturalWidth, naturalHeight, true),
+          );
         }
         let originalBlob: Blob | undefined = new Blob([toBlobPart(result.value.data)], {
           type: result.value.attachment.mediaType,
@@ -241,7 +259,7 @@ export class HistoricalImageCache {
         const alreadyCached = this.byKey.get(key);
         if (alreadyCached !== undefined) {
           this.touch(alreadyCached);
-          return alreadyCached;
+          return publish(alreadyCached);
         }
         const url = URL.createObjectURL(prepared.blob);
         const size = normalizePositiveBytes(prepared.blob.size || result.value.data.byteLength);
@@ -250,7 +268,7 @@ export class HistoricalImageCache {
           prepared.decodedWidth,
           prepared.decodedHeight,
         );
-        return this.insertRecord(
+        const record = this.insertRecord(
           key,
           url,
           size,
@@ -259,13 +277,14 @@ export class HistoricalImageCache {
           prepared.naturalHeight,
           prepared.isOriginal,
         );
+        return publish(record);
       })
       .finally(() => {
-        if (this.inflight.get(key) === load) this.inflight.delete(key);
+        if (this.inflight.get(key)?.ready === load) this.inflight.delete(key);
       });
 
-    this.inflight.set(key, load);
-    return load;
+    this.inflight.set(key, { ready: load, readers });
+    return load.then(() => value);
   }
 
   /**

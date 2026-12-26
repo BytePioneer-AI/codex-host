@@ -14,6 +14,7 @@ import { prepareClientNativeThreadStart } from "../src/client-channel-host.js";
 import { withoutInjectedText } from "../src/external-thread-side-chat.js";
 import { packGroupContextWithImages } from "../src/group-context-packer.js";
 import { handleGroupRoomRequest, type GroupRoomRpc } from "../src/group-room-requests.js";
+import { HOST_SKILLS_PROMPT_HEADER, formatHostSkillsPrompt } from "../src/host-skills-prompt.js";
 import {
   formatSidebarBrowserPrompt,
   isGroupClientChannelRoom,
@@ -24,25 +25,60 @@ import {
   shouldInjectSidebarBrowserPrompt,
 } from "../src/sidebar-browser-prompt.js";
 import { sidebarBrowserSkillPath } from "../src/sidebar-browser-skill.js";
+import { roleThreadDeveloperInstructions } from "../src/ui-cards-host-bridge.js";
+import { uiCardsSkillPath } from "../src/ui-cards-skill.js";
 
 describe("sidebar-browser-prompt", () => {
-  it("formats a single concise paragraph with all 4 elements and OS-native private skill path", () => {
-    const posixPrompt = formatSidebarBrowserPrompt({
+  it("formats a unified <codexhost_skills> block for single or dual skills with OS-native private paths", () => {
+    expect(formatHostSkillsPrompt({ uiCards: false, sidebarBrowser: false })).toBeUndefined();
+
+    const posixBrowserOnly = formatSidebarBrowserPrompt({
       dataDirectory: "/home/alice/.codexhost",
       platform: "linux",
     });
-    expect(posixPrompt.includes("\n")).toBe(false);
-    expect(posixPrompt).toContain("CodexHost-managed session");
-    expect(posixPrompt).toContain("sidebar browser");
-    expect(posixPrompt).toContain("Do not use it for static code reading");
-    expect(posixPrompt).toContain("/home/alice/.codexhost/skills/codexhost-browser/SKILL.md");
+    expect(posixBrowserOnly.startsWith("<codexhost_skills>\n")).toBe(true);
+    expect(posixBrowserOnly.endsWith("\n</codexhost_skills>")).toBe(true);
+    expect(posixBrowserOnly).toContain(HOST_SKILLS_PROMPT_HEADER);
+    expect(posixBrowserOnly).toContain(
+      "- codexhost-browser (/home/alice/.codexhost/skills/codexhost-browser/SKILL.md):",
+    );
+    expect(posixBrowserOnly).toContain(
+      "Prefer this built-in sidebar browser over external browser tools",
+    );
+    expect(posixBrowserOnly).toContain("deferring to project AGENTS.md and user preferences");
+    expect(posixBrowserOnly).toContain(
+      "Not for static code reading, CLI/unit tests, or simple HTTP requests.",
+    );
+    expect(posixBrowserOnly).not.toContain("codexhost-ui");
+    expect(posixBrowserOnly).not.toContain("<codexhost_browser>");
 
-    const winPrompt = formatSidebarBrowserPrompt({
+    const posixBoth = formatHostSkillsPrompt({
+      uiCards: true,
+      sidebarBrowser: true,
+      dataDirectory: "/home/alice/.codexhost",
+      platform: "linux",
+    })!;
+    expect(posixBoth.match(/<codexhost_skills>/gu)).toHaveLength(1);
+    expect(posixBoth.match(/<\/codexhost_skills>/gu)).toHaveLength(1);
+    expect(posixBoth).toContain(HOST_SKILLS_PROMPT_HEADER);
+    expect(posixBoth).toContain(
+      "- codexhost-ui (/home/alice/.codexhost/skills/codexhost-ui/SKILL.md):",
+    );
+    expect(posixBoth).toContain(
+      "- codexhost-browser (/home/alice/.codexhost/skills/codexhost-browser/SKILL.md):",
+    );
+
+    const winBoth = formatHostSkillsPrompt({
+      uiCards: true,
+      sidebarBrowser: true,
       dataDirectory: "C:\\Users\\Alice\\.codexhost",
       platform: "win32",
-    });
-    expect(winPrompt).toContain(
-      "C:\\Users\\Alice\\.codexhost\\skills\\codexhost-browser\\SKILL.md",
+    })!;
+    expect(winBoth).toContain(
+      "- codexhost-ui (C:\\Users\\Alice\\.codexhost\\skills\\codexhost-ui\\SKILL.md):",
+    );
+    expect(winBoth).toContain(
+      "- codexhost-browser (C:\\Users\\Alice\\.codexhost\\skills\\codexhost-browser\\SKILL.md):",
     );
   });
 
@@ -98,10 +134,11 @@ describe("sidebar-browser-prompt", () => {
     ).toBe(false);
   });
 
-  it("injects Turn-1 external Harness prefix only for origin === client and strips it cleanly on replay", async () => {
+  it("injects a single Turn-1 <codexhost_skills> prefix for external Harnesses and strips it cleanly on replay", async () => {
     const threadId = hostThreadIdSchema.parse("ext-thread-1");
-    const env = { CODEXHOST_DATA_DIR: "/tmp/ch-data-prompt" };
-    const expectedPath = sidebarBrowserSkillPath({ environment: env });
+    const env = { CODEXHOST_DATA_DIR: "/home/alice/.codexhost-prompt" };
+    const expectedBrowserPath = sidebarBrowserSkillPath({ environment: env });
+    const expectedUiPath = uiCardsSkillPath({ environment: env });
 
     // Desktop origin: 0 injection
     const desktopResult = await prepareExternalTurnInjection({
@@ -117,7 +154,7 @@ describe("sidebar-browser-prompt", () => {
     expect(desktopResult.text).toBe("Check the login page");
     expect(desktopResult.prefix).toBeUndefined();
 
-    // Delegated child: 0 injection even if origin were client
+    // Delegated child: 0 browser injection even if origin were client
     const delegatedResult = await prepareExternalTurnInjection({
       stored: { turnMappings: [], injectedTurnPrefixes: [] } as never,
       text: "Check the login page",
@@ -131,8 +168,86 @@ describe("sidebar-browser-prompt", () => {
     expect(delegatedResult.text).toBe("Check the login page");
     expect(delegatedResult.prefix).toBeUndefined();
 
-    // ClientChannel Turn 1: injects and strips via InjectedTurnPrefix
-    const clientTurn1 = await prepareExternalTurnInjection({
+    // Side Chat / ephemeral / subagent: 0 browser injection
+    const sideChatResult = await prepareExternalTurnInjection({
+      stored: {
+        turnMappings: [],
+        injectedTurnPrefixes: [],
+        attachedToThreadId: "parent-thread",
+      } as never,
+      text: "Side question",
+      hideInput: false,
+      allowUiCards: true,
+      origin: "client",
+      threadId,
+      threadTurnsLength: 0,
+      hasDelegationParent: async () => false,
+      environment: env,
+    });
+    expect(sideChatResult.text).toContain(expectedUiPath);
+    expect(sideChatResult.text).not.toContain("codexhost-browser");
+
+    const ephemeralResult = await prepareExternalTurnInjection({
+      stored: { turnMappings: [], injectedTurnPrefixes: [], ephemeral: true } as never,
+      text: "Quick check",
+      hideInput: false,
+      origin: "client",
+      threadId,
+      threadTurnsLength: 0,
+      hasDelegationParent: async () => false,
+      environment: env,
+    });
+    expect(ephemeralResult.text).toBe("Quick check");
+    expect(ephemeralResult.prefix).toBeUndefined();
+
+    const subagentResult = await prepareExternalTurnInjection({
+      stored: {
+        turnMappings: [],
+        injectedTurnPrefixes: [],
+        subagent: { parentThreadId: "p1" },
+      } as never,
+      text: "Subagent work",
+      hideInput: false,
+      allowUiCards: true,
+      origin: "client",
+      threadId,
+      threadTurnsLength: 0,
+      hasDelegationParent: async () => false,
+      environment: env,
+    });
+    expect(subagentResult.text).toBe("Subagent work");
+    expect(subagentResult.prefix).toBeUndefined();
+
+    // ClientChannel Turn 1 with both UI cards and sidebar browser: ONE unified `<codexhost_skills>` block
+    const clientBoth = await prepareExternalTurnInjection({
+      stored: { turnMappings: [], injectedTurnPrefixes: [] } as never,
+      text: "Check the login page",
+      hideInput: false,
+      allowUiCards: true,
+      origin: "client",
+      threadId,
+      threadTurnsLength: 0,
+      hasDelegationParent: async () => false,
+      environment: env,
+    });
+    expect(clientBoth.text.match(/<codexhost_skills>/gu)).toHaveLength(1);
+    expect(clientBoth.text.match(/<\/codexhost_skills>/gu)).toHaveLength(1);
+    expect(clientBoth.text).not.toContain("<codexhost_ui>");
+    expect(clientBoth.text).not.toContain("<codexhost_browser>");
+    expect(clientBoth.text).toContain(expectedUiPath);
+    expect(clientBoth.text).toContain(expectedBrowserPath);
+    expect(clientBoth.text).toContain("Check the login page");
+    expect(clientBoth.prefix).toBeDefined();
+    expect(clientBoth.through).toBe(0);
+
+    const strippedBoth = withoutInjectedText([{ type: "text", text: clientBoth.text }], {
+      hostTurnId: "turn-1" as never,
+      ...clientBoth.prefix!,
+    });
+    expect(strippedBoth).toEqual([{ type: "text", text: "Check the login page" }]);
+
+    // ClientChannel Turn 1 with browser only: ONE `<codexhost_skills>` block without UI cards
+    const clientBrowserOnly = await prepareExternalTurnInjection({
       stored: { turnMappings: [], injectedTurnPrefixes: [] } as never,
       text: "Check the login page",
       hideInput: false,
@@ -142,22 +257,17 @@ describe("sidebar-browser-prompt", () => {
       hasDelegationParent: async () => false,
       environment: env,
     });
-    expect(clientTurn1.text).toContain(expectedPath);
-    expect(clientTurn1.text).toContain("Check the login page");
-    expect(clientTurn1.prefix).toBeDefined();
-    expect(clientTurn1.through).toBe(0);
-
-    const stripped = withoutInjectedText([{ type: "text", text: clientTurn1.text }], {
-      hostTurnId: "turn-1" as never,
-      ...clientTurn1.prefix!,
-    });
-    expect(stripped).toEqual([{ type: "text", text: "Check the login page" }]);
+    expect(clientBrowserOnly.text.match(/<codexhost_skills>/gu)).toHaveLength(1);
+    expect(clientBrowserOnly.text).toContain(expectedBrowserPath);
+    expect(clientBrowserOnly.text).not.toContain("codexhost-ui");
+    expect(clientBrowserOnly.prefix).toBeDefined();
 
     // Turn 2: 0 injection
     const clientTurn2 = await prepareExternalTurnInjection({
       stored: { turnMappings: [], injectedTurnPrefixes: [{ hostTurnId: "turn-1" }] } as never,
       text: "Follow up question",
       hideInput: false,
+      allowUiCards: true,
       origin: "client",
       threadId,
       threadTurnsLength: 1,
@@ -168,21 +278,43 @@ describe("sidebar-browser-prompt", () => {
     expect(clientTurn2.prefix).toBeUndefined();
   });
 
-  it("injects into native Codex developerInstructions for ClientChannel thread/start only", async () => {
-    const env = { CODEXHOST_DATA_DIR: "/tmp/ch-native-prompt" };
-    const expectedPath = sidebarBrowserSkillPath({ environment: env });
+  it("merges a single <codexhost_skills> block into native Codex developerInstructions without duplicating Role threads", async () => {
+    const env = { CODEXHOST_DATA_DIR: "/home/alice/.codexhost-native" };
+    const expectedUiPath = uiCardsSkillPath({ environment: env });
+    const expectedBrowserPath = sidebarBrowserSkillPath({ environment: env });
+    const roleEnvelope = '<codexhost_role slug="qa" name="QA">\nRole text\n</codexhost_role>';
 
+    // Simulate the `#startOfficialRoleThread` -> `roleThreadDeveloperInstructions` -> `prepareClientNativeThreadStart` chain
+    const withRoleAndUi = roleThreadDeveloperInstructions(undefined, roleEnvelope, true, env);
     const prepared = await prepareClientNativeThreadStart(
-      { cwd: "/tmp", developerInstructions: "<codexhost_role>Role text</codexhost_role>" },
+      { cwd: "/workspace", developerInstructions: withRoleAndUi },
       env,
     );
     expect(prepared.error).toBeUndefined();
     const instructions = String(prepared.params?.developerInstructions ?? "");
-    expect(instructions).toContain("<codexhost_role>Role text</codexhost_role>");
-    expect(instructions).toContain(expectedPath);
+    const expectedCombined = `${roleEnvelope}\n\n${formatHostSkillsPrompt({
+      uiCards: true,
+      sidebarBrowser: true,
+      environment: env,
+    })}`;
+    expect(instructions).toBe(expectedCombined);
+    expect(instructions.match(/<codexhost_skills>/gu)).toHaveLength(1);
+    expect(instructions.match(/codexhost-ui \(/gu)).toHaveLength(1);
+    expect(instructions.match(/codexhost-browser \(/gu)).toHaveLength(1);
+    expect(instructions).toContain(expectedUiPath);
+    expect(instructions).toContain(expectedBrowserPath);
+    expect(instructions).not.toContain("<codexhost_ui>");
+    expect(instructions).not.toContain("<codexhost_browser>");
+
+    // Non-client Role threads keep UI cards isolated (or omitted when allowUiCards is false) and never receive browser prompt
+    const desktopRole = roleThreadDeveloperInstructions(undefined, roleEnvelope, false, env);
+    expect(desktopRole).toBe(roleEnvelope);
 
     // Ephemeral threads get 0 injection
-    const ephemeral = await prepareClientNativeThreadStart({ cwd: "/tmp", ephemeral: true }, env);
+    const ephemeral = await prepareClientNativeThreadStart(
+      { cwd: "/workspace", ephemeral: true },
+      env,
+    );
     expect(ephemeral.params?.developerInstructions).toBeUndefined();
 
     // Idempotent merge avoids duplicating prompt
@@ -281,10 +413,14 @@ describe("sidebar-browser-prompt", () => {
     const packedWithPrompt = packGroupContextWithImages(room, member, [msg], {
       sidebarBrowserPrompt: clientPrompt,
     });
+    expect(packedWithPrompt.context).toContain("Sidebar browser: read ");
+    expect(packedWithPrompt.context).toContain("silently (without announcing it)");
     expect(packedWithPrompt.context).toContain(sidebarBrowserSkillPath({ dataDirectory: dataDir }));
+    expect(packedWithPrompt.context).not.toContain("This CodexHost-managed session");
+    expect(packedWithPrompt.context).not.toContain("<codexhost_browser>");
 
-    // Preserve literal <codexhost_browser> XML tags and special characters like `&` in paths
-    const ampDataDir = "/tmp/R&D-ch-group-prompt";
+    // Preserve literal special characters like `&` and angle brackets without XML escaping
+    const ampDataDir = "/home/alice/R&D-ch-group-prompt";
     const ampPrompt = await resolveGroupMemberSidebarBrowserPrompt(
       owner,
       "room-client",
@@ -298,15 +434,12 @@ describe("sidebar-browser-prompt", () => {
       sidebarBrowserSkillPath({ dataDirectory: ampDataDir }),
     );
     expect(packedWithAmpPrompt.context).not.toContain("&amp;");
-    expect(packedWithAmpPrompt.context).not.toContain("&lt;codexhost_browser&gt;");
-    expect(packedWithAmpPrompt.context).not.toContain("&lt;/codexhost_browser&gt;");
-    if (ampPrompt?.includes("<codexhost_browser>")) {
-      expect(packedWithAmpPrompt.context).toContain("<codexhost_browser>");
-      expect(packedWithAmpPrompt.context).toContain("</codexhost_browser>");
-    }
+    expect(packedWithAmpPrompt.context).not.toContain("&lt;");
+    expect(packedWithAmpPrompt.context).not.toContain("&gt;");
 
     const packedWithoutPrompt = packGroupContextWithImages(room, member, [msg]);
     expect(packedWithoutPrompt.context).not.toContain("codexhost-browser");
+    expect(packedWithoutPrompt.context).not.toContain("Sidebar browser:");
 
     // Subsequent wake (lastRosterVersion > 0) does not re-inject even when forceRules is true after compaction
     const packedSecondWake = packGroupContextWithImages(

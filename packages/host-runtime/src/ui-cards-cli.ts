@@ -21,16 +21,12 @@ import {
   DelegationControlError,
   type DelegationControlErrorCode,
 } from "./delegation-types.js";
-import {
-  UI_CARDS_CLI_CREATE,
-  UI_CARDS_CLI_WAIT,
-  UI_CARDS_CLI_WITHDRAW,
-} from "./ui-cards-control-routes.js";
+import { UI_CARDS_CLI_CREATE, UI_CARDS_CLI_WAIT } from "./ui-cards-control-routes.js";
 import { formatUiCardValidationError, type WaitForUiCardResult } from "./ui-cards-service.js";
 
 const MAX_SPEC_FILE_BYTES = 2 * 1024 * 1024;
 
-export const UI_CLI_HELP = `usage: codexhost ui <decide|render|withdraw> [options]
+export const UI_CLI_HELP = `usage: codexhost ui <decide|render> [options]
 
 Render interactive UI Cards inside the current CodexHost-managed session.
 Only available inside a CodexHost-managed session (requires CODEXHOST_THREAD_ID and CODEXHOST_RUNTIME_TOKEN).
@@ -38,7 +34,6 @@ Only available inside a CodexHost-managed session (requires CODEXHOST_THREAD_ID 
 Commands:
   decide    Render a 2-4 option visual comparison decision card (image or offline HTML previews)
   render    Render a native declarative interactive card (--mode spec) or offline sandboxed HTML card (--mode html)
-  withdraw  Withdraw a pending UI Card (marks it expired/withdrawn)
 
 Run \`codexhost ui <command> --help\` for detailed usage.
 `;
@@ -61,10 +56,6 @@ Modes:
                --interaction defaults to passive; use blocking when the HTML calls window.codexhostUi.submit(value, { summary?, state? }) or window.codexhostUi.dismiss().
 
 With --wait [seconds] (default ${UI_CARD_WAIT_DEFAULT_SECONDS}s, max ${UI_CARD_WAIT_MAX_SECONDS}s), waits for blocking submission; on timeout exits 0 with status "pending_async".
-`,
-  withdraw: `usage: codexhost ui withdraw <cardId> [--reason <text>] [--format json|text]
-
-Withdraw a pending UI Card and mark it expired (reason: withdrawn).
 `,
 };
 
@@ -100,7 +91,6 @@ const VALUE_FLAGS = new Set([
   "--description",
   "--interaction",
   "--height",
-  "--reason",
   "--room",
 ]);
 
@@ -393,7 +383,7 @@ export async function runUiCardsCli(input: {
   if (help !== undefined) return help;
 
   const command = input.command;
-  if (command !== "decide" && command !== "render" && command !== "withdraw") {
+  if (command !== "decide" && command !== "render") {
     throw invalid(`Unknown ui command '${command ?? ""}'. Run \`codexhost ui --help\`.`);
   }
 
@@ -619,26 +609,5 @@ export async function runUiCardsCli(input: {
     return formatOutput(format, created.card);
   }
 
-  // withdraw
-  rejectUnknownOptions(parsed, ["--reason"]);
-  if (parsed.waitPresent) {
-    throw invalid("ui withdraw does not support --wait");
-  }
-  if (parsed.positionals.length !== 1) {
-    throw invalid("ui withdraw requires exactly one <cardId> argument");
-  }
-  const cardId = parsed.positionals[0]!;
-  const reason = parsed.options.get("--reason");
-  const result = await postControlRequest<{ card: UiCardRecord }>({
-    endpoint: session.endpoint,
-    token: session.token,
-    route: UI_CARDS_CLI_WITHDRAW,
-    body: {
-      cardId,
-      threadId: session.threadId,
-      ...(reason !== undefined ? { reason } : {}),
-    },
-    fetchImpl: input.fetchImpl,
-  });
-  return formatOutput(format, result.card);
+  throw invalid(`Unknown ui command '${command}'. Run \`codexhost ui --help\`.`);
 }

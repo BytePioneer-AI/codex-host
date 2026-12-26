@@ -76,6 +76,15 @@ export {
   uiCardsSkillPath,
 } from "./ui-cards-skill.js";
 export {
+  HOST_SKILLS_PROMPT_CLOSE,
+  HOST_SKILLS_PROMPT_HEADER,
+  HOST_SKILLS_PROMPT_OPEN,
+  formatGroupSidebarBrowserRule,
+  formatHostSkillsPrompt,
+  mergeDeveloperInstructionsWithHostSkills,
+} from "./host-skills-prompt.js";
+export type { HostSkillLocationOptions, HostSkillsPromptOptions } from "./host-skills-prompt.js";
+export {
   appendUiCardsDeveloperInstructions,
   formatGroupUiCardsRule,
   formatUiCardsFirstTurnPrompt,

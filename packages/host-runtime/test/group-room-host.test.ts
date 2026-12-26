@@ -1029,6 +1029,11 @@ it("stops after ten agent hops by default and clears the breaker on the next hum
     expect(messages.at(-1)).toMatchObject({
       senderType: "system",
       content: expect.stringContaining("10-hop limit"),
+      systemNotice: {
+        kind: "relay_limit",
+        reason: "hop",
+        limit: 10,
+      },
     });
   });
   const resumed = await post(roomId, `${formatGroupMemberMentionLink("a", "a")} resume`);
@@ -3835,6 +3840,13 @@ it("enforces custom maxAgentHops as a per-epoch total relay wake budget to curb 
     expect(messages.at(-1)).toMatchObject({
       senderType: "system",
       content: expect.stringContaining("3-wake limit"),
+      systemNotice: {
+        kind: "relay_limit",
+        reason: "budget",
+        limit: 3,
+        used: 2,
+        requested: 2,
+      },
     });
   });
 
@@ -8060,6 +8072,11 @@ it("surfaces external and official member turn failures as non-awakening system 
     expect(msgs[1]).toMatchObject({
       senderType: "system",
       content: "Alpha failed to reply: Antigravity does not offer model=gemini-4-neon",
+      systemNotice: {
+        kind: "member_reply_failed",
+        memberName: "Alpha",
+        reason: "Antigravity does not offer model=gemini-4-neon",
+      },
       mentionedMemberIds: [],
     });
   });

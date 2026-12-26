@@ -32,6 +32,7 @@ import {
   UiCardsService,
   type PostGroupCardMessageInput,
   type ResolvedGroupCardContext,
+  type UiCardActiveTurnResolver,
   type UiCardsStoreLike,
 } from "./ui-cards-service.js";
 
@@ -135,6 +136,7 @@ export type HostUiCardsStore = UiCardsStoreLike &
 
 export interface CreateHostUiCardsBindingInput {
   readonly sharedUiCards?: UiCardsService | undefined;
+  readonly repository?: ExternalThreadRepository | undefined;
   readonly store: unknown;
   readonly groups: GroupRoomHost;
   readonly roomLocks: Map<string, Promise<unknown>>;
@@ -143,6 +145,7 @@ export interface CreateHostUiCardsBindingInput {
   readonly waitForPlugins: () => Promise<void>;
   readonly mailDirectThread?:
     ((input: ThreadMailInput) => Promise<ThreadSendResult | ThreadSendMailboxResult>) | undefined;
+  readonly resolveActiveTurnId?: UiCardActiveTurnResolver | undefined;
   readonly clientEvents: ClientChannelEvents;
   readonly diagnose: (error: unknown) => void;
 }
@@ -184,11 +187,17 @@ export function createHostUiCardsService(input: CreateHostUiCardsBindingInput): 
 
   if (input.sharedUiCards) {
     const shared = input.sharedUiCards;
-    const unsubscribe = shared.subscribeChanged(emitChanged);
+    const unsubscribeChanged = shared.subscribeChanged(emitChanged);
+    const unsubscribeTurnResolver = input.resolveActiveTurnId
+      ? shared.registerActiveTurnResolver(input.resolveActiveTurnId)
+      : undefined;
     return {
       service: shared,
       owns: false,
-      close: unsubscribe,
+      close: () => {
+        unsubscribeTurnResolver?.();
+        unsubscribeChanged();
+      },
       expireArchived: (threadId) => expireArchivedThreadUiCards(shared, threadId, input.diagnose),
       observeOfficialArchived: (method, params) =>
         observeOfficialArchivedUiCards(method, params, shared, input.diagnose),
@@ -200,6 +209,13 @@ export function createHostUiCardsService(input: CreateHostUiCardsBindingInput): 
     store: capableStore ?? NOOP_UI_CARDS_STORE,
     changed: emitChanged,
     diagnose: input.diagnose,
+    ...(input.resolveActiveTurnId ? { resolveActiveTurnId: input.resolveActiveTurnId } : {}),
+    ...(input.repository
+      ? {
+          resolveFallbackTurnId: async (threadId) =>
+            (await input.repository!.find(threadId))?.turnMappings.at(-1)?.hostTurnId,
+        }
+      : {}),
     resolveGroupContextForThread: async (
       threadId,
       explicitRoomId,
@@ -312,6 +328,7 @@ export function createHostAuxiliaryEngines(input: {
   readonly mailDirectThread?:
     ((input: ThreadMailInput) => Promise<ThreadSendResult | ThreadSendMailboxResult>) | undefined;
   readonly isThreadWaiting: (threadId: string) => boolean;
+  readonly resolveActiveTurnId?: UiCardActiveTurnResolver | undefined;
   readonly clientEvents: ClientChannelEvents;
   readonly writeNotification: (message: JsonObject) => Promise<void>;
   readonly diagnose: (error: unknown) => void;
@@ -330,6 +347,7 @@ export function createHostAuxiliaryEngines(input: {
   });
   const uiCards = createHostUiCardsService({
     sharedUiCards: input.sharedUiCards,
+    repository: input.repository,
     store: input.store,
     groups: input.groups,
     roomLocks: input.roomLocks,
@@ -337,6 +355,7 @@ export function createHostAuxiliaryEngines(input: {
     delegationCoordinator: input.delegationCoordinator,
     waitForPlugins: input.waitForPlugins,
     ...(input.mailDirectThread ? { mailDirectThread: input.mailDirectThread } : {}),
+    ...(input.resolveActiveTurnId ? { resolveActiveTurnId: input.resolveActiveTurnId } : {}),
     clientEvents: input.clientEvents,
     diagnose: input.diagnose,
   });

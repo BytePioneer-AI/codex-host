@@ -95,6 +95,17 @@ describe("schedules-pure time engine & contracts", () => {
     ).toBe(Date.parse("2026-06-15T14:30:00Z"));
   });
 
+  it.each([
+    ["0 9 */2 * MON-FRI", "2026-06-23T09:00:00Z"], // Skip Sunday the 21st and Monday the 22nd.
+    ["0 9 21 * */2", "2026-06-21T09:00:00Z"], // Sunday the 21st, not Saturday the 20th.
+    ["0 9 */7 MAY FRI", "2037-05-01T09:00:00Z"], // The next May starting on a Friday.
+  ])("requires both day fields to match a stepped star in %s", (expression, expected) => {
+    const after = Date.parse("2026-06-19T10:00:00Z");
+    expect(computeNextScheduleRunAt({ kind: "cron", expression, timezone: "UTC" }, after)).toBe(
+      Date.parse(expected),
+    );
+  });
+
   it("handles DST spring-forward gap and fall-back overlap cleanly in America/New_York", () => {
     // 2026-03-08: America/New_York springs forward 02:00 EST -> 03:00 EDT (07:00Z).
     // 02:30 local does not exist; Temporal "compatible" shifts forward by the 1h gap to 03:30 EDT (07:30Z).
@@ -153,6 +164,15 @@ describe("schedules-pure time engine & contracts", () => {
     expect(
       validateScheduleTrigger({ kind: "cron", expression: "@hourly", timezone: "UTC" }, now).ok,
     ).toBe(true);
+
+    // The first occurrence is in May 2037. The interval still applies on that day.
+    const sparse = { kind: "cron", timezone: "UTC" } as const;
+    expect(validateScheduleTrigger({ ...sparse, expression: "0,1 9 */7 MAY FRI" }, now).ok).toBe(
+      false,
+    );
+    expect(validateScheduleTrigger({ ...sparse, expression: "0,5 9 */7 MAY FRI" }, now).ok).toBe(
+      true,
+    );
 
     // Prototype property names must never throw TypeError when looked up in CRON_MACROS
     expect(parseCronExpression("constructor")).toBeNull();

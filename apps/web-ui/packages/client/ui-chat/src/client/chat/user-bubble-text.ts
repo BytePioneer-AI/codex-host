@@ -1,7 +1,7 @@
 import { parseAnnotatedMessage } from "@codexhost/shared-contracts/annotations";
 import {
   parseThreadWatchNoticeSections,
-  parseUiCardReceiptMessage,
+  parseUiCardReceiptMessages,
   type ParsedThreadWatchNoticeSection,
   type ParsedUiCardReceiptMessage,
 } from "@codexhost/shared-contracts/constants";
@@ -25,6 +25,7 @@ export interface ResolvedUserBubbleEnvelope {
   readonly groupContext: ParsedGroupContextMessage | null;
   readonly scheduleDelivery: ParsedScheduleDeliveryMessage | null;
   readonly uiCardReceipt: ParsedUiCardReceiptMessage | null;
+  readonly uiCardReceipts: readonly ParsedUiCardReceiptMessage[] | null;
 }
 
 /**
@@ -40,24 +41,34 @@ export function resolveUserBubbleEnvelope(rawTexts: readonly string[]): Resolved
   const rawGroupContext = rawNotice ? null : parseGroupContextMessage(rawText);
   const rawScheduleDelivery =
     rawNotice || rawGroupContext ? null : parseScheduleDeliveryMessage(rawText);
-  const rawUiCardReceipt =
-    rawNotice || rawGroupContext || rawScheduleDelivery ? null : parseUiCardReceiptMessage(rawText);
-  if (rawNotice || rawGroupContext || rawScheduleDelivery || rawUiCardReceipt) {
+  const rawUiCardReceipts =
+    rawNotice || rawGroupContext || rawScheduleDelivery
+      ? null
+      : parseUiCardReceiptMessages(rawText);
+  if (rawNotice || rawGroupContext || rawScheduleDelivery || rawUiCardReceipts) {
     return {
       text: rawText,
       notice: rawNotice,
       groupContext: rawGroupContext,
       scheduleDelivery: rawScheduleDelivery,
-      uiCardReceipt: rawUiCardReceipt,
+      uiCardReceipt: rawUiCardReceipts?.[0] ?? null,
+      uiCardReceipts: rawUiCardReceipts,
     };
   }
   const text = rawTexts.map((part) => parseAnnotatedMessage(part).body).join("");
   const notice = parseThreadWatchNoticeSections(text);
   const groupContext = notice ? null : parseGroupContextMessage(text);
   const scheduleDelivery = notice || groupContext ? null : parseScheduleDeliveryMessage(text);
-  const uiCardReceipt =
-    notice || groupContext || scheduleDelivery ? null : parseUiCardReceiptMessage(text);
-  return { text, notice, groupContext, scheduleDelivery, uiCardReceipt };
+  const uiCardReceipts =
+    notice || groupContext || scheduleDelivery ? null : parseUiCardReceiptMessages(text);
+  return {
+    text,
+    notice,
+    groupContext,
+    scheduleDelivery,
+    uiCardReceipt: uiCardReceipts?.[0] ?? null,
+    uiCardReceipts,
+  };
 }
 
 interface QuestionReply {

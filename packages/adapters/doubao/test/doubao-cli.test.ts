@@ -11,7 +11,7 @@ import {
   nativeSessionRefSchema,
 } from "@codexhost/shared-contracts";
 import type { HarnessSession } from "@codexhost/harness-adapter";
-import { runDoubaoCli } from "../src/command.js";
+import { doubaoCliFailure, runDoubaoCli } from "../src/command.js";
 import { DoubaoAdapter } from "../src/index.js";
 import { alive, fixtureCli, record } from "./helpers.js";
 
@@ -47,6 +47,21 @@ async function lastPid(): Promise<number> {
 }
 
 describe("Doubao inspection", () => {
+  it.each([
+    ["Error: Cannot find module '/private/cli.js'", "Node.js could not find a module"],
+    ["Error: unexpected failure (TOKEN=private)", "Node.js module loader error"],
+  ])("summarizes Node loader failures without exposing stderr: %s", (error, reason) => {
+    const failure = doubaoCliFailure({
+      exitCode: 1,
+      stdout: "",
+      stderr: `node:internal/modules/cjs/loader:1503\n  throw err;\n  ^\n\n${error}\n    at /private/cli.js:1`,
+    });
+    expect(failure).toMatchObject({
+      code: "nativeFailure",
+      message: `Doubao CLI failed (exit 1): ${reason}; run doubao --version in a terminal for details`,
+    });
+  });
+
   it("separates not installed, signed out and ready states without opening a Session", async () => {
     const missing = createAdapter({
       environment: {

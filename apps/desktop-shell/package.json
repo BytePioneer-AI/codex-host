@@ -1,6 +1,6 @@
 {
   "name": "@codexhost/desktop-shell",
-  "version": "0.61.0",
+  "version": "0.62.0",
   "private": true,
   "license": "LGPL-3.0-only",
   "description": "CodexHost standalone Electron desktop thin shell",

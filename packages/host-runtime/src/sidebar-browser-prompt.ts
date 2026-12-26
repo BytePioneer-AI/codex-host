@@ -12,12 +12,15 @@ import {
   packGroupContextWithImages,
   type PackGroupContextOptions,
 } from "./group-context-packer.js";
-import { sidebarBrowserSkillPath } from "./sidebar-browser-skill.js";
 import {
-  UI_CARDS_PROMPT_OPEN,
-  formatUiCardsFirstTurnPrompt,
-  shouldInjectFirstTurnUiCardsPrompt,
-} from "./ui-cards-prompt.js";
+  LEGACY_SIDEBAR_BROWSER_PROMPT_CLOSE,
+  LEGACY_SIDEBAR_BROWSER_PROMPT_OPEN,
+  formatGroupSidebarBrowserRule,
+  formatHostSkillsPrompt,
+  hasHostSkillPromptEntry,
+  mergeDeveloperInstructionsWithSkillPromptBlock,
+} from "./host-skills-prompt.js";
+import { shouldInjectFirstTurnUiCardsPrompt } from "./ui-cards-prompt.js";
 
 export interface SidebarBrowserPromptGateContext {
   readonly origin: HostRequestOrigin | "delegation" | "group" | "schedule";
@@ -30,16 +33,13 @@ export interface SidebarBrowserPromptGateContext {
   readonly allowGroupPrompt?: boolean | undefined;
 }
 
-/**
- * Single-paragraph light prompt following the standard skill-discovery paradigm:
- * 1) Host context (CodexHost-managed session with shared sidebar browser),
- * 2) Natural intent description,
- * 3) Explicit exclusions,
- * 4) Unique read-first host-private Skill path in native OS syntax.
- */
-export const SIDEBAR_BROWSER_PROMPT_OPEN = "<codexhost_browser>";
-export const SIDEBAR_BROWSER_PROMPT_CLOSE = "</codexhost_browser>";
+export const SIDEBAR_BROWSER_PROMPT_OPEN = LEGACY_SIDEBAR_BROWSER_PROMPT_OPEN;
+export const SIDEBAR_BROWSER_PROMPT_CLOSE = LEGACY_SIDEBAR_BROWSER_PROMPT_CLOSE;
 
+/**
+ * First-turn `<codexhost_skills>` entry carrying `codexhost-browser`: points dynamically
+ * to the native OS absolute path of the private `codexhost-browser` Skill.
+ */
 export function formatSidebarBrowserPrompt(
   input: {
     dataDirectory?: string | undefined;
@@ -47,19 +47,7 @@ export function formatSidebarBrowserPrompt(
     platform?: NodeJS.Platform | undefined;
   } = {},
 ): string {
-  const skillPath = sidebarBrowserSkillPath(input);
-  return (
-    `${SIDEBAR_BROWSER_PROMPT_OPEN}` +
-    "This CodexHost-managed session includes a built-in sidebar browser shared live with the user. " +
-    "When a task calls for opening or debugging a local web app, interacting with rendered pages, " +
-    "capturing desktop or mobile screenshots for visual verification, or inspecting and operating " +
-    "real websites or admin consoles, you can control the same sidebar browser the user is watching " +
-    "via the `codexhost browser` CLI. " +
-    "Do not use it for static code reading, ordinary CLI or unit tests, or simple HTTP requests " +
-    "that do not require a real browser. " +
-    `Before running \`codexhost browser\`, read this host's private skill file at ${skillPath} ` +
-    `for exact cross-platform commands and user-takeover rules.${SIDEBAR_BROWSER_PROMPT_CLOSE}`
-  );
+  return formatHostSkillsPrompt({ ...input, sidebarBrowser: true })!;
 }
 
 /**
@@ -90,11 +78,36 @@ export function mergeDeveloperInstructionsWithSidebarBrowserPrompt(
   existing: unknown,
   prompt: string | undefined,
 ): string | undefined {
-  const current = typeof existing === "string" && existing.trim().length > 0 ? existing : undefined;
-  if (!prompt) return current;
-  if (!current) return prompt;
-  if (current.includes(prompt)) return current;
-  return `${current}\n\n${prompt}`;
+  return mergeDeveloperInstructionsWithSkillPromptBlock(existing, prompt);
+}
+
+function shouldInjectExternalFirstTurnSidebarBrowser(input: {
+  readonly origin: HostRequestOrigin;
+  readonly threadTurnsLength: number;
+  readonly stored:
+    | Pick<
+        StoredThreadRecordV1,
+        "turnMappings" | "injectedTurnPrefixes" | "subagent" | "attachedToThreadId" | "ephemeral"
+      >
+    | null
+    | undefined;
+  readonly isDelegatedChild: boolean;
+}): boolean {
+  if (
+    !shouldInjectSidebarBrowserPrompt({
+      origin: input.origin,
+      isDelegatedChild: input.isDelegatedChild,
+      isSubagent: Boolean(input.stored?.subagent),
+      isEphemeral: input.stored?.ephemeral === true,
+      isSideChat: Boolean(input.stored?.attachedToThreadId),
+    })
+  ) {
+    return false;
+  }
+  if (input.threadTurnsLength > 0) return false;
+  if ((input.stored?.turnMappings.length ?? 0) > 0) return false;
+  if ((input.stored?.injectedTurnPrefixes?.length ?? 0) > 0) return false;
+  return true;
 }
 
 /**
@@ -116,20 +129,9 @@ export function resolveExternalFirstTurnSidebarBrowserPrefixes(input: {
   readonly environment?: NodeJS.ProcessEnv | undefined;
   readonly platform?: NodeJS.Platform | undefined;
 }): string[] {
-  if (
-    !shouldInjectSidebarBrowserPrompt({
-      origin: input.origin,
-      isDelegatedChild: input.isDelegatedChild,
-      isSubagent: Boolean(input.stored?.subagent),
-      isEphemeral: input.stored?.ephemeral === true,
-      isSideChat: Boolean(input.stored?.attachedToThreadId),
-    })
-  ) {
+  if (!shouldInjectExternalFirstTurnSidebarBrowser(input)) {
     return [];
   }
-  if (input.threadTurnsLength > 0) return [];
-  if ((input.stored?.turnMappings.length ?? 0) > 0) return [];
-  if ((input.stored?.injectedTurnPrefixes?.length ?? 0) > 0) return [];
   return [
     formatSidebarBrowserPrompt({
       dataDirectory: input.dataDirectory,
@@ -139,7 +141,7 @@ export function resolveExternalFirstTurnSidebarBrowserPrefixes(input: {
   ];
 }
 
-/** Combine held injected texts with optional ephemeral Turn-1 UI cards and sidebar browser prompts. */
+/** Combine held injected texts with a single optional ephemeral Turn-1 `<codexhost_skills>` block. */
 export async function prepareExternalTurnInjection(input: {
   readonly stored: StoredThreadRecordV1 | null | undefined;
   readonly text: string;
@@ -151,28 +153,32 @@ export async function prepareExternalTurnInjection(input: {
   readonly hasDelegationParent: (threadId: HostThreadId) => Promise<boolean>;
   readonly environment?: NodeJS.ProcessEnv | undefined;
 }): Promise<InjectedTurnText> {
-  const extraPrefixes: string[] = [];
-  if (
+  const pending = input.stored?.pendingInjectedText ?? [];
+  const includeUiCards =
     input.allowUiCards === true &&
-    shouldInjectFirstTurnUiCardsPrompt(input.stored, { hideInput: input.hideInput })
-  ) {
-    const pending = input.stored?.pendingInjectedText ?? [];
-    if (!pending.some((entry) => entry.includes(UI_CARDS_PROMPT_OPEN))) {
-      extraPrefixes.push(formatUiCardsFirstTurnPrompt({ environment: input.environment }));
-    }
-  }
-  if (input.origin === "client" && !input.hideInput) {
-    extraPrefixes.push(
-      ...resolveExternalFirstTurnSidebarBrowserPrefixes({
-        origin: input.origin,
-        threadTurnsLength: input.threadTurnsLength,
-        stored: input.stored,
-        isDelegatedChild: await input.hasDelegationParent(input.threadId).catch(() => true),
-        environment: input.environment,
-      }),
-    );
-  }
-  return withInjectedText(input.stored, input.text, input.hideInput, extraPrefixes);
+    shouldInjectFirstTurnUiCardsPrompt(input.stored, { hideInput: input.hideInput }) &&
+    !pending.some((entry) => hasHostSkillPromptEntry(entry, "uiCards"));
+  const includeSidebarBrowser =
+    input.origin === "client" &&
+    !input.hideInput &&
+    !pending.some((entry) => hasHostSkillPromptEntry(entry, "sidebarBrowser")) &&
+    shouldInjectExternalFirstTurnSidebarBrowser({
+      origin: input.origin,
+      threadTurnsLength: input.threadTurnsLength,
+      stored: input.stored,
+      isDelegatedChild: await input.hasDelegationParent(input.threadId).catch(() => true),
+    });
+  const skillsPrompt = formatHostSkillsPrompt({
+    uiCards: includeUiCards,
+    sidebarBrowser: includeSidebarBrowser,
+    environment: input.environment,
+  });
+  return withInjectedText(
+    input.stored,
+    input.text,
+    input.hideInput,
+    skillsPrompt ? [skillsPrompt] : [],
+  );
 }
 
 const groupRoomLatestTriggerOrigin = new WeakMap<object, Map<string, HostRequestOrigin>>();
@@ -205,7 +211,7 @@ export function isGroupClientChannelRoom(owner: object, roomId: string): boolean
   return groupRoomLatestTriggerOrigin.get(owner)?.get(roomId) === "client";
 }
 
-/** Resolve the optional local Group Chat first-wake sidebar browser prompt, excluding Desktop & delegated children. */
+/** Resolve the optional local Group Chat first-wake sidebar browser rule, excluding Desktop & delegated children. */
 export async function resolveGroupMemberSidebarBrowserPrompt(
   owner: object,
   roomId: string,
@@ -235,7 +241,7 @@ export async function resolveGroupMemberSidebarBrowserPrompt(
   ) {
     return undefined;
   }
-  return formatSidebarBrowserPrompt({
+  return formatGroupSidebarBrowserRule({
     dataDirectory: options.dataDir,
     environment: options.environment,
   });

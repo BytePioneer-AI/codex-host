@@ -45,6 +45,14 @@ export function saveSidebarWidth(px: number): void {
 /** Default initial width policy for a main panel's rightbar before user dragging. */
 export type RightbarDefaultWidth = "default" | "min";
 
+/** Temporary desktop layout expansion requested while a right-sidebar surface is focused. */
+export interface RightbarFocusPolicy {
+  /** Temporarily collapse the left sidebar without changing the user's saved preference. */
+  readonly collapseSidebar: boolean;
+  /** Temporary minimum rightbar width ratio (0..1), still bounded by RIGHTBAR_MAX_RATIO and CENTER_MIN. */
+  readonly minWidthRatio: number;
+}
+
 /**
  * Layout preferences. Responsive concessions never rewrite widths;
  * the right panel's expanded state belongs to its occupant.
@@ -100,7 +108,89 @@ type LayoutInfo = {
   rightbarFullscreen: boolean;
   /** Suppress transitions for a fullscreen exit until another geometry action. */
   rightbarInstant: boolean;
+  /** Temporary focus expansion policy owned by the active right-sidebar surface. */
+  rightbarFocus: RightbarFocusPolicy | null;
+  /** True once the user manually expanded/toggled the left sidebar during the current focus session. */
+  rightbarFocusSidebarBroken: boolean;
+  /** True once the user manually dragged the rightbar divider during the current focus session. */
+  rightbarFocusWidthBroken: boolean;
 };
+
+/**
+ * Whether the temporary rightbar focus policy currently applies to desktop geometry.
+ * Narrow viewports (< SIDEBAR_AUTO_COLLAPSE), hidden rightbars, and fullscreen are excluded.
+ */
+export function isRightbarFocusActive(layoutInfo: LayoutInfo): boolean {
+  return (
+    layoutInfo.rightbarFocus !== null &&
+    layoutInfo.viewportWidth >= SIDEBAR_AUTO_COLLAPSE &&
+    layoutInfo.rightbarShown &&
+    !layoutInfo.rightbarFullscreen
+  );
+}
+
+/** Whether the left sidebar is currently collapsed only because of an unbroken focus policy. */
+export function isSidebarCollapsedByFocus(layoutInfo: LayoutInfo): boolean {
+  return (
+    isRightbarFocusActive(layoutInfo) &&
+    layoutInfo.rightbarFocus?.collapseSidebar === true &&
+    !layoutInfo.rightbarFocusSidebarBroken
+  );
+}
+
+/** Resolve the rendered left-sidebar collapsed state without mutating persisted preferences. */
+export function resolveEffectiveSidebarCollapsed(layoutInfo: LayoutInfo): boolean {
+  if (layoutInfo.viewportWidth < SIDEBAR_AUTO_COLLAPSE) {
+    return !layoutInfo.narrowExpanded;
+  }
+  if (isSidebarCollapsedByFocus(layoutInfo)) {
+    return true;
+  }
+  return layoutInfo.sidebarCollapsed;
+}
+
+/** Resolve the saved (or panel-default) rightbar width before any temporary focus expansion. */
+export function resolveSavedRightbarWidth(layoutInfo: LayoutInfo): number {
+  return (
+    layoutInfo.rightbar ??
+    (layoutInfo.rightbarDefault === "min"
+      ? RIGHTBAR_MIN
+      : layoutInfo.viewportWidth * RIGHTBAR_DEFAULT_RATIO)
+  );
+}
+
+/** Resolve the requested rightbar width after applying any unbroken temporary focus policy. */
+export function resolveEffectiveRightbarWidth(layoutInfo: LayoutInfo): number {
+  const saved = resolveSavedRightbarWidth(layoutInfo);
+  const policy = layoutInfo.rightbarFocus;
+  if (
+    isRightbarFocusActive(layoutInfo) &&
+    !layoutInfo.rightbarFocusWidthBroken &&
+    policy !== null &&
+    policy.minWidthRatio > 0
+  ) {
+    return Math.max(saved, Math.round(layoutInfo.viewportWidth * policy.minWidthRatio));
+  }
+  return saved;
+}
+
+function normalizeRightbarFocus(policy: RightbarFocusPolicy | null): RightbarFocusPolicy | null {
+  if (policy === null) return null;
+  const minWidthRatio = Number.isFinite(policy.minWidthRatio)
+    ? Math.min(1, Math.max(0, policy.minWidthRatio))
+    : 0;
+  if (!policy.collapseSidebar && minWidthRatio <= 0) return null;
+  return {
+    collapseSidebar: policy.collapseSidebar,
+    minWidthRatio,
+  };
+}
+
+function sameRightbarFocus(a: RightbarFocusPolicy | null, b: RightbarFocusPolicy | null): boolean {
+  if (a === b) return true;
+  if (a === null || b === null) return false;
+  return a.collapseSidebar === b.collapseSidebar && a.minWidthRatio === b.minWidthRatio;
+}
 
 /**
  * Annotation twin of the actions literal below (the export needs a declared
@@ -121,6 +211,7 @@ type LayoutActions = {
   setRightbar: (draft: LayoutState, px: number, expectedSlot?: MainPanelId | null) => void;
   openRightbar: (draft: LayoutState, track: boolean, fullscreen: boolean) => void;
   closeRightbar: (draft: LayoutState) => void;
+  setRightbarFocus: (draft: LayoutState, policy: RightbarFocusPolicy | null) => void;
 };
 
 function defaultRightbarWidth(viewportWidth: number, policy: RightbarDefaultWidth): number {
@@ -185,6 +276,9 @@ export function createLayoutStore(): EngineStoreHandle<LayoutState, LayoutAction
         rightbarTrack: false,
         rightbarFullscreen: false,
         rightbarInstant: false,
+        rightbarFocus: null,
+        rightbarFocusSidebarBroken: false,
+        rightbarFocusWidthBroken: false,
       },
     }),
     actions: {
@@ -219,11 +313,18 @@ export function createLayoutStore(): EngineStoreHandle<LayoutState, LayoutAction
       },
       // Narrow toggles flip only the override: the width preference survives
       // untouched, so re-widening restores the pre-squeeze layout.
+      // When a temporary focus policy is holding the desktop sidebar collapsed,
+      // the first toggle expands immediately and releases the focus collapse.
       toggleSidebar: (d) => {
         d.layoutInfo.rightbarInstant = false;
-        if (d.layoutInfo.viewportWidth < SIDEBAR_AUTO_COLLAPSE)
+        if (d.layoutInfo.viewportWidth < SIDEBAR_AUTO_COLLAPSE) {
           d.layoutInfo.narrowExpanded = !d.layoutInfo.narrowExpanded;
-        else d.layoutInfo.sidebarCollapsed = !d.layoutInfo.sidebarCollapsed;
+        } else if (isSidebarCollapsedByFocus(d.layoutInfo)) {
+          d.layoutInfo.rightbarFocusSidebarBroken = true;
+          d.layoutInfo.sidebarCollapsed = false;
+        } else {
+          d.layoutInfo.sidebarCollapsed = !d.layoutInfo.sidebarCollapsed;
+        }
       },
       // Idempotent narrow-drawer setter: avoids stale-closure double-toggles when
       // a child effect (e.g. openRightbar) already collapsed the drawer in the same commit.
@@ -258,6 +359,9 @@ export function createLayoutStore(): EngineStoreHandle<LayoutState, LayoutAction
           d.conversationRightbar = clamped;
         }
         d.layoutInfo.rightbar = clamped;
+        if (isRightbarFocusActive(d.layoutInfo)) {
+          d.layoutInfo.rightbarFocusWidthBroken = true;
+        }
       },
       openRightbar: (d, track: boolean, fullscreen: boolean) => {
         if (
@@ -292,6 +396,25 @@ export function createLayoutStore(): EngineStoreHandle<LayoutState, LayoutAction
         d.layoutInfo.rightbarShown = false;
         d.layoutInfo.rightbarTrack = false;
         d.layoutInfo.rightbarFullscreen = false;
+        d.layoutInfo.rightbarFocus = null;
+        d.layoutInfo.rightbarFocusSidebarBroken = false;
+        d.layoutInfo.rightbarFocusWidthBroken = false;
+      },
+      setRightbarFocus: (d, policy: RightbarFocusPolicy | null) => {
+        const normalized = normalizeRightbarFocus(policy);
+        if (sameRightbarFocus(d.layoutInfo.rightbarFocus, normalized)) return;
+        d.layoutInfo.rightbarInstant = false;
+        if (normalized === null) {
+          d.layoutInfo.rightbarFocus = null;
+          d.layoutInfo.rightbarFocusSidebarBroken = false;
+          d.layoutInfo.rightbarFocusWidthBroken = false;
+          return;
+        }
+        if (d.layoutInfo.rightbarFocus === null) {
+          d.layoutInfo.rightbarFocusSidebarBroken = false;
+          d.layoutInfo.rightbarFocusWidthBroken = false;
+        }
+        d.layoutInfo.rightbarFocus = normalized;
       },
     },
   });

@@ -46,7 +46,7 @@ import {
   findTabPane,
   getPane,
 } from "@deepseek-ai/dsh-client-ui-dockkit";
-import type { MainPanelId } from "@deepseek-ai/dsh-client-ui-layout/client";
+import type { MainPanelId, RightbarFocusPolicy } from "@deepseek-ai/dsh-client-ui-layout/client";
 import type { BoundActions } from "@deepseek-ai/dsh-client-ui-slots";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type {
@@ -209,6 +209,10 @@ export interface SidebarRightHost {
     panelId: MainPanelId,
     session: ObservableSnapshot<SessionId | undefined>,
   ) => () => void;
+  /**
+   * Apply or clear a temporary desktop focus policy on the enclosing frame.
+   */
+  readonly setRightbarFocus?: (policy: RightbarFocusPolicy | null) => void;
 }
 
 /** Where an open lands; every field is optional and the defaults are the common case. */
@@ -322,6 +326,11 @@ export interface ISidebarRight {
    * @param paneId - the floating pane; one that is missing or docked is left alone.
    */
   dock(paneId: PaneId): void;
+  /**
+   * Apply or clear a temporary desktop focus policy for the right sidebar without
+   * mutating the user's saved sidebar collapse or rightbar width preferences.
+   */
+  setRightbarFocus(policy: RightbarFocusPolicy | null): void;
 }
 
 /** Cross-plugin right-Sidebar face (ctx.sidebarRight). */
@@ -854,6 +863,11 @@ export class SidebarRightController implements ISidebarRight {
     const node = this.mountedSurface()?.layout.nodes[paneId];
     if (node === undefined || node.kind !== "pane" || node.host !== "float") return;
     actions.unfloatPane(sessionId, paneId);
+  }
+
+  /** Apply or clear a temporary desktop focus policy for the right sidebar. */
+  setRightbarFocus(policy: RightbarFocusPolicy | null): void {
+    this.host.setRightbarFocus?.(policy);
   }
 
   /**

@@ -58,6 +58,7 @@ import { guideTabInfoFactory, tabInfoFactory } from "./tab-info.ts";
 import type { TabId } from "@deepseek-ai/dsh-client-ui-dockkit";
 import { defaultSeed } from "./contract/seed.ts";
 
+export type { RightbarFocusPolicy } from "@deepseek-ai/dsh-client-ui-layout/client";
 export type { SidebarRightTarget } from "./focus.ts";
 export type {
   RightbarSeatProps,
@@ -231,6 +232,9 @@ export function apply(ctx: ClientContext): void {
           notifyIfActive();
         };
       },
+      setRightbarFocus: (policy) => {
+        layout.setRightbarFocus(policy);
+      },
     },
   );
   // The Session on screen: the selected Session while the Conversation fills the
@@ -306,6 +310,7 @@ export function apply(ctx: ClientContext): void {
   // Unloading aborts every tab occurrence, which releases every pin.
   ctx.effect(
     () => () => {
+      layout.setRightbarFocus(null);
       controller.tabDomain.dispose();
       void disposeService();
       void disposeRegistry();

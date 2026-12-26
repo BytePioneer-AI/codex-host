@@ -1,7 +1,12 @@
 /** Common browser chrome; a presentation adapter attaches the page inside its content container. */
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent, ReactNode } from "react";
-import { Globe02Icon, Key01Icon } from "@hugeicons/core-free-icons";
+import {
+  ArrowExpand01Icon,
+  ArrowShrink01Icon,
+  Globe02Icon,
+  Key01Icon,
+} from "@hugeicons/core-free-icons";
 import {
   Button,
   IconChevronLeftOutlineRegular,
@@ -68,7 +73,12 @@ function SandboxPolicyIcon({ sandboxed }: { readonly sandboxed: boolean }): Reac
 export type BrowserBodyProps = PropsRuntime<"sidebar.right.pane.tab"> &
   PropsStore<BrowserStore> &
   PropsLocale<"sidebarBrowser"> &
-  InjectFace<BrowserInjected & { readonly collabStore?: SidebarBrowserCollabStore }>;
+  InjectFace<
+    BrowserInjected & {
+      readonly collabStore?: SidebarBrowserCollabStore;
+      readonly toggleFullscreen?: (element?: Element | null) => void;
+    }
+  >;
 
 /** Render provider-neutral navigation state and optional controls. */
 export function BrowserBody(props: BrowserBodyProps): ReactNode {
@@ -85,13 +95,14 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
     takeover,
     handback,
     collabStore,
+    toggleFullscreen,
     useBrowserState,
     useStore,
     useTabInfo,
     sessionId,
     t,
   } = props;
-  const { tab } = useTabInfo();
+  const { sidebar, panel, tab } = useTabInfo();
   useEffect(
     () =>
       tab.actions.bindCommands({
@@ -189,6 +200,9 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
       : undefined;
   const canOpenInCollabStream =
     frame.collabTab !== true && !isCollabParam.current && externalUrl !== undefined;
+  const isFullscreen = sidebar.fullscreen;
+  const canToggleFullscreen = toggleFullscreen !== undefined && panel.host !== "float";
+  const fullscreenLabel = t(isFullscreen ? "fullscreen.exit" : "fullscreen.enter");
   const submit = (event: FormEvent): void => {
     event.preventDefault();
     submitAddress(tab.id, draft);
@@ -368,6 +382,27 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
           >
             <SandboxPolicyIcon sandboxed={sandboxed} />
           </button>
+        )}
+        {canToggleFullscreen && (
+          <Tooltip label={fullscreenLabel} side="bottom" delayMs={500}>
+            <button
+              type="button"
+              className={css.tool}
+              aria-label={fullscreenLabel}
+              aria-pressed={isFullscreen}
+              data-browser-fullscreen={isFullscreen ? "true" : "false"}
+              onClick={(event) => {
+                toggleFullscreen(event.currentTarget);
+              }}
+            >
+              <UiIcon
+                icon={isFullscreen ? ArrowShrink01Icon : ArrowExpand01Icon}
+                size={14}
+                strokeWidth={1.7}
+                aria-hidden="true"
+              />
+            </button>
+          </Tooltip>
         )}
       </form>
       {!isStreamCarrier && (

@@ -234,9 +234,19 @@ export function MenuSubmenu({
     measure();
     window.addEventListener("resize", measure);
     window.addEventListener("scroll", schedule, true);
+    // Menu content can change height above the parent row without moving the
+    // primary card (for example a slot row returns null), shifting the row.
+    const menuRoot =
+      itemWrapRef.current?.closest<HTMLElement>('[role="menu"], [data-menu-popup]') ?? null;
+    let observer: MutationObserver | null = null;
+    if (menuRoot !== null && typeof MutationObserver !== "undefined") {
+      observer = new MutationObserver(schedule);
+      observer.observe(menuRoot, { childList: true, subtree: true });
+    }
     return () => {
       window.removeEventListener("resize", measure);
       window.removeEventListener("scroll", schedule, true);
+      observer?.disconnect();
       if (frame !== null) window.cancelAnimationFrame(frame);
     };
   }, [showCard, phoneView, anchoredPlacement]);

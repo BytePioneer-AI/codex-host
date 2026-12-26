@@ -1074,6 +1074,60 @@ describe("MenuSubmenu", () => {
     expect(inner.hasAttribute("data-highlight-inactive")).toBe(false);
     expect(mounts).toBe(initialMounts);
   });
+  it("remeasures the desktop submenu card when menu content shifts its parent row", async () => {
+    let setTopVisible: (visible: boolean) => void = () => {};
+    function Host() {
+      const [topVisible, setVisible] = useState(true);
+      setTopVisible = setVisible;
+      return createElement(
+        "div",
+        null,
+        topVisible ? createElement(Row, { key: "top" }, "Top") : null,
+        createElement(
+          MenuSubmenu,
+          { label: "Copy" },
+          createElement(Row, { key: "a" }, "First"),
+          createElement(Row, { key: "b" }, "Second"),
+        ),
+      );
+    }
+    await renderMenu(createElement(Host));
+    const wrapper = host.querySelector<HTMLElement>("[data-menu-submenu-id]")!;
+    const card = cardElement()!;
+    let parentRect = {
+      left: 100,
+      top: 200,
+      right: 300,
+      bottom: 234,
+      width: 200,
+      height: 34,
+    };
+    vi.spyOn(wrapper, "getBoundingClientRect").mockImplementation(
+      () => parentRect as unknown as DOMRect,
+    );
+    Object.defineProperty(card, "offsetWidth", { configurable: true, value: 200 });
+    Object.defineProperty(card, "offsetHeight", { configurable: true, value: 100 });
+    const parent = wrapper.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')!;
+    await act(async () => {
+      parent.click();
+    });
+    expect(cardHidden()).toBe(false);
+    expect(card.style.left).toBe("310px");
+    expect(card.style.top).toBe("196px");
+
+    // A row above disappears, shifting the parent row up 34px while the main card stays put.
+    parentRect = { ...parentRect, top: 166, bottom: 200 };
+    await act(async () => {
+      setTopVisible(false);
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await flushFrame();
+      await flushFrame();
+    });
+    expect(card.style.left).toBe("310px");
+    expect(card.style.top).toBe("162px");
+  });
 });
 
 describe("resolveSubmenuPlacement", () => {

@@ -53,6 +53,7 @@ export interface SignalDeviceView {
   readonly appVersion: string | null;
   readonly clientRole: "host" | "client";
   readonly signalOnline: boolean;
+  readonly signalManaged?: boolean | undefined;
   readonly remoteAccessEnabled: boolean;
   readonly reachability: SignalReachability;
   readonly transportKinds: readonly string[];
@@ -149,6 +150,7 @@ const signalDeviceViewSchema = z.object({
   appVersion: z.string().nullable().optional().default(null),
   clientRole: z.enum(["host", "client"]).optional().default("host"),
   signalOnline: z.boolean().optional().default(false),
+  signalManaged: z.boolean().optional(),
   remoteAccessEnabled: z.boolean().optional().default(false),
   reachability: z.enum(["global", "tailscale", "lan", "none"]).optional().default("none"),
   transportKinds: z.array(z.string()).optional().default([]),
@@ -462,17 +464,11 @@ export class SignalAccountClient {
         forceRefresh: forceTokenRefresh,
       });
     } catch (err) {
-      const details = (err as { details?: { error?: unknown; retryAfterMs?: unknown } })?.details;
-      const code = typeof details?.error === "string" ? details.error : undefined;
-      const rpcCode = (err as { code?: string })?.code;
-      if (
-        rpcCode === "account/signed-out" ||
-        rpcCode === "account/auth-expired" ||
-        code === "account_disabled" ||
-        code === "device_session_superseded"
-      ) {
+      if (this.isFatalAuthError(err)) {
         return;
       }
+      const details = (err as { details?: { error?: unknown; retryAfterMs?: unknown } })?.details;
+      const code = typeof details?.error === "string" ? details.error : undefined;
       const retryAfterMs =
         typeof details?.retryAfterMs === "number" && Number.isFinite(details.retryAfterMs)
           ? Math.min(MAX_RETRY_AFTER_MS, Math.max(0, details.retryAfterMs))
@@ -598,17 +594,33 @@ export class SignalAccountClient {
 
   private isFatalAuthError(err: unknown): boolean {
     const rpcCode = (err as { code?: unknown })?.code;
-    const detailError = (err as { details?: { error?: unknown } })?.details?.error;
-    const status = (err as { details?: { status?: unknown } })?.details?.status;
-    return (
+    const details = (
+      err as { details?: { error?: unknown; status?: unknown; transient?: unknown } }
+    )?.details;
+    if (rpcCode === "account/refresh-transient-failed" || details?.transient === true) {
+      return false;
+    }
+    const status = typeof details?.status === "number" ? details.status : undefined;
+    if (status !== undefined && (status >= 500 || status === 429)) {
+      return false;
+    }
+    const detailError = details?.error;
+    if (
       rpcCode === "account/signed-out" ||
-      rpcCode === "account/auth-expired" ||
       detailError === "account_disabled" ||
       detailError === "device_session_superseded" ||
       detailError === "session_revoked" ||
       status === 401 ||
       status === 403
-    );
+    ) {
+      return true;
+    }
+    // Only treat `account/auth-expired` as fatal when AccountClient has actually signed out;
+    // if still signed-in, the refresh failure was transient and must remain retryable.
+    if (rpcCode === "account/auth-expired") {
+      return this.options.accountClient.status().state !== "signed-in";
+    }
+    return false;
   }
 
   private handleAuthRefreshFailure(sock: SignalWebSocketLike, retryAfterMs = 0): void {

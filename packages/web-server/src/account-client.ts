@@ -189,6 +189,8 @@ export class AccountClient {
   private readonly signalTokensByDevice = new Map<string, MintedSignalToken>();
   private readonly inflightSignalMints = new Map<string, Promise<MintedSignalToken>>();
   private transientRefreshFailures = 0;
+  private lastTransientRefreshStatus: number | undefined;
+  private lastTransientRetryAfterMs = 0;
   private closed = false;
 
   constructor(private readonly options: AccountClientOptions) {
@@ -496,6 +498,8 @@ export class AccountClient {
   private clearSignedInState(errorMessage?: string): void {
     this.clearRefreshTimer();
     this.transientRefreshFailures = 0;
+    this.lastTransientRefreshStatus = undefined;
+    this.lastTransientRetryAfterMs = 0;
     this.accessToken = undefined;
     this.accessTokenExpiresAtMs = undefined;
     this.accessTokenIssuedAtMs = undefined;
@@ -739,17 +743,25 @@ export class AccountClient {
         }
 
         if (!response.ok) {
+          this.lastTransientRefreshStatus = response.status;
+          this.lastTransientRetryAfterMs = this.parseRetryAfterHeaderMs(
+            response.headers.get("retry-after"),
+          );
           this.scheduleTransientRetry(response.headers.get("retry-after"));
           return false;
         }
 
         const parsed = authRefreshResponseSchema.safeParse(await response.json());
         if (!parsed.success) {
+          this.lastTransientRefreshStatus = undefined;
+          this.lastTransientRetryAfterMs = 0;
           this.scheduleTransientRetry();
           return false;
         }
 
         this.transientRefreshFailures = 0;
+        this.lastTransientRefreshStatus = undefined;
+        this.lastTransientRetryAfterMs = 0;
         const previousUserJson = this.session.user ? JSON.stringify(this.session.user) : "";
         this.applySessionTokens({
           refreshToken: parsed.data.refreshToken,
@@ -763,6 +775,8 @@ export class AccountClient {
         return true;
       } catch (error) {
         if (!this.closed) {
+          this.lastTransientRefreshStatus = undefined;
+          this.lastTransientRetryAfterMs = 0;
           console.warn(
             "[account-client] token refresh failed:",
             error instanceof Error ? error.message : String(error),
@@ -781,6 +795,20 @@ export class AccountClient {
 
     this.inflightRefresh = run;
     return run;
+  }
+
+  private parseRetryAfterHeaderMs(retryAfterHeader: string | null): number {
+    const trimmed = retryAfterHeader?.trim();
+    if (!trimmed) return 0;
+    const secs = Number(trimmed);
+    if (Number.isFinite(secs) && secs > 0) {
+      return Math.min(30 * 60_000, Math.round(secs * 1000));
+    }
+    const parsedDate = Date.parse(trimmed);
+    if (Number.isFinite(parsedDate) && parsedDate > this.now()) {
+      return Math.min(30 * 60_000, parsedDate - this.now());
+    }
+    return 0;
   }
 
   private scheduleTransientRetry(retryAfterHeader?: string | null): void {
@@ -839,6 +867,23 @@ export class AccountClient {
     if (needsRefresh) {
       const ok = await this.refreshSession();
       if (!ok || !this.accessToken) {
+        // Distinguish transient 5xx/429/network refresh failures (session still signed in)
+        // from true 400/401/403 revocations (which clear `this.session.refreshToken`).
+        if (this.session.refreshToken) {
+          throw new RpcError(
+            "account/refresh-transient-failed",
+            "Account service temporarily unavailable while refreshing session.",
+            {
+              transient: true,
+              ...(this.lastTransientRefreshStatus !== undefined
+                ? { status: this.lastTransientRefreshStatus }
+                : {}),
+              ...(this.lastTransientRetryAfterMs > 0
+                ? { retryAfterMs: this.lastTransientRetryAfterMs }
+                : {}),
+            },
+          );
+        }
         throw new RpcError(
           "account/auth-expired",
           this.lastError ?? "Account session expired or could not be refreshed.",

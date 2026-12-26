@@ -1151,4 +1151,317 @@ describe("Desktop SignalAccountClient (Phase 2)", () => {
         JSON.stringify([self1h, self12h, official1h, official12h], null, 2),
     );
   });
+
+  it("recovers when real /v1/auth/refresh returns HTTP 503 at minute 55 (does NOT misclassify as account revocation)", async (t) => {
+    const harness = await createLocalSignalTestHarness();
+    const tmp = makeTempData("codexhost-refresh-503-");
+    const baseFetch = createHarnessFetch(harness);
+    const createWs = createHarnessWebSocketFactory(harness);
+
+    const flushMicrotasks = async (rounds = 8) => {
+      for (let i = 0; i < rounds; i += 1) {
+        await new Promise<void>((r) => setImmediate(r));
+      }
+    };
+
+    try {
+      const sess = await createWorkerSession(harness, "Real 503 Recovery Mac");
+      writeFileSync(
+        tmp.data.path(ACCOUNT_SESSION_FILENAME),
+        JSON.stringify({ version: 1, refreshToken: sess.refreshToken, user: sess.user }),
+        { mode: 0o600 },
+      );
+
+      let refresh503Active = false;
+      let refresh503Count = 0;
+      let refresh200Count = 0;
+      const wrappedFetch: typeof fetch = (async (input, init) => {
+        const rawUrl =
+          typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        const path = new URL(rawUrl).pathname;
+        if (path === "/v1/auth/refresh") {
+          if (refresh503Active) {
+            refresh503Count += 1;
+            return new Response(
+              JSON.stringify({ ok: false, error: "service_temporarily_unavailable" }),
+              { status: 503, headers: { "content-type": "application/json" } },
+            );
+          }
+          const res = await baseFetch(input, init);
+          if (res.status === 200) refresh200Count += 1;
+          return res;
+        }
+        return baseFetch(input, init);
+      }) as typeof fetch;
+
+      // Enable deterministic fake setTimeout/setInterval so we can test the exact real 1h TTL
+      // production timeline: minute 55 (503 outage) -> minute 60 (expiry) -> minute 67 (recovery).
+      t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+
+      // Real AccountClient (NO mocked mintSignalToken!) + real SignalAccountClient with 1h default TTL.
+      const account = new AccountClient({
+        data: tmp.data,
+        serviceUrl: "https://account.chost.dev",
+        fetchImpl: wrappedFetch,
+        isRelayTokenNeeded: () => false,
+        now: () => harness.getNow(),
+      });
+
+      const client = new SignalAccountClient({
+        accountClient: account,
+        localDeviceId: "dev-real-503",
+        getProfile: () =>
+          buildDesktopSignalProfile({
+            name: "Real 503 Recovery Mac",
+            platform: "darwin",
+            share: undefined,
+          }),
+        resolveSelfShare: async () => undefined,
+        introducePeer: async () => undefined,
+        createWebSocket: createWs,
+        fetchImpl: wrappedFetch,
+        now: () => harness.getNow(),
+      });
+
+      try {
+        client.start();
+        for (let i = 0; i < 10 && !client.isConnected; i += 1) {
+          t.mock.timers.tick(5);
+          await flushMicrotasks();
+        }
+        assert.equal(client.isConnected, true, "client must connect initially");
+        const initialEpoch = client.currentConnEpoch;
+        const initialExp = client.activeTokenExpiresAtMs ?? 0;
+        const refresh200Before = refresh200Count;
+
+        // Advance minute-by-minute to minute 54 (keepalive pings keep WS healthy),
+        // then trigger real /v1/auth/refresh 503 at minute 55!
+        for (let m = 0; m < 54; m += 1) {
+          harness.advanceTime(60_000);
+          t.mock.timers.tick(60_000);
+          await flushMicrotasks(4);
+        }
+        assert.equal(client.isConnected, true, "client stays healthy up to minute 54");
+
+        // Minute 55: inject real HTTP 503 on POST /v1/auth/refresh.
+        refresh503Active = true;
+        harness.advanceTime(60_000);
+        t.mock.timers.tick(60_000);
+        await flushMicrotasks(12);
+        assert.ok(
+          refresh503Count >= 1,
+          "minute-55 renewal must hit real POST /v1/auth/refresh -> 503",
+        );
+        assert.equal(
+          account.status().state,
+          "signed-in",
+          "transient 503 on /v1/auth/refresh must NOT sign out AccountClient",
+        );
+
+        // Continue outage through minute 61 (past 60m signalToken expiry):
+        // client retries before expiry, then closes expired WS (4001) instead of staying zombie
+        // and does NOT mark fatalAuthStopped!
+        for (let m = 0; m < 6; m += 1) {
+          harness.advanceTime(60_000);
+          t.mock.timers.tick(60_000);
+          await flushMicrotasks(12);
+        }
+        assert.ok(refresh503Count >= 3, "must retry multiple times with backoff during outage");
+        assert.equal(
+          client.isConnected,
+          false,
+          "expired WS must be closed past minute 60 instead of staying zombie",
+        );
+        assert.equal(
+          account.status().state,
+          "signed-in",
+          "session remains signed-in across outage",
+        );
+
+        // Minute 62..67: network recovers (real /v1/auth/refresh returns 200 again).
+        refresh503Active = false;
+        for (let m = 0; m < 6 && !client.isConnected; m += 1) {
+          harness.advanceTime(60_000);
+          t.mock.timers.tick(60_000);
+          await flushMicrotasks(12);
+        }
+        assert.equal(
+          client.isConnected,
+          true,
+          "client must automatically reconnect by minute 67 once /v1/auth/refresh recovers from 503",
+        );
+        assert.ok(refresh200Count > refresh200Before, "must complete real /v1/auth/refresh -> 200");
+        assert.ok(
+          client.currentConnEpoch > initialEpoch,
+          "reconnected socket must establish a fresh connEpoch",
+        );
+        assert.ok(
+          (client.activeTokenExpiresAtMs ?? 0) > initialExp,
+          "reconnected socket must hold a newly minted signalToken",
+        );
+      } finally {
+        client.stop();
+        account.close();
+        t.mock.timers.reset();
+      }
+    } finally {
+      tmp.cleanup();
+      harness.close();
+    }
+  });
+
+  it("AccountDevicePairingService immediately marks disconnected self-hosted desktop offline within 2.5m window while preserving legacy device online status", async () => {
+    const harness = await createLocalSignalTestHarness();
+    const tmpA = makeTempData("codexhost-off-a-");
+    const tmpB = makeTempData("codexhost-off-b-");
+    const fetchImpl = createHarnessFetch(harness);
+    const baseCreateWs = createHarnessWebSocketFactory(harness);
+    const openedSockets: SignalWebSocketLike[] = [];
+    const createWs = (url: string, headers: Record<string, string>) => {
+      const sock = baseCreateWs(url, headers);
+      openedSockets.push(sock);
+      return sock;
+    };
+
+    try {
+      const sessA = await createWorkerSession(harness, "Mac A");
+      const sessB = await createWorkerSession(harness, "SelfHosted B");
+      const sessLegacy = await createWorkerSession(harness, "Legacy Host C");
+
+      writeFileSync(
+        tmpA.data.path(ACCOUNT_SESSION_FILENAME),
+        JSON.stringify({ version: 1, refreshToken: sessA.refreshToken, user: sessA.user }),
+        { mode: 0o600 },
+      );
+      writeFileSync(
+        tmpB.data.path(ACCOUNT_SESSION_FILENAME),
+        JSON.stringify({ version: 1, refreshToken: sessB.refreshToken, user: sessB.user }),
+        { mode: 0o600 },
+      );
+
+      // Register a legacy-only desktop via old heartbeat endpoint (never connects to DO signal).
+      const legacyHb = await harness.req("/v1/devices/heartbeat?dir=1", {
+        method: "PUT",
+        headers: { authorization: `Bearer ${sessLegacy.accessToken}` },
+        body: {
+          deviceId: "dev-legacy-c",
+          name: "Legacy Host C",
+          platform: "darwin",
+          appVersion: "0.60.0",
+          shareable: true,
+          reachability: "global",
+        },
+      });
+      assert.equal(legacyHb.status, 200);
+
+      const accountA = new AccountClient({
+        data: tmpA.data,
+        serviceUrl: "https://account.chost.dev",
+        fetchImpl,
+        isRelayTokenNeeded: () => false,
+        now: () => harness.getNow(),
+      });
+      const accountB = new AccountClient({
+        data: tmpB.data,
+        serviceUrl: "https://account.chost.dev",
+        fetchImpl,
+        isRelayTokenNeeded: () => false,
+        now: () => harness.getNow(),
+      });
+
+      const shareB = {
+        origin: "https://relay-b.corp.internal",
+        token: "tok-b",
+        name: "SelfHosted B",
+        relayV2: {
+          relayUrl: "https://relay-b.corp.internal",
+          hostId: "bbbbbbbbbbbbbbbbbbbbbbbbbb",
+          trustDomain: "self-hosted" as const,
+        },
+      };
+
+      const serviceA = new AccountDevicePairingService({
+        accountClient: accountA,
+        localDeviceId: "dev-off-a",
+        getLocalName: () => "Mac A",
+        platform: "darwin",
+        resolveSelfShare: async () => ({ error: "disabled" }),
+        introducePeer: async () => undefined,
+        listPairedPeers: () => [],
+        heartbeatIntervalMs: 0,
+        autoPair: false,
+        enableSignalChannel: true,
+        createSignalWebSocket: createWs,
+        fetchImpl,
+        now: () => harness.getNow(),
+      });
+      const serviceB = new AccountDevicePairingService({
+        accountClient: accountB,
+        localDeviceId: "dev-off-b",
+        getLocalName: () => "SelfHosted B",
+        platform: "darwin",
+        resolveSelfShare: async () => shareB,
+        introducePeer: async () => undefined,
+        listPairedPeers: () => [],
+        heartbeatIntervalMs: 0,
+        autoPair: false,
+        enableSignalChannel: true,
+        createSignalWebSocket: createWs,
+        fetchImpl,
+        now: () => harness.getNow(),
+      });
+
+      try {
+        serviceA.start();
+        serviceB.start();
+        await waitFor(
+          () => openedSockets.length === 2 && openedSockets.every((s) => s.readyState === 1),
+        );
+        await new Promise((r) => setTimeout(r, 80));
+
+        // While connected (T+10s): BOTH signal-managed B and legacy C show online.
+        harness.advanceTime(10_000);
+        const beforeDisconnect = await serviceA.listDevices();
+        assert.equal(
+          beforeDisconnect.devices.find((d) => d.deviceId === "dev-off-b")?.online,
+          true,
+          "connected self-hosted desktop B must be online",
+        );
+        assert.equal(
+          beforeDisconnect.devices.find((d) => d.deviceId === "dev-legacy-c")?.online,
+          true,
+          "legacy desktop C within 2.5m window must be online",
+        );
+
+        // Disconnect self-hosted desktop B at T+30s (well INSIDE legacy 2.5m D1 online window!).
+        harness.advanceTime(20_000);
+        serviceB.stop();
+        await new Promise((r) => setTimeout(r, 40));
+
+        // Immediately at T+35s (NOT waiting 2.5 minutes!):
+        // Signal-managed B MUST be offline immediately; legacy C MUST remain online!
+        harness.advanceTime(5_000);
+        const afterDisconnect = await serviceA.listDevices();
+        assert.equal(
+          afterDisconnect.devices.find((d) => d.deviceId === "dev-off-b")?.online,
+          false,
+          "disconnected self-hosted desktop B must immediately show offline (not wait 2.5m)",
+        );
+        assert.equal(
+          afterDisconnect.devices.find((d) => d.deviceId === "dev-legacy-c")?.online,
+          true,
+          "legacy non-signal desktop C must retain legacy online compatibility",
+        );
+      } finally {
+        serviceA.stop();
+        serviceB.stop();
+        accountA.close();
+        accountB.close();
+      }
+    } finally {
+      tmpA.cleanup();
+      tmpB.cleanup();
+      harness.close();
+    }
+  });
 });

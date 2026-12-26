@@ -197,6 +197,7 @@ function mergeSignalLiveAndDirectoryDevices(liveDevices, directoryRows, knownRol
     seenDeviceIds.add(dev.deviceId);
     merged.push({
       ...dev,
+      signalManaged: true,
       source: "signal_live",
     });
   }
@@ -207,6 +208,9 @@ function mergeSignalLiveAndDirectoryDevices(liveDevices, directoryRows, knownRol
     seenDeviceIds.add(deviceId);
     const remoteAccessEnabled = Boolean(row.shareable);
     const clientRole = inferDirectoryClientRole(deviceId, row.platform, knownRoles);
+    const signalManaged = Boolean(
+      knownRoles && typeof knownRoles === "object" && knownRoles[deviceId],
+    );
     merged.push({
       deviceId,
       name: String(row.name),
@@ -215,6 +219,7 @@ function mergeSignalLiveAndDirectoryDevices(liveDevices, directoryRows, knownRol
       clientRole,
       // Directory rows NEVER overwrite real-time online status.
       signalOnline: false,
+      signalManaged,
       remoteAccessEnabled,
       reachability: remoteAccessEnabled ? (row.reachability ?? "none") : "none",
       transportKinds: [],

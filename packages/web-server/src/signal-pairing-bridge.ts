@@ -60,7 +60,13 @@ export function mergeSignalDevicesWithWorkerDevices(params: {
       shareable: sig.signalOnline ? shareable : Boolean(existing?.shareable || shareable),
       reachability: sig.signalOnline ? reachability : (existing?.reachability ?? reachability),
       shareFingerprint: sig.shareFingerprint ?? existing?.shareFingerprint ?? null,
-      online: sig.signalOnline || Boolean(existing?.online),
+      // For signal-managed devices, DO real-time state is authoritative (immediate offline on disconnect);
+      // for legacy devices that never connected to DO (`signalManaged !== true`), keep legacy online status.
+      online: sig.signalOnline
+        ? true
+        : sig.signalManaged === true
+          ? false
+          : Boolean(existing?.online),
       lastSeenAt: Math.max(
         existing?.lastSeenAt ?? 0,
         sig.lastSeenAt || (sig.signalOnline ? params.nowMs : 0),

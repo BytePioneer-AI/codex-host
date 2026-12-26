@@ -19,6 +19,9 @@ type DisclosurePhase = "closed" | "entering" | "open" | "closing";
 const CLOSE_FALLBACK_MS = 230;
 
 function prefersReducedMotion(): boolean {
+  const shimmerActive = shimmer ?? running;
+  const hasTrailingMeta = hasRenderableContent(trailingMeta);
+
   return (
     typeof window !== "undefined" &&
     typeof window.matchMedia === "function" &&
@@ -37,8 +40,15 @@ export interface DisclosureRowProps {
   open: boolean;
   expandable: boolean;
   onToggle: () => void;
-  /** Animate the complete header while its owning operation is running. */
+  /** Whether the owning operation is running. */
   running?: boolean | undefined;
+  /**
+   * Whether to animate the header with TextShimmer. Decoupled from `running` so
+   * multi-row views can grant shimmer to one active focus row; defaults to `running`.
+   */
+  shimmer?: boolean | undefined;
+  /** Static trailing metadata rendered outside TextShimmer (never swept by shimmer). */
+  trailingMeta?: ReactNode | undefined;
   /** Makes the complete title row the disclosure target. */
   expandOnRowClick?: boolean | undefined;
   /** Replaces the collapsed icon with a chevron while the row is hovered. */
@@ -71,6 +81,8 @@ export const DisclosureRow = memo(function DisclosureRow({
   expandable,
   onToggle,
   running = false,
+  shimmer,
+  trailingMeta,
   expandOnRowClick = false,
   previewChevron = expandable,
   keepContentWhenOpen = false,
@@ -125,6 +137,9 @@ export const DisclosureRow = memo(function DisclosureRow({
           setPhase("open");
         });
       });
+      const shimmerActive = shimmer ?? running;
+      const hasTrailingMeta = hasRenderableContent(trailingMeta);
+
       return () => {
         cancelAnimationFrame(outerFrame);
         cancelAnimationFrame(innerFrame);
@@ -136,6 +151,9 @@ export const DisclosureRow = memo(function DisclosureRow({
         retainedChildrenRef.current = null;
         setPhase("closed");
       }, CLOSE_FALLBACK_MS);
+      const shimmerActive = shimmer ?? running;
+      const hasTrailingMeta = hasRenderableContent(trailingMeta);
+
       return () => {
         clearTimeout(timer);
       };
@@ -183,6 +201,9 @@ export const DisclosureRow = memo(function DisclosureRow({
   const showPanel = phase !== "closed" && hasRenderableContent(panelContent);
   const isClosing = phase === "closing";
 
+  const shimmerActive = shimmer ?? running;
+  const hasTrailingMeta = hasRenderableContent(trailingMeta);
+
   return (
     <div
       className={clsx(css.root, className)}
@@ -213,13 +234,14 @@ export const DisclosureRow = memo(function DisclosureRow({
           <span className={clsx(css.leading, leadingClassName)}>{leading}</span>
         )}
         <TextShimmer
-          active={running}
-          className={contentClassName}
+          active={shimmerActive}
+          className={clsx(css.content, contentClassName)}
           contentClassName={contentLayoutClassName}
         >
           <TextShimmer className={clsx(css.title, titleClassName)}>{title}</TextShimmer>
           {(keepContentWhenOpen || !open) && collapsedContent}
         </TextShimmer>
+        {hasTrailingMeta && <span className={css.trailingMeta}>{trailingMeta}</span>}
       </div>
       {showPanel && (
         <div

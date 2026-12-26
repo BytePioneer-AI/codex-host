@@ -12,12 +12,7 @@ import {
   SlidersHorizontalIcon,
 } from "@hugeicons/core-free-icons";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
-import {
-  IconSparkleRegular,
-  StateDot,
-  TextShimmer,
-  UiIcon,
-} from "@deepseek-ai/dsh-client-ui-primitives";
+import { IconSparkleRegular, StateDot, UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
 import { GitBranchIcon } from "../git/GitIcon.tsx";
 import { SideChatBranchIcon } from "../related-threads/SideChatIcon.tsx";
 import { SubagentAvatar } from "../related-threads/SubagentAvatar.tsx";
@@ -198,7 +193,7 @@ function SubagentsSection({
               ))}
             </span>
             <span className={css.subagentSummary}>
-              {workingText ? <TextShimmer active>{workingText}</TextShimmer> : null}
+              {workingText ? <span>{workingText}</span> : null}
               {workingText && doneText ? <span className={css.subagentDot}>·</span> : null}
               {doneText ? <span>{doneText}</span> : null}
               {!workingText && !doneText ? (

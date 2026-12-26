@@ -14,6 +14,7 @@ import {
   IconChevronRightOutlineRegular,
   TextShimmer,
   Tooltip,
+  useRowRunningFocus,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale, PropsRuntime, TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import type { ChatNode } from "@deepseek-ai/dsh-client-ui-chat/client";
@@ -211,11 +212,7 @@ function renderExpandedRow(
           <MessageBubbleIcon />
         </span>
         <span className={css.subRowLine}>
-          <ShimmerText
-            text={t("group.row.messagedPrefix")}
-            active={row.inProgress}
-            className={css.mutedSegment}
-          />
+          <span className={css.mutedSegment}>{t("group.row.messagedPrefix")}</span>
           {renderAgentName(true)}
           {roleText ? <span className={css.mutedSegment}>{roleText}</span> : null}
           {t("group.row.messagedSuffix") ? (
@@ -264,11 +261,7 @@ function renderExpandedRow(
           <span className={css.subRowLine}>
             {renderAgentName(false)}
             {roleText ? <span className={css.mutedSegment}>{roleText}</span> : null}
-            <ShimmerText
-              text={statusText}
-              active={row.inProgress || row.statusBucket === "active"}
-              className={statusClass}
-            />
+            <span className={statusClass}>{statusText}</span>
             {promptOrMessage ? <OverflowPrompt text={promptOrMessage} /> : null}
           </span>
         </button>
@@ -293,11 +286,7 @@ function renderExpandedRow(
       <span className={css.subRowLine}>
         {renderAgentName(false)}
         {roleText ? <span className={css.mutedSegment}>{roleText}</span> : null}
-        <ShimmerText
-          text={statusText}
-          active={row.inProgress || row.statusBucket === "active"}
-          className={statusClass}
-        />
+        <span className={statusClass}>{statusText}</span>
         {promptOrMessage ? <OverflowPrompt text={promptOrMessage} /> : null}
       </span>
     </div>
@@ -429,7 +418,12 @@ export function SubagentActivityDisclosure({
     store,
   ]);
 
+  const focus = useRowRunningFocus();
+
   if (model.rows.length === 0) return null;
+
+  const headerShimmer = model.hasActive && (focus === null ? true : focus.shimmer);
+  const trailingMeta = headerShimmer ? focus?.trailingMeta : undefined;
 
   const headline = formatSubagentGroupSummary(model.buckets, model.hasActive, locale, {
     named: (status, names) => t(bucketNamedKey(status), { names }),
@@ -458,7 +452,8 @@ export function SubagentActivityDisclosure({
             <IconAgentPresetOutlineRegular size={14} />
           )}
         </span>
-        <ShimmerText text={headline} active={model.hasActive} className={css.summaryText} />
+        <ShimmerText text={headline} active={headerShimmer} className={css.summaryText} />
+        {trailingMeta}
         <span className={css.chevron} aria-hidden="true">
           <IconChevronRightOutlineRegular size={14} />
         </span>

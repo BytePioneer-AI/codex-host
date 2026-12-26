@@ -32,6 +32,7 @@ import {
   StateDot,
   TextShimmer,
   useMarkdownDelegate,
+  useRowRunningFocus,
   UiIcon,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type {
@@ -300,11 +301,14 @@ function ModelRetryItem({
         : t("message.retry.scheduled");
   const seconds = active ? remainingSeconds : scheduledSeconds;
 
+  const focus = useRowRunningFocus();
+  const shimmer = active && (focus === null ? true : focus.shimmer);
+
   return (
     <details className={css.retryRow} data-active={active || undefined}>
       <summary className={css.retrySummary}>
         <span className={css.retryText} role="status">
-          <TextShimmer active={active}>
+          <TextShimmer active={shimmer}>
             {t("message.retry.status", { label, retry: node.retry, maximum, seconds })}
           </TextShimmer>
         </span>

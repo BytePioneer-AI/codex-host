@@ -35,7 +35,12 @@ import type {
   ScopedStandardSourceBinding,
   StandardSourceBinding,
 } from "@deepseek-ai/dsh-client-ui-slots";
-import type { MarkdownLinkResolver } from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  LoadingSurfaceRegistry,
+  LoadingSurfaceRegistryProvider,
+  useLoadingSurfaceIds,
+  type MarkdownLinkResolver,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 import { SessionId } from "@deepseek-ai/dsh-session/types";
 import {
   EMPTY_CHAT_SNAPSHOT,
@@ -96,6 +101,7 @@ import { collectRenderedUiCardIds, RenderedUiCardIdsContext } from "./MessageIte
 import { isCompletedAnswerHost, SelectionActions } from "./SelectionActions.tsx";
 import { SideChatTurnNavigator } from "./SideChatTurnNavigator.tsx";
 import { RunningStatus } from "./RunningStatus.tsx";
+import { ChatRunningFocusProvider, useRunningFocus } from "./running-focus-context.tsx";
 import { buildVirtualRows, type ChatVirtualRow } from "./virtual-rows.ts";
 import { ChatVirtualStateContext, ChatVirtualUiState } from "./virtual-state-context.tsx";
 import css from "./ChatView.module.css";
@@ -752,6 +758,8 @@ function BoundTranscript({
   t,
 }: TranscriptProps & { readonly detached: ConversationBinding }): ReactNode {
   const virtualUiState = useMemo(() => new ChatVirtualUiState(), [readOnlyId]);
+  const loadingSurfaceRegistry = useMemo(() => new LoadingSurfaceRegistry(), [readOnlyId]);
+  const loadingSurfaceIds = useLoadingSurfaceIds(loadingSurfaceRegistry);
   const [sessionStore] = useState(() => createSnapshotStore(makeSessionState(readOnlyId, running)));
   const [turnTimesStore] = useState(() =>
     createSnapshotStore<
@@ -858,6 +866,18 @@ function BoundTranscript({
   );
   const hasOlderButton = Boolean(hasOlder && onLoadOlder);
 
+  const runningFocus = useRunningFocus({
+    running,
+    compacting: false,
+    stale: false,
+    entries,
+    nodeStore: chatSnapshot.nodes,
+    groupedView,
+    stepGrouping: presentationSnapshot.stepGrouping,
+    loadingSurfaceIds,
+  });
+  const showRunningStatus = runningFocus.kind === "fallback";
+
   const rows = useMemo(
     () =>
       buildVirtualRows({
@@ -872,7 +892,7 @@ function BoundTranscript({
         showHandoffDivider: false,
         showEditRecovery: false,
         showRewindError: false,
-        showRunningStatus: running,
+        showRunningStatus,
         showSyncing: false,
         hasTopChrome: false,
         isGroupOpen: (groupKey) => virtualUiState.isGroupOpen(groupKey),
@@ -884,7 +904,7 @@ function BoundTranscript({
       groupedView,
       chatStoreState,
       presentationSnapshot.foldCompletedTurns,
-      running,
+      showRunningStatus,
       virtualUiState,
     ],
   );
@@ -1221,13 +1241,7 @@ function BoundTranscript({
         );
       case "running":
         return (
-          <RunningStatus
-            startTime={runningStartTime}
-            compacting={undefined}
-            stale={false}
-            showDivider={row.showRunningDivider}
-            t={t}
-          />
+          <RunningStatus startTime={runningStartTime} compacting={false} stale={false} t={t} />
         );
       default:
         return null;
@@ -1275,180 +1289,188 @@ function BoundTranscript({
   return (
     <ScopeBindingProvider binding={readOnlyScope}>
       <ChatVirtualStateContext.Provider value={virtualUiState}>
-        <div
-          ref={frameRef}
-          className={css.frame}
-          data-chat-virtualized={virtualized ? "" : undefined}
-        >
-          {virtualized && <ChatFindBar find={readOnlyFind} t={t} />}
-          <div className={css.root}>
+        <LoadingSurfaceRegistryProvider value={loadingSurfaceRegistry}>
+          <ChatRunningFocusProvider focus={runningFocus} startTime={runningStartTime} t={t}>
             <div
-              ref={listRef}
-              className={css.scroll}
-              data-session-preview-scroll={live ? "" : undefined}
+              ref={frameRef}
+              className={css.frame}
+              data-chat-virtualized={virtualized ? "" : undefined}
             >
-              <div ref={columnRef} className={css.column} data-chat-flow="">
-                {virtualized ? (
-                  <>
-                    <div ref={topChromeRef} className={css.topChrome}>
-                      {topBanner}
-                      {olderButton}
-                    </div>
-                    <ChatMarkdown
-                      key={readOnlyId}
-                      openExternalLink={openExternalLink}
-                      openLinkInSidebar={openLinkInSidebar}
-                      hideLocalFileActions={true}
-                      resolveLink={resolveLink}
-                      openFile={openFile}
-                      t={t}
-                    >
-                      <RenderedUiCardIdsContext.Provider value={renderedUiCardIds}>
-                        {beforeSpacerHeight > 0 && (
-                          <div
-                            style={{ height: beforeSpacerHeight, flex: "none" }}
-                            data-virtual-spacer="before"
-                            aria-hidden="true"
-                          />
-                        )}
-                        {virtualItems.map((vItem, idx) => {
-                          const row = rows[vItem.index];
-                          if (row === undefined) return null;
-                          const prevItem = idx > 0 ? virtualItems[idx - 1] : undefined;
-                          const gapHeight =
-                            prevItem === undefined ? 0 : Math.max(0, vItem.start - prevItem.end);
-                          return (
-                            <Fragment key={vItem.key}>
-                              {gapHeight > 0 && (
-                                <div
-                                  style={{ height: gapHeight, flex: "none" }}
-                                  data-virtual-spacer="gap"
-                                  aria-hidden="true"
-                                />
-                              )}
+              {virtualized && <ChatFindBar find={readOnlyFind} t={t} />}
+              <div className={css.root}>
+                <div
+                  ref={listRef}
+                  className={css.scroll}
+                  data-session-preview-scroll={live ? "" : undefined}
+                >
+                  <div ref={columnRef} className={css.column} data-chat-flow="">
+                    {virtualized ? (
+                      <>
+                        <div ref={topChromeRef} className={css.topChrome}>
+                          {topBanner}
+                          {olderButton}
+                        </div>
+                        <ChatMarkdown
+                          key={readOnlyId}
+                          openExternalLink={openExternalLink}
+                          openLinkInSidebar={openLinkInSidebar}
+                          hideLocalFileActions={true}
+                          resolveLink={resolveLink}
+                          openFile={openFile}
+                          t={t}
+                        >
+                          <RenderedUiCardIdsContext.Provider value={renderedUiCardIds}>
+                            {beforeSpacerHeight > 0 && (
                               <div
-                                data-index={vItem.index}
-                                ref={scrollController.virtualizer.measureElement}
-                                className={css.virtualRow}
-                                style={
-                                  row.gapBefore > 0 || (idx === 0 && negativeLeadMargin < 0)
-                                    ? {
-                                        ...(row.gapBefore > 0 ? { paddingTop: row.gapBefore } : {}),
-                                        ...(idx === 0 && negativeLeadMargin < 0
-                                          ? { marginTop: negativeLeadMargin }
-                                          : {}),
-                                      }
-                                    : undefined
-                                }
-                              >
-                                {renderVirtualRowContent(row)}
-                              </div>
-                            </Fragment>
-                          );
-                        })}
-                        <div
-                          style={{ height: afterSpacerHeight, flex: "none" }}
-                          data-virtual-spacer="after"
-                          aria-hidden="true"
-                        />
-                      </RenderedUiCardIdsContext.Provider>
-                    </ChatMarkdown>
-                  </>
-                ) : (
-                  <>
-                    {topBanner}
-                    {olderButton}
-                    {entries.length === 0 && !running ? (
-                      empty
+                                style={{ height: beforeSpacerHeight, flex: "none" }}
+                                data-virtual-spacer="before"
+                                aria-hidden="true"
+                              />
+                            )}
+                            {virtualItems.map((vItem, idx) => {
+                              const row = rows[vItem.index];
+                              if (row === undefined) return null;
+                              const prevItem = idx > 0 ? virtualItems[idx - 1] : undefined;
+                              const gapHeight =
+                                prevItem === undefined
+                                  ? 0
+                                  : Math.max(0, vItem.start - prevItem.end);
+                              return (
+                                <Fragment key={vItem.key}>
+                                  {gapHeight > 0 && (
+                                    <div
+                                      style={{ height: gapHeight, flex: "none" }}
+                                      data-virtual-spacer="gap"
+                                      aria-hidden="true"
+                                    />
+                                  )}
+                                  <div
+                                    data-index={vItem.index}
+                                    ref={scrollController.virtualizer.measureElement}
+                                    className={css.virtualRow}
+                                    style={
+                                      row.gapBefore > 0 || (idx === 0 && negativeLeadMargin < 0)
+                                        ? {
+                                            ...(row.gapBefore > 0
+                                              ? { paddingTop: row.gapBefore }
+                                              : {}),
+                                            ...(idx === 0 && negativeLeadMargin < 0
+                                              ? { marginTop: negativeLeadMargin }
+                                              : {}),
+                                          }
+                                        : undefined
+                                    }
+                                  >
+                                    {renderVirtualRowContent(row)}
+                                  </div>
+                                </Fragment>
+                              );
+                            })}
+                            <div
+                              style={{ height: afterSpacerHeight, flex: "none" }}
+                              data-virtual-spacer="after"
+                              aria-hidden="true"
+                            />
+                          </RenderedUiCardIdsContext.Provider>
+                        </ChatMarkdown>
+                      </>
                     ) : (
-                      <ChatMarkdown
-                        key={readOnlyId}
-                        openExternalLink={openExternalLink}
-                        openLinkInSidebar={openLinkInSidebar}
-                        hideLocalFileActions={true}
-                        resolveLink={resolveLink}
-                        openFile={openFile}
-                        t={t}
-                      >
-                        <RenderedUiCardIdsContext.Provider value={renderedUiCardIds}>
-                          <ChatNodeList
-                            entries={entries}
-                            pendingInputs={EMPTY_PENDING}
-                            lastInputTurn={undefined}
-                            readOnly={true}
-                            nodeStore={chatSnapshot.nodes}
-                            useChatGroup={useChatGroup}
-                            useChatNode={useChatNode}
-                            useChatNodeProcess={useChatNodeProcess}
-                            usePresentation={usePresentation}
-                            useStore={useStore}
-                            actions={actions}
-                            cwd={cwd}
+                      <>
+                        {topBanner}
+                        {olderButton}
+                        {entries.length === 0 && !running ? (
+                          empty
+                        ) : (
+                          <ChatMarkdown
+                            key={readOnlyId}
+                            openExternalLink={openExternalLink}
+                            openLinkInSidebar={openLinkInSidebar}
+                            hideLocalFileActions={true}
+                            resolveLink={resolveLink}
                             openFile={openFile}
-                            openSkill={NOOP_SKILL}
-                            inspectCall={undefined}
-                            forkAt={undefined}
-                            handoffAt={undefined}
-                            bringToMain={bringToMain}
-                            loadTurnDiffs={loadTurnDiffs}
-                            messageEditing={undefined}
-                            messageRewind={undefined}
-                            loadImage={loadImage}
-                            renderMessageImages={renderMessageImages}
-                            fileMentions={EMPTY_MENTIONS}
-                            renderSlot={renderSlot}
+                            t={t}
+                          >
+                            <RenderedUiCardIdsContext.Provider value={renderedUiCardIds}>
+                              <ChatNodeList
+                                entries={entries}
+                                pendingInputs={EMPTY_PENDING}
+                                lastInputTurn={undefined}
+                                readOnly={true}
+                                nodeStore={chatSnapshot.nodes}
+                                useChatGroup={useChatGroup}
+                                useChatNode={useChatNode}
+                                useChatNodeProcess={useChatNodeProcess}
+                                usePresentation={usePresentation}
+                                useStore={useStore}
+                                actions={actions}
+                                cwd={cwd}
+                                openFile={openFile}
+                                openSkill={NOOP_SKILL}
+                                inspectCall={undefined}
+                                forkAt={undefined}
+                                handoffAt={undefined}
+                                bringToMain={bringToMain}
+                                loadTurnDiffs={loadTurnDiffs}
+                                messageEditing={undefined}
+                                messageRewind={undefined}
+                                loadImage={loadImage}
+                                renderMessageImages={renderMessageImages}
+                                fileMentions={EMPTY_MENTIONS}
+                                renderSlot={renderSlot}
+                                t={t}
+                              />
+                            </RenderedUiCardIdsContext.Provider>
+                          </ChatMarkdown>
+                        )}
+                        {showRunningStatus ? (
+                          <RunningStatus
+                            startTime={runningStartTime}
+                            compacting={false}
+                            stale={false}
                             t={t}
                           />
-                        </RenderedUiCardIdsContext.Provider>
-                      </ChatMarkdown>
+                        ) : null}
+                      </>
                     )}
-                    {running ? (
-                      <RunningStatus
-                        startTime={runningStartTime}
-                        compacting={undefined}
-                        stale={false}
-                        t={t}
-                      />
-                    ) : null}
-                  </>
-                )}
+                  </div>
+                </div>
               </div>
+              {onQuoteSelection !== undefined && (
+                <SelectionActions
+                  key={readOnlyId}
+                  labels={{
+                    addToChat: t("selection.addToChat"),
+                    comment: t("selection.comment"),
+                    placeholder: t("selection.commentPlaceholder"),
+                    submit: t("selection.commentSubmit"),
+                    cancel: t("message.edit.cancel"),
+                    unavailable: t("selection.commentUnavailable"),
+                  }}
+                  canAdd={isCompletedAnswerHost}
+                  canComment={isCompletedAnswerHost}
+                  onAdd={(draft, host) =>
+                    isCompletedAnswerHost(host) &&
+                    onQuoteSelection({
+                      text: draft.text,
+                      ...(draft.annotation !== undefined ? { annotation: draft.annotation } : {}),
+                    })
+                  }
+                  container={columnRef}
+                />
+              )}
+              {navigation && navigation.length >= 2 && (
+                <SideChatTurnNavigator
+                  key={turnIds?.[0]}
+                  listRef={listRef}
+                  columnRef={columnRef}
+                  scrollControllerRef={scrollControllerRef}
+                  turns={navigation}
+                  t={t}
+                />
+              )}
             </div>
-          </div>
-          {onQuoteSelection !== undefined && (
-            <SelectionActions
-              key={readOnlyId}
-              labels={{
-                addToChat: t("selection.addToChat"),
-                comment: t("selection.comment"),
-                placeholder: t("selection.commentPlaceholder"),
-                submit: t("selection.commentSubmit"),
-                cancel: t("message.edit.cancel"),
-                unavailable: t("selection.commentUnavailable"),
-              }}
-              canAdd={isCompletedAnswerHost}
-              canComment={isCompletedAnswerHost}
-              onAdd={(draft, host) =>
-                isCompletedAnswerHost(host) &&
-                onQuoteSelection({
-                  text: draft.text,
-                  ...(draft.annotation !== undefined ? { annotation: draft.annotation } : {}),
-                })
-              }
-              container={columnRef}
-            />
-          )}
-          {navigation && navigation.length >= 2 && (
-            <SideChatTurnNavigator
-              key={turnIds?.[0]}
-              listRef={listRef}
-              columnRef={columnRef}
-              scrollControllerRef={scrollControllerRef}
-              turns={navigation}
-              t={t}
-            />
-          )}
-        </div>
+          </ChatRunningFocusProvider>
+        </LoadingSurfaceRegistryProvider>
       </ChatVirtualStateContext.Provider>
     </ScopeBindingProvider>
   );

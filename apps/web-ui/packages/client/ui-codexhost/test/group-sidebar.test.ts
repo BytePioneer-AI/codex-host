@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { GroupRoom } from "@codexhost/shared-contracts";
+import type { WorkspaceSnapshot } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import { SessionId } from "@deepseek-ai/dsh-session/types";
 
 vi.mock("@deepseek-ai/dsh-client-ui-workspace/client", () => ({
@@ -2120,7 +2121,14 @@ describe("GroupStore leader selection queue", () => {
         setRelatedThreadRedirect: () => () => {},
       },
       workspaces: {
-        list: makeStore({ byId: {}, order: [] }),
+        list: makeStore<WorkspaceSnapshot>({
+          items: [],
+          archivedSessionIds: [],
+          pinnedSessionIds: [],
+          state: "idle",
+          phase: "ready",
+          error: null,
+        }),
         archiveSession: async () => {},
       },
       sessions: {

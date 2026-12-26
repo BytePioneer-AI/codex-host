@@ -5,6 +5,7 @@ import type {
   SidebarBrowserSelectPopup,
   SidebarBrowserTakeoverReason,
 } from "@codexhost/shared-contracts/sidebar-browser";
+import type { BrowserElementPicker } from "../picker/types.ts";
 import type { BrowserTarget } from "./url.ts";
 
 /** A loading failure, optionally carrying the underlying browser's diagnostic. */
@@ -78,6 +79,8 @@ export interface BrowserSandboxControl {
 /** Navigation owns page lifetime; mounting and hiding belong to BrowserPresentation. */
 export interface BrowserFrame extends HostObservable<BrowserFrameState> {
   readonly sandbox?: BrowserSandboxControl;
+  /** Optional server-CDP element picker; present only in Web stream mode. */
+  readonly elementPicker?: BrowserElementPicker;
   /** @param target - validated HTTP(S) address; loading failures are published in state. */
   loadUrl(target: BrowserTarget): void;
   /** Move backward when the provider reports an available entry. */

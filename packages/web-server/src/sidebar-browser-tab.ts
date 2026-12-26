@@ -50,6 +50,7 @@ import {
   applySidebarBrowserInput,
   SidebarBrowserSelectPopupManager,
 } from "./sidebar-browser-select.ts";
+import { SidebarBrowserElementPicker } from "./element-picker-cdp.ts";
 import { SidebarDirectFrames, type SidebarDirectFrame } from "./sidebar-browser-direct-frames.ts";
 import type { SidebarDirectSession } from "./sidebar-browser-direct.ts";
 import {
@@ -95,7 +96,7 @@ export {
 const MAX_IN_FLIGHT_FRAMES = 2;
 /** Enough for two typical 2x PNGs; a larger PNG may use the window alone. */
 const MAX_IN_FLIGHT_BYTES = 512 * 1024;
-const NAVIGATION_TIMEOUT_MS = 30_000;
+const NAVIGATION_OPTIONS = { waitUntil: "commit", timeout: 30_000 } as const;
 const TITLE_POLL_MS = 1000;
 const DESKTOP_VIEWPORT_MIN_WIDTH = 768;
 
@@ -183,6 +184,7 @@ export class SidebarBrowserTab {
   private latest: { cast: SidebarBrowserCast; picture: SidebarDirectFrame } | undefined;
   private readonly editables: SidebarBrowserEditables;
   private readonly selectPopups: SidebarBrowserSelectPopupManager;
+  private readonly elementPicker: SidebarBrowserElementPicker<Viewer>;
   private input: Promise<unknown> = Promise.resolve();
   private readonly inputBatcher = new SidebarBrowserInputBatcher<Viewer, Page>();
   private lastMousePosition: { x: number; y: number } | undefined;
@@ -284,6 +286,13 @@ export class SidebarBrowserTab {
         if (viewer.visible || popup === null) this.send(viewer, { type: "select-popup", popup });
       }
     });
+    this.elementPicker = new SidebarBrowserElementPicker(
+      () =>
+        !this.closed && this.cdp !== undefined
+          ? { cdp: this.cdp, viewport: this.viewport }
+          : undefined,
+      (viewer, message) => this.send(viewer, message),
+    );
   }
 
   get hasPage(): boolean {
@@ -515,14 +524,7 @@ export class SidebarBrowserTab {
     this.viewportModeValue = next.viewportMode;
     this.viewportOwner = next.viewportOwner;
     this.viewport = next.viewport;
-    if (next.needsUpdate) {
-      this.needsFrameStabilization = true;
-      this.resetPictureQuality();
-      this.invalidateDocumentState();
-      await this.emulate();
-      this.adapt();
-      await this.updateCasting(true);
-    }
+    if (next.needsUpdate) await this.refreshViewport();
   }
 
   /** Wait at least two animation frames after layout/viewport changes before capturing screenshots. */
@@ -628,6 +630,7 @@ export class SidebarBrowserTab {
       if (primaryClosed) {
         this.primaryViewer = this.pickPrimaryViewer();
       }
+      this.elementPicker.detach(viewer);
       viewer.direct?.dispose();
       this.selectPopups.clearViewer(viewer);
       this.releaseInput(viewer);
@@ -666,6 +669,7 @@ export class SidebarBrowserTab {
     clearInterval(this.titlePoll);
     this.editables.pause();
     this.selectPopups.clear();
+    this.elementPicker.invalidate("closed");
     this.resetPictureQuality();
     this.control.abortAll(new Error("The browser tab was closed."));
     for (const viewer of this.viewers) viewer.socket.close(1001, "closed");
@@ -733,14 +737,6 @@ export class SidebarBrowserTab {
         void this.resizeFromViewer(viewer, message);
         return;
       case "navigate":
-        this.primaryViewer = viewer;
-        this.touchLease();
-        if (this.isDrivingForTakeover() || this.controlMode === "awaiting_user")
-          this.takeover("navigation");
-        this.selectPopups.clear();
-        this.inputBatcher.seal();
-        void this.navigate(message.url);
-        return;
       case "back":
       case "forward":
       case "reload":
@@ -750,10 +746,15 @@ export class SidebarBrowserTab {
           this.takeover("navigation");
         this.selectPopups.clear();
         this.inputBatcher.seal();
-        void this.history(message.type);
+        if (message.type === "navigate") void this.navigate(message.url);
+        else void this.history(message.type);
         return;
       case "select-dismiss":
         this.selectPopups.dismiss(message.id);
+        return;
+      case "picker-inspect":
+      case "picker-cancel":
+        this.elementPicker.handle(viewer, message);
         return;
       default: {
         if (this.isDrivingForTakeover()) {
@@ -885,18 +886,7 @@ export class SidebarBrowserTab {
       this.fail(message(error));
       return;
     }
-    this.editables.invalidate();
-    await this.dialogManagerValue?.clear("navigation");
-    await page
-      .goto(url, { waitUntil: "commit", timeout: NAVIGATION_TIMEOUT_MS })
-      .catch(async (error: unknown) => {
-        if (this.dialogManagerValue?.hasPendingDialog || page.isClosed() || this.page !== page) {
-          await this.dialogManagerValue?.clear("navigation_error");
-        }
-        if (this.page === page)
-          this.publish({ ...this.state, loading: false, error: message(error) });
-      });
-    await this.observe();
+    await this.runNavigation(page, () => page.goto(url, NAVIGATION_OPTIONS));
   }
 
   private async history(command: "back" | "forward" | "reload"): Promise<void> {
@@ -907,16 +897,18 @@ export class SidebarBrowserTab {
     }
     await this.idleLifecycle.resume();
     this.publish({ ...this.state, error: undefined });
+    await this.runNavigation(page, () => {
+      if (command === "back") return page.goBack(NAVIGATION_OPTIONS);
+      if (command === "forward") return page.goForward(NAVIGATION_OPTIONS);
+      return page.reload(NAVIGATION_OPTIONS);
+    });
+  }
+
+  private async runNavigation(page: Page, navigate: () => Promise<unknown>): Promise<void> {
     this.editables.invalidate();
+    this.elementPicker.invalidate("navigation");
     await this.dialogManagerValue?.clear("navigation");
-    const options = { waitUntil: "commit" as const, timeout: NAVIGATION_TIMEOUT_MS };
-    await (
-      command === "back"
-        ? page.goBack(options)
-        : command === "forward"
-          ? page.goForward(options)
-          : page.reload(options)
-    ).catch(async (error: unknown) => {
+    await navigate().catch(async (error: unknown) => {
       if (this.dialogManagerValue?.hasPendingDialog || page.isClosed() || this.page !== page) {
         await this.dialogManagerValue?.clear("navigation_error");
       }
@@ -1013,6 +1005,7 @@ export class SidebarBrowserTab {
           if (this.dialogManagerValue?.hasPendingDialog) {
             void this.dialogManagerValue.clear("navigation_committed");
           }
+          this.elementPicker.invalidate("navigation");
           this.resetPictureQuality();
           void this.updateCasting();
           void this.observe();
@@ -1026,6 +1019,7 @@ export class SidebarBrowserTab {
       });
       bindPage("close", () => {
         if (this.page !== page) return;
+        this.elementPicker.invalidate("closed");
         reset("page_closed");
         this.resetPictureQuality();
         this.control.abortAll(new Error("The page was closed."));
@@ -1131,9 +1125,14 @@ export class SidebarBrowserTab {
     const height = Math.round(viewport.height);
     if (width === this.viewport.width && height === this.viewport.height) return;
     this.viewport = { width, height };
+    await this.refreshViewport();
+  }
+
+  private async refreshViewport(): Promise<void> {
     this.needsFrameStabilization = true;
     this.resetPictureQuality();
     this.invalidateDocumentState();
+    this.elementPicker.invalidate("resize");
     await this.emulate();
     this.adapt();
     await this.updateCasting(true);

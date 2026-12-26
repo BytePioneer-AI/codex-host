@@ -6,6 +6,7 @@ import {
   ArrowShrink01Icon,
   Globe02Icon,
   Key01Icon,
+  SquareDashedMousePointerIcon,
 } from "@hugeicons/core-free-icons";
 import {
   Button,
@@ -41,6 +42,7 @@ import { BrowserSelectOverlay } from "./BrowserSelectOverlay.tsx";
 import { AddressBarSignInChip, BrowserEmptySignInOffer } from "./BrowserSignInChrome.tsx";
 import { CookieImportModal } from "./CookieImportModal.tsx";
 import { extractSiteFromUrl } from "./cookie-import-helpers.ts";
+import { ElementPickerOverlay } from "../picker/ElementPickerOverlay.tsx";
 import css from "./Browser.module.css";
 
 const EMPTY_FRAME = emptyBrowserFrame();
@@ -100,7 +102,11 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
     dismissSelectPopup,
     collabStore,
     toggleFullscreen,
+    getElementPicker,
+    appendElementPick,
+    focusComposer,
     useBrowserState,
+    useElementPickerState,
     useStore,
     useTabInfo,
     sessionId,
@@ -151,6 +157,8 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
   const [cookieRefreshVersion, setCookieRefreshVersion] = useState(0);
   const cookieImportBridge = getSidebarCookieImportBridge();
   const state = useBrowserState(tab.id);
+  const pickerState = useElementPickerState(tab.id);
+  const elementPicker = mountEpoch > 0 ? getElementPicker(tab.id) : undefined;
   const frame = state?.frame ?? EMPTY_FRAME;
   const restoreTarget =
     state === undefined
@@ -208,12 +216,22 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
   const isFullscreen = sidebar.fullscreen;
   const canToggleFullscreen = toggleFullscreen !== undefined && panel.host !== "float";
   const fullscreenLabel = t(isFullscreen ? "fullscreen.exit" : "fullscreen.enter");
+  const pickerSupported = elementPicker !== undefined && frame.portForward === undefined;
+  const pickerActive = pickerSupported && pickerState?.active === true;
+  const pickerDisabled =
+    !pickerSupported ||
+    target === undefined ||
+    restoreTarget !== undefined ||
+    error !== undefined ||
+    frame.loading ||
+    frame.address !== "observed";
   const submit = (event: FormEvent): void => {
     event.preventDefault();
     submitAddress(tab.id, draft);
   };
   const isAgentDriving = frame.agentControl?.mode === "agent_driving";
   const visibleSelectPopup = isAgentDriving ? undefined : frame.selectPopup;
+  const pickerSuspended = isAgentDriving || visibleSelectPopup !== undefined;
   const handleKeyDownCapture = (event: KeyboardEvent<HTMLDivElement>): void => {
     if (event.key === "Escape" && visibleSelectPopup !== undefined) {
       event.preventDefault();
@@ -340,6 +358,32 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
             <IconLinkOutlineRegular />
           </button>
         </div>
+        {pickerSupported && (
+          <Tooltip
+            label={t(pickerActive ? "picker.stop" : "picker.start")}
+            side="bottom"
+            delayMs={500}
+          >
+            <button
+              type="button"
+              className={[css.tool, pickerActive ? css.toolActive : ""].join(" ")}
+              aria-label={t(pickerActive ? "picker.stop" : "picker.start")}
+              aria-pressed={pickerActive}
+              disabled={pickerDisabled || pickerSuspended}
+              data-testid="sidebar-browser-pick-element"
+              onClick={() => {
+                elementPicker.toggle();
+              }}
+            >
+              <UiIcon
+                icon={SquareDashedMousePointerIcon}
+                size={14}
+                strokeWidth={1.7}
+                aria-hidden="true"
+              />
+            </button>
+          </Tooltip>
+        )}
         <button
           type="button"
           className={css.tool}
@@ -515,6 +559,18 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
             onDismiss={(popupId) => {
               dismissSelectPopup(tab.id, popupId);
             }}
+            t={t}
+          />
+        )}
+        {pickerSupported && pickerState !== undefined && (
+          <ElementPickerOverlay
+            picker={elementPicker}
+            state={pickerState}
+            pageUrl={externalUrl}
+            disabled={pickerDisabled}
+            suspended={pickerSuspended}
+            onAppendDraft={appendElementPick}
+            onFocusComposer={focusComposer}
             t={t}
           />
         )}

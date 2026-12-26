@@ -8,6 +8,7 @@ import {
 } from "@codexhost/shared-contracts/sidebar-browser";
 import type { BrowserStreamMetrics } from "../browser/BrowserFrame.ts";
 import type { BrowserPresentation } from "../view/BrowserPresentation.ts";
+import type { ElementPickerStreamGeometry } from "../picker/types.ts";
 import css from "./Remote.module.css";
 import { TouchScroll } from "./TouchScroll.ts";
 
@@ -181,6 +182,7 @@ export class RemotePresentation implements BrowserPresentation {
   private releasedWhileHidden = false;
   private readonly heldKeys = new Set<string>();
   private editables: Extract<SidebarBrowserServerMessage, { type: "editable" }> | undefined;
+  private onHidden: (() => void) | undefined;
 
   /**
    * @param send - forwards viewer state and input to the connection.
@@ -419,6 +421,51 @@ export class RemotePresentation implements BrowserPresentation {
     }
   }
 
+  /** Live screen rect (excluding frame borders) and CSS frame dimensions for mapping picker coordinates. */
+  getStreamGeometry(): ElementPickerStreamGeometry | undefined {
+    const canvas = this.canvas;
+    const picture = this.picture;
+    if (canvas === undefined || picture === undefined) return undefined;
+    const bounds = canvas.getBoundingClientRect();
+    const left = bounds.left + canvas.clientLeft;
+    const top = bounds.top + canvas.clientTop;
+    const width = canvas.clientWidth > 0 ? canvas.clientWidth : bounds.width;
+    const height = canvas.clientHeight > 0 ? canvas.clientHeight : bounds.height;
+    const canvasRect: DOMRect =
+      typeof DOMRect === "function"
+        ? new DOMRect(left, top, width, height)
+        : ({
+            x: left,
+            y: top,
+            left,
+            top,
+            right: left + width,
+            bottom: top + height,
+            width,
+            height,
+            toJSON: () => ({
+              x: left,
+              y: top,
+              left,
+              top,
+              right: left + width,
+              bottom: top + height,
+              width,
+              height,
+            }),
+          } as DOMRect);
+    return {
+      canvasRect,
+      frameWidth: picture.width,
+      frameHeight: picture.height,
+    };
+  }
+
+  /** Register a cleanup hook invoked whenever the streamed canvas becomes hidden or unmounted. */
+  setHiddenListener(listener: (() => void) | undefined): void {
+    this.onHidden = listener;
+  }
+
   /** Forget the canvas and any native iframe; the frame closes the connection. */
   dispose(): void {
     this.nativeIframe = undefined;
@@ -507,6 +554,7 @@ export class RemotePresentation implements BrowserPresentation {
     if (visible) this.releasedWhileHidden = false;
     if (visible === this.visibleValue) return;
     this.visibleValue = visible;
+    if (!visible) this.onHidden?.();
     this.send({ type: "visible", visible, touch: this.touchEnabled });
   }
 

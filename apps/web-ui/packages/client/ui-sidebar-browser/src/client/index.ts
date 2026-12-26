@@ -56,6 +56,7 @@ import type { BrowserPageFactory, BrowserPageOptions } from "./browser/BrowserPa
 import { BROWSER_ID, BROWSER_KIND, browserDefinition } from "./definition.tsx";
 import { loaders as localeLoaders } from "./locales.ts";
 import { createBrowserStore } from "./browser/store.ts";
+import { appendElementPickToComposer, focusSessionComposer } from "./picker/composer-draft.ts";
 
 export type { BrowserBodyProps } from "./view/BrowserBody.tsx";
 export type {
@@ -588,6 +589,13 @@ export function apply(ctx: Context): void {
                         .getSnapshot()
                         .some((tab) => tab.sessionId === sessionId && tab.tabId === tabId),
                     preferences,
+                    {
+                      appendToComposer: (text) =>
+                        appendElementPickToComposer(ctx, String(sessionId), text),
+                      focusComposer: () => {
+                        focusSessionComposer(ctx, String(sessionId));
+                      },
+                    },
                   ),
                   collabStore,
                   toggleFullscreen,

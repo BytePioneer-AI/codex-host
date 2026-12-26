@@ -134,8 +134,12 @@ export function isSuppressedUiCardReceiptNode(
   }
   const { rawTexts, attachments, rest } = contentParts(data.content);
   if (attachments.length > 0 || rest.length > 0) return false;
-  const { uiCardReceipt } = resolveUserBubbleEnvelope(rawTexts);
-  return uiCardReceipt !== null && renderedUiCardIds.has(uiCardReceipt.cardId);
+  const { uiCardReceipts } = resolveUserBubbleEnvelope(rawTexts);
+  return (
+    uiCardReceipts !== null &&
+    uiCardReceipts.length > 0 &&
+    uiCardReceipts.every((receipt) => renderedUiCardIds.has(receipt.cardId))
+  );
 }
 
 function subscribeToNothing(): () => void {
@@ -396,9 +400,12 @@ function UserStyleBubble({
   t: ChatViewSlotProps["t"];
 }): ReactNode {
   const { rawTexts, attachments: contentAttachments, rest } = contentParts(content);
-  const { text, notice, groupContext, scheduleDelivery, uiCardReceipt } =
+  const { text, notice, groupContext, scheduleDelivery, uiCardReceipts } =
     resolveUserBubbleEnvelope(rawTexts);
   const renderedUiCardIds = useContext(RenderedUiCardIdsContext);
+  const visibleUiCardReceipts = uiCardReceipts
+    ? uiCardReceipts.filter((receipt) => !renderedUiCardIds.has(receipt.cardId))
+    : null;
   const { resolveLink } = useMarkdownDelegate();
   const { copyText, editText = text, replies } = userBubbleText(text);
   const attachments = previewAttachments ?? contentAttachments;
@@ -406,19 +413,20 @@ function UserStyleBubble({
   const truncated = (total: number): string => t("json.truncated", { total });
   const showBubble = text !== "" || rest.length > 0;
   const canCollapse =
-    !notice && !groupContext && !scheduleDelivery && !uiCardReceipt && !editor && showBubble;
+    !notice && !groupContext && !scheduleDelivery && !uiCardReceipts && !editor && showBubble;
   const collapse = useUserBubbleCollapse(
     canCollapse,
     `${editText ?? text}\0${String(rest.length)}`,
     bubbleKey,
   );
   if (
-    uiCardReceipt &&
+    uiCardReceipts &&
+    visibleUiCardReceipts !== null &&
+    visibleUiCardReceipts.length === 0 &&
     !editor &&
     attachments.length === 0 &&
     rest.length === 0 &&
-    responseAnnotations.length === 0 &&
-    renderedUiCardIds.has(uiCardReceipt.cardId)
+    responseAnnotations.length === 0
   ) {
     return null;
   }
@@ -516,13 +524,16 @@ function UserStyleBubble({
                   />
                 ))}
               </div>
-            ) : uiCardReceipt ? (
+            ) : uiCardReceipts ? (
               <div
+                className={css.structuredEnvelope}
                 onClick={(event) => {
                   if (event.detail >= 2) clampMultiClickSelection(event.currentTarget);
                 }}
               >
-                <UiCardReceiptNotice receipt={uiCardReceipt} t={t} />
+                {(visibleUiCardReceipts ?? uiCardReceipts).map((receipt) => (
+                  <UiCardReceiptNotice key={receipt.cardId} receipt={receipt} t={t} />
+                ))}
                 {rest.map((block, i) => (
                   <JsonBlock
                     key={i}

@@ -3,6 +3,7 @@ import { groupMemberIdSchema, groupRoomIdSchema, hostThreadIdSchema } from "./id
 export {
   UI_CARD_RECEIPT_HEADER,
   parseUiCardReceiptMessage,
+  parseUiCardReceiptMessages,
   type ParsedUiCardReceiptMessage,
 } from "./ui-card-receipt.js";
 export * from "./ui-card-spec-expr.js";

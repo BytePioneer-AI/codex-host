@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { userBubbleText } from "../src/client/chat/user-bubble-text.ts";
+import { resolveUserBubbleEnvelope, userBubbleText } from "../src/client/chat/user-bubble-text.ts";
 
 const reply = {
   questionItemId: JSON.stringify(["request_user_input_async", "call-demo", 0]),
@@ -45,4 +45,69 @@ it("strips Host delegation footers from copied text and restores carriers for ed
   });
   const quoted = `说明如下：\n\n${footer}\n以上是示例`;
   expect(userBubbleText(quoted)).toEqual({ copyText: quoted });
+});
+
+it("resolves bare and mailbox-wrapped UI card receipts while preserving mixed mailbox messages", () => {
+  const receiptA = [
+    "[codexhost ui-card receipt]",
+    "cardId: card-a",
+    "title: Header layout",
+    "status: submitted",
+    "selectedOptionId: opt-a",
+    "selectedLabel: Option A",
+    "summaryLine: Option A",
+  ].join("\n");
+  const receiptB = [
+    "[codexhost ui-card receipt]",
+    "cardId: card-b",
+    "title: Spacing polish",
+    "status: submitted",
+    "summaryLine: Compact",
+  ].join("\n");
+
+  const bare = resolveUserBubbleEnvelope([receiptA]);
+  expect(bare.uiCardReceipt).toEqual({
+    cardId: "card-a",
+    title: "Header layout",
+    status: "submitted",
+    summary: "Option A",
+  });
+  expect(bare.uiCardReceipts).toHaveLength(1);
+
+  const singleMailbox = resolveUserBubbleEnvelope([
+    [
+      "[codexhost mailbox] Messages sent to you while you were busy, oldest first:",
+      "",
+      "--- From an unidentified sender, sent 2 min ago ---",
+      receiptA,
+    ].join("\n"),
+  ]);
+  expect(singleMailbox.uiCardReceipts).toEqual(bare.uiCardReceipts);
+
+  const multiMailbox = resolveUserBubbleEnvelope([
+    [
+      "[codexhost mailbox] Messages sent to you while you were busy, oldest first:",
+      "",
+      "--- From an unidentified sender, sent 2 min ago ---",
+      receiptA,
+      "",
+      "--- From an unidentified sender, sent 10 s ago ---",
+      receiptB,
+    ].join("\n"),
+  ]);
+  expect(multiMailbox.uiCardReceipts?.map((r) => r.cardId)).toEqual(["card-a", "card-b"]);
+
+  const mixedMailbox = resolveUserBubbleEnvelope([
+    [
+      "[codexhost mailbox] Messages sent to you while you were busy, oldest first:",
+      "",
+      "--- From an unidentified sender, sent 2 min ago ---",
+      receiptA,
+      "",
+      "--- From [Helper](thread://thread-2), sent 5 s ago ---",
+      "Normal follow-up message",
+    ].join("\n"),
+  ]);
+  expect(mixedMailbox.uiCardReceipt).toBeNull();
+  expect(mixedMailbox.uiCardReceipts).toBeNull();
 });

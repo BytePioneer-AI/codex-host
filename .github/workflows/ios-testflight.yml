@@ -8,13 +8,8 @@ on:
       - "scripts/release/ios-testflight.mjs"
       - "tests/release/ios-testflight.test.mjs"
   push:
-    branches:
-      - main
-    paths:
-      - "apps/ios-shell/**"
-      - ".github/workflows/ios-testflight.yml"
-      - "scripts/release/ios-testflight.mjs"
-      - "tests/release/ios-testflight.test.mjs"
+    tags:
+      - "v*"
   schedule:
     - cron: "0 3 * * 1"
   workflow_dispatch:
@@ -74,6 +69,7 @@ jobs:
         id: detect
         env:
           EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF: ${{ github.ref }}
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
@@ -85,7 +81,7 @@ jobs:
           echo "package_version=${PACKAGE_VERSION}" >> "$GITHUB_OUTPUT"
 
           IOS_SOURCE_CHANGED="false"
-          if [ "$EVENT_NAME" = "push" ]; then
+          if [ "$EVENT_NAME" = "push" ] && [[ "$GITHUB_REF" =~ ^refs/tags/v ]] && ! [[ "$GITHUB_REF" =~ ^refs/tags/v[^-]+-test(\.|$) ]]; then
             ZERO_SHA="0000000000000000000000000000000000000000"
             BASE_SHA=""
 
@@ -94,18 +90,18 @@ jobs:
               exit 1
             fi
 
-            # Compare against the last successful push run so queued source updates
-            # superseded by a later docs-only push in the concurrency group are still detected.
-            LAST_SUCCESS_SHA=$(gh api "repos/${REPOSITORY}/actions/workflows/ios-testflight.yml/runs?branch=main&event=push&status=success&per_page=10" \
-              --jq "[.workflow_runs[] | select(.id != ${RUN_ID})][0].head_sha // empty")
+            # Compare against the last successful non-test push run so releases
+            # only upload TestFlight when iOS sources changed since the previous release.
+            LAST_SUCCESS_SHA=$(gh api "repos/${REPOSITORY}/actions/workflows/ios-testflight.yml/runs?event=push&status=success&per_page=20" \
+              --jq "[.workflow_runs[] | select(.id != ${RUN_ID} and ((.head_branch // \"\") | test(\"^v[^-]+-test(\\\\.|$)\") | not))][0].head_sha // empty")
             if [ -n "$LAST_SUCCESS_SHA" ] && [ "$LAST_SUCCESS_SHA" != "$ZERO_SHA" ]; then
               BASE_SHA="$LAST_SUCCESS_SHA"
             elif [ -n "$BEFORE_SHA" ] && [ "$BEFORE_SHA" != "$ZERO_SHA" ]; then
               BASE_SHA="$BEFORE_SHA"
             fi
 
-            CHANGED_FILES=""
             if [ -n "$BASE_SHA" ]; then
+              CHANGED_FILES=""
               COMPARE_JSON=""
               if COMPARE_JSON=$(gh api "repos/${REPOSITORY}/compare/${BASE_SHA}...${HEAD_SHA}" 2>/dev/null); then
                 COMPARE_STATUS=$(printf '%s' "$COMPARE_JSON" | jq -r '.status // empty')
@@ -126,11 +122,12 @@ jobs:
                 fi
                 CHANGED_FILES=$(git diff --name-only "${BASE_SHA}..${HEAD_SHA}")
               fi
-            else
-              CHANGED_FILES=$(git show -m --first-parent --name-only --pretty="" "$HEAD_SHA")
-            fi
 
-            if printf '%s\n' "$CHANGED_FILES" | grep -E '^apps/ios-shell/(App/|Core/|LiveActivityExtension/|Shared/|project\.yml$)' >/dev/null; then
+              if printf '%s\n' "$CHANGED_FILES" | grep -E '^apps/ios-shell/(App/|Core/|LiveActivityExtension/|Shared/|project\.yml$)' >/dev/null; then
+                IOS_SOURCE_CHANGED="true"
+              fi
+            else
+              # No prior successful push run exists in repository history; upload on initial release tag.
               IOS_SOURCE_CHANGED="true"
             fi
           fi
@@ -140,6 +137,7 @@ jobs:
         id: plan
         env:
           EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF: ${{ github.ref }}
           PACKAGE_VERSION: ${{ steps.detect.outputs.package_version }}
           RUN_NUMBER: ${{ github.run_number }}
           IOS_SOURCE_CHANGED: ${{ steps.detect.outputs.ios_source_changed }}

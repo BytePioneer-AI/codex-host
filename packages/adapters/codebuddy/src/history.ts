@@ -464,23 +464,23 @@ function isNativeCompactionSummary(row: Record<string, unknown>): boolean {
 
 /** Follow the current native parent chain, not every branch in the append-only file. */
 export function nativeHistoryRows(contents: string) {
-  return collectNativeHistoryRows(contents, { followCompactionParent: false });
+  return collectNativeHistoryRows(parseRows(contents), { followCompactionParent: false });
 }
 
 /** Display history additionally crosses a cache-expired compaction's logical edge so the
  *  pre-compaction conversation remains readable. Administrative readers keep the physical
  *  chain above so existing derived-session provenance stays valid. Only this read-only
- *  display path tolerates a dangling parent; derivation, provenance checks and rewind
- *  validation keep failing closed on the same input. */
+ *  display path tolerates a dangling parent or parent cycle; derivation, provenance checks
+ *  and rewind validation keep failing closed on the same input. */
 function nativeDisplayHistoryRows(contents: string) {
-  return collectNativeHistoryRows(contents, {
+  return collectNativeHistoryRows(parseRows(contents), {
     followCompactionParent: true,
     tolerateMissingParent: true,
   });
 }
 
 function collectNativeHistoryRows(
-  contents: string,
+  parsedRows: Record<string, unknown>[],
   options: { followCompactionParent?: boolean; tolerateMissingParent?: boolean } = {},
 ) {
   const { followCompactionParent = false, tolerateMissingParent = false } = options;
@@ -488,7 +488,7 @@ function collectNativeHistoryRows(
   const forkAnchors = new Map<number, string>();
   let leaf = "";
   let segment = 0;
-  for (const row of parseRows(contents)) {
+  for (const row of parsedRows) {
     if (row.type === "resend-fork-notice") {
       // The notice records the desired branch, but native load may ignore it.
       // Session opening restores this cursor before allowing a new prompt.
@@ -569,8 +569,15 @@ function collectNativeHistoryRows(
       cursor = resumeAboveGap(cursor);
       continue;
     }
-    if (seen.has(cursor))
-      throw new CodeBuddyError("protocolError", "Native history contains a parent cycle");
+    if (seen.has(cursor)) {
+      // Tolerant display/usage reads recover above the repeated node within the same segment,
+      // just like a missing parent, so a legacy self-parent row never amputates earlier history.
+      // Strict derivation, provenance and rewind reads keep failing closed.
+      if (!tolerateMissingParent)
+        throw new CodeBuddyError("protocolError", "Native history contains a parent cycle");
+      cursor = resumeAboveGap(cursor);
+      continue;
+    }
     seen.add(cursor);
     chain.push(row);
     cursor = text(row.parentId);
@@ -998,54 +1005,112 @@ export function providerUsageRequest(
   }
 }
 
-/** Usage accounting rides the same tolerant display read as `snapshotFromHistory`: opening a
- *  session or continuing a conversation must not fail because the history has a broken parent
- *  link. Strict `nativeHistoryRows()` stays for derivation, provenance and rewind validation. */
-function nativeUsageHistoryRows(contents: string) {
-  return collectNativeHistoryRows(contents, {
-    followCompactionParent: true,
-    tolerateMissingParent: true,
+function roundCredit(value: number): number {
+  return Math.round(100 * value) / 100;
+}
+
+/** Session credits follow the native CLI's `collectRequestCreditsFromHistory` identity: model
+ *  usage dedupes per requestId + messageId (so a `model-usage` mirror never double counts),
+ *  while `credit-usage` rows (team members, generation tools) dedupe per requestId + stageId.
+ *  Like native `selectCreditHistory`, off-tree `model-usage`/`credit-usage` rows attach only when
+ *  their immediate `parentId` is on the active branch. Rows without a numeric credit (for example
+ *  BYOK calls billed by the user's own key) are skipped rather than hiding recorded credits. */
+function historyTotalCredits(
+  parsedRows: Record<string, unknown>[],
+  activeRows: Record<string, unknown>[],
+): number | undefined {
+  const activeIds = new Set(
+    activeRows.map((row) => row.id).filter((id): id is string => typeof id === "string"),
+  );
+  const rows = [
+    ...activeRows,
+    ...parsedRows.filter(
+      (row) =>
+        (row.type === "model-usage" || row.type === "credit-usage") &&
+        typeof row.parentId === "string" &&
+        activeIds.has(row.parentId),
+    ),
+  ];
+  const entries = new Map<string, { requestId: string; credit: number }>();
+  rows.forEach((row, index) => {
+    const data = record(row.providerData);
+    const isCreditUsage = row.type === "credit-usage";
+    const credit = isCreditUsage ? data.credit : record(data.rawUsage).credit;
+    const requestId =
+      data.conversationRequestId ??
+      data.requestId ??
+      // Native rows meter by `messageId` above; rows from older writers or synthetic clients
+      // may carry `rawUsage.credit` without a conversationRequestId. Team `credit-usage` rows
+      // still require a native request ID so unrelated stages never pool together.
+      (isCreditUsage ? undefined : data.messageId);
+    if (
+      typeof requestId !== "string" ||
+      !requestId ||
+      typeof credit !== "number" ||
+      !Number.isFinite(credit) ||
+      credit < 0
+    )
+      return;
+    const unit = isCreditUsage
+      ? `stage:${typeof data.stageId === "string" ? data.stageId : `#${index}`}`
+      : `message:${typeof data.messageId === "string" ? data.messageId : `#${index}`}`;
+    entries.set(`${requestId}\n${unit}`, { requestId, credit });
   });
+  if (!entries.size) return undefined;
+  const perRequest = new Map<string, number>();
+  for (const { requestId, credit } of entries.values())
+    perRequest.set(requestId, roundCredit((perRequest.get(requestId) ?? 0) + credit));
+  return roundCredit([...perRequest.values()].reduce((sum, value) => sum + value, 0));
 }
 
 export function historyUsage(contents: string): HostUsage | null {
+  const parsedRows = parseRows(contents);
+  // Usage accounting rides the same tolerant display read as `snapshotFromHistory`: opening a
+  // session or continuing a conversation must not fail because the history has a broken parent
+  // link or parent cycle. Strict `nativeHistoryRows()` stays for derivation, provenance and rewind.
+  const activeRows = collectNativeHistoryRows(parsedRows, {
+    followCompactionParent: true,
+    tolerateMissingParent: true,
+  });
   const requests = new Map<string, Record<string, unknown>>();
-  for (const row of nativeUsageHistoryRows(contents)) {
+  for (const row of activeRows) {
     const data = record(row.providerData),
       usage = record(data.rawUsage);
     if (Object.keys(usage).length && text(data.messageId))
       requests.set(text(data.messageId), usage);
   }
-  if (!requests.size) return null;
-  // Cache fields as verified in `historyUsageRequests`: cached input is
-  // `prompt_tokens_details.cached_tokens` and writes are `prompt_cache_write_tokens`; the
-  // Anthropic-style `cache_read_input_tokens` stayed zero even for cached DeepSeek requests.
-  const fields = {
-    inputTokens: (usage: Record<string, unknown>) => usage.prompt_tokens,
-    outputTokens: (usage: Record<string, unknown>) => usage.completion_tokens,
-    totalTokens: (usage: Record<string, unknown>) => usage.total_tokens,
-    cachedInputTokens: (usage: Record<string, unknown>) =>
-      record(usage.prompt_tokens_details).cached_tokens,
-    cacheWriteInputTokens: (usage: Record<string, unknown>) => usage.prompt_cache_write_tokens,
-    reasoningOutputTokens: (usage: Record<string, unknown>) => usage.completion_thinking_tokens,
-    totalCredits: (usage: Record<string, unknown>) => usage.credit,
-  } as const;
   const result: HostUsage = {};
-  const latest = [...requests.values()].at(-1);
-  const input = usageCount(latest?.prompt_tokens);
-  const cached = usageCount(record(latest?.prompt_tokens_details).cached_tokens);
-  if (input !== null && input > 0 && cached !== null && cached <= input)
-    result.cacheHitRatePercent = (cached / input) * 100;
-  for (const [host, native] of Object.entries(fields)) {
-    const values = [...requests.values()].map((usage) => native(usage));
-    if (
-      values.every(
-        (value): value is number =>
-          typeof value === "number" && Number.isFinite(value) && value >= 0,
-      )
-    ) {
-      result[host as keyof typeof fields] = values.reduce((sum, value) => sum + value, 0);
+  if (requests.size) {
+    // Cache fields as verified in `historyUsageRequests`: cached input is
+    // `prompt_tokens_details.cached_tokens` and writes are `prompt_cache_write_tokens`; the
+    // Anthropic-style `cache_read_input_tokens` stayed zero even for cached DeepSeek requests.
+    const fields = {
+      inputTokens: (usage: Record<string, unknown>) => usage.prompt_tokens,
+      outputTokens: (usage: Record<string, unknown>) => usage.completion_tokens,
+      totalTokens: (usage: Record<string, unknown>) => usage.total_tokens,
+      cachedInputTokens: (usage: Record<string, unknown>) =>
+        record(usage.prompt_tokens_details).cached_tokens,
+      cacheWriteInputTokens: (usage: Record<string, unknown>) => usage.prompt_cache_write_tokens,
+      reasoningOutputTokens: (usage: Record<string, unknown>) => usage.completion_thinking_tokens,
+    } as const;
+    const latest = [...requests.values()].at(-1);
+    const input = usageCount(latest?.prompt_tokens);
+    const cached = usageCount(record(latest?.prompt_tokens_details).cached_tokens);
+    if (input !== null && input > 0 && cached !== null && cached <= input)
+      result.cacheHitRatePercent = (cached / input) * 100;
+    for (const [host, native] of Object.entries(fields)) {
+      const values = [...requests.values()].map((usage) => native(usage));
+      if (
+        values.every(
+          (value): value is number =>
+            typeof value === "number" && Number.isFinite(value) && value >= 0,
+        )
+      ) {
+        result[host as keyof typeof fields] = values.reduce((sum, value) => sum + value, 0);
+      }
     }
   }
+  const totalCredits = historyTotalCredits(parsedRows, activeRows);
+  if (totalCredits !== undefined) result.totalCredits = totalCredits;
   return Object.keys(result).length ? result : null;
 }

@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import clsx from "clsx";
 import { IconChevronRightOutlineRegular } from "./icons/index.tsx";
@@ -22,6 +22,8 @@ const SUBMENU_ITEM_SLIDE_SELECTOR =
   'button[role="menuitem"][data-menu-submenu-item], button[role="menuitemcheckbox"][data-menu-submenu-item], button[role="menuitemradio"][data-menu-submenu-item]';
 const ENABLED_SUBMENU_ITEM_SELECTOR =
   'button[role="menuitem"]:not(:disabled), button[role="menuitemcheckbox"]:not(:disabled), button[role="menuitemradio"]:not(:disabled)';
+/** Selector matching no row, for the highlight container rendered outside a card. */
+const SUBMENU_INLINE_ONLY_SELECTOR = "[data-menu-submenu-inline-only]";
 
 /** Viewport placement for one submenu card, in offsets relative to its parent row wrapper. */
 export interface SubmenuPlacement {
@@ -155,7 +157,7 @@ export function MenuSubmenu({
 
   // Count rendered rows before paint; a slot entry that flips from null to a
   // row (or back) re-runs the same decision through the MutationObserver. The
-  // rows container changes between the collapsed/measuring wrapper and the card.
+  // rows container keeps one tree position across modes so rows stay mounted.
   useLayoutEffect(() => {
     const rows = rowsRef.current;
     if (rows === null) return;
@@ -175,13 +177,6 @@ export function MenuSubmenu({
     onVisibilityChangeRef.current?.(visible);
   }, [visible]);
 
-  // Primary card scroll clip would crop the side card, so its presence lifts it.
-  const registerComponentSubmenu = context?.registerComponentSubmenu;
-  useEffect(() => {
-    if (mode !== "submenu" || registerComponentSubmenu === undefined) return;
-    return registerComponentSubmenu();
-  }, [mode, registerComponentSubmenu]);
-
   // Keyboard entry (ArrowRight on the parent row): focus the first enabled row
   // once the card is open, visible, and placed (placement resolves after the
   // first open commit, so wait for it before focusing).
@@ -193,7 +188,9 @@ export function MenuSubmenu({
     cardRef.current?.querySelector<HTMLButtonElement>(ENABLED_SUBMENU_ITEM_SELECTOR)?.focus();
   }, [open, phoneView, mode, id, placement]);
 
-  // Viewport collision resolution before paint while the card is mounted.
+  // Viewport collision resolution before paint while the card is mounted. The
+  // desktop card is fixed-positioned, so it tracks its parent row across
+  // scrolls of the list viewport and any ancestor scroller (capture phase).
   useLayoutEffect(() => {
     if (!showCard || phoneView) {
       setPlacement((current) => (current === null ? current : null));
@@ -210,18 +207,36 @@ export function MenuSubmenu({
         viewport: { width: window.innerWidth, height: window.innerHeight },
         topInset: overlayTopMargin(VIEWPORT_MARGIN),
       });
+      const fixed: SubmenuPlacement = {
+        side: next.side,
+        left: parentRect.left + next.left,
+        top: parentRect.top + next.top,
+      };
       setPlacement((current) =>
         current !== null &&
-        current.side === next.side &&
-        current.left === next.left &&
-        current.top === next.top
+        current.side === fixed.side &&
+        current.left === fixed.left &&
+        current.top === fixed.top
           ? current
-          : next,
+          : fixed,
       );
+    };
+    let frame: number | null = null;
+    const schedule = (): void => {
+      if (frame !== null) return;
+      frame = window.requestAnimationFrame(() => {
+        frame = null;
+        measure();
+      });
     };
     measure();
     window.addEventListener("resize", measure);
-    return () => window.removeEventListener("resize", measure);
+    window.addEventListener("scroll", schedule, true);
+    return () => {
+      window.removeEventListener("resize", measure);
+      window.removeEventListener("scroll", schedule, true);
+      if (frame !== null) window.cancelAnimationFrame(frame);
+    };
   }, [showCard, phoneView]);
 
   const { arm: armClose, cancel: cancelClose } = usePointerGrace(() => {
@@ -236,130 +251,135 @@ export function MenuSubmenu({
     if (current.openSubmenuId !== id) current.setOpenSubmenuId(id);
   };
 
-  if (mode === "hidden") {
-    return (
-      <div className={css.itemWrap} style={{ display: "contents" }}>
-        <div key="rows" ref={rowsRef} style={{ display: "none" }}>
-          {children}
-        </div>
-      </div>
-    );
-  }
-
-  if (mode === "single" || inline) {
-    return (
-      <div className={css.itemWrap} style={{ display: "contents" }}>
-        {separatorBefore && <div key="sep" className={css.separator} role="separator" />}
-        <div key="rows" ref={rowsRef} style={{ display: "contents" }}>
-          {children}
-        </div>
-      </div>
-    );
-  }
-
   const compact = context?.compact ?? false;
   const dense = context?.dense ?? false;
-  const cardStyle: CSSProperties | undefined = phoneView
-    ? showCard
-      ? undefined
-      : { display: "none", visibility: "hidden" }
-    : showCard && placement !== null
-      ? {
-          // Clear the old data-submenu upward rule's bottom so inline top is the only constraint.
-          bottom: "auto",
-          left: placement.left,
-          top: placement.top,
-        }
-      : {
-          bottom: "auto",
-          display: showCard ? undefined : "none",
-          visibility: "hidden",
-          left: 0,
-          top: -SUBMENU_EDGE_OFFSET,
-        };
+  // The rows subtree keeps one tree position across all modes so stateful rows
+  // stay mounted when a slot entry appearing or disappearing flips the mode.
+  const inCard = mode === "submenu" && !inline;
+  const cardStyle: CSSProperties | undefined = !inCard
+    ? undefined
+    : phoneView
+      ? showCard
+        ? undefined
+        : { display: "none", visibility: "hidden" }
+      : showCard && placement !== null
+        ? {
+            position: "fixed",
+            // Clear the old data-submenu upward rule's bottom so inline top is the only constraint.
+            bottom: "auto",
+            left: placement.left,
+            top: placement.top,
+          }
+        : {
+            position: "fixed",
+            bottom: "auto",
+            display: showCard ? undefined : "none",
+            visibility: "hidden",
+            left: 0,
+            top: -SUBMENU_EDGE_OFFSET,
+          };
 
   return (
     <div
       ref={itemWrapRef}
       className={css.itemWrap}
-      data-menu-submenu-id={id}
+      style={inCard ? undefined : { display: "contents" }}
+      data-menu-submenu-id={inCard ? id : undefined}
       onMouseEnter={
-        phoneView
-          ? undefined
-          : () => {
+        inCard && !phoneView
+          ? () => {
               openSubmenu();
             }
+          : undefined
       }
       onMouseLeave={
-        !phoneView && open
+        inCard && !phoneView && open
           ? () => {
               armClose();
             }
           : undefined
       }
     >
-      {separatorBefore && <div className={css.separator} role="separator" />}
-      <button
-        type="button"
-        role="menuitem"
-        className={css.item}
-        aria-haspopup="menu"
-        aria-expanded={open}
-        onFocus={
-          phoneView
-            ? undefined
-            : () => {
-                const current = contextRef.current;
-                if (current?.suppressSubmenuFocusRef.current === id) {
-                  current.suppressSubmenuFocusRef.current = null;
-                  return;
+      {visible && separatorBefore && <div key="sep" className={css.separator} role="separator" />}
+      {inCard && (
+        <button
+          key="button"
+          type="button"
+          role="menuitem"
+          className={css.item}
+          aria-haspopup="menu"
+          aria-expanded={open}
+          onFocus={
+            phoneView
+              ? undefined
+              : () => {
+                  const current = contextRef.current;
+                  if (current?.suppressSubmenuFocusRef.current === id) {
+                    current.suppressSubmenuFocusRef.current = null;
+                    return;
+                  }
+                  // Pointer focus (a click) toggles on click instead of opening first.
+                  if (!pointerModality()) openSubmenu();
                 }
-                // Pointer focus (a click) toggles on click instead of opening first.
-                if (!pointerModality()) openSubmenu();
-              }
-        }
-        onClick={() => {
-          const current = contextRef.current;
-          if (current === null) return;
-          cancelClose();
-          current.setOpenSubmenuId(current.openSubmenuId === id ? null : id);
-        }}
-      >
-        {icon !== undefined && <span className={css.itemIcon}>{icon}</span>}
-        <span className={css.itemLabel}>{label}</span>
-        <IconChevronRightOutlineRegular
-          className={clsx(css.submenuChevron, open && css.submenuChevronOpen)}
-          aria-hidden="true"
-        />
-      </button>
-      {/* The card stays mounted while closed so stateful slot rows keep their instance. */}
+          }
+          onClick={() => {
+            const current = contextRef.current;
+            if (current === null) return;
+            cancelClose();
+            current.setOpenSubmenuId(phoneView && current.openSubmenuId === id ? null : id);
+          }}
+        >
+          {icon !== undefined && <span className={css.itemIcon}>{icon}</span>}
+          <span className={css.itemLabel}>{label}</span>
+          <IconChevronRightOutlineRegular
+            className={clsx(css.submenuChevron, open && css.submenuChevronOpen)}
+            aria-hidden="true"
+          />
+        </button>
+      )}
+      {/* The surface stays mounted across modes and while closed so stateful slot rows keep their instance. */}
       <MenuSurface
+        key="surface"
         ref={cardRef}
-        compact={compact}
-        animateSide={phoneView ? undefined : placement?.side === "left" ? "left" : "right"}
-        animateAlign={phoneView ? undefined : "start"}
-        leaving={phoneView ? false : leaving}
-        className={clsx(css.submenu, dense && css.denseList, compact && css.compactList)}
-        data-menu-submenu-card=""
-        data-menu-submenu-component=""
-        data-menu-submenu-collapsed={showCard ? undefined : ""}
-        data-side={placement?.side}
-        role="menu"
-        aria-hidden={showCard ? undefined : true}
+        compact={inCard && compact}
+        material={inCard ? "translucent" : "solid"}
+        animateSide={
+          inCard
+            ? phoneView
+              ? undefined
+              : placement?.side === "left"
+                ? "left"
+                : "right"
+            : undefined
+        }
+        animateAlign={inCard && !phoneView ? "start" : undefined}
+        leaving={inCard && !phoneView ? leaving : false}
+        className={
+          inCard
+            ? clsx(css.submenu, dense && css.denseList, compact && css.compactList)
+            : css.submenuInline
+        }
+        data-menu-submenu-card={inCard ? "" : undefined}
+        data-menu-submenu-component={inCard ? "" : undefined}
+        data-menu-submenu-collapsed={inCard ? (showCard ? undefined : "") : undefined}
+        data-side={inCard ? placement?.side : undefined}
+        role={inCard ? "menu" : undefined}
+        aria-hidden={inCard ? (showCard ? undefined : true) : undefined}
         style={cardStyle}
-        onPointerOver={(event) => event.stopPropagation()}
-        onPointerMove={(event) => event.stopPropagation()}
-        onMouseEnter={cancelClose}
+        onPointerOver={inCard ? (event) => event.stopPropagation() : undefined}
+        onPointerMove={inCard ? (event) => event.stopPropagation() : undefined}
+        onMouseEnter={inCard ? cancelClose : undefined}
       >
         <SlidingListHighlight
-          className={css.submenuRows}
+          className={inCard ? css.submenuRows : undefined}
+          style={inCard ? undefined : { display: "contents" }}
           role="presentation"
-          itemSelector={SUBMENU_ITEM_SLIDE_SELECTOR}
+          itemSelector={inCard ? SUBMENU_ITEM_SLIDE_SELECTOR : SUBMENU_INLINE_ONLY_SELECTOR}
           indicatorClassName={css.slideIndicator}
-          disabled={phoneView || leaving}
+          disabled={inCard ? phoneView || leaving : false}
         >
-          <MenuSubmenuItemContext.Provider value={true}>
-            <div ref={rowsRef} style={{ display: "contents" }}>
+          <MenuSubmenuItemContext.Provider value={inCard}>
+            <div ref={rowsRef} style={{ display: mode === "hidden" ? "none" : "contents" }}>
               {children}
             </div>
           </MenuSubmenuItemContext.Provider>

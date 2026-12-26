@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { CSSProperties, ReactNode, SyntheticEvent } from "react";
 import { createPortal } from "react-dom";
 import { usePortalContainer } from "./PortalContainer.tsx";
@@ -486,13 +486,6 @@ export function Menu({
     target.focus();
     if (suppressSubmenuFocusRef.current === submenuId) suppressSubmenuFocusRef.current = null;
   };
-  const [componentSubmenuCount, setComponentSubmenuCount] = useState(0);
-  const registerComponentSubmenu = useCallback(() => {
-    setComponentSubmenuCount((count) => count + 1);
-    return () => {
-      setComponentSubmenuCount((count) => Math.max(0, count - 1));
-    };
-  }, []);
   const [fixedPlacement, setFixedPlacement] = useState<{
     style: CSSProperties;
     side: "bottom" | "top" | "right";
@@ -921,17 +914,17 @@ export function Menu({
     if (!open) cancelClose();
   }, [open, cancelClose]);
 
-  // The submenu card is absolutely positioned outside the list box; the
-  // scroll clip would crop it, so only submenu-free menus get the height cap.
-  const scrollable =
-    componentSubmenuCount === 0 &&
-    !items.some(
-      (entry) =>
-        !isSeparator(entry) &&
-        !isLabel(entry) &&
-        entry.submenu !== undefined &&
-        entry.submenu.length > 0,
-    );
+  // Data-driven submenu cards are absolutely positioned outside the list box;
+  // the scroll clip would crop them, so only menus without data submenus leave
+  // the height cap off. Component submenu cards are fixed-positioned and do
+  // not need this exception.
+  const scrollable = !items.some(
+    (entry) =>
+      !isSeparator(entry) &&
+      !isLabel(entry) &&
+      entry.submenu !== undefined &&
+      entry.submenu.length > 0,
+  );
 
   const renderEntry = (entry: MenuEntry) => {
     if (isSeparator(entry)) {
@@ -1078,7 +1071,6 @@ export function Menu({
     dense,
     focusRequestRef,
     suppressSubmenuFocusRef,
-    registerComponentSubmenu,
     onAfterSelect: refocusAfterSelection,
   };
 

@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Menu, MenuItemButton } from "../src/Menu.tsx";
 import { MenuSubmenu, resolveSubmenuPlacement } from "../src/MenuSubmenu.tsx";
 import { PhoneSidebarProvider } from "../src/PhoneSidebarView.tsx";
+import css from "../src/Menu.module.css";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -62,6 +63,20 @@ describe("MenuSubmenu", () => {
   };
 
   const cardElement = () => host.querySelector<HTMLElement>("[data-menu-submenu-card]");
+
+  const primaryList = () =>
+    Array.from(host.querySelectorAll<HTMLElement>('[role="menu"]')).find(
+      (element) => !element.hasAttribute("data-menu-submenu-card"),
+    );
+
+  const flushFrame = () =>
+    new Promise<void>((resolve) => {
+      if (typeof window.requestAnimationFrame === "function") {
+        window.requestAnimationFrame(() => resolve());
+      } else {
+        setTimeout(resolve, 0);
+      }
+    });
 
   const renderItemsMenu = async (items: unknown[], onClose = vi.fn()) => {
     await act(async () => {
@@ -449,12 +464,18 @@ describe("MenuSubmenu", () => {
       expect(captures).toBe(initialCaptures);
 
       await act(async () => {
-        parent.click();
+        statefulButton()?.focus();
+      });
+      await act(async () => {
+        document.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+        );
       });
       await act(async () => {
         vi.advanceTimersByTime(130);
       });
       expect(cardHidden()).toBe(true);
+      expect(parent.getAttribute("aria-expanded")).toBe("false");
       await act(async () => {
         parent.click();
       });
@@ -656,6 +677,209 @@ describe("MenuSubmenu", () => {
     expect(document.activeElement).toBe(parent);
     expect(parent.getAttribute("aria-expanded")).toBe("true");
     expect(cardHidden()).toBe(false);
+  });
+
+  it("keeps the primary list scrollable with component submenu groups, but not data submenus", async () => {
+    await renderMenu(
+      createElement(
+        "div",
+        null,
+        createElement(
+          MenuSubmenu,
+          { label: "Inline", inline: true },
+          createElement(Row, { key: "a" }, "Inline A"),
+          createElement(Row, { key: "b" }, "Inline B"),
+        ),
+        createElement(
+          MenuSubmenu,
+          { label: "Group" },
+          createElement(Row, { key: "c" }, "First"),
+          createElement(Row, { key: "d" }, "Second"),
+        ),
+      ),
+    );
+    const list = primaryList();
+    expect(list).toBeDefined();
+    expect(list?.classList.contains(css.scrollable)).toBe(true);
+
+    await act(async () => {
+      root.unmount();
+    });
+    root = createRoot(host);
+    await renderItemsMenu([
+      { id: "plain", label: "Plain" },
+      { id: "more", label: "More", submenu: [{ id: "sub-a", label: "Sub A" }] },
+    ]);
+    expect(primaryList()?.classList.contains(css.scrollable)).toBe(false);
+  });
+
+  it("places the desktop submenu card with fixed viewport coordinates and follows list scroll", async () => {
+    await renderMenu(
+      createElement(
+        MenuSubmenu,
+        { label: "Open with" },
+        createElement(Row, { key: "a" }, "First"),
+        createElement(Row, { key: "b" }, "Second"),
+      ),
+    );
+    const wrapper = host.querySelector<HTMLElement>("[data-menu-submenu-id]")!;
+    const card = cardElement()!;
+    let parentRect = {
+      left: 100,
+      top: 200,
+      right: 300,
+      bottom: 234,
+      width: 200,
+      height: 34,
+    };
+    vi.spyOn(wrapper, "getBoundingClientRect").mockImplementation(
+      () => parentRect as unknown as DOMRect,
+    );
+    Object.defineProperty(card, "offsetWidth", { configurable: true, value: 200 });
+    Object.defineProperty(card, "offsetHeight", { configurable: true, value: 100 });
+    expect(card.style.position).toBe("fixed");
+
+    const parent = wrapper.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')!;
+    await act(async () => {
+      parent.click();
+    });
+    expect(cardHidden()).toBe(false);
+    expect(card.style.position).toBe("fixed");
+    // parent (100, 200) + resolveSubmenuPlacement offset (210, -4).
+    expect(card.style.left).toBe("310px");
+    expect(card.style.top).toBe("196px");
+
+    parentRect = { ...parentRect, left: 50, top: 100, right: 250, bottom: 134 };
+    const viewport = primaryList()?.querySelector<HTMLElement>('[role="presentation"]');
+    await act(async () => {
+      viewport?.dispatchEvent(new Event("scroll"));
+      await flushFrame();
+    });
+    expect(card.style.left).toBe("260px");
+    expect(card.style.top).toBe("96px");
+
+    // A window-level scroll (e.g. an ancestor scroller) is tracked too.
+    parentRect = { ...parentRect, left: 50, top: 120, right: 250, bottom: 154 };
+    await act(async () => {
+      window.dispatchEvent(new Event("scroll"));
+      await flushFrame();
+    });
+    expect(card.style.top).toBe("116px");
+  });
+
+  it("keeps stateful rows mounted when the group switches between one and several visible rows", async () => {
+    let setOtherVisible: (visible: boolean) => void = () => {};
+    let mounts = 0;
+    function StatefulRow() {
+      const [captured] = useState(() => {
+        mounts += 1;
+        return `draft-${mounts}`;
+      });
+      const [failed, setFailed] = useState(false);
+      return createElement(
+        MenuItemButton,
+        { onSelect: () => setFailed(true) },
+        `${captured}:${failed ? "failed" : "idle"}`,
+      );
+    }
+    function Host() {
+      const [otherVisible, setVisible] = useState(true);
+      setOtherVisible = setVisible;
+      return createElement(
+        MenuSubmenu,
+        { label: "Copy" },
+        createElement(StatefulRow, { key: "stateful" }),
+        otherVisible ? createElement(Row, { key: "other" }, "Other") : null,
+      );
+    }
+    await renderMenu(createElement(Host));
+    const initialMounts = mounts;
+    const parent = host.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')!;
+    await act(async () => {
+      parent.click();
+    });
+    const statefulButton = () =>
+      Array.from(host.querySelectorAll<HTMLButtonElement>("button[role='menuitem']")).find(
+        (button) => button.textContent?.startsWith("draft-"),
+      );
+    await act(async () => {
+      statefulButton()?.click();
+    });
+    expect(statefulButton()?.textContent).toBe(`draft-${initialMounts}:failed`);
+
+    // 2 visible rows -> 1 visible row: the group flattens into a top-level row.
+    await act(async () => {
+      setOtherVisible(false);
+    });
+    expect(host.querySelector('button[aria-haspopup="menu"]')).toBeNull();
+    expect(statefulButton()?.closest("[data-menu-submenu-card]")).toBeNull();
+    expect(statefulButton()?.textContent).toBe(`draft-${initialMounts}:failed`);
+    expect(mounts).toBe(initialMounts);
+    await act(async () => {
+      statefulButton()?.focus();
+    });
+    expect(document.activeElement).toBe(statefulButton());
+
+    // Back to 2 visible rows: the card returns with the same row instance.
+    await act(async () => {
+      setOtherVisible(true);
+    });
+    expect(host.querySelector('button[aria-haspopup="menu"]')).not.toBeNull();
+    expect(
+      host.querySelector("[data-menu-submenu-card] button[role='menuitem']")?.textContent,
+    ).toBe(`draft-${initialMounts}:failed`);
+    expect(mounts).toBe(initialMounts);
+  });
+
+  it("keeps the desktop submenu open when its parent row is clicked", async () => {
+    const onClose = await renderMenu(
+      createElement(
+        MenuSubmenu,
+        { label: "Open with" },
+        createElement(Row, { key: "a" }, "First"),
+        createElement(Row, { key: "b" }, "Second"),
+      ),
+    );
+    const parent = host.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')!;
+    // Closed -> click opens.
+    await act(async () => {
+      parent.click();
+    });
+    expect(parent.getAttribute("aria-expanded")).toBe("true");
+    expect(cardHidden()).toBe(false);
+
+    // Hover opens; clicking the same parent row keeps it open.
+    await act(async () => {
+      parent.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    });
+    expect(parent.getAttribute("aria-expanded")).toBe("true");
+    await act(async () => {
+      parent.click();
+    });
+    expect(parent.getAttribute("aria-expanded")).toBe("true");
+    expect(cardHidden()).toBe(false);
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Escape closes the submenu; keyboard focus opens it, and activation keeps it open.
+    await act(async () => {
+      document.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+      );
+    });
+    expect(parent.getAttribute("aria-expanded")).toBe("false");
+    await act(async () => {
+      parent.blur();
+    });
+    await act(async () => {
+      parent.focus();
+    });
+    expect(parent.getAttribute("aria-expanded")).toBe("true");
+    await act(async () => {
+      parent.click();
+    });
+    expect(parent.getAttribute("aria-expanded")).toBe("true");
+    expect(cardHidden()).toBe(false);
+    expect(onClose).not.toHaveBeenCalled();
   });
 });
 

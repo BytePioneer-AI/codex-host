@@ -90,9 +90,9 @@
 /* Viewport fit: the card stops 12px short of the viewport's top/bottom edges
  * (the portal MARGIN in Menu.tsx; the top side widens to the frame's published
  * overlay inset) and taller content scrolls inside
- * .viewport, so a pinned .footer stays visible. Menus with submenu rows skip
- * this class — the overflow clip would crop the side card, so they rely on
- * staying short. */
+ * .viewport, so a pinned .footer stays visible. Menus with data-driven submenu
+ * rows skip this class — their absolute side card would be cropped by the
+ * overflow clip; component submenu cards are fixed-positioned and unaffected. */
 .scrollable {
   max-height: calc(100vh - 12px - max(12px, var(--dsh-frame-overlay-top, 12px)));
 }
@@ -405,6 +405,16 @@
 .list[data-side="top"] .submenu {
   top: auto;
   bottom: -4px;
+}
+
+/* Outside a card (hidden, single-row, and inline groups) the submenu surface
+ * only groups its rows in the tree and takes no box or paint. */
+.submenuInline {
+  display: contents;
+}
+
+.submenuInline > [aria-hidden="true"] {
+  display: none;
 }
 
 .submenu::before {

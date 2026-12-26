@@ -11,7 +11,7 @@ import type { Context as ClientContext } from "@deepseek-ai/cordis";
 // Type-only: pulls the ctx.remote merge and its fixed Host facts.
 import type {} from "@deepseek-ai/dsh-api-remotes/client";
 import type { ConnectionHandle } from "@deepseek-ai/dsh-client-connection/client";
-import { resolveSlotLabel } from "@deepseek-ai/dsh-client-ui-slots";
+import { resolveSlotKeywords, resolveSlotLabel } from "@deepseek-ai/dsh-client-ui-slots";
 import { closeTopModal } from "@deepseek-ai/dsh-client-ui-primitives";
 // Type-only: the settings slot declarations plus the ctx.configForms Context
 // merge. Cross-plugin collaboration goes through the service, never a value
@@ -42,6 +42,7 @@ import { DeveloperToolsRow, type DeveloperToolsRowInjected } from "./DeveloperTo
 import { SettingsDocumentAction } from "./SettingsDocumentAction.tsx";
 import type { SettingsDocumentActionInjected } from "./SettingsDocumentAction.tsx";
 import { SettingsDocumentStore } from "./settings-document-store.ts";
+import { APPEARANCE_SECTION_KEYWORDS, GENERAL_SECTION_KEYWORDS } from "./settings-search.ts";
 import { type SettingsKey, loaders as localeLoaders } from "./locales.ts";
 
 export type { CloseLabelProps, HeaderContentProps, TriggerContentProps } from "./chrome.tsx";
@@ -188,6 +189,7 @@ export function apply(ctx: ClientContext): void {
                 group: e.options.group,
                 icon: e.options.icon,
                 badge: e.options.badge,
+                keywords: resolveSlotKeywords(e.options.keywords),
               }))
               .sort((a, b) => a.order - b.order);
           }
@@ -354,6 +356,7 @@ export function apply(ctx: ClientContext): void {
         group: "preferences",
         icon: "appearance",
         label: () => t("appearance.nav"),
+        keywords: () => [...APPEARANCE_SECTION_KEYWORDS, t("appearance.description")],
         locale: NS,
         inject: createPreferenceItemsInjected,
       },
@@ -369,6 +372,7 @@ export function apply(ctx: ClientContext): void {
         group: "preferences",
         icon: "settings",
         label: () => t("general.nav"),
+        keywords: () => [...GENERAL_SECTION_KEYWORDS, t("general.description")],
         locale: NS,
         inject: createPreferenceItemsInjected,
       },

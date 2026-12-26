@@ -33,6 +33,7 @@ export interface SettingsSectionRow {
   group?: string | undefined;
   icon?: string | undefined;
   badge?: SlotBadge | undefined;
+  keywords?: readonly string[] | undefined;
 }
 
 /** One ordered onboarding step projected from a slot registration. */

@@ -20,7 +20,7 @@ import {
   type MenuEntry,
   UiIcon,
 } from "@deepseek-ai/dsh-client-ui-primitives";
-import { MemberAvatar } from "./MemberAvatar.tsx";
+import { MemberAvatar } from "./GroupAvatarStack.tsx";
 import {
   applyGroupFindHighlights,
   clearGroupFindHighlights,

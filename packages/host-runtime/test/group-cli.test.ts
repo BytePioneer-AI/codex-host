@@ -48,6 +48,8 @@ import {
   startExternalClientServer,
 } from "../src/external-client-server.js";
 import { ExternalClientRegistry } from "../src/external-clients.js";
+import { acknowledgeGroupMemberFromCli } from "../src/group-room-cli-lifecycle.js";
+import type { Wake } from "../src/group-wakes.js";
 import {
   createFixture,
   messageParams,
@@ -3238,4 +3240,132 @@ it("clears queued priority steer wakes via group ack and rolls back state if roo
     await internal.close();
     await stopFixture(fixture);
   }
+});
+
+it("preserves concurrent wakes and retries from another room sharing the same thread during group ack save", async () => {
+  const roomAId = "11111111-1111-4111-8111-111111111111";
+  const roomBId = "22222222-2222-4222-8222-222222222222";
+  const memberAId = "33333333-3333-4333-8333-333333333333";
+  const memberBId = "44444444-4444-4444-8444-444444444444";
+  const sharedThreadId = hostThreadIdSchema.parse("shared-thread-1");
+  const makeRoomA = () => ({
+    roomId: roomAId,
+    title: "Room A",
+    defaultCwd: "/synthetic",
+    unmentionedPolicy: "none" as const,
+    allowAgentMentions: true,
+    maxAgentHops: 10,
+    lastSeq: 2,
+    rosterVersion: 1,
+    memoryVersion: 0,
+    humanEpoch: 0,
+    relayPaused: false,
+    pinned: false,
+    createdAt: "2026-12-26T00:00:00.000Z",
+    updatedAt: "2026-12-26T00:00:00.000Z",
+    members: [
+      {
+        memberId: memberAId,
+        threadId: sharedThreadId,
+        harnessId: "pi" as const,
+        handle: "bob",
+        displayName: "Bob",
+        status: "active" as const,
+        joinedAtSeq: 0,
+        lastDeliveredSeq: 1,
+        lastRosterVersion: 1,
+        lastMemoryVersion: 0,
+        createdAt: "2026-12-26T00:00:00.000Z",
+      },
+    ],
+  });
+  const store = {
+    readGroupMessages: vi.fn(async () => ({
+      messages: [
+        {
+          roomId: roomAId,
+          seq: 2,
+          senderType: "user" as const,
+          senderName: "user",
+          content: "@Bob check",
+          mentions: [memberAId],
+          hopCount: 0,
+          createdAt: "2026-12-26T00:00:00.000Z",
+        },
+      ],
+      hasMore: false,
+    })),
+  };
+  const wakeA: Wake = {
+    roomId: roomAId,
+    memberId: memberAId,
+    hop: 0,
+    relayGeneration: 0,
+    triggerSeq: 2,
+  };
+  const wakeB: Wake = {
+    roomId: roomBId,
+    memberId: memberBId,
+    hop: 0,
+    relayGeneration: 0,
+    triggerSeq: 1,
+  };
+
+  // 1. Save failure during Room A ack must restore Room A and keep Room B's concurrent wake.
+  const pendingFail = new Map<string, Map<string, Wake>>([
+    [sharedThreadId, new Map([[`${roomAId}:${memberAId}`, wakeA]])],
+  ]);
+  const clearRetryFail = vi.fn();
+  const roomAFail = makeRoomA();
+  await expect(
+    acknowledgeGroupMemberFromCli(roomAFail, { roomId: roomAId, upToSeq: 2 }, sharedThreadId, {
+      store,
+      pending: pendingFail,
+      getFlight: () => undefined,
+      save: async () => {
+        pendingFail.get(sharedThreadId)?.set(`${roomBId}:${memberBId}`, wakeB);
+        throw new Error("save failed");
+      },
+      clearTransientRetryForWake: vi.fn(),
+      clearRetry: clearRetryFail,
+      notifyChanged: vi.fn(),
+    }),
+  ).rejects.toThrow("save failed");
+  expect(roomAFail.members[0]?.lastDeliveredSeq).toBe(1);
+  expect(pendingFail.get(sharedThreadId)?.get(`${roomAId}:${memberAId}`)).toEqual(wakeA);
+  expect(pendingFail.get(sharedThreadId)?.get(`${roomBId}:${memberBId}`)).toEqual(wakeB);
+  expect(clearRetryFail).not.toHaveBeenCalled();
+
+  // 2. Save success during Room A ack must clear Room A's wake without clearing Room B's wake
+  // or cancelling the shared thread's retry timer.
+  const pendingSuccess = new Map<string, Map<string, Wake>>([
+    [sharedThreadId, new Map([[`${roomAId}:${memberAId}`, wakeA]])],
+  ]);
+  const clearRetrySuccess = vi.fn();
+  const clearTransientSuccess = vi.fn();
+  const notifyChangedSuccess = vi.fn();
+  const roomASuccess = makeRoomA();
+  const result = await acknowledgeGroupMemberFromCli(
+    roomASuccess,
+    { roomId: roomAId, upToSeq: 2 },
+    sharedThreadId,
+    {
+      store,
+      pending: pendingSuccess,
+      getFlight: () => undefined,
+      save: async (saved) => {
+        pendingSuccess.get(sharedThreadId)?.set(`${roomBId}:${memberBId}`, wakeB);
+        return saved;
+      },
+      clearTransientRetryForWake: clearTransientSuccess,
+      clearRetry: clearRetrySuccess,
+      notifyChanged: notifyChangedSuccess,
+    },
+  );
+  expect(result.clearedWakeSeqs).toEqual([2]);
+  expect(pendingSuccess.get(sharedThreadId)?.has(`${roomAId}:${memberAId}`)).toBe(false);
+  expect(pendingSuccess.get(sharedThreadId)?.get(`${roomBId}:${memberBId}`)).toEqual(wakeB);
+  expect(clearTransientSuccess).toHaveBeenCalledWith(sharedThreadId, `${roomAId}:${memberAId}`);
+  expect(clearRetrySuccess).not.toHaveBeenCalled();
+  expect(notifyChangedSuccess).toHaveBeenCalledWith(roomAId);
 });

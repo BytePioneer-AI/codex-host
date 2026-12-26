@@ -120,14 +120,12 @@ export function pruneAcknowledgedPendingWakes(
 ): {
   readonly clearedWakeSeqs: number[];
   readonly removedKeys: string[];
-  readonly restore: () => void;
 } {
   if (!wakes) {
-    return { clearedWakeSeqs: [], removedKeys: [], restore: () => {} };
+    return { clearedWakeSeqs: [], removedKeys: [] };
   }
   const cleared = new Set<number>();
   const removedKeys: string[] = [];
-  const previousEntries: Array<[string, Wake]> = [];
   for (const [key, wake] of [...wakes.entries()]) {
     if (wake.roomId !== roomId || wake.memberId !== memberId) continue;
     let changed = false;
@@ -140,7 +138,6 @@ export function pruneAcknowledgedPendingWakes(
       return true;
     });
     if (!changed) continue;
-    previousEntries.push([key, wake]);
     if (retained === undefined) {
       wakes.delete(key);
       removedKeys.push(key);
@@ -151,11 +148,6 @@ export function pruneAcknowledgedPendingWakes(
   return {
     clearedWakeSeqs: [...cleared].sort((a, b) => a - b),
     removedKeys,
-    restore: () => {
-      for (const [key, wake] of previousEntries) {
-        wakes.set(key, wake);
-      }
-    },
   };
 }
 

@@ -398,9 +398,14 @@ export async function acknowledgeGroupMemberFromCli(
   },
 ): Promise<GroupCliAckResult> {
   const plan = await planGroupMemberAck(room, input, callerThreadId, deps.store, deps.getFlight);
-  const threadWakes = deps.pending.get(plan.threadKey);
-  const hadThreadWakes = threadWakes !== undefined;
   plan.applyMember();
+  try {
+    if (plan.memberChanged) await deps.save(room);
+  } catch (error) {
+    plan.restoreMember();
+    throw error;
+  }
+  const threadWakes = deps.pending.get(plan.threadKey);
   const pruned = pruneAcknowledgedPendingWakes(
     threadWakes,
     room.roomId,
@@ -408,20 +413,13 @@ export async function acknowledgeGroupMemberFromCli(
     (seq) => seq <= plan.member.lastDeliveredSeq || plan.ackedSet.has(seq),
   );
   if (threadWakes && !threadWakes.size) deps.pending.delete(plan.threadKey);
-  try {
-    if (plan.memberChanged) await deps.save(room);
-  } catch (error) {
-    plan.restoreMember();
-    pruned.restore();
-    if (hadThreadWakes && threadWakes && threadWakes.size)
-      deps.pending.set(plan.threadKey, threadWakes);
-    throw error;
-  }
   for (const removedKey of pruned.removedKeys) {
     deps.clearTransientRetryForWake(plan.threadKey, removedKey);
   }
-  if (threadWakes && !threadWakes.size) deps.clearRetry(plan.threadKey);
-  if (!plan.memberChanged && pruned.clearedWakeSeqs.length > 0) {
+  if (pruned.removedKeys.length > 0 && !deps.pending.get(plan.threadKey)?.size) {
+    deps.clearRetry(plan.threadKey);
+  }
+  if (pruned.clearedWakeSeqs.length > 0) {
     deps.notifyChanged(room.roomId);
   }
   return {

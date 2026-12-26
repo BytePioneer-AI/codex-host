@@ -806,6 +806,7 @@ it("applies restart fallback only for un-detached single-room pure group members
   let pureThreadId: string;
   let detachedPureThreadId: string;
   let sharedPureThreadId: string;
+  let ackOnlyPureThreadId: string;
 
   try {
     const { room: room1 } = await first.host.create({
@@ -820,12 +821,14 @@ it("applies restart fallback only for un-detached single-room pure group members
           handle: "attached",
           displayName: "Attached",
         },
+        { kind: "harness", harnessId: "pi", handle: "unwoken", displayName: "Unwoken" },
       ],
     });
     room1Id = room1.roomId;
     pureThreadId = room1.members[0]!.threadId;
     detachedPureThreadId = room1.members[1]!.threadId;
     sharedPureThreadId = room1.members[2]!.threadId;
+    ackOnlyPureThreadId = room1.members[4]!.threadId;
 
     // Only the current second-room binding makes a background reply ambiguous.
     const { room: second } = await first.host.create({
@@ -841,16 +844,23 @@ it("applies restart fallback only for un-detached single-room pure group members
     });
     expect(rebound.member.formerThreadIds).toEqual([pureThreadId]);
 
-    // Wake all members in room1 once so lastDeliveredSeq > 0.
-    await first.host.post({ roomId: room1Id, content: "initialize", mentionAll: true });
+    // Wake the first 4 members in room1 once so lastRosterVersion > 0; keep member 5 unwoken and
+    // let it self-ack seq 1 to verify group ack cannot forge restart-fallback eligibility.
+    await first.host.post({
+      roomId: room1Id,
+      content: "initialize",
+      targetMemberIds: room1.members.slice(0, 4).map((m) => m.memberId),
+    });
     await vi.waitFor(() => expect(first.delivered).toHaveLength(4));
     for (const item of first.delivered) {
       first.activeTurns.delete(item.threadId);
       first.host.turnCompleted(item.threadId, item.turnId, () => GROUP_NO_REPLY_MARKER);
     }
+    await first.host.ackFromCli({ roomId: room1Id, upToSeq: 1 }, ackOnlyPureThreadId);
     await vi.waitFor(async () => {
       const current = (await first.host.get({ roomId: room1Id })).room!;
       expect(current.members.every((m) => m.lastDeliveredSeq === 1)).toBe(true);
+      expect(current.members[4]?.lastRosterVersion).toBe(0);
     });
   } finally {
     first.host.close();
@@ -881,13 +891,20 @@ it("applies restart fallback only for un-detached single-room pure group members
       { status: "completed" },
     );
 
-    // 3. Multi-room member & attached existing 1:1 thread (showInSidebar: true) MUST NOT fall back!
+    // 3. Multi-room member, attached existing 1:1 thread (showInSidebar: true), and never-woken
+    // ack-only member (lastRosterVersion === 0) MUST NOT fall back!
     restarted.host.turnCompleted(sharedPureThreadId, "post-restart-multi", () => "Ambiguous", {
       status: "completed",
     });
     restarted.host.turnCompleted(existingThreadId, "post-restart-existing", () => "Private 1:1", {
       status: "completed",
     });
+    restarted.host.turnCompleted(
+      ackOnlyPureThreadId,
+      "post-restart-ack-only",
+      () => "Never woken by group",
+      { status: "completed" },
+    );
 
     await new Promise((r) => setTimeout(r, 40));
     expect((await restarted.host.read({ roomId: room1Id })).messages).toHaveLength(2);

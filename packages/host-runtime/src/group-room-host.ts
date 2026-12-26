@@ -5085,7 +5085,7 @@ export class GroupRoomHost {
       member.hostId !== undefined ||
       member.status !== "active" ||
       member.showInSidebar !== false ||
-      (member.lastDeliveredSeq <= 0 && member.lastRosterVersion <= 0)
+      member.lastRosterVersion <= 0
     ) {
       return null;
     }
@@ -5159,11 +5159,7 @@ export class GroupRoomHost {
         );
         if (!room || !sender) return isFallback ? "none" : "silent";
         if (isFallback) {
-          if (
-            room.relayPaused ||
-            sender.showInSidebar !== false ||
-            (sender.lastDeliveredSeq <= 0 && sender.lastRosterVersion <= 0)
-          ) {
+          if (room.relayPaused || sender.showInSidebar !== false || sender.lastRosterVersion <= 0) {
             return "none";
           }
         }

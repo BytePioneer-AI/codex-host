@@ -899,7 +899,7 @@ describe("UiCardsService", () => {
     expect(rpcWaitResult.card.expiredReason).toBe("room_deleted");
     expect(changedEvents).toContainEqual({ cardId: rpcCard.cardId, roomId: roomRpc });
 
-    // CLI delete path: unauthorized throws and preserves card; authorized cascades and wakes waiter.
+    // CLI delete path: a failed delete throws and preserves the card; a successful delete cascades and wakes waiter.
     const roomCli = await createRoom("CLI Room");
     const cliCard = await service.createHtmlCard({
       threadId: "thread-cli-member",
@@ -911,11 +911,12 @@ describe("UiCardsService", () => {
     const cliWait = service.waitForCard(cliCard.cardId, 60);
     await new Promise((resolve) => setTimeout(resolve, 10));
 
+    let allowDelete = false;
     const cliApi = wrapGroupCliApiForUiCards(
       {
-        deleteFromCli: async (input, callerThreadId) => {
-          if (callerThreadId !== "owner-thread") {
-            throw new DelegationControlError("FORBIDDEN", "Only owner may delete");
+        deleteFromCli: async (input) => {
+          if (!allowDelete) {
+            throw new DelegationControlError("FORBIDDEN", "Delete blocked");
           }
           const deleted = await store.deleteGroupRoom(input.roomId);
           return {
@@ -932,13 +933,12 @@ describe("UiCardsService", () => {
       diagnose,
     );
 
-    await expect(cliApi.deleteFromCli({ roomId: roomCli }, "other-thread")).rejects.toThrow(
-      /Only owner/u,
-    );
+    await expect(cliApi.deleteFromCli({ roomId: roomCli })).rejects.toThrow(/Delete blocked/u);
     expect((await service.getCard(cliCard.cardId))?.status).toBe("pending");
 
+    allowDelete = true;
     changedEvents.length = 0;
-    const cliDeleted = await cliApi.deleteFromCli({ roomId: roomCli }, "owner-thread");
+    const cliDeleted = await cliApi.deleteFromCli({ roomId: roomCli });
     expect(cliDeleted.deleted).toBe(true);
     const cliWaitResult = await cliWait;
     expect(cliWaitResult.status).toBe("expired");

@@ -109,7 +109,6 @@ import {
   addGroupMemberFromCli,
   assertGroupCliMemoryReadAccess,
   assertGroupCliMemoryWriteAccess,
-  authorizeGroupCliLeaderReset,
   createGroupRoomFromCli,
   deleteGroupRoomFromCli,
   listGroupRoomsForThread,
@@ -2243,11 +2242,8 @@ export class GroupRoomHost {
     return this.#lock(roomId, () => this.#deleteRoomLocked(roomId));
   }
 
-  deleteFromCli(
-    input: GroupCliDeleteParams,
-    callerThreadId?: string,
-  ): Promise<GroupCliDeleteResult> {
-    return deleteGroupRoomFromCli(input, callerThreadId, {
+  deleteFromCli(input: GroupCliDeleteParams): Promise<GroupCliDeleteResult> {
+    return deleteGroupRoomFromCli(input, {
       store: this.options.store,
       lockRoom: (roomId, work) => this.#lock(roomId, work),
       deleteRoomLocked: (roomId) => this.#deleteRoomLocked(roomId),
@@ -2324,8 +2320,8 @@ export class GroupRoomHost {
     });
   }
 
-  addMemberFromCli(input: GroupCliAddMemberParams, callerThreadId?: string) {
-    return addGroupMemberFromCli(input, callerThreadId, {
+  addMemberFromCli(input: GroupCliAddMemberParams) {
+    return addGroupMemberFromCli(input, {
       getRole: (slug) => this.options.getRole(slug),
       getRemoteRole: this.options.getRemoteRole,
       knownHarnesses: this.options.knownHarnesses,
@@ -2426,11 +2422,8 @@ export class GroupRoomHost {
     return { room: (await this.updateMember({ ...input, status: "removed" })).room };
   }
 
-  removeMemberFromCli(
-    input: GroupCliRemoveMemberParams,
-    callerThreadId?: string,
-  ): Promise<GroupCliRemoveMemberResult> {
-    return removeGroupMemberFromCli(input, callerThreadId, {
+  removeMemberFromCli(input: GroupCliRemoveMemberParams): Promise<GroupCliRemoveMemberResult> {
+    return removeGroupMemberFromCli(input, {
       lockRoom: (roomId, work) => this.#lock(roomId, work),
       getRoom: (roomId) => this.#room(roomId),
       selectSeatMember: (room, target, options) => this.#seatMember(room, target, options),
@@ -3507,24 +3500,8 @@ export class GroupRoomHost {
     );
   }
 
-  /**
-   * `group member reset` entry: with a `callerThreadId` the reset is attributed to that Thread and
-   * must satisfy the leader rules; without one the caller is a dispatch-scoped client or the local
-   * CLI, which keeps the unrestricted behavior the RPC method already has.
-   */
-  resetMemberFromCli(
-    input: GroupCliResetMemberParams,
-    callerThreadId?: string,
-  ): Promise<GroupsResetMemberResult> {
-    return this.#lock(input.roomId, async () => {
-      const room = await this.#room(input.roomId);
-      if (callerThreadId !== undefined) {
-        authorizeGroupCliLeaderReset(room, input, callerThreadId, (r, target, options) =>
-          this.#seatMember(r, target, options),
-        );
-      }
-      return this.#resetMemberLocked(room, input);
-    });
+  resetMemberFromCli(input: GroupCliResetMemberParams): Promise<GroupsResetMemberResult> {
+    return this.resetMember(input);
   }
 
   /** Live Turn state the Host already treats as busy, independent of this room's bookkeeping. */

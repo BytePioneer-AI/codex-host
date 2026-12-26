@@ -82,15 +82,17 @@
 /* Keep an already-open push panel's width moving in lockstep with the frame's
    animated grid tracks during focus-ratio transitions, while leaving drag,
    fullscreen, instant exit, and initial slide-in untouched. */
-:global(
-    [data-animating]:not([data-dragging]):not([data-rightbar-fullscreen]):not(
-        [data-rightbar-instant]
-      )
-  )
-  .panel[data-sidebar-right-panel="push"][data-sidebar-right-open]:not(
-    [data-sidebar-right-opening]
-  ) {
-  transition: width var(--dsh-rightbar-duration) var(--dsh-rightbar-ease);
+@media (prefers-reduced-motion: no-preference) {
+  :global(
+      [data-animating]:not([data-dragging]):not([data-rightbar-fullscreen]):not(
+          [data-rightbar-instant]
+        )
+    )
+    .panel[data-sidebar-right-panel="push"][data-sidebar-right-open]:not(
+      [data-sidebar-right-opening]
+    ) {
+    transition: width var(--dsh-rightbar-duration) var(--dsh-rightbar-ease);
+  }
 }
 
 :global([data-windows-titlebar]) .panel[data-sidebar-right-panel="push"] {

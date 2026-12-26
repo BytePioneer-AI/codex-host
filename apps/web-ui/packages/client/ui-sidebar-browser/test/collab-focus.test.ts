@@ -30,6 +30,7 @@ describe("collaborative browser focus policy", () => {
       resolveCollabBrowserFocusPolicy({
         expanded: false,
         activeTab: browserTab,
+        activeTabHost: "dock",
         collabTab: true,
         controlMode: "agent_driving",
       }),
@@ -39,6 +40,7 @@ describe("collaborative browser focus policy", () => {
       resolveCollabBrowserFocusPolicy({
         expanded: true,
         activeTab: guideTab,
+        activeTabHost: "dock",
         collabTab: true,
         controlMode: "agent_driving",
       }),
@@ -48,6 +50,26 @@ describe("collaborative browser focus policy", () => {
       resolveCollabBrowserFocusPolicy({
         expanded: true,
         activeTab: browserTab,
+        activeTabHost: "float",
+        collabTab: true,
+        controlMode: "user_control",
+      }),
+    ).toBeNull();
+
+    expect(
+      resolveCollabBrowserFocusPolicy({
+        expanded: true,
+        activeTab: browserTab,
+        collabTab: true,
+        controlMode: "agent_driving",
+      }),
+    ).toBeNull();
+
+    expect(
+      resolveCollabBrowserFocusPolicy({
+        expanded: true,
+        activeTab: browserTab,
+        activeTabHost: "dock",
         collabTab: false,
         tabKey: "session-1:t-browser",
         controlMode: "idle",
@@ -58,6 +80,7 @@ describe("collaborative browser focus policy", () => {
       resolveCollabBrowserFocusPolicy({
         expanded: true,
         activeTab: browserTab,
+        activeTabHost: "dock",
         collabTab: true,
         controlMode: "idle",
       }),
@@ -70,6 +93,7 @@ describe("collaborative browser focus policy", () => {
       resolveCollabBrowserFocusPolicy({
         expanded: true,
         activeTab: browserTab,
+        activeTabHost: "dock",
         tabKey: "collab:session-1:t-browser",
         controlMode: "agent_driving",
       }),
@@ -82,6 +106,7 @@ describe("collaborative browser focus policy", () => {
       resolveCollabBrowserFocusPolicy({
         expanded: true,
         activeTab: browserTab,
+        activeTabHost: "dock",
         collabTab: true,
         controlMode: "user_control",
       }),
@@ -102,6 +127,7 @@ describe("collaborative browser focus policy", () => {
     const mounted = createSnapshotStore<SessionId | undefined>(sessionA);
     const expanded = createSnapshotStore<boolean>(false);
     const activeTab = createSnapshotStore<TabRecord | undefined>(collabTab);
+    const activeTabHost = createSnapshotStore<"dock" | "float" | undefined>("dock");
     const collabStore = new SidebarBrowserCollabStore();
     collabStore.bindTab(collabTab.id, sessionA, tabKey);
 
@@ -114,6 +140,7 @@ describe("collaborative browser focus policy", () => {
       mounted,
       expanded,
       activeTab,
+      activeTabHost,
       collabStore,
       inspectActiveTab: (sessionId, tabId) => {
         const binding = collabStore.findBindingForTabId(String(sessionId), tabId);
@@ -194,6 +221,17 @@ describe("collaborative browser focus policy", () => {
 
     // Switching back to the collab browser tab re-activates browse focus.
     activeTab.set(collabTab);
+    expect(calls.at(-1)).toEqual({
+      collapseSidebar: true,
+      minWidthRatio: COLLAB_BROWSER_BROWSE_RATIO,
+    });
+
+    // Floating the active collab browser tab clears docked focus even with the same TabRecord.
+    activeTabHost.set("float");
+    expect(calls.at(-1)).toBeNull();
+
+    // Redocking the collab browser tab restores browse focus immediately.
+    activeTabHost.set("dock");
     expect(calls.at(-1)).toEqual({
       collapseSidebar: true,
       minWidthRatio: COLLAB_BROWSER_BROWSE_RATIO,

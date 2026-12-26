@@ -15,6 +15,7 @@ export const COLLAB_BROWSER_TAKEOVER_RATIO = 0.7;
 export interface CollabBrowserFocusInput {
   readonly expanded: boolean;
   readonly activeTab: Pick<TabRecord, "id" | "kind"> | undefined;
+  readonly activeTabHost?: "dock" | "float";
   readonly collabTab?: boolean;
   readonly attachOnly?: boolean;
   readonly tabKey?: string;
@@ -23,13 +24,16 @@ export interface CollabBrowserFocusInput {
 
 /**
  * Derive the temporary desktop focus policy for the active right-sidebar tab.
- * Returns `null` when the sidebar is collapsed or the active tab is not a collaborative
- * browser tab, allowing the enclosing frame to restore saved preferences losslessly.
+ * Returns `null` when the sidebar is collapsed, the active tab is floating (not docked),
+ * or the active tab is not a collaborative browser tab, allowing the enclosing frame to
+ * restore saved preferences losslessly.
  */
 export function resolveCollabBrowserFocusPolicy(
   input: CollabBrowserFocusInput,
 ): RightbarFocusPolicy | null {
-  if (!input.expanded || input.activeTab?.kind !== BROWSER_KIND) return null;
+  if (!input.expanded || input.activeTab?.kind !== BROWSER_KIND || input.activeTabHost !== "dock") {
+    return null;
+  }
   const isCollab =
     input.collabTab === true ||
     input.attachOnly === true ||
@@ -56,33 +60,44 @@ export interface ObserveCollabBrowserFocusOptions {
   readonly mounted: ObservableSnapshot<SessionId | undefined>;
   readonly expanded: ObservableSnapshot<boolean>;
   readonly activeTab: ObservableSnapshot<TabRecord | undefined>;
+  readonly activeTabHost: ObservableSnapshot<"dock" | "float" | undefined>;
   readonly collabStore: Pick<SidebarBrowserCollabStore, "subscribe">;
   readonly inspectActiveTab: (
     sessionId: SessionId,
     tabId: TabId,
-  ) => Omit<CollabBrowserFocusInput, "expanded" | "activeTab">;
+  ) => Omit<CollabBrowserFocusInput, "expanded" | "activeTab" | "activeTabHost">;
   readonly setRightbarFocus: (policy: RightbarFocusPolicy | null) => void;
 }
 
 /**
  * Keep the layout's temporary rightbar focus policy synced with the mounted session's
- * active collaborative browser tab and control mode, clearing cleanly on tab switch,
- * collapse, session switch, or disposal.
+ * active docked collaborative browser tab and control mode, clearing cleanly on float,
+ * tab switch, collapse, session switch, or disposal.
  */
 export function observeCollabBrowserFocus(options: ObserveCollabBrowserFocusOptions): () => void {
-  const { mounted, expanded, activeTab, collabStore, inspectActiveTab, setRightbarFocus } = options;
+  const {
+    mounted,
+    expanded,
+    activeTab,
+    activeTabHost,
+    collabStore,
+    inspectActiveTab,
+    setRightbarFocus,
+  } = options;
   let lastPolicy: RightbarFocusPolicy | null | undefined = undefined;
 
   const sync = (): void => {
     const sessionId = mounted.getSnapshot();
     const isExpanded = expanded.getSnapshot();
     const tab = activeTab.getSnapshot();
+    const host = activeTabHost.getSnapshot();
     const nextPolicy =
-      sessionId === undefined || !isExpanded || tab?.kind !== BROWSER_KIND
+      sessionId === undefined || !isExpanded || tab?.kind !== BROWSER_KIND || host !== "dock"
         ? null
         : resolveCollabBrowserFocusPolicy({
             expanded: isExpanded,
             activeTab: tab,
+            activeTabHost: host,
             ...inspectActiveTab(sessionId, tab.id),
           });
     if (lastPolicy !== undefined && samePolicy(lastPolicy, nextPolicy)) return;
@@ -93,6 +108,7 @@ export function observeCollabBrowserFocus(options: ObserveCollabBrowserFocusOpti
   const unsubMounted = mounted.subscribe(sync);
   const unsubExpanded = expanded.subscribe(sync);
   const unsubActiveTab = activeTab.subscribe(sync);
+  const unsubActiveTabHost = activeTabHost.subscribe(sync);
   const unsubCollab = collabStore.subscribe(sync);
   sync();
 
@@ -100,6 +116,7 @@ export function observeCollabBrowserFocus(options: ObserveCollabBrowserFocusOpti
     unsubMounted();
     unsubExpanded();
     unsubActiveTab();
+    unsubActiveTabHost();
     unsubCollab();
     if (lastPolicy !== null) {
       lastPolicy = null;

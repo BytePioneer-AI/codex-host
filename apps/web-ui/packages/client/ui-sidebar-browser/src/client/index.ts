@@ -460,6 +460,7 @@ export function apply(ctx: Context): void {
         mounted: ctx.sidebarRight.mounted,
         expanded: ctx.sidebarRight.expanded,
         activeTab: ctx.sidebarRight.activeTab,
+        activeTabHost: ctx.sidebarRight.activeTabHost,
         collabStore,
         inspectActiveTab: (sessionId, tabId) => {
           const sessionKey = String(sessionId);

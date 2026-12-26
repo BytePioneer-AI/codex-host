@@ -94,6 +94,8 @@ interface SidebarRightSessions {
   readonly expanded: ObservableSnapshot<boolean>;
   /** The active tab of the on-screen Session's active pane, when expanded or not. */
   readonly activeTab: ObservableSnapshot<TabRecord | undefined>;
+  /** The host kind ("dock" or "float") of the pane owning the active tab, when present. */
+  readonly activeTabHost: ObservableSnapshot<"dock" | "float" | undefined>;
   /** Open tab metadata across saved and adopted Sessions. */
   readonly openTabs: SidebarTabInventory["source"];
 }
@@ -123,6 +125,7 @@ export function createSidebarRightController(
   const ready = createSnapshotStore<SessionId | undefined>(undefined);
   const expanded = createSnapshotStore<boolean>(false);
   const activeTab = createSnapshotStore<TabRecord | undefined>(undefined);
+  const activeTabHost = createSnapshotStore<"dock" | "float" | undefined>(undefined);
   const inventory = new SidebarTabInventory();
   const syncDerived = (): void => {
     const current = onScreen.getSnapshot();
@@ -136,7 +139,9 @@ export function createSidebarRightController(
     const activePane = layout === undefined ? undefined : getPane(layout, layout.activePaneId);
     const nextActiveTab =
       activePane?.activeTabId === undefined ? undefined : layout?.tabs[activePane.activeTabId];
+    const nextActiveTabHost = nextActiveTab === undefined ? undefined : activePane?.host;
     if (activeTab.getSnapshot() !== nextActiveTab) activeTab.set(nextActiveTab);
+    if (activeTabHost.getSnapshot() !== nextActiveTabHost) activeTabHost.set(nextActiveTabHost);
   };
   const controller = new SidebarRightController(tabs, pin, host, {
     adopted,
@@ -145,6 +150,7 @@ export function createSidebarRightController(
     ready,
     expanded,
     activeTab,
+    activeTabHost,
     openTabs: inventory.source,
   });
   return {
@@ -345,6 +351,8 @@ export class SidebarRightController implements ISidebarRight {
   readonly expanded: ObservableSnapshot<boolean>;
   /** Reactive active tab of the on-screen Session's active pane. */
   readonly activeTab: ObservableSnapshot<TabRecord | undefined>;
+  /** Reactive host kind ("dock" or "float") of the pane owning the on-screen Session's active tab. */
+  readonly activeTabHost: ObservableSnapshot<"dock" | "float" | undefined>;
   private readonly adopted: ReadonlyMap<SessionId, Adoption>;
   private readonly rooms: ReadonlyMap<SessionId, RoomRule>;
   private readonly closeHandlers = new Map<string, SidebarRightCloseHandler>();
@@ -388,6 +396,7 @@ export class SidebarRightController implements ISidebarRight {
     this.ready = sessions.ready;
     this.expanded = sessions.expanded;
     this.activeTab = sessions.activeTab;
+    this.activeTabHost = sessions.activeTabHost;
     this.openTabs = sessions.openTabs;
     this.tabDomain = new TabDomain(this, pin);
   }

@@ -36,7 +36,11 @@ import type {} from "./contract/slots.ts";
 import { GuideBody, type GuideInjected } from "./tabs/guide/GuideBody.tsx";
 import { GuideTitle } from "./tabs/guide/GuideTitle.tsx";
 import { ExpandButton } from "./shell/ExpandButton.tsx";
-import { RightbarSeat, type SidebarRightInjected } from "./shell/SidebarRight.tsx";
+import {
+  RightbarSeat,
+  shouldApplyRightbarPresentation,
+  type SidebarRightInjected,
+} from "./shell/SidebarRight.tsx";
 import { closeWithPaneFocus, openWithPaneFocus } from "./shell/close-focus.ts";
 import { RightbarRoot, type RightbarRootInjected } from "./shell/RightbarRoot.tsx";
 import { SidebarSessionViews } from "./session-views.ts";
@@ -371,7 +375,11 @@ export function apply(ctx: ClientContext): void {
       SidebarRightInjected,
       "keyedHooks" | "occurrence" | "closeTab" | "measureRoom"
     > = {
-      syncPresentation({ shown, track, fullscreen }) {
+      syncPresentation(presentation) {
+        if (!shouldApplyRightbarPresentation(presentation, controller.mounted.getSnapshot())) {
+          return;
+        }
+        const { shown, track, fullscreen } = presentation;
         rightbarShown.set(shown);
         if (shown) layout.openRightbar(track, fullscreen);
         else layout.closeRightbar();

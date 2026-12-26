@@ -27,6 +27,7 @@
 "host_list.empty.title" = "No Computers Connected";
 "host_list.empty_signed_in.description" = "Sign in to the same CodexHost account on your computer with Remote Access enabled, and it will appear here automatically.";
 "host_list.empty_signed_in.title" = "No Computers in Your Account";
+"host_list.more_actions" = "More Actions";
 "host_list.notifications" = "Notifications";
 "host_list.rename.placeholder" = "Computer name";
 "host_list.rename.title" = "Rename Computer";

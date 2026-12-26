@@ -360,8 +360,8 @@ public final class KeychainHostStore: @unchecked Sendable {
         guard !removedIds.isEmpty else { return [] }
 
         for targetId in removedIds {
-            try? await WKWebsiteDataStore.remove(forIdentifier: targetId)
             try? clearToken(for: targetId)
+            await Self.clearWebsiteDataStore(forIdentifier: targetId)
         }
         try? removeProfileMetadata(ids: Set(removedIds))
         return removedIds
@@ -449,8 +449,8 @@ public final class KeychainHostStore: @unchecked Sendable {
         }()
         guard !targets.isEmpty else { return }
         for targetId in targets {
-            try? await WKWebsiteDataStore.remove(forIdentifier: targetId)
             try? clearToken(for: targetId)
+            await Self.clearWebsiteDataStore(forIdentifier: targetId)
         }
         try removeProfileMetadata(ids: Set(targets))
     }
@@ -535,10 +535,30 @@ public final class KeychainHostStore: @unchecked Sendable {
     public func delete(id: UUID) async throws {
         let targetIds = deletionIds(for: id)
         for targetId in targetIds {
-            try await WKWebsiteDataStore.remove(forIdentifier: targetId)
             try clearToken(for: targetId)
         }
         try removeProfileMetadata(ids: Set(targetIds))
+        for targetId in targetIds {
+            await Self.clearWebsiteDataStore(forIdentifier: targetId)
+        }
+    }
+
+    @MainActor
+    private static func clearWebsiteDataStore(forIdentifier id: UUID) async {
+        let existingIdentifiers = await WKWebsiteDataStore.allDataStoreIdentifiers
+        guard existingIdentifiers.contains(id) else {
+            return
+        }
+        do {
+            try await WKWebsiteDataStore.remove(forIdentifier: id)
+        } catch {
+            let dataStore = WKWebsiteDataStore(forIdentifier: id)
+            await dataStore.removeData(
+                ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(),
+                modifiedSince: .distantPast
+            )
+            try? await WKWebsiteDataStore.remove(forIdentifier: id)
+        }
     }
 
     private func deletionIds(for id: UUID) -> [UUID] {

@@ -13,6 +13,7 @@ struct HostListView: View {
     @State private var hostToRename: HostProfile?
     @State private var renameDraft = ""
     @State private var hostToDelete: HostProfile?
+    @State private var isDeletingHost = false
     @State private var deleteFailed = false
     @State private var unavailableAlert: UnavailableAlertItem?
     @State private var lastFailedDevice: MergedAccountDevice?
@@ -88,34 +89,32 @@ struct HostListView: View {
                 } message: {
                     Text(unavailableAlertMessage(for: unavailableAlert))
                 }
-                .confirmationDialog(
-                    L10n.HostList.deleteConfirmTitle(
-                        name: hostToDelete?.name ?? L10n.HostList.deleteFallbackName
-                    ),
-                    isPresented: Binding(
-                        get: { hostToDelete != nil },
-                        set: { if !$0 { hostToDelete = nil } }
-                    ),
-                    titleVisibility: .visible
-                ) {
-                    Button(L10n.HostList.deleteConfirmAction, role: .destructive) {
-                        if let target = hostToDelete {
-                            Task {
-                                do {
-                                    try await appState.deleteHost(id: target.id)
-                                } catch {
-                                    deleteFailed = true
-                                }
-                            }
-                        }
-                        hostToDelete = nil
+        }
+        .alert(
+            L10n.HostList.deleteConfirmTitle(
+                name: hostToDelete?.name ?? L10n.HostList.deleteFallbackName
+            ),
+            isPresented: Binding(
+                get: { hostToDelete != nil },
+                set: { if !$0 { hostToDelete = nil } }
+            ),
+            presenting: hostToDelete
+        ) { target in
+            Button(L10n.HostList.deleteConfirmAction, role: .destructive) {
+                guard !isDeletingHost else { return }
+                isDeletingHost = true
+                Task {
+                    defer { isDeletingHost = false }
+                    do {
+                        try await appState.deleteHost(id: target.id)
+                    } catch {
+                        deleteFailed = true
                     }
-                    Button(L10n.Common.cancel, role: .cancel) {
-                        hostToDelete = nil
-                    }
-                } message: {
-                    Text(L10n.HostList.deleteConfirmMessage)
                 }
+            }
+            Button(L10n.Common.cancel, role: .cancel) {}
+        } message: { _ in
+            Text(L10n.HostList.deleteConfirmMessage)
         }
     }
 
@@ -238,28 +237,36 @@ struct HostListView: View {
         let isPairingThis = appState.accountManager.pairingDeviceId == item.device.deviceId
         let isAnyPairing = appState.accountManager.pairingDeviceId != nil
 
-        Button {
-            guard !isPairingThis else { return }
-            handleAccountDeviceTap(item)
-        } label: {
-            AccountDeviceRowView(
-                item: item,
-                isPairing: isPairingThis,
-                pairingStatus: isPairingThis ? appState.accountManager.pairingStatusMessage : nil,
-                onCancelPairing: isPairingThis ? {
-                    appState.accountManager.cancelActivePairing()
-                } : nil
-            )
+        HStack(alignment: .center, spacing: 8) {
+            Button {
+                guard !isPairingThis else { return }
+                handleAccountDeviceTap(item)
+            } label: {
+                AccountDeviceRowView(
+                    item: item,
+                    isPairing: isPairingThis,
+                    pairingStatus: isPairingThis ? appState.accountManager.pairingStatusMessage : nil,
+                    onCancelPairing: isPairingThis ? {
+                        appState.accountManager.cancelActivePairing()
+                    } : nil
+                )
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .buttonStyle(.plain)
+            .disabled(isAnyPairing && !isPairingThis)
+
+            if let local = item.localProfile, !isPairingThis {
+                hostActionsMenu(for: local)
+            }
         }
-        .buttonStyle(.plain)
-        .disabled(isAnyPairing && !isPairingThis)
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             if let local = item.localProfile {
-                Button(role: .destructive) {
+                Button {
                     hostToDelete = local
                 } label: {
                     Label(L10n.Common.delete, systemImage: "trash")
                 }
+                .tint(.red)
                 Button {
                     beginRename(local)
                 } label: {
@@ -285,18 +292,24 @@ struct HostListView: View {
     }
 
     private func localHostRow(_ host: HostProfile) -> some View {
-        Button {
-            appState.openHost(host.id)
-        } label: {
-            HostRowView(host: host)
+        HStack(alignment: .center, spacing: 8) {
+            Button {
+                appState.openHost(host.id)
+            } label: {
+                HostRowView(host: host)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .buttonStyle(.plain)
+
+            hostActionsMenu(for: host)
         }
-        .buttonStyle(.plain)
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-            Button(role: .destructive) {
+            Button {
                 hostToDelete = host
             } label: {
                 Label(L10n.Common.delete, systemImage: "trash")
             }
+            .tint(.red)
             Button {
                 beginRename(host)
             } label: {
@@ -316,6 +329,29 @@ struct HostListView: View {
                 Label(L10n.Common.delete, systemImage: "trash")
             }
         }
+    }
+
+    private func hostActionsMenu(for host: HostProfile) -> some View {
+        Menu {
+            Button {
+                beginRename(host)
+            } label: {
+                Label(L10n.Common.rename, systemImage: "pencil")
+            }
+            Button(role: .destructive) {
+                hostToDelete = host
+            } label: {
+                Label(L10n.Common.delete, systemImage: "trash")
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.body)
+                .foregroundStyle(.secondary)
+                .frame(width: 32, height: 32)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel(L10n.HostList.moreActions)
     }
 
     private func handleAccountDeviceTap(_ item: MergedAccountDevice) {

@@ -38,6 +38,7 @@ enum L10n {
         static var sectionAccountComputers: String { L10n.string("host_list.section.account") }
         static var sectionLocalComputers: String { L10n.string("host_list.section.local") }
         static var notifications: String { L10n.string("host_list.notifications") }
+        static var moreActions: String { L10n.string("host_list.more_actions") }
         static var renameTitle: String { L10n.string("host_list.rename.title") }
         static var renamePlaceholder: String { L10n.string("host_list.rename.placeholder") }
         static var deleteFallbackName: String { L10n.string("host_list.delete.fallback_name") }

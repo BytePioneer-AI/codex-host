@@ -3540,4 +3540,274 @@ describe("Harness Auth client bridge and unified UI", () => {
     controller.abort();
     root.remove();
   });
+
+  it("keeps multi-scope columns aligned across grouped accounts and preserves snapshot labels during account switch until live telemetry resolves", async () => {
+    const doc = makeDoc("switch-snapshot-order");
+    const content = doc.createElement("div");
+    doc.body.append(content);
+    const controller = new AbortController();
+
+    const geminiScope = {
+      id: "Gemini Models",
+      label: "Gemini Models",
+      localizations: { "zh-CN": { label: "Gemini 模型" } },
+    };
+    const claudeScope = {
+      id: "Claude and GPT models",
+      label: "Claude and GPT models",
+      localizations: { "zh-CN": { label: "Claude 与 GPT 模型" } },
+    };
+
+    const aliceCredits = {
+      usedPercent: 100,
+      periodType: "five_hour" as const,
+      label: "Gemini Models · 5-hour window",
+      scope: geminiScope,
+      productUsage: [
+        {
+          product: "Gemini Models · Weekly window",
+          periodType: "weekly" as const,
+          scope: geminiScope,
+          usagePercent: 83,
+        },
+        {
+          product: "Claude and GPT models · 5-hour window",
+          periodType: "five_hour" as const,
+          scope: claudeScope,
+          usagePercent: 20,
+        },
+        {
+          product: "Claude and GPT models · Weekly window",
+          periodType: "weekly" as const,
+          scope: claudeScope,
+          usagePercent: 100,
+        },
+      ],
+    };
+    // Standby slot's cached snapshot leads with Claude instead of Gemini.
+    const bobCachedCredits = {
+      usedPercent: 100,
+      periodType: "five_hour" as const,
+      label: "Claude and GPT models · 5-hour window",
+      scope: claudeScope,
+      productUsage: [
+        {
+          product: "Claude and GPT models · Weekly window",
+          periodType: "weekly" as const,
+          scope: claudeScope,
+          usagePercent: 100,
+        },
+        {
+          product: "Gemini Models · 5-hour window",
+          periodType: "five_hour" as const,
+          scope: geminiScope,
+          usagePercent: 99,
+        },
+        {
+          product: "Gemini Models · Weekly window",
+          periodType: "weekly" as const,
+          scope: geminiScope,
+          usagePercent: 38,
+        },
+      ],
+    };
+    const bobLiveCredits = {
+      usedPercent: 0,
+      periodType: "five_hour" as const,
+      label: "Gemini Models · 5-hour window",
+      scope: geminiScope,
+      productUsage: [
+        {
+          product: "Gemini Models · Weekly window",
+          periodType: "weekly" as const,
+          scope: geminiScope,
+          usagePercent: 55,
+        },
+        {
+          product: "Claude and GPT models · Weekly window",
+          periodType: "weekly" as const,
+          scope: claudeScope,
+          usagePercent: 100,
+        },
+      ],
+    };
+
+    let activeId = "ag-alice";
+    const slots = [
+      {
+        id: "ag-alice",
+        label: "alice@example.com",
+        email: "alice@example.com",
+        plan: "AI Pro",
+        provider: "google",
+        authKind: "oauth",
+        cachedCredits: aliceCredits,
+        cachedQuotaUpdatedAt: "2026-12-26T11:45:00.000Z",
+      },
+      {
+        id: "ag-bob",
+        label: "bob@example.com",
+        email: "bob@example.com",
+        plan: "AI Pro",
+        provider: "google",
+        authKind: "oauth",
+        cachedCredits: bobCachedCredits,
+        cachedQuotaUpdatedAt: "2026-12-25T16:28:00.000Z",
+      },
+    ];
+
+    let resolveBobLive: ((value: unknown) => void) | null = null;
+    let inspectCalls = 0;
+    const inspectHarnessAccount = vi.fn(async ({ harnessId }: { harnessId: HarnessId }) => {
+      inspectCalls += 1;
+      if (inspectCalls === 1) {
+        return {
+          harnessId,
+          harnessName: "Antigravity CLI",
+          account: {
+            email: "alice@example.com",
+            plan: "AI Pro",
+            credits: aliceCredits,
+          },
+        };
+      }
+      return new Promise((resolve) => {
+        resolveBobLive = resolve;
+      });
+    });
+
+    const harnessAuth = vi.fn(async (params: HarnessAuthParams): Promise<HarnessAuthStatus> => {
+      if (params.action === "switchAccount") {
+        activeId = params.accountId;
+      }
+      return {
+        harnessId: "antigravity" as HarnessId,
+        mode: "single-slot",
+        authenticated: true,
+        activeAccountId: activeId,
+        accounts: slots.map((slot) => ({ ...slot, active: slot.id === activeId })),
+        methods: [{ id: "agy-oauth", label: "Google OAuth", primitive: "browser-oauth" }],
+      };
+    });
+
+    const page = createAccountsSettingsPage(
+      rendererSettingsMessages("zh-CN"),
+      () => ({
+        listCodexAccounts: async () => ({
+          version: 2 as const,
+          currentAccountId: null,
+          phase: "ready" as const,
+          revision: 1,
+          instanceId: "host-1",
+          accounts: [],
+        }),
+        listHarnessAccountSources: async () => ({
+          sources: [{ harnessId: "antigravity" as HarnessId, harnessName: "Antigravity CLI" }],
+        }),
+        inspectHarnessAccount: inspectHarnessAccount as never,
+        harnessAuth,
+      }),
+      () => ({
+        snapshot: () => ({
+          adapter: { state: "ready", reason: "ready", modelUpdates: 0, hook: "request-bridge" },
+          hosts: [
+            {
+              hostId: "local",
+              active: true,
+              agents: [{ agent: "antigravity", availability: "ready", error: null }],
+            },
+          ],
+        }),
+        refresh: async () => undefined,
+        subscribe: () => () => undefined,
+      }),
+    );
+
+    const cleanup = page.mount({
+      content,
+      signal: controller.signal,
+      runLatest: async (task, handlers) => {
+        try {
+          handlers.success(await task());
+        } catch (error) {
+          handlers.failure(error);
+        }
+      },
+    });
+
+    const rowFor = (slotId: string) =>
+      content.querySelector<HTMLElement>(
+        `[data-harness-id="antigravity"][data-account-slot-id="${slotId}"]`,
+      );
+    const windowTitles = (slotId: string) =>
+      [...(rowFor(slotId)?.querySelectorAll(".settings-account-usage__title") ?? [])].map(
+        (el) => el.textContent,
+      );
+
+    await vi.waitFor(() => {
+      expect(rowFor("ag-alice")?.textContent).toContain("当前");
+      expect(rowFor("ag-bob")?.textContent).toContain("快照 ·");
+    });
+
+    const expectedAlignedOrder = [
+      "Claude 与 GPT 模型 · 5 小时",
+      "Gemini 模型 · 5 小时",
+      "Claude 与 GPT 模型 · 周额度",
+      "Gemini 模型 · 周额度",
+    ];
+
+    // Before switch: Alice has live telemetry (no snapshot badge); both rows share the same
+    // canonical column order even though Alice's snapshot leads with Gemini and Bob's leads with Claude.
+    expect(rowFor("ag-alice")?.querySelector(".settings-account-snapshot")).toBeNull();
+    expect(windowTitles("ag-alice")).toEqual(expectedAlignedOrder);
+    expect(windowTitles("ag-bob")).toEqual(expectedAlignedOrder);
+
+    // Switch to Bob while post-switch live inspection is still pending.
+    rowFor("ag-bob")
+      ?.querySelector<HTMLButtonElement>('[data-accounts-switch-slot="ag-bob"]')
+      ?.click();
+
+    await vi.waitFor(() => {
+      expect(rowFor("ag-bob")?.dataset.active).toBe("true");
+      expect(resolveBobLive).not.toBeNull();
+    });
+
+    // Immediately after switching (before live telemetry resolves):
+    // - Group heading preserves the source name instead of reverting to raw harness ID.
+    // - Column order remains unchanged across rows.
+    // - Bob shows both Current and its cached snapshot timestamp.
+    // - Alice (now standby) drops stale live telemetry and displays its own snapshot timestamp.
+    expect(content.querySelector(".settings-account-group__name")?.textContent).toBe(
+      "Antigravity CLI",
+    );
+    expect(windowTitles("ag-bob")).toEqual(expectedAlignedOrder);
+    expect(windowTitles("ag-alice")).toEqual(expectedAlignedOrder);
+    expect(rowFor("ag-bob")?.textContent).toContain("当前");
+    expect(rowFor("ag-bob")?.querySelector(".settings-account-snapshot")?.textContent).toContain(
+      "快照 ·",
+    );
+    expect(rowFor("ag-alice")?.querySelector(".settings-account-snapshot")?.textContent).toContain(
+      "快照 ·",
+    );
+
+    // Once Bob's live inspection finishes, Bob updates to live credits and clears its snapshot label.
+    resolveBobLive!({
+      harnessId: "antigravity" as HarnessId,
+      harnessName: "Antigravity CLI",
+      account: {
+        email: "bob@example.com",
+        plan: "AI Pro",
+        credits: bobLiveCredits,
+      },
+    });
+
+    await vi.waitFor(() => {
+      expect(rowFor("ag-bob")?.querySelector(".settings-account-snapshot")).toBeNull();
+      expect(rowFor("ag-bob")?.textContent).toContain("45%");
+    });
+
+    cleanup();
+    controller.abort();
+    content.remove();
+  });
 });

@@ -435,32 +435,35 @@ async function executeCurrentMultiTurnRollback(input: {
 async function executeHostFailedTurnsPrune(input: {
   current: ExternalThread;
   removeFailedTurnIds: readonly HostTurnId[];
-  repository: ExternalThreadRepository;
   runtime: ExternalThreadRuntime;
 }): Promise<ExternalThreadRollbackResult> {
-  const { current, removeFailedTurnIds, repository, runtime } = input;
-  let nextRecord;
+  const { current, removeFailedTurnIds, runtime } = input;
   try {
-    nextRecord = await repository.removeFailedTurns(current.record, removeFailedTurnIds);
+    const thread = await runtime.pruneHostFailedTurns(current, removeFailedTurnIds);
+    return thread
+      ? { ok: true, thread }
+      : { ok: false, error: { code: -32076, message: "External Thread changed during rollback" } };
   } catch {
     return {
       ok: false,
       error: { code: -32081, message: "External rollback could not be persisted" },
     };
   }
-  try {
-    const thread = await runtime.pruneHostFailedTurns(
-      current,
-      nextRecord,
-      new Set<string>(removeFailedTurnIds),
-    );
-    return { ok: true, thread };
-  } catch {
-    return { ok: false, error: { code: -32076, message: "External Thread rollback failed" } };
-  }
 }
 
-export async function executeExternalThreadRollback(input: {
+const rollingBack = new WeakSet<ExternalThread>();
+
+/** Command, direct-send and Desktop admission must all respect an in-flight history change. */
+export function externalTurnAdmissionBusy(thread: ExternalThread): boolean {
+  return (
+    thread.running ||
+    thread.activeTurnId !== null ||
+    thread.admittingTurnId !== null ||
+    rollingBack.has(thread)
+  );
+}
+
+interface ExternalThreadRollbackInput {
   derived: ExternalThread;
   rollback: DecodedThreadRollbackRequest;
   adapters: Map<ExternalHarnessId, HarnessAdapter>;
@@ -470,7 +473,29 @@ export async function executeExternalThreadRollback(input: {
   rewindBeforeTurnId?: HostTurnId;
   hasQueuedItems?: (threadId: ExternalThread["id"]) => boolean;
   environment?: NodeJS.ProcessEnv;
-}): Promise<ExternalThreadRollbackResult> {
+}
+
+export async function executeExternalThreadRollback(
+  input: ExternalThreadRollbackInput,
+): Promise<ExternalThreadRollbackResult> {
+  const { derived } = input;
+  if (externalTurnAdmissionBusy(derived)) {
+    return {
+      ok: false,
+      error: { code: -32072, message: "External Thread has an active operation" },
+    };
+  }
+  rollingBack.add(derived);
+  try {
+    return await rollbackIdleThread(input);
+  } finally {
+    rollingBack.delete(derived);
+  }
+}
+
+async function rollbackIdleThread(
+  input: ExternalThreadRollbackInput,
+): Promise<ExternalThreadRollbackResult> {
   const {
     derived,
     rollback,
@@ -481,9 +506,6 @@ export async function executeExternalThreadRollback(input: {
     rewindBeforeTurnId,
     hasQueuedItems,
   } = input;
-  if (derived.running || derived.admittingTurnId !== null) {
-    return { ok: false, error: { code: -32072, message: "External Thread has an active Turn" } };
-  }
   if (hasQueuedItems?.(derived.id)) {
     return {
       ok: false,
@@ -615,9 +637,21 @@ export async function executeExternalThreadRollback(input: {
         return executeHostFailedTurnsPrune({
           current: derived,
           removeFailedTurnIds: unmappedFailedIds,
-          repository,
           runtime,
         });
+      }
+      // Replacing the Native Session cannot transfer an unmatched Host identity from the retained prefix.
+      if (
+        pendingIds.size > 0 ||
+        hasUnconfirmedDisplayedTurn(derived.turns.slice(0, displayedTargetIndex))
+      ) {
+        return {
+          ok: false,
+          error: {
+            code: -32080,
+            message: "External rewind cannot retain a Turn without a confirmed Native identity",
+          },
+        };
       }
       effectiveNumTurns = derived.record.turnMappings.length - firstMappedIndex;
       removeFailedTurnIds = unmappedFailedIds;
@@ -661,7 +695,6 @@ export async function executeExternalThreadRollback(input: {
         return executeHostFailedTurnsPrune({
           current: derived,
           removeFailedTurnIds: [expectedLastTurnId],
-          repository,
           runtime,
         });
       }

@@ -1162,25 +1162,27 @@ export class ExternalThreadRuntime {
 
   async pruneHostFailedTurns(
     current: ExternalThread,
-    record: StoredThreadRecordV1,
-    removeFailedTurnIds: ReadonlySet<string>,
-  ): Promise<JsonObject> {
-    return this.#historyWrites.run(current.id, async () => {
-      if (
-        current.running ||
-        current.admittingTurnId !== null ||
-        this.#threads.get(current.id) !== current
-      )
-        throw new Error(
-          "External Thread runtime cannot prune failed Turns on an active or stale Session",
-        );
-      const live = this.#liveFailures.get(current.id);
-      const running = this.#hasRunningDescendants(current.id) || hasOpenDetachedCommands(current);
-      const thread = applyHostFailedTurnPrune(current, record, live, removeFailedTurnIds, running);
-      if (live?.size === 0) this.#liveFailures.delete(current.id);
-      this.#coldHistoryCache.delete(current.id);
-      return thread;
-    });
+    ids: readonly HostTurnId[],
+  ): Promise<JsonObject | null> {
+    const expected = current.record;
+    return this.#withLifecycle(current.id, () =>
+      this.#historyWrites.run(current.id, async () => {
+        if (
+          this.#threads.get(current.id) !== current ||
+          current.record.revision !== expected.revision ||
+          current.running ||
+          current.admittingTurnId !== null
+        )
+          return null;
+        const record = await this.#repository.removeFailedTurns(expected, ids);
+        const live = this.#liveFailures.get(current.id);
+        const running = this.#hasRunningDescendants(current.id) || hasOpenDetachedCommands(current);
+        const thread = applyHostFailedTurnPrune(current, record, live, ids, running);
+        if (live?.size === 0) this.#liveFailures.delete(current.id);
+        this.#coldHistoryCache.delete(current.id);
+        return thread;
+      }),
+    );
   }
 
   async #retireSubagents(parent: ExternalThread, bestEffort = false): Promise<void> {

@@ -229,9 +229,10 @@ export function applyHostFailedTurnPrune(
   current: ExternalThread,
   record: StoredThreadRecordV1,
   live: Map<string, LiveFailedTurn> | undefined,
-  removeFailedTurnIds: ReadonlySet<string>,
+  ids: readonly HostTurnId[],
   running: boolean,
 ): JsonObject {
+  const removeFailedTurnIds = new Set<string>(ids);
   pruneLiveFailures(live, current.record.turnMappings, record.turnMappings, removeFailedTurnIds);
   const turns = current.turns.filter(
     (turn) => typeof turn.id !== "string" || !removeFailedTurnIds.has(turn.id),
@@ -239,11 +240,18 @@ export function applyHostFailedTurnPrune(
   if (current.projectedTerminalTurnId && removeFailedTurnIds.has(current.projectedTerminalTurnId)) {
     current.projectedTerminalTurnId = null;
   }
+  const own = ownTurns(record, turns);
+  if (current.retainedPreview && record.preview === undefined) {
+    const preview = firstUserMessagePreview(own);
+    if (preview) current.retainedPreview = preview;
+    else if (!own.length) delete current.retainedPreview;
+  }
   current.record = record;
   current.turns = turns;
   current.thread = externalThreadValue({
     record,
-    turns: ownTurns(record, turns),
+    turns: own,
+    fallbackPreview: current.retainedPreview,
     sessionId: current.sessionId,
     running,
   });

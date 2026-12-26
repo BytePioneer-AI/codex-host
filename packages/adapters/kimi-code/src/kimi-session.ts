@@ -146,11 +146,13 @@ export interface KimiSessionOptions {
   initialState: HarnessSessionState;
   initialUsage?: HostUsage | null;
   contextWindowTokens?: number;
+  resolveContextWindow?: (modelAlias?: string) => number;
   homeDirectory?: string;
   kimiCodeHome?: string;
   readNativeSnapshot?: () => Promise<HostThreadSnapshot>;
   nativeTurnFlushTimeoutMs?: number;
   onCommandsUpdate?: (catalog: HarnessCommandCatalog) => void;
+  onClose?: () => void;
 }
 
 export class KimiSession implements HarnessSession {
@@ -165,6 +167,7 @@ export class KimiSession implements HarnessSession {
   #state: HarnessSessionState;
   #usage: HostUsage | null = null;
   #contextWindowTokens: number;
+  #resolveContextWindow: ((modelAlias?: string) => number) | undefined;
   #homeDirectory: string | undefined;
   #kimiCodeHome: string | undefined;
   #readNativeSnapshot: () => Promise<HostThreadSnapshot>;
@@ -172,6 +175,7 @@ export class KimiSession implements HarnessSession {
   #closed = false;
   #closing = false;
   #closePromise: Promise<void> | null = null;
+  #notifiedClosed = false;
   #faulted = false;
   #transportFault: KimiTransportError | null = null;
   #activeTurn: {
@@ -183,6 +187,7 @@ export class KimiSession implements HarnessSession {
   #activeInteractions = new Map<HostInteractionId, ActiveInteraction>();
   #availableCommands: AvailableCommand[] = [...KIMI_DEFAULT_COMMANDS];
   #onCommandsUpdate: ((catalog: HarnessCommandCatalog) => void) | undefined;
+  #onClose: (() => void) | undefined;
   #autonomousTurns: KimiAutonomousTurnObserver;
 
   constructor(options: KimiSessionOptions) {
@@ -191,7 +196,11 @@ export class KimiSession implements HarnessSession {
     this.#cwd = options.cwd;
     this.#state = { ...options.initialState };
     this.#usage = options.initialUsage ?? null;
-    this.#contextWindowTokens = options.contextWindowTokens ?? 200_000;
+    this.#resolveContextWindow = options.resolveContextWindow;
+    this.#contextWindowTokens =
+      options.contextWindowTokens ??
+      options.resolveContextWindow?.(options.initialState.effectiveModel?.id) ??
+      200_000;
     this.#homeDirectory = options.homeDirectory;
     this.#kimiCodeHome = options.kimiCodeHome;
     this.#nativeTurnFlushTimeoutMs =
@@ -204,6 +213,7 @@ export class KimiSession implements HarnessSession {
           ...(options.kimiCodeHome ? { kimiCodeHome: options.kimiCodeHome } : {}),
         }));
     this.#onCommandsUpdate = options.onCommandsUpdate;
+    this.#onClose = options.onClose;
     this.outputs = this.#channel.outputs;
     this.#autonomousTurns = new KimiAutonomousTurnObserver({
       sessionId: options.sessionId,
@@ -402,6 +412,13 @@ export class KimiSession implements HarnessSession {
     this.#closed = true;
     this.#closing = false;
     this.#channel.end();
+    this.#notifyClosed();
+  }
+
+  #notifyClosed(): void {
+    if (this.#notifiedClosed) return;
+    this.#notifiedClosed = true;
+    this.#onClose?.();
   }
 
   handleTransportFault(error: KimiTransportError): void {
@@ -414,7 +431,13 @@ export class KimiSession implements HarnessSession {
 
   async #finishTransportFault(error: KimiTransportError): Promise<void> {
     await this.#autonomousTurns.close();
-    await this.#transport.close().catch(() => undefined);
+    let transportClosed = false;
+    try {
+      await this.#transport.close();
+      transportClosed = true;
+    } catch {
+      // Keep the session registered on the adapter when transport exit is unconfirmed.
+    }
     await this.#activeTurnPromise?.catch(() => undefined);
     this.#channel.emit({
       kind: "event",
@@ -429,6 +452,7 @@ export class KimiSession implements HarnessSession {
       },
     });
     this.#channel.end();
+    if (transportClosed) this.#notifyClosed();
   }
 
   #applyConfigOptions(configOptions: unknown[]): void {
@@ -440,7 +464,12 @@ export class KimiSession implements HarnessSession {
     delete state.effectiveModel;
     delete state.effectiveThinkingOptionId;
     delete state.effectivePermissionModeId;
-    if (effective.modelAlias) state.effectiveModel = kimiModelRef(effective.modelAlias);
+    if (effective.modelAlias) {
+      state.effectiveModel = kimiModelRef(effective.modelAlias);
+      if (this.#resolveContextWindow) {
+        this.#contextWindowTokens = this.#resolveContextWindow(effective.modelAlias);
+      }
+    }
     if (effective.thinkingOptionId) state.effectiveThinkingOptionId = effective.thinkingOptionId;
     if (effective.permissionModeId)
       state.effectivePermissionModeId = harnessPermissionModeIdSchema.parse(

@@ -407,7 +407,7 @@ export class V2Session implements HarnessSession {
       active.admitted = true;
       this.#emit({ type: "turn.started", turnId: active.turnId });
       for (const item of active.transient.values())
-        this.#projectItem(active, { item, outcome: { status: "succeeded" } }, false);
+        this.#projectItem(active, { item, outcome: { status: "succeeded" } }, false, false);
       void this.#refresh();
       return { ok: true, value: { turnId: active.turnId } };
     } catch (error) {
@@ -460,7 +460,7 @@ export class V2Session implements HarnessSession {
       };
       active.transient.set(itemId, item);
       if (active.admitted)
-        this.#projectItem(active, { item, outcome: { status: "succeeded" } }, false);
+        this.#projectItem(active, { item, outcome: { status: "succeeded" } }, false, false);
     }
     // Read the durable projection for tool state and terminals, including events missed during admission.
     if (!event.type.endsWith(".delta")) void this.#refresh();
@@ -562,13 +562,7 @@ export class V2Session implements HarnessSession {
       )
         throw new Error("Concurrent native input cannot be assigned to this Host Turn");
       const terminal = turn.outcome.status !== "unknown";
-      for (const item of turn.items)
-        this.#projectItem(
-          active,
-          item,
-          terminal,
-          turn.outcome.status === "cancelled" || turn.outcome.status === "failed",
-        );
+      for (const item of turn.items) this.#projectItem(active, item, terminal, true);
       if (terminal) {
         // A durable idle closes the execution; reject a racing external writer instead of stealing its work.
         if ((await this.client.session.active())[info.id]) return;
@@ -604,7 +598,7 @@ export class V2Session implements HarnessSession {
     active: ActiveTurn,
     snapshot: HostItemSnapshot,
     terminal: boolean,
-    interrupted = false,
+    durable: boolean,
   ) {
     const item = snapshot.item;
     if (active.completedItems.has(item.itemId)) return;
@@ -620,15 +614,20 @@ export class V2Session implements HarnessSession {
       return;
     }
     if ((item.type === "agentMessage" || item.type === "reasoning") && "text" in old) {
-      if (old.text.startsWith(item.text) && !terminal) return; // Durable text can trail transient deltas.
-      if (terminal && interrupted && old.text.startsWith(item.text)) {
-        // v2 deltas are transient; an interrupted text block may never receive text.ended.
-        // Complete with the native durable value, which is also what cold history will show.
+      if (old.text.startsWith(item.text) && (!durable || !terminal)) return; // Durable text can trail transient deltas.
+      if (!item.text.startsWith(old.text)) {
+        // Ephemeral deltas can be dropped or rewritten; only durable history may replace live text.
+        if (!durable) return;
         active.live.set(item.itemId, item);
+        active.transient.set(item.itemId, item);
+        this.#emit({
+          type: "item.updated",
+          turnId: active.turnId,
+          itemId: item.itemId,
+          update: { type: "text.replace", text: item.text },
+        });
         return;
       }
-      if (!item.text.startsWith(old.text))
-        throw new Error("OpenCode v2 streamed text differs from durable history");
       const delta = item.text.slice(old.text.length);
       if (delta)
         this.#emit({

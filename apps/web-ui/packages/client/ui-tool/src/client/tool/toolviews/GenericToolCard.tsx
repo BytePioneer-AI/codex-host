@@ -1,3 +1,4 @@
+import { ComputerIcon, CursorInWindowIcon } from "@hugeicons/core-free-icons";
 import type { ReactNode } from "react";
 import {
   IconApiOutlineRegular,
@@ -6,6 +7,7 @@ import {
   IconEditOutlineRegular,
   IconSearchOutlineRegular,
   IconSparkleRegular,
+  UiIcon,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ToolCallOwnerProps, ToolTreeProps } from "../../contract/slots.ts";
 import { readCardModel } from "../models/read-card-model.ts";
@@ -46,6 +48,11 @@ export function GenericToolCard({
   t,
 }: GenericToolCardProps) {
   const model = toolRowModel(toolName, block, cwd, home);
+  const meta = "kind" in block ? block.meta : undefined;
+  const browserIcon =
+    meta && typeof meta === "object" && "browserUse" in meta && meta.browserUse === true
+      ? CursorInWindowIcon
+      : ComputerIcon;
   const autoReview =
     model.autoReviewDenial === null ? null : localizeAutoReviewDenial(model.autoReviewDenial, t);
   const terminal = terminalCardModel(block, cwd);
@@ -65,7 +72,13 @@ export function GenericToolCard({
       t={t}
       variant={model.variant}
       toolName={toolName}
-      icon={VARIANT_ICONS[model.variant]}
+      icon={
+        model.titleKey === "tool.title.browserUse" ? (
+          <UiIcon icon={browserIcon} size={14} />
+        ) : (
+          VARIANT_ICONS[model.variant]
+        )
+      }
       title={t(model.titleKey)}
       summary={model.summary}
       // Single-file tools never expose an args body — the path link is the only

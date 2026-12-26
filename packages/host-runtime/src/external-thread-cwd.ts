@@ -14,6 +14,16 @@ import {
   type ExternalThreadRpcError,
 } from "@codexhost/protocol-core";
 
+/** Inputs shared by the loaded and cold External Thread recovery paths. */
+export interface ExternalThreadRestoreOptions {
+  touch?: boolean;
+  preserveUpdatedAt?: boolean;
+  skipInitialSnapshot?: boolean;
+  cwd?: string;
+  runtimeWorkspaceRoots?: readonly string[];
+  recreateEmptySessionOnNotFound?: boolean;
+}
+
 export type ProjectRootsResolver = (projectId: string) => Promise<readonly string[]>;
 
 /** Parse official `project/read` JSON-RPC response into existence + ordered root paths. */
@@ -94,21 +104,42 @@ export function storedRuntimeWorkspaceRoots(
   if (projectId !== undefined) return undefined;
   const parsed = parseRuntimeWorkspaceRoots(rawRoots);
   if (!parsed) return undefined;
-  const extras = additionalDirectoriesForRoots(cwd, parsed);
-  if (extras.length === 0) return undefined;
-  const seen = new Set<string>();
-  const normalized: string[] = [];
-  for (const raw of parsed) {
-    if (!path.isAbsolute(raw)) continue;
-    const resolved = path.resolve(raw);
-    const key = workspaceRootPathKey(resolved);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    normalized.push(resolved);
-    if (normalized.length >= MAX_WORKSPACE_ROOT_PATHS) break;
-  }
+  const extras = additionalDirectoriesForRoots(cwd, parsed).slice(0, MAX_WORKSPACE_ROOT_PATHS);
+  if (!extras.length) return undefined;
+  const cwdKey = cwd ? workspaceRootPathKey(path.resolve(cwd)) : undefined;
+  const includeCwd =
+    cwdKey !== undefined &&
+    parsed.some(
+      (raw) => path.isAbsolute(raw) && workspaceRootPathKey(path.resolve(raw)) === cwdKey,
+    );
+  const normalized = includeCwd ? [path.resolve(cwd), ...extras] : extras;
   return normalized.length > 0 ? normalized : undefined;
 }
+
+/** Native directory grants are fixed when the Session is opened, not when metadata is changed. */
+export function liveWorkspaceDirectoriesChanged(
+  adapter: Pick<HarnessAdapter, "supportsAdditionalDirectories"> | undefined,
+  thread: { record: StoredThreadRecordV1; openDirectories?: readonly string[] },
+  requested: readonly string[] | undefined,
+): boolean {
+  if (!adapter?.supportsAdditionalDirectories || !requested?.length) return false;
+  const current =
+    thread.openDirectories ??
+    additionalDirectoriesForRoots(thread.record.cwd, thread.record.runtimeWorkspaceRoots);
+  const desired = additionalDirectoriesForRoots(thread.record.cwd, requested);
+  return (
+    current.length !== desired.length ||
+    current.some((dir, i) => workspaceRootPathKey(dir) !== workspaceRootPathKey(desired[i]!))
+  );
+}
+
+export const workspaceRootRetry = {
+  kind: "error",
+  error: {
+    code: -32076,
+    message: "Workspace folders changed during a Session operation; retry when the Thread is idle",
+  },
+} as const;
 
 /** Persist updated non-project `runtimeWorkspaceRoots` metadata when explicit roots change. */
 export async function syncStoredRuntimeWorkspaceRoots(options: {
@@ -129,7 +160,7 @@ export async function syncStoredRuntimeWorkspaceRoots(options: {
       (root, index) => workspaceRootPathKey(root) === workspaceRootPathKey(current?.[index] ?? ""),
     );
   if (same) return record;
-  return persist(record.hostThreadId, next ?? null).catch(() => record);
+  return persist(record.hostThreadId, next ?? null);
 }
 
 /** Build provisional record fields to recreate a suspended prewarm draft with preserved multi-root folders. */

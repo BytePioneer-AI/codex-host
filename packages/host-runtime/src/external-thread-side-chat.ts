@@ -14,6 +14,16 @@ import { errorMessage } from "./desktop-rpc.js";
 import type { ExternalThreadRepository } from "./external-thread-repository.js";
 import type { ExternalThread, ExternalThreadRuntime } from "./external-thread-runtime.js";
 
+export function isDeferredPendingRecord(
+  record: Pick<StoredThreadRecordV1, "state" | "nativeSessionRef" | "pendingInjectedText">,
+): boolean {
+  return (
+    record.state === "creating" &&
+    !record.nativeSessionRef &&
+    (record.pendingInjectedText?.length ?? 0) > 0
+  );
+}
+
 /**
  * Holds `thread/inject_items` text, such as Desktop's Side Chat boundary, for the next Turn.
  * External Harnesses have no item-history API, so the text leads that Turn's native input.
@@ -87,10 +97,12 @@ export function withInjectedText(
     Pick<StoredThreadRecordV1, "pendingInjectedText" | "releasedInjectedTexts"> | null | undefined,
   text: string,
   hideInput = false,
+  extraPrefixes: readonly string[] = [],
 ): InjectedTurnText {
   const pending = held?.pendingInjectedText ?? [];
   const released = held?.releasedInjectedTexts ?? 0;
-  const heldPrefix = pending.length ? `${pending.join("\n\n")}\n\n` : "";
+  const allPrefixes = extraPrefixes.length ? [...pending, ...extraPrefixes] : pending;
+  const heldPrefix = allPrefixes.length ? `${allPrefixes.join("\n\n")}\n\n` : "";
   const attachmentContext = splitAttachmentContext(text);
   // A request heading at the very end has no newline for the held text to follow. Supply one so
   // the heading still closes the attachment context, and include it in the prefix so replay

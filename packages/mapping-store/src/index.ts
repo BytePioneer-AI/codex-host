@@ -7,7 +7,18 @@ export type {
   MappingStoreOptions,
   UpsertTurnMappingsMetadataBatch,
 } from "./mapping-store.js";
+export type { TurnMappingsCacheOptions, TurnMappingsCacheStats } from "./turn-mappings-cache.js";
 export type { ReadGroupMessagesOptions } from "./group-rooms.js";
+export { SchedulesStore } from "./schedules.js";
+export type { ListScheduleRunsOptions } from "./schedules.js";
+export { UiCardsStore } from "./ui-cards.js";
+export type {
+  MarkUiCardReceiptResult,
+  ReadUiCardAssetResult,
+  SaveUiCardAssetInput,
+  UiCardListFilter,
+  UiCardsStoreOptions,
+} from "./ui-cards.js";
 export {
   delegationStatusSchema,
   storedDelegationRecordV1Schema,

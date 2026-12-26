@@ -22,6 +22,8 @@
 | [`architecture/skill-library.md`](architecture/skill-library.md) | Host 统一发现全局与项目 Skill 的目录清单、扫描与刷新、`codexhost/skills/list` 接口，以及 Web/Desktop 以带路径文本引用选用 Skill；修改 Skill 发现或选用时阅读。 |
 | [`architecture/custom-agent-roles.md`](architecture/custom-agent-roles.md) | 自定义角色（`角色 / Roles`）的 YAML+Markdown 存储、内置播种、Host RPC、首轮指令注入、不可变 `roleSnapshot`、`--role`/`@role` 委派改写及头像上传与 Web UI 边界；修改角色能力时阅读。 |
 | [`architecture/multi-harness-group-chat.md`](architecture/multi-harness-group-chat.md) | 多 Harness 对等群聊（`群聊 / Group Chat`）的房间持久化、`@handle` 代码块免疫路由、16 KiB 游标增量注入、可配置的接力上限、忙时合并与按成员插话、`group read/post` CLI 及 CH Web 侧栏与直跳交互边界；修改群聊能力时阅读。 |
+| [`architecture/schedules.md`](architecture/schedules.md) | 共享 Host 定时任务（`Schedules`）的纯函数时区/Cron 契约、本地文件存储、单聊排队合并、首次新建复用与每次新建收纳、群聊解除暂停投递、`codexhost schedule` CLI 与 Agent 防呆护栏、Peer Hub 聚合及 CH Web UI 边界；修改定时能力时阅读。 |
+| [`architecture/interactive-ui-cards.md`](architecture/interactive-ui-cards.md) | 会话内交互卡片（`codexhost ui decide` 视觉对比决策卡与 `ui render --mode html` 离线沙箱微应用卡）的契约与独立存储、私有 Skill 与三路首轮轻提示、1:1 节点桥接与群聊内嵌、断网沙箱与受控资产代理及唯一回传边界；修改交互卡片能力时阅读。 |
 | [`architecture/harness-executable-discovery.md`](architecture/harness-executable-discovery.md) | Harness CLI 的跨平台发现、连接页安装指引和 DSH 特殊连接范围；修改安装指引、发现或启动逻辑时阅读。 |
 | [`architecture/harness-session-import.md`](architecture/harness-session-import.md) | 原生会话的本地/远程 Host 导入契约、Broker 转发和恢复边界；扩展导入能力时阅读。 |
 | [`architecture/harness-questions.md`](architecture/harness-questions.md) | 外部 Harness 多选提问卡片、原生单选分流、回答归属与生命周期；修改提问交互时阅读。 |
@@ -69,6 +71,7 @@
 | [`harnesses/claude-code/claude-code-edit-recovery.md`](harnesses/claude-code/claude-code-edit-recovery.md) | 最后一条消息编辑后的独立 Session、空历史保留和关闭语义；修改编辑恢复时阅读。 |
 | [`harnesses/claude-code/claude-code-background-terminals.md`](harnesses/claude-code/claude-code-background-terminals.md) | Claude 后台命令作为 Desktop 后台终端：原生通知结算、实时输出、历史叠加与所有权；修改后台命令时阅读。 |
 | [`harnesses/claude-code/claude-code-steer.md`](harnesses/claude-code/claude-code-steer.md) | Claude Code `priority: "next"` 同轮插入、接受条件和历史分轮；修改运行中插入时阅读。 |
+| [`harnesses/claude-code/claude-code-native-title.md`](harnesses/claude-code/claude-code-native-title.md) | Claude Code 原生标题读取、`nativeAutoTitle` 与 `session.title.changed` 发布时机；修改会话标题时阅读。 |
 
 ### CodeBuddy、WorkBuddy 与 Cursor
 
@@ -177,7 +180,7 @@
 | [`product/web-ui-extensions.md`](product/web-ui-extensions.md) | DSH Web 插件安装、原生前后端运行、资源路由、启停、依赖检查、恢复与原包验证边界；使用或维护界面扩展时阅读。 |
 | [`proposals/ui-extension-plugins.md`](proposals/ui-extension-plugins.md) | 界面扩展目标方案与分步状态：Harness 与界面插件分类、统一管理、DSH 纯 Web 首期范围，以及原生插件和 Codex GUI 分端接入背景。 |
 | [`proposals/web-native-extensions.md`](proposals/web-native-extensions.md) | Web 原生扩展 Phase 1 契约：v2 清单、双轨管理、浏览器宿主、Node 后端和市场索引；包含三路并行实现的分工与接口。 |
-| [`product/standalone-web.md`](product/standalone-web.md) | 同仓库 Web/PWA、Tauri v2 独立原生桌面壳、桌面壳缩放、全局后退/前进历史、默认桌面路由、Desktop 已有 SSH/Remote Control 会话、GUI/Web 共享偏好、源码构建、启动隔离及验收限制；开发 Web 或桌面入口时阅读。 |
+| [`product/standalone-web.md`](product/standalone-web.md) | 同仓库 Web/PWA、Electron 独立原生桌面壳、桌面壳缩放、全局后退/前进历史、默认桌面路由、Desktop 已有 SSH/Remote Control 会话、GUI/Web 共享偏好、源码构建、启动隔离及验收限制；开发 Web 或桌面入口时阅读。 |
 | [`../apps/android-shell/README.md`](../apps/android-shell/README.md) | Android 轻量原生 APK 壳：免 GMS、多电脑管理、扫码配对、同源 WebView 隔离、构建与安全说明。 |
 | [`product/web-ios-keyboard-composer-alignment.md`](product/web-ios-keyboard-composer-alignment.md) | 待解决问题：iOS Safari 软键盘下输入框与屏幕底部不贴合的实测数据、根因（页面被 iOS 多滚、`visualViewport` 不可用）、无效做法与备选方向；处理手机键盘布局前阅读。 |
 | [`../packages/remote-relay/README.md`](../packages/remote-relay/README.md) | 独立 Relay 的启动参数、部署要求、控制证书重载、协议与流量限制、元数据日志和本机验证；自建 Docker 部署见产品文档。 |
@@ -236,6 +239,8 @@
 | [`proposals/Reasoning 实时预览与持久 Transcript 的后续方案.md`](proposals/Reasoning%20实时预览与持久%20Transcript%20的后续方案.md) | Reasoning 实时预览与持久留痕方案；规划 Reasoning 展示时阅读。 |
 | [`proposals/外部 Harness 回合文件变更汇总问题与后续方案.md`](proposals/外部%20Harness%20回合文件变更汇总问题与后续方案.md) | Turn 文件变更重复汇总问题、语义分层和候选方案；设计净 diff 时阅读。 |
 | [`proposals/独立 Web 控制台方案.md`](proposals/独立%20Web%20控制台方案.md) | 不依赖 Codex 启动的本地控制台：方案、第一阶段实现与后续阶段；扩展控制台时阅读。 |
+| [`proposals/relay-v2-pinned-ip-mobile-nodes.md`](proposals/relay-v2-pinned-ip-mobile-nodes.md) | Relay v2 移动端免备案裸 IP 高位端口 SPKI 节点方案：双轨分流、`pinnedNodes[]` 目录安全边界、`window.__codexhostNativeRelayTransport` v1 跨端契约、iOS `Network.framework` / Android OkHttp 实现与四阶段路线。 |
+| [`proposals/account-and-cloud-sync.md`](proposals/account-and-cloud-sync.md) | 轻量账号体系（CF Workers + D1 + R2，纯 OAuth + Device Code）与基础配置云同步方案：Ed25519 离线验签 `relayToken`、Relay v2 `u:<userId>` / `h:<hostId>` 双轨配额、可插拔 `SyncStorageBackend` 与 Web UI 账号同步设置。 |
 | [`proposals/unified-client-entrypoints-roadmap.md`](proposals/unified-client-entrypoints-roadmap.md) | 统一用户入口收口、单安装包双桌面模式（自有薄壳 + 托盘 + 官方 Codex Desktop 共存）、Console 退居幕后及 Android 轻量 APK / iOS PWA 移动端路线图；路线图与分阶段边界参考。 |
 
 ## 历史归档

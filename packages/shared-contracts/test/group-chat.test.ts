@@ -701,6 +701,84 @@ describe("Group Chat contracts", () => {
     });
   });
 
+  it("parses structured systemNotice metadata and falls back to undefined for unknown future kinds", () => {
+    const budgetMsg = contracts.groupMessageSchema.parse({
+      ...message,
+      senderType: "system",
+      content:
+        "Automatic relay reached the 10-wake limit for this round (9 used, 2 requested). Waiting for human input.",
+      systemNotice: {
+        kind: "relay_limit",
+        reason: "budget",
+        limit: 10,
+        used: 9,
+        requested: 2,
+      },
+    });
+    expect(budgetMsg.systemNotice).toEqual({
+      kind: "relay_limit",
+      reason: "budget",
+      limit: 10,
+      used: 9,
+      requested: 2,
+    });
+
+    const hopMsg = contracts.groupMessageSchema.parse({
+      ...message,
+      senderType: "system",
+      content: "Automatic relay reached the 5-hop limit. Waiting for human input.",
+      systemNotice: {
+        kind: "relay_limit",
+        reason: "hop",
+        limit: 5,
+      },
+    });
+    expect(hopMsg.systemNotice).toEqual({
+      kind: "relay_limit",
+      reason: "hop",
+      limit: 5,
+    });
+
+    const failMsg = contracts.groupMessageSchema.parse({
+      ...message,
+      senderType: "system",
+      content: "Alpha failed to reply: Rate limit exceeded",
+      systemNotice: {
+        kind: "member_reply_failed",
+        memberName: "Alpha",
+        reason: "Rate limit exceeded",
+      },
+    });
+    expect(failMsg.systemNotice).toEqual({
+      kind: "member_reply_failed",
+      memberName: "Alpha",
+      reason: "Rate limit exceeded",
+    });
+
+    const futureKindMsg = contracts.groupMessageSchema.parse({
+      ...message,
+      senderType: "system",
+      content: "Some future system notice",
+      systemNotice: {
+        kind: "future_notice_kind",
+        detail: 42,
+      },
+    });
+    expect(futureKindMsg.systemNotice).toBeUndefined();
+
+    const malformedMsg = contracts.groupMessageSchema.parse({
+      ...message,
+      senderType: "system",
+      content: "Legacy notice",
+      systemNotice: {
+        kind: "relay_limit",
+        reason: "budget",
+        limit: 0,
+      },
+    });
+    expect(malformedMsg.systemNotice).toBeUndefined();
+  });
+
   it("rejects invalid IDs, sequences and hop limits", () => {
     expect(contracts.groupsGetParamsSchema.safeParse({ roomId: "../other" }).success).toBe(false);
     expect(
@@ -1072,8 +1150,13 @@ describe("Group Chat contracts", () => {
     expect(contracts.groupRoomAvatarSchema.parse("builtin:studio-team-lounge")).toBe(
       "builtin:studio-team-lounge",
     );
+    expect(contracts.groupRoomAvatarSchema.parse("custom:upload.png")).toBe("custom:upload.png");
+    expect(contracts.groupRoomAvatarSchema.parse("custom:team_01.webp")).toBe(
+      "custom:team_01.webp",
+    );
     expect(contracts.groupRoomAvatarSchema.safeParse("builtin:unknown-preset").success).toBe(false);
-    expect(contracts.groupRoomAvatarSchema.safeParse("custom:upload.png").success).toBe(false);
+    expect(contracts.groupRoomAvatarSchema.safeParse("custom:../escape.png").success).toBe(false);
+    expect(contracts.groupRoomAvatarSchema.safeParse("custom:vector.svg").success).toBe(false);
 
     expect(contracts.resolveGroupRoomAvatar(undefined)).toBe("mosaic");
     expect(contracts.resolveGroupRoomAvatar(null)).toBe("mosaic");
@@ -1081,6 +1164,8 @@ describe("Group Chat contracts", () => {
     expect(contracts.resolveGroupRoomAvatar("builtin:otter-research")).toBe(
       "builtin:otter-research",
     );
+    expect(contracts.resolveGroupRoomAvatar("custom:team_01.webp")).toBe("custom:team_01.webp");
+    expect(contracts.resolveGroupRoomAvatar("custom:bad.svg")).toBe("mosaic");
     expect(contracts.resolveGroupRoomAvatar("builtin:unknown-future")).toBe("mosaic");
 
     expect(

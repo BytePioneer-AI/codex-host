@@ -22,6 +22,7 @@ import {
   findAnnotationRevealTarget,
   findMessageRevealTarget,
 } from "../src/client/chat/virtual-rows.ts";
+import { messageIdOfNode } from "../src/client/chat/chat-row-visibility.ts";
 import {
   readSideChatVisibleTurn,
   scrollSideChatToTurn,
@@ -134,6 +135,43 @@ function turnProcessNode(
 }
 
 describe("virtual-rows semantic projection", () => {
+  it("interleaves distinct speech events with regular rows", () => {
+    const nodes = new Map<string, ChatNode>([
+      ["original", assistantNode("original", "original", 1, 1, "Same text", 12)],
+      ["typed", userNode("typed", "typed", 2, "<xml>typed</xml>", 20)],
+    ]);
+    const rows = buildVirtualRows({
+      sessionId: "voice",
+      entries: [...nodes.keys()].map((key) => ({ kind: "node", key: key as NodeKey })),
+      nodeStore: makeNodeStore(nodes),
+      groupedView: undefined,
+      chatStoreState: {} as Parameters<typeof buildVirtualRows>[0]["chatStoreState"],
+      foldCompleted: false,
+      realtimeTranscript: {
+        messages: [
+          { id: "spoken-user", role: "user", text: "Spoken words", afterSeq: 10 },
+          { id: "spoken-assistant", role: "assistant", text: "Same text", afterSeq: 12 },
+          { id: "spoken-user-again", role: "user", text: "Spoken words", afterSeq: 12 },
+        ],
+      },
+      pendingInputs: [],
+      lastInputTurn: undefined,
+      showHandoffDivider: false,
+      showEditRecovery: false,
+      showRewindError: false,
+      showRunningStatus: false,
+      showSyncing: false,
+      hasTopChrome: false,
+    });
+    expect(rows.map((row) => (row.kind === "node" ? row.nodeKey : row.key))).toEqual([
+      "voice:spoken-user",
+      "original",
+      "voice:spoken-assistant",
+      "voice:spoken-user-again",
+      "typed",
+    ]);
+  });
+
   it("splices a local transcript echo before an empty opening turn-process control, omitting steering", () => {
     const nodes = new Map<string, ChatNode>([
       ["u1", userNode("u1", "msg-u1", 1, "First question", 10)],
@@ -467,6 +505,49 @@ describe("virtual-rows semantic projection", () => {
       rowKey: '["group","g1"]',
       turnToExpand: { turn: 1, answerStep: 2 },
       groupKeyToExpand: "g1",
+    });
+  });
+
+  it("recognizes ui-card nodes in messageIdOfNode and findMessageRevealTarget", () => {
+    const uiCardNode = {
+      key: "card-node-1",
+      kind: "ui-card",
+      id: "ui-card:card-abc",
+      target: "chat",
+      anchorSeq: 20,
+      location: { kind: "unresolved" },
+      visibility: "visible",
+      data: {
+        cardId: "card-abc",
+        fallbackText: "",
+        time: 2000,
+      },
+    } as unknown as ChatNode;
+
+    expect(messageIdOfNode(uiCardNode)).toBe("ui-card:card-abc");
+
+    const nodes = new Map<string, ChatNode>([
+      ["u1", userNode("u1", "msg-u1", 1, "Compare options", 10)],
+      ["card-node-1", uiCardNode],
+    ]);
+    const entries: RenderEntry[] = [
+      { kind: "node", key: "u1" as NodeKey },
+      { kind: "node", key: "card-node-1" as NodeKey },
+    ];
+    const nodeStore = makeNodeStore(nodes);
+
+    expect(
+      findMessageRevealTarget({
+        entries,
+        groupedView: undefined,
+        nodeStore,
+        messageId: "ui-card:card-abc",
+        query: "",
+        snippet: "",
+      }),
+    ).toEqual({
+      rowKey: '["node","card-node-1",null]',
+      turnToExpand: undefined,
     });
   });
 });

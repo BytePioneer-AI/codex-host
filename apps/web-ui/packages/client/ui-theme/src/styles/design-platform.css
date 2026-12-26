@@ -33,9 +33,11 @@ body {
   --dsw-static-deepseek-900: rgb(40, 49, 66);
   --dsw-static-green-100: rgb(230, 250, 237);
   --dsw-static-green-400: rgb(78, 209, 126);
+  --dsw-static-green-450: rgb(68, 186, 118);
   --dsw-static-green-500: rgb(34, 197, 94);
   --dsw-static-green-500-a08: rgb(34 197 94 / 8%);
   --dsw-static-green-500-a12: rgb(34 197 94 / 12%);
+  --dsw-static-green-600: rgb(22, 128, 75);
   --dsw-static-green-900: rgb(35, 60, 44);
   --dsw-static-neutral-00: rgb(255, 255, 255);
   --dsw-static-neutral-1000: rgb(0, 0, 0);
@@ -114,9 +116,11 @@ body[data-ds-dark-theme] {
   --dsw-static-deepseek-900: rgb(40, 49, 66);
   --dsw-static-green-100: rgb(230, 250, 237);
   --dsw-static-green-400: rgb(78, 209, 126);
+  --dsw-static-green-450: rgb(68, 186, 118);
   --dsw-static-green-500: rgb(34, 197, 94);
   --dsw-static-green-500-a08: rgb(34 197 94 / 8%);
   --dsw-static-green-500-a12: rgb(34 197 94 / 12%);
+  --dsw-static-green-600: rgb(22, 128, 75);
   --dsw-static-green-900: rgb(35, 60, 44);
   --dsw-static-neutral-00: rgb(255, 255, 255);
   --dsw-static-neutral-1000: rgb(0, 0, 0);
@@ -274,7 +278,7 @@ body {
   --dsw-alias-state-error-secondary: var(--dsw-static-red-400);
   --dsw-alias-state-error-foreground: var(--dsw-static-neutral-bluish-00);
   --dsw-alias-state-idle-primary: var(--dsw-static-neutral-300);
-  --dsw-alias-state-success-primary: var(--dsw-static-green-500);
+  --dsw-alias-state-success-primary: var(--dsw-static-green-600);
   --dsw-alias-state-success-secondary: var(--dsw-static-green-400);
   --dsw-alias-state-success-tertiary: var(--dsw-static-green-100);
   --dsw-alias-state-warn-label: rgb(166, 89, 10);
@@ -428,7 +432,7 @@ body[data-ds-dark-theme] {
   --dsw-alias-state-error-secondary: var(--dsw-static-red-400);
   --dsw-alias-state-error-foreground: var(--dsw-static-neutral-bluish-950);
   --dsw-alias-state-idle-primary: var(--dsw-static-neutral-600);
-  --dsw-alias-state-success-primary: var(--dsw-static-green-500);
+  --dsw-alias-state-success-primary: var(--dsw-static-green-450);
   --dsw-alias-state-success-secondary: var(--dsw-static-green-400);
   --dsw-alias-state-success-tertiary: var(--dsw-static-green-900);
   --dsw-alias-state-warn-label: var(--dsw-static-amber-600);
@@ -470,12 +474,13 @@ body[data-ds-dark-theme] {
 }
 
 /* Overlays without MenuSurface's opaque backing cannot blur page content over
- * native vibrancy reliably, so their fill stays nearly opaque on Electron macOS. */
-html[data-platform="darwin"]:not([data-tauri-shell]) body {
+ * native vibrancy reliably, so their fill stays nearly opaque on vibrancy macOS shells. */
+html[data-platform="darwin"]:not([data-codexhost-shell]):not([data-tauri-shell]) body {
   --dsw-specific-menu: rgba(255, 255, 255, 0.96);
 }
 
-html[data-platform="darwin"]:not([data-tauri-shell]) body[data-ds-dark-theme] {
+html[data-platform="darwin"]:not([data-codexhost-shell]):not([data-tauri-shell])
+  body[data-ds-dark-theme] {
   --dsw-specific-menu: rgba(38, 38, 38, 0.96);
 }
 

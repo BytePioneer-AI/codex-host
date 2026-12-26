@@ -300,6 +300,7 @@
 .panel[data-sidebar-right-phone-motion] :global([data-dockkit-pane-header]),
 .panel[data-sidebar-right-phone-motion] :global([data-dockkit-empty]) {
   pointer-events: auto;
+  touch-action: pan-y pinch-zoom;
 }
 
 .panel[data-sidebar-right-panel="fullscreen"] {
@@ -412,17 +413,13 @@
 :global([data-phone]) .panel :global([data-dockkit-pane-frame]),
 :global([data-phone]) .panel :global([data-dockkit-empty]) {
   /* ui-style-allow: directional left-edge push shadow; no horizontal --dsw-elevation-* token exists */
-  box-shadow:
-    -8px 0 24px rgb(15 17 21 / 0.14),
-    -1px 0 0 rgb(15 17 21 / 0.06);
+  box-shadow: -6px 0 18px rgb(15 17 21 / 0.12);
 }
 
 :global(body[data-ds-dark-theme]) :global([data-phone]) .panel :global([data-dockkit-pane-frame]),
 :global(body[data-ds-dark-theme]) :global([data-phone]) .panel :global([data-dockkit-empty]) {
   /* ui-style-allow: directional left-edge push shadow; no horizontal --dsw-elevation-* token exists */
-  box-shadow:
-    -12px 0 32px rgb(0 0 0 / 0.45),
-    -1px 0 0 rgb(255 255 255 / 0.08);
+  box-shadow: -8px 0 24px rgb(0 0 0 / 0.36);
 }
 
 :global([data-phone]) .panel :global([data-dockkit-pane-frame])::after,
@@ -511,7 +508,7 @@
 }
 
 /* The geometry of a message's action row button (ui-chat MessageIconActions),
-   shared with the kit's split control beside it: a 28px circle around a 15px glyph. */
+   shared with the kit's split control beside it: a 28px circular button. */
 .iconButton {
   display: inline-flex;
   flex: 0 0 auto;
@@ -519,7 +516,7 @@
   justify-content: center;
   width: 28px;
   height: 28px;
-  padding: 6px;
+  padding: 0;
   color: var(--dsw-alias-label-secondary);
   line-height: 1;
   background: transparent;
@@ -553,6 +550,11 @@
 /* The expand button's glyph, so collapse and expand share one affordance. */
 .collapseGlyph {
   transform: scaleX(-1);
+}
+
+.iconButton .collapseGlyph {
+  width: 18px;
+  height: 18px;
 }
 
 .panelBody {

@@ -175,8 +175,8 @@
   border-radius: 18px;
   corner-shape: round;
   background: var(--orb-glass-bg);
-  -webkit-backdrop-filter: blur(18px) saturate(140%);
-  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: var(--dsh-backdrop-override, blur(18px) saturate(140%));
+  backdrop-filter: var(--dsh-backdrop-override, blur(18px) saturate(140%));
   box-shadow: var(--orb-glass-shadow);
   color: var(--dsw-alias-label-primary);
   font-family: -apple-system, "system-ui", "Segoe UI", sans-serif;
@@ -209,6 +209,19 @@
 .dock[data-mode="tucked"] .dockSurface,
 .dock[data-mode="floating"] .dockSurface {
   opacity: 0.72;
+}
+
+/* When the right sidebar is expanded, gently recess a right-edge resting capsule into a
+   slim translucent edge tab so it stays clear of webpage controls; hover or focus restores it. */
+.dock[data-edge="right"][data-sidebar-avoid="true"][data-mode="tucked"] .dockSurface {
+  opacity: 0.42;
+  transform: translateX(calc(100% - 4px));
+}
+
+.dock[data-edge="right"][data-sidebar-avoid="true"][data-mode="tucked"] .dockSurface:hover,
+.dock[data-edge="right"][data-sidebar-avoid="true"][data-mode="tucked"] .dockSurface:focus-within {
+  opacity: 1;
+  transform: translateX(0);
 }
 
 .dock[data-mode="expanded"] .dockSurface,
@@ -675,8 +688,16 @@
   stroke-linejoin: round;
 }
 
-.iconAction[data-spinning="true"] svg {
+.iconActionSpin {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transform-origin: center;
+}
+
+.iconAction[data-spinning="true"] .iconActionSpin {
   animation: orb-spin 900ms linear infinite;
+  animation-play-state: var(--dsh-anim-play-state, running);
 }
 
 @keyframes orb-spin {
@@ -961,6 +982,41 @@
   color: var(--dsw-alias-label-secondary);
 }
 
+/* On a phone the rail steps aside while the composer is in use: its own pop-ups (slash and
+   mention lists) open inside the composer's stacking context, below the rail, and when the iOS
+   keyboard shrinks the viewport the rail's clamp pushes it up into the header controls.
+   `:where` keeps the reduced-motion override below in charge of the transition. */
+:global(
+    :where(
+      [data-phone]:has(
+        [data-composer-card]:focus-within,
+        [data-composer-card] button[aria-expanded="true"],
+        [data-composer-card] :is([role="listbox"], [role="menu"], [data-trigger-menu])
+      )
+    )
+  )
+  .viewportAnchor {
+  visibility: hidden;
+  opacity: 0;
+  transition:
+    opacity var(--dsw-duration-normal) var(--dsw-ease-in),
+    visibility 0s linear var(--dsw-duration-normal);
+}
+
+:global(
+    :where(
+      [data-phone]:has(
+        [data-composer-card]:focus-within,
+        [data-composer-card] button[aria-expanded="true"],
+        [data-composer-card] :is([role="listbox"], [role="menu"], [data-trigger-menu])
+      )
+    )
+  )
+  .viewportAnchor
+  :is(.dock, .dockSurface, .dock *) {
+  pointer-events: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .edgeSnapGuide,
   .viewportAnchor,
@@ -972,6 +1028,7 @@
   .orbValueSlot,
   .overflowRow,
   .iconAction,
+  .iconAction[data-spinning="true"] .iconActionSpin,
   .linkAction,
   .muteAction {
     transition: none;

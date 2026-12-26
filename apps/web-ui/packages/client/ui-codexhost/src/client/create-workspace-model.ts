@@ -131,7 +131,11 @@ export function splitDirectoryPathSegments(rawPath: string): DirectoryPathSegmen
 }
 
 export interface LocalWorkspaceCreator {
-  create(input: { path: string }): Promise<WorkspaceView>;
+  create(input: {
+    path: string;
+    rootPaths?: readonly string[];
+    title?: string;
+  }): Promise<WorkspaceView>;
   rename(workspaceId: WorkspaceId, title: string): Promise<WorkspaceView>;
   moveWorkspaceToSection?(workspaceId: WorkspaceId, sectionId: string | null): Promise<void>;
 }
@@ -331,33 +335,11 @@ export async function createLocalMultiRootWorkspace(
     return createLocalWorkspaceWithTitle(creator, rootPaths[0] ?? "", customTitle, sectionId);
   }
   const trimmedTitle = customTitle?.trim() ?? "";
-  const method = "workspace/create";
-  const response = await fetch(`api/${method}`, {
-    method: "POST",
-    credentials: "same-origin",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      type: "client-request",
-      rpcId: globalThis.crypto?.randomUUID?.() ?? `workspace-create-${Date.now()}`,
-      method,
-      payload: {
-        args: {
-          request: {
-            path: rootPaths[0],
-            rootPaths,
-            ...(trimmedTitle !== "" ? { title: trimmedTitle } : {}),
-          },
-        },
-      },
-    }),
+  const workspace = await creator.create({
+    path: rootPaths[0]!,
+    rootPaths,
+    ...(trimmedTitle === "" ? {} : { title: trimmedTitle }),
   });
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  const { result } = (await response.json()) as {
-    result:
-      { ok: true; value: { workspace: WorkspaceView } } | { ok: false; error: { message: string } };
-  };
-  if (!result.ok) throw new Error(result.error.message);
-  const workspace = result.value.workspace;
   let sectionMoveError: string | undefined;
   if (
     sectionId !== undefined &&

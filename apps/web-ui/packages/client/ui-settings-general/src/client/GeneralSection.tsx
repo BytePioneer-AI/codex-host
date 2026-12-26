@@ -28,7 +28,12 @@ interface PreferenceGroupSpec {
 const GENERAL_GROUPS: readonly PreferenceGroupSpec[] = [
   {
     title: "general.appAndNotifications",
-    items: ["codexhost.notifications", "codexhost.pwa-install", "codexhost.codex-desktop"],
+    items: [
+      "codexhost.notifications",
+      "codexhost.pwa-install",
+      "codexhost.shell-menu-bar-icon",
+      "codexhost.codex-desktop",
+    ],
   },
   {
     title: "general.interaction",
@@ -40,6 +45,8 @@ const GENERAL_GROUPS: readonly PreferenceGroupSpec[] = [
       "browser-search-engine",
       "browser-address-opening",
       "composer-enter",
+      "composer-paste-markdown",
+      "codexhost.composer-suggestions",
       "codexhost.voice",
     ],
   },

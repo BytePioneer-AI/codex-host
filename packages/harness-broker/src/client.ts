@@ -65,7 +65,7 @@ import {
 
 import { consumeBrokerFrames, writeBrokerFrame } from "./framing.js";
 import { createBrokerSessionImportCapability } from "./session-import-client.js";
-import { brokerHostCommandSchema, sessionExecuteParamsSchema } from "./validation.js";
+import { brokerRequestOrder, BrokerRequestQueue } from "./request-queue.js";
 import {
   defaultHarnessBrokerDescriptorPath,
   harnessBrokerLaunchAgentLabel,
@@ -73,7 +73,6 @@ import {
 } from "./paths.js";
 import {
   HARNESS_BROKER_EXTERNAL_CLIENT_CONFLICT_ERROR_CODE,
-  HARNESS_BROKER_MAX_PENDING_REQUESTS,
   HARNESS_BROKER_MAX_RESPONSE_BYTES,
   HARNESS_BROKER_RETIRING_ERROR_CODE,
   HARNESS_BROKER_PROTOCOL_VERSION,
@@ -95,7 +94,9 @@ interface SessionMetadata {
   sessionGeneration: number;
   capabilities: HarnessSessionCapabilities;
   readCapabilities: boolean;
+  acceptsSteerConfirmation: boolean;
   readBackgroundWork: boolean;
+  stopBackgroundWork: boolean;
   readAccountCredits: boolean;
   supportsIndependentSnapshotRead: boolean;
   initialState: HarnessSessionState;
@@ -177,7 +178,9 @@ function parseSessionMetadata(value: unknown): SessionMetadata {
     sessionGeneration: candidate.sessionGeneration,
     capabilities: harnessSessionCapabilitiesSchema.parse(candidate.capabilities),
     readCapabilities: candidate.readCapabilities === true,
+    acceptsSteerConfirmation: candidate.acceptsSteerConfirmation === true,
     readBackgroundWork: candidate.readBackgroundWork === true,
+    stopBackgroundWork: candidate.stopBackgroundWork === true,
     readAccountCredits: candidate.readAccountCredits === true,
     supportsIndependentSnapshotRead: candidate.supportsIndependentSnapshotRead === true,
     initialState: state,
@@ -229,6 +232,13 @@ class BrokerRetiringError extends Error {}
 
 /** The request frame could not be written, so the broker never received it. */
 class BrokerRequestNotDeliveredError extends Error {}
+
+/** The broker replied cleanly with a framed RPC error; the connection itself remains healthy. */
+class BrokerResponseError extends Error {
+  constructor(readonly brokerError: { code: string; message: string; retryable: boolean }) {
+    super(brokerError.message);
+  }
+}
 
 /** The native CLI is absent on this Mac, so no broker is started for it. */
 class HarnessNotInstalledError extends Error {}
@@ -321,19 +331,6 @@ async function startBrokerLaunchAgent(
 // long model step; it must outlive the default request deadline.
 const HARNESS_BROKER_STEER_TIMEOUT_MS = 5 * 60_000;
 
-// Stop and interaction answers must reach the adapter while a steer still waits for native
-// consumption; keeping them in the serial request queue would stall a user-visible Stop.
-function isUrgentSessionExecute(method: HarnessBrokerMethod, params: unknown): boolean {
-  if (method !== "session.execute") return false;
-  const parsed = sessionExecuteParamsSchema.safeParse(params);
-  if (!parsed.success) return false;
-  const command = brokerHostCommandSchema.safeParse(parsed.data.command);
-  return (
-    command.success &&
-    (command.data.type === "turn.cancel" || command.data.type === "interaction.respond")
-  );
-}
-
 class BrokerConnection {
   #onClose: (() => void) | undefined;
 
@@ -348,12 +345,13 @@ class BrokerConnection {
   // Responses that arrive after their caller gave up. They are ignored instead of faulting
   // the whole connection, so one slow native reply cannot kill every Session on it.
   readonly #abandoned = new Set<string>();
-  #requestQueue: Promise<void> = Promise.resolve();
+  readonly #requestQueue = new BrokerRequestQueue();
   #requestCount = 0;
   #inputSequence = 1;
   #outputSequence = 0;
   #supportsRestoreSelection = false;
   #supportsAdditionalDirectories = false;
+  #supportsCreatePrewarm = false;
   #closed = false;
   #failed = false;
 
@@ -415,6 +413,8 @@ class BrokerConnection {
         parsedHello.success && parsedHello.data.supportsRestoreSelection === true;
       connection.#supportsAdditionalDirectories =
         parsedHello.success && parsedHello.data.supportsAdditionalDirectories === true;
+      connection.#supportsCreatePrewarm =
+        parsedHello.success && parsedHello.data.supportsCreatePrewarm === true;
     } catch (error) {
       connection.close();
       throw error;
@@ -441,6 +441,10 @@ class BrokerConnection {
     return this.#supportsAdditionalDirectories;
   }
 
+  get supportsCreatePrewarm(): boolean {
+    return this.#supportsCreatePrewarm;
+  }
+
   register(session: BrokeredHarnessSession): void {
     if (this.#closed)
       throw new Error("Aqua Harness broker connection closed while opening Session");
@@ -464,35 +468,26 @@ class BrokerConnection {
     method: HarnessBrokerMethod,
     params: unknown,
     timeoutMs = HARNESS_BROKER_REQUEST_TIMEOUT_MS,
+    beforeSend?: () => void,
   ): Promise<unknown> {
     if (this.#closed) throw new Error("Aqua Harness broker connection is closed");
-    if (this.#requestCount >= HARNESS_BROKER_MAX_PENDING_REQUESTS) {
-      throw new Error("Aqua Harness broker request limit exceeded");
+    const order = brokerRequestOrder(method, params);
+    if (this.#requestCount >= this.#requestQueue.clientLimit(order)) {
+      const message = "Aqua Harness broker request limit exceeded";
+      // A confirmed steer refused before writing the frame is safe to keep in the group queue.
+      if (typeof order === "object" && order.confirmation)
+        return { ok: false, error: unavailable(message) };
+      throw new Error(message);
     }
     this.#requestCount += 1;
-    if (
-      method === "adapter.auth.handle" ||
-      method === "adapter.auth.preflightMutation" ||
-      isUrgentSessionExecute(method, params)
-    ) {
-      // Interactive auth and Stop RPCs run off the serial queue so they never wait behind the
-      // request they are meant to interrupt.
-      try {
-        return await this.#sendRequest(method, params, timeoutMs);
-      } finally {
-        this.#requestCount -= 1;
-      }
-    }
-    const previous = this.#requestQueue;
-    const next = Promise.withResolvers<void>();
-    this.#requestQueue = next.promise;
     try {
-      // The server is serial too; queue waiting must not consume the request's budget.
-      await previous;
-      return await this.#sendRequest(method, params, timeoutMs);
+      // Queue time must not consume the request's timeout.
+      return await this.#requestQueue.run(order, () => {
+        beforeSend?.();
+        return this.#sendRequest(method, params, timeoutMs);
+      });
     } finally {
       this.#requestCount -= 1;
-      next.resolve();
     }
   }
 
@@ -583,11 +578,14 @@ class BrokerConnection {
       pending.reject(new BrokerRetiringError(frame.error.message));
     else if (frame.error?.code === HARNESS_BROKER_EXTERNAL_CLIENT_CONFLICT_ERROR_CODE)
       pending.reject(
-        Object.assign(new Error(frame.error.message), {
+        Object.assign(new BrokerResponseError(frame.error), {
           code: HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE,
         }),
       );
-    else pending.reject(new Error(frame.error?.message ?? "Broker request failed"));
+    else
+      pending.reject(
+        frame.error ? new BrokerResponseError(frame.error) : new Error("Broker request failed"),
+      );
   }
 
   #fail(error: Error): void {
@@ -608,6 +606,7 @@ class BrokerConnection {
 
 class BrokeredHarnessSession implements HarnessSession {
   readonly readBackgroundWork?: () => Promise<boolean>;
+  stopBackgroundWork?: () => Promise<HarnessResult<void>>;
   readonly readAccountCredits?: () => Promise<AccountCreditsSnapshot | null>;
   readonly harnessId: HarnessId;
   readonly outputs: AsyncIterable<HarnessOutput>;
@@ -637,6 +636,7 @@ class BrokeredHarnessSession implements HarnessSession {
       this.readBackgroundWork = async () =>
         (await this.#request("session.readBackgroundWork", {})) !== false;
     }
+    this.#syncStopBackgroundWork();
     if (metadata.readAccountCredits) {
       this.readAccountCredits = async () =>
         accountCreditsSnapshotSchema
@@ -714,11 +714,18 @@ class BrokeredHarnessSession implements HarnessSession {
     });
   }
 
-  async readCapabilities(): Promise<HarnessSessionCapabilities> {
+  async readCapabilities(
+    options?: Pick<TurnSteerCommand, "requireConfirmation">,
+  ): Promise<HarnessSessionCapabilities> {
     // Older brokers cannot revalidate a live steer capability; keep stop-then-start there.
     if (!this.#metadata.readCapabilities) return { ...this.capabilities, steer: false };
     return harnessSessionCapabilitiesSchema.parse(
-      await this.#request("session.readCapabilities", {}),
+      await this.#request(
+        "session.readCapabilities",
+        this.#metadata.acceptsSteerConfirmation && options?.requireConfirmation === true
+          ? { requireConfirmation: true }
+          : {},
+      ),
     );
   }
 
@@ -764,6 +771,7 @@ class BrokeredHarnessSession implements HarnessSession {
       | PermissionModeSelectCompleted
     >
   > {
+    if (command.type === "turn.steer") return this.executeQueuedSteer(command);
     if (this.#closed)
       return { ok: false, error: unavailable("Aqua Harness broker Session is closed", false) };
     if (this.#faulted && command.type === "turn.start") {
@@ -771,21 +779,35 @@ class BrokeredHarnessSession implements HarnessSession {
       if (!recovered.ok) return recovered;
     }
     try {
-      return parseHarnessResult(
-        await this.#request(
-          "session.execute",
-          { command },
-          command.type === "turn.steer" ? HARNESS_BROKER_STEER_TIMEOUT_MS : undefined,
-        ),
-      );
+      return parseHarnessResult(await this.#request("session.execute", { command }));
     } catch (error) {
-      // A missing reply does not prove native input was rejected. Do not invite stop-and-resend.
-      if (command.type === "turn.steer") throw error;
       return {
         ok: false,
         error: unavailable(error instanceof Error ? error.message : String(error)),
       };
     }
+  }
+
+  async executeQueuedSteer(
+    command: TurnSteerCommand,
+    beforeSend?: () => void,
+  ): Promise<HarnessResult<TurnSteerAccepted>> {
+    if (this.#closed)
+      return { ok: false, error: unavailable("Aqua Harness broker Session is closed", false) };
+    // Older brokers enforce strict command shapes and already wait for native admission.
+    if (command.requireConfirmation && !this.#metadata.acceptsSteerConfirmation) {
+      const { requireConfirmation: _flag, ...legacy } = command;
+      command = legacy;
+    }
+    // A missing reply after writing cannot be reported as a refusal or retried.
+    return parseHarnessResult(
+      await this.#request(
+        "session.execute",
+        { command },
+        HARNESS_BROKER_STEER_TIMEOUT_MS,
+        beforeSend,
+      ),
+    );
   }
 
   async close(): Promise<void> {
@@ -872,6 +894,7 @@ class BrokeredHarnessSession implements HarnessSession {
     previous.unregister(this.sessionId);
     this.#connection = connection;
     this.#metadata = metadata;
+    this.#syncStopBackgroundWork();
     this.#state = structuredClone(metadata.initialState);
     connection.register(this);
     this.#faulted = false;
@@ -882,10 +905,45 @@ class BrokeredHarnessSession implements HarnessSession {
     return { ok: true, value: undefined };
   }
 
+  #syncStopBackgroundWork(): void {
+    if (!this.#metadata.stopBackgroundWork) {
+      delete this.stopBackgroundWork;
+      return;
+    }
+    this.stopBackgroundWork ??= async () => {
+      if (this.#closed) {
+        return {
+          ok: false,
+          error: unavailable("Aqua Harness broker Session is closed", false),
+        };
+      }
+      if (!this.#metadata.stopBackgroundWork) {
+        return {
+          ok: false,
+          error: {
+            code: "unsupported",
+            message: "Harness Session does not support stopping background work",
+            retryable: false,
+            stage: "harnessBroker",
+          },
+        };
+      }
+      try {
+        return parseHarnessResult<void>(await this.#request("session.stopBackgroundWork", {}));
+      } catch (error) {
+        return {
+          ok: false,
+          error: unavailable(error instanceof Error ? error.message : String(error)),
+        };
+      }
+    };
+  }
+
   #request(
     method: HarnessBrokerMethod,
     extra: Record<string, unknown>,
     timeoutMs?: number,
+    beforeSend?: () => void,
   ): Promise<unknown> {
     return this.#connection.request(
       method,
@@ -895,6 +953,7 @@ class BrokeredHarnessSession implements HarnessSession {
         ...extra,
       },
       timeoutMs,
+      beforeSend,
     );
   }
 }
@@ -1193,15 +1252,19 @@ export class BrokeredHarnessAdapter implements HarnessAdapter {
       let value: unknown;
       for (let attempt = 0; ; attempt += 1) {
         connection = await this.#connect();
+        const requestInput =
+          safeInput.kind === "create" && safeInput.prewarm && !connection.supportsCreatePrewarm
+            ? (({ prewarm: _prewarm, ...rest }) => rest)(safeInput)
+            : safeInput;
         try {
           const wireInput = (() => {
             if (
               connection.supportsAdditionalDirectories ||
-              !("additionalDirectories" in safeInput)
+              !("additionalDirectories" in requestInput)
             ) {
-              return safeInput;
+              return requestInput;
             }
-            const { additionalDirectories: _ignored, ...rest } = safeInput;
+            const { additionalDirectories: _ignored, ...rest } = requestInput;
             void _ignored;
             return rest;
           })();
@@ -1237,8 +1300,10 @@ export class BrokeredHarnessAdapter implements HarnessAdapter {
       this.#sessions.add(session);
       return { ok: true, value: session };
     } catch (error) {
-      connection?.close();
-      this.#connection = null;
+      if (!(error instanceof BrokerResponseError)) {
+        connection?.close();
+        this.#connection = null;
+      }
       return { ok: false, error: this.#error(error) };
     }
   }
@@ -1261,6 +1326,17 @@ export class BrokeredHarnessAdapter implements HarnessAdapter {
         retryable: false,
         stage: "harnessBroker",
       };
+    if (error instanceof BrokerResponseError) {
+      const parsed = harnessErrorSchema.safeParse(error.brokerError);
+      if (parsed.success) {
+        return {
+          code: parsed.data.code,
+          message: parsed.data.message,
+          retryable: parsed.data.retryable,
+          stage: parsed.data.stage ?? "harnessBroker",
+        };
+      }
+    }
     return unavailable(describeBrokerFailure(error, this.harnessId));
   }
 

@@ -95,6 +95,41 @@ internal class NotificationSettingsDialog(private val activity: NativeActivity) 
     override fun onResume(owner: LifecycleOwner) { refreshPanel?.invoke() }
     override fun onDestroy(owner: LifecycleOwner) { panel?.dismiss() }
 
+    private fun settings(intent: Intent, requestAccess: Boolean = false) = with(activity) {
+        fun launch(target: Intent) {
+            if (requestAccess) notificationAccess.launch(target) else startActivity(target)
+        }
+        try { launch(intent) } catch (_: ActivityNotFoundException) {
+            launch(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+        }
+    }
+
+    fun canRequestPermission(): Boolean = with(activity) {
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED &&
+            !TaskNotifications.prefs(this).getBoolean("requested", false)
+    }
+
+    fun requestEnable() = with(activity) {
+        when {
+            canRequestPermission() -> {
+                rememberPendingContext()
+                TaskNotifications.prefs(this).edit().putBoolean("requested", true).apply()
+                permission.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+            !NotificationManagerCompat.from(this).areNotificationsEnabled() -> {
+                rememberPendingContext()
+                settings(
+                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(Settings.EXTRA_APP_PACKAGE, packageName),
+                    requestAccess = true,
+                )
+            }
+            else -> TaskNotifications.confirmAndEnable(this)
+        }
+    }
+
     fun show() = with(activity) {
         if (isFinishing || isDestroyed || panel != null) return@with
         fun color(id: Int) = ContextCompat.getColor(this, id)
@@ -213,15 +248,6 @@ internal class NotificationSettingsDialog(private val activity: NativeActivity) 
                 row.addView(this)
             }
         }
-        fun settings(intent: Intent, requestAccess: Boolean = false) {
-            fun launch(target: Intent) {
-                if (requestAccess) notificationAccess.launch(target) else startActivity(target)
-            }
-            try { launch(intent) } catch (_: ActivityNotFoundException) {
-                launch(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
-            }
-        }
-
         val master = toggle(R.string.notify_master)
         val detail = label(body, R.string.notify_no_host, topMarginDp = 2)
 
@@ -251,7 +277,6 @@ internal class NotificationSettingsDialog(private val activity: NativeActivity) 
         }
         label(systemSection, R.string.notify_ongoing_hint, topMarginDp = 2)
 
-        val prefs = TaskNotifications.prefs(this)
         val manager = NotificationManagerCompat.from(this)
         var updating = false
         refreshPanel = {
@@ -283,25 +308,7 @@ internal class NotificationSettingsDialog(private val activity: NativeActivity) 
         }
         master.setOnCheckedChangeListener { _, on ->
             if (!updating) {
-                when {
-                    !on -> TaskNotifications.enable(this, false)
-                    Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
-                        PackageManager.PERMISSION_GRANTED &&
-                        !prefs.getBoolean("requested", false) -> {
-                        rememberPendingContext()
-                        prefs.edit().putBoolean("requested", true).apply()
-                        permission.launch(Manifest.permission.POST_NOTIFICATIONS)
-                    }
-                    !manager.areNotificationsEnabled() -> {
-                        rememberPendingContext()
-                        settings(
-                            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                                .putExtra(Settings.EXTRA_APP_PACKAGE, packageName),
-                            requestAccess = true,
-                        )
-                    }
-                    else -> TaskNotifications.confirmAndEnable(this)
-                }
+                if (on) requestEnable() else TaskNotifications.enable(this, false)
                 refreshPanel?.invoke()
             }
         }

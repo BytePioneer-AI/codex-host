@@ -2,11 +2,11 @@
 // live, optional branch wiring, and an optional date-aware clock.
 
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { CornerDownLeft } from "lucide-react";
 import {
-  IconBranchOutlineMedium,
-  IconCheckOutlineMedium,
-  IconCopyOutlineMedium,
+  IconCheckOutlineRegular,
+  IconCopyOutlineRegular,
+  IconCornerDownLeftOutlineRegular,
+  IconForkOutlineRegular,
   StateDot,
   Tooltip,
   writeClipboard,
@@ -153,10 +153,10 @@ export function MessageIconActions({
           >
             <span className={css.glyphStack} aria-hidden="true">
               <span className={css.primaryGlyph}>
-                <IconCopyOutlineMedium aria-hidden="true" />
+                <IconCopyOutlineRegular aria-hidden="true" />
               </span>
               <span className={css.secondaryGlyph}>
-                <IconCheckOutlineMedium aria-hidden="true" />
+                <IconCheckOutlineRegular aria-hidden="true" />
               </span>
             </span>
           </button>
@@ -174,10 +174,10 @@ export function MessageIconActions({
           >
             <span className={css.glyphStack} aria-hidden="true">
               <span className={css.primaryGlyph}>
-                <CornerDownLeft strokeWidth={1.85} aria-hidden="true" />
+                <IconCornerDownLeftOutlineRegular aria-hidden="true" />
               </span>
               <span className={css.secondaryGlyph}>
-                <IconCheckOutlineMedium aria-hidden="true" />
+                <IconCheckOutlineRegular aria-hidden="true" />
               </span>
             </span>
           </button>
@@ -203,11 +203,11 @@ export function MessageIconActions({
           >
             <span className={css.glyphStack} aria-hidden="true">
               <span className={css.primaryGlyph}>
-                <IconBranchOutlineMedium aria-hidden="true" />
+                <IconForkOutlineRegular aria-hidden="true" />
               </span>
               <span className={css.secondaryGlyph}>
                 {branchPending ? (
-                  <StateDot state="ongoing" size={16} inheritColor className={css.branchSpinner} />
+                  <StateDot state="ongoing" size={14} inheritColor className={css.branchSpinner} />
                 ) : null}
               </span>
             </span>
@@ -236,7 +236,7 @@ export function MessageIconActions({
             onClick={handoffUnavailable ? undefined : onHandoff}
           >
             <span className={css.glyph}>
-              <HandoffSwapIcon size={16} />
+              <HandoffSwapIcon size={14} />
             </span>
           </button>
         </Tooltip>

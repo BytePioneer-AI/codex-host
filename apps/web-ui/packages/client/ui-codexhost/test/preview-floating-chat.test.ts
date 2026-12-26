@@ -29,7 +29,8 @@ import {
   selectCapsuleHeadline,
   toggleCapsuleHidden,
 } from "../src/client/preview-floating-chat/model.ts";
-import { en, zh } from "../src/client/preview-floating-chat/locales.ts";
+import en from "../src/client/preview-floating-chat/locales/en.json";
+import zh from "../src/client/preview-floating-chat/locales/zh.json";
 
 describe("preview-floating-chat visibility rules", () => {
   it("is eligible only when desktop rightbar is shown, fullscreen, and active session exists", () => {

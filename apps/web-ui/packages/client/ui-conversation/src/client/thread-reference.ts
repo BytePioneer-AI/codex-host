@@ -196,7 +196,6 @@ export function beginThreadReferenceDrag(reference: ThreadReference, sourceEleme
   };
   doc.addEventListener("dragstart", clear, true);
   doc.addEventListener("drop", clear);
-  doc.addEventListener("pointerdown", clear, true);
   if (view !== null) {
     view.addEventListener("dragend", clear, true);
     view.addEventListener("blur", clear);
@@ -212,7 +211,6 @@ export function beginThreadReferenceDrag(reference: ThreadReference, sourceEleme
     dispose: () => {
       doc.removeEventListener("dragstart", clear, true);
       doc.removeEventListener("drop", clear);
-      doc.removeEventListener("pointerdown", clear, true);
       if (view !== null) {
         view.removeEventListener("dragend", clear, true);
         view.removeEventListener("blur", clear);

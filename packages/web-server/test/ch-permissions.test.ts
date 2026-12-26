@@ -908,12 +908,34 @@ it("reads and updates unified workspace/settings (name, multi-root folders, defa
   assert.equal(overLimit.ok, false);
   assert.equal(overLimit.error.code, "workspace/invalid-path");
 
+  // Two editors start from the same root order; only one replacement may commit.
+  const expected = f.workspaces.rootPathsOf(created.workspace.workspaceId);
+  const saveRoots = (rootPaths: string[]) =>
+    f.rpc.dispatch("workspace/settings", {
+      args: {
+        request: {
+          workspaceId: created.workspace.workspaceId,
+          expectedRootPaths: expected,
+          rootPaths,
+        },
+      },
+    });
+  const results = await Promise.all([saveRoots([folderA]), saveRoots([folderB])]);
+  assert.equal(results.filter((result) => result.ok).length, 1);
+  assert.equal(
+    results.filter((result) => !result.ok && result.error.code === "workspace/conflict").length,
+    1,
+  );
+
   // Atomic multi-root workspace/create persists custom title and ordered rootPaths in one call.
   const folderC = join(f.root, "folder-c");
   const folderD = join(f.root, "folder-d");
   mkdirSync(folderC, { recursive: true });
   mkdirSync(folderD, { recursive: true });
   f.workspaces.register(f.rpc, new StreamRegistry());
+  const singleOwner = await f.call<{ workspace: { workspaceId: string } }>("workspace/create", {
+    request: { path: folderC },
+  });
   const multiCreated = await f.call<{
     workspace: { workspaceId: string; title: string; path: string; rootPaths?: string[] };
     created: boolean;
@@ -924,4 +946,20 @@ it("reads and updates unified workspace/settings (name, multi-root folders, defa
   assert.equal(multiCreated.workspace.title, "Multi Created");
   assert.equal(multiCreated.workspace.path, folderC);
   assert.deepEqual(multiCreated.workspace.rootPaths, [folderC, folderD]);
+  const nested = await f.call<{ sessionId: string }>("session/create", {
+    request: { workspaceId: multiCreated.workspace.workspaceId },
+  });
+  assert.equal(
+    f.workspaces.ownerOf(nested.sessionId)?.workspaceId,
+    multiCreated.workspace.workspaceId,
+  );
+  assert.notEqual(multiCreated.workspace.workspaceId, singleOwner.workspace.workspaceId);
+  await f.call("session/prompt", {
+    request: {
+      sessionId: nested.sessionId,
+      content: [{ type: "text", text: "use selected workspace" }],
+    },
+  });
+  const scoped = f.host.requests.filter(({ method }) => method === "thread/start").at(-1);
+  assert.deepEqual(scoped?.params.runtimeWorkspaceRoots, [folderC, folderD]);
 });

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type CSSProperties } from "react";
 import type { ConnectionHandle } from "@deepseek-ai/dsh-client-connection/client";
 import type {} from "@deepseek-ai/dsh-client-ui-sidebar/client";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
-import { Tooltip } from "@deepseek-ai/dsh-client-ui-primitives";
+import { StateDot, Tooltip } from "@deepseek-ai/dsh-client-ui-primitives";
 import { githubStarApi } from "./api.ts";
 import css from "./SidebarStarCard.module.css";
 
@@ -54,6 +54,9 @@ export function SidebarStarCard({
   connection,
 }: PropsRuntime<"sidebar.footer.action"> & PropsLocale<"codexhostImport"> & SidebarStarCardFace) {
   const compact = useIsCompactViewport();
+  const mobileShell =
+    typeof window !== "undefined" &&
+    (window.__codexhostMobileHostSwitcher != null || window.__codexhostAndroidHostSwitcher != null);
   const [visible, setVisible] = useState(false);
   const [documentVisible, setDocumentVisible] = useState<boolean>(() =>
     typeof document === "undefined" ? true : document.visibilityState === "visible",
@@ -77,7 +80,7 @@ export function SidebarStarCard({
   }, []);
 
   useEffect(() => {
-    if (window.__codexhostAndroidHostSwitcher !== undefined) return;
+    if (mobileShell) return;
     let active = true;
     let controller: AbortController | null = null;
 
@@ -151,10 +154,9 @@ export function SidebarStarCard({
       window.clearInterval(interval);
       controller?.abort();
     };
-  }, [connection]);
+  }, [connection, mobileShell]);
 
-  const rendered =
-    wide && !compact && visible && window.__codexhostAndroidHostSwitcher === undefined;
+  const rendered = wide && !compact && visible && !mobileShell;
 
   useEffect(() => {
     if (!rendered || !documentVisible || shownReportedRef.current) return;
@@ -271,7 +273,9 @@ export function SidebarStarCard({
           >
             <span className={css.starAnchor} aria-hidden="true">
               {busy ? (
-                <span className={css.spinner} />
+                <span className={css.spinner}>
+                  <StateDot state="ongoing" size={13} inheritColor />
+                </span>
               ) : (
                 <>
                   <span className={css.starGlyph} data-celebrate={celebrate ? "true" : undefined}>

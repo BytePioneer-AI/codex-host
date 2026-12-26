@@ -17,6 +17,7 @@ import { sidebarWindow } from "../src/client/rows/sidebar-window.ts";
 import {
   DEFAULT_HOST_SCOPE_FILTER_STATE,
   HOST_SCOPE_FILTER_STORAGE_KEY,
+  assignedSessionIds,
   countSelectedWorkspacesForHost,
   deriveAvailableHosts,
   emptySectionHiddenReason,
@@ -558,26 +559,50 @@ describe("pruneUnavailableHostScopeFilter", () => {
     });
   });
 
-  it("preserves perHost workspaceIds while a remote host is still connecting", () => {
-    const workspaces = [
-      ...sampleWorkspaces(),
-      makeWorkspace({
-        id: "remote-workspace:placeholder",
-        title: "New Box",
-        path: "",
-        remote: { hostId: "remote-peer:new-box", displayName: "New Box", state: "connecting" },
-      }),
-    ];
-    const saved: HostScopeFilterState = {
-      selectedHost: "all",
-      perHost: {
-        "remote-peer:new-box": {
-          mode: "selected",
-          workspaceIds: ["remote-workspace:new-a", "remote-workspace:new-b"],
+  it("preserves perHost workspaceIds while a remote host is connecting or offline", () => {
+    for (const state of ["connecting", "disconnected", "offline"] as const) {
+      const workspaces = [
+        ...sampleWorkspaces(),
+        makeWorkspace({
+          id: "remote-workspace:placeholder",
+          title: "New Box",
+          path: "",
+          remote: { hostId: "remote-peer:new-box", displayName: "New Box", state },
+        }),
+      ];
+      const saved: HostScopeFilterState = {
+        selectedHost: "remote-peer:new-box",
+        perHost: {
+          "remote-peer:new-box": {
+            mode: "selected",
+            workspaceIds: ["remote-workspace:new-a", "remote-workspace:new-b"],
+          },
         },
+      };
+      assert.strictEqual(pruneUnavailableHostScopeFilter(saved, workspaces), saved);
+    }
+  });
+
+  it("drops exhausted non-empty remote subsets back to all while keeping explicit empty Clear", () => {
+    const workspaces = sampleWorkspaces();
+    const staleRemote: HostScopeFilterState = {
+      selectedHost: "remote-peer:us-vps",
+      perHost: {
+        "remote-peer:us-vps": { mode: "selected", workspaceIds: ["ws-us-deleted"] },
       },
     };
-    assert.strictEqual(pruneUnavailableHostScopeFilter(saved, workspaces), saved);
+    assert.deepEqual(pruneUnavailableHostScopeFilter(staleRemote, workspaces), {
+      selectedHost: "remote-peer:us-vps",
+      perHost: {},
+    });
+
+    const explicitClear: HostScopeFilterState = {
+      selectedHost: "remote-peer:us-vps",
+      perHost: {
+        "remote-peer:us-vps": { mode: "selected", workspaceIds: [] },
+      },
+    };
+    assert.strictEqual(pruneUnavailableHostScopeFilter(explicitClear, workspaces), explicitClear);
   });
 });
 
@@ -645,6 +670,12 @@ describe("persistence & state mutation helpers", () => {
 
     state = setHostSelectedWorkspaceIds(state, usHost.key, []);
     assert.equal(countSelectedWorkspacesForHost(usHost, state.perHost[usHost.key]), 0);
+
+    // Switching back to "all" then returning to "selected" after an empty selection re-seeds all workspaces.
+    state = setHostWorkspaceScopeMode(state, usHost.key, "all", ["ws-us-1", "ws-us-2"]);
+    state = setHostWorkspaceScopeMode(state, usHost.key, "selected", ["ws-us-1", "ws-us-2"]);
+    assert.deepEqual(state.perHost[usHost.key]?.workspaceIds, ["ws-us-1", "ws-us-2"]);
+    assert.equal(countSelectedWorkspacesForHost(usHost, state.perHost[usHost.key]), 2);
   });
 
   it("widens host scope and workspace subset when revealing a cross-host search result", () => {
@@ -995,6 +1026,27 @@ describe("host scope filter with delegation thread trees", () => {
         "local-ungrouped",
       ],
     );
+
+    // The remote fallback bucket contains sessions without a real workspace.
+    const withFallback = [
+      ...workspaces,
+      makeWorkspace({ id: "fallback", path: "", sessionIds: ["peer-ungrouped"], remote: peerHost }),
+    ];
+    for (const expandedGroups of [[UNGROUPED_KEY], [UNGROUPED_KEY, "ws-local"]]) {
+      const filtered = deriveGroups(list, withFallback, pinnedRowState, new Map(), {
+        expandedGroups,
+        excludePinned: true,
+        excludedFromRecents: assignedSessionIds(withFallback),
+      });
+      assert.deepEqual(
+        filtered.find((g) => g.key === UNGROUPED_KEY)?.sessions.map((s) => s.id),
+        ["peer-ungrouped", "local-ungrouped"],
+      );
+      assert.deepEqual(
+        filtered.find((g) => g.key === "ws-local")?.sessions.map((s) => s.id),
+        expandedGroups.includes("ws-local") ? ["local-proj-1"] : [],
+      );
+    }
 
     // 2. Single remote host view shows only that remote host's recent sessions in Recents
     //    and suppresses local hasMore / loading / projectless creation.
@@ -1367,12 +1419,13 @@ describe("emptySectionHiddenReason", () => {
 
 describe("hostScopeHasMoreSessions", () => {
   it("preserves hasMore when a single remote host tab still has unloaded remote sessions", () => {
+    const usHost = { hostId: "remote-peer:us-vps", displayName: "美VPS", state: "connected" };
     const workspaces = [
       makeWorkspace({ id: "ws-local-1", sessionIds: ["s-local-1"] }),
       makeWorkspace({
         id: "ws-us-1",
         sessionIds: ["s-us-1", "s-us-unloaded", "s-us-archived"],
-        remote: { hostId: "remote-peer:us-vps", displayName: "美VPS", state: "connected" },
+        remote: usHost,
       }),
       makeWorkspace({
         id: "ws-jp-1",
@@ -1396,6 +1449,29 @@ describe("hostScopeHasMoreSessions", () => {
       ),
       true,
     );
+
+    // With the unassigned filter, only remote fallback rows can extend Recents on this host.
+    const fallback = makeWorkspace({
+      id: "fallback",
+      path: "",
+      remote: usHost,
+      sessionIds: ["unassigned"],
+    });
+    for (const visible of [usVisible, [...usVisible, fallback]]) {
+      assert.equal(
+        hostScopeHasMoreSessions(
+          usScope,
+          [...workspaces, fallback],
+          visible,
+          {
+            hasMore: true,
+            byId: { "s-us-1": {} },
+          },
+          { unassignedOnly: true },
+        ),
+        visible.includes(fallback),
+      );
+    }
 
     // Once all unarchived sessions of the selected remote host are loaded, default view returns false.
     assert.equal(

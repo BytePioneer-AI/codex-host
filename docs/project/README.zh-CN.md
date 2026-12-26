@@ -26,7 +26,7 @@
 <p>
   <a href="https://github.com/BytePioneer-AI/codex-host/releases"><img alt="release" src="https://img.shields.io/github/v/release/BytePioneer-AI/codex-host?label=release&style=flat-square&labelColor=262a30&color=0d9488" /></a>
   <a href="https://github.com/BytePioneer-AI/codex-host/releases"><img alt="downloads" src="https://img.shields.io/endpoint?url=https%3A%2F%2Fext-stats.chost.dev%2Fbadges%2Fdownloads.json&style=flat-square&labelColor=262a30" /></a>
-  <a href="#下载与安装"><img alt="platform" src="https://img.shields.io/badge/platform-macOS%20%C2%B7%20Win%20%C2%B7%20Linux-444c56?style=flat-square&labelColor=262a30" /></a>
+  <a href="#下载与安装"><img alt="platform" src="https://img.shields.io/badge/platform-macOS%20%C2%B7%20Win%20%C2%B7%20Linux%20%C2%B7%20iOS%20%C2%B7%20Android-444c56?style=flat-square&labelColor=262a30" /></a>
   <a href="https://linux.do"><img alt="LINUX DO" src="../imgs/badge-linuxdo.svg" /></a>
 </p>
 
@@ -197,7 +197,7 @@ Mac、Linux、Windows 一键双向互通，不同机器上的不同 Agent 可直
 <tr>
 <td width="50%" align="center">
 
-[**官网下载（推荐） →**](https://chost.dev/download)<br /><sub>macOS · Windows · Linux · Android · iOS (PWA)</sub>
+[**官网下载（推荐） →**](https://chost.dev/download)<br /><sub>macOS · Windows · Linux · iOS · Android</sub>
 
 </td>
 <td width="50%" align="center">
@@ -208,19 +208,26 @@ Mac、Linux、Windows 一键双向互通，不同机器上的不同 Agent 可直
 </tr>
 </table>
 
-Windows WinGet：`winget install --id BytePioneer-AI.CodexHost --exact`
+| 平台 | 安装包说明 | 下载入口 |
+| --- | --- | --- |
+| **macOS** | Apple Silicon 与 Intel · 已通过 Apple 签名与公证 `.dmg` | [**官网下载**](https://chost.dev/download) · [Releases](https://github.com/BytePioneer-AI/codex-host/releases/latest) |
+| **Windows** | x64 与 ARM64 · `.exe` 安装包 | [**官网下载**](https://chost.dev/download) · `winget install --id BytePioneer-AI.CodexHost --exact` · [Releases](https://github.com/BytePioneer-AI/codex-host/releases/latest) |
+| **Linux** | x64 与 ARM64 · `.tar.gz` | [**官网下载**](https://chost.dev/download) · [Releases](https://github.com/BytePioneer-AI/codex-host/releases/latest) · [Linux 说明](../platforms/linux/linux.zh-CN.md) |
+| **iOS & iPad** | 原生 SwiftUI 客户端 · iOS 17+ · TestFlight 公测 | [**TestFlight 公测**](https://testflight.apple.com/join/9MjUuuSy) · [源码](../../apps/ios-shell/README.md) |
+| **Android** | 原生 Kotlin APK · Android 8.0+ · 内置更新检查 | [**下载 APK**](https://chost.dev/download#mobile) · [Releases](https://github.com/BytePioneer-AI/codex-host/releases/latest) · [源码](../../apps/android-shell/README.md) |
+| **Web** | 任意现代浏览器 · 端到端加密远程访问 | [**`app.chost.dev`**](https://app.chost.dev) |
 
-通过 CodexHost 启动的 Windows 官方 Codex Desktop 可以[单独设置代理](../platforms/windows/desktop-proxy.md)。
+**手机端 3 步扫码配对**：电脑端安装启动 CodexHost → 打开 **设置 → 远程访问** → 用 iOS / Android 客户端扫码即可直连（局域网、Tailscale 或加密 Relay 均支持）。
 
-macOS 一键安装（推荐，免验证弹窗）：
+macOS 一键安装：
 
 ```bash
 curl -fsSL https://chost.dev/install.sh | bash
 ```
 
 > [!NOTE]
-> **macOS 手动装 `.dmg` 提示「无法验证」**：执行 `xattr -dr com.apple.quarantine /Applications/codexhost.app`，或在「系统设置 → 隐私与安全性」点「仍要打开」。
 > **更新后不想重授系统权限**：在「设置 → 更新」开启「更新后保留系统权限」即可。
+> **Windows 代理**：通过 CodexHost 启动的 Windows 官方 Codex Desktop 可以[单独设置代理](../platforms/windows/desktop-proxy.md)。
 
 ### 2. npm 安装
 
@@ -287,7 +294,7 @@ codexhost stop     # 停止后台服务（npm 重装前先执行）
 
 **随时随地，实时接管。**
 
-浏览器打开同款界面，搭配 Android 原生 APK 与 iOS PWA，离开工位照样查看进度、审批命令与回复。
+浏览器打开同款界面，搭配 iOS 原生客户端（TestFlight）与 Android 原生 APK，离开电脑照样查看进度、审批命令与回复。
 
 </td>
 
@@ -309,7 +316,7 @@ codexhost stop     # 停止后台服务（npm 重装前先执行）
     <source media="(prefers-color-scheme: light)" srcset="../imgs/readme-feat-mobile-zh-light.png" />
     <img src="../imgs/readme-feat-mobile-zh-light.png" alt="CodexHost 手机端实景三联屏：工作区委派树侧栏、多 Agent 实时对话与回流、以及一键跨 Agent 上下文交接" width="100%" />
   </picture>
-  <sub><b>手机端随时掌控（Android APK / iOS PWA）</b> — 离开电脑照样查看工作区委派树、跟进多 Agent 汇报，并一键发起跨 Agent 交接与追问。</sub>
+  <sub><b>手机端随时掌控（iOS TestFlight &amp; Android APK）</b> — 离开电脑照样查看工作区委派树、跟进多 Agent 汇报，并一键发起跨 Agent 交接与追问。</sub>
 </p>
 
 <details>
@@ -442,7 +449,7 @@ CodexHost 基于 LGPL-3.0 完全免费开源，不绑定账号也不转卖额度
 <details>
 <summary><b>支持哪些系统和手机端？</b></summary>
 
-桌面端支持 macOS、Windows 和 Linux；浏览器可直接使用响应式 Web 端；手机端提供 Android 原生 APK 和 iOS PWA，离开电脑照样随时查看进度、审批和回复。
+桌面端支持 macOS、Windows 和 Linux；浏览器可直接使用响应式 Web 端；手机端提供 iOS 原生客户端（TestFlight）和 Android 原生 APK，离开电脑照样随时查看进度、审批和回复。
 
 </details>
 

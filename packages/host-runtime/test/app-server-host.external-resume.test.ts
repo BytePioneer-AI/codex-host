@@ -391,6 +391,9 @@ describe("External Thread toolOutput carrier when input is empty", () => {
         });
         const reply11 = await reopened.collector.waitFor((message) => requestId(message, 11));
         expect(reply11).not.toHaveProperty("error");
+        const reopenedWithoutRemovedRoot = openSpy2.mock.calls.at(-1)?.[0];
+        expect(reopenedWithoutRemovedRoot?.kind).toBe("resume");
+        expect(reopenedWithoutRemovedRoot?.additionalDirectories ?? []).toEqual([]);
         const turn11Id = (reply11.result as { turn: { id: string } }).turn.id;
         await reopened.collector.waitFor((message) => turnEvent(message, "turn/started", turn11Id));
         reopened.adapter.sessions.at(-1)!.succeedTurn();

@@ -20,6 +20,7 @@ export interface OpenAddRemoteWorkspaceDetail {
 }
 
 export interface OpenWorkspaceSettingsDetail {
+  returnFocusTo?: HTMLElement;
   workspaceId: string;
   title?: string;
   rootPaths?: readonly string[];

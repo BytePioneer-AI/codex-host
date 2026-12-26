@@ -2,9 +2,15 @@ import { createHash, timingSafeEqual, X509Certificate } from "node:crypto";
 import { globalAgent as httpGlobalAgent, request as httpRequest } from "node:http";
 import { globalAgent as httpsGlobalAgent, request as httpsRequest } from "node:https";
 import { connect as netConnect, isIP } from "node:net";
-import { connect as tlsConnect } from "node:tls";
+import { connect as tlsConnect, type TLSSocket } from "node:tls";
 import type { ClientOptions } from "ws";
-import { webRelayPinSchema, webRelayUrlSchema } from "@codexhost/shared-contracts";
+import {
+  webRelayPinSchema,
+  webRelaySelfUpdateResultSchema,
+  webRelayUrlSchema,
+  type WebRelaySelfUpdateResult,
+} from "@codexhost/shared-contracts";
+import { RpcError } from "../transport.ts";
 
 export type RelayV2TransportMode = "direct" | "proxy";
 
@@ -113,6 +119,7 @@ export function createDirectConnectionOptions(parsed: URL): {
 export const OFFICIAL_RELAY_V2_URL = "https://ws.chost.dev";
 export const OFFICIAL_RELAY_V2_WEB_ENTRY_URL = "https://app.chost.dev";
 const OFFICIAL_RELAY_V2_ENTRY_HOST = "app.chost.dev";
+const OFFICIAL_RELAY_V2_DIRECTORY_SUFFIX = ".n.chost.dev";
 
 const HOST_ID_PATTERN = /^[a-z2-7]{26}$/;
 const CANONICAL_KEY_PATTERN = /^[A-Za-z0-9_-]{43}$/;
@@ -172,18 +179,59 @@ function toHttpRelayUrl(raw: string): string {
 
 function isOfficialEntryUrl(rawEntryUrl: string): boolean {
   try {
-    return new URL(rawEntryUrl).hostname.toLowerCase() === OFFICIAL_RELAY_V2_ENTRY_HOST;
+    return toHttpRelayUrl(rawEntryUrl).toLowerCase() === OFFICIAL_RELAY_V2_WEB_ENTRY_URL;
   } catch {
     return false;
   }
 }
 
-function isOfficialRelayBaseUrl(rawRelayUrl: string): boolean {
+function isPublicOfficialDomainUrl(
+  rawRelayUrl: string,
+  officialNodeUrls?: readonly string[] | undefined,
+): boolean {
+  let normalized: string;
   try {
-    return toHttpRelayUrl(rawRelayUrl).toLowerCase() === OFFICIAL_RELAY_V2_URL;
+    normalized = toHttpRelayUrl(rawRelayUrl);
   } catch {
     return false;
   }
+  let parsed: URL;
+  try {
+    parsed = new URL(normalized);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "https:" || parsed.port !== "") return false;
+  if (parsed.pathname !== "" && parsed.pathname !== "/") return false;
+  const hostname = stripIpv6Brackets(parsed.hostname.toLowerCase());
+  if (
+    !hostname ||
+    hostname === "localhost" ||
+    hostname.endsWith(".localhost") ||
+    isIP(hostname) !== 0
+  ) {
+    return false;
+  }
+  if (hostname === "ws.chost.dev") return true;
+  if (
+    hostname.endsWith(OFFICIAL_RELAY_V2_DIRECTORY_SUFFIX) &&
+    hostname.length > OFFICIAL_RELAY_V2_DIRECTORY_SUFFIX.length
+  ) {
+    return true;
+  }
+  if (officialNodeUrls && officialNodeUrls.length > 0) {
+    const normalizedLower = normalized.toLowerCase();
+    for (const candidate of officialNodeUrls) {
+      try {
+        if (toHttpRelayUrl(candidate).toLowerCase() === normalizedLower) {
+          return true;
+        }
+      } catch {
+        // Ignore invalid catalog entry.
+      }
+    }
+  }
+  return false;
 }
 
 function encodeShortRelayParam(relayUrl: string): string {
@@ -221,6 +269,7 @@ export interface CompactRelayV2FragmentOptions {
   webEntryUrl?: string | undefined;
   pin?: string | undefined;
   name?: string | undefined;
+  officialNodeUrls?: readonly string[] | undefined;
 }
 
 /**
@@ -248,11 +297,13 @@ export function encodeCompactRelayV2Fragment(
     return undefined;
   }
 
+  const cleanPin = options.pin?.trim();
   const parts = [`2.${blob}`];
   if (options.relayUrl) {
     const normalizedRelay = toHttpRelayUrl(options.relayUrl);
     const normalizedEntry = options.webEntryUrl ? toHttpRelayUrl(options.webEntryUrl) : undefined;
-    const isOfficial = normalizedRelay.toLowerCase() === OFFICIAL_RELAY_V2_URL;
+    const isOfficial =
+      !cleanPin && isPublicOfficialDomainUrl(normalizedRelay, options.officialNodeUrls);
     const entryIsOfficial = normalizedEntry ? isOfficialEntryUrl(normalizedEntry) : true;
     const sameAsEntry = normalizedEntry !== undefined && normalizedRelay === normalizedEntry;
     const omitRelay = (isOfficial && entryIsOfficial) || sameAsEntry;
@@ -260,8 +311,8 @@ export function encodeCompactRelayV2Fragment(
       parts.push(`r=${encodeShortRelayParam(normalizedRelay)}`);
     }
   }
-  if (options.pin) {
-    const validatedPin = webRelayPinSchema.parse(options.pin);
+  if (cleanPin) {
+    const validatedPin = webRelayPinSchema.parse(cleanPin);
     parts.push(`p=${encodeURIComponent(validatedPin)}`);
   }
   const trimmedName = options.name?.trim();
@@ -389,13 +440,17 @@ export function formatRelayV2AccessUrl(options: {
   pin?: string | undefined;
   name?: string | undefined;
   compact?: boolean | undefined;
+  officialNodeUrls?: readonly string[] | undefined;
 }): string {
   const entry = new URL(toNavigableRelayWebEntryUrl(options.webEntryUrl));
   const basePath = entry.pathname.replace(/\/+$/u, "");
   const search = entry.search;
   const normalizedRelay = normalizeRelayV2BaseUrl(options.relayUrl);
+  const hasPin = Boolean(options.pin?.trim());
   const useCompact =
-    options.key !== undefined && (options.compact ?? isOfficialRelayBaseUrl(normalizedRelay));
+    options.key !== undefined &&
+    (options.compact ??
+      (!hasPin && isPublicOfficialDomainUrl(normalizedRelay, options.officialNodeUrls)));
   if (useCompact && options.key !== undefined) {
     const compactFragment = encodeCompactRelayV2Fragment({
       webEntryUrl: `${entry.origin}${basePath}`,
@@ -404,6 +459,7 @@ export function formatRelayV2AccessUrl(options: {
       key: options.key,
       pin: options.pin,
       name: options.name,
+      officialNodeUrls: options.officialNodeUrls,
     });
     if (compactFragment !== undefined) {
       return `${entry.origin}${basePath}/${search}#${compactFragment}`;
@@ -497,6 +553,58 @@ function verifyPeerSpkiPin(actualPin: string, expectedPin: string): boolean {
 }
 
 /**
+ * Attaches a one-shot `secureConnect` SPKI SHA-256 verifier to a `TLSSocket`.
+ * Destroys the socket immediately before application bytes are exchanged on mismatch or missing cert.
+ */
+export function attachSpkiPinVerifier(socket: TLSSocket, expectedPin: string): void {
+  const validatedPin = webRelayPinSchema.parse(expectedPin);
+  socket.once("secureConnect", () => {
+    try {
+      const peerCert = socket.getPeerCertificate(true);
+      if (!peerCert?.raw || peerCert.raw.length === 0) {
+        socket.destroy(
+          createRelayV2CodedError(
+            RELAY_V2_NO_CERT_CODE,
+            "Relay v2 peer presented no TLS certificate",
+          ),
+        );
+        return;
+      }
+      const actualPin = computeSpkiPin(peerCert.raw);
+      if (!verifyPeerSpkiPin(actualPin, validatedPin)) {
+        socket.destroy(
+          createRelayV2CodedError(
+            RELAY_V2_PIN_MISMATCH_CODE,
+            "Relay v2 TLS certificate SPKI pin mismatch",
+          ),
+        );
+      }
+    } catch (error) {
+      socket.destroy(error instanceof Error ? error : new Error(String(error)));
+    }
+  });
+}
+
+/**
+ * Opens a direct TLS socket that disables CA validation and SNI for bare IP literals
+ * (`servername: ""`), enforcing leaf-certificate SPKI SHA-256 pinning on `secureConnect`.
+ */
+export function createPinnedTlsConnection(parsed: URL, pin: string): TLSSocket {
+  const expectedPin = webRelayPinSchema.parse(pin);
+  const bareHost = stripIpv6Brackets(parsed.hostname);
+  const port = Number(parsed.port || "443");
+  const socket = tlsConnect({
+    host: bareHost,
+    port,
+    servername: isIP(bareHost) === 0 ? bareHost : "",
+    rejectUnauthorized: false,
+    ALPNProtocols: ["http/1.1"],
+  });
+  attachSpkiPinVerifier(socket, expectedPin);
+  return socket;
+}
+
+/**
  * Build `ws` client options for Relay v2 WebSocket connections, enforcing SPKI SHA-256 certificate
  * pinning before any HTTP upgrade bytes are transmitted when `pin` is specified for `wss://`.
  */
@@ -530,50 +638,11 @@ export function createRelayV2WsOptions(
   }
 
   const expectedPin = webRelayPinSchema.parse(options.pin);
-  const bareHost =
-    parsed.hostname.startsWith("[") && parsed.hostname.endsWith("]")
-      ? parsed.hostname.slice(1, -1)
-      : parsed.hostname;
-  const port = Number(parsed.port || "443");
 
   return {
     ...baseOptions,
     rejectUnauthorized: false,
-    createConnection: () => {
-      const socket = tlsConnect({
-        host: bareHost,
-        port,
-        servername: isIP(bareHost) === 0 ? bareHost : undefined,
-        rejectUnauthorized: false,
-        ALPNProtocols: ["http/1.1"],
-      });
-      socket.once("secureConnect", () => {
-        try {
-          const peerCert = socket.getPeerCertificate(true);
-          if (!peerCert?.raw || peerCert.raw.length === 0) {
-            socket.destroy(
-              createRelayV2CodedError(
-                RELAY_V2_NO_CERT_CODE,
-                "Relay v2 peer presented no TLS certificate",
-              ),
-            );
-            return;
-          }
-          const actualPin = computeSpkiPin(peerCert.raw);
-          if (!verifyPeerSpkiPin(actualPin, expectedPin)) {
-            socket.destroy(
-              createRelayV2CodedError(
-                RELAY_V2_PIN_MISMATCH_CODE,
-                "Relay v2 TLS certificate SPKI pin mismatch",
-              ),
-            );
-          }
-        } catch (error) {
-          socket.destroy(error instanceof Error ? error : new Error(String(error)));
-        }
-      });
-      return socket;
-    },
+    createConnection: () => createPinnedTlsConnection(parsed, expectedPin),
   };
 }
 
@@ -582,15 +651,25 @@ export interface RelayV2ServerInfo {
   version?: string | undefined;
   features: string[];
   cdnBaseUrl?: string | undefined;
+  remoteSelfUpdateSupported?: boolean | undefined;
 }
 
 export function buildRelayV2InfoUrl(baseUrl: string): string {
+  return buildRelayV2HttpUrl(baseUrl, "/v2/info");
+}
+
+export function buildRelayV2AdminSelfUpdateUrl(baseUrl: string): string {
+  return buildRelayV2HttpUrl(baseUrl, "/v2/admin/self-update");
+}
+
+function buildRelayV2HttpUrl(baseUrl: string, suffixPath: string): string {
   const normalized = normalizeRelayV2BaseUrl(baseUrl);
   const url = new URL(normalized);
   if (url.protocol === "wss:") url.protocol = "https:";
   else if (url.protocol === "ws:") url.protocol = "http:";
   const basePath = url.pathname.replace(/\/+$/u, "");
-  url.pathname = `${basePath}/v2/info`;
+  const suffix = suffixPath.startsWith("/") ? suffixPath : `/${suffixPath}`;
+  url.pathname = `${basePath}${suffix}`;
   url.search = "";
   url.hash = "";
   return url.href;
@@ -649,42 +728,7 @@ export function fetchRelayV2Info(
             ...(expectedPin
               ? {
                   rejectUnauthorized: false,
-                  createConnection: () => {
-                    const bareHost = stripIpv6Brackets(parsed.hostname);
-                    const port = Number(parsed.port || "443");
-                    const socket = tlsConnect({
-                      host: bareHost,
-                      port,
-                      servername: isIP(bareHost) === 0 ? bareHost : undefined,
-                      rejectUnauthorized: false,
-                      ALPNProtocols: ["http/1.1"],
-                    });
-                    socket.once("secureConnect", () => {
-                      try {
-                        const peerCert = socket.getPeerCertificate(true);
-                        if (!peerCert?.raw || peerCert.raw.length === 0) {
-                          socket.destroy(
-                            createRelayV2CodedError(
-                              RELAY_V2_NO_CERT_CODE,
-                              "Relay v2 peer presented no TLS certificate",
-                            ),
-                          );
-                          return;
-                        }
-                        if (!verifyPeerSpkiPin(computeSpkiPin(peerCert.raw), expectedPin)) {
-                          socket.destroy(
-                            createRelayV2CodedError(
-                              RELAY_V2_PIN_MISMATCH_CODE,
-                              "Relay v2 TLS certificate SPKI pin mismatch",
-                            ),
-                          );
-                        }
-                      } catch (error) {
-                        socket.destroy(error instanceof Error ? error : new Error(String(error)));
-                      }
-                    });
-                    return socket;
-                  },
+                  createConnection: () => createPinnedTlsConnection(parsed, expectedPin),
                 }
               : {}),
           })
@@ -733,12 +777,215 @@ export function fetchRelayV2Info(
             features,
             cdnBaseUrl:
               typeof parsedJson.cdnBaseUrl === "string" ? parsedJson.cdnBaseUrl : undefined,
+            ...(typeof parsedJson.remoteSelfUpdateSupported === "boolean"
+              ? { remoteSelfUpdateSupported: parsedJson.remoteSelfUpdateSupported }
+              : {}),
           });
         } catch {
           finish(undefined);
         }
       });
       res.on("error", () => finish(undefined));
+    });
+    req.end();
+  });
+}
+
+/**
+ * Triggers an on-demand self-update on a self-hosted Relay v2 server via
+ * `POST <relayUrl>/v2/admin/self-update` using the exact same SPKI-pinned HTTPS
+ * transport used for `/v2/info` so bare-IP self-signed relays work seamlessly.
+ */
+export function triggerRelayV2RemoteSelfUpdate(
+  relayUrl: string,
+  options: {
+    accessKey: string;
+    pin?: string | undefined;
+    timeoutMs?: number | undefined;
+    transport?: RelayV2TransportMode | undefined;
+  },
+): Promise<WebRelaySelfUpdateResult> {
+  let parsed: URL;
+  try {
+    parsed = new URL(buildRelayV2AdminSelfUpdateUrl(relayUrl));
+  } catch {
+    return Promise.reject(
+      new RpcError("relay/self-update-failed", "Invalid self-hosted Relay v2 URL", {}),
+    );
+  }
+  const normalizedHostname = stripIpv6Brackets(parsed.hostname.toLowerCase());
+  const isLoopback =
+    normalizedHostname === "localhost" ||
+    normalizedHostname === "127.0.0.1" ||
+    normalizedHostname === "::1";
+  if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && isLoopback)) {
+    return Promise.reject(
+      new RpcError(
+        "relay/self-update-failed",
+        "Refusing to send relay access key over unencrypted connection; use https:// or wss://",
+        {},
+      ),
+    );
+  }
+  const timeoutMs = options.timeoutMs ?? 15_000;
+
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finishOk = (value: WebRelaySelfUpdateResult): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(value);
+    };
+    const finishErr = (error: RpcError): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(error);
+    };
+
+    let expectedPin: string | undefined;
+    if (options.pin && parsed.protocol === "https:") {
+      try {
+        expectedPin = webRelayPinSchema.parse(options.pin);
+      } catch {
+        finishErr(
+          new RpcError("relay/self-update-failed", "Invalid Relay v2 TLS certificate pin", {}),
+        );
+        return;
+      }
+    }
+
+    const directOptions =
+      !expectedPin && options.transport === "direct"
+        ? createDirectConnectionOptions(parsed)
+        : undefined;
+    const headers = {
+      accept: "application/json",
+      authorization: `Bearer ${options.accessKey}`,
+    };
+
+    const req =
+      parsed.protocol === "https:"
+        ? httpsRequest(parsed, {
+            method: "POST",
+            headers,
+            ...(directOptions ?? {}),
+            ...(expectedPin
+              ? {
+                  rejectUnauthorized: false,
+                  createConnection: () => createPinnedTlsConnection(parsed, expectedPin),
+                }
+              : {}),
+          })
+        : httpRequest(parsed, {
+            method: "POST",
+            headers,
+            ...(directOptions ?? {}),
+          });
+
+    const timer = setTimeout(() => {
+      req.destroy();
+      finishErr(
+        new RpcError("relay/self-update-timeout", "Timed out waiting for self-hosted relay", {}),
+      );
+    }, timeoutMs);
+    timer.unref();
+
+    req.on("error", (error) => {
+      finishErr(
+        new RpcError(
+          "relay/self-update-failed",
+          error instanceof Error ? error.message : String(error),
+          {},
+        ),
+      );
+    });
+    req.on("response", (res) => {
+      const status = res.statusCode ?? 0;
+      const chunks: Buffer[] = [];
+      let total = 0;
+      res.on("data", (chunk: Buffer) => {
+        total += chunk.length;
+        if (total > 64 * 1024) {
+          res.destroy();
+          finishErr(
+            new RpcError("relay/self-update-failed", "Relay self-update response too large", {}),
+          );
+          return;
+        }
+        chunks.push(chunk);
+      });
+      res.on("end", () => {
+        const rawText = Buffer.concat(chunks).toString("utf8");
+        let parsedJson: unknown;
+        try {
+          parsedJson = rawText ? JSON.parse(rawText) : undefined;
+        } catch {
+          parsedJson = undefined;
+        }
+        const serverError =
+          parsedJson &&
+          typeof parsedJson === "object" &&
+          !Array.isArray(parsedJson) &&
+          typeof (parsedJson as { error?: unknown }).error === "string"
+            ? (parsedJson as { error: string }).error
+            : undefined;
+
+        if (status === 401) {
+          finishErr(
+            new RpcError("relay/unauthorized", serverError ?? "Relay access key rejected", {}),
+          );
+          return;
+        }
+        if (status === 404) {
+          finishErr(
+            new RpcError(
+              "relay/self-update-unsupported",
+              serverError ?? "This relay does not support 1-click remote updates",
+              {},
+            ),
+          );
+          return;
+        }
+        if (status === 409) {
+          finishErr(
+            new RpcError(
+              "relay/self-update-in-progress",
+              serverError ?? "Update already in progress",
+              {},
+            ),
+          );
+          return;
+        }
+        if (status < 200 || status >= 300) {
+          finishErr(
+            new RpcError(
+              "relay/self-update-failed",
+              serverError ?? `Relay self-update failed (HTTP ${String(status)})`,
+              { httpStatus: status },
+            ),
+          );
+          return;
+        }
+        const validated = webRelaySelfUpdateResultSchema.safeParse(parsedJson);
+        if (!validated.success) {
+          finishErr(
+            new RpcError("relay/self-update-failed", "Invalid self-update response from relay", {}),
+          );
+          return;
+        }
+        finishOk(validated.data);
+      });
+      res.on("error", (error) => {
+        finishErr(
+          new RpcError(
+            "relay/self-update-failed",
+            error instanceof Error ? error.message : String(error),
+            {},
+          ),
+        );
+      });
     });
     req.end();
   });

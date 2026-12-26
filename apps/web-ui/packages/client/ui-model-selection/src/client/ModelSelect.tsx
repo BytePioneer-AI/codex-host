@@ -69,7 +69,18 @@ import type { ModelSelectInjected } from "./slots.ts";
 import css from "./ModelSelect.module.css";
 import { orderModelProviders } from "./provider-order.ts";
 import { isModelRoute, modelRowSelection } from "./fast-model.ts";
-import { en, type ModelKey } from "./locales.ts";
+import type { ModelKey } from "./locales.ts";
+
+const CODEX_EFFORT_KEYS: ReadonlySet<string> = new Set([
+  "codex.effort.none",
+  "codex.effort.minimal",
+  "codex.effort.low",
+  "codex.effort.medium",
+  "codex.effort.high",
+  "codex.effort.xhigh",
+  "codex.effort.max",
+  "codex.effort.ultra",
+]);
 
 /** The primary Thinking card stays mounted while its Model sibling is open. */
 type Pane = "root" | "model";
@@ -242,7 +253,7 @@ export function ModelSelect({
                 key: `effort:${effort.id}`,
                 effort: effort.id,
                 label:
-                  currentChoice?.group.id === "codex" && Object.hasOwn(en, key)
+                  currentChoice?.group.id === "codex" && CODEX_EFFORT_KEYS.has(key)
                     ? t(key)
                     : effort.name,
               };
@@ -257,7 +268,8 @@ export function ModelSelect({
         : undefined
       : (effortChoices.find((level) => level.effort === effectiveEffort)?.label ?? effectiveEffort);
   const { pending } = state;
-  const busy = pending !== null;
+  const optimisticDraft = state.isBlank && state.optimistic === true;
+  const busy = pending !== null && state.pendingSource !== "harness" && !optimisticDraft;
 
   const reload = (): void => {
     lastActionRef.current = "load";
@@ -633,11 +645,15 @@ export function ModelSelect({
     if (!setFavorite || favoritePending || state.preferencesAvailable === false) return;
     setFavoritePending(true);
     void setFavorite(provider, model, !favorites.has(key))
-      .catch((error) =>
-        report(
-          t("error.action", { message: error instanceof Error ? error.message : String(error) }),
-        ),
-      )
+      .catch((error) => {
+        toastSeq.current += 1;
+        setToast({
+          seq: toastSeq.current,
+          text: t("error.action", {
+            message: error instanceof Error ? error.message : String(error),
+          }),
+        });
+      })
       .finally(() => setFavoritePending(false));
   };
 
@@ -975,7 +991,8 @@ export function ModelSelect({
                               <span className={css.modelName}>{model.name}</span>
                             </span>
                             <span className={css.check}>
-                              {pending?.provider === group.id &&
+                              {busy &&
+                              pending?.provider === group.id &&
                               isModelRoute(model, pending.model) ? (
                                 <StateDot state="ongoing" />
                               ) : selected ? (
@@ -1056,7 +1073,8 @@ export function ModelSelect({
                         <span className={css.modelName}>{level.label}</span>
                       </span>
                       <span className={css.check}>
-                        {pending !== null &&
+                        {busy &&
+                        pending !== null &&
                         pending.provider === state.current?.provider &&
                         pending.model === state.current.model &&
                         pending.reasoningEffort === level.effort ? (

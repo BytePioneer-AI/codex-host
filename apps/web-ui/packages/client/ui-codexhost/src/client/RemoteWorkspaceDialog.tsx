@@ -22,7 +22,7 @@ import {
   IconChevronDownOutlineRegular,
   IconCloseOutlineRegular,
   IconFolderCloseRegular,
-  IconLoadingOutlineRegular,
+  StateDot,
   IconProjectAddOutlineRegular,
   IconSettingsOutlineRegular,
   Menu,
@@ -108,6 +108,7 @@ export function RemoteWorkspaceDialog({
   listLocalDirectory,
   createLocalDirectory,
   startLocalSession,
+  startRemoteProjectlessSession,
   t,
 }: Props): ReactNode {
   const state = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
@@ -136,6 +137,7 @@ export function RemoteWorkspaceDialog({
   const [replaceIndex, setReplaceIndex] = useState<number | null>(null);
   const [browserInitialPath, setBrowserInitialPath] = useState<string | undefined>(undefined);
   const [browserCandidatePath, setBrowserCandidatePath] = useState("");
+  const [projectless, setProjectless] = useState(false);
   const [folderNotice, setFolderNotice] = useState<string | null>(null);
 
   // Edit-mode workspace/settings state
@@ -174,6 +176,7 @@ export function RemoteWorkspaceDialog({
           setPeersError(extractErrorMessage(cause));
           if (!hostSelectedByUserRef.current) {
             setSelectedHost(LOCAL_HOST_TARGET);
+            setProjectless(false);
           }
         })
         .finally(() => {
@@ -200,6 +203,7 @@ export function RemoteWorkspaceDialog({
       const workspaceId = state.workspaceId;
       const fallbackRoots = state.initialRootPaths ? [...state.initialRootPaths] : [];
       setSelectedHost(LOCAL_HOST_TARGET);
+      setProjectless(false);
       setNameDraft(state.initialTitle ?? "");
       setRootPaths(fallbackRoots);
       setSettingsConfig(undefined);
@@ -229,6 +233,7 @@ export function RemoteWorkspaceDialog({
     setSettingsLoadFailed(false);
     setNameDraft("");
     setRootPaths([]);
+    setProjectless(false);
     setSelectedHost(
       state.initialHostId !== undefined && state.initialHostId.startsWith("remote-peer:")
         ? state.initialHostId
@@ -300,6 +305,13 @@ export function RemoteWorkspaceDialog({
   const isLocal = isEdit || selectedHost === LOCAL_HOST_TARGET;
   const isRemotePeerConnected =
     activePeer !== null && activePeer.enabled && activePeer.state === "connected";
+  const canStartProjectless =
+    startRemoteProjectlessSession !== undefined &&
+    !isLocal &&
+    isRemotePeerConnected &&
+    activePeer?.supportsProjectlessWorkspaces === true;
+  // A no-project choice only holds while the current host still offers it.
+  const projectlessSelected = projectless && canStartProjectless;
   const isWaitingForInitialPeer = !isLocal && activePeer === null && peersLoading;
   const isRemotePeerOffline = !isLocal && !isWaitingForInitialPeer && !isRemotePeerConnected;
   const canBrowseActiveHost = isLocal ? listLocalDirectory !== undefined : isRemotePeerConnected;
@@ -379,7 +391,7 @@ export function RemoteWorkspaceDialog({
   const editInvalid =
     settingsConfig === undefined ||
     trimmedName === "" ||
-    localNameConflict ||
+    (titleChanged && localNameConflict) ||
     rootPaths.length === 0 ||
     rootPaths.length > MAX_WORKSPACE_ROOT_PATHS ||
     (harnessChanged &&
@@ -410,6 +422,7 @@ export function RemoteWorkspaceDialog({
     hostSelectedByUserRef.current = true;
     setSelectedHost(nextId);
     setRootPaths([]);
+    setProjectless(false);
     setReplaceIndex(null);
     setBrowserInitialPath(undefined);
     setBrowserCandidatePath("");
@@ -434,6 +447,7 @@ export function RemoteWorkspaceDialog({
     setFolderNotice(null);
     setSubmitError(null);
     setSectionMoveErrorToast(false);
+    setProjectless(false);
     setReplaceIndex(nextReplaceIndex);
     setBrowserInitialPath(startPath || undefined);
     setBrowsing(true);
@@ -500,19 +514,15 @@ export function RemoteWorkspaceDialog({
     }
   };
 
-  const createPathsToSubmit =
-    rootPaths.length > 0
-      ? rootPaths
-      : browsing && browserCandidatePath.trim() !== ""
-        ? [browserCandidatePath.trim()]
-        : [];
+  const createPathsToSubmit = rootPaths;
 
   const canSubmit = isEdit
     ? !submitting && !editUnchanged && !editInvalid
     : !submitting &&
+      !browsing &&
       !isRemotePeerOffline &&
       !isWaitingForInitialPeer &&
-      createPathsToSubmit.length > 0 &&
+      (projectlessSelected || rootPaths.length > 0) &&
       !localNameConflict;
 
   const handleSubmit = async (): Promise<void> => {
@@ -554,6 +564,15 @@ export function RemoteWorkspaceDialog({
       }
 
       if (activePeer === null) return;
+      if (projectlessSelected) {
+        if (startRemoteProjectlessSession === undefined) return;
+        // No project is registered: the draft opens now and the peer allocates its directory
+        // when the first message starts the Thread.
+        await startRemoteProjectlessSession(activePeer.hostId);
+        controller.close();
+        return;
+      }
+
       const targetPath = createPathsToSubmit[0]!;
       const created = await remotePeersApi.createWorkspace({
         peerId: activePeer.peerId,
@@ -714,7 +733,8 @@ export function RemoteWorkspaceDialog({
     effectiveFolderName !== ""
       ? t("createWorkspace.namePlaceholderDefault", { name: effectiveFolderName })
       : t("createWorkspace.namePlaceholder");
-  const isNameInvalid = localNameConflict || (isEdit && trimmedName === "");
+  const showNameConflict = (!isEdit || titleChanged) && localNameConflict;
+  const isNameInvalid = showNameConflict || (isEdit && trimmedName === "");
   const sourceSectionLabel = isLocal
     ? t("createWorkspace.sourceFolders")
     : t("createWorkspace.sourceFolder");
@@ -742,52 +762,52 @@ export function RemoteWorkspaceDialog({
             </p>
           ) : (
             <div className={css.settingsLoadingState} role="status">
-              <span className={css.spinner}>
-                <IconLoadingOutlineRegular size={16} />
-              </span>
+              <StateDot state="ongoing" size={16} inheritColor />
               <span>{t("workspaceSettings.loading")}</span>
             </div>
           )
         ) : (
           <>
-            <div className={css.nameFieldGroup}>
-              <label htmlFor={nameInputId} className={css.srOnly}>
-                {t("createWorkspace.nameLabel")}
-              </label>
-              <div className={clsx(css.nameInputBox, isNameInvalid && css.nameInputBoxError)}>
-                <span className={css.nameInputIconSlot} aria-hidden="true">
-                  <IconFolderCloseRegular size={16} />
-                </span>
-                <input
-                  ref={nameInputRef}
-                  id={nameInputId}
-                  type="text"
-                  className={css.nameInput}
-                  data-modal-autofocus=""
-                  value={nameDraft}
-                  disabled={submitting}
-                  maxLength={255}
-                  placeholder={namePlaceholder}
-                  onChange={(event) => {
-                    setNameDraft(event.target.value);
-                    setSubmitError(null);
-                    setSectionMoveErrorToast(false);
-                  }}
-                  onCompositionStart={() => {
-                    nameComposingRef.current = true;
-                  }}
-                  onCompositionEnd={() => {
-                    nameComposingRef.current = false;
-                  }}
-                  onKeyDown={handleNameKeyDown}
-                />
+            {!projectlessSelected && (
+              <div className={css.nameFieldGroup}>
+                <label htmlFor={nameInputId} className={css.srOnly}>
+                  {t("createWorkspace.nameLabel")}
+                </label>
+                <div className={clsx(css.nameInputBox, isNameInvalid && css.nameInputBoxError)}>
+                  <span className={css.nameInputIconSlot} aria-hidden="true">
+                    <IconFolderCloseRegular size={16} />
+                  </span>
+                  <input
+                    ref={nameInputRef}
+                    id={nameInputId}
+                    type="text"
+                    className={css.nameInput}
+                    data-modal-autofocus=""
+                    value={nameDraft}
+                    disabled={submitting}
+                    maxLength={255}
+                    placeholder={namePlaceholder}
+                    onChange={(event) => {
+                      setNameDraft(event.target.value);
+                      setSubmitError(null);
+                      setSectionMoveErrorToast(false);
+                    }}
+                    onCompositionStart={() => {
+                      nameComposingRef.current = true;
+                    }}
+                    onCompositionEnd={() => {
+                      nameComposingRef.current = false;
+                    }}
+                    onKeyDown={handleNameKeyDown}
+                  />
+                </div>
+                {showNameConflict && (
+                  <p className={css.fieldError} role="alert">
+                    {t("createWorkspace.error.duplicateName", { name: trimmedName })}
+                  </p>
+                )}
               </div>
-              {localNameConflict && (
-                <p className={css.fieldError} role="alert">
-                  {t("createWorkspace.error.duplicateName", { name: trimmedName })}
-                </p>
-              )}
-            </div>
+            )}
 
             <div className={css.sourceSection}>
               <div className={css.sectionLabel}>{sourceSectionLabel}</div>
@@ -802,9 +822,7 @@ export function RemoteWorkspaceDialog({
                   <div className={css.emptyCardBody}>
                     {renderHostSwitcher(false)}
                     <div className={css.inlineStatus}>
-                      <span className={css.spinner}>
-                        <IconLoadingOutlineRegular size={15} />
-                      </span>
+                      <StateDot state="ongoing" size={15} inheritColor />
                       <span>{t("remoteWorkspace.loadingPeers")}</span>
                     </div>
                   </div>
@@ -979,6 +997,19 @@ export function RemoteWorkspaceDialog({
                       )}
                     </div>
                   </div>
+                ) : projectlessSelected ? (
+                  <div className={css.emptyCardBody}>
+                    {renderHostSwitcher(false)}
+                    <p className={css.offlineDesc}>{t("createWorkspace.projectlessSelected")}</p>
+                    <button
+                      type="button"
+                      className={`${css.cardLinkBtn} ${css.chooseFolderBtn}`}
+                      disabled={submitting}
+                      onClick={() => setProjectless(false)}
+                    >
+                      {t("createWorkspace.chooseFolderInstead")}
+                    </button>
+                  </div>
                 ) : (
                   <div className={css.emptyCardBody}>
                     {renderHostSwitcher(false)}
@@ -997,6 +1028,17 @@ export function RemoteWorkspaceDialog({
                       <p className={css.offlineDesc}>
                         {t("createWorkspace.localBrowseUnavailable")}
                       </p>
+                    )}
+                    {canStartProjectless && (
+                      <button
+                        type="button"
+                        className={css.projectlessOption}
+                        disabled={submitting}
+                        data-create-workspace-projectless=""
+                        onClick={() => setProjectless(true)}
+                      >
+                        {t("createWorkspace.startWithoutFolder")}
+                      </button>
                     )}
                   </div>
                 )}
@@ -1086,7 +1128,9 @@ export function RemoteWorkspaceDialog({
                 : t("workspaceSettings.save")
               : submitting
                 ? t("createWorkspace.creating")
-                : t("createWorkspace.submit")}
+                : projectlessSelected
+                  ? t("createWorkspace.submitProjectless")
+                  : t("createWorkspace.submit")}
           </Button>
         </div>
       </div>

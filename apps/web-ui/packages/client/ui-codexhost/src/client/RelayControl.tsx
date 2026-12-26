@@ -1,20 +1,19 @@
 import { useEffect, useId, useState, type ReactNode } from "react";
 import {
-  Check,
-  CheckCircle2,
-  ChevronRight,
-  Copy,
-  ExternalLink,
-  KeyRound,
-  Power,
-  RefreshCw,
-  Zap,
-} from "lucide-react";
+  CheckmarkCircle02Icon,
+  Copy01Icon,
+  FlashIcon,
+  Key01Icon,
+  LinkSquare02Icon,
+  RefreshIcon,
+  ShutDownIcon,
+  Tick02Icon,
+} from "@hugeicons/core-free-icons";
 import {
   Button,
   DisclosureRow,
-  Tag,
   settingsControlStyles,
+  UiIcon,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import {
@@ -26,85 +25,69 @@ import {
   type WebRelayKind,
   type WebRelayProtocol,
   type WebRelayV2Node,
-  type WebRelayV2NodeStatus,
 } from "@codexhost/shared-contracts";
 import { useConnectDevicesAdapter } from "./connect-devices-host-adapter.ts";
+import { OfficialRelayNodesPanel, parseRelayHealthHistory } from "./OfficialRelayNodesPanel.tsx";
 import { isIpLiteralUrl, parseRelayV2Input, type WebRelaySetSettings } from "./relay-v2-link.ts";
 import css from "./ConnectDevicesSection.module.css";
 
+export { parseRelayHealthHistory };
+
 const SELF_HOSTED_V2_INSTALL_CMD = "curl -fsSL https://app.chost.dev/install.sh | sudo bash";
+const SELF_HOSTED_V2_UPGRADE_CMD =
+  "curl -fsSL https://app.chost.dev/install.sh | sudo bash -s -- --upgrade";
 const SELF_HOSTED_DOCS_URL =
   "https://github.com/BytePioneer-AI/codex-host/blob/main/docs/product/self-hosted-relay.md";
-const OFFICIAL_RELAY_HEALTH_HISTORY_URL = "https://ext-stats.chost.dev/v1/relay/health.json";
-const HEALTH_HISTORY_TIMEOUT_MS = 3_000;
-const HEALTH_HISTORY_BUCKETS = 24;
+const SELF_HOSTED_UPDATE_POLL_INTERVAL_MS = 2_000;
+const SELF_HOSTED_UPDATE_MAX_POLLS = 15;
 
 type RelayState = NonNullable<WebAccessState["relay"]>["state"];
-type HealthHistoryBucket = "ok" | "degraded" | "down" | "unknown";
+type SelfHostedUpdateState =
+  | { readonly phase: "idle" }
+  | { readonly phase: "updating"; readonly targetVersion: string }
+  | { readonly phase: "failed"; readonly message: string };
 
-function normalizeHealthBucket(raw: unknown): HealthHistoryBucket {
-  if (raw === "ok" || raw === "degraded" || raw === "down" || raw === "unknown") return raw;
-  return "unknown";
-}
+const CORE_SEMVER_RE = /^v?(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 
-function normalizeBucketsArray(raw: unknown): HealthHistoryBucket[] | undefined {
-  if (!Array.isArray(raw) || raw.length === 0) return undefined;
-  const trimmed = raw.slice(-HEALTH_HISTORY_BUCKETS).map(normalizeHealthBucket);
-  if (trimmed.length < HEALTH_HISTORY_BUCKETS) {
-    const pad = Array<HealthHistoryBucket>(HEALTH_HISTORY_BUCKETS - trimmed.length).fill("unknown");
-    return [...pad, ...trimmed];
+export function parseCoreSemVer(raw: string | undefined): readonly [number, number, number] | null {
+  if (typeof raw !== "string") return null;
+  const match = CORE_SEMVER_RE.exec(raw.trim());
+  if (!match) return null;
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  const patch = Number(match[3]);
+  if (
+    !Number.isSafeInteger(major) ||
+    !Number.isSafeInteger(minor) ||
+    !Number.isSafeInteger(patch)
+  ) {
+    return null;
   }
-  return trimmed;
+  return [major, minor, patch] as const;
 }
 
 /**
- * Parse the optional 24-bucket health history response from `ext-stats.chost.dev/v1/relay/health.json`.
- * Purely observational UI metadata — never used for routing.
+ * Returns formatted versions when a connected self-hosted Relay v2 server is strictly behind
+ * the authoritative latest Relay v2 release from R2 `latest.json` (full core semver `server < latest`).
+ * Unknown or non-semver strings return `null`.
  */
-export function parseRelayHealthHistory(
-  raw: unknown,
-): ReadonlyMap<string, readonly HealthHistoryBucket[]> {
-  const out = new Map<string, readonly HealthHistoryBucket[]>();
-  if (!raw || typeof raw !== "object") return out;
-  const record = raw as Record<string, unknown>;
-  const source = record.nodes !== undefined ? record.nodes : record;
-
-  if (Array.isArray(source)) {
-    for (const item of source) {
-      if (!item || typeof item !== "object") continue;
-      const entry = item as Record<string, unknown>;
-      const id = typeof entry.id === "string" ? entry.id.trim().toLowerCase() : "";
-      if (!id) continue;
-      const buckets = normalizeBucketsArray(entry.buckets ?? entry.history ?? entry.hours);
-      if (buckets) out.set(id, buckets);
-    }
-    return out;
-  }
-
-  if (source && typeof source === "object") {
-    for (const [rawId, val] of Object.entries(source as Record<string, unknown>)) {
-      const id = rawId.trim().toLowerCase();
-      if (!id) continue;
-      const buckets = Array.isArray(val)
-        ? normalizeBucketsArray(val)
-        : val && typeof val === "object"
-          ? normalizeBucketsArray(
-              (val as Record<string, unknown>).buckets ??
-                (val as Record<string, unknown>).history ??
-                (val as Record<string, unknown>).hours,
-            )
-          : undefined;
-      if (buckets) out.set(id, buckets);
-    }
-  }
-  return out;
-}
-
-function resolveNodeStatus(node: WebRelayV2Node): WebRelayV2NodeStatus {
-  if (node.status) return node.status;
-  if (node.healthy === false) return "unavailable";
-  if (node.accepting === false) return "busy";
-  return "healthy";
+export function isSelfHostedRelayOutdated(
+  serverVersion: string | undefined,
+  latestVersion: string | undefined,
+): { readonly serverVersion: string; readonly targetVersion: string } | null {
+  const server = parseCoreSemVer(serverVersion);
+  const latest = parseCoreSemVer(latestVersion);
+  if (server === null || latest === null) return null;
+  if (latest[0] === 0 && latest[1] === 0 && latest[2] === 0) return null;
+  const behind =
+    server[0] < latest[0] ||
+    (server[0] === latest[0] && server[1] < latest[1]) ||
+    (server[0] === latest[0] && server[1] === latest[1] && server[2] < latest[2]);
+  if (!behind) return null;
+  return {
+    serverVersion: `${String(server[0])}.${String(server[1])}.${String(server[2])}`,
+    targetVersion: `${String(latest[0])}.${String(latest[1])}.${String(latest[2])}`,
+  };
 }
 
 /**
@@ -167,7 +150,7 @@ export function RelayControl({
   busy: boolean;
   onChange(enabled: boolean, settings?: WebRelaySetSettings): void;
   onRefresh(): void;
-  onProbeNodes?: (() => Promise<void>) | undefined;
+  onProbeNodes?: (() => Promise<WebRelayV2Node[] | void>) | undefined;
   onOpenV2Migration?: (() => void) | undefined;
   v2MigrationPeerHint?: string | undefined;
   children?: ReactNode;
@@ -216,122 +199,52 @@ export function RelayControl({
     () => state.status === "off" && state.reason === "unauthorized",
   );
   const [installCmdCopied, setInstallCmdCopied] = useState<"idle" | "copied" | "failed">("idle");
+  const [upgradeCmdCopied, setUpgradeCmdCopied] = useState<"idle" | "copied" | "failed">("idle");
+  const [selfUpdateState, setSelfUpdateState] = useState<SelfHostedUpdateState>({ phase: "idle" });
   const v2UrlInputId = useId();
   const v2UrlHint = useId();
   const v2PinHint = useId();
-
-  // Official Relay v2 two-layer read-only multi-node panel
-  const officialNodes = (relay.v2Nodes ?? []).filter(
-    (node) => node.tier === undefined || node.tier === "official",
-  );
-  const showOfficialMultiNodeStatus = official && isV2 && officialNodes.length >= 2;
-  const [nodesOpen, setNodesOpen] = useState(false);
-  const [probingNodes, setProbingNodes] = useState(false);
-  const [healthHistory, setHealthHistory] = useState<
-    ReadonlyMap<string, readonly HealthHistoryBucket[]>
-  >(() => new Map());
-  const nodesPanelId = useId();
-
-  // Fetch optional 24-bucket health history on-demand ONLY when Layer 2 is expanded.
-  useEffect(() => {
-    if (!nodesOpen || !showOfficialMultiNodeStatus) return;
-    if (typeof fetch !== "function") return;
-    let cancelled = false;
-    const controller = typeof AbortController === "function" ? new AbortController() : undefined;
-    const timer = setTimeout(() => controller?.abort(), HEALTH_HISTORY_TIMEOUT_MS);
-
-    void fetch(OFFICIAL_RELAY_HEALTH_HISTORY_URL, {
-      cache: "no-store",
-      headers: { accept: "application/json" },
-      ...(controller ? { signal: controller.signal } : {}),
-    })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((json: unknown) => {
-        if (cancelled || !json) return;
-        const parsed = parseRelayHealthHistory(json);
-        if (parsed.size > 0) setHealthHistory(parsed);
-      })
-      .catch(() => {
-        // Silently hide history column when unavailable.
-      })
-      .finally(() => {
-        clearTimeout(timer);
-      });
-
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-      controller?.abort();
-    };
-  }, [nodesOpen, showOfficialMultiNodeStatus]);
-
-  const activeNode =
-    current && state.status === "connected"
-      ? officialNodes.find(
-          (node) =>
-            (state.nodeId !== undefined && node.id === state.nodeId) ||
-            (state.relayUrl !== undefined && node.url === state.relayUrl),
-        )
-      : undefined;
-  const resolveDisplayNodeStatus = (
-    node: WebRelayV2Node,
-    isConnectedActive: boolean,
-  ): WebRelayV2NodeStatus => {
-    const resolved = resolveNodeStatus(node);
-    if (isConnectedActive && resolved === "unavailable") return "healthy";
-    return resolved;
-  };
-  const activeRegionLabel =
-    activeNode?.label ??
-    activeNode?.region ??
-    (current && state.status === "connected" ? (state.nodeLabel ?? state.nodeId) : undefined);
-  const activeRttMs = activeNode?.rttMs !== undefined ? Math.round(activeNode.rttMs) : undefined;
-  const summaryDotStatus: WebRelayV2NodeStatus = activeNode
-    ? resolveDisplayNodeStatus(activeNode, true)
-    : current && state.status === "connected"
-      ? "healthy"
-      : officialNodes.some((node) => resolveNodeStatus(node) === "healthy")
-        ? "healthy"
-        : officialNodes.some((node) => resolveNodeStatus(node) === "busy")
-          ? "busy"
-          : "unavailable";
-  const summaryText =
-    activeRegionLabel !== undefined && activeRttMs !== undefined
-      ? t("connectDevices.relay.v2NodesSummaryWithRtt", {
-          region: activeRegionLabel,
-          ms: activeRttMs,
-          count: officialNodes.length,
-        })
-      : activeRegionLabel !== undefined
-        ? t("connectDevices.relay.v2NodesSummaryRegion", {
-            region: activeRegionLabel,
-            count: officialNodes.length,
-          })
-        : t("connectDevices.relay.v2NodesSummaryCount", {
-            count: officialNodes.length,
-          });
-  const anyNodeHasHistory = officialNodes.some((node) => healthHistory.has(node.id.toLowerCase()));
-
-  const handleRetestNodes = (): void => {
-    if (probingNodes || busy) return;
-    setProbingNodes(true);
-    const runProbe = onProbeNodes
-      ? onProbeNodes()
-      : adapter.accessToken.probeRelayNodes
-        ? adapter.accessToken.probeRelayNodes().then(() => {
-            onRefresh();
-          })
-        : Promise.resolve(onRefresh());
-    void Promise.resolve(runProbe)
-      .catch(() => undefined)
-      .finally(() => setProbingNodes(false));
-  };
 
   useEffect(() => {
     if (installCmdCopied === "idle") return;
     const timer = setTimeout(() => setInstallCmdCopied("idle"), 2_000);
     return () => clearTimeout(timer);
   }, [installCmdCopied]);
+
+  useEffect(() => {
+    if (upgradeCmdCopied === "idle") return;
+    const timer = setTimeout(() => setUpgradeCmdCopied("idle"), 2_000);
+    return () => clearTimeout(timer);
+  }, [upgradeCmdCopied]);
+
+  useEffect(() => {
+    if (selfUpdateState.phase !== "updating") return;
+    if (
+      state.status === "connected" &&
+      parseCoreSemVer(relay.v2CustomServerVersion) !== null &&
+      isSelfHostedRelayOutdated(relay.v2CustomServerVersion, selfUpdateState.targetVersion) === null
+    ) {
+      setSelfUpdateState({ phase: "idle" });
+    }
+  }, [selfUpdateState, state.status, relay.v2CustomServerVersion]);
+
+  useEffect(() => {
+    if (selfUpdateState.phase !== "updating") return;
+    let polls = 0;
+    const timer = setInterval(() => {
+      polls += 1;
+      if (polls > SELF_HOSTED_UPDATE_MAX_POLLS) {
+        clearInterval(timer);
+        setSelfUpdateState({
+          phase: "failed",
+          message: t("connectDevices.selfRelay.v2UpdateTimeout"),
+        });
+        return;
+      }
+      onRefresh();
+    }, SELF_HOSTED_UPDATE_POLL_INTERVAL_MS);
+    return () => clearInterval(timer);
+  }, [selfUpdateState.phase, onRefresh, t]);
 
   const trimmedV2Url = v2UrlInput.trim();
   const parsedV2 = parseRelayV2Input(trimmedV2Url);
@@ -346,12 +259,7 @@ export function RelayControl({
     isIpLiteralUrl(parsedV2?.relayUrl ?? trimmedV2Url);
   const v2ManualExpanded =
     v2ManualOpen || invalidV2Pin || (state.status === "off" && state.reason === "unauthorized");
-  const showOfficialV2OffSummary =
-    isV2 &&
-    official &&
-    state.status === "off" &&
-    state.reason === undefined &&
-    quotaUntil === undefined;
+  const isOfficialV2Off = isV2 && official && state.status === "off";
   const showStatusLine =
     !isV2 || state.status !== "off" || state.reason !== undefined || quotaUntil !== undefined;
 
@@ -359,6 +267,45 @@ export function RelayControl({
   // Renewal runs while the current certificate still works, so only a pause needs the user.
   const paused = !isV2 && failure?.paused === true;
   const usable = state.status === "connected" && !paused && quotaUntil === undefined;
+  const selfHostedUpgradeHint =
+    !official && isV2 && current && state.status === "connected"
+      ? isSelfHostedRelayOutdated(relay.v2CustomServerVersion, relay.v2LatestVersion)
+      : null;
+  const canRemoteSelfUpdate =
+    relay.v2CustomRemoteSelfUpdateSupported === true &&
+    adapter.accessToken.updateSelfHostedRelay !== undefined;
+  const showSelfHostedUpgradeBar =
+    !official &&
+    isV2 &&
+    current &&
+    (selfHostedUpgradeHint !== null || selfUpdateState.phase === "updating");
+
+  const handleTriggerSelfHostedUpdate = (): void => {
+    const updateFn = adapter.accessToken.updateSelfHostedRelay;
+    if (!updateFn || selfUpdateState.phase === "updating") return;
+    const initialTarget = selfHostedUpgradeHint?.targetVersion ?? relay.v2LatestVersion ?? "";
+    setSelfUpdateState({ phase: "updating", targetVersion: initialTarget });
+    void updateFn().then(
+      (result) => {
+        if (result.status === "up-to-date") {
+          setSelfUpdateState({ phase: "idle" });
+          onRefresh();
+          return;
+        }
+        setSelfUpdateState({
+          phase: "updating",
+          targetVersion: result.targetVersion ?? initialTarget,
+        });
+      },
+      (cause: unknown) => {
+        const detail = cause instanceof Error ? cause.message : String(cause);
+        setSelfUpdateState({
+          phase: "failed",
+          message: t("connectDevices.selfRelay.v2UpdateFailed", { message: detail }),
+        });
+      },
+    );
+  };
 
   const message =
     quotaUntil !== undefined
@@ -417,114 +364,19 @@ export function RelayControl({
     if (v2ParsedFromLink) setV2ParsedFromLink(false);
   };
 
-  const officialMultiNodeSection = showOfficialMultiNodeStatus ? (
-    <div className={css.stackSm} data-relay-v2-nodes="">
-      <button
-        type="button"
-        className={css.v2NodesSummaryBtn}
-        aria-expanded={nodesOpen}
-        aria-controls={nodesPanelId}
-        data-relay-v2-nodes-summary=""
-        onClick={() => setNodesOpen((open) => !open)}
-      >
-        <span
-          className={css.v2NodeStatusDot}
-          data-node-status={summaryDotStatus}
-          aria-hidden="true"
-        />
-        <span className={css.v2NodesSummaryText}>{summaryText}</span>
-        <ChevronRight
-          size={14}
-          strokeWidth={1.7}
-          className={nodesOpen ? css.v2NodeChevronOpen : css.v2NodeChevron}
-          aria-hidden="true"
-        />
-      </button>
-      {nodesOpen && (
-        <div id={nodesPanelId} className={css.subpanel} data-relay-v2-nodes-panel="">
-          <ul className={css.subpanelList}>
-            {officialNodes.map((node) => {
-              const isCurrentNode = activeNode?.id === node.id;
-              const nodeStatus = resolveDisplayNodeStatus(node, isCurrentNode);
-              const buckets = healthHistory.get(node.id.toLowerCase());
-              const statusLabel =
-                nodeStatus === "healthy"
-                  ? t("connectDevices.relay.v2NodeStatusHealthy")
-                  : nodeStatus === "busy"
-                    ? t("connectDevices.relay.v2NodeStatusBusy")
-                    : t("connectDevices.relay.v2NodeStatusUnavailable");
-              return (
-                <li
-                  key={node.id}
-                  className={css.v2NodeListItem}
-                  data-relay-v2-node-row={node.id}
-                  data-current={isCurrentNode ? "true" : undefined}
-                >
-                  <div className={css.rowFlex}>
-                    <span
-                      className={css.v2NodeStatusDot}
-                      data-node-status={nodeStatus}
-                      aria-hidden="true"
-                    />
-                    <span className={css.itemName}>{node.label ?? node.region ?? node.id}</span>
-                    {isCurrentNode && (
-                      <Tag tone="success">{t("connectDevices.relay.v2NodeCurrent")}</Tag>
-                    )}
-                    <span className={css.v2NodeStatusText} data-node-status={nodeStatus}>
-                      {statusLabel}
-                    </span>
-                  </div>
-                  <div className={css.v2NodeMetrics}>
-                    {anyNodeHasHistory && buckets !== undefined && (
-                      <span
-                        className={css.v2NodeHistoryBar}
-                        data-relay-v2-health-bar={node.id}
-                        role="img"
-                        aria-label={t("connectDevices.relay.v2NodeHistory24h")}
-                      >
-                        {buckets.map((bucket, idx) => (
-                          <span
-                            key={idx}
-                            className={css.v2NodeHistorySegment}
-                            data-bucket={bucket}
-                          />
-                        ))}
-                      </span>
-                    )}
-                    <span className={css.v2NodeRtt}>
-                      {node.rttMs !== undefined && nodeStatus !== "unavailable"
-                        ? t("connectDevices.relay.v2NodeRtt", { ms: Math.round(node.rttMs) })
-                        : "—"}
-                    </span>
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
-          <div className={css.v2NodesFooter} data-relay-v2-nodes-footer="">
-            <span className={css.meta}>{t("connectDevices.relay.v2NodesAutoNote")}</span>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={busy || probingNodes}
-              aria-busy={probingNodes}
-              data-relay-v2-retest=""
-              onClick={handleRetestNodes}
-            >
-              <RefreshCw
-                size={12}
-                strokeWidth={1.7}
-                className={probingNodes ? css.spin : undefined}
-                aria-hidden="true"
-              />
-              <span>{t("connectDevices.relay.v2NodesRetest")}</span>
-            </Button>
-          </div>
-        </div>
-      )}
-    </div>
-  ) : null;
+  const officialMultiNodeSection =
+    official && isV2 ? (
+      <OfficialRelayNodesPanel
+        relay={relay}
+        state={state}
+        current={current}
+        blocked={blocked}
+        busy={busy}
+        onRefresh={onRefresh}
+        onProbeNodes={onProbeNodes}
+        t={t}
+      />
+    ) : null;
 
   return (
     <div className={css.stackSm} data-relay-status={state.status} data-relay-protocol={protocol}>
@@ -535,14 +387,92 @@ export function RelayControl({
           </p>
         )}
         {blocked && <p className={css.notice}>{t("connectDevices.relay.closeFirst")}</p>}
-        {showOfficialV2OffSummary && (
-          <p className={css.notice}>{t("connectDevices.relay.v2Off")}</p>
-        )}
         {showStatusLine && (
           <p className={usable ? css.ready : css.notice} role="status">
-            {usable && <CheckCircle2 size={15} strokeWidth={1.7} />}
+            {usable && <UiIcon icon={CheckmarkCircle02Icon} size={15} />}
             <span>{message}</span>
           </p>
+        )}
+        {showSelfHostedUpgradeBar && (
+          <div className={css.v2SelfUpgradeNotice} data-self-relay-v2-upgrade-hint="">
+            <div className={css.v2SelfUpgradeCopy}>
+              <p className={`${css.meta} ${css.tabular}`}>
+                {selfHostedUpgradeHint !== null
+                  ? t("connectDevices.selfRelay.v2OutdatedHint", {
+                      current: selfHostedUpgradeHint.serverVersion,
+                      target: selfHostedUpgradeHint.targetVersion,
+                    })
+                  : selfUpdateState.phase === "updating"
+                    ? t("connectDevices.selfRelay.v2UpdatingRelay")
+                    : null}
+              </p>
+              {selfUpdateState.phase === "failed" && (
+                <p className={css.error} role="alert" data-self-relay-v2-update-error="">
+                  {selfUpdateState.message}
+                </p>
+              )}
+            </div>
+            <div className={css.actions}>
+              {canRemoteSelfUpdate && (
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  disabled={busy || selfUpdateState.phase === "updating"}
+                  aria-busy={selfUpdateState.phase === "updating"}
+                  data-self-relay-v2-upgrade-trigger=""
+                  onClick={handleTriggerSelfHostedUpdate}
+                >
+                  {selfUpdateState.phase === "updating" && (
+                    <UiIcon icon={RefreshIcon} size={13} className={css.spin} />
+                  )}
+                  <span>
+                    {t(
+                      selfUpdateState.phase === "updating"
+                        ? "connectDevices.selfRelay.v2UpdatingRelay"
+                        : "connectDevices.selfRelay.v2UpdateRelay",
+                    )}
+                  </span>
+                </Button>
+              )}
+              {(!canRemoteSelfUpdate || selfUpdateState.phase === "failed") && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={busy}
+                  data-self-relay-v2-upgrade-copy=""
+                  onClick={() => {
+                    void adapter.copyText(SELF_HOSTED_V2_UPGRADE_CMD).then(
+                      () => setUpgradeCmdCopied("copied"),
+                      () => setUpgradeCmdCopied("failed"),
+                    );
+                  }}
+                >
+                  <span
+                    key={upgradeCmdCopied === "copied" ? "check" : "copy"}
+                    className={css.copyIconPop}
+                    aria-hidden="true"
+                  >
+                    {upgradeCmdCopied === "copied" ? (
+                      <UiIcon icon={Tick02Icon} size={13} />
+                    ) : (
+                      <UiIcon icon={Copy01Icon} size={13} />
+                    )}
+                  </span>
+                  <span>
+                    {t(
+                      upgradeCmdCopied === "copied"
+                        ? "connectDevices.copied"
+                        : upgradeCmdCopied === "failed"
+                          ? "connectDevices.copyFailed"
+                          : "connectDevices.selfRelay.v2CopyUpgradeCmd",
+                    )}
+                  </span>
+                </Button>
+              )}
+            </div>
+          </div>
         )}
         {quotaUntil !== undefined && (
           <p className={css.meta}>
@@ -552,366 +482,395 @@ export function RelayControl({
         {paused && (
           <p className={css.meta}>{failure?.detail ?? t("connectDevices.relay.unreachable")}</p>
         )}
+        {isOfficialV2Off && (
+          <div className={css.v2OfficialOffBar} data-relay-v2-off-bar="">
+            <div className={css.v2OfficialOffCopy}>
+              <p className={css.v2OfficialOffTitle}>{t("connectDevices.relay.v2Off")}</p>
+              <p className={css.meta}>{t("connectDevices.relay.v2OffDetail")}</p>
+            </div>
+            <Button
+              type="button"
+              variant="primary"
+              className={`${css.inlineAction} ${css.v2OfficialEnableBtn}`}
+              disabled={busy || blocked}
+              aria-busy={busy}
+              data-relay-v2-enable=""
+              onClick={() =>
+                onChange(true, {
+                  kind: "official",
+                  protocol: "v2",
+                })
+              }
+            >
+              <UiIcon icon={ShutDownIcon} size={14} />
+              <span>
+                {t(busy ? "connectDevices.preparing" : "connectDevices.relay.enableOfficial")}
+              </span>
+            </Button>
+          </div>
+        )}
         {officialMultiNodeSection}
         {state.status === "off" ? (
-          <form
-            className={css.stackSm}
-            onSubmit={(event) => {
-              event.preventDefault();
-              if (isV2) {
-                if (official) {
+          isOfficialV2Off ? null : (
+            <form
+              className={css.stackSm}
+              onSubmit={(event) => {
+                event.preventDefault();
+                if (isV2) {
+                  if (official) {
+                    onChange(true, {
+                      kind: "official",
+                      protocol: "v2",
+                    });
+                    return;
+                  }
+                  const resolvedUrl = parsedV2?.relayUrl ?? trimmedV2Url;
+                  const resolvedKey = v2AccessKey.trim() || parsedV2?.accessKey;
+                  const resolvedPin = trimmedV2Pin || parsedV2?.pin;
                   onChange(true, {
-                    kind: "official",
+                    kind: "self-hosted",
                     protocol: "v2",
+                    relayUrl: resolvedUrl,
+                    ...(resolvedKey ? { accessKey: resolvedKey } : {}),
+                    ...(resolvedPin ? { pin: resolvedPin } : {}),
                   });
                   return;
                 }
-                const resolvedUrl = parsedV2?.relayUrl ?? trimmedV2Url;
-                const resolvedKey = v2AccessKey.trim() || parsedV2?.accessKey;
-                const resolvedPin = trimmedV2Pin || parsedV2?.pin;
                 onChange(true, {
-                  kind: "self-hosted",
-                  protocol: "v2",
-                  relayUrl: resolvedUrl,
-                  ...(resolvedKey ? { accessKey: resolvedKey } : {}),
-                  ...(resolvedPin ? { pin: resolvedPin } : {}),
+                  kind,
+                  protocol: "v1",
+                  ...(official && hostname === undefined ? { name, invite } : {}),
+                  ...(!official ? { name, ...(hostChanged ? { host } : {}) } : {}),
                 });
-                return;
-              }
-              onChange(true, {
-                kind,
-                protocol: "v1",
-                ...(official && hostname === undefined ? { name, invite } : {}),
-                ...(!official ? { name, ...(hostChanged ? { host } : {}) } : {}),
-              });
-            }}
-          >
-            {isV2 && !official && (
-              <div className={css.stack} data-self-relay-v2-setup="">
-                <div className={css.stackSm}>
-                  <div className={css.rowInline}>
-                    <span className={css.v2StepBadge} aria-hidden="true">
-                      1
-                    </span>
-                    <span className={css.itemName}>
-                      {t("connectDevices.selfRelay.v2Step1Title")}
-                    </span>
-                  </div>
-                  <div className={css.v2CmdBox}>
-                    <code className={css.v2CmdCode} data-self-relay-install-cmd="">
-                      {SELF_HOSTED_V2_INSTALL_CMD}
-                    </code>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      disabled={busy}
-                      onClick={() => {
-                        void adapter.copyText(SELF_HOSTED_V2_INSTALL_CMD).then(
-                          () => setInstallCmdCopied("copied"),
-                          () => setInstallCmdCopied("failed"),
-                        );
-                      }}
-                    >
-                      <span
-                        key={installCmdCopied === "copied" ? "check" : "copy"}
-                        className={css.copyIconPop}
-                        aria-hidden="true"
+              }}
+            >
+              {isV2 && !official && (
+                <div className={css.stack} data-self-relay-v2-setup="">
+                  <div className={css.stackSm}>
+                    <div className={css.rowInline}>
+                      <span className={css.v2StepBadge} aria-hidden="true">
+                        1
+                      </span>
+                      <span className={css.itemName}>
+                        {t("connectDevices.selfRelay.v2Step1Title")}
+                      </span>
+                    </div>
+                    <div className={css.v2CmdBox}>
+                      <code className={css.v2CmdCode} data-self-relay-install-cmd="">
+                        {SELF_HOSTED_V2_INSTALL_CMD}
+                      </code>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={busy}
+                        onClick={() => {
+                          void adapter.copyText(SELF_HOSTED_V2_INSTALL_CMD).then(
+                            () => setInstallCmdCopied("copied"),
+                            () => setInstallCmdCopied("failed"),
+                          );
+                        }}
                       >
-                        {installCmdCopied === "copied" ? (
-                          <Check size={13} strokeWidth={1.7} />
-                        ) : (
-                          <Copy size={13} strokeWidth={1.7} />
-                        )}
-                      </span>
-                      <span>
-                        {t(
-                          installCmdCopied === "copied"
-                            ? "connectDevices.copied"
-                            : installCmdCopied === "failed"
-                              ? "connectDevices.copyFailed"
-                              : "connectDevices.selfRelay.v2CopyCmd",
-                        )}
-                      </span>
-                    </Button>
+                        <span
+                          key={installCmdCopied === "copied" ? "check" : "copy"}
+                          className={css.copyIconPop}
+                          aria-hidden="true"
+                        >
+                          {installCmdCopied === "copied" ? (
+                            <UiIcon icon={Tick02Icon} size={13} />
+                          ) : (
+                            <UiIcon icon={Copy01Icon} size={13} />
+                          )}
+                        </span>
+                        <span>
+                          {t(
+                            installCmdCopied === "copied"
+                              ? "connectDevices.copied"
+                              : installCmdCopied === "failed"
+                                ? "connectDevices.copyFailed"
+                                : "connectDevices.selfRelay.v2CopyCmd",
+                          )}
+                        </span>
+                      </Button>
+                    </div>
+                    <p className={css.meta}>
+                      {t("connectDevices.selfRelay.v2Step1Hint")}{" "}
+                      <a
+                        className={css.link}
+                        href={SELF_HOSTED_DOCS_URL}
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        {t("connectDevices.selfRelay.docs")}
+                      </a>
+                    </p>
                   </div>
-                  <p className={css.meta}>
-                    {t("connectDevices.selfRelay.v2Step1Hint")}{" "}
-                    <a
-                      className={css.link}
-                      href={SELF_HOSTED_DOCS_URL}
-                      target="_blank"
-                      rel="noreferrer"
-                    >
-                      {t("connectDevices.selfRelay.docs")}
-                    </a>
-                  </p>
-                </div>
 
+                  <div className={css.stackSm}>
+                    <label className={css.rowInline} htmlFor={v2UrlInputId}>
+                      <span className={css.v2StepBadge} aria-hidden="true">
+                        2
+                      </span>
+                      <span className={css.itemName}>
+                        {t("connectDevices.selfRelay.v2Step2Title")}
+                      </span>
+                    </label>
+                    <div className={css.actions}>
+                      <input
+                        id={v2UrlInputId}
+                        className={`${settingsControlStyles.input} ${css.addressInput}`}
+                        value={v2UrlInput}
+                        placeholder="https://...#accessKey=chrv2_..."
+                        onChange={(event) => handleV2UrlChange(event.target.value)}
+                        aria-invalid={invalidV2Url}
+                        aria-describedby={invalidV2Url ? v2UrlHint : undefined}
+                        autoCapitalize="none"
+                        spellCheck={false}
+                        disabled={busy || blocked}
+                      />
+                      <Button
+                        type="submit"
+                        variant="tinted"
+                        className={settingsControlStyles.tintedAction}
+                        disabled={busy || blocked || !validV2Url || invalidV2Pin}
+                        aria-busy={busy}
+                      >
+                        {t(
+                          busy
+                            ? "connectDevices.preparing"
+                            : official
+                              ? "connectDevices.relay.enableOfficial"
+                              : "connectDevices.relay.enable",
+                        )}
+                      </Button>
+                    </div>
+                    {v2ParsedFromLink && !invalidV2Url && (
+                      <p className={css.ready}>
+                        <UiIcon icon={CheckmarkCircle02Icon} size={15} />
+                        <span>{t("connectDevices.selfRelay.v2LinkParsed")}</span>
+                      </p>
+                    )}
+                    {invalidV2Url && (
+                      <p id={v2UrlHint} className={css.error} role="alert">
+                        {t("connectDevices.selfRelay.v2InvalidUrl")}
+                      </p>
+                    )}
+                    <div className={css.stackSm} data-self-relay-manual-toggle="">
+                      <DisclosureRow
+                        icon={<UiIcon icon={Key01Icon} size={13} />}
+                        title={t("connectDevices.selfRelay.v2ManualKeyToggle")}
+                        open={v2ManualExpanded}
+                        expandable
+                        expandOnRowClick
+                        onToggle={() => setV2ManualOpen((open) => !open)}
+                        rowClassName={css.compactDisclosureRow}
+                        titleClassName={css.compactDisclosureTitle}
+                      >
+                        <div className={css.v2ManualFields}>
+                          <label className={`${css.routeText} ${css.notice}`}>
+                            {t("connectDevices.selfRelay.v2AccessKey")}
+                            <input
+                              type="password"
+                              className={settingsControlStyles.input}
+                              value={v2AccessKey}
+                              placeholder={t(
+                                relay.v2AccessKeyConfigured
+                                  ? "connectDevices.selfRelay.v2AccessKeySaved"
+                                  : "connectDevices.selfRelay.v2AccessKeyPlaceholder",
+                              )}
+                              onChange={(event) => setV2AccessKey(event.target.value)}
+                              autoComplete="off"
+                              autoCapitalize="none"
+                              spellCheck={false}
+                              disabled={busy || blocked}
+                            />
+                          </label>
+                          {showV2PinField && (
+                            <>
+                              <label className={`${css.routeText} ${css.notice}`}>
+                                {t("connectDevices.selfRelay.v2Pin")}
+                                <input
+                                  className={settingsControlStyles.input}
+                                  value={v2Pin}
+                                  placeholder="base64url SPKI SHA-256 (43 chars)"
+                                  onChange={(event) => setV2Pin(event.target.value)}
+                                  aria-invalid={invalidV2Pin}
+                                  aria-describedby={v2PinHint}
+                                  autoCapitalize="none"
+                                  spellCheck={false}
+                                  disabled={busy || blocked}
+                                />
+                              </label>
+                              <p
+                                id={v2PinHint}
+                                className={invalidV2Pin ? css.error : css.meta}
+                                role={invalidV2Pin ? "alert" : undefined}
+                              >
+                                {t(
+                                  invalidV2Pin
+                                    ? "connectDevices.selfRelay.v2InvalidPin"
+                                    : "connectDevices.selfRelay.v2PinHint",
+                                )}
+                              </p>
+                            </>
+                          )}
+                        </div>
+                      </DisclosureRow>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {!isV2 && !official && (
                 <div className={css.stackSm}>
-                  <label className={css.rowInline} htmlFor={v2UrlInputId}>
-                    <span className={css.v2StepBadge} aria-hidden="true">
-                      2
-                    </span>
-                    <span className={css.itemName}>
-                      {t("connectDevices.selfRelay.v2Step2Title")}
-                    </span>
-                  </label>
-                  <div className={css.actions}>
+                  <label className={`${css.routeText} ${css.notice}`}>
+                    {t("connectDevices.selfRelay.host")}
                     <input
-                      id={v2UrlInputId}
-                      className={`${settingsControlStyles.input} ${css.addressInput}`}
-                      value={v2UrlInput}
-                      placeholder="https://...#accessKey=chrv2_..."
-                      onChange={(event) => handleV2UrlChange(event.target.value)}
-                      aria-invalid={invalidV2Url}
-                      aria-describedby={invalidV2Url ? v2UrlHint : undefined}
+                      className={settingsControlStyles.input}
+                      value={domain}
+                      placeholder="example.com"
+                      onChange={(event) => setDomain(event.target.value.toLowerCase())}
+                      aria-invalid={invalidHost}
+                      aria-describedby={hostHint}
                       autoCapitalize="none"
                       spellCheck={false}
                       disabled={busy || blocked}
                     />
-                    <Button
-                      type="submit"
-                      variant="tinted"
-                      className={settingsControlStyles.tintedAction}
-                      disabled={busy || blocked || !validV2Url || invalidV2Pin}
-                      aria-busy={busy}
-                    >
-                      {t(
-                        busy
-                          ? "connectDevices.preparing"
-                          : official
-                            ? "connectDevices.relay.enableOfficial"
-                            : "connectDevices.relay.enable",
-                      )}
-                    </Button>
-                  </div>
-                  {v2ParsedFromLink && !invalidV2Url && (
-                    <p className={css.ready}>
-                      <CheckCircle2 size={15} strokeWidth={1.7} />
-                      <span>{t("connectDevices.selfRelay.v2LinkParsed")}</span>
-                    </p>
-                  )}
-                  {invalidV2Url && (
-                    <p id={v2UrlHint} className={css.error} role="alert">
-                      {t("connectDevices.selfRelay.v2InvalidUrl")}
-                    </p>
-                  )}
-                  <div className={css.stackSm} data-self-relay-manual-toggle="">
-                    <DisclosureRow
-                      icon={<KeyRound size={13} strokeWidth={1.7} />}
-                      title={t("connectDevices.selfRelay.v2ManualKeyToggle")}
-                      open={v2ManualExpanded}
-                      expandable
-                      expandOnRowClick
-                      onToggle={() => setV2ManualOpen((open) => !open)}
-                      rowClassName={css.compactDisclosureRow}
-                      titleClassName={css.compactDisclosureTitle}
-                    >
-                      <div className={css.v2ManualFields}>
-                        <label className={`${css.routeText} ${css.notice}`}>
-                          {t("connectDevices.selfRelay.v2AccessKey")}
-                          <input
-                            type="password"
-                            className={settingsControlStyles.input}
-                            value={v2AccessKey}
-                            placeholder={t(
-                              relay.v2AccessKeyConfigured
-                                ? "connectDevices.selfRelay.v2AccessKeySaved"
-                                : "connectDevices.selfRelay.v2AccessKeyPlaceholder",
-                            )}
-                            onChange={(event) => setV2AccessKey(event.target.value)}
-                            autoComplete="off"
-                            autoCapitalize="none"
-                            spellCheck={false}
-                            disabled={busy || blocked}
-                          />
-                        </label>
-                        {showV2PinField && (
-                          <>
-                            <label className={`${css.routeText} ${css.notice}`}>
-                              {t("connectDevices.selfRelay.v2Pin")}
-                              <input
-                                className={settingsControlStyles.input}
-                                value={v2Pin}
-                                placeholder="base64url SPKI SHA-256 (43 chars)"
-                                onChange={(event) => setV2Pin(event.target.value)}
-                                aria-invalid={invalidV2Pin}
-                                aria-describedby={v2PinHint}
-                                autoCapitalize="none"
-                                spellCheck={false}
-                                disabled={busy || blocked}
-                              />
-                            </label>
-                            <p
-                              id={v2PinHint}
-                              className={invalidV2Pin ? css.error : css.meta}
-                              role={invalidV2Pin ? "alert" : undefined}
-                            >
-                              {t(
-                                invalidV2Pin
-                                  ? "connectDevices.selfRelay.v2InvalidPin"
-                                  : "connectDevices.selfRelay.v2PinHint",
-                              )}
-                            </p>
-                          </>
-                        )}
-                      </div>
-                    </DisclosureRow>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {!isV2 && !official && (
-              <div className={css.stackSm}>
-                <label className={`${css.routeText} ${css.notice}`}>
-                  {t("connectDevices.selfRelay.host")}
-                  <input
-                    className={settingsControlStyles.input}
-                    value={domain}
-                    placeholder="example.com"
-                    onChange={(event) => setDomain(event.target.value.toLowerCase())}
-                    aria-invalid={invalidHost}
-                    aria-describedby={hostHint}
-                    autoCapitalize="none"
-                    spellCheck={false}
-                    disabled={busy || blocked}
-                  />
-                </label>
-                <p
-                  id={hostHint}
-                  className={invalidHost ? css.error : css.meta}
-                  role={invalidHost ? "alert" : undefined}
-                >
-                  {t(
-                    invalidHost
-                      ? "connectDevices.selfRelay.invalidHost"
-                      : "connectDevices.selfRelay.hostHint",
-                  )}
-                </p>
-                <label className={`${css.routeText} ${css.notice}`}>
-                  {t("connectDevices.selfRelay.name")}
-                  <input
-                    className={settingsControlStyles.input}
-                    value={name}
-                    placeholder="mycomputer"
-                    onChange={(event) => setName(event.target.value.toLowerCase())}
-                    aria-invalid={invalidName}
-                    aria-describedby={nameHint}
-                    autoCapitalize="none"
-                    spellCheck={false}
-                    disabled={busy || blocked}
-                  />
-                </label>
-                <p
-                  id={nameHint}
-                  className={invalidName ? css.error : css.meta}
-                  role={invalidName ? "alert" : undefined}
-                >
-                  {t(
-                    invalidName
-                      ? "connectDevices.selfRelay.invalidName"
-                      : "connectDevices.selfRelay.nameHint",
-                  )}
-                </p>
-                <div className={css.relayPreview}>
-                  <p className={css.notice}>{t("connectDevices.selfRelay.previewTitle")}</p>
-                  <div className={css.relayPreviewAddress}>
-                    <span>https://</span>
-                    <span>
-                      <strong>{name || t("connectDevices.selfRelay.previewAutoName")}</strong>
-                      <small>{t("connectDevices.selfRelay.name")}</small>
-                    </span>
-                    <span aria-hidden="true">.</span>
-                    <span>
-                      <strong>{domain || "example.com"}</strong>
-                      <small>{t("connectDevices.selfRelay.host")}</small>
-                    </span>
-                  </div>
-                </div>
-                {host && (
-                  <p className={css.meta}>{t("connectDevices.selfRelay.address", { host })}</p>
-                )}
-              </div>
-            )}
-
-            {!isV2 && official && hostname === undefined && (
-              <div className={css.stackSm}>
-                {showInvite && (
-                  <p className={css.meta}>
-                    {t("connectDevices.relay.beta")}{" "}
-                    <a
-                      className={css.link}
-                      href="https://github.com/BytePioneer-AI/codex-host#join-the-community"
-                      target="_blank"
-                      rel="noreferrer"
-                    >
-                      {t("connectDevices.relay.betaLink")}
-                    </a>
+                  </label>
+                  <p
+                    id={hostHint}
+                    className={invalidHost ? css.error : css.meta}
+                    role={invalidHost ? "alert" : undefined}
+                  >
+                    {t(
+                      invalidHost
+                        ? "connectDevices.selfRelay.invalidHost"
+                        : "connectDevices.selfRelay.hostHint",
+                    )}
                   </p>
-                )}
-                <label className={`${css.routeText} ${css.notice}`}>
-                  {t("connectDevices.relay.name")}
-                  <input
-                    className={settingsControlStyles.input}
-                    value={name}
-                    onChange={(event) => setName(event.target.value)}
-                    pattern="[a-z0-9]{4,20}"
-                    aria-invalid={invalidName}
-                    aria-describedby={nameHint}
-                    autoCapitalize="none"
-                    spellCheck={false}
-                    disabled={busy}
-                  />
-                </label>
-                <p id={nameHint} className={css.meta}>
-                  {t("connectDevices.relay.nameHint")}
-                </p>
-                {showInvite && (
                   <label className={`${css.routeText} ${css.notice}`}>
-                    {t("connectDevices.relay.inviteLabel")}
+                    {t("connectDevices.selfRelay.name")}
                     <input
                       className={settingsControlStyles.input}
-                      value={invite}
-                      onChange={(event) => setInvite(event.target.value)}
+                      value={name}
+                      placeholder="mycomputer"
+                      onChange={(event) => setName(event.target.value.toLowerCase())}
+                      aria-invalid={invalidName}
+                      aria-describedby={nameHint}
+                      autoCapitalize="none"
+                      spellCheck={false}
+                      disabled={busy || blocked}
+                    />
+                  </label>
+                  <p
+                    id={nameHint}
+                    className={invalidName ? css.error : css.meta}
+                    role={invalidName ? "alert" : undefined}
+                  >
+                    {t(
+                      invalidName
+                        ? "connectDevices.selfRelay.invalidName"
+                        : "connectDevices.selfRelay.nameHint",
+                    )}
+                  </p>
+                  <div className={css.relayPreview}>
+                    <p className={css.notice}>{t("connectDevices.selfRelay.previewTitle")}</p>
+                    <div className={css.relayPreviewAddress}>
+                      <span>https://</span>
+                      <span>
+                        <strong>{name || t("connectDevices.selfRelay.previewAutoName")}</strong>
+                        <small>{t("connectDevices.selfRelay.name")}</small>
+                      </span>
+                      <span aria-hidden="true">.</span>
+                      <span>
+                        <strong>{domain || "example.com"}</strong>
+                        <small>{t("connectDevices.selfRelay.host")}</small>
+                      </span>
+                    </div>
+                  </div>
+                  {host && (
+                    <p className={css.meta}>{t("connectDevices.selfRelay.address", { host })}</p>
+                  )}
+                </div>
+              )}
+
+              {!isV2 && official && hostname === undefined && (
+                <div className={css.stackSm}>
+                  {showInvite && (
+                    <p className={css.meta}>
+                      {t("connectDevices.relay.beta")}{" "}
+                      <a
+                        className={css.link}
+                        href="https://github.com/BytePioneer-AI/codex-host#join-the-community"
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        {t("connectDevices.relay.betaLink")}
+                      </a>
+                    </p>
+                  )}
+                  <label className={`${css.routeText} ${css.notice}`}>
+                    {t("connectDevices.relay.name")}
+                    <input
+                      className={settingsControlStyles.input}
+                      value={name}
+                      onChange={(event) => setName(event.target.value)}
+                      pattern="[a-z0-9]{4,20}"
+                      aria-invalid={invalidName}
+                      aria-describedby={nameHint}
                       autoCapitalize="none"
                       spellCheck={false}
                       disabled={busy}
                     />
                   </label>
-                )}
-              </div>
-            )}
-
-            {!(isV2 && !official) && (
-              <div className={css.actions}>
-                <Button
-                  type="submit"
-                  variant="tinted"
-                  className={settingsControlStyles.tintedAction}
-                  disabled={
-                    busy ||
-                    blocked ||
-                    (isV2
-                      ? false
-                      : official
-                        ? hostname === undefined && invalidName
-                        : host === "" || invalidHost || invalidName)
-                  }
-                  aria-busy={busy}
-                >
-                  {t(
-                    busy
-                      ? "connectDevices.preparing"
-                      : official
-                        ? "connectDevices.relay.enableOfficial"
-                        : "connectDevices.relay.enable",
+                  <p id={nameHint} className={css.meta}>
+                    {t("connectDevices.relay.nameHint")}
+                  </p>
+                  {showInvite && (
+                    <label className={`${css.routeText} ${css.notice}`}>
+                      {t("connectDevices.relay.inviteLabel")}
+                      <input
+                        className={settingsControlStyles.input}
+                        value={invite}
+                        onChange={(event) => setInvite(event.target.value)}
+                        autoCapitalize="none"
+                        spellCheck={false}
+                        disabled={busy}
+                      />
+                    </label>
                   )}
-                </Button>
-              </div>
-            )}
-          </form>
+                </div>
+              )}
+
+              {!(isV2 && !official) && (
+                <div className={css.actions}>
+                  <Button
+                    type="submit"
+                    variant="tinted"
+                    className={settingsControlStyles.tintedAction}
+                    disabled={
+                      busy ||
+                      blocked ||
+                      (isV2
+                        ? false
+                        : official
+                          ? hostname === undefined && invalidName
+                          : host === "" || invalidHost || invalidName)
+                    }
+                    aria-busy={busy}
+                  >
+                    {t(
+                      busy
+                        ? "connectDevices.preparing"
+                        : official
+                          ? "connectDevices.relay.enableOfficial"
+                          : "connectDevices.relay.enable",
+                    )}
+                  </Button>
+                </div>
+              )}
+            </form>
+          )
         ) : (
           <>
             {children}
@@ -923,7 +882,7 @@ export function RelayControl({
                   disabled={busy}
                   onClick={() => onChange(false, { kind })}
                 >
-                  <Power size={13} strokeWidth={1.7} aria-hidden="true" />
+                  <UiIcon icon={ShutDownIcon} size={13} />
                   <span>{t("connectDevices.relay.disable")}</span>
                 </button>
               </div>
@@ -954,12 +913,7 @@ export function RelayControl({
               onOpenV2Migration !== undefined && (
                 <div className={css.subpanel} data-relay-v2-upgrade-card="">
                   <div className={css.v2UpgradeHeader}>
-                    <Zap
-                      size={15}
-                      strokeWidth={1.7}
-                      className={css.v2UpgradeIcon}
-                      aria-hidden="true"
-                    />
+                    <UiIcon icon={FlashIcon} size={15} className={css.v2UpgradeIcon} />
                     <span>{t("connectDevices.relay.v2Upgrade.title")}</span>
                   </div>
                   <p className={css.notice}>{t("connectDevices.relay.v2Upgrade.description")}</p>
@@ -969,7 +923,7 @@ export function RelayControl({
                   <div className={css.actions}>
                     <Button variant="outline" size="sm" disabled={busy} onClick={onOpenV2Migration}>
                       <span>{t("connectDevices.relay.v2Upgrade.cta")}</span>
-                      <ExternalLink size={13} strokeWidth={1.7} />
+                      <UiIcon icon={LinkSquare02Icon} size={13} />
                     </Button>
                   </div>
                 </div>

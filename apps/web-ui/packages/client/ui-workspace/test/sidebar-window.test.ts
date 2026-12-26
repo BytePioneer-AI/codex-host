@@ -2,8 +2,11 @@ import assert from "node:assert/strict";
 import { it } from "node:test";
 import {
   collectHiddenGroupMemberIds,
+  collectHiddenMetadataSessionIds,
+  collectHiddenSidebarSessionIds,
   filterVisibleSidebarSessions,
   GROUP_INITIAL_ROWS,
+  needsWorkspaceHistoryFill,
   recentExpandCrossesWatermark,
   recentPaginatedCatalogWatermark,
   recentSidebarWindow,
@@ -68,6 +71,46 @@ it("extends a presentation window by ten without mutating the catalog order", ()
   assert.deepEqual(source, before);
   assert.equal(sidebarWindow(source, 50).hiddenCount, 0);
   assert.deepEqual(sidebarWindow([], 5), { rows: [], hiddenCount: 0, ordinaryCount: 0 });
+});
+
+it("does not request workspace auto-fill when active conversations keep 5 loaded rows full", () => {
+  const five = rows().slice(0, GROUP_INITIAL_ROWS);
+  assert.equal(needsWorkspaceHistoryFill(five), false);
+
+  // Sending a message turns a loaded conversation running (dropping sidebarWindow's
+  // ordinaryCount from 5 to 4), which must not trigger automatic workspace paging.
+  five[0]!.running = true;
+  assert.equal(sidebarWindow(five, GROUP_INITIAL_ROWS).ordinaryCount, GROUP_INITIAL_ROWS - 1);
+  assert.equal(needsWorkspaceHistoryFill(five), false);
+
+  five[1]!.runningSubagentCount = 1;
+  assert.equal(needsWorkspaceHistoryFill(five), false);
+
+  const withPending = [
+    ...five.slice(0, GROUP_INITIAL_ROWS - 1),
+    { ...five[GROUP_INITIAL_ROWS - 1]!, pendingInteraction: "approval" },
+  ];
+  assert.equal(sidebarWindow(withPending, GROUP_INITIAL_ROWS).ordinaryCount, 2);
+  assert.equal(needsWorkspaceHistoryFill(withPending), false);
+
+  const fourPlusBlank = [
+    ...rows().slice(0, GROUP_INITIAL_ROWS - 1),
+    { blank: true, pinned: false },
+  ];
+  assert.equal(needsWorkspaceHistoryFill(fourPlusBlank), true);
+
+  const fourPlusPinned = [
+    ...rows().slice(0, GROUP_INITIAL_ROWS - 1),
+    { blank: false, pinned: true },
+  ];
+  assert.equal(needsWorkspaceHistoryFill(fourPlusPinned), true);
+  assert.equal(
+    needsWorkspaceHistoryFill(fourPlusPinned, GROUP_INITIAL_ROWS, { keepPinned: false }),
+    false,
+  );
+
+  assert.equal(needsWorkspaceHistoryFill([]), true);
+  assert.equal(needsWorkspaceHistoryFill([], 0), false);
 });
 
 const workspaces = () => ["a", "b", "c", "d", "e", "f", "g"].map((key) => ({ key }));
@@ -629,4 +672,53 @@ it("counts idle group chats toward the Recents watermark but skips rooms with an
   ]) {
     assert.equal(crosses({}, activity, 940), true);
   }
+});
+
+it("hides sessions marked showInSidebar: false from Recents and unified sidebar sets while keeping pinned rows", () => {
+  const hiddenMeta = collectHiddenMetadataSessionIds({
+    "sched-1": { projectionValues: { sessionListMetadata: { showInSidebar: false } } },
+    "sched-pinned": { projectionValues: { sessionListMetadata: { showInSidebar: false } } },
+    "normal-1": { projectionValues: { sessionListMetadata: { showInSidebar: true } } },
+  });
+  assert.deepEqual([...hiddenMeta].sort(), ["sched-1", "sched-pinned"]);
+
+  const unified = collectHiddenSidebarSessionIds(
+    [{ memberThreadIds: ["g-1"], hiddenMemberThreadIds: ["g-1"] }],
+    {
+      "sched-1": { projectionValues: { sessionListMetadata: { showInSidebar: false } } },
+    },
+  );
+  assert.deepEqual([...unified].sort(), ["g-1", "sched-1"]);
+
+  const sessions = [
+    {
+      id: "normal-1",
+      blank: false,
+      pinned: false,
+      running: false,
+      runningSubagentCount: 0,
+      updatedAt: 300,
+    },
+    {
+      id: "sched-1",
+      blank: false,
+      pinned: false,
+      running: false,
+      runningSubagentCount: 0,
+      updatedAt: 200,
+    },
+    {
+      id: "sched-pinned",
+      blank: false,
+      pinned: true,
+      running: false,
+      runningSubagentCount: 0,
+      updatedAt: 100,
+    },
+  ];
+  const recent = recentSidebarWindow(sessions, [], 10, undefined, undefined, hiddenMeta);
+  assert.deepEqual(
+    recent.entries.map((entry) => (entry.kind === "session" ? entry.node.id : entry.room.roomId)),
+    ["normal-1", "sched-pinned"],
+  );
 });

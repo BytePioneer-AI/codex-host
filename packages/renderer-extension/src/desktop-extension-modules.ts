@@ -95,6 +95,10 @@ export function createDesktopExtensionModules() {
       return Object.fromEntries(Array.from(modules, ([id, module]) => [id, module.status()]));
     },
     get,
+    hasWidget() {
+      for (const { entry } of modules.values()) if (entry.kind === "widget") return true;
+      return false;
+    },
     subscribe,
     async waitFor(
       identity: ModuleIdentity,

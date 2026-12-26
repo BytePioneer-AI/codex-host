@@ -4,6 +4,7 @@ import type { WorkspaceId, WorkspaceView } from "@deepseek-ai/dsh-api-workspace-
 import type { RemotePeerListDirsResult } from "@codexhost/shared-contracts";
 import type { RemotePeerSummaryWithSsh } from "../src/client/ssh-peer-contracts.ts";
 import {
+  createLocalMultiRootWorkspace,
   createLocalWorkspaceWithTitle,
   extractErrorMessage,
   folderBasename,
@@ -227,6 +228,28 @@ describe("local custom title creation and conflict detection", () => {
     expect(hasLocalWorkspaceNameConflict(workspaces, "Core", "/work/core")).toBe(false);
     expect(hasLocalWorkspaceNameConflict(workspaces, "RemoteApp", "/work/other")).toBe(false);
     expect(hasLocalWorkspaceNameConflict(workspaces, "   ", "/work/other")).toBe(false);
+  });
+
+  it("merges a new multi-root workspace through the same client model before navigation", async () => {
+    const workspace = makeWorkspace({ id: "many", title: "Pair", path: "/work/a" });
+    const outcome = await createLocalMultiRootWorkspace(
+      {
+        create: async (input) => {
+          expect(input).toEqual({
+            path: "/work/a",
+            rootPaths: ["/work/a", "/work/b"],
+            title: "Pair",
+          });
+          return workspace;
+        },
+        rename: async () => {
+          throw Error("unexpected rename");
+        },
+      },
+      ["/work/a", "/work/b"],
+      "Pair",
+    );
+    expect(outcome.workspace).toBe(workspace);
   });
 
   it("calls workspace/create with only { path } and skips rename when custom title is blank or unchanged", async () => {

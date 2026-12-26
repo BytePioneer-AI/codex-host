@@ -178,24 +178,9 @@
   outline-offset: -1px;
 }
 
-.spinner {
-  display: inline-flex;
-  animation: spin 0.85s linear infinite;
-}
-
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
   .chip,
   .reconnectBtn {
     transition: none;
-  }
-
-  .spinner {
-    animation: none;
   }
 }

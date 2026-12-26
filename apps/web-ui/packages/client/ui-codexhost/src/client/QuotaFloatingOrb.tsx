@@ -9,13 +9,15 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import { createPortal } from "react-dom";
+import type { ObservableSnapshot } from "@deepseek-ai/dsh-client-store";
 import type { ConnectionHandle } from "@deepseek-ai/dsh-client-connection/client";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
-import { EyeOff } from "lucide-react";
+import { ViewOffIcon } from "@hugeicons/core-free-icons";
 import {
   useBackDismiss,
   useDismissOnOutsidePointer,
   usePresenceExit,
+  UiIcon,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { HarnessAccountInspectResult } from "@codexhost/shared-contracts";
 import { opsStripApi } from "./api.ts";
@@ -52,6 +54,7 @@ import {
   type OpsAccountQuota,
   type OpsQuotaPeriodLabels,
 } from "./ops-strip-model.ts";
+import { shouldAvoidRightSidebarEdge } from "./quota-orb-visibility.ts";
 import { QuotaOrbPopover } from "./QuotaOrbPopover.tsx";
 import { settingsOpenStore } from "./settings-open-store.ts";
 import { QuotaOrbButton } from "./QuotaOrbButton.tsx";
@@ -62,7 +65,14 @@ export interface QuotaFloatingOrbFace {
   openSection: (id: string) => void;
   /** Subscribe to Host notifications that a Harness Account cache was refreshed. */
   subscribeHarnessAccountsChanged: (listener: () => void) => () => void;
+  /** Reactive expansion state of the right Sidebar, used for right-edge avoidance. */
+  rightSidebarExpanded?: ObservableSnapshot<boolean>;
 }
+
+const NOOP_SIDEBAR_EXPANDED: ObservableSnapshot<boolean> = {
+  getSnapshot: () => false,
+  subscribe: () => () => undefined,
+};
 
 type QuotaFloatingOrbProps = PropsLocale<"codexhostImport"> & QuotaFloatingOrbFace;
 
@@ -282,10 +292,17 @@ export function QuotaFloatingOrb({
   connection,
   openSection,
   subscribeHarnessAccountsChanged,
+  rightSidebarExpanded,
   t,
 }: QuotaFloatingOrbProps) {
   const connected =
     useSyncExternalStore(connection.state.subscribe, connection.state.getSnapshot) === "connected";
+  const sidebarExpandedSource = rightSidebarExpanded ?? NOOP_SIDEBAR_EXPANDED;
+  const isRightSidebarExpanded = useSyncExternalStore(
+    sidebarExpandedSource.subscribe,
+    sidebarExpandedSource.getSnapshot,
+    sidebarExpandedSource.getSnapshot,
+  );
   const settingsOpen = useSyncExternalStore(
     settingsOpenStore.subscribe,
     settingsOpenStore.getSnapshot,
@@ -645,6 +662,11 @@ export function QuotaFloatingOrb({
         : anchor.edge !== null
           ? "tucked"
           : "floating";
+  const avoidRightSidebar = shouldAvoidRightSidebarEdge({
+    rightSidebarExpanded: isRightSidebarExpanded,
+    edge: anchor.edge,
+    dockMode,
+  });
   // Keep data readouts (floating & expanded) strictly vertical; only top/bottom tucked or
   // compact icon rails lay horizontally along the top/bottom edge.
   const isHorizontal =
@@ -955,6 +977,7 @@ export function QuotaFloatingOrb({
           data-state={isRevealed ? "revealed" : "tucked"}
           data-mode={dockMode}
           data-edge={anchor.edge ?? "none"}
+          data-sidebar-avoid={avoidRightSidebar ? "true" : undefined}
           data-align-x={anchor.alignX}
           data-orientation={isHorizontal ? "horizontal" : "vertical"}
           data-count={allHidden ? 1 : displayedOrbs.length}
@@ -999,12 +1022,7 @@ export function QuotaFloatingOrb({
                     <svg className={css.manageOrbRing} viewBox="0 0 28 28" aria-hidden="true">
                       <circle cx="14" cy="14" r="12.8" />
                     </svg>
-                    <EyeOff
-                      size={14}
-                      strokeWidth={1.7}
-                      className={css.manageOrbIcon}
-                      aria-hidden="true"
-                    />
+                    <UiIcon icon={ViewOffIcon} size={14} className={css.manageOrbIcon} />
                   </span>
                 </button>
               ) : null}

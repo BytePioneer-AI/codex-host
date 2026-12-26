@@ -32,6 +32,7 @@ export const harnessBrokerMethodSchema = z.enum([
   "session.readSnapshot",
   "session.readCapabilities",
   "session.readBackgroundWork",
+  "session.stopBackgroundWork",
   "session.readAccountCredits",
   "session.refreshUsage",
   "session.execute",
@@ -41,6 +42,15 @@ export const harnessBrokerMethodSchema = z.enum([
   "session.close",
 ]);
 export type HarnessBrokerMethod = z.infer<typeof harnessBrokerMethodSchema>;
+
+/** Keep account reads ordered with each other without making Sessions wait for quota I/O. */
+export function isAccountRead(method: HarnessBrokerMethod): boolean {
+  return (
+    method === "adapter.inspectAccount" ||
+    method === "adapter.inspectAccounts" ||
+    method === "adapter.credits"
+  );
+}
 
 export const harnessBrokerHelloSchema = z
   .object({
@@ -58,6 +68,7 @@ export const harnessBrokerHelloValueSchema = z.object({
   ready: z.literal(true),
   supportsRestoreSelection: z.boolean().optional(),
   supportsAdditionalDirectories: z.boolean().optional(),
+  supportsCreatePrewarm: z.boolean().optional(),
 });
 export type HarnessBrokerHelloValue = z.infer<typeof harnessBrokerHelloValueSchema>;
 

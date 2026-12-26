@@ -196,7 +196,7 @@
   background: transparent;
 }
 
-:global([data-platform="darwin"]:not([data-tauri-shell]))
+:global([data-platform="darwin"]:not([data-codexhost-shell]):not([data-tauri-shell]))
   :global(body:not([data-codexhost-wallpaper]))
   .frame {
   background:
@@ -214,7 +214,7 @@
     );
 }
 
-:global([data-platform="darwin"]:not([data-tauri-shell]))
+:global([data-platform="darwin"]:not([data-codexhost-shell]):not([data-tauri-shell]))
   :global(body[data-ds-dark-theme]:not([data-codexhost-wallpaper]))
   .frame {
   background:
@@ -228,7 +228,7 @@
     color-mix(in srgb, var(--dsw-specific-sidebar-fill) 50%, transparent);
 }
 
-:global([data-platform="darwin"]:not([data-tauri-shell]))
+:global([data-platform="darwin"]:not([data-codexhost-shell]):not([data-tauri-shell]))
   :global(body:not([data-codexhost-wallpaper]))
   .sidebarCol {
   background: transparent;
@@ -269,7 +269,10 @@
   }
 }
 
-:global(html:is(:not([data-platform="darwin"]), [data-tauri-shell]) body[data-codexhost-wallpaper])
+:global(
+    html:is(:not([data-platform="darwin"]), [data-codexhost-shell], [data-tauri-shell])
+      body[data-codexhost-wallpaper]
+  )
   .sidebarCol {
   position: relative;
   isolation: isolate;
@@ -277,7 +280,10 @@
 }
 
 /* Keep the blur off the column so fixed Windows caption controls stay viewport-relative. */
-:global(html:is(:not([data-platform="darwin"]), [data-tauri-shell]) body[data-codexhost-wallpaper])
+:global(
+    html:is(:not([data-platform="darwin"]), [data-codexhost-shell], [data-tauri-shell])
+      body[data-codexhost-wallpaper]
+  )
   .sidebarCol::before {
   content: "";
   position: absolute;
@@ -290,7 +296,7 @@
 }
 
 :global(
-    html:is(:not([data-platform="darwin"]), [data-tauri-shell])
+    html:is(:not([data-platform="darwin"]), [data-codexhost-shell], [data-tauri-shell])
       body[data-ds-dark-theme][data-codexhost-wallpaper]
   )
   .sidebarCol::before {
@@ -299,7 +305,8 @@
 
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
   :global(
-      html:is(:not([data-platform="darwin"]), [data-tauri-shell]) body[data-codexhost-wallpaper]
+      html:is(:not([data-platform="darwin"]), [data-codexhost-shell], [data-tauri-shell])
+        body[data-codexhost-wallpaper]
     )
     .sidebarCol::before {
     background: color-mix(in srgb, var(--dsw-specific-sidebar-fill) 92%, transparent);
@@ -319,7 +326,9 @@
   --dsh-frame-top-clearance: 48px;
 }
 
-:global(html[data-platform="darwin"][data-tauri-shell]:not([data-fullscreen])) {
+:global(
+  html[data-platform="darwin"]:is([data-codexhost-shell], [data-tauri-shell]):not([data-fullscreen])
+) {
   --dsh-mac-lights-end: calc(76px / var(--dsh-shell-zoom, 1));
   --dsh-mac-lights-bottom: calc(32px / var(--dsh-shell-zoom, 1));
 }
@@ -342,7 +351,7 @@
   --dsh-frame-chrome-top: 0px;
 }
 
-:global([data-platform="darwin"]:not([data-tauri-shell]))
+:global([data-platform="darwin"]:not([data-codexhost-shell]):not([data-tauri-shell]))
   :global(body[data-codexhost-wallpaper])
   .sidebarCol {
   /* Wallpaper mode on Electron macOS keeps the vibrancy tint scoped to the
@@ -364,7 +373,7 @@
 
 /* Dark drops the blue cast (the light-mode wash reads purple over dark fills)
    and thins the fill so more wallpaper shows; the washes stay. */
-:global([data-platform="darwin"]:not([data-tauri-shell]))
+:global([data-platform="darwin"]:not([data-codexhost-shell]):not([data-tauri-shell]))
   :global(body[data-ds-dark-theme][data-codexhost-wallpaper])
   .sidebarCol {
   background:
@@ -383,30 +392,30 @@
    them with a 90%-opaque fill of the same token in both themes (the dark
    selector repeats so this outranks its thinner fill). */
 @media (prefers-reduced-transparency: reduce) {
-  :global([data-platform="darwin"]:not([data-tauri-shell]))
+  :global([data-platform="darwin"]:not([data-codexhost-shell]):not([data-tauri-shell]))
     :global(body:not([data-codexhost-wallpaper]))
     .frame,
-  :global([data-platform="darwin"]:not([data-tauri-shell]))
+  :global([data-platform="darwin"]:not([data-codexhost-shell]):not([data-tauri-shell]))
     :global(body[data-ds-dark-theme]:not([data-codexhost-wallpaper]))
     .frame,
-  :global([data-platform="darwin"]:not([data-tauri-shell]))
+  :global([data-platform="darwin"]:not([data-codexhost-shell]):not([data-tauri-shell]))
     :global(body[data-codexhost-wallpaper])
     .sidebarCol,
-  :global([data-platform="darwin"]:not([data-tauri-shell]))
+  :global([data-platform="darwin"]:not([data-codexhost-shell]):not([data-tauri-shell]))
     :global(body[data-ds-dark-theme][data-codexhost-wallpaper])
     .sidebarCol {
     background: color-mix(in srgb, var(--dsw-specific-sidebar-fill) 90%, transparent);
   }
 }
 
-/* Tauri macOS shell uses an opaque window rather than Electron vibrancy. */
-:global([data-platform="darwin"][data-tauri-shell])
+/* CodexHost desktop shell uses an opaque window rather than native vibrancy. */
+:global([data-platform="darwin"]:is([data-codexhost-shell], [data-tauri-shell]))
   :global(body:not([data-codexhost-wallpaper]))
   .frame,
-:global([data-platform="darwin"][data-tauri-shell])
+:global([data-platform="darwin"]:is([data-codexhost-shell], [data-tauri-shell]))
   :global(body:not([data-codexhost-wallpaper]))
   .sidebarCol,
-:global([data-platform="darwin"][data-tauri-shell])
+:global([data-platform="darwin"]:is([data-codexhost-shell], [data-tauri-shell]))
   :global(body[data-ds-dark-theme]:not([data-codexhost-wallpaper]))
   .sidebarCol {
   background: var(--dsw-specific-sidebar-fill);
@@ -639,6 +648,7 @@
   height: 100%;
   background: var(--dsw-alias-bg-base);
   transform-origin: left center;
+  touch-action: pan-y pinch-zoom;
 }
 
 .frame[data-phone] .phoneStage > .centerCol {
@@ -654,13 +664,11 @@
    attribute so position: fixed descendants never trap inside a transformed block. */
 .frame[data-phone] .phoneStage[data-phone-stage-active="left"] {
   z-index: 30;
-  border-radius: 22px;
+  border-radius: 20px;
   corner-shape: round;
   overflow: hidden;
   will-change: transform;
-  box-shadow:
-    -10px 0 28px rgb(15 17 21 / 0.11),
-    -2px 0 8px rgb(15 17 21 / 0.06);
+  box-shadow: -6px 0 18px rgb(15 17 21 / 0.11);
 }
 
 .frame[data-phone] .phoneStage[data-phone-stage-active="right"] {
@@ -670,28 +678,7 @@
 }
 
 :global(body[data-ds-dark-theme]) .frame[data-phone] .phoneStage[data-phone-stage-active="left"] {
-  box-shadow:
-    -14px 0 38px rgb(0 0 0 / 0.44),
-    -3px 0 10px rgb(0 0 0 / 0.28);
-}
-
-.frame[data-phone] .phoneStage[data-phone-stage-active="left"]::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: 41;
-  border-radius: inherit;
-  corner-shape: round;
-  pointer-events: none;
-  box-shadow: inset 0 0 0 1px rgb(15 17 21 / 0.09);
-}
-
-:global(body[data-ds-dark-theme])
-  .frame[data-phone]
-  .phoneStage[data-phone-stage-active="left"]::after {
-  box-shadow:
-    inset 0 0 0 1px rgb(255 255 255 / 0.11),
-    inset 1px 0 0 rgb(255 255 255 / 0.08);
+  box-shadow: -8px 0 24px rgb(0 0 0 / 0.36);
 }
 
 /* Keep vertical conversation scrolling and pinch-zoom on the compositor while
@@ -742,7 +729,7 @@
   left: 0;
   z-index: 25;
   overflow: hidden;
-  contain: layout style;
+  contain: layout style paint;
   background: var(--dsw-specific-sidebar-fill, var(--dsw-alias-bg-base));
   transform-origin: left center;
   transform: translate3d(-110%, 0, 0);
@@ -765,10 +752,6 @@
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
   .phoneDrawer {
     background: var(--dsw-specific-sidebar-fill);
-  }
-
-  .frame[data-phone] .phoneStage[data-phone-stage-active="left"]::after {
-    box-shadow: inset 0 0 0 1px var(--dsw-alias-label-primary);
   }
 }
 

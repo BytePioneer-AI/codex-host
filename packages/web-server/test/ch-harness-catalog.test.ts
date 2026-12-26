@@ -77,11 +77,15 @@ it("shares in-flight inspections and retains ready results until invalidated", a
 it("shares explicit refresh probes without serving invalidated batch results to ordinary readers", async (t) => {
   const { host, catalog, invalidate, requests } = fixture();
   t.after(() => catalog.close());
+  const fakeCompleted = Promise.withResolvers<undefined>();
   const codexStarted = Promise.withResolvers<undefined>();
   const codexResult = Promise.withResolvers<undefined>();
   const request = host.request.bind(host);
   host.request = async <T>(method: string, params: Record<string, unknown>) => {
     const result = await request<T>(method, params);
+    if (method === "codexhost/harness/inspect" && params.harnessId === "fake" && params.refresh) {
+      fakeCompleted.resolve(undefined);
+    }
     if (method === "codexhost/harness/inspect" && params.harnessId === "codex" && params.refresh) {
       codexStarted.resolve(undefined);
       await codexResult.promise;
@@ -90,7 +94,8 @@ it("shares explicit refresh probes without serving invalidated batch results to 
   };
   const refresh = catalog.models(true);
   const concurrentRefresh = catalog.models(true);
-  await codexStarted.promise;
+  await Promise.all([fakeCompleted.promise, codexStarted.promise]);
+  await new Promise<void>((resolve) => setImmediate(resolve));
   host.inspection.catalog.models.push({ ref: { id: "new" }, label: "New model" });
   invalidate();
   const latest = catalog.models();
@@ -952,4 +957,202 @@ it("keeps full sessionCatalog on normal reads and preserves session-confirmed th
     efforts: [{ id: "high", name: "High" }],
     defaultEffort: "high",
   });
+});
+
+it("reuses the warmed cwd-less ready inspection immediately and calibrates cwd in the background", async (t) => {
+  const { host, catalog, requests } = fixture();
+  t.after(() => catalog.close());
+  const cwdGate = Promise.withResolvers<HarnessInspection>();
+  const request = host.request.bind(host);
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "codexhost/harness/inspect" && params.cwd === "/workspace/a") {
+      host.requests.push({ method, params });
+      return cwdGate.promise as Promise<T>;
+    }
+    return request<T>(method, params);
+  };
+
+  // Warm the cwd-less entry as startup models() does.
+  const warmed = await catalog.inspect("fake", undefined);
+  assert.equal(warmed.status, "ready");
+  assert.equal(requests().length, 1);
+
+  // Draft lookup for /workspace/a returns immediately without waiting for cwdGate.
+  const lookup = catalog.inspectPreferWarmed("fake", "/workspace/a");
+  assert.deepEqual(await lookup.inspection, warmed);
+  assert.ok(lookup.recalibrate, "background cwd calibration should be started");
+  assert.equal(requests().length, 2);
+
+  // Resolving background cwd calibration populates the exact [id, cwd] entry for subsequent reads.
+  const cwdInspection = harnessInspectionSchema.parse({
+    ...host.inspection,
+    catalog: {
+      ...host.inspection.catalog,
+      models: [{ ref: { id: "project-model" }, label: "Project Model" }],
+      defaultModel: { id: "project-model" },
+    },
+  });
+  cwdGate.resolve(cwdInspection);
+  assert.deepEqual(await lookup.recalibrate, cwdInspection);
+
+  const followUp = catalog.inspectPreferWarmed("fake", "/workspace/a");
+  assert.equal(followUp.recalibrate, undefined);
+  assert.deepEqual(await followUp.inspection, cwdInspection);
+  assert.equal(requests().length, 2);
+});
+
+it("preserves cached inspections on same-epoch initial and non-reset resume hello, while clearing on reset or new epoch", async (t) => {
+  const host = new FakeChChannel();
+  host.online = false; // Subscribe before initial hello so manifest-epoch pre-warming is exercised.
+  const events = new EventHub("/unused");
+  const emitted: string[] = [];
+  events.emit = (event) => {
+    emitted.push(event);
+  };
+  const catalog = new ChHarnessCatalog(
+    host,
+    events,
+    async () => [],
+    undefined,
+    undefined,
+    () => host.epoch,
+  );
+  t.after(() => catalog.close());
+
+  const inspectRequests = () =>
+    host.requests.filter((r) => r.method === "codexhost/harness/inspect");
+  const pluginListRequests = () =>
+    host.requests.filter((r) => r.method === "codexhost/harness/plugins/list");
+
+  // Warm list + inspection before initial hello with matching manifest epoch.
+  await catalog.list();
+  const initialInspection = await catalog.inspect("fake");
+  assert.equal(initialInspection.status, "ready");
+  assert.equal(pluginListRequests().length, 1);
+  assert.equal(inspectRequests().length, 1);
+
+  // Initial hello with the same epoch must preserve warmed cache and avoid redundant invalidation.
+  host.online = true;
+  for (const listener of host.listeners) {
+    listener({
+      type: "hello",
+      version: 1,
+      cursor: { epoch: host.epoch, sequence: host.sequence },
+      reset: true,
+    });
+  }
+  assert.deepEqual(emitted, []);
+  await catalog.list();
+  await catalog.inspect("fake");
+  assert.equal(pluginListRequests().length, 1);
+  assert.equal(inspectRequests().length, 1);
+
+  // Non-reset same-epoch stream resume must also preserve inspections and emit nothing.
+  for (const listener of host.listeners) {
+    listener({
+      type: "hello",
+      version: 1,
+      cursor: { epoch: host.epoch, sequence: ++host.sequence },
+      reset: false,
+    });
+  }
+  assert.deepEqual(emitted, []);
+  await catalog.inspect("fake");
+  assert.equal(inspectRequests().length, 1);
+
+  // Incremental harness-inspection-changed after same-epoch resume still invalidates normally.
+  for (const listener of host.listeners) {
+    listener({
+      type: "harness-inspection-changed",
+      harnessId: "fake",
+      cursor: { epoch: host.epoch, sequence: ++host.sequence },
+    });
+  }
+  assert.deepEqual(emitted, ["codexhost/harness-inspection-changed"]);
+  await catalog.inspect("fake");
+  assert.equal(inspectRequests().length, 2);
+
+  // Explicit refresh still penetrates cache and returns fresh models.
+  host.inspection.catalog.models.push({ ref: { id: "refreshed-model" }, label: "Refreshed Model" });
+  const refreshed = await catalog.models(true, "fake");
+  assert.equal(
+    refreshed.groups.find((group) => group.id === "fake")?.models.at(-1)?.id,
+    "refreshed-model",
+  );
+
+  // Reset hello on same epoch clears caches and emits change.
+  emitted.length = 0;
+  const beforeReset = inspectRequests().length;
+  for (const listener of host.listeners) {
+    listener({
+      type: "hello",
+      version: 1,
+      cursor: { epoch: host.epoch, sequence: ++host.sequence },
+      reset: true,
+    });
+  }
+  assert.deepEqual(emitted, ["codexhost/harness-inspection-changed"]);
+  await catalog.inspect("fake");
+  assert.equal(inspectRequests().length, beforeReset + 1);
+
+  // New epoch hello (Host restart) also clears caches even with reset: false.
+  emitted.length = 0;
+  host.epoch = "epoch-restarted";
+  const beforeRestart = inspectRequests().length;
+  for (const listener of host.listeners) {
+    listener({
+      type: "hello",
+      version: 1,
+      cursor: { epoch: host.epoch, sequence: 0 },
+      reset: false,
+    });
+  }
+  assert.deepEqual(emitted, ["codexhost/harness-inspection-changed"]);
+  await catalog.list();
+  await catalog.inspect("fake");
+  assert.equal(inspectRequests().length, beforeRestart + 1);
+});
+
+it("probes codex and external plugins in parallel in models() while keeping codex first", async (t) => {
+  const { host, catalog } = fixture();
+  t.after(() => catalog.close());
+  nativeCodex(host);
+
+  const pluginStarted = Promise.withResolvers<void>();
+  const codexStarted = Promise.withResolvers<void>();
+  const releaseBoth = Promise.withResolvers<void>();
+  let codexStartedWhilePluginPending = false;
+  let pluginPending = false;
+
+  const request = host.request.bind(host);
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "codexhost/harness/inspect") {
+      if (params.harnessId === "fake") {
+        pluginPending = true;
+        pluginStarted.resolve();
+        await releaseBoth.promise;
+        pluginPending = false;
+      } else if (params.harnessId === "codex") {
+        if (pluginPending) codexStartedWhilePluginPending = true;
+        codexStarted.resolve();
+        await releaseBoth.promise;
+      }
+    }
+    return request<T>(method, params);
+  };
+
+  const pendingModels = catalog.models();
+  await Promise.all([pluginStarted.promise, codexStarted.promise]);
+  assert.equal(
+    codexStartedWhilePluginPending,
+    true,
+    "codex inspection must start before external plugin inspection settles",
+  );
+  releaseBoth.resolve();
+
+  const models = await pendingModels;
+  assert.deepEqual(
+    models.groups.map((group) => group.id),
+    ["codex", "fake"],
+  );
 });

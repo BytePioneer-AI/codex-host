@@ -1,0 +1,13 @@
+{
+  "allowOnce": "Allow once",
+  "categoryFiles": "Edit files",
+  "categoryPermission": "Ask permission",
+  "categoryTerminal": "Terminal",
+  "collapse": "Collapse",
+  "detail.aria": "Approval details",
+  "escalation": "Allow running {toolName}?",
+  "expand": "Expand",
+  "moreOptions": "Approval options",
+  "reject": "Deny",
+  "waiting": "Waiting for approval"
+}

@@ -64,6 +64,15 @@ export const updateStatusSchema = z
 
 export const updateEmptyParamsSchema = z.strictObject({});
 
+export const updateCheckParamsSchema = z.object({
+  force: z.boolean().optional(),
+});
+
+export const updateReleaseHistoryParamsSchema = z.object({
+  force: z.boolean().optional(),
+  limit: z.number().int().min(1).max(20).optional(),
+});
+
 const githubReleaseNotesUrlSchema = z
   .string()
   .max(300)
@@ -84,6 +93,19 @@ export const updateBackgroundDownloadSchema = z
     message: "downloadedBytes must not exceed totalBytes",
   });
 
+export const updateReleaseHistoryEntrySchema = z.object({
+  version: updateSemanticVersionSchema,
+  publishedAt: z.string().min(1).max(64).nullable(),
+  releaseNotes: z.string().min(1).max(20_000).nullable(),
+  releaseNotesUrl: githubReleaseNotesUrlSchema.nullable(),
+});
+
+export const updateReleaseHistoryResultSchema = z.object({
+  releases: z.array(updateReleaseHistoryEntrySchema).max(20),
+  fetchedAt: z.number().int().nonnegative().nullable(),
+  degraded: z.boolean().optional(),
+});
+
 export const updateCheckResultSchema = z.object({
   currentVersion: updateSemanticVersionSchema,
   installation: updateInstallationSchema.nullable(),
@@ -99,6 +121,8 @@ export const updateCheckResultSchema = z.object({
   backgroundDownload: updateBackgroundDownloadSchema.nullable().optional(),
   backgroundError: z.string().min(1).max(UPDATE_ERROR_MAX_LENGTH).nullable().optional(),
   runningTaskCount: z.number().int().nonnegative().optional(),
+  checkedAt: z.number().int().nonnegative().optional(),
+  stale: z.boolean().optional(),
 });
 
 export const updateStartResultSchema = z.strictObject({
@@ -114,6 +138,10 @@ export type UpdatePhase = z.infer<typeof updatePhaseSchema>;
 export type UpdateStatus = z.infer<typeof updateStatusSchema>;
 export type UpdateBackgroundPhase = z.infer<typeof updateBackgroundPhaseSchema>;
 export type UpdateBackgroundDownload = z.infer<typeof updateBackgroundDownloadSchema>;
+export type UpdateCheckParams = z.infer<typeof updateCheckParamsSchema>;
 export type UpdateCheckResult = z.infer<typeof updateCheckResultSchema>;
+export type UpdateReleaseHistoryEntry = z.infer<typeof updateReleaseHistoryEntrySchema>;
+export type UpdateReleaseHistoryParams = z.infer<typeof updateReleaseHistoryParamsSchema>;
+export type UpdateReleaseHistoryResult = z.infer<typeof updateReleaseHistoryResultSchema>;
 export type UpdateStartResult = z.infer<typeof updateStartResultSchema>;
 export type UpdateStatusResult = z.infer<typeof updateStatusResultSchema>;

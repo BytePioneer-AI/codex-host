@@ -4,6 +4,7 @@
  * children, the dialog offers deleting only the parent or deleting the whole
  * subtree (leaves first).
  */
+import type { WebSessionSideChat } from "@codexhost/shared-contracts";
 import { useState } from "react";
 import {
   Button,
@@ -77,6 +78,10 @@ function DeleteSessionForm({
   deleteSession: DeleteSessionDialogProps["deleteSession"];
   t: DeleteSessionDialogProps["t"];
 }) {
+  const [selection, setSelection] = useState<{
+    includeChildren: boolean;
+    chats: WebSessionSideChat[];
+  } | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const hasChildren = request.children.length > 0;
@@ -90,16 +95,71 @@ function DeleteSessionForm({
   const confirm = (includeChildren: boolean) => {
     setDeleting(true);
     setError(null);
-    deleteSession(request, includeChildren)
-      .then(() => {
+    deleteSession(request, includeChildren, selection?.chats)
+      .then((chats) => {
         setDeleting(false);
-        dismiss();
+        if (chats.length) setSelection({ includeChildren, chats });
+        else dismiss();
       })
       .catch((reason: unknown) => {
         setDeleting(false);
+        // A partial deletion invalidates the preview. Retry from the original scope choice.
+        setSelection(null);
         setError(reason instanceof Error ? reason.message : String(reason));
       });
   };
+
+  if (selection) {
+    const { chats, includeChildren } = selection;
+    const blocked = chats.some((chat) => chat.running);
+    return (
+      <Modal
+        phoneSidebar
+        open
+        onClose={close}
+        closeLabel={t("close")}
+        title={t("delete.session.side.title", { n: chats.length })}
+        description={
+          includeChildren
+            ? t("delete.session.side.subtree", { title: request.title, n: request.children.length })
+            : t("delete.session.side.single", { title: request.title })
+        }
+        footer={
+          <>
+            <Button variant="outline" disabled={deleting} onClick={close}>
+              {t("cancel")}
+            </Button>
+            <Button
+              variant="primary"
+              className={browserCss.deleteAction}
+              disabled={deleting || blocked}
+              onClick={() => confirm(includeChildren)}
+            >
+              {t(deleting ? "delete.session.pending" : "delete.session.side.confirm")}
+            </Button>
+          </>
+        }
+      >
+        <ul className={browserCss.archiveActivity}>
+          {chats.map((chat) => (
+            <li key={chat.childId}>
+              {chat.title}
+              {chat.archived && t("delete.session.side.archived")}
+              {chat.running && t("delete.session.side.active")}
+            </li>
+          ))}
+        </ul>
+        {chats.some((chat) => chat.external) && (
+          <p className={browserCss.deleteStatus}>{t("delete.session.side.external")}</p>
+        )}
+        {blocked && (
+          <div className={browserCss.renameError} role="alert">
+            {t("delete.session.side.blocked")}
+          </div>
+        )}
+      </Modal>
+    );
+  }
 
   return (
     <Modal

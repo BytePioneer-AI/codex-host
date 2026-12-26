@@ -7,6 +7,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { FakeHarnessAdapter } from "@codexhost/harness-adapter/testing";
 import { harnessIdSchema, type AccountCreditsSnapshot } from "@codexhost/shared-contracts";
 import { BrokeredHarnessAdapter, startHarnessBrokerServer } from "../src/index.js";
+import * as framing from "../src/framing.js";
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
@@ -38,6 +39,7 @@ async function fixture(withCredits = true) {
   const refreshCredits = client.refreshCredits;
   if (!readCredits || !refreshCredits) throw new Error("Expected quota capability");
   return {
+    adapter: client,
     client: {
       credits: readCredits,
       refreshCredits,
@@ -48,6 +50,53 @@ async function fixture(withCredits = true) {
     inspectAccount,
   };
 }
+
+it("opens a session while an account inspection is pending on the same connection", async () => {
+  const { adapter, inspectAccount, native } = await fixture();
+  const pending = Promise.withResolvers<null>();
+  inspectAccount.mockReturnValueOnce(pending.promise);
+  const account = adapter.inspectAccounts({ refresh: true });
+  try {
+    await vi.waitFor(() => expect(inspectAccount).toHaveBeenCalledOnce());
+    const opened = adapter.open({ kind: "create", cwd: os.tmpdir() });
+    await vi.waitFor(() => expect(native.sessions).toHaveLength(1));
+    expect((await opened).ok).toBe(true);
+  } finally {
+    pending.resolve(null);
+    await account;
+  }
+});
+
+it("preserves the credential refresh restriction for all account inspection paths", async () => {
+  const { adapter, native, inspectAccount } = await fixture();
+  const readOnly = { allowCredentialRefresh: false };
+  await adapter.inspectAccount(readOnly);
+  expect(inspectAccount).toHaveBeenLastCalledWith(readOnly);
+
+  // A single-account plugin also serves list requests through inspectAccount.
+  const refresh = { refresh: true, ...readOnly };
+  const frames = vi.spyOn(framing, "writeBrokerFrame");
+  try {
+    await adapter.inspectAccounts(refresh);
+    expect(inspectAccount).toHaveBeenLastCalledWith(refresh);
+    // A failed list RPC must not pass by retrying the single-account RPC.
+    expect(frames).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ method: "adapter.inspectAccounts" }),
+    );
+    expect(frames).not.toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ method: "adapter.inspectAccount" }),
+    );
+  } finally {
+    frames.mockRestore();
+  }
+
+  const inspectAccounts = vi.fn(async () => []);
+  Object.assign(native, { inspectAccounts });
+  await adapter.inspectAccounts(readOnly);
+  expect(inspectAccounts).toHaveBeenCalledWith(readOnly);
+});
 
 it("does not advertise quota when the plugin disables that optional capability", async () => {
   const client = new BrokeredHarnessAdapter({

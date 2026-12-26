@@ -1,0 +1,14 @@
+{
+  "command": "指令",
+  "crumbs.aria": "目录导航",
+  "drill.aria": "进入目录",
+  "drill.hint": "进入目录",
+  "drill.key": "Tab",
+  "loading": "正在加载…",
+  "search.aria": "搜索菜单",
+  "search.empty": "没有匹配结果",
+  "search.placeholder": "搜索指令、技能、会话或 Agent…",
+  "skill": "技能",
+  "subagent": "子智能体",
+  "suggestions.aria": "触发候选建议"
+}

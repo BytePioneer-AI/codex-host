@@ -115,7 +115,7 @@ export class TauriWebViewFrame implements BrowserFrame {
     deps?: TauriWebViewFrameDeps,
   ) {
     this.checkpoint = currentBrowserTarget(options.initial);
-    this.store = createSnapshotStore(emptyBrowserFrame());
+    this.store = createSnapshotStore({ ...emptyBrowserFrame(), carrierKind: "tauri" });
     this.isLocalOrigin = deps?.isLocalOrigin ?? defaultIsLocalOrigin;
     this.resolveForward = deps?.resolveForward ?? requestSidebarBrowserForward;
     this.unsubscribeEvents = this.bridge.subscribe((event) => {

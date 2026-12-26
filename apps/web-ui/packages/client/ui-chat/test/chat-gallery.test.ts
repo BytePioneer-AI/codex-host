@@ -124,13 +124,47 @@ describe("collectChatLightboxEntries", () => {
       "dark",
       "draft.png",
     ]);
-    // Scrolled-out uncached attachment (tool1) gets a lazy loadUrl and loadOriginal
+    // Cold-cache scrolled-out attachment (tool1) uses single loadOriginal when available (no double loadUrl)
     expect(entries[1]?.src).toBe("");
-    expect(typeof entries[1]?.loadUrl).toBe("function");
+    expect(entries[1]?.loadUrl).toBeUndefined();
     expect(typeof entries[1]?.loadOriginal).toBe("function");
-    // Cached attachment (a1) reuses its peeked thumbnail URL immediately
+    // Cached attachment (a1) reuses its peeked thumbnail URL immediately and keeps loadOriginal for full-res upgrade
     expect(entries[0]?.src).toBe("blob:thumb:a1");
     expect(entries[0]?.loadUrl).toBeUndefined();
+    expect(typeof entries[0]?.loadOriginal).toBe("function");
+  });
+
+  it("falls back to loadUrl for cold-cache attachments when loadOriginal is not provided", () => {
+    const nodes = new Map<string, unknown>([
+      [
+        "u1",
+        {
+          kind: "user",
+          data: {
+            content: [
+              {
+                type: "image",
+                attachment: { attachmentId: "a-no-orig", mediaType: "image/png", name: "shot.png" },
+              },
+            ],
+          },
+        },
+      ],
+    ]);
+    const loader = vi.fn(async () => "blob:thumb") as unknown as MessageImageLoader;
+    const entries = collectChatLightboxEntries({
+      order: ["u1"],
+      nodeStore: { get: (k: string) => nodes.get(k) } as unknown as ChatSnapshot["nodes"],
+      pendingSubmissions: [],
+      inboxSteering: [],
+      loadImage: loader,
+      resolveFileImage: () => undefined,
+      resolvePathImage: () => undefined,
+      fallbackLabel: "Image",
+    });
+    expect(entries[0]?.src).toBe("");
+    expect(typeof entries[0]?.loadUrl).toBe("function");
+    expect(entries[0]?.loadOriginal).toBeUndefined();
   });
 
   it("resolveChatGalleryFileEntry allows renderable image extensions and rejects non-renderable formats", () => {

@@ -1,3 +1,8 @@
+import {
+  spawn,
+  type ChildProcessWithoutNullStreams,
+  type SpawnOptionsWithoutStdio,
+} from "node:child_process";
 import path from "node:path";
 
 import {
@@ -15,6 +20,132 @@ export class ClaudeCodeExecutableError extends Error {
 }
 
 const CLAUDE_NPM_PACKAGE_BIN = "node_modules/@anthropic-ai/claude-code/bin";
+const NODE_SCRIPT_EXTENSION_PATTERN = /\.[cm]?js$/iu;
+const ALLOWED_SHIM_TARGET_EXTENSION_PATTERN = /\.(?:exe|[cm]?js)$/iu;
+const FORBIDDEN_SHIM_PATH_CHARS_PATTERN = /[\0\r\n"'&|<>^`;!]/u;
+const DP0_PREFIX_PATTERN = /^%(?:dp0%|~dp0)(?:[\\/]+)?(.*)$/iu;
+const WINDOWS_DRIVE_ABSOLUTE_PATTERN = /^[A-Za-z]:[\\/]/u;
+const IGNORED_SHIM_LINE_PATTERN = /^(?:@?REM(?:\s|$)|::|:|@?ECHO(?:\s|$)|@?SET\s)/iu;
+const RUNTIME_OR_SHELL_EXECUTABLES = new Set([
+  "bash.exe",
+  "bun.exe",
+  "cmd.exe",
+  "cygpath.exe",
+  "deno.exe",
+  "env.exe",
+  "node.exe",
+  "powershell.exe",
+  "pwsh.exe",
+  "sh.exe",
+  "where.exe",
+]);
+
+function extractLineTokens(line: string): string[] {
+  const tokens: string[] = [];
+  const pattern = /"([^"\r\n]*)"|([^\s"'\r\n&|<>^`;!]+)/gu;
+  for (const match of line.matchAll(pattern)) {
+    const token = (match[1] ?? match[2] ?? "").trim();
+    if (token) tokens.push(token);
+  }
+  return tokens;
+}
+
+function resolveWindowsShimToken(token: string, shimDirectory: string): string | undefined {
+  if (!ALLOWED_SHIM_TARGET_EXTENSION_PATTERN.test(token)) return undefined;
+  if (FORBIDDEN_SHIM_PATH_CHARS_PATTERN.test(token)) return undefined;
+
+  let resolved: string;
+  const dp0Match = DP0_PREFIX_PATTERN.exec(token);
+  if (dp0Match) {
+    const rest = dp0Match[1] ?? "";
+    if (!rest || rest.includes("%") || rest.includes(":")) return undefined;
+    resolved = path.win32.resolve(shimDirectory, rest.replaceAll("/", "\\"));
+  } else if (WINDOWS_DRIVE_ABSOLUTE_PATTERN.test(token)) {
+    if (token.includes("%")) return undefined;
+    resolved = path.win32.normalize(token.replaceAll("/", "\\"));
+  } else if (
+    !token.includes("%") &&
+    !token.includes(":") &&
+    !token.startsWith("\\") &&
+    !token.startsWith("/") &&
+    (token.includes("\\") || token.includes("/"))
+  ) {
+    resolved = path.win32.resolve(shimDirectory, token.replaceAll("/", "\\"));
+  } else {
+    return undefined;
+  }
+
+  const baseName = path.win32.basename(resolved).toLowerCase();
+  if (baseName.endsWith(".exe") && RUNTIME_OR_SHELL_EXECUTABLES.has(baseName)) {
+    return undefined;
+  }
+  return resolved;
+}
+
+function resolveWindowsCmdShimTarget(
+  shimPath: string,
+  shimContent: string,
+  isExecutable: (candidate: string) => boolean,
+): string | undefined {
+  const shimDirectory = path.win32.dirname(shimPath);
+  const normalizedContent = shimContent.replace(/^\uFEFF/u, "");
+  const nativeTargets: string[] = [];
+  const scriptTargets: string[] = [];
+  const seen = new Set<string>();
+
+  for (const rawLine of normalizedContent.split(/\r?\n/u)) {
+    const line = rawLine.trim();
+    if (!line || IGNORED_SHIM_LINE_PATTERN.test(line)) continue;
+    for (const token of extractLineTokens(line)) {
+      const resolved = resolveWindowsShimToken(token, shimDirectory);
+      if (!resolved) continue;
+      const key = resolved.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (key.endsWith(".exe")) {
+        nativeTargets.push(resolved);
+      } else {
+        scriptTargets.push(resolved);
+      }
+    }
+  }
+
+  for (const target of [...nativeTargets, ...scriptTargets]) {
+    if (isExecutable(target)) return target;
+  }
+  return undefined;
+}
+
+/**
+ * Wraps JavaScript entrypoints (`.js`, `.mjs`, `.cjs`) with the Node runtime so
+ * direct child-process spawns work on Windows without invoking a bare `.cmd` shim.
+ */
+export function claudeCliInvocation(
+  executable: string,
+  args: readonly string[],
+  runtimeExecutable = process.execPath,
+): { command: string; args: string[] } {
+  if (NODE_SCRIPT_EXTENSION_PATTERN.test(executable)) {
+    return { command: runtimeExecutable, args: [executable, ...args] };
+  }
+  return { command: executable, args: [...args] };
+}
+
+/**
+ * Spawns Claude CLI with piped stdio, wrapping JavaScript entrypoints through
+ * the Node runtime on Windows so callers do not invoke a bare `.cmd` shim.
+ */
+export function spawnClaudeCli(
+  executable: string,
+  args: readonly string[],
+  options: SpawnOptionsWithoutStdio,
+): ChildProcessWithoutNullStreams {
+  const invocation = claudeCliInvocation(executable, args);
+  return spawn(invocation.command, invocation.args, {
+    ...options,
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+}
 
 export const claudeCodeDiscoverySpec: HarnessDiscoverySpec = {
   id: "claude-code",
@@ -36,9 +167,9 @@ export const claudeCodeDiscoverySpec: HarnessDiscoverySpec = {
       VERSION_MANAGER_ROOTS,
     ],
   },
-  // Prefer Claude Code's native binary over the npm CMD shim beside it: the
-  // shim spawns an extra cmd.exe and loses signal handling.
-  runnableCandidate: (candidate, { platform, isExecutable }) => {
+  // Prefer Claude Code's native binary or direct JS entrypoint over a Windows `.cmd`
+  // shim: a bare shim spawns an extra cmd.exe and breaks signal handling.
+  runnableCandidate: (candidate, { platform, isExecutable, readFile }) => {
     const pathFlavor = targetPath(platform);
     if (platform !== "win32" || pathFlavor.basename(candidate).toLowerCase() !== "claude.cmd") {
       return candidate;
@@ -48,7 +179,11 @@ export const claudeCodeDiscoverySpec: HarnessDiscoverySpec = {
       ...CLAUDE_NPM_PACKAGE_BIN.split("/"),
       "claude.exe",
     );
-    return isExecutable(native) ? native : undefined;
+    if (isExecutable(native)) return native;
+    if (!isExecutable(candidate)) return undefined;
+    const content = readFile?.(candidate);
+    if (!content) return undefined;
+    return resolveWindowsCmdShimTarget(candidate, content, isExecutable);
   },
 };
 

@@ -16,6 +16,7 @@ import {
   remotePeerUpgradeResultSchema,
   webAccessStateSchema,
   webAutostartStateSchema,
+  webRelaySelfUpdateResultSchema,
   webRelayStateSchema,
   webRelayV2NodeSchema,
   webServeResultSchema,
@@ -38,6 +39,7 @@ import {
   type WebAutostartState,
   type WebConnectDevicesAllowedMethod,
   type WebConnectDevicesRequestResult,
+  type WebRelaySelfUpdateResult,
   type WebRelayState,
   type WebRelayV2Node,
   type WebServeResult,
@@ -47,12 +49,14 @@ import { runWithTokenRenewal, signOut } from "./auth-watch.ts";
 import { resubmitNotifications } from "./notifications.ts";
 import { compactRelaySettings, type WebRelaySetSettings } from "./relay-v2-link.ts";
 import {
+  parseRemotePeerEditableResult,
   parseRemotePeerListResultWithSsh,
   parseRemotePeerSummaryWithSsh,
   parseSshInstallResult,
   parseSshListConfigHostsResult,
   parseSshTestResult,
   REMOTE_PEER_SSH_METHODS,
+  type RemotePeerEditableResult,
   type RemotePeerListResultWithSsh,
   type RemotePeerSshConnectParams,
   type RemotePeerSshInstallResult,
@@ -88,11 +92,13 @@ export interface ConnectDevicesAccessTokenApi {
   serve(enabled: boolean): Promise<WebServeResult>;
   relay(enabled: boolean, settings?: WebRelaySetSettings): Promise<WebRelayState>;
   probeRelayNodes?(): Promise<WebRelayV2Node[]>;
+  updateSelfHostedRelay?(): Promise<WebRelaySelfUpdateResult>;
   migrateToV2?(params?: RelayMigrateToV2Params): Promise<RelayMigrateToV2Result>;
 }
 
 export interface ConnectDevicesRemotePeersApi {
   list(options?: { refreshLatest?: boolean }): Promise<RemotePeerListResultWithSsh>;
+  getEditable(peerId: string): Promise<RemotePeerEditableResult>;
   setLocalName(name: string | null): Promise<RemotePeerSetLocalNameResult>;
   upgrade(input: RemotePeerUpgradeParams): Promise<RemotePeerUpgradeResult>;
   add(input: RemotePeerAddParams): Promise<{
@@ -217,6 +223,8 @@ export function createDesktopConnectDevicesHostAdapter(
         const raw = await call<unknown>("codexhost/relayProbeV2Nodes", {});
         return Array.isArray(raw) ? raw.map((item) => webRelayV2NodeSchema.parse(item)) : [];
       },
+      updateSelfHostedRelay: async () =>
+        webRelaySelfUpdateResultSchema.parse(await call("codexhost/relayUpdateSelfHosted", {})),
     },
     remotePeers: {
       list: async (options) =>
@@ -226,6 +234,8 @@ export function createDesktopConnectDevicesHostAdapter(
             options?.refreshLatest ? { refreshLatest: true } : {},
           ),
         ),
+      getEditable: async (peerId) =>
+        parseRemotePeerEditableResult(await call(REMOTE_PEERS_METHODS.getEditable, { peerId })),
       setLocalName: async (name) =>
         remotePeerSetLocalNameResultSchema.parse(
           await call(REMOTE_PEERS_METHODS.setLocalName, { name }),

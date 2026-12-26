@@ -51,14 +51,23 @@ export class WebHarnessPreferences {
   private unsubscribe: (() => void) | undefined;
   private pollTimer: ReturnType<typeof setInterval> | undefined;
   private closed = false;
+  private cached: HarnessPreferenceSnapshot | undefined;
+  private inflight: Promise<HarnessPreferenceSnapshot> | undefined;
+  private cacheGeneration = 0;
   constructor(
     private readonly host: ChHostClient,
     private readonly events: EventHub,
   ) {
     if (host.realtime)
       this.unsubscribe = host.realtime.subscribe((event) => {
-        if (event.type === "preferences-changed" || event.type === "hello")
+        if (event.type === "preferences-changed") {
+          if (this.cached !== undefined && event.revision <= this.cached.revision) return;
+          this.invalidateCache();
           events.emit("codexhost/preferences-changed");
+        } else if (event.type === "hello") {
+          this.invalidateCache();
+          events.emit("codexhost/preferences-changed");
+        }
       });
     if (!host.realtime) {
       let revision = -1;
@@ -66,7 +75,7 @@ export class WebHarnessPreferences {
       this.pollTimer = setInterval(() => {
         if (busy) return;
         busy = true;
-        void this.get()
+        void this.get(true)
           .then((snapshot) => {
             if (!this.closed && snapshot.revision !== revision) {
               revision = snapshot.revision;
@@ -81,10 +90,35 @@ export class WebHarnessPreferences {
       this.pollTimer.unref();
     }
   }
-  async get(): Promise<HarnessPreferenceSnapshot> {
-    return harnessPreferenceSnapshotSchema.parse(
-      await this.host.request(HARNESS_PREFERENCES_GET_METHOD, { scope: "external" }),
-    );
+  private invalidateCache(): void {
+    this.cacheGeneration += 1;
+    this.cached = undefined;
+    this.inflight = undefined;
+  }
+  async get(forceRefresh = false): Promise<HarnessPreferenceSnapshot> {
+    if (!forceRefresh) {
+      if (this.cached !== undefined) return this.cached;
+      if (this.inflight !== undefined) return this.inflight;
+    }
+    const generation = this.cacheGeneration;
+    const request = this.host
+      .request(HARNESS_PREFERENCES_GET_METHOD, { scope: "external" })
+      .then((value) => {
+        const snapshot = harnessPreferenceSnapshotSchema.parse(value);
+        if (!this.closed && generation === this.cacheGeneration) {
+          this.cached = snapshot;
+        }
+        return snapshot;
+      })
+      .catch((error: unknown) => {
+        if (generation === this.cacheGeneration) this.invalidateCache();
+        throw error;
+      })
+      .finally(() => {
+        if (this.inflight === request) this.inflight = undefined;
+      });
+    this.inflight = request;
+    return request;
   }
   private async patch(
     operations: HarnessPreferenceOperation[],
@@ -97,19 +131,27 @@ export class WebHarnessPreferences {
       initializeOnly,
       ...(expectedRevision === undefined ? {} : { expectedRevision }),
     };
-    const result = harnessPreferenceSnapshotSchema.parse(
-      await this.host.request(HARNESS_PREFERENCES_PATCH_METHOD, input),
-    );
-    this.events.emit("codexhost/preferences-changed");
-    return result;
+    try {
+      const result = harnessPreferenceSnapshotSchema.parse(
+        await this.host.request(HARNESS_PREFERENCES_PATCH_METHOD, input),
+      );
+      this.cacheGeneration += 1;
+      this.cached = result;
+      this.inflight = undefined;
+      this.events.emit("codexhost/preferences-changed");
+      return result;
+    } catch (error) {
+      this.invalidateCache();
+      throw error;
+    }
   }
   async configuration(harnessId: string) {
     return (await this.get()).values.newThread?.byHarness[harnessId];
   }
   /** One Harness default together with the revision it was read at, so a later write can
    * reject a concurrent edit instead of replacing the entry with stale fields. */
-  async readForWrite(harnessId: string) {
-    const snapshot = await this.get();
+  async readForWrite(harnessId: string, forceRefresh = false) {
+    const snapshot = await this.get(forceRefresh);
     return {
       revision: snapshot.revision,
       configuration: snapshot.values.newThread?.byHarness[harnessId],
@@ -140,7 +182,7 @@ export class WebHarnessPreferences {
       default: { provider: string; model: string; reasoningEffort?: string };
       groups: ModelGroup[];
     },
-  >(catalog: T, snapshot = this.get().catch(() => undefined), projectHarnessId?: string) {
+  >(catalog: T, snapshot = this.get(true).catch(() => undefined), projectHarnessId?: string) {
     const external = await snapshot;
     if (external) {
       const favorites = external.values.favorites;
@@ -256,6 +298,7 @@ export class WebHarnessPreferences {
   }
   async close() {
     this.closed = true;
+    this.invalidateCache();
     if (this.pollTimer) clearInterval(this.pollTimer);
     this.unsubscribe?.();
   }

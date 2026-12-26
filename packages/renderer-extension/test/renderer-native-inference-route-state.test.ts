@@ -20,7 +20,7 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
-function fixture() {
+function fixture(composer?: Element) {
   const verify = vi.fn(async () => true);
   const client = { usesIndependentNativeInference: verify } as unknown as RendererModelClient;
   let eligible = true;
@@ -31,7 +31,7 @@ function fixture() {
   const render = vi.fn(() => {
     values.push(route.update(targetClient, threadId, eligible, draft));
   });
-  const route = createRendererNativeInferenceRoute(render);
+  const route = createRendererNativeInferenceRoute(render, composer);
   return {
     client,
     verify,
@@ -64,6 +64,59 @@ afterEach(() => {
 });
 
 describe("Native inference route revalidation lifecycle", () => {
+  it("suspends hidden Composers and revalidates the current target on return", async () => {
+    let intersect!: (visible: boolean) => void;
+    const doc = Object.assign(new EventTarget(), {
+      hidden: false,
+      defaultView: {
+        IntersectionObserver: class {
+          constructor(callback: (entries: { isIntersecting: boolean }[]) => void) {
+            intersect = (visible) => callback([{ isIntersecting: visible }]);
+          }
+          observe() {}
+          disconnect() {}
+        },
+      },
+    });
+    const f = fixture({ ownerDocument: doc } as unknown as Element);
+    f.render();
+    await vi.advanceTimersByTimeAsync(15000);
+    expect(f.values).toEqual([false]);
+    intersect(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.values.at(-1)).toBe(true);
+
+    const late = deferred();
+    f.verify.mockReturnValueOnce(late.promise);
+    await vi.advanceTimersByTimeAsync(5000);
+    intersect(false);
+    expect(f.values.at(-1)).toBe(false);
+    f.setThread("next");
+    late.resolve(true);
+    await vi.advanceTimersByTimeAsync(15000);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(f.values.at(-1)).toBe(false);
+
+    doc.hidden = true;
+    intersect(true);
+    expect(vi.getTimerCount()).toBe(0);
+    doc.hidden = false;
+    doc.dispatchEvent(new Event("visibilitychange"));
+    expect(f.values.at(-1)).toBe(false);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.verify).toHaveBeenLastCalledWith({ threadId: "next" });
+    expect(f.values.at(-1)).toBe(true);
+    doc.hidden = true;
+    doc.dispatchEvent(new Event("visibilitychange"));
+    expect(f.values.at(-1)).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+    f.route.dispose();
+    doc.hidden = false;
+    doc.dispatchEvent(new Event("visibilitychange"));
+    intersect(true);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("does not pulse the gate closed during successful same-target refreshes", async () => {
     const f = fixture();
     f.render();

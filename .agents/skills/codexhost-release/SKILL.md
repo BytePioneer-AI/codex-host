@@ -51,9 +51,9 @@ description: 发布 codexhost 正式版、预览版，编写或确认 Release No
 
 1. 检查工作区、当前分支、远端与已有标签；快进同步 `main`，不覆盖无关修改。
 2. 检查目标版本是否已存在于 npm 或 GitHub，是否有正在运行的发布。已推送标签不等于已发布；取消发布也不保证 npm 从未接受某个平台包。
-3. 新版本用 `npm run release:prepare -- <version>` 同步七个版本文件（根目录 `package.json`、`package-lock.json`、`Cargo.toml`、`Cargo.lock` 与 `apps/desktop-shell/src-tauri/` 下的 `Cargo.toml`、`Cargo.lock`、`tauri.conf.json`），核对全部 diff。
-4. 仅核对这七个版本文件的 diff，默认不在本地强跑耗时全套 `npm run check`（仅在用户明确要求本地兜底或存在高风险变动时才跑；如被已有无关问题阻断，报告具体文件、步骤和未执行检查，不顺手修复，不得声称全部通过）。
-5. 只提交这七个版本文件（务必包含 `apps/desktop-shell/src-tauri/` 下三个文件，否则打包阶段 `--locked` 会失败），使用 `chore: prepare v<version>`，推送 `main`。
+3. 新版本用 `npm run release:prepare -- <version>` 同步六个版本文件（根目录 `package.json`、`package-lock.json`、`Cargo.toml`、`Cargo.lock` 与 `apps/desktop-shell/` 下的 `package.json`、`package-lock.json`），核对全部 diff。
+4. 仅核对这六个版本文件的 diff，默认不在本地强跑耗时全套 `npm run check`（仅在用户明确要求本地兜底或存在高风险变动时才跑；如被已有无关问题阻断，报告具体文件、步骤和未执行检查，不顺手修复，不得声称全部通过）。
+5. 只提交这六个版本文件，使用 `chore: prepare v<version>`，推送 `main`。常规发版会直接拉取并校验 `scripts/release/electron-runtime-config.json` 锁定的预定制 Electron 运行时骨架包（Tag `electron-runtime-v<runtimeVersion>`，其中 macOS 骨架经 Apple Developer ID 深度签名、公证并 staple，Windows 骨架当前以 SHA-256 清单校验分发、待配置 Authenticode 证书后启用代码签名）；仅升级 Electron 版本或改动 `bootstrap.cjs` / macOS N-API 原生桥接时，先递增 `runtimeVersion` 修订号（禁止覆盖已有骨架 Tag）手动运行 `.github/workflows/build-electron-runtime.yml` 发布新骨架，再将输出的 `sha256` 与 `size` 锁定写回 `scripts/release/electron-runtime-config.json`。
 6. 默认（`skip_ci=true`）不等待远端 `main push` CI，但不得将跳过报告为通过。仅当用户明确要求执行 CI 时，才确认**标签目标 SHA 对应的 `main push` CI**四项基线 job 全部成功（不能用另一提交的 CI、本地检查、PR CI 或手动单平台 CI 代替）。
 
 CI 失败时查看失败 step 和原始诊断。不自动重试测试或放宽超时；只有核实为可重试的临时故障并获授权后才重跑失败 jobs。重跑完成前不得报告 CI 通过。
@@ -116,6 +116,7 @@ skip_npm=false
 - 用户说“暂停”：取消本次发布 run，不默认禁用整个工作流。取消后核实各 job 与已发布包 / Release；GitHub Actions 不支持暂停后原地续跑。
 - 恢复静默预览发行时，继续从 `main` 手动 dispatch 并显式传 `github_prerelease=true`。**不要直接重跑原来的 tag push run**，否则仍会按默认正式发行执行。
 - 默认只重跑失败 jobs；npm 若已接受某个版本，先核实产物与重跑脚本的幂等性，不修改内容再发布同一版本。
+- **已获发版授权后的持续推进原则**：一旦用户明确要求发版，遇到 runner 排队超时取消、网络抖动或明确可恢复的发布流水线故障时，无需停下来反复向用户请示是否重跑，应自动重跑失败 jobs 或排除明确障碍并持续推进，直至目标版本完整上线（GitHub Release 与 npm 均就绪）；仅在触发安全红线、需移动/覆盖已推送 Tag 或发生无法自动恢复的阻断时再汇报并请示。
 - 不删除、移动或覆盖已推送 Tag；确需处理时必须取得针对该操作的明确确认。
 
 ## 6. 完成标准

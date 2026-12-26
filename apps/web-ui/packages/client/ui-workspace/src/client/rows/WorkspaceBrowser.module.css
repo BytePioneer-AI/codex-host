@@ -118,6 +118,7 @@
   width: 5px;
   height: 5px;
   border-radius: 50%;
+  corner-shape: round;
   background: var(--dsw-alias-state-business-primary);
   box-shadow: 0 0 0 1.5px var(--dsw-specific-sidebar-fill);
   pointer-events: none;
@@ -526,7 +527,7 @@
 }
 
 /* Translucent sidebars must not end in an opaque fill gradient. */
-:global([data-platform="darwin"]:not([data-tauri-shell])) .fade,
+:global([data-platform="darwin"]:not([data-codexhost-shell]):not([data-tauri-shell])) .fade,
 :global([data-phone-drawer]) .fade,
 :global(body[data-codexhost-wallpaper]) .fade {
   display: none;
@@ -584,9 +585,12 @@
 
 .flatList > * > * + *,
 .searchTree > [role="treeitem"] + [role="treeitem"],
-.groupSection > * + *,
 .groupSessions > * + * {
-  margin-top: 1px;
+  margin-top: 4px;
+}
+
+.groupSection > * + * {
+  margin-top: 2px;
 }
 
 .unsectionedZone {
@@ -957,6 +961,14 @@
 }
 
 /* Rename dialog form matching raised form-control tokens. */
+.renameFieldLabel {
+  margin-bottom: 6px;
+  font-size: var(--dsw-font-xxs-12-font-size);
+  font-weight: var(--dsw-font-ui-weight);
+  line-height: var(--dsw-font-xxs-12-line-height);
+  color: var(--dsw-alias-label-secondary);
+}
+
 .renameInput {
   box-sizing: border-box;
   width: 100%;
@@ -987,7 +999,7 @@
 
 .renameInput:focus {
   box-shadow:
-    0 0 0 1px var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)),
+    inset 0 0 0 1px var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)),
     0 0 0 calc(var(--dsw-focus-ring-width) + 1px)
       color-mix(
         in srgb,
@@ -997,12 +1009,47 @@
 }
 
 .renameInput[aria-invalid="true"] {
-  box-shadow: 0 0 0 1px var(--dsw-alias-state-error-primary);
+  box-shadow: inset 0 0 0 1px var(--dsw-alias-state-error-primary);
+}
+
+.renameInput[aria-invalid="true"]:focus {
+  box-shadow:
+    inset 0 0 0 1px var(--dsw-alias-state-error-primary),
+    0 0 0 calc(var(--dsw-focus-ring-width) + 1px)
+      color-mix(in srgb, var(--dsw-alias-state-error-primary) 16%, transparent);
 }
 
 .renameInput:disabled {
   opacity: 0.55;
   cursor: not-allowed;
+}
+
+.renamePathRow {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-top: 10px;
+  min-width: 0;
+  font-size: var(--dsw-font-xxs-12-font-size);
+  line-height: var(--dsw-font-xxs-12-line-height);
+  color: var(--dsw-alias-label-secondary);
+}
+
+.renamePathLabel {
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.renamePathValue {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.renameResetButton {
+  margin-inline-end: auto;
 }
 
 .defaultHarnessOptions {

@@ -134,10 +134,12 @@ export function HarnessSelect({
     state.notInstalled.find((missing) => missing.id === id)?.name ??
     id;
   const currentName = harnessName(currentId);
-  const busy = state.pending !== null;
   const boundHarnessId = state.boundHarnessId;
   const boundHandoffEnabled = boundHarnessId !== null && handoffStatus !== "unsupported";
   const draftMode = state.isBlank && boundHarnessId === null && roleSnapshot === null;
+  const optimisticDraft = draftMode && state.optimistic === true;
+  const busy = state.pending !== null && !optimisticDraft;
+  const showSpinner = busy && state.pendingSource === "harness";
   const draftRole: AgentRole | undefined =
     draftMode && draftRoleSlug !== null
       ? roleState.roles.find((role) => role.slug === draftRoleSlug)
@@ -553,14 +555,14 @@ export function HarnessSelect({
         anchor={
           <button
             ref={trigger}
-            data-toolbar-fixed="harness"
+            data-harness-trigger=""
             type="button"
             className={shownRole === undefined ? css.trigger : `${css.trigger} ${css.roleTrigger}`}
             title={triggerTitle}
             aria-label={triggerAria}
             aria-haspopup="menu"
             aria-expanded={open}
-            aria-busy={busy}
+            aria-busy={showSpinner}
             disabled={locked || busy}
             onClick={() => {
               if (open) close();
@@ -571,7 +573,7 @@ export function HarnessSelect({
               }
             }}
           >
-            {busy ? (
+            {showSpinner ? (
               <StateDot state="ongoing" />
             ) : shownRole !== undefined ? (
               <>

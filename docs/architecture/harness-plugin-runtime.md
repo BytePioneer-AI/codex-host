@@ -345,6 +345,8 @@ Desktop 使用同一浏览器安全的解析函数展示菜单、当前选择和
 
 `thread/usage/inspect` 的结果通过可选 `accountCreditsSupported` 告诉客户端是否应在会话用量已到达后继续等待额度（百分比额度或预付费余额任一到达即停止等待；会话用量已到达而两者都没有返回时，只按退避节奏重试一轮，不持续轮询）；无需 Harness 名单。停止定时重试不影响用量更新通知触发的读取。旧 Host 未给此字段时不额外等待账号额度。Broker 插件通过构造选项 `accountCredits` 声明是否暴露缓存能力，不支持的 CodeBuddy/WorkBuddy/Cursor 路径不会假报可用；为兼容既有调用方该选项默认 true。Broker 的 Credits 转发保留刷新合并、无数据清空、失败保留最近值的既有行为，不等于其他可选能力已经全部转发。
 
+Codex Desktop 按 Host 订阅用量通知。只有该 Host 仍有挂载的输入框对应目标 Thread 时，才会因通知读取用量。切换 Thread 后，旧请求的迟到结果和排队的补查都要重新核对归属。窗口可见时，隐藏但仍挂载的输入框继续接收更新。整个窗口隐藏时，通知触发的读取按 Host 和 Thread 合并，恢复可见后只为仍挂载且收到过通知的 Thread 补查。显式打开浮窗和初始加载不经过此队列。最后一个输入框移除后释放该 Host 的订阅和待补查记录。用量、额度和余额都未变化时，保留当前控件，只刷新已打开额度浮窗的倒计时，原有的额度重试仍然生效。权限模式控件暂时移除时，保留最近一次待展示的额度或余额，重新定位后恢复显示。若暂时无法识别输入框归属，待确认为 Codex 输入框后再显示最新状态，期间已清空的额度不会重新出现。带角色的草稿转为 Thread 后，即使首次或恢复后的归属查询失败，也会独立读取新 Thread 的用量，发送仍受归属检查约束。
+
 以上字段对新 Host 是可选扩展，旧插件仍可加载。新增元数据须配合同版本 Host/客户端共享 schema 部署；旧版严格 schema 不保证接受新字段。本阶段没有引入 API 版本范围协商、插件热替换或原生会话迁移。安装未知 ID 的插件，经真实 Loader、Host RPC 和共享展示函数的测试覆盖权限、命令、更新说明、额度，以及缺失/失败能力；模拟验收不等于所有 Harness 的原生或 GUI 验收。
 
 ## 运行中切换 Model / Thinking
@@ -365,7 +367,7 @@ Host 按 Thread 串行处理配置 RPC（包括观察确认状态和写入映射
 
 ## 无状态冷读历史
 
-`HarnessAdapter.readSnapshot?(input)` 是可选的无状态只读入口，允许支持本地历史解析的 Adapter（当前包括 Pi、OMP、Antigravity、Claude Code）直接从原生历史文件/数据库投影 `HostThreadSnapshot`，无需 `open({ kind: "resume" })` 或拉起 Harness 子进程；Broker 通过 `adapter.readSnapshot` 转发该方法，未实现时返回 `unsupported`。Host 在 `thread/read`、`thread/turns/list`、`thread/items/list`、`ClientChannelHost.clientSnapshot` 以及委派 `/v1/thread/read`、`exportThread` 中对未加载（或已故障空闲）的外部 Thread 优先走冷读（未运行的 Subagent Thread 同样优先走 `adapter.subagents.readSnapshot` 无状态冷读，不常驻 `ReadonlySnapshotSession`），且只读路径不重置已加载会话的 `idleRelease` 空闲计时器、不因补齐历史 Turn 映射或迁移 `transportModelId` 而改写 `updatedAt`。当 Adapter 返回 `unsupported` 时：委派 `/v1/thread/read` 与 `exportThread` 走受并发上限约束的临时恢复-读取-释放回退（经 `ExternalThreadLifecycle.release()` 确认关闭，不注册进常驻 `#threads`）；Desktop/Web 交互式读取（`thread/read`、`thread/turns/list`、`clientSnapshot`）则回退到热恢复以便复用会话。父会话空闲释放时同步回收其已加载的子 Agent 会话。冷读返回 `persistentPlan: true` 的快照在 `thread/read` 时同样重放 `turn/plan/updated`，挂靠 Side Chat 仍按 `ownTurns` 裁剪父会话历史。
+`HarnessAdapter.readSnapshot?(input)` 是可选的无状态只读入口，允许支持本地历史解析的 Adapter（如 Pi、OMP、Antigravity、Claude Code、CodeBuddy、WorkBuddy 国际版与国内版、Kiro 等）直接从原生历史文件/数据库投影 `HostThreadSnapshot`，无需 `open({ kind: "resume" })` 或拉起 Harness 子进程；Broker 通过 `adapter.readSnapshot` 转发该方法，未实现时返回 `unsupported`。Host 在 `thread/read`、`thread/turns/list`、`thread/items/list`、`ClientChannelHost.clientSnapshot` 以及委派 `/v1/thread/read`、`exportThread` 中对未加载（或已故障空闲）的外部 Thread 优先走冷读（未运行的 Subagent Thread 同样优先走 `adapter.subagents.readSnapshot` 无状态冷读，不常驻 `ReadonlySnapshotSession`），且只读路径不重置已加载会话的 `idleRelease` 空闲计时器、不因补齐历史 Turn 映射或迁移 `transportModelId` 而改写 `updatedAt`。当 Adapter 返回 `unsupported` 时：委派 `/v1/thread/read` 与 `exportThread` 走受并发上限约束的临时恢复-读取-释放回退（经 `ExternalThreadLifecycle.release()` 确认关闭，不注册进常驻 `#threads`）；Desktop/Web 交互式读取（`thread/read`、`thread/turns/list`、`clientSnapshot`）则回退到热恢复以便复用会话。父会话空闲释放时同步回收其已加载的子 Agent 会话。冷读返回 `persistentPlan: true` 的快照在 `thread/read` 时同样重放 `turn/plan/updated`，挂靠 Side Chat 仍按 `ownTurns` 裁剪父会话历史。
 
 Broker 打开会话时通过 `supportsIndependentSnapshotRead` 报告独立读取能力。底层 Adapter 提供独立读取方法且 Session 未显式禁用时，此字段为 `true`。旧 Broker 省略此字段时，Host 在启动新 Turn 前通过已打开的 Session 恢复历史。
 

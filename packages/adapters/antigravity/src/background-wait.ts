@@ -4,6 +4,17 @@ import type { AntigravityAcpEvent } from "./acp-types.js";
 
 const TAIL_BYTES = 256 * 1024;
 const MAX_LOOKBACK_LINES = 16;
+const MAX_TASK_COMPLETION_LOOKBACK_LINES = 64;
+const MAX_TASK_LOOKUP_BYTES = 16 * 1024 * 1024;
+const MAX_DAEMON_LOOKBACK_LINES = 16;
+const COMPLETED_TASK_ID_PATTERN =
+  /Task id\s+"([^"]+)"\s+(?:finished|was cancel+ed|cancel+ed|failed|stopped|timed out)/gi;
+const STARTED_BG_TASK_PATTERN = /Tool is running as a background task with task id:\s*([^\s"'`]+)/i;
+const TASK_DESCRIPTION_PATTERN = /Task Description:\s*([^\r\n]+)/i;
+const SCHEDULE_DESCRIPTION_PATTERN = /^(?:Cron|Timer):/i;
+const CANCELLED_TASK_GENERIC_PATTERN = /Task\s+"([^"]+)"\s+(?:cancel+ed|killed|stopped)/i;
+const NO_BG_TASKS_GENERIC_PATTERN = /No background tasks are currently running/i;
+const TASK_WORD_PATTERN = /task/i;
 
 export const DEFAULT_SETTLE_MS = 300;
 export const DEFAULT_FALLBACK_MS = 1_500;
@@ -21,10 +32,13 @@ export interface AntigravityTranscriptTail {
   status: string;
   hasToolCalls: boolean;
   latestPlanner?: AntigravityPlannerTail | null;
+  completedTaskIds?: readonly string[];
+  hasPendingBackgroundTask?: boolean;
 }
 
 export interface AntigravityBackgroundWaitOptions {
   readTail?: (() => Promise<AntigravityTranscriptTail | null>) | null;
+  onTailRead?: (tail: AntigravityTranscriptTail) => void;
   canSettle: () => boolean;
   onSettled: () => void;
   settleMs?: number;
@@ -56,46 +70,381 @@ export function parseAntigravityTranscriptTail(line: string): AntigravityTranscr
   };
 }
 
-/**
- * Reads up to 256 KiB from the tail of an Antigravity `transcript.jsonl`, skipping `CHECKPOINT`
- * lines. When the newest record is neither `PLANNER_RESPONSE` nor `USER_INPUT`, scans back up to
- * 16 lines (stopping at `USER_INPUT`) to include `latestPlanner`.
- */
-export async function readLatestAntigravityTranscriptTail(
-  filePath: string,
-): Promise<AntigravityTranscriptTail | null> {
-  let handle;
+function parseRecord(line: string): Record<string, unknown> | null {
+  let parsed: unknown;
   try {
-    handle = await open(filePath, "r");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException | null)?.code === "ENOENT") return null;
-    throw error;
+    parsed = JSON.parse(line);
+  } catch {
+    return null;
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  return parsed as Record<string, unknown>;
+}
+
+function unquoteArg(value: unknown): string {
+  if (typeof value !== "string") return "";
+  const trimmed = value.trim();
+  if (
+    trimmed.length >= 2 &&
+    ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+      (trimmed.startsWith("'") && trimmed.endsWith("'")))
+  ) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (typeof parsed === "string") return parsed;
+    } catch {
+      return trimmed.slice(1, -1);
+    }
+  }
+  return trimmed;
+}
+
+interface RunCommandCallInfo {
+  commandLine: string;
+  isDaemon: boolean;
+}
+
+function extractRunCommandCalls(record: Record<string, unknown>): RunCommandCallInfo[] {
+  if (record.type !== "PLANNER_RESPONSE" || !Array.isArray(record.tool_calls)) return [];
+  const calls: RunCommandCallInfo[] = [];
+  for (const call of record.tool_calls) {
+    if (call === null || typeof call !== "object" || Array.isArray(call)) continue;
+    const obj = call as Record<string, unknown>;
+    if (obj.name !== "run_command") continue;
+    const args = obj.args;
+    if (args === null || typeof args !== "object" || Array.isArray(args)) continue;
+    const argObj = args as Record<string, unknown>;
+    const isDaemon =
+      argObj.IsDaemon === true ||
+      unquoteArg(argObj.IsDaemon).toLowerCase() === "true" ||
+      argObj.isDaemon === true ||
+      unquoteArg(argObj.isDaemon).toLowerCase() === "true";
+    const commandLine = unquoteArg(argObj.CommandLine ?? argObj.commandLine).trim();
+    if (commandLine) calls.push({ commandLine, isDaemon });
+  }
+  return calls;
+}
+
+function extractDaemonCommandLines(record: Record<string, unknown>): string[] {
+  return extractRunCommandCalls(record)
+    .filter((call) => call.isDaemon)
+    .map((call) => call.commandLine);
+}
+
+function matchesCommandDescription(commandLine: string, description: string): boolean {
+  return (
+    description.length > 0 &&
+    (commandLine.startsWith(description) || description.startsWith(commandLine))
+  );
+}
+
+function shortTaskId(taskId: string): string {
+  const slash = taskId.lastIndexOf("/");
+  return slash >= 0 ? taskId.slice(slash + 1) : taskId;
+}
+
+function extractCompletedTaskIdsFromRecord(record: Record<string, unknown>): string[] {
+  if (typeof record.content !== "string") return [];
+  const ids: string[] = [];
+  if (record.type === "SYSTEM_MESSAGE") {
+    COMPLETED_TASK_ID_PATTERN.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = COMPLETED_TASK_ID_PATTERN.exec(record.content)) !== null) {
+      const id = match[1]?.trim();
+      if (id) ids.push(id);
+    }
+  } else if (record.type === "GENERIC") {
+    const match = CANCELLED_TASK_GENERIC_PATTERN.exec(record.content);
+    if (match?.[1]) ids.push(match[1].trim());
+  }
+  return ids;
+}
+
+interface StartedBackgroundTaskRecord {
+  taskId: string;
+  stepIndex: number;
+  description: string;
+  isSchedule: boolean;
+}
+
+function extractStartedTaskRecord(
+  record: Record<string, unknown>,
+  stepIndex: number,
+): StartedBackgroundTaskRecord | null {
+  if (record.type !== "GENERIC" || typeof record.content !== "string") return null;
+  const idMatch = STARTED_BG_TASK_PATTERN.exec(record.content);
+  const taskId = idMatch?.[1]?.trim();
+  if (!taskId) return null;
+  const descMatch = TASK_DESCRIPTION_PATTERN.exec(record.content);
+  const description = descMatch?.[1]?.trim() ?? "";
+  return {
+    taskId,
+    stepIndex,
+    description,
+    isSchedule: SCHEDULE_DESCRIPTION_PATTERN.test(description),
+  };
+}
+
+function extractStartedNonScheduleTask(
+  record: Record<string, unknown>,
+  stepIndex: number,
+): StartedBackgroundTaskRecord | null {
+  const started = extractStartedTaskRecord(record, stepIndex);
+  return started && !started.isSchedule ? started : null;
+}
+
+type FileHandle = Awaited<ReturnType<typeof open>>;
+
+async function readFileSlice(
+  handle: FileHandle,
+  buffer: Buffer,
+  offset: number,
+  length: number,
+): Promise<Buffer> {
+  let totalRead = 0;
+  while (totalRead < length) {
+    const { bytesRead } = await handle.read(
+      buffer,
+      totalRead,
+      length - totalRead,
+      offset + totalRead,
+    );
+    if (bytesRead === 0) break;
+    totalRead += bytesRead;
+  }
+  return buffer.subarray(0, totalRead);
+}
+
+function recordCompletedIds(
+  record: Record<string, unknown>,
+  stepIndex: number,
+  completedTaskSteps: Map<string, number>,
+): void {
+  if (record.type !== "SYSTEM_MESSAGE" && record.type !== "GENERIC") return;
+  for (const id of extractCompletedTaskIdsFromRecord(record)) {
+    const prev = completedTaskSteps.get(id) ?? -1;
+    if (stepIndex > prev) completedTaskSteps.set(id, stepIndex);
+  }
+}
+
+async function scanTranscriptGap(
+  handle: FileHandle,
+  fromOffset: number,
+  toOffset: number,
+): Promise<Map<string, number>> {
+  const completedTaskSteps = new Map<string, number>();
+  if (toOffset <= fromOffset) return completedTaskSteps;
+
+  const chunkBuf = Buffer.allocUnsafe(Math.min(TAIL_BYTES, toOffset - fromOffset));
+  let carry: Buffer = Buffer.alloc(0);
+  let pos = fromOffset;
+
+  const processLine = (raw: Buffer) => {
+    let lineEnd = raw.length;
+    if (lineEnd > 0 && raw[lineEnd - 1] === 0x0d) lineEnd -= 1;
+    if (lineEnd === 0) return;
+    const rawLine = raw.subarray(0, lineEnd).toString("utf8");
+    if (!TASK_WORD_PATTERN.test(rawLine)) return;
+    const record = parseRecord(rawLine);
+    if (record === null) return;
+    const stepIndex = nonNegativeFinite(record.step_index);
+    if (stepIndex === null) return;
+    recordCompletedIds(record, stepIndex, completedTaskSteps);
+  };
+
+  while (pos < toOffset) {
+    const toRead = Math.min(chunkBuf.length, toOffset - pos);
+    const slice = await readFileSlice(handle, chunkBuf, pos, toRead);
+    if (slice.length === 0) break;
+    pos += slice.length;
+
+    const combined = carry.length > 0 ? Buffer.concat([carry, slice]) : slice;
+    let lineStart = 0;
+    while (lineStart < combined.length) {
+      const nl = combined.indexOf(0x0a, lineStart);
+      if (nl < 0) break;
+      processLine(combined.subarray(lineStart, nl));
+      lineStart = nl + 1;
+    }
+    carry =
+      lineStart < combined.length ? Buffer.from(combined.subarray(lineStart)) : Buffer.alloc(0);
+  }
+  if (carry.length > 0) processLine(carry);
+  return completedTaskSteps;
+}
+
+async function hasUnclassifiedPendingCompletion(
+  handle: FileHandle,
+  searchEndOffset: number,
+  unclassified: readonly { taskId: string; completedStep: number }[],
+  tailDaemonCommandLines: readonly string[],
+): Promise<boolean> {
+  if (unclassified.length === 0 || searchEndOffset <= 0) return false;
+
+  const remainingTargets = new Map<string, { taskId: string; shortId: string }>();
+  for (const item of unclassified) {
+    remainingTargets.set(item.taskId, {
+      taskId: item.taskId,
+      shortId: shortTaskId(item.taskId),
+    });
+  }
+  const awaitingDaemon: Array<{
+    taskId: string;
+    stepIndex: number;
+    description: string;
+    linesSinceStart: number;
+  }> = [];
+
+  const matchTargetKey = (taskId: string): string | null => {
+    if (remainingTargets.has(taskId)) return taskId;
+    const candidateShort = shortTaskId(taskId);
+    for (const [key, target] of remainingTargets) {
+      if (target.shortId === candidateShort) return key;
+    }
+    return null;
+  };
+
+  const chunkBuf = Buffer.allocUnsafe(Math.min(TAIL_BYTES, searchEndOffset));
+  let carry: Buffer = Buffer.alloc(0);
+  let endOffset = searchEndOffset;
+  let bytesScanned = 0;
+
+  while (
+    endOffset > 0 &&
+    bytesScanned < MAX_TASK_LOOKUP_BYTES &&
+    (remainingTargets.size > 0 || awaitingDaemon.length > 0)
+  ) {
+    const chunkStart = Math.max(0, endOffset - chunkBuf.length);
+    const toRead = endOffset - chunkStart;
+    const slice = await readFileSlice(handle, chunkBuf, chunkStart, toRead);
+    if (slice.length === 0) break;
+    endOffset = chunkStart;
+    bytesScanned += slice.length;
+
+    const combined = carry.length > 0 ? Buffer.concat([slice, carry]) : slice;
+    let startBound = 0;
+    if (chunkStart > 0) {
+      const firstNewline = combined.indexOf(0x0a);
+      if (firstNewline < 0) {
+        carry = Buffer.from(combined);
+        continue;
+      }
+      carry = Buffer.from(combined.subarray(0, firstNewline));
+      startBound = firstNewline + 1;
+    } else {
+      carry = Buffer.alloc(0);
+    }
+
+    let lineEndCursor = combined.length;
+    while (lineEndCursor > startBound && (remainingTargets.size > 0 || awaitingDaemon.length > 0)) {
+      const newline = combined.lastIndexOf(0x0a, lineEndCursor - 1);
+      const lineStart = newline >= startBound ? newline + 1 : startBound;
+      let lineEnd = lineEndCursor;
+      if (lineEnd > lineStart && combined[lineEnd - 1] === 0x0d) lineEnd -= 1;
+      lineEndCursor = newline >= startBound ? newline : startBound;
+      if (lineEnd <= lineStart) continue;
+
+      const rawLine = combined.subarray(lineStart, lineEnd).toString("utf8");
+
+      if (awaitingDaemon.length > 0) {
+        if (rawLine.includes("PLANNER_RESPONSE") || rawLine.includes("USER_INPUT")) {
+          const record = parseRecord(rawLine);
+          const stepIndex = record ? nonNegativeFinite(record.step_index) : null;
+          if (record && stepIndex !== null) {
+            if (record.type === "USER_INPUT") {
+              if (awaitingDaemon.some((task) => stepIndex < task.stepIndex)) return true;
+            } else if (record.type === "PLANNER_RESPONSE") {
+              const calls = extractRunCommandCalls(record);
+              for (let i = awaitingDaemon.length - 1; i >= 0; i -= 1) {
+                const task = awaitingDaemon[i]!;
+                if (stepIndex >= task.stepIndex) continue;
+                const matched = calls.find((call) =>
+                  matchesCommandDescription(call.commandLine, task.description),
+                );
+                if (matched) {
+                  if (!matched.isDaemon) return true;
+                  awaitingDaemon.splice(i, 1);
+                }
+              }
+            }
+          }
+        }
+        for (const task of awaitingDaemon) {
+          task.linesSinceStart += 1;
+          if (task.linesSinceStart > MAX_DAEMON_LOOKBACK_LINES) return true;
+        }
+      }
+
+      if (remainingTargets.size > 0) {
+        let maybeMatchesTarget = false;
+        for (const target of remainingTargets.values()) {
+          if (rawLine.includes(target.shortId)) {
+            maybeMatchesTarget = true;
+            break;
+          }
+        }
+        if (!maybeMatchesTarget) continue;
+        const record = parseRecord(rawLine);
+        if (record === null) continue;
+        const stepIndex = nonNegativeFinite(record.step_index);
+        if (stepIndex === null) continue;
+        const started = extractStartedTaskRecord(record, stepIndex);
+        if (!started) continue;
+        const key = matchTargetKey(started.taskId);
+        if (!key) continue;
+        remainingTargets.delete(key);
+        if (started.isSchedule) continue;
+        if (started.description.length === 0) return true;
+        if (
+          tailDaemonCommandLines.some((cmd) => matchesCommandDescription(cmd, started.description))
+        ) {
+          continue;
+        }
+        awaitingDaemon.push({
+          taskId: started.taskId,
+          stepIndex: started.stepIndex,
+          description: started.description,
+          linesSinceStart: 0,
+        });
+      }
+    }
   }
 
-  let buffer: Buffer;
-  let truncatedHead = false;
-  try {
-    const info = await handle.stat();
-    if (info.size === 0) return null;
-    const toRead = Math.min(info.size, TAIL_BYTES);
-    const offset = info.size - toRead;
-    truncatedHead = offset > 0;
-    buffer = Buffer.allocUnsafe(toRead);
-    let totalRead = 0;
-    while (totalRead < toRead) {
-      const { bytesRead } = await handle.read(
-        buffer,
-        totalRead,
-        toRead - totalRead,
-        offset + totalRead,
-      );
-      if (bytesRead === 0) break;
-      totalRead += bytesRead;
+  return awaitingDaemon.length > 0;
+}
+
+interface TailReadResult {
+  tail: AntigravityTranscriptTail;
+  scannedFromOffset: number;
+  completeEndOffset: number;
+  fileSize: number;
+}
+
+function collectUnclassifiedCompletions(
+  completedTaskSteps: ReadonlyMap<string, number>,
+  startedIds: ReadonlySet<string>,
+  latestPlannerStep: number,
+): Array<{ taskId: string; completedStep: number }> {
+  const unclassified: Array<{ taskId: string; completedStep: number }> = [];
+  for (const [taskId, completedStep] of completedTaskSteps) {
+    if (startedIds.has(taskId)) continue;
+    if (latestPlannerStep <= completedStep) {
+      unclassified.push({ taskId, completedStep });
     }
-    buffer = buffer.subarray(0, totalRead);
-  } finally {
-    await handle.close();
   }
+  return unclassified;
+}
+
+async function readTailWithHandle(
+  handle: FileHandle,
+  previousCursorOffset: number | null,
+): Promise<TailReadResult | null> {
+  const info = await handle.stat();
+  if (info.size === 0) return null;
+  const toRead = Math.min(info.size, TAIL_BYTES);
+  const offset = info.size - toRead;
+  const truncatedHead = offset > 0;
+  const buffer = await readFileSlice(handle, Buffer.allocUnsafe(toRead), offset, toRead);
 
   let startBound = 0;
   if (truncatedHead) {
@@ -104,12 +453,22 @@ export async function readLatestAntigravityTranscriptTail(
     startBound = firstNewline + 1;
   }
 
+  const lastNewline = buffer.lastIndexOf(0x0a);
+  const completeEndOffset = lastNewline >= startBound ? offset + lastNewline + 1 : offset;
+
   let latest: AntigravityTranscriptTail | null = null;
   let latestPlanner: AntigravityPlannerTail | null = null;
+  let plannerSearchDone = false;
   let scanned = 0;
+  let totalScanned = 0;
+  let scannedFromOffset = offset + startBound;
+  const completedTaskSteps = new Map<string, number>();
+  const startedTasks: StartedBackgroundTaskRecord[] = [];
+  const daemonCommandLines: string[] = [];
+  let latestNoBgTasksStep = -1;
   let end = buffer.length;
 
-  while (end > startBound) {
+  while (end > startBound && totalScanned < MAX_TASK_COMPLETION_LOOKBACK_LINES) {
     const newline = buffer.lastIndexOf(0x0a, end - 1);
     const lineStart = newline >= startBound ? newline + 1 : startBound;
     let lineEnd = end;
@@ -119,31 +478,208 @@ export async function readLatestAntigravityTranscriptTail(
     end = newline >= startBound ? newline : startBound;
 
     if (lineEnd <= lineStart) continue;
-    const entry = parseAntigravityTranscriptTail(
-      buffer.subarray(lineStart, lineEnd).toString("utf8"),
-    );
-    if (entry === null || entry.type === "CHECKPOINT") continue;
+    const rawLine = buffer.subarray(lineStart, lineEnd).toString("utf8");
+    const record = parseRecord(rawLine);
+    if (record === null) continue;
+    const entry = parseAntigravityTranscriptTail(rawLine);
+    if (entry === null) continue;
+    totalScanned += 1;
+    scannedFromOffset = offset + lineStart;
+
+    if (entry.type === "SYSTEM_MESSAGE" || entry.type === "GENERIC") {
+      recordCompletedIds(record, entry.stepIndex, completedTaskSteps);
+      if (
+        entry.type === "GENERIC" &&
+        typeof record.content === "string" &&
+        NO_BG_TASKS_GENERIC_PATTERN.test(record.content)
+      ) {
+        if (entry.stepIndex > latestNoBgTasksStep) latestNoBgTasksStep = entry.stepIndex;
+      }
+      const started = extractStartedNonScheduleTask(record, entry.stepIndex);
+      if (started) startedTasks.push(started);
+    } else if (entry.type === "PLANNER_RESPONSE") {
+      daemonCommandLines.push(...extractDaemonCommandLines(record));
+    }
+
+    if (entry.type === "CHECKPOINT") continue;
 
     if (latest === null) {
       latest = entry;
-      if (entry.type === "PLANNER_RESPONSE" || entry.type === "USER_INPUT") break;
+      if (entry.type === "PLANNER_RESPONSE" || entry.type === "USER_INPUT") {
+        plannerSearchDone = true;
+      }
       continue;
     }
 
-    scanned += 1;
-    if (entry.type === "PLANNER_RESPONSE") {
-      latestPlanner = {
-        stepIndex: entry.stepIndex,
-        status: entry.status,
-        hasToolCalls: entry.hasToolCalls,
-      };
-      break;
+    if (!plannerSearchDone) {
+      scanned += 1;
+      if (entry.type === "PLANNER_RESPONSE") {
+        latestPlanner = {
+          stepIndex: entry.stepIndex,
+          status: entry.status,
+          hasToolCalls: entry.hasToolCalls,
+        };
+        plannerSearchDone = true;
+      } else if (entry.type === "USER_INPUT" || scanned >= MAX_LOOKBACK_LINES) {
+        plannerSearchDone = true;
+      }
     }
-    if (entry.type === "USER_INPUT" || scanned >= MAX_LOOKBACK_LINES) break;
   }
 
   if (latest === null) return null;
-  return latestPlanner !== null ? { ...latest, latestPlanner } : latest;
+
+  const effectiveCursor =
+    previousCursorOffset !== null && previousCursorOffset > info.size ? 0 : previousCursorOffset;
+  if (effectiveCursor !== null && effectiveCursor < scannedFromOffset) {
+    const gapCompleted = await scanTranscriptGap(handle, effectiveCursor, scannedFromOffset);
+    for (const [id, step] of gapCompleted) {
+      const prev = completedTaskSteps.get(id) ?? -1;
+      if (step > prev) completedTaskSteps.set(id, step);
+    }
+  }
+
+  const latestPlannerStep =
+    latest.type === "PLANNER_RESPONSE" ? latest.stepIndex : (latestPlanner?.stepIndex ?? -1);
+  const startedIds = new Set<string>();
+  let hasPendingBackgroundTask = false;
+  for (const started of startedTasks) {
+    startedIds.add(started.taskId);
+    if (started.stepIndex < latestNoBgTasksStep) continue;
+    const isDaemonCommand = daemonCommandLines.some((cmd) =>
+      matchesCommandDescription(cmd, started.description),
+    );
+    if (isDaemonCommand) continue;
+    const completedStep = completedTaskSteps.get(started.taskId);
+    // Block settlement while a non-schedule background task has not finished yet, OR finished
+    // after the latest PLANNER_RESPONSE (so the model has not processed its completion yet).
+    if (
+      completedStep === undefined ||
+      completedStep <= started.stepIndex ||
+      latestPlannerStep <= completedStep
+    ) {
+      hasPendingBackgroundTask = true;
+      break;
+    }
+  }
+  if (!hasPendingBackgroundTask) {
+    const unclassified = collectUnclassifiedCompletions(
+      completedTaskSteps,
+      startedIds,
+      latestPlannerStep,
+    );
+    if (unclassified.length > 0) {
+      hasPendingBackgroundTask = await hasUnclassifiedPendingCompletion(
+        handle,
+        scannedFromOffset,
+        unclassified,
+        daemonCommandLines,
+      );
+    }
+  }
+  const completedTaskIds = completedTaskSteps.size > 0 ? [...completedTaskSteps.keys()] : undefined;
+  return {
+    tail: {
+      ...latest,
+      ...(latestPlanner !== null ? { latestPlanner } : {}),
+      ...(completedTaskIds ? { completedTaskIds } : {}),
+      ...(hasPendingBackgroundTask ? { hasPendingBackgroundTask: true } : {}),
+    },
+    scannedFromOffset,
+    completeEndOffset,
+    fileSize: info.size,
+  };
+}
+
+/**
+ * Reads up to 256 KiB from the tail of an Antigravity `transcript.jsonl`, skipping `CHECKPOINT`
+ * lines. When the newest record is neither `PLANNER_RESPONSE` nor `USER_INPUT`, scans back up to
+ * 16 lines (stopping at `USER_INPUT`) to include `latestPlanner`. Also scans up to 64 trailing
+ * lines for background task start/completion records so unresolved non-schedule background tasks
+ * (such as commands that exceeded `WaitMsBeforeAsync`) prevent premature turn settlement; when a
+ * completion newer than `latestPlanner` lacks an in-window start record, scans backwards (up to
+ * 16 MiB) to classify whether that task was a non-schedule non-daemon command.
+ */
+export async function readLatestAntigravityTranscriptTail(
+  filePath: string,
+): Promise<AntigravityTranscriptTail | null> {
+  let handle: FileHandle;
+  try {
+    handle = await open(filePath, "r");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | null)?.code === "ENOENT") return null;
+    throw error;
+  }
+  try {
+    const result = await readTailWithHandle(handle, null);
+    return result?.tail ?? null;
+  } finally {
+    await handle.close();
+  }
+}
+
+export interface AntigravityTranscriptTailReader {
+  prime: () => Promise<AntigravityTranscriptTail | null>;
+  read: () => Promise<AntigravityTranscriptTail | null>;
+}
+
+/**
+ * Stateful per-turn reader for `transcript.jsonl` that keeps a byte offset cursor across reads so
+ * task completion notices that fall out of the 64-line / 256 KiB tail window during long tool loops
+ * are still discovered and reconciled before checking `canSettle`.
+ */
+export function createAntigravityTranscriptTailReader(
+  filePath: string,
+): AntigravityTranscriptTailReader {
+  let cursorOffset: number | null = null;
+  let primed = false;
+  let primedTail: AntigravityTranscriptTail | null = null;
+
+  const readWithCursor = async (useCursor: boolean): Promise<AntigravityTranscriptTail | null> => {
+    let handle: FileHandle;
+    try {
+      handle = await open(filePath, "r");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException | null)?.code === "ENOENT") {
+        cursorOffset = 0;
+        return null;
+      }
+      throw error;
+    }
+    try {
+      const scanFrom = useCursor ? cursorOffset : null;
+      const result = await readTailWithHandle(handle, scanFrom);
+      if (!result) {
+        cursorOffset = 0;
+        return null;
+      }
+      if (cursorOffset === null || result.fileSize < cursorOffset) {
+        cursorOffset = result.completeEndOffset;
+      } else {
+        cursorOffset = Math.max(cursorOffset, result.completeEndOffset);
+      }
+      return result.tail;
+    } finally {
+      await handle.close();
+    }
+  };
+
+  return {
+    async prime() {
+      const tail = await readWithCursor(false);
+      primed = true;
+      primedTail = tail;
+      return tail;
+    },
+    async read() {
+      if (primed) {
+        primed = false;
+        const tail = primedTail;
+        primedTail = null;
+        return tail;
+      }
+      return readWithCursor(true);
+    },
+  };
 }
 
 function isFinishedNoToolReply(
@@ -175,6 +711,7 @@ function hasFreshNoToolPlanner(
  */
 export class AntigravityBackgroundWaitDetector {
   readonly #readTail: (() => Promise<AntigravityTranscriptTail | null>) | null;
+  readonly #onTailRead: ((tail: AntigravityTranscriptTail) => void) | undefined;
   readonly #canSettle: () => boolean;
   readonly #onSettled: () => void;
   readonly #settleMs: number;
@@ -203,6 +740,7 @@ export class AntigravityBackgroundWaitDetector {
 
   constructor(options: AntigravityBackgroundWaitOptions) {
     this.#readTail = options.readTail ?? null;
+    this.#onTailRead = options.onTailRead;
     this.#canSettle = options.canSettle;
     this.#onSettled = options.onSettled;
     this.#settleMs = options.settleMs ?? DEFAULT_SETTLE_MS;
@@ -384,6 +922,7 @@ export class AntigravityBackgroundWaitDetector {
         if (!this.#active || this.#baseline !== read) return;
         if (tail) {
           this.#baselineStep = Math.max(this.#baselineStep ?? -1, tail.stepIndex);
+          this.#onTailRead?.(tail);
         }
       })
       .catch(() => {});
@@ -437,15 +976,18 @@ export class AntigravityBackgroundWaitDetector {
     return true;
   }
 
-  #canConfirmNow(generation: number): boolean {
+  #canConfirmPreTail(generation: number): boolean {
     return (
       this.#active &&
       !this.#settled &&
       this.#generation === generation &&
       this.#pendingInteractions === 0 &&
-      this.#activeStepToolIds.size === 0 &&
-      this.#canSettle()
+      this.#activeStepToolIds.size === 0
     );
+  }
+
+  #canConfirmNow(generation: number): boolean {
+    return this.#canConfirmPreTail(generation) && this.#canSettle();
   }
 
   async #confirmSettle(
@@ -454,16 +996,22 @@ export class AntigravityBackgroundWaitDetector {
     isFallback: boolean,
     attempt: number,
   ): Promise<void> {
-    if (!this.#canConfirmNow(generation)) return;
+    if (!this.#canConfirmPreTail(generation)) return;
 
     if (this.#readTail) {
       if (this.#baseline) await this.#baseline;
-      if (!this.#canConfirmNow(generation)) return;
+      if (!this.#canConfirmPreTail(generation)) return;
 
       const tail = await this.#readTail().catch(() => null);
+      if (tail) this.#onTailRead?.(tail);
       if (!this.#canConfirmNow(generation)) return;
 
       if (tail) {
+        if (tail.hasPendingBackgroundTask) {
+          // A non-schedule background task (such as a run_command that exceeded WaitMsBeforeAsync)
+          // has not finished and been processed by a subsequent PLANNER_RESPONSE yet.
+          return;
+        }
         const fresh = isFreshStep(tail.stepIndex, this.#baselineStep);
         if (isFinishedNoToolReply(tail) && fresh) {
           this.#baselineStep = Math.max(this.#baselineStep ?? -1, tail.stepIndex);
@@ -471,20 +1019,38 @@ export class AntigravityBackgroundWaitDetector {
           // A fresh PLANNER_RESPONSE with tool calls or non-DONE status did not yield control.
           return;
         } else if (hasFreshNoToolPlanner(tail, this.#baselineStep)) {
+          if (tail.type === "SYSTEM_MESSAGE" && attempt === 0) {
+            if (this.#scheduleRetry(generation, hadText, isFallback, attempt)) {
+              return;
+            }
+          }
           this.#baselineStep = Math.max(this.#baselineStep ?? -1, tail.stepIndex);
+        } else if (
+          tail.latestPlanner &&
+          isFreshStep(tail.latestPlanner.stepIndex, this.#baselineStep)
+        ) {
+          // A fresh trailing non-planner record (such as GENERIC for a backgrounded command)
+          // whose latestPlanner called tools or is not DONE did not yield control.
+          return;
         } else {
           if (this.#scheduleRetry(generation, hadText, isFallback, attempt)) {
             return;
           }
-          if (!hadText) return;
+          // When transcript.jsonl exists on disk, never blindly settle without confirming a fresh
+          // tool-less DONE PLANNER_RESPONSE (for example while a model spends >6.9s generating a
+          // large tool-call argument payload after streaming an intro sentence).
+          return;
         }
       } else {
         if (this.#scheduleRetry(generation, hadText, isFallback, attempt)) {
           return;
         }
-        if (!hadText) return;
+        // Without usage.context confirmation (quiet fallback), never settle when transcript is absent.
+        if (isFallback || !hadText || this.#baselineStep !== null) return;
       }
-    } else if (!hadText) {
+    } else if (isFallback || !hadText) {
+      return;
+    } else if (!this.#canConfirmNow(generation)) {
       return;
     }
 

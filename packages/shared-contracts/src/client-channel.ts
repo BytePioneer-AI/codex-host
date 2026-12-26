@@ -3,6 +3,8 @@ import {
   HARNESS_ENABLEMENT_SET_METHOD,
 } from "./harness-enablement.js";
 import { STORAGE_RPC_METHODS } from "./worktree-storage.js";
+import { SCHEDULES_RPC_METHODS } from "./schedules-pure.js";
+import { UI_CARDS_CAPABILITY, UI_CARDS_RPC_METHODS, uiCardIdSchema } from "./ui-cards.js";
 import { jsonObjectSchema } from "./json-value.js";
 import { z } from "zod";
 import { RELATED_THREADS_HOST_READ_METHOD, relatedThreadKindSchema } from "./related-threads.js";
@@ -56,6 +58,7 @@ import {
   GROUP_RECORD_INTERACTION_ANSWER_METHOD,
 } from "./group-chat-pure.js";
 import { THREAD_ARCHIVE_CONFIRM_METHOD } from "./thread-archive-confirm.js";
+import { WORKTREE_CREATE_METHOD, WORKTREE_INSPECT_METHOD } from "./worktree.js";
 import { threadTreeHandoffSchema } from "./thread-tree-watch.js";
 import {
   THREAD_HANDOFF_CAPABILITIES_METHOD,
@@ -74,6 +77,7 @@ import {
 } from "./projectless-workspace.js";
 
 import { NATIVE_CODEX_GOAL_METHOD } from "./native-codex-goal.js";
+import { COMPOSER_SUGGESTION_METHOD, composerSuggestionSchema } from "./composer-suggestion.js";
 import { VOICE_CONFIG_GET_METHOD, VOICE_CONFIG_SET_METHOD } from "./voice.js";
 import {
   EXTENSION_AUTO_STAR_GET_METHOD,
@@ -93,6 +97,11 @@ import {
 } from "./codex-engine.js";
 import { CODEX_RESET_CREDITS_CONSUME_METHOD } from "./codex-accounts.js";
 import { HARNESS_AUTH_METHOD } from "./harness-auth.js";
+import {
+  SIDEBAR_BROWSER_CONTROL_METHOD,
+  SIDEBAR_BROWSER_MAX_URL_LENGTH,
+  type SidebarBrowserCollabTabSummary,
+} from "./sidebar-browser.js";
 
 export const HARNESS_NORMALIZE_SELECTION_METHOD = "codexhost/harness/selection/normalize";
 export const harnessStoredSelectionSchema = z.object({
@@ -114,12 +123,47 @@ export const CLIENT_REQUEST_LIMIT_BYTES = 128 * 1024 * 1024;
 export const THREAD_QUEUE_START_IF_EMPTY_PARAM = "codexhostQueueStartIfEmpty";
 export const THREAD_SECTION_CAPABILITY = "threadSectionsV1";
 export const GROUP_ROOMS_CAPABILITY = "groupRoomsV1";
+export const SCHEDULES_CAPABILITY = "schedulesV1";
+export { UI_CARDS_CAPABILITY };
 export const AGENT_ROLES_CAPABILITY = "agentRolesV1";
 export const GROUP_TURN_NOTIFICATIONS_CAPABILITY = "groupTurnNotificationsV1";
 export const HARNESS_ACCOUNTS_CHANGED_CAPABILITY = "harnessAccountsChangedV1";
 export const RELATED_THREADS_CHANGED_CAPABILITY = "relatedThreadsChangedV1";
 export const WATCH_SETS_CHANGED_CAPABILITY = "watchSetsChangedV1";
 export const LIVE_DELTA_CAPABILITY = "liveDeltaV1";
+export const COMPOSER_SUGGESTION_CAPABILITY = "composerSuggestionV1";
+export const SIDEBAR_BROWSER_COLLAB_CHANGED_CAPABILITY = "sidebar-browser-collab-changed";
+export { SIDEBAR_BROWSER_CONTROL_METHOD };
+
+export const sidebarBrowserControlModeSchema = z.enum(["idle", "agent_driving", "user_control"]);
+export const sidebarBrowserControlActionSchema = z.enum(["takeover", "handback"]);
+export const sidebarBrowserCollabTabSummarySchema = z.object({
+  tabKey: z.string().min(1).max(256),
+  pageInstanceId: z.string().min(1).max(256),
+  collabTab: z.boolean(),
+  createdByAgent: z.boolean(),
+  boundThreadId: z.string().min(1).max(1024).optional(),
+  boundAgentLabel: z.string().min(1).max(256).optional(),
+  controlMode: sidebarBrowserControlModeSchema,
+  actionText: z.string().max(1024).optional(),
+  displayUrl: z.string().max(SIDEBAR_BROWSER_MAX_URL_LENGTH).optional(),
+  title: z.string().max(2048),
+  updatedAt: z.number().int().nonnegative(),
+}) satisfies z.ZodType<SidebarBrowserCollabTabSummary>;
+
+export const sidebarBrowserControlParamsSchema = z.strictObject({
+  tabKey: z.string().min(1).max(256),
+  action: sidebarBrowserControlActionSchema,
+});
+export type SidebarBrowserControlParams = z.infer<typeof sidebarBrowserControlParamsSchema>;
+
+export const sidebarBrowserControlResultSchema = z.strictObject({
+  ok: z.boolean(),
+  tabKey: z.string().min(1).max(256),
+  controlMode: sidebarBrowserControlModeSchema.optional(),
+  revision: z.number().int().nonnegative().optional(),
+});
+export type SidebarBrowserControlResult = z.infer<typeof sidebarBrowserControlResultSchema>;
 const threadSectionName = z.string().trim().min(1);
 const threadSectionId = z.string().min(1);
 const threadSectionAppearance = z.object({
@@ -174,6 +218,9 @@ export type ClientThreadSectionMutationResult = z.infer<
  */
 export const DELEGATED_THREAD_ACTIVITY_METHOD = "codexhost/thread/delegation/activity";
 
+/** Only the owning Host can atomically refuse a busy or queued external Side Chat. */
+export const EXTERNAL_SIDE_CHAT_DELETE_METHOD = "codexhost/thread/sideChat/delete";
+
 export const CLIENT_CHANNEL_METHODS = [
   "codexhost/skills/list",
   ROLES_LIST_METHOD,
@@ -213,10 +260,14 @@ export const CLIENT_CHANNEL_METHODS = [
   GROUPS_LIST_INTERACTIONS_METHOD,
   GROUPS_RESPOND_INTERACTION_METHOD,
   GROUP_RECORD_INTERACTION_ANSWER_METHOD,
+  ...SCHEDULES_RPC_METHODS,
+  ...UI_CARDS_RPC_METHODS,
   "codexhost/voice/status",
   "codexhost/voice/transcribe",
   VOICE_CONFIG_GET_METHOD,
   VOICE_CONFIG_SET_METHOD,
+  WORKTREE_INSPECT_METHOD,
+  WORKTREE_CREATE_METHOD,
   "codexhost/harness/display-settings/get",
   "codexhost/harness/display-settings/set",
   "codexhost/harness/display-settings/capabilities",
@@ -232,19 +283,24 @@ export const CLIENT_CHANNEL_METHODS = [
   "thread/read",
   NATIVE_CODEX_GOAL_METHOD,
   "thread/resume",
+  "thread/realtime/start",
+  "thread/realtime/stop",
   "thread/fork",
   "thread/turns/list",
   "thread/revert",
   "codexhost/thread/rewind",
   "thread/items/list",
+  "thread/timeline/list",
   "thread/start",
   "thread/inject_items",
   "thread/name/set",
+  COMPOSER_SUGGESTION_METHOD,
   "codexhost/thread/title/generate",
   "thread/archive",
   THREAD_ARCHIVE_CONFIRM_METHOD,
   "thread/unarchive",
   "thread/delete",
+  EXTERNAL_SIDE_CHAT_DELETE_METHOD,
   "turn/start",
   "turn/interrupt",
   "turn/steer",
@@ -327,6 +383,7 @@ export const CLIENT_CHANNEL_METHODS = [
   "codexhost/usage/model-prices/default",
   "codexhost/usage/statistics/get",
   "codexhost/update/check",
+  "codexhost/update/releases",
   "codexhost/update/start",
   "codexhost/update/status",
   "codexhost/announcement/get",
@@ -335,6 +392,7 @@ export const CLIENT_CHANNEL_METHODS = [
   PRODUCT_TELEMETRY_SET_METHOD,
   PRODUCT_TELEMETRY_SIGNAL_METHOD,
   "codexhost/sessions/loaded/list",
+  SIDEBAR_BROWSER_CONTROL_METHOD,
   ...STORAGE_RPC_METHODS,
 ] as const;
 /** Native custom sections in the order returned by the official app-server. */
@@ -418,6 +476,12 @@ export const clientProjectlessWorkspaceSchema = z
   })
   .strict();
 
+/** `thread/start` rejected before any Thread exists because the projectless directory could not
+ * be allocated. Only this code with this message prefix lets a caller retry the same first message. */
+export const PROJECTLESS_WORKSPACE_ALLOCATION_ERROR_CODE = -32081;
+export const PROJECTLESS_WORKSPACE_ALLOCATION_ERROR_PREFIX =
+  "Projectless workspace could not be allocated";
+
 export const clientWorkspaceReadCapabilitiesSchema = z.object({
   allowEmptyNativeFallback: z.boolean().optional(),
 });
@@ -480,6 +544,18 @@ export const clientChannelEventSchema = z.discriminatedUnion("type", [
     cursor: clientChannelCursorSchema,
     roomId: z.string().optional(),
   }),
+  z.object({
+    type: z.literal("schedules-changed"),
+    cursor: clientChannelCursorSchema,
+    scheduleId: z.string().optional(),
+  }),
+  z.object({
+    type: z.literal("ui-cards-changed"),
+    cursor: clientChannelCursorSchema,
+    cardId: uiCardIdSchema.optional(),
+    threadId: z.string().min(1).optional(),
+    roomId: z.string().min(1).optional(),
+  }),
   z.object({ type: z.literal("roles-changed"), cursor: clientChannelCursorSchema }),
   z.object({
     type: z.literal("group-turn-notification"),
@@ -538,6 +614,16 @@ export const clientChannelEventSchema = z.discriminatedUnion("type", [
     cursor: clientChannelCursorSchema,
     threadId: z.string().min(1),
   }),
+  z.object({
+    type: z.literal("composer-suggestion"),
+    cursor: clientChannelCursorSchema,
+    ...composerSuggestionSchema.shape,
+  }),
+  z.object({
+    type: z.literal("sidebar-browser-collab-changed"),
+    cursor: clientChannelCursorSchema,
+    tabs: z.array(sidebarBrowserCollabTabSummarySchema),
+  }),
 ]);
 export type ClientChannelEvent = z.infer<typeof clientChannelEventSchema>;
 const clientQuestionSchema = z.discriminatedUnion("type", [
@@ -582,6 +668,34 @@ export const clientInteractionSchema = z.object({
   request: record,
 });
 export type ClientInteraction = z.infer<typeof clientInteractionSchema>;
+
+export const BROWSER_ALL_SITES_ACTION = "acceptAllSites";
+
+/** Keep the selected scope intact across the Web and Desktop approval surfaces. */
+export function elicitationApprovalResult(action: { id: string; effect: string }) {
+  switch (action.effect) {
+    case "deny":
+      return { action: "decline" };
+    case "allowOnce":
+      return { action: "accept", content: {} };
+    case "allowForSession":
+      return { action: "accept", content: {}, _meta: { persist: "session" } };
+    case "allowAlways":
+      return {
+        action: "accept",
+        content: {},
+        _meta: {
+          persist: "always",
+          ...(action.id === BROWSER_ALL_SITES_ACTION
+            ? { browser_use_persistent_approval_scope: "all-sites" }
+            : {}),
+        },
+      };
+    default:
+      throw new Error("Host approval action is unsupported by this client version");
+  }
+}
+
 const clientQueuedSubmissionSchema = z
   .object({
     id: z.string().min(1),
@@ -818,6 +932,8 @@ export const clientThreadSnapshotSchema = z.object({
     .object({
       name: z.string().min(1),
       turn: clientTurnSchema,
+      /** Correlates a typed command with its optimistic input, absent for menu actions. */
+      clientUserMessageId: z.string().min(1).optional(),
       /** First ordinary Turn started after this command; its retained result is not a new event. */
       subsequentTurnId: z.string().min(1).optional(),
     })
@@ -866,6 +982,18 @@ export const clientThreadSnapshotSchema = z.object({
   interactions: z.array(clientInteractionSchema),
   handoff: threadHandoffMetadataSchema.optional(),
   threadProgress: nativeThreadProgressSchema.optional(),
+  /** Latest applicable turn/plan/updated. An explicit empty plan clears the checklist. */
+  turnPlan: z
+    .object({
+      turnId: z.string().min(1),
+      plan: z.array(
+        z.object({
+          step: z.string(),
+          status: z.enum(["pending", "inProgress", "completed"]),
+        }),
+      ),
+    })
+    .optional(),
 });
 export type ClientThreadSnapshot = z.infer<typeof clientThreadSnapshotSchema>;
 export type ClientFileOperation = NonNullable<

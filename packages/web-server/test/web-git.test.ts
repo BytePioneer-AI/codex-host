@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
 import {
@@ -369,6 +369,55 @@ test("stage, unstage, discard (tracked + untracked), commit, and amend mutate re
   }
 });
 
+test("file actions and diffs treat brackets in a path literally", async () => {
+  const repo = await initTempRepo();
+  try {
+    const route = "app/[slug]/page.tsx";
+    const sibling = "app/u/page.tsx"; // matched by the pattern app/[slug]/page.tsx
+    for (const path of [route, sibling]) {
+      await mkdir(dirname(join(repo, path)), { recursive: true });
+      await writeFile(join(repo, path), "base\n", "utf8");
+    }
+    await runGit(repo, ["add", "-A"]);
+    await runGit(repo, ["commit", "-m", "initial"]);
+    for (const path of [route, sibling]) {
+      await writeFile(join(repo, path), `edited ${path}\n`, "utf8");
+    }
+
+    const { call } = createHarness({ s1: repo });
+    const changed = () => runGit(repo, ["diff", "--name-only"]);
+    const staged = () => runGit(repo, ["diff", "--cached", "--name-only"]);
+
+    const diffRes = await call(WEB_GIT_METHODS.diff, {
+      sessionId: "s1",
+      path: route,
+      scope: "unstaged",
+    });
+    assert.equal(diffRes.ok, true);
+    const { patch } = webGitDiffResultSchema.parse(diffRes.value);
+    assert.match(patch, /app\/\[slug\]\/page\.tsx/u);
+    assert.doesNotMatch(patch, /app\/u\/page/u);
+
+    await call(WEB_GIT_METHODS.stage, { sessionId: "s1", paths: [route] });
+    assert.equal(await staged(), route);
+
+    await runGit(repo, ["add", "-A"]);
+    await call(WEB_GIT_METHODS.unstage, { sessionId: "s1", paths: [route] });
+    assert.equal(await staged(), sibling);
+
+    await runGit(repo, ["reset", "-q"]);
+    await call(WEB_GIT_METHODS.discard, { sessionId: "s1", paths: [route] });
+    assert.equal(await readFile(join(repo, route), "utf8"), "base\n");
+    assert.equal(await readFile(join(repo, sibling), "utf8"), `edited ${sibling}\n`);
+
+    await writeFile(join(repo, route), "edited again\n", "utf8");
+    await call(WEB_GIT_METHODS.stashPush, { sessionId: "s1", paths: [route] });
+    assert.equal(await changed(), sibling);
+  } finally {
+    await rm(repo, { recursive: true, force: true });
+  }
+});
+
 test("log pagination, merge parents, ref tags, and commitFiles (root and merge)", async () => {
   const repo = await initTempRepo();
   try {
@@ -460,6 +509,46 @@ test("log pagination, merge parents, ref tags, and commitFiles (root and merge)"
     assert.equal(
       mergeFiles.files.some((f) => f.path === "side.txt"),
       true,
+    );
+  } finally {
+    await rm(repo, { recursive: true, force: true });
+  }
+});
+
+test("log and commitFiles ignore log.showSignature output for signed commits", async () => {
+  const repo = await initTempRepo();
+  try {
+    await writeFile(join(repo, "file.txt"), "v1\n", "utf8");
+    await runGit(repo, ["add", "file.txt"]);
+    await runGit(repo, ["commit", "-m", "root commit"]);
+    const rootSha = await runGit(repo, ["rev-parse", "HEAD"]);
+
+    // Git reports on any signature, valid or not, so the test needs no key.
+    const signature = "-----BEGIN SSH SIGNATURE-----\n AAAA\n -----END SSH SIGNATURE-----";
+    const raw = await runGit(repo, ["cat-file", "commit", "HEAD"]);
+    await writeFile(join(repo, "signed"), raw.replace("\n\n", `\ngpgsig ${signature}\n\n`), "utf8");
+    const signedSha = await runGit(repo, ["hash-object", "-t", "commit", "-w", "signed"]);
+    await rm(join(repo, "signed"));
+    assert.notEqual(signedSha, rootSha);
+    await runGit(repo, ["update-ref", "HEAD", signedSha]);
+    await runGit(repo, ["config", "log.showSignature", "true"]);
+
+    const { call } = createHarness({ s1: repo });
+    const logRes = await call(WEB_GIT_METHODS.log, { sessionId: "s1" });
+    assert.equal(logRes.ok, true);
+    const { commits } = webGitLogResultSchema.parse(logRes.value);
+    assert.deepEqual(
+      commits.map(({ sha, subject }) => ({ sha, subject })),
+      [{ sha: signedSha, subject: "root commit" }],
+    );
+
+    const filesRes = await call(WEB_GIT_METHODS.commitFiles, { sessionId: "s1", sha: signedSha });
+    assert.equal(filesRes.ok, true);
+    const files = webGitCommitFilesResultSchema.parse(filesRes.value);
+    assert.equal(files.sha, signedSha);
+    assert.deepEqual(
+      files.files.map((f) => f.path),
+      ["file.txt"],
     );
   } finally {
     await rm(repo, { recursive: true, force: true });

@@ -1,40 +1,18 @@
-/**
- * `slash.menu` namespace dictionaries: group titles keyed by source name
- * (the lookup chain returns the key itself, so an unknown source shows its
- * raw name), the pending row, and the listbox and header aria labels.
- */
+import type en from "./locales/en.json";
 
-/** Simplified Chinese dictionary (the key-set source of truth). */
-export const zh = {
-  command: "指令",
-  skill: "技能",
-  subagent: "子智能体",
-  loading: "正在加载…",
-  "search.aria": "搜索菜单",
-  "search.empty": "没有匹配结果",
-  "search.placeholder": "搜索指令、技能、会话或 Agent…",
-  "drill.aria": "进入目录",
-  "drill.hint": "进入目录",
-  "drill.key": "Tab",
-  "crumbs.aria": "目录导航",
-  "suggestions.aria": "触发候选建议",
-} satisfies Record<string, string>;
+export type MenuKey = keyof typeof en;
 
-/** The slash.menu namespace key union. */
-export type MenuKey = keyof typeof zh;
-
-/** English dictionary, checked complete against the zh key set. */
-export const en = {
-  command: "Commands",
-  skill: "Skills",
-  subagent: "Subagents",
-  loading: "Loading…",
-  "search.aria": "Search menu",
-  "search.empty": "No matches",
-  "search.placeholder": "Search commands, skills, sessions or agents…",
-  "drill.aria": "Browse folder",
-  "drill.hint": "Browse folder",
-  "drill.key": "Tab",
-  "crumbs.aria": "Folder navigation",
-  "suggestions.aria": "Trigger suggestions",
-} satisfies Record<MenuKey, string>;
+// @i18n-loaders-start dir="./locales" export="loaders"
+export const loaders = {
+  en: () => import("./locales/en.json").then((m) => m.default),
+  zh: () => import("./locales/zh.json").then((m) => m.default),
+  de: () => import("./locales/de.json").then((m) => m.default),
+  es: () => import("./locales/es.json").then((m) => m.default),
+  fr: () => import("./locales/fr.json").then((m) => m.default),
+  ja: () => import("./locales/ja.json").then((m) => m.default),
+  ko: () => import("./locales/ko.json").then((m) => m.default),
+  "pt-BR": () => import("./locales/pt-BR.json").then((m) => m.default),
+  ru: () => import("./locales/ru.json").then((m) => m.default),
+  "zh-TW": () => import("./locales/zh-TW.json").then((m) => m.default),
+} as const;
+// @i18n-loaders-end

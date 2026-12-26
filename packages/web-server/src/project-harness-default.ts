@@ -78,8 +78,8 @@ export function registerProjectHarnessDefault(
     if (existing.remote) {
       throw new RpcError("workspace/invalid-request", "Remote workspaces cannot be edited here.");
     }
-    const currentRoots = workspaces.rootPathsOf(workspaceId);
     const harnesses = await listAvailableHarnesses(catalog);
+    const currentRoots = workspaces.rootPathsOf(workspaceId);
     const hasMutation =
       request.title !== undefined ||
       request.rootPaths !== undefined ||
@@ -123,6 +123,7 @@ export function registerProjectHarnessDefault(
     }
 
     let nextRoots: string[] | undefined;
+    let expectedRoots: string[] | undefined;
     if (request.rootPaths !== undefined) {
       if (request.expectedRootPaths !== undefined) {
         if (
@@ -133,7 +134,7 @@ export function registerProjectHarnessDefault(
         ) {
           throw new RpcError("workspace/invalid-request", "Invalid expected workspace folders.");
         }
-        const expectedRoots = request.expectedRootPaths.map((entry) => entry.trim());
+        expectedRoots = request.expectedRootPaths.map((entry) => entry.trim());
         if (!sameRootOrder(expectedRoots, currentRoots)) {
           throw new RpcError(
             "workspace/conflict",
@@ -178,7 +179,12 @@ export function registerProjectHarnessDefault(
       try {
         const updated = await workspaces.updateWorkspace(workspaceId, {
           ...(nextTitle !== undefined ? { title: nextTitle } : {}),
-          ...(nextRoots !== undefined ? { rootPaths: nextRoots } : {}),
+          ...(nextRoots !== undefined
+            ? {
+                rootPaths: nextRoots,
+                ...(expectedRoots ? { expectedRootPaths: expectedRoots } : {}),
+              }
+            : {}),
         });
         updatedWorkspace = updated.workspace;
       } catch (error) {

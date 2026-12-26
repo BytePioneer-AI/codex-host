@@ -1,5 +1,5 @@
 import { JSDOM } from "jsdom";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   creditsPeriodLabel,
@@ -122,26 +122,73 @@ describe("Renderer credits control", () => {
     );
   });
 
-  describe("Desktop injected credits popover with monthly limit and creditBalance", () => {
+  describe("Desktop credits placement and popover", () => {
     const originalWindow = globalThis.window;
     const originalDocument = globalThis.document;
 
+    let dom: JSDOM;
+    let control: RendererCreditsControl;
+    let anchor: HTMLElement;
+
+    beforeEach(() => {
+      dom = new JSDOM("<!doctype html><body><span id='anchor'></span></body>");
+      globalThis.window = dom.window as unknown as Window & typeof globalThis;
+      globalThis.document = dom.window.document;
+      control = mountRendererCreditsControl("composer-1");
+      anchor = document.getElementById("anchor")!;
+      control.place(anchor);
+    });
+
     afterEach(() => {
+      control.dispose();
+      dom.window.close();
+      vi.useRealTimers();
       globalThis.window = originalWindow;
       globalThis.document = originalDocument;
     });
 
-    it("renders monthly window with coexisting Credits balance and credits-only mode", () => {
-      const dom = new JSDOM(
-        "<!doctype html><html><body><div id='host'><span id='anchor'></span></div></body></html>",
-      );
-      globalThis.window = dom.window as unknown as Window & typeof globalThis;
-      globalThis.document = dom.window.document;
-
-      const control = mountRendererCreditsControl("composer-1");
-      const anchor = dom.window.document.getElementById("anchor")!;
+    it("restores the latest credits when the permission anchor comes back", () => {
+      renderRendererCreditsControl(control, { periodType: "monthly", usedPercent: 20 });
+      control.root.remove();
+      control.anchor = null;
+      renderRendererCreditsControl(control, { periodType: "monthly", usedPercent: 45 });
       control.place(anchor);
+      expect(control.root.style.display).toBe("inline-flex");
+      expect(control.trigger.textContent).toContain("55%");
+      control.root.remove();
+      control.anchor = null;
+      renderRendererCreditsControl(control, null, "en", { amount: 12, currency: "USD" });
+      renderRendererCreditsControl(control, null);
+      control.place(anchor);
+      expect(control.root.style.display).toBe("none");
+    });
 
+    it("updates only the open countdown when the snapshot stays the same", () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date("2026-12-23T11:58:00Z"));
+      renderRendererCreditsControl(control, {
+        periodType: "monthly",
+        usedPercent: 12,
+        resetsAt: "2026-12-23T12:00:00Z",
+      });
+      control.trigger.click();
+      const line = control.popover.querySelector("[data-codexhost-reset-at]")!;
+      expect(line.textContent).toBe("Resets in 2m");
+      vi.advanceTimersByTime(60_000);
+      control.refreshCountdown();
+      expect(line.textContent).toBe("Resets in 1m");
+      const text = line.firstChild;
+      control.refreshCountdown();
+      expect(line.firstChild).toBe(text);
+      control.trigger.click();
+      vi.advanceTimersByTime(60_000);
+      control.refreshCountdown();
+      expect(line.textContent).toBe("Resets in 1m");
+      control.trigger.click();
+      expect(line.textContent).toBe("Resets soon");
+    });
+
+    it("renders monthly window with coexisting Credits balance and credits-only mode", () => {
       expect(
         renderRendererCreditsControl(
           control,
@@ -176,8 +223,6 @@ describe("Renderer credits control", () => {
       expect(
         control.popover.querySelector("[data-codexhost-credit-balance]")?.textContent,
       ).toContain("Unlimited");
-
-      control.dispose();
     });
   });
 });

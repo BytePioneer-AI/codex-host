@@ -40,6 +40,15 @@ export interface SelectionAnnotationDraft {
   readonly anchor?: ResponseAnnotationAnchor;
 }
 
+/** Optional extra action rendered beside the default selection actions. */
+export interface SelectionExtraAction {
+  readonly id: string;
+  readonly label: string;
+  /** When provided, the action is only offered for hosts that satisfy this check. */
+  readonly available?: ((host: Element) => boolean) | undefined;
+  readonly onSelect: (draft: SelectionAnnotationDraft, host: Element) => boolean;
+}
+
 /** Owner-provided copy for the action. */
 export interface SelectionActionsLabels extends SelectionCommentLabels {
   /** Button label: attach the selection to the chat. */
@@ -75,6 +84,7 @@ function isMobileTouch(event: PointerEvent, origin: Element | null): boolean {
   if (event.pointerType !== "touch" || !origin?.closest("[data-selection-answer]")) return false;
   const { userAgentData } = navigator as Navigator & { userAgentData?: { platform?: string } };
   return (
+    "__codexhostMobileHostSwitcher" in window ||
     "__codexhostAndroidHostSwitcher" in window ||
     userAgentData?.platform === "Android" ||
     isMobileDevice()
@@ -252,12 +262,20 @@ interface ComposingSelection extends AnswerSelection {
 export function SelectionActions({
   labels,
   onAdd,
+  canAdd,
+  canComment,
+  extraActions,
   container,
   portalZIndex,
   onComposingAnswerChange,
 }: {
   labels: SelectionActionsLabels;
   onAdd: (annotation: SelectionAnnotationDraft, host: Element) => boolean;
+  /** When provided, "addToChat" is only offered for hosts that satisfy this check. */
+  canAdd?: ((host: Element) => boolean) | undefined;
+  /** When provided, "comment" is only offered for hosts that satisfy this check. */
+  canComment?: ((host: Element) => boolean) | undefined;
+  extraActions?: readonly SelectionExtraAction[] | undefined;
   container: RefObject<Element | null>;
   /** The toolbar and note editor are both portaled outside the originating surface. */
   portalZIndex?: number | undefined;
@@ -542,6 +560,11 @@ export function SelectionActions({
     );
   }
   if (selection === null) return null;
+  const showAdd = canAdd === undefined || canAdd(selection.host);
+  const showComment = canComment === undefined || canComment(selection.host);
+  const visibleExtraActions =
+    extraActions?.filter((action) => action.available?.(selection.host) !== false) ?? [];
+  if (!showAdd && !showComment && visibleExtraActions.length === 0) return null;
   const placed = placeSelection(selection.rect, 0, selection.touchBounds);
   const stillInTranscript = (): boolean =>
     selection.host.isConnected && container.current?.contains(selection.host) === true;
@@ -563,64 +586,87 @@ export function SelectionActions({
         event.preventDefault();
       }}
     >
-      <button
-        type="button"
-        className={css.action}
-        onClick={() => {
-          if (!stillInTranscript()) return;
-          // Streaming answers can still append text while a long turn runs, so attach
-          // text-only annotations without fragile DOM offsets until the answer settles.
-          const anchor = selection.host.hasAttribute("data-selection-answer-streaming")
-            ? undefined
-            : captureResponseAnnotationAnchor(selection.host, selection.range);
-          const annotation: SelectionAnnotationDraft =
-            anchor === undefined ? { text: selection.text } : { text: selection.text, anchor };
-          if (!onAdd(annotation, selection.host)) return;
-          clearSelection(selection.host);
-          updateSelection(null);
-        }}
-      >
-        <svg
-          width="13"
-          height="13"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
+      {showAdd && (
+        <button
+          type="button"
+          className={css.action}
+          onClick={() => {
+            if (!stillInTranscript() || canAdd?.(selection.host) === false) return;
+            // Streaming answers can still append text while a long turn runs, so attach
+            // text-only annotations without fragile DOM offsets until the answer settles.
+            const anchor = selection.host.hasAttribute("data-selection-answer-streaming")
+              ? undefined
+              : captureResponseAnnotationAnchor(selection.host, selection.range);
+            const annotation: SelectionAnnotationDraft =
+              anchor === undefined ? { text: selection.text } : { text: selection.text, anchor };
+            if (!onAdd(annotation, selection.host)) return;
+            clearSelection(selection.host);
+            updateSelection(null);
+          }}
         >
-          <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
-          <path d="M12 7v6" />
-          <path d="M9 10h6" />
-        </svg>
-        <span>{labels.addToChat}</span>
-      </button>
-      <button
-        type="button"
-        className={css.action}
-        onClick={() => {
-          if (!stillInTranscript()) return;
-          // Capture the live range before the card focuses its input and the
-          // browser collapses the page selection. While streaming, omit the DOM
-          // offset anchor so text-only comments attach reliably even mid-turn.
-          const anchor = selection.host.hasAttribute("data-selection-answer-streaming")
-            ? undefined
-            : captureResponseAnnotationAnchor(selection.host, selection.range);
-          clearSelection(selection.host);
-          // Set before state so a selection frame already queued sees the card.
-          composingRef.current = true;
-          setComposing({
-            ...selection,
-            anchor,
-            placement: placeSelection(selection.rect, COMMENT_CARD_HEIGHT),
-          });
-          updateSelection(null);
-        }}
-      >
-        <span>{labels.comment}</span>
-      </button>
+          <svg
+            width="13"
+            height="13"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+            <path d="M12 7v6" />
+            <path d="M9 10h6" />
+          </svg>
+          <span>{labels.addToChat}</span>
+        </button>
+      )}
+      {showComment && (
+        <button
+          type="button"
+          className={css.action}
+          onClick={() => {
+            if (!stillInTranscript() || canComment?.(selection.host) === false) return;
+            // Capture the live range before the card focuses its input and the
+            // browser collapses the page selection. While streaming, omit the DOM
+            // offset anchor so text-only comments attach reliably even mid-turn.
+            const anchor = selection.host.hasAttribute("data-selection-answer-streaming")
+              ? undefined
+              : captureResponseAnnotationAnchor(selection.host, selection.range);
+            clearSelection(selection.host);
+            // Set before state so a selection frame already queued sees the card.
+            composingRef.current = true;
+            setComposing({
+              ...selection,
+              anchor,
+              placement: placeSelection(selection.rect, COMMENT_CARD_HEIGHT),
+            });
+            updateSelection(null);
+          }}
+        >
+          <span>{labels.comment}</span>
+        </button>
+      )}
+      {visibleExtraActions.map((action) => (
+        <button
+          key={action.id}
+          type="button"
+          className={css.action}
+          data-selection-extra-action={action.id}
+          onClick={() => {
+            if (!stillInTranscript() || action.available?.(selection.host) === false) return;
+            const anchor = captureResponseAnnotationAnchor(selection.host, selection.range);
+            const draft: SelectionAnnotationDraft =
+              anchor === undefined ? { text: selection.text } : { text: selection.text, anchor };
+            if (!action.onSelect(draft, selection.host)) return;
+            clearSelection(selection.host);
+            updateSelection(null);
+          }}
+        >
+          <span>{action.label}</span>
+        </button>
+      ))}
     </div>,
     document.body,
   );

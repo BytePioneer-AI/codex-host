@@ -13,9 +13,15 @@ import {
   globalAgent as httpsGlobalAgent,
   request as httpsRequest,
 } from "node:https";
-import type { WebRelayV2Node, WebRelayV2NodeStatus } from "@codexhost/shared-contracts";
+import { isIP } from "node:net";
+import {
+  webRelayPinSchema,
+  type WebRelayV2Node,
+  type WebRelayV2NodeStatus,
+} from "@codexhost/shared-contracts";
 import {
   createDirectConnectionOptions,
+  createPinnedTlsConnection,
   isEnvProxyActiveForUrl,
   normalizeRelayV2BaseUrl,
   OFFICIAL_RELAY_V2_URL,
@@ -45,6 +51,16 @@ export interface RelayV2DirectoryNode {
   readonly label?: string | undefined;
   readonly tier: "official";
   readonly healthy: boolean;
+  readonly primaryEligible?: boolean | undefined;
+  readonly legacyConnect?: boolean | undefined;
+}
+
+export function isRelayV2NodePrimaryEligible(node: RelayV2DirectoryNode): boolean {
+  return node.tier === "official" && (node.primaryEligible ?? node.healthy);
+}
+
+export interface RelayV2PinnedDirectoryNode extends RelayV2DirectoryNode {
+  readonly pin: string;
 }
 
 export interface RelayV2NodeProbeResult {
@@ -67,12 +83,14 @@ export type RelayV2NodeProbeInput = Omit<RelayV2NodeProbeResult, "score"> & {
 };
 
 export interface RelayV2RankedNode extends RelayV2DirectoryNode {
+  readonly pin?: string | undefined;
   readonly probe?: RelayV2NodeProbeResult | undefined;
 }
 
 export interface RelayV2NodesFetchResult {
   readonly ok: boolean;
   readonly nodes: readonly RelayV2DirectoryNode[];
+  readonly pinnedNodes?: readonly RelayV2PinnedDirectoryNode[] | undefined;
 }
 
 export type RelayV2NodeFetcher = (
@@ -83,6 +101,7 @@ export type RelayV2NodeProber = (
   options?: {
     readonly timeoutMs?: number | undefined;
     readonly totalBudgetMs?: number | undefined;
+    readonly pin?: string | undefined;
   },
 ) => Promise<RelayV2NodeProbeInput>;
 
@@ -130,8 +149,13 @@ export function isKnownOfficialRelayV2Url(
   if (!normalized) return false;
   if (normalized === OFFICIAL_RELAY_V2_URL.toLowerCase()) return true;
   try {
-    const hostname = new URL(normalized).hostname.toLowerCase();
-    if (hostname.endsWith(OFFICIAL_RELAY_V2_DIRECTORY_SUFFIX)) return true;
+    const parsed = new URL(normalized);
+    if (
+      parsed.protocol === "https:" &&
+      parsed.hostname.toLowerCase().endsWith(OFFICIAL_RELAY_V2_DIRECTORY_SUFFIX)
+    ) {
+      return true;
+    }
   } catch {
     return false;
   }
@@ -184,6 +208,9 @@ export function parseRelayV2NodesPayload(
     if (rawTier !== "official") continue;
 
     const healthy = typeof rec.healthy === "boolean" ? rec.healthy : true;
+    const primaryEligible =
+      typeof rec.primaryEligible === "boolean" ? rec.primaryEligible : undefined;
+    const legacyConnect = typeof rec.legacyConnect === "boolean" ? rec.legacyConnect : undefined;
     const region =
       typeof rec.region === "string" && rec.region.trim().length > 0
         ? rec.region.trim().slice(0, 64)
@@ -201,6 +228,196 @@ export function parseRelayV2NodesPayload(
       ...(label ? { label } : {}),
       tier: "official",
       healthy,
+      ...(primaryEligible !== undefined ? { primaryEligible } : {}),
+      ...(legacyConnect !== undefined ? { legacyConnect } : {}),
+    });
+  }
+  return out;
+}
+
+function parseIpv6Groups(rawIp: string): number[] | undefined {
+  if (!rawIp || rawIp.includes("%")) return undefined;
+  const halves = rawIp.split("::");
+  if (halves.length > 2) return undefined;
+
+  const parsePart = (part: string): number[] | undefined => {
+    if (!part) return [];
+    const tokens = part.split(":");
+    const groups: number[] = [];
+    for (let i = 0; i < tokens.length; i += 1) {
+      const tok = tokens[i]!;
+      if (tok.includes(".")) {
+        if (i !== tokens.length - 1) return undefined;
+        const octets = tok.split(".").map((n) => Number(n));
+        if (octets.length !== 4 || octets.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+          return undefined;
+        }
+        groups.push((octets[0]! << 8) | octets[1]!, (octets[2]! << 8) | octets[3]!);
+      } else {
+        if (!/^[0-9a-f]{1,4}$/iu.test(tok)) return undefined;
+        groups.push(Number.parseInt(tok, 16));
+      }
+    }
+    return groups;
+  };
+
+  const left = parsePart(halves[0]!);
+  if (!left) return undefined;
+  if (halves.length === 1) {
+    return left.length === 8 ? left : undefined;
+  }
+  const right = parsePart(halves[1]!);
+  if (!right) return undefined;
+  const missing = 8 - left.length - right.length;
+  if (missing < 1) return undefined;
+  return [...left, ...new Array<number>(missing).fill(0), ...right];
+}
+
+/**
+ * Returns true only for globally routable public IPv4/IPv6 literals suitable for official
+ * pinned-IP relay nodes, rejecting RFC1918, loopback, link-local, CGNAT (100.64.0.0/10),
+ * multicast/reserved ranges, IPv6 ULA, non-global unicast, and IPv4-mapped IPv6 addresses.
+ */
+export function isPublicPinnedIp(rawIp: string): boolean {
+  const ip = rawIp.startsWith("[") && rawIp.endsWith("]") ? rawIp.slice(1, -1) : rawIp;
+  const version = isIP(ip);
+  if (version === 4) {
+    const octets = ip.split(".").map((part) => Number(part));
+    if (octets.length !== 4 || octets.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+      return false;
+    }
+    const [a, b, c] = octets as [number, number, number, number];
+    if (a === 0) return false; // 0.0.0.0/8
+    if (a === 10) return false; // 10.0.0.0/8 (RFC 1918)
+    if (a === 100 && b >= 64 && b <= 127) return false; // 100.64.0.0/10 (CGNAT)
+    if (a === 127) return false; // 127.0.0.0/8 (loopback)
+    if (a === 169 && b === 254) return false; // 169.254.0.0/16 (link-local)
+    if (a === 172 && b >= 16 && b <= 31) return false; // 172.16.0.0/12 (RFC 1918)
+    if (a === 192 && b === 0 && c === 0) return false; // 192.0.0.0/24 (IETF protocol)
+    if (a === 192 && ((b === 0 && c === 2) || (b === 88 && c === 99))) return false;
+    if (a === 198 && b === 51 && c === 100) return false;
+    if (a === 203 && b === 0 && c === 113) return false;
+    if (a === 192 && b === 168) return false; // 192.168.0.0/16 (RFC 1918)
+    if (a === 198 && (b === 18 || b === 19)) return false; // 198.18.0.0/15 (benchmarking)
+    if (a >= 224) return false; // 224.0.0.0/4 multicast + 240.0.0.0/4 reserved/broadcast
+    return true;
+  }
+  if (version === 6) {
+    const groups = parseIpv6Groups(ip);
+    if (!groups || groups.length !== 8) return false;
+    // Reject IPv4-mapped IPv6 (::ffff:0:0/96).
+    if (
+      groups[0] === 0 &&
+      groups[1] === 0 &&
+      groups[2] === 0 &&
+      groups[3] === 0 &&
+      groups[4] === 0 &&
+      groups[5] === 0xffff
+    ) {
+      return false;
+    }
+    // Require IANA Global Unicast (2000::/3).
+    // Exclude documentation, benchmark and 6to4 prefixes.
+    if (groups[0] === 0x2001 && (groups[1] === 0xdb8 || (groups[1] === 2 && groups[2] === 0)))
+      return false;
+    if (groups[0] === 0x2002 || (groups[0] === 0x3fff && groups[1]! < 0x1000)) return false;
+    return (groups[0]! & 0xe000) === 0x2000;
+  }
+  return false;
+}
+
+export function normalizePinnedRelayV2NodeUrl(
+  rawUrl: string,
+  options?: { readonly allowPrivatePinnedIp?: boolean | undefined },
+): string | undefined {
+  // Check the literal before URL canonicalizes numeric IPv4 aliases and dot segments.
+  const literal = /^https:\/\/(\[[0-9a-f:.]+\]|[0-9.]+):[1-9]\d{3,4}\/*$/i.exec(rawUrl.trim());
+  if (!literal || (!literal[1]!.startsWith("[") && isIP(literal[1]!) !== 4)) return undefined;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return undefined;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return undefined;
+  }
+  if (parsed.protocol !== "https:") return undefined;
+  if (parsed.username || parsed.password || parsed.search || parsed.hash) return undefined;
+  const cleanPath = parsed.pathname.replace(/\/+$/u, "");
+  if (cleanPath !== "") return undefined;
+
+  // Reject default/omitted port (including explicit :443 which URL normalizes to "").
+  if (!parsed.port || !/^\d+$/u.test(parsed.port)) return undefined;
+  const port = Number(parsed.port);
+  if (!Number.isInteger(port) || port < 1024 || port > 65535 || port === 80 || port === 443) {
+    return undefined;
+  }
+
+  const bareHost =
+    parsed.hostname.startsWith("[") && parsed.hostname.endsWith("]")
+      ? parsed.hostname.slice(1, -1)
+      : parsed.hostname;
+  if (isIP(bareHost) === 0) return undefined;
+  if (options?.allowPrivatePinnedIp !== true && !isPublicPinnedIp(bareHost)) {
+    return undefined;
+  }
+
+  return `https://${parsed.hostname}:${String(port)}`;
+}
+
+export function parseRelayV2PinnedNodesPayload(
+  raw: unknown,
+  options?: { readonly allowPrivatePinnedIp?: boolean | undefined },
+): RelayV2PinnedDirectoryNode[] {
+  if (
+    !raw ||
+    typeof raw !== "object" ||
+    !Array.isArray((raw as { pinnedNodes?: unknown }).pinnedNodes)
+  ) {
+    return [];
+  }
+  const list = (raw as { pinnedNodes: unknown[] }).pinnedNodes;
+  const out: RelayV2PinnedDirectoryNode[] = [];
+  const seen = new Set<string>();
+  for (const item of list) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const rawId = typeof rec.id === "string" ? rec.id.trim().toLowerCase() : "";
+    if (!NODE_ID_PATTERN.test(rawId) || seen.has(rawId)) continue;
+
+    const rawUrl = typeof rec.url === "string" ? rec.url.trim() : "";
+    const normalizedUrl = normalizePinnedRelayV2NodeUrl(rawUrl, options);
+    if (!normalizedUrl) continue;
+
+    const rawPin = typeof rec.pin === "string" ? rec.pin.trim() : "";
+    const parsedPin = webRelayPinSchema.safeParse(rawPin);
+    if (!parsedPin.success) continue;
+
+    const rawTier =
+      typeof rec.tier === "string" && rec.tier.trim().length > 0
+        ? rec.tier.trim().toLowerCase()
+        : "official";
+    if (rawTier !== "official") continue;
+
+    const healthy = typeof rec.healthy === "boolean" ? rec.healthy : true;
+    const region =
+      typeof rec.region === "string" && rec.region.trim().length > 0
+        ? rec.region.trim().slice(0, 64)
+        : undefined;
+    const label =
+      typeof rec.label === "string" && rec.label.trim().length > 0
+        ? rec.label.trim().slice(0, 128)
+        : undefined;
+
+    seen.add(rawId);
+    out.push({
+      id: rawId,
+      url: normalizedUrl,
+      pin: parsedPin.data,
+      ...(region ? { region } : {}),
+      ...(label ? { label } : {}),
+      tier: "official",
+      healthy,
     });
   }
   return out;
@@ -211,6 +428,7 @@ function fetchRelayV2NodesOnce(
   timeoutMs: number,
   allowInsecureHttp: boolean | undefined,
   transport?: RelayV2TransportMode,
+  allowPrivatePinnedIp?: boolean,
 ): Promise<RelayV2NodesFetchResult> {
   return new Promise((resolve) => {
     let settled = false;
@@ -274,9 +492,11 @@ function fetchRelayV2NodesOnce(
             finish({ ok: false, nodes: [] });
             return;
           }
+          const pinnedNodes = parseRelayV2PinnedNodesPayload(parsed, { allowPrivatePinnedIp });
           finish({
             ok: true,
             nodes: parseRelayV2NodesPayload(parsed, { allowInsecureHttp }),
+            ...(pinnedNodes.length > 0 ? { pinnedNodes } : {}),
           });
         } catch {
           finish({ ok: false, nodes: [] });
@@ -298,6 +518,7 @@ export async function fetchRelayV2NodesResult(
   options: {
     readonly timeoutMs?: number | undefined;
     readonly allowInsecureHttp?: boolean | undefined;
+    readonly allowPrivatePinnedIp?: boolean | undefined;
     readonly env?: Readonly<Record<string, string | undefined>> | undefined;
   } = {},
 ): Promise<RelayV2NodesFetchResult> {
@@ -310,9 +531,21 @@ export async function fetchRelayV2NodesResult(
     return { ok: false, nodes: [] };
   }
   const timeoutMs = options.timeoutMs ?? DEFAULT_NODES_TIMEOUT_MS;
-  const primary = await fetchRelayV2NodesOnce(targetUrl, timeoutMs, options.allowInsecureHttp);
+  const primary = await fetchRelayV2NodesOnce(
+    targetUrl,
+    timeoutMs,
+    options.allowInsecureHttp,
+    undefined,
+    options.allowPrivatePinnedIp,
+  );
   if (!primary.ok && isEnvProxyActiveForUrl(targetUrl.href, options.env)) {
-    return fetchRelayV2NodesOnce(targetUrl, timeoutMs, options.allowInsecureHttp, "direct");
+    return fetchRelayV2NodesOnce(
+      targetUrl,
+      timeoutMs,
+      options.allowInsecureHttp,
+      "direct",
+      options.allowPrivatePinnedIp,
+    );
   }
   return primary;
 }
@@ -342,19 +575,19 @@ export async function fetchRelayV2Nodes(
 export function filterRelayV2CandidateNodes(
   nodes: readonly RelayV2DirectoryNode[],
 ): RelayV2DirectoryNode[] {
-  const filtered = nodes.filter((node) => node.tier === "official" && node.healthy);
+  const filtered = nodes.filter((node) => isRelayV2NodePrimaryEligible(node));
   if (filtered.length > 0) return filtered;
 
   const officialDefaultLower = OFFICIAL_RELAY_V2_URL.toLowerCase();
   const defaultEntry = nodes.find(
     (node) => node.tier === "official" && node.url.toLowerCase() === officialDefaultLower,
   );
-  if (defaultEntry && !defaultEntry.healthy) {
+  if (defaultEntry && !isRelayV2NodePrimaryEligible(defaultEntry)) {
     return [];
   }
   const hasAnyOfficialEntry = nodes.some((node) => node.tier === "official");
   if (hasAnyOfficialEntry) {
-    // Every advertised official node is explicitly marked unhealthy -> do not silently invent one.
+    // Every advertised official node is explicitly ineligible -> do not silently invent one.
     return [];
   }
   return [DEFAULT_OFFICIAL_NODE];
@@ -432,6 +665,7 @@ function isGlobalEnvProxyEnabled(isHttps: boolean): boolean {
 function createProbeAgent(
   targetUrl: URL,
   transport?: RelayV2TransportMode,
+  pin?: string,
 ): HttpAgent | HttpsAgent {
   const isHttps = targetUrl.protocol === "https:";
   const useProxyEnv = transport === "proxy" && isGlobalEnvProxyEnabled(isHttps);
@@ -443,7 +677,11 @@ function createProbeAgent(
   const agent = isHttps
     ? new HttpsAgent(agentOptions as ConstructorParameters<typeof HttpsAgent>[0])
     : new HttpAgent(agentOptions as ConstructorParameters<typeof HttpAgent>[0]);
-  if (transport === "direct") {
+  if (isHttps && pin && !useProxyEnv) {
+    // Direct or default pinned TLS: enforce leaf-cert SPKI pinning on secureConnect before HTTP bytes.
+    (agent as { createConnection?: unknown }).createConnection = () =>
+      createPinnedTlsConnection(targetUrl, pin);
+  } else if (transport === "direct") {
     // Override on the dedicated agent instance so Node's env proxy is bypassed while still
     // pooling and reusing the direct TCP/TLS socket across probe requests.
     (agent as { createConnection?: unknown }).createConnection =
@@ -535,6 +773,7 @@ async function probeRelayV2NodeSingleTransport(
     probes?: number | undefined;
     timeoutMs?: number | undefined;
     totalBudgetMs?: number | undefined;
+    pin?: string | undefined;
   },
   transport?: RelayV2TransportMode,
 ): Promise<RelayV2NodeProbeResult> {
@@ -560,6 +799,20 @@ async function probeRelayV2NodeSingleTransport(
     };
   }
 
+  let validatedPin: string | undefined;
+  if (options.pin !== undefined) {
+    const parsedPin = webRelayPinSchema.safeParse(options.pin);
+    if (!parsedPin.success || targetUrl.protocol !== "https:") {
+      return {
+        reachable: false,
+        successCount: 0,
+        totalCount,
+        score: Number.POSITIVE_INFINITY,
+      };
+    }
+    validatedPin = parsedPin.data;
+  }
+
   const timeoutMs = options.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
   const budgetDeadline =
     options.totalBudgetMs !== undefined
@@ -572,7 +825,7 @@ async function probeRelayV2NodeSingleTransport(
   let successCount = 0;
   let attemptedCount = 0;
 
-  const agent = createProbeAgent(targetUrl, transport);
+  const agent = createProbeAgent(targetUrl, transport, validatedPin);
   try {
     for (let i = 0; i < totalCount; i += 1) {
       let attemptTimeoutMs = timeoutMs;
@@ -689,10 +942,13 @@ export async function probeRelayV2Node(
     probes?: number | undefined;
     timeoutMs?: number | undefined;
     totalBudgetMs?: number | undefined;
+    pin?: string | undefined;
     transport?: RelayV2TransportMode | undefined;
     env?: Readonly<Record<string, string | undefined>> | undefined;
   } = {},
 ): Promise<RelayV2NodeProbeResult> {
+  // The pinned WebSocket uses a dedicated direct TLS socket. Probe that same path.
+  if (options.pin !== undefined) return probeRelayV2NodeSingleTransport(url, options, "direct");
   if (options.transport !== undefined) {
     return probeRelayV2NodeSingleTransport(url, options, options.transport);
   }
@@ -773,6 +1029,7 @@ async function runBoundedProbe(
   url: string,
   probeFn: RelayV2NodeProber,
   remainingMs: number,
+  pin?: string,
 ): Promise<RelayV2NodeProbeResult> {
   const capMs = Math.max(50, Math.min(DEFAULT_PROBE_TIMEOUT_MS * DEFAULT_PROBE_COUNT, remainingMs));
   const innerBudgetMs = capMs > 200 ? capMs - 100 : capMs;
@@ -782,6 +1039,7 @@ async function runBoundedProbe(
       probeFn(url, {
         timeoutMs: Math.min(DEFAULT_PROBE_TIMEOUT_MS, innerBudgetMs),
         totalBudgetMs: innerBudgetMs,
+        ...(pin !== undefined ? { pin } : {}),
       }),
       new Promise<undefined>((resolve) => {
         timer = setTimeout(() => resolve(undefined), capMs);
@@ -814,7 +1072,7 @@ async function runBoundedProbe(
  * paired with its probe result (preserving catalog order).
  */
 export async function probeRelayV2Nodes(
-  candidates: readonly RelayV2DirectoryNode[],
+  candidates: readonly (RelayV2DirectoryNode | RelayV2PinnedDirectoryNode)[],
   probeFn: RelayV2NodeProber = probeRelayV2Node,
   options: {
     readonly concurrency?: number | undefined;
@@ -849,7 +1107,8 @@ export async function probeRelayV2Nodes(
         };
         continue;
       }
-      const probe = await runBoundedProbe(node.url, probeFn, remainingMs);
+      const pin = "pin" in node && typeof node.pin === "string" ? node.pin : undefined;
+      const probe = await runBoundedProbe(node.url, probeFn, remainingMs, pin);
       results[idx] = { ...node, probe };
     }
   });
@@ -888,7 +1147,7 @@ export function sortProbedRelayV2Nodes(
     : undefined;
 
   const eligible = probed.filter((item) => {
-    if (!item.healthy || item.tier !== "official") return false;
+    if (!isRelayV2NodePrimaryEligible(item)) return false;
     if (excluded?.has(item.url.toLowerCase())) return false;
     return true;
   });
@@ -975,7 +1234,7 @@ function deriveNodeStatus(
   node: RelayV2DirectoryNode,
   probe?: RelayV2NodeProbeResult,
 ): WebRelayV2NodeStatus {
-  if (!node.healthy) return "unavailable";
+  if (!isRelayV2NodePrimaryEligible(node)) return "unavailable";
   if (!probe) return "healthy";
   if (!probe.reachable || isRelayV2ProbeUnusableReason(probe.reason)) return "unavailable";
   if (probe.accepting === false) return "busy";
@@ -1015,34 +1274,37 @@ export function toWebRelayV2Nodes(
 
 /**
  * Resolves privacy-preserving official failover sibling node URLs for a failed Relay v2 URL:
- * - Recognizes official directory nodes (including retired `healthy: false` official nodes and
- *   built-in `ws.chost.dev`), and only returns healthy official siblings.
+ * - Recognizes official trust-domain URLs (`ws.chost.dev`, `https://*.n.chost.dev`, and official
+ *   directory nodes including retired or removed ones), and only returns healthy official siblings.
  * - Never re-injects `ws.chost.dev` when the catalog explicitly marks it `healthy: false`.
- * - Private/self-hosted URLs not in the official directory return `[]`.
+ * - Strictly excludes self-hosted URLs and any pinned configuration (`pin` set).
  */
 export function findSiblingRelayV2Nodes(
   failedRelayUrl: string,
   catalog: readonly RelayV2DirectoryNode[],
+  options?: {
+    readonly pin?: string | undefined;
+    readonly trustDomain?: "official" | "self-hosted" | undefined;
+  },
 ): string[] {
+  if (options?.pin?.trim() || options?.trustDomain === "self-hosted") return [];
   const normalizedFailed = toHttpOriginBase(failedRelayUrl, {
     allowInsecureHttp: true,
   })?.toLowerCase();
   if (!normalizedFailed) return [];
 
-  const officialDefaultLower = OFFICIAL_RELAY_V2_URL.toLowerCase();
-  const matched = catalog.find(
-    (node) => node.tier === "official" && node.url.toLowerCase() === normalizedFailed,
-  );
-  const isOfficialDefault = normalizedFailed === officialDefaultLower;
-  if (!matched && !isOfficialDefault) {
+  const isOfficial =
+    options?.trustDomain === "official" || isKnownOfficialRelayV2Url(normalizedFailed, catalog);
+  if (!isOfficial) {
     return [];
   }
 
+  const officialDefaultLower = OFFICIAL_RELAY_V2_URL.toLowerCase();
   const siblings: string[] = [];
   const seen = new Set<string>([normalizedFailed]);
 
   for (const node of catalog) {
-    if (node.tier !== "official" || !node.healthy) continue;
+    if (!isRelayV2NodePrimaryEligible(node)) continue;
     const key = node.url.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
@@ -1057,4 +1319,78 @@ export function findSiblingRelayV2Nodes(
   }
 
   return siblings;
+}
+
+/**
+ * Resolves final-round official legacy compatibility fallback URLs (`!primaryEligible` /
+ * `healthy: false` official directory entries unless `legacyConnect === false`), prioritizing
+ * `https://ws.chost.dev` so newer Desktop Peers can still reach older hosts after all healthy
+ * primary-eligible siblings fail. Strictly excludes self-hosted URLs and pinned Peers.
+ */
+export function findLegacyFallbackRelayV2Nodes(
+  failedRelayUrl: string,
+  catalog: readonly RelayV2DirectoryNode[],
+  options?: {
+    readonly pin?: string | undefined;
+    readonly trustDomain?: "official" | "self-hosted" | undefined;
+    readonly excludeUrls?: readonly string[] | undefined;
+  },
+): string[] {
+  if (options?.pin?.trim() || options?.trustDomain === "self-hosted") return [];
+  const normalizedFailed = toHttpOriginBase(failedRelayUrl, {
+    allowInsecureHttp: true,
+  })?.toLowerCase();
+  if (!normalizedFailed) return [];
+
+  const isOfficial =
+    options?.trustDomain === "official" || isKnownOfficialRelayV2Url(normalizedFailed, catalog);
+  if (!isOfficial) {
+    return [];
+  }
+
+  const officialDefaultLower = OFFICIAL_RELAY_V2_URL.toLowerCase();
+  const seen = new Set<string>([normalizedFailed]);
+  for (const excluded of options?.excludeUrls ?? []) {
+    const normalizedExcluded = toHttpOriginBase(excluded, {
+      allowInsecureHttp: true,
+    })?.toLowerCase();
+    if (normalizedExcluded) seen.add(normalizedExcluded);
+  }
+
+  const prioritized: string[] = [];
+  const others: string[] = [];
+  for (const node of catalog) {
+    if (node.tier !== "official") continue;
+    if (isRelayV2NodePrimaryEligible(node)) continue;
+    if (node.legacyConnect === false) continue;
+    const key = node.url.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (key === officialDefaultLower) {
+      prioritized.push(node.url);
+    } else {
+      others.push(node.url);
+    }
+  }
+  return [...prioritized, ...others];
+}
+
+/**
+ * Resolves ordered Peer failover candidates: primary-eligible healthy official siblings first,
+ * followed by final-round official legacy compatibility fallbacks (`ws.chost.dev` / `legacyConnect !== false`).
+ */
+export function findRelayV2PeerFallbackNodes(
+  failedRelayUrl: string,
+  catalog: readonly RelayV2DirectoryNode[],
+  options?: {
+    readonly pin?: string | undefined;
+    readonly trustDomain?: "official" | "self-hosted" | undefined;
+  },
+): string[] {
+  const primarySiblings = findSiblingRelayV2Nodes(failedRelayUrl, catalog, options);
+  const legacyFallbacks = findLegacyFallbackRelayV2Nodes(failedRelayUrl, catalog, {
+    ...options,
+    excludeUrls: primarySiblings,
+  });
+  return [...primarySiblings, ...legacyFallbacks];
 }

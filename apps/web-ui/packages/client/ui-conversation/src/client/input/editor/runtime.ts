@@ -1,58 +1,70 @@
-/** The Composer model's private Lexical editor, projections, and node operations. */
+import type { ReactNode } from "react";
 import type { ObservableSnapshot } from "@deepseek-ai/dsh-client-store";
-import type { LexicalEditor, NodeKey } from "lexical";
+import { baseKeymap, chainCommands } from "prosemirror-commands";
 import {
-  $addUpdateTag,
-  $createParagraphNode,
-  $createTextNode,
-  $getRoot,
-  $getSelection,
-  $isRangeSelection,
-  $isRootNode,
-  BEFORE_INPUT_COMMAND,
-  BLUR_COMMAND,
-  CLEAR_HISTORY_COMMAND,
-  COMMAND_PRIORITY_CRITICAL,
-  COMMAND_PRIORITY_LOW,
-  DRAGOVER_COMMAND,
-  DROP_COMMAND,
-  createEditor,
-  HISTORY_MERGE_TAG,
-  HISTORY_PUSH_TAG,
-  PASTE_TAG,
-  RootNode,
-  SELECTION_CHANGE_COMMAND,
-  SKIP_DOM_SELECTION_TAG,
-} from "lexical";
-import { registerPlainText } from "@lexical/plain-text";
-import { createEmptyHistoryState, registerHistory, type HistoryState } from "@lexical/history";
-import { mergeRegister } from "@lexical/utils";
-import type { DraftReference, ReferenceInsert } from "../../contract/draft-editor.ts";
+  closeHistory,
+  history,
+  isHistoryTransaction,
+  redo,
+  undo,
+  undoNoScroll,
+} from "prosemirror-history";
+import { keymap } from "prosemirror-keymap";
+import { Fragment, Slice, type Mark, type Node } from "prosemirror-model";
+import {
+  AllSelection,
+  EditorState,
+  NodeSelection,
+  Selection,
+  TextSelection,
+  type Transaction,
+} from "prosemirror-state";
+import { EditorView } from "prosemirror-view";
+import type {
+  DraftEditorHandle,
+  DraftGestures,
+  DraftReference,
+  EditSelection,
+  ReferenceInsert,
+} from "../../contract/draft-editor.ts";
+import {
+  DEFAULT_PASTE_MARKDOWN_MODE,
+  type PasteMarkdownMode,
+} from "../../../submission-settings.ts";
 import {
   clearThreadReferenceDrag,
   hasThreadReferenceDrag,
   readThreadReferenceDrag,
   threadReferenceInsert,
 } from "../../thread-reference.ts";
-import { registerReferenceActivation } from "./reference-activation.ts";
+import { activateReference } from "./reference-activation.ts";
 import { registerCapsLockComposition } from "./ime-caps-lock.ts";
-import { registerLineBreakCompositionCaret } from "./ime-linebreak-caret.ts";
-import { registerMultilineComposition } from "./ime-multiline.ts";
-import { registerSelectionCompositionGuard } from "./ime-selection-replace.ts";
-import { ReferenceChipNode, $createReferenceChipNode } from "./chip-node.tsx";
-import { registerSkillReferences } from "./skill-reference.ts";
-import { refreshClaimDecoration, registerClaimDecoration } from "./claim-decor.ts";
-import { registerTextRefDecoration, rescanTextRefs, TextRefNode } from "./text-ref.ts";
-import type { EditorProjection } from "./projection.ts";
-import { $composerLayout, $projectComposer, detectOffsetOfClipboardOffset } from "./projection.ts";
-import { $replaceDetectSpanWithNodes, $replaceDetectSpanWithText } from "./span-map.ts";
-import type { DetectSpan } from "./span-map.ts";
+import { ChipPortals } from "./chip-node.tsx";
+import { convertSkills } from "./skill-reference.ts";
+import { decorations, decorationsPlugin, type Lexicon } from "./decorations-plugin.ts";
+import { looksLikeMarkdown, parseMarkdownToDoc, serializeSliceToText } from "./markdown-codec.ts";
+import {
+  insertLineBreak,
+  normalizeLeadingBlockToParagraph,
+  splitMarkdownListItem,
+  unwrapMarkdownBlockOnBackspace,
+} from "./markdown-commands.ts";
+import {
+  projectComposer,
+  detectOffsetOfClipboardOffset,
+  type EditorProjection,
+} from "./projection.ts";
+import {
+  $replaceDetectSpanWithNodes,
+  $replaceDetectSpanWithText,
+  cleanText,
+  inlineText,
+} from "./span-map.ts";
+import { composerSchema as schema, hasRichMarkdown } from "./schema.ts";
 
-type Lexicon = ReadonlyMap<"/" | "@" | "#", readonly string[]>;
-
-/** Model callbacks read at the same editor registration and update points. */
 interface DraftEditorRuntimeDeps {
-  readonly onUpdate: () => void;
+  readonly onUpdate: (previous: EditorProjection, native: boolean) => void;
+  readonly onFlush?: () => void;
   readonly onCompositionEnd?: () => void;
   readonly openReference: (
     source: string | undefined,
@@ -61,505 +73,521 @@ interface DraftEditorRuntimeDeps {
   readonly activeClaimToken: () => string | null;
   readonly lexicon: () => Lexicon;
   readonly resolveLexicon: () => ObservableSnapshot<Lexicon> | undefined;
+  readonly pasteMarkdownMode?: () => PasteMarkdownMode;
 }
 
-/**
- * Detect-projection and legacy reference placeholders stripped from every
- * external text entering the document (paste, persisted-draft seed): a chip
- * is the only legitimate source of U+FFFC in the detect projection, so a
- * literal one in text would forge chip positions.
- */
-const REFERENCE_PLACEHOLDER_RE = /[\uE100-\uE11D\uFFFC]/gu;
-
-/** Undo merge window for contiguous typing, in ms (the old machine's mergeWindowMs). */
 const HISTORY_MERGE_DELAY_MS = 1000;
+const PLAIN_PASTE_CHORD_WINDOW_MS = 300;
 
-/** One model-owned editor; registration and disposal remain with its model. */
-export class DraftEditorRuntime {
-  /** The editor bound by the Composer's contenteditable host. */
-  readonly editor: LexicalEditor;
-  private readonly history: HistoryState = createEmptyHistoryState();
-  private projected: EditorProjection = {
-    detectText: "",
-    clipboardText: "",
-    occurrences: [],
-    selection: null,
-    caret: null,
-  };
-  /** Stable occurrence ids per chip NodeKey (undo restores keys, so ids survive it too). */
-  private readonly occurrenceIds = new Map<NodeKey, number>();
+function eventBelongsToRoot(root: HTMLElement, target: EventTarget | null): boolean {
+  if (!(target instanceof globalThis.Node)) return true;
+  for (let node: globalThis.Node | null = target; node && node !== root; node = node.parentNode) {
+    if (node instanceof HTMLElement && node.contentEditable === "false") return false;
+  }
+  return target === root || root.contains(target);
+}
+
+/** State belongs to the session. Only the view and its portals belong to the mounted host. */
+export class DraftEditorRuntime implements DraftEditorHandle {
+  private state: EditorState;
+  private view?: EditorView;
+  private portals?: ChipPortals;
+  private detach?: () => void;
+  private editable = true;
+  private gestures?: DraftGestures;
+  private readonly availability = new Set<() => void>();
   private occurrenceSeq = 0;
-  /** Live lexicon subscription disposer; undefined until the controller resolves. */
   private lexiconOff: (() => void) | undefined;
   private lexiconSource: ObservableSnapshot<Lexicon> | undefined;
   private domComposing = false;
+  private composingUntil = 0;
+  private plainPasteUntil = 0;
+  private deferredScan = false;
+  private closeNext = false;
+  private projected: EditorProjection;
 
-  /** @param deps - model callbacks used by editor listeners and transforms. */
   constructor(private readonly deps: DraftEditorRuntimeDeps) {
-    this.editor = createEditor({
-      namespace: "dsh-composer",
-      nodes: [ReferenceChipNode, TextRefNode],
-      onError: (error) => {
-        throw error;
-      },
+    this.state = EditorState.create({
+      schema,
+      plugins: [
+        history({ newGroupDelay: HISTORY_MERGE_DELAY_MS }),
+        keymap({
+          ...baseKeymap,
+          Backspace: chainCommands(unwrapMarkdownBlockOnBackspace, baseKeymap.Backspace!),
+          Enter: chainCommands(splitMarkdownListItem, baseKeymap.Enter!),
+          "Mod-z": undo,
+          "Shift-Mod-z": redo,
+          "Mod-y": redo,
+          "Shift-Enter": insertLineBreak,
+        }),
+        decorationsPlugin(deps.lexicon, deps.activeClaimToken, () => this.isComposing()),
+      ],
     });
-    // Seed an empty paragraph so Lexical focus() can establish a selection and
-    // WebKit always has a line-box anchor for caret painting on empty drafts.
-    this.editor.update(
-      () => {
-        const root = $getRoot();
-        if (root.getChildrenSize() === 0) root.append($createParagraphNode());
-      },
-      { discrete: true, tag: SKIP_DOM_SELECTION_TAG },
-    );
+    this.projected = projectComposer(this.state);
   }
 
-  /**
-   * Install editor behavior after the model holds this runtime.
-   * @returns unregister callback that also detaches the editor root.
-   */
-  register(): () => void {
-    // A retained draft selection must not move keyboard focus back from another control.
-    const preserveExternalSelection = (): false => {
-      const root = this.editor.getRootElement();
-      if (root !== null && !root.contains(root.ownerDocument.activeElement)) {
-        $addUpdateTag(SKIP_DOM_SELECTION_TAG);
-      }
-      return false;
-    };
-    const onCompositionStart = (): void => {
-      this.domComposing = true;
-    };
-    const onCompositionEnd = (): void => {
-      this.domComposing = false;
-      this.deps.onCompositionEnd?.();
-    };
-    const unregister = mergeRegister(
-      registerPlainText(this.editor),
-      registerMultilineComposition(this.editor),
-      registerLineBreakCompositionCaret(this.editor),
-      registerCapsLockComposition(this.editor),
-      registerSelectionCompositionGuard(this.editor),
-      // Lexical only applies `event.getTargetRanges()` when its selection is collapsed, so an
-      // IME/autocorrect `insertReplacementText` arriving while selection is non-collapsed would
-      // replace the entire selection instead of the reported target range. Align the selection
-      // with the first in-root target range before Lexical's EDITOR-priority handler runs.
-      this.editor.registerCommand(
-        BEFORE_INPUT_COMMAND,
-        (event) => {
-          if (event.inputType !== "insertReplacementText") return false;
-          const targetRange =
-            typeof event.getTargetRanges === "function"
-              ? (event.getTargetRanges()[0] ?? null)
-              : null;
-          if (targetRange === null) return false;
-          const root = this.editor.getRootElement();
-          if (
-            root === null ||
-            !root.contains(targetRange.startContainer) ||
-            !root.contains(targetRange.endContainer)
-          ) {
-            return false;
-          }
-          const selection = $getSelection();
-          if (
-            !$isRangeSelection(selection) ||
-            selection.isCollapsed() ||
-            $isRootNode(selection.anchor.getNode())
-          ) {
-            return false;
-          }
-          selection.applyDOMRange(targetRange);
-          return false;
-        },
-        COMMAND_PRIORITY_LOW,
-      ),
-      this.editor.registerRootListener((root, prevRoot) => {
-        prevRoot?.removeEventListener("compositionstart", onCompositionStart);
-        prevRoot?.removeEventListener("compositionend", onCompositionEnd);
-        this.domComposing = false;
-        root?.addEventListener("compositionstart", onCompositionStart);
-        root?.addEventListener("compositionend", onCompositionEnd);
-      }),
-      this.editor.registerCommand(
-        DRAGOVER_COMMAND,
-        (event) => {
-          const doc = this.editor.getRootElement()?.ownerDocument;
-          if (!this.editor.isEditable() || !hasThreadReferenceDrag(event, doc)) return false;
-          event.preventDefault();
-          event.stopPropagation();
-          if (event.dataTransfer !== null) event.dataTransfer.dropEffect = "copy";
-          return true;
-        },
-        COMMAND_PRIORITY_CRITICAL,
-      ),
-      this.editor.registerCommand(
-        DROP_COMMAND,
-        (event) => {
-          const doc = this.editor.getRootElement()?.ownerDocument;
-          if (!this.editor.isEditable()) return false;
-          const reference = readThreadReferenceDrag(event, doc);
-          if (reference === undefined) return false;
-          event.preventDefault();
-          event.stopPropagation();
-          if (event.dataTransfer !== null) event.dataTransfer.dropEffect = "copy";
-          clearThreadReferenceDrag();
-          return this.insertFileReferences([threadReferenceInsert(reference)]);
-        },
-        COMMAND_PRIORITY_CRITICAL,
-      ),
-      this.editor.registerCommand(
-        BLUR_COMMAND,
-        () => {
-          // Finish this batch before an explicit focus can restore its updated selection.
-          this.editor.update(preserveExternalSelection, { discrete: true });
-          return false;
-        },
-        COMMAND_PRIORITY_CRITICAL,
-      ),
-      this.editor.registerCommand(
-        SELECTION_CHANGE_COMMAND,
-        preserveExternalSelection,
-        COMMAND_PRIORITY_CRITICAL,
-      ),
-      this.editor.registerNodeTransform(RootNode, preserveExternalSelection),
-      registerReferenceActivation(this.editor, (source, reference) =>
-        this.deps.openReference(source, reference),
-      ),
-      registerHistory(this.editor, this.history, HISTORY_MERGE_DELAY_MS),
-      this.editor.registerUpdateListener(() => {
-        this.deps.onUpdate();
-      }),
-      registerSkillReferences(this.editor),
-      registerClaimDecoration(this.editor, () => this.deps.activeClaimToken()),
-      registerTextRefDecoration(
-        this.editor,
-        () => this.deps.lexicon(),
-        () => this.deps.activeClaimToken(),
-      ),
-      () => {
-        this.lexiconOff?.();
-        this.lexiconOff = undefined;
-        this.lexiconSource = undefined;
-      },
-    );
-    return () => {
-      unregister();
-      this.editor.setRootElement(null);
-    };
+  dispose(): void {
+    this.lexiconOff?.();
+    this.setRootElement(null);
+    this.availability.clear();
   }
 
-  /** The latest committed editor projection. */
   get projection(): EditorProjection {
     return this.projected;
   }
-
-  /** Whether an IME composition session is currently active in the editor. */
+  get detectText(): string {
+    return this.projected.detectText;
+  }
+  getRootElement(): HTMLElement | null {
+    return this.view?.dom ?? null;
+  }
   isComposing(): boolean {
-    return this.domComposing || this.editor.isComposing();
+    return this.view?.composing ?? false;
+  }
+  isEditable(): boolean {
+    return this.editable;
   }
 
-  /**
-   * Run one editor edit whose result is observable on return. At the top
-   * level this is a discrete update. Inside this editor's own update —
-   * command handlers land here synchronously (space/enter picks, paste) —
-   * $-functions are already legal, and wrapping them in update() would DEFER
-   * them past the synchronous bail answer (and a nested discrete throws);
-   * the body runs directly and the outer update commits it.
-   * @param fn - the $-edit body.
-   */
-  private applyEdit(fn: () => void, tag?: string): void {
-    if (this.editor._updating) {
-      // Nested application joins the enclosing update (the PASTE_COMMAND
-      // dispatch path always lands here), so the tag attaches to that update.
-      if (tag !== undefined) $addUpdateTag(tag);
-      fn();
-      return;
+  setEditable(editable: boolean): void {
+    if (this.editable === editable) return;
+    this.editable = editable;
+    this.view?.setProps({ editable: () => this.editable });
+    this.availability.forEach((listener) => listener());
+  }
+
+  subscribeAvailability(listener: () => void): () => void {
+    this.availability.add(listener);
+    return () => this.availability.delete(listener);
+  }
+
+  bindGestures(gestures: DraftGestures): () => void {
+    this.gestures = gestures;
+    return () => {
+      if (this.gestures === gestures) this.gestures = undefined;
+    };
+  }
+
+  setRootElement(root: HTMLElement | null, renderChips?: (chips: ReactNode) => void): void {
+    if (this.view) {
+      this.flush();
+      this.detach?.();
+      this.detach = undefined;
+      this.view.dom.removeAttribute("data-composer-markdown");
+      this.view.destroy();
+      this.view = undefined;
+      this.portals?.publish();
+      this.portals = undefined;
+      this.domComposing = false;
+      this.composingUntil = 0;
+      this.plainPasteUntil = 0;
+      this.finishScan();
     }
-    this.editor.update(fn, { discrete: true, ...(tag === undefined ? {} : { tag }) });
+    if (root) {
+      this.portals = new ChipPortals(renderChips);
+      let handledKeydown: KeyboardEvent | null = null;
+      const onKeyDown = (event: KeyboardEvent) => {
+        if (event.defaultPrevented || !this.view || !eventBelongsToRoot(root, event.target)) return;
+        if (this.keydown(this.view, event) && !event.defaultPrevented) {
+          handledKeydown = event;
+        }
+      };
+      // Register before EditorView so Safari/WKWebView's 200ms post-compositionend
+      // Enter guard in prosemirror-view cannot bypass Enter-to-send or Shift+Enter.
+      root.addEventListener("keydown", onKeyDown);
+      this.view = new EditorView(
+        { mount: root },
+        {
+          state: this.state,
+          editable: () => this.editable,
+          dispatchTransaction: (tr) => this.apply(tr, true),
+          nodeViews: { reference_chip: this.portals.create },
+          clipboardTextSerializer: (slice) => serializeSliceToText(schema, slice),
+          transformPastedText: cleanText,
+          handleTextInput: (view, from, to, text) => {
+            const clean = cleanText(text);
+            if (clean === text) return false;
+            const inCode = view.state.doc.resolve(from).parent.type.spec.code === true;
+            const nodes = inCode ? (clean ? [schema.text(clean)] : []) : inlineText(clean);
+            view.dispatch(view.state.tr.replaceWith(from, to, nodes));
+            return true;
+          },
+          handleDOMEvents: {
+            keydown: (_, event) => {
+              if (handledKeydown === event) {
+                handledKeydown = null;
+                return true;
+              }
+              return false;
+            },
+            paste: (_, event) => this.editable && (this.gestures?.paste(event) ?? false),
+            click: (view, event) => activateReference(view, event, this.deps.openReference),
+            dragover: (_, event) => this.handleThreadDrag(event),
+            drop: (_, event) => this.handleThreadDrag(event),
+          },
+        },
+      );
+      this.syncSurfaceAttrs();
+      this.portals.publish();
+      const releaseCapsLock = registerCapsLockComposition(root);
+      const start = () => {
+        this.domComposing = true;
+        root.setAttribute("data-composer-composing", "");
+      };
+      const end = () => {
+        this.domComposing = false;
+        this.composingUntil = Date.now() + 10;
+        root.removeAttribute("data-composer-composing");
+        this.flushDOM();
+        this.finishScan();
+        this.deps.onCompositionEnd?.();
+      };
+      root.addEventListener("compositionstart", start);
+      root.addEventListener("compositionend", end);
+      this.detach = () => {
+        releaseCapsLock();
+        root.removeEventListener("keydown", onKeyDown);
+        root.removeEventListener("compositionstart", start);
+        root.removeEventListener("compositionend", end);
+        root.removeAttribute("data-composer-composing");
+      };
+    }
+    this.availability.forEach((listener) => listener());
   }
 
-  /**
-   * Run a top-level edit now, or in a microtask when called from inside an
-   * update of this editor (a key command handler). Nested edits and update
-   * callbacks both run while the editor still counts as updating, so the
-   * edit's revision would not be observable when it returns.
-   * @param fn - the edit, run outside any update.
-   */
-  afterUpdate(fn: () => void): void {
-    // Not an update onUpdate callback: it runs while the editor still commits, where a new update is unsafe.
-    if (this.editor._updating) queueMicrotask(fn);
-    else fn();
+  private syncSurfaceAttrs(): void {
+    const dom = this.view?.dom;
+    if (!dom) return;
+    if (hasRichMarkdown(this.state.doc)) dom.setAttribute("data-composer-markdown", "");
+    else dom.removeAttribute("data-composer-markdown");
   }
 
-  /**
-   * Reconnect decorations when the optional trigger provider changes.
-   * The rescan reads the current editor and does not replace its content.
-   */
+  /** The view has no public synchronous read barrier. Drain the same observer
+   * ProseMirror flushes before keyboard commands, including same-task DOM edits. */
+  private flushDOM(): void {
+    const view = this.view as
+      (EditorView & { domObserver?: { forceFlush?: (always: boolean) => void } }) | undefined;
+    view?.domObserver?.forceFlush?.(true);
+  }
+
+  flush(): void {
+    this.flushDOM();
+    this.deps.onFlush?.();
+  }
+
+  private keydown(view: EditorView, event: KeyboardEvent): boolean {
+    if (
+      event.shiftKey &&
+      (event.metaKey || event.ctrlKey) &&
+      !event.altKey &&
+      event.key.toLowerCase() === "v"
+    ) {
+      this.plainPasteUntil = Date.now() + PLAIN_PASTE_CHORD_WINDOW_MS;
+    }
+    if (!this.editable || !this.gestures) return false;
+    // Safari may deliver the closing key after compositionend.
+    // oxlint-disable-next-line typescript/no-deprecated
+    const composing =
+      event.isComposing ||
+      event.keyCode === 229 ||
+      this.domComposing ||
+      Date.now() < this.composingUntil;
+    if (
+      !composing &&
+      ["Enter", " ", "Tab", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Escape"].includes(
+        event.key,
+      )
+    ) {
+      this.flush();
+    }
+    const sel = view.dom.ownerDocument.getSelection();
+    const atEnd =
+      (event.key === "ArrowUp" || event.key === "ArrowDown") &&
+      sel?.isCollapsed === true &&
+      sel.focusNode !== null &&
+      view.dom.contains(sel.focusNode) &&
+      view.posAtDOM(sel.focusNode, sel.focusOffset) >= Selection.atEnd(view.state.doc).to;
+    const { caret, detectText } = this.projection;
+    const handled = this.gestures.keydown(
+      event,
+      composing,
+      atEnd,
+      caret === null ? null : detectText.charAt(caret),
+    );
+    if (handled) return true;
+    if (
+      !composing &&
+      event.key === "ArrowDown" &&
+      !event.shiftKey &&
+      !event.altKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      this.exitBlockBelow(view)
+    ) {
+      event.preventDefault();
+      return true;
+    }
+    if (
+      !composing &&
+      event.key === "Enter" &&
+      event.shiftKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey &&
+      !event.getModifierState("AltGraph") &&
+      insertLineBreak(view.state, (tr) => view.dispatch(tr))
+    ) {
+      event.preventDefault();
+      return true;
+    }
+    return false;
+  }
+
+  /** ArrowDown at the end of a trailing non-paragraph block continues in a new paragraph below. */
+  private exitBlockBelow(view: EditorView): boolean {
+    const { state } = view;
+    const last = state.doc.lastChild;
+    if (!last || last.type.name === "paragraph") return false;
+    const end = Selection.atEnd(state.doc);
+    if (state.selection.from !== end.from || state.selection.to !== end.to) return false;
+    const at = state.doc.content.size;
+    const tr = state.tr.insert(at, schema.node("paragraph"));
+    tr.setSelection(TextSelection.create(tr.doc, at + 1));
+    view.dispatch(tr.scrollIntoView());
+    return true;
+  }
+
+  handleThreadDrag(event: DragEvent): boolean {
+    const doc = this.view?.dom.ownerDocument;
+    if (!this.editable || !doc || !hasThreadReferenceDrag(event, doc)) return false;
+    const drop = event.type === "drop";
+    const reference = drop ? readThreadReferenceDrag(event, doc) : undefined;
+    if (drop && !reference) return false;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+    if (!reference) return true;
+    clearThreadReferenceDrag();
+    this.flush();
+    return this.insertFileReferences([threadReferenceInsert(reference)]);
+  }
+
+  focus(placement?: "end"): void {
+    if (placement === "end") {
+      this.apply(this.state.tr.setSelection(Selection.atEnd(this.state.doc)));
+    }
+    this.view?.focus();
+  }
+
+  private readonly chip = (ref: ReferenceInsert, marks?: readonly Mark[]): Node =>
+    schema.node(
+      "reference_chip",
+      {
+        ...ref,
+        occurrenceId: ++this.occurrenceSeq,
+      },
+      undefined,
+      marks,
+    );
+
+  private apply(tr: Transaction | null, native = false, independent = false): boolean {
+    if (!tr) return false;
+    if (tr.docChanged) {
+      if (independent || this.closeNext) closeHistory(tr);
+      this.closeNext = independent;
+      this.deferredScan = this.isComposing();
+      if (!this.deferredScan && !isHistoryTransaction(tr) && !tr.getMeta(decorations)) {
+        convertSkills(tr, this.chip);
+      }
+    }
+    const prev = this.projected;
+    this.state = this.state.apply(tr);
+    const changed = tr.docChanged || tr.selectionSet;
+    if (changed) this.projected = projectComposer(this.state);
+    this.view?.updateState(this.state);
+    if (tr.docChanged) this.syncSurfaceAttrs();
+    this.portals?.publish();
+    if (changed) this.deps.onUpdate(prev, native);
+    return true;
+  }
+
   refreshLexiconSubscription(): void {
     const lexicon = this.deps.resolveLexicon();
     if (lexicon === this.lexiconSource) return;
     this.lexiconOff?.();
     this.lexiconSource = lexicon;
-    this.lexiconOff = lexicon?.subscribe(() => {
-      rescanTextRefs(this.editor);
-    });
-    rescanTextRefs(this.editor);
+    this.lexiconOff = lexicon?.subscribe(() => this.rescanTextRefs());
+    this.rescanTextRefs();
   }
 
-  /**
-   * Re-project inside the existing editor update callback.
-   * @returns the projection preceding this read.
-   */
-  refreshProjection(): EditorProjection {
-    const prev = this.projected;
-    this.projected = this.editor
-      .getEditorState()
-      .read(() => $projectComposer((key) => this.occurrenceIdOf(key)));
-    return prev;
+  rescanTextRefs(): void {
+    if (!/[/@]/u.test(this.detectText) && !decorations.getState(this.state)?.find().length) return;
+    if (this.isComposing()) this.deferredScan = true;
+    else this.apply(this.state.tr.setMeta(decorations, true));
   }
 
-  private occurrenceIdOf(key: NodeKey): number {
-    const existing = this.occurrenceIds.get(key);
-    if (existing !== undefined) return existing;
-    this.occurrenceSeq += 1;
-    this.occurrenceIds.set(key, this.occurrenceSeq);
-    return this.occurrenceSeq;
+  private finishScan(): void {
+    if (!this.deferredScan) return;
+    this.deferredScan = false;
+    if (!/[/@]/u.test(this.detectText) && !decorations.getState(this.state)?.find().length) return;
+    const tr = this.state.tr.setMeta(decorations, true);
+    convertSkills(tr, this.chip);
+    this.apply(tr.setMeta("addToHistory", false), true);
   }
 
-  /**
-   * Replace the whole draft (persisted-draft seed and programmatic writes).
-   * Placeholder-sanitized; newlines split paragraphs; the caret lands at the
-   * end. Merged into history so a seed is not an undoable step of its own,
-   * unless `undoable` makes the replacement its own undo step.
-   * @param text - the full next draft.
-   * @param undoable - record the replacement as a separate undo step.
-   */
   setDraft(text: string, undoable = false): void {
-    const clean = text.replace(REFERENCE_PLACEHOLDER_RE, "");
-    if (clean === this.projection.clipboardText && this.projection.occurrences.length === 0) return;
-    if (undoable) this.keepUndoBaseline();
-    this.editor.update(
-      () => {
-        const root = $getRoot();
-        root.clear();
-        for (const line of clean.split("\n")) {
-          const paragraph = $createParagraphNode();
-          if (line !== "") paragraph.append($createTextNode(line));
-          root.append(paragraph);
-        }
-        root.selectEnd();
-      },
-      { discrete: true, tag: undoable ? HISTORY_PUSH_TAG : HISTORY_MERGE_TAG },
-    );
+    const clean = cleanText(text);
+    if (
+      clean === this.projection.clipboardText &&
+      !this.projection.occurrences.length &&
+      !hasRichMarkdown(this.state.doc)
+    ) {
+      return;
+    }
+    const blocks = clean
+      .split("\n")
+      .map((line) => schema.node("paragraph", null, line ? schema.text(line) : undefined));
+    this.replaceDocument(blocks, undoable);
   }
 
-  /**
-   * Insert pasted plain text over the current editor selection
-   * (placeholder-sanitized). The paste event's own default is suppressed by
-   * the caller; PASTE_TAG makes the paste its own history boundary, so one
-   * undo never removes both the paste and typing inside the merge window.
-   * @param text - pasted plain text.
-   */
-  paste(text: string): void {
-    const clean = text.replace(REFERENCE_PLACEHOLDER_RE, "").replace(/\r\n?/gu, "\n");
-    if (clean === "") return;
-    this.applyEdit(() => {
-      const selection = $getSelection();
-      if ($isRangeSelection(selection)) {
-        selection.insertRawText(clean);
+  private replaceDocument(blocks: Node[], undoable: boolean): void {
+    const tr = this.state.tr.replaceWith(0, this.state.doc.content.size, blocks);
+    tr.setSelection(Selection.atEnd(tr.doc));
+    this.apply(tr.setMeta("addToHistory", undoable), false, undoable);
+  }
+
+  restoreDraft(draft: string, occurrences: readonly DraftReference[]): void {
+    const nodes: Node[] = [];
+    let cursor = 0;
+    for (const occurrence of occurrences) {
+      nodes.push(...inlineText(draft.slice(cursor, occurrence.offset)), this.chip(occurrence));
+      cursor = occurrence.offset + occurrence.length;
+    }
+    nodes.push(...inlineText(draft.slice(cursor)));
+    this.replaceDocument([schema.node("paragraph", null, nodes)], false);
+  }
+
+  caretSpan(): EditSelection {
+    const end = this.detectText.length;
+    return this.projection.selection ?? { start: end, end };
+  }
+
+  paste(text: string, options?: { readonly plain?: boolean }): void {
+    this.flush();
+    const clean = cleanText(text);
+    if (!clean) return;
+    const forcePlain = options?.plain === true || Date.now() < this.plainPasteUntil;
+    this.plainPasteUntil = 0;
+    const mode = this.deps.pasteMarkdownMode?.() ?? DEFAULT_PASTE_MARKDOWN_MODE;
+    const inCodeBlock = this.state.selection.$from.parent.type.spec.code === true;
+    if (!forcePlain && !inCodeBlock && mode === "rendered" && looksLikeMarkdown(clean)) {
+      const parsed = parseMarkdownToDoc(schema, clean);
+      const isSingleLineBlock =
+        !clean.includes("\n") &&
+        parsed.firstChild?.type.name !== "paragraph" &&
+        this.state.selection.$from.parent.content.size > 0;
+      if (!isSingleLineBlock && hasRichMarkdown(parsed)) {
+        const trailingParagraph = parsed.lastChild?.type.name !== "paragraph";
+        const content = trailingParagraph
+          ? parsed.content.append(Fragment.from(schema.node("paragraph")))
+          : parsed.content;
+        const openStart = parsed.firstChild?.type.name === "paragraph" ? 1 : 0;
+        // Leave the caret in a normal paragraph: an open end lands in the
+        // appended paragraph, or in the existing trailing paragraph.
+        const slice = new Slice(content, openStart, 1);
+        this.apply(this.state.tr.replaceSelection(slice).scrollIntoView(), false, true);
         return;
       }
-      // No selection yet (never-focused surface): land at the document end,
-      // growing the first paragraph when the tree is empty.
-      const root = $getRoot();
-      if (root.getChildrenSize() === 0) root.append($createParagraphNode());
-      root.selectEnd().insertRawText(clean);
-    }, PASTE_TAG);
-  }
-
-  /**
-   * The live selection as a detect-coordinate span (menu-launcher synthetic
-   * hits replace it on pick); an absent selection answers a collapsed span at
-   * the document end.
-   * @returns the ordered [start, end) span in detect coordinates.
-   */
-  caretSpan(): { start: number; end: number } {
-    if (this.projection.selection !== null) return this.projection.selection;
-    const at = this.projection.detectText.length;
-    return { start: at, end: at };
-  }
-
-  /**
-   * Replace a mapped span without applying the model's phase or revision guards.
-   * @param span - detect-coordinate range.
-   * @param text - inserted text.
-   * @returns whether the range mapped and the edit applied.
-   */
-  replaceText(span: DetectSpan, text: string): boolean {
-    let applied = false;
-    this.applyEdit(() => {
-      applied = $replaceDetectSpanWithText(span, text);
-    });
-    return applied;
-  }
-
-  /**
-   * Insert an asynchronous text result as one independent undo operation.
-   * @param span - owner-validated insertion range.
-   * @param text - text sanitized with the same rules as paste.
-   * @returns whether the range mapped and the edit applied.
-   */
-  insertAsyncText(span: DetectSpan, text: string): boolean {
-    let applied = false;
-    const clean = text.replace(REFERENCE_PLACEHOLDER_RE, "");
-    this.applyEdit(() => {
-      applied = $replaceDetectSpanWithText(span, clean);
-    }, PASTE_TAG);
-    return applied;
-  }
-
-  /**
-   * Insert a reference chip with the existing trailing-space rule.
-   * @param span - detect-coordinate range.
-   * @param ref - reference fields.
-   * @param tail - the character following the range before editing.
-   * @returns whether the range mapped and the edit applied.
-   */
-  insertReference(span: DetectSpan, ref: ReferenceInsert, tail: string): boolean {
-    let applied = false;
-    this.applyEdit(() => {
-      const nodes =
-        tail === " "
-          ? [$createReferenceChipNode(ref)]
-          : [$createReferenceChipNode(ref), $createTextNode(" ")];
-      applied = $replaceDetectSpanWithNodes(span, nodes);
-    });
-    return applied;
-  }
-
-  /**
-   * Insert an ordered file-reference batch after the live selection without deleting it.
-   * @param references - validated references in source order.
-   * @param span - optional owner-validated captured selection.
-   * @returns whether the insertion position accepted the batch.
-   */
-  insertFileReferences(references: readonly ReferenceInsert[], span?: DetectSpan): boolean {
-    if (references.length === 0) return true;
-    let applied = false;
-    this.applyEdit(() => {
-      const projection = $projectComposer((key) => this.occurrenceIdOf(key));
-      const at = span?.end ?? projection.selection?.end ?? projection.detectText.length;
-      const before = projection.detectText.slice(0, at);
-      const nodes = references.flatMap((ref) => [
-        $createReferenceChipNode(ref),
-        $createTextNode(" "),
-      ]);
-      if (before !== "" && !/\s$/u.test(before)) nodes.unshift($createTextNode(" "));
-      applied = $replaceDetectSpanWithNodes({ start: at, end: at }, nodes);
-    }, PASTE_TAG);
-    return applied;
-  }
-
-  /** Refresh claim-token decoration after the model's claim changes. */
-  refreshClaimDecoration(): void {
-    refreshClaimDecoration(this.editor);
-  }
-
-  /**
-   * Clear committed content using the model's suffix decision inside the editor update.
-   * @param prefixLength - returns the clipboard-prefix length to remove, or null to clear the root.
-   */
-  clearCommittedDraft(prefixLength: (clipboardText: string) => number | null): void {
-    this.editor.update(
-      () => {
-        const layout = $composerLayout();
-        const length = prefixLength(layout.clipboardText);
-        if (length !== null) {
-          $replaceDetectSpanWithText(
-            { start: 0, end: detectOffsetOfClipboardOffset(layout, length) },
-            "",
-          );
-          return;
-        }
-        const root = $getRoot();
-        root.clear();
-        root.append($createParagraphNode());
-        root.selectEnd();
-      },
-      { discrete: true, tag: HISTORY_MERGE_TAG },
-    );
-  }
-
-  /**
-   * Import semantic content or a model-selected failure snapshot with fresh reference nodes.
-   * @param draft - clipboard text.
-   * @param occurrences - reference occurrences in clipboard order.
-   */
-  restoreDraft(draft: string, occurrences: readonly DraftReference[]): void {
-    this.editor.update(
-      () => {
-        const root = $getRoot();
-        root.clear();
-        let paragraph = $createParagraphNode();
-        root.append(paragraph);
-        const appendText = (text: string): void => {
-          const lines = text.replace(REFERENCE_PLACEHOLDER_RE, "").split("\n");
-          for (let i = 0; i < lines.length; i += 1) {
-            const line = lines[i];
-            if (line !== "") paragraph.append($createTextNode(line));
-            if (i < lines.length - 1) {
-              paragraph = $createParagraphNode();
-              root.append(paragraph);
-            }
-          }
-        };
-        let cursor = 0;
-        for (const occurrence of occurrences) {
-          appendText(draft.slice(cursor, occurrence.offset));
-          paragraph.append(
-            new ReferenceChipNode(
-              {
-                source: occurrence.source,
-                ref: occurrence.ref,
-                label: occurrence.label,
-                ...(occurrence.appearance === undefined
-                  ? {}
-                  : { appearance: occurrence.appearance }),
-                clipboardText: occurrence.clipboardText,
-              },
-              occurrence.invalid === true,
-            ),
-          );
-          cursor = occurrence.offset + occurrence.length;
-        }
-        appendText(draft.slice(cursor));
-        root.selectEnd();
-      },
-      { discrete: true, tag: HISTORY_MERGE_TAG },
-    );
-  }
-
-  /**
-   * Make the current document the undo target of the next pushed step. A cut
-   * history (after a submission) has no current entry to undo to, and Lexical
-   * refuses to restore a root without a paragraph, so an empty root gains one first.
-   */
-  private keepUndoBaseline(): void {
-    if (this.history.current !== null) return;
-    if (this.editor.getEditorState().read(() => $getRoot().isEmpty())) {
-      this.editor.update(
-        () => {
-          $getRoot().append($createParagraphNode());
-        },
-        { discrete: true, tag: HISTORY_MERGE_TAG },
-      );
     }
-    this.history.current = { editor: this.editor, editorState: this.editor.getEditorState() };
+    this.insertAsyncText(this.caretSpan(), clean);
   }
 
-  /** Cut the editor's undo history after a committed clear or restoration. */
+  replaceText(span: EditSelection, text: string): boolean {
+    return this.apply($replaceDetectSpanWithText(this.state.tr, span, text));
+  }
+
+  replaceCommandClaim(span: EditSelection, token: string): boolean {
+    const tr = $replaceDetectSpanWithText(this.state.tr, span, token);
+    if (!tr) return false;
+    normalizeLeadingBlockToParagraph(tr);
+    const caret = Math.min(1 + Fragment.fromArray(inlineText(token)).size, tr.doc.content.size);
+    tr.setSelection(TextSelection.create(tr.doc, caret));
+    return this.apply(tr.scrollIntoView());
+  }
+
+  insertAsyncText(span: EditSelection, text: string): boolean {
+    const sel = this.state.selection;
+    const caret = this.projection.selection;
+    if (
+      sel instanceof AllSelection &&
+      caret !== null &&
+      span.start === caret.start &&
+      span.end === caret.end
+    ) {
+      const block = schema.node("paragraph", null, inlineText(cleanText(text)));
+      const tr = this.state.tr.replaceWith(0, this.state.doc.content.size, [block]);
+      const pos = Math.min(1 + block.content.size, tr.doc.content.size);
+      tr.setSelection(TextSelection.create(tr.doc, pos));
+      return this.apply(tr, false, true);
+    }
+    if (
+      sel instanceof NodeSelection &&
+      sel.node.isBlock &&
+      sel.node.isLeaf &&
+      caret !== null &&
+      span.start === caret.start &&
+      span.end === caret.end
+    ) {
+      const block = schema.node("paragraph", null, inlineText(cleanText(text)));
+      const tr = this.state.tr.replaceSelectionWith(block);
+      const pos = Math.min(sel.from + 1 + block.content.size, tr.doc.content.size);
+      tr.setSelection(TextSelection.create(tr.doc, pos));
+      return this.apply(tr, false, true);
+    }
+    return this.apply($replaceDetectSpanWithText(this.state.tr, span, text), false, true);
+  }
+
+  insertReference(span: EditSelection, ref: ReferenceInsert, tail: string): boolean {
+    const nodes = [this.chip(ref)];
+    if (tail !== " ") nodes.push(schema.text(" "));
+    return this.apply($replaceDetectSpanWithNodes(this.state.tr, span, nodes));
+  }
+
+  insertFileReferences(references: readonly ReferenceInsert[], span?: EditSelection): boolean {
+    if (!references.length) return true;
+    const at = (span ?? this.caretSpan()).end;
+    const nodes = references.flatMap((ref) => [this.chip(ref), schema.text(" ")]);
+    if (at > 0 && !/\s/u.test(this.detectText.charAt(at - 1))) nodes.unshift(schema.text(" "));
+    return this.apply(
+      $replaceDetectSpanWithNodes(this.state.tr, { start: at, end: at }, nodes),
+      false,
+      true,
+    );
+  }
+
+  clearCommittedDraft(prefixLength: (clipboardText: string) => number | null): void {
+    const length = prefixLength(this.projection.clipboardText);
+    if (length === null) {
+      this.replaceDocument([schema.node("paragraph")], false);
+      return;
+    }
+    if (hasRichMarkdown(this.state.doc)) {
+      this.setDraft(this.projection.clipboardText.slice(length), false);
+      return;
+    }
+    const end = detectOffsetOfClipboardOffset(this.projection, length);
+    const tr = $replaceDetectSpanWithText(this.state.tr, { start: 0, end }, "");
+    if (tr) this.apply(tr.setMeta("addToHistory", false));
+  }
+
+  undo(): boolean {
+    this.flush();
+    return undoNoScroll(this.state, (tr) => this.apply(tr));
+  }
+
   clearHistory(): void {
-    this.editor.dispatchCommand(CLEAR_HISTORY_COMMAND, undefined);
+    const { doc, selection, plugins } = this.state;
+    this.state = EditorState.create({ doc, selection, plugins });
+    this.closeNext = false;
+    this.view?.updateState(this.state);
   }
 }

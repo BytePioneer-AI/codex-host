@@ -452,4 +452,88 @@ describe("SelectionActions resilience", () => {
       answer,
     );
   });
+
+  it("gates completion-only actions on render and rechecks at submit time without blocking comments", async () => {
+    transcriptEl.innerHTML = `<div data-selection-answer='["a1",null]' data-selection-answer-streaming="true"><p>Live answer still running tool calls</p></div>`;
+    const containerRef: RefObject<Element | null> = { current: transcriptEl };
+    const onAdd = vi.fn(() => true);
+    const onSelect = vi.fn(() => true);
+    const available = (host: Element) => !host.hasAttribute("data-selection-answer-streaming");
+
+    await act(async () => {
+      root.render(
+        createElement(SelectionActions, {
+          labels: LABELS,
+          onAdd,
+          canAdd: available,
+          extraActions: [{ id: "ask", label: "Ask", available, onSelect }],
+          container: containerRef,
+        }),
+      );
+    });
+
+    const answer = transcriptEl.querySelector("[data-selection-answer]")!;
+    const text = answer.querySelector("p")!.firstChild as Text;
+    const range = document.createRange();
+    range.setStart(text, 0);
+    range.setEnd(text, 11);
+    await act(async () => {
+      selectRange(range);
+    });
+    const popover = document.querySelector("[data-selection-actions]");
+    expect(popover).not.toBeNull();
+    expect(popover!.querySelectorAll("button")).toHaveLength(1);
+
+    answer.removeAttribute("data-selection-answer-streaming");
+    await act(async () => {
+      selectRange(range);
+    });
+    const settledPopover = document.querySelector("[data-selection-actions]");
+    expect(settledPopover!.querySelectorAll("button")).toHaveLength(3);
+    // The answer can start streaming again after the popover rendered.
+    answer.setAttribute("data-selection-answer-streaming", "true");
+    await act(async () => {
+      settledPopover!.querySelector("button")!.click();
+      settledPopover!.querySelector("[data-selection-extra-action='ask']")!.click();
+    });
+    expect(onAdd).not.toHaveBeenCalled();
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it("hides the popover instead of rendering an empty capsule when no actions are visible", async () => {
+    transcriptEl.innerHTML = `<div data-selection-answer='["a1",null]' data-selection-answer-streaming="true"><p>Live answer still running tool calls</p></div>`;
+    const containerRef: RefObject<Element | null> = { current: transcriptEl };
+    const available = (host: Element) => !host.hasAttribute("data-selection-answer-streaming");
+
+    await act(async () => {
+      root.render(
+        createElement(SelectionActions, {
+          labels: LABELS,
+          onAdd: vi.fn(() => true),
+          canAdd: available,
+          canComment: available,
+          extraActions: [{ id: "ask", label: "Ask", available, onSelect: vi.fn(() => true) }],
+          container: containerRef,
+        }),
+      );
+    });
+
+    const answer = transcriptEl.querySelector("[data-selection-answer]")!;
+    const text = answer.querySelector("p")!.firstChild as Text;
+    const range = document.createRange();
+    range.setStart(text, 0);
+    range.setEnd(text, 11);
+    await act(async () => {
+      selectRange(range);
+    });
+    expect(document.querySelector("[data-selection-actions]")).toBeNull();
+
+    answer.removeAttribute("data-selection-answer-streaming");
+    await act(async () => {
+      selectRange(range);
+    });
+    expect(
+      document.querySelector("[data-selection-actions]")!.querySelectorAll("button"),
+    ).toHaveLength(3);
+  });
 });

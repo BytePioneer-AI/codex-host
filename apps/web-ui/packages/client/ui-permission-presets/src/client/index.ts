@@ -10,7 +10,7 @@ import type {} from "@deepseek-ai/dsh-api-remotes/client";
 import type { CommandUiContract, SelectOption } from "@deepseek-ai/dsh-client-ui-commands/client";
 import { PermissionSelect, type PermissionSelectInjected } from "./PermissionSelect.tsx";
 import type { NativePermissions } from "./native.ts";
-import { accessEn, accessZh, PERMISSION_ACCESS_NS } from "./locales.ts";
+import { accessLoaders, PERMISSION_ACCESS_NS, type PermissionAccessKey } from "./locales.ts";
 
 export type { PermissionRowInjected, PermissionRowProps } from "./PermissionRow.tsx";
 export type { PermissionCatalogState } from "./catalog.ts";
@@ -21,7 +21,7 @@ export const inject = ["commandUi", "sessions", "slots", "locale", "remote", "re
 
 declare module "@deepseek-ai/dsh-client-ui-slots" {
   interface LocaleNamespaceMap {
-    "permission.access": keyof typeof accessEn;
+    "permission.access": PermissionAccessKey;
   }
 }
 
@@ -37,7 +37,7 @@ export function apply(ctx: ClientContext): void {
   const command = ctx.get("commandUi") as CommandUiContract;
   const sessions = ctx.sessions;
   ctx.effect(
-    () => ctx.locale.register(PERMISSION_ACCESS_NS, { zh: accessZh, en: accessEn }),
+    () => ctx.locale.registerLazy(PERMISSION_ACCESS_NS, accessLoaders),
     "ui-permission: native dictionaries",
   );
   const t = ctx.locale.bind(PERMISSION_ACCESS_NS);

@@ -89,6 +89,7 @@ import type {
   WebAccessState,
   WebBackgroundState,
   WebFileDiff,
+  WebRelaySelfUpdateResult,
   WebRelayState,
   WebRelayV2Node,
   WebTailscaleState,
@@ -98,14 +99,17 @@ import type {
 
 import type { RestoredQueuedMessage } from "@deepseek-ai/dsh-client-ui-conversation/client";
 import type { DesktopScreenshotProgress } from "./desktop-screenshot.ts";
+import type { MobileApnsPreferences } from "./shell-notifications.ts";
 import { compactRelaySettings, type WebRelaySetSettings } from "./relay-v2-link.ts";
 import {
+  parseRemotePeerEditableResult,
   parseRemotePeerListResultWithSsh,
   parseRemotePeerSummaryWithSsh,
   parseSshInstallResult,
   parseSshListConfigHostsResult,
   parseSshTestResult,
   REMOTE_PEER_SSH_METHODS,
+  type RemotePeerEditableResult,
   type RemotePeerSshConnectParams,
   type RemotePeerSshRespondAuthParams,
   type RemotePeerSummaryWithSsh,
@@ -136,7 +140,7 @@ export class ApiError extends Error {
 async function call<T>(
   method: string,
   args: Record<string, unknown>,
-  options?: { readonly signal?: AbortSignal },
+  options?: { readonly signal?: AbortSignal; readonly keepalive?: boolean },
 ): Promise<T> {
   const response = await fetch(`api/${method}`, {
     method: "POST",
@@ -149,6 +153,7 @@ async function call<T>(
       payload: { args },
     }),
     ...(options?.signal ? { signal: options.signal } : {}),
+    ...(options?.keepalive ? { keepalive: true } : {}),
   });
   if (!response.ok) throw new Error(`HTTP ${String(response.status)}`);
   const envelope = (await response.json()) as {
@@ -162,6 +167,13 @@ async function call<T>(
   }
   return envelope.result.value;
 }
+
+export const realtimeVoiceApi = {
+  start: (sessionId: string, voiceSessionId: string, sdp: string) =>
+    call<{ sdp: string }>("codexhost/realtimeVoice/start", { sessionId, voiceSessionId, sdp }),
+  stop: (sessionId: string, voiceSessionId: string) =>
+    call("codexhost/realtimeVoice/stop", { sessionId, voiceSessionId }, { keepalive: true }),
+};
 
 export class HostRpcError extends Error {
   constructor(
@@ -210,10 +222,13 @@ async function callHostRpc<T>(
   return reply.result as T;
 }
 
-export async function checkHostUpdate(signal: AbortSignal): Promise<UpdateCheckResult> {
+export async function checkHostUpdate(
+  signal: AbortSignal,
+  options?: { readonly force?: boolean },
+): Promise<UpdateCheckResult> {
   return callHostRpc<UpdateCheckResult>(
     "codexhost/update/check",
-    {},
+    options?.force ? { force: true } : {},
     signal,
     "Update check failed",
   );
@@ -726,6 +741,8 @@ export const accessTokenApi = {
     call<WebRelayState>("codexhost/relaySet", { enabled, ...compactRelaySettings(settings) }),
   probeRelayNodes: async (): Promise<WebRelayV2Node[]> =>
     call<WebRelayV2Node[]>("codexhost/relayProbeV2Nodes", {}),
+  updateSelfHostedRelay: async (): Promise<WebRelaySelfUpdateResult> =>
+    call<WebRelaySelfUpdateResult>("codexhost/relayUpdateSelfHosted", {}),
   migrateToV2: async (params: RelayMigrateToV2Params = {}): Promise<RelayMigrateToV2Result> =>
     call<RelayMigrateToV2Result>(
       RELAY_MIGRATE_TO_V2_METHOD,
@@ -757,15 +774,36 @@ export const accessTokenApi = {
 };
 
 export const pushApi = {
-  config: () => call<{ publicKey: string; subscriptions: number }>("codexhost/pushConfig", {}),
-  subscribe: (subscription: PushSubscriptionJSON) =>
+  config: (endpoint?: string) =>
+    call<{ publicKey: string; subscriptions: number; muteChildSessions: boolean }>(
+      "codexhost/pushConfig",
+      { endpoint },
+    ),
+  subscribe: (subscription: PushSubscriptionJSON, muteChildSessions?: boolean) =>
     call<{ subscribed: boolean }>("codexhost/pushSubscribe", {
+      muteChildSessions,
       subscription,
       userAgent: navigator.userAgent,
     }),
   unsubscribe: (endpoint: string) =>
     call<{ subscribed: boolean }>("codexhost/pushUnsubscribe", { endpoint }),
   test: (endpoint: string) => call<{ sent: number }>("codexhost/pushTest", { endpoint }),
+};
+
+export const apnsApi = {
+  register: (payload: {
+    deviceId: string;
+    alertToken?: string;
+    pushToStartToken?: string;
+    activityToken?: string;
+    environment: "production" | "sandbox";
+    gatewayUrl?: string;
+    preferences: MobileApnsPreferences;
+  }) => call<{ registered: true; devices: number }>("codexhost/apnsRegister", payload),
+  unregister: (deviceId: string) =>
+    call<{ registered: false; devices: number }>("codexhost/apnsUnregister", { deviceId }),
+  test: (deviceId: string) =>
+    call<{ sent: number; reason?: string }>("codexhost/apnsTest", { deviceId }),
 };
 
 export const importApi = {
@@ -930,6 +968,10 @@ export const remotePeersApi = {
         REMOTE_PEERS_METHODS.list,
         options?.refreshLatest ? { refreshLatest: true } : {},
       ),
+    ),
+  getEditable: async (peerId: string): Promise<RemotePeerEditableResult> =>
+    parseRemotePeerEditableResult(
+      await call<unknown>(REMOTE_PEERS_METHODS.getEditable, { peerId }),
     ),
   setLocalName: async (name: string | null): Promise<RemotePeerSetLocalNameResult> =>
     call<RemotePeerSetLocalNameResult>(REMOTE_PEERS_METHODS.setLocalName, { name }),

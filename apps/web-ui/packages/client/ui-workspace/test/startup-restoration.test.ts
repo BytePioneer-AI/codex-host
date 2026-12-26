@@ -298,7 +298,8 @@ it("keeps a newer main session when a cached related child verifies late, and op
   });
   const ready = createSnapshotStore<SessionId | undefined>(undefined);
   const aside: string[] = [];
-  let settled: Promise<void> | undefined;
+  let settled: ReturnType<typeof navigateRelatedLink> | undefined;
+  const parentOpening = Promise.withResolvers<void>();
   h.service.setRelatedThreadRedirect((target, signal) => {
     assert.notEqual(target.kind, "unavailable");
     if (target.kind === "unavailable") return;
@@ -307,7 +308,8 @@ it("keeps a newer main session when a cached related child verifies late, and op
       showUnavailable: () => assert.fail("unexpected related navigation notice"),
       openRelated: (verified, navigation) => {
         h.service.openSession(SessionId(verified.parentId), navigation);
-        waitForRelatedParent(
+        parentOpening.resolve();
+        return waitForRelatedParent(
           verified.parentId,
           ready,
           navigation,
@@ -322,7 +324,7 @@ it("keeps a newer main session when a cached related child verifies late, and op
   h.service.openSession(child);
   h.service.openSession(other);
   gate.resolve();
-  await settled;
+  assert.equal(await settled, "cancelled");
   ready.set(parent);
   assert.deepEqual(h.retainedMain, [home, other]);
   assert.deepEqual(aside, []);
@@ -334,10 +336,11 @@ it("keeps a newer main session when a cached related child verifies late, and op
 
   ready.set(undefined);
   h.service.openSession(child);
-  await settled;
+  await parentOpening.promise;
   assert.deepEqual(h.retainedMain, [home, other, parent]);
   assert.deepEqual(aside, []);
   ready.set(parent);
+  assert.equal(await settled, "related");
   assert.deepEqual(aside, [child]);
   assert.ok(!h.service.recentVisits.entries.getSnapshot().some((x) => x.sessionId === child));
 });
@@ -1065,6 +1068,64 @@ it("does not eagerly retain never-visited running sessions and bounds visited ba
     byteHarness.releaseMain();
     byteHarness.stop();
   }
+});
+
+it("reports accurate read-only SessionKeepalive diagnostics across held, running, speculative, and stopped states", () => {
+  const [stoppedA, runningB, coldC] = ["diag-stopped", "diag-running", "diag-cold"].map((id) =>
+    SessionId(id),
+  ) as [SessionId, SessionId, SessionId];
+  const harness = createKeepaliveHarness({
+    sessionIds: [stoppedA, runningB, coldC],
+    runningIds: [runningB],
+    bytesById: {
+      [stoppedA]: 10_000,
+      [runningB]: 25_000,
+      [coldC]: 8_000,
+    },
+  });
+  try {
+    assert.deepEqual(harness.keepalive.getDiagnostics(), {
+      heldCount: 0,
+      runningCount: 0,
+      estimatedBytes: 0,
+      speculativeActive: false,
+    });
+
+    harness.openInMain(stoppedA);
+    harness.openInMain(runningB);
+    assert.deepEqual(harness.keepalive.getDiagnostics(), {
+      heldCount: 2,
+      runningCount: 1,
+      estimatedBytes: 35_000,
+      speculativeActive: false,
+    });
+
+    harness.keepalive.speculativeWarm(coldC);
+    assert.deepEqual(harness.keepalive.getDiagnostics(), {
+      heldCount: 2,
+      runningCount: 1,
+      estimatedBytes: 43_000,
+      speculativeActive: true,
+    });
+
+    harness.keepalive.cancelSpeculativeWarm();
+    assert.deepEqual(harness.keepalive.getDiagnostics(), {
+      heldCount: 2,
+      runningCount: 1,
+      estimatedBytes: 35_000,
+      speculativeActive: false,
+    });
+  } finally {
+    harness.releaseMain();
+    harness.stop();
+  }
+
+  assert.deepEqual(harness.keepalive.getDiagnostics(), {
+    heldCount: 0,
+    runningCount: 0,
+    estimatedBytes: 0,
+    speculativeActive: false,
+  });
 });
 
 it("opens a handed-off source session itself and restores it on startup without redirecting", async () => {

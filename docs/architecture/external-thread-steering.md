@@ -11,11 +11,11 @@ codexhost 对外部 Harness Thread 保留一个「调整方向」操作，按当
 
 - `HarnessSessionCapabilities.steer` 表示 Session 当前是否允许原生同轮插入；缺省表示不支持。直连 Adapter 可用普通属性或实时 getter。跨进程 Session 可提供 `readCapabilities()`，Host 在预判和未指定送达方式的执行请求中优先读取它；读取失败不使用旧快照发送输入。
 - Harness Broker 通过 `session.readCapabilities` 按需读取原生 Session 的能力，不轮询、不要求 Adapter 发布能力变更事件。打开响应声明是否支持这项查询；连接旧 Broker 时保持停止后重发，不向其发送未知方法。普通 Adapter 不必实现 `readCapabilities()`，Broker 可以直接读取它的 `capabilities`。
-- 能力查询不是对执行时机的预留。Adapter 在 `turn.steer` 最终写入之前必须再次检查目标 Turn 和原生插入条件；不满足时不写入并拒绝。GUI 已选择同轮展示时，拒绝只报错，不偷偷改走新轮。
+- 能力查询不是对执行时机的预留。Adapter 在 `turn.steer` 最终写入之前必须再次检查目标 Turn 和原生插入条件，不满足时不写入并拒绝。若 Host 已收到针对同一 Thread 和 Turn 的 `turn/interrupt`，`ExternalTurnSteering` 对每条随后明确被拒的插话都报 `-32074`，不会再次取消或自动启动下一轮。
 - `TurnSteerCommand { turnId, input }` 定义在 `packages/harness-adapter/src/text-session.ts`。Adapter 在 Harness 确认接受或入队后返回 `{ accepted: true }`，不等待插入实际执行完毕。返回失败即表示 Harness **没有收下**这条输入。已经写入但丢失回执不能作为未收下处理；Broker 对无法确认结果的请求抛错，不转换成触发停止后重发的拒绝结果。没有原生插入的 Adapter 用 `unsupportedSteer()` 拒绝。
 - `ExternalTurnSteering`（`packages/host-runtime/src/external-turn-steering.ts`）对两种送达方式统一校验非空文本、`expectedTurnId` 和 `threadId + clientUserMessageId` 去重，并按以下顺序决定送达方式：
-  1. `turn/steer` 带有 `codexhostSteerDelivery`（Renderer 已经按该方式展示）时照它执行：`newTurn` 停止后重发；`activeTurn` 原生插入，Harness 没收下时报错、不改走退路，避免和 Desktop 已有的展示不一致。
-  2. 输入是 Harness 命令（Session 提供命令、文本以 `/命令` 开头）时停止后重发，命令照常解析和执行。
+  1. `turn/steer` 带有 `codexhostSteerDelivery`（Renderer 已经按该方式展示）时，`newTurn` 停止后重发，`activeTurn` 尝试原生插入。后者被明确拒收时，普通插话等待当前 Turn 自然完成再启动下一轮，严格指定目标或由队列负责重放的请求则报错。
+  2. 输入是 Harness 命令（Session 提供命令、文本以 `/命令` 开头）或当前活动 Turn 为临时命令 Turn（`ephemeralTurnIds`）时不走原生同轮插入。当前活动 Turn 为手动 `/compact` 压缩 Turn 时，`ExternalTurnSteering` 直接拒绝 `turn/steer`（不取消压缩、也不把输入塞进压缩 Turn）；Web 输入栏在 `compacting` 投影为真时自动按排队提交跟进消息，待压缩结束后自动启动新轮。
   3. 其余情况读取实时的 `capabilities.steer`：为 `true` 时原生插入，Harness 没收下就改走停止后重发；如果当前 Turn 在此期间已经结束，直接把输入作为下一个 Turn 启动。
 - 本机和远程 Web 插话要求所属 Host 在外部 Thread 的头部返回 `codexhostSupportsStrictSteer: true`。本机 Web 通过 Client Channel 写入，远程 Web 经 Desktop Controller 写入，两者都发送 `expectedTurnId` 和 `codexhostSteerStrictTarget: true`。目标自然结束或发生切换时，Host 拒绝迟到的输入。只有目标仍有效时，Host 才能选择原生同轮插入或取消目标后开始替换 Turn。缺少能力声明时保留草稿。
 - 原生调用抛错表示交付结果不确定，不触发停止后重发。Host 保留有界的失败回执，防止同一消息身份被自动重试；若输入来自队列，恢复原位置并禁止 Host 自动推进它，包括后续其他 Turn 完成之后。输入钩子的副作用不能假定已撤销；用户应检查影响后再决定手动发送或删除，见[队列执行语义](external-thread-queue.md#执行语义)。
@@ -26,7 +26,11 @@ codexhost 对外部 Harness Thread 保留一个「调整方向」操作，按当
 
 ### 群聊插话
 
-群聊仅在当前 Session 的 `steer` 为真且 Adapter 声明 `confirmedSteer` 时请求原生同轮插入。`text` 表示能确认文字已进入本轮，`textAndImages` 还要求把 `turn.steer.imagePaths` 中的所有图片作为原生图片发送。只拿到请求已提交的回执时，Adapter 应省略该能力。无法完整送入的消息继续排队。跨机调用要求对端支持明确区分接收、拒绝和回执不明，回执不明时禁止自动重发。详见[群聊插话](multi-harness-group-chat.md#steering-an-active-group-turn)。
+Antigravity 的群聊文字插话复用并发 ACP `session/prompt`。提交前核对本轮已提交的所有输入均已写入原生历史，并记录最后一条输入的步骤编号。缺少有效边界时拒绝原生插入，由群聊中断旧轮并优先发起新轮。提交后最多等待 15 秒，只在下一条原生用户输入已提交且与本次文本完全一致时确认。旧 prompt 结束、原生工具输出、旧记录中的相同文字都不算回执。结果不明时保留群消息序号并提示核对，不自动重发。单聊仍沿用原有的提交时机。
+
+Aqua Broker 的客户端和服务端按 Session 等待群聊插话回执。同一 Session 的后续普通请求仍按序处理，其他 Session 无需等待这份回执。等待期间，客户端在现有请求上限内为停止和交互答复各保留一个位置，避免一种请求占用另一种请求的名额。达到上限时，尚未发出的群聊插话按明确拒绝处理。客户端在即将写出请求帧时再次检查群聊是否允许投递，等待期间发生的暂停或停止可以阻止这次写入。群聊插话进入线程队列后，Desktop 发来的中断请求只要线程和轮次 ID 都匹配，就能直接处理，无需等插话开始或回执返回。
+
+群聊仅在当前 Session 的 `steer` 为真且 Adapter 声明 `confirmedSteer` 时请求原生同轮插入。`text` 表示能确认文字已进入本轮，`textAndImages` 还要求把 `turn.steer.imagePaths` 中的所有图片作为原生图片发送。群聊在读取能力和发送 `turn.steer` 时都传入 `requireConfirmation: true`。Antigravity 只对明确要求确认的能力查询返回 `confirmedSteer`，旧 Host 读取普通能力时仍会保留排队。若只拿到请求已提交的回执，Adapter 不能报告成功。不支持原生插入、无法完整送入图片或明确拒收时，群聊先保留这条消息的优先位置，再中断活跃轮，等结算后单独投递。跨机调用要求对端支持明确区分接收、拒绝和回执不明，回执不明时禁止自动重发。详见[群聊插话](multi-harness-group-chat.md#steering-an-active-group-turn)。
 
 ### 后续 Adapter 接入
 

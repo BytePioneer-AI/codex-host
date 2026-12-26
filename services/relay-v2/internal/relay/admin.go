@@ -119,10 +119,11 @@ func (s *Server) handleAdminStats(w http.ResponseWriter, r *http.Request) {
 }
 
 type policyUpdateRequest struct {
-	RateBytesPerSec   *int64 `json:"rateBytesPerSec"`
-	DailyQuotaBytes   *int64 `json:"dailyQuotaBytes"`
-	MonthlyQuotaBytes *int64 `json:"monthlyQuotaBytes"`
-	BillingDay        *int   `json:"billingDay"`
+	RateBytesPerSec        *int64 `json:"rateBytesPerSec"`
+	DailyQuotaBytes        *int64 `json:"dailyQuotaBytes"`
+	AccountDailyQuotaBytes *int64 `json:"accountDailyQuotaBytes"`
+	MonthlyQuotaBytes      *int64 `json:"monthlyQuotaBytes"`
+	BillingDay             *int   `json:"billingDay"`
 }
 
 func (s *Server) handleAdminPolicy(w http.ResponseWriter, r *http.Request) {
@@ -147,6 +148,10 @@ func (s *Server) handleAdminPolicy(w http.ResponseWriter, r *http.Request) {
 		writeAdminJSONError(w, http.StatusBadRequest, "dailyQuotaBytes must be >= 0")
 		return
 	}
+	if req.AccountDailyQuotaBytes != nil && *req.AccountDailyQuotaBytes < 0 {
+		writeAdminJSONError(w, http.StatusBadRequest, "accountDailyQuotaBytes must be >= 0")
+		return
+	}
 	if req.MonthlyQuotaBytes != nil && *req.MonthlyQuotaBytes < 0 {
 		writeAdminJSONError(w, http.StatusBadRequest, "monthlyQuotaBytes must be >= 0")
 		return
@@ -159,9 +164,10 @@ func (s *Server) handleAdminPolicy(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.adminPolicyMu.Lock()
-	updated, err := s.policy.UpdateLimitsAndRun(
+	updated, err := s.policy.UpdateLimitsWithAccountAndRun(
 		req.RateBytesPerSec,
 		req.DailyQuotaBytes,
+		req.AccountDailyQuotaBytes,
 		req.MonthlyQuotaBytes,
 		req.BillingDay,
 		func(committed PolicySnapshot) {
@@ -180,15 +186,17 @@ func (s *Server) handleAdminPolicy(w http.ResponseWriter, r *http.Request) {
 
 // AdminNodesResponse is the JSON payload returned by GET and PUT /api/nodes.
 type AdminNodesResponse struct {
-	Configured bool        `json:"configured"`
-	Version    int         `json:"version"`
-	Updated    string      `json:"updated,omitempty"`
-	Nodes      []NodeEntry `json:"nodes"`
+	Configured  bool              `json:"configured"`
+	Version     int               `json:"version"`
+	Updated     string            `json:"updated,omitempty"`
+	Nodes       []NodeEntry       `json:"nodes"`
+	PinnedNodes []PinnedNodeEntry `json:"pinnedNodes,omitempty"`
 }
 
 type adminNodesUpdateRequest struct {
-	Version *int           `json:"version,omitempty"`
-	Nodes   []rawNodeEntry `json:"nodes"`
+	Version     *int                  `json:"version,omitempty"`
+	Nodes       []rawNodeEntry        `json:"nodes"`
+	PinnedNodes *[]rawPinnedNodeEntry `json:"pinnedNodes,omitempty"`
 }
 
 func (s *Server) handleAdminNodes(w http.ResponseWriter, r *http.Request) {
@@ -205,10 +213,11 @@ func (s *Server) handleAdminNodes(w http.ResponseWriter, r *http.Request) {
 		} else {
 			doc := s.nodes.Document()
 			resp = AdminNodesResponse{
-				Configured: true,
-				Version:    doc.Version,
-				Updated:    doc.Updated,
-				Nodes:      doc.Nodes,
+				Configured:  true,
+				Version:     doc.Version,
+				Updated:     doc.Updated,
+				Nodes:       doc.Nodes,
+				PinnedNodes: doc.PinnedNodes,
 			}
 		}
 		if r.Method == http.MethodHead {
@@ -276,6 +285,19 @@ func (s *Server) handleAdminNodesPut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var pinnedNodesUpdate *[]PinnedNodeEntry
+	if req.PinnedNodes != nil {
+		validatedPinned, err := normalizePinnedNodeEntries(*req.PinnedNodes)
+		if err != nil {
+			writeAdminJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if validatedPinned == nil {
+			validatedPinned = []PinnedNodeEntry{}
+		}
+		pinnedNodesUpdate = &validatedPinned
+	}
+
 	allowEmptyParam := strings.TrimSpace(r.URL.Query().Get("allowEmpty"))
 	allowEmpty := allowEmptyParam == "1" || strings.EqualFold(allowEmptyParam, "true")
 	if len(nodes) == 0 {
@@ -297,7 +319,7 @@ func (s *Server) handleAdminNodesPut(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	saved, err := s.nodes.Replace(nodes)
+	saved, err := s.nodes.ReplaceCatalog(nodes, pinnedNodesUpdate)
 	if err != nil {
 		if errors.Is(err, ErrNodesFileNotConfigured) {
 			writeAdminJSONError(w, http.StatusConflict, ErrNodesFileNotConfigured.Error())
@@ -309,10 +331,11 @@ func (s *Server) handleAdminNodesPut(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeAdminJSON(w, http.StatusOK, AdminNodesResponse{
-		Configured: true,
-		Version:    saved.Version,
-		Updated:    saved.Updated,
-		Nodes:      saved.Nodes,
+		Configured:  true,
+		Version:     saved.Version,
+		Updated:     saved.Updated,
+		Nodes:       saved.Nodes,
+		PinnedNodes: saved.PinnedNodes,
 	})
 }
 

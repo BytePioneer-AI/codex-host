@@ -78,7 +78,6 @@ import {
   type AntigravityAcpSessionOpenResult,
   type AntigravityAcpTransportLike,
   type AntigravityAcpTransportOptions,
-  type AntigravityPromptInputPart,
   type AntigravityPromptResult,
   type AntigravityPromptUsage,
   type AntigravityRequestedConfiguration,
@@ -94,10 +93,16 @@ import {
   projectAcpQuestionInteraction,
   projectReplayedEventsToTurns,
 } from "./acp-projection.js";
+import {
+  hasValidPromptInput,
+  isLocalAntigravityCommandPrompt,
+  prepareSteerReceipt,
+  promptParts,
+} from "./prompt-input.js";
 import { AntigravitySessionUsageTracker } from "./acp-usage.js";
 import {
   AntigravityBackgroundWaitDetector,
-  readLatestAntigravityTranscriptTail,
+  createAntigravityTranscriptTailReader,
 } from "./background-wait.js";
 import { resolveAntigravityExecutable } from "./command.js";
 import { forkAntigravitySession, nativeConversationDbPath, validNativeSessionRef } from "./fork.js";
@@ -144,7 +149,7 @@ import { rollbackAntigravityLastTurn } from "./rollback.js";
 import { AntigravityScheduleTracker } from "./schedule-tracker.js";
 import { AntigravitySessionImport } from "./session-import.js";
 import * as skillDiscovery from "./skill-discovery.js";
-import { ANTIGRAVITY_COMMAND_CATALOG, parseAndFormatAntigravityCommand } from "./slash-commands.js";
+import { ANTIGRAVITY_COMMAND_CATALOG, resolveAntigravityCommandPrompt } from "./slash-commands.js";
 import {
   AntigravitySubagents,
   readNativeSubagentStatus,
@@ -403,6 +408,7 @@ interface ActiveTurn {
   expectedInputs?: number;
   returnedAtMs?: number;
   steered?: boolean;
+  acceptingSteers?: boolean;
   promptChain?: Promise<AntigravityPromptResult>[];
   firstOutputAtMs?: number;
   hasToolCalls?: boolean;
@@ -453,7 +459,7 @@ export class AntigravitySession implements HarnessSession {
     // Read live: agy acp (>= 1.5.0) accepts concurrent session/prompt steering only while
     // a prompt is submitted and not yet cancelled or responded.
     get steer(): boolean {
-      return session.#canSteer();
+      return session.#steerTarget() !== undefined;
     },
   }))(this);
   readonly #channel = new HarnessOutputChannel<HarnessOutput>();
@@ -584,6 +590,7 @@ export class AntigravitySession implements HarnessSession {
       this.#pending.size > 0 ||
       this.#hasActiveDetachedWork() ||
       this.#schedules.hasActiveSchedules() ||
+      this.#schedules.hasBlockingBackgroundCommands() ||
       Boolean(this.#transport?.hasParkedPrompt?.())
     );
   }
@@ -1382,30 +1389,18 @@ export class AntigravitySession implements HarnessSession {
         return ok(catalog);
       },
       execute: async (invocation) => {
-        const formatted = parseAndFormatAntigravityCommand(invocation);
-        let prompt: string;
-        if (formatted.ok) prompt = formatted.value.prompt;
-        else {
-          if (formatted.error.code !== "unsupported") return formatted;
-          const catalog = await this.#resolveCommandCatalog();
-          const descriptor = catalog.commands.find(
-            (command) =>
-              command.id === invocation.commandId || command.invocation === invocation.commandId,
-          );
-          if (!descriptor) return formatted;
-          const args = invocation.arguments ?? {};
-          if (
-            Object.keys(args).some((key) => key !== "text") ||
-            (args.text !== undefined && typeof args.text !== "string")
-          )
-            return err("invalidRequest", "Command accepts only a text argument");
-          prompt = `${descriptor.invocation}${typeof args.text === "string" && args.text.trim() ? ` ${args.text.trim()}` : ""}`;
-        }
-        return this.#startTurn({
-          type: "turn.start",
-          turnId: invocation.turnId,
-          input: [{ type: "text", text: prompt }],
-        });
+        const resolved = await resolveAntigravityCommandPrompt(invocation, () =>
+          this.#resolveCommandCatalog(),
+        );
+        if (!resolved.ok) return resolved;
+        return this.#startTurn(
+          {
+            type: "turn.start",
+            turnId: invocation.turnId,
+            input: [{ type: "text", text: resolved.value }],
+          },
+          false,
+        );
       },
     };
   }
@@ -1463,11 +1458,10 @@ export class AntigravitySession implements HarnessSession {
     >
   > {
     if (command.type === "turn.start") return this.#startTurn(command);
+    if (command.type === "turn.steer") return this.#steerTurn(command);
     if (this.#closed || this.#faulted) return err("invalidState", "Session is closed");
     try {
       switch (command.type) {
-        case "turn.steer":
-          return this.#steerTurn(command);
         case "turn.cancel": {
           const turn = this.#active;
           if (!turn || turn.turnId !== command.turnId)
@@ -1536,15 +1530,14 @@ export class AntigravitySession implements HarnessSession {
       release();
     }
   }
-  #startTurn(command: TurnStartCommand): HarnessResult<TurnStartAccepted> {
+  #startTurn(
+    command: TurnStartCommand,
+    acceptingSteers?: boolean,
+  ): HarnessResult<TurnStartAccepted> {
     if (this.#closed || this.#faulted) return err("invalidState", "Session is closed");
     if (this.#active || this.#configurationQueue || this.#historyOperation)
       return err("sessionBusy", "Session is busy", true);
-    if (
-      !command.turnId ||
-      !command.input.length ||
-      !command.input.some((part) => typeof part.text === "string" && part.text.trim())
-    )
+    if (!hasValidPromptInput(command))
       return err("invalidRequest", "Prompt and Turn ID must not be empty");
     try {
       this.#postPromptWake = false;
@@ -1552,6 +1545,7 @@ export class AntigravitySession implements HarnessSession {
         turnId: command.turnId,
         cancelled: false,
         ended: false,
+        acceptingSteers: acceptingSteers ?? !isLocalAntigravityCommandPrompt(promptParts(command)),
         promptPhase: "notSubmitted",
         accounting: new AbortController(),
         detachedToolCallIds: new Map(),
@@ -1569,56 +1563,62 @@ export class AntigravitySession implements HarnessSession {
       return { ok: false, error: normalizeAntigravityError(error) };
     }
   }
-  #canSteer(): boolean {
-    const turn = this.#active;
-    return (
-      !this.#closed &&
-      !this.#faulted &&
-      !!this.#transport &&
-      !this.#transport.isClosed &&
-      !!turn &&
-      !turn.ended &&
-      !turn.cancelled &&
-      turn.promptPhase === "submitted" &&
-      !!turn.promptChain
-    );
+  async readCapabilities(
+    options?: Pick<TurnSteerCommand, "requireConfirmation">,
+  ): Promise<HarnessSessionCapabilities> {
+    // Older Hosts never request a receipt on turn.steer. Do not promise one on a plain read.
+    if (options?.requireConfirmation !== true) return this.capabilities;
+    return { ...this.capabilities, confirmedSteer: "text" };
   }
-  #steerTurn(command: TurnSteerCommand): HarnessResult<TurnSteerAccepted> {
-    if (this.#closed || this.#faulted) return err("invalidState", "Session is closed");
-    if (
-      !command.turnId ||
-      !command.input.length ||
-      !command.input.some((part) => typeof part.text === "string" && part.text.trim())
-    )
-      return err("invalidRequest", "Prompt and Turn ID must not be empty");
+  #steerTarget() {
     const turn = this.#active;
     const transport = this.#transport;
+    if (this.#closed || this.#faulted || !transport || transport.isClosed) return undefined;
     if (
-      !this.#canSteer() ||
-      !turn ||
-      !transport ||
-      !turn.promptChain ||
-      turn.turnId !== command.turnId
+      !turn?.promptChain ||
+      !turn.acceptingSteers ||
+      turn.ended ||
+      turn.cancelled ||
+      turn.promptPhase !== "submitted"
     )
+      return undefined;
+    return { turn, transport, chain: turn.promptChain };
+  }
+  async #steerTurn(command: TurnSteerCommand): Promise<HarnessResult<TurnSteerAccepted>> {
+    if (this.#closed || this.#faulted) return err("invalidState", "Session is closed");
+    if (!hasValidPromptInput(command))
+      return err("invalidRequest", "Prompt and Turn ID must not be empty");
+    const target = this.#steerTarget();
+    if (!target || target.turn.turnId !== command.turnId)
       return err("invalidState", "Antigravity steer target is not accepting input");
+    const { turn, transport, chain } = target;
+    const parts = promptParts(command);
+    const receipt =
+      command.requireConfirmation &&
+      prepareSteerReceipt(turn.dbPath, turn.compactionAfterStep, turn.expectedInputs, parts);
+    if (command.requireConfirmation && (!receipt || command.imagePaths?.length))
+      return err("invalidState", "Antigravity cannot confirm this input");
+    const submittedAtMs = Date.now();
+    let steered: Promise<AntigravityPromptResult>;
     try {
-      const steerSubmittedAtMs = Date.now();
-      const parts = promptParts(command);
-      const steered = transport.steer(parts);
-      // Absorb eager rejections until #runTurn drains the chain in order.
-      void steered.catch(() => undefined);
-      this.#closeInteractions("cancelled", turn);
-      this.#syncReplyBoundaries(turn);
-      this.#completeText(turn, { status: "succeeded" }, true);
-      turn.steered = true;
-      turn.lastSubmittedAtMs = steerSubmittedAtMs;
-      turn.expectedInputs = (turn.expectedInputs ?? 0) + 1;
-      turn.promptChain.push(steered);
-      turn.backgroundWait?.startTurn(this.#usage?.currentUsage()?.contextUsedTokens ?? null);
-      return ok({ accepted: true });
+      steered = transport.steer(parts);
     } catch (error) {
       return err("invalidState", normalizeAntigravityError(error).message);
     }
+    // Only a synchronous refusal is safe to replay. After handoff an unknown receipt must
+    // reject rather than returning a Harness failure (which means the input was not taken).
+    void steered.catch(() => undefined);
+    chain.push(steered);
+    turn.steered = true;
+    turn.lastSubmittedAtMs = submittedAtMs;
+    turn.expectedInputs = (turn.expectedInputs ?? 0) + 1;
+    this.#closeInteractions("cancelled", turn);
+    this.#syncReplyBoundaries(turn);
+    this.#completeText(turn, { status: "succeeded" }, true);
+    turn.backgroundWait?.startTurn(this.#usage?.currentUsage()?.contextUsedTokens ?? null);
+    if (receipt)
+      await receipt(steered, AbortSignal.any([turn.accounting.signal, this.#abort.signal]));
+    return ok({ accepted: true });
   }
   #knownCatalog(): HarnessModelCatalog | undefined {
     return this.#catalog ?? this.#options.knownCatalog?.();
@@ -1889,11 +1889,7 @@ export class AntigravitySession implements HarnessSession {
       const home = antigravityHome(this.#options.environment);
       const file = nativeConversationDbPath(ref.nativeSessionId, home);
       const parts = promptParts(command);
-      const part = parts[0];
-      mayWriteInput =
-        parts.length !== 1 ||
-        part?.type !== "text" ||
-        !/^\/(?:compact|help)(?:\s|$)/u.test(part.text.trimStart());
+      mayWriteInput = !isLocalAntigravityCommandPrompt(parts);
       while (this.#configurationQueue && !turn.cancelled && this.#isCurrent(turn)) {
         await this.#configurationQueue;
       }
@@ -1939,9 +1935,10 @@ export class AntigravitySession implements HarnessSession {
       const before = this.#confirmedCount;
       turn.dbPath = file;
       const transcriptPath = antigravityTranscriptPath(ref.nativeSessionId, home);
-      const [compactionAfterStep, initialTail] = await Promise.all([
+      const tailReader = createAntigravityTranscriptTailReader(transcriptPath);
+      const [compactionAfterStep] = await Promise.all([
         readNativeStepWatermark(file),
-        readLatestAntigravityTranscriptTail(transcriptPath).catch(() => null),
+        tailReader.prime().catch(() => null),
       ]);
       if (!this.#isCurrent(turn)) return;
       if (turn.cancelled) {
@@ -1974,21 +1971,15 @@ export class AntigravitySession implements HarnessSession {
       const parkedWait = new Promise<"parked">((resolve) => {
         resolveParkedWait = () => resolve("parked");
       });
-      let initialTailPending = true;
-      const readTranscriptTail = () => {
-        if (initialTailPending) {
-          initialTailPending = false;
-          return Promise.resolve(initialTail);
-        }
-        return readLatestAntigravityTranscriptTail(transcriptPath);
-      };
       turn.backgroundWait = new AntigravityBackgroundWaitDetector({
-        readTail: readTranscriptTail,
+        readTail: () => tailReader.read(),
+        onTailRead: (tail) => this.#schedules.reconcileCompletedTaskIds(tail.completedTaskIds),
         canSettle: () =>
           this.#isCurrent(turn) &&
           !turn.cancelled &&
           turn.promptPhase === "submitted" &&
           this.#schedules.hasBlockingSchedules() &&
+          !this.#schedules.hasBlockingBackgroundCommands() &&
           !this.#subagents.running &&
           this.#pending.size === 0 &&
           !(turn.tracker?.hasActiveNonDaemonTools() ?? false),
@@ -2887,24 +2878,6 @@ export class AntigravitySession implements HarnessSession {
       this.#options.onClosed(this);
     }
   }
-}
-
-/** Host text input can carry inline image data URIs without changing the public text contract. */
-function promptParts(command: Pick<TurnStartCommand, "input">): AntigravityPromptInputPart[] {
-  return command.input.flatMap((part): AntigravityPromptInputPart[] => {
-    const match = /^data:(image\/[a-zA-Z0-9.+-]+);base64,([a-zA-Z0-9+/=\r\n]+)$/u.exec(
-      part.text.trim(),
-    );
-    return match
-      ? [
-          {
-            type: "image",
-            mimeType: match[1] ?? "image/png",
-            data: (match[2] ?? "").replace(/\s/gu, ""),
-          },
-        ]
-      : [{ type: "text", text: part.text }];
-  });
 }
 
 function mergePromptUsage(

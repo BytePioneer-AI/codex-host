@@ -117,6 +117,7 @@ TypeScript 类型与 Zod 校验以 [`packages/shared-contracts/src/host-extensio
 
 - **Desktop**：Controller 仅为已启用代次链接 `manifest.page.entry` / `manifest.widget.entry`。入口及递归依赖均通过 `readHostExtensionAsset` 校验路径、当前代次和内容完整性；禁止越界、访问 `backend.entry`、裸包名、外部 URL 和动态 `import()`。静态导入和重导出可引用包内 `.mjs`（例如 `../shared/timer.mjs`）。`import.meta.url` 提供带代次的 `codexhost-extension:` 标识，不是可请求的资产 URL；读取图片、字体等资源请用 `api.assets.url()`。
 - Controller 使用纯 JS 链接器生成自包含工厂，并用 `vm.Script` 逐个预检；Node 不执行插件代码。工厂随 CDP 快照注入 `app://-/index.html` 主框架，当前文档用 `Runtime.evaluate` 更新。加载不依赖 `app://` 虚拟资产或网络拦截，不改变 CSP，也不在 Renderer 编译字符串。每个入口模块图内的共享模块只求值一次，同一入口代次的重复挂载复用已求值的模块。扩展代次不变时，Controller 复用已构建的注入脚本。
+- Desktop 主窗口可见时每 5 秒核对挂件快照。已订阅本地变更且快照与模块表均无挂件时，间隔延长到 30 秒。首个挂件模块到达时立即补查，模块与快照尚未对齐或读取失败时仍按 5 秒重试。窗口隐藏时暂停定时检查，恢复可见时立即刷新。
 - Renderer 按扩展 ID、入口、`activationId` 与 `digest` 匹配工厂。先打开的页面等待就绪；挂件在快照与工厂都到齐后自动挂载。代次替换、禁用或卸载时回收旧工厂和挂载，且不重载 Desktop。链接、求值和挂载错误会显示在页面错误提示，或写入 Desktop 扩展诊断的 `surfaces`（键为 `<id>:page` / `<id>:widget`）。失败的挂件不会在同一份快照上反复尝试。
 - **CH Web**：浏览器原生 `import()` 使用原有经鉴权的 `/api/extensions/assets/...` HTTP 路径，不使用 Desktop 工厂表。
 
@@ -136,6 +137,9 @@ Web 与 `web` 入口共用 `extensions-changed` 订阅和快照对账；Desktop 
 - 原语包括 `api.sidebar.observeRows`、`api.threads.watchTree`、`api.threads.watchGroups`、`api.threads.watchUnread`、`api.navigate.openThread`、`api.harnesses.describe`、`api.dom.mount`、`api.dom.mark` / `unmark`、`api.assets.readDataUrl`、`api.storage`、`api.backend.invoke`、`api.settings.registerPage`、`api.signal` 与 `api.track`。
 - `api.threads.watchTree(callback)` 订阅只读 `ThreadTreeSnapshot`。可选的 `delegations` 以 `parents` 中的子会话 ID 为键，提供委派记录中固定的毫秒时间戳 `createdAtMs`。时间戳不可用时，父子关系仍保留在 `parents`。超过 5,000 个节点的委派边按创建时间降序优先保留，同时间戳按子会话 ID 字典序排列，缺少时间戳的委派排在最后。共享 Host 只向显式请求该字段的订阅发送 `delegations`，以兼容严格校验快照的旧版前端 Host。
 - `api.threads.watchGroups?.(callback)` 按需只读订阅本地群聊与会话归属快照 `ThreadGroupsSnapshot`（向后兼容旧宿主，扩展应检查可用性）。快照包含 `groups`（按 `roomId` 索引的 `{ roomId, title, updatedAtMs? }`）、`memberships`（按本地 `threadId` 索引所属群列表，支持单会话属于 0 个、1 个或多个群聊，每项含 `roomId`、`memberId`、`displayName`、`status`、可选 `showInSidebar` 与 `isLeader`）以及可选 `formerMemberships`（记录因席位重置/重绑而写入 `formerThreadIds` 的历史归属引用）。Desktop 端复用现有 `codexhost/groups/list` 与 `codexhost/groups/changed` 并在页面内按订阅者引用计数共享、无订阅或停用时自动退订；远端群聊与远端成员不混入本地 `threadId` 索引，避免跨 Host 碰撞。
+  - 可选的 `threads` 按本地 `threadId` 索引 `memberships` 和 `formerMemberships` 中的会话，包括没有委派或交接关系的会话。只读摘要与 `watchTree` 的节点字段一致：`title?`、`harnessId`、`status`、`archived`、`updatedAtMs?`。旧宿主可能不返回 `threads`，原生会话信息尚未就绪时状态可能为 `unknown`。
+  - 只要群聊仍保留席位归属，已删除或找不到的会话也可能以 `status: "unknown"` 且无 `title` 的形式出现。仅凭此快照无法区分会话已删除还是信息尚未就绪；扩展可显示占位行，不应一直等待标题。
+  - 对于 Claude Code、Gemini 等非 Codex 会话，`threads` 中的 `title` 和 `status` 是读取群聊列表时的快照。单独的标题或状态变化不保证触发 `watchGroups` 回调；需要实时状态时，请以会话行或 `watchTree` 中可用的节点为准。
 - `api.threads.watchUnread?.(threadIds, callback)` 只读订阅当前 Desktop 身份下本地会话的原生未读标记，返回以会话 id 为键、值为 `true` / `false` / `null` 的完整快照。订阅后先推送 `null`，原生状态就绪后推送布尔值；`null` 不等于已读。无侧栏行的会话同样可订阅；原生内部子 Agent 返回 `false`。接口不写已读、不打开会话、不另存计数，不将状态加入共享 Host 会话树。返回函数或停用扩展会释放订阅；身份或 Host 变化后重新读取。旧宿主可能没有此方法，扩展应检查可用性。
 
 ### Web 注入（`web`）

@@ -7,6 +7,7 @@ import type { WorkspaceSnapshot } from "@deepseek-ai/dsh-api-workspace-controlle
 import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/client";
 import type { SidebarGroupRoomItem } from "@deepseek-ai/dsh-client-ui-workspace/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
+import { workspaceTitleOf } from "@deepseek-ai/dsh-util-workspace-path";
 import {
   GROUP_MEMORY_BYTES_PER_KB,
   GROUP_MEMORY_MAX_KB,
@@ -85,9 +86,19 @@ function visiblePendingKind(kind: string | undefined): GroupPendingInteractionKi
   return undefined;
 }
 
-/** Non-removed members of a room in roster order. */
-export function visibleRoomMembers(room: GroupRoom): GroupMember[] {
-  return room.members.filter((member) => member.status !== "removed");
+/** Only display surfaces opt into a saved order. New seats follow in roster order. */
+export function visibleRoomMembers(room: GroupRoom, order?: readonly string[]): GroupMember[] {
+  const members = room.members.filter((member) => member.status !== "removed");
+  if (!order?.length) return members;
+  const remaining = new Map(members.map((member) => [member.memberId, member]));
+  const ordered: GroupMember[] = [];
+  for (const id of order) {
+    const member = remaining.get(id);
+    if (!member) continue;
+    ordered.push(member);
+    remaining.delete(id);
+  }
+  return [...ordered, ...remaining.values()];
 }
 
 /** Derive a single member's live status directly from session list + sessionStatus snapshot. */
@@ -869,4 +880,43 @@ export function resolveGroupEditorWorktreeState(input: {
     return { canUseWorktree, noticeKind: "no-commits" };
   }
   return { canUseWorktree, noticeKind: "head-unresolved" };
+}
+
+function normalizeWorkspacePathKey(path: string): string {
+  const replaced = path.trim().replaceAll("\\", "/");
+  if (replaced === "") return "";
+  const stripped = replaced.replace(/\/+$/u, "");
+  const normalized = stripped === "" ? "/" : stripped;
+  return /^[A-Za-z]:/u.test(normalized) ? normalized.toLowerCase() : normalized;
+}
+
+/**
+ * Resolve a Group Chat room's workspace display label from registered workspaces
+ * (preserving custom display aliases on the matching host), falling back to the
+ * directory basename when no registered workspace matches `defaultCwd`.
+ */
+export function resolveGroupWorkspaceLabel(
+  defaultCwd: string,
+  workspacesSnapshot?: Pick<WorkspaceSnapshot, "items"> | undefined,
+  remoteHostId?: string | undefined,
+): string {
+  const normalizedCwd = normalizeWorkspacePathKey(defaultCwd);
+  if (normalizedCwd !== "" && workspacesSnapshot !== undefined) {
+    const targetHostId = remoteHostId ?? "";
+    for (const workspace of workspacesSnapshot.items) {
+      if ((workspace.remote?.hostId ?? "") !== targetHostId) continue;
+      if (workspace.path && normalizeWorkspacePathKey(workspace.path) === normalizedCwd) {
+        const title = workspace.title.trim();
+        if (title !== "") return title;
+      }
+    }
+  }
+  return workspaceTitleOf(defaultCwd) || defaultCwd;
+}
+
+export function resolveRoomWorkspaceLabel(
+  room: Pick<GroupRoom, "defaultCwd" | "remote">,
+  workspacesSnapshot?: Pick<WorkspaceSnapshot, "items"> | undefined,
+): string {
+  return resolveGroupWorkspaceLabel(room.defaultCwd, workspacesSnapshot, room.remote?.hostId);
 }

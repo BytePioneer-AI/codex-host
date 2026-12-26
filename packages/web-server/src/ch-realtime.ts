@@ -22,6 +22,8 @@ export interface ChRealtimeThreadTrigger {
   statusChanged: boolean;
   configChanged: boolean;
   goalChanged: boolean;
+  realtimeTranscriptChanged?: boolean;
+  uiCardsChanged?: boolean;
 }
 
 export interface ChRealtimeOptions {
@@ -135,6 +137,8 @@ export class ChRealtime {
     if (patch.statusChanged) current.statusChanged = true;
     if (patch.configChanged) current.configChanged = true;
     if (patch.goalChanged) current.goalChanged = true;
+    if (patch.realtimeTranscriptChanged) current.realtimeTranscriptChanged = true;
+    if (patch.uiCardsChanged) current.uiCardsChanged = true;
   }
   invalidate(id: string): void {
     if (this.watched.has(id)) this.schedule(id, DEFAULT_DEBOUNCE_MS);
@@ -221,6 +225,18 @@ export class ChRealtime {
       this.schedule("", DEFAULT_DEBOUNCE_MS);
     } else if (event.type === "harness-inspection-changed") {
       this.callbacks.harnessInspection?.();
+    } else if (event.type === "ui-cards-changed") {
+      if (event.threadId !== undefined) {
+        if (this.watched.has(event.threadId)) {
+          this.mergeTrigger(event.threadId, { uiCardsChanged: true });
+          this.schedule(event.threadId, DEFAULT_DEBOUNCE_MS);
+        }
+      } else if (event.roomId === undefined) {
+        for (const id of this.watched.keys()) {
+          this.mergeTrigger(id, { uiCardsChanged: true });
+          this.schedule(id, DEFAULT_DEBOUNCE_MS);
+        }
+      }
     } else if (event.type === "item-delta") {
       if (!this.online || !this.watched.has(event.threadId)) return;
       if (this.running.has(event.threadId)) {
@@ -285,6 +301,12 @@ export class ChRealtime {
         } else if (event.method.startsWith("thread/goal/")) {
           this.mergeTrigger(event.threadId, { goalChanged: true });
         }
+        if (
+          event.method === "thread/realtime/transcript/done" ||
+          event.method === "thread/realtime/item/completed" ||
+          event.method === "thread/realtime/closed"
+        )
+          this.mergeTrigger(event.threadId, { realtimeTranscriptChanged: true });
         if (!(DELTA_ONLY_METHODS.has(event.method) && this.liveDeltaActive.has(event.threadId))) {
           this.schedule(
             event.threadId,
@@ -378,7 +400,9 @@ export class ChRealtime {
           trigger.turnCompleted ||
           trigger.statusChanged ||
           trigger.configChanged ||
-          trigger.goalChanged)
+          trigger.goalChanged ||
+          trigger.realtimeTranscriptChanged ||
+          trigger.uiCardsChanged)
       ) {
         this.mergeTrigger(id, trigger);
       }

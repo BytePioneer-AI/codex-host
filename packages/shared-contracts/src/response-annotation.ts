@@ -102,14 +102,19 @@ function readSectionSpan(
   // The block is always the message prefix (a body that happens to quote the
   // heading is not a block), so the heading must open the message.
   const start = text.trimStart().startsWith(RESPONSE_ANNOTATIONS_HEADER) ? 0 : text.length;
-  const open = text.indexOf(`\n${RESPONSE_ANNOTATIONS_OPEN}\n`, start);
-  if (open < 0) return undefined;
-  const from = open + 1 + RESPONSE_ANNOTATIONS_OPEN.length + 1;
-  const close = text.indexOf(`\n${RESPONSE_ANNOTATIONS_CLOSE}`, from);
-  if (close < 0) return undefined;
+  // Delimiter lines may end in LF or CRLF.
+  const openPattern = new RegExp(`\\r?\\n${RESPONSE_ANNOTATIONS_OPEN}\\r?\\n`, "gu");
+  openPattern.lastIndex = start;
+  const open = openPattern.exec(text);
+  if (open === null) return undefined;
+  const from = openPattern.lastIndex;
+  const closePattern = new RegExp(`\\r?\\n${RESPONSE_ANNOTATIONS_CLOSE}`, "gu");
+  closePattern.lastIndex = from;
+  const close = closePattern.exec(text);
+  if (close === null) return undefined;
   return {
-    json: text.slice(from, close),
-    closeEnd: close + 1 + RESPONSE_ANNOTATIONS_CLOSE.length,
+    json: text.slice(from, close.index),
+    closeEnd: closePattern.lastIndex,
   };
 }
 

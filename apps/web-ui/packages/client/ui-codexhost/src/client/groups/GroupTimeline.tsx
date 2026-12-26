@@ -37,7 +37,7 @@ import {
   isDirectGroupAttachmentId,
   isGroupAttachmentsEnabled,
 } from "./api.ts";
-import type { GroupAttachmentImageSource } from "./attachment-images.ts";
+import { peekGroupAttachmentImage, type GroupAttachmentImageSource } from "./attachment-images.ts";
 import { remoteSessionHostIdOf, resolveMemberHost, type RemotePeerSummaryLike } from "./derive.ts";
 import { MAX_GROUP_COMPOSER_ATTACHMENTS, type GroupDraftAnnotation } from "./composer-drafts.ts";
 import {
@@ -97,6 +97,8 @@ import {
   useGroupTimelineScroll,
 } from "./use-group-timeline-scroll.ts";
 import type { MemberPreviewControl } from "./GroupMemberPreview.tsx";
+import { GroupPendingCardDock } from "../ui-cards/PendingCardDock.tsx";
+import { roomCardScopeKey, uiCardsStore } from "../ui-cards/ui-cards-store.ts";
 import css from "./GroupChatPage.module.css";
 
 export {
@@ -141,6 +143,7 @@ export interface GroupTimelineProps {
   readonly selectedSenderIds?: ReadonlySet<string> | undefined;
   readonly selectedSenderSummary?: string | undefined;
   readonly onClearSenderFilter?: (() => void) | undefined;
+  readonly onAdjustRelayLimit?: ((message: GroupMessage) => void) | undefined;
   readonly t: TranslateNS<"codexhostGroups">;
 }
 
@@ -215,6 +218,7 @@ export const GroupTimeline = memo(function GroupTimeline({
   selectedSenderIds,
   selectedSenderSummary,
   onClearSenderFilter,
+  onAdjustRelayLimit,
   t,
 }: GroupTimelineProps): ReactNode {
   const timelineFrameRef = useRef<HTMLDivElement | null>(null);
@@ -256,6 +260,18 @@ export const GroupTimeline = memo(function GroupTimeline({
     onLoadEarlier,
     onFollowingTailChange,
   });
+
+  const displayMessagesRef = useRef(displayMessages);
+  displayMessagesRef.current = displayMessages;
+
+  useEffect(() => {
+    return uiCardsStore.registerScopeLocator(roomCardScopeKey(room.roomId), (cardId) => {
+      const index = displayMessagesRef.current.findIndex((item) => item.uiCardId === cardId);
+      if (index < 0) return false;
+      scroll.virtualizer.scrollToIndex(index, { align: "center" });
+      return true;
+    });
+  }, [room.roomId, scroll.virtualizer]);
 
   const showToast = useCallback(
     (text: string) => {
@@ -438,6 +454,7 @@ export const GroupTimeline = memo(function GroupTimeline({
   const openPreviewInGallery = useCallback((image: GroupPreviewImageState): void => {
     const rpcSource = image.rpcSource;
     const directUrl = rpcSource !== undefined ? undefined : image.url;
+    const rpcPeeked = rpcSource !== undefined ? peekGroupAttachmentImage(rpcSource) : undefined;
     const fallbackKey =
       image.galleryKey ??
       (rpcSource !== undefined
@@ -456,11 +473,12 @@ export const GroupTimeline = memo(function GroupTimeline({
       returnFocusTarget: image.returnFocusTarget,
       fallbackEntry: {
         key: fallbackKey,
-        src: directUrl ?? "",
+        src: directUrl ?? rpcPeeked ?? "",
         alt: image.name,
         fileName: image.name,
         filePath: image.filePath,
-        loadUrl: rpcSource !== undefined ? () => leaseGroupAttachmentImage(rpcSource) : undefined,
+        loadOriginal:
+          rpcSource !== undefined ? () => leaseGroupAttachmentImage(rpcSource) : undefined,
         returnFocusTarget: image.returnFocusTarget,
       },
     });
@@ -922,7 +940,7 @@ export const GroupTimeline = memo(function GroupTimeline({
 
     const systemNotice =
       msg.senderType === "system"
-        ? formatGroupSystemNotice(msg.content, room, t, workspacesSnapshot, peersByHostId)
+        ? formatGroupSystemNotice(msg, room, t, workspacesSnapshot, peersByHostId)
         : undefined;
     const privateVisibilityLabel =
       formatGroupPrivateVisibilityLabel(
@@ -956,6 +974,7 @@ export const GroupTimeline = memo(function GroupTimeline({
         replyToExcerpt={replyToExcerpt}
         defaultCwd={room.defaultCwd}
         isRemoteRoom={isRemoteRoom}
+        roomHostId={room.remote?.hostId}
         isRemoteSender={rowIsRemoteSender}
         remoteAttachments={remoteAttachments}
         remoteFilePreview={rowRemoteFilePreview}
@@ -985,6 +1004,7 @@ export const GroupTimeline = memo(function GroupTimeline({
         onOpenContextMenu={setLinkMenu}
         onPreviewImage={openPreviewInGallery}
         onImageLoad={scroll.notifyTailGrowth}
+        onAdjustRelayLimit={onAdjustRelayLimit}
         t={t}
       />
     );
@@ -1024,7 +1044,12 @@ export const GroupTimeline = memo(function GroupTimeline({
 
             {!isFilterActive && messages.length === 0 && !effectiveHasLiveEntries && (
               <div className={css.emptyTimeline}>
-                <GroupAvatarStack members={room.members} avatar={room.avatar} size="md" />
+                <GroupAvatarStack
+                  members={room.members}
+                  avatar={room.avatar}
+                  hostId={room.remote?.hostId}
+                  size="md"
+                />
                 <h2 className={css.emptyTitle}>{t("timeline.emptyTitle")}</h2>
                 <p className={css.emptyBody}>{t("timeline.emptyBody")}</p>
               </div>
@@ -1143,6 +1168,7 @@ export const GroupTimeline = memo(function GroupTimeline({
             </button>
           </div>
         )}
+        <GroupPendingCardDock roomId={room.roomId} hostId={room.remote?.hostId} />
       </div>
       <SelectionActions
         key={room.roomId}

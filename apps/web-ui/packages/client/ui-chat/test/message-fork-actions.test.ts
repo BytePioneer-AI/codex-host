@@ -5,7 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MessageIconActions } from "../src/client/chat/MessageIconActions.tsx";
 import { useMessageFork } from "../src/client/chat/use-message-fork.ts";
-import { en } from "../src/client/locale.ts";
+import en from "../src/client/locales/en.json";
 import type { ChatViewSlotProps } from "../src/client/contract/slots.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

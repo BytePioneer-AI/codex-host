@@ -32,6 +32,23 @@ export function resolveAbsoluteWorkspacePath(path: string): string {
   return resolve(expanded);
 }
 
+/** Fail stale directory edits at the commit boundary, not before awaited lookups. */
+export function assertWorkspaceRootRevision(
+  expected: readonly string[] | undefined,
+  current: readonly string[],
+): void {
+  if (
+    expected &&
+    (expected.length !== current.length ||
+      expected.some((path, i) => workspaceRootPathKey(path) !== workspaceRootPathKey(current[i]!)))
+  ) {
+    throw new RpcError(
+      "workspace/conflict",
+      "Workspace folders changed. Reopen workspace settings.",
+    );
+  }
+}
+
 /** Filesystem-backed identity for an existing local directory (distinguishes case-sensitive volumes). */
 export function localRootIdentityKey(
   absolute: string,
@@ -596,6 +613,7 @@ export function formatDiscoveredGitRepos(
     workspaceRoot: string,
   ) => { name: string; displayPath: string },
   priority: Readonly<Record<GitRepoKind, number>>,
+  managed: (item: DiscoveredRepoEntry) => boolean,
 ): WebGitReposResult {
   const preliminary = list.map((item) => {
     const formatted = formatDisplayPath(item.repoRoot, workspaceRoot);
@@ -620,6 +638,7 @@ export function formatDiscoveredGitRepos(
       ...(item.detached === undefined ? {} : { detached: item.detached }),
       ...(item.headSha ? { headSha: item.headSha } : {}),
       ...(item.isMainWorktree === undefined ? {} : { isMainWorktree: item.isMainWorktree }),
+      ...(managed(item) ? { managedWorktree: true } : {}),
       canWrite: true,
       removable: item.removable,
     };

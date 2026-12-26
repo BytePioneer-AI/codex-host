@@ -14,7 +14,7 @@ import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import { randomUUID } from "@deepseek-ai/dsh-util-crypto";
 import { fileAddressFor } from "@deepseek-ai/dsh-util-workspace-path";
 import { PLUGINS_PANEL_ID } from "../plugins-navigation.ts";
-import { COMMAND_PALETTE_LOCALE_NS, en, zh } from "./locales.ts";
+import { COMMAND_PALETTE_LOCALE_NS, loaders as localeLoaders } from "./locales.ts";
 import {
   COMMAND_PALETTE_MODAL_ID,
   shouldTriggerWebModK,
@@ -33,6 +33,7 @@ export const COMMAND_PALETTE_SHORTCUT_ID = "commandPalette.open" as ShortcutComm
 export interface RegisterCommandPaletteOptions {
   readonly rolesPanelId: MainPanelId;
   readonly groupChatPanelId: MainPanelId;
+  readonly schedulesPanelId: MainPanelId;
   readonly importPanelId: MainPanelId;
 }
 
@@ -106,6 +107,22 @@ function createSettingsAndPanelsSnapshot(
         category: "panel",
         panelId: options.groupChatPanelId,
         keywords: ["groups", "group chat", "rooms", "群聊"],
+      },
+      {
+        id: options.schedulesPanelId,
+        title: t("panel.schedules"),
+        category: "panel",
+        panelId: options.schedulesPanelId,
+        keywords: [
+          "schedules",
+          "cron",
+          "timer",
+          "recurring",
+          "automation",
+          "定时",
+          "定时任务",
+          "计划任务",
+        ],
       },
       {
         id: options.importPanelId,
@@ -229,7 +246,7 @@ export function registerCommandPalette(
   options: RegisterCommandPaletteOptions,
 ): void {
   ctx.effect(
-    () => ctx.locale.register(COMMAND_PALETTE_LOCALE_NS, { zh, en }),
+    () => ctx.locale.registerLazy(COMMAND_PALETTE_LOCALE_NS, localeLoaders),
     "ui-codexhost: global search dictionaries",
   );
 

@@ -142,7 +142,7 @@
   overflow-x: hidden;
   overflow-y: auto;
   margin: 0;
-  padding: 2px 0 10px;
+  padding: 4px 0 10px;
   list-style: none;
 }
 
@@ -430,6 +430,7 @@
 .waitDotRunning {
   background: var(--dsw-alias-state-business-primary);
   animation: group-queue-pulse 1.5s ease-in-out infinite;
+  animation-play-state: var(--dsh-anim-play-state, running);
 }
 
 .waitDotNeedsYou {

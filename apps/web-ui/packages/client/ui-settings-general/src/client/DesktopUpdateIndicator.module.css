@@ -50,19 +50,6 @@
   border-radius: 50%;
   corner-shape: round;
 }
-.spinner {
-  animation: spin 1s linear infinite;
-}
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .spinner {
-    animation: none;
-  }
-}
 
 .indicator[aria-disabled="true"] {
   cursor: default;

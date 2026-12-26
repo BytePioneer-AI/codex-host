@@ -23,22 +23,30 @@ import {
   Button,
   IconChevronDownOutlineRegular,
   ImageLightboxGalleryProvider,
+  LoadingSurfaceRegistry,
+  LoadingSurfaceRegistryProvider,
   Modal,
   StateDot,
+  useLoadingSurfaceIds,
   useSustainedRecovery,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { assertNever } from "@deepseek-ai/dsh-util-values";
 import type { ChatViewSlotProps, OpenFileOptions } from "../contract/slots.ts";
-import type { ChatSnapshot } from "../contract/snapshot.ts";
+import type { ChatSnapshot, CommandNode } from "../contract/snapshot.ts";
+import type { ManualCompactionChatData } from "../contract/chat-nodes.ts";
 import {
+  collectRenderedUiCardIds,
+  isSuppressedUiCardReceiptNode,
   PendingSteeringBubble,
   PendingSubmissionBubble,
+  RenderedUiCardIdsContext,
   SentMessageRecovery,
 } from "./MessageItem.tsx";
 import { ChatNodeSeat } from "./ChatNodeSeat.tsx";
 import { ChatGroupSeat } from "./ChatGroupSeat.tsx";
 import { TurnNavigator } from "./TurnNavigator.tsx";
 import { RunningStatus } from "./RunningStatus.tsx";
+import { ChatRunningFocusProvider, useRunningFocus } from "./running-focus-context.tsx";
 import { mergeTurnRailItems } from "./turn-rail-items.ts";
 import { useChatScroll } from "./use-chat-scroll.ts";
 import {
@@ -54,7 +62,11 @@ import {
   WEB_HANDOFF_PROJECTION,
   WEB_THREAD_PROGRESS_PROJECTION,
 } from "@codexhost/shared-contracts/constants";
-import type { NativeThreadProgress, ThreadHandoffMetadata } from "@codexhost/shared-contracts";
+import type {
+  NativeThreadProgress,
+  ThreadHandoffMetadata,
+  WebRealtimeTranscriptProjection,
+} from "@codexhost/shared-contracts";
 import {
   fileMediaUrl,
   resolveWorkspacePath,
@@ -63,7 +75,21 @@ import {
 import { useSentMessageEditing } from "./SentMessageEditor.tsx";
 import { MessageRewindErrorBanner, useMessageRewind } from "./MessageRewindControl.tsx";
 import { useMessageFork } from "./use-message-fork.ts";
-import { SelectionActions } from "./SelectionActions.tsx";
+import {
+  isCompletedAnswerHost,
+  SelectionActions,
+  type SelectionAnnotationDraft,
+  type SelectionExtraAction,
+} from "./SelectionActions.tsx";
+
+/** Cancelable window event dispatched when the user asks about a main-chat selection in a Side Chat. */
+export const SIDE_CHAT_QUOTE_ASK_EVENT = "codexhost:side-chat-quote-ask" as const;
+
+export interface SideChatQuoteAskDetail {
+  readonly sessionId: string;
+  readonly text: string;
+  readonly action: "ask";
+}
 import { InlineFileHoverPreview } from "./InlineFileHoverPreview.tsx";
 import { useAssistantReplyHoverReveal } from "./assistant-reply-hover.ts";
 import { ChatMarkdown } from "./ChatMarkdown.tsx";
@@ -73,7 +99,10 @@ import { HandoffDivider } from "./HandoffDivider.tsx";
 import { HandoffHistory } from "./HandoffHistory.tsx";
 import { HandoffModal } from "./HandoffModal.tsx";
 import { useNearViewport } from "./near-viewport.ts";
+import { ChatFindBar, useChatFind } from "./find/ChatFindBar.tsx";
 import css from "./ChatView.module.css";
+import messageCss from "./MessageItem.module.css";
+import assistantCss from "./AssistantMarkdown.module.css";
 
 declare module "@deepseek-ai/dsh-session-projection/types" {
   interface SessionProjectionMap {
@@ -86,8 +115,11 @@ declare module "@deepseek-ai/dsh-session-projection/types" {
     codexhostHandoff: ThreadHandoffMetadata | null;
     /** Last confirmed progress of an active native Codex Turn. */
     codexhostThreadProgress: NativeThreadProgress | null;
+    codexhostRealtimeTranscript: WebRealtimeTranscriptProjection;
   }
 }
+
+const NOOP_FLUSH_TAIL_HYDRATION = (): void => {};
 
 /** Resolve a remote-peer image path to the Hub file proxy without touching local workspace roots. */
 function remotePeerFileMediaUrl(
@@ -141,6 +173,15 @@ function observedInputs(
   let lastInputTurn: number | undefined;
   for (const key of order) {
     const node = nodes.get(key);
+    if (node?.kind === "command" || node?.kind === "manual-compaction") {
+      const command =
+        node.kind === "command"
+          ? (node.data as CommandNode)
+          : (node.data as ManualCompactionChatData).command;
+      if (command.source?.kind === "user" && command.source.rpcId)
+        observed.add(command.source.rpcId);
+      continue;
+    }
     if (
       node === undefined ||
       (node.kind !== "user" && node.kind !== "steering" && node.kind !== "turn-trigger")
@@ -229,6 +270,8 @@ export function ChatView({
   t,
 }: ChatViewSlotProps) {
   const virtualUiState = useMemo(() => new ChatVirtualUiState(), [sessionId]);
+  const loadingSurfaceRegistry = useMemo(() => new LoadingSurfaceRegistry(), [sessionId]);
+  const loadingSurfaceIds = useLoadingSurfaceIds(loadingSurfaceRegistry);
   const order = useChat((s) => s.order);
   const browserAvailable = useBrowserAvailable((available) => available);
   const groupedView = useConversation((snapshot) => snapshot.views.grouped("chat"));
@@ -238,8 +281,13 @@ export function ChatView({
     [groupedEntries, order],
   );
   const nodeStore = useChat((s) => s.nodes);
+  const renderedUiCardIds = useMemo(
+    () => collectRenderedUiCardIds(order, nodeStore),
+    [order, nodeStore],
+  );
   const chatStoreState = useStore((s) => s);
   const foldCompleted = usePresentation((policy) => policy.foldCompletedTurns);
+  const stepGrouping = usePresentation((policy) => policy.stepGrouping);
 
   const turnNavigationItems = useChat((s) => s.navigation.items());
   const latestTurnAnchor = turnNavigationItems.at(-1)?.anchorKey;
@@ -271,6 +319,7 @@ export function ChatView({
   const remoteFilePreview = remoteHost?.filePreview === true;
   const fileImages = useMemo(
     () => ({
+      scopeKey: sessionId,
       resolve: (path: string) => {
         if (remoteFilePreview) {
           return remotePeerFileMediaUrl(document.baseURI, sessionId, path);
@@ -394,6 +443,37 @@ export function ChatView({
     !removed &&
     (subagent === null ||
       (subagent.address.mode === "continuable" && subagent.parentAvailable === true));
+  const canAskInSideChat =
+    canAnnotate &&
+    subagent === null &&
+    !sessionId.startsWith("draft-") &&
+    !sessionId.startsWith("web-remote:");
+  const askInSideChat = useCallback(
+    (draft: SelectionAnnotationDraft, host: Element): boolean => {
+      const trimmed = draft.text.trim();
+      if (!trimmed || typeof window === "undefined" || !isCompletedAnswerHost(host)) return false;
+      const event = new CustomEvent<SideChatQuoteAskDetail>(SIDE_CHAT_QUOTE_ASK_EVENT, {
+        cancelable: true,
+        detail: { sessionId, text: trimmed, action: "ask" },
+      });
+      return !window.dispatchEvent(event) || event.defaultPrevented;
+    },
+    [sessionId],
+  );
+  const selectionExtraActions = useMemo<readonly SelectionExtraAction[] | undefined>(
+    () =>
+      canAskInSideChat
+        ? [
+            {
+              id: "ask-in-side-chat",
+              label: t("selection.askInSideChat"),
+              available: isCompletedAnswerHost,
+              onSelect: askInSideChat,
+            },
+          ]
+        : undefined,
+    [askInSideChat, canAskInSideChat, t],
+  );
   const carrier = useSyncExternalStore(connection.state.subscribe, connection.state.getSnapshot);
   const recoveryLasting = useSustainedRecovery(carrier !== "connected");
   const compacting = useProjection("compacting");
@@ -538,8 +618,19 @@ export function ChatView({
       const node = nodeStore.get(key);
       return node?.kind === "user" && node.data.seq === messageEditing.draft?.seq;
     });
-  const showRunningStatus =
+  const sessionRunning =
     running || pendingSubmissions.some((submission) => submission.placement !== "queued");
+  const runningFocus = useRunningFocus({
+    running: sessionRunning,
+    compacting,
+    stale: statusUnconfirmed,
+    entries,
+    nodeStore,
+    groupedView,
+    stepGrouping,
+    loadingSurfaceIds,
+  });
+  const showRunningStatus = runningFocus.kind === "fallback";
   const pendingInputs = useMemo(() => {
     const local = new Map(
       visibleSubmissions.map((submission) => [submission.requestId, submission]),
@@ -588,12 +679,14 @@ export function ChatView({
   const showRewindError = messageRewind.error !== null || messageRewind.sessionError !== null;
   const showSyncing = openState === "loading" && order.length > 0;
 
+  const realtimeTranscript = useProjection("codexhostRealtimeTranscript");
   const rows = useMemo(
     () =>
       buildVirtualRows({
         sessionId,
         entries,
         nodeStore,
+        realtimeTranscript,
         groupedView,
         chatStoreState,
         foldCompleted,
@@ -611,6 +704,7 @@ export function ChatView({
       sessionId,
       entries,
       nodeStore,
+      realtimeTranscript,
       groupedView,
       chatStoreState,
       foldCompleted,
@@ -651,7 +745,8 @@ export function ChatView({
     sessionId,
     rows,
     pinnedRowKeys,
-    displayReady: openState === "open" || order.length > 0,
+    displayReady:
+      openState === "open" || order.length > 0 || Boolean(realtimeTranscript?.messages.length),
     historyReady: openState === "open",
     firstSeq,
     hasMore,
@@ -908,6 +1003,20 @@ export function ChatView({
             t={t}
           />
         );
+      case "voice-transcript":
+        return row.message.role === "user" ? (
+          <div className={messageCss.userRow} data-voice-transcript="user">
+            <div className={messageCss.userStack}>
+              <div className={messageCss.bubble} data-user-bubble="">
+                {row.message.text}
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div className={assistantCss.body} data-voice-transcript="assistant">
+            <div className={css.voiceTranscriptText}>{row.message.text}</div>
+          </div>
+        );
       case "submission":
         return (
           <PendingSubmissionBubble
@@ -941,10 +1050,13 @@ export function ChatView({
         return (
           <RunningStatus
             startTime={effectiveRunningStartTime}
-            compacting={compacting}
-            stale={statusUnconfirmed}
+            compacting={
+              runningFocus.kind === "fallback" ? runningFocus.mode === "compacting" : compacting
+            }
+            stale={
+              runningFocus.kind === "fallback" ? runningFocus.mode === "stale" : statusUnconfirmed
+            }
             progress={threadProgress}
-            showDivider={row.showRunningDivider}
             t={t}
           />
         );
@@ -982,6 +1094,55 @@ export function ChatView({
     totalSize - ((lastItem?.end ?? scroll.scrollMargin) - scroll.scrollMargin),
   );
 
+  const revealFindTarget = useCallback(
+    (target: {
+      readonly seq?: number;
+      readonly messageId?: string;
+      readonly query?: string;
+      readonly snippet?: string;
+    }): boolean => {
+      const resolved = findMessageRevealTarget({
+        entries,
+        groupedView,
+        nodeStore,
+        messageId: target.messageId,
+        seq: target.seq,
+        query: target.query ?? "",
+        snippet: target.snippet ?? "",
+      });
+      if (resolved === null) return false;
+      if (resolved.turnToExpand !== undefined) {
+        actions.setTurnProcessOpen(
+          resolved.turnToExpand.turn,
+          resolved.turnToExpand.answerStep,
+          true,
+        );
+      }
+      if (resolved.groupKeyToExpand !== undefined) {
+        virtualUiState.setGroupOpen(resolved.groupKeyToExpand, true);
+      }
+      return scroll.revealRowByKey(resolved.rowKey, "center");
+    },
+    [actions, entries, groupedView, nodeStore, scroll, virtualUiState],
+  );
+
+  const virtualWindowKey = `${String(firstItem?.key ?? "")}:${String(lastItem?.key ?? "")}:${virtualItems.length}`;
+  const hasUnmountedRows = virtualItems.length < rows.length;
+  const find = useChatFind({
+    sessionId,
+    openState,
+    hasMore,
+    virtualized: hasUnmountedRows,
+    firstSeq,
+    renderedCount: virtualItems.length,
+    renderedKey: virtualWindowKey,
+    scopeRef: frameRef,
+    columnRef: scroll.columnRef,
+    loadThrough,
+    flushTailHydration: NOOP_FLUSH_TAIL_HYDRATION,
+    revealTarget: revealFindTarget,
+  });
+
   return (
     <ImageLightboxGalleryProvider
       scopeKey={sessionId}
@@ -992,207 +1153,247 @@ export function ChatView({
       onInsertAnnotatedImage={canAnnotate ? undefined : null}
     >
       <ChatVirtualStateContext.Provider value={virtualUiState}>
-        <div ref={frameRef} className={css.frame} data-chat-virtualized="">
-          {scroll.initialized && (
-            <TurnNavigator
-              variant="primary"
-              scrollElementRef={scroll.listRef}
-              items={railItems}
-              activeTurn={scroll.activeTurn}
-              busyTurn={scroll.busyTurn}
-              onNavigate={scroll.navigateToTurn}
-              t={t}
-            />
-          )}
-          <div className={css.root}>
-            <div ref={scroll.listRef} className={css.scroll} data-conversation-scroll="">
-              <div ref={scroll.columnRef} className={css.column} data-chat-flow="">
-                {hasMore && (
-                  <div
-                    ref={scroll.olderSentinelRef}
-                    className={css.olderSentinel}
-                    style={{ top: scroll.headerInset + rowShift }}
-                    data-chat-older-sentinel=""
-                  >
-                    {loadingOlder && olderError == null && (
-                      <div className={css.older}>
-                        <DelayedOlderLoadingLabel label={t("chat.loadingOlder")} />
-                      </div>
-                    )}
-                  </div>
+        <LoadingSurfaceRegistryProvider value={loadingSurfaceRegistry}>
+          <ChatRunningFocusProvider
+            focus={runningFocus}
+            startTime={effectiveRunningStartTime}
+            progress={threadProgress}
+            stale={statusUnconfirmed}
+            t={t}
+          >
+            <RenderedUiCardIdsContext.Provider value={renderedUiCardIds}>
+              <div
+                ref={frameRef}
+                className={css.frame}
+                data-chat-virtualized=""
+                data-chat-find-scope=""
+              >
+                <ChatFindBar find={find} t={t} />
+                {scroll.initialized && (
+                  <TurnNavigator
+                    variant="primary"
+                    scrollElementRef={scroll.listRef}
+                    items={railItems}
+                    activeTurn={scroll.activeTurn}
+                    busyTurn={scroll.busyTurn}
+                    onNavigate={scroll.navigateToTurn}
+                    t={t}
+                  />
                 )}
-                <div
-                  ref={scroll.topChromeRef}
-                  className={css.topChrome}
-                  style={
-                    hasTopChrome && scroll.headerInset > 0
-                      ? { paddingTop: scroll.headerInset + 8 }
-                      : undefined
-                  }
-                >
-                  {showOlderError && olderError != null && (
-                    <div className={css.older}>
-                      <span role="alert">
-                        {t("chat.loadOlderError", { message: olderError.message })}
-                      </span>
-                      <button type="button" disabled={loadingOlder} onClick={scroll.loadEarlier}>
-                        {t("chat.retryOlder")}
-                      </button>
-                    </div>
-                  )}
-                  {showLoadingHint && <div className={css.hint}>{t("chat.loadingHistory")}</div>}
-                  {showOpenError && openError !== null && (
-                    <div className={css.openError} role="alert">
-                      <span className={css.openErrorText}>
-                        {t("chat.loadError", { message: openError.message, code: openError.code })}
-                      </span>
-                      {retryOpen !== undefined && (
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          className={css.openErrorAction}
-                          onClick={retryOpen}
+                <div className={css.root}>
+                  <div ref={scroll.listRef} className={css.scroll} data-conversation-scroll="">
+                    <div ref={scroll.columnRef} className={css.column} data-chat-flow="">
+                      {hasMore && (
+                        <div
+                          ref={scroll.olderSentinelRef}
+                          className={css.olderSentinel}
+                          style={{ top: scroll.headerInset + rowShift }}
+                          data-chat-older-sentinel=""
                         >
-                          {t("retry")}
-                        </Button>
+                          {loadingOlder && olderError == null && (
+                            <div className={css.older}>
+                              <DelayedOlderLoadingLabel label={t("chat.loadingOlder")} />
+                            </div>
+                          )}
+                        </div>
                       )}
-                    </div>
-                  )}
-                </div>
-                <ChatMarkdown
-                  key={sessionId}
-                  openExternalLink={openExternalLink}
-                  openLinkInSidebar={browserAvailable ? openLinkInSidebar : undefined}
-                  hideLocalFileActions={isRemote}
-                  saveFileAs={!isRemote || remoteHost?.workspaceFiles ? saveFileAs : undefined}
-                  resolveLink={resolveLink}
-                  openFile={requestOpenFile}
-                  fileImages={fileImages}
-                  fileVideos={fileVideos}
-                  registerWideTable={scroll.registerWideTable}
-                  t={t}
-                >
-                  {beforeSpacerHeight > 0 && (
-                    <div
-                      style={{ height: beforeSpacerHeight, flex: "none" }}
-                      data-virtual-spacer="before"
-                      aria-hidden="true"
-                    />
-                  )}
-                  {virtualItems.map((vItem, idx) => {
-                    const row = rows[vItem.index];
-                    if (row === undefined) return null;
-                    const prevItem = idx > 0 ? virtualItems[idx - 1] : undefined;
-                    const gapHeight =
-                      prevItem === undefined ? 0 : Math.max(0, vItem.start - prevItem.end);
-                    const pendingHoverReveal =
-                      (row.kind === "submission" || row.kind === "steering") &&
-                      !row.isLatestUserInput
-                        ? "hover"
-                        : undefined;
-                    return (
-                      <Fragment key={vItem.key}>
-                        {gapHeight > 0 && (
+                      <div
+                        ref={scroll.topChromeRef}
+                        className={css.topChrome}
+                        style={
+                          hasTopChrome && scroll.headerInset > 0
+                            ? { paddingTop: scroll.headerInset + 8 }
+                            : undefined
+                        }
+                      >
+                        {showOlderError && olderError != null && (
+                          <div className={css.older}>
+                            <span role="alert">
+                              {t("chat.loadOlderError", { message: olderError.message })}
+                            </span>
+                            <button
+                              type="button"
+                              disabled={loadingOlder}
+                              onClick={scroll.loadEarlier}
+                            >
+                              {t("chat.retryOlder")}
+                            </button>
+                          </div>
+                        )}
+                        {showLoadingHint && (
+                          <div className={css.hint}>{t("chat.loadingHistory")}</div>
+                        )}
+                        {showOpenError && openError !== null && (
+                          <div className={css.openError} role="alert">
+                            <span className={css.openErrorText}>
+                              {t("chat.loadError", {
+                                message: openError.message,
+                                code: openError.code,
+                              })}
+                            </span>
+                            {retryOpen !== undefined && (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className={css.openErrorAction}
+                                onClick={retryOpen}
+                              >
+                                {t("retry")}
+                              </Button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                      <ChatMarkdown
+                        key={sessionId}
+                        openExternalLink={openExternalLink}
+                        openLinkInSidebar={browserAvailable ? openLinkInSidebar : undefined}
+                        hideLocalFileActions={isRemote}
+                        saveFileAs={
+                          !isRemote || remoteHost?.workspaceFiles ? saveFileAs : undefined
+                        }
+                        resolveLink={resolveLink}
+                        openFile={requestOpenFile}
+                        fileImages={fileImages}
+                        fileVideos={fileVideos}
+                        registerWideTable={scroll.registerWideTable}
+                        t={t}
+                      >
+                        {beforeSpacerHeight > 0 && (
                           <div
-                            style={{ height: gapHeight, flex: "none" }}
-                            data-virtual-spacer="gap"
+                            style={{ height: beforeSpacerHeight, flex: "none" }}
+                            data-virtual-spacer="before"
                             aria-hidden="true"
                           />
                         )}
-                        <div
-                          data-index={vItem.index}
-                          ref={scroll.virtualizer.measureElement}
-                          className={css.virtualRow}
-                          style={
-                            row.gapBefore > 0 || (idx === 0 && negativeLeadMargin < 0)
-                              ? {
-                                  ...(row.gapBefore > 0 ? { paddingTop: row.gapBefore } : {}),
-                                  ...(idx === 0 && negativeLeadMargin < 0
-                                    ? { marginTop: negativeLeadMargin }
-                                    : {}),
+                        {virtualItems.map((vItem, idx) => {
+                          const row = rows[vItem.index];
+                          if (row === undefined) return null;
+                          const prevItem = idx > 0 ? virtualItems[idx - 1] : undefined;
+                          const gapHeight =
+                            prevItem === undefined ? 0 : Math.max(0, vItem.start - prevItem.end);
+                          const pendingHoverReveal =
+                            (row.kind === "submission" || row.kind === "steering") &&
+                            !row.isLatestUserInput
+                              ? "hover"
+                              : undefined;
+                          const suppressedReceipt =
+                            row.kind === "node" &&
+                            (row.nodeKind === "user" || row.nodeKind === "steering") &&
+                            isSuppressedUiCardReceiptNode(
+                              nodeStore.get(row.nodeKey),
+                              renderedUiCardIds,
+                            );
+                          const effectiveGapBefore = suppressedReceipt ? 0 : row.gapBefore;
+                          return (
+                            <Fragment key={vItem.key}>
+                              {gapHeight > 0 && (
+                                <div
+                                  style={{ height: gapHeight, flex: "none" }}
+                                  data-virtual-spacer="gap"
+                                  aria-hidden="true"
+                                />
+                              )}
+                              <div
+                                data-index={vItem.index}
+                                ref={scroll.virtualizer.measureElement}
+                                className={css.virtualRow}
+                                style={
+                                  effectiveGapBefore > 0 || (idx === 0 && negativeLeadMargin < 0)
+                                    ? {
+                                        ...(effectiveGapBefore > 0
+                                          ? { paddingTop: effectiveGapBefore }
+                                          : {}),
+                                        ...(idx === 0 && negativeLeadMargin < 0
+                                          ? { marginTop: negativeLeadMargin }
+                                          : {}),
+                                      }
+                                    : undefined
                                 }
-                              : undefined
-                          }
-                          data-actions-reveal={pendingHoverReveal}
-                        >
-                          {renderVirtualRowContent(row)}
-                        </div>
-                      </Fragment>
-                    );
-                  })}
-                  <div
-                    style={{ height: afterSpacerHeight, flex: "none" }}
-                    data-virtual-spacer="after"
-                    aria-hidden="true"
+                                data-actions-reveal={pendingHoverReveal}
+                              >
+                                {renderVirtualRowContent(row)}
+                              </div>
+                            </Fragment>
+                          );
+                        })}
+                        <div
+                          style={{ height: afterSpacerHeight, flex: "none" }}
+                          data-virtual-spacer="after"
+                          aria-hidden="true"
+                        />
+                      </ChatMarkdown>
+                    </div>
+                  </div>
+                </div>
+                {canAnnotate && (
+                  <SelectionActions
+                    key={sessionId}
+                    labels={{
+                      addToChat: t("selection.addToChat"),
+                      comment: t("selection.comment"),
+                      placeholder: t("selection.commentPlaceholder"),
+                      submit: t("selection.commentSubmit"),
+                      cancel: t("message.edit.cancel"),
+                      unavailable: t("selection.commentUnavailable"),
+                    }}
+                    onAdd={attachSelection}
+                    extraActions={selectionExtraActions}
+                    container={scroll.columnRef}
                   />
-                </ChatMarkdown>
+                )}
+                <InlineFileHoverPreview
+                  containerRef={scroll.columnRef}
+                  readFilePreview={readFilePreview}
+                  openFile={requestOpenFile}
+                  t={t}
+                />
+                {scroll.showReturnButton && (
+                  <div className={css.toBottomSlot}>
+                    <button
+                      type="button"
+                      className={css.toBottom}
+                      aria-label={t("chat.toBottom")}
+                      onClick={scroll.returnToBottom}
+                    >
+                      <IconChevronDownOutlineRegular />
+                    </button>
+                  </div>
+                )}
+                {activeHandoffTarget !== null &&
+                  handoff !== undefined &&
+                  loadModelCatalog !== undefined && (
+                    <HandoffModal
+                      key={`${sessionId}:${activeHandoffTarget.atSeq ?? "latest"}:${activeHandoffTarget.initialHarnessId ?? "auto"}`}
+                      open
+                      atSeq={activeHandoffTarget.atSeq}
+                      currentHarnessId={currentHarnessId}
+                      initialHarnessId={activeHandoffTarget.initialHarnessId}
+                      groupBindingsState={handoffGroupBindings?.()}
+                      loadGroupBindings={loadHandoffGroupBindings}
+                      loadModelCatalog={loadModelCatalog}
+                      loadRoles={loadHandoffRoles}
+                      onSubmit={handoff}
+                      onClose={closeHandoffModal}
+                      t={t}
+                    />
+                  )}
+                {fileOpenError !== null && (
+                  <FileOpenErrorDialog
+                    title={t(fileOpenError.options?.reveal ? "fileOpen.folder" : "fileOpen.title")}
+                    message={fileOpenError.message}
+                    busy={fileOpenBusy}
+                    onClose={closeFileOpenError}
+                    onRetry={() => {
+                      requestOpenFile(fileOpenError.path, fileOpenError.options);
+                    }}
+                    t={t}
+                  />
+                )}
               </div>
-            </div>
-          </div>
-          {canAnnotate && (
-            <SelectionActions
-              key={sessionId}
-              labels={{
-                addToChat: t("selection.addToChat"),
-                comment: t("selection.comment"),
-                placeholder: t("selection.commentPlaceholder"),
-                submit: t("selection.commentSubmit"),
-                cancel: t("message.edit.cancel"),
-                unavailable: t("selection.commentUnavailable"),
-              }}
-              onAdd={attachSelection}
-              container={scroll.columnRef}
-            />
-          )}
-          <InlineFileHoverPreview
-            containerRef={scroll.columnRef}
-            readFilePreview={readFilePreview}
-            openFile={requestOpenFile}
-            t={t}
-          />
-          {scroll.showReturnButton && (
-            <div className={css.toBottomSlot}>
-              <button
-                type="button"
-                className={css.toBottom}
-                aria-label={t("chat.toBottom")}
-                onClick={scroll.returnToBottom}
-              >
-                <IconChevronDownOutlineRegular />
-              </button>
-            </div>
-          )}
-          {activeHandoffTarget !== null &&
-            handoff !== undefined &&
-            loadModelCatalog !== undefined && (
-              <HandoffModal
-                key={`${sessionId}:${activeHandoffTarget.atSeq ?? "latest"}:${activeHandoffTarget.initialHarnessId ?? "auto"}`}
-                open
-                atSeq={activeHandoffTarget.atSeq}
-                currentHarnessId={currentHarnessId}
-                initialHarnessId={activeHandoffTarget.initialHarnessId}
-                groupBindingsState={handoffGroupBindings?.()}
-                loadGroupBindings={loadHandoffGroupBindings}
-                loadModelCatalog={loadModelCatalog}
-                loadRoles={loadHandoffRoles}
-                onSubmit={handoff}
-                onClose={closeHandoffModal}
-                t={t}
-              />
-            )}
-          {fileOpenError !== null && (
-            <FileOpenErrorDialog
-              title={t(fileOpenError.options?.reveal ? "fileOpen.folder" : "fileOpen.title")}
-              message={fileOpenError.message}
-              busy={fileOpenBusy}
-              onClose={closeFileOpenError}
-              onRetry={() => {
-                requestOpenFile(fileOpenError.path, fileOpenError.options);
-              }}
-              t={t}
-            />
-          )}
-        </div>
+            </RenderedUiCardIdsContext.Provider>
+          </ChatRunningFocusProvider>
+        </LoadingSurfaceRegistryProvider>
       </ChatVirtualStateContext.Provider>
     </ImageLightboxGalleryProvider>
   );

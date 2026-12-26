@@ -1,3 +1,4 @@
+import { ZcodeAccountQuota } from "./account-quota.js";
 import { createZcodeUsageStatistics } from "./usage-statistics.js";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -8,10 +9,12 @@ import type {
   HarnessInspection,
   HarnessResult,
   HarnessSession,
+  InspectHarnessAccountInput,
   InspectHarnessInput,
   OpenSessionInput,
 } from "@codexhost/harness-adapter";
 import { nativeSessionRefSchema, type HarnessModelRef } from "@codexhost/shared-contracts";
+import type { ZcodeInstallation } from "./installation.js";
 import { CliTransport, type TransportOptions } from "./transport.js";
 import type { ReadSystemKeyOptions } from "./credential-keyring.js";
 import {
@@ -39,6 +42,10 @@ export interface ZcodeAdapterOptions {
   environment?: NodeJS.ProcessEnv;
   /** ZCode application location; defaults to CODEXHOST_ZCODE_APP or the platform default. */
   app?: string;
+  /** Account-quota fetch; injectable so tests never need the real gateways. */
+  fetch?: typeof fetch;
+  /** Account-quota App resolution; injectable so tests never need a real ZCode Desktop. */
+  resolveInstallation?: () => Promise<ZcodeInstallation>;
   timeoutMs?: number;
   managedRemoteHost?: boolean;
   authDependencies?: ZcodeAuthDependencies;
@@ -46,13 +53,22 @@ export interface ZcodeAdapterOptions {
   createVerifier?: (options: ZcodeVerifierOptions) => ZcodeVerifier;
   createTransport?: (options: TransportOptions) => CliTransport;
 }
+/** How long a deferred draft's best-effort close may wait for a native acknowledgement. */
+const DRAFT_CLOSE_ACK_TIMEOUT_MS = 1_000;
+
 /** A deferred native draft yields the full model catalog and is discarded unpersisted. */
 async function readCatalog(transport: CliTransport) {
   const draft = snapshotSchema.parse(await transport.request("createDraftSession"));
-  await transport.request("closeSession", {
-    sessionId: draft.session.sessionId,
-    expectedPersistence: "deferred",
-  });
+  // A deferred draft never persists before its first input. Cleanup is best effort: a
+  // silent or failed session/close must not hold an inspection or session creation, nor
+  // fault a live transport later.
+  await transport
+    .request(
+      "closeSession",
+      { sessionId: draft.session.sessionId, expectedPersistence: "deferred" },
+      { timeoutMs: DRAFT_CLOSE_ACK_TIMEOUT_MS, softTimeout: true },
+    )
+    .catch(() => undefined);
   return draft.settings;
 }
 
@@ -92,6 +108,7 @@ export class ZcodeAdapter implements HarnessAdapter {
   #verifier: ZcodeVerifier | undefined;
   #prewarmed = false;
   readonly usageStatistics: ReturnType<typeof createZcodeUsageStatistics>;
+  readonly #accountQuota: ZcodeAccountQuota;
   readonly auth: ZcodeAuthController;
   constructor(readonly options: ZcodeAdapterOptions = {}) {
     const environment = options.environment ?? process.env;
@@ -103,8 +120,31 @@ export class ZcodeAdapter implements HarnessAdapter {
       dependencies: options.authDependencies,
       onAuthChanged: () => {
         this.#inspectedModels.clear();
+        this.#accountQuota.reset();
       },
     });
+    this.#accountQuota = new ZcodeAccountQuota({
+      environment,
+      ...(options.app ? { app: options.app } : {}),
+      ...(options.fetch ? { fetch: options.fetch } : {}),
+      ...(options.resolveInstallation ? { resolveInstallation: options.resolveInstallation } : {}),
+    });
+  }
+  inspectAccounts(input?: InspectHarnessAccountInput) {
+    return this.#closed
+      ? Promise.resolve([])
+      : this.#accountQuota.inspectAccounts(
+          input?.allowCredentialRefresh === false ? { allowCredentialRefresh: false } : undefined,
+        );
+  }
+  async inspectAccount(input?: InspectHarnessAccountInput) {
+    return (await this.inspectAccounts(input))[0] ?? null;
+  }
+  credits() {
+    return this.#closed ? null : this.#accountQuota.credits();
+  }
+  refreshCredits() {
+    return this.#closed ? Promise.resolve(null) : this.#accountQuota.refreshCredits();
   }
   #sharedVerifier = (appVersion: string) =>
     (this.#verifier ??= (this.options.createVerifier ?? createZcodeVerifier)({
@@ -381,6 +421,7 @@ export class ZcodeAdapter implements HarnessAdapter {
   }
   async close() {
     this.#closed = true;
+    this.#accountQuota.close();
     this.auth.dispose();
     this.#inspectedModels.clear();
     await Promise.all([...this.#sessions].map((session) => session.close()));

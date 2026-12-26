@@ -82,10 +82,12 @@ body[data-codexhost-wallpaper] > #root {
   }
 }
 
-/* Desktop shell (Tauri: WKWebView / WebView2): same frame, but driven by a
-   trackpad or wheel. The shell has no history swipe to keep, so the root's
-   elastic bounce only drags the whole window contents (sidebar, header and
-   composer) away from the edges when an inner scroller hits its end. */
+/* Desktop shell: same frame, but driven by a trackpad or wheel. The shell has
+   no history swipe to keep, so the root's elastic bounce only drags the whole
+   window contents (sidebar, header and composer) away from the edges when an
+   inner scroller hits its end. */
+html[data-codexhost-shell],
+html[data-codexhost-shell] body,
 html[data-tauri-shell],
 html[data-tauri-shell] body {
   overscroll-behavior: none;
@@ -214,17 +216,30 @@ textarea {
   font-family: inherit;
 }
 
-/* Pause CSS animations and drop backdrop blur layers while the desktop window
-   is hidden/minimized/occluded or the browser tab is backgrounded to avoid
-   idle CPU and GPU IOSurface compositor retention. Visible unfocused windows
-   stay unpaused so entrance animations (`opacity: 0 -> 1`) and side-by-side /
-   iframe interactions are never frozen.
+/* Three-state window power gate CSS custom property contract:
+   - focused (default): `--dsh-anim-play-state: running`; `--dsh-backdrop-override`
+     is undefined so components retain their declared blur radii via
+     `var(--dsh-backdrop-override, blur(...))`.
+   - unfocused (visible but inactive): pauses decorative infinite animations
+     via `--dsh-anim-play-state: paused` while preserving static backdrop blur.
+   - hidden (minimized / occluded / background tab): pauses animations and sets
+     `--dsh-backdrop-override: none` to release GPU backdrop surfaces.
    Note: because animations pause globally while hidden, animated components
    must not rely on `animationend` for cleanup. */
-/* Root-only fallback for window-hidden state. Targeted animation & backdrop-filter
-   pausing is managed dynamically by `window-visibility.ts` without universal `*`
-   selectors, avoiding full-document style invalidation storms on long sessions. */
+:root {
+  --dsh-anim-play-state: running;
+}
+
+html[data-codexhost-window-unfocused],
 html[data-codexhost-window-hidden] {
+  --dsh-anim-play-state: paused;
+}
+
+/* Root-only fallback for window-hidden state. Targeted external/extension
+   animation & backdrop-filter pausing is managed dynamically by
+   `window-visibility.ts` without universal `*` selectors or built-in CSSOM scans. */
+html[data-codexhost-window-hidden] {
+  --dsh-backdrop-override: none;
   animation-play-state: paused !important;
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;

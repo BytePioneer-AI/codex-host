@@ -10,6 +10,12 @@ export type { ButtonVariant } from "./Button.tsx";
 export { Input } from "./Input.tsx";
 export { NumberInput } from "./NumberInput.tsx";
 export type { NumberInputProps } from "./NumberInput.tsx";
+export { Slider } from "./Slider.tsx";
+export type { SliderPreset, SliderProps } from "./Slider.tsx";
+export { DateField } from "./DateField.tsx";
+export type { DateFieldProps } from "./DateField.tsx";
+export { FormField } from "./FormField.tsx";
+export type { FormFieldProps } from "./FormField.tsx";
 export { ColorPickerPanel } from "./ColorPickerPanel.tsx";
 export type { ColorPickerPanelProps, ColorPreset } from "./ColorPickerPanel.tsx";
 export { Textarea } from "./Textarea.tsx";
@@ -60,6 +66,13 @@ export { HoverCard } from "./HoverCard.tsx";
 export { Toast } from "./Toast.tsx";
 export { ImageLightbox } from "./ImageLightbox.tsx";
 export type { ImageLightboxLabels, ImageLightboxNavigation } from "./ImageLightbox.tsx";
+export { ImageCompareStage } from "./ImageCompareStage.tsx";
+export type {
+  ImageCompareItem,
+  ImageCompareMode,
+  ImageCompareStageLabels,
+  ImageCompareStageProps,
+} from "./ImageCompareStage.tsx";
 export {
   ImageLightboxGalleryProvider,
   OPEN_IMAGE_LIGHTBOX_EVENT,
@@ -87,6 +100,53 @@ export type {
   ExtractMarkdownImagesOptions,
   ExtractedMarkdownImage,
 } from "./markdown/extract-images.ts";
+export {
+  BoundedImageDecodeQueue,
+  ControlledImageThumbnailCache,
+  clearControlledImageThumbnailCache,
+  computeThumbnailDimensions,
+  computeThumbnailTargetMaxEdge,
+  createAbortError,
+  currentDevicePixelRatio,
+  currentImageCacheHostIdentity,
+  defaultDecodeConcurrency,
+  defaultDownloadConcurrency,
+  detectAnimatedImageHeader,
+  downsampleImageBlob,
+  estimateDecodedImageBytes,
+  isAbortError,
+  isAnimatedImageHeader,
+  isControlledSameOriginImageUrl,
+  isMobileDecodeEnvironment,
+  isMutableControlledImageUrl,
+  normalizeImageMediaType,
+  normalizePositiveBytes,
+  normalizePositiveDimension,
+  observeControlledImageViewport,
+  quantizeTargetWidthSpec,
+  resetControlledImageViewportObservers,
+  resolveControlledImageUrl,
+  sharedControlledImageThumbnailCache,
+  sharedImageDecodeQueue,
+  shouldAttemptImageDownsample,
+  supportsBrowserImageDownsample,
+  useControlledImagePreview,
+} from "./image-downsample/index.ts";
+export { evictUnleasedControlledImageThumbnails } from "./image-downsample/thumbnail-cache.ts";
+export type {
+  AcquireControlledImageOptions,
+  AnimatedImageHeaderStatus,
+  BoundedImageDecodeQueueOptions,
+  ControlledImageCacheOptions,
+  ControlledImageCacheStats,
+  ControlledImageLease,
+  ControlledImagePreviewState,
+  DecodeQueueStats,
+  ImageDownsampleOptions,
+  PreparedImageBlob,
+  RawByteBudgetLease,
+  UseControlledImagePreviewOptions,
+} from "./image-downsample/index.ts";
 export { ImageAnnotatorOverlay } from "./ImageAnnotatorOverlay.tsx";
 export type { ImageAnnotatorProps } from "./ImageAnnotator.tsx";
 export {
@@ -147,7 +207,7 @@ export type {
   ZoomPreset,
 } from "./image-viewport-math.ts";
 export { PortalContainerProvider, usePortalContainer } from "./PortalContainer.tsx";
-export { PhoneSidebarProvider, usePhoneSidebar } from "./PhoneSidebarView.tsx";
+export { PhoneSidebarProvider, usePhoneSidebar, usePhoneSidebarOpen } from "./PhoneSidebarView.tsx";
 
 /* ==================== Data Display, Status & Conversation ==================== */
 
@@ -163,6 +223,16 @@ export { DisclosureRow } from "./DisclosureRow.tsx";
 export type { DisclosureRowProps } from "./DisclosureRow.tsx";
 export { TextShimmer } from "./TextShimmer.tsx";
 export type { TextShimmerProps } from "./TextShimmer.tsx";
+export {
+  LoadingSurfaceRegistry,
+  LoadingSurfaceRegistryProvider,
+  RowRunningFocusProvider,
+  SUPPRESSED_ROW_RUNNING_FOCUS,
+  useLoadingSurfaceIds,
+  useRegisterLoadingSurface,
+  useRowRunningFocus,
+} from "./RowRunningFocus.tsx";
+export type { RowRunningFocusValue } from "./RowRunningFocus.tsx";
 export { Skeleton } from "./Skeleton.tsx";
 export type { SkeletonProps } from "./Skeleton.tsx";
 export { ShortcutKeys } from "./ShortcutKeys.tsx";
@@ -197,7 +267,11 @@ export type {
   ResponseAnnotationMarksProps,
 } from "./ResponseAnnotationMarks.tsx";
 export { SelectionActions, selectionAnswerClassName } from "./SelectionActions.tsx";
-export type { SelectionActionsLabels, SelectionAnnotationDraft } from "./SelectionActions.tsx";
+export type {
+  SelectionActionsLabels,
+  SelectionAnnotationDraft,
+  SelectionExtraAction,
+} from "./SelectionActions.tsx";
 export { COMMENT_CARD_HEIGHT, SelectionCommentCard } from "./SelectionCommentCard.tsx";
 export type { SelectionCommentLabels } from "./SelectionCommentCard.tsx";
 export {
@@ -275,6 +349,8 @@ export type {
 } from "./WebBlock.tsx";
 export { CodeBlock } from "./markdown/CodeBlock.tsx";
 export type { CodeBlockProps } from "./markdown/CodeBlock.tsx";
+export { clearHighlightResultCaches } from "./markdown/highlight.ts";
+export { clearSettledMarkdownAstCache } from "./markdown/parse.ts";
 export { JsonBlock } from "./markdown/JsonBlock.tsx";
 export { MarkdownDelegateProvider, useMarkdownDelegate } from "./markdown/MarkdownDelegate.tsx";
 export type {
@@ -298,6 +374,8 @@ export type { MarkdownPlainTextMode, MarkdownPlainTextOptions } from "./markdown
 
 /* ==================== Brand, Avatars & Icons ==================== */
 
+export { UiIcon, DEFAULT_UI_ICON_STROKE_WIDTH } from "./UiIcon.tsx";
+export type { UiIconData, UiIconProps } from "./UiIcon.tsx";
 export { FishLogo, FISH_LOGO_PATH, FISH_LOGO_VIEWBOX } from "./FishLogo.tsx";
 export { BrandWordmark } from "./BrandWordmark.tsx";
 export type { BrandWordmarkProps } from "./BrandWordmark.tsx";
@@ -312,6 +390,8 @@ export {
 export type { HarnessIconSources } from "./harness-icon-sources.ts";
 export { RoleAvatar } from "./RoleAvatar.tsx";
 export type { RoleAvatarProps } from "./RoleAvatar.tsx";
+export { EmptyCalendarIllustration } from "./EmptyCalendarIllustration.tsx";
+export type { EmptyCalendarIllustrationProps } from "./EmptyCalendarIllustration.tsx";
 export {
   ROLE_ACCENT_SWATCHES,
   knownRoleAvatar,
@@ -395,6 +475,16 @@ export {
   useModalLayer,
 } from "./useModalLayer.ts";
 export { hasCoarsePrimaryPointer, pointerModality } from "./input-modality.ts";
+export {
+  triggerMobileHapticImpact,
+  triggerMobileHapticNotification,
+  triggerMobileHapticSelection,
+} from "./mobile-haptics.ts";
+export type {
+  MobileHapticImpactStyle,
+  MobileHapticNotificationType,
+  MobileHapticsBridge,
+} from "./mobile-haptics.ts";
 export { useSustainedRecovery } from "./useSustainedRecovery.ts";
 export { fileSizeText } from "./file-size.ts";
 export { writeClipboard } from "./clipboard.ts";

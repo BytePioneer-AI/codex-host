@@ -9,7 +9,9 @@ const root = path.resolve(import.meta.dirname, "..");
 
 export const vitestInclude = [
   "packages/**/test/**/*.test.ts",
+  "apps/desktop-shell/test/**/*.test.ts",
   "tests/integration/**/*.test.ts",
+  "apps/web-ui/apps/web/test/*.test.ts",
   "apps/web-ui/packages/api/session-controller/test/archived-query.test.ts",
   "apps/web-ui/packages/api/session-controller/test/prompt-delivery.test.ts",
   "apps/web-ui/packages/api/session-controller/test/session-open-error.test.ts",
@@ -33,6 +35,7 @@ export const vitestInclude = [
   "apps/web-ui/packages/client/ui-sidebar-files/test/*.test.ts",
   "apps/web-ui/packages/client/ui-sidebar-right/test/*.test.ts",
   "apps/web-ui/packages/client/ui-theme/test/*.test.ts",
+  "apps/web-ui/packages/client/ui-tool/test/*.test.ts",
   "apps/web-ui/packages/client/ui-workspace/test/activity-view.test.ts",
   "apps/web-ui/packages/client/ui-workspace/test/delegated-completion-ack.test.ts",
   "apps/web-ui/packages/client/ui-workspace/test/navigation-history.test.ts",
@@ -41,6 +44,7 @@ export const vitestInclude = [
   "apps/web-ui/packages/client/ui-workspace/test/relative-time-clock.test.ts",
   "apps/web-ui/packages/client/ui-workspace/test/sidebar-hover.test.ts",
   "apps/web-ui/packages/client/ui-workspace/test/workspace-picker-search.test.ts",
+  "apps/web-ui/packages/client/ui-workspace/test/workspace-rename.test.ts",
   "apps/web-ui/packages/client/web/test/*.test.ts",
   "apps/web-ui/packages/client/hmr/tests/*.spec.ts",
   "packages/repository-automation/test/**/*.test.mjs",

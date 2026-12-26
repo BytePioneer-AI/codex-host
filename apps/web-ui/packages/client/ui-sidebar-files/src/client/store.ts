@@ -79,6 +79,12 @@ type FilesActions = {
   loaded: (draft: FilesState, tabId: TabId, path: string, level: DirLevel) => void;
   failed: (draft: FilesState, tabId: TabId, path: string, failure: RemoteFailure) => void;
   toggled: (draft: FilesState, tabId: TabId, path: string) => void;
+  pruneRoot: (
+    draft: FilesState,
+    tabId: TabId,
+    rootPath: string,
+    retainedRoots: readonly string[],
+  ) => void;
   ensureExpanded: (draft: FilesState, tabId: TabId, path: string) => void;
   scrolled: (draft: FilesState, tabId: TabId, scrollTop: number) => void;
   reset: (draft: FilesState, tabId: TabId) => void;
@@ -180,17 +186,21 @@ export function createFilesStore(): EngineStoreHandle<FilesState, FilesActions> 
           state.expanded.push(path);
         }
       },
-      pruneRoot: (d, tabId: TabId, rootPath: string) => {
+      pruneRoot: (d, tabId: TabId, rootPath: string, retainedRoots: readonly string[]) => {
         const state = d.byTab[tabId];
         if (state === undefined) return;
-        const prefix = `${rootPath.replace(/[/\\]+$/u, "")}/`;
-        state.expanded = state.expanded.filter(
-          (value) => value !== rootPath && !value.startsWith(prefix),
-        );
+        const inside = (path: string, base: string): boolean =>
+          path === base || path.startsWith(base.endsWith("/") ? base : base + "/");
+        const keep = (entry: string) => {
+          const path = entry.replaceAll("\\", "/");
+          return (
+            !inside(path, rootPath.replaceAll("\\", "/")) ||
+            retainedRoots.some((root) => inside(path, root.replaceAll("\\", "/")))
+          );
+        };
+        state.expanded = state.expanded.filter(keep);
         state.levels = Object.fromEntries(
-          Object.entries(state.levels).filter(
-            ([key]) => key !== rootPath && !key.startsWith(prefix),
-          ),
+          Object.entries(state.levels).filter(([key]) => keep(key)),
         );
       },
       /**

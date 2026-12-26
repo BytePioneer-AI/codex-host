@@ -38,7 +38,8 @@ function styleObject(css: string): CSSProperties {
 }
 
 /** Map one parsed DOM node onto a React element (text nodes pass through). */
-function domToReact(node: ChildNode, key: number): ReactNode {
+function domToReact(node: ChildNode, key: number, stats: { nodes: number }): ReactNode {
+  stats.nodes += 1;
   if (node.nodeType === Node.TEXT_NODE) return node.textContent;
   /* v8 ignore next 2 -- KaTeX output holds only elements and text; other
      node kinds cannot appear in its serialized vocabulary. */
@@ -50,7 +51,7 @@ function domToReact(node: ChildNode, key: number): ReactNode {
     else if (attribute.name === "style") props["style"] = styleObject(attribute.value);
     else props[attribute.name] = attribute.value;
   }
-  const children = [...element.childNodes].map(domToReact);
+  const children = [...element.childNodes].map((child, index) => domToReact(child, index, stats));
   return children.length === 0
     ? createElement(element.localName, props)
     : createElement(element.localName, props, ...children);
@@ -58,11 +59,79 @@ function domToReact(node: ChildNode, key: number): ReactNode {
 
 /** Maximum rendered TeX fragments retained across thread switches. */
 export const KATEX_CACHE_MAX_ENTRIES = 200;
+/** Approximate byte budget for cached rendered KaTeX fragments (2 MiB). */
+export const KATEX_CACHE_MAX_BYTES = 2 * 1024 * 1024;
 const KATEX_CACHE_MAX_SOURCE_CHARS = 16_384;
+const SUSTAINED_WINDOW_HIDDEN_EVENT = "codexhost:window-hidden-sustained";
 
-const katexCache = new Map<string, ReactNode>();
+/** Lightweight byte estimate for a cached KaTeX React tree and its key. */
+export function estimateKatexEntryBytes(key: string, html: string, nodeCount: number): number {
+  return key.length * 2 + html.length * 2 + nodeCount * 160 + 64;
+}
 
-/** Clear the module-wide {@link renderTexToReact} LRU cache (primarily for tests). */
+/** Bounded LRU cache for rendered KaTeX trees constrained by entry count and estimated bytes. */
+export class KatexCache {
+  private readonly entries = new Map<
+    string,
+    { readonly node: ReactNode; readonly bytes: number }
+  >();
+  private totalBytes = 0;
+
+  constructor(
+    private readonly maxEntries = KATEX_CACHE_MAX_ENTRIES,
+    private readonly maxBytes = KATEX_CACHE_MAX_BYTES,
+  ) {}
+
+  get size(): number {
+    return this.entries.size;
+  }
+
+  get bytes(): number {
+    return this.totalBytes;
+  }
+
+  get(key: string): ReactNode | undefined {
+    const entry = this.entries.get(key);
+    if (entry === undefined) return undefined;
+    this.entries.delete(key);
+    this.entries.set(key, entry);
+    return entry.node;
+  }
+
+  set(key: string, node: ReactNode, bytes: number): void {
+    if (bytes > this.maxBytes || this.maxEntries <= 0) return;
+    const existing = this.entries.get(key);
+    if (existing !== undefined) {
+      this.totalBytes -= existing.bytes;
+      this.entries.delete(key);
+    }
+    this.entries.set(key, { node, bytes });
+    this.totalBytes += bytes;
+    while (this.entries.size > this.maxEntries || this.totalBytes > this.maxBytes) {
+      const oldest = this.entries.entries().next();
+      /* v8 ignore next -- loop condition guarantees at least one entry exists. */
+      if (oldest.done) break;
+      const [oldestKey, oldestEntry] = oldest.value;
+      this.entries.delete(oldestKey);
+      this.totalBytes -= oldestEntry.bytes;
+    }
+  }
+
+  clear(): void {
+    this.entries.clear();
+    this.totalBytes = 0;
+  }
+}
+
+const katexCache = new KatexCache();
+
+if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+  window.addEventListener(SUSTAINED_WINDOW_HIDDEN_EVENT, () => {
+    resetKatexCache();
+  });
+}
+
+/** Clear the module-wide {@link renderTexToReact} LRU cache and reset its byte counter. */
 export function resetKatexCache(): void {
   katexCache.clear();
 }
@@ -70,6 +139,11 @@ export function resetKatexCache(): void {
 /** Report current entry count of the {@link renderTexToReact} LRU cache. */
 export function getKatexCacheSize(): number {
   return katexCache.size;
+}
+
+/** Report current estimated byte size of the {@link renderTexToReact} LRU cache. */
+export function getKatexCacheBytes(): number {
+  return katexCache.bytes;
 }
 
 /**
@@ -85,11 +159,7 @@ export function renderTexToReact(value: string, displayMode: boolean): ReactNode
   const cacheKey = cacheable ? `${displayMode ? "1" : "0"}\0${value}` : undefined;
   if (cacheKey !== undefined) {
     const cached = katexCache.get(cacheKey);
-    if (cached !== undefined) {
-      katexCache.delete(cacheKey);
-      katexCache.set(cacheKey, cached);
-      return cached;
-    }
+    if (cached !== undefined) return cached;
   }
   let html: string;
   try {
@@ -109,15 +179,12 @@ export function renderTexToReact(value: string, displayMode: boolean): ReactNode
     }
   }
   const parsed = new DOMParser().parseFromString(html, "text/html");
-  const rendered = [...parsed.body.childNodes].map(domToReact);
+  const stats = { nodes: 0 };
+  const rendered = [...parsed.body.childNodes].map((child, index) =>
+    domToReact(child, index, stats),
+  );
   if (cacheKey !== undefined) {
-    katexCache.set(cacheKey, rendered);
-    while (katexCache.size > KATEX_CACHE_MAX_ENTRIES) {
-      const oldest = katexCache.keys().next();
-      /* v8 ignore next */
-      if (oldest.done) break;
-      katexCache.delete(oldest.value);
-    }
+    katexCache.set(cacheKey, rendered, estimateKatexEntryBytes(cacheKey, html, stats.nodes));
   }
   return rendered;
 }

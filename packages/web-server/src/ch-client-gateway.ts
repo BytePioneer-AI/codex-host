@@ -4,8 +4,11 @@ import {
   clientChannelResponseSchema,
   clientSnapshotRequestSchema,
   CLIENT_REQUEST_LIMIT_BYTES,
+  COMPOSER_SUGGESTION_METHOD,
   AGENT_ROLES_CAPABILITY,
   GROUP_ROOMS_CAPABILITY,
+  SCHEDULES_CAPABILITY,
+  UI_CARDS_CAPABILITY,
   GROUP_TURN_NOTIFICATIONS_CAPABILITY,
   HARNESS_ACCOUNTS_CHANGED_CAPABILITY,
   RELATED_THREADS_CHANGED_CAPABILITY,
@@ -18,23 +21,37 @@ import {
   GITHUB_STAR_PROMPT_GET_METHOD,
   HARNESS_ENABLEMENT_GET_METHOD,
   HARNESS_ENABLEMENT_SET_METHOD,
+  HARNESS_INSTALLATION_METHOD,
   harnessEnablementGetResultSchema,
   GITHUB_STAR_STATUS_METHOD,
   THREAD_SECTION_CAPABILITY,
   isHostExtensionManagementMethod,
   PEER_DELEGATION_CHANNEL_METHOD,
   PEER_WATCH_NUDGE_METHOD,
+  EXTERNAL_SIDE_CHAT_DELETE_METHOD,
   RELATED_THREADS_HOST_READ_METHOD,
   STORAGE_OPEN_FOLDER_METHOD,
   WATCH_SETS_HOST_LIST_METHOD,
   PRODUCT_TELEMETRY_SET_METHOD,
   PRODUCT_TELEMETRY_SIGNAL_METHOD,
+  remotePeerHostIdSchema,
 } from "@codexhost/shared-contracts";
 import { LOCAL_CREDENTIAL, type RequestAuth } from "./auth.ts";
 import type { ChHostClient } from "./ch-host-client.ts";
+import { isUiCardsRpcMethod } from "./ch-ui-cards.ts";
 import { compressResponse } from "./compression.ts";
+import { remoteGroupRoomIdentity } from "./groups.ts";
+import { remoteSessionIdentity } from "./remote-sessions.ts";
 import { isLocalConnection, type RequestTrust } from "./request-trust.ts";
+import { serveUiCardAsset, UI_CARD_ASSETS_PREFIX } from "./ui-card-assets-http.ts";
 import { RpcError } from "./transport.ts";
+
+export interface ChClientGatewayOptions {
+  authenticated?: boolean;
+  safeMode?: boolean;
+  localOwner?: boolean;
+  resolvePeerHost?: (hostId: string) => Pick<ChHostClient, "realtime"> | undefined;
+}
 
 export function isLocalOwnerRequest(
   request: IncomingMessage,
@@ -56,7 +73,12 @@ export async function serveChClientGateway(
   host: Pick<ChHostClient, "realtime"> | undefined,
   request: IncomingMessage,
   response: ServerResponse,
-  { authenticated = false, safeMode = false, localOwner = false } = {},
+  {
+    authenticated = false,
+    safeMode = false,
+    localOwner = false,
+    resolvePeerHost,
+  }: ChClientGatewayOptions = {},
 ): Promise<void> {
   const reply = async (status: number, value: unknown): Promise<void> => {
     const contentType = "application/json; charset=utf-8";
@@ -84,10 +106,29 @@ export async function serveChClientGateway(
     });
     return;
   }
+  let rpcMethod: string | undefined;
+  let rpcParams: Record<string, unknown> | undefined;
   try {
     const url = new URL(request.url ?? "/", "http://localhost");
     const route = url.pathname.slice("/api/ch".length);
     if (request.method === "GET" && route === "/v1/events") {
+      const requestedHostId = url.searchParams.get("hostId")?.trim();
+      let eventChannel = channel;
+      if (requestedHostId && requestedHostId !== "local") {
+        const parsedHostId = remotePeerHostIdSchema.safeParse(requestedHostId);
+        if (!parsedHostId.success) {
+          await reply(400, { error: { code: -32602, message: "Invalid hostId" } });
+          return;
+        }
+        const peerChannel = resolvePeerHost?.(parsedHostId.data)?.realtime;
+        if (!peerChannel) {
+          await reply(503, {
+            error: { code: -32090, message: "Remote peer host is unavailable" },
+          });
+          return;
+        }
+        eventChannel = peerChannel;
+      }
       const after = url.searchParams.has("epoch")
         ? clientChannelCursorSchema.parse({
             epoch: url.searchParams.get("epoch"),
@@ -96,6 +137,8 @@ export async function serveChClientGateway(
         : undefined;
       const supportsSections = url.searchParams.get(THREAD_SECTION_CAPABILITY) === "1";
       const supportsGroups = url.searchParams.get(GROUP_ROOMS_CAPABILITY) === "1";
+      const supportsSchedules = url.searchParams.get(SCHEDULES_CAPABILITY) === "1";
+      const supportsUiCards = url.searchParams.get(UI_CARDS_CAPABILITY) === "1";
       const supportsRoles = url.searchParams.get(AGENT_ROLES_CAPABILITY) === "1";
       const supportsGroupTurnNotifications =
         url.searchParams.get(GROUP_TURN_NOTIFICATIONS_CAPABILITY) === "1";
@@ -103,7 +146,8 @@ export async function serveChClientGateway(
         url.searchParams.get(HARNESS_ACCOUNTS_CHANGED_CAPABILITY) === "1";
       const supportsRelatedThreadsChanged =
         url.searchParams.get(RELATED_THREADS_CHANGED_CAPABILITY) === "1";
-      const stop = channel.subscribe((event) => {
+      const consumerId = url.searchParams.get("consumerId")?.trim() || undefined;
+      const stop = eventChannel.subscribe((event) => {
         if (event.type === "connection") {
           if (!event.online && !response.writableEnded && !response.destroyed) {
             if (!response.headersSent)
@@ -131,6 +175,8 @@ export async function serveChClientGateway(
         const hidden =
           (event.type === "sections-changed" && !supportsSections) ||
           (event.type === "groups-changed" && !supportsGroups) ||
+          (event.type === "schedules-changed" && !supportsSchedules) ||
+          (event.type === "ui-cards-changed" && !supportsUiCards) ||
           (event.type === "roles-changed" && !supportsRoles) ||
           (event.type === "group-turn-notification" && !supportsGroupTurnNotifications) ||
           (event.type === "harness-accounts-changed" && !supportsHarnessAccountsChanged) ||
@@ -150,6 +196,11 @@ export async function serveChClientGateway(
       response.on("close", () => {
         clearInterval(heartbeat);
         stop();
+        if (consumerId !== undefined) {
+          void eventChannel
+            .request(COMPOSER_SUGGESTION_METHOD, { consumerId, action: "release" })
+            .catch(() => undefined);
+        }
       });
       return;
     }
@@ -191,6 +242,8 @@ export async function serveChClientGateway(
       typeof input.params === "object" &&
       !Array.isArray(input.params)
     ) {
+      rpcMethod = input.method;
+      rpcParams = input.params as Record<string, unknown>;
       if (input.method === PEER_DELEGATION_CHANNEL_METHOD) {
         await reply(403, {
           error: {
@@ -200,11 +253,14 @@ export async function serveChClientGateway(
         });
         return;
       }
-      if (input.method === RELATED_THREADS_HOST_READ_METHOD) {
+      if (
+        input.method === RELATED_THREADS_HOST_READ_METHOD ||
+        input.method === EXTERNAL_SIDE_CHAT_DELETE_METHOD
+      ) {
         await reply(403, {
           error: {
             code: -32601,
-            message: "Related Thread Host read is internal to the Web server",
+            message: "Related Thread Host method is internal to the Web server",
           },
         });
         return;
@@ -288,6 +344,20 @@ export async function serveChClientGateway(
         });
         return;
       }
+      if (
+        input.method === COMPOSER_SUGGESTION_METHOD &&
+        ((!authenticated && !localOwner) || safeMode)
+      ) {
+        await reply(403, {
+          error: {
+            code: -32000,
+            message: safeMode
+              ? "Composer suggestions are unavailable in safe mode."
+              : "Composer suggestions require authentication.",
+          },
+        });
+        return;
+      }
       if ((!authenticated || safeMode) && isHostExtensionManagementMethod(input.method)) {
         await reply(403, {
           error: {
@@ -297,6 +367,78 @@ export async function serveChClientGateway(
               : "Authentication must be enabled to manage extensions.",
           },
         });
+        return;
+      }
+      if (isUiCardsRpcMethod(input.method)) {
+        const rawParams = input.params as Record<string, unknown>;
+        const { hostId: paramHostId, ...outgoingParams } = rawParams;
+        const explicitHostId =
+          typeof input.hostId === "string"
+            ? input.hostId.trim()
+            : typeof paramHostId === "string"
+              ? paramHostId.trim()
+              : (url.searchParams.get("hostId")?.trim() ?? "");
+        const remoteThread =
+          typeof outgoingParams.threadId === "string"
+            ? remoteSessionIdentity(outgoingParams.threadId)
+            : undefined;
+        const remoteRoom =
+          typeof outgoingParams.roomId === "string"
+            ? remoteGroupRoomIdentity(outgoingParams.roomId)
+            : undefined;
+        if (remoteThread && remoteRoom && remoteThread.hostId !== remoteRoom.hostId) {
+          await reply(400, {
+            error: {
+              code: -32602,
+              message: "Mismatched remote host identities in UI card request",
+            },
+          });
+          return;
+        }
+        let targetHostId: string | undefined;
+        if (explicitHostId && explicitHostId !== "local") {
+          const parsedHostId = remotePeerHostIdSchema.safeParse(explicitHostId);
+          if (!parsedHostId.success) {
+            await reply(400, { error: { code: -32602, message: "Invalid hostId" } });
+            return;
+          }
+          if (remoteThread && remoteThread.hostId !== parsedHostId.data) {
+            await reply(400, {
+              error: {
+                code: -32602,
+                message: "Target thread hostId does not match requested hostId",
+              },
+            });
+            return;
+          }
+          if (remoteRoom && remoteRoom.hostId !== parsedHostId.data) {
+            await reply(400, {
+              error: {
+                code: -32602,
+                message: "Target room hostId does not match requested hostId",
+              },
+            });
+            return;
+          }
+          targetHostId = parsedHostId.data;
+        } else {
+          targetHostId = remoteThread?.hostId ?? remoteRoom?.hostId;
+        }
+        if (remoteThread) outgoingParams.threadId = remoteThread.threadId;
+        if (remoteRoom) outgoingParams.roomId = remoteRoom.roomId;
+        let targetChannel = channel;
+        if (targetHostId !== undefined) {
+          const peerChannel = resolvePeerHost?.(targetHostId)?.realtime;
+          if (!peerChannel) {
+            await reply(503, {
+              error: { code: -32090, message: "Remote peer host is unavailable" },
+            });
+            return;
+          }
+          targetChannel = peerChannel;
+        }
+        const result = await targetChannel.request(input.method, outgoingParams);
+        await reply(200, { result });
         return;
       }
       const result = await channel.request(input.method, input.params as Record<string, unknown>);
@@ -320,11 +462,53 @@ export async function serveChClientGateway(
         : error instanceof Error && "code" in error
           ? error.code
           : undefined;
-    await reply(400, {
+    const isSilentInstallationCheckMiss =
+      rpcMethod === HARNESS_INSTALLATION_METHOD &&
+      rpcParams?.action === "check" &&
+      (code === -32077 || code === -32078);
+    await reply(isSilentInstallationCheckMiss ? 200 : 400, {
       error: {
         code: typeof code === "number" ? code : -32603,
         message: error instanceof Error ? error.message : "Client operation failed",
       },
     });
   }
+}
+
+/** Dispatch `/api/ch/v1/*` gateway calls and `/api/ui-cards/assets/*` proxy requests. */
+export async function tryServeChGatewayOrUiCardAsset(
+  pathname: string,
+  chHost: ChHostClient,
+  request: IncomingMessage,
+  response: ServerResponse,
+  options: {
+    readonly trust: RequestTrust;
+    readonly hasAuth: boolean;
+    readonly requestAuth: RequestAuth | undefined;
+    readonly safeMode: boolean;
+    readonly resolvePeerHost?: (hostId: string) => ChHostClient | undefined;
+  },
+): Promise<boolean> {
+  if (pathname.startsWith("/api/ch/v1/")) {
+    if (!options.trust.sameOrigin(request)) {
+      response
+        .writeHead(403, { "content-type": "text/plain" })
+        .end("cross-origin request rejected");
+      return true;
+    }
+    await serveChClientGateway(chHost, request, response, {
+      authenticated: options.requestAuth !== undefined,
+      safeMode: options.safeMode,
+      localOwner: isLocalOwnerRequest(request, options.trust, options.hasAuth, options.requestAuth),
+      ...(options.resolvePeerHost ? { resolvePeerHost: options.resolvePeerHost } : {}),
+    });
+    return true;
+  }
+  if (pathname.startsWith(UI_CARD_ASSETS_PREFIX)) {
+    await serveUiCardAsset(chHost, request, response, {
+      ...(options.resolvePeerHost ? { resolvePeerHost: options.resolvePeerHost } : {}),
+    });
+    return true;
+  }
+  return false;
 }

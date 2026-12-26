@@ -1,18 +1,20 @@
 /** SSH remote peer connection fields, test feedback, and focused remote setup view. */
-import { useId, useState, type ReactNode } from "react";
-import { AlertCircle, ChevronRight, Download, X } from "lucide-react";
+import { useId, type ReactNode } from "react";
+import { AlertCircleIcon, Cancel01Icon, Download04Icon } from "@hugeicons/core-free-icons";
 import type { RemotePeerColor } from "@codexhost/shared-contracts";
 import {
   Checkbox,
   SelectField,
   settingsControlStyles,
+  StateDot,
+  UiIcon,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { CheckMarkIcon } from "./RemoteHostIcon.tsx";
 import type { RemotePeersTranslate } from "./RemotePeerPairing.tsx";
 import type { RemotePeerSshConfigHost, RemotePeerSshTestResult } from "./ssh-peer-contracts.ts";
 import css from "./RemotePeersPanel.module.css";
 
-export type SshSetupIntent = "add" | "test";
+export type SshSetupIntent = "add" | "edit" | "test";
 export type SshSetupPhase = "confirm" | "installing" | "connecting" | "error";
 
 export interface SshSetupStepState {
@@ -26,12 +28,12 @@ export interface SshSetupStepState {
 
 function SetupHeroIcon({ phase }: { phase: SshSetupPhase }) {
   if (phase === "installing" || phase === "connecting") {
-    return <span className={css.sshSetupHeroSpinner} aria-hidden="true" />;
+    return <StateDot state="ongoing" size={16} inheritColor />;
   }
   if (phase === "error") {
-    return <AlertCircle size={18} strokeWidth={1.7} aria-hidden="true" />;
+    return <UiIcon icon={AlertCircleIcon} size={18} />;
   }
-  return <Download size={18} strokeWidth={1.7} aria-hidden="true" />;
+  return <UiIcon icon={Download04Icon} size={18} />;
 }
 
 type StepVisualState = "pending" | "active" | "done" | "error";
@@ -42,9 +44,9 @@ function SetupStepBadge({ stepNumber, state }: { stepNumber: number; state: Step
       {state === "done" ? (
         <CheckMarkIcon className={css.sshSetupStepCheck} />
       ) : state === "active" ? (
-        <span className={css.sshSetupStepSpinner} />
+        <StateDot state="ongoing" size={12} inheritColor />
       ) : state === "error" ? (
-        <X size={11} strokeWidth={2} />
+        <UiIcon icon={Cancel01Icon} size={11} />
       ) : (
         stepNumber
       )}
@@ -97,11 +99,17 @@ export function RemotePeerSshSetupView({
             ? "remotePeers.ssh.setup.descOutdatedAdd"
             : "remotePeers.ssh.setup.descAdd",
         )
-      : t(
-          setup.outdated
-            ? "remotePeers.ssh.setup.descOutdatedTest"
-            : "remotePeers.ssh.setup.descTest",
-        );
+      : setup.intent === "edit"
+        ? t(
+            setup.outdated
+              ? "remotePeers.ssh.setup.descOutdatedEdit"
+              : "remotePeers.ssh.setup.descEdit",
+          )
+        : t(
+            setup.outdated
+              ? "remotePeers.ssh.setup.descOutdatedTest"
+              : "remotePeers.ssh.setup.descTest",
+          );
 
   const step1Detail = installDone
     ? setup.installedVersion
@@ -161,7 +169,9 @@ export function RemotePeerSshSetupView({
               {t(
                 setup.intent === "add"
                   ? "remotePeers.ssh.setup.stepConnectAdd"
-                  : "remotePeers.ssh.setup.stepConnectTest",
+                  : setup.intent === "edit"
+                    ? "remotePeers.ssh.setup.stepConnectEdit"
+                    : "remotePeers.ssh.setup.stepConnectTest",
               )}
             </span>
           </div>
@@ -176,14 +186,6 @@ export function RemotePeerSshSetupView({
         </div>
       )}
     </div>
-  );
-}
-
-function AdvancedChevron({ expanded }: { expanded: boolean }) {
-  return (
-    <span className={css.sshAdvancedChevron} data-expanded={expanded} aria-hidden="true">
-      <ChevronRight size={13} strokeWidth={1.7} />
-    </span>
   );
 }
 
@@ -206,6 +208,10 @@ export function RemotePeerSshForm({
   onInstallAuthorizedKeyChange,
   disabled,
   testResult,
+  autoFocusHost = true,
+  managedKeyActive = false,
+  onClearManagedKey,
+  passwordPlaceholder,
   t,
 }: {
   configHosts: readonly RemotePeerSshConfigHost[];
@@ -226,6 +232,10 @@ export function RemotePeerSshForm({
   onInstallAuthorizedKeyChange: (checked: boolean) => void;
   disabled: boolean;
   testResult: RemotePeerSshTestResult | null;
+  autoFocusHost?: boolean;
+  managedKeyActive?: boolean;
+  onClearManagedKey?: () => void;
+  passwordPlaceholder?: string;
   t: RemotePeersTranslate;
 }): ReactNode {
   const configSelectId = useId();
@@ -234,11 +244,10 @@ export function RemotePeerSshForm({
   const portId = useId();
   const passwordId = useId();
   const identityFileId = useId();
-  const advancedPanelId = useId();
-  const [advancedOpen, setAdvancedOpen] = useState(false);
 
   const hasPassword = password.length > 0;
   const hasIdentityFile = identityFile.trim().length > 0;
+  const showManagedKeyBadge = managedKeyActive && !hasIdentityFile && !hasPassword;
 
   const sshTestSummary =
     testResult !== null && testResult.ok && testResult.codexhostInstalled
@@ -303,7 +312,7 @@ export function RemotePeerSshForm({
           placeholder={t("remotePeers.ssh.hostPlaceholder")}
           autoComplete="off"
           spellCheck={false}
-          data-modal-autofocus
+          {...(autoFocusHost ? { "data-modal-autofocus": true } : {})}
           onChange={(event) => onHostChange(event.target.value)}
           onBlur={onHostBlur}
         />
@@ -345,6 +354,46 @@ export function RemotePeerSshForm({
       </div>
 
       <div className={css.field}>
+        <div className={css.fieldHead}>
+          <label htmlFor={identityFileId} className={css.label}>
+            {t("remotePeers.ssh.identityFile")}
+          </label>
+          {showManagedKeyBadge && (
+            <span className={css.fieldHeadActions}>
+              <span className={css.managedKeyBadge}>
+                <CheckMarkIcon className={css.testCheckIcon} />
+                <span>{t("remotePeers.ssh.managedKeyActive")}</span>
+              </span>
+              {onClearManagedKey && (
+                <button
+                  type="button"
+                  className={css.modeToggle}
+                  disabled={disabled}
+                  onClick={onClearManagedKey}
+                >
+                  {t("remotePeers.ssh.clearManagedKey")}
+                </button>
+              )}
+            </span>
+          )}
+        </div>
+        <input
+          id={identityFileId}
+          className={settingsControlStyles.input}
+          value={identityFile}
+          disabled={disabled}
+          placeholder={
+            showManagedKeyBadge
+              ? t("remotePeers.ssh.identityFileManagedPlaceholder")
+              : t("remotePeers.ssh.identityFilePlaceholder")
+          }
+          autoComplete="off"
+          spellCheck={false}
+          onChange={(event) => onIdentityFileChange(event.target.value)}
+        />
+      </div>
+
+      <div className={css.field}>
         <label htmlFor={passwordId} className={css.label}>
           {t("remotePeers.ssh.passwordOptional")}
         </label>
@@ -354,7 +403,7 @@ export function RemotePeerSshForm({
           className={settingsControlStyles.input}
           value={password}
           disabled={disabled}
-          placeholder={t("remotePeers.ssh.passwordOptionalPlaceholder")}
+          placeholder={passwordPlaceholder ?? t("remotePeers.ssh.passwordOptionalPlaceholder")}
           autoComplete="new-password"
           onChange={(event) => onPasswordChange(event.target.value)}
         />
@@ -372,49 +421,6 @@ export function RemotePeerSshForm({
             }
           />
         )}
-      </div>
-
-      <div className={css.sshAdvancedSection}>
-        <button
-          type="button"
-          className={css.sshAdvancedToggle}
-          aria-expanded={advancedOpen}
-          aria-controls={advancedPanelId}
-          disabled={disabled}
-          onClick={() => setAdvancedOpen((prev) => !prev)}
-        >
-          <AdvancedChevron expanded={advancedOpen} />
-          <span>{t("remotePeers.ssh.advancedOptions")}</span>
-          {!advancedOpen && hasIdentityFile && (
-            <span className={css.sshAdvancedSummary} title={identityFile}>
-              {identityFile}
-            </span>
-          )}
-        </button>
-
-        <div
-          id={advancedPanelId}
-          className={css.sshAdvancedCollapse}
-          data-open={advancedOpen ? "true" : "false"}
-          aria-hidden={!advancedOpen}
-          inert={!advancedOpen || undefined}
-        >
-          <div className={css.sshAdvancedCollapseInner}>
-            <div className={css.sshAdvancedPanel}>
-              <input
-                id={identityFileId}
-                className={settingsControlStyles.input}
-                aria-label={t("remotePeers.ssh.identityFile")}
-                value={identityFile}
-                disabled={disabled}
-                placeholder={t("remotePeers.ssh.identityFilePlaceholder")}
-                autoComplete="off"
-                spellCheck={false}
-                onChange={(event) => onIdentityFileChange(event.target.value)}
-              />
-            </div>
-          </div>
-        </div>
       </div>
 
       {testResult !== null && sshTestSummary !== null && (

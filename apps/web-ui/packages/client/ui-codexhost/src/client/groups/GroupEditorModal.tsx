@@ -11,7 +11,7 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
-import { Users } from "lucide-react";
+import { UserMultiple02Icon } from "@hugeicons/core-free-icons";
 import { DEFAULT_GROUP_MAX_AGENT_HOPS } from "@codexhost/shared-contracts/group-chat";
 import { localizeHarnessPresentation } from "@codexhost/shared-contracts/constants";
 import { resolveRemotePeerColor } from "@codexhost/shared-contracts/remote-peers";
@@ -51,6 +51,7 @@ import {
   Switch,
   Tooltip,
   type SlidingTabOption,
+  UiIcon,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { SelectField } from "../SelectField.tsx";
 import { RoleHarnessIcon } from "../roles/RoleHarnessIcon.tsx";
@@ -72,6 +73,7 @@ import {
 } from "./group-editor-permissions.ts";
 import { PLAIN_HARNESS_ACCENT, resolveAccentHex, RoleBezelAvatar } from "./GroupAvatarStack.tsx";
 import { GroupMemberManagement } from "./GroupMemberManagement.tsx";
+import type { MemberOrder } from "./group-members.ts";
 import { useImeGuard } from "./ime-guard.ts";
 import type { GroupStore } from "./store.ts";
 import {
@@ -155,6 +157,7 @@ function hostStateLabelKey(
 }
 
 export interface GroupEditorMemberManagementProps {
+  readonly memberOrder: MemberOrder;
   readonly groupStore: GroupStore;
   readonly sessionStatuses: SessionStatusSnapshot;
   readonly harnessLabelOf: (harnessId: string) => string;
@@ -2730,16 +2733,12 @@ function GroupEditorModalContent({
                   </div>
                   {existingMembers.length === 0 && selected.length === 0 ? (
                     <div className={css.rosterEmpty}>
-                      <Users
-                        size={28}
-                        strokeWidth={1.7}
-                        className={css.rosterEmptyIcon}
-                        aria-hidden="true"
-                      />
+                      <UiIcon icon={UserMultiple02Icon} size={28} className={css.rosterEmptyIcon} />
                       <p className={css.rosterEmptyText}>{t("editor.selectedEmpty")}</p>
                     </div>
                   ) : existingMembers.length > 0 ? (
                     <GroupMemberManagement
+                      memberOrder={memberManagement.memberOrder}
                       room={existingRoom}
                       members={existingMembers}
                       effectiveLeaderMemberId={memberManagement.effectiveLeaderMemberId}

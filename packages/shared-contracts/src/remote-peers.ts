@@ -110,6 +110,40 @@ export const remotePeerSshSummarySchema = z.object({
 });
 export type RemotePeerSshSummary = z.infer<typeof remotePeerSshSummarySchema>;
 
+export const remotePeerEditableSshSchema = z.object({
+  host: z.string().min(1).max(255),
+  port: z.number().int().min(1).max(65535).optional(),
+  user: z.string().min(1).max(128).optional(),
+  identityFile: z.string().min(1).max(1024).optional(),
+  authMode: remotePeerSshAuthModeSchema,
+  remoteDataDir: z.string().min(1).max(1024).optional(),
+  keyInstalled: z.boolean().optional(),
+  managedIdentityFile: z.string().min(1).max(1024).optional(),
+  sshIntroduced: z.boolean().optional(),
+});
+export type RemotePeerEditableSsh = z.infer<typeof remotePeerEditableSshSchema>;
+
+export const remotePeerEditableResultSchema = z.object({
+  peerId: remotePeerIdSchema,
+  transportKind: remotePeerTransportKindSchema,
+  connectionUrl: z.string().min(1).max(4096).optional(),
+  origin: z.string().min(1).max(2048).optional(),
+  token: z.string().min(1).max(2048).optional(),
+  relayV2: remotePeerRelayV2ConfigSchema.optional(),
+  ssh: remotePeerEditableSshSchema.optional(),
+});
+export type RemotePeerEditableResult = z.infer<typeof remotePeerEditableResultSchema>;
+
+export const remotePeerSshUpdateSchema = z.object({
+  host: z.string().trim().min(1).max(255).optional(),
+  port: z.number().int().min(1).max(65535).nullable().optional(),
+  user: z.string().trim().max(128).nullable().optional(),
+  identityFile: z.string().trim().max(1024).nullable().optional(),
+  authMode: remotePeerSshAuthModeSchema.optional(),
+  remoteDataDir: z.string().trim().max(1024).nullable().optional(),
+});
+export type RemotePeerSshUpdate = z.infer<typeof remotePeerSshUpdateSchema>;
+
 export const remotePeerColorSchema = z.enum(REMOTE_PEER_COLORS);
 
 export const remotePeerStateSchema = z.enum([
@@ -230,6 +264,7 @@ export const remotePeerSummarySchema = z.object({
   supportsPeerPairing: z.boolean().optional(),
   supportsSshPeerPairing: z.boolean().optional(),
   supportsSelfUpdate: z.boolean().optional(),
+  supportsProjectlessWorkspaces: z.boolean().optional(),
   supportsRelayV2: z.boolean().optional(),
   /** Omitted when either side's node mapping is unknown. */
   pairedBack: z.boolean().optional(),
@@ -270,6 +305,7 @@ export const remotePeerUpgradeResultSchema = z.object({
 export type RemotePeerUpgradeResult = z.infer<typeof remotePeerUpgradeResultSchema>;
 
 export const remotePeerListResultSchema = z.object({
+  localNodeId: remotePeerNodeIdSchema.optional(),
   localHostname: z.string().max(255).optional(),
   localDefaultHostname: z.string().max(255).optional(),
   localCustomName: z.string().max(120).nullable().optional(),
@@ -470,6 +506,10 @@ export const remotePeerUpdateParamsSchema = z.object({
   origin: z.string().min(1).max(2048).optional(),
   token: z.string().min(1).max(2048).optional(),
   enabled: z.boolean().optional(),
+  ssh: remotePeerSshUpdateSchema.optional(),
+  password: z.string().max(1024).optional(),
+  installAuthorizedKey: z.boolean().optional(),
+  sessionId: z.string().min(1).max(128).optional(),
 });
 export type RemotePeerUpdateParams = z.infer<typeof remotePeerUpdateParamsSchema>;
 
@@ -542,6 +582,8 @@ export const remotePeerCapabilitiesSchema = z.object({
   workspaceFiles: z.literal(1).optional(),
   /** Peer supports officeToPdf/render over /api/peer/v1/workspace-files/rpc. */
   officePreview: z.literal(1).optional(),
+  /** /api/peer/v1/terminals/rpc and /api/peer/v1/terminals/mux are available. */
+  terminals: z.literal(1).optional(),
   /** /api/peer/v1/delegation is available for fixed-whitelist cross-host delegation. */
   delegation: z.literal(1).optional(),
   /** POST /api/peer/v1/peers is available. */
@@ -559,8 +601,13 @@ export const remotePeerCapabilitiesSchema = z.object({
   groupSharedMemoryMaxBytes: z.literal(1).optional(),
   /** Peer supports per-room `avatar` in `codexhost/groups/create` and `codexhost/groups/update`. */
   groupRoomAvatar: z.literal(1).optional(),
+  /** Peer supports `codexhost/schedules/*` RPCs and `schedules-changed` realtime events. */
+  schedules: z.literal(1).optional(),
   /** GET/POST /api/peer/v1/update are available for authenticated remote self-update. */
   selfUpdate: z.literal(1).optional(),
+  /** The Peer Host's `thread/start` accepts `projectlessWorkspace`, so a remote draft can start
+   * without a registered project; the Peer allocates the directory without registering it. */
+  projectlessWorkspaces: z.literal(1).optional(),
   /** WS /api/peer/v1/port-forward is available for controlled loopback TCP forwarding. */
   portForward: z.literal(1).optional(),
   /** Host supports Relay v2 tunneling, Relay v2 shareOrigins, and one-click Relay v2 migration. */
@@ -572,6 +619,8 @@ export const remotePeerManifestSchema = z.object({
   version: z.string().max(128),
   platform: z.string().max(64),
   hostname: z.string().max(255),
+  /** Underlying OS hostname when `hostname` reflects a custom local computer name. */
+  defaultHostname: z.string().max(255).optional(),
   homeDir: z.string().max(4096).optional(),
   epoch: z.string().min(1).max(256),
   nodeId: remotePeerNodeIdSchema.optional(),

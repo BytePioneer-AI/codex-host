@@ -8,23 +8,28 @@ import clsx from "clsx";
 import { splitAnnotatedMessage } from "@codexhost/shared-contracts/annotations";
 import { stripGroupMentionLinks } from "@codexhost/shared-contracts/group-chat";
 import {
-  ChevronLeft,
-  ChevronRight,
-  Folder,
-  GitBranch,
-  ListTodo,
-  Pause,
-  RefreshCw,
-  Settings,
-  Trash2,
-  UserPlus,
-  X,
-} from "lucide-react";
+  ArrowLeft01Icon,
+  ArrowRight01Icon,
+  Cancel01Icon,
+  CheckListIcon,
+  Delete02Icon,
+  Folder01Icon,
+  GitBranchIcon,
+  PauseIcon,
+  RefreshIcon,
+  Settings02Icon,
+  UserAdd01Icon,
+} from "@hugeicons/core-free-icons";
 import type { GroupMember, GroupMemberUsageSnapshot, GroupRoom } from "@codexhost/shared-contracts";
 import type { WorkspaceSnapshot } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
-import { BottomSheet, IconSparkleRegular, Switch } from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  BottomSheet,
+  IconSparkleRegular,
+  Switch,
+  UiIcon,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 import {
   canConfigureGroupRoomAvatar,
   formatGroupRelativeTimeMs,
@@ -240,7 +245,7 @@ export const GroupMobileControlSheet = memo(function GroupMobileControlSheet({
           data-group-mobile-sheet-back=""
           onClick={handleBackToHome}
         >
-          <ChevronLeft size={16} strokeWidth={1.7} aria-hidden="true" />
+          <UiIcon icon={ArrowLeft01Icon} size={16} />
           <span>{t("mobileSheet.back")}</span>
         </button>
         <h2 className={css.subviewTitle}>{subviewTitle}</h2>
@@ -253,12 +258,7 @@ export const GroupMobileControlSheet = memo(function GroupMobileControlSheet({
               disabled={usageLoading}
               onClick={onRefreshUsage}
             >
-              <RefreshCw
-                size={15}
-                strokeWidth={1.7}
-                className={clsx(usageLoading && css.spin)}
-                aria-hidden="true"
-              />
+              <UiIcon icon={RefreshIcon} size={15} className={clsx(usageLoading && css.spin)} />
             </button>
           )}
         </div>
@@ -284,7 +284,12 @@ export const GroupMobileControlSheet = memo(function GroupMobileControlSheet({
         {/* 1. Group Identity Row */}
         <div className={css.identityRow}>
           <div className={css.identityLeft}>
-            <GroupAvatarStack members={members} avatar={room.avatar} size="md" />
+            <GroupAvatarStack
+              members={members}
+              avatar={room.avatar}
+              hostId={room.remote?.hostId}
+              size="md"
+            />
             <div className={css.identityText}>
               <h2 className={css.roomTitle} title={room.title}>
                 {room.title}
@@ -377,7 +382,7 @@ export const GroupMobileControlSheet = memo(function GroupMobileControlSheet({
               }}
             >
               <div className={css.tileTop}>
-                <Folder size={16} strokeWidth={1.7} aria-hidden="true" />
+                <UiIcon icon={Folder01Icon} size={16} />
                 <span className={css.tileMetaRight} title={room.defaultCwd}>
                   {workspaceName}
                 </span>
@@ -416,7 +421,7 @@ export const GroupMobileControlSheet = memo(function GroupMobileControlSheet({
             onClick={() => setView("subsessions")}
           >
             <div className={css.tileTop}>
-              <GitBranch size={16} strokeWidth={1.7} aria-hidden="true" />
+              <UiIcon icon={GitBranchIcon} size={16} />
               {subsessionsBadge}
             </div>
             <span className={css.tileTitle}>{t("mobileSheet.tile.subsessions")}</span>
@@ -444,7 +449,7 @@ export const GroupMobileControlSheet = memo(function GroupMobileControlSheet({
             }}
           >
             <div className={css.tileTop}>
-              <ListTodo size={16} strokeWidth={1.7} aria-hidden="true" />
+              <UiIcon icon={CheckListIcon} size={16} />
               {queueCount > 0 && (
                 <span className={clsx(css.tilePill, css.tilePillAccent)}>{queueCount}</span>
               )}
@@ -474,12 +479,7 @@ export const GroupMobileControlSheet = memo(function GroupMobileControlSheet({
             }}
           >
             <span className={css.listRowLeft}>
-              <UserPlus
-                size={16}
-                strokeWidth={1.7}
-                className={css.listRowIcon}
-                aria-hidden="true"
-              />
+              <UiIcon icon={UserAdd01Icon} size={16} className={css.listRowIcon} />
               <span className={css.listRowCopy}>
                 <span className={css.listRowTitle}>{t("mobileSheet.action.addMembers")}</span>
                 {addMemberDisabled && addMemberDisabledReason && (
@@ -487,12 +487,7 @@ export const GroupMobileControlSheet = memo(function GroupMobileControlSheet({
                 )}
               </span>
             </span>
-            <ChevronRight
-              size={15}
-              strokeWidth={1.7}
-              className={css.listRowChevron}
-              aria-hidden="true"
-            />
+            <UiIcon icon={ArrowRight01Icon} size={15} className={css.listRowChevron} />
           </button>
 
           <button
@@ -502,25 +497,15 @@ export const GroupMobileControlSheet = memo(function GroupMobileControlSheet({
             onClick={() => setView("settings")}
           >
             <span className={css.listRowLeft}>
-              <Settings
-                size={16}
-                strokeWidth={1.7}
-                className={css.listRowIcon}
-                aria-hidden="true"
-              />
+              <UiIcon icon={Settings02Icon} size={16} className={css.listRowIcon} />
               <span className={css.listRowTitle}>{t("mobileSheet.action.settings")}</span>
             </span>
-            <ChevronRight
-              size={15}
-              strokeWidth={1.7}
-              className={css.listRowChevron}
-              aria-hidden="true"
-            />
+            <UiIcon icon={ArrowRight01Icon} size={15} className={css.listRowChevron} />
           </button>
 
           <div className={css.listRow} data-group-mobile-sheet-action="pause-relay">
             <span className={css.listRowLeft}>
-              <Pause size={16} strokeWidth={1.7} className={css.listRowIcon} aria-hidden="true" />
+              <UiIcon icon={PauseIcon} size={16} className={css.listRowIcon} />
               <span className={css.listRowTitle}>{t("mobileSheet.action.pauseRelay")}</span>
             </span>
             <Switch
@@ -794,7 +779,7 @@ export const GroupMobileControlSheet = memo(function GroupMobileControlSheet({
                             })}
                             onClick={() => onCancelPendingMember(waiting.member.memberId)}
                           >
-                            <X size={12} strokeWidth={1.7} aria-hidden="true" />
+                            <UiIcon icon={Cancel01Icon} size={12} />
                           </button>
                         )}
                       </span>
@@ -817,7 +802,7 @@ export const GroupMobileControlSheet = memo(function GroupMobileControlSheet({
                     disabled={item.sending === true}
                     onClick={() => onRemoveQueueItem(item.id)}
                   >
-                    <Trash2 size={14} strokeWidth={1.7} aria-hidden="true" />
+                    <UiIcon icon={Delete02Icon} size={14} />
                   </button>
                 )}
               </div>

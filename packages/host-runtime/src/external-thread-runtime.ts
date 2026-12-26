@@ -1,15 +1,16 @@
 import { randomUUID } from "node:crypto";
-import type {
-  HarnessAdapter,
-  HarnessModelRef,
-  HarnessResult,
-  HarnessSession,
-  HarnessSessionCapabilities,
-  HarnessSessionState,
-  HostThreadSnapshot,
-  HostTurnSnapshot,
-  HostUsage,
-  TurnCompletedEvent,
+import {
+  HarnessOutputChannel,
+  type HarnessAdapter,
+  type HarnessModelRef,
+  type HarnessResult,
+  type HarnessSession,
+  type HarnessSessionCapabilities,
+  type HarnessSessionState,
+  type HostThreadSnapshot,
+  type HostTurnSnapshot,
+  type HostUsage,
+  type TurnCompletedEvent,
 } from "@codexhost/harness-adapter";
 import type { StoredThreadRecordV1, StoredUsageSnapshotV1 } from "@codexhost/mapping-store";
 import {
@@ -22,7 +23,7 @@ import {
   type JsonObject,
   type TodoPlan,
 } from "@codexhost/protocol-core";
-import { HarnessOutputChannel } from "@codexhost/harness-adapter";
+import type { ExternalClientCommand } from "./external-client-command.js";
 import {
   hostTurnIdSchema,
   sameHarnessModelRef,
@@ -43,10 +44,14 @@ import {
   type PendingTurnIdentityHint,
 } from "./external-thread-repository.js";
 import {
+  additionalDirectoriesForRoots,
   buildExternalSessionOpeners,
+  liveWorkspaceDirectoriesChanged,
+  workspaceRootRetry,
   openWithMissingCwdRecovery,
   resolveExternalRuntimeRoots,
   syncStoredRuntimeWorkspaceRoots,
+  type ExternalThreadRestoreOptions,
   type ProjectRootsResolver,
 } from "./external-thread-cwd.js";
 import { threadDelegationEnvironment } from "./bearer-token.js";
@@ -54,6 +59,7 @@ import {
   normalizeStoredSelection,
   normalizeAdapterSelection,
   storedModelCatalog,
+  type RestoreSelection,
 } from "./stored-model-ref.js";
 import { SessionStateObserver } from "./session-state-observer.js";
 import { DesktopRequestQueue } from "./desktop-request-queue.js";
@@ -65,13 +71,18 @@ import {
   type LiveFailedTurn,
   type ProjectedTurn,
 } from "./external-turn-projection.js";
-import { ownTurns } from "./external-thread-side-chat.js";
+import { isDeferredPendingRecord, ownTurns } from "./external-thread-side-chat.js";
 import { reconcileExternalTurnItemIds } from "./external-turn-item-ids.js";
 import {
   ExternalSessionReleaseError,
   ExternalThreadLifecycle,
 } from "./external-thread-lifecycle.js";
 import { UsageMeter, type UsagePriceLookup } from "@codexhost/session-runtime/usage-metering";
+import {
+  ColdHistoryCache,
+  type ColdHistoryCacheOptions,
+  type ColdHistoryCacheStats,
+} from "./cold-history-cache.js";
 import {
   deriveExternalThreadUsage,
   extractPersistedUsageValues,
@@ -91,14 +102,6 @@ export interface PendingIdentityTurn extends PendingTurnIdentityHint {
   turn?: JsonObject;
 }
 
-interface RestoreSelection {
-  selection: ExternalConfigurationSelection | null;
-  migrated: boolean;
-  unmatchedStoredModel: boolean;
-  catalogUnavailable: boolean;
-  thinkingVerified: boolean;
-}
-
 export interface ExternalThread {
   id: StoredThreadRecordV1["hostThreadId"];
   cwd: string;
@@ -109,6 +112,8 @@ export interface ExternalThread {
   requestedThinkingOptionId?: HarnessThinkingOptionId;
   requestedPermissionModeId?: HarnessPermissionModeId;
   record: StoredThreadRecordV1;
+  /** Additional directories attached to the live native Session (not just metadata). */
+  openDirectories?: readonly string[];
   /** Keep a draft's Native identity in memory until the user submits work. */
   unsubmittedPrewarm: boolean;
   sessionId: string;
@@ -155,7 +160,7 @@ export interface ExternalThread {
   /** Succeeded live Turns whose nativeTurnRef lagged behind completion, awaiting history alignment. */
   pendingIdentityTurns: PendingIdentityTurn[];
   /** Latest explicit command, retained only for client lifecycle presentation. */
-  clientCommand?: { name: string; turn: JsonObject; subsequentTurnId?: HostTurnId };
+  clientCommand?: ExternalClientCommand;
   persistenceError: Error | null;
   ignoredInteractionIds: Set<HostInteractionId>;
   /** Native Session faulted or closed; idle Threads should restore instead of reuse. */
@@ -490,14 +495,6 @@ function restoreUsageMeasurements(meter: UsageMeter, record: StoredThreadRecordV
   }
 }
 
-function isDeferredPendingRecord(record: StoredThreadRecordV1): boolean {
-  return (
-    record.state === "creating" &&
-    !record.nativeSessionRef &&
-    (record.pendingInjectedText?.length ?? 0) > 0
-  );
-}
-
 /**
  * Whether a stored External Thread has never executed a Turn and owns no imported/forked history,
  * so a vanished Native Session (e.g. a Harness that only persists Sessions on first Turn) can be
@@ -574,14 +571,7 @@ export class ExternalThreadRuntime {
   readonly #onWorkspace: ((cwd: string) => void) | undefined;
   readonly #onHistoryHydrated: ((threadId: string) => void) | undefined;
   readonly #resolveProjectRoots: ProjectRootsResolver | undefined;
-  readonly #coldHistoryCache = new Map<
-    string,
-    {
-      readonly revision: number;
-      readonly turns: JsonObject[];
-      readonly historicalPlans: Map<string, TodoPlan>;
-    }
-  >();
+  readonly #coldHistoryCache: ColdHistoryCache;
 
   constructor(input: {
     adapters: Map<ExternalHarnessId, HarnessAdapter>;
@@ -597,6 +587,7 @@ export class ExternalThreadRuntime {
     hasRunningDescendants?(threadId: string): boolean;
     ephemeralRestoreWaitTimeoutMs?: number;
     ephemeralRestoreGate?: ConcurrencyGate;
+    coldHistoryCache?: ColdHistoryCacheOptions;
     lookupModelPrices?: () => Promise<UsagePriceLookup>;
     idleRelease?: {
       queue: DesktopRequestQueue;
@@ -605,6 +596,7 @@ export class ExternalThreadRuntime {
       removeDraft?(thread: ExternalThread): Promise<void>;
     };
   }) {
+    this.#coldHistoryCache = new ColdHistoryCache(input.coldHistoryCache);
     this.#adapters = input.adapters;
     this.#cachedCatalog = input.cachedCatalog;
     this.#environment = input.environment ?? process.env;
@@ -742,18 +734,26 @@ export class ExternalThreadRuntime {
     this.#coldHistoryCache.delete(threadId);
   }
 
-  /** Confirm release before forgetting either the Session owner or its persisted mapping. */
-  async deleteThread(hostThreadId: StoredThreadRecordV1["hostThreadId"]): Promise<void> {
-    await this.#withLifecycle(hostThreadId, async () => {
-      const thread = this.#threads.get(hostThreadId);
-      if (thread) {
-        thread.sessionUnavailable = true;
-        thread.stateObserver.fault(new Error("External Thread is being deleted"));
-        await this.#lifecycle.release(hostThreadId, thread.session, thread.outputTask);
-        this.#detach(hostThreadId);
+  async deleteThread(hostThreadId: ExternalThread["id"], ready = () => true, checkOnly = false) {
+    return this.#withLifecycle(hostThreadId, async () => {
+      const t = this.#threads.get(hostThreadId);
+      if (t?.record.attachedToThreadId && !t.sessionUnavailable && t.session.readBackgroundWork) {
+        if (!ready() || !this.#idleForRestore(t)) return false;
+        // A Broker read can fail or yield while new work arrives. Require a definite idle reply.
+        if ((await t.session.readBackgroundWork().catch(() => true)) !== false) return false;
+      }
+      if (!ready() || (t?.record.attachedToThreadId && !this.#idleForRestore(t))) return false;
+      if (checkOnly) return true;
+      if (t) {
+        t.sessionUnavailable = true;
+        t.stateObserver.fault(new Error("External Thread is being deleted"));
+        await this.#lifecycle.release(hostThreadId, t.session, t.outputTask, () => {
+          if (this.#threads.get(hostThreadId) === t) this.#detach(hostThreadId);
+        });
       }
       await this.#repository.removeThread(hostThreadId);
       this.remove(hostThreadId);
+      return true;
     });
   }
 
@@ -816,8 +816,13 @@ export class ExternalThreadRuntime {
     return { interruptedTurnCount, releasedSessionCount };
   }
 
+  get coldHistoryCacheStats(): ColdHistoryCacheStats {
+    return this.#coldHistoryCache.stats();
+  }
+
   close(): void {
     this.#closed = true;
+    this.#coldHistoryCache.clear();
     this.#detachedPendingIdentityTurns.clear();
     this.#cancelAllUsageSnapshotFlushes();
     this.#ephemeralRestoreGate.close();
@@ -825,6 +830,7 @@ export class ExternalThreadRuntime {
 
   clear(): void {
     this.#cancelAllUsageSnapshotFlushes();
+    this.#coldHistoryCache.clear();
     this.#pendingUsageSnapshotClears.clear();
     this.#liveFailures.clear();
     this.#detachedPreviews.clear();
@@ -894,9 +900,7 @@ export class ExternalThreadRuntime {
     if (thread.running || thread.activeTurnId !== null || thread.admittingTurnId !== null)
       return false;
     if (thread.session.hasBackgroundWork?.()) return false;
-    if (this.#hasRunningDescendants(thread.id)) return false;
-    if (hasOpenDetachedCommands(thread)) return false;
-    return true;
+    return !this.#hasRunningDescendants(thread.id) && !hasOpenDetachedCommands(thread);
   }
 
   async #dropIdleSession(thread: ExternalThread): Promise<void> {
@@ -933,6 +937,7 @@ export class ExternalThreadRuntime {
   }
 
   register(input: {
+    openDirectories?: readonly string[] | undefined;
     record: StoredThreadRecordV1;
     session: HarnessSession;
     sessionId: string;
@@ -1001,6 +1006,7 @@ export class ExternalThreadRuntime {
         ? { requestedPermissionModeId: effectivePermissionModeId }
         : {}),
       record: input.record,
+      ...(input.openDirectories ? { openDirectories: input.openDirectories } : {}),
       unsubmittedPrewarm: input.unsubmittedPrewarm === true,
       sessionId: input.sessionId,
       stateObserver: new SessionStateObserver(observerState),
@@ -1281,14 +1287,7 @@ export class ExternalThreadRuntime {
 
   async resolve(
     threadId: string,
-    options?: {
-      touch?: boolean;
-      preserveUpdatedAt?: boolean;
-      skipInitialSnapshot?: boolean;
-      cwd?: string;
-      runtimeWorkspaceRoots?: readonly string[];
-      recreateEmptySessionOnNotFound?: boolean;
-    },
+    options?: ExternalThreadRestoreOptions,
   ): Promise<ExternalThreadResolution> {
     try {
       return await this.#withLifecycle(threadId, async () => {
@@ -1296,23 +1295,33 @@ export class ExternalThreadRuntime {
         const location = await this.#locate(threadId);
         if (location.kind !== "external") return location;
         if (location.thread) {
-          if (location.thread.sessionUnavailable && this.#idleForRestore(location.thread)) {
-            await this.#dropIdleSession(location.thread);
-            // register/remove can be used by other Host lifecycle owners. A late close must
-            // neither remove their replacement nor open a second owner over it.
-            const current = this.#threads.get(threadId);
-            if (current) return { kind: "external", thread: current, historyFresh: false };
+          const thread = location.thread;
+          const directoriesChanged = liveWorkspaceDirectoriesChanged(
+            this.#adapters.get(thread.harnessId),
+            thread,
+            options?.runtimeWorkspaceRoots,
+          );
+          if (
+            directoriesChanged &&
+            (!this.#idleForRestore(thread) || thread.pendingIdentityTurns.length > 0)
+          )
+            return workspaceRootRetry;
+          if (directoriesChanged || (thread.sessionUnavailable && this.#idleForRestore(thread))) {
+            await this.#dropIdleSession(thread);
+            const replacement = this.#threads.get(threadId);
+            if (replacement && directoriesChanged) return workspaceRootRetry;
+            if (replacement) return { kind: "external", thread: replacement, historyFresh: false };
           } else {
             if (options?.runtimeWorkspaceRoots?.length) {
-              location.thread.record = await syncStoredRuntimeWorkspaceRoots({
-                record: location.thread.record,
+              thread.record = await syncStoredRuntimeWorkspaceRoots({
+                record: thread.record,
                 requestedRoots: options.runtimeWorkspaceRoots,
                 persist: (id, runtimeWorkspaceRoots) =>
                   this.#repository.updateMetadata(id, { runtimeWorkspaceRoots }),
               });
             }
-            if (options?.touch !== false) this.idleRelease.touch(location.thread);
-            return { kind: "external", thread: location.thread, historyFresh: false };
+            if (options?.touch !== false) this.idleRelease.touch(thread);
+            return { kind: "external", thread, historyFresh: false };
           }
         }
         return this.#restore(location.record, undefined, options);
@@ -1560,10 +1569,6 @@ export class ExternalThreadRuntime {
       fallbackPreview: this.#detachedPreviews.get(aligned.record.hostThreadId),
     });
     if (cacheHistory) {
-      if (this.#coldHistoryCache.size >= 32) {
-        const oldest = this.#coldHistoryCache.keys().next().value;
-        if (oldest !== undefined) this.#coldHistoryCache.delete(oldest);
-      }
       this.#coldHistoryCache.set(aligned.record.hostThreadId, {
         revision: aligned.record.revision,
         turns: historical,
@@ -2322,6 +2327,7 @@ export class ExternalThreadRuntime {
       );
       const previousNativeSessionRef = thread.record.nativeSessionRef;
       thread.session = session;
+      thread.openDirectories = additionalDirectoriesForRoots(opened.record.cwd, runtimeRoots);
       thread.record = aligned.record;
       thread.cwd = aligned.record.cwd;
       thread.turns = turns;
@@ -2943,13 +2949,7 @@ export class ExternalThreadRuntime {
   async #restore(
     record: StoredThreadRecordV1,
     preparedSession?: HarnessSession,
-    options?: {
-      preserveUpdatedAt?: boolean;
-      skipInitialSnapshot?: boolean;
-      cwd?: string;
-      recreateEmptySessionOnNotFound?: boolean;
-      runtimeWorkspaceRoots?: readonly string[];
-    },
+    options?: ExternalThreadRestoreOptions,
   ): Promise<Extract<ExternalThreadResolution, { kind: "external" }>> {
     const harnessId = record.harnessId as ExternalHarnessId;
     const adapter = this.#adapters.get(harnessId);
@@ -3099,13 +3099,13 @@ export class ExternalThreadRuntime {
         const finalRecord = projected.record;
         const { transportModelId, preserveStoredModelOnFallback } = projected;
         const sessionId = await this.#repository.sessionTreeId(finalRecord);
-        const cachedCold = this.#coldHistoryCache.get(finalRecord.hostThreadId);
+        const cachedCold = this.#coldHistoryCache.take(finalRecord.hostThreadId);
         const reuseCached = cachedCold && cachedCold.revision === finalRecord.revision;
-        this.#coldHistoryCache.delete(finalRecord.hostThreadId);
         const turns = reuseCached ? [...cachedCold.turns] : [];
         const historicalPlans = reuseCached ? new Map(cachedCold.historicalPlans) : new Map();
         const historyHydrated = Boolean(reuseCached) || createdNewSession;
         const thread = this.register({
+          openDirectories: additionalDirectoriesForRoots(record.cwd, runtimeRoots),
           record: finalRecord,
           session,
           sessionId,
@@ -3160,6 +3160,7 @@ export class ExternalThreadRuntime {
       const sessionId = await this.#repository.sessionTreeId(aligned.record);
       const turns = this.#mergeFailedTurns(aligned.record, aligned.turns);
       const thread = this.register({
+        openDirectories: additionalDirectoriesForRoots(record.cwd, runtimeRoots),
         record: aligned.record,
         session,
         sessionId,

@@ -81,14 +81,19 @@ async function probeHostClientChannel(
 async function waitForServiceChannel(
   directory: string,
   timing: HostServiceReadyTiming,
-): Promise<boolean> {
+): Promise<void> {
+  // The shell can copy this message into issue reports. Keep all reasons static.
+  const failure = "Independent CH Host did not publish a ready authenticated endpoint";
   const deadline = Date.now() + timing.busyWaitMs;
   for (;;) {
     const ready = await discoverHostClientChannel(directory);
-    if (ready?.owner !== "service") return false;
+    if (!ready) throw new Error(`${failure} (no usable Host descriptor found)`);
+    if (ready.owner !== "service") throw new Error(`${failure} (non-service Host descriptor)`);
     const probe = await probeHostClientChannel(ready, timing.probeMs);
-    if (probe !== "busy") return probe === "online";
-    if (Date.now() >= deadline) return false;
+    if (probe === "online") return;
+    if (probe === "offline") throw new Error(`${failure} (event channel probe failed)`);
+    if (Date.now() >= deadline)
+      throw new Error(`${failure} (timed out waiting for the event channel)`);
   }
 }
 
@@ -107,8 +112,7 @@ export async function ensureHostService(
     );
   // The Launcher only confirms a live service owner; a saturated Host may answer late.
   await runHostService(options, "ensure");
-  if (!(await waitForServiceChannel(directory, timing)))
-    throw new Error("Independent CH Host did not publish a ready authenticated endpoint");
+  await waitForServiceChannel(directory, timing);
 }
 
 /** Refresh the SSH connection's independent owner without starting an unused service. */

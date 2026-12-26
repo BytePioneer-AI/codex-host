@@ -1,5 +1,6 @@
 import { consumesNextArgument } from "./delegation-cli-options.js";
 import { roleFormatReferenceHelp } from "./role-cli.js";
+import { sidebarBrowserCliHelp } from "./sidebar-browser-cli.js";
 
 const MESSAGE_VIEW_HELP = `The messages view returns Turns newest first, with user messages before each Turn's final Agent reply. Intermediate commentary is omitted; terminal Turns without a final marker use their last nonempty Agent message. Running Turns contain only user input. Each Turn includes turnNumber and status, even without messages.
 --from and --to are inclusive absolute Turn numbers, starting at 1, and require --view messages. Neither: latest 10 Turns. Only --from n: n through latest. Only --to m: the latest 10 Turns ending at m. Bounds are intersected with existing Turns (to is clamped before choosing the default from); an empty range returns from=null and to=null. from>to, non-integers and values below 1 are invalid. At most 50 Turns may be returned; larger effective ranges are rejected. Text per Turn is not truncated.
@@ -8,17 +9,29 @@ Text messages output starts with totalTurns/from/to, then Thread metadata and --
 
 const COMMAND_HELP = {
   "group list": `usage: codexhost group list [--thread <threadId>] [--format text|json|compact]
-List Group Rooms without message bodies. With --thread, list only rooms where that Thread is a non-removed member and include its member metadata. Managed member sessions see only their own rooms.`,
+List Group Rooms without message bodies. With --thread, list only rooms where that Thread is a non-removed member and include its member metadata. Managed member sessions see only rooms they belong to or created.`,
+  "group create": `usage: codexhost group create [--name <title>] [--cwd <path>] (--member <spec> | --member-json <json> | --thread <threadId>)... [--description <text>] [--memory <text> | --memory-file <path|->] [--leader <@handle|index>] [--unmentioned-policy none|last_speaker|all] [--allow-agent-mentions true|false] [--max-agent-hops <0..200>] [--memory-max-bytes <bytes>] [--format text|json|compact]
+Create a new Group Room and return its roomId and member roster (memberId, @handle, displayName, threadId, harnessId).
+--member accepts [@handle=]role:<slug>[:<model>[:<thinking>]], [@handle=]harness:<id>[:<model>[:<thinking>]], [@handle=]existing:<threadId>, [@handle=]codex://threads/<id>, or [@handle=]<role-or-harness>[:<model>[:<thinking>]] (auto-resolving matching Roles before plain Harnesses; omit model as <id>::<thinking> to keep the default model). Repeat --member, --member-json (full member object JSON), or --thread (existing Thread shortcut).
+--cwd sets the room's default workspace (relative paths resolve against the caller's cwd); omit to allocate an isolated projectless workspace. --name (alias --title) defaults to "Group Chat". --description and --memory/--memory-file seed the room's initial shared memory document. Requires dispatch scope (or a managed session).`,
+  "group delete": `usage: codexhost group delete <roomId> [--archive-threads [true|false]] [--format text|json|compact]
+Dissolve and delete a Group Room's metadata and message log. By default, member Threads remain untouched.
+With --archive-threads, archive eligible local member Threads created by this room (never archiving pre-existing attached Threads, remote Peer Threads, Threads still bound to another room, or currently busy Threads) and discard never-started draft Threads. Requires dispatch scope or a managed session.`,
   "group read": `usage: codexhost group read <roomId> [--from <seq>] [--to <seq>] [--limit <n>] [--format text|json|compact]
 Read public messages in ascending sequence order. Ranges are inclusive. With no range or limit, reads the latest 50 messages.`,
   "group post": `usage: codexhost group post <roomId> [--to @handle]... [--notice] (--message <text> | --message-file <path|->) [--format text|json|compact]
+During a 1:1 Turn only the target room's active leader may post while relay is unpaused. Only explicit posts become public. Agent mentions and relay limits still apply. JSON includes message.seq and awakenedMemberIds (including queued wakes).
 Post a public message as the calling member Thread, or as a human from the local CLI. With --notice (non-agent callers only; cannot be combined with --to; max 2000 chars), append a system notice without waking members or changing humanEpoch/relayPaused. Use --message-file - for stdin.`,
+  "group member add": `usage: codexhost group member add <roomId> (--member <spec> | --member-json <json> | --thread <threadId>) [--handle <@handle>] [--name <displayName>] [--note <text>] [--cwd <path>] [--model <id>] [--thinking <option-id>] [--permission-mode <id>] [--worktree true|false] [--include-recent-history [true|false]] [--format text|json|compact]
+Add a new Role, Harness, or existing Thread member to a Group Room. --member uses the same syntax as group create. Requires dispatch scope or a managed session.`,
+  "group member remove": `usage: codexhost group member remove <roomId> --member <@handle|@name|memberId> [--format text|json|compact]
+Remove a member seat from a Group Room and cancel its pending room wakes. --member accepts @handle, @name (display name, case-insensitive; handles win when both match), or memberId. Pre-existing Threads and started Threads remain intact; a never-started draft Thread created solely for this room is discarded. Requires dispatch scope or a managed session.`,
   "group member rebind": `usage: codexhost group member rebind <roomId> --member <@handle|memberId> --thread <threadId> [--redeliver-from <seq>] [--note <text>] [--format text|json|compact]
-Bind an existing non-removed member seat to another native Thread while preserving memberId, handle, displayName, Role, and joinedAtSeq. Requires dispatch scope (forbidden for managed member sessions). With --redeliver-from <seq>, replay public messages from <seq> and enqueue one wake for the new Thread; the previous Thread is not deleted or archived.`,
+Bind an existing non-removed member seat to another native Thread while preserving memberId, handle, displayName, Role, and joinedAtSeq. Requires dispatch scope or a managed session. With --redeliver-from <seq>, replay public messages from <seq> and enqueue one wake for the new Thread; the previous Thread is not deleted or archived.`,
   "group member reset": `usage: codexhost group member reset <roomId> --member <@handle|@name|memberId> [--format text|json|compact]
-Replace a member's session with a new empty Thread that keeps the seat (memberId, handle, displayName, Role), the Harness, Model, reasoning effort, Permission Mode and the unread cursor and shared room memory. Local seats without an explicit cwd/worktree use the room's current defaultCwd; seats created with an explicit cwd or worktree and legacy linked worktrees of the room repository keep their checkout, and remote seats keep their remote workspace and cwd. No handoff summary is written; group rules and shared memory are injected again on the next wake. --member accepts @handle, @name (the display name shown in <roster>, case-insensitive; handles win when both match), or memberId. Returns THREAD_BUSY while the member is running a Turn. Requires dispatch scope, or, in a Leader Mode room, the current active leader may reset an idle non-leader member session of the same room. A managed member session cannot reset its own session, cannot call this without being that leader, and a read-scope client stays forbidden. The previous Thread is not deleted or archived.`,
+Replace a member's session with a new empty Thread that keeps the seat (memberId, handle, displayName, Role), the Harness, Model, reasoning effort, Permission Mode and the unread cursor and shared room memory. Local seats without an explicit cwd/worktree use the room's current defaultCwd; seats created with an explicit cwd or worktree and legacy linked worktrees of the room repository keep their checkout, and remote seats keep their remote workspace and cwd. No handoff summary is written; group rules and shared memory are injected again on the next wake. --member accepts @handle, @name (the display name shown in <roster>, case-insensitive; handles win when both match), or memberId. Returns THREAD_BUSY while the member is running a Turn. Requires dispatch scope or a managed session; read-scope external clients remain forbidden. The previous Thread is not deleted or archived.`,
   "group reset": `usage: codexhost group reset <roomId> [--format text|json|compact]
-Reset the session of every non-removed member in the room, one at a time, as group member reset does. Members running a Turn are skipped; other failures are reported per member. Requires dispatch scope (forbidden for managed member sessions).`,
+Reset the session of every non-removed member in the room, one at a time, as group member reset does. Members running a Turn are skipped; other failures are reported per member. Requires dispatch scope or a managed session.`,
   "group memory read": `usage: codexhost group memory read <roomId> [--format text|json|compact]
 Read the shared room memory document (Markdown/plain text, per-room UTF-8 byte limit: default 4096 bytes / 4 KiB, configurable 1024–262144 bytes / 1–256 KiB) and its current memoryVersion. Readable by room members, local CLI, and read-scope external clients.`,
   "group memory update": `usage: codexhost group memory update <roomId> (--content <text> | --content-file <path|-> | --clear) [--expected-version <n>] [--format text|json|compact]
@@ -27,6 +40,26 @@ Replace or clear the shared room memory document (per-room UTF-8 byte limit: def
 List local Agent Role files directly from <codexhost-data-dir>/roles/ (honoring CODEXHOST_DATA_DIR, no running Host required). Reports the roles directory path, valid Roles (slug, name, harnessId, model, filePath), and any malformed or invalid-slug .md files with error details.`,
   "role check": `usage: codexhost role check [<slug-or-file>] [--format text|json|compact]
 Validate all Role .md files in <codexhost-data-dir>/roles/, or one specific Role by <slug> or .md file path. Exits 0 when every checked Role is valid, or 1 if the target is missing or any validation fails.`,
+  "schedule list": `usage: codexhost schedule list [--target-thread <id> | --room <roomId>] [--status <status>] [--format text|json|compact]
+List scheduled tasks on this Host, optionally filtered by target Thread, Group Room, or status (active|paused|completed|auto_paused).`,
+  "schedule get": `usage: codexhost schedule get <scheduleId> [--format text|json|compact]
+Read one scheduled task definition and status by UUID.`,
+  "schedule runs": `usage: codexhost schedule runs <scheduleId> [--limit <n>] [--format text|json|compact]
+Read recent run history records for a scheduled task (newest first, up to 500).`,
+  "schedule create": `usage: codexhost schedule create --name <text> (--prompt <text> | --prompt-file <path|->) (--at <ISO> | --in <duration> | --every <duration> | --daily <HH:MM> | --weekly <days@HH:MM> | --cron "<5-field>") [--tz <IANA>] [--target current|thread|new|group] [--thread <id>] [--room <id> [--to @handle]... [--to @all]] [--session-mode reuse|per-run] [--harness <id>] [--role <slug>] [--model <id>] [--thinking <id>] [--permission-mode <id>] [--cwd <path>] [--worktree <branch>] [--title-prefix <text>] [--show-in-sidebar true|false] [--busy queue|skip] [--max-runs <n>] [--silent-no-reply true|false] [--replace] [--format text|json|compact]
+Create a durable scheduled task. Inside a managed Thread session that is not in any active Group Room, omitting --target defaults to --target current; active Group Room members must specify --target explicitly. Minimum recurring interval is 5 minutes; --in accepts durations >= 1 minute for one-time delayed reminders. Pass --replace to idempotently update an existing schedule with the same name and target.`,
+  "schedule update": `usage: codexhost schedule update <scheduleId> [--name <text>] [--prompt <text> | --prompt-file <path|->] [--at <ISO> | --in <duration> | --every <duration> | --daily <HH:MM> | --weekly <days@HH:MM> | --cron "<5-field>"] [--tz <IANA>] [--busy queue|skip] [--max-runs <n|none>] [--silent-no-reply true|false] [--enabled true|false] [--format text|json|compact]
+Update fields of an existing scheduled task.`,
+  "schedule pause": `usage: codexhost schedule pause <scheduleId> [--format text|json|compact]
+Pause an active scheduled task.`,
+  "schedule resume": `usage: codexhost schedule resume <scheduleId> [--format text|json|compact]
+Resume a paused or auto-paused scheduled task.`,
+  "schedule delete": `usage: codexhost schedule delete <scheduleId> [--format text|json|compact]
+Delete a scheduled task and its run history.`,
+  "schedule run": `usage: codexhost schedule run <scheduleId> [--format text|json|compact]
+Trigger one immediate manual run of a scheduled task.`,
+  "schedule reset-binding": `usage: codexhost schedule reset-binding <scheduleId> [--format text|json|compact]
+Clear the reused Thread binding of a --target new schedule so the next run creates a fresh Thread.`,
 
   "host list": `codexhost host list [--format json|compact|text]
 List paired remote Peer Hosts (remote-peer:<id>) with online status, delegation support, and known workspace paths. Peer tokens and raw URLs are never exposed.`,
@@ -40,7 +73,7 @@ Read a file explicitly linked in the latest final report, inside the Thread work
 Register a named external client for HTTP/MCP or a separate CLI identity. Normal same-user CLI calls authenticate automatically and do not need registration. Prints the client token once; it is not stored in a readable form and cannot be shown again.
 The client sets CODEXHOST_CLIENT_TOKEN (or CODEXHOST_CLIENT_TOKEN_FILE) and then uses the same delegate, thread and harness commands, or the MCP endpoint, against the external client listener (127.0.0.1:4398 unless CODEXHOST_EXTERNAL_CLIENT_PORT says otherwise).
 Names use lowercase letters, digits and hyphens; local-cli is reserved.
---scope read allows host info, project list, harness list, inspect and account list, thread read, file, wait, list and watches, group list, read and memory read, and events only. dispatch (default) also allows delegate start, thread send, answer, export, cancel, rename and watch, harness recycle, and group post, reset, member rebind, member reset and memory update; a read client gets FORBIDDEN for those.`,
+--scope read allows host info, project list, harness list, inspect and account list, thread read, file, wait, list and watches, group list, read and memory read, and events only. dispatch (default) also allows delegate start, thread send, answer, export, cancel, rename and watch, harness recycle, and group create, delete, post, reset, member add, member remove, member rebind, member reset and memory update; a read client gets FORBIDDEN for those.`,
   "client set": `codexhost client set <name> --scope read|dispatch
 Change a client's scope. Takes effect on its next request; the token stays the same.`,
   events: `codexhost events [--after <id>] [--limit <n>] [--follow true|false]
@@ -158,7 +191,7 @@ Compact output keeps task links, Harness, status, title, workspace, parent, mode
 export type DelegationCliCommand = keyof typeof COMMAND_HELP;
 
 const COMMON_HELP = `Thread references accept a bare ID or codex://threads/<id>.
-Options accept --name <value> or --name=<value>. --task, --task-name, --message, --content, --note, and --title take the next argument verbatim, even when it is empty or starts with --.
+Options accept --name <value> or --name=<value>. --task, --task-name, --message, --content, --note, --name, --title, --description, and --memory take the next argument verbatim, even when it is empty or starts with --.
 --format json is the compatible full JSON output (default); --format compact returns concise JSON using task links instead of internal IDs.
 --format text returns readable key/value lines with unescaped Thread bodies and at least the compact fields. It is not supported by client or events commands; unsupported commands return an explicit error. Errors remain JSON on stderr in every format.
 Success is written to stdout; errors {"error":{"code":"...","message":"...","details":{...}}} go to stderr with exit code 1. Exit code 0 means the command succeeded, not that the delegated task succeeded.
@@ -166,7 +199,7 @@ read/wait are non-consuming. Native Codex callers need local Runtime access; RUN
 Native Codex shell commands also need the Host-provided CODEXHOST_* environment variables. If shell_environment_policy filters them, prefer inherit = "all" with ignore_default_excludes = true and a narrow include_only containing "CODEXHOST_RUNTIME_ENDPOINT" and "CODEXHOST_RUNTIME_TOKEN" plus the variables required by the platform and invoked tools. Avoid unconstrained inherit = "all", which forwards unrelated ambient variables.`;
 
 const COMMAND_TAIL = `Thread references accept a bare ID or codex://threads/<id>.
-Options accept --name <value> or --name=<value>. --task, --task-name, --message, --content, --note, and --title take the next argument verbatim, even when it is empty or starts with --.
+Options accept --name <value> or --name=<value>. --task, --task-name, --message, --content, --note, --name, --title, --description, and --memory take the next argument verbatim, even when it is empty or starts with --.
 Output formats, errors and environment requirements: codexhost delegate --help.`;
 
 export const DELEGATION_HELP = `usage:
@@ -193,13 +226,20 @@ export const DELEGATION_HELP = `usage:
   codexhost thread watches
   codexhost thread list
   codexhost group list [--thread <threadId>]
+  codexhost group create [--name <title>] [--cwd <path>] (--member <spec> | --member-json <json> | --thread <threadId>)...
+  codexhost group delete <roomId> [--archive-threads]
   codexhost group read <roomId>
   codexhost group post <roomId> [--notice] (--message <text> | --message-file <path|->)
+  codexhost group member add <roomId> (--member <spec> | --member-json <json> | --thread <threadId>)
+  codexhost group member remove <roomId> --member <@handle|@name|memberId>
   codexhost group member rebind <roomId> --member <@handle|memberId> --thread <threadId>
   codexhost group member reset <roomId> --member <@handle|memberId>
   codexhost group reset <roomId>
   codexhost group memory read <roomId>
   codexhost group memory update <roomId> (--content <text> | --content-file <path|-> | --clear) [--expected-version <n>]
+  codexhost schedule list|get|runs|create|update|pause|resume|delete|run|reset-binding ...
+  codexhost browser tabs|open|snapshot|run|dialog|console|network|screenshot|run-code|close|status ...
+  codexhost ui decide|render ...
   codexhost role list [--format text|json|compact]
   codexhost role check [<slug-or-file>] [--format text|json|compact]
   codexhost client add|list|set|remove
@@ -223,6 +263,7 @@ export function delegationCliHelp(arguments_: readonly string[]): string | undef
   const [group, command, subcommand, ...afterSubcommand] = arguments_;
   const rest = subcommand === undefined ? [] : [subcommand, ...afterSubcommand];
   if (!group || group === "--help" || group === "-h") return DELEGATION_HELP;
+  if (group === "browser") return sidebarBrowserCliHelp(command, rest);
   if (group === "events" && hasHelpOption([command ?? "", ...rest]))
     return `${COMMAND_HELP.events}\n\n${COMMAND_TAIL}\n`;
   if (!command || command === "--help" || command === "-h" || command === "help") {
@@ -236,6 +277,7 @@ export function delegationCliHelp(arguments_: readonly string[]): string | undef
       group === "harness" ||
       group === "thread" ||
       group === "group" ||
+      group === "schedule" ||
       group === "client"
     ) {
       const usages = Object.entries(COMMAND_HELP)

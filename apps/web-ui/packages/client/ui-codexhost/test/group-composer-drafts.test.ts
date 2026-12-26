@@ -1,9 +1,12 @@
 // @vitest-environment jsdom
-import { readFileSync } from "node:fs";
-import { runInNewContext } from "node:vm";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  installMainWorldBridge,
+  type MainWorldWindow,
+  type PreloadBridgeTransport,
+} from "../../../../../desktop-shell/src/preload/main-world-bridge.ts";
 import type {
   GroupAttachment,
   GroupMessage,
@@ -28,7 +31,7 @@ import {
 } from "../src/client/groups/GroupComposer.tsx";
 import { setGroupRpcTransport } from "../src/client/groups/api.ts";
 import { GroupStore } from "../src/client/groups/store.ts";
-import { en as groupsEn } from "../src/client/groups/locales.ts";
+import groupsEn from "../src/client/groups/locales/en.json";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -139,16 +142,61 @@ describe("GroupComposerDraftStore", () => {
   });
 
   it("keeps the shell awake until every conversation and group draft source clears", () => {
-    const script = readFileSync(
-      `${import.meta.dirname}/../../../../../desktop-shell/src-tauri/src/init_script.js`,
-      "utf8",
-    );
     const updates: boolean[] = [];
-    const report = runInNewContext(`${script}\ncreateMemoryDraftReporter(invoke)`, {
-      invoke: async (command: string, { active }: { active: boolean }) => {
-        if (command === "window_set_memory_draft") updates.push(active);
+    const transport: PreloadBridgeTransport = {
+      invoke: async (command: string, args?: Record<string, unknown>) => {
+        if (command === "window_set_memory_draft") updates.push(Boolean(args?.active));
+        return undefined;
+      },
+      subscribe: () => () => {},
+      getFolderPath: () => "",
+    };
+    const shellDocument = Object.assign(new EventTarget(), {
+      readyState: "complete",
+      documentElement: null,
+      getElementById: () => null,
+    });
+    const shellWindow = Object.assign(new EventTarget(), {
+      location: new URL("http://127.0.0.1:4400/"),
+      navigator: {},
+      setTimeout: globalThis.setTimeout.bind(globalThis),
+      clearTimeout: globalThis.clearTimeout.bind(globalThis),
+      CustomEvent,
+      ErrorEvent,
+      Element,
+      File,
+      MutationObserver: class {
+        observe() {}
+        disconnect() {}
       },
     });
+    Object.assign(shellWindow, { top: shellWindow });
+    installMainWorldBridge(
+      shellWindow as unknown as MainWorldWindow,
+      shellDocument as unknown as Document,
+      transport,
+      {
+        appOrigin: "codexhost-app://localhost",
+        onboarding: "/onboarding.html",
+        loading: "/loading.html",
+        isWindows: false,
+        isMacos: false,
+        supportsNativeDownloads: true,
+        supportsSidebarBrowser: false,
+        sidebarBrowserVersion: 1,
+        zoomLadder: [100],
+        initialZoomPercent: 100,
+        bootId: "",
+        homeOrigin: "http://127.0.0.1:4400",
+        homeOriginNonce: "test-nonce",
+      },
+    );
+    const report = (
+      shellWindow as unknown as {
+        __codexhostSetDraftInMemory: (source: unknown, active: boolean) => void;
+      }
+    ).__codexhostSetDraftInMemory;
+    expect(report).toBeTypeOf("function");
     vi.stubGlobal("__codexhostSetDraftInMemory", report);
     const store = new GroupComposerDraftStore({
       persist: false,

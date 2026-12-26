@@ -31,7 +31,7 @@ Each concern in `apps/web-ui` has exactly one owner. Build with it instead of ad
 | --- | --- |
 | Controls, overlays, forms | `@deepseek-ai/dsh-client-ui-primitives` ([catalog](#8-live-catalog--reference-files)) |
 | Styling | CSS Modules + `--dsw-*` tokens ([§4](#4-visual-scale)) |
-| Icons | `lucide-react` at `strokeWidth={1.7}` for new UI icons; the `ui-primitives` product icon set (`Icon*`) where a product glyph already exists or Lucide has none; `FileTypeIcon` for file types; `simple-icons` through `ui-primitives` for brand logos |
+| Icons | Hugeicons Free (`@hugeicons/react` + `@hugeicons/core-free-icons`, MIT) via `UiIcon` from `ui-primitives` at default `strokeWidth={1.65}` for UI icons; the `ui-primitives` product icon set (`Icon*`) where a product glyph already exists; `FileTypeIcon` for file types; `simple-icons` through `ui-primitives` for brand logos |
 | Animation | CSS transitions and keyframes timed with motion tokens; Web Animations API (`element.animate`) for gesture-driven, interruptible motion |
 | Virtualized lists | `@tanstack/react-virtual` |
 | Drag and drop | `@dnd-kit/core` + `@dnd-kit/sortable` |
@@ -54,7 +54,7 @@ Pick the token for the role; do not invent a value. Tokens live in [`base.css`](
 | Elevation | none for work-surface sheets · `--dsw-hairline-width` (`1px` at `< 2dppx` with softened opacity, `0.5px` at `>= 2dppx`) · `--dsw-elevation-stroke` hairline · `--dsw-control-shadow` (`-active`) resting controls · `--dsw-elevation-soft` composer and input trays · `--dsw-elevation-panel` docked cards, hover cards, approval cards · `--dsw-elevation-prominent` menus, popovers, modals, lightboxes (multi-layer contact + mid + ambient shadows on Light surfaces; translucent frosted menus paired with `backdrop-filter`). |
 | Motion | `--dsw-duration-instant` (90ms) press and color · `-fast` (140ms) hover, small reveals · `-normal` (200ms) menus, popovers, disclosures · `-slow` (280ms) drawers, modals, view changes. `--dsw-ease-out` for entering and by default, `--dsw-ease-in` for leaving, `--dsw-ease-snappy` for direct manipulation, `--dsw-ease-spring` sparingly. Scale with `--dsw-press-scale*`, `--dsw-enter-scale`, `--dsw-enter-offset`. |
 
-Motion rules: animate `transform` and `opacity` only, except disclosures; keep `backdrop-filter` off surfaces that move with a gesture; every keyframe or WAAPI animation honors `prefers-reduced-motion` (the base tokens already collapse scale and offset).
+Motion rules: animate `transform` and `opacity` only, except disclosures; keep `backdrop-filter` off surfaces that move with a gesture; every keyframe or WAAPI animation honors `prefers-reduced-motion` (the base tokens already collapse scale and offset). Reuse `StateDot` for generic circular loading indicators, wrap animated SVGs in an HTML `<span>` instead of animating `<svg>` directly, and gate infinite CSS animations with `--dsh-anim-play-state` so unfocused or hidden windows pause cleanly (restrict `background-position` text sweeps to active running rows only).
 
 ## 5. Engineering Floor
 

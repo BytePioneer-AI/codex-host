@@ -1,3 +1,4 @@
+import { homedir } from "node:os";
 import { afterEach, expect, it, vi } from "vitest";
 import type { JsonObject } from "@codexhost/protocol-core";
 import { harnessCommandMentionPath } from "@codexhost/shared-contracts";
@@ -9,6 +10,7 @@ import { createFixture, stopFixture } from "./app-server-host-fixture.js";
 
 const workspaceSkill = {
   name: "build",
+  scope: "repo",
   description: "Build it",
   path: "/workspace/.agents/skills/build/SKILL.md",
   enabled: true,
@@ -19,7 +21,7 @@ const skills: JsonObject = {
       cwd: "/workspace",
       skills: [
         workspaceSkill,
-        { ...workspaceSkill, path: "/home/user/.codex/skills/build/SKILL.md" },
+        { ...workspaceSkill, scope: "user", path: "/home/user/.codex/skills/build/SKILL.md" },
         { ...workspaceSkill, name: "bad/name" },
         { ...workspaceSkill, name: "build " },
         { ...workspaceSkill, name: "missing-path", path: null },
@@ -117,10 +119,10 @@ it("lists workspace Skills for a Codex draft with no Thread, without reading or 
   const requested = () =>
     calls.filter(({ method }) => !["initialize", "initialized"].includes(method));
   expect(requested()).toEqual([{ method: "skills/list", params: { cwds: ["/workspace"] } }]);
-  // Without a workspace there is nothing to scan; compact and review need a Thread.
+  // Home may itself be a repository. Only the user copy of build should survive.
   calls.length = 0;
-  expect(await sendDraft({})).toMatchObject({ result: { commands: [] } });
-  expect(requested()).toEqual([]);
+  expect(await sendDraft({})).toMatchObject({ result: { commands: [{ id: "skill:build" }] } });
+  expect(requested()).toEqual([{ method: "skills/list", params: { cwds: [homedir()] } }]);
   failures.set("skills/list", "Skills service failed");
   expect(await sendDraft({ cwd: "/workspace" })).toMatchObject({
     result: { commands: [], warnings: ["Codex Skills unavailable: Skills service failed"] },

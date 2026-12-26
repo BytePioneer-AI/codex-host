@@ -16,6 +16,7 @@ import {
   GROUP_TURN_NOTIFICATIONS_CAPABILITY,
   HARNESS_ACCOUNTS_CHANGED_CAPABILITY,
   LIVE_DELTA_CAPABILITY,
+  COMPOSER_SUGGESTION_CAPABILITY,
   REASONING_TRANSCRIPT_COMMAND,
   RELATED_THREADS_CHANGED_CAPABILITY,
   WATCH_SETS_CHANGED_CAPABILITY,
@@ -38,6 +39,7 @@ import { routeDelegationRequest } from "../src/delegation-control-server.js";
 import { DelegationControlRegistry } from "../src/delegation-control-registry.js";
 import { ClientCommandReceipts } from "../src/client-command-receipts.js";
 import { startClientChannelServer } from "../src/client-channel-server.js";
+import { formatHostSkillsPrompt } from "../src/host-skills-prompt.js";
 import { compactClientSnapshot } from "../src/client-snapshot-compaction.js";
 import type { ExternalHistoryPage } from "../src/external-thread-history.js";
 import { PINNED_THREAD_SECTION_ID } from "../src/external-thread-pins.js";
@@ -2160,6 +2162,89 @@ describe("bounded invalidation recovery", () => {
     }
   });
 
+  it("gates composerSuggestionV1 composer-suggestion delivery on GET /v1/events", async () => {
+    const hub = new ClientChannelEvents(16);
+    const directory = mkdtempSync(path.join(tmpdir(), "codexhost-composer-suggestion-"));
+    const server = await startClientChannelServer({
+      directory,
+      environment: {},
+      target: {
+        clientEvents: hub,
+        handleClientRequest: async () => ({ result: {} }),
+        clientSnapshot: async () => {
+          throw new Error("unused");
+        },
+        respondClient: async () => ({ resolved: true }),
+      },
+    });
+    const legacyController = new AbortController();
+    const optInController = new AbortController();
+    try {
+      const base = `http://127.0.0.1:${server.descriptor.port}/v1/events`;
+      const readFirstLines = (
+        url: string,
+        count: number,
+        signal: AbortSignal,
+      ): { events: Promise<ClientChannelEvent[]>; ready: Promise<void> } => {
+        const ready = Promise.withResolvers<void>();
+        const events = (async () => {
+          const res = await fetch(url, {
+            headers: { authorization: `Bearer ${server.descriptor.token}` },
+            signal,
+          });
+          const reader = res.body!.getReader();
+          const decoder = new TextDecoder();
+          let buffer = "";
+          const received: ClientChannelEvent[] = [];
+          while (received.length < count) {
+            const chunk = await reader.read();
+            if (chunk.done) break;
+            buffer += decoder.decode(chunk.value, { stream: true });
+            let nl: number;
+            while ((nl = buffer.indexOf("\n")) !== -1) {
+              const line = buffer.slice(0, nl).trim();
+              buffer = buffer.slice(nl + 1);
+              if (line) received.push(clientChannelEventSchema.parse(JSON.parse(line)));
+            }
+            if (received.length > 0) ready.resolve();
+          }
+          return received;
+        })();
+        void events.catch((error: unknown) => ready.reject(error));
+        return { events, ready: ready.promise };
+      };
+      const legacy = readFirstLines(base, 2, legacyController.signal);
+      const optIn = readFirstLines(
+        `${base}?${COMPOSER_SUGGESTION_CAPABILITY}=1`,
+        3,
+        optInController.signal,
+      );
+      await Promise.all([legacy.ready, optIn.ready]);
+      hub.composerSuggestion({ threadId: "t1", sourceTurnId: "turn-1", text: "Next step" });
+      hub.changed("t1", "turn/completed");
+
+      const [legacyEvents, optInEvents] = await Promise.all([legacy.events, optIn.events]);
+      expect(legacyEvents.map((e) => e.type)).toEqual(["hello", "changed"]);
+      expect(optInEvents.map((e) => e.type)).toEqual(["hello", "composer-suggestion", "changed"]);
+      expect(optInEvents[1]).toMatchObject({
+        type: "composer-suggestion",
+        cursor: { epoch: hub.cursor.epoch, sequence: 0 },
+        threadId: "t1",
+        sourceTurnId: "turn-1",
+        text: "Next step",
+      });
+      expect(optInEvents[1]?.cursor.sequence).toBe(0);
+      expect(optInEvents[2]?.cursor.sequence).toBe(1);
+      expect(hub.cursor.sequence).toBe(1);
+    } finally {
+      legacyController.abort();
+      optInController.abort();
+      hub.clear();
+      await server.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it("allows thread/inject_items over real HostClientChannel for external Threads and rejects invalid params", async () => {
     const { a, fixture } = await setup({}, "service");
     const threadId = await startPiThread(fixture);
@@ -2186,8 +2271,13 @@ describe("bounded invalidation recovery", () => {
     const snapshot = await session.readSnapshot();
     expect(snapshot.ok).toBe(true);
     if (snapshot.ok) {
+      const skillsHint = formatHostSkillsPrompt({
+        uiCards: true,
+        sidebarBrowser: true,
+        dataDirectory: fixture.mappingStoreDirectory,
+      });
       expect(snapshot.value.turns[0]?.input[0]?.text).toBe(
-        "<side_chat_context>note</side_chat_context>\n\nHello",
+        `<side_chat_context>note</side_chat_context>\n\n${skillsHint}\n\nHello`,
       );
     }
 

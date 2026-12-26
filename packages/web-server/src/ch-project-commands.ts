@@ -3,7 +3,7 @@ import { basename, isAbsolute, resolve } from "node:path";
 import type { ClientWorkspaceSnapshot } from "@codexhost/shared-contracts";
 import type { ChHostClient } from "./ch-host-client.ts";
 import { RpcError } from "./transport.ts";
-import { normalizeAsyncLocalRootPaths } from "./workspace-roots.ts";
+import { assertWorkspaceRootRevision, normalizeAsyncLocalRootPaths } from "./workspace-roots.ts";
 import { nativeProjectWorkspaceId, type ProjectCommands, type Workspaces } from "./workspaces.ts";
 
 /** Project mutations share the native catalog and never edit the Web workspace file. */
@@ -86,11 +86,20 @@ export function nativeProjectCommands(
       }),
     rename: (workspaceId, title) =>
       mutate(async () => {
-        await host.request("project/update", { projectId: projectId(workspaceId), name: title });
+        const trimmed = title.trim();
+        if (!trimmed)
+          throw new RpcError("workspace/invalid-name", "Workspace name cannot be empty.");
+        await host.request("project/update", { projectId: projectId(workspaceId), name: trimmed });
+        workspaces.removeNativeTitleOverride(workspaceId);
         await refreshCommitted();
         const workspace = workspaces.get(workspaceId);
         if (!workspace)
           throw new RpcError("workspace/not-found", "The Codex project is no longer available.");
+        if (workspace.title !== trimmed) {
+          return {
+            workspace: workspaces.setNativeTitleOverride(workspaceId, workspace.title, trimmed),
+          };
+        }
         return { workspace };
       }),
     update: (workspaceId, patch) =>
@@ -103,6 +112,7 @@ export function nativeProjectCommands(
           patch.rootPaths !== undefined
             ? (await normalizeAsyncLocalRootPaths(patch.rootPaths)).map((path) => ({ path }))
             : undefined;
+        assertWorkspaceRootRevision(patch.expectedRootPaths, workspaces.rootPathsOf(workspaceId));
         if (name !== undefined || roots !== undefined) {
           await host.request("project/update", {
             projectId: projectId(workspaceId),
@@ -127,6 +137,7 @@ export function nativeProjectCommands(
           );
         workspaces.removeFromDisplayOrder(workspaceId);
         workspaces.removePinnedWorkspaceOverride(workspaceId);
+        workspaces.removeNativeTitleOverride(workspaceId);
         workspaces.removeHarnessPreference(workspaceId);
         return { deleted: true };
       }),

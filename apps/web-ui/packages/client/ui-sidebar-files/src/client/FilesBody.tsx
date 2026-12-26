@@ -510,6 +510,7 @@ export function FilesBody({
     [remoteHost, directory, cwd, workspaceRootPaths],
   );
   const isMultiRoot = sessionRoots.length >= 2;
+  const sessionRootsKey = JSON.stringify(sessionRoots);
   const extraRootsKey = sessionRoots.slice(1).join("\0");
   const stored = useStore((store) => store.byTab[tab.id]);
   const state = stored?.root === root ? stored : undefined;

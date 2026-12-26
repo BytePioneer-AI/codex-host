@@ -66,9 +66,12 @@ export const BUILTIN_GROUP_AVATAR_IDS = [
   ...BUILTIN_GROUP_AVATAR_STUDIO_IDS,
 ] as const;
 
+export const GROUP_AVATAR_FILENAME_PATTERN = /^[a-zA-Z0-9_-]{1,64}\.(png|jpg|jpeg|webp)$/u;
+
 export type BuiltinGroupAvatarId = (typeof BUILTIN_GROUP_AVATAR_IDS)[number];
 export type BuiltinGroupAvatar = `builtin:${BuiltinGroupAvatarId}`;
-export type GroupRoomAvatar = "mosaic" | "stack" | BuiltinGroupAvatar;
+export type CustomGroupAvatar = `custom:${string}`;
+export type GroupRoomAvatar = "mosaic" | "stack" | BuiltinGroupAvatar | CustomGroupAvatar;
 
 const BUILTIN_GROUP_AVATAR_ID_SET: ReadonlySet<string> = new Set(BUILTIN_GROUP_AVATAR_IDS);
 
@@ -76,8 +79,17 @@ export function isBuiltinGroupAvatarId(value: string): value is BuiltinGroupAvat
   return BUILTIN_GROUP_AVATAR_ID_SET.has(value);
 }
 
+export function isCustomGroupAvatar(value: unknown): value is CustomGroupAvatar {
+  return (
+    typeof value === "string" &&
+    value.startsWith("custom:") &&
+    GROUP_AVATAR_FILENAME_PATTERN.test(value.slice("custom:".length))
+  );
+}
+
 export function isGroupRoomAvatar(value: unknown): value is GroupRoomAvatar {
   if (value === "mosaic" || value === "stack") return true;
+  if (isCustomGroupAvatar(value)) return true;
   return (
     typeof value === "string" &&
     value.startsWith("builtin:") &&
@@ -590,6 +602,8 @@ export interface ParsedGroupContextEntry {
   readonly from: string;
   readonly senderType?: "user" | "agent" | "system";
   readonly private?: boolean;
+  readonly scheduled?: boolean;
+  readonly scheduleName?: string;
   readonly content: string;
 }
 
@@ -662,11 +676,15 @@ export function parseGroupContextMessage(text: string): ParsedGroupContextMessag
           ? "user"
           : "agent";
     const isPrivate = readXmlAttribute(attrs, "private") === "true";
+    const isScheduled = readXmlAttribute(attrs, "scheduled") === "true";
+    const scheduleName = readXmlAttribute(attrs, "schedule_name");
     messages.push({
       ...(seq === undefined ? {} : { seq }),
       from,
       senderType,
       ...(isPrivate ? { private: true } : {}),
+      ...(isScheduled ? { scheduled: true } : {}),
+      ...(scheduleName !== undefined ? { scheduleName } : {}),
       content: unescapeGroupXml(rawContent),
     });
   }

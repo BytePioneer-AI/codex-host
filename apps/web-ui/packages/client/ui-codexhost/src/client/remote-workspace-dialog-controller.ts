@@ -1,4 +1,5 @@
 /** Lightweight store bridging `window` events and the lazy `RemoteWorkspaceDialog` overlay. */
+import { remotePeerWorkspaceId } from "@codexhost/shared-contracts/remote-peers";
 import type { DirectoryListing } from "@deepseek-ai/dsh-api-remotes/client";
 import type { IWorkspaces, WorkspaceId } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import type { CreateWorkspaceOpenOptions } from "./create-workspace-model.ts";
@@ -30,6 +31,7 @@ export interface RemoteWorkspaceDialogState {
 /** Lightweight store bridging `window` events and the `shell.overlay` dialog occupant. */
 export class RemoteWorkspaceDialogController {
   private state: RemoteWorkspaceDialogState = { open: false, mode: "create", openToken: 0 };
+  private returnFocusTo?: HTMLElement | undefined;
   private readonly listeners = new Set<() => void>();
 
   readonly subscribe = (listener: () => void): (() => void) => {
@@ -71,6 +73,12 @@ export class RemoteWorkspaceDialogController {
     if (!this.state.open) return;
     this.state = { open: false, mode: "create", openToken: this.state.openToken };
     this.emit();
+    const focus = this.returnFocusTo;
+    this.returnFocusTo = undefined;
+    if (focus)
+      requestAnimationFrame(() => {
+        if (focus.isConnected) focus.focus();
+      });
   }
 
   /** Subscribe to cross-package create and edit workspace window events. */
@@ -88,6 +96,7 @@ export class RemoteWorkspaceDialogController {
       const detail = (event as CustomEvent<OpenWorkspaceSettingsDetail | undefined>).detail;
       if (!detail?.workspaceId) return;
       event.preventDefault();
+      this.returnFocusTo = detail.returnFocusTo;
       this.openSettings({
         workspaceId: detail.workspaceId as WorkspaceId,
         ...(detail.title === undefined ? {} : { title: detail.title }),
@@ -113,4 +122,47 @@ export interface RemoteWorkspaceDialogFace {
   readonly listLocalDirectory?: (path?: string, signal?: AbortSignal) => Promise<DirectoryListing>;
   readonly createLocalDirectory?: (path: string, name: string) => Promise<string>;
   readonly startLocalSession?: (workspaceId: WorkspaceId) => void;
+  /** Open a no-project draft on a remote peer; its first send lets the peer allocate a directory. */
+  readonly startRemoteProjectlessSession?: (hostId: string) => Promise<void>;
+}
+
+/** Build the dialog's injected face from the client context. */
+export function createRemoteWorkspaceDialogFace<TSessionId>(
+  controller: RemoteWorkspaceDialogController,
+  deps: {
+    readonly workspaces: RemoteWorkspaceDialogFace["workspaces"];
+    readonly uiWorkspace: {
+      readonly listDirectory?: (path?: string, signal?: AbortSignal) => Promise<DirectoryListing>;
+      readonly createDirectory?: (path: string, name: string) => Promise<string>;
+      readonly startSession: (workspaceId: WorkspaceId) => void;
+      readonly openSession: (sessionId: TSessionId) => void;
+    };
+    readonly sessions: {
+      readonly create: (input: { workspaceId: WorkspaceId }) => Promise<TSessionId>;
+    };
+  },
+): RemoteWorkspaceDialogFace {
+  const { uiWorkspace, workspaces, sessions } = deps;
+  const listLocalDirectory =
+    typeof uiWorkspace.listDirectory === "function"
+      ? uiWorkspace.listDirectory.bind(uiWorkspace)
+      : undefined;
+  const createLocalDirectory =
+    typeof uiWorkspace.createDirectory === "function"
+      ? uiWorkspace.createDirectory.bind(uiWorkspace)
+      : undefined;
+  return {
+    controller,
+    workspaces,
+    ...(listLocalDirectory ? { listLocalDirectory } : {}),
+    ...(createLocalDirectory ? { createLocalDirectory } : {}),
+    startLocalSession: (workspaceId) => uiWorkspace.startSession(workspaceId),
+    startRemoteProjectlessSession: async (hostId) => {
+      // The host's ungrouped workspace may not be listed yet, so open the draft by its ID.
+      const sessionId = await sessions.create({
+        workspaceId: remotePeerWorkspaceId(hostId, null) as WorkspaceId,
+      });
+      uiWorkspace.openSession(sessionId);
+    },
+  };
 }

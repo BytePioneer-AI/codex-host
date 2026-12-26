@@ -3,18 +3,26 @@ import type { StoredSectionPlacementV1, StoredThreadSummaryV1 } from "@codexhost
 import {
   decodeExternalTransportSelection,
   decodeThreadInjectItemsRequest,
+  historicalPlanUpdate,
   jsonRpcRequestSchema,
   type JsonObject,
   type JsonValue,
+  type TodoPlan,
 } from "@codexhost/protocol-core";
 import {
   CLIENT_CHANNEL_METHODS,
+  COMPOSER_SUGGESTION_METHOD,
+  composerSuggestionParamsSchema,
   NATIVE_CODEX_GOAL_METHOD,
   THREAD_ARCHIVE_CONFIRM_METHOD,
   THREAD_TREE_DETACH_METHOD,
   VOICE_CONFIG_GET_METHOD,
   VOICE_CONFIG_SET_METHOD,
+  WORKTREE_CREATE_METHOD,
+  WORKTREE_INSPECT_METHOD,
   voiceConfigUpdateParamsSchema,
+  worktreeCreateParamsSchema,
+  worktreeInspectParamsSchema,
   threadArchiveConfirmParamsSchema,
   clientThreadSnapshotSchema,
   threadTitleInputSchema,
@@ -44,6 +52,8 @@ import {
   transcribeVoice,
   voiceStatus,
 } from "./voice-transcription.js";
+import { DelegationControlError } from "./delegation-types.js";
+import { createManagedWorktree, inspectWorktreeDirectory } from "./delegation-worktree.js";
 import { ItemDeltaOffsetTracker, type ClientChannelEvents } from "./client-channel-events.js";
 import { ClientChannelRequestError } from "./client-channel-error.js";
 import { ClientCommandReceipts } from "./client-command-receipts.js";
@@ -66,22 +76,32 @@ import {
   type NativeClientChannelDependencies,
 } from "./native-client-channel.js";
 import { classifyCreateRequestRoute } from "./route-observation.js";
-import { allocateProjectlessWorkspace } from "./projectless-workspace.js";
+import {
+  allocateProjectlessWorkspace,
+  projectlessWorkspaceAllocationError,
+} from "./projectless-workspace.js";
 import { officialCodexModelSelection } from "./official-codex-model-ref.js";
 import { nativeThreadSkillInput } from "./codex-runtime/native-thread-controls.js";
 import { isGroupMethod } from "./group-room-requests.js";
+import { isScheduleMethod } from "./schedule-requests.js";
+import { mergeDeveloperInstructionsWithHostSkills } from "./host-skills-prompt.js";
+import { shouldInjectSidebarBrowserPrompt } from "./sidebar-browser-prompt.js";
+import { isUiCardsMethod } from "./ui-cards-requests.js";
 
 const OFFICIAL_METHODS: Readonly<Record<string, "native" | "host">> = {
   "codexhost/thread/collaboration-mode/select": "native",
   "thread/read": "native",
   [NATIVE_CODEX_GOAL_METHOD]: "native",
   "thread/resume": "native",
+  "thread/realtime/start": "native",
+  "thread/realtime/stop": "native",
   "thread/fork": "native",
   "thread/inject_items": "native",
   "thread/revert": "native",
   "codexhost/thread/rewind": "native",
   "thread/turns/list": "native",
   "thread/items/list": "native",
+  "thread/timeline/list": "native",
   "thread/name/set": "native",
   "thread/metadata/update": "native",
   "thread/archive": "native",
@@ -113,6 +133,21 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/** The client channel invalidates on plan notifications but only carries their data in snapshots.
+ * Search visible Turns only, so inherited Side Chat steps and ephemeral commands stay private. */
+function clientTurnPlan(
+  threadId: string,
+  turns: readonly JsonObject[],
+  plans: ReadonlyMap<string, TodoPlan>,
+  persistent: boolean,
+  live?: JsonObject | null,
+) {
+  if (!live && !plans.size) return undefined;
+  const eligible = persistent ? turns : turns.slice(-1);
+  if (live && eligible.some((turn) => turn.id === live.turnId)) return live;
+  return historicalPlanUpdate(threadId, eligible, plans)?.params;
+}
+
 export async function prepareClientNativeThreadStart(
   params: JsonObject,
   environment: NodeJS.ProcessEnv,
@@ -127,10 +162,30 @@ export async function prepareClientNativeThreadStart(
     const choice = clientProjectlessWorkspaceSchema.safeParse(params.projectlessWorkspace);
     if (!choice.success || params.cwd !== undefined || params.ephemeral === true)
       return { error: { code: -32602, message: "Invalid projectless workspace choice" } };
-    nativeParams.cwd = (
-      await allocateProjectlessWorkspace(environment, choice.data.prompt ?? "")
-    ).cwd;
+    try {
+      nativeParams.cwd = (
+        await allocateProjectlessWorkspace(environment, choice.data.prompt ?? "")
+      ).cwd;
+    } catch (error) {
+      return { error: projectlessWorkspaceAllocationError(error) };
+    }
     delete nativeParams.projectlessWorkspace;
+  }
+  const allowUiCards = nativeParams.ephemeral !== true;
+  const allowSidebarBrowser = shouldInjectSidebarBrowserPrompt({
+    origin: "client",
+    isEphemeral: params.ephemeral === true,
+  });
+  const mergedInstructions = mergeDeveloperInstructionsWithHostSkills(
+    nativeParams.developerInstructions,
+    {
+      uiCards: allowUiCards,
+      sidebarBrowser: allowSidebarBrowser,
+      environment,
+    },
+  );
+  if (mergedInstructions !== undefined) {
+    nativeParams.developerInstructions = mergedInstructions;
   }
   return { params: nativeParams };
 }
@@ -179,6 +234,7 @@ export interface ClientChannelHostDependencies {
   onNativeTurnStart?(): void;
   onNativeDirectInput?(threadId: string): void;
   onNativeThreadDeleted?(threadId: string): void | Promise<void>;
+  onNativeThreadArchived?(threadId: string): void | Promise<void>;
   /** Native Codex calls use the shared service's already-attached official client. */
   readonly native?: NativeClientChannelDependencies;
   diagnoseNativeTitle?(event: NativeTitleDiagnostic): void;
@@ -322,6 +378,18 @@ export class ClientChannelHost {
         return { error: { code: -32602, message: "Invalid archive confirmation params" } };
       return this.#host.submit(method, confirm.data, undefined);
     }
+    if (method === COMPOSER_SUGGESTION_METHOD) {
+      const input = composerSuggestionParamsSchema.safeParse(params);
+      if (!input.success)
+        return { error: { code: -32602, message: "Invalid composer suggestion params" } };
+      if (!this.#native) return { result: {} };
+      if (
+        input.data.action !== "release" &&
+        (await this.#host.locateExternalThread(input.data.threadId)).kind !== "official"
+      )
+        return { result: {} };
+      return this.#native.composerSuggestion(input.data);
+    }
     if (method === "codexhost/thread/title/generate") {
       const title = threadTitleInputSchema.safeParse(params);
       if (!title.success)
@@ -359,6 +427,43 @@ export class ClientChannelHost {
       return {
         result: jsonValueSchema.parse(await transcribeVoice(params, this.#host.environment())),
       };
+    if (method === WORKTREE_INSPECT_METHOD) {
+      const inspected = worktreeInspectParamsSchema.safeParse(params);
+      if (!inspected.success)
+        return { error: { code: -32602, message: "Invalid worktree inspect parameters" } };
+      return {
+        result: jsonValueSchema.parse(
+          await inspectWorktreeDirectory(inspected.data.cwd, {
+            environment: this.#host.environment(),
+          }),
+        ),
+      };
+    }
+    if (method === WORKTREE_CREATE_METHOD) {
+      const createInput = worktreeCreateParamsSchema.safeParse(params);
+      if (!createInput.success)
+        return { error: { code: -32602, message: "Invalid worktree create parameters" } };
+      try {
+        return {
+          result: jsonValueSchema.parse(
+            await createManagedWorktree({
+              ...createInput.data,
+              environment: this.#host.environment(),
+            }),
+          ),
+        };
+      } catch (error) {
+        if (error instanceof DelegationControlError) {
+          return {
+            error: {
+              code: error.code === "INVALID_ARGUMENT" ? -32602 : -32090,
+              message: error.message,
+            },
+          };
+        }
+        throw error;
+      }
+    }
     if (method === "codexhost/workspace/read") {
       const capabilities = clientWorkspaceReadCapabilitiesSchema.safeParse(params);
       if (!capabilities.success)
@@ -424,9 +529,13 @@ export class ClientChannelHost {
     if (
       typeof params.threadId === "string" &&
       method !== "codexhost/thread/sections/move" &&
-      !isGroupMethod(method)
+      !isGroupMethod(method) &&
+      !isScheduleMethod(method) &&
+      !isUiCardsMethod(method)
     ) {
       const location = await this.#host.locateExternalThread(params.threadId);
+      if (method.startsWith("thread/realtime/") && location.kind !== "official")
+        return { error: { code: -32078, message: "Voice requires a local native Codex Thread" } };
       if (method === NATIVE_CODEX_GOAL_METHOD && location.kind !== "official")
         return { error: { code: -32078, message: "Goals require a local native Codex Thread" } };
       const official = location.kind === "official" ? OFFICIAL_METHODS[method] : undefined;
@@ -575,6 +684,8 @@ export class ClientChannelHost {
       const reply = normalize(await nativeChannel.request(method, nativeParams));
       if (method === "thread/delete" && !("error" in reply) && typeof params.threadId === "string")
         await this.#host.onNativeThreadDeleted?.(params.threadId);
+      if (method === "thread/archive" && !("error" in reply) && typeof params.threadId === "string")
+        await this.#host.onNativeThreadArchived?.(params.threadId);
       return reply;
     };
     const operation = native ? nativeSubmit : submit;
@@ -627,12 +738,14 @@ export class ClientChannelHost {
         thread = cold.thread;
       } else if (cold.kind === "cold") {
         const handoff = (await this.#host.readThreadHandoff?.(threadId)) ?? undefined;
+        const turns = ownTurns(cold.record, cold.turns);
         const snapshot = clientThreadSnapshotSchema.parse(
           copyAsJson({
             cursor: this.clientEvents.cursor,
             activeTurnId: null,
+            turnPlan: clientTurnPlan(threadId, turns, cold.historicalPlans, cold.persistentPlan),
             thread: { ...cold.thread, turns: [] },
-            turnsPage: listExternalTurns(ownTurns(cold.record, cold.turns), {
+            turnsPage: listExternalTurns(turns, {
               limit: 5,
               sortDirection: "desc",
               itemsView: "full",
@@ -722,7 +835,8 @@ export class ClientChannelHost {
       state.effectiveThinkingOptionId ??
       (sameHarnessModelRef(effectiveModel, saved?.model) ? saved?.thinkingOptionId : undefined);
     const effectivePermissionModeId = state.effectivePermissionModeId ?? saved?.permissionModeId;
-    const page = listExternalTurns(this.#host.clientHistoryTurns(thread), {
+    const turns = this.#host.clientHistoryTurns(thread);
+    const page = listExternalTurns(turns, {
       limit: 5,
       sortDirection: "desc",
       itemsView: "full",
@@ -731,6 +845,13 @@ export class ClientChannelHost {
       copyAsJson({
         cursor,
         activeTurnId: thread.activeTurnId,
+        turnPlan: clientTurnPlan(
+          threadId,
+          turns,
+          thread.historicalPlans,
+          thread.session.capabilities.persistentPlan === true,
+          thread.livePlan,
+        ),
         command: thread.clientCommand
           ? {
               ...thread.clientCommand,

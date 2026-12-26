@@ -2,9 +2,13 @@
 import { isRelayV2Active, isRelayV2NoSw } from "@deepseek-ai/dsh-client-store";
 import { pushApi } from "./api.ts";
 import {
+  getMobileNotificationsBridge,
   getShellNotificationBridge,
   type ShellNotificationMode,
   type ShellNotificationPermission,
+  type ShellNotificationSoundConfig,
+  type ShellNotificationSoundPatch,
+  type ShellNotificationSoundPreset,
   type ShellNotificationState,
 } from "./shell-notifications.ts";
 
@@ -76,6 +80,76 @@ export function isShellNotificationMode(targetWindow?: Window): boolean {
 
 function normalizeShellNotificationMode(mode: string | undefined): ShellNotificationMode {
   return mode === "badge" || mode === "both" ? mode : "banner";
+}
+
+const DEFAULT_SHELL_SOUND_VOLUME = 70;
+
+function normalizeShellSoundPreset(raw: string | undefined): ShellNotificationSoundPreset {
+  return raw === "none" ||
+    raw === "chime" ||
+    raw === "bell" ||
+    raw === "ping" ||
+    raw === "pop" ||
+    raw === "drop" ||
+    raw === "custom"
+    ? raw
+    : "system";
+}
+
+function normalizeShellSoundVolume(raw: number | undefined): number {
+  return typeof raw === "number" && Number.isFinite(raw)
+    ? Math.max(0, Math.min(100, Math.round(raw)))
+    : DEFAULT_SHELL_SOUND_VOLUME;
+}
+
+function normalizeShellSoundConfig(raw: {
+  readonly sound?: string | undefined;
+  readonly soundVolume?: number | undefined;
+  readonly customSoundPath?: string | null | undefined;
+}): ShellNotificationSoundConfig {
+  const trimmedPath =
+    typeof raw.customSoundPath === "string" && raw.customSoundPath.trim().length > 0
+      ? raw.customSoundPath.trim()
+      : null;
+  return {
+    sound: normalizeShellSoundPreset(raw.sound),
+    soundVolume: normalizeShellSoundVolume(raw.soundVolume),
+    customSoundPath: trimmedPath,
+  };
+}
+
+/** Sound settings of a native shell that supports notification audio; `undefined` when unsupported. */
+export async function notificationSoundConfig(
+  targetWindow?: Window,
+): Promise<ShellNotificationSoundConfig | undefined> {
+  const bridge = getShellNotificationBridge(resolveWindow(targetWindow));
+  if (bridge?.setSound === undefined) return undefined;
+  const state = await bridge.getState();
+  return state.soundSupported === true ? normalizeShellSoundConfig(state) : undefined;
+}
+
+export async function setNotificationSound(
+  patch: ShellNotificationSoundPatch,
+  targetWindow?: Window,
+): Promise<ShellNotificationSoundConfig> {
+  const bridge = getShellNotificationBridge(resolveWindow(targetWindow));
+  if (bridge?.setSound === undefined) return normalizeShellSoundConfig({});
+  return normalizeShellSoundConfig(await bridge.setSound(patch));
+}
+
+export async function previewNotificationSound(
+  override?: ShellNotificationSoundPatch,
+  targetWindow?: Window,
+): Promise<boolean> {
+  const bridge = getShellNotificationBridge(resolveWindow(targetWindow));
+  if (bridge?.previewSound === undefined) return false;
+  return bridge.previewSound(override);
+}
+
+export async function pickNotificationSoundFile(targetWindow?: Window): Promise<string | null> {
+  const bridge = getShellNotificationBridge(resolveWindow(targetWindow));
+  if (bridge?.pickSoundFile === undefined) return null;
+  return bridge.pickSoundFile();
 }
 
 /** Reminder style of a native shell that can badge its icon; `undefined` when unsupported. */
@@ -230,6 +304,21 @@ export async function disableNotifications(targetWindow?: Window): Promise<Notif
   return "off";
 }
 
+/** Only browser subscriptions support per-device child session filtering. */
+export async function childSessionMute(muted?: boolean): Promise<boolean | undefined> {
+  const worker = await navigator.serviceWorker.getRegistration("./");
+  const subscription = await worker?.pushManager.getSubscription();
+  if (!subscription) return undefined;
+  const config = await pushApi.config(subscription.endpoint);
+  if (
+    !vapidKeysMatch(subscription.options?.applicationServerKey, urlBase64ToBytes(config.publicKey))
+  )
+    return undefined;
+  if (muted === undefined) return config.muteChildSessions;
+  await pushApi.subscribe(subscription.toJSON(), muted);
+  return muted;
+}
+
 export async function sendTestNotification(
   copy?: TestNotificationCopy,
   targetWindow?: Window,
@@ -260,7 +349,10 @@ export async function sendTestNotification(
 export function ensureServiceWorker(targetWindow?: Window): void {
   const win = resolveWindow(targetWindow);
   if (win === undefined || !("serviceWorker" in win.navigator)) return;
-  if (getShellNotificationBridge(win) !== undefined) {
+  if (
+    getShellNotificationBridge(win) !== undefined ||
+    getMobileNotificationsBridge(win) !== undefined
+  ) {
     const sw = win.navigator.serviceWorker;
     if (typeof sw.getRegistrations === "function") {
       void sw
@@ -284,7 +376,12 @@ export function ensureServiceWorker(targetWindow?: Window): void {
 /** Restore missing subscriptions and associate them with the current sign-in token. */
 export function resubmitNotifications(targetWindow?: Window): void {
   const win = resolveWindow(targetWindow);
-  if (win === undefined || getShellNotificationBridge(win) !== undefined) return;
+  if (
+    win === undefined ||
+    getShellNotificationBridge(win) !== undefined ||
+    getMobileNotificationsBridge(win) !== undefined
+  )
+    return;
   if (
     !win.isSecureContext ||
     !("serviceWorker" in win.navigator) ||

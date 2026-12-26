@@ -28,11 +28,8 @@ it("lets macOS localize native menus in the staged shell and installer app", asy
     for (const plist of [
       await readFile(path.join(contents, "Info.plist"), "utf8"),
       await readFile(new URL("../../scripts/release/macos/package.sh", import.meta.url), "utf8"),
-      await readFile(
-        new URL("../../apps/desktop-shell/src-tauri/Info.plist", import.meta.url),
-        "utf8",
-      ),
     ]) {
+      expect(plist).toMatch(/<key>LSMinimumSystemVersion<\/key>\s*<string>13\.0<\/string>/u);
       expect(plist).toMatch(/<key>CFBundleAllowMixedLocalizations<\/key>\s*<true\/>/u);
       const localized = plist.match(
         /<key>CFBundleLocalizations<\/key>\s*<array>([\s\S]*?)<\/array>/u,
@@ -47,6 +44,11 @@ it("lets macOS localize native menus in the staged shell and installer app", asy
       if (languages) expect(declared).toEqual(languages);
       languages = declared;
     }
+    const shellPlist = await readFile(path.join(contents, "Info.plist"), "utf8");
+    expect(shellPlist).toContain("<string>com.codexhost.shell</string>");
+    expect(shellPlist).toContain("<string>codexhost</string>");
+    expect(shellPlist).toContain("<key>LSUIElement</key>");
+    expect(shellPlist).toContain("<key>NSMicrophoneUsageDescription</key>");
     expect(await readFile(path.join(contents, "MacOS/CodexHost"), "utf8")).toBe(
       "fixture executable",
     );

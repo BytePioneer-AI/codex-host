@@ -25,6 +25,7 @@ import {
   webGitPullParamsSchema,
   webGitPushParamsSchema,
   webGitRemoveRepoParamsSchema,
+  webGitRemoveWorktreeParamsSchema,
   webGitReposParamsSchema,
   webGitStageParamsSchema,
   webGitStashListParamsSchema,
@@ -65,6 +66,19 @@ import {
   formatDiscoveredGitRepos,
   putBoundedTtlCache,
 } from "./workspace-roots.ts";
+import {
+  CONTROL_CHAR_PATTERN,
+  isInsideRoot,
+  isManagedWorktreeRepoRoot,
+  parseWorktreeListPorcelain,
+  readHostManagedWorktreeRoots as fetchHostManagedWorktreeRoots,
+  removeManagedWorktree,
+  sanitizeGitOutput,
+  type HostManagedRootsCache,
+  type WebGitWorktreeStorageClient,
+} from "./web-git-worktree.ts";
+
+export { isManagedWorktreeRepoRoot, type WebGitWorktreeStorageClient };
 
 export interface WebGitWorkspaceResolver {
   fileWorkspaceRoot(sessionId: string): string | undefined;
@@ -74,6 +88,8 @@ export interface WebGitWorkspaceResolver {
 
 export interface WebGitOptions {
   readonly dataDir?: DataDir | undefined;
+  readonly environment?: NodeJS.ProcessEnv | undefined;
+  readonly worktreeStorage?: WebGitWorktreeStorageClient | undefined;
   readonly readTimeoutMs?: number | undefined;
   readonly networkTimeoutMs?: number | undefined;
   readonly maxDiffLines?: number | undefined;
@@ -128,16 +144,6 @@ interface PersistedManualReposFile {
   readonly workspaces: Record<string, string[]>;
 }
 
-interface ParsedWorktreeEntry {
-  readonly path: string;
-  readonly headSha?: string;
-  readonly branch?: string;
-  readonly detached: boolean;
-  readonly bare: boolean;
-  readonly prunable: boolean;
-  readonly isMainWorktree: boolean;
-}
-
 interface DiscoveredRepoCandidate {
   repoRoot: string;
   kind: GitRepoKind;
@@ -150,7 +156,6 @@ interface DiscoveredRepoCandidate {
 
 const COMMIT_SHA_PATTERN = /^[0-9a-fA-F]{4,64}$/u;
 const STASH_REF_PATTERN = /^stash@\{\d+\}$/u;
-const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/u;
 const WINDOWS_DRIVE_PATTERN = /^[a-zA-Z]:/u;
 const RECORD_SEPARATOR = "\x1e";
 const FIELD_SEPARATOR = "\x1f";
@@ -181,21 +186,6 @@ function emptyStatus(reason?: string): WebGitStatusResult {
     canWrite: false,
     ...(reason === undefined ? {} : { reason }),
   };
-}
-
-function sanitizeGitOutput(raw: string, maxLength = 1_200): string {
-  const cleaned = raw
-    .replace(/\u001b\[[0-9;]*[a-zA-Z]/gu, "")
-    .replace(/\u0000/gu, "")
-    .replace(/(https?:\/\/)([^/\s@:]+:[^/\s@]+@)/giu, "$1***@")
-    .trim();
-  if (cleaned.length <= maxLength) return cleaned;
-  return `${cleaned.slice(0, maxLength)}...`;
-}
-
-function isInsideRoot(root: string, candidate: string): boolean {
-  const rel = relative(root, candidate);
-  return rel === "" || (!rel.startsWith(`..${sep}`) && rel !== ".." && !isAbsolute(rel));
 }
 
 function countLines(text: string): number {
@@ -537,58 +527,6 @@ function isBinaryBuffer(buffer: Buffer): boolean {
   return false;
 }
 
-function parseWorktreeListPorcelain(output: string): ParsedWorktreeEntry[] {
-  const blocks = output
-    .split(/\r?\n\r?\n/u)
-    .map((block) => block.trim())
-    .filter(Boolean);
-  const results: ParsedWorktreeEntry[] = [];
-  let sawFirstNonBare = false;
-
-  for (const block of blocks) {
-    let wtPath = "";
-    let headSha: string | undefined;
-    let branch: string | undefined;
-    let detached = false;
-    let bare = false;
-    let prunable = false;
-
-    for (const line of block.split(/\r?\n/u)) {
-      if (line.startsWith("worktree ")) {
-        wtPath = line.slice("worktree ".length).trim();
-      } else if (line.startsWith("HEAD ")) {
-        const sha = line.slice("HEAD ".length).trim();
-        if (sha && !/^0+$/u.test(sha)) headSha = sha;
-      } else if (line.startsWith("branch ")) {
-        const rawRef = line.slice("branch ".length).trim();
-        branch = rawRef.startsWith("refs/heads/") ? rawRef.slice("refs/heads/".length) : rawRef;
-      } else if (line === "detached") {
-        detached = true;
-      } else if (line === "bare") {
-        bare = true;
-      } else if (line === "prunable" || line.startsWith("prunable ")) {
-        prunable = true;
-      }
-    }
-
-    if (!wtPath) continue;
-    const isMainWorktree = !bare && !sawFirstNonBare;
-    if (!bare) sawFirstNonBare = true;
-
-    results.push({
-      path: wtPath,
-      ...(headSha ? { headSha } : {}),
-      ...(branch ? { branch } : {}),
-      detached,
-      bare,
-      prunable,
-      isMainWorktree,
-    });
-  }
-
-  return results;
-}
-
 function expandUserPath(rawPath: string, baseDir: string): string {
   const trimmed = rawPath.trim();
   if (trimmed === "~") return homedir();
@@ -628,6 +566,8 @@ export function disabledReadHooksPath(platform: NodeJS.Platform = process.platfo
 
 export class WebGit {
   private readonly dataDir: DataDir | undefined;
+  private readonly environment: NodeJS.ProcessEnv;
+  private readonly worktreeStorage: WebGitWorktreeStorageClient | undefined;
   private readonly readTimeoutMs: number;
   private readonly networkTimeoutMs: number;
   private readonly maxDiffLines: number;
@@ -641,6 +581,7 @@ export class WebGit {
     string,
     { readonly expiresAt: number; readonly roots: ReadonlySet<string> }
   >();
+  private hostManagedRootsCache: HostManagedRootsCache | undefined;
   private readonly manualReposMemory = new Map<string, string[]>();
 
   constructor(
@@ -648,6 +589,8 @@ export class WebGit {
     options: WebGitOptions = {},
   ) {
     this.dataDir = options.dataDir;
+    this.environment = options.environment ?? process.env;
+    this.worktreeStorage = options.worktreeStorage;
     this.readTimeoutMs = options.readTimeoutMs ?? DEFAULT_READ_TIMEOUT_MS;
     this.networkTimeoutMs = options.networkTimeoutMs ?? DEFAULT_NETWORK_TIMEOUT_MS;
     this.maxDiffLines = options.maxDiffLines ?? DEFAULT_MAX_DIFF_LINES;
@@ -680,6 +623,9 @@ export class WebGit {
     );
     bind(WEB_GIT_METHODS.removeRepo, webGitRemoveRepoParamsSchema, (p, ctx) =>
       this.removeRepo(p.sessionId, p.repoPath, ctx.signal),
+    );
+    bind(WEB_GIT_METHODS.removeWorktree, webGitRemoveWorktreeParamsSchema, (p, ctx) =>
+      this.removeWorktree(p, ctx.signal),
     );
     bind(WEB_GIT_METHODS.status, webGitStatusParamsSchema, (p, ctx) =>
       this.status(p.sessionId, ctx.signal, p.repoPath),
@@ -753,11 +699,17 @@ export class WebGit {
             "core.fsmonitor=false",
             "-c",
             "core.quotepath=false",
+            // Otherwise `log` and `show` print the signature check in front of each record.
+            "-c",
+            "log.showSignature=false",
             "-C",
             repoRoot,
           ]
         : ["-c", "core.fsmonitor=false", "-c", "core.quotepath=false", "-C", repoRoot];
-    const fullArgs = [...prefix, ...args];
+    // Git reads paths as patterns: `app/[slug]/page.tsx` would also select `app/u/page.tsx`.
+    // Only with paths: under this option `stash push -u` without paths leaves untracked files behind.
+    const literalPaths = args.includes("--") ? ["--literal-pathspecs"] : [];
+    const fullArgs = [...literalPaths, ...prefix, ...args];
     const timeoutMs = options.timeoutMs ?? this.readTimeoutMs;
     const maxBuffer = options.maxBuffer ?? DEFAULT_METADATA_MAX_BUFFER;
 
@@ -1192,7 +1144,17 @@ export class WebGit {
       }),
     );
 
-    return formatDiscoveredGitRepos(list, workspaceRoot, formatDisplayPath, REPO_KIND_PRIORITY);
+    const candidate = (item: (typeof list)[number]) =>
+      item.isMainWorktree !== true && (item.kind === "worktree" || item.kind === "current");
+    const hosts = list.some(candidate) ? await this.readHostManagedWorktreeRoots() : [];
+    return formatDiscoveredGitRepos(
+      list,
+      workspaceRoot,
+      formatDisplayPath,
+      REPO_KIND_PRIORITY,
+      (item) =>
+        candidate(item) && isManagedWorktreeRepoRoot(item.repoRoot, this.environment, hosts),
+    );
   }
 
   async addRepo(
@@ -1290,6 +1252,39 @@ export class WebGit {
 
     clearSessionPrefixedCaches(sessionId, this.allowedReposCache, this.discoverInFlight);
     return this.discoverRepos(sessionId, signal);
+  }
+
+  private async readHostManagedWorktreeRoots(): Promise<readonly string[]> {
+    const result = await fetchHostManagedWorktreeRoots(
+      this.worktreeStorage,
+      this.hostManagedRootsCache,
+    );
+    this.hostManagedRootsCache = result.cache;
+    return result.roots;
+  }
+
+  async removeWorktree(
+    params: {
+      readonly sessionId: string;
+      readonly repoPath: string;
+      readonly force?: boolean | undefined;
+    },
+    signal?: AbortSignal,
+  ): Promise<WebGitReposResult> {
+    return removeManagedWorktree(
+      {
+        worktreeStorage: this.worktreeStorage,
+        resolveWorkspace: () => this.resolveCanonicalWorkspace(params.sessionId, signal),
+        discoverReposRaw: () => this.computeDiscoverRepos(params.sessionId, signal),
+        onRemoved: (workspaceRoot) => {
+          this.allowedReposCache.delete(`${params.sessionId}\0${workspaceRoot}`);
+          this.discoverInFlight.delete(params.sessionId);
+          this.hostManagedRootsCache = undefined;
+          return this.discoverRepos(params.sessionId, signal);
+        },
+      },
+      params,
+    );
   }
 
   private async resolveRepoRoot(

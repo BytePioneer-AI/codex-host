@@ -22,6 +22,8 @@ Codex 临时会话（`ephemeral`）不支持历史分页与排队。达到闲置
 
 `codexhost/thread/archive/confirm {threadId}` 只读确认原生 Codex Thread 的归档成员关系，客户端通道与 Desktop/CDP 使用同一入口。Host 先确认归属，再直接查询官方 `thread/list {archived:true}`，不聚合外部目录或读取正文，不执行归档或恢复。每页最多 100 条，最多 10 页，整个确认查询限时 10 秒；命中立即停止，游标循环、读取失败、预算耗尽或原生后端换代均不能确认。返回 `{confirmed:true}` 仅表示查询确认归档；`false` 表示无法确认，不代表线程存在或未归档。此接口不改变原生 `thread/archive` 的透传语义。
 
+原生 Browser Use 对 HTTP(S) 站点的访问请求声明可长期授权时，审批菜单区分当前站点和所有网站。Host 读取 `configRequirements/read` 确认允许跨站授权后才提供所有网站选项。仅当用户选中此项时，客户端才在 `_meta.persist: "always"` 之外发送 `browser_use_persistent_approval_scope: "all-sites"`。Codex 负责保存及应用授权。上传、下载、开发者工具和桌面应用操作各自审批。
+
 原生命令／文件审批和提问可由 Web 回答。MCP 的空字段表单以确认审批呈现，保留 `message`、风险提示与工具参数，不投影为空问题列表；带 `codex_approval_kind: "mcp_tool_call"` 的请求只提供原生 `_meta.persist` 声明的会话／永久授权范围，普通空表单只提供单次允许与拒绝。审批响应在认领请求前校验 action、空 content 与授权范围，不自动批准，也不接受未声明的持久化权限。审批严格保留原生可选 decision；Web 使用代次限定的不透明请求 ID，服务端再映射到官方 ID，旧页面不能回答重启后复用编号的新请求。首次有效回应后删除待处理项，不自动重放结果未知的响应。未支持的原生权限授予请求不转换成通用允许／拒绝；Web 提问卡片没有密码输入契约，因此含 `isSecret` 的提问也不降级成明文字段。对 Web 不能回答的官方请求，有 Desktop 连接时交由 Desktop；没有 Desktop 连接时立即返回错误并投影原因，不让 Turn 悬挂。
 
 `request_user_input_async` 通过原生 `agentMessage {delivery: "async", questions: [{title, options?}]}` 发布，不是等待工具结果的 server request。客户端通道从实时 Item 与最近 5 轮快照恢复问题，每个问题保留原生 `questionItemId` 和索引，复用 Web 提问卡，支持选项及自由文本。Web 的“跳过”只撤下当前 Host 代次的问题投影，不发送原生输入或取消请求；Host 换代后，原生历史中的未答问题仍可恢复。答案按 Desktop 的 `<send_user_message_question_reply>` 用户消息格式提交：活动 Turn 用带 `expectedTurnId` 的 `turn/steer`，空闲时用 `turn/start`；不伪造工具响应。原生用户消息中已确认的答案会撤下问题卡，发送前再读取当前历史，多个 Web 响应在发送前认领同一问题。结果未知时不重发；明确的原生参数／状态拒绝保留问题供重试。该投影只保存在内存中，Host 换代后从当前快照窗口恢复，不扫描整份历史；原生协议没有跨 Desktop 与 Web 的原子异步答题接口，因此同时提交仍受原生用户输入语义约束。
@@ -48,7 +50,10 @@ Web / App → Web 网关 → 客户端通道 ───────────�
 - 客户端在 `host ensure` 返回后通过 `/v1/events` 的 `hello` 确认后台就绪，单次探测 5 秒。连接被拒、认证失败或 epoch 不符立即报错；连接被接受但超时未返回 `hello` 视为后台繁忙，继续探测至多 60 秒，不让 Desktop 协议前端因后台短暂饱和而退出。
 - 锁由生命周期操作进程持有，操作结束或进程退出后释放，锁文件保留；监管进程不持有该锁。它不是后台整个存活期的所有权锁，也不锁原生 Harness home 或阻止其他进程写入同一原生会话。串行化仅覆盖使用该锁、针对同一数据目录的生命周期入口，不覆盖绕过入口或不支持该锁的旧客户端。Mapping Store 保留自身的存储锁。
 - Node 后台拥有唯一生产 Mapping Store、插件注册表和 `SharedThreadOwner`。Desktop 协议前端复用同一存储对象和原生 Codex scope/account control，不通过另一份数据库或存储 RPC 合并状态。
-- 官方 Codex 延迟启动：连接 Web 本身不启动 Desktop 或 stock Codex；查询包含原生 Threads 的主列表时按需启动 stock Codex；原生置顶操作与完整置顶查询也可按需启动 stock Codex，但不启动 Desktop 窗口。官方程序优先使用 Desktop 自带版本，其次使用本机不低于 0.161.0 的 `codex`，拒绝 shim 或代理。Desktop 启动上下文保存到 `<data>/official-startup-v1.json`；Web 先启动时使用记录，没有记录时使用基线 `-c features.code_mode_host=true`。Desktop 连接只向独立 Host 传递 `CODEXHOST_*`、Desktop 的 app tools 管道 `CODEX_APP_TOOLS_PIPE_PATH`（`codex_app` MCP，如 `automation_update`）、Browser 访问变量和临时 Browser MCP 覆盖；这些配置只在内存中随本次接入生效，不写入启动记录。Desktop 接入参数、Browser 上下文或 app tools 管道不同时，空闲后台替换一次，有活动 Turn 则保留并记录诊断，不排队等待。后台不会安装 CLI、切换账号或自动登录。
+- 连接 Web 本身不会启动 Desktop 或官方 Codex。查询包含原生 Threads 的主列表、执行原生置顶操作或查询完整置顶列表时，Host 按需启动官方 Codex，不打开 Desktop 窗口。Host 优先使用 Desktop 自带版本，其次使用本机不低于 0.161.0 的 `codex`，拒绝 shim 或代理。后台不会安装 CLI、切换账号或自动登录。
+- Windows 应用商店升级移除旧版本目录后，Host 在状态检查或启动遇到 `ENOENT` 时，通过原生 Launcher 的 `inspect --json` 查找当前 Desktop 自带的可执行文件，找不到时再查本机 CLI。换包期间若两者都不可用，状态可以显示未安装。曾有可执行文件的 Host 在启动失败后按退避间隔重试。较早的状态检查不能覆盖后来接入的 Desktop 配置，即使安装路径相同。
+- Remote Control 固定启动配置后，Desktop 仍可接入并更新本次连接的上下文。原程序缺失时，只有 Host 从自身环境重新发现的可执行文件才能替换它，保留原启动参数和环境。暂时找不到替代程序时保留原配置。切换仅退役目标空闲进程，保留正在执行的 Turn。
+- 普通共享 Host 将 Desktop 的可执行文件路径和参数保存到 `<data>/official-startup-v1.json`。Web 先启动时使用记录，没有记录时使用基线 `-c features.code_mode_host=true`。Desktop 连接只向独立 Host 传递 `CODEXHOST_*`、Desktop 的 app tools 管道 `CODEX_APP_TOOLS_PIPE_PATH`（`codex_app` MCP，如 `automation_update`）、Browser 访问变量和临时 Browser MCP 覆盖。Host 保留自己的 Launcher 和安装探测配置，连接上下文只在内存中随本次接入生效。Desktop 接入参数、Browser 上下文或 app tools 管道不同时，空闲后台替换一次，有活动 Turn 则保留并记录诊断，不排队等待。
 - 关闭 Web 或 Desktop 只断开对应传输，不停止后台，也不把断线解释成取消。Desktop 连接若仍拥有原生执行，会在后台排空真实结束事件；其他客户端不受其退出影响。待处理交互不会自动作答。
 - 后台保持运行，最后一个界面退出不触发自动停机。显式 `codexhost host stop` 是管理操作，会停止后台及其任务，并等待所连接后台的监管进程完成正常清理后退出。优雅清理停滞时，原生层在短暂等待后终止关闭请求前记录的后台进程，由仍在运行的监管者清理子进程树。单独 `stop` 后，仍打开的客户端可能按需启动后台；保持界面打开并切换后台构建时使用 `restart`；源码入口 `npm start` 和 `npm start web` 的后台重启选择见[独立 Web 的启动说明](../product/standalone-web.md#代码与构建)。不支持生命周期锁的旧客户端需先更新或退出。不提供监管者被强杀后的安全交接保证；后台重启只恢复已有事实，不保证中断中的 Harness 任务继续执行，也不重发结果未知的命令。
 - 认证描述文件标记 `owner: service`。发现不仅校验 PID，还用认证 hello/epoch 探测端点。Web 的服务模式断线后重新发现或按需启动同一数据目录的所有者；不切换到独立插件模式。
@@ -70,7 +75,7 @@ Web 的排队提交通过 `thread/read {includeTurns: false}` 读取运行态，
 
 本机 Web 发出的插话带上提交时观察到的 Host Turn ID。目标结束或被替换时，拒绝本次投递，浏览器保留草稿。
 
-官方 Thread 的客户端命令目录提供 `/compact`、`/review` 和 `skills/list` 返回的启用 Skill，Desktop 的 Host 命令目录仍为空，使用其官方菜单。菜单中的压缩和默认审查分别调用 `thread/compact/start`、`review/start`（`uncommittedChanges`）；显式发送 `/review 指令` 使用 `custom` target。压缩不接受文本参数，这两类操作不能排队或 Steer，不降级成普通 Prompt。Skill 同名时保留官方列表中首个有效启用项，目录通过 `warnings` 报告忽略的条目、解析错误或 Skills 加载失败，不影响有效入口；Skills 不可用时仍保留压缩和审查。尚无 Thread 的 Web 草稿通过 `codexhost/harness/commands/inspect {harnessId, cwd?}` 只读查询草稿目录，不启动或恢复 Thread：官方 `codex` 草稿按工作区调用官方 `skills/list` 并仅返回 Skill（压缩和审查需要 Thread，没有工作区时为空）；外部 Harness 草稿按同工作区已加载/缓存动态目录或静态 `commandCatalog` 返回原生命令目录，草稿态下直接命令保持禁用直至会话创建。`$name` carrier 保留原生前缀并原地恢复，发送时按当前工作区官方目录一次解析所有提及的 Skill 为 `type: "skill"` 的 `name/path` 输入（重复提及去重），原有文本、附件及队列／Steer 语义保留；任一 Skill 已失效或目录读取失败则拒绝发送，不退化为普通提示词。命令回执只在官方返回 Turn ID 时携带 `turnId`，压缩的空响应不生成虚构 Turn；执行进度仍以官方通知与历史为准。置顶和用量复用 Host 已有官方实现。官方 Thread 支持同目录 Web Fork、最后一个已结束 Turn 的 Web 编辑回退（`thread/revert`，编辑后重跑不构成原子事务）以及按目标 Turn 截断的多轮原地回退（`codexhost/thread/rewind`，仅修改会话历史，不回滚工作区文件）。
+官方 Thread 的客户端命令目录提供 `/compact`、`/review` 和 `skills/list` 返回的启用 Skill，Desktop 的 Host 命令目录仍为空，使用其官方菜单。菜单中的压缩和默认审查分别调用 `thread/compact/start`、`review/start`（`uncommittedChanges`）；显式发送 `/review 指令` 使用 `custom` target。压缩不接受文本参数，这两类操作不能排队或 Steer，不降级成普通 Prompt。Skill 同名时保留官方列表中首个有效启用项，目录通过 `warnings` 报告忽略的条目、解析错误或 Skills 加载失败，不影响有效入口；Skills 不可用时仍保留压缩和审查。尚无 Thread 的 Web 草稿通过 `codexhost/harness/commands/inspect {harnessId, cwd?}` 只读查询草稿目录，不启动或恢复 Thread：官方 `codex` 草稿按工作区调用官方 `skills/list` 并仅返回 Skill（压缩和审查需要 Thread，没有工作区时以 Host 用户主目录查询，仅保留 user、system、admin 作用域的已启用 Skill，不为草稿设置工作目录）；外部 Harness 草稿按同工作区已加载/缓存动态目录或静态 `commandCatalog` 返回原生命令目录，草稿态下直接命令保持禁用直至会话创建。`$name` carrier 保留原生前缀并原地恢复，发送时按当前工作区官方目录一次解析所有提及的 Skill 为 `type: "skill"` 的 `name/path` 输入（重复提及去重），原有文本、附件及队列／Steer 语义保留；任一 Skill 已失效或目录读取失败则拒绝发送，不退化为普通提示词。命令回执只在官方返回 Turn ID 时携带 `turnId`，压缩的空响应不生成虚构 Turn；执行进度仍以官方通知与历史为准。置顶和用量复用 Host 已有官方实现。官方 Thread 支持同目录 Web Fork、最后一个已结束 Turn 的 Web 编辑回退（`thread/revert`，编辑后重跑不构成原子事务）以及按目标 Turn 截断的多轮原地回退（`codexhost/thread/rewind`，仅修改会话历史，不回滚工作区文件）。
 
 官方 Fork 使用既有 `thread/fork {threadId, lastTurnId, excludeTurns: true}`，保留指定轮次及之前的原生上下文；不传模型、权限或 cwd 默认值覆盖。新 Thread 的订阅与实际配置按响应中的 `thread.id` 登记，不覆盖来源 Thread 的配置。新身份仍由官方持久化并与 Desktop 共用，不创建 Mapping Store 记录；通知使客户端目录失效重读。GUI 的原生 Fork 转发路径保持不变，结果未知不自动重试。
 
@@ -112,6 +117,8 @@ client channel 透传既有的 `thread/revert {threadId, beforeTurnId}`（单轮
 共享 Host 在私有描述文件中声明 `capabilities.nativeThreadFollow=1`。Web 网关为 `session/follow` 的每个被关注原生 Codex Thread 共享一条认证的 `GET /v1/follow?threadId=…` 连接，Host 登记关注后返回响应头，并每 15 秒发送一个空行作为心跳。网关收到响应头后读取快照，实时通知通过既有事件流传输。最后一个 Web 关注结束、网关关闭或 Host 事件连接断开时，网关关闭关注连接。Host 在最后一条关注连接关闭时重新计时。网关持续读取并丢弃心跳。关注连接单独中断后，网关约 1 秒后自动协调快照并重新登记，不等其他变更触发；登记失败后，下次快照协调时重新登记。事件连接重连后，存活的 Web 关注随快照同步重新登记。
 
 ## 通知、快照与恢复
+
+外部 Harness 的 `turn/plan/updated` 会触发 Web 刷新。快照中的可选 `turnPlan` 包含来源 `turnId` 和有序的 `plan` 数组，Web 将它映射到输入区的 `todos`。实时计划优先，显式空数组表示清空。同一 Turn 内按调用发起顺序选取最后一份有效计划。较早调用的结果晚到时，不会覆盖更新的计划或撤销清空操作。Host 只在当前会话可见的 Turn 中选取计划，默认限最后一轮。声明 `persistentPlan` 的 Harness 可以沿用之前的计划。Codex Desktop 在运行中重新打开会话时通过同一通知恢复当前进度。
 
 通知有两种形状：
 

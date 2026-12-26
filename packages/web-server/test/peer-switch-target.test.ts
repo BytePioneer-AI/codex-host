@@ -69,6 +69,7 @@ it("rejects unauthenticated switchTarget and never exposes tokens in remote-peer
 
   const manager = new PeerHostManager(store, async () => [], new EventHub(), {
     allowLoopback: true,
+    localNodeId: "home-node",
   });
   t.after(() => manager.close());
 
@@ -99,11 +100,13 @@ it("rejects unauthenticated switchTarget and never exposes tokens in remote-peer
   if (localListed.ok) {
     const payload = localListed.value as {
       localHostname?: string;
+      localNodeId?: string;
       localClient?: boolean;
       peers: unknown[];
     };
     assert.equal(payload.localHostname, "MacBook-Pro.local");
     assert.equal(payload.localClient, true);
+    assert.equal(payload.localNodeId, "home-node");
     assert.equal(JSON.stringify(payload).includes(secretToken), false);
   }
 
@@ -121,6 +124,7 @@ it("rejects unauthenticated switchTarget and never exposes tokens in remote-peer
   if (remoteListed.ok) {
     const payload = remoteListed.value as { localClient?: boolean };
     assert.equal(payload.localClient, false);
+    assert.equal(Object.hasOwn(payload, "localNodeId"), false);
   }
 });
 

@@ -25,6 +25,7 @@ const INDEPENDENT = new Set([
   "turn-error",
   "turn-max-tokens",
   "turn-tail",
+  "ui-card",
 ]);
 type ProcessInput = ConversationGroupInput<ChatConversationViewNode>;
 
@@ -54,6 +55,7 @@ function reply(node: ChatNode): boolean {
 function sameSummary(left: ProcessActivitySummary, right: ProcessActivitySummary): boolean {
   return (
     left.running === right.running &&
+    left.browserOnly === right.browserOnly &&
     left.runningDetail === right.runningDetail &&
     left.preparing === right.preparing &&
     left.counts.length === right.counts.length &&
@@ -229,7 +231,12 @@ class ProcessGroup {
       unchanged && (!previous.closed || mustClose) ? previous.summary : processActivity(nodes);
     const closed = mustClose || (sameTurnFollowed && activity.running === undefined);
     const summary = closed
-      ? { counts: activity.counts, running: undefined, runningDetail: "" }
+      ? {
+          ...(activity.browserOnly ? { browserOnly: true } : {}),
+          counts: activity.counts,
+          running: undefined,
+          runningDetail: "",
+        }
       : activity;
     this.nodes = nodes;
     const subagentChanged = this.groupKind === "subagent" && !unchanged;

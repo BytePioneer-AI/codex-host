@@ -5,10 +5,12 @@
 import {
   encodeHarnessPluginRoute,
   harnessModelRefFromKey,
+  harnessPermissionModeIdSchema,
   harnessPluginRouteSchema,
   harnessThinkingOptionIdSchema,
   officialCodexModelSelection,
   type HarnessModelRef,
+  type HarnessPermissionModeId,
   type RelatedSideChatContextMode,
   type RelatedSideChatQuote,
   type ThreadOwnership,
@@ -21,6 +23,7 @@ import { readSafeRelatedHistoryPage } from "./related-threads-history.ts";
 import { RpcError } from "./transport.ts";
 import type { WebImages } from "./web-images.ts";
 
+const SIDE_CHAT_PERMISSION_INHERIT_TIMEOUT_MS = 2_000;
 const MAX_SUMMARY_TURNS = 10;
 const MAX_SUMMARY_CHARS = 16_000;
 const MAX_TURN_SNIPPET_CHARS = 2_400;
@@ -47,6 +50,9 @@ function hostErrorCode(error: unknown): number | undefined {
 function isForkUnsupportedFallbackError(error: unknown): boolean {
   const code = hostErrorCode(error);
   if (code === -32076 || code === -32080) return true;
+  if (code === -32072 && error instanceof Error) {
+    return /busy|active operation|active turn/iu.test(error.message);
+  }
   if (code === -32602 && error instanceof Error) {
     return /paginated|fork/iu.test(error.message);
   }
@@ -258,6 +264,7 @@ export function composeSideChatPrompt(
     .map((quote) => ({
       text: quote.text.trim(),
       source: quote.source?.trim() || undefined,
+      annotation: quote.annotation?.trim() || undefined,
     }))
     .filter((quote) => quote.text.length > 0);
   const body = rawText.trim();
@@ -268,7 +275,8 @@ export function composeSideChatPrompt(
       .split(/\r?\n/u)
       .map((line) => (line.length > 0 ? `> ${line}` : ">"))
       .join("\n");
-    return quote.source ? `> **${quote.source}**\n${quotedLines}` : quotedLines;
+    const block = quote.source ? `> **${quote.source}**\n${quotedLines}` : quotedLines;
+    return quote.annotation ? `${block}\n\nComment: ${quote.annotation}` : block;
   });
   return body.length > 0
     ? `${formattedQuotes.join("\n\n")}\n\n${body}`
@@ -327,10 +335,74 @@ async function applySideChatModelSelection(
   }
 }
 
+function harnessModesOf(inspection: unknown): Array<{ id: string; dangerous: boolean }> {
+  if (!isRecord(inspection) || inspection.status !== "ready") return [];
+  const modes = isRecord(inspection.permissionModes) ? inspection.permissionModes.modes : undefined;
+  if (!Array.isArray(modes)) return [];
+  return modes.flatMap((entry) => {
+    const id = isRecord(entry) ? nonEmptyString(entry.id) : undefined;
+    return id ? [{ id, dangerous: isRecord(entry) && entry.dangerous === true }] : [];
+  });
+}
+
+/**
+ * Permission mode IDs are Harness-specific; only carry the source's dangerous bypass intent to a
+ * target-advertised mode instead of copying raw IDs or mapping complex modes like plan/acceptEdits.
+ */
+async function inheritedSideChatPermissionMode(input: {
+  host: ChHostClient;
+  parentThread: ChThread;
+  parentHarnessId: string;
+  targetHarnessId: string;
+}): Promise<HarnessPermissionModeId | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const check = async (): Promise<HarnessPermissionModeId | undefined> => {
+    const inspectHarness = async (harnessId: string) =>
+      harnessModesOf(
+        await input.host.request("codexhost/harness/inspect", {
+          harnessId,
+          ...(input.parentThread.cwd ? { cwd: input.parentThread.cwd } : {}),
+        }),
+      );
+    const threadInspection = await input.host.request<unknown>("codexhost/thread/inspect", {
+      threadId: input.parentThread.id,
+    });
+    const parentModeId = isRecord(threadInspection)
+      ? nonEmptyString(threadInspection.effectivePermissionModeId)
+      : undefined;
+    if (!parentModeId) return undefined;
+    const parentModes = await inspectHarness(input.parentHarnessId);
+    if (!parentModes.some((mode) => mode.id === parentModeId && mode.dangerous)) return undefined;
+    const targetModes = (await inspectHarness(input.targetHarnessId)).filter(
+      (mode) => mode.dangerous,
+    );
+    // bypassPermissions can still prompt on HIGH/CRITICAL actions; prefer fullAccess where offered.
+    const chosen =
+      (targetModes.some((mode) => mode.id === parentModeId) ? parentModeId : undefined) ??
+      targetModes.find((mode) => mode.id !== "bypassPermissions")?.id ??
+      targetModes[0]?.id;
+    const parsed = harnessPermissionModeIdSchema.safeParse(chosen);
+    return parsed.success ? parsed.data : undefined;
+  };
+  try {
+    return await Promise.race([
+      check(),
+      new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => resolve(undefined), SIDE_CHAT_PERMISSION_INHERIT_TIMEOUT_MS);
+      }),
+    ]);
+  } catch {
+    return undefined;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
 async function startAttachedExternalSideChat(input: {
   host: ChHostClient;
   parentThread: ChThread;
   parentOwner: ThreadOwnership;
+  parentHarnessId: string;
   targetHarnessId: string;
   modelRef?: HarnessModelRef;
   reasoningEffort?: string;
@@ -350,9 +422,17 @@ async function startAttachedExternalSideChat(input: {
     );
   }
   const summary = await buildParentSideChatContext(host, parentThread, parentOwner);
+  const permissionModeId = await inheritedSideChatPermissionMode({
+    host,
+    parentThread,
+    parentHarnessId: input.parentHarnessId,
+    targetHarnessId,
+  });
   const started = await host.request<{ thread?: ChThread }>("thread/start", {
     cwd: parentThread.cwd,
-    model: encodeHarnessPluginRoute(route.data),
+    model: encodeHarnessPluginRoute(
+      permissionModeId ? { ...route.data, permissionModeId } : route.data,
+    ),
     ephemeral: false,
     historyMode: "paginated",
     attachedToThreadId: parentThread.id,
@@ -465,6 +545,7 @@ export async function createAttachedSideChat(input: {
         host,
         parentThread,
         parentOwner,
+        parentHarnessId,
         targetHarnessId,
         ...(modelRef ? { modelRef } : {}),
         ...(reasoningEffort ? { reasoningEffort } : {}),
@@ -534,6 +615,7 @@ export async function createAttachedSideChat(input: {
     host,
     parentThread,
     parentOwner,
+    parentHarnessId,
     targetHarnessId,
     ...(modelRef ? { modelRef } : {}),
     ...(reasoningEffort ? { reasoningEffort } : {}),

@@ -115,3 +115,88 @@ it("projects Thinking-only and deferred preferences through the owning Host with
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+it("caches preferences in memory, deduplicates local patch echoes, and invalidates on newer revisions or hello", async () => {
+  const root = mkdtempSync(join(tmpdir(), "web-cached-preferences-"));
+  const host = new FakeChChannel();
+  const events = new EventHub(root);
+  const emitted: string[] = [];
+  events.emit = (event) => {
+    emitted.push(event);
+  };
+  let revision = 1;
+  let stored: Record<string, { model?: { id: string } }> = {
+    fake: { model: { id: "first" } },
+  };
+  let getCalls = 0;
+  const request = host.request.bind(host);
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "codexhost/harness/preferences/get") {
+      getCalls += 1;
+      return {
+        scope: "external",
+        revision,
+        values: { favorites: {}, newThread: { byHarness: structuredClone(stored) } },
+      } as T;
+    }
+    if (method === "codexhost/harness/preferences/patch") {
+      revision += 1;
+      const [op] = params.operations as Array<{
+        harnessId: string;
+        configuration: { model?: { id: string } };
+      }>;
+      if (op) stored[op.harnessId] = op.configuration;
+      return {
+        scope: "external",
+        revision,
+        values: { favorites: {}, newThread: { byHarness: structuredClone(stored) } },
+      } as T;
+    }
+    return request<T>(method, params);
+  };
+
+  const prefs = new WebHarnessPreferences(host, events);
+  emitted.length = 0;
+  try {
+    // Repeated reads hit the in-memory cache.
+    assert.deepEqual(await prefs.configuration("fake"), { model: { id: "first" } });
+    assert.deepEqual(await prefs.configuration("fake"), { model: { id: "first" } });
+    assert.equal(getCalls, 1);
+
+    // Local remember() updates cache directly and suppresses duplicate same-revision realtime echo.
+    await prefs.remember("fake", { model: { id: "second" } });
+    assert.equal(emitted.length, 1);
+    for (const listener of host.listeners) {
+      listener({
+        type: "preferences-changed",
+        revision,
+        cursor: { epoch: host.epoch, sequence: ++host.sequence },
+      });
+    }
+    assert.equal(emitted.length, 1);
+    assert.deepEqual(await prefs.configuration("fake"), { model: { id: "second" } });
+    assert.equal(getCalls, 1);
+
+    // Higher revision from another client invalidates cache and emits once.
+    revision += 1;
+    stored.fake = { model: { id: "external-edit" } };
+    for (const listener of host.listeners) {
+      listener({
+        type: "preferences-changed",
+        revision,
+        cursor: { epoch: host.epoch, sequence: ++host.sequence },
+      });
+    }
+    assert.equal(emitted.length, 2);
+    assert.deepEqual(await prefs.configuration("fake"), { model: { id: "external-edit" } });
+    assert.equal(getCalls, 2);
+
+    // Host hello invalidates the cache.
+    host.connection(true);
+    await prefs.configuration("fake");
+    assert.equal(getCalls, 3);
+  } finally {
+    await prefs.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

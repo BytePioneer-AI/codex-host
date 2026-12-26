@@ -264,15 +264,15 @@
   padding: 6px 12px 0 calc(var(--dsh-mac-lights-end, 76px) + 20px);
 }
 
-/* In Tauri, ::before owns the traffic-light clearance so the toggle can wrap
+/* In CodexHost desktop shell, ::before owns the traffic-light clearance so the toggle can wrap
    below the controls when the column gets narrow or zoomed out. */
-:global([data-tauri-shell]:not([data-fullscreen])) .topStrip {
+:global(:is([data-codexhost-shell], [data-tauri-shell]):not([data-fullscreen])) .topStrip {
   padding-left: 12px;
 }
 
 /* At low zoom the native window controls can span the narrow column.
    Wrap the toggle below their reserved area when it no longer fits. */
-:global([data-tauri-shell]:not([data-fullscreen])) .topStrip::before {
+:global(:is([data-codexhost-shell], [data-tauri-shell]):not([data-fullscreen])) .topStrip::before {
   content: "";
   flex: 0 0 calc(var(--dsh-mac-lights-end) + 8px);
   height: calc(var(--dsh-mac-lights-bottom) - 6px);
@@ -559,24 +559,25 @@
   transform: scale(0.988);
 }
 
-/* macOS Electron vibrancy: the themed elevated fill reads as a foreign slab on
+/* macOS vibrancy shell: the themed elevated fill reads as a foreign slab on
    the translucent sidebar; a white wash sits in the glass like native macOS
-   sidebar controls. Tauri uses an opaque sidebar and keeps the quiet base row. */
-:global([data-platform="darwin"]:not([data-tauri-shell])) .newSession {
+   sidebar controls. CodexHost desktop shell uses an opaque sidebar and keeps the quiet base row. */
+:global([data-platform="darwin"]:not([data-codexhost-shell]):not([data-tauri-shell])) .newSession {
   background: rgb(255 255 255 / 0.55);
 }
 
-:global([data-platform="darwin"]:not([data-tauri-shell])) .newSession:hover {
+:global([data-platform="darwin"]:not([data-codexhost-shell]):not([data-tauri-shell]))
+  .newSession:hover {
   background: rgb(255 255 255 / 0.3);
 }
 
-:global([data-platform="darwin"]:not([data-tauri-shell]))
+:global([data-platform="darwin"]:not([data-codexhost-shell]):not([data-tauri-shell]))
   :global([data-ds-dark-theme])
   .newSession {
   background: rgb(255 255 255 / 0.15);
 }
 
-:global([data-platform="darwin"]:not([data-tauri-shell]))
+:global([data-platform="darwin"]:not([data-codexhost-shell]):not([data-tauri-shell]))
   :global([data-ds-dark-theme])
   .newSession:hover {
   background: rgb(255 255 255 / 0.2);
@@ -643,8 +644,16 @@
 @media (hover: none), (pointer: coarse) {
   .root:not(.collapsed) .newSession,
   .root:not(.collapsed) .panelRow {
-    min-height: 44px;
+    min-height: 36px;
   }
+}
+
+:global([data-phone-drawer]) .logoRow {
+  margin-bottom: 6px;
+}
+
+:global([data-phone-drawer]) .panelCollapse[data-open="true"] {
+  margin-bottom: 8px;
 }
 
 .newSessionShortcut {
@@ -794,7 +803,6 @@
 .panelRow.panelActive {
   background: var(--dsw-specific-sidebar-nav-item-active);
   color: var(--ch-sidebar-text-selected);
-  font-weight: 500;
 }
 
 .panelRow:focus-visible {

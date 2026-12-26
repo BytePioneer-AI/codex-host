@@ -5,6 +5,7 @@ import {
   useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -25,12 +26,14 @@ import {
   IconSearchOutlineRegular,
   IconSparkleRegular,
   IconThinkOutlineRegular,
+  RowRunningFocusProvider,
+  SUPPRESSED_ROW_RUNNING_FOCUS,
   TextShimmer,
   focusWithoutRing,
   pointerModality,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { GroupKey, NodeReference } from "@deepseek-ai/dsh-client-ui-conversation/client";
-import type { ProcessActivity } from "../contract/process-groups.ts";
+import type { ProcessActivity, ProcessCategory } from "../contract/process-groups.ts";
 import type { ChatStoreState } from "../contract/store.ts";
 import type { ChatViewSlotProps } from "../contract/slots.ts";
 import { storedTurnProcessEntry } from "../stores.ts";
@@ -38,10 +41,15 @@ import { computeGroupOuterHidden } from "./chat-row-visibility.ts";
 import { ChatNodeSeat } from "./ChatNodeSeat.tsx";
 import { useNearViewport } from "./near-viewport.ts";
 import { chatRenderKey } from "./render-entry.ts";
+import { useChatRunningFocus } from "./running-focus-context.tsx";
 import { processTitle } from "./step-process.ts";
 import { useDisclosure } from "./use-disclosure.ts";
 import { useProcessScroll } from "./use-process-scroll.ts";
-import { useChatVirtualState } from "./virtual-state-context.tsx";
+import {
+  useChatVirtualState,
+  type GroupVisibleWindowAnchor,
+  type GroupVisibleWindowState,
+} from "./virtual-state-context.tsx";
 import css from "./ChatGroupSeat.module.css";
 
 type SeatProps = Omit<
@@ -55,6 +63,214 @@ type ChatGroupSeatProps = SeatProps & {
 const PROCESS_TITLE_MINIMUM_MS = 150;
 const NOOP_SUBSCRIBE = (): (() => void) => () => {};
 
+export const GROUP_MEMBER_INITIAL_VISIBLE = 24;
+export const GROUP_MEMBER_CHUNK_STEP = 24;
+
+export type GroupMemberSliceAnchor = GroupVisibleWindowAnchor;
+export type { GroupVisibleWindowState };
+
+export interface GroupMemberSlice {
+  readonly visibleMembers: readonly NodeReference[];
+  readonly hiddenCount: number;
+  readonly nextStepCount: number;
+  readonly anchor: GroupMemberSliceAnchor;
+  readonly startIndex: number;
+  readonly endIndex: number;
+}
+
+function normalizeVisibleCount(visibleCount: number): number {
+  if (!Number.isFinite(visibleCount)) return GROUP_MEMBER_INITIAL_VISIBLE;
+  return Math.max(GROUP_MEMBER_INITIAL_VISIBLE, Math.floor(visibleCount));
+}
+
+/**
+ * Create the initial visible window state when a group opens or first mounts expanded.
+ * Running groups (`closed === false`) lock to `"tail"` with `pinnedStartKey` at the earliest
+ * initially mounted member; closed groups lock to `"head"`.
+ */
+export function createGroupVisibleWindow(
+  members: readonly NodeReference[],
+  closed: boolean | undefined,
+): GroupVisibleWindowState {
+  const anchor: GroupMemberSliceAnchor = closed === false ? "tail" : "head";
+  const pinnedStartKey =
+    anchor === "tail"
+      ? members[Math.max(0, members.length - GROUP_MEMBER_INITIAL_VISIBLE)]?.key
+      : undefined;
+  return {
+    anchor,
+    ...(pinnedStartKey === undefined ? {} : { pinnedStartKey }),
+    visibleCount: GROUP_MEMBER_INITIAL_VISIBLE,
+  };
+}
+
+/**
+ * Compute the currently mounted slice of a process group's members.
+ * When given a `GroupVisibleWindowState`, honors its locked `anchor` and `pinnedStartKey`
+ * so closing a running group never flips anchors and appending live steps never evicts
+ * earlier mounted members.
+ */
+export function computeGroupMemberSlice(
+  members: readonly NodeReference[],
+  windowOrVisibleCount: GroupVisibleWindowState | number,
+  closed?: boolean | undefined,
+): GroupMemberSlice {
+  const total = members.length;
+  const windowState: GroupVisibleWindowState =
+    typeof windowOrVisibleCount === "number"
+      ? {
+          anchor: closed === false ? "tail" : "head",
+          visibleCount: normalizeVisibleCount(windowOrVisibleCount),
+        }
+      : {
+          anchor: windowOrVisibleCount.anchor,
+          ...(windowOrVisibleCount.pinnedStartKey === undefined
+            ? {}
+            : { pinnedStartKey: windowOrVisibleCount.pinnedStartKey }),
+          visibleCount: normalizeVisibleCount(windowOrVisibleCount.visibleCount),
+        };
+  const { anchor, pinnedStartKey } = windowState;
+  const effectiveVisible = windowState.visibleCount;
+
+  if (anchor === "tail") {
+    let startIndex = Math.max(0, total - effectiveVisible);
+    if (pinnedStartKey !== undefined) {
+      const pinnedIndex = members.findIndex((member) => member.key === pinnedStartKey);
+      if (pinnedIndex !== -1) {
+        startIndex = Math.min(pinnedIndex, startIndex);
+      }
+    }
+    if (startIndex === 0) {
+      return {
+        visibleMembers: members,
+        hiddenCount: 0,
+        nextStepCount: 0,
+        anchor,
+        startIndex: 0,
+        endIndex: total,
+      };
+    }
+    const hiddenCount = startIndex;
+    const nextStepCount = Math.min(GROUP_MEMBER_CHUNK_STEP, hiddenCount);
+    return {
+      visibleMembers: members.slice(startIndex, total),
+      hiddenCount,
+      nextStepCount,
+      anchor,
+      startIndex,
+      endIndex: total,
+    };
+  }
+
+  if (total <= effectiveVisible) {
+    return {
+      visibleMembers: members,
+      hiddenCount: 0,
+      nextStepCount: 0,
+      anchor,
+      startIndex: 0,
+      endIndex: total,
+    };
+  }
+  const hiddenCount = total - effectiveVisible;
+  const nextStepCount = Math.min(GROUP_MEMBER_CHUNK_STEP, hiddenCount);
+  return {
+    visibleMembers: members.slice(0, effectiveVisible),
+    hiddenCount,
+    nextStepCount,
+    anchor,
+    startIndex: 0,
+    endIndex: effectiveVisible,
+  };
+}
+
+/** Advance visible count by one chunk, clamping to the total member count. */
+export function computeNextGroupVisibleCount(
+  currentVisibleCount: number,
+  totalCount: number,
+): number {
+  const effective = normalizeVisibleCount(currentVisibleCount);
+  if (totalCount <= effective) return totalCount;
+  return Math.min(totalCount, effective + GROUP_MEMBER_CHUNK_STEP);
+}
+
+/** Expand a locked `GroupVisibleWindowState` by one chunk in its locked anchor direction. */
+export function computeNextGroupVisibleWindow(
+  members: readonly NodeReference[],
+  currentWindow: GroupVisibleWindowState,
+): GroupVisibleWindowState {
+  const slice = computeGroupMemberSlice(members, currentWindow);
+  if (currentWindow.anchor === "tail") {
+    const nextStartIndex = Math.max(0, slice.startIndex - GROUP_MEMBER_CHUNK_STEP);
+    const nextPinnedStartKey = members[nextStartIndex]?.key;
+    const nextVisibleCount = Math.max(
+      normalizeVisibleCount(currentWindow.visibleCount),
+      members.length - nextStartIndex,
+    );
+    return {
+      anchor: "tail",
+      ...(nextPinnedStartKey === undefined ? {} : { pinnedStartKey: nextPinnedStartKey }),
+      visibleCount: nextVisibleCount,
+    };
+  }
+  return {
+    anchor: "head",
+    visibleCount: computeNextGroupVisibleCount(currentWindow.visibleCount, members.length),
+  };
+}
+
+/**
+ * Return the expanded `GroupVisibleWindowState` needed so `revealNodeKey` is mounted
+ * without dropping currently mounted members, or `null` when absent or already mounted.
+ */
+export function computeExpandedGroupVisibleWindowForReveal(
+  members: readonly NodeReference[],
+  revealNodeKey: string | undefined,
+  currentWindow: GroupVisibleWindowState | undefined,
+  closed: boolean | undefined,
+): GroupVisibleWindowState | null {
+  if (revealNodeKey === undefined) return null;
+  const targetIndex = members.findIndex((member) => member.key === revealNodeKey);
+  if (targetIndex === -1) return null;
+  const baseWindow = currentWindow ?? createGroupVisibleWindow(members, closed);
+  const slice = computeGroupMemberSlice(members, baseWindow);
+  if (targetIndex >= slice.startIndex && targetIndex < slice.endIndex) return null;
+  if (baseWindow.anchor === "tail") {
+    const nextPinnedStartKey = members[targetIndex]?.key;
+    return {
+      anchor: "tail",
+      ...(nextPinnedStartKey === undefined ? {} : { pinnedStartKey: nextPinnedStartKey }),
+      visibleCount: Math.max(
+        normalizeVisibleCount(baseWindow.visibleCount),
+        members.length - targetIndex,
+      ),
+    };
+  }
+  return {
+    anchor: "head",
+    visibleCount: Math.max(normalizeVisibleCount(baseWindow.visibleCount), targetIndex + 1),
+  };
+}
+
+/**
+ * Return the minimum visible count needed so `revealNodeKey` is mounted in the active slice,
+ * or `null` when the target is absent or already mounted.
+ */
+export function computeRequiredVisibleCountForReveal(
+  members: readonly NodeReference[],
+  revealNodeKey: string | undefined,
+  currentVisibleCount: number,
+  closed: boolean | undefined,
+): number | null {
+  if (revealNodeKey === undefined) return null;
+  const targetIndex = members.findIndex((member) => member.key === revealNodeKey);
+  if (targetIndex === -1) return null;
+  const effective = normalizeVisibleCount(currentVisibleCount);
+  const anchor: GroupMemberSliceAnchor = closed === false ? "tail" : "head";
+  const required = anchor === "tail" ? members.length - targetIndex : targetIndex + 1;
+  return required > effective ? required : null;
+}
+
 type ProcessTitleActivity = ProcessActivity | "thinking";
 
 interface LiveProcessTitle {
@@ -63,7 +279,8 @@ interface LiveProcessTitle {
   readonly preparing: boolean;
 }
 
-const PROCESS_ICONS: Record<ProcessTitleActivity, ReactNode> = {
+const PROCESS_ICONS: Record<ProcessTitleActivity, ReactNode> &
+  Partial<Record<ProcessCategory, ReactNode>> = {
   thinking: <IconThinkOutlineRegular />,
   read: <IconBrowseOutlineRegular size={14} />,
   readImage: <IconBrowseOutlineRegular size={14} />,
@@ -139,6 +356,8 @@ const ProcessGroupHeader = memo(function ProcessGroupHeader({
   open,
   bodyId,
   toggle,
+  shimmer,
+  trailingMeta,
 }: {
   readonly groupKey: GroupKey;
   readonly useChatGroup: ChatViewSlotProps["useChatGroup"];
@@ -147,6 +366,8 @@ const ProcessGroupHeader = memo(function ProcessGroupHeader({
   readonly open: boolean;
   readonly bodyId: string;
   readonly toggle: () => void;
+  readonly shimmer: boolean;
+  readonly trailingMeta?: ReactNode | undefined;
 }) {
   const data = useChatGroup(groupKey, (group) => group?.data);
   const detailed = usePresentation((policy) => data?.closed === false && policy.liveProcessDetail);
@@ -189,15 +410,16 @@ const ProcessGroupHeader = memo(function ProcessGroupHeader({
     >
       <span className={css.leading} aria-hidden="true">
         <span className={css.activityIcon} data-step-process-icon>
-          {PROCESS_ICONS[activity]}
+          {PROCESS_ICONS[activity] ?? PROCESS_ICONS.commands}
         </span>
         <span className={css.chevron} data-step-process-chevron>
           {open ? <IconChevronUpOutlineRegular /> : <IconChevronDownOutlineRegular />}
         </span>
       </span>
-      <TextShimmer active={!data.closed}>
+      <TextShimmer active={!data.closed && shimmer} className={css.shimmer}>
         <TextShimmer className={css.label}>{title}</TextShimmer>
       </TextShimmer>
+      {!data.closed && shimmer ? trailingMeta : null}
     </button>
   );
 });
@@ -211,6 +433,8 @@ const ChatGroupBody = memo(function ChatGroupBody({
   grouped,
   open,
   setOpen,
+  visibleWindow,
+  setVisibleWindow,
   ...props
 }: SeatProps & {
   readonly groupKey: GroupKey;
@@ -220,11 +444,18 @@ const ChatGroupBody = memo(function ChatGroupBody({
   readonly grouped: boolean;
   readonly open: boolean;
   readonly setOpen: (open: boolean) => void;
+  readonly visibleWindow: GroupVisibleWindowState | undefined;
+  readonly setVisibleWindow: (next: GroupVisibleWindowState | undefined) => void;
 }) {
   const bodyRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const bodyId = useId();
-  const { edges, events, initialize } = useProcessScroll(bodyRef, contentRef, open, grouped);
+  const { edges, events, initialize, preserveAnchorOnNextResize } = useProcessScroll(
+    bodyRef,
+    contentRef,
+    open,
+    grouped,
+  );
   const toggle = useCallback(() => {
     if (!open) initialize(closed === false ? "bottom" : "top");
     setOpen(!open);
@@ -236,6 +467,73 @@ const ChatGroupBody = memo(function ChatGroupBody({
     grouped && edges.canScrollDown ? css.fadeBottom : "",
   ];
   const shouldMountMembers = !grouped || open;
+  const effectiveWindow = useMemo(
+    () => visibleWindow ?? createGroupVisibleWindow(members, closed),
+    [closed, members, visibleWindow],
+  );
+  const slice = useMemo(
+    () => computeGroupMemberSlice(members, effectiveWindow),
+    [effectiveWindow, members],
+  );
+  const loadMore = useCallback(() => {
+    if (effectiveWindow.anchor === "tail") {
+      preserveAnchorOnNextResize();
+    }
+    setVisibleWindow(computeNextGroupVisibleWindow(members, effectiveWindow));
+  }, [effectiveWindow, members, preserveAnchorOnNextResize, setVisibleWindow]);
+  const loadMoreLabel =
+    slice.hiddenCount === 0
+      ? ""
+      : slice.anchor === "tail"
+        ? slice.nextStepCount < slice.hiddenCount
+          ? props.t("message.stepProcess.showEarlierChunk", {
+              count: slice.nextStepCount,
+              remaining: slice.hiddenCount,
+            })
+          : props.t("message.stepProcess.showEarlier", {
+              remaining: slice.hiddenCount,
+            })
+        : slice.nextStepCount < slice.hiddenCount
+          ? props.t("message.stepProcess.showMoreChunk", {
+              count: slice.nextStepCount,
+              remaining: slice.hiddenCount,
+            })
+          : props.t("message.stepProcess.showMore", {
+              remaining: slice.hiddenCount,
+            });
+  const loadMoreButton =
+    slice.hiddenCount > 0 ? (
+      <button
+        type="button"
+        className={css.loadMore}
+        data-step-process-load-more={slice.anchor}
+        data-remaining-count={slice.hiddenCount}
+        onClick={loadMore}
+      >
+        <span className={css.loadMoreIcon} aria-hidden="true">
+          {slice.anchor === "tail" ? (
+            <IconChevronUpOutlineRegular />
+          ) : (
+            <IconChevronDownOutlineRegular />
+          )}
+        </span>
+        <span className={css.loadMoreLabel}>{loadMoreLabel}</span>
+      </button>
+    ) : null;
+  const chatFocus = useChatRunningFocus();
+  const isGroupFocus =
+    grouped &&
+    chatFocus !== null &&
+    chatFocus.focus.kind === "group" &&
+    chatFocus.focus.groupKey === groupKey;
+  const headerShimmer = grouped && (chatFocus === null ? closed === false : isGroupFocus);
+  const memberElements = (
+    <div ref={contentRef} className={css.content} data-step-process-content data-chat-flow="">
+      {slice.anchor === "tail" ? loadMoreButton : null}
+      <GroupMembers {...props} members={slice.visibleMembers} />
+      {slice.anchor === "head" ? loadMoreButton : null}
+    </div>
+  );
   return (
     <>
       <div hidden={!grouped}>
@@ -247,7 +545,10 @@ const ChatGroupBody = memo(function ChatGroupBody({
           open={open}
           bodyId={bodyId}
           toggle={toggle}
+          shimmer={headerShimmer}
+          trailingMeta={isGroupFocus ? chatFocus.elapsedMeta : undefined}
         />
+        {isGroupFocus ? chatFocus.heartbeatNote : null}
       </div>
       <div
         ref={bodyRef}
@@ -261,9 +562,13 @@ const ChatGroupBody = memo(function ChatGroupBody({
         {...events}
       >
         {shouldMountMembers ? (
-          <div ref={contentRef} className={css.content} data-step-process-content data-chat-flow="">
-            <GroupMembers {...props} members={members} />
-          </div>
+          grouped ? (
+            <RowRunningFocusProvider value={SUPPRESSED_ROW_RUNNING_FOCUS}>
+              {memberElements}
+            </RowRunningFocusProvider>
+          ) : (
+            memberElements
+          )
         ) : null}
       </div>
     </>
@@ -299,16 +604,70 @@ export const ChatGroupSeat = memo(function ChatGroupSeat({
     ),
     () => false,
   );
+  const [localVisibleWindowState, setLocalVisibleWindowState] = useState<{
+    readonly groupKey: GroupKey;
+    readonly window: GroupVisibleWindowState | undefined;
+  }>(() => ({ groupKey, window: undefined }));
+  const localVisibleWindow =
+    localVisibleWindowState.groupKey === groupKey ? localVisibleWindowState.window : undefined;
+  const hoistedVisibleWindow = useSyncExternalStore(
+    useCallback(
+      (listener) =>
+        virtualState === null
+          ? NOOP_SUBSCRIBE()
+          : virtualState.subscribeGroupVisibleWindow(groupKey, listener),
+      [virtualState, groupKey],
+    ),
+    useCallback(
+      () => (virtualState === null ? undefined : virtualState.getGroupVisibleWindow(groupKey)),
+      [virtualState, groupKey],
+    ),
+    () => undefined,
+  );
+  const visibleWindow = virtualState !== null ? hoistedVisibleWindow : localVisibleWindow;
+  const setVisibleWindow = useCallback(
+    (next: GroupVisibleWindowState | undefined) => {
+      if (virtualState !== null) {
+        virtualState.setGroupVisibleWindow(groupKey, next);
+      } else {
+        setLocalVisibleWindowState({ groupKey, window: next });
+      }
+    },
+    [groupKey, virtualState],
+  );
+
   const open = virtualState !== null ? hoistedOpen : localDisclosure.expanded;
   const setOpen = useCallback(
     (next: boolean) => {
+      if (next) {
+        if (members !== undefined) {
+          if (virtualState !== null) {
+            if (virtualState.getGroupVisibleWindow(groupKey) === undefined) {
+              virtualState.setGroupVisibleWindow(
+                groupKey,
+                createGroupVisibleWindow(members, closed),
+              );
+            }
+          } else {
+            setLocalVisibleWindowState((prev) =>
+              prev.groupKey === groupKey && prev.window !== undefined
+                ? prev
+                : { groupKey, window: createGroupVisibleWindow(members, closed) },
+            );
+          }
+        }
+      } else if (virtualState !== null) {
+        virtualState.clearGroupVisibleWindow(groupKey);
+      } else {
+        setLocalVisibleWindowState({ groupKey, window: undefined });
+      }
       if (virtualState !== null) {
         virtualState.setGroupOpen(groupKey, next);
       } else {
         localDisclosure.setExpanded(next);
       }
     },
-    [groupKey, localDisclosure, virtualState],
+    [closed, groupKey, localDisclosure, members, virtualState],
   );
 
   const firstKey = members?.[0]?.key ?? "";
@@ -340,23 +699,102 @@ export const ChatGroupSeat = memo(function ChatGroupSeat({
   const rootRef = useRef<HTMLDivElement | null>(null);
   useNearViewport(rootRef, members !== undefined && !outerHidden);
 
+  const isSubagentGroup = groupKind === "subagent";
+  const shouldMountMembers = !grouped || open;
+  const prevShouldMountRef = useRef(shouldMountMembers);
   const containsRevealTarget =
     props.revealNodeKey !== undefined &&
     members !== undefined &&
     members.some((member) => member.key === props.revealNodeKey);
 
+  // Lock initial visible window when mounting expanded (or opened externally) and clear on collapse.
   useLayoutEffect(() => {
-    if (!containsRevealTarget) return;
+    const wasMounted = prevShouldMountRef.current;
+    prevShouldMountRef.current = shouldMountMembers;
+    if (isSubagentGroup || members === undefined || outerHidden) return;
+    if (shouldMountMembers) {
+      if (visibleWindow === undefined) {
+        setVisibleWindow(createGroupVisibleWindow(members, closed));
+      } else if (
+        visibleWindow.anchor === "tail" &&
+        visibleWindow.pinnedStartKey === undefined &&
+        members.length > 0
+      ) {
+        const firstMountedKey =
+          members[Math.max(0, members.length - visibleWindow.visibleCount)]?.key;
+        if (firstMountedKey !== undefined) {
+          setVisibleWindow({ ...visibleWindow, pinnedStartKey: firstMountedKey });
+        }
+      }
+    } else if (wasMounted && visibleWindow !== undefined) {
+      setVisibleWindow(undefined);
+    }
+  }, [
+    closed,
+    isSubagentGroup,
+    members,
+    outerHidden,
+    setVisibleWindow,
+    shouldMountMembers,
+    visibleWindow,
+  ]);
+
+  useLayoutEffect(() => {
+    if (!containsRevealTarget || members === undefined) return;
     if (outerHidden) revealOuter();
+    const baseWindow = visibleWindow ?? createGroupVisibleWindow(members, closed);
     if (grouped && !open) setOpen(true);
-  }, [containsRevealTarget, grouped, open, outerHidden, revealOuter, setOpen]);
+    if (!isSubagentGroup) {
+      const expanded = computeExpandedGroupVisibleWindowForReveal(
+        members,
+        props.revealNodeKey,
+        baseWindow,
+        closed,
+      );
+      if (expanded !== null) {
+        setVisibleWindow(expanded);
+      } else if (visibleWindow === undefined) {
+        setVisibleWindow(baseWindow);
+      }
+    }
+  }, [
+    closed,
+    containsRevealTarget,
+    grouped,
+    isSubagentGroup,
+    members,
+    open,
+    outerHidden,
+    props.revealNodeKey,
+    revealOuter,
+    setOpen,
+    setVisibleWindow,
+    visibleWindow,
+  ]);
 
   useEffect(() => {
-    if (outerHidden && open) setOpen(false);
-  }, [outerHidden, open, setOpen]);
+    if (!outerHidden) return;
+    if (open) setOpen(false);
+    else if (visibleWindow !== undefined) setVisibleWindow(undefined);
+  }, [outerHidden, open, setOpen, setVisibleWindow, visibleWindow]);
+
+  const chatFocus = useChatRunningFocus();
+  const isSubagentGroupFocus =
+    isSubagentGroup &&
+    chatFocus !== null &&
+    chatFocus.focus.kind === "group" &&
+    chatFocus.focus.groupKey === groupKey;
+  const subagentRowFocus = useMemo(
+    () =>
+      chatFocus === null
+        ? null
+        : isSubagentGroupFocus
+          ? { shimmer: true, trailingMeta: chatFocus.elapsedMeta }
+          : SUPPRESSED_ROW_RUNNING_FOCUS,
+    [chatFocus, isSubagentGroupFocus],
+  );
 
   if (members === undefined || outerHidden) return null;
-  const isSubagentGroup = groupKind === "subagent";
   return (
     <div
       ref={rootRef}
@@ -370,22 +808,27 @@ export const ChatGroupSeat = memo(function ChatGroupSeat({
       data-group-expanded-mode={(!grouped && !isSubagentGroup) || undefined}
     >
       {isSubagentGroup ? (
-        props.renderSlot(
-          "conversation.chat.subagentGroup",
-          {
-            groupKey,
-            turn: turn ?? 0,
-            closed: closed === true,
-            revision,
-            members,
-            nodeStore: props.nodeStore,
-            open,
-            setOpen,
-          },
-          {
-            fallback: <GroupMembers {...props} members={members} />,
-          },
-        )
+        <>
+          <RowRunningFocusProvider value={subagentRowFocus}>
+            {props.renderSlot(
+              "conversation.chat.subagentGroup",
+              {
+                groupKey,
+                turn: turn ?? 0,
+                closed: closed === true,
+                revision,
+                members,
+                nodeStore: props.nodeStore,
+                open,
+                setOpen,
+              },
+              {
+                fallback: <GroupMembers {...props} members={members} />,
+              },
+            )}
+          </RowRunningFocusProvider>
+          {isSubagentGroupFocus ? chatFocus.heartbeatNote : null}
+        </>
       ) : (
         <ChatGroupBody
           {...props}
@@ -396,6 +839,8 @@ export const ChatGroupSeat = memo(function ChatGroupSeat({
           grouped={grouped}
           open={open}
           setOpen={setOpen}
+          visibleWindow={visibleWindow}
+          setVisibleWindow={setVisibleWindow}
         />
       )}
     </div>

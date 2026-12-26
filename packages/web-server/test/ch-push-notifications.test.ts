@@ -1,14 +1,20 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { it } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import webpush from "web-push";
 import type { HostClientUpdate } from "@codexhost/desktop-control";
 import type { ClientInteraction } from "@codexhost/shared-contracts";
 import {
   ChPushNotifications,
   type ChPushNotificationOptions,
 } from "../src/ch-push-notifications.ts";
-import type { PushMessage } from "../src/push.ts";
+import { PushNotifier, type PushMessage } from "../src/push.ts";
+import { DataDir } from "../src/store.ts";
+import { RpcRegistry } from "../src/transport.ts";
 import { remoteGroupRoomId } from "../src/groups.ts";
 import { remoteSessionId } from "../src/remote-sessions.ts";
 import { FakeChChannel } from "./support/ch-channel.ts";
@@ -19,6 +25,7 @@ function fixture(options?: ChPushNotificationOptions) {
   const messages: PushMessage[] = [];
   const push = {
     subscriptionCount: 1,
+    hasMutedChildSessions: false,
     async notify(message: PushMessage) {
       messages.push(message);
       return 1;
@@ -506,4 +513,170 @@ it("routes group-originated completions to roomId, suppresses silent [[NO_REPLY]
   assert.equal(f.messages[1]?.kind, "error");
   assert.equal(f.messages[1]?.roomId, expectedRoomId);
   assert.equal(f.messages[1]?.url, `./?room=${encodeURIComponent(expectedRoomId)}`);
+});
+
+it("mutes delegated and native children only on opted-in devices across subscription refresh", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "codexhost-child-push-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const data = new DataDir(root);
+  const subscribe = async (push: PushNotifier, device: string, options = {}) => {
+    const rpc = new RpcRegistry();
+    push.register(rpc);
+    const subscription = {
+      endpoint: "https://push.test/" + device,
+      keys: { p256dh: "p", auth: "a" },
+    };
+    const result = await rpc.dispatch("codexhost/pushSubscribe", {
+      args: { subscription, ...options },
+    });
+    assert.equal(result.ok, true);
+  };
+  const initial = new PushNotifier(data);
+  await subscribe(initial, "all");
+  await subscribe(initial, "quiet", { muteChildSessions: true });
+  await subscribe(initial, "quiet");
+  await subscribe(initial, "renewed", { previousEndpoint: "https://push.test/quiet" });
+  const push = new PushNotifier(data);
+  const host = new FakeChChannel();
+  const parent = host.add("parent", "/workspace");
+  const child = host.add("child", "/workspace");
+  const native = host.add("native", "/workspace");
+  native.parentThreadId = child.id;
+  const spawned = host.add("spawned", "/workspace");
+  Object.assign(spawned, { modelProvider: "openai", threadSource: "subAgentThreadSpawn" });
+  host.pending = [
+    {
+      threadId: child.id,
+      requestId: 1,
+      kind: "approval",
+      interaction: { type: "approval", title: "Allow?", actions: [] },
+      request: { method: "item/commandExecution/requestApproval" },
+    },
+  ];
+  const notifications = new ChPushNotifications(
+    {
+      ...host.realtime,
+      request: async <T>() => ({ parents: { [child.id]: parent.id } }) as T,
+    },
+    push,
+  );
+  t.after(() => notifications.close());
+  const deliveries: string[] = [];
+  t.mock.method(
+    webpush,
+    "sendNotification",
+    async ({ endpoint }: { endpoint: string }, payload: string) => {
+      const message = JSON.parse(payload) as PushMessage;
+      deliveries.push([endpoint.split("/").pop(), message.sessionId, message.kind].join(":"));
+    },
+  );
+  for (const row of [parent, child, native, spawned]) host.changed(row.id, "turn/completed");
+  await delay(0);
+  assert.deepEqual(deliveries.sort(), [
+    "all:child:approval",
+    "all:child:turn",
+    "all:native:turn",
+    "all:parent:turn",
+    "all:spawned:turn",
+    "renewed:parent:turn",
+  ]);
+  await subscribe(push, "renewed", { muteChildSessions: false });
+  native.turns.push({ id: "again", status: "failed", items: [] });
+  host.changed(native.id, "turn/completed");
+  await delay(0);
+  assert.deepEqual(deliveries.slice(-2).sort(), ["all:native:error", "renewed:native:error"]);
+});
+
+it("derives stable, distinct eventIds for approval -> question -> turn and across local vs peers", async (t) => {
+  const localEvents: Array<{ message: PushMessage; eventId: string }> = [];
+  const local = fixture({
+    onNotification: (message, meta) => localEvents.push({ message, eventId: meta.eventId }),
+    hasListeners: () => true,
+  });
+  t.after(() => local.notifications.close());
+  local.push.subscriptionCount = 0;
+
+  local.host.pending = [
+    {
+      threadId: local.row.id,
+      requestId: 101,
+      kind: "approval",
+      interaction: { type: "approval", title: "Run command?", actions: [] },
+      request: { method: "item/commandExecution/requestApproval" },
+    },
+  ];
+  local.host.changed(local.row.id, "item/commandExecution/requestApproval");
+  await delay(0);
+
+  local.host.pending = [
+    {
+      threadId: local.row.id,
+      requestId: 102,
+      kind: "question",
+      interaction: { type: "question", title: "Pick option", questions: [] },
+      request: { method: "item/tool/requestUserInput" },
+    },
+  ];
+  local.host.changed(local.row.id, "item/tool/requestUserInput");
+  await delay(0);
+
+  local.host.pending = [];
+  local.row.turns = [{ id: "turn-final", status: "completed", items: [] }];
+  local.host.changed(local.row.id, "turn/completed");
+  await delay(0);
+
+  assert.deepEqual(
+    localEvents.map((entry) => entry.message.kind),
+    ["approval", "question", "turn"],
+  );
+  const localIds = localEvents.map((entry) => entry.eventId);
+  assert.equal(new Set(localIds).size, 3, "consecutive events in one session must have unique IDs");
+  for (const id of localIds) {
+    assert.match(id, /^[0-9a-f]{32}$/u);
+    assert.notEqual(id, local.row.id, "eventId must never reuse tag/sessionId");
+    assert.equal(id.includes("/workspace"), false, "eventId must not leak internal paths");
+  }
+
+  // Re-observing the same business event yields the exact same eventId.
+  const replayEvents: string[] = [];
+  const second = new ChPushNotifications(local.host.realtime, local.push, {
+    onNotification: (_message, meta) => replayEvents.push(meta.eventId),
+    hasListeners: () => true,
+  });
+  t.after(() => second.close());
+  local.host.changed(local.row.id, "turn/completed");
+  await delay(0);
+  assert.deepEqual(replayEvents, [localIds[2]]);
+
+  // Same raw epoch/threadId/turnId across local and two different peers must produce distinct eventIds
+  // and keep opaque remote sessionId/roomId untouched.
+  const peerIds: string[] = [];
+  for (const peerHostId of ["remote-peer:peer-a", "remote-peer:peer-b"]) {
+    const peer = fixture({
+      onNotification: (message, meta) => {
+        assert.equal(message.sessionId, remoteSessionId(peerHostId, peer.row.id));
+        peerIds.push(meta.eventId);
+      },
+      hasListeners: () => true,
+      sessionId: (threadId) => remoteSessionId(peerHostId, threadId),
+      roomId: (roomId) => remoteGroupRoomId(peerHostId, roomId),
+    });
+    t.after(() => peer.notifications.close());
+    peer.push.subscriptionCount = 0;
+    peer.host.epoch = local.host.epoch;
+    peer.emit({
+      type: "hello",
+      version: 1,
+      cursor: { epoch: peer.host.epoch, sequence: 0 },
+      reset: true,
+    });
+    peer.row.turns = [{ id: "turn-final", status: "completed", items: [] }];
+    peer.host.changed(peer.row.id, "turn/completed");
+    await delay(0);
+  }
+  assert.equal(
+    new Set([localIds[2], ...peerIds]).size,
+    3,
+    "local and distinct peers must never collide on eventId",
+  );
 });

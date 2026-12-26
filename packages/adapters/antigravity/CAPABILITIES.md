@@ -26,7 +26,7 @@
 | A2 | 工厂 | 必做 | P0 | 支持 | `src/plugin.ts` | `test/plugin.test.ts`、`installed-harness-plugins.test.ts` | 传播环境变量并默认关闭后台自更新弹窗 |
 | A3 | 检查 | 必做 | P0 | 支持 | `src/antigravity-adapter.ts`、`src/model-catalog.ts` | `test/antigravity-adapter.test.ts`；实测 `agy --version` / `agy models` | 校验最低 ACP 版本（`>= 1.5.8`），不创建用户会话 |
 | A4 | 创建 Session | 必做 | P0 | 支持 | `src/antigravity-adapter.ts`、`src/acp-transport.ts` | `test/antigravity-adapter.test.ts`；实测 `session/new` | 未传配置时保持原生默认；预热不产生 `session/list` 空记录 |
-| A5 | 执行 Turn | 必做 | P0 | 支持 | `src/antigravity-adapter.ts`、`src/acp-transport.ts`、`src/acp-projection.ts` | `test/antigravity-adapter.test.ts`、`test/acp-transport.test.ts`；实测 `session/prompt` | 支持文本与图片输入、流式文本与思考块，以及通过并发 `session/prompt` 原生运行中插话（`turn.steer`） |
+| A5 | 执行 Turn | 必做 | P0 | 支持 | `src/antigravity-adapter.ts`、`src/acp-transport.ts`、`src/acp-projection.ts` | `test/antigravity-adapter.test.ts`、`test/acp-transport.test.ts`；实测 `session/prompt` | 支持文本与图片输入、流式文本与思考块，以及通过并发 `session/prompt` 原生运行中插话（`turn.steer`）。群聊仅支持文字插话，确认依据为本次提交后新增且内容一致的原生用户输入记录 |
 | A6 | 取消 | 必做 | P0 | 支持 | `src/antigravity-adapter.ts`、`src/acp-transport.ts` | `test/antigravity-adapter.test.ts`；实测 `session/cancel` | 取消关闭活动交互与工具项，保留会话继续下一轮 |
 | A7 | 只读快照 | 必做 | P0 | 支持 | `src/antigravity-adapter.ts`、`src/native-replay.ts`、`src/acp-projection.ts` | `test/native-history.test.ts`、`test/antigravity-adapter.test.ts` | 直接只读 `~/.gemini/antigravity-cli/conversations/<id>.db` 的 `steps`（用户输入、planner、已结算压缩 checkpoint、警告与工具），解码为事件后交给投影器生成稳定 Turn/Item；不启动 `agy`、不走 `session/load`；活动库读取已提交的 WAL 快照并跳过仍在生成或执行的步骤；数据库不可读或格式未知时报 `Antigravity history unavailable`，无本地镜像、无降级 |
 | A8 | 持久身份 + resume | 必做 | P0 | 支持 | `src/antigravity-adapter.ts`、`src/acp-transport.ts` | `test/antigravity-adapter.test.ts`；实测 `session/resume` | 恢复对象保留持久身份；普通恢复的可写 `session/resume` 延迟到首次执行或配置操作，派生会话在交付前确认可写恢复 |
@@ -69,6 +69,7 @@
 - Fork 与回滚：原生 `agy acp` 1.5.9 未实现 `session/fork` RPC（返回 `-32601 Method not found`），因此克隆 SQLite，按用户输入（`step_type = 14`）或已结算唤醒边界裁剪后调用 `session/resume`。回滚在活动 Turn 期间返回 `sessionBusy`；运行中 Fork 仅当目标是当前会话已确认完成、严格早于活动 Turn 的用户检查点、没有运行中的子代理、源库为 WAL 时放行。边界定位和克隆使用同一只读快照，不占用源会话，也不复制 `brain` 目录。裁剪时 `gen_metadata`、`executor_metadata`、`parent_references`、`battle_mode_infos` 按各自 protobuf 中的原生步骤索引保留前缀（行号不是步骤号），派生摘要由保留前缀重算。
 - 自主唤醒与后台等待：`agy 1.5.15+` 在存在非 daemon 后台任务（如一次性 `schedule` 定时器、非 daemon cron、后台命令、子代理）时保持 `session/prompt` 打开直至任务完成，运行中可直接通过 `turn.steer`（并发 `session/prompt`）插话而不取消后台任务。当模型回复已落盘结算且仅剩非 daemon `schedule` 任务保持 `session/prompt` 打开（无活动非 daemon 命令、运行中子代理或挂起交互）时，Adapter 将该 `session/prompt` 转入后台挂起槽位并立即发布当前 Host Turn 的 `turn.completed`，使 UI 立即空闲并放行后续新 Turn 与 `thread watch` 通知；到点唤醒与常驻 `IsDaemon: true` cron 的空闲态唤醒通过 SQLite 确认边界后独立发布为无输入 Turn。存活的 `schedule` 任务与挂起 prompt 均计入 `hasBackgroundWork()`，避免空闲回收关闭 `agy acp` 子进程；Adapter 按会话持久化每轮 prompt（含同轮插话链及提前收口时间点）的时间窗口并在 Fork/Rollback 时继承保留前缀，使唤醒归属在实时观察、历史回放与派生中保持一致。
 - 权限模式中的 `dangerously-skip-permissions` 对应 CLI 启动参数 `--dangerously-skip-permissions`；在会话空闲态与普通 ACP 模式互切时，Adapter 在保持同一 `nativeSessionId` 的前提下重建进程并通过 `session/resume` 无缝恢复。
+- 成功的 `update_steps` 用完整列表更新当前 Turn 的步骤。实时 ACP 和原生历史回放共用 `TodoWrite` 投影，按调用发起顺序取最后一次成功且完整的更新，空列表清空计划。调用失败、取消或步骤格式不完整时，在原调用位置保留工具记录。`done` 显示为已完成，`skipped` 和 `failed` 在标题中保留原状态，归入待处理以免计为成功。AGY 的步骤只属于本轮请求。
 - 历史由原生 SQLite 读取，包含工具调用名称、参数与配对结果文本；读取不依赖 ACP 进程，耗时为毫秒级，由 Host 分页。连续的用户输入沿用既有分组规则合并为一轮，以保持已存 Turn 身份稳定。
 
 ## 插件外改动
@@ -88,6 +89,7 @@
 | SQLite 历史读取 | `npx vitest run --config tests/vitest.config.js packages/adapters/antigravity/test/native-history.test.ts`；只读读取 69 个真实主会话 | 读取全部成功，393 个已存 Turn ID 按原顺序保留；`readSnapshot` 中位数 0.61 ms、P95 9.03 ms，不启动 ACP |
 | 用量对账与计时 | 既有测试会话的原生 SQLite / 转录只读回放，经过共享 `UsageMeter` | 单请求、多请求、原生问答及重复回放通过；无新增模型调用 |
 | 原生边界 | 本机 `agy 1.5.9` 隔离探针（`initialize` / `session/new` / `prompt` / `request_permission` / `elicitation` / `load` / `resume` / `list`） | 已通过前置实测 |
+| 群聊文字插话 | macOS arm64，`agy 1.6.1`，真实 ACP 和本地原生历史 | 并发提交更正后，旧 prompt 先返回；新增的用户输入记录与更正匹配后才确认，当前 Host Turn 继续输出并按更正完成 |
 | 原生 steer 线协议 | 本机 `agy 1.5.16` 隔离探针（在非 daemon 一次性 `schedule` 定时器等待期间并发发送第二个 `session/prompt`） | 首个 `session/prompt` 立即返回 `end_turn` 与用量，定时器保持 `in_progress` 并在到期后于第二个 `session/prompt` 内完成并结算 |
 | 插件加载 | `npm run build:typescript && npx vitest run -c tests/vitest.config.js packages/host-runtime/test/installed-harness-plugins.test.ts` | 插件打包与真实 Cordis Loader 加载通过 |
 | Host 集成 | 独立 `CODEXHOST_DATA_DIR` 下 `HostRuntime` 全链路隔离验收（预热草稿配置选择、多轮对话、文件 Diff 与审批、Host 重启冷恢复、跨目录 Fork、Rollback、会话导入、会话与全局用量计价） | 5 阶段全链路实测全部通过，退出后 `agy acp` 残留进程为 0 |

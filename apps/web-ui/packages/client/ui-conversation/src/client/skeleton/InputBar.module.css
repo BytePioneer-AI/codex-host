@@ -152,6 +152,18 @@
     -webkit-backdrop-filter: blur(14px);
     backdrop-filter: blur(14px);
   }
+
+  /* Suspend composer backdrop blur while the phone stage translates/scales so
+     WebKit avoids per-frame offscreen blur re-sampling inside the rounded clip. */
+  :global([data-phone-stage-active]) .root:not(.hero) .card::before {
+    background: color-mix(
+      in srgb,
+      var(--composer-surface, var(--dsw-specific-input-major)) 94%,
+      transparent
+    );
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
 }
 
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
@@ -304,6 +316,7 @@
   corner-shape: round;
   background: var(--dsw-alias-state-business-primary);
   animation: input-pending 1s ease-in-out infinite alternate;
+  animation-play-state: var(--dsh-anim-play-state, running);
 }
 
 @keyframes input-pending {
@@ -337,8 +350,6 @@
   user-select: text;
 }
 
-/* Lexical paragraphs are <p> blocks: strip the UA margins so the surface
-   keeps the textarea's line rhythm. */
 .input p {
   margin: 0;
 }
@@ -355,6 +366,24 @@
   content: none;
 }
 
+.input[data-composer-composing] + .placeholder {
+  visibility: hidden;
+}
+
+/* The suggestion wraps over the same box as the empty editable surface and
+   never joins the Lexical document or selection. */
+.grow:has([data-composer-suggestion]) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.grow:has([data-composer-suggestion]) > .input,
+.grow [data-composer-suggestion] {
+  grid-area: 1 / 1;
+}
+
+.grow:has([data-composer-suggestion]) > .placeholder,
+.grow:has(.input[data-composer-composing]) [data-composer-suggestion],
 .input[data-composer-composing] + .placeholder {
   visibility: hidden;
 }
@@ -474,9 +503,13 @@
   flex: none;
   width: 28px;
   height: 28px;
+  margin: 0;
+  padding: 0;
   border: none;
   border-radius: 999px;
   corner-shape: round;
+  -webkit-appearance: none;
+  appearance: none;
   background: transparent;
   color: var(--dsw-alias-label-primary);
   cursor: pointer;
@@ -540,9 +573,13 @@
   flex: none;
   width: 28px;
   height: 28px;
+  margin: 0;
+  padding: 0;
   border: none;
   border-radius: 999px;
   corner-shape: round;
+  -webkit-appearance: none;
+  appearance: none;
   background: var(--dsw-alias-button-primary-fill);
   color: var(--dsw-alias-label-primary-foreground);
   cursor: pointer;
@@ -638,9 +675,9 @@
    It must not establish a containing block: the absolute seats belong to
    .row, outside this descendant scrollport's overflow clip. */
 .row[data-phone-toolbar] {
-  --dsh-composer-edge-inset: 2px;
+  --dsh-composer-edge-inset: 4px;
   --dsh-composer-edge-gap: 2px;
-  --dsh-composer-harness-width: 44px;
+  --dsh-composer-voice-width: 34px;
   padding-inline: var(--dsh-composer-edge-inset);
   flex-wrap: nowrap;
   position: relative;
@@ -665,9 +702,10 @@
   scrollbar-width: none;
 }
 
-.row[data-phone-toolbar] .controlScroll:has([data-toolbar-fixed="harness"]) {
+.row[data-phone-toolbar]:not([data-toolbar-activity])
+  .controlScroll:has([data-toolbar-fixed="voice"]) {
   margin-right: calc(
-    var(--dsh-composer-end-width, 44px) + var(--dsh-composer-harness-width) + 2 *
+    var(--dsh-composer-end-width, 44px) + var(--dsh-composer-voice-width, 44px) + 2 *
       var(--dsh-composer-edge-gap)
   );
 }
@@ -693,21 +731,26 @@
 
 .row[data-phone-toolbar] .modes {
   flex: none;
-  gap: 4px;
+  gap: 2px;
   width: max-content;
 }
 
 .row[data-phone-toolbar] .standardControls {
+  flex: 0 1 auto;
+  gap: 2px;
+  min-width: 0;
+  margin-left: auto;
+}
+
+/* Measure full intrinsic demand before collapsing overflow actions into +. */
+.row[data-phone-toolbar][data-toolbar-measuring] .standardControls {
   flex: none;
   width: max-content;
-  gap: var(--dsh-composer-edge-gap);
-  min-width: 0;
-  margin-left: 0;
 }
 
 @media (pointer: coarse) {
   .row[data-phone-toolbar] .controlScroll button {
-    min-width: 44px;
+    min-width: 30px;
     min-height: 44px;
   }
 }
@@ -720,7 +763,7 @@
   display: flex;
   flex: none;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
 }
 
 .row[data-phone-toolbar] .addSeat {
@@ -732,19 +775,20 @@
   margin-left: 0;
 }
 
-/* Transparent borders keep the existing 28/30px themed circles inside
-   separate 44px targets, including simultaneous Stop and Send. */
+/* Transparent borders keep the existing 28px themed circles inside
+   separate 38x44 targets, including simultaneous Stop and Send. */
 .row[data-phone-toolbar] .add,
 .row[data-phone-toolbar] .primary {
   box-sizing: border-box;
-  width: 44px;
+  width: 38px;
   height: 44px;
   background-clip: padding-box;
 }
 
 .row[data-phone-toolbar] .add,
 .row[data-phone-toolbar] .primary {
-  border: 8px solid transparent;
+  border-block: 8px solid transparent;
+  border-inline: 5px solid transparent;
 }
 
 .row[data-phone-toolbar] .primary:active:not(:disabled) {

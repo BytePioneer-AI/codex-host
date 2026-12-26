@@ -52,6 +52,18 @@ export function isExecutableFile(filePath: string, platform: NodeJS.Platform): b
   }
 }
 
+const MAX_CANDIDATE_SHIM_BYTES = 64 * 1024;
+
+export function readCandidateTextFile(filePath: string): string | undefined {
+  try {
+    const stat = fs.statSync(filePath);
+    if (!stat.isFile() || stat.size > MAX_CANDIDATE_SHIM_BYTES) return undefined;
+    return fs.readFileSync(filePath, "utf8");
+  } catch {
+    return undefined;
+  }
+}
+
 export function isDirectory(candidate: string): boolean {
   try {
     return fs.statSync(candidate).isDirectory();

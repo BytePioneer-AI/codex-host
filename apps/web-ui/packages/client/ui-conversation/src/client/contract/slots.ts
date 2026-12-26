@@ -1,6 +1,5 @@
 /** Target-neutral Conversation slot declarations and composed component props. */
 import type { ReactNode, RefObject } from "react";
-import type { LexicalEditor } from "lexical";
 import type { FileAttachmentRef, ImageAttachmentRef } from "@deepseek-ai/dsh-attachment";
 import type { SessionSnapshot } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { FileUploadReceiptId } from "@deepseek-ai/dsh-client-file-upload/client";
@@ -26,7 +25,12 @@ import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { WorkspaceId } from "@deepseek-ai/dsh-workspace/types";
 import type { ComposerBlock } from "./composer-blocks.ts";
 import type { DraftAttachmentId, InputActions, InputNotice, InputState } from "./input.ts";
-import type { ComposerKeyboard, DraftSnapshot, EditSelection } from "./draft-editor.ts";
+import type {
+  ComposerKeyboard,
+  DraftEditorHandle,
+  DraftSnapshot,
+  EditSelection,
+} from "./draft-editor.ts";
 import type { createConversationStore } from "../stores.ts";
 import type { BusyEnterBehavior } from "./composer-submission.ts";
 import type { ConversationSnapshot } from "./snapshot.ts";
@@ -179,9 +183,19 @@ export interface OriginalImageLease {
   readonly release: () => void;
 }
 
-/** Durable image loader with an optional synchronous cache read and on-demand original lease. */
+/** Scoped lease over a cached preview image URL with live swap handoff. */
+export interface HistoricalImageLease {
+  readonly url: string;
+  readonly subscribeUrlChange: (listener: (nextUrl: string) => void) => () => void;
+  readonly confirmUrlChange: () => void;
+  readonly release: () => void;
+}
+
+/** Durable image loader with optional synchronous cache reads, preview leases, and on-demand original lease. */
 export type MessageImageLoader = ((attachment: ImageAttachmentRef) => Promise<string>) & {
   peek?: (attachment: ImageAttachmentRef) => string | undefined;
+  peekLease?: (attachment: ImageAttachmentRef) => HistoricalImageLease | undefined;
+  acquireLease?: (attachment: ImageAttachmentRef) => Promise<HistoricalImageLease>;
   /** Revalidate the image reference after the user explicitly retries a failed thumbnail. */
   reload?: (attachment: ImageAttachmentRef) => Promise<string>;
   dimensions?: (
@@ -308,12 +322,6 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
       scope: "root";
       owner: EmptyWorkspaceOwnerProps;
     };
-    /** Brand mark shown before the blank-session headline. */
-    "conversation.hero.brand.mark": {
-      kind: "single";
-      scope: "root";
-      owner: HeroBrandMarkOwnerProps;
-    };
     /** Agent-preset control staged for a New Session. */
     "conversation.hero.agentPreset": {
       kind: "single";
@@ -334,8 +342,24 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
     "conversation.input.notice": { kind: "list"; scope: "session" };
     /** Ambient entries below the composer card. */
     "conversation.composer.dock": { kind: "list"; scope: "session" };
+    /** Compact controls below the blank-session Hero composer card. */
+    "conversation.hero.dock": {
+      kind: "list";
+      scope: "session";
+      ownerProps: { readonly setSubmitHold?: (token: string, held: boolean) => void };
+    };
     /** Compact controls at the left of the composer tool row. */
     "conversation.input.left": { kind: "list"; scope: "session" };
+    /** Optional inline suggestion over the empty editable draft. */
+    "conversation.input.suggestion": {
+      kind: "single";
+      scope: "session";
+      owner: InputControlOwnerProps & {
+        menuOpen: boolean;
+        composing: () => boolean;
+        bindKeys: (handle: (key: "Tab" | "Escape") => boolean) => () => void;
+      };
+    };
     /**
      * Compact controls before submit. An action opting into the phone overflow
      * menu marks its resident trigger `data-composer-overflow-action` and keeps
@@ -345,6 +369,12 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
       kind: "list";
       scope: "session";
       owner: { overflowActions?: boolean };
+    };
+    /** A session action may occupy the primary seat while the composer is empty. */
+    "conversation.input.emptyAction": {
+      kind: "single";
+      scope: "session";
+      owner: { defaultAction: ReactNode; keepDefaultAction: boolean; className: string };
     };
     /** Compact action after the model selector; it can expand across the toolbar while retaining the editor and submit action. */
     "conversation.input.activity": {
@@ -390,7 +420,6 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
         "conversation.composer": { kind: "chain"; scope: "session" };
         "conversation.composer.bar": { kind: "single"; scope: "session-maybe" };
         "conversation.input.dock": { kind: "list"; scope: "session" };
-        "conversation.hero.brand.mark": { kind: "single"; scope: "root" };
         "conversation.hero.workspace": { kind: "single"; scope: "root" };
         "conversation.hero.agentPreset": { kind: "single"; scope: "session-maybe" };
         "conversation.hero.recent": { kind: "single"; scope: "root" };
@@ -522,14 +551,14 @@ export type SessionCreationView =
 
 /** Plain-text editor face bound to InputBar while a New Session is being created. */
 export interface PendingDraftFace {
-  readonly editor: LexicalEditor;
+  readonly editor: DraftEditorHandle;
   paste(text: string): void;
 }
 
 /** Business callbacks injected into the resident Conversation shell. */
 export interface ConversationInjected {
   /** Borrowed current Composer editor for the package-owned native reference drop target. */
-  referenceEditor: LexicalEditor | undefined;
+  referenceEditor: DraftEditorHandle | undefined;
   /** Connect a blank Session; null explicitly selects no project on a supporting Host. */
   selectWorkspace: (workspaceId: WorkspaceId | null) => Promise<void>;
   /** Retry a failed New Session creation without clearing the pending draft. */
@@ -682,6 +711,8 @@ export interface InputControlOwnerProps {
 
 /** A toolbar activity hides ordinary accessory controls while expanded; its occupant must release expansion on unmount. */
 export interface InputActivityOwnerProps extends InputControlOwnerProps {
+  /** Whether the composer is in the shell's phone layout. */
+  phone: boolean;
   /** @param active - whether the occupant needs the toolbar width before the submit action. */
   onActiveChange: (active: boolean) => void;
 }
@@ -694,10 +725,12 @@ export type ComposerBarProps = PropsRuntime<"conversation.composer.bar"> &
     | "conversation.input.notice"
     | "conversation.input.permission"
     | "conversation.input.left"
+    | "conversation.input.suggestion"
     | "conversation.input.plan"
     | "conversation.input.right"
     | "conversation.input.model"
     | "conversation.input.activity"
+    | "conversation.input.emptyAction"
     | "conversation.composer.dock"
   > &
   InjectFace<ComposerBarInjected> &
@@ -711,14 +744,6 @@ export interface ComposerChainProps {
   session: SessionSnapshot | undefined;
   /** Effective business-owned interaction awaiting the user in this Session. */
   pendingInteraction: SessionPendingInteraction | undefined;
-}
-
-/** Presentation props supplied to the blank-session brand mark. */
-export interface HeroBrandMarkOwnerProps {
-  /** Requested square edge in pixels. */
-  size: number;
-  /** Host class preserving the surrounding mark geometry. */
-  className?: string | undefined;
 }
 
 /** Owner share of floating overlays anchored to the main Conversation root. */

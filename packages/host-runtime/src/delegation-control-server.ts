@@ -28,8 +28,12 @@ import { verifyDelegationBearerToken } from "./bearer-token.js";
 import type { HostInventory } from "./host-inventory.js";
 import { validateThreadExportInput, type ThreadExportInput } from "./delegation-thread-export.js";
 import {
+  GROUP_CLI_CREATE,
+  GROUP_CLI_DELETE,
   GROUP_CLI_LIST,
+  GROUP_CLI_MEMBER_ADD,
   GROUP_CLI_MEMBER_REBIND,
+  GROUP_CLI_MEMBER_REMOVE,
   GROUP_CLI_MEMBER_RESET,
   GROUP_CLI_MEMORY_READ,
   GROUP_CLI_MEMORY_UPDATE,
@@ -38,6 +42,30 @@ import {
   GROUP_CLI_RESET,
   routeGroupCliRequest,
 } from "./group-cli.js";
+import {
+  SCHEDULE_CLI_CREATE,
+  SCHEDULE_CLI_DELETE,
+  SCHEDULE_CLI_GET,
+  SCHEDULE_CLI_LIST,
+  SCHEDULE_CLI_PAUSE,
+  SCHEDULE_CLI_RESET_BINDING,
+  SCHEDULE_CLI_RESUME,
+  SCHEDULE_CLI_RUN,
+  SCHEDULE_CLI_RUNS,
+  SCHEDULE_CLI_UPDATE,
+  routeScheduleCliRequest,
+} from "./schedule-cli.js";
+import {
+  SIDEBAR_BROWSER_CONTROL_ROUTE,
+  SidebarBrowserBridgeClientError,
+  routeSidebarBrowserControlRequest,
+} from "./sidebar-browser-bridge-client.js";
+import {
+  isUiCardsControlPostRoute,
+  parseUiCardsGetRoute,
+  routeUiCardsGetRequest,
+  routeUiCardsPostRequest,
+} from "./ui-cards-control-routes.js";
 import { readThreadResultFile } from "./thread-result-file.js";
 import { validateReadOptions } from "./delegation-snapshot.js";
 import { startWithDelegationWorktree } from "./delegation-worktree.js";
@@ -53,7 +81,7 @@ const MAX_REQUEST_BYTES = 2 * 1024 * 1024;
 export function errorBody(error: unknown): {
   error: { code: string; message: string; details?: unknown };
 } {
-  if (error instanceof DelegationControlError) {
+  if (error instanceof DelegationControlError || error instanceof SidebarBrowserBridgeClientError) {
     return {
       error: {
         code: error.code,
@@ -276,17 +304,41 @@ export async function routeDelegationRequest(
   route: string | undefined,
   body: Record<string, unknown>,
   callerAuth?: DelegationCallerAuthContext,
+  signal?: AbortSignal,
 ): Promise<unknown> {
   switch (route) {
+    case SIDEBAR_BROWSER_CONTROL_ROUTE:
+      return routeSidebarBrowserControlRequest({
+        api: handlers.api.sidebarBrowser,
+        body,
+        callerAuth,
+        environment: handlers.environment,
+        signal,
+      });
     case GROUP_CLI_LIST:
+    case GROUP_CLI_CREATE:
+    case GROUP_CLI_DELETE:
     case GROUP_CLI_READ:
     case GROUP_CLI_POST:
+    case GROUP_CLI_MEMBER_ADD:
+    case GROUP_CLI_MEMBER_REMOVE:
     case GROUP_CLI_MEMBER_REBIND:
     case GROUP_CLI_MEMBER_RESET:
     case GROUP_CLI_RESET:
     case GROUP_CLI_MEMORY_READ:
     case GROUP_CLI_MEMORY_UPDATE:
       return routeGroupCliRequest(handlers.api.groups, route, body, callerAuth);
+    case SCHEDULE_CLI_LIST:
+    case SCHEDULE_CLI_GET:
+    case SCHEDULE_CLI_RUNS:
+    case SCHEDULE_CLI_CREATE:
+    case SCHEDULE_CLI_UPDATE:
+    case SCHEDULE_CLI_PAUSE:
+    case SCHEDULE_CLI_RESUME:
+    case SCHEDULE_CLI_DELETE:
+    case SCHEDULE_CLI_RUN:
+    case SCHEDULE_CLI_RESET_BINDING:
+      return routeScheduleCliRequest(handlers.api.schedules, route, body, callerAuth);
     case "/v1/host/list":
       return handlers.api.listHosts ? handlers.api.listHosts() : { hosts: [] };
     case "/v1/host/info":
@@ -542,6 +594,9 @@ export async function routeDelegationRequest(
       return handlers.api.list(attachCallerAuth(body, callerAuth) as unknown as ThreadListInput);
     }
     default:
+      if (isUiCardsControlPostRoute(route)) {
+        return routeUiCardsPostRequest(handlers.api.uiCards, route!, body, callerAuth, signal);
+      }
       throw new DelegationControlError("INVALID_ARGUMENT", "Unknown Runtime control route");
   }
 }
@@ -554,8 +609,14 @@ export async function startDelegationControlServer(input: {
   environment?: NodeJS.ProcessEnv;
 }): Promise<DelegationControlServer> {
   const server = createServer((request, response) => {
+    const abortController = new AbortController();
+    const onClose = () => {
+      if (!response.writableEnded) abortController.abort();
+    };
+    response.once("close", onClose);
     void (async () => {
-      if (request.method !== "POST") {
+      const uiCardsGet = request.method === "GET" ? parseUiCardsGetRoute(request.url) : null;
+      if (request.method !== "POST" && !uiCardsGet) {
         writeJson(response, 405, {
           error: { code: "INVALID_ARGUMENT", message: "POST is required" },
         });
@@ -572,11 +633,34 @@ export async function startDelegationControlServer(input: {
         verified.kind === "thread"
           ? { kind: "agent", boundThreadId: verified.threadId }
           : { kind: "agent" };
+      if (uiCardsGet) {
+        writeJson(
+          response,
+          200,
+          await routeUiCardsGetRequest(input.api.uiCards, uiCardsGet, callerAuth),
+        );
+        return;
+      }
       const body = await jsonBody(request);
-      writeJson(response, 200, await routeDelegationRequest(input, request.url, body, callerAuth));
-    })().catch((error) => {
-      writeJson(response, error instanceof DelegationControlError ? 400 : 500, errorBody(error));
-    });
+      writeJson(
+        response,
+        200,
+        await routeDelegationRequest(input, request.url, body, callerAuth, abortController.signal),
+      );
+    })()
+      .catch((error) => {
+        if (!response.writableEnded && !response.destroyed) {
+          const status =
+            error instanceof DelegationControlError ||
+            error instanceof SidebarBrowserBridgeClientError
+              ? 400
+              : 500;
+          writeJson(response, status, errorBody(error));
+        }
+      })
+      .finally(() => {
+        response.off("close", onClose);
+      });
   });
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);

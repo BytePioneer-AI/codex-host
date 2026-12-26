@@ -17,6 +17,8 @@ CREATE TABLE IF NOT EXISTS signal_device_ownership (
   PRIMARY KEY (user_id, device_id)
 );
 
+DROP TABLE IF EXISTS signal_device_ownership_v2;
+
 CREATE TABLE signal_device_ownership_v2 (
   user_id TEXT NOT NULL,
   device_id TEXT NOT NULL,

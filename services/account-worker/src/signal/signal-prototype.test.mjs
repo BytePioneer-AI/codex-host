@@ -2129,7 +2129,24 @@ test("Phase 2 review round 2: zero runtime D1 DDL on DO cold wake, empty-array b
     });
     assert.equal(allowedConn.ws.readyState, 1);
     assert.equal(peerConn.ws.readyState, 1);
+
+    // Start an in-flight pairing session BEFORE rollback (A -> B pair_request).
+    await allowedConn.ws.send(
+      JSON.stringify({
+        type: "pair_request",
+        requestId: "req-inflight-before-rb",
+        toDeviceId: "dev-peer-rb",
+        fromPublicKey: "A".repeat(64),
+        fromName: "Controller 2",
+        fromPlatform: "darwin",
+      }),
+    );
+    assert.ok(
+      peerConn.ws.messages.some((raw) => String(raw).includes("req-inflight-before-rb")),
+      "in-flight pair_request should reach peer before rollback",
+    );
     const peerMsgsBefore = peerConn.ws.messages.length;
+    const ctrlMsgsBefore = allowedConn.ws.messages.length;
 
     // Flip global SIGNAL_ENABLED=false + redeploy DO instance (instant server-side rollback).
     harness.env.SIGNAL_ENABLED = "false";
@@ -2143,8 +2160,34 @@ test("Phase 2 review round 2: zero runtime D1 DDL on DO cold wake, empty-array b
     assert.equal((await killedRes.json()).error, "signal_disabled");
     assert.equal(killedRes.headers.get("retry-after"), "900");
 
-    // Existing open WS attempting pair_request after server-side rollback MUST be blocked
-    // immediately (4410 signal_disabled) and NEVER forward pair_request to peer!
+    // 1. In-flight pairing response from B after rollback MUST abort the in-flight session,
+    //    close B with 4410 signal_disabled, and notify A with pair_aborted (NEVER forward pair_response!).
+    await peerConn.ws.send(
+      JSON.stringify({
+        type: "pair_response",
+        requestId: "req-inflight-before-rb",
+        ok: true,
+        toPublicKey: "B".repeat(64),
+        bToACiphertext: "ciphertext-should-never-forward",
+      }),
+    );
+    assert.equal(peerConn.ws.readyState, 3);
+    assert.equal(peerConn.ws.closeInfo.code, WS_CLOSE_SIGNAL_DISABLED);
+    const ctrlMsgsAfterAbort = allowedConn.ws.messages.slice(ctrlMsgsBefore);
+    assert.ok(
+      ctrlMsgsAfterAbort.some(
+        (raw) => String(raw).includes("pair_aborted") && String(raw).includes("signal_disabled"),
+      ),
+      "in-flight pairing must be aborted with reason=signal_disabled on rollback",
+    );
+    assert.equal(
+      ctrlMsgsAfterAbort.filter((raw) => String(raw).includes("pair_response")).length,
+      0,
+      "pair_response must NEVER be forwarded after server-side rollback",
+    );
+
+    // 2. Existing open WS A attempting a new pair_request after rollback MUST also close immediately
+    //    with 4410 signal_disabled and NEVER forward pair_request!
     await allowedConn.ws.send(
       JSON.stringify({
         type: "pair_request",
@@ -2159,7 +2202,7 @@ test("Phase 2 review round 2: zero runtime D1 DDL on DO cold wake, empty-array b
     assert.equal(allowedConn.ws.closeInfo.code, WS_CLOSE_SIGNAL_DISABLED);
     const peerForwarded = peerConn.ws.messages
       .slice(peerMsgsBefore)
-      .filter((raw) => String(raw).includes("pair_request"));
+      .filter((raw) => String(raw).includes("req-after-rollback-1"));
     assert.equal(
       peerForwarded.length,
       0,

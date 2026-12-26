@@ -497,6 +497,7 @@ export class SignalAccountClient {
       if (this.ws !== sock || this.closed) return;
       this.reconnectAttempts = 0;
       this.authRefreshRetryAttempts = 0;
+      this.retryAfterUntilMs = 0;
       this.fatalAuthStopped = false;
       this.lastPongAtMs = this.now();
       this.armKeepalive(minted);
@@ -900,11 +901,70 @@ export class SignalAccountClient {
     this.armDirectoryRenewal(delayMs);
   }
 
+  private async recordHttpBackoff(res: Response): Promise<number> {
+    let retryMs = 0;
+    const retryHeader = res.headers.get("retry-after")?.trim();
+    if (retryHeader) {
+      const secs = Number(retryHeader);
+      if (Number.isFinite(secs) && secs > 0) {
+        retryMs = Math.min(MAX_RETRY_AFTER_MS, Math.round(secs * 1000));
+      } else {
+        const parsedDate = Date.parse(retryHeader);
+        if (Number.isFinite(parsedDate) && parsedDate > this.now()) {
+          retryMs = Math.min(MAX_RETRY_AFTER_MS, parsedDate - this.now());
+        }
+      }
+    }
+    try {
+      const errBody = (await res.clone().json()) as { error?: unknown; retryAfterSec?: unknown };
+      if (
+        retryMs === 0 &&
+        typeof errBody?.retryAfterSec === "number" &&
+        Number.isFinite(errBody.retryAfterSec) &&
+        errBody.retryAfterSec > 0
+      ) {
+        retryMs = Math.min(MAX_RETRY_AFTER_MS, Math.round(errBody.retryAfterSec * 1000));
+      }
+      if (errBody?.error === "signal_disabled") {
+        retryMs = Math.max(retryMs, this.reconnectMaxMs);
+      }
+    } catch {
+      // ignore non-json error body
+    }
+    if (retryMs > 0) {
+      this.retryAfterUntilMs = Math.max(this.retryAfterUntilMs, this.now() + retryMs);
+    }
+    return retryMs;
+  }
+
   /** Fetch live DO presence merged with offline D1 directory cache via `GET /v1/signal/devices`. */
   async listDevices(): Promise<SignalDeviceView[]> {
-    const minted = await this.options.accountClient.mintSignalToken(this.options.localDeviceId, {
-      clientRole: "host",
-    });
+    const gateRemainingMs = this.retryAfterUntilMs - this.now();
+    if (gateRemainingMs > 0) {
+      throw new Error(
+        `Signal devices list backed off by Retry-After (${String(Math.ceil(gateRemainingMs / 1000))}s remaining)`,
+      );
+    }
+
+    let minted: MintedSignalToken;
+    try {
+      minted = await this.options.accountClient.mintSignalToken(this.options.localDeviceId, {
+        clientRole: "host",
+      });
+    } catch (err) {
+      const details = (err as { details?: { error?: unknown; retryAfterMs?: unknown } })?.details;
+      const retryMs =
+        typeof details?.retryAfterMs === "number" && Number.isFinite(details.retryAfterMs)
+          ? Math.min(MAX_RETRY_AFTER_MS, Math.max(0, details.retryAfterMs))
+          : 0;
+      const minDelay =
+        details?.error === "signal_disabled" ? Math.max(this.reconnectMaxMs, retryMs) : retryMs;
+      if (minDelay > 0) {
+        this.retryAfterUntilMs = Math.max(this.retryAfterUntilMs, this.now() + minDelay);
+      }
+      throw err;
+    }
+
     this.currentToken = minted;
     const origin = this.resolveHttpOrigin();
     if (!origin) return [];
@@ -925,6 +985,9 @@ export class SignalAccountClient {
       res = await doFetch(fresh.signalToken);
     }
     if (!res.ok) {
+      if (res.status === 429 || res.status === 503) {
+        await this.recordHttpBackoff(res);
+      }
       throw new Error(`Failed to list signal devices (HTTP ${String(res.status)})`);
     }
     const parsed = signalDevicesResponseSchema.parse(await res.json());

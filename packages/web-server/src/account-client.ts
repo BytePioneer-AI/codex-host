@@ -194,6 +194,7 @@ export class AccountClient {
   private signalTokenRetryAfterUntilMs = 0;
   private signalTokenRetryAfterStatus = 429;
   private signalTokenRetryAfterError = "rate_limited";
+  private authGeneration = 0;
   private closed = false;
 
   constructor(private readonly options: AccountClientOptions) {
@@ -271,6 +272,7 @@ export class AccountClient {
 
   close(): void {
     this.closed = true;
+    this.authGeneration += 1;
     this.cancelPendingLoginInternal(false);
     this.clearRefreshTimer();
     this.signalTokensByDevice.clear();
@@ -500,6 +502,7 @@ export class AccountClient {
   }
 
   private clearSignedInState(errorMessage?: string): void {
+    this.authGeneration += 1;
     this.clearRefreshTimer();
     this.transientRefreshFailures = 0;
     this.lastTransientRefreshStatus = undefined;
@@ -542,6 +545,7 @@ export class AccountClient {
     if (this.closed) {
       throw new RpcError("account/closed", "Account client is closed", {});
     }
+    this.authGeneration += 1;
     this.cancelPendingLoginInternal(false);
     this.lastError = undefined;
 
@@ -1010,6 +1014,20 @@ export class AccountClient {
       throw new RpcError("account/invalid-device-id", "Device ID is required for signalToken.", {});
     }
 
+    const remainingRetryAfterMs = this.signalTokenRetryAfterUntilMs - this.now();
+    if (remainingRetryAfterMs > 0 && this.signalTokenRetryAfterError === "signal_disabled") {
+      throw new RpcError(
+        "account/signal-token-failed",
+        `Signal token minting backed off (${this.signalTokenRetryAfterError})`,
+        {
+          status: this.signalTokenRetryAfterStatus,
+          error: this.signalTokenRetryAfterError,
+          retryAfterMs: remainingRetryAfterMs,
+          rateLimited: true,
+        },
+      );
+    }
+
     const cached = this.signalTokensByDevice.get(trimmedDeviceId);
     if (
       !options?.forceRefresh &&
@@ -1019,7 +1037,6 @@ export class AccountClient {
       return cached;
     }
 
-    const remainingRetryAfterMs = this.signalTokenRetryAfterUntilMs - this.now();
     if (remainingRetryAfterMs > 0) {
       throw new RpcError(
         "account/signal-token-failed",
@@ -1038,7 +1055,7 @@ export class AccountClient {
       if (inflight) return inflight;
     }
 
-    const currentRefreshToken = this.session.refreshToken;
+    const currentAuthGeneration = this.authGeneration;
     const execute = async (): Promise<MintedSignalToken> => {
       const response = await this.fetchAuthorized("/v1/signal/token", {
         method: "POST",
@@ -1080,6 +1097,9 @@ export class AccountClient {
         } catch {
           // ignore non-json error body
         }
+        if (errorCode === "signal_disabled") {
+          this.signalTokensByDevice.clear();
+        }
         if (retryAfterMs > 0) {
           this.signalTokenRetryAfterUntilMs = Math.max(
             this.signalTokenRetryAfterUntilMs,
@@ -1118,7 +1138,11 @@ export class AccountClient {
         onlineTimeoutMs: parsed.data.onlineTimeoutMs ?? 150_000,
         directoryRenewIntervalMs: parsed.data.directoryRenewIntervalMs ?? 24 * 60 * 60 * 1000,
       };
-      if (!this.closed && this.session.refreshToken === currentRefreshToken) {
+      if (
+        !this.closed &&
+        this.authGeneration === currentAuthGeneration &&
+        Boolean(this.session.refreshToken)
+      ) {
         this.signalTokensByDevice.set(trimmedDeviceId, minted);
       }
       return minted;
@@ -1183,6 +1207,7 @@ export class AccountClient {
   }
 
   async logout(): Promise<AccountStatusSnapshot> {
+    this.authGeneration += 1;
     this.cancelPendingLoginInternal(false);
     if (this.session.refreshToken || this.accessToken) {
       await Promise.allSettled(
@@ -1222,6 +1247,7 @@ export class AccountClient {
         { status: response.status },
       );
     }
+    this.authGeneration += 1;
     this.cancelPendingLoginInternal(false);
     this.clearRefreshTimer();
     this.accessToken = undefined;

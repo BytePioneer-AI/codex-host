@@ -858,11 +858,14 @@ describe("Desktop SignalAccountClient (Phase 2)", () => {
       );
 
       let tokenCalls = 0;
+      let devicesCalls = 0;
       const wrappedFetch: typeof fetch = (async (input, init) => {
         const url =
           typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
         if (url.endsWith("/v1/signal/token")) {
           tokenCalls += 1;
+        } else if (url.endsWith("/v1/signal/devices")) {
+          devicesCalls += 1;
         }
         return baseFetch(input, init);
       }) as typeof fetch;
@@ -913,17 +916,26 @@ describe("Desktop SignalAccountClient (Phase 2)", () => {
         await flushAsync();
 
         // Advance minute-by-minute across 14 full minutes (well past the 6-minute window where
-        // directory retry previously fired 5 extra requests!): ZERO extra /v1/signal/token calls!
+        // directory retry previously fired 5 extra requests!), AND simulate repeated manual
+        // pull-to-refresh `listDevices()` calls during the cooldown: ZERO extra HTTP calls!
         for (let m = 0; m < 14; m += 1) {
           harness.advanceTime(60_000);
           t.mock.timers.tick(60_000);
           await flushAsync(6);
+          if (m % 3 === 0) {
+            await client.listDevices().catch(() => null);
+          }
         }
         assert.equal(client.isConnected, false);
         assert.equal(
           tokenCalls,
           1,
           "ZERO additional /v1/signal/token HTTP requests allowed during the entire 15-minute Retry-After window",
+        );
+        assert.equal(
+          devicesCalls,
+          0,
+          "repeated manual listDevices() pull-to-refresh must make ZERO /v1/signal/devices requests during cooldown",
         );
 
         // Server re-enables signaling at minute 15 -> client recovers automatically after Retry-After expires!
@@ -940,6 +952,27 @@ describe("Desktop SignalAccountClient (Phase 2)", () => {
           "client must recover once Retry-After elapses and server re-enables",
         );
         assert.ok(tokenCalls >= 2);
+        // Let any in-flight startup directory sync settle cleanly while signaling is enabled.
+        await flushAsync(20);
+
+        // Now simulate server rollback WHILE client holds a valid cached signalToken and user
+        // pulls to refresh `listDevices()` repeatedly: first 503 sets 15m cooldown, subsequent
+        // manual refreshes make ZERO additional HTTP requests!
+        harness.env.SIGNAL_ENABLED = "false";
+        harness.evictAllDoInstances();
+        const devicesBeforeRollbackPull = devicesCalls;
+        const tokensBeforeRollbackPull = tokenCalls;
+        await assert.rejects(() => client.listDevices(), /HTTP 503/);
+        assert.equal(devicesCalls, devicesBeforeRollbackPull + 1);
+        for (let i = 0; i < 5; i += 1) {
+          await assert.rejects(() => client.listDevices(), /Retry-After/);
+        }
+        assert.equal(
+          devicesCalls,
+          devicesBeforeRollbackPull + 1,
+          "manual listDevices() after 503 signal_disabled must NOT bypass 15m cooldown even with cached token",
+        );
+        assert.equal(tokensBeforeRollbackPull, tokenCalls);
       } finally {
         client.stop();
         account.close();
@@ -956,7 +989,8 @@ describe("Desktop SignalAccountClient (Phase 2)", () => {
       scenario: string;
       workerRequests: number;
       d1Reads: number;
-      d1Writes: number;
+      d1WriteStatements: number;
+      estimatedD1BilledRows: number;
       d1DdlCalls: number;
       authRefreshCalls: number;
       relayTokenCalls: number;
@@ -1106,11 +1140,17 @@ describe("Desktop SignalAccountClient (Phase 2)", () => {
         }
 
         account.close();
+        const d1WriteStatements = harness.metrics.d1Writes;
+        const estimatedD1BilledRows =
+          endpointCounts.authRefresh * 3 +
+          endpointCounts.directory * 2 +
+          Math.max(0, d1WriteStatements - endpointCounts.authRefresh - endpointCounts.directory);
         return {
           scenario: opts.scenario,
           workerRequests: harness.metrics.workerRequests,
           d1Reads: harness.metrics.d1Reads,
-          d1Writes: harness.metrics.d1Writes,
+          d1WriteStatements,
+          estimatedD1BilledRows,
           d1DdlCalls: harness.metrics.d1DdlCalls,
           authRefreshCalls: endpointCounts.authRefresh,
           relayTokenCalls: endpointCounts.relayToken,
@@ -1159,8 +1199,12 @@ describe("Desktop SignalAccountClient (Phase 2)", () => {
       `expected 12h self-hosted refreshes (${self12h.authRefreshCalls}) << 1h (${self1h.authRefreshCalls})`,
     );
     assert.ok(
-      self12h.d1Writes < self1h.d1Writes * 0.25,
-      `expected 12h self-hosted D1 writes (${self12h.d1Writes}) < 25% of 1h (${self1h.d1Writes})`,
+      self12h.d1WriteStatements < self1h.d1WriteStatements * 0.25,
+      `expected 12h self-hosted D1 write statements (${self12h.d1WriteStatements}) < 25% of 1h (${self1h.d1WriteStatements})`,
+    );
+    assert.ok(
+      self12h.estimatedD1BilledRows < self1h.estimatedD1BilledRows * 0.25,
+      `expected 12h self-hosted estimated D1 billed rows (${self12h.estimatedD1BilledRows}) < 25% of 1h (${self1h.estimatedD1BilledRows})`,
     );
 
     // Official relay with 25-minute stagger must NOT double-refresh (~27/day, NOT ~52/day).

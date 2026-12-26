@@ -1,0 +1,41 @@
+{
+  "manifestVersion": 1,
+  "id": "muse",
+  "name": "Muse Code",
+  "version": "0.0.0",
+  "adapterApiVersion": 1,
+  "entry": "./dist/plugin.js",
+  "icon": "./assets/icon.svg",
+  "iconStyle": {
+    "vector": {
+      "viewBox": "0 0 24 24",
+      "color": "currentColor",
+      "paths": [
+        {
+          "d": "M3 18V6h3.2l5.8 7.6L17.8 6H21v12h-3v-7.2l-6 7.8-6-7.8V18H3z"
+        }
+      ]
+    }
+  },
+  "links": {
+    "website": "https://dev.meta.ai/",
+    "documentation": "https://dev.meta.ai/",
+    "installation": "https://dev.meta.ai/"
+  },
+  "installation": {
+    "commands": [
+      {
+        "terminal": "macOS / Linux · Terminal (sh/bash)",
+        "command": "curl -fsSL https://dev.meta.ai/install.sh | bash"
+      },
+      {
+        "terminal": "Windows · PowerShell",
+        "command": "irm https://dev.meta.ai/install.ps1 | iex"
+      }
+    ],
+    "after": {
+      "en": "After installation, run muse login (or configure META_API_KEY) to sign in. Note: consumer Muse app subscriptions are separate from Muse Code CLI.",
+      "zh-CN": "安装后运行 muse login（或配置 META_API_KEY）完成登录。注意：消费级 Muse App 订阅与 Muse Code CLI 额度不互通。"
+    }
+  }
+}

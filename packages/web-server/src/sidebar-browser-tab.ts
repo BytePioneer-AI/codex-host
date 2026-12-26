@@ -509,6 +509,10 @@ export class SidebarBrowserTab {
     return this.control.settleThinkingHold(threadId, this.state.url);
   }
 
+  handbackOnTurnStart(threadId: string): boolean {
+    return this.control.handbackOnTurnStart(threadId, this.state.url);
+  }
+
   private releaseAgentHeldInput(): void {
     const page = this.page;
     if (
@@ -787,9 +791,15 @@ export class SidebarBrowserTab {
       return;
     }
     this.editables.invalidate();
+    if (this.dialogManagerValue?.hasPendingDialog) {
+      await this.dialogManagerValue.clear("navigation");
+    }
     await page
       .goto(url, { waitUntil: "commit", timeout: NAVIGATION_TIMEOUT_MS })
-      .catch((error: unknown) => {
+      .catch(async (error: unknown) => {
+        if (this.dialogManagerValue?.hasPendingDialog || page.isClosed() || this.page !== page) {
+          await this.dialogManagerValue?.clear("navigation_error");
+        }
         if (this.page === page)
           this.publish({ ...this.state, loading: false, error: message(error) });
       });
@@ -804,6 +814,9 @@ export class SidebarBrowserTab {
     }
     this.publish({ ...this.state, error: undefined });
     this.editables.invalidate();
+    if (this.dialogManagerValue?.hasPendingDialog) {
+      await this.dialogManagerValue.clear("navigation");
+    }
     const options = { waitUntil: "commit" as const, timeout: NAVIGATION_TIMEOUT_MS };
     await (
       command === "back"
@@ -811,7 +824,10 @@ export class SidebarBrowserTab {
         : command === "forward"
           ? page.goForward(options)
           : page.reload(options)
-    ).catch((error: unknown) => {
+    ).catch(async (error: unknown) => {
+      if (this.dialogManagerValue?.hasPendingDialog || page.isClosed() || this.page !== page) {
+        await this.dialogManagerValue?.clear("navigation_error");
+      }
       if (this.page === page)
         this.publish({ ...this.state, loading: false, error: message(error) });
     });
@@ -854,6 +870,9 @@ export class SidebarBrowserTab {
       page.on("framenavigated", (frame) => {
         this.editables.invalidate();
         if (frame === page.mainFrame()) {
+          if (this.dialogManagerValue?.hasPendingDialog) {
+            void this.dialogManagerValue.clear("navigation_committed");
+          }
           this.resetPictureQuality();
           void this.updateCasting();
           void this.observe();

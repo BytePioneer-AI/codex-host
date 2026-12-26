@@ -4,12 +4,13 @@ import path from "node:path";
 
 import { codexhostDataDirectory } from "./external-clients.js";
 
-const SKILL_VERSION = 4;
+const SKILL_VERSION = 5;
 export const SIDEBAR_BROWSER_SKILL_NAME = "codexhost-browser";
 const PREVIOUS_MANAGED_DIGESTS: readonly string[] = [
   "22517ae95809c0a7bf8bc55418f9fe8e412cbc1c5f72ac7daa479e32dce54f8a",
   "817c9e5c87817c4b24f450a71ddfccdb54641ae2d174412fc8665dfaca8677ff",
   "0ba339c506941f4444562de223847eb9c82fd46eebed9224a6e9a95b759fdb3f",
+  "fc34395d95cd73f3ff740e12afd6de4d5e9a3791dae6955c6d6811f2a8b8e381",
 ];
 
 export const CODEXHOST_BROWSER_SKILL = `---
@@ -71,8 +72,8 @@ Run \`browser --help\` or \`browser <command> --help\` for full option syntax.
 ## Mandatory Error & Takeover Rules
 
 - **\`[ERRORS DETECTED]\` (\`observation.hasErrors === true\`)**: Stop and investigate immediately using \`browser console\` / \`browser network\`. Never report a bare success or blindly retry a failing form submit.
-- **\`USER_TOOK_OVER\` or \`USER_IN_CONTROL\`**: The user has taken direct control of the shared browser. Stop sending browser actions immediately and report to or wait for the user.
-- **\`STALE_AFTER_HANDOFF\`**: After the user hands control back, previous refs are invalidated. Run \`browser snapshot\` before issuing new actions.
+- **\`USER_TOOK_OVER\` or \`USER_IN_CONTROL\`**: The user has taken direct control of the shared browser. Stop sending browser actions immediately for this turn and wait for the user — they can either click **Hand back** or simply reply to start the next turn, which automatically releases the takeover lock.
+- **\`STALE_AFTER_HANDOFF\`**: After control returns (either via **Hand back** or automatically at the start of the next turn), previous refs are invalidated. Run \`browser snapshot\` to refresh page state and \`ref\` handles before issuing new actions.
 - **\`TAB_CLOSED\`**: The bound tab was closed. Never assume another tab is bound; inspect with \`browser tabs\` or open a new tab explicitly.
 - **\`SIDEBAR_BROWSER_UNAVAILABLE\`**: No active CodexHost Web or Desktop Shell sidebar browser bridge was found. Inform the user instead of retrying in a loop.
 `;

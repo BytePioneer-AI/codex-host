@@ -107,6 +107,8 @@ describe("sidebar-browser-skill", () => {
     expect(CODEXHOST_BROWSER_SKILL).toContain("USER_TOOK_OVER");
     expect(CODEXHOST_BROWSER_SKILL).toContain("USER_IN_CONTROL");
     expect(CODEXHOST_BROWSER_SKILL).toContain("STALE_AFTER_HANDOFF");
+    expect(CODEXHOST_BROWSER_SKILL).toContain("automatically releases the takeover lock");
+    expect(CODEXHOST_BROWSER_SKILL).toContain("version: 5");
     expect(CODEXHOST_BROWSER_SKILL).toContain("hasErrors === true");
     expect(CODEXHOST_BROWSER_SKILL).toContain("When the User Must Act");
     expect(CODEXHOST_BROWSER_SKILL).toContain("two-factor authentication (2FA)");

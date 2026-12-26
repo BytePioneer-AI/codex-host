@@ -568,6 +568,18 @@ export class SidebarBrowserTabControlState {
     return this.broadcast(fallbackUrl);
   }
 
+  /**
+   * Implicitly release `user_control` when the bound thread starts a new turn.
+   * Preserves `needsFreshSnapshot = true` via `handback()` so the new turn must re-snapshot first.
+   */
+  handbackOnTurnStart(threadId: string, fallbackUrl: string | undefined): boolean {
+    if (this.controlModeValue !== "user_control" || this.boundThreadIdValue !== threadId) {
+      return false;
+    }
+    this.handback(fallbackUrl);
+    return true;
+  }
+
   abortAll(reason: Error): void {
     this.clearThinkingTimers();
     this.thinkingHold = undefined;

@@ -153,6 +153,15 @@ export class SidebarBrowser {
     return settled;
   }
 
+  /** Implicitly hand back `user_control` on tabs bound to a thread when a new turn starts. */
+  notifyThreadTurnStarted(threadId: string): number {
+    let handedBack = 0;
+    for (const tab of this.tabs.values()) {
+      if (tab.handbackOnTurnStart(threadId)) handedBack += 1;
+    }
+    return handedBack;
+  }
+
   /** Close and remove one tab explicitly. */
   async closeTab(tabKey: string): Promise<boolean> {
     const tab = this.tabs.get(tabKey);

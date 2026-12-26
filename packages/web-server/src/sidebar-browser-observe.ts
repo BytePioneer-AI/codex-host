@@ -10,6 +10,7 @@ import type { Page } from "playwright-core";
 import type { SidebarBrowserSnapshotPayload } from "@codexhost/shared-contracts";
 
 const MAX_SNAPSHOT_BYTES = 12 * 1024;
+export const MAX_COMPACT_NODE_TEXT_CHARS = 240;
 const MAX_SAVED_SNAPSHOTS = 20;
 const MAX_HINT_PROBES = 16;
 const HINT_PROBE_TIMEOUT_MS = 400;
@@ -362,9 +363,37 @@ async function resolveControlHints(
   return hints;
 }
 
-function formatNodeLine(node: AriaJsonNode, hints: ReadonlyMap<string, string>): string {
+function truncateCompactText(raw: string, maxChars: number): string {
+  const singleLine = raw.replace(/\s+/gu, " ").trim();
+  if (singleLine.length <= maxChars) return singleLine;
+  const limit = Math.max(1, maxChars - 1);
+  let cut = limit;
+  const code = singleLine.charCodeAt(cut - 1);
+  if (code >= 0xd800 && code <= 0xdbff) {
+    cut -= 1;
+  }
+  return `${singleLine.slice(0, cut).trimEnd()}…`;
+}
+
+function formatNodeLine(
+  node: AriaJsonNode,
+  hints: ReadonlyMap<string, string>,
+  maxTextChars?: number,
+): string {
   const parts: string[] = [node.role];
-  if (node.name) parts.push(JSON.stringify(node.name));
+  const displayName =
+    node.name !== undefined
+      ? maxTextChars === undefined
+        ? node.name
+        : truncateCompactText(node.name, maxTextChars)
+      : undefined;
+  const displayText =
+    node.text !== undefined
+      ? maxTextChars === undefined
+        ? node.text
+        : truncateCompactText(node.text, maxTextChars)
+      : undefined;
+  if (displayName) parts.push(JSON.stringify(displayName));
   const attrs: string[] = [];
   if (node.ref) attrs.push(`ref=${node.ref}`);
   if (node.level !== undefined) attrs.push(`level=${node.level}`);
@@ -381,7 +410,9 @@ function formatNodeLine(node: AriaJsonNode, hints: ReadonlyMap<string, string>):
   if (node.placeholder) attrs.push(`placeholder=${JSON.stringify(node.placeholder)}`);
   if (node.url) attrs.push(`url=${JSON.stringify(node.url)}`);
   if (attrs.length > 0) parts.push(`[${attrs.join(" ")}]`);
-  if (node.text && node.text !== node.name) parts.push(`: ${JSON.stringify(node.text)}`);
+  if (displayText && node.text !== node.name && displayText !== displayName) {
+    parts.push(`: ${JSON.stringify(displayText)}`);
+  }
   const hint = node.ref ? hints.get(node.ref) : undefined;
   if (hint) parts.push(`[hint: ${hint}]`);
   return parts.join(" ");
@@ -390,23 +421,28 @@ function formatNodeLine(node: AriaJsonNode, hints: ReadonlyMap<string, string>):
 function renderLines(
   nodes: ReadonlyArray<AriaJsonNode | string>,
   hints: ReadonlyMap<string, string>,
+  options: { readonly maxTextChars?: number } = {},
   indent = 0,
   out: string[] = [],
 ): string[] {
   const prefix = `${"  ".repeat(indent)}- `;
+  const { maxTextChars } = options;
   for (const entry of nodes) {
     if (typeof entry === "string") {
-      out.push(`${prefix}text: ${JSON.stringify(entry)}`);
-      continue;
-    }
-    if (entry.role === "text") {
-      const text = (entry.text ?? entry.name ?? "").trim();
+      const text = maxTextChars === undefined ? entry : truncateCompactText(entry, maxTextChars);
       if (text.length > 0) out.push(`${prefix}text: ${JSON.stringify(text)}`);
       continue;
     }
-    out.push(`${prefix}${formatNodeLine(entry, hints)}`);
+    if (entry.role === "text") {
+      const rawText = (entry.text ?? entry.name ?? "").trim();
+      const text =
+        maxTextChars === undefined ? rawText : truncateCompactText(rawText, maxTextChars);
+      if (text.length > 0) out.push(`${prefix}text: ${JSON.stringify(text)}`);
+      continue;
+    }
+    out.push(`${prefix}${formatNodeLine(entry, hints, maxTextChars)}`);
     if (entry.children && entry.children.length > 0) {
-      renderLines(entry.children, hints, indent + 1, out);
+      renderLines(entry.children, hints, options, indent + 1, out);
     }
   }
   return out;
@@ -519,7 +555,7 @@ export async function captureSidebarBrowserSnapshot(
   const hintRefs = collectHintCandidateRefs(pruned);
   const hints = await resolveControlHints(options.page, hintRefs);
 
-  const prunedLines = renderLines(pruned, hints);
+  const prunedLines = renderLines(pruned, hints, { maxTextChars: MAX_COMPACT_NODE_TEXT_CHARS });
   if (modalScoped) {
     prunedLines.unshift(MODAL_SCOPED_HEADER);
   }

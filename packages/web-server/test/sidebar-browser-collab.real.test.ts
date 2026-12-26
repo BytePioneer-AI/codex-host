@@ -1685,7 +1685,102 @@ describe("SidebarBrowser collaborative engine real Chrome regressions", () => {
     assert.equal(snapAfterTakeover.ok, true);
     assert.equal(asRecord(snapAfterTakeover.value).pendingDialog, undefined);
 
-    // 8. Closing a tab while a native dialog is pending cleans up promptly without hanging.
+    // 8. Navigating directly via `browser open` while an alert/confirm dialog is pending clears
+    //    the pending dialog safely without hanging or leaving stale dialog state.
+    const alertForOpen = await controller.execute({
+      callerThreadId: "thread-dialog",
+      command: "run",
+      params: { tabKey, steps: [{ action: "click", selector: "#alert-btn" }] },
+    });
+    assert.equal(alertForOpen.ok, true);
+    assert.equal(asRecord(asRecord(alertForOpen.value).pendingDialog).type, "alert");
+    assert.ok(tab.pendingDialog !== undefined);
+
+    const openOverAlertStart = Date.now();
+    const openOverAlert = await controller.execute({
+      callerThreadId: "thread-dialog",
+      command: "open",
+      params: { tabKey, url: `${fixture.baseUrl}/same-page` },
+    });
+    assert.equal(openOverAlert.ok, true);
+    assert.ok(
+      Date.now() - openOverAlertStart < 5_000,
+      "open over pending alert must complete promptly without hanging",
+    );
+    assert.equal(asRecord(openOverAlert.value).pendingDialog, undefined);
+    assert.equal(tab.pendingDialog, undefined);
+
+    const snapAfterOpen = await controller.execute({
+      callerThreadId: "thread-dialog",
+      command: "snapshot",
+      params: { tabKey },
+    });
+    assert.equal(snapAfterOpen.ok, true);
+    assert.equal(asRecord(snapAfterOpen.value).pendingDialog, undefined);
+    const hitRef = extractRef(
+      String(asRecord(asRecord(snapAfterOpen.value).snapshot).text),
+      /Hit Me/u,
+    );
+    const clickAfterOpen = await controller.execute({
+      callerThreadId: "thread-dialog",
+      command: "run",
+      params: { tabKey, steps: [{ action: "click", ref: hitRef }] },
+    });
+    assert.equal(clickAfterOpen.ok, true);
+    assert.equal(
+      await page.evaluate(() => (window as unknown as { __clicks: number }).__clicks),
+      1,
+    );
+
+    // Repeat with a pending `confirm` dialog and explicit viewport switch on `open`.
+    const backToDialogs = await controller.execute({
+      callerThreadId: "thread-dialog",
+      command: "open",
+      params: { tabKey, url: `${fixture.baseUrl}/dialogs` },
+    });
+    assert.equal(backToDialogs.ok, true);
+
+    const confirmForOpen = await controller.execute({
+      callerThreadId: "thread-dialog",
+      command: "run",
+      params: { tabKey, steps: [{ action: "click", selector: "#confirm-btn" }] },
+    });
+    assert.equal(confirmForOpen.ok, true);
+    assert.equal(asRecord(asRecord(confirmForOpen.value).pendingDialog).type, "confirm");
+
+    const openOverConfirmStart = Date.now();
+    const openOverConfirm = await controller.execute({
+      callerThreadId: "thread-dialog",
+      command: "open",
+      params: {
+        tabKey,
+        url: `${fixture.baseUrl}/same-page`,
+        viewport: { width: 1024, height: 768 },
+      },
+    });
+    assert.equal(openOverConfirm.ok, true);
+    assert.ok(
+      Date.now() - openOverConfirmStart < 5_000,
+      "open over pending confirm must complete promptly without hanging",
+    );
+    assert.equal(asRecord(openOverConfirm.value).pendingDialog, undefined);
+    assert.equal(tab.pendingDialog, undefined);
+
+    const snapAfterConfirmOpen = await controller.execute({
+      callerThreadId: "thread-dialog",
+      command: "snapshot",
+      params: { tabKey },
+    });
+    assert.equal(snapAfterConfirmOpen.ok, true);
+    assert.equal(asRecord(snapAfterConfirmOpen.value).pendingDialog, undefined);
+
+    // 9. Closing a tab while a native dialog is pending cleans up promptly without hanging.
+    const backAgain = await controller.execute({
+      callerThreadId: "thread-dialog",
+      command: "open",
+      params: { tabKey, url: `${fixture.baseUrl}/dialogs` },
+    });
+    assert.equal(backAgain.ok, true);
     const alertForClose = await controller.execute({
       callerThreadId: "thread-dialog",
       command: "run",

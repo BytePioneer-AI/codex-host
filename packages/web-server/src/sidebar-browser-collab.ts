@@ -416,6 +416,10 @@ export class SidebarBrowserCollabController {
 
       const { page, pageInstanceId } = await raceWithSignal(tab.ensurePage(), session.signal);
       this.assertSessionActive(tab, session, pageInstanceId);
+      if (tab.dialogManager?.hasPendingDialog) {
+        await tab.dialogManager.clear("navigation");
+      }
+      this.assertSessionActive(tab, session, pageInstanceId);
       await tab.applyAgentViewport({
         ...(params.viewport === undefined ? {} : { viewport: params.viewport }),
         ...(params.viewportMode === undefined ? {} : { viewportMode: params.viewportMode }),
@@ -429,19 +433,27 @@ export class SidebarBrowserCollabController {
 
       const navTimeout = params.timeoutMs ?? req.timeoutMs ?? DEFAULT_NAVIGATION_TIMEOUT_MS;
       this.assertSessionActive(tab, session, pageInstanceId);
-      if (tab.pendingDialog !== undefined) {
-        await tab.dialogManager?.clear("navigation_replace");
+      if (tab.dialogManager?.hasPendingDialog) {
+        await tab.dialogManager.clear("navigation");
       }
-      await raceActionWithDialog(
-        tab,
-        (actionSignal) =>
-          page.goto(resolvedUrl.actualUrl, {
-            waitUntil: "domcontentloaded",
-            timeout: navTimeout,
-            signal: actionSignal,
-          }),
-        session.signal,
-      );
+      try {
+        await raceActionWithDialog(
+          tab,
+          (actionSignal) =>
+            page.goto(resolvedUrl.actualUrl, {
+              waitUntil: "domcontentloaded",
+              timeout: navTimeout,
+              signal: actionSignal,
+            }),
+          session.signal,
+        );
+      } catch (navError) {
+        if (actionWindow) diagnostics?.endActionWindow(actionWindow);
+        if (tab.dialogManager?.hasPendingDialog || page.isClosed() || tab.currentPage !== page) {
+          await tab.dialogManager?.clear("navigation_error");
+        }
+        throw navError;
+      }
       this.assertSessionActive(tab, session, pageInstanceId);
 
       this.rememberBinding(req.callerThreadId, tab.key, pageInstanceId);

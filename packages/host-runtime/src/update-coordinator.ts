@@ -38,6 +38,8 @@ import {
   type NpmReleaseAvailability,
 } from "@codexhost/update-manager";
 
+import { isBackgroundUpdateDisabled } from "./background-update-config.js";
+
 const ERROR_MAX_LENGTH = 500;
 const DEFAULT_BACKGROUND_INITIAL_DELAY_MS = 45_000;
 const DEFAULT_BACKGROUND_INTERVAL_MS = 4 * 60 * 60 * 1000;
@@ -150,7 +152,9 @@ export function createHostUpdateCoordinator(
     options.releaseHistoryTtlMs ?? DEFAULT_RELEASE_HISTORY_TTL_MS,
   );
   const backgroundConfig = {
-    enabled: options.background?.enabled ?? false,
+    enabled:
+      (options.background?.enabled ?? false) &&
+      !isBackgroundUpdateDisabled(options.environment, platform),
     initialDelayMs: options.background?.initialDelayMs ?? DEFAULT_BACKGROUND_INITIAL_DELAY_MS,
     intervalMs: options.background?.intervalMs ?? DEFAULT_BACKGROUND_INTERVAL_MS,
     jitterMs: options.background?.jitterMs ?? DEFAULT_BACKGROUND_JITTER_MS,

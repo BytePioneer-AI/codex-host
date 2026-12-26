@@ -199,6 +199,13 @@ export type {
   RemoteHostRuntimeStatus,
   RemoteHostStatus,
 } from "./remote-host-lifecycle.js";
+export {
+  BACKGROUND_UPDATE_ENV,
+  BACKGROUND_UPDATE_PREFERENCES_FILE,
+  isBackgroundUpdateDisabled,
+  isBackgroundUpdateDisabledByEnvironment,
+  isBackgroundUpdateDisabledByFile,
+} from "./background-update-config.js";
 export { createHostUpdateCoordinator } from "./update-coordinator.js";
 export {
   DEFAULT_DESKTOP_CATALOG_EXTENSIONS,

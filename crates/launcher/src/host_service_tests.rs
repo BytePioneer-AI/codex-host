@@ -142,6 +142,7 @@ fn service_environment_preserves_opt_in_settings() {
         let mut command = Command::new("unused");
         super::clean(&mut command);
         for setting in [
+            "CODEXHOST_BACKGROUND_UPDATE",
             "CODEXHOST_TRACE_SESSION_LIST",
             "CODEXHOST_EXTERNAL_CLIENT_PORT",
             "CODEXHOST_CLAUDE_CODE_ENTRYPOINT",
@@ -158,6 +159,7 @@ fn service_environment_preserves_opt_in_settings() {
     let status = Command::new(env::current_exe().unwrap())
         .args(["--exact", TEST])
         .env("CODEXHOST_TRACE_ENV_TEST", "1")
+        .env("CODEXHOST_BACKGROUND_UPDATE", "0")
         .env("CODEXHOST_TRACE_SESSION_LIST", "1")
         .env("CODEXHOST_EXTERNAL_CLIENT_PORT", "4402")
         .env("CODEXHOST_CLAUDE_CODE_ENTRYPOINT", "cli")

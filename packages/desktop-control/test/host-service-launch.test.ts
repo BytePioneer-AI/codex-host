@@ -15,6 +15,7 @@ vi.mock("node:child_process", async (original) => ({
 import {
   ensureHostService,
   isHostClientChannelOnline,
+  mergeHostServiceEnvironment,
   restartExistingHostService,
 } from "../src/host-service-launch.js";
 import { HostClientChannel } from "../src/host-client-channel.js";
@@ -219,6 +220,7 @@ it.each(["0", "1"])(
     vi.stubEnv("NODE_OPTIONS", "--fixture-poison");
     vi.stubEnv("NODE_PATH", "/fixture-poison");
     vi.stubEnv("CODEXHOST_WEB_SERVICE", webService);
+    vi.stubEnv("CODEXHOST_BACKGROUND_UPDATE", "0");
     vi.stubEnv("CODEXHOST_EXTERNAL_CLIENT_PORT", "4402");
     vi.stubEnv("CODEXHOST_CLAUDE_CODE_ENTRYPOINT", "cli");
     const npmPaths = {
@@ -260,6 +262,7 @@ it.each(["0", "1"])(
     ).toEqual({
       ...npmPaths,
       CODEXHOST_WEB_SERVICE: webService,
+      CODEXHOST_BACKGROUND_UPDATE: "0",
       CODEXHOST_EXTERNAL_CLIENT_PORT: "4402",
       CODEXHOST_CLAUDE_CODE_ENTRYPOINT: "cli",
     });
@@ -285,20 +288,22 @@ it("lets a cold Host discover its own system proxy without losing explicit setti
 
 it("does not preserve relative npm installation paths", async () => {
   const f = await fixture();
-  vi.stubEnv("CODEXHOST_WEB_SERVICE", "invalid");
-  for (const key of [
+  const npmKeys = [
     "CODEXHOST_NPM_NODE_PATH",
     "CODEXHOST_NPM_CLI_PATH",
     "CODEXHOST_NPM_LAUNCHER_PATH",
     "CODEXHOST_NPM_PACKAGE_ROOT",
-  ])
-    vi.stubEnv(key, "relative-path");
+  ];
+  vi.stubEnv("CODEXHOST_WEB_SERVICE", "invalid");
+  for (const key of npmKeys) vi.stubEnv(key, "relative-path");
   native.mockImplementation((_file, _args, _options, callback) => {
     void f.save(f.descriptor).then(() => callback(null, "", ""), callback);
   });
   await ensureHostService(f.launch);
   const options = native.mock.calls[0]?.[2] as { env: NodeJS.ProcessEnv };
-  expect(Object.keys(options.env).some((key) => key.startsWith("CODEXHOST_"))).toBe(false);
+  for (const key of ["CODEXHOST_WEB_SERVICE", ...npmKeys]) {
+    expect(options.env[key]).toBeUndefined();
+  }
 });
 
 it("adds the caller's npm entrypoint when it has left this process's environment", async () => {
@@ -310,4 +315,21 @@ it("adds the caller's npm entrypoint when it has left this process's environment
   await ensureHostService({ ...f.launch, environment: { CODEXHOST_NPM_NODE_PATH: node } });
   const options = native.mock.calls[0]?.[2] as { env: NodeJS.ProcessEnv };
   expect(options.env.CODEXHOST_NPM_NODE_PATH).toBe(node);
+});
+
+it("lets explicit mixed-case Windows overrides replace inherited uppercase environment keys", () => {
+  expect(
+    mergeHostServiceEnvironment(
+      { CODEXHOST_BACKGROUND_UPDATE: "1", CODEXHOST_CLAUDE_CODE_ENTRYPOINT: "cli" },
+      { codexhost_background_update: "0", codexhost_claude_code_entrypoint: "cli" },
+      true,
+    ),
+  ).toEqual({ CODEXHOST_BACKGROUND_UPDATE: "0", CODEXHOST_CLAUDE_CODE_ENTRYPOINT: "cli" });
+  expect(
+    mergeHostServiceEnvironment(
+      { CODEXHOST_BACKGROUND_UPDATE: "1" },
+      { codexhost_background_update: "0" },
+      false,
+    ),
+  ).toEqual({ CODEXHOST_BACKGROUND_UPDATE: "1", codexhost_background_update: "0" });
 });

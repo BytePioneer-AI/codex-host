@@ -146,28 +146,43 @@ async function runHostService(options: HostServiceLaunch, action: "ensure" | "re
   }
   if (!isAbsolute(options.launcher))
     throw new Error("Shared Host Launcher must be an absolute path");
-  const source = { ...process.env, ...options.environment };
+  const source = mergeHostServiceEnvironment(process.env, options.environment);
   const env = Object.fromEntries(
-    Object.entries(source).filter(([key, value]) => {
-      // Let the service launcher rediscover system settings instead of inheriting
-      // an unmarked proxy that would look like an explicit user override.
-      if (isSystemProxyVariable(source, key)) return false;
-      const upper = key.toUpperCase();
-      if (upper === "CODEX_DESKTOP_MANAGED" || upper === "CODEX_SERVICE_OWNER") return false;
-      if (upper === "CODEXHOST_WEB_SERVICE") return value === "0" || value === "1";
-      if (upper === "CODEXHOST_EXTERNAL_CLIENT_PORT") return typeof value === "string";
-      if (upper === "CODEXHOST_CLAUDE_CODE_ENTRYPOINT") return typeof value === "string";
-      if (
-        [
-          "CODEXHOST_NPM_NODE_PATH",
-          "CODEXHOST_NPM_CLI_PATH",
-          "CODEXHOST_NPM_LAUNCHER_PATH",
-          "CODEXHOST_NPM_PACKAGE_ROOT",
-        ].includes(upper)
-      )
-        return typeof value === "string" && isAbsolute(value);
-      return !upper.startsWith("CODEXHOST_") && !["NODE_OPTIONS", "NODE_PATH"].includes(upper);
-    }),
+    Object.entries(source)
+      .filter(([key, value]) => {
+        // Let the service launcher rediscover system settings instead of inheriting
+        // an unmarked proxy that would look like an explicit user override.
+        if (isSystemProxyVariable(source, key)) return false;
+        const upper = key.toUpperCase();
+        if (upper === "CODEX_DESKTOP_MANAGED" || upper === "CODEX_SERVICE_OWNER") return false;
+        if (upper === "CODEXHOST_WEB_SERVICE") return value === "0" || value === "1";
+        if (upper === "CODEXHOST_BACKGROUND_UPDATE") return typeof value === "string";
+        if (upper === "CODEXHOST_EXTERNAL_CLIENT_PORT") return typeof value === "string";
+        if (upper === "CODEXHOST_CLAUDE_CODE_ENTRYPOINT") return typeof value === "string";
+        if (
+          [
+            "CODEXHOST_NPM_NODE_PATH",
+            "CODEXHOST_NPM_CLI_PATH",
+            "CODEXHOST_NPM_LAUNCHER_PATH",
+            "CODEXHOST_NPM_PACKAGE_ROOT",
+          ].includes(upper)
+        )
+          return typeof value === "string" && isAbsolute(value);
+        return !upper.startsWith("CODEXHOST_") && !["NODE_OPTIONS", "NODE_PATH"].includes(upper);
+      })
+      .map(([key, value]) => {
+        const upper = key.toUpperCase();
+        if (
+          process.platform === "win32" &&
+          (upper === "CODEXHOST_WEB_SERVICE" ||
+            upper === "CODEXHOST_BACKGROUND_UPDATE" ||
+            upper === "CODEXHOST_EXTERNAL_CLIENT_PORT" ||
+            upper === "CODEXHOST_CLAUDE_CODE_ENTRYPOINT")
+        ) {
+          return [upper, value];
+        }
+        return [key, value];
+      }),
   );
   await promisify(execFile)(options.launcher, args, {
     env,
@@ -175,6 +190,34 @@ async function runHostService(options: HostServiceLaunch, action: "ensure" | "re
     maxBuffer: 64 * 1024,
     windowsHide: true,
   });
+}
+
+/** Merge explicit overrides onto inherited env without leaving Windows case-variant duplicates. */
+export function mergeHostServiceEnvironment(
+  base: NodeJS.ProcessEnv,
+  overrides?: NodeJS.ProcessEnv,
+  caseInsensitive = process.platform === "win32",
+): NodeJS.ProcessEnv {
+  const merged: NodeJS.ProcessEnv = { ...base };
+  if (!overrides) return merged;
+  if (!caseInsensitive) return { ...merged, ...overrides };
+  const keyByUpper = new Map<string, string>();
+  for (const key of Object.keys(merged)) {
+    keyByUpper.set(key.toUpperCase(), key);
+  }
+  for (const [key, value] of Object.entries(overrides)) {
+    const upper = key.toUpperCase();
+    const existing = keyByUpper.get(upper);
+    const targetKey = existing ?? key;
+    if (value === undefined) {
+      delete merged[targetKey];
+      keyByUpper.delete(upper);
+    } else {
+      merged[targetKey] = value;
+      keyByUpper.set(upper, targetKey);
+    }
+  }
+  return merged;
 }
 
 /** Match launcher metadata and unchanged Windows proxy fallbacks, never explicit overrides. */

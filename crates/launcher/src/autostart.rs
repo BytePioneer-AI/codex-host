@@ -9,7 +9,7 @@ use crate::installation_layout::is_source_checkout_build;
 use crate::{NPM_LAUNCHER_PATH_ENV, NPM_NODE_PATH_ENV};
 
 fn current_command() -> Result<AutostartCommand, Box<dyn Error>> {
-    let executable = env::current_exe()?;
+    let executable = codexhost_platform::node_entrypoint_path(&env::current_exe()?);
     let wrapper = if is_source_checkout_build(&executable) {
         None
     } else {

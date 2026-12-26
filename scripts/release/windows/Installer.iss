@@ -72,7 +72,7 @@ begin
   if (Pos('.\', AddBackslash(Dir)) <> 0) or (Pos(' \', AddBackslash(Dir)) <> 0) then
     Exit;
   Drive := UpperCase(Copy(Dir, 5, 1));
-  if SameText(Copy(Dir, 5, 4), 'UNC\') then
+  if SameText(Copy(Dir, 5, 4), 'UNC\') and (Length(Dir) > 8) then
     WizardForm.DirEdit.Text := '\\' + Copy(Dir, 9, MaxInt)
   else if (Drive >= 'A') and (Drive <= 'Z') and (Copy(Dir, 6, 2) = ':\') then
     WizardForm.DirEdit.Text := Copy(Dir, 5, MaxInt);

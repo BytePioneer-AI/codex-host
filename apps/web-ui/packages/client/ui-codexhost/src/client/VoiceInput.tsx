@@ -11,6 +11,7 @@ import {
   IconMicrophoneOutlineMedium,
   IconStopFillMedium,
   shouldAutoFocusTextInput,
+  StateDot,
   Tooltip,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale, PropsRuntime, TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
@@ -312,7 +313,7 @@ export function VoiceRecorder({
           )
         ) : (
           <span className={css.status} role="status" title={status}>
-            <span className={css.spinner} aria-hidden="true" />
+            <StateDot state="ongoing" size={12} inheritColor />
             <span className={css.statusText}>{status}</span>
           </span>
         )}

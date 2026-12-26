@@ -18,25 +18,57 @@
   color: inherit;
 }
 
-/* Pure compositor stepped opacity pulse: keeps selectable glyphs crisp in both themes
-   without mask-image rasterization or duplicated DOM nodes. */
-.root[data-shimmer="true"] > .content {
-  animation: dsh-text-shimmer 1.8s steps(6, end) infinite;
+/* Pure-CSS horizontal text shimmer sweep (background-clip: text + background-position):
+   keeps selectable glyphs crisp in both themes with zero duplicated DOM nodes and
+   leaves [data-shimmer-decoration] separator dots unaffected. */
+.root[data-shimmer="true"] {
+  --dsh-shimmer-base: var(--dsw-alias-label-tertiary);
+  --dsh-shimmer-highlight: var(--dsw-alias-label-primary);
+}
+
+.root[data-shimmer="true"] .text {
+  background-image: linear-gradient(
+    110deg,
+    var(--dsh-shimmer-base) 0%,
+    var(--dsh-shimmer-base) 38%,
+    var(--dsh-shimmer-highlight) 50%,
+    var(--dsh-shimmer-base) 62%,
+    var(--dsh-shimmer-base) 100%
+  );
+  background-size: 280% 100%;
+  background-repeat: no-repeat;
+  background-position: 100% 0;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  animation: dsh-text-shimmer 2.1s ease-in-out infinite;
   animation-play-state: var(--dsh-anim-play-state, running);
 }
 
+.root[data-shimmer="true"] .text::selection,
+.root[data-shimmer="true"] .text *::selection {
+  color: var(--dsw-alias-label-primary);
+  -webkit-text-fill-color: var(--dsw-alias-label-primary);
+}
+
 @keyframes dsh-text-shimmer {
-  0%,
-  100% {
-    opacity: 1;
+  0% {
+    background-position: 100% 0;
   }
-  50% {
-    opacity: 0.58;
+  76%,
+  100% {
+    background-position: 0% 0;
   }
 }
 
 @media (prefers-reduced-motion: reduce), (forced-colors: active) {
-  .root[data-shimmer="true"] > .content {
+  .root[data-shimmer="true"] .text {
+    background-image: none;
+    -webkit-background-clip: border-box;
+    background-clip: border-box;
+    color: inherit;
+    -webkit-text-fill-color: currentColor;
     animation: none;
   }
 }

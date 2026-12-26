@@ -86,7 +86,7 @@
   border-radius: inherit;
   background: var(--dsw-alias-state-business-primary);
   pointer-events: none;
-  animation: pfc-pulse 1.6s steps(8, end) infinite;
+  animation: pfc-pulse 1.6s cubic-bezier(0.16, 1, 0.3, 1) infinite;
   animation-play-state: var(--dsh-anim-play-state, running);
 }
 

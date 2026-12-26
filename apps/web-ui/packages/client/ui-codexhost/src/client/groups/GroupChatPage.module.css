@@ -941,7 +941,7 @@
 
 .memberSubsessionBadgeRunning {
   background: var(--dsw-alias-state-business-primary);
-  animation: group-status-pulse 1.5s steps(6, end) infinite;
+  animation: group-status-pulse 1.5s ease-in-out infinite;
   animation-play-state: var(--dsh-anim-play-state, running);
 }
 
@@ -1008,7 +1008,7 @@
 
 .statusRunning {
   background: var(--dsw-alias-state-business-primary);
-  animation: group-status-pulse 1.5s steps(6, end) infinite;
+  animation: group-status-pulse 1.5s ease-in-out infinite;
   animation-play-state: var(--dsh-anim-play-state, running);
 }
 

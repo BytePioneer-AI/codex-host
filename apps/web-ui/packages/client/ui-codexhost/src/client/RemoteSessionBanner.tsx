@@ -6,8 +6,8 @@ import type {
 } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import {
-  IconLoadingOutlineRegular,
   IconRefreshOutlineRegular,
+  StateDot,
   Tooltip,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
@@ -141,9 +141,7 @@ export function RemoteSessionBanner({ sessionId, workspaces, t }: BannerProps): 
           onClick={() => void handleReconnect()}
         >
           {reconnecting ? (
-            <span className={css.spinner}>
-              <IconLoadingOutlineRegular size={12} />
-            </span>
+            <StateDot state="ongoing" size={12} inheritColor />
           ) : (
             <IconRefreshOutlineRegular size={12} />
           )}

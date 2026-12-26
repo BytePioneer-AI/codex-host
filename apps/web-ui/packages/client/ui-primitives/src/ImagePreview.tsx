@@ -1,6 +1,6 @@
 /** Passive, contained image preview for Markdown image links. */
 import { useState } from "react";
-import { IconLoadingOutlineRegular } from "./icons/index.tsx";
+import { StateDot } from "./StateDot.tsx";
 import css from "./ImagePreview.module.css";
 
 /**
@@ -57,7 +57,7 @@ function Preview({
       )}
       {state !== "ready" && (
         <span className={css.status} role="status">
-          {state === "loading" && <IconLoadingOutlineRegular size={16} />}
+          {state === "loading" && <StateDot state="ongoing" size={16} inheritColor />}
           <span>{state === "loading" ? loadingLabel : failedLabel}</span>
         </span>
       )}

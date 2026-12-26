@@ -212,8 +212,7 @@
   flex-direction: column;
   align-items: flex-start;
   --dsh-chat-flow-gap: 12px;
-  --dsw-alias-label-shimmer: var(--dsw-alias-label-deep-diving-shimmer);
-  color: var(--dsw-alias-label-deep-diving);
+  color: var(--dsw-alias-label-tertiary);
   font-size: calc(var(--dsh-content-font-size, 14px) - 2px);
   line-height: calc(22px + var(--dsh-content-font-delta, 0px));
   -webkit-user-select: none;
@@ -272,6 +271,7 @@
   flex: none;
   width: calc(16px + var(--dsh-content-font-delta, 0px));
   height: calc(16px + var(--dsh-content-font-delta, 0px));
+  color: var(--dsw-alias-label-deep-diving);
   /* The fixed footprint contains the animation's layout and paint. */
   contain: strict;
   overflow: hidden;
@@ -308,7 +308,7 @@
 
 @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
   .runningIconMotion {
-    animation: runningIconSway 2.1s steps(8, end) infinite;
+    animation: runningIconSway 2.1s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
     animation-play-state: var(--dsh-anim-play-state, running);
   }
 }

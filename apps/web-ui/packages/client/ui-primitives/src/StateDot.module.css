@@ -41,7 +41,7 @@
   flex: none;
   color: var(--dsw-alias-label-tertiary);
   transform-origin: center;
-  animation: dsh-state-dot-spin 1.15s steps(8, end) infinite;
+  animation: dsh-state-dot-spin 1.15s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
   animation-play-state: var(--dsh-anim-play-state, running);
 }
 

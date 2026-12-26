@@ -258,47 +258,10 @@
   color: color-mix(in srgb, var(--dsw-alias-label-primary) 40%, transparent);
 }
 
-/* Pure CSS cadencedShimmer: 1s stepped highlight pulse every 3s (2s rest). */
-.shimmer {
-  position: relative;
-  display: inline-block;
-  color: var(--dsw-alias-label-tertiary);
-}
-
-.shimmer::after {
-  content: attr(data-text);
-  position: absolute;
-  inset: 0;
-  color: var(--dsw-alias-label-primary);
-  pointer-events: none;
-  user-select: none;
-  opacity: 0;
-  animation: subagent-cadenced-shimmer 3000ms steps(12, end) infinite;
-  animation-play-state: var(--dsh-anim-play-state, running);
-}
-
-@keyframes subagent-cadenced-shimmer {
-  0% {
-    opacity: 0;
-  }
-  16.67% {
-    opacity: 1;
-  }
-  33.33%,
-  100% {
-    opacity: 0;
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
   .avatarChip,
-  .steps,
-  .shimmer::after {
+  .steps {
     animation: none;
-  }
-
-  .shimmer::after {
-    display: none;
   }
 
   .headerRow,
@@ -307,13 +270,6 @@
   .agentButton,
   .agentNameText {
     transition: none;
-  }
-}
-
-@media (forced-colors: active) {
-  .shimmer::after {
-    animation: none;
-    display: none;
   }
 }
 

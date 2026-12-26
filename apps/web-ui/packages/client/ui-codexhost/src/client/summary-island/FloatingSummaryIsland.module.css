@@ -433,37 +433,6 @@
   color: var(--dsw-alias-label-tertiary);
 }
 
-.subagentWorkingShimmer {
-  position: relative;
-  display: inline-block;
-  color: var(--dsw-alias-label-secondary);
-}
-
-.subagentWorkingShimmer::after {
-  content: attr(data-text);
-  position: absolute;
-  inset: 0;
-  color: var(--dsw-alias-label-primary);
-  pointer-events: none;
-  user-select: none;
-  opacity: 0;
-  animation: summary-subagent-shimmer 3000ms steps(12, end) infinite;
-  animation-play-state: var(--dsh-anim-play-state, running);
-}
-
-@keyframes summary-subagent-shimmer {
-  0% {
-    opacity: 0;
-  }
-  16.67% {
-    opacity: 1;
-  }
-  33.33%,
-  100% {
-    opacity: 0;
-  }
-}
-
 .overflowRow {
   padding: 2px 0 2px 26px;
   font-size: 12px;
@@ -557,24 +526,12 @@
   .itemBtn::before,
   .itemIcon,
   .uiCardsExpandBtn,
-  .uiCardsExpandBtn::before,
-  .subagentWorkingShimmer::after {
+  .uiCardsExpandBtn::before {
     transition: none;
     animation: none;
   }
 
-  .subagentWorkingShimmer::after {
-    display: none;
-  }
-
   .island {
     transform: none;
-  }
-}
-
-@media (forced-colors: active) {
-  .subagentWorkingShimmer::after {
-    animation: none;
-    display: none;
   }
 }

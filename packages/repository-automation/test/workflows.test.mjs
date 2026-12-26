@@ -41,13 +41,10 @@ describe("workflow and form contracts", () => {
     expect(workflow).toContain("name: Check Linux ARM64");
   });
 
-  it("builds both macOS targets on Apple Silicon runners", async () => {
+  it("builds both macOS targets on a single Apple Silicon runner", async () => {
     const workflow = await read(".github/workflows/release-packages.yml");
     expect(workflow).toMatch(
-      /- target: macos-arm64\s+runner: macos-15\s+rustTarget: aarch64-apple-darwin/u,
-    );
-    expect(workflow).toMatch(
-      /- target: macos-x64\s+runner: macos-15\s+rustTarget: x86_64-apple-darwin/u,
+      /- target: macos\s+targets: "macos-arm64 macos-x64"\s+runner: \$\{\{ github\.event_name == 'workflow_dispatch' && inputs\.macos_runner \|\| 'macos-26' \}\}\s+rustTarget: aarch64-apple-darwin,x86_64-apple-darwin/u,
     );
   });
 
@@ -82,9 +79,7 @@ describe("workflow and form contracts", () => {
       "uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3",
     );
     expect(packageJob).not.toContain("apps/desktop-shell/src-tauri");
-    expect(packageJob).toContain(
-      "--electron-runtime-dir build/electron-runtime/${{ matrix.target }}",
-    );
+    expect(packageJob).toContain('--electron-runtime-dir "build/electron-runtime/${TARGET}"');
     expect(packageJob).toContain("shared-key: release-${{ matrix.target }}");
     expect(packageJob).toContain(
       "save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}",
@@ -281,7 +276,10 @@ describe("workflow and form contracts", () => {
     expect(releaseWorkflow).toContain("verifyElectronRuntimeArchive");
     expect(releaseWorkflow).toContain("requirePinned: true");
     expect(releaseWorkflow).toContain(
-      "key: electron-runtime-${{ steps.electron-runtime.outputs.runtime_version }}-${{ steps.electron-runtime.outputs.runtime_key }}-${{ steps.electron-runtime.outputs.pinned_sha256 }}-${{ hashFiles('scripts/release/electron-runtime-config.json') }}",
+      'cacheKeyParts.push(`${entry.key}-${pinned.pinned ? pinned.sha256 : "unpinned"}`);',
+    );
+    expect(releaseWorkflow).toContain(
+      "key: electron-runtime-${{ steps.electron-runtime.outputs.runtime_version }}-${{ steps.electron-runtime.outputs.cache_key }}-${{ hashFiles('scripts/release/electron-runtime-config.json') }}",
     );
     expect(
       releaseWorkflow.match(/CODEXHOST_REQUIRE_ELECTRON_RUNTIME_INTEGRITY: "1"/gu),

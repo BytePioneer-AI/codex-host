@@ -12,6 +12,7 @@ import type {
 import { createPortal } from "react-dom";
 import clsx from "clsx";
 import {
+  IconChevronDownOutlineRegular,
   IconCloseFillRegular,
   IconCloseOutlineRegular,
   IconCornerDownLeftOutlineRegular,
@@ -554,6 +555,8 @@ export interface ResponseAnnotationTrayLabels {
   readonly regionAria: string;
   readonly count: (count: number) => string;
   readonly clearAll: string;
+  readonly collapse?: string;
+  readonly expand?: string;
   readonly emptyComment: string;
   readonly editHint: (index: number) => string;
   readonly revealHint: (index: number) => string;
@@ -604,6 +607,7 @@ export function ResponseAnnotationTray({
   onRemove?: ((id: string) => void) | undefined;
   onClearAll?: (() => void) | undefined;
 }): ReactNode {
+  const [collapsed, setCollapsed] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftNote, setDraftNote] = useState("");
   const editFieldRef = useRef<HTMLTextAreaElement>(null);
@@ -683,6 +687,16 @@ export function ResponseAnnotationTray({
     if (editingId === null || editFieldRef.current === null) return;
     syncAutoHeight(editFieldRef.current, TRAY_EDIT_MAX_HEIGHT);
   }, [editingId, draftNote]);
+
+  const hasTrayRows = annotations.some(
+    (item) => !(item.from !== undefined && item.canReveal === false),
+  );
+
+  useEffect(() => {
+    if (!hasTrayRows) {
+      setCollapsed(false);
+    }
+  }, [hasTrayRows]);
 
   if (annotations.length === 0) return null;
 
@@ -844,16 +858,46 @@ export function ResponseAnnotationTray({
       )}
       {trayRows.length > 0 && (
         <section
-          className={css.tray}
+          className={clsx(css.tray, collapsed && css.trayCollapsed)}
           aria-label={labels.regionAria}
           data-composer-annotations
+          data-collapsed={collapsed ? "true" : undefined}
           onPointerLeave={(event) => {
             if (event.pointerType === "touch") return;
             setHovered(null);
           }}
         >
-          <div className={css.trayHead}>
-            <span className={css.trayCount}>{labels.count(trayRows.length)}</span>
+          <div className={clsx(css.trayHead, collapsed && css.trayHeadCollapsed)}>
+            <button
+              type="button"
+              className={css.trayToggle}
+              aria-expanded={!collapsed}
+              aria-label={collapsed ? labels.expand : labels.collapse}
+              title={collapsed ? labels.expand : labels.collapse}
+              onMouseDown={(event) => {
+                event.preventDefault();
+              }}
+              onClick={() => {
+                if (!collapsed && editingId !== null) {
+                  const active = annotations.find((entry) => entry.id === editingId);
+                  if (active !== undefined) {
+                    const trimmed = draftNote.trim();
+                    const next = trimmed === "" ? undefined : trimmed;
+                    if (next !== active.annotation) onUpdate?.(active.id, next);
+                  }
+                  skipBlurCommitRef.current = true;
+                  setEditingId(null);
+                }
+                setHovered(null);
+                setCollapsed((prev) => !prev);
+              }}
+            >
+              <IconChevronDownOutlineRegular
+                size={12}
+                className={clsx(css.trayChevron, collapsed && css.trayChevronCollapsed)}
+              />
+              <span className={css.trayCount}>{labels.count(trayRows.length)}</span>
+            </button>
             {canClearAll && (quoteChips.length === 0 || canRemove) && (
               <button
                 type="button"
@@ -877,115 +921,94 @@ export function ResponseAnnotationTray({
               </button>
             )}
           </div>
-          <ol className={css.trayList}>
-            {trayRows.map(({ item, number }) => {
-              const isHovered = hoveredId === item.id;
-              const isEditing = canEdit && editingId === item.id;
-              const quotePreview = item.text.replace(/\s+/gu, " ").trim();
-              const source = formatAnnotationSource(item);
-              return (
-                <li
-                  key={item.id}
-                  className={clsx(css.trayRow, isHovered && css.trayRowHovered)}
-                  data-response-annotation={number}
-                  data-response-annotation-id={item.id}
-                  onPointerEnter={(event) => {
-                    if (event.pointerType === "touch") return;
-                    setHovered(item.id);
-                  }}
-                  onFocus={(event) => {
-                    if (event.target instanceof Element && event.target.matches(":focus-visible")) {
+          {!collapsed && (
+            <ol className={css.trayList}>
+              {trayRows.map(({ item, number }) => {
+                const isHovered = hoveredId === item.id;
+                const isEditing = canEdit && editingId === item.id;
+                const quotePreview = item.text.replace(/\s+/gu, " ").trim();
+                const source = formatAnnotationSource(item);
+                return (
+                  <li
+                    key={item.id}
+                    className={clsx(css.trayRow, isHovered && css.trayRowHovered)}
+                    data-response-annotation={number}
+                    data-response-annotation-id={item.id}
+                    onPointerEnter={(event) => {
+                      if (event.pointerType === "touch") return;
                       setHovered(item.id);
-                    }
-                  }}
-                  onBlur={(event) => {
-                    if (
-                      !event.currentTarget.contains(event.relatedTarget as Node | null) &&
-                      hoveredId === item.id
-                    ) {
-                      setHovered(null);
-                    }
-                  }}
-                >
-                  <span
-                    className={clsx(css.trayNumber, isHovered && css.trayNumberHovered)}
-                    aria-hidden="true"
+                    }}
+                    onFocus={(event) => {
+                      if (
+                        event.target instanceof Element &&
+                        event.target.matches(":focus-visible")
+                      ) {
+                        setHovered(item.id);
+                      }
+                    }}
+                    onBlur={(event) => {
+                      if (
+                        !event.currentTarget.contains(event.relatedTarget as Node | null) &&
+                        hoveredId === item.id
+                      ) {
+                        setHovered(null);
+                      }
+                    }}
                   >
-                    {number}
-                  </span>
-                  <div className={css.trayBody}>
-                    {source !== undefined && <div className={css.traySource}>{source}</div>}
-                    {item.canReveal !== false && onReveal !== undefined ? (
-                      <button
-                        type="button"
-                        className={css.trayQuote}
-                        title={labels.revealHint(number)}
-                        onClick={() => {
-                          onReveal(item.id);
-                        }}
-                      >
-                        {quotePreview}
-                      </button>
-                    ) : (
-                      <div className={css.trayQuoteStatic}>{quotePreview}</div>
-                    )}
-                    {isEditing ? (
-                      <textarea
-                        ref={editFieldRef}
-                        rows={1}
-                        className={css.trayEdit}
-                        aria-label={labels.editHint(number)}
-                        value={draftNote}
-                        onChange={(event) => {
-                          setDraftNote(event.target.value);
-                        }}
-                        onKeyDown={(event) => {
-                          handleEditKeyDown(event, item);
-                        }}
-                        onBlur={() => {
-                          if (skipBlurCommitRef.current) {
-                            skipBlurCommitRef.current = false;
-                            return;
-                          }
-                          commitEdit(item);
-                        }}
-                      />
-                    ) : canEdit ? (
-                      <button
-                        ref={(node) => {
-                          if (node === null) commentButtonRefs.current.delete(item.id);
-                          else commentButtonRefs.current.set(item.id, node);
-                        }}
-                        type="button"
-                        className={clsx(css.trayComment, !item.annotation && css.trayCommentEmpty)}
-                        aria-label={labels.editHint(number)}
-                        title={labels.editHint(number)}
-                        onMouseDown={(event) => {
-                          beginEditFromPointer(event, item);
-                        }}
-                        onClick={() => {
-                          beginEditOnClick(item);
-                        }}
-                      >
-                        {item.annotation ?? labels.emptyComment}
-                      </button>
-                    ) : (
-                      <div
-                        className={clsx(
-                          css.trayCommentStatic,
-                          !item.annotation && css.trayCommentEmpty,
-                        )}
-                      >
-                        {item.annotation ?? labels.emptyComment}
-                      </div>
-                    )}
-                  </div>
-                  {(canEdit || canRemove) && (
-                    <div className={css.trayActions}>
-                      {canEdit && !isEditing && (
+                    <span
+                      className={clsx(css.trayNumber, isHovered && css.trayNumberHovered)}
+                      aria-hidden="true"
+                    >
+                      {number}
+                    </span>
+                    <div className={css.trayBody}>
+                      {source !== undefined && <div className={css.traySource}>{source}</div>}
+                      {item.canReveal !== false && onReveal !== undefined ? (
                         <button
                           type="button"
-                          className={css.trayEditBtn}
+                          className={css.trayQuote}
+                          title={labels.revealHint(number)}
+                          onClick={() => {
+                            onReveal(item.id);
+                          }}
+                        >
+                          {quotePreview}
+                        </button>
+                      ) : (
+                        <div className={css.trayQuoteStatic}>{quotePreview}</div>
+                      )}
+                      {isEditing ? (
+                        <textarea
+                          ref={editFieldRef}
+                          rows={1}
+                          className={css.trayEdit}
+                          aria-label={labels.editHint(number)}
+                          value={draftNote}
+                          onChange={(event) => {
+                            setDraftNote(event.target.value);
+                          }}
+                          onKeyDown={(event) => {
+                            handleEditKeyDown(event, item);
+                          }}
+                          onBlur={() => {
+                            if (skipBlurCommitRef.current) {
+                              skipBlurCommitRef.current = false;
+                              return;
+                            }
+                            commitEdit(item);
+                          }}
+                        />
+                      ) : canEdit ? (
+                        <button
+                          ref={(node) => {
+                            if (node === null) commentButtonRefs.current.delete(item.id);
+                            else commentButtonRefs.current.set(item.id, node);
+                          }}
+                          type="button"
+                          className={clsx(
+                            css.trayComment,
+                            !item.annotation && css.trayCommentEmpty,
+                          )}
                           aria-label={labels.editHint(number)}
                           title={labels.editHint(number)}
                           onMouseDown={(event) => {
@@ -995,35 +1018,64 @@ export function ResponseAnnotationTray({
                             beginEditOnClick(item);
                           }}
                         >
-                          <IconEditOutlineRegular size={12} />
+                          {item.annotation ?? labels.emptyComment}
                         </button>
-                      )}
-                      {canRemove && (
-                        <button
-                          type="button"
-                          className={css.trayRemove}
-                          aria-label={labels.remove(number)}
-                          onMouseDown={(event) => {
-                            event.preventDefault();
-                          }}
-                          onClick={() => {
-                            if (editingId === item.id) {
-                              skipBlurCommitRef.current = true;
-                              setEditingId(null);
-                            }
-                            if (hoveredId === item.id) setHovered(null);
-                            onRemove(item.id);
-                          }}
+                      ) : (
+                        <div
+                          className={clsx(
+                            css.trayCommentStatic,
+                            !item.annotation && css.trayCommentEmpty,
+                          )}
                         >
-                          <IconCloseOutlineRegular size={12} />
-                        </button>
+                          {item.annotation ?? labels.emptyComment}
+                        </div>
                       )}
                     </div>
-                  )}
-                </li>
-              );
-            })}
-          </ol>
+                    {(canEdit || canRemove) && (
+                      <div className={css.trayActions}>
+                        {canEdit && !isEditing && (
+                          <button
+                            type="button"
+                            className={css.trayEditBtn}
+                            aria-label={labels.editHint(number)}
+                            title={labels.editHint(number)}
+                            onMouseDown={(event) => {
+                              beginEditFromPointer(event, item);
+                            }}
+                            onClick={() => {
+                              beginEditOnClick(item);
+                            }}
+                          >
+                            <IconEditOutlineRegular size={12} />
+                          </button>
+                        )}
+                        {canRemove && (
+                          <button
+                            type="button"
+                            className={css.trayRemove}
+                            aria-label={labels.remove(number)}
+                            onMouseDown={(event) => {
+                              event.preventDefault();
+                            }}
+                            onClick={() => {
+                              if (editingId === item.id) {
+                                skipBlurCommitRef.current = true;
+                                setEditingId(null);
+                              }
+                              if (hoveredId === item.id) setHovered(null);
+                              onRemove(item.id);
+                            }}
+                          >
+                            <IconCloseOutlineRegular size={12} />
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
+            </ol>
+          )}
         </section>
       )}
     </>

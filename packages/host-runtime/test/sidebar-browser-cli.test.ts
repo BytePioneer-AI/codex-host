@@ -258,9 +258,13 @@ describe("sidebar-browser-cli", () => {
 
     const runCodeMax = await parseSidebarBrowserCommand({
       command: "run-code",
-      arguments: ["--code", "return 1;", "--timeout-ms", "120000"],
+      arguments: ["--code", "return 1;", "--timeout-ms", "120000", "--no-snapshot"],
     });
-    expect(runCodeMax.timeoutMs).toBe(120_000);
+    expect(runCodeMax).toMatchObject({
+      command: "run-code",
+      params: { code: "return 1;", timeoutMs: 120_000, noSnapshot: true },
+      timeoutMs: 120_000,
+    });
 
     for (const badTimeout of ["0", "120001", "-5", "abc"]) {
       await expect(
@@ -435,6 +439,38 @@ describe("sidebar-browser-cli", () => {
     expect(sidebarBrowserCliHelp("run", ["--help"])).toContain('"for":"response"');
     expect(sidebarBrowserCliHelp("run-code", ["--help"])).toContain("120000");
     expect(sidebarBrowserCliHelp("run-code", ["--help"])).toContain("dragTo(target, opts?)");
+    expect(sidebarBrowserCliHelp("run-code", ["--help"])).toContain("--no-snapshot");
+    expect(sidebarBrowserCliHelp("run-code", ["--help"])).toContain("screenshot(opts?)");
+    expect(sidebarBrowserCliHelp("run-code", ["--help"])).toContain("setViewport");
+    expect(sidebarBrowserCliHelp("run-code", ["--help"])).toContain("waitForFunction");
+    expect(sidebarBrowserCliHelp("run-code", ["--help"])).toContain("allInnerTexts()");
+    expect(sidebarBrowserCliHelp("run-code", ["--help"])).toContain("6000ms");
+
+    // run-code with --no-snapshot omits redundant snapshot section while preserving error radar, dialog, openedTabs, and result
+    const { snapshot: _droppedSnap, ...obsWithoutSnapshot } = sharedObservation;
+    const runCodeNoSnap = formatSidebarBrowserCompactOutput("run-code", {
+      tabKey: "collab:1",
+      url: "http://localhost:3000/settings",
+      result: { shots: 2 },
+      pendingDialog,
+      openedTabs: [
+        {
+          tabKey: "collab:popup-2",
+          url: "http://localhost:3000/popup",
+          title: "Popup",
+        },
+      ],
+      observation: obsWithoutSnapshot,
+    });
+    expect(runCodeNoSnap.trim().split("\n")[0]).toMatch(/^\[ERRORS DETECTED\]/u);
+    expect(runCodeNoSnap).toContain("HTTP 503");
+    expect(runCodeNoSnap).toContain("[PAGEERROR]");
+    expect(runCodeNoSnap).toContain("[CONSOLE.ERROR]");
+    expect(runCodeNoSnap).toContain("[PENDING DIALOG]");
+    expect(runCodeNoSnap).toContain("[OPENED TABS] collab:popup-2");
+    expect(runCodeNoSnap).toContain('result: {"shots":2}');
+    expect(runCodeNoSnap).not.toContain("snapshot (");
+    expect(runCodeNoSnap).not.toContain("snapshotFile:");
   });
 
   it("materializes cross-host inlineFile artifacts safely and blocks path traversal", async () => {

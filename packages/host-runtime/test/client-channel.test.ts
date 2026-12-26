@@ -2301,4 +2301,24 @@ describe("bounded invalidation recovery", () => {
       }),
     ).rejects.toMatchObject({ code: -32078 });
   });
+
+  it("propagates location errors instead of disguising them as -32078 ownership errors", async () => {
+    const { fixture } = await setup();
+    const threadId = hostThreadIdSchema.parse("broken-creating-thread");
+    await fixture.mappingStore.createProvisional({
+      hostThreadId: threadId,
+      createRequestId: "synthetic-broken-creating",
+      harnessId: harnessIdSchema.parse("pi"),
+      cwd: tmpdir(),
+      title: "Broken creating",
+      transportModelId: "codexhost/pi-native",
+      ephemeral: false,
+      historyMode: "legacy",
+    });
+    await fixture.mappingStore.setArchived(threadId, true);
+
+    expect(await fixture.host.handleClientRequest("thread/read", { threadId })).toEqual({
+      error: { code: -32079, message: "External Native Session is unavailable" },
+    });
+  });
 });

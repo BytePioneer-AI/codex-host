@@ -10,6 +10,7 @@ final class CodexHostAppDelegate: NSObject, UIApplicationDelegate, UNUserNotific
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
+        MobileDownloadStore.cleanupTemporaryDownloads()
         UNUserNotificationCenter.current().delegate = self
         Task { @MainActor in
             PushNotificationManager.shared.start()

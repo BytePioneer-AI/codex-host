@@ -72,6 +72,24 @@ export type {
   BrowserStreamMetrics,
 } from "./browser/BrowserFrame.ts";
 export {
+  dispatchRemoteDownload,
+  dispatchSidebarBrowserDownloadEvent,
+  getMobileDownloadsBridge,
+  getRegisteredSidebarBrowserDownloadEventHandler,
+  registerSidebarBrowserDownloadEventHandler,
+  registerSidebarBrowserDownloadHandler,
+  sidebarBrowserDownloadUrl,
+  streamToMobileDownloadsBridge,
+} from "./remote/downloads.ts";
+export type {
+  DispatchRemoteDownloadOptions,
+  DispatchSidebarBrowserDownloadEventOptions,
+  MobileDownloadsBridgeV1,
+  RemoteDownloadDescriptor,
+  RemoteDownloadDispatchKind,
+  RemoteDownloadHandler,
+} from "./remote/downloads.ts";
+export {
   buildCollabTabKey,
   decodeSessionIdentity,
   fetchSidebarBrowserCollabList,

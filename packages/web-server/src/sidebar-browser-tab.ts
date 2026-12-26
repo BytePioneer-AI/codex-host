@@ -9,7 +9,7 @@
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { BrowserContext, CDPSession, Page } from "playwright-core";
+import type { BrowserContext, CDPSession, Download, Page } from "playwright-core";
 import type { WebSocket } from "ws";
 import type {
   SidebarBrowserDevicePreset,
@@ -57,6 +57,7 @@ import {
   resolveTabArtifactsDirectory,
 } from "./sidebar-browser-diagnostics.ts";
 import { SidebarBrowserDialogManager } from "./sidebar-browser-dialog.ts";
+import type { SidebarBrowserDownloads } from "./sidebar-browser-downloads.ts";
 import type { SnapshotMemory } from "./sidebar-browser-observe.ts";
 import {
   SidebarBrowserTabControlState,
@@ -70,6 +71,7 @@ import {
   formatBrowserError as message,
   hasSpareSlot as hasViewerSpareSlot,
   inFlightBytes,
+  matchHeldInputRelease,
   releaseAllViewersHeldInput,
   releaseDisconnectedViewerInput,
   releaseMatchingViewerInput,
@@ -96,6 +98,7 @@ const DESKTOP_VIEWPORT_MIN_WIDTH = 768;
 
 export interface SidebarBrowserTabOptions {
   readonly artifactsDirectory?: string;
+  readonly downloads?: SidebarBrowserDownloads;
   readonly collabTab?: boolean;
   readonly createdByAgent?: boolean;
   readonly boundThreadId?: string;
@@ -247,7 +250,7 @@ export class SidebarBrowserTab {
         : { thinkingHoldMs: tabOptions.thinkingHoldMs }),
       now: this.nowFn,
       onBroadcast: (state) => {
-        for (const viewer of this.viewers) this.send(viewer, state);
+        this.broadcast(state);
         if (state.mode === "idle") this.idleLifecycle.schedule();
         else void this.idleLifecycle.resume();
       },
@@ -651,7 +654,7 @@ export class SidebarBrowserTab {
 
   /** The page opened a window; viewers open its address as another tab. */
   openRequested(url: string): void {
-    for (const viewer of this.viewers) this.send(viewer, { type: "open", url });
+    this.broadcast({ type: "open", url });
   }
 
   /** Report a failure that prevents the page from existing, such as a missing browser. */
@@ -1025,6 +1028,9 @@ export class SidebarBrowserTab {
       bindPage("crash", () => {
         if (this.page === page) void this.dialogManagerValue?.clear("page_crashed");
         this.publish({ ...this.state, loading: false, error: "The page crashed; reload it." });
+      });
+      bindPage("download", (dl: Download) => {
+        void this.tabOptions.downloads?.handleDownload(this.key, dl, (e) => this.broadcast(e));
       });
       // Untrusted page content can only request a refresh; it never supplies the hit areas.
       await page.exposeBinding(EDITABLE_CHANGE_BINDING, () => {
@@ -1431,15 +1437,7 @@ export class SidebarBrowserTab {
 
   /** Allow an already-held key/button release through while driving without moving the pointer. */
   private releaseHeldInputIfMatching(viewer: Viewer, message: SidebarBrowserClientMessage): void {
-    const release =
-      message.type === "key" && message.action === "up" && viewer.heldKeys.has(message.key)
-        ? ({ kind: "key", key: message.key } as const)
-        : message.type === "mouse" && message.action === "up"
-          ? (() => {
-              const button = message.button === "none" ? "left" : message.button;
-              return viewer.heldButtons.has(button) ? ({ kind: "mouse", button } as const) : null;
-            })()
-          : null;
+    const release = matchHeldInputRelease(viewer, message);
     if (release === null) return;
     const page = this.page;
     this.inputBatcher.seal();
@@ -1477,9 +1475,12 @@ export class SidebarBrowserTab {
     const serialized = JSON.stringify(state);
     if (serialized === this.sentState) return;
     this.sentState = serialized;
-    for (const viewer of this.viewers) this.send(viewer, state);
+    this.broadcast(state);
   }
 
+  private broadcast(message: SidebarBrowserServerMessage): void {
+    for (const viewer of this.viewers) this.send(viewer, message);
+  }
   private send(viewer: Viewer, message: SidebarBrowserServerMessage): void {
     if (viewer.socket.readyState === viewer.socket.OPEN)
       viewer.socket.send(JSON.stringify(message), (error) => {

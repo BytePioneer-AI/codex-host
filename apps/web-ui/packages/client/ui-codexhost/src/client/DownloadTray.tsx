@@ -7,9 +7,12 @@ import {
   IconChevronDownOutlineRegular,
   IconChevronUpOutlineRegular,
   IconCloseOutlineRegular,
+  IconDownloadOutlineRegular,
   IconFolderOpenOutlineRegular,
   IconRefreshOutlineRegular,
+  IconRightUpOutlineRegular,
   IconWarningOutlineRegular,
+  StateDot,
   Tooltip,
   classifyFileType,
 } from "@deepseek-ai/dsh-client-ui-primitives";
@@ -272,16 +275,28 @@ export function DownloadTray({
       break;
   }
 
-  const collapsedDotClass =
-    summary.kind === "active"
-      ? `${css.statusDot} ${css.statusDotActive}`
-      : summary.kind === "failed"
-        ? `${css.statusDot} ${css.statusDotError}`
-        : summary.kind === "ready_action"
-          ? `${css.statusDot} ${css.statusDotReady}`
-          : summary.kind === "completed"
-            ? `${css.statusDot} ${css.statusDotDone}`
-            : `${css.statusDot} ${css.statusDotNeutral}`;
+  const collapsedLead =
+    summary.kind === "active" ? (
+      <StateDot state="running" />
+    ) : (
+      <span
+        className={
+          summary.kind === "failed"
+            ? `${css.statusDot} ${css.statusDotError}`
+            : summary.kind === "ready_action"
+              ? `${css.statusDot} ${css.statusDotReady}`
+              : summary.kind === "completed"
+                ? `${css.statusDot} ${css.statusDotDone}`
+                : `${css.statusDot} ${css.statusDotNeutral}`
+        }
+        aria-hidden="true"
+      />
+    );
+
+  const countLabel =
+    state.items.length > 1
+      ? `${String(summary.completedCount)}/${String(state.items.length)}`
+      : null;
 
   const updatePaused = () => {
     setPaused(hoveredRef.current || focusedRef.current);
@@ -321,8 +336,9 @@ export function DownloadTray({
         aria-label={t("file.download.trayExpand")}
         onClick={() => downloads.setCollapsed(false)}
       >
-        <span className={collapsedDotClass} aria-hidden="true" />
+        {collapsedLead}
         <span className={css.collapsedText}>{headerTitle}</span>
+        {countLabel !== null && <span className={css.headerCount}>{countLabel}</span>}
         <IconChevronUpOutlineRegular size={14} className={css.collapsedChevron} />
       </button>
     </aside>
@@ -356,7 +372,7 @@ export function DownloadTray({
         <div className={css.header}>
           <div className={css.headerLead}>
             {summary.kind === "active" ? (
-              <span className={`${css.statusDot} ${css.statusDotActive}`} aria-hidden="true" />
+              <StateDot state="running" />
             ) : summary.kind === "failed" ? (
               <IconWarningOutlineRegular size={14} className={css.headerIconError} />
             ) : summary.kind === "ready_action" ? (
@@ -367,6 +383,7 @@ export function DownloadTray({
               <span className={`${css.statusDot} ${css.statusDotNeutral}`} aria-hidden="true" />
             )}
             <span className={css.headerTitle}>{headerTitle}</span>
+            {countLabel !== null && <span className={css.headerCount}>{countLabel}</span>}
           </div>
           <div className={css.headerActions}>
             <Tooltip label={t("file.download.trayCollapse")} side="top" delayMs={400}>
@@ -473,9 +490,16 @@ export function DownloadTray({
                           data-download-open-action={item.destination ?? "downloads"}
                           onClick={() => void downloads.open(item.id)}
                         >
-                          {item.destination === "share_sheet"
-                            ? t("file.download.saveAction")
-                            : t("file.download.openFileAction")}
+                          {item.destination === "share_sheet" ? (
+                            <IconDownloadOutlineRegular size={13} className={css.actionBtnIcon} />
+                          ) : (
+                            <IconRightUpOutlineRegular size={13} className={css.actionBtnIcon} />
+                          )}
+                          <span>
+                            {item.destination === "share_sheet"
+                              ? t("file.download.saveAction")
+                              : t("file.download.openFileAction")}
+                          </span>
                         </button>
                       </div>
                     )}
@@ -489,7 +513,8 @@ export function DownloadTray({
                           data-download-ready-action="share"
                           onClick={() => void downloads.triggerIosReadyAction(item.id)}
                         >
-                          {t("file.download.saveAction")}
+                          <IconDownloadOutlineRegular size={13} className={css.actionBtnIcon} />
+                          <span>{t("file.download.saveAction")}</span>
                         </button>
                       ) : item.iosReady.kind === "download" ? (
                         <a
@@ -500,7 +525,8 @@ export function DownloadTray({
                           data-download-ready-action="download"
                           onClick={() => void downloads.triggerIosReadyAction(item.id)}
                         >
-                          {t("file.download.saveFileAction")}
+                          <IconDownloadOutlineRegular size={13} className={css.actionBtnIcon} />
+                          <span>{t("file.download.saveFileAction")}</span>
                         </a>
                       ) : (
                         <a
@@ -511,7 +537,8 @@ export function DownloadTray({
                           data-download-ready-action="open"
                           onClick={() => void downloads.triggerIosReadyAction(item.id)}
                         >
-                          {t("file.download.openAction")}
+                          <IconRightUpOutlineRegular size={13} className={css.actionBtnIcon} />
+                          <span>{t("file.download.openAction")}</span>
                         </a>
                       )}
                     </div>

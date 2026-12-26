@@ -1,4 +1,5 @@
 import type { CDPSession, Page } from "playwright-core";
+import type { SidebarBrowserClientMessage } from "@codexhost/shared-contracts/sidebar-browser";
 
 export const DEFAULT_HIDDEN_FREEZE_DELAY_MS = 5_000;
 
@@ -192,15 +193,32 @@ export async function releaseAllViewersHeldInput(
   for (const button of buttons) await page.mouse.up({ button }).catch(() => undefined);
 }
 
+export type SidebarBrowserHeldInputRelease =
+  | { readonly kind: "key"; readonly key: string }
+  | { readonly kind: "mouse"; readonly button: "left" | "middle" | "right" };
+
+/** Match an incoming key/mouse release against input currently held by this viewer. */
+export function matchHeldInputRelease(
+  viewer: SidebarBrowserViewerInput,
+  message: SidebarBrowserClientMessage,
+): SidebarBrowserHeldInputRelease | null {
+  if (message.type === "key" && message.action === "up" && viewer.heldKeys.has(message.key)) {
+    return { kind: "key", key: message.key };
+  }
+  if (message.type === "mouse" && message.action === "up") {
+    const button = message.button === "none" ? "left" : message.button;
+    return viewer.heldButtons.has(button) ? { kind: "mouse", button } : null;
+  }
+  return null;
+}
+
 /** Release one held key or button for a viewer while driving, without moving the pointer. */
 export async function releaseMatchingViewerInput(
   page: Page | undefined,
   isCurrentPage: () => boolean,
   viewer: SidebarBrowserViewerInput,
   viewers: readonly SidebarBrowserViewerInput[],
-  release:
-    | { readonly kind: "key"; readonly key: string }
-    | { readonly kind: "mouse"; readonly button: "left" | "middle" | "right" },
+  release: SidebarBrowserHeldInputRelease,
 ): Promise<void> {
   if (page === undefined || page.isClosed() || !isCurrentPage()) return;
   if (release.kind === "key") {

@@ -1111,4 +1111,232 @@ describe("WorkspaceDownloadManager", () => {
       WEB_AUTO_HIDE_MS,
     );
   });
+
+  test("maps sidebar browser started -> completed / failed lifecycle onto one unified tray item", async () => {
+    const saved: Array<{ size: number; name: string }> = [];
+    const fetchSpy = vi.fn(async () =>
+      makeStreamResponse([new TextEncoder().encode("browser payload")], {
+        "content-length": "15",
+        "content-disposition": 'attachment; filename="sample-report.txt"',
+      }),
+    );
+
+    const mgr = new WorkspaceDownloadManager({
+      desktopBridge: null,
+      mobileBridge: null,
+      fetchImpl: fetchSpy as unknown as typeof fetch,
+      isIosPwa: () => false,
+      isIosBrowser: () => false,
+      isMobileBrowser: () => false,
+      saveBlob: (blob, name) => saved.push({ size: blob.size, name }),
+      triggerNativeDownload: vi.fn(),
+    });
+
+    const dlId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const url = `/api/sidebar-browser/downloads/${dlId}`;
+    const startedItemId = mgr.handleSidebarBrowserDownloadEvent({
+      downloadId: dlId,
+      tabId: "session-1:tab-1",
+      fileName: "sample-report.txt",
+      state: "started",
+      url,
+    });
+    expect(startedItemId).toBeDefined();
+    expect(mgr.getSnapshot().items).toHaveLength(1);
+    expect(mgr.getSnapshot().items[0]?.phase).toBe("connecting");
+
+    const completedItemId = mgr.handleSidebarBrowserDownloadEvent({
+      downloadId: dlId,
+      tabId: "session-1:tab-1",
+      fileName: "sample-report.txt",
+      state: "completed",
+      url,
+      sizeBytes: 15,
+    });
+    expect(completedItemId).toBe(startedItemId);
+    const settled = await mgr.whenSettled(startedItemId!);
+    expect(mgr.getSnapshot().items).toHaveLength(1);
+    expect(settled?.phase).toBe("completed");
+    expect(saved).toEqual([{ size: 15, name: "sample-report.txt" }]);
+
+    // Host failure transitions the same tray item to failed with clear detail and no retry sourceUrl.
+    const failDlId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    const failUrl = `/api/sidebar-browser/downloads/${failDlId}`;
+    const failItemId = mgr.handleSidebarBrowserDownloadEvent({
+      downloadId: failDlId,
+      tabId: "session-1:tab-1",
+      fileName: "too-large.bin",
+      state: "started",
+      url: failUrl,
+    });
+    mgr.handleSidebarBrowserDownloadEvent({
+      downloadId: failDlId,
+      tabId: "session-1:tab-1",
+      fileName: "too-large.bin",
+      state: "failed",
+      url: failUrl,
+      error: "File exceeds the 100 MB download limit.",
+    });
+    const failedItem = mgr.getSnapshot().items.find((entry) => entry.id === failItemId);
+    expect(failedItem?.phase).toBe("failed");
+    expect(failedItem?.errorDetail).toBe("File exceeds the 100 MB download limit.");
+    expect(failedItem?.sourceUrl).toBeUndefined();
+
+    // Cancelling while host is preparing suppresses subsequent completed fetch.
+    const cancelDlId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+    const cancelItemId = mgr.handleSidebarBrowserDownloadEvent({
+      downloadId: cancelDlId,
+      tabId: "session-1:tab-1",
+      fileName: "slow.zip",
+      state: "started",
+      url: `/api/sidebar-browser/downloads/${cancelDlId}`,
+    });
+    mgr.cancel(cancelItemId!);
+    mgr.handleSidebarBrowserDownloadEvent({
+      downloadId: cancelDlId,
+      tabId: "session-1:tab-1",
+      fileName: "slow.zip",
+      state: "completed",
+      url: `/api/sidebar-browser/downloads/${cancelDlId}`,
+      sizeBytes: 100,
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(mgr.getSnapshot().items.find((entry) => entry.id === cancelItemId)?.phase).toBe(
+      "cancelled",
+    );
+
+    mgr.dispose();
+  });
+
+  test("ignores completed/failed sidebar browser events after clearFinished or dismiss of cancelled item", async () => {
+    const fetchSpy = vi.fn(async () => makeStreamResponse([new Uint8Array([1, 2, 3])]));
+    const mgr = new WorkspaceDownloadManager({
+      desktopBridge: null,
+      mobileBridge: null,
+      fetchImpl: fetchSpy as unknown as typeof fetch,
+      isIosPwa: () => false,
+      isIosBrowser: () => false,
+      isMobileBrowser: () => false,
+      saveBlob: vi.fn(),
+      triggerNativeDownload: vi.fn(),
+    });
+
+    // 1. cancel -> clearFinished (auto-hide) -> completed / failed must not revive or fetch.
+    const clearDlId = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+    const clearUrl = `/api/sidebar-browser/downloads/${clearDlId}`;
+    const clearItemId = mgr.handleSidebarBrowserDownloadEvent({
+      downloadId: clearDlId,
+      tabId: "session-1:tab-1",
+      fileName: "cancelled-cleared.zip",
+      state: "started",
+      url: clearUrl,
+    });
+    mgr.cancel(clearItemId!);
+    mgr.clearFinished();
+    expect(mgr.getSnapshot().items).toHaveLength(0);
+
+    mgr.handleSidebarBrowserDownloadEvent({
+      downloadId: clearDlId,
+      tabId: "session-1:tab-1",
+      fileName: "cancelled-cleared.zip",
+      state: "completed",
+      url: clearUrl,
+      sizeBytes: 128,
+    });
+    mgr.handleSidebarBrowserDownloadEvent({
+      downloadId: clearDlId,
+      tabId: "session-1:tab-1",
+      fileName: "cancelled-cleared.zip",
+      state: "failed",
+      url: clearUrl,
+      error: "late failure",
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(mgr.getSnapshot().items).toHaveLength(0);
+
+    // 2. cancel -> manual dismiss -> completed must not revive or fetch.
+    const dismissDlId = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+    const dismissUrl = `/api/sidebar-browser/downloads/${dismissDlId}`;
+    const dismissItemId = mgr.handleSidebarBrowserDownloadEvent({
+      downloadId: dismissDlId,
+      tabId: "session-1:tab-1",
+      fileName: "cancelled-dismissed.zip",
+      state: "started",
+      url: dismissUrl,
+    });
+    mgr.cancel(dismissItemId!);
+    mgr.dismiss(dismissItemId!);
+    expect(mgr.getSnapshot().items).toHaveLength(0);
+
+    mgr.handleSidebarBrowserDownloadEvent({
+      downloadId: dismissDlId,
+      tabId: "session-1:tab-1",
+      fileName: "cancelled-dismissed.zip",
+      state: "completed",
+      url: dismissUrl,
+      sizeBytes: 256,
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(mgr.getSnapshot().items).toHaveLength(0);
+
+    // 3. dismiss directly while connecting -> completed must not revive or fetch.
+    const activeDismissDlId = "ffffffff-ffff-4fff-8fff-ffffffffffff";
+    const activeDismissUrl = `/api/sidebar-browser/downloads/${activeDismissDlId}`;
+    const activeDismissItemId = mgr.handleSidebarBrowserDownloadEvent({
+      downloadId: activeDismissDlId,
+      tabId: "session-1:tab-1",
+      fileName: "active-dismissed.zip",
+      state: "started",
+      url: activeDismissUrl,
+    });
+    mgr.dismiss(activeDismissItemId!);
+    mgr.handleSidebarBrowserDownloadEvent({
+      downloadId: activeDismissDlId,
+      tabId: "session-1:tab-1",
+      fileName: "active-dismissed.zip",
+      state: "completed",
+      url: activeDismissUrl,
+      sizeBytes: 64,
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(mgr.getSnapshot().items).toHaveLength(0);
+
+    // 4. Suppressed set is bounded to 256 entries (FIFO eviction).
+    const firstId = "00000000-0000-4000-8000-000000000000";
+    for (let i = 0; i < 257; i++) {
+      const id = `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`;
+      const itemId = mgr.handleSidebarBrowserDownloadEvent({
+        downloadId: id,
+        tabId: "session-1:tab-1",
+        fileName: `f-${i}.bin`,
+        state: "started",
+        url: `/api/sidebar-browser/downloads/${id}`,
+      });
+      mgr.cancel(itemId!);
+      mgr.clearFinished();
+    }
+    const lastId = `00000000-0000-4000-8000-${String(256).padStart(12, "0")}`;
+    mgr.handleSidebarBrowserDownloadEvent({
+      downloadId: lastId,
+      tabId: "session-1:tab-1",
+      fileName: "f-256.bin",
+      state: "completed",
+      url: `/api/sidebar-browser/downloads/${lastId}`,
+      sizeBytes: 3,
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    const evictedItemId = mgr.handleSidebarBrowserDownloadEvent({
+      downloadId: firstId,
+      tabId: "session-1:tab-1",
+      fileName: "f-0.bin",
+      state: "completed",
+      url: `/api/sidebar-browser/downloads/${firstId}`,
+      sizeBytes: 3,
+    });
+    await mgr.whenSettled(evictedItemId!);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    mgr.dispose();
+  });
 });

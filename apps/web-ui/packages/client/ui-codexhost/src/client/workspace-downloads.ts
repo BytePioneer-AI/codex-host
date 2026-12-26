@@ -2,6 +2,7 @@
  * Unified workspace, URL, and Blob download manager for Tauri desktop shell,
  * iOS/Android native shells (`__codexhostMobileDownloads`), Web browsers, and iOS Safari/PWA.
  */
+import type { SidebarBrowserRemoteDownloadLifecycleEvent } from "@codexhost/shared-contracts/sidebar-browser";
 import { isRelayV2Active, isRelayV2NoSw } from "@deepseek-ai/dsh-client-store";
 import {
   getMobileDownloadBridge,
@@ -39,8 +40,15 @@ import {
 import {
   applyDesktopNativeEvent,
   buildFallbackDesktopDownloadItem,
+  defaultIsIosBrowser,
+  defaultIsIosStandalonePwa,
+  defaultIsMobileBrowser,
+  defaultMobileBrowserPlatform,
   getShellDownloadBridge,
   isActiveDownloadPhase,
+  planSidebarBrowserDownloadEvent,
+  recordSuppressedSidebarDownloadId,
+  SIDEBAR_BROWSER_KEY_PREFIX,
   summarizeDownloadTray,
   type DownloadItem,
   type DownloadPhase,
@@ -112,34 +120,6 @@ const OBJECT_URL_REVOKE_DELAY_MS = 60_000;
 const HANDOFF_DEDUP_WINDOW_MS = 2_000;
 const MAX_HISTORY_ITEMS = 20;
 
-function defaultIsIosBrowser(): boolean {
-  if (typeof navigator === "undefined") return false;
-  return (
-    /iPad|iPhone|iPod/u.test(navigator.userAgent) ||
-    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)
-  );
-}
-
-function defaultIsIosStandalonePwa(): boolean {
-  if (typeof window === "undefined" || typeof navigator === "undefined") return false;
-  if (!defaultIsIosBrowser()) return false;
-  return (
-    window.matchMedia?.("(display-mode: standalone)").matches === true ||
-    (navigator as Navigator & { standalone?: boolean }).standalone === true
-  );
-}
-
-function defaultIsMobileBrowser(): boolean {
-  if (typeof navigator === "undefined") return false;
-  return /Android|iPhone|iPad|iPod|Mobile/iu.test(navigator.userAgent);
-}
-
-function defaultMobileBrowserPlatform(): MobileDownloadPlatform | null {
-  if (defaultIsIosBrowser()) return "ios";
-  if (typeof navigator !== "undefined" && /Android/iu.test(navigator.userAgent)) return "android";
-  return null;
-}
-
 function defaultTriggerNativeDownload(url: string, fileName: string): void {
   if (typeof document === "undefined") return;
   const link = document.createElement("a");
@@ -167,6 +147,7 @@ export class WorkspaceDownloadManager {
   private readonly abortControllers = new Map<string, AbortController>();
   private readonly mobileAbortCallbacks = new Map<string, () => void>();
   private readonly readyObjectUrls = new Map<string, string>();
+  private readonly suppressedSidebarDownloadIds = new Set<string>();
   private readonly desktopBridge: ShellDownloadBridge | undefined;
   private readonly mobileBridge: MobileDownloadBridge | undefined;
   private readonly unsubscribeDesktop: (() => void) | undefined;
@@ -271,6 +252,7 @@ export class WorkspaceDownloadManager {
     this.mobileAbortCallbacks.clear();
     for (const url of this.readyObjectUrls.values()) this.revokeObjectUrl(url);
     this.readyObjectUrls.clear();
+    this.suppressedSidebarDownloadIds.clear();
     this.listeners.clear();
   }
 
@@ -485,8 +467,53 @@ export class WorkspaceDownloadManager {
       this.focusItem(existing.id);
       return existing.id;
     }
-
     const id = `dl-${this.now()}-${this.nextId++}`;
+    return this.launchUrlDownloadForId(id, key, params);
+  }
+
+  /** Sync a host-side sidebar browser download (`started` -> `completed` / `failed`) onto one tray item. */
+  handleSidebarBrowserDownloadEvent(
+    event: SidebarBrowserRemoteDownloadLifecycleEvent,
+  ): string | undefined {
+    const key = `${SIDEBAR_BROWSER_KEY_PREFIX}${event.downloadId}`;
+    const existing = this.state.items.find((entry) => entry.key === key);
+    if (event.state !== "started" && this.suppressedSidebarDownloadIds.has(event.downloadId)) {
+      return existing?.id;
+    }
+    const action = planSidebarBrowserDownloadEvent({
+      event,
+      existing,
+      nextId: () => `dl-${this.now()}-${this.nextId++}`,
+      transport: this.mobileBridge ? "mobile-shell" : this.isIosPwa() ? "ios-pwa" : "browser",
+      mobilePlatform: this.mobileBridge?.platform ?? this.detectBrowserMobilePlatform(),
+      now: this.now(),
+    });
+    if (action.kind === "focus") {
+      this.focusItem(action.id);
+      return action.id;
+    }
+    if (action.kind === "noop") return action.id;
+    if (action.kind === "insert") {
+      this.insertItem(action.item);
+      return action.item.id;
+    }
+    if (action.kind === "launch")
+      return this.launchUrlDownloadForId(action.id, action.key, action.params);
+    this.updateItem(action.id, (current) => ({
+      ...current,
+      fileName: action.fileName,
+      sourceUrl: undefined,
+      phase: "failed",
+      speedBytesPerSec: null,
+      etaSeconds: null,
+      errorCode: "native",
+      errorDetail: action.error,
+      finishedAt: this.now(),
+    }));
+    return action.id;
+  }
+
+  private launchUrlDownloadForId(id: string, key: string, params: StartUrlDownloadParams): string {
     const fileName = params.fileName?.trim() || inferFileNameFromUrl(params.url);
     const isRemote = params.isRemote === true;
     const knownSize =
@@ -807,6 +834,7 @@ export class WorkspaceDownloadManager {
         });
       return;
     }
+    recordSuppressedSidebarDownloadId(this.suppressedSidebarDownloadIds, item.key);
     const controller = this.abortControllers.get(id);
     if (controller) {
       this.abortControllers.delete(id);
@@ -919,6 +947,9 @@ export class WorkspaceDownloadManager {
   }
 
   dismiss(id: string): void {
+    const item = this.state.items.find((entry) => entry.id === id);
+    if (item && isActiveDownloadPhase(item.phase))
+      recordSuppressedSidebarDownloadId(this.suppressedSidebarDownloadIds, item.key);
     const controller = this.abortControllers.get(id);
     if (controller) {
       this.abortControllers.delete(id);
@@ -1636,7 +1667,10 @@ export class WorkspaceDownloadManager {
   }
 
   private insertItem(item: DownloadItem): void {
-    const combined = [item, ...this.state.items];
+    const exists = this.state.items.some((entry) => entry.id === item.id);
+    const combined = exists
+      ? this.state.items.map((entry) => (entry.id === item.id ? item : entry))
+      : [item, ...this.state.items];
     const nextItems: DownloadItem[] = [];
     let terminalCount = 0;
     for (const entry of combined) {

@@ -4,6 +4,7 @@
  */
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useMemo,
@@ -26,6 +27,8 @@ import {
   deriveRunningFocus,
   findOpenTurnNumber,
   sameRunningFocusTarget,
+  STREAMING_REPLY_IDLE_MS,
+  streamingReplySignature,
   turnLocationOfNode,
   type RunningFocusTarget,
 } from "./running-focus.ts";
@@ -64,19 +67,30 @@ export function useRunningFocus({
     [loadingSurfaceIds],
   );
 
-  const compute = (): RunningFocusTarget =>
-    deriveRunningFocus({
-      running,
-      compacting,
-      stale,
-      entries,
-      nodeStore,
-      groupedView,
-      stepGrouping,
-      isUiCardLoading,
-    });
+  const idleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastReplySigRef = useRef<string | null>(null);
+  const replyIdleRef = useRef<boolean>(false);
 
-  const computed = compute();
+  const currentReplySig = running
+    ? streamingReplySignature(entries, nodeStore, groupedView, stepGrouping)
+    : null;
+  const effectiveReplyIdle =
+    currentReplySig !== null && currentReplySig === lastReplySigRef.current
+      ? replyIdleRef.current
+      : false;
+
+  const computed = deriveRunningFocus({
+    running,
+    compacting,
+    stale,
+    entries,
+    nodeStore,
+    groupedView,
+    stepGrouping,
+    isUiCardLoading,
+    replyIdle: effectiveReplyIdle,
+  });
+
   const [liveTarget, setLiveTarget] = useState<RunningFocusTarget>(computed);
   const currentRef = useRef<RunningFocusTarget>(computed);
 
@@ -84,11 +98,100 @@ export function useRunningFocus({
   const effectiveTarget = sameRunningFocusTarget(liveTarget, computed) ? liveTarget : computed;
   currentRef.current = effectiveTarget;
 
-  useEffect(() => {
-    if (!sameRunningFocusTarget(liveTarget, computed)) {
-      setLiveTarget(computed);
-    }
+  const latestInputRef = useRef({
+    running,
+    compacting,
+    stale,
+    entries,
+    nodeStore,
+    groupedView,
+    stepGrouping,
+    isUiCardLoading,
+  });
+  latestInputRef.current = {
+    running,
+    compacting,
+    stale,
+    entries,
+    nodeStore,
+    groupedView,
+    stepGrouping,
+    isUiCardLoading,
+  };
 
+  const clearIdleTimer = useCallback((): void => {
+    if (idleTimerRef.current !== null) {
+      clearTimeout(idleTimerRef.current);
+      idleTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleIdleTimer = useCallback((): void => {
+    clearIdleTimer();
+    idleTimerRef.current = setTimeout(() => {
+      idleTimerRef.current = null;
+      const latest = latestInputRef.current;
+      const liveSig = latest.running
+        ? streamingReplySignature(
+            latest.entries,
+            latest.nodeStore,
+            latest.groupedView,
+            latest.stepGrouping,
+          )
+        : null;
+      if (liveSig === null || liveSig !== lastReplySigRef.current) {
+        return;
+      }
+      replyIdleRef.current = true;
+      const next = deriveRunningFocus({
+        running: latest.running,
+        compacting: latest.compacting,
+        stale: latest.stale,
+        entries: latest.entries,
+        nodeStore: latest.nodeStore,
+        groupedView: latest.groupedView,
+        stepGrouping: latest.stepGrouping,
+        isUiCardLoading: latest.isUiCardLoading,
+        replyIdle: true,
+      });
+      if (!sameRunningFocusTarget(currentRef.current, next)) {
+        currentRef.current = next;
+        setLiveTarget(next);
+      }
+    }, STREAMING_REPLY_IDLE_MS);
+  }, [clearIdleTimer]);
+
+  const reconcileReplyIdle = useCallback(
+    (nextSig: string | null, isRunning: boolean): void => {
+      if (!isRunning || nextSig === null) {
+        lastReplySigRef.current = null;
+        replyIdleRef.current = false;
+        clearIdleTimer();
+        return;
+      }
+      if (nextSig !== lastReplySigRef.current) {
+        lastReplySigRef.current = nextSig;
+        replyIdleRef.current = false;
+        scheduleIdleTimer();
+        return;
+      }
+      if (!replyIdleRef.current && idleTimerRef.current === null) {
+        scheduleIdleTimer();
+      }
+    },
+    [clearIdleTimer, scheduleIdleTimer],
+  );
+
+  useEffect(() => () => clearIdleTimer(), [clearIdleTimer]);
+
+  useEffect(() => {
+    if (!sameRunningFocusTarget(liveTarget, effectiveTarget)) {
+      setLiveTarget(effectiveTarget);
+    }
+    reconcileReplyIdle(currentReplySig, running);
+  }, [currentReplySig, effectiveTarget, liveTarget, reconcileReplyIdle, running]);
+
+  useEffect(() => {
     const openTurn = findOpenTurnNumber(entries, nodeStore, groupedView);
     if (!running && openTurn === undefined && (loadingSurfaceIds?.size ?? 0) === 0) {
       return;
@@ -147,15 +250,26 @@ export function useRunningFocus({
 
     const onSourceChange = (): void => {
       syncMemberSubscriptions();
+      const latest = latestInputRef.current;
+      const liveSig = latest.running
+        ? streamingReplySignature(
+            latest.entries,
+            latest.nodeStore,
+            latest.groupedView,
+            latest.stepGrouping,
+          )
+        : null;
+      reconcileReplyIdle(liveSig, latest.running);
       const next = deriveRunningFocus({
-        running,
-        compacting,
-        stale,
-        entries,
-        nodeStore,
-        groupedView,
-        stepGrouping,
-        isUiCardLoading,
+        running: latest.running,
+        compacting: latest.compacting,
+        stale: latest.stale,
+        entries: latest.entries,
+        nodeStore: latest.nodeStore,
+        groupedView: latest.groupedView,
+        stepGrouping: latest.stepGrouping,
+        isUiCardLoading: latest.isUiCardLoading,
+        replyIdle: replyIdleRef.current,
       });
       if (!sameRunningFocusTarget(currentRef.current, next)) {
         currentRef.current = next;
@@ -168,19 +282,7 @@ export function useRunningFocus({
       for (const unsub of unsubscribers.values()) unsub();
       unsubscribers.clear();
     };
-  }, [
-    compacting,
-    computed,
-    entries,
-    groupedView,
-    isUiCardLoading,
-    liveTarget,
-    loadingSurfaceIds,
-    nodeStore,
-    running,
-    stale,
-    stepGrouping,
-  ]);
+  }, [entries, groupedView, loadingSurfaceIds, nodeStore, reconcileReplyIdle, running]);
 
   return effectiveTarget;
 }

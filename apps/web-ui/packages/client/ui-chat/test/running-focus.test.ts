@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { brandString } from "@deepseek-ai/dsh-brand";
 import type {
   ConversationGroupedView,
+  ConversationMatch,
+  ConversationNodeContext,
   GroupKey,
   GroupSnapshot,
   NodeKey,
@@ -14,11 +16,14 @@ import type {
   ToolArgs,
   TurnLocation,
 } from "@deepseek-ai/dsh-client-ui-conversation/client";
-import type { ChatNode } from "../src/client/contract/chat-nodes.ts";
+import type { StreamChunk } from "@deepseek-ai/dsh-llm";
+import type { AssistantChatData, ChatNode } from "../src/client/contract/chat-nodes.ts";
 import type { ProcessGroupData } from "../src/client/contract/process-groups.ts";
 import type { ChatNodeStore, ToolCallBlock } from "../src/client/contract/snapshot.ts";
 import type { ChatViewSlotProps } from "../src/client/contract/slots.ts";
+import { assistantDefinition } from "../src/client/conversation-nodes/assistant.ts";
 import { deriveRunningFocus } from "../src/client/chat/running-focus.ts";
+import { useRunningFocus } from "../src/client/chat/running-focus-context.tsx";
 import {
   formatLiveRunElapsed,
   LIVE_RUN_ELAPSED_THRESHOLD_MS,
@@ -179,6 +184,7 @@ function makeAssistantNode(
   status: "running" | "settled",
   blocks: readonly ({ kind: "reasoning"; text: string } | { kind: "text"; text: string })[],
   time = 100,
+  hasOpenReplyBlock?: boolean,
 ): ChatNode<"assistant-step"> {
   return {
     key,
@@ -197,8 +203,91 @@ function makeAssistantNode(
       step: 1,
       blocks,
       time,
+      ...(hasOpenReplyBlock === undefined ? {} : { hasOpenReplyBlock }),
     },
   } as unknown as ChatNode<"assistant-step">;
+}
+
+function makeReactiveNodeStore(initial: ReadonlyMap<string, ChatNode>): {
+  readonly store: ChatNodeStore;
+  setNode: (key: string, node: ChatNode) => void;
+} {
+  const nodes = new Map(initial);
+  const listeners = new Map<string, Set<() => void>>();
+  const store = {
+    get: (key: string) => nodes.get(key) as never,
+    source: (key: string) => ({
+      getSnapshot: () => nodes.get(key) as never,
+      subscribe: (listener: () => void) => {
+        let bucket = listeners.get(key);
+        if (bucket === undefined) {
+          bucket = new Set();
+          listeners.set(key, bucket);
+        }
+        bucket.add(listener);
+        return () => {
+          bucket?.delete(listener);
+        };
+      },
+    }),
+    processSource: () => ({
+      getSnapshot: () => undefined,
+      subscribe: () => () => {},
+    }),
+  } as unknown as ChatNodeStore;
+  return {
+    store,
+    setNode: (key, node) => {
+      nodes.set(key, node);
+      for (const listener of listeners.get(key) ?? []) listener();
+    },
+  };
+}
+
+function projectAssistantChunkSequence(chunks: readonly StreamChunk[]): AssistantChatData {
+  const openTurn = makeTurn(1, "open");
+  const openStepLocation = {
+    kind: "step",
+    turn: openTurn,
+    step: { step: 1, status: "open", data: new Map() },
+  };
+  let seq = 1;
+  const startMatch = {
+    event: {
+      seq,
+      time: 100,
+      type: "step/start",
+      data: { turn: 1, step: 1 },
+    },
+    location: openStepLocation,
+  } as unknown as ConversationMatch;
+  const matches: ConversationMatch[] = [startMatch];
+  let state = assistantDefinition.start!(
+    { start: startMatch, matches } as unknown as ConversationNodeContext<never>,
+    startMatch,
+  );
+  for (const chunk of chunks) {
+    seq += 1;
+    const match = {
+      event: {
+        seq,
+        time: 100 + seq * 10,
+        type: "assistant/live-chunk",
+        data: { turn: 1, step: 1, chunk },
+      },
+      location: openStepLocation,
+    } as unknown as ConversationMatch;
+    matches.push(match);
+    state = assistantDefinition.update!(
+      { start: startMatch, matches, state } as unknown as ConversationNodeContext<typeof state>,
+      match,
+    );
+  }
+  const locationData = assistantDefinition.buildLocationData!(
+    { start: startMatch, matches, state } as unknown as ConversationNodeContext<typeof state>,
+    "step",
+  );
+  return (locationData as { readonly value: AssistantChatData }).value;
 }
 
 function makeRetryNode(
@@ -492,6 +581,80 @@ describe("deriveRunningFocus single-shimmer resolution", () => {
     }
   });
 
+  it("releases streaming reply focus immediately on block-end via assistant projection while keeping active text streaming at zero shimmer", () => {
+    const openTurn = makeTurn(1, "open");
+
+    // Reasoning block alone never opens a reply block
+    const reasoningData = projectAssistantChunkSequence([
+      { type: "block-start", index: 0, blockType: "reasoning" },
+      { type: "reasoning-delta", index: 0, text: "Inspecting docs" },
+      { type: "block-end", index: 0, block: { type: "reasoning", text: "Inspecting docs" } },
+    ]);
+    expect(reasoningData.hasOpenReplyBlock).toBe(false);
+
+    // Active commentary text block -> hasOpenReplyBlock is true, focus is none
+    const streamingData = projectAssistantChunkSequence([
+      { type: "block-start", index: 0, blockType: "reasoning" },
+      { type: "reasoning-delta", index: 0, text: "Inspecting docs" },
+      { type: "block-end", index: 0, block: { type: "reasoning", text: "Inspecting docs" } },
+      { type: "block-start", index: 1, blockType: "text" },
+      { type: "text-delta", index: 1, text: "我已理清核心文档，接下来深入核对…" },
+    ]);
+    expect(streamingData.status).toBe("running");
+    expect(streamingData.hasOpenReplyBlock).toBe(true);
+
+    const streamingNode = {
+      ...makeAssistantNode("a-commentary", openTurn, "running", [], 300),
+      data: streamingData,
+    } as unknown as ChatNode<"assistant-step">;
+    expect(
+      deriveRunningFocus({
+        running: true,
+        entries: [
+          { kind: "node", key: brandString<NodeKey>("a-commentary"), groupPart: "response" },
+        ],
+        nodeStore: makeNodeStore(new Map([["a-commentary", streamingNode]])),
+        groupedView: undefined,
+        stepGrouping: "collapsed",
+      }),
+    ).toEqual({ kind: "none" });
+
+    // Commentary receives block-end before next tool call -> hasOpenReplyBlock flips false,
+    // releasing focus to fallback working RunningStatus with zero delay
+    const endedData = projectAssistantChunkSequence([
+      { type: "block-start", index: 0, blockType: "reasoning" },
+      { type: "reasoning-delta", index: 0, text: "Inspecting docs" },
+      { type: "block-end", index: 0, block: { type: "reasoning", text: "Inspecting docs" } },
+      { type: "block-start", index: 1, blockType: "text" },
+      { type: "text-delta", index: 1, text: "我已理清核心文档，接下来深入核对…" },
+      {
+        type: "block-end",
+        index: 1,
+        block: { type: "text", text: "我已理清核心文档，接下来深入核对…" },
+      },
+    ]);
+    expect(endedData.status).toBe("running");
+    expect(endedData.hasOpenReplyBlock).toBe(false);
+
+    const endedNode = {
+      ...makeAssistantNode("a-commentary", openTurn, "running", [], 300),
+      data: endedData,
+    } as unknown as ChatNode<"assistant-step">;
+    for (const stepGrouping of ["collapsed", "history", "none"] as const) {
+      expect(
+        deriveRunningFocus({
+          running: true,
+          entries: [
+            { kind: "node", key: brandString<NodeKey>("a-commentary"), groupPart: "response" },
+          ],
+          nodeStore: makeNodeStore(new Map([["a-commentary", endedNode]])),
+          groupedView: undefined,
+          stepGrouping,
+        }),
+      ).toEqual({ kind: "fallback", mode: "working" });
+    }
+  });
+
   it("lets SubagentGroupRow take focus only when main steps are idle, and prioritizes steps over retry / loading ui-card", () => {
     const openTurn = makeTurn(1, "open");
     const mainTool = makeRunningToolNode("t-main", openTurn, "call-main", "bash", 100);
@@ -743,5 +906,136 @@ describe("LiveRunElapsed and RunningStatus presentation", () => {
     expect(host.querySelectorAll('[data-shimmer="true"]')).toHaveLength(0);
     expect(host.querySelector("[data-live-run-elapsed]")).toBeNull();
     expect(host.textContent).toContain(zh["chat.statusUnconfirmed"]);
+  });
+});
+
+describe("useRunningFocus streaming reply idle fallback", () => {
+  let host: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+  });
+
+  afterEach(() => {
+    act(() => {
+      root.unmount();
+    });
+    host.remove();
+    vi.useRealTimers();
+  });
+
+  it("keeps focus hidden while deltas flow, falls back to working after 1.5s stall, and yields immediately on resumed text or block-end", async () => {
+    const openTurn = makeTurn(1, "open");
+    const entryKey = brandString<NodeKey>("a-stream");
+    const entries: readonly RenderEntry[] = [
+      { kind: "node", key: entryKey, groupPart: "response" },
+    ];
+    const { store, setNode } = makeReactiveNodeStore(
+      new Map([
+        [
+          "a-stream",
+          makeAssistantNode(
+            "a-stream",
+            openTurn,
+            "running",
+            [{ kind: "text", text: "第一段" }],
+            100,
+            true,
+          ),
+        ],
+      ]),
+    );
+
+    let latestFocus: ReturnType<typeof useRunningFocus> | undefined;
+    let renderCount = 0;
+
+    function Harness({ tick }: { readonly tick: number }) {
+      renderCount += 1;
+      latestFocus = useRunningFocus({
+        running: true,
+        entries,
+        nodeStore: store,
+        groupedView: undefined,
+        stepGrouping: "collapsed",
+      });
+      return createElement("div", { "data-tick": tick });
+    }
+
+    await act(async () => {
+      root.render(createElement(Harness, { tick: 0 }));
+    });
+    expect(latestFocus).toEqual({ kind: "none" });
+    const initialRenders = renderCount;
+
+    // Continuous deltas within 1.5s keep focus at none with zero extra parent re-renders
+    await act(async () => {
+      vi.advanceTimersByTime(1_000);
+      setNode(
+        "a-stream",
+        makeAssistantNode(
+          "a-stream",
+          openTurn,
+          "running",
+          [{ kind: "text", text: "第一段继续输出" }],
+          100,
+          true,
+        ),
+      );
+      vi.advanceTimersByTime(1_000);
+    });
+    expect(latestFocus).toEqual({ kind: "none" });
+    expect(renderCount).toBe(initialRenders);
+
+    // Unrelated parent re-render during the stall does not reset the 1.5s countdown
+    await act(async () => {
+      root.render(createElement(Harness, { tick: 1 }));
+    });
+    expect(latestFocus).toEqual({ kind: "none" });
+
+    await act(async () => {
+      vi.advanceTimersByTime(499);
+    });
+    expect(latestFocus).toEqual({ kind: "none" });
+
+    await act(async () => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(latestFocus).toEqual({ kind: "fallback", mode: "working" });
+
+    // Resuming text immediately yields fallback back to none
+    await act(async () => {
+      setNode(
+        "a-stream",
+        makeAssistantNode(
+          "a-stream",
+          openTurn,
+          "running",
+          [{ kind: "text", text: "第一段继续输出，补充新字" }],
+          100,
+          true,
+        ),
+      );
+    });
+    expect(latestFocus).toEqual({ kind: "none" });
+
+    // Receiving block-end releases focus immediately without waiting 1.5s
+    await act(async () => {
+      setNode(
+        "a-stream",
+        makeAssistantNode(
+          "a-stream",
+          openTurn,
+          "running",
+          [{ kind: "text", text: "第一段继续输出，补充新字" }],
+          100,
+          false,
+        ),
+      );
+    });
+    expect(latestFocus).toEqual({ kind: "fallback", mode: "working" });
   });
 });

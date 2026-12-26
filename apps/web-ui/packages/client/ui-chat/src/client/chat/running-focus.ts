@@ -18,6 +18,9 @@ import type { ProcessGroupData } from "../contract/process-groups.ts";
 import type { ChatNodeStore, ToolCallBlock } from "../contract/snapshot.ts";
 import type { ChatPresentationPolicy } from "../presentation-policy.ts";
 
+/** Idle duration (ms) with no new streaming reply text before fallback `RunningStatus` takes over. */
+export const STREAMING_REPLY_IDLE_MS = 1_500;
+
 export type RunningFocusNodeKind =
   "reasoning" | "tool-call" | "command" | "manual-compaction" | "model-retry" | "ui-card";
 
@@ -50,6 +53,8 @@ export interface DeriveRunningFocusInput {
   readonly stepGrouping: ChatPresentationPolicy["stepGrouping"];
   /** Optional predicate identifying `ui-card` nodes currently fetching payload. */
   readonly isUiCardLoading?: ((cardId: string) => boolean) | undefined;
+  /** True when streaming reply prose has stalled without new text past `STREAMING_REPLY_IDLE_MS`. */
+  readonly replyIdle?: boolean | undefined;
 }
 
 export function sameRunningFocusTarget(
@@ -139,7 +144,69 @@ function isRunningReasoningNode(node: ChatNode, groupPart: string | undefined): 
 function isStreamingReplyNode(node: ChatNode, groupPart: string | undefined): boolean {
   if (node.kind !== "assistant-step" || node.data.status !== "running") return false;
   if (groupPart === "reasoning") return false;
+  if (node.data.hasOpenReplyBlock === false) return false;
   return hasAssistantReplyContent(node.data.blocks);
+}
+
+function replyNodeFingerprint(node: ChatNode<"assistant-step">): string {
+  const parts: string[] = [];
+  const blocks = node.data.blocks;
+  for (let i = 0; i < blocks.length; i += 1) {
+    const block = blocks[i]!;
+    if (block.kind === "reasoning" || block.kind === "tool-call") continue;
+    if (block.kind === "text") {
+      parts.push(`${i}:t:${block.text.length}:${block.text.slice(-16)}`);
+    } else {
+      parts.push(`${i}:${block.kind}`);
+    }
+  }
+  return `${node.key}=${parts.join(",")}`;
+}
+
+/**
+ * Compute an O(blocks) fingerprint of actively streaming visible reply content
+ * in the open Turn, or `null` when no streaming reply is active.
+ */
+export function streamingReplySignature(
+  entries: readonly RenderEntry[],
+  nodeStore: ChatNodeStore,
+  groupedView: ConversationGroupedView<"chat"> | undefined,
+  stepGrouping: ChatPresentationPolicy["stepGrouping"],
+): string | null {
+  const openTurn = findOpenTurnNumber(entries, nodeStore, groupedView);
+  const isCollapsedMode = stepGrouping === "collapsed";
+  const signatures: string[] = [];
+
+  const collect = (node: ChatNode, groupPart: string | undefined): void => {
+    if (isStreamingReplyNode(node, groupPart)) {
+      signatures.push(replyNodeFingerprint(node as ChatNode<"assistant-step">));
+    }
+  };
+
+  for (const entry of entries) {
+    if (entry.kind === "node") {
+      const node = nodeStore.get(entry.key) as ChatNode | undefined;
+      if (node === undefined) continue;
+      const turn = turnLocationOfNode(node);
+      const inOpenTurn = openTurn !== undefined && turn?.turn === openTurn;
+      if (!inOpenTurn && turn !== undefined) continue;
+      collect(node, entry.groupPart);
+      continue;
+    }
+    if (isCollapsedMode) continue;
+    const group = groupedView?.groupSource(entry.key)?.getSnapshot();
+    if (group === undefined || group.members.length === 0) continue;
+    if (group.data.groupKind === "subagent") continue;
+    const turn = groupTurnLocation(group, nodeStore);
+    if (openTurn === undefined || turn?.turn !== openTurn) continue;
+    for (const member of group.members) {
+      const memberNode = nodeStore.get(member.key) as ChatNode | undefined;
+      if (memberNode === undefined) continue;
+      collect(memberNode, member.groupPart);
+    }
+  }
+
+  return signatures.length === 0 ? null : signatures.join("|");
 }
 
 function isRunningCommandNode(node: ChatNode): boolean {
@@ -512,7 +579,7 @@ export function deriveRunningFocus(input: DeriveRunningFocusInput): RunningFocus
     return { kind: "group", groupKey: activeSubagentGroup, groupKind: "subagent" };
   }
 
-  if (hasStreamingReply) {
+  if (hasStreamingReply && !input.replyIdle) {
     return { kind: "none" };
   }
 

@@ -1,1 +1,5 @@
 blank_issues_enabled: true
+contact_links:
+  - name: Telegram Community
+    url: https://t.me/codexhost_ai
+    about: Join our Telegram group (@codexhost_ai) for live discussion, setup help, and updates.

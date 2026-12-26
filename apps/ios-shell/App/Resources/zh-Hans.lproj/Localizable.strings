@@ -27,6 +27,7 @@
 "host_list.empty.title" = "还没有添加电脑";
 "host_list.empty_signed_in.description" = "在电脑端 CodexHost 登录同一账号并开启远程访问，电脑会自动显示在这里。";
 "host_list.empty_signed_in.title" = "账号下还没有电脑";
+"host_list.more_actions" = "更多操作";
 "host_list.notifications" = "通知";
 "host_list.rename.placeholder" = "电脑名称";
 "host_list.rename.title" = "重命名电脑";

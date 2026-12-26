@@ -309,11 +309,14 @@ final class AppState: ObservableObject {
     }
 
     func deleteHost(id: UUID) async throws {
-        try await store.delete(id: id)
-        reloadHosts()
+        if stagedRelayV2Pairing?.targetProfileID == id {
+            stagedRelayV2Pairing = nil
+        }
         if activeHostID == id {
             activeHostID = nil
         }
+        try await store.delete(id: id)
+        reloadHosts()
     }
 
     func handleOpenURL(_ url: URL) {

@@ -25,6 +25,7 @@ import {
   Modal,
   Tag,
   UiIcon,
+  useRegisterLoadingSurface,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { DecisionCardBody, resolveInitialCompareMode } from "./DecisionCardBody.tsx";
 import { HtmlCardBody } from "./HtmlCardBody.tsx";
@@ -328,7 +329,10 @@ export const UiCardView = memo(function UiCardView({
     setCollapsed((current) => !current);
   }, []);
 
-  if (entry.status === "loading" || (entry.status === "idle" && card === null)) {
+  const isCardLoading = entry.status === "loading" || (entry.status === "idle" && card === null);
+  useRegisterLoadingSurface(cardId, isCardLoading);
+
+  if (isCardLoading) {
     return (
       <div ref={rootRef} className={clsx(css.wrapper, className)}>
         <UiCardShell

@@ -2,15 +2,17 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { SidebarBrowserControlState } from "@codexhost/shared-contracts/sidebar-browser";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-locale/client";
+import { Cursor02Icon } from "@hugeicons/core-free-icons";
 import {
   Button,
   IconCloseOutlineRegular,
-  IconPauseOutlineMedium,
-  IconSparkleMedium,
+  IconSwapOutlineRegular,
   Tooltip,
+  UiIcon,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { BrowserStreamMetrics } from "../browser/BrowserFrame.ts";
 import type {} from "../locales.ts";
+import { AgentHarnessIcon } from "./agent-harness-icon.tsx";
 import { BrowserTargetRipple } from "./BrowserTargetRipple.tsx";
 import { BrowserVirtualCursor } from "./BrowserVirtualCursor.tsx";
 import { resolveHudDockPlacement, type HudDockPlacement } from "./collab-layout.ts";
@@ -140,7 +142,14 @@ export function BrowserAgentOverlay({
               event.stopPropagation();
             }}
           >
-            <span className={css.drivingDot} aria-hidden="true" />
+            <span className={css.identityBadge} aria-hidden="true">
+              <AgentHarnessIcon
+                agentLabel={agentLabel}
+                size={17}
+                className={css.harnessGlyph}
+                fallbackClassName={css.fallbackGlyph}
+              />
+            </span>
             <span className={css.hudText}>
               <span className={css.agentName}>{operatingCopy}</span>
             </span>
@@ -151,7 +160,7 @@ export function BrowserAgentOverlay({
               <Button
                 variant="ghost"
                 size="sm"
-                icon={<IconPauseOutlineMedium size={15} />}
+                icon={<UiIcon icon={Cursor02Icon} size={14} strokeWidth={1.7} />}
                 className={`${css.hudActionButton} ${css.hudTakeoverButton}`}
                 onClick={(event) => {
                   event.stopPropagation();
@@ -179,34 +188,38 @@ export function BrowserAgentOverlay({
               event.stopPropagation();
             }}
           >
-            <span className={css.userDot} aria-hidden="true" />
+            <span className={`${css.identityBadge} ${css.userIdentityBadge}`} aria-hidden="true">
+              <UiIcon icon={Cursor02Icon} size={14} strokeWidth={1.65} />
+            </span>
             <span className={css.userLabel}>{t("collab.takenOver")}</span>
-            {canHandback && (
-              <Button
-                variant="ghost"
-                size="sm"
-                icon={<IconSparkleMedium size={15} />}
-                className={`${css.hudActionButton} ${css.hudHandbackButton}`}
+            <div className={css.hudControls}>
+              {canHandback && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  icon={<IconSwapOutlineRegular size={14} />}
+                  className={`${css.hudActionButton} ${css.hudHandbackButton}`}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    onHandback();
+                  }}
+                >
+                  {t("collab.handback")}
+                </Button>
+              )}
+              <button
+                type="button"
+                className={css.hudDismissButton}
+                aria-label={t("collab.dismiss")}
+                title={t("collab.dismiss")}
                 onClick={(event) => {
                   event.stopPropagation();
-                  onHandback();
+                  setCollapsedUserPill(true);
                 }}
               >
-                {t("collab.handback")}
-              </Button>
-            )}
-            <button
-              type="button"
-              className={css.hudDismissButton}
-              aria-label={t("collab.dismiss")}
-              title={t("collab.dismiss")}
-              onClick={(event) => {
-                event.stopPropagation();
-                setCollapsedUserPill(true);
-              }}
-            >
-              <IconCloseOutlineRegular size={14} />
-            </button>
+                <IconCloseOutlineRegular size={14} />
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -217,7 +230,7 @@ export function BrowserAgentOverlay({
             <Button
               variant="ghost"
               size="sm"
-              icon={<IconSparkleMedium size={15} />}
+              icon={<IconSwapOutlineRegular size={14} />}
               className={css.cornerHandbackButton}
               onPointerDown={(event) => {
                 event.stopPropagation();
@@ -262,7 +275,23 @@ export function BrowserDegradedControlBar({
     <div className={css.degradedWrap} data-mode={control.mode} role="status" aria-live="polite">
       {isDriving && <div className={css.degradedBeam} aria-hidden="true" />}
       <div className={css.degradedRow}>
-        <span className={isDriving ? css.drivingDot : css.userDot} aria-hidden="true" />
+        <span
+          className={
+            isDriving ? css.identityBadge : `${css.identityBadge} ${css.userIdentityBadge}`
+          }
+          aria-hidden="true"
+        >
+          {isDriving ? (
+            <AgentHarnessIcon
+              agentLabel={control.agentLabel}
+              size={17}
+              className={css.harnessGlyph}
+              fallbackClassName={css.fallbackGlyph}
+            />
+          ) : (
+            <UiIcon icon={Cursor02Icon} size={14} strokeWidth={1.65} />
+          )}
+        </span>
         <span className={css.degradedText}>
           <span className={css.agentName}>{label}</span>
         </span>
@@ -270,7 +299,7 @@ export function BrowserDegradedControlBar({
           <Button
             variant="ghost"
             size="sm"
-            icon={<IconPauseOutlineMedium size={15} />}
+            icon={<UiIcon icon={Cursor02Icon} size={14} strokeWidth={1.7} />}
             className={`${css.degradedAction} ${css.hudActionButton} ${css.hudTakeoverButton}`}
             onClick={onTakeover}
           >
@@ -280,7 +309,7 @@ export function BrowserDegradedControlBar({
           <Button
             variant="ghost"
             size="sm"
-            icon={<IconSparkleMedium size={15} />}
+            icon={<IconSwapOutlineRegular size={14} />}
             className={`${css.degradedAction} ${css.hudActionButton} ${css.hudHandbackButton}`}
             onClick={onHandback}
           >

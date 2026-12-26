@@ -37,18 +37,6 @@
   }
 }
 
-@keyframes drivingDotHalo {
-  0% {
-    opacity: 0.65;
-    transform: scale(1);
-  }
-  70%,
-  100% {
-    opacity: 0;
-    transform: scale(2.4);
-  }
-}
-
 @keyframes cursorPressBounce {
   0% {
     transform: scale(1);
@@ -575,7 +563,7 @@
     var(--dsw-radius-pill);
 }
 
-/* ==================== Frosted Smart-Sidestep Floating HUD ==================== */
+/* ==================== Architectural Precision Floating HUD ==================== */
 
 .hudDock {
   position: absolute;
@@ -611,86 +599,62 @@
   min-width: 0;
   min-height: 44px;
   box-sizing: border-box;
-  padding: 6px 6px 6px 16px;
+  padding: 6px 6px 6px 14px;
   color: var(--dsw-alias-label-primary);
-  background: color-mix(in srgb, var(--dsw-menu-surface-fill) 92%, var(--dsw-static-neutral-00) 8%);
+  background: color-mix(in srgb, var(--dsw-alias-bg-layer-1) 96%, var(--dsw-static-neutral-50) 4%);
   -webkit-backdrop-filter: var(--dsw-menu-backdrop-filter);
   backdrop-filter: var(--dsw-menu-backdrop-filter);
   border: 0;
-  border-radius: var(--dsw-radius-pill);
+  border-radius: var(--dsw-radius-panel);
   --dsw-elevation-stroke-color: var(--dsw-alias-border-l4);
   box-shadow:
-    inset 0 1px 0 color-mix(in srgb, var(--dsw-static-neutral-00) 88%, transparent),
-    inset 0 0 0 var(--dsw-hairline-width)
-      color-mix(in srgb, var(--dsw-static-neutral-00) 56%, transparent),
+    inset 0 1px 0 color-mix(in srgb, var(--dsw-static-neutral-00) 92%, transparent),
     var(--dsw-elevation-prominent);
   pointer-events: auto;
 }
 
-.hudPill[data-mode="driving"] {
-  --dsw-elevation-stroke-color: color-mix(
-    in srgb,
-    var(--dsw-alias-border-l4) 68%,
-    var(--sb-aura-core) 32%
-  );
-}
-
 :global(body[data-ds-dark-theme]) .hudPill {
-  background: color-mix(in srgb, var(--dsw-menu-surface-fill) 86%, transparent);
-  --dsw-elevation-stroke-color: color-mix(in srgb, var(--dsw-static-neutral-00) 18%, transparent);
-  box-shadow:
-    inset 0 1px 0 color-mix(in srgb, var(--dsw-static-neutral-00) 16%, transparent),
-    inset 0 0 0 var(--dsw-hairline-width)
-      color-mix(in srgb, var(--dsw-static-neutral-00) 10%, transparent),
-    var(--dsw-elevation-prominent);
-}
-
-:global(body[data-ds-dark-theme]) .hudPill[data-mode="driving"] {
-  --dsw-elevation-stroke-color: color-mix(
+  background: color-mix(
     in srgb,
-    var(--dsw-static-neutral-00) 16%,
-    var(--sb-aura-cyan) 24%
+    color-mix(
+        in srgb,
+        var(--dsw-static-neutral-bluish-950) 58%,
+        var(--dsw-static-neutral-bluish-900) 42%
+      )
+      96%,
+    transparent
   );
+  --dsw-elevation-stroke-color: color-mix(in srgb, var(--dsw-static-neutral-00) 14%, transparent);
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--dsw-static-neutral-00) 8%, transparent),
+    var(--dsw-elevation-prominent);
 }
 
 .hudDock[data-placement="top-right"] .actionCopy {
   display: none;
 }
 
-.drivingDot {
-  position: relative;
+.identityBadge {
+  display: inline-flex;
   flex: none;
-  width: 8px;
-  height: 8px;
-  border-radius: var(--dsw-radius-pill);
-  background: radial-gradient(
-    circle at 35% 35%,
-    var(--sb-aura-crest) 0%,
-    var(--dsw-alias-brand-primary) 72%
-  );
-  box-shadow:
-    0 0 0 3px color-mix(in srgb, var(--dsw-alias-brand-primary) 22%, transparent),
-    var(--dsw-control-shadow);
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  color: var(--dsw-alias-label-secondary);
 }
 
-.drivingDot::after {
-  content: "";
-  position: absolute;
-  inset: -3px;
-  border-radius: var(--dsw-radius-pill);
-  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 46%, transparent);
-  animation: drivingDotHalo 2.2s var(--dsw-ease-out) infinite;
+.userIdentityBadge {
+  color: var(--dsw-alias-label-tertiary);
 }
 
-.userDot {
+.harnessGlyph {
+  display: block;
   flex: none;
-  width: 8px;
-  height: 8px;
-  border-radius: var(--dsw-radius-pill);
-  background: var(--dsw-alias-label-tertiary);
-  box-shadow:
-    0 0 0 3px color-mix(in srgb, var(--dsw-alias-label-tertiary) 18%, transparent),
-    var(--dsw-control-shadow);
+}
+
+.fallbackGlyph {
+  color: var(--dsw-alias-label-secondary);
 }
 
 .hudText {
@@ -710,6 +674,11 @@
   letter-spacing: var(--dsw-tracking-ui);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+:global(body[data-ds-dark-theme]) .agentName,
+:global(body[data-ds-dark-theme]) .userLabel {
+  color: color-mix(in srgb, var(--dsw-alias-label-primary) 90%, transparent);
 }
 
 .actionCopy {
@@ -732,59 +701,116 @@
   white-space: nowrap;
 }
 
+.hudControls {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+/* Concentric 10px (16px outer - 6px inset) outlined precision action buttons. */
 .hudPill .hudActionButton,
 .degradedRow .hudActionButton {
   flex: none;
+  box-sizing: border-box;
   height: 32px;
   min-height: 32px;
-  padding: 0 15px 0 12px;
+  padding: 0 14px 0 12px;
   gap: 6px;
   font: var(--dsw-font-xs-strong-13);
   letter-spacing: var(--dsw-tracking-control);
-  border-radius: var(--dsw-radius-pill);
+  border-radius: var(--dsw-radius-md);
   white-space: nowrap;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    border-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    box-shadow var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
 }
 
-.hudActionButton.hudTakeoverButton,
-.hudActionButton.hudHandbackButton {
-  color: var(--dsw-alias-label-primary-foreground);
-  background: linear-gradient(
-    135deg,
-    color-mix(in oklch, var(--dsw-alias-brand-primary) 86%, var(--sb-aura-cyan) 14%) 0%,
-    var(--dsw-alias-brand-primary) 54%,
-    color-mix(in oklch, var(--dsw-alias-brand-primary) 82%, var(--sb-aura-iris) 18%) 100%
-  );
-  box-shadow:
-    inset 0 1px 0 color-mix(in srgb, var(--dsw-static-neutral-00) 30%, transparent),
-    0 4px 12px -2px color-mix(in srgb, var(--dsw-alias-brand-primary) 44%, transparent),
-    var(--dsw-control-shadow);
-}
-
-.hudActionButton.hudTakeoverButton:active:not(:disabled),
-.hudActionButton.hudHandbackButton:active:not(:disabled) {
+.hudActionButton.hudTakeoverButton {
+  color: var(--dsw-alias-brand-primary);
   background: color-mix(
     in srgb,
-    var(--dsw-alias-brand-primary) 88%,
-    var(--dsw-static-neutral-1000) 12%
+    var(--dsw-alias-brand-primary) 7%,
+    var(--dsw-alias-bg-layer-1) 93%
   );
-  box-shadow:
-    inset 0 1px 0 color-mix(in srgb, var(--dsw-static-neutral-00) 18%, transparent),
-    var(--dsw-control-shadow-active);
+  border: 1px solid color-mix(in srgb, var(--dsw-alias-brand-primary) 38%, transparent);
+  box-shadow: none;
+}
+
+:global(body[data-ds-dark-theme]) .hudActionButton.hudTakeoverButton {
+  color: color-mix(in srgb, var(--dsw-alias-link) 92%, var(--dsw-static-neutral-00) 8%);
+  background: color-mix(in srgb, var(--dsw-alias-link) 9%, transparent);
+  border: 1px solid color-mix(in srgb, var(--dsw-alias-link) 46%, transparent);
+}
+
+.hudActionButton.hudTakeoverButton:active:not(:disabled) {
+  background: color-mix(
+    in srgb,
+    var(--dsw-alias-brand-primary) 16%,
+    var(--dsw-alias-bg-layer-1) 84%
+  );
+  border-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 62%, transparent);
+}
+
+:global(body[data-ds-dark-theme]) .hudActionButton.hudTakeoverButton:active:not(:disabled) {
+  background: color-mix(in srgb, var(--dsw-alias-link) 20%, transparent);
+  border-color: color-mix(in srgb, var(--dsw-alias-link) 72%, transparent);
+}
+
+.hudActionButton.hudHandbackButton {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-layer-1);
+  border: 1px solid var(--dsw-alias-border-l3);
+  box-shadow: var(--dsw-control-shadow);
+}
+
+:global(body[data-ds-dark-theme]) .hudActionButton.hudHandbackButton {
+  color: color-mix(in srgb, var(--dsw-alias-label-primary) 94%, transparent);
+  background: color-mix(in srgb, var(--dsw-static-neutral-00) 7%, transparent);
+  border: 1px solid color-mix(in srgb, var(--dsw-static-neutral-00) 20%, transparent);
+  box-shadow: none;
+}
+
+.hudActionButton.hudHandbackButton:active:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-active);
+  border-color: var(--dsw-alias-border-l4);
+  box-shadow: var(--dsw-control-shadow-active);
+}
+
+:global(body[data-ds-dark-theme]) .hudActionButton.hudHandbackButton:active:not(:disabled) {
+  background: color-mix(in srgb, var(--dsw-static-neutral-00) 15%, transparent);
+  border-color: color-mix(in srgb, var(--dsw-static-neutral-00) 32%, transparent);
+  box-shadow: none;
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .hudActionButton.hudTakeoverButton:hover:not(:disabled),
-  .hudActionButton.hudHandbackButton:hover:not(:disabled) {
-    background: linear-gradient(
-      135deg,
-      color-mix(in oklch, var(--dsw-alias-brand-primary) 76%, var(--sb-aura-cyan) 24%) 0%,
-      color-mix(in oklch, var(--dsw-alias-brand-primary) 90%, var(--dsw-static-neutral-00) 10%) 54%,
-      color-mix(in oklch, var(--dsw-alias-brand-primary) 74%, var(--sb-aura-iris) 26%) 100%
+  .hudActionButton.hudTakeoverButton:hover:not(:disabled) {
+    background: color-mix(
+      in srgb,
+      var(--dsw-alias-brand-primary) 12%,
+      var(--dsw-alias-bg-layer-1) 88%
     );
-    box-shadow:
-      inset 0 1px 0 color-mix(in srgb, var(--dsw-static-neutral-00) 38%, transparent),
-      0 6px 16px -2px color-mix(in srgb, var(--dsw-alias-brand-primary) 56%, transparent),
-      var(--dsw-control-shadow);
+    border-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 56%, transparent);
+  }
+
+  :global(body[data-ds-dark-theme]) .hudActionButton.hudTakeoverButton:hover:not(:disabled) {
+    color: var(--dsw-static-blue-300);
+    background: color-mix(in srgb, var(--dsw-alias-link) 15%, transparent);
+    border-color: color-mix(in srgb, var(--dsw-alias-link) 66%, transparent);
+  }
+
+  .hudActionButton.hudHandbackButton:hover:not(:disabled) {
+    background: var(--dsw-static-neutral-50);
+    border-color: var(--dsw-alias-border-l4);
+  }
+
+  :global(body[data-ds-dark-theme]) .hudActionButton.hudHandbackButton:hover:not(:disabled) {
+    color: var(--dsw-alias-label-primary);
+    background: color-mix(in srgb, var(--dsw-static-neutral-00) 12%, transparent);
+    border-color: color-mix(in srgb, var(--dsw-static-neutral-00) 30%, transparent);
   }
 }
 
@@ -799,7 +825,7 @@
   color: var(--dsw-alias-label-secondary);
   background: transparent;
   border: 0;
-  border-radius: var(--dsw-radius-pill);
+  border-radius: var(--dsw-radius-md);
   cursor: pointer;
   transition:
     background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
@@ -814,7 +840,7 @@
 .hudDismissButton:focus-visible {
   outline: var(--dsw-focus-ring-width) solid
     var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
-  outline-offset: 1px;
+  outline-offset: -1px;
 }
 
 .cornerDock {
@@ -827,103 +853,73 @@
 
 .cornerDock .cornerHandbackButton {
   pointer-events: auto;
-  height: 38px;
-  min-height: 38px;
-  padding: 0 16px 0 13px;
+  box-sizing: border-box;
+  height: 36px;
+  min-height: 36px;
+  padding: 0 14px 0 12px;
   gap: 6px;
-  color: var(--dsw-alias-brand-primary);
+  color: var(--dsw-alias-label-primary);
   font: var(--dsw-font-xs-strong-13);
   letter-spacing: var(--dsw-tracking-control);
-  border-radius: var(--dsw-radius-pill);
-  background: color-mix(
-    in srgb,
-    var(--dsw-menu-surface-fill) 90%,
-    var(--dsw-alias-brand-primary) 10%
-  );
+  border: 1px solid var(--dsw-alias-border-l4);
+  border-radius: var(--dsw-radius-md);
+  background: color-mix(in srgb, var(--dsw-alias-bg-layer-1) 96%, var(--dsw-static-neutral-50) 4%);
   -webkit-backdrop-filter: var(--dsw-menu-backdrop-filter);
   backdrop-filter: var(--dsw-menu-backdrop-filter);
-  --dsw-elevation-stroke-color: color-mix(
-    in srgb,
-    var(--dsw-alias-brand-primary) 34%,
-    var(--dsw-alias-border-l4) 66%
-  );
   box-shadow:
-    inset 0 1px 0 color-mix(in srgb, var(--dsw-static-neutral-00) 86%, transparent),
-    var(--dsw-elevation-prominent);
+    inset 0 1px 0 color-mix(in srgb, var(--dsw-static-neutral-00) 92%, transparent),
+    var(--dsw-elevation-panel);
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    border-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
 }
 
 :global(body[data-ds-dark-theme]) .cornerDock .cornerHandbackButton {
-  color: var(--dsw-alias-label-primary);
+  color: color-mix(in srgb, var(--dsw-alias-label-primary) 94%, transparent);
   background: color-mix(
     in srgb,
-    var(--dsw-menu-surface-fill) 86%,
-    var(--dsw-alias-brand-primary) 14%
+    color-mix(
+        in srgb,
+        var(--dsw-static-neutral-bluish-950) 58%,
+        var(--dsw-static-neutral-bluish-900) 42%
+      )
+      96%,
+    transparent
   );
-  --dsw-elevation-stroke-color: color-mix(
-    in srgb,
-    var(--dsw-alias-brand-primary) 42%,
-    var(--dsw-static-neutral-00) 18%
-  );
+  border: 1px solid color-mix(in srgb, var(--dsw-static-neutral-00) 18%, transparent);
   box-shadow:
-    inset 0 1px 0 color-mix(in srgb, var(--dsw-static-neutral-00) 18%, transparent),
-    var(--dsw-elevation-prominent);
+    inset 0 1px 0 color-mix(in srgb, var(--dsw-static-neutral-00) 8%, transparent),
+    var(--dsw-elevation-panel);
 }
 
 .cornerDock .cornerHandbackButton:active:not(:disabled) {
-  background: color-mix(
-    in srgb,
-    var(--dsw-menu-surface-fill) 80%,
-    var(--dsw-alias-brand-primary) 20%
-  );
-  box-shadow: var(--dsw-control-shadow-active);
+  background: var(--dsw-alias-interactive-bg-active);
+  border-color: var(--dsw-alias-border-l4);
+}
+
+:global(body[data-ds-dark-theme]) .cornerDock .cornerHandbackButton:active:not(:disabled) {
+  background: color-mix(in srgb, var(--dsw-static-neutral-bluish-850) 98%, transparent);
+  border-color: color-mix(in srgb, var(--dsw-static-neutral-00) 30%, transparent);
 }
 
 @media (hover: hover) and (pointer: fine) {
   .cornerDock .cornerHandbackButton:hover:not(:disabled) {
-    background: color-mix(
-      in srgb,
-      var(--dsw-menu-surface-fill) 82%,
-      var(--dsw-alias-brand-primary) 18%
-    );
-    --dsw-elevation-stroke-color: color-mix(
-      in srgb,
-      var(--dsw-alias-brand-primary) 52%,
-      var(--dsw-alias-border-l4) 48%
-    );
+    background: var(--dsw-alias-bg-layer-1);
+    border-color: color-mix(in srgb, var(--dsw-static-neutral-bluish-1000) 26%, transparent);
   }
 
   :global(body[data-ds-dark-theme]) .cornerDock .cornerHandbackButton:hover:not(:disabled) {
-    background: color-mix(
-      in srgb,
-      var(--dsw-menu-surface-fill) 78%,
-      var(--dsw-alias-brand-primary) 22%
-    );
-    --dsw-elevation-stroke-color: color-mix(
-      in srgb,
-      var(--dsw-alias-brand-primary) 58%,
-      var(--dsw-static-neutral-00) 20%
-    );
+    color: var(--dsw-alias-label-primary);
+    background: color-mix(in srgb, var(--dsw-static-neutral-bluish-875) 98%, transparent);
+    border-color: color-mix(in srgb, var(--dsw-static-neutral-00) 28%, transparent);
   }
 }
 
 /* ==================== Non-Stream Native Carrier Degraded Top Bar ==================== */
 
 .degradedWrap {
-  --sb-aura-cyan: color-mix(
-    in oklch,
-    var(--dsw-static-blue-450) 64%,
-    var(--dsw-static-green-400) 36%
-  );
-  --sb-aura-iris: color-mix(
-    in oklch,
-    var(--dsw-static-deepseek-450) 58%,
-    var(--dsw-static-red-400) 42%
-  );
-  --sb-aura-crest: color-mix(
-    in srgb,
-    var(--dsw-static-neutral-00) 66%,
-    var(--dsw-static-blue-400) 34%
-  );
   position: relative;
   flex: none;
   overflow: hidden;
@@ -932,28 +928,19 @@
 }
 
 :global(body[data-ds-dark-theme]) .degradedWrap {
-  --sb-aura-cyan: color-mix(
-    in oklch,
-    var(--dsw-static-blue-400) 66%,
-    var(--dsw-static-green-400) 34%
-  );
-  --sb-aura-iris: color-mix(
-    in oklch,
-    var(--dsw-static-deepseek-450) 54%,
-    var(--dsw-static-red-400) 46%
-  );
-  --sb-aura-crest: color-mix(
+  background: color-mix(
     in srgb,
-    var(--dsw-static-neutral-00) 76%,
-    var(--dsw-static-blue-300) 24%
+    var(--dsw-static-neutral-bluish-950) 58%,
+    var(--dsw-static-neutral-bluish-900) 42%
   );
+  border-bottom-color: color-mix(in srgb, var(--dsw-static-neutral-00) 12%, transparent);
 }
 
 .degradedBeam {
   position: relative;
   height: 2px;
   overflow: hidden;
-  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 16%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 12%, transparent);
 }
 
 .degradedBeam::after {
@@ -974,9 +961,10 @@
 .degradedRow {
   display: flex;
   align-items: center;
-  gap: 10px;
-  min-height: 42px;
-  padding: 5px 12px;
+  gap: 12px;
+  min-height: 44px;
+  box-sizing: border-box;
+  padding: 6px 12px 6px 14px;
 }
 
 .degradedText {
@@ -1068,11 +1056,11 @@
   .hudPill {
     gap: 8px;
     min-height: 42px;
-    padding: 5px 5px 5px 13px;
+    padding: 5px 5px 5px 12px;
   }
 
   .hudPill .hudActionButton {
-    padding: 0 13px 0 10px;
+    padding: 0 12px 0 10px;
   }
 
   .agentName {
@@ -1116,7 +1104,6 @@
     opacity: 0.88;
   }
 
-  .drivingDot::after,
   .degradedBeam::after,
   .takeoverFlash,
   .clickRingPrimary,
@@ -1129,6 +1116,10 @@
 
   .cursorTrack,
   .hudDock,
+  .hudPill .hudActionButton,
+  .degradedRow .hudActionButton,
+  .hudDismissButton,
+  .cornerDock .cornerHandbackButton,
   .auraBloom,
   .auraRim,
   .auraTopSeam {

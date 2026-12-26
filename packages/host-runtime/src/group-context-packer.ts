@@ -128,7 +128,7 @@ function rulesBlock(
       `Keep group replies concise: put long reports or large diffs in files on your host and post only a short summary.\n`
     );
   }
-  const browserHint = sidebarBrowserPrompt?.trim() ? `${sidebarBrowserPrompt.trim()}\n` : "";
+  const browserRule = sidebarBrowserPrompt?.trim() ? `${sidebarBrowserPrompt.trim()} ` : "";
   return (
     `Public group chat: reply directly to the group. Write plain @Name (no backticks) ONLY when they must act next; drop @ when quoting, thanking, or reporting. ` +
     `Eligible teammates you @mention in one message can run in parallel (subject to busy queueing, blocked state, and the relay budget). For ordered steps, only @mention who acts now. Use @!Name for urgent same-turn corrections. ` +
@@ -138,8 +138,8 @@ function rulesBlock(
     `Keep group replies concise: put long reports or large diffs in workspace files or shared room memory and post only a short summary with paths. ` +
     `Shared room memory: run "$CODEXHOST_CLI_PATH" group memory read|update ${room.roomId} to sync durable decisions, goals, or handoff state across all harnesses (keep concise). ` +
     `${formatGroupUiCardsRule()} ` +
-    `For recurring checks or background monitoring, use a non-blocking/daemon schedule and finish this turn so new group messages stay unblocked; background wake replies automatically post back to this group (output only ${GROUP_NO_REPLY_MARKER} to stay silent, or use "$CODEXHOST_CLI_PATH" group post ${room.roomId} --message "..." for mid-turn updates or targeting a specific room).\n` +
-    browserHint
+    `${browserRule}` +
+    `For recurring checks or background monitoring, use a non-blocking/daemon schedule and finish this turn so new group messages stay unblocked; background wake replies automatically post back to this group (output only ${GROUP_NO_REPLY_MARKER} to stay silent, or use "$CODEXHOST_CLI_PATH" group post ${room.roomId} --message "..." for mid-turn updates or targeting a specific room).\n`
   );
 }
 

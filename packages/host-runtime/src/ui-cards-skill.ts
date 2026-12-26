@@ -176,6 +176,7 @@ export interface UiCardsSkillInstallResult {
 export interface UiCardsSkillLocationOptions {
   readonly dataDirectory?: string | undefined;
   readonly environment?: NodeJS.ProcessEnv | undefined;
+  readonly platform?: NodeJS.Platform | undefined;
 }
 
 /**
@@ -183,6 +184,18 @@ export interface UiCardsSkillLocationOptions {
  * Never written to global `~/.agents/skills/` or `~/.claude/skills/`.
  */
 export function uiCardsSkillPath(options: UiCardsSkillLocationOptions = {}): string {
+  if (options.platform !== undefined) {
+    const pathImpl = options.platform === "win32" ? path.win32 : path.posix;
+    const baseDir =
+      options.dataDirectory !== undefined
+        ? pathImpl.normalize(options.dataDirectory)
+        : pathImpl.normalize(
+            options.environment?.CODEXHOST_DATA_DIR
+              ? pathImpl.resolve(options.environment.CODEXHOST_DATA_DIR)
+              : codexhostDataDirectory(options.environment ?? process.env),
+          );
+    return pathImpl.join(baseDir, "skills", UI_CARDS_SKILL_NAME, "SKILL.md");
+  }
   const dataDir =
     options.dataDirectory ?? codexhostDataDirectory(options.environment ?? process.env);
   return path.join(path.resolve(dataDir), UI_CARDS_SKILL_RELATIVE_PATH);

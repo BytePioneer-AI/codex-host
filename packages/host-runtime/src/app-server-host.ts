@@ -6934,7 +6934,7 @@ export class AppServerHost {
       developerInstructions: uiCardsBridge.roleThreadDeveloperInstructions(
         developerInstructions,
         roleInstructions(role),
-        origin === "client" || this.#options.externalOnly === true,
+        params.ephemeral !== true && (origin === "client" || this.#options.externalOnly === true),
         this.#options.environment,
       ),
     };

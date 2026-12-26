@@ -1,7 +1,7 @@
 /** Named tokens through the real Web entry point: sign-in, local access, and immediate revocation. */
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { request as httpRequest, type IncomingHttpHeaders } from "node:http";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
@@ -115,13 +115,33 @@ it("issues a local project's own link only after enabling sharing on a configure
   const request = host.request.bind(host);
   host.request = async <T>(method: string, params: Record<string, unknown>) =>
     method === "codexhost/groups/list" ? ({ rooms: [] } as T) : request<T>(method, params);
-  const directory = mkdtempSync(join(tmpdir(), "codexhost-project-"));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const fixture = mkdtempSync(join(tmpdir(), "codexhost-project-"));
+  t.after(() => rmSync(fixture, { recursive: true, force: true }));
+  const directory = join(fixture, "project");
+  const second = join(fixture, "second");
+  const worktree = join(fixture, "worktree");
+  for (const folder of [directory, second, worktree]) {
+    mkdirSync(folder);
+    writeFileSync(join(folder, "clip.mp4"), "clip");
+  }
   const image = join(directory, "image.png");
-  writeFileSync(image, Buffer.from(PNG, "base64"));
+  const linked = [image, join(second, "linked.png"), join(worktree, "reply.png")];
+  for (const path of [...linked, join(directory, "other.png")])
+    writeFileSync(path, Buffer.from(PNG, "base64"));
   // Other projects must not consume the first 20 matches of an unpaginated search.
   for (let i = 0; i < 20; i++) host.add(`private-${i}`, join(tmpdir(), `private-${i}`));
-  host.add("alpha", directory);
+  const alpha = host.add("alpha", worktree);
+  host.projectSnapshot.projects.find((p) => p.id === "project-alpha")!.rootPaths = [
+    directory,
+    second,
+  ];
+  alpha.turns[0]!.items.push({
+    id: "images",
+    type: "agentMessage",
+    text: [image, linked[1]!, "./reply.png"]
+      .map((path) => `![chart](${encodeURI(path.replaceAll("\\", "/"))})`)
+      .join("\n"),
+  });
   host.add("private", join(tmpdir(), "private"));
   const debug = await startFakeChDebugger(host);
   t.after(() => debug.close());
@@ -235,6 +255,19 @@ it("issues a local project's own link only after enabling sharing on a configure
   assert.equal((await readImage("")).status, 403);
   assert.equal((await readImage("&sessionId=private")).status, 403);
   assert.equal((await readImage("&sessionId=alpha")).status, 200);
+  const asset = (route: string, path: string) =>
+    send(base, `/api/${route}?sessionId=alpha&path=${encodeURIComponent(path)}`, {
+      headers: bearer(secret),
+    });
+  assert.equal((await asset("file", join(directory, "other.png"))).status, 403);
+  for (const path of linked) assert.equal((await asset("file", path)).status, 200, path);
+  for (const folder of [directory, second, worktree]) {
+    assert.equal((await asset("workspace-file/media", join(folder, "clip.mp4"))).status, 200);
+  }
+  writeFileSync(join(data, "external.mp4"), "external");
+  symlinkSync(data, join(worktree, "link"), "junction");
+  assert.equal((await asset("workspace-file/media", join(data, "external.mp4"))).status, 403);
+  assert.equal((await asset("workspace-file/video", "link/external.mp4")).status, 403);
   const ticketFor = (sessionId: string) =>
     send(base, "/api/workspace-file/download-ticket", {
       method: "POST",

@@ -16,7 +16,7 @@ import { createWebSchedules } from "./schedules.ts";
 import { createWebUiCards } from "./ui-cards-rpc.ts";
 import { loadOrCreatePeerNodeId, PeerHostStore } from "./peer-host-store.ts";
 import { resolveServerVersion } from "./peer-manifest.ts";
-import { matchesImageETag } from "./peer-image-http.ts";
+import { serveLocalImage } from "./local-image-http.ts";
 import { peerPairingEnabled } from "./peer-pairing-http.ts";
 import { resolvePeerSelfOrigin, type ResolvePeerSelfShare } from "./peer-pairing.ts";
 import { createPeerUpdateController } from "./peer-update-http.ts";
@@ -163,7 +163,7 @@ import { WebAssets, type WebAssetOptions } from "./web-assets.ts";
 import { DEV_WEB_UI_ENV, resolveDevWebUi, SHELL_EVENTS_PATH, WebShellReload } from "./web-hmr.ts";
 import { Workspaces } from "./workspaces.ts";
 import { nativeProjectCommands } from "./ch-project-commands.ts";
-import { inspectImage, readImageFile, WebImages } from "./web-images.ts";
+import { WebImages } from "./web-images.ts";
 import { WebFiles } from "./web-files.ts";
 import { serveFileUpload } from "./ch-file-upload-http.ts";
 import { SESSION_ATTACHMENT_HTTP_PATH, serveSessionAttachment } from "./session-attachment-http.ts";
@@ -1201,8 +1201,12 @@ const server = createWebServer((request, response) => {
       (pathname === "/api/workspace-file/media" || pathname === "/api/workspace-file/video") &&
       (request.method === "GET" || request.method === "HEAD")
     ) {
-      await serveWorkspaceMedia(request, response, new URL(url, "http://localhost"), (id) =>
-        resolveLocalWorkspaceRoot(response, id),
+      await serveWorkspaceMedia(
+        request,
+        response,
+        new URL(url, "http://localhost"),
+        (id) => resolveLocalWorkspaceRoot(response, id),
+        requestAuth?.project,
       );
       return;
     }
@@ -1211,43 +1215,7 @@ const server = createWebServer((request, response) => {
       return;
     }
     if (pathname === "/api/file" && (request.method === "GET" || request.method === "HEAD")) {
-      const params = new URL(url, "http://localhost").searchParams;
-      const path = params.get("path");
-      if (!path) {
-        response
-          .writeHead(400, { "Cache-Control": "private, no-store" })
-          .end(request.method === "HEAD" ? undefined : "missing path");
-        return;
-      }
-      try {
-        const sessionId = params.get("sessionId");
-        const image = inspectImage(
-          readImageFile(
-            path,
-            sessionId ? () => sessions.markdownImageCwd(sessionId, path) : undefined,
-          ),
-        );
-        const etag = `"${image.leaf}"`;
-        const cacheHeaders = {
-          "Cache-Control": "private, no-cache",
-          ETag: etag,
-          Vary: "Authorization, Cookie",
-        };
-        if (matchesImageETag(request.headers["if-none-match"], etag)) {
-          response.writeHead(304, cacheHeaders).end();
-          return;
-        }
-        response.writeHead(200, {
-          ...cacheHeaders,
-          "Content-Type": image.ref.mediaType,
-          "Content-Length": image.bytes.length,
-        });
-        response.end(request.method === "HEAD" ? undefined : image.bytes);
-      } catch {
-        response
-          .writeHead(404, { "Cache-Control": "private, no-store" })
-          .end(request.method === "HEAD" ? undefined : "image unavailable");
-      }
+      await serveLocalImage(request, response, sessions, requestAuth?.project);
       return;
     }
     if (

@@ -1,11 +1,11 @@
 /** Project links share the local Host and its catalog, but never the machine-wide feeds. */
 import { SessionRuntimeError as RpcError } from "@codexhost/session-runtime";
-import { realpathSync } from "node:fs";
+import { realpath } from "node:fs/promises";
+import { isAbsolute } from "node:path";
 import type { IncomingMessage } from "node:http";
 import { WEB_GIT_METHODS, WORKSPACE_CONTENT_SEARCH_METHOD } from "@codexhost/shared-contracts";
 import { requestOf } from "./store.ts";
 import { insideProjectFolder } from "./ch-project-groups.ts";
-import { isReadableLocalImagePath, normalizeLocalImagePath } from "./web-images.ts";
 import type { StreamSink } from "./transport.ts";
 import type { Workspaces } from "./workspaces.ts";
 
@@ -78,26 +78,32 @@ export class ProjectAccess {
     return new Set(this.workspace()?.sessionIds);
   }
 
+  /** Open the resolved target only if it belongs to a project root or the member's worktree. */
+  async resolveFile(
+    sessionId: string,
+    cwd: string | undefined,
+    path: string,
+  ): Promise<string | undefined> {
+    const workspace = this.workspace();
+    if (!workspace?.sessionIds.includes(sessionId)) return;
+    const target = await realpath(path).catch(() => undefined);
+    if (!target) return;
+    const roots = new Set([cwd, ...this.workspaces.projectRootPaths(workspace, sessionId)]);
+    for (const root of roots) {
+      if (!root || !isAbsolute(root)) continue;
+      const folder = await realpath(root).catch(() => undefined);
+      if (folder && insideProjectFolder(folder, target) && this.includes(sessionId)) return target;
+    }
+  }
+
   allowsHttp(request: IncomingMessage, path: string): boolean {
     if (path === "/api/auth/status") return true;
     // The ticket handler checks the session in the POST body before resolving any file.
     if (path === "/api/workspace-file/download-ticket") return request.method === "POST";
-    if (path === "/api/file") {
-      if (request.method !== "GET" && request.method !== "HEAD") return false;
-      const params = new URL(request.url ?? "/", "http://localhost").searchParams;
-      const workspace = this.workspace();
-      if (!workspace?.path || !workspace.sessionIds.includes(params.get("sessionId") ?? ""))
-        return false;
-      const file = normalizeLocalImagePath(params.get("path") ?? "");
-      if (!isReadableLocalImagePath(file)) return false;
-      try {
-        return insideProjectFolder(realpathSync(workspace.path), realpathSync(file));
-      } catch {
-        return false;
-      }
-    }
+    if (path === "/api/file" && request.method !== "GET" && request.method !== "HEAD") return false;
     if (
       [
+        "/api/file",
         "/api/session-attachment",
         "/api/session/uploadFileBinary",
         "/api/workspace-file/download",

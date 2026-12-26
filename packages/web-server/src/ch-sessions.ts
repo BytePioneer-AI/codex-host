@@ -1259,7 +1259,13 @@ export class ChSessions {
         if (!draft.cwd) projectless.add(draft.id);
       }
       timing.count("workspaceReferences", references.length);
-      this.workspaces.syncReferencedSessions(references, groups, projectless, projects.projects);
+      this.workspaces.syncReferencedSessions(
+        references,
+        groups,
+        projectless,
+        projects.projects,
+        projects.assignments,
+      );
       this.workspaces.setReferencePinnedProjects(projects.projects, projects.pinnedProjects);
     });
   }
@@ -2572,7 +2578,6 @@ export class ChSessions {
   /** A browser-supplied Session ID alone must not grant a project-link exception. */
   markdownImageCwd(sessionId: string, path: string): string | undefined {
     const id = this.id(sessionId);
-    if (this.threads.harnessId(id) !== "codex") return undefined;
     const view = this.threads.view(id);
     return view?.isLoaded ? view.markdownImageCwd(path) : undefined;
   }

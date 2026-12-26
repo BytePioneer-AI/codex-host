@@ -2,6 +2,7 @@
 import { commandItem } from "./ch-command-actions.ts";
 import { hasBrowserSurface, mcpResultText } from "./ch-mcp-result.ts";
 import { createHash } from "node:crypto";
+import { relative } from "node:path";
 import {
   REASONING_TRANSCRIPT_COMMAND,
   WEB_ACTIVE_TURN_PROJECTION,
@@ -1127,14 +1128,18 @@ export class ChThreadView {
     }
   }
 
-  /** Match explicit local Markdown destinations in the loaded native assistant history. */
+  /** Match explicit local Markdown destinations in the loaded assistant history. */
   markdownImageCwd(path: string): string | undefined {
     const forward = path.replaceAll("\\", "/");
-    const spellings = new Set([
-      forward,
-      forward.replaceAll("/", "\\"),
-      markdownImageDestination(forward),
-    ]);
+    const paths = [forward];
+    if (/^[a-z]:\//iu.test(forward)) paths.push("/" + forward);
+    if (this.thread.cwd) {
+      const local = relative(this.thread.cwd, path).replaceAll("\\", "/");
+      paths.push(local, "./" + local);
+    }
+    const spellings = new Set(
+      paths.flatMap((file) => [file, file.replaceAll("/", "\\"), markdownImageDestination(file)]),
+    );
     const destinations = Array.from(spellings).flatMap((file) => [`](<${file}>)`, `](${file})`]);
     const referenced = this.thread.turns.findLast((turn) =>
       turn.items.some((item) => {

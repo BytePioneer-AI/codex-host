@@ -167,6 +167,7 @@ function workspacePath(path: string): string {
 }
 
 interface NativeProject {
+  id?: string;
   name: string;
   rootPaths: string[];
 }
@@ -565,6 +566,11 @@ export class Workspaces {
 
   get usesNativeProjects(): boolean {
     return this.nativeWorkspaces !== undefined;
+  }
+
+  projectRootPaths(workspace: WorkspaceView, sessionId: string): readonly string[] {
+    const id = workspace.projectId ?? this.legacyAssignments[sessionId];
+    return (id && this.nativeRoots.get(id)) || [workspace.path];
   }
 
   syncNativeProjects(
@@ -1683,6 +1689,7 @@ export class Workspaces {
     groups: Map<string, string | undefined>,
     projectless: ReadonlySet<string> = new Set(),
     projects: readonly NativeProject[] = [],
+    assignments: Readonly<Record<string, string>> = {},
   ): void {
     const before = new Map(
       this.list().map((workspace) => [workspace.workspaceId, JSON.stringify(workspace)]),
@@ -1807,6 +1814,8 @@ export class Workspaces {
       this.data.writeJson(FILE, state);
       this.state = state;
     }
+    this.legacyAssignments = assignments;
+    this.nativeRoots = new Map(projects.map((p) => [p.id ?? "", p.rootPaths]));
     this.referenceProjectRoots = rootPaths;
     this.referenceGroups = groups;
     this.referenceProjectless = projectless;

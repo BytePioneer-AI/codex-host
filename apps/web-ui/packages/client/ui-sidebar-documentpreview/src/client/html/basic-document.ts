@@ -43,7 +43,7 @@ export function createBasicHtmlDocument(
       "animateMotion",
       "animateTransform",
     ],
-    FORBID_ATTR: ["href", "xlink:href"],
+    FORBID_ATTR: ["href", "xlink:href", "srcset"],
   });
   const parsed = new DOMParser().parseFromString(clean, "text/html");
   const policy = parsed.createElement("meta");

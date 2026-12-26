@@ -5,6 +5,8 @@ import type { ReadHtmlRelative } from "./pack.ts";
 import { sessionFileAddress } from "@deepseek-ai/dsh-util-workspace-path";
 import { hostFileOf } from "../rpc.ts";
 
+const MAX_CHUNK_BYTES = 2 * 1024 * 1024;
+
 /**
  * Read one dependency relative to the addressed HTML file through the Host.
  * @param address - root HTML file address.
@@ -34,6 +36,7 @@ export function createReadHtmlRelative(
   lifetime: AbortSignal,
   addResource: (address: string) => void,
 ): ReadHtmlRelative {
+  let chunkLimit = MAX_CHUNK_BYTES;
   return async (reference, signal, image, maxBytes, onBytes) => {
     const suffix = reference.search(/[?#]/u);
     const rawPath = suffix === -1 ? reference : reference.slice(0, suffix);
@@ -61,10 +64,24 @@ export function createReadHtmlRelative(
       const result = await readRelated(address, path, combined, absolute, range);
       combined.throwIfAborted();
       if (!result.ok) {
-        if ("path" in result.error.details && typeof result.error.details.path === "string") {
+        const limit =
+          result.error.code === "workspace-file/too-large" &&
+          "limit" in result.error.details &&
+          typeof result.error.details.limit === "number"
+            ? result.error.details.limit
+            : undefined;
+        if (
+          !(range !== undefined && limit !== undefined) &&
+          "path" in result.error.details &&
+          typeof result.error.details.path === "string"
+        ) {
           track(result.error.details.path);
         }
-        throw new Error(result.error.message);
+        const error = new Error(result.error.message) as Error & { limit?: number };
+        if (limit !== undefined) {
+          error.limit = limit;
+        }
+        throw error;
       }
       track(result.value.absolutePath);
       if (image && maxBytes !== undefined) {
@@ -83,6 +100,22 @@ export function createReadHtmlRelative(
     const chunks = [first.data];
     let length = first.data.length;
     let current = first;
+    const readChunk = async (offset: number, desired: number): Promise<DocumentFileBytes> => {
+      let requested = Math.min(desired, chunkLimit);
+      for (;;) {
+        try {
+          return await read({ offset, length: requested });
+        } catch (error: unknown) {
+          const limit = rangeLimitOf(error);
+          if (limit !== undefined && limit >= 1 && limit < requested) {
+            chunkLimit = Math.min(chunkLimit, limit);
+            requested = chunkLimit;
+            continue;
+          }
+          throw error;
+        }
+      }
+    };
     const verify = (next: DocumentFileBytes, offset: number): void => {
       if (
         next.offset !== offset ||
@@ -94,11 +127,16 @@ export function createReadHtmlRelative(
       }
     };
     while (!current.eof) {
-      const count = Math.min(2 * 1024 * 1024, maxBytes - length + 1);
+      const remaining = first.bytes === undefined ? maxBytes - length + 1 : first.bytes - length;
+      const count = Math.min(MAX_CHUNK_BYTES, maxBytes - length + 1, remaining);
       if (count < 1) {
-        throw new Error("HTML image exceeds its byte limit");
+        throw new Error(
+          first.bytes === undefined
+            ? "HTML image exceeds its byte limit"
+            : "HTML image read is incomplete",
+        );
       }
-      const next = await read({ offset: length, length: count });
+      const next = await readChunk(length, count);
       verify(next, length);
       if (next.data.length === 0 || next.data.length > count) {
         throw new Error("HTML image read is incomplete");
@@ -126,4 +164,12 @@ export function createReadHtmlRelative(
     }
     return { ...first, data, eof: true };
   };
+}
+
+function rangeLimitOf(error: unknown): number | undefined {
+  if (!(error instanceof Error) || !("limit" in error)) {
+    return undefined;
+  }
+  const limit = (error as Error & { readonly limit?: unknown }).limit;
+  return typeof limit === "number" ? limit : undefined;
 }

@@ -30,10 +30,37 @@ function relative(reference: string): boolean {
   );
 }
 
+function localImageReference(reference: string): boolean {
+  return relative(reference) || /^(?:\/[^/]|[a-z]:[/\\])/iu.test(reference);
+}
+
+function collectImageElements(root: ParentNode): Element[] {
+  const images: Element[] = [];
+  const visit = (scope: ParentNode): void => {
+    for (const element of scope.querySelectorAll("*")) {
+      if (element.localName === "img" && element.hasAttribute("src")) {
+        images.push(element);
+      }
+      if (element instanceof HTMLTemplateElement) {
+        visit(element.content);
+      }
+    }
+  };
+  visit(root);
+  return images;
+}
+
+function encodedImageUrlLength(mediaType: string, size: number, reference: string): number {
+  const fragment = reference.indexOf("#");
+  const suffix = fragment < 0 ? "" : reference.slice(fragment);
+  return `data:${mediaType};base64,`.length + 4 * Math.ceil(size / 3) + suffix.length;
+}
+
 /**
  * Collect static dependencies without executing or mounting document elements in the parent page.
- * In interactive mode a base element leaves URL resolution to the browser. Basic mode removes base
- * and resolves images beside the source. CSS dependencies and dynamic URLs are unsupported.
+ * Interactive mode never packs local images because its document scripts could read them; a base
+ * element leaves URL resolution to the browser there. Basic mode removes base and resolves images
+ * beside the source. CSS dependencies and dynamic URLs are unsupported.
  * @param data - complete UTF-8 HTML bytes.
  * @param readRelative - original-document-scoped read, never exposed to the iframe.
  * @param signal - stops reads and prevents publication after cancellation.
@@ -54,18 +81,28 @@ export async function packHtml(
   const hasBase = template.content.querySelector("base[href]") !== null;
 
   const seen = new Set<string>();
+  const imageElements = interactive ? [] : [...template.content.querySelectorAll("img[src]")];
+  const imageCounts = new Map<string, number>();
+  if (!interactive) {
+    for (const element of collectImageElements(template.content)) {
+      const reference = element.getAttribute("src") as string;
+      if (localImageReference(reference)) {
+        imageCounts.set(reference, (imageCounts.get(reference) ?? 0) + 1);
+      }
+    }
+  }
   const elements = [
     ...(interactive && !hasBase ? template.content.querySelectorAll("script[src],link[href]") : []),
-    ...(!interactive || !hasBase ? template.content.querySelectorAll("img[src]") : []),
+    ...imageElements,
   ];
   let imageCount = 0;
   let imageBudget = MAX_TOTAL_BYTES;
+  let outputTotal = data.byteLength;
   for (const element of elements) {
     if (element.localName === "img") {
       const reference = element.getAttribute("src") as string;
       const key = `image:${reference}`;
-      const local = relative(reference) || /^(?:\/[^/]|[a-z]:[/\\])/iu.test(reference);
-      if (!local || seen.has(key)) {
+      if (!localImageReference(reference) || seen.has(key)) {
         continue;
       }
       seen.add(key);
@@ -91,7 +128,13 @@ export async function packHtml(
         if (mediaType === undefined) {
           continue;
         }
+        const occurrences = imageCounts.get(reference) ?? 1;
+        const outputCost = encodedImageUrlLength(mediaType, size, reference) * occurrences;
+        if (outputTotal + outputCost > MAX_TOTAL_BYTES) {
+          continue;
+        }
         total += size;
+        outputTotal += outputCost;
         assets.push({ kind: "image", reference, data: asset.data, mediaType });
       } catch {
         signal.throwIfAborted();

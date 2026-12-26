@@ -84,7 +84,10 @@ function HtmlFrame({
     })();
     return () => {
       controller.abort();
-      if (url !== undefined) URL.revokeObjectURL(url);
+      if (url !== undefined) {
+        URL.revokeObjectURL(url);
+        setFrame((current) => (current?.html === url ? undefined : current));
+      }
     };
   }, [
     data,

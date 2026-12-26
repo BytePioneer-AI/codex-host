@@ -67,6 +67,181 @@ describe("HTML local images", () => {
     expect(calls.every((call) => call.length > 0 && call.length <= 2 * 1024 * 1024)).toBe(true);
   });
 
+  it("drops srcset in basic preview so the packed src remains usable", () => {
+    const data = bytes('<img src="./photo.png" srcset="./photo.png 1x, ./other.png 2x">');
+    const html = createBasicHtmlDocument(data, [
+      { kind: "image", reference: "./photo.png", data: png, mediaType: "image/png" },
+    ]);
+    const doc = new DOMParser().parseFromString(html, "text/html");
+    const image = doc.querySelector("img");
+    expect(image?.getAttribute("src")).toBe("data:image/png;base64,iVBORw0KGgoA");
+    expect(image?.hasAttribute("srcset")).toBe(false);
+  });
+
+  it("skips a repeated image when its encoded output would exceed the document budget", async () => {
+    const content = new Uint8Array(4 * 1024 * 1024);
+    content.set(png);
+    const html = Array.from({ length: 200 }, () => '<img src="large.png">').join("");
+    const bundle = await packHtml(
+      bytes(html),
+      async () => ({ data: content, absolutePath: "/project/large.png" }) as never,
+      new AbortController().signal,
+      false,
+    );
+    expect(bundle.assets).toEqual([]);
+  });
+
+  it("counts images inside nested templates against the output budget", async () => {
+    const content = new Uint8Array(4 * 1024 * 1024);
+    content.set(png);
+    const nested = '<template><img src="large.png">'.repeat(6) + "</template>".repeat(6);
+    const bundle = await packHtml(
+      bytes(`<img src="large.png">${nested}`),
+      async () => ({ data: content, absolutePath: "/project/large.png" }) as never,
+      new AbortController().signal,
+      false,
+    );
+    expect(bundle.assets).toEqual([]);
+  });
+
+  it("adapts image range requests to the Host byte-window cap", async () => {
+    const address = sessionFileAddress("session", "/project/page.html");
+    const content = new Uint8Array(1500);
+    content.set(png);
+    const calls: Array<{ length: number; accepted: boolean }> = [];
+    const resources: string[] = [];
+    const read = createReadHtmlRelative(
+      async (_address, _path, _signal, _absolute, range) => {
+        const window = range!;
+        if (window.length > 1024) {
+          calls.push({ length: window.length, accepted: false });
+          return {
+            ok: false,
+            error: {
+              code: "workspace-file/too-large",
+              message: "window exceeds cap",
+              details: { path: "photo.png", limit: 1024 },
+            },
+          } as never;
+        }
+        calls.push({ length: window.length, accepted: true });
+        const data = content.slice(window.offset, window.offset + window.length);
+        return {
+          ok: true,
+          value: {
+            absolutePath: "/project/photo.png",
+            version: "1",
+            bytes: content.length,
+            offset: window.offset,
+            data,
+            eof: window.offset + data.length >= content.length,
+          },
+        };
+      },
+      address,
+      new AbortController().signal,
+      (resource) => resources.push(resource),
+    );
+    const image = await read("photo.png", new AbortController().signal, true, content.length);
+    expect(Buffer.compare(Buffer.from(image.data), Buffer.from(content))).toBe(0);
+    expect(calls.some((call) => !call.accepted)).toBe(true);
+    expect(calls.filter((call) => call.accepted).every((call) => call.length <= 1024)).toBe(true);
+    expect(resources).toEqual([sessionFileAddress("session", "/project/photo.png")]);
+  });
+
+  it("reuses the learned Host range limit across images", async () => {
+    const address = sessionFileAddress("session", "/project/page.html");
+    const content = new Uint8Array(1500);
+    content.set(png);
+    const rejected: number[] = [];
+    const read = createReadHtmlRelative(
+      async (_address, path, _signal, _absolute, range) => {
+        const window = range!;
+        if (window.length > 1024) {
+          rejected.push(window.length);
+          return {
+            ok: false,
+            error: {
+              code: "workspace-file/too-large",
+              message: "window exceeds cap",
+              details: { path, limit: 1024 },
+            },
+          } as never;
+        }
+        const data = content.slice(window.offset, window.offset + window.length);
+        return {
+          ok: true,
+          value: {
+            absolutePath: `/project/${path}`,
+            version: "1",
+            bytes: content.length,
+            offset: window.offset,
+            data,
+            eof: window.offset + data.length >= content.length,
+          },
+        };
+      },
+      address,
+      new AbortController().signal,
+      () => {},
+    );
+    const first = await read("first.png", new AbortController().signal, true, content.length);
+    const second = await read("second.png", new AbortController().signal, true, content.length);
+    expect(first.data.byteLength).toBe(content.length);
+    expect(second.data.byteLength).toBe(content.length);
+    expect(rejected).toHaveLength(1);
+  });
+
+  it("clamps image range requests to the remaining known file bytes", async () => {
+    const address = sessionFileAddress("session", "/project/page.html");
+    const content = new Uint8Array(100);
+    content.set(png);
+    const lengths: number[] = [];
+    const read = createReadHtmlRelative(
+      async (_address, _path, _signal, _absolute, range) => {
+        const window = range!;
+        lengths.push(window.length);
+        const data = content.slice(window.offset, window.offset + window.length);
+        return {
+          ok: true,
+          value: {
+            absolutePath: "/project/photo.png",
+            version: "1",
+            bytes: content.length,
+            offset: window.offset,
+            data,
+            eof: window.offset + data.length >= content.length,
+          },
+        };
+      },
+      address,
+      new AbortController().signal,
+      () => {},
+    );
+    const image = await read("photo.png", new AbortController().signal, true, 4 * 1024 * 1024);
+    expect(image.data.byteLength).toBe(content.length);
+    expect(lengths).toEqual([1, 99, 1]);
+  });
+
+  it("does not read or pack local images for interactive previews", async () => {
+    const requested: string[] = [];
+    const bundle = await packHtml(
+      bytes('<img src="photo.png"><script src="app.js"></script>'),
+      async (reference) => {
+        requested.push(reference);
+        return {
+          data: reference === "app.js" ? bytes("console.log(1)") : png,
+          absolutePath: `/project/${reference}`,
+        } as never;
+      },
+      new AbortController().signal,
+    );
+    expect(requested).toEqual(["app.js"]);
+    expect(bundle.assets).toEqual([
+      expect.objectContaining({ kind: "script", reference: "app.js" }),
+    ]);
+  });
+
   it("reads a complete 4 MiB image in bounded ranges and rejects premature EOF", async () => {
     const address = sessionFileAddress("session", "/project/page.html");
     const content = new Uint8Array(4 * 1024 * 1024);
@@ -177,6 +352,7 @@ describe("HTML local images", () => {
         return { data: png, absolutePath: "/workspace/图片 样例.png" } as never;
       },
       new AbortController().signal,
+      false,
     );
     expect(requested).toEqual(["./图片%20样例.png", "missing.png"]);
     expect(bundle.assets).toEqual([
@@ -192,17 +368,7 @@ describe("HTML local images", () => {
     expect(
       doc.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute("content"),
     ).toContain("img-src data:");
-    const interactive = createHtmlDocument(bundle);
-    const payload = /JSON\.parse\(text\("([^"]+)"\)\)/u.exec(interactive)?.[1];
-    expect(payload).toBeDefined();
-    const decoded = JSON.parse(
-      new TextDecoder().decode(Uint8Array.from(atob(payload!), (char) => char.charCodeAt(0))),
-    );
-    expect(decoded.assets[0]).toMatchObject({
-      kind: "image",
-      mediaType: "image/png",
-      text: "iVBORw0KGgoA",
-    });
+    expect(() => createHtmlDocument(bundle)).toThrow("interactive");
   });
 
   it("keeps basic mode independent of scripts and bounds unsuccessful image reads", async () => {
@@ -223,20 +389,19 @@ describe("HTML local images", () => {
     expect(bundle.assets).toEqual([]);
   });
 
-  it("leaves interactive images unchanged when a base href controls their URLs", async () => {
+  it("resolves basic images beside the source even when the document has a base href", async () => {
     const calls: string[] = [];
     const bundle = await packHtml(
-      bytes(
-        '<base href="https://example.com/assets/"><script src="app.js"></script><img src="photo.png"><img src="/photo.png">',
-      ),
+      bytes('<base href="https://example.com/assets/"><img src="photo.png"><img src="/photo.png">'),
       async (reference) => {
         calls.push(reference);
-        return { data: png, absolutePath: "/project/photo.png" } as never;
+        return { data: png, absolutePath: `/project/${reference}` } as never;
       },
       new AbortController().signal,
+      false,
     );
-    expect(calls).toEqual([]);
-    expect(bundle.assets).toEqual([]);
+    expect(calls).toEqual(["photo.png", "/photo.png"]);
+    expect(bundle.assets.map((asset) => asset.reference)).toEqual(["photo.png", "/photo.png"]);
   });
 
   it("packs well-formed SVG as an image and rejects malformed XML and doctypes", async () => {
@@ -258,6 +423,7 @@ describe("HTML local images", () => {
           absolutePath: `/project/${name}`,
         }) as never,
       new AbortController().signal,
+      false,
     );
     expect(bundle.assets).toEqual([
       expect.objectContaining({ reference: "ok.svg", mediaType: "image/svg+xml" }),
@@ -276,6 +442,7 @@ describe("HTML local images", () => {
           absolutePath: "/project/icons.svg",
         }) as never,
       new AbortController().signal,
+      false,
     );
     const doc = new DOMParser().parseFromString(
       createBasicHtmlDocument(bundle.data, bundle.assets),
@@ -296,6 +463,7 @@ describe("HTML local images", () => {
           throw new Error("cancelled");
         },
         controller.signal,
+        false,
       ),
     ).rejects.toThrow();
   });
@@ -315,6 +483,7 @@ describe("HTML local images", () => {
           absolutePath: reference,
         }) as never,
       new AbortController().signal,
+      false,
     );
     expect(bundle.assets.map((asset) => asset.reference)).toEqual(["ok.png"]);
   });

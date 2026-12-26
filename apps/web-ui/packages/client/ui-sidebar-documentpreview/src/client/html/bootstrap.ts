@@ -1,5 +1,5 @@
 /** A fixed bootstrap runs inside the opaque iframe; no Host callbacks enter its document. */
-import { decodeText, encodeBytes, encodeText } from "./bytes.ts";
+import { decodeText, encodeText } from "./bytes.ts";
 
 /** One statically declared local script or stylesheet, already read under the source file's authority. */
 export interface HtmlAsset {
@@ -23,15 +23,21 @@ export interface HtmlBundle {
  * @returns bootstrap HTML; invalid UTF-8 throws before navigation.
  */
 export function createHtmlDocument(bundle: HtmlBundle): string {
+  const assets: Array<{ kind: "script" | "stylesheet"; reference: string; text: string }> = [];
+  for (const asset of bundle.assets) {
+    if (asset.kind === "image") {
+      throw new Error("HTML images are not allowed in interactive preview");
+    }
+    assets.push({
+      kind: asset.kind,
+      reference: asset.reference,
+      text: decodeText(asset.data),
+    });
+  }
   const payload = encodeText(
     JSON.stringify({
       html: decodeText(bundle.data),
-      assets: bundle.assets.map((asset) => ({
-        kind: asset.kind,
-        reference: asset.reference,
-        text: asset.kind === "image" ? encodeBytes(asset.data) : decodeText(asset.data),
-        mediaType: asset.mediaType,
-      })),
+      assets,
     }),
   );
   return `<!doctype html><meta charset="utf-8"><script>(()=>{
@@ -42,15 +48,6 @@ let html=bundle.html;
 if(bundle.assets.length){
   const parsed=new DOMParser().parseFromString(html,'text/html');
   for(const asset of bundle.assets){
-    if(asset.kind==='image'){
-      for(const element of parsed.querySelectorAll('img[src]')){
-        if(element.getAttribute('src')===asset.reference){
-          const fragment=asset.reference.indexOf('#');
-          element.setAttribute('src','data:'+asset.mediaType+';base64,'+asset.text+(fragment<0?'':asset.reference.slice(fragment)));
-        }
-      }
-      continue;
-    }
     const script=asset.kind==='script';
     const url=URL.createObjectURL(new Blob([asset.text],{type:script?'application/javascript':'text/css'}));
     const attribute=script?'src':'href';

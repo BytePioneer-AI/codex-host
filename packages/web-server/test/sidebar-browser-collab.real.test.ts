@@ -2374,7 +2374,16 @@ describe("SidebarBrowser collaborative engine real Chrome regressions", () => {
       assert.ok(desktopFrame);
       assertFullBleedPng(desktopFrame.image, "636x800 after goto");
 
-      // Resize viewer to 390x844 (30% scale): both snapshot and screencast frames stay full-bleed.
+      // Full-mode casts clamp at a 1x logical floor (1280x800), so resize through 960x800 (1.5x ->
+      // 1920x1200) before 390x844 (back to 1x) to trigger real cast restarts and verify full-bleed.
+      const countBeforeWide = receivedFrames.length;
+      ws.send(JSON.stringify({ type: "viewport", width: 960, height: 800 }));
+      await waitForCondition(() => receivedFrames.length > countBeforeWide);
+      await new Promise((r) => setTimeout(r, 250));
+      const wideFrame = receivedFrames.findLast((f) => f.header.format === "png");
+      assert.ok(wideFrame);
+      assertFullBleedPng(wideFrame.image, "960x800 resize");
+
       const countBeforeMobile = receivedFrames.length;
       ws.send(JSON.stringify({ type: "viewport", width: 390, height: 844 }));
       await waitForCondition(() => receivedFrames.length > countBeforeMobile);

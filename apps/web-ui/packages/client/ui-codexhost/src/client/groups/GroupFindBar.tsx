@@ -184,6 +184,8 @@ export function GroupFindBar({
   }, []);
 
   const foldedQuery = useMemo(() => foldGroupFindQuery(query), [query]);
+  const foldedQueryRef = useRef(foldedQuery);
+  foldedQueryRef.current = foldedQuery;
 
   const hits = useMemo<readonly GroupFindHit[]>(() => {
     if (!open || foldedQuery.length === 0) return [];
@@ -411,6 +413,10 @@ export function GroupFindBar({
       ) {
         const prefill = extractGroupSelectionPrefill(selection.toString());
         if (prefill !== null) {
+          if (foldGroupFindQuery(prefill) !== foldedQueryRef.current) {
+            activeHitIdentityRef.current = null;
+            setActiveIndex(-1);
+          }
           setQuery(prefill);
         }
       }

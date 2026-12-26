@@ -141,6 +141,23 @@ export function stepGroupFindIndex(current: number, total: number, delta: 1 | -1
   return (current + delta + total) % total;
 }
 
+/**
+ * Convert raw Markdown from an agent message into an approximation of its rendered visible text
+ * so `hello **world**` matches `hello world` and link URLs do not create phantom hits.
+ */
+function extractVisibleMarkdownText(raw: string): string {
+  return raw
+    .replace(/^```[^\n]*$/gmu, " ")
+    .replace(/!\[([^\]]*)\]\([^)]+\)/gu, "$1")
+    .replace(/\[([^\]]+)\]\([^)]+\)/gu, "$1")
+    .replace(/`([^`]+)`/gu, "$1")
+    .replace(/\*\*(.+?)\*\*/gsu, "$1")
+    .replace(/__(.+?)__/gsu, "$1")
+    .replace(/~~(.+?)~~/gsu, "$1")
+    .replace(/(^|[^\w*])\*([^*\n]+)\*(?=[^\w*]|$)/gmu, "$1$2")
+    .replace(/^\s{0,3}(?:#{1,6}\s+|>\s*|[-*+]\s+)/gmu, " ");
+}
+
 /** Collect all loaded message hits matching `foldedQuery` and optional `senderIds` filter. */
 export function collectGroupMessageMatches(
   messages: readonly GroupMessage[],
@@ -155,7 +172,9 @@ export function collectGroupMessageMatches(
   for (const msg of messages) {
     if (msg.senderType === "system") continue;
     if (hasSenderFilter && !matchesSenderFilter(msg, senderIds)) continue;
-    const haystack = msg.content.replace(/\s+/gu, " ").toLowerCase();
+    const rawText =
+      msg.senderType === "agent" ? extractVisibleMarkdownText(msg.content) : msg.content;
+    const haystack = rawText.replace(/\s+/gu, " ").toLowerCase();
     if (haystack.length < needleLen) continue;
     let occurrence = 0;
     let pos = 0;

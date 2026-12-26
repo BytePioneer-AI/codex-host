@@ -13,7 +13,8 @@ import type {
 } from "@codexhost/shared-contracts/sidebar-browser";
 
 export const COLLAB_LEASE_MS = 30 * 60_000;
-export const DEFAULT_THINKING_HOLD_MS = 12_000;
+export const DEFAULT_THINKING_HOLD_MS = 120_000;
+const CLIENT_THINKING_HOLD_MS = 12_000;
 const THINKING_TRANSITION_DEBOUNCE_MS = 180;
 const THINKING_ACTION_TEXT = "正在思考下一步…";
 
@@ -76,6 +77,8 @@ interface ActiveAgentRun {
 }
 
 interface ThinkingHoldState {
+  expiresAt: number;
+  getFallbackUrl: () => string | undefined;
   readonly threadId: string;
   readonly agentLabel: string;
   actionText: string;
@@ -123,12 +126,10 @@ export class SidebarBrowserTabControlState {
   }> = [];
   private thinkingTransitionTimer: ReturnType<typeof setTimeout> | undefined;
   private thinkingHoldTimer: ReturnType<typeof setTimeout> | undefined;
-  private readonly thinkingHoldMs: number;
 
   constructor(private readonly init: TabControlStateInit) {
     const now = init.now();
     this.updatedAtValue = now;
-    this.thinkingHoldMs = Math.max(0, init.thinkingHoldMs ?? DEFAULT_THINKING_HOLD_MS);
     this.collabTabFlag = init.collabTab === true;
     this.createdByAgentFlag = init.createdByAgent === true;
     this.boundThreadIdValue = init.boundThreadId;
@@ -444,13 +445,16 @@ export class SidebarBrowserTabControlState {
         if (this.controlModeValue === "agent_driving") {
           this.touchLease();
           this.clearThinkingTimers();
-          if (this.thinkingHoldMs <= 0) {
+          const thinkingHoldMs = this.holdDuration(run.threadId);
+          if (thinkingHoldMs <= 0) {
             this.thinkingHold = undefined;
             this.controlModeValue = "idle";
             this.broadcast(getFallbackUrl());
             return;
           }
           const hold: ThinkingHoldState = {
+            expiresAt: this.init.now() + thinkingHoldMs,
+            getFallbackUrl,
             threadId: run.threadId,
             agentLabel: run.agentLabel,
             actionText: run.actionText,
@@ -461,11 +465,11 @@ export class SidebarBrowserTabControlState {
           };
           this.thinkingHold = hold;
           const transitionMs =
-            this.thinkingHoldMs >= THINKING_TRANSITION_DEBOUNCE_MS * 3
+            thinkingHoldMs >= THINKING_TRANSITION_DEBOUNCE_MS * 3
               ? THINKING_TRANSITION_DEBOUNCE_MS
               : Math.min(
                   THINKING_TRANSITION_DEBOUNCE_MS,
-                  Math.max(10, Math.floor(this.thinkingHoldMs / 4)),
+                  Math.max(10, Math.floor(thinkingHoldMs / 4)),
                 );
           this.thinkingTransitionTimer = setTimeout(() => {
             this.thinkingTransitionTimer = undefined;
@@ -482,41 +486,58 @@ export class SidebarBrowserTabControlState {
             this.broadcast(getFallbackUrl());
           }, transitionMs);
           this.thinkingTransitionTimer.unref();
-          this.thinkingHoldTimer = setTimeout(() => {
-            this.thinkingHoldTimer = undefined;
-            if (
-              this.controlModeValue !== "agent_driving" ||
-              this.activeRun !== undefined ||
-              this.thinkingHold !== hold
-            ) {
+          // Streaming deltas only move the deadline. Re-arm once the old deadline arrives.
+          const checkExpiry = () => {
+            if (this.thinkingHold !== hold) return;
+            const remaining = hold.expiresAt - this.init.now();
+            if (remaining > 0) {
+              this.thinkingHoldTimer = setTimeout(checkExpiry, remaining).unref();
               return;
             }
-            this.clearThinkingTimers();
-            this.thinkingHold = undefined;
-            this.controlModeValue = "idle";
-            this.touchLease();
-            this.broadcast(getFallbackUrl());
-          }, this.thinkingHoldMs);
-          this.thinkingHoldTimer.unref();
+            this.settleThinkingHold(hold.threadId, hold.getFallbackUrl());
+          };
+          this.thinkingHoldTimer = setTimeout(checkExpiry, thinkingHoldMs).unref();
         }
       },
     };
   }
 
-  /** Immediately end the inter-command thinking hold when the bound thread turn settles. */
-  settleThinkingHold(threadId: string, fallbackUrl: string | undefined): boolean {
+  private holdDuration(threadId: string): number {
+    return (
+      this.init.thinkingHoldMs ??
+      (threadId.startsWith("client:") ? CLIENT_THINKING_HOLD_MS : DEFAULT_THINKING_HOLD_MS)
+    );
+  }
+
+  refreshThinkingHold(threadId: string, getFallbackUrl: () => string | undefined): void {
+    const hold = this.thinkingHold;
     if (
       this.activeRun !== undefined ||
       this.controlModeValue !== "agent_driving" ||
-      this.thinkingHold === undefined
+      hold === undefined ||
+      hold.threadId !== threadId ||
+      this.boundThreadIdValue !== threadId
     ) {
-      return false;
+      return;
     }
-    if (this.thinkingHold.threadId !== threadId && this.boundThreadIdValue !== threadId) {
-      return false;
+    const now = this.init.now();
+    hold.expiresAt = now + this.holdDuration(threadId);
+    hold.getFallbackUrl = getFallbackUrl;
+    this.touchLease(now);
+  }
+
+  /** A turn can settle before the last command's finally block runs. */
+  settleThinkingHold(threadId: string, fallbackUrl: string | undefined): boolean {
+    if (this.controlModeValue !== "agent_driving") return false;
+    if (this.activeRun !== undefined) {
+      if (this.activeRun.threadId !== threadId) return false;
+      this.abortAll(new Error("Browser command's turn ended"));
+      this.init.onReleaseHeldInput?.();
+    } else {
+      if (this.thinkingHold?.threadId !== threadId) return false;
+      this.clearThinkingTimers();
+      this.thinkingHold = undefined;
     }
-    this.clearThinkingTimers();
-    this.thinkingHold = undefined;
     this.controlModeValue = "idle";
     this.touchLease();
     this.broadcast(fallbackUrl);

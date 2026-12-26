@@ -12,7 +12,6 @@ import {
   SIDEBAR_BROWSER_BRIDGE_DESCRIPTOR_FILE,
   SIDEBAR_BROWSER_BRIDGE_ROUTE,
   SIDEBAR_BROWSER_BRIDGE_VERSION,
-  TURN_NOTIFICATION_METHOD,
   sidebarBrowserBridgeRequestSchema,
   type SidebarBrowserBridgeDescriptor,
   type SidebarBrowserBridgeResponse,
@@ -323,17 +322,19 @@ export function subscribeSidebarBrowserTurnSettlement(
       browser.notifyThreadTurnSettled(event.threadId);
       return;
     }
+    if (event.type === "item-delta") {
+      browser.notifyThreadActivity(event.threadId);
+      return;
+    }
     if (event.type !== "changed") return;
     if (event.method === "turn/started") {
       browser.notifyThreadTurnStarted(event.threadId);
       return;
     }
-    if (
-      THREAD_SETTLED_METHODS.has(event.method) ||
-      (event.method === TURN_NOTIFICATION_METHOD && event.completedTurn !== undefined) ||
-      event.completedTurn !== undefined
-    ) {
+    if (THREAD_SETTLED_METHODS.has(event.method) || event.completedTurn !== undefined) {
       browser.notifyThreadTurnSettled(event.threadId);
+    } else {
+      browser.notifyThreadActivity(event.threadId);
     }
   });
 }

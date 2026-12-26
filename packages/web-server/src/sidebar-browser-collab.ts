@@ -586,8 +586,26 @@ export class SidebarBrowserCollabController {
       });
     };
 
+    return this.runCapture(
+      req,
+      tab,
+      pageInstanceId,
+      "Inspecting page",
+      captureSnapshot,
+      externalSignal,
+    );
+  }
+
+  private async runCapture(
+    req: SidebarBrowserBridgeRequest,
+    tab: SidebarBrowserTab,
+    pageInstanceId: string,
+    actionText: string,
+    capture: (signal?: AbortSignal) => Promise<SidebarBrowserBridgeResponse>,
+    externalSignal?: AbortSignal,
+  ): Promise<SidebarBrowserBridgeResponse> {
     if (tab.controlMode === "user_control" || tab.pendingDialog !== undefined) {
-      return await captureSnapshot(externalSignal);
+      return capture(externalSignal);
     }
 
     const session = await tab.beginAgentRun({
@@ -596,9 +614,9 @@ export class SidebarBrowserCollabController {
       ...(externalSignal === undefined ? {} : { externalSignal }),
     });
     try {
-      session.reportAction("snapshot", "Inspecting page");
+      session.reportAction("snapshot", actionText);
       this.assertSessionActive(tab, session, pageInstanceId);
-      const response = await captureSnapshot(session.signal);
+      const response = await capture(session.signal);
       this.assertSessionActive(tab, session, pageInstanceId);
       return response;
     } catch (error) {
@@ -969,6 +987,7 @@ export class SidebarBrowserCollabController {
     }
     const { tab } = this.resolveBoundTab(req.callerThreadId, parsed.data.tabKey);
     tab.touchLease();
+    tab.refreshThinkingHold(req.callerThreadId);
     const result = tab.diagnostics?.queryConsole(parsed.data) ?? {
       items: [],
       total: 0,
@@ -997,6 +1016,7 @@ export class SidebarBrowserCollabController {
     }
     const { tab } = this.resolveBoundTab(req.callerThreadId, parsed.data.tabKey);
     tab.touchLease();
+    tab.refreshThinkingHold(req.callerThreadId);
     const result = tab.diagnostics?.queryNetwork(parsed.data) ?? {
       items: [],
       total: 0,
@@ -1026,68 +1046,80 @@ export class SidebarBrowserCollabController {
     }
     const params = parsed.data;
     const { tab, pageInstanceId } = this.resolveBoundTab(req.callerThreadId, params.tabKey);
-    tab.touchLease();
+    const captureScreenshot = async (
+      signal?: AbortSignal,
+    ): Promise<SidebarBrowserBridgeResponse> => {
+      tab.touchLease();
 
-    const makeDialogBlockedResponse = (pendingDialog: SidebarBrowserPendingDialog) => {
-      const viewport = tab.currentViewport();
-      return okResponse({
-        tabKey: tab.key,
-        pageInstanceId,
-        blockedByDialog: true,
-        pendingDialog: pendingDialog as unknown as JsonValue,
-        message: `Page is paused by a native ${pendingDialog.type} dialog; handle it with 'codexhost browser dialog accept|dismiss' before capturing a screenshot.`,
-        viewport: { width: viewport.width, height: viewport.height },
-        device: tab.devicePreset,
-      });
-    };
-
-    const existingDialog = tab.pendingDialog;
-    if (existingDialog !== undefined) {
-      return makeDialogBlockedResponse(existingDialog);
-    }
-
-    // Ensure at least two animation frames and capture on the tab's own CDP session.
-    const shotOutcome = await raceActionWithDialog(
-      tab,
-      async (actionSignal) => {
-        const png = await tab.captureScreenshot({
-          fullPage: params.fullPage === true,
-          signal: actionSignal,
+      const makeDialogBlockedResponse = (pendingDialog: SidebarBrowserPendingDialog) => {
+        const viewport = tab.currentViewport();
+        return okResponse({
+          tabKey: tab.key,
+          pageInstanceId,
+          blockedByDialog: true,
+          pendingDialog: pendingDialog as unknown as JsonValue,
+          message: `Page is paused by a native ${pendingDialog.type} dialog; handle it with 'codexhost browser dialog accept|dismiss' before capturing a screenshot.`,
+          viewport: { width: viewport.width, height: viewport.height },
+          device: tab.devicePreset,
         });
-        if (actionSignal.aborted) {
-          throw actionSignal.reason instanceof Error
-            ? actionSignal.reason
-            : new Error("Action superseded by native dialog");
-        }
-        return png;
-      },
+      };
+
+      const existingDialog = tab.pendingDialog;
+      if (existingDialog !== undefined) {
+        return makeDialogBlockedResponse(existingDialog);
+      }
+
+      // Ensure at least two animation frames and capture on the tab's own CDP session.
+      const shotOutcome = await raceActionWithDialog(
+        tab,
+        async (actionSignal) => {
+          const png = await tab.captureScreenshot({
+            fullPage: params.fullPage === true,
+            signal: actionSignal,
+          });
+          if (actionSignal.aborted) {
+            throw actionSignal.reason instanceof Error
+              ? actionSignal.reason
+              : new Error("Action superseded by native dialog");
+          }
+          return png;
+        },
+        signal,
+      );
+      if (shotOutcome.kind === "dialog") {
+        return makeDialogBlockedResponse(shotOutcome.dialog);
+      }
+      const isRemote = req.originHostId?.startsWith(REMOTE_PEER_HOST_ID_PREFIX) === true;
+      const persisted = await persistTabScreenshot({
+        tab,
+        png: shotOutcome.value,
+        isRemote,
+        out: params.out,
+        includeInlineFile: true,
+      });
+
+      return {
+        ok: true,
+        value: {
+          tabKey: tab.key,
+          pageInstanceId,
+          file: persisted.file,
+          width: persisted.width,
+          height: persisted.height,
+          viewport: persisted.viewport,
+          device: persisted.device,
+        },
+        ...(persisted.inlineFile === undefined ? {} : { inlineFile: persisted.inlineFile }),
+      };
+    };
+    return this.runCapture(
+      req,
+      tab,
+      pageInstanceId,
+      "Capturing screenshot",
+      captureScreenshot,
       externalSignal,
     );
-    if (shotOutcome.kind === "dialog") {
-      return makeDialogBlockedResponse(shotOutcome.dialog);
-    }
-    const isRemote = req.originHostId?.startsWith(REMOTE_PEER_HOST_ID_PREFIX) === true;
-    const persisted = await persistTabScreenshot({
-      tab,
-      png: shotOutcome.value,
-      isRemote,
-      out: params.out,
-      includeInlineFile: true,
-    });
-
-    return {
-      ok: true,
-      value: {
-        tabKey: tab.key,
-        pageInstanceId,
-        file: persisted.file,
-        width: persisted.width,
-        height: persisted.height,
-        viewport: persisted.viewport,
-        device: persisted.device,
-      },
-      ...(persisted.inlineFile === undefined ? {} : { inlineFile: persisted.inlineFile }),
-    };
   }
 
   private async handleRunCode(
@@ -1314,6 +1346,7 @@ export class SidebarBrowserCollabController {
       req.callerThreadId,
       parsed.data.tabKey,
     );
+    tab.refreshThinkingHold(req.callerThreadId);
     const viewport = tab.currentViewport();
     return okResponse({
       tabKey: tab.key,

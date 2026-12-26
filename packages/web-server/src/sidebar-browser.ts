@@ -173,6 +173,10 @@ export class SidebarBrowser {
     return action === "takeover" ? tab.takeover("manual_button") : tab.handback();
   }
 
+  notifyThreadActivity(threadId: string): void {
+    for (const tab of this.tabs.values()) tab.refreshThinkingHold(threadId);
+  }
+
   /** Settle any inter-command thinking hold on tabs bound to a finished/stopped thread turn. */
   notifyThreadTurnSettled(threadId: string): number {
     let settled = 0;

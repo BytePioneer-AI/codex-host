@@ -241,7 +241,7 @@ describe("SidebarBrowser Wave 4A backend improvements", () => {
     }
   });
 
-  it("holds gentle thinking state between commands, expires to idle, settles on turn completion, and yields immediately to takeover", async () => {
+  it("holds gentle thinking state between commands, expires to idle, settles on turn completion, and yields immediately to takeover", async (t) => {
     const broadcasts: SidebarBrowserControlState[] = [];
     const control = new SidebarBrowserTabControlState({
       tabKey: "collab:think",
@@ -317,6 +317,7 @@ describe("SidebarBrowser Wave 4A backend improvements", () => {
 
     // 4. Turn settlement via SidebarBrowser.notifyThreadTurnSettled & realtime subscription immediately returns to idle.
     const dir = await mkdtemp(join(tmpdir(), "codexhost-sb-settle-"));
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
     const browser = new SidebarBrowser({
       profileDirectory: join(dir, "profile"),
       artifactsDirectory: join(dir, "artifacts"),
@@ -358,6 +359,17 @@ describe("SidebarBrowser Wave 4A backend improvements", () => {
       });
       assert.equal(tab.controlMode, "agent_driving");
 
+      const delta = { type: "item-delta", threadId: "thread-settle" };
+      t.mock.timers.tick(8_000);
+      const revision = tab.currentControlState().revision;
+      realtimeListener?.(delta);
+      t.mock.timers.tick(8_000);
+      assert.equal(tab.controlMode, "agent_driving");
+      realtimeListener?.({ ...delta, type: "changed", method: "item/started" });
+      t.mock.timers.tick(8_000);
+      assert.equal(tab.controlMode, "agent_driving");
+      assert.equal(tab.currentControlState().revision, revision);
+
       // Matching thread turn completion immediately settles thinking hold to idle.
       realtimeListener?.({
         type: "changed",
@@ -366,9 +378,79 @@ describe("SidebarBrowser Wave 4A backend improvements", () => {
         method: "turn/completed",
       });
       assert.equal(tab.controlMode, "idle");
+      realtimeListener?.(delta);
+      assert.equal(tab.controlMode, "idle");
+
+      const startHold = async () => {
+        const run = await tab.beginAgentRun({ threadId: delta.threadId, agentLabel: "Agent" });
+        run.finish();
+      };
+      await startHold();
+      t.mock.timers.tick(8_000);
+      realtimeListener?.({ ...delta, threadId: "thread-other" });
+      t.mock.timers.tick(4_000);
+      assert.equal(tab.controlMode, "idle");
+      const inFlight = await tab.beginAgentRun({ threadId: delta.threadId, agentLabel: "Agent" });
+      realtimeListener?.({ ...delta, type: "changed", method: "thread/closed" });
+      assert.equal(tab.controlMode, "idle");
+      inFlight.finish();
+      assert.equal(tab.controlMode, "idle");
+
+      await startHold();
+      tab.takeover("pointer_input");
+      realtimeListener?.(delta);
+      realtimeListener?.({ ...delta, type: "changed", method: "turn/completed" });
+      t.mock.timers.tick(12_000);
+      assert.equal(tab.controlMode, "user_control");
     } finally {
       stopSub();
       await browser.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("holds thread screenshots across observations but keeps standalone client holds short", async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), "codexhost-sb-shot-"));
+    const { tab } = createFakeTab();
+    const controller = new SidebarBrowserCollabController({
+      browser: { getTab: () => tab } as unknown as SidebarBrowser,
+    });
+    const callerThreadId = "thread-shot";
+    const params = { tabKey: tab.key, out: join(dir, "shot.png") };
+    const screenshot = () => controller.execute({ callerThreadId, command: "screenshot", params });
+    try {
+      await tab.ensurePage();
+      tab.bindCollab({ threadId: callerThreadId });
+      t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+      assert.equal((await screenshot()).ok, true);
+      const state = tab.currentControlState();
+      assert.equal(state.mode, "agent_driving");
+      assert.equal(state.actionKind, "snapshot");
+      t.mock.timers.tick(80_000);
+      for (const command of ["console", "network", "status"] as const) {
+        const result = await controller.execute({
+          callerThreadId,
+          command,
+          params: { tabKey: tab.key },
+        });
+        assert.equal(result.ok, true);
+        t.mock.timers.tick(80_000);
+        assert.equal(tab.controlMode, "agent_driving", command);
+      }
+      t.mock.timers.tick(40_000);
+      assert.equal(tab.controlMode, "idle");
+      tab.takeover("manual_button");
+      assert.equal((await screenshot()).ok, true);
+      assert.equal(tab.controlMode, "user_control");
+      tab.handback();
+      const run = await tab.beginAgentRun({ threadId: "client:cli", agentLabel: "CLI" });
+      run.finish();
+      t.mock.timers.tick(11_999);
+      assert.equal(tab.controlMode, "agent_driving");
+      t.mock.timers.tick(1);
+      assert.equal(tab.controlMode, "idle");
+    } finally {
+      await tab.close();
       await rm(dir, { recursive: true, force: true });
     }
   });

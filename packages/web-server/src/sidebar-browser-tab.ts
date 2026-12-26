@@ -166,6 +166,7 @@ export class SidebarBrowserTab {
     canGoForward: false,
     error: undefined,
   };
+  private readonly getFallbackUrl = () => this.state.url;
   private sentState = "";
   /** `document.title` changes raise no CDP event; titles are re-read while someone is watching. */
   private titlePoll: ReturnType<typeof setInterval> | undefined;
@@ -567,7 +568,7 @@ export class SidebarBrowserTab {
     agentLabel: string;
     externalSignal?: AbortSignal;
   }): Promise<AgentRunSession> {
-    return this.control.beginAgentRun(params, () => this.state.url);
+    return this.control.beginAgentRun(params, this.getFallbackUrl);
   }
 
   takeover(reason: SidebarBrowserTakeoverReason): SidebarBrowserControlState {
@@ -577,6 +578,10 @@ export class SidebarBrowserTab {
 
   handback(): SidebarBrowserControlState {
     return this.control.handback(this.state.url);
+  }
+
+  refreshThinkingHold(threadId: string): void {
+    this.control.refreshThinkingHold(threadId, this.getFallbackUrl);
   }
 
   settleThinkingHold(threadId: string): boolean {

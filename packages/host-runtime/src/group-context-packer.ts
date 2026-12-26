@@ -33,6 +33,7 @@ export interface PackGroupContextOptions {
   readonly forceRules?: boolean | undefined;
   readonly activities?: readonly GroupMemberActivity[] | undefined;
   readonly supersededBySelfSeq?: number | undefined;
+  readonly sidebarBrowserPrompt?: string | undefined;
 }
 
 const bytes = (text: string) => Buffer.byteLength(text, "utf8");
@@ -114,6 +115,7 @@ function rulesBlock(
     lastRosterVersion?: number | undefined;
   },
   includeResetHint = true,
+  sidebarBrowserPrompt?: string | undefined,
 ): string {
   const leaderRule = leaderRuleSentence(room, self, includeResetHint);
   if (self.hostId !== undefined) {
@@ -126,6 +128,7 @@ function rulesBlock(
       `Keep group replies concise: put long reports or large diffs in files on your host and post only a short summary.\n`
     );
   }
+  const browserHint = sidebarBrowserPrompt?.trim() ? `${sidebarBrowserPrompt.trim()}\n` : "";
   return (
     `Public group chat: reply directly to the group. Write plain @Name (no backticks) ONLY when they must act next; drop @ when quoting, thanking, or reporting. ` +
     `Eligible teammates you @mention in one message can run in parallel (subject to busy queueing, blocked state, and the relay budget). For ordered steps, only @mention who acts now. Use @!Name for urgent same-turn corrections. ` +
@@ -135,7 +138,8 @@ function rulesBlock(
     `Keep group replies concise: put long reports or large diffs in workspace files or shared room memory and post only a short summary with paths. ` +
     `Shared room memory: run "$CODEXHOST_CLI_PATH" group memory read|update ${room.roomId} to sync durable decisions, goals, or handoff state across all harnesses (keep concise). ` +
     `${formatGroupUiCardsRule()} ` +
-    `For recurring checks or background monitoring, use a non-blocking/daemon schedule and finish this turn so new group messages stay unblocked; background wake replies automatically post back to this group (output only ${GROUP_NO_REPLY_MARKER} to stay silent, or use "$CODEXHOST_CLI_PATH" group post ${room.roomId} --message "..." for mid-turn updates or targeting a specific room).\n`
+    `For recurring checks or background monitoring, use a non-blocking/daemon schedule and finish this turn so new group messages stay unblocked; background wake replies automatically post back to this group (output only ${GROUP_NO_REPLY_MARKER} to stay silent, or use "$CODEXHOST_CLI_PATH" group post ${room.roomId} --message "..." for mid-turn updates or targeting a specific room).\n` +
+    browserHint
   );
 }
 
@@ -203,10 +207,11 @@ function header(
   includeRoster: boolean,
   activities?: readonly GroupMemberActivity[],
   includeResetHint = true,
+  sidebarBrowserPrompt?: string | undefined,
 ): string {
   let result = `<codexhost_group${attribute("room", room.title)}${attribute("you", self.displayName)}>\n`;
   if (includeRules) {
-    result += rulesBlock(room, self, includeResetHint);
+    result += rulesBlock(room, self, includeResetHint, sidebarBrowserPrompt);
   }
   result += activityBlock(room, self.memberId, activities);
   if (!includeRoster) return result;
@@ -875,18 +880,40 @@ export function packGroupContextWithImages(
       omissionOverhead +
       MIN_MESSAGES_BUDGET_BYTES <=
     GROUP_CONTEXT_MAX_BYTES;
-  // Candidate order keeps the optional leader reset hint and <activity> when they fit, but when
-  // budget is tight the privacy note for private messages outranks the reset hint.
+  // Candidate order keeps optional hints and <activity> when they fit, but when budget is tight
+  // the privacy note for private messages outranks optional hints.
   const basePrefixCandidates: string[] = [];
-  for (const includeResetHint of [true, false]) {
-    if (options?.activities?.length) {
+  const browserPromptChoices =
+    isFirstWake && !isRemoteMember && options?.sidebarBrowserPrompt
+      ? [options.sidebarBrowserPrompt, undefined]
+      : [undefined];
+  for (const browserPrompt of browserPromptChoices) {
+    for (const includeResetHint of [true, false]) {
+      if (options?.activities?.length) {
+        basePrefixCandidates.push(
+          header(
+            room,
+            member,
+            includeRules,
+            rosterChanged,
+            options.activities,
+            includeResetHint,
+            browserPrompt,
+          ),
+        );
+      }
       basePrefixCandidates.push(
-        header(room, member, includeRules, rosterChanged, options.activities, includeResetHint),
+        header(
+          room,
+          member,
+          includeRules,
+          rosterChanged,
+          undefined,
+          includeResetHint,
+          browserPrompt,
+        ),
       );
     }
-    basePrefixCandidates.push(
-      header(room, member, includeRules, rosterChanged, undefined, includeResetHint),
-    );
   }
   const requiredNoteCandidates: string[] = [];
   if (rawSupersededNote) {

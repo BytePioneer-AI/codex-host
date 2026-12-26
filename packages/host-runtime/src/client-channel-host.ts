@@ -84,6 +84,11 @@ import { officialCodexModelSelection } from "./official-codex-model-ref.js";
 import { nativeThreadSkillInput } from "./codex-runtime/native-thread-controls.js";
 import { isGroupMethod } from "./group-room-requests.js";
 import { isScheduleMethod } from "./schedule-requests.js";
+import {
+  formatSidebarBrowserPrompt,
+  mergeDeveloperInstructionsWithSidebarBrowserPrompt,
+  shouldInjectSidebarBrowserPrompt,
+} from "./sidebar-browser-prompt.js";
 import { isUiCardsMethod } from "./ui-cards-requests.js";
 import { appendUiCardsDeveloperInstructions } from "./ui-cards-prompt.js";
 
@@ -175,6 +180,20 @@ export async function prepareClientNativeThreadStart(
       nativeParams.developerInstructions,
       { environment },
     );
+  }
+  if (
+    shouldInjectSidebarBrowserPrompt({
+      origin: "client",
+      isEphemeral: params.ephemeral === true,
+    })
+  ) {
+    const mergedInstructions = mergeDeveloperInstructionsWithSidebarBrowserPrompt(
+      nativeParams.developerInstructions,
+      formatSidebarBrowserPrompt({ environment }),
+    );
+    if (mergedInstructions !== undefined) {
+      nativeParams.developerInstructions = mergedInstructions;
+    }
   }
   return { params: nativeParams };
 }

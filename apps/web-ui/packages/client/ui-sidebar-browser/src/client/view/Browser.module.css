@@ -134,6 +134,26 @@
   opacity: 0;
 }
 
+.addressScaleBadge {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  height: 20px;
+  margin-right: 4px;
+  padding: 0 5px;
+  color: var(--dsw-alias-label-tertiary);
+  font: var(--dsw-font-xxxs-11);
+  font-variant-numeric: tabular-nums;
+  line-height: 20px;
+  background: var(--dsw-alias-bg-layer-2);
+  border-radius: var(--dsw-radius-xs);
+  user-select: none;
+}
+
+.addressBox:has(.address:focus, .addressGo:focus, .addressGo:active) .addressScaleBadge {
+  display: none;
+}
+
 .signInChipWrap {
   display: inline-flex;
   flex: 0 0 auto;
@@ -544,4 +564,93 @@
 
 .titleIcon {
   flex: 0 0 auto;
+}
+
+.titleCollabChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 1px 6px 1px 4px;
+  border: 0;
+  border-radius: var(--dsw-radius-xs);
+}
+
+.titleCollabChip[data-control-mode="agent_driving"] {
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--dsw-alias-brand-primary) 12%, transparent),
+    color-mix(in oklch, var(--dsw-static-blue-300) 8%, transparent)
+  );
+  border: 0;
+  padding: 1px 6px 1px 4px;
+}
+
+.titleCollabChip[data-control-mode="user_control"] {
+  background: transparent;
+  border: 0;
+  padding: 1px 2px;
+}
+
+.titleIconWrap {
+  position: relative;
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+}
+
+.titleStatusDot {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 6px;
+  height: 6px;
+  box-sizing: border-box;
+  border-radius: var(--dsw-radius-pill);
+  border: 1.5px solid var(--dsw-alias-bg-base);
+}
+
+.titleStatusDot[data-control-mode="agent_driving"] {
+  background: var(--dsw-alias-brand-primary);
+}
+
+.titleStatusDot[data-control-mode="agent_driving"]::after {
+  content: "";
+  position: absolute;
+  inset: -2px;
+  border-radius: var(--dsw-radius-pill);
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 55%, transparent);
+  animation: titleStatusDotHalo 2.2s var(--dsw-ease-out) infinite;
+}
+
+.titleStatusDot[data-control-mode="user_control"] {
+  background: var(--dsw-alias-label-secondary);
+}
+
+.titleLabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@keyframes titleStatusDotHalo {
+  0% {
+    opacity: 0.65;
+    transform: scale(1);
+  }
+  75%,
+  100% {
+    opacity: 0;
+    transform: scale(2.2);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .titleStatusDot[data-control-mode="agent_driving"]::after {
+    animation: none;
+    opacity: 0;
+  }
 }

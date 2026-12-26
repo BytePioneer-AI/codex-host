@@ -1,5 +1,6 @@
 import { consumesNextArgument } from "./delegation-cli-options.js";
 import { roleFormatReferenceHelp } from "./role-cli.js";
+import { sidebarBrowserCliHelp } from "./sidebar-browser-cli.js";
 
 const MESSAGE_VIEW_HELP = `The messages view returns Turns newest first, with user messages before each Turn's final Agent reply. Intermediate commentary is omitted; terminal Turns without a final marker use their last nonempty Agent message. Running Turns contain only user input. Each Turn includes turnNumber and status, even without messages.
 --from and --to are inclusive absolute Turn numbers, starting at 1, and require --view messages. Neither: latest 10 Turns. Only --from n: n through latest. Only --to m: the latest 10 Turns ending at m. Bounds are intersected with existing Turns (to is clamped before choosing the default from); an empty range returns from=null and to=null. from>to, non-integers and values below 1 are invalid. At most 50 Turns may be returned; larger effective ranges are rejected. Text per Turn is not truncated.
@@ -237,6 +238,7 @@ export const DELEGATION_HELP = `usage:
   codexhost group memory read <roomId>
   codexhost group memory update <roomId> (--content <text> | --content-file <path|-> | --clear) [--expected-version <n>]
   codexhost schedule list|get|runs|create|update|pause|resume|delete|run|reset-binding ...
+  codexhost browser tabs|open|snapshot|run|dialog|console|network|screenshot|run-code|close|status ...
   codexhost ui decide|render|withdraw ...
   codexhost role list [--format text|json|compact]
   codexhost role check [<slug-or-file>] [--format text|json|compact]
@@ -261,6 +263,7 @@ export function delegationCliHelp(arguments_: readonly string[]): string | undef
   const [group, command, subcommand, ...afterSubcommand] = arguments_;
   const rest = subcommand === undefined ? [] : [subcommand, ...afterSubcommand];
   if (!group || group === "--help" || group === "-h") return DELEGATION_HELP;
+  if (group === "browser") return sidebarBrowserCliHelp(command, rest);
   if (group === "events" && hasHelpOption([command ?? "", ...rest]))
     return `${COMMAND_HELP.events}\n\n${COMMAND_TAIL}\n`;
   if (!command || command === "--help" || command === "-h" || command === "help") {

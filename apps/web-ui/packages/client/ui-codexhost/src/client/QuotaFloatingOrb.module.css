@@ -211,6 +211,19 @@
   opacity: 0.72;
 }
 
+/* When the right sidebar is expanded, gently recess a right-edge resting capsule into a
+   slim translucent edge tab so it stays clear of webpage controls; hover or focus restores it. */
+.dock[data-edge="right"][data-sidebar-avoid="true"][data-mode="tucked"] .dockSurface {
+  opacity: 0.42;
+  transform: translateX(calc(100% - 4px));
+}
+
+.dock[data-edge="right"][data-sidebar-avoid="true"][data-mode="tucked"] .dockSurface:hover,
+.dock[data-edge="right"][data-sidebar-avoid="true"][data-mode="tucked"] .dockSurface:focus-within {
+  opacity: 1;
+  transform: translateX(0);
+}
+
 .dock[data-mode="expanded"] .dockSurface,
 .dock[data-mode="compact"] .dockSurface,
 .dock[data-mode="dragging"] .dockSurface,

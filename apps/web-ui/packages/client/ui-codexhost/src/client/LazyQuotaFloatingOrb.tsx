@@ -3,6 +3,23 @@ import { lazy, Suspense, useSyncExternalStore, type ReactNode } from "react";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import type { QuotaFloatingOrbFace } from "./QuotaFloatingOrb.tsx";
 import { opsPreferencesStore } from "./ops-preferences-store.ts";
+import { createRightSidebarMirror, type RightSidebarMirror } from "./quota-orb-visibility.ts";
+
+export { createRightSidebarMirror };
+
+export function createQuotaOrbFace(
+  connection: QuotaFloatingOrbFace["connection"],
+  openSection: QuotaFloatingOrbFace["openSection"],
+  subscribeHarnessAccountsChanged: QuotaFloatingOrbFace["subscribeHarnessAccountsChanged"],
+  rightSidebar: RightSidebarMirror,
+): QuotaFloatingOrbFace {
+  return {
+    connection,
+    openSection,
+    subscribeHarnessAccountsChanged,
+    rightSidebarExpanded: rightSidebar.expanded,
+  };
+}
 
 const LoadedQuotaFloatingOrb = lazy(async () => ({
   default: (await import("./QuotaFloatingOrb.tsx")).QuotaFloatingOrb,

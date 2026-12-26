@@ -1,0 +1,197 @@
+/* Centered floating micro-pill above the conversation composer when the collab tab is off-screen. */
+
+@keyframes dockDotHalo {
+  0% {
+    opacity: 0.65;
+    transform: scale(1);
+  }
+  70%,
+  100% {
+    opacity: 0;
+    transform: scale(2.4);
+  }
+}
+
+.root {
+  box-sizing: border-box;
+  flex: none;
+  overflow: hidden;
+  width: fit-content;
+  max-width: min(380px, calc(100% - 24px));
+  margin: 0 auto;
+  min-height: 36px;
+  border: 0;
+  border-radius: calc(var(--dsw-radius-lg) - 2px);
+  background: var(--dsw-menu-surface-fill);
+  -webkit-backdrop-filter: var(--dsw-menu-backdrop-filter);
+  backdrop-filter: var(--dsw-menu-backdrop-filter);
+  box-shadow:
+    inset 0 0.5px 0 color-mix(in srgb, var(--dsw-static-neutral-00) 65%, transparent),
+    var(--dsw-elevation-panel);
+}
+
+:global(body[data-ds-dark-theme]) .root {
+  box-shadow:
+    inset 0 0.5px 0 color-mix(in srgb, var(--dsw-static-neutral-00) 10%, transparent),
+    var(--dsw-elevation-panel);
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 36px;
+  box-sizing: border-box;
+  padding: 4px 5px 4px 12px;
+}
+
+.drivingDot {
+  position: relative;
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--dsw-radius-pill);
+  background: var(--dsw-alias-brand-primary);
+}
+
+.drivingDot::after {
+  content: "";
+  position: absolute;
+  inset: -2px;
+  border-radius: var(--dsw-radius-pill);
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 42%, transparent);
+  animation: dockDotHalo 2.2s var(--dsw-ease-out) infinite;
+}
+
+.userDot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--dsw-radius-pill);
+  background: var(--dsw-alias-label-tertiary);
+}
+
+.headline {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--dsw-alias-label-primary);
+  font: var(--dsw-font-xxs-strong-12);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+.actionButton {
+  flex: none;
+  height: 26px;
+  min-height: 26px;
+  padding: 0 11px;
+  font: var(--dsw-font-xxs-strong-12);
+  border-radius: var(--dsw-radius-sm);
+}
+
+.actionButton.takeoverButton {
+  color: var(--dsw-alias-label-primary-inverted);
+  background: var(--dsw-alias-label-primary);
+  box-shadow:
+    inset 0 0.5px 0 color-mix(in srgb, var(--dsw-alias-label-primary-inverted) 18%, transparent),
+    var(--dsw-control-shadow);
+}
+
+.actionButton.takeoverButton:active:not(:disabled) {
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 78%, var(--dsw-alias-bg-base));
+  box-shadow: var(--dsw-control-shadow-active);
+}
+
+.actionButton.handbackButton {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-button-elevated-fill);
+  box-shadow:
+    inset 0 0 0 var(--dsw-hairline-width) var(--dsw-alias-border-l3),
+    var(--dsw-control-shadow);
+}
+
+.actionButton.handbackButton:active:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-active);
+  box-shadow:
+    inset 0 0 0 var(--dsw-hairline-width) var(--dsw-alias-border-l4),
+    var(--dsw-control-shadow-active);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .actionButton.takeoverButton:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--dsw-alias-label-primary) 86%, var(--dsw-alias-bg-base));
+  }
+
+  .actionButton.handbackButton:hover:not(:disabled) {
+    background: var(--dsw-alias-button-floating-hover);
+    box-shadow:
+      inset 0 0 0 var(--dsw-hairline-width) var(--dsw-alias-border-l4),
+      var(--dsw-control-shadow);
+  }
+}
+
+.dismissButton {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  color: var(--dsw-alias-label-tertiary);
+  background: transparent;
+  border: 0;
+  border-radius: var(--dsw-radius-sm);
+  cursor: pointer;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    color var(--dsw-duration-fast) var(--dsw-ease-snappy);
+}
+
+.dismissButton:hover {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.dismissButton:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid
+    var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: -2px;
+}
+
+@media (max-width: 480px) {
+  .row {
+    gap: 6px;
+    padding: 4px 5px 4px 10px;
+  }
+}
+
+@media (pointer: coarse) {
+  .actionButton {
+    min-height: 44px;
+  }
+
+  .dismissButton {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .drivingDot::after {
+    animation: none;
+  }
+
+  .dismissButton {
+    transition: none;
+  }
+}

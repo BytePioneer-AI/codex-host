@@ -47,6 +47,20 @@ export function appendUiCardsDeveloperInstructions(
 
 const ROLE_BLOCK_OPEN = "<codexhost_role ";
 const ROLE_BLOCK_CLOSE = "</codexhost_role>";
+const BROWSER_BLOCK_OPEN = "<codexhost_browser>";
+const BROWSER_BLOCK_CLOSE = "</codexhost_browser>";
+
+function matchManagedSimpleBlock(value: string, cursor: number): number | null {
+  if (value.startsWith(UI_CARDS_PROMPT_OPEN, cursor)) {
+    const closeIndex = value.indexOf(UI_CARDS_PROMPT_CLOSE, cursor + UI_CARDS_PROMPT_OPEN.length);
+    return closeIndex === -1 ? null : closeIndex + UI_CARDS_PROMPT_CLOSE.length;
+  }
+  if (value.startsWith(BROWSER_BLOCK_OPEN, cursor)) {
+    const closeIndex = value.indexOf(BROWSER_BLOCK_CLOSE, cursor + BROWSER_BLOCK_OPEN.length);
+    return closeIndex === -1 ? null : closeIndex + BROWSER_BLOCK_CLOSE.length;
+  }
+  return null;
+}
 
 function isManagedUiTail(value: string, start: number): boolean {
   let cursor = start;
@@ -54,10 +68,9 @@ function isManagedUiTail(value: string, start: number): boolean {
   while (cursor < value.length) {
     while (cursor < value.length && /\s/u.test(value[cursor]!)) cursor += 1;
     if (cursor >= value.length) break;
-    if (!value.startsWith(UI_CARDS_PROMPT_OPEN, cursor)) return false;
-    const closeIndex = value.indexOf(UI_CARDS_PROMPT_CLOSE, cursor + UI_CARDS_PROMPT_OPEN.length);
-    if (closeIndex === -1) return false;
-    cursor = closeIndex + UI_CARDS_PROMPT_CLOSE.length;
+    const next = matchManagedSimpleBlock(value, cursor);
+    if (next === null) return false;
+    cursor = next;
     blocks += 1;
   }
   return blocks > 0 || value.slice(start).trim().length === 0;
@@ -66,9 +79,9 @@ function isManagedUiTail(value: string, start: number): boolean {
 /**
  * Validate official Codex `developerInstructions` restored across native thread resume.
  * Accepts managed `<codexhost_role ...>...</codexhost_role>`, `<codexhost_ui>...</codexhost_ui>`,
- * or a whitespace-separated combination of those managed blocks with no unmanaged outer text.
- * Role bodies may contain literal `</codexhost_role>` text, so closing boundaries are matched
- * against a valid trailing UI block or end of string.
+ * `<codexhost_browser>...</codexhost_browser>`, or a whitespace-separated combination of those
+ * managed blocks with no unmanaged outer text. Role bodies may contain literal `</codexhost_role>`
+ * text, so closing boundaries are matched against a valid trailing managed block or end of string.
  */
 export function isManagedOfficialDeveloperInstructions(value: string): boolean {
   let cursor = 0;
@@ -93,10 +106,9 @@ export function isManagedOfficialDeveloperInstructions(value: string): boolean {
   while (cursor < value.length) {
     while (cursor < value.length && /\s/u.test(value[cursor]!)) cursor += 1;
     if (cursor >= value.length) break;
-    if (value.startsWith(UI_CARDS_PROMPT_OPEN, cursor)) {
-      const closeIndex = value.indexOf(UI_CARDS_PROMPT_CLOSE, cursor + UI_CARDS_PROMPT_OPEN.length);
-      if (closeIndex === -1) return false;
-      cursor = closeIndex + UI_CARDS_PROMPT_CLOSE.length;
+    const next = matchManagedSimpleBlock(value, cursor);
+    if (next !== null) {
+      cursor = next;
       blocks += 1;
       continue;
     }

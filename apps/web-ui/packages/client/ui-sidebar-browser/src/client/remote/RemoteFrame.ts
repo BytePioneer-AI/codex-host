@@ -3,22 +3,27 @@ import { createSnapshotStore, type SnapshotStore } from "@deepseek-ai/dsh-client
 import {
   SIDEBAR_BROWSER_TAB_PARAM,
   decodeSidebarBrowserFrameHeader,
+  parseSidebarBrowserControlState,
   parseSidebarBrowserTransport,
   type SidebarBrowserClientMessage,
+  type SidebarBrowserControlState,
   type SidebarBrowserForwardResponse,
   type SidebarBrowserFrameHeader,
   type SidebarBrowserServerMessage,
   type SidebarBrowserState,
+  type SidebarBrowserTakeoverReason,
   type SidebarBrowserTransport,
 } from "@codexhost/shared-contracts/sidebar-browser";
 import {
   emptyBrowserFrame,
   type BrowserFrame,
   type BrowserFrameState,
+  type BrowserStreamMetrics,
 } from "../browser/BrowserFrame.ts";
 import type { BrowserPageOptions } from "../browser/BrowserPage.ts";
 import { browserAddressCheckpoint, currentBrowserTarget } from "../browser/BrowserPersistence.ts";
 import { parseBrowserAddress, type BrowserTarget } from "../browser/url.ts";
+import { isCollabTabKey, type SidebarBrowserCollabStore } from "../collab/collab-store.ts";
 import { DirectFrames } from "./DirectFrames.ts";
 import type { DirectSession } from "./DirectSession.ts";
 import {
@@ -35,6 +40,23 @@ export interface RemoteFrameForwardOptions {
   readonly sessionId: string;
   readonly resolveForward?: typeof requestSidebarBrowserForward;
   readonly isLocalOrigin?: () => boolean;
+}
+
+export interface RemoteFrameStreamOptions {
+  /** Skip local loopback iframe forwarding and keep this tab on the streamed canvas. */
+  readonly forceStream?: boolean;
+  /** Marks the tab as an Agent-collaborative stream tab. */
+  readonly collabTab?: boolean;
+  /** True when the server-side collaborative page was created by an Agent. */
+  readonly createdByAgent?: boolean;
+  /** Attach to an existing server-side page without issuing an initial navigate message. */
+  readonly attachOnly?: boolean;
+  /** Owning chat session id for syncing live control state into the client collab store. */
+  readonly sessionId?: string;
+  /** Optional shared collab store for multi-tab indicators and composer takeover dock. */
+  readonly collabStore?: SidebarBrowserCollabStore;
+  /** Optional callback triggered on touch-initiated takeover (e.g. mobile haptic feedback). */
+  readonly onTouchTakeover?: () => void;
 }
 
 interface ActiveForwardState {
@@ -66,6 +88,14 @@ export class RemoteFrame implements BrowserFrame {
   private navigationToken = 0;
   private forwardAbort: AbortController | undefined;
   private activeForward: ActiveForwardState | undefined;
+  private readonly forceStream: boolean;
+  private collabTab: boolean;
+  private createdByAgent: boolean | undefined;
+  private readonly sessionId: string | undefined;
+  private readonly collabStore: SidebarBrowserCollabStore | undefined;
+  private readonly onTouchTakeover: (() => void) | undefined;
+  private optimisticTakeoverBaseRevision: number | undefined;
+  private unregisterCollabControl: (() => void) | undefined;
   private disposed = false;
 
   /**
@@ -79,9 +109,51 @@ export class RemoteFrame implements BrowserFrame {
     private readonly presentation: RemotePresentation,
     private readonly directSession: DirectSession,
     private readonly forward?: RemoteFrameForwardOptions,
+    streamOptions?: RemoteFrameStreamOptions,
   ) {
     this.checkpoint = currentBrowserTarget(options.initial);
-    this.store = createSnapshotStore(emptyBrowserFrame());
+    const attachOnly = streamOptions?.attachOnly === true || options.attachOnly === true;
+    this.collabTab =
+      streamOptions?.collabTab === true ||
+      options.collabTab === true ||
+      options.initial?.collabTab === true ||
+      isCollabTabKey(key);
+    this.forceStream = streamOptions?.forceStream === true || this.collabTab || attachOnly;
+    this.sessionId = streamOptions?.sessionId ?? forward?.sessionId;
+    this.collabStore = streamOptions?.collabStore;
+    this.onTouchTakeover = streamOptions?.onTouchTakeover;
+    const initialSummary = this.collabStore?.getSnapshot().byKey.get(key);
+    this.createdByAgent =
+      streamOptions?.createdByAgent ??
+      options.createdByAgent ??
+      options.initial?.createdByAgent ??
+      initialSummary?.createdByAgent;
+    const seedUrl = attachOnly
+      ? (options.initialDisplayUrl ?? initialSummary?.displayUrl ?? this.checkpoint?.url)
+      : undefined;
+    const parsedSeed = seedUrl === undefined ? undefined : parseBrowserAddress(seedUrl);
+    const initialTarget = parsedSeed?.ok
+      ? {
+          ...parsedSeed.target,
+          title: initialSummary?.title || this.checkpoint?.title || parsedSeed.target.title,
+        }
+      : undefined;
+    this.store = createSnapshotStore({
+      ...emptyBrowserFrame(),
+      ...(initialTarget === undefined
+        ? {}
+        : { target: initialTarget, address: "observed" as const }),
+      collabTab: this.collabTab,
+      carrierKind: "stream",
+    });
+    this.unregisterCollabControl = this.collabStore?.registerFrameControl(this.key, {
+      takeover: () => {
+        this.takeover("manual_button");
+      },
+      handback: () => {
+        this.handback();
+      },
+    });
     if (!this.canAttemptForward()) {
       this.connect();
     }
@@ -140,23 +212,113 @@ export class RemoteFrame implements BrowserFrame {
     this.navigateViaStream(forwarded.target);
   }
 
+  /** Update displayed canvas scale metrics reported by `RemotePresentation`. */
+  updateStreamMetrics(metrics: BrowserStreamMetrics | undefined): void {
+    if (this.disposed) return;
+    const current = this.store.getSnapshot();
+    const nextScale = metrics !== undefined && metrics.scale < 0.995 ? metrics.scale : undefined;
+    if (current.streamScale === nextScale && current.streamMetrics === metrics) return;
+    this.store.set({
+      ...current,
+      streamScale: nextScale,
+      streamMetrics: metrics,
+    });
+  }
+
+  /** Zero-latency optimistic takeover when the user touches, clicks, scrolls, or types on canvas. */
+  handleUserInteract(reason: "pointer_input" | "keyboard_input", isTouch: boolean): void {
+    if (this.disposed) return;
+    const currentControl = this.store.getSnapshot().agentControl;
+    if (currentControl?.mode !== "agent_driving") return;
+    if (isTouch) {
+      this.onTouchTakeover?.();
+      // Touch pointerdown waits for tap/drag before forwarding mouse/wheel, so notify server right away.
+      this.send({ type: "control", action: "takeover" });
+    }
+    this.applyOptimisticTakeover(reason);
+  }
+
+  takeover(reason: SidebarBrowserTakeoverReason = "manual_button"): void {
+    if (this.disposed) return;
+    this.send({ type: "control", action: "takeover" });
+    this.applyOptimisticTakeover(reason);
+  }
+
+  handback(): void {
+    if (this.disposed) return;
+    this.optimisticTakeoverBaseRevision = undefined;
+    this.send({ type: "control", action: "handback" });
+    const current = this.store.getSnapshot();
+    const previous = current.agentControl;
+    if (previous?.mode !== "user_control") return;
+    const nextControl: SidebarBrowserControlState = {
+      type: "control-state",
+      mode: "idle",
+      revision: previous.revision,
+      collabTab: previous.collabTab || this.collabTab,
+      ...(previous.previousThreadId === undefined
+        ? {}
+        : { boundThreadId: previous.previousThreadId }),
+      ...(previous.previousAgentLabel === undefined
+        ? {}
+        : { boundAgentLabel: previous.previousAgentLabel }),
+      ...(current.target?.url === undefined ? {} : { displayUrl: current.target.url }),
+      canHandback: false,
+    };
+    this.store.set({ ...current, agentControl: nextControl });
+    this.collabStore?.reportLocalControlState(this.key, this.sessionId, nextControl, {
+      url: current.target?.url,
+      title: current.target?.title,
+    });
+  }
+
   /** The server keeps the page briefly so a reopened viewer of this tab reattaches. */
   dispose(): Promise<void> {
     this.disposed = true;
     this.navigationToken += 1;
     this.cancelPendingForward();
     this.activeForward = undefined;
+    this.unregisterCollabControl?.();
+    this.unregisterCollabControl = undefined;
     this.disconnectStream();
     this.presentation.dispose();
     return Promise.resolve();
   }
 
   private canAttemptForward(): boolean {
+    if (this.forceStream || this.collabTab) return false;
     if (this.forward === undefined) return false;
     const checkLocal =
       this.forward.isLocalOrigin ??
       (() => typeof location !== "undefined" && isLocalBrowserHostname(location.hostname));
     return checkLocal();
+  }
+
+  private applyOptimisticTakeover(reason: SidebarBrowserTakeoverReason): void {
+    const current = this.store.getSnapshot();
+    const previous = current.agentControl;
+    if (previous?.mode !== "agent_driving") return;
+    this.optimisticTakeoverBaseRevision = previous.revision;
+    const nextControl: SidebarBrowserControlState = {
+      type: "control-state",
+      mode: "user_control",
+      revision: previous.revision,
+      collabTab: previous.collabTab || this.collabTab,
+      reason,
+      previousThreadId: previous.threadId,
+      previousAgentLabel: previous.agentLabel,
+      tookOverAt: Date.now(),
+      canHandback: true,
+    };
+    this.store.set({
+      ...current,
+      agentControl: nextControl,
+      collabTab: nextControl.collabTab,
+    });
+    this.collabStore?.reportLocalControlState(this.key, this.sessionId, nextControl, {
+      url: current.target?.url,
+      title: current.target?.title,
+    });
   }
 
   private cancelPendingForward(): void {
@@ -225,6 +387,7 @@ export class RemoteFrame implements BrowserFrame {
       reloadNonce,
     };
     this.store.set({
+      ...this.store.getSnapshot(),
       target: displayTarget,
       address: "requested",
       loading: true,
@@ -233,6 +396,9 @@ export class RemoteFrame implements BrowserFrame {
       error: undefined,
       sandboxEnabled: undefined,
       externalUrl,
+      carrierKind: "forwarded",
+      streamScale: undefined,
+      streamMetrics: undefined,
       portForward: {
         localUrl: result.localUrl,
         localPort: result.localPort,
@@ -274,6 +440,7 @@ export class RemoteFrame implements BrowserFrame {
       error: undefined,
       externalUrl: undefined,
       portForward: undefined,
+      carrierKind: "stream",
     });
     this.persist(target);
     this.ensureStreamConnected();
@@ -439,7 +606,35 @@ export class RemoteFrame implements BrowserFrame {
       this.options.openRequested(message.url);
       return;
     }
+    if (message.type === "control-state") {
+      const control = parseSidebarBrowserControlState(message);
+      if (control !== undefined) this.applyControlState(control);
+      return;
+    }
     this.apply(message);
+  }
+
+  private applyControlState(controlState: SidebarBrowserControlState): void {
+    if (this.optimisticTakeoverBaseRevision !== undefined) {
+      if (
+        controlState.mode === "agent_driving" &&
+        controlState.revision <= this.optimisticTakeoverBaseRevision
+      ) {
+        return;
+      }
+      this.optimisticTakeoverBaseRevision = undefined;
+    }
+    if (controlState.collabTab) this.collabTab = true;
+    const current = this.store.getSnapshot();
+    this.store.set({
+      ...current,
+      agentControl: controlState,
+      collabTab: this.collabTab,
+    });
+    this.collabStore?.reportLocalControlState(this.key, this.sessionId, controlState, {
+      url: current.target?.url,
+      title: current.target?.title,
+    });
   }
 
   private apply(state: SidebarBrowserState): void {
@@ -450,6 +645,7 @@ export class RemoteFrame implements BrowserFrame {
       ? { ...parsed.target, title: state.title || parsed.target.title }
       : current.target;
     this.store.set({
+      ...current,
       target,
       address: parsed?.ok ? "observed" : current.address,
       loading: state.loading,
@@ -457,6 +653,8 @@ export class RemoteFrame implements BrowserFrame {
       canGoForward: state.canGoForward,
       error: state.error === undefined ? undefined : { code: undefined, description: state.error },
       sandboxEnabled: undefined,
+      carrierKind: "stream",
+      collabTab: this.collabTab,
     });
     if (parsed?.ok && target !== undefined) this.persist(target);
   }
@@ -464,6 +662,21 @@ export class RemoteFrame implements BrowserFrame {
   private persist(target: BrowserTarget): void {
     if (target.url === this.checkpoint?.url && target.title === this.checkpoint.title) return;
     this.checkpoint = target;
-    this.options.persist(browserAddressCheckpoint(target, ++this.revision));
+    const createdByAgent =
+      this.createdByAgent ?? this.collabStore?.getSnapshot().byKey.get(this.key)?.createdByAgent;
+    if (createdByAgent !== undefined) this.createdByAgent = createdByAgent;
+    this.options.persist(
+      browserAddressCheckpoint(
+        target,
+        ++this.revision,
+        this.collabTab
+          ? {
+              collabTab: true,
+              remoteTabKey: this.key,
+              ...(createdByAgent === undefined ? {} : { createdByAgent }),
+            }
+          : undefined,
+      ),
+    );
   }
 }

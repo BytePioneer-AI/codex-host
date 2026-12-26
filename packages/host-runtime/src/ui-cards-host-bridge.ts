@@ -12,6 +12,7 @@ import type {
 } from "./delegation-types.js";
 import type { ExternalThreadRepository } from "./external-thread-repository.js";
 import type { GroupCliApi } from "./group-cli.js";
+import type { HostRequestOrigin } from "./desktop-rpc.js";
 import { handleGroupRoomRequest, type GroupRoomRpc } from "./group-room-requests.js";
 import type { HarnessDelegationCoordinator } from "./harness-delegation-coordinator.js";
 import type { ScheduleEngine } from "./schedule-engine.js";
@@ -59,6 +60,7 @@ export async function handleGroupRoomRequestWithUiCards(
   groups: GroupRoomRpc,
   uiCards: UiCardsService,
   diagnose: (error: unknown) => void,
+  origin?: HostRequestOrigin,
 ) {
   if (
     request.method === GROUPS_DELETE_METHOD &&
@@ -72,13 +74,13 @@ export async function handleGroupRoomRequestWithUiCards(
       diagnose(error);
       return [];
     });
-    const response = await handleGroupRoomRequest(request, groups);
+    const response = await handleGroupRoomRequest(request, groups, origin);
     if (isDeletedGroupRoomRpcResponse(response)) {
       await uiCards.expireForRoom(roomId, pendingSnapshot).catch(diagnose);
     }
     return response;
   }
-  return handleGroupRoomRequest(request, groups);
+  return handleGroupRoomRequest(request, groups, origin);
 }
 
 export function wrapGroupCliApiForUiCards(
@@ -361,13 +363,19 @@ export function createHostControlDispatchers(input: {
   readonly diagnose: (error: unknown) => void;
 }) {
   return {
-    handleGroupRequest: (request: JsonRpcRequest) =>
+    handleGroupRequest: (request: JsonRpcRequest, origin?: HostRequestOrigin) =>
       dispatchProxiedOrLocalControlRequest(
         request,
         input.proxy,
         input.requestParams,
         (req) =>
-          handleGroupRoomRequestWithUiCards(req, input.groups, input.uiCards, input.diagnose),
+          handleGroupRoomRequestWithUiCards(
+            req,
+            input.groups,
+            input.uiCards,
+            input.diagnose,
+            origin,
+          ),
         input.writeJson,
       ),
     handleScheduleRequest: (request: JsonRpcRequest) =>

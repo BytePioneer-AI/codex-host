@@ -134,6 +134,7 @@ function createSimulatedWebSocketPair({ getNowMs, onClientSend, onClientClose, o
   let clientClosed = false;
   let closeInfo = null;
   let autoResponseTimestampMs = null;
+  let failNextServerSend = false;
 
   const client = {
     get readyState() {
@@ -188,6 +189,9 @@ function createSimulatedWebSocketPair({ getNowMs, onClientSend, onClientClose, o
         await onClientClose(server, code, reason);
       };
     },
+    failNextServerSend() {
+      failNextServerSend = true;
+    },
     _receiveFromServer(data) {
       if (clientClosed) return;
       clientReceived.push(data);
@@ -230,6 +234,10 @@ function createSimulatedWebSocketPair({ getNowMs, onClientSend, onClientClose, o
     },
     send(data) {
       if (serverClosed) throw new Error("Server WebSocket is closed");
+      if (failNextServerSend) {
+        failNextServerSend = false;
+        throw new Error("Simulated server WebSocket send failure");
+      }
       client._receiveFromServer(data);
     },
     close(code = 1000, reason = "") {
@@ -400,12 +408,19 @@ export async function createLocalSignalTestHarness({
         ...env,
         __SIGNAL_TEST_RUNTIME__: slot.runtimeOverrides,
       };
+      let broken = false;
       return {
         async fetch(request) {
+          if (broken) {
+            throw new Error(
+              "STUB_BROKEN: cannot reuse a DurableObjectStub after exception; call namespace.get(id) again",
+            );
+          }
           const parsedUrl = new URL(request.url);
           if (parsedUrl.pathname === "/internal/revoke" && remainingRevokeRpcFailures > 0) {
             remainingRevokeRpcFailures -= 1;
             metrics.injectedRevokeFailures += 1;
+            broken = true;
             throw new Error("Simulated DO revoke RPC failure");
           }
           metrics.doWakeups += 1;

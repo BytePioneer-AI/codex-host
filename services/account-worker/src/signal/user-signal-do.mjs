@@ -468,7 +468,12 @@ export class UserSignalDO {
       devices.push(formatLiveDevice(entry.attachment, entry.effectiveLastSeenAt));
     }
     devices.sort((a, b) => b.lastSeenAt - a.lastSeenAt || a.deviceId.localeCompare(b.deviceId));
-    return jsonResponse(200, { ok: true, serverTime: nowMs, devices });
+    return jsonResponse(200, {
+      ok: true,
+      serverTime: nowMs,
+      devices,
+      knownRoles: this.store.getKnownDeviceRoles(),
+    });
   }
 
   async _handleInternalRevoke(request, userId, nowMs) {
@@ -493,7 +498,23 @@ export class UserSignalDO {
         expiresAt,
         reason,
       });
+    } else if (scope === "session") {
+      if (!sessionId) {
+        return jsonResponse(400, { ok: false, error: "missing_session_id" });
+      }
+      // Session-scoped revocation MUST strictly target only this sessionId and never
+      // write a device tombstone or affect a freshly re-authenticated session on the same device.
+      this.store.recordRevocation({
+        kind: "session",
+        targetId: sessionId,
+        revokedAt: nowMs,
+        expiresAt,
+        reason,
+      });
     } else {
+      if (!deviceId && !sessionId) {
+        return jsonResponse(400, { ok: false, error: "missing_revoke_target" });
+      }
       if (sessionId) {
         this.store.recordRevocation({
           kind: "session",
@@ -520,10 +541,14 @@ export class UserSignalDO {
     let kickedSockets = 0;
 
     for (const { ws, attachment } of this._getAllSocketEntries()) {
-      const matchUser = scope === "user";
-      const matchSession = Boolean(sessionId) && attachment.sessionId === sessionId;
-      const matchDevice = Boolean(deviceId) && attachment.deviceId === deviceId;
-      if (matchUser || matchSession || matchDevice) {
+      const match =
+        scope === "user"
+          ? true
+          : scope === "session"
+            ? attachment.sessionId === sessionId
+            : (Boolean(sessionId) && attachment.sessionId === sessionId) ||
+              (Boolean(deviceId) && attachment.deviceId === deviceId);
+      if (match) {
         safeCloseSocket(ws, closeCode, reason);
         kickedSockets += 1;
         kickedDeviceIds.add(attachment.deviceId);
@@ -533,6 +558,8 @@ export class UserSignalDO {
     const abortedPairs = [];
     if (scope === "user") {
       abortedPairs.push(...this.store.takeAllPairSessions());
+    } else if (scope === "session") {
+      abortedPairs.push(...this.store.takePairSessionsForSession(sessionId));
     } else {
       if (sessionId) abortedPairs.push(...this.store.takePairSessionsForSession(sessionId));
       if (deviceId) abortedPairs.push(...this.store.takePairSessionsForDevice(deviceId));
@@ -644,7 +671,7 @@ export class UserSignalDO {
     }
 
     if (msg.type === "register" || msg.type === "update_profile") {
-      this._handleProfileUpdate(ws, attachment, msg, nowMs);
+      await this._handleProfileUpdate(ws, attachment, msg, nowMs);
       return;
     }
     if (msg.type === "list_devices") {
@@ -677,7 +704,7 @@ export class UserSignalDO {
     safeSendJson(ws, { type: "error", code: "unknown_message_type" });
   }
 
-  _handleProfileUpdate(ws, attachment, msg, nowMs) {
+  async _handleProfileUpdate(ws, attachment, msg, nowMs) {
     const normalized = normalizeDeviceProfile(msg.profile, attachment.profile ?? {});
     if (!normalized.ok) {
       safeSendJson(ws, { type: "error", code: normalized.error });
@@ -687,6 +714,57 @@ export class UserSignalDO {
     attachment.profile = normalized.profile;
     attachment.lastSeenAt = nowMs;
     this._saveAttachment(ws, attachment);
+    this.store.upsertDeviceRole(attachment.deviceId, normalized.profile.clientRole, nowMs);
+
+    // Keep D1 account_devices.session_id aligned with the live session so device revocation
+    // stays consistent even before /v1/signal/directory runs or after re-login.
+    if (this.env?.DB) {
+      const existing = await this.env.DB.prepare(
+        "SELECT session_id FROM account_devices WHERE user_id = ? AND device_id = ?",
+      )
+        .bind(attachment.userId, attachment.deviceId)
+        .first();
+      if (existing) {
+        if (existing.session_id !== attachment.sessionId) {
+          await this.env.DB.prepare(
+            "UPDATE account_devices SET session_id = ?, updated_at = ? WHERE user_id = ? AND device_id = ?",
+          )
+            .bind(attachment.sessionId, nowMs, attachment.userId, attachment.deviceId)
+            .run();
+        }
+      } else if (normalized.profile.clientRole === "host") {
+        const p = normalized.profile;
+        const legacyReach =
+          p.reachability === "global"
+            ? "global"
+            : p.reachability === "tailscale" || p.reachability === "lan"
+              ? "lan"
+              : "none";
+        await this.env.DB.prepare(
+          `INSERT INTO account_devices
+            (user_id, device_id, name, platform, app_version, relay_host_id, shareable, share_fingerprint, reachability, session_id, last_seen_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT (user_id, device_id) DO UPDATE SET
+             session_id = excluded.session_id,
+             updated_at = excluded.updated_at`,
+        )
+          .bind(
+            attachment.userId,
+            attachment.deviceId,
+            p.name,
+            p.platform,
+            p.appVersion,
+            p.relayHostId,
+            p.remoteAccessEnabled ? 1 : 0,
+            p.shareFingerprint,
+            legacyReach,
+            attachment.sessionId,
+            nowMs,
+            nowMs,
+          )
+          .run();
+      }
+    }
 
     const deviceView = formatLiveDevice(attachment, nowMs);
     safeSendJson(ws, {

@@ -261,6 +261,19 @@ test("Token isolation: accessToken, relayToken, and signalToken cannot cross bou
     });
     assert.equal(subRes.status, 101);
     assert.equal(subRes.headers.get("sec-websocket-protocol"), SIGNAL_WS_SUBPROTOCOL);
+
+    // Offering ONLY the token-bearing subprotocol without codexhost-signal-v1 MUST be rejected
+    // and must NEVER echo the JWT in Sec-WebSocket-Protocol.
+    const rawSubRes = await harness.req("/v1/signal/ws", {
+      method: "GET",
+      headers: {
+        upgrade: "websocket",
+        "sec-websocket-protocol": `codexhost-sig.${signalToken}`,
+      },
+    });
+    assert.equal(rawSubRes.status, 400);
+    assert.equal((await rawSubRes.json()).error, "missing_signal_subprotocol");
+    assert.equal(rawSubRes.headers.get("sec-websocket-protocol"), null);
   } finally {
     harness.close();
   }
@@ -1031,5 +1044,382 @@ test("Production index.mjs entry point remains completely untouched and does not
     assert.equal(res.status, 404);
   } finally {
     localEnv.sqlite.close();
+  }
+});
+
+test("Review regressions: session-scoped revoke isolation, re-login ownership consistency, fresh DO stub retry", async () => {
+  const harness = await createLocalSignalTestHarness();
+  try {
+    const controller = await loginAndCreateSession(harness, { clientName: "Controller" });
+
+    // --- 1. Delayed retry of an old revoked session MUST NOT kick or block a fresh re-login ---
+    const oldSess = await loginAndCreateSession(harness, { clientName: "Work Mac" });
+    const oldConn = await openAndRegisterDevice(harness, {
+      accessToken: oldSess.accessToken,
+      deviceId: "dev-work-mac",
+      profile: {
+        name: "Work Mac",
+        platform: "darwin",
+        remoteAccessEnabled: true,
+        reachability: "global",
+        transportKinds: ["official_relay"],
+      },
+    });
+
+    // Revoke old session (also tests fresh DO stub retry on single transient RPC failure!).
+    harness.setNextRevokeRpcFailures(1);
+    const revokeOld = await harness.req("/v1/devices/dev-work-mac/revoke", {
+      method: "POST",
+      headers: { authorization: `Bearer ${controller.accessToken}` },
+    });
+    assert.equal(revokeOld.status, 200);
+    assert.equal(harness.metrics.injectedRevokeFailures, 1);
+    assert.equal(
+      oldConn.ws.readyState,
+      3,
+      "2nd retry attempt with fresh DO stub must kick old socket immediately",
+    );
+    assert.equal(oldConn.ws.closeInfo.code, WS_CLOSE_SESSION_REVOKED);
+
+    // Same device re-logs in cleanly with a brand-new session.
+    harness.advanceTime(1000);
+    const newSess = await loginAndCreateSession(harness, { clientName: "Work Mac Fresh" });
+    const newConn = await openAndRegisterDevice(harness, {
+      accessToken: newSess.accessToken,
+      deviceId: "dev-work-mac",
+      profile: {
+        name: "Work Mac Fresh",
+        platform: "darwin",
+        remoteAccessEnabled: true,
+        reachability: "global",
+        transportKinds: ["official_relay"],
+      },
+    });
+
+    // Delayed retry carrying the old revoked signalToken hits /v1/signal/ws and /v1/signal/devices.
+    harness.advanceTime(5000);
+    const delayedWsRetry = await harness.connectSignalWs({ signalToken: oldConn.signalToken });
+    assert.equal(delayedWsRetry.status, 401);
+    const delayedDevRetry = await harness.req("/v1/signal/devices", {
+      headers: { authorization: `Bearer ${oldConn.signalToken}` },
+    });
+    assert.equal(delayedDevRetry.status, 401);
+
+    // Fresh session's live socket MUST stay connected and fresh token reconnect MUST succeed!
+    assert.equal(newConn.ws.readyState, 1, "old session retry must not kick new session");
+    const freshReconnect = await harness.connectSignalWs({ signalToken: newConn.signalToken });
+    assert.equal(
+      freshReconnect.status,
+      101,
+      "new session token must still reconnect cleanly after old session retry",
+    );
+
+    // --- 2a. Device connected WITHOUT calling /v1/signal/directory + DO RPC failure ---
+    const unregSess = await loginAndCreateSession(harness, { clientName: "Unreg Host" });
+    const unregConn = await openAndRegisterDevice(harness, {
+      accessToken: unregSess.accessToken,
+      deviceId: "dev-unreg-host",
+      profile: {
+        name: "Unreg Host",
+        platform: "linux",
+        remoteAccessEnabled: true,
+        reachability: "tailscale",
+        transportKinds: ["tailscale"],
+      },
+    });
+
+    harness.setNextRevokeRpcFailures(2);
+    const revokeUnreg = await harness.req("/v1/devices/dev-unreg-host/revoke", {
+      method: "POST",
+      headers: { authorization: `Bearer ${controller.accessToken}` },
+    });
+    assert.equal(revokeUnreg.status, 200);
+    assert.deepEqual(await revokeUnreg.json(), { ok: true, revokedSession: true });
+
+    const unregReconnect = await harness.connectSignalWs({ signalToken: unregConn.signalToken });
+    assert.equal(unregReconnect.status, 401);
+    assert.equal((await unregReconnect.json()).error, "session_revoked");
+    assert.equal(unregConn.ws.readyState, 3, "compensating kick on reconnect must evict socket");
+
+    // --- 2b. Re-login on existing directory device WITHOUT re-calling /v1/signal/directory + RPC failure ---
+    const dirSess1 = await loginAndCreateSession(harness, { clientName: "Lab Host" });
+    const dirConn1 = await openAndRegisterDevice(harness, {
+      accessToken: dirSess1.accessToken,
+      deviceId: "dev-lab-host",
+      profile: {
+        name: "Lab Host",
+        platform: "linux",
+        remoteAccessEnabled: true,
+        reachability: "global",
+        transportKinds: ["self_hosted_relay"],
+      },
+    });
+    const dirPut = await harness.req("/v1/signal/directory", {
+      method: "PUT",
+      headers: { authorization: `Bearer ${dirConn1.signalToken}` },
+      body: {
+        deviceId: "dev-lab-host",
+        name: "Lab Host",
+        platform: "linux",
+        remoteAccessEnabled: true,
+        reachability: "global",
+      },
+    });
+    assert.equal(dirPut.status, 200);
+
+    // Re-login with sess2 and go online WITHOUT calling PUT /v1/signal/directory again.
+    harness.advanceTime(1000);
+    const dirSess2 = await loginAndCreateSession(harness, { clientName: "Lab Host" });
+    const dirConn2 = await openAndRegisterDevice(harness, {
+      accessToken: dirSess2.accessToken,
+      deviceId: "dev-lab-host",
+      profile: {
+        name: "Lab Host",
+        platform: "linux",
+        remoteAccessEnabled: true,
+        reachability: "global",
+        transportKinds: ["self_hosted_relay"],
+      },
+    });
+
+    harness.setNextRevokeRpcFailures(2);
+    const revokeLab = await harness.req("/v1/devices/dev-lab-host/revoke", {
+      method: "POST",
+      headers: { authorization: `Bearer ${controller.accessToken}` },
+    });
+    assert.equal(revokeLab.status, 200);
+    assert.deepEqual(await revokeLab.json(), { ok: true, revokedSession: true });
+
+    // Even after DO RPC failed, dirSess2 MUST be revoked in D1 and evicted on reconcile/reconnect.
+    const labReconcile = await harness.req("/v1/signal/reconcile", {
+      method: "POST",
+      headers: { authorization: `Bearer ${newConn.signalToken}` },
+    });
+    assert.equal(labReconcile.status, 200);
+    assert.equal((await labReconcile.json()).kickedSockets, 1);
+    assert.equal(dirConn2.ws.readyState, 3);
+    assert.equal(dirConn2.ws.closeInfo.code, WS_CLOSE_SESSION_REVOKED);
+
+    const labReconnect = await harness.connectSignalWs({ signalToken: dirConn2.signalToken });
+    assert.equal(labReconnect.status, 401);
+  } finally {
+    harness.close();
+  }
+});
+
+test("Review regressions: pair_finalize fails on target revoke/send failure and mobile keeps clientRole offline", async () => {
+  const harness = await createLocalSignalTestHarness();
+  try {
+    const hostSess = await loginAndCreateSession(harness, { clientName: "Studio Host" });
+    const mobileSess = await loginAndCreateSession(harness, { clientName: "iPhone 16" });
+
+    const hostConn = await openAndRegisterDevice(harness, {
+      accessToken: hostSess.accessToken,
+      deviceId: "dev-studio-host",
+      profile: {
+        name: "Studio Host",
+        platform: "darwin",
+        remoteAccessEnabled: true,
+        reachability: "global",
+        transportKinds: ["official_relay"],
+      },
+    });
+    const mobileConn = await openAndRegisterDevice(harness, {
+      accessToken: mobileSess.accessToken,
+      deviceId: "dev-iphone-16",
+      profile: {
+        name: "iPhone 16",
+        platform: "ios",
+        clientRole: "client",
+        remoteAccessEnabled: false,
+        reachability: "none",
+        transportKinds: [],
+      },
+    });
+
+    // Directory rejects clientRole="client".
+    const clientDirRes = await harness.req("/v1/signal/directory", {
+      method: "PUT",
+      headers: { authorization: `Bearer ${mobileConn.signalToken}` },
+      body: {
+        deviceId: "dev-iphone-16",
+        name: "iPhone 16",
+        platform: "ios",
+        clientRole: "client",
+        remoteAccessEnabled: false,
+        reachability: "none",
+      },
+    });
+    assert.equal(clientDirRes.status, 400);
+    assert.equal((await clientDirRes.json()).error, "directory_host_only");
+
+    // Even if a legacy heartbeat row exists for mobile in D1, going offline preserves clientRole="client".
+    const legacyHb = await harness.req("/v1/devices/heartbeat", {
+      method: "PUT",
+      headers: { authorization: `Bearer ${mobileSess.accessToken}` },
+      body: {
+        deviceId: "dev-iphone-16",
+        name: "iPhone 16",
+        platform: "ios",
+        shareable: false,
+        reachability: "none",
+      },
+    });
+    assert.equal(legacyHb.status, 200);
+
+    // --- Pairing finalize when target send fails -> pair_error(target_unreachable), NOT pair_finalized ---
+    hostConn.ws.drainMessages();
+    mobileConn.ws.drainMessages();
+    const kp1 = await generateEphemeralPairKeyPair();
+    const kp2 = await generateEphemeralPairKeyPair();
+    await mobileConn.ws.sendJson({
+      type: "pair_request",
+      requestId: "req_finalize_send_fail",
+      toDeviceId: "dev-studio-host",
+      fromPublicKey: kp1.publicKeyBase64Url,
+    });
+    mobileConn.ws.drainMessages();
+    hostConn.ws.drainMessages();
+
+    const respKeys1 = await derivePairSessionKeys({
+      ownPrivateKey: kp2.privateKey,
+      peerPublicKeyBase64Url: kp1.publicKeyBase64Url,
+      requestId: "req_finalize_send_fail",
+      fromDeviceId: "dev-iphone-16",
+      toDeviceId: "dev-studio-host",
+    });
+    const ct1 = await encryptPeerShareEnvelope(
+      respKeys1.keyBtoA,
+      { v: 1, origin: "https://app.chost.dev", token: "tok1", name: "Studio Host" },
+      {
+        requestId: "req_finalize_send_fail",
+        fromDeviceId: "dev-iphone-16",
+        toDeviceId: "dev-studio-host",
+        direction: "b2a",
+      },
+    );
+    await hostConn.ws.sendJson({
+      type: "pair_response",
+      requestId: "req_finalize_send_fail",
+      ok: true,
+      toPublicKey: kp2.publicKeyBase64Url,
+      bToACiphertext: ct1,
+    });
+    mobileConn.ws.drainMessages();
+
+    hostConn.ws.failNextServerSend();
+    await mobileConn.ws.sendJson({
+      type: "pair_finalize",
+      requestId: "req_finalize_send_fail",
+      initiatorShareUnavailable: true,
+    });
+    const sendFailMsgs = mobileConn.ws.drainJsonMessages();
+    assert.equal(
+      sendFailMsgs.some((m) => m.type === "pair_finalized"),
+      false,
+    );
+    assert.ok(
+      sendFailMsgs.some(
+        (m) =>
+          m.type === "pair_error" &&
+          m.requestId === "req_finalize_send_fail" &&
+          m.code === "target_unreachable",
+      ),
+    );
+
+    // --- Pairing finalize when target is revoked mid-flow (with DO RPC failure) -> pair_error(target_revoked) ---
+    const kp3 = await generateEphemeralPairKeyPair();
+    const kp4 = await generateEphemeralPairKeyPair();
+    await mobileConn.ws.sendJson({
+      type: "pair_request",
+      requestId: "req_finalize_target_revoked",
+      toDeviceId: "dev-studio-host",
+      fromPublicKey: kp3.publicKeyBase64Url,
+    });
+    mobileConn.ws.drainMessages();
+    hostConn.ws.drainMessages();
+
+    const respKeys2 = await derivePairSessionKeys({
+      ownPrivateKey: kp4.privateKey,
+      peerPublicKeyBase64Url: kp3.publicKeyBase64Url,
+      requestId: "req_finalize_target_revoked",
+      fromDeviceId: "dev-iphone-16",
+      toDeviceId: "dev-studio-host",
+    });
+    const ct2 = await encryptPeerShareEnvelope(
+      respKeys2.keyBtoA,
+      { v: 1, origin: "https://app.chost.dev", token: "tok2", name: "Studio Host" },
+      {
+        requestId: "req_finalize_target_revoked",
+        fromDeviceId: "dev-iphone-16",
+        toDeviceId: "dev-studio-host",
+        direction: "b2a",
+      },
+    );
+    await hostConn.ws.sendJson({
+      type: "pair_response",
+      requestId: "req_finalize_target_revoked",
+      ok: true,
+      toPublicKey: kp4.publicKeyBase64Url,
+      bToACiphertext: ct2,
+    });
+    mobileConn.ws.drainMessages();
+
+    // Revoke host in D1 while DO RPC fails so host socket is transiently still open.
+    harness.setNextRevokeRpcFailures(2);
+    const revHost = await harness.req("/v1/devices/dev-studio-host/revoke", {
+      method: "POST",
+      headers: { authorization: `Bearer ${mobileSess.accessToken}` },
+    });
+    assert.equal(revHost.status, 200);
+
+    await mobileConn.ws.sendJson({
+      type: "pair_finalize",
+      requestId: "req_finalize_target_revoked",
+      initiatorShareUnavailable: true,
+    });
+    const revFailMsgs = mobileConn.ws.drainJsonMessages();
+    assert.equal(
+      revFailMsgs.some((m) => m.type === "pair_finalized"),
+      false,
+      "must not report pair_finalized when target was revoked",
+    );
+    assert.ok(
+      revFailMsgs.some(
+        (m) =>
+          m.type === "pair_error" &&
+          m.requestId === "req_finalize_target_revoked" &&
+          m.code === "target_revoked",
+      ),
+    );
+    assert.equal(hostConn.ws.readyState, 3);
+    assert.equal(hostConn.ws.closeInfo.code, WS_CLOSE_SESSION_REVOKED);
+
+    // --- Mobile goes offline -> offline directory view preserves clientRole="client" ---
+    const observerSess = await loginAndCreateSession(harness, { clientName: "Observer Mac" });
+    const observerConn = await openAndRegisterDevice(harness, {
+      accessToken: observerSess.accessToken,
+      deviceId: "dev-observer-mac",
+      profile: {
+        name: "Observer Mac",
+        platform: "darwin",
+        remoteAccessEnabled: true,
+        reachability: "global",
+      },
+    });
+    await mobileConn.ws.close(1000, "sleep");
+
+    const listAfterOffline = await harness.req("/v1/signal/devices", {
+      headers: { authorization: `Bearer ${observerConn.signalToken}` },
+    });
+    assert.equal(listAfterOffline.status, 200);
+    const offlinePhone = (await listAfterOffline.json()).devices.find(
+      (d) => d.deviceId === "dev-iphone-16",
+    );
+    assert.ok(offlinePhone);
+    assert.equal(offlinePhone.signalOnline, false);
+    assert.equal(offlinePhone.clientRole, "client", "offline mobile must keep clientRole=client");
+  } finally {
+    harness.close();
   }
 });

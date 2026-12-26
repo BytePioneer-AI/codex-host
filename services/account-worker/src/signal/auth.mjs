@@ -47,7 +47,7 @@ export async function authenticateAccountAccessBearer(request, { env, db, keyInf
 
   const sessionRow = await db
     .prepare(
-      "SELECT id, revoked_at, expires_at, created_at FROM refresh_sessions WHERE id = ? AND user_id = ?",
+      "SELECT id, revoked_at, expires_at, created_at, client_kind, client_name FROM refresh_sessions WHERE id = ? AND user_id = ?",
     )
     .bind(sessionId, claims.sub)
     .first();
@@ -63,6 +63,8 @@ export async function authenticateAccountAccessBearer(request, { env, db, keyInf
     userId: user.id,
     sessionId,
     sessionCreatedAt: Number(sessionRow.created_at ?? 0),
+    clientKind: typeof sessionRow.client_kind === "string" ? sessionRow.client_kind : "",
+    clientName: typeof sessionRow.client_name === "string" ? sessionRow.client_name : "",
     tier: user.tier || "free",
     claims,
   };
@@ -139,12 +141,13 @@ export function extractSignalTokenFromRequest(request, url) {
     return { ok: false, status: 401, error: "unauthorized" };
   }
 
-  // RFC 6455: select the non-secret protocol token when offered so the JWT is never echoed back.
-  const selectedProtocol = offeredProtocols.includes(SIGNAL_WS_SUBPROTOCOL)
-    ? SIGNAL_WS_SUBPROTOCOL
-    : `${SIGNAL_WS_TOKEN_SUBPROTOCOL_PREFIX}${subprotocolToken}`;
+  // RFC 6455 security invariant: NEVER echo the token-bearing subprotocol back in response headers.
+  // Callers using Sec-WebSocket-Protocol auth MUST also offer the non-secret protocol token.
+  if (!offeredProtocols.includes(SIGNAL_WS_SUBPROTOCOL)) {
+    return { ok: false, status: 400, error: "missing_signal_subprotocol" };
+  }
 
-  return { ok: true, token: subprotocolToken, selectedProtocol };
+  return { ok: true, token: subprotocolToken, selectedProtocol: SIGNAL_WS_SUBPROTOCOL };
 }
 
 /**

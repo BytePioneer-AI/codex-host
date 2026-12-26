@@ -23,6 +23,7 @@ import {
   SIGNAL_DIRECTORY_STALE_WINDOW_MS,
   SIGNAL_KEEPALIVE_INTERVAL_MS,
   SIGNAL_ONLINE_TIMEOUT_MS,
+  VALID_CLIENT_ROLES,
 } from "./constants.mjs";
 
 const SIGNAL_CORS_METHODS = "GET, POST, PUT, OPTIONS";
@@ -91,18 +92,22 @@ function getUserSignalStub(env, userId) {
 
 /**
  * Notify UserSignalDO via internal binding RPC after authoritative D1 revocation.
- * Bounded retry; never throws so caller HTTP response remains deterministic even on DO fault.
+ * Acquires a fresh DO stub on every retry attempt per Cloudflare DO stub guidance
+ * (a stub that throws an exception must never be reused).
  */
 export async function notifySignalRevoke(
   env,
   { userId, scope = "device", deviceId = null, sessionId = null, reason = "session_revoked" },
 ) {
   if (!userId) return { ok: false, error: "missing_user_id" };
-  const stub = getUserSignalStub(env, userId);
-  if (!stub) return { ok: false, error: "signal_hub_not_configured" };
+  const ns = env?.SIGNAL_HUB;
+  if (!ns || typeof ns.idFromName !== "function" || typeof ns.get !== "function") {
+    return { ok: false, error: "signal_hub_not_configured" };
+  }
 
   let lastError = "rpc_failed";
   for (let attempt = 1; attempt <= REVOKE_RPC_MAX_ATTEMPTS; attempt += 1) {
+    const stub = getUserSignalStub(env, userId);
     try {
       const res = await stub.fetch(
         new Request("https://signal.internal/internal/revoke", {
@@ -113,8 +118,8 @@ export async function notifySignalRevoke(
           },
           body: JSON.stringify({
             scope,
-            ...(deviceId ? { deviceId } : {}),
-            ...(sessionId ? { sessionId } : {}),
+            ...(scope === "device" && deviceId ? { deviceId } : {}),
+            ...(scope !== "user" && sessionId ? { sessionId } : {}),
             reason,
           }),
         }),
@@ -131,13 +136,83 @@ export async function notifySignalRevoke(
   return { ok: false, error: lastError, attempts: REVOKE_RPC_MAX_ATTEMPTS };
 }
 
+function isClientOnlyPlatformOrKind(value) {
+  if (typeof value !== "string") return false;
+  const normalized = value.trim().toLowerCase();
+  return (
+    normalized === "ios" ||
+    normalized === "android" ||
+    normalized === "mobile" ||
+    normalized === "web" ||
+    normalized.startsWith("web-")
+  );
+}
+
+function inferDirectoryClientRole(deviceId, platform, knownRoles) {
+  const known = knownRoles && typeof knownRoles === "object" ? knownRoles[deviceId] : null;
+  if (known === "client" || known === "host") return known;
+  return isClientOnlyPlatformOrKind(platform) ? "client" : "host";
+}
+
+async function syncDeviceSessionOwnershipInD1(
+  db,
+  {
+    userId,
+    deviceId,
+    sessionId,
+    clientRole,
+    clientName,
+    clientKind,
+    createIfMissing = false,
+    nowMs,
+  },
+) {
+  if (!db || !userId || !deviceId || !sessionId) return;
+  const existing = await db
+    .prepare("SELECT session_id FROM account_devices WHERE user_id = ? AND device_id = ?")
+    .bind(userId, deviceId)
+    .first();
+  if (existing) {
+    if (existing.session_id !== sessionId) {
+      await db
+        .prepare(
+          "UPDATE account_devices SET session_id = ?, updated_at = ? WHERE user_id = ? AND device_id = ?",
+        )
+        .bind(sessionId, nowMs, userId, deviceId)
+        .run();
+    }
+    return;
+  }
+  if (!createIfMissing || clientRole !== "host") return;
+
+  const fallbackName =
+    typeof clientName === "string" && clientName.trim()
+      ? clientName.trim().slice(0, 120)
+      : deviceId;
+  const fallbackPlatform =
+    typeof clientKind === "string" && clientKind.trim()
+      ? clientKind.trim().slice(0, 64)
+      : "unknown";
+  await db
+    .prepare(
+      `INSERT INTO account_devices
+        (user_id, device_id, name, platform, app_version, relay_host_id, shareable, share_fingerprint, reachability, session_id, last_seen_at, updated_at)
+       VALUES (?, ?, ?, ?, NULL, NULL, 0, NULL, 'none', ?, ?, ?)
+       ON CONFLICT (user_id, device_id) DO UPDATE SET
+         session_id = excluded.session_id,
+         updated_at = excluded.updated_at`,
+    )
+    .bind(userId, deviceId, fallbackName, fallbackPlatform, sessionId, nowMs, nowMs)
+    .run();
+}
+
 function mapDirectoryReachabilityToLegacy(reachability) {
   if (reachability === "global") return "global";
   if (reachability === "tailscale" || reachability === "lan") return "lan";
   return "none";
 }
 
-function mergeSignalLiveAndDirectoryDevices(liveDevices, directoryRows) {
+function mergeSignalLiveAndDirectoryDevices(liveDevices, directoryRows, knownRoles = {}) {
   const merged = [];
   const seenDeviceIds = new Set();
 
@@ -154,12 +229,13 @@ function mergeSignalLiveAndDirectoryDevices(liveDevices, directoryRows) {
     if (seenDeviceIds.has(deviceId)) continue;
     seenDeviceIds.add(deviceId);
     const remoteAccessEnabled = Boolean(row.shareable);
+    const clientRole = inferDirectoryClientRole(deviceId, row.platform, knownRoles);
     merged.push({
       deviceId,
       name: String(row.name),
       platform: String(row.platform),
       appVersion: row.app_version ?? null,
-      clientRole: "host",
+      clientRole,
       // Directory rows NEVER overwrite real-time online status.
       signalOnline: false,
       remoteAccessEnabled,
@@ -225,6 +301,28 @@ export async function handleSignalRoute({ request, url, pathname, env, db, keyIn
       return respond(jsonResponse(400, { ok: false, error: "invalid_device_id" }));
     }
 
+    let clientRole = isClientOnlyPlatformOrKind(auth.clientKind) ? "client" : "host";
+    if (body.data.clientRole !== undefined) {
+      if (
+        typeof body.data.clientRole !== "string" ||
+        !VALID_CLIENT_ROLES.has(body.data.clientRole)
+      ) {
+        return respond(jsonResponse(400, { ok: false, error: "invalid_client_role" }));
+      }
+      clientRole = body.data.clientRole;
+    }
+
+    await syncDeviceSessionOwnershipInD1(db, {
+      userId: auth.userId,
+      deviceId: deviceId.value,
+      sessionId: auth.sessionId,
+      clientRole,
+      clientName: auth.clientName,
+      clientKind: auth.clientKind,
+      createIfMissing: clientRole === "host",
+      nowMs,
+    });
+
     const minted = await issueSignalToken({
       userId: auth.userId,
       sessionId: auth.sessionId,
@@ -251,15 +349,24 @@ export async function handleSignalRoute({ request, url, pathname, env, db, keyIn
 
   const sigAuth = await authenticateSignalRequest(request, url, { env, db, keyInfo, nowMs });
   if (!sigAuth.ok) {
-    // Compensation: if D1 says this user/session is revoked, best-effort evict any lingering live socket in DO.
+    // Compensation: if D1 says this user/session is revoked, best-effort evict ONLY that
+    // revoked scope in DO (never pass deviceId for session-scoped revocations, or a delayed
+    // old-session retry would clobber a freshly re-authenticated session on the same device).
     if (sigAuth.revokeScope && sigAuth.userId) {
-      await notifySignalRevoke(env, {
-        userId: sigAuth.userId,
-        scope: sigAuth.revokeScope === "user" ? "user" : "session",
-        sessionId: sigAuth.sessionId,
-        deviceId: sigAuth.deviceId,
-        reason: sigAuth.error,
-      });
+      if (sigAuth.revokeScope === "user") {
+        await notifySignalRevoke(env, {
+          userId: sigAuth.userId,
+          scope: "user",
+          reason: sigAuth.error,
+        });
+      } else {
+        await notifySignalRevoke(env, {
+          userId: sigAuth.userId,
+          scope: "session",
+          sessionId: sigAuth.sessionId,
+          reason: sigAuth.error,
+        });
+      }
     }
     return respond(jsonResponse(sigAuth.status || 401, { ok: false, error: sigAuth.error }));
   }
@@ -275,6 +382,13 @@ export async function handleSignalRoute({ request, url, pathname, env, db, keyIn
         jsonResponse(405, { ok: false, error: "method_not_allowed" }, { allow: "GET" }),
       );
     }
+    await syncDeviceSessionOwnershipInD1(db, {
+      userId: sigAuth.userId,
+      deviceId: sigAuth.deviceId,
+      sessionId: sigAuth.sessionId,
+      createIfMissing: false,
+      nowMs,
+    });
     const headers = new Headers();
     const upgrade = request.headers.get("upgrade");
     if (upgrade) headers.set("upgrade", upgrade);
@@ -310,6 +424,10 @@ export async function handleSignalRoute({ request, url, pathname, env, db, keyIn
     }
     const livePayload = await doRes.json();
     const liveDevices = Array.isArray(livePayload?.devices) ? livePayload.devices : [];
+    const knownRoles =
+      livePayload && typeof livePayload.knownRoles === "object" && livePayload.knownRoles
+        ? livePayload.knownRoles
+        : {};
 
     const staleCutoff = nowMs - SIGNAL_DIRECTORY_STALE_WINDOW_MS;
     const { results } = await db
@@ -322,7 +440,7 @@ export async function handleSignalRoute({ request, url, pathname, env, db, keyIn
       .bind(sigAuth.userId, staleCutoff)
       .all();
     const directoryRows = Array.isArray(results) ? results : [];
-    const devices = mergeSignalLiveAndDirectoryDevices(liveDevices, directoryRows);
+    const devices = mergeSignalLiveAndDirectoryDevices(liveDevices, directoryRows, knownRoles);
 
     return respond(
       jsonResponse(200, {
@@ -351,6 +469,9 @@ export async function handleSignalRoute({ request, url, pathname, env, db, keyIn
       return respond(jsonResponse(400, { ok: false, error: normalized.error }));
     }
     const p = normalized.profile;
+    if (p.clientRole !== "host") {
+      return respond(jsonResponse(400, { ok: false, error: "directory_host_only" }));
+    }
     await db
       .prepare(
         `INSERT INTO account_devices

@@ -166,8 +166,7 @@ export async function handleDoPairResponse(host, ws, attachment, msg, nowMs) {
   }
 
   if (msg.ok) {
-    host.store.updatePairSessionStatus(requestId, "responded");
-    host.sendJson(initiator.ws, {
+    const delivered = host.sendJson(initiator.ws, {
       type: "pair_response",
       requestId,
       toDeviceId: attachment.deviceId,
@@ -176,9 +175,20 @@ export async function handleDoPairResponse(host, ws, attachment, msg, nowMs) {
       bToACiphertext: msg.bToACiphertext,
       serverTime: nowMs,
     });
+    if (!delivered) {
+      host.store.deletePairSession(requestId);
+      host.sendJson(ws, {
+        type: "pair_error",
+        requestId,
+        code: "initiator_unreachable",
+        serverTime: nowMs,
+      });
+      return;
+    }
+    host.store.updatePairSessionStatus(requestId, "responded");
   } else {
     host.store.deletePairSession(requestId);
-    host.sendJson(initiator.ws, {
+    const delivered = host.sendJson(initiator.ws, {
       type: "pair_response",
       requestId,
       toDeviceId: attachment.deviceId,
@@ -187,6 +197,14 @@ export async function handleDoPairResponse(host, ws, attachment, msg, nowMs) {
       error: typeof msg.error === "string" ? msg.error : "pairing_rejected",
       serverTime: nowMs,
     });
+    if (!delivered) {
+      host.sendJson(ws, {
+        type: "pair_error",
+        requestId,
+        code: "initiator_unreachable",
+        serverTime: nowMs,
+      });
+    }
   }
 }
 
@@ -234,20 +252,45 @@ export async function handleDoPairFinalize(host, ws, attachment, msg, nowMs) {
 
   const active = host.collectHealthyActiveByDevice(nowMs);
   const target = active.get(pair.toDeviceId);
-  if (target && target.attachment.connEpoch === pair.toConnEpoch) {
-    const targetAuth = await host.verifySocketActiveInD1(target.ws, target.attachment, nowMs, {
-      force: true,
+  if (!target || target.attachment.connEpoch !== pair.toConnEpoch) {
+    host.sendJson(ws, {
+      type: "pair_error",
+      requestId,
+      code: "target_offline",
+      serverTime: nowMs,
     });
-    if (targetAuth.ok) {
-      host.sendJson(target.ws, {
-        type: "pair_finalize",
-        requestId,
-        fromDeviceId: attachment.deviceId,
-        ...(aToBCiphertext ? { aToBCiphertext } : {}),
-        initiatorShareUnavailable: shareUnavailable,
-        serverTime: nowMs,
-      });
-    }
+    return;
+  }
+
+  const targetAuth = await host.verifySocketActiveInD1(target.ws, target.attachment, nowMs, {
+    force: true,
+  });
+  if (!targetAuth.ok) {
+    host.sendJson(ws, {
+      type: "pair_error",
+      requestId,
+      code: "target_revoked",
+      serverTime: nowMs,
+    });
+    return;
+  }
+
+  const delivered = host.sendJson(target.ws, {
+    type: "pair_finalize",
+    requestId,
+    fromDeviceId: attachment.deviceId,
+    ...(aToBCiphertext ? { aToBCiphertext } : {}),
+    initiatorShareUnavailable: shareUnavailable,
+    serverTime: nowMs,
+  });
+  if (!delivered) {
+    host.sendJson(ws, {
+      type: "pair_error",
+      requestId,
+      code: "target_unreachable",
+      serverTime: nowMs,
+    });
+    return;
   }
 
   host.sendJson(ws, { type: "pair_finalized", requestId, serverTime: nowMs });

@@ -22,6 +22,11 @@ export class SignalDoStore {
         conn_epoch INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS device_roles (
+        device_id TEXT PRIMARY KEY,
+        client_role TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS revoked_entries (
         kind TEXT NOT NULL,
         target_id TEXT NOT NULL,
@@ -86,6 +91,28 @@ export class SignalDoStore {
       .exec("SELECT conn_epoch FROM device_epochs WHERE device_id = ?", deviceId)
       .toArray()[0];
     return row ? Number(row.conn_epoch) : 0;
+  }
+
+  upsertDeviceRole(deviceId, clientRole, nowMs) {
+    this.sql.exec(
+      `INSERT INTO device_roles (device_id, client_role, updated_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT (device_id) DO UPDATE SET
+         client_role = excluded.client_role,
+         updated_at = excluded.updated_at`,
+      deviceId,
+      clientRole,
+      nowMs,
+    );
+  }
+
+  getKnownDeviceRoles() {
+    const rows = this.sql.exec("SELECT device_id, client_role FROM device_roles").toArray();
+    const out = {};
+    for (const row of rows) {
+      out[String(row.device_id)] = String(row.client_role);
+    }
+    return out;
   }
 
   recordRevocation({ kind, targetId, revokedAt, expiresAt, reason }) {

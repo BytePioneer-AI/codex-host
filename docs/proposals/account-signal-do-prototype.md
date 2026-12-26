@@ -51,7 +51,7 @@ PR 1 严格保持现有生产配置 `services/account-worker/wrangler.toml` 与�
 }
 ```
 
-浏览器端连接 `/v1/signal/ws` 使用 `Sec-WebSocket-Protocol: codexhost-signal-v1, codexhost-sig.<jwt>`，服务端响应头仅回显非机密子协议 `codexhost-signal-v1`；任何 `?token=` 或 `?signalToken=` 查询参数直接返回 `400 token_in_query_forbidden`。
+浏览器端连接 `/v1/signal/ws` 必须同时携带 `Sec-WebSocket-Protocol: codexhost-signal-v1, codexhost-sig.<jwt>`，服务端响应头仅回显非机密子协议 `codexhost-signal-v1`；若缺少 `codexhost-signal-v1` 直接返回 `400 missing_signal_subprotocol`（严禁任何情况下回显含 JWT 的子协议字符串）；任何 `?token=` 或 `?signalToken=` 查询参数直接返回 `400 token_in_query_forbidden`。
 
 ---
 
@@ -64,7 +64,7 @@ PR 1 严格保持现有生产配置 `services/account-worker/wrangler.toml` 与�
 | `POST /v1/signal/token` | Bearer `accessToken` | 请求 `{ deviceId }`，经 D1 校验会话未撤销后签发 `signalToken`，同时返回 `signalUrl`、`keepaliveIntervalMs`（60s）、`onlineTimeoutMs`（150s）、`directoryRenewIntervalMs`（24h） |
 | `GET /v1/signal/ws` | Bearer / WS 子协议 `signalToken` | Worker 校验签名与 D1 活跃会话后，通过内部 binding 转发至 `SIGNAL_HUB.idFromName("user:" + sub)` 完成 101 升级 |
 | `GET /v1/signal/devices` | Bearer `signalToken` | 读取 DO 实时在线设备（触发惰性判活与 D1 对账），并合入 D1 `account_devices` 近 30 天离线名录；D1 行固定标记 `signalOnline: false`，绝不覆盖 DO 实时在线状态 |
-| `PUT /v1/signal/directory` | Bearer `signalToken` | 低频名录续期（启动/属性变更/每 24h），强校验 `body.deviceId === claims.did` |
+| `PUT /v1/signal/directory` | Bearer `signalToken` | 低频 Host 名录续期（启动/属性变更/每 24h），强校验 `body.deviceId === claims.did` 且仅允许 `clientRole === "host"`（`client` 返回 `400 directory_host_only`） |
 | `POST /v1/signal/reconcile` | Bearer `signalToken` | 显式触发当前账号 DO 活跃连接与 D1 会话状态对账，踢除残留已撤销连接 |
 
 ### 3.2 三轴设备状态表达
@@ -80,19 +80,20 @@ PR 1 严格保持现有生产配置 `services/account-worker/wrangler.toml` 与�
 - **Hibernation 红线**：`UserSignalDO` 强制使用 `ctx.acceptWebSocket(server, tags)`、`ws.serializeAttachment()` / `ws.deserializeAttachment()` 与 `ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"))`；严禁 `ws.accept()`、`ws.addEventListener()`、`setInterval`、`setTimeout`，跨唤醒不依赖内存态。
 - **惰性判活**：客户端每 60s 发送文本帧 `"ping"`，CF 边缘直接回复 `"pong"` 不唤醒 DO；DO 在查询或配对时通过 `Math.max(attachment.lastSeenAt, ctx.getWebSocketAutoResponseTimestamp(ws))` 惰性判定 150s 超时并清理静默死连接（`4408 keepalive_timeout`）。
 - **连接代次 `connEpoch`**：DO SQLite 表 `device_epochs` 为每个 `deviceId` 单调递增 `connEpoch`。同设备重连立即踢除旧连接（`4409 replaced_by_newer_connection`）；旧连接若迟到触发 `webSocketClose` 或残余消息，因 `attachment.connEpoch < currentEpoch` 直接丢弃，绝不覆盖新连接在线状态或广播误离线。
-- **E2EE 配对消息**：`pair_request` → `pair_response` → `pair_finalize`（及 `pair_cancel` / `pair_aborted`）。DO SQLite `pair_sessions` 仅存路由元信息与 `connEpoch`，**不存任何密文或凭据**；`pair_finalize` 或任一端断线/撤销时立即删除并通知对端。
+- **E2EE 配对消息**：`pair_request` → `pair_response` → `pair_finalize`（及 `pair_cancel` / `pair_aborted`）。DO SQLite `pair_sessions` 仅存路由元信息与 `connEpoch`，**不存任何密文或凭据**；`pair_finalize` 仅在目标在线、D1 鉴权有效且成功投递后才返回 `pair_finalized`，否则明确返回 `pair_error`（`target_offline` / `target_revoked` / `target_unreachable`）。
 - **在线凭据续期**：长连接可在过期前发送 `{ type: "auth_refresh", signalToken }` 原位刷新 `tokenExpSec` 而不断链；过期未续期连接在下次消息或查询时被惰性断开（`4401 token_expired`）。
 
 ---
 
 ## 4. 主动撤销闭环与 RPC 失败补偿
 
-1. **D1 权威源 + 内部 binding 主动踢线**：既有撤销入口（`/v1/devices/:id/revoke`、`DELETE /v1/devices/:id`、`/v1/auth/logout`、`DELETE /v1/me`、`/v1/web/*`、`/v1/admin/*`）先落库 D1，成功后通过内部 `SIGNAL_HUB` binding 调用 `/internal/revoke`（最多重试 2 次），写入 DO SQLite `revoked_entries` 墓碑、关闭匹配 WS（`4401` / `4403`）、中止在途 `pair_sessions` 并广播 `device_offline`。
-2. **RPC 失败三层补偿**：即使 DO `/internal/revoke` 全部失败，D1 撤销响应不受影响，且由三层防线兜底：
-   - **重连/查询网关层**：所有 `/v1/signal/ws` 与 `/v1/signal/*` 必先核对 D1 `users.disabled_at` 与 `refresh_sessions.revoked_at`，命中即拒绝并向 DO 发起补偿踢线；
+1. **D1 权威源 + 内部 binding 主动踢线**：既有撤销入口先落库 D1，成功后通过内部 `SIGNAL_HUB` binding 调用 `/internal/revoke`（最多 2 次重试，每次重试重新调用 `SIGNAL_HUB.get(id)` 获取新 stub，严禁复用抛错后的损坏 stub）；同时 `POST /v1/signal/token`、`GET /v1/signal/ws` 与 Host `register` 保持 D1 `account_devices.session_id` 与实时会话归属一致，避免重登或未完成名录写入时撤销错杀旧会话或漏杀新会话。
+2. **会话级撤销与设备级撤销严格隔离**：`scope: "session"` 仅写 `session` 墓碑并只踢匹配 `sessionId` 的连接与在途配对，绝不写 `device` 墓碑、绝不误伤同设备重新登录后的新会话。
+3. **RPC 失败三层补偿**：即使 DO `/internal/revoke` 全部失败，D1 撤销响应不受影响，且由三层防线兜底：
+   - **重连/查询网关层**：所有 `/v1/signal/ws` 与 `/v1/signal/*` 必先核对 D1 `users.disabled_at` 与 `refresh_sessions.revoked_at`，命中即拒绝并向 DO 发起严格限定对应作用域的补偿踢线；
    - **配对与活动检查层**：`UserSignalDO` 处理任何 `pair_request` / `pair_response` / `pair_finalize`（及非保活消息每 5 分钟）时直查 `this.env.DB`，命中已撤销会话立即断开残留连接并拒绝配对；
-   - **显式对账接口**：`/v1/signal/reconcile` 与 `/v1/signal/devices` 对 DO 活跃连接执行 D1 对账清理。
-3. **撤销后重新登录不自锁**：`device` / `user` 墓碑基于 `sessionCreatedAt <= revokedAt` 判定，`session` 墓碑精确匹配旧 `sessionId`，因此同一台设备后续重新登录获取新 `sessionId` 后可立即恢复上线。
+   - **显式对账接口**：`/v1/signal/reconcile` 与 `/v1/signal/devices` 对 DO 活跃连接执行 D1 对账清理，并结合 DO `device_roles` 与平台推断保留离线设备角色。
+4. **撤销后重新登录不自锁**：`device` / `user` 墓碑基于 `sessionCreatedAt <= revokedAt` 判定，`session` 墓碑精确匹配旧 `sessionId`，因此同一台设备后续重新登录获取新 `sessionId` 后可立即恢复上线。
 
 ---
 

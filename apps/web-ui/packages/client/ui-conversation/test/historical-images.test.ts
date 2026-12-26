@@ -141,6 +141,36 @@ describe("HistoricalImageCache", () => {
     expect(harness.revokedUrls).toEqual([url1]);
   });
 
+  it("keeps an evicted image alive for every lease waiting on the same load", async () => {
+    const harness = createHarness({ maxEntries: 1 });
+    cleanups.push(() => {
+      harness.dispose();
+      harness.restoreUrls();
+    });
+    const session = "sess-preview" as SessionId;
+    const { readAttachment } = harness.mountSession(session);
+    const a = makeRef("web-image:a.webp");
+    const b = makeRef("web-image:b.webp");
+
+    const [first, shared, next] = await Promise.all([
+      harness.cache.acquireLease(session, a),
+      harness.cache.acquireLease(session, a),
+      harness.cache.acquireLease(session, b),
+    ]);
+    expect(readAttachment).toHaveBeenCalledTimes(2);
+    expect(shared.url).toBe(first.url);
+    expect(harness.cache.peek(session, a)).toBeUndefined();
+    expect(harness.cache.peek(session, b)).toBe(next.url);
+    expect(harness.revokedUrls).toEqual([]);
+    first.release();
+    expect(harness.revokedUrls).toEqual([]);
+    shared.release();
+    expect(harness.revokedUrls).toEqual([first.url]);
+    next.release();
+    harness.dispose();
+    expect(harness.revokedUrls).toEqual([first.url, next.url]);
+  });
+
   it("enforces maxEntries and maxBytes LRU budgets and revokes evicted blob URLs", async () => {
     const harness = createHarness({ maxEntries: 2, maxBytes: 2500 });
     cleanups.push(() => {

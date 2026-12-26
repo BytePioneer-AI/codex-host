@@ -94,7 +94,6 @@ export function UiCardShell({
   const isPending = status === "pending";
   const isSubmitted = status === "submitted";
   const isDismissed = status === "dismissed";
-  const isExpired = status === "expired";
   const isCollapsible = (isSubmitted || isDismissed) && onToggleCollapsed !== undefined;
 
   if (isLoading) {
@@ -175,8 +174,6 @@ export function UiCardShell({
     <Tag tone="success">{labels.submittedReadonly}</Tag>
   ) : isDismissed ? (
     <Tag tone="neutral">{labels.dismissed}</Tag>
-  ) : isExpired ? (
-    <Tag tone="neutral">{labels.expired}</Tag>
   ) : null;
   const showHeader =
     title.trim().length > 0 || Boolean(description) || statusTag !== null || hasControls;
@@ -185,7 +182,7 @@ export function UiCardShell({
   return (
     <div className={clsx(css.shellWrap, className)}>
       <section
-        className={clsx(css.card, isExpired && css.expiredCard)}
+        className={css.card}
         data-ui-card={cardId}
         data-ui-card-shell=""
         data-ui-card-status={submitting ? "submitting" : status}

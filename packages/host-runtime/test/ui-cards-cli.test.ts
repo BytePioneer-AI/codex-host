@@ -95,7 +95,8 @@ describe("codexhost ui CLI and control routes", () => {
       diagnosticOutput: helpErr.stream,
     });
     expect(helpCode).toBe(0);
-    expect(helpOut.text()).toContain("codexhost ui <decide|render|withdraw>");
+    expect(helpOut.text()).toContain("codexhost ui <decide|render>");
+    expect(helpOut.text()).not.toContain("withdraw");
     expect(helpOut.text()).toContain("--mode spec");
     expect(helpOut.text()).toContain("--mode html");
 
@@ -115,7 +116,7 @@ describe("codexhost ui CLI and control routes", () => {
     const errOut1 = captureStream();
     const errDiag1 = captureStream();
     const code1 = await runDelegationCli({
-      arguments: ["ui", "withdraw", "card-123"],
+      arguments: ["ui", "decide", "--file", "-"],
       environment: {
         [DELEGATION_RUNTIME_ENDPOINT_ENV]: "http://127.0.0.1:9",
         [DELEGATION_RUNTIME_TOKEN_ENV]: "secret",
@@ -130,7 +131,7 @@ describe("codexhost ui CLI and control routes", () => {
     const errOut2 = captureStream();
     const errDiag2 = captureStream();
     const code2 = await runDelegationCli({
-      arguments: ["ui", "withdraw", "card-123"],
+      arguments: ["ui", "decide", "--file", "-"],
       environment: {
         [DELEGATION_RUNTIME_ENDPOINT_ENV]: "http://127.0.0.1:9",
         [DELEGATION_THREAD_ID_ENV]: "thread-1",
@@ -140,9 +141,25 @@ describe("codexhost ui CLI and control routes", () => {
     });
     expect(code2).toBe(1);
     expect(errDiag2.text()).toContain("仅限 CodexHost 托管会话内调用");
+
+    // `ui withdraw` CLI subcommand is no longer exposed
+    const errOut3 = captureStream();
+    const errDiag3 = captureStream();
+    const code3 = await runDelegationCli({
+      arguments: ["ui", "withdraw", "card-123"],
+      environment: {
+        [DELEGATION_RUNTIME_ENDPOINT_ENV]: "http://127.0.0.1:9",
+        [DELEGATION_RUNTIME_TOKEN_ENV]: "secret",
+        [DELEGATION_THREAD_ID_ENV]: "thread-1",
+      },
+      output: errOut3.stream,
+      diagnosticOutput: errDiag3.stream,
+    });
+    expect(code3).toBe(1);
+    expect(errDiag3.text()).toContain("Unknown ui command 'withdraw'");
   });
 
-  it("supports decide (--file and stdin), render --mode html, withdraw, GET /v1/ui-cards/:cardId, and --wait timeout exit 0", async () => {
+  it("supports decide (--file and stdin), render --mode html, GET /v1/ui-cards/:cardId, and --wait timeout exit 0", async () => {
     const dir = await makeTempDir();
     const store = new MappingStore({ directory: path.join(dir, "store") });
     await store.initialize();
@@ -271,22 +288,6 @@ describe("codexhost ui CLI and control routes", () => {
       expect(code3).toBe(0);
       expect(out3.text()).toContain("kind: html");
       expect(out3.text()).toContain("status: pending");
-
-      // 4. withdraw
-      const out4 = captureStream();
-      const err4 = captureStream();
-      const code4 = await runDelegationCli({
-        arguments: ["ui", "withdraw", createdDecide.cardId, "--reason", "Superseded"],
-        environment: env,
-        output: out4.stream,
-        diagnosticOutput: err4.stream,
-      });
-      expect(code4).toBe(0);
-      expect(JSON.parse(out4.text())).toMatchObject({
-        status: "expired",
-        cardId: createdDecide.cardId,
-        card: { expiredReason: "withdrawn" },
-      });
     } finally {
       service.close();
       await controlServer.close();
@@ -502,29 +503,37 @@ describe("codexhost ui CLI and control routes", () => {
     }
   });
 
-  it("upgrades an existing v1 private codexhost-ui skill file on disk to v2", async () => {
-    const dir = await makeTempDir();
-    const dataDir = path.join(dir, ".codexhost");
-    const dest = uiCardsSkillPath({ dataDirectory: dataDir });
-    await mkdir(path.dirname(dest), { recursive: true });
-    await writeFile(dest, "---\nname: codexhost-ui\nversion: 1\n---\nold v1 skill\n", "utf8");
+  it("upgrades existing v1 and v2 private codexhost-ui skill files on disk to v3 without ui withdraw", async () => {
+    for (const oldVersion of [1, 2]) {
+      const dir = await makeTempDir();
+      const dataDir = path.join(dir, ".codexhost");
+      const dest = uiCardsSkillPath({ dataDirectory: dataDir });
+      await mkdir(path.dirname(dest), { recursive: true });
+      await writeFile(
+        dest,
+        `---\nname: codexhost-ui\nversion: ${oldVersion}\n---\nold v${oldVersion} skill\n`,
+        "utf8",
+      );
 
-    const updated = await ensureUiCardsSkill({ dataDirectory: dataDir });
-    expect(updated.status).toBe("updated");
-    expect(updated.version).toBe(2);
-    expect(UI_CARDS_SKILL_VERSION).toBe(2);
+      const updated = await ensureUiCardsSkill({ dataDirectory: dataDir });
+      expect(updated.status).toBe("updated");
+      expect(updated.version).toBe(3);
+      expect(UI_CARDS_SKILL_VERSION).toBe(3);
 
-    const written = await readFile(dest, "utf8");
-    expect(written).toBe(CODEXHOST_UI_SKILL);
-    expect(written).toContain("version: 2");
-    expect(written).toContain(
-      "## 2. Declarative Native Interactive Card (`ui render --mode spec`)",
-    );
-    expect(written).toContain("formatNumber");
+      const written = await readFile(dest, "utf8");
+      expect(written).toBe(CODEXHOST_UI_SKILL);
+      expect(written).toContain("version: 3");
+      expect(written).not.toContain("ui withdraw");
+      expect(written).toContain("Send a new card to revise");
+      expect(written).toContain(
+        "## 2. Declarative Native Interactive Card (`ui render --mode spec`)",
+      );
+      expect(written).toContain("formatNumber");
 
-    const unchanged = await ensureUiCardsSkill({ dataDirectory: dataDir });
-    expect(unchanged.status).toBe("current");
-    expect(unchanged.version).toBe(2);
+      const unchanged = await ensureUiCardsSkill({ dataDirectory: dataDir });
+      expect(unchanged.status).toBe("current");
+      expect(unchanged.version).toBe(3);
+    }
   });
 
   it("rejects get, wait, and withdraw when boundThreadId does not own the card", async () => {

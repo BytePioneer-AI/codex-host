@@ -2310,6 +2310,10 @@ export class AppServerHost {
         ? { mailDirectThread: (mailInput) => options.watchRebindRegistry!.mail!(mailInput) }
         : {}),
       isThreadWaiting: (id) => this.#isLocalThreadBlocked(id),
+      resolveActiveTurnId: (id) =>
+        this.#externalRuntime.get(id)?.activeTurnId ??
+        this.#externalRuntime.get(id)?.admittingTurnId ??
+        this.#liveActiveOfficialTurnId(id),
       clientEvents: this.clientEvents,
       writeNotification: (message) => this.#writer.json(message),
       diagnose: (error) => this.#diagnose(error),
@@ -6934,7 +6938,7 @@ export class AppServerHost {
       developerInstructions: uiCardsBridge.roleThreadDeveloperInstructions(
         developerInstructions,
         roleInstructions(role),
-        origin === "client" || this.#options.externalOnly === true,
+        params.ephemeral !== true && (origin === "client" || this.#options.externalOnly === true),
         this.#options.environment,
       ),
     };

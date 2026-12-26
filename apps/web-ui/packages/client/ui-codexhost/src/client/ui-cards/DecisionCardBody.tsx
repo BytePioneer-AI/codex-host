@@ -61,6 +61,7 @@ export interface DecisionCardLabels {
   readonly modeFlip: string;
   readonly modeAriaLabel: string;
   readonly comparePairShort: (left: string, right: string) => string;
+  readonly adoptedTag: string;
   readonly recommendedTag: string;
   readonly currentTag: string;
   readonly notePlaceholder: string;
@@ -233,20 +234,41 @@ export function DecisionCardBody({
 }: DecisionCardBodyProps): ReactNode {
   const isReadonly = status !== "pending";
   const isNarrow = useIsNarrowViewport();
+  const committedOptionId = status === "submitted" ? submission?.selectedOptionId : undefined;
 
   const initialSelectedId = useMemo<string | undefined>(() => {
-    if (submission?.selectedOptionId) return submission.selectedOptionId;
+    if (committedOptionId) return committedOptionId;
     const recommended = payload.options.find((opt) => opt.recommended);
     return recommended?.id;
-  }, [payload.options, submission?.selectedOptionId]);
+  }, [committedOptionId, payload.options]);
+
+  const initialReadonlyPreviewId = useMemo<string | undefined>(
+    () => committedOptionId ?? initialSelectedId ?? payload.options[0]?.id,
+    [committedOptionId, initialSelectedId, payload.options],
+  );
 
   const [localSelectedId, setLocalSelectedId] = useState<string | undefined>(initialSelectedId);
+  const [readonlyPreviewId, setReadonlyPreviewId] = useState<string | undefined>(
+    initialReadonlyPreviewId,
+  );
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [localNote, setLocalNote] = useState<string>(() => submission?.note ?? "");
   const [zoomedItemId, setZoomedItemId] = useState<string | null>(null);
   const [swipePair, setSwipePair] = useState<readonly [string, string] | undefined>(undefined);
   const [pairMenuOpen, setPairMenuOpen] = useState(false);
   const [measuredHtmlHeights, setMeasuredHtmlHeights] = useState<Record<string, number>>({});
+
+  const prevReadonlyRef = useRef(isReadonly);
+  const prevCommittedRef = useRef(committedOptionId);
+  useEffect(() => {
+    if (prevReadonlyRef.current !== isReadonly || prevCommittedRef.current !== committedOptionId) {
+      prevReadonlyRef.current = isReadonly;
+      prevCommittedRef.current = committedOptionId;
+      if (isReadonly) {
+        setReadonlyPreviewId(initialReadonlyPreviewId);
+      }
+    }
+  }, [committedOptionId, initialReadonlyPreviewId, isReadonly]);
 
   const handleMeasuredHtmlHeight = useCallback((optionId: string, rawHeight: number): void => {
     const rounded = Math.ceil(rawHeight);
@@ -258,8 +280,18 @@ export function DecisionCardBody({
     });
   }, []);
 
-  const selectedId = isReadonly
-    ? (submission?.selectedOptionId ?? initialSelectedId)
+  const optionMeta = useMemo(() => {
+    const map = new Map<string, { option: UiCardDecideOption; badge: string }>();
+    payload.options.forEach((option, index) => {
+      map.set(option.id, { option, badge: optionBadge(index) });
+    });
+    return map;
+  }, [payload.options]);
+
+  const activeOptionId = isReadonly
+    ? readonlyPreviewId !== undefined && optionMeta.has(readonlyPreviewId)
+      ? readonlyPreviewId
+      : initialReadonlyPreviewId
     : draft !== undefined
       ? draft.selectedOptionId
       : onDraftChange !== undefined
@@ -273,8 +305,8 @@ export function DecisionCardBody({
         ? ""
         : localNote;
 
-  const selectedIdRef = useRef<string | undefined>(selectedId);
-  selectedIdRef.current = selectedId;
+  const selectedIdRef = useRef<string | undefined>(activeOptionId);
+  selectedIdRef.current = activeOptionId;
   const noteValueRef = useRef<string>(note);
   noteValueRef.current = note;
 
@@ -346,22 +378,14 @@ export function DecisionCardBody({
     el.style.height = `${Math.min(maxHeight, Math.max(minHeight, Math.ceil(el.scrollHeight + borderY)))}px`;
   }, [note]);
 
-  const optionMeta = useMemo(() => {
-    const map = new Map<string, { option: UiCardDecideOption; badge: string }>();
-    payload.options.forEach((option, index) => {
-      map.set(option.id, { option, badge: optionBadge(index) });
-    });
-    return map;
-  }, [payload.options]);
-
   const baselineOption = useMemo<UiCardDecideOption | undefined>(
     () => payload.options.find((opt) => opt.role === "current") ?? payload.options[0],
     [payload.options],
   );
 
   const selectedOption = useMemo<UiCardDecideOption | undefined>(
-    () => payload.options.find((opt) => opt.id === selectedId),
-    [payload.options, selectedId],
+    () => payload.options.find((opt) => opt.id === activeOptionId),
+    [activeOptionId, payload.options],
   );
 
   const hoveredOption = useMemo<UiCardDecideOption | undefined>(
@@ -387,13 +411,13 @@ export function DecisionCardBody({
 
     const left = baselineOption ?? payload.options[0]!;
     const selectedTarget =
-      selectedId !== undefined && selectedId !== left.id
-        ? optionMeta.get(selectedId)?.option
+      activeOptionId !== undefined && activeOptionId !== left.id
+        ? optionMeta.get(activeOptionId)?.option
         : undefined;
     const right =
       selectedTarget ?? payload.options.find((opt) => opt.id !== left.id) ?? payload.options[1]!;
     return [left, right];
-  }, [baselineOption, optionMeta, payload.options, selectedId, swipePair]);
+  }, [activeOptionId, baselineOption, optionMeta, payload.options, swipePair]);
 
   const resolvedSwipePairIds = useMemo<readonly [string, string] | undefined>(
     () =>
@@ -439,14 +463,14 @@ export function DecisionCardBody({
     if (payload.options.length === 0) return undefined;
     if (mode === "swipe" && resolvedSwipePair !== null) {
       const [left, right] = resolvedSwipePair;
-      if (selectedId === left.id || selectedId === right.id) return selectedId;
+      if (activeOptionId === left.id || activeOptionId === right.id) return activeOptionId;
       return right.id;
     }
-    if (selectedId !== undefined && optionMeta.has(selectedId)) return selectedId;
+    if (activeOptionId !== undefined && optionMeta.has(activeOptionId)) return activeOptionId;
     return (
       payload.options.find((opt) => opt.id !== baselineOption?.id)?.id ?? payload.options[0]?.id
     );
-  }, [baselineOption?.id, mode, optionMeta, payload.options, resolvedSwipePair, selectedId]);
+  }, [activeOptionId, baselineOption?.id, mode, optionMeta, payload.options, resolvedSwipePair]);
 
   const htmlMaxHeight = mode === "side" ? (inStage ? 520 : 360) : inStage ? 740 : 540;
   const htmlDefaultHeight = mode === "side" ? (inStage ? 340 : 260) : inStage ? 460 : 340;
@@ -507,6 +531,8 @@ export function DecisionCardBody({
         badge,
         role: option.role,
         summary: option.summary,
+        adopted: option.id === committedOptionId,
+        adoptedLabel: labels.adoptedTag,
         recommended: option.recommended,
         recommendedLabel: labels.recommendedTag,
         currentLabel: labels.currentTag,
@@ -515,9 +541,11 @@ export function DecisionCardBody({
       };
     });
   }, [
+    committedOptionId,
     handleMeasuredHtmlHeight,
     hostId,
     htmlMaxHeight,
+    labels.adoptedTag,
     labels.currentTag,
     labels.imageLoadFailed,
     labels.recommendedTag,
@@ -527,25 +555,33 @@ export function DecisionCardBody({
 
   const handleSelectOption = useCallback(
     (optionId: string): void => {
-      if (isReadonly || submitting) return;
+      if (submitting) return;
+      setSwipePair((current) => {
+        if (!current || current.includes(optionId)) return current;
+        return undefined;
+      });
+      if (isReadonly) {
+        setReadonlyPreviewId(optionId);
+        return;
+      }
       commitDraft(optionId, noteValueRef.current);
     },
     [commitDraft, isReadonly, submitting],
   );
 
   const handleCommit = useCallback((): void => {
-    if (isReadonly || submitting || !selectedId) return;
+    if (isReadonly || submitting || !activeOptionId) return;
     const trimmedNote = note.trim().slice(0, UI_CARD_MAX_NOTE_LENGTH);
     onSubmit({
       kind: "decide",
-      selectedOptionId: selectedId,
+      selectedOptionId: activeOptionId,
       ...(trimmedNote.length > 0 ? { note: trimmedNote } : {}),
     });
-  }, [isReadonly, note, onSubmit, selectedId, submitting]);
+  }, [activeOptionId, isReadonly, note, onSubmit, submitting]);
 
   const handleRootKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLDivElement>): void => {
-      if (isReadonly || submitting) return;
+      if (submitting) return;
       if (
         event.nativeEvent.isComposing ||
         compositionGuardRef.current?.guards(event.nativeEvent) === true
@@ -553,8 +589,8 @@ export function DecisionCardBody({
         return;
       }
 
-      if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
-        if (!selectedId) return;
+      if (!isReadonly && (event.metaKey || event.ctrlKey) && event.key === "Enter") {
+        if (!activeOptionId) return;
         event.preventDefault();
         event.stopPropagation();
         handleCommit();
@@ -573,11 +609,11 @@ export function DecisionCardBody({
         const targetOption = payload.options[index];
         if (targetOption !== undefined) {
           event.preventDefault();
-          commitDraft(targetOption.id, noteValueRef.current);
+          handleSelectOption(targetOption.id);
         }
       }
     },
-    [commitDraft, handleCommit, isReadonly, payload.options, selectedId, submitting],
+    [activeOptionId, handleCommit, handleSelectOption, isReadonly, payload.options, submitting],
   );
 
   // Zoom routing (Mandatory Review Fix #3): image -> ImageLightbox, html -> Modal / BottomSheet.
@@ -694,8 +730,9 @@ export function DecisionCardBody({
         <ImageCompareStage
           items={stageItems}
           mode={mode as ImageCompareMode}
-          selectedId={selectedId}
-          onSelect={isReadonly ? undefined : handleSelectOption}
+          selectedId={activeOptionId}
+          readonlyPreview={isReadonly}
+          onSelect={submitting ? undefined : handleSelectOption}
           hoveredId={hoveredId}
           onHoverChange={setHoveredId}
           swipePair={resolvedSwipePairIds}
@@ -712,36 +749,49 @@ export function DecisionCardBody({
           <SlidingListHighlight
             className={css.optionList}
             itemSelector="[data-slide-item]"
-            disabled={isReadonly || submitting}
-            role="radiogroup"
+            disabled={submitting}
+            role={isReadonly ? "group" : "radiogroup"}
             aria-label={payload.title}
           >
             {payload.options.map((option, index) => {
-              const isSelected = option.id === selectedId;
+              const isActive = option.id === activeOptionId;
+              const isCommitted = option.id === committedOptionId;
+              const showBadgeCheck = isReadonly ? isCommitted : isActive;
               const isHovered = option.id === hoveredId;
               const badge = optionBadge(index);
               return (
                 <button
                   key={option.id}
                   type="button"
-                  role="radio"
-                  aria-checked={isSelected}
-                  disabled={isReadonly || submitting}
+                  role={isReadonly ? undefined : "radio"}
+                  aria-checked={isReadonly ? undefined : isActive}
+                  aria-pressed={isReadonly ? isActive : undefined}
+                  disabled={submitting}
                   data-slide-item=""
-                  data-selected={isSelected ? "true" : undefined}
+                  data-selected={isActive ? "true" : undefined}
+                  data-committed={isCommitted ? "true" : undefined}
                   data-hovered={isHovered ? "true" : undefined}
-                  className={clsx(css.optionRow, isSelected && css.optionRowSelected)}
+                  className={clsx(
+                    css.optionRow,
+                    isActive && css.optionRowSelected,
+                    isCommitted && !isActive && css.optionRowCommitted,
+                  )}
                   onClick={() => handleSelectOption(option.id)}
                   onMouseEnter={() => setHoveredId(option.id)}
                   onMouseLeave={() => setHoveredId(null)}
                   onFocus={() => setHoveredId(option.id)}
                   onBlur={() => setHoveredId(null)}
                 >
-                  <span className={css.badge} data-selected={isSelected ? "true" : undefined}>
-                    <span className={css.badgeLetter} aria-hidden={isSelected}>
+                  <span
+                    className={css.badge}
+                    data-selected={!isReadonly && isActive ? "true" : undefined}
+                    data-preview={isReadonly && isActive && !isCommitted ? "true" : undefined}
+                    data-committed={isCommitted ? "true" : undefined}
+                  >
+                    <span className={css.badgeLetter} aria-hidden={showBadgeCheck}>
                       {badge}
                     </span>
-                    <span className={css.badgeCheck} aria-hidden={!isSelected}>
+                    <span className={css.badgeCheck} aria-hidden={!showBadgeCheck}>
                       <UiIcon icon={Tick02Icon} size={13} strokeWidth={2.2} />
                     </span>
                   </span>
@@ -751,6 +801,7 @@ export function DecisionCardBody({
                       <span className={css.optionLabel}>
                         {stripOptionPrefix(option.label, badge)}
                       </span>
+                      {isCommitted && <Tag tone="success">{labels.adoptedTag}</Tag>}
                       {option.recommended && <Tag tone="info">{labels.recommendedTag}</Tag>}
                       {option.role === "current" && <Tag tone="neutral">{labels.currentTag}</Tag>}
                     </span>
@@ -814,7 +865,7 @@ export function DecisionCardBody({
                   variant="primary"
                   size="sm"
                   className={css.primaryButton}
-                  disabled={!selectedId || submitting}
+                  disabled={!activeOptionId || submitting}
                   onClick={handleCommit}
                 >
                   {submitting && <StateDot state="ongoing" size={13} inheritColor />}

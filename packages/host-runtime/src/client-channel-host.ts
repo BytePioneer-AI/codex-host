@@ -529,6 +529,7 @@ export class ClientChannelHost {
     if (
       typeof params.threadId === "string" &&
       method !== "codexhost/thread/sections/move" &&
+      method !== THREAD_TREE_DETACH_METHOD &&
       !isGroupMethod(method) &&
       !isScheduleMethod(method) &&
       !isUiCardsMethod(method)

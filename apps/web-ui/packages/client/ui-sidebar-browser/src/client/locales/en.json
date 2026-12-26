@@ -131,6 +131,8 @@
   "forward.local": "Direct local :{remotePort}",
   "forward.remapped": "Forwarded remote :{remotePort} to 127.0.0.1:{localPort}",
   "forward.switchToStream": "Use stream",
+  "fullscreen.enter": "Fullscreen",
+  "fullscreen.exit": "Exit fullscreen",
   "go": "Go",
   "guide.description": "Browse web pages",
   "guide.title": "Browser",

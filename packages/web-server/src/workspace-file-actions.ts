@@ -17,10 +17,10 @@ const UNC_OR_DEVICE_PATH_PATTERN = /^[\\/]{2}/u;
 export interface WorkspaceDownloadGrant {
   readonly sessionId: string;
   readonly path: string;
+  readonly owner?: string;
 }
 
 interface StoredDownloadTicket extends WorkspaceDownloadGrant {
-  readonly owner: string | undefined;
   readonly expiresAt: number;
 }
 
@@ -33,7 +33,7 @@ export class WorkspaceDownloadTickets {
 
   constructor(private readonly now: () => number = Date.now) {}
 
-  issue(input: { sessionId: string; path: string; owner?: string }): string {
+  issue(input: WorkspaceDownloadGrant): string {
     const current = this.now();
     this.prune(current);
     while (this.tickets.size >= MAX_DOWNLOAD_TICKETS) {
@@ -43,9 +43,7 @@ export class WorkspaceDownloadTickets {
     }
     const token = randomBytes(32).toString("base64url");
     this.tickets.set(token, {
-      sessionId: input.sessionId,
-      path: input.path,
-      owner: input.owner,
+      ...input,
       expiresAt: current + DOWNLOAD_TICKET_TTL_MS,
     });
     return token;
@@ -58,7 +56,11 @@ export class WorkspaceDownloadTickets {
       this.tickets.delete(token);
       return undefined;
     }
-    return { sessionId: entry.sessionId, path: entry.path };
+    return {
+      sessionId: entry.sessionId,
+      path: entry.path,
+      ...(entry.owner !== undefined ? { owner: entry.owner } : {}),
+    };
   }
 
   revokeOwner(owner: string): void {
@@ -288,6 +290,27 @@ function resolveLocalDownloadPath(
   return resolve(root, nativePath);
 }
 
+/** Verify the current target at issuance and redemption, even if a link changed in between. */
+async function localDownloadTarget(
+  response: ServerResponse,
+  workspace: (sessionId: string) => string | undefined | Promise<string | undefined>,
+  sessionId: string,
+  path: string | null,
+  project?: ProjectAccess,
+): Promise<string | undefined> {
+  const root = await workspace(sessionId);
+  if (response.destroyed || response.writableEnded) return;
+  const target = resolveLocalDownloadPath(root, path);
+  if (!target) {
+    response.writeHead(404).end();
+    return;
+  }
+  if (!project) return target;
+  const scoped = await project.resolveFile(sessionId, root, target);
+  if (!scoped) response.writeHead(403).end();
+  return scoped;
+}
+
 /** Issue a short-lived ticket scoped to one verified workspace file. */
 export async function issueWorkspaceDownloadTicket(
   response: ServerResponse,
@@ -320,18 +343,14 @@ export async function issueWorkspaceDownloadTicket(
   ) {
     return;
   }
-  const root = await workspace(sessionId);
-  if (response.destroyed || response.writableEnded) return;
-  const target = resolveLocalDownloadPath(root, path);
-  if (!target) {
-    response.writeHead(404).end();
-    return;
-  }
+  const target = await localDownloadTarget(response, workspace, sessionId, path, project);
+  if (!target) return;
   let file;
   try {
     file = await open(target, constants.O_RDONLY | constants.O_NONBLOCK);
     const meta = await file.stat();
     if (!meta.isFile()) throw new Error("not a regular file");
+    if (response.destroyed || response.writableEnded) return;
     const ticket = tickets.issue({
       sessionId,
       path,
@@ -386,23 +405,23 @@ export async function downloadWorkspaceFile(
   workspace: (sessionId: string) => string | undefined | Promise<string | undefined>,
   grant?: WorkspaceDownloadGrant,
   remote?: RemoteWorkspaceDownloadDelegate,
+  project?: ProjectAccess,
 ): Promise<void> {
   response.setHeader("Cache-Control", "private, no-store");
+  const sessionId = grant ? grant.sessionId : (url.searchParams.get("sessionId") ?? "");
+  if (project && !project.includes(sessionId)) {
+    response.writeHead(403).end();
+    return;
+  }
   if (remote && (await remote.downloadFile(request, response, url, grant))) {
     return;
   }
-  const sessionId = grant ? grant.sessionId : (url.searchParams.get("sessionId") ?? "");
   const path = grant ? grant.path : url.searchParams.get("path");
-  const root = await workspace(sessionId);
-  if (response.destroyed || response.writableEnded) return;
-  const target = resolveLocalDownloadPath(root, path);
-  if (!target) {
-    response.writeHead(404).end();
-    return;
-  }
+  const target = await localDownloadTarget(response, workspace, sessionId, path, project);
+  if (!target) return;
   let file;
   try {
-    // Match workspace preview: absolute paths may name files outside the cwd or without a cwd.
+    // Unscoped workspace previews also support absolute paths outside the cwd.
     file = await open(target, constants.O_RDONLY | constants.O_NONBLOCK);
     const meta = await file.stat();
     if (!meta.isFile()) throw new Error("not a regular file");

@@ -1,8 +1,8 @@
 /** Named tokens through the real Web entry point: sign-in, local access, and immediate revocation. */
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { request as httpRequest, type IncomingHttpHeaders } from "node:http";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { request as httpRequest, type IncomingHttpHeaders, type IncomingMessage } from "node:http";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -271,13 +271,15 @@ it("issues a local project's own link only after enabling sharing on a configure
   symlinkSync(data, join(worktree, "link"), "junction");
   assert.equal((await asset("workspace-file/media", join(data, "external.mp4"))).status, 403);
   assert.equal((await asset("workspace-file/video", "link/external.mp4")).status, 403);
-  const ticketFor = (sessionId: string) =>
+  const ticketFor = (sessionId: string, path = image) =>
     send(base, "/api/workspace-file/download-ticket", {
       method: "POST",
       headers: bearer(secret),
-      body: JSON.stringify({ sessionId, path: image }),
+      body: JSON.stringify({ sessionId, path }),
     });
   assert.equal((await ticketFor("private")).status, 403);
+  assert.equal((await ticketFor("alpha", "link/external.mp4")).status, 403);
+  assert.equal((await asset("workspace-file/download", join(data, "external.mp4"))).status, 403);
   const ticket = await ticketFor("alpha");
   assert.equal(ticket.status, 200);
   const download = () =>
@@ -299,6 +301,21 @@ it("issues a local project's own link only after enabling sharing on a configure
   const { projections } = control.frame.value.value;
   assert.ok(Object.hasOwn(projections, created.value.sessionId));
   assert.equal(Object.hasOwn(projections, unrelated.value.sessionId), false);
+  // Pause a ticket-only download so the response is still open when the link is revoked.
+  const large = join(directory, "large.bin");
+  writeFileSync(large, "");
+  truncateSync(large, 32 * 1024 * 1024);
+  const largeTicket = JSON.parse((await ticketFor("alpha", large)).body).ticket;
+  const ongoing = await new Promise<IncomingMessage>((resolve, reject) => {
+    const url = new URL("/api/workspace-file/download?ticket=" + largeTicket, base);
+    httpRequest(url, { agent: false }, resolve).on("error", reject).end();
+  });
+  t.after(() => {
+    ongoing.destroy();
+  });
+  assert.equal(ongoing.statusCode, 200);
+  const ended = new Promise<void>((resolve) => ongoing.once("close", resolve));
+  ongoing.on("error", () => {}); // Revocation interrupts the body.
   const closed = once(guest.socket, "close", { signal: AbortSignal.timeout(5000) });
   const revoke = (token = LOCAL_TOKEN) =>
     call("codexhost/projectLinkRevoke", { id: link.id }, token);
@@ -306,6 +323,9 @@ it("issues a local project's own link only after enabling sharing on a configure
   assert.equal((await revoke(peerSecret)).ok, false);
   assert.ok((await revoke()).ok);
   await closed;
+  ongoing.resume();
+  await ended;
+  assert.equal(ongoing.complete, false);
   assert.equal((await download()).status, 401);
   assert.equal((await send(base, "/api/auth/status", { headers: bearer(secret) })).status, 401);
   assert.equal((await links()).length, 1);

@@ -1150,6 +1150,8 @@ const server = createWebServer((request, response) => {
             .end("download link expired");
           return;
         }
+        // Ticket requests bypass the normal auth gate, including its revocation tracking.
+        if (grant.owner) connections.track(grant.owner, response);
         await downloadWorkspaceFile(
           request,
           response,
@@ -1157,6 +1159,7 @@ const server = createWebServer((request, response) => {
           (id) => resolveLocalWorkspaceRoot(response, id),
           grant,
           remoteWorkspaceFiles,
+          auth?.project(grant.owner),
         );
         return;
       }
@@ -1194,6 +1197,7 @@ const server = createWebServer((request, response) => {
         (id) => resolveLocalWorkspaceRoot(response, id),
         undefined,
         remoteWorkspaceFiles,
+        requestAuth?.project,
       );
       return;
     }

@@ -4,11 +4,12 @@ import path from "node:path";
 
 import { codexhostDataDirectory } from "./external-clients.js";
 
-const SKILL_VERSION = 3;
+const SKILL_VERSION = 4;
 export const SIDEBAR_BROWSER_SKILL_NAME = "codexhost-browser";
 const PREVIOUS_MANAGED_DIGESTS: readonly string[] = [
   "22517ae95809c0a7bf8bc55418f9fe8e412cbc1c5f72ac7daa479e32dce54f8a",
   "817c9e5c87817c4b24f450a71ddfccdb54641ae2d174412fc8665dfaca8677ff",
+  "0ba339c506941f4444562de223847eb9c82fd46eebed9224a6e9a95b759fdb3f",
 ];
 
 export const CODEXHOST_BROWSER_SKILL = `---
@@ -60,6 +61,12 @@ Run \`browser --help\` or \`browser <command> --help\` for full option syntax.
 6. **Complex escape hatch (\`run-code\`)**:
    - For canvas interactions, multi-step drag-and-drop, or unfamiliar admin consoles where standard steps are insufficient, use \`browser run-code --code '<js>'\` (or \`--file <path|->\`).
    - \`run-code\` exposes an allowlisted Playwright \`(page, signal)\` sandbox: \`page.goto/reload/evaluate/locator/getBy*/frameLocator/mouse/keyboard/waitForSelector/waitForTimeout/waitForLoadState/waitForURL\`, and \`locator.click/dblclick/dragTo(target, opts?)/fill/press/hover/check/selectOption/waitFor/count/innerText/textContent/inputValue/getAttribute/isVisible/boundingBox/evaluate\`. Cross-tab access (\`context.pages()\`) is disallowed.
+
+## When the User Must Act
+
+- **Stop and hand off to the user** whenever the page requires login without provided credentials, two-factor authentication (2FA), a CAPTCHA or human-verification challenge, a browser-native permission or device-picker prompt, or a payment or irreversible high-impact submission.
+- **Never guess credentials or attempt to bypass verification**: keep the collaborative tab open (do not close it), stop sending further browser commands, and end the turn with one concise sentence telling the user what to complete directly in the sidebar browser and to reply when done.
+- **Resume cleanly on the same tab**: once the user replies that they are done, run \`browser snapshot\` on the existing collaborative tab to refresh page state and \`ref\` handles before continuing.
 
 ## Mandatory Error & Takeover Rules
 

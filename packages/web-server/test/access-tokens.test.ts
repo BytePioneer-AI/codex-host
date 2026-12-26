@@ -8,6 +8,7 @@ import { it, type TestContext } from "node:test";
 
 import { AccessTokenStore } from "../src/access-tokens.ts";
 import { CredentialConnections, FailedSignInLimit } from "../src/auth.ts";
+import { ProjectAccess } from "../src/project-access.ts";
 import { PushNotifier } from "../src/push.ts";
 import {
   isLocalConnection,
@@ -17,6 +18,7 @@ import {
 } from "../src/request-trust.ts";
 import { DataDir } from "../src/store.ts";
 import { RpcRegistry } from "../src/transport.ts";
+import { Workspaces } from "../src/workspaces.ts";
 
 function dataDir(t: TestContext): DataDir {
   const root = mkdtempSync(join(tmpdir(), "codexhost-access-tokens-"));
@@ -84,6 +86,37 @@ it("keeps project links distinct and revokes them across processes on disable or
   owner.regenerate();
   assert.equal(web.resolve(replacement), undefined);
   assert.equal(web.projectSharing, false);
+});
+
+it("delivers removal only for sessions visible to the project subscription", (t) => {
+  const data = dataDir(t);
+  const workspaces = new Workspaces(data, data.root);
+  const { workspaceId } = workspaces.attachSession("initial", undefined, data.root);
+  const project = new ProjectAccess(workspaces, workspaceId);
+  const frames: unknown[] = [];
+  const events = project.stream(
+    "$events",
+    {},
+    {
+      id: "guest",
+      closed: false,
+      push: (frame) => frames.push(frame),
+      end() {},
+      fail: assert.fail,
+      onClose() {},
+    },
+  );
+  workspaces.attachSession("later", workspaceId, data.root);
+  const added = { type: "emit", event: "api-session/added", args: [{ sessionId: "later" }] };
+  events.push(added);
+  const removed = (id: string) => ({ type: "emit", event: "api-session/removed", args: [id] });
+  for (const id of ["initial", "later", "unrelated"]) {
+    workspaces.forgetSession(id);
+    events.push({ type: "emit", event: "api-session/status", args: [id] });
+    events.push(removed(id));
+    events.push(removed(id));
+  }
+  assert.deepEqual(frames, [added, removed("initial"), removed("later")]);
 });
 
 it("keeps the existing local token and tightens its file", (t) => {

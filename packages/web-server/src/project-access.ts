@@ -74,7 +74,7 @@ export class ProjectAccess {
     return typeof id === "string" && this.workspace()?.sessionIds.includes(id) === true;
   }
 
-  sessionIds(): ReadonlySet<string> {
+  sessionIds(): Set<string> {
     return new Set(this.workspace()?.sessionIds);
   }
 
@@ -239,20 +239,30 @@ export class ProjectAccess {
     }
   }
 
-  private event(frame: Record<string, unknown>): unknown {
+  private event(frame: Record<string, unknown>, seen: Set<string>): unknown {
     if (frame.type === "ready" || frame.type === "cancel") return frame;
     if (frame.type === "waterfall") return this.includes(frame.agentId) ? frame : undefined;
     if (frame.type !== "emit" || !Array.isArray(frame.args)) return;
     const [first, second] = frame.args;
+    const visible = (id: unknown) => {
+      if (!this.includes(id)) return;
+      seen.add(id);
+      return frame;
+    };
     switch (frame.event) {
       case "api-session/added":
-        return this.includes(record(first).sessionId) ? frame : undefined;
-      case "api-session/status":
+        return visible(record(first).sessionId);
       case "api-session/removed":
+        // The workspace can forget membership before publishing the removal.
+        // Only this notification may use the subscription's previous membership.
+        return typeof first === "string" && (seen.delete(first) || this.includes(first))
+          ? frame
+          : undefined;
+      case "api-session/status":
       case "commands/change":
-        return this.includes(first) ? frame : undefined;
+        return visible(first);
       case "codexhost/session-bound":
-        return this.includes(second) ? frame : undefined;
+        return visible(second);
       default:
         return undefined;
     }
@@ -260,7 +270,7 @@ export class ProjectAccess {
 
   private control(frame: Record<string, unknown>): unknown {
     if (frame.type !== "baseline") return this.includes(frame.sessionId) ? frame : undefined;
-    const members = new Set(this.workspace()?.sessionIds);
+    const members = this.sessionIds();
     const projections = Object.fromEntries(
       Object.entries(record(record(frame.value).projections)).filter(([id]) => members.has(id)),
     );
@@ -275,6 +285,7 @@ export class ProjectAccess {
         : !["$events", "workspace/follow", "session/control"].includes(endpoint)
     )
       denied();
+    const seen = endpoint === "$events" ? this.sessionIds() : undefined;
     return {
       ...sink,
       get closed() {
@@ -283,14 +294,13 @@ export class ProjectAccess {
       push: (value) => {
         const frame = record(value);
         if (endpoint === "session/follow" && !this.includes(id)) return sink.end();
-        const visible =
-          endpoint === "$events"
-            ? this.event(frame)
-            : endpoint === "workspace/follow"
-              ? this.workspaceFrame(frame)
-              : endpoint === "session/control"
-                ? this.control(frame)
-                : value;
+        const visible = seen
+          ? this.event(frame, seen)
+          : endpoint === "workspace/follow"
+            ? this.workspaceFrame(frame)
+            : endpoint === "session/control"
+              ? this.control(frame)
+              : value;
         if (visible !== undefined) sink.push(visible);
       },
     };

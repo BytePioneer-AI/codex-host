@@ -224,8 +224,13 @@ export function computeCastDimensions(
   displayScale = 1,
 ): { readonly scale: number; readonly width: number; readonly height: number } {
   const clampedDisplayScale = Math.min(1, Math.max(0.1, displayScale));
+  // Keep static full-quality frames at least 1x logical resolution so narrow sidebars stay crisp.
+  const targetScale =
+    mode === "full"
+      ? Math.min(quality.deviceScale, Math.max(1, quality.deviceScale * clampedDisplayScale))
+      : (mode === "reduced" ? 1 : quality.deviceScale) * clampedDisplayScale;
   const scale = Math.min(
-    (mode === "reduced" ? 1 : quality.deviceScale) * clampedDisplayScale,
+    targetScale,
     quality.maxPixels / Math.max(1, viewport.width, viewport.height),
   );
   return {

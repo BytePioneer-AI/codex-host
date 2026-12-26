@@ -250,7 +250,7 @@
   opacity: 0.82;
 }
 
-/* Crisp Linear/Cindy popover surface */
+/* Crisp popover surface */
 .popover {
   position: fixed;
   z-index: 1100;

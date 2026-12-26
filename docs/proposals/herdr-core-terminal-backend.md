@@ -13,7 +13,6 @@
 现阶段的判断：
 
 - Herdr Core 提供独立终端服务及公开客户端协议，有实际接入路径，值得作为减少 PTY 和终端后台维护的候选。
-- Alma 的公开产品说明证实了“Herdr 管终端，另一个客户端提供聊天和终端界面”的产品切分，但没有提供可直接复用的 Alma Herdr 客户端源码。
 - 当前 Core attach 协议没有与 codexhost 现有逐次输入确认等价的能力；不能把输出流控或写入 socket 成功解释为输入已被后台接受。
 - codexhost 现有 Host 监管器会清理受管子进程树。若要让终端跨 Host 重启存活，Core 不能只是挂在该进程树里的普通子进程。
 - 是否确实减少维护成本，取决于协议适配、进程监管、打包和故障恢复的验证结果，不能仅凭项目知名度或原生客户端的演示认定。
@@ -104,54 +103,17 @@ DSH 后端运行在 Web 服务进程内。连接、组件和终端进程有各�
 | [herdr](https://github.com/herdrdev/herdr) | Rust 编写的终端工作区管理器，包含终端内管理界面和后台能力；核对版本为 `0.9.5` | 用于理解既有产品及旧协议，不作为与 Core 等价的接口 |
 | [herdr-core](https://github.com/herdrdev/herdr-core)，CLI 为 `hc` | 独立终端后台；README 明确说明 Core 不绘制界面，可由自己的应用连接 | 候选后台 |
 | [herdr-app](https://github.com/herdrdev/herdr-app) | Rust／GPUI／Ghostty 相关原生桌面实现，连接 Core | 不是可直接导入 Web 的 React 组件，不在迁入范围 |
-| [Alma](https://alma.now) | 提供 Herdr 客户端的桌面与 iOS 产品，可把支持的 Agent 会话呈现为聊天，也能切回终端 | 产品架构参考，不是终端后台依赖 |
-| [alma-relay](https://github.com/yetone/alma-relay) | Alma Remote Access 的 HTTP、SSE、WebSocket 中继 | 不是 Herdr 客户端、PTY 后台或终端渲染器 |
 
-Herdr、Core 和 App 的核对仓库声明 Apache-2.0；Alma Relay 的仓库声明 MIT。正式再分发仍需逐项核对所选版本的 LICENSE、NOTICE 和第三方依赖许可。开源后台的许可不等于 Alma 客户端源码已公开。
+Herdr、Core 和 App 的核对仓库声明 Apache-2.0；正式再分发仍需逐项核对所选版本的 LICENSE、NOTICE 和第三方依赖许可。
 
 旧 Herdr TUI 与独立 Core 是不同接入目标，不能混用命令、socket 路径或协议。候选方案只面向 Core，不同时承诺兼容两套协议。
 
-## 5. Alma 调研证据及其限度
+## 5. 客户端边界与适用限度
 
-### 5.1 官网直接核实的事实
+终端宿主与 GUI 客户端分离在架构上可行，但公开的 Herdr Core 仓库只覆盖终端后台服务，不能据此外推浏览器前端细节：
 
-2026-11-01 核对 [alma.now](https://alma.now)，其 Herdr 区域使用 “Herdr, built in” 标题，并明确写明 “Alma is a client for herdr”。页面描述：
-
-- Claude Code、Codex、Pi 继续运行在终端中，Alma 将会话呈现为聊天。
-- 可以回答问题、批准操作、发送后续消息，并随时切回终端。
-- iPhone 页面展示手机宽度终端及 Esc、Ctrl+C、方向键。
-- 手机远程访问可以经 Relay 或同一局域网连接桌面端。
-
-这些事实支持“终端宿主与 GUI 客户端分离”的架构解释，不足以确定 Alma 使用了哪个终端渲染引擎、哪条 Core 接口或哪种输入法事件处理。
-
-### 5.2 X 作者原帖索引
-
-以下原帖由 Grok 的 X 搜索和线程读取返回；本文记录链接与检索结论，没有对每条 X 内容独立抓取或对发布包逐一验收。恢复评估时应复核原帖、后续回复与对应发布版本。
-
-| 日期（2026，UTC） | 作者原帖 | 检索结论 |
-| --- | --- | --- |
-| 10-28 | [yetone：将 Herdr 客户端合并到 Alma iOS](https://x.com/yetone/status/2115516478254624914) | 作者称手机端集成了完整功能的 Herdr 客户端，最初只适配 Claude Code |
-| 10-29 | [yetone：电脑 TUI、手机 GUI](https://x.com/yetone/status/2115660854725382156) | 强调保留电脑上的原生 Herdr TUI 操作方式，手机使用 GUI |
-| 10-29 | [yetone：socket 发现路径](https://x.com/yetone/status/2115883948509388957) | 提到桌面客户端此前只识别特定 `herdr.sock` 路径，说明需要处理后台发现 |
-| 10-30 07:06 | [yetone：旧 Herdr 与 Core 双适配](https://x.com/yetone/status/2116064188376502374) | 提到 Core 与旧 TUI 不兼容，并称客户端同时适配两者 |
-| 10-30 08:18 | [yetone：Core 适配与发版状态](https://x.com/yetone/status/2116082228736426020) | 同日回复仍称 Core 在适配、等待发布；不能仅凭上一条判断某个安装包已支持 |
-| 10-30 | [yetone：iPad、Codex、Pi](https://x.com/yetone/status/2116266362415075638) | 提到扩展设备和 Agent 支持，与官网所列产品方向相符 |
-| 10-31 | [yetone：Relay 开源](https://x.com/yetone/status/2116599592930488707) | 指向公开的 Alma Relay 仓库 |
-
-### 5.3 可以得出和不能得出的结论
-
-可以得出：Alma 内置 Herdr 的客户端能力，支持把终端中的 Agent 会话呈现为更适合手机的 GUI；这是候选架构的产品先例。
-
-不能据此断言：
-
-- Alma 一定把完整 Herdr 或 Core 二进制随安装包分发；“内置客户端”不等于“内置后台”。
-- 某一版本已经完整支持 Core；作者对适配与发版阶段的表述需要结合具体版本判断。
-- Alma 使用 `hc connect` 或 `terminal.attach`；原帖没有证明具体线协议。
-- Alma 的终端一定是原生渲染、WebView、Ghostty 或 xterm.js；公开材料未说明。
-- Alma 已解决浏览器中文 IME。调研未发现对应实现或真机测试证据，桌面／iOS App 的效果不能替代 Web 浏览器验收。
-- 可以直接复制 Alma 的 Herdr GUI。调研未找到这部分公开源码；不能因为 Relay 开源，就认为 GUI 和终端适配也开源。
-
-[Alma Relay README](https://github.com/yetone/alma-relay#readme) 已独立核对，其职责是手机到桌面 Alma 的远程流量转发，不是把 Herdr 转成浏览器终端的现成组件。本方案不包含 Relay 部署；公网手机访问见[Web 远程访问](../product/web-remote-access.md)。
+- 现有材料未覆盖浏览器中文 IME 适配，桌面／原生客户端的效果不能替代 Web 浏览器真机验收。
+- 本方案不包含远程中继部署；公网手机访问仍见[Web 远程访问](../product/web-remote-access.md)。
 
 ## 6. Herdr Core 原生契约：已确认的能力与差异
 
@@ -406,15 +368,12 @@ Core 状态目录可能包含终端记录、屏幕、历史和日志，可能留
 | Herdr Core | `7a54c2975225a859b7e7d67302df5efc249fb9d0` | [README][core-readme]、[API][core-api]、[OpenRPC schema][core-schema]、[安全说明][core-security]、[viewer 实现][core-viewers] |
 | Herdr App | `1581a587919dddd6f1efd5f78eb542c4b2b02cb5` | [README][app-readme]、[Cargo.toml][app-cargo] |
 
-### 产品与外部参考
+### 仓库内参考
 
-- [Alma 官网](https://alma.now)：2026-11-01 直接核对产品说明；不是固定版本的实现文档。
-- 第 5 节的作者 X 原帖：由 Grok 检索返回，保留原帖标识用于再次核对，不将检索摘要当作发布验收。
-- [Alma Relay README](https://github.com/yetone/alma-relay#readme)、[LICENSE](https://github.com/yetone/alma-relay/blob/main/LICENSE)：2026-11-01 核对；仅支持中继用途与许可判断。
 - [现有 Web 终端行为](../product/standalone-web.md#右侧栏)、[现有右侧栏设计](../../openspec/changes/archive/2026-11-12-restore-web-right-sidebar/design.md)：区分当前实现与候选替换。
 - [现有 Host 客户端通道](../architecture/host-client-channel.md)、[术语表](../project/领域术语表.md)：后续设计需遵守的产品和所有权边界。
 
-研究范围为文档、schema、相关源码及公开产品材料；未安装或运行 Herdr Core 原型，未验证 Alma 二进制、移动端渲染技术、完整兼容性或跨平台存活保证。
+研究范围为上游文档、schema 与源码；未安装或运行 Herdr Core 原型，未验证移动端渲染技术、完整兼容性或跨平台存活保证。
 
 [herdr-readme]: https://github.com/herdrdev/herdr/blob/ee5bfb5041bb3e4a49d591c72308aae3c81ecdde/README.md
 [herdr-cargo]: https://github.com/herdrdev/herdr/blob/ee5bfb5041bb3e4a49d591c72308aae3c81ecdde/Cargo.toml

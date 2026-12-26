@@ -73,6 +73,7 @@ export function createHarnessAccounts(
   /** The newest refresh owns the list; a superseded refresh discards its late results. */
   let currentRefresh = 0;
   let pendingSilentRefresh = false;
+  const pendingAuthRefreshes = new Set<HarnessId>();
   /** Per-Harness generation so clearing stale telemetry rejects earlier in-flight probes. */
   const harnessGenerations = new Map<HarnessId, number>();
 
@@ -198,11 +199,21 @@ export function createHarnessAccounts(
       if (progressive || !isCurrent()) return;
       sourceHarnessIds.clear();
       if (!client.listHarnessAccounts) return;
+      // Legacy Hosts return every Harness in one response. Clearing one identity
+      // while that request is pending must discard only its old rows.
+      const generations = new Map(harnessGenerations);
+      const isFresh = (row: HarnessAccount): boolean =>
+        (harnessGenerations.get(row.harnessId) ?? 0) === (generations.get(row.harnessId) ?? 0);
       const result = await client.listHarnessAccounts({
         ...(force ? { refresh: true } : {}),
         ...(silent ? { allowCredentialRefresh: false } : {}),
       });
-      if (isCurrent()) accounts = sortedAccounts(result.accounts);
+      if (isCurrent()) {
+        accounts = sortedAccounts([
+          ...accounts.filter((row) => !isFresh(row)),
+          ...result.accounts.filter(isFresh),
+        ]);
+      }
     } catch {
       // Do not keep stale identities after authentication changes or a failed query.
       // A silent re-read keeps the list that is already shown.
@@ -211,7 +222,14 @@ export function createHarnessAccounts(
       if (silent) silentRefreshing = false;
       else refreshing = false;
       if (isCurrent()) onChange();
-      if (pendingSilentRefresh && !refreshing && !silentRefreshing && !signal.aborted) {
+      const replayAuthRefresh =
+        !refreshing &&
+        !signal.aborted &&
+        [...pendingAuthRefreshes].some((harnessId) => !initial?.shouldSkipHarness?.(harnessId));
+      if (!refreshing) pendingAuthRefreshes.clear();
+      if (replayAuthRefresh) {
+        void refresh(true);
+      } else if (pendingSilentRefresh && !refreshing && !silentRefreshing && !signal.aborted) {
         pendingSilentRefresh = false;
         void refresh(false, { silent: true });
       }
@@ -250,10 +268,23 @@ export function createHarnessAccounts(
     harnessId: HarnessId,
     liveChanged: boolean,
   ): Promise<void> => {
-    if (liveChanged) clearHarness(harnessId);
-    if (liveChanged && sourceHarnessIds.has(harnessId) && getClient()?.inspectHarnessAccount) {
-      await refreshHarness(harnessId, true);
-      return;
+    if (liveChanged) {
+      clearHarness(harnessId);
+      // The account's auth status already refers to the new identity.
+      if (initial?.shouldSkipHarness?.(harnessId)) {
+        pendingAuthRefreshes.delete(harnessId);
+        return;
+      }
+      if (sourceHarnessIds.has(harnessId) && getClient()?.inspectHarnessAccount) {
+        await refreshHarness(harnessId, true);
+        return;
+      }
+      // Without a single-Harness probe, retry the forced aggregate read once
+      // the in-flight manual refresh has settled rather than dropping it.
+      if (refreshing) {
+        pendingAuthRefreshes.add(harnessId);
+        return;
+      }
     }
     await refresh(true);
   };

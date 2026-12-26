@@ -125,12 +125,78 @@ function fakeHost(progressive: boolean) {
 const rows = (accounts: HarnessAccounts) =>
   accounts.accounts.map((account) => `${account.harnessId}:${account.label}`);
 
-function mount(host: ReturnType<typeof fakeHost>) {
+function mount(
+  host: ReturnType<typeof fakeHost>,
+  initial?: Parameters<typeof createHarnessAccounts>[3],
+) {
   const controller = new AbortController();
   const changed = vi.fn();
-  const accounts = createHarnessAccounts(controller.signal, () => host.client, changed);
+  const accounts = createHarnessAccounts(controller.signal, () => host.client, changed, initial);
   return { accounts, controller, changed };
 }
+
+describe("Harness Account auth change refresh", () => {
+  it("clears the old live account without probing a paused or disabled target", async () => {
+    const host = fakeHost(true);
+    let paused = false;
+    const { accounts } = mount(host, { shouldSkipHarness: (id) => paused && id === "pi" });
+    await accounts.refresh();
+    expect(rows(accounts)).toEqual(["pi:cached", "sample-agent:cached"]);
+    const sent = host.requests.length;
+
+    paused = true;
+    await accounts.refreshAfterAuthChange("pi" as never, true);
+    expect(host.requests).toHaveLength(sent);
+    expect(rows(accounts)).toEqual(["sample-agent:cached"]);
+
+    paused = false;
+    host.reply((request) => answer(request, "new-live"));
+    await accounts.refreshAfterAuthChange("pi" as never, true);
+    expect(host.requests.slice(sent)).toEqual([
+      { method: "inspect", params: { harnessId: "pi", refresh: true } },
+    ]);
+    expect(rows(accounts)).toEqual(["pi:new-live", "sample-agent:cached"]);
+  });
+
+  it("ignores a late aggregate snapshot and queues the forced read for the new identity", async () => {
+    const host = fakeHost(false);
+    const { accounts, changed } = mount(host);
+    await accounts.refresh();
+    const previous = host.hold("list");
+    const loading = accounts.refresh(true);
+    const sent = host.requests.length;
+    const rendered: string[][] = [];
+    changed.mockImplementation(() => rendered.push(rows(accounts)));
+
+    host.reply((request) => answer(request, "new-live"));
+    await accounts.refreshAfterAuthChange("pi" as never, true);
+    expect(rows(accounts)).toEqual(["sample-agent:cached"]);
+    expect(host.requests).toHaveLength(sent);
+
+    host.release(previous, "stale");
+    await loading;
+    await settle();
+    expect(host.requests.slice(sent)).toEqual(forced(reads.aggregate));
+    expect(rendered.every((snapshot) => !snapshot.includes("pi:stale"))).toBe(true);
+    expect(rows(accounts)).toEqual(["pi:new-live", "sample-agent:new-live"]);
+  });
+
+  it("ignores late aggregate telemetry for a paused identity without requesting a new probe", async () => {
+    const host = fakeHost(false);
+    const { accounts } = mount(host, { shouldSkipHarness: (id) => id === "pi" });
+    await accounts.refresh();
+    const previous = host.hold("list");
+    const loading = accounts.refresh(true);
+    const sent = host.requests.length;
+
+    await accounts.refreshAfterAuthChange("pi" as never, true);
+    host.release(previous, "stale");
+    await loading;
+    await settle();
+    expect(host.requests).toHaveLength(sent);
+    expect(rows(accounts)).toEqual(["sample-agent:stale"]);
+  });
+});
 
 describe("Harness Account silent re-read", () => {
   it.each([

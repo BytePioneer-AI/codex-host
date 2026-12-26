@@ -60,15 +60,22 @@ test("waitForStableBrowserFrame aborts promptly during 40ms stabilization wait w
   const origSetTimeout = globalThis.setTimeout;
   const origClearTimeout = globalThis.clearTimeout;
   let stabilizationTimer: ReturnType<typeof setTimeout> | undefined;
+  let timerCallbackRan = false;
   const cleared: unknown[] = [];
   let clearedCount = 0;
 
   globalThis.setTimeout = ((...args: Parameters<typeof setTimeout>) => {
-    const id = origSetTimeout(...args);
-    if (args[1] === 40) {
+    const [callback, delay, ...rest] = args;
+    if (delay === 40 && typeof callback === "function") {
+      const wrapped = (...cbArgs: unknown[]) => {
+        timerCallbackRan = true;
+        return (callback as (...inner: unknown[]) => unknown)(...cbArgs);
+      };
+      const id = origSetTimeout(wrapped, delay, ...rest);
       stabilizationTimer = id;
+      return id;
     }
-    return id;
+    return origSetTimeout(...args);
   }) as typeof setTimeout;
   globalThis.clearTimeout = ((id: ReturnType<typeof setTimeout>) => {
     cleared.push(id);
@@ -93,6 +100,7 @@ test("waitForStableBrowserFrame aborts promptly during 40ms stabilization wait w
 
   assert.equal(clearedCount, 1);
   assert.notEqual(stabilizationTimer, undefined);
+  assert.equal(timerCallbackRan, false);
   assert.ok(cleared.includes(stabilizationTimer));
   assert.equal(getEventListeners(controller.signal, "abort").length, 0);
 });

@@ -11,7 +11,6 @@ import {
 } from "@codexhost/shared-contracts";
 import type { AccessAuth } from "./auth.ts";
 import type { PeerPortForwardEndpoint } from "./peer-port-forward-client.ts";
-import { isRelayV2PeerRecord, isSshPeerRecord } from "./peer-host-store.ts";
 import { resolvePeerWebSocketDial } from "./peer-outbound-proxy.ts";
 import {
   subscribeSidebarBrowserTurnSettlement,
@@ -195,12 +194,6 @@ export class PeerBrowserLinks {
         if (event.type !== "connection") return;
         life?.abort();
         if (!event.online || peer.manifest?.capabilities?.sidebarBrowser !== 1) return;
-        if (
-          !isRelayV2PeerRecord(peer.record) &&
-          !isSshPeerRecord(peer.record) &&
-          !peer.record.origin.startsWith("https://")
-        )
-          return;
         life = new AbortController();
         void connect(peer, stack, life.signal);
       });
@@ -226,7 +219,9 @@ async function connect(
 ): Promise<void> {
   let cleanup: (() => void) | undefined;
   const retry = () => {
-    cleanup?.();
+    const fn = cleanup;
+    cleanup = undefined;
+    fn?.();
     if (signal.aborted) return;
     const timer = setTimeout(() => {
       signal.removeEventListener("abort", cancel);

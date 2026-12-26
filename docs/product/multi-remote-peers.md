@@ -54,7 +54,7 @@
 
 ### 远端会话借用 Hub 侧栏浏览器
 
-- 远端 Peer 的受管会话执行 `codexhost browser` 时优先使用本机浏览器。本机桥缺失、拒绝连接或浏览器无法启动时，Host 通过本机私有桥把请求交给 Web。Hub 根据 `sidebarBrowser: 1` 能力，经 HTTPS 直连、SSH 或 Relay v2 主动建立 Bearer 认证的 `WS /api/peer/v1/sidebar-browser`。无需反向配对，也不接受明文 HTTP 直连。没有连接或同时连接多个 Hub 时返回 `SIDEBAR_BROWSER_UNAVAILABLE`，不会广播或重放；取消和断线会中止在途命令。
+- 远端 Peer 的受管会话执行 `codexhost browser` 时优先使用本机浏览器。本机桥缺失、拒绝连接或浏览器无法启动时，Host 通过本机私有桥把请求交给 Web。Hub 根据 `sidebarBrowser: 1` 能力，经已配对的直连、SSH 或 Relay v2 通道主动建立 Bearer 认证的 `WS /api/peer/v1/sidebar-browser`（无需反向配对）。没有连接或同时连接多个 Hub 时返回 `SIDEBAR_BROWSER_UNAVAILABLE`，不会广播或重放；取消和断线会中止在途命令。
 - Hub 以配对连接确定 `remote-peer:<id>`，将会话映射为 `web-remote:` 复合 ID。协作标签、接管、交还和画面流使用 Hub 侧栏；回合事件按同一身份结算，交还时只向原 Peer 的原始 Thread 发送 `turn/start`。
 - 每个 Peer 使用独立的临时浏览器上下文，只能操作自己的协作标签，不继承 Hub 登录状态。支持 `open`、`run`、快照、截图、交接等结构化命令，不转发 `run-code`。回环 URL 使用该 Peer 的端口隧道；子资源、重定向和 WebSocket 也只能访问公网地址或该 Peer 的有效映射。截图忽略远端 `out`，截图与快照通过内联文件传回，在调用端临时目录落盘。
 

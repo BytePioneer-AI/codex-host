@@ -564,6 +564,13 @@ export class SidebarBrowser {
   }
 
   private async stopBrowser(): Promise<void> {
+    const peerContexts = [...this.peerContexts.values()];
+    this.peerContexts.clear();
+    await Promise.all(
+      peerContexts.map(async (pending) =>
+        (await pending.catch(() => undefined))?.close().catch(() => undefined),
+      ),
+    );
     const context = this.context;
     this.context = undefined;
     await (await context?.catch(() => undefined))?.close().catch(() => undefined);

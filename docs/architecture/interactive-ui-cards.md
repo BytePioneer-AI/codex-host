@@ -45,7 +45,7 @@ CodexHost 提供跨 Harness、跨 1:1 与群聊会话的统一交互卡片引擎
 
 ## 生命周期与唯一回传语义
 
-- **重启保留待决状态**：`UiCardsStore.initialize()` 不将重启前持久化的 `pending` 卡片标为 `expired`。需要修订方案时直接发送新卡片，旧卡片保留供用户对照；仅当所属 Thread 归档/删除或群聊房间被删除时，才通过内部生命周期钩子将未决卡片转为 `expired`。
+- **重启保留待决状态**：`UiCardsStore.initialize()` 不将重启前持久化的 `pending` 卡片标为 `expired`。需要修订方案时直接发送新卡片，旧卡片保留供用户对照；`ui withdraw` CLI 命令已移除，内部兼容路由 `/v1/ui-cards/withdraw` 仍可将未决卡片标为 `status: "expired"`、`expiredReason: "withdrawn"`，所属 Thread 归档/删除或群聊房间被删除时也会通过内部生命周期钩子将未决卡片转为 `expired`。
 - **折叠与只读回看**：`blocking` 卡片提交或忽略后原地收拢为 44px 单行结果条并卸载内部 iframe（`html`）；重新展开回看时，决策卡（`decide`）始终保留完整的选项切换预览、对比模式切换与宽舞台/放大回看（同时固定标记已采纳方案），`spec` 卡片直接以 `submission.state` 锁定只读态渲染，`html` 卡片则向 `srcdoc` 注入 `submittedState`（缺省回退 `value`）与 `readonly: true`。`passive` 卡片拒绝提交（返回 `UI_CARD_INVALID_SUBMISSION`），不自动折叠。
 - **唯一投递与静默忽略保证**：
   - `submit` 在状态落盘后通过持久化 `markReceiptDelivered(cardId)` 抢占唯一投递权：存在活跃 `--wait` 等待者时同步返回结果并跳过异步通道；默认异步模式或 `--wait` 超时（默认 60s、上限 180s，超时 `exit 0` 返回 `status: "pending_async"`）后，1:1 会话通过 `DelegationMailbox`（`dedupeKey: "ui-card:<cardId>"`）投递结构化回执（`decide` 含选项与说明，`spec` 透传 `state`、`summary` 与可选 `action`，`html` 透传 `value` 与 `summary`）并唤醒目标会话，前端兼容裸回执与 `[codexhost mailbox]` 包壳回执——若原位卡片已在当前聊天流渲染则静默隐藏回执气泡，否则由 `UiCardReceiptNotice` 渲染为单行轻回执；群聊房间则写回简洁的 `<标题> · <摘要>` 用户决策消息（引用发卡消息 `seq`）并定向唤醒发卡成员。

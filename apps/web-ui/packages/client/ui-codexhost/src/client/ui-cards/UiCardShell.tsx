@@ -148,9 +148,9 @@ export function UiCardShell({
           >
             <span className={css.collapsedDot}>
               {isSubmitted ? (
-                <StateDot state="done" appearance="step" size={14} />
+                <StateDot state="done" appearance="step" size={13} />
               ) : (
-                <StateDot state="idle" size={9} />
+                <StateDot state="idle" size={7} />
               )}
             </span>
             <span className={css.collapsedTitle}>{title}</span>
@@ -164,7 +164,7 @@ export function UiCardShell({
             )}
             <span className={css.collapsedAction}>
               <span>{isSubmitted ? labels.expandReview : labels.expandView}</span>
-              <IconChevronDownOutlineRegular size={13} />
+              <IconChevronDownOutlineRegular size={12} className={css.collapsedChevron} />
             </span>
           </button>
         </div>

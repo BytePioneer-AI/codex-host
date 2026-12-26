@@ -163,7 +163,6 @@ export function registerGitSidebar(ctx: ClientContext, sharedStore?: GitStoreHan
   const bodyInject: LazyGitBodyInjected = {
     store,
     insertTextToChat: (sessionId, text) => insertTextToSessionComposer(ctx, sessionId, text),
-    getLocale: () => ctx.locale.getLocale().active,
     listDirectory: (path, signal) => {
       const uiWorkspace = ctx.get("uiWorkspace");
       if (!uiWorkspace || typeof uiWorkspace.listDirectory !== "function") {

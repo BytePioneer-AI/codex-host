@@ -24,6 +24,7 @@ import {
 
 const DESKTOP_UPDATE_NOTICE = {
   en: "Quit CodexHost and any DSH commands. Update in the DeepSeek Harness desktop app, then reopen CodexHost.",
+  es: "Para actualizar, sal de CodexHost y finaliza los demás comandos de DSH. Actualiza desde la app de escritorio de DeepSeek Harness y vuelve a abrir CodexHost.",
   "zh-CN":
     "如需更新，请退出 CodexHost 并结束其他 DSH 命令。在 DeepSeek Harness 桌面端更新后，重新打开 CodexHost。",
 } as const;
@@ -40,14 +41,24 @@ function installationNotice(
     : invocation.kind === "npx"
       ? "npx"
       : "Standalone CLI";
+  const esSource = desktop
+    ? "CLI incluida en la aplicación de escritorio"
+    : invocation.kind === "npx"
+      ? "npx"
+      : "CLI independiente";
   const zhSource = desktop ? "桌面端内置 CLI" : invocation.kind === "npx" ? "npx" : "独立 CLI";
   const guidance = desktop
     ? DESKTOP_UPDATE_NOTICE
     : canUpdate
       ? undefined
-      : { en: "Update with the original installer.", "zh-CN": "请使用原安装方式更新。" };
+      : {
+          en: "Update with the original installer.",
+          es: "Actualiza con el método de instalación original.",
+          "zh-CN": "请使用原安装方式更新。",
+        };
   return {
     en: `${source} · ${verified ? "verified" : "not verified"}${guidance ? "\n" + guidance.en : ""}`,
+    es: `${esSource} · ${verified ? "versión verificada" : "versión sin verificar"}${guidance ? "\n" + guidance.es : ""}`,
     "zh-CN": `${zhSource} · ${verified ? "已验证" : "尚未验证"}${guidance ? "\n" + guidance["zh-CN"] : ""}`,
   };
 }

@@ -10,6 +10,7 @@ import {
   type ThreadQuestionSummary,
   type ThreadQuestionsUpdatedParams,
 } from "@codexhost/shared-contracts";
+import type { RendererSettingsLocale } from "./settings/localization.js";
 import { loadCodexNativeServices } from "./codex-native-services.js";
 import { desktopThreadRoutePath } from "./codex-schedule-navigation.js";
 import { isUnsupportedMethod } from "./renderer-request-sender.js";
@@ -68,6 +69,7 @@ export interface NativeAppServicesWithNotifications {
 export interface RendererQuestionAlertsOptions {
   readonly ownerWindow: Window;
   readonly readRouting: () => RendererHostRouting | undefined;
+  readonly readLocale?: () => RendererSettingsLocale;
   readonly readActiveThread?: () => { hostId: string; threadId: string } | null;
   readonly onThreadQuestionsUpdated?: (hostId: string, threadId: string) => void;
   readonly resolveRowThreadId?: (row: HTMLElement) => string | null;
@@ -168,17 +170,27 @@ export function questionNotificationId(
   return `codexhost-question-${hostId}-${threadId}-${turnId}-${interactionId}`;
 }
 
-function isChineseLocale(doc: Document): boolean {
-  const lang = doc.documentElement?.lang?.trim() || doc.defaultView?.navigator?.language || "";
-  return /^zh\b/iu.test(lang);
-}
-
-function questionAlertCopy(doc: Document) {
-  const zh = isChineseLocale(doc);
+function questionAlertCopy(doc: Document, selected: RendererSettingsLocale | undefined) {
+  const lang =
+    selected ?? (doc.documentElement?.lang?.trim() || doc.defaultView?.navigator?.language || "");
+  const locale = lang.split("-")[0]?.toLowerCase();
+  const zh = locale === "zh";
   return {
-    defaultTitle: zh ? "需要你的输入" : "Need your input",
-    waitingLabel: zh ? "等待处理" : "Waiting for your answer",
+    defaultTitle: zh
+      ? "需要你的输入"
+      : locale === "es"
+        ? "Se necesita tu respuesta"
+        : "Need your input",
+    waitingLabel: zh
+      ? "等待处理"
+      : locale === "es"
+        ? "Esperando tu respuesta"
+        : "Waiting for your answer",
     body(questionCount: number): string {
+      if (locale === "es")
+        return questionCount > 1
+          ? `Responde estas ${questionCount} preguntas para continuar.`
+          : "Responde la pregunta para continuar.";
       if (zh) {
         if (questionCount > 1) return `回答 ${questionCount} 个问题以继续。`;
         if (questionCount === 1) return "回答 1 个问题以继续。";
@@ -453,7 +465,7 @@ export function installRendererQuestionAlerts(
           return;
         }
         if (isActiveFocusedThread(hostId, threadId)) return;
-        const copy = questionAlertCopy(doc);
+        const copy = questionAlertCopy(doc, options.readLocale?.());
         const title =
           threadTitle?.trim() ||
           readSidebarTitle(hostId, threadId) ||
@@ -536,7 +548,7 @@ export function installRendererQuestionAlerts(
       return;
     }
 
-    const copy = questionAlertCopy(doc);
+    const copy = questionAlertCopy(doc, options.readLocale?.());
     const matchedRows = new Set<HTMLElement>();
     if (pendingByThreadKey.size > 0) {
       for (const row of doc.querySelectorAll<HTMLElement>(SIDEBAR_THREAD_ROW_SELECTOR)) {

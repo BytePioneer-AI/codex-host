@@ -83,6 +83,25 @@ const ENGLISH_CREDITS_MESSAGES: RendererCreditsMessages = Object.freeze({
   creditBalance: "Credit balance",
 });
 
+const SPANISH_CREDITS_MESSAGES: RendererCreditsMessages = Object.freeze({
+  remaining: "Disponible",
+  resets: "Se restablece",
+  details: "Detalles del límite de la cuenta",
+  daily: "Límite diario",
+  dailyShort: "Diario",
+  weekly: "Límite semanal",
+  weeklyShort: "Semanal",
+  monthly: "Límite mensual",
+  monthlyShort: "Mensual",
+  fiveHour: "Límite de 5 horas",
+  fiveHourShort: "5 horas",
+  sevenDay: "Límite de 7 días",
+  sevenDayShort: "7 días",
+  account: "Límite de la cuenta",
+  balance: "Saldo",
+  balanceDetails: "Detalles del saldo de la cuenta",
+  creditBalance: "Saldo de créditos",
+});
 const CHINESE_CREDITS_MESSAGES: RendererCreditsMessages = Object.freeze({
   remaining: "剩余",
   resets: "重置",
@@ -104,7 +123,11 @@ const CHINESE_CREDITS_MESSAGES: RendererCreditsMessages = Object.freeze({
 });
 
 function rendererCreditsMessages(locale: RendererSettingsLocale): RendererCreditsMessages {
-  return locale === "zh-CN" ? CHINESE_CREDITS_MESSAGES : ENGLISH_CREDITS_MESSAGES;
+  return locale === "zh-CN"
+    ? CHINESE_CREDITS_MESSAGES
+    : locale === "es"
+      ? SPANISH_CREDITS_MESSAGES
+      : ENGLISH_CREDITS_MESSAGES;
 }
 
 /**
@@ -123,13 +146,17 @@ export function formatRendererCreditsReset(
     date.getMonth() === now.getMonth() &&
     date.getDate() === now.getDate();
   if (isToday) {
-    const time = date.toLocaleTimeString(locale === "zh-CN" ? "zh-CN" : undefined, {
+    const time = date.toLocaleTimeString(locale === "en" ? undefined : locale, {
       hour: "numeric",
       minute: "2-digit",
     });
-    return locale === "zh-CN" ? `今天 ${time}` : `${time} today`;
+    return locale === "zh-CN"
+      ? `今天 ${time}`
+      : locale === "es"
+        ? `hoy a las ${time}`
+        : `${time} today`;
   }
-  return date.toLocaleString(locale === "zh-CN" ? "zh-CN" : undefined, {
+  return date.toLocaleString(locale === "en" ? undefined : locale, {
     month: locale === "zh-CN" ? "long" : "short",
     day: "numeric",
     hour: "numeric",
@@ -234,7 +261,11 @@ function refreshResetLines(popover: HTMLDivElement): void {
     const resetsAt = element.dataset.codexhostResetAt;
     if (!resetsAt) continue;
     const locale: RendererSettingsLocale =
-      element.dataset.codexhostResetLocale === "zh-CN" ? "zh-CN" : "en";
+      element.dataset.codexhostResetLocale === "zh-CN"
+        ? "zh-CN"
+        : element.dataset.codexhostResetLocale === "es"
+          ? "es"
+          : "en";
     const exact = resetLabel(resetsAt, locale, rendererCreditsMessages(locale));
     const text =
       element.dataset.codexhostResetCompact === "1"
@@ -725,7 +756,7 @@ export function formatRendererBalance(
   locale: RendererSettingsLocale = "en",
 ): string {
   try {
-    return new Intl.NumberFormat(locale === "zh-CN" ? "zh-CN" : "en-US", {
+    return new Intl.NumberFormat(locale === "en" ? "en-US" : locale, {
       style: "currency",
       currency: balance.currency,
       currencyDisplay: "narrowSymbol",

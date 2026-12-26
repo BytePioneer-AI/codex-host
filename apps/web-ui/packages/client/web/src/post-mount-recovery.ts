@@ -125,9 +125,36 @@ function isDarkMode(doc: PostMountDocumentLike, win: PostMountWindowLike): boole
 
 function copyFor(
   kind: PostMountRecoveryKind,
-  zh: boolean,
+  language: string,
   offline: boolean,
 ): { heading: string; message: string; reload: string; dismiss: string; switchHost: string } {
+  if (/^es(?:-|$)/i.test(language)) {
+    const actions = {
+      reload: "Volver a cargar",
+      dismiss: "Cerrar",
+      switchHost: "Cambiar de equipo",
+    };
+    if (kind === "empty-root")
+      return {
+        ...actions,
+        heading: "La interfaz dejó de responder",
+        message: "Un error dejó la pantalla en blanco. Vuelve a cargar la página para recuperarla.",
+      };
+    return offline
+      ? {
+          ...actions,
+          heading: "Sin conexión",
+          message:
+            "No se pudo cargar este módulo sin conexión. Cierra el aviso para seguir usando la página o vuelve a cargarla cuando tengas conexión.",
+        }
+      : {
+          ...actions,
+          heading: "No se pudo cargar la actualización",
+          message:
+            "Es posible que el servidor se haya actualizado. Vuelve a cargar la página para obtener la última versión.",
+        };
+  }
+  const zh = language.startsWith("zh");
   if (kind === "preload-error") {
     if (offline) {
       return {
@@ -170,9 +197,9 @@ function renderRecoveryOverlay(
 ): void {
   const host = doc.body ?? doc.documentElement;
   if (!host) return;
-  const zh = (win.navigator?.language ?? "").toLowerCase().startsWith("zh");
+  const language = (win.navigator?.language ?? "").toLowerCase();
   const offline = options?.offline === true;
-  const copy = copyFor(kind, zh, offline);
+  const copy = copyFor(kind, language, offline);
   const existing = doc.getElementById(POST_MOUNT_RECOVERY_OVERLAY_ID);
   if (existing) {
     const h1 = existing.children[0]?.children?.[0];

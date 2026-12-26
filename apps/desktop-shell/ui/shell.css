@@ -371,12 +371,16 @@ html[data-windows-titlebar] .page-onboarding .top-bar {
   color: inherit;
 }
 
-.lang-toggle:focus-visible {
+.lang-option:focus-visible {
   outline: none;
   box-shadow: var(--focus-ring);
 }
 
 .lang-option {
+  background: transparent;
+  cursor: pointer;
+  border: 0;
+  font: inherit;
   padding: 3px 9px;
   border-radius: 999px;
   font-size: 11.5px;

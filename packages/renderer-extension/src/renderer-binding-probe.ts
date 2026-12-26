@@ -1276,6 +1276,7 @@ export function installRendererBindingProbe(
   });
   let desktopSurfaces: DesktopSurfacesLifecycleControl | null = null;
   let groupsRelay: ReturnType<typeof createDesktopGroupsRelay> | null = null;
+  let questionAlerts: ReturnType<typeof installRendererQuestionAlerts> | null = null;
   const settingsLifecycle = installRendererSettingsLifecycle(window, {
     harnessSchedules: {
       openSchedules: (signal) => openCodexSchedules(signal),
@@ -1310,6 +1311,7 @@ export function installRendererBindingProbe(
     onLocaleChange() {
       widgets.syncLocale();
       desktopSurfaces?.setLocale(settingsLifecycle.locale);
+      questionAlerts?.refresh();
       void refreshPickerRoles();
       applyPickerSettingsEntry();
       for (const mounted of mountedByComposer.values()) renderMounted(mounted);
@@ -1630,7 +1632,6 @@ export function installRendererBindingProbe(
   };
 
   let questions: ReturnType<typeof installRendererQuestions> | null = null;
-  let questionAlerts: ReturnType<typeof installRendererQuestionAlerts> | null = null;
   const notifySubmission = (composer: Element, trigger: SubmissionTrigger): void => {
     const mounted = mountedByComposer.get(composer);
     if (mounted) pendingDefaultPreferences.set(controller.get(mounted.composer).composerId, false);
@@ -5444,11 +5445,9 @@ export function installRendererBindingProbe(
 
   questionAlerts = installRendererQuestionAlerts({
     ownerWindow: window,
+    readLocale: () => settingsLifecycle.locale,
     readRouting: () => window.__codexhostHostRoutingV1,
-    readActiveThread: () => {
-      const visible = readVisibleExternalComposer();
-      return visible ? { hostId: visible.hostId, threadId: visible.threadId } : null;
-    },
+    readActiveThread: readVisibleExternalComposer,
     onThreadQuestionsUpdated: (hostId, threadId) => {
       const visible = readVisibleExternalComposer();
       if (visible?.hostId === hostId && visible.threadId === threadId) {

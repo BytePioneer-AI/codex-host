@@ -26,6 +26,11 @@ export const ANTIGRAVITY_PERMISSION_MODE_CATALOG: HarnessPermissionModeCatalog =
             label: "Default",
             description: "Ask before edits and commands, per your permission settings.",
           },
+          es: {
+            label: "Preguntar por defecto",
+            description:
+              "Solicita confirmación antes de modificar archivos o ejecutar comandos según la configuración de permisos.",
+          },
           "zh-CN": {
             label: "默认询问",
             description: "按权限设置在修改文件或执行命令前请求确认。",
@@ -40,6 +45,11 @@ export const ANTIGRAVITY_PERMISSION_MODE_CATALOG: HarnessPermissionModeCatalog =
           en: {
             label: "Accept edits",
             description: "Approve file edits in the workspace without asking.",
+          },
+          es: {
+            label: "Aceptar ediciones automáticamente",
+            description:
+              "Aprueba automáticamente las modificaciones de archivos dentro del espacio de trabajo.",
           },
           "zh-CN": {
             label: "自动接受编辑",
@@ -56,6 +66,11 @@ export const ANTIGRAVITY_PERMISSION_MODE_CATALOG: HarnessPermissionModeCatalog =
             label: "Auto",
             description: "Approve edits and safe commands; ask before irreversible actions.",
           },
+          es: {
+            label: "Modo automático",
+            description:
+              "Aprueba automáticamente modificaciones de archivos y comandos seguros; solicita confirmación antes de operaciones irreversibles.",
+          },
           "zh-CN": {
             label: "自动模式",
             description: "自动批准文件修改与安全命令，不可逆操作前请求确认。",
@@ -71,6 +86,10 @@ export const ANTIGRAVITY_PERMISSION_MODE_CATALOG: HarnessPermissionModeCatalog =
             label: "Plan",
             description: "Plan carefully before executing a task.",
           },
+          es: {
+            label: "Modo de planificación",
+            description: "Planifica antes de ejecutar la tarea.",
+          },
           "zh-CN": {
             label: "计划模式",
             description: "执行任务前先进行规划。",
@@ -84,6 +103,9 @@ export const ANTIGRAVITY_PERMISSION_MODE_CATALOG: HarnessPermissionModeCatalog =
         localizations: {
           en: {
             label: "Skip permissions",
+          },
+          es: {
+            label: "Omitir controles de permisos",
           },
           "zh-CN": {
             label: "跳过权限检查",

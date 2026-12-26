@@ -19,6 +19,10 @@ export const OPENCODE_PERMISSION_MODE_CATALOG: HarnessPermissionModeCatalog =
         id: "default",
         label: "Default",
         localizations: {
+          es: {
+            label: "Predeterminado",
+            description: "Usa las reglas de permisos configuradas en OpenCode.",
+          },
           "zh-CN": { label: "默认", description: "使用 OpenCode 已配置的权限规则。" },
         },
         description: "Use OpenCode's configured permission rules.",
@@ -27,6 +31,10 @@ export const OPENCODE_PERMISSION_MODE_CATALOG: HarnessPermissionModeCatalog =
         id: "ask",
         label: "Ask",
         localizations: {
+          es: {
+            label: "Preguntar",
+            description: "Pregunta antes de ejecutar acciones protegidas de OpenCode.",
+          },
           "zh-CN": { label: "询问", description: "执行受保护的 OpenCode 操作前询问。" },
         },
         description: "Ask before protected OpenCode actions.",
@@ -35,6 +43,10 @@ export const OPENCODE_PERMISSION_MODE_CATALOG: HarnessPermissionModeCatalog =
         id: "allow",
         label: "Allow all",
         localizations: {
+          es: {
+            label: "Permitir todo",
+            description: "Permite las acciones de OpenCode sin pedir aprobación.",
+          },
           "zh-CN": { label: "全部允许", description: "允许 OpenCode 操作，无需批准提示。" },
         },
         description: "Allow OpenCode actions without approval prompts.",

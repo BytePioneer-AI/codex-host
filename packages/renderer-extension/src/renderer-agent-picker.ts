@@ -46,13 +46,30 @@ function pickerGroupMessages(): Pick<
     ...messages,
     ownershipErrorLabel: isZh
       ? "无法确认会话的 Agent；重新聚焦窗口以重试"
-      : "Unable to determine the Thread Agent; refocus the window to retry",
-    handoffSectionLabel: isZh ? "交接上下文到新会话" : "Hand off to new conversation",
+      : messages.locale === "es"
+        ? "No se pudo determinar el agente del Thread; vuelve a enfocar la ventana para reintentar"
+        : "Unable to determine the Thread Agent; refocus the window to retry",
+    handoffSectionLabel: isZh
+      ? "交接上下文到新会话"
+      : messages.locale === "es"
+        ? "Transferir a una nueva conversación"
+        : "Hand off to new conversation",
     handoffHintLabel: isZh
       ? "原会话保留只读，交接后在新会话继续。"
-      : "Original stays read-only; continues in a new conversation.",
-    handoffSameLabel: (name) => (isZh ? `用 ${name} 新开交接会话` : `New ${name} handoff`),
-    handoffTooltipSuffix: isZh ? " · 上下文交接" : " · Context handoff",
+      : messages.locale === "es"
+        ? "La conversación original queda en modo de solo lectura. Continúa en la nueva conversación."
+        : "Original stays read-only; continues in a new conversation.",
+    handoffSameLabel: (name) =>
+      isZh
+        ? `用 ${name} 新开交接会话`
+        : messages.locale === "es"
+          ? `Continuar con ${name} en otra conversación`
+          : `New ${name} handoff`,
+    handoffTooltipSuffix: isZh
+      ? " · 上下文交接"
+      : messages.locale === "es"
+        ? " · Transferencia de contexto"
+        : " · Context handoff",
   };
 }
 
@@ -859,12 +876,16 @@ export function mountRendererAgentPicker(
     header.style.font = "600 11px/1.2 system-ui, sans-serif";
     header.style.opacity = "0.65";
     const title = document.createElement("span");
-    title.textContent = isZh ? "角色" : "Roles";
+    title.textContent = isZh ? "角色" : groupMessages.locale === "es" ? "Roles" : "Roles";
     header.append(title);
     if (currentManageRoles) {
       const manageBtn = document.createElement("button");
       manageBtn.type = "button";
-      manageBtn.textContent = isZh ? "管理 →" : "Manage →";
+      manageBtn.textContent = isZh
+        ? "管理 →"
+        : groupMessages.locale === "es"
+          ? "Administrar →"
+          : "Manage →";
       manageBtn.style.border = "0";
       manageBtn.style.padding = "0 2px";
       manageBtn.style.background = "transparent";
@@ -1184,7 +1205,12 @@ export function mountRendererAgentPicker(
     },
     showSwitchFailure() {
       switchFailureNotice ??= mountRendererModelSelectionNotice(trigger);
-      if (groupMessages.locale === "zh-CN") {
+      if (groupMessages.locale === "es") {
+        switchFailureNotice.show(
+          "No se pudo cambiar de agente",
+          "El agente seleccionado no está disponible para este borrador en este momento.",
+        );
+      } else if (groupMessages.locale === "zh-CN") {
         switchFailureNotice.show("无法切换 Agent", "当前草稿暂时无法使用所选 Agent。");
       } else {
         switchFailureNotice.show(

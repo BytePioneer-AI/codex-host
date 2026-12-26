@@ -759,7 +759,9 @@ export function renderCodexInspectorBody(input: {
       remoteNote.textContent =
         messages.locale === "zh-CN"
           ? "将在当前选中的远程 Host 上执行安装与检测。"
-          : "Installs and checks on the selected remote Host.";
+          : messages.locale === "es"
+            ? "Instala y comprueba en el Host remoto seleccionado."
+            : "Installs and checks on the selected remote Host.";
       installSection.append(remoteNote);
     }
 

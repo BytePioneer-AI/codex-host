@@ -15,6 +15,10 @@ describe("Grok Permission Modes", () => {
           id: "ask",
           label: "Ask",
           localizations: {
+            es: {
+              label: "Preguntar",
+              description: "Pregunta antes de ejecutar acciones protegidas de herramientas.",
+            },
             "zh-CN": { label: "询问", description: "执行受保护的工具操作前询问。" },
           },
           description: "Ask before protected tool actions.",
@@ -23,6 +27,11 @@ describe("Grok Permission Modes", () => {
           id: "auto",
           label: "Auto",
           localizations: {
+            es: {
+              label: "Automático",
+              description:
+                "Grok Build decide qué acciones de herramientas se pueden ejecutar automáticamente.",
+            },
             "zh-CN": { label: "自动", description: "由 Grok Build 决定哪些工具操作可自动运行。" },
           },
           description: "Let Grok Build decide which tool actions may run automatically.",
@@ -31,6 +40,10 @@ describe("Grok Permission Modes", () => {
           id: "always-approve",
           label: "Always approve",
           localizations: {
+            es: {
+              label: "Aprobar siempre",
+              description: "Aprueba todas las acciones de herramientas sin pedir confirmación.",
+            },
             "zh-CN": { label: "始终批准", description: "无需提示即可批准所有工具操作。" },
           },
           description: "Approve all tool actions without prompting.",

@@ -1,0 +1,5 @@
+/* System permission usage descriptions */
+"NSCameraUsageDescription" = "Escanea los códigos QR de vinculación mostrados en tu equipo codexhost.";
+"NSLocalNetworkUsageDescription" = "Conéctate a equipos codexhost en tu red local o VPN.";
+"NSMicrophoneUsageDescription" = "Permite la entrada de voz dentro de la sesión de tu equipo codexhost vinculado.";
+"NSPhotoLibraryUsageDescription" = "Adjunta imágenes y archivos de tu fototeca a tu sesión de codexhost.";

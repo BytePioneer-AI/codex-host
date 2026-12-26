@@ -92,7 +92,7 @@ export function claudePromptCacheIndicators(
       kind: "countdown",
       id: "prompt-cache",
       expiresAtUnix: lastResponseAtUnix + ttlSeconds,
-      label: { en: "Prompt cache", "zh-CN": "提示词缓存" },
+      label: { en: "Prompt cache", es: "Caché de prompts", "zh-CN": "提示词缓存" },
     },
   ];
 }

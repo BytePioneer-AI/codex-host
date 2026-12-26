@@ -70,14 +70,18 @@ function createHarnessLaunchControls(
     ? messages.dshLaunchPathPlaceholder
     : zh
       ? "应用安装目录的绝对路径"
-      : "Absolute installation directory";
+      : messages.locale === "es"
+        ? "Directorio de instalación absoluto"
+        : "Absolute installation directory";
   input.setAttribute("aria-label", pathLabel);
   label.append(input);
   const help = document.createElement("p");
   const defaultHelp =
     messages.locale === "zh-CN"
       ? "填写插件对应应用的安装目录；清除后恢复自动发现。修改后需重启 codexhost。"
-      : "Choose the application's installation directory; clear it to restore automatic discovery. Restart codexhost after changing it.";
+      : messages.locale === "es"
+        ? "Elige el directorio de instalación de la aplicación; bórralo para restaurar la detección automática. Reinicia codexhost después de cambiarlo."
+        : "Choose the application's installation directory; clear it to restore automatic discovery. Restart codexhost after changing it.";
   help.textContent = dsh ? messages.dshLaunchPathHelp : defaultHelp;
   const actions = document.createElement("div");
   actions.className = "settings-harness-launch__actions";

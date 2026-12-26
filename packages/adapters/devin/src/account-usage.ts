@@ -67,7 +67,7 @@ export function projectDevinUserStatus(response: unknown): HarnessAccountSnapsho
     ? {
         ...daily,
         label: "Daily limit",
-        localizations: { "zh-CN": { label: "日额度" } },
+        localizations: { es: { label: "Cuota diaria" }, "zh-CN": { label: "日额度" } },
         periodType: "daily",
         ...(weekly
           ? {

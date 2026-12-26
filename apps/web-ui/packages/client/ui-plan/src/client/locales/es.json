@@ -1,7 +1,7 @@
 {
   "chip.exitFailed": "Error al salir del modo plan",
   "chip.label": "Plan",
-  "chip.on.aria": "Modo plan activado, pulsa para desactivar",
+  "chip.on.aria": "Modo plan activado, presiona para desactivar",
   "chip.on.title": "Modo plan activado — haz clic para desactivar (/plan off)",
   "preview.action": "Abrir",
   "preview.document": "Plan · Markdown",

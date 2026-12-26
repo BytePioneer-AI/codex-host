@@ -1,4 +1,5 @@
 import {
+  COMPACT_COMMAND_LABELS,
   isExcludedLiveCommand,
   type HarnessCommandInvocation,
   type HarnessResult,
@@ -16,7 +17,7 @@ export const QODER_FALLBACK_COMMAND_CATALOG: HarnessCommandCatalog =
       {
         id: "qoder.compact",
         invocation: "/compact",
-        localizations: { "zh-CN": { label: "压缩上下文", description: "压缩当前对话上下文" } },
+        localizations: COMPACT_COMMAND_LABELS.localizations,
         label: "Compact",
         description: "Compresses the context by replacing it with a summary",
         argumentMode: "text",
@@ -59,6 +60,7 @@ export function mapQoderSlashCommands(
     id: string;
     invocation: string;
     label: string;
+    localizations?: HarnessCommandDescriptor["localizations"];
     description?: string;
     argumentMode: "none" | "text";
   }> = [];
@@ -88,6 +90,7 @@ export function mapQoderSlashCommands(
     rawDescriptors.push({
       id,
       invocation: `/${cleanName}`,
+      ...(id === "qoder.compact" ? { localizations: COMPACT_COMMAND_LABELS.localizations } : {}),
       label: humanize(cleanName).trim() || cleanName,
       ...(desc && desc.length > 0 ? { description: desc.slice(0, 512) } : {}),
       argumentMode: hasArg || isQoderCompactionCommand(id) ? "text" : "none",

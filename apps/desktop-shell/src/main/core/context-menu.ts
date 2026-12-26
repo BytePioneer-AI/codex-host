@@ -7,6 +7,7 @@ import {
   type MenuItemConstructorOptions,
   type WebContents,
 } from "electron";
+import { localizer } from "./localize.js";
 
 export interface NativeContextMenuActions {
   undo(): void;
@@ -65,8 +66,7 @@ export function buildNativeContextMenuTemplate(
   actions: NativeContextMenuActions,
   options: NativeContextMenuBuildOptions,
 ): MenuItemConstructorOptions[] {
-  const zh = options.locale.toLowerCase().startsWith("zh");
-  const label = (zhText: string, enText: string) => (zh ? zhText : enText);
+  const label = localizer(options.locale);
   const flags = params.editFlags ?? {};
   const items: MenuItemConstructorOptions[] = [];
 
@@ -80,38 +80,38 @@ export function buildNativeContextMenuTemplate(
     items.push(
       {
         id: "undo",
-        label: label("撤销", "Undo"),
+        label: label("撤销", "Undo", "Deshacer"),
         enabled: Boolean(flags.canUndo),
         click: () => actions.undo(),
       },
       {
         id: "redo",
-        label: label("重做", "Redo"),
+        label: label("重做", "Redo", "Rehacer"),
         enabled: Boolean(flags.canRedo),
         click: () => actions.redo(),
       },
       { type: "separator" },
       {
         id: "cut",
-        label: label("剪切", "Cut"),
+        label: label("剪切", "Cut", "Cortar"),
         enabled: Boolean(flags.canCut),
         click: () => actions.cut(),
       },
       {
         id: "copy",
-        label: label("复制", "Copy"),
+        label: label("复制", "Copy", "Copiar"),
         enabled: Boolean(flags.canCopy),
         click: () => actions.copy(),
       },
       {
         id: "paste",
-        label: label("粘贴", "Paste"),
+        label: label("粘贴", "Paste", "Pegar"),
         enabled: Boolean(flags.canPaste),
         click: () => actions.paste(),
       },
       {
         id: "select-all",
-        label: label("全选", "Select All"),
+        label: label("全选", "Select All", "Seleccionar todo"),
         enabled: Boolean(flags.canSelectAll),
         click: () => actions.selectAll(),
       },
@@ -119,7 +119,7 @@ export function buildNativeContextMenuTemplate(
   } else if (typeof params.selectionText === "string" && params.selectionText.trim().length > 0) {
     items.push({
       id: "copy",
-      label: label("复制", "Copy"),
+      label: label("复制", "Copy", "Copiar"),
       enabled: flags.canCopy !== false,
       click: () => actions.copy(),
     });
@@ -131,12 +131,12 @@ export function buildNativeContextMenuTemplate(
     items.push(
       {
         id: "copy-link",
-        label: label("复制链接地址", "Copy Link Address"),
+        label: label("复制链接地址", "Copy Link Address", "Copiar dirección del enlace"),
         click: () => actions.writeClipboardText(linkUrl),
       },
       {
         id: "open-link",
-        label: label("在浏览器中打开", "Open Link in Browser"),
+        label: label("在浏览器中打开", "Open Link in Browser", "Abrir enlace en el navegador"),
         click: () => actions.openExternal(linkUrl),
       },
     );
@@ -146,14 +146,14 @@ export function buildNativeContextMenuTemplate(
     pushSeparatorIfNeeded();
     items.push({
       id: "copy-image",
-      label: label("复制图片", "Copy Image"),
+      label: label("复制图片", "Copy Image", "Copiar imagen"),
       click: () => actions.copyImageAt(params.x, params.y),
     });
     if (isHttpUrl(params.srcURL)) {
       const imageUrl = params.srcURL;
       items.push({
         id: "copy-image-address",
-        label: label("复制图片地址", "Copy Image Address"),
+        label: label("复制图片地址", "Copy Image Address", "Copiar dirección de la imagen"),
         click: () => actions.writeClipboardText(imageUrl),
       });
     }
@@ -165,7 +165,7 @@ export function buildNativeContextMenuTemplate(
       if (canSave) {
         items.push({
           id: "save-image",
-          label: label("另存为图片…", "Save Image As…"),
+          label: label("另存为图片…", "Save Image As…", "Guardar imagen como…"),
           click: () => actions.saveImage(imageUrl),
         });
       }

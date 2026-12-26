@@ -163,7 +163,7 @@ describe("Claude Code prompt cache TTL", () => {
           kind: "countdown",
           id: "prompt-cache",
           expiresAtUnix: 1_800_000_000 + expectedTtl,
-          label: { en: "Prompt cache", "zh-CN": "提示词缓存" },
+          label: { en: "Prompt cache", es: "Caché de prompts", "zh-CN": "提示词缓存" },
         },
       ]);
     }

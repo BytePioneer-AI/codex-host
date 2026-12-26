@@ -55,7 +55,7 @@ export function formatReleaseAnnouncementDate(
   const date = new Date(publishedAt);
   if (Number.isNaN(date.getTime())) return "";
   try {
-    const tag = locale === "zh-CN" ? "zh-CN" : "en-US";
+    const tag = locale === "en" ? "en-US" : locale;
     return new Intl.DateTimeFormat(tag, {
       year: "numeric",
       month: "long",

@@ -170,9 +170,12 @@ describe("menu templates", () => {
       "quit",
     ]);
     expect(buildTrayMenuTemplate("zh-CN", dispatch)[0]!.label).toBe("打开 CodexHost 窗口");
+    expect(buildTrayMenuTemplate("es-NI", dispatch)[0]!.label).toBe("Abrir ventana de CodexHost");
   });
 
   it("strips every key equivalent and role while recording shortcuts", () => {
+    const spanish = flatten(buildAppMenuTemplate("ES-MX", { suppressAccelerators: false }, noop));
+    expect(spanish.find((item) => item.id === "settings")?.label).toBe("Configuración…");
     const normal = flatten(buildAppMenuTemplate("en", { suppressAccelerators: false }, noop));
     expect(normal.find((item) => item.id === "settings")?.accelerator).toBe("Command+,");
     expect(normal.find((item) => item.id === "copy")?.role).toBe("copy");

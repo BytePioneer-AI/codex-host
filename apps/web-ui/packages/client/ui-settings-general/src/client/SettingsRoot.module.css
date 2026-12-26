@@ -875,6 +875,25 @@
   white-space: nowrap;
 }
 
+/* Keep the full accessible name when “Configuración” would overlap the title. */
+@media (max-width: 480px) {
+  .header:lang(es) {
+    grid-template-columns: 44px minmax(0, 1fr) 44px;
+  }
+
+  .mobileBack:lang(es) {
+    width: 44px;
+    justify-content: center;
+    padding: 0;
+  }
+
+  .mobileBack:lang(es) span {
+    position: absolute;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .mask,
   .panel,

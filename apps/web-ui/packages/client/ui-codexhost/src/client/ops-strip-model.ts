@@ -135,13 +135,16 @@ export function formatCompactPercent(value: number): string {
 
 export function formatCompactBalance(balance: AccountBalanceSnapshot, locale: string): string {
   try {
-    return new Intl.NumberFormat(locale === "zh-CN" ? "zh-CN" : "en-US", {
-      style: "currency",
-      currency: balance.currency,
-      currencyDisplay: "narrowSymbol",
-      minimumFractionDigits: balance.amount >= 100 ? 0 : 2,
-      maximumFractionDigits: balance.amount >= 100 ? 0 : 2,
-    }).format(balance.amount);
+    return new Intl.NumberFormat(
+      locale === "zh-CN" ? "zh-CN" : /^es(?:-|$)/i.test(locale) ? "es" : "en-US",
+      {
+        style: "currency",
+        currency: balance.currency,
+        currencyDisplay: "narrowSymbol",
+        minimumFractionDigits: balance.amount >= 100 ? 0 : 2,
+        maximumFractionDigits: balance.amount >= 100 ? 0 : 2,
+      },
+    ).format(balance.amount);
   } catch {
     return `${balance.amount.toFixed(balance.amount >= 100 ? 0 : 2)} ${balance.currency}`;
   }
@@ -224,10 +227,12 @@ function resolveCompactPeriodLabel(
     return labels.sevenDayCompact ?? (zh ? "7 天" : "7d");
   }
   if (label === labels.weekly || label === labels.weeklyShort) {
-    return labels.weeklyCompact ?? (zh ? "周" : "Weekly");
+    return labels.weeklyCompact ?? (zh ? "周" : /^es(?:-|$)/i.test(locale) ? "Semanal" : "Weekly");
   }
   if (label === labels.monthly || label === labels.monthlyShort) {
-    return labels.monthlyCompact ?? (zh ? "月" : "Monthly");
+    return (
+      labels.monthlyCompact ?? (zh ? "月" : /^es(?:-|$)/i.test(locale) ? "Mensual" : "Monthly")
+    );
   }
   return compactCustomPeriodLabel(label, labels.fallback);
 }

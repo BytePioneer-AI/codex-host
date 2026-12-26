@@ -2,10 +2,10 @@ pub(crate) fn subcommand_usage(arguments: &[String]) -> Option<&'static str> {
     let (command, options) = arguments.split_first()?;
     let (synopsis, switches): (&str, Option<&[&str]>) = match command.as_str() {
         "web" if is_web_subcommand_options(options, &["pair", "--pair"]) => (
-            "codexhost web pair [--lang <zh|en>] [--relay <control-host> | --lan | --public-url <url> [--trusted-proxy <addresses>]] [--json] [--yes] [--non-interactive]\n\
+            "codexhost web pair [--lang <zh|en|es>] [--relay <control-host> | --lan | --public-url <url> [--trusted-proxy <addresses>]] [--json] [--yes] [--non-interactive]\n\
              Alias: codexhost web --pair\n\
              Starts or reuses background Web and Shared Host, then runs the interactive pairing wizard or prints the remote URL and access token.\n\
-             --lang selects the terminal wizard language (zh or en).\n\
+             --lang selects the terminal wizard language (zh, en or es).\n\
              --relay supplies a self-hosted relay hostname without replacing an existing relay in non-interactive mode.\n\
              --lan pairs via direct LAN access (enabling 0.0.0.0 listening when needed).\n\
              --public-url configures a custom public URL (with optional --trusted-proxy) and prints pairing credentials.\n\
@@ -30,7 +30,7 @@ pub(crate) fn subcommand_usage(arguments: &[String]) -> Option<&'static str> {
              [--public-url <url>] [--trusted-proxy <addresses>] [--relay <control-host>]\n    \
              [--node <absolute-file>] [--host-runtime <absolute-file>]\n    \
              [--web-runtime <absolute-file>] [--data <absolute-directory>]\n  \
-             codexhost web pair [--lang <zh|en>] [--relay <control-host> | --lan | --public-url <url> [--trusted-proxy <addresses>]] [--json] [--yes] [--non-interactive] (alias: web --pair)\n  \
+             codexhost web pair [--lang <zh|en|es>] [--relay <control-host> | --lan | --public-url <url> [--trusted-proxy <addresses>]] [--json] [--yes] [--non-interactive] (alias: web --pair)\n  \
              codexhost web ssh-handshake [--data <dir>] [--json]",
             Some(&["--background", "--connect-devices", "--update-recovery"]),
         ),

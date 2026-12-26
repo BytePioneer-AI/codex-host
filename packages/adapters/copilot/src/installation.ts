@@ -26,6 +26,7 @@ export function createCopilotInstallation(environment: NodeJS.ProcessEnv) {
           ? {
               notice: {
                 en: "Update Copilot using the package manager that installed this CLI.",
+                es: "Actualiza con el gestor de paquetes usado para instalar la Copilot CLI actual.",
                 "zh-CN": "请使用安装当前 Copilot CLI 的包管理器更新。",
               },
             }

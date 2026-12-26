@@ -6,6 +6,12 @@ export function desktopLabels(locale: RendererSettingsLocale): {
   readonly returnToGroup: (title: string) => string;
   readonly dismiss: string;
 } {
+  if (locale === "es")
+    return {
+      roles: "Roles",
+      returnToGroup: (title) => `← Volver al grupo «${title}»`,
+      dismiss: "Cerrar barra de navegación",
+    };
   if (locale === "zh-CN") {
     return {
       roles: "角色",

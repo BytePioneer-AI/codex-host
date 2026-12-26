@@ -17,9 +17,21 @@ export function formatAccountResetCountdown(
   }
   const chinese = messages.locale === "zh-CN";
   const parts = [
-    { value: Math.floor(minutes / 1440), unit: "d", label: chinese ? "天" : " days" },
-    { value: Math.floor((minutes % 1440) / 60), unit: "h", label: chinese ? "小时" : " hours" },
-    { value: minutes % 60, unit: "m", label: chinese ? "分钟" : " minutes" },
+    {
+      value: Math.floor(minutes / 1440),
+      unit: "d",
+      label: chinese ? "天" : messages.locale === "es" ? " días" : " days",
+    },
+    {
+      value: Math.floor((minutes % 1440) / 60),
+      unit: "h",
+      label: chinese ? "小时" : messages.locale === "es" ? " horas" : " hours",
+    },
+    {
+      value: minutes % 60,
+      unit: "m",
+      label: chinese ? "分钟" : messages.locale === "es" ? " minutos" : " minutes",
+    },
   ].filter((part, index) => part.value > 0 && (minutes < 1440 || index < 2));
   return {
     text: parts.map((part) => `${part.value}${part.unit}`).join(""),

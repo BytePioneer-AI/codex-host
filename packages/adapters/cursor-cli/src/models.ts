@@ -46,6 +46,10 @@ export const CURSOR_MODES = harnessPermissionModeCatalogSchema.parse({
       label: "Agent",
       description: "Native agent mode with Cursor tool approvals",
       localizations: {
+        es: {
+          description:
+            "Ejecuta tareas y puede modificar archivos y ejecutar comandos; las acciones que requieren aprobación seguirán pidiendo confirmación.",
+        },
         "zh-CN": { description: "执行任务，可修改文件和运行命令；需要审批的操作仍会请求确认。" },
       },
     },
@@ -54,6 +58,11 @@ export const CURSOR_MODES = harnessPermissionModeCatalogSchema.parse({
       label: "Plan",
       description: "Native read-only planning mode",
       localizations: {
+        es: {
+          label: "Modo de planificación",
+          description:
+            "Analiza el código en modo de solo lectura y elabora un plan de implementación sin modificar archivos del proyecto.",
+        },
         "zh-CN": { label: "规划模式", description: "只读分析代码并制定实施计划，不修改项目文件。" },
       },
     },
@@ -62,6 +71,11 @@ export const CURSOR_MODES = harnessPermissionModeCatalogSchema.parse({
       label: "Ask",
       description: "Native read-only question mode",
       localizations: {
+        es: {
+          label: "Preguntar",
+          description:
+            "Consulta el código en modo de solo lectura y responde preguntas sin modificar archivos del proyecto.",
+        },
         "zh-CN": { label: "询问", description: "只读查看代码并回答问题，不修改项目文件。" },
       },
     },

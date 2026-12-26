@@ -221,6 +221,69 @@ export const sponsorEnglish: SponsorSettingsMessages = Object.freeze({
     "This list is waiting for its first name — leave your GitHub ID when tipping (or email hello@chost.dev) and we'll add you here.",
 });
 
+export const sponsorSpanish: SponsorSettingsMessages = Object.freeze({
+  pageDescription: "Apoya el desarrollo continuo y el mantenimiento a largo plazo de CodexHost.",
+  heroTitle: "Patrocinar CodexHost",
+  introLead: "Todas las funciones de CodexHost son gratuitas y de código abierto para siempre.",
+  introBody:
+    "Si te resulta útil, cualquier apoyo ayuda a mantenerlo en marcha y a compartir los costos de servidores y mantenimiento continuo.",
+  costsHeading: "A qué se destina tu patrocinio",
+  costItems: Object.freeze([
+    Object.freeze({
+      id: "infrastructure",
+      icon: "server",
+      title: "Servidores e infraestructura",
+      description:
+        "Dominios y servidores Relay cifrados oficiales que impulsan conexiones remotas rápidas y confiables entre dispositivos",
+      badge: "Relay oficial",
+      gaugeRange: Object.freeze([0, 10] as const),
+    }),
+    Object.freeze({
+      id: "development",
+      icon: "git-pull-request",
+      title: "Desarrollo y mantenimiento",
+      description:
+        "Nuevas funciones, corrección de errores, mantenimiento multiplataforma y revisión de PR de la comunidad",
+      badge: "Ingeniería principal",
+      gaugeRange: Object.freeze([10, 17] as const),
+    }),
+    Object.freeze({
+      id: "ai-subscriptions",
+      icon: "sparkles",
+      title: "Suscripciones y créditos de IA",
+      description:
+        "Suscripciones de IA y créditos de API para pruebas diarias y para mantener actualizada cada integración",
+      badge: "Pruebas de adaptadores",
+      gaugeRange: Object.freeze([17, 24] as const),
+    }),
+  ]),
+  personalBadge: "Código de agradecimiento de WeChat",
+  personalQrAlt: "Código de agradecimiento de WeChat de CodexHost",
+  personalHint: "Cualquier monto · Deja tu ID de GitHub para aparecer en los créditos",
+  commercialTitle: "Patrocinio comercial y publicidad",
+  commercialDescription:
+    "Se aceptan patrocinios corporativos y alianzas (créditos en la aplicación, sitio web y README de GitHub) para apoyar el mantenimiento a largo plazo.",
+  contactChannelAriaLabel: "Canal de contacto",
+  contactEmailTab: "Correo electrónico",
+  contactEmailAddress: "hello@chost.dev",
+  contactWechatTab: "WeChat",
+  contactWechatId: "a28417416",
+  copyButton: "Copiar",
+  copiedButton: "Copiado",
+  copyFailedHint: "No se pudo copiar — cópialo manualmente.",
+  thanksFooter: "Gracias por cada apoyo",
+  creditsTitle: "Gracias a quienes nos apoyan",
+  creditsSubtitle: "Reconocimiento a quienes ayudan a CodexHost a llegar más lejos",
+  creditsTiers: Object.freeze([
+    Object.freeze({ id: "coffee", label: "Apoyo de café", threshold: "Cualquier monto" }),
+    Object.freeze({ id: "community", label: "Coconstructor", threshold: "¥100+ en total" }),
+    Object.freeze({ id: "core", label: "Patrocinador principal", threshold: "¥200+ en total" }),
+  ]),
+  creditsOpenSeatBadge: "Primeros lugares disponibles",
+  creditsEmptyHint:
+    "Esta lista espera su primer nombre — deja tu ID de GitHub al aportar (o escribe a hello@chost.dev) y te agregaremos aquí.",
+});
+
 export const sponsorChinese: SponsorSettingsMessages = Object.freeze({
   pageDescription: "支持 CodexHost 的持续开发与长期维护。",
   heroTitle: "赞助 CodexHost",

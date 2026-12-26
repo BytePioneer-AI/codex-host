@@ -81,11 +81,13 @@ export function createOpenCodeInstallation(environment: NodeJS.ProcessEnv, comma
               notice: nativeMajorUpgrade
                 ? {
                     en: "OpenCode 2.x starts a new major version: Sessions created with 1.x cannot be resumed after the upgrade. Upgrade manually with 'opencode upgrade --major' or install from https://opencode.ai/v2/install.",
+                    es: "OpenCode 2.x es una nueva versión principal: después de actualizar, ya no podrás reanudar las sesiones creadas en 1.x. Ejecuta manualmente 'opencode upgrade --major' o actualiza desde https://opencode.ai/v2/install.",
                     "zh-CN":
                       "OpenCode 2.x 是新的大版本：升级后无法再恢复 1.x 创建的会话。请手动执行 'opencode upgrade --major' 或通过 https://opencode.ai/v2/install 升级。",
                   }
                 : {
                     en: "OpenCode 2.x starts a new major version: Sessions created with 1.x cannot be resumed after the upgrade.",
+                    es: "OpenCode 2.x es una nueva versión principal: después de actualizar, ya no podrás reanudar las sesiones creadas en 1.x.",
                     "zh-CN": "OpenCode 2.x 是新的大版本：升级后无法再恢复 1.x 创建的会话。",
                   },
             }

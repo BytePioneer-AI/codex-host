@@ -215,7 +215,7 @@ export function formatLastCheckedLabel(
     return messages.updateCheckedHoursAgo.replace("{hours}", String(hours));
   }
   try {
-    const tag = messages.locale === "zh-CN" ? "zh-CN" : "en-US";
+    const tag = messages.locale === "en" ? "en-US" : messages.locale;
     const formatted = new Intl.DateTimeFormat(tag, {
       month: "short",
       day: "numeric",

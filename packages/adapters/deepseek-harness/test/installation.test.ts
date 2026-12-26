@@ -259,6 +259,7 @@ describe("DeepSeek installation", () => {
       messageCode: "deepseek-desktop-updater",
       notice: {
         en: expect.stringContaining("DeepSeek Harness desktop app"),
+        es: expect.stringContaining("versión verificada"),
         "zh-CN": expect.stringContaining("DeepSeek Harness"),
       },
       message: expect.stringContaining("DeepSeek Harness desktop app"),
@@ -268,6 +269,7 @@ describe("DeepSeek installation", () => {
     await expect(installation("check")).resolves.toMatchObject({
       notice: {
         en: expect.stringContaining("not verified"),
+        es: expect.stringContaining("versión sin verificar"),
         "zh-CN": expect.stringContaining("尚未验证"),
       },
       canUpdate: false,

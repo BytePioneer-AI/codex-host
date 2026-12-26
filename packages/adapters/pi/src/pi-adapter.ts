@@ -1,4 +1,5 @@
 import {
+  COMPACT_COMMAND_LABELS,
   configureSubagentEvent,
   configureSubagentSnapshot,
   type SubagentConfiguration,
@@ -242,8 +243,7 @@ const piCommandCatalog = harnessCommandCatalogSchema.parse({
     {
       id: "pi.compact",
       invocation: "/compact",
-      localizations: { "zh-CN": { label: "压缩上下文", description: "压缩当前对话上下文" } },
-      label: "Compact context",
+      ...COMPACT_COMMAND_LABELS,
       description: "Compact the current conversation context",
       argumentMode: "text",
     },

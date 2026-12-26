@@ -1,4 +1,8 @@
-import { type HarnessCommandInvocation, type HarnessResult } from "@codexhost/harness-adapter";
+import {
+  COMPACT_COMMAND_LABELS,
+  type HarnessCommandInvocation,
+  type HarnessResult,
+} from "@codexhost/harness-adapter";
 import {
   harnessCommandCatalogSchema,
   type HarnessCommandCatalog,
@@ -14,8 +18,7 @@ const commandDefinitions = [
   {
     id: "dsh.compact",
     invocation: "/compact",
-    localizations: { "zh-CN": { label: "压缩上下文", description: "压缩当前对话上下文" } },
-    label: "Compact context",
+    ...COMPACT_COMMAND_LABELS,
     description: "Compact the current conversation context",
     argumentMode: "none",
   },

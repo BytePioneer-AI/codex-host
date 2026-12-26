@@ -187,6 +187,7 @@ describe("Qoder Slash Commands Capability", () => {
       expect(catalog.commands[0]).toEqual({
         id: "qoder.compact",
         invocation: "/compact",
+        localizations: findQoderCommandDescriptor("qoder.compact")?.localizations,
         label: "Compact",
         description: "Compresses context",
         argumentMode: "text",
@@ -224,6 +225,7 @@ describe("Qoder Slash Commands Capability", () => {
       expect(catalog.commands[0]).toEqual({
         id: "qoder.compact",
         invocation: "/compact",
+        localizations: findQoderCommandDescriptor("qoder.compact")?.localizations,
         label: "Compact",
         argumentMode: "text",
       });

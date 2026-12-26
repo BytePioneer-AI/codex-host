@@ -160,6 +160,13 @@ describe("unified static & deferred built-in boot", () => {
   });
 });
 
+it("defaults Web to Simplified Chinese and respects an explicit language selection", () => {
+  const locale = new LocaleRuntime(new Context());
+  expect(locale.getLocale().active).toBe("zh");
+  locale.setLocale("es");
+  expect(locale.getLocale().active).toBe("es");
+});
+
 describe("LocaleRuntime.registerLazy", () => {
   it("fetches only the active locale on boot and loads alternate locales on demand", async () => {
     const ctx = new Context();

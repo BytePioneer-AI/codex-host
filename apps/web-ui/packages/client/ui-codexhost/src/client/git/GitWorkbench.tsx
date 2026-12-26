@@ -176,7 +176,6 @@ function workingTabExists(
 export interface GitWorkbenchInjected {
   readonly store: GitWorkbenchStore;
   readonly insertTextToChat: (sessionId: string, text: string) => boolean;
-  readonly getLocale: () => string;
   readonly listDirectory?: (path?: string, signal?: AbortSignal) => Promise<GitDirectoryListing>;
   readonly pickDirectory?: () => Promise<string | null>;
   readonly canBrowseDirectories?: () => boolean;
@@ -224,25 +223,16 @@ function inferCodeFenceLang(filePath: string): string {
 
 export function formatDiffCommentForChat(
   comment: GitDiffLineComment,
-  locale: string,
+  t: TranslateNS<"codexhostGit">,
   repoName?: string,
 ): string {
-  const isZh = locale.toLowerCase().startsWith("zh");
-  const rangeText =
+  const range =
     comment.lineStart === comment.lineEnd
-      ? isZh
-        ? `第 ${comment.lineStart} 行`
-        : `line ${comment.lineStart}`
-      : isZh
-        ? `第 ${comment.lineStart}-${comment.lineEnd} 行`
-        : `lines ${comment.lineStart}-${comment.lineEnd}`;
+      ? t("comment.line", { line: comment.lineStart })
+      : t("comment.lines", { start: comment.lineStart, end: comment.lineEnd });
   const header = repoName
-    ? isZh
-      ? `关于 \`${repoName}\` 的 \`${comment.path}\` ${rangeText}：`
-      : `About \`${comment.path}\` in \`${repoName}\` ${rangeText}:`
-    : isZh
-      ? `关于 \`${comment.path}\` ${rangeText}：`
-      : `About \`${comment.path}\` ${rangeText}:`;
+    ? t("comment.headerRepo", { path: comment.path, repo: repoName, range })
+    : t("comment.header", { path: comment.path, range });
   const trimmedSnippet = comment.codeSnippet.trimEnd();
   const trimmedNote = comment.note.trim();
   if (!trimmedSnippet) {
@@ -259,7 +249,6 @@ export function GitWorkbench({
   t,
   store,
   insertTextToChat,
-  getLocale,
   listDirectory,
   pickDirectory,
   canBrowseDirectories,
@@ -1049,7 +1038,7 @@ export function GitWorkbench({
       }
       const targetRoot = state.selectedTarget?.repoRoot;
       const repoName = isMultiRepo && targetRoot ? repoByRoot.get(targetRoot)?.name : undefined;
-      const formatted = formatDiffCommentForChat(comment, getLocale(), repoName);
+      const formatted = formatDiffCommentForChat(comment, t, repoName);
       const ok = insertTextToChat(sessionId, formatted);
       store.showNotice(
         sessionId,
@@ -1059,7 +1048,6 @@ export function GitWorkbench({
       setCenterOverlayOpen((prev) => computeOverlayStateAfterCommentSent(ok, presentation, prev));
     },
     [
-      getLocale,
       insertTextToChat,
       isMultiRepo,
       presentation,

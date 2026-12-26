@@ -163,6 +163,7 @@ export const packageMetadata = {
 export {
   COMMON_EXCLUDED_LIVE_COMMAND_PREFIXES,
   COMMON_EXCLUDED_LIVE_COMMANDS,
+  COMPACT_COMMAND_LABELS,
   LiveHarnessCommandCatalog,
   isExcludedLiveCommand,
   liveHarnessCommandPrompt,

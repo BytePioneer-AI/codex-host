@@ -7,6 +7,7 @@ import { cliVersion, COMMAND_CODE_PACKAGE, resolveCommandCode } from "./command.
 
 const MANUAL_UPDATE_NOTICE = {
   en: "Update with `command-code update` or the original package manager. Automatic updates here require an identified global npm installation of command-code.",
+  es: "Actualiza con command-code update o con el gestor de paquetes original. Aquí la actualización automática solo admite instalaciones globales de command-code reconocidas mediante npm.",
   "zh-CN":
     "请使用 command-code update 或原包管理器更新。此处自动更新仅支持已识别的全局 npm 安装的 command-code。",
 };

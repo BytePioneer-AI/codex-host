@@ -1,3 +1,4 @@
+import { COMPACT_COMMAND_LABELS } from "@codexhost/harness-adapter";
 import type { AvailableCommand } from "@agentclientprotocol/sdk";
 import type { HarnessCommandInvocation, HarnessResult } from "@codexhost/harness-adapter";
 import {
@@ -44,8 +45,11 @@ export function buildKimiCommandCatalog(
       // the same name but different wording/input retains its own semantics.
       ...(cleanId === KIMI_COMPACT_COMMAND.name &&
       rawDesc === KIMI_COMPACT_COMMAND.description &&
-      command.input?.hint === KIMI_COMPACT_COMMAND.input?.hint
-        ? { localizations: { "zh-CN": { label: "压缩上下文", description: "压缩当前对话上下文" } } }
+      (command.input?.hint === KIMI_COMPACT_COMMAND.input?.hint ||
+        command.input?.hint === "<optional custom summarization instructions>")
+        ? {
+            localizations: COMPACT_COMMAND_LABELS.localizations,
+          }
         : {}),
     });
   }

@@ -251,7 +251,11 @@ export function projectPersonalCodingPlanQuota(
         scope: {
           id: "tool_calls",
           label: "Tool calls",
-          localizations: { en: { label: "Tool calls" }, "zh-CN": { label: "工具调用" } },
+          localizations: {
+            en: { label: "Tool calls" },
+            es: { label: "Llamadas a herramientas" },
+            "zh-CN": { label: "工具调用" },
+          },
         },
         usagePercent: percentage,
         ...(used !== null ? { used } : {}),

@@ -1,4 +1,5 @@
 import {
+  COMPACT_COMMAND_LABELS,
   isExcludedLiveCommand,
   type HarnessCommandInvocation,
   type HarnessResult,
@@ -77,9 +78,7 @@ export function commandCatalog(
             label: name,
             ...(name === "compact"
               ? {
-                  localizations: {
-                    "zh-CN": { label: "压缩上下文", description: "压缩当前对话上下文" },
-                  },
+                  localizations: COMPACT_COMMAND_LABELS.localizations,
                 }
               : {}),
             ...(text(entry.description).trim()

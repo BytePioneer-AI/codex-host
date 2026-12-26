@@ -185,6 +185,7 @@ export function createZcodeInstallation(environment: NodeJS.ProcessEnv, app?: st
       messageCode: "zcode-desktop-updater",
       notice: {
         en: "The CLI ships inside ZCode Desktop. Update ZCode Desktop itself to update it.",
+        es: "La CLI se distribuye junto con ZCode Desktop; actualiza directamente ZCode Desktop.",
         "zh-CN": "CLI 随 ZCode Desktop 一起发布，请直接更新 ZCode Desktop。",
       },
       message: "The CLI ships inside ZCode Desktop. Update ZCode Desktop itself to update it.",

@@ -346,6 +346,17 @@ it("reads --login-url-file, deletes it immediately, and supports --lan and --pub
   });
 }, 30_000);
 
+it("selects Spanish from the regional locale and preserves the language on cancellation", async () => {
+  const f = await fixture();
+  const tty = createMockTty({ LANG: "es_NI.UTF-8" });
+  const pending = runWebPair(f.loginUrl, { io: tty.io });
+  await vi.waitFor(() => expect(tty.written()).toContain("Español"));
+  tty.input.write("\r");
+  await vi.waitFor(() => expect(tty.written()).toContain("Elige el modo de acceso remoto"));
+  tty.input.write("\x1b");
+  await expect(pending).rejects.toMatchObject({ locale: "es" });
+});
+
 it("supports interactive Screen 1 language selection and official relay invite/name-taken retries", async () => {
   const f = await fixture();
   f.installFixtureCert(OFFICIAL_RELAY_HOST);

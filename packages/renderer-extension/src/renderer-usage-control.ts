@@ -81,6 +81,34 @@ const ENGLISH_USAGE_MESSAGES: RendererUsageMessages = Object.freeze({
   tokensPerSecond: "tok/s",
 });
 
+const SPANISH_USAGE_MESSAGES: RendererUsageMessages = Object.freeze({
+  usage: "Uso",
+  context: "Contexto",
+  recordedCredits: "Uso registrado",
+  latestCacheHit: "Último acierto de caché (CH)",
+  sessionCacheHit: "Acierto de caché promedio",
+  outputSpeed: "Velocidad de salida (TPS)",
+  averageOutputSpeed: "Velocidad de salida promedio (TPS)",
+  apiOutputSpeed: "Velocidad promedio de la API",
+  apiOutputSpeedDescription:
+    "Tokens de salida / tiempo nativo de la API, incluida la espera del primer token; no es la TPS de generación.",
+  timeToFirstOutput: "Tiempo hasta el primer token (TTFT)",
+  cacheRead: "Lectura de caché",
+  cacheReadWrite: "Lectura / escritura de caché",
+  cacheHitSummary: "CH",
+  sessionGroup: "Sesión",
+  turnGroup: "Último Turn",
+  tokensGroup: "Tokens",
+  totalTokens: "Total",
+  inputOutput: "Entrada / salida",
+  sessionCostEstimate: "Costo estimado",
+  unpricedModels: "Sin precio: ",
+  threadUsage: "Uso del Thread",
+  threadUsageDetails: "Detalles de uso del Thread",
+  tokensSummary: "tokens",
+  tokensPerSecond: "tok/s",
+});
+
 const CHINESE_USAGE_MESSAGES: RendererUsageMessages = Object.freeze({
   usage: "用量",
   context: "上下文",
@@ -109,7 +137,11 @@ const CHINESE_USAGE_MESSAGES: RendererUsageMessages = Object.freeze({
 });
 
 export function rendererUsageMessages(locale: RendererSettingsLocale): RendererUsageMessages {
-  return locale === "zh-CN" ? CHINESE_USAGE_MESSAGES : ENGLISH_USAGE_MESSAGES;
+  return locale === "zh-CN"
+    ? CHINESE_USAGE_MESSAGES
+    : locale === "es"
+      ? SPANISH_USAGE_MESSAGES
+      : ENGLISH_USAGE_MESSAGES;
 }
 
 function decimal(value: number, fractionDigits: number): string {
@@ -230,7 +262,7 @@ export function formatRendererPlanReset(
 ): string {
   const date = new Date(unixSeconds * 1000);
   if (Number.isNaN(date.getTime())) return "";
-  return date.toLocaleString(locale === "zh-CN" ? "zh-CN" : undefined, {
+  return date.toLocaleString(locale === "en" ? undefined : locale, {
     month: "long",
     day: "numeric",
     hour: "numeric",

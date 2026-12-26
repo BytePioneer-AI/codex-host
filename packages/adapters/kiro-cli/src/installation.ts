@@ -27,11 +27,13 @@ const PACKAGE_MANAGER_PREFIXES = [
 
 const MANUAL_UPDATE_NOTICE = {
   en: "This Kiro CLI installation is managed by a package manager or read-only location. Update it with its original installer or package manager.",
+  es: "Esta Kiro CLI se instaló con un gestor de paquetes o está en una ruta de solo lectura. Actualiza con el instalador o el gestor de paquetes original.",
   "zh-CN": "此 Kiro CLI 由包管理器安装或位于只读路径，请使用原安装程序或包管理器更新。",
 } as const;
 
 const UNKNOWN_LATEST_NOTICE = {
   en: "Could not check the latest Kiro CLI version. Run `kiro-cli update` or use the original installer.",
+  es: "No se pudo comprobar la última versión de Kiro CLI. Ejecuta `kiro-cli update` o actualiza con el instalador original.",
   "zh-CN": "无法检查 Kiro CLI 最新版本，请运行 `kiro-cli update` 或使用原安装程序更新。",
 } as const;
 

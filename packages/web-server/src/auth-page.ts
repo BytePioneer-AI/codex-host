@@ -16,6 +16,20 @@ const COPY = {
       "A local token only works through a direct connection to the Web service on its original local port. For LAN access or an SSH forward to another port, run codexhost web pair on the host to get a remote access token.",
     unreachable: "Could not reach the server. Try again.",
   },
+  es: {
+    lang: "es",
+    prompt:
+      "Ingresa el token de acceso. Puedes copiarlo en tu equipo, en Configuración → Acceso remoto.",
+    placeholder: "Token de acceso",
+    submit: "Continuar",
+    invalid: "El token de acceso no es válido.",
+    limited: "Demasiados intentos. Vuelve a intentarlo en un minuto.",
+    expired:
+      "La sesión ya no es válida. Es posible que se haya generado otro token. Escanea el nuevo código QR o ingresa el nuevo token.",
+    pairingHint:
+      "El token local solo funciona si te conectas directamente al puerto local original del servicio web. Para acceder por LAN o mediante un túnel SSH a otro puerto, ejecuta codexhost web pair en el Host para obtener un token de acceso remoto.",
+    unreachable: "No se pudo conectar con el servidor. Inténtalo de nuevo.",
+  },
   zh: {
     lang: "zh-CN",
     prompt: "请输入访问令牌。可在电脑上的“设置 → 连接设备”中复制。",
@@ -33,6 +47,7 @@ const COPY = {
 export type SignInNotice = "invalid" | "limited" | "expired";
 
 function copyFor(request: IncomingMessage): (typeof COPY)[keyof typeof COPY] {
+  if (/^\s*es\b/iu.test(request.headers["accept-language"] ?? "")) return COPY.es;
   return /^\s*zh\b/iu.test(request.headers["accept-language"] ?? "") ? COPY.zh : COPY.en;
 }
 

@@ -1,4 +1,5 @@
 import {
+  COMPACT_COMMAND_LABELS,
   configureSubagentEvent,
   configureSubagentSnapshot,
   type SubagentConfiguration,
@@ -277,8 +278,7 @@ export const claudeCommandCatalog = harnessCommandCatalogSchema.parse({
     {
       id: "claude.compact",
       invocation: "/compact",
-      localizations: { "zh-CN": { label: "压缩上下文", description: "压缩当前对话上下文" } },
-      label: "Compact context",
+      ...COMPACT_COMMAND_LABELS,
       description: "Compact the current conversation context",
       argumentMode: "text",
     },

@@ -3,6 +3,7 @@ import { promises as fsp } from "node:fs";
 import { BrowserWindow, dialog, shell, type Input } from "electron";
 
 import { DEFAULT_ZOOM_PERCENT, ZOOM_LADDER } from "../../shared/contracts.js";
+import { localizer } from "./localize.js";
 import { attachNativeContextMenu } from "./context-menu.js";
 import {
   CRASH_RETRY_SENTINEL_URL,
@@ -102,9 +103,11 @@ function safeWebContentsUrl(wc: { getURL?: () => string; isDestroyed?: () => boo
 }
 
 function defaultPreviewTitle(locale: string): string {
-  return locale.toLowerCase().startsWith("zh")
-    ? "图片预览 — CodexHost"
-    : "Image Preview — CodexHost";
+  return localizer(locale)(
+    "图片预览 — CodexHost",
+    "Image Preview — CodexHost",
+    "Vista previa de imagen — CodexHost",
+  );
 }
 
 function sanitizeTitleSegment(raw: string): string | null {

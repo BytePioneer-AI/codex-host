@@ -155,7 +155,7 @@ describe("Codex native locale adapter", () => {
     expect(second.settings.write).not.toHaveBeenCalled();
   });
 
-  it.each(["zh-CN", "en-US", null] as const)(
+  it.each(["zh-CN", "en-US", "es-ES", null] as const)(
     "writes only the native bounded override %s",
     async (value) => {
       const { native, ownerWindow } = fixture();

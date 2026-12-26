@@ -20,6 +20,7 @@ import type {
 } from "electron";
 
 import type { NativeTrayAndMenuController, ShellCoreHostContext } from "../../shared/contracts.js";
+import { localizer } from "../core/localize.js";
 import { resolveIconsDir } from "../core/shell-paths.js";
 import {
   formatBadgeLabel,
@@ -102,11 +103,6 @@ export interface ShellMenuActions {
   hideOtherApps(): void;
 }
 
-function localizer(locale: string) {
-  const zh = locale.toLowerCase().startsWith("zh");
-  return (zhLabel: string, enLabel: string) => (zh ? zhLabel : enLabel);
-}
-
 export function buildTrayMenuTemplate(
   locale: string,
   dispatch: (id: TrayCommandId) => void,
@@ -118,25 +114,41 @@ export function buildTrayMenuTemplate(
     click: () => dispatch(id),
   });
   return [
-    item("show", label("打开 CodexHost 窗口", "Open CodexHost Window")),
-    item("return-home", label("返回本机", "Return to This Computer")),
-    item("official", label("打开官方 Codex Desktop", "Open Official Codex Desktop")),
-    item("web", label("打开 Web 端", "Open Web")),
+    item(
+      "show",
+      label("打开 CodexHost 窗口", "Open CodexHost Window", "Abrir ventana de CodexHost"),
+    ),
+    item("return-home", label("返回本机", "Return to This Computer", "Volver a este equipo")),
+    item(
+      "official",
+      label("打开官方 Codex Desktop", "Open Official Codex Desktop", "Abrir Codex Desktop oficial"),
+    ),
+    item("web", label("打开 Web 端", "Open Web", "Abrir versión web")),
     { type: "separator" },
-    item("onboarding", label("打开启动引导页", "Open Launch Chooser")),
-    item("connect", label("手机与远程连接", "Phone & Remote Access")),
+    item("onboarding", label("打开启动引导页", "Open Launch Chooser", "Elegir cómo iniciar")),
+    item("connect", label("手机与远程连接", "Phone & Remote Access", "Teléfono y acceso remoto")),
     {
-      label: label("默认启动方式", "Default Launch Surface"),
+      label: label("默认启动方式", "Default Launch Surface", "Inicio predeterminado"),
       submenu: [
-        item("native-default", label("自有桌面窗口", "CodexHost Window")),
-        item("official-default", label("官方 Codex Desktop", "Official Codex Desktop")),
-        item("ask-default", label("每次启动时询问", "Ask Every Time")),
+        item("native-default", label("自有桌面窗口", "CodexHost Window", "Ventana de CodexHost")),
+        item(
+          "official-default",
+          label("官方 Codex Desktop", "Official Codex Desktop", "Codex Desktop oficial"),
+        ),
+        item("ask-default", label("每次启动时询问", "Ask Every Time", "Preguntar siempre")),
       ],
     },
     { type: "separator" },
-    item("console", label("诊断与日志", "Diagnostics & Logs")),
-    item("update", label("检查更新", "Check for Updates")),
-    item("quit", label("完全退出 CodexHost", "Quit CodexHost & Stop Services")),
+    item("console", label("诊断与日志", "Diagnostics & Logs", "Diagnóstico y registros")),
+    item("update", label("检查更新", "Check for Updates", "Buscar actualizaciones")),
+    item(
+      "quit",
+      label(
+        "完全退出 CodexHost",
+        "Quit CodexHost & Stop Services",
+        "Salir de CodexHost y detener los servicios",
+      ),
+    ),
   ];
 }
 
@@ -173,60 +185,68 @@ export function buildAppMenuTemplate(
     {
       label: "CodexHost",
       submenu: [
-        roleItem("about", "about", label("关于 CodexHost", "About CodexHost")),
+        roleItem(
+          "about",
+          "about",
+          label("关于 CodexHost", "About CodexHost", "Acerca de CodexHost"),
+        ),
         separator,
-        item("settings", label("设置…", "Settings…"), "Command+,"),
+        item("settings", label("设置…", "Settings…", "Configuración…"), "Command+,"),
         separator,
-        roleItem("hide", "hide", label("隐藏 CodexHost", "Hide CodexHost")),
-        roleItem("hide-others", "hideOthers", label("隐藏其他", "Hide Others")),
+        roleItem("hide", "hide", label("隐藏 CodexHost", "Hide CodexHost", "Ocultar CodexHost")),
+        roleItem(
+          "hide-others",
+          "hideOthers",
+          label("隐藏其他", "Hide Others", "Ocultar los demás"),
+        ),
         separator,
-        item("quit", label("退出 CodexHost", "Quit CodexHost"), "Command+Q"),
+        item("quit", label("退出 CodexHost", "Quit CodexHost", "Salir de CodexHost"), "Command+Q"),
       ],
     },
     {
-      label: label("文件", "File"),
+      label: label("文件", "File", "Archivo"),
       submenu: [
-        item("new-chat", label("新聊天", "New Chat"), "Command+N"),
-        item("open-folder", label("打开文件夹…", "Open Folder…"), "Command+O"),
+        item("new-chat", label("新聊天", "New Chat", "Nuevo chat"), "Command+N"),
+        item("open-folder", label("打开文件夹…", "Open Folder…", "Abrir carpeta…"), "Command+O"),
         separator,
-        item("close-window", label("关闭窗口", "Close Window"), "Command+W"),
+        item("close-window", label("关闭窗口", "Close Window", "Cerrar ventana"), "Command+W"),
       ],
     },
     {
-      label: label("编辑", "Edit"),
+      label: label("编辑", "Edit", "Edición"),
       submenu: [
-        roleItem("undo", "undo", label("撤销", "Undo")),
-        roleItem("redo", "redo", label("重做", "Redo")),
+        roleItem("undo", "undo", label("撤销", "Undo", "Deshacer")),
+        roleItem("redo", "redo", label("重做", "Redo", "Rehacer")),
         separator,
-        roleItem("cut", "cut", label("剪切", "Cut")),
-        roleItem("copy", "copy", label("拷贝", "Copy")),
-        roleItem("paste", "paste", label("粘贴", "Paste")),
+        roleItem("cut", "cut", label("剪切", "Cut", "Cortar")),
+        roleItem("copy", "copy", label("拷贝", "Copy", "Copiar")),
+        roleItem("paste", "paste", label("粘贴", "Paste", "Pegar")),
         separator,
-        roleItem("select-all", "selectAll", label("全选", "Select All")),
+        roleItem("select-all", "selectAll", label("全选", "Select All", "Seleccionar todo")),
       ],
     },
     {
-      label: label("视图", "View"),
+      label: label("视图", "View", "Ver"),
       submenu: [
-        item("zoom-in", label("放大", "Zoom In"), "Command+="),
-        item("zoom-out", label("缩小", "Zoom Out"), "Command+-"),
-        item("zoom-reset", label("实际大小", "Actual Size"), "Command+0"),
+        item("zoom-in", label("放大", "Zoom In", "Acercar"), "Command+="),
+        item("zoom-out", label("缩小", "Zoom Out", "Alejar"), "Command+-"),
+        item("zoom-reset", label("实际大小", "Actual Size", "Tamaño real"), "Command+0"),
         separator,
-        item("reload", label("重新加载", "Reload"), "Command+R"),
+        item("reload", label("重新加载", "Reload", "Volver a cargar"), "Command+R"),
         separator,
-        item("return-home", label("返回本机", "Return to This Computer")),
+        item("return-home", label("返回本机", "Return to This Computer", "Volver a este equipo")),
       ],
     },
     {
-      label: label("窗口", "Window"),
+      label: label("窗口", "Window", "Ventana"),
       submenu: [
-        roleItem("minimize", "minimize", label("最小化", "Minimize")),
-        roleItem("zoom-window", "zoom", label("缩放", "Zoom")),
+        roleItem("minimize", "minimize", label("最小化", "Minimize", "Minimizar")),
+        roleItem("zoom-window", "zoom", label("缩放", "Zoom", "Zoom")),
       ],
     },
     {
-      label: label("帮助", "Help"),
-      submenu: [item("update", label("检查更新", "Check for Updates"))],
+      label: label("帮助", "Help", "Ayuda"),
+      submenu: [item("update", label("检查更新", "Check for Updates", "Buscar actualizaciones"))],
     },
   ];
 }
@@ -592,7 +612,7 @@ export function createTrayAndMenuController(
       if (!window || window.isDestroyed()) {
         throw new Error("Page context menu is not available for this window");
       }
-      const label = localizer(deps.locale)("重新加载", "Reload");
+      const label = localizer(deps.locale)("重新加载", "Reload", "Volver a cargar");
       const menu = electron.Menu.buildFromTemplate([
         {
           id: `reload-page:${windowId}`,

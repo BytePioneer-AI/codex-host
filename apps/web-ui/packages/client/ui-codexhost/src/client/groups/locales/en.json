@@ -198,6 +198,7 @@
   "filter.tooltipActive": "Filtering by {names} ({count})",
   "generalSettings.showGroups.description": "Display the Group Chats section and entries in the sidebar",
   "generalSettings.showGroups.title": "Show Group Chats in sidebar",
+  "handoff.partialRebind": "Updated this group seat, but other Group Chats bound to this session could not be updated automatically: {detail}",
   "header.addMember": "Add member",
   "header.addMemberRemoteOffline": "Remote host {host} is offline — reconnect to add members",
   "header.manageMembers": "Add or manage members",

@@ -16,6 +16,7 @@ it("presents command and file approvals without private routing fields", () => {
   });
   assert.match(command.reason, /npm test/);
   assert.match(command.reason, /\/project/);
+  assert.match(command.displayReason.es, /Directorio de trabajo: \/project/);
   assert.match(command.displayReason.zh, /工作目录/);
   assert.doesNotMatch(JSON.stringify(command), /private-thread|private-item|threadId|itemId/);
   const file = remoteApprovalPresentation({

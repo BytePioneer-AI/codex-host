@@ -35,6 +35,8 @@ import {
   type StorageWorktreesMessages,
 } from "./storage-worktrees-messages.js";
 
+import { SPANISH_MESSAGES } from "./spanish-messages.js";
+
 export interface AboutContributorsMessages extends ContributorsPoolCopy {
   readonly rosterTitle: string;
   readonly rosterSummary: (
@@ -86,10 +88,14 @@ const desktopExtensionsChinese: DesktopExtensionsMessages = Object.freeze({
   pageNoBackend: "插件“{id}”未声明 Node.js 后台。",
 });
 
-export const RENDERER_SETTINGS_LOCALES = ["en", "zh-CN"] as const;
+export const RENDERER_SETTINGS_LOCALES = ["en", "zh-CN", "es"] as const;
 export type RendererSettingsLocale = (typeof RENDERER_SETTINGS_LOCALES)[number];
 
-export const RENDERER_SETTINGS_LANGUAGE_SELECTIONS = ["automatic", "en", "zh-CN", "other"] as const;
+export const RENDERER_SETTINGS_LANGUAGE_SELECTIONS = [
+  "automatic",
+  ...RENDERER_SETTINGS_LOCALES,
+  "other",
+] as const;
 export type RendererSettingsLanguageSelection =
   (typeof RENDERER_SETTINGS_LANGUAGE_SELECTIONS)[number];
 export type RendererSettingsWritableLanguageSelection = Exclude<
@@ -260,6 +266,9 @@ const codexEngineChinese: CodexEngineMessages = Object.freeze({
 });
 
 export interface RendererSettingsMessages {
+  readonly schedulesLabel: string;
+  readonly schedulesOpenFailed: string;
+  readonly schedulesRetry: string;
   readonly codexEngine: CodexEngineMessages;
   readonly credentialImports: CredentialImportMessages;
   readonly harnessAuth: HarnessAuthMessages;
@@ -631,6 +640,10 @@ export interface RendererSettingsMessages {
 }
 
 const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
+  schedulesLabel: "Schedules",
+  schedulesOpenFailed:
+    "Could not open the official schedules page. Retry or use the Desktop sidebar.",
+  schedulesRetry: "Retry",
   codexEngine: codexEngineEnglish,
   credentialImports: credentialImportEnglish,
   harnessAuth: harnessAuthEnglish,
@@ -1128,6 +1141,9 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
 });
 
 const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
+  schedulesLabel: "定时任务",
+  schedulesOpenFailed: "无法打开官方定时任务页，请重试或从官方侧栏进入。",
+  schedulesRetry: "重试",
   codexEngine: codexEngineChinese,
   credentialImports: credentialImportChinese,
   harnessAuth: harnessAuthChinese,
@@ -1612,13 +1628,17 @@ export function resolveRendererSettingsLocale(
   for (const tag of languageTags) {
     const language = languageFromTag(tag);
     if (language === "zh") return "zh-CN";
-    if (language === "en") return "en";
+    if (language === "en" || language === "es") return language;
   }
   return "en";
 }
 
 export function rendererSettingsMessages(locale: RendererSettingsLocale): RendererSettingsMessages {
-  return locale === "zh-CN" ? CHINESE_MESSAGES : ENGLISH_MESSAGES;
+  return locale === "zh-CN"
+    ? CHINESE_MESSAGES
+    : locale === "es"
+      ? SPANISH_MESSAGES
+      : ENGLISH_MESSAGES;
 }
 
 export function rendererSettingsLanguageSelection(
@@ -1627,13 +1647,13 @@ export function rendererSettingsLanguageSelection(
   if (localeOverride == null) return "automatic";
   const language = languageFromTag(localeOverride);
   if (language === "zh") return "zh-CN";
-  if (language === "en") return "en";
+  if (language === "en" || language === "es") return language;
   return "other";
 }
 
 export function codexLocaleOverrideForSettingsSelection(
   selection: RendererSettingsWritableLanguageSelection,
-): "en-US" | "zh-CN" | null {
+): "en-US" | "zh-CN" | "es-ES" | null {
   if (selection === "automatic") return null;
-  return selection === "en" ? "en-US" : "zh-CN";
+  return selection === "en" ? "en-US" : selection === "es" ? "es-ES" : "zh-CN";
 }

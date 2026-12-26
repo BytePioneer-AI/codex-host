@@ -198,6 +198,7 @@
   "filter.tooltipActive": "已筛选：{names}（{count}）",
   "generalSettings.showGroups.description": "在侧边栏展示「群聊」分组及入口",
   "generalSettings.showGroups.title": "侧边栏显示群聊",
+  "handoff.partialRebind": "当前群席位已切换，但其他绑定该会话的群聊未能自动更新：{detail}",
   "header.addMember": "添加成员",
   "header.addMemberRemoteOffline": "远程主机「{host}」已离线，重新连接后可添加成员",
   "header.manageMembers": "添加或管理成员",

@@ -17,6 +17,16 @@ export const harnessVersionEnglish: HarnessVersionMessages = Object.freeze({
   }),
 });
 
+export const harnessVersionSpanish: HarnessVersionMessages = Object.freeze({
+  locale: "es",
+  unknown: "Desconocido",
+  trackingBranch: "Rama de seguimiento (nuevos commits)",
+  notes: Object.freeze({
+    "original-installer":
+      "Usa el instalador, administrador de paquetes o lanzador original para actualizar esta instalación.",
+  }),
+});
+
 export const harnessVersionChinese: HarnessVersionMessages = Object.freeze({
   locale: "zh-CN",
   unknown: "未知",

@@ -619,6 +619,15 @@ describe("console server", () => {
       });
       expect(missing.status).toBe(500);
       expect(await missing.text()).toContain("Web 未运行");
+      for (const languages of ["es-NI,es;q=0.9", "fr-FR,es-ES;q=0.9", "en;q=0,es;q=0.8"]) {
+        const missingSpanish = await fetch(`${base}/api/web/request`, {
+          method: "POST",
+          headers: { ...CHANGE, "accept-language": languages },
+          body: JSON.stringify({ method: "codexhost/accessTokenGet" }),
+        });
+        expect(missingSpanish.status).toBe(500);
+        expect(await missingSpanish.text()).toContain("Inicia el servicio web");
+      }
     } finally {
       upstream.closeAllConnections();
       await new Promise<void>((done) => upstream.close(() => done()));

@@ -17,7 +17,7 @@ export interface RendererModelFastControl {
     catalog: HarnessModelCatalog | undefined,
     selected: HarnessModelRef | undefined,
     disabled: boolean,
-    zh: boolean,
+    locale: string,
   ): void;
   close(): void;
   dispose(): void;
@@ -63,7 +63,7 @@ export function mountRendererModelFastControl(
   button.addEventListener("click", click);
   return {
     button,
-    render(catalog, selected, disabled, zh) {
+    render(catalog, selected, disabled, locale) {
       const model = catalogModelForRef(catalog, selected);
       const available = model?.fastModel !== undefined;
       const enabled = available && sameHarnessModelRef(model?.fastModel, selected);
@@ -77,9 +77,11 @@ export function mountRendererModelFastControl(
       bolt.setAttribute("stroke", enabled ? "none" : "currentColor");
       button.setAttribute("aria-pressed", String(enabled));
       tooltip.render(
-        zh
+        locale === "zh-CN"
           ? `Fast 已${enabled ? "开启 · 点击关闭" : "关闭 · 点击开启"}\nCodex Fast 模式：优先处理请求，可能增加额度消耗。`
-          : `Fast is ${enabled ? "on · Click to disable" : "off · Click to enable"}\nCodex Fast mode prioritizes requests and may increase usage.`,
+          : locale === "es"
+            ? `Modo Fast ${enabled ? "activado · Clic para desactivar" : "desactivado · Clic para activar"}\nEl modo Fast de Codex da prioridad a las solicitudes y puede aumentar el consumo.`
+            : `Fast is ${enabled ? "on · Click to disable" : "off · Click to enable"}\nCodex Fast mode prioritizes requests and may increase usage.`,
       );
     },
     close: tooltip.close,

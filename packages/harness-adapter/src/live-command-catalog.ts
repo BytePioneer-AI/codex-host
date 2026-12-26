@@ -5,6 +5,18 @@ import {
   type HarnessCommandDescriptor,
 } from "@codexhost/shared-contracts";
 
+/** Shared labels for Adapters that expose the same manual context compaction action. */
+export const COMPACT_COMMAND_LABELS = {
+  label: "Compact context",
+  localizations: {
+    es: {
+      label: "Compactar contexto",
+      description: "Compacta el contexto de la conversación actual",
+    },
+    "zh-CN": { label: "压缩上下文", description: "压缩当前对话上下文" },
+  },
+} as const;
+
 /**
  * Native commands that do not belong in Codex Desktop, by name. They replace or
  * reset the native Session behind the Host's history, change configuration the

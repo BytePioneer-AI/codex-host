@@ -36,7 +36,7 @@ interface LocaleInfoResponse {
   systemLocale: string | undefined;
 }
 
-export type CodexLocaleOverride = "en-US" | "zh-CN" | null;
+export type CodexLocaleOverride = "en-US" | "zh-CN" | "es-ES" | null;
 export type CodexLocaleReadStatus = "ready" | "fallback";
 export type CodexLocaleMode = "explicit" | "automatic" | "unavailable";
 export type CodexLocaleSource = "override" | "ide" | "system" | "navigator" | "default";
@@ -156,7 +156,12 @@ export async function setCodexLocaleOverride(
   localeOverride: CodexLocaleOverride,
   options: SetCodexLocaleOverrideOptions = {},
 ): Promise<void> {
-  if (localeOverride !== null && localeOverride !== "en-US" && localeOverride !== "zh-CN") {
+  if (
+    localeOverride !== null &&
+    localeOverride !== "en-US" &&
+    localeOverride !== "zh-CN" &&
+    localeOverride !== "es-ES"
+  ) {
     throw new Error("Unsupported Codex locale override");
   }
   const ownerWindow = options.ownerWindow ?? window;

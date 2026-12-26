@@ -1,0 +1,150 @@
+/* Common */
+"common.cancel" = "Cancelar";
+"common.delete" = "Eliminar";
+"common.done" = "Listo";
+"common.ok" = "Aceptar";
+"common.open_settings" = "Abrir Configuración";
+"common.rename" = "Renombrar";
+"common.retry" = "Reintentar";
+"common.save" = "Guardar";
+
+/* Transport Security */
+"transport.https" = "HTTPS cifrado";
+"transport.local_http" = "Red local · HTTP sin cifrar";
+"transport.public_http" = "HTTP sin cifrar";
+"transport.relay_https" = "Relay · HTTPS cifrado";
+
+/* Host List */
+"host_list.add_computer" = "Agregar equipo";
+"host_list.delete.confirm_action" = "Eliminar equipo y borrar datos";
+"host_list.delete.confirm_message" = "Esto elimina el token de acceso guardado en el Llavero y borra los datos de sesión aislados de este equipo.";
+"host_list.delete.confirm_title" = "¿Quitar %@?";
+"host_list.delete.failed_message" = "No se pudieron eliminar algunos datos. El equipo sigue en la lista para que puedas intentarlo de nuevo.";
+"host_list.delete.failed_title" = "No se pudo quitar el equipo";
+"host_list.delete.fallback_name" = "este equipo";
+"host_list.empty.description" = "Escanea el código QR de conexión desde codexhost en tu equipo o ingrésalo manualmente.";
+"host_list.empty.title" = "No hay equipos conectados";
+"host_list.notifications" = "Notificaciones";
+"host_list.rename.placeholder" = "Nombre del equipo";
+"host_list.rename.title" = "Renombrar equipo";
+
+/* Pair Host */
+"pair.action.save_connect" = "Verificar y conectar";
+"pair.error.invalid_link" = "Ingresa un enlace de conexión HTTP(S) y un token de acceso válidos.";
+"pair.error.invalid_qr" = "El código QR no es un enlace de vinculación válido de codexhost.";
+"pair.field.address" = "Enlace o dirección de conexión";
+"pair.field.name" = "Nombre para mostrar (opcional)";
+"pair.field.token" = "Token de acceso (si no está en el enlace)";
+"pair.mode.manual" = "Manual";
+"pair.mode.picker_label" = "Modo de vinculación";
+"pair.mode.scan" = "Escanear QR";
+"pair.preview.origin" = "Origen";
+"pair.preview.relay" = "Relay";
+"pair.preview.transport" = "Transporte";
+"pair.privacy.hidden" = "Credenciales de vinculación ocultas";
+"pair.scan.hint" = "Apunta al código QR de vinculación en tu equipo";
+"pair.section.connection" = "Conexión";
+"pair.section.preview" = "Vista previa";
+"pair.title" = "Agregar equipo";
+"pair.warning.public_http" = "Esta conexión usa HTTP sin cifrar a través de una dirección pública. Prefiere HTTPS en redes públicas.";
+
+/* QR Scanner */
+"qr.access_needed.description" = "Activa el acceso a la cámara en Configuración para escanear códigos QR de vinculación o cambia a la entrada manual.";
+"qr.access_needed.title" = "Se necesita acceso a la cámara";
+"qr.requesting_access" = "Solicitando acceso a la cámara…";
+"qr.unavailable.message" = "Cámara no disponible. Ingresa el enlace de conexión manualmente.";
+"qr.unavailable.title" = "Cámara no disponible";
+
+/* Host Switcher */
+"switcher.active_badge" = "Activo";
+"switcher.add_computer" = "Agregar equipo";
+"switcher.all_computers" = "Todos los equipos";
+"switcher.section.computers" = "Equipos";
+"switcher.status.connected" = "Conectado";
+"switcher.status.connecting" = "Conectando…";
+"switcher.status.error" = "Problema de conexión";
+"switcher.title" = "Cambiar equipo";
+
+/* Notification Settings */
+"notifications.action.send_test" = "Enviar notificación de prueba";
+"notifications.allow_task_notifications" = "Permitir notificaciones de tareas";
+"notifications.apns_footer" = "Se entregan mediante Apple Push Notification service incluso cuando codexhost está en segundo plano o cerrado.";
+"notifications.denied.description" = "Permite las notificaciones de codexhost en la Configuración de iOS para recibir alertas en la pantalla bloqueada cuando las tareas te necesiten o terminen.";
+"notifications.denied.title" = "Notificaciones del sistema desactivadas";
+"notifications.live_activities_disabled" = "Las Actividades en vivo están desactivadas en la Configuración de iOS.";
+"notifications.open_system_settings" = "Abrir Configuración del sistema";
+"notifications.privacy_footer" = "Reemplaza los títulos de las sesiones por texto de estado genérico tanto en las alertas de la pantalla bloqueada como en las Actividades en vivo.";
+"notifications.row.banners_sounds_badges" = "Banners, sonidos e insignias";
+"notifications.section.alert_content" = "Contenido de alertas";
+"notifications.section.live_activities" = "Actividades en vivo";
+"notifications.section.privacy" = "Privacidad";
+"notifications.section.system_and_test" = "Sistema y pruebas";
+"notifications.test.awaiting_token" = "Solicitud aceptada; esperando la sincronización del token del dispositivo.";
+"notifications.test.error.disabled" = "Activa primero las notificaciones de tareas.";
+"notifications.test.error.generic" = "Falló la notificación de prueba.";
+"notifications.test.error.no_active_host" = "Conéctate primero a un equipo vinculado.";
+"notifications.test.error.timeout" = "Sin respuesta del equipo. Actualiza codexhost en tu equipo e inténtalo de nuevo.";
+"notifications.test.error.with_reason" = "Falló la notificación de prueba: %@";
+"notifications.test.open_session_hint" = "Abre una sesión de un equipo vinculado para enviar una notificación push de prueba.";
+"notifications.test.sent" = "Notificación de prueba enviada.";
+"notifications.title" = "Notificaciones";
+"notifications.toggle.hide_titles" = "Ocultar títulos de sesión";
+"notifications.toggle.live_activities" = "Dynamic Island y pantalla bloqueada";
+"notifications.toggle.needs_attention" = "Requiere atención (aprobaciones y preguntas)";
+"notifications.toggle.task_finished" = "Tarea finalizada (completadas y fallidas)";
+
+/* Session WebView */
+"session.error.auth_repeated" = "La autenticación falló varias veces. Intenta reconectar o volver a vincular.";
+"session.error.boundary_init" = "No se pudo inicializar el límite de red aislado.";
+"session.error.cookie_store" = "No se pudo guardar la cookie de sesión. Intenta de nuevo.";
+"session.error.destination_url" = "No se pudo construir la URL de destino.";
+"session.error.host_rejected" = "El equipo no devolvió un inicio de sesión válido de codexhost.";
+"session.error.host_unreachable" = "No se pudo conectar con este equipo. Verifica su red y que codexhost esté en ejecución.";
+"session.error.invalid_origin" = "La dirección guardada del equipo no es válida.";
+"session.error.invalid_relay" = "La dirección guardada del Relay no es válida.";
+"session.error.load_failed" = "No se pudo cargar la sesión de este equipo.";
+"session.error.not_found_message" = "El equipo seleccionado ya no está guardado en este dispositivo.";
+"session.error.not_found_title" = "Equipo no encontrado";
+"session.error.process_terminated" = "El proceso de la sesión finalizó inesperadamente.";
+"session.error.rate_limited" = "Demasiados intentos de inicio de sesión. Espera un momento antes de intentar de nuevo.";
+"session.error.too_many_requests" = "Demasiadas solicitudes. Espera un momento antes de volver a intentarlo.";
+"session.offline.message" = "Sin conexión de red. Se reconectará automáticamente al recuperar la conexión.";
+"session.offline.short" = "Sin conexión de red.";
+"session.offline.title" = "Sin conexión";
+"session.pair_again" = "Vincular de nuevo";
+"session.reconnecting" = "Reconectando…";
+"session.revoked.message" = "El token de acceso ya no es válido. Escanea un nuevo código QR de vinculación para reconectar.";
+"session.revoked.title" = "Sesión expirada";
+"session.switch_computer" = "Cambiar equipo";
+
+/* Native Header Chrome */
+"header_chrome.new_session" = "Nueva sesión";
+"header_chrome.open_right_sidebar" = "Abrir barra lateral derecha";
+"header_chrome.open_sidebar" = "Abrir barra lateral";
+
+/* Keychain Errors */
+"keychain.error.encoding" = "No se pudo codificar la credencial.";
+"keychain.error.failure" = "Error del Llavero (%d).";
+
+/* Live Activity */
+"live_activity.fallback.active" = "Activo";
+"live_activity.fallback.completed" = "Finalizado";
+"live_activity.fallback.error" = "Requiere revisión";
+"live_activity.fallback.needs_you" = "Esperando tu respuesta";
+"live_activity.fallback.running" = "En curso";
+"live_activity.redacted.subtitle.completed" = "Completado el %@";
+"live_activity.redacted.subtitle.error" = "Falló en %@";
+"live_activity.redacted.subtitle.needs_you_many" = "%d elementos en espera";
+"live_activity.redacted.subtitle.needs_you_one" = "En espera en %@";
+"live_activity.redacted.subtitle.running_many" = "%d tareas activas";
+"live_activity.redacted.subtitle.running_one" = "En ejecución en %@";
+"live_activity.redacted.title.completed" = "Tarea completada";
+"live_activity.redacted.title.error" = "Tarea fallida";
+"live_activity.redacted.title.needs_you" = "Requiere tu atención";
+"live_activity.redacted.title.running" = "Tarea en ejecución";
+"live_activity.status.action" = "Acción";
+"live_activity.status.action_count" = "Acción %d";
+"live_activity.status.active" = "Activo";
+"live_activity.status.done" = "Listo";
+"live_activity.status.error" = "Error";
+"live_activity.status.running" = "En ejecución";

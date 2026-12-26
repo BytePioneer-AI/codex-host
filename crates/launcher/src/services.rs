@@ -1,8 +1,14 @@
 //! User-facing startup and shutdown of the independent local services.
+mod pairing_prompts;
+
+use pairing_prompts::{
+    VersionMismatchAction, explicit_pair_lang, has_non_interactive_pair_flag, is_interactive_tty,
+    pair_language, prompt_headless_pair_wizard, prompt_version_mismatch_choice,
+};
 use std::env;
 use std::error::Error;
 use std::fs::{self, OpenOptions};
-use std::io::{self, BufRead, IsTerminal, Write};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
@@ -200,10 +206,10 @@ fn open_web_with(
     } else {
         println!("Use `codexhost web pair` to get a remote URL and access token.");
         if !update_recovery && is_interactive_tty() {
-            let zh = locale_is_zh(None);
+            let language = pair_language(None);
             let mut stdin = io::stdin().lock();
             let mut stdout = io::stdout();
-            if prompt_headless_pair_wizard(&mut stdin, &mut stdout, zh)? {
+            if prompt_headless_pair_wizard(&mut stdin, &mut stdout, language)? {
                 drop(stdin);
                 return pair_web(options, &[]);
             }
@@ -568,10 +574,10 @@ pub fn run(action: &str, arguments: &[String]) -> Result<(), Box<dyn Error>> {
                     let lang = arguments
                         .next()
                         .filter(|value| !value.starts_with("--"))
-                        .ok_or("--lang requires zh or en")?;
+                        .ok_or("--lang requires zh, en or es")?;
                     let normalized = lang.to_ascii_lowercase();
-                    if !matches!(normalized.as_str(), "zh" | "en") {
-                        return Err("--lang must be zh or en".into());
+                    if !matches!(normalized.as_str(), "zh" | "en" | "es") {
+                        return Err("--lang must be zh, en or es".into());
                     }
                     pairing_options.extend([option.clone(), normalized]);
                     continue;
@@ -746,208 +752,6 @@ fn write_login_url_file(data: &Path, login_url: &str) -> Result<LoginUrlFileGuar
     Err("Failed to create a unique pairing credential file".into())
 }
 
-fn locale_is_zh_from(explicit_lang: Option<&str>, candidates: &[Option<String>]) -> bool {
-    if let Some(lang) = explicit_lang {
-        return lang.eq_ignore_ascii_case("zh");
-    }
-    for candidate in candidates.iter().flatten() {
-        let trimmed = candidate.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let lower = trimmed.to_ascii_lowercase();
-        return lower == "zh"
-            || lower.starts_with("zh-")
-            || lower.starts_with("zh_")
-            || lower.starts_with("zh.");
-    }
-    false
-}
-
-fn locale_is_zh(explicit_lang: Option<&str>) -> bool {
-    let candidates = [
-        env::var("CODEXHOST_UI_LOCALE").ok(),
-        env::var("LC_ALL").ok(),
-        env::var("LC_MESSAGES").ok(),
-        env::var("LANG").ok(),
-    ];
-    locale_is_zh_from(explicit_lang, &candidates)
-}
-
-fn explicit_pair_lang(arguments: &[String]) -> Option<&str> {
-    let mut iter = arguments.iter();
-    while let Some(arg) = iter.next() {
-        if arg == "--lang" {
-            return iter.next().map(String::as_str);
-        }
-    }
-    None
-}
-
-fn is_interactive_tty() -> bool {
-    io::stdin().is_terminal()
-        && io::stdout().is_terminal()
-        && env::var("CI").ok().as_deref() != Some("true")
-}
-
-fn has_non_interactive_pair_flag(arguments: &[String]) -> bool {
-    arguments
-        .iter()
-        .any(|arg| matches!(arg.as_str(), "--json" | "--non-interactive" | "--yes"))
-}
-
-fn prompt_headless_pair_wizard(
-    input: &mut impl BufRead,
-    output: &mut impl Write,
-    zh: bool,
-) -> io::Result<bool> {
-    if zh {
-        write!(output, "是否立即进入远程配对向导？[Y/n] ")?;
-    } else {
-        write!(output, "Launch the remote pairing wizard now? [Y/n] ")?;
-    }
-    output.flush()?;
-    let mut line = String::new();
-    let bytes = input.read_line(&mut line)?;
-    if bytes == 0 {
-        return Ok(false);
-    }
-    let answer = line.trim().to_ascii_lowercase();
-    Ok(answer.is_empty() || answer == "y" || answer == "yes")
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum VersionMismatchAction {
-    RestartWebOnly,
-    RestartWebAndHost,
-    ContinueRunning,
-    Cancel,
-}
-
-fn prompt_version_mismatch_choice(
-    input: &mut impl BufRead,
-    output: &mut impl Write,
-    zh: bool,
-    running_web_version: &str,
-    host_mismatched: bool,
-) -> io::Result<VersionMismatchAction> {
-    let current = env!("CARGO_PKG_VERSION");
-    if !host_mismatched {
-        if zh {
-            writeln!(
-                output,
-                "\n检测到运行中的后台 Web（v{running_web_version}）与当前安装（v{current}）不一致，但共享 Host 版本一致。"
-            )?;
-            writeln!(
-                output,
-                "仅重启 Web 至当前版本不会中断 Host 正在运行的任务。"
-            )?;
-            writeln!(output, "  [1] 重启 Web 至当前版本并配对（默认）")?;
-            writeln!(output, "  [2] 使用当前运行中的 Web 继续配对")?;
-            writeln!(output, "  [3] 取消")?;
-            write!(output, "请选择 [1-3]（默认 1）: ")?;
-        } else {
-            writeln!(
-                output,
-                "\nThe running background Web (v{running_web_version}) differs from this installation (v{current}), while Shared Host matches."
-            )?;
-            writeln!(
-                output,
-                "Restarting Web to the current version will NOT interrupt running Host tasks."
-            )?;
-            writeln!(
-                output,
-                "  [1] Restart Web to current version and pair (default)"
-            )?;
-            writeln!(
-                output,
-                "  [2] Continue pairing with the currently running Web"
-            )?;
-            writeln!(output, "  [3] Cancel")?;
-            write!(output, "Choose [1-3] (default 1): ")?;
-        }
-        output.flush()?;
-        let mut line = String::new();
-        if input.read_line(&mut line)? == 0 {
-            return Ok(VersionMismatchAction::Cancel);
-        }
-        return Ok(match line.trim() {
-            "" | "1" => VersionMismatchAction::RestartWebOnly,
-            "2" => VersionMismatchAction::ContinueRunning,
-            _ => VersionMismatchAction::Cancel,
-        });
-    }
-
-    if zh {
-        writeln!(
-            output,
-            "\n警告：运行中的后台 Web（v{running_web_version}）和共享 Host 均与当前安装（v{current}）不一致。"
-        )?;
-        writeln!(
-            output,
-            "切换到当前版本需要重启共享 Host，将会中断当前正在运行的任务！"
-        )?;
-        writeln!(output, "  [1] 取消（默认）")?;
-        writeln!(output, "  [2] 使用当前运行中的 Web 继续配对")?;
-        writeln!(
-            output,
-            "  [3] 重启 Web 与共享 Host 至当前版本（将中断正在运行的任务）"
-        )?;
-        write!(output, "请选择 [1-3]（默认 1）: ")?;
-    } else {
-        writeln!(
-            output,
-            "\nWarning: Both the running Web (v{running_web_version}) and Shared Host differ from this installation (v{current})."
-        )?;
-        writeln!(
-            output,
-            "Switching to this version restarts Shared Host and WILL INTERRUPT currently running tasks."
-        )?;
-        writeln!(output, "  [1] Cancel (default)")?;
-        writeln!(
-            output,
-            "  [2] Continue pairing with the currently running Web"
-        )?;
-        writeln!(
-            output,
-            "  [3] Restart Web and Shared Host to current version (interrupts running tasks)"
-        )?;
-        write!(output, "Choose [1-3] (default 1): ")?;
-    }
-    output.flush()?;
-    let mut line = String::new();
-    if input.read_line(&mut line)? == 0 {
-        return Ok(VersionMismatchAction::Cancel);
-    }
-    match line.trim() {
-        "2" => Ok(VersionMismatchAction::ContinueRunning),
-        "3" => {
-            if zh {
-                write!(
-                    output,
-                    "二次确认：重启共享 Host 将中断所有正在运行的任务。输入 yes 确认切换，直接回车取消: "
-                )?;
-            } else {
-                write!(
-                    output,
-                    "Confirm again: restarting Shared Host will interrupt all running tasks. Type 'yes' to continue, or press Enter to cancel: "
-                )?;
-            }
-            output.flush()?;
-            let mut confirm = String::new();
-            if input.read_line(&mut confirm)? == 0 {
-                return Ok(VersionMismatchAction::Cancel);
-            }
-            if confirm.trim().eq_ignore_ascii_case("yes") {
-                Ok(VersionMismatchAction::RestartWebAndHost)
-            } else {
-                Ok(VersionMismatchAction::Cancel)
-            }
-        }
-        _ => Ok(VersionMismatchAction::Cancel),
-    }
-}
-
 fn is_host_mismatched(options: &Options) -> bool {
     host_service::current_runtime(&options.data).is_some_and(|(runtime, version)| {
         runtime != options.host_runtime || version.as_deref() != Some(env!("CARGO_PKG_VERSION"))
@@ -978,14 +782,14 @@ fn pair_web(options: &Options, arguments: &[String]) -> Result<(), Box<dyn Error
                     .into(),
             );
         }
-        let zh = locale_is_zh(explicit_pair_lang(arguments));
+        let language = pair_language(explicit_pair_lang(arguments));
         let action = {
             let mut stdin = io::stdin().lock();
             let mut stdout = io::stdout();
             prompt_version_mismatch_choice(
                 &mut stdin,
                 &mut stdout,
-                zh,
+                language,
                 &running_web_version,
                 host_mismatched,
             )?
@@ -1212,44 +1016,6 @@ mod tests {
     }
 
     #[test]
-    fn locale_detection_prefers_explicit_and_ui_locale() {
-        assert!(locale_is_zh_from(Some("zh"), &[Some("en_US.UTF-8".into())]));
-        assert!(!locale_is_zh_from(
-            Some("en"),
-            &[Some("zh_CN.UTF-8".into())]
-        ));
-        assert!(locale_is_zh_from(
-            None,
-            &[Some("zh-CN".into()), Some("en_US.UTF-8".into())]
-        ));
-        assert!(locale_is_zh_from(
-            None,
-            &[None, Some("".into()), Some("zh_TW.UTF-8".into())]
-        ));
-        assert!(!locale_is_zh_from(
-            None,
-            &[None, Some("en_US.UTF-8".into()), Some("zh_CN.UTF-8".into())]
-        ));
-        assert!(!locale_is_zh_from(None, &[None, None, None, None]));
-    }
-
-    #[test]
-    fn headless_pair_prompt_defaults_to_yes_and_handles_no_or_eof() {
-        let mut out = Vec::new();
-        assert!(prompt_headless_pair_wizard(&mut io::Cursor::new(b"\n"), &mut out, true).unwrap());
-        assert!(String::from_utf8(out).unwrap().contains("[Y/n]"));
-
-        let mut out = Vec::new();
-        assert!(
-            !prompt_headless_pair_wizard(&mut io::Cursor::new(b"n\n"), &mut out, false).unwrap()
-        );
-        assert!(String::from_utf8(out).unwrap().contains("[Y/n]"));
-
-        let mut out = Vec::new();
-        assert!(!prompt_headless_pair_wizard(&mut io::Cursor::new(b""), &mut out, false).unwrap());
-    }
-
-    #[test]
     fn extract_web_subcommand_args_handles_direct_and_npm_injected_options() {
         let direct = ["ssh-handshake", "--data", "/srv/data", "--json"].map(String::from);
         assert_eq!(
@@ -1323,78 +1089,6 @@ mod tests {
         assert_eq!(
             extract_web_subcommand_args(&pair_value_collision, &["pair", "--pair"]),
             None
-        );
-    }
-
-    #[test]
-    fn version_mismatch_prompt_distinguishes_web_only_and_host_mismatch() {
-        // Web-only mismatch defaults to restarting Web only (without interrupting Host).
-        let mut out = Vec::new();
-        assert_eq!(
-            prompt_version_mismatch_choice(
-                &mut io::Cursor::new(b"\n"),
-                &mut out,
-                true,
-                "0.1.0",
-                false
-            )
-            .unwrap(),
-            VersionMismatchAction::RestartWebOnly
-        );
-        assert!(String::from_utf8(out).unwrap().contains("不会中断"));
-
-        let mut out = Vec::new();
-        assert_eq!(
-            prompt_version_mismatch_choice(
-                &mut io::Cursor::new(b"2\n"),
-                &mut out,
-                false,
-                "0.1.0",
-                false
-            )
-            .unwrap(),
-            VersionMismatchAction::ContinueRunning
-        );
-
-        // Host mismatch defaults to Cancel and requires explicit 'yes' second confirmation for [3].
-        let mut out = Vec::new();
-        assert_eq!(
-            prompt_version_mismatch_choice(
-                &mut io::Cursor::new(b"\n"),
-                &mut out,
-                true,
-                "0.1.0",
-                true
-            )
-            .unwrap(),
-            VersionMismatchAction::Cancel
-        );
-        assert!(String::from_utf8(out).unwrap().contains("中断"));
-
-        let mut out = Vec::new();
-        assert_eq!(
-            prompt_version_mismatch_choice(
-                &mut io::Cursor::new(b"3\n\n"),
-                &mut out,
-                false,
-                "0.1.0",
-                true
-            )
-            .unwrap(),
-            VersionMismatchAction::Cancel
-        );
-
-        let mut out = Vec::new();
-        assert_eq!(
-            prompt_version_mismatch_choice(
-                &mut io::Cursor::new(b"3\nyes\n"),
-                &mut out,
-                false,
-                "0.1.0",
-                true
-            )
-            .unwrap(),
-            VersionMismatchAction::RestartWebAndHost
         );
     }
 }

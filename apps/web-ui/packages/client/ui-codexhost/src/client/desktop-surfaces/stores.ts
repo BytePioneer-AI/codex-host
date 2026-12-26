@@ -56,6 +56,7 @@ import type {
   GroupMemberHandoffSubmitResult,
 } from "../groups/GroupMemberHandoffModal.tsx";
 import type { GroupStopMemberTurnInput } from "../groups/GroupChatPage.tsx";
+import { createTranslator, GROUPS_BUNDLE } from "./locales.ts";
 import { GroupStore } from "../groups/store.ts";
 import { setGroupAvatarUploadEnabled } from "../groups/avatar-api.ts";
 import { setRoleAvatarUploadEnabled } from "../roles/api.ts";
@@ -984,10 +985,8 @@ export function createDesktopStores(
                   failure.roomTitle ? `${failure.roomTitle}: ${failure.message}` : failure.message,
                 )
                 .join("; ");
-              const noticeText = adapter.locale.trim().toLowerCase().startsWith("zh")
-                ? `当前群席位已切换，但其他绑定该会话的群聊未能自动更新：${detail}`
-                : `Updated this group seat, but other Group Chats bound to this session could not be updated automatically: ${detail}`;
-              groupStore.showNotice(noticeText);
+              const t = createTranslator(GROUPS_BUNDLE, adapter.locale);
+              groupStore.showNotice(t("handoff.partialRebind", { detail }));
             }
           }
           return {

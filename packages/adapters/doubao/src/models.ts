@@ -42,26 +42,50 @@ export const DOUBAO_PERMISSION_MODES: HarnessPermissionModeCatalog =
         id: "default",
         label: "Always ask",
         description: "Ask before every tool operation.",
-        localizations: { "zh-CN": { label: "始终确认", description: "每次工具操作前都询问。" } },
+        localizations: {
+          es: {
+            label: "Confirmar siempre",
+            description: "Pregunta antes de cada acción de herramienta.",
+          },
+          "zh-CN": { label: "始终确认", description: "每次工具操作前都询问。" },
+        },
       },
       {
         id: "auto",
         label: "Ask when risky",
         description: "Ask only before risky operations.",
-        localizations: { "zh-CN": { label: "风险时确认", description: "仅在风险操作前询问。" } },
+        localizations: {
+          es: {
+            label: "Confirmar en acciones riesgosas",
+            description: "Pregunta solo antes de acciones riesgosas.",
+          },
+          "zh-CN": { label: "风险时确认", description: "仅在风险操作前询问。" },
+        },
       },
       {
         id: "plan",
         label: "Plan",
         description: "Plan first; ask before executing the plan.",
-        localizations: { "zh-CN": { label: "计划", description: "先制定计划，执行前询问。" } },
+        localizations: {
+          es: {
+            label: "Plan",
+            description: "Elabora primero un plan y pregunta antes de ejecutar.",
+          },
+          "zh-CN": { label: "计划", description: "先制定计划，执行前询问。" },
+        },
       },
       {
         id: "bypass_permissions",
         label: "Allow all",
         description: "Allow every operation without asking.",
         dangerous: true,
-        localizations: { "zh-CN": { label: "允许所有操作", description: "所有操作均不再询问。" } },
+        localizations: {
+          es: {
+            label: "Permitir todas las acciones",
+            description: "No vuelve a preguntar en ninguna acción.",
+          },
+          "zh-CN": { label: "允许所有操作", description: "所有操作均不再询问。" },
+        },
       },
     ],
   });

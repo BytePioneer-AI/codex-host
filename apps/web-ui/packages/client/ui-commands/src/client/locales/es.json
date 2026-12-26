@@ -1,6 +1,6 @@
 {
   "description.compact": "Compactar historial antiguo de la conversación",
-  "description.export": "Descargar este registro de Session como archivo ZIP",
+  "description.export": "Descargar este registro de sesión como archivo ZIP",
   "description.feedback": "Registrar comentarios sobre esta sesión",
   "description.goal": "Establecer o ver el objetivo de una tarea prolongada",
   "description.permission": "Cambiar el ajuste preestablecido de permisos (modo sandbox + política de aprobación)",

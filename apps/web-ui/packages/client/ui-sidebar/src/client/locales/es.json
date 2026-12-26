@@ -3,11 +3,12 @@
   "history.forward": "Adelante",
   "panels.customizeHeading": "Mostrar en la barra lateral",
   "panels.label": "Paneles globales",
-  "panels.settings.description": "Elige qué entradas globales permanecen visibles en la barra lateral. Restaura las ocultas aquí o haciendo clic derecho en la zona superior de navegación.",
-  "panels.settings.reset": "Restablecer valores",
+  "panels.settings.description": "Arrastra los controles para cambiar el orden. Haz clic en un nombre para mostrar u ocultar la entrada.",
+  "panels.settings.reorder": "Arrastrar para cambiar la posición de {label}",
+  "panels.settings.reset": "Restablecer valores predeterminados",
   "panels.settings.title": "Entradas de navegación lateral",
-  "session.new": "Nueva Session",
-  "session.new.label": "Nueva Session",
+  "session.new": "Nueva sesión",
+  "session.new.label": "Nueva sesión",
   "toggle.collapse": "Contraer barra lateral",
   "toggle.open": "Abrir barra lateral"
 }

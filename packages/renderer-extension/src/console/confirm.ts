@@ -7,7 +7,7 @@ export function confirmAction(
   title: string,
   description: string,
   operation: () => Promise<void>,
-  chinese: boolean,
+  locale: string,
   extraContent?: Node,
 ): void {
   if (signal.aborted || container.querySelector("dialog")) return;
@@ -22,7 +22,11 @@ export function confirmAction(
     dialog.close();
     dialog.remove();
   };
-  const cancel = button(document, chinese ? "取消" : "Cancel", close);
+  const cancel = button(
+    document,
+    locale.startsWith("zh") ? "取消" : locale === "es" ? "Cancelar" : "Cancel",
+    close,
+  );
   const confirm = button(
     document,
     title,

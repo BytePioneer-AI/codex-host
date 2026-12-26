@@ -6,7 +6,7 @@ import { LOCALE_IDS, type BuiltInLocaleId } from "./locale-registry.ts";
 /** Settings namespace owned by the locale plugin. */
 export const LOCALE_SETTINGS_NAMESPACE = "locale";
 
-/** Field carrying an explicit locale selection; absence delegates to the browser. */
+/** Field carrying an explicit locale selection; Web defaults to Simplified Chinese. */
 export const LOCALE_PREFERENCE_FIELD = "preference";
 
 /** Accepted BCP 47-style language ids. */
@@ -19,7 +19,7 @@ export type LocaleId = string;
 
 /** Durable locale section shared by the Host schema and the browser scope. */
 export interface LocaleSettings {
-  /** Explicit locale selection; absence delegates to the browser. */
+  /** Explicit locale selection; Web defaults to Simplified Chinese. */
   preference?: LocaleId;
 }
 

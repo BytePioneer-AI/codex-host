@@ -175,6 +175,36 @@ struct MobileDownloadsTests {
         #expect(await store.completedCount == 2)
     }
 
+    @Test func removeCompletedDropsRecordAndDeletesDirectoryWithoutTouchingOthers() async throws {
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("codexhost-remove-completed-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        let store = MobileDownloadStore(baseDirectory: tempRoot)
+        try await store.begin(id: "dl-keep", fileName: "keep.txt")
+        let kept = try await store.finish(id: "dl-keep")
+        try await store.begin(id: "dl-cancelled", fileName: "orphan.txt")
+        let cancelled = try await store.finish(id: "dl-cancelled")
+        try await store.begin(id: "dl-active", fileName: "active.txt")
+
+        await store.removeCompleted(id: "dl-cancelled")
+        // Idempotent on already-removed, invalid, and active ids.
+        await store.removeCompleted(id: "dl-cancelled")
+        await store.removeCompleted(id: "../bad")
+        await store.removeCompleted(id: "dl-active")
+
+        #expect(await store.completedCount == 1)
+        #expect(await store.completedIdsInLRUOrder == ["dl-keep"])
+        #expect(await store.activeCount == 1)
+        #expect(!FileManager.default.fileExists(atPath: cancelled.fileURL.deletingLastPathComponent().path))
+        #expect(FileManager.default.fileExists(atPath: kept.fileURL.path))
+        await #expect(throws: MobileDownloadError.notFound) {
+            _ = try await store.resolveCompletedFileURL(id: "dl-cancelled")
+        }
+
+        try await store.abort(id: "dl-active")
+    }
+
     @Test func startupCleanupRemovesUnifiedAndLegacyDirectoriesOnly() throws {
         let fakeTmp = FileManager.default.temporaryDirectory
             .appendingPathComponent("codexhost-cleanup-test-\(UUID().uuidString)", isDirectory: true)

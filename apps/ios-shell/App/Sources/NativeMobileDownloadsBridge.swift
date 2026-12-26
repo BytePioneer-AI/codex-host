@@ -32,7 +32,7 @@ final class NativeMobileDownloadsBridge {
     func handleMessage(
         body: [String: Any],
         isSessionActive: @escaping @MainActor () -> Bool,
-        presentShareSheet: @escaping @MainActor (URL) -> Bool,
+        presentShareSheet: @escaping @MainActor (URL, Bool) -> Bool,
         replyHandler: @escaping (Any?, String?) -> Void
     ) {
         let replyBox = ReplyBox(replyHandler)
@@ -96,10 +96,11 @@ final class NativeMobileDownloadsBridge {
                 do {
                     let completed = try await store.finish(id: id)
                     guard let self, self.documentGeneration == generation, isSessionActive() else {
+                        await store.removeCompleted(id: id)
                         replyBox.reply(error: "Download cancelled")
                         return
                     }
-                    _ = presentShareSheet(completed.fileURL)
+                    _ = presentShareSheet(completed.fileURL, true)
                     replyBox.reply(result: [
                         "destination": "share_sheet",
                         "canOpen": true,
@@ -117,7 +118,7 @@ final class NativeMobileDownloadsBridge {
                         replyBox.reply(error: "Download cancelled")
                         return
                     }
-                    guard presentShareSheet(fileURL) else {
+                    guard presentShareSheet(fileURL, false) else {
                         replyBox.reply(error: "Unable to present share sheet")
                         return
                     }

@@ -85,7 +85,13 @@ final class SessionWebViewController: UIViewController {
     private var connectGeneration: UInt64 = 0
     private var connectTask: Task<Void, Never>?
     private var fallbackPillTask: Task<Void, Never>?
+    private struct PendingDownloadShareSheet {
+        let fileURL: URL
+        let cleanupDirectoryOnComplete: Bool
+    }
+
     private var downloadDestinations: [ObjectIdentifier: URL] = [:]
+    private var pendingDownloadShareSheets: [PendingDownloadShareSheet] = []
     private var pendingRelayEvents: [String] = []
     private var pendingRelayEventsBytes = 0
     private weak var pendingRelayEventsWebView: WKWebView?
@@ -799,6 +805,7 @@ final class SessionWebViewController: UIViewController {
             try? FileManager.default.removeItem(at: fileURL.deletingLastPathComponent())
         }
         downloadDestinations.removeAll()
+        clearPendingDownloadShareSheets()
         hideHeaderChromeImmediately()
         clearPendingRelayEvents()
         relayTransport?.invalidateAll()
@@ -838,6 +845,8 @@ final class SessionWebViewController: UIViewController {
 
     private func showError(title: String, message: String, retryOnNetwork: Bool = false) {
         voiceRecorder.cancelImmediately()
+        mobileDownloadsBridge.abortActiveDownloads()
+        clearPendingDownloadShareSheets()
         failed = true
         retryWhenOnline = retryOnNetwork
         sessionStatus = .error
@@ -1819,9 +1828,13 @@ extension SessionWebViewController: WKScriptMessageHandlerWithReply {
                 guard let self, let webView else { return false }
                 return self.webView === webView && !self.failed && !self.revoked
             },
-            presentShareSheet: { [weak self] fileURL in
+            presentShareSheet: { [weak self] fileURL, enqueueIfBusy in
                 guard let self else { return false }
-                return self.presentDownloadShareSheet(for: fileURL, cleanupDirectoryOnComplete: false)
+                return self.presentDownloadShareSheet(
+                    for: fileURL,
+                    cleanupDirectoryOnComplete: false,
+                    enqueueIfBusy: enqueueIfBusy
+                )
             },
             replyHandler: replyHandler
         )
@@ -1831,17 +1844,44 @@ extension SessionWebViewController: WKScriptMessageHandlerWithReply {
 // MARK: - WKDownloadDelegate
 
 extension SessionWebViewController: WKDownloadDelegate {
-    private func presentDownloadShareSheet(for fileURL: URL, cleanupDirectoryOnComplete: Bool) -> Bool {
-        guard view.window != nil else { return false }
-        let presenter = topmostPresenter()
-        guard !(presenter is UIActivityViewController) else {
+    private func presentDownloadShareSheet(
+        for fileURL: URL,
+        cleanupDirectoryOnComplete: Bool,
+        enqueueIfBusy: Bool
+    ) -> Bool {
+        if presentDownloadShareSheetNow(
+            for: fileURL,
+            cleanupDirectoryOnComplete: cleanupDirectoryOnComplete
+        ) {
+            return true
+        }
+        guard enqueueIfBusy, !failed, !revoked else {
+            return false
+        }
+        pendingDownloadShareSheets.append(
+            PendingDownloadShareSheet(
+                fileURL: fileURL,
+                cleanupDirectoryOnComplete: cleanupDirectoryOnComplete
+            )
+        )
+        return true
+    }
+
+    private func presentDownloadShareSheetNow(
+        for fileURL: URL,
+        cleanupDirectoryOnComplete: Bool
+    ) -> Bool {
+        guard !failed, !revoked, let presenter = topmostPresenter() else {
             return false
         }
         let activity = UIActivityViewController(activityItems: [fileURL], applicationActivities: nil)
-        if cleanupDirectoryOnComplete {
-            let folderURL = fileURL.deletingLastPathComponent()
-            activity.completionWithItemsHandler = { _, _, _, _ in
+        let folderURL = fileURL.deletingLastPathComponent()
+        activity.completionWithItemsHandler = { [weak self] _, _, _, _ in
+            if cleanupDirectoryOnComplete {
                 try? FileManager.default.removeItem(at: folderURL)
+            }
+            DispatchQueue.main.async { [weak self] in
+                self?.drainPendingDownloadShareSheets()
             }
         }
         if let popover = activity.popoverPresentationController {
@@ -1858,10 +1898,41 @@ extension SessionWebViewController: WKDownloadDelegate {
         return true
     }
 
+    private func drainPendingDownloadShareSheets() {
+        while !pendingDownloadShareSheets.isEmpty {
+            guard !failed, !revoked else {
+                clearPendingDownloadShareSheets()
+                return
+            }
+            let next = pendingDownloadShareSheets[0]
+            guard FileManager.default.fileExists(atPath: next.fileURL.path) else {
+                pendingDownloadShareSheets.removeFirst()
+                if next.cleanupDirectoryOnComplete {
+                    try? FileManager.default.removeItem(at: next.fileURL.deletingLastPathComponent())
+                }
+                continue
+            }
+            guard presentDownloadShareSheetNow(
+                for: next.fileURL,
+                cleanupDirectoryOnComplete: next.cleanupDirectoryOnComplete
+            ) else {
+                return
+            }
+            pendingDownloadShareSheets.removeFirst()
+            return
+        }
+    }
+
+    private func clearPendingDownloadShareSheets() {
+        let pending = pendingDownloadShareSheets
+        pendingDownloadShareSheets.removeAll()
+        for item in pending where item.cleanupDirectoryOnComplete {
+            try? FileManager.default.removeItem(at: item.fileURL.deletingLastPathComponent())
+        }
+    }
+
     private func presentDownloadFailureAlert() {
-        guard !failed, !revoked, view.window != nil else { return }
-        let presenter = topmostPresenter()
-        guard !(presenter is UIAlertController) else { return }
+        guard !failed, !revoked, let presenter = topmostPresenter() else { return }
         let alert = UIAlertController(
             title: L10n.Session.downloadFailedTitle,
             message: L10n.Session.downloadFailedMessage,
@@ -1871,10 +1942,19 @@ extension SessionWebViewController: WKDownloadDelegate {
         presenter.present(alert, animated: true)
     }
 
-    private func topmostPresenter() -> UIViewController {
+    private func topmostPresenter() -> UIViewController? {
+        guard !isBeingDismissed, view.window != nil else { return nil }
         var top: UIViewController = self
-        while let presented = top.presentedViewController, !presented.isBeingDismissed {
+        while let presented = top.presentedViewController {
+            if presented.isBeingDismissed
+                || presented is UIActivityViewController
+                || presented is UIAlertController {
+                return nil
+            }
             top = presented
+        }
+        guard top.presentedViewController == nil, top.view.window != nil else {
+            return nil
         }
         return top
     }
@@ -1902,7 +1982,11 @@ extension SessionWebViewController: WKDownloadDelegate {
     func downloadDidFinish(_ download: WKDownload) {
         let key = ObjectIdentifier(download)
         guard let fileURL = downloadDestinations.removeValue(forKey: key) else { return }
-        if !presentDownloadShareSheet(for: fileURL, cleanupDirectoryOnComplete: true) {
+        if !presentDownloadShareSheet(
+            for: fileURL,
+            cleanupDirectoryOnComplete: true,
+            enqueueIfBusy: true
+        ) {
             try? FileManager.default.removeItem(at: fileURL.deletingLastPathComponent())
         }
     }

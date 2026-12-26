@@ -362,6 +362,13 @@ public actor MobileDownloadStore {
         return record.entry.fileURL
     }
 
+    public func removeCompleted(id: String) {
+        guard Self.isValidId(id) else { return }
+        guard let record = completedDownloads.removeValue(forKey: id) else { return }
+        completedLRUOrder.removeAll { $0 == id }
+        try? FileManager.default.removeItem(at: record.directoryURL)
+    }
+
     public func abort(id: String) throws {
         guard Self.isValidId(id) else {
             throw MobileDownloadError.invalidId

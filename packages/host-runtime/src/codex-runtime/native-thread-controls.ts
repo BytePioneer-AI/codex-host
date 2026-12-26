@@ -79,9 +79,19 @@ export async function updateNativeThreadSettings(
   threadId: string,
   settings: JsonObject,
   onConfirmed?: () => void,
+  options?: {
+    readonly allowClampedApprovalPolicy?: boolean;
+    readonly clampedApprovalGraceMs?: number;
+  },
 ) {
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let clampedTimer: ReturnType<typeof setTimeout> | undefined;
   let listener: (value: JsonValue) => void = () => {};
+  const settingsWithoutApproval: JsonObject = { ...settings };
+  delete settingsWithoutApproval.approvalPolicy;
+  const allowClamped =
+    options?.allowClampedApprovalPolicy === true && settings.approvalPolicy !== undefined;
+  const clampedGraceMs = options?.clampedApprovalGraceMs ?? 500;
   const confirmed = new Promise<JsonObject>((resolve, reject) => {
     timer = setTimeout(() => reject(new Error("Codex settings confirmation timed out")), 15_000);
     listener = (value) => {
@@ -113,7 +123,17 @@ export async function updateNativeThreadSettings(
         }
         if ((applied.serviceTier ?? "default") !== (settings.serviceTier ?? "default")) return;
       }
-      if (!nativePermissionSettingsMatch(settings, applied)) return;
+      if (!nativePermissionSettingsMatch(settings, applied)) {
+        if (allowClamped && nativePermissionSettingsMatch(settingsWithoutApproval, applied)) {
+          if (clampedTimer !== undefined) clearTimeout(clampedTimer);
+          clampedTimer = setTimeout(() => {
+            onConfirmed?.();
+            resolve(applied);
+          }, clampedGraceMs);
+        }
+        return;
+      }
+      if (clampedTimer !== undefined) clearTimeout(clampedTimer);
       onConfirmed?.();
       resolve(applied);
     };
@@ -129,6 +149,7 @@ export async function updateNativeThreadSettings(
     return applied;
   } finally {
     clearTimeout(timer);
+    if (clampedTimer !== undefined) clearTimeout(clampedTimer);
     notifications.delete(listener);
   }
 }

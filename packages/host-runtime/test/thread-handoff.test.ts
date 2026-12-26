@@ -596,6 +596,7 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
     official: ReturnType<typeof createFixture>["official"],
     state: {
       threads: Map<string, JsonObject>;
+      resumeSettings?: Map<string, JsonObject>;
       injected: Array<{ threadId: string; items: unknown }>;
       renamed: Array<{ threadId: string; name: string }>;
       deleted: string[];
@@ -624,6 +625,9 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
             continue;
           }
           result = { thread };
+        } else if (method === "thread/resume") {
+          const resume = state.resumeSettings?.get(String(params.threadId));
+          if (resume) result = resume;
         } else if (method === "thread/start") {
           state.startedParams.push(params);
           state.counter += 1;
@@ -1063,7 +1067,18 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
       sourceHandoff: null,
     });
 
-    // 3. Codex -> Codex
+    // 3. Codex -> Codex inherits official permission & approval policy from source thread
+    officialState.resumeSettings = new Map<string, JsonObject>([
+      [
+        "official-source",
+        {
+          thread: officialState.threads.get("official-source")!,
+          activePermissionProfile: { id: ":danger-full-access" },
+          approvalPolicy: "never",
+          approvalsReviewer: "user",
+        },
+      ],
+    ]);
     const codexToCodex = await callDesktop(fixture, 5, THREAD_HANDOFF_METHOD, {
       sourceThreadId: "official-source",
       targetHarnessId: "codex",
@@ -1073,6 +1088,61 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
     expect(c2cResult.handoff.sourceHarnessId).toBe("codex");
     expect(c2cResult.handoff.targetHarnessId).toBe("codex");
     expect(c2cResult.handoff.includedTurnNumbers).toEqual([1, 2]);
+    expect(officialState.startedParams[1]).toMatchObject({
+      cwd: "/official-workspace",
+      permissions: ":danger-full-access",
+      approvalPolicy: "never",
+      approvalsReviewer: "user",
+    });
+
+    // Structured granular approvalPolicy is preserved intact (never overwritten with "never"),
+    // even when thread/read already contains a partial sandbox field.
+    const granularPolicy = {
+      granular: { sandbox_approval: true, rules: true, mcp_elicitations: true },
+    };
+    officialState.threads.set("official-granular", {
+      ...officialState.threads.get("official-source")!,
+      id: "official-granular",
+      sandbox: { type: "dangerFullAccess" },
+    });
+    officialState.resumeSettings.set("official-granular", {
+      thread: officialState.threads.get("official-granular")!,
+      activePermissionProfile: { id: ":danger-full-access" },
+      approvalPolicy: granularPolicy,
+      approvalsReviewer: "user",
+    });
+    const codexGranular = await callDesktop(fixture, 55, THREAD_HANDOFF_METHOD, {
+      sourceThreadId: "official-granular",
+      targetHarnessId: "codex",
+    });
+    expect(threadHandoffResultSchema.parse(codexGranular.result).threadId).toBe(
+      "official-handoff-3",
+    );
+    expect(officialState.startedParams[2]).toMatchObject({
+      cwd: "/official-workspace",
+      permissions: ":danger-full-access",
+      approvalPolicy: granularPolicy,
+      approvalsReviewer: "user",
+    });
+
+    // If source thread/resume lacks an explicit approvalPolicy, never fabricate "never".
+    officialState.threads.set("official-unknown-policy", {
+      ...officialState.threads.get("official-source")!,
+      id: "official-unknown-policy",
+      sandbox: { type: "dangerFullAccess" },
+    });
+    const codexUnknown = await callDesktop(fixture, 56, THREAD_HANDOFF_METHOD, {
+      sourceThreadId: "official-unknown-policy",
+      targetHarnessId: "codex",
+    });
+    expect(threadHandoffResultSchema.parse(codexUnknown.result).threadId).toBe(
+      "official-handoff-4",
+    );
+    expect(officialState.startedParams[3]).toMatchObject({
+      cwd: "/official-workspace",
+      permissions: ":danger-full-access",
+    });
+    expect(officialState.startedParams[3]).not.toHaveProperty("approvalPolicy");
     expect(officialState.renamed).toContainEqual({
       threadId: "official-handoff-2",
       name: "Official Plan Thread",

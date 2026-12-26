@@ -746,7 +746,7 @@ export class OfficialRuntimeOwner {
       }
       if (value.method === "thread/settings/updated" && object(value.params.threadSettings)) {
         this.#rememberModelSettings(value.params.threadId, value.params.threadSettings);
-        this.#clearStaleResumeReasoningEffort(value.params.threadId);
+        this.#clearStaleResumeOverrides(value.params.threadId);
       }
     }
     if (value.method === "serverRequest/resolved" && object(value.params)) {
@@ -1139,17 +1139,29 @@ export class OfficialRuntimeOwner {
     this.#threadModelSettings.set(threadId, confirmed);
   }
 
-  #clearStaleResumeReasoningEffort(threadId: string): void {
+  #clearStaleResumeOverrides(threadId: string): void {
     for (const attached of this.#clients) {
       const subscription = attached.threads.get(threadId);
-      if (!subscription || !object(subscription.params.config)) continue;
-      if (!Object.hasOwn(subscription.params.config, "model_reasoning_effort")) continue;
-      const nextConfig: JsonObject = { ...subscription.params.config };
-      delete nextConfig.model_reasoning_effort;
-      if (Object.keys(nextConfig).length > 0) {
-        subscription.params.config = nextConfig;
-      } else {
-        delete subscription.params.config;
+      if (!subscription) continue;
+      if (
+        object(subscription.params.config) &&
+        Object.hasOwn(subscription.params.config, "model_reasoning_effort")
+      ) {
+        const nextConfig: JsonObject = { ...subscription.params.config };
+        delete nextConfig.model_reasoning_effort;
+        if (Object.keys(nextConfig).length > 0) {
+          subscription.params.config = nextConfig;
+        } else {
+          delete subscription.params.config;
+        }
+      }
+      for (const field of [
+        "permissions",
+        "approvalPolicy",
+        "approvalsReviewer",
+        "sandbox",
+      ] as const) {
+        delete subscription.params[field];
       }
     }
   }

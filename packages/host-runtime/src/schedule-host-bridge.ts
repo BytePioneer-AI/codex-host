@@ -3,8 +3,10 @@ import path from "node:path";
 import type { JsonObject, JsonRpcRequest, JsonValue } from "@codexhost/protocol-core";
 import { SCHEDULES_CHANGED_EVENT, hostThreadIdSchema } from "@codexhost/shared-contracts";
 import {
-  CODEX_APPROVE_FOR_ME_MODE,
-  codexApproveForMeSettings,
+  CODEX_DANGER_FULL_ACCESS_PROFILE,
+  canUseCodexApprovalPolicy,
+  isApprovalPolicyRejectionError,
+  nativePermissionSettingsForMode,
 } from "./codex-runtime/native-permission-presets.js";
 import type { ClientChannelEvents } from "./client-channel-events.js";
 import {
@@ -20,12 +22,46 @@ import type { HarnessDelegationCoordinator } from "./harness-delegation-coordina
 import { ScheduleEngine } from "./schedule-engine.js";
 import type { ScheduleCliApi } from "./schedule-cli.js";
 
-export function officialDelegationPermissionSettings(permissionModeId: string | undefined) {
-  return permissionModeId === CODEX_APPROVE_FOR_ME_MODE
-    ? codexApproveForMeSettings
-    : permissionModeId
-      ? { permissions: permissionModeId }
-      : { approvalPolicy: "never", sandbox: "danger-full-access" };
+export function officialDelegationPermissionSettings(
+  permissionModeId: string | undefined,
+  options?: { readonly allowNeverApproval?: boolean },
+): JsonObject {
+  return permissionModeId
+    ? nativePermissionSettingsForMode(permissionModeId, options)
+    : { approvalPolicy: "never", sandbox: "danger-full-access" };
+}
+
+export async function startOfficialDelegationThread(
+  requestOfficial: (method: string, params: JsonObject) => Promise<JsonObject>,
+  baseParams: JsonObject,
+  permissionModeId: string | undefined,
+): Promise<JsonObject> {
+  let allowNeverApproval = true;
+  if (permissionModeId === CODEX_DANGER_FULL_ACCESS_PROFILE) {
+    const requirements = await requestOfficial("configRequirements/read", {}).catch(
+      () => undefined,
+    );
+    allowNeverApproval = canUseCodexApprovalPolicy(requirements?.result, "never");
+  }
+  const permissionSettings = officialDelegationPermissionSettings(permissionModeId, {
+    allowNeverApproval,
+  });
+  const started = await requestOfficial("thread/start", {
+    ...baseParams,
+    ...permissionSettings,
+  });
+  if (
+    permissionModeId === CODEX_DANGER_FULL_ACCESS_PROFILE &&
+    permissionSettings.approvalPolicy === "never" &&
+    isJsonRecord(started.error) &&
+    isApprovalPolicyRejectionError(started.error)
+  ) {
+    return requestOfficial("thread/start", {
+      ...baseParams,
+      permissions: CODEX_DANGER_FULL_ACCESS_PROFILE,
+    });
+  }
+  return started;
 }
 
 const OFFICIAL_WRITER_CONFLICT_RE =

@@ -20,8 +20,12 @@ import { ItemDeltaOffsetTracker, type ClientChannelEvents } from "./client-chann
 import { ClientChannelRequestError } from "./client-channel-error.js";
 import { compactClientSnapshot } from "./client-snapshot-compaction.js";
 import {
+  canUseCodexApprovalPolicy,
   CODEX_APPROVE_FOR_ME_MODE,
+  CODEX_DANGER_FULL_ACCESS_PROFILE,
   codexApproveForMeSettings,
+  codexDangerFullAccessSettings,
+  isApprovalPolicyRejectionError,
   nativePermissionSettingsMatch,
 } from "./codex-runtime/native-permission-presets.js";
 import {
@@ -908,13 +912,36 @@ export class NativeClientChannel {
     }
     const approveForMe =
       method === "thread/start" && params.permissions === CODEX_APPROVE_FOR_ME_MODE;
+    let dangerFullAccess =
+      method === "thread/start" &&
+      params.permissions === CODEX_DANGER_FULL_ACCESS_PROFILE &&
+      params.approvalPolicy === undefined;
+    if (dangerFullAccess) {
+      const requirements = await this.#host
+        .request("configRequirements/read", {})
+        .catch(() => undefined);
+      if (generation !== this.#generationToken) return stale();
+      if (
+        requirements &&
+        "result" in requirements &&
+        !canUseCodexApprovalPolicy(requirements.result, "never")
+      ) {
+        dangerFullAccess = false;
+      }
+    }
     const nativeParams = approveForMe
       ? { ...params, ...codexApproveForMeSettings }
-      : method === "thread/resume"
-        ? { ...params, excludeTurns: true }
-        : params;
+      : dangerFullAccess
+        ? { ...params, ...codexDangerFullAccessSettings }
+        : method === "thread/resume"
+          ? { ...params, excludeTurns: true }
+          : params;
     let reply = await this.#host.request(method, nativeParams);
     if (generation !== this.#generationToken) return stale();
+    if (dangerFullAccess && "error" in reply && isApprovalPolicyRejectionError(reply.error)) {
+      reply = await this.#host.request(method, params);
+      if (generation !== this.#generationToken) return stale();
+    }
     if (
       method === "thread/archive" &&
       threadId &&

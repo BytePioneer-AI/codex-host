@@ -251,6 +251,9 @@ it("issues a local project's own link only after enabling sharing on a configure
     403,
   );
   const imageUrl = `/api/file?path=${encodeURIComponent(image)}`;
+  for (const path of ["/api/codexhost/groups/avatar", "/api/codexhost/groups/upload"]) {
+    assert.equal((await send(base, path, { method: "POST", headers: bearer(secret) })).status, 403);
+  }
   const readImage = (suffix: string) => send(base, imageUrl + suffix, { headers: bearer(secret) });
   assert.equal((await readImage("")).status, 403);
   assert.equal((await readImage("&sessionId=private")).status, 403);

@@ -115,6 +115,9 @@ export class ProjectAccess {
         new URL(request.url ?? "/", "http://localhost").searchParams.get("sessionId"),
       );
     if (path.startsWith("/api/")) {
+      // Group uploads bypass RPC and can write to shared or Peer storage.
+      if (path.startsWith("/api/codexhost/groups/"))
+        return request.method === "POST" && path === "/api/codexhost/groups/list";
       // Only the Web RPC gateway applies project membership. Other HTTP APIs
       // (raw Host, Peer, screen, extensions) do not use that gateway.
       return (

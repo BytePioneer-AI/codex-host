@@ -607,7 +607,7 @@ export class AccountDevicePairingService {
             shareFingerprint,
             forceWrite: this.heartbeatIntervalMs > 0,
             lastRegisteredProfileKey: this.lastRegisteredProfileKey,
-            sendPut: (body) => this.sendPairJson("/v1/devices/heartbeat", body, "PUT"),
+            sendPut: (body) => this.sendPairJson("/v1/devices/heartbeat?dir=1", body, "PUT"),
             nowMs: this.now(),
           });
           if (reg.kind === "rate_limited") {

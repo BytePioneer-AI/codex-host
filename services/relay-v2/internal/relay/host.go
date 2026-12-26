@@ -445,6 +445,20 @@ func (s *Server) handleHostControlFrame(session *hostSession, payload []byte) {
 	} else {
 		session.setAccountAuth(nil)
 	}
+	if hadPrev && (!hasNext || prevClaims.UserID != nextClaims.UserID) {
+		for reqID, p := range s.pendingAccountPairs {
+			if p.hostID == session.hostID {
+				delete(s.pendingAccountPairs, reqID)
+				p.cancelOffline()
+			}
+		}
+		for reqID, p := range s.pendingAccountFinalizes {
+			if p.hostID == session.hostID {
+				delete(s.pendingAccountFinalizes, reqID)
+				p.cancelOffline()
+			}
+		}
+	}
 	s.mu.Unlock()
 
 	subjectOrQuotaChanged := hadPrev != hasNext ||

@@ -597,7 +597,7 @@ describe("AccountPairClient login, 401 refresh, device classification, and 1-cli
       storage,
     });
 
-    // Insecure HTTP relay URLs must be rejected before fetching a token or hitting the network.
+    // Insecure HTTP and untrusted third-party HTTPS relay URLs must be rejected before fetching a token or hitting the network.
     assert.equal(
       await client._fetchRelayJson("http://relay.example.com", "/v2/account/hosts"),
       null,
@@ -606,7 +606,51 @@ describe("AccountPairClient login, 401 refresh, device classification, and 1-cli
       await client._fetchRelayJson("http://192.168.1.10:3085", "/v2/account/hosts"),
       null,
     );
+    assert.equal(await client._fetchRelayJson("https://evil.example", "/v2/account/hosts"), null);
+    assert.equal(
+      await client._fetchRelayJson("https://ws.chost.dev.evil.example", "/v2/account/hosts"),
+      null,
+    );
     assert.equal(calledUrls.length, 0);
+
+    // Mismatched responder toDeviceId must be rejected instead of overriding expected device identity.
+    const mismatchClient = new AccountPairClient({
+      baseUrl: "https://account.chost.dev",
+      relayBaseUrl: "https://ws.chost.dev",
+      storage: (() => {
+        const s = createMemoryStorage();
+        saveAccountSession(
+          {
+            accessToken: "acc_m",
+            refreshToken: "ref_m",
+            relayToken: "rel_m",
+            user: { id: "usr_m", displayName: "M" },
+          },
+          s,
+        );
+        return s;
+      })(),
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({
+            ok: true,
+            toDeviceId: "spoofed_device_id",
+            toPublicKey:
+              "BAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            bToACiphertext: "AAAA",
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+    });
+    assert.equal(
+      await mismatchClient._tryPairViaRelay1RTT({
+        deviceId: "expected_device_id",
+        relayHostId: "abcdefghijklmnopqrstuvwx23",
+        relayUrl: "https://hk-1.n.chost.dev",
+        supportsAccountPair: true,
+      }),
+      null,
+    );
 
     // Missing relayToken on legacy session is auto-fetched once and used for HTTPS relay call.
     const hostsPromise = client._fetchRelayJson("https://ws.chost.dev", "/v2/account/hosts");

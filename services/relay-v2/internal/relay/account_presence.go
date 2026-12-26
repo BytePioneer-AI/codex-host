@@ -621,7 +621,8 @@ func (s *Server) handleHostAccountPairResponse(session *hostSession, payload []b
 
 	s.mu.Lock()
 	pending, exists := s.pendingAccountPairs[msg.RequestID]
-	if exists && pending.hostID == session.hostID {
+	sessionClaims, authed := session.getAccountAuth()
+	if exists && pending.hostID == session.hostID && authed && sessionClaims.UserID == pending.userID {
 		delete(s.pendingAccountPairs, msg.RequestID)
 	} else {
 		pending = nil
@@ -650,7 +651,8 @@ func (s *Server) handleHostAccountPairFinalizeAck(session *hostSession, payload 
 
 	s.mu.Lock()
 	pending, exists := s.pendingAccountFinalizes[msg.RequestID]
-	if exists && pending.hostID == session.hostID {
+	sessionClaims, authed := session.getAccountAuth()
+	if exists && pending.hostID == session.hostID && authed && sessionClaims.UserID == pending.userID {
 		delete(s.pendingAccountFinalizes, msg.RequestID)
 	} else {
 		pending = nil

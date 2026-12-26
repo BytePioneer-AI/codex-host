@@ -89,7 +89,7 @@ export async function upsertOAuthUser(
 export async function getUserWithProviders(db, userId) {
   const user = await db
     .prepare(
-      "SELECT id, display_name, avatar_url, email, tier, created_at, updated_at, disabled_at FROM users WHERE id = ?",
+      "SELECT id, display_name, avatar_url, email, tier, created_at, updated_at, disabled_at, web_session_version FROM users WHERE id = ?",
     )
     .bind(userId)
     .first();
@@ -110,6 +110,7 @@ export async function getUserWithProviders(db, userId) {
     updatedAt: Number(user.updated_at ?? 0),
     disabledAt:
       user.disabled_at !== null && user.disabled_at !== undefined ? Number(user.disabled_at) : null,
+    webSessionVersion: Number(user.web_session_version ?? 0),
     providers: Array.isArray(results) ? results.map((r) => r.provider) : [],
   };
 }
@@ -322,6 +323,13 @@ export async function revokeRefreshSessionByToken(db, refreshToken) {
 
 export async function revokeAllUserSessions(db, userId, nowMs = Date.now()) {
   await db.batch([
+    db
+      .prepare(
+        `UPDATE users
+         SET web_session_version = COALESCE(web_session_version, 0) + 1
+         WHERE id = ?`,
+      )
+      .bind(userId),
     db
       .prepare(
         `UPDATE refresh_sessions

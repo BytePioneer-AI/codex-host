@@ -58,6 +58,7 @@ function isBearerCorsPath(pathname) {
     pathname === "/v1/auth/refresh" ||
     pathname === "/v1/auth/logout" ||
     pathname === "/v1/me" ||
+    pathname === "/v1/relay-token" ||
     pathname === "/v1/devices" ||
     pathname.startsWith("/v1/devices/")
   );

@@ -259,7 +259,12 @@ test("/account redirects to chost.dev and /v1/web/* serves devices, sync modules
   assert.equal(meAfterKick.status, 401);
   assert.equal((await meAfterKick.json()).error, "session_revoked");
 
-  // Issue another session, then test POST /v1/web/logout-all
+  // Issue another session + second browser cookie, then test POST /v1/web/logout-all invalidates both
+  const aliceSecondBrowser = await devLogin(harness, {
+    email: "alice@example.com",
+    displayName: "Alice",
+    sub: "alice-sub",
+  });
   const tokens2 = await issueDeviceTokens(harness, alice.cookie, "Workstation");
   const logoutAllRes = await harness.req("/v1/web/logout-all", {
     method: "POST",
@@ -274,6 +279,20 @@ test("/account redirects to chost.dev and /v1/web/* serves devices, sync modules
     headers: { authorization: `Bearer ${tokens2.accessToken}` },
   });
   assert.equal(meAfterLogoutAll.status, 401);
+  const secondBrowserAfterLogoutAll = await harness.req("/v1/web/account", {
+    headers: { cookie: aliceSecondBrowser.cookie, origin: "https://chost.dev" },
+  });
+  assert.equal(secondBrowserAfterLogoutAll.status, 401);
+  // Signing in again after logout-all issues a cookie with the bumped session version
+  const aliceReLogin = await devLogin(harness, {
+    email: "alice@example.com",
+    displayName: "Alice",
+    sub: "alice-sub",
+  });
+  const reLoginAccount = await harness.req("/v1/web/account", {
+    headers: { cookie: aliceReLogin.cookie, origin: "https://chost.dev" },
+  });
+  assert.equal(reLoginAccount.status, 200);
 });
 
 test("/admin hides behind 404 for non-admins without ADMIN_TOKEN, allows ADMIN_USER_IDS / ADMIN_EMAILS and ADMIN_TOKEN with CSRF", async () => {
@@ -592,6 +611,7 @@ test("Bearer & Device Code API CORS allows HTTPS and dev localhost without crede
     "/v1/auth/refresh",
     "/v1/auth/logout",
     "/v1/me",
+    "/v1/relay-token",
     "/v1/devices",
     "/v1/devices/pair-requests",
     "/v1/devices/pair-requests/req_123/finalize",

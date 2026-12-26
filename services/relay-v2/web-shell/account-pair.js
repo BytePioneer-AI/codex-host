@@ -30,10 +30,33 @@ const PAIR_DEFAULT_POLL_INTERVAL_MS = 600;
 const PAIR_DEFAULT_TIMEOUT_MS = 30_000;
 const RELAY_HTTP_TIMEOUT_MS = 8_000;
 
-function isAllowedRelayBaseUrl(rawUrl) {
+const OFFICIAL_RELAY_NODE_HOST_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.n\.chost\.dev$/;
+
+function isTrustedOfficialRelayUrl(parsed) {
+  if (parsed.protocol !== "https:" || parsed.username || parsed.password) return false;
+  if (parsed.port && parsed.port !== "443") return false;
+  const host = parsed.hostname.toLowerCase();
+  return host === "ws.chost.dev" || OFFICIAL_RELAY_NODE_HOST_RE.test(host);
+}
+
+function isAllowedRelayBaseUrl(rawUrl, configuredRelayBaseUrl = "") {
   try {
     const parsed = new URL(rawUrl);
-    return parsed.protocol === "https:" && Boolean(parsed.host);
+    if (isTrustedOfficialRelayUrl(parsed)) return true;
+    if (configuredRelayBaseUrl) {
+      const configured = new URL(configuredRelayBaseUrl);
+      if (
+        parsed.origin === configured.origin &&
+        (parsed.protocol === "https:" ||
+          (parsed.protocol === "http:" &&
+            (parsed.hostname === "localhost" ||
+              parsed.hostname === "127.0.0.1" ||
+              parsed.hostname === "::1")))
+      ) {
+        return true;
+      }
+    }
+    return false;
   } catch {
     return false;
   }
@@ -807,7 +830,7 @@ export class AccountPairClient {
 
   async _fetchRelayJson(relayBaseUrl, path, { method = "GET", body, signal } = {}) {
     const base = resolveRelayV2BaseUrl(relayBaseUrl || this.relayBaseUrl);
-    if (!isAllowedRelayBaseUrl(base)) return null;
+    if (!isAllowedRelayBaseUrl(base, this.relayBaseUrl)) return null;
     let token = this.getSession()?.relayToken || null;
     if (!token) {
       token = await this.ensureRelayToken({ signal });
@@ -973,8 +996,15 @@ export class AccountPairClient {
       return null;
     }
 
-    const toDeviceId =
-      (typeof res.data.toDeviceId === "string" && res.data.toDeviceId.trim()) || device.deviceId;
+    const reportedToDeviceId =
+      typeof res.data.toDeviceId === "string" ? res.data.toDeviceId.trim() : "";
+    const expectStrictDeviceId = Boolean(device.deviceId && device.deviceId !== hostId);
+    if (expectStrictDeviceId && reportedToDeviceId && reportedToDeviceId !== device.deviceId) {
+      return null;
+    }
+    const toDeviceId = expectStrictDeviceId
+      ? device.deviceId
+      : reportedToDeviceId || device.deviceId;
     onPhase?.("decrypting");
     const { sasCode, keyBtoA } = await derivePairSessionKeys({
       ownPrivateKey: privateKey,

@@ -285,13 +285,43 @@ public actor AccountAPIClient {
         return .response(decoded)
     }
 
+    private func isTrustedOfficialRelayHost(_ host: String) -> Bool {
+        let lower = host.lowercased()
+        if lower == "ws.chost.dev" { return true }
+        let suffix = ".n.chost.dev"
+        guard lower.hasSuffix(suffix) else { return false }
+        let label = String(lower.dropLast(suffix.count))
+        guard !label.isEmpty, label.count <= 63,
+              !label.hasPrefix("-"), !label.hasSuffix("-") else {
+            return false
+        }
+        return label.unicodeScalars.allSatisfy { scalar in
+            (scalar >= "a" && scalar <= "z") || (scalar >= "0" && scalar <= "9") || scalar == "-"
+        }
+    }
+
     private func isAllowedRelayBaseURL(_ rawURL: String) -> Bool {
         guard let components = URLComponents(string: rawURL),
               let scheme = components.scheme?.lowercased(),
-              let host = components.host, !host.isEmpty else {
+              let host = components.host, !host.isEmpty,
+              components.user == nil, components.password == nil else {
             return false
         }
-        return scheme == "https"
+        if scheme == "https",
+           (components.port == nil || components.port == 443),
+           isTrustedOfficialRelayHost(host) {
+            return true
+        }
+        if let configured = URLComponents(string: relayBaseURL),
+           let cfgScheme = configured.scheme?.lowercased(),
+           let cfgHost = configured.host?.lowercased(),
+           scheme == cfgScheme,
+           host.lowercased() == cfgHost,
+           components.port == configured.port,
+           scheme == "https" {
+            return true
+        }
+        return false
     }
 
     private func sendRelayRequest(

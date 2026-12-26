@@ -72,6 +72,8 @@ mod macos_shell_path;
 mod process;
 mod process_chain;
 mod process_identity;
+#[cfg(any(target_os = "windows", test))]
+mod process_store_desktop;
 pub use independent_service::{
     IndependentServiceRegistration, ProcessInstance, UnregisterOutcome,
     register_independent_service,

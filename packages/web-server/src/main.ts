@@ -1407,6 +1407,7 @@ const server = createWebServer((request, response) => {
     if (pathname === "/" || pathname === "/index.html") {
       await sendShellIndex(request, response, {
         url,
+        builtInOnly: requestAuth?.project !== undefined,
         assets,
         recoveryAssets: { index: () => getRecoveryAssets().index() },
         ...(pluginRuntime === undefined
@@ -1428,7 +1429,9 @@ const server = createWebServer((request, response) => {
       await send(
         request,
         response,
-        assets.plugin(url) ?? cachedRecoveryAssets?.plugin(url),
+        requestAuth?.project
+          ? getRecoveryAssets().plugin(url)
+          : (assets.plugin(url) ?? cachedRecoveryAssets?.plugin(url)),
         url.includes("rev=") ? IMMUTABLE_CACHE : undefined,
       );
       return;
@@ -1541,7 +1544,10 @@ const server = createWebServer((request, response) => {
       );
       return;
     }
-    if (pluginRuntime !== undefined && (auth === undefined || requestAuth !== undefined)) {
+    if (
+      pluginRuntime !== undefined &&
+      (auth === undefined || (requestAuth && !requestAuth.project))
+    ) {
       if (request.method !== "GET" && request.method !== "HEAD" && !trust.sameOrigin(request)) {
         response.writeHead(403).end("cross-origin request rejected");
         return;

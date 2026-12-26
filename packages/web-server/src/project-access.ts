@@ -128,7 +128,9 @@ export class ProjectAccess {
         path !== "/api/codexhost/roles/avatar"
       );
     }
-    return !path.startsWith("/plugins/");
+    if (path === "/extensions" || path === "/plugins/events") return false;
+    // The shell and its bundles are both served from the built-in registry for project guests.
+    return request.method === "GET" || request.method === "HEAD";
   }
 
   allowsBackend(method: string, args: Record<string, unknown>): boolean {

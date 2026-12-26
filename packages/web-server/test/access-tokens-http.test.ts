@@ -222,6 +222,13 @@ it("issues a local project's own link only after enabling sharing on a configure
   assert.ok(used?.lastConnectedAt);
   assert.equal(used.lastIp, "127.0.0.1");
   const guest = await openStream(secret, "workspace/follow");
+  const guestPage = await send(base, "/?extensions=on", { headers: bearer(secret) });
+  assert.equal(guestPage.status, 200);
+  const builtInPage = await send(base, "/?extensions=off", { headers: bearer(machine.secret) });
+  assert.equal(guestPage.body, builtInPage.body);
+  for (const path of ["/extensions", "/plugins/events"])
+    assert.equal((await send(base, path, { headers: bearer(secret) })).status, 403);
+  assert.equal((await send(base, "/extensions", { headers: bearer(machine.secret) })).status, 200);
   assert.deepEqual(
     guest.frame.value.value.items.map((item) => item.workspaceId),
     [workspaceId],

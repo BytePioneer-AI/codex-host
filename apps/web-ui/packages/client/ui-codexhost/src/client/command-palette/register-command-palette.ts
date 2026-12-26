@@ -48,6 +48,19 @@ function resolveSlotLabel(label: string | (() => string) | undefined): string {
   return typeof label === "string" ? label : "";
 }
 
+function resolveSlotKeywords(
+  keywords: readonly string[] | (() => readonly string[]) | undefined,
+): readonly string[] {
+  if (typeof keywords === "function") {
+    try {
+      return keywords();
+    } catch {
+      return [];
+    }
+  }
+  return Array.isArray(keywords) ? keywords : [];
+}
+
 function createSettingsAndPanelsSnapshot(
   ctx: ClientContext,
   options: RegisterCommandPaletteOptions,
@@ -78,6 +91,7 @@ function createSettingsAndPanelsSnapshot(
         order: entry.options.order ?? 0,
         label: resolveSlotLabel(entry.options.label),
         group: entry.options.group,
+        keywords: resolveSlotKeywords(entry.options.keywords),
       }))
       .filter((row) => row.id !== "" && row.label !== "")
       .sort((a, b) => a.order - b.order);
@@ -88,7 +102,7 @@ function createSettingsAndPanelsSnapshot(
         title: row.label,
         category: "settings",
         sectionId: row.id,
-        keywords: [row.id, row.group ?? "", "settings", "设置"],
+        keywords: [row.id, row.group ?? "", ...row.keywords, "settings", "设置"],
       });
     }
 

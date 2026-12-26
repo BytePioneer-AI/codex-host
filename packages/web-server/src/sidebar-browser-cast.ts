@@ -1,5 +1,8 @@
 import type { CDPSession } from "playwright-core";
-import type { SidebarBrowserDevicePreset } from "@codexhost/shared-contracts";
+import type {
+  SidebarBrowserDevicePreset,
+  SidebarBrowserViewportMode,
+} from "@codexhost/shared-contracts";
 import type { SidebarBrowserFrameFormat } from "@codexhost/shared-contracts/sidebar-browser";
 import {
   SIDEBAR_MOTION_JPEG_QUALITY,
@@ -16,6 +19,82 @@ export const DEFAULT_COLLAB_DESKTOP_VIEWPORT: SidebarBrowserViewport = { width: 
 export const PHONE_DEVICE_VIEWPORT: SidebarBrowserViewport = { width: 390, height: 844 };
 const PHONE_DEVICE_USER_AGENT =
   "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
+
+/** Resolve updated viewport mode, device preset, owner, and rounded dimensions for Agent runs. */
+export function resolveAgentViewportUpdate(
+  current: {
+    readonly viewport: SidebarBrowserViewport;
+    readonly devicePreset: SidebarBrowserDevicePreset;
+    readonly viewportMode: SidebarBrowserViewportMode;
+    readonly viewportOwner: "viewer" | "agent";
+    readonly isCollabTab: boolean;
+    readonly viewerViewport: SidebarBrowserViewport | undefined;
+  },
+  options: {
+    readonly viewport?: SidebarBrowserViewport;
+    readonly device?: SidebarBrowserDevicePreset;
+    readonly viewportMode?: SidebarBrowserViewportMode;
+  },
+): {
+  readonly viewport: SidebarBrowserViewport;
+  readonly devicePreset: SidebarBrowserDevicePreset;
+  readonly viewportMode: SidebarBrowserViewportMode;
+  readonly viewportOwner: "viewer" | "agent";
+  readonly needsUpdate: boolean;
+} {
+  let devicePreset = current.devicePreset;
+  let viewportMode = current.viewportMode;
+  let viewportOwner = current.viewportOwner;
+  let nextViewport = current.viewport;
+
+  if (options.device === "phone") {
+    devicePreset = "phone";
+    viewportMode = "fixed";
+    viewportOwner = "agent";
+    nextViewport = options.viewport ?? PHONE_DEVICE_VIEWPORT;
+  } else if (options.viewportMode === "auto") {
+    devicePreset = "desktop";
+    viewportMode = "auto";
+    viewportOwner = "viewer";
+    nextViewport = current.viewerViewport
+      ? current.isCollabTab
+        ? computeCollabAutoViewport(current.viewerViewport)
+        : current.viewerViewport
+      : DEFAULT_COLLAB_DESKTOP_VIEWPORT;
+  } else if (options.viewport !== undefined) {
+    if (options.device === "desktop") devicePreset = "desktop";
+    viewportMode = "fixed";
+    viewportOwner = "agent";
+    nextViewport = options.viewport;
+  } else if (options.device === "desktop") {
+    devicePreset = "desktop";
+    viewportMode = "fixed";
+    viewportOwner = "agent";
+    nextViewport = DEFAULT_COLLAB_DESKTOP_VIEWPORT;
+  } else if (options.viewportMode === "fixed") {
+    viewportMode = "fixed";
+    viewportOwner = "agent";
+  } else if (
+    current.isCollabTab &&
+    viewportMode === "auto" &&
+    devicePreset === "desktop" &&
+    current.viewerViewport !== undefined
+  ) {
+    nextViewport = computeCollabAutoViewport(current.viewerViewport);
+  }
+
+  const width = Math.round(nextViewport.width);
+  const height = Math.round(nextViewport.height);
+  const sizeChanged = width !== current.viewport.width || height !== current.viewport.height;
+  const deviceChanged = current.devicePreset !== devicePreset || options.device !== undefined;
+  return {
+    viewport: { width, height },
+    devicePreset,
+    viewportMode,
+    viewportOwner,
+    needsUpdate: sizeChanged || deviceChanged,
+  };
+}
 
 /**
  * Compute collaborative desktop viewport that fills the sidebar container height without

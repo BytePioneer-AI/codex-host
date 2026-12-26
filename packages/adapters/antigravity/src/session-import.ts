@@ -63,6 +63,12 @@ function workspacePaths(raw: unknown): string[] {
   return paths;
 }
 
+function unwrapUserRequest(content: unknown): unknown {
+  if (typeof content !== "string") return content;
+  const wrapped = /^\s*<USER_REQUEST>\r?\n?([\s\S]*?)\r?\n?<\/USER_REQUEST>/u.exec(content);
+  return wrapped ? wrapped[1] : content;
+}
+
 async function firstUserTitle(file: string, signal: AbortSignal): Promise<string | null> {
   const stream = createReadStream(file, { encoding: "utf8", signal });
   const lines = createInterface({ input: stream, crlfDelay: Infinity });
@@ -75,7 +81,10 @@ async function firstUserTitle(file: string, signal: AbortSignal): Promise<string
       } catch {
         continue;
       }
-      if (record?.type === "USER_INPUT") return sessionImportTitle(record.content);
+      if (record?.type === "USER_INPUT") {
+        const title = sessionImportTitle(unwrapUserRequest(record.content));
+        if (title !== null) return title;
+      }
     }
     return null;
   } catch (error) {

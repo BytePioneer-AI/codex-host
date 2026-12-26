@@ -38,6 +38,8 @@ export const WARM_SESSION_ASSEMBLY_OVERHEAD_FACTOR = 1.8;
 /** Time-to-live for a single-slot read-only pointerdown/hover prewarm lease (2s). */
 export const SPECULATIVE_WARM_TTL_MS = 2_000;
 
+const SUSTAINED_WINDOW_HIDDEN_EVENT = "codexhost:window-hidden-sustained";
+
 export interface SessionKeepaliveOptions {
   readonly maxStoppedSessions?: number;
   readonly maxStoppedBytes?: number;
@@ -113,9 +115,18 @@ export class SessionKeepalive {
     this.active = true;
     const stopSessions = this.sessions.list.subscribe(() => this.reconcile());
     const stopWorkspaces = this.workspaces.list.subscribe(() => this.reconcile());
+    const onSustainedHidden = (): void => {
+      this.evictStoppedWarmSessions();
+    };
+    const browserWindow =
+      typeof window !== "undefined" && typeof window.addEventListener === "function"
+        ? window
+        : undefined;
+    browserWindow?.addEventListener(SUSTAINED_WINDOW_HIDDEN_EVENT, onSustainedHidden);
     this.reconcile();
     return () => {
       this.active = false;
+      browserWindow?.removeEventListener(SUSTAINED_WINDOW_HIDDEN_EVENT, onSustainedHidden);
       stopSessions();
       stopWorkspaces();
       this.cancelSpeculativeWarm();
@@ -127,6 +138,26 @@ export class SessionKeepalive {
       this.lastVisited = undefined;
       for (const { reference } of held) reference.release();
     };
+  }
+
+  /**
+   * Release stopped, non-protected warm sessions and any speculative prewarm
+   * lease when the window has been hidden for an extended period. Active
+   * foreground views and background running sessions remain untouched.
+   */
+  evictStoppedWarmSessions(): number {
+    if (!this.active) return 0;
+    this.cancelSpeculativeWarm();
+    const list = this.sessions.list.getSnapshot();
+    let evicted = 0;
+    for (const id of [...this.recent.keys()]) {
+      if (this.running.has(id) || list.byId[id]?.running === true || this.isProtectedView(id, list))
+        continue;
+      this.recent.delete(id);
+      evicted += 1;
+    }
+    if (evicted > 0) this.reconcile();
+    return evicted;
   }
 
   /**

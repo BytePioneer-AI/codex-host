@@ -20,10 +20,13 @@ const usageOutputTimingSchema = z
   .refine((value) => value.completedAtMs > value.startedAtMs);
 export type UsageOutputTiming = z.infer<typeof usageOutputTimingSchema>;
 
+export const MAX_USAGE_OUTPUT_TIMINGS = 256;
+
 /** Request IDs are session-scoped; concurrent observers must not count one request twice. */
 export function mergeUsageOutputTimings(
   left: readonly UsageOutputTiming[] = [],
   right: readonly UsageOutputTiming[] = [],
+  maxEntries: number = MAX_USAGE_OUTPUT_TIMINGS,
 ): UsageOutputTiming[] {
   const requests = new Map<string, UsageOutputTiming>();
   for (const value of [...left, ...right]) {
@@ -31,7 +34,22 @@ export function mergeUsageOutputTimings(
     if (!previous || value.completedAtMs < previous.completedAtMs)
       requests.set(value.requestId, value);
   }
-  return [...requests.values()].sort((a, b) =>
+  const limit = Math.max(0, Math.floor(maxEntries));
+  let retained = [...requests.values()];
+  if (retained.length > limit) {
+    retained = retained
+      .sort((a, b) =>
+        b.completedAtMs !== a.completedAtMs
+          ? b.completedAtMs - a.completedAtMs
+          : a.requestId < b.requestId
+            ? 1
+            : a.requestId > b.requestId
+              ? -1
+              : 0,
+      )
+      .slice(0, limit);
+  }
+  return retained.sort((a, b) =>
     a.requestId < b.requestId ? -1 : a.requestId > b.requestId ? 1 : 0,
   );
 }
@@ -50,7 +68,7 @@ export const usageMeasurementsSchema = z
     // Older intervals can omit hidden thinking time; do not restore them into averages.
     outputTimings: z
       .array(usageOutputTimingSchema)
-      .transform((values) => values.filter((value) => value.version === 4))
+      .transform((values) => mergeUsageOutputTimings(values.filter((value) => value.version === 4)))
       .optional(),
     // Retain independent TTFT facts when dropping incompatible speed measurements.
     outputTokensPerSecond: usageMeasurementSchema

@@ -31,12 +31,12 @@ import {
 import { SidebarBrowserDelivery } from "./sidebar-browser-delivery.ts";
 import {
   DEFAULT_COLLAB_DESKTOP_VIEWPORT,
-  PHONE_DEVICE_VIEWPORT,
   SidebarBrowserCast,
   applyTabDeviceEmulation,
   computeCastDimensions,
   computeCollabAutoViewport,
   computeVisibleDisplayScale,
+  resolveAgentViewportUpdate,
   type SidebarBrowserQuality,
   type SidebarBrowserViewport as Viewport,
 } from "./sidebar-browser-cast.ts";
@@ -61,6 +61,16 @@ import {
   type UrlForwardMapping,
 } from "./sidebar-browser-control-state.ts";
 import { captureTabScreenshotViaCdp } from "./sidebar-browser-popup.ts";
+import {
+  SidebarBrowserIdleLifecycle,
+  formatBrowserError as message,
+  hasSpareSlot as hasViewerSpareSlot,
+  inFlightBytes,
+  releaseAllViewersHeldInput,
+  releaseDisconnectedViewerInput,
+  releaseMatchingViewerInput,
+  waitForStableBrowserFrame,
+} from "./sidebar-browser-lifecycle.ts";
 
 export {
   DEFAULT_SIDEBAR_BROWSER_QUALITY,
@@ -94,6 +104,8 @@ export interface SidebarBrowserTabOptions {
   readonly onCollabChange?: () => void;
   readonly getDefaultUserAgent?: () => string | undefined;
   readonly thinkingHoldMs?: number;
+  /** Grace delay before freezing a hidden idle page via CDP WebLifecycleState. */
+  readonly hiddenFreezeDelayMs?: number;
   readonly now?: () => number;
 }
 
@@ -137,6 +149,8 @@ export class SidebarBrowserTab {
   private needsFrameStabilization = false;
   private casting: SidebarBrowserCast | undefined;
   private castUpdates = Promise.resolve();
+  private readonly idleLifecycle: SidebarBrowserIdleLifecycle;
+  private activeLifecycleOps = 0;
   private freshPicture = false;
   private pictureQuality: SidebarBrowserQualitySelection;
   private qualityTimer: ReturnType<typeof setTimeout> | undefined;
@@ -177,6 +191,18 @@ export class SidebarBrowserTab {
     private readonly tabOptions: SidebarBrowserTabOptions = {},
   ) {
     this.nowFn = tabOptions.now ?? (() => Date.now());
+    this.idleLifecycle = new SidebarBrowserIdleLifecycle({
+      delayMs: tabOptions.hiddenFreezeDelayMs,
+      canFreeze: () =>
+        !this.closed &&
+        this.cdp !== undefined &&
+        this.page !== undefined &&
+        !this.hasVisibleViewer() &&
+        !this.isDrivingForTakeover() &&
+        this.activeLifecycleOps === 0 &&
+        !this.dialogManagerValue?.hasPendingDialog,
+      getCdp: () => (this.closed ? undefined : this.cdp),
+    });
     this.detachedAt = this.nowFn();
     if (tabOptions.initialViewport !== undefined) {
       this.viewport = {
@@ -217,6 +243,8 @@ export class SidebarBrowserTab {
       now: this.nowFn,
       onBroadcast: (state) => {
         for (const viewer of this.viewers) this.send(viewer, state);
+        if (state.mode === "idle") this.idleLifecycle.schedule();
+        else void this.idleLifecycle.resume();
       },
       onCollabChange: () => this.tabOptions.onCollabChange?.(),
       onActionSeq: (seq) => this.diagnosticsLog?.setActionSeq(seq),
@@ -372,6 +400,7 @@ export class SidebarBrowserTab {
   /** Ensure a real Playwright page is open and return it with its immutable `pageInstanceId`. */
   async ensurePage(): Promise<{ page: Page; pageInstanceId: string }> {
     const page = await this.open();
+    await this.idleLifecycle.resume();
     if (this.pageInstanceIdValue === undefined || this.page !== page || page.isClosed()) {
       throw new Error("The browser tab was closed.");
     }
@@ -406,6 +435,17 @@ export class SidebarBrowserTab {
     return { page: adopted, pageInstanceId: this.pageInstanceIdValue };
   }
 
+  private async withLifecycleOp<T>(work: () => Promise<T>): Promise<T> {
+    this.activeLifecycleOps += 1;
+    try {
+      await this.idleLifecycle.resume();
+      return await work();
+    } finally {
+      this.activeLifecycleOps -= 1;
+      this.idleLifecycle.schedule();
+    }
+  }
+
   /** Capture a PNG screenshot through this tab's own CDP session after frame stabilization. */
   async captureScreenshot(options: {
     readonly fullPage?: boolean | undefined;
@@ -415,13 +455,15 @@ export class SidebarBrowserTab {
     if (page === undefined || page.isClosed()) {
       throw new Error("The browser tab was closed.");
     }
-    await this.waitForStableFrame(options.signal);
-    return await captureTabScreenshotViaCdp({
-      cdp: this.cdp,
-      page,
-      fullPage: options.fullPage === true,
-      signal: options.signal,
-      onFallbackReemulate: () => this.emulate(),
+    return await this.withLifecycleOp(async () => {
+      await this.waitForStableFrame(options.signal);
+      return await captureTabScreenshotViaCdp({
+        cdp: this.cdp,
+        page,
+        fullPage: options.fullPage === true,
+        signal: options.signal,
+        onFallbackReemulate: () => this.emulate(),
+      });
     });
   }
 
@@ -440,7 +482,7 @@ export class SidebarBrowserTab {
 
   /** Sync state after an Agent navigation or page mutation. */
   async refreshState(): Promise<void> {
-    await this.observe();
+    await this.withLifecycleOp(() => this.observe());
   }
 
   /** Configure viewport, viewport mode (`auto` / `fixed`), and device preset for Agent-driven runs. */
@@ -449,52 +491,22 @@ export class SidebarBrowserTab {
     device?: SidebarBrowserDevicePreset;
     viewportMode?: SidebarBrowserViewportMode;
   }): Promise<void> {
-    const previousDevice = this.devicePresetValue;
-    let nextViewport = this.viewport;
-
-    if (options.device === "phone") {
-      this.devicePresetValue = "phone";
-      this.viewportModeValue = "fixed";
-      this.viewportOwner = "agent";
-      nextViewport = options.viewport ?? PHONE_DEVICE_VIEWPORT;
-    } else if (options.viewportMode === "auto") {
-      this.devicePresetValue = "desktop";
-      this.viewportModeValue = "auto";
-      this.viewportOwner = "viewer";
-      const viewerVp = this.primaryViewer?.viewport ?? this.pickPrimaryViewer()?.viewport;
-      nextViewport = viewerVp
-        ? this.resolveViewerViewport(viewerVp)
-        : DEFAULT_COLLAB_DESKTOP_VIEWPORT;
-    } else if (options.viewport !== undefined) {
-      if (options.device === "desktop") this.devicePresetValue = "desktop";
-      this.viewportModeValue = "fixed";
-      this.viewportOwner = "agent";
-      nextViewport = options.viewport;
-    } else if (options.device === "desktop") {
-      this.devicePresetValue = "desktop";
-      this.viewportModeValue = "fixed";
-      this.viewportOwner = "agent";
-      nextViewport = DEFAULT_COLLAB_DESKTOP_VIEWPORT;
-    } else if (options.viewportMode === "fixed") {
-      this.viewportModeValue = "fixed";
-      this.viewportOwner = "agent";
-    } else if (
-      this.isCollabTab &&
-      this.viewportModeValue === "auto" &&
-      this.devicePresetValue === "desktop"
-    ) {
-      const viewerVp = this.primaryViewer?.viewport ?? this.pickPrimaryViewer()?.viewport;
-      if (viewerVp) {
-        nextViewport = this.resolveViewerViewport(viewerVp);
-      }
-    }
-
-    const width = Math.round(nextViewport.width);
-    const height = Math.round(nextViewport.height);
-    const sizeChanged = width !== this.viewport.width || height !== this.viewport.height;
-    const deviceChanged = previousDevice !== this.devicePresetValue || options.device !== undefined;
-    this.viewport = { width, height };
-    if (sizeChanged || deviceChanged) {
+    const next = resolveAgentViewportUpdate(
+      {
+        viewport: this.viewport,
+        devicePreset: this.devicePresetValue,
+        viewportMode: this.viewportModeValue,
+        viewportOwner: this.viewportOwner,
+        isCollabTab: this.isCollabTab,
+        viewerViewport: this.primaryViewer?.viewport ?? this.pickPrimaryViewer()?.viewport,
+      },
+      options,
+    );
+    this.devicePresetValue = next.devicePreset;
+    this.viewportModeValue = next.viewportMode;
+    this.viewportOwner = next.viewportOwner;
+    this.viewport = next.viewport;
+    if (next.needsUpdate) {
       this.needsFrameStabilization = true;
       this.resetPictureQuality();
       this.editables.invalidate();
@@ -505,56 +517,31 @@ export class SidebarBrowserTab {
   }
 
   /** Wait at least two animation frames after layout/viewport changes before capturing screenshots. */
-  async waitForStableFrame(signal?: AbortSignal): Promise<void> {
-    const page = this.page;
-    if (
-      page === undefined ||
-      page.isClosed() ||
-      signal?.aborted ||
-      this.dialogManagerValue?.hasPendingDialog
-    ) {
-      return;
-    }
-    const waitRaf = page
-      .evaluate(
-        () =>
-          new Promise<void>((resolve) => {
-            requestAnimationFrame(() => {
-              requestAnimationFrame(() => resolve());
-            });
-          }),
-      )
-      .catch(() => undefined);
-    await Promise.race([
-      waitRaf,
-      new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, 1500);
-        signal?.addEventListener(
-          "abort",
-          () => {
-            clearTimeout(timer);
-            resolve();
-          },
-          { once: true },
-        );
-      }),
-    ]);
-    if (this.needsFrameStabilization && !signal?.aborted) {
-      this.needsFrameStabilization = false;
-      await new Promise<void>((resolve) => setTimeout(resolve, 40));
-    }
+  waitForStableFrame(signal?: AbortSignal): Promise<void> {
+    return waitForStableBrowserFrame({
+      page: this.page,
+      hasPendingDialog: this.dialogManagerValue?.hasPendingDialog === true,
+      needsFrameStabilization: this.needsFrameStabilization,
+      clearFrameStabilization: () => {
+        this.needsFrameStabilization = false;
+      },
+      signal,
+    });
   }
 
-  beginAgentRun(params: {
+  async beginAgentRun(params: {
     threadId: string;
     agentLabel: string;
     externalSignal?: AbortSignal;
   }): Promise<AgentRunSession> {
     this.lastMousePosition = undefined;
-    return this.control.beginAgentRun(params, this.getFallbackUrl);
+    const session = await this.control.beginAgentRun(params, this.getFallbackUrl);
+    await this.idleLifecycle.resume();
+    return session;
   }
 
   takeover(reason: SidebarBrowserTakeoverReason): SidebarBrowserControlState {
+    void this.idleLifecycle.resume();
     void this.dialogManagerValue?.clear("user_takeover");
     return this.control.takeover(reason, this.state.url);
   }
@@ -661,6 +648,7 @@ export class SidebarBrowserTab {
 
   async close(): Promise<void> {
     this.closed = true;
+    this.idleLifecycle.reset();
     clearInterval(this.titlePoll);
     this.editables.pause();
     this.resetPictureQuality();
@@ -860,6 +848,7 @@ export class SidebarBrowserTab {
     let page: Page;
     try {
       page = await this.open();
+      await this.idleLifecycle.resume();
     } catch (error) {
       this.fail(message(error));
       return;
@@ -884,6 +873,7 @@ export class SidebarBrowserTab {
       if (command === "reload" && this.state.url !== undefined) await this.navigate(this.state.url);
       return;
     }
+    await this.idleLifecycle.resume();
     this.publish({ ...this.state, error: undefined });
     this.editables.invalidate();
     await this.dialogManagerValue?.clear("navigation");
@@ -948,6 +938,7 @@ export class SidebarBrowserTab {
       if (this.page === page) this.page = undefined;
       if (cdp !== undefined && this.cdp === cdp) this.cdp = undefined;
       if (this.page === undefined) {
+        this.idleLifecycle.reset();
         this.pageInstanceIdValue = undefined;
         this.lastSnapshotValue = undefined;
         this.lastMousePosition = undefined;
@@ -1183,8 +1174,11 @@ export class SidebarBrowserTab {
       this.casting = undefined;
       this.resetPictureQuality();
       await casting?.stop(cdp);
+      this.idleLifecycle.schedule();
       return;
     }
+    await this.idleLifecycle.resume();
+    if (this.cdp !== cdp || this.closed || !this.hasVisibleViewer()) return;
     this.titlePoll ??= setInterval(() => {
       void this.observe();
     }, TITLE_POLL_MS);
@@ -1433,54 +1427,35 @@ export class SidebarBrowserTab {
     const page = this.page;
     this.inputBatcher.seal();
     this.input = this.input
-      .then(async () => {
-        if (page === undefined || page.isClosed() || this.page !== page) return;
-        const keys = new Set<string>();
-        const buttons = new Set<"left" | "middle" | "right">();
-        for (const viewer of this.viewers) {
-          for (const key of viewer.heldKeys) keys.add(key);
-          for (const button of viewer.heldButtons) buttons.add(button);
-          viewer.heldKeys.clear();
-          viewer.heldButtons.clear();
-        }
-        for (const key of keys) await page.keyboard.up(key).catch(() => undefined);
-        for (const button of buttons) await page.mouse.up({ button }).catch(() => undefined);
-      })
+      .then(() => releaseAllViewersHeldInput(page, () => this.page === page, this.viewers))
       .catch(() => undefined);
   }
 
   /** Allow an already-held key/button release through while driving without moving the pointer. */
   private releaseHeldInputIfMatching(viewer: Viewer, message: SidebarBrowserClientMessage): void {
-    if (message.type === "key" && message.action === "up") {
-      if (!viewer.heldKeys.has(message.key)) return;
-      const page = this.page;
-      this.inputBatcher.seal();
-      this.input = this.input
-        .then(async () => {
-          if (page === undefined || page.isClosed() || this.page !== page) return;
-          if (!viewer.heldKeys.delete(message.key)) return;
-          if (![...this.viewers].some((other) => other.heldKeys.has(message.key))) {
-            await page.keyboard.up(message.key).catch(() => undefined);
-          }
-        })
-        .catch(() => undefined);
-      return;
-    }
-    if (message.type === "mouse" && message.action === "up") {
-      const button = message.button === "none" ? "left" : message.button;
-      if (!viewer.heldButtons.has(button)) return;
-      const page = this.page;
-      this.inputBatcher.seal();
-      this.input = this.input
-        .then(async () => {
-          if (page === undefined || page.isClosed() || this.page !== page) return;
-          if (!viewer.heldButtons.delete(button)) return;
-          if (![...this.viewers].some((other) => other.heldButtons.has(button))) {
-            await page.mouse.up({ button }).catch(() => undefined);
-          }
-        })
-        .catch(() => undefined);
-    }
+    const release =
+      message.type === "key" && message.action === "up" && viewer.heldKeys.has(message.key)
+        ? ({ kind: "key", key: message.key } as const)
+        : message.type === "mouse" && message.action === "up"
+          ? (() => {
+              const button = message.button === "none" ? "left" : message.button;
+              return viewer.heldButtons.has(button) ? ({ kind: "mouse", button } as const) : null;
+            })()
+          : null;
+    if (release === null) return;
+    const page = this.page;
+    this.inputBatcher.seal();
+    this.input = this.input
+      .then(() =>
+        releaseMatchingViewerInput(
+          page,
+          () => this.page === page,
+          viewer,
+          [...this.viewers],
+          release,
+        ),
+      )
+      .catch(() => undefined);
   }
 
   /** Release only this viewer's held input, after all its already queued events. */
@@ -1488,16 +1463,9 @@ export class SidebarBrowserTab {
     const page = this.page;
     this.inputBatcher.seal();
     this.input = this.input
-      .then(async () => {
-        if (page === undefined || this.page !== page) return;
-        const remaining = [...this.viewers];
-        for (const key of viewer.heldKeys)
-          if (!remaining.some((other) => other.heldKeys.has(key)))
-            await page.keyboard.up(key).catch(() => undefined);
-        for (const button of viewer.heldButtons)
-          if (!remaining.some((other) => other.heldButtons.has(button)))
-            await page.mouse.up({ button }).catch(() => undefined);
-      })
+      .then(() =>
+        releaseDisconnectedViewerInput(page, () => this.page === page, viewer, [...this.viewers]),
+      )
       .catch(() => undefined);
   }
 
@@ -1517,22 +1485,6 @@ export class SidebarBrowserTab {
   }
 }
 
-function inFlightBytes(viewer: Viewer, via?: "socket" | "direct"): number {
-  return viewer.inFlight.reduce(
-    (sum, frame) => sum + (via === undefined || frame.via === via ? frame.bytes : 0),
-    0,
-  );
-}
-
 function hasSpareSlot(viewer: Viewer, bytes: number): boolean {
-  return (
-    viewer.inFlight.length === 1 && viewer.pending === undefined && 2 * bytes <= MAX_IN_FLIGHT_BYTES
-  );
-}
-
-/** First line of a browser error, e.g. `net::ERR_CONNECTION_REFUSED at http://…`. */
-function message(error: unknown): string {
-  const text = error instanceof Error ? error.message : String(error);
-  const network = /net::ERR_[A-Z_]+/u.exec(text);
-  return network?.[0] ?? text.split("\n")[0] ?? text;
+  return hasViewerSpareSlot(viewer, bytes, MAX_IN_FLIGHT_BYTES);
 }

@@ -22,6 +22,9 @@ import {
   HARNESS_ENABLEMENT_GET_METHOD,
   HARNESS_ENABLEMENT_SET_METHOD,
   HARNESS_INSTALLATION_METHOD,
+  CODEX_INSTALLATION_METHOD,
+  PROJECTLESS_WORKSPACE_GET_METHOD,
+  RELEASE_ANNOUNCEMENT_GET_METHOD,
   harnessEnablementGetResultSchema,
   GITHUB_STAR_STATUS_METHOD,
   THREAD_SECTION_CAPABILITY,
@@ -45,6 +48,95 @@ import { remoteSessionIdentity } from "./remote-sessions.ts";
 import { isLocalConnection, type RequestTrust } from "./request-trust.ts";
 import { serveUiCardAsset, UI_CARD_ASSETS_PREFIX } from "./ui-card-assets-http.ts";
 import { RpcError } from "./transport.ts";
+
+const READ_ONLY_DEDUPE_METHODS = new Set<string>([
+  "codexhost/update/check",
+  GITHUB_STAR_PROMPT_GET_METHOD,
+  PROJECTLESS_WORKSPACE_GET_METHOD,
+  RELEASE_ANNOUNCEMENT_GET_METHOD,
+  "codexhost/account/list",
+  "codexhost/account/usage/inspect",
+  "codexhost/harness/accounts/sources",
+  "codexhost/harness/accounts/inspect",
+  "codexhost/harness/plugins/list",
+  HARNESS_INSTALLATION_METHOD,
+  CODEX_INSTALLATION_METHOD,
+]);
+
+const inFlightChannelRpcs = new WeakMap<object, Map<string, Promise<unknown>>>();
+
+function stableJsonKey(value: unknown): string {
+  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map((item) => stableJsonKey(item)).join(",")}]`;
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, entryValue]) => entryValue !== undefined)
+    .sort(([a], [b]) => a.localeCompare(b));
+  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${stableJsonKey(v)}`).join(",")}}`;
+}
+
+function dedupeKeyForChannelRpc(method: string, params: Record<string, unknown>): string | null {
+  if (!READ_ONLY_DEDUPE_METHODS.has(method)) return null;
+  if (params.refresh === true || params.force === true) return null;
+  if (
+    (method === HARNESS_INSTALLATION_METHOD || method === CODEX_INSTALLATION_METHOD) &&
+    params.action !== "check"
+  ) {
+    return null;
+  }
+  return `${method}\0${stableJsonKey(params)}`;
+}
+
+function isForcedReadOnlyRefresh(method: string, params: Record<string, unknown>): boolean {
+  if (!READ_ONLY_DEDUPE_METHODS.has(method)) return false;
+  if (params.refresh !== true && params.force !== true) return false;
+  if (
+    (method === HARNESS_INSTALLATION_METHOD || method === CODEX_INSTALLATION_METHOD) &&
+    params.action !== "check"
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function requestWithChannelDedupe(
+  targetChannel: NonNullable<ChHostClient["realtime"]>,
+  method: string,
+  params: Record<string, unknown>,
+): Promise<unknown> {
+  if (isForcedReadOnlyRefresh(method, params)) {
+    const bucket = inFlightChannelRpcs.get(targetChannel);
+    const prefix = `${method}\0`;
+    const staleFlights = bucket
+      ? [...bucket.entries()].filter(([entryKey]) => entryKey.startsWith(prefix))
+      : [];
+    return targetChannel.request(method, params).then((result) => {
+      if (bucket) {
+        for (const [entryKey, staleFlight] of staleFlights) {
+          if (bucket.get(entryKey) === staleFlight) {
+            bucket.delete(entryKey);
+          }
+        }
+      }
+      return result;
+    });
+  }
+  const key = dedupeKeyForChannelRpc(method, params);
+  if (key === null) return targetChannel.request(method, params);
+  let bucket = inFlightChannelRpcs.get(targetChannel);
+  if (!bucket) {
+    bucket = new Map();
+    inFlightChannelRpcs.set(targetChannel, bucket);
+  }
+  const existing = bucket.get(key);
+  if (existing) return existing;
+  const flight = targetChannel.request(method, params).finally(() => {
+    if (bucket?.get(key) === flight) {
+      bucket.delete(key);
+    }
+  });
+  bucket.set(key, flight);
+  return flight;
+}
 
 export interface ChClientGatewayOptions {
   authenticated?: boolean;
@@ -441,7 +533,11 @@ export async function serveChClientGateway(
         await reply(200, { result });
         return;
       }
-      const result = await channel.request(input.method, input.params as Record<string, unknown>);
+      const result = await requestWithChannelDedupe(
+        channel,
+        input.method,
+        input.params as Record<string, unknown>,
+      );
       if (input.method === HARNESS_ENABLEMENT_GET_METHOD) {
         const inventory = harnessEnablementGetResultSchema.parse(result);
         await reply(200, {

@@ -456,3 +456,61 @@ it("preserves the latest native speed after taking a boundary snapshot without r
   });
   expect(meter.derive(null, prices)?.outputTokensPerSecond).toBe(55);
 });
+
+it("preserves full-session average across >256 live timings and avoids NaN on evicted supplements", () => {
+  const meter = new UsageMeter();
+  // First request is fast (1000 tokens in 1s) and will be evicted from the 256-entry snapshot.
+  meter.turnStarted("turn-0", 0);
+  meter.recordOutputTiming(
+    { requestId: "r-0", outputTokens: 1_000, startedAtMs: 0, completedAtMs: 1_000 },
+    "turn-0",
+  );
+  meter.turnCompleted("turn-0");
+
+  // Emit 260 newer requests (100 tokens in 1s each) without writing #requests (ObservedSessionUsage.observe).
+  for (let i = 1; i <= 260; i += 1) {
+    const turnId = `turn-${i}`;
+    const start = i * 1_000;
+    meter.turnStarted(turnId, start);
+    meter.recordOutputTiming(
+      { requestId: `r-${i}`, outputTokens: 100, startedAtMs: start, completedAtMs: start + 1_000 },
+      turnId,
+    );
+    meter.turnCompleted(turnId);
+  }
+
+  expect(meter.measurementSnapshot().outputTimings).toHaveLength(256);
+  // Total: 1000 + 260*100 = 27000 tokens over 261s.
+  expect(meter.derive(null, prices)?.sessionOutputTokensPerSecond).toBeCloseTo(27_000 / 261, 10);
+
+  // Repeatedly restoring an already-evicted snapshot window must not double-count overflow.
+  const saved = meter.measurementSnapshot().outputTimings ?? [];
+  meter.restoreOutputTimings(saved);
+  meter.restoreOutputTimings([
+    {
+      version: 4,
+      requestId: "r-0",
+      turnId: "turn-0",
+      outputTokens: 1_000,
+      startedAtMs: 0,
+      completedAtMs: 1_000,
+    },
+  ]);
+  expect(meter.derive(null, prices)?.sessionOutputTokensPerSecond).toBeCloseTo(27_000 / 261, 10);
+
+  // A non-current supplement for a newer turn whose timestamp is older than the retained 256-entry
+  // window is immediately evicted: it must not produce NaN for outputTokensPerSecond.
+  meter.turnStarted("turn-late", 300_000);
+  meter.turnCompleted("turn-late");
+  meter.turnStarted("turn-after", 301_000);
+  meter.recordOutputTiming(
+    { requestId: "r-late", outputTokens: 500, startedAtMs: 500, completedAtMs: 1_000 },
+    "turn-late",
+    true,
+  );
+  const after = meter.derive(null, prices);
+  expect(Number.isFinite(after?.outputTokensPerSecond)).toBe(true);
+  expect(after?.outputTokensPerSecond).toBe(100);
+  // Total: 27000 + 500 = 27500 tokens over 261.5s.
+  expect(after?.sessionOutputTokensPerSecond).toBeCloseTo(27_500 / 261.5, 10);
+});

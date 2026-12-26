@@ -178,6 +178,7 @@ export class RemotePresentation implements BrowserPresentation {
   private viewportMessage: Extract<ViewerMessage, { type: "viewport" }> | undefined;
   private visibleValue = false;
   private touchEnabled = detectCoarsePointer();
+  private releasedWhileHidden = false;
   private readonly heldKeys = new Set<string>();
   private editables: Extract<SidebarBrowserServerMessage, { type: "editable" }> | undefined;
 
@@ -293,6 +294,7 @@ export class RemotePresentation implements BrowserPresentation {
     this.picture = undefined;
     this.containerSize = { width: 0, height: 0 };
     this.appliedLayoutInput = undefined;
+    this.releasedWhileHidden = false;
     this.publishMetrics(undefined);
 
     const measure = (): void => {
@@ -330,6 +332,23 @@ export class RemotePresentation implements BrowserPresentation {
       visibility.observe(ancestor, { attributeFilter: ["inert"] });
     window.addEventListener("resize", scheduleMeasure, { signal });
     document.addEventListener("visibilitychange", measure, { signal });
+    const releaseCanvasBackingStore = (): void => {
+      if (canvas.width !== 0) canvas.width = 0;
+      if (canvas.height !== 0) canvas.height = 0;
+      if (this.canvas === canvas) {
+        this.picture = undefined;
+        this.appliedLayoutInput = undefined;
+        this.publishMetrics(undefined);
+      }
+    };
+    const onSustainedHidden = (): void => {
+      if (this.canvas !== canvas) return;
+      if (!this.visibleValue || document.visibilityState !== "visible") {
+        this.releasedWhileHidden = true;
+        releaseCanvasBackingStore();
+      }
+    };
+    window.addEventListener("codexhost:window-hidden-sustained", onSustainedHidden, { signal });
     measure();
 
     this.captureInput(root, canvas, input, signal);
@@ -339,6 +358,7 @@ export class RemotePresentation implements BrowserPresentation {
       visibility.disconnect();
       clearTimeout(pendingMeasure);
       this.releaseKeys();
+      releaseCanvasBackingStore();
       root.remove();
       if (this.rootElement === root) this.rootElement = undefined;
       if (this.canvas === canvas) {
@@ -370,7 +390,7 @@ export class RemotePresentation implements BrowserPresentation {
       }),
     );
     try {
-      if (!current() || this.canvas !== canvas) return;
+      if (!current() || this.canvas !== canvas || this.releasedWhileHidden) return;
       if (canvas.width !== image.width) canvas.width = image.width;
       if (canvas.height !== image.height) canvas.height = image.height;
       canvas.getContext("2d")?.drawImage(image, 0, 0);
@@ -409,6 +429,7 @@ export class RemotePresentation implements BrowserPresentation {
     this.canvas = undefined;
     this.containerSize = { width: 0, height: 0 };
     this.appliedLayoutInput = undefined;
+    this.releasedWhileHidden = false;
     this.publishMetrics(undefined);
     this.setVisible(false);
   }
@@ -483,6 +504,7 @@ export class RemotePresentation implements BrowserPresentation {
   }
 
   private setVisible(visible: boolean): void {
+    if (visible) this.releasedWhileHidden = false;
     if (visible === this.visibleValue) return;
     this.visibleValue = visible;
     this.send({ type: "visible", visible, touch: this.touchEnabled });

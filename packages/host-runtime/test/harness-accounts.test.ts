@@ -460,4 +460,28 @@ describe("Harness Account cache invalidation and change notification", () => {
     expect(healthy).toHaveBeenCalledOnce();
     expect(last).toHaveBeenCalledOnce();
   });
+
+  it("reuses a fresh credential-enabled cached snapshot for read-only callers while explicit refresh probes again", async () => {
+    let now = 1_000;
+    const inspectAccount = vi
+      .fn<() => Promise<HarnessAccountSnapshot | null>>()
+      .mockResolvedValueOnce(snapshot)
+      .mockResolvedValueOnce(next);
+    const native = Object.assign(adapter("pi"), { inspectAccount });
+    const cache = new HarnessAccountInspectionCache(15_000, () => now);
+
+    expect((await cache.inspect(native, [])).account).toEqual(snapshot);
+    expect(inspectAccount).toHaveBeenCalledTimes(1);
+
+    // Within TTL, a read-only caller reuses the fresh credential-enabled snapshot without probing again.
+    now += 2_000;
+    expect(
+      (await cache.inspect(native, [], false, { allowCredentialRefresh: false })).account,
+    ).toEqual(snapshot);
+    expect(inspectAccount).toHaveBeenCalledTimes(1);
+
+    // Explicit refresh still bypasses cache and probes the adapter.
+    expect((await cache.inspect(native, [], true)).account).toEqual(next);
+    expect(inspectAccount).toHaveBeenCalledTimes(2);
+  });
 });

@@ -46,6 +46,8 @@ interface LiveState {
   readonly directories: WeakMapWithValues<SessionBinding, ModelDirectory>;
 }
 
+const FOCUS_REFRESH_COOLDOWN_MS = 30_000;
+
 /** The `ctx.modelDirectories` session model-selection service. */
 export class ModelDirectoryResolver extends Service {
   static inject = ["sessions", "remote", "remote.session"];
@@ -55,6 +57,8 @@ export class ModelDirectoryResolver extends Service {
   private readonly sessionCatalogs = new Map<SessionId, ModelCatalogDirectory>();
   private lastHostHome: string | undefined;
   private seededHostHome: string | undefined;
+  private lastCatalogLoadAt = 0;
+  private lastFocusRefreshAt = 0;
 
   private readHostHome(): string | undefined {
     const home = this.ctx.remote.$host?.home;
@@ -64,6 +68,11 @@ export class ModelDirectoryResolver extends Service {
   /** Existing ready Harness groups, shared with discovery surfaces without another catalog read. */
   get harnessCatalog() {
     return this.catalog.store;
+  }
+
+  /** Return the shared local model catalog, reusing any cached snapshot or in-flight load. */
+  loadCatalog() {
+    return this.catalog.load();
   }
 
   /** Page-wide local Host Role directory shared by the Roles gallery, Harness picker, and `@` menu. */
@@ -129,6 +138,7 @@ export class ModelDirectoryResolver extends Service {
     this.catalog = new ModelCatalogDirectory(ctx, undefined, {
       ...(snapshot === undefined ? {} : { seed: snapshot.catalog }),
       onLoaded: (catalog) => {
+        this.lastCatalogLoadAt = Date.now();
         const hostHome = this.readHostHome() ?? this.lastHostHome;
         if (hostHome === undefined && this.seededHostHome !== undefined) return;
         writeCatalogSnapshot(catalog, hostHome ?? null);
@@ -154,9 +164,20 @@ export class ModelDirectoryResolver extends Service {
       void this.roles.refresh().catch(() => undefined);
     });
     ctx.effect(() => {
-      const focus = () => this.refreshCatalogs();
+      const refreshOnFocus = () => {
+        const now = Date.now();
+        if (
+          now - this.lastFocusRefreshAt < FOCUS_REFRESH_COOLDOWN_MS ||
+          now - this.lastCatalogLoadAt < FOCUS_REFRESH_COOLDOWN_MS
+        ) {
+          return;
+        }
+        this.lastFocusRefreshAt = now;
+        this.refreshCatalogs();
+      };
+      const focus = () => refreshOnFocus();
       const visible = () => {
-        if (document.visibilityState === "visible") this.refreshCatalogs();
+        if (document.visibilityState === "visible") refreshOnFocus();
       };
       window.addEventListener("focus", focus);
       document.addEventListener("visibilitychange", visible);

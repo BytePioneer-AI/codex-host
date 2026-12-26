@@ -52,6 +52,7 @@ const MARKDOWN_PREVIEW_DISPLAY_WIDTH_PX = 640;
 const MARKDOWN_PREVIEW_MAX_LONG_EDGE_PX = 1280;
 const FAILURE_COOLDOWN_MS = 30_000;
 const MAX_FAILED_KEYS = 128;
+const SUSTAINED_WINDOW_HIDDEN_EVENT = "codexhost:window-hidden-sustained";
 
 interface SharedOriginalResource {
   readonly url: string;
@@ -350,6 +351,29 @@ export function clearGroupAttachmentImageCache(): void {
   for (const key of [...keyListeners.keys()]) {
     notifyKey(key);
   }
+}
+
+/**
+ * Evict every cached preview entry that currently has zero active pins,
+ * revoking its ObjectURL immediately while leaving mounted pinned images intact.
+ */
+export function evictUnleasedGroupAttachmentImages(): number {
+  let evicted = 0;
+  for (const [key, entry] of [...cache.entries()]) {
+    if (entry.pins > 0) continue;
+    cache.delete(key);
+    totalCachedBytes = Math.max(0, totalCachedBytes - entry.bytes);
+    totalCachedDecodedBytes = Math.max(0, totalCachedDecodedBytes - entry.decodedBytes);
+    finalizeEntryRevoke(entry);
+    evicted += 1;
+  }
+  return evicted;
+}
+
+if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+  window.addEventListener(SUSTAINED_WINDOW_HIDDEN_EVENT, () => {
+    evictUnleasedGroupAttachmentImages();
+  });
 }
 
 onGroupRpcTransportChange(() => {

@@ -415,9 +415,13 @@ export class ChSessions {
           },
           error: (id, error) => {
             if (error instanceof RpcError && error.code === "host/resync") return;
+            const message = error instanceof Error ? error.message : "CH state is unavailable";
+            console.warn(
+              `[ch] realtime reconcile failed: thread=${id || "<catalog>"} error=${message}`,
+            );
             this.threads.view(id)?.log.setProjection("nativeConnection", {
               state: "reconnecting",
-              message: error instanceof Error ? error.message : "CH state is unavailable",
+              message,
             });
           },
         })
@@ -4693,11 +4697,30 @@ export class ChSessions {
       if (cachedView) {
         const followAt = Date.now();
         cachedState!.historyReadAt = followAt;
+        // Clear any stale per-thread `reconnecting` left behind when an earlier retry was
+        // cancelled on unfollow while the shared Host event channel stayed online.
+        const previousNativeConnection = cachedView.log.projections.nativeConnection as
+          { state?: unknown } | undefined;
+        const clearedStaleReconnect =
+          this.hostOnline && previousNativeConnection?.state === "reconnecting";
+        if (clearedStaleReconnect) {
+          cachedView.log.setProjection("nativeConnection", { state: "connected" });
+        }
         scheduleFollowUsage(cachedView);
         cachedView.log.follow(toolOutputSink(cachedView.log, sink), request);
         // Push the cached window immediately (SWR) and reconcile against Host in the background
         // so changes made while unfollowed stream in cursor order without blocking first paint.
         const onReconcileError = (error: unknown) => {
+          if (
+            clearedStaleReconnect &&
+            !(error instanceof RpcError && error.code === "host/resync") &&
+            !this.closed &&
+            this.threads.view(threadId) === cachedView &&
+            (cachedView.log.projections.nativeConnection as { state?: unknown } | undefined)
+              ?.state === "connected"
+          ) {
+            cachedView.log.setProjection("nativeConnection", previousNativeConnection);
+          }
           if (sink.closed || this.closed) return;
           sink.fail(
             error instanceof RpcError ? error.code : "host/disconnected",

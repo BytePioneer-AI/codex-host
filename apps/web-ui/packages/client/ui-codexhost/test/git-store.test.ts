@@ -1166,4 +1166,69 @@ describe("GitWorkbenchStore", () => {
     expect(store.getSnapshot("reload-loading").diff).toBeDefined();
     store.dispose();
   });
+
+  it("aborts in-flight git/repos and git/status when caller signals abort while keeping shared flights alive for remaining callers", async () => {
+    const repoSignals: AbortSignal[] = [];
+    const statusSignals: AbortSignal[] = [];
+    let releaseRepos!: (value: WebGitReposResult) => void;
+    let releaseStatus!: (value: WebGitStatusResult) => void;
+    const api = createFakeApi({
+      repos: vi.fn((_params, options) => {
+        if (options?.signal) repoSignals.push(options.signal);
+        return new Promise<WebGitReposResult>((resolve, reject) => {
+          releaseRepos = resolve;
+          options?.signal?.addEventListener("abort", () => {
+            reject(new DOMException("Aborted", "AbortError"));
+          });
+        });
+      }),
+      status: vi.fn((_params, options) => {
+        if (options?.signal) statusSignals.push(options.signal);
+        return new Promise<WebGitStatusResult>((resolve, reject) => {
+          releaseStatus = resolve;
+          options?.signal?.addEventListener("abort", () => {
+            reject(new DOMException("Aborted", "AbortError"));
+          });
+        });
+      }),
+    });
+
+    const store = new GitWorkbenchStore({ api, storage: null });
+
+    // Sole caller aborts on session switch -> underlying repos fetch aborts and loading resets cleanly.
+    const soleController = new AbortController();
+    const solePromise = store.refreshStatus("session-a", { signal: soleController.signal });
+    expect(repoSignals).toHaveLength(1);
+    expect(repoSignals[0]?.aborted).toBe(false);
+    soleController.abort();
+    await expect(solePromise).resolves.toBeUndefined();
+    expect(repoSignals[0]?.aborted).toBe(true);
+    await vi.waitFor(() => {
+      expect(store.getSnapshot("session-a").statusLoading).toBe(false);
+      expect(store.getSnapshot("session-a").statusError).toBeUndefined();
+    });
+
+    // Shared flight with 2 callers: aborting caller A keeps underlying status alive for caller B.
+    const callerA = new AbortController();
+    const callerB = new AbortController();
+    const sharedA = store.refreshStatus("session-b", { signal: callerA.signal });
+    const sharedB = store.refreshStatus("session-b", { signal: callerB.signal });
+    expect(repoSignals).toHaveLength(2);
+    releaseRepos({
+      workspaceRoot: "/repo",
+      repos: [makeRepo()],
+      defaultRepoRoot: "/repo",
+    });
+    await vi.waitFor(() => expect(statusSignals).toHaveLength(1));
+
+    callerA.abort();
+    await expect(sharedA).resolves.toBeUndefined();
+    expect(statusSignals[0]?.aborted).toBe(false);
+
+    releaseStatus(makeStatus());
+    const resultB = await sharedB;
+    expect(resultB?.isGitRepo).toBe(true);
+    expect(store.getChangeCount("session-b")).toBe(1);
+    store.dispose();
+  });
 });

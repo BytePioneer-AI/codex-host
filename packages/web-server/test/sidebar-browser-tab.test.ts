@@ -10,16 +10,22 @@ import {
   type SidebarBrowserServerMessage,
 } from "@codexhost/shared-contracts/sidebar-browser";
 import { DEFAULT_SIDEBAR_BROWSER_QUALITY, SidebarBrowserTab } from "../src/sidebar-browser-tab.ts";
+import { SidebarBrowserIdleLifecycle } from "../src/sidebar-browser-lifecycle.ts";
 
 /** Only the Chrome and socket boundaries are substituted; the tab owns all scheduling. */
 async function openTab(
   t: TestContext,
   frames: () => Frame[] = () => [],
   quality = DEFAULT_SIDEBAR_BROWSER_QUALITY,
-  tabOptions?: { readonly collabTab?: boolean },
+  tabOptions?: {
+    readonly collabTab?: boolean;
+    readonly hiddenFreezeDelayMs?: number;
+    readonly thinkingHoldMs?: number;
+  },
 ) {
   const starts: Record<string, unknown>[] = [];
   const screenshots: Record<string, unknown>[] = [];
+  const lifecycleStates: string[] = [];
   const acks: Array<{ at: number; sessionId: number }> = [];
   const sessions: EventEmitter[] = [];
   const mouseMoves: Array<{ x: number; y: number }> = [];
@@ -35,6 +41,8 @@ async function openTab(
           if (command === "Page.getFrameTree") return { frameTree: { frame: { id: "main" } } };
           if (command === "Page.getNavigationHistory") return { entries: [], currentIndex: 0 };
           if (command === "Page.startScreencast") starts.push(params);
+          if (command === "Page.setWebLifecycleState")
+            lifecycleStates.push(String(params.state ?? ""));
           if (command === "Page.screencastFrameAck")
             acks.push({ at: performance.now(), sessionId: Number(params.sessionId) });
           if (command === "Page.captureScreenshot") {
@@ -131,6 +139,7 @@ async function openTab(
     paint,
     starts,
     screenshots,
+    lifecycleStates,
     acks,
     mouseMoves,
     mouseDowns,
@@ -581,4 +590,101 @@ it("releases viewer held keys and buttons when entering agent_driving without di
   assert.equal(mouseMoves.length, 1);
 
   run.finish();
+});
+
+it("freezes hidden idle pages via CDP lifecycle state and resumes before viewer or agent activity", async (t) => {
+  const { tab, viewer, lifecycleStates } = await openTab(
+    t,
+    () => [],
+    DEFAULT_SIDEBAR_BROWSER_QUALITY,
+    { collabTab: true, hiddenFreezeDelayMs: 25, thinkingHoldMs: 500 },
+  );
+
+  // Hiding the only viewer freezes the idle page after the grace period.
+  viewer.receive({ type: "visible", visible: false });
+  await new Promise((r) => setTimeout(r, 60));
+  assert.deepEqual(lifecycleStates, ["frozen"]);
+
+  // Re-showing the viewer resumes the page immediately.
+  viewer.receive({ type: "visible", visible: true });
+  await setImmediate();
+  assert.deepEqual(lifecycleStates, ["frozen", "active"]);
+
+  // While an Agent run is active, hiding the viewer must not freeze the page.
+  const run = await tab.beginAgentRun({ threadId: "t-freeze", agentLabel: "Agent" });
+  viewer.receive({ type: "visible", visible: false });
+  await new Promise((r) => setTimeout(r, 60));
+  assert.deepEqual(lifecycleStates, ["frozen", "active"]);
+
+  // Settling the thread back to idle allows the hidden page to freeze again.
+  run.finish();
+  tab.settleThinkingHold("t-freeze");
+  await new Promise((r) => setTimeout(r, 60));
+  assert.deepEqual(lifecycleStates, ["frozen", "active", "frozen"]);
+
+  // Starting a fresh Agent run wakes the frozen page cleanly.
+  const nextRun = await tab.beginAgentRun({ threadId: "t-freeze-2", agentLabel: "Agent" });
+  await setImmediate();
+  assert.deepEqual(lifecycleStates, ["frozen", "active", "frozen", "active"]);
+  nextRun.finish();
+  tab.settleThinkingHold("t-freeze-2");
+  await new Promise((r) => setTimeout(r, 60));
+  assert.deepEqual(lifecycleStates, ["frozen", "active", "frozen", "active", "frozen"]);
+
+  // refreshState() wakes the frozen page and re-schedules freezing once finished.
+  await tab.refreshState();
+  await new Promise((r) => setTimeout(r, 60));
+  assert.deepEqual(lifecycleStates, [
+    "frozen",
+    "active",
+    "frozen",
+    "active",
+    "frozen",
+    "active",
+    "frozen",
+  ]);
+});
+
+it("serializes concurrent idle lifecycle resumes behind a single CDP active barrier", async () => {
+  const releaseActive = Promise.withResolvers<void>();
+  let activeCalls = 0;
+  const cdp = {
+    send: async (command: string, params?: Record<string, unknown>) => {
+      if (command === "Page.setWebLifecycleState" && params?.state === "active") {
+        activeCalls += 1;
+        await releaseActive.promise;
+      }
+    },
+  };
+  const lifecycle = new SidebarBrowserIdleLifecycle({
+    delayMs: 5,
+    canFreeze: () => true,
+    getCdp: () => cdp as never,
+  });
+  lifecycle.schedule();
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(lifecycle.isFrozen, true);
+
+  let firstResolved = false;
+  let secondResolved = false;
+  const p1 = lifecycle.resume();
+  const p2 = lifecycle.resume();
+  assert.equal(p1, p2);
+  const r1 = p1.then(() => {
+    firstResolved = true;
+  });
+  const r2 = p2.then(() => {
+    secondResolved = true;
+  });
+  await setImmediate();
+  assert.equal(lifecycle.isFrozen, true);
+  assert.equal(firstResolved, false);
+  assert.equal(secondResolved, false);
+  assert.equal(activeCalls, 1);
+
+  releaseActive.resolve();
+  await Promise.all([r1, r2]);
+  assert.equal(lifecycle.isFrozen, false);
+  assert.equal(firstResolved, true);
+  assert.equal(secondResolved, true);
 });

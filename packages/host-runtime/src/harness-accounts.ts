@@ -205,6 +205,13 @@ export class HarnessAccountInspectionCache {
     if (!refresh && cached && this.now() < cached.freshUntil) {
       return Promise.resolve(cached.result);
     }
+    if (!refresh && !allowCredentialRefresh) {
+      // A fresh credential-enabled snapshot is strictly authoritative for read-only callers too.
+      const credentialCached = this.#results.get(harnessAccountCacheKey(adapter.harnessId, true));
+      if (credentialCached && this.now() < credentialCached.freshUntil) {
+        return Promise.resolve(credentialCached.result);
+      }
+    }
     const active = this.#flights.get(cacheKey);
     if (!refresh && active) return active;
     const flight = inspectHarnessAccount(

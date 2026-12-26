@@ -1641,6 +1641,11 @@ it("stores latest measurements only in existing metadata without changing identi
   expect(
     JSON.parse(await readFile(path.join(directory, "thread-metadata", `${threadId}.json`), "utf8")),
   ).toMatchObject({ projectId: "project", usageMeasurements: { values } });
+  // Subsequent core writes must keep usageMeasurements out of the core thread file.
+  await store.upsertTurnMappings(threadId, [mapping(1)]);
+  expect(
+    JSON.parse(await readFile(path.join(directory, "threads", `${threadId}.json`), "utf8")),
+  ).not.toHaveProperty("usageMeasurements");
   const metadataPath = path.join(directory, "thread-metadata", `${threadId}.json`);
   const stamp = await stat(metadataPath, { bigint: true });
   await store.saveUsageMeasurements(threadId, nativeRef, values);
@@ -1660,6 +1665,48 @@ it("stores latest measurements only in existing metadata without changing identi
   ).toBeUndefined();
   expect((await reopened.getThread(threadId))?.preview).toBe("keep preview");
   await reopened.close();
+});
+
+it("filters unretained Turn outputTimings before capping at 256 entries", async () => {
+  const directory = await temporaryStoreDirectory();
+  const store = new MappingStore({ directory });
+  await store.initialize();
+  await createReady(store);
+  await store.upsertTurnMappings(threadId, [mapping(1), mapping(2)]);
+  const retainedTiming = {
+    version: 4 as const,
+    requestId: "retained-1",
+    turnId: "turn-1",
+    outputTokens: 50,
+    startedAtMs: 1_000,
+    completedAtMs: 2_000,
+  };
+  const priorUnretained = Array.from({ length: 200 }, (_, index) => ({
+    version: 4 as const,
+    requestId: `prior-stale-${index}`,
+    turnId: "turn-2",
+    outputTokens: 10,
+    startedAtMs: 10_000 + index * 10,
+    completedAtMs: 10_005 + index * 10,
+  }));
+  await store.saveUsageMeasurements(threadId, nativeRef, {
+    outputTimings: [retainedTiming, ...priorUnretained],
+  });
+  // Drop turn-2 so only turn-1 remains retained while prior metadata still holds turn-2 timings.
+  await store.reconcileTurnMappings(threadId, [mapping(1)]);
+  const incomingUnretained = Array.from({ length: 100 }, (_, index) => ({
+    version: 4 as const,
+    requestId: `incoming-stale-${index}`,
+    turnId: "turn-2",
+    outputTokens: 10,
+    startedAtMs: 20_000 + index * 10,
+    completedAtMs: 20_005 + index * 10,
+  }));
+  const saved = await store.saveUsageMeasurements(threadId, nativeRef, {
+    outputTimings: incomingUnretained,
+  });
+  expect(saved.usageMeasurements?.values.outputTimings).toEqual([retainedTiming]);
+  await store.close();
 });
 
 it("does not discard organization metadata when optional usage cache is invalid", async () => {

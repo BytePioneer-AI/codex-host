@@ -19,6 +19,8 @@ import {
   type IconProps,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { harnessCommandApi } from "./api.ts";
+import { clearGroupModelCatalogCache } from "./groups/api.ts";
+import { clearSideChatModelCatalogCache } from "./related-threads/related-threads-api.ts";
 import { HARNESS_COMMAND_SOURCE, harnessCommandReference } from "./harness-command-reference.ts";
 import {
   DEFAULT_MODEL_VALUE,
@@ -235,9 +237,19 @@ export function registerHarnessDiscovery(ctx: Context): void {
         generation++;
         cache.clear();
         modelCatalogCache.clear();
+        clearGroupModelCatalogCache();
+        clearSideChatModelCatalogCache();
         changed();
       }),
     "ui-codexhost: browser connection generation",
+  );
+  ctx.effect(
+    () =>
+      ctx.remote.$on("codexhost/harness-inspection-changed", () => {
+        clearGroupModelCatalogCache();
+        clearSideChatModelCatalogCache();
+      }),
+    "ui-codexhost: invalidate model catalog caches on harness inspection change",
   );
   ctx.effect(
     () =>

@@ -71,6 +71,7 @@ final class NativeVoiceRecorder: NSObject, AVAudioRecorderDelegate {
         case idle
         case requestingPermission
         case recording
+        case finished
     }
 
     /// Thread-safe box for active recording resources so `deinit` and `cancelImmediatelyFromDeinit`
@@ -122,7 +123,8 @@ final class NativeVoiceRecorder: NSObject, AVAudioRecorderDelegate {
             invalidateTimer(timer)
         }
 
-        func stopRecordingAndReturnFileURL() -> URL? {
+        @discardableResult
+        func stopRecordingAndReturnFileURL(keepFileForLater: Bool = false) -> URL? {
             let snapshot = lock.withLock { () -> (AVAudioRecorder?, URL?, Timer?, NSObjectProtocol?, Bool) in
                 let rec = recorder
                 let url = fileURL
@@ -130,7 +132,7 @@ final class NativeVoiceRecorder: NSObject, AVAudioRecorderDelegate {
                 let observer = interruptionObserver
                 let activated = audioSessionActivated
                 recorder = nil
-                fileURL = nil
+                if !keepFileForLater { fileURL = nil }
                 meteringTimer = nil
                 interruptionObserver = nil
                 audioSessionActivated = false
@@ -304,8 +306,23 @@ final class NativeVoiceRecorder: NSObject, AVAudioRecorderDelegate {
         return .success(())
     }
 
+    /// Background audio belongs to WebKit's live call. Keep an unfinished dictation
+    /// available for the existing stop/cancel actions without recording off screen.
+    func finishForBackground() {
+        switch state {
+        case .idle, .finished:
+            return
+        case .requestingPermission:
+            cancelImmediately()
+        case .recording:
+            state = .finished
+            resources.stopRecordingAndReturnFileURL(keepFileForLater: true)
+            onLevel?(0)
+        }
+    }
+
     func stop() -> Result<(audioBase64: String, mimeType: String), RecorderError> {
-        guard state == .recording else {
+        guard state == .recording || state == .finished else {
             return .failure(.notRecording)
         }
 

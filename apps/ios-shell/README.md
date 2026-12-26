@@ -31,6 +31,12 @@ A lightweight SwiftUI + `WKWebView` iOS shell (iOS 17.0+, with native iOS 26 Liq
   - **Host switcher bridge**: Injects `window.__CODEXHOST_NATIVE_SHELL__ = true`, `window.__codexhostMobileHostSwitcher`, and a compatibility alias `window.__codexhostAndroidHostSwitcher` for older desktop servers. If `registerMounted()` is not called within 1800ms of commit, a native top switch-computer pill appears as fallback.
   - **Auth & resilience**: Native `POST /api/auth/login` runs without redirects or an `Origin` header (15s timeout), accepts HTTP `codexhost_token` / `codexhost_token_<12-hex>` and HTTPS `__Host-codexhost_token` + `Secure` (host-only, `HttpOnly`, `Path=/`, unexpired), and enforces a 5-second post-commit circuit breaker on `401` refresh loops. `NWPathMonitor` retries cold-start offline launches automatically while keeping already-opened WebViews mounted across transient network switches; WebContent process evictions recover automatically with a 10-second foreground stability window.
 
+### Calls and notification taps in the background
+
+An ongoing WebRTC conversation uses WebKit's audio session and the app's background audio mode. Start the call in the foreground. Switching apps or locking the screen does not start a new recording. A one-shot dictation stops capturing on background entry and keeps its clip for the usual stop or cancel action. System interruptions, network loss and WebContent termination can still end a call.
+
+Text tasks continue on the paired computer. Enable notifications and task completion alerts to receive APNs updates. A tap opens the original conversation once the app is active and its document accepts the destination. The Web UI holds the destination during reconnection. No background audio is needed for text delivery.
+
 ## Local unit tests
 
 Run the pure SwiftPM core test suite on macOS (works with Command Line Tools without full Xcode):
@@ -88,6 +94,9 @@ TestFlight building, signing, distribution, and 90-day build renewal are automat
 An App Store Connect app record with bundle ID `ai.bytepioneer.codexhost.ios` must exist before the first TestFlight upload. For APNs push and Live Activities, enable the **Push Notifications** capability on `ai.bytepioneer.codexhost.ios` and register the Widget Extension App ID `ai.bytepioneer.codexhost.ios.LiveActivity` in the Apple Developer Portal.
 
 ## Device verification checklist
+
+- Start a live call, switch apps, then lock the screen. Check both microphone input and remote audio in each state, including after unlocking. End the call and check that the microphone indicator turns off. Repeat with a short dictation and check that speech after backgrounding is absent from the clip.
+- On a push-enabled signed build, leave a text task running, switch apps and tap its completion alert. Verify the correct host and conversation open once, including on a cold launch and during reconnection.
 
 - QR scan pairing (`AVCaptureSession`) and manual address/token entry across direct HTTP/HTTPS and Relay v2 links; verify the privacy shield covers credentials when switching apps.
 - Direct login cookie persistence, token rotation / `401` re-authentication, and revocation prompt.

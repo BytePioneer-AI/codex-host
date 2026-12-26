@@ -3,6 +3,7 @@
  * management for in-room Group Chat find (Cmd/Ctrl+F).
  */
 import type { GroupMessage } from "@codexhost/shared-contracts";
+import { extractMarkdownPlainText } from "@deepseek-ai/dsh-client-ui-primitives";
 import { matchesSenderFilter } from "./sender-filter.ts";
 
 export const GROUP_FIND_HIGHLIGHT_ALL = "codexhost-group-find-match";
@@ -141,86 +142,15 @@ export function stepGroupFindIndex(current: number, total: number, delta: 1 | -1
   return (current + delta + total) % total;
 }
 
-/**
- * Linear-time stripper for Markdown links (`[label](url)`) and images (`![alt](url)`).
- * Never rescans unclosed suffixes, avoiding quadratic backtracking on repeated `[` or `![`.
- */
-function stripMarkdownLinksAndImages(raw: string): string {
-  const len = raw.length;
-  let out = "";
-  let i = 0;
-  let cachedCloseBracket = -2;
+const foldedMessageTextCache = new WeakMap<GroupMessage, string>();
 
-  while (i < len) {
-    const ch = raw[i];
-    const isImage = ch === "!" && raw[i + 1] === "[";
-    const isLink = ch === "[";
-    if (!isImage && !isLink) {
-      out += ch;
-      i += 1;
-      continue;
-    }
-
-    const bracketStart = isImage ? i + 1 : i;
-    if (cachedCloseBracket <= bracketStart) {
-      cachedCloseBracket = raw.indexOf("]", bracketStart + 1);
-    }
-    const closeBracket = cachedCloseBracket;
-    if (closeBracket === -1) {
-      // No closing `]` anywhere in the remainder — copy rest verbatim in O(N).
-      out += raw.slice(i);
-      break;
-    }
-
-    // If another `[` appears before `closeBracket`, emit up to that inner `[` so we never
-    // rescan the outer prefix while still matching valid inner links like `[[label](url)`.
-    const innerBracket = raw.indexOf("[", bracketStart + 1);
-    if (innerBracket !== -1 && innerBracket < closeBracket) {
-      const nextPos =
-        innerBracket > 0 && raw[innerBracket - 1] === "!" ? innerBracket - 1 : innerBracket;
-      if (nextPos > i) {
-        out += raw.slice(i, nextPos);
-        i = nextPos;
-        continue;
-      }
-    }
-
-    if (raw[closeBracket + 1] === "(") {
-      const closeParen = raw.indexOf(")", closeBracket + 2);
-      if (closeParen === -1) {
-        // No closing `)` anywhere in the remainder — copy rest verbatim in O(N).
-        out += raw.slice(i);
-        break;
-      }
-      const label = raw.slice(bracketStart + 1, closeBracket);
-      const urlLen = closeParen - (closeBracket + 2);
-      if (urlLen > 0 && (isImage || label.length > 0)) {
-        out += label;
-        i = closeParen + 1;
-        continue;
-      }
-    }
-
-    // Not a valid `[label](url)` — advance past `closeBracket` in one step.
-    out += raw.slice(i, closeBracket + 1);
-    i = closeBracket + 1;
-  }
-
-  return out;
-}
-
-/**
- * Convert raw Markdown from an agent message into an approximation of its rendered visible text
- * so `hello **world**` matches `hello world` and link URLs do not create phantom hits.
- */
-function extractVisibleMarkdownText(raw: string): string {
-  return stripMarkdownLinksAndImages(raw.replace(/^```[^\n]*$/gmu, " "))
-    .replace(/`([^`]+)`/gu, "$1")
-    .replace(/\*\*(.+?)\*\*/gsu, "$1")
-    .replace(/__(.+?)__/gsu, "$1")
-    .replace(/~~(.+?)~~/gsu, "$1")
-    .replace(/(^|[^\w*])\*([^*\n]+)\*(?=[^\w*]|$)/gmu, "$1$2")
-    .replace(/^\s{0,3}(?:#{1,6}\s+|>\s*|[-*+]\s+)/gmu, " ");
+function getFoldedMessageText(msg: GroupMessage): string {
+  const cached = foldedMessageTextCache.get(msg);
+  if (cached !== undefined) return cached;
+  const rawText = msg.senderType === "agent" ? extractMarkdownPlainText(msg.content) : msg.content;
+  const folded = rawText.replace(/\s+/gu, " ").toLowerCase();
+  foldedMessageTextCache.set(msg, folded);
+  return folded;
 }
 
 /** Collect all loaded message hits matching `foldedQuery` and optional `senderIds` filter. */
@@ -237,9 +167,7 @@ export function collectGroupMessageMatches(
   for (const msg of messages) {
     if (msg.senderType === "system") continue;
     if (hasSenderFilter && !matchesSenderFilter(msg, senderIds)) continue;
-    const rawText =
-      msg.senderType === "agent" ? extractVisibleMarkdownText(msg.content) : msg.content;
-    const haystack = rawText.replace(/\s+/gu, " ").toLowerCase();
+    const haystack = getFoldedMessageText(msg);
     if (haystack.length < needleLen) continue;
     let occurrence = 0;
     let pos = 0;

@@ -9,6 +9,7 @@ import type {
   RequestPermissionResponse,
 } from "@agentclientprotocol/sdk";
 import {
+  isExcludedLiveCommand,
   unsupportedSteer,
   HarnessOutputChannel,
   validateHostApprovalResponse,
@@ -93,6 +94,7 @@ import {
   formatKimiCommandPrompt,
   formatKimiCommandOutput,
   stripAnsi,
+  KIMI_DEFAULT_COMMAND_CATALOG,
   KIMI_DEFAULT_COMMANDS,
 } from "./slash-commands.js";
 import { projectKimiPlanApprovalRequest } from "./plan-approval.js";
@@ -151,7 +153,6 @@ export interface KimiSessionOptions {
   kimiCodeHome?: string;
   readNativeSnapshot?: () => Promise<HostThreadSnapshot>;
   nativeTurnFlushTimeoutMs?: number;
-  onCommandsUpdate?: (catalog: HarnessCommandCatalog) => void;
   onClose?: () => void;
 }
 
@@ -186,7 +187,7 @@ export class KimiSession implements HarnessSession {
   #startingTurn = false;
   #activeInteractions = new Map<HostInteractionId, ActiveInteraction>();
   #availableCommands: AvailableCommand[] = [...KIMI_DEFAULT_COMMANDS];
-  #onCommandsUpdate: ((catalog: HarnessCommandCatalog) => void) | undefined;
+  #commandCatalog: HarnessCommandCatalog = KIMI_DEFAULT_COMMAND_CATALOG;
   #onClose: (() => void) | undefined;
   #autonomousTurns: KimiAutonomousTurnObserver;
 
@@ -212,7 +213,6 @@ export class KimiSession implements HarnessSession {
           ...(options.homeDirectory ? { homeDirectory: options.homeDirectory } : {}),
           ...(options.kimiCodeHome ? { kimiCodeHome: options.kimiCodeHome } : {}),
         }));
-    this.#onCommandsUpdate = options.onCommandsUpdate;
     this.#onClose = options.onClose;
     this.outputs = this.#channel.outputs;
     this.#autonomousTurns = new KimiAutonomousTurnObserver({
@@ -274,7 +274,7 @@ export class KimiSession implements HarnessSession {
 
   get commands(): HarnessCommandCapability {
     return {
-      list: async () => ok(buildKimiCommandCatalog(this.#availableCommands)),
+      list: async () => ok(this.#commandCatalog),
       execute: async (invocation: HarnessCommandInvocation) => {
         const commandId = invocation.commandId.trim().replace(/^\/+/, "");
         if (
@@ -491,9 +491,16 @@ export class KimiSession implements HarnessSession {
     >,
   ): void {
     if (event.type === "commands.update") {
-      this.#availableCommands = [...event.commands];
-      const catalog = buildKimiCommandCatalog(this.#availableCommands);
-      this.#onCommandsUpdate?.(catalog);
+      const allowed = event.commands.filter((command) => {
+        const cleanId =
+          typeof command.name === "string" ? command.name.trim().replace(/^\/+/, "") : "";
+        return cleanId.length > 0 && !isExcludedLiveCommand(cleanId);
+      });
+      this.#availableCommands = allowed;
+      this.#commandCatalog = buildKimiCommandCatalog(allowed, {
+        source: "live",
+        filterExcluded: true,
+      });
     } else if (event.type === "config.update") {
       this.#applyConfigOptions(event.configOptions);
     } else if (isKimiModeId(event.currentModeId)) {

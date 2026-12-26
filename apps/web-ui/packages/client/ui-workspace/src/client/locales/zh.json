@@ -109,6 +109,7 @@
   "heroPicker.project.noProject": "不选择项目",
   "heroPicker.project.placeholder": "搜索项目",
   "heroRecent.heading": "接着上次继续",
+  "heroRecent.settings.title": "在新会话页显示最近会话",
   "host.connected": "已连接",
   "host.connecting": "连接中",
   "host.disconnected": "未连接",

@@ -74,7 +74,10 @@ import { UiWorkspaceService } from "./navigation.ts";
 import { registerDelegatedCompletionAutoAck } from "./delegated-completion-ack.ts";
 import { registerRecentNavigation } from "./recent-navigation.ts";
 import { registerNavigationHistoryInput } from "./navigation-history-input.ts";
-import { registerWorkspacePreferences } from "./workspace-preferences.ts";
+import {
+  registerHeroRecentPreferences,
+  registerWorkspacePreferences,
+} from "./workspace-preferences.ts";
 import { createWorkspaceViewStore } from "./stores.ts";
 import { WorkspaceBrowser } from "./rows/WorkspaceBrowser.tsx";
 import {
@@ -265,6 +268,7 @@ export function apply(ctx: Context): void {
     ctx.remote.session,
   );
   const workspacePreferences = registerWorkspacePreferences(ctx);
+  const heroRecentPreferences = registerHeroRecentPreferences(ctx);
   ctx.effect(() => {
     const uiSession = ctx.get("uiSession");
     if (!uiSession?.onMainSessionVisible || !uiSession?.markAutomaticCompletionsRead) {
@@ -1156,6 +1160,7 @@ export function apply(ctx: Context): void {
           "workspace.hero.recent.identity": { kind: "list", scope: "root" },
         },
         inject: (): HeroRecentSessionsInjected => ({
+          hooks: { heroRecentPreferences },
           openSession: (id) => {
             uiWorkspace.openSession(id);
           },

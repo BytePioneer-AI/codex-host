@@ -109,6 +109,7 @@
   "heroPicker.project.noProject": "No project",
   "heroPicker.project.placeholder": "Search projects",
   "heroRecent.heading": "Continue where you left off",
+  "heroRecent.settings.title": "Show recent sessions on the new session page",
   "host.connected": "Connected",
   "host.connecting": "Connecting",
   "host.disconnected": "Disconnected",

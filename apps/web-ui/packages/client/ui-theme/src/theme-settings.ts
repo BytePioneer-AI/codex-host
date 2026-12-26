@@ -1,6 +1,7 @@
 /** Theme preferences stored in the Host user-settings document. */
 
 import z from "@deepseek-ai/schemastery";
+import { APP_ICON_DATA_URIS, MENU_BAR_SILHOUETTE_DATA_URIS } from "./app-icon-data.ts";
 
 /** Built-in preferences accepted at the registry and settings boundaries. */
 export const THEME_PREFERENCES = ["light", "dark", "system"] as const;
@@ -22,6 +23,37 @@ export const CODE_FONT_FIELD = "codeFont";
 
 /** Field carrying the accent color preset or custom 6-digit hex. */
 export const ACCENT_COLOR_FIELD = "accentColor";
+
+/** Field carrying the selected application brand icon preset. */
+export const APP_ICON_FIELD = "appIcon";
+
+/** Built-in selectable application brand icons. */
+export const APP_ICON_PRESETS = [
+  "obsidian",
+  "otter-white",
+  "otter-wave",
+  "otter-midnight",
+] as const;
+
+/** Built-in application icon preset id. */
+export type AppIconPreset = (typeof APP_ICON_PRESETS)[number];
+
+/** Default application icon when the user-settings document has no override. */
+export const DEFAULT_APP_ICON: AppIconPreset = "obsidian";
+
+/** Field carrying the selected menu bar / tray icon rendering style. */
+export const MENU_BAR_ICON_STYLE_FIELD = "menuBarIconStyle";
+
+/** Built-in menu bar icon rendering styles. */
+export const MENU_BAR_ICON_STYLES = ["auto", "color", "white", "black"] as const;
+
+/** Built-in menu bar icon rendering style id. */
+export type MenuBarIconStyle = (typeof MENU_BAR_ICON_STYLES)[number];
+
+/** Default menu bar icon style (macOS native monochrome template auto-inversion). */
+export const DEFAULT_MENU_BAR_ICON_STYLE: MenuBarIconStyle = "auto";
+
+export { APP_ICON_DATA_URIS, MENU_BAR_SILHOUETTE_DATA_URIS };
 
 /** Built-in accent color presets matching Codex Desktop's Appearance picker. */
 export const ACCENT_COLOR_PRESETS = [
@@ -457,6 +489,10 @@ export interface ThemeSettings {
   codeFont: string;
   /** Accent color preset id or normalized `#rrggbb` custom hex. */
   accentColor: AccentColorPreference;
+  /** Selected application icon preset id. */
+  appIcon: AppIconPreset;
+  /** Selected menu bar / tray icon rendering style. */
+  menuBarIconStyle: MenuBarIconStyle;
 }
 
 const fontFieldSchema = z
@@ -482,7 +518,46 @@ export const ThemeSettingsSchema: z<ThemeSettings> = z.object({
   [UI_FONT_FIELD]: fontFieldSchema,
   [CODE_FONT_FIELD]: fontFieldSchema,
   [ACCENT_COLOR_FIELD]: accentColorFieldSchema,
+  [APP_ICON_FIELD]: z.union([...APP_ICON_PRESETS]).default(DEFAULT_APP_ICON),
+  [MENU_BAR_ICON_STYLE_FIELD]: z
+    .union([...MENU_BAR_ICON_STYLES])
+    .default(DEFAULT_MENU_BAR_ICON_STYLE),
 });
+
+/** Return whether a candidate value is a built-in application icon preset id. */
+export function isAppIconPreset(value: unknown): value is AppIconPreset {
+  return APP_ICON_PRESETS.some((preset) => preset === value);
+}
+
+/**
+ * Normalize one application icon preset id from storage, DOM bootstrap, or
+ * user input; invalid values fall back to {@link DEFAULT_APP_ICON}.
+ */
+export function normalizeAppIcon(value: unknown): AppIconPreset {
+  if (typeof value !== "string") return DEFAULT_APP_ICON;
+  const trimmed = value.trim().toLowerCase();
+  return isAppIconPreset(trimmed) ? trimmed : DEFAULT_APP_ICON;
+}
+
+/** Return the compact lossless PNG data URI for a built-in application icon. */
+export function getAppIconDataUri(value: unknown): string {
+  return APP_ICON_DATA_URIS[normalizeAppIcon(value)];
+}
+
+/** Return whether a candidate value is a built-in menu bar icon style id. */
+export function isMenuBarIconStyle(value: unknown): value is MenuBarIconStyle {
+  return MENU_BAR_ICON_STYLES.some((style) => style === value);
+}
+
+/**
+ * Normalize one menu bar icon style id from storage, DOM bootstrap, or user
+ * input; invalid values fall back to {@link DEFAULT_MENU_BAR_ICON_STYLE}.
+ */
+export function normalizeMenuBarIconStyle(value: unknown): MenuBarIconStyle {
+  if (typeof value !== "string") return DEFAULT_MENU_BAR_ICON_STYLE;
+  const trimmed = value.trim().toLowerCase();
+  return isMenuBarIconStyle(trimmed) ? trimmed : DEFAULT_MENU_BAR_ICON_STYLE;
+}
 
 /** Return whether a candidate value is a built-in accent preset id. */
 export function isAccentColorPreset(value: unknown): value is AccentColorPreset {

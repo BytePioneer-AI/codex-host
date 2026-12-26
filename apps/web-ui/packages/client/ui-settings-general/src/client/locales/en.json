@@ -2,7 +2,7 @@
   "appearance.description": "Customize language, theme, wallpaper, font size, and sidebar layout.",
   "appearance.languageAndTheme": "Language & theme",
   "appearance.nav": "Appearance",
-  "appearance.searchKeywords": "appearance, theme, dark, light, color, accent, language, locale, i18n, wallpaper, background, font, font size, typography, zoom, scale, sidebar, layout, display, session list, thread tree, navigation, group chat",
+  "appearance.searchKeywords": "appearance, theme, dark, light, color, accent, icon, app icon, logo, otter, language, locale, i18n, wallpaper, background, font, font size, typography, zoom, scale, sidebar, layout, display, session list, thread tree, navigation, group chat",
   "appearance.sidebarAndSessions": "Sidebar & sessions",
   "appearance.typographyAndZoom": "Typography & zoom",
   "close": "Close",

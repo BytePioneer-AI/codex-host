@@ -6,10 +6,14 @@
 import { defineStore, type EngineStoreHandle } from "@deepseek-ai/dsh-client-store";
 import {
   DEFAULT_ACCENT_COLOR,
+  DEFAULT_APP_ICON,
   DEFAULT_CODE_FONT,
   DEFAULT_FONT_SIZE,
+  DEFAULT_MENU_BAR_ICON_STYLE,
   DEFAULT_UI_FONT,
   type AccentColorPreference,
+  type AppIconPreset,
+  type MenuBarIconStyle,
   type ThemePreference,
 } from "../theme-settings.ts";
 
@@ -143,6 +147,48 @@ export function createAccentColorRowStore(): EngineStoreHandle<
       sync: (d, accentColor: AccentColorPreference, revision: number) => {
         if (revision <= d.revision) return;
         d.accentColor = accentColor;
+        d.revision = revision;
+      },
+    },
+  });
+}
+
+/** Store state mirrored from the theme snapshot's application icon preset. */
+export interface AppIconRowState {
+  /** Persisted application icon preset id. */
+  appIcon: AppIconPreset;
+  /** Persisted menu bar icon rendering style. */
+  menuBarIconStyle: MenuBarIconStyle;
+  /** Service revision; -1 until first sync so revision 0 lands as a change. */
+  revision: number;
+}
+
+/** Declared action shape giving the exported factory a stable return type. */
+type AppIconRowActions = {
+  sync: (
+    draft: AppIconRowState,
+    appIcon: AppIconPreset,
+    menuBarIconStyle: MenuBarIconStyle,
+    revision: number,
+  ) => void;
+};
+
+/**
+ * Declares the application icon row state and write surface.
+ * @returns the store handle.
+ */
+export function createAppIconRowStore(): EngineStoreHandle<AppIconRowState, AppIconRowActions> {
+  return defineStore({
+    init: (): AppIconRowState => ({
+      appIcon: DEFAULT_APP_ICON,
+      menuBarIconStyle: DEFAULT_MENU_BAR_ICON_STYLE,
+      revision: -1,
+    }),
+    actions: {
+      sync: (d, appIcon: AppIconPreset, menuBarIconStyle: MenuBarIconStyle, revision: number) => {
+        if (revision <= d.revision) return;
+        d.appIcon = appIcon;
+        d.menuBarIconStyle = menuBarIconStyle;
         d.revision = revision;
       },
     },

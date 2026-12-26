@@ -18,6 +18,8 @@ import type {} from "@deepseek-ai/dsh-client-locale/client";
 import type {} from "@deepseek-ai/dsh-client-ui-renderer/client";
 import type { AccentColorRowInjected } from "./AccentColorRow.tsx";
 import { AccentColorRow } from "./AccentColorRow.tsx";
+import type { AppIconRowInjected } from "./AppIconRow.tsx";
+import { AppIconRow } from "./AppIconRow.tsx";
 import type { AppearanceRowInjected } from "./AppearanceRow.tsx";
 import { AppearanceRow } from "./AppearanceRow.tsx";
 import type { FontFamilyRowInjected } from "./FontFamilyRow.tsx";
@@ -26,6 +28,7 @@ import type { FontSizeRowInjected } from "./FontSizeRow.tsx";
 import { FontSizeRow } from "./FontSizeRow.tsx";
 import {
   createAccentColorRowStore,
+  createAppIconRowStore,
   createAppearanceRowStore,
   createFontFamilyRowStore,
   createFontSizeRowStore,
@@ -34,20 +37,33 @@ import { installThemeStyles } from "./styles.ts";
 import { type ThemeKey, loaders as localeLoaders } from "./locales.ts";
 import {
   ACCENT_COLOR_FIELD,
+  APP_ICON_DATA_URIS,
+  APP_ICON_FIELD,
+  APP_ICON_PRESETS,
   buildCodeFontFamilyStack,
   buildUiFontFamilyStack,
   CODE_FONT_FIELD,
   DEFAULT_ACCENT_COLOR,
+  DEFAULT_APP_ICON,
   DEFAULT_CODE_FONT,
   DEFAULT_FONT_SIZE,
+  DEFAULT_MENU_BAR_ICON_STYLE,
   DEFAULT_PREFERENCE,
   DEFAULT_UI_FONT,
   FONT_SIZE_FIELD,
   FONT_SIZE_MAX,
   FONT_SIZE_MIN,
+  getAppIconDataUri,
+  isAppIconPreset,
+  isMenuBarIconStyle,
   isThemePreference,
+  MENU_BAR_ICON_STYLE_FIELD,
+  MENU_BAR_ICON_STYLES,
+  MENU_BAR_SILHOUETTE_DATA_URIS,
   normalizeAccentColor,
+  normalizeAppIcon,
   normalizeFontName,
+  normalizeMenuBarIconStyle,
   parseAccentColorInput,
   parseFontNameInput,
   resolveAccentColorTokens,
@@ -55,16 +71,33 @@ import {
   THEME_SETTINGS_NAMESPACE,
   UI_FONT_FIELD,
   type AccentColorPreference,
+  type AppIconPreset,
+  type MenuBarIconStyle,
   type ThemePreference,
   type ThemeSettings,
 } from "../theme-settings.ts";
 
+export {
+  APP_ICON_DATA_URIS,
+  APP_ICON_PRESETS,
+  DEFAULT_APP_ICON,
+  DEFAULT_MENU_BAR_ICON_STYLE,
+  getAppIconDataUri,
+  isAppIconPreset,
+  isMenuBarIconStyle,
+  MENU_BAR_ICON_STYLES,
+  MENU_BAR_SILHOUETTE_DATA_URIS,
+  normalizeAppIcon,
+  normalizeMenuBarIconStyle,
+};
 export type { AccentColorRowComponentProps, AccentColorRowInjected } from "./AccentColorRow.tsx";
+export type { AppIconRowComponentProps, AppIconRowInjected } from "./AppIconRow.tsx";
 export type { AppearanceRowComponentProps, AppearanceRowInjected } from "./AppearanceRow.tsx";
 export type { FontFamilyRowComponentProps, FontFamilyRowInjected } from "./FontFamilyRow.tsx";
 export type { FontSizeRowComponentProps, FontSizeRowInjected } from "./FontSizeRow.tsx";
 export type {
   AccentColorRowState,
+  AppIconRowState,
   AppearanceRowState,
   FontFamilyRowState,
   FontSizeRowState,
@@ -73,6 +106,8 @@ export type { ThemeKey } from "./locales.ts";
 export type {
   AccentColorPreference,
   AccentColorPreset,
+  AppIconPreset,
+  MenuBarIconStyle,
   ThemePreference,
   ThemeSettings,
 } from "../theme-settings.ts";
@@ -130,6 +165,12 @@ export interface ThemeSnapshot {
   codeFont: string;
   /** Persisted accent color preset id or custom `#rrggbb` hex. */
   accentColor: AccentColorPreference;
+  /** Persisted application icon preset id. */
+  appIcon: AppIconPreset;
+  /** Persisted menu bar icon rendering style. */
+  menuBarIconStyle: MenuBarIconStyle;
+  /** Compact lossless PNG data URI for the active application icon. */
+  appIconDataUri: string;
   /** Resolved CSS value for `--dsw-font-family`, or `undefined` for base default. */
   uiFontFamily: string | undefined;
   /** Resolved CSS value for `--ds-font-family-code`, or `undefined` for base default. */
@@ -301,6 +342,8 @@ export class ThemeRuntime {
   private uiFont: string = bootstrapFont("dshUiFont", DEFAULT_UI_FONT);
   private codeFont: string = bootstrapFont("dshCodeFont", DEFAULT_CODE_FONT);
   private accentColor: AccentColorPreference = bootstrapAccentColor();
+  private appIcon: AppIconPreset = bootstrapAppIcon();
+  private menuBarIconStyle: MenuBarIconStyle = bootstrapMenuBarIconStyle();
   private revision = 0;
   private snapshot: ThemeSnapshot;
   private readonly media: MediaQueryList | undefined;
@@ -444,6 +487,34 @@ export class ThemeRuntime {
     this.publish();
   }
 
+  /**
+   * Change the application icon preset id.
+   * @param appIcon - one built-in application icon preset id.
+   */
+  setAppIcon(appIcon: string): void {
+    if (!isAppIconPreset(appIcon)) {
+      throw new Error(`invalid app icon: ${JSON.stringify(appIcon)}`);
+    }
+    if (this.appIcon === appIcon) return;
+    this.appIcon = appIcon;
+    void this.host.set(APP_ICON_FIELD, appIcon);
+    this.publish();
+  }
+
+  /**
+   * Change the menu bar icon rendering style.
+   * @param style - one built-in menu bar icon style id.
+   */
+  setMenuBarIconStyle(style: string): void {
+    if (!isMenuBarIconStyle(style)) {
+      throw new Error(`invalid menu bar icon style: ${JSON.stringify(style)}`);
+    }
+    if (this.menuBarIconStyle === style) return;
+    this.menuBarIconStyle = style;
+    void this.host.set(MENU_BAR_ICON_STYLE_FIELD, style);
+    this.publish();
+  }
+
   /** Adopt the scope's accepted durable preference without writing it back. */
   private adopt(): void {
     const section = this.host.getSnapshot().value;
@@ -451,12 +522,16 @@ export class ThemeRuntime {
     const nextUiFont = normalizeFontName(section.uiFont);
     const nextCodeFont = normalizeFontName(section.codeFont);
     const nextAccentColor = normalizeAccentColor(section.accentColor);
+    const nextAppIcon = normalizeAppIcon(section.appIcon);
+    const nextMenuBarIconStyle = normalizeMenuBarIconStyle(section.menuBarIconStyle);
     if (
       this.preference === section.preference &&
       this.fontSize === section.fontSize &&
       this.uiFont === nextUiFont &&
       this.codeFont === nextCodeFont &&
-      this.accentColor === nextAccentColor
+      this.accentColor === nextAccentColor &&
+      this.appIcon === nextAppIcon &&
+      this.menuBarIconStyle === nextMenuBarIconStyle
     ) {
       return;
     }
@@ -465,6 +540,8 @@ export class ThemeRuntime {
     this.uiFont = nextUiFont;
     this.codeFont = nextCodeFont;
     this.accentColor = nextAccentColor;
+    this.appIcon = nextAppIcon;
+    this.menuBarIconStyle = nextMenuBarIconStyle;
     this.publish();
   }
 
@@ -539,6 +616,9 @@ export class ThemeRuntime {
       uiFont: this.uiFont,
       codeFont: this.codeFont,
       accentColor: this.accentColor,
+      appIcon: this.appIcon,
+      menuBarIconStyle: this.menuBarIconStyle,
+      appIconDataUri: getAppIconDataUri(this.appIcon),
       uiFontFamily: buildUiFontFamilyStack(this.uiFont),
       codeFontFamily: buildCodeFontFamilyStack(this.codeFont),
       active: this.composeActive(active),
@@ -605,6 +685,26 @@ function bootstrapAccentColor(): AccentColorPreference {
   /* v8 ignore next -- needs a documentless run */
   if (typeof document === "undefined") return DEFAULT_ACCENT_COLOR;
   return normalizeAccentColor(document.documentElement.dataset.dshAccentColor);
+}
+
+/**
+ * Read the app icon preset stamped onto `documentElement.dataset` by the boot
+ * script before any plugin ran so initial snapshots match first paint.
+ */
+function bootstrapAppIcon(): AppIconPreset {
+  /* v8 ignore next -- needs a documentless run */
+  if (typeof document === "undefined") return DEFAULT_APP_ICON;
+  return normalizeAppIcon(document.documentElement.dataset.dshAppIcon);
+}
+
+/**
+ * Read the menu bar icon style stamped onto `documentElement.dataset` by the
+ * boot script before any plugin ran so initial snapshots match first paint.
+ */
+function bootstrapMenuBarIconStyle(): MenuBarIconStyle {
+  /* v8 ignore next -- needs a documentless run */
+  if (typeof document === "undefined") return DEFAULT_MENU_BAR_ICON_STYLE;
+  return normalizeMenuBarIconStyle(document.documentElement.dataset.dshMenuBarIconStyle);
 }
 
 /**
@@ -675,6 +775,8 @@ export function apply(ctx: ClientContext): void {
   let bound: BoundActions<typeof store> | undefined;
   const accentStore = createAccentColorRowStore();
   let accentBound: BoundActions<typeof accentStore> | undefined;
+  const appIconStore = createAppIconRowStore();
+  let appIconBound: BoundActions<typeof appIconStore> | undefined;
   const fontSizeStore = createFontSizeRowStore();
   let fontSizeBound: BoundActions<typeof fontSizeStore> | undefined;
   const fontsStore = createFontFamilyRowStore();
@@ -682,6 +784,7 @@ export function apply(ctx: ClientContext): void {
   const sync = (snapshot: ThemeSnapshot): void => {
     bound?.sync(snapshot.preference, snapshot.revision);
     accentBound?.sync(snapshot.accentColor, snapshot.revision);
+    appIconBound?.sync(snapshot.appIcon, snapshot.menuBarIconStyle, snapshot.revision);
     fontSizeBound?.sync(snapshot.fontSize, snapshot.revision);
     fontsBound?.sync(snapshot.uiFont, snapshot.codeFont, snapshot.revision);
   };
@@ -731,6 +834,32 @@ export function apply(ctx: ClientContext): void {
         inject: accentInjected,
       },
       AccentColorRow,
+    ),
+  );
+
+  const appIconInjected = (actions: BoundActions<typeof appIconStore>): AppIconRowInjected => {
+    appIconBound = actions;
+    sync(theme.getTheme());
+    return {
+      setAppIcon: (value) => {
+        theme.setAppIcon(value);
+      },
+      setMenuBarIconStyle: (value) => {
+        theme.setMenuBarIconStyle(value);
+      },
+    };
+  };
+  ctx.slots.inject("settings.general.item", () =>
+    ctx.slots.register(
+      {
+        name: "settings.general.item",
+        id: "app-icon",
+        order: 10.7,
+        store: appIconStore,
+        locale: SETTINGS_NS,
+        inject: appIconInjected,
+      },
+      AppIconRow,
     ),
   );
 

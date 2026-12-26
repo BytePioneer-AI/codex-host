@@ -1242,4 +1242,21 @@ describe("Group Chat contracts", () => {
       roomAvatar: true,
     });
   });
+
+  it("parses <codexhost_group> wakes preceded by a re-injected <codexhost_role> envelope", () => {
+    const wake =
+      '<codexhost_role slug="coord" name="Coord">\nKeep literal </codexhost_role> text.\n</codexhost_role>\n\n' +
+      '<codexhost_group room="Compaction Room" you="Coord">\n' +
+      '<messages>\n<msg seq="3" from="user" sender_type="user">ping</msg>\n</messages>\n</codexhost_group>';
+    expect(contracts.parseGroupContextMessage(wake)).toMatchObject({
+      roomTitle: "Compaction Room",
+      you: "Coord",
+      messages: [{ seq: 3, from: "user", senderType: "user", content: "ping" }],
+    });
+    expect(
+      contracts.parseGroupContextMessage(
+        '<codexhost_role slug="coord" name="Coord">\nhello\n</codexhost_role>\n\nplain user message',
+      ),
+    ).toBeNull();
+  });
 });

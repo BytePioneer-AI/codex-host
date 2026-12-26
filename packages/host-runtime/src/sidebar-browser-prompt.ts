@@ -151,6 +151,7 @@ export async function prepareExternalTurnInjection(input: {
   readonly threadId: HostThreadId;
   readonly threadTurnsLength: number;
   readonly hasDelegationParent: (threadId: HostThreadId) => Promise<boolean>;
+  readonly roleCompactionPrefix?: string | undefined;
   readonly environment?: NodeJS.ProcessEnv | undefined;
 }): Promise<InjectedTurnText> {
   const pending = input.stored?.pendingInjectedText ?? [];
@@ -173,12 +174,16 @@ export async function prepareExternalTurnInjection(input: {
     sidebarBrowser: includeSidebarBrowser,
     environment: input.environment,
   });
-  return withInjectedText(
-    input.stored,
-    input.text,
-    input.hideInput,
-    skillsPrompt ? [skillsPrompt] : [],
-  );
+  const extraPrefixes: string[] = [];
+  if (
+    input.roleCompactionPrefix &&
+    !input.hideInput &&
+    !pending.some((entry) => entry.trimStart().startsWith("<codexhost_role "))
+  ) {
+    extraPrefixes.push(input.roleCompactionPrefix);
+  }
+  if (skillsPrompt) extraPrefixes.push(skillsPrompt);
+  return withInjectedText(input.stored, input.text, input.hideInput, extraPrefixes);
 }
 
 const groupRoomLatestTriggerOrigin = new WeakMap<object, Map<string, HostRequestOrigin>>();

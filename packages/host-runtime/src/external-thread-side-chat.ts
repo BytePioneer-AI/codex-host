@@ -171,6 +171,25 @@ export function withRoleOnlyInjectedText(
   return { text, through: released };
 }
 
+/**
+ * Prepend an ephemeral compacted Role envelope ahead of an already-built `InjectedTurnText`
+ * without altering `through`, preserving replay stripping metadata and queued 1:1 injections.
+ */
+export function prependCompactedRoleInjectedText(
+  injected: InjectedTurnText,
+  envelope: string,
+): InjectedTurnText {
+  if (injected.text.trimStart().startsWith("<codexhost_role ")) return injected;
+  const lead = `${envelope}\n\n`;
+  const existingLength = injected.prefix?.offset === 0 ? injected.prefix.length : 0;
+  const combinedPrefix = `${lead}${injected.text.slice(0, existingLength)}`;
+  return {
+    text: `${lead}${injected.text}`,
+    through: injected.through,
+    prefix: { length: combinedPrefix.length, sha256: sha256(combinedPrefix), offset: 0 },
+  };
+}
+
 /** Once the Harness accepted the Turn, release the held text it carried. */
 export async function releaseInjectedText(input: {
   thread: ExternalThread;

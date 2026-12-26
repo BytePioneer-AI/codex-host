@@ -881,6 +881,191 @@ describe("MenuSubmenu", () => {
     expect(cardHidden()).toBe(false);
     expect(onClose).not.toHaveBeenCalled();
   });
+  it("repositions a desktop submenu card after a portal menu moves on resize", async () => {
+    const originalWidth = window.innerWidth;
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1200 });
+    try {
+      const anchorRect = {
+        left: 600,
+        top: 100,
+        right: 708,
+        bottom: 132,
+        width: 108,
+        height: 32,
+        x: 600,
+        y: 100,
+        toJSON: () => ({}),
+      };
+      await renderMenu(
+        createElement(
+          MenuSubmenu,
+          { label: "Open with" },
+          createElement(Row, { key: "a" }, "First"),
+          createElement(Row, { key: "b" }, "Second"),
+        ),
+        vi.fn(),
+        { portal: true, side: "right", getAnchorRect: () => anchorRect as unknown as DOMRect },
+      );
+      const list = Array.from(document.querySelectorAll<HTMLElement>('[role="menu"]')).find(
+        (element) => !element.hasAttribute("data-menu-submenu-card"),
+      )!;
+      Object.defineProperty(list, "offsetWidth", { configurable: true, value: 200 });
+      Object.defineProperty(list, "offsetHeight", { configurable: true, value: 300 });
+      const wrapper = document.querySelector<HTMLElement>("[data-menu-submenu-id]")!;
+      const card = document.querySelector<HTMLElement>("[data-menu-submenu-card]")!;
+      Object.defineProperty(card, "offsetWidth", { configurable: true, value: 200 });
+      Object.defineProperty(card, "offsetHeight", { configurable: true, value: 100 });
+      vi.spyOn(wrapper, "getBoundingClientRect").mockImplementation(() => {
+        const left = Number.parseFloat(list.style.left) + 12;
+        const top = Number.parseFloat(list.style.top) + 60;
+        return {
+          left,
+          top,
+          right: left + 136,
+          bottom: top + 34,
+          width: 136,
+          height: 34,
+          x: left,
+          y: top,
+          toJSON: () => ({}),
+        } as DOMRect;
+      });
+      const parent = wrapper.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')!;
+      await act(async () => {
+        parent.click();
+      });
+      expect(list.style.left).toBe("712px");
+      expect(card.style.left).toBe("870px");
+      expect(card.style.top).toBe("156px");
+
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: 800 });
+      await act(async () => {
+        window.dispatchEvent(new Event("resize"));
+        await flushFrame();
+        await flushFrame();
+      });
+      expect(list.style.left).toBe("588px");
+      expect(card.style.left).toBe("390px");
+      expect(card.style.top).toBe("156px");
+    } finally {
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: originalWidth });
+    }
+  });
+
+  it("keeps nested inline rows inside an outer card marked as submenu rows", async () => {
+    await renderMenu(
+      createElement(
+        "div",
+        null,
+        createElement(
+          MenuSubmenu,
+          { label: "Outer" },
+          createElement(Row, { key: "a" }, "First"),
+          createElement(
+            MenuSubmenu,
+            { key: "nested", inline: true },
+            createElement(Row, { key: "nested-row" }, "Nested"),
+          ),
+        ),
+        createElement(
+          MenuSubmenu,
+          { key: "top-inline", inline: true },
+          createElement(Row, { key: "top-a" }, "Top A"),
+        ),
+      ),
+    );
+    const parents = host.querySelectorAll<HTMLButtonElement>('button[aria-haspopup="menu"]');
+    await act(async () => {
+      parents[0]?.click();
+    });
+    const card = cardElement()!;
+    const nested = Array.from(
+      card.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]'),
+    ).find((button) => button.textContent === "Nested");
+    expect(nested).toBeDefined();
+    expect(nested?.hasAttribute("data-menu-submenu-item")).toBe(true);
+    const topA = Array.from(
+      host.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]'),
+    ).find((button) => button.textContent === "Top A");
+    expect(topA).toBeDefined();
+    expect(topA?.hasAttribute("data-menu-submenu-item")).toBe(false);
+  });
+
+  it("clears the inner card highlight when the group collapses to a single row", async () => {
+    let setOtherVisible: (visible: boolean) => void = () => {};
+    let mounts = 0;
+    function CountedRow() {
+      useState(() => {
+        mounts += 1;
+        return true;
+      });
+      return createElement(Row, null, "First");
+    }
+    function Host() {
+      const [otherVisible, setVisible] = useState(true);
+      setOtherVisible = setVisible;
+      return createElement(
+        MenuSubmenu,
+        { label: "Group" },
+        createElement(CountedRow, { key: "first" }),
+        otherVisible ? createElement(Row, { key: "other" }, "Other") : null,
+      );
+    }
+    await renderMenu(createElement(Host));
+    const parent = host.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')!;
+    await act(async () => {
+      parent.click();
+    });
+    const initialMounts = mounts;
+    const card = cardElement()!;
+    const inner = card.querySelector<HTMLElement>('[role="presentation"]')!;
+    const indicator = inner.querySelector<HTMLElement>(':scope > span[aria-hidden="true"]')!;
+    vi.spyOn(inner, "getBoundingClientRect").mockImplementation(
+      () =>
+        ({
+          left: 0,
+          top: 100,
+          right: 200,
+          bottom: 300,
+          width: 200,
+          height: 200,
+          x: 0,
+          y: 100,
+          toJSON: () => ({}),
+        }) as DOMRect,
+    );
+    const first = Array.from(
+      card.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]'),
+    ).find((button) => button.textContent === "First")!;
+    vi.spyOn(first, "getBoundingClientRect").mockImplementation(
+      () =>
+        ({
+          left: 0,
+          top: 110,
+          right: 200,
+          bottom: 144,
+          width: 200,
+          height: 34,
+          x: 0,
+          y: 110,
+          toJSON: () => ({}),
+        }) as DOMRect,
+    );
+    await act(async () => {
+      first.dispatchEvent(new MouseEvent("pointerover", { bubbles: true }));
+    });
+    expect(inner.hasAttribute("data-highlight-active")).toBe(true);
+    expect(indicator.style.opacity).toBe("1");
+
+    await act(async () => {
+      setOtherVisible(false);
+    });
+    expect(mounts).toBe(initialMounts);
+    expect(inner.isConnected).toBe(true);
+    expect(inner.hasAttribute("data-highlight-active")).toBe(false);
+    expect(indicator.style.opacity).toBe("0");
+    expect(inner.hasAttribute("data-highlight-disabled")).toBe(false);
+  });
 });
 
 describe("resolveSubmenuPlacement", () => {

@@ -26,6 +26,8 @@ export interface SlidingListHighlightProps extends ComponentPropsWithoutRef<"div
   itemSelector?: string | undefined;
   /** Pause and hide the sliding highlight (e.g. while dragging to reorder). */
   disabled?: boolean | undefined;
+  /** Hide and clear the active highlight without the disabled fallback styling. */
+  inactive?: boolean | undefined;
   /** Optional class on the gliding highlight pill itself. */
   indicatorClassName?: string | undefined;
   children: ReactNode;
@@ -44,6 +46,7 @@ export const SlidingListHighlight = forwardRef<HTMLDivElement, SlidingListHighli
     {
       itemSelector = "[data-slide-item]",
       disabled = false,
+      inactive = false,
       indicatorClassName,
       className,
       children,
@@ -122,8 +125,8 @@ export const SlidingListHighlight = forwardRef<HTMLDivElement, SlidingListHighli
     }, []);
 
     useEffect(() => {
-      if (disabled) hide();
-    }, [disabled, hide]);
+      if (disabled || inactive) hide();
+    }, [disabled, inactive, hide]);
 
     const resolveRow = (target: EventTarget | null): HTMLElement | null => {
       const container = containerRef.current;
@@ -134,7 +137,7 @@ export const SlidingListHighlight = forwardRef<HTMLDivElement, SlidingListHighli
     };
 
     const handlePointer = (event: ReactPointerEvent<HTMLDivElement>) => {
-      if (disabled || event.pointerType === "touch") return;
+      if (disabled || inactive || event.pointerType === "touch") return;
       const row = resolveRow(event.target);
       if (row) {
         moveTo(row);
@@ -159,7 +162,7 @@ export const SlidingListHighlight = forwardRef<HTMLDivElement, SlidingListHighli
     };
 
     const handleFocusCapture = (event: ReactFocusEvent<HTMLDivElement>) => {
-      if (!disabled) {
+      if (!disabled && !inactive) {
         const target = event.target instanceof HTMLElement ? event.target : null;
         const keyboardFocus = target?.matches(":focus-visible") ?? false;
         if (keyboardFocus) {

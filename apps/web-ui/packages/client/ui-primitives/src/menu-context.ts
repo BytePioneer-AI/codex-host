@@ -1,5 +1,5 @@
 import { createContext, useContext } from "react";
-import type { MutableRefObject } from "react";
+import type { CSSProperties, MutableRefObject } from "react";
 
 /** Shared submenu wiring handed from {@link Menu} to its component submenus. */
 export interface MenuContextValue {
@@ -11,6 +11,12 @@ export interface MenuContextValue {
   phoneView: boolean;
   /** Resolved side of the primary menu card. */
   side: "bottom" | "top" | "right";
+  /**
+   * Resolved viewport placement of a portaled primary card; the object
+   * identity changes only when its position actually moves, so submenu cards
+   * can re-measure after the primary card has been placed.
+   */
+  anchoredPlacement: { style: CSSProperties; side: "bottom" | "top" | "right" } | null;
   compact: boolean;
   dense: boolean;
   /** Set by the keyboard handler before opening a submenu; the card consumes it to focus its first row. */

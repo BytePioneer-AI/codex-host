@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, useState } from "react";
+import { useContext, useId, useLayoutEffect, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import clsx from "clsx";
 import { IconChevronRightOutlineRegular } from "./icons/index.tsx";
@@ -140,6 +140,8 @@ export function MenuSubmenu({
   const context = useMenuContext();
   const contextRef = useRef(context);
   contextRef.current = context;
+  const inheritedSubmenuItem = useContext(MenuSubmenuItemContext);
+  const anchoredPlacement = context?.anchoredPlacement ?? null;
   const generatedId = useId();
   const id = explicitId ?? `menu-submenu-${generatedId}`;
   const phoneView = context?.phoneView ?? false;
@@ -237,7 +239,7 @@ export function MenuSubmenu({
       window.removeEventListener("scroll", schedule, true);
       if (frame !== null) window.cancelAnimationFrame(frame);
     };
-  }, [showCard, phoneView]);
+  }, [showCard, phoneView, anchoredPlacement]);
 
   const { arm: armClose, cancel: cancelClose } = usePointerGrace(() => {
     const current = contextRef.current;
@@ -377,8 +379,9 @@ export function MenuSubmenu({
           itemSelector={inCard ? SUBMENU_ITEM_SLIDE_SELECTOR : SUBMENU_INLINE_ONLY_SELECTOR}
           indicatorClassName={css.slideIndicator}
           disabled={inCard ? phoneView || leaving : false}
+          inactive={!inCard}
         >
-          <MenuSubmenuItemContext.Provider value={inCard}>
+          <MenuSubmenuItemContext.Provider value={inCard || inheritedSubmenuItem}>
             <div ref={rowsRef} style={{ display: mode === "hidden" ? "none" : "contents" }}>
               {children}
             </div>

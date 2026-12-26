@@ -1067,6 +1067,7 @@ export function Menu({
     },
     phoneView,
     side: effectiveSide,
+    anchoredPlacement: fixedPlacement,
     compact,
     dense,
     focusRequestRef,

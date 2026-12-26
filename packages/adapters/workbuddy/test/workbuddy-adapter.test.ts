@@ -18,6 +18,7 @@ import {
   type CodeBuddyClientFactory,
 } from "@codexhost/adapter-codebuddy";
 import {
+  harnessAccountSnapshotSchema,
   harnessPermissionModeIdSchema,
   harnessThinkingOptionIdSchema,
   hostTurnIdSchema,
@@ -892,4 +893,135 @@ describe("WorkBuddy Adapter identity", () => {
       error: { code: "authenticationRequired", message: "WorkBuddy: Authentication required" },
     });
   });
+});
+
+describe("WorkBuddyAdapter account balance", () => {
+  it.each([
+    [
+      "global",
+      "WORKBUDDY_CONFIG_DIR",
+      "workbuddy-desktop-ai.info",
+      "WorkBuddy",
+      "https://www.workbuddy.ai",
+    ],
+    [
+      "cn",
+      "WORKBUDDYCN_CONFIG_DIR",
+      "workbuddy-desktop.info",
+      "WorkBuddy CN",
+      "https://www.workbuddy.cn",
+    ],
+  ] as const)(
+    "exposes DeepSeek-style credits balance and unlimited support for %s without opening model sessions",
+    async (distribution, configEnvVar, infoFileName, label, expectedOrigin) => {
+      const root = await mkdtemp(path.join(tmpdir(), "wb-adapter-balance-"));
+      try {
+        const authDir = path.join(root, "auth");
+        await mkdir(authDir, { recursive: true, mode: 0o700 });
+        await writeFile(
+          path.join(authDir, infoFileName),
+          JSON.stringify({
+            account: { uid: "adapter-test-uid" },
+            auth: { accessToken: "adapter-test-token-123456" },
+          }),
+          { mode: 0o600 },
+        );
+        const origins: string[] = [];
+        const fetchMock = vi.fn(async (input: unknown) => {
+          const url = String(input);
+          origins.push(url);
+          if (url.endsWith("/v2/billing/meter/get-enterprise-user-usage")) {
+            return new Response(JSON.stringify({ code: 0, data: { limitNum: -1 } }), {
+              status: 200,
+            });
+          }
+          if (url.endsWith("/billing/meter/get-user-resource-summary")) {
+            return new Response(
+              JSON.stringify({
+                code: 0,
+                data: {
+                  Packages: [
+                    { PackageCode: "TCACA_code_001_PqouKr6QWV", CycleRemainCapacity: 42.25 },
+                  ],
+                  SubscriptionPackageCode: "",
+                  IsPaidUser: false,
+                },
+              }),
+              { status: 200 },
+            );
+          }
+          return new Response(JSON.stringify({ code: 0, data: { Accounts: [], TotalCount: 0 } }), {
+            status: 200,
+          });
+        });
+
+        const adapter = new WorkBuddyAdapter({
+          distribution,
+          platform: process.platform,
+          environment: { HOME: root, [configEnvVar]: root },
+          clientFactory: fakeFactory(),
+          balanceDependencies: {
+            fetch: fetchMock as unknown as typeof fetch,
+            resolveElectronExecutable: () => process.execPath,
+          },
+        });
+        adapters.push(adapter);
+
+        // No eager I/O or fabricated values before first refresh.
+        expect(adapter.balance?.()).toBeNull();
+        expect(adapter.credits?.()).toBeNull();
+        expect(fetchMock).not.toHaveBeenCalled();
+
+        const balance = await adapter.refreshBalance?.();
+        expect(balance).toEqual({
+          amount: 42.25,
+          currency: "credits",
+          label,
+        });
+        expect(adapter.balance?.()).toEqual(balance);
+        expect(adapter.credits?.()).toBeNull();
+
+        const rows = await adapter.inspectAccounts?.();
+        expect(rows).toHaveLength(1);
+        expect(harnessAccountSnapshotSchema.safeParse(rows?.[0]).success).toBe(true);
+        expect(rows?.[0]).toEqual({ label, balance });
+        expect(await adapter.inspectAccount?.()).toEqual(rows?.[0]);
+        expect(origins.every((url) => url.startsWith(`${expectedOrigin}/`))).toBe(true);
+
+        const version = adapter.accountCacheVersion?.();
+        expect(version).toBeTruthy();
+        expect(version).not.toContain("adapter-test-token");
+        expect(version).not.toContain("adapter-test-uid");
+
+        // Enterprise unlimited path via inspectAccounts({ refresh: true }).
+        await writeFile(
+          path.join(authDir, infoFileName),
+          JSON.stringify({
+            account: { uid: "adapter-test-uid", enterpriseId: "adapter-test-ent" },
+            auth: { accessToken: "adapter-test-token-123456" },
+          }),
+          { mode: 0o600 },
+        );
+        const unlimitedRows = await adapter.inspectAccounts?.({ refresh: true });
+        expect(unlimitedRows).toEqual([
+          { label, credits: { periodType: "unknown", creditBalance: { unlimited: true } } },
+        ]);
+        expect(adapter.credits?.()).toEqual({
+          periodType: "unknown",
+          creditBalance: { unlimited: true },
+        });
+        expect(adapter.balance?.()).toBeNull();
+        expect(await adapter.refreshCredits?.()).toEqual(adapter.credits?.());
+
+        // close() disposes the balance service without touching model sessions.
+        await adapter.close();
+        const callsAtClose = fetchMock.mock.calls.length;
+        expect(await adapter.refreshBalance?.()).toBeNull();
+        expect(await adapter.inspectAccounts?.()).toEqual([]);
+        expect(fetchMock.mock.calls.length).toBe(callsAtClose);
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+  );
 });

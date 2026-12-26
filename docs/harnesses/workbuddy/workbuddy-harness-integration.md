@@ -149,7 +149,7 @@ WorkBuddy 插件复用经过验证的 CodeBuddy ACP Session 语义，但保持�
 | Cancel | 使用原生取消；取消后的连接恢复沿用 ACP Session 的进程重建与状态恢复约束，不能把仅收到取消回执当作新 Turn 已可用。 |
 | Model、Thinking、Permission Mode | 三个平台均保留 ACP 原生目录和自定义项。国际版仅有四档时按上文条件补入安装包候选，Windows 另合并产品配置明列的 CLI 模型。若 ACP 回显省略 `custom-local:` 前缀，切换时按所选 ID 区分同名自定义项和安装包模型。Thinking 和 Permission Mode 仍只使用 ACP 原生选项。 |
 | Question | 使用原生 interruption/question 流程映射到 Host Question；只调用公开会话支持的扩展。 |
-| Usage | 读取原生模型请求用量，上下文窗口沿用 ACP 当前会话预算，不替换为模型最大支持值。确认模型改变时旧上下文失效，累计用量保留；重复确认同一模型不清除其新用量。未实现账号总额度，也不把 credits 推断为美元。 |
+| Usage | 读取原生模型请求用量，上下文窗口沿用 ACP 当前会话预算，不替换为模型最大支持值。确认模型改变时旧上下文失效，累计用量保留；重复确认同一模型不清除其新用量。账号剩余 Credits 余额通过只读查询原生 `.info` 与 Billing 接口提供：个人版按原生 `getPersonalUsage` 拉取资源摘要、付费包与免费包三源（任一源请求失败或缺少 `data` 即整体失败；摘要缺少 `Packages` 时与原生一致按空包列表处理），余额取资源摘要 `Packages` 中正数 `CycleRemainCapacity` 之和，国内版纯免费账号跳过付费包查询（显式刷新仍核对），企业版查询 `/v2` 用量并支持 `limitNum: -1` 无限额度；余额以 `currency: "credits"` 表示原生积分数（不新增协议字段），不把 credits 推断为美元。不刷新 Token、不改写本地凭据，只向固定官方 origin 发送且不跟随重定向。 |
 | Native history | 从隔离的 WorkBuddy 原生历史读取当前父链，保留持久化用户消息 ID；缺失、歧义、损坏或不完整状态不会伪装成成功。 |
 | Native subagents | 投影原生 Agent 子任务状态，并从同一 WorkBuddy 数据根读取受约束的只读子 Thread；派生 Session 会固定并复制已保留 Agent 结果引用的子 Transcript 前缀。这不等于获得 Desktop 私有任务或连接器。 |
 | Autonomous Turn | 国内 CLI 2.176.0 静态包含无需外部 Prompt 的后台 drain 与自主 Turn 开始/结束通知；共用 Session 已声明 `autonomousTurns.observe`，按受限实时观测接入：同一连接的公告至 `session_end` 为一轮，不分配 `nativeTurnRef`，不从历史推断终态或分组，重开后的历史可能与实时分组不同。仅静态核对内置 CLI，未真实触发后台任务。详见[能力清单](../../../packages/adapters/workbuddy-cn/CAPABILITIES.md#b12-原生依据与接入核对)。 |

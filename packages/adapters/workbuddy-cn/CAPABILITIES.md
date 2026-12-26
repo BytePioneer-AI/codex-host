@@ -50,7 +50,7 @@
 | C5 | 自定义启动路径 | 条件必做 | P1 | 支持 | manifest.json、packages/adapters/workbuddy/src/command.ts、packages/adapters/workbuddy/src/plugin.ts | packages/adapters/workbuddy/test/distributions.test.ts、test/plugin.test.ts | `launchCommand` 与 `CODEXHOST_WORKBUDDYCN_COMMAND`；显式路径校验发行 |
 | C6 | 会话导入 | 可选 | P2 | 支持 | packages/adapters/codebuddy/src/session-import.ts、packages/adapters/workbuddy/src/distribution.ts | packages/adapters/workbuddy-cn/test/data-consumers.test.ts、packages/adapters/codebuddy/test/session-import.test.ts | 列表与解析通过 profile 的同一根身份校验；真实插件工厂回归，未在线验收 |
 | C7 | 全局用量统计 | 可选 | P2 | 支持 | packages/adapters/codebuddy/src/usage-statistics.ts、packages/adapters/workbuddy/src/distribution.ts | packages/adapters/workbuddy-cn/test/data-consumers.test.ts、packages/adapters/codebuddy/test/usage-statistics.test.ts | 枚举与直接读取均验证根，持久化 source ID 须位于所选根的 projects 内 |
-| C8 | 账号额度 | 可选 | P2 | 待验证 | — | — | 未实现账号额度；原生是否提供额度接口未核实 |
+| C8 | 账号额度 | 可选 | P2 | 支持 | packages/adapters/workbuddy/src/account-balance.ts、packages/adapters/workbuddy/src/account-balance-http.ts、packages/adapters/workbuddy/src/account-balance-script.ts、packages/adapters/workbuddy/src/workbuddy-adapter.ts | packages/adapters/workbuddy/test/account-balance.test.ts、packages/adapters/workbuddy/test/workbuddy-adapter.test.ts | 只读查询剩余 Credits 余额：个人版汇总资源包剩余积分，国内版纯免费账号跳过付费包查询（显式刷新仍核对），企业版查 `/v2` 用量并支持 `limitNum: -1` 无限额度；不刷新 OAuth Token、不改写本地凭据 |
 | D1 | Workspace / 构建 | 预装时必做 | P1 | 支持 | package.json、tsconfig.json、根 tsconfig.json、package-lock.json | `npm run build:typescript` | 新 workspace 包与 TS reference |
 | D2 | 预装清单 | 预装时必做 | P1 | 支持 | scripts/release/harness-plugins.json | packages/host-runtime/test/installed-harness-plugins.test.ts | 预装清单包含 `workbuddy-cn` |
 | D3 | 加载测试 | 预装时必做 | P1 | 支持 | src/plugin.ts | packages/host-runtime/test/installed-harness-plugins.test.ts | 真实 Loader 与可搬移 bundle |
@@ -63,7 +63,7 @@
 - B12：共用 CodeBuddy Session 已接入自主 Turn 并声明 `autonomousTurns.observe`；国内版插件经 `workbuddy-cn` → `@codexhost/adapter-workbuddy/plugin` → `WorkBuddyAdapter` → `CodeBuddyAdapter` 使用同一路径。支持仅限同一连接上的实时观测：不分配 `nativeTurnRef`，不从历史推断身份、成败或分组，重开后可能与实时分组不同；国内版真实后台运行仍未验收。
 - B15：执行策略、权限模式与 Thread 环境已有测试；真实跨 Harness 委派链路未验收。
 - B16：只注入系统提示与 Runtime 环境变量并验证参数；原生 Agent 工具入口能运行子任务，但不能据此认定它能发现并调用 codexhost CLI。国内版真实向下委派仍待后续 P2 验收，不能作为完整委派交付。
-- C8：未实现账号额度查询；原生是否提供额度接口尚未核实，Desktop 不显示该入口。
+- C8：已接入只读账号额度查询（个人版资源摘要/付费包/免费包汇总、企业版 `/v2` 用量与 `limitNum: -1` 无限额度），通过原生 Electron 子进程只读 `.info` 并复用共用 `WorkBuddyAdapter`，不刷新 Token、不改写本地凭据；2026-12-26 以真实账号只读核对国际版与国内版余额查询成功。
 
 ### 国内版 CLI 2.176.0 原生静态依据
 

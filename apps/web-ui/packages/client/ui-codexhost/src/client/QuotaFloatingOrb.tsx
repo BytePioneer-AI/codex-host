@@ -250,11 +250,13 @@ async function fetchAccountQuotas(
   if (harnessOk) {
     for (const inspection of sourcesSettled.value) {
       const reported = inspection.accounts ?? (inspection.account ? [inspection.account] : []);
-      if (reported.length === 1 && reported[0]?.credits) {
+      const account = reported.length === 1 ? reported[0] : undefined;
+      if (account?.credits || account?.balance) {
         publishOrbLiveQuota({
           harnessId: inspection.harnessId,
           harnessName: inspection.harnessName,
-          accountCredits: reported[0].credits,
+          ...(account.credits ? { accountCredits: account.credits } : {}),
+          ...(account.balance ? { accountBalance: account.balance } : {}),
         });
       }
     }

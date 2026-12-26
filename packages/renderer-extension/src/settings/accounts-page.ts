@@ -60,6 +60,10 @@ import {
   type RendererCredentialImportClient,
 } from "./credential-imports.js";
 import { accountDisplayText } from "./account-privacy.js";
+import {
+  isAccountsPageEligibleHarness,
+  isAccountsPageEligibleRow,
+} from "./accounts-eligibility.js";
 import { createHarnessAccounts, type RendererHarnessAccountClient } from "./harness-accounts.js";
 import {
   formatHarnessAuthError,
@@ -107,19 +111,6 @@ function isExcludedAvailability(
   availability: RendererConnectionAgentSnapshot["availability"],
 ): boolean {
   return availability === "notInstalled" || (availability as string) === "disabled";
-}
-
-function isAccountsPageEligibleHarness(
-  status: HarnessAuthStatus | undefined,
-  hasAccountSource: boolean,
-): boolean {
-  if (status?.mode === "external-app") return false;
-  return (
-    hasAccountSource ||
-    !!status?.methods.some(
-      ({ primitive }) => primitive !== "secret-form" && primitive !== "external-app-handoff",
-    )
-  );
 }
 
 function createResetCreditIdempotencyKey(): string {
@@ -917,7 +908,7 @@ export function createAccountsSettingsPage(
           if (snap && isExcludedAvailability(snap.availability)) continue;
           const hasSource =
             harnessAccounts.sourceHarnessIds.has(harnessId) || telemetryRows.length > 0;
-          if (!isAccountsPageEligibleHarness(authStatus, hasSource)) continue;
+          if (!isAccountsPageEligibleRow(authStatus, hasSource, telemetryRows)) continue;
           const plugin = pluginFor(harnessId) ?? snap?.plugin;
           const orderedAuthAccounts = authStatus
             ? [...authStatus.accounts].sort((a, b) => {

@@ -41,6 +41,7 @@ import {
   computeMaxVisibleOrbs,
   computeQuotaPopoverLayout,
   detectOrbSnapEdge,
+  formatCompactBalance,
   formatCompactPercent,
   formatOrbPairLabels,
   harnessAccountKey,
@@ -105,6 +106,22 @@ describe("ops-strip-model", () => {
     expect(quotaTone(95)).toBe("critical");
     expect(formatCompactPercent(0.4)).toBe("<1%");
     expect(formatCompactPercent(32.4)).toBe("32%");
+  });
+
+  it("formats credits-denominated account balances without dropping fractional credits", () => {
+    expect(formatCompactBalance({ amount: 355.14, currency: "credits" }, "zh-CN")).toBe(
+      "355.14 积分",
+    );
+    expect(formatCompactBalance({ amount: 355.14, currency: "credits" }, "en-US")).toBe(
+      "355.14 credits",
+    );
+    expect(formatCompactBalance({ amount: 166.9, currency: "credits" }, "zh-CN")).toBe(
+      "166.9 积分",
+    );
+    expect(formatCompactBalance({ amount: 0, currency: "credits" }, "zh-CN")).toBe("0 积分");
+    // Fiat balances keep their compact currency formatting (0 decimals >= 100).
+    expect(formatCompactBalance({ amount: 355.14, currency: "USD" }, "en-US")).toBe("$355");
+    expect(formatCompactBalance({ amount: 12.34, currency: "USD" }, "en-US")).toBe("$12.34");
   });
 
   it("summarizes Codex and Harness accounts, picks tightest window, and sorts tightest first", () => {
@@ -1692,5 +1709,47 @@ describe("Codex Free monthly quota and creditBalance summarization", () => {
     );
     expect(merged).toHaveLength(1);
     expect(merged[0]?.creditBalance).toEqual({ unlimited: true });
+
+    const balance = { amount: 355.14, currency: "credits", label: "WorkBuddy" };
+    // A finite balance replaces a previously unlimited credits snapshot on the same Harness.
+    const replacedByBalance = mergeLiveQuotaCredits(
+      merged,
+      { harnessId: "codex", harnessName: "Codex", accountBalance: balance },
+      "zh-CN",
+      labels,
+    );
+    expect(replacedByBalance[0]?.creditBalance).toBeUndefined();
+    expect(replacedByBalance[0]?.balance).toEqual(balance);
+    expect(replacedByBalance[0]?.tightest).toBeUndefined();
+    expect(replacedByBalance[0]?.windows).toEqual([]);
+
+    // New credits replace the finite balance again.
+    const replacedByCredits = mergeLiveQuotaCredits(
+      replacedByBalance,
+      {
+        harnessId: "codex",
+        harnessName: "Codex",
+        accountCredits: { periodType: "unknown", creditBalance: { unlimited: true } },
+      },
+      "zh-CN",
+      labels,
+    );
+    expect(replacedByCredits[0]?.balance).toBeUndefined();
+    expect(replacedByCredits[0]?.creditBalance).toEqual({ unlimited: true });
+
+    // A single snapshot carrying both keeps both values.
+    const both = mergeLiveQuotaCredits(
+      [],
+      {
+        harnessId: "workbuddy",
+        harnessName: "WorkBuddy",
+        accountCredits: { periodType: "unknown", creditBalance: { unlimited: true } },
+        accountBalance: balance,
+      },
+      "zh-CN",
+      labels,
+    );
+    expect(both[0]?.creditBalance).toEqual({ unlimited: true });
+    expect(both[0]?.balance).toEqual(balance);
   });
 });

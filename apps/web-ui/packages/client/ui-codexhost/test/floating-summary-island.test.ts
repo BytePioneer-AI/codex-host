@@ -172,13 +172,15 @@ describe("selectActiveSubsessionsForIsland", () => {
       "s-run-2",
       "s-run-3",
     ]);
+    // The folded item stays addressable so the island can expand `+N` on demand.
+    expect(selection.overflow.map((item) => item.threadId)).toEqual(["s-run-1"]);
   });
 
   it("returns empty selection when all subsessions are idle", () => {
     const selection = selectActiveSubsessionsForIsland([
       { threadId: "s-1" as SessionId, title: "Done", status: "completed", updatedAt: 100 },
     ]);
-    expect(selection).toEqual({ visible: [], overflowCount: 0, totalActive: 0 });
+    expect(selection).toEqual({ visible: [], overflow: [], overflowCount: 0, totalActive: 0 });
   });
 });
 

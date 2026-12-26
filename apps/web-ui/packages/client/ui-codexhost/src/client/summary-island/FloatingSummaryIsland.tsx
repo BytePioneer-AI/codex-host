@@ -12,7 +12,12 @@ import {
   SlidersHorizontalIcon,
 } from "@hugeicons/core-free-icons";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
-import { IconSparkleRegular, StateDot, UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  IconChevronRightOutlineRegular,
+  IconSparkleRegular,
+  StateDot,
+  UiIcon,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 import { GitBranchIcon } from "../git/GitIcon.tsx";
 import { SideChatBranchIcon } from "../related-threads/SideChatIcon.tsx";
 import { SubagentAvatar } from "../related-threads/SubagentAvatar.tsx";
@@ -224,6 +229,46 @@ function SubagentsSection({
   );
 }
 
+function SubsessionRow({
+  item,
+  labels,
+  compact,
+  interactive,
+  onOpenSubsession,
+}: {
+  readonly item: SummaryIslandSubsessionsSectionData["visible"][number];
+  readonly labels: FloatingSummaryIslandLabels;
+  readonly compact: boolean;
+  readonly interactive: boolean;
+  readonly onOpenSubsession?: ((threadId: SessionId) => void) | undefined;
+}): ReactNode {
+  const statusLabel =
+    item.status === "needsYou" ? labels.subsessionNeedsYou : labels.subsessionRunning;
+  return (
+    <button
+      type="button"
+      className={css.itemBtn}
+      disabled={onOpenSubsession === undefined}
+      tabIndex={interactive ? undefined : -1}
+      data-summary-island-action="subsession"
+      data-summary-island-subsession-id={item.threadId}
+      onClick={() => onOpenSubsession?.(item.threadId)}
+    >
+      <SubsessionIdentityIcon
+        threadId={item.threadId}
+        identity={item}
+        compact={compact}
+        fallback={<SubsessionOutlineIcon />}
+        fallbackClassName={clsx(css.itemIcon, css.itemIconCrisp)}
+      />
+      <span className={clsx(css.itemLabel, css.itemLabelPrimary)} title={item.title}>
+        {item.title}
+      </span>
+      <span className={css.itemTrailing}>{statusLabel}</span>
+    </button>
+  );
+}
+
 const MAX_VISIBLE_UI_CARDS = 4;
 
 function uiCardKindIcon(cardKind: SummaryIslandUiCardItem["cardKind"]) {
@@ -358,45 +403,50 @@ function SubsessionsSection({
   readonly interactive: boolean;
   readonly compact: boolean;
 }): ReactNode {
+  const [expanded, setExpanded] = useState(false);
+  const hidden = section.overflow;
   return (
     <section className={css.section} data-summary-island-section="subsessions">
       <div className={css.sectionHeader}>
         <span className={css.sectionTitle}>{labels.subsessionsTitle}</span>
       </div>
       <div className={css.itemList}>
-        {section.visible.map((item) => {
-          const statusLabel =
-            item.status === "needsYou" ? labels.subsessionNeedsYou : labels.subsessionRunning;
-          return (
-            <button
-              key={item.threadId}
-              type="button"
-              className={css.itemBtn}
-              disabled={onOpenSubsession === undefined}
-              tabIndex={interactive ? undefined : -1}
-              data-summary-island-action="subsession"
-              data-summary-island-subsession-id={item.threadId}
-              onClick={() => onOpenSubsession?.(item.threadId)}
-            >
-              <SubsessionIdentityIcon
-                threadId={item.threadId}
-                identity={item}
-                compact={compact}
-                fallback={<SubsessionOutlineIcon />}
-                fallbackClassName={clsx(css.itemIcon, css.itemIconCrisp)}
-              />
-              <span className={clsx(css.itemLabel, css.itemLabelPrimary)} title={item.title}>
-                {item.title}
-              </span>
-              <span className={css.itemTrailing}>{statusLabel}</span>
-            </button>
-          );
-        })}
-        {section.overflowCount > 0 && (
-          <div className={css.overflowRow} data-summary-island-subsessions-overflow="">
-            +{section.overflowCount}
-          </div>
+        {section.visible.map((item) => (
+          <SubsessionRow
+            key={item.threadId}
+            item={item}
+            labels={labels}
+            compact={compact}
+            interactive={interactive}
+            onOpenSubsession={onOpenSubsession}
+          />
+        ))}
+        {hidden.length > 0 && (
+          <button
+            type="button"
+            className={css.overflowToggle}
+            tabIndex={interactive ? undefined : -1}
+            aria-expanded={expanded}
+            aria-label={`${labels.subsessionsTitle} +${hidden.length}`}
+            data-summary-island-subsessions-overflow=""
+            onClick={() => setExpanded((value) => !value)}
+          >
+            <IconChevronRightOutlineRegular size={12} className={css.overflowChevron} />
+            <span>+{hidden.length}</span>
+          </button>
         )}
+        {expanded
+          ? hidden.map((item) => (
+              <SubsessionRow
+                key={item.threadId}
+                item={item}
+                labels={labels}
+                compact={compact}
+                interactive={interactive}
+                onOpenSubsession={onOpenSubsession}
+              />
+            ))
+          : null}
       </div>
     </section>
   );

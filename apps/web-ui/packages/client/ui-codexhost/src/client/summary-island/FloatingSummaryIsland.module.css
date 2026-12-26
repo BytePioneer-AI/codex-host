@@ -397,7 +397,8 @@
 
   .itemBtn.subagentBtn,
   .itemBtn.uiCardItemBtn,
-  .uiCardsExpandBtn {
+  .uiCardsExpandBtn,
+  .overflowToggle {
     min-height: 44px;
   }
 }
@@ -433,13 +434,41 @@
   color: var(--dsw-alias-label-tertiary);
 }
 
-.overflowRow {
+.overflowToggle {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
   padding: 2px 0 2px 26px;
   font-size: 12px;
   line-height: 16px;
   font-weight: 400;
   color: var(--dsw-alias-label-tertiary);
   font-variant-numeric: tabular-nums;
+}
+
+.overflowToggle:hover {
+  color: var(--dsw-alias-label-primary);
+}
+
+.overflowToggle:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 1.5px var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  border-radius: var(--dsw-radius-sm);
+}
+
+.overflowChevron {
+  flex: none;
+  transition: transform var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.overflowToggle[aria-expanded="true"] .overflowChevron {
+  transform: rotate(90deg);
 }
 
 /* Compact gutter refinement (e.g. 1440px laptop with left sidebar open):
@@ -511,7 +540,7 @@
   padding: 4px 0;
 }
 
-.overflowRow {
+.islandCompact .overflowToggle {
   padding: 1px 0 1px 22px;
   font-size: 11px;
   line-height: 15px;
@@ -525,6 +554,7 @@
   .itemBtn,
   .itemBtn::before,
   .itemIcon,
+  .overflowChevron,
   .uiCardsExpandBtn,
   .uiCardsExpandBtn::before {
     transition: none;

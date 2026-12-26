@@ -244,11 +244,14 @@ import {
 } from "./shell-badge.ts";
 import {
   createAndroidNotificationBridge,
+  deliverShellNotificationMessage,
   getAndroidNotificationPort,
   getMobileNotificationsBridge,
   getShellNotificationBridge,
   isNativeShell,
   listenServiceWorkerSessionOpen,
+  resolveShellHandoffViewingTarget,
+  watchShellNotificationHandoff,
   type AndroidNotificationReceipt,
   type ShellNotificationClickPayload,
 } from "./shell-notifications.ts";
@@ -2500,43 +2503,40 @@ export function apply(ctx: ClientContext): void {
         };
       }, "ui-codexhost: application badge window focus");
     });
-    ctx.effect(
-      () =>
-        ctx.remote.$on("codexhost/notification", (message) => {
-          void (async () => {
-            const state = await shellNotifications.getState().catch(() => undefined);
-            if (state === undefined || !state.enabled) return;
-            const viewingTarget = isViewingNotificationTarget({
+    ctx.effect(() => {
+      const offDelivery = ctx.remote.$on("codexhost/notification", (message) => {
+        void deliverShellNotificationMessage({
+          bridge: shellNotifications,
+          message,
+          recordBadgeNotification: recordShellBadgeNotification,
+          isViewingTarget: () =>
+            isViewingNotificationTarget({
               visibilityState: document.visibilityState,
               hasFocus: document.hasFocus(),
               ...(message.sessionId === undefined ? {} : { sessionId: message.sessionId }),
               ...(message.roomId === undefined ? {} : { roomId: message.roomId }),
-              // The badge tracker relies on the same predicate: a covered main view is not seen.
               isSessionInMainView: (sessionId) => isViewingMainSession(mainViewSource, sessionId),
               isRoomInMainView: (roomId) => activeGroupStore?.isViewingRoom(roomId) === true,
-            });
-            if (viewingTarget) return;
-            // Dock badge counting does not require banner permission; record before gating banners.
-            recordShellBadgeNotification(message.sessionId);
-            if (state.permission !== "granted") return;
-            await shellNotifications
-              .send({
-                kind: message.kind,
-                title: message.title,
-                body: message.body,
-                ...(message.tag === undefined ? {} : { tag: message.tag }),
-                ...(message.sessionId === undefined ? {} : { sessionId: message.sessionId }),
-                ...(message.roomId === undefined ? {} : { roomId: message.roomId }),
-              })
-              .catch(() => undefined);
-          })();
-        }),
-      "ui-codexhost: shell notifications delivery",
-    );
-    ctx.effect(
-      () => shellNotifications.onClick(openNotification),
-      "ui-codexhost: shell notification clicks",
-    );
+            }),
+        });
+      });
+      const offHandoff = watchShellNotificationHandoff(
+        shellNotifications,
+        (ctx.get("connection") as ConnectionHandle).state,
+        () =>
+          resolveShellHandoffViewingTarget({
+            isMainViewCovered: mainViewSource.isMainViewCovered,
+            sessionsById: () => ctx.sessions.list.getSnapshot().byId,
+            groupStore: activeGroupStore,
+          }),
+      );
+      const offClick = shellNotifications.onClick(openNotification);
+      return () => {
+        offDelivery();
+        offHandoff();
+        offClick();
+      };
+    }, "ui-codexhost: shell notifications delivery and handoff");
   }
   ctx.effect(
     () => watchAuthentication((ctx.get("connection") as ConnectionHandle).state),

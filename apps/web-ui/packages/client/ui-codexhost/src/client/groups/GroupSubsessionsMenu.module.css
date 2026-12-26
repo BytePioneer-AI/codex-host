@@ -59,7 +59,8 @@
 
 .triggerDotRunning {
   background: var(--dsw-alias-state-business-primary);
-  animation: subsession-dot-pulse 1.5s ease-in-out infinite;
+  animation: subsession-dot-pulse 1.5s steps(6, end) infinite;
+  animation-play-state: var(--dsh-anim-play-state, running);
 }
 
 .triggerDotWarning {
@@ -284,7 +285,8 @@
 
 .dotRunning {
   background: var(--dsw-alias-state-business-primary);
-  animation: subsession-dot-pulse 1.5s ease-in-out infinite;
+  animation: subsession-dot-pulse 1.5s steps(6, end) infinite;
+  animation-play-state: var(--dsh-anim-play-state, running);
 }
 
 .dotCompleted {

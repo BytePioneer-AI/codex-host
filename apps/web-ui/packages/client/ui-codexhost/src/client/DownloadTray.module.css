@@ -14,8 +14,14 @@
   border: 0.5px solid var(--dsw-alias-border-l1);
   border-radius: var(--dsw-radius-lg, 14px);
   background: var(--dsw-specific-menu, rgba(255, 255, 255, 0.92));
-  -webkit-backdrop-filter: var(--dsw-menu-backdrop-filter, blur(18px) saturate(160%));
-  backdrop-filter: var(--dsw-menu-backdrop-filter, blur(18px) saturate(160%));
+  -webkit-backdrop-filter: var(
+    --dsh-backdrop-override,
+    var(--dsw-menu-backdrop-filter, blur(18px) saturate(160%))
+  );
+  backdrop-filter: var(
+    --dsh-backdrop-override,
+    var(--dsw-menu-backdrop-filter, blur(18px) saturate(160%))
+  );
   box-shadow: var(--dsw-elevation-prominent, var(--dsw-shadow-lv3));
   color: var(--dsw-alias-label-primary);
   animation: download-tray-enter 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
@@ -30,8 +36,14 @@
   border: 0.5px solid var(--dsw-alias-border-l1);
   border-radius: 999px;
   background: var(--dsw-specific-menu, rgba(255, 255, 255, 0.92));
-  -webkit-backdrop-filter: var(--dsw-menu-backdrop-filter, blur(18px) saturate(160%));
-  backdrop-filter: var(--dsw-menu-backdrop-filter, blur(18px) saturate(160%));
+  -webkit-backdrop-filter: var(
+    --dsh-backdrop-override,
+    var(--dsw-menu-backdrop-filter, blur(18px) saturate(160%))
+  );
+  backdrop-filter: var(
+    --dsh-backdrop-override,
+    var(--dsw-menu-backdrop-filter, blur(18px) saturate(160%))
+  );
   box-shadow: var(--dsw-elevation-prominent, var(--dsw-shadow-lv3));
   color: var(--dsw-alias-label-primary);
   font: inherit;
@@ -105,7 +117,8 @@
 
 .statusDotActive {
   background: var(--dsw-static-deepseek-400, #4d6bfe);
-  animation: download-dot-pulse 1.4s ease-in-out infinite;
+  animation: download-dot-pulse 1.4s steps(6, end) infinite;
+  animation-play-state: var(--dsh-anim-play-state, running);
 }
 
 .statusDotDone {
@@ -247,8 +260,10 @@
   position: absolute;
   top: 0;
   bottom: 0;
+  left: 0;
   width: 36%;
-  animation: download-progress-indeterminate 1.2s ease-in-out infinite;
+  animation: download-progress-indeterminate 1.2s steps(12, end) infinite;
+  animation-play-state: var(--dsh-anim-play-state, running);
 }
 
 .iosActionRow {
@@ -356,10 +371,10 @@
 
 @keyframes download-progress-indeterminate {
   0% {
-    left: -38%;
+    transform: translateX(-106%);
   }
   100% {
-    left: 100%;
+    transform: translateX(278%);
   }
 }
 

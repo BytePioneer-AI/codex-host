@@ -20,6 +20,7 @@ import {
   findMessageElement,
   findRangesInElement,
   hasBlockingOverlayAboveConversation,
+  scrollRangeIntoViewWithMargin,
   shouldHandleChatFindKeyEvent,
 } from "../src/client/chat/find/find-dom.ts";
 
@@ -340,5 +341,45 @@ describe("find-dom visible text walker, auto-expand, and highlight guards", () =
       findMessageElement(container, { messageId: "a-40" })?.getAttribute("data-test-body"),
     ).toBe("1");
     expect(findMessageElement(container, { seq: 40 })?.getAttribute("data-test-body")).toBe("1");
+  });
+
+  it("scrolls column-reverse process scrollers within [-floor, 0] instead of clamping to 0", () => {
+    const scroller = document.createElement("div");
+    scroller.setAttribute("data-process-scroll-reversed", "");
+    scroller.style.overflowY = "auto";
+    const target = document.createElement("div");
+    scroller.appendChild(target);
+    document.body.appendChild(scroller);
+
+    // Content height = 1000, viewport height = 400 -> floor = 600, valid scrollTop range = [-600, 0].
+    Object.defineProperty(scroller, "clientHeight", { value: 400, configurable: true });
+    Object.defineProperty(scroller, "scrollHeight", { value: 1000, configurable: true });
+    scroller.scrollTop = 0;
+    scroller.getBoundingClientRect = () =>
+      ({ top: 0, bottom: 400, left: 0, right: 400, width: 400, height: 400 }) as DOMRect;
+    // Older match sits 250px above viewport top.
+    target.getBoundingClientRect = () =>
+      ({ top: -250, bottom: -230, left: 0, right: 400, width: 400, height: 20 }) as DOMRect;
+
+    const scrollTo = vi.fn();
+    scroller.scrollTo = scrollTo;
+
+    scrollRangeIntoViewWithMargin(target, 76);
+
+    // desiredOffset = max(76, 400 * 0.35) = 140 -> delta = -250 - 140 = -390.
+    // Must stay at negative scrollTop (-390), NEVER clamped to 0.
+    expect(scrollTo).toHaveBeenCalledTimes(1);
+    const call = scrollTo.mock.calls[0]?.[0] as ScrollToOptions;
+    expect(call.top).toBe(-390);
+    expect(call.top).toBeLessThan(0);
+
+    // Match far beyond top edge clamps to -floor (-600), not below it or to 0.
+    scrollTo.mockClear();
+    target.getBoundingClientRect = () =>
+      ({ top: -900, bottom: -880, left: 0, right: 400, width: 400, height: 20 }) as DOMRect;
+    scrollRangeIntoViewWithMargin(target, 76);
+    expect((scrollTo.mock.calls[0]?.[0] as ScrollToOptions).top).toBe(-600);
+
+    scroller.remove();
   });
 });

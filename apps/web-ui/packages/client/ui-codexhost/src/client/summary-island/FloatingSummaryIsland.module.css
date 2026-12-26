@@ -445,41 +445,22 @@
   inset: 0;
   color: var(--dsw-alias-label-primary);
   pointer-events: none;
-  mask-image: linear-gradient(
-    90deg,
-    transparent 0%,
-    #000 24%,
-    #000 32%,
-    transparent 56%,
-    transparent 100%
-  );
-  mask-size: 260% 100%;
-  mask-position: 125% 0;
-  -webkit-mask-image: linear-gradient(
-    90deg,
-    transparent 0%,
-    #000 24%,
-    #000 32%,
-    transparent 56%,
-    transparent 100%
-  );
-  -webkit-mask-size: 260% 100%;
-  -webkit-mask-position: 125% 0;
-  animation: summary-subagent-shimmer 3000ms steps(48, end) infinite;
+  user-select: none;
+  opacity: 0;
+  animation: summary-subagent-shimmer 3000ms steps(12, end) infinite;
+  animation-play-state: var(--dsh-anim-play-state, running);
 }
 
 @keyframes summary-subagent-shimmer {
   0% {
-    mask-position: 125% 0;
-    -webkit-mask-position: 125% 0;
+    opacity: 0;
   }
-  33.33% {
-    mask-position: -50% 0;
-    -webkit-mask-position: -50% 0;
+  16.67% {
+    opacity: 1;
   }
+  33.33%,
   100% {
-    mask-position: -50% 0;
-    -webkit-mask-position: -50% 0;
+    opacity: 0;
   }
 }
 
@@ -561,87 +542,6 @@
   padding: 4px 0;
 }
 
-.subagentAvatars {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  flex: none;
-}
-
-.subagentSummary {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 5px;
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 13.5px;
-  line-height: 20px;
-  font-weight: 430;
-  font-variant-numeric: tabular-nums;
-  color: var(--dsw-alias-label-secondary);
-}
-
-.itemBtn:hover:not(:disabled) .subagentSummary {
-  color: var(--dsw-alias-label-primary);
-}
-
-.subagentDot {
-  color: var(--dsw-alias-label-tertiary);
-}
-
-.subagentWorkingShimmer {
-  position: relative;
-  display: inline-block;
-  color: var(--dsw-alias-label-secondary);
-}
-
-.subagentWorkingShimmer::after {
-  content: attr(data-text);
-  position: absolute;
-  inset: 0;
-  color: var(--dsw-alias-label-primary);
-  pointer-events: none;
-  mask-image: linear-gradient(
-    90deg,
-    transparent 0%,
-    #000 24%,
-    #000 32%,
-    transparent 56%,
-    transparent 100%
-  );
-  mask-size: 260% 100%;
-  mask-position: 125% 0;
-  -webkit-mask-image: linear-gradient(
-    90deg,
-    transparent 0%,
-    #000 24%,
-    #000 32%,
-    transparent 56%,
-    transparent 100%
-  );
-  -webkit-mask-size: 260% 100%;
-  -webkit-mask-position: 125% 0;
-  animation: summary-subagent-shimmer 3000ms steps(48, end) infinite;
-}
-
-@keyframes summary-subagent-shimmer {
-  0% {
-    mask-position: 125% 0;
-    -webkit-mask-position: 125% 0;
-  }
-  33.33% {
-    mask-position: -50% 0;
-    -webkit-mask-position: -50% 0;
-  }
-  100% {
-    mask-position: -50% 0;
-    -webkit-mask-position: -50% 0;
-  }
-}
-
 .overflowRow {
   padding: 1px 0 1px 22px;
   font-size: 11px;
@@ -669,5 +569,12 @@
 
   .island {
     transform: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .subagentWorkingShimmer::after {
+    animation: none;
+    display: none;
   }
 }

@@ -35,11 +35,14 @@
 /* Ongoing is the sole non-dot state: a quiet full ring sits behind a fixed-length
  * arc while the complete glyph rotates continuously on the compositor thread. */
 .spinner {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   flex: none;
   color: var(--dsw-alias-label-tertiary);
   transform-origin: center;
-  will-change: transform;
-  animation: dsh-state-dot-spin 1.15s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+  animation: dsh-state-dot-spin 1.15s steps(8, end) infinite;
+  animation-play-state: var(--dsh-anim-play-state, running);
 }
 
 .spinner[data-inherit-color] {
@@ -99,7 +102,6 @@
 @media (prefers-reduced-motion: reduce) {
   .spinner {
     animation: none;
-    will-change: auto;
   }
 
   .dot::after,

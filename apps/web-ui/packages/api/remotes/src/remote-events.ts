@@ -55,6 +55,7 @@ declare module "@deepseek-ai/cordis" {
       kind: "turn" | "approval" | "question" | "error" | "test";
       title: string;
       body: string;
+      eventId?: string;
       tag?: string;
       sessionId?: string;
       roomId?: string;

@@ -218,10 +218,17 @@ import {
 } from "./group-native-turns.js";
 import { groupFinalText, readExternalGroupFinalResult } from "./group-turn-text.js";
 import {
+  RoleCompactionTracker,
+  attachOfficialRoleSnapshots,
+  prepareOfficialRoleTurnStart,
+  resolveCompactedExternalRole,
+  resumeUnmaterializedOfficialRoleThread,
   roleInstructions,
   roleSnapshot,
   roleThreadParams,
   roleThreadStartup,
+  saveOfficialGroupRole,
+  startOfficialRoleThreadResult,
   threadRoleFields,
 } from "./role-threads.js";
 import { managedDelegationSkillReference } from "./delegation-skill.js";
@@ -358,6 +365,7 @@ import {
   holdInjectedItems,
   hasKnownSideChatBoundary,
   ownTurns,
+  prependCompactedRoleInjectedText,
   releaseInjectedText,
   isDeferredPendingRecord,
   withRoleOnlyInjectedText,
@@ -1523,7 +1531,11 @@ export class AppServerHost {
   readonly #replyGuards = new Map<unknown, Set<{ answered: boolean }>>();
   #pendingOfficialTurnStarts = new Map<
     unknown,
-    { threadId: string; completedTurnIds: Set<string> }
+    {
+      threadId: string;
+      completedTurnIds: Set<string>;
+      roleCompaction?: { threadId: string; token: number };
+    }
   >();
   #activeWorkDrainWaiters = new Set<() => void>();
   #pendingOfficialDelegationThreads = new Set<string>();
@@ -1589,6 +1601,7 @@ export class AppServerHost {
     string,
     { generation: number; result: JsonObject }
   >();
+  readonly #roleCompactions = new RoleCompactionTracker();
   readonly #activeConfigurationSelects = new Map<string, number>();
   readonly #externalQueue = new ExternalThreadQueue();
   readonly #queuedTurnStarts = new Map<
@@ -2550,6 +2563,7 @@ export class AppServerHost {
       publishExternalQueue: (threadId) => this.#publishExternalQueue(threadId),
       startNextQueuedExternalTurn: (thread) => this.#startNextQueuedExternalTurn(thread),
       onThreadCompacted: (thread) => {
+        this.#roleCompactions.mark(thread.id);
         this.#groups.threadCompacted(thread.id);
       },
       onTurnCompleted: (thread, turn) => {
@@ -3470,6 +3484,9 @@ export class AppServerHost {
     const pending = this.#pendingOfficialTurnStarts.get(value.id);
     if (!pending) return;
     this.#pendingOfficialTurnStarts.delete(value.id);
+    if (pending.roleCompaction && !isRecord(value.error)) {
+      this.#roleCompactions.clear(pending.roleCompaction.threadId, pending.roleCompaction.token);
+    }
     const result = isRecord(value.result) ? value.result : null;
     const turn = result && isRecord(result.turn) ? result.turn : null;
     if (
@@ -3503,6 +3520,7 @@ export class AppServerHost {
    */
   async #forgetDeletedThread(threadId: string): Promise<void> {
     this.#announcedOfficialThreadIds.delete(threadId);
+    this.#roleCompactions.delete(threadId);
     this.#groups.forgetThread(threadId);
     await uiCardsBridge.cleanupDeletedThreadPersistence({
       threadId,
@@ -4858,55 +4876,41 @@ export class AppServerHost {
             },
           });
       }
-      if (
-        request.method === "thread/resume" &&
-        isRecord(request.params) &&
-        typeof request.params.threadId === "string"
-      ) {
-        const threadId = request.params.threadId;
-        const cached = this.#unmaterializedOfficialRoleThreads.get(threadId);
-        if (cached) {
-          if (cached.generation !== this.#officialRuntimeScope.owner.generation) {
-            this.#unmaterializedOfficialRoleThreads.delete(threadId);
-          } else {
-            const resumed = await this.#requestOfficial(
-              "thread/resume",
-              request.params as JsonObject,
-            );
-            if (!isRecord(resumed.error)) {
-              this.#unmaterializedOfficialRoleThreads.delete(threadId);
-              await this.#writer.json(rpcEnvelope(request, { result: resumed.result ?? null }));
-              this.#markDesktopRequestAnswered(request.id);
-              return;
-            }
-            if (
-              typeof resumed.error.message === "string" &&
-              /no rollout found/i.test(resumed.error.message)
-            ) {
-              const fallbackResult: JsonObject = {
-                ...cached.result,
-                ...(cached.result.initialTurnsPage === undefined ? { initialTurnsPage: null } : {}),
-                ...(cached.result.turnsBackwardsCursor === undefined
-                  ? { turnsBackwardsCursor: null }
-                  : {}),
-                ...(cached.result.itemsBackwardsCursor === undefined
-                  ? { itemsBackwardsCursor: null }
-                  : {}),
-              };
-              await this.#writer.json(rpcEnvelope(request, { result: fallbackResult }));
-              this.#markDesktopRequestAnswered(request.id);
-              return;
-            }
-            await this.#writer.json(rpcEnvelope(request, { error: resumed.error as JsonObject }));
-            this.#markDesktopRequestAnswered(request.id);
-            return;
-          }
+      if (request.method === "thread/resume" && isRecord(request.params)) {
+        const outcome = await resumeUnmaterializedOfficialRoleThread({
+          params: request.params as JsonObject,
+          generation: this.#officialRuntimeScope.owner.generation,
+          cache: this.#unmaterializedOfficialRoleThreads,
+          resume: (params) => this.#requestOfficial("thread/resume", params),
+        });
+        if (outcome) {
+          await this.#writer.json(rpcEnvelope(request, outcome));
+          this.#markDesktopRequestAnswered(request.id);
+          return;
         }
       }
       if (request.method === "turn/start") {
         this.#options.productTelemetry?.recordHarness("codex");
         if (isRecord(request.params) && typeof request.params.threadId === "string") {
           this.#unmaterializedOfficialRoleThreads.delete(request.params.threadId);
+          const currentFrame = parseJsonFrame(frame);
+          const currentParams =
+            isRecord(currentFrame) && isRecord(currentFrame.params)
+              ? (currentFrame.params as JsonObject)
+              : (request.params as JsonObject);
+          const preparedRole = await this.#prepareOfficialRoleTurn(request.method, currentParams);
+          if (preparedRole?.params && isRecord(currentFrame)) {
+            frame = encodeJsonFrame({ ...currentFrame, params: preparedRole.params });
+          }
+          if (preparedRole) {
+            const pending = this.#pendingOfficialTurnStarts.get(request.id);
+            if (pending) {
+              pending.roleCompaction = {
+                threadId: preparedRole.threadId,
+                token: preparedRole.token,
+              };
+            }
+          }
         }
       }
       if (
@@ -5209,6 +5213,25 @@ export class AppServerHost {
       : undefined;
   }
 
+  #prepareOfficialRoleTurn(method: string, params: JsonObject) {
+    return prepareOfficialRoleTurnStart({
+      method,
+      params,
+      compactions: this.#roleCompactions,
+      getSnapshot: (id) => this.#repository.getOfficialRoleSnapshot(id),
+      getRole: (slug) => this.#roles.get(slug),
+    });
+  }
+
+  #resolveCompactedRole(threadId: string, stored: StoredThreadRecordV1 | null | undefined) {
+    return resolveCompactedExternalRole({
+      threadId,
+      snapshot: stored?.roleSnapshot,
+      compactions: this.#roleCompactions,
+      getRole: (slug) => this.#roles.get(slug),
+    });
+  }
+
   async #requestOfficial(
     method: string,
     params: JsonObject,
@@ -5219,12 +5242,17 @@ export class AppServerHost {
     const run = async (): Promise<JsonObject> => {
       if (this.#options.externalOnly) await this.#initializeSharedOfficial(refresh);
       const options = this.#observedSessionUsage.requestOptions(method, params);
+      const preparedRole = await this.#prepareOfficialRoleTurn(method, params);
+      const sentParams = preparedRole?.params ?? params;
       const response = await this.#officialRuntime.request(
         method,
-        options ? { ...params, ...options } : params,
+        options ? { ...sentParams, ...options } : sentParams,
         beforeSend,
         onRequestId,
       );
+      if (preparedRole && !isRecord(response.error)) {
+        this.#roleCompactions.clear(preparedRole.threadId, preparedRole.token);
+      }
       if (this.#nativeIdleRelease) {
         observeOfficialResponseForIdleRelease(
           this.#nativeIdleRelease,
@@ -5757,6 +5785,7 @@ export class AppServerHost {
           params.item.type === "contextCompaction"))
     ) {
       this.#observedSessionUsage.invalidateLive(params.threadId);
+      this.#roleCompactions.mark(params.threadId);
       this.#groups.threadCompacted(params.threadId);
     }
     if (value.method === "turn/started" && typeof params.threadId === "string") {
@@ -6518,15 +6547,8 @@ export class AppServerHost {
       threadId = await createOfficialGroupThread(
         (method, params) => this.#requestOfficial(method, params),
         input,
-        async (id, snapshot, instructions) => {
-          await this.#repository.savePendingRoleInstructions(id, instructions);
-          try {
-            await this.#repository.saveOfficialRoleSnapshot(id, snapshot);
-          } catch (error) {
-            await this.#repository.removePendingRoleInstructions(id);
-            throw error;
-          }
-        },
+        (id, snapshot, instructions) =>
+          saveOfficialGroupRole(this.#repository, id, snapshot, instructions),
       );
     } else {
       if (input.permissionModeId) {
@@ -6932,70 +6954,42 @@ export class AppServerHost {
     role: AgentRole,
     origin: HostRequestOrigin,
   ): Promise<void> {
-    const { roleSlug: _slug, developerInstructions, ...params } = requestObject(request);
-    const nativeParams = {
-      ...params,
-      developerInstructions: uiCardsBridge.roleThreadDeveloperInstructions(
-        developerInstructions,
-        roleInstructions(role),
-        params.ephemeral !== true && (origin === "client" || this.#options.externalOnly === true),
-        this.#options.environment,
-      ),
-    };
-    let started: JsonObject;
-    if (origin === "client") {
-      if (!this.#options.externalOnly) {
-        await this.#writer.json(
-          rpcError(request, -32078, "Native Codex is unavailable to this client"),
-        );
-        return;
-      }
-      const prepared = await prepareClientNativeThreadStart(
-        nativeParams,
-        this.#options.environment ?? process.env,
-      );
-      if (prepared.error) {
-        await this.#writer.json(rpcEnvelope(request, { error: prepared.error }));
-        return;
-      }
-      started = await this.#client.nativeChannel().request("thread/start", prepared.params);
-    } else {
-      started = await this.#requestOfficial("thread/start", nativeParams);
-    }
-    if (isRecord(started.error)) {
-      await this.#writer.json(rpcEnvelope(request, { error: started.error as JsonObject }));
+    const clientOrigin = origin === "client";
+    const env = this.#options.environment;
+    const outcome = await startOfficialRoleThreadResult({
+      role,
+      clientOrigin,
+      externalOnly: this.#options.externalOnly === true,
+      params: requestObject(request),
+      buildDeveloperInstructions: (existing, envelope) =>
+        uiCardsBridge.roleThreadDeveloperInstructions(
+          existing,
+          envelope,
+          requestObject(request).ephemeral !== true &&
+            (clientOrigin || this.#options.externalOnly === true),
+          env,
+        ),
+      prepareClientParams: (params) => prepareClientNativeThreadStart(params, env ?? process.env),
+      startClient: (params) => this.#client.nativeChannel().request("thread/start", params),
+      startOfficial: (params) => this.#requestOfficial("thread/start", params),
+      deleteThread: (threadId) =>
+        clientOrigin
+          ? this.#client.nativeChannel().request("thread/delete", { threadId })
+          : this.#requestOfficial("thread/delete", { threadId }),
+      saveSnapshot: (id, value) => this.#repository.saveOfficialRoleSnapshot(id, value),
+      diagnose: (cleanup) => this.#diagnose(cleanup),
+    });
+    if (!outcome.ok) {
+      await this.#writer.json(rpcEnvelope(request, { error: outcome.error }));
       return;
     }
-    const result = isRecord(started.result) ? started.result : null;
-    const thread = result && isRecord(result.thread) ? result.thread : null;
-    if (!thread || typeof thread.id !== "string")
-      throw new Error("Official thread/start returned no Thread identity");
-    const snapshot = roleSnapshot(role);
-    try {
-      await this.#repository.saveOfficialRoleSnapshot(thread.id, snapshot);
-    } catch (error) {
-      const cleanupRequest =
-        origin === "client"
-          ? this.#client.nativeChannel().request("thread/delete", { threadId: thread.id })
-          : this.#requestOfficial("thread/delete", { threadId: thread.id });
-      await cleanupRequest.catch((cleanup: unknown) => this.#diagnose(cleanup));
-      throw error;
-    }
-    const projectedResult: JsonObject = {
-      ...result,
-      thread: {
-        ...thread,
-        roleSnapshot: snapshot,
-        turns: Array.isArray(thread.turns) ? thread.turns : [],
-      },
-    };
-    if (origin !== "client") {
-      this.#unmaterializedOfficialRoleThreads.set(thread.id, {
+    if (!clientOrigin) {
+      this.#unmaterializedOfficialRoleThreads.set(outcome.threadId, {
         generation: this.#officialRuntimeScope.owner.generation,
-        result: projectedResult,
+        result: outcome.result,
       });
     }
-    const reply = rpcEnvelope(request, { result: projectedResult });
+    const reply = rpcEnvelope(request, { result: outcome.result });
     this.#routeObservationTracker.bindOfficialResponse(reply);
     await this.#writer.json(reply);
   }
@@ -8136,18 +8130,10 @@ export class AppServerHost {
     rows: readonly JsonObject[],
     snapshots: ReadonlyMap<string, ThreadRoleSnapshot>,
   ): JsonObject[] {
-    const withRoles = rows.map((row) => {
-      if (typeof row.id !== "string") return row;
-      const snapshot = snapshots.get(row.id);
-      const hidden = this.#schedules.isHiddenFromSidebar(row.id);
-      if (!snapshot && !hidden) return row;
-      return {
-        ...row,
-        ...(snapshot ? { roleSnapshot: snapshot } : {}),
-        ...(hidden ? { showInSidebar: false } : {}),
-      };
-    });
-    return overlayDelegatedOfficialRows(withRoles, this.#options.delegatedThreadActivity);
+    return overlayDelegatedOfficialRows(
+      attachOfficialRoleSnapshots(rows, snapshots, (id) => this.#schedules.isHiddenFromSidebar(id)),
+      this.#options.delegatedThreadActivity,
+    );
   }
 
   #activeSharedExternalStoreOwner():
@@ -12967,14 +12953,19 @@ export class AppServerHost {
           "External Thread already has an active Turn",
         );
       }
-      const injected = beforeGroupStart
+      const compactedRole = await this.#resolveCompactedRole(thread.id, stored);
+      let injected = beforeGroupStart
         ? withRoleOnlyInjectedText(stored, text, { handoffPreview })
         : uiCardsBridge.externalFirstTurnUiCardsText(
             stored,
             await this.#rewriteExternalDelegationMentions(text),
             this.#options.externalOnly === true,
             this.#options.environment,
+            false,
+            compactedRole.envelope ? [compactedRole.envelope] : undefined,
           );
+      if (beforeGroupStart && compactedRole.envelope)
+        injected = prependCompactedRoleInjectedText(injected, compactedRole.envelope);
       if (
         (await this.#sharedHarnessDisabled(thread.harnessId)) ||
         !this.#externalAdapters.has(thread.harnessId)
@@ -12999,6 +12990,7 @@ export class AppServerHost {
       if (!this.#externalSessionAvailable(thread) || this.#outputLoopStates.get(thread)?.ended) {
         throw new Error("External Harness Session is no longer available");
       }
+      if (compactedRole.token > 0) this.#roleCompactions.clear(thread.id, compactedRole.token);
       if (thread.admittingTurnId === turnId) thread.admittingTurnId = null;
       thread.running = true;
       thread.activeTurnId = turnId;
@@ -14028,6 +14020,9 @@ export class AppServerHost {
         await this.#notifyExternalThreadStarted(thread.thread);
       }
       const stored = await this.#repository.find(thread.id);
+      const compactedRole = hideInput
+        ? { token: 0 }
+        : await this.#resolveCompactedRole(thread.id, stored);
       const injected = await prepareExternalTurnInjection({
         stored,
         text: await this.#rewriteExternalDelegationMentions(text),
@@ -14037,6 +14032,7 @@ export class AppServerHost {
         threadId: thread.id,
         threadTurnsLength: thread.turns.length,
         hasDelegationParent: async (id) => Boolean(await this.#repository.getDelegationByChild(id)),
+        roleCompactionPrefix: compactedRole.envelope,
         environment: this.#options.environment ?? process.env,
       });
       await this.#drainPendingAutonomousOutputs(thread);
@@ -14082,6 +14078,7 @@ export class AppServerHost {
       if (!this.#externalSessionAvailable(thread) || this.#outputLoopStates.get(thread)?.ended) {
         throw new ExternalSteerError(-32073, "External Thread is no longer available");
       }
+      if (compactedRole.token > 0) this.#roleCompactions.clear(thread.id, compactedRole.token);
       if (thread.admittingTurnId === turnId) thread.admittingTurnId = null;
       thread.running = true;
       thread.activeTurnId = turnId;

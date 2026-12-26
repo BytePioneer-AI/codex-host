@@ -784,17 +784,24 @@ export function createNotificationController(
           mediaMode &&
           soundSnapshot.soundVolume > 0 &&
           (await deps.soundPlayer?.resolvePlayableFile(soundSnapshot)) != null;
-        const silent = explicitSilent || playableMedia;
-        try {
-          await platform.show({ ...sanitized, ...(silent ? { silent: true } : {}) });
-        } catch (error) {
+        if (!state.bannerEnabled) {
           if (sanitized.eventId !== undefined) {
             state.releaseEventId(sanitized.eventId, acquiredAt);
           }
-          throw error;
-        }
-        if (playableMedia) {
-          void deps.soundPlayer?.play(soundSnapshot).catch(() => {});
+          if (!previewBadge) return false;
+        } else {
+          const silent = explicitSilent || playableMedia;
+          try {
+            await platform.show({ ...sanitized, ...(silent ? { silent: true } : {}) });
+          } catch (error) {
+            if (sanitized.eventId !== undefined) {
+              state.releaseEventId(sanitized.eventId, acquiredAt);
+            }
+            throw error;
+          }
+          if (playableMedia) {
+            void deps.soundPlayer?.play(soundSnapshot).catch(() => {});
+          }
         }
       }
       if (previewBadge && platform.badgeSupported) {

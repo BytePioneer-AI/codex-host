@@ -395,6 +395,8 @@ function StandardNotificationsRow({ t }: NotificationsRowProps): ReactNode {
   const showSoundRows = shellMode && state === "on" && bannerActive && soundConfig !== undefined;
   const mediaSoundSelected =
     soundConfig !== undefined && isMediaSoundPreset(soundConfig.sound, soundConfig);
+  const canAdjustVolume =
+    soundConfig !== undefined && (mediaSoundSelected || soundConfig.sound === "default");
   const canPreviewSound =
     mediaSoundSelected && (soundConfig.sound !== "custom" || soundConfig.customSoundPath !== null);
   const effectiveVolume = volumeDraft ?? soundConfig?.soundVolume ?? 70;
@@ -509,7 +511,7 @@ function StandardNotificationsRow({ t }: NotificationsRowProps): ReactNode {
           }
         />
       )}
-      {showSoundRows && mediaSoundSelected && (
+      {showSoundRows && canAdjustVolume && (
         <SettingsRow
           title={
             <label htmlFor={volumeSliderId} className={css.volumeLabel}>

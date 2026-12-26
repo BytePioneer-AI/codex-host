@@ -21,6 +21,7 @@ import {
   type MacosBridgeBinding,
 } from "../../src/main/native/macos-bridge.js";
 import {
+  CODEX_SOUND_DIR_RETRY_MS,
   buildSoundPlaybackCommands,
   createNotificationSoundPlayer,
   codexSoundDirectory,
@@ -595,6 +596,45 @@ describe("notification controller", () => {
     expect(fake.shown).toHaveLength(1);
   });
 
+  it("releases eventId dedup when banners are disabled while resolving media sound", async () => {
+    const { controller, fake, played, soundPlayer } = create("granted");
+    await controller.setEnabled(true);
+    const eventId = "22222222333333334444444455555555";
+    let releaseLookup!: (file: string | null) => void;
+    vi.mocked(soundPlayer.resolvePlayableFile).mockImplementationOnce(
+      () =>
+        new Promise<string | null>((resolve) => {
+          releaseLookup = resolve;
+        }),
+    );
+
+    const pendingSend = controller.send({
+      title: "Deferred",
+      body: "Banner disabled mid-flight",
+      sessionId: "s-cancel",
+      eventId,
+    });
+    await vi.waitFor(() => expect(releaseLookup).toBeDefined());
+    await controller.setMode("badge");
+    releaseLookup("/tmp/builtin.wav");
+
+    expect(await pendingSend).toBe(false);
+    expect(fake.shown).toHaveLength(0);
+    expect(played).toHaveLength(0);
+
+    // The eventId was released, so a later delivery after re-enabling banners succeeds.
+    await controller.setMode("banner");
+    expect(
+      await controller.send({
+        title: "Deferred",
+        body: "Succeeded after re-enabling",
+        sessionId: "s-cancel",
+        eventId,
+      }),
+    ).toBe(true);
+    expect(fake.shown).toHaveLength(1);
+  });
+
   it("registers Windows AUMID immediately during controller startup", async () => {
     const setAppUserModelId = vi.fn();
     const registerWindowsAumid = vi.fn();
@@ -905,6 +945,51 @@ describe("macOS bridge loader", () => {
       expect(previewCalls).toEqual(["paplay", "paplay"]);
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("retries codex sound directory discovery after cooldown on null/error and caches hits permanently", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "codexhost-sound-retry-"));
+    const nowSpy = vi.spyOn(Date, "now");
+    try {
+      const file = path.join(dir, "codex-notification.wav");
+      writeFileSync(file, "fixture");
+      let nowMs = 1_000_000;
+      nowSpy.mockImplementation(() => nowMs);
+      const getCodexSoundDirectory = vi
+        .fn<() => Promise<string | null>>()
+        .mockRejectedValueOnce(new Error("transient timeout"))
+        .mockResolvedValueOnce(dir);
+      const player = createNotificationSoundPlayer({
+        platform: "darwin",
+        dataDir: dir,
+        getCodexSoundDirectory,
+      });
+      const config: NotificationSoundConfig = {
+        sound: "default",
+        soundVolume: 70,
+        customSoundPath: null,
+      };
+
+      expect(await player.resolvePlayableFile(config)).toBeNull();
+      expect(getCodexSoundDirectory).toHaveBeenCalledTimes(1);
+
+      // Inside cooldown window: stays negatively cached without re-probing.
+      nowMs += CODEX_SOUND_DIR_RETRY_MS - 1;
+      expect(await player.resolvePlayableFile(config)).toBeNull();
+      expect(getCodexSoundDirectory).toHaveBeenCalledTimes(1);
+
+      // After cooldown expires: retries, finds the directory, and caches it permanently.
+      nowMs += 1;
+      expect(await player.resolvePlayableFile(config)).toBe(file);
+      expect(getCodexSoundDirectory).toHaveBeenCalledTimes(2);
+
+      nowMs += CODEX_SOUND_DIR_RETRY_MS * 10;
+      expect(await player.resolvePlayableFile(config)).toBe(file);
+      expect(getCodexSoundDirectory).toHaveBeenCalledTimes(2);
+    } finally {
+      nowSpy.mockRestore();
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 

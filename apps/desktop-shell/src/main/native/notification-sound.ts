@@ -35,6 +35,7 @@ const SOUND_CACHE_DIR = path.join("cache", "notification-sounds");
 const MAX_CUSTOM_SOUND_PATH_CHARS = 4096;
 const MAX_CUSTOM_SOUND_BYTES = 16 * 1024 * 1024;
 const MAX_PLAYBACK_MS = 10_000;
+export const CODEX_SOUND_DIR_RETRY_MS = 60_000;
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/;
 
@@ -307,7 +308,37 @@ export function createNotificationSoundPlayer(
     deps.platform === "darwin" || deps.platform === "win32" || deps.platform === "linux";
   const presets: readonly BuiltinNotificationSound[] =
     deps.platform === "darwin" ? BUILTIN_NOTIFICATION_SOUNDS : ["default", "classic"];
-  let codexDirectory: Promise<string | null> | undefined;
+  let codexDirectory: string | undefined;
+  let codexDirectoryPending: Promise<string | null> | undefined;
+  let codexDirectoryRetryAfter = 0;
+
+  const resolveCodexDirectory = (): Promise<string | null> => {
+    if (codexDirectory !== undefined) return Promise.resolve(codexDirectory);
+    if (codexDirectoryPending !== undefined) return codexDirectoryPending;
+    if (Date.now() < codexDirectoryRetryAfter) return Promise.resolve(null);
+    if (!deps.getCodexSoundDirectory) {
+      codexDirectoryRetryAfter = Number.POSITIVE_INFINITY;
+      return Promise.resolve(null);
+    }
+    const pending = deps
+      .getCodexSoundDirectory()
+      .catch(() => null)
+      .then((dir) => {
+        if (dir) {
+          codexDirectory = dir;
+          return dir;
+        }
+        codexDirectoryRetryAfter = Date.now() + CODEX_SOUND_DIR_RETRY_MS;
+        return null;
+      })
+      .finally(() => {
+        if (codexDirectoryPending === pending) {
+          codexDirectoryPending = undefined;
+        }
+      });
+    codexDirectoryPending = pending;
+    return pending;
+  };
   const spawnProcess = deps.spawnProcess ?? defaultSpawnProcess;
   const activeChildren = new Set<ActivePlaybackEntry>();
   let latestPreview: ActivePlaybackEntry | null = null;
@@ -348,8 +379,7 @@ export function createNotificationSoundPlayer(
 
   const builtinFile = async (sound: BuiltinNotificationSound): Promise<string | null> => {
     if (sound === "default" || sound === "classic") {
-      codexDirectory ??= deps.getCodexSoundDirectory?.().catch(() => null) ?? Promise.resolve(null);
-      const dir = await codexDirectory;
+      const dir = await resolveCodexDirectory();
       if (!dir) return null;
       const filename = sound === "classic" ? "codex-classic.wav" : "codex-notification.wav";
       return validateCustomSoundFile(path.join(dir, filename), deps.platform);

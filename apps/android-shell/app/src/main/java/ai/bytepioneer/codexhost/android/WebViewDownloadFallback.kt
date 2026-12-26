@@ -13,6 +13,7 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import okhttp3.Call
 import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
@@ -39,6 +40,7 @@ internal class WebViewDownloadFallback(
 
     private val activeCalls = ConcurrentHashMap.newKeySet<Call>()
     private val inFlightCount = AtomicInteger(0)
+    private val generation = AtomicLong(0L)
 
     @Volatile
     private var destroyed = false
@@ -78,7 +80,8 @@ internal class WebViewDownloadFallback(
             contentDisposition = contentDisposition,
             mimeType = mimeType,
         )
-        notifyUser(appContext.getString(R.string.download_started, initialFileName))
+        val expectedGeneration = generation.get()
+        notifyUser(appContext.getString(R.string.download_started, initialFileName), expectedGeneration)
 
         val submitted = runCatching {
             executor.execute {
@@ -90,6 +93,7 @@ internal class WebViewDownloadFallback(
                         initialContentDisposition = contentDisposition,
                         initialMimeType = mimeType,
                         fallbackFileName = initialFileName,
+                        expectedGeneration = expectedGeneration,
                     )
                 } finally {
                     inFlightCount.decrementAndGet()
@@ -98,24 +102,37 @@ internal class WebViewDownloadFallback(
         }.isSuccess
         if (!submitted) {
             inFlightCount.decrementAndGet()
-            if (!destroyed) {
-                notifyUser(appContext.getString(R.string.download_failed, initialFileName))
+            if (!isCancelled(expectedGeneration)) {
+                notifyUser(appContext.getString(R.string.download_failed, initialFileName), expectedGeneration)
             }
         }
+    }
+
+    fun onPageReset() {
+        if (destroyed) return
+        generation.incrementAndGet()
+        cancelActiveCalls()
     }
 
     fun destroy() {
         if (destroyed) return
         destroyed = true
-        for (call in activeCalls) {
-            runCatching { call.cancel() }
-        }
-        activeCalls.clear()
+        generation.incrementAndGet()
+        cancelActiveCalls()
         client.dispatcher.cancelAll()
         client.connectionPool.evictAll()
         client.dispatcher.executorService.shutdown()
         executor.shutdownNow()
     }
+
+    private fun cancelActiveCalls() {
+        for (call in activeCalls) {
+            runCatching { call.cancel() }
+        }
+    }
+
+    private fun isCancelled(expectedGeneration: Long): Boolean =
+        destroyed || generation.get() != expectedGeneration
 
     private fun executeStreamingDownload(
         initialUrl: HttpUrl,
@@ -124,12 +141,19 @@ internal class WebViewDownloadFallback(
         initialContentDisposition: String?,
         initialMimeType: String?,
         fallbackFileName: String,
+        expectedGeneration: Long,
     ) {
+        var activeCall: Call? = null
         var response: Response? = null
         var handle: ActiveDownloadHandle? = null
         var displayName = fallbackFileName
         try {
-            response = openSameOriginResponse(initialUrl, initialCookie, userAgent)
+            if (isCancelled(expectedGeneration) || Thread.currentThread().isInterrupted) {
+                throw InterruptedException("Download cancelled")
+            }
+            val opened = openSameOriginResponse(initialUrl, initialCookie, userAgent, expectedGeneration)
+            activeCall = opened.first
+            response = opened.second
             val activeResponse = response
             if (!activeResponse.isSuccessful) {
                 throw IOException("HTTP ${activeResponse.code}")
@@ -142,6 +166,9 @@ internal class WebViewDownloadFallback(
                 contentDisposition = responseDisposition,
                 mimeType = responseMime,
             )
+            if (isCancelled(expectedGeneration) || Thread.currentThread().isInterrupted) {
+                throw InterruptedException("Download cancelled")
+            }
             val downloadId = "fallback-${UUID.randomUUID()}"
             handle = MobileDownloadStorage.openDownload(
                 context = appContext,
@@ -149,10 +176,13 @@ internal class WebViewDownloadFallback(
                 rawFileName = displayName,
                 rawMimeType = responseMime,
             )
+            if (isCancelled(expectedGeneration) || Thread.currentThread().isInterrupted) {
+                throw InterruptedException("Download cancelled")
+            }
             val buffer = ByteArray(STREAM_COPY_BUFFER_BYTES)
             body.byteStream().use { input ->
                 while (true) {
-                    if (destroyed || Thread.currentThread().isInterrupted) {
+                    if (isCancelled(expectedGeneration) || Thread.currentThread().isInterrupted) {
                         throw InterruptedException("Download cancelled")
                     }
                     val read = input.read(buffer)
@@ -162,25 +192,31 @@ internal class WebViewDownloadFallback(
                     }
                 }
             }
+            if (isCancelled(expectedGeneration) || Thread.currentThread().isInterrupted) {
+                throw InterruptedException("Download cancelled")
+            }
             val completed = MobileDownloadStorage.finishDownload(appContext, handle)
             handle = null
             MobileDownloadStorage.postCompletedNotification(appContext, completed)
-            notifyUser(appContext.getString(R.string.download_saved, completed.displayName))
+            notifyUser(appContext.getString(R.string.download_saved, completed.displayName), expectedGeneration)
         } catch (_: UntrustedRedirectException) {
             handle?.let { MobileDownloadStorage.abortDownload(appContext, it) }
-            if (!destroyed) {
-                notifyUser(appContext.getString(R.string.download_untrusted_origin))
+            if (!isCancelled(expectedGeneration)) {
+                notifyUser(appContext.getString(R.string.download_untrusted_origin), expectedGeneration)
             }
         } catch (_: InterruptedException) {
             handle?.let { MobileDownloadStorage.abortDownload(appContext, it) }
-            Thread.currentThread().interrupt()
+            if (destroyed) {
+                Thread.currentThread().interrupt()
+            }
         } catch (_: Exception) {
             handle?.let { MobileDownloadStorage.abortDownload(appContext, it) }
-            if (!destroyed) {
-                notifyUser(appContext.getString(R.string.download_failed, displayName))
+            if (!isCancelled(expectedGeneration)) {
+                notifyUser(appContext.getString(R.string.download_failed, displayName), expectedGeneration)
             }
         } finally {
             runCatching { response?.close() }
+            activeCall?.let { activeCalls.remove(it) }
         }
     }
 
@@ -188,10 +224,11 @@ internal class WebViewDownloadFallback(
         startUrl: HttpUrl,
         cookie: String?,
         userAgent: String?,
-    ): Response {
+        expectedGeneration: Long,
+    ): Pair<Call, Response> {
         var currentUrl = startUrl
         for (redirectCount in 0..MAX_REDIRECTS) {
-            if (destroyed || Thread.currentThread().isInterrupted) {
+            if (isCancelled(expectedGeneration) || Thread.currentThread().isInterrupted) {
                 throw InterruptedException("Download cancelled")
             }
             val requestBuilder = Request.Builder().url(currentUrl).get()
@@ -203,14 +240,21 @@ internal class WebViewDownloadFallback(
             }
             val call = client.newCall(requestBuilder.build())
             activeCalls.add(call)
+            if (isCancelled(expectedGeneration) || Thread.currentThread().isInterrupted) {
+                activeCalls.remove(call)
+                runCatching { call.cancel() }
+                throw InterruptedException("Download cancelled")
+            }
             val response = try {
                 call.execute()
-            } finally {
+            } catch (error: Exception) {
                 activeCalls.remove(call)
+                throw error
             }
             if (response.code !in REDIRECT_CODES) {
-                return response
+                return call to response
             }
+            activeCalls.remove(call)
             val location = response.header("Location")
             response.close()
             if (location.isNullOrBlank() || redirectCount == MAX_REDIRECTS) {
@@ -225,11 +269,11 @@ internal class WebViewDownloadFallback(
         throw IOException("Too many redirects")
     }
 
-    private fun notifyUser(message: String) {
+    private fun notifyUser(message: String, expectedGeneration: Long? = null) {
         mainHandler.post {
-            if (!destroyed) {
-                showFeedback(message)
-            }
+            if (destroyed) return@post
+            if (expectedGeneration != null && generation.get() != expectedGeneration) return@post
+            showFeedback(message)
         }
     }
 

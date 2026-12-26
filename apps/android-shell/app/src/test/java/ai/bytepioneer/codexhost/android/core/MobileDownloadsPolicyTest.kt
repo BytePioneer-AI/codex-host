@@ -61,6 +61,38 @@ class MobileDownloadsPolicyTest {
         )
     }
 
+    @Test fun `truncates and deduplicates long cjk filenames within utf8 byte budget without splitting code points`() {
+        val longCjk = "文".repeat(90) + ".pdf"
+        val sanitized = MobileDownloadsPolicy.sanitizeFileName(longCjk)
+        val sanitizedBytes = sanitized.toByteArray(Charsets.UTF_8).size
+        assertTrue("Expected <= ${MobileDownloadsPolicy.MAX_FILE_NAME_UTF8_BYTES} bytes, got $sanitizedBytes", sanitizedBytes <= MobileDownloadsPolicy.MAX_FILE_NAME_UTF8_BYTES)
+        assertTrue(sanitized.endsWith(".pdf"))
+        assertFalse(sanitized.contains('\uFFFD'))
+        assertEquals(sanitized, String(sanitized.toByteArray(Charsets.UTF_8), Charsets.UTF_8))
+
+        val existing = mutableSetOf(sanitized)
+        val dedup1 = MobileDownloadsPolicy.deduplicateFileName(longCjk) { it in existing }
+        val dedup1Bytes = dedup1.toByteArray(Charsets.UTF_8).size
+        assertTrue("Expected <= ${MobileDownloadsPolicy.MAX_FILE_NAME_UTF8_BYTES} bytes, got $dedup1Bytes", dedup1Bytes <= MobileDownloadsPolicy.MAX_FILE_NAME_UTF8_BYTES)
+        assertTrue(dedup1.endsWith(" (1).pdf"))
+        assertFalse(dedup1.contains('\uFFFD'))
+        assertEquals(dedup1, String(dedup1.toByteArray(Charsets.UTF_8), Charsets.UTF_8))
+
+        existing.add(dedup1)
+        val dedup2 = MobileDownloadsPolicy.deduplicateFileName(longCjk) { it in existing }
+        val dedup2Bytes = dedup2.toByteArray(Charsets.UTF_8).size
+        assertTrue("Expected <= ${MobileDownloadsPolicy.MAX_FILE_NAME_UTF8_BYTES} bytes, got $dedup2Bytes", dedup2Bytes <= MobileDownloadsPolicy.MAX_FILE_NAME_UTF8_BYTES)
+        assertTrue(dedup2.endsWith(" (2).pdf"))
+        assertFalse(dedup2.contains('\uFFFD'))
+
+        val longEmoji = "📄".repeat(70) + ".pdf"
+        val sanitizedEmoji = MobileDownloadsPolicy.sanitizeFileName(longEmoji)
+        assertTrue(sanitizedEmoji.toByteArray(Charsets.UTF_8).size <= MobileDownloadsPolicy.MAX_FILE_NAME_UTF8_BYTES)
+        assertTrue(sanitizedEmoji.endsWith(".pdf"))
+        assertFalse(sanitizedEmoji.any { it.isHighSurrogate() } && sanitizedEmoji.none { it.isLowSurrogate() })
+        assertEquals(sanitizedEmoji, String(sanitizedEmoji.toByteArray(Charsets.UTF_8), Charsets.UTF_8))
+    }
+
     @Test fun `sanitizes mime types and infers fallback from extension`() {
         assertEquals("application/pdf", MobileDownloadsPolicy.sanitizeMimeType("APPLICATION/PDF; charset=utf-8", "doc.bin"))
         assertEquals("image/png", MobileDownloadsPolicy.sanitizeMimeType(null, "shot.PNG"))

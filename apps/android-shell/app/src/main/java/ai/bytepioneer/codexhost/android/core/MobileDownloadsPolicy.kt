@@ -121,6 +121,7 @@ internal object MobileDownloadsPolicy {
     const val MAX_ID_LENGTH: Int = 128
     const val MAX_REQUEST_ID_LENGTH: Int = 128
     const val MAX_FILE_NAME_LENGTH: Int = 180
+    const val MAX_FILE_NAME_UTF8_BYTES: Int = 200
     const val MAX_MIME_TYPE_LENGTH: Int = 128
     const val MAX_ACTIVE_DOWNLOADS: Int = 8
     const val MAX_COMPLETED_DOWNLOADS: Int = 32
@@ -398,7 +399,7 @@ internal object MobileDownloadsPolicy {
         if (trimmed.isEmpty() || trimmed == "." || trimmed == "..") {
             return DEFAULT_FILE_NAME
         }
-        val bounded = truncateFileName(trimmed, MAX_FILE_NAME_LENGTH)
+        val bounded = truncateFileName(trimmed, MAX_FILE_NAME_LENGTH, MAX_FILE_NAME_UTF8_BYTES)
         return bounded.ifBlank { DEFAULT_FILE_NAME }
     }
 
@@ -408,17 +409,11 @@ internal object MobileDownloadsPolicy {
         val (stem, ext) = splitStemAndExtension(clean)
         for (index in 1..999) {
             val suffix = " ($index)$ext"
-            val maxStemLen = (MAX_FILE_NAME_LENGTH - suffix.length).coerceAtLeast(1)
-            val candidateStem = stem.take(maxStemLen).trimEnd { it.isWhitespace() || it == '.' }
-                .ifEmpty { DEFAULT_FILE_NAME }
-            val candidate = "$candidateStem$suffix"
+            val candidate = appendSuffixWithinLimit(stem, suffix)
             if (!exists(candidate)) return candidate
         }
         val fallbackSuffix = "-${System.currentTimeMillis()}$ext"
-        val maxStemLen = (MAX_FILE_NAME_LENGTH - fallbackSuffix.length).coerceAtLeast(1)
-        val fallbackStem = stem.take(maxStemLen).trimEnd { it.isWhitespace() || it == '.' }
-            .ifEmpty { DEFAULT_FILE_NAME }
-        return "$fallbackStem$fallbackSuffix"
+        return appendSuffixWithinLimit(stem, fallbackSuffix)
     }
 
     fun sanitizeMimeType(rawMimeType: String?, fileName: String): String {
@@ -548,18 +543,63 @@ internal object MobileDownloadsPolicy {
         return if (ext != null) "$DEFAULT_FILE_NAME.$ext" else DEFAULT_FILE_NAME
     }
 
-    private fun truncateFileName(name: String, maxLength: Int): String {
-        if (name.length <= maxLength) return name
+    private fun truncateFileName(name: String, maxChars: Int, maxUtf8Bytes: Int): String {
+        if (name.length <= maxChars && utf8ByteLength(name) <= maxUtf8Bytes) return name
         val (stem, ext) = splitStemAndExtension(name)
-        if (ext.isNotEmpty() && ext.length < maxLength) {
-            val truncatedStem = stem.take(maxLength - ext.length)
-                .trimEnd { it.isWhitespace() || it == '.' }
+        val extBytes = utf8ByteLength(ext)
+        if (ext.isNotEmpty() && ext.length < maxChars && extBytes < maxUtf8Bytes) {
+            val truncatedStem = truncateByCodePointLimits(
+                value = stem,
+                maxChars = maxChars - ext.length,
+                maxUtf8Bytes = maxUtf8Bytes - extBytes,
+            ).trimEnd { it.isWhitespace() || it == '.' }
             if (truncatedStem.isNotEmpty()) {
                 return "$truncatedStem$ext"
             }
         }
-        return name.take(maxLength).trimEnd { it.isWhitespace() || it == '.' }
+        return truncateByCodePointLimits(name, maxChars, maxUtf8Bytes)
+            .trimEnd { it.isWhitespace() || it == '.' }
     }
+
+    private fun appendSuffixWithinLimit(stem: String, suffix: String): String {
+        val maxStemChars = (MAX_FILE_NAME_LENGTH - suffix.length).coerceAtLeast(0)
+        val maxStemBytes = (MAX_FILE_NAME_UTF8_BYTES - utf8ByteLength(suffix)).coerceAtLeast(0)
+        val truncatedStem = truncateByCodePointLimits(stem, maxStemChars, maxStemBytes)
+            .trimEnd { it.isWhitespace() || it == '.' }
+            .ifEmpty { DEFAULT_FILE_NAME }
+        return "$truncatedStem$suffix"
+    }
+
+    private fun truncateByCodePointLimits(value: String, maxChars: Int, maxUtf8Bytes: Int): String {
+        if (maxChars <= 0 || maxUtf8Bytes <= 0) return ""
+        val out = StringBuilder(minOf(value.length, maxChars))
+        var charCount = 0
+        var byteCount = 0
+        var index = 0
+        while (index < value.length) {
+            val codePoint = value.codePointAt(index)
+            val cpChars = Character.charCount(codePoint)
+            val cpBytes = utf8ByteLength(codePoint)
+            if (charCount + cpChars > maxChars || byteCount + cpBytes > maxUtf8Bytes) {
+                break
+            }
+            out.appendCodePoint(codePoint)
+            charCount += cpChars
+            byteCount += cpBytes
+            index += cpChars
+        }
+        return out.toString()
+    }
+
+    private fun utf8ByteLength(codePoint: Int): Int = when {
+        codePoint <= 0x7F -> 1
+        codePoint <= 0x7FF -> 2
+        codePoint <= 0xFFFF -> 3
+        else -> 4
+    }
+
+    private fun utf8ByteLength(value: String): Int =
+        value.toByteArray(StandardCharsets.UTF_8).size
 
     private fun splitStemAndExtension(name: String): Pair<String, String> {
         val lower = name.lowercase(Locale.ROOT)

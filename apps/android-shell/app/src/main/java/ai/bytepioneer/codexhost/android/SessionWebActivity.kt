@@ -1369,6 +1369,7 @@ internal class SessionWebActivity : NativeActivity() {
                 notifications.reset(navigationId)
                 voiceRecorderBridge?.onPageReset()
                 mobileDownloadsBridge?.onPageReset()
+                webViewDownloadFallback?.onPageReset()
             }
         }
 
@@ -1730,6 +1731,7 @@ internal class SessionWebActivity : NativeActivity() {
         clearPendingAudioPermissionRequests()
         voiceRecorderBridge?.onPageReset()
         mobileDownloadsBridge?.onPageReset()
+        webViewDownloadFallback?.onPageReset()
         closePopup()
         web?.stopLoading()
         web?.isVisible = false

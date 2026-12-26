@@ -62,6 +62,7 @@ internal object MobileDownloadStorage {
     private const val STREAM_BUFFER_BYTES = 64 * 1024
     private const val INTERNAL_DOWNLOADS_DIR = "downloads"
     private val nextNotificationRequestCode = AtomicInteger(20_000)
+    private val legacyFileCommitLock = Any()
 
     fun openDownload(
         context: Context,
@@ -257,17 +258,7 @@ internal object MobileDownloadStorage {
     ): CompletedDownload {
         val tempFile = handle.tempFile ?: throw IOException("Missing temporary download file")
         val dir = handle.targetDir ?: tempFile.parentFile ?: throw IOException("Missing target directory")
-        val finalName = MobileDownloadsPolicy.deduplicateFileName(handle.safeFileName) { candidate ->
-            File(dir, candidate).exists()
-        }
-        val targetFile = File(dir, finalName)
-        if (!tempFile.renameTo(targetFile)) {
-            try {
-                tempFile.copyTo(targetFile, overwrite = false)
-            } finally {
-                runCatching { tempFile.delete() }
-            }
-        }
+        val (finalName, targetFile) = commitLegacyFile(dir, tempFile, handle.safeFileName)
         val uri = FileProvider.getUriForFile(
             context,
             "${context.packageName}.upload",
@@ -280,6 +271,44 @@ internal object MobileDownloadStorage {
             mimeType = handle.resolvedMimeType,
             savedPath = MobileDownloadsPolicy.formatSavedPath(finalName),
         )
+    }
+
+    private fun commitLegacyFile(
+        dir: File,
+        tempFile: File,
+        safeFileName: String,
+    ): Pair<String, File> = synchronized(legacyFileCommitLock) {
+        var reservedFile: File? = null
+        val finalName = try {
+            MobileDownloadsPolicy.deduplicateFileName(safeFileName) { candidate ->
+                val candidateFile = File(dir, candidate)
+                if (candidateFile.createNewFile()) {
+                    reservedFile = candidateFile
+                    false
+                } else {
+                    true
+                }
+            }
+        } catch (error: IOException) {
+            reservedFile?.let { runCatching { it.delete() } }
+            throw error
+        }
+        val targetFile = reservedFile ?: File(dir, finalName).also { candidateFile ->
+            if (!candidateFile.createNewFile()) {
+                throw IOException("Could not reserve unique download filename")
+            }
+            reservedFile = candidateFile
+        }
+        try {
+            if (!tempFile.renameTo(targetFile)) {
+                tempFile.copyTo(targetFile, overwrite = true)
+                runCatching { tempFile.delete() }
+            }
+        } catch (error: Exception) {
+            runCatching { targetFile.delete() }
+            throw error
+        }
+        finalName to targetFile
     }
 
     @RequiresApi(Build.VERSION_CODES.Q)

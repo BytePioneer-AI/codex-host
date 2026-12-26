@@ -189,8 +189,9 @@ describe("Renderer Permission Mode picker state and compact lifecycle", () => {
       const stop = observeRendererCompactComposer(composer);
       expect([...attributes]).toEqual([]);
 
-      // The observer already measured the border box. The fallback rect is still 640.
-      resizeCallback?.([{ target: composer, borderBoxSize: [{ inlineSize: 560, blockSize: 80 }] }]);
+      // A scaled ancestor can move the visible rect across either layout breakpoint.
+      width = 512;
+      resizeCallback?.([{ target: composer, borderBoxSize: [{ inlineSize: 640, blockSize: 80 }] }]);
       expect([...attributes]).toEqual(["data-codexhost-compact-permission-composer"]);
 
       width = 420;
@@ -199,6 +200,10 @@ describe("Renderer Permission Mode picker state and compact lifecycle", () => {
         "data-codexhost-compact-composer",
         "data-codexhost-compact-permission-composer",
       ]);
+
+      width = 525;
+      resizeCallback?.([{ target: composer, borderBoxSize: [{ inlineSize: 420, blockSize: 80 }] }]);
+      expect([...attributes]).toEqual(["data-codexhost-compact-permission-composer"]);
 
       width = 620;
       resizeCallback?.();

@@ -90,10 +90,10 @@ export function applyRendererTriggerChipSqueezeTrigger(trigger: HTMLElement): vo
 
 /** Follow the Composer width, which also changes when a sidebar opens. */
 export function observeRendererCompactComposer(composer: Element): () => void {
-  const update = (entries?: ResizeObserverEntry[]): void => {
-    // The observer already measured this horizontal Composer. Avoid a second layout read.
-    const width =
-      entries?.[0]?.borderBoxSize?.[0]?.inlineSize ?? composer.getBoundingClientRect().width;
+  const update = (): void => {
+    // Use the same visual width on mount and resize. Ancestor scaling can change
+    // the rect without changing ResizeObserver's unscaled border box.
+    const width = composer.getBoundingClientRect().width;
     if (width > 0) {
       composer.toggleAttribute(
         COMPACT_PERMISSION_COMPOSER_ATTRIBUTE,

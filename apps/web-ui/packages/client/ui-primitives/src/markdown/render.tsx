@@ -27,6 +27,8 @@ import { normalizeUri } from "micromark-util-sanitize-uri";
 import type { CodeToolbarLabels } from "../CodeToolbar.tsx";
 import type { CodexFileCitationNode } from "./annotation-directives.ts";
 import { CodeBlock } from "./CodeBlock.tsx";
+import { LocalImagePreviews } from "./LocalImagePreviews.tsx";
+import type { LocalImagePreviewItem } from "./local-image-previews.ts";
 import { MarkdownTable } from "./MarkdownTable.tsx";
 import { MermaidBlock, type MermaidLabels } from "./MermaidBlock.tsx";
 import { isInlineVideoPath, isLocalFilePath, parseFileLink } from "./file-link.ts";
@@ -250,6 +252,8 @@ export interface MarkdownRenderContext {
   readonly footnoteOrder: string[];
   /** References rendered per identifier; drives the section's back-reference count. */
   readonly footnoteCounts: Map<string, number>;
+  /** Opt-in per-block local image previews planned for settled chat replies. */
+  readonly localImagePreviews?: ReadonlyMap<Md.Nodes, readonly LocalImagePreviewItem[]> | undefined;
 }
 
 /**
@@ -293,7 +297,9 @@ export function wrapBlockChildren(elements: readonly ReactNode[], edges: boolean
  * other blocks (list items unwrap them when tight; footnote bodies receive
  * their back-references inside the trailing paragraph).
  */
-type BlockEntry = { paragraph: ReactNode[] } | { element: ReactNode };
+type BlockEntry =
+  | { paragraph: ReactNode[]; previews?: readonly LocalImagePreviewItem[] | undefined }
+  | { element: ReactNode };
 
 /** Render container children into {@link BlockEntry} values, dropping empty renders. */
 function renderBlockEntries(
@@ -311,7 +317,12 @@ function renderBlockEntries(
           paragraph: renderChildren(images, { ...context, standaloneImage: true }),
         });
       } else {
-        entries.push({ paragraph: renderChildren(block.children, context) });
+        const previews = context.localImagePreviews?.get(block);
+        entries.push(
+          previews !== undefined && previews.length > 0
+            ? { paragraph: renderChildren(block.children, context), previews }
+            : { paragraph: renderChildren(block.children, context) },
+        );
       }
     } else {
       const element = renderNode(block, index, context);
@@ -428,7 +439,15 @@ function renderNode(node: Md.RootContent, key: Key, context: MarkdownRenderConte
       if (images !== undefined && images.length === 1) {
         return <p key={key}>{renderChildren(images, { ...context, standaloneImage: true })}</p>;
       }
-      return <p key={key}>{renderChildren(node.children, context)}</p>;
+      const paragraph = <p key={key}>{renderChildren(node.children, context)}</p>;
+      const previews = context.localImagePreviews?.get(node);
+      if (previews === undefined || previews.length === 0) return paragraph;
+      return (
+        <Fragment key={key}>
+          {paragraph}
+          <LocalImagePreviews items={previews} />
+        </Fragment>
+      );
     }
     case "heading":
       return createElement(`h${node.depth}`, { key }, ...renderChildren(node.children, context));
@@ -669,9 +688,15 @@ function renderListItem(
   for (const [index, entry] of entries.entries()) {
     const isParagraph = "paragraph" in entry;
     if (loose || index !== 0 || !isParagraph) parts.push("\n");
-    if (!isParagraph) parts.push(entry.element);
-    else if (loose) parts.push(<p key={`p-${index}`}>{entry.paragraph}</p>);
-    else parts.push(<Fragment key={`p-${index}`}>{entry.paragraph}</Fragment>);
+    if (!isParagraph) {
+      parts.push(entry.element);
+    } else {
+      if (loose) parts.push(<p key={`p-${index}`}>{entry.paragraph}</p>);
+      else parts.push(<Fragment key={`p-${index}`}>{entry.paragraph}</Fragment>);
+      if (entry.previews !== undefined && entry.previews.length > 0) {
+        parts.push(<LocalImagePreviews key={`p-${index}-previews`} items={entry.previews} />);
+      }
+    }
   }
   const tail = entries[entries.length - 1];
   if (tail !== undefined && (loose || !("paragraph" in tail))) parts.push("\n");
@@ -702,7 +727,7 @@ function renderTable(node: Md.Table, key: Key, context: MarkdownRenderContext): 
       )}
     </table>
   );
-  return (
+  const markdownTable = (
     <MarkdownTable
       key={key}
       wide={wide}
@@ -711,6 +736,14 @@ function renderTable(node: Md.Table, key: Key, context: MarkdownRenderContext): 
     >
       {table}
     </MarkdownTable>
+  );
+  const previews = context.localImagePreviews?.get(node);
+  if (previews === undefined || previews.length === 0) return markdownTable;
+  return (
+    <Fragment key={key}>
+      {markdownTable}
+      <LocalImagePreviews items={previews} />
+    </Fragment>
   );
 }
 

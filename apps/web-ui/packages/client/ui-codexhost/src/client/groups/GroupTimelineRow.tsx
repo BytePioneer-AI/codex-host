@@ -954,6 +954,7 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
           {(!msg.uiCardId || msg.uiCardId.length === 0) && msg.content.trim().length > 0 && (
             <AgentMessageMarkdown
               content={msg.content}
+              localImagePreviews
               roomId={msg.roomId}
               defaultCwd={defaultCwd}
               isRemoteRoom={effectiveRemoteSender}

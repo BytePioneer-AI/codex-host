@@ -113,6 +113,37 @@ describe("Codex session usage capability", () => {
     },
   );
 
+  it.each([
+    { size: 32, prefixSize: 0 },
+    { size: 180_000, prefixSize: 0 },
+    { size: 180_000, prefixSize: 4096 },
+  ])(
+    "detects truncated replacement history (size=$size, prefix=$prefixSize)",
+    async ({ size, prefixSize }) => {
+      const plugin = adapter();
+      try {
+        const item = {
+          type: "response_item",
+          payload: { role: "user", text: "x".repeat(size), type: "message" },
+        };
+        // Stop right after the inner message, before the outer item and row have closed.
+        const text = "x".repeat(prefixSize);
+        const prefix = `{"ordinal":3,"payload":{"text":"${text}","replacement_history":[`;
+        await appendFile(file, prefix + JSON.stringify(item).slice(0, -1));
+        expect((await plugin.sessionUsage.read(thread, signal()))?.complete).toBe(false);
+
+        // An unknown but valid row must not keep the session incomplete.
+        await appendFile(file, '}]},"timestamp":"2026-01-01T00:00:01Z","type":"future_record"}\n');
+        expect(await plugin.sessionUsage.read(thread, signal())).toMatchObject({
+          complete: true,
+          usage: { totalTokens: 120 },
+        });
+      } finally {
+        await plugin.close();
+      }
+    },
+  );
+
   it("restores turn timing when the completion marker is beyond the row head", async () => {
     await appendFile(
       file,

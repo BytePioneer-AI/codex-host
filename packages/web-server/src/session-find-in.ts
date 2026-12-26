@@ -113,6 +113,7 @@ export async function searchLocalSessions(
   if (rawQuery.trim().length > 0) {
     const fts = ctx.messageSearch.search(rawQuery, {
       limit,
+      sessionIds: ctx.projectSessions,
       allowSession: (sessionId) => {
         if (ctx.projectSessions && !ctx.projectSessions.has(sessionId)) return false;
         if (hiddenVisibility?.hiddenIds.has(sessionId) === true) return false;

@@ -312,6 +312,28 @@ internal class HostStore private constructor(context: Context) {
         return targetIds
     }
 
+    /**
+     * Erases credentials auto-cached by a signed-in CodexHost account on sign-out (`keepUserId == null`)
+     * or when switching accounts (`keepUserId != null`). Manually QR-scanned or manually entered
+     * computers are never modified or removed.
+     */
+    fun clearAccountCachedHosts(keepUserId: String? = null): List<String> {
+        val removedIds = synchronized(lock) {
+            val ids = HostProfile.accountCachedHostIdsToClear(hostsLocked(), keepUserId = keepUserId)
+            if (ids.isEmpty()) return@synchronized emptyList<String>()
+            val editor = entries.edit()
+            for (targetId in ids) {
+                editor.remove(targetId)
+            }
+            check(editor.commit())
+            ids
+        }
+        for (targetId in removedIds) {
+            DirectNotificationService.stop(app, targetId)
+        }
+        return removedIds
+    }
+
     companion object {
         @Volatile
         private var instance: HostStore? = null

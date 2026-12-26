@@ -7,9 +7,9 @@ import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import { BROWSER_KIND } from "../definition.tsx";
 import { isCollabTabKey, type SidebarBrowserCollabStore } from "./collab-store.ts";
 
-/** Manus-style browse width ratio when a collaborative browser tab is active on desktop. */
+/** Default browse width ratio when a collaborative browser tab is active on desktop. */
 export const COLLAB_BROWSER_BROWSE_RATIO = 0.62;
-/** Operator-style takeover width ratio while the user directly controls the collaborative page. */
+/** Expanded takeover width ratio while the user directly controls the collaborative page. */
 export const COLLAB_BROWSER_TAKEOVER_RATIO = 0.7;
 
 export interface CollabBrowserFocusInput {

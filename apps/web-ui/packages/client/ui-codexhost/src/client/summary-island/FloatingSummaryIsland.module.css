@@ -397,7 +397,8 @@
 
   .itemBtn.subagentBtn,
   .itemBtn.uiCardItemBtn,
-  .uiCardsExpandBtn {
+  .uiCardsExpandBtn,
+  .overflowToggle {
     min-height: 44px;
   }
 }

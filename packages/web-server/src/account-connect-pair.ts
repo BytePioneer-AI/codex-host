@@ -210,8 +210,8 @@ export class AccountConnectJwksCache {
     }
 
     const canRefresh =
-      this.fetchedAtMs === 0 || nowMs - this.lastAttemptAtMs >= JWKS_REFRESH_COOLDOWN_MS;
-    if (canRefresh || expired) {
+      this.lastAttemptAtMs === 0 || nowMs - this.lastAttemptAtMs >= JWKS_REFRESH_COOLDOWN_MS;
+    if (canRefresh) {
       await this.refresh();
     }
     return this.keysByKid.get(kid) ?? null;

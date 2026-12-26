@@ -267,7 +267,7 @@ internal class AccountDirectConnector(
         device: AccountDevice,
         clientName: String,
         timeoutMs: Long = DEFAULT_DIRECT_CONNECT_TIMEOUT_MS,
-    ): DirectConnectResult {
+    ): DirectConnectResult = withContext(Dispatchers.Default) {
         val targetDeviceId = device.deviceId.trim()
         if (targetDeviceId.isEmpty()) {
             throw DevicePairException(DevicePairErrorCode.FAILED, "Invalid target device")
@@ -385,7 +385,7 @@ internal class AccountDirectConnector(
             throw DevicePairException(DevicePairErrorCode.FAILED, "Invalid peer share payload", error)
         }
 
-        return DirectConnectResult(
+        DirectConnectResult(
             requestId = requestId,
             sasCode = keys.sasCode,
             payload = payload,

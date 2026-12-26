@@ -314,4 +314,46 @@ class ComputerListMergerTest {
         assertEquals("CodexHost Android", formatAndroidClientName("", "  "))
         assertTrue(AccountUser("u1", "  zhang").badgeInitial == "Z")
     }
+
+    @Test
+    fun `treats shareable false devices as unavailable and avoids re-knocking stale local cache`() {
+        val disabledDevice = AccountDevice(
+            deviceId = "desk_disabled",
+            name = "Disabled Mac",
+            platform = "darwin",
+            relayHostId = "disabledhost1234567890abcd",
+            relayUrl = "https://ws.chost.dev",
+            hostPublicKey = validHostPubKey,
+            shareable = false,
+            shareFingerprint = "new_fp_disabled",
+            lastSeenAt = 1_766_600_000_000L,
+        )
+        assertFalse(disabledDevice.isDirectConnectReady)
+
+        val uncachedMerged = ComputerListMerger.merge(
+            localHosts = emptyList(),
+            accountDevices = listOf(disabledDevice),
+            currentUserId = "usr_alice",
+        )
+        assertEquals(ComputerTapAction.NO_ENTRY, uncachedMerged.single().action)
+
+        val cachedHost = StoredHost(
+            profile = HostProfile(
+                id = "profile-disabled-1",
+                name = "Disabled Mac",
+                origin = "https://app.chost.dev",
+                relayV2 = RelayV2Profile("https://ws.chost.dev", "disabledhost1234567890abcd"),
+                accountDeviceId = "desk_disabled",
+                accountUserId = "usr_alice",
+                shareFingerprint = "old_fp_disabled",
+            ),
+            token = "ExistingCachedToken",
+        )
+        val cachedMerged = ComputerListMerger.merge(
+            localHosts = listOf(cachedHost),
+            accountDevices = listOf(disabledDevice),
+            currentUserId = "usr_alice",
+        )
+        assertEquals(ComputerTapAction.OPEN_DIRECTLY, cachedMerged.single().action)
+    }
 }

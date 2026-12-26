@@ -138,7 +138,7 @@ internal data class AccountDevice(
         get() = normalizedHostPublicKey != null
 
     val isDirectConnectReady: Boolean
-        get() = hasConnectEntry && hasValidHostPublicKey
+        get() = shareable && hasConnectEntry && hasValidHostPublicKey
 
     companion object {
         private val RELAY_HOST_ID_PATTERN = Regex("^[A-Za-z0-9_-]{1,128}$")

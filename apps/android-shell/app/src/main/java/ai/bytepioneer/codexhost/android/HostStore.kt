@@ -150,31 +150,42 @@ internal class HostStore private constructor(context: Context) {
     }
 
     fun save(profile: HostProfile, token: String?, pruneDistinctKeyOfficialDuplicates: Boolean = false) {
-        val changed = synchronized(lock) {
+        val (changed, removedIds) = synchronized(lock) {
             val old = getLocked(profile.id)
             writeLocked(profile, token)
-            if (profile.isUnpinnedOfficialRelayV2()) {
+            val redundantIds = if (profile.isUnpinnedOfficialRelayV2()) {
                 val targetHostId = profile.relayV2?.hostId
-                val redundantIds = hostsLocked()
+                hostsLocked()
                     .filter {
                         it.profile.id != profile.id &&
                             it.profile.isUnpinnedOfficialRelayV2() &&
                             it.profile.origin == profile.origin &&
                             it.profile.relayV2?.hostId == targetHostId &&
+                            (
+                                !profile.isAccountCached ||
+                                    (it.profile.isAccountCached && it.profile.accountUserId == profile.accountUserId)
+                                ) &&
                             (pruneDistinctKeyOfficialDuplicates || it.token.isNullOrEmpty() || it.token == token)
                     }
                     .map { it.profile.id }
-                if (redundantIds.isNotEmpty()) {
-                    val editor = entries.edit()
-                    for (dupId in redundantIds) {
-                        editor.remove(dupId)
+                    .also { ids ->
+                        if (ids.isNotEmpty()) {
+                            val editor = entries.edit()
+                            for (dupId in ids) {
+                                editor.remove(dupId)
+                            }
+                            check(editor.commit())
+                        }
                     }
-                    check(editor.commit())
-                }
+            } else {
+                emptyList()
             }
-            old != null && !old.sameConnectionAs(StoredHost(profile, token))
+            (old != null && !old.sameConnectionAs(StoredHost(profile, token))) to redundantIds
         }
         if (changed) DirectNotificationService.stop(app, profile.id)
+        for (dupId in removedIds) {
+            DirectNotificationService.stop(app, dupId)
+        }
     }
 
     fun commitVerifiedRelayV2Pairing(

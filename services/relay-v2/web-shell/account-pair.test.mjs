@@ -598,4 +598,95 @@ describe("AccountPairClient zero-probing directory & direct connect (Relay v2 0x
     );
     assert.equal((await tabB.refreshSession()).accessToken, "acc_new");
   });
+
+  it("falls back to relayBaseUrl when device.relayUrl is empty and no directOrigin is set", async () => {
+    const storage = createMemoryStorage();
+    saveAccountSession(
+      { accessToken: "acc_fb", refreshToken: "ref_fb", user: { id: "u1", displayName: "U" } },
+      storage,
+    );
+    const hostEd25519 = await generateEd25519HostIdentity();
+    const desktopEcdh = await generateEphemeralPairKeyPair();
+    let connectedWsUrl = "";
+
+    const client = new AccountPairClient({
+      baseUrl: "https://account.chost.dev",
+      relayBaseUrl: "https://ws.chost.dev",
+      storage,
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({
+            ticket: "eyJ.fb.sig",
+            expiresAt: Date.now() + 60_000,
+            targetDeviceId: "desk_fb_01",
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+      webSocketFactory: (wsUrl) => {
+        connectedWsUrl = wsUrl;
+        return createFakeRelaySocket({
+          onHello: async (hello) => {
+            const derived = await derivePairSessionKeys({
+              ownPrivateKey: desktopEcdh.privateKey,
+              peerPublicKeyBase64Url: hello.clientPubKey,
+              requestId: hello.requestId,
+              fromDeviceId: hello.fromDeviceId,
+              toDeviceId: "desk_fb_01",
+            });
+            const ciphertext = await encryptPeerShareEnvelope(
+              derived.keyBtoA,
+              {
+                v: 1,
+                origin: "https://app.chost.dev",
+                token: "fallback_secret_token",
+                name: "Fallback Mac",
+                relayV2: {
+                  relayUrl: "https://ws.chost.dev",
+                  hostId: "abcdefghijklmnopqrstuvwx23",
+                  trustDomain: "official",
+                },
+              },
+              {
+                requestId: hello.requestId,
+                fromDeviceId: hello.fromDeviceId,
+                toDeviceId: "desk_fb_01",
+                direction: "b2a",
+              },
+            );
+            const hostSignature = await signHostTranscript(hostEd25519.privateKey, {
+              requestId: hello.requestId,
+              toDeviceId: "desk_fb_01",
+              fromDeviceId: hello.fromDeviceId,
+              clientPubKey: hello.clientPubKey,
+              serverPubKey: desktopEcdh.publicKeyBase64Url,
+              ciphertext,
+            });
+            return {
+              type: PACKET_ACCOUNT_PAIR_OK,
+              body: {
+                v: 1,
+                ok: true,
+                requestId: hello.requestId,
+                toDeviceId: "desk_fb_01",
+                serverPubKey: desktopEcdh.publicKeyBase64Url,
+                ciphertext,
+                hostSignature,
+              },
+            };
+          },
+        });
+      },
+    });
+
+    const device = {
+      deviceId: "desk_fb_01",
+      relayHostId: "abcdefghijklmnopqrstuvwx23",
+      relayUrl: "",
+      hostPublicKey: hostEd25519.hostPublicKey,
+    };
+    assert.equal(classifyAccountDevice(device), "relay");
+    const { payload } = await client.connectDeviceDirect(device);
+    assert.equal(connectedWsUrl, "wss://ws.chost.dev/v2/connect/abcdefghijklmnopqrstuvwx23");
+    assert.equal(payload.token, "fallback_secret_token");
+  });
 });

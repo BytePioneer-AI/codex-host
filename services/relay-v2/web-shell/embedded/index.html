@@ -5289,9 +5289,12 @@ throw makeAccountError(
 );
 }
 const relayHostId = typeof device.relayHostId === "string" ? device.relayHostId.trim() : "";
-const relayUrl = isHttpUrl(device.relayUrl) ? device.relayUrl.trim() : "";
+const hasValidRelayHostId = PAIR_RELAY_HOST_ID_RE.test(relayHostId);
+const hasDeviceRelayUrl = isHttpUrl(device.relayUrl);
 const directOrigin = isHttpUrl(device.directOrigin) ? device.directOrigin.trim() : "";
-const useRelay = Boolean(relayUrl && PAIR_RELAY_HOST_ID_RE.test(relayHostId));
+const useRelay =
+hasValidRelayHostId && (hasDeviceRelayUrl || (!directOrigin && isHttpUrl(this.relayBaseUrl)));
+const relayUrl = hasDeviceRelayUrl ? device.relayUrl.trim() : this.relayBaseUrl;
 if (!useRelay && !directOrigin) {
 throw makeAccountError("Target computer has no reachable endpoint", "HOST_UNREACHABLE");
 }
@@ -7080,6 +7083,16 @@ typeof cleanIncoming.shareFingerprint === "string" && cleanIncoming.shareFingerp
 : typeof existing?.shareFingerprint === "string" && existing.shareFingerprint.trim()
 ? existing.shareFingerprint.trim()
 : "";
+const credentialSource =
+cleanIncoming.credentialSource === "manual"
+? ""
+: existing
+? existing.credentialSource === "account"
+? "account"
+: ""
+: cleanIncoming.credentialSource === "account"
+? "account"
+: "";
 const entry = {
 ...(existing && typeof existing === "object" ? stripTransientProfileFields(existing) : {}),
 hostId: cleanIncoming.hostId,
@@ -7096,6 +7109,11 @@ lastAppVersion: cleanIncoming.lastAppVersion ?? existing?.lastAppVersion ?? "",
 ...(accountUserId ? { accountUserId } : {}),
 ...(shareFingerprint ? { shareFingerprint } : {}),
 };
+if (credentialSource === "account") {
+entry.credentialSource = "account";
+} else {
+delete entry.credentialSource;
+}
 delete entry.preserveExistingCustomLabel;
 delete entry.clearFallbackKeys;
 if (fallbackKeys.length > 0) {
@@ -7173,6 +7191,7 @@ return upsertHost({
 ...candidate,
 label: rawLabel,
 customLabel: hasNonDefaultIncomingLabel,
+credentialSource: "manual",
 });
 }
 if (existing && existing.key === candidate.key && !cleanNativeAttemptId) {
@@ -7191,6 +7210,7 @@ label: nextLabel,
 customLabel: nextCustomLabel,
 preserveExistingCustomLabel: keepCustom,
 lastConnectedAt: existing.lastConnectedAt ?? null,
+credentialSource: "manual",
 });
 }
 const preserveExistingCustomLabel = Boolean(existing?.customLabel) && !explicitUserLabel;
@@ -13401,8 +13421,25 @@ this.render();
 _clearAccountCachedCredentials() {
 this._directCredsCache?.clear?.();
 const hosts = loadSavedHosts();
-const kept = hosts.filter((h) => !h.accountDeviceId && !h.accountUserId);
-if (kept.length !== hosts.length) {
+let changed = false;
+const kept = [];
+for (const h of hosts) {
+if (h.credentialSource === "account") {
+changed = true;
+continue;
+}
+if (h.accountDeviceId || h.accountUserId || h.shareFingerprint) {
+const copy = { ...h };
+delete copy.accountDeviceId;
+delete copy.accountUserId;
+delete copy.shareFingerprint;
+kept.push(copy);
+changed = true;
+} else {
+kept.push(h);
+}
+}
+if (changed) {
 saveHosts(kept);
 }
 }
@@ -13478,10 +13515,11 @@ const saved = upsertHost({
 relayUrl,
 hostId: payload.relayV2.hostId,
 key: payload.token,
-pin: payload.relayV2.pin || dev.relayPin || "",
+pin: payload.relayV2.pin || "",
 label: payload.name || dev.name || "",
 platform: normalizeRemotePlatform(dev.platform),
 trustDomain,
+credentialSource: "account",
 accountDeviceId: dev.deviceId,
 accountUserId: currentUserId,
 shareFingerprint: dev.shareFingerprint || "",

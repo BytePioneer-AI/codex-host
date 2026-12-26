@@ -421,6 +421,7 @@ public final class URLSessionAccountKnockTransport: AccountDirectConnectKnockTra
         let timeoutTask = Task {
             let ns = UInt64(max(1, timeoutSeconds) * 1_000_000_000)
             try? await Task.sleep(nanoseconds: ns)
+            guard !Task.isCancelled else { return }
             timeoutBox.markTimedOut()
             task.cancel(with: .goingAway, reason: nil)
             session.invalidateAndCancel()

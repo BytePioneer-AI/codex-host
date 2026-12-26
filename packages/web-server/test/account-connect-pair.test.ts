@@ -9,6 +9,7 @@ import { WebSocket, WebSocketServer } from "ws";
 import {
   ACCOUNT_CONNECT_PAIR_HTTP_PATH,
   ACCOUNT_CONNECT_TICKET_AUD,
+  AccountConnectJwksCache,
   createAccountConnectPairHandler,
   loadOrCreateAccountConnectIdentity,
   serveAccountConnectPairHttp,
@@ -583,5 +584,36 @@ describe("Same-account direct connect (Relay v2 0x07/0x08/0x09 + LAN HTTP)", () 
       await new Promise<void>((r) => jwksServer.close(() => r()));
       tmp.cleanup();
     }
+  });
+
+  it("enforces the 5s refresh cooldown after a cold-start JWKS fetch failure", async () => {
+    let nowMs = 1_766_600_000_000;
+    let fetches = 0;
+    const key = makeEd25519Key("kid-cold");
+    const cache = new AccountConnectJwksCache(
+      "https://account.chost.dev/.well-known/jwks.json",
+      async () => {
+        fetches += 1;
+        if (fetches === 1) {
+          return new Response("upstream error", { status: 503 });
+        }
+        return new Response(JSON.stringify({ keys: [key.publicJwk] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      },
+      () => nowMs,
+    );
+
+    assert.equal(await cache.getPublicKey("kid-cold"), null);
+    assert.equal(fetches, 1);
+
+    nowMs += 4_999;
+    assert.equal(await cache.getPublicKey("kid-cold"), null);
+    assert.equal(fetches, 1);
+
+    nowMs += 1;
+    assert.notEqual(await cache.getPublicKey("kid-cold"), null);
+    assert.equal(fetches, 2);
   });
 });

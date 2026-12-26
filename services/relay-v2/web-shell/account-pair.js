@@ -1091,9 +1091,12 @@ export class AccountPairClient {
     }
 
     const relayHostId = typeof device.relayHostId === "string" ? device.relayHostId.trim() : "";
-    const relayUrl = isHttpUrl(device.relayUrl) ? device.relayUrl.trim() : "";
+    const hasValidRelayHostId = PAIR_RELAY_HOST_ID_RE.test(relayHostId);
+    const hasDeviceRelayUrl = isHttpUrl(device.relayUrl);
     const directOrigin = isHttpUrl(device.directOrigin) ? device.directOrigin.trim() : "";
-    const useRelay = Boolean(relayUrl && PAIR_RELAY_HOST_ID_RE.test(relayHostId));
+    const useRelay =
+      hasValidRelayHostId && (hasDeviceRelayUrl || (!directOrigin && isHttpUrl(this.relayBaseUrl)));
+    const relayUrl = hasDeviceRelayUrl ? device.relayUrl.trim() : this.relayBaseUrl;
     if (!useRelay && !directOrigin) {
       throw makeAccountError("Target computer has no reachable endpoint", "HOST_UNREACHABLE");
     }

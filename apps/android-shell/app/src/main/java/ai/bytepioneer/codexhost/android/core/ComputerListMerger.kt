@@ -188,6 +188,7 @@ internal object ComputerListMerger {
             }
         }
         return when {
+            !device.shareable -> ComputerTapAction.NO_ENTRY
             !device.hasConnectEntry -> ComputerTapAction.NO_ENTRY
             !device.hasValidHostPublicKey -> ComputerTapAction.HOST_KEY_MISSING
             else -> ComputerTapAction.DIRECT_CONNECT_AND_OPEN

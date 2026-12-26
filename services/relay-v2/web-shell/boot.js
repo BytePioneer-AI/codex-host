@@ -1894,6 +1894,16 @@ function upsertHost(profile) {
       : typeof existing?.shareFingerprint === "string" && existing.shareFingerprint.trim()
         ? existing.shareFingerprint.trim()
         : "";
+  const credentialSource =
+    cleanIncoming.credentialSource === "manual"
+      ? ""
+      : existing
+        ? existing.credentialSource === "account"
+          ? "account"
+          : ""
+        : cleanIncoming.credentialSource === "account"
+          ? "account"
+          : "";
   const entry = {
     ...(existing && typeof existing === "object" ? stripTransientProfileFields(existing) : {}),
     hostId: cleanIncoming.hostId,
@@ -1910,6 +1920,11 @@ function upsertHost(profile) {
     ...(accountUserId ? { accountUserId } : {}),
     ...(shareFingerprint ? { shareFingerprint } : {}),
   };
+  if (credentialSource === "account") {
+    entry.credentialSource = "account";
+  } else {
+    delete entry.credentialSource;
+  }
   delete entry.preserveExistingCustomLabel;
   delete entry.clearFallbackKeys;
   if (fallbackKeys.length > 0) {
@@ -1992,6 +2007,7 @@ export function prepareIncomingLinkProfile(
       ...candidate,
       label: rawLabel,
       customLabel: hasNonDefaultIncomingLabel,
+      credentialSource: "manual",
     });
   }
 
@@ -2011,6 +2027,7 @@ export function prepareIncomingLinkProfile(
       customLabel: nextCustomLabel,
       preserveExistingCustomLabel: keepCustom,
       lastConnectedAt: existing.lastConnectedAt ?? null,
+      credentialSource: "manual",
     });
   }
 
@@ -8772,8 +8789,25 @@ export class ShellApp {
   _clearAccountCachedCredentials() {
     this._directCredsCache?.clear?.();
     const hosts = loadSavedHosts();
-    const kept = hosts.filter((h) => !h.accountDeviceId && !h.accountUserId);
-    if (kept.length !== hosts.length) {
+    let changed = false;
+    const kept = [];
+    for (const h of hosts) {
+      if (h.credentialSource === "account") {
+        changed = true;
+        continue;
+      }
+      if (h.accountDeviceId || h.accountUserId || h.shareFingerprint) {
+        const copy = { ...h };
+        delete copy.accountDeviceId;
+        delete copy.accountUserId;
+        delete copy.shareFingerprint;
+        kept.push(copy);
+        changed = true;
+      } else {
+        kept.push(h);
+      }
+    }
+    if (changed) {
       saveHosts(kept);
     }
   }
@@ -8858,10 +8892,11 @@ export class ShellApp {
           relayUrl,
           hostId: payload.relayV2.hostId,
           key: payload.token,
-          pin: payload.relayV2.pin || dev.relayPin || "",
+          pin: payload.relayV2.pin || "",
           label: payload.name || dev.name || "",
           platform: normalizeRemotePlatform(dev.platform),
           trustDomain,
+          credentialSource: "account",
           accountDeviceId: dev.deviceId,
           accountUserId: currentUserId,
           shareFingerprint: dev.shareFingerprint || "",

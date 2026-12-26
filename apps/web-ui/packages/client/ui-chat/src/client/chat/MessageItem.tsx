@@ -49,6 +49,7 @@ import type {
   TurnErrorNode,
   UserMessageNode,
 } from "../contract/snapshot.ts";
+import { BrowserHandbackNotice } from "./BrowserHandbackNotice.tsx";
 import { GroupContextMessage } from "./GroupContextMessage.tsx";
 import { ScheduledRunNotice } from "./ScheduledRunNotice.tsx";
 import { UiCardReceiptNotice } from "./UiCardReceiptNotice.tsx";
@@ -404,7 +405,7 @@ function UserStyleBubble({
   t: ChatViewSlotProps["t"];
 }): ReactNode {
   const { rawTexts, attachments: contentAttachments, rest } = contentParts(content);
-  const { text, notice, groupContext, scheduleDelivery, uiCardReceipts } =
+  const { text, notice, browserHandback, groupContext, scheduleDelivery, uiCardReceipts } =
     resolveUserBubbleEnvelope(rawTexts);
   const renderedUiCardIds = useContext(RenderedUiCardIdsContext);
   const visibleUiCardReceipts = uiCardReceipts
@@ -416,8 +417,15 @@ function UserStyleBubble({
   const compactImages = attachments.length > 1;
   const truncated = (total: number): string => t("json.truncated", { total });
   const showBubble = text !== "" || rest.length > 0;
+  const isCenteredNotice = Boolean(notice || browserHandback);
   const canCollapse =
-    !notice && !groupContext && !scheduleDelivery && !uiCardReceipts && !editor && showBubble;
+    !notice &&
+    !browserHandback &&
+    !groupContext &&
+    !scheduleDelivery &&
+    !uiCardReceipts &&
+    !editor &&
+    showBubble;
   const collapse = useUserBubbleCollapse(
     canCollapse,
     `${editText ?? text}\0${String(rest.length)}`,
@@ -436,11 +444,11 @@ function UserStyleBubble({
   }
   return (
     <div
-      className={notice ? css.noticeRow : css.userRow}
+      className={isCenteredNotice ? css.noticeRow : css.userRow}
       data-pending-steering={pending || undefined}
       data-submission-echo={echo || undefined}
     >
-      <div className={notice ? css.noticeStack : css.userStack}>
+      <div className={isCenteredNotice ? css.noticeStack : css.userStack}>
         {responseAnnotations.length > 0 && (
           <div className={css.annotationRow} data-message-annotations>
             {responseAnnotations.map((annotation, index) => (
@@ -485,6 +493,23 @@ function UserStyleBubble({
                 }}
               >
                 <ThreadWatchNotice sections={notice} links={links} sessionId={sessionId} t={t} />
+                {rest.map((block, i) => (
+                  <JsonBlock
+                    key={i}
+                    label={t("message.extraBlock")}
+                    payload={block}
+                    truncatedLabel={truncated}
+                  />
+                ))}
+              </div>
+            ) : browserHandback ? (
+              <div
+                className={css.structuredEnvelope}
+                onClick={(event) => {
+                  if (event.detail >= 2) clampMultiClickSelection(event.currentTarget);
+                }}
+              >
+                <BrowserHandbackNotice notice={browserHandback} t={t} />
                 {rest.map((block, i) => (
                   <JsonBlock
                     key={i}
@@ -628,7 +653,7 @@ function UserStyleBubble({
           </div>
         )}
       </div>
-      {!notice && actions?.(copyText, editText)}
+      {!isCenteredNotice && actions?.(copyText, editText)}
     </div>
   );
 }

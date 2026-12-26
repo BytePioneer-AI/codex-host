@@ -4,7 +4,7 @@ import path from "node:path";
 
 import { codexhostDataDirectory } from "./external-clients.js";
 
-const SKILL_VERSION = 7;
+const SKILL_VERSION = 8;
 export const SIDEBAR_BROWSER_SKILL_NAME = "codexhost-browser";
 export const PREVIOUS_MANAGED_DIGESTS: readonly string[] = [
   "22517ae95809c0a7bf8bc55418f9fe8e412cbc1c5f72ac7daa479e32dce54f8a",
@@ -13,6 +13,7 @@ export const PREVIOUS_MANAGED_DIGESTS: readonly string[] = [
   "fc34395d95cd73f3ff740e12afd6de4d5e9a3791dae6955c6d6811f2a8b8e381",
   "ad1c7e8065ce21a441eeaae4871b4cf19a8378bf66b9ed8cf02af98009b9ef6b",
   "c67da95df5d9295f0bb1165d36b4b797dbdadd4239bf9d87fd0d439603d47ea6",
+  "e1ccf041c563e9e109a8386528aa3aa6e4db35f295c41679ba2b0d104e5501b5",
 ];
 
 export const CODEXHOST_BROWSER_SKILL = `---
@@ -70,8 +71,8 @@ Run \`browser --help\` or \`browser <command> --help\` for full option syntax.
 ## When the User Must Act
 
 - **Stop and hand off to the user** whenever the page requires login without provided credentials, two-factor authentication (2FA), a CAPTCHA or human-verification challenge, a browser-native permission or device-picker prompt, or a payment or irreversible high-impact submission.
-- **Never guess credentials or attempt to bypass verification**: keep the collaborative tab open (do not close it), stop sending further browser commands, and end the turn with one concise sentence telling the user what to complete directly in the sidebar browser and to reply when done.
-- **Resume cleanly on the same tab**: once the user replies that they are done, run \`browser snapshot\` on the existing collaborative tab to refresh page state and \`ref\` handles before continuing.
+- **Call \`browser handoff --reason "<concise reason>" [--tab <key>]\` and end the turn**: this marks the collaborative tab as \`awaiting_user\` and surfaces the reason with a **Take over** button directly in the sidebar browser and chat dock. Never guess credentials or attempt to bypass verification: keep the collaborative tab open (do not close it), do not poll or sleep waiting for the user, and end the turn with one concise sentence explaining what to complete in the sidebar browser.
+- **Resume cleanly on the same tab**: once the user finishes and clicks **Hand back** (or replies directly in chat), CodexHost automatically wakes this Thread so you can run \`browser snapshot\` on the existing collaborative tab to inspect the latest page state and refresh \`ref\` handles before continuing without repeating completed steps.
 
 ## Mandatory Error & Takeover Rules
 

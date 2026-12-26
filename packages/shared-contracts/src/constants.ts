@@ -4,6 +4,7 @@ export * from "./response-annotation.js";
 export * from "./delegation-mention.js";
 export * from "./skill-reference.js";
 export * from "./thread-watch-notice.js";
+export * from "./browser-handback-notice.js";
 export * from "./ui-card-receipt.js";
 export * from "./thread-link.js";
 export * from "./desktop-attachments.js";

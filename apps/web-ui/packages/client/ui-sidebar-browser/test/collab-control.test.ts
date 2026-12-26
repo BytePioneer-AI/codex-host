@@ -795,4 +795,57 @@ describe("collaborative tab deduplication and zombie cleanup", () => {
       });
     }
   });
+
+  it("handles awaiting_user handoff state, optimistic takeover inheritance, priority ordering, and dismiss", async () => {
+    const sentControls: Array<{ tabKey: string; action: string }> = [];
+    const store = new SidebarBrowserCollabStore({
+      sendControl: async (tabKey, action) => {
+        sentControls.push({ tabKey, action });
+        return true;
+      },
+    });
+    const autoOpened: string[] = [];
+    store.onAutoOpen((tab) => autoOpened.push(tab.tabKey));
+
+    store.applyServerTabs([
+      summary("collab:drive-1", {
+        boundThreadId: "session-1",
+        controlMode: "agent_driving",
+        updatedAt: 300,
+      }),
+      summary("collab:handoff-1", {
+        boundThreadId: "session-1",
+        controlMode: "awaiting_user",
+        handoffReason: "Sign in to GitHub",
+        updatedAt: 200,
+      }),
+      summary("collab:user-1", {
+        boundThreadId: "session-1",
+        controlMode: "user_control",
+        updatedAt: 400,
+      }),
+    ]);
+
+    expect(autoOpened).toEqual(["collab:drive-1", "collab:handoff-1"]);
+    // Priority: awaiting_user > agent_driving > user_control
+    expect(store.getActiveTabsForSession("session-1").map((t) => t.tabKey)).toEqual([
+      "collab:handoff-1",
+      "collab:drive-1",
+      "collab:user-1",
+    ]);
+
+    // Dismissing an awaiting_user tab transitions it locally to idle and sends RPC action="dismiss".
+    await store.dismiss("collab:handoff-1");
+    expect(sentControls).toEqual([{ tabKey: "collab:handoff-1", action: "dismiss" }]);
+    expect(store.getSnapshot().byKey.get("collab:handoff-1")?.controlMode).toBe("idle");
+    expect(store.getActiveTabsForSession("session-1").map((t) => t.tabKey)).toEqual([
+      "collab:drive-1",
+      "collab:user-1",
+    ]);
+
+    // Dismissing a user_control tab sends action="dismiss" (never "handback").
+    await store.dismiss("collab:user-1");
+    expect(sentControls.at(-1)).toEqual({ tabKey: "collab:user-1", action: "dismiss" });
+    expect(store.getSnapshot().byKey.get("collab:user-1")?.controlMode).toBe("idle");
+  });
 });

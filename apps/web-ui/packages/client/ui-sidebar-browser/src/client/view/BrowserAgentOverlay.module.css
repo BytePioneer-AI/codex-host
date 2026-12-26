@@ -670,6 +670,10 @@
   color: var(--dsw-alias-label-tertiary);
 }
 
+.awaitingIdentityBadge {
+  color: var(--dsw-alias-state-warn-label);
+}
+
 .harnessGlyph {
   display: block;
   flex: none;
@@ -706,6 +710,17 @@
 .actionCopy {
   min-width: 0;
   flex: 1 1 auto;
+  overflow: hidden;
+  color: var(--dsw-alias-label-secondary);
+  font: var(--dsw-font-xxs-12);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.reasonCopy {
+  min-width: 0;
+  flex: 1 1 auto;
+  max-width: 240px;
   overflow: hidden;
   color: var(--dsw-alias-label-secondary);
   font: var(--dsw-font-xxs-12);
@@ -891,16 +906,12 @@
   pointer-events: none;
 }
 
-.cornerDock .cornerHandbackButton {
+.cornerCapsule {
   pointer-events: auto;
-  box-sizing: border-box;
-  height: 36px;
-  min-height: 36px;
-  padding: 0 14px 0 12px;
-  gap: 6px;
-  color: var(--dsw-alias-label-primary);
-  font: var(--dsw-font-xs-strong-13);
-  letter-spacing: var(--dsw-tracking-control);
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
   border: 1px solid var(--dsw-alias-border-l4);
   border-radius: var(--dsw-radius-md);
   background: color-mix(in srgb, var(--dsw-alias-bg-layer-1) 96%, var(--dsw-static-neutral-50) 4%);
@@ -909,15 +920,9 @@
   box-shadow:
     inset 0 1px 0 color-mix(in srgb, var(--dsw-static-neutral-00) 92%, transparent),
     var(--dsw-elevation-panel);
-  transition:
-    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
-    border-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
-    color var(--dsw-duration-fast) var(--dsw-ease-snappy),
-    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
 }
 
-:global(body[data-ds-dark-theme]) .cornerDock .cornerHandbackButton {
-  color: color-mix(in srgb, var(--dsw-alias-label-primary) 94%, transparent);
+:global(body[data-ds-dark-theme]) .cornerCapsule {
   background: color-mix(
     in srgb,
     color-mix(
@@ -934,27 +939,79 @@
     var(--dsw-elevation-panel);
 }
 
+.cornerDock .cornerHandbackButton {
+  pointer-events: auto;
+  box-sizing: border-box;
+  height: 32px;
+  min-height: 32px;
+  padding: 0 12px 0 10px;
+  gap: 6px;
+  color: var(--dsw-alias-label-primary);
+  font: var(--dsw-font-xs-strong-13);
+  letter-spacing: var(--dsw-tracking-control);
+  border: 0;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  box-shadow: none;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
+}
+
+:global(body[data-ds-dark-theme]) .cornerDock .cornerHandbackButton {
+  color: color-mix(in srgb, var(--dsw-alias-label-primary) 94%, transparent);
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+}
+
 .cornerDock .cornerHandbackButton:active:not(:disabled) {
   background: var(--dsw-alias-interactive-bg-active);
-  border-color: var(--dsw-alias-border-l4);
 }
 
 :global(body[data-ds-dark-theme]) .cornerDock .cornerHandbackButton:active:not(:disabled) {
-  background: color-mix(in srgb, var(--dsw-static-neutral-bluish-850) 98%, transparent);
-  border-color: color-mix(in srgb, var(--dsw-static-neutral-00) 30%, transparent);
+  background: color-mix(in srgb, var(--dsw-static-neutral-00) 14%, transparent);
 }
 
 @media (hover: hover) and (pointer: fine) {
   .cornerDock .cornerHandbackButton:hover:not(:disabled) {
-    background: var(--dsw-alias-bg-layer-1);
-    border-color: color-mix(in srgb, var(--dsw-static-neutral-bluish-1000) 26%, transparent);
+    background: var(--dsw-alias-interactive-bg-hover);
   }
 
   :global(body[data-ds-dark-theme]) .cornerDock .cornerHandbackButton:hover:not(:disabled) {
     color: var(--dsw-alias-label-primary);
-    background: color-mix(in srgb, var(--dsw-static-neutral-bluish-875) 98%, transparent);
-    border-color: color-mix(in srgb, var(--dsw-static-neutral-00) 28%, transparent);
+    background: color-mix(in srgb, var(--dsw-static-neutral-00) 10%, transparent);
   }
+}
+
+.cornerDismissButton {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  color: var(--dsw-alias-label-tertiary);
+  background: transparent;
+  border: 0;
+  border-radius: var(--dsw-radius-sm);
+  cursor: pointer;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    color var(--dsw-duration-fast) var(--dsw-ease-snappy);
+}
+
+.cornerDismissButton:hover {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.cornerDismissButton:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid
+    var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: -1px;
 }
 
 /* ==================== Non-Stream Native Carrier Degraded Top Bar ==================== */
@@ -1120,7 +1177,8 @@
     min-width: 72px;
   }
 
-  .hudDismissButton {
+  .hudDismissButton,
+  .cornerDismissButton {
     min-width: 44px;
     min-height: 44px;
   }
@@ -1164,6 +1222,7 @@
   .hudPill .hudActionButton,
   .degradedRow .hudActionButton,
   .hudDismissButton,
+  .cornerDismissButton,
   .cornerDock .cornerHandbackButton,
   .auraBloom,
   .auraRim,

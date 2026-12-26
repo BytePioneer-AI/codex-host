@@ -39,12 +39,13 @@ export function resolveCollabBrowserFocusPolicy(
     input.attachOnly === true ||
     isCollabTabKey(input.tabKey) ||
     input.controlMode === "agent_driving" ||
+    input.controlMode === "awaiting_user" ||
     input.controlMode === "user_control";
   if (!isCollab) return null;
   return {
     collapseSidebar: true,
     minWidthRatio:
-      input.controlMode === "user_control"
+      input.controlMode === "user_control" || input.controlMode === "awaiting_user"
         ? COLLAB_BROWSER_TAKEOVER_RATIO
         : COLLAB_BROWSER_BROWSE_RATIO,
   };

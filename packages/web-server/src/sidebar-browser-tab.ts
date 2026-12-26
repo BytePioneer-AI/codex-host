@@ -62,6 +62,7 @@ import type { SnapshotMemory } from "./sidebar-browser-observe.ts";
 import {
   SidebarBrowserTabControlState,
   type AgentRunSession,
+  type BrowserHandbackResumePayload,
   type CollabTabMetadata,
   type UrlForwardMapping,
 } from "./sidebar-browser-control-state.ts";
@@ -72,6 +73,7 @@ import {
   hasSpareSlot as hasViewerSpareSlot,
   inFlightBytes,
   matchHeldInputRelease,
+  releaseAgentHeldPageInput,
   releaseAllViewersHeldInput,
   releaseDisconnectedViewerInput,
   releaseMatchingViewerInput,
@@ -86,6 +88,7 @@ export {
 export {
   UserTakeoverError,
   type AgentRunSession,
+  type BrowserHandbackResumePayload,
   type CollabTabMetadata,
 } from "./sidebar-browser-control-state.ts";
 
@@ -109,6 +112,7 @@ export interface SidebarBrowserTabOptions {
   readonly initialViewportMode?: SidebarBrowserViewportMode;
   readonly initialForwardMapping?: UrlForwardMapping;
   readonly onCollabChange?: () => void;
+  readonly onHandbackResume?: (payload: BrowserHandbackResumePayload) => Promise<void> | void;
   readonly getDefaultUserAgent?: () => string | undefined;
   readonly thinkingHoldMs?: number;
   /** Grace delay before freezing a hidden idle page via CDP WebLifecycleState. */
@@ -203,10 +207,10 @@ export class SidebarBrowserTab {
       delayMs: tabOptions.hiddenFreezeDelayMs,
       canFreeze: () =>
         !this.closed &&
-        this.cdp !== undefined &&
-        this.page !== undefined &&
+        Boolean(this.cdp && this.page) &&
         !this.hasVisibleViewer() &&
         !this.isDrivingForTakeover() &&
+        !(this.controlMode === "awaiting_user" || this.controlMode === "user_control") &&
         this.activeLifecycleOps === 0 &&
         !this.dialogManagerValue?.hasPendingDialog,
       getCdp: () => (this.closed ? undefined : this.cdp),
@@ -234,20 +238,12 @@ export class SidebarBrowserTab {
     }
     this.control = new SidebarBrowserTabControlState({
       tabKey: key,
-      ...(tabOptions.collabTab === undefined ? {} : { collabTab: tabOptions.collabTab }),
-      ...(tabOptions.createdByAgent === undefined
-        ? {}
-        : { createdByAgent: tabOptions.createdByAgent }),
-      ...(tabOptions.boundThreadId === undefined
-        ? {}
-        : { boundThreadId: tabOptions.boundThreadId }),
-      ...(tabOptions.boundAgentLabel === undefined
-        ? {}
-        : { boundAgentLabel: tabOptions.boundAgentLabel }),
-      ...(tabOptions.originHostId === undefined ? {} : { originHostId: tabOptions.originHostId }),
-      ...(tabOptions.thinkingHoldMs === undefined
-        ? {}
-        : { thinkingHoldMs: tabOptions.thinkingHoldMs }),
+      collabTab: tabOptions.collabTab,
+      createdByAgent: tabOptions.createdByAgent,
+      boundThreadId: tabOptions.boundThreadId,
+      boundAgentLabel: tabOptions.boundAgentLabel,
+      originHostId: tabOptions.originHostId,
+      thinkingHoldMs: tabOptions.thinkingHoldMs,
       now: this.nowFn,
       onBroadcast: (state) => {
         this.broadcast(state);
@@ -554,45 +550,47 @@ export class SidebarBrowserTab {
     return session;
   }
 
+  requestHandoff(params: {
+    readonly threadId: string;
+    readonly agentLabel: string;
+    readonly reason: string;
+    readonly originHostId?: string;
+  }): SidebarBrowserControlState {
+    void this.idleLifecycle.resume();
+    return this.control.requestHandoff(params, this.state.url);
+  }
   takeover(reason: SidebarBrowserTakeoverReason): SidebarBrowserControlState {
     void this.idleLifecycle.resume();
     void this.dialogManagerValue?.clear("user_takeover");
     return this.control.takeover(reason, this.state.url);
   }
-
   handback(): SidebarBrowserControlState {
-    return this.control.handback(this.state.url);
+    const result = this.control.handback(this.state.url);
+    if (result.resume !== undefined && this.tabOptions.onHandbackResume !== undefined) {
+      void Promise.resolve(this.tabOptions.onHandbackResume(result.resume)).catch((error) => {
+        console.warn("[sidebar-browser] handback resume callback failed:", error);
+      });
+    }
+    return result.state;
   }
-
+  dismiss(): SidebarBrowserControlState {
+    return this.control.dismiss(this.state.url);
+  }
   refreshThinkingHold(threadId: string): void {
     this.control.refreshThinkingHold(threadId, this.getFallbackUrl);
   }
-
   settleThinkingHold(threadId: string): boolean {
     return this.control.settleThinkingHold(threadId, this.state.url);
   }
-
   handbackOnTurnStart(threadId: string): boolean {
     return this.control.handbackOnTurnStart(threadId, this.state.url);
   }
+  invalidateThreadControl(threadId: string): boolean {
+    return this.control.invalidateThreadControl(threadId, this.state.url);
+  }
 
   private releaseAgentHeldInput(): void {
-    const page = this.page;
-    if (
-      page === undefined ||
-      page.isClosed() ||
-      (this.agentHeldKeys.size === 0 && this.agentHeldButtons.size === 0)
-    ) {
-      return;
-    }
-    const keys = [...this.agentHeldKeys];
-    const buttons = [...this.agentHeldButtons];
-    this.agentHeldKeys.clear();
-    this.agentHeldButtons.clear();
-    void (async () => {
-      for (const key of keys) await page.keyboard.up(key).catch(() => undefined);
-      for (const button of buttons) await page.mouse.up({ button }).catch(() => undefined);
-    })();
+    releaseAgentHeldPageInput(this.page, this.agentHeldKeys, this.agentHeldButtons);
   }
 
   owns(page: Page): boolean {
@@ -703,6 +701,8 @@ export class SidebarBrowserTab {
           this.takeover("manual_button");
         } else if (message.action === "handback") {
           this.handback();
+        } else if (message.action === "dismiss") {
+          this.dismiss();
         }
         return;
       case "visible": {
@@ -735,7 +735,8 @@ export class SidebarBrowserTab {
       case "navigate":
         this.primaryViewer = viewer;
         this.touchLease();
-        if (this.isDrivingForTakeover()) this.takeover("navigation");
+        if (this.isDrivingForTakeover() || this.controlMode === "awaiting_user")
+          this.takeover("navigation");
         this.selectPopups.clear();
         this.inputBatcher.seal();
         void this.navigate(message.url);
@@ -745,7 +746,8 @@ export class SidebarBrowserTab {
       case "reload":
         this.primaryViewer = viewer;
         this.touchLease();
-        if (this.isDrivingForTakeover()) this.takeover("navigation");
+        if (this.isDrivingForTakeover() || this.controlMode === "awaiting_user")
+          this.takeover("navigation");
         this.selectPopups.clear();
         this.inputBatcher.seal();
         void this.history(message.type);
@@ -757,6 +759,11 @@ export class SidebarBrowserTab {
         if (this.isDrivingForTakeover()) {
           this.releaseHeldInputIfMatching(viewer, message);
           return;
+        }
+        if (this.controlMode === "awaiting_user") {
+          if (message.type === "mouse" && message.action === "down") this.takeover("pointer_input");
+          else if ((message.type === "key" && message.action === "down") || message.type === "text")
+            this.takeover("keyboard_input");
         }
         const isUserActivity =
           (message.type === "mouse" && message.action === "down") ||
@@ -1435,7 +1442,6 @@ export class SidebarBrowserTab {
       .catch(() => undefined);
   }
 
-  /** Allow an already-held key/button release through while driving without moving the pointer. */
   private releaseHeldInputIfMatching(viewer: Viewer, message: SidebarBrowserClientMessage): void {
     const release = matchHeldInputRelease(viewer, message);
     if (release === null) return;

@@ -77,7 +77,16 @@ export function SidebarBrowserControlDock({
   }
 
   const isDriving = primary.controlMode === "agent_driving";
+  const isAwaitingUser = primary.controlMode === "awaiting_user";
   const agentName = primary.boundAgentLabel?.trim() || t("collab.defaultAgent");
+  const handoffReason = primary.handoffReason?.trim();
+  const headlineText = isDriving
+    ? t("collab.dock.driving", { agent: agentName })
+    : isAwaitingUser
+      ? handoffReason
+        ? t("collab.dock.awaitingUserWithReason", { agent: agentName, reason: handoffReason })
+        : t("collab.dock.awaitingUser", { agent: agentName })
+      : t("collab.dock.takenOver");
 
   return (
     <section
@@ -89,11 +98,13 @@ export function SidebarBrowserControlDock({
       <div className={css.row}>
         <span
           className={
-            isDriving ? css.identityBadge : `${css.identityBadge} ${css.userIdentityBadge}`
+            isDriving || isAwaitingUser
+              ? css.identityBadge
+              : `${css.identityBadge} ${css.userIdentityBadge}`
           }
           aria-hidden="true"
         >
-          {isDriving ? (
+          {isDriving || isAwaitingUser ? (
             <AgentHarnessIcon
               agentLabel={agentName}
               size={17}
@@ -104,8 +115,8 @@ export function SidebarBrowserControlDock({
             <UiIcon icon={Cursor02Icon} size={14} strokeWidth={1.65} />
           )}
         </span>
-        <span className={css.headline}>
-          {isDriving ? t("collab.dock.driving", { agent: agentName }) : t("collab.dock.takenOver")}
+        <span className={css.headline} title={handoffReason ?? headlineText}>
+          {headlineText}
         </span>
 
         <div className={css.actions}>
@@ -134,6 +145,42 @@ export function SidebarBrowserControlDock({
                 {t("collab.takeover")}
               </Button>
             </>
+          ) : isAwaitingUser ? (
+            <>
+              <Button
+                variant="ghost"
+                size="sm"
+                icon={<IconRightUpOutlineRegular size={14} />}
+                className={`${css.actionButton} ${css.viewButton}`}
+                onClick={() => {
+                  onRevealTab(String(sessionId), primary);
+                }}
+              >
+                {t("collab.dock.view")}
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                icon={<IconSwapOutlineRegular size={14} />}
+                className={`${css.actionButton} ${css.handbackButton}`}
+                onClick={() => {
+                  void collabStore.handback(primary.tabKey);
+                }}
+              >
+                {t("collab.handback")}
+              </Button>
+              <button
+                type="button"
+                className={css.dismissButton}
+                aria-label={t("collab.dismiss")}
+                title={t("collab.dismiss")}
+                onClick={() => {
+                  void collabStore.dismiss(primary.tabKey);
+                }}
+              >
+                <IconCloseOutlineRegular size={14} />
+              </button>
+            </>
           ) : (
             <>
               <Button
@@ -153,7 +200,7 @@ export function SidebarBrowserControlDock({
                 aria-label={t("collab.dismiss")}
                 title={t("collab.dismiss")}
                 onClick={() => {
-                  collabStore.dismissDockTab(primary.tabKey);
+                  void collabStore.dismiss(primary.tabKey);
                 }}
               >
                 <IconCloseOutlineRegular size={14} />

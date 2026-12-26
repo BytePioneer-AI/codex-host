@@ -19,6 +19,7 @@ import {
   sidebarBrowserControlParamsSchema,
   sidebarBrowserControlResultSchema,
   sidebarBrowserDialogParamsSchema,
+  sidebarBrowserHandoffParamsSchema,
   sidebarBrowserOpenParamsSchema,
   sidebarBrowserOpenedTabSchema,
   sidebarBrowserPendingDialogSchema,
@@ -63,13 +64,32 @@ describe("sidebar browser bridge and client-channel contracts", () => {
       action: "takeover",
     });
     expect(
+      sidebarBrowserControlParamsSchema.parse({
+        tabKey: "collab:tab-1",
+        action: "dismiss",
+      }),
+    ).toEqual({
+      tabKey: "collab:tab-1",
+      action: "dismiss",
+    });
+    expect(
       sidebarBrowserControlResultSchema.parse({
         ok: true,
         tabKey: "collab:tab-1",
-        controlMode: "user_control",
+        controlMode: "awaiting_user",
         revision: 4,
       }),
-    ).toMatchObject({ ok: true, controlMode: "user_control" });
+    ).toMatchObject({ ok: true, controlMode: "awaiting_user" });
+    expect(
+      sidebarBrowserHandoffParamsSchema.parse({
+        tabKey: "collab:tab-1",
+        reason: "  Complete 2FA  ",
+      }),
+    ).toEqual({
+      tabKey: "collab:tab-1",
+      reason: "Complete 2FA",
+    });
+    expect(sidebarBrowserHandoffParamsSchema.safeParse({ reason: "   " }).success).toBe(false);
   });
 
   it("validates bridge descriptors, action steps, observations, and envelopes", () => {
@@ -85,6 +105,7 @@ describe("sidebar browser bridge and client-channel contracts", () => {
       "network",
       "screenshot",
       "run-code",
+      "handoff",
       "close",
       "status",
     ]);

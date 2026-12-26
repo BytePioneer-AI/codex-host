@@ -92,6 +92,8 @@ export interface BrowserFrame extends HostObservable<BrowserFrameState> {
   takeover?(reason?: SidebarBrowserTakeoverReason): void;
   /** Hand control back to the Agent after a user takeover. */
   handback?(): void;
+  /** Dismiss user takeover or handoff prompt without waking the Agent. */
+  dismiss?(): void;
   /** Commit an option index into the active streamed native `<select>` popup. */
   selectOption?(popupId: number, optionIndex: number): void;
   /** Dismiss the active streamed native `<select>` popup without changing its value. */

@@ -95,6 +95,7 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
     switchToStream,
     takeover,
     handback,
+    dismiss,
     selectOption,
     dismissSelectPopup,
     collabStore,
@@ -426,6 +427,9 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
           onHandback={() => {
             handback(tab.id);
           }}
+          onDismiss={() => {
+            dismiss(tab.id);
+          }}
           t={t}
         />
       )}
@@ -494,6 +498,9 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
             onHandback={() => {
               handback(tab.id);
             }}
+            onDismiss={() => {
+              dismiss(tab.id);
+            }}
             t={t}
           />
         )}
@@ -533,6 +540,7 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
             attachOnlyParam.current &&
             (target !== undefined ||
               frame.agentControl?.mode === "agent_driving" ||
+              frame.agentControl?.mode === "awaiting_user" ||
               frame.agentControl?.mode === "user_control")
           ) &&
           (target === undefined || frame.loading) &&

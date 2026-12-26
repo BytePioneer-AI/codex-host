@@ -601,6 +601,10 @@
   background: var(--dsw-alias-label-secondary);
 }
 
+.titleStatusDot[data-sidebar-browser-tab-dot="awaiting_user"] {
+  background: var(--dsw-alias-state-warn-primary);
+}
+
 /* 3x3 GPU-composited aurora activity matrix replacing the globe glyph while the Agent drives. */
 .titleActivityMatrix {
   --sb-tab-core: color-mix(

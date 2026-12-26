@@ -16,6 +16,7 @@ import {
   sidebarBrowserCloseParamsSchema,
   sidebarBrowserConsoleParamsSchema,
   sidebarBrowserDialogParamsSchema,
+  sidebarBrowserHandoffParamsSchema,
   sidebarBrowserNetworkParamsSchema,
   sidebarBrowserOpenParamsSchema,
   sidebarBrowserRunCodeParamsSchema,
@@ -51,6 +52,7 @@ import {
   persistTabScreenshot,
   raceWithTimeoutAndSignal,
 } from "./sidebar-browser-sandbox.ts";
+import { toSandboxJsonValue } from "./sidebar-browser-lifecycle.ts";
 import {
   executeSidebarBrowserStep,
   raceActionWithDialog,
@@ -132,6 +134,8 @@ export class SidebarBrowserCollabController {
           return await this.handleScreenshot(req, params, externalSignal);
         case "run-code":
           return await this.handleRunCode(req, params, externalSignal);
+        case "handoff":
+          return this.handleHandoff(req, params);
         case "close":
           return await this.handleClose(req, params);
         case "status":
@@ -1278,7 +1282,7 @@ export class SidebarBrowserCollabController {
       return okResponse({
         tabKey: tab.key,
         pageInstanceId,
-        result: toJsonValue(sandboxOutcome.value),
+        result: toSandboxJsonValue(sandboxOutcome.value),
         ...(sandboxOutcome.logs.length > 0 ? { logs: [...sandboxOutcome.logs] } : {}),
         url: finished.displayUrl,
         title: finished.title,
@@ -1298,6 +1302,43 @@ export class SidebarBrowserCollabController {
       session.signal.removeEventListener("abort", forwardSessionAbort);
       session.finish();
     }
+  }
+
+  private handleHandoff(
+    req: SidebarBrowserBridgeRequest,
+    rawParams: JsonObject,
+  ): SidebarBrowserBridgeResponse {
+    const parsed = sidebarBrowserHandoffParamsSchema.safeParse(rawParams);
+    if (!parsed.success) {
+      return errorResponse(
+        "INVALID_ARGUMENT",
+        parsed.error.issues[0]?.message ?? "Invalid handoff parameters",
+      );
+    }
+    const { tab, page, pageInstanceId } = this.resolveBoundTab(
+      req.callerThreadId,
+      parsed.data.tabKey,
+    );
+    if (tab.controlMode === "user_control") {
+      return errorResponse("USER_IN_CONTROL", "User currently controls this browser tab.", {
+        tabKey: tab.key,
+      });
+    }
+    const controlState = tab.requestHandoff({
+      threadId: req.callerThreadId,
+      agentLabel: req.agentLabel ?? "Agent",
+      reason: parsed.data.reason,
+      ...(req.originHostId === undefined ? {} : { originHostId: req.originHostId }),
+    });
+    return okResponse({
+      tabKey: tab.key,
+      pageInstanceId,
+      controlMode: tab.controlMode,
+      reason: parsed.data.reason,
+      url: tab.currentDisplayUrl() ?? tab.toDisplayUrl(page.url()),
+      title: tab.currentTitle(),
+      controlState: controlState as unknown as JsonValue,
+    });
   }
 
   private async handleClose(
@@ -1456,15 +1497,4 @@ function emptySettled(): SettledActionDiagnostics {
     pageErrors: [],
     consoleErrors: [],
   };
-}
-
-function toJsonValue(value: unknown): JsonValue {
-  if (value === undefined || value === null) return null;
-  if (typeof value === "string" || typeof value === "boolean") return value;
-  if (typeof value === "number") return Number.isFinite(value) ? value : String(value);
-  try {
-    return JSON.parse(JSON.stringify(value)) as JsonValue;
-  } catch {
-    return String(value);
-  }
 }

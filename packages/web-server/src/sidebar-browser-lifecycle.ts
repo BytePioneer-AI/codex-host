@@ -1,4 +1,5 @@
 import type { CDPSession, Page } from "playwright-core";
+import type { JsonValue } from "@codexhost/shared-contracts";
 import type { SidebarBrowserClientMessage } from "@codexhost/shared-contracts/sidebar-browser";
 
 export const DEFAULT_HIDDEN_FREEZE_DELAY_MS = 5_000;
@@ -252,4 +253,35 @@ export async function releaseDisconnectedViewerInput(
       await page.mouse.up({ button }).catch(() => undefined);
     }
   }
+}
+
+/** Coerce an arbitrary sandbox return value into a JSON-safe value. */
+export function toSandboxJsonValue(value: unknown): JsonValue {
+  if (value === undefined || value === null) return null;
+  if (typeof value === "string" || typeof value === "boolean") return value;
+  if (typeof value === "number") return Number.isFinite(value) ? value : String(value);
+  try {
+    return JSON.parse(JSON.stringify(value)) as JsonValue;
+  } catch {
+    return String(value);
+  }
+}
+
+/** Release keys and mouse buttons held by the Agent on takeover or handoff. */
+export function releaseAgentHeldPageInput(
+  page: Page | undefined,
+  heldKeys: Set<string>,
+  heldButtons: Set<"left" | "middle" | "right">,
+): void {
+  if (page === undefined || page.isClosed() || (heldKeys.size === 0 && heldButtons.size === 0)) {
+    return;
+  }
+  const keys = [...heldKeys];
+  const buttons = [...heldButtons];
+  heldKeys.clear();
+  heldButtons.clear();
+  void (async () => {
+    for (const key of keys) await page.keyboard.up(key).catch(() => undefined);
+    for (const button of buttons) await page.mouse.up({ button }).catch(() => undefined);
+  })();
 }

@@ -14,6 +14,7 @@ import {
 
 import { isDeferredPendingRecord, withoutInjectedText } from "../src/external-thread-side-chat.js";
 import { packGroupContext } from "../src/group-context-packer.js";
+import { HOST_SKILLS_PROMPT_HEADER, formatHostSkillsPrompt } from "../src/host-skills-prompt.js";
 import {
   appendUiCardsDeveloperInstructions,
   formatUiCardsFirstTurnPrompt,
@@ -72,7 +73,7 @@ describe("ui-cards private Skill", () => {
 });
 
 describe("ui-cards first-turn prompts", () => {
-  it("dynamically prepends <codexhost_ui> on external first turn without pre-filling pendingInjectedText and strips cleanly on replay", () => {
+  it("dynamically prepends <codexhost_skills> on external first turn without pre-filling pendingInjectedText and strips cleanly on replay", () => {
     const stored = {
       state: "creating" as const,
       nativeSessionRef: undefined,
@@ -100,16 +101,17 @@ describe("ui-cards first-turn prompts", () => {
 
     expect(injected.through).toBe(0);
     expect(injected.prefix).toBeDefined();
-    expect(injected.text).toContain("<codexhost_ui>");
-    expect(injected.text).toContain(
-      "Session host: CodexHost. Read the SKILL.md below before using this host-only skill:",
-    );
-    expect(injected.text).toContain(`codexhost-ui (${expectedSkillPath})`);
+    expect(injected.text).toContain("<codexhost_skills>");
+    expect(injected.text).toContain("</codexhost_skills>");
+    expect(injected.text).not.toContain("<codexhost_ui>");
+    expect(injected.text).not.toContain("codexhost-browser");
+    expect(injected.text).toContain(HOST_SKILLS_PROMPT_HEADER);
+    expect(injected.text).toContain(`- codexhost-ui (${expectedSkillPath}):`);
     expect(injected.text).not.toContain("ui --help");
     expect(injected.text).toContain(userText);
     expect(stored.pendingInjectedText).toBeUndefined();
 
-    // Official Codex Desktop (`origin === "desktop"`) explicitly disables `<codexhost_ui>` injection.
+    // Official Codex Desktop (`origin === "desktop"`) explicitly disables UI cards injection.
     const desktopSkipped = withFirstTurnUiCardsInjectedText(stored, userText, {
       dataDirectory: "/tmp/ch-data",
       injectUiCards: false,
@@ -147,20 +149,40 @@ describe("ui-cards first-turn prompts", () => {
     expect(turn2.prefix).toBeUndefined();
   });
 
-  it("validates managed official developerInstructions for <codexhost_ui> alone or combined with <codexhost_role>", () => {
+  it("validates managed official developerInstructions for <codexhost_skills>, legacy blocks, and <codexhost_role> combinations", () => {
     const uiOnly = formatUiCardsFirstTurnPrompt({ dataDirectory: "/tmp/ch-data" });
+    const bothSkills = formatHostSkillsPrompt({
+      uiCards: true,
+      sidebarBrowser: true,
+      dataDirectory: "/home/alice/.codexhost",
+    })!;
     const roleOnly =
       '<codexhost_role slug="reviewer" name="Reviewer">\nReview diffs.\n</codexhost_role>';
     const combined = appendUiCardsDeveloperInstructions(roleOnly, {
       dataDirectory: "/tmp/ch-data",
     });
+    const roleWithBothSkills = `${roleOnly}\n\n${bothSkills}`;
 
+    // Current unified `<codexhost_skills>` block alone and combined with `<codexhost_role>`.
     expect(isManagedOfficialDeveloperInstructions(uiOnly)).toBe(true);
+    expect(isManagedOfficialDeveloperInstructions(bothSkills)).toBe(true);
     expect(isManagedOfficialDeveloperInstructions(roleOnly)).toBe(true);
     expect(isManagedOfficialDeveloperInstructions(combined)).toBe(true);
+    expect(isManagedOfficialDeveloperInstructions(roleWithBothSkills)).toBe(true);
+    expect(isManagedOfficialDeveloperInstructions(`${bothSkills}\n\n${roleOnly}`)).toBe(true);
     expect(appendUiCardsDeveloperInstructions(combined, { dataDirectory: "/tmp/ch-data" })).toBe(
       combined,
     );
+
+    // Legacy `<codexhost_ui>` and `<codexhost_browser>` blocks remain valid for old thread resume.
+    const legacyUi = "<codexhost_ui>\nlegacy ui\n</codexhost_ui>";
+    const legacyBrowser = "<codexhost_browser>legacy browser</codexhost_browser>";
+    expect(isManagedOfficialDeveloperInstructions(legacyUi)).toBe(true);
+    expect(isManagedOfficialDeveloperInstructions(legacyBrowser)).toBe(true);
+    expect(isManagedOfficialDeveloperInstructions(`${legacyUi}\n\n${legacyBrowser}`)).toBe(true);
+    expect(
+      isManagedOfficialDeveloperInstructions(`${roleOnly}\n\n${legacyUi}\n\n${legacyBrowser}`),
+    ).toBe(true);
 
     // Role bodies containing a literal </codexhost_role> tag remain valid when wrapped properly.
     const roleWithLiteralClose =
@@ -170,17 +192,27 @@ describe("ui-cards first-turn prompts", () => {
     });
     expect(isManagedOfficialDeveloperInstructions(roleWithLiteralClose)).toBe(true);
     expect(isManagedOfficialDeveloperInstructions(combinedWithLiteralClose)).toBe(true);
+    expect(isManagedOfficialDeveloperInstructions(`${roleWithLiteralClose}\n\n${bothSkills}`)).toBe(
+      true,
+    );
+    expect(
+      isManagedOfficialDeveloperInstructions(
+        `${roleWithLiteralClose}\n\n${legacyUi}\n\n${legacyBrowser}`,
+      ),
+    ).toBe(true);
     expect(isManagedOfficialDeveloperInstructions(`${roleWithLiteralClose}\nextra text`)).toBe(
       false,
     );
 
-    // Unmanaged text outside managed tags must still be rejected.
+    // Unmanaged text outside managed tags or unclosed blocks must still be rejected.
     expect(isManagedOfficialDeveloperInstructions("Arbitrary user prompt")).toBe(false);
     expect(isManagedOfficialDeveloperInstructions(`${uiOnly}\nextra text`)).toBe(false);
+    expect(isManagedOfficialDeveloperInstructions("<codexhost_skills>unclosed")).toBe(false);
     expect(isManagedOfficialDeveloperInstructions("<codexhost_ui>unclosed")).toBe(false);
+    expect(isManagedOfficialDeveloperInstructions("<codexhost_browser>unclosed")).toBe(false);
   });
 
-  it("injects the single-sentence UI cards rule in group-context-packer only on first wake (includeRules=true)", () => {
+  it("injects the compact silent-read UI cards rule in group-context-packer only on first wake (includeRules=true)", () => {
     const roomId = groupRoomIdSchema.parse(randomUUID());
     const memberId = groupMemberIdSchema.parse(randomUUID());
     const threadId = hostThreadIdSchema.parse("t1");
@@ -229,6 +261,7 @@ describe("ui-cards first-turn prompts", () => {
 
     const firstWake = packGroupContext(room, room.members[0]!, messages);
     expect(firstWake).toContain("UI cards: read ");
+    expect(firstWake).toContain("silently (without announcing it)");
     expect(firstWake).toContain(path.join("skills", "codexhost-ui", "SKILL.md"));
     expect(firstWake).not.toContain("~/.codexhost");
     expect(firstWake).not.toContain("ui --help");

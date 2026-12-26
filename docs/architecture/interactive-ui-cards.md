@@ -24,8 +24,8 @@ CodexHost 提供跨 Harness、跨 1:1 与群聊会话的统一交互卡片引擎
 - **私有 Skill 隔离**：Host 启动时幂等将 `codexhost-ui` Skill（v2，涵盖 `decide`、`render --mode spec`、`render --mode html`、积木清单、表达式语法、选型与单步 stdin 用法约束）写至 `<codexhostDataDir>/skills/codexhost-ui/SKILL.md`（默认 `~/.codexhost/skills/codexhost-ui/SKILL.md`），不写入全局 `~/.agents/skills/` 或 `~/.claude/skills/`，避免非托管外部终端误触。
 - **CLI 托管校验**：`codexhost ui decide|render|withdraw` 强制要求托管环境凭据（`CODEXHOST_THREAD_ID` 或原生 Codex `CODEX_THREAD_ID`、`CODEXHOST_RUNTIME_TOKEN`、`CODEXHOST_RUNTIME_ENDPOINT`），拒绝非托管调用。
 - **首轮单句提示（UI 不可见）**：
-  - **外部 Harness 1:1**：在首次真实 `turn.start` 动态前置 `<codexhost_ui>...</codexhost_ui>` 并记录 `{ offset, length, sha256 }` 到 `injectedTurnPrefixes`，回放时由 `withoutInjectedText` 自动剥离。不预填 `pendingInjectedText`（保持 prewarm 会话可回收），不修改 Antigravity `_meta.antigravity.systemPrompt.append`（保持 1× 计费）。
-  - **官方 Codex 1:1**：通过原生 `developerInstructions` 注入，并在 `official-runtime-owner.ts` 校验放行受管 `<codexhost_ui>` 块（含与 `<codexhost_role>` 组合）。
+  - **外部 Harness 1:1**：在首次真实 `turn.start` 动态前置单一 `<codexhost_skills>...</codexhost_skills>` 块（按当前会话门控收口 `codexhost-ui` 与可选 `codexhost-browser`）并记录 `{ offset, length, sha256 }` 到 `injectedTurnPrefixes`，回放时由 `withoutInjectedText` 自动剥离。不预填 `pendingInjectedText`（保持 prewarm 会话可回收），不修改 Antigravity `_meta.antigravity.systemPrompt.append`（保持 1× 计费）。
+  - **官方 Codex 1:1**：通过原生 `developerInstructions` 合并写入单一 `<codexhost_skills>` 块，并在 `official-runtime-owner.ts` 校验放行 `<codexhost_skills>` 及老会话遗留的 `<codexhost_ui>` / `<codexhost_browser>` 块（含与 `<codexhost_role>` 组合）。
   - **群聊房间**：仅在首轮下发规则（`includeRules = true`）时附加到 `group-context-packer.ts` 的 `rulesBlock`。
 
 ## 表达式、沙箱与资产安全边界

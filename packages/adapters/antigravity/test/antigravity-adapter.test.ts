@@ -1491,6 +1491,136 @@ describe("Antigravity ACP Session", () => {
       db.close();
     }
   });
+  it("forks earlier persisted turns on a resumed session while a newer turn or subagent runs", async () => {
+    const home = await mkdtemp(path.join(os.tmpdir(), "agy-live-fork-resumed-"));
+    directories.push(home);
+    const activePrompt = deferred<AntigravityPromptResult>();
+    const { adapter, transports } = fixture(
+      { environment: { HOME: home, USERPROFILE: home } },
+      (transport, index) => {
+        if (index === 0) transport.result = activePrompt;
+      },
+    );
+    const nativeRef = ref();
+    const db = await createNativeHistoryDatabase(home, nativeRef.nativeSessionId);
+    db.exec(`PRAGMA journal_mode = WAL;
+      ALTER TABLE steps ADD COLUMN metadata BLOB;
+      CREATE TABLE trajectory_meta (trajectory_id TEXT, cascade_id TEXT);
+      CREATE TABLE trajectory_metadata_blob (id TEXT PRIMARY KEY, data BLOB);`);
+    db.prepare("INSERT INTO trajectory_meta VALUES (?, ?)").run(
+      randomUUID(),
+      nativeRef.nativeSessionId,
+    );
+    userStep(db, 0, "turn 0");
+    answerStep(db, 1, "answer 0");
+    userStep(db, 2, "turn 1");
+    answerStep(db, 3, "answer 1");
+    const subActive = randomUUID();
+    const summaryPath = path.join(home, ".gemini", "antigravity-cli", "conversation_summaries.db");
+    const summaries = new DatabaseSync(summaryPath);
+    summaries.exec(
+      "CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, status TEXT, step_count INTEGER, last_user_input_time TEXT, raw_summary BLOB, last_user_input_step_index INTEGER, last_modified_time TEXT, not_fully_idle INTEGER, killed INTEGER, parent_conversation_id TEXT)",
+    );
+    summaries
+      .prepare(
+        "INSERT INTO conversation_summaries VALUES (?, 'CASCADE_RUN_STATUS_RUNNING', 4, '2026-01-01T00:00:00Z', ?, 2, '2026-01-01T00:00:00Z', 1, 0, NULL)",
+      )
+      .run(nativeRef.nativeSessionId, Buffer.from("main"));
+    try {
+      const source = await sessionOf(await adapter.open({ kind: "resume", cwd: home, nativeRef }));
+      const transport = await start(source.session, transports);
+      await vi.waitFor(() => expect(transport.prompt).toHaveBeenCalledTimes(1));
+
+      // Before turn-2's userStep commits, turn-0 already has cutoff=2 (turn-1) so it forks immediately.
+      const forkedEarly = await adapter.open({
+        kind: "fork",
+        cwd: home,
+        sourceRef: nativeRef,
+        checkpoint: { ...nativeRef, checkpointId: "turn-0" },
+      });
+      expect(forkedEarly).toMatchObject({ ok: true });
+      if (forkedEarly.ok) await forkedEarly.value.close();
+
+      // Commit turn-2 and spawn a running subagent owned by turn-2.
+      userStep(db, 4, "turn 2 active");
+      answerStep(db, 5, `spawned ${subActive}`);
+      summaries
+        .prepare(
+          "INSERT INTO conversation_summaries VALUES (?, 'CASCADE_RUN_STATUS_RUNNING', 1, '2026-01-01T00:00:00Z', ?, 0, '2026-01-01T00:00:00Z', 1, 0, ?)",
+        )
+        .run(subActive, Buffer.from("sub"), nativeRef.nativeSessionId);
+      const forkedPrev = await adapter.open({
+        kind: "fork",
+        cwd: home,
+        sourceRef: nativeRef,
+        checkpoint: { ...nativeRef, checkpointId: "turn-1" },
+      });
+      expect(forkedPrev.ok).toBe(true);
+      if (forkedPrev.ok) {
+        const snap = await forkedPrev.value.readSnapshot();
+        assert(snap.ok);
+        expect(snap.value.turns.map((turn) => turn.input)).toEqual([
+          [{ type: "text", text: "turn 0" }],
+          [{ type: "text", text: "turn 1" }],
+        ]);
+        await forkedPrev.value.close();
+      }
+      activePrompt.resolve({ stopReason: "end_turn" });
+      await completed(source.outputs);
+    } finally {
+      summaries.close();
+      db.close();
+    }
+  });
+  it("forks earlier persisted turns on an idle session while background work is active", async () => {
+    const home = await mkdtemp(path.join(os.tmpdir(), "agy-live-fork-wake-idle-"));
+    directories.push(home);
+    const { adapter, transports } = fixture({ environment: { HOME: home, USERPROFILE: home } });
+    const nativeRef = ref();
+    const db = await createNativeHistoryDatabase(home, nativeRef.nativeSessionId);
+    db.exec(`PRAGMA journal_mode = WAL;
+      CREATE TABLE trajectory_meta (trajectory_id TEXT, cascade_id TEXT);
+      CREATE TABLE trajectory_metadata_blob (id TEXT PRIMARY KEY, data BLOB);`);
+    db.prepare("INSERT INTO trajectory_meta VALUES (?, ?)").run(
+      randomUUID(),
+      nativeRef.nativeSessionId,
+    );
+    userStep(db, 0, "idle turn 0");
+    answerStep(db, 1, "idle answer 0");
+    systemStep(db, 2, "wake-bg", "task_notification");
+    answerStep(db, 3, "wake bg answer", "wake-bg");
+    try {
+      const source = await sessionOf(await adapter.open({ kind: "resume", cwd: home, nativeRef }));
+      const transport = await start(source.session, transports);
+      userStep(db, 4, "settled turn");
+      answerStep(db, 5, "settled answer");
+      transport.result.resolve({ stopReason: "end_turn" });
+      await completed(source.outputs);
+      const spy = vi.spyOn(source.session, "hasBackgroundWork").mockReturnValue(true);
+      try {
+        const forked = await adapter.open({
+          kind: "fork",
+          cwd: home,
+          sourceRef: nativeRef,
+          checkpoint: { ...nativeRef, checkpointId: "turn-0" },
+        });
+        expect(forked).toMatchObject({ ok: true });
+        if (forked.ok) await forked.value.close();
+        const forkedWake = await adapter.open({
+          kind: "fork",
+          cwd: home,
+          sourceRef: nativeRef,
+          checkpoint: { ...nativeRef, checkpointId: "wake-2" },
+        });
+        expect(forkedWake).toMatchObject({ ok: true });
+        if (forkedWake.ok) await forkedWake.value.close();
+      } finally {
+        spy.mockRestore();
+      }
+    } finally {
+      db.close();
+    }
+  });
   it.each(["retry", "trailing"])(
     "collects a late transcript via %s and attributes cross-Turn timing",
     async (mode) => {

@@ -167,6 +167,13 @@ export class AntigravitySubagents {
       (state) => state.status === "running" || state.status === "pending",
     );
   }
+  runningIds(): string[] {
+    const ids: string[] = [];
+    for (const [id, state] of this.#states) {
+      if (state.status === "running" || state.status === "pending") ids.push(id);
+    }
+    return ids;
+  }
   state(id: string): HostSubagentState | undefined {
     return this.#states.get(id);
   }

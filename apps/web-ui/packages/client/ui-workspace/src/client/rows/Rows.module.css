@@ -938,10 +938,9 @@
   flex: none;
 }
 
+/* Let the strip own the gaps, including when no quick action is visible. */
 .quickActions {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
+  display: contents;
 }
 
 /* Touch rows keep a visible 44px menu target. */
@@ -973,15 +972,15 @@
     container-type: inline-size;
   }
 
-  /* Keep room for a readable title after the icon, indentation and actions.
-     The menu already includes both archive and pin. */
+  /* Only our archive and pin buttons have menu equivalents. A plugin
+     can register a row action without a corresponding menu item. */
   @container (width < 192px) {
-    .sessionRow .quickActions {
+    .sessionRow .quickActions .iconButton {
       display: none;
     }
   }
 
-  :global([data-phone-drawer]) .sessionRow .quickActions {
+  :global([data-phone-drawer]) .sessionRow .quickActions .iconButton {
     display: none;
   }
 

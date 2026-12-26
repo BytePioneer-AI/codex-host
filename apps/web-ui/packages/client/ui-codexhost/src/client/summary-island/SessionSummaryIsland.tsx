@@ -569,8 +569,7 @@ export function SessionSummaryIslandToggle({
   }, [controller, paneLayout.mode, sessionId]);
 
   const islandState = resolveSummaryIslandState(paneLayout, pinnedOpen, overlayOpen, false);
-  const canLazyLoadGitOnOpen =
-    !islandState.open && !isRemote && Boolean(summaryCwd) && !gitState.reposLoaded;
+  const canLazyLoadGitOnOpen = !isRemote && Boolean(summaryCwd) && !gitState.reposLoaded;
   if (!eligible || (sections.length === 0 && !canLazyLoadGitOnOpen)) return null;
 
   return (

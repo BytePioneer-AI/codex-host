@@ -952,8 +952,7 @@ export function GroupChatPage({
 
   const summaryIslandLabels = useMemo(() => createSummaryIslandLabels(t), [t]);
 
-  const canLazyLoadGitOnOpen =
-    !summaryIslandWantsOpen && gitBackingSessionId !== undefined && !gitState.reposLoaded;
+  const canLazyLoadGitOnOpen = gitBackingSessionId !== undefined && !gitState.reposLoaded;
   const showSummaryIslandToggle =
     islandSpaceAvailable && (summaryIslandSections.length > 0 || canLazyLoadGitOnOpen);
   const summaryIslandState = resolveSummaryIslandState(
@@ -964,12 +963,12 @@ export function GroupChatPage({
   );
   const pageBodyStyle = useMemo<CSSProperties | undefined>(
     () =>
-      summaryIslandState.activeShiftReserve > 0
+      summaryIslandSections.length > 0 && summaryIslandState.activeShiftReserve > 0
         ? ({
             "--dsh-summary-island-reserve": `${summaryIslandState.activeShiftReserve}px`,
           } as CSSProperties)
         : undefined,
-    [summaryIslandState.activeShiftReserve],
+    [summaryIslandSections.length, summaryIslandState.activeShiftReserve],
   );
 
   const handleLoadEarlier = useCallback((): Promise<boolean> => {
@@ -2105,7 +2104,7 @@ export function GroupChatPage({
             />
           </div>
 
-          {showSummaryIslandToggle && (
+          {showSummaryIslandToggle && summaryIslandSections.length > 0 && (
             <FloatingSummaryIsland
               open={summaryIslandState.open}
               mode={islandLayout.mode}

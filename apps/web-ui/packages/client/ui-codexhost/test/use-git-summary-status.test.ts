@@ -102,4 +102,87 @@ describe("useGitSummaryStatus lazy fetch and session-switch cancellation", () =>
     expect(calls[1]?.sessionId).toBe("s2");
     expect(calls[1]?.signal?.aborted).toBe(false);
   });
+
+  it("keeps an in-flight git status read alive when only refreshToken changes for the same session", async () => {
+    const pending = Promise.withResolvers<undefined>();
+    const calls: Array<{ sessionId: string; signal?: AbortSignal }> = [];
+    const store: GitSummaryStoreLike = {
+      subscribe: () => () => undefined,
+      getSnapshot: () => INITIAL_GIT_SESSION_STATE,
+      getChangeCount: () => 0,
+      refreshStatusThrottled: vi.fn((sessionId, options) => {
+        calls.push({ sessionId, signal: options?.signal });
+        return pending.promise;
+      }),
+      refreshStatus: vi.fn(async (sessionId, options) => {
+        calls.push({ sessionId, signal: options?.signal });
+        return undefined;
+      }),
+    };
+
+    act(() => {
+      root.render(
+        createElement(Harness, {
+          gitStore: store,
+          sessionId: "group-s1" as SessionId,
+          enabled: true,
+          refreshToken: 1,
+        }),
+      );
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(250);
+    });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.signal?.aborted).toBe(false);
+
+    // Simulating incoming group messages updating room.updatedAt while the first read is still running.
+    act(() => {
+      root.render(
+        createElement(Harness, {
+          gitStore: store,
+          sessionId: "group-s1" as SessionId,
+          enabled: true,
+          refreshToken: 2,
+        }),
+      );
+    });
+    act(() => {
+      root.render(
+        createElement(Harness, {
+          gitStore: store,
+          sessionId: "group-s1" as SessionId,
+          enabled: true,
+          refreshToken: 3,
+        }),
+      );
+    });
+    expect(calls[0]?.signal?.aborted).toBe(false);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    expect(calls).toHaveLength(1);
+
+    // Once the in-flight read settles, a subsequent refreshToken triggers a new fetch.
+    await act(async () => {
+      pending.resolve(undefined);
+      await Promise.resolve();
+    });
+    act(() => {
+      root.render(
+        createElement(Harness, {
+          gitStore: store,
+          sessionId: "group-s1" as SessionId,
+          enabled: true,
+          refreshToken: 4,
+        }),
+      );
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(250);
+    });
+    expect(calls).toHaveLength(2);
+    expect(calls[0]?.signal?.aborted).toBe(false);
+    expect(calls[1]?.signal?.aborted).toBe(false);
+  });
 });

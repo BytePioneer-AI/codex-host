@@ -165,4 +165,84 @@ describe("Web slow RPC deduplication & short modelCatalog caching", () => {
     expect(await loadSideChatModelCatalog()).toEqual(catalog);
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
+
+  it("clearSideChatModelCatalogCache does not abort active callers and prevents stale responses from repopulating cache", async () => {
+    const stalePending = Promise.withResolvers<Response>();
+    const freshPending = Promise.withResolvers<Response>();
+    const signals: Array<AbortSignal | undefined> = [];
+    const fetchMock = vi.fn((_url: string, init?: RequestInit) => {
+      signals.push(init?.signal ?? undefined);
+      return signals.length === 1 ? stalePending.promise : freshPending.promise;
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const activeCaller = loadSideChatModelCatalog();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    clearSideChatModelCatalogCache();
+    expect(signals[0]?.aborted).toBe(false);
+
+    const staleCatalog = { groups: [{ id: "stale", name: "Stale", models: [] }] };
+    stalePending.resolve(jsonResponse({ result: { ok: true, value: staleCatalog } }));
+    expect(await activeCaller).toEqual(staleCatalog);
+
+    // Next caller must not receive the stale response from cache.
+    const nextCaller = loadSideChatModelCatalog();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const freshCatalog = { groups: [{ id: "fresh", name: "Fresh", models: [] }] };
+    freshPending.resolve(jsonResponse({ result: { ok: true, value: freshCatalog } }));
+    expect(await nextCaller).toEqual(freshCatalog);
+
+    // Fresh response is now cached.
+    expect(await loadSideChatModelCatalog()).toEqual(freshCatalog);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("clearGroupModelCatalogCache clears refresh flights for hostId and blocks stale cache writeback", async () => {
+    const staleRead = Promise.withResolvers<Response>();
+    const staleRefresh = Promise.withResolvers<Response>();
+    const freshRead = Promise.withResolvers<Response>();
+    let fetchCalls = 0;
+    const fetchMock = vi.fn(() => {
+      fetchCalls += 1;
+      if (fetchCalls === 1) return staleRead.promise;
+      if (fetchCalls === 2) return staleRefresh.promise;
+      return freshRead.promise;
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const oldRead = groupsApi.loadModelCatalog("peer:alpha");
+    const oldRefresh = groupsApi.loadModelCatalog("peer:alpha", { refresh: true });
+    expect(fetchCalls).toBe(2);
+
+    clearGroupModelCatalogCache("peer:alpha");
+
+    // Stale read and refresh flights must not populate cache after invalidation.
+    const staleCatalog = {
+      groups: [{ id: "stale", name: "Stale", models: [] }],
+      routableProviders: [],
+      failures: [],
+      notInstalled: [],
+    };
+    staleRead.resolve(jsonResponse({ result: { ok: true, value: staleCatalog } }));
+    staleRefresh.resolve(jsonResponse({ result: { ok: true, value: staleCatalog } }));
+    expect(await oldRead).toEqual(staleCatalog);
+    expect(await oldRefresh).toEqual(staleCatalog);
+
+    // New refresh call must not piggyback on the invalidated refresh flight.
+    const newRead = groupsApi.loadModelCatalog("peer:alpha", { refresh: true });
+    expect(fetchCalls).toBe(3);
+    const freshCatalog = {
+      groups: [{ id: "fresh", name: "Fresh", models: [] }],
+      routableProviders: [],
+      failures: [],
+      notInstalled: [],
+    };
+    freshRead.resolve(jsonResponse({ result: { ok: true, value: freshCatalog } }));
+    expect(await newRead).toEqual(freshCatalog);
+
+    // Fresh catalog is cached for subsequent normal reads.
+    expect(await groupsApi.loadModelCatalog("peer:alpha")).toEqual(freshCatalog);
+    expect(fetchCalls).toBe(3);
+  });
 });

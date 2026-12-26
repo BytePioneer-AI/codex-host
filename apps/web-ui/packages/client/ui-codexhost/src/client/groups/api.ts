@@ -523,6 +523,8 @@ const groupModelCatalogCache = new Map<
   { readonly value: ModelCatalog; readonly expiresAt: number }
 >();
 const groupModelCatalogInFlight = new Map<string, Promise<ModelCatalog>>();
+let groupModelCatalogGeneration = 0;
+const groupModelCatalogHostGenerations = new Map<string, number>();
 
 function groupModelCatalogKey(hostId: string, harnessId?: string): string {
   return `${hostId}\0${harnessId ?? ""}`;
@@ -530,16 +532,25 @@ function groupModelCatalogKey(hostId: string, harnessId?: string): string {
 
 export function clearGroupModelCatalogCache(hostId?: string): void {
   if (hostId === undefined) {
+    groupModelCatalogGeneration += 1;
+    groupModelCatalogHostGenerations.clear();
     groupModelCatalogCache.clear();
     groupModelCatalogInFlight.clear();
     return;
   }
+  groupModelCatalogHostGenerations.set(
+    hostId,
+    (groupModelCatalogHostGenerations.get(hostId) ?? 0) + 1,
+  );
   const prefix = `${hostId}\0`;
+  const refreshPrefix = `refresh\0${prefix}`;
   for (const key of groupModelCatalogCache.keys()) {
     if (key.startsWith(prefix)) groupModelCatalogCache.delete(key);
   }
   for (const key of groupModelCatalogInFlight.keys()) {
-    if (key.startsWith(prefix)) groupModelCatalogInFlight.delete(key);
+    if (key.startsWith(prefix) || key.startsWith(refreshPrefix)) {
+      groupModelCatalogInFlight.delete(key);
+    }
   }
 }
 
@@ -646,6 +657,8 @@ export const groupsApi = {
     const existingRefresh = refresh ? groupModelCatalogInFlight.get(flightKey) : undefined;
     if (existingRefresh !== undefined) return existingRefresh;
 
+    const generation = groupModelCatalogGeneration;
+    const hostGeneration = groupModelCatalogHostGenerations.get(hostId) ?? 0;
     const flight = (async (): Promise<ModelCatalog> => {
       try {
         const value = await groupCall<ModelCatalog>(
@@ -657,10 +670,16 @@ export const groupsApi = {
           },
           READ_CALL_OPTIONS,
         );
-        groupModelCatalogCache.set(key, {
-          value,
-          expiresAt: Date.now() + GROUP_MODEL_CATALOG_CACHE_TTL_MS,
-        });
+        if (
+          generation === groupModelCatalogGeneration &&
+          (groupModelCatalogHostGenerations.get(hostId) ?? 0) === hostGeneration &&
+          groupModelCatalogInFlight.get(flightKey) === flight
+        ) {
+          groupModelCatalogCache.set(key, {
+            value,
+            expiresAt: Date.now() + GROUP_MODEL_CATALOG_CACHE_TTL_MS,
+          });
+        }
         return value;
       } catch (error) {
         if (error instanceof GroupRequestError && error.code === "host/no-harness") {

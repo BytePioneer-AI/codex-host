@@ -216,9 +216,11 @@ let sideChatModelCatalogFlight:
     }
   | undefined;
 
+let sideChatModelCatalogGeneration = 0;
+
 export function clearSideChatModelCatalogCache(): void {
+  sideChatModelCatalogGeneration += 1;
   sideChatModelCatalogCache = undefined;
-  sideChatModelCatalogFlight?.controller.abort();
   sideChatModelCatalogFlight = undefined;
 }
 
@@ -233,6 +235,7 @@ export async function loadSideChatModelCatalog(
   }
   if (sideChatModelCatalogFlight === undefined) {
     const controller = new AbortController();
+    const generation = sideChatModelCatalogGeneration;
     const created = {
       controller,
       promise: Promise.resolve({ groups: [] }) as Promise<SideChatModelCatalog>,
@@ -245,10 +248,15 @@ export async function loadSideChatModelCatalog(
           { hostId: "local" },
           controller.signal,
         );
-        sideChatModelCatalogCache = {
-          value,
-          expiresAt: Date.now() + SIDE_CHAT_MODEL_CATALOG_TTL_MS,
-        };
+        if (
+          generation === sideChatModelCatalogGeneration &&
+          sideChatModelCatalogFlight === created
+        ) {
+          sideChatModelCatalogCache = {
+            value,
+            expiresAt: Date.now() + SIDE_CHAT_MODEL_CATALOG_TTL_MS,
+          };
+        }
         return value;
       } catch (error) {
         if (error instanceof RelatedThreadsApiError && error.code === "host/no-harness") {

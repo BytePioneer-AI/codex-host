@@ -1022,6 +1022,28 @@ it("deduplicates concurrent read-only /api/ch/v1/rpc calls while bypassing cache
   });
   assert.equal(calls, 2);
 
+  // After forced refresh succeeds, a subsequent normal read must not piggyback on the pre-refresh flight.
+  const thirdPending = Promise.withResolvers<{
+    harnessId: string;
+    harnessName: string;
+    account: null;
+    afterRefresh: boolean;
+  }>();
+  let normalCallsAfterRefresh = 0;
+  t.mock.method(host, "request", async (method: string, params: Record<string, unknown>) => {
+    if (method === "codexhost/harness/accounts/inspect" && params.refresh !== true) {
+      normalCallsAfterRefresh += 1;
+      return thirdPending.promise;
+    }
+    return {};
+  });
+  const third = post({ harnessId: "pi" });
+  thirdPending.resolve({ harnessId: "pi", harnessName: "Pi", account: null, afterRefresh: true });
+  assert.deepEqual(await third, {
+    result: { harnessId: "pi", harnessName: "Pi", account: null, afterRefresh: true },
+  });
+  assert.equal(normalCallsAfterRefresh, 1);
+
   pending.resolve({ harnessId: "pi", harnessName: "Pi", account: null });
   const [firstReply, secondReply] = await Promise.all([first, second]);
   assert.deepEqual(firstReply, { result: { harnessId: "pi", harnessName: "Pi", account: null } });

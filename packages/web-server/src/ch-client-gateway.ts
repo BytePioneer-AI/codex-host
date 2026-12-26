@@ -86,11 +86,40 @@ function dedupeKeyForChannelRpc(method: string, params: Record<string, unknown>)
   return `${method}\0${stableJsonKey(params)}`;
 }
 
+function isForcedReadOnlyRefresh(method: string, params: Record<string, unknown>): boolean {
+  if (!READ_ONLY_DEDUPE_METHODS.has(method)) return false;
+  if (params.refresh !== true && params.force !== true) return false;
+  if (
+    (method === HARNESS_INSTALLATION_METHOD || method === CODEX_INSTALLATION_METHOD) &&
+    params.action !== "check"
+  ) {
+    return false;
+  }
+  return true;
+}
+
 function requestWithChannelDedupe(
   targetChannel: NonNullable<ChHostClient["realtime"]>,
   method: string,
   params: Record<string, unknown>,
 ): Promise<unknown> {
+  if (isForcedReadOnlyRefresh(method, params)) {
+    const bucket = inFlightChannelRpcs.get(targetChannel);
+    const prefix = `${method}\0`;
+    const staleFlights = bucket
+      ? [...bucket.entries()].filter(([entryKey]) => entryKey.startsWith(prefix))
+      : [];
+    return targetChannel.request(method, params).then((result) => {
+      if (bucket) {
+        for (const [entryKey, staleFlight] of staleFlights) {
+          if (bucket.get(entryKey) === staleFlight) {
+            bucket.delete(entryKey);
+          }
+        }
+      }
+      return result;
+    });
+  }
   const key = dedupeKeyForChannelRpc(method, params);
   if (key === null) return targetChannel.request(method, params);
   let bucket = inFlightChannelRpcs.get(targetChannel);

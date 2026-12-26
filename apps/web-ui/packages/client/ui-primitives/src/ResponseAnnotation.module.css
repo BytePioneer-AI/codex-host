@@ -759,6 +759,12 @@
 }
 
 @media (hover: none), (pointer: coarse) {
+  .trayToggle {
+    min-width: 44px;
+    min-height: 44px;
+    padding: 0 10px 0 8px;
+  }
+
   .trayEditBtn,
   .trayRemove {
     opacity: 0.85;

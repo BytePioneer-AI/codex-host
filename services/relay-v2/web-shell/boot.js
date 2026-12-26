@@ -2191,6 +2191,17 @@ function maskAccessKey(key) {
  * without invoking native brand-checked getters/setters and tracks outbound `bufferedAmount`.
  */
 export function createProxiedWebSocketClass(getSession, BaseWebSocket = NativeWebSocket) {
+  const createCloseEvent = (code, reason, wasClean) => {
+    if (typeof CloseEvent === "function") {
+      return new CloseEvent("close", { code, reason, wasClean });
+    }
+    const ev = new Event("close");
+    ev.code = code;
+    ev.reason = reason;
+    ev.wasClean = wasClean;
+    return ev;
+  };
+
   class TunnelWebSocket extends EventTarget {
     static CONNECTING = 0;
     static OPEN = 1;
@@ -2212,13 +2223,14 @@ export function createProxiedWebSocketClass(getSession, BaseWebSocket = NativeWe
       this._onmessage = null;
       this._onerror = null;
       this._onclose = null;
+      this._sendQueue = Promise.resolve();
 
       const session = getSession();
       if (!session) {
         queueMicrotask(() => {
           this._readyState = 3;
           this._emit("error", new Event("error"));
-          this._emit("close", new CloseEvent("close", { code: 1006, reason: "Tunnel inactive" }));
+          this._emit("close", createCloseEvent(1006, "Tunnel inactive", false));
         });
         return;
       }
@@ -2256,11 +2268,7 @@ export function createProxiedWebSocketClass(getSession, BaseWebSocket = NativeWe
           this._readyState = 3;
           this._emit(
             "close",
-            new CloseEvent("close", {
-              code: typeof code === "number" ? code : 1000,
-              reason: reason || "",
-              wasClean: code === 1000,
-            }),
+            createCloseEvent(typeof code === "number" ? code : 1000, reason || "", code === 1000),
           );
         },
       });
@@ -2356,58 +2364,59 @@ export function createProxiedWebSocketClass(getSession, BaseWebSocket = NativeWe
       this.dispatchEvent(event);
     }
 
+    _enqueueSend(byteLen, sendFn) {
+      this._bufferedAmount += byteLen;
+      const run = () => Promise.resolve().then(sendFn);
+      const next = this._sendQueue.then(run, run);
+      this._sendQueue = next.catch(() => {});
+      void next
+        .catch(() => {})
+        .finally(() => {
+          this._bufferedAmount = Math.max(0, this._bufferedAmount - byteLen);
+        });
+    }
+
     send(data) {
       if (this._readyState !== 1 || !this._handle) {
         throw new DOMException("WebSocket is not open", "InvalidStateError");
       }
+      const handle = this._handle;
       if (typeof data === "string") {
         const byteLen = utf8Encode(data).byteLength;
-        this._bufferedAmount += byteLen;
-        void Promise.resolve(this._handle.sendText(data))
-          .catch(() => {})
-          .finally(() => {
-            this._bufferedAmount = Math.max(0, this._bufferedAmount - byteLen);
-          });
+        this._enqueueSend(byteLen, () => handle.sendText(data));
       } else if (typeof Blob !== "undefined" && data instanceof Blob) {
         const byteLen = data.size;
-        this._bufferedAmount += byteLen;
-        void data
-          .arrayBuffer()
-          .then((buf) => this._handle.sendBinary(new Uint8Array(buf)))
-          .catch(() => {})
-          .finally(() => {
-            this._bufferedAmount = Math.max(0, this._bufferedAmount - byteLen);
-          });
+        this._enqueueSend(byteLen, async () => {
+          const buf = await data.arrayBuffer();
+          return handle.sendBinary(new Uint8Array(buf));
+        });
       } else if (data instanceof ArrayBuffer || ArrayBuffer.isView(data)) {
-        const byteLen = data.byteLength;
-        this._bufferedAmount += byteLen;
-        void Promise.resolve(this._handle.sendBinary(data))
-          .catch(() => {})
-          .finally(() => {
-            this._bufferedAmount = Math.max(0, this._bufferedAmount - byteLen);
-          });
+        const copy =
+          data instanceof ArrayBuffer
+            ? new Uint8Array(data).slice()
+            : new Uint8Array(data.buffer, data.byteOffset, data.byteLength).slice();
+        this._enqueueSend(copy.byteLength, () => handle.sendBinary(copy));
       } else {
         const str = String(data);
         const byteLen = utf8Encode(str).byteLength;
-        this._bufferedAmount += byteLen;
-        void Promise.resolve(this._handle.sendText(str))
-          .catch(() => {})
-          .finally(() => {
-            this._bufferedAmount = Math.max(0, this._bufferedAmount - byteLen);
-          });
+        this._enqueueSend(byteLen, () => handle.sendText(str));
       }
     }
 
     close(code = 1000, reason = "") {
       if (this._readyState === 2 || this._readyState === 3) return;
       this._readyState = 2;
-      if (this._handle) {
-        this._handle.close(code, reason);
-      }
-      queueMicrotask(() => {
+      const handle = this._handle;
+      const closeDone = this._sendQueue
+        .catch(() => {})
+        .then(() => {
+          if (handle) handle.close(code, reason);
+        });
+      this._sendQueue = closeDone.catch(() => {});
+      void closeDone.finally(() => {
         if (this._readyState !== 3) {
           this._readyState = 3;
-          this._emit("close", new CloseEvent("close", { code, reason, wasClean: code === 1000 }));
+          this._emit("close", createCloseEvent(code, reason, code === 1000));
         }
       });
     }

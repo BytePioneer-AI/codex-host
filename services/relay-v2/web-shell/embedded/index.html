@@ -262,9 +262,10 @@ throw new Error(`Unexpected packet type: 0x${bytes[0].toString(16)}`);
 const seq = decodeUint64BE(bytes, 1);
 const watermark =
 this._lastSeenRecvSeq > this._lastRecvSeq ? this._lastSeenRecvSeq : this._lastRecvSeq;
-if (seq <= watermark) {
+const expectedSeq = watermark + 1n;
+if (seq !== expectedSeq) {
 throw new Error(
-`Replay or out-of-order frame rejected (seq=${seq.toString()}, last=${watermark.toString()})`,
+`Replay or out-of-order frame rejected (seq=${seq.toString()}, expected=${expectedSeq.toString()})`,
 );
 }
 this._lastSeenRecvSeq = seq;
@@ -286,14 +287,28 @@ if (bytes[0] !== PACKET_ENCRYPTED_MUX) {
 throw new Error(`Unexpected packet type: 0x${bytes[0].toString(16)}`);
 }
 const seq = decodeUint64BE(bytes, 1);
-if (seq <= this._lastRecvSeq) {
+const watermark =
+this._lastSeenRecvSeq > this._lastRecvSeq ? this._lastSeenRecvSeq : this._lastRecvSeq;
+const expectedSeq = watermark + 1n;
+if (seq !== expectedSeq) {
 throw new Error(
-`Replay or out-of-order frame rejected (seq=${seq.toString()}, last=${this._lastRecvSeq.toString()})`,
+`Replay or out-of-order frame rejected (seq=${seq.toString()}, expected=${expectedSeq.toString()})`,
 );
 }
+this._lastSeenRecvSeq = seq;
 const ciphertext = bytes.subarray(9);
-const plaintext = await aesGcmDecrypt(this._recvKey, seq, ciphertext);
+let plaintext;
+try {
+plaintext = await aesGcmDecrypt(this._recvKey, seq, ciphertext);
+} catch (err) {
+if (this._lastSeenRecvSeq === seq) {
+this._lastSeenRecvSeq = this._lastRecvSeq;
+}
+throw err;
+}
+if (seq > this._lastRecvSeq) {
 this._lastRecvSeq = seq;
+}
 if (seq > this._lastSeenRecvSeq) {
 this._lastSeenRecvSeq = seq;
 }
@@ -2416,20 +2431,30 @@ fail(err);
 openWebSocket({ path, protocols = [], onOpen, onMessage, onClose, onError }) {
 const streamId = this._allocStreamId();
 let closed = false;
+let closeQueued = false;
+let wsSendChain = Promise.resolve();
+const enqueueSend = (task) => {
+const next = wsSendChain.then(task, task);
+wsSendChain = next.catch(() => {});
+return next;
+};
 const handle = {
 streamId,
-sendText: async (text) => {
-if (closed) return;
+sendText: (text) => {
+if (closed || closeQueued) return Promise.resolve();
 const encoded = utf8Encode(String(text));
 if (encoded.byteLength > MAX_WS_MESSAGE_BYTES) {
-throw new Error("WebSocket text message exceeds maximum size");
+return Promise.reject(new Error("WebSocket text message exceeds maximum size"));
 }
+return enqueueSend(async () => {
+if (closed) return;
 if (encoded.byteLength <= MAX_HTTP_BODY_CHUNK) {
 await this._sendMuxFrame(MUX_WS_TEXT, streamId, encoded);
 return;
 }
 let offset = 0;
 while (offset < encoded.byteLength) {
+if (closed) return;
 let end = Math.min(offset + MAX_HTTP_BODY_CHUNK, encoded.byteLength);
 if (end < encoded.byteLength) {
 while (end > offset && (encoded[end] & 0xc0) === 0x80) end -= 1;
@@ -2443,23 +2468,28 @@ encoded.subarray(offset, end),
 );
 offset = end;
 }
+});
 },
-sendBinary: async (bytes) => {
-if (closed) return;
-const arr =
+sendBinary: (bytes) => {
+if (closed || closeQueued) return Promise.resolve();
+const raw =
 bytes instanceof Uint8Array
 ? bytes
 : bytes instanceof ArrayBuffer
 ? new Uint8Array(bytes)
 : new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-if (arr.byteLength > MAX_WS_MESSAGE_BYTES) {
-throw new Error("WebSocket binary message exceeds maximum size");
+if (raw.byteLength > MAX_WS_MESSAGE_BYTES) {
+return Promise.reject(new Error("WebSocket binary message exceeds maximum size"));
 }
+const arr = raw.slice();
+return enqueueSend(async () => {
+if (closed) return;
 if (arr.byteLength <= MAX_HTTP_BODY_CHUNK) {
 await this._sendMuxFrame(MUX_WS_BINARY, streamId, arr);
 return;
 }
 for (let offset = 0; offset < arr.byteLength; offset += MAX_HTTP_BODY_CHUNK) {
+if (closed) return;
 const end = Math.min(offset + MAX_HTTP_BODY_CHUNK, arr.byteLength);
 const isLast = end >= arr.byteLength;
 await this._sendMuxFrame(
@@ -2468,23 +2498,28 @@ streamId,
 arr.subarray(offset, end),
 );
 }
+});
 },
 close: (code = 1000, reason = "") => {
+if (closed || closeQueued) return;
+closeQueued = true;
+void enqueueSend(async () => {
 if (closed) return;
 closed = true;
 this._wsStreams.delete(streamId);
-void this._sendMuxFrame(MUX_WS_CLOSE, streamId, { code, reason }).catch(() => {});
+await this._sendMuxFrame(MUX_WS_CLOSE, streamId, { code, reason });
+}).catch(() => {});
 },
 };
 this._wsStreams.set(streamId, {
 onOpen: (protocol) => {
-if (!closed) onOpen?.(protocol);
+if (!closed && !closeQueued) onOpen?.(protocol);
 },
 onMessage: (data, isBinary) => {
-if (!closed) onMessage?.(data, isBinary);
+if (!closed && !closeQueued) onMessage?.(data, isBinary);
 },
 onError: (err) => {
-if (!closed) onError?.(err);
+if (!closed && !closeQueued) onError?.(err);
 },
 onClose: (code, reason) => {
 if (closed) return;
@@ -2494,7 +2529,7 @@ onClose?.(code, reason);
 });
 this.waitUntilReady()
 .then(() => {
-if (closed) return;
+if (closed || closeQueued) return;
 const openPayload = {
 path,
 protocols: Array.isArray(protocols) ? protocols : protocols ? [protocols] : [],
@@ -7344,6 +7379,16 @@ if (key.length <= 6) return "••••••";
 return `${"•".repeat(12)}${key.slice(-4)}`;
 }
 function createProxiedWebSocketClass(getSession, BaseWebSocket = NativeWebSocket) {
+const createCloseEvent = (code, reason, wasClean) => {
+if (typeof CloseEvent === "function") {
+return new CloseEvent("close", { code, reason, wasClean });
+}
+const ev = new Event("close");
+ev.code = code;
+ev.reason = reason;
+ev.wasClean = wasClean;
+return ev;
+};
 class TunnelWebSocket extends EventTarget {
 static CONNECTING = 0;
 static OPEN = 1;
@@ -7363,12 +7408,13 @@ this._onopen = null;
 this._onmessage = null;
 this._onerror = null;
 this._onclose = null;
+this._sendQueue = Promise.resolve();
 const session = getSession();
 if (!session) {
 queueMicrotask(() => {
 this._readyState = 3;
 this._emit("error", new Event("error"));
-this._emit("close", new CloseEvent("close", { code: 1006, reason: "Tunnel inactive" }));
+this._emit("close", createCloseEvent(1006, "Tunnel inactive", false));
 });
 return;
 }
@@ -7404,11 +7450,7 @@ if (this._readyState === 3) return;
 this._readyState = 3;
 this._emit(
 "close",
-new CloseEvent("close", {
-code: typeof code === "number" ? code : 1000,
-reason: reason || "",
-wasClean: code === 1000,
-}),
+createCloseEvent(typeof code === "number" ? code : 1000, reason || "", code === 1000),
 );
 },
 });
@@ -7483,57 +7525,57 @@ console.error(err);
 }
 this.dispatchEvent(event);
 }
+_enqueueSend(byteLen, sendFn) {
+this._bufferedAmount += byteLen;
+const run = () => Promise.resolve().then(sendFn);
+const next = this._sendQueue.then(run, run);
+this._sendQueue = next.catch(() => {});
+void next
+.catch(() => {})
+.finally(() => {
+this._bufferedAmount = Math.max(0, this._bufferedAmount - byteLen);
+});
+}
 send(data) {
 if (this._readyState !== 1 || !this._handle) {
 throw new DOMException("WebSocket is not open", "InvalidStateError");
 }
+const handle = this._handle;
 if (typeof data === "string") {
 const byteLen = utf8Encode(data).byteLength;
-this._bufferedAmount += byteLen;
-void Promise.resolve(this._handle.sendText(data))
-.catch(() => {})
-.finally(() => {
-this._bufferedAmount = Math.max(0, this._bufferedAmount - byteLen);
-});
+this._enqueueSend(byteLen, () => handle.sendText(data));
 } else if (typeof Blob !== "undefined" && data instanceof Blob) {
 const byteLen = data.size;
-this._bufferedAmount += byteLen;
-void data
-.arrayBuffer()
-.then((buf) => this._handle.sendBinary(new Uint8Array(buf)))
-.catch(() => {})
-.finally(() => {
-this._bufferedAmount = Math.max(0, this._bufferedAmount - byteLen);
+this._enqueueSend(byteLen, async () => {
+const buf = await data.arrayBuffer();
+return handle.sendBinary(new Uint8Array(buf));
 });
 } else if (data instanceof ArrayBuffer || ArrayBuffer.isView(data)) {
-const byteLen = data.byteLength;
-this._bufferedAmount += byteLen;
-void Promise.resolve(this._handle.sendBinary(data))
-.catch(() => {})
-.finally(() => {
-this._bufferedAmount = Math.max(0, this._bufferedAmount - byteLen);
-});
+const copy =
+data instanceof ArrayBuffer
+? new Uint8Array(data).slice()
+: new Uint8Array(data.buffer, data.byteOffset, data.byteLength).slice();
+this._enqueueSend(copy.byteLength, () => handle.sendBinary(copy));
 } else {
 const str = String(data);
 const byteLen = utf8Encode(str).byteLength;
-this._bufferedAmount += byteLen;
-void Promise.resolve(this._handle.sendText(str))
-.catch(() => {})
-.finally(() => {
-this._bufferedAmount = Math.max(0, this._bufferedAmount - byteLen);
-});
+this._enqueueSend(byteLen, () => handle.sendText(str));
 }
 }
 close(code = 1000, reason = "") {
 if (this._readyState === 2 || this._readyState === 3) return;
 this._readyState = 2;
-if (this._handle) {
-this._handle.close(code, reason);
-}
-queueMicrotask(() => {
+const handle = this._handle;
+const closeDone = this._sendQueue
+.catch(() => {})
+.then(() => {
+if (handle) handle.close(code, reason);
+});
+this._sendQueue = closeDone.catch(() => {});
+void closeDone.finally(() => {
 if (this._readyState !== 3) {
 this._readyState = 3;
-this._emit("close", new CloseEvent("close", { code, reason, wasClean: code === 1000 }));
+this._emit("close", createCloseEvent(code, reason, code === 1000));
 }
 });
 }

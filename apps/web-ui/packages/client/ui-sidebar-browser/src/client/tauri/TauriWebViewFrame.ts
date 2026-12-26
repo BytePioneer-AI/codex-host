@@ -1,6 +1,11 @@
 /** Tauri 2 native child Webview navigation provider behind the shared BrowserFrame interface. */
 import { createSnapshotStore, type SnapshotStore } from "@deepseek-ai/dsh-client-store";
-import type { SidebarBrowserForwardResponse } from "@codexhost/shared-contracts/sidebar-browser";
+import {
+  isSidebarBrowserRemoteSessionId,
+  type SidebarBrowserForwardFallbackReason,
+  type SidebarBrowserForwardResponse,
+  type SidebarBrowserHostUnavailableReason,
+} from "@codexhost/shared-contracts/sidebar-browser";
 import {
   emptyBrowserFrame,
   type BrowserFrame,
@@ -27,6 +32,23 @@ interface ActiveForwardMapping {
   readonly localPort: number;
   readonly remotePort: number;
   readonly remapped: boolean;
+  readonly hostName?: string;
+}
+
+function mapRemoteForwardFallback(reason: SidebarBrowserForwardFallbackReason): {
+  readonly reason: SidebarBrowserHostUnavailableReason;
+  readonly retriable: boolean;
+} {
+  switch (reason) {
+    case "peer-offline":
+      return { reason: "peer-offline", retriable: true };
+    case "peer-unsupported":
+      return { reason: "peer-unsupported", retriable: false };
+    case "not-remote-peer":
+      return { reason: "unsupported-host", retriable: false };
+    default:
+      return { reason: "peer-connect-failed", retriable: true };
+  }
 }
 
 export interface TauriWebViewFrameDeps {
@@ -165,6 +187,8 @@ export class TauriWebViewFrame implements BrowserFrame {
       address: "requested",
       loading: true,
       error: undefined,
+      unavailable: undefined,
+      remoteHost: undefined,
       externalUrl: undefined,
       portForward: undefined,
     });
@@ -188,6 +212,7 @@ export class TauriWebViewFrame implements BrowserFrame {
               localPort: result.localPort,
               remotePort: result.remotePort,
               remapped: result.remapped,
+              ...(result.hostName === undefined ? {} : { hostName: result.hostName }),
             };
             this.activeForward = mapping;
             this.rememberForwardMapping(mapping);
@@ -199,16 +224,36 @@ export class TauriWebViewFrame implements BrowserFrame {
             ...latest,
             target: displayTarget,
             externalUrl: result.localUrl,
+            unavailable: undefined,
             portForward: {
               localUrl: result.localUrl,
               localPort: result.localPort,
               remotePort: result.remotePort,
               remapped: result.remapped,
+              ...(result.hostName === undefined ? {} : { hostName: result.hostName }),
               canSwitchToStream: false,
             },
           });
           this.persist(displayTarget);
           void this.openInNativeWebview(result.localUrl, revision);
+          return;
+        }
+        if (result.mode === "stream" && isSidebarBrowserRemoteSessionId(this.sessionId)) {
+          const mapped = mapRemoteForwardFallback(result.reason);
+          const latest = this.store.getSnapshot();
+          this.store.set({
+            ...latest,
+            loading: false,
+            error: undefined,
+            ...(result.hostName === undefined ? {} : { remoteHost: { hostName: result.hostName } }),
+            unavailable: {
+              reason: mapped.reason,
+              retriable: mapped.retriable,
+              autoRetrying: false,
+              ...(result.hostName === undefined ? {} : { hostName: result.hostName }),
+            },
+          });
+          this.syncBoundsIfEnsured();
           return;
         }
         // Local session or non-forwarded loopback: render target directly in native child Webview.
@@ -240,7 +285,12 @@ export class TauriWebViewFrame implements BrowserFrame {
     const current = this.store.getSnapshot();
     if (this.disposed || current.target === undefined) return;
     // Re-resolve forwarded remote pages so idle-swept or reconnected local listeners are renewed.
-    if (!this.ensured || current.error !== undefined || this.activeForward !== undefined) {
+    if (
+      !this.ensured ||
+      current.error !== undefined ||
+      current.unavailable !== undefined ||
+      this.activeForward !== undefined
+    ) {
       this.loadUrl(current.target);
       return;
     }
@@ -275,6 +325,7 @@ export class TauriWebViewFrame implements BrowserFrame {
       this.mounted &&
       this.hasRequestedPage &&
       this.store.getSnapshot().error === undefined &&
+      this.store.getSnapshot().unavailable === undefined &&
       this.latestBounds.visible &&
       this.latestBounds.width >= 1 &&
       this.latestBounds.height >= 1;
@@ -373,6 +424,7 @@ export class TauriWebViewFrame implements BrowserFrame {
     }
 
     const current = this.store.getSnapshot();
+    if (current.unavailable !== undefined || this.forwardAbort !== undefined) return;
     let target = current.target;
     let address = current.address;
     let externalUrl = current.externalUrl;
@@ -402,6 +454,7 @@ export class TauriWebViewFrame implements BrowserFrame {
             localPort: mapping.localPort,
             remotePort: mapping.remotePort,
             remapped: mapping.remapped,
+            ...(mapping.hostName === undefined ? {} : { hostName: mapping.hostName }),
             canSwitchToStream: false,
           };
         }

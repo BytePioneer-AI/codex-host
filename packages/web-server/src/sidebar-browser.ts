@@ -336,6 +336,21 @@ export class SidebarBrowser {
     });
   }
 
+  /** Attach an authenticated Peer WebSocket to a credential-scoped tab without WebRTC direct binding. */
+  attachPeerTabSocket(ws: WebSocket, key: string): boolean {
+    if (this.closed || !isSidebarBrowserTabKey(key)) {
+      ws.close(1008, "Invalid tab key");
+      return false;
+    }
+    const tab = this.tab(key);
+    if (tab === undefined) {
+      ws.close(1013, `At most ${String(MAX_TABS)} browser tabs can be open; close one and retry.`);
+      return false;
+    }
+    tab.attach(ws, () => undefined);
+    return true;
+  }
+
   async close(): Promise<void> {
     this.closed = true;
     clearInterval(this.sweeper);

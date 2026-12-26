@@ -895,6 +895,7 @@ function buildForwardedResponse(
   target: ParsedLoopbackBrowserUrl,
   binding: ForwardBindingResult,
   scope: "local" | "remote",
+  hostName?: string,
 ): SidebarBrowserForwardResponse {
   const local = new URL(target.parsed.href);
   // Preserve `localhost` for same-port HTTPS remote forwards so localhost-only TLS certs validate.
@@ -914,7 +915,16 @@ function buildForwardedResponse(
     remotePort: binding.remotePort,
     remapped: binding.remapped,
     scope,
+    ...(hostName === undefined ? {} : { hostName }),
   };
+}
+
+function peerForwardHostName(peer: PeerPortForwardEndpoint | undefined): string | undefined {
+  if (!peer) return undefined;
+  const name = peer.record.name.trim();
+  if (name.length > 0) return name;
+  const hostname = peer.manifest?.hostname?.trim();
+  return hostname && hostname.length > 0 ? hostname : undefined;
 }
 
 export async function resolveSidebarBrowserForward(
@@ -949,11 +959,20 @@ export async function resolveSidebarBrowserForward(
   }
 
   const peer = deps.getPeerClient(sessionScope.hostId);
-  if (!peer || peer.state !== "connected") {
-    return { mode: "stream", reason: "peer-offline" };
+  const hostName = peerForwardHostName(peer);
+  if (!peer?.record.enabled || peer.state !== "connected") {
+    return {
+      mode: "stream",
+      reason: "peer-offline",
+      ...(hostName === undefined ? {} : { hostName }),
+    };
   }
   if (peer.manifest?.capabilities?.portForward !== 1) {
-    return { mode: "stream", reason: "peer-unsupported" };
+    return {
+      mode: "stream",
+      reason: "peer-unsupported",
+      ...(hostName === undefined ? {} : { hostName }),
+    };
   }
 
   try {
@@ -962,9 +981,13 @@ export async function resolveSidebarBrowserForward(
       target.remoteHost,
       target.remotePort,
     );
-    return buildForwardedResponse(target, binding, "remote");
+    return buildForwardedResponse(target, binding, "remote", hostName);
   } catch {
-    return { mode: "stream", reason: "forward-failed" };
+    return {
+      mode: "stream",
+      reason: "forward-failed",
+      ...(hostName === undefined ? {} : { hostName }),
+    };
   }
 }
 

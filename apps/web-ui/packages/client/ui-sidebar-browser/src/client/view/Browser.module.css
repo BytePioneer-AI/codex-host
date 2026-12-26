@@ -556,6 +556,99 @@
   background: var(--dsw-alias-interactive-bg-hover);
 }
 
+.remoteHostNotice {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 6px;
+  align-items: center;
+  min-width: 0;
+  padding: 4px 10px;
+  color: var(--dsw-alias-label-secondary);
+  font: var(--dsw-font-xxxs-11);
+  background: var(--dsw-alias-bg-layer-1);
+  border-bottom: var(--dsw-hairline-width) solid var(--dsw-alias-border-l3);
+}
+
+.remoteHostDot {
+  flex: 0 0 auto;
+}
+
+.remoteHostText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.unavailableBanner {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+  min-width: 0;
+  padding: 6px 10px;
+  color: var(--dsw-alias-state-error-primary);
+  font: var(--dsw-font-xxxs-11);
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 8%, transparent);
+  border-bottom: var(--dsw-hairline-width) solid var(--dsw-alias-border-l3);
+}
+
+.unavailableText {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.unavailableRetry {
+  flex: 0 0 auto;
+  padding: 2px 8px;
+  color: var(--dsw-alias-label-primary);
+  font: var(--dsw-font-xxxs-11);
+  background: var(--dsw-alias-bg-base);
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-sm);
+  cursor: pointer;
+}
+
+.unavailableRetry:hover:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.unavailableRetry:disabled {
+  color: var(--dsw-alias-label-quaternary);
+  cursor: default;
+}
+
+.unavailableState {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 24px;
+  overflow: auto;
+  text-align: center;
+  background: var(--dsw-alias-bg-base);
+}
+
+.unavailableStateText {
+  max-width: 320px;
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--dsw-alias-label-secondary);
+  font: var(--dsw-font-xs-13);
+}
+
+@media (pointer: coarse) {
+  .forwardSwitch,
+  .unavailableRetry {
+    min-height: 44px;
+    padding: 0 12px;
+  }
+}
+
 .limit {
   flex: 0 0 auto;
   margin: 0;

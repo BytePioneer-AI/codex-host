@@ -189,7 +189,7 @@ npm 的 Launcher 和 Node 分别来自更新请求的平台包根目录与 `node
 
 ### Windows 安装包覆盖安装
 
-启动时若提示 `An update is installing; wait for it to restore the services`，表示更新仍在进行，本次启动未能继续。请先等约一分钟，可在控制台的“更新”页查看进度。安装期间不要重复运行安装器。更新完成后若 CodexHost 没有自动打开，请手动打开一次。
+启动时若提示 `An update is installing; wait for it to restore the services`，表示更新仍在进行，本次启动未能继续。安装期间控制台可能断线或退出，无法实时显示进度；请先等待更新完成并恢复服务后再查看结果，期间不要重复运行安装器。更新完成后若 CodexHost 没有自动打开，请手动打开一次。
 
 若确认更新已结束但仍无法启动，可从 [GitHub Releases](https://github.com/BytePioneer-AI/codex-host/releases/latest) 下载对应架构的 Windows 安装包，覆盖安装到原目录。若问题仍在，请按下方“诊断包与 Issue”导出诊断包，分享前检查并移除敏感信息。
 

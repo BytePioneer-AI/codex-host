@@ -2001,6 +2001,7 @@ export function GroupChatPage({
                 hideLocalFileActions={hideLocalFileActions ?? room.remote !== undefined}
                 selectedSenderIds={selectedSenderIds}
                 selectedSenderSummary={selectedSenderSummary}
+                senderFilterOptions={senderFilterOptions}
                 onClearSenderFilter={handleClearSenderFilter}
                 onAdjustRelayLimit={relayLimit.openForMessage}
                 t={t}

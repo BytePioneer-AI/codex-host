@@ -86,11 +86,14 @@ import {
 } from "./response-annotations.tsx";
 import {
   EMPTY_SENDER_FILTER,
+  EMPTY_SENDER_FILTER_OPTIONS,
   filterGroupLiveEntries,
   filterGroupMessages,
   matchesSenderFilter,
   serializeSenderFilterKey,
+  type GroupSenderFilterOption,
 } from "./sender-filter.ts";
+import { GroupFindBar } from "./GroupFindBar.tsx";
 import type { GroupStore } from "./store.ts";
 import {
   GROUP_OWN_MESSAGE_FOLLOW_THRESHOLD_PX,
@@ -142,6 +145,7 @@ export interface GroupTimelineProps {
   readonly hideLocalFileActions?: boolean | undefined;
   readonly selectedSenderIds?: ReadonlySet<string> | undefined;
   readonly selectedSenderSummary?: string | undefined;
+  readonly senderFilterOptions?: readonly GroupSenderFilterOption[] | undefined;
   readonly onClearSenderFilter?: (() => void) | undefined;
   readonly onAdjustRelayLimit?: ((message: GroupMessage) => void) | undefined;
   readonly t: TranslateNS<"codexhostGroups">;
@@ -217,6 +221,7 @@ export const GroupTimeline = memo(function GroupTimeline({
   hideLocalFileActions = false,
   selectedSenderIds,
   selectedSenderSummary,
+  senderFilterOptions = EMPTY_SENDER_FILTER_OPTIONS,
   onClearSenderFilter,
   onAdjustRelayLimit,
   t,
@@ -1021,6 +1026,21 @@ export const GroupTimeline = memo(function GroupTimeline({
       onInsertAnnotatedImage={canInsertAnnotatedImage ? insertAnnotatedImage : null}
     >
       <div ref={timelineFrameRef} className={css.timelineFrame} data-group-virtualized="">
+        <GroupFindBar
+          roomId={room.roomId}
+          messages={filteredMessages}
+          senderFilterOptions={senderFilterOptions}
+          selectedSenderIds={selectedSenderIds}
+          hasMore={hasMore}
+          loadingOlder={loadingOlder}
+          onLoadEarlier={onLoadEarlier}
+          scopeRef={timelineFrameRef}
+          scrollRef={scroll.scrollRef}
+          innerRef={scroll.innerRef}
+          revealMessageBySeq={scroll.revealMessageBySeq}
+          scrollToNavigationTop={scroll.scrollToNavigationTop}
+          t={t}
+        />
         <div
           ref={scroll.scrollRef}
           className={css.timelineScroll}

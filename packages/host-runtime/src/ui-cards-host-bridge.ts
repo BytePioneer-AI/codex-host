@@ -90,12 +90,12 @@ export function wrapGroupCliApiForUiCards(
 ): GroupCliApi {
   return {
     ...api,
-    deleteFromCli: async (input, callerThreadId) => {
+    deleteFromCli: async (input) => {
       const pendingSnapshot = await uiCards.listPendingForRoom(input.roomId).catch((error) => {
         diagnose(error);
         return [];
       });
-      const result = await api.deleteFromCli(input, callerThreadId);
+      const result = await api.deleteFromCli(input);
       if (result.deleted === true) {
         await uiCards.expireForRoom(input.roomId, pendingSnapshot).catch(diagnose);
       }

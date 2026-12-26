@@ -231,12 +231,18 @@ export async function handleSyncPut({ request, url, env, db, userId, nowMs }) {
       .run();
   }
 
-  const checkPostQuota = async (deleteNewR2) => {
+  const checkPostQuota = async (rollbackR2) => {
     const postStats = await getUserSyncStats(db, userId);
     if (postStats.usedBytes > quotaBytes || (!existing && postStats.objectCount > maxObjects)) {
       await rollbackMetadata();
-      if (deleteNewR2 && !existing) {
-        await env.SYNC_BUCKET.delete(r2Key).catch(() => {});
+      if (rollbackR2) {
+        if (!existing) {
+          await env.SYNC_BUCKET.delete(r2Key).catch(() => {});
+        } else if (previousR2Bytes !== null) {
+          await env.SYNC_BUCKET.put(r2Key, previousR2Bytes, {
+            httpMetadata: { contentType: previousR2ContentType },
+          }).catch(() => {});
+        }
       }
       const overObjects = !existing && postStats.objectCount > maxObjects;
       return jsonResponse(413, {
@@ -250,8 +256,18 @@ export async function handleSyncPut({ request, url, env, db, userId, nowMs }) {
     return null;
   };
 
+  let previousR2Bytes = null;
+  let previousR2ContentType = contentType;
   const prePutBreach = await checkPostQuota(false);
   if (prePutBreach) return prePutBreach;
+
+  if (existing) {
+    const prevObj = await env.SYNC_BUCKET.get(r2Key).catch(() => null);
+    if (prevObj) {
+      previousR2Bytes = await prevObj.arrayBuffer();
+      previousR2ContentType = prevObj.httpMetadata?.contentType || contentType;
+    }
+  }
 
   try {
     await env.SYNC_BUCKET.put(r2Key, bodyRead.bytes, {

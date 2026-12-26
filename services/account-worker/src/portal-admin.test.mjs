@@ -259,13 +259,57 @@ test("/account redirects to chost.dev and /v1/web/* serves devices, sync modules
   assert.equal(meAfterKick.status, 401);
   assert.equal((await meAfterKick.json()).error, "session_revoked");
 
-  // Issue another session + second browser cookie, then test POST /v1/web/logout-all invalidates both
+  // Issue two sessions + an approved-but-unpolled device code + second browser cookie
   const aliceSecondBrowser = await devLogin(harness, {
     email: "alice@example.com",
     displayName: "Alice",
     sub: "alice-sub",
   });
   const tokens2 = await issueDeviceTokens(harness, alice.cookie, "Workstation");
+  const tokens3 = await issueDeviceTokens(harness, alice.cookie, "Laptop");
+  // Bearer-only /v1/auth/logout (without refreshToken) revokes ONLY the caller's session
+  const singleLogout = await harness.req("/v1/auth/logout", {
+    method: "POST",
+    headers: { authorization: `Bearer ${tokens3.accessToken}` },
+    body: {},
+  });
+  assert.equal(singleLogout.status, 200);
+  assert.equal(
+    (await harness.req("/v1/me", { headers: { authorization: `Bearer ${tokens3.accessToken}` } }))
+      .status,
+    401,
+  );
+  assert.equal(
+    (await harness.req("/v1/me", { headers: { authorization: `Bearer ${tokens2.accessToken}` } }))
+      .status,
+    200,
+  );
+
+  // Approve a device code BEFORE logout-all and verify logout-all prevents polling it afterward
+  const pendingBeforeLogoutAll = await (
+    await harness.req("/v1/device/start", {
+      method: "POST",
+      body: { clientKind: "desktop", clientName: "Unpolled Mac" },
+    })
+  ).json();
+  const approvePage = await (
+    await harness.req(`/device?user_code=${encodeURIComponent(pendingBeforeLogoutAll.userCode)}`, {
+      headers: { cookie: alice.cookie },
+    })
+  ).text();
+  const approveCsrf = /name="csrf"\s+value="([^"]+)"/.exec(approvePage)?.[1];
+  assert.ok(approveCsrf);
+  await harness.req("/device/approve", {
+    method: "POST",
+    headers: { cookie: alice.cookie, "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      user_code: pendingBeforeLogoutAll.userCode,
+      csrf: approveCsrf,
+      action: "approve",
+      lang: "en",
+    }).toString(),
+  });
+
   const logoutAllRes = await harness.req("/v1/web/logout-all", {
     method: "POST",
     headers: {
@@ -275,6 +319,11 @@ test("/account redirects to chost.dev and /v1/web/* serves devices, sync modules
     },
   });
   assert.equal(logoutAllRes.status, 200);
+  const pollAfterLogoutAll = await harness.req("/v1/device/poll", {
+    method: "POST",
+    body: { deviceCode: pendingBeforeLogoutAll.deviceCode },
+  });
+  assert.equal(pollAfterLogoutAll.status, 404);
   const meAfterLogoutAll = await harness.req("/v1/me", {
     headers: { authorization: `Bearer ${tokens2.accessToken}` },
   });

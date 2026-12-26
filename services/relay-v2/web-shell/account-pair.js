@@ -665,7 +665,20 @@ export class AccountPairClient {
     if (this._refreshPromise) {
       return this._refreshPromise;
     }
-    const current = this.getSession();
+    const startEpoch = this._sessionEpoch;
+    const cached = this.getSession();
+    const storedBefore = loadAccountSession(this._storage);
+    if (
+      cached &&
+      storedBefore &&
+      storedBefore.refreshToken &&
+      storedBefore.refreshToken !== cached.refreshToken &&
+      storedBefore.accessToken !== cached.accessToken
+    ) {
+      this._session = storedBefore;
+      return storedBefore;
+    }
+    const current = storedBefore || cached;
     if (!current?.refreshToken) {
       this._sessionEpoch += 1;
       this._session = null;
@@ -673,12 +686,32 @@ export class AccountPairClient {
       throw makeAccountError("Session expired", "SESSION_EXPIRED", 401);
     }
 
-    this._refreshPromise = (async () => {
+    const promise = (async () => {
       const res = await this._requestJson("/v1/auth/refresh", {
         method: "POST",
         body: { refreshToken: current.refreshToken },
       });
+      if (this._sessionEpoch !== startEpoch) {
+        if (res.ok && typeof res.data?.refreshToken === "string" && res.data.refreshToken) {
+          void this._requestJson("/v1/auth/logout", {
+            method: "POST",
+            body: { refreshToken: res.data.refreshToken },
+          }).catch(() => {});
+        }
+        throw makeAccountError("Session expired", "SESSION_EXPIRED", 401);
+      }
       if (!res.ok || !res.data?.accessToken || !res.data?.refreshToken) {
+        if (res.status === 409) {
+          const latestFromStorage = loadAccountSession(this._storage);
+          if (
+            latestFromStorage &&
+            latestFromStorage.refreshToken &&
+            latestFromStorage.refreshToken !== current.refreshToken
+          ) {
+            this._session = latestFromStorage;
+            return latestFromStorage;
+          }
+        }
         if (res.status === 401 || res.status === 403 || res.status === 400) {
           this._sessionEpoch += 1;
           this._session = null;
@@ -713,10 +746,13 @@ export class AccountPairClient {
       this._session = next;
       return next;
     })().finally(() => {
-      this._refreshPromise = null;
+      if (this._refreshPromise === promise) {
+        this._refreshPromise = null;
+      }
     });
 
-    return this._refreshPromise;
+    this._refreshPromise = promise;
+    return promise;
   }
 
   async fetchAuthorizedJson(path, options = {}) {
@@ -1000,7 +1036,11 @@ export class AccountPairClient {
       typeof res.data.toDeviceId === "string" ? res.data.toDeviceId.trim() : "";
     const expectStrictDeviceId = Boolean(device.deviceId && device.deviceId !== hostId);
     if (expectStrictDeviceId && reportedToDeviceId && reportedToDeviceId !== device.deviceId) {
-      return null;
+      throw makeAccountError(
+        "Pairing response deviceId does not match target device",
+        "DEVICE_ID_MISMATCH",
+        409,
+      );
     }
     const toDeviceId = expectStrictDeviceId
       ? device.deviceId

@@ -337,6 +337,7 @@ export async function revokeAllUserSessions(db, userId, nowMs = Date.now()) {
          WHERE user_id = ?`,
       )
       .bind(nowMs, userId),
+    db.prepare("DELETE FROM device_codes WHERE user_id = ?").bind(userId),
     db.prepare("DELETE FROM account_devices WHERE user_id = ?").bind(userId),
     db
       .prepare(

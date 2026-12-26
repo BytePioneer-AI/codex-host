@@ -11,6 +11,7 @@ import {
   isUserDisabled,
   revokeAllUserSessions,
   revokeRefreshSessionByToken,
+  revokeUserDeviceOrSession,
   rotateRefreshSession,
   toPublicUser,
   updateDeviceCodeInterval,
@@ -481,7 +482,17 @@ export function createAccountWorkerHandler(options = {}) {
         await revokeRefreshSessionByToken(db, refreshToken);
       } else {
         const auth = await authenticateBearer(request, { env, db, keyInfo, nowMs });
-        if (auth && !auth.errorStatus) await revokeAllUserSessions(db, auth.userId, nowMs);
+        if (auth && !auth.errorStatus) {
+          if (auth.sessionId) {
+            await revokeUserDeviceOrSession(db, {
+              userId: auth.userId,
+              sessionId: auth.sessionId,
+              nowMs,
+            });
+          } else {
+            await revokeAllUserSessions(db, auth.userId, nowMs);
+          }
+        }
       }
       return jsonResponse(
         200,

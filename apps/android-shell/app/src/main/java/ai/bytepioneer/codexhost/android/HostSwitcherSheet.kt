@@ -174,6 +174,13 @@ internal class HostSwitcherSheet(
     private fun syncAccountDevices(showErrorToast: Boolean) {
         val signedIn = runCatching { accountStore.loadSession() != null }.getOrDefault(false)
         if (!signedIn) return
+        if (cachedAccountDevices.isEmpty()) {
+            val cached = runCatching { accountStore.apiClient.loadCachedDevices() }.getOrDefault(emptyList())
+            if (cached.isNotEmpty()) {
+                cachedAccountDevices = cached
+                refresh()
+            }
+        }
         syncJob?.cancel()
         refreshButton.isEnabled = false
         syncJob = activity.lifecycleScope.launch {

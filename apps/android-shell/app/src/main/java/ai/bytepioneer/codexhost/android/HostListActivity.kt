@@ -220,6 +220,13 @@ internal class HostListActivity : NativeActivity() {
             setSyncingIndicator(false)
             return
         }
+        if (cachedAccountDevices.isEmpty()) {
+            val cached = runCatching { accountStore.apiClient.loadCachedDevices() }.getOrDefault(emptyList())
+            if (cached.isNotEmpty()) {
+                cachedAccountDevices = cached
+                refresh()
+            }
+        }
         syncJob?.cancel()
         setSyncingIndicator(true)
         syncJob = lifecycleScope.launch {

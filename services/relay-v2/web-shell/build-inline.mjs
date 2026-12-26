@@ -23,7 +23,7 @@ const OUT_DIR = join(ROOT, "embedded");
 function stripLocalImportsAndExports(source) {
   // Remove relative imports between sibling web-shell modules (single or multi-line).
   let out = source.replace(
-    /^import\s+[\s\S]*?\s+from\s+["']\.\/(?:crypto|mux|qr|native-transport|account-pair|boot)\.js["'];?\s*$/gm,
+    /^import\s+[\s\S]*?\s+from\s+["']\.\/(?:crypto|mux|qr|native-transport|account-signal|account-pair|boot)\.js["'];?\s*$/gm,
     "",
   );
   // Strip top-level `export ` modifiers while keeping declarations intact in module scope.
@@ -91,6 +91,7 @@ export function buildInlinedWebShell() {
   const qrSrc = readFileSync(join(ROOT, "qr.js"), "utf8");
   const nativeTransportSrc = readFileSync(join(ROOT, "native-transport.js"), "utf8");
   const accountPairSrc = readFileSync(join(ROOT, "account-pair.js"), "utf8");
+  const accountSignalSrc = readFileSync(join(ROOT, "account-signal.js"), "utf8");
   const bootSrc = readFileSync(join(ROOT, "boot.js"), "utf8");
   const swSrc = readFileSync(join(ROOT, "sw.js"), "utf8");
 
@@ -101,6 +102,7 @@ export function buildInlinedWebShell() {
       stripLocalImportsAndExports(qrSrc),
       stripLocalImportsAndExports(nativeTransportSrc),
       stripLocalImportsAndExports(accountPairSrc),
+      stripLocalImportsAndExports(accountSignalSrc),
       stripLocalImportsAndExports(bootSrc),
     ].join("\n"),
   );
@@ -124,7 +126,7 @@ export function buildInlinedWebShell() {
 
   let inlinedHtml = htmlSrc
     .replace(
-      /\s*<link\s+rel="modulepreload"\s+href="\.?\/(?:boot|mux|crypto|qr|native-transport|account-pair)\.js"\s*\/?>/g,
+      /\s*<link\s+rel="modulepreload"\s+href="\.?\/(?:boot|mux|crypto|qr|native-transport|account-signal|account-pair)\.js"\s*\/?>/g,
       "",
     )
     .replace(stylesLinkRe, `<style id="shell-styles">${minifiedCss}</style>`)

@@ -26,6 +26,7 @@ final class AccountManager: ObservableObject {
     var onSignedIn: (() -> Void)?
 
     private let accountStore: KeychainAccountStore
+    private let deviceCache: AccountDeviceCatalogCache
     private let apiClient: AccountAPIClient
     private var loginTask: Task<Void, Never>?
     private var pairingTask: Task<Void, Never>?
@@ -57,12 +58,18 @@ final class AccountManager: ObservableObject {
         #endif
 
         let loadedCredentials = isPreview ? nil : accountStore.loadCredentials()
+        let deviceCache = isPreview ? AccountDeviceCatalogCache.inMemory() : AccountDeviceCatalogCache()
+        self.deviceCache = deviceCache
         self.credentials = loadedCredentials
+        if let loadedCredentials {
+            self.devices = deviceCache.load(userId: loadedCredentials.user.id)
+        }
 
         let weakSelf = WeakAccountManagerBox()
         self.apiClient = AccountAPIClient(
             baseURL: baseURL,
             initialCredentials: loadedCredentials,
+            deviceCache: deviceCache,
             onCredentialsUpdated: { updated in
                 try? accountStore.saveCredentials(updated)
                 Task { @MainActor in
@@ -273,6 +280,53 @@ final class AccountManager: ObservableObject {
             var finalized = false
 
             do {
+                if device.supportsSignalPair {
+                    let signalRequestId = "spair_\(UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased())"
+                    let signalResult = await apiClient.sendSignalPairRequest(
+                        targetDeviceId: device.deviceId,
+                        requestId: signalRequestId,
+                        fromName: UIDevice.current.name,
+                        initiatorPubKey: ephemeral.publicKeyBase64Url
+                    )
+                    guard !Task.isCancelled, activePairingAttemptId == attemptId else {
+                        throw CancellationError()
+                    }
+                    switch signalResult {
+                    case .rejected:
+                        throw PairingFailure.rejected
+                    case .response(let sigResp):
+                        let keys = try DevicePairCrypto.deriveSessionKeys(
+                            ownPrivateKey: ephemeral.privateKey,
+                            peerPublicKeyBase64Url: sigResp.toPublicKey,
+                            requestId: signalRequestId,
+                            fromDeviceId: creds.mobileDeviceId,
+                            toDeviceId: sigResp.toDeviceId
+                        )
+                        if activePairingAttemptId == attemptId {
+                            pairingSasCode = keys.sasCode
+                        }
+                        let payload = try DevicePairCrypto.decryptPeerShareEnvelope(
+                            key: keys.keyBtoA,
+                            ciphertextBase64Url: sigResp.bToACiphertext,
+                            requestId: signalRequestId,
+                            fromDeviceId: creds.mobileDeviceId,
+                            toDeviceId: sigResp.toDeviceId,
+                            direction: "b2a"
+                        )
+                        let saved = try hostStore.upsertFromAccountPairing(
+                            payload: payload,
+                            accountDeviceId: device.deviceId,
+                            shareFingerprint: device.normalizedShareFingerprint,
+                            existingProfileId: existingProfile?.id
+                        )
+                        finalized = true
+                        resultBox.value = saved
+                        return
+                    case .unavailable:
+                        break
+                    }
+                }
+
                 if device.supportsAccountPair,
                    let relayHostId = device.relayHostId,
                    !relayHostId.isEmpty {

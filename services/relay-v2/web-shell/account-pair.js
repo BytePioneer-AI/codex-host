@@ -16,6 +16,14 @@ import {
   utf8Encode,
 } from "./crypto.js";
 
+import {
+  AccountSignalCoordinator,
+  clearCachedAccountDevices,
+  loadCachedAccountDevices,
+  mergeSignalDevicesWithDirectory,
+  saveCachedAccountDevices,
+} from "./account-signal.js";
+
 export const ACCOUNT_STORAGE_KEY = "codexhost.relayV2.account.v1";
 export const MOBILE_DEVICE_ID_STORAGE_KEY = "codexhost.relayV2.mobileDeviceId.v1";
 export const DEFAULT_ACCOUNT_API_URL = "https://account.chost.dev";
@@ -413,6 +421,18 @@ export function classifyAccountDevice(device) {
   if (hasRelayHostId && device.shareable !== false) {
     return "relay";
   }
+  const transportKinds = Array.isArray(device.transportKinds) ? device.transportKinds : [];
+  const hasRemoteSignalTransport =
+    Boolean(device.supportsSignalPair) &&
+    device.shareable !== false &&
+    (device.reachability === "global" ||
+      device.signalReachability === "tailscale" ||
+      transportKinds.includes("self_hosted_relay") ||
+      transportKinds.includes("official_relay") ||
+      transportKinds.includes("tailscale"));
+  if (hasRemoteSignalTransport) {
+    return "relay";
+  }
   if (device.reachability === "lan" || device.shareable !== false) {
     return "lan-only";
   }
@@ -578,6 +598,22 @@ export class AccountPairClient {
     this._refreshPromise = null;
     this._relayTokenPromise = null;
     this._relayTokenEpoch = -1;
+    this._signalCoordinator = new AccountSignalCoordinator({
+      enabled:
+        options.enableSignalChannel !== undefined
+          ? Boolean(options.enableSignalChannel)
+          : globalThis.__CODEXHOST_SIGNAL_ENABLED__ === true,
+      signalBaseUrl: options.signalBaseUrl || "",
+      webSocketFactory: options.webSocketFactory || null,
+      now: this._now,
+      getBaseUrl: () => this.baseUrl,
+      getSession: () => this.getSession(),
+      getSessionEpoch: () => this._sessionEpoch,
+      getDeviceId: () => this.getDeviceId(),
+      getClientMeta: () => this._clientMeta,
+      requestJson: (path, opts) => this._requestJson(path, opts),
+      fetchAuthorizedJson: (path, opts) => this.fetchAuthorizedJson(path, opts),
+    });
   }
 
   getSession() {
@@ -609,7 +645,7 @@ export class AccountPairClient {
       signal,
     });
     const data = await safeReadAccountJson(res);
-    return { status: res.status, ok: res.ok, data };
+    return { status: res.status, ok: res.ok, data, headers: res.headers };
   }
 
   async startDeviceLogin({ clientKind = "web", clientName } = {}) {
@@ -657,6 +693,7 @@ export class AccountPairClient {
       }
       this._sessionEpoch += 1;
       this._session = saved;
+      this._resetSignalState();
     }
     return res.data;
   }
@@ -778,13 +815,17 @@ export class AccountPairClient {
     if (res.status === 401) {
       this._sessionEpoch += 1;
       this._session = null;
+      this._resetSignalState();
       clearAccountSession(this._storage);
+      clearCachedAccountDevices(this._storage);
       throw makeAccountError(res.data?.error || "Session expired", "SESSION_EXPIRED", 401);
     }
     if (res.status === 403 && res.data?.error === "account_disabled") {
       this._sessionEpoch += 1;
       this._session = null;
+      this._resetSignalState();
       clearAccountSession(this._storage);
+      clearCachedAccountDevices(this._storage);
       throw makeAccountError("Account disabled", "ACCOUNT_DISABLED", 403);
     }
     return res;
@@ -794,7 +835,9 @@ export class AccountPairClient {
     const current = this.getSession();
     this._sessionEpoch += 1;
     this._session = null;
+    this._resetSignalState();
     clearAccountSession(this._storage);
+    clearCachedAccountDevices(this._storage);
     if (!current?.refreshToken) return;
     try {
       await this._requestJson("/v1/auth/logout", {
@@ -939,10 +982,64 @@ export class AccountPairClient {
     }
   }
 
+  _resetSignalState() {
+    this._signalCoordinator.reset();
+  }
+
+  loadCachedDevices() {
+    const userId = this.getSession()?.user?.id;
+    return loadCachedAccountDevices(this._storage, userId);
+  }
+
+  ensureSignalToken(opts) {
+    return this._signalCoordinator.ensureSignalToken(opts);
+  }
+
+  fetchSignalDevices(opts) {
+    return this._signalCoordinator.fetchSignalDevices(opts);
+  }
+
   async listDevices({ signal } = {}) {
+    const userId = this.getSession()?.user?.id || "";
+    const selfDeviceId = this.getDeviceId();
+    const relayPromise = this.fetchRelayOnlineHosts({ signal });
+
+    if (this._signalCoordinator.enabled && !this._signalCoordinator.isInCooldown(this._now())) {
+      const [signalOutcome, relayOutcome] = await Promise.allSettled([
+        this._signalCoordinator.fetchSignalDevices({ signal }),
+        relayPromise,
+      ]);
+      const relayHosts = relayOutcome.status === "fulfilled" ? relayOutcome.value : null;
+
+      if (signalOutcome.status === "rejected") {
+        const err = signalOutcome.reason;
+        if (
+          err?.code === "SESSION_EXPIRED" ||
+          err?.code === "ACCOUNT_DISABLED" ||
+          err?.code === "NOT_SIGNED_IN" ||
+          err?.name === "AbortError" ||
+          err?.code === "ABORTED"
+        ) {
+          throw err;
+        }
+      } else if (signalOutcome.value) {
+        const merged = mergeSignalDevicesWithDirectory(
+          signalOutcome.value.devices,
+          relayHosts,
+          this.relayBaseUrl,
+          selfDeviceId,
+        );
+        saveCachedAccountDevices(this._storage, userId, merged, this._now());
+        return {
+          serverTime: signalOutcome.value.serverTime,
+          devices: merged,
+        };
+      }
+    }
+
     const [dirOutcome, relayOutcome] = await Promise.allSettled([
       this.fetchAuthorizedJson("/v1/devices", { method: "GET", signal }),
-      this.fetchRelayOnlineHosts({ signal }),
+      relayPromise,
     ]);
 
     const relayHosts = relayOutcome.status === "fulfilled" ? relayOutcome.value : null;
@@ -957,9 +1054,19 @@ export class AccountPairClient {
         throw err;
       }
       if (relayHosts !== null) {
+        const merged = mergeRelayOnlineHostsWithDirectory([], relayHosts, this.relayBaseUrl);
+        saveCachedAccountDevices(this._storage, userId, merged, this._now());
         return {
           serverTime: this._now(),
-          devices: mergeRelayOnlineHostsWithDirectory([], relayHosts, this.relayBaseUrl),
+          devices: merged,
+        };
+      }
+      const cached = loadCachedAccountDevices(this._storage, userId);
+      if (cached.length > 0) {
+        return {
+          serverTime: this._now(),
+          devices: cached,
+          fromCache: true,
         };
       }
       throw err;
@@ -968,9 +1075,19 @@ export class AccountPairClient {
     const res = dirOutcome.value;
     if (!res.ok || !Array.isArray(res.data?.devices)) {
       if (relayHosts !== null) {
+        const merged = mergeRelayOnlineHostsWithDirectory([], relayHosts, this.relayBaseUrl);
+        saveCachedAccountDevices(this._storage, userId, merged, this._now());
         return {
           serverTime: this._now(),
-          devices: mergeRelayOnlineHostsWithDirectory([], relayHosts, this.relayBaseUrl),
+          devices: merged,
+        };
+      }
+      const cached = loadCachedAccountDevices(this._storage, userId);
+      if (cached.length > 0) {
+        return {
+          serverTime: this._now(),
+          devices: cached,
+          fromCache: true,
         };
       }
       throw makeAccountError(
@@ -980,10 +1097,20 @@ export class AccountPairClient {
       );
     }
 
+    const merged = mergeRelayOnlineHostsWithDirectory(
+      res.data.devices,
+      relayHosts,
+      this.relayBaseUrl,
+    );
+    saveCachedAccountDevices(this._storage, userId, merged, this._now());
     return {
       serverTime: Number(res.data.serverTime) || this._now(),
-      devices: mergeRelayOnlineHostsWithDirectory(res.data.devices, relayHosts, this.relayBaseUrl),
+      devices: merged,
     };
+  }
+
+  _tryPairViaSignalWS(device, opts) {
+    return this._signalCoordinator.tryPairViaSignalWS(device, opts);
   }
 
   async _tryPairViaRelay1RTT(device, { signal, onPhase } = {}) {
@@ -1074,6 +1201,15 @@ export class AccountPairClient {
   ) {
     if (!device?.deviceId) {
       throw makeAccountError("Invalid target device", "INVALID_DEVICE");
+    }
+
+    const signalResult = await this._tryPairViaSignalWS(device, {
+      signal,
+      timeoutMs,
+      onPhase,
+    });
+    if (signalResult) {
+      return signalResult;
     }
 
     const fastResult = await this._tryPairViaRelay1RTT(device, { signal, onPhase });

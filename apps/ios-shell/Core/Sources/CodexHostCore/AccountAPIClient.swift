@@ -47,21 +47,39 @@ public enum RelayAccountPairAttemptResult: Equatable, Sendable {
 }
 
 public actor AccountAPIClient {
+    private struct CachedSignalToken {
+        let epoch: UInt64
+        let token: String
+        let expiresAt: Date
+        let signalUrl: String?
+    }
+
     private let baseURL: String
     private let relayBaseURL: String
     private let transport: AccountHTTPTransport
+    private let enableSignalChannel: Bool
+    private let signalWebSocketTransport: AccountSignalWebSocketTransport
+    private let deviceCache: AccountDeviceCatalogCache?
+    private let nowProvider: @Sendable () -> Date
     private let onCredentialsUpdated: (@Sendable (AccountCredentials) -> Void)?
     private let onSessionExpired: (@Sendable () -> Void)?
 
     private var credentials: AccountCredentials?
     private var sessionEpoch: UInt64 = 0
     private var inflightRefresh: Task<AccountCredentials, Error>?
+    private var signalTokenCache: CachedSignalToken?
+    private var signalBackoffUntil: Date?
+    private var signalFailureCount: Int = 0
 
     public init(
         baseURL: String = AccountServiceConstants.defaultBaseURL,
         relayBaseURL: String = AccountServiceConstants.defaultRelayBaseURL,
         transport: AccountHTTPTransport = URLSessionAccountTransport(),
         initialCredentials: AccountCredentials? = nil,
+        enableSignalChannel: Bool = false,
+        signalWebSocketTransport: AccountSignalWebSocketTransport = URLSessionSignalWebSocketTransport(),
+        deviceCache: AccountDeviceCatalogCache? = nil,
+        nowProvider: @escaping @Sendable () -> Date = { Date() },
         onCredentialsUpdated: (@Sendable (AccountCredentials) -> Void)? = nil,
         onSessionExpired: (@Sendable () -> Void)? = nil
     ) {
@@ -69,6 +87,10 @@ public actor AccountAPIClient {
         self.relayBaseURL = relayBaseURL.hasSuffix("/") ? String(relayBaseURL.dropLast()) : relayBaseURL
         self.transport = transport
         self.credentials = initialCredentials
+        self.enableSignalChannel = enableSignalChannel
+        self.signalWebSocketTransport = signalWebSocketTransport
+        self.deviceCache = deviceCache
+        self.nowProvider = nowProvider
         self.onCredentialsUpdated = onCredentialsUpdated
         self.onSessionExpired = onSessionExpired
     }
@@ -78,6 +100,10 @@ public actor AccountAPIClient {
         inflightRefresh?.cancel()
         inflightRefresh = nil
         credentials = newCredentials
+        resetSignalState()
+        if newCredentials == nil {
+            deviceCache?.clear()
+        }
     }
 
     public func currentCredentials() -> AccountCredentials? {
@@ -192,8 +218,262 @@ public actor AccountAPIClient {
         return decoded.hosts
     }
 
+    private func resetSignalState() {
+        signalTokenCache = nil
+        signalBackoffUntil = nil
+        signalFailureCount = 0
+    }
+
+    private func isSignalInCooldown() -> Bool {
+        guard let until = signalBackoffUntil else { return false }
+        return nowProvider() < until
+    }
+
+    private func recordSignalBackoff(
+        response: HTTPURLResponse? = nil,
+        data: Data? = nil,
+        disabled: Bool = false
+    ) {
+        let now = nowProvider()
+        let parsed = AccountSignalPolicy.parseRetryAfterSeconds(response: response, data: data, now: now)
+        let delay: TimeInterval
+        if let parsed {
+            delay = parsed
+        } else if disabled {
+            delay = AccountSignalPolicy.defaultDisabledRetrySeconds
+        } else {
+            let exp = min(5, signalFailureCount)
+            delay = min(AccountSignalPolicy.defaultDisabledRetrySeconds, 30 * pow(2.0, Double(exp)))
+        }
+        signalFailureCount += 1
+        let candidate = now.addingTimeInterval(delay)
+        if let existing = signalBackoffUntil {
+            signalBackoffUntil = max(existing, candidate)
+        } else {
+            signalBackoffUntil = candidate
+        }
+        if disabled {
+            signalTokenCache = nil
+        }
+    }
+
+    private func ensureSignalToken(forceRefresh: Bool = false) async throws -> CachedSignalToken? {
+        guard enableSignalChannel, let current = credentials else { return nil }
+        let now = nowProvider()
+        // Enforce unified cooldown even when a cached token exists.
+        if isSignalInCooldown() { return nil }
+
+        if !forceRefresh,
+           let cached = signalTokenCache,
+           cached.epoch == sessionEpoch,
+           cached.expiresAt.addingTimeInterval(-AccountSignalPolicy.tokenRefreshMarginSeconds) > now {
+            return cached
+        }
+
+        let startEpoch = sessionEpoch
+        struct MintPayload: Encodable {
+            let deviceId: String
+            let clientRole: String
+        }
+        let body = try JSONEncoder().encode(
+            MintPayload(deviceId: current.mobileDeviceId, clientRole: "client")
+        )
+
+        let (data, response): (Data, HTTPURLResponse)
+        do {
+            (data, response) = try await sendAuthorizedRaw(
+                method: "POST",
+                path: "/v1/signal/token",
+                encodedBody: body
+            )
+        } catch let apiError as AccountAPIError {
+            if apiError == .sessionExpired || apiError == .notSignedIn {
+                throw apiError
+            }
+            recordSignalBackoff()
+            return nil
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            recordSignalBackoff()
+            return nil
+        }
+
+        guard sessionEpoch == startEpoch else { return nil }
+
+        if response.statusCode == 503 || response.statusCode == 429 ||
+            AccountSignalPolicy.isSignalDisabledResponse(statusCode: response.statusCode, data: data) {
+            recordSignalBackoff(
+                response: response,
+                data: data,
+                disabled: response.statusCode == 503 ||
+                    AccountSignalPolicy.isSignalDisabledResponse(statusCode: response.statusCode, data: data)
+            )
+            return nil
+        }
+
+        guard (200..<300).contains(response.statusCode),
+              let decoded = try? JSONDecoder().decode(SignalTokenResponse.self, from: data) else {
+            if response.statusCode >= 500 {
+                recordSignalBackoff(response: response, data: data)
+            }
+            return nil
+        }
+
+        let trimmed = decoded.signalToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        let expiresAt: Date
+        if let rawExp = decoded.expiresAt, rawExp > 0 {
+            expiresAt = AccountTimestamp.toDate(rawExp)
+        } else {
+            expiresAt = nowProvider().addingTimeInterval(3600)
+        }
+
+        let entry = CachedSignalToken(
+            epoch: startEpoch,
+            token: trimmed,
+            expiresAt: expiresAt,
+            signalUrl: decoded.signalUrl?.trimmingCharacters(in: .whitespacesAndNewlines)
+        )
+        signalFailureCount = 0
+        signalTokenCache = entry
+        return entry
+    }
+
+    public func fetchSignalDevices() async throws -> [SignalDeviceRecord]? {
+        guard enableSignalChannel, !isSignalInCooldown() else { return nil }
+        guard var tokenEntry = try await ensureSignalToken() else { return nil }
+
+        func query(_ token: String) async throws -> (Data, HTTPURLResponse) {
+            let request = try makeRequest(
+                method: "GET",
+                path: "/v1/signal/devices",
+                bearerToken: token,
+                encodedBody: nil
+            )
+            return try await execute(request)
+        }
+
+        var (data, response): (Data, HTTPURLResponse)
+        do {
+            (data, response) = try await query(tokenEntry.token)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            recordSignalBackoff()
+            return nil
+        }
+
+        if response.statusCode == 401 {
+            signalTokenCache = nil
+            guard let refreshed = try await ensureSignalToken(forceRefresh: true) else {
+                return nil
+            }
+            tokenEntry = refreshed
+            do {
+                (data, response) = try await query(tokenEntry.token)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                recordSignalBackoff()
+                return nil
+            }
+        }
+
+        if response.statusCode == 503 || response.statusCode == 429 ||
+            AccountSignalPolicy.isSignalDisabledResponse(statusCode: response.statusCode, data: data) {
+            recordSignalBackoff(
+                response: response,
+                data: data,
+                disabled: response.statusCode == 503 ||
+                    AccountSignalPolicy.isSignalDisabledResponse(statusCode: response.statusCode, data: data)
+            )
+            return nil
+        }
+
+        guard (200..<300).contains(response.statusCode),
+              let decoded = try? JSONDecoder().decode(SignalDevicesResponse.self, from: data) else {
+            if response.statusCode >= 500 {
+                recordSignalBackoff(response: response, data: data)
+            }
+            return nil
+        }
+
+        signalFailureCount = 0
+        return decoded.devices
+    }
+
+    public func sendSignalPairRequest(
+        targetDeviceId: String,
+        requestId: String,
+        fromName: String,
+        initiatorPubKey: String,
+        timeoutSeconds: TimeInterval = 15
+    ) async -> SignalAccountPairAttemptResult {
+        guard enableSignalChannel, !isSignalInCooldown() else { return .unavailable }
+        let cleanTarget = targetDeviceId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanTarget.isEmpty else { return .unavailable }
+
+        guard let tokenEntry = try? await ensureSignalToken() else {
+            return .unavailable
+        }
+        guard let wsURL = AccountSignalPolicy.resolveSignalWebSocketURL(
+            signalUrl: tokenEntry.signalUrl,
+            accountBaseURL: baseURL
+        ) else {
+            return .unavailable
+        }
+
+        return await AccountSignalPairExecutor.execute(
+            transport: signalWebSocketTransport,
+            wsURL: wsURL,
+            signalToken: tokenEntry.token,
+            targetDeviceId: cleanTarget,
+            requestId: requestId,
+            fromName: fromName,
+            fromPlatform: AccountServiceConstants.clientKind,
+            initiatorPubKey: initiatorPubKey,
+            timeoutSeconds: timeoutSeconds,
+            onSignalDisabled: {
+                await self.markSignalDisabledFromWebSocket()
+            }
+        )
+    }
+
+    private func markSignalDisabledFromWebSocket() {
+        recordSignalBackoff(disabled: true)
+    }
+
     public func fetchDevices() async throws -> [AccountDevice] {
+        let currentUserId = credentials?.user.id
+        let selfDeviceId = credentials?.mobileDeviceId
         async let relayHostsTask = fetchRelayOnlineHosts()
+
+        if enableSignalChannel && !isSignalInCooldown() {
+            do {
+                if let signalDevices = try await fetchSignalDevices() {
+                    let relayHosts = await relayHostsTask
+                    let merged = AccountSignalPolicy.mergeDevices(
+                        signalDevices: signalDevices,
+                        relayHosts: relayHosts,
+                        defaultRelayBaseURL: relayBaseURL,
+                        selfDeviceId: selfDeviceId
+                    )
+                    if let currentUserId {
+                        deviceCache?.save(userId: currentUserId, devices: merged, now: nowProvider())
+                    }
+                    return merged
+                }
+            } catch let apiError as AccountAPIError where apiError == .sessionExpired || apiError == .notSignedIn {
+                throw apiError
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                // Fall back to legacy directory + relay below.
+            }
+        }
+
         let directoryResult: Result<[AccountDevice], Error>
         do {
             let data = try await sendAuthorized(method: "GET", path: "/v1/devices")
@@ -206,22 +486,33 @@ public actor AccountAPIClient {
 
         switch directoryResult {
         case .success(let devices):
-            return AccountDeviceRelayMerger.merge(
+            let merged = AccountDeviceRelayMerger.merge(
                 directoryDevices: devices,
                 relayHosts: relayHosts,
                 defaultRelayBaseURL: relayBaseURL
             )
+            if let currentUserId {
+                deviceCache?.save(userId: currentUserId, devices: merged, now: nowProvider())
+            }
+            return merged
         case .failure(let error):
             if let apiError = error as? AccountAPIError,
                apiError == .sessionExpired || apiError == .notSignedIn {
                 throw apiError
             }
             if let relayHosts {
-                return AccountDeviceRelayMerger.merge(
+                let merged = AccountDeviceRelayMerger.merge(
                     directoryDevices: [],
                     relayHosts: relayHosts,
                     defaultRelayBaseURL: relayBaseURL
                 )
+                if let currentUserId {
+                    deviceCache?.save(userId: currentUserId, devices: merged, now: nowProvider())
+                }
+                return merged
+            }
+            if let currentUserId, let cached = deviceCache?.load(userId: currentUserId), !cached.isEmpty {
+                return cached
             }
             throw error
         }
@@ -457,11 +748,11 @@ public actor AccountAPIClient {
         return try await sendAuthorizedInternal(method: method, path: path, encodedBody: encodedBody)
     }
 
-    private func sendAuthorizedInternal(
+    private func sendAuthorizedRaw(
         method: String,
         path: String,
         encodedBody: Data?
-    ) async throws -> Data {
+    ) async throws -> (Data, HTTPURLResponse) {
         guard let initialCreds = credentials else {
             throw AccountAPIError.notSignedIn
         }
@@ -474,8 +765,7 @@ public actor AccountAPIClient {
         )
         let (firstData, firstResponse) = try await execute(firstRequest)
         if firstResponse.statusCode != 401 {
-            try validateHTTP(response: firstResponse, data: firstData)
-            return firstData
+            return (firstData, firstResponse)
         }
 
         let refreshed = try await refreshCredentialsIfNeeded(failedAccessToken: initialCreds.accessToken)
@@ -490,8 +780,21 @@ public actor AccountAPIClient {
             expireSessionIfCurrent(expectedEpoch: sessionEpoch)
             throw AccountAPIError.sessionExpired
         }
-        try validateHTTP(response: retryResponse, data: retryData)
-        return retryData
+        return (retryData, retryResponse)
+    }
+
+    private func sendAuthorizedInternal(
+        method: String,
+        path: String,
+        encodedBody: Data?
+    ) async throws -> Data {
+        let (data, response) = try await sendAuthorizedRaw(
+            method: method,
+            path: path,
+            encodedBody: encodedBody
+        )
+        try validateHTTP(response: response, data: data)
+        return data
     }
 
     private func refreshCredentialsIfNeeded(failedAccessToken: String) async throws -> AccountCredentials {
@@ -581,6 +884,8 @@ public actor AccountAPIClient {
         inflightRefresh?.cancel()
         inflightRefresh = nil
         credentials = nil
+        resetSignalState()
+        deviceCache?.clear()
         onSessionExpired?()
     }
 

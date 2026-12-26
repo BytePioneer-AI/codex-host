@@ -269,6 +269,7 @@ internal object AccountDialogs {
                     targetRelayHostId = targetDevice.relayHostId,
                     targetRelayUrl = targetDevice.relayUrl,
                     supportsRelayAccountPair = targetDevice.supportsAccountPair,
+                    supportsSignalPair = targetDevice.supportsSignalPair,
                     onProgress = { progress ->
                         if (progress is PairProgress.Verifying && dialog.isShowing) {
                             sasCodeText.text = progress.sasCode

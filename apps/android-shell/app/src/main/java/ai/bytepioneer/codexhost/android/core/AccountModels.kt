@@ -115,10 +115,14 @@ internal data class AccountDevice(
     val relayHostId: String? = null,
     val relayUrl: String? = null,
     val supportsAccountPair: Boolean = false,
+    val supportsSignalPair: Boolean = false,
     val shareable: Boolean = false,
     val shareFingerprint: String? = null,
     val reachability: String? = null,
     val online: Boolean = false,
+    val signalManaged: Boolean = false,
+    val signalOnline: Boolean = false,
+    val transportKinds: List<String> = emptyList(),
     val lastSeenAt: Long = 0L,
 ) {
     val normalizedPlatform: String
@@ -137,7 +141,9 @@ internal data class AccountDevice(
         get() = normalizeEpochMillis(lastSeenAt)
 
     val isRemoteRelay: Boolean
-        get() = reachability.equals("global", ignoreCase = true) || !relayHostId.isNullOrBlank()
+        get() = reachability.equals("global", ignoreCase = true) ||
+            reachability.equals("tailscale", ignoreCase = true) ||
+            !relayHostId.isNullOrBlank()
 
     val isLanReachable: Boolean
         get() = reachability.equals("lan", ignoreCase = true)

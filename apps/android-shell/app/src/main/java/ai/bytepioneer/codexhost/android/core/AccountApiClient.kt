@@ -24,6 +24,9 @@ internal interface AccountSessionStorage {
     fun saveSession(session: AccountSession)
     fun clearSession()
     fun getOrCreateMobileDeviceId(): String
+    fun loadCachedDevices(userId: String): List<AccountDevice> = emptyList()
+    fun saveCachedDevices(userId: String, devices: List<AccountDevice>) {}
+    fun clearCachedDevices() {}
 }
 
 internal open class AccountApiException(
@@ -83,12 +86,26 @@ internal class AccountApiClient(
     relayBaseUrl: String = DEFAULT_RELAY_V2_URL,
     private val httpClient: OkHttpClient = defaultHttpClient,
     private val allowInsecureRelayHttpForTesting: Boolean = false,
+    private val enableSignalChannel: Boolean = false,
+    private val signalWebSocketOpener: AccountSignalWebSocketOpener = OkHttpSignalWebSocketOpener(httpClient),
+    private val nowMillis: () -> Long = { System.currentTimeMillis() },
 ) {
+    private data class CachedSignalToken(
+        val epoch: Long,
+        val token: String,
+        val expiresAtMs: Long,
+        val signalUrl: String?,
+    )
+
     private val normalizedBaseUrl = baseUrl.trimEnd('/')
     private val normalizedRelayBaseUrl = relayBaseUrl.trimEnd('/')
     private val refreshLock = Any()
     private val sessionLock = Any()
+    private val signalLock = Any()
     private var sessionEpoch: Long = 0L
+    private var signalTokenCache: CachedSignalToken? = null
+    private var signalBackoffUntilMs: Long = 0L
+    private var signalFailureCount: Int = 0
 
     fun currentSession(): AccountSession? = storage.loadSession()
 
@@ -161,6 +178,7 @@ internal class AccountApiClient(
                         sessionEpoch += 1L
                         storage.saveSession(session)
                     }
+                    resetSignalState()
                     DeviceLoginPollResult.Approved(session)
                 }
                 else -> DeviceLoginPollResult.Pending
@@ -200,8 +218,10 @@ internal class AccountApiClient(
                         synchronized(sessionLock) {
                             if (sessionEpoch == epoch) {
                                 storage.clearSession()
+                                storage.clearCachedDevices()
                             }
                         }
+                        resetSignalState()
                         throw AccountAuthExpiredException(
                             readServerError(response, "Account session expired"),
                         )
@@ -256,10 +276,216 @@ internal class AccountApiClient(
             sessionEpoch += 1L
             val loaded = storage.loadSession()
             storage.clearSession()
+            storage.clearCachedDevices()
             loaded
         }
+        resetSignalState()
         if (current == null) return
         revokeSessionBestEffort(current)
+    }
+
+    private fun resetSignalState() {
+        synchronized(signalLock) {
+            signalTokenCache = null
+            signalBackoffUntilMs = 0L
+            signalFailureCount = 0
+        }
+    }
+
+    private fun isSignalInCooldown(nowMs: Long = nowMillis()): Boolean =
+        synchronized(signalLock) { nowMs < signalBackoffUntilMs }
+
+    private fun recordSignalBackoff(
+        retryAfterHeader: String? = null,
+        bodyText: String? = null,
+        disabled: Boolean = false,
+    ) {
+        val nowMs = nowMillis()
+        synchronized(signalLock) {
+            val parsed = AccountSignalPolicy.parseRetryAfterMillis(retryAfterHeader, bodyText, nowMs)
+            val delayMs = when {
+                parsed != null -> parsed
+                disabled -> AccountSignalPolicy.DEFAULT_DISABLED_RETRY_MS
+                else -> {
+                    val shift = signalFailureCount.coerceAtMost(5)
+                    (30_000L shl shift).coerceAtMost(AccountSignalPolicy.DEFAULT_DISABLED_RETRY_MS)
+                }
+            }
+            signalFailureCount += 1
+            signalBackoffUntilMs = maxOf(signalBackoffUntilMs, nowMs + delayMs)
+            if (disabled) {
+                signalTokenCache = null
+            }
+        }
+    }
+
+    private fun ensureSignalToken(forceRefresh: Boolean = false): CachedSignalToken? {
+        if (!enableSignalChannel) return null
+        val (epoch, _) = synchronized(sessionLock) {
+            val loaded = storage.loadSession() ?: return null
+            sessionEpoch to loaded
+        }
+        val nowMs = nowMillis()
+        // Enforce unified cooldown even when a cached token exists.
+        if (isSignalInCooldown(nowMs)) return null
+
+        if (!forceRefresh) {
+            synchronized(signalLock) {
+                val cached = signalTokenCache
+                if (cached != null &&
+                    cached.epoch == epoch &&
+                    cached.expiresAtMs - AccountSignalPolicy.TOKEN_REFRESH_MARGIN_MS > nowMs
+                ) {
+                    return cached
+                }
+            }
+        }
+
+        val body = buildJsonObject {
+            put("deviceId", storage.getOrCreateMobileDeviceId())
+            put("clientRole", "client")
+        }.toString()
+
+        val response = try {
+            executeAuthorized { token ->
+                Request.Builder()
+                    .url("$normalizedBaseUrl/v1/signal/token")
+                    .header("Authorization", "Bearer $token")
+                    .post(body.toRequestBody(JSON_MEDIA_TYPE))
+                    .build()
+            }
+        } catch (error: AccountAuthExpiredException) {
+            throw error
+        } catch (error: AccountNotSignedInException) {
+            throw error
+        } catch (_: Exception) {
+            recordSignalBackoff()
+            return null
+        }
+
+        return response.use { res ->
+            val text = res.body?.string().orEmpty()
+            val retryAfter = res.header("Retry-After")
+            val disabled = AccountSignalPolicy.isSignalDisabledResponse(res.code, text)
+            if (res.code == 503 || res.code == 429 || disabled) {
+                recordSignalBackoff(retryAfterHeader = retryAfter, bodyText = text, disabled = disabled)
+                return@use null
+            }
+            if (!res.isSuccessful) {
+                if (res.code >= 500) {
+                    recordSignalBackoff(retryAfterHeader = retryAfter, bodyText = text)
+                }
+                return@use null
+            }
+            val parsed = runCatching { AccountJson.decodeFromString<SignalTokenResponse>(text) }
+                .getOrNull() ?: return@use null
+            val cleanToken = parsed.signalToken.trim().takeIf { it.isNotEmpty() } ?: return@use null
+            val expMs = parsed.expiresAt?.let { normalizeEpochMillis(it) }
+                ?: (nowMillis() + 3_600_000L)
+            val currentEpoch = synchronized(sessionLock) { sessionEpoch }
+            if (currentEpoch != epoch) return@use null
+            val entry = CachedSignalToken(
+                epoch = epoch,
+                token = cleanToken,
+                expiresAtMs = expMs,
+                signalUrl = parsed.signalUrl?.trim()?.takeIf { it.isNotEmpty() },
+            )
+            synchronized(signalLock) {
+                signalFailureCount = 0
+                signalTokenCache = entry
+            }
+            entry
+        }
+    }
+
+    fun fetchSignalDevices(): List<SignalDeviceRecord>? {
+        if (!enableSignalChannel || isSignalInCooldown()) return null
+        var tokenEntry = ensureSignalToken() ?: return null
+
+        fun query(token: String): Response = execute(
+            Request.Builder()
+                .url("$normalizedBaseUrl/v1/signal/devices")
+                .header("Authorization", "Bearer $token")
+                .get()
+                .build(),
+        )
+
+        var response = try {
+            query(tokenEntry.token)
+        } catch (_: Exception) {
+            recordSignalBackoff()
+            return null
+        }
+
+        if (response.code == 401) {
+            response.close()
+            synchronized(signalLock) { signalTokenCache = null }
+            tokenEntry = ensureSignalToken(forceRefresh = true) ?: return null
+            response = try {
+                query(tokenEntry.token)
+            } catch (_: Exception) {
+                recordSignalBackoff()
+                return null
+            }
+        }
+
+        return response.use { res ->
+            val text = res.body?.string().orEmpty()
+            val retryAfter = res.header("Retry-After")
+            val disabled = AccountSignalPolicy.isSignalDisabledResponse(res.code, text)
+            if (res.code == 503 || res.code == 429 || disabled) {
+                recordSignalBackoff(retryAfterHeader = retryAfter, bodyText = text, disabled = disabled)
+                return@use null
+            }
+            if (!res.isSuccessful) {
+                if (res.code >= 500) {
+                    recordSignalBackoff(retryAfterHeader = retryAfter, bodyText = text)
+                }
+                return@use null
+            }
+            val parsed = runCatching { AccountJson.decodeFromString<SignalDevicesResponse>(text) }
+                .getOrNull() ?: return@use null
+            synchronized(signalLock) { signalFailureCount = 0 }
+            parsed.devices
+        }
+    }
+
+    fun sendSignalPairRequest(
+        targetDeviceId: String,
+        requestId: String,
+        fromName: String,
+        initiatorPubKey: String,
+        fromPlatform: String = "android",
+        timeoutMs: Long = 15_000L,
+    ): SignalPairAttemptResult {
+        if (!enableSignalChannel || isSignalInCooldown()) return SignalPairAttemptResult.Unavailable
+        val cleanTarget = targetDeviceId.trim()
+        if (cleanTarget.isEmpty()) return SignalPairAttemptResult.Unavailable
+        val tokenEntry = runCatching { ensureSignalToken() }.getOrNull()
+            ?: return SignalPairAttemptResult.Unavailable
+        val wsUrl = AccountSignalPolicy.resolveSignalWebSocketUrl(
+            signalUrl = tokenEntry.signalUrl,
+            accountBaseUrl = normalizedBaseUrl,
+            allowInsecureForTesting = allowInsecureRelayHttpForTesting,
+        ) ?: return SignalPairAttemptResult.Unavailable
+
+        return AccountSignalPairExecutor.execute(
+            opener = signalWebSocketOpener,
+            wsUrl = wsUrl,
+            signalToken = tokenEntry.token,
+            targetDeviceId = cleanTarget,
+            requestId = requestId,
+            fromName = fromName,
+            fromPlatform = fromPlatform,
+            initiatorPubKey = initiatorPubKey,
+            timeoutMs = timeoutMs,
+            onSignalDisabled = { recordSignalBackoff(disabled = true) },
+        )
+    }
+
+    fun loadCachedDevices(): List<AccountDevice> {
+        val userId = storage.loadSession()?.user?.id ?: return emptyList()
+        return storage.loadCachedDevices(userId)
     }
 
     private fun revokeSessionBestEffort(session: AccountSession) {
@@ -425,7 +651,25 @@ internal class AccountApiClient(
 
     fun listDevices(): List<AccountDevice> {
         val selfDeviceId = storage.getOrCreateMobileDeviceId()
+        val currentUserId = storage.loadSession()?.user?.id.orEmpty()
         val relayHosts = fetchRelayOnlineHosts()
+
+        if (enableSignalChannel && !isSignalInCooldown()) {
+            val signalDevices = fetchSignalDevices()
+            if (signalDevices != null) {
+                val merged = AccountSignalPolicy.mergeSignalDevicesWithDirectory(
+                    signalDevices = signalDevices,
+                    relayHosts = relayHosts,
+                    defaultRelayBaseUrl = normalizedRelayBaseUrl,
+                    selfDeviceId = selfDeviceId,
+                )
+                if (currentUserId.isNotEmpty()) {
+                    storage.saveCachedDevices(currentUserId, merged)
+                }
+                return merged
+            }
+        }
+
         val directoryDevices = try {
             executeAuthorized { token ->
                 Request.Builder()
@@ -453,14 +697,24 @@ internal class AccountApiClient(
         } catch (error: AccountNotSignedInException) {
             throw error
         } catch (error: AccountApiException) {
-            if (relayHosts != null) emptyList() else throw error
+            if (relayHosts != null) {
+                emptyList()
+            } else {
+                val cached = if (currentUserId.isNotEmpty()) storage.loadCachedDevices(currentUserId) else emptyList()
+                if (cached.isNotEmpty()) return cached.filter { it.deviceId != selfDeviceId }
+                throw error
+            }
         }
 
-        return mergeRelayOnlineHostsWithDirectory(
+        val merged = mergeRelayOnlineHostsWithDirectory(
             directoryDevices = directoryDevices,
             relayHosts = relayHosts,
             defaultRelayBaseUrl = normalizedRelayBaseUrl,
         ).filter { it.deviceId != selfDeviceId }
+        if (currentUserId.isNotEmpty()) {
+            storage.saveCachedDevices(currentUserId, merged)
+        }
+        return merged
     }
 
     fun createPairRequest(
@@ -572,8 +826,10 @@ internal class AccountApiClient(
             synchronized(sessionLock) {
                 if (sessionEpoch == epoch && storage.loadSession()?.accessToken == refreshed.accessToken) {
                     storage.clearSession()
+                    storage.clearCachedDevices()
                 }
             }
+            resetSignalState()
             throw AccountAuthExpiredException()
         }
         return retryResponse
@@ -638,6 +894,7 @@ internal class AccountDevicePairer(
         targetRelayHostId: String? = null,
         targetRelayUrl: String? = null,
         supportsRelayAccountPair: Boolean = false,
+        supportsSignalPair: Boolean = false,
         pollIntervalMs: Long = DEFAULT_POLL_INTERVAL_MS,
         timeoutMs: Long = DEFAULT_TIMEOUT_MS,
         onProgress: ((PairProgress) -> Unit)? = null,
@@ -645,6 +902,62 @@ internal class AccountDevicePairer(
         val fromDeviceId = api.mobileDeviceId()
         val keyPair = DevicePairCrypto.generateEphemeralKeyPair()
         onProgress?.invoke(PairProgress.Connecting)
+
+        if (supportsSignalPair && targetDeviceId.isNotBlank()) {
+            val signalRequestId = "spair_${java.util.UUID.randomUUID().toString().replace("-", "")}"
+            val signalAttempt = withContext(Dispatchers.IO) {
+                api.sendSignalPairRequest(
+                    targetDeviceId = targetDeviceId,
+                    requestId = signalRequestId,
+                    fromName = fromName,
+                    initiatorPubKey = keyPair.publicKeyBase64Url,
+                    timeoutMs = minOf(timeoutMs, 15_000L),
+                )
+            }
+            when (signalAttempt) {
+                is SignalPairAttemptResult.Rejected -> {
+                    throw DevicePairException(
+                        DevicePairErrorCode.REJECTED,
+                        signalAttempt.message ?: "Pairing request was rejected",
+                    )
+                }
+                is SignalPairAttemptResult.Approved -> {
+                    val resp = signalAttempt.response
+                    val keys = DevicePairCrypto.deriveSessionKeys(
+                        ownPrivateKey = keyPair.privateKey,
+                        peerPublicKeyBase64Url = resp.toPublicKey,
+                        requestId = signalRequestId,
+                        fromDeviceId = fromDeviceId,
+                        toDeviceId = resp.toDeviceId,
+                    )
+                    try {
+                        onProgress?.invoke(PairProgress.Verifying(keys.sasCode))
+                        val payload = DevicePairCrypto.decryptPeerShareEnvelope(
+                            key = keys.keyBtoA,
+                            ciphertextBase64Url = resp.bToACiphertext,
+                            requestId = signalRequestId,
+                            fromDeviceId = fromDeviceId,
+                            toDeviceId = resp.toDeviceId,
+                            direction = "b2a",
+                        )
+                        return PairCompletedResult(
+                            requestId = signalRequestId,
+                            sasCode = keys.sasCode,
+                            payload = payload,
+                        )
+                    } catch (error: Exception) {
+                        throw DevicePairException(
+                            DevicePairErrorCode.FAILED,
+                            "Failed to decrypt peer share payload",
+                            error,
+                        )
+                    } finally {
+                        keys.clear()
+                    }
+                }
+                SignalPairAttemptResult.Unavailable -> Unit
+            }
+        }
 
         if (supportsRelayAccountPair && !targetRelayHostId.isNullOrBlank()) {
             val fastRequestId = "rpair_${java.util.UUID.randomUUID().toString().replace("-", "")}"

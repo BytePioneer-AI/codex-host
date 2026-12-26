@@ -290,10 +290,14 @@ public struct AccountDevice: Identifiable, Codable, Equatable, Hashable, Sendabl
     public let relayHostId: String?
     public let relayUrl: String?
     public let supportsAccountPair: Bool
+    public let supportsSignalPair: Bool
     public let shareable: Bool
     public let shareFingerprint: String?
     public let reachability: DeviceReachability?
     public let online: Bool
+    public let signalManaged: Bool
+    public let signalOnline: Bool
+    public let transportKinds: [String]
     public let lastSeenAt: Int64
 
     enum CodingKeys: String, CodingKey {
@@ -304,10 +308,14 @@ public struct AccountDevice: Identifiable, Codable, Equatable, Hashable, Sendabl
         case relayHostId
         case relayUrl
         case supportsAccountPair
+        case supportsSignalPair
         case shareable
         case shareFingerprint
         case reachability
         case online
+        case signalManaged
+        case signalOnline
+        case transportKinds
         case lastSeenAt
     }
 
@@ -319,10 +327,14 @@ public struct AccountDevice: Identifiable, Codable, Equatable, Hashable, Sendabl
         relayHostId: String? = nil,
         relayUrl: String? = nil,
         supportsAccountPair: Bool = false,
+        supportsSignalPair: Bool = false,
         shareable: Bool = false,
         shareFingerprint: String? = nil,
         reachability: DeviceReachability? = nil,
         online: Bool = false,
+        signalManaged: Bool = false,
+        signalOnline: Bool = false,
+        transportKinds: [String] = [],
         lastSeenAt: Int64
     ) {
         self.deviceId = deviceId
@@ -332,10 +344,14 @@ public struct AccountDevice: Identifiable, Codable, Equatable, Hashable, Sendabl
         self.relayHostId = relayHostId
         self.relayUrl = relayUrl
         self.supportsAccountPair = supportsAccountPair
+        self.supportsSignalPair = supportsSignalPair
         self.shareable = shareable
         self.shareFingerprint = shareFingerprint
         self.reachability = reachability
         self.online = online
+        self.signalManaged = signalManaged
+        self.signalOnline = signalOnline
+        self.transportKinds = transportKinds
         self.lastSeenAt = lastSeenAt
     }
 
@@ -348,10 +364,14 @@ public struct AccountDevice: Identifiable, Codable, Equatable, Hashable, Sendabl
         relayHostId = try container.decodeIfPresent(String.self, forKey: .relayHostId)
         relayUrl = try container.decodeIfPresent(String.self, forKey: .relayUrl)
         supportsAccountPair = try container.decodeIfPresent(Bool.self, forKey: .supportsAccountPair) ?? false
+        supportsSignalPair = try container.decodeIfPresent(Bool.self, forKey: .supportsSignalPair) ?? false
         shareable = try container.decodeIfPresent(Bool.self, forKey: .shareable) ?? false
         shareFingerprint = try container.decodeIfPresent(String.self, forKey: .shareFingerprint)
         reachability = try container.decodeIfPresent(DeviceReachability.self, forKey: .reachability)
         online = try container.decodeIfPresent(Bool.self, forKey: .online) ?? false
+        signalManaged = try container.decodeIfPresent(Bool.self, forKey: .signalManaged) ?? false
+        signalOnline = try container.decodeIfPresent(Bool.self, forKey: .signalOnline) ?? false
+        transportKinds = try container.decodeIfPresent([String].self, forKey: .transportKinds) ?? []
         lastSeenAt = try container.decodeIfPresent(Int64.self, forKey: .lastSeenAt) ?? 0
     }
 
@@ -457,10 +477,14 @@ public enum AccountDeviceRelayMerger {
                     relayHostId: hostId,
                     relayUrl: hostRelayURL,
                     supportsAccountPair: host.supportsAccountPair,
+                    supportsSignalPair: existing.supportsSignalPair,
                     shareable: host.shareable,
                     shareFingerprint: host.shareFingerprint?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty ?? existing.shareFingerprint,
                     reachability: .global,
                     online: true,
+                    signalManaged: existing.signalManaged,
+                    signalOnline: existing.signalOnline,
+                    transportKinds: existing.transportKinds,
                     lastSeenAt: max(existing.lastSeenAt, host.connectedAt)
                 )
             } else {

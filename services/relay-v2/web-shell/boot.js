@@ -6875,9 +6875,11 @@ export class ShellApp {
     this._accountCodeCopyTimer = null;
     this._accountPollTimer = null;
     this._accountLoginSeq = 0;
-    this.accountDevices = [];
+    this.accountDevices = this.accountClient.isSignedIn()
+      ? this.accountClient.loadCachedDevices()
+      : [];
     this.accountDevicesLoading = false;
-    this.accountDevicesLoadedOnce = false;
+    this.accountDevicesLoadedOnce = this.accountDevices.length > 0;
     this.accountDevicesError = "";
     this.accountLastFetchedAt = 0;
     this.accountNotice = null;
@@ -8764,7 +8766,19 @@ export class ShellApp {
 
     if (this.pairingDeviceId === dev.deviceId) return;
 
+    const { host: savedMatch, fingerprintMatch } = findMatchingSavedHostForDevice(
+      loadSavedHosts(),
+      dev,
+    );
     const kind = classifyAccountDevice(dev);
+
+    // Already-paired devices keep direct connection capability even when offline or unreachable.
+    if (savedMatch && (fingerprintMatch || kind !== "relay")) {
+      this.accountNotice = null;
+      this.connect(savedMatch);
+      return;
+    }
+
     if (kind === "offline") {
       this.accountNotice = {
         tone: "info",
@@ -8780,16 +8794,6 @@ export class ShellApp {
         text: t("acctLanOnlyNotice", { name: dev.name || dev.deviceId }),
       };
       this.render();
-      return;
-    }
-
-    const { host: savedMatch, fingerprintMatch } = findMatchingSavedHostForDevice(
-      loadSavedHosts(),
-      dev,
-    );
-    if (savedMatch && fingerprintMatch) {
-      this.accountNotice = null;
-      this.connect(savedMatch);
       return;
     }
 

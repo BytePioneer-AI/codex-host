@@ -4637,6 +4637,18 @@ typeof device.relayHostId === "string" && PAIR_RELAY_HOST_ID_RE.test(device.rela
 if (hasRelayHostId && device.shareable !== false) {
 return "relay";
 }
+const transportKinds = Array.isArray(device.transportKinds) ? device.transportKinds : [];
+const hasRemoteSignalTransport =
+Boolean(device.supportsSignalPair) &&
+device.shareable !== false &&
+(device.reachability === "global" ||
+device.signalReachability === "tailscale" ||
+transportKinds.includes("self_hosted_relay") ||
+transportKinds.includes("official_relay") ||
+transportKinds.includes("tailscale"));
+if (hasRemoteSignalTransport) {
+return "relay";
+}
 if (device.reachability === "lan" || device.shareable !== false) {
 return "lan-only";
 }
@@ -4790,6 +4802,22 @@ this._sessionEpoch = 0;
 this._refreshPromise = null;
 this._relayTokenPromise = null;
 this._relayTokenEpoch = -1;
+this._signalCoordinator = new AccountSignalCoordinator({
+enabled:
+options.enableSignalChannel !== undefined
+? Boolean(options.enableSignalChannel)
+: globalThis.__CODEXHOST_SIGNAL_ENABLED__ === true,
+signalBaseUrl: options.signalBaseUrl || "",
+webSocketFactory: options.webSocketFactory || null,
+now: this._now,
+getBaseUrl: () => this.baseUrl,
+getSession: () => this.getSession(),
+getSessionEpoch: () => this._sessionEpoch,
+getDeviceId: () => this.getDeviceId(),
+getClientMeta: () => this._clientMeta,
+requestJson: (path, opts) => this._requestJson(path, opts),
+fetchAuthorizedJson: (path, opts) => this.fetchAuthorizedJson(path, opts),
+});
 }
 getSession() {
 if (!this._session) {
@@ -4817,7 +4845,7 @@ body: payload,
 signal,
 });
 const data = await safeReadAccountJson(res);
-return { status: res.status, ok: res.ok, data };
+return { status: res.status, ok: res.ok, data, headers: res.headers };
 }
 async startDeviceLogin({ clientKind = "web", clientName } = {}) {
 const res = await this._requestJson("/v1/device/start", {
@@ -4863,6 +4891,7 @@ throw makeAccountError("Invalid approved session payload", "INVALID_SESSION", re
 }
 this._sessionEpoch += 1;
 this._session = saved;
+this._resetSignalState();
 }
 return res.data;
 }
@@ -4978,13 +5007,17 @@ res = await doFetch(session.accessToken);
 if (res.status === 401) {
 this._sessionEpoch += 1;
 this._session = null;
+this._resetSignalState();
 clearAccountSession(this._storage);
+clearCachedAccountDevices(this._storage);
 throw makeAccountError(res.data?.error || "Session expired", "SESSION_EXPIRED", 401);
 }
 if (res.status === 403 && res.data?.error === "account_disabled") {
 this._sessionEpoch += 1;
 this._session = null;
+this._resetSignalState();
 clearAccountSession(this._storage);
+clearCachedAccountDevices(this._storage);
 throw makeAccountError("Account disabled", "ACCOUNT_DISABLED", 403);
 }
 return res;
@@ -4993,7 +5026,9 @@ async logout() {
 const current = this.getSession();
 this._sessionEpoch += 1;
 this._session = null;
+this._resetSignalState();
 clearAccountSession(this._storage);
+clearCachedAccountDevices(this._storage);
 if (!current?.refreshToken) return;
 try {
 await this._requestJson("/v1/auth/logout", {
@@ -5132,10 +5167,57 @@ return res.data.hosts;
 return null;
 }
 }
+_resetSignalState() {
+this._signalCoordinator.reset();
+}
+loadCachedDevices() {
+const userId = this.getSession()?.user?.id;
+return loadCachedAccountDevices(this._storage, userId);
+}
+ensureSignalToken(opts) {
+return this._signalCoordinator.ensureSignalToken(opts);
+}
+fetchSignalDevices(opts) {
+return this._signalCoordinator.fetchSignalDevices(opts);
+}
 async listDevices({ signal } = {}) {
+const userId = this.getSession()?.user?.id || "";
+const selfDeviceId = this.getDeviceId();
+const relayPromise = this.fetchRelayOnlineHosts({ signal });
+if (this._signalCoordinator.enabled && !this._signalCoordinator.isInCooldown(this._now())) {
+const [signalOutcome, relayOutcome] = await Promise.allSettled([
+this._signalCoordinator.fetchSignalDevices({ signal }),
+relayPromise,
+]);
+const relayHosts = relayOutcome.status === "fulfilled" ? relayOutcome.value : null;
+if (signalOutcome.status === "rejected") {
+const err = signalOutcome.reason;
+if (
+err?.code === "SESSION_EXPIRED" ||
+err?.code === "ACCOUNT_DISABLED" ||
+err?.code === "NOT_SIGNED_IN" ||
+err?.name === "AbortError" ||
+err?.code === "ABORTED"
+) {
+throw err;
+}
+} else if (signalOutcome.value) {
+const merged = mergeSignalDevicesWithDirectory(
+signalOutcome.value.devices,
+relayHosts,
+this.relayBaseUrl,
+selfDeviceId,
+);
+saveCachedAccountDevices(this._storage, userId, merged, this._now());
+return {
+serverTime: signalOutcome.value.serverTime,
+devices: merged,
+};
+}
+}
 const [dirOutcome, relayOutcome] = await Promise.allSettled([
 this.fetchAuthorizedJson("/v1/devices", { method: "GET", signal }),
-this.fetchRelayOnlineHosts({ signal }),
+relayPromise,
 ]);
 const relayHosts = relayOutcome.status === "fulfilled" ? relayOutcome.value : null;
 if (dirOutcome.status === "rejected") {
@@ -5148,9 +5230,19 @@ err?.code === "NOT_SIGNED_IN"
 throw err;
 }
 if (relayHosts !== null) {
+const merged = mergeRelayOnlineHostsWithDirectory([], relayHosts, this.relayBaseUrl);
+saveCachedAccountDevices(this._storage, userId, merged, this._now());
 return {
 serverTime: this._now(),
-devices: mergeRelayOnlineHostsWithDirectory([], relayHosts, this.relayBaseUrl),
+devices: merged,
+};
+}
+const cached = loadCachedAccountDevices(this._storage, userId);
+if (cached.length > 0) {
+return {
+serverTime: this._now(),
+devices: cached,
+fromCache: true,
 };
 }
 throw err;
@@ -5158,9 +5250,19 @@ throw err;
 const res = dirOutcome.value;
 if (!res.ok || !Array.isArray(res.data?.devices)) {
 if (relayHosts !== null) {
+const merged = mergeRelayOnlineHostsWithDirectory([], relayHosts, this.relayBaseUrl);
+saveCachedAccountDevices(this._storage, userId, merged, this._now());
 return {
 serverTime: this._now(),
-devices: mergeRelayOnlineHostsWithDirectory([], relayHosts, this.relayBaseUrl),
+devices: merged,
+};
+}
+const cached = loadCachedAccountDevices(this._storage, userId);
+if (cached.length > 0) {
+return {
+serverTime: this._now(),
+devices: cached,
+fromCache: true,
 };
 }
 throw makeAccountError(
@@ -5169,10 +5271,19 @@ res.data?.error || "DEVICES_FAILED",
 res.status,
 );
 }
+const merged = mergeRelayOnlineHostsWithDirectory(
+res.data.devices,
+relayHosts,
+this.relayBaseUrl,
+);
+saveCachedAccountDevices(this._storage, userId, merged, this._now());
 return {
 serverTime: Number(res.data.serverTime) || this._now(),
-devices: mergeRelayOnlineHostsWithDirectory(res.data.devices, relayHosts, this.relayBaseUrl),
+devices: merged,
 };
+}
+_tryPairViaSignalWS(device, opts) {
+return this._signalCoordinator.tryPairViaSignalWS(device, opts);
 }
 async _tryPairViaRelay1RTT(device, { signal, onPhase } = {}) {
 const hostId = typeof device?.relayHostId === "string" ? device.relayHostId.trim() : "";
@@ -5256,6 +5367,14 @@ onPhase,
 ) {
 if (!device?.deviceId) {
 throw makeAccountError("Invalid target device", "INVALID_DEVICE");
+}
+const signalResult = await this._tryPairViaSignalWS(device, {
+signal,
+timeoutMs,
+onPhase,
+});
+if (signalResult) {
+return signalResult;
 }
 const fastResult = await this._tryPairViaRelay1RTT(device, { signal, onPhase });
 if (fastResult) {
@@ -5354,6 +5473,720 @@ cancelOnServer();
 }
 throw err;
 }
+}
+}
+const ACCOUNT_DEVICES_CACHE_STORAGE_KEY = "codexhost.account.devicesCache.v1";
+const SIGNAL_SUBPROTOCOL = "codexhost-signal-v1";
+const SIGNAL_TOKEN_SUBPROTOCOL_PREFIX = "codexhost-sig.";
+const SIGNAL_DEFAULT_PAIR_TIMEOUT_MS = 15_000;
+const SIGNAL_FINALIZE_ACK_TIMEOUT_MS = 800;
+const SIGNAL_TOKEN_REFRESH_MARGIN_MS = 60_000;
+const SIGNAL_MIN_RETRY_AFTER_MS = 1_000;
+const SIGNAL_MAX_RETRY_AFTER_MS = 30 * 60 * 1000;
+const SIGNAL_DEFAULT_DISABLED_RETRY_MS = 15 * 60 * 1000;
+const SIGNAL_WS_CLOSE_DISABLED = 4410;
+const SIGNAL_WS_CLOSE_REVOKED = 4401;
+const SIGNAL_WS_CLOSE_ACCOUNT_DISABLED = 4403;
+function createSignalError(message, code, status = 0) {
+const err = new Error(message);
+err.code = code;
+if (status) err.status = status;
+return err;
+}
+function createSignalAbortError() {
+const err = new Error("Aborted");
+err.name = "AbortError";
+err.code = "ABORTED";
+return err;
+}
+function parseSignalRetryAfterMs(headers, data, nowMs = Date.now()) {
+const clamp = (ms) =>
+Math.min(SIGNAL_MAX_RETRY_AFTER_MS, Math.max(SIGNAL_MIN_RETRY_AFTER_MS, Math.round(ms)));
+const headerValue =
+typeof headers?.get === "function"
+? headers.get("retry-after")
+: typeof headers?.["retry-after"] === "string"
+? headers["retry-after"]
+: null;
+if (typeof headerValue === "string" && headerValue.trim()) {
+const trimmed = headerValue.trim();
+if (/^\d+$/.test(trimmed)) {
+const sec = Number.parseInt(trimmed, 10);
+if (Number.isFinite(sec) && sec > 0) return clamp(sec * 1000);
+} else {
+const parsedMs = Date.parse(trimmed);
+if (Number.isFinite(parsedMs) && parsedMs > nowMs) {
+return clamp(parsedMs - nowMs);
+}
+}
+}
+const bodySec = Number(data?.retryAfterSec);
+if (Number.isFinite(bodySec) && bodySec > 0) {
+return clamp(bodySec * 1000);
+}
+return null;
+}
+function resolveSignalWsUrl(signalUrl, accountBaseUrl) {
+const normalizedBase = resolveAccountApiBaseUrl(accountBaseUrl);
+let baseParsed;
+try {
+baseParsed = new URL(normalizedBase);
+} catch {
+return null;
+}
+const allowInsecureWs = baseParsed.protocol === "http:";
+const candidate =
+typeof signalUrl === "string" && signalUrl.trim()
+? signalUrl.trim()
+: `${normalizedBase.replace(/^http/i, "ws")}/v1/signal/ws`;
+let parsed;
+try {
+parsed = new URL(candidate);
+} catch {
+return null;
+}
+if (parsed.username || parsed.password) return null;
+if (parsed.protocol === "https:") {
+parsed.protocol = "wss:";
+} else if (parsed.protocol === "http:" && allowInsecureWs) {
+parsed.protocol = "ws:";
+}
+if (parsed.protocol === "wss:") {
+return parsed.toString();
+}
+if (parsed.protocol === "ws:" && allowInsecureWs) {
+return parsed.toString();
+}
+return null;
+}
+function loadCachedAccountDevices(storage, userId) {
+if (!storage || typeof userId !== "string" || !userId.trim()) return [];
+try {
+const raw = storage.getItem?.(ACCOUNT_DEVICES_CACHE_STORAGE_KEY);
+if (!raw) return [];
+const parsed = JSON.parse(raw);
+if (
+!parsed ||
+typeof parsed !== "object" ||
+parsed.userId !== userId.trim() ||
+!Array.isArray(parsed.devices)
+) {
+return [];
+}
+return parsed.devices.filter(
+(d) => d && typeof d === "object" && typeof d.deviceId === "string",
+);
+} catch {
+return [];
+}
+}
+function saveCachedAccountDevices(storage, userId, devices, nowMs = Date.now()) {
+if (!storage || typeof userId !== "string" || !userId.trim() || !Array.isArray(devices)) return;
+try {
+const sanitized = devices
+.filter((d) => d && typeof d === "object" && typeof d.deviceId === "string")
+.map((d) => ({
+deviceId: d.deviceId,
+name: typeof d.name === "string" ? d.name : d.deviceId,
+platform: typeof d.platform === "string" ? d.platform : "unknown",
+appVersion: typeof d.appVersion === "string" ? d.appVersion : "",
+relayHostId: typeof d.relayHostId === "string" ? d.relayHostId : null,
+relayUrl: typeof d.relayUrl === "string" ? d.relayUrl : null,
+supportsAccountPair: Boolean(d.supportsAccountPair),
+supportsSignalPair: Boolean(d.supportsSignalPair),
+shareable: d.shareable !== false,
+shareFingerprint: typeof d.shareFingerprint === "string" ? d.shareFingerprint : "",
+reachability: typeof d.reachability === "string" ? d.reachability : "none",
+signalReachability:
+typeof d.signalReachability === "string"
+? d.signalReachability
+: typeof d.reachability === "string"
+? d.reachability
+: "none",
+transportKinds: Array.isArray(d.transportKinds) ? d.transportKinds.slice(0, 8) : [],
+online: Boolean(d.online),
+signalManaged: Boolean(d.signalManaged),
+signalOnline: Boolean(d.signalOnline),
+remoteAccessEnabled:
+typeof d.remoteAccessEnabled === "boolean"
+? d.remoteAccessEnabled
+: d.shareable !== false,
+lastSeenAt: Number(d.lastSeenAt) || 0,
+}));
+storage.setItem?.(
+ACCOUNT_DEVICES_CACHE_STORAGE_KEY,
+JSON.stringify({
+userId: userId.trim(),
+updatedAt: nowMs,
+devices: sanitized,
+}),
+);
+} catch {
+}
+}
+function clearCachedAccountDevices(storage) {
+try {
+storage?.removeItem?.(ACCOUNT_DEVICES_CACHE_STORAGE_KEY);
+} catch {
+}
+}
+function normalizeSignalReachability(raw) {
+const lower = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+if (lower === "global" || lower === "tailscale" || lower === "lan" || lower === "none") {
+return lower;
+}
+return "none";
+}
+function mapSignalDeviceToCatalogEntry(dev) {
+const signalReachability = normalizeSignalReachability(dev.reachability);
+const legacyReachability = signalReachability === "tailscale" ? "global" : signalReachability;
+const signalManaged = Boolean(dev.signalManaged);
+const signalOnline = Boolean(dev.signalOnline);
+const remoteAccessEnabled =
+typeof dev.remoteAccessEnabled === "boolean"
+? dev.remoteAccessEnabled
+: dev.shareable !== false;
+const transportKinds = Array.isArray(dev.transportKinds)
+? dev.transportKinds.filter((k) => typeof k === "string" && k.trim()).map((k) => k.trim())
+: [];
+return {
+deviceId: dev.deviceId,
+name: (typeof dev.name === "string" && dev.name.trim()) || dev.deviceId,
+platform: (typeof dev.platform === "string" && dev.platform.trim()) || "unknown",
+appVersion: typeof dev.appVersion === "string" ? dev.appVersion : "",
+relayHostId:
+typeof dev.relayHostId === "string" && dev.relayHostId.trim() ? dev.relayHostId.trim() : null,
+relayUrl: typeof dev.relayUrl === "string" && dev.relayUrl.trim() ? dev.relayUrl.trim() : null,
+supportsAccountPair: Boolean(dev.supportsAccountPair),
+supportsSignalPair: Boolean(dev.supportsSignalPair && signalOnline),
+shareable: remoteAccessEnabled,
+shareFingerprint: typeof dev.shareFingerprint === "string" ? dev.shareFingerprint : "",
+reachability: legacyReachability,
+signalReachability,
+transportKinds,
+online: signalManaged ? signalOnline : Boolean(dev.online || signalOnline),
+signalManaged,
+signalOnline,
+remoteAccessEnabled,
+connEpoch: Number(dev.connEpoch) || 0,
+lastSeenAt: Number(dev.lastSeenAt) || 0,
+};
+}
+function mergeSignalDevicesWithDirectory(
+signalDevices,
+relayHosts,
+defaultRelayUrl,
+selfDeviceId = "",
+) {
+const filteredSignal = Array.isArray(signalDevices)
+? signalDevices
+.filter((dev) => {
+if (!dev || typeof dev !== "object" || typeof dev.deviceId !== "string") return false;
+if (selfDeviceId && dev.deviceId === selfDeviceId) return false;
+if (dev.clientRole === "client") return false;
+return true;
+})
+.map(mapSignalDeviceToCatalogEntry)
+: [];
+if (!Array.isArray(relayHosts) || relayHosts.length === 0) {
+return filteredSignal;
+}
+const authoritativeOfflineIds = new Set();
+const authoritativeOfflineRelayHostIds = new Set();
+for (const dev of filteredSignal) {
+if (dev.signalManaged && !dev.signalOnline) {
+authoritativeOfflineIds.add(dev.deviceId);
+if (dev.relayHostId) {
+authoritativeOfflineRelayHostIds.add(dev.relayHostId.toLowerCase());
+}
+}
+}
+const eligibleRelayHosts = relayHosts.filter((host) => {
+if (!host || typeof host !== "object") return false;
+const hostDeviceId = typeof host.deviceId === "string" ? host.deviceId.trim() : "";
+const hostId = typeof host.hostId === "string" ? host.hostId.trim().toLowerCase() : "";
+if (hostDeviceId && authoritativeOfflineIds.has(hostDeviceId)) return false;
+if (hostId && authoritativeOfflineRelayHostIds.has(hostId)) return false;
+return true;
+});
+const merged = mergeRelayOnlineHostsWithDirectory(
+filteredSignal,
+eligibleRelayHosts,
+defaultRelayUrl,
+);
+return selfDeviceId ? merged.filter((d) => d.deviceId !== selfDeviceId) : merged;
+}
+function generateSignalPairRequestId() {
+const cryptoObj = globalThis.crypto;
+if (!cryptoObj?.getRandomValues) {
+throw new Error("Web Crypto API is unavailable");
+}
+const bytes = cryptoObj.getRandomValues(new Uint8Array(12));
+return `spair_${bytesToBase64Url(bytes)}`;
+}
+async function pairViaSignalWebSocket({
+wsUrl,
+signalToken,
+fromDeviceId,
+fromName,
+fromPlatform,
+targetDeviceId,
+webSocketFactory,
+timeoutMs = SIGNAL_DEFAULT_PAIR_TIMEOUT_MS,
+finalizeAckTimeoutMs = SIGNAL_FINALIZE_ACK_TIMEOUT_MS,
+signal,
+onPhase,
+onSignalDisabled,
+}) {
+if (!wsUrl || !signalToken || !fromDeviceId || !targetDeviceId) {
+return null;
+}
+if (signal?.aborted) {
+throw createSignalAbortError();
+}
+const createSocket =
+webSocketFactory ||
+((url, protocols) => {
+if (typeof globalThis.WebSocket !== "function") {
+throw new Error("WebSocket is unavailable");
+}
+return new globalThis.WebSocket(url, protocols);
+});
+const { privateKey, publicKeyBase64Url } = await generateEphemeralPairKeyPair();
+const requestId = generateSignalPairRequestId();
+onPhase?.("requesting");
+const protocols = [SIGNAL_SUBPROTOCOL, `${SIGNAL_TOKEN_SUBPROTOCOL_PREFIX}${signalToken}`];
+let ws;
+try {
+ws = createSocket(wsUrl, protocols);
+} catch {
+return null;
+}
+return await new Promise((resolve, reject) => {
+let settled = false;
+let requestSent = false;
+let awaitingFinalize = false;
+let finalizedResult = null;
+let mainTimer = null;
+let finalizeTimer = null;
+const cleanup = () => {
+if (mainTimer) {
+clearTimeout(mainTimer);
+mainTimer = null;
+}
+if (finalizeTimer) {
+clearTimeout(finalizeTimer);
+finalizeTimer = null;
+}
+signal?.removeEventListener?.("abort", onAbort);
+try {
+ws.removeEventListener?.("open", onOpen);
+ws.removeEventListener?.("message", onMessage);
+ws.removeEventListener?.("close", onClose);
+ws.removeEventListener?.("error", onError);
+} catch {
+}
+};
+const safeClose = (code = 1000, reason = "done") => {
+try {
+if (ws.readyState === 0 || ws.readyState === 1) {
+ws.close(code, reason);
+}
+} catch {
+}
+};
+const safeSend = (payload) => {
+try {
+if (ws.readyState === 1) {
+ws.send(JSON.stringify(payload));
+return true;
+}
+} catch {
+}
+return false;
+};
+const finishResolve = (value) => {
+if (settled) return;
+settled = true;
+cleanup();
+safeClose(1000, "done");
+resolve(value);
+};
+const finishReject = (err) => {
+if (settled) return;
+settled = true;
+cleanup();
+safeClose(1000, "aborted");
+reject(err);
+};
+const onAbort = () => {
+if (requestSent && !awaitingFinalize) {
+safeSend({ type: "pair_cancel", requestId, reason: "cancelled" });
+}
+finishReject(createSignalAbortError());
+};
+const onOpen = () => {
+if (settled || requestSent) return;
+requestSent = true;
+const sent = safeSend({
+type: "pair_request",
+requestId,
+toDeviceId: targetDeviceId,
+fromPublicKey: publicKeyBase64Url,
+fromName: fromName || "CodexHost Web",
+fromPlatform: fromPlatform || "web",
+});
+if (!sent) {
+finishResolve(null);
+}
+};
+const onMessage = async (event) => {
+if (settled) return;
+const raw = typeof event === "string" ? event : event?.data;
+if (typeof raw !== "string") return;
+let msg;
+try {
+msg = JSON.parse(raw);
+} catch {
+return;
+}
+if (!msg || typeof msg !== "object") return;
+if (msg.type === "pair_finalized" && msg.requestId === requestId && awaitingFinalize) {
+finishResolve(finalizedResult);
+return;
+}
+if (msg.requestId && msg.requestId !== requestId) return;
+if (msg.type === "pair_request_ack") {
+onPhase?.("verifying");
+return;
+}
+if (msg.type === "pair_error" || msg.type === "pair_aborted") {
+if (msg.code === "signal_disabled" || msg.reason === "signal_disabled") {
+onSignalDisabled?.();
+}
+if (awaitingFinalize && finalizedResult) {
+finishResolve(finalizedResult);
+return;
+}
+finishResolve(null);
+return;
+}
+if (msg.type === "pair_response") {
+if (msg.ok === false) {
+if (msg.code === "rejected" || msg.code === "suppressed") {
+finishReject(createSignalError(msg.error || "Pairing rejected", "PAIR_REJECTED", 403));
+return;
+}
+finishResolve(null);
+return;
+}
+if (
+typeof msg.toPublicKey !== "string" ||
+!msg.toPublicKey ||
+typeof msg.bToACiphertext !== "string" ||
+!msg.bToACiphertext
+) {
+finishResolve(null);
+return;
+}
+const reportedToDeviceId = typeof msg.toDeviceId === "string" ? msg.toDeviceId.trim() : "";
+if (reportedToDeviceId && reportedToDeviceId !== targetDeviceId) {
+finishReject(
+createSignalError(
+"Pairing response deviceId does not match target device",
+"DEVICE_ID_MISMATCH",
+409,
+),
+);
+return;
+}
+try {
+onPhase?.("decrypting");
+const { sasCode, keyBtoA } = await derivePairSessionKeys({
+ownPrivateKey: privateKey,
+peerPublicKeyBase64Url: msg.toPublicKey,
+requestId,
+fromDeviceId,
+toDeviceId: targetDeviceId,
+});
+const payload = await decryptPeerShareEnvelope(keyBtoA, msg.bToACiphertext, {
+requestId,
+fromDeviceId,
+toDeviceId: targetDeviceId,
+direction: "b2a",
+});
+finalizedResult = { requestId, sasCode, payload };
+awaitingFinalize = true;
+onPhase?.("finalizing");
+const finalizeSent = safeSend({
+type: "pair_finalize",
+requestId,
+initiatorShareUnavailable: true,
+});
+if (!finalizeSent) {
+finishResolve(finalizedResult);
+return;
+}
+finalizeTimer = setTimeout(() => {
+finishResolve(finalizedResult);
+}, finalizeAckTimeoutMs);
+if (typeof finalizeTimer?.unref === "function") finalizeTimer.unref();
+} catch (err) {
+finishReject(err);
+}
+}
+};
+const onClose = (event) => {
+if (settled) return;
+const code = Number(event?.code) || 0;
+if (code === SIGNAL_WS_CLOSE_DISABLED) {
+onSignalDisabled?.();
+}
+if (awaitingFinalize && finalizedResult) {
+finishResolve(finalizedResult);
+return;
+}
+finishResolve(null);
+};
+const onError = () => {
+if (settled) return;
+if (awaitingFinalize && finalizedResult) {
+finishResolve(finalizedResult);
+return;
+}
+finishResolve(null);
+};
+signal?.addEventListener?.("abort", onAbort, { once: true });
+ws.addEventListener("open", onOpen);
+ws.addEventListener("message", onMessage);
+ws.addEventListener("close", onClose);
+ws.addEventListener("error", onError);
+mainTimer = setTimeout(() => {
+if (awaitingFinalize && finalizedResult) {
+finishResolve(finalizedResult);
+return;
+}
+if (requestSent) {
+safeSend({ type: "pair_cancel", requestId, reason: "timeout" });
+}
+finishResolve(null);
+}, timeoutMs);
+if (typeof mainTimer?.unref === "function") mainTimer.unref();
+if (ws.readyState === 1) {
+onOpen();
+}
+});
+}
+class AccountSignalCoordinator {
+constructor({
+enabled = false,
+signalBaseUrl = "",
+webSocketFactory = null,
+now = () => Date.now(),
+getBaseUrl,
+getSession,
+getSessionEpoch,
+getDeviceId,
+getClientMeta,
+requestJson,
+fetchAuthorizedJson,
+}) {
+this.enabled = Boolean(enabled);
+this._signalBaseUrl = signalBaseUrl || "";
+this._webSocketFactory = webSocketFactory || null;
+this._now = now;
+this._getBaseUrl = getBaseUrl;
+this._getSession = getSession;
+this._getSessionEpoch = getSessionEpoch;
+this._getDeviceId = getDeviceId;
+this._getClientMeta = getClientMeta;
+this._requestJson = requestJson;
+this._fetchAuthorizedJson = fetchAuthorizedJson;
+this._tokenCache = null;
+this._tokenPromise = null;
+this._tokenEpoch = -1;
+this._backoffUntilMs = 0;
+this._failureCount = 0;
+}
+reset() {
+this._tokenCache = null;
+this._tokenPromise = null;
+this._tokenEpoch = -1;
+this._backoffUntilMs = 0;
+this._failureCount = 0;
+}
+isInCooldown(nowMs = this._now()) {
+return nowMs < this._backoffUntilMs;
+}
+getBackoffUntilMs() {
+return this._backoffUntilMs;
+}
+recordBackoff({ headers = null, data = null, disabled = false } = {}) {
+const nowMs = this._now();
+let delayMs = parseSignalRetryAfterMs(headers, data, nowMs);
+if (delayMs === null) {
+if (disabled) {
+delayMs = SIGNAL_DEFAULT_DISABLED_RETRY_MS;
+} else {
+const exp = Math.min(5, this._failureCount);
+delayMs = Math.min(SIGNAL_DEFAULT_DISABLED_RETRY_MS, 30_000 * 2 ** exp);
+}
+}
+this._failureCount += 1;
+this._backoffUntilMs = Math.max(this._backoffUntilMs, nowMs + delayMs);
+if (disabled) {
+this._tokenCache = null;
+}
+}
+async ensureSignalToken({ forceRefresh = false, signal } = {}) {
+if (!this.enabled) return null;
+if (!this._getSession()) return null;
+const nowMs = this._now();
+if (this.isInCooldown(nowMs)) return null;
+const epoch = this._getSessionEpoch();
+if (
+!forceRefresh &&
+this._tokenCache &&
+this._tokenCache.epoch === epoch &&
+this._tokenCache.expiresAt - SIGNAL_TOKEN_REFRESH_MARGIN_MS > nowMs
+) {
+return this._tokenCache;
+}
+if (this._tokenPromise && this._tokenEpoch === epoch) {
+return this._tokenPromise;
+}
+const promise = (async () => {
+try {
+const res = await this._fetchAuthorizedJson("/v1/signal/token", {
+method: "POST",
+body: {
+deviceId: this._getDeviceId(),
+clientRole: "client",
+},
+signal,
+});
+if (this._getSessionEpoch() !== epoch) return null;
+if (res.status === 503 || res.status === 429 || res.data?.error === "signal_disabled") {
+this.recordBackoff({
+headers: res.headers,
+data: res.data,
+disabled: res.status === 503 || res.data?.error === "signal_disabled",
+});
+return null;
+}
+if (!res.ok || typeof res.data?.signalToken !== "string" || !res.data.signalToken.trim()) {
+if (res.status >= 500) {
+this.recordBackoff({ headers: res.headers, data: res.data });
+}
+return null;
+}
+const entry = {
+epoch,
+signalToken: res.data.signalToken.trim(),
+expiresAt: Number(res.data.expiresAt) || this._now() + 3600_000,
+signalUrl:
+typeof res.data.signalUrl === "string" && res.data.signalUrl.trim()
+? res.data.signalUrl.trim()
+: this._signalBaseUrl,
+};
+this._failureCount = 0;
+this._tokenCache = entry;
+return entry;
+} catch (err) {
+if (
+err?.name === "AbortError" ||
+err?.code === "ABORTED" ||
+err?.code === "SESSION_EXPIRED" ||
+err?.code === "ACCOUNT_DISABLED" ||
+err?.code === "NOT_SIGNED_IN"
+) {
+throw err;
+}
+this.recordBackoff();
+return null;
+}
+})().finally(() => {
+if (this._tokenPromise === promise) {
+this._tokenPromise = null;
+this._tokenEpoch = -1;
+}
+});
+this._tokenPromise = promise;
+this._tokenEpoch = epoch;
+return promise;
+}
+async fetchSignalDevices({ signal } = {}) {
+if (!this.enabled || this.isInCooldown(this._now())) return null;
+let tokenEntry = await this.ensureSignalToken({ signal });
+if (!tokenEntry) return null;
+const queryOnce = (token) =>
+this._requestJson("/v1/signal/devices", {
+method: "GET",
+headers: { authorization: `Bearer ${token}` },
+signal,
+});
+let res;
+try {
+res = await queryOnce(tokenEntry.signalToken);
+} catch (err) {
+if (err?.name === "AbortError" || err?.code === "ABORTED") throw err;
+this.recordBackoff();
+return null;
+}
+if (res.status === 401) {
+this._tokenCache = null;
+tokenEntry = await this.ensureSignalToken({ forceRefresh: true, signal });
+if (!tokenEntry) return null;
+try {
+res = await queryOnce(tokenEntry.signalToken);
+} catch (err) {
+if (err?.name === "AbortError" || err?.code === "ABORTED") throw err;
+this.recordBackoff();
+return null;
+}
+}
+if (res.status === 503 || res.status === 429 || res.data?.error === "signal_disabled") {
+this.recordBackoff({
+headers: res.headers,
+data: res.data,
+disabled: res.status === 503 || res.data?.error === "signal_disabled",
+});
+return null;
+}
+if (!res.ok || !Array.isArray(res.data?.devices)) {
+if (res.status >= 500) {
+this.recordBackoff({ headers: res.headers, data: res.data });
+}
+return null;
+}
+this._failureCount = 0;
+return {
+serverTime: Number(res.data.serverTime) || this._now(),
+devices: res.data.devices,
+};
+}
+async tryPairViaSignalWS(device, { signal, timeoutMs, onPhase } = {}) {
+if (!this.enabled || !device?.supportsSignalPair || this.isInCooldown(this._now())) {
+return null;
+}
+const tokenEntry = await this.ensureSignalToken({ signal });
+if (!tokenEntry) return null;
+const wsUrl = resolveSignalWsUrl(tokenEntry.signalUrl, this._getBaseUrl());
+if (!wsUrl) return null;
+const meta = this._getClientMeta();
+return pairViaSignalWebSocket({
+wsUrl,
+signalToken: tokenEntry.signalToken,
+fromDeviceId: this._getDeviceId(),
+fromName: meta.clientName,
+fromPlatform: meta.platform,
+targetDeviceId: device.deviceId,
+webSocketFactory: this._webSocketFactory,
+timeoutMs: timeoutMs || undefined,
+signal,
+onPhase,
+onSignalDisabled: () => this.recordBackoff({ disabled: true }),
+});
 }
 }
 const STORAGE_KEY = "codexhost.relayV2.hosts.v1";
@@ -11633,9 +12466,11 @@ this.accountCodeCopied = false;
 this._accountCodeCopyTimer = null;
 this._accountPollTimer = null;
 this._accountLoginSeq = 0;
-this.accountDevices = [];
+this.accountDevices = this.accountClient.isSignedIn()
+? this.accountClient.loadCachedDevices()
+: [];
 this.accountDevicesLoading = false;
-this.accountDevicesLoadedOnce = false;
+this.accountDevicesLoadedOnce = this.accountDevices.length > 0;
 this.accountDevicesError = "";
 this.accountLastFetchedAt = 0;
 this.accountNotice = null;
@@ -13390,7 +14225,16 @@ async _handleAccountDeviceClick(deviceId) {
 const dev = this.accountDevices.find((d) => d.deviceId === deviceId);
 if (!dev) return;
 if (this.pairingDeviceId === dev.deviceId) return;
+const { host: savedMatch, fingerprintMatch } = findMatchingSavedHostForDevice(
+loadSavedHosts(),
+dev,
+);
 const kind = classifyAccountDevice(dev);
+if (savedMatch && (fingerprintMatch || kind !== "relay")) {
+this.accountNotice = null;
+this.connect(savedMatch);
+return;
+}
 if (kind === "offline") {
 this.accountNotice = {
 tone: "info",
@@ -13405,15 +14249,6 @@ tone: "warn",
 text: t("acctLanOnlyNotice", { name: dev.name || dev.deviceId }),
 };
 this.render();
-return;
-}
-const { host: savedMatch, fingerprintMatch } = findMatchingSavedHostForDevice(
-loadSavedHosts(),
-dev,
-);
-if (savedMatch && fingerprintMatch) {
-this.accountNotice = null;
-this.connect(savedMatch);
 return;
 }
 this._cancelAccountPairing();

@@ -159,7 +159,6 @@ export {
   isGroupMessageVisibleToMember,
   isRemoteGroupMember,
   LEGACY_MAX_GROUP_AGENT_HOPS,
-  MAX_FORMER_THREAD_IDS_PER_SEAT,
   MAX_GROUP_AGENT_HOPS,
   buildGroupFileAttachmentId,
   formatGroupMemberMentionLink,

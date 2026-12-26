@@ -106,7 +106,6 @@ export {
   isGroupMessageVisibleToMember,
   isRemoteGroupMember,
   LEGACY_MAX_GROUP_AGENT_HOPS,
-  MAX_FORMER_THREAD_IDS_PER_SEAT,
   MAX_GROUP_AGENT_HOPS,
   buildGroupFileAttachmentId,
   formatGroupMemberMentionLink,
@@ -266,6 +265,7 @@ const groupRoomObjectSchema = z
     lastSeq: nonnegativeInteger,
     lastSpeakerMemberId: groupMemberIdSchema.optional(),
     rosterVersion: nonnegativeInteger,
+    // Preserve the optional marker in rooms saved by older Hosts.
     formerSeatHistoryVersion: nonnegativeInteger.optional(),
     memoryVersion: nonnegativeInteger.default(0),
     memorySha256: z

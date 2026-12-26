@@ -415,9 +415,20 @@ describe("platform packagers", () => {
     expect(installer.indexOf(helper)).toBeLessThan(
       installer.indexOf('Source: "{#PayloadRoot}\\*"'),
     );
-    const code = installer.split("[Code]")[1];
-    expect(code).toContain("function PrepareToInstall(var NeedsRestart: Boolean): String;");
-    expect(code).not.toMatch(/InitializeSetup|InitializeWizard|MsgBox|WizardForm/);
+    const [initialize, code] = installer
+      .split("[Code]")[1]
+      .split("function PrepareToInstall(var NeedsRestart: Boolean): String;");
+    // Initializing the destination must not start shutdown or change other wizard controls.
+    expect(initialize).toContain("procedure InitializeWizard;");
+    expect(initialize).toContain("WizardDirValue");
+    expect(initialize).toContain("'\\\\?\\'");
+    expect(initialize).toContain("WizardForm.DirEdit.Text := Copy(Dir, 5, MaxInt)");
+    expect(initialize).toContain("WizardForm.DirEdit.Text := '\\\\' + Copy(Dir, 9, MaxInt)");
+    expect(initialize).not.toMatch(
+      /Exec|ExtractTemporaryFile|PrepareToInstall|prepare-install|WizardForm\.(?!DirEdit\.Text :=)/i,
+    );
+    expect(installer).not.toMatch(/InitializeSetup|MsgBox/i);
+    expect(code).not.toMatch(/InitializeWizard|WizardForm/i);
     expect(code).toContain("ExtractTemporaryFile('codexhost-install-helper.exe')");
     expect(code).toContain("ExpandConstant('{tmp}\\codexhost-install-helper.exe')");
     expect(code).toContain(

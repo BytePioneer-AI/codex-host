@@ -688,8 +688,15 @@
   stroke-linejoin: round;
 }
 
-.iconAction[data-spinning="true"] svg {
-  animation: orb-spin 900ms steps(8, end) infinite;
+.iconActionSpin {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transform-origin: center;
+}
+
+.iconAction[data-spinning="true"] .iconActionSpin {
+  animation: orb-spin 900ms linear infinite;
   animation-play-state: var(--dsh-anim-play-state, running);
 }
 
@@ -1021,7 +1028,7 @@
   .orbValueSlot,
   .overflowRow,
   .iconAction,
-  .iconAction[data-spinning="true"] svg,
+  .iconAction[data-spinning="true"] .iconActionSpin,
   .linkAction,
   .muteAction {
     transition: none;

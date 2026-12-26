@@ -8,11 +8,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import {
-  IconLoadingOutlineRegular,
-  rankByName,
-  Tooltip,
-} from "@deepseek-ai/dsh-client-ui-primitives";
+import { rankByName, StateDot, Tooltip } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import type {
   InputTriggerCandidate,
@@ -123,9 +119,7 @@ export function DesktopScreenshotButton({
       >
         {state.pending ? (
           <>
-            <span className={css.spinner} aria-hidden="true">
-              <IconLoadingOutlineRegular size={16} />
-            </span>
+            <StateDot state="ongoing" size={16} inheritColor />
             <span className={css.elapsed}>{seconds}s</span>
           </>
         ) : (

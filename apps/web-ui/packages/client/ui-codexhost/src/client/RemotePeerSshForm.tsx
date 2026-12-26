@@ -6,6 +6,7 @@ import {
   Checkbox,
   SelectField,
   settingsControlStyles,
+  StateDot,
   UiIcon,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { CheckMarkIcon } from "./RemoteHostIcon.tsx";
@@ -27,7 +28,7 @@ export interface SshSetupStepState {
 
 function SetupHeroIcon({ phase }: { phase: SshSetupPhase }) {
   if (phase === "installing" || phase === "connecting") {
-    return <span className={css.sshSetupHeroSpinner} aria-hidden="true" />;
+    return <StateDot state="ongoing" size={16} inheritColor />;
   }
   if (phase === "error") {
     return <UiIcon icon={AlertCircleIcon} size={18} />;
@@ -43,7 +44,7 @@ function SetupStepBadge({ stepNumber, state }: { stepNumber: number; state: Step
       {state === "done" ? (
         <CheckMarkIcon className={css.sshSetupStepCheck} />
       ) : state === "active" ? (
-        <span className={css.sshSetupStepSpinner} />
+        <StateDot state="ongoing" size={12} inheritColor />
       ) : state === "error" ? (
         <UiIcon icon={Cancel01Icon} size={11} />
       ) : (

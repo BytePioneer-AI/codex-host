@@ -86,7 +86,7 @@
     transparent 100%
   );
   transform: translateX(-100%);
-  animation: hostSettingsShimmer 1.4s steps(12, end) infinite;
+  animation: hostSettingsShimmer 1.4s ease-in-out infinite;
   animation-play-state: var(--dsh-anim-play-state, running);
   pointer-events: none;
 }

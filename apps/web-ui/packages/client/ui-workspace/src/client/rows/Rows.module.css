@@ -122,7 +122,7 @@
 .hostBadge[data-state="connecting"] .hostDot {
   background: var(--dsw-alias-state-warning-primary, var(--dsw-alias-state-warn-primary, #d97706));
   opacity: 0.9;
-  animation: hostDotPulse 1.6s steps(6, end) infinite;
+  animation: hostDotPulse 1.6s ease-in-out infinite;
   animation-play-state: var(--dsh-anim-play-state, running);
 }
 @keyframes hostDotPulse {
@@ -224,7 +224,7 @@
 .remoteHostStatusDot[data-state="connecting"] {
   background: var(--dsw-alias-state-warning-primary, var(--dsw-alias-state-warn-primary, #d97706));
   opacity: 0.95;
-  animation: hostDotPulse 1.6s steps(6, end) infinite;
+  animation: hostDotPulse 1.6s ease-in-out infinite;
   animation-play-state: var(--dsh-anim-play-state, running);
 }
 
@@ -846,7 +846,7 @@
 
 .timeStatus[data-session-status="warning"] [data-state="warning"],
 .projectActivity[data-project-activity="warning"] [data-state="warning"] {
-  animation: status-breathe 2.4s steps(6, end) infinite;
+  animation: status-breathe 2.4s ease-in-out infinite;
   animation-play-state: var(--dsh-anim-play-state, running);
 }
 

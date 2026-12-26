@@ -16,7 +16,7 @@
   /* ui-style-allow: 1px micro-dot corner matching 3x3 pixel-grid geometry */
   border-radius: 1px;
   background-color: currentColor;
-  animation: dot-grid-wave 1.2s steps(6, end) infinite;
+  animation: dot-grid-wave 1s cubic-bezier(0.4, 0, 0.2, 1) infinite;
   animation-play-state: var(--dsh-anim-play-state, running);
 }
 

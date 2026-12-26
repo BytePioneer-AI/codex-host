@@ -117,7 +117,7 @@
 
 .statusDotActive {
   background: var(--dsw-static-deepseek-400, #4d6bfe);
-  animation: download-dot-pulse 1.4s steps(6, end) infinite;
+  animation: download-dot-pulse 1.4s ease-in-out infinite;
   animation-play-state: var(--dsh-anim-play-state, running);
 }
 
@@ -262,7 +262,7 @@
   bottom: 0;
   left: 0;
   width: 36%;
-  animation: download-progress-indeterminate 1.2s steps(12, end) infinite;
+  animation: download-progress-indeterminate 1.2s ease-in-out infinite;
   animation-play-state: var(--dsh-anim-play-state, running);
 }
 

@@ -668,10 +668,6 @@
   pointer-events: none;
   user-select: none;
 }
-.imageSpinner {
-  flex: none;
-  animation: markdown-image-spin 0.9s linear infinite;
-}
 .markdown > p:first-child > .imageButton:first-child {
   margin-top: 0;
 }
@@ -726,11 +722,6 @@
     transform: translateX(100%);
   }
 }
-@keyframes markdown-image-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
 @keyframes markdown-image-reveal {
   from {
     opacity: 0;
@@ -742,7 +733,6 @@
 @media (prefers-reduced-motion: reduce) {
   .imageButtonLoading::before,
   .imageFrameLoading::before,
-  .imageSpinner,
   .imageReveal {
     animation: none;
   }

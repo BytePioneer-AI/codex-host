@@ -21,11 +21,11 @@ function TextContent({ children, className }: Pick<TextShimmerProps, "children" 
 }
 
 /**
- * Render text with a stepped compositor opacity cadence while retaining selectable,
- * accessible content. Nested instances inherit the outer animation so a row pulses
- * as one unit alongside any `[data-shimmer-decoration]` separators inside it.
+ * Render text with a pure-CSS horizontal gradient shimmer sweep while retaining
+ * selectable, accessible content. Nested instances inherit the outer shimmer state
+ * while leaving `[data-shimmer-decoration]` separators crisp and unobscured.
  * @param props - localized text, running state, and owner styling.
- * @returns retained text with optional stepped activity pulse.
+ * @returns retained text with optional horizontal shimmer sweep.
  */
 export const TextShimmer = memo(function TextShimmer({
   children,

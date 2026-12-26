@@ -421,13 +421,41 @@ export class RemotePresentation implements BrowserPresentation {
     }
   }
 
-  /** Live screen rect and CSS frame dimensions for mapping element-picker coordinates. */
+  /** Live screen rect (excluding frame borders) and CSS frame dimensions for mapping picker coordinates. */
   getStreamGeometry(): ElementPickerStreamGeometry | undefined {
     const canvas = this.canvas;
     const picture = this.picture;
     if (canvas === undefined || picture === undefined) return undefined;
+    const bounds = canvas.getBoundingClientRect();
+    const left = bounds.left + canvas.clientLeft;
+    const top = bounds.top + canvas.clientTop;
+    const width = canvas.clientWidth > 0 ? canvas.clientWidth : bounds.width;
+    const height = canvas.clientHeight > 0 ? canvas.clientHeight : bounds.height;
+    const canvasRect: DOMRect =
+      typeof DOMRect === "function"
+        ? new DOMRect(left, top, width, height)
+        : ({
+            x: left,
+            y: top,
+            left,
+            top,
+            right: left + width,
+            bottom: top + height,
+            width,
+            height,
+            toJSON: () => ({
+              x: left,
+              y: top,
+              left,
+              top,
+              right: left + width,
+              bottom: top + height,
+              width,
+              height,
+            }),
+          } as DOMRect);
     return {
-      canvasRect: canvas.getBoundingClientRect(),
+      canvasRect,
       frameWidth: picture.width,
       frameHeight: picture.height,
     };

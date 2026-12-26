@@ -528,6 +528,7 @@ export class SidebarBrowserTab {
       this.needsFrameStabilization = true;
       this.resetPictureQuality();
       this.invalidateDocumentState();
+      this.elementPicker.invalidate("resize");
       await this.emulate();
       this.adapt();
       await this.updateCasting(true);

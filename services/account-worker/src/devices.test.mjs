@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { verifyEd25519Jwt } from "./crypto.mjs";
 import { createAccountWorkerHandler } from "./index.mjs";
 import { createLocalEnvironment, startLocalDevServer } from "./local-dev-server.mjs";
 
@@ -128,6 +129,7 @@ test("All /v1/devices/* endpoints require valid Bearer accessToken", async () =>
     ["PUT", "/v1/devices/heartbeat"],
     ["DELETE", "/v1/devices/dev-1"],
     ["POST", "/v1/devices/dev-1/revoke"],
+    ["POST", "/v1/devices/dev-1/connect-ticket"],
     ["POST", "/v1/devices/pair-requests"],
     ["GET", "/v1/devices/pair-requests/incoming?deviceId=dev-1"],
     ["GET", "/v1/devices/pair-requests/req-1"],
@@ -144,7 +146,7 @@ test("All /v1/devices/* endpoints require valid Bearer accessToken", async () =>
   }
 });
 
-test("Heartbeat registration, online threshold, 30-day stale filtering, and sorting", async () => {
+test("Heartbeat registration keeps devices past 30 days and sorts by updated_at DESC, device_id ASC", async () => {
   const harness = await createTestHarness();
   const alice = await harness.loginUser({
     sub: "alice-sub",
@@ -249,11 +251,12 @@ test("Heartbeat registration, online threshold, 30-day stale filtering, and sort
       { deviceId: "dev-online-newer", online: true },
       { deviceId: "dev-online-older", online: true },
       { deviceId: "dev-offline", online: false },
+      { deviceId: "dev-stale", online: false },
     ],
   );
-  assert.equal(
+  assert.ok(
     listJson.devices.find((d) => d.deviceId === "dev-stale"),
-    undefined,
+    "Devices older than 30 days remain listed until removed or revoked",
   );
 
   // Boundary check: exactly 150_000ms -> online: true; 150_001ms -> online: false
@@ -1220,4 +1223,175 @@ test("POST /v1/devices/:deviceId/revoke immediately revokes target session witho
   });
   assert.equal(revokeLegacy.status, 200);
   assert.deepEqual(await revokeLegacy.json(), { ok: true, revokedSession: false });
+});
+
+test("0007 connect entry columns persist and validate relayUrl, relayPin, directOrigin, and hostPublicKey", async () => {
+  const harness = await createTestHarness();
+  const alice = await harness.loginUser({
+    sub: "alice-sub",
+    email: "alice@example.com",
+    displayName: "Alice",
+  });
+  const validPin = "A".repeat(43);
+  const validHostPubKey = Buffer.alloc(32, 7).toString("base64url");
+  assert.equal(validHostPubKey.length, 43);
+
+  const okRes = await harness.req("/v1/devices/heartbeat", {
+    method: "PUT",
+    token: alice.accessToken,
+    body: {
+      deviceId: "dev-entry-1",
+      name: "Studio Mac",
+      platform: "darwin",
+      relayHostId: "abcdefghijklmnopqrstuvwx23",
+      relayUrl: "https://relay.example.com/",
+      relayPin: validPin,
+      directOrigin: "http://192.168.1.42:19191/",
+      hostPublicKey: validHostPubKey,
+      shareable: true,
+    },
+  });
+  assert.equal(okRes.status, 200);
+
+  const list = await (await harness.req("/v1/devices", { token: alice.accessToken })).json();
+  const dev = list.devices.find((d) => d.deviceId === "dev-entry-1");
+  assert.equal(dev.relayUrl, "https://relay.example.com");
+  assert.equal(dev.relayPin, validPin);
+  assert.equal(dev.directOrigin, "http://192.168.1.42:19191");
+  assert.equal(dev.hostPublicKey, validHostPubKey);
+
+  // Invalid inputs must return 400 invalid_device_payload
+  const invalidPayloads = [
+    { relayUrl: "javascript:alert(1)" },
+    { relayUrl: "https://user:pass@relay.example.com" },
+    { relayPin: "too-short" },
+    { directOrigin: "http://192.168.1.42:19191/extra/path" },
+    { directOrigin: "ftp://192.168.1.42" },
+    { hostPublicKey: "not-a-valid-32-byte-key" },
+  ];
+  for (const patch of invalidPayloads) {
+    const badRes = await harness.req("/v1/devices/heartbeat", {
+      method: "PUT",
+      token: alice.accessToken,
+      body: {
+        deviceId: "dev-entry-bad",
+        name: "Bad Box",
+        platform: "linux",
+        ...patch,
+      },
+    });
+    assert.equal(badRes.status, 400, `Expected 400 for ${JSON.stringify(patch)}`);
+    assert.deepEqual(await badRes.json(), { ok: false, error: "invalid_device_payload" });
+  }
+});
+
+test("POST /v1/devices/:deviceId/connect-ticket signs 60s Ed25519 JWT and enforces ownership, CORS, and revocation", async () => {
+  const harness = await createTestHarness();
+  const alice = await harness.loginUser({
+    sub: "alice-sub",
+    email: "alice@example.com",
+    displayName: "Alice",
+  });
+  const bob = await harness.loginUser({
+    sub: "bob-sub",
+    email: "bob@example.com",
+    displayName: "Bob",
+  });
+
+  await harness.req("/v1/devices/heartbeat", {
+    method: "PUT",
+    token: alice.accessToken,
+    body: {
+      deviceId: "alice-mac",
+      name: "Alice Mac",
+      platform: "darwin",
+      relayHostId: "abcdefghijklmnopqrstuvwx23",
+      relayUrl: "https://ws.chost.dev",
+      hostPublicKey: Buffer.alloc(32, 9).toString("base64url"),
+    },
+  });
+
+  // CORS preflight for connect-ticket must succeed
+  const preflight = await harness.req("/v1/devices/alice-mac/connect-ticket", {
+    method: "OPTIONS",
+    headers: {
+      origin: "https://app.chost.dev",
+      "access-control-request-method": "POST",
+      "access-control-request-headers": "authorization, content-type",
+    },
+  });
+  assert.equal(preflight.status, 204);
+  assert.equal(preflight.headers.get("access-control-allow-origin"), "https://app.chost.dev");
+  assert.ok((preflight.headers.get("access-control-allow-methods") || "").includes("POST"));
+
+  // Cross-account request is rejected with 404 device_not_found
+  const crossRes = await harness.req("/v1/devices/alice-mac/connect-ticket", {
+    method: "POST",
+    token: bob.accessToken,
+    body: { clientDeviceId: "bob-phone", clientName: "Bob iPhone", clientPlatform: "ios" },
+  });
+  assert.equal(crossRes.status, 404);
+  assert.deepEqual(await crossRes.json(), { ok: false, error: "device_not_found" });
+
+  // Missing clientDeviceId -> 400
+  const badBodyRes = await harness.req("/v1/devices/alice-mac/connect-ticket", {
+    method: "POST",
+    token: alice.accessToken,
+    body: { clientName: "Missing ID" },
+  });
+  assert.equal(badBodyRes.status, 400);
+
+  // Valid request -> 200 with Ed25519 JWT verifiable against /.well-known/jwks.json
+  const ticketRes = await harness.req("/v1/devices/alice-mac/connect-ticket", {
+    method: "POST",
+    token: alice.accessToken,
+    headers: { origin: "https://app.chost.dev" },
+    body: {
+      clientDeviceId: "alice-iphone",
+      clientName: "Alice iPhone",
+      clientPlatform: "ios",
+    },
+  });
+  assert.equal(ticketRes.status, 200);
+  assert.equal(ticketRes.headers.get("access-control-allow-origin"), "https://app.chost.dev");
+  const ticketJson = await ticketRes.json();
+  assert.equal(ticketJson.targetDeviceId, "alice-mac");
+  const expectedIat = Math.floor(harness.getNow() / 1000);
+  assert.equal(ticketJson.expiresAt, (expectedIat + 60) * 1000);
+
+  const jwks = await (await harness.req("/.well-known/jwks.json")).json();
+  const pubKey = await crypto.subtle.importKey("jwk", jwks.keys[0], { name: "Ed25519" }, false, [
+    "verify",
+  ]);
+  const claims = await verifyEd25519Jwt(ticketJson.ticket, pubKey, {
+    issuer: "https://account.chost.dev",
+    audience: "codexhost-device-connect",
+    nowMs: harness.getNow(),
+  });
+  assert.ok(claims);
+  assert.equal(claims.iss, "https://account.chost.dev");
+  assert.equal(claims.aud, "codexhost-device-connect");
+  assert.equal(claims.sub, alice.user.id);
+  assert.equal(typeof claims.sid, "string");
+  assert.equal(claims.fromDid, "alice-iphone");
+  assert.equal(claims.toDid, "alice-mac");
+  assert.match(claims.jti, /^ctk_[0-9a-f]{16}$/);
+  assert.equal(claims.iat, expectedIat);
+  assert.equal(claims.exp, expectedIat + 60);
+
+  // Ticket must NOT validate under accessToken or relayToken audiences
+  const wrongAud = await verifyEd25519Jwt(ticketJson.ticket, pubKey, {
+    issuer: "https://account.chost.dev",
+    audience: "codexhost-account",
+    nowMs: harness.getNow(),
+  });
+  assert.equal(wrongAud, null);
+
+  // Expired after 60s
+  const expired = await verifyEd25519Jwt(ticketJson.ticket, pubKey, {
+    issuer: "https://account.chost.dev",
+    audience: "codexhost-device-connect",
+    nowMs: harness.getNow() + 60_000,
+  });
+  assert.equal(expired, null);
 });

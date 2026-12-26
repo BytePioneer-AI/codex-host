@@ -1,14 +1,18 @@
 import Foundation
 
+public enum AccountDeviceUnavailableReason: Equatable, Sendable {
+    case remoteAccessDisabled
+    case missingHostPublicKey
+    case missingEndpoint
+}
+
 public enum AccountDeviceConnectionAction: Equatable, Sendable {
-    /// Local credentials are present and match the computer's current share fingerprint.
+    /// Local cached credentials are present and usable; connect directly without knocking.
     case directConnect(HostProfile)
-    /// Computer is online and shareable, and either unpaired or its share fingerprint changed.
-    case autoPair(existingProfile: HostProfile?)
-    /// Computer is online but has not enabled shareable remote access and has no valid local credentials.
-    case notShareable
-    /// Computer is offline and has no usable local pairing.
-    case offlineUnpaired
+    /// Tap to mint a 60s connect-ticket and knock the computer directly (Relay v2 or LAN/Tailscale).
+    case directKnock(existingProfile: HostProfile?)
+    /// Computer has no valid local credentials and lacks remote access, hostPublicKey, or endpoint.
+    case unavailable(AccountDeviceUnavailableReason)
 }
 
 public struct MergedAccountDevice: Identifiable, Equatable, Sendable {
@@ -43,22 +47,19 @@ public struct MergedAccountDevice: Identifiable, Equatable, Sendable {
 }
 
 public struct MergedHostCatalog: Equatable, Sendable {
-    public let onlineDevices: [MergedAccountDevice]
-    public let offlineDevices: [MergedAccountDevice]
+    public let accountDevices: [MergedAccountDevice]
     public let localOnlyHosts: [HostProfile]
 
     public init(
-        onlineDevices: [MergedAccountDevice],
-        offlineDevices: [MergedAccountDevice],
+        accountDevices: [MergedAccountDevice],
         localOnlyHosts: [HostProfile]
     ) {
-        self.onlineDevices = onlineDevices
-        self.offlineDevices = offlineDevices
+        self.accountDevices = accountDevices
         self.localOnlyHosts = localOnlyHosts
     }
 
     public var isEmpty: Bool {
-        onlineDevices.isEmpty && offlineDevices.isEmpty && localOnlyHosts.isEmpty
+        accountDevices.isEmpty && localOnlyHosts.isEmpty
     }
 }
 
@@ -67,6 +68,7 @@ public enum AccountDeviceMerger {
         devices: [AccountDevice],
         localHosts: [HostProfile],
         currentMobileDeviceId: String?,
+        currentUserId: String? = nil,
         tokenFor: (UUID) -> String?
     ) -> MergedHostCatalog {
         let computerDevices = devices.filter { device in
@@ -76,12 +78,11 @@ public enum AccountDeviceMerger {
             return !device.isMobilePlatform
         }
 
-        // Deduplicate remote list by deviceId, preferring online / newer lastSeenAt.
+        // Deduplicate directory entries by deviceId, preferring newer lastSeenAt.
         var byDeviceId: [String: AccountDevice] = [:]
         for device in computerDevices {
             if let existing = byDeviceId[device.deviceId] {
-                if (!existing.online && device.online)
-                    || (existing.online == device.online && device.lastSeenAt > existing.lastSeenAt) {
+                if device.lastSeenAt > existing.lastSeenAt {
                     byDeviceId[device.deviceId] = device
                 }
             } else {
@@ -90,13 +91,23 @@ public enum AccountDeviceMerger {
         }
         let uniqueDevices = Array(byDeviceId.values)
 
+        let normalizedUserId = currentUserId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let eligibleLocalHosts = localHosts.filter { host in
+            guard let normalizedUserId, !normalizedUserId.isEmpty,
+                  let owner = host.accountUserId?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !owner.isEmpty else {
+                return true
+            }
+            return owner == normalizedUserId
+        }
+
         var matchedHostIds = Set<UUID>()
         var deviceToProfile: [String: HostProfile] = [:]
 
         // Pass 1: Match by explicit accountDeviceId first.
         for device in uniqueDevices {
             if let match = bestMatchingProfile(
-                in: localHosts.filter { !matchedHostIds.contains($0.id) && $0.accountDeviceId == device.deviceId },
+                in: eligibleLocalHosts.filter { !matchedHostIds.contains($0.id) && $0.accountDeviceId == device.deviceId },
                 tokenFor: tokenFor
             ) {
                 deviceToProfile[device.deviceId] = match
@@ -111,8 +122,9 @@ public enum AccountDeviceMerger {
                 continue
             }
             if let match = bestMatchingProfile(
-                in: localHosts.filter {
-                    !matchedHostIds.contains($0.id) && $0.relayV2?.hostId == relayHostId
+                in: eligibleLocalHosts.filter {
+                    !matchedHostIds.contains($0.id)
+                        && $0.relayV2?.hostId.caseInsensitiveCompare(relayHostId) == .orderedSame
                 },
                 tokenFor: tokenFor
             ) {
@@ -121,21 +133,18 @@ public enum AccountDeviceMerger {
             }
         }
 
-        var online: [MergedAccountDevice] = []
-        var offline: [MergedAccountDevice] = []
+        var accountItems: [MergedAccountDevice] = []
+        accountItems.reserveCapacity(uniqueDevices.count)
 
         for device in uniqueDevices {
             let local = deviceToProfile[device.deviceId]
             let action = resolveAction(device: device, localProfile: local, tokenFor: tokenFor)
-            let merged = MergedAccountDevice(device: device, localProfile: local, action: action)
-            if device.online {
-                online.append(merged)
-            } else {
-                offline.append(merged)
-            }
+            accountItems.append(
+                MergedAccountDevice(device: device, localProfile: local, action: action)
+            )
         }
 
-        online.sort { lhs, rhs in
+        accountItems.sort { lhs, rhs in
             switch (lhs.localProfile?.lastOpenedAt, rhs.localProfile?.lastOpenedAt) {
             case (let l?, let r?):
                 if l != r { return l > r }
@@ -146,13 +155,14 @@ public enum AccountDeviceMerger {
             case (nil, nil):
                 break
             }
-            if lhs.device.shareable != rhs.device.shareable {
-                return lhs.device.shareable && !rhs.device.shareable
+            if lhs.isPairedLocally != rhs.isPairedLocally {
+                return lhs.isPairedLocally && !rhs.isPairedLocally
             }
-            return lhs.displayName.localizedCaseInsensitiveCompare(rhs.displayName) == .orderedAscending
-        }
-
-        offline.sort { lhs, rhs in
+            let lhsAvailable = !isUnavailable(lhs.action)
+            let rhsAvailable = !isUnavailable(rhs.action)
+            if lhsAvailable != rhsAvailable {
+                return lhsAvailable && !rhsAvailable
+            }
             if lhs.device.lastSeenAt != rhs.device.lastSeenAt {
                 return lhs.device.lastSeenAt > rhs.device.lastSeenAt
             }
@@ -161,10 +171,14 @@ public enum AccountDeviceMerger {
 
         let localOnly = localHosts.filter { !matchedHostIds.contains($0.id) }
         return MergedHostCatalog(
-            onlineDevices: online,
-            offlineDevices: offline,
+            accountDevices: accountItems,
             localOnlyHosts: localOnly
         )
+    }
+
+    private static func isUnavailable(_ action: AccountDeviceConnectionAction) -> Bool {
+        if case .unavailable = action { return true }
+        return false
     }
 
     private static func bestMatchingProfile(
@@ -198,6 +212,7 @@ public enum AccountDeviceMerger {
     ) -> AccountDeviceConnectionAction {
         let localToken = localProfile.flatMap { tokenFor($0.id) }
         let hasValidLocalToken = !(localToken?.isEmpty ?? true)
+        let canKnock = device.shareable && device.hasValidHostPublicKey && device.endpointKind != .unavailable
 
         if let localProfile, hasValidLocalToken {
             let remoteFp = device.normalizedShareFingerprint
@@ -224,19 +239,25 @@ public enum AccountDeviceMerger {
             if !fingerprintChanged {
                 return .directConnect(localProfile)
             }
-            if device.online && device.shareable {
-                return .autoPair(existingProfile: localProfile)
+            if canKnock {
+                // Only overwrite in place when the existing profile is account-managed;
+                // never convert a manually scanned local host into an account-managed cache.
+                let reusableAccountProfile = localProfile.isAccountCachedCredential ? localProfile : nil
+                return .directKnock(existingProfile: reusableAccountProfile)
             }
             return .directConnect(localProfile)
         }
 
-        if device.online {
-            if device.shareable {
-                return .autoPair(existingProfile: localProfile)
-            }
-            return .notShareable
+        if !device.shareable {
+            return .unavailable(.remoteAccessDisabled)
         }
-
-        return .offlineUnpaired
+        guard device.hasValidHostPublicKey else {
+            return .unavailable(.missingHostPublicKey)
+        }
+        guard device.endpointKind != .unavailable else {
+            return .unavailable(.missingEndpoint)
+        }
+        let reusableAccountProfile = (localProfile?.isAccountCachedCredential == true) ? localProfile : nil
+        return .directKnock(existingProfile: reusableAccountProfile)
     }
 }

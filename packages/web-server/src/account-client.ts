@@ -64,6 +64,8 @@ export interface AccountClientOptions {
   minPollIntervalMs?: number | undefined;
   now?: (() => number) | undefined;
   onRelayTokenChanged?: ((relayToken: string) => void) | undefined;
+  /** Returns true only when Official Relay v2 is active and needs 1h `relayToken` renewal. */
+  isOfficialRelayActive?: (() => boolean) | undefined;
   onAccountDeleted?: (() => void) | undefined;
   onSignedIn?: (() => void) | undefined;
   onSignedOut?: (() => void) | undefined;
@@ -193,9 +195,34 @@ export class AccountClient {
 
   start(): void {
     if (this.closed) return;
-    if (this.session.refreshToken) {
+    if (this.session.refreshToken && this.isOfficialRelayActive()) {
       void this.refreshSession().catch(() => undefined);
     }
+  }
+
+  /** Reconcile the 1h `relayToken` renewal timer when Official Relay v2 turns on or off. */
+  notifyOfficialRelayActivityChanged(): void {
+    if (this.closed) return;
+    if (!this.isOfficialRelayActive() || !this.session.refreshToken) {
+      this.clearRefreshTimer();
+      return;
+    }
+    if (
+      !this.relayToken ||
+      this.isTokenExpiringSoon(
+        this.relayTokenExpiresAtMs,
+        this.relayTokenIssuedAtMs,
+        this.relayTokenReceivedAtMs,
+      )
+    ) {
+      void this.refreshSession().catch(() => undefined);
+      return;
+    }
+    this.scheduleRefresh();
+  }
+
+  private isOfficialRelayActive(): boolean {
+    return this.options.isOfficialRelayActive?.() === true;
   }
 
   close(): void {
@@ -355,46 +382,22 @@ export class AccountClient {
 
   private scheduleRefresh(): void {
     this.clearRefreshTimer();
-    if (this.closed || !this.session.refreshToken) return;
-
-    const candidates: Array<{ expMs: number; iatMs?: number; receivedAtMs?: number }> = [];
-    if (this.accessTokenExpiresAtMs !== undefined && Number.isFinite(this.accessTokenExpiresAtMs)) {
-      candidates.push({
-        expMs: this.accessTokenExpiresAtMs,
-        ...(this.accessTokenIssuedAtMs !== undefined ? { iatMs: this.accessTokenIssuedAtMs } : {}),
-        ...(this.accessTokenReceivedAtMs !== undefined
-          ? { receivedAtMs: this.accessTokenReceivedAtMs }
-          : {}),
-      });
+    if (this.closed || !this.session.refreshToken || !this.isOfficialRelayActive()) return;
+    if (this.relayTokenExpiresAtMs === undefined || !Number.isFinite(this.relayTokenExpiresAtMs)) {
+      return;
     }
-    if (this.relayTokenExpiresAtMs !== undefined && Number.isFinite(this.relayTokenExpiresAtMs)) {
-      candidates.push({
-        expMs: this.relayTokenExpiresAtMs,
-        ...(this.relayTokenIssuedAtMs !== undefined ? { iatMs: this.relayTokenIssuedAtMs } : {}),
-        ...(this.relayTokenReceivedAtMs !== undefined
-          ? { receivedAtMs: this.relayTokenReceivedAtMs }
-          : {}),
-      });
-    }
-    if (candidates.length === 0) return;
-
-    let earliestRemainingToTrigger = Number.POSITIVE_INFINITY;
-    for (const item of candidates) {
-      const remainingMs = this.tokenRemainingMs(item.expMs, item.iatMs, item.receivedAtMs);
-      if (remainingMs === undefined) continue;
-      const leadMs = this.effectiveLeadMs(item.expMs, item.iatMs);
-      const remainingToTrigger = remainingMs - leadMs;
-      if (remainingToTrigger < earliestRemainingToTrigger) {
-        earliestRemainingToTrigger = remainingToTrigger;
-      }
-    }
-    if (!Number.isFinite(earliestRemainingToTrigger)) return;
-
-    const delayMs = Math.max(MIN_REFRESH_DELAY_MS, earliestRemainingToTrigger);
+    const remainingMs = this.tokenRemainingMs(
+      this.relayTokenExpiresAtMs,
+      this.relayTokenIssuedAtMs,
+      this.relayTokenReceivedAtMs,
+    );
+    if (remainingMs === undefined) return;
+    const leadMs = this.effectiveLeadMs(this.relayTokenExpiresAtMs, this.relayTokenIssuedAtMs);
+    const delayMs = Math.max(MIN_REFRESH_DELAY_MS, remainingMs - leadMs);
 
     this.refreshTimer = setTimeout(() => {
       this.refreshTimer = undefined;
-      if (!this.closed && this.session.refreshToken) {
+      if (!this.closed && this.session.refreshToken && this.isOfficialRelayActive()) {
         void this.refreshSession().catch(() => undefined);
       }
     }, delayMs);
@@ -735,7 +738,7 @@ export class AccountClient {
   }
 
   private scheduleTransientRetry(retryAfterHeader?: string | null): void {
-    if (this.closed || !this.session.refreshToken) return;
+    if (this.closed || !this.session.refreshToken || !this.isOfficialRelayActive()) return;
     this.clearRefreshTimer();
     const expDelay = Math.min(
       REFRESH_RETRY_ON_TRANSIENT_ERROR_MS * 2 ** this.transientRefreshFailures,
@@ -752,7 +755,7 @@ export class AccountClient {
     const delayMs = Math.max(expDelay, retryAfterMs);
     this.refreshTimer = setTimeout(() => {
       this.refreshTimer = undefined;
-      if (!this.closed && this.session.refreshToken) {
+      if (!this.closed && this.session.refreshToken && this.isOfficialRelayActive()) {
         void this.refreshSession().catch(() => undefined);
       }
     }, delayMs);
@@ -781,17 +784,11 @@ export class AccountClient {
       forceRefresh ||
       !this.accessToken ||
       (!recentlyRefreshed &&
-        (this.isTokenExpiringSoon(
+        this.isTokenExpiringSoon(
           this.accessTokenExpiresAtMs,
           this.accessTokenIssuedAtMs,
           this.accessTokenReceivedAtMs,
-        ) ||
-          (this.relayToken !== undefined &&
-            this.isTokenExpiringSoon(
-              this.relayTokenExpiresAtMs,
-              this.relayTokenIssuedAtMs,
-              this.relayTokenReceivedAtMs,
-            ))));
+        ));
 
     if (needsRefresh) {
       const ok = await this.refreshSession();

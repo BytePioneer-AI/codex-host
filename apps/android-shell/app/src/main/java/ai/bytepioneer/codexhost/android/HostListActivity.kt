@@ -1,7 +1,6 @@
 package ai.bytepioneer.codexhost.android
 
 import android.content.Intent
-import android.content.res.ColorStateList
 import android.graphics.Typeface
 import android.os.Bundle
 import android.text.format.DateUtils
@@ -233,6 +232,7 @@ internal class HostListActivity : NativeActivity() {
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: AccountAuthExpiredException) {
+                AccountDialogs.clearAccountCachedHostsAndProfiles(this@HostListActivity, keepUserId = null)
                 cachedAccountDevices = emptyList()
                 updateAccountUi()
                 refresh()
@@ -250,10 +250,11 @@ internal class HostListActivity : NativeActivity() {
     private fun refresh() {
         try {
             val localHosts = store.listStored()
-            val signedIn = runCatching { accountStore.loadSession() != null }.getOrDefault(false)
+            val session = runCatching { accountStore.loadSession() }.getOrNull()
             val merged = ComputerListMerger.merge(
                 localHosts = localHosts,
-                accountDevices = if (signedIn) cachedAccountDevices else emptyList(),
+                accountDevices = if (session != null) cachedAccountDevices else emptyList(),
+                currentUserId = session?.user?.id,
             )
             adapter.submitList(merged)
             errorBanner.isVisible = false
@@ -275,14 +276,15 @@ internal class HostListActivity : NativeActivity() {
 
     private fun handleItemTap(item: UnifiedComputerItem) {
         if (deleting || pairingJob?.isActive == true) return
+        val openScanQr = { if (!deleting) startActivity(PairHostActivity.intent(this)) }
         when (item.action) {
             ComputerTapAction.OPEN_DIRECTLY -> {
                 val profile = item.localProfile ?: return
                 startActivity(SessionWebActivity.intent(this, profile.id))
             }
-            ComputerTapAction.PAIR_AND_OPEN -> {
+            ComputerTapAction.DIRECT_CONNECT_AND_OPEN -> {
                 val device = item.accountDevice ?: return
-                pairingJob = AccountDialogs.startAutoPairAndOpen(
+                pairingJob = AccountDialogs.startDirectConnectAndOpen(
                     activity = this,
                     targetDevice = device,
                     onAuthExpired = {
@@ -290,14 +292,25 @@ internal class HostListActivity : NativeActivity() {
                         updateAccountUi()
                         refresh()
                     },
-                    onPaired = { savedProfile ->
+                    onConnected = { savedProfile ->
                         refresh()
                         startActivity(SessionWebActivity.intent(this, savedProfile.id))
                     },
+                    onScanQrFallback = openScanQr,
                 )
             }
-            ComputerTapAction.OFFLINE_UNPAIRED -> tell(R.string.account_computer_offline_toast)
-            ComputerTapAction.NOT_SHAREABLE -> tell(R.string.account_computer_not_shareable_toast)
+            ComputerTapAction.NO_ENTRY -> AccountDialogs.showFallbackDialog(
+                activity = this,
+                title = item.displayName,
+                messageRes = R.string.account_computer_not_shareable_toast,
+                onScanQrFallback = openScanQr,
+            )
+            ComputerTapAction.HOST_KEY_MISSING -> AccountDialogs.showFallbackDialog(
+                activity = this,
+                title = item.displayName,
+                messageRes = R.string.account_direct_host_key_missing,
+                onScanQrFallback = openScanQr,
+            )
         }
     }
 
@@ -365,8 +378,6 @@ internal class HostListActivity : NativeActivity() {
         private val hostIcon: ImageView = view.findViewById(R.id.hostIcon)
         private val name: TextView = view.findViewById(R.id.hostName)
         private val accountStatusBadge: View = view.findViewById(R.id.accountStatusBadge)
-        private val accountStatusDot: View = view.findViewById(R.id.accountStatusDot)
-        private val accountStatusText: TextView = view.findViewById(R.id.accountStatusText)
         private val address: TextView = view.findViewById(R.id.hostAddress)
         private val transportBadge: LinearLayout = view.findViewById(R.id.transportBadge)
         private val transportIcon: ImageView = view.findViewById(R.id.transportIcon)
@@ -421,20 +432,8 @@ internal class HostListActivity : NativeActivity() {
         }
 
         private fun bindAccountDevice(device: AccountDevice, local: HostProfile?) {
-            card.alpha = if (device.online || local != null) 1f else 0.72f
-            accountStatusBadge.isVisible = true
-            val dotColor = ContextCompat.getColor(
-                this@HostListActivity,
-                if (device.online) R.color.status_connected else R.color.status_offline,
-            )
-            accountStatusDot.backgroundTintList = ColorStateList.valueOf(dotColor)
-            accountStatusText.setText(if (device.online) R.string.account_status_online else R.string.account_status_offline)
-            accountStatusText.setTextColor(
-                ContextCompat.getColor(
-                    this@HostListActivity,
-                    if (device.online) R.color.brand_emerald_text else R.color.text_tertiary,
-                ),
-            )
+            card.alpha = 1f
+            accountStatusBadge.isVisible = false
 
             val metaParts = buildList {
                 add(device.normalizedPlatform)
@@ -446,10 +445,10 @@ internal class HostListActivity : NativeActivity() {
             address.typeface = Typeface.SANS_SERIF
             address.text = metaParts.joinToString(" · ")
 
-            val isRelay = device.isRemoteRelay || local?.isRelayV2 == true
-            val isLan = !isRelay && device.isLanReachable
+            val isRelay = device.hasRelayEntry || local?.isRelayV2 == true
+            val isDirect = !isRelay && (device.hasDirectOriginEntry || local != null)
             when {
-                device.online && isRelay -> {
+                isRelay -> {
                     val accent = ContextCompat.getColor(this@HostListActivity, R.color.brand_emerald_text)
                     iconTile.setBackgroundResource(R.drawable.bg_card_icon_secure)
                     hostIcon.setColorFilter(accent)
@@ -460,7 +459,7 @@ internal class HostListActivity : NativeActivity() {
                     transportText.setTextColor(accent)
                     transportText.setText(R.string.account_reachability_relay)
                 }
-                device.online && isLan -> {
+                isDirect -> {
                     val accent = ContextCompat.getColor(this@HostListActivity, R.color.warn_amber)
                     iconTile.setBackgroundResource(R.drawable.bg_card_icon_local)
                     hostIcon.setColorFilter(accent)
@@ -475,30 +474,11 @@ internal class HostListActivity : NativeActivity() {
                     val muted = ContextCompat.getColor(this@HostListActivity, R.color.text_secondary)
                     iconTile.setBackgroundResource(R.drawable.bg_card_icon_offline)
                     hostIcon.setColorFilter(muted)
-                    if (isRelay || isLan) {
-                        transportBadge.isVisible = true
-                        transportBadge.setBackgroundResource(R.drawable.bg_pill_subtle)
-                        transportIcon.setImageResource(if (isRelay) R.drawable.ic_lock else R.drawable.ic_wifi)
-                        transportIcon.setColorFilter(muted)
-                        transportText.setTextColor(muted)
-                        transportText.setText(
-                            if (isRelay) R.string.account_reachability_relay else R.string.account_reachability_lan,
-                        )
-                    } else {
-                        transportBadge.isVisible = false
-                    }
+                    transportBadge.isVisible = false
                 }
             }
 
             lastOpenedText.text = when {
-                !device.online && device.lastSeenAtMillis > 0L -> getString(
-                    R.string.account_last_active,
-                    DateUtils.getRelativeTimeSpanString(
-                        device.lastSeenAtMillis,
-                        System.currentTimeMillis(),
-                        DateUtils.MINUTE_IN_MILLIS,
-                    ),
-                )
                 local?.lastOpenedAtMillis != null -> getString(
                     R.string.last_opened,
                     DateUtils.getRelativeTimeSpanString(
@@ -507,7 +487,7 @@ internal class HostListActivity : NativeActivity() {
                         DateUtils.MINUTE_IN_MILLIS,
                     ),
                 )
-                device.online && device.shareable -> getString(R.string.account_tap_to_connect)
+                device.isDirectConnectReady -> getString(R.string.account_tap_to_connect)
                 else -> getString(R.string.last_opened_never)
             }
         }

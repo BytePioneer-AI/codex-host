@@ -8,8 +8,10 @@ import { WebSocket, type RawData } from "ws";
 import {
   createResumeOk,
   createResumeReject,
+  decodeAccountPairPacket,
   decodePingAckPayload,
   decodePongAckPayload,
+  encodeAccountPairPacket,
   encodePongAckPayload,
   isValidHttpToken,
   MUX_ACK,
@@ -33,6 +35,9 @@ import {
   MUX_WS_TEXT_GZIP,
   MUX_WS_TEXT_GZIP_PART,
   MUX_WS_TEXT_PART,
+  PACKET_ACCOUNT_PAIR_ERROR,
+  PACKET_ACCOUNT_PAIR_HELLO,
+  PACKET_ACCOUNT_PAIR_OK,
   RELAY_V2_REPLAY_RING_BYTES,
   RELAY_V2_RESUME_GRACE_MS,
   type RelayV2Cipher,
@@ -45,6 +50,7 @@ import {
   type MuxHeaders,
   type ResumeRejectReason,
 } from "./crypto.ts";
+import type { AccountConnectPairHandler } from "../account-connect-pair.ts";
 import {
   acceptsGzipEncoding,
   encodeWsMuxFrames,
@@ -1061,4 +1067,85 @@ export function attachRelayV2Bridge(options: RelayV2BridgeOptions): RelayV2Bridg
     },
     close: (code?: number, reason?: string) => teardown(code, reason),
   };
+}
+
+/**
+ * Handle a one-shot `0x07 PACKET_ACCOUNT_PAIR_HELLO` knock on a paired Relay v2 socket,
+ * replying with `0x08` (OK) or `0x09` (Error) and closing gracefully.
+ */
+export async function handleRelayV2AccountPairHandshake(options: {
+  ws: WebSocket;
+  frame: Buffer;
+  handleAccountPairHello?: AccountConnectPairHandler | undefined;
+}): Promise<void> {
+  const { ws, frame, handleAccountPairHello } = options;
+
+  const sendReplyAndClose = (
+    packetType: typeof PACKET_ACCOUNT_PAIR_OK | typeof PACKET_ACCOUNT_PAIR_ERROR,
+    body: unknown,
+  ): void => {
+    if (ws.readyState !== WebSocket.OPEN) return;
+    let encoded: Buffer;
+    try {
+      encoded = encodeAccountPairPacket(packetType, body);
+    } catch {
+      ws.close(1011, "account-pair-encode-error");
+      return;
+    }
+    const closeTimer = setTimeout(() => {
+      if (ws.readyState === WebSocket.OPEN) ws.close(1000, "account-pair-done");
+    }, 1_000);
+    closeTimer.unref();
+    ws.send(encoded, { binary: true }, () => {
+      clearTimeout(closeTimer);
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.close(1000, "account-pair-done");
+      }
+    });
+  };
+
+  if (!handleAccountPairHello) {
+    sendReplyAndClose(PACKET_ACCOUNT_PAIR_ERROR, {
+      v: 1,
+      ok: false,
+      requestId: "",
+      code: "unsupported",
+      error: "Same-account direct connect is not available on this host",
+    });
+    return;
+  }
+
+  let parsedPayload: unknown;
+  try {
+    const decoded = decodeAccountPairPacket(frame);
+    if (decoded.type !== PACKET_ACCOUNT_PAIR_HELLO) {
+      throw new RelayV2CryptoError("format", "Expected PACKET_ACCOUNT_PAIR_HELLO");
+    }
+    parsedPayload = decoded.payload;
+  } catch {
+    sendReplyAndClose(PACKET_ACCOUNT_PAIR_ERROR, {
+      v: 1,
+      ok: false,
+      requestId: "",
+      code: "invalid_request",
+      error: "Invalid account pair frame",
+    });
+    return;
+  }
+
+  try {
+    const outcome = await handleAccountPairHello(parsedPayload);
+    sendReplyAndClose(
+      outcome.response.ok ? PACKET_ACCOUNT_PAIR_OK : PACKET_ACCOUNT_PAIR_ERROR,
+      outcome.response,
+    );
+  } catch (error) {
+    sendReplyAndClose(PACKET_ACCOUNT_PAIR_ERROR, {
+      v: 1,
+      ok: false,
+      requestId: "",
+      code: "internal_error",
+      error: error instanceof Error ? error.message : "Account pair handler failed",
+    });
+  }
 }

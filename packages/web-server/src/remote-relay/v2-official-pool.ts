@@ -21,6 +21,7 @@
  *   teardown preserve active data bridges and leak no sockets or timers.
  */
 import type { TokenRevocationContext } from "../access-tokens.ts";
+import type { AccountConnectPairHandler } from "../account-connect-pair.ts";
 import type {
   RelayV2AccountPresenceHooks,
   RelayV2AccountProfile,
@@ -189,6 +190,7 @@ export interface OfficialV2AuxiliaryPoolDeps {
   readonly resolvePskCandidates: () => readonly string[];
   readonly getRelayToken?: (() => string | undefined) | undefined;
   readonly accountPresence?: RelayV2AccountPresenceHooks | undefined;
+  readonly handleAccountPairHello?: AccountConnectPairHandler | undefined;
   readonly isOfficialActive: () => boolean;
   readonly getConnectV2: () => typeof connectRelayV2;
   readonly getProbeResults: () => ReadonlyMap<string, RelayV2NodeProbeResult>;
@@ -605,6 +607,9 @@ export class OfficialV2AuxiliaryPool {
       getPskCandidates: this.deps.resolvePskCandidates,
       ...(this.deps.getRelayToken ? { getRelayToken: this.deps.getRelayToken } : {}),
       ...(this.deps.accountPresence ? { accountPresence: this.deps.accountPresence } : {}),
+      ...(this.deps.handleAccountPairHello
+        ? { handleAccountPairHello: this.deps.handleAccountPairHello }
+        : {}),
       standbyPoolSize: 0,
       enableStandby: false,
       onDrained: () => {

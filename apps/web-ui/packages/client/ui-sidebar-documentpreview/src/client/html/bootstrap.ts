@@ -1,12 +1,13 @@
 /** A fixed bootstrap runs inside the opaque iframe; no Host callbacks enter its document. */
-import { decodeText, encodeText } from "./bytes.ts";
+import { decodeText, encodeBytes, encodeText } from "./bytes.ts";
 
 /** One statically declared local script or stylesheet, already read under the source file's authority. */
 export interface HtmlAsset {
-  readonly kind: "script" | "stylesheet";
+  readonly kind: "script" | "stylesheet" | "image";
   /** Original HTML attribute, not a Host absolute path. */
   readonly reference: string;
   readonly data: Uint8Array<ArrayBuffer>;
+  readonly mediaType?: string;
 }
 
 /** Complete bytes for one document; dependencies are finite and never requested by iframe messages. */
@@ -28,7 +29,8 @@ export function createHtmlDocument(bundle: HtmlBundle): string {
       assets: bundle.assets.map((asset) => ({
         kind: asset.kind,
         reference: asset.reference,
-        text: decodeText(asset.data),
+        text: asset.kind === "image" ? encodeBytes(asset.data) : decodeText(asset.data),
+        mediaType: asset.mediaType,
       })),
     }),
   );
@@ -40,6 +42,15 @@ let html=bundle.html;
 if(bundle.assets.length){
   const parsed=new DOMParser().parseFromString(html,'text/html');
   for(const asset of bundle.assets){
+    if(asset.kind==='image'){
+      for(const element of parsed.querySelectorAll('img[src]')){
+        if(element.getAttribute('src')===asset.reference){
+          const fragment=asset.reference.indexOf('#');
+          element.setAttribute('src','data:'+asset.mediaType+';base64,'+asset.text+(fragment<0?'':asset.reference.slice(fragment)));
+        }
+      }
+      continue;
+    }
     const script=asset.kind==='script';
     const url=URL.createObjectURL(new Blob([asset.text],{type:script?'application/javascript':'text/css'}));
     const attribute=script?'src':'href';

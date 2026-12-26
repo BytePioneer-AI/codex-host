@@ -1,5 +1,5 @@
 /** Static or interactive HTML in an opaque iframe, without parent application access. */
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import type { InjectFace, PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import type { ObservableSnapshot } from "@deepseek-ai/dsh-client-store";
@@ -32,9 +32,12 @@ type FrameInput = Pick<
   readonly frameName: string;
   readonly loading: ReactNode;
   readonly createReadRelative: typeof createReadHtmlRelative;
+  readonly interactive: boolean;
 };
 
-type FrameState = Pick<FrameInput, "data" | "readRelated"> & { readonly url: string | undefined };
+type FrameState = Pick<FrameInput, "data" | "readRelated" | "interactive"> & {
+  readonly html: string | undefined;
+};
 
 /** One mounted file owns its root Blob; replacing content also replaces the browsing context. */
 function HtmlFrame({
@@ -47,11 +50,13 @@ function HtmlFrame({
   frameName,
   loading,
   createReadRelative,
+  interactive,
   t,
 }: FrameInput & { t: HtmlBodyProps["t"] }): ReactNode {
   const [frame, setFrame] = useState<FrameState>();
   useEffect(() => {
     const controller = new AbortController();
+    const lifetime = AbortSignal.any([signal, controller.signal]);
     const resources = new Set<string>();
     const readRelative = createReadRelative(readRelated, resourceAddress, signal, (address) => {
       resources.add(address);
@@ -60,13 +65,19 @@ function HtmlFrame({
     let url: string | undefined;
     void (async () => {
       try {
-        const bundle = await packHtml(data, readRelative, controller.signal);
-        controller.signal.throwIfAborted();
-        const html = createHtmlDocument(bundle);
-        url = URL.createObjectURL(new Blob([html], { type: "text/html" }));
-        setFrame({ data, readRelated, url });
+        const bundle = await packHtml(data, readRelative, lifetime, interactive);
+        lifetime.throwIfAborted();
+        const html = interactive
+          ? createHtmlDocument(bundle)
+          : createBasicHtmlDocument(data, bundle.assets);
+        if (interactive) {
+          url = URL.createObjectURL(new Blob([html], { type: "text/html" }));
+        }
+        setFrame({ data, readRelated, interactive, html: url ?? html });
       } catch {
-        if (!controller.signal.aborted) setFrame({ data, readRelated, url: undefined });
+        if (!controller.signal.aborted && !signal.aborted) {
+          setFrame({ data, readRelated, interactive, html: undefined });
+        }
       } finally {
         if (!controller.signal.aborted && !signal.aborted) setResources([...resources]);
       }
@@ -75,24 +86,39 @@ function HtmlFrame({
       controller.abort();
       if (url !== undefined) URL.revokeObjectURL(url);
     };
-  }, [data, readRelated, resourceAddress, addResource, setResources, signal, createReadRelative]);
+  }, [
+    data,
+    readRelated,
+    resourceAddress,
+    addResource,
+    setResources,
+    signal,
+    createReadRelative,
+    interactive,
+  ]);
 
-  if (frame?.data !== data || frame.readRelated !== readRelated) {
+  if (
+    frame?.data !== data ||
+    frame.readRelated !== readRelated ||
+    frame.interactive !== interactive
+  ) {
     return loading;
   }
-  if (frame.url === undefined)
+  if (frame.html === undefined) {
     return (
       <p className={css.status} role="alert">
         {t("failed")}
       </p>
     );
+  }
   return (
     <iframe
-      key={frame.url}
+      key={frame.html}
       name={frameName}
       className={css.frame}
-      src={frame.url}
-      sandbox="allow-scripts"
+      src={interactive ? frame.html : undefined}
+      srcDoc={interactive ? undefined : frame.html}
+      sandbox={interactive ? "allow-scripts" : ""}
       title={t("frame")}
       data-html-preview
     />
@@ -121,13 +147,8 @@ export function HtmlBody({
 }): ReactNode {
   const interactivePreview = useInteractivePreview((value) => value);
   const { tab } = useTabInfo();
-  useEffect(() => {
-    if (!interactivePreview) setResources([]);
-  }, [interactivePreview, setResources]);
   if (content.kind !== "bytes") return null;
   const frameName = `dsh-sidebar-html-${tab.id}`;
-  if (!interactivePreview)
-    return <BasicHtmlFrame data={content.data} frameName={frameName} t={t} />;
   return (
     <HtmlFrame
       key={resourceAddress}
@@ -141,38 +162,7 @@ export function HtmlBody({
       addResource={addResource}
       setResources={setResources}
       t={t}
-    />
-  );
-}
-
-/** Static preview mounts a separate browsing context so a mode change retires running scripts. */
-function BasicHtmlFrame({
-  data,
-  frameName,
-  t,
-}: Pick<FrameInput, "data" | "frameName"> & { t: HtmlBodyProps["t"] }): ReactNode {
-  const html = useMemo(() => {
-    try {
-      return createBasicHtmlDocument(data);
-    } catch {
-      // Malformed UTF-8 files cannot produce a document.
-      return undefined;
-    }
-  }, [data]);
-  if (html === undefined)
-    return (
-      <p className={css.status} role="alert">
-        {t("failed")}
-      </p>
-    );
-  return (
-    <iframe
-      name={frameName}
-      className={css.frame}
-      srcDoc={html}
-      sandbox=""
-      title={t("frame")}
-      data-html-preview
+      interactive={interactivePreview}
     />
   );
 }

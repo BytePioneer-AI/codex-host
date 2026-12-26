@@ -44,12 +44,12 @@ export function apply(ctx: Context): void {
           locale: "documentHtml",
           inject: (): HtmlBodyInjected => ({
             hooks: { interactivePreview: ctx.configForms.developerTools.enabled },
-            readRelated: (address, relativePath, signal) => {
+            readRelated: (address, relativePath, signal, absolute, range) => {
               const file = hostFileOf(address);
               return ctx.remote.workspaceFiles.readBytes(
                 file.sessionId,
                 relativePath,
-                { baseFile: file.path },
+                { ...(absolute ? {} : { baseFile: file.path }), ...(range ? { range } : {}) },
                 signal,
               );
             },

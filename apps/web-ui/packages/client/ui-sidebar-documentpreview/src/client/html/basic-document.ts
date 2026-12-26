@@ -1,5 +1,6 @@
 /** Static HTML preview with no scripts, network resources, forms or nested frames. */
-import { decodeText } from "./bytes.ts";
+import { decodeText, encodeBytes } from "./bytes.ts";
+import type { HtmlAsset } from "./bootstrap.ts";
 import DOMPurify from "dompurify";
 
 /**
@@ -7,8 +8,26 @@ import DOMPurify from "dompurify";
  * @param data - complete UTF-8 HTML bytes.
  * @returns document with the restrictive CSP first in its head.
  */
-export function createBasicHtmlDocument(data: Uint8Array<ArrayBuffer>): string {
-  const clean = DOMPurify.sanitize(decodeText(data), {
+export function createBasicHtmlDocument(
+  data: Uint8Array<ArrayBuffer>,
+  assets: readonly HtmlAsset[] = [],
+): string {
+  const images = new Map<string, string>();
+  for (const asset of assets) {
+    if (asset.kind !== "image") {
+      continue;
+    }
+    const fragment = asset.reference.indexOf("#");
+    const url = `data:${asset.mediaType};base64,${encodeBytes(asset.data)}${fragment < 0 ? "" : asset.reference.slice(fragment)}`;
+    images.set(asset.reference, url);
+  }
+  const purifier = DOMPurify(window);
+  purifier.addHook("uponSanitizeAttribute", (node, attribute) => {
+    if (node.nodeName.toLowerCase() === "img" && attribute.attrName === "src") {
+      attribute.attrValue = images.get(attribute.attrValue) ?? attribute.attrValue;
+    }
+  });
+  const clean = purifier.sanitize(decodeText(data), {
     WHOLE_DOCUMENT: true,
     FORBID_TAGS: [
       "noscript",

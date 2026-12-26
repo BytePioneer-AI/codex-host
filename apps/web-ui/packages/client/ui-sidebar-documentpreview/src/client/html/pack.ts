@@ -1,4 +1,4 @@
-/** Finite HTML-declared classic scripts and stylesheets; no module, CSS dependency or runtime fetch traversal. */
+/** Finite HTML-declared assets; no module, CSS dependency or runtime fetch traversal. */
 import type { HtmlAsset, HtmlBundle } from "./bootstrap.ts";
 import type { DocumentFileBytes } from "../rpc.ts";
 import { decodeText } from "./bytes.ts";
@@ -12,6 +12,9 @@ import { decodeText } from "./bytes.ts";
 export type ReadHtmlRelative = (
   reference: string,
   signal: AbortSignal,
+  image?: boolean,
+  maxBytes?: number,
+  onBytes?: (count: number) => void,
 ) => Promise<DocumentFileBytes>;
 
 const MAX_ASSET_BYTES = 4 * 1024 * 1024;
@@ -29,8 +32,8 @@ function relative(reference: string): boolean {
 
 /**
  * Collect static dependencies without executing or mounting document elements in the parent page.
- * A base element leaves URL resolution to the browser. Only direct .js classic scripts and .css
- * links are packed; local CSS url/import, modules and dynamically constructed URLs are unsupported.
+ * In interactive mode a base element leaves URL resolution to the browser. Basic mode removes base
+ * and resolves images beside the source. CSS dependencies and dynamic URLs are unsupported.
  * @param data - complete UTF-8 HTML bytes.
  * @param readRelative - original-document-scoped read, never exposed to the iframe.
  * @param signal - stops reads and prevents publication after cancellation.
@@ -40,6 +43,7 @@ export async function packHtml(
   data: Uint8Array<ArrayBuffer>,
   readRelative: ReadHtmlRelative,
   signal: AbortSignal,
+  interactive = true,
 ): Promise<HtmlBundle> {
   signal.throwIfAborted();
   let total = data.byteLength;
@@ -47,10 +51,53 @@ export async function packHtml(
   const template = document.createElement("template");
   template.innerHTML = decodeText(data);
   const assets: HtmlAsset[] = [];
-  if (template.content.querySelector("base[href]") !== null) return { data, assets };
+  const hasBase = template.content.querySelector("base[href]") !== null;
 
   const seen = new Set<string>();
-  for (const element of template.content.querySelectorAll("script[src],link[href]")) {
+  const elements = [
+    ...(interactive && !hasBase ? template.content.querySelectorAll("script[src],link[href]") : []),
+    ...(!interactive || !hasBase ? template.content.querySelectorAll("img[src]") : []),
+  ];
+  let imageCount = 0;
+  let imageBudget = MAX_TOTAL_BYTES;
+  for (const element of elements) {
+    if (element.localName === "img") {
+      const reference = element.getAttribute("src") as string;
+      const key = `image:${reference}`;
+      const local = relative(reference) || /^(?:\/[^/]|[a-z]:[/\\])/iu.test(reference);
+      if (!local || seen.has(key)) {
+        continue;
+      }
+      seen.add(key);
+      if (assets.filter((asset) => asset.kind !== "image").length + imageCount >= MAX_ASSETS) {
+        continue;
+      }
+      imageCount += 1;
+      const limit = Math.min(MAX_ASSET_BYTES, MAX_TOTAL_BYTES - total, imageBudget - 1);
+      if (limit < 1) {
+        continue;
+      }
+      try {
+        signal.throwIfAborted();
+        const asset = await readRelative(reference, signal, true, limit, (count) => {
+          imageBudget -= count;
+        });
+        signal.throwIfAborted();
+        const size = asset.data.byteLength;
+        if (size > MAX_ASSET_BYTES || total + size > MAX_TOTAL_BYTES) {
+          continue;
+        }
+        const mediaType = imageType(asset.data);
+        if (mediaType === undefined) {
+          continue;
+        }
+        total += size;
+        assets.push({ kind: "image", reference, data: asset.data, mediaType });
+      } catch {
+        signal.throwIfAborted();
+      }
+      continue;
+    }
     const script = element.localName === "script";
     const type = element.getAttribute("type")?.trim().toLowerCase() ?? "";
     if (script && !["", "text/javascript", "application/javascript"].includes(type)) continue;
@@ -80,4 +127,40 @@ export async function packHtml(
     seen.add(key);
   }
   return { data, assets };
+}
+
+function imageType(data: Uint8Array): string | undefined {
+  if (
+    data.length >= 8 &&
+    [137, 80, 78, 71, 13, 10, 26, 10].every((byte, index) => data[index] === byte)
+  ) {
+    return "image/png";
+  }
+  if (data.length >= 3 && data[0] === 255 && data[1] === 216 && data[2] === 255) {
+    return "image/jpeg";
+  }
+  const header = String.fromCharCode(...data.subarray(0, 12));
+  if (header.startsWith("GIF87a") || header.startsWith("GIF89a")) {
+    return "image/gif";
+  }
+  if (header.startsWith("RIFF") && header.slice(8, 12) === "WEBP") {
+    return "image/webp";
+  }
+  try {
+    const text = decodeText(data);
+    if (/<!DOCTYPE/iu.test(text)) {
+      return undefined;
+    }
+    const svg = new DOMParser().parseFromString(text, "image/svg+xml");
+    if (
+      svg.documentElement.localName === "svg" &&
+      svg.documentElement.namespaceURI === "http://www.w3.org/2000/svg" &&
+      svg.querySelector("parsererror") === null
+    ) {
+      return "image/svg+xml";
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
 }

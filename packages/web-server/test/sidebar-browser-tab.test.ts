@@ -485,13 +485,20 @@ it("decouples fixed collab screencast capture size from logical 1280x800 viewpor
   assert.equal(tab.viewportMode, "fixed");
   assert.deepEqual(tab.currentViewport(), { width: 1280, height: 800 });
 
-  // Narrow 500x800 viewer shrinks screencast capture pixels to 1000x625 (2x of 500x312.5)
+  // 960x800 viewer shrinks screencast capture pixels to 1920x1200 (1.5x) below 2x
   // while keeping logical page viewport and frame header at 1280x800.
+  viewer.receive({ type: "viewport", width: 960, height: 800 });
+  await setImmediate();
+  assert.deepEqual(tab.currentViewport(), { width: 1280, height: 800 });
+  assert.equal(starts.at(-1)?.maxWidth, 1920);
+  assert.equal(starts.at(-1)?.maxHeight, 1200);
+
+  // Narrow 500x800 viewer keeps full-mode capture at the 1x logical clarity floor (1280x800).
   viewer.receive({ type: "viewport", width: 500, height: 800 });
   await setImmediate();
   assert.deepEqual(tab.currentViewport(), { width: 1280, height: 800 });
-  assert.equal(starts.at(-1)?.maxWidth, 1000);
-  assert.equal(starts.at(-1)?.maxHeight, 625);
+  assert.equal(starts.at(-1)?.maxWidth, 1280);
+  assert.equal(starts.at(-1)?.maxHeight, 800);
 
   viewer.receive({ type: "ack", sequence: sequence(viewer.frames.at(-1)) });
   await paint(1);

@@ -860,6 +860,7 @@ describe("Desktop SignalAccountClient (Phase 2)", () => {
       let tokenCalls = 0;
       let devicesCalls = 0;
       let directoryCalls = 0;
+      let lastDirectoryBodyName = "";
       let currentName = "Rollback Mac";
       const wrappedFetch: typeof fetch = (async (input, init) => {
         const url =
@@ -870,6 +871,14 @@ describe("Desktop SignalAccountClient (Phase 2)", () => {
           devicesCalls += 1;
         } else if (url.endsWith("/v1/signal/directory")) {
           directoryCalls += 1;
+          if (typeof init?.body === "string") {
+            try {
+              const parsed = JSON.parse(init.body) as { name?: unknown };
+              if (typeof parsed.name === "string") lastDirectoryBodyName = parsed.name;
+            } catch {
+              // ignore
+            }
+          }
         }
         return baseFetch(input, init);
       }) as typeof fetch;
@@ -990,6 +999,26 @@ describe("Desktop SignalAccountClient (Phase 2)", () => {
           "device profile/state changes (syncDirectoryIfNeeded) must NOT bypass 15m cooldown even with cached token",
         );
         assert.equal(tokensBeforeRollbackPull, tokenCalls);
+
+        // Once the 15-minute cooldown finishes and server re-enables, client flushes EXACTLY ONE
+        // deferred directory sync carrying the latest renamed device state!
+        harness.env.SIGNAL_ENABLED = "true";
+        harness.evictAllDoInstances();
+        for (let m = 7; m <= 16; m += 1) {
+          harness.advanceTime(60_000);
+          t.mock.timers.tick(60_000);
+          await flushAsync(8);
+        }
+        assert.equal(
+          directoryCalls,
+          directoryBeforeRollbackPull + 1,
+          "must send exactly ONE deferred directory update once cooldown elapses",
+        );
+        assert.equal(
+          lastDirectoryBodyName,
+          "Rollback Mac Renamed 6",
+          "deferred directory update after cooldown must carry the latest device state",
+        );
       } finally {
         client.stop();
         account.close();

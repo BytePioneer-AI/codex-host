@@ -315,6 +315,7 @@ export class SignalAccountClient {
   private lastDirectorySyncedAtMs = 0;
   private directoryRetryAttempts = 0;
   private directoryInFlight = false;
+  private directoryTimerTargetAtMs = 0;
   private retryAfterUntilMs = 0;
 
   private keepaliveTimer: NodeJS.Timeout | undefined;
@@ -414,6 +415,7 @@ export class SignalAccountClient {
     if (this.directoryTimer) {
       clearTimeout(this.directoryTimer);
       this.directoryTimer = undefined;
+      this.directoryTimerTargetAtMs = 0;
     }
   }
 
@@ -785,7 +787,8 @@ export class SignalAccountClient {
     if (this.options.accountClient.status().state !== "signed-in") return false;
     const gateRemainingMs = this.retryAfterUntilMs - this.now();
     if (gateRemainingMs > 0) {
-      if (!this.directoryTimer) {
+      const targetAtMs = this.now() + gateRemainingMs;
+      if (!this.directoryTimer || this.directoryTimerTargetAtMs > targetAtMs + 1_000) {
         this.armDirectoryRenewal(gateRemainingMs);
       }
       return false;
@@ -877,9 +880,14 @@ export class SignalAccountClient {
 
   private armDirectoryRenewal(delayMs: number): void {
     if (this.directoryTimer) clearTimeout(this.directoryTimer);
-    if (this.closed || !this.started) return;
+    if (this.closed || !this.started) {
+      this.directoryTimerTargetAtMs = 0;
+      return;
+    }
+    this.directoryTimerTargetAtMs = this.now() + delayMs;
     this.directoryTimer = setTimeout(() => {
       this.directoryTimer = undefined;
+      this.directoryTimerTargetAtMs = 0;
       void this.syncDirectoryIfNeeded("renew");
     }, delayMs);
     this.directoryTimer.unref();

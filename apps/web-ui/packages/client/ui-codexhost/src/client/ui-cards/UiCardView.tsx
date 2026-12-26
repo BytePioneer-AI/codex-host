@@ -101,9 +101,7 @@ function resolveScopeKey(
 }
 
 function shouldCollapseByDefault(card: UiCardRecord): boolean {
-  if (card.status === "dismissed") return true;
-  if (card.status === "submitted" && card.interactionMode === "blocking") return true;
-  return false;
+  return card.status === "dismissed";
 }
 
 export const UiCardView = memo(function UiCardView({
@@ -128,38 +126,54 @@ export const UiCardView = memo(function UiCardView({
 
   const rootRef = useRef<HTMLDivElement | null>(null);
   const highlightTimerRef = useRef<number | null>(null);
+  const revealedOpenRef = useRef(false);
   const [highlighted, setHighlighted] = useState(false);
   const [stageModalOpen, setStageModalOpen] = useState(false);
   const [collapsed, setCollapsed] = useState<boolean>(() =>
     forceExpanded ? false : card ? shouldCollapseByDefault(card) : false,
   );
-  const prevStatusRef = useRef<UiCardRecord["status"] | undefined>(card?.status);
+  const prevStatusRef = useRef<{
+    cardId: string;
+    status: UiCardRecord["status"] | undefined;
+  }>({ cardId, status: card?.status });
 
-  // Auto-collapse inline card & close active wide stage when a pending card completes.
+  useEffect(() => {
+    revealedOpenRef.current = false;
+  }, [cardId]);
+
+  // Collapse dismissed cards by default while keeping submitted cards expanded; close active wide stage on completion.
   useEffect(() => {
     if (forceExpanded) {
       setCollapsed(false);
       return;
     }
     const nextStatus = card?.status;
-    if (nextStatus === undefined) return;
-    if (prevStatusRef.current === undefined) {
-      setCollapsed(shouldCollapseByDefault(card));
-    } else if (prevStatusRef.current !== nextStatus) {
-      if (
-        nextStatus === "dismissed" ||
-        (nextStatus === "submitted" && card.interactionMode === "blocking")
-      ) {
+    if (nextStatus === undefined) {
+      if (prevStatusRef.current.cardId !== cardId) {
+        prevStatusRef.current = { cardId, status: undefined };
+      }
+      return;
+    }
+    const prevStatus =
+      prevStatusRef.current.cardId === cardId ? prevStatusRef.current.status : undefined;
+    if (prevStatus === undefined) {
+      setCollapsed(revealedOpenRef.current ? false : shouldCollapseByDefault(card));
+    } else if (prevStatus !== nextStatus) {
+      if (nextStatus === "dismissed") {
         setCollapsed(true);
-        if (prevStatusRef.current === "pending") {
+        if (prevStatus === "pending") {
+          setStageModalOpen(false);
+        }
+      } else if (nextStatus === "submitted") {
+        if (prevStatus === "pending") {
           setStageModalOpen(false);
         }
       } else if (nextStatus === "pending") {
         setCollapsed(false);
       }
     }
-    prevStatusRef.current = nextStatus;
-  }, [card, forceExpanded]);
+    prevStatusRef.current = { cardId, status: nextStatus };
+  }, [card, cardId, forceExpanded]);
 
   // Compare modes for inline and wide-stage `decide` views.
   const [compareMode, setCompareMode] = useState<UiCardCompareMode>(() =>
@@ -184,10 +198,11 @@ export const UiCardView = memo(function UiCardView({
   const scopeKey = resolveScopeKey(card, threadId, roomId);
   const isPending = card?.status === "pending";
 
-  // Register inline card reveal handler for summary-island navigation & highlight pulse.
+  // Register inline card reveal handler for dock/summary-island navigation & highlight pulse.
   useEffect(() => {
     if (forceExpanded) return;
     const reveal = (): void => {
+      revealedOpenRef.current = true;
       setCollapsed(false);
       setHighlighted(true);
       if (highlightTimerRef.current !== null) {
@@ -198,7 +213,7 @@ export const UiCardView = memo(function UiCardView({
         setHighlighted(false);
       }, REVEAL_HIGHLIGHT_MS);
       window.requestAnimationFrame(() => {
-        rootRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+        rootRef.current?.scrollIntoView?.({ behavior: "smooth", block: "center" });
       });
     };
     const unregister = store.registerCardReveal(cardId, reveal);
@@ -215,7 +230,7 @@ export const UiCardView = memo(function UiCardView({
   useEffect(() => {
     if (forceExpanded || !scopeKey || !isPending) return;
     const scrollIntoView = (): void => {
-      rootRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+      rootRef.current?.scrollIntoView?.({ behavior: "smooth", block: "center" });
     };
     const unregister = store.registerCardVisibility(cardId, scopeKey, scrollIntoView, true);
     const el = rootRef.current;
@@ -367,13 +382,18 @@ export const UiCardView = memo(function UiCardView({
       ? t("uiCards.group.replyTarget", { name: effectiveRecipientName.trim() })
       : undefined;
 
+  const submittedSummary =
+    card.status === "submitted" ? summarizeUiCardSubmission(card).trim() : "";
+  const adoptedLabel = t("uiCards.decide.adopted");
   const summaryText =
     card.status === "dismissed"
       ? card.dismissedReason?.trim()
         ? t("uiCards.summary.dismissedWithReason", { reason: card.dismissedReason.trim() })
         : t("uiCards.status.dismissed")
       : card.status === "submitted"
-        ? summarizeUiCardSubmission(card)
+        ? submittedSummary && submittedSummary !== card.payload.title.trim()
+          ? `${adoptedLabel} · ${submittedSummary}`
+          : adoptedLabel
         : undefined;
 
   const canReset =

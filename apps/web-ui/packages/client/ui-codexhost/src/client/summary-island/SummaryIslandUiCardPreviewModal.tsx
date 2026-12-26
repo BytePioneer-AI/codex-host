@@ -6,6 +6,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import { BottomSheet, IconCloseOutlineRegular, Modal } from "@deepseek-ai/dsh-client-ui-primitives";
 import { UiCardView } from "../ui-cards/UiCardView.tsx";
+import type { UiCardsStore } from "../ui-cards/ui-cards-store.ts";
 import type { SummaryIslandUiCardsState } from "./ui-cards-section.ts";
 import css from "./SummaryIslandUiCardPreviewModal.module.css";
 
@@ -38,6 +39,7 @@ export interface SummaryIslandUiCardPreviewModalProps {
   readonly threadId?: string | undefined;
   readonly roomId?: string | undefined;
   readonly hostId?: string | undefined;
+  readonly store?: UiCardsStore | undefined;
   readonly t: TranslateNS<"codexhostImport">;
 }
 
@@ -46,6 +48,7 @@ export function SummaryIslandUiCardPreviewModal({
   threadId,
   roomId,
   hostId,
+  store,
   t,
 }: SummaryIslandUiCardPreviewModalProps): ReactNode {
   const isNarrow = useIsNarrowViewport();
@@ -62,6 +65,7 @@ export function SummaryIslandUiCardPreviewModal({
         threadId={threadId}
         roomId={roomId}
         hostId={hostId}
+        store={store}
         forceExpanded
       />
     </div>

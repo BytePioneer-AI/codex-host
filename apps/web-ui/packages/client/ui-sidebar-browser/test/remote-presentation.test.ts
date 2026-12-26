@@ -237,13 +237,41 @@ describe("RemotePresentation centered frame metrics and pointer coordinate align
       offsetY: 0,
     });
 
-    // Sustained hidden while not visible releases the canvas backing store.
+    // Sustained hidden while not visible releases the canvas backing store and drops late decoded frames.
+    const lateBitmapClose = vi.fn();
+    const lateGate = Promise.withResolvers<void>();
+    (globalThis.createImageBitmap as ReturnType<typeof vi.fn>).mockImplementationOnce(async () => {
+      await lateGate.promise;
+      return {
+        width: 640,
+        height: 860,
+        close: lateBitmapClose,
+      };
+    });
+    const lateDraw = presentation.draw(
+      frameBuffer,
+      {
+        sequence: 3,
+        generation: 2,
+        width: 640,
+        height: 860,
+        format: "jpeg",
+      },
+      () => true,
+    );
+
     Object.defineProperty(document, "visibilityState", {
       configurable: true,
       value: "hidden",
     });
     document.dispatchEvent(new Event("visibilitychange"));
     window.dispatchEvent(new Event("codexhost:window-hidden-sustained"));
+    expect(canvas.width).toBe(0);
+    expect(canvas.height).toBe(0);
+
+    lateGate.resolve();
+    await lateDraw;
+    expect(lateBitmapClose).toHaveBeenCalledTimes(1);
     expect(canvas.width).toBe(0);
     expect(canvas.height).toBe(0);
 
@@ -256,7 +284,7 @@ describe("RemotePresentation centered frame metrics and pointer coordinate align
     await presentation.draw(
       frameBuffer,
       {
-        sequence: 3,
+        sequence: 4,
         generation: 3,
         width: 640,
         height: 860,

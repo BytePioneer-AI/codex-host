@@ -275,11 +275,16 @@ export class SessionManager {
   trimDetachedViews(): number {
     if (this.disposed) return 0;
     const evicted = this.recentViews.clear();
+    let invalidated = false;
     for (const sessionId of evicted) {
       if (!this.sessions.has(sessionId)) {
-        this.projectionStores.get(sessionId)?.discard(WEB_FOLLOW_PROJECTION_KEYS);
+        if (this.projectionStores.get(sessionId)?.discard(WEB_FOLLOW_PROJECTION_KEYS) === true) {
+          this.projectionLoads.delete(sessionId);
+          invalidated = true;
+        }
       }
     }
+    if (invalidated) this.notifier.markDirty();
     return evicted.length;
   }
 

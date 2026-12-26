@@ -1562,16 +1562,25 @@ describe("HistoricalImageCache", () => {
     });
     harness.mountSession("sess-hidden");
     const leasedRef = makeRef("img-leased", { bytes: 512, width: 100, height: 100 });
+    const exposedUnleasedRef = makeRef("img-exposed", { bytes: 512, width: 100, height: 100 });
     const unleasedRef = makeRef("img-unleased", { bytes: 512, width: 100, height: 100 });
     harness.cache.seed("sess-hidden" as SessionId, leasedRef, "blob:leased-1", 512);
+    harness.cache.seed("sess-hidden" as SessionId, exposedUnleasedRef, "blob:exposed-1", 512);
     harness.cache.seed("sess-hidden" as SessionId, unleasedRef, "blob:unleased-1", 512);
 
     const lease = harness.cache.peekLease("sess-hidden" as SessionId, leasedRef);
     expect(lease?.url).toBe("blob:leased-1");
+    // Regular unleased consumer (e.g. QueueThumb) reads via peek() without acquiring a lease.
+    expect(harness.cache.peek("sess-hidden" as SessionId, exposedUnleasedRef)).toBe(
+      "blob:exposed-1",
+    );
 
     fakeWindow.dispatchEvent(new Event("codexhost:window-hidden-sustained"));
     expect(harness.revokedUrls).toEqual(["blob:unleased-1"]);
     expect(harness.cache.peek("sess-hidden" as SessionId, leasedRef)).toBe("blob:leased-1");
+    expect(harness.cache.peek("sess-hidden" as SessionId, exposedUnleasedRef)).toBe(
+      "blob:exposed-1",
+    );
     expect(harness.cache.peek("sess-hidden" as SessionId, unleasedRef)).toBeUndefined();
 
     lease?.release();

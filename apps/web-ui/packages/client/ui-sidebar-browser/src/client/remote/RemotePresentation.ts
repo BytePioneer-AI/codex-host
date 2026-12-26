@@ -101,6 +101,7 @@ export class RemotePresentation implements BrowserPresentation {
   private lastMetrics: BrowserStreamMetrics | undefined;
   private viewportMessage: Extract<ViewerMessage, { type: "viewport" }> | undefined;
   private visibleValue = false;
+  private releasedWhileHidden = false;
   private readonly heldKeys = new Set<string>();
   private editables: Extract<SidebarBrowserServerMessage, { type: "editable" }> | undefined;
 
@@ -214,6 +215,7 @@ export class RemotePresentation implements BrowserPresentation {
     this.rootElement = root;
     this.canvas = canvas;
     this.picture = undefined;
+    this.releasedWhileHidden = false;
     this.publishMetrics(undefined);
 
     const measure = (): void => {
@@ -261,6 +263,7 @@ export class RemotePresentation implements BrowserPresentation {
     const onSustainedHidden = (): void => {
       if (this.canvas !== canvas) return;
       if (!this.visibleValue || document.visibilityState !== "visible") {
+        this.releasedWhileHidden = true;
         releaseCanvasBackingStore();
       }
     };
@@ -304,7 +307,7 @@ export class RemotePresentation implements BrowserPresentation {
       }),
     );
     try {
-      if (!current() || this.canvas !== canvas) return;
+      if (!current() || this.canvas !== canvas || this.releasedWhileHidden) return;
       if (canvas.width !== image.width) canvas.width = image.width;
       if (canvas.height !== image.height) canvas.height = image.height;
       canvas.getContext("2d")?.drawImage(image, 0, 0);
@@ -332,6 +335,7 @@ export class RemotePresentation implements BrowserPresentation {
     this.teardownIframe();
     this.teardownStream();
     this.canvas = undefined;
+    this.releasedWhileHidden = false;
     this.publishMetrics(undefined);
     this.setVisible(false);
   }
@@ -385,6 +389,7 @@ export class RemotePresentation implements BrowserPresentation {
   }
 
   private setVisible(visible: boolean): void {
+    if (visible) this.releasedWhileHidden = false;
     if (visible === this.visibleValue) return;
     this.visibleValue = visible;
     this.send({ type: "visible", visible });

@@ -1047,10 +1047,10 @@ export class MappingStore {
     const merged: UsageMeasurementsSnapshot = {};
     const outputTimings = mergeUsageOutputTimings(
       prior && sameJson(prior.nativeSessionRef, expectedNativeSessionRef)
-        ? prior.values.outputTimings
+        ? prior.values.outputTimings?.filter((value) => retained.has(value.turnId))
         : undefined,
-      parsed.outputTimings,
-    ).filter((value) => retained.has(value.turnId));
+      parsed.outputTimings?.filter((value) => retained.has(value.turnId)),
+    );
     if (outputTimings.length) merged.outputTimings = outputTimings;
     if (prior && sameJson(prior.nativeSessionRef, expectedNativeSessionRef)) {
       for (const field of ["outputTokensPerSecond", "timeToFirstOutputMs"] as const) {

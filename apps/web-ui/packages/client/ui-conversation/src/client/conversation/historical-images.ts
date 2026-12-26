@@ -604,9 +604,7 @@ export class HistoricalImageCache {
   }
 
   private markExposedWithoutLease(record: CacheRecord): void {
-    if (record.isOriginal && record.downsampleController !== null) {
-      record.exposedWithoutLease = true;
-    }
+    record.exposedWithoutLease = true;
   }
 
   private createPreviewLease(record: CacheRecord): HistoricalImageLease {

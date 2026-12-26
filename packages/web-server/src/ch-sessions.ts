@@ -4393,9 +4393,10 @@ export class ChSessions {
       this.messageSearch.updateSessionMetadata(id, { sessionTitle: request.title });
       return { title: request.title, seq: 0 };
     });
-    rpc.register("session/search", (args) =>
+    rpc.register("session/search", (args, { auth }) =>
       searchLocalSessions(
         {
+          projectSessions: auth?.project?.sessionIds(),
           isClosed: () => this.closed,
           messageSearch: this.messageSearch,
           fullyIndexedSessions: this.fullyIndexedSessions,

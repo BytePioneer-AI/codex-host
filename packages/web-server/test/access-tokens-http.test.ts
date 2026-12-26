@@ -115,11 +115,17 @@ it("issues a local project's own link only after enabling sharing on a configure
   const request = host.request.bind(host);
   host.request = async <T>(method: string, params: Record<string, unknown>) =>
     method === "codexhost/groups/list" ? ({ rooms: [] } as T) : request<T>(method, params);
-  host.add("alpha", join(tmpdir(), "alpha"));
+  const directory = mkdtempSync(join(tmpdir(), "codexhost-project-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const image = join(directory, "image.png");
+  writeFileSync(image, Buffer.from(PNG, "base64"));
+  // Other projects must not consume the first 20 matches of an unpaginated search.
+  for (let i = 0; i < 20; i++) host.add(`private-${i}`, join(tmpdir(), `private-${i}`));
+  host.add("alpha", directory);
   host.add("private", join(tmpdir(), "private"));
   const debug = await startFakeChDebugger(host);
   t.after(() => debug.close());
-  const { base, access } = await start(t, [
+  const { base, access, data } = await start(t, [
     "--ch-cdp",
     debug.endpoint,
     "--public-url",
@@ -206,6 +212,41 @@ it("issues a local project's own link only after enabling sharing on a configure
   assert.ok(search.ok, JSON.stringify(search.error));
   assert.match(JSON.stringify(search), /alpha/u);
   assert.doesNotMatch(JSON.stringify(search), /private/u);
+  assert.equal(search.value?.hasMore, false);
+  for (const sessionId of ["alpha", ...Array.from({ length: 20 }, (_, i) => `private-${i}`)]) {
+    assert.ok((await call("session/projections", { request: { sessionId } })).ok);
+  }
+  const messages = await scoped("session/search", { query: "earlier question", scope: "messages" });
+  assert.match(JSON.stringify(messages), /alpha/u);
+  assert.doesNotMatch(JSON.stringify(messages), /private/u);
+  assert.equal(messages.value?.hasMore, false);
+  const outside = join(data, "outside.png");
+  writeFileSync(outside, Buffer.from(PNG, "base64"));
+  assert.equal(
+    (
+      await send(base, `/api/file?sessionId=alpha&path=${encodeURIComponent(outside)}`, {
+        headers: bearer(secret),
+      })
+    ).status,
+    403,
+  );
+  const imageUrl = `/api/file?path=${encodeURIComponent(image)}`;
+  const readImage = (suffix: string) => send(base, imageUrl + suffix, { headers: bearer(secret) });
+  assert.equal((await readImage("")).status, 403);
+  assert.equal((await readImage("&sessionId=private")).status, 403);
+  assert.equal((await readImage("&sessionId=alpha")).status, 200);
+  const ticketFor = (sessionId: string) =>
+    send(base, "/api/workspace-file/download-ticket", {
+      method: "POST",
+      headers: bearer(secret),
+      body: JSON.stringify({ sessionId, path: image }),
+    });
+  assert.equal((await ticketFor("private")).status, 403);
+  const ticket = await ticketFor("alpha");
+  assert.equal(ticket.status, 200);
+  const download = () =>
+    send(base, "/api/workspace-file/download?ticket=" + JSON.parse(ticket.body).ticket);
+  assert.equal((await download()).status, 200);
   const blocked = await openStream(secret, "session/follow", { address: { sessionId: "private" } });
   assert.equal(blocked.frame.error?.code, "project-share/forbidden");
   assert.equal((await scoped("session/projections", { sessionId: "private" })).ok, false);
@@ -229,6 +270,7 @@ it("issues a local project's own link only after enabling sharing on a configure
   assert.equal((await revoke(peerSecret)).ok, false);
   assert.ok((await revoke()).ok);
   await closed;
+  assert.equal((await download()).status, 401);
   assert.equal((await send(base, "/api/auth/status", { headers: bearer(secret) })).status, 401);
   assert.equal((await links()).length, 1);
   assert.equal((await send(base, "/api/auth/status", { headers: bearer(peerSecret) })).status, 200);

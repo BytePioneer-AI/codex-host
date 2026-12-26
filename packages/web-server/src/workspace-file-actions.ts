@@ -7,6 +7,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { basename, isAbsolute, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { RpcError } from "./transport.ts";
+import type { ProjectAccess } from "./project-access.ts";
 
 const DOWNLOAD_TICKET_TTL_MS = 60_000;
 const MAX_DOWNLOAD_TICKETS = 256;
@@ -296,6 +297,7 @@ export async function issueWorkspaceDownloadTicket(
   owner?: string,
   remote?: RemoteWorkspaceDownloadDelegate,
   request?: IncomingMessage,
+  project?: ProjectAccess,
 ): Promise<void> {
   response.setHeader("Cache-Control", "private, no-store");
   let sessionId = "";
@@ -306,6 +308,10 @@ export async function issueWorkspaceDownloadTicket(
     if (typeof parsed.path === "string") path = parsed.path;
   } catch {
     response.writeHead(400, { "content-type": "text/plain" }).end("invalid json");
+    return;
+  }
+  if (project && !project.includes(sessionId)) {
+    response.writeHead(403).end();
     return;
   }
   if (

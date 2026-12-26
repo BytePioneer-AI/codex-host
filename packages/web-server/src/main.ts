@@ -1351,6 +1351,7 @@ const server = createWebServer((request, response) => {
           requestAuth?.credential,
           remoteWorkspaceFiles,
           request,
+          requestAuth?.project,
         );
         return;
       }

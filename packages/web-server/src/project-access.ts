@@ -1,8 +1,11 @@
 /** Project links share the local Host and its catalog, but never the machine-wide feeds. */
 import { SessionRuntimeError as RpcError } from "@codexhost/session-runtime";
+import { realpathSync } from "node:fs";
 import type { IncomingMessage } from "node:http";
 import { WEB_GIT_METHODS, WORKSPACE_CONTENT_SEARCH_METHOD } from "@codexhost/shared-contracts";
 import { requestOf } from "./store.ts";
+import { insideProjectFolder } from "./ch-project-groups.ts";
+import { isReadableLocalImagePath, normalizeLocalImagePath } from "./web-images.ts";
 import type { StreamSink } from "./transport.ts";
 import type { Workspaces } from "./workspaces.ts";
 
@@ -71,8 +74,28 @@ export class ProjectAccess {
     return typeof id === "string" && this.workspace()?.sessionIds.includes(id) === true;
   }
 
+  sessionIds(): ReadonlySet<string> {
+    return new Set(this.workspace()?.sessionIds);
+  }
+
   allowsHttp(request: IncomingMessage, path: string): boolean {
     if (path === "/api/auth/status") return true;
+    // The ticket handler checks the session in the POST body before resolving any file.
+    if (path === "/api/workspace-file/download-ticket") return request.method === "POST";
+    if (path === "/api/file") {
+      if (request.method !== "GET" && request.method !== "HEAD") return false;
+      const params = new URL(request.url ?? "/", "http://localhost").searchParams;
+      const workspace = this.workspace();
+      if (!workspace?.path || !workspace.sessionIds.includes(params.get("sessionId") ?? ""))
+        return false;
+      const file = normalizeLocalImagePath(params.get("path") ?? "");
+      if (!isReadableLocalImagePath(file)) return false;
+      try {
+        return insideProjectFolder(realpathSync(workspace.path), realpathSync(file));
+      } catch {
+        return false;
+      }
+    }
     if (
       [
         "/api/session-attachment",
@@ -127,7 +150,7 @@ export class ProjectAccess {
         if (id !== undefined && !this.includes(id)) denied();
       }
       const result = record(await next());
-      const members = new Set(this.workspace()?.sessionIds);
+      const members = this.sessionIds();
       const items = Array.isArray(result.items)
         ? result.items.filter((item) => members.has(record(item).sessionId as string))
         : [];

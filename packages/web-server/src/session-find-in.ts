@@ -15,6 +15,7 @@ import { requestOf } from "./store.ts";
 import { RpcError } from "./transport.ts";
 
 export interface LocalSessionSearchContext {
+  readonly projectSessions?: ReadonlySet<string> | undefined;
   readonly isClosed: () => boolean;
   readonly messageSearch: SessionMessageSearchIndex;
   readonly fullyIndexedSessions: Set<string>;
@@ -113,6 +114,7 @@ export async function searchLocalSessions(
     const fts = ctx.messageSearch.search(rawQuery, {
       limit,
       allowSession: (sessionId) => {
+        if (ctx.projectSessions && !ctx.projectSessions.has(sessionId)) return false;
         if (hiddenVisibility?.hiddenIds.has(sessionId) === true) return false;
         const row = ctx.rows.get(sessionId);
         if (row !== undefined) {
@@ -124,6 +126,8 @@ export async function searchLocalSessions(
         return true;
       },
       onRejectedSession: (sessionId) => {
+        // Out-of-project hits still belong in the shared index.
+        if (ctx.projectSessions && !ctx.projectSessions.has(sessionId)) return;
         if (hiddenVisibility?.hiddenIds.has(sessionId) === true) {
           ghostIds.add(sessionId);
           return;
@@ -192,6 +196,7 @@ export async function searchLocalSessions(
   const titleHits: SessionSearchItemPayload[] = [];
   const titleSeen = new Set<string>();
   for (const row of ctx.rows.values()) {
+    if (ctx.projectSessions && !ctx.projectSessions.has(row.id)) continue;
     if (hiddenVisibility?.hiddenIds.has(row.id) || !ctx.isIndexableMainThread(row)) continue;
     const snippet = threadListTitle(row);
     if (snippet.toLowerCase().includes(needle)) {

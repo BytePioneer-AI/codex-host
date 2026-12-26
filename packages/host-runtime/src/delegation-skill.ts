@@ -3,7 +3,7 @@ import { mkdir, open, readFile, rename, rm, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-const SKILL_VERSION = 20;
+const SKILL_VERSION = 21;
 export const DELEGATION_SKILL_NAME = "codexhost-delegation";
 const SKILL_RELATIVE_PATH = path.join("skills", DELEGATION_SKILL_NAME, "SKILL.md");
 const PREVIOUS_MANAGED_DIGESTS: readonly string[] = [
@@ -47,6 +47,8 @@ const PREVIOUS_MANAGED_DIGESTS: readonly string[] = [
   "bfc3b04a3c2565b544b47b68621b0e5cbd44e232f67d0a07669adc264cd0639e",
   // v19, before combining schedule CLI guidance with group create CLI guidance.
   "abd89de252afffd71efff7fc370fb607dccf2ea8c3e0fc5e9471abdb98d0240e",
+  // v20, before group ack CLI guidance.
+  "ca43be954205607d1af229e9e2c30bc5705e9f60433533ee00e4e4738824a63c",
 ];
 
 export const CODEXHOST_DELEGATION_SKILL = `---
@@ -137,7 +139,7 @@ For multi-agent Group Chats (shared room context and @mentions, as distinct from
 independent \`delegate start\` child Threads), use \`codexhost group create\` with
 \`--name\`, \`--cwd\`, and repeated \`--member\` specs (Role slug, Harness ID, or
 existing Thread) instead of automating the desktop UI, then \`group member
-add|remove\`, \`group post\`, \`group read\`, and \`group delete --archive-threads\` to
+add|remove\`, \`group post\`, \`group read\`, \`group ack\`, and \`group delete --archive-threads\` to
 manage or clean up the room. Run \`codexhost group --help\` and
 \`codexhost group create --help\` for exact options and syntax.
 

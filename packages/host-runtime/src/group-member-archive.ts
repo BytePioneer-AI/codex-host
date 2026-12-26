@@ -262,6 +262,7 @@ export function createDelegationGroupHandlers(
     removeMemberFromCli: (input) => groups.removeMemberFromCli(input),
     deleteFromCli: (input) => groups.deleteFromCli(input),
     read: (input, callerThreadId) => groups.read(input, callerThreadId),
+    ackFromCli: (input, callerThreadId) => groups.ackFromCli(input, callerThreadId),
     readMemoryFromCli: (input, callerThreadId) => groups.readMemoryFromCli(input, callerThreadId),
     updateMemoryFromCli: (input, callerThreadId) =>
       groups.updateMemoryFromCli(input, callerThreadId),

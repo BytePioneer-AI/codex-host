@@ -93,6 +93,64 @@ export function nextWake(wakes: ReadonlyMap<string, Wake>) {
   return wakes.entries().next().value;
 }
 
+export function visiblePendingWakeSeqsForMember(
+  wakes: ReadonlyMap<string, Wake> | undefined,
+  roomId: string,
+  memberId: string,
+  hideUndeliveredPrivate: boolean,
+): number[] {
+  if (!wakes) return [];
+  const seqs = new Set<number>();
+  for (const wake of wakes.values()) {
+    if (wake.roomId !== roomId || wake.memberId !== memberId) continue;
+    for (const trigger of wakeTriggers(wake)) {
+      if (trigger.triggerSeq === undefined) continue;
+      if (hideUndeliveredPrivate && trigger.private) continue;
+      seqs.add(trigger.triggerSeq);
+    }
+  }
+  return [...seqs].sort((a, b) => a - b);
+}
+
+export function pruneAcknowledgedPendingWakes(
+  wakes: Map<string, Wake> | undefined,
+  roomId: string,
+  memberId: string,
+  isAcknowledgedSeq: (seq: number) => boolean,
+): {
+  readonly clearedWakeSeqs: number[];
+  readonly removedKeys: string[];
+} {
+  if (!wakes) {
+    return { clearedWakeSeqs: [], removedKeys: [] };
+  }
+  const cleared = new Set<number>();
+  const removedKeys: string[] = [];
+  for (const [key, wake] of [...wakes.entries()]) {
+    if (wake.roomId !== roomId || wake.memberId !== memberId) continue;
+    let changed = false;
+    const retained = retainWakes(wake, (trigger) => {
+      if (trigger.triggerSeq !== undefined && isAcknowledgedSeq(trigger.triggerSeq)) {
+        cleared.add(trigger.triggerSeq);
+        changed = true;
+        return false;
+      }
+      return true;
+    });
+    if (!changed) continue;
+    if (retained === undefined) {
+      wakes.delete(key);
+      removedKeys.push(key);
+    } else {
+      wakes.set(key, retained);
+    }
+  }
+  return {
+    clearedWakeSeqs: [...cleared].sort((a, b) => a - b),
+    removedKeys,
+  };
+}
+
 export function wakeMessages(
   unread: GroupMessage[],
   member: GroupMember,
@@ -100,11 +158,18 @@ export function wakeMessages(
   pending: Wake,
   wake: Wake,
 ) {
-  if (wake.priority) return { messages: unread.filter((m) => m.seq === wake.triggerSeq) };
-  const delivered = new Set(member.steeredSeqs);
+  if (wake.priority) {
+    if (wake.triggerSeq !== undefined && member.acknowledgedSeqs?.includes(wake.triggerSeq)) {
+      return { messages: [] };
+    }
+    return { messages: unread.filter((m) => m.seq === wake.triggerSeq) };
+  }
+  const delivered = new Set([...(member.steeredSeqs ?? []), ...(member.acknowledgedSeqs ?? [])]);
   // A refusal whose reservation rollback could not be saved is still explicitly pending.
   for (const trigger of wakeTriggers(pending)) {
-    if (trigger.triggerSeq !== undefined) delivered.delete(trigger.triggerSeq);
+    if (trigger.triggerSeq !== undefined && member.steeredSeqs?.includes(trigger.triggerSeq)) {
+      delivered.delete(trigger.triggerSeq);
+    }
   }
   const messages = delivered.size ? unread.filter((m) => !delivered.has(m.seq)) : unread;
   let latestSelfSeq = 0;
@@ -138,8 +203,12 @@ export function recordWakeDelivery(member: GroupMember, wake: Wake, lastSeq: num
       (member.steeredSeqs ??= []).push(wake.triggerSeq);
     return;
   }
-  member.lastDeliveredSeq = lastSeq;
-  const subsequent = member.steeredSeqs?.filter((seq) => seq > lastSeq);
-  if (subsequent?.length) member.steeredSeqs = subsequent;
+  const nextDeliveredSeq = Math.max(member.lastDeliveredSeq, lastSeq);
+  member.lastDeliveredSeq = nextDeliveredSeq;
+  const subsequentSteered = member.steeredSeqs?.filter((seq) => seq > nextDeliveredSeq);
+  if (subsequentSteered?.length) member.steeredSeqs = subsequentSteered;
   else delete member.steeredSeqs;
+  const subsequentAcked = member.acknowledgedSeqs?.filter((seq) => seq > nextDeliveredSeq);
+  if (subsequentAcked?.length) member.acknowledgedSeqs = subsequentAcked;
+  else delete member.acknowledgedSeqs;
 }

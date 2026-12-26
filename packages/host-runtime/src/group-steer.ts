@@ -16,7 +16,8 @@ export function reserveGroupSteer(
     !turnId ||
     (expectedTurnId !== undefined && expectedTurnId !== turnId) ||
     Boolean(flight.isPrivate) !== (message.visibleToMemberIds !== undefined) ||
-    member.steeredSeqs?.includes(message.seq)
+    member.steeredSeqs?.includes(message.seq) ||
+    member.acknowledgedSeqs?.includes(message.seq)
   )
     return;
   const { context, imagePaths, packedMessageCount } = packGroupContextWithImages(room, member, [

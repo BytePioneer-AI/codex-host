@@ -1,5 +1,5 @@
 /* System permission usage descriptions */
 "NSCameraUsageDescription" = "Scan pairing QR codes shown by your codexhost computer.";
 "NSLocalNetworkUsageDescription" = "Connect to codexhost computers on your local network or VPN.";
-"NSMicrophoneUsageDescription" = "Allow voice input inside your paired codexhost computer session.";
+"NSMicrophoneUsageDescription" = "Use the microphone for voice input and live conversations with your paired computer. An ongoing call can continue in the background or with the screen locked.";
 "NSPhotoLibraryUsageDescription" = "Attach images and files from your photo library to your codexhost session.";

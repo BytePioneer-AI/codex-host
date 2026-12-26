@@ -649,11 +649,14 @@ public enum NativeBridgeScript {
                 if (notificationClickListeners.length > 0) {
                   pendingNotificationClick = null;
                   var clickSnapshot = notificationClickListeners.slice();
+                  var delivered = false;
                   for (var k = 0; k < clickSnapshot.length; k++) {
-                    try { clickSnapshot[k](clickPayload); } catch (_e) {}
+                    try { clickSnapshot[k](clickPayload); delivered = true; } catch (_e) {}
                   }
+                  return delivered;
                 } else {
                   pendingNotificationClick = clickPayload;
+                  return true;
                 }
               }
             };
@@ -1146,7 +1149,7 @@ public enum NativeBridgeScript {
     }
 
     public static func makeNotificationClickDispatchScript(payloadJSON: String) -> String {
-        "window.__codexhostDispatchNotificationEvent && window.__codexhostDispatchNotificationEvent({type:\"notificationClick\",payload:\(payloadJSON)});"
+        "typeof window.__codexhostDispatchNotificationEvent === 'function' && window.__codexhostDispatchNotificationEvent({type:\"notificationClick\",payload:\(payloadJSON)}) === true;"
     }
 
     /// Generates a WebKit `WKContentRuleList` JSON blocking third-party subresources while allowing

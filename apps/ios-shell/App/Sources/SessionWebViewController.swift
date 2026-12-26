@@ -77,6 +77,7 @@ final class SessionWebViewController: UIViewController {
     private var registrationCancellable: AnyCancellable?
     private var lastDispatchedRegistrationJSON: String?
     private var pendingNotificationClick: PendingNotificationClick?
+    private var notificationClickAttempt: UUID?
 
     private var currentNotificationHostId: String {
         activeRelayV2?.hostId ?? hostID.uuidString
@@ -212,6 +213,7 @@ final class SessionWebViewController: UIViewController {
     }
 
     func setPendingNotificationClick(_ click: PendingNotificationClick?) {
+        if click?.id != pendingNotificationClick?.id { notificationClickAttempt = nil }
         pendingNotificationClick = click
         deliverPendingNotificationClickIfReady()
     }
@@ -259,20 +261,28 @@ final class SessionWebViewController: UIViewController {
     private func deliverPendingNotificationClickIfReady() {
         guard let click = pendingNotificationClick,
               click.hostProfileID == hostID,
+              notificationClickAttempt == nil,
+              UIApplication.shared.applicationState == .active,
               let webView,
               opened,
-              !failed else {
+              !failed, !revoked else {
             return
         }
-        pendingNotificationClick = nil
-        let clickID = click.id
-        Task { @MainActor [weak self] in
-            self?.onConsumeNotificationClick?(clickID)
-        }
+        // A tap can wake the app before the restored document has its bridge.
+        // Consume it only after this document accepts or buffers the destination.
+        let attempt = UUID()
+        notificationClickAttempt = attempt
         let script = NativeBridgeScript.makeNotificationClickDispatchScript(
             payloadJSON: click.deepLink.clickEventJSON()
         )
-        webView.evaluateJavaScript(script, completionHandler: nil)
+        webView.evaluateJavaScript(script) { [weak self, weak webView] result, error in
+            guard let self, let webView, self.webView === webView,
+                  self.notificationClickAttempt == attempt, self.hostID == click.hostProfileID else { return }
+            self.notificationClickAttempt = nil
+            guard error == nil, (result as? Bool) == true else { return }
+            self.pendingNotificationClick = nil
+            self.onConsumeNotificationClick?(click.id)
+        }
     }
 
     // MARK: - Layout Setup
@@ -508,12 +518,15 @@ final class SessionWebViewController: UIViewController {
 
     @objc private func handleDidEnterBackground() {
         enteredBackground = true
+        voiceRecorder.finishForBackground()
     }
 
     @objc private func handleDidBecomeActive() {
-        guard enteredBackground else { return }
-        enteredBackground = false
-        relayTransport?.handleDidBecomeActiveAfterBackground()
+        if enteredBackground {
+            enteredBackground = false
+            relayTransport?.handleDidBecomeActiveAfterBackground()
+        }
+        deliverPendingNotificationClickIfReady()
     }
 
     @objc private func handleWillEnterForeground() {
@@ -799,6 +812,7 @@ final class SessionWebViewController: UIViewController {
     }
 
     private func teardownWebView() {
+        notificationClickAttempt = nil
         voiceRecorder.cancelImmediately()
         mobileDownloadsBridge.cleanupAll()
         for fileURL in downloadDestinations.values {
@@ -1056,7 +1070,12 @@ final class SessionWebViewController: UIViewController {
         let format: NativeVoiceRecorder.AudioFormat = (body["audioFormat"] as? String) == "wav" ? .wav : .native
         Task { @MainActor [weak self, weak webView] in
             guard let self, let webView else { return }
-            let result = await self.voiceRecorder.start(format: format)
+            let result: Result<Void, NativeVoiceRecorder.RecorderError>
+            if self.enteredBackground || UIApplication.shared.applicationState == .background {
+                result = .failure(.interrupted)
+            } else {
+                result = await self.voiceRecorder.start(format: format)
+            }
             guard self.webView === webView, self.opened, !self.failed, !self.revoked else {
                 if case .success = result {
                     self.voiceRecorder.cancelImmediately()
@@ -1637,6 +1656,7 @@ extension SessionWebViewController: WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         if self.webView === webView {
+            notificationClickAttempt = nil
             clearPendingRelayEvents()
         }
         guard webView === self.webView, !failed, let selectedOrigin else { return }
@@ -1679,6 +1699,7 @@ extension SessionWebViewController: WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard webView === self.webView, !failed, opened else { return }
+        deliverPendingNotificationClickIfReady()
         if pageFinishedAtMs == nil {
             pageFinishedAtMs = Self.monotonicNowMs()
         }
@@ -1791,6 +1812,8 @@ extension SessionWebViewController: WKUIDelegate {
         guard webView === self.webView,
               !failed,
               !coverActive,
+              !enteredBackground,
+              UIApplication.shared.applicationState != .background,
               type == .microphone,
               let selectedOrigin,
               BrowserBoundary.matchesSecurityOrigin(origin, expected: selectedOrigin) else {

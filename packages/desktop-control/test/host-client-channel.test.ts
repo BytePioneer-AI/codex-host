@@ -273,3 +273,71 @@ it("requests composerSuggestionV1=1 and routes composer-suggestion only to opt-i
   );
   controller.close();
 });
+
+it("retries a read-only snapshot once on a transient socket error while never retrying RPC mutations", async () => {
+  const { channel, hello } = await fixture();
+  let controller!: ReadableStreamDefaultController<Uint8Array>;
+  let snapshotAttempts = 0;
+  let rpcAttempts = 0;
+  const epoch = hello(1).cursor.epoch;
+
+  vi.stubGlobal("fetch", async (input: string | URL) => {
+    const url = new URL(input);
+    if (url.pathname === "/v1/events") {
+      return new Response(
+        new ReadableStream({
+          start(streamController) {
+            controller = streamController;
+            streamController.enqueue(encode(hello(1)));
+          },
+        }),
+      );
+    }
+    if (url.pathname === "/v1/snapshot") {
+      snapshotAttempts += 1;
+      if (snapshotAttempts === 1) {
+        throw new TypeError("fetch failed: ECONNRESET");
+      }
+      return Response.json({
+        result: {
+          cursor: { epoch, sequence: 1 },
+          activeTurnId: null,
+          thread: {
+            id: "thread-1",
+            preview: "",
+            modelProvider: "codexhost",
+            createdAt: 1,
+            updatedAt: 1,
+            status: { type: "idle" },
+            path: null,
+            cwd: "/tmp",
+            cliVersion: "1.0.0",
+            source: "appServer",
+            turns: [],
+          },
+          turnsPage: { data: [], nextCursor: null },
+          configuration: {},
+          interactions: [],
+        },
+      });
+    }
+    if (url.pathname === "/v1/rpc") {
+      rpcAttempts += 1;
+      throw new TypeError("fetch failed: ECONNRESET");
+    }
+    throw new Error(`Unexpected path: ${url.pathname}`);
+  });
+
+  await channel.start();
+
+  const snap = await channel.snapshot("thread-1");
+  expect(snap.thread.id).toBe("thread-1");
+  expect(snapshotAttempts).toBe(2);
+
+  await expect(channel.request("turn/start", { threadId: "thread-1" })).rejects.toMatchObject({
+    code: -32093,
+  });
+  expect(rpcAttempts).toBe(1);
+
+  controller.close();
+});

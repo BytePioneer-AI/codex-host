@@ -11590,3 +11590,87 @@ it("group room persists, updates, and clears room avatar via groups/create and g
   );
   expect(reloaded.room?.avatar).toBeUndefined();
 });
+
+it("re-injects the Role card alongside the group header on the next wake after Codex compaction (#3167)", async () => {
+  const { fixture, call, create, post, read, nativeReply, nativeInitialize } = await setup();
+  await nativeInitialize();
+  const roleRule =
+    "When asking a teammate to act, put @Name in your final reply and never end with [[NO_REPLY]].";
+  const role = rolesSaveResultSchema.parse(
+    await call(ROLES_SAVE_METHOD, {
+      slug: "coord",
+      name: "Coordinator",
+      description: "Coordinates group work",
+      instructions: roleRule,
+      harnessId: "codex",
+      avatar: "builtin:pm-otter",
+      accentColor: "mist",
+    }),
+  ).role;
+
+  const nativeSettings = {
+    thread: { id: "codex-group-compact", cwd: "/synthetic", name: "Coord" },
+    model: "gpt-5.4",
+    modelProvider: "openai",
+    reasoningEffort: "medium",
+    approvalPolicy: "on-request",
+    approvalsReviewer: "user",
+    sandbox: { type: "readOnly" },
+    cwd: "/synthetic",
+  };
+  const createPending = create([{ kind: "role", roleSlug: role.slug, displayName: "Coord" }], {
+    title: "Compaction Role Room",
+  });
+  const startParams = await nativeReply("thread/start", nativeSettings);
+  expect(startParams.developerInstructions).toContain(`<codexhost_role slug="${role.slug}"`);
+  await nativeReply("thread/name/set", {});
+  await nativeReply("thread/settings/update", {});
+  await nativeReply("thread/resume", nativeSettings);
+  const room = await createPending;
+  const coord = room.members[0]!;
+
+  const wakeAndComplete = async (message: string, turnId: string, reply: string) => {
+    await post(room.roomId, `${formatGroupMemberMentionLink("Coord", coord.memberId)} ${message}`);
+    const turnStart = await nativeReply("turn/start", {
+      turn: { id: turnId, status: "inProgress", items: [] },
+    });
+    const text = String((turnStart.input as Array<{ type: string; text?: string }>)[0]?.text ?? "");
+    writeRequest(fixture.official.stdout, {
+      method: "turn/completed",
+      params: {
+        threadId: "codex-group-compact",
+        turn: {
+          id: turnId,
+          status: "completed",
+          items: [{ type: "agentMessage", text: reply }],
+        },
+      },
+    });
+    await vi.waitFor(async () => expect((await read(room.roomId)).at(-1)?.content).toBe(reply));
+    return text;
+  };
+
+  const w1 = await wakeAndComplete("first task", "gt-1", "ack 1");
+  expect(w1).toContain("<codexhost_group ");
+  expect(w1).not.toContain("<codexhost_role ");
+
+  const w2 = await wakeAndComplete("second uncompacted", "gt-2", "ack 2");
+  expect(w2).not.toContain("<codexhost_role ");
+
+  writeRequest(fixture.official.stdout, {
+    method: "thread/compacted",
+    params: { threadId: "codex-group-compact" },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+
+  const w3 = await wakeAndComplete("third after compact", "gt-3", "ack 3");
+  expect(w3).toContain(
+    `<codexhost_role slug="${role.slug}" name="Coordinator">\n${roleRule}\n</codexhost_role>`,
+  );
+  expect(w3).toContain("<codexhost_group ");
+  expect(w3).toContain("Public group chat:");
+  expect(w3.indexOf("<codexhost_role ")).toBeLessThan(w3.indexOf("<codexhost_group "));
+
+  const w4 = await wakeAndComplete("fourth uncompacted", "gt-4", "ack 4");
+  expect(w4).not.toContain("<codexhost_role ");
+});

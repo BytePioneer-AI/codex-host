@@ -7,6 +7,11 @@
  */
 import { ApiError, gitApi, isAbortError, type GitApi } from "./git-api.ts";
 import {
+  abortStatusFlight,
+  attachStatusFlightCaller,
+  readRepoStatusesBounded,
+} from "./git-status-flight.ts";
+import {
   EMPTY_REPO_COMMITS_STATE,
   EMPTY_REPO_STASHES_STATE,
   INITIAL_GIT_SESSION_STATE,
@@ -22,8 +27,10 @@ import {
 import {
   commitsProjectionFields,
   emptyNonRepoStatus,
+  projectMultiRepoStatusPatch,
   projectRepoListUpdate,
   stashesProjectionFields,
+  totalGitChangesCount,
 } from "./git-store-repo-list.ts";
 import {
   WEB_GIT_ERROR_CODES,
@@ -47,6 +54,7 @@ export {
   EMPTY_REPO_COMMITS_STATE,
   EMPTY_REPO_STASHES_STATE,
   INITIAL_GIT_SESSION_STATE,
+  totalGitChangesCount,
   type AddRepoOutcome,
   type GitBusyAction,
   type GitNotice,
@@ -71,8 +79,6 @@ const DIFF_MODE_STORAGE_KEY = "codexhost.git.diffMode";
 const FILE_VIEW_MODE_STORAGE_KEY = "codexhost.git.fileViewMode";
 const DEFAULT_THROTTLE_MS = 1500;
 const DEFAULT_COMMIT_PAGE_SIZE = 60;
-const AUTO_EXPAND_ALL_LIMIT = 4;
-const AUTO_EXPAND_CHANGED_LIMIT = 3;
 export const DEFAULT_MAX_CACHED_GIT_SESSIONS = 8;
 export const DEFAULT_MAX_CACHED_GIT_DIFF_BYTES = 8 * 1024 * 1024;
 const SUSTAINED_WINDOW_HIDDEN_EVENT = "codexhost:window-hidden-sustained";
@@ -82,6 +88,8 @@ interface SessionInternalRecord {
   diffBytes: number;
   lastStatusFetchAt: number;
   inFlightStatus: Promise<WebGitStatusResult | undefined> | undefined;
+  statusAbort: AbortController | undefined;
+  statusFlightCallers: number;
   pendingRefreshDiff: boolean;
   diffAbort: AbortController | undefined;
   diffSeq: number;
@@ -146,15 +154,6 @@ export function isSameDiffTarget(
   return true;
 }
 
-export function totalGitChangesCount(status: WebGitStatusResult | undefined): number {
-  if (!status || !status.isGitRepo) return 0;
-  const uniquePaths = new Set<string>();
-  for (const item of status.staged) uniquePaths.add(item.path);
-  for (const item of status.unstaged) uniquePaths.add(item.path);
-  for (const item of status.conflicted) uniquePaths.add(item.path);
-  return uniquePaths.size;
-}
-
 export function findFirstWorkingTarget(
   status: WebGitStatusResult | undefined,
   repoRoot?: string,
@@ -188,36 +187,6 @@ function workingTargetExistsInStatus(target: GitDiffTarget, status: WebGitStatus
     status.unstaged.some((entry) => entry.path === target.path) ||
     status.conflicted.some((entry) => entry.path === target.path)
   );
-}
-
-function computeDefaultExpandedRepos(
-  repos: readonly GitRepoDescriptor[],
-  statusByRepo: Readonly<Record<string, WebGitStatusResult | undefined>>,
-): string[] {
-  if (repos.length === 0) return [];
-  if (repos.length <= AUTO_EXPAND_ALL_LIMIT) {
-    return repos.map((repo) => repo.repoRoot);
-  }
-  const expanded: string[] = [];
-  const add = (root: string): void => {
-    if (!expanded.includes(root)) expanded.push(root);
-  };
-  for (const repo of repos) {
-    if (repo.kind === "current") add(repo.repoRoot);
-  }
-  let changedAdded = 0;
-  for (const repo of repos) {
-    if (expanded.includes(repo.repoRoot)) continue;
-    if (totalGitChangesCount(statusByRepo[repo.repoRoot]) > 0) {
-      add(repo.repoRoot);
-      changedAdded += 1;
-      if (changedAdded >= AUTO_EXPAND_CHANGED_LIMIT) break;
-    }
-  }
-  if (expanded.length === 0 && repos[0]) {
-    expanded.push(repos[0].repoRoot);
-  }
-  return expanded;
 }
 
 function estimateGitDiffBytes(diff: WebGitDiffResult | undefined): number {
@@ -444,8 +413,13 @@ export class GitWorkbenchStore {
   async refreshRepoStatus(
     sessionId: string,
     repoRoot: string,
-    options: { readonly silent?: boolean; readonly refreshDiff?: boolean } = {},
+    options: {
+      readonly silent?: boolean;
+      readonly refreshDiff?: boolean;
+      readonly signal?: AbortSignal;
+    } = {},
   ): Promise<WebGitStatusResult | undefined> {
+    if (options.signal?.aborted) return undefined;
     const record = this.ensureRecord(sessionId);
     if (!options.silent) {
       this.patch(sessionId, {
@@ -453,8 +427,11 @@ export class GitWorkbenchStore {
       });
     }
     try {
-      const status = await this.api.status({ sessionId, repoPath: repoRoot });
-      if (this.records.get(sessionId) !== record) return undefined;
+      const status = await this.api.status(
+        { sessionId, repoPath: repoRoot },
+        options.signal === undefined ? undefined : { signal: options.signal },
+      );
+      if (options.signal?.aborted || this.records.get(sessionId) !== record) return undefined;
       const latest = record.state;
       const nextStatusByRepo: Record<string, WebGitStatusResult | undefined> = {
         ...latest.statusByRepo,
@@ -503,18 +480,25 @@ export class GitWorkbenchStore {
       readonly silent?: boolean;
       readonly refreshDiff?: boolean;
       readonly repoRoot?: string;
+      readonly signal?: AbortSignal;
     } = {},
   ): Promise<WebGitStatusResult | undefined> {
-    if (options.repoRoot) {
-      return this.refreshRepoStatus(sessionId, options.repoRoot, options);
-    }
+    if (options.signal?.aborted) return undefined;
+    if (options.repoRoot) return this.refreshRepoStatus(sessionId, options.repoRoot, options);
     const record = this.ensureRecord(sessionId);
-    if (record.inFlightStatus) {
-      if (options.refreshDiff === true) {
-        record.pendingRefreshDiff = true;
-      }
-      return record.inFlightStatus;
+    if (record.inFlightStatus && record.statusAbort) {
+      if (options.refreshDiff === true) record.pendingRefreshDiff = true;
+      return attachStatusFlightCaller(
+        record,
+        record.inFlightStatus,
+        record.statusAbort,
+        options.signal,
+      );
     }
+    const statusAbort = new AbortController();
+    const requestSignal = statusAbort.signal;
+    record.statusAbort = statusAbort;
+    record.statusFlightCallers = 0;
     record.pendingRefreshDiff = options.refreshDiff === true;
     const silent = options.silent === true && record.state.status !== undefined;
     if (!silent) {
@@ -532,7 +516,10 @@ export class GitWorkbenchStore {
       fallbackStatus: WebGitStatusResult,
     ): Promise<void> => {
       let ran = false;
-      while (!ran || (record.pendingRefreshDiff && this.records.get(sessionId) === record)) {
+      while (
+        !requestSignal.aborted &&
+        (!ran || (record.pendingRefreshDiff && this.records.get(sessionId) === record))
+      ) {
         ran = true;
         const shouldRefreshDiff = record.pendingRefreshDiff;
         record.pendingRefreshDiff = false;
@@ -544,17 +531,28 @@ export class GitWorkbenchStore {
         );
       }
     };
+    const clearLoadingIfAborted = () => {
+      if (
+        this.records.get(sessionId) === record &&
+        record.inFlightStatus === undefined &&
+        (record.state.reposLoading || record.state.statusLoading)
+      ) {
+        this.patch(sessionId, { reposLoading: false, statusLoading: false });
+      }
+    };
     const request = (async (): Promise<WebGitStatusResult | undefined> => {
       try {
         // Discover local repositories (current, worktrees, shallow subrepos, manual repos).
         let discovered: WebGitReposResult | undefined;
         if (typeof this.api.repos === "function") {
-          discovered = await this.api.repos({ sessionId });
+          discovered = await this.api.repos({ sessionId }, { signal: requestSignal });
         }
+        if (requestSignal.aborted) return undefined;
 
         if (discovered === undefined) {
           // Legacy single-repo fallback when api.repos is unavailable.
-          const status = await this.api.status({ sessionId });
+          const status = await this.api.status({ sessionId }, { signal: requestSignal });
+          if (requestSignal.aborted || this.records.get(sessionId) !== record) return undefined;
           record.lastStatusFetchAt = this.now();
           const rootKey = status.repoRoot;
           const statusByRepo = rootKey ? { [rootKey]: status } : {};
@@ -573,6 +571,7 @@ export class GitWorkbenchStore {
         }
 
         if (discovered.repos.length === 0) {
+          if (requestSignal.aborted || this.records.get(sessionId) !== record) return undefined;
           const latestBeforeEmpty = this.ensureRecord(sessionId);
           if (latestBeforeEmpty.repoListSeq !== startRepoListSeq) {
             this.patch(sessionId, { reposLoading: false, statusLoading: false });
@@ -605,29 +604,10 @@ export class GitWorkbenchStore {
         }
 
         const repos = discovered.repos;
-        const statusResults = new Array<WebGitStatusResult | undefined>(repos.length);
-        let nextIndex = 0;
-        const readStatuses = async (): Promise<void> => {
-          while (nextIndex < repos.length) {
-            const index = nextIndex++;
-            const repoPath = repos[index]!.repoRoot;
-            try {
-              statusResults[index] = await this.api.status({ sessionId, repoPath });
-            } catch {
-              statusResults[index] = undefined;
-            }
-          }
-        };
-        await Promise.all([readStatuses(), readStatuses()]);
-
+        const { statusByRepo: nextStatusByRepo, loadingByRepo: nextLoadingByRepo } =
+          await readRepoStatusesBounded(this.api, sessionId, repos, requestSignal);
+        if (requestSignal.aborted || this.records.get(sessionId) !== record) return undefined;
         record.lastStatusFetchAt = this.now();
-        const nextStatusByRepo: Record<string, WebGitStatusResult | undefined> = {};
-        const nextLoadingByRepo: Record<string, boolean> = {};
-        for (const [index, repo] of repos.entries()) {
-          const status = statusResults[index];
-          if (status) nextStatusByRepo[repo.repoRoot] = status;
-          nextLoadingByRepo[repo.repoRoot] = false;
-        }
 
         const latest = this.ensureRecord(sessionId);
         if (latest.repoListSeq !== startRepoListSeq) {
@@ -637,73 +617,22 @@ export class GitWorkbenchStore {
           }
           return latest.state.status;
         }
-        const repoRoots = new Set(repos.map((r) => r.repoRoot));
-        const prevActive = latest.state.activeRepoRoot;
-        const activeRepoRoot =
-          prevActive && repoRoots.has(prevActive)
-            ? prevActive
-            : (discovered.defaultRepoRoot ?? repos[0]?.repoRoot);
-
-        const nextExpanded = latest.userTouchedExpanded
-          ? latest.state.expandedRepos.filter((root) => repoRoots.has(root))
-          : computeDefaultExpandedRepos(repos, nextStatusByRepo);
-
-        const activeStatus =
-          (activeRepoRoot ? nextStatusByRepo[activeRepoRoot] : undefined) ?? emptyNonRepoStatus();
-
-        const enrichedRepos = repos.map((repo) => {
-          const st = nextStatusByRepo[repo.repoRoot];
-          if (!st || !st.isGitRepo) return repo;
-          return {
-            ...repo,
-            ...(st.branch !== undefined ? { branch: st.branch } : {}),
-            ...(st.detached !== undefined ? { detached: st.detached } : {}),
-            ...(st.headSha !== undefined ? { headSha: st.headSha } : {}),
-          };
-        });
-
-        const nextBranchesByRepo: Record<string, WebGitBranchesResult | undefined> = {};
-        const nextCommitsByRepo: Record<string, GitRepoCommitsState | undefined> = {};
-        const nextStashesByRepo: Record<string, GitRepoStashesState | undefined> = {};
-        for (const repo of repos) {
-          if (latest.state.branchesByRepo[repo.repoRoot]) {
-            nextBranchesByRepo[repo.repoRoot] = latest.state.branchesByRepo[repo.repoRoot];
-          }
-          if (latest.state.commitsByRepo[repo.repoRoot]) {
-            nextCommitsByRepo[repo.repoRoot] = latest.state.commitsByRepo[repo.repoRoot];
-          }
-          if (latest.state.stashesByRepo[repo.repoRoot]) {
-            nextStashesByRepo[repo.repoRoot] = latest.state.stashesByRepo[repo.repoRoot];
-          }
-        }
-
-        const activeCommits = activeRepoRoot ? nextCommitsByRepo[activeRepoRoot] : undefined;
-        const activeStashes = activeRepoRoot ? nextStashesByRepo[activeRepoRoot] : undefined;
-        this.patch(sessionId, {
-          repos: enrichedRepos,
-          reposLoading: false,
-          reposLoaded: true,
-          workspaceRoot: discovered.workspaceRoot,
-          activeRepoRoot,
-          statusByRepo: nextStatusByRepo,
-          statusLoadingByRepo: nextLoadingByRepo,
-          expandedRepos: nextExpanded,
-          branchesByRepo: nextBranchesByRepo,
-          commitsByRepo: nextCommitsByRepo,
-          stashesByRepo: nextStashesByRepo,
-          status: activeStatus,
-          statusLoading: false,
-          statusError: undefined,
-          statusErrorCode: undefined,
-          branches: activeRepoRoot ? nextBranchesByRepo[activeRepoRoot] : undefined,
-          ...commitsProjectionFields(activeCommits),
-          ...stashesProjectionFields(activeStashes),
-        });
+        const { patch, activeStatus } = projectMultiRepoStatusPatch(
+          latest.state,
+          latest.userTouchedExpanded,
+          discovered,
+          nextStatusByRepo,
+          nextLoadingByRepo,
+        );
+        this.patch(sessionId, patch);
 
         await reconcileStatusDiff(nextStatusByRepo, activeStatus);
         return activeStatus;
       } catch (error) {
-        if (isAbortError(error)) return undefined;
+        if (isAbortError(error) || requestSignal.aborted) {
+          clearLoadingIfAborted();
+          return undefined;
+        }
         const { message, code } = formatErrorMessage(error);
         this.patch(sessionId, {
           reposLoading: false,
@@ -715,25 +644,42 @@ export class GitWorkbenchStore {
       } finally {
         if (record.inFlightStatus === request) {
           record.inFlightStatus = undefined;
+          record.statusAbort = undefined;
+          record.statusFlightCallers = 0;
           record.pendingRefreshDiff = false;
+        } else if (requestSignal.aborted) {
+          clearLoadingIfAborted();
         }
         this.evictOverflowSessions();
       }
     })();
     record.inFlightStatus = request;
-    return request;
+    return attachStatusFlightCaller(record, request, statusAbort, options.signal);
   }
 
-  async refreshStatusThrottled(sessionId: string): Promise<WebGitStatusResult | undefined> {
+  async refreshStatusThrottled(
+    sessionId: string,
+    options?: { readonly signal?: AbortSignal },
+  ): Promise<WebGitStatusResult | undefined> {
+    if (options?.signal?.aborted) return undefined;
     const record = this.ensureRecord(sessionId);
-    if (record.inFlightStatus) {
+    if (record.inFlightStatus && record.statusAbort) {
       record.pendingRefreshDiff = true;
-      return record.inFlightStatus;
+      return attachStatusFlightCaller(
+        record,
+        record.inFlightStatus,
+        record.statusAbort,
+        options?.signal,
+      );
     }
     if (record.lastStatusFetchAt > 0 && this.now() - record.lastStatusFetchAt < this.throttleMs) {
       return record.state.status;
     }
-    return this.refreshStatus(sessionId, { silent: true, refreshDiff: true });
+    return this.refreshStatus(sessionId, {
+      silent: true,
+      refreshDiff: true,
+      ...(options?.signal === undefined ? {} : { signal: options.signal }),
+    });
   }
 
   async refreshAfterSessionTurn(sessionId: string): Promise<void> {
@@ -1740,6 +1686,7 @@ export class GitWorkbenchStore {
   }
 
   private resetRecordSequences(record: SessionInternalRecord): void {
+    abortStatusFlight(record);
     record.diffAbort?.abort();
     record.diffAbort = undefined;
     record.diffSeq += 1;
@@ -1872,6 +1819,8 @@ export class GitWorkbenchStore {
       diffBytes: 0,
       lastStatusFetchAt: 0,
       inFlightStatus: undefined,
+      statusAbort: undefined,
+      statusFlightCallers: 0,
       pendingRefreshDiff: false,
       diffAbort: undefined,
       diffSeq: 0,

@@ -31,6 +31,7 @@ import {
 import type { AccessAuth } from "./auth.ts";
 import type { RequestTrust } from "./request-trust.ts";
 import type { SidebarBrowserDirect } from "./sidebar-browser-direct.ts";
+import { SidebarBrowserDownloads } from "./sidebar-browser-downloads.ts";
 import { SidebarBrowserFrameTotals } from "./sidebar-browser-frame-totals.ts";
 import { sidebarBrowserCandidates } from "./sidebar-browser-candidates.ts";
 import { resolveTabArtifactsDirectory } from "./sidebar-browser-diagnostics.ts";
@@ -52,6 +53,8 @@ export interface SidebarBrowserOptions {
   readonly profileDirectory: string;
   /** Directory storing per-tab snapshots, console/network NDJSON logs, and screenshots. */
   readonly artifactsDirectory?: string;
+  /** Controlled temporary directory storing files downloaded by streamed pages. */
+  readonly downloadsDirectory?: string;
   readonly quality?: Partial<SidebarBrowserQuality>;
   readonly direct?: SidebarBrowserDirect;
   /** Inter-command thinking hold duration in milliseconds before returning to `idle`. */
@@ -67,6 +70,7 @@ export class SidebarBrowser {
   private readonly alive = new WeakSet<WebSocket>();
   private readonly quality: SidebarBrowserQuality;
   private readonly artifactsRoot: string;
+  readonly downloads: SidebarBrowserDownloads;
   private readonly nowFn: () => number;
   private readonly collabListeners = new Set<(tabs: SidebarBrowserCollabTabSummary[]) => void>();
   private readonly popupAdoptedListeners = new Set<(event: AdoptedPopupTabEvent) => void>();
@@ -83,6 +87,11 @@ export class SidebarBrowser {
     this.idleSince = this.nowFn();
     this.artifactsRoot =
       options.artifactsDirectory ?? join(dirname(options.profileDirectory), "browser-artifacts");
+    this.downloads = new SidebarBrowserDownloads({
+      rootDirectory:
+        options.downloadsDirectory ?? join(dirname(options.profileDirectory), "browser-downloads"),
+      now: this.nowFn,
+    });
     this.quality = { ...DEFAULT_SIDEBAR_BROWSER_QUALITY, ...options.quality };
     this.sweeper = setInterval(() => {
       void this.sweep();
@@ -171,6 +180,10 @@ export class SidebarBrowser {
     const tab = this.tabs.get(tabKey);
     if (tab === undefined) return undefined;
     return action === "takeover" ? tab.takeover("manual_button") : tab.handback();
+  }
+
+  notifyThreadActivity(threadId: string): void {
+    for (const tab of this.tabs.values()) tab.refreshThinkingHold(threadId);
   }
 
   /** Settle any inter-command thinking hold on tabs bound to a finished/stopped thread turn. */
@@ -271,6 +284,7 @@ export class SidebarBrowser {
     this.tabs.clear();
     this.frameTotals.close();
     await this.stopBrowser();
+    await this.downloads.close();
   }
 
   private tab(key: string): SidebarBrowserTab | undefined {
@@ -313,6 +327,7 @@ export class SidebarBrowser {
       {
         ...tabInit,
         artifactsDirectory: resolveTabArtifactsDirectory(this.artifactsRoot, key),
+        downloads: this.downloads,
         onCollabChange: () => this.emitCollabChanged(),
         getDefaultUserAgent: () => this.userAgent,
         ...(this.options.thinkingHoldMs === undefined
@@ -340,25 +355,31 @@ export class SidebarBrowser {
 
   private browser(): Promise<BrowserContext> {
     if (this.closed) return Promise.reject(new Error("The Web server is stopping."));
-    const pending = (this.context ??= launch(
-      this.options.profileDirectory,
-      this.quality.deviceScale,
-      this.userAgent,
-    ).then(({ context, userAgent }) => {
-      this.userAgent = userAgent;
-      context.on("page", (page) => {
-        const pendingCheck = this.popup(page)
-          .catch(() => undefined)
-          .finally(() => {
-            this.pendingPopupChecks.delete(pendingCheck);
-          });
-        this.pendingPopupChecks.add(pendingCheck);
-      });
-      context.on("close", () => {
-        if (this.context === pending) this.context = undefined;
-      });
-      return context;
-    }));
+    const pending = (this.context ??= this.downloads
+      .prepareForLaunch()
+      .then(() =>
+        launch(
+          this.options.profileDirectory,
+          this.downloads.stagingDirectory,
+          this.quality.deviceScale,
+          this.userAgent,
+        ),
+      )
+      .then(({ context, userAgent }) => {
+        this.userAgent = userAgent;
+        context.on("page", (page) => {
+          const pendingCheck = this.popup(page)
+            .catch(() => undefined)
+            .finally(() => {
+              this.pendingPopupChecks.delete(pendingCheck);
+            });
+          this.pendingPopupChecks.add(pendingCheck);
+        });
+        context.on("close", () => {
+          if (this.context === pending) this.context = undefined;
+        });
+        return context;
+      }));
     pending.catch(() => {
       if (this.context === pending) this.context = undefined;
     });
@@ -453,6 +474,7 @@ export class SidebarBrowser {
       }
     }
     if (collabChanged) this.emitCollabChanged();
+    await this.downloads.prune();
     if (this.tabs.size > 0 || this.context === undefined) this.idleSince = now;
     else if (now - this.idleSince > IDLE_BROWSER_MS) await this.stopBrowser();
   }
@@ -461,6 +483,7 @@ export class SidebarBrowser {
     const context = this.context;
     this.context = undefined;
     await (await context?.catch(() => undefined))?.close().catch(() => undefined);
+    await this.downloads.clearOnBrowserStop();
   }
 }
 
@@ -475,6 +498,7 @@ export class SidebarBrowser {
  */
 async function launch(
   profileDirectory: string,
+  downloadsPath: string,
   deviceScale: number,
   knownUserAgent: string | undefined,
 ): Promise<{ context: BrowserContext; userAgent: string | undefined }> {
@@ -487,7 +511,8 @@ async function launch(
         ...candidate,
         headless: true,
         viewport: null,
-        acceptDownloads: false,
+        acceptDownloads: true,
+        downloadsPath,
         ...(userAgent === undefined ? {} : { userAgent }),
         args: [
           `--force-device-scale-factor=${String(deviceScale)}`,

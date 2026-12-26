@@ -12,7 +12,6 @@ import {
   SIDEBAR_BROWSER_BRIDGE_DESCRIPTOR_FILE,
   SIDEBAR_BROWSER_BRIDGE_ROUTE,
   SIDEBAR_BROWSER_BRIDGE_VERSION,
-  TURN_NOTIFICATION_METHOD,
   sidebarBrowserBridgeRequestSchema,
   type SidebarBrowserBridgeDescriptor,
   type SidebarBrowserBridgeResponse,
@@ -30,8 +29,10 @@ import {
   type PeerPortForwardClient,
   type PeerPortForwardEndpoint,
 } from "./peer-port-forward-client.ts";
+import type { RequestTrust } from "./request-trust.ts";
 import { SidebarBrowserCollabController } from "./sidebar-browser-collab.ts";
 import { SidebarBrowserDirect, sidebarDirectStunUrls } from "./sidebar-browser-direct.ts";
+import { serveSidebarBrowserDownload } from "./sidebar-browser-downloads.ts";
 import { SidebarBrowser } from "./sidebar-browser.ts";
 import { RpcError, type EventHub, type RpcRegistry } from "./transport.ts";
 
@@ -323,17 +324,19 @@ export function subscribeSidebarBrowserTurnSettlement(
       browser.notifyThreadTurnSettled(event.threadId);
       return;
     }
+    if (event.type === "item-delta") {
+      browser.notifyThreadActivity(event.threadId);
+      return;
+    }
     if (event.type !== "changed") return;
     if (event.method === "turn/started") {
       browser.notifyThreadTurnStarted(event.threadId);
       return;
     }
-    if (
-      THREAD_SETTLED_METHODS.has(event.method) ||
-      (event.method === TURN_NOTIFICATION_METHOD && event.completedTurn !== undefined) ||
-      event.completedTurn !== undefined
-    ) {
+    if (THREAD_SETTLED_METHODS.has(event.method) || event.completedTurn !== undefined) {
       browser.notifyThreadTurnSettled(event.threadId);
+    } else {
+      browser.notifyThreadActivity(event.threadId);
     }
   });
 }
@@ -367,6 +370,12 @@ export interface SidebarBrowserStack {
     response: ServerResponse,
     isRelaySocket: boolean,
   ): Promise<void>;
+  serveDownload?(
+    request: IncomingMessage,
+    response: ServerResponse,
+    pathname: string,
+    trust?: Pick<RequestTrust, "sameOrigin">,
+  ): Promise<boolean>;
   close(): Promise<void>;
 }
 
@@ -416,6 +425,7 @@ export async function createSidebarBrowserStack(
   const browser = new SidebarBrowser({
     profileDirectory: options.profileDirectory,
     artifactsDirectory: join(options.dataDirectory, "browser-artifacts"),
+    downloadsDirectory: join(options.dataDirectory, "browser-downloads"),
     ...(options.direct === undefined ? {} : { direct: options.direct }),
     ...(options.thinkingHoldMs === undefined ? {} : { thinkingHoldMs: options.thinkingHoldMs }),
   });
@@ -482,6 +492,8 @@ export async function createSidebarBrowserStack(
         forwardClient: options.forwardClient,
         isRelaySocket,
       }),
+    serveDownload: (request, response, pathname, trust) =>
+      serveSidebarBrowserDownload(browser.downloads, request, response, pathname, trust),
     async close(): Promise<void> {
       closed = true;
       stopTurnSettlement();

@@ -20,7 +20,6 @@ import { GROUPS_CHANGED_EVENT } from "@codexhost/shared-contracts/group-chat";
 import {
   RELAY_MIGRATION_PROGRESS_EVENT,
   RELAY_V2_READY_EVENT,
-  REMOTE_PEERS_CHANGED_EVENT,
 } from "@codexhost/shared-contracts/remote-peers";
 import {
   HARNESS_ACCOUNTS_CHANGED_METHOD,
@@ -78,6 +77,12 @@ import {
 import type { GroupOverlaysFace } from "./groups/GroupOverlays.tsx";
 import { LazyGroupOverlays } from "./groups/LazyGroupOverlays.tsx";
 import { loaders as groupsLoaders, type GroupsLocaleKey } from "./groups/locales.ts";
+import {
+  buildAccountSyncSectionKeywords,
+  buildConnectDevicesSectionKeywords,
+  buildHostSettingsPageKeywords,
+  HOST_SETTINGS_PAGE_SPECS,
+} from "./host-settings-pages.ts";
 import {
   registerSchedules,
   SCHEDULES_NS,
@@ -146,14 +151,7 @@ import {
   type WatchSetProgressDockInjected,
 } from "./watch-sets/WatchSetProgressDock.tsx";
 import { chatFileMentions } from "./file-mentions.ts";
-import {
-  LazyDocumentDownloadAction,
-  LazyDocumentOpenWith,
-  type LazyDocumentDownloadActionFace,
-  type LazyDocumentOpenWithFace,
-} from "./LazyDocumentActions.tsx";
-import { LazyDownloadTray, type LazyDownloadTrayFace } from "./LazyDownloadTray.tsx";
-import { LazyWorkspaceDownloadManager } from "./workspace-downloads-loader.ts";
+import { registerWorkspaceDownloads } from "./register-workspace-downloads.ts";
 import { RemoteAccessAction, type RemoteAccessActionFace } from "./RemoteAccessAction.tsx";
 import { watchLocalRemoteAccessShortcut } from "./local-web-access.ts";
 import type {} from "@deepseek-ai/dsh-api-session-controller/client";
@@ -212,8 +210,8 @@ import {
   RemoteSessionChip,
   type RemoteSessionBannerFace,
 } from "./RemoteSessionBanner.tsx";
+import { bindRemotePeerIconAvailability } from "./remote-peer-icon-availability.ts";
 import {
-  dispatchRemotePeersServerChanged,
   dispatchRemotePeersUpdated,
   OPEN_ADD_REMOTE_WORKSPACE_EVENT,
   OPEN_REMOTE_PEERS_SETTINGS_EVENT,
@@ -358,66 +356,10 @@ export const inject = [
   "connection",
 ];
 
-/** Console settings pages shown in Web settings, grouped and ordered with dedicated icons. */
-const HOST_SETTINGS_PAGES = [
-  {
-    pageId: "connections",
-    label: "settings.connections",
-    order: 10,
-    group: "agents",
-    icon: "agents",
-  },
-  {
-    pageId: "delegation",
-    label: "settings.delegation",
-    order: 11,
-    group: "agents",
-    icon: "delegation",
-  },
-  {
-    pageId: "accounts",
-    label: "settings.accounts",
-    order: 12,
-    group: "agents",
-    icon: "accounts",
-  },
-  {
-    pageId: "usage-statistics",
-    label: "settings.usage",
-    order: 13,
-    group: "agents",
-    icon: "usage",
-  },
-  {
-    pageId: "resources",
-    label: "settings.resources",
-    order: 14,
-    group: "agents",
-    icon: "resources",
-  },
-  {
-    pageId: "updates",
-    label: "settings.updates",
-    order: 30,
-    group: "system",
-    icon: "updates",
-    badge: hostUpdateBadge,
-  },
-  {
-    pageId: "about",
-    label: "settings.about",
-    order: 31,
-    group: "system",
-    icon: "about",
-  },
-  {
-    pageId: "sponsor",
-    label: "settings.sponsor",
-    order: 32,
-    group: "system",
-    icon: "sponsor",
-  },
-] as const;
+/** Console settings pages shown in Web settings, with update badge wired onto the updates page. */
+const HOST_SETTINGS_PAGES = HOST_SETTINGS_PAGE_SPECS.map((entry) =>
+  entry.hasUpdateBadge ? { ...entry, badge: hostUpdateBadge } : entry,
+);
 
 /**
  * Contribute the sidebar entry and its main-column page.
@@ -447,52 +389,7 @@ export function apply(ctx: ClientContext): void {
     schedulesPanelId: SCHEDULES_PANEL_ID,
     importPanelId: PANEL_ID,
   });
-  const downloads = new LazyWorkspaceDownloadManager();
-  ctx.effect(() => () => downloads.dispose(), "ui-codexhost: workspace downloads");
-  ctx.slots.inject("shell.overlay", () =>
-    ctx.slots.register(
-      {
-        name: "shell.overlay",
-        id: "codexhost.download-tray",
-        locale: NS,
-        inject: (): LazyDownloadTrayFace => ({ downloads }),
-      },
-      LazyDownloadTray,
-    ),
-  );
-  ctx.slots.inject("sidebar.right.tab.document.actions", () =>
-    ctx.slots.register(
-      {
-        name: "sidebar.right.tab.document.actions",
-        id: "codexhost-open-with",
-        locale: NS,
-        inject: (): LazyDocumentOpenWithFace => ({
-          downloads,
-          listApplications: (path, signal) =>
-            ctx.remote.session.workspacePathApplications({ path }, signal),
-          openPath: async ({ sessionId, ...request }) => {
-            await allowNativeForegroundHandoff();
-            return ctx.remote.session.openWorkspacePath({
-              sessionId: sessionId as SessionId,
-              ...request,
-            });
-          },
-        }),
-      },
-      LazyDocumentOpenWith,
-    ),
-  );
-  ctx.slots.inject("sidebar.right.tab.document.unpreviewable", () =>
-    ctx.slots.register(
-      {
-        name: "sidebar.right.tab.document.unpreviewable",
-        id: "codexhost-download-action",
-        locale: NS,
-        inject: (): LazyDocumentDownloadActionFace => ({ downloads }),
-      },
-      LazyDocumentDownloadAction,
-    ),
-  );
+  registerWorkspaceDownloads(ctx, NS);
   const wallpaper = new LazyWallpaperController();
   ctx.effect(() => () => wallpaper.dispose(), "ui-codexhost: wallpaper");
   ctx.slots.inject("settings.general.item", () =>
@@ -1629,11 +1526,7 @@ export function apply(ctx: ClientContext): void {
       });
     };
 
-    const loadGroupModelCatalog = async () => {
-      const response = await scope.remote.session.modelCatalog(undefined);
-      if (!response.ok) throw new Error(response.error.message);
-      return response.value;
-    };
+    const loadGroupModelCatalog = async () => scope.modelDirectories.loadCatalog();
     const handoffGroupMember: NonNullable<GroupChatPageFace["handoffMember"]> = async ({
       roomId,
       member,
@@ -2051,10 +1944,7 @@ export function apply(ctx: ClientContext): void {
   );
   const sshAuthController = new RemotePeerSshAuthController();
   ctx.effect(
-    () =>
-      ctx.remote.$on(REMOTE_PEERS_CHANGED_EVENT, () => {
-        dispatchRemotePeersServerChanged();
-      }),
+    () => bindRemotePeerIconAvailability(ctx),
     "ui-codexhost: remote peers server changed",
   );
   ctx.effect(
@@ -2269,6 +2159,7 @@ export function apply(ctx: ClientContext): void {
         icon: "remote",
         badge: selfHostedRelayUpdateBadge,
         label: () => t("remoteAccess"),
+        keywords: () => buildConnectDevicesSectionKeywords(t),
         locale: NS,
       },
       LazyConnectDevicesSection,
@@ -2283,6 +2174,7 @@ export function apply(ctx: ClientContext): void {
         group: "connectivity",
         icon: "accounts",
         label: () => t("settings.accountSync"),
+        keywords: () => buildAccountSyncSectionKeywords(t),
         locale: NS,
       },
       LazyAccountSettingsSection,
@@ -2299,6 +2191,7 @@ export function apply(ctx: ClientContext): void {
           icon: entry.icon,
           ...("badge" in entry ? { badge: entry.badge } : {}),
           label: () => t(entry.label),
+          keywords: () => buildHostSettingsPageKeywords(entry, t),
           locale: NS,
           inject: (): HostSettingsSectionFace => ({
             pageId: entry.pageId,

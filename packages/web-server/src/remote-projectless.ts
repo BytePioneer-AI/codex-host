@@ -1,6 +1,7 @@
 import * as c from "@codexhost/shared-contracts";
 import { remoteWorkspaceId, type RemoteWorkspaceHost } from "./remote-workspaces.ts";
 import { RpcError } from "./transport.ts";
+import { nativeProjectWorkspaceId } from "./workspaces.ts";
 
 export const PROJECTLESS_UNSUPPORTED_MESSAGE =
   "Update CodexHost on the remote peer to start without a project.";
@@ -127,11 +128,19 @@ export function isThreadNotCreatedError(error: unknown): boolean {
   );
 }
 
-/** Resolve persisted or inferred project assignment for a remote session row. */
-export function resolveRemoteProjectId(
+/** Persisted choices already use the registered workspace ID, including null for no project. */
+export function remoteProjectAssignment(
+  hostId: string,
   storedProjectId: string | null | undefined,
   row: { workspaceKind?: string | null | undefined; projectId?: string | null | undefined },
-): string | null | undefined {
-  if (storedProjectId !== undefined) return storedProjectId;
-  return row.workspaceKind === "projectless" && !row.projectId ? null : undefined;
+): { projectId?: string | null; peerWorkspaceId?: string } {
+  if (storedProjectId !== undefined) return { projectId: storedProjectId };
+  const { projectId } = row;
+  if (typeof projectId !== "string" || !projectId) {
+    return row.workspaceKind === "projectless" ? { projectId: null } : {};
+  }
+  // Desktop registers raw IDs. Peer manifests can instead advertise native workspace IDs.
+  return hostId.startsWith(c.REMOTE_PEER_HOST_ID_PREFIX)
+    ? { projectId, peerWorkspaceId: nativeProjectWorkspaceId(projectId) }
+    : { projectId };
 }

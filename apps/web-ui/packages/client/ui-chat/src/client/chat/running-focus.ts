@@ -357,6 +357,36 @@ export function findOpenTurnNumber(
   return undefined;
 }
 
+/**
+ * Filter `entries` down to the open Turn and any unscoped entries (e.g. transient
+ * retries or UI cards) so per-delta focus checks never rescan closed historical Turns.
+ */
+export function selectActiveRunningEntries(
+  entries: readonly RenderEntry[],
+  nodeStore: ChatNodeStore,
+  groupedView: ConversationGroupedView<"chat"> | undefined,
+): { readonly openTurn: number | undefined; readonly activeEntries: readonly RenderEntry[] } {
+  const openTurn = findOpenTurnNumber(entries, nodeStore, groupedView);
+  const activeEntries: RenderEntry[] = [];
+  for (const entry of entries) {
+    if (entry.kind === "node") {
+      const turn = turnLocationOfNode(nodeStore.get(entry.key) as ChatNode | undefined);
+      if (turn === undefined || (openTurn !== undefined && turn.turn === openTurn)) {
+        activeEntries.push(entry);
+      }
+      continue;
+    }
+    if (openTurn === undefined) continue;
+    const group = groupedView?.groupSource(entry.key)?.getSnapshot();
+    if (group === undefined) continue;
+    const turn = groupTurnLocation(group, nodeStore);
+    if (turn?.turn === openTurn) {
+      activeEntries.push(entry);
+    }
+  }
+  return { openTurn, activeEntries };
+}
+
 interface PrimaryCandidate {
   readonly target: Extract<RunningFocusTarget, { kind: "group" | "node" }>;
   readonly time: number;

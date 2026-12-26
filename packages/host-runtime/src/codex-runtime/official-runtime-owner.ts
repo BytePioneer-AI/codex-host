@@ -20,7 +20,10 @@ import {
 } from "../official-process-lifecycle.js";
 import { isManagedOfficialDeveloperInstructions } from "../ui-cards-prompt.js";
 import { CodexRuntime, type CodexRuntimeOutput } from "./codex-runtime.js";
-import { canInheritOfficialForkModel } from "./native-thread-controls.js";
+import {
+  canInheritOfficialForkModel,
+  isUnconfiguredExternalModelList,
+} from "./native-thread-controls.js";
 import { OfficialAdmissionError, type OfficialWorkGate } from "./official-work-gate.js";
 
 /** Created synchronously so a failed start never hides an owned, possibly live process. */
@@ -795,6 +798,19 @@ export class OfficialRuntimeOwner {
         client.pending.delete(requestKey(value.id));
         if (cleanup) await cleanup;
         pending.finish();
+        if (
+          client.role === "task" &&
+          !("result" in value) &&
+          isUnconfiguredExternalModelList(pending.method, pending.params, value.error)
+        ) {
+          const projected: JsonObject = { ...value, result: { data: [], nextCursor: null } };
+          delete projected.error;
+          return client.output({
+            ...event,
+            value: projected,
+            frame: Buffer.from(`${JSON.stringify(projected)}\n`),
+          });
+        }
       }
     }
     await client.output(event);

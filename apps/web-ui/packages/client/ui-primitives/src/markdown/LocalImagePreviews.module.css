@@ -1,0 +1,177 @@
+/* Kettu-style automatic local image link previews rendered directly beneath
+   paragraphs, list items, and tables in settled chat replies. */
+
+.sentinel {
+  width: 100%;
+  height: 1px;
+  margin-top: -1px;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.strip {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+  margin: 8px 0 12px;
+}
+
+.single {
+  display: block;
+  width: fit-content;
+  max-width: min(100%, 420px);
+}
+
+.gridTwo {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  max-width: min(100%, 420px);
+}
+
+.gridThree {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  max-width: min(100%, 540px);
+}
+
+.tile {
+  position: relative;
+  display: block;
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  overflow: hidden;
+  box-sizing: border-box;
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-bg-skeleton);
+  cursor: zoom-in;
+  touch-action: manipulation;
+  transition:
+    border-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
+}
+
+.tile:hover {
+  border-color: var(--dsw-alias-border-l3);
+}
+
+.tile:active {
+  transform: scale(var(--dsw-press-scale));
+}
+
+.tile:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid
+    var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 2px;
+}
+
+.tileSingle {
+  width: fit-content;
+  max-width: min(100%, 420px);
+  max-height: 268px;
+}
+
+.tileSingleLoading {
+  width: min(100%, 320px);
+  height: 180px;
+  cursor: default;
+}
+
+.tileGrid {
+  aspect-ratio: 4 / 3;
+}
+
+.tileLoading {
+  cursor: default;
+}
+
+.tileLoading::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    110deg,
+    transparent 20%,
+    color-mix(in srgb, var(--dsw-alias-label-primary) 6%, transparent) 50%,
+    transparent 80%
+  );
+  transform: translateX(-100%);
+  animation: local-preview-shimmer var(--dsw-duration-slow) var(--dsw-ease-out) infinite;
+  animation-play-state: var(--dsh-anim-play-state, running);
+  pointer-events: none;
+}
+
+.image {
+  display: block;
+  border: 0;
+  border-radius: inherit;
+  object-fit: cover;
+}
+
+.imageSingle {
+  width: auto;
+  min-width: 96px;
+  max-width: min(100%, 420px);
+  height: auto;
+  max-height: 268px;
+}
+
+.imageGrid {
+  width: 100%;
+  height: 100%;
+}
+
+.imageLoading {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-height: none;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.imageReveal {
+  animation: local-preview-reveal var(--dsw-duration-normal) var(--dsw-ease-out);
+}
+
+.overflowMask {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  background: var(--dsw-alias-bg-mask-3);
+  color: var(--dsw-static-neutral-00);
+  font: var(--dsw-font-s-14);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  user-select: none;
+}
+
+@keyframes local-preview-shimmer {
+  to {
+    transform: translateX(100%);
+  }
+}
+
+@keyframes local-preview-reveal {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tile {
+    transition: none;
+  }
+
+  .tileLoading::before,
+  .imageReveal {
+    animation: none;
+  }
+}

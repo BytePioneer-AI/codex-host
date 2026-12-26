@@ -152,18 +152,28 @@ export function withFirstTurnUiCardsInjectedText(
   options: UiCardsSkillLocationOptions & {
     readonly hideInput?: boolean | undefined;
     readonly injectUiCards?: boolean | undefined;
+    readonly extraPrefixes?: readonly string[] | undefined;
   } = {},
 ): InjectedTurnText {
   const hideInput = options.hideInput === true;
+  const persistedPending = held?.pendingInjectedText ?? [];
+  const callerPrefixes = (options.extraPrefixes ?? []).filter(
+    (entry) =>
+      !(
+        entry.trimStart().startsWith("<codexhost_role ") &&
+        persistedPending.some((pending) => pending.trimStart().startsWith("<codexhost_role "))
+      ),
+  );
   const injectUiCards =
     options.injectUiCards ?? shouldInjectFirstTurnUiCardsPrompt(held, { hideInput });
   if (!injectUiCards || hideInput) {
-    return withInjectedText(held, text, hideInput);
+    return withInjectedText(held, text, hideInput, hideInput ? [] : callerPrefixes);
   }
-  const persistedPending = held?.pendingInjectedText ?? [];
   const alreadyPresent = persistedPending.some((entry) =>
     hasHostSkillPromptEntry(entry, "uiCards"),
   );
-  const extraPrefixes = alreadyPresent ? [] : [formatUiCardsFirstTurnPrompt(options)];
+  const extraPrefixes = alreadyPresent
+    ? callerPrefixes
+    : [...callerPrefixes, formatUiCardsFirstTurnPrompt(options)];
   return withInjectedText(held, text, false, extraPrefixes);
 }

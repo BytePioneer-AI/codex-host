@@ -13,6 +13,24 @@ import {
 const isRecord = (value: unknown): value is JsonObject =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
+// Desktop lists native models for the Provider on each Thread. External Threads use
+// a marker, but a user may also have a real Provider with that name. Let Codex decide.
+export function isUnconfiguredExternalModelList(
+  method: string,
+  params: JsonObject,
+  error: unknown,
+): boolean {
+  return (
+    method === "model/list" &&
+    params.modelProvider === "codexhost" &&
+    isRecord(error) &&
+    error.code === -32600 &&
+    isRecord(error.data) &&
+    error.data.type === "modelProviderNotConfigured" &&
+    error.data.modelProvider === params.modelProvider
+  );
+}
+
 export function canInheritOfficialForkModel(
   params: JsonObject,
 ): params is JsonObject & { threadId: string } {

@@ -726,7 +726,9 @@ it("evicts oldest RecentSessionViews under byte budget before 8 entries and reje
   expect(cache.remember(s5, makeView(1_000))).toEqual([]);
   expect(cache.remember(s6, makeView(100, 4_500))).toEqual([s4, s5]);
   expect(cache.size).toBe(1);
-  expect(cache.take(s6)).toBeDefined();
+  expect(cache.clear()).toEqual([s6]);
+  expect(cache.size).toBe(0);
+  expect(cache.totalBytes).toBe(0);
 });
 
 it("refreshes LRU order on ToolOutputCache hits and evicts oldest entries above the byte budget", async () => {
@@ -1364,6 +1366,69 @@ it("advances updatedAt monotonically on handleSessionAdded even after sequenced 
     await flushMicrotasks();
     expect(notifications).not.toHaveBeenCalled();
     expect(manager.getListSnapshot().items[0]?.updatedAt).toBe(2500);
+  } finally {
+    unsubscribe();
+    await manager.dispose();
+  }
+});
+
+it("invalidates list snapshot cache and projectionLoads when trimDetachedViews discards follow keys", async () => {
+  const sessionId = SessionId("detached-follow");
+  const list = vi.fn(async () => ok([row(sessionId)]));
+  const projections = vi.fn(async () => ({
+    ok: true as const,
+    value: {
+      asOfSeq: 1,
+      values: {
+        title: "Keep Title",
+        codexhostToolOutput: { lines: ["drop me"] },
+      },
+    },
+  }));
+  const manager = new SessionManager({
+    session: { list, projections },
+  } as unknown as SessionRemotes);
+
+  const notifications = vi.fn();
+  const unsubscribe = manager.subscribe(notifications);
+  const flushMicrotasks = async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+  };
+
+  try {
+    await manager.refreshList();
+    await manager.refreshProjections(sessionId);
+    await flushMicrotasks();
+    expect(projections).toHaveBeenCalledTimes(1);
+
+    // Seed a cached view by dropping a resident session that has a synced view.
+    const resident = manager.get(sessionId);
+    vi.spyOn(resident, "captureView").mockReturnValueOnce(makeView(16));
+    await manager.drop(sessionId, resident);
+
+    const beforeValues = manager.getListSnapshot().projectionsBySession[sessionId]?.values;
+    expect(beforeValues?.title).toBe("Keep Title");
+    expect(beforeValues?.codexhostToolOutput).toEqual({ lines: ["drop me"] });
+
+    // Non-force refresh skips RPC while projectionLoads is ready.
+    await manager.refreshProjections(sessionId);
+    expect(projections).toHaveBeenCalledTimes(1);
+
+    notifications.mockClear();
+    expect(manager.trimDetachedViews()).toBe(1);
+    await flushMicrotasks();
+
+    expect(notifications).toHaveBeenCalledTimes(1);
+    const afterSnapshot = manager.getListSnapshot().projectionsBySession[sessionId];
+    expect(afterSnapshot?.values).not.toBe(beforeValues);
+    expect(afterSnapshot?.values.title).toBe("Keep Title");
+    expect(afterSnapshot?.values.codexhostToolOutput).toBeUndefined();
+    expect(afterSnapshot?.state).toBe("idle");
+
+    // Non-force refresh re-fetches now that projectionLoads was cleared.
+    await manager.refreshProjections(sessionId);
+    expect(projections).toHaveBeenCalledTimes(2);
   } finally {
     unsubscribe();
     await manager.dispose();

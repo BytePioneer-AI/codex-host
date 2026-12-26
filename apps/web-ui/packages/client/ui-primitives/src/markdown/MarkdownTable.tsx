@@ -18,7 +18,7 @@ function escapeHtml(text: string): string {
 }
 
 function readCellText(cell: HTMLTableCellElement): string {
-  if (cell.querySelector(".katex") === null) {
+  if (cell.querySelector(".katex, br") === null) {
     return (cell.textContent ?? "").replace(/\r\n?/g, "\n").trim();
   }
   const clone = cell.cloneNode(true) as HTMLTableCellElement;
@@ -32,6 +32,9 @@ function readCellText(cell: HTMLTableCellElement): string {
       continue;
     }
     formula.querySelector(".katex-mathml")?.remove();
+  }
+  for (const lineBreak of clone.querySelectorAll("br")) {
+    lineBreak.replaceWith("\n");
   }
   return (clone.textContent ?? "").replace(/\r\n?/g, "\n").trim();
 }

@@ -2,15 +2,30 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  /* Side pads ride the shared clearance (figma Input_Bottom drew L32/R32/B8;
-     the sides narrow with the shared width axis); the bottom gradient mask
-     is owned by the chat scroller. No top pad: the composer stack's gap owns
-     the space above; the status strip still carries its own margin. */
-  padding: 0 var(--dsh-composer-side-clearance) 4px;
+  padding-inline: var(--dsh-composer-side-clearance);
 }
 
-:global([data-phone]) .root {
+/* Keep the dock content-sized for indicator overflow measurement. Its surface
+   covers the full row and the bottom safe area, even over a wallpaper. */
+.dockSurface {
+  display: flex;
+  align-self: stretch;
+  justify-content: center;
+  padding-bottom: 4px;
+}
+
+.hero .dockSurface {
+  padding-bottom: 0;
+}
+
+:global([data-phone]) .root .dockSurface {
   padding-bottom: max(4px, calc(env(safe-area-inset-bottom) - 23px));
+}
+
+:global([data-phone]) .root:not(.hero) .dockSurface {
+  margin-inline: calc(-1 * var(--dsh-composer-side-clearance));
+  padding-inline: var(--dsh-composer-side-clearance);
+  background: var(--dsw-alias-bg-base);
 }
 
 .dock {
@@ -26,13 +41,6 @@
 
 .hero .dock:empty {
   display: none;
-}
-
-.hero {
-  /* No bottom pad in the centered hero, but the side clearance must survive:
-     the hero wrapper is full-width on narrow viewports, so this padding is
-     the only thing keeping the card off the edges there. */
-  padding: 0 var(--dsh-composer-side-clearance);
 }
 
 .notice {

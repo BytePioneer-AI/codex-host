@@ -25,11 +25,10 @@ import { LiveRunElapsed } from "./LiveRunElapsed.tsx";
 import { RunningProgressNote } from "./RunningProgressNote.tsx";
 import {
   deriveRunningFocus,
-  findOpenTurnNumber,
   sameRunningFocusTarget,
+  selectActiveRunningEntries,
   STREAMING_REPLY_IDLE_MS,
   streamingReplySignature,
-  turnLocationOfNode,
   type RunningFocusTarget,
 } from "./running-focus.ts";
 
@@ -67,12 +66,17 @@ export function useRunningFocus({
     [loadingSurfaceIds],
   );
 
+  const { openTurn, activeEntries } = useMemo(
+    () => selectActiveRunningEntries(entries, nodeStore, groupedView),
+    [entries, groupedView, nodeStore],
+  );
+
   const idleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastReplySigRef = useRef<string | null>(null);
   const replyIdleRef = useRef<boolean>(false);
 
   const currentReplySig = running
-    ? streamingReplySignature(entries, nodeStore, groupedView, stepGrouping)
+    ? streamingReplySignature(activeEntries, nodeStore, groupedView, stepGrouping)
     : null;
   const effectiveReplyIdle =
     currentReplySig !== null && currentReplySig === lastReplySigRef.current
@@ -83,7 +87,7 @@ export function useRunningFocus({
     running,
     compacting,
     stale,
-    entries,
+    entries: activeEntries,
     nodeStore,
     groupedView,
     stepGrouping,
@@ -102,7 +106,7 @@ export function useRunningFocus({
     running,
     compacting,
     stale,
-    entries,
+    activeEntries,
     nodeStore,
     groupedView,
     stepGrouping,
@@ -112,7 +116,7 @@ export function useRunningFocus({
     running,
     compacting,
     stale,
-    entries,
+    activeEntries,
     nodeStore,
     groupedView,
     stepGrouping,
@@ -133,7 +137,7 @@ export function useRunningFocus({
       const latest = latestInputRef.current;
       const liveSig = latest.running
         ? streamingReplySignature(
-            latest.entries,
+            latest.activeEntries,
             latest.nodeStore,
             latest.groupedView,
             latest.stepGrouping,
@@ -147,7 +151,7 @@ export function useRunningFocus({
         running: latest.running,
         compacting: latest.compacting,
         stale: latest.stale,
-        entries: latest.entries,
+        entries: latest.activeEntries,
         nodeStore: latest.nodeStore,
         groupedView: latest.groupedView,
         stepGrouping: latest.stepGrouping,
@@ -192,35 +196,55 @@ export function useRunningFocus({
   }, [currentReplySig, effectiveTarget, liveTarget, reconcileReplyIdle, running]);
 
   useEffect(() => {
-    const openTurn = findOpenTurnNumber(entries, nodeStore, groupedView);
     if (!running && openTurn === undefined && (loadingSurfaceIds?.size ?? 0) === 0) {
       return;
     }
 
     const unsubscribers = new Map<string, () => void>();
+    const reconcileFocus = (): void => {
+      const latest = latestInputRef.current;
+      const liveSig = latest.running
+        ? streamingReplySignature(
+            latest.activeEntries,
+            latest.nodeStore,
+            latest.groupedView,
+            latest.stepGrouping,
+          )
+        : null;
+      reconcileReplyIdle(liveSig, latest.running);
+      const next = deriveRunningFocus({
+        running: latest.running,
+        compacting: latest.compacting,
+        stale: latest.stale,
+        entries: latest.activeEntries,
+        nodeStore: latest.nodeStore,
+        groupedView: latest.groupedView,
+        stepGrouping: latest.stepGrouping,
+        isUiCardLoading: latest.isUiCardLoading,
+        replyIdle: replyIdleRef.current,
+      });
+      if (!sameRunningFocusTarget(currentRef.current, next)) {
+        currentRef.current = next;
+        setLiveTarget(next);
+      }
+    };
+
+    const onNodeChange = (): void => {
+      reconcileFocus();
+    };
+
     const syncMemberSubscriptions = (): void => {
       const wantedKeys = new Set<string>();
-      for (const entry of entries) {
+      for (const entry of activeEntries) {
         if (entry.kind === "node") {
-          const node = nodeStore.get(entry.key) as ChatNode | undefined;
-          const turn = turnLocationOfNode(node);
-          if (turn === undefined || (openTurn !== undefined && turn.turn === openTurn)) {
-            wantedKeys.add(`node:${entry.key}`);
-          }
+          wantedKeys.add(`node:${entry.key}`);
           continue;
         }
         const group = groupedView?.groupSource(entry.key)?.getSnapshot();
         if (group === undefined) continue;
-        const firstKey = group.members[0]?.key;
-        const turn =
-          firstKey === undefined
-            ? undefined
-            : turnLocationOfNode(nodeStore.get(firstKey) as ChatNode | undefined);
-        if (openTurn !== undefined && turn?.turn === openTurn) {
-          wantedKeys.add(`group:${entry.key}`);
-          for (const member of group.members) {
-            wantedKeys.add(`node:${member.key}`);
-          }
+        wantedKeys.add(`group:${entry.key}`);
+        for (const member of group.members) {
+          wantedKeys.add(`node:${member.key}`);
         }
       }
 
@@ -238,43 +262,19 @@ export function useRunningFocus({
           >[0];
           const source = groupedView?.groupSource(groupKey);
           if (source !== undefined) {
-            unsubscribers.set(id, source.subscribe(onSourceChange));
+            unsubscribers.set(id, source.subscribe(onGroupChange));
           }
         } else {
           const nodeKey = id.slice(5);
           const source = nodeStore.source(nodeKey);
-          unsubscribers.set(id, source.subscribe(onSourceChange));
+          unsubscribers.set(id, source.subscribe(onNodeChange));
         }
       }
     };
 
-    const onSourceChange = (): void => {
+    const onGroupChange = (): void => {
       syncMemberSubscriptions();
-      const latest = latestInputRef.current;
-      const liveSig = latest.running
-        ? streamingReplySignature(
-            latest.entries,
-            latest.nodeStore,
-            latest.groupedView,
-            latest.stepGrouping,
-          )
-        : null;
-      reconcileReplyIdle(liveSig, latest.running);
-      const next = deriveRunningFocus({
-        running: latest.running,
-        compacting: latest.compacting,
-        stale: latest.stale,
-        entries: latest.entries,
-        nodeStore: latest.nodeStore,
-        groupedView: latest.groupedView,
-        stepGrouping: latest.stepGrouping,
-        isUiCardLoading: latest.isUiCardLoading,
-        replyIdle: replyIdleRef.current,
-      });
-      if (!sameRunningFocusTarget(currentRef.current, next)) {
-        currentRef.current = next;
-        setLiveTarget(next);
-      }
+      reconcileFocus();
     };
 
     syncMemberSubscriptions();
@@ -282,7 +282,15 @@ export function useRunningFocus({
       for (const unsub of unsubscribers.values()) unsub();
       unsubscribers.clear();
     };
-  }, [entries, groupedView, loadingSurfaceIds, nodeStore, reconcileReplyIdle, running]);
+  }, [
+    activeEntries,
+    groupedView,
+    loadingSurfaceIds,
+    nodeStore,
+    openTurn,
+    reconcileReplyIdle,
+    running,
+  ]);
 
   return effectiveTarget;
 }

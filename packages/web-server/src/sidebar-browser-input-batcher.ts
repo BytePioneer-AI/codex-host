@@ -2,7 +2,7 @@ import type { SidebarBrowserClientMessage } from "@codexhost/shared-contracts/si
 
 export type SidebarBrowserInput = Extract<
   SidebarBrowserClientMessage,
-  { type: "mouse" | "wheel" | "key" | "text" }
+  { type: "mouse" | "wheel" | "key" | "text" | "select-option" }
 >;
 
 export class SidebarBrowserInputBatcher<Viewer, Page> {

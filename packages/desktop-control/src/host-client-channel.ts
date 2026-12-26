@@ -262,7 +262,12 @@ export class HostClientChannel {
       controller.abort();
     }
   }
-  private async post<T>(route: string, body: unknown, timeoutMs = 120_000): Promise<T> {
+  private async post<T>(
+    route: string,
+    body: unknown,
+    timeoutMs = 120_000,
+    options: { readonly retryOnTransportError?: boolean } = {},
+  ): Promise<T> {
     const connection = this.controller;
     if (this.stopped || !this.online || !connection || connection.signal.aborted)
       throw Object.assign(
@@ -272,30 +277,43 @@ export class HostClientChannel {
         },
       );
     const generation = this.generation;
-    let response: Response;
-    let value: { result?: T; error?: { code?: number; message?: string } };
-    try {
-      response = await fetch(`http://127.0.0.1:${this.descriptor.port}${route}`, {
-        redirect: "error",
-        method: "POST",
-        headers: {
-          authorization: `Bearer ${this.descriptor.token}`,
-          "content-type": "application/json",
-        },
-        body: JSON.stringify(body),
-        signal: AbortSignal.any([connection.signal, AbortSignal.timeout(timeoutMs)]),
-      });
-      const parsed: unknown = await response.json();
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
-        throw new Error("Invalid Host reply");
-      value = parsed as typeof value;
-    } catch {
-      throw Object.assign(
-        new Error(
-          "CH connection lost; operation outcome may be unknown. Do not retry automatically.",
-        ),
-        { code: -32093 },
-      );
+    const maxAttempts = options.retryOnTransportError === true ? 2 : 1;
+    let response!: Response;
+    let value!: { result?: T; error?: { code?: number; message?: string } };
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      const timeoutSignal = AbortSignal.timeout(timeoutMs);
+      try {
+        response = await fetch(`http://127.0.0.1:${this.descriptor.port}${route}`, {
+          redirect: "error",
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${this.descriptor.token}`,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify(body),
+          signal: AbortSignal.any([connection.signal, timeoutSignal]),
+        });
+        const parsed: unknown = await response.json();
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+          throw new Error("Invalid Host reply");
+        value = parsed as typeof value;
+        break;
+      } catch {
+        const canRetry =
+          attempt < maxAttempts &&
+          !this.stopped &&
+          this.online &&
+          generation === this.generation &&
+          !connection.signal.aborted &&
+          !timeoutSignal.aborted;
+        if (canRetry) continue;
+        throw Object.assign(
+          new Error(
+            "CH connection lost; operation outcome may be unknown. Do not retry automatically.",
+          ),
+          { code: -32093 },
+        );
+      }
     }
     if (generation !== this.generation || !this.online || this.stopped)
       throw Object.assign(new Error("Obsolete Host reply; resynchronize after reconnecting"), {
@@ -369,7 +387,9 @@ export class HostClientChannel {
   ): Promise<ClientThreadSnapshot> {
     const generation = this.generation;
     const snapshot = clientThreadSnapshotSchema.parse(
-      await this.post("/v1/snapshot", { ...options, threadId }),
+      await this.post("/v1/snapshot", { ...options, threadId }, 120_000, {
+        retryOnTransportError: true,
+      }),
     );
     if (
       snapshot.thread.id !== threadId ||

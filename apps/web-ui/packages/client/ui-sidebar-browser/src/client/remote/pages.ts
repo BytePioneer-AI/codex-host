@@ -25,13 +25,13 @@ export function createRemotePage(
   const presentation = new RemotePresentation(
     (message) => {
       frame.send(message);
-      if (message.type === "visible") directSession.setViewerVisible(frame, message.visible);
+      if (message.type === "visible") {
+        directSession.setViewerVisible(frame, message.visible);
+        if (!message.visible) frame.dismissSelectPopup();
+      }
     },
     inputLabel,
     {
-      onUserInteract: (reason, isTouch) => {
-        frame.handleUserInteract(reason, isTouch);
-      },
       onStreamMetrics: (metrics) => {
         frame.updateStreamMetrics(metrics);
       },

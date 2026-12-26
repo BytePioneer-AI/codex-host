@@ -288,14 +288,17 @@ export async function executeSidebarBrowserStep(
         }
         case "wait":
           if (step.for === "text") {
-            await page
-              .getByText(step.text)
-              .first()
-              .waitFor({
-                state: step.state ?? "visible",
-                timeout: timeoutMs,
-                signal: actionSignal,
-              });
+            const state = step.state ?? "visible";
+            const textLocator = page.getByText(step.text);
+            const target =
+              state === "visible"
+                ? textLocator.filter({ visible: true }).first()
+                : textLocator.first();
+            await target.waitFor({
+              state,
+              timeout: timeoutMs,
+              signal: actionSignal,
+            });
             return;
           }
           if (step.for === "selector") {

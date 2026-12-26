@@ -9,6 +9,8 @@
 export const SIDEBAR_BROWSER_PATH = "/api/sidebar-browser";
 /** HTTP endpoint resolving whether a sidebar browser URL can be proxied/forwarded locally. */
 export const SIDEBAR_BROWSER_FORWARD_PATH = "/api/sidebar-browser/forward";
+/** Authenticated HTTP prefix serving controlled files downloaded inside the sidebar browser. */
+export const SIDEBAR_BROWSER_DOWNLOADS_PATH = "/api/sidebar-browser/downloads";
 /** Remote event pushing updated Agent-collaborative sidebar browser tab summaries to Web clients. */
 export const SIDEBAR_BROWSER_COLLAB_CHANGED_EVENT = "codexhost/sidebar-browser/collab-changed";
 /** Remote RPC method listing active Agent-collaborative sidebar browser tabs on connect/reconnect. */
@@ -21,6 +23,9 @@ export const SIDEBAR_BROWSER_MAX_URL_LENGTH = 16 * 1024;
 const MAX_TAB_KEY_LENGTH = 256;
 const MAX_TEXT_LENGTH = 64 * 1024;
 const MAX_VIEWPORT = 4096;
+export const SIDEBAR_BROWSER_MAX_SELECT_OPTIONS = 2000;
+export const SIDEBAR_BROWSER_MAX_SELECT_INDEX = 100_000;
+export const SIDEBAR_BROWSER_MAX_SELECT_LABEL_LENGTH = 512;
 
 export const SIDEBAR_BROWSER_STUN_URLS = [
   "stun:stun.douyucdn.cn:18000",
@@ -210,7 +215,7 @@ export type SidebarBrowserClientMessage =
   /** CSS size of the viewer's drawing area. */
   | { readonly type: "viewport"; readonly width: number; readonly height: number }
   /** Frames are sent only while some viewer is visible. */
-  | { readonly type: "visible"; readonly visible: boolean }
+  | { readonly type: "visible"; readonly visible: boolean; readonly touch?: boolean }
   | { readonly type: "navigate"; readonly url: string }
   | { readonly type: "back" | "forward" | "reload" }
   | {
@@ -246,7 +251,11 @@ export type SidebarBrowserClientMessage =
   /** Bind to a ready direct peer, or omit peer to return to the WebSocket. */
   | { readonly type: "transport"; readonly binding: number; readonly peer?: string }
   /** Explicitly take control from an active agent or hand control back. */
-  | { readonly type: "control"; readonly action: SidebarBrowserControlAction };
+  | { readonly type: "control"; readonly action: SidebarBrowserControlAction }
+  /** Commit an option index into the currently open native `<select>` popup. */
+  | { readonly type: "select-option"; readonly id: number; readonly index: number }
+  /** Dismiss the currently open native `<select>` popup without changing its value. */
+  | { readonly type: "select-dismiss"; readonly id: number };
 
 export interface SidebarBrowserState {
   readonly type: "state";
@@ -268,6 +277,70 @@ export interface SidebarBrowserEditableRegion {
   readonly height: number;
 }
 
+/** One visible `<option>` inside an opened native `<select>` popup. */
+export interface SidebarBrowserSelectOption {
+  /** Native index in `HTMLSelectElement.options`. */
+  readonly index: number;
+  readonly label: string;
+  readonly disabled: boolean;
+  /** Label of the enclosing `<optgroup>`, when present. */
+  readonly group?: string;
+}
+
+/** Bounding box of the clicked `<select>` in the streamed page's CSS viewport. */
+export interface SidebarBrowserSelectRect {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+/** Snapshot of an active native `<select>` dropdown rendered as a viewer overlay. */
+export interface SidebarBrowserSelectPopup {
+  /** Monotonic popup id scoped to one tab, echoed back on commit or dismissal. */
+  readonly id: number;
+  readonly rect: SidebarBrowserSelectRect;
+  /** Currently selected `HTMLSelectElement.selectedIndex`, or `-1` when none is selected. */
+  readonly selectedIndex: number;
+  readonly options: readonly SidebarBrowserSelectOption[];
+}
+
+export type SidebarBrowserDownloadState = "started" | "completed" | "failed";
+
+/** Server-pushed status update for a file download triggered inside a streamed sidebar browser tab. */
+export interface SidebarBrowserDownloadEvent {
+  readonly type: "download";
+  readonly downloadId: string;
+  readonly tabId: string;
+  readonly fileName: string;
+  readonly state: SidebarBrowserDownloadState;
+  readonly sizeBytes?: number;
+  readonly error?: string;
+}
+
+/**
+ * Global symbol key linking `ui-sidebar-browser` download lifecycle events into the host app's
+ * unified `DownloadTray` without introducing cross-plugin package imports.
+ */
+export const SIDEBAR_BROWSER_DOWNLOAD_BRIDGE_SYMBOL = Symbol.for(
+  "codexhost.sidebarBrowserDownloadBridge",
+);
+
+/** Resolved client-side lifecycle payload forwarded from a streamed sidebar browser tab. */
+export interface SidebarBrowserRemoteDownloadLifecycleEvent {
+  readonly downloadId: string;
+  readonly tabId: string;
+  readonly fileName: string;
+  readonly state: SidebarBrowserDownloadState;
+  readonly url: string;
+  readonly sizeBytes?: number;
+  readonly error?: string;
+}
+
+export type SidebarBrowserDownloadEventHandler = (
+  event: SidebarBrowserRemoteDownloadLifecycleEvent,
+) => void | Promise<void>;
+
 export type SidebarBrowserServerMessage =
   | SidebarBrowserState
   /** Replaces the touch hit areas; applies only to frames of this viewport/geometry generation. */
@@ -276,10 +349,16 @@ export type SidebarBrowserServerMessage =
       readonly generation: number;
       readonly regions: readonly SidebarBrowserEditableRegion[];
     }
+  /** Opens or clears the proxy dropdown for a clicked native `<select>` element. */
+  | {
+      readonly type: "select-popup";
+      readonly popup: SidebarBrowserSelectPopup | null;
+    }
   /** The page opened a window; the viewer opens it as another tab. */
   | { readonly type: "open"; readonly url: string }
   | SidebarBrowserTransport
-  | SidebarBrowserControlState;
+  | SidebarBrowserControlState
+  | SidebarBrowserDownloadEvent;
 
 export type SidebarBrowserTransport =
   | { readonly type: "transport"; readonly binding: number; readonly via: "socket" }
@@ -416,6 +495,48 @@ export function decodeSidebarBrowserFrameHeader(bytes: ArrayBuffer): SidebarBrow
 /** @returns whether the value can address one tab's page on the server. */
 export function isSidebarBrowserTabKey(value: string | null): value is string {
   return value !== null && value.length <= MAX_TAB_KEY_LENGTH && /^[\w:.-]+$/u.test(value);
+}
+
+/** @returns whether the value is an opaque, path-safe download identifier. */
+export function isSidebarBrowserDownloadId(value: string | null): value is string {
+  return value !== null && /^[A-Za-z0-9_-]{8,128}$/u.test(value);
+}
+
+const SIDEBAR_BROWSER_DOWNLOAD_STATES: readonly SidebarBrowserDownloadState[] = [
+  "started",
+  "completed",
+  "failed",
+];
+
+export function parseSidebarBrowserDownloadEvent(
+  value: unknown,
+): SidebarBrowserDownloadEvent | undefined {
+  const message = record(value);
+  if (message?.type !== "download") return undefined;
+  const { downloadId, tabId, fileName, state, sizeBytes, error } = message;
+  if (
+    typeof downloadId !== "string" ||
+    !isSidebarBrowserDownloadId(downloadId) ||
+    !text(tabId, MAX_TAB_KEY_LENGTH) ||
+    tabId === "" ||
+    !text(fileName, 512) ||
+    fileName === "" ||
+    typeof state !== "string" ||
+    !(SIDEBAR_BROWSER_DOWNLOAD_STATES as readonly string[]).includes(state)
+  ) {
+    return undefined;
+  }
+  if (sizeBytes !== undefined && !integer(sizeBytes, 0)) return undefined;
+  if (error !== undefined && !text(error, 1024)) return undefined;
+  return {
+    type: "download",
+    downloadId,
+    tabId,
+    fileName,
+    state: state as SidebarBrowserDownloadState,
+    ...(sizeBytes === undefined ? {} : { sizeBytes }),
+    ...(error === undefined ? {} : { error }),
+  };
 }
 
 const finite = (value: unknown, min: number, max: number): value is number =>
@@ -742,6 +863,60 @@ export function parseSidebarBrowserControlState(
   return undefined;
 }
 
+export function parseSidebarBrowserSelectPopup(
+  value: unknown,
+): { readonly type: "select-popup"; readonly popup: SidebarBrowserSelectPopup | null } | undefined {
+  const message = record(value);
+  if (message?.type !== "select-popup") return undefined;
+  if (message.popup === null) return { type: "select-popup", popup: null };
+  const popup = record(message.popup);
+  if (!popup) return undefined;
+  const { id, selectedIndex, options } = popup;
+  const rect = record(popup.rect);
+  if (
+    !integer(id, 1) ||
+    !integer(selectedIndex, -1, SIDEBAR_BROWSER_MAX_SELECT_INDEX) ||
+    !rect ||
+    !finite(rect.x, -MAX_VIEWPORT * 4, MAX_VIEWPORT * 4) ||
+    !finite(rect.y, -MAX_VIEWPORT * 4, MAX_VIEWPORT * 4) ||
+    !finite(rect.width, 0, MAX_VIEWPORT * 4) ||
+    !finite(rect.height, 0, MAX_VIEWPORT * 4) ||
+    !Array.isArray(options) ||
+    options.length === 0 ||
+    options.length > SIDEBAR_BROWSER_MAX_SELECT_OPTIONS
+  ) {
+    return undefined;
+  }
+  const parsedOptions: SidebarBrowserSelectOption[] = [];
+  for (const rawOption of options) {
+    const opt = record(rawOption);
+    if (!opt) return undefined;
+    if (
+      !integer(opt.index, 0, SIDEBAR_BROWSER_MAX_SELECT_INDEX) ||
+      !text(opt.label, SIDEBAR_BROWSER_MAX_SELECT_LABEL_LENGTH) ||
+      typeof opt.disabled !== "boolean" ||
+      (opt.group !== undefined && !text(opt.group, SIDEBAR_BROWSER_MAX_SELECT_LABEL_LENGTH))
+    ) {
+      return undefined;
+    }
+    parsedOptions.push({
+      index: opt.index,
+      label: opt.label,
+      disabled: opt.disabled,
+      ...(opt.group === undefined ? {} : { group: opt.group }),
+    });
+  }
+  return {
+    type: "select-popup",
+    popup: {
+      id,
+      rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
+      selectedIndex,
+      options: parsedOptions,
+    },
+  };
+}
+
 /**
  * Validate one viewer message before it reaches the browser.
  * @returns the message, or undefined when malformed or out of range.
@@ -757,8 +932,13 @@ export function parseSidebarBrowserClientMessage(
         ? { type: "viewport", width: message.width, height: message.height }
         : undefined;
     case "visible":
-      return typeof message.visible === "boolean"
-        ? { type: "visible", visible: message.visible }
+      return typeof message.visible === "boolean" &&
+        (message.touch === undefined || typeof message.touch === "boolean")
+        ? {
+            type: "visible",
+            visible: message.visible,
+            ...(message.touch === undefined ? {} : { touch: message.touch }),
+          }
         : undefined;
     case "navigate":
       return text(message.url, SIDEBAR_BROWSER_MAX_URL_LENGTH)
@@ -780,6 +960,12 @@ export function parseSidebarBrowserClientMessage(
       return message.action === "takeover" || message.action === "handback"
         ? { type: "control", action: message.action }
         : undefined;
+    case "select-option":
+      return integer(message.id, 1) && integer(message.index, 0, SIDEBAR_BROWSER_MAX_SELECT_INDEX)
+        ? { type: "select-option", id: message.id, index: message.index }
+        : undefined;
+    case "select-dismiss":
+      return integer(message.id, 1) ? { type: "select-dismiss", id: message.id } : undefined;
     case "mouse": {
       const action = message.action;
       const button = message.button;

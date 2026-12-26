@@ -21,8 +21,10 @@ import {
   SIDEBAR_BROWSER_COLLAB_CHANGED_EVENT,
   SIDEBAR_BROWSER_COLLAB_LIST_METHOD,
   SIDEBAR_BROWSER_CONTROL_METHOD,
+  SIDEBAR_BROWSER_FRAME_HEADER_BYTES,
   SIDEBAR_BROWSER_PATH,
   SIDEBAR_BROWSER_TAB_PARAM,
+  decodeSidebarBrowserFrameHeader,
   type SidebarBrowserControlState,
   type SidebarBrowserServerMessage,
 } from "@codexhost/shared-contracts/sidebar-browser";
@@ -418,6 +420,47 @@ function startTestFixtureServer(): Promise<{
       return;
     }
 
+    if (pathname === "/wait-text-and-modal") {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(`<!doctype html>
+<html><head><meta name="viewport" content="width=device-width, initial-scale=1"><title>Wait Text and Modal</title><style>
+  html, body { margin: 0; padding: 0; min-height: 2200px; background: #0f172a; color: #f8fafc; font-family: sans-serif; }
+  @keyframes modalIn {
+    from { opacity: 0; transform: translate3d(0, 12px, 0); }
+    to { opacity: 1; transform: translateZ(0); }
+  }
+  #fixed-modal {
+    position: fixed;
+    left: 50%;
+    top: 50%;
+    width: 300px;
+    height: 200px;
+    margin-left: -150px;
+    margin-top: -100px;
+    background: #ffffff;
+    color: #0f172a;
+    transform: translateZ(0);
+    will-change: transform, opacity;
+    animation: modalIn 120ms ease-out forwards;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 9999;
+  }
+</style></head><body>
+  <header>
+    <span style="display:none">Target Banner</span>
+    <div aria-hidden="true" hidden><span>Target Banner</span></div>
+    <span id="only-hidden" style="display:none">Hidden Only Text</span>
+  </header>
+  <main>
+    <span id="visible-leaf">Target Banner</span>
+  </main>
+  <div id="fixed-modal" role="dialog" aria-modal="true"><span>Modal Ready</span></div>
+</body></html>`);
+      return;
+    }
+
     res.writeHead(404).end("not found");
   });
 
@@ -554,7 +597,7 @@ describe("SidebarBrowser collaborative engine real Chrome regressions", () => {
     });
   });
 
-  it("R2: human takeover via WS mouse-down and control:takeover aborts with 0 extra clicks and enforces handoff", async () => {
+  it("R2: canvas input is shielded during agent_driving and explicit control:takeover aborts with 0 extra clicks and enforces handoff", async () => {
     const rpcHandlers = new Map<string, (args: Record<string, unknown>) => unknown>();
     const rpc = {
       register(method: string, handler: (args: Record<string, unknown>) => unknown) {
@@ -636,7 +679,7 @@ describe("SidebarBrowser collaborative engine real Chrome regressions", () => {
         assert.ok(drivingState.targetRect && drivingState.targetRect.width > 0);
         assert.ok(drivingState.targetRect.viewportWidth > 0);
 
-        // Benign pointer move without buttons held must NOT trigger takeover.
+        // Accidental canvas input (move, click, wheel, key) while agent_driving must be ignored.
         ws.send(
           JSON.stringify({
             type: "mouse",
@@ -647,10 +690,6 @@ describe("SidebarBrowser collaborative engine real Chrome regressions", () => {
             clickCount: 0,
           }),
         );
-        await new Promise((r) => setTimeout(r, 80));
-        assert.equal(tab.controlMode, "agent_driving");
-
-        // Human mouse down immediately triggers synchronous takeover.
         ws.send(
           JSON.stringify({
             type: "mouse",
@@ -661,6 +700,34 @@ describe("SidebarBrowser collaborative engine real Chrome regressions", () => {
             clickCount: 1,
           }),
         );
+        ws.send(
+          JSON.stringify({
+            type: "wheel",
+            x: 40,
+            y: 40,
+            deltaX: 0,
+            deltaY: 120,
+          }),
+        );
+        ws.send(
+          JSON.stringify({
+            type: "key",
+            action: "down",
+            key: "Enter",
+            code: "Enter",
+          }),
+        );
+        await new Promise((r) => setTimeout(r, 80));
+        assert.equal(tab.controlMode, "agent_driving");
+        assert.equal(
+          await tab.currentPage.evaluate(
+            () => (window as unknown as { __userDown: number }).__userDown,
+          ),
+          0,
+        );
+
+        // Explicit control:takeover immediately triggers synchronous takeover.
+        ws.send(JSON.stringify({ type: "control", action: "takeover" }));
 
         const runResult = await pendingRun;
         assert.equal(runResult.ok, false);
@@ -670,7 +737,26 @@ describe("SidebarBrowser collaborative engine real Chrome regressions", () => {
         await waitForCondition(() => controlStates.at(-1)?.mode === "user_control");
         const takeoverState = controlStates.at(-1);
         assert.ok(takeoverState && takeoverState.mode === "user_control");
-        assert.equal(takeoverState.reason, "pointer_input");
+        assert.equal(takeoverState.reason, "manual_button");
+
+        // Once user_control is active, canvas mouse input reaches the page normally.
+        ws.send(
+          JSON.stringify({
+            type: "mouse",
+            action: "down",
+            x: 40,
+            y: 40,
+            button: "left",
+            clickCount: 1,
+          }),
+        );
+        await new Promise((r) => setTimeout(r, 120));
+        assert.equal(
+          await tab.currentPage.evaluate(
+            () => (window as unknown as { __userDown: number }).__userDown,
+          ),
+          1,
+        );
 
         // Enable the disabled button and wait 500ms; strictly 0 post-takeover clicks allowed.
         await tab.currentPage.evaluate(() => {
@@ -2175,11 +2261,152 @@ describe("SidebarBrowser collaborative engine real Chrome regressions", () => {
       `Expected #0055ff bottom-right pixel (uncropped), got ${bottomRightPixel}`,
     );
 
+    // Tall viewport (>1600px) with an active downscaled screencast viewer must remain 100% full-bleed
+    // with zero right/bottom white margin.
+    const origTab = browser.getTab(origTabKey)!;
+    const tallWs = new WebSocket(
+      `ws://127.0.0.1:${wsPort}${SIDEBAR_BROWSER_PATH}?${SIDEBAR_BROWSER_TAB_PARAM}=${encodeURIComponent(origTabKey)}`,
+      { origin: `http://127.0.0.1:${wsPort}` },
+    );
+    await new Promise<void>((resolve, reject) => {
+      tallWs.once("open", () => resolve());
+      tallWs.once("error", reject);
+    });
+    try {
+      tallWs.send(JSON.stringify({ type: "visible", visible: true, touch: false }));
+      tallWs.send(JSON.stringify({ type: "viewport", width: 550, height: 800 }));
+      await new Promise((r) => setTimeout(r, 150));
+      // Default fixed 1280x800 must stay locked despite narrow viewer resize.
+      assert.deepEqual(origTab.currentViewport(), { width: 1280, height: 800 });
+
+      // Explicit tall viewport (1280x1862 via auto) triggers downscaled cast snapshot (< deviceScale).
+      await origTab.applyAgentViewport({ viewportMode: "auto" });
+      assert.deepEqual(origTab.currentViewport(), { width: 1280, height: 1862 });
+      await new Promise((r) => setTimeout(r, 250));
+
+      const tallShot = await controller.execute({
+        callerThreadId: "thread-popup",
+        command: "screenshot",
+        params: { tabKey: origTabKey },
+      });
+      assert.equal(tallShot.ok, true);
+      const tallBuf = await readFile(String(asRecord(tallShot.value).file));
+      const tallDecoded = decodePngPixelSampler(tallBuf);
+      assert.equal(tallDecoded.width, 2560);
+      assert.equal(tallDecoded.height, 3724);
+      const tallBottomRight = tallDecoded.sample(tallDecoded.width - 20, tallDecoded.height - 20);
+      assert.ok(
+        tallBottomRight[2] > 200 && tallBottomRight[0] < 40,
+        `Expected full-bleed #0055ff at bottom-right of tall screenshot, got ${tallBottomRight}`,
+      );
+    } finally {
+      tallWs.close();
+    }
+
     await controller.execute({
       callerThreadId: "thread-popup",
       command: "close",
       params: { tabKey: origTabKey },
     });
+  });
+
+  it("narrow sidebar stream: keeps snapshot and screencast frames 100% full-bleed at 636px, 390px, and after scroll", async () => {
+    const tabKey = "collab:narrow-fullbleed";
+    const tab = browser.createOrGetTab(tabKey, {
+      collabTab: true,
+      createdByAgent: true,
+      boundThreadId: "thread-narrow",
+      boundAgentLabel: "NarrowAgent",
+    });
+    assert.ok(tab);
+
+    const receivedFrames: Array<{
+      readonly header: ReturnType<typeof decodeSidebarBrowserFrameHeader>;
+      readonly image: Buffer;
+    }> = [];
+    const ws = new WebSocket(
+      `ws://127.0.0.1:${wsPort}${SIDEBAR_BROWSER_PATH}?${SIDEBAR_BROWSER_TAB_PARAM}=${encodeURIComponent(tabKey)}`,
+      { origin: `http://127.0.0.1:${wsPort}` },
+    );
+    await new Promise<void>((resolve, reject) => {
+      ws.once("open", () => resolve());
+      ws.once("error", reject);
+    });
+    ws.on("message", (data, isBinary) => {
+      if (!isBinary) return;
+      const buf = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer);
+      const header = decodeSidebarBrowserFrameHeader(Uint8Array.from(buf).buffer);
+      receivedFrames.push({ header, image: buf.subarray(SIDEBAR_BROWSER_FRAME_HEADER_BYTES) });
+      ws.send(JSON.stringify({ type: "ack", sequence: header.sequence }));
+    });
+
+    const assertFullBleedPng = (png: Buffer, label: string) => {
+      const decoded = decodePngPixelSampler(png);
+      // `/windows` paints #00cc66 at bottom-left and #0055ff at bottom-right; if the frame is
+      // shrunk into the top-left corner, those bands move inward and the edges turn white/pink.
+      const bl = decoded.sample(20, decoded.height - 20);
+      const br = decoded.sample(decoded.width - 20, decoded.height - 20);
+      assert.ok(
+        bl[1] > 170 && bl[0] < 40,
+        `${label}: expected #00cc66 bottom-left band at edge (${decoded.width}x${decoded.height}), got ${bl}`,
+      );
+      assert.ok(
+        br[2] > 200 && br[0] < 40,
+        `${label}: expected #0055ff bottom-right band at edge (${decoded.width}x${decoded.height}), got ${br}`,
+      );
+    };
+
+    try {
+      // Attach narrow 636x800 viewer BEFORE page creation/navigation (the exact auto-open race).
+      ws.send(JSON.stringify({ type: "viewport", width: 636, height: 800 }));
+      ws.send(JSON.stringify({ type: "visible", visible: true, touch: false }));
+      await new Promise((r) => setTimeout(r, 80));
+
+      const { page } = await tab.ensurePage();
+      await page.goto(`${fixture.baseUrl}/windows`, { waitUntil: "domcontentloaded" });
+      await waitForCondition(() =>
+        receivedFrames.some(
+          (f) => f.header.format === "png" && f.header.width === 1280 && f.header.height === 800,
+        ),
+      );
+      await new Promise((r) => setTimeout(r, 250));
+      const desktopFrame = receivedFrames.findLast((f) => f.header.format === "png");
+      assert.ok(desktopFrame);
+      assertFullBleedPng(desktopFrame.image, "636x800 after goto");
+
+      // Full-mode casts clamp at a 1x logical floor (1280x800), so resize through 960x800 (1.5x ->
+      // 1920x1200) before 390x844 (back to 1x) to trigger real cast restarts and verify full-bleed.
+      const countBeforeWide = receivedFrames.length;
+      ws.send(JSON.stringify({ type: "viewport", width: 960, height: 800 }));
+      await waitForCondition(() => receivedFrames.length > countBeforeWide);
+      await new Promise((r) => setTimeout(r, 250));
+      const wideFrame = receivedFrames.findLast((f) => f.header.format === "png");
+      assert.ok(wideFrame);
+      assertFullBleedPng(wideFrame.image, "960x800 resize");
+
+      const countBeforeMobile = receivedFrames.length;
+      ws.send(JSON.stringify({ type: "viewport", width: 390, height: 844 }));
+      await waitForCondition(() => receivedFrames.length > countBeforeMobile);
+      await new Promise((r) => setTimeout(r, 250));
+      const mobileFrame = receivedFrames.findLast((f) => f.header.format === "png");
+      assert.ok(mobileFrame);
+      assertFullBleedPng(mobileFrame.image, "390x844 mobile resize");
+
+      // Resize back to 636x800 and trigger a live repaint so a screencast frame is checked directly.
+      ws.send(JSON.stringify({ type: "viewport", width: 636, height: 800 }));
+      await new Promise((r) => setTimeout(r, 200));
+      const countBeforeRepaint = receivedFrames.length;
+      await page.evaluate(() => {
+        document.body.style.background = "#1d4ed8";
+      });
+      await waitForCondition(() => receivedFrames.length > countBeforeRepaint);
+      const liveScreencastFrame = receivedFrames.findLast((f) => f.header.format === "png");
+      assert.ok(liveScreencastFrame);
+      assertFullBleedPng(liveScreencastFrame.image, "636x800 live screencast");
+    } finally {
+      ws.close();
+      await browser.closeTab(tabKey);
+    }
   });
 
   it("passkey & select: suppresses platform Passkey probes and supports select value + values in real Chrome", async () => {
@@ -2378,6 +2605,127 @@ describe("SidebarBrowser collaborative engine real Chrome regressions", () => {
     } finally {
       await controller.execute({
         callerThreadId: "thread-batch",
+        command: "close",
+        params: { tabKey },
+      });
+    }
+  });
+
+  it("wait.for=text & fixed modal screenshot: matches visible leaf past hidden duplicates and captures solid GPU-composited fixed modal", async () => {
+    const opened = await controller.execute({
+      callerThreadId: "thread-wait-modal",
+      agentLabel: "ModalAgent",
+      command: "open",
+      params: { url: `${fixture.baseUrl}/wait-text-and-modal`, newTab: true },
+    });
+    assert.equal(opened.ok, true);
+    const tabKey = String(asRecord(opened.value).tabKey);
+
+    try {
+      // 1. Default wait.for="text" (state="visible") must skip preceding hidden nodes and match the visible leaf <span> immediately.
+      const visibleWaitStart = performance.now();
+      const visibleWait = await controller.execute({
+        callerThreadId: "thread-wait-modal",
+        agentLabel: "ModalAgent",
+        command: "run",
+        params: {
+          tabKey,
+          timeoutMs: 3_000,
+          steps: [{ action: "wait", for: "text", text: "Target Banner" }],
+        },
+      });
+      assert.equal(visibleWait.ok, true);
+      assert.ok(
+        performance.now() - visibleWaitStart < 2_000,
+        "Visible wait.for=text should resolve promptly without blocking on earlier hidden duplicates",
+      );
+
+      // Explicit state="hidden" preserves original behavior for hidden-only text.
+      const hiddenWait = await controller.execute({
+        callerThreadId: "thread-wait-modal",
+        agentLabel: "ModalAgent",
+        command: "run",
+        params: {
+          tabKey,
+          timeoutMs: 3_000,
+          steps: [{ action: "wait", for: "text", text: "Hidden Only Text", state: "hidden" }],
+        },
+      });
+      assert.equal(hiddenWait.ok, true);
+
+      // Let the 120ms modal entrance animation finish before taking screenshots.
+      await new Promise((r) => setTimeout(r, 250));
+
+      // 2. Desktop 1280x800 (!fullPage): 2560x1600, dark corner background (#0f172a), solid white fixed modal center (#ffffff).
+      const desktopShot = await controller.execute({
+        callerThreadId: "thread-wait-modal",
+        command: "screenshot",
+        params: { tabKey },
+      });
+      assert.equal(desktopShot.ok, true);
+      const desktopImg = decodePngPixelSampler(
+        await readFile(String(asRecord(desktopShot.value).file)),
+      );
+      assert.equal(desktopImg.width, 2560);
+      assert.equal(desktopImg.height, 1600);
+      const desktopCorner = desktopImg.sample(20, desktopImg.height - 20);
+      assert.ok(
+        desktopCorner[0] < 35 && desktopCorner[1] < 45 && desktopCorner[2] < 70,
+        `Expected solid #0f172a corner on desktop screenshot (no white margin), got ${desktopCorner}`,
+      );
+      const desktopCenter = desktopImg.sample(
+        Math.floor(desktopImg.width / 2),
+        Math.floor(desktopImg.height / 2) - 40,
+      );
+      assert.ok(
+        desktopCenter[0] > 245 && desktopCenter[1] > 245 && desktopCenter[2] > 245,
+        `Expected solid opaque #ffffff fixed modal on desktop screenshot, got ${desktopCenter}`,
+      );
+
+      // 3. Phone 390x844 (!fullPage): 780x1688, dark corner background, solid white fixed modal center.
+      const tab = browser.getTab(tabKey)!;
+      await tab.applyAgentViewport({ device: "phone" });
+      await new Promise((r) => setTimeout(r, 100));
+      const phoneShot = await controller.execute({
+        callerThreadId: "thread-wait-modal",
+        command: "screenshot",
+        params: { tabKey },
+      });
+      assert.equal(phoneShot.ok, true);
+      const phoneImg = decodePngPixelSampler(
+        await readFile(String(asRecord(phoneShot.value).file)),
+      );
+      assert.equal(phoneImg.width, 780);
+      assert.equal(phoneImg.height, 1688);
+      const phoneCorner = phoneImg.sample(20, phoneImg.height - 20);
+      assert.ok(
+        phoneCorner[0] < 35 && phoneCorner[1] < 45 && phoneCorner[2] < 70,
+        `Expected solid #0f172a corner on phone screenshot (no white margin), got ${phoneCorner}`,
+      );
+      const phoneCenter = phoneImg.sample(
+        Math.floor(phoneImg.width / 2),
+        Math.floor(phoneImg.height / 2) - 40,
+      );
+      assert.ok(
+        phoneCenter[0] > 245 && phoneCenter[1] > 245 && phoneCenter[2] > 245,
+        `Expected solid opaque #ffffff fixed modal on phone screenshot, got ${phoneCenter}`,
+      );
+
+      // 4. fullPage: true still captures the full scrollable page height (> viewport height).
+      const fullShot = await controller.execute({
+        callerThreadId: "thread-wait-modal",
+        command: "screenshot",
+        params: { tabKey, fullPage: true },
+      });
+      assert.equal(fullShot.ok, true);
+      const fullImg = decodePngPixelSampler(await readFile(String(asRecord(fullShot.value).file)));
+      assert.ok(
+        fullImg.height >= 4000,
+        `Expected fullPage screenshot height >= 4000 (2200px @ 2x), got ${fullImg.height}`,
+      );
+    } finally {
+      await controller.execute({
+        callerThreadId: "thread-wait-modal",
         command: "close",
         params: { tabKey },
       });

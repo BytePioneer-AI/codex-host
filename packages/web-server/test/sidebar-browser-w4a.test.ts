@@ -25,6 +25,7 @@ import { executeTolerantCheck } from "../src/sidebar-browser-checkable.ts";
 import { SidebarBrowserCollabController } from "../src/sidebar-browser-collab.ts";
 import { SidebarBrowserTabControlState } from "../src/sidebar-browser-control-state.ts";
 import { SidebarBrowserDialogManager } from "../src/sidebar-browser-dialog.ts";
+import { captureTabScreenshotViaCdp } from "../src/sidebar-browser-popup.ts";
 import {
   DEFAULT_SANDBOX_ACTION_TIMEOUT_MS,
   executeInBrowserSandbox,
@@ -200,13 +201,22 @@ describe("SidebarBrowser Wave 4A backend improvements", () => {
       const viewer = attachViewer();
       viewer.receive({ type: "visible", visible: true });
 
-      // Auto mode on narrow sidebar (700x820) expands to 1280x1499 to fill height without mobile collapse.
+      // Collaborative tabs default to a fixed 1280x800 desktop viewport unaffected by viewer resize.
+      assert.equal(tab.viewportMode, "fixed");
+      assert.deepEqual(tab.currentViewport(), { width: 1280, height: 800 });
+
       viewer.receive({ type: "viewport", width: 700, height: 820 });
       await setImmediate();
+      assert.equal(tab.viewportMode, "fixed");
+      assert.deepEqual(tab.currentViewport(), { width: 1280, height: 800 });
+
+      // Calling `--viewport auto` opts into fill-height using the latest viewer dimensions.
+      await tab.applyAgentViewport({ viewportMode: "auto" });
       assert.equal(tab.viewportMode, "auto");
+      assert.equal(tab.devicePreset, "desktop");
       assert.deepEqual(tab.currentViewport(), { width: 1280, height: 1499 });
 
-      // Dragging the sidebar recalculates height dynamically.
+      // Dragging the sidebar recalculates height dynamically while in auto mode.
       viewer.receive({ type: "viewport", width: 640, height: 800 });
       await setImmediate();
       assert.deepEqual(tab.currentViewport(), { width: 1280, height: 1600 });
@@ -219,12 +229,6 @@ describe("SidebarBrowser Wave 4A backend improvements", () => {
       viewer.receive({ type: "viewport", width: 700, height: 820 });
       await setImmediate();
       assert.deepEqual(tab.currentViewport(), { width: 1280, height: 800 });
-
-      // Calling `--viewport auto` immediately restores auto fill-height using the latest viewer dimensions.
-      await tab.applyAgentViewport({ viewportMode: "auto" });
-      assert.equal(tab.viewportMode, "auto");
-      assert.equal(tab.devicePreset, "desktop");
-      assert.deepEqual(tab.currentViewport(), { width: 1280, height: 1499 });
 
       // Switching to phone locks 390x844, and `--viewport auto` switches back to desktop fill-height.
       await tab.applyAgentViewport({ device: "phone" });
@@ -241,7 +245,7 @@ describe("SidebarBrowser Wave 4A backend improvements", () => {
     }
   });
 
-  it("holds gentle thinking state between commands, expires to idle, settles on turn completion, and yields immediately to takeover", async () => {
+  it("holds gentle thinking state between commands, expires to idle, settles on turn completion, and yields immediately to takeover", async (t) => {
     const broadcasts: SidebarBrowserControlState[] = [];
     const control = new SidebarBrowserTabControlState({
       tabKey: "collab:think",
@@ -317,6 +321,7 @@ describe("SidebarBrowser Wave 4A backend improvements", () => {
 
     // 4. Turn settlement via SidebarBrowser.notifyThreadTurnSettled & realtime subscription immediately returns to idle.
     const dir = await mkdtemp(join(tmpdir(), "codexhost-sb-settle-"));
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
     const browser = new SidebarBrowser({
       profileDirectory: join(dir, "profile"),
       artifactsDirectory: join(dir, "artifacts"),
@@ -358,6 +363,17 @@ describe("SidebarBrowser Wave 4A backend improvements", () => {
       });
       assert.equal(tab.controlMode, "agent_driving");
 
+      const delta = { type: "item-delta", threadId: "thread-settle" };
+      t.mock.timers.tick(8_000);
+      const revision = tab.currentControlState().revision;
+      realtimeListener?.(delta);
+      t.mock.timers.tick(8_000);
+      assert.equal(tab.controlMode, "agent_driving");
+      realtimeListener?.({ ...delta, type: "changed", method: "item/started" });
+      t.mock.timers.tick(8_000);
+      assert.equal(tab.controlMode, "agent_driving");
+      assert.equal(tab.currentControlState().revision, revision);
+
       // Matching thread turn completion immediately settles thinking hold to idle.
       realtimeListener?.({
         type: "changed",
@@ -366,9 +382,79 @@ describe("SidebarBrowser Wave 4A backend improvements", () => {
         method: "turn/completed",
       });
       assert.equal(tab.controlMode, "idle");
+      realtimeListener?.(delta);
+      assert.equal(tab.controlMode, "idle");
+
+      const startHold = async () => {
+        const run = await tab.beginAgentRun({ threadId: delta.threadId, agentLabel: "Agent" });
+        run.finish();
+      };
+      await startHold();
+      t.mock.timers.tick(8_000);
+      realtimeListener?.({ ...delta, threadId: "thread-other" });
+      t.mock.timers.tick(4_000);
+      assert.equal(tab.controlMode, "idle");
+      const inFlight = await tab.beginAgentRun({ threadId: delta.threadId, agentLabel: "Agent" });
+      realtimeListener?.({ ...delta, type: "changed", method: "thread/closed" });
+      assert.equal(tab.controlMode, "idle");
+      inFlight.finish();
+      assert.equal(tab.controlMode, "idle");
+
+      await startHold();
+      tab.takeover("pointer_input");
+      realtimeListener?.(delta);
+      realtimeListener?.({ ...delta, type: "changed", method: "turn/completed" });
+      t.mock.timers.tick(12_000);
+      assert.equal(tab.controlMode, "user_control");
     } finally {
       stopSub();
       await browser.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("holds thread screenshots across observations but keeps standalone client holds short", async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), "codexhost-sb-shot-"));
+    const { tab } = createFakeTab();
+    const controller = new SidebarBrowserCollabController({
+      browser: { getTab: () => tab } as unknown as SidebarBrowser,
+    });
+    const callerThreadId = "thread-shot";
+    const params = { tabKey: tab.key, out: join(dir, "shot.png") };
+    const screenshot = () => controller.execute({ callerThreadId, command: "screenshot", params });
+    try {
+      await tab.ensurePage();
+      tab.bindCollab({ threadId: callerThreadId });
+      t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+      assert.equal((await screenshot()).ok, true);
+      const state = tab.currentControlState();
+      assert.equal(state.mode, "agent_driving");
+      assert.equal(state.actionKind, "snapshot");
+      t.mock.timers.tick(80_000);
+      for (const command of ["console", "network", "status"] as const) {
+        const result = await controller.execute({
+          callerThreadId,
+          command,
+          params: { tabKey: tab.key },
+        });
+        assert.equal(result.ok, true);
+        t.mock.timers.tick(80_000);
+        assert.equal(tab.controlMode, "agent_driving", command);
+      }
+      t.mock.timers.tick(40_000);
+      assert.equal(tab.controlMode, "idle");
+      tab.takeover("manual_button");
+      assert.equal((await screenshot()).ok, true);
+      assert.equal(tab.controlMode, "user_control");
+      tab.handback();
+      const run = await tab.beginAgentRun({ threadId: "client:cli", agentLabel: "CLI" });
+      run.finish();
+      t.mock.timers.tick(11_999);
+      assert.equal(tab.controlMode, "agent_driving");
+      t.mock.timers.tick(1);
+      assert.equal(tab.controlMode, "idle");
+    } finally {
+      await tab.close();
       await rm(dir, { recursive: true, force: true });
     }
   });
@@ -460,6 +546,52 @@ describe("SidebarBrowser Wave 4A backend improvements", () => {
     assert.equal(run5.isFinished, false);
     run5.finish();
     assert.equal(run5.isFinished, true);
+  });
+
+  it("cancels only the settled thread's waiters on settleThinkingHold and wakes other queued threads", async () => {
+    const control = new SidebarBrowserTabControlState({
+      tabKey: "collab:cross-thread-settle",
+      collabTab: true,
+      now: () => Date.now(),
+      thinkingHoldMs: 120,
+      onBroadcast: () => {},
+      onCollabChange: () => {},
+    });
+
+    const runA = await control.beginAgentRun(
+      { threadId: "thread-a", agentLabel: "A" },
+      () => "http://localhost:3000",
+    );
+    const queuedA = control.beginAgentRun(
+      { threadId: "thread-a", agentLabel: "A" },
+      () => "http://localhost:3000",
+    );
+    const queuedB = control.beginAgentRun(
+      { threadId: "thread-b", agentLabel: "B" },
+      () => "http://localhost:3000",
+    );
+    const queuedC = control.beginAgentRun(
+      { threadId: "thread-c", agentLabel: "C" },
+      () => "http://localhost:3000",
+    );
+
+    // Settling queued thread-c while thread-a is active rejects only thread-c.
+    assert.equal(control.settleThinkingHold("thread-c", "http://localhost:3000"), true);
+    await assert.rejects(() => queuedC);
+    assert.equal(runA.signal.aborted, false);
+    assert.equal(control.controlMode, "agent_driving");
+
+    // Settling active thread-a aborts runA and thread-a's queued waiter, while preserving thread-b.
+    assert.equal(control.settleThinkingHold("thread-a", "http://localhost:3000"), true);
+    assert.equal(runA.signal.aborted, true);
+    await assert.rejects(() => queuedA);
+
+    // When runA finishes, thread-b wakes cleanly instead of receiving ACTION_FAILED.
+    runA.finish();
+    const runB = await queuedB;
+    assert.equal(control.controlMode, "agent_driving");
+    assert.equal(runB.isFinished, false);
+    runB.finish();
   });
 
   it("handles named helper declarations in run-code without miswrapping them as function expressions", async () => {
@@ -1589,5 +1721,124 @@ describe("SidebarBrowser Wave 4A backend improvements", () => {
     } finally {
       await tab.close();
     }
+  });
+
+  it("filters wait.for=text by visibility only when waiting for visible state", async () => {
+    const events: string[] = [];
+    const createFakeLocator = (path: string) => ({
+      filter(opts?: { visible?: boolean }) {
+        return createFakeLocator(`${path}.filter(${JSON.stringify(opts)})`);
+      },
+      first() {
+        return createFakeLocator(`${path}.first()`);
+      },
+      async waitFor(opts?: { state?: string }) {
+        events.push(`${path}.waitFor(${opts?.state ?? "undefined"})`);
+      },
+    });
+    const fakePage = {
+      getByText(text: string) {
+        return createFakeLocator(`getByText(${text})`);
+      },
+    };
+    const { tab } = createFakeTab({ collabTab: true });
+    const session = await tab.beginAgentRun({ threadId: "t-wait-text", agentLabel: "Agent" });
+    try {
+      await executeSidebarBrowserStep({
+        tab,
+        page: fakePage as never,
+        step: { action: "wait", for: "text", text: "Ready" },
+        session,
+        timeoutMs: 3_000,
+        assertActive: () => undefined,
+        createActionError: (msg) => new Error(msg),
+      });
+      await executeSidebarBrowserStep({
+        tab,
+        page: fakePage as never,
+        step: { action: "wait", for: "text", text: "Loading", state: "hidden" },
+        session,
+        timeoutMs: 3_000,
+        assertActive: () => undefined,
+        createActionError: (msg) => new Error(msg),
+      });
+      await executeSidebarBrowserStep({
+        tab,
+        page: fakePage as never,
+        step: { action: "wait", for: "text", text: "Toast", state: "detached" },
+        session,
+        timeoutMs: 3_000,
+        assertActive: () => undefined,
+        createActionError: (msg) => new Error(msg),
+      });
+      await executeSidebarBrowserStep({
+        tab,
+        page: fakePage as never,
+        step: { action: "wait", for: "text", text: "Mounted", state: "attached" },
+        session,
+        timeoutMs: 3_000,
+        assertActive: () => undefined,
+        createActionError: (msg) => new Error(msg),
+      });
+      assert.deepEqual(events, [
+        'getByText(Ready).filter({"visible":true}).first().waitFor(visible)',
+        "getByText(Loading).first().waitFor(hidden)",
+        "getByText(Toast).first().waitFor(detached)",
+        "getByText(Mounted).first().waitFor(attached)",
+      ]);
+    } finally {
+      session.finish();
+      await tab.close();
+    }
+  });
+
+  it("omits captureBeyondViewport for viewport screenshots while preserving it for fullPage", async () => {
+    const cdpCalls: Array<{ command: string; params?: Record<string, unknown> }> = [];
+    const fakeCdp = {
+      send: async (command: string, params?: Record<string, unknown>) => {
+        cdpCalls.push({ command, ...(params === undefined ? {} : { params }) });
+        if (command === "Page.getLayoutMetrics") {
+          return {
+            cssVisualViewport: { pageX: 0, pageY: 0, clientWidth: 1280, clientHeight: 800 },
+            cssContentSize: { width: 1280, height: 2400 },
+          };
+        }
+        if (command === "Page.captureScreenshot") {
+          return { data: Buffer.from("png").toString("base64") };
+        }
+        return {};
+      },
+    };
+    const fakePage = {
+      isClosed: () => false,
+      evaluate: async () => undefined,
+    };
+
+    const viewportPng = await captureTabScreenshotViaCdp({
+      cdp: fakeCdp as never,
+      page: fakePage as never,
+      fullPage: false,
+    });
+    assert.equal(viewportPng.toString("utf8"), "png");
+    assert.deepEqual(cdpCalls, [{ command: "Page.captureScreenshot", params: { format: "png" } }]);
+
+    cdpCalls.length = 0;
+    const fullPng = await captureTabScreenshotViaCdp({
+      cdp: fakeCdp as never,
+      page: fakePage as never,
+      fullPage: true,
+    });
+    assert.equal(fullPng.toString("utf8"), "png");
+    assert.deepEqual(cdpCalls, [
+      { command: "Page.getLayoutMetrics" },
+      {
+        command: "Page.captureScreenshot",
+        params: {
+          format: "png",
+          captureBeyondViewport: true,
+          clip: { x: 0, y: 0, width: 1280, height: 2400, scale: 1 },
+        },
+      },
+    ]);
   });
 });

@@ -77,13 +77,53 @@ export async function readStableFiles<T>(
   return value;
 }
 
-/** Single-line title within the shared contract: NUL removed, whitespace folded, cut on a character. */
+const MANAGED_HOST_BLOCK_TAGS = [
+  "codexhost_skills",
+  "codexhost_role",
+  "codexhost_ui",
+  "codexhost_browser",
+  "codexhost_group",
+] as const;
+
+/**
+ * Strip leading CodexHost-injected system prompt blocks (including consecutive blocks and
+ * truncated/unclosed leading prefixes from native preview fields) while preserving any unmanaged
+ * user text that follows.
+ */
+function stripLeadingManagedHostBlocks(value: string): string {
+  let cursor = 0;
+  while (cursor < value.length) {
+    while (cursor < value.length && /\s/u.test(value[cursor]!)) cursor += 1;
+    if (cursor >= value.length) return "";
+    let matched = false;
+    for (const tag of MANAGED_HOST_BLOCK_TAGS) {
+      const openPrefix = `<${tag}`;
+      if (!value.startsWith(openPrefix, cursor)) continue;
+      const afterName = cursor + openPrefix.length;
+      const boundary = value[afterName];
+      if (boundary !== undefined && boundary !== ">" && !/\s/u.test(boundary)) continue;
+      matched = true;
+      const openEnd = boundary === ">" ? afterName : value.indexOf(">", afterName);
+      if (openEnd === -1) return "";
+      const closeTag = `</${tag}>`;
+      const closeIndex = value.indexOf(closeTag, openEnd + 1);
+      if (closeIndex === -1) return "";
+      cursor = closeIndex + closeTag.length;
+      break;
+    }
+    if (!matched) break;
+  }
+  return value.slice(cursor);
+}
+
+/** Single-line title within the shared contract: NUL removed, host blocks stripped, whitespace folded, cut on a character. */
 export function sessionImportTitle(
   value: unknown,
   maxLength = HARNESS_SESSION_IMPORT_TITLE_MAX_LENGTH,
 ): string | null {
   if (typeof value !== "string") return null;
-  const normalized = value.replaceAll("\0", "").replaceAll(/\s+/gu, " ").trim();
+  const cleaned = stripLeadingManagedHostBlocks(value.replaceAll("\0", ""));
+  const normalized = cleaned.replaceAll(/\s+/gu, " ").trim();
   if (!normalized) return null;
   // Cheap bound first: a UTF-16 length within the limit cannot exceed it in characters.
   if (normalized.length <= maxLength) return normalized;

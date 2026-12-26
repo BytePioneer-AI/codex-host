@@ -137,6 +137,8 @@
 "session.error.cookie_store" = "Could not save the session cookie. Try again.";
 "session.error.destination_url" = "Unable to construct destination URL.";
 "session.error.host_rejected" = "The computer did not return a valid codexhost sign-in.";
+"session.download.failed_message" = "Could not save this file. Please try downloading again.";
+"session.download.failed_title" = "Download Failed";
 "session.error.host_unreachable" = "Could not reach this computer. Check its network and that codexhost is running.";
 "session.error.invalid_origin" = "Saved computer address is invalid.";
 "session.error.invalid_relay" = "Saved relay address is invalid.";

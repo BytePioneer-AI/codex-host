@@ -14,6 +14,7 @@ import type {
   PropsRenderSlots,
   PropsRuntime,
   SlotBadge,
+  SlotKeywords,
 } from "@deepseek-ai/dsh-client-ui-slots";
 // Type-only: pulls ui-sidebar's SlotMap merge (the 'sidebar.settings' entry)
 // into every program that sees this contract.
@@ -33,6 +34,7 @@ export interface SettingsSectionRow {
   group?: string | undefined;
   icon?: string | undefined;
   badge?: SlotBadge | undefined;
+  keywords?: SlotKeywords | undefined;
 }
 
 /** One ordered onboarding step projected from a slot registration. */

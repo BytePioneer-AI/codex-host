@@ -79,6 +79,22 @@
   padding: 8px;
 }
 
+/* Keep an already-open push panel's width moving in lockstep with the frame's
+   animated grid tracks during focus-ratio transitions, while leaving drag,
+   fullscreen, instant exit, and initial slide-in untouched. */
+@media (prefers-reduced-motion: no-preference) {
+  :global(
+      [data-animating]:not([data-dragging]):not([data-rightbar-fullscreen]):not(
+          [data-rightbar-instant]
+        )
+    )
+    .panel[data-sidebar-right-panel="push"][data-sidebar-right-open]:not(
+      [data-sidebar-right-opening]
+    ) {
+    transition: width var(--dsh-rightbar-duration) var(--dsh-rightbar-ease);
+  }
+}
+
 :global([data-windows-titlebar]) .panel[data-sidebar-right-panel="push"] {
   padding-top: 0;
 }
@@ -439,6 +455,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .panel,
   .panel :global([data-dockkit-host="dock"]),
   .panel :global([data-dockkit-pane-header]),
   .panel :global([data-dockkit-pane-frame]),

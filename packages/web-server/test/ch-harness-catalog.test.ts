@@ -1156,3 +1156,27 @@ it("probes codex and external plugins in parallel in models() while keeping code
     ["codex", "fake"],
   );
 });
+
+it("deduplicates concurrent non-refresh models() reads while refresh=true still forces a fresh read", async (t) => {
+  const host = new FakeChChannel();
+  const events = new EventHub("/unused");
+  events.emit = () => {};
+  let displayEntryReads = 0;
+  const gate = Promise.withResolvers<void>();
+  const catalog = new ChHarnessCatalog(host, events, async () => {
+    displayEntryReads += 1;
+    await gate.promise;
+    return [];
+  });
+  t.after(() => catalog.close());
+
+  const first = catalog.models();
+  const second = catalog.models();
+  gate.resolve();
+  const [resultA, resultB] = await Promise.all([first, second]);
+  assert.equal(resultA, resultB);
+  assert.equal(displayEntryReads, 1);
+
+  await catalog.models(true);
+  assert.equal(displayEntryReads, 2);
+});

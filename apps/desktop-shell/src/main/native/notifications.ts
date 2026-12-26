@@ -9,6 +9,7 @@
  */
 
 import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { mkdirSync, promises as fsp, readFileSync } from "node:fs";
 import path from "node:path";
 
@@ -18,16 +19,28 @@ import type {
 } from "electron";
 
 import {
+  DEFAULT_NOTIFICATION_SOUND,
+  DEFAULT_NOTIFICATION_SOUND_VOLUME,
   SHELL_BUNDLE_ID,
   type NativeNotificationController,
   type NotificationClickPayload,
   type NotificationMode,
   type NotificationPermissionState,
   type NotificationSendPayload,
+  type NotificationSoundConfig,
+  type NotificationSoundPatch,
+  type NotificationSoundPreset,
   type NotificationStatePayload,
   type ShellCoreHostContext,
 } from "../../shared/contracts.js";
 import type { MacosBridge } from "./macos-bridge.js";
+import {
+  isMediaNotificationSound,
+  normalizeNotificationSoundVolume,
+  parseNotificationSoundPreset,
+  sanitizeCustomSoundPath,
+  type NotificationSoundPlayer,
+} from "./notification-sound.js";
 
 export const NOTIFICATIONS_FILE = "desktop-shell-notifications-v1.json";
 export const NOTIFICATION_CLICK_CHANNEL = "codexhost://notification-click";
@@ -41,22 +54,31 @@ const MAX_BODY_CHARS = 500;
 const MAX_TAG_CHARS = 512;
 const MAX_SESSION_ID_CHARS = 512;
 const MAX_ROOM_ID_CHARS = 512;
+const MAX_EVENT_ID_CHARS = 128;
+const EVENT_ID_PATTERN = /^[\x21-\x7e]{1,128}$/u;
 export const RATE_LIMIT_WINDOW_MS = 5_000;
 export const RATE_LIMIT_MAX_SENDS = 10;
 export const SAME_TAG_WINDOW_MS = 1_000;
+export const EVENT_ID_DEDUP_WINDOW_MS = 60_000;
+export const EVENT_ID_DEDUP_MAX_ENTRIES = 256;
 const MAX_RETAINED_NOTIFICATIONS = 32;
 
 export interface NotificationRecord {
   enabled: boolean;
   mode: NotificationMode;
+  sound: NotificationSoundPreset;
+  soundVolume: number;
+  customSoundPath: string | null;
 }
 
 export interface SanitizedNotification {
   title: string;
   body: string;
+  eventId?: string;
   tag: string | null;
   sessionId: string | null;
   roomId: string | null;
+  silent?: boolean;
 }
 
 /** Unknown or missing modes fall back to `banner` so a downgrade never turns reminders off. */
@@ -74,11 +96,29 @@ export function loadNotificationRecord(dataDir: string): NotificationRecord {
       typeof parsed === "object" &&
       typeof (parsed as { enabled?: unknown }).enabled === "boolean"
     ) {
-      const record = parsed as { enabled: boolean; mode?: unknown };
-      return { enabled: record.enabled, mode: parseNotificationMode(record.mode) };
+      const record = parsed as {
+        enabled: boolean;
+        mode?: unknown;
+        sound?: unknown;
+        soundVolume?: unknown;
+        customSoundPath?: unknown;
+      };
+      return {
+        enabled: record.enabled,
+        mode: parseNotificationMode(record.mode),
+        sound: parseNotificationSoundPreset(record.sound),
+        soundVolume: normalizeNotificationSoundVolume(record.soundVolume),
+        customSoundPath: sanitizeCustomSoundPath(record.customSoundPath),
+      };
     }
   } catch {}
-  return { enabled: false, mode: "banner" };
+  return {
+    enabled: false,
+    mode: "banner",
+    sound: DEFAULT_NOTIFICATION_SOUND,
+    soundVolume: DEFAULT_NOTIFICATION_SOUND_VOLUME,
+    customSoundPath: null,
+  };
 }
 
 /** Writes the record atomically (temp file `0o600` + fsync + rename). */
@@ -88,10 +128,18 @@ export async function persistNotificationRecord(
 ): Promise<string> {
   mkdirSync(dataDir, { recursive: true });
   const target = path.join(dataDir, NOTIFICATIONS_FILE);
-  const temp = path.join(dataDir, `.${NOTIFICATIONS_FILE}.${process.pid}.${Date.now()}.tmp`);
+  const temp = path.join(dataDir, `.${NOTIFICATIONS_FILE}.${process.pid}.${randomUUID()}.tmp`);
   const handle = await fsp.open(temp, "wx", 0o600);
   try {
-    await handle.writeFile(`${JSON.stringify({ enabled: record.enabled, mode: record.mode })}\n`);
+    await handle.writeFile(
+      `${JSON.stringify({
+        enabled: record.enabled,
+        mode: record.mode,
+        sound: record.sound,
+        soundVolume: record.soundVolume,
+        customSoundPath: record.customSoundPath,
+      })}\n`,
+    );
     await handle.sync();
   } finally {
     await handle.close();
@@ -116,6 +164,13 @@ function optionalText(value: unknown, maxChars: number): string | null {
   return truncated.length > 0 ? truncated : null;
 }
 
+function optionalEventId(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || trimmed.length > MAX_EVENT_ID_CHARS) return undefined;
+  return EVENT_ID_PATTERN.test(trimmed) ? trimmed : undefined;
+}
+
 export function sanitizeNotificationPayload(
   payload: NotificationSendPayload,
 ): SanitizedNotification | null {
@@ -123,9 +178,11 @@ export function sanitizeNotificationPayload(
     typeof payload?.title === "string" ? truncateChars(payload.title, MAX_TITLE_CHARS) : "";
   const body = typeof payload?.body === "string" ? truncateChars(payload.body, MAX_BODY_CHARS) : "";
   if (title.length === 0 && body.length === 0) return null;
+  const eventId = optionalEventId(payload.eventId);
   return {
     title,
     body,
+    ...(eventId !== undefined ? { eventId } : {}),
     tag: optionalText(payload.tag, MAX_TAG_CHARS),
     sessionId: optionalText(payload.sessionId, MAX_SESSION_ID_CHARS),
     roomId: optionalText(payload.roomId, MAX_ROOM_ID_CHARS),
@@ -147,17 +204,26 @@ function normalizeBadgeCount(count: unknown): number {
   return Math.min(Math.floor(count), Number.MAX_SAFE_INTEGER);
 }
 
-/** Pure enable/mode/badge/rate-limit state machine. */
+/** Pure enable/mode/sound/badge/rate-limit state machine. */
 export class NotificationState {
   private enabledValue: boolean;
   private modeValue: NotificationMode;
+  private soundValue: NotificationSoundPreset;
+  private soundVolumeValue: number;
+  private customSoundPathValue: string | null;
   private badgeCount = 0;
   private readonly recentSends: number[] = [];
   private readonly lastSendByTag = new Map<string, number>();
+  private readonly recentEventIds = new Map<string, number>();
 
-  constructor(record: NotificationRecord) {
+  constructor(
+    record: Pick<NotificationRecord, "enabled" | "mode"> & Partial<NotificationSoundConfig>,
+  ) {
     this.enabledValue = record.enabled;
     this.modeValue = record.mode;
+    this.soundValue = parseNotificationSoundPreset(record.sound);
+    this.soundVolumeValue = normalizeNotificationSoundVolume(record.soundVolume);
+    this.customSoundPathValue = sanitizeCustomSoundPath(record.customSoundPath);
   }
 
   get enabled(): boolean {
@@ -168,8 +234,66 @@ export class NotificationState {
     return this.modeValue;
   }
 
+  get sound(): NotificationSoundPreset {
+    return this.soundValue;
+  }
+
+  get soundVolume(): number {
+    return this.soundVolumeValue;
+  }
+
+  get customSoundPath(): string | null {
+    return this.customSoundPathValue;
+  }
+
+  /** True when the OS notification banner itself should stay silent. */
+  get osBannerSilent(): boolean {
+    return this.soundValue !== "system";
+  }
+
+  soundConfig(): NotificationSoundConfig {
+    return {
+      sound: this.soundValue,
+      soundVolume: this.soundVolumeValue,
+      customSoundPath: this.customSoundPathValue,
+    };
+  }
+
   record(): NotificationRecord {
-    return { enabled: this.enabledValue, mode: this.modeValue };
+    return {
+      enabled: this.enabledValue,
+      mode: this.modeValue,
+      sound: this.soundValue,
+      soundVolume: this.soundVolumeValue,
+      customSoundPath: this.customSoundPathValue,
+    };
+  }
+
+  setSoundConfig(patch: NotificationSoundPatch): boolean {
+    let changed = false;
+    if (patch.sound !== undefined) {
+      const next = parseNotificationSoundPreset(patch.sound);
+      if (this.soundValue !== next) {
+        this.soundValue = next;
+        changed = true;
+      }
+    }
+    if (patch.soundVolume !== undefined) {
+      const next = normalizeNotificationSoundVolume(patch.soundVolume);
+      if (this.soundVolumeValue !== next) {
+        this.soundVolumeValue = next;
+        changed = true;
+      }
+    }
+    if (patch.customSoundPath !== undefined) {
+      const next =
+        patch.customSoundPath === null ? null : sanitizeCustomSoundPath(patch.customSoundPath);
+      if (this.customSoundPathValue !== next) {
+        this.customSoundPathValue = next;
+        changed = true;
+      }
+    }
+    return changed;
   }
 
   /** System banners are shown for every mode except `badge`. */
@@ -206,10 +330,15 @@ export class NotificationState {
   }
 
   /**
-   * Allows at most 10 banners per rolling 5 s window and drops repeats of the
-   * same tag within 1 s. Never allows a banner while banners are disabled.
+   * Allows at most 10 banners per rolling 5 s window, drops repeats of the same
+   * tag within 1 s, and suppresses duplicate `eventId` deliveries within 60 s.
+   * Never allows a banner while banners are disabled.
    */
-  tryAcquireSendSlot(nowMs: number, tag: string | null = null): boolean {
+  tryAcquireSendSlot(
+    nowMs: number,
+    tag: string | null = null,
+    eventId: string | null = null,
+  ): boolean {
     if (!this.bannerEnabled) return false;
     while (this.recentSends.length > 0 && nowMs - this.recentSends[0]! >= RATE_LIMIT_WINDOW_MS) {
       this.recentSends.shift();
@@ -217,11 +346,30 @@ export class NotificationState {
     for (const [key, at] of this.lastSendByTag) {
       if (nowMs - at >= SAME_TAG_WINDOW_MS) this.lastSendByTag.delete(key);
     }
+    for (const [key, at] of this.recentEventIds) {
+      if (nowMs - at >= EVENT_ID_DEDUP_WINDOW_MS) this.recentEventIds.delete(key);
+    }
+    if (eventId !== null && this.recentEventIds.has(eventId)) return false;
     if (this.recentSends.length >= RATE_LIMIT_MAX_SENDS) return false;
     if (tag !== null && this.lastSendByTag.has(tag)) return false;
     this.recentSends.push(nowMs);
     if (tag !== null) this.lastSendByTag.set(tag, nowMs);
+    if (eventId !== null) {
+      this.recentEventIds.set(eventId, nowMs);
+      while (this.recentEventIds.size > EVENT_ID_DEDUP_MAX_ENTRIES) {
+        const oldest = this.recentEventIds.keys().next().value;
+        if (oldest === undefined) break;
+        this.recentEventIds.delete(oldest);
+      }
+    }
     return true;
+  }
+
+  releaseEventId(eventId: string, acquiredAtMs?: number): void {
+    if (acquiredAtMs !== undefined && this.recentEventIds.get(eventId) !== acquiredAtMs) {
+      return;
+    }
+    this.recentEventIds.delete(eventId);
   }
 }
 
@@ -304,7 +452,7 @@ export function createElectronNotificationPlatform(
       const instance = new deps.Notification({
         title: notification.title || "CodexHost",
         body: notification.body,
-        silent: false,
+        silent: notification.silent === true,
         ...(deps.iconPath ? { icon: deps.iconPath } : {}),
       });
       const click = sanitizeClickPayload({
@@ -374,7 +522,13 @@ export interface NotificationControllerDeps {
   /** Shows `count` on the application icon (Dock / taskbar / tray); `0` clears it. */
   applyBadge(count: number): void;
   openExternal(url: string): Promise<void>;
-  /** Called after enable/mode changes (for example to sync the macOS Dock policy). */
+  /** Optional media audio player for built-in and custom notification sounds. */
+  soundPlayer?: NotificationSoundPlayer;
+  /** Opens a native file dialog for picking a custom notification audio file. */
+  pickSoundFile?(): Promise<string | null>;
+  /** Validates a custom sound file path before saving it. */
+  validateCustomSoundFile?(filePath: string): string | null;
+  /** Called after enable/mode/sound changes (for example to sync the macOS Dock policy). */
   onSettingsChanged?(record: NotificationRecord): void;
   now?(): number;
 }
@@ -392,6 +546,10 @@ export function createNotificationController(
   const { platform } = deps;
   const now = deps.now ?? Date.now;
   const state = new NotificationState(loadNotificationRecord(ctx.dataDir));
+  const authorizedCustomPaths = new Set<string>();
+  if (state.customSoundPath !== null) {
+    authorizedCustomPaths.add(state.customSoundPath);
+  }
   let pendingClick: NotificationClickPayload | null = null;
   let lastPersisted: string = JSON.stringify(state.record());
   let persistChain: Promise<void> = Promise.resolve();
@@ -409,6 +567,11 @@ export function createNotificationController(
       }
     });
   };
+
+  const hasUnsavedState = () => JSON.stringify(state.record()) !== lastPersisted;
+
+  const isAuthorizedCustomPath = (filePath: string): boolean =>
+    deps.pickSoundFile === undefined || authorizedCustomPaths.has(filePath);
 
   const syncBadge = () => {
     if (platform.badgeSupported) deps.applyBadge(state.effectiveBadgeCount);
@@ -452,6 +615,10 @@ export function createNotificationController(
         permission,
         mode: state.mode,
         badgeSupported: platform.badgeSupported,
+        soundSupported: deps.soundPlayer?.supported === true,
+        sound: state.sound,
+        soundVolume: state.soundVolume,
+        customSoundPath: state.customSoundPath,
       };
     },
 
@@ -466,6 +633,8 @@ export function createNotificationController(
       if (state.setEnabled(value)) {
         if (!value) syncBadge();
         settingsChanged();
+      } else if (hasUnsavedState()) {
+        schedulePersist();
       }
       return value;
     },
@@ -475,8 +644,83 @@ export function createNotificationController(
       if (state.setMode(parsed)) {
         if (parsed === "banner") syncBadge();
         settingsChanged();
+      } else if (hasUnsavedState()) {
+        schedulePersist();
       }
       return parsed;
+    },
+
+    async setSound(patch) {
+      const normalizedPatch: NotificationSoundPatch = { ...patch };
+      if (
+        normalizedPatch.customSoundPath !== undefined &&
+        normalizedPatch.customSoundPath !== null
+      ) {
+        const sanitized = sanitizeCustomSoundPath(normalizedPatch.customSoundPath);
+        if (sanitized === null) {
+          throw new Error("Invalid custom notification sound path");
+        }
+        if (!isAuthorizedCustomPath(sanitized)) {
+          throw new Error("Custom notification sound must be selected through the file picker");
+        }
+        if (deps.validateCustomSoundFile) {
+          const valid = deps.validateCustomSoundFile(sanitized);
+          if (valid === null) {
+            throw new Error("Selected audio file is unsupported or unreadable");
+          }
+          normalizedPatch.customSoundPath = valid;
+        } else {
+          normalizedPatch.customSoundPath = sanitized;
+        }
+      }
+      if (state.setSoundConfig(normalizedPatch)) {
+        settingsChanged();
+      } else if (hasUnsavedState()) {
+        schedulePersist();
+      }
+      return state.soundConfig();
+    },
+
+    async previewSound(override) {
+      if (!deps.soundPlayer?.supported) return false;
+      const base = state.soundConfig();
+      let customSoundPath = base.customSoundPath;
+      if (override?.customSoundPath !== undefined) {
+        if (override.customSoundPath === null) {
+          customSoundPath = null;
+        } else {
+          const sanitized = sanitizeCustomSoundPath(override.customSoundPath);
+          if (sanitized === null || !isAuthorizedCustomPath(sanitized)) {
+            return false;
+          }
+          customSoundPath = sanitized;
+        }
+      }
+      const target: NotificationSoundConfig = {
+        sound:
+          override?.sound !== undefined ? parseNotificationSoundPreset(override.sound) : base.sound,
+        soundVolume:
+          override?.soundVolume !== undefined
+            ? normalizeNotificationSoundVolume(override.soundVolume)
+            : base.soundVolume,
+        customSoundPath,
+      };
+      return deps.soundPlayer.play(target, { interrupt: true });
+    },
+
+    async pickSoundFile() {
+      if (!deps.pickSoundFile) return null;
+      const picked = await deps.pickSoundFile();
+      if (picked === null) return null;
+      const sanitized = sanitizeCustomSoundPath(picked);
+      if (sanitized === null) return null;
+      const validated = deps.validateCustomSoundFile
+        ? deps.validateCustomSoundFile(sanitized)
+        : sanitized;
+      if (validated !== null) {
+        authorizedCustomPaths.add(validated);
+      }
+      return validated;
     },
 
     async setBadgeCount(count) {
@@ -492,9 +736,36 @@ export function createNotificationController(
       const previewBadge = state.badgeEnabled && payload.kind === "test";
       if (!state.bannerEnabled && !previewBadge) return false;
       if ((await queryPermission()) !== "granted") return false;
-      const allowed = state.tryAcquireSendSlot(now(), sanitized.tag);
+      const acquiredAt = now();
+      const allowed = state.tryAcquireSendSlot(
+        acquiredAt,
+        sanitized.tag,
+        sanitized.eventId ?? null,
+      );
       if (!allowed && !previewBadge) return false;
-      if (allowed) await platform.show(sanitized);
+      if (allowed) {
+        const soundSnapshot = state.soundConfig();
+        const mediaMode =
+          deps.soundPlayer?.supported === true && isMediaNotificationSound(soundSnapshot.sound);
+        const explicitSilent =
+          soundSnapshot.sound === "none" || (mediaMode && soundSnapshot.soundVolume <= 0);
+        const playableMedia =
+          mediaMode &&
+          soundSnapshot.soundVolume > 0 &&
+          deps.soundPlayer?.resolvePlayableFile(soundSnapshot) !== null;
+        const silent = explicitSilent || playableMedia;
+        try {
+          await platform.show({ ...sanitized, ...(silent ? { silent: true } : {}) });
+        } catch (error) {
+          if (sanitized.eventId !== undefined) {
+            state.releaseEventId(sanitized.eventId, acquiredAt);
+          }
+          throw error;
+        }
+        if (playableMedia) {
+          void deps.soundPlayer?.play(soundSnapshot).catch(() => {});
+        }
+      }
       if (previewBadge && platform.badgeSupported) {
         deps.applyBadge(1);
         return true;
@@ -514,7 +785,12 @@ export function createNotificationController(
       return click;
     },
 
+    hasPendingClick() {
+      return pendingClick !== null;
+    },
+
     dispose() {
+      deps.soundPlayer?.dispose();
       platform.dispose();
     },
   };

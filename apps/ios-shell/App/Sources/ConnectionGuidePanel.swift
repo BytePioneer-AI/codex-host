@@ -10,11 +10,11 @@ struct ConnectionGuidePanel: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            row("qrcode", title: L10n.Onboarding.qrTitle, detail: L10n.Onboarding.qrDetail)
+            row("person.badge.key", title: L10n.Onboarding.accountTitle, detail: L10n.Onboarding.accountDetail)
             Divider().padding(.leading, 38)
             row("bell.badge", title: L10n.Onboarding.alertsTitle, detail: L10n.Onboarding.alertsDetail, alerts: true)
             Divider().padding(.leading, 38)
-            row("camera", title: L10n.Onboarding.permissionsTitle, detail: L10n.Onboarding.permissionsDetail)
+            row("qrcode", title: L10n.Onboarding.permissionsTitle, detail: L10n.Onboarding.permissionsDetail)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 3)

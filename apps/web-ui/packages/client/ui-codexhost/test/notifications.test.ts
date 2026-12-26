@@ -4,15 +4,23 @@ import {
   enableNotifications,
   ensureServiceWorker,
   isIosBrowserTab,
+  notificationSoundConfig,
   notificationState,
+  pickNotificationSoundFile,
+  previewNotificationSound,
   resubmitNotifications,
   sendTestNotification,
+  setNotificationSound,
   shouldDeliverShellNotification,
   vapidKeysMatch,
 } from "../src/client/notifications.ts";
 import {
+  buildShellNotificationPayload,
   getShellNotificationBridge,
   isNativeShell,
+  reportShellMediaActivity,
+  resolveShellHandoffViewingTarget,
+  watchShellNotificationHandoff,
   type ShellNotificationBridge,
   type ShellNotificationPermission,
   type ShellNotificationState,
@@ -32,6 +40,7 @@ function fakeBrowserWindow(overrides: Record<string, unknown> = {}): Window {
 
 function fakeShellBridge(initial: Partial<ShellNotificationState> = {}) {
   let state: ShellNotificationState = {
+    ...initial,
     enabled: initial.enabled ?? false,
     permission: initial.permission ?? "prompt",
   };
@@ -84,6 +93,139 @@ describe("shell-notifications carrier detection", () => {
     expect(
       getShellNotificationBridge(fakeBrowserWindow({ __codexhostNotifications: bridge })),
     ).toBe(bridge);
+  });
+
+  it("forwards optional eventId in notification payloads and signals handoff when connected", async () => {
+    expect(
+      buildShellNotificationPayload({
+        kind: "turn",
+        title: "Done",
+        body: "Reply ready",
+        eventId: "0123456789abcdef0123456789abcdef",
+        tag: "s1",
+        sessionId: "s1",
+      }),
+    ).toEqual({
+      kind: "turn",
+      title: "Done",
+      body: "Reply ready",
+      eventId: "0123456789abcdef0123456789abcdef",
+      tag: "s1",
+      sessionId: "s1",
+    });
+
+    expect(
+      buildShellNotificationPayload({
+        kind: "turn",
+        title: "Done",
+        body: "Reply ready",
+      }),
+    ).toEqual({
+      kind: "turn",
+      title: "Done",
+      body: "Reply ready",
+    });
+
+    // Legacy shells without notifyReady degrade into a no-op.
+    const listeners = new Set<() => void>();
+    let state: string | undefined = "connecting";
+    const connection = {
+      getSnapshot: () => state,
+      subscribe: (listener: () => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    };
+    const emitState = (next: string | undefined) => {
+      state = next;
+      for (const listener of [...listeners]) listener();
+    };
+
+    const legacyStop = watchShellNotificationHandoff({}, connection);
+    expect(listeners.size).toBe(0);
+    legacyStop();
+
+    // Modern shells notify on each transition into "connected" (including initial "connected") and swallow rejections.
+    const notifyReady = vi.fn(async () => {
+      throw new Error("old shell");
+    });
+    const stop = watchShellNotificationHandoff({ notifyReady }, connection);
+    expect(notifyReady).not.toHaveBeenCalled();
+
+    emitState("connected");
+    emitState("connected");
+    expect(notifyReady).toHaveBeenCalledTimes(1);
+
+    emitState("reconnecting");
+    emitState("connected");
+    expect(notifyReady).toHaveBeenCalledTimes(2);
+
+    stop();
+    emitState("disconnected");
+    emitState("connected");
+    expect(notifyReady).toHaveBeenCalledTimes(2);
+
+    // Immediate handoff when already connected at mount, carrying active foreground viewing target.
+    const notifyReadyImmediate = vi.fn(async () => undefined);
+    const stopImmediate = watchShellNotificationHandoff(
+      { notifyReady: notifyReadyImmediate },
+      connection,
+      () => ({ viewingSessionId: "sess-active" }),
+    );
+    expect(notifyReadyImmediate).toHaveBeenCalledTimes(1);
+    expect(notifyReadyImmediate).toHaveBeenCalledWith({ viewingSessionId: "sess-active" });
+    stopImmediate();
+
+    // Viewing target resolver distinguishes focused 1:1 sessions, group rooms, covered panels, and unfocused windows.
+    expect(
+      resolveShellHandoffViewingTarget({
+        visibilityState: "visible",
+        hasFocus: true,
+        isMainViewCovered: () => false,
+        sessionsById: () => ({
+          "s-1": { id: "s-1", retainedBy: { mainView: 1 } },
+          "s-2": { id: "s-2", retainedBy: {} },
+        }),
+      }),
+    ).toEqual({ viewingSessionId: "s-1" });
+
+    expect(
+      resolveShellHandoffViewingTarget({
+        visibilityState: "visible",
+        hasFocus: true,
+        isMainViewCovered: () => true,
+        sessionsById: () => ({
+          "s-1": { id: "s-1", retainedBy: { mainView: 1 } },
+        }),
+        groupStore: {
+          store: {
+            getSnapshot: () => ({ activeRoomId: "room-7", rooms: [{ roomId: "room-7" }] }),
+          },
+          isViewingRoom: (roomId) => roomId === "room-7",
+        },
+      }),
+    ).toEqual({ viewingRoomId: "room-7" });
+
+    expect(
+      resolveShellHandoffViewingTarget({
+        visibilityState: "visible",
+        hasFocus: false,
+        isMainViewCovered: () => false,
+        sessionsById: () => ({ "s-1": { id: "s-1", retainedBy: { mainView: 1 } } }),
+      }),
+    ).toBeUndefined();
+
+    // Media activity helper delegates safely to the shell preload bridge.
+    const setMediaActivity = vi.fn();
+    reportShellMediaActivity(
+      "realtime-voice",
+      true,
+      fakeBrowserWindow({ __codexhostSetMediaActivity: setMediaActivity }),
+    );
+    expect(setMediaActivity).toHaveBeenCalledWith("realtime-voice", true);
+    expect(() =>
+      reportShellMediaActivity("realtime-voice", false, fakeBrowserWindow()),
+    ).not.toThrow();
   });
 });
 
@@ -153,6 +295,45 @@ describe("native shell notification driver", () => {
 
     expect(await disableNotifications(win)).toBe("off");
     expect(bridge.setEnabled).toHaveBeenLastCalledWith(false);
+  });
+
+  it("reads and updates desktop notification sound settings and degrades cleanly on older shells", async () => {
+    const legacy = fakeShellBridge({ enabled: true, permission: "granted" });
+    const legacyWin = fakeBrowserWindow({ __codexhostNotifications: legacy.bridge });
+    expect(await notificationSoundConfig(legacyWin)).toBeUndefined();
+    expect(await previewNotificationSound(undefined, legacyWin)).toBe(false);
+    expect(await pickNotificationSoundFile(legacyWin)).toBeNull();
+
+    const modern = fakeShellBridge({
+      enabled: true,
+      permission: "granted",
+      soundSupported: true,
+      sound: "chime",
+      soundVolume: 55,
+      customSoundPath: "/tmp/ping.wav",
+    });
+    modern.bridge.setSound = vi.fn(async (patch) => ({
+      sound: patch.sound ?? "chime",
+      soundVolume: patch.soundVolume ?? 55,
+      customSoundPath:
+        patch.customSoundPath !== undefined ? patch.customSoundPath : "/tmp/ping.wav",
+    }));
+    modern.bridge.previewSound = vi.fn(async () => true);
+    modern.bridge.pickSoundFile = vi.fn(async () => "/tmp/custom.mp3");
+    const modernWin = fakeBrowserWindow({ __codexhostNotifications: modern.bridge });
+
+    expect(await notificationSoundConfig(modernWin)).toEqual({
+      sound: "chime",
+      soundVolume: 55,
+      customSoundPath: "/tmp/ping.wav",
+    });
+    expect(await setNotificationSound({ sound: "bell", soundVolume: 80 }, modernWin)).toEqual({
+      sound: "bell",
+      soundVolume: 80,
+      customSoundPath: "/tmp/ping.wav",
+    });
+    expect(await previewNotificationSound({ sound: "bell" }, modernWin)).toBe(true);
+    expect(await pickNotificationSoundFile(modernWin)).toBe("/tmp/custom.mp3");
   });
 
   it("suppresses native shell notifications only when focused on the same active session", () => {

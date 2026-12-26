@@ -777,16 +777,27 @@
 }
 
 .peerSkeletonBlock {
+  position: relative;
   display: block;
+  overflow: hidden;
   border-radius: 6px;
+  background: var(--dsw-alias-bg-skeleton);
+}
+
+.peerSkeletonBlock::after {
+  content: "";
+  position: absolute;
+  inset: 0;
   background: linear-gradient(
     90deg,
-    var(--dsw-alias-bg-skeleton) 25%,
+    transparent 0%,
     color-mix(in srgb, var(--dsw-alias-label-primary) 9%, transparent) 50%,
-    var(--dsw-alias-bg-skeleton) 75%
+    transparent 100%
   );
-  background-size: 200% 100%;
+  transform: translateX(-100%);
   animation: peerSkeletonShimmer 1.4s ease-in-out infinite;
+  animation-play-state: var(--dsh-anim-play-state, running);
+  pointer-events: none;
 }
 
 .peerSkeletonDot {
@@ -815,10 +826,10 @@
 
 @keyframes peerSkeletonShimmer {
   from {
-    background-position: 200% 0;
+    transform: translateX(-100%);
   }
   to {
-    background-position: -200% 0;
+    transform: translateX(100%);
   }
 }
 
@@ -979,12 +990,6 @@
   overflow-wrap: anywhere;
 }
 
-@keyframes sshSetupSpin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
 .sshSetupView {
   display: flex;
   flex-direction: column;
@@ -1070,15 +1075,6 @@
   color: var(--dsw-alias-state-error-primary);
 }
 
-.sshSetupHeroSpinner {
-  width: 16px;
-  height: 16px;
-  border-radius: 999px;
-  border: 2px solid color-mix(in srgb, currentColor 22%, transparent);
-  border-top-color: currentColor;
-  animation: sshSetupSpin 0.8s linear infinite;
-}
-
 .sshSetupHeroText {
   display: flex;
   flex-direction: column;
@@ -1160,15 +1156,6 @@
   height: 12px;
 }
 
-.sshSetupStepSpinner {
-  width: 12px;
-  height: 12px;
-  border-radius: 999px;
-  border: 1.75px solid color-mix(in srgb, currentColor 24%, transparent);
-  border-top-color: currentColor;
-  animation: sshSetupSpin 0.8s linear infinite;
-}
-
 .sshSetupStepBody {
   display: flex;
   flex-direction: column;
@@ -1210,13 +1197,6 @@
   font-size: 12.5px;
   line-height: 18px;
   overflow-wrap: anywhere;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .sshSetupHeroSpinner,
-  .sshSetupStepSpinner {
-    animation: none;
-  }
 }
 
 .sshEndpointPill {
@@ -2489,7 +2469,8 @@
   stroke-linecap: round;
   stroke-dasharray: 26 240;
   opacity: var(--beam-pulse-opacity);
-  animation: topologyBeamTravel 2.4s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  animation: topologyBeamTravel 2.4s linear infinite;
+  animation-play-state: var(--dsh-anim-play-state, running);
 }
 
 .topologyBeamGroup[data-mutual="true"] .topologyBeamPulse {
@@ -2738,18 +2719,6 @@
 .dangerConfirm:hover:not(:disabled) {
   background: color-mix(in srgb, var(--dsw-static-red-600) 88%, #000);
   color: white;
-}
-
-.spinner {
-  flex: none;
-  display: inline-flex;
-  animation: spin 0.85s linear infinite;
-}
-
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
 }
 
 @media (max-width: 640px) {
@@ -3057,7 +3026,8 @@
   stroke-linecap: round;
   stroke-dasharray: 22 220;
   opacity: 0.72;
-  animation: topologyBeamTravel 2.2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  animation: topologyBeamTravel 2.2s linear infinite;
+  animation-play-state: var(--dsh-anim-play-state, running);
 }
 
 .syncEdgeChevron {
@@ -3659,13 +3629,12 @@
 
 @media (prefers-reduced-motion: reduce) {
   .syncEdgePulse,
-  .spinner,
-  .peerSkeletonBlock {
+  .peerSkeletonBlock::after {
     animation: none;
   }
 
-  .peerSkeletonBlock {
-    background: var(--dsw-alias-bg-skeleton);
+  .peerSkeletonBlock::after {
+    display: none;
   }
 
   .syncEdgeGroup,

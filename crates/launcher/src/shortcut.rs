@@ -301,7 +301,7 @@ pub fn run(arguments: &[String]) -> Result<(), Box<dyn Error>> {
             Ok(())
         }
         [action] if action == "status" => {
-            let status = current_status(&data_dir)?;
+            let status = reported_status(&data_dir)?;
             if !status.supported {
                 println!("unsupported");
             } else if status.installed {
@@ -320,13 +320,41 @@ pub fn run(arguments: &[String]) -> Result<(), Box<dyn Error>> {
             Ok(())
         }
         [action, flag] if action == "status" && flag == "--json" => {
-            let status = current_status(&data_dir)?;
+            let status = reported_status(&data_dir)?;
             println!("{}", status.to_json());
             Ok(())
         }
         _ => Err(format!("usage: {USAGE}").into()),
     }
 }
+
+// Only explicit status checks should start PowerShell, never the startup prompt.
+#[cfg(target_os = "windows")]
+fn reported_status(data_dir: &Path) -> Result<ShortcutStatus, Box<dyn Error>> {
+    let mut status = current_status(data_dir)?;
+    let mut valid = Vec::new();
+    for path in status.paths {
+        let script = format!(
+            "$ErrorActionPreference = 'Stop'; \
+             $shell = New-Object -ComObject WScript.Shell; \
+             $link = $shell.CreateShortcut({}); \
+             if ([string]::IsNullOrWhiteSpace($link.TargetPath)) {{ exit 3 }}",
+            powershell_single_quote(&path.to_string_lossy()),
+        );
+        let result = run_shortcut_script(&script)?;
+        match result.code() {
+            Some(0) => valid.push(path),
+            Some(3) => (),
+            _ => return Err(format!("could not inspect shortcut {}", path.display()).into()),
+        }
+    }
+    status.installed = !valid.is_empty();
+    status.paths = valid;
+    Ok(status)
+}
+
+#[cfg(not(target_os = "windows"))]
+use self::current_status as reported_status;
 
 fn current_status(data_dir: &Path) -> Result<ShortcutStatus, Box<dyn Error>> {
     let decision = PromptRecord::read(data_dir)?.map(|record| record.decision);
@@ -659,19 +687,38 @@ fn build_windows_shortcut_script(
     working_dir: &Path,
 ) -> String {
     format!(
-        "$shell = New-Object -ComObject WScript.Shell; \
+        "$ErrorActionPreference = 'Stop'; \
+         $shell = New-Object -ComObject WScript.Shell; \
          $shortcut = $shell.CreateShortcut({path}); \
          $shortcut.TargetPath = {target}; \
          $shortcut.Arguments = '--start-menu'; \
          $shortcut.WorkingDirectory = {workdir}; \
          $shortcut.IconLocation = {icon}; \
          $shortcut.Description = 'CodexHost'; \
-         $shortcut.Save()",
+         $shortcut.Save(); \
+         $saved = $shell.CreateShortcut({path}); \
+         if ($saved.TargetPath -ne {target} -or $saved.Arguments -ne '--start-menu') {{ \
+             throw 'CodexHost shortcut verification failed' \
+         }}",
         path = powershell_single_quote(&shortcut_path.to_string_lossy()),
         target = powershell_single_quote(&target_exe.to_string_lossy()),
         workdir = powershell_single_quote(&working_dir.to_string_lossy()),
         icon = powershell_single_quote(&format!("{},0", target_exe.to_string_lossy())),
     )
+}
+
+#[cfg(target_os = "windows")]
+fn run_shortcut_script(script: &str) -> io::Result<std::process::ExitStatus> {
+    Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+        ])
+        .arg(script)
+        .status()
 }
 
 #[cfg(target_os = "windows")]
@@ -700,7 +747,10 @@ pub(crate) fn leave_npm_platform_working_directory() {
 
 #[cfg(target_os = "windows")]
 fn install_shortcuts() -> Result<Vec<PathBuf>, Box<dyn Error>> {
-    let executable = env::current_exe()?.canonicalize()?;
+    // current_exe is absolute on Windows, and canonicalize or a verbatim
+    // parent launch can add a `\\?\` prefix that WScript.Shell rejects when
+    // setting TargetPath.
+    let executable = codexhost_platform::node_entrypoint_path(&env::current_exe()?);
     let install_root = executable
         .parent()
         .and_then(Path::parent)
@@ -721,16 +771,7 @@ fn install_shortcuts() -> Result<Vec<PathBuf>, Box<dyn Error>> {
             fs::create_dir_all(parent)?;
         }
         let script = build_windows_shortcut_script(shortcut, &executable, &working_dir);
-        let status = Command::new("powershell.exe")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-WindowStyle",
-                "Hidden",
-                "-Command",
-            ])
-            .arg(&script)
-            .status()?;
+        let status = run_shortcut_script(&script)?;
         if !status.success() {
             return Err(format!(
                 "could not create Windows shortcut at {} (exit {status})",
@@ -940,6 +981,32 @@ mod tests {
         );
 
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    fn shortcut_install_does_not_report_success_for_an_empty_target() {
+        let dir = env::temp_dir().join(format!("codexhost-link-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let link = dir.join("test.lnk");
+        let exe = env::current_exe().unwrap();
+        let install = |target: &Path| {
+            let script = build_windows_shortcut_script(&link, target, &dir);
+            run_shortcut_script(&script).unwrap().success()
+        };
+        let check = format!(
+            "$ErrorActionPreference = 'Stop'; \
+             $link = (New-Object -ComObject WScript.Shell).CreateShortcut({}); \
+             if ($link.TargetPath -ne {}) {{ exit 1 }}",
+            powershell_single_quote(&link.to_string_lossy()),
+            powershell_single_quote(&exe.to_string_lossy()),
+        );
+        let rejected = !install(&exe.canonicalize().unwrap());
+        let verified = rejected || run_shortcut_script(&check).unwrap().success();
+        let repaired = install(&exe) && run_shortcut_script(&check).unwrap().success();
+        fs::remove_file(link).unwrap();
+        fs::remove_dir(dir).unwrap();
+        assert!(verified && repaired);
     }
 
     #[test]

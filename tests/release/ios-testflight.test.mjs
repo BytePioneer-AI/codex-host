@@ -11,6 +11,7 @@ import {
   createAscJwt,
   decideTestFlightPlan,
   distributeTestFlightBuild,
+  isReleaseTagRef,
   normalizeMarketingVersion,
   parseAscBuildsPayload,
   planTestFlightRun,
@@ -220,7 +221,7 @@ describe("decideTestFlightPlan", () => {
     },
   ];
 
-  it("never uploads on pull_request and skips push when only non-source files (e.g. README) changed", () => {
+  it("never uploads on pull_request, branch pushes, test tags, or release tags without iOS source changes", () => {
     const prPlan = decideTestFlightPlan({
       trigger: "pull_request",
       packageVersion: "0.57.0-beta.1",
@@ -234,22 +235,51 @@ describe("decideTestFlightPlan", () => {
     expect(prPlan.marketingVersion).toBe("0.57.0");
     expect(prPlan.buildNumber).toBe("21");
 
-    const docsPushPlan = decideTestFlightPlan({
+    const branchPushPlan = decideTestFlightPlan({
       trigger: "push",
+      ref: "refs/heads/main",
+      packageVersion: "0.57.0",
+      runNumber: 25,
+      iosSourceChanged: true,
+      builds: sampleBuilds,
+      nowMs: NOW_MS,
+    });
+    expect(branchPushPlan.shouldUpload).toBe(false);
+    expect(branchPushPlan.reason).toBe("non-release-push");
+
+    const testTagPushPlan = decideTestFlightPlan({
+      trigger: "push",
+      ref: "refs/tags/v0.57.0-test.1",
+      packageVersion: "0.57.0",
+      runNumber: 25,
+      iosSourceChanged: true,
+      builds: sampleBuilds,
+      nowMs: NOW_MS,
+    });
+    expect(testTagPushPlan.shouldUpload).toBe(false);
+    expect(testTagPushPlan.reason).toBe("non-release-push");
+    expect(isReleaseTagRef("refs/tags/v0.57.0")).toBe(true);
+    expect(isReleaseTagRef("refs/tags/v0.57.0-rc.1")).toBe(true);
+    expect(isReleaseTagRef("refs/tags/v0.57.0-test")).toBe(false);
+
+    const unchangedTagPlan = decideTestFlightPlan({
+      trigger: "push",
+      ref: "refs/tags/v0.57.0",
       packageVersion: "0.57.0",
       runNumber: 25,
       iosSourceChanged: false,
       builds: sampleBuilds,
       nowMs: NOW_MS,
     });
-    expect(docsPushPlan.shouldUpload).toBe(false);
-    expect(docsPushPlan.reason).toBe("no-ios-source-changes");
-    expect(docsPushPlan.buildNumber).toBe("25");
+    expect(unchangedTagPlan.shouldUpload).toBe(false);
+    expect(unchangedTagPlan.reason).toBe("no-ios-source-changes");
+    expect(unchangedTagPlan.buildNumber).toBe("25");
   });
 
-  it("uploads on push with iOS source changes using maxSemver and monotonic buildNumber", () => {
+  it("uploads on release tag push with iOS source changes using maxSemver and monotonic buildNumber", () => {
     const newerPkgPlan = decideTestFlightPlan({
       trigger: "push",
+      ref: "refs/tags/v0.57.0",
       packageVersion: "0.57.0",
       runNumber: 15,
       iosSourceChanged: true,
@@ -265,6 +295,7 @@ describe("decideTestFlightPlan", () => {
 
     const olderPkgPlan = decideTestFlightPlan({
       trigger: "push",
+      ref: "refs/tags/v0.56.0",
       packageVersion: "0.56.0",
       runNumber: 99,
       iosSourceChanged: true,
@@ -452,15 +483,30 @@ describe("planTestFlightRun & CLI plan", () => {
 
     const pushPlan = await planTestFlightRun({
       trigger: "push",
+      ref: "refs/tags/v0.56.1",
       packageVersion: "0.56.1",
       runNumber: 14,
       iosSourceChanged: true,
       log: (line) => logs.push(line),
     });
     expect(pushPlan).toMatchObject({
-      shouldRunMacos: true,
+      shouldRunMacos: false,
       shouldUpload: false,
       reason: "missing-asc-secrets",
+    });
+
+    const unchangedTagPlan = await planTestFlightRun({
+      trigger: "push",
+      ref: "refs/tags/v0.56.1",
+      packageVersion: "0.56.1",
+      runNumber: 14,
+      iosSourceChanged: false,
+      log: (line) => logs.push(line),
+    });
+    expect(unchangedTagPlan).toMatchObject({
+      shouldRunMacos: false,
+      shouldUpload: false,
+      reason: "no-ios-source-changes",
     });
 
     await expect(

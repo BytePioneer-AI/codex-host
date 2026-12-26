@@ -25,6 +25,7 @@ const INDEPENDENT = new Set([
   "turn-error",
   "turn-max-tokens",
   "turn-tail",
+  "ui-card",
 ]);
 type ProcessInput = ConversationGroupInput<ChatConversationViewNode>;
 

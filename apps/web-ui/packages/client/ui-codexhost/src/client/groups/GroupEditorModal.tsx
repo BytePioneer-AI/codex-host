@@ -73,6 +73,7 @@ import {
 } from "./group-editor-permissions.ts";
 import { PLAIN_HARNESS_ACCENT, resolveAccentHex, RoleBezelAvatar } from "./GroupAvatarStack.tsx";
 import { GroupMemberManagement } from "./GroupMemberManagement.tsx";
+import type { MemberOrder } from "./group-members.ts";
 import { useImeGuard } from "./ime-guard.ts";
 import type { GroupStore } from "./store.ts";
 import {
@@ -156,6 +157,7 @@ function hostStateLabelKey(
 }
 
 export interface GroupEditorMemberManagementProps {
+  readonly memberOrder: MemberOrder;
   readonly groupStore: GroupStore;
   readonly sessionStatuses: SessionStatusSnapshot;
   readonly harnessLabelOf: (harnessId: string) => string;
@@ -2736,6 +2738,7 @@ function GroupEditorModalContent({
                     </div>
                   ) : existingMembers.length > 0 ? (
                     <GroupMemberManagement
+                      memberOrder={memberManagement.memberOrder}
                       room={existingRoom}
                       members={existingMembers}
                       effectiveLeaderMemberId={memberManagement.effectiveLeaderMemberId}

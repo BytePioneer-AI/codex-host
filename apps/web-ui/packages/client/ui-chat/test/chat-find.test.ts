@@ -523,6 +523,13 @@ describe("find-dom visible text walker, auto-expand, and highlight guards", () =
     scrollRangeIntoViewWithMargin(innerTarget, 76);
     expect(scrollToSpy).toHaveBeenCalled();
     expect(processBody.scrollTop).toBeGreaterThan(0);
+
+    processBody.setAttribute("data-process-scroll-reversed", "");
+    processBody.scrollTop = 0;
+    innerTarget.getBoundingClientRect = () =>
+      ({ top: 20, bottom: 40, height: 20, width: 100, left: 0, right: 100 }) as DOMRect;
+    scrollRangeIntoViewWithMargin(innerTarget, 76);
+    expect(processBody.scrollTop).toBe(-160);
   });
 });
 
@@ -616,7 +623,11 @@ function buildFoldedTurnFixture() {
         time: 1001,
         callId: "call-1",
         name: "grep",
-        args: fakeToolArgs({ pattern: "连接池配置", path: "src/db/pool.ts" }),
+        args: fakeToolArgs({
+          pattern: "连接池配置",
+          path: "src/db/pool.ts",
+          description: "overview\nHIDDEN_SECOND_LINE",
+        }),
         call: { name: "grep", argsRaw: '{"pattern":"连接池配置"}' },
         callTime: 1000,
         content: [{ type: "text", text: "OUTPUT_ONLY_NOISE 连接池工具输出不应命中" }],
@@ -735,6 +746,10 @@ describe("find-loaded-model and transient search reveal", () => {
     expect(result.matches[3]?.turnToExpand).toBeUndefined();
 
     expect(
+      collectLoadedChatMatches({ entries, groupedView, nodeStore, query: "HIDDEN_SECOND_LINE" })
+        .matches,
+    ).toHaveLength(0);
+    expect(
       collectLoadedChatMatches({ entries, groupedView, nodeStore, query: "OUTPUT_ONLY_NOISE" })
         .matches,
     ).toHaveLength(0);
@@ -780,6 +795,7 @@ describe("find-loaded-model and transient search reveal", () => {
     expect(uiState.isGroupEffectivelyOpen(groupKey)).toBe(true);
     expect(uiState.isGroupOpen(groupKey)).toBe(false);
     expect(uiState.isReasoningSearchRevealed("a1", 0)).toBe(true);
+    expect(uiState.getSearchReveal()?.groupMemberKey).toBe("a1");
     expect(buildRows().map((r) => r.key)).toEqual([
       '["node","u1",null]',
       '["node","tp1",null]',
@@ -844,6 +860,17 @@ describe("find-loaded-model and transient search reveal", () => {
     expect(visible[0]?.toString()).toBe("pool.ts");
     expect(visible[1]?.toString()).toBe("pool.ts");
 
+    const mixed = document.createElement("div");
+    mixed.innerHTML =
+      '<div data-chat-flow-key="mixed"><div><div data-code-block-content>preview</div><button data-code-fold-toggle aria-expanded="false"></button></div><p>needle</p></div>';
+    expect(
+      locateLoadedMatchRange(
+        mixed,
+        { id: "mixed-0", rowKey: "mixed", flowKey: "mixed", occurrenceInTarget: 0 },
+        "needle",
+        { strictOccurrence: true },
+      ),
+    ).toBeNull();
     const located = locateLoadedMatchRange(
       container,
       {
@@ -1059,6 +1086,23 @@ describe("useChatFind, fold toggle, and bar layout regressions", () => {
       });
       expect(latestFind!.totalMatches).toBe(6);
       expect(latestFind!.activeIndex).toBe(3);
+
+      // A history jump may still await its DOM row after pagination completes.
+      // Changing the search must prevent that row from stealing the viewport.
+      act(() => latestFind!.step(-1));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(20);
+      });
+      act(() => latestFind!.setQuery("initial"));
+      const oldRow = document.createElement("div");
+      oldRow.setAttribute("data-message-id", "m-old");
+      oldRow.setAttribute("data-chat-flow-kind", "user");
+      oldRow.scrollIntoView = vi.fn();
+      host.querySelector("[data-chat-flow-kind]")!.parentElement!.appendChild(oldRow);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60);
+      });
+      expect(oldRow.scrollIntoView).not.toHaveBeenCalled();
     } finally {
       act(() => {
         root.unmount();
@@ -1223,6 +1267,15 @@ describe("useChatFind, fold toggle, and bar layout regressions", () => {
         flushRaf();
       });
       expect(latestFind!.activeIndex).toBe(1);
+      expect(codeExpanded).toBe(true);
+
+      // Navigating back to prose in this message releases only the search-owned fold.
+      act(() => latestFind!.step(-1));
+      act(() => flushRaf());
+      expect(latestFind!.activeIndex).toBe(0);
+      expect(codeExpanded).toBe(false);
+      act(() => latestFind!.step(1));
+      act(() => flushRaf());
       expect(codeExpanded).toBe(true);
 
       // Closing find automatically re-collapses the transiently expanded code block.
@@ -1430,5 +1483,45 @@ describe("useChatFind, fold toggle, and bar layout regressions", () => {
       });
       region.remove();
     }
+  });
+
+  it("scrolls column-reverse process scrollers within [-floor, 0] instead of clamping to 0", () => {
+    const scroller = document.createElement("div");
+    scroller.setAttribute("data-process-scroll-reversed", "");
+    scroller.style.overflowY = "auto";
+    const target = document.createElement("div");
+    scroller.appendChild(target);
+    document.body.appendChild(scroller);
+
+    // Content height = 1000, viewport height = 400 -> floor = 600, valid scrollTop range = [-600, 0].
+    Object.defineProperty(scroller, "clientHeight", { value: 400, configurable: true });
+    Object.defineProperty(scroller, "scrollHeight", { value: 1000, configurable: true });
+    scroller.scrollTop = 0;
+    scroller.getBoundingClientRect = () =>
+      ({ top: 0, bottom: 400, left: 0, right: 400, width: 400, height: 400 }) as DOMRect;
+    // Older match sits 250px above viewport top.
+    target.getBoundingClientRect = () =>
+      ({ top: -250, bottom: -230, left: 0, right: 400, width: 400, height: 20 }) as DOMRect;
+
+    const scrollTo = vi.fn();
+    scroller.scrollTo = scrollTo;
+
+    scrollRangeIntoViewWithMargin(target, 76);
+
+    // desiredOffset = max(76, 400 * 0.35) = 140 -> delta = -250 - 140 = -390.
+    // Must stay at negative scrollTop (-390), NEVER clamped to 0.
+    expect(scrollTo).toHaveBeenCalledTimes(1);
+    const call = scrollTo.mock.calls[0]?.[0] as ScrollToOptions;
+    expect(call.top).toBe(-390);
+    expect(call.top).toBeLessThan(0);
+
+    // Match far beyond top edge clamps to -floor (-600), not below it or to 0.
+    scrollTo.mockClear();
+    target.getBoundingClientRect = () =>
+      ({ top: -900, bottom: -880, left: 0, right: 400, width: 400, height: 20 }) as DOMRect;
+    scrollRangeIntoViewWithMargin(target, 76);
+    expect((scrollTo.mock.calls[0]?.[0] as ScrollToOptions).top).toBe(-600);
+
+    scroller.remove();
   });
 });

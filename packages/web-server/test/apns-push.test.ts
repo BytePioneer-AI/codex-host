@@ -856,3 +856,55 @@ it("blocks hostnames resolving to private IPs, protects cross-owner capacity, an
   assert.equal(trustedCall?.headers.get("authorization"), "Bearer relay-secret-123");
   assert.equal(otherCall?.headers.get("authorization"), null);
 });
+
+it("forwards stable eventId onto codexhost/notification EventHub emissions alongside shellStream", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "codexhost-eventid-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const data = new DataDir(root);
+  const host = new FakeChChannel();
+  const row = host.add("thread-eventid-1", "/workspace", "EventId Forwarding");
+
+  const emitted: Array<{ event: string; args: unknown[] }> = [];
+  const events = new EventHub();
+  Object.defineProperty(events, "clientCount", { get: () => 1 });
+  const originalEmit = events.emit.bind(events);
+  events.emit = ((event: string, ...args: unknown[]) => {
+    emitted.push({ event, args });
+    return originalEmit(event, ...args);
+  }) as EventHub["emit"];
+
+  const stack = createWebNotificationStack({
+    data,
+    events,
+    realtime: host.realtime,
+    localCredential: "local",
+    hostId: () => "h1",
+    hostName: () => "Mac",
+  });
+  t.after(() => stack.close());
+
+  const publishedEventIds: string[] = [];
+  const originalPublish = stack.shellStream.publish.bind(stack.shellStream);
+  stack.shellStream.publish = ((eventId, message) => {
+    publishedEventIds.push(eventId);
+    return originalPublish(eventId, message);
+  }) as typeof stack.shellStream.publish;
+
+  host.changed(row.id, "turn/completed");
+  await delay(10);
+
+  const notificationEmit = emitted.find((entry) => entry.event === "codexhost/notification");
+  assert.ok(notificationEmit !== undefined, "expected codexhost/notification emission");
+  const payload = notificationEmit.args[0] as {
+    eventId?: string;
+    title: string;
+    sessionId?: string;
+    kind: string;
+  };
+  assert.equal(typeof payload.eventId, "string");
+  assert.match(payload.eventId!, /^[0-9a-f]{32}$/u);
+  assert.equal(payload.eventId, publishedEventIds[0]);
+  assert.equal(payload.title, "EventId Forwarding");
+  assert.equal(payload.sessionId, row.id);
+  assert.equal(payload.kind, "turn");
+});

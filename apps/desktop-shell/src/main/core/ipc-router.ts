@@ -1,11 +1,16 @@
 import { BrowserWindow, ipcMain, type IpcMainInvokeEvent } from "electron";
 
 import {
+  NOTIFICATION_SOUND_PRESETS,
   SHELL_IPC_COMMANDS,
   type DownloadStartParams,
   type MenuBarIconStatePayload,
   type NotificationMode,
   type NotificationSendPayload,
+  type NotificationSoundConfig,
+  type NotificationSoundPatch,
+  type NotificationSoundPreset,
+  type NotificationStreamHandoffPayload,
   type ShellIpcCommand,
   type SidebarBrowserBounds,
   type SidebarBrowserCookieOffer,
@@ -16,6 +21,7 @@ import {
   type SidebarBrowserImportedSiteRecord,
   type SidebarBrowserNavAction,
   type SidebarCookieBrowserId,
+  type WindowVisibilityPayload,
 } from "../../shared/contracts.js";
 import { authorizeIpcCommand, type OriginCheckContext } from "./security.js";
 import type { LaunchSurface, PreloadBootstrapConfig, WindowThemeSource } from "./types.js";
@@ -50,7 +56,7 @@ export interface ShellIpcHandlers {
   windowSetTheme(caller: IpcCallerInfo, theme: WindowThemeSource): void;
   windowChromeState(caller: IpcCallerInfo): { maximized: boolean; fullscreen: boolean };
   showPageMenu(caller: IpcCallerInfo, x?: number, y?: number): void;
-  windowVisibilityGet(caller: IpcCallerInfo): { hidden: boolean; revision: number };
+  windowVisibilityGet(caller: IpcCallerInfo): WindowVisibilityPayload;
   windowZoomGet(): { percent: number; ladder: readonly number[]; revision: number };
   windowZoomStep(
     caller: IpcCallerInfo,
@@ -75,14 +81,19 @@ export interface ShellIpcHandlers {
   hostSwitchReturnHome(): void;
   startupDiagnosticReport(diagnostic: unknown): void;
   memoryDiagnosticReport(caller: IpcCallerInfo, sample: unknown): void;
+  windowSetMediaActivity(source: string, active: boolean): void;
   windowSetMemoryDraft(active: boolean): void;
   notificationTakeClick(): unknown;
   notificationGetState(): Promise<unknown>;
   notificationRequestPermission(): Promise<unknown>;
   notificationSetEnabled(enabled: boolean): Promise<boolean>;
   notificationSetMode(mode: NotificationMode): Promise<NotificationMode>;
+  notificationSetSound(patch: NotificationSoundPatch): Promise<NotificationSoundConfig>;
+  notificationPreviewSound(override?: NotificationSoundPatch): Promise<boolean>;
+  notificationPickSoundFile(): Promise<string | null>;
   notificationSetBadgeCount(count: number): Promise<boolean>;
   notificationSend(payload: NotificationSendPayload): Promise<boolean>;
+  notificationStreamHandoff(payload?: NotificationStreamHandoffPayload): void;
   notificationOpenSettings(): Promise<void>;
   downloadStart(params: DownloadStartParams): Promise<void>;
   downloadCancel(id: string): boolean;
@@ -139,6 +150,32 @@ function parseNotificationMode(raw: unknown): NotificationMode {
     return raw;
   }
   throw new Error(`Unsupported notification mode: ${String(raw)}`);
+}
+
+const NOTIFICATION_SOUND_SET = new Set<string>(NOTIFICATION_SOUND_PRESETS);
+
+function parseNotificationSoundPatch(raw: unknown): NotificationSoundPatch {
+  const obj = asRecord(raw);
+  const patch: NotificationSoundPatch = {};
+  if (obj.sound !== undefined) {
+    if (typeof obj.sound !== "string" || !NOTIFICATION_SOUND_SET.has(obj.sound)) {
+      throw new Error(`Unsupported notification sound: ${String(obj.sound)}`);
+    }
+    patch.sound = obj.sound as NotificationSoundPreset;
+  }
+  if (obj.soundVolume !== undefined) {
+    if (typeof obj.soundVolume !== "number" || !Number.isFinite(obj.soundVolume)) {
+      throw new Error("Invalid notification sound volume");
+    }
+    patch.soundVolume = Math.max(0, Math.min(100, Math.round(obj.soundVolume)));
+  }
+  if (obj.customSoundPath !== undefined) {
+    if (obj.customSoundPath !== null && typeof obj.customSoundPath !== "string") {
+      throw new Error("Invalid custom notification sound path");
+    }
+    patch.customSoundPath = obj.customSoundPath;
+  }
+  return patch;
 }
 
 const COOKIE_BROWSER_IDS = new Set<SidebarCookieBrowserId>([
@@ -238,6 +275,46 @@ function parseCookieImportManage(args: Record<string, unknown>): SidebarBrowserI
     return { action: "remove", site: parseCookieSite(args.site) };
   }
   throw new Error(`Unsupported cookie import manage action: ${String(args.action)}`);
+}
+
+const MEDIA_ACTIVITY_SOURCE_PATTERN = /^[a-z0-9][a-z0-9._:-]{0,63}$/i;
+const MAX_HANDOFF_TARGET_ID_LEN = 256;
+
+function parseMediaActivitySource(raw: unknown): string {
+  if (typeof raw !== "string") {
+    throw new Error("Invalid media activity source");
+  }
+  const trimmed = raw.trim();
+  if (!MEDIA_ACTIVITY_SOURCE_PATTERN.test(trimmed)) {
+    throw new Error("Invalid media activity source");
+  }
+  return trimmed;
+}
+
+function parseOptionalOpaqueId(raw: unknown): string | null {
+  if (typeof raw !== "string") {
+    return null;
+  }
+  const trimmed = raw.trim();
+  if (
+    trimmed.length === 0 ||
+    trimmed.length > MAX_HANDOFF_TARGET_ID_LEN ||
+    // eslint-disable-next-line no-control-regex
+    /[\u0000-\u001f\u007f]/.test(trimmed)
+  ) {
+    return null;
+  }
+  return trimmed;
+}
+
+function parseNotificationStreamHandoff(raw: unknown): NotificationStreamHandoffPayload {
+  const obj = asRecord(raw);
+  const viewingSessionId = parseOptionalOpaqueId(obj.viewingSessionId);
+  const viewingRoomId = parseOptionalOpaqueId(obj.viewingRoomId);
+  return {
+    ...(viewingSessionId !== null ? { viewingSessionId } : {}),
+    ...(viewingRoomId !== null ? { viewingRoomId } : {}),
+  };
 }
 
 function parseCookieOfferUrl(raw: unknown): string | null {
@@ -341,6 +418,11 @@ export function registerShellIpcHandlers(handlers: ShellIpcHandlers): () => void
         return handlers.startupDiagnosticReport(args.diagnostic);
       case "memory_diagnostic_report":
         return handlers.memoryDiagnosticReport(caller, args.sample);
+      case "window_set_media_activity":
+        return handlers.windowSetMediaActivity(
+          parseMediaActivitySource(args.source),
+          Boolean(args.active),
+        );
       case "window_set_memory_draft":
         return handlers.windowSetMemoryDraft(Boolean(args.active));
       case "notification_take_click":
@@ -353,10 +435,26 @@ export function registerShellIpcHandlers(handlers: ShellIpcHandlers): () => void
         return handlers.notificationSetEnabled(Boolean(args.enabled));
       case "notification_set_mode":
         return handlers.notificationSetMode(parseNotificationMode(args.mode));
+      case "notification_set_sound":
+        return handlers.notificationSetSound(parseNotificationSoundPatch(args.patch ?? args));
+      case "notification_preview_sound":
+        return handlers.notificationPreviewSound(
+          args.patch !== undefined
+            ? parseNotificationSoundPatch(args.patch)
+            : args.sound !== undefined ||
+                args.soundVolume !== undefined ||
+                args.customSoundPath !== undefined
+              ? parseNotificationSoundPatch(args)
+              : undefined,
+        );
+      case "notification_pick_sound_file":
+        return handlers.notificationPickSoundFile();
       case "notification_set_badge_count":
         return handlers.notificationSetBadgeCount(Number(args.count));
       case "notification_send":
         return handlers.notificationSend(args.payload as NotificationSendPayload);
+      case "notification_stream_handoff":
+        return handlers.notificationStreamHandoff(parseNotificationStreamHandoff(args));
       case "notification_open_settings":
         return handlers.notificationOpenSettings();
       case "download_start":

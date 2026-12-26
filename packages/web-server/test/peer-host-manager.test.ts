@@ -2412,7 +2412,14 @@ it("binds prepared keys to the exact SSH target, consumes them once, and cleans 
       headers: { authorization: `Bearer ${receiver.connection.token}` },
       body: JSON.stringify(body),
     });
-  assert.equal((await prepare({ ...input, ssh: { host: "127.0.0.2" } })).status, 400);
+  // Drain the body: an abandoned response keeps an undici socket read pending, and its
+  // teardown error surfaces after the test ends ("asynchronous activity after the test ended").
+  const settled = async (pending: Promise<Response>): Promise<number> => {
+    const response = await pending;
+    await response.arrayBuffer();
+    return response.status;
+  };
+  assert.equal(await settled(prepare({ ...input, ssh: { host: "127.0.0.2" } })), 400);
   const response = await prepare(input);
   assert.equal(response.status, 200);
   const body = await response.json();
@@ -2426,16 +2433,16 @@ it("binds prepared keys to the exact SSH target, consumes them once, and cleans 
     /bound/u,
   );
   assert.equal(
-    (await receiver.introduce({ ...introduction, ssh: { ...input.ssh, port: 2223 } })).status,
+    await settled(receiver.introduce({ ...introduction, ssh: { ...input.ssh, port: 2223 } })),
     400,
   );
   const failed = await receiver.introduce(introduction);
   assert.equal(failed.status, 422);
   assert.match(await failed.text(), /reachability.*Relay/u);
-  assert.equal((await receiver.introduce(introduction)).status, 400);
+  assert.equal(await settled(receiver.introduce(introduction)), 400);
   assert.deepEqual(readdirSync(dir), []);
   assert.deepEqual(receiver.store.load(), []);
-  assert.equal((await prepare(input)).status, 200);
+  assert.equal(await settled(prepare(input)), 200);
   receiver.manager.close();
   assert.deepEqual(readdirSync(dir), []);
 });
@@ -2968,6 +2975,7 @@ it("keeps verified introductions idempotent and rejects silent origin or token r
     peerId: ab.peer.peerId,
     nodeId: "node-b",
     name: "Custom B",
+    followsRemoteName: false,
     color: "cyan",
     origin: b.connection.origin,
     token: b.connection.token,
@@ -4090,4 +4098,162 @@ it("returns on-demand plaintext editable details via getEditable without leaking
   );
   assert.equal(renamed.ok, true);
   assert.equal(JSON.stringify(renamed).includes(httpToken), false);
+});
+
+it("syncs remote computer renames via manifest and account directory while preserving local aliases", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "peer-name-sync-"));
+  const token = "name-sync-secret";
+  const epoch = randomUUID();
+  let remoteHostname = "R2C12703-zcw.local";
+  let remoteDefaultHostname: string | undefined;
+  let manifestHits = 0;
+
+  const data = new DataDir(root);
+  const ws = new Workspaces(data, root, true);
+  const manifestRpc = new RpcRegistry();
+  ws.register(manifestRpc, new StreamRegistry());
+  const advertised = remotePeerManifestSchema.parse(
+    await peerEndpoint(
+      "GET",
+      new URL("http://localhost/api/peer/v1/manifest"),
+      {},
+      ws,
+      manifestRpc,
+      epoch,
+      "1.0.0",
+      { hostname: "公" },
+    ),
+  );
+  assert.equal(advertised.hostname, "公");
+  assert.ok(advertised.defaultHostname && advertised.defaultHostname !== "公");
+
+  const openStreams: ServerResponse[] = [];
+  const heartbeatTimers: NodeJS.Timeout[] = [];
+  const server = createServer((req, res) => {
+    if (req.headers.authorization !== "Bearer " + token) {
+      res.writeHead(401).end();
+      return;
+    }
+    const url = new URL(req.url ?? "/", "http://localhost");
+    if (url.pathname === "/api/peer/v1/manifest") {
+      manifestHits += 1;
+      res.end(
+        JSON.stringify({
+          version: "1.0.0",
+          epoch,
+          platform: "darwin",
+          hostname: remoteHostname,
+          ...(remoteDefaultHostname ? { defaultHostname: remoteDefaultHostname } : {}),
+          nodeId: "node-office-mac",
+          homeDir: root,
+          projects: [],
+        }),
+      );
+      return;
+    }
+    if (url.pathname === "/api/ch/v1/events") {
+      openStreams.push(res);
+      res.writeHead(200);
+      res.write(
+        JSON.stringify({ type: "hello", version: 1, cursor: { epoch, sequence: 1 }, reset: true }) +
+          "\n",
+      );
+      const timer = setInterval(() => {
+        if (!res.destroyed && !res.writableEnded) res.write("\n");
+      }, 20);
+      timer.unref();
+      heartbeatTimers.push(timer);
+      res.on("close", () => clearInterval(timer));
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+
+  // Seed a legacy paired peer record (saved before followsRemoteName existed) plus a legacy custom alias peer.
+  const store = new PeerHostStore(data);
+  store.save([
+    {
+      peerId: "peer-legacy-default",
+      nodeId: "node-office-mac",
+      name: "R2C12703-zcw.local",
+      origin,
+      token,
+      enabled: true,
+      createdAt: "2026-12-01T00:00:00.000Z",
+      updatedAt: "2026-12-01T00:00:00.000Z",
+    },
+    {
+      peerId: "peer-legacy-alias",
+      nodeId: "node-custom-alias",
+      name: "My GPU Box",
+      origin: "http://192.168.1.99:4400",
+      token: "unused-tok",
+      enabled: false,
+      createdAt: "2026-12-01T00:00:00.000Z",
+      updatedAt: "2026-12-01T00:00:00.000Z",
+    },
+  ]);
+
+  const manager = new PeerHostManager(store, async () => [], new EventHub(root), {
+    allowLoopback: true,
+    manifestRefreshIntervalMs: 30,
+  });
+  t.after(() => {
+    for (const timer of heartbeatTimers) clearInterval(timer);
+    manager.close();
+    for (const s of openStreams) s.destroy();
+    server.closeAllConnections();
+    server.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const rpc = new RpcRegistry();
+  manager.register(rpc);
+  const authCtx = { local: true, credential: "local", release() {} };
+
+  const hostId = remotePeerHostId("peer-legacy-default");
+  await manager.waitForInitialConnection(hostId);
+  assert.equal(manager.client(hostId)?.record.name, "R2C12703-zcw.local");
+
+  // 1. Account device directory reports custom self-name "公" while remote still runs an old manifest.
+  manager.syncObservedDeviceNames([
+    { deviceId: "node-office-mac", name: "公" },
+    { deviceId: "node-custom-alias", name: "Ubuntu Server" },
+  ]);
+  assert.equal(manager.client(hostId)?.record.name, "公");
+  assert.equal(store.load().find((r) => r.peerId === "peer-legacy-default")?.name, "公");
+  // Legacy local custom alias must not be overwritten.
+  assert.equal(store.load().find((r) => r.peerId === "peer-legacy-alias")?.name, "My GPU Box");
+
+  // Wait for another legacy manifest refresh and confirm it does NOT revert "公" back to OS hostname.
+  const hitsBefore = manifestHits;
+  for (let i = 0; i < 40 && manifestHits <= hitsBefore; i++) await sleep(20);
+  await sleep(30);
+  assert.equal(manager.client(hostId)?.record.name, "公");
+
+  // 2. Remote upgrades and renames itself to "公司Mac" via manifest (with defaultHostname).
+  remoteHostname = "公司Mac";
+  remoteDefaultHostname = "R2C12703-zcw.local";
+  for (let i = 0; i < 60 && manager.client(hostId)?.record.name !== "公司Mac"; i++) {
+    await sleep(20);
+  }
+  assert.equal(manager.client(hostId)?.record.name, "公司Mac");
+  assert.equal(store.load().find((r) => r.peerId === "peer-legacy-default")?.name, "公司Mac");
+
+  // 3. Explicit local rename locks the alias against subsequent remote renames.
+  const renamedLocal = await rpc.dispatch(
+    methods.update,
+    { args: { peerId: "peer-legacy-default", name: "我的办公机" } },
+    authCtx,
+  );
+  assert.equal(renamedLocal.ok, true);
+  remoteHostname = "又改名了";
+  manager.syncObservedDeviceNames([{ deviceId: "node-office-mac", name: "又改名了" }]);
+  const hitsAfterAlias = manifestHits;
+  for (let i = 0; i < 40 && manifestHits <= hitsAfterAlias; i++) await sleep(20);
+  await sleep(30);
+  assert.equal(manager.client(hostId)?.record.name, "我的办公机");
+  assert.equal(store.load().find((r) => r.peerId === "peer-legacy-default")?.name, "我的办公机");
 });

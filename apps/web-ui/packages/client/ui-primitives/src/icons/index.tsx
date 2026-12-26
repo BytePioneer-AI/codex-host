@@ -81,6 +81,7 @@ import {
 } from "./create-ui-icon.tsx";
 
 export type { IconProps } from "./props.ts";
+export { IconCursorPointer, type IconCursorPointerProps } from "./cursor-pointer.tsx";
 
 /** Shared shield contour used by composite icons outside this module. */
 export const SHIELD_OUTLINE_PATH =

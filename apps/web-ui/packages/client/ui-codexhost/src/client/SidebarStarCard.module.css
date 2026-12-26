@@ -197,18 +197,11 @@
 }
 
 .spinner {
-  width: 13px;
-  height: 13px;
-  border-radius: 50%;
-  border: 1.6px solid color-mix(in srgb, #f59e0b 28%, transparent);
-  border-top-color: #f59e0b;
-  animation: star-spin 680ms linear infinite;
-}
-
-@keyframes star-spin {
-  to {
-    transform: rotate(360deg);
-  }
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  /* ui-style-allow: GitHub star amber accent */
+  color: #f59e0b;
 }
 
 .burst {

@@ -276,13 +276,17 @@ export function useChatFind({
   }, []);
 
   /** 自动收起仅由搜索临时展开的代码折叠块，恢复原阅读态并保留用户后续手动切换。 */
-  const restoreTransientCodeBlocks = useCallback(() => {
+  const restoreTransientCodeBlocks = useCallback((keep?: HTMLButtonElement | null) => {
     const entries = transientCodeTogglesRef.current;
     if (entries.length === 0) return;
     transientCodeTogglesRef.current = [];
     programmaticCodeToggleRef.current = true;
     try {
       for (const entry of entries) {
+        if (entry.button === keep) {
+          transientCodeTogglesRef.current.push(entry);
+          continue;
+        }
         entry.cleanup();
         if (entry.button.isConnected && entry.button.getAttribute("aria-expanded") === "true") {
           entry.button.click();
@@ -496,6 +500,7 @@ export function useChatFind({
       prev === null || prev.sessionId !== sessionId || prev.folded !== foldedQuery;
 
     if (criteriaChanged) {
+      jumpSeqRef.current += 1;
       prevCriteriaRef.current = { sessionId, folded: foldedQuery };
       pendingUnloadedJumpRef.current = null;
       restoreTransientCodeBlocks();
@@ -629,6 +634,12 @@ export function useChatFind({
     };
   }, [committedQuery, foldedQuery, hasMore, open, sessionId]);
 
+  const revealIntentRef = useRef<{
+    matchId: string;
+    criteria: string;
+    nav: number;
+    ui: ChatVirtualUiState;
+  } | null>(null);
   // 按当前聚焦命中项同步瞬态展开态（整轮 / 过程组 / 思考正文 / 长气泡）；切离或清空时自动收起。
   useLayoutEffect(() => {
     if (virtualUiState === undefined) return;
@@ -636,17 +647,33 @@ export function useChatFind({
       return;
     }
     if (!open || foldedQuery.length === 0) {
+      revealIntentRef.current = null;
       virtualUiState.setSearchReveal(null);
       return;
     }
     if (activeLoadedMatch === undefined) {
       if (!jumping) {
+        revealIntentRef.current = null;
         virtualUiState.setSearchReveal(null);
       }
       return;
     }
+    const previous = revealIntentRef.current;
+    if (
+      previous?.matchId === activeLoadedMatch.id &&
+      previous.criteria === criteriaKey &&
+      previous.nav === navTick &&
+      previous.ui === virtualUiState
+    )
+      return;
+    revealIntentRef.current = {
+      matchId: activeLoadedMatch.id,
+      criteria: criteriaKey,
+      nav: navTick,
+      ui: virtualUiState,
+    };
     virtualUiState.setSearchReveal(revealTargetForLoadedMatch(activeLoadedMatch));
-  }, [activeLoadedMatch, foldedQuery, jumping, navTick, open, virtualUiState]);
+  }, [activeLoadedMatch, criteriaKey, foldedQuery, jumping, navTick, open, virtualUiState]);
 
   // 揭示目标虚拟行、定位精确 DOM Range、同步双级高亮并执行双层滚动居中。
   useLayoutEffect(() => {
@@ -738,6 +765,14 @@ export function useChatFind({
               return;
             }
           }
+          // Only the target code block keeps its temporary expansion.
+          const targetCode = activeRange.startContainer.parentElement?.closest(
+            "[data-code-block-content]",
+          );
+          const targetToggle = targetCode?.parentElement?.querySelector<HTMLButtonElement>(
+            "button[data-code-fold-toggle]",
+          );
+          restoreTransientCodeBlocks(targetToggle);
           pendingScrollTickRef.current = null;
           applyFindHighlights(allRanges, activeRange, highlightOwner);
           scrollRangeIntoViewWithMargin(activeRange, scrollTopMarginPx);
@@ -775,6 +810,7 @@ export function useChatFind({
     revealRowByKey,
     scrollTopMarginPx,
     trackTransientCodeToggles,
+    restoreTransientCodeBlocks,
   ]);
 
   // 监听可视列内异步 DOM 更新（如 Shiki 语法高亮或流式渲染），保持高亮同步。
@@ -828,6 +864,7 @@ export function useChatFind({
       if (nextIndex < 0) return;
 
       if (nextIndex >= olderMatchCount) {
+        jumpSeqRef.current += 1;
         const nextMatch = loadedMatches[nextIndex - olderMatchCount];
         const sameScope =
           nextMatch !== undefined &&

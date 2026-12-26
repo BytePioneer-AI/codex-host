@@ -1,5 +1,9 @@
 /** Carrier-neutral page navigation and observable state. */
 import type { HostObservable } from "@deepseek-ai/dsh-client-ui-slots";
+import type {
+  SidebarBrowserControlState,
+  SidebarBrowserTakeoverReason,
+} from "@codexhost/shared-contracts/sidebar-browser";
 import type { BrowserTarget } from "./url.ts";
 
 /** A loading failure, optionally carrying the underlying browser's diagnostic. */
@@ -21,6 +25,21 @@ export interface BrowserPortForwardInfo {
   readonly canSwitchToStream?: boolean;
 }
 
+/** Measured geometry of the streamed remote canvas within the viewport container. */
+export interface BrowserStreamMetrics {
+  /** Proportional display scale (`displayWidth / sourceWidth`), clamped to `(0, 1]`. */
+  readonly scale: number;
+  readonly displayWidth: number;
+  readonly displayHeight: number;
+  readonly sourceWidth: number;
+  readonly sourceHeight: number;
+  readonly offsetX: number;
+  readonly offsetY: number;
+}
+
+/** Underlying rendering carrier for a sidebar browser tab. */
+export type BrowserCarrierKind = "stream" | "forwarded" | "electron" | "tauri";
+
 /** State consumed by common browser chrome, without DOM or carrier identifiers. */
 export interface BrowserFrameState {
   readonly target: BrowserTarget | undefined;
@@ -35,6 +54,16 @@ export interface BrowserFrameState {
   readonly externalUrl?: string;
   /** Present while the page renders natively via a local loopback proxy or remote Peer forward. */
   readonly portForward?: BrowserPortForwardInfo;
+  /** Live Agent/user control state for collaborative tabs. */
+  readonly agentControl?: SidebarBrowserControlState;
+  /** True when this tab is an Agent-collaborative stream tab. */
+  readonly collabTab?: boolean;
+  /** Proportional scale ratio (`canvas CSS width / remote viewport width`) when shrunk to fit. */
+  readonly streamScale?: number;
+  /** Latest canvas display geometry relative to the viewport container. */
+  readonly streamMetrics?: BrowserStreamMetrics;
+  /** Active rendering carrier, used to keep overlays unobstructed on native WebViews. */
+  readonly carrierKind?: BrowserCarrierKind;
 }
 
 /** Optional iframe policy control, not an Electron process-sandbox switch. */
@@ -56,6 +85,10 @@ export interface BrowserFrame extends HostObservable<BrowserFrameState> {
   reload(): void;
   /** Leave local port-forward iframe mode and reload the current target via server-side stream. */
   switchToStream?(): void;
+  /** Take over control from an active Agent immediately. */
+  takeover?(reason?: SidebarBrowserTakeoverReason): void;
+  /** Hand control back to the Agent after a user takeover. */
+  handback?(): void;
   /** @returns after the page, listeners and pending initialization have been released; repeated calls join disposal. */
   dispose(): Promise<void>;
 }

@@ -4,6 +4,7 @@ declare module "@deepseek-ai/dsh-session-projection/types" {
     /** Confirmed native Codex mode, or the selection for an unstarted draft. */
     codexPlanMode: boolean | null;
     codexhostResumableTurnId: string | null;
+    compacting: boolean;
   }
 }
 

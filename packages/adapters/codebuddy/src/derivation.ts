@@ -691,11 +691,14 @@ export async function deriveCodeBuddySession(
           if (record(update).sessionUpdate === "available_commands_update")
             receiveCommands(record(update).availableCommands);
           const meta = record(record(update)._meta);
+          const nextSessionId = text(meta["codebuddy.ai/newSessionId"]);
+          // Native sessionReset is sent on the old sessionId with newSessionId in _meta.
           if (
             meta["codebuddy.ai/sessionReset"] === true &&
-            meta["codebuddy.ai/newSessionId"] === sessionId
+            nextSessionId &&
+            (sessionId === temporary.nativeSessionId || nextSessionId === sessionId)
           )
-            derivedId = sessionId;
+            derivedId = nextSessionId;
         },
       },
     });

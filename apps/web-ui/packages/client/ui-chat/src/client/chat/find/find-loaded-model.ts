@@ -193,6 +193,12 @@ function extractToolArgsSummary(args: ToolArgs): string {
   for (const key of TOOL_SEARCH_ARG_KEYS) {
     if (!args.has(key)) continue;
     const prefix = args.textPrefix(key, TOOL_ARG_PREFIX_LIMIT);
+    // The generic tool row renders only the first line of a description.
+    if (key === "description") {
+      const raw = prefix ?? args.value(key);
+      if (typeof raw === "string") parts.push(raw.split("\n", 1)[0]?.trim() ?? "");
+      continue;
+    }
     if (typeof prefix === "string" && prefix.trim() !== "") {
       parts.push(prefix.trim());
       continue;
@@ -442,7 +448,7 @@ export function revealTargetForLoadedMatch(
   if (!hasTurn && !hasGroup && !hasReasoning && !hasBubble) return null;
   return {
     ...(hasTurn ? { turn: match.turnToExpand } : {}),
-    ...(hasGroup ? { groupKey: match.groupKey } : {}),
+    ...(hasGroup ? { groupKey: match.groupKey, groupMemberKey: match.nodeKey } : {}),
     ...(hasReasoning
       ? { nodeKey: match.nodeKey, reasoningBlockIndex: match.reasoningBlockIndex }
       : {}),

@@ -1,8 +1,10 @@
 import type { PreloadBootstrapConfig } from "../main/core/types.js";
+import { installNotificationBridge } from "./notification-bridge.js";
 
 export interface MainWorldShellEvent {
   type: string;
   hidden?: boolean;
+  focused?: boolean;
   revision?: number;
   commandId?: string;
   payload?: unknown;
@@ -37,6 +39,7 @@ export function installMainWorldBridge(
   doc: Document,
   transport: PreloadBridgeTransport,
   config: PreloadBootstrapConfig,
+  installNotifications: typeof installNotificationBridge = installNotificationBridge,
 ): void {
   if (win.top !== win) return;
 
@@ -112,7 +115,9 @@ export function installMainWorldBridge(
   const zoomListeners = new Set<(state: { percent: number; ladder: readonly number[] }) => void>();
 
   let shellHidden = false;
+  let shellFocused = true;
   let visibilityRevision = -1;
+  const shellFocusAuthority = !isEmbeddedPage && config.isMainWindow !== false;
   let applyZoomCssVar: (percent: number) => void = () => {};
   let applyWindowHiddenAttr: () => void = () => {};
   let showZoomToast: (percent: number) => void = () => {};
@@ -272,7 +277,7 @@ export function installMainWorldBridge(
     });
     void syncMenuBarFromShell();
   };
-  const applyShellHidden = (hidden: unknown, revision?: unknown) => {
+  const applyShellVisibility = (hidden: unknown, focused?: unknown, revision?: unknown) => {
     const parsedRevision =
       typeof revision === "number" && Number.isFinite(revision) ? revision : null;
     if (parsedRevision !== null) {
@@ -280,15 +285,34 @@ export function installMainWorldBridge(
       visibilityRevision = parsedRevision;
     }
     const nextHidden = Boolean(hidden);
-    const changed = nextHidden !== shellHidden;
+    const nextFocused = nextHidden
+      ? false
+      : typeof focused === "boolean"
+        ? focused
+        : shellHidden
+          ? true
+          : shellFocused;
+    const hiddenChanged = nextHidden !== shellHidden;
+    const focusedChanged = nextFocused !== shellFocused;
     shellHidden = nextHidden;
+    shellFocused = nextFocused;
     win.__codexhostWindowHidden = shellHidden;
+    if (shellFocusAuthority) win.__codexhostWindowFocused = shellFocused;
     applyWindowHiddenAttr();
-    if (changed) {
+    if (hiddenChanged) {
       try {
         win.dispatchEvent(
           new win.CustomEvent("codexhost:window-hidden-change", {
             detail: { hidden: shellHidden },
+          }),
+        );
+      } catch {}
+    }
+    if (shellFocusAuthority && focusedChanged) {
+      try {
+        win.dispatchEvent(
+          new win.CustomEvent("codexhost:window-focus-change", {
+            detail: { focused: shellFocused },
           }),
         );
       } catch {}
@@ -299,16 +323,19 @@ export function installMainWorldBridge(
     try {
       const raw = (await invoke("window_visibility_get")) as {
         hidden?: unknown;
+        focused?: unknown;
         revision?: unknown;
       } | null;
       if (!raw || typeof raw !== "object") return;
-      applyShellHidden(raw.hidden, raw.revision);
+      applyShellVisibility(raw.hidden, raw.focused, raw.revision);
     } catch {}
   };
 
   win.__codexhostWindowHidden = false;
+  win.__codexhostShellFocusAuthority = shellFocusAuthority;
+  if (shellFocusAuthority) win.__codexhostWindowFocused = true;
   win.__codexhostSetWindowHidden = (hidden: unknown, revision?: unknown) => {
-    applyShellHidden(hidden, revision);
+    applyShellVisibility(hidden, undefined, revision);
   };
 
   const normalizeOrigin = (raw: unknown): string | null => {
@@ -525,103 +552,26 @@ export function installMainWorldBridge(
         }
       };
 
-      const notificationClickListeners = new Set<(payload: Record<string, string>) => void>();
-      let pendingNotificationClick: Record<string, string> | null = null;
-      const normalizePermission = (v: unknown) =>
-        v === "granted" || v === "denied" || v === "prompt" || v === "unsupported"
-          ? v
-          : "unsupported";
-      const normalizeMode = (v: unknown) => (v === "badge" || v === "both" ? v : "banner");
-
-      const dispatchNotificationClick = (payload: unknown) => {
-        const normalized: Record<string, string> = {};
-        if (payload && typeof payload === "object") {
-          const p = payload as { sessionId?: unknown; roomId?: unknown };
-          if (typeof p.sessionId === "string" && p.sessionId.length > 0)
-            normalized.sessionId = p.sessionId;
-          if (typeof p.roomId === "string" && p.roomId.length > 0) normalized.roomId = p.roomId;
+      const mediaActivitySources = new Set<string>();
+      win.__codexhostSetMediaActivity = (source: unknown, active: boolean) => {
+        if (typeof source !== "string") return;
+        const normalized = source.trim();
+        if (normalized.length === 0 || normalized.length > 64) return;
+        const nextActive = Boolean(active);
+        const wasActive = mediaActivitySources.has(normalized);
+        if (nextActive) {
+          if (wasActive || mediaActivitySources.size >= 16) return;
+          mediaActivitySources.add(normalized);
+        } else {
+          if (!wasActive) return;
+          mediaActivitySources.delete(normalized);
         }
-        try {
-          win.dispatchEvent(
-            new win.CustomEvent("codexhost://notification-click", { detail: normalized }),
-          );
-        } catch {}
-        if (notificationClickListeners.size === 0) {
-          pendingNotificationClick = normalized;
-          return;
-        }
-        for (const listener of [...notificationClickListeners]) {
-          try {
-            listener(normalized);
-          } catch {}
-        }
+        invoke("window_set_media_activity", { source: normalized, active: nextActive })?.catch(
+          () => {},
+        );
       };
 
-      win.__codexhostDispatchNotificationClick = dispatchNotificationClick;
-      const takeNotificationClick = async () => {
-        if (notificationClickListeners.size === 0) return;
-        try {
-          const payload = await invoke("notification_take_click");
-          if (payload) dispatchNotificationClick(payload);
-        } catch {}
-      };
-      win.__codexhostTakeNotificationClick = takeNotificationClick;
-      win.__codexhostNotifications = Object.freeze({
-        getState: async () => {
-          const raw = (await invoke("notification_get_state")) as Record<string, unknown> | null;
-          return {
-            enabled: Boolean(raw?.enabled),
-            permission: normalizePermission(raw?.permission),
-            mode: normalizeMode(raw?.mode),
-            badgeSupported: raw?.badgeSupported === true,
-          };
-        },
-        requestPermission: async () =>
-          normalizePermission(await invoke("notification_request_permission")),
-        setEnabled: async (enabled: boolean) =>
-          Boolean(await invoke("notification_set_enabled", { enabled: Boolean(enabled) })),
-        setMode: async (mode: string) =>
-          normalizeMode(await invoke("notification_set_mode", { mode: normalizeMode(mode) })),
-        setBadgeCount: async (count: number) => {
-          const value = Math.floor(Number(count));
-          return Boolean(
-            await invoke("notification_set_badge_count", {
-              count: Number.isFinite(value) && value > 0 ? value : 0,
-            }),
-          );
-        },
-        send: async (payload: Record<string, unknown>) =>
-          Boolean(
-            await invoke("notification_send", {
-              payload: {
-                title: String(payload?.title ?? ""),
-                body: String(payload?.body ?? ""),
-                tag: typeof payload?.tag === "string" ? payload.tag : null,
-                sessionId: typeof payload?.sessionId === "string" ? payload.sessionId : null,
-                roomId: typeof payload?.roomId === "string" ? payload.roomId : null,
-                kind: typeof payload?.kind === "string" ? payload.kind : null,
-              },
-            }),
-          ),
-        onClick: (listener: (payload: Record<string, string>) => void) => {
-          if (typeof listener !== "function") return () => {};
-          notificationClickListeners.add(listener);
-          void takeNotificationClick();
-          if (pendingNotificationClick !== null) {
-            const queued = pendingNotificationClick;
-            pendingNotificationClick = null;
-            try {
-              listener(queued);
-            } catch {}
-          }
-          return () => {
-            notificationClickListeners.delete(listener);
-          };
-        },
-        openSystemSettings: async () => {
-          await invoke("notification_open_settings");
-        },
-      });
+      installNotifications(win, invoke);
 
       win.__codexhostCodexDesktop = Object.freeze({
         isInstalled: async () => Boolean(await invoke("codex_desktop_installed")),
@@ -925,6 +875,7 @@ export function installMainWorldBridge(
       stopLocalStartupDiagnostics?.();
       stopLocalStartupDiagnostics = null;
       delete win.__codexhostSetDraftInMemory;
+      delete win.__codexhostSetMediaActivity;
       delete win.__codexhostDispatchNotificationClick;
       delete win.__codexhostTakeNotificationClick;
       delete win.__codexhostNotifications;
@@ -967,7 +918,7 @@ export function installMainWorldBridge(
     if (!event || typeof event !== "object") return;
     switch (event.type) {
       case "window-hidden":
-        applyShellHidden(event.hidden, event.revision);
+        applyShellVisibility(event.hidden, event.focused, event.revision);
         break;
       case "menu-command":
         if (typeof win.__codexhostDispatchMenuCommand === "function") {
@@ -1194,8 +1145,17 @@ export function installMainWorldBridge(
   applyWindowHiddenAttr = () => {
     const root = doc.documentElement;
     if (!root) return;
-    if (shellHidden || Boolean(doc.hidden)) root.setAttribute("data-codexhost-window-hidden", "");
-    else root.removeAttribute("data-codexhost-window-hidden");
+    const isHidden = shellHidden || Boolean(doc.hidden);
+    if (isHidden) {
+      root.setAttribute("data-codexhost-window-hidden", "");
+      if (shellFocusAuthority) root.removeAttribute("data-codexhost-window-unfocused");
+    } else {
+      root.removeAttribute("data-codexhost-window-hidden");
+      if (shellFocusAuthority) {
+        if (shellFocused) root.removeAttribute("data-codexhost-window-unfocused");
+        else root.setAttribute("data-codexhost-window-unfocused", "");
+      }
+    }
   };
 
   const INTERACTIVE_SELECTOR = [
@@ -1493,7 +1453,8 @@ export function buildMainWorldBootstrapScript(
     if (!claimer || typeof claimer.claim !== "function") return;
     const transport = claimer.claim(${tokenJson});
     if (!transport) return;
+    const installNotifications = ${installNotificationBridge.toString()};
     const install = ${installMainWorldBridge.toString()};
-    install(window, document, transport, ${configJson});
+    install(window, document, transport, ${configJson}, installNotifications);
   })();`;
 }

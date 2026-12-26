@@ -182,6 +182,8 @@ export const InputBar = memo(function InputBar({
       regionAria: t("annotation.rail"),
       count: (count) => t("annotation.trayCount", { count }),
       clearAll: t("annotation.clearAll"),
+      collapse: t("annotation.collapse"),
+      expand: t("annotation.expand"),
       emptyComment: t("annotation.emptyComment"),
       editHint: (index) => t("annotation.editHint", { index }),
       revealHint: (index) => t("annotation.revealHint", { index }),
@@ -241,6 +243,7 @@ export const InputBar = memo(function InputBar({
     (plan) => plan !== undefined && (plan.pending ? !plan.active : plan.active),
   );
   const codexPlanMode = useProjection("codexPlanMode");
+  const compacting = useProjection("compacting") === true;
   // Absent (undefined: no frame yet) and cleared (null) both mean no goal.
   const hasGoal = useProjection("goal", (goal) => goal != null);
   // Session-maybe: the machine faces are absent together while no session is
@@ -394,7 +397,8 @@ export const InputBar = memo(function InputBar({
     !pendingCreation && preparingDraft && live && !removed && !parentOffline && !workspaceTrigger;
   const editable = pendingCreation || (live && !machineBusy && (!locked || preparingLiveDraft));
   const editorDisabled = removed || (!editable && !workspaceTrigger);
-  const steeringAvailable = subagent === null || subagent.address.mode === "continuable";
+  const steeringAvailable =
+    !compacting && (subagent === null || subagent.address.mode === "continuable");
   const canSteerQueue =
     !locked &&
     !machineBusy &&
@@ -1008,7 +1012,7 @@ export const InputBar = memo(function InputBar({
       ? t("input.resume")
       : primaryAction === undefined &&
           running &&
-          steeringAvailable &&
+          (steeringAvailable || compacting) &&
           !disabled &&
           !uploadsFailed &&
           plainMessageDraft

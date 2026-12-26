@@ -122,7 +122,7 @@ function extractAdminCsrf(adminHtml) {
   return match ? match[1] : "";
 }
 
-test("/account renders widescreen zero-script portal with devices, sync modules, CSRF revoke, and logout-all", async () => {
+test("/account redirects to chost.dev and /v1/web/* serves devices, sync modules, CORS, CSRF revoke, and logout-all", async () => {
   const harness = await createHarness();
   const alice = await devLogin(harness, {
     email: "alice@example.com",
@@ -161,79 +161,187 @@ test("/account renders widescreen zero-script portal with devices, sync modules,
   });
   assert.equal(putPrefs.status, 200);
 
-  // Visit /account as admin user
-  const pageRes = await harness.req("/account?lang=zh", { headers: { cookie: alice.cookie } });
-  assert.equal(pageRes.status, 200);
-  const html = await pageRes.text();
-  assert.equal(html.includes("<script"), false, "/account must remain zero inline script");
-  assert.ok(html.includes("Studio MacBook"));
-  assert.ok(html.includes("v0.18.2"));
-  assert.ok(html.includes("Relay v2 已就绪"));
-  assert.ok(html.includes("角色与提示词"));
-  assert.ok(html.includes("应用偏好设置"));
-  assert.ok(html.includes("管理后台"), "admin user sees /admin link");
-  assert.equal(html.includes("/ 5"), false, "must not display / 5 device cap");
-  assert.equal(html.includes("20 MB"), false, "must not display quota progress bar");
+  // /account and / redirect signed-in users directly to canonical website portal
+  const pageZh = await harness.req("/account?lang=zh", { headers: { cookie: alice.cookie } });
+  assert.equal(pageZh.status, 302);
+  assert.equal(pageZh.headers.get("location"), "https://chost.dev/account");
 
-  // Non-admin user does NOT see /admin link
-  const bob = await devLogin(harness, {
-    email: "bob@example.com",
-    displayName: "Bob",
-    sub: "bob-sub",
-  });
-  const bobPage = await harness.req("/account?lang=zh", { headers: { cookie: bob.cookie } });
-  assert.equal(bobPage.status, 200);
-  const bobHtml = await bobPage.text();
-  assert.equal(bobHtml.includes('href="/admin"'), false);
+  const pageEn = await harness.req("/account?lang=en", { headers: { cookie: alice.cookie } });
+  assert.equal(pageEn.status, 302);
+  assert.equal(pageEn.headers.get("location"), "https://chost.dev/en/account");
 
-  // CSRF check on POST /account/devices/revoke
-  const badRevoke = await harness.req("/account/devices/revoke", {
-    method: "POST",
-    headers: { cookie: alice.cookie, "content-type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({ csrf: "bad-token", device_id: "dev_mac_1", lang: "zh" }).toString(),
-  });
-  assert.equal(badRevoke.status, 403);
-
-  // Valid CSRF revokes device + its refresh_session
-  const csrf = /action="\/account\/devices\/revoke"[\s\S]*?name="csrf"\s+value="([^"]+)"/.exec(
-    html,
-  )?.[1];
-  assert.ok(csrf);
-  const goodRevoke = await harness.req("/account/devices/revoke", {
-    method: "POST",
-    headers: { cookie: alice.cookie, "content-type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({ csrf, device_id: "dev_mac_1", lang: "zh" }).toString(),
-  });
-  assert.equal(goodRevoke.status, 302);
-  assert.ok((goodRevoke.headers.get("location") || "").includes("notice=device_revoked"));
-
-  // Revoked device's Bearer token is immediately rejected
-  const meAfterKick = await harness.req("/v1/me", { headers: authHeader });
-  assert.equal(meAfterKick.status, 401);
-  assert.equal((await meAfterKick.json()).error, "session_revoked");
-
-  // Root path redirects unauthenticated visitors to /login and signed-in users to /account
   const rootAnon = await harness.req("/");
   assert.equal(rootAnon.status, 302);
   assert.equal(rootAnon.headers.get("location"), "/login");
 
   const rootAuth = await harness.req("/?lang=zh", { headers: { cookie: alice.cookie } });
   assert.equal(rootAuth.status, 302);
-  assert.equal(rootAuth.headers.get("location"), "/account?lang=zh");
+  assert.equal(rootAuth.headers.get("location"), "https://chost.dev/account");
 
-  // Issue another session, then test POST /account/logout-all
+  // /v1/web/session & /v1/web/account enforce chost.dev CORS and expose real data
+  const preflightOk = await harness.req("/v1/web/account", {
+    method: "OPTIONS",
+    headers: { origin: "https://chost.dev" },
+  });
+  assert.equal(preflightOk.status, 204);
+  assert.equal(preflightOk.headers.get("access-control-allow-origin"), "https://chost.dev");
+  assert.equal(preflightOk.headers.get("access-control-allow-credentials"), "true");
+
+  const preflightEvil = await harness.req("/v1/web/account", {
+    method: "OPTIONS",
+    headers: { origin: "https://evil.example" },
+  });
+  assert.equal(preflightEvil.status, 403);
+
+  const webAccRes = await harness.req("/v1/web/account", {
+    headers: { cookie: alice.cookie, origin: "https://chost.dev" },
+  });
+  assert.equal(webAccRes.status, 200);
+  assert.equal(webAccRes.headers.get("access-control-allow-origin"), "https://chost.dev");
+  const webAcc = await webAccRes.json();
+  assert.equal(webAcc.isAdmin, true);
+  assert.equal(webAcc.devices[0].name, "Studio MacBook");
+  assert.equal(webAcc.devices[0].appVersion, "0.18.2");
+  assert.equal(webAcc.syncObjects.length, 2);
+
+  // Non-admin user gets isAdmin: false
+  const bob = await devLogin(harness, {
+    email: "bob@example.com",
+    displayName: "Bob",
+    sub: "bob-sub",
+  });
+  const bobSession = await harness.req("/v1/web/session", {
+    headers: { cookie: bob.cookie, origin: "https://chost.dev" },
+  });
+  assert.equal(bobSession.status, 200);
+  const bobJson = await bobSession.json();
+  assert.equal(bobJson.authenticated, true);
+  assert.equal(bobJson.isAdmin, false);
+
+  // Origin & CSRF checks on POST /v1/web/devices/revoke
+  const badOrigin = await harness.req("/v1/web/devices/revoke", {
+    method: "POST",
+    headers: {
+      cookie: alice.cookie,
+      origin: "https://evil.example",
+      "x-csrf-token": webAcc.csrfToken,
+    },
+    body: { deviceId: "dev_mac_1" },
+  });
+  assert.equal(badOrigin.status, 403);
+
+  const badCsrf = await harness.req("/v1/web/devices/revoke", {
+    method: "POST",
+    headers: {
+      cookie: alice.cookie,
+      origin: "https://chost.dev",
+      "x-csrf-token": "wrong-csrf",
+    },
+    body: { deviceId: "dev_mac_1" },
+  });
+  assert.equal(badCsrf.status, 403);
+
+  // Valid CSRF revokes device + its refresh_session
+  const goodRevoke = await harness.req("/v1/web/devices/revoke", {
+    method: "POST",
+    headers: {
+      cookie: alice.cookie,
+      origin: "https://chost.dev",
+      "x-csrf-token": webAcc.csrfToken,
+    },
+    body: { deviceId: "dev_mac_1" },
+  });
+  assert.equal(goodRevoke.status, 200);
+  assert.equal((await goodRevoke.json()).revokedSession, true);
+
+  // Revoked device's Bearer token is immediately rejected
+  const meAfterKick = await harness.req("/v1/me", { headers: authHeader });
+  assert.equal(meAfterKick.status, 401);
+  assert.equal((await meAfterKick.json()).error, "session_revoked");
+
+  // Issue two sessions + an approved-but-unpolled device code + second browser cookie
+  const aliceSecondBrowser = await devLogin(harness, {
+    email: "alice@example.com",
+    displayName: "Alice",
+    sub: "alice-sub",
+  });
   const tokens2 = await issueDeviceTokens(harness, alice.cookie, "Workstation");
-  const logoutAllRes = await harness.req("/account/logout-all", {
+  const tokens3 = await issueDeviceTokens(harness, alice.cookie, "Laptop");
+  // Bearer-only /v1/auth/logout (without refreshToken) revokes ONLY the caller's session
+  const singleLogout = await harness.req("/v1/auth/logout", {
+    method: "POST",
+    headers: { authorization: `Bearer ${tokens3.accessToken}` },
+    body: {},
+  });
+  assert.equal(singleLogout.status, 200);
+  assert.equal(
+    (await harness.req("/v1/me", { headers: { authorization: `Bearer ${tokens3.accessToken}` } }))
+      .status,
+    401,
+  );
+  assert.equal(
+    (await harness.req("/v1/me", { headers: { authorization: `Bearer ${tokens2.accessToken}` } }))
+      .status,
+    200,
+  );
+
+  // Approve a device code BEFORE logout-all and verify logout-all prevents polling it afterward
+  const pendingBeforeLogoutAll = await (
+    await harness.req("/v1/device/start", {
+      method: "POST",
+      body: { clientKind: "desktop", clientName: "Unpolled Mac" },
+    })
+  ).json();
+  const approvePage = await (
+    await harness.req(`/device?user_code=${encodeURIComponent(pendingBeforeLogoutAll.userCode)}`, {
+      headers: { cookie: alice.cookie },
+    })
+  ).text();
+  const approveCsrf = /name="csrf"\s+value="([^"]+)"/.exec(approvePage)?.[1];
+  assert.ok(approveCsrf);
+  await harness.req("/device/approve", {
     method: "POST",
     headers: { cookie: alice.cookie, "content-type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({ csrf, lang: "zh" }).toString(),
+    body: new URLSearchParams({
+      user_code: pendingBeforeLogoutAll.userCode,
+      csrf: approveCsrf,
+      action: "approve",
+      lang: "en",
+    }).toString(),
   });
-  assert.equal(logoutAllRes.status, 302);
-  assert.equal(logoutAllRes.headers.get("location"), "/login?lang=zh");
+
+  const logoutAllRes = await harness.req("/v1/web/logout-all", {
+    method: "POST",
+    headers: {
+      cookie: alice.cookie,
+      origin: "https://chost.dev",
+      "x-csrf-token": webAcc.csrfToken,
+    },
+  });
+  assert.equal(logoutAllRes.status, 200);
+  const pollAfterLogoutAll = await harness.req("/v1/device/poll", {
+    method: "POST",
+    body: { deviceCode: pendingBeforeLogoutAll.deviceCode },
+  });
+  assert.equal(pollAfterLogoutAll.status, 404);
   const meAfterLogoutAll = await harness.req("/v1/me", {
     headers: { authorization: `Bearer ${tokens2.accessToken}` },
   });
   assert.equal(meAfterLogoutAll.status, 401);
+  const secondBrowserAfterLogoutAll = await harness.req("/v1/web/account", {
+    headers: { cookie: aliceSecondBrowser.cookie, origin: "https://chost.dev" },
+  });
+  assert.equal(secondBrowserAfterLogoutAll.status, 401);
+  // Signing in again after logout-all issues a cookie with the bumped session version
+  const aliceReLogin = await devLogin(harness, {
+    email: "alice@example.com",
+    displayName: "Alice",
+    sub: "alice-sub",
+  });
+  const reLoginAccount = await harness.req("/v1/web/account", {
+    headers: { cookie: aliceReLogin.cookie, origin: "https://chost.dev" },
+  });
+  assert.equal(reLoginAccount.status, 200);
 });
 
 test("/admin hides behind 404 for non-admins without ADMIN_TOKEN, allows ADMIN_USER_IDS / ADMIN_EMAILS and ADMIN_TOKEN with CSRF", async () => {
@@ -542,4 +650,174 @@ test("/v1/admin/* supports search/filter/patch, kick device, clear sync without 
     await harness.env.DB.prepare("SELECT id FROM users WHERE id = ?").bind(target.user.id).first(),
     null,
   );
+});
+
+test("Bearer & Device Code API CORS allows HTTPS and dev localhost without credentials, keeping /v1/web/* and /admin isolated", async () => {
+  const prodHarness = await createHarness({ envOverrides: { ALLOW_DEV_AUTH: "false" } });
+  const bearerPaths = [
+    "/v1/device/start",
+    "/v1/device/poll",
+    "/v1/auth/refresh",
+    "/v1/auth/logout",
+    "/v1/me",
+    "/v1/relay-token",
+    "/v1/devices",
+    "/v1/devices/pair-requests",
+    "/v1/devices/pair-requests/req_123/finalize",
+  ];
+
+  // Preflight succeeds for official app.chost.dev and self-hosted HTTPS origins without credentials
+  for (const path of bearerPaths) {
+    for (const origin of ["https://app.chost.dev", "https://relay.my-homelab.example:8443"]) {
+      const preflight = await prodHarness.req(path, {
+        method: "OPTIONS",
+        headers: { origin },
+      });
+      assert.equal(preflight.status, 204, `preflight ${path} for ${origin}`);
+      assert.equal(preflight.headers.get("access-control-allow-origin"), origin);
+      assert.equal(preflight.headers.get("access-control-allow-credentials"), null);
+      assert.equal(preflight.headers.get("vary"), "Origin");
+      assert.equal(
+        preflight.headers.get("access-control-allow-methods"),
+        "GET, POST, PUT, DELETE, OPTIONS",
+      );
+      assert.equal(
+        preflight.headers.get("access-control-allow-headers"),
+        "Authorization, Content-Type",
+      );
+    }
+
+    // Disallowed HTTP origins (including localhost when ALLOW_DEV_AUTH !== "true") are rejected
+    for (const badOrigin of [
+      "http://localhost:8080",
+      "http://127.0.0.1:4400",
+      "http://evil.test",
+    ]) {
+      const preflight = await prodHarness.req(path, {
+        method: "OPTIONS",
+        headers: { origin: badOrigin },
+      });
+      assert.equal(preflight.status, 403, `preflight rejected ${path} for ${badOrigin}`);
+      assert.equal(preflight.headers.get("access-control-allow-origin"), null);
+      assert.equal(preflight.headers.get("access-control-allow-credentials"), null);
+      assert.equal(preflight.headers.get("vary"), "Origin");
+    }
+  }
+
+  // Admin routes must NEVER open CORS
+  for (const adminPath of ["/admin", "/v1/admin/overview", "/v1/admin/users"]) {
+    const preflight = await prodHarness.req(adminPath, {
+      method: "OPTIONS",
+      headers: { origin: "https://app.chost.dev" },
+    });
+    assert.equal(preflight.headers.get("access-control-allow-origin"), null);
+    assert.equal(preflight.headers.get("access-control-allow-credentials"), null);
+
+    const getRes = await prodHarness.req(adminPath, {
+      headers: { origin: "https://app.chost.dev" },
+    });
+    assert.equal(getRes.headers.get("access-control-allow-origin"), null);
+  }
+
+  // /v1/web/* retains strict chost.dev Cookie CORS (does NOT allow arbitrary HTTPS origins)
+  const webReject = await prodHarness.req("/v1/web/session", {
+    method: "OPTIONS",
+    headers: { origin: "https://relay.my-homelab.example" },
+  });
+  assert.equal(webReject.status, 403);
+  assert.equal(webReject.headers.get("access-control-allow-origin"), null);
+
+  // Actual cross-origin requests on Bearer & Device Code endpoints echo Origin without credentials
+  const devHarness = await createHarness({ envOverrides: { ALLOW_DEV_AUTH: "true" } });
+  const alice = await devLogin(devHarness, {
+    email: "cors-alice@example.com",
+    displayName: "CORS Alice",
+    sub: "cors-alice-sub",
+  });
+  const tokens = await issueDeviceTokens(devHarness, alice.cookie, "Desk Mac");
+
+  for (const allowedOrigin of [
+    "https://app.chost.dev",
+    "https://self-hosted.example",
+    "http://localhost:5173",
+    "http://127.0.0.1:4400",
+  ]) {
+    const preflight = await devHarness.req("/v1/devices", {
+      method: "OPTIONS",
+      headers: { origin: allowedOrigin },
+    });
+    assert.equal(preflight.status, 204);
+    assert.equal(preflight.headers.get("access-control-allow-origin"), allowedOrigin);
+    assert.equal(preflight.headers.get("access-control-allow-credentials"), null);
+
+    const meRes = await devHarness.req("/v1/me", {
+      headers: {
+        origin: allowedOrigin,
+        authorization: `Bearer ${tokens.accessToken}`,
+      },
+    });
+    assert.equal(meRes.status, 200);
+    assert.equal(meRes.headers.get("access-control-allow-origin"), allowedOrigin);
+    assert.equal(meRes.headers.get("access-control-allow-credentials"), null);
+    assert.equal(meRes.headers.get("vary"), "Origin");
+
+    const devicesRes = await devHarness.req("/v1/devices", {
+      headers: {
+        origin: allowedOrigin,
+        authorization: `Bearer ${tokens.accessToken}`,
+      },
+    });
+    assert.equal(devicesRes.status, 200);
+    assert.equal(devicesRes.headers.get("access-control-allow-origin"), allowedOrigin);
+    assert.equal(devicesRes.headers.get("access-control-allow-credentials"), null);
+  }
+
+  // Error responses (e.g. 401 unauthorized) also include CORS headers so browser JS can handle 401 refresh
+  const unauthRes = await devHarness.req("/v1/devices", {
+    headers: { origin: "https://app.chost.dev" },
+  });
+  assert.equal(unauthRes.status, 401);
+  assert.equal(unauthRes.headers.get("access-control-allow-origin"), "https://app.chost.dev");
+  assert.equal(unauthRes.headers.get("access-control-allow-credentials"), null);
+  assert.equal(unauthRes.headers.get("vary"), "Origin");
+
+  // Device start, refresh, and logout echo allowed origin and omit credentials
+  const startRes = await devHarness.req("/v1/device/start", {
+    method: "POST",
+    headers: { origin: "https://app.chost.dev" },
+    body: { clientKind: "web", clientName: "Mobile Safari" },
+  });
+  assert.equal(startRes.status, 200);
+  assert.equal(startRes.headers.get("access-control-allow-origin"), "https://app.chost.dev");
+  assert.equal(startRes.headers.get("access-control-allow-credentials"), null);
+
+  const refreshRes = await devHarness.req("/v1/auth/refresh", {
+    method: "POST",
+    headers: { origin: "https://app.chost.dev" },
+    body: { refreshToken: tokens.refreshToken },
+  });
+  assert.equal(refreshRes.status, 200);
+  assert.equal(refreshRes.headers.get("access-control-allow-origin"), "https://app.chost.dev");
+  assert.equal(refreshRes.headers.get("access-control-allow-credentials"), null);
+  const rotated = await refreshRes.json();
+
+  const logoutRes = await devHarness.req("/v1/auth/logout", {
+    method: "POST",
+    headers: { origin: "https://app.chost.dev" },
+    body: { refreshToken: rotated.refreshToken },
+  });
+  assert.equal(logoutRes.status, 200);
+  assert.equal(logoutRes.headers.get("access-control-allow-origin"), "https://app.chost.dev");
+  assert.equal(logoutRes.headers.get("access-control-allow-credentials"), null);
+
+  // Disallowed origin on actual request does not receive ACAO
+  const evilRes = await devHarness.req("/v1/device/start", {
+    method: "POST",
+    headers: { origin: "http://evil.example" },
+    body: { clientKind: "web", clientName: "Evil" },
+  });
+  assert.equal(evilRes.status, 200);
+  assert.equal(evilRes.headers.get("access-control-allow-origin"), null);
+  assert.equal(evilRes.headers.get("access-control-allow-credentials"), null);
+  assert.equal(evilRes.headers.get("vary"), "Origin");
 });

@@ -1,6 +1,6 @@
 /**
  * Session-scoped off-screen UI state preserved across virtual row unmount/remount:
- * - User-expanded process groups (`ChatGroupSeat` open state keyed by `groupKey`)
+ * - User-expanded process groups (`ChatGroupSeat` open state & stable visible window keyed by `groupKey`)
  * - User-expanded long user bubbles (`useUserBubbleCollapse` keyed by `bubbleKey`)
  * - Loaded `HandoffHistory` pages keyed by `targetId`
  * - Transient in-thread search reveal overrides (`setSearchReveal`), kept separate
@@ -8,6 +8,17 @@
  */
 import { createContext, useContext } from "react";
 import type { ThreadHandoffHistoryPage } from "@codexhost/shared-contracts";
+
+export type GroupVisibleWindowAnchor = "head" | "tail";
+
+export interface GroupVisibleWindowState {
+  /** Anchor mode locked when the group opens: "tail" for running groups, "head" for closed groups. */
+  readonly anchor: GroupVisibleWindowAnchor;
+  /** Earliest mounted member key locked in tail mode so appended live steps never evict earlier read items. */
+  readonly pinnedStartKey?: string | undefined;
+  /** Minimum number of members kept mounted in the active slice. */
+  readonly visibleCount: number;
+}
 
 export interface HandoffHistoryCacheEntry {
   readonly pages: readonly ThreadHandoffHistoryPage[];
@@ -18,6 +29,7 @@ export interface HandoffHistoryCacheEntry {
 export interface ChatSearchRevealTarget {
   readonly turn?: number | undefined;
   readonly groupKey?: string | undefined;
+  readonly groupMemberKey?: string | undefined;
   readonly nodeKey?: string | undefined;
   readonly reasoningBlockIndex?: number | undefined;
   readonly bubbleKey?: string | undefined;
@@ -32,14 +44,29 @@ function sameSearchReveal(
   return (
     a.turn === b.turn &&
     a.groupKey === b.groupKey &&
+    a.groupMemberKey === b.groupMemberKey &&
     a.nodeKey === b.nodeKey &&
     a.reasoningBlockIndex === b.reasoningBlockIndex &&
     a.bubbleKey === b.bubbleKey
   );
 }
 
+function sameGroupVisibleWindow(
+  left: GroupVisibleWindowState | undefined,
+  right: GroupVisibleWindowState | undefined,
+): boolean {
+  if (left === right) return true;
+  if (left === undefined || right === undefined) return false;
+  return (
+    left.anchor === right.anchor &&
+    left.pinnedStartKey === right.pinnedStartKey &&
+    left.visibleCount === right.visibleCount
+  );
+}
+
 export class ChatVirtualUiState {
   private readonly groupOpen = new Map<string, boolean>();
+  private readonly groupVisibleWindow = new Map<string, GroupVisibleWindowState>();
   private readonly bubbleExpanded = new Map<string, boolean>();
   private readonly handoffPages = new Map<string, HandoffHistoryCacheEntry>();
   private readonly groupListeners = new Map<string, Set<() => void>>();
@@ -47,6 +74,7 @@ export class ChatVirtualUiState {
   private readonly nodeSearchListeners = new Map<string, Set<() => void>>();
   private readonly searchRevealListeners = new Set<() => void>();
   private searchReveal: ChatSearchRevealTarget | null = null;
+  private readonly groupVisibleWindowListeners = new Map<string, Set<() => void>>();
 
   isGroupOpen(groupKey: string): boolean {
     return this.groupOpen.get(groupKey) === true;
@@ -67,7 +95,7 @@ export class ChatVirtualUiState {
     if (open) this.groupOpen.set(groupKey, true);
     else this.groupOpen.delete(groupKey);
     if (clearedSearch && this.searchReveal !== null) {
-      this.searchReveal = { ...this.searchReveal, groupKey: undefined };
+      this.searchReveal = { ...this.searchReveal, groupKey: undefined, groupMemberKey: undefined };
       this.notifySearchReveal();
     }
     this.notifyGroup(groupKey);
@@ -132,7 +160,9 @@ export class ChatVirtualUiState {
     }
     const next: ChatSearchRevealTarget = {
       ...(current.turn !== undefined ? { turn: current.turn } : {}),
-      ...(current.groupKey !== undefined ? { groupKey: current.groupKey } : {}),
+      ...(current.groupKey !== undefined
+        ? { groupKey: current.groupKey, groupMemberKey: current.groupMemberKey }
+        : {}),
       ...(current.bubbleKey !== undefined ? { bubbleKey: current.bubbleKey } : {}),
     };
     const isEmpty =
@@ -145,7 +175,9 @@ export class ChatVirtualUiState {
     if (current === null || current.bubbleKey !== bubbleKey) return;
     const next: ChatSearchRevealTarget = {
       ...(current.turn !== undefined ? { turn: current.turn } : {}),
-      ...(current.groupKey !== undefined ? { groupKey: current.groupKey } : {}),
+      ...(current.groupKey !== undefined
+        ? { groupKey: current.groupKey, groupMemberKey: current.groupMemberKey }
+        : {}),
       ...(current.nodeKey !== undefined ? { nodeKey: current.nodeKey } : {}),
       ...(current.reasoningBlockIndex !== undefined
         ? { reasoningBlockIndex: current.reasoningBlockIndex }
@@ -208,6 +240,69 @@ export class ChatVirtualUiState {
     return () => {
       this.searchRevealListeners.delete(listener);
     };
+  }
+
+  getGroupVisibleWindow(groupKey: string): GroupVisibleWindowState | undefined {
+    return this.groupVisibleWindow.get(groupKey);
+  }
+
+  setGroupVisibleWindow(groupKey: string, next: GroupVisibleWindowState | undefined): void {
+    const normalized: GroupVisibleWindowState | undefined =
+      next !== undefined && Number.isFinite(next.visibleCount) && next.visibleCount > 0
+        ? {
+            anchor: next.anchor,
+            ...(next.pinnedStartKey === undefined ? {} : { pinnedStartKey: next.pinnedStartKey }),
+            visibleCount: Math.floor(next.visibleCount),
+          }
+        : undefined;
+    const prev = this.groupVisibleWindow.get(groupKey);
+    if (sameGroupVisibleWindow(prev, normalized)) return;
+    if (normalized === undefined) this.groupVisibleWindow.delete(groupKey);
+    else this.groupVisibleWindow.set(groupKey, normalized);
+    const listeners = this.groupVisibleWindowListeners.get(groupKey);
+    if (listeners !== undefined) {
+      for (const listener of listeners) listener();
+    }
+  }
+
+  clearGroupVisibleWindow(groupKey: string): void {
+    this.setGroupVisibleWindow(groupKey, undefined);
+  }
+
+  subscribeGroupVisibleWindow(groupKey: string, listener: () => void): () => void {
+    let listeners = this.groupVisibleWindowListeners.get(groupKey);
+    if (listeners === undefined) {
+      listeners = new Set();
+      this.groupVisibleWindowListeners.set(groupKey, listeners);
+    }
+    listeners.add(listener);
+    return () => {
+      const current = this.groupVisibleWindowListeners.get(groupKey);
+      if (current === undefined) return;
+      current.delete(listener);
+      if (current.size === 0) this.groupVisibleWindowListeners.delete(groupKey);
+    };
+  }
+
+  getGroupVisibleCount(groupKey: string): number | undefined {
+    return this.groupVisibleWindow.get(groupKey)?.visibleCount;
+  }
+
+  setGroupVisibleCount(groupKey: string, count: number): void {
+    if (!Number.isFinite(count) || count <= 0) {
+      this.clearGroupVisibleWindow(groupKey);
+      return;
+    }
+    const prev = this.groupVisibleWindow.get(groupKey);
+    this.setGroupVisibleWindow(groupKey, {
+      anchor: prev?.anchor ?? "head",
+      ...(prev?.pinnedStartKey === undefined ? {} : { pinnedStartKey: prev.pinnedStartKey }),
+      visibleCount: Math.floor(count),
+    });
+  }
+
+  subscribeGroupVisibleCount(groupKey: string, listener: () => void): () => void {
+    return this.subscribeGroupVisibleWindow(groupKey, listener);
   }
 
   isBubbleExpanded(bubbleKey: string): boolean {

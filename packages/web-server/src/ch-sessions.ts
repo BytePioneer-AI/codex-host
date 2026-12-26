@@ -66,7 +66,7 @@ import {
 } from "@codexhost/shared-contracts";
 import type { ChHostClient, ChProjectSnapshot } from "./ch-host-client.ts";
 import { ChHarnessCatalog, type ModelSelection } from "./ch-harness-catalog.ts";
-import type { ChItemDeltaEvent, ChThread, ChTurn } from "./ch-thread-view.ts";
+import type { ChItemDeltaEvent, ChThread } from "./ch-thread-view.ts";
 import { EXTERNAL_RESUME_TEXT, NATIVE_RESUME_INPUT } from "./ch-resume.ts";
 import type { Inspection } from "./harnesses.ts";
 import { nativePermissionView } from "./session-presentation.ts";
@@ -93,12 +93,7 @@ import { hostThreadIdSchema } from "@codexhost/shared-contracts";
 import { ChThreadEditing } from "./ch-thread-edit.ts";
 import { ChThreadRewind } from "./ch-thread-rewind.ts";
 import { canEditQueuedInput, takeQueuedItemForEdit } from "./ch-queue-edit.ts";
-import {
-  editedNativeInput,
-  imagePath,
-  localImagePath,
-  nativeUserInput,
-} from "./native-user-input.ts";
+import { editedNativeInput } from "./native-user-input.ts";
 import { forkChThread, forkUnavailable } from "./ch-thread-fork.ts";
 import { requestedRoleSlug, resolveDraftRoleSelection } from "./ch-draft-role.ts";
 import {
@@ -121,6 +116,7 @@ import { ChThreadTree } from "./ch-thread-tree.ts";
 import { type WebImages, WEB_IMAGE_INPUT, WEB_IMAGE_LIMITS } from "./web-images.ts";
 import { ChAttachments } from "./ch-attachments.ts";
 import { toBase64AttachmentResponse } from "./session-attachment-http.ts";
+import { threadRolloutPath } from "./codex-rollout-images.ts";
 import { ChFileInputs, type FileUploadTiming } from "./ch-file-inputs.ts";
 import { registerDroppedFolders } from "./dropped-folders.ts";
 import { registerWorkspaceFileWrite } from "./workspace-file-write.ts";
@@ -287,8 +283,15 @@ export class ChSessions {
     this.nativeGoals = new ChNativeGoals(host);
     this.catalog = new ChHarnessCatalog(host, events, displayEntries, preferences, harnesses);
     this.attachments = images
-      ? new ChAttachments(images, files, (id) =>
-          this.threads.harnessId(id) === "codex" ? this.threads.view(id)?.thread.cwd : undefined,
+      ? new ChAttachments(
+          images,
+          files,
+          (id) =>
+            this.threads.harnessId(id) === "codex" ? this.threads.view(id)?.thread.cwd : undefined,
+          (id) =>
+            this.threads.harnessId(id) === "codex"
+              ? threadRolloutPath(this.threads.view(id)?.thread)
+              : undefined,
         )
       : undefined;
     this.fileInputs =
@@ -1585,45 +1588,7 @@ export class ChSessions {
     if (harnessId === "codex") await this.realtime?.waitForFollow(id);
     let view = this.threads.view(id);
     if (!view) {
-      const prewarmedCompletedTurns = new Set<string>();
-      const prewarmedKeys = new Set<string>();
-      const prewarmNewImages = (turns: readonly ChTurn[]): Promise<void> => {
-        if (!this.attachments) return Promise.resolve();
-        const deltaTurns: ChTurn[] = [];
-        for (const turn of turns) {
-          const isFinished = turn.status !== "inProgress" && turn.status !== "running";
-          if (isFinished && prewarmedCompletedTurns.has(turn.id)) continue;
-          const newItems: ChTurn["items"] = [];
-          for (const item of turn.items) {
-            if (item.type === "userMessage" && Array.isArray(item.content)) {
-              let hasUnseen = false;
-              for (const part of nativeUserInput(item.content)) {
-                if (part.type !== "nativeImage") continue;
-                const path = imagePath(part.source);
-                if (!path) continue;
-                const key = `user:${path}`;
-                if (!prewarmedKeys.has(key)) {
-                  prewarmedKeys.add(key);
-                  hasUnseen = true;
-                }
-              }
-              if (hasUnseen) newItems.push(item);
-            } else if (item.type === "imageView" && typeof item.path === "string") {
-              const path = localImagePath(item.path);
-              if (!path) continue;
-              const key = `view:${turn.id}:${item.id}:${path}`;
-              if (!prewarmedKeys.has(key)) {
-                prewarmedKeys.add(key);
-                newItems.push(item);
-              }
-            }
-          }
-          if (isFinished) prewarmedCompletedTurns.add(turn.id);
-          if (newItems.length > 0) deltaTurns.push({ ...turn, items: newItems });
-        }
-        if (deltaTurns.length === 0) return Promise.resolve();
-        return this.attachments.prewarm(id, deltaTurns);
-      };
+      const prewarmNewImages = this.attachments?.createPrewarmer(id, harnessId === "codex");
       const history: ChThreadHistory = new ChThreadHistory(
         this.host,
         row,
@@ -1650,7 +1615,7 @@ export class ChSessions {
               ...(this.images ? { images: this.images } : {}),
               ...(this.files ? { files: this.files } : {}),
             }),
-          ...(this.attachments ? { prewarmImages: prewarmNewImages } : {}),
+          ...(prewarmNewImages ? { prewarmImages: prewarmNewImages } : {}),
           retryRealtimeTranscript: () => this.realtime?.invalidate(id),
         },
       );
@@ -3272,7 +3237,7 @@ export class ChSessions {
         seq: request.atSeq,
         displayed: this.threads.view(id),
         read: () => this.view(id),
-        reconcile: async (confirmedRewind) => {
+        reconcile: async (confirmedRewind, historyMayHaveChanged = confirmedRewind) => {
           // Reopen from Host even after a rejected/unknown write; never synthesize a truncated log.
           const old = this.threads.view(id);
           const previousTurnIds = old ? old.thread.turns.map((turn) => turn.id) : [];
@@ -3280,14 +3245,28 @@ export class ChSessions {
             this.threads.discardView(id, old);
             old.log.reconnectFollowers();
           }
-          const reopened = await this.view(id);
-          const currentTurnIds = new Set(reopened.thread.turns.map((turn) => turn.id));
-          const historyShortened =
-            confirmedRewind || previousTurnIds.some((turnId) => !currentTurnIds.has(turnId));
-          if (historyShortened && reopened.hasMoreHistory) {
+          const invalidateSearchIndex = () => {
+            this.indexingSessions.delete(id);
             this.fullyIndexedSessions.delete(id);
             this.messageSearch.deleteSession(id);
-            this.syncMessageSearch(reopened);
+          };
+          // Purge indexed messages before reopening so a failed reopen cannot leave rewound turns searchable.
+          if (confirmedRewind) invalidateSearchIndex();
+          let reopened: ChThreadHistory;
+          try {
+            reopened = await this.view(id);
+          } catch (error) {
+            // Only purge on failed reopen when history may have changed; keep indexed older pages
+            // intact after explicit no-op rejections such as -32072.
+            if (historyMayHaveChanged) invalidateSearchIndex();
+            throw error;
+          }
+          if (!confirmedRewind && reopened.hasMoreHistory) {
+            const currentTurnIds = new Set(reopened.thread.turns.map((turn) => turn.id));
+            if (previousTurnIds.some((turnId) => !currentTurnIds.has(turnId))) {
+              invalidateSearchIndex();
+              this.syncMessageSearch(reopened);
+            }
           }
         },
       });
@@ -4092,6 +4071,11 @@ export class ChSessions {
           (request.expectedTurnId !== undefined && request.expectedTurnId !== activeTurnId)
         )
           throw new RpcError("remote/turn-changed", "The selected Turn has ended or changed.");
+        if (view.log.projections.compacting === true)
+          throw new RpcError(
+            "session/busy",
+            "Wait for context compaction to finish before steering.",
+          );
         if (
           existingOwner.owner === "external" &&
           view.thread[THREAD_STEER_STRICT_TARGET_FIELD] !== true

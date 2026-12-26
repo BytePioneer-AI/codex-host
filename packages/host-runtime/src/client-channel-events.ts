@@ -225,6 +225,19 @@ export class ClientChannelEvents {
       ...(scheduleId ? { scheduleId } : {}),
     });
   }
+  uiCardsChanged(input?: {
+    readonly cardId?: string | undefined;
+    readonly threadId?: string | undefined;
+    readonly roomId?: string | undefined;
+  }): void {
+    this.publish({
+      type: "ui-cards-changed",
+      cursor: { epoch: this.epoch, sequence: ++this.sequence },
+      ...(input?.cardId ? { cardId: input.cardId } : {}),
+      ...(input?.threadId ? { threadId: input.threadId } : {}),
+      ...(input?.roomId ? { roomId: input.roomId } : {}),
+    });
+  }
   rolesChanged(): void {
     this.publish({
       type: "roles-changed",

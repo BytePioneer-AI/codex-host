@@ -1029,6 +1029,11 @@ it("stops after ten agent hops by default and clears the breaker on the next hum
     expect(messages.at(-1)).toMatchObject({
       senderType: "system",
       content: expect.stringContaining("10-hop limit"),
+      systemNotice: {
+        kind: "relay_limit",
+        reason: "hop",
+        limit: 10,
+      },
     });
   });
   const resumed = await post(roomId, `${formatGroupMemberMentionLink("a", "a")} resume`);
@@ -1855,6 +1860,63 @@ it("does not recreate a non-empty external member Thread whose Native Session va
       });
     });
     expect(openSpy.mock.calls.map(([input]) => input.kind)).toEqual(["resume"]);
+  } finally {
+    rmSync(workspace, { recursive: true, force: true });
+  }
+});
+
+it.each([
+  { method: "thread/read", params: { includeTurns: true } },
+  { method: "thread/resume", params: {} },
+])(
+  "rebuilds a never-run external Thread whose unpersisted Native Session is missing when Desktop sends $method",
+  async ({ method, params }) => {
+    const { fixture } = await setup();
+    const threadId = await storeThreadWithVanishedSession(fixture, "unpersisted-native-session");
+    // Like ZCode, the Harness cannot read an unloaded Session, so the request must open it.
+    Object.defineProperty(fixture.adapter, "readSnapshot", {
+      value: undefined,
+      configurable: true,
+    });
+    const openSpy = vi.spyOn(fixture.adapter, "open");
+
+    expect(await fixture.host.handleClientRequest(method, { threadId, ...params })).toHaveProperty(
+      "result",
+    );
+
+    expect(openSpy.mock.calls.map(([input]) => input.kind)).toEqual(["resume", "create"]);
+    const restored = await fixture.mappingStore.getThread(threadId);
+    expect(restored?.nativeSessionRef?.nativeSessionId).toBeTruthy();
+    expect(restored?.nativeSessionRef?.nativeSessionId).not.toBe("unpersisted-native-session");
+  },
+);
+
+it("does not rebuild a non-empty external Thread that Desktop resumes after its Native Session vanished", async () => {
+  const workspace = mkdtempSync(path.join(tmpdir(), "codexhost-nonempty-resume-"));
+  try {
+    let { fixture } = await setup();
+    const threadId = hostThreadIdSchema.parse(
+      await startExternalThread(fixture, "codexhost/pi-native", 1, { cwd: workspace }),
+    );
+    await completePiTurn(fixture, threadId, 2);
+    await vi.waitFor(async () => {
+      expect((await fixture.mappingStore.getThread(threadId))?.turnMappings.length).toBe(1);
+    });
+    const beforeRestart = await fixture.mappingStore.getThread(threadId);
+
+    const { mappingStoreDirectory } = fixture;
+    await closeFixture(fixture);
+    fixtures.splice(fixtures.indexOf(fixture), 1);
+    ({ fixture } = await setup({ mappingStoreDirectory }));
+
+    const openSpy = vi.spyOn(fixture.adapter, "open");
+    expect(await fixture.host.handleClientRequest("thread/resume", { threadId })).toEqual({
+      error: { code: -32079, message: "External Native Session is unavailable" },
+    });
+    expect(openSpy.mock.calls.map(([input]) => input.kind)).toEqual(["resume"]);
+    const after = await fixture.mappingStore.getThread(threadId);
+    expect(after?.nativeSessionRef).toEqual(beforeRestart?.nativeSessionRef);
+    expect(after?.turnMappings.length).toBe(1);
   } finally {
     rmSync(workspace, { recursive: true, force: true });
   }
@@ -3778,6 +3840,13 @@ it("enforces custom maxAgentHops as a per-epoch total relay wake budget to curb 
     expect(messages.at(-1)).toMatchObject({
       senderType: "system",
       content: expect.stringContaining("3-wake limit"),
+      systemNotice: {
+        kind: "relay_limit",
+        reason: "budget",
+        limit: 3,
+        used: 2,
+        requested: 2,
+      },
     });
   });
 
@@ -8003,6 +8072,11 @@ it("surfaces external and official member turn failures as non-awakening system 
     expect(msgs[1]).toMatchObject({
       senderType: "system",
       content: "Alpha failed to reply: Antigravity does not offer model=gemini-4-neon",
+      systemNotice: {
+        kind: "member_reply_failed",
+        memberName: "Alpha",
+        reason: "Antigravity does not offer model=gemini-4-neon",
+      },
       mentionedMemberIds: [],
     });
   });

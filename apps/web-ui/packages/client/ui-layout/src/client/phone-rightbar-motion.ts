@@ -3,11 +3,17 @@ import type { RightbarOwnerProps } from "./index.ts";
 import { PHONE_BREAKPOINT } from "./columns.ts";
 import { isPhoneSidebarGestureTarget } from "./phone-sidebar-swipe.ts";
 import {
-  computePhoneDrawerDuration,
-  PHONE_DRAWER_EASING,
+  computePhoneDrawerSpring,
   PHONE_DRAWER_PARALLAX,
+  triggerPhoneDrawerHaptic,
   type PhoneStageCoordinator,
 } from "./phone-stage-coordinator.ts";
+
+const EDGE_SWIPE_ZONE_PX = 28;
+const EDGE_DRAG_THRESHOLD_PX = 5;
+const MID_DRAG_THRESHOLD_PX = 8;
+const EDGE_SLOPE_RATIO = 0.85;
+const MID_SLOPE_RATIO = 1.15;
 
 export function bindPhoneRightbarMotion(
   frame: HTMLElement,
@@ -21,7 +27,8 @@ export function bindPhoneRightbarMotion(
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
   let expanded = surface.expanded;
   let width = element.offsetWidth;
-  let frameWidth = frame.getBoundingClientRect().width;
+  let frameRect = frame.getBoundingClientRect();
+  let frameWidth = frameRect.width;
   let x = expanded ? 0 : width;
   let target = x;
   let velocity = 0;
@@ -32,12 +39,15 @@ export function bindPhoneRightbarMotion(
   let settleTimer: ReturnType<typeof setTimeout> | null = null;
   let animGen = 0;
   let suppressClick = false;
+  let touchSequenceActive = false;
   let gesture: {
     id: number;
+    source: "touch" | "pointer";
     x: number;
     y: number;
     base: number;
     opening: boolean;
+    fromEdge: boolean;
     interrupting: boolean;
     claimed: boolean;
     origin: Element;
@@ -47,6 +57,7 @@ export function bindPhoneRightbarMotion(
   let capturedPointerId: number | null = null;
   let moveListening = false;
   let touchMoveLocked = false;
+  let touchEndListening = false;
   let lastStageActive: boolean | null = null;
   let lastStageTransform: string | null = null;
   let lastMaskVisible: boolean | null = null;
@@ -252,7 +263,7 @@ export function bindPhoneRightbarMotion(
       applyVisuals(false);
       return;
     }
-    const duration = computePhoneDrawerDuration(width, startX, target, velocity);
+    const { duration, easing } = computePhoneDrawerSpring(width, startX, target, velocity);
     velocity = 0;
     const gen = ++animGen;
     // Write final resting inline styles immediately so finishing WAAPI (fill: "none")
@@ -271,12 +282,12 @@ export function bindPhoneRightbarMotion(
     try {
       stageAnim = stage.animate(
         [{ transform: stageTransformFor(startP) }, { transform: stageTransformFor(endP) }],
-        { duration, easing: PHONE_DRAWER_EASING },
+        { duration, easing },
       );
       if (backdrop !== null) {
         maskAnim = backdrop.animate([{ opacity: startP }, { opacity: endP }], {
           duration,
-          easing: PHONE_DRAWER_EASING,
+          easing,
         });
       }
       const motionTargets = element.querySelectorAll<HTMLElement>(
@@ -290,7 +301,7 @@ export function bindPhoneRightbarMotion(
               { transform: rightbarTransformFor(startP) },
               { transform: rightbarTransformFor(endP) },
             ],
-            { duration, easing: PHONE_DRAWER_EASING },
+            { duration, easing },
           ),
         );
       }
@@ -377,7 +388,22 @@ export function bindPhoneRightbarMotion(
     }
   };
 
+  const findTouchById = (touches: TouchList, id: number): Touch | null => {
+    for (let i = 0; i < touches.length; i += 1) {
+      const item = touches.item(i);
+      if (item !== null && item.identifier === id) return item;
+    }
+    return null;
+  };
+  let onTouchMove: (event: TouchEvent) => void = () => {};
+  let onTouchEnd: (event: TouchEvent) => void = () => {};
+  let onTouchCancel: (event: TouchEvent) => void = () => {};
+
   const preventClaimedTouchMove = (event: TouchEvent) => {
+    if (gesture?.source === "touch") {
+      onTouchMove(event);
+      return;
+    }
     if (gesture?.claimed && event.cancelable) {
       event.preventDefault();
     }
@@ -398,6 +424,20 @@ export function bindPhoneRightbarMotion(
     frame.removeEventListener("touchmove", preventClaimedTouchMove, true);
   };
 
+  const attachTouchEnd = () => {
+    if (touchEndListening) return;
+    touchEndListening = true;
+    document.addEventListener("touchend", onTouchEnd, true);
+    document.addEventListener("touchcancel", onTouchCancel, true);
+  };
+
+  const detachTouchEnd = () => {
+    if (!touchEndListening) return;
+    touchEndListening = false;
+    document.removeEventListener("touchend", onTouchEnd, true);
+    document.removeEventListener("touchcancel", onTouchCancel, true);
+  };
+
   let attachMove = () => {};
   let detachMove = () => {};
 
@@ -407,6 +447,7 @@ export function bindPhoneRightbarMotion(
     layers.disconnect();
     detachMove();
     unlockTouchMove();
+    detachTouchEnd();
     releasePointer();
   };
   endGestureRef = endGesture;
@@ -415,56 +456,86 @@ export function bindPhoneRightbarMotion(
     const wasClaimed = gesture.claimed;
     suppressClick ||= wasClaimed;
     endGesture();
-    // If a touch on the chat yielded to vertical scroll without claiming a drag,
-    // let an already-running slide toward the requested state finish undisturbed.
-    if (!wasClaimed && stageAnim !== null && target === (expanded ? 0 : width)) {
-      return;
+    const settledX = expanded ? 0 : width;
+    // If a touch yielded without claiming a drag (vertical scroll or opposite-side swipe),
+    // leave any running slide undisturbed and avoid unnecessary resting repaints.
+    if (!wasClaimed) {
+      if (stageAnim !== null && target === settledX) {
+        return;
+      }
+      if (stageAnim === null && targetAnims.length === 0 && Math.abs(x - settledX) < 0.5) {
+        return;
+      }
     }
     velocity = 0;
     animate(expanded);
   };
 
-  // Pointer Events keep resting vertical scroll on the browser compositor without
-  // registering a permanent non-passive touchmove listener on conversation ancestors.
-  const pointerStart = (event: PointerEvent) => {
-    if (event.pointerType !== "touch") {
-      if (gesture === null) suppressClick = false;
-      return;
+  const observeBlockingLayers = () => {
+    // Observe top-level body portals, frame state attributes, and overlay container
+    // instead of the full document subtree so chat streaming never fires here.
+    layers.observe(document.body, { childList: true });
+    layers.observe(frame, {
+      attributes: true,
+      attributeFilter: ["data-phone", "data-sidebar-collapsed"],
+    });
+    const overlayLayer = frame.querySelector("[data-shell-overlay]");
+    if (overlayLayer !== null) {
+      layers.observe(overlayLayer, {
+        subtree: true,
+        childList: true,
+        attributes: true,
+        attributeFilter: ["aria-modal", "role", "open", "hidden"],
+      });
     }
-    if (gesture === null && event.isPrimary) activeTouchPointers.clear();
-    activeTouchPointers.add(event.pointerId);
-    if (activeTouchPointers.size !== 1 || !event.isPrimary) {
-      cancel();
-      return;
+  };
+
+  const startGesture = (
+    id: number,
+    clientX: number,
+    clientY: number,
+    timeStamp: number,
+    origin: Element,
+    source: "touch" | "pointer",
+  ) => {
+    if (frameWidth <= 0) {
+      frameRect = frame.getBoundingClientRect();
+      frameWidth = frameRect.width;
     }
-    suppressClick = false;
-    if (gesture !== null) return;
-    frameWidth = frame.getBoundingClientRect().width;
     if (!available()) return;
-    const origin = event.target;
-    if (!(origin instanceof Element)) return;
     if (width === 0) width = element.offsetWidth;
     const onMask = backdrop !== null && (origin === backdrop || backdrop.contains(origin));
     const onRightbar = element.contains(origin);
     const onPushedStage = stage !== null && ownsStage() && expanded && stage.contains(origin);
     const closing = (onMask && ownsStage()) || onRightbar || onPushedStage;
     const hasOpenExtent = width > 0 ? x < width - 0.5 || stageAnim !== null : expanded;
+    let fromEdge = false;
     if (closing) {
       if (!hasOpenExtent) return;
+      fromEdge =
+        frameWidth > EDGE_SWIPE_ZONE_PX * 2 && clientX <= frameRect.left + EDGE_SWIPE_ZONE_PX;
       if (
         onRightbar &&
-        !isPhoneSidebarGestureTarget(frame, origin, true, { x: event.clientX, y: event.clientY })
+        !isPhoneSidebarGestureTarget(
+          frame,
+          origin,
+          true,
+          { x: clientX, y: clientY },
+          fromEdge ? "left" : false,
+        )
       )
         return;
     } else {
-      if (
-        onMask ||
-        otherOwnsStage() ||
-        expanded ||
-        !isPhoneSidebarGestureTarget(frame, origin, false) ||
-        origin.closest('[role="button"], label')
-      )
+      if (onMask || otherOwnsStage() || expanded) return;
+      // Leave the left screen edge exclusively to the left drawer swipe gesture.
+      if (frameWidth > EDGE_SWIPE_ZONE_PX * 2 && clientX <= frameRect.left + EDGE_SWIPE_ZONE_PX) {
         return;
+      }
+      fromEdge =
+        frameWidth > EDGE_SWIPE_ZONE_PX * 2 && clientX >= frameRect.right - EDGE_SWIPE_ZONE_PX;
+      if (!isPhoneSidebarGestureTarget(frame, origin, false, undefined, fromEdge ? "right" : false))
+        return;
+      if (!fromEdge && origin.closest('[role="button"], label')) return;
     }
     // Pause an in-flight slide immediately when grabbing the rightbar or exposed peek directly;
     // touches on the chat while closing stay unblocked for vertical scroll until claimed.
@@ -476,23 +547,68 @@ export function bindPhoneRightbarMotion(
     velocity = 0;
     layersDirty = false;
     gesture = {
-      id: event.pointerId,
-      x: event.clientX,
-      y: event.clientY,
+      id,
+      source,
+      x: clientX,
+      y: clientY,
       base: x,
       opening: !closing,
+      fromEdge,
       interrupting: closing && x > 0 && x < width,
       claimed: false,
       origin,
-      samples: [{ x, time: event.timeStamp }],
+      samples: [{ x, time: timeStamp }],
     };
-    attachMove();
-    layers.observe(document.body, {
-      subtree: true,
-      childList: true,
-      attributes: true,
-      attributeFilter: ["aria-modal", "role", "open", "hidden", "data-sidebar-collapsed"],
-    });
+    if (source === "touch") {
+      lockTouchMove();
+      attachTouchEnd();
+    } else {
+      attachMove();
+    }
+    observeBlockingLayers();
+  };
+
+  // Resting passive touchstart intercepts touch swipes on iOS WKWebView before
+  // UIScrollView claims the gesture, attaching a non-passive touchmove listener
+  // only for the active touch and removing it immediately when scrolling vertically.
+  const onTouchStart = (event: TouchEvent) => {
+    touchSequenceActive = true;
+    if (event.touches.length !== 1) {
+      cancel();
+      return;
+    }
+    suppressClick = false;
+    if (gesture !== null) {
+      if (gesture.source !== "touch") cancel();
+      else return;
+    }
+    const touch = event.touches.item(0);
+    if (touch === null) return;
+    const origin = event.target;
+    if (!(origin instanceof Element)) return;
+    startGesture(touch.identifier, touch.clientX, touch.clientY, event.timeStamp, origin, "touch");
+  };
+
+  // Pointer Events handle pointer-only touch runtimes without registering a
+  // permanent non-passive touchmove listener on conversation ancestors.
+  const pointerStart = (event: PointerEvent) => {
+    if (event.pointerType !== "touch") {
+      touchSequenceActive = false;
+      if (gesture === null) suppressClick = false;
+      return;
+    }
+    if (touchSequenceActive) return;
+    if (gesture === null && event.isPrimary) activeTouchPointers.clear();
+    activeTouchPointers.add(event.pointerId);
+    if (activeTouchPointers.size !== 1 || !event.isPrimary) {
+      cancel();
+      return;
+    }
+    suppressClick = false;
+    if (gesture !== null) return;
+    const origin = event.target;
+    if (!(origin instanceof Element)) return;
+    startGesture(event.pointerId, event.clientX, event.clientY, event.timeStamp, origin, "pointer");
   };
 
   const dragTo = (clientX: number, time: number, immediate = false) => {
@@ -514,9 +630,72 @@ export function bindPhoneRightbarMotion(
     }
   };
 
+  const classifyAndMove = (
+    clientX: number,
+    clientY: number,
+    timeStamp: number,
+    event: TouchEvent | PointerEvent,
+  ) => {
+    const active = gesture;
+    if (active === null) return;
+    const dx = clientX - active.x;
+    const dy = Math.abs(clientY - active.y);
+    const threshold = active.fromEdge ? EDGE_DRAG_THRESHOLD_PX : MID_DRAG_THRESHOLD_PX;
+    const slopeRatio = active.fromEdge ? EDGE_SLOPE_RATIO : MID_SLOPE_RATIO;
+    if (!active.claimed) {
+      const forward = active.opening ? -dx : dx;
+      if (
+        (dy > threshold && dy >= Math.abs(dx) / slopeRatio) ||
+        (!active.interrupting && forward < -threshold)
+      ) {
+        cancel();
+        return;
+      }
+      const directional = active.interrupting ? Math.abs(dx) : forward;
+      if (directional < threshold || Math.abs(dx) < dy * slopeRatio) {
+        if (
+          active.source === "touch" &&
+          directional > 2 &&
+          Math.abs(dx) >= dy * slopeRatio &&
+          event.cancelable
+        ) {
+          event.preventDefault();
+        }
+        return;
+      }
+      if (stageAnim !== null || targetAnims.length > 0) {
+        stopMotion(true);
+        active.base = x;
+        active.x = clientX;
+        active.samples = [{ x, time: timeStamp }];
+      } else {
+        // Re-anchor past the activation deadzone so slow drags emerge smoothly from 0px
+        // without an abrupt 8px jump while fast flicks preserve their travel.
+        active.x += Math.sign(dx) * threshold;
+        active.samples = [{ x, time: timeStamp }];
+      }
+      active.claimed = true;
+      if (active.source === "touch") {
+        if (event.cancelable) event.preventDefault();
+      } else {
+        capturePointer(active.id);
+        lockTouchMove();
+      }
+    } else if (active.source === "touch" && event.cancelable) {
+      event.preventDefault();
+    }
+    dragTo(clientX, timeStamp, active.source === "touch");
+  };
+
   const move = (event: PointerEvent) => {
     const active = gesture;
-    if (active === null || event.pointerType !== "touch" || event.pointerId !== active.id) return;
+    if (
+      active === null ||
+      active.source !== "pointer" ||
+      event.pointerType !== "touch" ||
+      event.pointerId !== active.id
+    )
+      return;
     if (
       event.defaultPrevented ||
       activeTouchPointers.size !== 1 ||
@@ -524,24 +703,22 @@ export function bindPhoneRightbarMotion(
       !frame.contains(active.origin)
     )
       return cancel();
-    const dx = event.clientX - active.x;
-    const dy = Math.abs(event.clientY - active.y);
-    if (!active.claimed) {
-      const forward = active.opening ? -dx : dx;
-      if ((dy > 8 && dy >= Math.abs(dx) / 1.5) || (!active.interrupting && forward < -8))
-        return cancel();
-      if ((active.interrupting ? Math.abs(dx) : forward) < 8 || Math.abs(dx) < dy * 1.5) return;
-      if (stageAnim !== null || targetAnims.length > 0) {
-        stopMotion(true);
-        active.base = x;
-        active.x = event.clientX;
-        active.samples = [{ x, time: event.timeStamp }];
-      }
-      active.claimed = true;
-      capturePointer(active.id);
-      lockTouchMove();
+    classifyAndMove(event.clientX, event.clientY, event.timeStamp, event);
+  };
+
+  onTouchMove = (event: TouchEvent) => {
+    const active = gesture;
+    if (active === null || active.source !== "touch") return;
+    if (event.touches.length !== 1 || !activeAvailable() || !frame.contains(active.origin)) {
+      cancel();
+      return;
     }
-    dragTo(event.clientX, event.timeStamp);
+    const touch = findTouchById(event.touches, active.id);
+    if (touch === null) {
+      cancel();
+      return;
+    }
+    classifyAndMove(touch.clientX, touch.clientY, event.timeStamp, event);
   };
 
   attachMove = () => {
@@ -556,45 +733,93 @@ export function bindPhoneRightbarMotion(
     document.removeEventListener("pointermove", move, true);
   };
 
-  const end = (event: PointerEvent) => {
-    if (event.pointerType === "touch") activeTouchPointers.delete(event.pointerId);
+  const completeGesture = (
+    clientX: number,
+    timeStamp: number,
+    defaultPrevented: boolean,
+    noRemainingTouches: boolean,
+  ) => {
     const active = gesture;
-    if (active === null || event.pointerType !== "touch" || event.pointerId !== active.id) return;
+    if (active === null) return;
     if (
       !active.claimed ||
-      event.defaultPrevented ||
-      activeTouchPointers.size !== 0 ||
+      defaultPrevented ||
+      !noRemainingTouches ||
       !activeAvailable() ||
       !frame.contains(active.origin)
     )
       return cancel();
-    dragTo(event.clientX, event.timeStamp, true);
+    dragTo(clientX, timeStamp, true);
     const first = active.samples[0];
     velocity =
-      first && event.timeStamp > first.time
-        ? ((x - first.x) / (event.timeStamp - first.time)) * 1000
-        : 0;
+      first && timeStamp > first.time ? ((x - first.x) / (timeStamp - first.time)) * 1000 : 0;
     const nextOpen = x + velocity * 0.15 < width * 0.5;
     const prevExpanded = expanded;
     endGesture();
     suppressClick = true;
     expanded = nextOpen;
+    if (prevExpanded !== nextOpen) {
+      triggerPhoneDrawerHaptic(document.defaultView);
+    }
     animate(nextOpen);
     // Previews never write the business state; only a valid release asks its owner.
     if (prevExpanded !== nextOpen) onExpandedChange(nextOpen);
   };
 
+  const end = (event: PointerEvent) => {
+    if (event.pointerType === "touch") activeTouchPointers.delete(event.pointerId);
+    const active = gesture;
+    if (
+      active === null ||
+      active.source !== "pointer" ||
+      event.pointerType !== "touch" ||
+      event.pointerId !== active.id
+    )
+      return;
+    completeGesture(
+      event.clientX,
+      event.timeStamp,
+      event.defaultPrevented,
+      activeTouchPointers.size === 0,
+    );
+  };
+
+  onTouchEnd = (event: TouchEvent) => {
+    if (event.touches.length === 0) {
+      touchSequenceActive = false;
+    }
+    const active = gesture;
+    if (active === null || active.source !== "touch") return;
+    const touch = findTouchById(event.changedTouches, active.id);
+    if (touch === null) return;
+    completeGesture(
+      touch.clientX,
+      event.timeStamp,
+      event.defaultPrevented,
+      event.touches.length === 0,
+    );
+  };
+
+  onTouchCancel = (event: TouchEvent) => {
+    if (event.touches.length === 0) {
+      touchSequenceActive = false;
+    }
+    if (gesture !== null && gesture.source === "touch") cancel();
+  };
+
   const pointerCancel = (event: PointerEvent) => {
     if (event.pointerType === "touch") activeTouchPointers.delete(event.pointerId);
-    if (gesture !== null && event.pointerType === "touch") cancel();
+    if (gesture !== null && gesture.source === "pointer" && event.pointerType === "touch") cancel();
   };
 
   const lostCapture = (event: PointerEvent) => {
     if (event.target !== event.currentTarget) return;
-    if (gesture !== null && event.pointerId === gesture.id) cancel();
+    if (gesture !== null && gesture.source === "pointer" && event.pointerId === gesture.id)
+      cancel();
   };
 
   const resetPointers = () => {
+    touchSequenceActive = false;
     activeTouchPointers.clear();
     cancel();
   };
@@ -623,7 +848,9 @@ export function bindPhoneRightbarMotion(
   };
 
   const resize = new ResizeObserver(() => {
-    const nextFrameWidth = frame.getBoundingClientRect().width;
+    const nextFrameRect = frame.getBoundingClientRect();
+    const nextFrameWidth = nextFrameRect.width;
+    frameRect = nextFrameRect;
     if (width === element.offsetWidth && frameWidth === nextFrameWidth) return;
     endGesture();
     stopMotion(false);
@@ -639,6 +866,7 @@ export function bindPhoneRightbarMotion(
   resize.observe(frame);
   applyVisuals(false);
   const win = document.defaultView;
+  document.addEventListener("touchstart", onTouchStart, { passive: true, capture: true });
   document.addEventListener("pointerdown", pointerStart, true);
   document.addEventListener("pointerup", end, true);
   document.addEventListener("pointercancel", pointerCancel, true);
@@ -660,11 +888,13 @@ export function bindPhoneRightbarMotion(
       else animate(nextOpen);
     },
     dispose() {
+      touchSequenceActive = false;
       activeTouchPointers.clear();
       endGesture();
       stopMotion(false);
       resize.disconnect();
       reduced.removeEventListener("change", preference);
+      document.removeEventListener("touchstart", onTouchStart, true);
       document.removeEventListener("pointerdown", pointerStart, true);
       document.removeEventListener("pointerup", end, true);
       document.removeEventListener("pointercancel", pointerCancel, true);

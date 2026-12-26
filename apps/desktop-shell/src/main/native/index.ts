@@ -27,6 +27,11 @@ import {
 import { createSystemFontLister } from "./fonts.js";
 import { createOcclusionBridge, loadMacosBridge, type MacosBridge } from "./macos-bridge.js";
 import {
+  allowedCustomSoundExtensions,
+  createNotificationSoundPlayer,
+  validateCustomSoundFile,
+} from "./notification-sound.js";
+import {
   createElectronNotificationPlatform,
   createMacosNotificationPlatform,
   createNotificationController,
@@ -51,6 +56,7 @@ export * from "./cookie-import/index.js";
 export * from "./downloads.js";
 export * from "./fonts.js";
 export * from "./macos-bridge.js";
+export * from "./notification-sound.js";
 export * from "./notifications.js";
 export * from "./sidebar-browser.js";
 export * from "./tray-menu.js";
@@ -75,7 +81,7 @@ export interface NativeCapabilitiesDeps {
    * `createDefaultMenuActions`.
    */
   menuActions?: Partial<ShellMenuActions>;
-  onNotificationSettingsChanged?(record: NotificationRecord): void;
+  onNotificationSettingsChanged?(record: Pick<NotificationRecord, "enabled" | "mode">): void;
   onDownloadEvent?(event: NativeDownloadEvent): void;
   /** Injected Electron module (tests); defaults to `require("electron")`. */
   electron?: ElectronModule;
@@ -323,10 +329,35 @@ export function createNativeCapabilities(
     showError: (message) => electron.dialog.showErrorBox("CodexHost", message),
   });
 
+  const soundPlayer = createNotificationSoundPlayer({
+    platform: ctx.platform,
+    dataDir: ctx.dataDir,
+  });
+  const zhLocale = locale.toLowerCase().startsWith("zh");
+  const pickSoundFile = async (): Promise<string | null> => {
+    const extensions = [...allowedCustomSoundExtensions(ctx.platform)];
+    if (extensions.length === 0) return null;
+    const owner = deps.getMainWindow();
+    const dialogOptions = {
+      title: zhLocale ? "选择通知提示音" : "Choose notification sound",
+      properties: ["openFile"] as Array<"openFile">,
+      filters: [{ name: zhLocale ? "音频文件" : "Audio files", extensions }],
+    };
+    const result =
+      owner && !owner.isDestroyed()
+        ? await electron.dialog.showOpenDialog(owner, dialogOptions)
+        : await electron.dialog.showOpenDialog(dialogOptions);
+    if (result.canceled || result.filePaths.length === 0) return null;
+    return result.filePaths[0] ?? null;
+  };
+
   const notifications = createNotificationController(ctx, {
     platform: createNotificationPlatform(ctx, electron, macosBridge, iconsDir),
     applyBadge: (count) => trayMenu.setBadgeCount(count),
     openExternal: (url) => electron.shell.openExternal(url),
+    soundPlayer,
+    pickSoundFile,
+    validateCustomSoundFile: (filePath) => validateCustomSoundFile(filePath, ctx.platform),
     ...(deps.onNotificationSettingsChanged
       ? { onSettingsChanged: deps.onNotificationSettingsChanged }
       : {}),

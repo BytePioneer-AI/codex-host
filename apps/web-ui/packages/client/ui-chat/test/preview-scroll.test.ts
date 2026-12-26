@@ -3,7 +3,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
 import type { SessionEventWindow } from "@deepseek-ai/dsh-api-session-controller/client";
 import { SessionSeq, type SessionId } from "@deepseek-ai/dsh-session/types";
-import { attachPreviewScroll } from "../src/client/chat/use-preview-scroll.ts";
+import {
+  attachPreviewScroll,
+  type PreviewScrollController,
+} from "../src/client/chat/use-preview-scroll.ts";
+import {
+  buildReadOnlyRowIndex,
+  findReadOnlyAnchorRowIndex,
+} from "../src/client/chat/use-read-only-virtualizer.ts";
+import type { ChatVirtualRow } from "../src/client/chat/virtual-rows.ts";
 import { ChatScrollPositionCache, MAX_CHAT_SCROLL_POSITIONS } from "../src/client/apply.ts";
 
 // External Cordis plugin resolved at web-ui bundle time; stubbed so unit tests run cleanly before build.
@@ -365,5 +373,387 @@ describe("ChatScrollPositionCache", () => {
     cache.set("sess-0" as SessionId, null);
     expect(cache.get("sess-0" as SessionId)).toBeNull();
     expect(cache.size).toBe(127);
+  });
+});
+
+interface VirtualPreviewHarness {
+  readonly viewport: MockViewport;
+  readonly controllerRef: { current: PreviewScrollController };
+  readonly followingRef: { current: boolean };
+  readonly remeasureSpy: ReturnType<typeof vi.fn>;
+  readonly scrollToBottomSpy: ReturnType<typeof vi.fn>;
+  readonly cancelPendingAlignSpy: ReturnType<typeof vi.fn>;
+  setRows: (turns: readonly number[], heightByTurn?: ReadonlyMap<number, number>) => void;
+  setColumnWidth: (width: number) => void;
+  triggerResize: () => void;
+}
+
+function makeVirtualRow(turn: number): ChatVirtualRow {
+  return {
+    kind: "node",
+    key: `["node","turn-${turn}",null]`,
+    nodeKey: `turn-${turn}`,
+    nodeKind: "assistant-step",
+    compactAnswer: false,
+    gapBefore: 0,
+    turn,
+    isLatestUserInput: false,
+    estimatedSize: 200,
+  };
+}
+
+function createVirtualPreviewHarness(
+  initialTurns: readonly number[],
+  defaultHeight = 200,
+): VirtualPreviewHarness {
+  const viewport = createMockViewport(initialTurns, defaultHeight);
+  let columnWidth = 400;
+  const resizeCallbacks: ResizeObserverCallback[] = [];
+
+  class FakeResizeObserver {
+    constructor(cb: ResizeObserverCallback) {
+      resizeCallbacks.push(cb);
+    }
+    observe(): void {}
+    unobserve(): void {}
+    disconnect(): void {
+      resizeCallbacks.length = 0;
+    }
+  }
+  vi.stubGlobal("ResizeObserver", FakeResizeObserver);
+
+  viewport.column.getBoundingClientRect = () =>
+    ({
+      top: -viewport.list.scrollTop,
+      bottom: viewport.list.scrollHeight - viewport.list.scrollTop,
+      left: 0,
+      right: columnWidth,
+      width: columnWidth,
+      height: viewport.list.scrollHeight,
+      x: 0,
+      y: -viewport.list.scrollTop,
+      toJSON: () => ({}),
+    }) as DOMRect;
+
+  let turns = [...initialTurns];
+  let heights = new Map<number, number>();
+  let rows: ChatVirtualRow[] = turns.map(makeVirtualRow);
+  let rowIndex = buildReadOnlyRowIndex(rows);
+
+  const offsets = (): { starts: number[]; total: number } => {
+    const starts: number[] = [];
+    let cursor = 0;
+    for (const turn of turns) {
+      starts.push(cursor);
+      cursor += heights.get(turn) ?? defaultHeight;
+    }
+    return { starts, total: cursor };
+  };
+
+  let scrollTop = 0;
+  const syncScrollHeight = () => {
+    const { total } = offsets();
+    Object.defineProperty(viewport.list, "scrollHeight", {
+      configurable: true,
+      get: () => total,
+    });
+    Object.defineProperty(viewport.list, "scrollTop", {
+      configurable: true,
+      get: () => scrollTop,
+      set: (value: number) => {
+        scrollTop = Math.max(0, Math.min(value, Math.max(0, total - viewport.list.clientHeight)));
+      },
+    });
+  };
+  syncScrollHeight();
+
+  const remeasureSpy = vi.fn();
+  const scrollToBottomSpy = vi.fn(() => {
+    viewport.list.scrollTop = viewport.list.scrollHeight;
+  });
+  const cancelPendingAlignSpy = vi.fn();
+
+  const controller: PreviewScrollController = {
+    virtualized: true,
+    get rowIndex() {
+      return rowIndex;
+    },
+    getVisibleRowAtOffset(insetPx = 0) {
+      const { starts } = offsets();
+      const probe = viewport.list.scrollTop + insetPx;
+      for (let i = 0; i < rows.length; i += 1) {
+        const start = starts[i]!;
+        const size = heights.get(turns[i]!) ?? defaultHeight;
+        if (start + size > probe) {
+          const row = rows[i]!;
+          return {
+            index: i,
+            row,
+            anchorKey: `turn-${turns[i]!}`,
+            turn: row.turn,
+            offsetFromViewportTop: start - viewport.list.scrollTop,
+            turnOffsetFromViewportTop: start - viewport.list.scrollTop,
+          };
+        }
+      }
+      return null;
+    },
+    scrollToAnchorKey(anchorKey, offsetFromViewportTop) {
+      const idx = findReadOnlyAnchorRowIndex(rowIndex, anchorKey);
+      if (idx < 0) return false;
+      const { starts } = offsets();
+      viewport.list.scrollTop = starts[idx]! - offsetFromViewportTop;
+      return true;
+    },
+    scrollToTurn(turn, options) {
+      const range = rowIndex.turnRanges.get(turn);
+      if (range === undefined) return false;
+      const { starts } = offsets();
+      const offsetInTurn = Math.max(0, options?.offsetInTurnPx ?? 0);
+      viewport.list.scrollTop = starts[range.firstIndex]! + offsetInTurn;
+      return true;
+    },
+    scrollToBottom: scrollToBottomSpy,
+    remeasure: remeasureSpy,
+    cancelPendingAlign: cancelPendingAlignSpy,
+  };
+
+  const controllerRef = { current: controller };
+  const followingRef = { current: true };
+
+  return {
+    viewport,
+    controllerRef,
+    followingRef,
+    remeasureSpy,
+    scrollToBottomSpy,
+    cancelPendingAlignSpy,
+    setRows(nextTurns, heightByTurn) {
+      turns = [...nextTurns];
+      heights = new Map(heightByTurn);
+      rows = turns.map(makeVirtualRow);
+      rowIndex = buildReadOnlyRowIndex(rows);
+      syncScrollHeight();
+    },
+    setColumnWidth(width) {
+      columnWidth = width;
+    },
+    triggerResize() {
+      for (const cb of [...resizeCallbacks]) {
+        cb([], {} as ResizeObserver);
+      }
+    },
+  };
+}
+
+describe("attachPreviewScroll (virtualized controller)", () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("preserves reading anchor across prepends with variable row heights", () => {
+    const initialTurns = Array.from({ length: 20 }, (_, i) => i + 11); // turns 11..30
+    const harness = createVirtualPreviewHarness(initialTurns, 200);
+    const source = createSnapshotStore(makeWindow(initialTurns, 1, "replace", true));
+
+    const attachment = attachPreviewScroll({
+      list: harness.viewport.list,
+      column: harness.viewport.column,
+      source,
+      loadEarlier: vi.fn(),
+      autoLoad: true,
+      loadingOlder: false,
+      controllerRef: harness.controllerRef,
+      followingRef: harness.followingRef,
+    });
+
+    // User scrolls up to Turn 13 + 45px (index 2 * 200 + 45 = 445).
+    harness.viewport.setScrollTop(445);
+    expect(harness.followingRef.current).toBe(false);
+
+    // Prepend 10 older turns (1..10) with variable heights (e.g. 150px each -> 1500px total).
+    const prependedTurns = Array.from({ length: 30 }, (_, i) => i + 1);
+    const heights = new Map<number, number>();
+    for (let t = 1; t <= 10; t += 1) heights.set(t, 150);
+    source.set(makeWindow(prependedTurns, 2, "prepend", false));
+
+    // ResizeObserver firing before React commits rows must NOT drop the pending prepend anchor.
+    harness.triggerResize();
+    expect(harness.viewport.list.scrollTop).toBe(445);
+
+    // React commits the new virtualized rows and notifies layout.
+    harness.setRows(prependedTurns, heights);
+    attachment.notifyLayout();
+
+    // Turn 13 now starts at 10 * 150 + 2 * 200 = 1900px, so +45px = 1945px.
+    expect(harness.viewport.list.scrollTop).toBe(1945);
+    expect(harness.followingRef.current).toBe(false);
+    attachment.dispose();
+  });
+
+  it("never yanks a scrolled-up reader on streaming appends, and auto-follows when pinned to bottom", () => {
+    const initialTurns = Array.from({ length: 20 }, (_, i) => i + 1);
+    const harness = createVirtualPreviewHarness(initialTurns, 200);
+    const source = createSnapshotStore(makeWindow(initialTurns, 1, "replace", false));
+
+    const attachment = attachPreviewScroll({
+      list: harness.viewport.list,
+      column: harness.viewport.column,
+      source,
+      loadEarlier: vi.fn(),
+      autoLoad: true,
+      loadingOlder: false,
+      controllerRef: harness.controllerRef,
+      followingRef: harness.followingRef,
+    });
+
+    // Starts following at bottom.
+    expect(harness.followingRef.current).toBe(true);
+    expect(harness.viewport.list.scrollTop).toBe(20 * 200 - 300);
+
+    // Streaming append while following keeps pinning to bottom.
+    const streamed1 = [...initialTurns, 21];
+    source.set(makeWindow(streamed1, 2, "append", false));
+    harness.setRows(streamed1);
+    attachment.notifyLayout();
+    expect(harness.viewport.list.scrollTop).toBe(21 * 200 - 300);
+    expect(harness.followingRef.current).toBe(true);
+
+    // User scrolls up to read history -> streaming must NEVER yank back to bottom.
+    harness.viewport.setScrollTop(620);
+    expect(harness.followingRef.current).toBe(false);
+    harness.scrollToBottomSpy.mockClear();
+
+    const streamed2 = [...streamed1, 22, 23];
+    source.set(makeWindow(streamed2, 3, "append", false));
+    harness.setRows(streamed2);
+    attachment.notifyLayout();
+    harness.triggerResize();
+    expect(harness.viewport.list.scrollTop).toBe(620);
+    expect(harness.scrollToBottomSpy).not.toHaveBeenCalled();
+
+    // User scrolls back to bottom -> following resumes automatically.
+    const floor = 23 * 200 - 300;
+    harness.viewport.setScrollTop(floor);
+    expect(harness.followingRef.current).toBe(true);
+
+    const streamed3 = [...streamed2, 24];
+    source.set(makeWindow(streamed3, 4, "append", false));
+    harness.setRows(streamed3);
+    attachment.notifyLayout();
+    expect(harness.viewport.list.scrollTop).toBe(24 * 200 - 300);
+
+    attachment.dispose();
+  });
+
+  it("restores the anchored turn after window replace, remeasures on width resize, and cleans up on dispose", async () => {
+    const initialTurns = Array.from({ length: 20 }, (_, i) => i + 1);
+    const harness = createVirtualPreviewHarness(initialTurns, 200);
+    const source = createSnapshotStore(makeWindow(initialTurns, 1, "replace", true));
+
+    const loadEarlier = vi.fn(async () => {
+      harness.setRows(initialTurns);
+      source.set(makeWindow(initialTurns, 3, "prepend", false));
+    });
+
+    const attachment = attachPreviewScroll({
+      list: harness.viewport.list,
+      column: harness.viewport.column,
+      source,
+      loadEarlier,
+      autoLoad: true,
+      loadingOlder: false,
+      controllerRef: harness.controllerRef,
+      followingRef: harness.followingRef,
+    });
+
+    // User reads Turn 4 + 35px (index 3 * 200 + 35 = 635).
+    harness.viewport.setScrollTop(635);
+
+    // Sidebar width changes -> triggers virtualizer remeasure without yanking to bottom.
+    harness.setColumnWidth(320);
+    harness.triggerResize();
+    expect(harness.remeasureSpy).toHaveBeenCalledTimes(1);
+    expect(harness.viewport.list.scrollTop).toBe(635);
+
+    // Replace shrinks window to latest turns [18, 19, 20].
+    source.set(makeWindow([18, 19, 20], 2, "replace", true));
+    harness.setRows([18, 19, 20]);
+    harness.viewport.flushFrames();
+    await Promise.resolve();
+    await Promise.resolve();
+    harness.viewport.flushFrames();
+
+    expect(loadEarlier).toHaveBeenCalledTimes(1);
+    expect(harness.viewport.list.scrollTop).toBe(635);
+
+    // Dispose releases listeners, observer, and source subscription cleanly.
+    attachment.dispose();
+    expect(harness.cancelPendingAlignSpy).toHaveBeenCalled();
+
+    loadEarlier.mockClear();
+    harness.remeasureSpy.mockClear();
+    harness.viewport.setScrollTop(0);
+    harness.setColumnWidth(500);
+    harness.triggerResize();
+    source.set(makeWindow([20], 4, "replace", true));
+    harness.viewport.flushFrames();
+    expect(loadEarlier).not.toHaveBeenCalled();
+    expect(harness.remeasureSpy).not.toHaveBeenCalled();
+  });
+
+  it("exits tail-following and suppresses eager loadEarlier on programmatic jumps to an upper turn", () => {
+    const initialTurns = Array.from({ length: 20 }, (_, i) => i + 1);
+    const harness = createVirtualPreviewHarness(initialTurns, 200);
+    const source = createSnapshotStore(makeWindow(initialTurns, 1, "replace", true));
+    const loadEarlier = vi.fn();
+
+    const attachment = attachPreviewScroll({
+      list: harness.viewport.list,
+      column: harness.viewport.column,
+      source,
+      loadEarlier,
+      autoLoad: true,
+      loadingOlder: false,
+      controllerRef: harness.controllerRef,
+      followingRef: harness.followingRef,
+    });
+
+    // Starts following at bottom.
+    expect(harness.followingRef.current).toBe(true);
+    expect(harness.viewport.list.scrollTop).toBe(20 * 200 - 300);
+    harness.scrollToBottomSpy.mockClear();
+
+    // Programmatic jump (turn navigator / find) pauses following and jumps to Turn 1 (top = 0).
+    attachment.pauseFollowing();
+    expect(harness.followingRef.current).toBe(false);
+    harness.controllerRef.current.scrollToTurn(1, { insetPx: 0 });
+    harness.viewport.list.dispatchEvent(new harness.viewport.dom.window.Event("scroll"));
+
+    // Synchronous notifyLayout() must NOT yank back to bottom or trigger eager loadEarlier().
+    attachment.notifyLayout();
+    expect(harness.scrollToBottomSpy).not.toHaveBeenCalled();
+    expect(harness.viewport.list.scrollTop).toBe(0);
+    expect(harness.followingRef.current).toBe(false);
+    expect(loadEarlier).not.toHaveBeenCalled();
+
+    // Same guarantee when jumping to a middle row (e.g. Cmd/Ctrl+F hit) after resuming follow.
+    attachment.endProgrammaticScroll();
+    harness.viewport.setScrollTop(20 * 200 - 300);
+    expect(harness.followingRef.current).toBe(true);
+    harness.scrollToBottomSpy.mockClear();
+
+    attachment.pauseFollowing();
+    harness.controllerRef.current.scrollToAnchorKey("turn-5", 0);
+    attachment.notifyLayout();
+    expect(harness.scrollToBottomSpy).not.toHaveBeenCalled();
+    expect(harness.viewport.list.scrollTop).toBe(4 * 200);
+    expect(harness.followingRef.current).toBe(false);
+
+    attachment.dispose();
   });
 });

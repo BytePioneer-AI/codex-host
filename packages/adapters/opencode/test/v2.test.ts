@@ -770,6 +770,89 @@ describe("OpenCode v2 Session lifecycle", () => {
       }),
     );
   });
+  it("does not let missed-delta transient SSE events overwrite authoritative durable text", async () => {
+    const f = fixture();
+    await f.start();
+    await f.turn();
+    f.emit("session.step.started", { assistantMessageID: "assistant" });
+    // Receive the first delta, while a middle delta (" world") is dropped on the SSE stream.
+    f.emit("session.text.delta", { assistantMessageID: "assistant", ordinal: 0, delta: "Hello" });
+    await vi.waitFor(() => expect(JSON.stringify(f.events)).toContain("Hello"));
+
+    // Durable history catches up with the complete text including the dropped middle chunk.
+    const msg = assistant("Hello world");
+    f.messages.push(msg);
+    f.emit("session.step.started", { assistantMessageID: "assistant" });
+    await vi.waitFor(() =>
+      expect(f.events).toContainEqual(
+        expect.objectContaining({
+          kind: "event",
+          event: expect.objectContaining({
+            type: "item.updated",
+            update: { type: "text.append", text: " world" },
+          }),
+        }),
+      ),
+    );
+
+    // Subsequent transient delta produces a lagging/divergent fragment ("Hello!"); it must NOT
+    // emit text.replace and clobber the authoritative durable text ("Hello world").
+    f.emit("session.text.delta", { assistantMessageID: "assistant", ordinal: 0, delta: "!" });
+    expect(
+      f.events.some(
+        (e) =>
+          e.kind === "event" &&
+          e.event.type === "item.updated" &&
+          e.event.update.type === "text.replace",
+      ),
+    ).toBe(false);
+
+    // Next durable reconcile advances cleanly from "Hello world" to "Hello world!".
+    msg.content = [{ type: "text", text: "Hello world!" }];
+    f.emit("session.text.ended", {
+      assistantMessageID: "assistant",
+      ordinal: 0,
+      text: "Hello world!",
+    });
+    f.messages.push(idle());
+    f.emit("session.execution.succeeded");
+    await vi.waitFor(() => expect(f.completed()).toHaveLength(1));
+    expect(f.completed()[0]).toMatchObject({ event: { outcome: { status: "succeeded" } } });
+    expect(f.events).toContainEqual(
+      expect.objectContaining({
+        kind: "event",
+        event: expect.objectContaining({
+          type: "item.updated",
+          update: { type: "text.append", text: "!" },
+        }),
+      }),
+    );
+    expect(f.events).toContainEqual(
+      expect.objectContaining({
+        kind: "event",
+        event: expect.objectContaining({
+          type: "item.completed",
+          snapshot: expect.objectContaining({
+            item: expect.objectContaining({
+              itemId: "assistant:text:0",
+              text: "Hello world!",
+            }),
+          }),
+        }),
+      }),
+    );
+    expect(
+      f.events.some(
+        (e) =>
+          e.kind === "event" &&
+          e.event.type === "item.updated" &&
+          e.event.update.type === "text.replace",
+      ),
+    ).toBe(false);
+    expect(f.events.some((e) => e.kind === "event" && e.event.type === "session.faulted")).toBe(
+      false,
+    );
+  });
 
   it("does not finish on interrupt acknowledgement and ignores late old-turn deltas", async () => {
     const f = fixture();

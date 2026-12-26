@@ -2,6 +2,7 @@
  * Zero-DOM-mutation visible-text range walker, collapsed-container auto-expander,
  * and CSS Custom Highlight API manager for in-conversation search.
  */
+import { logicalToRawScrollTop, normalizedScrollMetrics } from "../scroll-metrics.ts";
 
 import type { LoadedChatFindMatch } from "./find-loaded-model.ts";
 
@@ -19,7 +20,7 @@ export interface DomFindMatch {
 const VISIBLE_MESSAGE_SELECTOR =
   '[data-chat-flow-kind="user"], [data-chat-flow-kind="steering"], [data-chat-flow-kind="assistant-step"]';
 
-const EXCLUDED_ANCESTOR_SELECTOR = [
+const EXCLUDED_ANCESTOR_PARTS = [
   ".katex-mathml",
   "annotation",
   "math",
@@ -33,7 +34,6 @@ const EXCLUDED_ANCESTOR_SELECTOR = [
   "[data-chat-find-bar]",
   "[data-chat-actions]",
   "[data-json-block]",
-  '[data-variant="think"]',
   "button",
   "svg",
   "style",
@@ -42,7 +42,12 @@ const EXCLUDED_ANCESTOR_SELECTOR = [
   "template",
   "[aria-hidden='true']",
   "[hidden]",
-].join(", ");
+] as const;
+
+const EXCLUDED_ANCESTOR_SELECTOR = [...EXCLUDED_ANCESTOR_PARTS, '[data-variant="think"]'].join(
+  ", ",
+);
+const EXCLUDED_ANCESTOR_WITH_REASONING_SELECTOR = EXCLUDED_ANCESTOR_PARTS.join(", ");
 
 const VISIBLE_HIGHLIGHT_SELECTOR =
   '[data-chat-flow-kind="user"], [data-chat-flow-kind="steering"], [data-chat-flow-kind="assistant-step"], [data-chat-flow-kind="tool-call"]';
@@ -140,6 +145,7 @@ export function clearFindHighlights(owner?: symbol): void {
 }
 
 export interface FindDomWalkOptions {
+  readonly includeReasoning?: boolean;
   readonly includeExpandedReasoning?: boolean;
   readonly includeToolSummaryButtons?: boolean;
 }
@@ -174,13 +180,17 @@ export function isExcludedTextNode(
   options?: boolean | FindDomWalkOptions,
 ): boolean {
   const { includeExpandedReasoning, includeToolSummaryButtons } = normalizeWalkOptions(options);
+  const selector =
+    typeof options === "object" && options.includeReasoning
+      ? EXCLUDED_ANCESTOR_WITH_REASONING_SELECTOR
+      : EXCLUDED_ANCESTOR_SELECTOR;
   let parent = node.parentElement;
   let insideReasoningBody = false;
   while (parent !== null && parent !== stopAt) {
     if (includeExpandedReasoning && parent.hasAttribute("data-chat-reasoning-body")) {
       insideReasoningBody = true;
     }
-    if (parent.matches(EXCLUDED_ANCESTOR_SELECTOR)) {
+    if (parent.matches(selector)) {
       const allowedReasoning =
         includeExpandedReasoning && insideReasoningBody && parent.matches('[data-variant="think"]');
       const allowedToolSummaryButton =
@@ -515,8 +525,19 @@ export function locateLoadedMatchRange(
     includeToolSummaryButtons: resolved.includeToolSummaryButtons,
   });
   if (ranges.length === 0) return null;
-  if (options?.strictOccurrence === true && ranges.length <= match.occurrenceInTarget) {
-    return null;
+  if (options?.strictOccurrence === true) {
+    const candidate = ranges[match.occurrenceInTarget];
+    if (candidate === undefined) return null;
+    // Earlier truncated code can hide occurrences and shift this visible range's index.
+    const folded = resolved.scope.querySelectorAll(
+      'button[data-code-fold-toggle][aria-expanded="false"]',
+    );
+    for (const toggle of folded) {
+      if (
+        toggle.compareDocumentPosition(candidate.startContainer) & Node.DOCUMENT_POSITION_FOLLOWING
+      )
+        return null;
+    }
   }
   return ranges[Math.min(match.occurrenceInTarget, ranges.length - 1)] ?? null;
 }
@@ -791,9 +812,11 @@ export function scrollRangeIntoViewWithMargin(target: Range | Element, topMargin
     if (innerRect.height > 0 && bodyRect.height > 0) {
       const offsetTop = innerRect.top - bodyRect.top;
       if (offsetTop < 24 || innerRect.bottom > bodyRect.bottom - 24) {
-        const nextInnerTop = Math.max(
-          0,
-          innerProcessBody.scrollTop + offsetTop - bodyRect.height * 0.4,
+        const innerMetrics = normalizedScrollMetrics(innerProcessBody);
+        const nextInnerTop = logicalToRawScrollTop(
+          innerMetrics.top + offsetTop - bodyRect.height * 0.4,
+          innerMetrics.floor,
+          innerMetrics.reversed,
         );
         if (typeof innerProcessBody.scrollTo === "function") {
           innerProcessBody.scrollTo({ top: nextInnerTop, behavior: "auto" });
@@ -819,8 +842,9 @@ export function scrollRangeIntoViewWithMargin(target: Range | Element, topMargin
     }
     const desiredOffset = Math.max(topMarginPx + 16, scrollerRect.height * 0.35);
     const delta = targetRect.top - (scrollerRect.top + desiredOffset);
+    const metrics = normalizedScrollMetrics(scroller);
     scroller.scrollTo({
-      top: Math.max(0, scroller.scrollTop + delta),
+      top: logicalToRawScrollTop(metrics.top + delta, metrics.floor, metrics.reversed),
       behavior,
     });
     return;

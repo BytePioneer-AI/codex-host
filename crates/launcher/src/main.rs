@@ -315,9 +315,11 @@ const USAGE: &str = "usage:
   codexhost thread export <thread> (rarely needed)
   codexhost group list|read|post|member ...
   codexhost schedule list|get|runs|create|update|pause|resume|delete|run|reset-binding ...
+  codexhost ui decide|render ...
   codexhost role list|check ...
   codexhost client add|list|set|remove ...
-  codexhost events ...";
+  codexhost events ...
+  codexhost browser tabs|open|snapshot|run|console|network|screenshot|run-code|close|status ...";
 
 fn usage() {
     eprintln!("{USAGE}");
@@ -383,7 +385,7 @@ fn delegation_cli_command(
 }
 
 fn run_delegation_cli(arguments: &[String]) -> Result<(), Box<dyn Error>> {
-    let executable = env::current_exe()?.canonicalize()?;
+    let executable = node_entrypoint_path(&env::current_exe()?.canonicalize()?);
     let resources = InstalledResources::from_executable(&executable)?;
     let node = delegation_node(&resources.node, env::var_os(CODEXHOST_CLI_NODE_PATH_ENV))?;
     let status =
@@ -660,6 +662,7 @@ fn absolute_file(path: &Path, label: &str) -> Result<PathBuf, Box<dyn Error>> {
         return Err(format!("{label} must be an absolute path").into());
     }
     canonical_existing_file(path)
+        .map(|resolved| node_entrypoint_path(&resolved))
         .map_err(|error| format!("{label} '{}': {error}", path.display()).into())
 }
 
@@ -1356,11 +1359,11 @@ fn desktop_environment(
     let mut environment = vec![
         (
             OsString::from(HOST_NODE_PATH_ENV),
-            options.node.as_os_str().to_owned(),
+            node_entrypoint_path(&options.node).into_os_string(),
         ),
         (
             OsString::from(HOST_RUNTIME_PATH_ENV),
-            options.host_runtime.as_os_str().to_owned(),
+            node_entrypoint_path(&options.host_runtime).into_os_string(),
         ),
         (
             OsString::from(LAUNCHER_PID_ENV),
@@ -1368,7 +1371,7 @@ fn desktop_environment(
         ),
         (
             OsString::from(LAUNCHER_EXECUTABLE_ENV),
-            launcher_executable.as_os_str().to_owned(),
+            node_entrypoint_path(launcher_executable).into_os_string(),
         ),
         #[cfg(target_os = "macos")]
         (
@@ -1377,7 +1380,7 @@ fn desktop_environment(
         ),
         (
             OsString::from(RUNTIME_DESCRIPTOR_PATH_ENV),
-            descriptor_path.as_os_str().to_owned(),
+            node_entrypoint_path(descriptor_path).into_os_string(),
         ),
         (
             OsString::from(CONTROL_PORT_ENV),
@@ -1647,7 +1650,7 @@ fn gui_controls(
     descriptor_path: &Path,
 ) -> Result<(RuntimeControl, ManagedDesktopEnvironment), Box<dyn Error>> {
     let control = allocate_runtime_control()?;
-    let launcher_executable = env::current_exe()?.canonicalize()?;
+    let launcher_executable = node_entrypoint_path(&env::current_exe()?.canonicalize()?);
     let variables = desktop_environment(
         options,
         &control,
@@ -3496,11 +3499,13 @@ mod tests {
             };
             if mode == MODE_FOUND {
                 let resolved = options().resolve(None).unwrap();
-                let expected = root
-                    .join("second")
-                    .join(format!("node{}", env::consts::EXE_SUFFIX))
-                    .canonicalize()
-                    .unwrap();
+                let expected = super::node_entrypoint_path(
+                    &root
+                        .join("second")
+                        .join(format!("node{}", env::consts::EXE_SUFFIX))
+                        .canonicalize()
+                        .unwrap(),
+                );
                 assert_eq!(resolved.node, expected);
 
                 let desktop_root = root.join("Codex.app");
@@ -3518,7 +3523,10 @@ mod tests {
                 }
                 .resolve(Some(&desktop_root))
                 .unwrap();
-                assert_eq!(resolved.node, explicit.canonicalize().unwrap());
+                assert_eq!(
+                    resolved.node,
+                    super::node_entrypoint_path(&explicit.canonicalize().unwrap())
+                );
             } else {
                 let error = options()
                     .resolve(None)
@@ -3535,7 +3543,10 @@ mod tests {
                 }
                 .resolve(None)
                 .unwrap();
-                assert_eq!(resolved.node, explicit.canonicalize().unwrap());
+                assert_eq!(
+                    resolved.node,
+                    super::node_entrypoint_path(&explicit.canonicalize().unwrap())
+                );
             }
             return;
         }

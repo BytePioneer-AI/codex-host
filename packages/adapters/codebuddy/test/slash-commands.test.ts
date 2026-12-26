@@ -2,7 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HarnessAdapter, HarnessOutput } from "@codexhost/harness-adapter";
 import { hostTurnIdSchema } from "@codexhost/shared-contracts";
 import { CodeBuddyAdapter } from "../src/codebuddy-adapter.js";
-import { commandCatalog, commandPrompt } from "../src/slash-commands.js";
+import { CODEBUDDY_RUNTIME_PROFILE } from "../src/common.js";
+import { CODEBUDDY_COMMAND_CATALOG, commandCatalog, commandPrompt } from "../src/slash-commands.js";
 import { fixture } from "./fixtures.js";
 const adapters: CodeBuddyAdapter[] = [];
 afterEach(async () => {
@@ -22,7 +23,27 @@ describe("CodeBuddy native slash commands", () => {
       "/compact",
       "/cost",
     ]);
+    expect(hostAdapter.liveCommandCatalog).toBe(true);
     expect(clientFactory).not.toHaveBeenCalled();
+
+    const staticOnly = new CodeBuddyAdapter({
+      clientFactory,
+      profile: {
+        ...CODEBUDDY_RUNTIME_PROFILE,
+        nativeCommands: true,
+        staticCommandCatalog: CODEBUDDY_COMMAND_CATALOG,
+      },
+    });
+    const disabled = new CodeBuddyAdapter({
+      clientFactory,
+      profile: {
+        ...CODEBUDDY_RUNTIME_PROFILE,
+        nativeCommands: false,
+      },
+    });
+    adapters.push(staticOnly, disabled);
+    expect(staticOnly.liveCommandCatalog).toBeUndefined();
+    expect(disabled.liveCommandCatalog).toBeUndefined();
   });
 
   it("retains native commands and arguments while excluding skills, Session switches and malformed entries", () => {

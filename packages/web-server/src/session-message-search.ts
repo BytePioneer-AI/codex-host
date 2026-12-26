@@ -20,6 +20,7 @@ import {
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { WireEvent } from "./session-log.ts";
+import { isUiCardWireEvent } from "./ch-ui-cards.ts";
 
 export const SEARCH_INDEX_FILENAME = "search-index-v1.sqlite";
 export const SEARCH_INDEX_SCHEMA_VERSION = "3";
@@ -176,7 +177,7 @@ export function extractIndexableMessages(
   const result: IndexedSessionMessage[] = [];
   for (const event of events) {
     if (event.type === "user/message") {
-      if (!isRecord(event.data)) continue;
+      if (!isRecord(event.data) || isUiCardWireEvent(event)) continue;
       const rawText = stripPrivateGroupMessages(extractPlainTextBlocks(event.data.content));
       const baseText = preserveLineBreaks
         ? rawText.replaceAll("\0", "").trim()

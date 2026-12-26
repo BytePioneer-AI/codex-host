@@ -7,7 +7,13 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { JsonBlock } from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  JsonBlock,
+  RowRunningFocusProvider,
+  SUPPRESSED_ROW_RUNNING_FOCUS,
+  useRowRunningFocus,
+  type RowRunningFocusValue,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
 import type {
   ConversationLocationDataStore,
@@ -24,6 +30,7 @@ import type { ChatNodeStore } from "../contract/snapshot.ts";
 import { storedTurnProcessEntry } from "../stores.ts";
 import { computeNodeProcessState, messageIdOfNode } from "./chat-row-visibility.ts";
 import { useNearViewport } from "./near-viewport.ts";
+import { useChatRunningFocus } from "./running-focus-context.tsx";
 import { useTurnAnnotations } from "./turn-annotations.ts";
 import { useChatVirtualState } from "./virtual-state-context.tsx";
 import css from "./ChatView.module.css";
@@ -287,12 +294,50 @@ export const ChatNodeSeat = memo(function ChatNodeSeat({
     ],
   );
 
+  const chatFocus = useChatRunningFocus();
+  const inheritedFocus = useRowRunningFocus();
+  const isNodeFocus =
+    inheritedFocus === null &&
+    chatFocus !== null &&
+    routedNode !== undefined &&
+    chatFocus.focus.kind === "node" &&
+    chatFocus.focus.nodeKey === routedNode.key &&
+    (chatFocus.focus.groupPart === undefined || chatFocus.focus.groupPart === groupPart);
+  const attachElapsed =
+    isNodeFocus &&
+    chatFocus.focus.kind === "node" &&
+    chatFocus.focus.nodeKind !== "model-retry" &&
+    chatFocus.focus.nodeKind !== "ui-card";
+  const rowFocus = useMemo<RowRunningFocusValue | null>(() => {
+    if (inheritedFocus !== null) return inheritedFocus;
+    if (chatFocus === null) return null;
+    if (!isNodeFocus) return SUPPRESSED_ROW_RUNNING_FOCUS;
+    return {
+      shimmer: true,
+      ...(attachElapsed ? { trailingMeta: chatFocus.elapsedMeta } : {}),
+      ...(chatFocus.focus.kind === "node" && chatFocus.focus.callId !== undefined
+        ? { focusCallId: chatFocus.focus.callId }
+        : {}),
+    };
+  }, [attachElapsed, chatFocus, inheritedFocus, isNodeFocus]);
+
   if (routedNode === undefined || owner === null || flowKey === undefined || processHidden) {
     return null;
   }
 
   const routedOwner = { ...owner, node: routedNode } as RoutedChatNodeOwner;
   const messageId = messageIdOfNode(routedNode);
+  const slotContent = renderSlot("conversation.chat.node", routedOwner, {
+    entryKey: routedNode.kind,
+    hookContext,
+    fallback: (
+      <JsonBlock
+        label={t("message.unknownSurface", { type: routedNode.kind })}
+        payload={routedNode.data}
+        truncatedLabel={(total) => t("json.truncated", { total })}
+      />
+    ),
+  });
 
   return (
     <div
@@ -310,17 +355,12 @@ export const ChatNodeSeat = memo(function ChatNodeSeat({
       data-turn-process-member={processMember || undefined}
       data-turn-process-answer={compactAnswer || undefined}
     >
-      {renderSlot("conversation.chat.node", routedOwner, {
-        entryKey: routedNode.kind,
-        hookContext,
-        fallback: (
-          <JsonBlock
-            label={t("message.unknownSurface", { type: routedNode.kind })}
-            payload={routedNode.data}
-            truncatedLabel={(total) => t("json.truncated", { total })}
-          />
-        ),
-      })}
+      {rowFocus === null ? (
+        slotContent
+      ) : (
+        <RowRunningFocusProvider value={rowFocus}>{slotContent}</RowRunningFocusProvider>
+      )}
+      {isNodeFocus ? chatFocus.heartbeatNote : null}
     </div>
   );
 });

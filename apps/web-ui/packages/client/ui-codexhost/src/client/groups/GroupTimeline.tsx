@@ -143,6 +143,7 @@ export interface GroupTimelineProps {
   readonly selectedSenderIds?: ReadonlySet<string> | undefined;
   readonly selectedSenderSummary?: string | undefined;
   readonly onClearSenderFilter?: (() => void) | undefined;
+  readonly onAdjustRelayLimit?: ((message: GroupMessage) => void) | undefined;
   readonly t: TranslateNS<"codexhostGroups">;
 }
 
@@ -217,6 +218,7 @@ export const GroupTimeline = memo(function GroupTimeline({
   selectedSenderIds,
   selectedSenderSummary,
   onClearSenderFilter,
+  onAdjustRelayLimit,
   t,
 }: GroupTimelineProps): ReactNode {
   const timelineFrameRef = useRef<HTMLDivElement | null>(null);
@@ -938,7 +940,7 @@ export const GroupTimeline = memo(function GroupTimeline({
 
     const systemNotice =
       msg.senderType === "system"
-        ? formatGroupSystemNotice(msg.content, room, t, workspacesSnapshot, peersByHostId)
+        ? formatGroupSystemNotice(msg, room, t, workspacesSnapshot, peersByHostId)
         : undefined;
     const privateVisibilityLabel =
       formatGroupPrivateVisibilityLabel(
@@ -1002,6 +1004,7 @@ export const GroupTimeline = memo(function GroupTimeline({
         onOpenContextMenu={setLinkMenu}
         onPreviewImage={openPreviewInGallery}
         onImageLoad={scroll.notifyTailGrowth}
+        onAdjustRelayLimit={onAdjustRelayLimit}
         t={t}
       />
     );

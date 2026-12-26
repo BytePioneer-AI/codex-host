@@ -350,6 +350,21 @@ export const groupMessageScheduleSchema = z.object({
   runNumber: positiveInteger,
 });
 
+export const groupSystemNoticeSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("relay_limit"),
+    reason: z.enum(["hop", "budget"]),
+    limit: positiveInteger,
+    used: nonnegativeInteger.optional(),
+    requested: positiveInteger.optional(),
+  }),
+  z.object({
+    kind: z.literal("member_reply_failed"),
+    memberName: nonblankString,
+    reason: z.string().optional(),
+  }),
+]);
+
 export const groupMessageSchema = z.object({
   roomId: groupRoomIdSchema,
   seq: positiveInteger,
@@ -373,6 +388,7 @@ export const groupMessageSchema = z.object({
   source: z.literal("direct_turn").optional(),
   durationMs: nonnegativeInteger.optional(),
   schedule: groupMessageScheduleSchema.optional().catch(undefined),
+  systemNotice: groupSystemNoticeSchema.optional().catch(undefined),
   uiCardId: z.string().min(1).optional(),
   createdAt: timestamp,
 });
@@ -1045,6 +1061,7 @@ export function normalizeGroupRoomMaxAgentHops(room: GroupRoom): GroupRoom {
 }
 export type GroupAttachment = z.infer<typeof groupAttachmentSchema>;
 export type GroupInteractionAnswer = z.infer<typeof groupInteractionAnswerSchema>;
+export type GroupSystemNotice = z.infer<typeof groupSystemNoticeSchema>;
 export type GroupMessage = z.infer<typeof groupMessageSchema>;
 export type GroupCreateMemberInput = z.infer<typeof groupCreateMemberInputSchema>;
 export type GroupCliAutoMemberInput = z.infer<typeof groupCliAutoMemberInputSchema>;

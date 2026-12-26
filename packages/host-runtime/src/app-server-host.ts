@@ -366,6 +366,9 @@ import {
 import { settleExternalOutputFailure } from "./external-output-failure.js";
 import { SessionImportRequests } from "./session-import-requests.js";
 import {
+  findSharedDelegationQuestion,
+  sharedDelegationQuestions,
+  sharedDelegationReply,
   sharedQuestion,
   summarizeSharedQuestion,
   usesSharedQuestionCard,
@@ -494,6 +497,7 @@ import {
 import { rememberNativeListSeconds } from "./delegation-thread-list-merge.js";
 import { QuestionInteractions } from "./question-interactions.js";
 import {
+  delegationQuestions,
   NATIVE_ASYNC_QUESTION_WINDOW,
   type NativeAsyncQuestions,
 } from "./native-async-questions.js";
@@ -7519,38 +7523,12 @@ export class AppServerHost {
   }
 
   #pendingDelegationQuestions(threadId: string): DelegationPendingQuestion[] {
-    const native = this.#client
-      .nativeQuestions(threadId)
-      .map((pending): DelegationPendingQuestion => ({
-        interactionId: pending.requestId,
-        kind: "requestUserInput",
-        turnId: pending.turnId,
-        request: pending.request,
-      }));
-    const asynchronous = this.#asyncQuestions
-      .pending(threadId, this.#asyncQuestionPrefix())
-      .flatMap((pending): DelegationPendingQuestion[] =>
-        pending.turnId === undefined
-          ? []
-          : [
-              {
-                interactionId: pending.requestId,
-                kind: "requestUserInputAsync",
-                turnId: pending.turnId,
-                request: pending.request,
-              },
-            ],
-      );
-    const shared = [...this.#pendingDesktopQuestions.values()]
-      .filter((pending) => pending.shared && pending.thread.id === threadId)
-      .map((pending): DelegationPendingQuestion => ({
-        interactionId: pending.interaction.interactionId,
-        kind: "requestUserInput",
-        turnId: pending.interaction.turnId,
-        ...(pending.interaction.expiresAt ? { expiresAt: pending.interaction.expiresAt } : {}),
-        request: pending.projection.request.params as JsonObject,
-      }));
-    return [...this.#questions.read(threadId), ...shared, ...native, ...asynchronous];
+    const pending = delegationQuestions(
+      this.#client.nativeQuestions(threadId),
+      this.#asyncQuestions.pending(threadId, this.#asyncQuestionPrefix()),
+    );
+    const shared = sharedDelegationQuestions(this.#pendingDesktopQuestions.values(), threadId);
+    return [...this.#questions.read(threadId), ...shared, ...pending];
   }
 
   async #answerDelegationQuestion(input: ThreadAnswerInput): Promise<ThreadAnswerResult> {
@@ -7577,37 +7555,11 @@ export class AppServerHost {
         },
       };
     }
-    const shared = [...this.#pendingDesktopQuestions.values()].find(
-      (pending) =>
-        pending.shared &&
-        pending.thread.id === input.threadId &&
-        pending.interaction.interactionId === input.interactionId,
-    );
+    const shared = findSharedDelegationQuestion(this.#pendingDesktopQuestions.values(), input);
     if (shared) {
-      let response;
-      try {
-        response = shared.projection.parseResponse(input.result);
-      } catch (error) {
-        throw new DelegationControlError("INVALID_ARGUMENT", errorMessage(error));
-      }
-      await this.#respondSharedQuestion({
-        threadId: input.threadId,
-        turnId: shared.interaction.turnId,
-        interactionId: shared.interaction.interactionId,
-        answers: response.answers,
-        cancelled: response.cancelled === true,
-      });
-      return {
-        threadId: input.threadId,
-        interactionId: shared.interaction.interactionId,
-        turnId: shared.interaction.turnId,
-        harnessId: shared.thread.harnessId,
-        status: "running",
-        next: {
-          read: `codexhost thread read ${input.threadId}`,
-          wait: `codexhost thread wait ${input.threadId} --timeout-ms 30000`,
-        },
-      };
+      const reply = sharedDelegationReply(shared, input);
+      await this.#respondSharedQuestion(reply.response);
+      return reply.result;
     }
     const prefix = this.#asyncQuestionPrefix();
     if (

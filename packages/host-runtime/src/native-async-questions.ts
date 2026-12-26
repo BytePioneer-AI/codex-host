@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { JsonObject, JsonValue } from "@codexhost/protocol-core";
 import type { ClientInteraction } from "@codexhost/shared-contracts";
 import { ClientChannelRequestError } from "./client-channel-error.js";
+import type { DelegationPendingQuestion } from "./delegation-types.js";
 import type { NativeClientReply } from "./native-client-channel.js";
 
 type Question = Extract<
@@ -525,4 +526,35 @@ export class NativeAsyncQuestions {
     this.#threads.clear();
     this.#unconfirmed.clear();
   }
+}
+/** One native or async question as the Host tracks it, projected for Delegation readers. */
+export interface DelegationQuestionSource {
+  requestId: string;
+  turnId?: string;
+  request: JsonObject;
+}
+
+const delegationQuestion =
+  (kind: "requestUserInput" | "requestUserInputAsync") =>
+  (pending: DelegationQuestionSource): DelegationPendingQuestion[] =>
+    pending.turnId === undefined
+      ? []
+      : [
+          {
+            interactionId: pending.requestId,
+            kind,
+            turnId: pending.turnId,
+            request: pending.request,
+          },
+        ];
+
+/** Projects both question queues into the Delegation pending list; unsettled async ones are skipped. */
+export function delegationQuestions(
+  native: readonly DelegationQuestionSource[],
+  asynchronous: readonly DelegationQuestionSource[],
+): DelegationPendingQuestion[] {
+  return [
+    ...native.flatMap(delegationQuestion("requestUserInput")),
+    ...asynchronous.flatMap(delegationQuestion("requestUserInputAsync")),
+  ];
 }

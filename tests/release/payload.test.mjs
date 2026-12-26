@@ -6,6 +6,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 import {
+  DESKTOP_SHELL_ICON_FILES,
   buildDesktopShellRuntimeManifest,
   loadElectronRuntimeConfig,
 } from "../../scripts/release/electron-runtime.mjs";
@@ -406,11 +407,7 @@ describe("release Payload", () => {
         "apps/desktop-shell/dist/preload/extension-window-preload.cjs",
         "apps/desktop-shell/ui/loading.html",
         "apps/desktop-shell/ui/onboarding.html",
-        "apps/desktop-shell/icons/AppIcon.icns",
-        "apps/desktop-shell/icons/dock.png",
-        "apps/desktop-shell/icons/icon.ico",
-        "apps/desktop-shell/icons/tray-macos.png",
-        "apps/desktop-shell/icons/tray.png",
+        ...DESKTOP_SHELL_ICON_FILES.map((iconFile) => `apps/desktop-shell/icons/${iconFile}`),
       ]) {
         const absolute = path.join(fakeRepo, ...relative.split("/"));
         await mkdir(path.dirname(absolute), { recursive: true });

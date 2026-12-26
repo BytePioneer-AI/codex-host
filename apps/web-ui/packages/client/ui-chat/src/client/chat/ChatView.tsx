@@ -1166,7 +1166,7 @@ export function ChatView({
                 data-chat-virtualized=""
                 data-chat-find-scope=""
               >
-                <ChatFindBar find={find} t={t} />
+                <ChatFindBar find={find} t={t} topOffset={scroll.headerInset} />
                 {scroll.initialized && (
                   <TurnNavigator
                     variant="primary"

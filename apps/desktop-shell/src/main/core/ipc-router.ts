@@ -3,7 +3,9 @@ import { BrowserWindow, ipcMain, type IpcMainInvokeEvent } from "electron";
 import {
   NOTIFICATION_SOUND_PRESETS,
   SHELL_IPC_COMMANDS,
+  type AppIconPreset,
   type DownloadStartParams,
+  type MenuBarIconPreset,
   type MenuBarIconStatePayload,
   type NotificationMode,
   type NotificationSendPayload,
@@ -23,6 +25,7 @@ import {
   type SidebarCookieBrowserId,
   type WindowVisibilityPayload,
 } from "../../shared/contracts.js";
+import { normalizeAppIcon, normalizeMenuBarIcon } from "./app-icon.js";
 import { authorizeIpcCommand, type OriginCheckContext } from "./security.js";
 import type { LaunchSurface, PreloadBootstrapConfig, WindowThemeSource } from "./types.js";
 
@@ -53,6 +56,7 @@ export interface ShellIpcHandlers {
   windowClose(caller: IpcCallerInfo): void;
   windowOpenSession(caller: IpcCallerInfo, route: string, title: string | null): Promise<string>;
   windowAllowForeground(): boolean;
+  windowSetAppIcon(icon: AppIconPreset, menuBarIcon: MenuBarIconPreset): void;
   windowSetTheme(caller: IpcCallerInfo, theme: WindowThemeSource): void;
   windowChromeState(caller: IpcCallerInfo): { maximized: boolean; fullscreen: boolean };
   showPageMenu(caller: IpcCallerInfo, x?: number, y?: number): void;
@@ -376,6 +380,11 @@ export function registerShellIpcHandlers(handlers: ShellIpcHandlers): () => void
         );
       case "window_allow_foreground":
         return handlers.windowAllowForeground();
+      case "window_set_app_icon":
+        return handlers.windowSetAppIcon(
+          normalizeAppIcon(args.icon),
+          normalizeMenuBarIcon(args.menuBarIcon),
+        );
       case "window_set_theme":
         return handlers.windowSetTheme(caller, parseTheme(args.theme));
       case "window_chrome_state":

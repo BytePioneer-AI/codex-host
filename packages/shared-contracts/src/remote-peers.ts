@@ -610,6 +610,7 @@ export const remotePeerCapabilitiesSchema = z.object({
   projectlessWorkspaces: z.literal(1).optional(),
   /** WS /api/peer/v1/port-forward is available for controlled loopback TCP forwarding. */
   portForward: z.literal(1).optional(),
+  sidebarBrowser: z.literal(1).optional(),
   /** Host supports Relay v2 tunneling, Relay v2 shareOrigins, and one-click Relay v2 migration. */
   relayV2: z.literal(1).optional(),
 });

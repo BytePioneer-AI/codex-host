@@ -121,4 +121,30 @@ describe("usage projection", () => {
     assert.deepEqual(log.projections.tokenUsage, defaultProjections().tokenUsage);
     assert.deepEqual(log.projections.codexhostUsage, { usage });
   });
+
+  it("projects accountBalance alongside usage or on its own and clears empty projections", () => {
+    const log = new SessionLog(
+      { version: 4, id: "usage-test", createdAt: 0, isSeeded: false },
+      {
+        readLines: () => [],
+        readJson: (_path, fallback) => fallback,
+        writeLines: () => {},
+        writeJson: () => {},
+        appendLine: () => {},
+      },
+      () => {},
+    );
+    const threadId = hostThreadIdSchema.parse("usage-test");
+    const accountBalance = { amount: 355.14, currency: "credits" as const };
+    const usage = { inputTokens: 10, outputTokens: 5 };
+
+    applyUsageProjections(log, { threadId, usage, accountBalance });
+    assert.deepEqual(log.projections.codexhostUsage, { usage, accountBalance });
+
+    applyUsageProjections(log, { threadId, usage: null, accountBalance });
+    assert.deepEqual(log.projections.codexhostUsage, { usage: null, accountBalance });
+
+    applyUsageProjections(log, { threadId, usage: null });
+    assert.equal(log.projections.codexhostUsage, null);
+  });
 });

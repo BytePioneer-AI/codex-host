@@ -344,11 +344,11 @@ export type AccountResetCredits = z.infer<typeof accountResetCreditsSchema>;
 export type AccountCreditBalance = z.infer<typeof accountCreditBalanceSchema>;
 export type AccountCreditsSnapshot = z.infer<typeof accountCreditsSnapshotSchema>;
 
-/** Remaining prepaid funds, distinct from a percentage-based quota or allowance. */
+/** Remaining prepaid funds or credit allowance, distinct from a percentage-based quota window. */
 export const accountBalanceSnapshotSchema = z
   .object({
     amount: z.number().finite().nonnegative(),
-    /** ISO 4217 code as reported by the Provider, for example `CNY`. */
+    /** ISO 4217 code as reported by the Provider (for example `CNY`), or `"credits"` for a native credit count. */
     currency: z.string().trim().min(1).max(8),
     /** Native label when the Harness exposes several Billing Sources. */
     label: z.string().trim().min(1).max(128).optional(),

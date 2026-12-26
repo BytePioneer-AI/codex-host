@@ -12,6 +12,13 @@
   "accentColor.purple": "Purple",
   "accentColor.title": "Accent color",
   "accentColor.yellow": "Yellow",
+  "appIcon.ariaLabel": "App icon",
+  "appIcon.description": "Syncs sidebar, tab icon, Dock, and menu bar",
+  "appIcon.obsidian": "Classic",
+  "appIcon.otterMidnight": "Midnight Otter",
+  "appIcon.otterWave": "Ocean Otter",
+  "appIcon.otterWhite": "White Otter",
+  "appIcon.title": "App icon",
   "appearance.dark": "Dark",
   "appearance.light": "Light",
   "appearance.system": "System",
@@ -43,5 +50,11 @@
   "fonts.uiAriaLabel": "Interface font",
   "fonts.uiLabel": "UI",
   "fonts.unsupported": "Auto-scan unavailable here — type a font name",
-  "fonts.useCustom": "Use \"{font}\""
+  "fonts.useCustom": "Use \"{font}\"",
+  "menuBarIcon.ariaLabel": "Menu bar icon",
+  "menuBarIcon.description": "macOS top menu bar icon only; Classic auto-inverts with wallpaper, or choose color otter",
+  "menuBarIcon.follow": "Follow app icon",
+  "menuBarIcon.obsidian": "Classic",
+  "menuBarIcon.otter": "Otter",
+  "menuBarIcon.title": "Menu bar icon"
 }

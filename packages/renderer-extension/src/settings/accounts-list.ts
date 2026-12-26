@@ -1,4 +1,5 @@
 import {
+  formatAccountBalance,
   type AccountBalanceSnapshot,
   type AccountCreditsSnapshot,
   type CodexAccountSummary,
@@ -282,7 +283,10 @@ function renderBalanceReadout(
   const root = document.createElement("div");
   root.className = "settings-account-balance";
   const amount = document.createElement("strong");
-  amount.textContent = `${balance.currency} ${balance.amount.toFixed(2)}`;
+  amount.textContent =
+    balance.currency === "credits"
+      ? formatAccountBalance(balance, messages.locale)
+      : `${balance.currency} ${balance.amount.toFixed(2)}`;
   const caption = document.createElement("span");
   caption.className = "settings-account-balance__caption";
   caption.textContent = balance.label

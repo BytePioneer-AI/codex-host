@@ -208,6 +208,14 @@ describe("pending native rewind", () => {
 });
 
 describe("native Session branch restoration", () => {
+  it("refuses to restore a pending rewind when the fork point sits on a cyclic parent chain", async () => {
+    const native = setup("kept-user");
+    native.history[0] = { ...native.history[0], parentId: "kept-user" };
+    const result = await native.open();
+    expect(result).toMatchObject({ ok: false, error: { code: "protocolError" } });
+    for (const client of native.clients) expect(client.rollback).not.toHaveBeenCalled();
+  });
+
   it.each(["kept-result", null])(
     "restores %j in the writable process before its first prompt",
     async (point) => {

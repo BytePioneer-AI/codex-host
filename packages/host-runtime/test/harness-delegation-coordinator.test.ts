@@ -2464,4 +2464,116 @@ describe("HarnessDelegationCoordinator", () => {
       await rm(directory, { recursive: true, force: true });
     }
   });
+
+  it("serializes concurrent resolve and readCold behind an in-flight delegated create without opening a second Session", async () => {
+    const base = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
+    const openCalls: string[] = [];
+    let releaseOpen!: () => void;
+    let openStarted!: () => void;
+    let failOpen = false;
+    const gateOpenStarted = () =>
+      new Promise<void>((resolve) => {
+        openStarted = resolve;
+      });
+    let waitForOpenStarted = gateOpenStarted();
+    let pendingOpen = new Promise<void>((resolve) => {
+      releaseOpen = resolve;
+    });
+    const adapter: HarnessAdapter = {
+      harnessId: base.harnessId,
+      get capabilities() {
+        return base.capabilities;
+      },
+      checkAvailability: () => base.checkAvailability(),
+      listModels: (cwd) => base.listModels(cwd),
+      open: async (input) => {
+        openCalls.push(input.kind);
+        openStarted();
+        await pendingOpen;
+        if (failOpen) {
+          return {
+            ok: false,
+            error: { code: "processFailed", message: "simulated open failure" },
+          };
+        }
+        return base.open(input);
+      },
+    };
+    const f = await fixture(adapter);
+    try {
+      let notifiedChildId: string | undefined;
+      f.treeChanged.mockImplementation((threadId) => {
+        notifiedChildId = threadId;
+      });
+
+      const startPromise = f.coordinator.start({
+        parentThreadId: "client:local-cli",
+        harnessId: "pi",
+        cwd: f.directory,
+        task: "concurrent resolve while open is pending",
+        requestId: "req-concurrent-create-ok",
+      });
+      await waitForOpenStarted;
+      expect(notifiedChildId).toBeTruthy();
+      const childId = notifiedChildId!;
+      expect(await f.store.getThread(childId)).toMatchObject({
+        state: "creating",
+        turnMappings: [],
+      });
+      expect((await f.store.getThread(childId))?.nativeSessionRef).toBeUndefined();
+
+      let resolveSettled = false;
+      let readColdSettled = false;
+      const resolvePromise = f.runtime.resolve(childId).finally(() => {
+        resolveSettled = true;
+      });
+      const readColdPromise = f.runtime.readCold(childId).finally(() => {
+        readColdSettled = true;
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(resolveSettled).toBe(false);
+      expect(readColdSettled).toBe(false);
+      expect(openCalls).toEqual(["create"]);
+
+      releaseOpen();
+      const [started, resolved, cold] = await Promise.all([
+        startPromise,
+        resolvePromise,
+        readColdPromise,
+      ]);
+      expect(openCalls).toEqual(["create"]);
+      expect(started.threadId).toBe(childId);
+      expect(resolved.kind).toBe("external");
+      expect(cold.kind).toBe("loaded");
+      if (resolved.kind === "external" && cold.kind === "loaded") {
+        expect(resolved.thread.session).toBe(base.sessions[0]);
+        expect(cold.thread.session).toBe(resolved.thread.session);
+      }
+
+      // If the in-flight create fails, waiting resolve() must see the cleaned-up record, not recreate.
+      failOpen = true;
+      notifiedChildId = undefined;
+      waitForOpenStarted = gateOpenStarted();
+      pendingOpen = new Promise<void>((resolve) => {
+        releaseOpen = resolve;
+      });
+      const failedStart = f.coordinator.start({
+        parentThreadId: "client:local-cli",
+        harnessId: "pi",
+        cwd: f.directory,
+        task: "concurrent resolve while failing open is pending",
+        requestId: "req-concurrent-create-fail",
+      });
+      await waitForOpenStarted;
+      const failedChildId = notifiedChildId!;
+      const failedResolve = f.runtime.resolve(failedChildId);
+      releaseOpen();
+      await expect(failedStart).rejects.toMatchObject({ code: "DELEGATION_FAILED" });
+      expect(await failedResolve).toEqual({ kind: "official" });
+      expect(openCalls).toEqual(["create", "create"]);
+    } finally {
+      await f.close();
+    }
+  });
 });

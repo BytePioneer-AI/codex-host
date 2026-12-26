@@ -94,7 +94,7 @@ const SEMVER_PATTERN = new RegExp(
   "u",
 );
 
-export const DEEPSEEK_NEWEST_VERIFIED_VERSION = "0.3.0-rc.5";
+export const DEEPSEEK_NEWEST_VERIFIED_VERSION = "0.4.0-rc.1";
 /** Releases that passed the fixed-tag audit and the real CLI Gate, oldest first. */
 export const DEEPSEEK_VERIFIED_VERSIONS: readonly string[] = [
   "0.1.7-rc.1",
@@ -115,6 +115,7 @@ export const DEEPSEEK_VERIFIED_VERSIONS: readonly string[] = [
   "0.3.0-rc.2",
   "0.3.0-rc.3",
   "0.3.0-rc.4",
+  "0.3.0-rc.5",
   DEEPSEEK_NEWEST_VERIFIED_VERSION,
 ] as const;
 

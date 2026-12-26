@@ -389,6 +389,10 @@ describe("SidebarBrowserCollabStore compound remote sessionId matching", () => {
 
     // Distinct remote hosts carrying explicit hostIds must not match each other.
     expect(matchesSessionId(remoteSessionB, remoteSessionA)).toBe(false);
+    expect(matchesSessionId(remoteSessionB, "thread-42")).toBe(false);
+    expect(store.getActiveTabsForSession("thread-42").map((tab) => tab.tabKey)).toEqual([
+      "collab:thread-42:1",
+    ]);
     expect(matchesSessionId("thread-42", remoteSessionA)).toBe(true);
     expect(matchesSessionId("thread-99", remoteSessionA)).toBe(false);
   });

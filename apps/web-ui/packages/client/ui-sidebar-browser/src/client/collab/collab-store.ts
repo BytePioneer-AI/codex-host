@@ -81,7 +81,7 @@ export function decodeSessionIdentity(sessionId: string): DecodedSessionIdentity
 
 /**
  * Exact session matching across bare thread IDs and compound remote Peer session IDs,
- * rejecting cross-host collisions when both sides carry distinct host identities.
+ * permitting legacy bare bindings but never projecting a scoped binding onto a local session.
  */
 export function matchesSessionId(
   candidateId: string | undefined,
@@ -91,11 +91,7 @@ export function matchesSessionId(
   if (candidateId === sessionId) return true;
   const candidate = decodeSessionIdentity(candidateId);
   const session = decodeSessionIdentity(sessionId);
-  if (
-    candidate.hostId !== undefined &&
-    session.hostId !== undefined &&
-    candidate.hostId !== session.hostId
-  ) {
+  if (candidate.hostId !== undefined && candidate.hostId !== session.hostId) {
     return false;
   }
   return (
@@ -604,6 +600,9 @@ export class SidebarBrowserCollabStore {
 
   private tabBelongsToSession(tab: SidebarBrowserCollabTabSummary, sessionId: string): boolean {
     if (!sessionId) return false;
+    if (tab.boundThreadId && decodeSessionIdentity(tab.boundThreadId).hostId !== undefined) {
+      return matchesSessionId(tab.boundThreadId, sessionId);
+    }
     const decodedSession = decodeSessionIdentity(sessionId);
     const threadPrefix =
       decodedSession.threadId !== undefined && decodedSession.threadId !== sessionId

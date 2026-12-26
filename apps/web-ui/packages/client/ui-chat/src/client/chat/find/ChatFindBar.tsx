@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { KeyboardEvent, RefObject } from "react";
+import type { CSSProperties, KeyboardEvent, RefObject } from "react";
 import {
   ArrowDown01Icon,
   ArrowUp01Icon,
@@ -836,9 +836,10 @@ export function useChatFind({
 export interface ChatFindBarProps {
   readonly find: ChatFindState;
   readonly t: ChatViewSlotProps["t"];
+  readonly topOffset?: number;
 }
 
-export function ChatFindBar({ find, t }: ChatFindBarProps) {
+export function ChatFindBar({ find, t, topOffset = 0 }: ChatFindBarProps) {
   if (!find.open) return null;
 
   const hasQuery = find.query.trim().length > 0;
@@ -849,6 +850,8 @@ export function ChatFindBar({ find, t }: ChatFindBarProps) {
         ? ""
         : `${String(find.totalMatches > 0 ? find.activeIndex + 1 : 0)} / ${String(find.totalMatches)}`;
   const noMatches = hasQuery && !find.searching && !find.jumping && find.totalMatches === 0;
+  const hasMatches = hasQuery && !find.searching && !find.jumping && find.totalMatches > 0;
+  const showFallback = find.error && hasQuery && !find.searching && !find.jumping;
 
   const handleContainerKeyDown = (event: KeyboardEvent<HTMLElement>): void => {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
@@ -867,15 +870,34 @@ export function ChatFindBar({ find, t }: ChatFindBarProps) {
     }
   };
 
+  const countClassName = noMatches
+    ? `${css.count} ${css.countEmpty}`
+    : hasMatches
+      ? `${css.count} ${css.countActive}`
+      : css.count;
+
+  const barStyle =
+    topOffset > 0
+      ? ({ "--dsh-find-bar-top-offset": `${String(topOffset)}px` } as CSSProperties)
+      : undefined;
+
   return (
     <search
       className={css.bar}
+      style={barStyle}
       aria-label={t("find.ariaLabel")}
       data-chat-find-bar=""
       onKeyDown={handleContainerKeyDown}
     >
-      <div className={css.inputWrap}>
-        <UiIcon icon={Search01Icon} className={css.searchIcon} size={15} />
+      <div
+        className={css.inputWrap}
+        onPointerDown={(event) => {
+          if (event.target === find.inputRef.current) return;
+          event.preventDefault();
+          find.inputRef.current?.focus();
+        }}
+      >
+        <UiIcon icon={Search01Icon} className={css.searchIcon} size={16} />
         <input
           ref={find.inputRef}
           type="text"
@@ -889,21 +911,16 @@ export function ChatFindBar({ find, t }: ChatFindBarProps) {
           onKeyDown={handleKeyDown}
         />
       </div>
-      {find.error && hasQuery && !find.searching && !find.jumping && (
+      {showFallback && (
         <span className={css.fallbackBadge} role="alert" title={t("find.fallbackHint")}>
           {t("find.fallbackLabel")}
         </span>
       )}
       {countText.length > 0 && (
-        <span
-          className={noMatches ? `${css.count} ${css.countEmpty}` : css.count}
-          role="status"
-          aria-live="polite"
-        >
+        <span className={countClassName} role="status" aria-live="polite">
           {countText}
         </span>
       )}
-      <span className={css.divider} aria-hidden="true" />
       <div className={css.actions}>
         <button
           type="button"

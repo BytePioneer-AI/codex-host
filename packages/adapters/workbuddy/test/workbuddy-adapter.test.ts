@@ -18,6 +18,7 @@ import {
   type CodeBuddyClientFactory,
 } from "@codexhost/adapter-codebuddy";
 import {
+  harnessAccountSnapshotSchema,
   harnessPermissionModeIdSchema,
   harnessThinkingOptionIdSchema,
   hostTurnIdSchema,
@@ -403,6 +404,206 @@ describe("WorkBuddy Adapter identity", () => {
       ]);
     } finally {
       read.resolve("");
+      await session.close();
+      await collected;
+    }
+  });
+
+  it("opens a WorkBuddy Session with a self-parent history row and merges credit rows", async () => {
+    const history = [
+      { id: "user", type: "message", role: "user", content: "hi" },
+      {
+        id: "loop",
+        type: "message",
+        role: "user",
+        parentId: "loop",
+        content: "summary",
+        providerData: { isCompactInternal: true },
+      },
+      {
+        id: "n1",
+        type: "reasoning",
+        parentId: "loop",
+        providerData: {
+          messageId: "m1",
+          conversationRequestId: "q1",
+          rawUsage: { prompt_tokens: 100, completion_tokens: 10, total_tokens: 110, credit: 0.2 },
+        },
+      },
+      {
+        id: "n2",
+        type: "reasoning",
+        parentId: "n1",
+        providerData: {
+          messageId: "m2",
+          conversationRequestId: "q1",
+          rawUsage: { prompt_tokens: 80, completion_tokens: 8, total_tokens: 88 },
+        },
+      },
+      {
+        id: "mu2",
+        type: "model-usage",
+        parentId: "n2",
+        providerData: {
+          messageId: "m2",
+          conversationRequestId: "q1",
+          rawUsage: { credit: 10.77 },
+        },
+      },
+      {
+        id: "cu1",
+        type: "credit-usage",
+        parentId: "n2",
+        providerData: {
+          conversationRequestId: "q1",
+          messageId: "team-msg",
+          stageId: "stage-a",
+          credit: 0.2,
+        },
+      },
+      {
+        id: "cu2",
+        type: "credit-usage",
+        parentId: "n2",
+        providerData: {
+          conversationRequestId: "q1",
+          messageId: "team-msg",
+          stageId: "stage-b",
+          credit: 0.15,
+        },
+      },
+    ]
+      .map((row) => JSON.stringify(row))
+      .join("\n");
+    const adapter = new WorkBuddyAdapter({
+      environment: {},
+      readHistory: async () => history,
+      clientFactory: fakeFactory(),
+    });
+    adapters.push(adapter);
+    const opened = await adapter.open({
+      kind: "resume",
+      cwd: process.cwd(),
+      nativeRef: nativeSessionRefSchema.parse({
+        harnessId: "workbuddy",
+        nativeSessionId: "workbuddy-native",
+        formatVersion: 1,
+      }),
+      environment: {},
+    });
+    if (!opened.ok) throw Error(opened.error.message);
+    const session = opened.value;
+    try {
+      expect(session.initialUsage).toMatchObject({
+        inputTokens: 180,
+        totalCredits: 11.32,
+      });
+      expect((await session.readSnapshot()).ok).toBe(true);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("refreshes totalCredits on size-zero credit usage_update frames without clobbering context", async () => {
+    let context: Parameters<CodeBuddyClientFactory>[0] | undefined;
+    const nativeRow = {
+      id: "row-user",
+      type: "message",
+      role: "user",
+      content: "hi",
+      providerData: {
+        messageId: "msg-1",
+        conversationRequestId: "conv-1",
+        rawUsage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120, credit: 0.5 },
+      },
+    };
+    let history = JSON.stringify(nativeRow) + "\n";
+    const readHistory = vi.fn(async () => history);
+    const adapter = new WorkBuddyAdapter({
+      environment: {},
+      readHistory,
+      clientFactory: (options) => {
+        context = options;
+        return fakeFactory()(options);
+      },
+    });
+    adapters.push(adapter);
+    const opened = await adapter.open({ kind: "create", cwd: process.cwd(), environment: {} });
+    if (!opened.ok) throw Error(opened.error.message);
+    const session = opened.value;
+    const usages: Array<Record<string, unknown> | null> = [];
+    const collected = (async () => {
+      for await (const output of session.outputs) {
+        if (output.kind === "event" && output.event.type === "session.usage.changed")
+          usages.push(output.event.usage as Record<string, unknown> | null);
+      }
+    })();
+    const send = (update: Record<string, unknown>) => {
+      if (!context) throw Error("No native client");
+      context.handlers.update({
+        sessionId: "workbuddy-native",
+        update: update as Parameters<typeof context.handlers.update>[0]["update"],
+      });
+    };
+    try {
+      await session.refreshUsage?.();
+      await vi.waitFor(() =>
+        expect(usages.at(-1)).toMatchObject({ totalCredits: 0.5, inputTokens: 100 }),
+      );
+      send({ sessionUpdate: "usage_update", used: 1000, size: 200000 });
+      await vi.waitFor(() =>
+        expect(usages.at(-1)).toMatchObject({
+          totalCredits: 0.5,
+          contextUsedTokens: 1000,
+          contextWindowTokens: 200000,
+        }),
+      );
+      // Let the context frame's background refresh settle before counting reads.
+      await vi.waitFor(() => expect(readHistory.mock.calls.length).toBeGreaterThanOrEqual(1));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      const settledReads = readHistory.mock.calls.length;
+
+      send({ sessionUpdate: "usage_update", used: 0, size: 0 });
+      send({
+        sessionUpdate: "usage_update",
+        used: 0,
+        size: 0,
+        cost: { amount: 2, currency: "USD" },
+      });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(readHistory).toHaveBeenCalledTimes(settledReads);
+
+      // Native team-member and generation-tool frames carry used:0, size:0 with credit metadata.
+      history +=
+        JSON.stringify({
+          id: "cu-1",
+          type: "credit-usage",
+          parentId: "row-user",
+          providerData: {
+            conversationRequestId: "conv-1",
+            stageId: "stage-1",
+            messageId: "team-msg",
+            credit: 0.75,
+          },
+        }) + "\n";
+      send({
+        sessionUpdate: "usage_update",
+        used: 0,
+        size: 0,
+        cost: { amount: 0.75, currency: "" },
+        _meta: {
+          "codebuddy.ai/requestId": "conv-1",
+          "codebuddy.ai/requestCredits": { "conv-1": 0.75 },
+        },
+      });
+      await vi.waitFor(() =>
+        expect(usages.at(-1)).toMatchObject({
+          totalCredits: 1.25,
+          contextUsedTokens: 1000,
+          contextWindowTokens: 200000,
+        }),
+      );
+    } finally {
       await session.close();
       await collected;
     }
@@ -892,4 +1093,135 @@ describe("WorkBuddy Adapter identity", () => {
       error: { code: "authenticationRequired", message: "WorkBuddy: Authentication required" },
     });
   });
+});
+
+describe("WorkBuddyAdapter account balance", () => {
+  it.each([
+    [
+      "global",
+      "WORKBUDDY_CONFIG_DIR",
+      "workbuddy-desktop-ai.info",
+      "WorkBuddy",
+      "https://www.workbuddy.ai",
+    ],
+    [
+      "cn",
+      "WORKBUDDYCN_CONFIG_DIR",
+      "workbuddy-desktop.info",
+      "WorkBuddy CN",
+      "https://www.workbuddy.cn",
+    ],
+  ] as const)(
+    "exposes DeepSeek-style credits balance and unlimited support for %s without opening model sessions",
+    async (distribution, configEnvVar, infoFileName, label, expectedOrigin) => {
+      const root = await mkdtemp(path.join(tmpdir(), "wb-adapter-balance-"));
+      try {
+        const authDir = path.join(root, "auth");
+        await mkdir(authDir, { recursive: true, mode: 0o700 });
+        await writeFile(
+          path.join(authDir, infoFileName),
+          JSON.stringify({
+            account: { uid: "adapter-test-uid" },
+            auth: { accessToken: "adapter-test-token-123456" },
+          }),
+          { mode: 0o600 },
+        );
+        const origins: string[] = [];
+        const fetchMock = vi.fn(async (input: unknown) => {
+          const url = String(input);
+          origins.push(url);
+          if (url.endsWith("/v2/billing/meter/get-enterprise-user-usage")) {
+            return new Response(JSON.stringify({ code: 0, data: { limitNum: -1 } }), {
+              status: 200,
+            });
+          }
+          if (url.endsWith("/billing/meter/get-user-resource-summary")) {
+            return new Response(
+              JSON.stringify({
+                code: 0,
+                data: {
+                  Packages: [
+                    { PackageCode: "TCACA_code_001_PqouKr6QWV", CycleRemainCapacity: 42.25 },
+                  ],
+                  SubscriptionPackageCode: "",
+                  IsPaidUser: false,
+                },
+              }),
+              { status: 200 },
+            );
+          }
+          return new Response(JSON.stringify({ code: 0, data: { Accounts: [], TotalCount: 0 } }), {
+            status: 200,
+          });
+        });
+
+        const adapter = new WorkBuddyAdapter({
+          distribution,
+          platform: process.platform,
+          environment: { HOME: root, [configEnvVar]: root },
+          clientFactory: fakeFactory(),
+          balanceDependencies: {
+            fetch: fetchMock as unknown as typeof fetch,
+            resolveElectronExecutable: () => process.execPath,
+          },
+        });
+        adapters.push(adapter);
+
+        // No eager I/O or fabricated values before first refresh.
+        expect(adapter.balance?.()).toBeNull();
+        expect(adapter.credits?.()).toBeNull();
+        expect(fetchMock).not.toHaveBeenCalled();
+
+        const balance = await adapter.refreshBalance?.();
+        expect(balance).toEqual({
+          amount: 42.25,
+          currency: "credits",
+          label,
+        });
+        expect(adapter.balance?.()).toEqual(balance);
+        expect(adapter.credits?.()).toBeNull();
+
+        const rows = await adapter.inspectAccounts?.();
+        expect(rows).toHaveLength(1);
+        expect(harnessAccountSnapshotSchema.safeParse(rows?.[0]).success).toBe(true);
+        expect(rows?.[0]).toEqual({ label, balance });
+        expect(await adapter.inspectAccount?.()).toEqual(rows?.[0]);
+        expect(origins.every((url) => url.startsWith(`${expectedOrigin}/`))).toBe(true);
+
+        const version = adapter.accountCacheVersion?.();
+        expect(version).toBeTruthy();
+        expect(version).not.toContain("adapter-test-token");
+        expect(version).not.toContain("adapter-test-uid");
+
+        // Enterprise unlimited path via inspectAccounts({ refresh: true }).
+        await writeFile(
+          path.join(authDir, infoFileName),
+          JSON.stringify({
+            account: { uid: "adapter-test-uid", enterpriseId: "adapter-test-ent" },
+            auth: { accessToken: "adapter-test-token-123456" },
+          }),
+          { mode: 0o600 },
+        );
+        const unlimitedRows = await adapter.inspectAccounts?.({ refresh: true });
+        expect(unlimitedRows).toEqual([
+          { label, credits: { periodType: "unknown", creditBalance: { unlimited: true } } },
+        ]);
+        expect(adapter.credits?.()).toEqual({
+          periodType: "unknown",
+          creditBalance: { unlimited: true },
+        });
+        expect(adapter.balance?.()).toBeNull();
+        expect(await adapter.refreshCredits?.()).toEqual(adapter.credits?.());
+
+        // close() disposes the balance service without touching model sessions.
+        await adapter.close();
+        const callsAtClose = fetchMock.mock.calls.length;
+        expect(await adapter.refreshBalance?.()).toBeNull();
+        expect(await adapter.inspectAccounts?.()).toEqual([]);
+        expect(fetchMock.mock.calls.length).toBe(callsAtClose);
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+  );
 });

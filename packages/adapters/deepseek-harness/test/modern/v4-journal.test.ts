@@ -360,6 +360,34 @@ describe("DSH V4 journal wire", () => {
     ).toThrow(/revision/u);
   });
 
+  it.each([{ requestId: "req" }, { traceId: "trace" }, { requestId: "req", traceId: "trace" }])(
+    "accepts response identifiers in live and recorded finish chunks %j",
+    (ids) => {
+      const chunk = { type: "finish", reason: { kind: "stop" }, ...ids };
+      expect(
+        parseAssistantFrame({
+          type: "chunk",
+          attemptId: "a",
+          revision: 2,
+          index: 0,
+          time: 1,
+          chunk,
+        }),
+      ).toMatchObject({ chunk });
+      expect(expandAssistantStream([{ type: "chunk", time: 1, chunk }])).toEqual([
+        { time: 1, chunk },
+      ]);
+    },
+  );
+
+  it.each([{ requestId: " " }, { traceId: 1 }, { traceId: "" }, { other: "id" }])(
+    "rejects invalid finish metadata %j",
+    (ids) => {
+      const chunk = { type: "finish", reason: { kind: "stop" }, ...ids };
+      expect(() => expandAssistantStream([{ type: "chunk", time: 1, chunk }])).toThrow();
+    },
+  );
+
   it("validates dense live frame fields", () => {
     expect(
       parseAssistantFrame({
@@ -800,6 +828,29 @@ describe("DSH V4 durable protocol", () => {
     ).toThrow();
   });
 
+  const summary = {
+    compactionId: "c",
+    summary: [],
+    provider: "p",
+    model: "m",
+    shadowedRange: { start: 3, end: 8 },
+    shadowedSeqs: [3, 5, 8],
+    shadowedTokenCount: 100,
+  };
+  const limits = { thresholdChars: 2048, headChars: 1536, tailChars: 448 };
+  it.each([
+    { omittedSeqs: [-1] },
+    { omittedSeqs: [3, 3] },
+    { omittedSeqs: [4] },
+    { omittedSeqs: "3" },
+    { toolResultLimits: { ...limits, tailChars: -1 } },
+    { toolResultLimits: { ...limits, headChars: 1.5 } },
+    { toolResultLimits: { ...limits, thresholdChars: 2000 } },
+    { toolResultLimits: { ...limits, extra: 1 } },
+  ])("rejects invalid summary request cuts %j", (extra) => {
+    expect(() => project([event(0, "compaction/summary", { ...summary, ...extra })])).toThrow();
+  });
+
   const metadata: Array<[string, Record<string, unknown>]> = [
     [
       "deliverables/presented",
@@ -907,6 +958,10 @@ describe("DSH V4 durable protocol", () => {
     ["working-directory/change", { cwd: CWD }],
     // DSH 0.3.0 Host directory moves and recommendation-card decisions, as written by
     // packages/session/working-directory, experimental/tool-exec-host and interaction/action-cards.
+    ["compaction/summary", { ...summary, omittedSeqs: [3, 5] }],
+    ["compaction/summary", { ...summary, toolResultLimits: limits }],
+    ["compaction/summary", { ...summary, omittedSeqs: [5], toolResultLimits: limits }],
+    ["environment/change", { id: "env-1" }],
     ["workspace-root/change", { cwd: CWD }],
     ["workspace-root/change", { cwd: CWD, host: { id: "ssh-1", cwd: "/srv/project" } }],
     ["workspace-root/change", { cwd: CWD, environment: { id: "ssh-1", cwd: "/srv/project" } }],
@@ -1221,6 +1276,8 @@ describe("DSH V4 durable protocol", () => {
     ],
     ["working-directory/change", { cwd: "" }],
     ["working-directory/change", {}],
+    ["environment/change", {}],
+    ["environment/change", { id: " " }],
     ["workspace-root/change", {}],
     ["workspace-root/change", { cwd: "" }],
     ["workspace-root/change", { cwd: CWD, host: "ssh-1" }],

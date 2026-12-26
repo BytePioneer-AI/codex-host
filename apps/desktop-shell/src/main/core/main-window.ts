@@ -233,6 +233,7 @@ export interface MainWindowCallbacks {
   onRecoveryNavigationFailed?: (failingUrl: string, recoveryReason: string) => void;
   onRenderProcessGone: (details: RenderProcessGoneInfo) => void;
   onVisibilityStateChanged?: () => void;
+  onWindowCreated?: (win: BrowserWindow) => void;
   onCloseRequested: () => void;
   onDestroyed: () => void;
   onOpenPreviewWindow: (url: string, loginUrl: string | null) => void;
@@ -476,6 +477,7 @@ export class MainWindowController {
     });
 
     this.win = win;
+    this.cb.onWindowCreated?.(win);
     const wc = win.webContents;
     this.lastRendererPid = safeGetOsProcessId(wc);
     wc.setUserAgent(this.cb.userAgent);

@@ -23,6 +23,8 @@ import { createPeerUpdateController } from "./peer-update-http.ts";
 import { PeerLatestReleaseCache } from "./peer-latest-release.ts";
 import { servePeerV1Request } from "./peer-v1-http.ts";
 import { startPeerDelegationBridge } from "./peer-delegation-bridge.ts";
+import { peerBrowserProxyPorts } from "./peer-browser-context.ts";
+import { PEER_BROWSER_PATH, PeerBrowserLinks, PeerBrowserServer } from "./peer-browser.ts";
 import { attachPeerWatchNudge } from "./peer-watch-nudge.ts";
 import { RemotePeerAttachments } from "./remote-peer-attachments.ts";
 import { RemotePeerWorkspaceFiles } from "./remote-peer-workspace-files.ts";
@@ -789,7 +791,9 @@ const resolveSelfShare: ResolvePeerSelfShare = async (preferredOrigin) => {
     ...(self.relayV2 !== undefined ? { relayV2: self.relayV2 } : {}),
   };
 };
-const peerManager = new PeerHostManager(
+const peerBrowser = new PeerBrowserServer();
+const browserLinks = new PeerBrowserLinks((id) => peerManager.client(id));
+const peerManager: PeerHostManager = new PeerHostManager(
   new PeerHostStore(data),
   async () => [
     ...(await readNetworkAccess()).networkUrls.map((u) => u.url),
@@ -804,6 +808,7 @@ const peerManager = new PeerHostManager(
     launcherPath: launcher,
     projector: (threadId) => peerAttachments.projector(threadId),
     onPeerRealtime: (hostId, realtime) => {
+      const stopBrowser = browserLinks.watch(hostId, realtime);
       const peerNotifications = notifications.watchPeer(hostId, realtime);
       const peerWatchNudge = attachPeerWatchNudge({
         hostId,
@@ -813,6 +818,7 @@ const peerManager = new PeerHostManager(
           chHost.realtime?.request(PEER_WATCH_NUDGE_METHOD, params as Record<string, unknown>),
       });
       return () => {
+        stopBrowser();
         peerNotifications.close();
         peerWatchNudge.close();
       };
@@ -831,6 +837,7 @@ peerManager.register(rpc, {
   },
 });
 const peerDelegationBridge = await startPeerDelegationBridge({
+  forwardBrowser: (request, signal) => peerBrowser.forward(request, signal),
   peerManager,
   peerAttachments,
   dataDirectory: displayDirectory,
@@ -849,13 +856,7 @@ const remoteSessions = new RemoteSessions(
   peerAttachments,
   new DesktopSshFiles(events, localPeerNodeId),
 );
-const bridgePort = (() => {
-  const parsed = peerDelegationBridge?.descriptor.endpoint
-    ? URL.parse(peerDelegationBridge.descriptor.endpoint)
-    : null;
-  const port = parsed?.port ? Number.parseInt(parsed.port, 10) : 0;
-  return Number.isInteger(port) && port >= 1 && port <= 65535 ? port : undefined;
-})();
+const bridgePort = Number(URL.parse(peerDelegationBridge?.descriptor.endpoint ?? "")?.port);
 const chControlDirectory = values["ch-control-directory"]
   ? resolve(values["ch-control-directory"])
   : values["ch-data"]
@@ -867,9 +868,10 @@ const collectStaticInternalPorts = createCodexHostInternalPortsCollector({
   ...(chControlDirectory === undefined ? {} : { controlDirectory: chControlDirectory }),
   extraPorts: () => [
     listeningPort,
-    ...(bridgePort === undefined ? [] : [bridgePort]),
+    ...(bridgePort ? [bridgePort] : []),
     ...(sidebarBridge.port === undefined ? [] : [sidebarBridge.port]),
     ...peerManager.managedLoopbackPorts(),
+    ...peerBrowserProxyPorts(),
   ],
 });
 const peerPortForwardClient = new PeerPortForwardClient({
@@ -1622,22 +1624,17 @@ const sidebarBrowserStack = await createSidebarBrowserMainStack(
 );
 server.on("upgrade", (request, socket, head) => {
   const path = (request.url ?? "").split("?")[0];
-  if (!trust.admitsPeer(request)) {
-    socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
-    socket.destroy();
-    return;
-  }
-  if (!trust.sameOrigin(request)) {
-    socket.write("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
-    socket.destroy();
-    return;
-  }
+  if (!trust.admitsPeer(request))
+    return socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+  if (!trust.sameOrigin(request))
+    return socket.end("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
   if (path === SIDEBAR_BROWSER_PATH) {
     sidebarBrowserStack.browser.upgrade(request, socket, head, trust, auth);
     return;
   }
-  if (path === PEER_PORT_FORWARD_PATH) {
-    peerPortForwardServer.upgrade(request, socket, head, auth);
+  if (path === PEER_PORT_FORWARD_PATH || path === PEER_BROWSER_PATH) {
+    const handler = path === PEER_BROWSER_PATH ? peerBrowser : peerPortForwardServer;
+    handler.upgrade(request, socket, head, auth);
     return;
   }
   const upgradeCredential = auth?.admitUpgrade(request, socket);
@@ -1751,6 +1748,7 @@ function shutdown(exitCode = 0): Promise<void> {
       webTelemetry.close();
       await peerDelegationBridge?.close();
       peerPortForwardClient.close();
+      peerBrowser.close();
       peerPortForwardServer.close();
       peerManager.close();
       accountServices.devicePairing?.stop();
@@ -1828,6 +1826,7 @@ if (bound.fallbackFrom !== undefined) {
 const { port, host } = bound;
 listeningPort = port;
 sidebarBridge.port = await sidebarBrowserStack.startBridge();
+browserLinks.start(sidebarBrowserStack);
 listenHost = host;
 values.host = host;
 accountServices.devicePairing?.start();

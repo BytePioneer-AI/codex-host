@@ -150,6 +150,44 @@ describe("CodeBuddy limited live autonomous Turns", () => {
     expect(f.events().filter((e) => e.type === "turn.started")).toHaveLength(1);
   });
 
+  it("applies an in-flight credit usage refresh before finishing an autonomous round", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let reads = 0;
+    const f = await setup((native) => ({
+      readHistory: async () => {
+        reads += 1;
+        if (reads === 1) await gate;
+        return native.history.map((row) => JSON.stringify(row)).join("\n");
+      },
+    }));
+    announce(f.client);
+    text(f.client, "done");
+    persist(f.native, "next", {
+      messageId: "m-credit",
+      rawUsage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15, credit: 0.5 },
+    });
+    f.client.update({
+      sessionUpdate: "usage_update",
+      used: 0,
+      size: 0,
+      cost: { amount: 0.5, currency: "" },
+      _meta: { "codebuddy.ai/requestId": "reused", "codebuddy.ai/requestCredits": { reused: 0.5 } },
+    });
+    await vi.waitFor(() => expect(reads).toBe(1));
+    end(f.client);
+    await tick();
+    expect(f.events().filter((e) => e.type === "turn.completed")).toHaveLength(0);
+    release();
+    const completed = await f.completed();
+    expect(completed).toMatchObject([{ outcome: { status: "succeeded" }, ephemeral: true }]);
+    expect(
+      f.events().some((e) => e.type === "session.usage.changed" && e.usage?.totalCredits === 0.5),
+    ).toBe(true);
+  });
+
   it("keeps the Host identity when a drain lands before the Host terminal snapshot", async () => {
     const f = await setup();
     await f.session.execute(host("host", "hold"));

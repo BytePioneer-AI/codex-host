@@ -534,6 +534,7 @@ export class ClientChannelHost {
       !isUiCardsMethod(method)
     ) {
       const location = await this.#host.locateExternalThread(params.threadId);
+      if (location.kind === "error") return { error: location.error };
       if (method.startsWith("thread/realtime/") && location.kind !== "official")
         return { error: { code: -32078, message: "Voice requires a local native Codex Thread" } };
       if (method === NATIVE_CODEX_GOAL_METHOD && location.kind !== "official")

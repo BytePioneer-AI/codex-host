@@ -1,4 +1,4 @@
-import type { AccountCreditsSnapshot } from "@codexhost/shared-contracts";
+import type { AccountBalanceSnapshot, AccountCreditsSnapshot } from "@codexhost/shared-contracts";
 import type { HostThreadUsage } from "./usage.ts";
 
 export type LiveQuotaSource = "session" | "orb";
@@ -9,6 +9,7 @@ export interface LiveQuotaEntry {
   readonly harnessId: string;
   readonly harnessName?: string;
   readonly accountCredits?: AccountCreditsSnapshot;
+  readonly accountBalance?: AccountBalanceSnapshot;
   readonly fallbackUsage?: Pick<
     HostThreadUsage,
     | "planFiveHourUsedPercent"
@@ -26,6 +27,7 @@ function creditsFingerprint(entry: Omit<LiveQuotaEntry, "seq" | "source">): stri
   return JSON.stringify({
     harnessId: entry.harnessId,
     accountCredits: entry.accountCredits ?? null,
+    accountBalance: entry.accountBalance ?? null,
     fiveHour: entry.fallbackUsage?.planFiveHourUsedPercent ?? null,
     fiveHourReset: entry.fallbackUsage?.planFiveHourResetsAtUnix ?? null,
     sevenDay: entry.fallbackUsage?.planSevenDayUsedPercent ?? null,
@@ -37,10 +39,11 @@ const lastFingerprints = new Map<string, string>();
 
 function publish(source: LiveQuotaSource, input: Omit<LiveQuotaEntry, "seq" | "source">): void {
   const hasCredits = input.accountCredits !== undefined;
+  const hasBalance = input.accountBalance !== undefined;
   const hasFallback =
     input.fallbackUsage?.planFiveHourUsedPercent !== undefined ||
     input.fallbackUsage?.planSevenDayUsedPercent !== undefined;
-  if (!hasCredits && !hasFallback) return;
+  if (!hasCredits && !hasBalance && !hasFallback) return;
 
   const fp = creditsFingerprint(input);
   const existing = entries.get(input.harnessId);
@@ -69,7 +72,8 @@ export function publishSessionLiveQuota(input: Omit<LiveQuotaEntry, "seq" | "sou
 export function publishOrbLiveQuota(input: {
   readonly harnessId: string;
   readonly harnessName?: string;
-  readonly accountCredits: AccountCreditsSnapshot;
+  readonly accountCredits?: AccountCreditsSnapshot;
+  readonly accountBalance?: AccountBalanceSnapshot;
 }): void {
   publish("orb", input);
 }

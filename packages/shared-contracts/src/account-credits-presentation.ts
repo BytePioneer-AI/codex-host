@@ -1,5 +1,9 @@
 import { localizeHarnessPresentation } from "./harness-presentation-pure.js";
-import type { AccountCreditBalance, AccountCreditsSnapshot } from "./thread-usage.js";
+import type {
+  AccountBalanceSnapshot,
+  AccountCreditBalance,
+  AccountCreditsSnapshot,
+} from "./thread-usage.js";
 
 type CreditsWindow = {
   [K in "label" | "periodType" | "scope" | "localizations"]?: AccountCreditsSnapshot[K] | undefined;
@@ -271,4 +275,48 @@ export function formatAccountCreditBalance(
     }).format(Math.ceil(creditBalance.balance));
   }
   return null;
+}
+
+/**
+ * Formats the numeric portion of an account balance:
+ * - `currency: "credits"` -> plain grouped number with up to two decimals (no currency symbol)
+ * - otherwise -> localized narrow-symbol currency amount with two decimals
+ */
+export function formatAccountBalanceAmount(
+  balance: Pick<AccountBalanceSnapshot, "amount" | "currency">,
+  locale: string,
+): string {
+  if (balance.currency === "credits") {
+    return new Intl.NumberFormat(isChineseLocale(locale) ? "zh-CN" : "en-US", {
+      minimumFractionDigits: 0,
+      maximumFractionDigits: 2,
+    }).format(balance.amount);
+  }
+  try {
+    return new Intl.NumberFormat(locale === "zh-CN" ? "zh-CN" : "en-US", {
+      style: "currency",
+      currency: balance.currency,
+      currencyDisplay: "narrowSymbol",
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    }).format(balance.amount);
+  } catch {
+    return `${balance.amount.toFixed(2)} ${balance.currency}`;
+  }
+}
+
+/**
+ * Formats an account balance for inline badges and labels:
+ * - `currency: "credits"` -> `"355.14 积分"` / `"355.14 credits"`
+ * - otherwise -> formatted fiat currency amount (unchanged)
+ */
+export function formatAccountBalance(
+  balance: Pick<AccountBalanceSnapshot, "amount" | "currency">,
+  locale: string,
+): string {
+  if (balance.currency === "credits") {
+    const amount = formatAccountBalanceAmount(balance, locale);
+    return `${amount} ${isChineseLocale(locale) ? "积分" : "credits"}`;
+  }
+  return formatAccountBalanceAmount(balance, locale);
 }

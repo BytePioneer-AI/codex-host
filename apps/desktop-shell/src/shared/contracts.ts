@@ -12,6 +12,7 @@ export const SHELL_READY_FILE = "desktop-shell-ready.json";
 export const SHELL_INSTANCE_FILE = "desktop-shell-instance.json";
 export const SHELL_ZOOM_FILE = "desktop-shell-zoom-v1.json";
 export const SHELL_MENU_BAR_FILE = "desktop-shell-menu-bar-v1.json";
+export const SHELL_APP_ICON_FILE = "desktop-shell-app-icon-v1.json";
 export const SHELL_WINDOW_STATE_FILE = "main-window-state.json";
 export const WEB_READY_FILE = "web-service-ready.json";
 export const RUNTIME_MANIFEST_RELATIVE = "app/desktop-shell-runtime.json";
@@ -28,6 +29,17 @@ export const ENV_DEV_WEB_UI = "CODEXHOST_DEV_WEB_UI";
 export const ZOOM_LADDER = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200] as const;
 export const DEFAULT_ZOOM_PERCENT = 100;
 export const DEFAULT_MENU_BAR_ICON_VISIBLE = true;
+export const APP_ICON_PRESETS = [
+  "obsidian",
+  "otter-white",
+  "otter-wave",
+  "otter-midnight",
+] as const;
+export type AppIconPreset = (typeof APP_ICON_PRESETS)[number];
+export const DEFAULT_APP_ICON: AppIconPreset = "obsidian";
+export const MENU_BAR_ICON_PRESETS = ["follow", "obsidian", "otter"] as const;
+export type MenuBarIconPreset = (typeof MENU_BAR_ICON_PRESETS)[number];
+export const DEFAULT_MENU_BAR_ICON: MenuBarIconPreset = "follow";
 export const MAX_SESSION_WINDOWS = 12;
 export const HIBERNATE_IDLE_MS = 5 * 60 * 1000;
 export const RECOVERY_WINDOW_MS = 60 * 1000;
@@ -89,6 +101,7 @@ export const SHELL_IPC_COMMANDS = [
   "window_close",
   "window_minimize",
   "window_open_session",
+  "window_set_app_icon",
   "window_set_media_activity",
   "window_set_memory_draft",
   "window_set_theme",
@@ -186,6 +199,12 @@ export interface ZoomStatePayload {
 
 export interface MenuBarIconStatePayload {
   visible: boolean;
+  revision: number;
+}
+
+export interface AppIconStatePayload {
+  icon: AppIconPreset;
+  menuBarIcon: MenuBarIconPreset;
   revision: number;
 }
 
@@ -457,6 +476,7 @@ export interface NativeNotificationController {
 export interface NativeTrayAndMenuController {
   ensureTray(): void;
   setTrayVisible(visible: boolean): void;
+  setAppIcon?(icon: AppIconPreset, menuBarIcon?: MenuBarIconPreset): void;
   updateTrayMenu(): void;
   setBadgeCount(count: number): void;
   setShortcutRecording(windowId: string, active: boolean): void;

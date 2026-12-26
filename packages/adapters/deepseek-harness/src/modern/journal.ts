@@ -12,7 +12,11 @@ import {
 /** Strict, single-generation DeepSeek Harness Modern Session journal reader. */
 
 import { ModernRemoteConnectionError } from "./remote-connection.js";
-import { DEEPSEEK_V4_PROFILE, type DeepSeekModernProfile } from "../profiles/profile.js";
+import {
+  DEEPSEEK_V4_PROFILE,
+  deepSeekHistoryEndpoint,
+  type DeepSeekModernProfile,
+} from "../profiles/profile.js";
 import {
   expandAssistantStream,
   type DeepSeekAssistantBaseline,
@@ -315,6 +319,7 @@ export async function openModernJournal(
     let totalEvents = opening.events.length;
     let oldestSeq = opening.events[0]?.seq ?? opening.cursor + 1;
     let hasMore = opening.hasMore;
+    const endpoint = deepSeekHistoryEndpoint(profile.version);
     let pageRequests = 0;
     while (hasMore) {
       if (pageRequests >= limits.maxPageRequests) {
@@ -322,7 +327,7 @@ export async function openModernJournal(
       }
       pageRequests += 1;
       const result = await remote.call<unknown>(
-        "session/page",
+        endpoint,
         {
           request: {
             address,
@@ -334,8 +339,15 @@ export async function openModernJournal(
         signal,
       );
       if (pumpFailure) throw pumpFailure;
-      if (!result.ok) throw remoteResultError("session/page", result.error);
-      const page = parsePage(result.value, opening.cursor, oldestSeq - 1, limits, profile);
+      if (!result.ok) throw remoteResultError(endpoint, result.error);
+      const page = parsePage(
+        result.value,
+        opening.cursor,
+        oldestSeq - 1,
+        limits,
+        profile,
+        endpoint,
+      );
       const firstSeq = page.events[0]?.seq;
       if (firstSeq === undefined || firstSeq >= oldestSeq) {
         throw protocolError("journal page made no backwards progress");
@@ -447,17 +459,18 @@ function parsePage(
   expectedLastSeq: number,
   limits: ResolvedOptions,
   profile: DeepSeekModernProfile,
+  endpoint: ReturnType<typeof deepSeekHistoryEndpoint>,
 ): ParsedWindow {
   if (
     !isRecord(value) ||
     // DSH 0.2.2 echoes the inclusive cut the page was read at.
     !(
-      hasExactKeys(value, ["records", "hasMore"]) ||
+      (endpoint === "session/page" && hasExactKeys(value, ["records", "hasMore"])) ||
       (hasExactKeys(value, ["cursor", "records", "hasMore"]) && value.cursor === throughSeq)
     ) ||
     typeof value.hasMore !== "boolean"
   ) {
-    throw protocolError("session/page returned an invalid page");
+    throw protocolError(`${endpoint} returned an invalid page`);
   }
   return parseWindow(
     value.records,

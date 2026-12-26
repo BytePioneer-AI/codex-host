@@ -1,4 +1,7 @@
-import { groupAccountCreditsWindows } from "@codexhost/shared-contracts/constants";
+import {
+  formatAccountBalance,
+  groupAccountCreditsWindows,
+} from "@codexhost/shared-contracts/constants";
 import type {
   AccountBalanceSnapshot,
   AccountCreditBalance,
@@ -134,6 +137,7 @@ export function formatCompactPercent(value: number): string {
 }
 
 export function formatCompactBalance(balance: AccountBalanceSnapshot, locale: string): string {
+  if (balance.currency === "credits") return formatAccountBalance(balance, locale);
   try {
     return new Intl.NumberFormat(locale === "zh-CN" ? "zh-CN" : "en-US", {
       style: "currency",
@@ -623,6 +627,7 @@ export function mergeLiveQuotaCredits(
     readonly harnessId: string;
     readonly harnessName?: string;
     readonly accountCredits?: AccountCreditsSnapshot;
+    readonly accountBalance?: AccountBalanceSnapshot;
     readonly fallbackUsage?: {
       readonly planFiveHourUsedPercent?: number;
       readonly planFiveHourResetsAtUnix?: number;
@@ -640,7 +645,8 @@ export function mergeLiveQuotaCredits(
       : [];
   const tightest = pickTightestWindow(windows);
   const creditBalance = update.accountCredits?.creditBalance;
-  if (!tightest && !creditBalance) return previous;
+  const balance = update.accountBalance;
+  if (!tightest && !creditBalance && !balance) return previous;
 
   const matchingIndexes: number[] = [];
   previous.forEach((account, index) => {
@@ -652,13 +658,19 @@ export function mergeLiveQuotaCredits(
     const matchIndex = matchingIndexes[0];
     const current = matchIndex === undefined ? undefined : previous[matchIndex];
     if (current === undefined) return previous;
-    const { tightest: _prevTightest, creditBalance: _prevCreditBalance, ...rest } = current;
+    const {
+      tightest: _prevTightest,
+      creditBalance: _prevCreditBalance,
+      balance: _prevBalance,
+      ...rest
+    } = current;
     const next = [...previous];
     next[matchIndex] = {
       ...rest,
       ...(tightest ? { tightest } : {}),
       windows: tightest ? windows : [],
       ...(creditBalance ? { creditBalance } : {}),
+      ...(balance ? { balance } : {}),
     };
     return sortAccountQuotas(next);
   }
@@ -679,6 +691,7 @@ export function mergeLiveQuotaCredits(
     ...(tightest ? { tightest } : {}),
     windows: tightest ? windows : [],
     ...(creditBalance ? { creditBalance } : {}),
+    ...(balance ? { balance } : {}),
   };
   return sortAccountQuotas([...previous, created]);
 }

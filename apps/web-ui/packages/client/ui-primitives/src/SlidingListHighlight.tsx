@@ -184,6 +184,7 @@ export const SlidingListHighlight = forwardRef<HTMLDivElement, SlidingListHighli
         ref={setContainerRef}
         className={clsx(css.container, className)}
         data-highlight-disabled={disabled || undefined}
+        data-highlight-inactive={inactive || undefined}
         onPointerOver={handlePointerOver}
         onPointerMove={handlePointerMove}
         onPointerLeave={handlePointerLeave}

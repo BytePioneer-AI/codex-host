@@ -1063,8 +1063,16 @@ describe("MenuSubmenu", () => {
     expect(mounts).toBe(initialMounts);
     expect(inner.isConnected).toBe(true);
     expect(inner.hasAttribute("data-highlight-active")).toBe(false);
+    expect(inner.hasAttribute("data-highlight-inactive")).toBe(true);
     expect(indicator.style.opacity).toBe("0");
     expect(inner.hasAttribute("data-highlight-disabled")).toBe(false);
+
+    await act(async () => {
+      setOtherVisible(true);
+    });
+    expect(inner.isConnected).toBe(true);
+    expect(inner.hasAttribute("data-highlight-inactive")).toBe(false);
+    expect(mounts).toBe(initialMounts);
   });
 });
 

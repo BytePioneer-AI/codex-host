@@ -11,7 +11,7 @@ import type { Context as ClientContext } from "@deepseek-ai/cordis";
 // Type-only: pulls the ctx.remote merge and its fixed Host facts.
 import type {} from "@deepseek-ai/dsh-api-remotes/client";
 import type { ConnectionHandle } from "@deepseek-ai/dsh-client-connection/client";
-import { resolveSlotKeywords, resolveSlotLabel } from "@deepseek-ai/dsh-client-ui-slots";
+import { resolveSlotLabel } from "@deepseek-ai/dsh-client-ui-slots";
 import { closeTopModal } from "@deepseek-ai/dsh-client-ui-primitives";
 // Type-only: the settings slot declarations plus the ctx.configForms Context
 // merge. Cross-plugin collaboration goes through the service, never a value
@@ -189,7 +189,7 @@ export function apply(ctx: ClientContext): void {
                 group: e.options.group,
                 icon: e.options.icon,
                 badge: e.options.badge,
-                keywords: resolveSlotKeywords(e.options.keywords),
+                keywords: e.options.keywords,
               }))
               .sort((a, b) => a.order - b.order);
           }

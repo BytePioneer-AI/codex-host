@@ -1,3 +1,4 @@
+import { resolveSlotKeywords } from "@deepseek-ai/dsh-client-ui-slots";
 import type { SettingsKey } from "./locales.ts";
 import type { SettingsSectionRow } from "./shell-contract.ts";
 
@@ -175,8 +176,9 @@ export function matchesSettingsSection(
   const fields: string[] = [];
   if (groupLabel) fields.push(groupLabel.toLowerCase());
   fields.push(row.label.toLowerCase(), row.id.toLowerCase());
-  if (row.keywords) {
-    for (const keyword of row.keywords) {
+  const keywords = resolveSlotKeywords(row.keywords);
+  if (keywords) {
+    for (const keyword of keywords) {
       if (keyword) fields.push(keyword.toLowerCase());
     }
   }

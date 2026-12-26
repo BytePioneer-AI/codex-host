@@ -16,6 +16,8 @@ import type { ReactNode } from "react";
 import clsx from "clsx";
 import { copyKatexAsTex } from "./copy-tex.ts";
 import { IncrementalMarkdownParser } from "./incremental.ts";
+import { planLocalImagePreviews } from "./local-image-previews.ts";
+import { useMarkdownDelegate } from "./MarkdownDelegate.tsx";
 import { parseGfm, parseGfmWithMath } from "./parse.ts";
 import {
   collectReferenceTargets,
@@ -51,10 +53,14 @@ function renderSettled(
   responseAnnotations: MarkdownResponseAnnotations | undefined,
   fileCitations: MarkdownFileMentions | undefined,
   breaks: boolean,
+  enableLocalImagePreviews: boolean,
 ): ReactNode[] {
   const root = parseGfmWithMath(text);
   const targets = createReferenceTargets();
   collectReferenceTargets(root.children, targets);
+  const localImagePreviews = enableLocalImagePreviews
+    ? planLocalImagePreviews(root, targets.definitions)
+    : undefined;
   const context: MarkdownRenderContext = {
     streaming: false,
     breaks,
@@ -66,6 +72,9 @@ function renderSettled(
     targets,
     footnoteOrder: [],
     footnoteCounts: new Map(),
+    ...(localImagePreviews !== undefined && localImagePreviews.size > 0
+      ? { localImagePreviews }
+      : {}),
   };
   const blocks = wrapBlockChildren(
     renderBlocks(
@@ -224,6 +233,7 @@ export const MarkdownText = memo(function MarkdownText({
   text,
   streaming = false,
   breaks = false,
+  localImagePreviews = false,
   labels,
   fileMentions,
   pathImages,
@@ -234,6 +244,8 @@ export const MarkdownText = memo(function MarkdownText({
   text: string;
   streaming?: boolean;
   breaks?: boolean;
+  /** Opt-in automatic inline previews beneath paragraphs, list items, and tables for local image links. */
+  localImagePreviews?: boolean;
   labels: MarkdownLabels;
   fileMentions?: MarkdownFileMentions | undefined;
   pathImages?: MarkdownPathImages | undefined;
@@ -242,6 +254,8 @@ export const MarkdownText = memo(function MarkdownText({
   fileCitations?: MarkdownFileMentions | undefined;
   variant?: "body" | "compact";
 }) {
+  const { fileImages } = useMarkdownDelegate();
+  const enableLocalImagePreviews = localImagePreviews && !streaming && fileImages !== undefined;
   const streamRef = useRef<StreamingRenderer | null>(null);
   const streamLabelsRef = useRef<MarkdownLabels>(labels);
   const streamAnnotationsRef = useRef<MarkdownResponseAnnotations | undefined>(responseAnnotations);
@@ -257,6 +271,7 @@ export const MarkdownText = memo(function MarkdownText({
         responseAnnotations,
         fileCitations,
         breaks,
+        enableLocalImagePreviews,
       );
     }
     if (
@@ -275,6 +290,7 @@ export const MarkdownText = memo(function MarkdownText({
     text,
     streaming,
     breaks,
+    enableLocalImagePreviews,
     labels,
     fileMentions,
     pathImages,

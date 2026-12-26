@@ -4,7 +4,13 @@ import type { SidebarBrowserCollabTabSummary } from "@codexhost/shared-contracts
 import type { ObservableSnapshot } from "@deepseek-ai/dsh-client-store";
 import type { TabRecord } from "@deepseek-ai/dsh-client-ui-sidebar-right/client";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
-import { Button, IconCloseOutlineRegular } from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  Button,
+  IconCloseOutlineRegular,
+  IconPauseOutlineMedium,
+  IconRightUpOutlineRegular,
+  IconSparkleMedium,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 import type { SidebarBrowserCollabStore } from "../collab/collab-store.ts";
 import type {} from "../locales.ts";
 import { shouldHideControlDock } from "./collab-layout.ts";
@@ -90,7 +96,8 @@ export function SidebarBrowserControlDock({
               <Button
                 variant="ghost"
                 size="sm"
-                className={css.actionButton}
+                icon={<IconRightUpOutlineRegular size={14} />}
+                className={`${css.actionButton} ${css.viewButton}`}
                 onClick={() => {
                   onRevealTab(String(sessionId), primary);
                 }}
@@ -100,6 +107,7 @@ export function SidebarBrowserControlDock({
               <Button
                 variant="ghost"
                 size="sm"
+                icon={<IconPauseOutlineMedium size={15} />}
                 className={`${css.actionButton} ${css.takeoverButton}`}
                 onClick={() => {
                   void collabStore.takeover(primary.tabKey);
@@ -113,6 +121,7 @@ export function SidebarBrowserControlDock({
               <Button
                 variant="ghost"
                 size="sm"
+                icon={<IconSparkleMedium size={15} />}
                 className={`${css.actionButton} ${css.handbackButton}`}
                 onClick={() => {
                   void collabStore.handback(primary.tabKey);
@@ -129,7 +138,7 @@ export function SidebarBrowserControlDock({
                   collabStore.dismissDockTab(primary.tabKey);
                 }}
               >
-                <IconCloseOutlineRegular size={12} />
+                <IconCloseOutlineRegular size={14} />
               </button>
             </>
           )}

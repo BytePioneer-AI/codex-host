@@ -2,7 +2,13 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { SidebarBrowserControlState } from "@codexhost/shared-contracts/sidebar-browser";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-locale/client";
-import { Button, IconCloseOutlineRegular, Tooltip } from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  Button,
+  IconCloseOutlineRegular,
+  IconPauseOutlineMedium,
+  IconSparkleMedium,
+  Tooltip,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 import type { BrowserStreamMetrics } from "../browser/BrowserFrame.ts";
 import type {} from "../locales.ts";
 import { BrowserTargetRipple } from "./BrowserTargetRipple.tsx";
@@ -145,6 +151,7 @@ export function BrowserAgentOverlay({
               <Button
                 variant="ghost"
                 size="sm"
+                icon={<IconPauseOutlineMedium size={15} />}
                 className={`${css.hudActionButton} ${css.hudTakeoverButton}`}
                 onClick={(event) => {
                   event.stopPropagation();
@@ -178,6 +185,7 @@ export function BrowserAgentOverlay({
               <Button
                 variant="ghost"
                 size="sm"
+                icon={<IconSparkleMedium size={15} />}
                 className={`${css.hudActionButton} ${css.hudHandbackButton}`}
                 onClick={(event) => {
                   event.stopPropagation();
@@ -197,7 +205,7 @@ export function BrowserAgentOverlay({
                 setCollapsedUserPill(true);
               }}
             >
-              <IconCloseOutlineRegular size={12} />
+              <IconCloseOutlineRegular size={14} />
             </button>
           </div>
         </div>
@@ -205,20 +213,23 @@ export function BrowserAgentOverlay({
 
       {isUserControl && collapsedUserPill && canHandback && (
         <div className={css.cornerDock}>
-          <Button
-            variant="ghost"
-            size="sm"
-            className={css.cornerHandbackButton}
-            onPointerDown={(event) => {
-              event.stopPropagation();
-            }}
-            onClick={(event) => {
-              event.stopPropagation();
-              onHandback();
-            }}
-          >
-            {t("collab.handbackShort")}
-          </Button>
+          <Tooltip label={t("collab.handback")} side="top">
+            <Button
+              variant="ghost"
+              size="sm"
+              icon={<IconSparkleMedium size={15} />}
+              className={css.cornerHandbackButton}
+              onPointerDown={(event) => {
+                event.stopPropagation();
+              }}
+              onClick={(event) => {
+                event.stopPropagation();
+                onHandback();
+              }}
+            >
+              {t("collab.handbackShort")}
+            </Button>
+          </Tooltip>
         </div>
       )}
     </div>
@@ -259,6 +270,7 @@ export function BrowserDegradedControlBar({
           <Button
             variant="ghost"
             size="sm"
+            icon={<IconPauseOutlineMedium size={15} />}
             className={`${css.degradedAction} ${css.hudActionButton} ${css.hudTakeoverButton}`}
             onClick={onTakeover}
           >
@@ -268,6 +280,7 @@ export function BrowserDegradedControlBar({
           <Button
             variant="ghost"
             size="sm"
+            icon={<IconSparkleMedium size={15} />}
             className={`${css.degradedAction} ${css.hudActionButton} ${css.hudHandbackButton}`}
             onClick={onHandback}
           >

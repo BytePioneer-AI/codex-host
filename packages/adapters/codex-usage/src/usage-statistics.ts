@@ -50,9 +50,13 @@ const EVENT_OF_INTEREST =
 function rowKindFromEdges(headSlice: string, tailSlice: string): string | undefined {
   const head = HEAD_TYPE.exec(headSlice);
   // A leading row type stays authoritative even if the writer stopped inside the payload.
-  if (head && !headSlice.slice(0, head.index).includes('"payload"')) return head[1];
-  // For sorted rows, the first match can belong to a nested item in replacement history.
-  return TAIL_TYPE.exec(tailSlice)?.[1] ?? head?.[1];
+  const payload = headSlice.indexOf('"payload"');
+  if (head && (payload < 0 || head.index < payload)) return head[1];
+  // A sorted row may stop just after a nested message. An unknown suffix alone
+  // cannot establish that the outer record is complete, even if the head has no type.
+  const tail = TAIL_TYPE.exec(tailSlice)?.[1];
+  if (payload >= 0 && tail && !ROW_KINDS.has(tail)) return undefined;
+  return tail ?? head?.[1];
 }
 
 function rowKind(line: string): string | undefined {
@@ -70,7 +74,7 @@ function markerIn(pattern: RegExp, line: string): boolean {
 
 function shouldDecodeUnboundedLine(headSlice: string, tailSlice: string): boolean {
   const kind = rowKindFromEdges(headSlice, tailSlice);
-  // Keep lines with no recognized `type` so `onIncomplete` still observes malformed tails.
+  // Keep ambiguous lines for JSON validation, including truncated replacement history.
   if (!kind) return true;
   if (!ROW_KINDS.has(kind)) return false;
   if (kind === "response_item") return markerInEdges(USER_ROLE, headSlice, tailSlice);
@@ -334,9 +338,9 @@ export async function readCodexRollouts(
         if (ordinal >= options.endOrdinalExclusive) break reading;
       }
       const preview = line.trimEnd();
+      if (!preview) continue;
       const kind = rowKind(preview);
-      if (!kind && preview) options.onIncomplete?.();
-      if (!kind || !ROW_KINDS.has(kind)) continue;
+      if (kind && !ROW_KINDS.has(kind)) continue;
       // Avoid decoding large tool outputs or conversation bodies which cannot contain usage.
       // The row kind is already known, so a marker pushed past 1 KiB can still match the tail.
       if (kind === "response_item" && !markerIn(USER_ROLE, preview)) continue;
@@ -348,6 +352,11 @@ export async function readCodexRollouts(
         options.onIncomplete?.();
         continue;
       } // a writer may leave a partial tail
+      if (!kind) {
+        const actual = text(row?.type);
+        if (!actual) options.onIncomplete?.();
+        if (!ROW_KINDS.has(actual)) continue;
+      }
       const p = object(row?.payload);
       const at = nativeTimeMs(row?.timestamp);
       if (!row || !p || at === null) {

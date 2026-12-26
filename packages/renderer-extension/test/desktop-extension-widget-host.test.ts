@@ -370,3 +370,62 @@ it("keeps 5s polling when subscribeHostExtensionsChanged is unavailable", async 
     host.dispose();
   }
 });
+
+it("backs off with no widgets, then discovers a newly registered widget immediately", async () => {
+  vi.useFakeTimers();
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  const entry = widget("timer");
+  let entries: HostExtensionRuntimeEntry[] = [];
+  const reads: number[] = [];
+  const client = createRendererModelClient([
+    {
+      async sendRequest(method) {
+        if (method === rpc.snapshot) {
+          reads.push(Date.now());
+          return { revision: entries.length, extensions: entries };
+        }
+        if (method === rpc.asset)
+          return { mimeType: "text/css", base64: btoa(css), digest: entry.digest };
+        throw new Error(method);
+      },
+    },
+  ]);
+  const runtime = installDesktopExtensionHost(window);
+  const host = createDesktopExtensionWidgetHost({
+    document,
+    getClient: () => client,
+    getLocale: () => "en",
+  });
+  try {
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(reads.map((t) => t - reads[0]!)).toEqual([0, 30_000]);
+    await runtime.reconcile(
+      [],
+      [
+        moduleEntry("widget", entry, async () => ({
+          namespace: {
+            mount(root: HTMLElement) {
+              root.textContent = "New timer";
+            },
+          },
+        })),
+      ],
+    );
+    await flush();
+    expect(reads).toHaveLength(3);
+    // Module registration can precede publication of the snapshot.
+    entries = [entry];
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(container("timer")?.shadowRoot?.textContent).toContain("New timer");
+    hidden.mockReturnValue(true);
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(vi.getTimerCount()).toBe(0);
+    entries = [];
+    hidden.mockReturnValue(false);
+    document.dispatchEvent(new Event("visibilitychange"));
+    await flush();
+    expect(container("timer")).toBeNull();
+  } finally {
+    host.dispose();
+  }
+});

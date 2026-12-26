@@ -20,6 +20,7 @@ export interface DesktopExtensionWidgetHost {
 }
 
 const POLL_MS = 5_000;
+const NO_WIDGET_POLL_MS = 30_000;
 
 function snapshotExtensionsKey(extensions: readonly HostExtensionRuntimeEntry[]): string {
   return extensions
@@ -115,14 +116,10 @@ export function createDesktopExtensionWidgetHost({
     timer = undefined;
   };
 
-  const scheduleNextPoll = (): void => {
+  const scheduleNextPoll = (delay = POLL_MS): void => {
     clearPollTimer();
-    if (disposed || !win) return;
-    timer = win.setTimeout(() => {
-      timer = undefined;
-      refreshVisible();
-      scheduleNextPoll();
-    }, POLL_MS);
+    if (disposed || !win || document.hidden) return;
+    timer = win.setTimeout(refreshVisible, delay);
   };
 
   const isReconcileUnchanged = (
@@ -167,6 +164,14 @@ export function createDesktopExtensionWidgetHost({
         const snapshot = await client.snapshotHostExtensions?.();
         if (!disposed && snapshot && client === getClient()) {
           observed = snapshot.extensions;
+          // Modules and snapshots arrive independently. Keep the fast fallback during skew.
+          if (
+            unsubscribe &&
+            modules?.hasWidget?.() === false &&
+            !observed.some((item) => item.manifest.widget)
+          ) {
+            scheduleNextPoll(NO_WIDGET_POLL_MS);
+          }
           const extensionsKey = snapshotExtensionsKey(observed);
           if (!isReconcileUnchanged(observed, snapshot.revision, extensionsKey)) {
             lastRevision = snapshot.revision;
@@ -187,12 +192,15 @@ export function createDesktopExtensionWidgetHost({
   };
 
   const refreshVisible = () => {
-    if (!document.hidden) refresh();
+    if (document.hidden) clearPollTimer();
+    else refresh();
   };
-  const stopModules = modules?.subscribe(() => reconcile(observed));
+  const stopModules = modules?.subscribe(() => {
+    reconcile(observed);
+    if (modules.hasWidget?.() && !observed.some((item) => item.manifest.widget)) refreshVisible();
+  });
   document.addEventListener?.("visibilitychange", refreshVisible);
   refreshVisible();
-  scheduleNextPoll();
 
   return {
     refresh,

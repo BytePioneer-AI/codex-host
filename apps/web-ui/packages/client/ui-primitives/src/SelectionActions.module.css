@@ -72,6 +72,14 @@
   position: relative;
 }
 
+/* Use the existing transcript gutter first. Only annotated answers in tighter
+   layouts need to make room for the rest of the button. */
+.answer:has(> .annotationMark) {
+  --dsh-annotation-mark-size: 24px;
+  margin-inline-end: max(0px, var(--dsh-annotation-mark-size) - var(--dsh-chat-scroll-pad-x, 0px));
+  anchor-scope: --dsh-annotation-table;
+}
+
 :global(::highlight(codexhost-response-annotation)) {
   background-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 16%, transparent);
   text-decoration: underline
@@ -91,9 +99,28 @@
 }
 
 .annotationMark button {
-  width: 24px;
-  height: 24px;
+  width: var(--dsh-annotation-mark-size);
+  height: var(--dsh-annotation-mark-size);
   justify-content: center;
+}
+
+/* Wide tables break out of the answer column. Follow the scrollport edge,
+   not the table that moves inside it. */
+@supports (anchor-scope: --dsh-annotation-table) {
+  .answer:has(> .annotationMark) :global(.md-table-wide) {
+    anchor-name: --dsh-annotation-table;
+  }
+
+  .annotationMark {
+    inset-inline-start: max(100%, anchor(--dsh-annotation-table end, 100%));
+  }
+}
+
+@supports not (anchor-scope: --dsh-annotation-table) {
+  .answer:has(> .annotationMark) :global(.md-table-wide) {
+    /* Keep the leading breakout padding but stop scrolling content at the mark. */
+    max-width: calc(100% + var(--dsh-table-lead, 0px));
+  }
 }
 
 .annotationNumber {
@@ -127,13 +154,6 @@
     var(--dsw-alias-bg-base)
   );
   transform: scale(1.1);
-}
-
-@media (max-width: 640px) {
-  .annotationMark {
-    inset-inline-start: auto;
-    inset-inline-end: 0;
-  }
 }
 
 @keyframes selection-island-in {

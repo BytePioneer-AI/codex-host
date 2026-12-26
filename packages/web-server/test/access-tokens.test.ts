@@ -117,6 +117,26 @@ it("serializes project link creation with revocation and disabling across Web st
   assert.equal(web.resolve(other), undefined);
 });
 
+it("keeps concurrent link activity updates independent across stores", (t) => {
+  const data = dataDir(t);
+  const a = store(t, data);
+  a.setProjectSharing(true);
+  a.projectSecret("a");
+  a.projectSecret("b");
+  const b = store(t, new DataDir(data.root));
+  const write = data.writeJson.bind(data);
+  data.writeJson = (file, value, options) => {
+    b.recordProjectConnection("b", "192.0.2.2");
+    write(file, value, options);
+  };
+  a.recordProjectConnection("a", "192.0.2.1");
+  data.writeJson = write;
+  assert.deepEqual(
+    a.projectLinks().map((link) => link.lastIp),
+    ["192.0.2.1", "192.0.2.2"],
+  );
+});
+
 it("delivers removal only for sessions visible to the project subscription", (t) => {
   const data = dataDir(t);
   const workspaces = new Workspaces(data, data.root);

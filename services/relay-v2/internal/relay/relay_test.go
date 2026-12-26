@@ -121,13 +121,13 @@ func registerHostOptions(t *testing.T, env *testRelayEnv, id testHostIdentity, a
 
 	sig := ed25519.Sign(id.priv, RegistrationSigningPayload(id.hostID, challenge.Nonce))
 	reg := RegisterMessage{
-		Type:            "register",
-		HostID:          id.hostID,
-		PublicKey:       base64.RawURLEncoding.EncodeToString(id.pub),
-		Signature:       base64.RawURLEncoding.EncodeToString(sig),
-		AccessKey:       accessKey,
-		AppVersion:      "1.2.3",
-		RequestClientIP: requestClientIP,
+		Type:             "register",
+		HostID:           id.hostID,
+		PublicKey:        base64.RawURLEncoding.EncodeToString(id.pub),
+		Signature:        base64.RawURLEncoding.EncodeToString(sig),
+		AccessKey:        accessKey,
+		AppVersion:       "1.2.3",
+		SupportsIPLookup: requestClientIP,
 	}
 	if err := conn.WriteJSON(reg); err != nil {
 		_ = conn.Close()
@@ -1320,10 +1320,29 @@ func TestIncomingClientIP(t *testing.T) {
 			if err := ctrl.ReadJSON(&incoming); err != nil {
 				t.Fatal(err)
 			}
-			if incoming.ClientIP != tt.want {
-				t.Fatalf("client IP = %q, want %q", incoming.ClientIP, tt.want)
+			if (incoming.ClientIPRef != "") != (tt.want != "") {
+				t.Fatal("unexpected address lookup availability")
+			}
+			if tt.want != "" {
+				checkIPLookup(t, ctrl, incoming.ClientIPRef, tt.want)
 			}
 		})
+	}
+}
+
+func checkIPLookup(t *testing.T, ctrl *websocket.Conn, ref, want string) {
+	t.Helper()
+	_ = ctrl.SetReadDeadline(time.Now().Add(2 * time.Second))
+	defer ctrl.SetReadDeadline(time.Time{})
+	if err := ctrl.WriteJSON(ClientIPMessage{Type: "get_client_ip", Ref: ref}); err != nil {
+		t.Fatal(err)
+	}
+	var reply ClientIPMessage
+	if err := ctrl.ReadJSON(&reply); err != nil {
+		t.Fatal(err)
+	}
+	if reply.Type != "client_ip" || reply.Ref != ref || reply.ClientIP != want {
+		t.Fatal("authenticated address lookup did not match the connection")
 	}
 }
 
@@ -1412,7 +1431,7 @@ func TestStandbyPoolInstantPairingReplenishAndFallback(t *testing.T) {
 	}
 	pairLatency := time.Since(pairStart)
 	_ = c1.SetReadDeadline(time.Time{})
-	if clientPaired.Type != "paired" || clientPaired.CDNBaseURL != "https://cdn.example.com" || clientPaired.ClientIP != "" {
+	if clientPaired.Type != "paired" || clientPaired.CDNBaseURL != "https://cdn.example.com" || clientPaired.ClientIPRef != "" {
 		t.Fatalf("unexpected client paired: %+v", clientPaired)
 	}
 
@@ -1422,7 +1441,7 @@ func TestStandbyPoolInstantPairingReplenishAndFallback(t *testing.T) {
 		t.Fatalf("read paired on standby host: %v", err)
 	}
 	_ = sb1.SetReadDeadline(time.Time{})
-	if hostPaired.Type != "paired" || hostPaired.ClientIP != "127.0.0.1" {
+	if hostPaired.Type != "paired" || hostPaired.ClientIPRef == "" {
 		t.Fatalf("unexpected standby host paired: %+v", hostPaired)
 	}
 	t.Logf("standby in-memory pair latency: %v", pairLatency)
@@ -1438,6 +1457,7 @@ func TestStandbyPoolInstantPairingReplenishAndFallback(t *testing.T) {
 		t.Fatalf("unexpected replenish_standby: %+v", replenish)
 	}
 
+	checkIPLookup(t, hostCtrl, hostPaired.ClientIPRef, "127.0.0.1")
 	// Bidirectional encrypted binary frames flow seamlessly across standby pair.
 	msgC2H := []byte{0x04, 0xaa, 0xbb, 0xcc}
 	if err := c1.WriteMessage(websocket.BinaryMessage, msgC2H); err != nil {

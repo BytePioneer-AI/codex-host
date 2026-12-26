@@ -355,15 +355,20 @@ func (s *Server) handleStandby(w http.ResponseWriter, r *http.Request, hostID st
 }
 
 // Use the connecting socket's peer only. A client can supply arbitrary forwarding headers.
-func (h *hostSession) clientIP(remoteAddr string) string {
-	if !h.sendPeerIP {
+func (h *hostSession) clientIPRef(remoteAddr string) string {
+	if !h.ipLookup {
 		return ""
 	}
 	peer, err := netip.ParseAddrPort(remoteAddr)
 	if err != nil {
 		return ""
 	}
-	return peer.Addr().Unmap().WithZone("").String()
+	ref, err := GenerateRandomToken(16)
+	if err != nil {
+		return ""
+	}
+	h.peerIPs.Store(ref, peer.Addr().Unmap().WithZone("").String())
+	return ref
 }
 
 func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request, hostID string) {
@@ -549,7 +554,9 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request, hostID st
 		}(ctrlConn, remaining, s.cfg.MaxStandbyPerHost)
 
 		// Notify standby host socket first; if it silently died before pairing, try the next slot.
-		if err := slot.conn.WriteJSON(PairedMessage{Type: "paired", ClientIP: host.clientIP(r.RemoteAddr)}); err != nil {
+		ref := host.clientIPRef(r.RemoteAddr)
+		if err := slot.conn.WriteJSON(PairedMessage{Type: "paired", ClientIPRef: ref}); err != nil {
+			host.peerIPs.Delete(ref)
 			handoff.state.CompareAndSwap(standbyStateClaimed, standbyStateAborted)
 			handoff.firstFrameTimer.Stop()
 			pair.cancel()
@@ -562,6 +569,7 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request, hostID st
 		}
 
 		if !handoff.state.CompareAndSwap(standbyStateClaimed, standbyStateCommitted) {
+			host.peerIPs.Delete(ref)
 			handoff.firstFrameTimer.Stop()
 			pair.cancel()
 			slot.conn.CloseRaw()
@@ -572,6 +580,7 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request, hostID st
 			continue
 		}
 
+		defer host.peerIPs.Delete(ref)
 		s.relayStandbyPair(client, slot.conn, pair, handoff)
 		return
 	}
@@ -608,10 +617,12 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request, hostID st
 	s.pendingPairs[token] = pending
 	s.mu.Unlock()
 
+	ref := host.clientIPRef(r.RemoteAddr)
+	defer host.peerIPs.Delete(ref)
 	if err := host.conn.WriteJSON(IncomingMessage{
-		Type:      "incoming",
-		PairToken: token,
-		ClientIP:  host.clientIP(r.RemoteAddr),
+		Type:        "incoming",
+		PairToken:   token,
+		ClientIPRef: ref,
 	}); err != nil {
 		client.CloseWithCode(CloseNotFound, "offline")
 		return

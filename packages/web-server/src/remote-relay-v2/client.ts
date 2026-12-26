@@ -112,7 +112,7 @@ export interface ConnectRelayV2Options {
   localPort: () => number | undefined;
   getPskCandidates: () => readonly string[];
   /** Called once per authenticated tunnel or successful resume, before loopback requests. */
-  onAuthenticated?: ((secret: string, clientIp: string | null) => void) | undefined;
+  onAuthenticated?: ((secret: string, lookup: () => Promise<string | null>) => void) | undefined;
   getRelayToken?: (() => string | undefined) | undefined;
   accountPresence?: RelayV2AccountPresenceHooks | undefined;
   handleAccountPairHello?: AccountConnectPairHandler | undefined;
@@ -324,17 +324,46 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
     standbySockets.clear();
   };
 
-  const requestClientIp = Boolean(options.accessKey && options.onAuthenticated);
-  const attachHandshakeHandler = (acceptWs: WebSocket, peer: unknown): void => {
-    // Relay metadata is for display only. It never enters forwarded headers or admission checks.
-    const clientIp =
-      requestClientIp &&
-      typeof peer === "string" &&
-      peer.length <= 45 &&
-      !peer.includes("%") &&
-      isIP(peer)
-        ? peer
-        : null;
+  const supportsIpLookup = Boolean(options.accessKey && options.onAuthenticated);
+  let ipControl: WebSocket | undefined;
+  const lookups = new Map<string, (ip: unknown) => void>();
+  const clearLookups = () => {
+    ipControl = undefined;
+    for (const finish of lookups.values()) finish(null);
+  };
+  const attachHandshakeHandler = (acceptWs: WebSocket, ref: unknown): void => {
+    // Only the project credential owner requests display metadata, after authentication.
+    // A missing reply must never block or fail the tunnel.
+    const control = ipControl;
+    const lookup = async (): Promise<string | null> => {
+      if (
+        !control ||
+        control !== ipControl ||
+        control.readyState !== WebSocket.OPEN ||
+        typeof ref !== "string" ||
+        !/^[\w-]{22}$/u.test(ref) ||
+        lookups.has(ref) ||
+        lookups.size >= maxActivePairs
+      )
+        return null;
+      return new Promise((resolve) => {
+        const finish = (ip: unknown) => {
+          clearTimeout(timer);
+          lookups.delete(ref);
+          resolve(
+            typeof ip === "string" && ip.length <= 45 && !ip.includes("%") && isIP(ip) ? ip : null,
+          );
+        };
+        const timer = setTimeout(() => finish(null), 3000);
+        timer.unref();
+        lookups.set(ref, finish);
+        try {
+          control.send(JSON.stringify({ type: "get_client_ip", ref }));
+        } catch {
+          finish(null);
+        }
+      });
+    };
     pendingAccepts.add(acceptWs);
 
     let handshakeDone = false;
@@ -444,7 +473,7 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
           handshakeDone = true;
           finishHandshakeCleanup();
           acceptWs.off("message", onHandshakeMessage);
-          options.onAuthenticated?.(existingBridge.authToken, clientIp);
+          options.onAuthenticated?.(existingBridge.authToken, lookup);
           return;
         }
 
@@ -518,7 +547,7 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
       });
       activeBridges.add(bridge);
       bridgesBySessionId.set(tunnelSessionId, bridge);
-      options.onAuthenticated?.(matchedPsk, clientIp);
+      options.onAuthenticated?.(matchedPsk, lookup);
     };
 
     acceptWs.on("message", onHandshakeMessage);
@@ -646,7 +675,7 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
         settled = true;
         detachStandbyListeners();
         standbySockets.delete(ws);
-        attachHandshakeHandler(ws, msg.clientIp);
+        attachHandshakeHandler(ws, msg.clientIpRef);
         ensureStandbyPool(gen);
         return;
       }
@@ -674,7 +703,7 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
     }
   };
 
-  const openAcceptSocket = (pairToken: string, clientIp: unknown): void => {
+  const openAcceptSocket = (pairToken: string, clientIpRef: unknown): void => {
     if (closed) return;
     if (attachedBridgeCount() + pendingAccepts.size >= maxActivePairs) return;
 
@@ -690,7 +719,7 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
         transport: options.transport,
       }),
     );
-    attachHandshakeHandler(acceptWs, clientIp);
+    attachHandshakeHandler(acceptWs, clientIpRef);
   };
 
   const attempt = (
@@ -769,6 +798,7 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
       if (finished) return;
       finished = true;
       if (attemptGeneration === controlGeneration) {
+        clearLookups();
         sendRefreshAuth = undefined;
         sendUpdateProfile = undefined;
       }
@@ -799,6 +829,7 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
 
     disposeAttempt = () => {
       finished = true;
+      clearLookups();
       sendRefreshAuth = undefined;
       sendUpdateProfile = undefined;
       clearTimers();
@@ -895,7 +926,7 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
           appVersion: options.appVersion,
         };
         if (options.accessKey) payload.accessKey = options.accessKey;
-        if (requestClientIp) payload.requestClientIp = true;
+        if (supportsIpLookup) payload.supportsIpLookup = true;
         if (options.region) payload.region = options.region;
         const relayToken = options.getRelayToken?.();
         if (relayToken) payload.relayToken = relayToken;
@@ -915,6 +946,7 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
 
       if (type === "registered" && challenged && !registered) {
         registered = true;
+        if (supportsIpLookup) ipControl = ws;
         sendRefreshAuth = (nextRelayToken: string) => {
           if (!finished && !closed && ws.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify({ type: "refresh_auth", relayToken: nextRelayToken }));
@@ -1008,10 +1040,14 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
         return;
       }
 
+      if (type === "client_ip" && ws === ipControl && typeof message.ref === "string") {
+        lookups.get(message.ref)?.(message.clientIp);
+        return;
+      }
       if (type === "incoming" && registered) {
         const pairToken = message.pairToken;
         if (typeof pairToken === "string" && pairToken.length > 0 && pairToken.length <= 256) {
-          openAcceptSocket(pairToken, message.clientIp);
+          openAcceptSocket(pairToken, message.clientIpRef);
         }
         return;
       }

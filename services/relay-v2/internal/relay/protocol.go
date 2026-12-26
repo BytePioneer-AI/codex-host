@@ -89,7 +89,7 @@ type RegisterMessage struct {
 	ShareFingerprint    string `json:"shareFingerprint,omitempty"`
 	Shareable           bool   `json:"shareable,omitempty"`
 	SupportsAccountPair bool   `json:"supportsAccountPair,omitempty"`
-	RequestClientIP     bool   `json:"requestClientIp,omitempty"`
+	SupportsIPLookup    bool   `json:"supportsIpLookup,omitempty"`
 }
 
 // RefreshAuthMessage updates or clears a host session's verified account relayToken on /v2/host.
@@ -185,16 +185,23 @@ type ReplenishStandbyMessage struct {
 
 // IncomingMessage notifies a host of a pending client waiting to pair.
 type IncomingMessage struct {
-	Type      string `json:"type"`
-	PairToken string `json:"pairToken"`
-	ClientIP  string `json:"clientIp,omitempty"`
+	Type        string `json:"type"`
+	PairToken   string `json:"pairToken"`
+	ClientIPRef string `json:"clientIpRef,omitempty"`
 }
 
-// PairedMessage starts binary forwarding. Only the standby host receives ClientIP.
+// PairedMessage starts binary forwarding. Only the standby host receives a lookup reference.
 type PairedMessage struct {
-	Type       string `json:"type"`
-	CDNBaseURL string `json:"cdnBaseUrl,omitempty"`
-	ClientIP   string `json:"clientIp,omitempty"`
+	Type        string `json:"type"`
+	CDNBaseURL  string `json:"cdnBaseUrl,omitempty"`
+	ClientIPRef string `json:"clientIpRef,omitempty"`
+}
+
+// ClientIPMessage is exchanged only on the registering host's control connection.
+type ClientIPMessage struct {
+	Type     string `json:"type"`
+	Ref      string `json:"ref"`
+	ClientIP string `json:"clientIp,omitempty"`
 }
 
 // DrainMessage notifies active control and paired sockets that the relay is shutting down.

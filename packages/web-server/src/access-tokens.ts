@@ -7,7 +7,7 @@
  * changed, and a timer notices replacement for connections that make no further requests.
  */
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { chmodSync, statSync } from "node:fs";
+import { chmodSync, rmSync, statSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { SessionRuntimeError as RpcError } from "@codexhost/session-runtime";
 import type { WebProjectLink } from "@codexhost/shared-contracts";
@@ -18,7 +18,7 @@ const LOCAL_FILE = "auth.json";
 const TOKEN_FILE = "access-token.json";
 // Bind project links to a generation without ever rewriting the machine credential.
 const PROJECT_FILE = "project-links.json";
-const PROJECT_USAGE_FILE = "project-link-usage.json";
+const projectUsageFile = (id: string) => `project-link-usage/${hashOf(id)}.json`;
 const PROJECT_PREFIX = "project:";
 export function sharedWorkspace(credential?: string): string | undefined {
   return credential?.startsWith(PROJECT_PREFIX)
@@ -41,7 +41,7 @@ interface StoredProject extends StoredToken {
   title: string;
 }
 
-type ProjectUsage = Record<string, Pick<WebProjectLink, "lastConnectedAt" | "lastIp">>;
+type ProjectUsage = Pick<WebProjectLink, "lastConnectedAt" | "lastIp">;
 
 export interface TokenRevocationContext {
   /**
@@ -179,14 +179,16 @@ export class AccessTokenStore {
   projectLinks(): WebProjectLink[] {
     this.sync();
     if (!this.projects?.size) return [];
-    const usage = this.data.readJson<ProjectUsage>(PROJECT_USAGE_FILE, {});
-    return Array.from(this.projects, ([workspaceId, { id, title }]) => ({
-      id,
-      workspaceId,
-      title,
-      lastConnectedAt: usage[id]?.lastConnectedAt ?? null,
-      lastIp: usage[id]?.lastIp ?? null,
-    }));
+    return Array.from(this.projects, ([workspaceId, { id, title }]) => {
+      const usage = this.data.readJson<ProjectUsage | null>(projectUsageFile(id), null);
+      return {
+        id,
+        workspaceId,
+        title,
+        lastConnectedAt: usage?.lastConnectedAt ?? null,
+        lastIp: usage?.lastIp ?? null,
+      };
+    });
   }
 
   revokeProjectLink(id: string): boolean {
@@ -213,20 +215,31 @@ export class AccessTokenStore {
     return undefined;
   }
 
-  recordRelayProjectConnection(secret: string, lastIp: string | null): void {
+  recordRelayProjectConnection(secret: string, lookup: () => Promise<string | null>): void {
+    this.sync();
     const workspaceId = this.projectForSecret(secret);
-    if (workspaceId !== undefined) this.recordProjectConnection(workspaceId, lastIp);
+    if (workspaceId === undefined) return;
+    const link = this.projects?.get(workspaceId);
+    if (!link) return;
+    const connectedAt = Date.now();
+    void lookup().then((ip) => {
+      this.sync();
+      if (this.projects?.get(workspaceId)?.id === link.id)
+        this.updateProjectUsage(link.id, ip, connectedAt);
+    });
   }
 
-  // Keep connection writes separate from grants. A stale connection can neither
-  // restore a revoked link nor mark its replacement as previously connected.
-  private updateProjectUsage(id?: string, lastIp: string | null = null): void {
+  // Each issued link has its own atomic record, so simultaneous updates cannot clobber siblings.
+  private updateProjectUsage(
+    id: string,
+    lastIp: string | null,
+    lastConnectedAt = Date.now(),
+  ): void {
     try {
-      const usage = this.data.readJson<ProjectUsage>(PROJECT_USAGE_FILE, {});
-      const active = new Set(Array.from(this.projects?.values() ?? [], (link) => link.id));
-      for (const key of Object.keys(usage)) if (!active.has(key)) delete usage[key];
-      if (id) usage[id] = { lastConnectedAt: Date.now(), lastIp };
-      this.data.writeJson(PROJECT_USAGE_FILE, usage, { mode: SECRET_MODE });
+      const file = projectUsageFile(id);
+      const existing = this.data.readJson<ProjectUsage | null>(file, null);
+      if ((existing?.lastConnectedAt ?? 0) > lastConnectedAt) return;
+      this.data.writeJson(file, { lastConnectedAt, lastIp }, { mode: SECRET_MODE });
     } catch (error) {
       console.error("[auth] could not update project link activity", error);
     }
@@ -274,13 +287,15 @@ export class AccessTokenStore {
     const projects = this.projects;
     this.load();
     if (Boolean(projects) !== Boolean(this.projects)) this.sharingChanged?.(Boolean(this.projects));
-    let removed = false;
     for (const [id, link] of projects ?? []) {
       if (this.projects?.get(id)?.id === link.id) continue;
-      removed = true;
+      try {
+        rmSync(this.data.path(projectUsageFile(link.id)), { force: true });
+      } catch (error) {
+        console.error("[auth] could not remove project link activity", error);
+      }
       for (const listener of this.revocationListeners) listener(PROJECT_PREFIX + id, context);
     }
-    if (removed) this.updateProjectUsage();
     if (previous === undefined || previous === this.token?.id) return;
     this.lastUsageWrite = 0;
     for (const listener of this.revocationListeners) listener(previous, context);

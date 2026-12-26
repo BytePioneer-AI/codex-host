@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import {
   harnessPermissionModeCatalogSchema,
   harnessPermissionModeIdSchema,
@@ -7,6 +8,9 @@ import { describe, expect, it, vi } from "vitest";
 import { rendererPermissionModePresentation } from "../src/renderer-harness-localization.js";
 import {
   isPermissionModeControlReady,
+  mountRendererPermissionModePicker,
+  renderRendererPermissionModePicker,
+  syncRendererPermissionModeTriggerClass,
   rendererPermissionModeLabel,
   rendererPermissionModeSelectionFailed,
 } from "../src/renderer-permission-mode-picker.js";
@@ -118,13 +122,49 @@ describe("Renderer Permission Mode picker state and compact lifecycle", () => {
     expect(modeCatalog).toEqual(original);
   });
 
+  it("keeps unchanged permission controls intact and restores replaced classes", () => {
+    const control = mountRendererPermissionModePicker("test", () => {});
+    const selected = harnessPermissionModeIdSchema.parse("default");
+    const render = () => {
+      syncRendererPermissionModeTriggerClass(control);
+      renderRendererPermissionModePicker(control, { status: "ready", catalog, selected }, true);
+    };
+    const observer = new MutationObserver(() => {});
+    try {
+      render();
+      const before = control.root.outerHTML;
+      observer.observe(control.root, {
+        subtree: true,
+        childList: true,
+        attributeFilter: [
+          "class",
+          "title",
+          "aria-label",
+          "aria-checked",
+          "aria-busy",
+          "hidden",
+          "disabled",
+        ],
+      });
+      render();
+      expect(observer.takeRecords()).toHaveLength(0);
+      control.trigger.className = "replaced";
+      control.root.classList.remove("codexhost-trigger-chip-root");
+      render();
+      expect(control.root.outerHTML).toBe(before);
+    } finally {
+      observer.disconnect();
+      control.dispose();
+    }
+  });
+
   it("collapses permission mode labels before the full compact composer threshold and cleans up on stop", () => {
     let width = 640;
     const attributes = new Set<string>();
-    let resizeCallback: (() => void) | undefined;
+    let resizeCallback: ((entries?: Partial<ResizeObserverEntry>[]) => void) | undefined;
     const disconnect = vi.fn();
     class FakeResizeObserver {
-      constructor(callback: () => void) {
+      constructor(callback: NonNullable<typeof resizeCallback>) {
         resizeCallback = callback;
       }
       observe(): void {}
@@ -149,8 +189,8 @@ describe("Renderer Permission Mode picker state and compact lifecycle", () => {
       const stop = observeRendererCompactComposer(composer);
       expect([...attributes]).toEqual([]);
 
-      width = 560;
-      resizeCallback?.();
+      // The observer already measured the border box. The fallback rect is still 640.
+      resizeCallback?.([{ target: composer, borderBoxSize: [{ inlineSize: 560, blockSize: 80 }] }]);
       expect([...attributes]).toEqual(["data-codexhost-compact-permission-composer"]);
 
       width = 420;

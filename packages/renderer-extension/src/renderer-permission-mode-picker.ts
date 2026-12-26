@@ -155,7 +155,8 @@ export function syncRendererPermissionModeTriggerClass(
   // Do not copy Codex's private Composer classes into codexhost controls.
   // Codex can rename or remove those between Desktop releases; our own
   // `TRIGGER_CHIP_CLASS` chrome (see renderer-trigger-chip-style.ts) does not.
-  control.trigger.className = TRIGGER_CHIP_CLASS;
+  if (control.trigger.className !== TRIGGER_CHIP_CLASS)
+    control.trigger.className = TRIGGER_CHIP_CLASS;
   control.trigger.style.letterSpacing = "0";
   applyRendererTriggerChipSqueezeTrigger(control.trigger);
   applyRendererTriggerChipSqueezeRoot(control.root, rendererPermissionModeTriggerMaxWidth());
@@ -398,6 +399,10 @@ function rebuildOptions(
   }
 }
 
+function setAttributeIfChanged(element: HTMLElement, name: string, value: string): void {
+  if (element.getAttribute(name) !== value) element.setAttribute(name, value);
+}
+
 export function renderRendererPermissionModePicker(
   control: RendererPermissionModePickerControl,
   view: RendererPermissionModeControlView,
@@ -406,7 +411,7 @@ export function renderRendererPermissionModePicker(
 ): void {
   control.locale = locale;
   const messages = rendererHarnessMessages(locale);
-  control.menu.setAttribute("aria-label", messages.permissionMode);
+  setAttributeIfChanged(control.menu, "aria-label", messages.permissionMode);
   control.root.style.display = visible ? "inline-flex" : "none";
   control.root.style.alignItems = "center";
   control.root.style.alignSelf = "center";
@@ -425,35 +430,39 @@ export function renderRendererPermissionModePicker(
   const label = rendererPermissionModeLabel(view, locale);
   if (control.label.textContent !== label) control.label.textContent = label;
   const locked = view.selectionLocked === true;
-  control.trigger.title = locked
+  const title = locked
     ? (view.selectionLockedReason ?? label)
     : view.error
       ? `${label}: ${view.error}`
       : label;
+  if (control.trigger.title !== title) control.trigger.title = title;
   const selectionFailed = rendererPermissionModeSelectionFailed(view);
-  control.trigger.setAttribute(
+  setAttributeIfChanged(
+    control.trigger,
     "aria-label",
     selectionFailed
       ? `${messages.permissionMode}: ${label}: ${view.error}`
       : `${messages.permissionMode}: ${label}`,
   );
-  control.trigger.disabled =
+  const disabled =
     locked ||
     view.status === "loading" ||
     view.status === "selecting" ||
     view.catalog === undefined;
+  if (control.trigger.disabled !== disabled) control.trigger.disabled = disabled;
   control.trigger.style.cursor = control.trigger.disabled ? "not-allowed" : "pointer";
   control.trigger.style.opacity = locked ? "0.72" : "1";
-  control.chevron.hidden = locked;
-  control.lockMark.hidden = !locked;
-  control.errorMark.hidden = !selectionFailed;
-  control.trigger.setAttribute("aria-busy", String(view.status === "selecting"));
+  if (control.chevron.hidden !== locked) control.chevron.hidden = locked;
+  if (control.lockMark.hidden !== !locked) control.lockMark.hidden = !locked;
+  if (control.errorMark.hidden !== !selectionFailed) control.errorMark.hidden = !selectionFailed;
+  setAttributeIfChanged(control.trigger, "aria-busy", String(view.status === "selecting"));
   if (control.trigger.disabled) control.close();
 
+  const optionsDisabled = locked || (view.status !== "ready" && view.status !== "error");
   for (const [id, option] of control.options) {
     const selected = id === view.selected;
-    option.button.disabled = locked || (view.status !== "ready" && view.status !== "error");
-    option.button.setAttribute("aria-checked", String(selected));
+    if (option.button.disabled !== optionsDisabled) option.button.disabled = optionsDisabled;
+    setAttributeIfChanged(option.button, "aria-checked", String(selected));
     option.check.style.visibility = selected ? "visible" : "hidden";
   }
 }

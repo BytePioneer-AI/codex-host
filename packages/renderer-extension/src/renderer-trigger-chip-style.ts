@@ -67,7 +67,8 @@ export function applyRendererTriggerChipSqueezeRoot(
   // Unit tests pass partial Composer control mocks; skip when style/classList
   // are absent rather than throwing during native-control reconciliation.
   if (!root?.style) return;
-  root.classList?.add(TRIGGER_CHIP_ROOT_CLASS);
+  if (!root.classList?.contains(TRIGGER_CHIP_ROOT_CLASS))
+    root.classList?.add(TRIGGER_CHIP_ROOT_CLASS);
   root.style.flex = flex;
   root.style.minWidth = minWidth;
   root.style.maxWidth = maxWidth;
@@ -89,8 +90,10 @@ export function applyRendererTriggerChipSqueezeTrigger(trigger: HTMLElement): vo
 
 /** Follow the Composer width, which also changes when a sidebar opens. */
 export function observeRendererCompactComposer(composer: Element): () => void {
-  const update = (): void => {
-    const width = composer.getBoundingClientRect().width;
+  const update = (entries?: ResizeObserverEntry[]): void => {
+    // The observer already measured this horizontal Composer. Avoid a second layout read.
+    const width =
+      entries?.[0]?.borderBoxSize?.[0]?.inlineSize ?? composer.getBoundingClientRect().width;
     if (width > 0) {
       composer.toggleAttribute(
         COMPACT_PERMISSION_COMPOSER_ATTRIBUTE,

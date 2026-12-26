@@ -25,7 +25,10 @@ import { executeTolerantCheck } from "../src/sidebar-browser-checkable.ts";
 import { SidebarBrowserCollabController } from "../src/sidebar-browser-collab.ts";
 import { SidebarBrowserTabControlState } from "../src/sidebar-browser-control-state.ts";
 import { SidebarBrowserDialogManager } from "../src/sidebar-browser-dialog.ts";
-import { executeInBrowserSandbox } from "../src/sidebar-browser-sandbox.ts";
+import {
+  DEFAULT_SANDBOX_ACTION_TIMEOUT_MS,
+  executeInBrowserSandbox,
+} from "../src/sidebar-browser-sandbox.ts";
 import { executeSidebarBrowserStep } from "../src/sidebar-browser-steps.ts";
 import {
   DEFAULT_SIDEBAR_BROWSER_QUALITY,
@@ -55,7 +58,11 @@ function createFakeTab(options: { collabTab?: boolean; thinkingHoldMs?: number }
           if (command === "Page.getFrameTree") return { frameTree: { frame: { id: "main" } } };
           if (command === "Page.getNavigationHistory") return { entries: [], currentIndex: 0 };
           if (command === "Emulation.setDeviceMetricsOverride") cdpOverrides.push(params);
-          if (command === "Page.captureScreenshot") return { data: "" };
+          if (command === "Page.captureScreenshot") {
+            return {
+              data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO7+X8sAAAAASUVORK5CYII=",
+            };
+          }
         },
         detach: async () => undefined,
       }),
@@ -69,6 +76,7 @@ function createFakeTab(options: { collabTab?: boolean; thinkingHoldMs?: number }
     mainFrame: () => undefined,
     exposeBinding: async () => undefined,
     goto: async () => undefined,
+    evaluate: async () => undefined,
     url: () => "https://example.test/",
     title: async () => "Example",
     mouse: {
@@ -1067,6 +1075,517 @@ describe("SidebarBrowser Wave 4A backend improvements", () => {
       resolveTabDismiss();
       await waitForCondition(() => gotoCalled);
       session.finish();
+    } finally {
+      await tab.close();
+    }
+  });
+
+  it("supports sandbox page.screenshot, page.setViewport, page.waitForFunction (no JSHandle leak), and locator.or/and/all/allInnerTexts/allTextContents", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "codexhost-sb-sandbox-ext-"));
+    try {
+      // 1. Direct sandbox checks: waitForFunction JSHandle disposal, locator.or/and/all/allInnerTexts/allTextContents
+      let handleDisposed = false;
+      let badHandleDisposed = false;
+      let waitCallArgs: unknown[] = [];
+
+      const createFakeRawLocator = (label: string): Record<string, unknown> => ({
+        __label: label,
+        or(other: { __label?: string }) {
+          return createFakeRawLocator(`${label}|${other.__label ?? "?"}`);
+        },
+        and(other: { __label?: string }) {
+          return createFakeRawLocator(`${label}&${other.__label ?? "?"}`);
+        },
+        async all() {
+          return [createFakeRawLocator(`${label}[0]`), createFakeRawLocator(`${label}[1]`)];
+        },
+        async innerText() {
+          return `text:${label}`;
+        },
+        async allInnerTexts(...extra: unknown[]) {
+          assert.equal(extra.length, 0, "allInnerTexts must not receive forged option args");
+          return [`inner:${label}:a`, `inner:${label}:b`];
+        },
+        async allTextContents(...extra: unknown[]) {
+          assert.equal(extra.length, 0, "allTextContents must not receive forged option args");
+          return [`content:${label}:a`, `content:${label}:b`];
+        },
+      });
+
+      const fakePageA = {
+        url: () => "https://example.test/",
+        viewportSize: () => ({ width: 1280, height: 800 }),
+        locator: (sel: string) => createFakeRawLocator(sel),
+        waitForFunction: async (fn: unknown, arg: unknown, opts: unknown) => {
+          waitCallArgs = [fn, arg, opts];
+          if (arg === "unserializable") {
+            return {
+              jsonValue: async () => {
+                throw new Error("Circular structure");
+              },
+              dispose: async () => {
+                badHandleDisposed = true;
+              },
+            };
+          }
+          return {
+            jsonValue: async () => ({ ready: true, seenArg: arg }),
+            dispose: async () => {
+              handleDisposed = true;
+            },
+            evaluate: () => "MUST_NOT_LEAK",
+          };
+        },
+        keyboard: {},
+        mouse: {},
+      };
+
+      const sandboxRes = await executeInBrowserSandbox({
+        code: `
+          const a = page.locator('.a');
+          const b = page.locator('.b');
+          const combinedOr = await a.or(b).innerText();
+          const combinedAnd = await a.and(b).innerText();
+          const list = await a.all();
+          const listIsVmArray = Array.isArray(list) && (list instanceof Array) && list.constructor === Array;
+          const itemTexts = [];
+          for (const item of list) {
+            itemTexts.push(await item.innerText());
+          }
+          const allInner = await a.allInnerTexts();
+          const allText = await a.allTextContents();
+          const waitVal = await page.waitForFunction((x) => x, { n: 3 }, { polling: 50 });
+          const waitLeaksHandle = typeof waitVal.dispose === 'function' || typeof waitVal.evaluate === 'function';
+          const waitUnserializable = await page.waitForFunction('true', 'unserializable');
+          return {
+            combinedOr,
+            combinedAnd,
+            listIsVmArray,
+            itemTexts,
+            allInner,
+            allText,
+            waitVal,
+            waitLeaksHandle,
+            waitUnserializableDefined: waitUnserializable !== undefined,
+          };
+        `,
+        page: fakePageA as never,
+        signal: new AbortController().signal,
+        timeoutMs: 15_000,
+        assertActive: () => {},
+      });
+
+      assert.deepEqual(sandboxRes.value, {
+        combinedOr: "text:.a|.b",
+        combinedAnd: "text:.a&.b",
+        listIsVmArray: true,
+        itemTexts: ["text:.a[0]", "text:.a[1]"],
+        allInner: ["inner:.a:a", "inner:.a:b"],
+        allText: ["content:.a:a", "content:.a:b"],
+        waitVal: { ready: true, seenArg: { n: 3 } },
+        waitLeaksHandle: false,
+        waitUnserializableDefined: false,
+      });
+      assert.equal(handleDisposed, true);
+      assert.equal(badHandleDisposed, true);
+      assert.equal((waitCallArgs[2] as { timeout?: number })?.timeout, undefined);
+
+      // 2. locator.or / locator.and reject forged objects and cross-page locators
+      await assert.rejects(
+        () =>
+          executeInBrowserSandbox({
+            code: `page.locator('.a').or({ click: () => {} });`,
+            page: fakePageA as never,
+            signal: new AbortController().signal,
+            timeoutMs: 5_000,
+            assertActive: () => {},
+          }),
+        /same sandbox page/,
+      );
+      await assert.rejects(
+        () =>
+          executeInBrowserSandbox({
+            code: `page.locator('.a').and({ click: () => {} });`,
+            page: fakePageA as never,
+            signal: new AbortController().signal,
+            timeoutMs: 5_000,
+            assertActive: () => {},
+          }),
+        /same sandbox page/,
+      );
+
+      // Cross-page locator proxy created in another sandbox must be rejected by locatorRegistry.
+      let locatorProxyA:
+        { or: (other: unknown) => unknown; and: (other: unknown) => unknown } | undefined;
+      let locatorProxyB: unknown;
+      await executeInBrowserSandbox({
+        code: `await page.evaluate(page.locator('.a'));`,
+        page: {
+          ...fakePageA,
+          evaluate: async (arg: unknown) => {
+            locatorProxyA = arg as typeof locatorProxyA;
+            return null;
+          },
+        } as never,
+        signal: new AbortController().signal,
+        timeoutMs: 5_000,
+        assertActive: () => {},
+      });
+      await executeInBrowserSandbox({
+        code: `await page.evaluate(page.locator('.foreign'));`,
+        page: {
+          ...fakePageA,
+          evaluate: async (arg: unknown) => {
+            locatorProxyB = arg;
+            return null;
+          },
+        } as never,
+        signal: new AbortController().signal,
+        timeoutMs: 5_000,
+        assertActive: () => {},
+      });
+      assert.ok(locatorProxyA && locatorProxyB);
+      assert.throws(() => locatorProxyA!.or(locatorProxyB), /same sandbox page/);
+      assert.throws(() => locatorProxyA!.and(locatorProxyB), /same sandbox page/);
+
+      const controllerTab = createFakeTab({ collabTab: true });
+      try {
+        const { page } = await controllerTab.tab.ensurePage();
+        const pageAny = page as unknown as Record<string, unknown>;
+        pageAny.locator = (sel: string) => createFakeRawLocator(sel);
+        pageAny.viewportSize = () => controllerTab.tab.currentViewport();
+        pageAny.ariaSnapshotJSON = async () => ({ role: "document", children: [] });
+
+        const fakeBrowser = {
+          getTab: (key: string) => (key === controllerTab.tab.key ? controllerTab.tab : undefined),
+          listAllTabSummaries: () => [controllerTab.tab.summary()],
+        } as unknown as SidebarBrowser;
+        const controller = new SidebarBrowserCollabController({ browser: fakeBrowser });
+
+        // 3. page.setViewport + page.screenshot (local custom out + remote peer confined to artifactsDirectory)
+        const localOut = join(dir, "custom", "phone.png");
+        const localRun = await controller.execute({
+          callerThreadId: "thread-vp-shot",
+          originHostId: "local",
+          command: "run-code",
+          params: {
+            tabKey: controllerTab.tab.key,
+            noSnapshot: true,
+            code: `
+              const phone = await page.setViewport("phone");
+              const phoneShot = await page.screenshot({ out: ${JSON.stringify(localOut)} });
+              const custom = await page.setViewport({ width: 1024, height: 700 });
+              const desktop = await page.setViewport("desktop");
+              const autoVp = await page.setViewport("auto");
+              return { phone, phoneShot, custom, desktop, autoVp };
+            `,
+          },
+        });
+        assert.equal(localRun.ok, true);
+        const val = localRun.value as {
+          result: {
+            phone: Record<string, unknown>;
+            phoneShot: Record<string, unknown>;
+            custom: Record<string, unknown>;
+            desktop: Record<string, unknown>;
+            autoVp: Record<string, unknown>;
+          };
+          observation: Record<string, unknown>;
+        };
+        assert.deepEqual(val.result.phone, {
+          width: 390,
+          height: 844,
+          device: "phone",
+          viewportMode: "fixed",
+        });
+        assert.equal(val.result.phoneShot.file, localOut);
+        assert.equal(val.result.phoneShot.device, "phone");
+        assert.equal(val.result.phoneShot.width, 1);
+        assert.equal(val.result.phoneShot.height, 1);
+        assert.ok((await readFile(localOut)).byteLength > 0);
+        assert.deepEqual(val.result.custom, {
+          width: 1024,
+          height: 700,
+          device: "phone",
+          viewportMode: "fixed",
+        });
+        assert.equal(val.result.desktop.device, "desktop");
+        assert.equal(val.result.autoVp.viewportMode, "auto");
+        assert.equal(val.observation.snapshot, undefined);
+
+        // Remote peer screenshot MUST ignore external `out` and stay strictly under tab.artifactsDirectory
+        const escapedOut = join(dir, "must-not-write.png");
+        const remoteRun = await controller.execute({
+          callerThreadId: "thread-vp-shot",
+          originHostId: "remote-peer:peer-1",
+          command: "run-code",
+          params: {
+            tabKey: controllerTab.tab.key,
+            noSnapshot: true,
+            code: `return await page.screenshot({ out: ${JSON.stringify(escapedOut)} });`,
+          },
+        });
+        assert.equal(remoteRun.ok, true);
+        const remoteShot = (remoteRun.value as { result: { file: string } }).result;
+        assert.ok(remoteShot.file.startsWith(controllerTab.tab.artifactsDirectory));
+        await assert.rejects(() => stat(escapedOut));
+
+        // Invalid setViewport arguments throw clear Error
+        for (const badExpr of [
+          `await page.setViewport("tablet")`,
+          `await page.setViewport({ width: 0, height: 800 })`,
+          `await page.setViewport({ width: 12.5, height: 800 })`,
+          `await page.setViewport({ width: 5000, height: 800 })`,
+        ]) {
+          const badRes = await controller.execute({
+            callerThreadId: "thread-vp-shot",
+            originHostId: "local",
+            command: "run-code",
+            params: { tabKey: controllerTab.tab.key, noSnapshot: true, code: badExpr },
+          });
+          assert.equal(badRes.ok, false, `Expected failure for ${badExpr}`);
+        }
+      } finally {
+        await controllerTab.tab.close();
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("applies 6000ms fast-fail default timeout to sandbox actions & reads while preserving explicit overrides and long waits", async () => {
+    const recorded: Array<{ method: string; args: unknown[] }> = [];
+    const record = (method: string, ret: unknown = undefined) => {
+      return async (...args: unknown[]) => {
+        recorded.push({ method, args });
+        return ret;
+      };
+    };
+
+    const fakeLocator = {
+      click: record("locator.click"),
+      innerText: record("locator.innerText", "hello"),
+      getAttribute: record("locator.getAttribute", "val"),
+      boundingBox: record("locator.boundingBox", { x: 1, y: 2, width: 3, height: 4 }),
+      isVisible: record("locator.isVisible", true),
+      dragTo: record("locator.dragTo"),
+      waitFor: record("locator.waitFor"),
+      count: record("locator.count", 2),
+      allInnerTexts: record("locator.allInnerTexts", ["a"]),
+      allTextContents: record("locator.allTextContents", ["a"]),
+      first() {
+        return fakeLocator;
+      },
+    };
+
+    const fakePage = {
+      url: () => "https://example.test/",
+      viewportSize: () => ({ width: 1280, height: 800 }),
+      locator: () => fakeLocator,
+      click: record("page.click"),
+      innerText: record("page.innerText", "hi"),
+      getAttribute: record("page.getAttribute", "attr"),
+      goto: record("page.goto"),
+      reload: record("page.reload"),
+      goBack: record("page.goBack"),
+      goForward: record("page.goForward"),
+      waitForLoadState: record("page.waitForLoadState"),
+      waitForURL: record("page.waitForURL"),
+      waitForFunction: record("page.waitForFunction", {
+        jsonValue: async () => true,
+        dispose: async () => {},
+      }),
+      keyboard: {},
+      mouse: {},
+    };
+
+    await executeInBrowserSandbox({
+      code: `
+        const loc = page.locator('#x');
+        const dst = page.locator('#y');
+        await page.click('#a');
+        await page.click('#a', { timeout: 11000 });
+        await page.innerText('#a');
+        await page.getAttribute('#a', 'href');
+        await page.getAttribute('#a', 'href', { timeout: 9500 });
+        await loc.click();
+        await loc.click({ timeout: 9000 });
+        await loc.dragTo(dst);
+        await loc.dragTo(dst, { timeout: 12000 });
+        await loc.innerText();
+        await loc.getAttribute('data-id');
+        await loc.boundingBox();
+        await loc.isVisible();
+        await loc.count();
+        await loc.allInnerTexts();
+        await loc.allTextContents();
+        await loc.waitFor();
+        await page.goto('https://example.test/next');
+        await page.reload();
+        await page.goBack();
+        await page.goForward();
+        await page.waitForLoadState('networkidle');
+        await page.waitForURL('**/next');
+        await page.waitForSelector('#ready');
+        await page.waitForFunction(() => true);
+      `,
+      page: fakePage as never,
+      signal: new AbortController().signal,
+      timeoutMs: 15_000,
+      assertActive: () => {},
+    });
+
+    const byMethod = (method: string) => recorded.filter((entry) => entry.method === method);
+    assert.equal(
+      (byMethod("page.click")[0]!.args[1] as { timeout?: number }).timeout,
+      DEFAULT_SANDBOX_ACTION_TIMEOUT_MS,
+    );
+    assert.equal((byMethod("page.click")[1]!.args[1] as { timeout?: number }).timeout, 11_000);
+    assert.equal(
+      (byMethod("page.innerText")[0]!.args[1] as { timeout?: number }).timeout,
+      DEFAULT_SANDBOX_ACTION_TIMEOUT_MS,
+    );
+    assert.equal(
+      (byMethod("page.getAttribute")[0]!.args[2] as { timeout?: number }).timeout,
+      DEFAULT_SANDBOX_ACTION_TIMEOUT_MS,
+    );
+    assert.equal(
+      (byMethod("page.getAttribute")[1]!.args[2] as { timeout?: number }).timeout,
+      9_500,
+    );
+    assert.equal(
+      (byMethod("locator.click")[0]!.args[0] as { timeout?: number }).timeout,
+      DEFAULT_SANDBOX_ACTION_TIMEOUT_MS,
+    );
+    assert.equal((byMethod("locator.click")[1]!.args[0] as { timeout?: number }).timeout, 9_000);
+    assert.equal(
+      (byMethod("locator.dragTo")[0]!.args[1] as { timeout?: number }).timeout,
+      DEFAULT_SANDBOX_ACTION_TIMEOUT_MS,
+    );
+    assert.equal((byMethod("locator.dragTo")[1]!.args[1] as { timeout?: number }).timeout, 12_000);
+    assert.equal(
+      (byMethod("locator.innerText")[0]!.args[0] as { timeout?: number }).timeout,
+      DEFAULT_SANDBOX_ACTION_TIMEOUT_MS,
+    );
+    assert.equal(
+      (byMethod("locator.getAttribute")[0]!.args[1] as { timeout?: number }).timeout,
+      DEFAULT_SANDBOX_ACTION_TIMEOUT_MS,
+    );
+    assert.equal(
+      (byMethod("locator.boundingBox")[0]!.args[0] as { timeout?: number }).timeout,
+      DEFAULT_SANDBOX_ACTION_TIMEOUT_MS,
+    );
+    assert.equal(
+      (byMethod("locator.isVisible")[0]!.args[0] as { timeout?: number }).timeout,
+      DEFAULT_SANDBOX_ACTION_TIMEOUT_MS,
+    );
+
+    // Zero-option read methods must never receive forged options arguments
+    assert.equal(byMethod("locator.count")[0]!.args.length, 0);
+    assert.equal(byMethod("locator.allInnerTexts")[0]!.args.length, 0);
+    assert.equal(byMethod("locator.allTextContents")[0]!.args.length, 0);
+
+    // Navigation & explicit waits must NOT be shrunk to 6s
+    assert.equal(
+      (byMethod("locator.waitFor")[0]!.args[0] as { timeout?: number }).timeout,
+      undefined,
+    );
+    assert.equal(
+      (byMethod("locator.waitFor")[1]!.args[0] as { timeout?: number }).timeout,
+      undefined,
+    );
+    assert.equal((byMethod("page.goto")[0]!.args[1] as { timeout?: number }).timeout, undefined);
+    assert.equal((byMethod("page.reload")[0]!.args[0] as { timeout?: number }).timeout, undefined);
+    assert.equal((byMethod("page.goBack")[0]!.args[0] as { timeout?: number }).timeout, undefined);
+    assert.equal(
+      (byMethod("page.goForward")[0]!.args[0] as { timeout?: number }).timeout,
+      undefined,
+    );
+    assert.equal(
+      (byMethod("page.waitForLoadState")[0]!.args[1] as { timeout?: number }).timeout,
+      undefined,
+    );
+    assert.equal(
+      (byMethod("page.waitForURL")[0]!.args[1] as { timeout?: number }).timeout,
+      undefined,
+    );
+    assert.equal(
+      (byMethod("page.waitForFunction")[0]!.args[2] as { timeout?: number }).timeout,
+      undefined,
+    );
+  });
+
+  it("skips snapshot capture on run-code --no-snapshot while preserving error diagnostics radar", async () => {
+    const { tab } = createFakeTab({ collabTab: true });
+    try {
+      const { page } = await tab.ensurePage();
+      const pageAny = page as unknown as Record<string, unknown>;
+      let snapshotCalls = 0;
+      pageAny.ariaSnapshotJSON = async () => {
+        snapshotCalls += 1;
+        return { role: "document", children: [{ role: "heading", name: "Demo" }] };
+      };
+      pageAny.viewportSize = () => ({ width: 1280, height: 800 });
+
+      const fakeBrowser = {
+        getTab: (key: string) => (key === tab.key ? tab : undefined),
+        listAllTabSummaries: () => [tab.summary()],
+      } as unknown as SidebarBrowser;
+      const controller = new SidebarBrowserCollabController({ browser: fakeBrowser });
+
+      // Trigger a real console error and uncaught pageerror inside run-code with noSnapshot: true
+      pageAny.evaluate = async () => {
+        page.emit("console", {
+          type: () => "error",
+          text: () => "boom-console-error",
+          location: () => ({ url: "https://example.test/", lineNumber: 1, columnNumber: 1 }),
+        });
+        page.emit("pageerror", new Error("boom-page-error"));
+        return "done";
+      };
+
+      const noSnapRes = await controller.execute({
+        callerThreadId: "thread-nosnap",
+        command: "run-code",
+        params: {
+          tabKey: tab.key,
+          noSnapshot: true,
+          code: `return await page.evaluate(() => 'done');`,
+        },
+      });
+      assert.equal(noSnapRes.ok, true);
+      assert.equal(
+        snapshotCalls,
+        0,
+        "noSnapshot: true must not call captureSidebarBrowserSnapshot",
+      );
+      const val = noSnapRes.value as {
+        result: unknown;
+        observation: {
+          hasErrors: boolean;
+          consoleErrors: string[];
+          pageErrors: string[];
+          snapshot?: unknown;
+        };
+      };
+      assert.equal(val.result, "done");
+      assert.equal(val.observation.snapshot, undefined);
+      assert.equal(val.observation.hasErrors, true);
+      assert.ok(val.observation.consoleErrors.some((msg) => msg.includes("boom-console-error")));
+      assert.ok(val.observation.pageErrors.some((msg) => msg.includes("boom-page-error")));
+
+      // Default (without noSnapshot) still captures snapshot normally
+      const defaultRes = await controller.execute({
+        callerThreadId: "thread-nosnap",
+        command: "run-code",
+        params: {
+          tabKey: tab.key,
+          code: `return 123;`,
+        },
+      });
+      assert.equal(defaultRes.ok, true);
+      assert.equal(snapshotCalls, 1);
+      assert.ok((defaultRes.value as { observation: { snapshot?: unknown } }).observation.snapshot);
     } finally {
       await tab.close();
     }

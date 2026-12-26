@@ -190,6 +190,8 @@ enum L10n {
         static var loadFailed: String { L10n.string("session.error.load_failed") }
         static var authRepeated: String { L10n.string("session.error.auth_repeated") }
         static var processTerminated: String { L10n.string("session.error.process_terminated") }
+        static var downloadFailedTitle: String { L10n.string("session.download.failed_title") }
+        static var downloadFailedMessage: String { L10n.string("session.download.failed_message") }
         static var revokedTitle: String { L10n.string("session.revoked.title") }
         static var revokedMessage: String { L10n.string("session.revoked.message") }
     }

@@ -142,14 +142,79 @@ export function stepGroupFindIndex(current: number, total: number, delta: 1 | -1
 }
 
 /**
+ * Linear-time stripper for Markdown links (`[label](url)`) and images (`![alt](url)`).
+ * Never rescans unclosed suffixes, avoiding quadratic backtracking on repeated `[` or `![`.
+ */
+function stripMarkdownLinksAndImages(raw: string): string {
+  const len = raw.length;
+  let out = "";
+  let i = 0;
+  let cachedCloseBracket = -2;
+
+  while (i < len) {
+    const ch = raw[i];
+    const isImage = ch === "!" && raw[i + 1] === "[";
+    const isLink = ch === "[";
+    if (!isImage && !isLink) {
+      out += ch;
+      i += 1;
+      continue;
+    }
+
+    const bracketStart = isImage ? i + 1 : i;
+    if (cachedCloseBracket <= bracketStart) {
+      cachedCloseBracket = raw.indexOf("]", bracketStart + 1);
+    }
+    const closeBracket = cachedCloseBracket;
+    if (closeBracket === -1) {
+      // No closing `]` anywhere in the remainder — copy rest verbatim in O(N).
+      out += raw.slice(i);
+      break;
+    }
+
+    // If another `[` appears before `closeBracket`, emit up to that inner `[` so we never
+    // rescan the outer prefix while still matching valid inner links like `[[label](url)`.
+    const innerBracket = raw.indexOf("[", bracketStart + 1);
+    if (innerBracket !== -1 && innerBracket < closeBracket) {
+      const nextPos =
+        innerBracket > 0 && raw[innerBracket - 1] === "!" ? innerBracket - 1 : innerBracket;
+      if (nextPos > i) {
+        out += raw.slice(i, nextPos);
+        i = nextPos;
+        continue;
+      }
+    }
+
+    if (raw[closeBracket + 1] === "(") {
+      const closeParen = raw.indexOf(")", closeBracket + 2);
+      if (closeParen === -1) {
+        // No closing `)` anywhere in the remainder — copy rest verbatim in O(N).
+        out += raw.slice(i);
+        break;
+      }
+      const label = raw.slice(bracketStart + 1, closeBracket);
+      const urlLen = closeParen - (closeBracket + 2);
+      if (urlLen > 0 && (isImage || label.length > 0)) {
+        out += label;
+        i = closeParen + 1;
+        continue;
+      }
+    }
+
+    // Not a valid `[label](url)` — advance past `closeBracket` in one step.
+    out += raw.slice(i, closeBracket + 1);
+    i = closeBracket + 1;
+  }
+
+  return out;
+}
+
+/**
  * Convert raw Markdown from an agent message into an approximation of its rendered visible text
  * so `hello **world**` matches `hello world` and link URLs do not create phantom hits.
  */
 function extractVisibleMarkdownText(raw: string): string {
-  return raw
-    .replace(/^```[^\n]*$/gmu, " ")
-    .replace(/!\[([^\]]*)\]\([^)]+\)/gu, "$1")
-    .replace(/\[([^\]]+)\]\([^)]+\)/gu, "$1")
+  return stripMarkdownLinksAndImages(raw.replace(/^```[^\n]*$/gmu, " "))
     .replace(/`([^`]+)`/gu, "$1")
     .replace(/\*\*(.+?)\*\*/gsu, "$1")
     .replace(/__(.+?)__/gsu, "$1")
@@ -293,13 +358,8 @@ export function findRangesInGroupMessage(messageEl: HTMLElement, foldedQuery: st
           chars.push(" ");
           map.push({ node: textNode, startOffset: i, endOffset: i });
         }
-        const lower = ch.toLowerCase();
-        for (let k = 0; k < lower.length; k += 1) {
-          const lowerCh = lower[k];
-          if (lowerCh === undefined) continue;
-          chars.push(lowerCh);
-          map.push({ node: textNode, startOffset: i, endOffset: i + 1 });
-        }
+        chars.push(ch);
+        map.push({ node: textNode, startOffset: i, endOffset: i + 1 });
         prevWasSpace = false;
         emittedFromNode = true;
       }
@@ -311,7 +371,34 @@ export function findRangesInGroupMessage(messageEl: HTMLElement, foldedQuery: st
     current = walker.nextNode();
   }
 
-  const text = chars.join("");
+  const rawText = chars.join("");
+  const fullLower = rawText.toLowerCase();
+  let text: string;
+  let activeMap: readonly CharMapping[];
+  if (fullLower.length === map.length) {
+    // Fast path (covers almost all scripts including context-sensitive Greek final sigma `ΟΣ` -> `ος`).
+    text = fullLower;
+    activeMap = map;
+  } else {
+    // Rare case where lowercasing expands a UTF-16 code unit (e.g. U+0130 `İ` -> `i\u0307`).
+    const expandedChars: string[] = [];
+    const expandedMap: CharMapping[] = [];
+    for (let i = 0; i < chars.length; i += 1) {
+      const ch = chars[i];
+      const entry = map[i];
+      if (ch === undefined || entry === undefined) continue;
+      const piece = ch.toLowerCase();
+      for (let k = 0; k < piece.length; k += 1) {
+        const lowerCh = piece[k];
+        if (lowerCh === undefined) continue;
+        expandedChars.push(lowerCh);
+        expandedMap.push(entry);
+      }
+    }
+    text = expandedChars.join("");
+    activeMap = expandedMap;
+  }
+
   const needleLen = foldedQuery.length;
   if (text.length < needleLen) return [];
 
@@ -320,8 +407,8 @@ export function findRangesInGroupMessage(messageEl: HTMLElement, foldedQuery: st
   while (pos <= text.length - needleLen) {
     const idx = text.indexOf(foldedQuery, pos);
     if (idx === -1) break;
-    const startMap = map[idx];
-    const endMap = map[idx + needleLen - 1];
+    const startMap = activeMap[idx];
+    const endMap = activeMap[idx + needleLen - 1];
     if (startMap !== undefined && endMap !== undefined) {
       try {
         const range = doc.createRange();

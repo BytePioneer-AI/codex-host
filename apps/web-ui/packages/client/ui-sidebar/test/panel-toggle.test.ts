@@ -27,6 +27,16 @@ afterEach(() => {
 });
 
 describe("SidebarRoot PanelRow toggle", () => {
+  const useWorkspaces: Parameters<typeof SidebarRoot>[0]["useWorkspaces"] = (select) =>
+    select({
+      items: [],
+      archivedSessionIds: [],
+      pinnedSessionIds: [],
+      state: "idle",
+      phase: "ready",
+      error: null,
+    });
+
   it("selects an inactive panel and collapses back to conversation on re-click", () => {
     const importPanelId = "codexhost-import" as MainPanelId;
     let activePanelId: MainPanelId | null = null;
@@ -49,6 +59,7 @@ describe("SidebarRoot PanelRow toggle", () => {
       usePanels: <T>(sel: (rows: readonly SidebarPanelMetadata[]) => T) => sel(panels),
       usePrimaryActions: <T>(sel: (rows: readonly SidebarNavigationEntry[]) => T) =>
         sel(emptyActions),
+      useWorkspaces,
       useEntryOrder: <T>(sel: (order: readonly string[]) => T) => sel([]),
       useHiddenEntries: <T>(sel: (entries: ReadonlySet<string>) => T) => sel(hidden),
       useShortcuts: <T>(sel: (rows: readonly never[]) => T) => sel([]),
@@ -132,6 +143,7 @@ describe("SidebarRoot PanelRow toggle", () => {
           usePanels: <T>(sel: (rows: readonly SidebarPanelMetadata[]) => T) => sel(panels),
           usePrimaryActions: <T>(sel: (rows: readonly SidebarNavigationEntry[]) => T) =>
             sel(primaryActions),
+          useWorkspaces,
           useEntryOrder: <T>(sel: (order: readonly string[]) => T) => sel([]),
           useHiddenEntries: <T>(sel: (entries: ReadonlySet<string>) => T) => sel(hidden),
           useShortcuts: <T>(sel: (rows: readonly never[]) => T) => sel([]),

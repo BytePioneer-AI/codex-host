@@ -96,7 +96,7 @@ export {
 const MAX_IN_FLIGHT_FRAMES = 2;
 /** Enough for two typical 2x PNGs; a larger PNG may use the window alone. */
 const MAX_IN_FLIGHT_BYTES = 512 * 1024;
-const NAVIGATION_TIMEOUT_MS = 30_000;
+const NAVIGATION_OPTIONS = { waitUntil: "commit", timeout: 30_000 } as const;
 const TITLE_POLL_MS = 1000;
 const DESKTOP_VIEWPORT_MIN_WIDTH = 768;
 
@@ -524,15 +524,7 @@ export class SidebarBrowserTab {
     this.viewportModeValue = next.viewportMode;
     this.viewportOwner = next.viewportOwner;
     this.viewport = next.viewport;
-    if (next.needsUpdate) {
-      this.needsFrameStabilization = true;
-      this.resetPictureQuality();
-      this.invalidateDocumentState();
-      this.elementPicker.invalidate("resize");
-      await this.emulate();
-      this.adapt();
-      await this.updateCasting(true);
-    }
+    if (next.needsUpdate) await this.refreshViewport();
   }
 
   /** Wait at least two animation frames after layout/viewport changes before capturing screenshots. */
@@ -745,14 +737,6 @@ export class SidebarBrowserTab {
         void this.resizeFromViewer(viewer, message);
         return;
       case "navigate":
-        this.primaryViewer = viewer;
-        this.touchLease();
-        if (this.isDrivingForTakeover() || this.controlMode === "awaiting_user")
-          this.takeover("navigation");
-        this.selectPopups.clear();
-        this.inputBatcher.seal();
-        void this.navigate(message.url);
-        return;
       case "back":
       case "forward":
       case "reload":
@@ -762,7 +746,8 @@ export class SidebarBrowserTab {
           this.takeover("navigation");
         this.selectPopups.clear();
         this.inputBatcher.seal();
-        void this.history(message.type);
+        if (message.type === "navigate") void this.navigate(message.url);
+        else void this.history(message.type);
         return;
       case "select-dismiss":
         this.selectPopups.dismiss(message.id);
@@ -901,19 +886,7 @@ export class SidebarBrowserTab {
       this.fail(message(error));
       return;
     }
-    this.editables.invalidate();
-    this.elementPicker.invalidate("navigation");
-    await this.dialogManagerValue?.clear("navigation");
-    await page
-      .goto(url, { waitUntil: "commit", timeout: NAVIGATION_TIMEOUT_MS })
-      .catch(async (error: unknown) => {
-        if (this.dialogManagerValue?.hasPendingDialog || page.isClosed() || this.page !== page) {
-          await this.dialogManagerValue?.clear("navigation_error");
-        }
-        if (this.page === page)
-          this.publish({ ...this.state, loading: false, error: message(error) });
-      });
-    await this.observe();
+    await this.runNavigation(page, () => page.goto(url, NAVIGATION_OPTIONS));
   }
 
   private async history(command: "back" | "forward" | "reload"): Promise<void> {
@@ -924,17 +897,18 @@ export class SidebarBrowserTab {
     }
     await this.idleLifecycle.resume();
     this.publish({ ...this.state, error: undefined });
+    await this.runNavigation(page, () => {
+      if (command === "back") return page.goBack(NAVIGATION_OPTIONS);
+      if (command === "forward") return page.goForward(NAVIGATION_OPTIONS);
+      return page.reload(NAVIGATION_OPTIONS);
+    });
+  }
+
+  private async runNavigation(page: Page, navigate: () => Promise<unknown>): Promise<void> {
     this.editables.invalidate();
     this.elementPicker.invalidate("navigation");
     await this.dialogManagerValue?.clear("navigation");
-    const options = { waitUntil: "commit" as const, timeout: NAVIGATION_TIMEOUT_MS };
-    await (
-      command === "back"
-        ? page.goBack(options)
-        : command === "forward"
-          ? page.goForward(options)
-          : page.reload(options)
-    ).catch(async (error: unknown) => {
+    await navigate().catch(async (error: unknown) => {
       if (this.dialogManagerValue?.hasPendingDialog || page.isClosed() || this.page !== page) {
         await this.dialogManagerValue?.clear("navigation_error");
       }
@@ -1151,6 +1125,10 @@ export class SidebarBrowserTab {
     const height = Math.round(viewport.height);
     if (width === this.viewport.width && height === this.viewport.height) return;
     this.viewport = { width, height };
+    await this.refreshViewport();
+  }
+
+  private async refreshViewport(): Promise<void> {
     this.needsFrameStabilization = true;
     this.resetPictureQuality();
     this.invalidateDocumentState();

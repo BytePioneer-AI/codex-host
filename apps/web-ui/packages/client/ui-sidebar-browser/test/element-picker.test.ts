@@ -436,6 +436,20 @@ describe("carrier gating for Stage 1 server-CDP stream mode", () => {
     frame.elementPicker.setActive(true);
     expect(frame.elementPicker.getSnapshot().active).toBe(false);
     frame.takeover();
+
+    // The stream's native select popup owns input until it closes.
+    emit({
+      type: "select-popup",
+      popup: {
+        id: 1,
+        rect: { x: 10, y: 20, width: 160, height: 32 },
+        selectedIndex: 0,
+        options: [{ index: 0, label: "Option", disabled: false }],
+      },
+    });
+    frame.elementPicker.setActive(true);
+    expect(frame.elementPicker.getSnapshot().active).toBe(false);
+    emit({ type: "select-popup", popup: null });
     frame.elementPicker.setActive(true);
     expect(frame.elementPicker.getSnapshot().active).toBe(true);
     frame.elementPicker.select(60, 70);
@@ -852,6 +866,8 @@ describe("ElementPickerOverlay keyboard, Esc/Tab hygiene, popover, and cleanup",
     const stableMount = () => () => {};
     const stableActions = {} as never;
     const stableTabInfo = {
+      sidebar: { fullscreen: false },
+      panel: { host: "dock" },
       tab: {
         id: "tab-1",
         title: "Browser",

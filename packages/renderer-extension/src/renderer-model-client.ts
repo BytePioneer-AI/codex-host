@@ -1,4 +1,8 @@
 import {
+  ALLOWED_DESKTOP_SURFACE_METHODS,
+  HARNESS_INSPECT_METHOD,
+} from "./renderer-desktop-surface-methods.js";
+import {
   EXTENSION_AUTO_STAR_GET_METHOD,
   EXTENSION_AUTO_STAR_SET_METHOD,
   EXTENSION_STAR_BACKFILL_GET_METHOD,
@@ -26,23 +30,11 @@ import {
   type GitHubStarState,
   GROUP_ATTACHMENT_RPC_MAX_BASE64_LENGTH,
   GROUPS_CHANGED_EVENT,
-  GROUPS_LIST_INTERACTIONS_METHOD,
   GROUPS_LIST_METHOD,
-  GROUPS_RESPOND_INTERACTION_METHOD,
-  GROUPS_OPEN_LOCAL_FILE_METHOD,
-  GROUPS_READ_ATTACHMENT_IMAGE_METHOD,
-  GROUPS_RPC_METHODS,
   GROUPS_UPLOAD_ATTACHMENT_METHOD,
   HOST_EXTENSIONS_RPC,
   THREAD_QUESTIONS_UPDATED_METHOD,
-  ROLES_AVATAR_METHOD,
-  ROLES_CATALOG_METHOD,
   ROLES_CHANGED_EVENT,
-  ROLES_DELETE_METHOD,
-  ROLES_GET_METHOD,
-  ROLES_LIKE_METHOD,
-  ROLES_LIST_METHOD,
-  ROLES_SAVE_METHOD,
   hostExtensionsRpcSchemas,
   type HostExtensionsRpcParams,
   type HostExtensionsRpcResult,
@@ -276,7 +268,7 @@ import {
 } from "./renderer-session-import-client.js";
 import { subscribeUsageRefresh } from "./renderer-usage-refresh.js";
 
-export const HARNESS_INSPECT_METHOD = "codexhost/harness/inspect";
+export { HARNESS_INSPECT_METHOD };
 export const HARNESS_PLUGIN_LIST_METHOD = "codexhost/harness/plugins/list";
 import {
   CREDENTIAL_IMPORTS_METHOD,
@@ -1599,30 +1591,6 @@ export function createRendererModelClient(
     },
   });
 }
-
-const ALLOWED_DESKTOP_SURFACE_METHODS: ReadonlySet<string> = new Set([
-  ...GROUPS_RPC_METHODS,
-  GROUPS_LIST_INTERACTIONS_METHOD,
-  GROUPS_RESPOND_INTERACTION_METHOD,
-  GROUPS_UPLOAD_ATTACHMENT_METHOD,
-  GROUPS_READ_ATTACHMENT_IMAGE_METHOD,
-  GROUPS_OPEN_LOCAL_FILE_METHOD,
-  HARNESS_INSPECT_METHOD,
-  ROLES_LIST_METHOD,
-  ROLES_GET_METHOD,
-  ROLES_SAVE_METHOD,
-  ROLES_DELETE_METHOD,
-  ROLES_CATALOG_METHOD,
-  ROLES_LIKE_METHOD,
-  ROLES_AVATAR_METHOD,
-  "codexhost/thread/tree/read",
-  "thread/list",
-  "thread/read",
-  "thread/turns/list",
-  "turn/interrupt",
-  "model/list",
-  "config/read",
-]);
 
 function isInvalidParams(error: unknown): boolean {
   return isRecord(error) && (error.code === -32602 || error.jsonRpcCode === -32602);

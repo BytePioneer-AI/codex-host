@@ -21,6 +21,7 @@ import {
   WORKTREE_INSPECT_METHOD,
   isHostExtensionManagementMethod,
   isStorageRpcMethod,
+  isWorkspaceFilesRpcMethod,
 } from "@codexhost/shared-contracts";
 import { isGroupMethod } from "./group-room-requests.js";
 import { isModelPriceOverridesMethod } from "./model-price-overrides-file.js";
@@ -68,6 +69,7 @@ export function isExternalOnlyDesktopMethod(method: string): boolean {
     isScheduleMethod(method) ||
     isUiCardsMethod(method) ||
     isHostExtensionManagementMethod(method) ||
-    isStorageRpcMethod(method)
+    isStorageRpcMethod(method) ||
+    isWorkspaceFilesRpcMethod(method)
   );
 }

@@ -429,3 +429,40 @@ it("backs off with no widgets, then discovers a newly registered widget immediat
     host.dispose();
   }
 });
+
+it("does not replay a slow timer poll after the window hides", async () => {
+  vi.useFakeTimers();
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  const first = Promise.withResolvers<{
+    revision: number;
+    extensions: HostExtensionRuntimeEntry[];
+  }>();
+  const reads: boolean[] = [];
+  const client = createRendererModelClient([
+    {
+      async sendRequest(method) {
+        if (method !== rpc.snapshot) throw new Error(method);
+        reads.push(document.hidden);
+        return first.promise;
+      },
+    },
+  ]);
+  const host = createDesktopExtensionWidgetHost({
+    document,
+    getClient: () => client,
+    getLocale: () => "en",
+  });
+  try {
+    await vi.advanceTimersByTimeAsync(5_100);
+    hidden.mockReturnValue(true);
+    document.dispatchEvent(new Event("visibilitychange"));
+    first.resolve({ revision: 0, extensions: [] });
+    await flush();
+    hidden.mockReturnValue(false);
+    document.dispatchEvent(new Event("visibilitychange"));
+    await flush();
+    expect(reads).toEqual([false, false]);
+  } finally {
+    host.dispose();
+  }
+});

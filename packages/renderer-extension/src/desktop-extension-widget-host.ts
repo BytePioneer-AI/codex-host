@@ -119,7 +119,11 @@ export function createDesktopExtensionWidgetHost({
   const scheduleNextPoll = (delay = POLL_MS): void => {
     clearPollTimer();
     if (disposed || !win || document.hidden) return;
-    timer = win.setTimeout(refreshVisible, delay);
+    timer = win.setTimeout(() => {
+      // An overdue timer tick needs no trailing request. Explicit changes still queue one.
+      if (pending) scheduleNextPoll();
+      else refreshVisible();
+    }, delay);
   };
 
   const isReconcileUnchanged = (

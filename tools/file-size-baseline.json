@@ -61,7 +61,7 @@
     "packages/renderer-extension/src/desktop-surfaces-lifecycle.ts": 2374,
     "packages/renderer-extension/src/renderer-binding-probe.ts": 5731,
     "packages/renderer-extension/src/renderer-delegation-mention.ts": 1833,
-    "packages/renderer-extension/src/renderer-model-client.ts": 1649,
+    "packages/renderer-extension/src/renderer-model-client.ts": 1629,
     "packages/renderer-extension/src/settings/accounts-page.ts": 2161,
     "packages/renderer-extension/src/settings/connections-page.ts": 1776,
     "packages/renderer-extension/src/settings/contributors-pool-engine.ts": 2596,

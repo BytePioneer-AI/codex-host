@@ -774,7 +774,7 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
             <div className={clsx(css.userBubble, isPrivate && css.userBubblePrivate)}>
               {replyQuoteNode}
               {hasText && (
-                <div>
+                <div data-group-msg-body="">
                   {segments.map((segment, index) =>
                     segment.kind === "mention" ? (
                       <span
@@ -934,6 +934,7 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
         <div
           ref={answerRef}
           className={clsx(css.agentBody, selectionAnswerClassName)}
+          data-group-msg-body=""
           data-selection-answer={answerKey}
           data-selection-from={displayName}
           data-selection-seq={String(msg.seq)}

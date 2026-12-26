@@ -49,7 +49,7 @@
 }
 
 .inputWrap:focus-within {
-  outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-brand-primary));
   outline-offset: 2px;
 }
 
@@ -105,18 +105,18 @@
 }
 
 .senderTriggerActive {
-  border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 45%, transparent);
-  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 12%, transparent);
-  color: var(--dsw-alias-state-business-primary);
+  border-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 45%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 12%, transparent);
+  color: var(--dsw-alias-brand-primary);
 }
 
 .senderTriggerActive:hover {
-  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 18%, transparent);
-  color: var(--dsw-alias-state-business-primary);
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 18%, transparent);
+  color: var(--dsw-alias-brand-primary);
 }
 
 .senderTrigger:focus-visible {
-  outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-brand-primary));
   outline-offset: 1px;
 }
 
@@ -151,8 +151,8 @@
   border: 0;
   border-radius: var(--dsw-radius-full, 999px);
   padding: 2px 7px;
-  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 14%, transparent);
-  color: var(--dsw-alias-state-business-primary);
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 14%, transparent);
+  color: var(--dsw-alias-brand-primary);
   font: inherit;
   font-size: var(--dsw-font-xxxs-11-font-size, 11px);
   line-height: 16px;
@@ -161,7 +161,7 @@
 }
 
 .loadEarlierBtn:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 22%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 22%, transparent);
 }
 
 .loadEarlierBtn:disabled {
@@ -170,7 +170,7 @@
 }
 
 .loadEarlierBtn:focus-visible {
-  outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-brand-primary));
   outline-offset: 1px;
 }
 
@@ -208,7 +208,7 @@
 }
 
 .iconButton:focus-visible {
-  outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-brand-primary));
   outline-offset: 1px;
 }
 
@@ -238,9 +238,23 @@
   }
 }
 
-@media (hover: none) and (pointer: coarse) {
+@media (pointer: coarse) {
+  .bar {
+    flex-wrap: wrap;
+  }
+
+  .senderTrigger {
+    min-height: 44px;
+    padding: 0 10px;
+  }
+
+  .loadEarlierBtn {
+    min-height: 44px;
+    padding: 0 12px;
+  }
+
   .iconButton {
-    width: 36px;
-    height: 36px;
+    min-width: 44px;
+    min-height: 44px;
   }
 }

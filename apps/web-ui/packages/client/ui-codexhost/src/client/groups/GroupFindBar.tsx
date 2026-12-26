@@ -92,10 +92,16 @@ export function GroupFindBar({
   const [senderFilterIds, setSenderFilterIds] = useState<ReadonlySet<string>>(EMPTY_SENDER_FILTER);
   const [senderMenuOpen, setSenderMenuOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(-1);
+  const [navRequestSeq, setNavRequestSeq] = useState(0);
 
   const inputRef = useRef<HTMLInputElement | null>(null);
   const restoreFocusRef = useRef<HTMLElement | null>(null);
   const jumpSeqRef = useRef(0);
+  const activeHitIdentityRef = useRef<{
+    readonly seq: number;
+    readonly occurrenceInMessage: number;
+  } | null>(null);
+  const lastNavigatedSeqRef = useRef(0);
   const openRef = useRef(open);
   openRef.current = open;
 
@@ -168,10 +174,12 @@ export function GroupFindBar({
     if (id === ALL_SENDERS_MENU_ID) {
       setSenderFilterIds(EMPTY_SENDER_FILTER);
       setSenderMenuOpen(false);
+      activeHitIdentityRef.current = null;
       setActiveIndex(-1);
       return;
     }
     setSenderFilterIds((prev) => toggleSenderFilter(prev, id));
+    activeHitIdentityRef.current = null;
     setActiveIndex(-1);
   }, []);
 
@@ -190,6 +198,7 @@ export function GroupFindBar({
 
   const close = useCallback(() => {
     jumpSeqRef.current += 1;
+    activeHitIdentityRef.current = null;
     clearGroupFindHighlights();
     openRef.current = false;
     setSenderMenuOpen(false);
@@ -204,6 +213,7 @@ export function GroupFindBar({
   // Reset cleanly when switching rooms.
   useEffect(() => {
     jumpSeqRef.current += 1;
+    activeHitIdentityRef.current = null;
     clearGroupFindHighlights();
     openRef.current = false;
     setSenderMenuOpen(false);
@@ -221,17 +231,34 @@ export function GroupFindBar({
     };
   }, []);
 
-  // Keep activeIndex in bounds whenever matches change.
+  // Preserve active hit by (seq, occurrenceInMessage) across history loads / message updates,
+  // and only trigger scroll navigation when the active hit identity changes.
   useEffect(() => {
     if (!open || hits.length === 0) {
+      jumpSeqRef.current += 1;
+      activeHitIdentityRef.current = null;
       setActiveIndex(-1);
       clearGroupFindHighlights();
       return;
     }
-    setActiveIndex((prev) => {
-      if (prev >= 0 && prev < hits.length) return prev;
-      return hits.length - 1;
-    });
+    const prevId = activeHitIdentityRef.current;
+    if (prevId !== null) {
+      const preservedIdx = hits.findIndex(
+        (h) => h.seq === prevId.seq && h.occurrenceInMessage === prevId.occurrenceInMessage,
+      );
+      if (preservedIdx !== -1) {
+        setActiveIndex(preservedIdx);
+        return;
+      }
+    }
+    const nextIndex = hits.length - 1;
+    const nextHit = hits[nextIndex];
+    activeHitIdentityRef.current =
+      nextHit !== undefined
+        ? { seq: nextHit.seq, occurrenceInMessage: nextHit.occurrenceInMessage }
+        : null;
+    setActiveIndex(nextIndex);
+    setNavRequestSeq((n) => n + 1);
   }, [open, hits]);
 
   const applyVisibleHighlights = useCallback(
@@ -323,13 +350,19 @@ export function GroupFindBar({
     [applyVisibleHighlights, innerRef, revealMessageBySeq, scrollRef, scrollToNavigationTop],
   );
 
-  // Navigate and highlight whenever activeIndex changes.
+  // Scroll to the active hit only when an explicit navigation/search change requested it;
+  // otherwise refresh visible highlights in place without hijacking the user's scroll position.
   useEffect(() => {
     if (!open || activeIndex < 0 || activeIndex >= hits.length) return;
     const hit = hits[activeIndex];
     if (hit === undefined) return;
-    void revealAndHighlightHit(hit);
-  }, [open, activeIndex, hits, revealAndHighlightHit]);
+    if (navRequestSeq !== lastNavigatedSeqRef.current) {
+      lastNavigatedSeqRef.current = navRequestSeq;
+      void revealAndHighlightHit(hit);
+      return;
+    }
+    applyVisibleHighlights(hit);
+  }, [open, activeIndex, hits, navRequestSeq, applyVisibleHighlights, revealAndHighlightHit]);
 
   // Refresh highlights when the user scrolls the virtualized timeline.
   useEffect(() => {
@@ -399,19 +432,29 @@ export function GroupFindBar({
   const step = useCallback(
     (delta: 1 | -1) => {
       if (hits.length <= 0) return;
-      setActiveIndex((prev) => stepGroupFindIndex(prev, hits.length, delta));
+      const nextIndex = stepGroupFindIndex(activeIndex, hits.length, delta);
+      const nextHit = hits[nextIndex];
+      activeHitIdentityRef.current =
+        nextHit !== undefined
+          ? { seq: nextHit.seq, occurrenceInMessage: nextHit.occurrenceInMessage }
+          : null;
+      setActiveIndex(nextIndex);
+      setNavRequestSeq((n) => n + 1);
     },
-    [hits.length],
+    [activeIndex, hits],
   );
 
-  const handleInputKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
+  const handleBarKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (event.nativeEvent.isComposing || event.key === "Process") return;
-    if (event.key === "Escape") {
+    if (event.key === "Escape" && !event.defaultPrevented && !senderMenuOpen) {
       event.preventDefault();
       event.stopPropagation();
       close();
-      return;
     }
+  };
+
+  const handleInputKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (event.nativeEvent.isComposing || event.key === "Process") return;
     if (event.key === "Enter") {
       event.preventDefault();
       event.stopPropagation();
@@ -430,7 +473,13 @@ export function GroupFindBar({
       : `${String(activeIndex + 1)}/${String(totalMatches)}`;
 
   return (
-    <div className={css.bar} role="search" aria-label={t("find.ariaLabel")} data-group-find-bar="">
+    <div
+      className={css.bar}
+      role="search"
+      aria-label={t("find.ariaLabel")}
+      data-group-find-bar=""
+      onKeyDown={handleBarKeyDown}
+    >
       <div className={css.inputWrap}>
         <UiIcon icon={Search01Icon} size={14} className={css.searchIcon} />
         <input
@@ -440,6 +489,7 @@ export function GroupFindBar({
           value={query}
           onChange={(event) => {
             setQuery(event.target.value);
+            activeHitIdentityRef.current = null;
             setActiveIndex(-1);
           }}
           onKeyDown={handleInputKeyDown}

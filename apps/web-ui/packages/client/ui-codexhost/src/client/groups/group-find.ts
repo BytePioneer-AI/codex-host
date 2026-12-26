@@ -230,9 +230,10 @@ function nearestBlockAncestor(node: Text, stopAt: Element): Element {
 /** Find all visible text `Range` occurrences of `foldedQuery` within a single message row element. */
 export function findRangesInGroupMessage(messageEl: HTMLElement, foldedQuery: string): Range[] {
   if (foldedQuery.length === 0) return [];
-  const doc = messageEl.ownerDocument;
+  const bodyRoot = messageEl.querySelector<HTMLElement>("[data-group-msg-body]") ?? messageEl;
+  const doc = bodyRoot.ownerDocument;
   const walker = doc.createTreeWalker(
-    messageEl,
+    bodyRoot,
     5 /* NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT */,
   );
   const chars: string[] = [];
@@ -252,8 +253,8 @@ export function findRangesInGroupMessage(messageEl: HTMLElement, foldedQuery: st
       continue;
     }
     const textNode = current as Text;
-    if (!isExcludedTextNode(textNode, messageEl)) {
-      const block = nearestBlockAncestor(textNode, messageEl);
+    if (!isExcludedTextNode(textNode, bodyRoot)) {
+      const block = nearestBlockAncestor(textNode, bodyRoot);
       const crossedBlockBoundary =
         prevBlock !== null && (block !== prevBlock || sawLineBreakElement);
       const raw = textNode.data;

@@ -19,9 +19,11 @@ import type {
 } from "electron";
 
 import {
+  BUILTIN_NOTIFICATION_SOUNDS,
   DEFAULT_NOTIFICATION_SOUND,
   DEFAULT_NOTIFICATION_SOUND_VOLUME,
   SHELL_BUNDLE_ID,
+  type BuiltinNotificationSound,
   type NativeNotificationController,
   type NotificationClickPayload,
   type NotificationMode,
@@ -35,6 +37,7 @@ import {
 } from "../../shared/contracts.js";
 import type { MacosBridge } from "./macos-bridge.js";
 import {
+  isBuiltinNotificationSound,
   isMediaNotificationSound,
   normalizeNotificationSoundVolume,
   parseNotificationSoundPreset,
@@ -86,7 +89,30 @@ export function parseNotificationMode(raw: unknown): NotificationMode {
   return raw === "badge" || raw === "both" ? raw : "banner";
 }
 
-export function loadNotificationRecord(dataDir: string): NotificationRecord {
+// Saved synthesized presets predate the platform-specific Codex menu.
+const LEGACY_SOUNDS = new Map<string, BuiltinNotificationSound>([
+  ["chime", "default"],
+  ["bell", "classic"],
+  ["ping", "Ping"],
+  ["pop", "Pop"],
+  ["drop", "Tink"],
+]);
+
+function restoreSound(
+  raw: unknown,
+  presets: readonly BuiltinNotificationSound[],
+): NotificationSoundPreset {
+  const legacy = typeof raw === "string" ? LEGACY_SOUNDS.get(raw) : undefined;
+  const preset = legacy ?? parseNotificationSoundPreset(raw);
+  return isBuiltinNotificationSound(preset) && !presets.includes(preset)
+    ? DEFAULT_NOTIFICATION_SOUND
+    : preset;
+}
+
+export function loadNotificationRecord(
+  dataDir: string,
+  presets: readonly BuiltinNotificationSound[] = BUILTIN_NOTIFICATION_SOUNDS,
+): NotificationRecord {
   try {
     const parsed: unknown = JSON.parse(
       readFileSync(path.join(dataDir, NOTIFICATIONS_FILE), "utf8"),
@@ -106,7 +132,7 @@ export function loadNotificationRecord(dataDir: string): NotificationRecord {
       return {
         enabled: record.enabled,
         mode: parseNotificationMode(record.mode),
-        sound: parseNotificationSoundPreset(record.sound),
+        sound: restoreSound(record.sound, presets),
         soundVolume: normalizeNotificationSoundVolume(record.soundVolume),
         customSoundPath: sanitizeCustomSoundPath(record.customSoundPath),
       };
@@ -244,11 +270,6 @@ export class NotificationState {
 
   get customSoundPath(): string | null {
     return this.customSoundPathValue;
-  }
-
-  /** True when the OS notification banner itself should stay silent. */
-  get osBannerSilent(): boolean {
-    return this.soundValue !== "system";
   }
 
   soundConfig(): NotificationSoundConfig {
@@ -545,7 +566,8 @@ export function createNotificationController(
 ): NotificationController {
   const { platform } = deps;
   const now = deps.now ?? Date.now;
-  const state = new NotificationState(loadNotificationRecord(ctx.dataDir));
+  const presets = deps.soundPlayer?.presets ?? [];
+  const state = new NotificationState(loadNotificationRecord(ctx.dataDir, presets));
   const authorizedCustomPaths = new Set<string>();
   if (state.customSoundPath !== null) {
     authorizedCustomPaths.add(state.customSoundPath);
@@ -608,7 +630,7 @@ export function createNotificationController(
       return persistChain;
     },
 
-    async getState(): Promise<NotificationStatePayload> {
+    async getState(includeSounds = false): Promise<NotificationStatePayload> {
       const permission = await queryPermission();
       return {
         enabled: state.enabled,
@@ -616,6 +638,9 @@ export function createNotificationController(
         mode: state.mode,
         badgeSupported: platform.badgeSupported,
         soundSupported: deps.soundPlayer?.supported === true,
+        ...(includeSounds && deps.soundPlayer
+          ? { builtinSounds: await deps.soundPlayer.builtinSounds() }
+          : {}),
         sound: state.sound,
         soundVolume: state.soundVolume,
         customSoundPath: state.customSoundPath,
@@ -651,6 +676,13 @@ export function createNotificationController(
     },
 
     async setSound(patch) {
+      if (
+        patch.sound &&
+        isBuiltinNotificationSound(patch.sound) &&
+        !presets.includes(patch.sound)
+      ) {
+        throw new Error("Notification sound is unavailable on this device");
+      }
       const normalizedPatch: NotificationSoundPatch = { ...patch };
       if (
         normalizedPatch.customSoundPath !== undefined &&
@@ -752,7 +784,7 @@ export function createNotificationController(
         const playableMedia =
           mediaMode &&
           soundSnapshot.soundVolume > 0 &&
-          deps.soundPlayer?.resolvePlayableFile(soundSnapshot) !== null;
+          (await deps.soundPlayer?.resolvePlayableFile(soundSnapshot)) != null;
         const silent = explicitSilent || playableMedia;
         try {
           await platform.show({ ...sanitized, ...(silent ? { silent: true } : {}) });

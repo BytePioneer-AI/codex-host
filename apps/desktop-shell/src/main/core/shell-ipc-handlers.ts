@@ -429,8 +429,8 @@ export function createShellIpcHandlers(ctx: ShellIpcBindingState): ShellIpcHandl
     },
 
     notificationTakeClick: () => ctx.notifications.takePendingClick(),
-    notificationGetState: async () => {
-      const state = await ctx.notifications.getState();
+    notificationGetState: async (includeSounds) => {
+      const state = await ctx.notifications.getState(includeSounds);
       ctx.setNotificationFlags(
         state.enabled,
         state.enabled && (state.mode === "badge" || state.mode === "both"),

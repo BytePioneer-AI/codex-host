@@ -4,6 +4,8 @@
  * `.toString()` into `webFrame.executeJavaScript(...)`.
  */
 
+import { BUILTIN_NOTIFICATION_SOUNDS } from "../shared/contracts.js";
+
 export type NotificationBridgeInvoke = (
   name: string,
   args?: Record<string, unknown>,
@@ -18,22 +20,16 @@ export interface NotificationBridgeWindow {
 export function installNotificationBridge(
   win: NotificationBridgeWindow,
   invoke: NotificationBridgeInvoke,
+  builtinSounds: readonly string[] = BUILTIN_NOTIFICATION_SOUNDS,
 ): void {
   const notificationClickListeners = new Set<(payload: Record<string, string>) => void>();
   let pendingNotificationClick: Record<string, string> | null = null;
   const normalizePermission = (v: unknown) =>
     v === "granted" || v === "denied" || v === "prompt" || v === "unsupported" ? v : "unsupported";
   const normalizeMode = (v: unknown) => (v === "badge" || v === "both" ? v : "banner");
+  const isBuiltin = (v: unknown): v is string => typeof v === "string" && builtinSounds.includes(v);
   const normalizeSound = (v: unknown) =>
-    v === "none" ||
-    v === "chime" ||
-    v === "bell" ||
-    v === "ping" ||
-    v === "pop" ||
-    v === "drop" ||
-    v === "custom"
-      ? v
-      : "system";
+    v === "none" || v === "custom" || isBuiltin(v) ? v : "default";
   const normalizeSoundVolume = (v: unknown) => {
     const n = Number(v);
     return Number.isFinite(n) ? Math.max(0, Math.min(100, Math.round(n))) : 70;
@@ -97,14 +93,24 @@ export function installNotificationBridge(
   };
   win.__codexhostTakeNotificationClick = takeNotificationClick;
   win.__codexhostNotifications = Object.freeze({
-    getState: async () => {
-      const raw = (await invoke("notification_get_state")) as Record<string, unknown> | null;
+    getState: async (includeSounds = false) => {
+      const raw = (await invoke(
+        "notification_get_state",
+        includeSounds === true ? { includeSounds: true } : undefined,
+      )) as Record<string, unknown> | null;
       return {
         enabled: Boolean(raw?.enabled),
         permission: normalizePermission(raw?.permission),
         mode: normalizeMode(raw?.mode),
         badgeSupported: raw?.badgeSupported === true,
         soundSupported: raw?.soundSupported === true,
+        ...(Array.isArray(raw?.builtinSounds)
+          ? {
+              builtinSounds: raw.builtinSounds
+                .filter((option) => isBuiltin(option?.sound))
+                .map(({ sound, available }) => ({ sound, available: available === true })),
+            }
+          : {}),
         sound: normalizeSound(raw?.sound),
         soundVolume: normalizeSoundVolume(raw?.soundVolume),
         customSoundPath: normalizeSoundPath(raw?.customSoundPath),

@@ -84,7 +84,7 @@ export interface ShellIpcHandlers {
   windowSetMediaActivity(source: string, active: boolean): void;
   windowSetMemoryDraft(active: boolean): void;
   notificationTakeClick(): unknown;
-  notificationGetState(): Promise<unknown>;
+  notificationGetState(includeSounds?: boolean): Promise<unknown>;
   notificationRequestPermission(): Promise<unknown>;
   notificationSetEnabled(enabled: boolean): Promise<boolean>;
   notificationSetMode(mode: NotificationMode): Promise<NotificationMode>;
@@ -428,7 +428,7 @@ export function registerShellIpcHandlers(handlers: ShellIpcHandlers): () => void
       case "notification_take_click":
         return handlers.notificationTakeClick();
       case "notification_get_state":
-        return handlers.notificationGetState();
+        return handlers.notificationGetState(args.includeSounds === true);
       case "notification_request_permission":
         return handlers.notificationRequestPermission();
       case "notification_set_enabled":

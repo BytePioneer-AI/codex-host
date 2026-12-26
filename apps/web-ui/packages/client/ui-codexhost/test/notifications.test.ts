@@ -327,12 +327,28 @@ describe("native shell notification driver", () => {
       soundVolume: 55,
       customSoundPath: "/tmp/ping.wav",
     });
-    expect(await setNotificationSound({ sound: "bell", soundVolume: 80 }, modernWin)).toEqual({
-      sound: "bell",
+    const builtinSounds = [
+      { sound: "default", available: true },
+      { sound: "classic", available: false },
+      { sound: "Tink", available: true },
+    ] as const;
+    modern.setState({
+      enabled: true,
+      permission: "granted",
+      soundSupported: true,
+      sound: "Tink",
+      builtinSounds,
+    });
+    expect(await notificationSoundConfig(modernWin)).toMatchObject({
+      sound: "Tink",
+      builtinSounds,
+    });
+    expect(await setNotificationSound({ sound: "Tink", soundVolume: 80 }, modernWin)).toEqual({
+      sound: "Tink",
       soundVolume: 80,
       customSoundPath: "/tmp/ping.wav",
     });
-    expect(await previewNotificationSound({ sound: "bell" }, modernWin)).toBe(true);
+    expect(await previewNotificationSound({ sound: "Tink" }, modernWin)).toBe(true);
     expect(await pickNotificationSoundFile(modernWin)).toBe("/tmp/custom.mp3");
   });
 

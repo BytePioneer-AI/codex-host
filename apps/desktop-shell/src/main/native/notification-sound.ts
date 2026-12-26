@@ -1,6 +1,5 @@
 /**
- * Cross-platform media audio playback and built-in tone synthesis for desktop
- * shell notifications.
+ * Local sound discovery and media playback for desktop notifications.
  *
  * Playing through the OS media audio path (rather than the OS alert sound
  * channel) gives users independent volume control, custom audio files, and
@@ -10,10 +9,11 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
+  accessSync,
+  constants,
   existsSync,
   mkdirSync,
   readFileSync,
-  renameSync,
   statSync,
   unlinkSync,
   writeFileSync,
@@ -22,6 +22,7 @@ import path from "node:path";
 
 import {
   BUILTIN_NOTIFICATION_SOUNDS,
+  MACOS_NOTIFICATION_SOUNDS,
   DEFAULT_NOTIFICATION_SOUND,
   DEFAULT_NOTIFICATION_SOUND_VOLUME,
   NOTIFICATION_SOUND_PRESETS,
@@ -30,9 +31,7 @@ import {
   type NotificationSoundPreset,
 } from "../../shared/contracts.js";
 
-const SAMPLE_RATE = 44_100;
 const SOUND_CACHE_DIR = path.join("cache", "notification-sounds");
-const SOUND_CACHE_VERSION = "v1";
 const MAX_CUSTOM_SOUND_PATH_CHARS = 4096;
 const MAX_CUSTOM_SOUND_BYTES = 16 * 1024 * 1024;
 const MAX_PLAYBACK_MS = 10_000;
@@ -75,7 +74,7 @@ export function isBuiltinNotificationSound(value: string): value is BuiltinNotif
 }
 
 export function isMediaNotificationSound(sound: NotificationSoundPreset): boolean {
-  return sound !== "system" && sound !== "none";
+  return sound !== "none";
 }
 
 export function parseNotificationSoundPreset(raw: unknown): NotificationSoundPreset {
@@ -119,189 +118,29 @@ export function validateCustomSoundFile(
   try {
     const stat = statSync(sanitized);
     if (!stat.isFile() || stat.size <= 0 || stat.size > MAX_CUSTOM_SOUND_BYTES) return null;
+    accessSync(sanitized, constants.R_OK);
     return sanitized;
   } catch {
     return null;
   }
 }
 
-interface ToneNote {
-  readonly startSec: number;
-  readonly durationSec: number;
-  readonly startFreq: number;
-  readonly endFreq?: number;
-  readonly decayRate: number;
-  readonly gain: number;
-  readonly harmonics?: readonly { readonly ratio: number; readonly gain: number }[];
-}
-
-const BUILTIN_TONE_SPECS: Readonly<
-  Record<
-    BuiltinNotificationSound,
-    { readonly durationSec: number; readonly notes: readonly ToneNote[] }
-  >
-> = {
-  chime: {
-    durationSec: 0.44,
-    notes: [
-      {
-        startSec: 0,
-        durationSec: 0.24,
-        startFreq: 1046.5,
-        decayRate: 11,
-        gain: 0.82,
-        harmonics: [{ ratio: 2, gain: 0.16 }],
-      },
-      {
-        startSec: 0.11,
-        durationSec: 0.33,
-        startFreq: 1567.98,
-        decayRate: 8.5,
-        gain: 0.9,
-        harmonics: [{ ratio: 2, gain: 0.14 }],
-      },
-    ],
-  },
-  bell: {
-    durationSec: 0.54,
-    notes: [
-      {
-        startSec: 0,
-        durationSec: 0.54,
-        startFreq: 880,
-        decayRate: 6.2,
-        gain: 0.85,
-        harmonics: [
-          { ratio: 1.003, gain: 0.14 },
-          { ratio: 2, gain: 0.2 },
-          { ratio: 3, gain: 0.07 },
-        ],
-      },
-    ],
-  },
-  ping: {
-    durationSec: 0.32,
-    notes: [
-      {
-        startSec: 0,
-        durationSec: 0.32,
-        startFreq: 1318.51,
-        decayRate: 11.5,
-        gain: 0.95,
-        harmonics: [{ ratio: 2, gain: 0.14 }],
-      },
-    ],
-  },
-  pop: {
-    durationSec: 0.2,
-    notes: [
-      {
-        startSec: 0,
-        durationSec: 0.19,
-        startFreq: 420,
-        endFreq: 900,
-        decayRate: 18,
-        gain: 0.95,
-        harmonics: [{ ratio: 2, gain: 0.1 }],
-      },
-    ],
-  },
-  drop: {
-    durationSec: 0.34,
-    notes: [
-      {
-        startSec: 0,
-        durationSec: 0.16,
-        startFreq: 783.99,
-        decayRate: 18,
-        gain: 0.82,
-        harmonics: [{ ratio: 2, gain: 0.12 }],
-      },
-      {
-        startSec: 0.09,
-        durationSec: 0.25,
-        startFreq: 1174.66,
-        decayRate: 12,
-        gain: 0.88,
-        harmonics: [{ ratio: 2, gain: 0.1 }],
-      },
-    ],
-  },
-};
-
-function encodePcm16MonoWav(samples: Float64Array): Buffer {
-  const dataBytes = samples.length * 2;
-  const buffer = Buffer.allocUnsafe(44 + dataBytes);
-  buffer.write("RIFF", 0, "ascii");
-  buffer.writeUInt32LE(36 + dataBytes, 4);
-  buffer.write("WAVE", 8, "ascii");
-  buffer.write("fmt ", 12, "ascii");
-  buffer.writeUInt32LE(16, 16);
-  buffer.writeUInt16LE(1, 20); // PCM
-  buffer.writeUInt16LE(1, 22); // mono
-  buffer.writeUInt32LE(SAMPLE_RATE, 24);
-  buffer.writeUInt32LE(SAMPLE_RATE * 2, 28);
-  buffer.writeUInt16LE(2, 32);
-  buffer.writeUInt16LE(16, 34);
-  buffer.write("data", 36, "ascii");
-  buffer.writeUInt32LE(dataBytes, 40);
-
-  let peak = 0;
-  for (let i = 0; i < samples.length; i += 1) {
-    const abs = Math.abs(samples[i]!);
-    if (abs > peak) peak = abs;
+/** The launcher resolves the official installation, including Store and portable builds. */
+export function codexSoundDirectory(
+  platform: NodeJS.Platform,
+  installRoot: unknown,
+): string | null {
+  if (typeof installRoot !== "string" || !path.isAbsolute(installRoot)) return null;
+  if (platform === "darwin") return path.join(installRoot, "Contents", "Resources");
+  if (platform === "win32") {
+    // Portable installs can point directly at the directory containing ChatGPT.exe.
+    const app = existsSync(path.join(installRoot, "ChatGPT.exe"))
+      ? installRoot
+      : path.join(installRoot, "app");
+    return path.join(app, "resources");
   }
-  const scale = peak > 0 ? (0.72 * 32_767) / peak : 0;
-  for (let i = 0; i < samples.length; i += 1) {
-    const clamped = Math.max(-32_767, Math.min(32_767, Math.round(samples[i]! * scale)));
-    buffer.writeInt16LE(clamped, 44 + i * 2);
-  }
-  return buffer;
-}
-
-/** Synthesizes a clean PCM16 mono WAV buffer for a built-in notification sound preset. */
-export function synthesizeBuiltinSoundWav(preset: BuiltinNotificationSound): Buffer {
-  const spec = BUILTIN_TONE_SPECS[preset];
-  const totalSamples = Math.max(1, Math.round(spec.durationSec * SAMPLE_RATE));
-  const samples = new Float64Array(totalSamples);
-  const attackSec = 0.005;
-  const tailFadeSec = 0.015;
-
-  for (const note of spec.notes) {
-    const startIdx = Math.max(0, Math.round(note.startSec * SAMPLE_RATE));
-    const endIdx = Math.min(
-      totalSamples,
-      Math.round((note.startSec + note.durationSec) * SAMPLE_RATE),
-    );
-    const freqEnd = note.endFreq ?? note.startFreq;
-    let phase = 0;
-    for (let i = startIdx; i < endIdx; i += 1) {
-      const localSec = (i - startIdx) / SAMPLE_RATE;
-      const progress = Math.min(1, localSec / Math.max(0.001, note.durationSec));
-      const freq =
-        note.endFreq === undefined
-          ? note.startFreq
-          : note.startFreq * Math.pow(freqEnd / note.startFreq, Math.min(1, progress * 2));
-      phase += (2 * Math.PI * freq) / SAMPLE_RATE;
-
-      const attack =
-        localSec < attackSec ? 0.5 - 0.5 * Math.cos((Math.PI * localSec) / attackSec) : 1;
-      const decay = Math.exp(-note.decayRate * localSec);
-      const remaining = note.durationSec - localSec;
-      const tail = remaining < tailFadeSec ? Math.max(0, remaining / tailFadeSec) : 1;
-      const envelope = attack * decay * tail;
-
-      let wave = Math.sin(phase);
-      if (note.harmonics) {
-        for (const partial of note.harmonics) {
-          wave += partial.gain * Math.sin(phase * partial.ratio);
-        }
-      }
-      samples[i] = samples[i]! + note.gain * envelope * wave;
-    }
-  }
-
-  return encodePcm16MonoWav(samples);
+  if (platform === "linux") return path.join(installRoot, "resources");
+  return null;
 }
 
 /**
@@ -351,34 +190,6 @@ export function scalePcm16WavBuffer(raw: Buffer, linearGain: number): Buffer | n
     scaled.writeInt16LE(next, pos);
   }
   return scaled;
-}
-
-/** Ensures the built-in preset WAV exists in `<dataDir>/cache/notification-sounds/` and returns its path. */
-export function ensureBuiltinSoundFile(dataDir: string, preset: BuiltinNotificationSound): string {
-  const dir = path.join(dataDir, SOUND_CACHE_DIR);
-  const target = path.join(dir, `${SOUND_CACHE_VERSION}-${preset}.wav`);
-  const expectedBytes =
-    44 + Math.max(1, Math.round(BUILTIN_TONE_SPECS[preset].durationSec * SAMPLE_RATE)) * 2;
-  try {
-    if (existsSync(target) && statSync(target).size === expectedBytes) {
-      return target;
-    }
-  } catch {
-    // Regenerate cache file below.
-  }
-  mkdirSync(dir, { recursive: true });
-  const wav = synthesizeBuiltinSoundWav(preset);
-  const temp = path.join(dir, `.${preset}.${process.pid}.${randomUUID()}.tmp`);
-  try {
-    writeFileSync(temp, wav, { mode: 0o600 });
-    renameSync(temp, target);
-  } catch (error) {
-    try {
-      unlinkSync(temp);
-    } catch {}
-    throw error;
-  }
-  return target;
 }
 
 export interface SoundPlaybackCommand {
@@ -449,8 +260,10 @@ export function buildSoundPlaybackCommands(
 
 export interface NotificationSoundPlayer {
   readonly supported: boolean;
+  readonly presets: readonly BuiltinNotificationSound[];
+  builtinSounds(): Promise<readonly { sound: BuiltinNotificationSound; available: boolean }[]>;
   /** Returns the playable audio file path for `config`, or `null` when unavailable. */
-  resolvePlayableFile(config: NotificationSoundConfig): string | null;
+  resolvePlayableFile(config: NotificationSoundConfig): Promise<string | null>;
   play(
     config: NotificationSoundConfig,
     options?: { readonly interrupt?: boolean },
@@ -461,6 +274,8 @@ export interface NotificationSoundPlayer {
 export interface NotificationSoundPlayerDeps {
   platform: NodeJS.Platform;
   dataDir: string;
+  getCodexSoundDirectory?: () => Promise<string | null>;
+  macosSoundsDir?: string;
   spawnProcess?: (file: string, args: readonly string[], env?: NodeJS.ProcessEnv) => ChildProcess;
 }
 
@@ -490,10 +305,14 @@ export function createNotificationSoundPlayer(
 ): NotificationSoundPlayer {
   const supported =
     deps.platform === "darwin" || deps.platform === "win32" || deps.platform === "linux";
+  const presets: readonly BuiltinNotificationSound[] =
+    deps.platform === "darwin" ? BUILTIN_NOTIFICATION_SOUNDS : ["default", "classic"];
+  let codexDirectory: Promise<string | null> | undefined;
   const spawnProcess = deps.spawnProcess ?? defaultSpawnProcess;
   const activeChildren = new Set<ActivePlaybackEntry>();
   let latestPreview: ActivePlaybackEntry | null = null;
   let previewGeneration = 0;
+  let disposed = false;
 
   const finishEntry = (entry: ActivePlaybackEntry) => {
     clearTimeout(entry.timer);
@@ -527,18 +346,24 @@ export function createNotificationSoundPlayer(
     entry.cleanup = undefined;
   };
 
-  const resolvePlayableFile = (config: NotificationSoundConfig): string | null => {
-    if (!supported || !isMediaNotificationSound(config.sound)) return null;
-    if (isBuiltinNotificationSound(config.sound)) {
-      try {
-        return ensureBuiltinSoundFile(deps.dataDir, config.sound);
-      } catch {
-        return null;
-      }
+  const builtinFile = async (sound: BuiltinNotificationSound): Promise<string | null> => {
+    if (sound === "default" || sound === "classic") {
+      codexDirectory ??= deps.getCodexSoundDirectory?.().catch(() => null) ?? Promise.resolve(null);
+      const dir = await codexDirectory;
+      if (!dir) return null;
+      const filename = sound === "classic" ? "codex-classic.wav" : "codex-notification.wav";
+      return validateCustomSoundFile(path.join(dir, filename), deps.platform);
     }
-    if (config.sound === "custom") {
+    if (deps.platform !== "darwin" || !MACOS_NOTIFICATION_SOUNDS.includes(sound)) return null;
+    const dir = deps.macosSoundsDir ?? "/System/Library/Sounds";
+    return validateCustomSoundFile(path.join(dir, `${sound}.aiff`), deps.platform);
+  };
+
+  const resolvePlayableFile = async (config: NotificationSoundConfig): Promise<string | null> => {
+    if (!supported) return null;
+    if (isBuiltinNotificationSound(config.sound)) return builtinFile(config.sound);
+    if (config.sound === "custom")
       return validateCustomSoundFile(config.customSoundPath, deps.platform);
-    }
     return null;
   };
 
@@ -627,6 +452,14 @@ export function createNotificationSoundPlayer(
 
   return {
     supported,
+    presets,
+    builtinSounds: () =>
+      Promise.all(
+        presets.map(async (sound) => ({
+          sound,
+          available: (await builtinFile(sound)) !== null,
+        })),
+      ),
     resolvePlayableFile,
 
     async play(config, options = {}) {
@@ -635,11 +468,11 @@ export function createNotificationSoundPlayer(
       const volume = normalizeNotificationSoundVolume(config.soundVolume);
       if (volume <= 0) return false;
 
-      const filePath = resolvePlayableFile(config);
-      if (filePath === null) return false;
-
       const interrupt = options.interrupt === true;
       const myPreviewGen = interrupt ? ++previewGeneration : 0;
+      const filePath = await resolvePlayableFile(config);
+      if (interrupt && myPreviewGen !== previewGeneration) return true;
+      if (filePath === null || disposed) return false;
       if (interrupt && latestPreview !== null) {
         stopEntry(latestPreview, true);
       }
@@ -660,6 +493,7 @@ export function createNotificationSoundPlayer(
     },
 
     dispose() {
+      disposed = true;
       previewGeneration += 1;
       for (const entry of [...activeChildren]) {
         stopEntry(entry, true);

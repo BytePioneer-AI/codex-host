@@ -1,4 +1,5 @@
 import type { PreloadBootstrapConfig } from "../main/core/types.js";
+import { BUILTIN_NOTIFICATION_SOUNDS } from "../shared/contracts.js";
 import { installNotificationBridge } from "./notification-bridge.js";
 
 export interface MainWorldShellEvent {
@@ -1453,7 +1454,7 @@ export function buildMainWorldBootstrapScript(
     if (!claimer || typeof claimer.claim !== "function") return;
     const transport = claimer.claim(${tokenJson});
     if (!transport) return;
-    const installNotifications = ${installNotificationBridge.toString()};
+    const installNotifications = (win, invoke) => (${installNotificationBridge.toString()})(win, invoke, ${JSON.stringify(BUILTIN_NOTIFICATION_SOUNDS)});
     const install = ${installMainWorldBridge.toString()};
     install(window, document, transport, ${configJson}, installNotifications);
   })();`;

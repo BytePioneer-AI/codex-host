@@ -202,16 +202,20 @@ export interface NotificationClickPayload {
 
 export type NotificationPermissionState = "granted" | "denied" | "prompt" | "unsupported";
 export type NotificationMode = "banner" | "badge" | "both";
-export const BUILTIN_NOTIFICATION_SOUNDS = ["chime", "bell", "ping", "pop", "drop"] as const;
+export const MACOS_NOTIFICATION_SOUNDS = ["Basso", "Glass", "Ping", "Pop", "Purr", "Tink"] as const;
+export const BUILTIN_NOTIFICATION_SOUNDS = [
+  "default",
+  "classic",
+  ...MACOS_NOTIFICATION_SOUNDS,
+] as const;
 export type BuiltinNotificationSound = (typeof BUILTIN_NOTIFICATION_SOUNDS)[number];
 export const NOTIFICATION_SOUND_PRESETS = [
-  "system",
   "none",
   ...BUILTIN_NOTIFICATION_SOUNDS,
   "custom",
 ] as const;
 export type NotificationSoundPreset = (typeof NOTIFICATION_SOUND_PRESETS)[number];
-export const DEFAULT_NOTIFICATION_SOUND: NotificationSoundPreset = "system";
+export const DEFAULT_NOTIFICATION_SOUND: NotificationSoundPreset = "default";
 export const DEFAULT_NOTIFICATION_SOUND_VOLUME = 70;
 
 export interface NotificationSoundConfig {
@@ -232,6 +236,8 @@ export interface NotificationStatePayload {
   mode: NotificationMode;
   badgeSupported: boolean;
   soundSupported: boolean;
+  /** Presets supported by the platform, with no installation paths exposed. */
+  builtinSounds?: readonly { sound: BuiltinNotificationSound; available: boolean }[];
   sound: NotificationSoundPreset;
   soundVolume: number;
   customSoundPath: string | null;
@@ -439,7 +445,7 @@ export interface NativeDownloadController {
 }
 
 export interface NativeNotificationController {
-  getState(): Promise<NotificationStatePayload>;
+  getState(includeSounds?: boolean): Promise<NotificationStatePayload>;
   requestPermission(): Promise<NotificationPermissionState>;
   setEnabled(enabled: boolean): Promise<boolean>;
   setMode(mode: NotificationMode): Promise<NotificationMode>;

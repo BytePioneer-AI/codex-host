@@ -396,3 +396,17 @@ export function watchShellNotificationHandoff(
   sync();
   return connection.subscribe(sync);
 }
+
+/** Forward a live Host notification to the native desktop shell when not suppressed by foreground viewing. */
+export async function deliverShellNotificationMessage(options: {
+  readonly bridge: Pick<ShellNotificationBridge, "getState" | "send">;
+  readonly message: Parameters<typeof buildShellNotificationPayload>[0];
+  readonly isViewingTarget: () => boolean;
+  readonly recordBadgeNotification: (sessionId?: string) => void;
+}): Promise<void> {
+  const state = await options.bridge.getState().catch(() => undefined);
+  if (state === undefined || !state.enabled || options.isViewingTarget()) return;
+  options.recordBadgeNotification(options.message.sessionId);
+  if (state.permission !== "granted") return;
+  await options.bridge.send(buildShellNotificationPayload(options.message)).catch(() => undefined);
+}

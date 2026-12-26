@@ -243,8 +243,8 @@ import {
   type ShellBadgeSource,
 } from "./shell-badge.ts";
 import {
-  buildShellNotificationPayload,
   createAndroidNotificationBridge,
+  deliverShellNotificationMessage,
   getAndroidNotificationPort,
   getMobileNotificationsBridge,
   getShellNotificationBridge,
@@ -2505,24 +2505,20 @@ export function apply(ctx: ClientContext): void {
     });
     ctx.effect(() => {
       const offDelivery = ctx.remote.$on("codexhost/notification", (message) => {
-        void (async () => {
-          const state = await shellNotifications.getState().catch(() => undefined);
-          if (state === undefined || !state.enabled) return;
-          const viewingTarget = isViewingNotificationTarget({
-            visibilityState: document.visibilityState,
-            hasFocus: document.hasFocus(),
-            ...(message.sessionId === undefined ? {} : { sessionId: message.sessionId }),
-            ...(message.roomId === undefined ? {} : { roomId: message.roomId }),
-            isSessionInMainView: (sessionId) => isViewingMainSession(mainViewSource, sessionId),
-            isRoomInMainView: (roomId) => activeGroupStore?.isViewingRoom(roomId) === true,
-          });
-          if (viewingTarget) return;
-          recordShellBadgeNotification(message.sessionId);
-          if (state.permission !== "granted") return;
-          await shellNotifications
-            .send(buildShellNotificationPayload(message))
-            .catch(() => undefined);
-        })();
+        void deliverShellNotificationMessage({
+          bridge: shellNotifications,
+          message,
+          recordBadgeNotification: recordShellBadgeNotification,
+          isViewingTarget: () =>
+            isViewingNotificationTarget({
+              visibilityState: document.visibilityState,
+              hasFocus: document.hasFocus(),
+              ...(message.sessionId === undefined ? {} : { sessionId: message.sessionId }),
+              ...(message.roomId === undefined ? {} : { roomId: message.roomId }),
+              isSessionInMainView: (sessionId) => isViewingMainSession(mainViewSource, sessionId),
+              isRoomInMainView: (roomId) => activeGroupStore?.isViewingRoom(roomId) === true,
+            }),
+        });
       });
       const offHandoff = watchShellNotificationHandoff(
         shellNotifications,

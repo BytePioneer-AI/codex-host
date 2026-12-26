@@ -812,6 +812,9 @@ export class SignalAccountClient {
       this.lastDirectorySyncedAtMs > 0 &&
       elapsed < renewMs
     ) {
+      if (!this.directoryTimer) {
+        this.armDirectoryRenewal(Math.max(60_000, renewMs - elapsed));
+      }
       return false;
     }
 

@@ -1019,6 +1019,43 @@ describe("Desktop SignalAccountClient (Phase 2)", () => {
           "Rollback Mac Renamed 6",
           "deferred directory update after cooldown must carry the latest device state",
         );
+
+        // Non-blocking review edge case: rename then revert back to original name during cooldown
+        // must re-arm the remaining 24h directory renewal timer instead of losing future renewals!
+        harness.env.SIGNAL_ENABLED = "false";
+        harness.evictAllDoInstances();
+        await assert.rejects(() => client.listDevices(), /HTTP 503/);
+        const dirsBeforeRevert = directoryCalls;
+        currentName = "Temp Name During Cooldown";
+        assert.equal(await client.syncDirectoryIfNeeded("change"), false);
+        currentName = "Rollback Mac Renamed 6";
+        assert.equal(await client.syncDirectoryIfNeeded("change"), false);
+
+        // Cooldown ends at +16m: unchanged name skips immediate write but re-arms the remaining 24h timer.
+        harness.env.SIGNAL_ENABLED = "true";
+        harness.evictAllDoInstances();
+        for (let m = 0; m < 16; m += 1) {
+          harness.advanceTime(60_000);
+          t.mock.timers.tick(60_000);
+          await flushAsync(6);
+        }
+        assert.equal(
+          directoryCalls,
+          dirsBeforeRevert,
+          "reverted identical name skips redundant directory write right after cooldown",
+        );
+
+        // Advance to 24h after last sync: re-armed 24h renewal MUST fire!
+        for (let h = 0; h < 24; h += 1) {
+          harness.advanceTime(60 * 60_000);
+          t.mock.timers.tick(60 * 60_000);
+          await flushAsync(6);
+        }
+        assert.equal(
+          directoryCalls,
+          dirsBeforeRevert + 1,
+          "24h directory renewal timer must remain armed after rename-then-revert during cooldown",
+        );
       } finally {
         client.stop();
         account.close();

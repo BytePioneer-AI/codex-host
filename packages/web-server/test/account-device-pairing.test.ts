@@ -28,6 +28,11 @@ import {
 import { PeerHostManager } from "../src/peer-host-manager.ts";
 import { PeerEndpointError } from "../src/peer-manifest.ts";
 import { PeerHostStore } from "../src/peer-host-store.ts";
+import {
+  RelayAccountPairSessionCache,
+  executeRelayAccountPairInitiator,
+  handleRelayAccountPairFinalize,
+} from "../src/relay-account-pairing.ts";
 import { Settings } from "../src/settings.ts";
 import { DataDir } from "../src/store.ts";
 import { EventHub, RpcRegistry, type StreamSink } from "../src/transport.ts";
@@ -542,6 +547,7 @@ describe("AccountDevicePairingService", () => {
       events: eventsB,
       heartbeatIntervalMs: 60_000,
       incomingPollIntervalMs: 30,
+      enableLegacyIncomingPollOnClientActive: true,
       outgoingPollIntervalMs: 30,
       terminalIncomingGraceMs: 5_000,
       autoPair: false,
@@ -714,6 +720,7 @@ describe("AccountDevicePairingService", () => {
       listPairedPeers: () => [],
       events: eventsB,
       incomingPollIntervalMs: 30,
+      enableLegacyIncomingPollOnClientActive: true,
       outgoingPollIntervalMs: 30,
       terminalIncomingGraceMs: 5_000,
       autoPair: false,
@@ -835,6 +842,7 @@ describe("AccountDevicePairingService", () => {
       events: eventsB,
       heartbeatIntervalMs: 60_000,
       incomingPollIntervalMs: 30,
+      enableLegacyIncomingPollOnClientActive: true,
       outgoingPollIntervalMs: 30,
       autoPair: false,
     });
@@ -1205,6 +1213,7 @@ describe("AccountDevicePairingService", () => {
       events: eventsB,
       heartbeatIntervalMs: 60_000,
       incomingPollIntervalMs: 25,
+      enableLegacyIncomingPollOnClientActive: true,
       outgoingPollIntervalMs: 25,
     });
 
@@ -1312,6 +1321,7 @@ describe("AccountDevicePairingService", () => {
       events: eventsB,
       heartbeatIntervalMs: 60_000,
       incomingPollIntervalMs: 25,
+      enableLegacyIncomingPollOnClientActive: true,
       outgoingPollIntervalMs: 25,
       terminalIncomingGraceMs: 5_000,
     });
@@ -1554,6 +1564,7 @@ describe("AccountDevicePairingService", () => {
       events: eventsB,
       heartbeatIntervalMs: 60_000,
       incomingPollIntervalMs: 25,
+      enableLegacyIncomingPollOnClientActive: true,
       outgoingPollIntervalMs: 25,
     });
 
@@ -1715,6 +1726,7 @@ describe("AccountDevicePairingService", () => {
       autoPair: true,
       heartbeatIntervalMs: 60_000,
       incomingPollIntervalMs: 25,
+      enableLegacyIncomingPollOnClientActive: true,
       outgoingPollIntervalMs: 25,
     });
 
@@ -1795,6 +1807,7 @@ describe("AccountDevicePairingService", () => {
       events: eventsB,
       heartbeatIntervalMs: 60_000,
       incomingPollIntervalMs: 25,
+      enableLegacyIncomingPollOnClientActive: true,
       outgoingPollIntervalMs: 25,
     });
 
@@ -1926,6 +1939,457 @@ describe("AccountDevicePairingService", () => {
       await close();
       rmSync(dirA, { recursive: true, force: true });
       rmSync(dirB, { recursive: true, force: true });
+    }
+  });
+
+  it("defaults to zero idle polling/heartbeat and completes 1-RTT bidirectional E2EE pairing over Relay v2 with zero account-worker polling", async (t) => {
+    let incomingWorkerCalls = 0;
+    let heartbeatWorkerCalls = 0;
+    let devicesWorkerCalls = 0;
+
+    // Minimal mock account-worker: counts requests and serves initial one-time registration only.
+    const accountServer = createServer(async (req, res) => {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      if (url.pathname === "/v1/devices/pair-requests/incoming") {
+        incomingWorkerCalls += 1;
+        res.writeHead(403, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "blocked by edge WAF" }));
+        return;
+      }
+      if (url.pathname === "/v1/devices/heartbeat" && req.method === "PUT") {
+        heartbeatWorkerCalls += 1;
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: true, incomingRequests: [] }));
+        return;
+      }
+      if (url.pathname === "/v1/devices" && req.method === "GET") {
+        devicesWorkerCalls += 1;
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ devices: [] }));
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    await new Promise<void>((r) => accountServer.listen(0, "127.0.0.1", r));
+    t.after(() => {
+      accountServer.closeAllConnections();
+      accountServer.close();
+    });
+    const accountUrl = `http://127.0.0.1:${String((accountServer.address() as { port: number }).port)}`;
+
+    const introducedOnA: Array<{ origin: string; token: string; name: string }> = [];
+    const introducedOnB: Array<{ origin: string; token: string; name: string }> = [];
+    const eventsA = {
+      clientCount: 1,
+      emit: () => undefined,
+      onClientCountChange: () => () => undefined,
+    };
+    const eventsB = {
+      clientCount: 1,
+      emit: () => undefined,
+      onClientCountChange: () => () => undefined,
+    };
+
+    let serviceB!: AccountDevicePairingService;
+
+    // Mock Relay v2 anchor serving GET /v2/account/hosts, POST /v2/account/pair/{hostId}, and /finalize
+    // bridged directly into serviceB.relayPresenceHooks().
+    const relayServer = createServer(async (req, res) => {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      if (req.headers.authorization !== "Bearer relay-jwt-token") {
+        res.writeHead(401).end();
+        return;
+      }
+      if (url.pathname === "/v2/account/hosts" && req.method === "GET") {
+        const profB = serviceB.currentRelayAccountProfile();
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            hosts: [
+              {
+                hostId: "hostbbbbbbbbbbbbbbbbbbbbbb",
+                deviceId: profB.deviceId,
+                name: profB.name,
+                platform: profB.platform,
+                appVersion: "0.62.0",
+                shareFingerprint: "fp-b-live",
+                shareable: true,
+                supportsAccountPair: true,
+                online: true,
+                connectedAt: Date.now(),
+              },
+            ],
+          }),
+        );
+        return;
+      }
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(Buffer.from(chunk as Uint8Array));
+      const body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}") as Record<
+        string,
+        unknown
+      >;
+      if (url.pathname === "/v2/account/pair/hostbbbbbbbbbbbbbbbbbbbbbb" && req.method === "POST") {
+        const hooks = serviceB.relayPresenceHooks();
+        const resp = await hooks.onPairRequest!({
+          requestId: String(body.requestId),
+          fromDeviceId: String(body.fromDeviceId),
+          fromName: String(body.fromName),
+          fromPlatform: String(body.fromPlatform),
+          fromPublicKey: String(body.fromPublicKey),
+        });
+        res.writeHead(resp.ok ? 200 : 409, { "content-type": "application/json" });
+        res.end(JSON.stringify(resp));
+        return;
+      }
+      if (
+        url.pathname === "/v2/account/pair/hostbbbbbbbbbbbbbbbbbbbbbb/finalize" &&
+        req.method === "POST"
+      ) {
+        const hooks = serviceB.relayPresenceHooks();
+        const ack = await hooks.onPairFinalize!({
+          requestId: String(body.requestId),
+          fromDeviceId: String(body.fromDeviceId),
+          aToBCiphertext: String(body.aToBCiphertext),
+        });
+        res.writeHead(ack.ok ? 200 : 409, { "content-type": "application/json" });
+        res.end(JSON.stringify(ack));
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    await new Promise<void>((r) => relayServer.listen(0, "127.0.0.1", r));
+    const relayUrl = `http://127.0.0.1:${String((relayServer.address() as { port: number }).port)}`;
+
+    const makeFakeAccount = () => ({
+      serviceUrl: accountUrl,
+      status: () => ({
+        supported: true,
+        configured: true,
+        serviceUrl: accountUrl,
+        state: "signed-in" as const,
+        user: {
+          id: "usr_zero_poll",
+          displayName: "Zero Poll",
+          avatarUrl: null,
+          email: "zp@example.com",
+          tier: "free",
+          providers: ["github"],
+        },
+        pendingDeviceCode: null,
+        lastError: null,
+      }),
+      currentAccessToken: () => "acc-tok",
+      currentRelayToken: () => "relay-jwt-token",
+      fetchAuthorized: (path: string, init?: RequestInit) => fetch(`${accountUrl}${path}`, init),
+    });
+
+    const serviceA = new AccountDevicePairingService({
+      accountClient: makeFakeAccount(),
+      localDeviceId: "dev-a-zp",
+      getLocalName: () => "MacBook-Pro",
+      platform: "darwin",
+      relayPresenceBaseUrl: relayUrl,
+      resolveSelfShare: async () => ({
+        origin: "https://a.example.test",
+        token: "secret-token-a",
+        name: "MacBook-Pro",
+      }),
+      introducePeer: async (input) => {
+        introducedOnA.push({ origin: input.origin, token: input.token, name: input.name });
+      },
+      listPairedPeers: () => [],
+      events: eventsA,
+    });
+
+    serviceB = new AccountDevicePairingService({
+      accountClient: makeFakeAccount(),
+      localDeviceId: "dev-b-zp",
+      getLocalName: () => "公",
+      platform: "darwin",
+      relayPresenceBaseUrl: relayUrl,
+      resolveSelfShare: async () => ({
+        origin: "https://b.example.test",
+        token: "secret-token-b",
+        name: "公",
+      }),
+      introducePeer: async (input) => {
+        introducedOnB.push({ origin: input.origin, token: input.token, name: input.name });
+      },
+      listPairedPeers: () => [],
+      events: eventsB,
+    });
+
+    try {
+      // Production defaults: auto-start with clientCount === 1 must NEVER poll /incoming.
+      serviceB.start();
+      serviceA.start();
+      await waitFor(
+        () => introducedOnA.length === 1 && introducedOnB.length === 1,
+        3_000,
+        "1-RTT Relay v2 auto-pair",
+      );
+
+      assert.deepEqual(introducedOnA[0], {
+        origin: "https://b.example.test",
+        token: "secret-token-b",
+        name: "公",
+      });
+      assert.deepEqual(introducedOnB[0], {
+        origin: "https://a.example.test",
+        token: "secret-token-a",
+        name: "MacBook-Pro",
+      });
+      assert.equal(incomingWorkerCalls, 0, "default mode must never poll legacy /incoming");
+      assert.equal(devicesWorkerCalls, 0, "auto-pair via Relay v2 must not call CF /v1/devices");
+
+      // Repeated unchanged local state notifications must be deduplicated (no redundant PUT /heartbeat).
+      const beforeHb = heartbeatWorkerCalls;
+      await serviceA.sendHeartbeat();
+      assert.equal(heartbeatWorkerCalls, beforeHb);
+
+      // Zero ephemeral crypto material left in memory.
+      assert.equal(serviceA.hasActiveCryptoMaterial(), false);
+      assert.equal(serviceB.hasActiveCryptoMaterial(), false);
+    } finally {
+      serviceA.stop();
+      serviceB.stop();
+      relayServer.closeAllConnections();
+      relayServer.close();
+    }
+  });
+
+  it("coalesces concurrent heartbeats, falls through on 429 to Relay discovery, does not swallow listDevices 401, suppresses revoked devices, and falls back on Relay 502/504", async (t) => {
+    let workerStatus = 429;
+    let devicesStatus = 200;
+    let heartbeatCalls = 0;
+    let incomingCalls = 0;
+    let relayHostsCalls = 0;
+    let localName = "Name-1";
+    const seenHeartbeatNames: string[] = [];
+
+    const accountServer = createServer(async (req, res) => {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      if (url.pathname === "/v1/devices/heartbeat" && req.method === "PUT") {
+        assert.equal(url.searchParams.get("dir"), "1", "new client heartbeat must pass ?dir=1");
+        heartbeatCalls += 1;
+        const body = await readJsonBody(req);
+        seenHeartbeatNames.push(String(body.name));
+        if (heartbeatCalls === 1) {
+          await new Promise((r) => setTimeout(r, 40));
+        }
+        if (workerStatus === 429) {
+          res.writeHead(429, { "content-type": "application/json", "retry-after": "1" });
+          res.end(JSON.stringify({ error: "rate limited" }));
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: true, incomingRequests: [] }));
+        return;
+      }
+      if (url.pathname === "/v1/devices" && req.method === "GET") {
+        res.writeHead(devicesStatus, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify(devicesStatus === 200 ? { devices: [] } : { error: "unauthorized" }),
+        );
+        return;
+      }
+      if (url.pathname === "/v1/devices/pair-requests/incoming") {
+        incomingCalls += 1;
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ requests: [] }));
+        return;
+      }
+      if (url.pathname.endsWith("/revoke") && req.method === "POST") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: true, revokedSession: true }));
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    await new Promise<void>((r) => accountServer.listen(0, "127.0.0.1", r));
+    t.after(() => {
+      accountServer.closeAllConnections();
+      accountServer.close();
+    });
+    const accountUrl = `http://127.0.0.1:${String((accountServer.address() as { port: number }).port)}`;
+
+    const relayServer = createServer((req, res) => {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      if (url.pathname === "/v2/account/hosts") {
+        relayHostsCalls += 1;
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ hosts: [] }));
+        return;
+      }
+      if (url.pathname === "/v2/account/pair/host502") {
+        res.writeHead(502, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: false, code: "host_unreachable" }));
+        return;
+      }
+      if (url.pathname === "/v2/account/pair/host504") {
+        res.writeHead(504, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: false, code: "timeout" }));
+        return;
+      }
+      if (url.pathname === "/v2/account/pair/hostMismatch") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            ok: true,
+            toDeviceId: "dev-spoofed",
+            toPublicKey: "pub-spoofed",
+            bToACiphertext: "ct-spoofed",
+          }),
+        );
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    await new Promise<void>((r) => relayServer.listen(0, "127.0.0.1", r));
+    t.after(() => {
+      relayServer.closeAllConnections();
+      relayServer.close();
+    });
+    const relayUrl = `http://127.0.0.1:${String((relayServer.address() as { port: number }).port)}`;
+
+    let fakeNow = 1_000_000;
+    const service = new AccountDevicePairingService({
+      accountClient: {
+        serviceUrl: accountUrl,
+        status: () => ({
+          supported: true,
+          configured: true,
+          serviceUrl: accountUrl,
+          state: "signed-in" as const,
+          user: {
+            id: "u1",
+            displayName: "U",
+            avatarUrl: null,
+            email: null,
+            tier: "free",
+            providers: [],
+          },
+          pendingDeviceCode: null,
+          lastError: null,
+        }),
+        currentAccessToken: () => "acc",
+        currentRelayToken: () => "relay-tok",
+        fetchAuthorized: (path, init) => fetch(`${accountUrl}${path}`, init),
+      },
+      localDeviceId: "dev-self",
+      getLocalName: () => localName,
+      getPrimaryRelayUrl: () => undefined,
+      relayPresenceBaseUrl: relayUrl,
+      now: () => fakeNow,
+      resolveSelfShare: async () => ({
+        origin: "https://self.example",
+        token: "tok-self",
+        name: localName,
+      }),
+      introducePeer: async () => undefined,
+      listPairedPeers: () => [],
+      autoPair: true,
+    });
+
+    try {
+      // 1. In-flight heartbeat returning 429 still discovers Relay hosts, and concurrent change triggers a rerun.
+      const hb1 = service.sendHeartbeat();
+      await new Promise((r) => setTimeout(r, 10));
+      localName = "Name-2";
+      await service.sendHeartbeat();
+      await hb1;
+      await waitFor(() => relayHostsCalls >= 2, 2_000, "coalesced follow-up heartbeat");
+      assert.equal(seenHeartbeatNames[0], "Name-1");
+      assert.ok(relayHostsCalls >= 2, "429 must not block Relay discovery");
+
+      // 2. After 429 backoff expires, when Relay v2 is disconnected, notifyClientActivity triggers a single on-demand /incoming pull.
+      fakeNow += 2_000;
+      service.notifyClientActivity();
+      await waitFor(() => incomingCalls === 1, 2_000, "on-demand incoming pull");
+
+      // 3. listDevices() must NOT swallow 401 directory auth errors even with a valid relayToken.
+      devicesStatus = 401;
+      await assert.rejects(
+        () => service.listDevices(),
+        (err: unknown) => err instanceof Error && /unauthorized/i.test(err.message),
+      );
+
+      // 4. revokeDevice() suppresses future Relay finalize from the revoked device.
+      await service.revokeDevice("dev-revoked");
+      const hooks = service.relayPresenceHooks();
+      const finAck = await hooks.onPairFinalize!({
+        requestId: "req-revoked",
+        fromDeviceId: "dev-revoked",
+        aToBCiphertext: "unused",
+      });
+      assert.equal(finAck.ok, false);
+      assert.equal(finAck.code, "suppressed");
+
+      // 5. SessionCache.deleteByFromDeviceId removes only the matching device sessions.
+      const cache = new RelayAccountPairSessionCache();
+      const pair = await generateEphemeralPairKeyPair();
+      const keys = await derivePairSessionKeys({
+        ownPrivateKey: pair.privateKey,
+        peerPublicKeyBase64Url: pair.publicKeyBase64Url,
+        requestId: "r1",
+        fromDeviceId: "dev-x",
+        toDeviceId: "dev-self",
+      });
+      cache.set("r1", "dev-x", keys.keyAtoB);
+      cache.set("r2", "dev-y", keys.keyAtoB);
+      assert.equal(cache.deleteByFromDeviceId("dev-x"), 1);
+      assert.equal(cache.take("r1"), undefined);
+      assert.ok(cache.take("r2"));
+
+      // 6. handleRelayAccountPairFinalize checks isSuppressed directly.
+      const directAck = await handleRelayAccountPairFinalize({
+        finalize: { requestId: "r3", fromDeviceId: "dev-x", aToBCiphertext: "ct" },
+        localDeviceId: "dev-self",
+        sessionCache: cache,
+        isSuppressed: (id) => id === "dev-x",
+        introducePeer: async () => undefined,
+        nowMs: Date.now(),
+      });
+      assert.equal(directAck.code, "suppressed");
+
+      // 7. Relay 502 and 504 trigger fallback to Worker mailbox; mismatched responder toDeviceId fails closed.
+      for (const hostId of ["host502", "host504"]) {
+        const res = await executeRelayAccountPairInitiator({
+          relayBaseUrl: relayUrl,
+          relayToken: "relay-tok",
+          targetHostId: hostId,
+          targetDeviceId: "dev-target",
+          localDeviceId: "dev-self",
+          localName: "Self",
+          localPlatform: "darwin",
+          resolveSelfShare: async () => ({ error: "none" }),
+          introducePeer: async () => undefined,
+        });
+        assert.equal(res.kind, "fallback", `${hostId} should fall back`);
+      }
+      const mismatchRes = await executeRelayAccountPairInitiator({
+        relayBaseUrl: relayUrl,
+        relayToken: "relay-tok",
+        targetHostId: "hostMismatch",
+        targetDeviceId: "dev-target",
+        localDeviceId: "dev-self",
+        localName: "Self",
+        localPlatform: "darwin",
+        resolveSelfShare: async () => ({ error: "none" }),
+        introducePeer: async () => undefined,
+      });
+      assert.equal(mismatchRes.kind, "failed");
+      if (mismatchRes.kind === "failed") {
+        assert.equal(mismatchRes.code, "device_id_mismatch");
+      }
+
+      // Sanity: ensure timer-free workerStatus reference is used.
+      workerStatus = 200;
+      fakeNow += 2_000;
+      assert.ok(workerStatus === 200 && fakeNow > 1_000_000);
+    } finally {
+      service.stop();
     }
   });
 });

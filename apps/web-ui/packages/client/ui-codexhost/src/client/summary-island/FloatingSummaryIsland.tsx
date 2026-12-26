@@ -4,10 +4,20 @@
  */
 import { memo, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import clsx from "clsx";
+import {
+  ArrowDown01Icon,
+  ArrowRight01Icon,
+  CodeSquareIcon,
+  LayoutTwoColumnIcon,
+  SlidersHorizontalIcon,
+} from "@hugeicons/core-free-icons";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import {
   IconChevronRightOutlineRegular,
   IconSparkleRegular,
+  StateDot,
+  TextShimmer,
+  UiIcon,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { GitBranchIcon } from "../git/GitIcon.tsx";
 import { SideChatBranchIcon } from "../related-threads/SideChatIcon.tsx";
@@ -20,6 +30,8 @@ import type {
   SummaryIslandSection,
   SummaryIslandSubagentsSectionData,
   SummaryIslandSubsessionsSectionData,
+  SummaryIslandUiCardItem,
+  SummaryIslandUiCardsSectionData,
 } from "./model.ts";
 import {
   SummaryIslandToggleButton,
@@ -39,6 +51,10 @@ export interface FloatingSummaryIslandLabels {
   readonly formatSubagentsWorking?: (count: number) => string;
   readonly formatSubagentsDone?: (count: number) => string;
   readonly formatSubagentsSidechats?: (count: number) => string;
+  readonly uiCardsTitle?: string;
+  readonly formatUiCardsPendingCount?: (count: number) => string;
+  readonly formatUiCardsShowAll?: (count: number) => string;
+  readonly uiCardsShowLess?: string;
   readonly subsessionsTitle: string;
   readonly subsessionRunning: string;
   readonly subsessionNeedsYou: string;
@@ -55,6 +71,7 @@ export interface FloatingSummaryIslandProps {
   readonly onOpenMemory?: (() => void) | undefined;
   readonly onOpenSubagents?: (() => void) | undefined;
   readonly onOpenSideChat?: (() => void) | undefined;
+  readonly onSelectUiCard?: ((cardId: string) => void) | undefined;
   readonly onOpenSubsession?: ((threadId: SessionId) => void) | undefined;
   readonly onOpenChanges?: (() => void) | undefined;
   readonly onRequestClose?: (() => void) | undefined;
@@ -182,11 +199,7 @@ function SubagentsSection({
               ))}
             </span>
             <span className={css.subagentSummary}>
-              {workingText ? (
-                <span className={css.subagentWorkingShimmer} data-text={workingText}>
-                  {workingText}
-                </span>
-              ) : null}
+              {workingText ? <TextShimmer active>{workingText}</TextShimmer> : null}
               {workingText && doneText ? <span className={css.subagentDot}>·</span> : null}
               {doneText ? <span>{doneText}</span> : null}
               {!workingText && !doneText ? (
@@ -254,6 +267,127 @@ function SubsessionRow({
       </span>
       <span className={css.itemTrailing}>{statusLabel}</span>
     </button>
+  );
+}
+
+const MAX_VISIBLE_UI_CARDS = 4;
+
+function uiCardKindIcon(cardKind: SummaryIslandUiCardItem["cardKind"]) {
+  switch (cardKind) {
+    case "decide":
+      return LayoutTwoColumnIcon;
+    case "spec":
+      return SlidersHorizontalIcon;
+    case "html":
+      return CodeSquareIcon;
+  }
+}
+
+function renderUiCardStatusDot(item: SummaryIslandUiCardItem): ReactNode {
+  if (item.status === "pending" && !item.passive) {
+    return <StateDot state="warning" size={7} />;
+  }
+  if (item.status === "submitted") {
+    return <StateDot state="done" appearance="step" size={12} />;
+  }
+  return <StateDot state="idle" size={6} />;
+}
+
+function UiCardsSection({
+  section,
+  labels,
+  onSelectUiCard,
+  interactive,
+}: {
+  readonly section: SummaryIslandUiCardsSectionData;
+  readonly labels: FloatingSummaryIslandLabels;
+  readonly onSelectUiCard?: ((cardId: string) => void) | undefined;
+  readonly interactive: boolean;
+}): ReactNode {
+  const [collapsed, setCollapsed] = useState(false);
+  const [expandedAll, setExpandedAll] = useState(false);
+
+  const visibleItems =
+    expandedAll || section.items.length <= MAX_VISIBLE_UI_CARDS
+      ? section.items
+      : section.items.slice(0, MAX_VISIBLE_UI_CARDS);
+  const hasOverflow = section.items.length > MAX_VISIBLE_UI_CARDS;
+  const title = labels.uiCardsTitle ?? "Interactive Cards";
+  const pendingText =
+    section.pendingCount > 0
+      ? (labels.formatUiCardsPendingCount?.(section.pendingCount) ??
+        `${section.pendingCount} pending`)
+      : null;
+  const expandLabel = expandedAll
+    ? (labels.uiCardsShowLess ?? "Show less")
+    : (labels.formatUiCardsShowAll?.(section.totalCount) ?? `Show all ${section.totalCount}`);
+
+  return (
+    <section className={css.section} data-summary-island-section="ui-cards">
+      <button
+        type="button"
+        className={css.sectionHeaderBtn}
+        aria-expanded={!collapsed}
+        tabIndex={interactive ? undefined : -1}
+        data-summary-island-action="ui-cards-toggle"
+        onClick={() => setCollapsed((prev) => !prev)}
+      >
+        <span className={css.sectionTitle}>{title}</span>
+        <span className={css.sectionHeaderMeta}>
+          {pendingText !== null && <span className={css.uiCardsPending}>{pendingText}</span>}
+          <span className={css.sectionCount}>{section.totalCount}</span>
+          <UiIcon
+            icon={collapsed ? ArrowRight01Icon : ArrowDown01Icon}
+            size={13}
+            className={css.sectionChevron}
+          />
+        </span>
+      </button>
+      {!collapsed && (
+        <div className={css.itemList}>
+          {visibleItems.map((item) => {
+            const isPendingBlocking = item.status === "pending" && !item.passive;
+            const tooltip = item.summary ? `${item.title} · ${item.summary}` : item.title;
+            return (
+              <button
+                key={item.cardId}
+                type="button"
+                className={clsx(css.itemBtn, css.uiCardItemBtn)}
+                disabled={onSelectUiCard === undefined}
+                tabIndex={interactive ? undefined : -1}
+                data-summary-island-action="ui-card"
+                data-summary-island-ui-card-id={item.cardId}
+                data-ui-card-kind={item.cardKind}
+                data-ui-card-status={item.status}
+                onClick={() => onSelectUiCard?.(item.cardId)}
+              >
+                <span
+                  className={clsx(css.itemIcon, isPendingBlocking && css.itemIconCrisp)}
+                  aria-hidden="true"
+                >
+                  <UiIcon icon={uiCardKindIcon(item.cardKind)} size={15} />
+                </span>
+                <span className={clsx(css.itemLabel, css.itemLabelPrimary)} title={tooltip}>
+                  {item.title}
+                </span>
+                <span className={css.uiCardStatus}>{renderUiCardStatusDot(item)}</span>
+              </button>
+            );
+          })}
+          {hasOverflow && (
+            <button
+              type="button"
+              className={css.uiCardsExpandBtn}
+              tabIndex={interactive ? undefined : -1}
+              data-summary-island-action="ui-cards-expand"
+              onClick={() => setExpandedAll((prev) => !prev)}
+            >
+              {expandLabel}
+            </button>
+          )}
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -388,6 +522,7 @@ export const FloatingSummaryIsland = memo(function FloatingSummaryIsland({
   onOpenMemory,
   onOpenSubagents,
   onOpenSideChat,
+  onSelectUiCard,
   onOpenSubsession,
   onOpenChanges,
   onRequestClose,
@@ -441,6 +576,13 @@ export const FloatingSummaryIsland = memo(function FloatingSummaryIsland({
       : () => {
           if (mode === "overlay") onRequestClose?.();
           onOpenSideChat();
+        };
+  const handleUiCardSelect =
+    onSelectUiCard === undefined
+      ? undefined
+      : (cardId: string) => {
+          if (mode === "overlay") onRequestClose?.();
+          onSelectUiCard(cardId);
         };
   const handleSubsessionClick =
     onOpenSubsession === undefined
@@ -498,6 +640,16 @@ export const FloatingSummaryIsland = memo(function FloatingSummaryIsland({
                   labels={labels}
                   onOpenSubagents={handleSubagentsClick}
                   onOpenSideChat={handleSideChatClick}
+                  interactive={open}
+                />
+              );
+            case "ui-cards":
+              return (
+                <UiCardsSection
+                  key="ui-cards"
+                  section={section}
+                  labels={labels}
+                  onSelectUiCard={handleUiCardSelect}
                   interactive={open}
                 />
               );

@@ -19,6 +19,7 @@ import {
 export const ACCOUNT_STORAGE_KEY = "codexhost.relayV2.account.v1";
 export const MOBILE_DEVICE_ID_STORAGE_KEY = "codexhost.relayV2.mobileDeviceId.v1";
 export const DEFAULT_ACCOUNT_API_URL = "https://account.chost.dev";
+export const DEFAULT_RELAY_V2_URL = "https://ws.chost.dev";
 
 const PAIR_ECDH_RAW_PUBLIC_KEY_BYTES = 65;
 const PAIR_AES_GCM_IV_BYTES = 12;
@@ -27,6 +28,39 @@ const PAIR_RELAY_HOST_ID_RE = /^[a-z2-7]{26}$/;
 const PAIR_RELAY_PIN_RE = /^[A-Za-z0-9_-]{43}$/;
 const PAIR_DEFAULT_POLL_INTERVAL_MS = 600;
 const PAIR_DEFAULT_TIMEOUT_MS = 30_000;
+const RELAY_HTTP_TIMEOUT_MS = 8_000;
+
+const OFFICIAL_RELAY_NODE_HOST_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.n\.chost\.dev$/;
+
+function isTrustedOfficialRelayUrl(parsed) {
+  if (parsed.protocol !== "https:" || parsed.username || parsed.password) return false;
+  if (parsed.port && parsed.port !== "443") return false;
+  const host = parsed.hostname.toLowerCase();
+  return host === "ws.chost.dev" || OFFICIAL_RELAY_NODE_HOST_RE.test(host);
+}
+
+function isAllowedRelayBaseUrl(rawUrl, configuredRelayBaseUrl = "") {
+  try {
+    const parsed = new URL(rawUrl);
+    if (isTrustedOfficialRelayUrl(parsed)) return true;
+    if (configuredRelayBaseUrl) {
+      const configured = new URL(configuredRelayBaseUrl);
+      if (
+        parsed.origin === configured.origin &&
+        (parsed.protocol === "https:" ||
+          (parsed.protocol === "http:" &&
+            (parsed.hostname === "localhost" ||
+              parsed.hostname === "127.0.0.1" ||
+              parsed.hostname === "::1")))
+      ) {
+        return true;
+      }
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
 
 function getPairCrypto() {
   const c = globalThis.crypto;
@@ -248,6 +282,15 @@ export function resolveAccountApiBaseUrl(overrideUrl = "") {
   return raw.replace(/\/+$/, "");
 }
 
+export function resolveRelayV2BaseUrl(overrideUrl = "") {
+  const raw =
+    (typeof overrideUrl === "string" && overrideUrl.trim()) ||
+    (typeof globalThis.__CODEXHOST_RELAY_V2_URL__ === "string" &&
+      globalThis.__CODEXHOST_RELAY_V2_URL__.trim()) ||
+    DEFAULT_RELAY_V2_URL;
+  return raw.replace(/\/+$/, "");
+}
+
 function normalizeAccountUser(raw) {
   if (!raw || typeof raw !== "object") return null;
   const id = typeof raw.id === "string" ? raw.id.trim() : "";
@@ -282,9 +325,13 @@ export function loadAccountSession(storage = globalThis.localStorage) {
     if (!parsed || typeof parsed !== "object") return null;
     const accessToken = typeof parsed.accessToken === "string" ? parsed.accessToken.trim() : "";
     const refreshToken = typeof parsed.refreshToken === "string" ? parsed.refreshToken.trim() : "";
+    const relayToken =
+      typeof parsed.relayToken === "string" && parsed.relayToken.trim()
+        ? parsed.relayToken.trim()
+        : null;
     const user = normalizeAccountUser(parsed.user);
     if (!accessToken || !refreshToken || !user) return null;
-    return { accessToken, refreshToken, user };
+    return { accessToken, refreshToken, ...(relayToken ? { relayToken } : {}), user };
   } catch {
     return null;
   }
@@ -294,8 +341,12 @@ export function saveAccountSession(session, storage = globalThis.localStorage) {
   const user = normalizeAccountUser(session?.user);
   const accessToken = typeof session?.accessToken === "string" ? session.accessToken.trim() : "";
   const refreshToken = typeof session?.refreshToken === "string" ? session.refreshToken.trim() : "";
+  const relayToken =
+    typeof session?.relayToken === "string" && session.relayToken.trim()
+      ? session.relayToken.trim()
+      : null;
   if (!accessToken || !refreshToken || !user) return null;
-  const normalized = { accessToken, refreshToken, user };
+  const normalized = { accessToken, refreshToken, ...(relayToken ? { relayToken } : {}), user };
   try {
     storage?.setItem?.(ACCOUNT_STORAGE_KEY, JSON.stringify(normalized));
   } catch {
@@ -429,9 +480,89 @@ async function safeReadAccountJson(response) {
   }
 }
 
+export function mergeRelayOnlineHostsWithDirectory(
+  directoryDevices,
+  relayHosts,
+  defaultRelayUrl = DEFAULT_RELAY_V2_URL,
+) {
+  const baseDevices = Array.isArray(directoryDevices)
+    ? directoryDevices.map((d) => ({ ...d }))
+    : [];
+  if (!Array.isArray(relayHosts)) {
+    return baseDevices;
+  }
+
+  const normalizedDefaultRelay = resolveRelayV2BaseUrl(defaultRelayUrl);
+  const matchedIndices = new Set();
+
+  for (const host of relayHosts) {
+    if (!host || typeof host !== "object") continue;
+    const hostId = typeof host.hostId === "string" ? host.hostId.trim() : "";
+    if (!PAIR_RELAY_HOST_ID_RE.test(hostId)) continue;
+    const hostDeviceId = typeof host.deviceId === "string" ? host.deviceId.trim() : "";
+    const relayUrl =
+      typeof host.primaryRelayUrl === "string" && host.primaryRelayUrl.trim()
+        ? host.primaryRelayUrl.trim().replace(/\/+$/, "")
+        : normalizedDefaultRelay;
+    const supportsAccountPair = Boolean(host.supportsAccountPair);
+    const connectedAt = Number(host.connectedAt) || 0;
+
+    const matchIdx = baseDevices.findIndex((dev, idx) => {
+      if (matchedIndices.has(idx)) return false;
+      if (hostDeviceId && dev.deviceId === hostDeviceId) return true;
+      return (
+        typeof dev.relayHostId === "string" &&
+        dev.relayHostId.trim().toLowerCase() === hostId.toLowerCase()
+      );
+    });
+
+    if (matchIdx >= 0) {
+      matchedIndices.add(matchIdx);
+      const existing = baseDevices[matchIdx];
+      baseDevices[matchIdx] = {
+        ...existing,
+        name: (typeof host.name === "string" && host.name.trim()) || existing.name,
+        platform: (typeof host.platform === "string" && host.platform.trim()) || existing.platform,
+        appVersion:
+          (typeof host.appVersion === "string" && host.appVersion.trim()) || existing.appVersion,
+        relayHostId: hostId,
+        relayUrl,
+        supportsAccountPair,
+        shareable: typeof host.shareable === "boolean" ? host.shareable : existing.shareable,
+        shareFingerprint:
+          (typeof host.shareFingerprint === "string" && host.shareFingerprint.trim()) ||
+          existing.shareFingerprint,
+        reachability: "global",
+        online: true,
+        lastSeenAt: Math.max(Number(existing.lastSeenAt) || 0, connectedAt),
+      };
+    } else {
+      const synthDeviceId = hostDeviceId || hostId;
+      baseDevices.push({
+        deviceId: synthDeviceId,
+        name: (typeof host.name === "string" && host.name.trim()) || hostId.slice(0, 12),
+        platform: (typeof host.platform === "string" && host.platform.trim()) || "unknown",
+        appVersion: (typeof host.appVersion === "string" && host.appVersion.trim()) || "",
+        relayHostId: hostId,
+        relayUrl,
+        supportsAccountPair,
+        shareable: host.shareable !== false,
+        shareFingerprint:
+          (typeof host.shareFingerprint === "string" && host.shareFingerprint.trim()) || "",
+        reachability: "global",
+        online: true,
+        lastSeenAt: connectedAt || Date.now(),
+      });
+    }
+  }
+
+  return baseDevices;
+}
+
 export class AccountPairClient {
   constructor(options = {}) {
     this.baseUrl = resolveAccountApiBaseUrl(options.baseUrl);
+    this.relayBaseUrl = resolveRelayV2BaseUrl(options.relayBaseUrl);
     this._fetch = options.fetchImpl || ((input, init) => globalThis.fetch(input, init));
     this._storage =
       options.storage !== undefined
@@ -443,7 +574,10 @@ export class AccountPairClient {
     this._sleep = options.sleep || defaultPairSleep;
     this._clientMeta = options.clientMeta || detectWebShellClientMeta();
     this._session = loadAccountSession(this._storage);
+    this._sessionEpoch = 0;
     this._refreshPromise = null;
+    this._relayTokenPromise = null;
+    this._relayTokenEpoch = -1;
   }
 
   getSession() {
@@ -513,6 +647,7 @@ export class AccountPairClient {
         {
           accessToken: res.data.accessToken,
           refreshToken: res.data.refreshToken,
+          relayToken: res.data.relayToken,
           user: res.data.user,
         },
         this._storage,
@@ -520,6 +655,7 @@ export class AccountPairClient {
       if (!saved) {
         throw makeAccountError("Invalid approved session payload", "INVALID_SESSION", res.status);
       }
+      this._sessionEpoch += 1;
       this._session = saved;
     }
     return res.data;
@@ -529,20 +665,55 @@ export class AccountPairClient {
     if (this._refreshPromise) {
       return this._refreshPromise;
     }
-    const current = this.getSession();
+    const startEpoch = this._sessionEpoch;
+    const cached = this.getSession();
+    const storedBefore = loadAccountSession(this._storage);
+    if (
+      cached &&
+      storedBefore &&
+      storedBefore.refreshToken &&
+      storedBefore.refreshToken !== cached.refreshToken &&
+      storedBefore.accessToken !== cached.accessToken
+    ) {
+      this._session = storedBefore;
+      return storedBefore;
+    }
+    const current = storedBefore || cached;
     if (!current?.refreshToken) {
+      this._sessionEpoch += 1;
       this._session = null;
       clearAccountSession(this._storage);
       throw makeAccountError("Session expired", "SESSION_EXPIRED", 401);
     }
 
-    this._refreshPromise = (async () => {
+    const promise = (async () => {
       const res = await this._requestJson("/v1/auth/refresh", {
         method: "POST",
         body: { refreshToken: current.refreshToken },
       });
+      if (this._sessionEpoch !== startEpoch) {
+        if (res.ok && typeof res.data?.refreshToken === "string" && res.data.refreshToken) {
+          void this._requestJson("/v1/auth/logout", {
+            method: "POST",
+            body: { refreshToken: res.data.refreshToken },
+          }).catch(() => {});
+        }
+        throw makeAccountError("Session expired", "SESSION_EXPIRED", 401);
+      }
       if (!res.ok || !res.data?.accessToken || !res.data?.refreshToken) {
+        if (res.status === 409) {
+          const latestFromStorage = loadAccountSession(this._storage);
+          if (
+            latestFromStorage &&
+            latestFromStorage.refreshToken &&
+            latestFromStorage.refreshToken !== current.refreshToken
+          ) {
+            this._session = latestFromStorage;
+            return latestFromStorage;
+          }
+        }
         if (res.status === 401 || res.status === 403 || res.status === 400) {
+          this._sessionEpoch += 1;
           this._session = null;
           clearAccountSession(this._storage);
           throw makeAccountError(
@@ -561,11 +732,13 @@ export class AccountPairClient {
         {
           accessToken: res.data.accessToken,
           refreshToken: res.data.refreshToken,
+          relayToken: res.data.relayToken || current.relayToken,
           user: res.data.user || current.user,
         },
         this._storage,
       );
       if (!next) {
+        this._sessionEpoch += 1;
         this._session = null;
         clearAccountSession(this._storage);
         throw makeAccountError("Invalid refreshed session", "SESSION_EXPIRED", 401);
@@ -573,10 +746,13 @@ export class AccountPairClient {
       this._session = next;
       return next;
     })().finally(() => {
-      this._refreshPromise = null;
+      if (this._refreshPromise === promise) {
+        this._refreshPromise = null;
+      }
     });
 
-    return this._refreshPromise;
+    this._refreshPromise = promise;
+    return promise;
   }
 
   async fetchAuthorizedJson(path, options = {}) {
@@ -600,11 +776,13 @@ export class AccountPairClient {
       res = await doFetch(session.accessToken);
     }
     if (res.status === 401) {
+      this._sessionEpoch += 1;
       this._session = null;
       clearAccountSession(this._storage);
       throw makeAccountError(res.data?.error || "Session expired", "SESSION_EXPIRED", 401);
     }
     if (res.status === 403 && res.data?.error === "account_disabled") {
+      this._sessionEpoch += 1;
       this._session = null;
       clearAccountSession(this._storage);
       throw makeAccountError("Account disabled", "ACCOUNT_DISABLED", 403);
@@ -614,6 +792,7 @@ export class AccountPairClient {
 
   async logout() {
     const current = this.getSession();
+    this._sessionEpoch += 1;
     this._session = null;
     clearAccountSession(this._storage);
     if (!current?.refreshToken) return;
@@ -644,19 +823,244 @@ export class AccountPairClient {
     return res.data;
   }
 
+  async ensureRelayToken({ forceRefresh = false, signal } = {}) {
+    const current = this.getSession();
+    if (!current) return null;
+    if (!forceRefresh && current.relayToken) {
+      return current.relayToken;
+    }
+    const epoch = this._sessionEpoch;
+    if (this._relayTokenPromise && this._relayTokenEpoch === epoch) {
+      return this._relayTokenPromise;
+    }
+    const promise = (async () => {
+      try {
+        const res = await this.fetchAuthorizedJson("/v1/relay-token", {
+          method: "POST",
+          signal,
+        });
+        if (this._sessionEpoch !== epoch) return null;
+        const token =
+          res.ok && typeof res.data?.relayToken === "string" ? res.data.relayToken.trim() : "";
+        if (!token) return current.relayToken || null;
+        const latest = this.getSession();
+        if (latest && this._sessionEpoch === epoch) {
+          const updated = saveAccountSession({ ...latest, relayToken: token }, this._storage);
+          if (updated) this._session = updated;
+        }
+        return this._sessionEpoch === epoch ? token : null;
+      } catch (err) {
+        if (err?.name === "AbortError" || err?.code === "ABORTED") throw err;
+        return this._sessionEpoch === epoch ? current.relayToken || null : null;
+      }
+    })().finally(() => {
+      if (this._relayTokenPromise === promise) {
+        this._relayTokenPromise = null;
+        this._relayTokenEpoch = -1;
+      }
+    });
+    this._relayTokenPromise = promise;
+    this._relayTokenEpoch = epoch;
+    return promise;
+  }
+
+  async _fetchRelayJson(relayBaseUrl, path, { method = "GET", body, signal } = {}) {
+    const base = resolveRelayV2BaseUrl(relayBaseUrl || this.relayBaseUrl);
+    if (!isAllowedRelayBaseUrl(base, this.relayBaseUrl)) return null;
+    let token = this.getSession()?.relayToken || null;
+    if (!token) {
+      token = await this.ensureRelayToken({ signal });
+      if (!token) return null;
+    }
+    const send = async (bearer) => {
+      const headers = { authorization: `Bearer ${bearer}` };
+      let payload;
+      if (body !== undefined) {
+        headers["content-type"] = "application/json";
+        payload = JSON.stringify(body);
+      }
+      if (signal?.aborted) {
+        throw createAbortError();
+      }
+      const timeoutController = new AbortController();
+      let timedOut = false;
+      const onExternalAbort = () => timeoutController.abort();
+      signal?.addEventListener?.("abort", onExternalAbort, { once: true });
+      const timer = setTimeout(() => {
+        timedOut = true;
+        timeoutController.abort();
+      }, RELAY_HTTP_TIMEOUT_MS);
+      if (typeof timer?.unref === "function") timer.unref();
+      try {
+        const res = await this._fetch(`${base}${path}`, {
+          method,
+          headers,
+          body: payload,
+          signal: timeoutController.signal,
+        });
+        const data = await safeReadAccountJson(res);
+        return { status: res.status, ok: res.ok, data };
+      } catch (err) {
+        if (timedOut && !signal?.aborted) {
+          return null;
+        }
+        if (signal?.aborted) {
+          throw err?.name === "AbortError" ? err : createAbortError();
+        }
+        throw err;
+      } finally {
+        clearTimeout(timer);
+        signal?.removeEventListener?.("abort", onExternalAbort);
+      }
+    };
+    let res = await send(token);
+    if (!res) return null;
+    if (res.status === 401) {
+      const refreshed = await this.ensureRelayToken({ forceRefresh: true, signal });
+      if (!refreshed || refreshed === token) return res;
+      token = refreshed;
+      res = await send(token);
+    }
+    return res;
+  }
+
+  async fetchRelayOnlineHosts({ signal } = {}) {
+    try {
+      const res = await this._fetchRelayJson(this.relayBaseUrl, "/v2/account/hosts", {
+        method: "GET",
+        signal,
+      });
+      if (!res || !res.ok || !Array.isArray(res.data?.hosts)) {
+        return null;
+      }
+      return res.data.hosts;
+    } catch {
+      return null;
+    }
+  }
+
   async listDevices({ signal } = {}) {
-    const res = await this.fetchAuthorizedJson("/v1/devices", { method: "GET", signal });
+    const [dirOutcome, relayOutcome] = await Promise.allSettled([
+      this.fetchAuthorizedJson("/v1/devices", { method: "GET", signal }),
+      this.fetchRelayOnlineHosts({ signal }),
+    ]);
+
+    const relayHosts = relayOutcome.status === "fulfilled" ? relayOutcome.value : null;
+
+    if (dirOutcome.status === "rejected") {
+      const err = dirOutcome.reason;
+      if (
+        err?.code === "SESSION_EXPIRED" ||
+        err?.code === "ACCOUNT_DISABLED" ||
+        err?.code === "NOT_SIGNED_IN"
+      ) {
+        throw err;
+      }
+      if (relayHosts !== null) {
+        return {
+          serverTime: this._now(),
+          devices: mergeRelayOnlineHostsWithDirectory([], relayHosts, this.relayBaseUrl),
+        };
+      }
+      throw err;
+    }
+
+    const res = dirOutcome.value;
     if (!res.ok || !Array.isArray(res.data?.devices)) {
+      if (relayHosts !== null) {
+        return {
+          serverTime: this._now(),
+          devices: mergeRelayOnlineHostsWithDirectory([], relayHosts, this.relayBaseUrl),
+        };
+      }
       throw makeAccountError(
         res.data?.error || `Failed to load devices (${res.status})`,
         res.data?.error || "DEVICES_FAILED",
         res.status,
       );
     }
+
     return {
       serverTime: Number(res.data.serverTime) || this._now(),
-      devices: res.data.devices,
+      devices: mergeRelayOnlineHostsWithDirectory(res.data.devices, relayHosts, this.relayBaseUrl),
     };
+  }
+
+  async _tryPairViaRelay1RTT(device, { signal, onPhase } = {}) {
+    const hostId = typeof device?.relayHostId === "string" ? device.relayHostId.trim() : "";
+    if (!PAIR_RELAY_HOST_ID_RE.test(hostId) || !device?.supportsAccountPair) {
+      return null;
+    }
+
+    const fromDeviceId = this.getDeviceId();
+    const { privateKey, publicKeyBase64Url } = await generateEphemeralPairKeyPair();
+    const reqBytes = getPairCrypto().getRandomValues(new Uint8Array(12));
+    const requestId = `rpair_${bytesToBase64Url(reqBytes)}`;
+    const relayBase =
+      typeof device.relayUrl === "string" && device.relayUrl.trim()
+        ? device.relayUrl.trim()
+        : this.relayBaseUrl;
+
+    onPhase?.("requesting");
+    let res;
+    try {
+      res = await this._fetchRelayJson(
+        relayBase,
+        `/v2/account/pair/${encodeURIComponent(hostId)}`,
+        {
+          method: "POST",
+          body: {
+            requestId,
+            fromDeviceId,
+            fromName: this._clientMeta.clientName,
+            fromPlatform: this._clientMeta.platform,
+            fromPublicKey: publicKeyBase64Url,
+          },
+          signal,
+        },
+      );
+    } catch (err) {
+      if (err?.name === "AbortError" || err?.code === "ABORTED") throw err;
+      return null;
+    }
+
+    if (!res) return null;
+    if (res.status === 403 && (res.data?.code === "rejected" || res.data?.code === "suppressed")) {
+      throw makeAccountError(res.data?.error || "Pairing rejected", "PAIR_REJECTED", 403);
+    }
+    if (!res.ok || !res.data?.ok || !res.data?.toPublicKey || !res.data?.bToACiphertext) {
+      return null;
+    }
+
+    const reportedToDeviceId =
+      typeof res.data.toDeviceId === "string" ? res.data.toDeviceId.trim() : "";
+    const expectStrictDeviceId = Boolean(device.deviceId && device.deviceId !== hostId);
+    if (expectStrictDeviceId && reportedToDeviceId && reportedToDeviceId !== device.deviceId) {
+      throw makeAccountError(
+        "Pairing response deviceId does not match target device",
+        "DEVICE_ID_MISMATCH",
+        409,
+      );
+    }
+    const toDeviceId = expectStrictDeviceId
+      ? device.deviceId
+      : reportedToDeviceId || device.deviceId;
+    onPhase?.("decrypting");
+    const { sasCode, keyBtoA } = await derivePairSessionKeys({
+      ownPrivateKey: privateKey,
+      peerPublicKeyBase64Url: res.data.toPublicKey,
+      requestId,
+      fromDeviceId,
+      toDeviceId,
+    });
+    const payload = await decryptPeerShareEnvelope(keyBtoA, res.data.bToACiphertext, {
+      requestId,
+      fromDeviceId,
+      toDeviceId,
+      direction: "b2a",
+    });
+
+    return { requestId, sasCode, payload };
   }
 
   async pairAndGetRelayProfile(
@@ -671,6 +1075,12 @@ export class AccountPairClient {
     if (!device?.deviceId) {
       throw makeAccountError("Invalid target device", "INVALID_DEVICE");
     }
+
+    const fastResult = await this._tryPairViaRelay1RTT(device, { signal, onPhase });
+    if (fastResult) {
+      return fastResult;
+    }
+
     const fromDeviceId = this.getDeviceId();
     const { privateKey, publicKeyBase64Url } = await generateEphemeralPairKeyPair();
 

@@ -178,6 +178,7 @@ final class AccountManager: ObservableObject {
                     let newCredentials = AccountCredentials(
                         accessToken: accessToken,
                         refreshToken: refreshToken,
+                        relayToken: poll.relayToken,
                         user: user,
                         mobileDeviceId: mobileId
                     )
@@ -272,6 +273,69 @@ final class AccountManager: ObservableObject {
             var finalized = false
 
             do {
+                if device.supportsAccountPair,
+                   let relayHostId = device.relayHostId,
+                   !relayHostId.isEmpty {
+                    let fastRequestId = "rpair_\(UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased())"
+                    let fastResult = await apiClient.sendRelayPairRequest(
+                        relayBaseURL: device.relayUrl,
+                        hostId: relayHostId,
+                        requestId: fastRequestId,
+                        fromDeviceId: creds.mobileDeviceId,
+                        fromName: UIDevice.current.name,
+                        initiatorPubKey: ephemeral.publicKeyBase64Url
+                    )
+                    guard !Task.isCancelled, activePairingAttemptId == attemptId else {
+                        throw CancellationError()
+                    }
+                    switch fastResult {
+                    case .rejected:
+                        throw PairingFailure.rejected
+                    case .response(let fastResp):
+                        let reportedToDeviceId = fastResp.toDeviceId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                        let expectStrictDeviceId = !device.deviceId.isEmpty && device.deviceId != relayHostId
+                        if expectStrictDeviceId, !reportedToDeviceId.isEmpty, reportedToDeviceId != device.deviceId {
+                            throw AccountAPIError.invalidResponse
+                        }
+                        let toDeviceId = expectStrictDeviceId
+                            ? device.deviceId
+                            : (reportedToDeviceId.isEmpty ? device.deviceId : reportedToDeviceId)
+                        guard let responderPubKey = fastResp.toPublicKey,
+                              let ciphertext = fastResp.bToACiphertext else {
+                            throw AccountAPIError.invalidResponse
+                        }
+                        let keys = try DevicePairCrypto.deriveSessionKeys(
+                            ownPrivateKey: ephemeral.privateKey,
+                            peerPublicKeyBase64Url: responderPubKey,
+                            requestId: fastRequestId,
+                            fromDeviceId: creds.mobileDeviceId,
+                            toDeviceId: toDeviceId
+                        )
+                        if activePairingAttemptId == attemptId {
+                            pairingSasCode = keys.sasCode
+                        }
+                        let payload = try DevicePairCrypto.decryptPeerShareEnvelope(
+                            key: keys.keyBtoA,
+                            ciphertextBase64Url: ciphertext,
+                            requestId: fastRequestId,
+                            fromDeviceId: creds.mobileDeviceId,
+                            toDeviceId: toDeviceId,
+                            direction: "b2a"
+                        )
+                        let saved = try hostStore.upsertFromAccountPairing(
+                            payload: payload,
+                            accountDeviceId: device.deviceId,
+                            shareFingerprint: device.normalizedShareFingerprint,
+                            existingProfileId: existingProfile?.id
+                        )
+                        finalized = true
+                        resultBox.value = saved
+                        return
+                    case .unavailable:
+                        break
+                    }
+                }
+
                 let created = try await apiClient.createPairRequest(
                     fromDeviceId: creds.mobileDeviceId,
                     fromName: UIDevice.current.name,

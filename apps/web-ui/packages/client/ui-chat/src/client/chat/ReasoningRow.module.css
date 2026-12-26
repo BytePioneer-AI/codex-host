@@ -34,7 +34,8 @@
   )
   .root[data-expanded]
   [data-open]
-  [data-disclosure-row] {
+  [data-disclosure-row],
+:global([data-phone-stage-active]) .root[data-expanded] [data-open] [data-disclosure-row] {
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
 }

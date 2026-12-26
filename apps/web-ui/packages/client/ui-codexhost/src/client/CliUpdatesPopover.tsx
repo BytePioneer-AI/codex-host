@@ -6,6 +6,7 @@ import {
   IconChevronRightOutlineRegular,
   IconRefreshOutlineRegular,
   MenuSurface,
+  StateDot,
   usePresenceExit,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type {
@@ -57,15 +58,6 @@ function errorLabelForRow(row: CliUpdateRow, t: Translate): string {
     default:
       return row.errorMessage ?? t("opsStrip.cliError.failed");
   }
-}
-
-function SpinnerIcon({ className }: { readonly className?: string }) {
-  return (
-    <svg className={className} viewBox="0 0 14 14" aria-hidden="true">
-      <circle cx="7" cy="7" r="5" className={css.spinnerTrack} />
-      <path d="M7 2a5 5 0 0 1 5 5" className={css.spinnerArc} />
-    </svg>
-  );
 }
 
 export function CliUpdatesPopover({
@@ -151,7 +143,7 @@ export function CliUpdatesPopover({
               data-cli-updates-bulk=""
               disabled
             >
-              <SpinnerIcon className={css.buttonSpinner} />
+              <StateDot state="ongoing" size={13} inheritColor />
               <span>
                 {t("opsStrip.cliUpdatingProgress", {
                   done: String(waveCompleted),
@@ -272,7 +264,7 @@ export function CliUpdatesPopover({
                   </button>
                 ) : row.status === "updating" ? (
                   <span className={css.updatingStatus} role="status">
-                    <SpinnerIcon className={css.rowSpinner} />
+                    <StateDot state="ongoing" size={13} inheritColor />
                     <span>{t("opsStrip.cliUpdating")}</span>
                   </span>
                 ) : row.status === "updated" ? (

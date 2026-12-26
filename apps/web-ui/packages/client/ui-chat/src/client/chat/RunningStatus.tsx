@@ -22,7 +22,7 @@ interface RunningStatusProps {
 /**
  * Show live elapsed time after the current Turn's content without announcing ticks.
  * @param props - Current Turn start time, optional native progress, and localized copy.
- * @returns the blue running indicator; mount only while the Session is running.
+ * @returns the running indicator; mount only while the Session is running.
  */
 export const RunningStatus = memo(function RunningStatus({
   startTime,

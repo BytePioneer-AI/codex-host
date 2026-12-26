@@ -8,6 +8,7 @@ import {
   encodeSidebarBrowserDirectAck,
   encodeSidebarBrowserDirectFragment,
   parseSidebarBrowserClientMessage,
+  parseSidebarBrowserControlState,
   parseSidebarBrowserDirectClientMessage,
   parseSidebarBrowserDirectServerMessage,
   parseSidebarBrowserTransport,
@@ -85,5 +86,87 @@ describe("sidebar browser direct protocol", () => {
     expect(decodeSidebarBrowserDirectFragment(bytes)).toBeUndefined();
     view.setUint32(16, fragment.total - 1);
     expect(decodeSidebarBrowserDirectFragment(bytes)).toBeUndefined();
+  });
+
+  it("validates control client messages and control-state server messages", () => {
+    expect(parseSidebarBrowserClientMessage({ type: "control", action: "takeover" })).toEqual({
+      type: "control",
+      action: "takeover",
+    });
+    expect(parseSidebarBrowserClientMessage({ type: "control", action: "handback" })).toEqual({
+      type: "control",
+      action: "handback",
+    });
+    expect(parseSidebarBrowserClientMessage({ type: "control", action: "pause" })).toBeUndefined();
+    expect(parseSidebarBrowserClientMessage({ type: "control" })).toBeUndefined();
+
+    const idle = {
+      type: "control-state",
+      mode: "idle",
+      revision: 0,
+      collabTab: true,
+      boundThreadId: "thread-1",
+      boundAgentLabel: "Claude",
+      displayUrl: "http://localhost:3000/",
+      canHandback: false,
+    } as const;
+    expect(parseSidebarBrowserControlState(idle)).toEqual(idle);
+
+    const driving = {
+      type: "control-state",
+      mode: "agent_driving",
+      revision: 3,
+      collabTab: true,
+      threadId: "thread-1",
+      agentLabel: "Claude",
+      actionText: "Clicking Save",
+      actionKind: "click",
+      targetRect: {
+        x: 120,
+        y: 240,
+        width: 88,
+        height: 36,
+        viewportWidth: 1280,
+        viewportHeight: 800,
+      },
+      actionSeq: 4,
+      startedAt: 1735130000000,
+    } as const;
+    expect(parseSidebarBrowserControlState(driving)).toEqual(driving);
+    expect(
+      parseSidebarBrowserControlState({
+        ...driving,
+        actionKind: "check",
+      }),
+    ).toEqual({
+      ...driving,
+      actionKind: "check",
+    });
+    expect(
+      parseSidebarBrowserControlState({
+        ...driving,
+        actionKind: "invalid",
+      }),
+    ).toBeUndefined();
+    expect(
+      parseSidebarBrowserControlState({
+        ...driving,
+        targetRect: { ...driving.targetRect, viewportWidth: 0 },
+      }),
+    ).toBeUndefined();
+
+    const userControl = {
+      type: "control-state",
+      mode: "user_control",
+      revision: 4,
+      collabTab: true,
+      reason: "pointer_input",
+      previousThreadId: "thread-1",
+      previousAgentLabel: "Claude",
+      tookOverAt: 1735130005000,
+      canHandback: true,
+    } as const;
+    expect(parseSidebarBrowserControlState(userControl)).toEqual(userControl);
+    expect(parseSidebarBrowserControlState({ ...userControl, reason: "hover" })).toBeUndefined();
   });
 });

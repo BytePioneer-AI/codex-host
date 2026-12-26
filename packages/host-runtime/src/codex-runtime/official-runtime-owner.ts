@@ -18,6 +18,7 @@ import {
   officialStartupReason,
   type StartupReason,
 } from "../official-process-lifecycle.js";
+import { isManagedOfficialDeveloperInstructions } from "../ui-cards-prompt.js";
 import { CodexRuntime, type CodexRuntimeOutput } from "./codex-runtime.js";
 import { canInheritOfficialForkModel } from "./native-thread-controls.js";
 import { OfficialAdmissionError, type OfficialWorkGate } from "./official-work-gate.js";
@@ -664,8 +665,7 @@ export class OfficialRuntimeOwner {
       return params;
     }
     if (
-      !instructions.startsWith("<codexhost_role ") ||
-      !instructions.endsWith("</codexhost_role>") ||
+      !isManagedOfficialDeveloperInstructions(instructions) ||
       (params.developerInstructions != null && params.developerInstructions !== instructions)
     )
       throw new OfficialThreadRestorationError("Could not restore native Role instructions");

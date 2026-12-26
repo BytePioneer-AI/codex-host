@@ -1,6 +1,6 @@
 /** Common browser chrome; a presentation adapter attaches the page inside its content container. */
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import type { FormEvent, ReactNode } from "react";
+import type { FormEvent, KeyboardEvent, ReactNode } from "react";
 import { Globe02Icon, Key01Icon } from "@hugeicons/core-free-icons";
 import {
   Button,
@@ -8,6 +8,7 @@ import {
   IconChevronRightOutlineRegular,
   IconLinkOutlineRegular,
   IconRefreshOutlineRegular,
+  IconSparkleRegular,
   Tooltip,
   IconRightUpOutlineRegular,
   SHIELD_OUTLINE_PATH,
@@ -24,7 +25,13 @@ import type { BrowserInjected } from "../browser/BrowserController.ts";
 import { emptyBrowserFrame } from "../browser/BrowserFrame.ts";
 import { currentBrowserTarget } from "../browser/BrowserPersistence.ts";
 import type { BrowserStore } from "../browser/store.ts";
+import {
+  buildCollabTabKey,
+  isCollabTabKey,
+  type SidebarBrowserCollabStore,
+} from "../collab/collab-store.ts";
 import { getSidebarCookieImportBridge, type SidebarBrowserCookieOffer } from "../tauri/bridge.ts";
+import { BrowserAgentOverlay, BrowserDegradedControlBar } from "./BrowserAgentOverlay.tsx";
 import { AddressBarSignInChip, BrowserEmptySignInOffer } from "./BrowserSignInChrome.tsx";
 import { CookieImportModal } from "./CookieImportModal.tsx";
 import { extractSiteFromUrl } from "./cookie-import-helpers.ts";
@@ -61,7 +68,7 @@ function SandboxPolicyIcon({ sandboxed }: { readonly sandboxed: boolean }): Reac
 export type BrowserBodyProps = PropsRuntime<"sidebar.right.pane.tab"> &
   PropsStore<BrowserStore> &
   PropsLocale<"sidebarBrowser"> &
-  InjectFace<BrowserInjected>;
+  InjectFace<BrowserInjected & { readonly collabStore?: SidebarBrowserCollabStore }>;
 
 /** Render provider-neutral navigation state and optional controls. */
 export function BrowserBody(props: BrowserBodyProps): ReactNode {
@@ -75,9 +82,13 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
     reload,
     setSandbox,
     switchToStream,
+    takeover,
+    handback,
+    collabStore,
     useBrowserState,
     useStore,
     useTabInfo,
+    sessionId,
     t,
   } = props;
   const { tab } = useTabInfo();
@@ -92,7 +103,30 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
   );
   const saved = useStore((state) => state.byTab[tab.id]);
   const initial = useRef(saved);
-  const initialUrl = useRef(tab.navigation.params?.url);
+  const navParams = tab.navigation.params as
+    | {
+        readonly url?: string;
+        readonly tabKey?: string;
+        readonly collabTab?: boolean;
+        readonly attachOnly?: boolean;
+        readonly createdByAgent?: boolean;
+      }
+    | undefined;
+  const attachOnlyParam = useRef(
+    navParams?.attachOnly === true || (saved?.collabTab === true && navParams?.url === undefined),
+  );
+  const initialUrl = useRef(attachOnlyParam.current ? undefined : navParams?.url);
+  const initialDisplayUrl = useRef(
+    attachOnlyParam.current ? (navParams?.url ?? currentBrowserTarget(saved)?.url) : undefined,
+  );
+  const remoteTabKey = useRef(navParams?.tabKey ?? saved?.remoteTabKey);
+  const isCollabParam = useRef(
+    navParams?.collabTab === true ||
+      attachOnlyParam.current ||
+      saved?.collabTab === true ||
+      isCollabTabKey(navParams?.tabKey ?? saved?.remoteTabKey),
+  );
+  const createdByAgentParam = useRef(navParams?.createdByAgent ?? saved?.createdByAgent);
   const viewportId = useId();
   const [mountEpoch, setMountEpoch] = useState(0);
   const [cookieImportOpen, setCookieImportOpen] = useState(false);
@@ -103,9 +137,20 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
   const state = useBrowserState(tab.id);
   const frame = state?.frame ?? EMPTY_FRAME;
   const restoreTarget =
-    state === undefined ? currentBrowserTarget(initial.current) : state.restoreTarget;
+    state === undefined
+      ? attachOnlyParam.current
+        ? undefined
+        : currentBrowserTarget(initial.current)
+      : state.restoreTarget;
   const target = frame.target ?? restoreTarget;
-  const draft = state?.addressDraft ?? target?.url ?? initialUrl.current ?? "";
+  const draft =
+    state?.addressDraft ?? target?.url ?? initialDisplayUrl.current ?? initialUrl.current ?? "";
+
+  useEffect(() => {
+    if (collabStore === undefined) return;
+    const effectiveKey = remoteTabKey.current ?? `${String(sessionId)}:${tab.id}`;
+    return collabStore.bindTab(tab.id, String(sessionId), effectiveKey);
+  }, [collabStore, sessionId, tab.id]);
 
   useLayoutEffect(() => {
     const hide = mount({
@@ -115,6 +160,15 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
       applicationOrigin: window.location.origin,
       initial: initial.current,
       initialUrl: initialUrl.current,
+      ...(remoteTabKey.current === undefined ? {} : { remoteTabKey: remoteTabKey.current }),
+      ...(isCollabParam.current ? { collabTab: true } : {}),
+      ...(createdByAgentParam.current === undefined
+        ? {}
+        : { createdByAgent: createdByAgentParam.current }),
+      ...(attachOnlyParam.current ? { attachOnly: true } : {}),
+      ...(initialDisplayUrl.current === undefined
+        ? {}
+        : { initialDisplayUrl: initialDisplayUrl.current }),
       openTab: (url) => {
         tab.actions.openTab("browser", { params: { url }, revealIfOpened: false });
       },
@@ -128,9 +182,34 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
   const sandboxed = frame.sandboxEnabled;
   const failure = state?.addressFailure;
   const error = frame.error;
+  const isStreamCarrier = frame.carrierKind === undefined || frame.carrierKind === "stream";
+  const scalePercent =
+    isStreamCarrier && frame.streamScale !== undefined && frame.streamScale < 0.96
+      ? Math.max(10, Math.round(frame.streamScale * 100))
+      : undefined;
+  const canOpenInCollabStream =
+    frame.collabTab !== true && !isCollabParam.current && externalUrl !== undefined;
   const submit = (event: FormEvent): void => {
     event.preventDefault();
     submitAddress(tab.id, draft);
+  };
+  const handleKeyDownCapture = (event: KeyboardEvent<HTMLDivElement>): void => {
+    if (event.key === "Escape" && frame.agentControl?.mode === "agent_driving") {
+      event.preventDefault();
+      event.stopPropagation();
+      takeover(tab.id, "manual_button");
+    }
+  };
+  const handleOpenCollabStream = (): void => {
+    if (externalUrl === undefined) return;
+    const nextKey = buildCollabTabKey(
+      String(sessionId),
+      `${tab.id}-${String(Date.now().toString(36))}`,
+    );
+    tab.actions.openTab("browser", {
+      params: { url: externalUrl, tabKey: nextKey, collabTab: true, createdByAgent: false },
+      revealIfOpened: false,
+    });
   };
   const handleOpenBatchImport = (initialView: "wizard" | "imported" = "wizard"): void => {
     setCookieModalOffer(null);
@@ -147,7 +226,7 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
   };
 
   return (
-    <div className={css.root}>
+    <div className={css.root} onKeyDownCapture={handleKeyDownCapture}>
       <form className={css.toolbar} onSubmit={submit}>
         <button
           type="button"
@@ -204,6 +283,19 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
             }}
           />
           {unknown && <span className={css.addressChanged}>{t("address.changed")}</span>}
+          {scalePercent !== undefined && !unknown && (
+            <Tooltip
+              label={t("collab.scaleTooltip", { percent: String(scalePercent) })}
+              side="bottom"
+            >
+              <span
+                className={css.addressScaleBadge}
+                aria-label={t("collab.scaleTooltip", { percent: String(scalePercent) })}
+              >
+                {`${String(scalePercent)}%`}
+              </span>
+            </Tooltip>
+          )}
           <AddressBarSignInChip
             bridge={cookieImportBridge}
             url={externalUrl}
@@ -237,6 +329,18 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
         >
           <IconRightUpOutlineRegular size={14} />
         </button>
+        {canOpenInCollabStream && (
+          <Tooltip label={t("collab.openCollabStream")} side="bottom" delayMs={500}>
+            <button
+              type="button"
+              className={css.tool}
+              aria-label={t("collab.openCollabStream")}
+              onClick={handleOpenCollabStream}
+            >
+              <IconSparkleRegular size={14} />
+            </button>
+          </Tooltip>
+        )}
         {cookieImportBridge !== undefined && (
           <Tooltip label={t("cookieImport.action")} side="bottom" delayMs={500}>
             <button
@@ -266,6 +370,18 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
           </button>
         )}
       </form>
+      {!isStreamCarrier && (
+        <BrowserDegradedControlBar
+          control={frame.agentControl}
+          onTakeover={() => {
+            takeover(tab.id, "manual_button");
+          }}
+          onHandback={() => {
+            handback(tab.id);
+          }}
+          t={t}
+        />
+      )}
       {sandboxed === false && (
         <div className={css.sandboxWarning} role="status">
           {t("sandbox.warning")}
@@ -321,6 +437,19 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
       )}
       <div className={css.content} aria-busy={frame.loading}>
         <div id={viewportId} className={css.viewport} aria-label={t("type.label")} />
+        {isStreamCarrier && (
+          <BrowserAgentOverlay
+            control={frame.agentControl}
+            streamMetrics={frame.streamMetrics}
+            onTakeover={() => {
+              takeover(tab.id, "manual_button");
+            }}
+            onHandback={() => {
+              handback(tab.id);
+            }}
+            t={t}
+          />
+        )}
         {restoreTarget !== undefined && (
           <section className={css.restore} aria-label={t("restore.previous")}>
             <p className={css.restoreLabel}>{t("restore.previous")}</p>
@@ -339,6 +468,12 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
           </section>
         )}
         {restoreTarget === undefined &&
+          !(
+            attachOnlyParam.current &&
+            (target !== undefined ||
+              frame.agentControl?.mode === "agent_driving" ||
+              frame.agentControl?.mode === "user_control")
+          ) &&
           (target === undefined || frame.loading) &&
           error === undefined && (
             <div className={css.placeholder}>

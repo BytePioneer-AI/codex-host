@@ -1,7 +1,7 @@
 /** Optional Electron status presentation; the native shell owns actions and Web owns visible copy. */
 import {
   IconDownloadOutlineRegular,
-  IconLoadingOutlineRegular,
+  StateDot,
   Tooltip,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { InjectFace, PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
@@ -113,7 +113,7 @@ export function DesktopUpdateIndicator({
           {error ? (
             <span className={css.errorDot} />
           ) : busy ? (
-            <IconLoadingOutlineRegular className={css.spinner} size={14} />
+            <StateDot state="ongoing" size={14} inheritColor />
           ) : (
             <IconDownloadOutlineRegular size={14} />
           )}

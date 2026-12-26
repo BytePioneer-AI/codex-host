@@ -40,6 +40,13 @@ export const KOFFI_RUNTIME_FILES = [
 
 const PLAYWRIGHT_EXCLUDED_DIRECTORIES = ["types", "bin", "lib/vite", "lib/tools"] as const;
 
+/** Resolve the playwright-core package installed for @codexhost/web-server (nested or hoisted). */
+export function resolvePlaywrightCoreSource(root: string): string {
+  const workspaceInstall = join(root, "packages/web-server/node_modules/playwright-core");
+  if (existsSync(join(workspaceInstall, "package.json"))) return workspaceInstall;
+  return join(root, "node_modules/playwright-core");
+}
+
 /** Keep Playwright runtime, browsers.json and notices; omit types, Vite UIs, CLI tools and install scripts. */
 export function shouldCopyPlaywrightCoreFile(relativePath: string): boolean {
   const normalized = relativePath.replaceAll("\\", "/");
@@ -111,7 +118,7 @@ export async function packReleaseWebSharedDependencies(options: {
   dependencies: string;
 }): Promise<void> {
   const { root, dependencies } = options;
-  const playwrightSource = join(root, "node_modules/playwright-core");
+  const playwrightSource = resolvePlaywrightCoreSource(root);
   const playwrightOutput = join(dependencies, "playwright-core");
   cpSync(playwrightSource, playwrightOutput, {
     recursive: true,

@@ -29,6 +29,8 @@ export interface RendererCreditsControl {
   trigger: HTMLButtonElement;
   popover: HTMLDivElement;
   anchor: HTMLElement | null;
+  renderOnPlacement: (() => void) | null;
+  refreshCountdown(): void;
   dispose(): void;
   place(anchor: HTMLElement | null): boolean;
 }
@@ -234,13 +236,12 @@ function refreshResetLines(popover: HTMLDivElement): void {
     const locale: RendererSettingsLocale =
       element.dataset.codexhostResetLocale === "zh-CN" ? "zh-CN" : "en";
     const exact = resetLabel(resetsAt, locale, rendererCreditsMessages(locale));
-    if (element.dataset.codexhostResetCompact === "1") {
-      const compact = formatAccountCreditsCompactCountdown(resetsAt, locale, nowMs);
-      element.textContent = `· ${compact ?? exact}`;
-    } else {
-      element.textContent = formatAccountCreditsResetCountdown(resetsAt, locale, nowMs) ?? exact;
-    }
-    element.title = exact;
+    const text =
+      element.dataset.codexhostResetCompact === "1"
+        ? `· ${formatAccountCreditsCompactCountdown(resetsAt, locale, nowMs) ?? exact}`
+        : (formatAccountCreditsResetCountdown(resetsAt, locale, nowMs) ?? exact);
+    if (element.textContent !== text) element.textContent = text;
+    if (element.title !== exact) element.title = exact;
   }
 }
 
@@ -645,7 +646,12 @@ export function mountRendererCreditsControl(composerId: string): RendererCredits
     trigger,
     popover,
     anchor: null,
+    renderOnPlacement: null,
+    refreshCountdown() {
+      if (trigger.getAttribute("aria-expanded") === "true") refreshResetLines(popover);
+    },
     dispose() {
+      control.renderOnPlacement = null;
       closePopover(control);
       if (closeTimer !== null) window.clearTimeout(closeTimer);
       root.remove();
@@ -662,6 +668,7 @@ export function mountRendererCreditsControl(composerId: string): RendererCredits
       if (!anchor?.parentElement) return false;
       const parent = anchor.parentElement;
       if (
+        !control.renderOnPlacement &&
         control.anchor === anchor &&
         placementReference === anchor &&
         root.parentElement === parent &&
@@ -672,6 +679,7 @@ export function mountRendererCreditsControl(composerId: string): RendererCredits
       control.anchor = anchor;
       placementReference = anchor;
       if (root !== anchor) parent.insertBefore(root, anchor);
+      control.renderOnPlacement?.();
       return true;
     },
   };
@@ -801,6 +809,12 @@ export function renderRendererCreditsControl(
   locale: RendererSettingsLocale = "en",
   accountBalance: AccountBalanceSnapshot | null = null,
 ): boolean {
+  // The permission slot can disappear while the Composer stays mounted. Keep only the
+  // latest skipped render and discard it on a clear, even if the anchor is still missing.
+  control.renderOnPlacement =
+    !control.anchor?.parentElement && (accountCredits !== null || accountBalance !== null)
+      ? () => renderRendererCreditsControl(control, accountCredits, locale, accountBalance)
+      : null;
   if (accountCredits === null && accountBalance !== null && control.anchor?.parentElement) {
     return renderRendererBalanceControl(control, accountBalance, locale);
   }

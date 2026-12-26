@@ -53,7 +53,7 @@ import {
   isControlledSameOriginImageUrl,
   useControlledImagePreview,
 } from "../image-downsample/index.ts";
-import { IconLoadingOutlineRegular } from "../icons/index.tsx";
+import { StateDot } from "../StateDot.tsx";
 import type { PositionedBlock } from "./incremental.ts";
 import css from "./MarkdownText.module.css";
 
@@ -1197,7 +1197,7 @@ function LoadedMarkdownImage({
   const placeholder =
     framed && loading ? (
       <span className={css.imagePlaceholder} role="status" aria-live="polite">
-        <IconLoadingOutlineRegular size={16} className={css.imageSpinner} />
+        <StateDot state="ongoing" size={16} inheritColor />
         {preview !== undefined && <span>{preview.labels.loading}</span>}
       </span>
     ) : null;

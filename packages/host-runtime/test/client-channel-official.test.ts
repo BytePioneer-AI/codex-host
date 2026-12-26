@@ -15,6 +15,11 @@ import { NativeThreadIdleRelease } from "../src/native-thread-idle-release.js";
 import { ClientChannelEvents } from "../src/client-channel-events.js";
 import { officialCodexModelRef } from "../src/official-codex-model-ref.js";
 import {
+  formatSidebarBrowserPrompt,
+  mergeDeveloperInstructionsWithSidebarBrowserPrompt,
+} from "../src/sidebar-browser-prompt.js";
+import { appendUiCardsDeveloperInstructions } from "../src/ui-cards-prompt.js";
+import {
   createFixture,
   startPiThread,
   stopFixture,
@@ -256,6 +261,12 @@ it("routes official and external fork, metadata, queue, configuration, command, 
   const calls = request.mock.calls.length;
   expect(await host.handleClientRequest("turn/start", queuedInput)).toEqual(acceptedQueue);
   expect(request).toHaveBeenCalledTimes(calls);
+  const expectedDeveloperInstructions = mergeDeveloperInstructionsWithSidebarBrowserPrompt(
+    appendUiCardsDeveloperInstructions(undefined, {
+      environment: { HOME: home, USERPROFILE: home },
+    }),
+    formatSidebarBrowserPrompt({ environment: { HOME: home, USERPROFILE: home } }),
+  );
   await host.handleClientRequest("thread/start", {
     model: { id: "gpt/test" },
     projectlessWorkspace: { prompt: "a new task" },
@@ -264,6 +275,7 @@ it("routes official and external fork, metadata, queue, configuration, command, 
     model: "gpt/test",
     serviceTier: null,
     cwd: expect.stringContaining(path.join(home, "Documents", "Codex")),
+    developerInstructions: expectedDeveloperInstructions,
   });
   // A failed allocation happens before Codex creates a Thread, so it carries the retryable code.
   const projectlessRoot = path.join(home, "Documents", "Codex");
@@ -295,9 +307,13 @@ it("routes official and external fork, metadata, queue, configuration, command, 
     model: "gpt/test",
     serviceTier: "priority",
     cwd: "/workspace",
+    developerInstructions: expectedDeveloperInstructions,
   });
   await host.handleClientRequest("thread/start", { cwd: "/workspace" });
-  expect(request).toHaveBeenLastCalledWith("thread/start", { cwd: "/workspace" });
+  expect(request).toHaveBeenLastCalledWith("thread/start", {
+    cwd: "/workspace",
+    developerInstructions: expectedDeveloperInstructions,
+  });
   expect(await fixture.mappingStore.listThreads()).toHaveLength(1);
 });
 

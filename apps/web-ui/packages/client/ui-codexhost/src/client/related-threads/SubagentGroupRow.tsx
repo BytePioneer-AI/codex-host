@@ -12,6 +12,7 @@ import type { RelatedThreadCollabItem, RelatedThreadTarget } from "@codexhost/sh
 import {
   IconAgentPresetOutlineRegular,
   IconChevronRightOutlineRegular,
+  TextShimmer,
   Tooltip,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale, PropsRuntime, TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
@@ -96,9 +97,9 @@ function ShimmerText({
     return <span className={className}>{text}</span>;
   }
   return (
-    <span className={className ? `${css.shimmer} ${className}` : css.shimmer} data-text={text}>
-      {text}
-    </span>
+    <TextShimmer active className={className}>
+      {className ? <TextShimmer className={className}>{text}</TextShimmer> : text}
+    </TextShimmer>
   );
 }
 

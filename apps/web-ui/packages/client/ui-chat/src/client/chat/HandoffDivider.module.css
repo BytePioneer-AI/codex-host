@@ -193,7 +193,8 @@
 :global(
     body[data-codexhost-wallpaper] [data-chat-near-viewport-gate]:not([data-chat-near-viewport])
   )
-  .panel {
+  .panel,
+:global([data-phone-stage-active]) .panel {
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
 }

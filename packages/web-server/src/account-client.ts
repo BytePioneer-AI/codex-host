@@ -20,6 +20,7 @@ import { RpcError, type EventHub } from "./transport.ts";
 const DEFAULT_REFRESH_LEAD_MS = 5 * 60_000;
 const MIN_REFRESH_DELAY_MS = 30_000;
 const REFRESH_RETRY_ON_TRANSIENT_ERROR_MS = 30_000;
+const MAX_REFRESH_RETRY_BACKOFF_MS = 30 * 60_000;
 const DEFAULT_DEVICE_POLL_INTERVAL_SEC = 5;
 const SLOW_DOWN_INCREMENT_MS = 5_000;
 
@@ -158,6 +159,7 @@ export class AccountClient {
 
   private refreshTimer: NodeJS.Timeout | undefined;
   private inflightRefresh: Promise<boolean> | undefined;
+  private transientRefreshFailures = 0;
   private closed = false;
 
   constructor(private readonly options: AccountClientOptions) {
@@ -446,6 +448,7 @@ export class AccountClient {
 
   private clearSignedInState(errorMessage?: string): void {
     this.clearRefreshTimer();
+    this.transientRefreshFailures = 0;
     this.accessToken = undefined;
     this.accessTokenExpiresAtMs = undefined;
     this.accessTokenIssuedAtMs = undefined;
@@ -687,7 +690,7 @@ export class AccountClient {
         }
 
         if (!response.ok) {
-          this.scheduleTransientRetry();
+          this.scheduleTransientRetry(response.headers.get("retry-after"));
           return false;
         }
 
@@ -697,6 +700,7 @@ export class AccountClient {
           return false;
         }
 
+        this.transientRefreshFailures = 0;
         const previousUserJson = this.session.user ? JSON.stringify(this.session.user) : "";
         this.applySessionTokens({
           refreshToken: parsed.data.refreshToken,
@@ -730,15 +734,28 @@ export class AccountClient {
     return run;
   }
 
-  private scheduleTransientRetry(): void {
+  private scheduleTransientRetry(retryAfterHeader?: string | null): void {
     if (this.closed || !this.session.refreshToken) return;
     this.clearRefreshTimer();
+    const expDelay = Math.min(
+      REFRESH_RETRY_ON_TRANSIENT_ERROR_MS * 2 ** this.transientRefreshFailures,
+      MAX_REFRESH_RETRY_BACKOFF_MS,
+    );
+    this.transientRefreshFailures = Math.min(this.transientRefreshFailures + 1, 10);
+    let retryAfterMs = 0;
+    if (retryAfterHeader) {
+      const seconds = Number(retryAfterHeader.trim());
+      if (Number.isFinite(seconds) && seconds > 0) {
+        retryAfterMs = Math.min(Math.round(seconds * 1000), MAX_REFRESH_RETRY_BACKOFF_MS);
+      }
+    }
+    const delayMs = Math.max(expDelay, retryAfterMs);
     this.refreshTimer = setTimeout(() => {
       this.refreshTimer = undefined;
       if (!this.closed && this.session.refreshToken) {
         void this.refreshSession().catch(() => undefined);
       }
-    }, REFRESH_RETRY_ON_TRANSIENT_ERROR_MS);
+    }, delayMs);
     this.refreshTimer.unref();
   }
 

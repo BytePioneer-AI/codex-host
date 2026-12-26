@@ -123,6 +123,7 @@
   background: var(--dsw-alias-state-warning-primary, var(--dsw-alias-state-warn-primary, #d97706));
   opacity: 0.9;
   animation: hostDotPulse 1.6s ease-in-out infinite;
+  animation-play-state: var(--dsh-anim-play-state, running);
 }
 @keyframes hostDotPulse {
   0%,
@@ -224,6 +225,7 @@
   background: var(--dsw-alias-state-warning-primary, var(--dsw-alias-state-warn-primary, #d97706));
   opacity: 0.95;
   animation: hostDotPulse 1.6s ease-in-out infinite;
+  animation-play-state: var(--dsh-anim-play-state, running);
 }
 
 .hoverHost {
@@ -845,6 +847,7 @@
 .timeStatus[data-session-status="warning"] [data-state="warning"],
 .projectActivity[data-project-activity="warning"] [data-state="warning"] {
   animation: status-breathe 2.4s ease-in-out infinite;
+  animation-play-state: var(--dsh-anim-play-state, running);
 }
 
 /* Completion unread is an informational reminder rendered as a compact 5px blue dot. */
@@ -1036,6 +1039,12 @@
 /* Frame phone layout only: touch laptops and desktop search keep their rules. */
 :global([data-phone-drawer]) .sessionRow {
   min-height: 44px;
+}
+
+/* Skip offscreen layout/paint for long phone history lists while preserving measured scroll height. */
+:global([data-phone-drawer]) :is(.projectRow, .sessionRow) {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 44px;
 }
 
 /* Keep a collapsed Thread's title and summary inside one phone-height row. */

@@ -12,6 +12,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -70,12 +71,21 @@ internal data class PairCompletedResult(
     val payload: PairPeerSharePayload,
 )
 
+internal sealed interface RelayPairAttemptResult {
+    data class Approved(val response: RelayAccountPairResponse) : RelayPairAttemptResult
+    data class Rejected(val message: String?) : RelayPairAttemptResult
+    data object Unavailable : RelayPairAttemptResult
+}
+
 internal class AccountApiClient(
     private val storage: AccountSessionStorage,
     baseUrl: String = DEFAULT_ACCOUNT_SERVICE_URL,
+    relayBaseUrl: String = DEFAULT_RELAY_V2_URL,
     private val httpClient: OkHttpClient = defaultHttpClient,
+    private val allowInsecureRelayHttpForTesting: Boolean = false,
 ) {
     private val normalizedBaseUrl = baseUrl.trimEnd('/')
+    private val normalizedRelayBaseUrl = relayBaseUrl.trimEnd('/')
     private val refreshLock = Any()
     private val sessionLock = Any()
     private var sessionEpoch: Long = 0L
@@ -144,6 +154,7 @@ internal class AccountApiClient(
                     val session = AccountSession(
                         accessToken = accessToken,
                         refreshToken = refreshToken,
+                        relayToken = parsed.relayToken?.takeIf { it.isNotBlank() },
                         user = user,
                     )
                     synchronized(sessionLock) {
@@ -213,6 +224,7 @@ internal class AccountApiClient(
                     val updated = AccountSession(
                         accessToken = parsed.accessToken,
                         refreshToken = parsed.refreshToken,
+                        relayToken = parsed.relayToken?.takeIf { it.isNotBlank() } ?: current.relayToken,
                         user = parsed.user ?: current.user,
                     )
                     val saved = synchronized(sessionLock) {
@@ -264,29 +276,191 @@ internal class AccountApiClient(
         }
     }
 
-    fun listDevices(): List<AccountDevice> {
-        val selfDeviceId = storage.getOrCreateMobileDeviceId()
-        executeAuthorized { token ->
+    fun ensureRelayToken(forceRefresh: Boolean = false): String? {
+        val (epoch, current) = synchronized(sessionLock) {
+            val loaded = storage.loadSession() ?: return null
+            sessionEpoch to loaded
+        }
+        if (!forceRefresh && !current.relayToken.isNullOrBlank()) {
+            return current.relayToken
+        }
+        return runCatching {
+            executeAuthorized { token ->
+                Request.Builder()
+                    .url("$normalizedBaseUrl/v1/relay-token")
+                    .header("Authorization", "Bearer $token")
+                    .post("{}".toRequestBody(JSON_MEDIA_TYPE))
+                    .build()
+            }.use { response ->
+                if (!response.isSuccessful) return@use current.relayToken
+                val parsed = AccountJson.decodeFromString<RelayTokenResponse>(
+                    response.body?.string().orEmpty(),
+                )
+                val fresh = parsed.relayToken.trim().takeIf { it.isNotEmpty() } ?: return@use current.relayToken
+                synchronized(sessionLock) {
+                    if (sessionEpoch == epoch) {
+                        val latest = storage.loadSession()
+                        if (latest != null) {
+                            storage.saveSession(latest.copy(relayToken = fresh))
+                        }
+                    }
+                }
+                fresh
+            }
+        }.getOrElse { current.relayToken }
+    }
+
+    private fun isTrustedOfficialRelayHost(host: String): Boolean {
+        val lower = host.lowercase()
+        if (lower == "ws.chost.dev") return true
+        val suffix = ".n.chost.dev"
+        if (!lower.endsWith(suffix)) return false
+        val label = lower.removeSuffix(suffix)
+        if (label.isEmpty() || label.length > 63 || label.startsWith('-') || label.endsWith('-')) {
+            return false
+        }
+        return label.all { ch -> ch in 'a'..'z' || ch in '0'..'9' || ch == '-' }
+    }
+
+    private fun isAllowedRelayBaseUrl(rawUrl: String): Boolean {
+        val parsed = rawUrl.toHttpUrlOrNull() ?: return false
+        if (parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) return false
+        if (parsed.isHttps && parsed.port == 443 && isTrustedOfficialRelayHost(parsed.host)) {
+            return true
+        }
+        val configured = normalizedRelayBaseUrl.toHttpUrlOrNull()
+        if (configured != null &&
+            parsed.scheme == configured.scheme &&
+            parsed.host.equals(configured.host, ignoreCase = true) &&
+            parsed.port == configured.port
+        ) {
+            if (parsed.isHttps) return true
+            if (allowInsecureRelayHttpForTesting && parsed.scheme == "http") return true
+        }
+        return false
+    }
+
+    private fun executeRelayWithTokenRetry(
+        targetBase: String,
+        buildRequest: (relayToken: String) -> Request,
+    ): Response? {
+        if (!isAllowedRelayBaseUrl(targetBase)) return null
+        val initialToken = synchronized(sessionLock) {
+            storage.loadSession()?.relayToken?.trim()?.takeIf { it.isNotEmpty() }
+        } ?: ensureRelayToken()?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val first = runCatching { execute(buildRequest(initialToken)) }.getOrNull() ?: return null
+        if (first.code != 401) return first
+        first.close()
+        val refreshed = ensureRelayToken(forceRefresh = true) ?: return null
+        if (refreshed == initialToken) return null
+        return runCatching { execute(buildRequest(refreshed)) }.getOrNull()
+    }
+
+    fun fetchRelayOnlineHosts(): List<RelayOnlineHost>? {
+        val response = executeRelayWithTokenRetry(normalizedRelayBaseUrl) { token ->
             Request.Builder()
-                .url("$normalizedBaseUrl/v1/devices")
+                .url("$normalizedRelayBaseUrl/v2/account/hosts")
                 .header("Authorization", "Bearer $token")
                 .get()
                 .build()
-        }.use { response ->
-            if (!response.isSuccessful) {
-                throw AccountApiException(
-                    readServerError(response, "Failed to load account devices"),
-                    httpStatus = response.code,
-                )
-            }
-            val text = response.body?.string().orEmpty()
-            val parsed = runCatching {
-                AccountJson.decodeFromString<AccountDevicesResponse>(text)
-            }.getOrElse {
-                throw AccountApiException("Invalid devices list response", cause = it)
-            }
-            return parsed.devices.filter { it.deviceId != selfDeviceId }
+        } ?: return null
+        return response.use { res ->
+            if (!res.isSuccessful) return@use null
+            val text = res.body?.string().orEmpty()
+            runCatching {
+                AccountJson.decodeFromString<RelayAccountHostsResponse>(text).hosts
+            }.getOrNull()
         }
+    }
+
+    fun sendRelayPairRequest(
+        relayBaseUrlOverride: String?,
+        hostId: String,
+        requestId: String,
+        fromDeviceId: String,
+        fromName: String,
+        initiatorPubKey: String,
+        fromPlatform: String = "android",
+    ): RelayPairAttemptResult {
+        val cleanHostId = hostId.trim()
+        if (cleanHostId.isEmpty()) return RelayPairAttemptResult.Unavailable
+        val targetBase = relayBaseUrlOverride?.trim()?.trimEnd('/')?.takeIf { it.isNotEmpty() }
+            ?: normalizedRelayBaseUrl
+        val body = buildJsonObject {
+            put("requestId", requestId)
+            put("fromDeviceId", fromDeviceId)
+            put("fromName", fromName.ifBlank { "CodexHost Android" })
+            put("fromPlatform", fromPlatform)
+            put("fromPublicKey", initiatorPubKey)
+        }.toString()
+
+        val response = executeRelayWithTokenRetry(targetBase) { token ->
+            Request.Builder()
+                .url("$targetBase/v2/account/pair/${encodePathSegment(cleanHostId)}")
+                .header("Authorization", "Bearer $token")
+                .post(body.toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+        } ?: return RelayPairAttemptResult.Unavailable
+
+        return response.use { res ->
+            val text = res.body?.string().orEmpty()
+            val parsed = runCatching {
+                AccountJson.decodeFromString<RelayAccountPairResponse>(text)
+            }.getOrNull()
+            if (res.code == 403 && (parsed?.code == "rejected" || parsed?.code == "suppressed")) {
+                return@use RelayPairAttemptResult.Rejected(parsed.error)
+            }
+            if (res.isSuccessful &&
+                parsed != null &&
+                parsed.ok &&
+                !parsed.toPublicKey.isNullOrBlank() &&
+                !parsed.bToACiphertext.isNullOrBlank()
+            ) {
+                RelayPairAttemptResult.Approved(parsed)
+            } else {
+                RelayPairAttemptResult.Unavailable
+            }
+        }
+    }
+
+    fun listDevices(): List<AccountDevice> {
+        val selfDeviceId = storage.getOrCreateMobileDeviceId()
+        val relayHosts = fetchRelayOnlineHosts()
+        val directoryDevices = try {
+            executeAuthorized { token ->
+                Request.Builder()
+                    .url("$normalizedBaseUrl/v1/devices")
+                    .header("Authorization", "Bearer $token")
+                    .get()
+                    .build()
+            }.use { response ->
+                if (!response.isSuccessful) {
+                    throw AccountApiException(
+                        readServerError(response, "Failed to load account devices"),
+                        httpStatus = response.code,
+                    )
+                }
+                val text = response.body?.string().orEmpty()
+                val parsed = runCatching {
+                    AccountJson.decodeFromString<AccountDevicesResponse>(text)
+                }.getOrElse {
+                    throw AccountApiException("Invalid devices list response", cause = it)
+                }
+                parsed.devices
+            }
+        } catch (error: AccountAuthExpiredException) {
+            throw error
+        } catch (error: AccountNotSignedInException) {
+            throw error
+        } catch (error: AccountApiException) {
+            if (relayHosts != null) emptyList() else throw error
+        }
+
+        return mergeRelayOnlineHostsWithDirectory(
+            directoryDevices = directoryDevices,
+            relayHosts = relayHosts,
+            defaultRelayBaseUrl = normalizedRelayBaseUrl,
+        ).filter { it.deviceId != selfDeviceId }
     }
 
     fun createPairRequest(
@@ -461,6 +635,9 @@ internal class AccountDevicePairer(
     suspend fun pairWithDevice(
         targetDeviceId: String,
         fromName: String,
+        targetRelayHostId: String? = null,
+        targetRelayUrl: String? = null,
+        supportsRelayAccountPair: Boolean = false,
         pollIntervalMs: Long = DEFAULT_POLL_INTERVAL_MS,
         timeoutMs: Long = DEFAULT_TIMEOUT_MS,
         onProgress: ((PairProgress) -> Unit)? = null,
@@ -468,6 +645,76 @@ internal class AccountDevicePairer(
         val fromDeviceId = api.mobileDeviceId()
         val keyPair = DevicePairCrypto.generateEphemeralKeyPair()
         onProgress?.invoke(PairProgress.Connecting)
+
+        if (supportsRelayAccountPair && !targetRelayHostId.isNullOrBlank()) {
+            val fastRequestId = "rpair_${java.util.UUID.randomUUID().toString().replace("-", "")}"
+            val fastAttempt = withContext(Dispatchers.IO) {
+                api.sendRelayPairRequest(
+                    relayBaseUrlOverride = targetRelayUrl,
+                    hostId = targetRelayHostId,
+                    requestId = fastRequestId,
+                    fromDeviceId = fromDeviceId,
+                    fromName = fromName,
+                    initiatorPubKey = keyPair.publicKeyBase64Url,
+                )
+            }
+            when (fastAttempt) {
+                is RelayPairAttemptResult.Rejected -> {
+                    throw DevicePairException(
+                        DevicePairErrorCode.REJECTED,
+                        fastAttempt.message ?: "Pairing request was rejected",
+                    )
+                }
+                is RelayPairAttemptResult.Approved -> {
+                    val resp = fastAttempt.response
+                    val reportedToDeviceId = resp.toDeviceId?.trim().orEmpty()
+                    val expectStrictDeviceId = targetDeviceId.isNotEmpty() && targetDeviceId != targetRelayHostId
+                    if (expectStrictDeviceId && reportedToDeviceId.isNotEmpty() && reportedToDeviceId != targetDeviceId) {
+                        throw DevicePairException(
+                            DevicePairErrorCode.FAILED,
+                            "Pairing response deviceId does not match target device",
+                        )
+                    }
+                    val resolvedToDeviceId = if (expectStrictDeviceId) {
+                        targetDeviceId
+                    } else {
+                        reportedToDeviceId.ifEmpty { targetDeviceId }
+                    }
+                    val keys = DevicePairCrypto.deriveSessionKeys(
+                        ownPrivateKey = keyPair.privateKey,
+                        peerPublicKeyBase64Url = resp.toPublicKey.orEmpty(),
+                        requestId = fastRequestId,
+                        fromDeviceId = fromDeviceId,
+                        toDeviceId = resolvedToDeviceId,
+                    )
+                    try {
+                        onProgress?.invoke(PairProgress.Verifying(keys.sasCode))
+                        val payload = DevicePairCrypto.decryptPeerShareEnvelope(
+                            key = keys.keyBtoA,
+                            ciphertextBase64Url = resp.bToACiphertext.orEmpty(),
+                            requestId = fastRequestId,
+                            fromDeviceId = fromDeviceId,
+                            toDeviceId = resolvedToDeviceId,
+                            direction = "b2a",
+                        )
+                        return PairCompletedResult(
+                            requestId = fastRequestId,
+                            sasCode = keys.sasCode,
+                            payload = payload,
+                        )
+                    } catch (error: Exception) {
+                        throw DevicePairException(
+                            DevicePairErrorCode.FAILED,
+                            "Failed to decrypt peer share payload",
+                            error,
+                        )
+                    } finally {
+                        keys.clear()
+                    }
+                }
+                RelayPairAttemptResult.Unavailable -> Unit
+            }
+        }
 
         val created = try {
             withContext(Dispatchers.IO) {

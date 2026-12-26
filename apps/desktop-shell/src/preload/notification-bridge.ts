@@ -142,6 +142,7 @@ export function installNotificationBridge(
           payload: {
             title: String(payload?.title ?? ""),
             body: String(payload?.body ?? ""),
+            eventId: typeof payload?.eventId === "string" ? payload.eventId : null,
             tag: typeof payload?.tag === "string" ? payload.tag : null,
             sessionId: typeof payload?.sessionId === "string" ? payload.sessionId : null,
             roomId: typeof payload?.roomId === "string" ? payload.roomId : null,
@@ -149,6 +150,22 @@ export function installNotificationBridge(
           },
         }),
       ),
+    notifyReady: async (handoff?: { viewingSessionId?: unknown; viewingRoomId?: unknown }) => {
+      const viewingSessionId =
+        typeof handoff?.viewingSessionId === "string" && handoff.viewingSessionId.trim().length > 0
+          ? handoff.viewingSessionId.trim()
+          : null;
+      const viewingRoomId =
+        typeof handoff?.viewingRoomId === "string" && handoff.viewingRoomId.trim().length > 0
+          ? handoff.viewingRoomId.trim()
+          : null;
+      await invoke(
+        "notification_stream_handoff",
+        viewingSessionId !== null || viewingRoomId !== null
+          ? { viewingSessionId, viewingRoomId }
+          : undefined,
+      );
+    },
     onClick: (listener: (payload: Record<string, string>) => void) => {
       if (typeof listener !== "function") return () => {};
       notificationClickListeners.add(listener);

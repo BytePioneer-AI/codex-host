@@ -971,4 +971,70 @@ describe("Native steering fallbacks", () => {
       await stopFixture(fixture);
     }
   });
+
+  it("refuses turn/steer during manual /compact without injecting into or cancelling compaction", async () => {
+    const fixture = createFixture();
+    fixture.adapter.supportsSteer = true;
+    try {
+      const threadId = await startPiThread(fixture);
+      const session = fixture.adapter.sessions[0];
+      if (!session) throw new Error("Fake Session was not opened");
+      const compactCommand = harnessCommandDescriptorSchema.parse({
+        id: "fake.compact",
+        invocation: "/compact",
+        label: "Compact",
+        argumentMode: "text",
+      });
+      session.commands = {
+        list: async () => ({ ok: true, value: { commands: [compactCommand] } }),
+        execute: async ({ turnId: commandTurnId }) => {
+          await session.execute({
+            type: "turn.start",
+            turnId: commandTurnId,
+            input: [{ type: "text", text: "/compact" }],
+          });
+          return { ok: true, value: { turnId: commandTurnId } };
+        },
+      };
+      writeRequest(fixture.desktopInput, {
+        id: 50,
+        method: "turn/start",
+        params: { threadId, input: [{ type: "text", text: "/compact" }] },
+      });
+      const started = await fixture.collector.waitFor((message) => requestId(message, 50));
+      const compactTurnId = String(((started.result as JsonObject).turn as JsonObject).id);
+      await fixture.collector.waitFor((message) =>
+        turnEvent(message, "turn/started", compactTurnId),
+      );
+
+      // Even if the adapter still reports capabilities.steer === true, ephemeral command Turns
+      // never advertise activeTurn native steering and manual /compact refuses turn/steer.
+      expect(session.capabilities.steer).toBe(true);
+      writeRequest(fixture.desktopInput, {
+        id: 51,
+        method: "codexhost/thread/steering/inspect",
+        params: { threadId, text: "next task after compact" },
+      });
+      await expect(
+        fixture.collector.waitFor((message) => requestId(message, 51)),
+      ).resolves.toMatchObject({ result: { delivery: "newTurn" } });
+
+      const executeSpy = vi.spyOn(session, "execute");
+      await expect(
+        steer(fixture, 52, threadId, compactTurnId, "next task after compact", {
+          codexhostSteerStrictTarget: true,
+        }),
+      ).resolves.toMatchObject({ error: { code: -32074 } });
+      expect(session.steers).toHaveLength(0);
+      expect(executeSpy).not.toHaveBeenCalledWith(expect.objectContaining({ type: "turn.cancel" }));
+
+      // The compaction Turn stays uninterrupted and completes cleanly.
+      session.succeedTurn();
+      await fixture.collector.waitFor((message) =>
+        turnEvent(message, "turn/completed", compactTurnId),
+      );
+    } finally {
+      await stopFixture(fixture);
+    }
+  });
 });

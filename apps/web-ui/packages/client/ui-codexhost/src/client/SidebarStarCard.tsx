@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type CSSProperties } from "react";
 import type { ConnectionHandle } from "@deepseek-ai/dsh-client-connection/client";
 import type {} from "@deepseek-ai/dsh-client-ui-sidebar/client";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
-import { Tooltip } from "@deepseek-ai/dsh-client-ui-primitives";
+import { StateDot, Tooltip } from "@deepseek-ai/dsh-client-ui-primitives";
 import { githubStarApi } from "./api.ts";
 import css from "./SidebarStarCard.module.css";
 
@@ -273,7 +273,9 @@ export function SidebarStarCard({
           >
             <span className={css.starAnchor} aria-hidden="true">
               {busy ? (
-                <span className={css.spinner} />
+                <span className={css.spinner}>
+                  <StateDot state="ongoing" size={13} inheritColor />
+                </span>
               ) : (
                 <>
                   <span className={css.starGlyph} data-celebrate={celebrate ? "true" : undefined}>

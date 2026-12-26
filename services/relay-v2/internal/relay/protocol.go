@@ -74,20 +74,83 @@ type ChallengeMessage struct {
 
 // RegisterMessage is sent by a host on /v2/host in response to a challenge.
 type RegisterMessage struct {
-	Type       string `json:"type"`
-	HostID     string `json:"hostId"`
-	PublicKey  string `json:"publicKey"`
-	Signature  string `json:"signature"`
-	AccessKey  string `json:"accessKey,omitempty"`
-	AppVersion string `json:"appVersion,omitempty"`
-	Region     string `json:"region,omitempty"`
-	RelayToken string `json:"relayToken,omitempty"`
+	Type                string `json:"type"`
+	HostID              string `json:"hostId"`
+	PublicKey           string `json:"publicKey"`
+	Signature           string `json:"signature"`
+	AccessKey           string `json:"accessKey,omitempty"`
+	AppVersion          string `json:"appVersion,omitempty"`
+	Region              string `json:"region,omitempty"`
+	RelayToken          string `json:"relayToken,omitempty"`
+	DeviceID            string `json:"deviceId,omitempty"`
+	Name                string `json:"name,omitempty"`
+	Platform            string `json:"platform,omitempty"`
+	PrimaryRelayURL     string `json:"primaryRelayUrl,omitempty"`
+	ShareFingerprint    string `json:"shareFingerprint,omitempty"`
+	Shareable           bool   `json:"shareable,omitempty"`
+	SupportsAccountPair bool   `json:"supportsAccountPair,omitempty"`
 }
 
 // RefreshAuthMessage updates or clears a host session's verified account relayToken on /v2/host.
 type RefreshAuthMessage struct {
 	Type       string `json:"type"`
 	RelayToken string `json:"relayToken"`
+}
+
+// UpdateProfileMessage updates a host session's non-sensitive account presence profile on /v2/host.
+type UpdateProfileMessage struct {
+	Type                string `json:"type"`
+	DeviceID            string `json:"deviceId,omitempty"`
+	Name                string `json:"name,omitempty"`
+	Platform            string `json:"platform,omitempty"`
+	PrimaryRelayURL     string `json:"primaryRelayUrl,omitempty"`
+	ShareFingerprint    string `json:"shareFingerprint,omitempty"`
+	Shareable           bool   `json:"shareable,omitempty"`
+	SupportsAccountPair bool   `json:"supportsAccountPair,omitempty"`
+}
+
+// AccountHostsChangedMessage notifies sibling hosts of the same account that online membership or metadata changed.
+type AccountHostsChangedMessage struct {
+	Type string `json:"type"`
+}
+
+// AccountPairRequestMessage forwards an ephemeral ECDH pairing initiation from a same-account caller to a host.
+type AccountPairRequestMessage struct {
+	Type          string `json:"type"`
+	RequestID     string `json:"requestId"`
+	FromDeviceID  string `json:"fromDeviceId"`
+	FromName      string `json:"fromName"`
+	FromPlatform  string `json:"fromPlatform"`
+	FromPublicKey string `json:"fromPublicKey"`
+}
+
+// AccountPairResponseMessage is returned by a host on /v2/host with its ephemeral pubkey and encrypted share envelope.
+type AccountPairResponseMessage struct {
+	Type           string `json:"type"`
+	RequestID      string `json:"requestId"`
+	OK             bool   `json:"ok"`
+	Code           string `json:"code,omitempty"`
+	Error          string `json:"error,omitempty"`
+	ToDeviceID     string `json:"toDeviceId,omitempty"`
+	ToPublicKey    string `json:"toPublicKey,omitempty"`
+	BToACiphertext string `json:"bToACiphertext,omitempty"`
+}
+
+// AccountPairFinalizeMessage forwards an initiator's encrypted share envelope to complete bidirectional desktop pairing.
+type AccountPairFinalizeMessage struct {
+	Type           string `json:"type"`
+	RequestID      string `json:"requestId"`
+	FromDeviceID   string `json:"fromDeviceId"`
+	AToBCiphertext string `json:"aToBCiphertext"`
+}
+
+// AccountPairFinalizeAckMessage acknowledges completion of bidirectional desktop pairing on /v2/host.
+type AccountPairFinalizeAckMessage struct {
+	Type      string `json:"type"`
+	RequestID string `json:"requestId"`
+	OK        bool   `json:"ok"`
+	Code      string `json:"code,omitempty"`
+	Error     string `json:"error,omitempty"`
 }
 
 // RegisteredMessage confirms host registration on /v2/host.

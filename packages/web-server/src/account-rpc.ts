@@ -25,6 +25,71 @@ export interface WebAccountServices {
   readonly devicePairing?: AccountDevicePairingService | undefined;
 }
 
+export function createPeerPairingBridgeOptions(
+  peerManager: {
+    introducePeer(
+      rawInput: unknown,
+      signal?: AbortSignal,
+      credential?: string,
+      options?: { allowSameAccountUpdate?: boolean },
+    ): Promise<unknown>;
+    allPeerClients(): readonly {
+      record: { peerId: string; nodeId?: string | undefined; enabled: boolean };
+      manifest?: { nodeId?: string | undefined } | undefined;
+      isHttpReady: boolean;
+    }[];
+    remove(peerId: string): boolean;
+    syncObservedDeviceNames(devices: readonly { deviceId: string; name: string }[]): unknown;
+    hostIdForNodeId(nodeId: string): string | undefined;
+    client(hostId: string): { record: { enabled: boolean }; probe(): Promise<unknown> } | undefined;
+    onChange?: ((hostId?: string) => void) | undefined;
+  },
+  events: EventHub,
+  changedEvent: string,
+): Pick<
+  AccountDevicePairingOptions,
+  | "introducePeer"
+  | "listPairedPeers"
+  | "removePairedPeerByNodeId"
+  | "onDevicesObserved"
+  | "onAfterBidirectionalFinalize"
+> {
+  return {
+    introducePeer: (input, options) =>
+      peerManager.introducePeer(input, undefined, undefined, options),
+    listPairedPeers: () =>
+      peerManager.allPeerClients().map((c) => ({
+        peerId: c.record.peerId,
+        nodeId: c.manifest?.nodeId ?? c.record.nodeId,
+        online: c.record.enabled ? c.isHttpReady : false,
+        enabled: c.record.enabled,
+      })),
+    removePairedPeerByNodeId: (nodeId) => {
+      for (const c of peerManager.allPeerClients()) {
+        if ((c.manifest?.nodeId ?? c.record.nodeId) === nodeId) peerManager.remove(c.record.peerId);
+      }
+    },
+    onDevicesObserved: (devices) => {
+      peerManager.syncObservedDeviceNames(devices);
+    },
+    onAfterBidirectionalFinalize: (targetDeviceId) => {
+      const timer = setTimeout(() => {
+        const hostId = peerManager.hostIdForNodeId(targetDeviceId);
+        const client = hostId ? peerManager.client(hostId) : undefined;
+        if (!client || !client.record.enabled) return;
+        void client.probe().then(
+          () => {
+            events.emit(changedEvent);
+            peerManager.onChange?.(hostId);
+          },
+          () => undefined,
+        );
+      }, 2_000);
+      timer.unref();
+    },
+  };
+}
+
 export function createWebAccountServices(options: {
   data: DataDir;
   displayDirectory: string;

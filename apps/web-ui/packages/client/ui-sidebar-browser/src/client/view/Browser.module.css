@@ -566,31 +566,13 @@
   flex: 0 0 auto;
 }
 
-.titleCollabChip {
+.titleCollab {
   display: inline-flex;
+  flex: 1 1 auto;
   align-items: center;
   gap: 5px;
   min-width: 0;
   max-width: 100%;
-  padding: 1px 6px 1px 4px;
-  border: 0;
-  border-radius: var(--dsw-radius-xs);
-}
-
-.titleCollabChip[data-control-mode="agent_driving"] {
-  background: linear-gradient(
-    90deg,
-    color-mix(in srgb, var(--dsw-alias-brand-primary) 12%, transparent),
-    color-mix(in oklch, var(--dsw-static-blue-300) 8%, transparent)
-  );
-  border: 0;
-  padding: 1px 6px 1px 4px;
-}
-
-.titleCollabChip[data-control-mode="user_control"] {
-  background: transparent;
-  border: 0;
-  padding: 1px 2px;
 }
 
 .titleIconWrap {
@@ -610,23 +592,89 @@
   box-sizing: border-box;
   border-radius: var(--dsw-radius-pill);
   border: 1.5px solid var(--dsw-alias-bg-base);
-}
-
-.titleStatusDot[data-control-mode="agent_driving"] {
-  background: var(--dsw-alias-brand-primary);
-}
-
-.titleStatusDot[data-control-mode="agent_driving"]::after {
-  content: "";
-  position: absolute;
-  inset: -2px;
-  border-radius: var(--dsw-radius-pill);
-  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 55%, transparent);
-  animation: titleStatusDotHalo 2.2s var(--dsw-ease-out) infinite;
-}
-
-.titleStatusDot[data-control-mode="user_control"] {
   background: var(--dsw-alias-label-secondary);
+}
+
+/* 3x3 GPU-composited aurora activity matrix replacing the globe glyph while the Agent drives. */
+.titleActivityMatrix {
+  --sb-tab-core: color-mix(
+    in oklch,
+    var(--dsw-alias-brand-primary) 55%,
+    var(--dsw-static-blue-500) 45%
+  );
+  --sb-tab-cyan: color-mix(
+    in oklch,
+    var(--dsw-static-blue-450) 64%,
+    var(--dsw-static-green-400) 36%
+  );
+  --sb-tab-iris: color-mix(
+    in oklch,
+    var(--dsw-static-deepseek-450) 58%,
+    var(--dsw-static-red-400) 42%
+  );
+  display: grid;
+  flex: none;
+  grid-template-columns: repeat(3, 3px);
+  grid-template-rows: repeat(3, 3px);
+  gap: 2px;
+  place-content: center;
+  width: 14px;
+  height: 14px;
+}
+
+:global(body[data-ds-dark-theme]) .titleActivityMatrix {
+  --sb-tab-core: var(--dsw-alias-brand-primary);
+  --sb-tab-cyan: color-mix(
+    in oklch,
+    var(--dsw-static-blue-400) 66%,
+    var(--dsw-static-green-400) 34%
+  );
+  --sb-tab-iris: color-mix(
+    in oklch,
+    var(--dsw-static-deepseek-450) 54%,
+    var(--dsw-static-red-400) 46%
+  );
+}
+
+.titleActivityDot {
+  width: 3px;
+  height: 3px;
+  border-radius: var(--dsw-radius-pill);
+  background: var(--sb-tab-core);
+  opacity: 0.34;
+  transform: scale(0.76);
+  will-change: transform, opacity;
+  animation: titleActivityWave 1.8s var(--dsw-ease-out) infinite;
+  animation-play-state: var(--dsh-anim-play-state, running);
+}
+
+.titleActivityDot:nth-child(1) {
+  background: var(--sb-tab-cyan);
+  animation-delay: 0s;
+}
+
+.titleActivityDot:nth-child(2),
+.titleActivityDot:nth-child(4) {
+  background: var(--sb-tab-cyan);
+  animation-delay: 0.16s;
+}
+
+.titleActivityDot:nth-child(3),
+.titleActivityDot:nth-child(5),
+.titleActivityDot:nth-child(7) {
+  background: var(--sb-tab-core);
+  animation-delay: 0.32s;
+}
+
+.titleActivityDot:nth-child(6),
+.titleActivityDot:nth-child(8) {
+  background: var(--sb-tab-iris);
+  animation-delay: 0.48s;
+}
+
+.titleActivityDot:nth-child(9) {
+  background: var(--sb-tab-iris);
+  animation-delay: 0.64s;
 }
 
 .titleLabel {
@@ -636,21 +684,263 @@
   white-space: nowrap;
 }
 
-@keyframes titleStatusDotHalo {
-  0% {
-    opacity: 0.65;
-    transform: scale(1);
-  }
-  75%,
+@keyframes titleActivityWave {
+  0%,
   100% {
-    opacity: 0;
-    transform: scale(2.2);
+    opacity: 0.3;
+    transform: scale(0.74);
+  }
+  38% {
+    opacity: 1;
+    transform: scale(1.08);
+  }
+  68% {
+    opacity: 0.42;
+    transform: scale(0.84);
+  }
+}
+
+/* Whole-chip top tab highlight synchronized with the collaborative browser aurora.
+   Inset strokes stay intact inside the 28px strip container (`overflow-y: hidden`) without layout shift. */
+:global(
+  [data-dockkit-strip-tabs]
+    [role="tab"][data-dockkit-tab][aria-selected]:has([data-sidebar-browser-tab-control])
+) {
+  transition:
+    background-color var(--dsw-duration-normal) var(--dsw-ease-out),
+    box-shadow var(--dsw-duration-normal) var(--dsw-ease-out),
+    color var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+:global(
+  [data-dockkit-strip-tabs]
+    [role="tab"][data-dockkit-tab][aria-selected]:has(
+      [data-sidebar-browser-tab-control="agent_driving"]
+    )
+) {
+  --sb-tab-core: color-mix(
+    in oklch,
+    var(--dsw-alias-brand-primary) 55%,
+    var(--dsw-static-blue-500) 45%
+  );
+  --sb-tab-cyan: color-mix(
+    in oklch,
+    var(--dsw-static-blue-450) 64%,
+    var(--dsw-static-green-400) 36%
+  );
+  --sb-tab-iris: color-mix(
+    in oklch,
+    var(--dsw-static-deepseek-450) 58%,
+    var(--dsw-static-red-400) 42%
+  );
+  --sb-tab-border: color-mix(in oklch, var(--sb-tab-core) 72%, var(--sb-tab-cyan) 28%);
+  color: var(--dsw-alias-label-primary);
+  background: linear-gradient(
+    105deg,
+    color-mix(in srgb, var(--sb-tab-cyan) 9%, transparent) 0%,
+    color-mix(in srgb, var(--sb-tab-core) 8%, transparent) 52%,
+    color-mix(in srgb, var(--sb-tab-iris) 7%, transparent) 100%
+  );
+  box-shadow:
+    inset 0 0 0 1.5px color-mix(in srgb, var(--sb-tab-border) 64%, transparent),
+    inset 0 1px 0 color-mix(in srgb, var(--dsw-static-neutral-00) 56%, transparent),
+    inset 0 0 9px -2px color-mix(in srgb, var(--sb-tab-cyan) 16%, transparent),
+    0 0 8px -2px color-mix(in srgb, var(--sb-tab-core) 20%, transparent),
+    var(--dsw-control-shadow);
+}
+
+:global(
+  [data-dockkit-strip-tabs]
+    [role="tab"][data-dockkit-tab][aria-selected="true"]:has(
+      [data-sidebar-browser-tab-control="agent_driving"]
+    )
+) {
+  background: linear-gradient(
+    105deg,
+    color-mix(in srgb, var(--sb-tab-cyan) 14%, var(--dsw-alias-bg-base)) 0%,
+    color-mix(in srgb, var(--sb-tab-core) 12%, var(--dsw-alias-bg-base)) 52%,
+    color-mix(in srgb, var(--sb-tab-iris) 11%, var(--dsw-alias-bg-base)) 100%
+  );
+  box-shadow:
+    inset 0 0 0 1.5px color-mix(in srgb, var(--sb-tab-border) 82%, transparent),
+    inset 0 1px 0 color-mix(in srgb, var(--dsw-static-neutral-00) 74%, transparent),
+    inset 0 0 11px -2px color-mix(in srgb, var(--sb-tab-cyan) 24%, transparent),
+    0 0 10px -2px color-mix(in srgb, var(--sb-tab-core) 28%, transparent),
+    var(--dsw-control-shadow);
+}
+
+:global(
+  body[data-ds-dark-theme]
+    [data-dockkit-strip-tabs]
+    [role="tab"][data-dockkit-tab][aria-selected]:has(
+      [data-sidebar-browser-tab-control="agent_driving"]
+    )
+) {
+  --sb-tab-core: var(--dsw-alias-brand-primary);
+  --sb-tab-cyan: color-mix(
+    in oklch,
+    var(--dsw-static-blue-400) 66%,
+    var(--dsw-static-green-400) 34%
+  );
+  --sb-tab-iris: color-mix(
+    in oklch,
+    var(--dsw-static-deepseek-450) 54%,
+    var(--dsw-static-red-400) 46%
+  );
+  --sb-tab-border: color-mix(in oklch, var(--sb-tab-core) 64%, var(--sb-tab-cyan) 36%);
+  color: var(--dsw-alias-label-primary);
+  background: linear-gradient(
+    105deg,
+    color-mix(in srgb, var(--sb-tab-cyan) 13%, transparent) 0%,
+    color-mix(in srgb, var(--sb-tab-core) 14%, transparent) 52%,
+    color-mix(in srgb, var(--sb-tab-iris) 11%, transparent) 100%
+  );
+  box-shadow:
+    inset 0 0 0 1.5px color-mix(in srgb, var(--sb-tab-border) 70%, transparent),
+    inset 0 1px 0 color-mix(in srgb, var(--dsw-static-neutral-00) 12%, transparent),
+    inset 0 0 10px -2px color-mix(in srgb, var(--sb-tab-cyan) 20%, transparent),
+    0 0 10px -2px color-mix(in srgb, var(--sb-tab-cyan) 24%, transparent),
+    var(--dsw-control-shadow);
+}
+
+:global(
+  body[data-ds-dark-theme]
+    [data-dockkit-strip-tabs]
+    [role="tab"][data-dockkit-tab][aria-selected="true"]:has(
+      [data-sidebar-browser-tab-control="agent_driving"]
+    )
+) {
+  background: linear-gradient(
+    105deg,
+    color-mix(in srgb, var(--sb-tab-cyan) 20%, var(--dsw-alias-bg-layer-1)) 0%,
+    color-mix(in srgb, var(--sb-tab-core) 21%, var(--dsw-alias-bg-layer-1)) 52%,
+    color-mix(in srgb, var(--sb-tab-iris) 16%, var(--dsw-alias-bg-layer-1)) 100%
+  );
+  box-shadow:
+    inset 0 0 0 1.5px color-mix(in srgb, var(--sb-tab-border) 88%, transparent),
+    inset 0 1px 0 color-mix(in srgb, var(--dsw-static-neutral-00) 18%, transparent),
+    inset 0 0 12px -2px color-mix(in srgb, var(--sb-tab-cyan) 28%, transparent),
+    0 0 12px -2px color-mix(in srgb, var(--sb-tab-cyan) 34%, transparent),
+    var(--dsw-control-shadow);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  :global(
+    [data-dockkit-strip-tabs]
+      [role="tab"][data-dockkit-tab][aria-selected="false"]:has(
+        [data-sidebar-browser-tab-control="agent_driving"]
+      ):hover
+  ) {
+    background: linear-gradient(
+      105deg,
+      color-mix(in srgb, var(--sb-tab-cyan) 13%, transparent) 0%,
+      color-mix(in srgb, var(--sb-tab-core) 11%, transparent) 52%,
+      color-mix(in srgb, var(--sb-tab-iris) 10%, transparent) 100%
+    );
+    box-shadow:
+      inset 0 0 0 1.5px color-mix(in srgb, var(--sb-tab-border) 78%, transparent),
+      inset 0 1px 0 color-mix(in srgb, var(--dsw-static-neutral-00) 64%, transparent),
+      inset 0 0 10px -2px color-mix(in srgb, var(--sb-tab-cyan) 20%, transparent),
+      0 0 9px -2px color-mix(in srgb, var(--sb-tab-core) 24%, transparent),
+      var(--dsw-control-shadow);
+  }
+
+  :global(
+    body[data-ds-dark-theme]
+      [data-dockkit-strip-tabs]
+      [role="tab"][data-dockkit-tab][aria-selected="false"]:has(
+        [data-sidebar-browser-tab-control="agent_driving"]
+      ):hover
+  ) {
+    background: linear-gradient(
+      105deg,
+      color-mix(in srgb, var(--sb-tab-cyan) 18%, transparent) 0%,
+      color-mix(in srgb, var(--sb-tab-core) 19%, transparent) 52%,
+      color-mix(in srgb, var(--sb-tab-iris) 14%, transparent) 100%
+    );
+    box-shadow:
+      inset 0 0 0 1.5px color-mix(in srgb, var(--sb-tab-border) 84%, transparent),
+      inset 0 1px 0 color-mix(in srgb, var(--dsw-static-neutral-00) 16%, transparent),
+      inset 0 0 11px -2px color-mix(in srgb, var(--sb-tab-cyan) 24%, transparent),
+      0 0 11px -2px color-mix(in srgb, var(--sb-tab-cyan) 30%, transparent),
+      var(--dsw-control-shadow);
+  }
+}
+
+:global(
+  [data-dockkit-strip-tabs]
+    [role="tab"][data-dockkit-tab][aria-selected]:has(
+      [data-sidebar-browser-tab-control="agent_driving"]
+    )
+    [data-dockkit-tab-close]
+) {
+  color: color-mix(in srgb, var(--dsw-alias-label-secondary) 84%, var(--sb-tab-core));
+}
+
+:global(
+  [data-dockkit-strip-tabs]
+    [role="tab"][data-dockkit-tab][aria-selected]:has(
+      [data-sidebar-browser-tab-control="agent_driving"]
+    )
+    [data-dockkit-tab-close]:hover
+) {
+  color: var(--dsw-alias-label-primary);
+  background: color-mix(in srgb, var(--sb-tab-core) 16%, transparent);
+}
+
+/* Manual takeover state: calm neutral outline without chroma highlight or pulse. */
+:global(
+  [data-dockkit-strip-tabs]
+    [role="tab"][data-dockkit-tab][aria-selected]:has(
+      [data-sidebar-browser-tab-control="user_control"]
+    )
+) {
+  background: color-mix(in srgb, var(--dsw-alias-interactive-bg-hover) 72%, transparent);
+  box-shadow: inset 0 0 0 1px var(--dsw-alias-border-l2);
+}
+
+:global(
+  [data-dockkit-strip-tabs]
+    [role="tab"][data-dockkit-tab][aria-selected="true"]:has(
+      [data-sidebar-browser-tab-control="user_control"]
+    )
+) {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-markdown-tag);
+  box-shadow:
+    inset 0 0 0 1px var(--dsw-alias-border-l3),
+    var(--dsw-control-shadow);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  :global(
+    [data-dockkit-strip-tabs]
+      [role="tab"][data-dockkit-tab][aria-selected="false"]:has(
+        [data-sidebar-browser-tab-control="user_control"]
+      ):hover
+  ) {
+    background: var(--dsw-alias-interactive-bg-hover);
+    box-shadow: inset 0 0 0 1px var(--dsw-alias-border-l3);
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .titleStatusDot[data-control-mode="agent_driving"]::after {
+  .titleActivityDot {
     animation: none;
-    opacity: 0;
+    opacity: 0.65;
+    transform: none;
+  }
+
+  .titleActivityDot:nth-child(3),
+  .titleActivityDot:nth-child(5),
+  .titleActivityDot:nth-child(7) {
+    opacity: 0.95;
+  }
+
+  :global(
+    [data-dockkit-strip-tabs]
+      [role="tab"][data-dockkit-tab][aria-selected]:has([data-sidebar-browser-tab-control])
+  ) {
+    transition: none;
   }
 }

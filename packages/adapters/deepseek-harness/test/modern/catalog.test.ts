@@ -123,6 +123,54 @@ describe("DeepSeek Harness Modern Model catalog", () => {
     expect(snapshot.catalog.defaultModel).toEqual(snapshot.catalog.models[1]?.ref);
   });
 
+  const slot = {
+    id: "session-title",
+    settingsNs: "auxiliary-model-session-title",
+    label: { en: "Session title", zh: "会话标题" },
+    defaultModel: "auxiliary",
+    defaultEffort: "lowest",
+  };
+
+  it.each([null, "primary", { provider: "p", model: "m", reasoningEffort: "off" }])(
+    "keeps the conversation catalog independent of auxiliary selection %j",
+    (auxiliaryAutomatic) => {
+      const auxiliarySlots = [
+        slot,
+        {
+          ...slot,
+          id: "translation",
+          settingsNs: "auxiliary-model-translation",
+          rowId: "translate",
+          label: "Translation",
+          notice: "history",
+          defaultModel: "primary",
+          defaultEffort: "inherit",
+        },
+      ];
+      const plain = parseModernModelCatalog(catalogValue());
+      const result = parseModernModelCatalog(catalogValue({ auxiliarySlots, auxiliaryAutomatic }));
+      expect(result.catalog).toEqual(plain.catalog);
+      expect(result.defaultSelection).toEqual(plain.defaultSelection);
+      expect(result.index.ids).toEqual(plain.index.ids);
+    },
+  );
+
+  it.each([
+    { auxiliarySlots: {} },
+    { auxiliarySlots: [{ ...slot, label: { zh: "标题" } }] },
+    { auxiliarySlots: [{ ...slot, defaultModel: "automatic" }] },
+    { auxiliarySlots: [{ ...slot, defaultEffort: "high" }] },
+    { auxiliarySlots: [{ ...slot, notice: "unknown" }] },
+    { auxiliarySlots: [{ ...slot, rowId: "" }] },
+    { auxiliarySlots: [{ ...slot, extra: true }] },
+    { auxiliaryAutomatic: "auxiliary" },
+    { auxiliaryAutomatic: { model: "no-provider" } },
+  ])("rejects malformed auxiliary metadata %j", (extra) => {
+    expect(() => parseModernModelCatalog(catalogValue(extra))).toThrowError(
+      ModernModelCatalogError,
+    );
+  });
+
   it("validates then discards isolated provider failure messages", () => {
     const canary = "PROVIDER_FAILURE_SECRET_CANARY";
     const snapshot = parseModernModelCatalog(

@@ -1,5 +1,5 @@
 /**
- * Pure mdast planner for Kettu-style automatic local image link previews.
+ * Pure mdast planner for automatic local image link previews.
  * Scans settled Markdown ASTs to attach deduplicated local image links directly
  * beneath the owning paragraph, list item, or table while prioritizing explicit
  * Markdown images (`![alt](...)`) across the entire message.

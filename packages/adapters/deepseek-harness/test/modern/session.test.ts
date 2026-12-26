@@ -933,6 +933,7 @@ describe("DeepSeek Harness automatic compaction", () => {
         summary: [{ type: "text", text: "checkpoint" }],
         shadowedRange: { start: 2, end: 2 },
         shadowedSeqs: [2],
+        toolResultLimits: { thresholdChars: 2048, headChars: 1536, tailChars: 448 },
         shadowedTokenCount: 20,
         provider: "deepseek",
         model: "deepseek-v4",
@@ -1055,7 +1056,7 @@ describe("DeepSeek Harness Modern Session", () => {
     },
   );
 
-  it.each(["status", "providerRetryAfterMs"])(
+  it.each(["status", "providerRetryAfterMs", "traceId"])(
     "does not reconnect when a finish chunk contains an invalid %s",
     async (field) => {
       const follow = new EventFeed();

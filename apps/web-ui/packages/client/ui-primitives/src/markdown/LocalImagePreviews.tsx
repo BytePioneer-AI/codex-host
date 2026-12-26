@@ -1,5 +1,5 @@
 /**
- * Kettu-style automatic local image preview strip rendered directly beneath a
+ * Automatic local image preview strip rendered directly beneath a
  * Markdown paragraph, list item, or table in settled chat replies.
  *
  * - Viewport-gated resolution via IntersectionObserver (`rootMargin: "200px 0px"`)

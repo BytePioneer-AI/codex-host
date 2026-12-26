@@ -92,6 +92,17 @@ fn read_state(path: &Path) -> io::Result<Option<Value>> {
     }
 }
 
+#[derive(Debug)]
+pub(super) struct UpdateInProgress;
+
+impl std::fmt::Display for UpdateInProgress {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("An update is installing; wait for it to restore the services")
+    }
+}
+
+impl std::error::Error for UpdateInProgress {}
+
 // The Updater restores its own services. Other clients must wait until installation ends.
 pub(super) fn ensure_start_allowed(data: &Path) -> io::Result<()> {
     let directory = crate::active_update::update_state_directory()?;
@@ -146,10 +157,7 @@ pub(super) fn ensure_start_allowed(data: &Path) -> io::Result<()> {
             current = process.parent_id;
         }
     }
-    Err(io::Error::new(
-        io::ErrorKind::WouldBlock,
-        "An update is installing; wait for it to restore the services",
-    ))
+    Err(io::Error::new(io::ErrorKind::WouldBlock, UpdateInProgress))
 }
 
 #[cfg(test)]

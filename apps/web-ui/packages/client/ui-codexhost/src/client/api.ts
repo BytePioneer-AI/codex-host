@@ -184,12 +184,59 @@ export class HostRpcError extends Error {
   }
 }
 
-async function callHostRpc<T>(
+const HOST_RPC_DEDUPE_METHODS = new Set<string>([
+  "codexhost/update/check",
+  GITHUB_STAR_PROMPT_GET_METHOD,
+  PROJECTLESS_WORKSPACE_GET_METHOD,
+  RELEASE_ANNOUNCEMENT_GET_METHOD,
+  "codexhost/account/list",
+  "codexhost/account/usage/inspect",
+  "codexhost/harness/accounts/sources",
+  "codexhost/harness/accounts/inspect",
+  "codexhost/harness/plugins/list",
+  HARNESS_INSTALLATION_METHOD,
+  CODEX_INSTALLATION_METHOD,
+]);
+
+interface InFlightHostRpc {
+  readonly controller: AbortController;
+  readonly promise: Promise<unknown>;
+  callers: number;
+}
+
+const inFlightHostRpcs = new Map<string, InFlightHostRpc>();
+
+function stableHostRpcKey(value: unknown): string {
+  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map((item) => stableHostRpcKey(item)).join(",")}]`;
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, entryValue]) => entryValue !== undefined)
+    .sort(([a], [b]) => a.localeCompare(b));
+  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${stableHostRpcKey(v)}`).join(",")}}`;
+}
+
+function hostRpcDedupeKey(method: string, params: Record<string, unknown>): string | null {
+  if (!HOST_RPC_DEDUPE_METHODS.has(method)) return null;
+  if (params.refresh === true || params.force === true) return null;
+  if (
+    (method === HARNESS_INSTALLATION_METHOD || method === CODEX_INSTALLATION_METHOD) &&
+    params.action !== "check"
+  ) {
+    return null;
+  }
+  return `${method}\0${stableHostRpcKey(params)}`;
+}
+
+function abortReasonOf(signal: AbortSignal): unknown {
+  return signal.reason ?? new DOMException("The operation was aborted.", "AbortError");
+}
+
+async function fetchHostRpc<T>(
   method: string,
   params: Record<string, unknown>,
   signal: AbortSignal,
   failureMessage: string,
-  priority: "high" | "low" | "auto" = "low",
+  priority: "high" | "low" | "auto",
 ): Promise<T> {
   const init: RequestInit & { priority?: "high" | "low" | "auto" } = {
     method: "POST",
@@ -220,6 +267,77 @@ async function callHostRpc<T>(
     );
   }
   return reply.result as T;
+}
+
+async function callHostRpc<T>(
+  method: string,
+  params: Record<string, unknown>,
+  signal: AbortSignal,
+  failureMessage: string,
+  priority: "high" | "low" | "auto" = "low",
+): Promise<T> {
+  if (signal.aborted) {
+    throw abortReasonOf(signal);
+  }
+  const dedupeKey = hostRpcDedupeKey(method, params);
+  if (dedupeKey === null) {
+    return fetchHostRpc<T>(method, params, signal, failureMessage, priority);
+  }
+  let entry = inFlightHostRpcs.get(dedupeKey);
+  if (!entry) {
+    const controller = new AbortController();
+    const created: InFlightHostRpc = {
+      controller,
+      promise: Promise.resolve(),
+      callers: 0,
+    };
+    const promise = fetchHostRpc<T>(
+      method,
+      params,
+      controller.signal,
+      failureMessage,
+      priority,
+    ).finally(() => {
+      if (inFlightHostRpcs.get(dedupeKey) === created) {
+        inFlightHostRpcs.delete(dedupeKey);
+      }
+    });
+    Object.assign(created, { promise });
+    entry = created;
+    inFlightHostRpcs.set(dedupeKey, entry);
+  }
+  const active = entry;
+  active.callers += 1;
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const onAbort = (): void => {
+      if (settled) return;
+      settled = true;
+      active.callers -= 1;
+      if (active.callers <= 0) {
+        if (inFlightHostRpcs.get(dedupeKey) === active) {
+          inFlightHostRpcs.delete(dedupeKey);
+        }
+        active.controller.abort(signal.reason);
+      }
+      reject(abortReasonOf(signal));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    active.promise.then(
+      (value) => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener("abort", onAbort);
+        resolve(value as T);
+      },
+      (error: unknown) => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
 }
 
 export async function checkHostUpdate(
@@ -433,23 +551,13 @@ export async function getReleaseAnnouncement(
   signal: AbortSignal,
   params: ReleaseAnnouncementGetParams = {},
 ): Promise<ReleaseAnnouncementGetResult> {
-  const response = await fetch("api/ch/v1/rpc", {
-    method: "POST",
-    credentials: "same-origin",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      method: RELEASE_ANNOUNCEMENT_GET_METHOD,
-      params,
-    }),
+  return callHostRpc<ReleaseAnnouncementGetResult>(
+    RELEASE_ANNOUNCEMENT_GET_METHOD,
+    params as Record<string, unknown>,
     signal,
-  });
-  if (!response.ok) throw new Error(`HTTP ${String(response.status)}`);
-  const reply = (await response.json()) as {
-    result?: ReleaseAnnouncementGetResult;
-    error?: { message?: string };
-  };
-  if (reply.error) throw new Error(reply.error.message ?? "Release announcement check failed");
-  return reply.result as ReleaseAnnouncementGetResult;
+    "Release announcement check failed",
+    "low",
+  );
 }
 
 export async function acknowledgeReleaseAnnouncement(version: string) {

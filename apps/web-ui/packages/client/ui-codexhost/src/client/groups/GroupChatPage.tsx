@@ -894,10 +894,12 @@ export function GroupChatPage({
     return resolveGroupWorkspaceSessionId(room, (sid) => sessionList.byId[sid]?.cwd);
   }, [room, sessionList]);
 
+  const summaryIslandWantsOpen =
+    islandLayout.mode === "overlay" ? summaryIslandOverlayOpen : summaryIslandOpen;
   const { state: gitState, changeCount: gitChangeCount } = useGitSummaryStatus({
     gitStore,
     sessionId: gitBackingSessionId,
-    enabled: shouldHydrateIsland && gitBackingSessionId !== undefined,
+    enabled: shouldHydrateIsland && summaryIslandWantsOpen && gitBackingSessionId !== undefined,
     refreshToken: room?.updatedAt,
   });
 
@@ -950,7 +952,10 @@ export function GroupChatPage({
 
   const summaryIslandLabels = useMemo(() => createSummaryIslandLabels(t), [t]);
 
-  const showSummaryIslandToggle = islandSpaceAvailable && summaryIslandSections.length > 0;
+  const canLazyLoadGitOnOpen =
+    !summaryIslandWantsOpen && gitBackingSessionId !== undefined && !gitState.reposLoaded;
+  const showSummaryIslandToggle =
+    islandSpaceAvailable && (summaryIslandSections.length > 0 || canLazyLoadGitOnOpen);
   const summaryIslandState = resolveSummaryIslandState(
     islandLayout,
     summaryIslandOpen,

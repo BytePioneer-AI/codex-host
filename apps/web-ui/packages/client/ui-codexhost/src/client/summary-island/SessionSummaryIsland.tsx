@@ -531,10 +531,11 @@ export function SessionSummaryIslandToggle({
     eligible ? sessionId : undefined,
     eligible ? uiCardsHostId : undefined,
   );
+  // Subscribe read-only here: `SessionFloatingSummaryIsland` owns lazy Git status refreshes.
   const { state: gitState, changeCount } = useGitSummaryStatus({
     gitStore,
     sessionId: !isRemote ? sessionId : undefined,
-    enabled: eligible && !isRemote,
+    enabled: false,
     refreshToken: running,
   });
 
@@ -567,9 +568,10 @@ export function SessionSummaryIslandToggle({
     summaryIslandPreferenceStore.toggle();
   }, [controller, paneLayout.mode, sessionId]);
 
-  if (!eligible || sections.length === 0) return null;
-
   const islandState = resolveSummaryIslandState(paneLayout, pinnedOpen, overlayOpen, false);
+  const canLazyLoadGitOnOpen =
+    !islandState.open && !isRemote && Boolean(summaryCwd) && !gitState.reposLoaded;
+  if (!eligible || (sections.length === 0 && !canLazyLoadGitOnOpen)) return null;
 
   return (
     <SummaryIslandToggleButton
@@ -703,6 +705,7 @@ export function SessionFloatingSummaryIsland({
 
   const eligible =
     sessionId !== undefined && phase === "active" && paneLayout.visible && !isRightExpanded;
+  const islandWantsOpen = paneLayout.mode === "overlay" ? overlayOpen : pinnedOpen;
   const relatedSubagents = useRelatedSubagentsSummary(
     sessionId,
     relatedStore,
@@ -716,7 +719,7 @@ export function SessionFloatingSummaryIsland({
   const { state: gitState, changeCount } = useGitSummaryStatus({
     gitStore,
     sessionId: sessionId !== undefined && !isRemote ? sessionId : undefined,
-    enabled: eligible && !isRemote,
+    enabled: eligible && islandWantsOpen && !isRemote,
     refreshToken: running,
   });
 

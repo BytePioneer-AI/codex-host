@@ -976,3 +976,55 @@ it("returns JSON-RPC errors with HTTP 200 for unavailable Harness installation c
   const invalidReply = await post("check");
   assert.equal(invalidReply.status, 400);
 });
+
+it("deduplicates concurrent read-only /api/ch/v1/rpc calls while bypassing cache on explicit refresh", async (t) => {
+  const host = new FakeChChannel();
+  let calls = 0;
+  const pending = Promise.withResolvers<{
+    harnessId: string;
+    harnessName: string;
+    account: null;
+  }>();
+  t.mock.method(host, "request", async (method: string, params: Record<string, unknown>) => {
+    if (method === "codexhost/harness/accounts/inspect") {
+      calls += 1;
+      if (params.refresh === true) {
+        return { harnessId: "pi", harnessName: "Pi", account: null, refreshed: true };
+      }
+      return pending.promise;
+    }
+    return {};
+  });
+  const server = createServer((request, response) => {
+    void serveChClientGateway(host, request, response);
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/ch/v1/rpc`;
+  const post = (params: Record<string, unknown>) =>
+    fetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ method: "codexhost/harness/accounts/inspect", params }),
+    }).then((res) => res.json());
+
+  const first = post({ harnessId: "pi" });
+  const second = post({ harnessId: "pi" });
+  const forced = post({ harnessId: "pi", refresh: true });
+
+  const forcedReply = await forced;
+  assert.deepEqual(forcedReply, {
+    result: { harnessId: "pi", harnessName: "Pi", account: null, refreshed: true },
+  });
+  assert.equal(calls, 2);
+
+  pending.resolve({ harnessId: "pi", harnessName: "Pi", account: null });
+  const [firstReply, secondReply] = await Promise.all([first, second]);
+  assert.deepEqual(firstReply, { result: { harnessId: "pi", harnessName: "Pi", account: null } });
+  assert.deepEqual(secondReply, { result: { harnessId: "pi", harnessName: "Pi", account: null } });
+  assert.equal(calls, 2);
+});

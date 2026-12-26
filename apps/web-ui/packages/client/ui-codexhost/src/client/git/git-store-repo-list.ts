@@ -9,10 +9,123 @@ import {
   type GitSessionState,
 } from "./git-initial-state.ts";
 import type {
+  GitRepoDescriptor,
   WebGitBranchesResult,
   WebGitReposResult,
   WebGitStatusResult,
 } from "./git-workbench-types.ts";
+
+const AUTO_EXPAND_ALL_LIMIT = 4;
+const AUTO_EXPAND_CHANGED_LIMIT = 3;
+
+export function totalGitChangesCount(status: WebGitStatusResult | undefined): number {
+  if (!status || !status.isGitRepo) return 0;
+  const uniquePaths = new Set<string>();
+  for (const item of status.staged) uniquePaths.add(item.path);
+  for (const item of status.unstaged) uniquePaths.add(item.path);
+  for (const item of status.conflicted) uniquePaths.add(item.path);
+  return uniquePaths.size;
+}
+
+export function computeDefaultExpandedRepos(
+  repos: readonly GitRepoDescriptor[],
+  statusByRepo: Readonly<Record<string, WebGitStatusResult | undefined>>,
+): string[] {
+  if (repos.length === 0) return [];
+  if (repos.length <= AUTO_EXPAND_ALL_LIMIT) {
+    return repos.map((repo) => repo.repoRoot);
+  }
+  const expanded: string[] = [];
+  const add = (root: string): void => {
+    if (!expanded.includes(root)) expanded.push(root);
+  };
+  for (const repo of repos) {
+    if (repo.kind === "current") add(repo.repoRoot);
+  }
+  let changedAdded = 0;
+  for (const repo of repos) {
+    if (expanded.includes(repo.repoRoot)) continue;
+    if (totalGitChangesCount(statusByRepo[repo.repoRoot]) > 0) {
+      add(repo.repoRoot);
+      changedAdded += 1;
+      if (changedAdded >= AUTO_EXPAND_CHANGED_LIMIT) break;
+    }
+  }
+  if (expanded.length === 0 && repos[0]) {
+    expanded.push(repos[0].repoRoot);
+  }
+  return expanded;
+}
+
+export function projectMultiRepoStatusPatch(
+  latest: GitSessionState,
+  userTouchedExpanded: boolean,
+  discovered: WebGitReposResult,
+  nextStatusByRepo: Record<string, WebGitStatusResult | undefined>,
+  nextLoadingByRepo: Record<string, boolean>,
+): { readonly patch: Partial<GitSessionState>; readonly activeStatus: WebGitStatusResult } {
+  const repos = discovered.repos;
+  const repoRoots = new Set(repos.map((r) => r.repoRoot));
+  const prevActive = latest.activeRepoRoot;
+  const activeRepoRoot =
+    prevActive && repoRoots.has(prevActive)
+      ? prevActive
+      : (discovered.defaultRepoRoot ?? repos[0]?.repoRoot);
+  const nextExpanded = userTouchedExpanded
+    ? latest.expandedRepos.filter((root) => repoRoots.has(root))
+    : computeDefaultExpandedRepos(repos, nextStatusByRepo);
+  const activeStatus =
+    (activeRepoRoot ? nextStatusByRepo[activeRepoRoot] : undefined) ?? emptyNonRepoStatus();
+  const enrichedRepos = repos.map((repo) => {
+    const st = nextStatusByRepo[repo.repoRoot];
+    if (!st || !st.isGitRepo) return repo;
+    return {
+      ...repo,
+      ...(st.branch !== undefined ? { branch: st.branch } : {}),
+      ...(st.detached !== undefined ? { detached: st.detached } : {}),
+      ...(st.headSha !== undefined ? { headSha: st.headSha } : {}),
+    };
+  });
+  const nextBranchesByRepo: Record<string, WebGitBranchesResult | undefined> = {};
+  const nextCommitsByRepo: Record<string, GitRepoCommitsState | undefined> = {};
+  const nextStashesByRepo: Record<string, GitRepoStashesState | undefined> = {};
+  for (const repo of repos) {
+    if (latest.branchesByRepo[repo.repoRoot]) {
+      nextBranchesByRepo[repo.repoRoot] = latest.branchesByRepo[repo.repoRoot];
+    }
+    if (latest.commitsByRepo[repo.repoRoot]) {
+      nextCommitsByRepo[repo.repoRoot] = latest.commitsByRepo[repo.repoRoot];
+    }
+    if (latest.stashesByRepo[repo.repoRoot]) {
+      nextStashesByRepo[repo.repoRoot] = latest.stashesByRepo[repo.repoRoot];
+    }
+  }
+  const activeCommits = activeRepoRoot ? nextCommitsByRepo[activeRepoRoot] : undefined;
+  const activeStashes = activeRepoRoot ? nextStashesByRepo[activeRepoRoot] : undefined;
+  return {
+    activeStatus,
+    patch: {
+      repos: enrichedRepos,
+      reposLoading: false,
+      reposLoaded: true,
+      workspaceRoot: discovered.workspaceRoot,
+      activeRepoRoot,
+      statusByRepo: nextStatusByRepo,
+      statusLoadingByRepo: nextLoadingByRepo,
+      expandedRepos: nextExpanded,
+      branchesByRepo: nextBranchesByRepo,
+      commitsByRepo: nextCommitsByRepo,
+      stashesByRepo: nextStashesByRepo,
+      status: activeStatus,
+      statusLoading: false,
+      statusError: undefined,
+      statusErrorCode: undefined,
+      branches: activeRepoRoot ? nextBranchesByRepo[activeRepoRoot] : undefined,
+      ...commitsProjectionFields(activeCommits),
+      ...stashesProjectionFields(activeStashes),
+    },
+  };
+}
 
 export function emptyNonRepoStatus(reason?: string): WebGitStatusResult {
   return {

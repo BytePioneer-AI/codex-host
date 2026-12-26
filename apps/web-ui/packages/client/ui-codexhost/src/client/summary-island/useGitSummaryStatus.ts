@@ -48,16 +48,22 @@ export function useGitSummaryStatus(options: {
     if (!enabled || gitStore === undefined || sessionId === undefined) {
       return;
     }
+    const controller = new AbortController();
     if (sameSession && prevToken === true && refreshToken === false) {
       void gitStore
-        .refreshStatus(sessionId, { silent: true, refreshDiff: true })
+        .refreshStatus(sessionId, { silent: true, refreshDiff: true, signal: controller.signal })
         .catch(() => undefined);
-      return;
+      return () => {
+        controller.abort();
+      };
     }
     let timer: ReturnType<typeof setTimeout> | undefined;
     const schedule = (): void => {
       timer = setTimeout(() => {
-        void gitStore.refreshStatusThrottled(sessionId).catch(() => undefined);
+        if (controller.signal.aborted) return;
+        void gitStore
+          .refreshStatusThrottled(sessionId, { signal: controller.signal })
+          .catch(() => undefined);
       }, 180);
     };
     const frame =
@@ -66,15 +72,21 @@ export function useGitSummaryStatus(options: {
     return () => {
       if (frame !== null) cancelAnimationFrame(frame);
       clearTimeout(timer);
+      controller.abort();
     };
   }, [enabled, gitStore, sessionId, refreshToken]);
 
   useEffect(() => {
     if (!enabled || gitStore === undefined || sessionId === undefined) return;
     if (typeof document === "undefined" || typeof window === "undefined") return;
+    let recoverController: AbortController | undefined;
     const onRecover = (): void => {
       if (document.visibilityState === "visible") {
-        void gitStore.refreshStatusThrottled(sessionId).catch(() => undefined);
+        recoverController?.abort();
+        recoverController = new AbortController();
+        void gitStore
+          .refreshStatusThrottled(sessionId, { signal: recoverController.signal })
+          .catch(() => undefined);
       }
     };
     document.addEventListener("visibilitychange", onRecover);
@@ -82,6 +94,7 @@ export function useGitSummaryStatus(options: {
     return () => {
       document.removeEventListener("visibilitychange", onRecover);
       window.removeEventListener("focus", onRecover);
+      recoverController?.abort();
     };
   }, [enabled, gitStore, sessionId]);
 

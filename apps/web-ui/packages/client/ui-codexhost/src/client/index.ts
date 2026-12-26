@@ -1629,11 +1629,7 @@ export function apply(ctx: ClientContext): void {
       });
     };
 
-    const loadGroupModelCatalog = async () => {
-      const response = await scope.remote.session.modelCatalog(undefined);
-      if (!response.ok) throw new Error(response.error.message);
-      return response.value;
-    };
+    const loadGroupModelCatalog = async () => scope.modelDirectories.loadCatalog();
     const handoffGroupMember: NonNullable<GroupChatPageFace["handoffMember"]> = async ({
       roomId,
       member,

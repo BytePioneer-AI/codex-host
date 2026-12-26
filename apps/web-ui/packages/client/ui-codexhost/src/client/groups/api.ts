@@ -517,6 +517,32 @@ export async function uploadGroupAttachment(
   return body.value;
 }
 
+const GROUP_MODEL_CATALOG_CACHE_TTL_MS = 30_000;
+const groupModelCatalogCache = new Map<
+  string,
+  { readonly value: ModelCatalog; readonly expiresAt: number }
+>();
+const groupModelCatalogInFlight = new Map<string, Promise<ModelCatalog>>();
+
+function groupModelCatalogKey(hostId: string, harnessId?: string): string {
+  return `${hostId}\0${harnessId ?? ""}`;
+}
+
+export function clearGroupModelCatalogCache(hostId?: string): void {
+  if (hostId === undefined) {
+    groupModelCatalogCache.clear();
+    groupModelCatalogInFlight.clear();
+    return;
+  }
+  const prefix = `${hostId}\0`;
+  for (const key of groupModelCatalogCache.keys()) {
+    if (key.startsWith(prefix)) groupModelCatalogCache.delete(key);
+  }
+  for (const key of groupModelCatalogInFlight.keys()) {
+    if (key.startsWith(prefix)) groupModelCatalogInFlight.delete(key);
+  }
+}
+
 export const groupsApi = {
   list(
     params: GroupsListParams = {},
@@ -604,27 +630,56 @@ export const groupsApi = {
     hostId: string,
     options?: { readonly refresh?: boolean; readonly harnessId?: string },
   ): Promise<ModelCatalog> {
-    try {
-      return await groupCall<ModelCatalog>(
-        "session/modelCatalog",
-        {
-          hostId,
-          ...(options?.refresh === true ? { refresh: true } : {}),
-          ...(options?.harnessId ? { harnessId: options.harnessId } : {}),
-        },
-        READ_CALL_OPTIONS,
-      );
-    } catch (error) {
-      if (error instanceof GroupRequestError && error.code === "host/no-harness") {
-        return {
-          groups: [],
-          routableProviders: [],
-          failures: [],
-          notInstalled: [],
-        };
+    const refresh = options?.refresh === true;
+    const key = groupModelCatalogKey(hostId, options?.harnessId);
+    if (!refresh) {
+      const cached = groupModelCatalogCache.get(key);
+      if (cached !== undefined && Date.now() < cached.expiresAt) {
+        return cached.value;
       }
-      throw error;
+      const pending = groupModelCatalogInFlight.get(key);
+      if (pending !== undefined) return pending;
+    } else {
+      groupModelCatalogCache.delete(key);
     }
+    const flightKey = refresh ? `refresh\0${key}` : key;
+    const existingRefresh = refresh ? groupModelCatalogInFlight.get(flightKey) : undefined;
+    if (existingRefresh !== undefined) return existingRefresh;
+
+    const flight = (async (): Promise<ModelCatalog> => {
+      try {
+        const value = await groupCall<ModelCatalog>(
+          "session/modelCatalog",
+          {
+            hostId,
+            ...(refresh ? { refresh: true } : {}),
+            ...(options?.harnessId ? { harnessId: options.harnessId } : {}),
+          },
+          READ_CALL_OPTIONS,
+        );
+        groupModelCatalogCache.set(key, {
+          value,
+          expiresAt: Date.now() + GROUP_MODEL_CATALOG_CACHE_TTL_MS,
+        });
+        return value;
+      } catch (error) {
+        if (error instanceof GroupRequestError && error.code === "host/no-harness") {
+          return {
+            groups: [],
+            routableProviders: [],
+            failures: [],
+            notInstalled: [],
+          };
+        }
+        throw error;
+      }
+    })().finally(() => {
+      if (groupModelCatalogInFlight.get(flightKey) === flight) {
+        groupModelCatalogInFlight.delete(flightKey);
+      }
+    });
+    groupModelCatalogInFlight.set(flightKey, flight);
+    return flight;
   },
   async listRoles(hostId: string, locale?: string): Promise<readonly AgentRole[]> {
     const result = await groupCall<RolesListResult>(

@@ -2,6 +2,7 @@
 import type { HostObservable } from "@deepseek-ai/dsh-client-ui-slots";
 import type {
   SidebarBrowserControlState,
+  SidebarBrowserSelectPopup,
   SidebarBrowserTakeoverReason,
 } from "@codexhost/shared-contracts/sidebar-browser";
 import type { BrowserTarget } from "./url.ts";
@@ -62,6 +63,8 @@ export interface BrowserFrameState {
   readonly streamScale?: number;
   /** Latest canvas display geometry relative to the viewport container. */
   readonly streamMetrics?: BrowserStreamMetrics;
+  /** Active proxy dropdown for a clicked native `<select>` element in stream mode. */
+  readonly selectPopup?: SidebarBrowserSelectPopup;
   /** Active rendering carrier, used to keep overlays unobstructed on native WebViews. */
   readonly carrierKind?: BrowserCarrierKind;
 }
@@ -89,6 +92,10 @@ export interface BrowserFrame extends HostObservable<BrowserFrameState> {
   takeover?(reason?: SidebarBrowserTakeoverReason): void;
   /** Hand control back to the Agent after a user takeover. */
   handback?(): void;
+  /** Commit an option index into the active streamed native `<select>` popup. */
+  selectOption?(popupId: number, optionIndex: number): void;
+  /** Dismiss the active streamed native `<select>` popup without changing its value. */
+  dismissSelectPopup?(popupId?: number): void;
   /** @returns after the page, listeners and pending initialization have been released; repeated calls join disposal. */
   dispose(): Promise<void>;
 }

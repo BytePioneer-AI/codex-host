@@ -1,0 +1,205 @@
+/*
+ * Streamed native `<select>` dropdown overlay styled after AffectUI Select & Dropdown Menu (Clean):
+ * Copyright (c) 2026 Florian Höller (adfects)
+ * Licensed under the MIT License
+ * Source: https://github.com/flohoeller/affectui/blob/24b2e1cf8104923642e807107576aba7c5ae4ce9/components/select-clean.tsx
+ * Source: https://github.com/flohoeller/affectui/blob/24b2e1cf8104923642e807107576aba7c5ae4ce9/components/dropdown-menu-clean.tsx
+ *
+ * Translated into CSS Modules using exclusively CodexHost `--dsw-*` semantic tokens.
+ */
+
+.backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  background: transparent;
+}
+
+.menu {
+  position: absolute;
+  z-index: 31;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  padding: 4px;
+  border: 0;
+  --dsw-elevation-stroke-color: var(--dsw-alias-border-l2);
+  box-shadow: var(--dsw-elevation-prominent);
+  --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);
+  --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
+  outline: none;
+}
+
+.viewport {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* Single soft highlight pill gliding smoothly behind active/hovered rows (AffectUI pattern). */
+.glow {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 0;
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-interactive-bg-hover);
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    transform var(--dsw-duration-normal) var(--dsw-ease-out),
+    height var(--dsw-duration-normal) var(--dsw-ease-out),
+    opacity var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.separator {
+  position: relative;
+  z-index: 1;
+  flex: none;
+  height: var(--dsw-hairline-width);
+  margin: 4px 6px;
+  background: color-mix(in srgb, var(--dsw-alias-border-l2) 65%, transparent);
+}
+
+@media (min-resolution: 2dppx) {
+  .separator {
+    background: var(--dsw-alias-border-l2);
+  }
+}
+
+.groupLabel {
+  position: relative;
+  z-index: 1;
+  flex: none;
+  box-sizing: border-box;
+  padding: 5px 8px 3px;
+  color: var(--dsw-alias-label-tertiary);
+  font: var(--dsw-font-xxxs-11);
+  font-weight: 500;
+  letter-spacing: var(--dsw-tracking-ui);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  user-select: none;
+}
+
+.option {
+  position: relative;
+  z-index: 1;
+  flex: none;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  min-height: 32px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--dsw-radius-md);
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font: var(--dsw-font-xs-13);
+  text-align: left;
+  cursor: pointer;
+  user-select: none;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    background-color var(--dsw-duration-instant) var(--dsw-ease-out),
+    color var(--dsw-duration-instant) var(--dsw-ease-out),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
+}
+
+.optionIndented {
+  padding-inline-start: 14px;
+}
+
+.option:active:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-active);
+  transform: scale(var(--dsw-press-scale));
+}
+
+.option:focus-visible:not(:disabled) {
+  outline: var(--dsw-focus-ring-width) solid
+    var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: -2px;
+}
+
+.optionSelected .label {
+  font-weight: 500;
+}
+
+.option:disabled {
+  color: var(--dsw-alias-label-tertiary);
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.checkSlot {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  color: var(--dsw-alias-state-business-primary);
+}
+
+.checkIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  animation: selectCheckReveal var(--dsw-duration-normal) var(--dsw-ease-out) both;
+}
+
+@keyframes selectCheckReveal {
+  from {
+    opacity: 0;
+    transform: scale(var(--dsw-enter-scale));
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@media (pointer: coarse) {
+  .option {
+    min-height: 44px;
+    padding: 8px 10px;
+    font: var(--dsw-font-s-14);
+  }
+
+  .optionIndented {
+    padding-inline-start: 18px;
+  }
+
+  .groupLabel {
+    padding: 7px 10px 4px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .glow,
+  .option {
+    transition: none;
+  }
+
+  .checkIcon {
+    animation: none;
+  }
+}

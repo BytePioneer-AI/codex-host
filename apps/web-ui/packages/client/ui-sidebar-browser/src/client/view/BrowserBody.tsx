@@ -32,6 +32,7 @@ import {
 } from "../collab/collab-store.ts";
 import { getSidebarCookieImportBridge, type SidebarBrowserCookieOffer } from "../tauri/bridge.ts";
 import { BrowserAgentOverlay, BrowserDegradedControlBar } from "./BrowserAgentOverlay.tsx";
+import { BrowserSelectOverlay } from "./BrowserSelectOverlay.tsx";
 import { AddressBarSignInChip, BrowserEmptySignInOffer } from "./BrowserSignInChrome.tsx";
 import { CookieImportModal } from "./CookieImportModal.tsx";
 import { extractSiteFromUrl } from "./cookie-import-helpers.ts";
@@ -84,6 +85,8 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
     switchToStream,
     takeover,
     handback,
+    selectOption,
+    dismissSelectPopup,
     collabStore,
     useBrowserState,
     useStore,
@@ -128,6 +131,7 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
   );
   const createdByAgentParam = useRef(navParams?.createdByAgent ?? saved?.createdByAgent);
   const viewportId = useId();
+  const contentRef = useRef<HTMLDivElement>(null);
   const [mountEpoch, setMountEpoch] = useState(0);
   const [cookieImportOpen, setCookieImportOpen] = useState(false);
   const [cookieModalOffer, setCookieModalOffer] = useState<SidebarBrowserCookieOffer | null>(null);
@@ -194,6 +198,12 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
     submitAddress(tab.id, draft);
   };
   const handleKeyDownCapture = (event: KeyboardEvent<HTMLDivElement>): void => {
+    if (event.key === "Escape" && frame.selectPopup !== undefined) {
+      event.preventDefault();
+      event.stopPropagation();
+      dismissSelectPopup(tab.id, frame.selectPopup.id);
+      return;
+    }
     if (event.key === "Escape" && frame.agentControl?.mode === "agent_driving") {
       event.preventDefault();
       event.stopPropagation();
@@ -435,7 +445,7 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
           {t(`error.${failure}`)}
         </div>
       )}
-      <div className={css.content} aria-busy={frame.loading}>
+      <div ref={contentRef} className={css.content} aria-busy={frame.loading}>
         <div id={viewportId} className={css.viewport} aria-label={t("type.label")} />
         {isStreamCarrier && (
           <BrowserAgentOverlay
@@ -446,6 +456,20 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
             }}
             onHandback={() => {
               handback(tab.id);
+            }}
+            t={t}
+          />
+        )}
+        {isStreamCarrier && frame.selectPopup !== undefined && (
+          <BrowserSelectOverlay
+            popup={frame.selectPopup}
+            streamMetrics={frame.streamMetrics}
+            containerRef={contentRef}
+            onSelect={(popupId, optionIndex) => {
+              selectOption(tab.id, popupId, optionIndex);
+            }}
+            onDismiss={(popupId) => {
+              dismissSelectPopup(tab.id, popupId);
             }}
             t={t}
           />

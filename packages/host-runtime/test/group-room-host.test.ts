@@ -1922,6 +1922,184 @@ it("does not rebuild a non-empty external Thread that Desktop resumes after its 
   }
 });
 
+function deferNativeRefOnCreate(adapter: FakeHarnessAdapter) {
+  const realOpen = adapter.open.bind(adapter);
+  return vi.spyOn(adapter, "open").mockImplementation(async (input) => {
+    const opened = await realOpen(input);
+    if (input.kind === "create" && opened.ok && opened.value instanceof FakeHarnessSession) {
+      const session = opened.value;
+      const nativeRef = session.initialState.nativeRef;
+      const state = { ...session.initialState };
+      delete state.nativeRef;
+      (session as { initialState: typeof state }).initialState = state;
+      const realOutputs = session.outputs;
+      let committed = false;
+      const realExecute = session.execute.bind(session);
+      Object.defineProperty(session, "outputs", {
+        configurable: true,
+        value: (async function* () {
+          let injected = false;
+          for await (const output of realOutputs) {
+            if (committed && !injected) {
+              injected = true;
+              if (nativeRef) {
+                yield {
+                  kind: "event" as const,
+                  event: { type: "session.state.changed" as const, state: { ...state, nativeRef } },
+                };
+              }
+            }
+            yield output;
+          }
+        })(),
+      });
+      vi.spyOn(session, "execute").mockImplementation(async (command) => {
+        if (command.type === "turn.start") committed = true;
+        return realExecute(command);
+      });
+    }
+    return opened;
+  });
+}
+
+it("recovers a zero-turn deferred creating group seat across restart and commits nativeRef on first turn", async () => {
+  const workspace = mkdtempSync(path.join(tmpdir(), "codexhost-deferred-group-seat-"));
+  const makeAdapter = () =>
+    new FakeHarnessAdapter(
+      harnessIdSchema.parse("pi"),
+      undefined,
+      true,
+      true,
+      null,
+      harnessPermissionModeCatalogSchema.parse({
+        modes: [
+          { id: "ask", label: "Ask" },
+          { id: "edit", label: "Edit" },
+        ],
+        defaultModeId: "ask",
+      }),
+    );
+  try {
+    let adapter = makeAdapter();
+    let { fixture, call, post, read, started, answer } = await setup({
+      externalAdapters: new Map([["pi", adapter]]),
+    });
+    deferNativeRefOnCreate(adapter);
+    const room = groupsCreateResultSchema.parse(
+      await call(GROUPS_CREATE_METHOD, {
+        title: "Deferred Seat",
+        defaultCwd: workspace,
+        members: [
+          {
+            kind: "harness",
+            harnessId: "pi",
+            handle: "worker",
+            displayName: "Worker",
+            permissionModeId: "edit",
+          },
+        ],
+      }),
+    ).room;
+    const member = room.members[0]!;
+    const beforeRestart = await fixture.mappingStore.getThread(member.threadId);
+    expect(beforeRestart).toMatchObject({
+      state: "creating",
+      turnMappings: [],
+    });
+    expect(beforeRestart?.nativeSessionRef).toBeUndefined();
+    expect(beforeRestart?.pendingInjectedText).toBeUndefined();
+
+    const { mappingStoreDirectory } = fixture;
+    await closeFixture(fixture);
+    fixtures.splice(fixtures.indexOf(fixture), 1);
+
+    adapter = makeAdapter();
+    ({ fixture, post, read, started, answer } = await setup({
+      mappingStoreDirectory,
+      externalAdapters: new Map([["pi", adapter]]),
+    }));
+    const openSpy = deferNativeRefOnCreate(adapter);
+    // Desktop opening the unloaded creating seat must succeed via create instead of -32079.
+    expect(
+      await fixture.host.handleClientRequest("thread/turns/list", {
+        threadId: member.threadId,
+        limit: 5,
+        sortDirection: "desc",
+      }),
+    ).toHaveProperty("result");
+    expect(openSpy.mock.calls.map(([input]) => input.kind)).toEqual(["create"]);
+
+    // Unload again by restarting so group wake must also recover the creating seat directly.
+    await closeFixture(fixture);
+    fixtures.splice(fixtures.indexOf(fixture), 1);
+
+    adapter = makeAdapter();
+    ({ fixture, post, read, started } = await setup({
+      mappingStoreDirectory,
+      externalAdapters: new Map([["pi", adapter]]),
+    }));
+    const wakeOpenSpy = deferNativeRefOnCreate(adapter);
+    await post(room.roomId, `${formatGroupMemberMentionLink("Worker", member.memberId)} hello`);
+    const turnId = await started(member.threadId);
+    const native = adapter.sessions[0]!;
+    native.appendText("Deferred seat replied");
+    native.succeedTurn();
+    await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", turnId));
+    await vi.waitFor(async () => {
+      expect((await read(room.roomId)).at(-1)).toMatchObject({
+        senderType: "agent",
+        content: "Deferred seat replied",
+      });
+    });
+    expect(wakeOpenSpy.mock.calls.map(([input]) => input.kind)).toEqual(["create"]);
+    const after = await fixture.mappingStore.getThread(member.threadId);
+    expect(after?.state).toBe("ready");
+    expect(after?.nativeSessionRef?.nativeSessionId).toBeTruthy();
+  } finally {
+    rmSync(workspace, { recursive: true, force: true });
+  }
+});
+
+it.each([
+  { label: "archived", archived: true },
+  { label: "with failedTurns", failedTurns: true },
+  { label: "subagent", subagent: true },
+])(
+  "keeps returning -32079 for creating seat without nativeRef when $label",
+  async ({ archived, failedTurns, subagent }) => {
+    const { fixture } = await setup();
+    const threadId = hostThreadIdSchema.parse(randomUUID());
+    await fixture.mappingStore.createProvisional({
+      hostThreadId: threadId,
+      createRequestId: `synthetic-creating-${threadId}`,
+      harnessId: harnessIdSchema.parse("pi"),
+      cwd: tmpdir(),
+      title: "Broken creating",
+      transportModelId: "codexhost/pi-native",
+      ephemeral: false,
+      historyMode: "legacy",
+      ...(subagent
+        ? {
+            subagent: {
+              parentHostThreadId: hostThreadIdSchema.parse(randomUUID()),
+              nativeSubagentId: "child",
+            },
+          }
+        : {}),
+    });
+    if (archived) await fixture.mappingStore.setArchived(threadId, true);
+    if (failedTurns) {
+      await fixture.mappingStore.saveFailedTurn(threadId, {
+        hostTurnId: hostTurnIdSchema.parse(randomUUID()),
+        error: "executionFailed",
+      });
+    }
+    expect(await fixture.host.handleClientRequest("thread/read", { threadId })).toEqual({
+      error: { code: -32079, message: "External Native Session is unavailable" },
+    });
+  },
+);
+
 it("passes through a transient resume failure, logs sanitized diagnostics, and retries the wake", async () => {
   const workspace = mkdtempSync(path.join(tmpdir(), "codexhost-resume-retry-"));
   try {

@@ -11,7 +11,11 @@
 
 import { createSigningKeyCache } from "../crypto.mjs";
 import { jsonResponse, readJsonBody } from "../http.mjs";
-import { checkSessionActiveInD1, verifySignalJwtOnly } from "./auth.mjs";
+import {
+  checkSessionActiveInD1,
+  claimOrVerifyDeviceSessionOwnership,
+  verifySignalJwtOnly,
+} from "./auth.mjs";
 import {
   normalizeDeviceProfile,
   SIGNAL_AUTH_RECHECK_INTERVAL_MS,
@@ -378,6 +382,7 @@ export class UserSignalDO {
       request.headers.get("x-signal-session-created-at") || "0",
       10,
     );
+    const sessionRowId = Number.parseInt(request.headers.get("x-signal-session-rowid") || "0", 10);
     const selectedProtocol = (request.headers.get("x-signal-selected-protocol") || "").trim();
 
     if (
@@ -407,7 +412,15 @@ export class UserSignalDO {
       return jsonResponse(429, { ok: false, error: "too_many_active_devices" });
     }
 
-    const connEpoch = this.store.allocateNextConnEpoch(deviceId, nowMs);
+    const epochClaim = this.store.allocateNextConnEpoch(deviceId, nowMs, {
+      sessionId,
+      sessionCreatedAt,
+      sessionRowId,
+    });
+    if (!epochClaim.ok) {
+      return jsonResponse(409, { ok: false, error: epochClaim.error });
+    }
+    const connEpoch = epochClaim.connEpoch;
 
     // Immediately replace any existing socket for the same deviceId.
     for (const { ws, attachment } of this._getAllSocketEntries()) {
@@ -434,6 +447,7 @@ export class UserSignalDO {
       tokenIatSec,
       tokenExpSec,
       sessionCreatedAt,
+      sessionRowId,
       connectedAt: nowMs,
       lastSeenAt: nowMs,
       authCheckedAt: nowMs,
@@ -710,61 +724,48 @@ export class UserSignalDO {
       safeSendJson(ws, { type: "error", code: normalized.error });
       return;
     }
+    // Enforce unified monotonic D1 session ownership so a superseded older session can NEVER
+    // reclaim account_devices.session_id via a delayed register/update_profile frame.
+    if (this.env?.DB) {
+      const p = normalized.profile;
+      const legacyReach =
+        p.reachability === "global"
+          ? "global"
+          : p.reachability === "tailscale" || p.reachability === "lan"
+            ? "lan"
+            : "none";
+      const ownership = await claimOrVerifyDeviceSessionOwnership(this.env.DB, {
+        userId: attachment.userId,
+        deviceId: attachment.deviceId,
+        sessionId: attachment.sessionId,
+        sessionCreatedAt: attachment.sessionCreatedAt,
+        sessionRowId: attachment.sessionRowId,
+        createIfMissing: p.clientRole === "host",
+        insertRow:
+          p.clientRole === "host"
+            ? {
+                name: p.name,
+                platform: p.platform,
+                appVersion: p.appVersion,
+                relayHostId: p.relayHostId,
+                shareable: p.remoteAccessEnabled ? 1 : 0,
+                shareFingerprint: p.shareFingerprint,
+                reachability: legacyReach,
+              }
+            : null,
+        nowMs,
+      });
+      if (!ownership.ok) {
+        safeCloseSocket(ws, WS_CLOSE_REPLACED_BY_NEWER, ownership.error);
+        return;
+      }
+    }
+
     const wasRegistered = Boolean(attachment.profile);
     attachment.profile = normalized.profile;
     attachment.lastSeenAt = nowMs;
     this._saveAttachment(ws, attachment);
     this.store.upsertDeviceRole(attachment.deviceId, normalized.profile.clientRole, nowMs);
-
-    // Keep D1 account_devices.session_id aligned with the live session so device revocation
-    // stays consistent even before /v1/signal/directory runs or after re-login.
-    if (this.env?.DB) {
-      const existing = await this.env.DB.prepare(
-        "SELECT session_id FROM account_devices WHERE user_id = ? AND device_id = ?",
-      )
-        .bind(attachment.userId, attachment.deviceId)
-        .first();
-      if (existing) {
-        if (existing.session_id !== attachment.sessionId) {
-          await this.env.DB.prepare(
-            "UPDATE account_devices SET session_id = ?, updated_at = ? WHERE user_id = ? AND device_id = ?",
-          )
-            .bind(attachment.sessionId, nowMs, attachment.userId, attachment.deviceId)
-            .run();
-        }
-      } else if (normalized.profile.clientRole === "host") {
-        const p = normalized.profile;
-        const legacyReach =
-          p.reachability === "global"
-            ? "global"
-            : p.reachability === "tailscale" || p.reachability === "lan"
-              ? "lan"
-              : "none";
-        await this.env.DB.prepare(
-          `INSERT INTO account_devices
-            (user_id, device_id, name, platform, app_version, relay_host_id, shareable, share_fingerprint, reachability, session_id, last_seen_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT (user_id, device_id) DO UPDATE SET
-             session_id = excluded.session_id,
-             updated_at = excluded.updated_at`,
-        )
-          .bind(
-            attachment.userId,
-            attachment.deviceId,
-            p.name,
-            p.platform,
-            p.appVersion,
-            p.relayHostId,
-            p.remoteAccessEnabled ? 1 : 0,
-            p.shareFingerprint,
-            legacyReach,
-            attachment.sessionId,
-            nowMs,
-            nowMs,
-          )
-          .run();
-      }
-    }
 
     const deviceView = formatLiveDevice(attachment, nowMs);
     safeSendJson(ws, {

@@ -13,6 +13,7 @@ import { jsonResponse, readJsonBody } from "../http.mjs";
 import {
   authenticateAccountAccessBearer,
   authenticateSignalRequest,
+  claimOrVerifyDeviceSessionOwnership,
   issueSignalToken,
 } from "./auth.mjs";
 import {
@@ -154,56 +155,22 @@ function inferDirectoryClientRole(deviceId, platform, knownRoles) {
   return isClientOnlyPlatformOrKind(platform) ? "client" : "host";
 }
 
-async function syncDeviceSessionOwnershipInD1(
-  db,
-  {
-    userId,
-    deviceId,
-    sessionId,
-    clientRole,
-    clientName,
-    clientKind,
-    createIfMissing = false,
-    nowMs,
-  },
-) {
-  if (!db || !userId || !deviceId || !sessionId) return;
-  const existing = await db
-    .prepare("SELECT session_id FROM account_devices WHERE user_id = ? AND device_id = ?")
-    .bind(userId, deviceId)
-    .first();
-  if (existing) {
-    if (existing.session_id !== sessionId) {
-      await db
-        .prepare(
-          "UPDATE account_devices SET session_id = ?, updated_at = ? WHERE user_id = ? AND device_id = ?",
-        )
-        .bind(sessionId, nowMs, userId, deviceId)
-        .run();
-    }
-    return;
-  }
-  if (!createIfMissing || clientRole !== "host") return;
-
-  const fallbackName =
-    typeof clientName === "string" && clientName.trim()
-      ? clientName.trim().slice(0, 120)
-      : deviceId;
-  const fallbackPlatform =
-    typeof clientKind === "string" && clientKind.trim()
-      ? clientKind.trim().slice(0, 64)
-      : "unknown";
-  await db
-    .prepare(
-      `INSERT INTO account_devices
-        (user_id, device_id, name, platform, app_version, relay_host_id, shareable, share_fingerprint, reachability, session_id, last_seen_at, updated_at)
-       VALUES (?, ?, ?, ?, NULL, NULL, 0, NULL, 'none', ?, ?, ?)
-       ON CONFLICT (user_id, device_id) DO UPDATE SET
-         session_id = excluded.session_id,
-         updated_at = excluded.updated_at`,
-    )
-    .bind(userId, deviceId, fallbackName, fallbackPlatform, sessionId, nowMs, nowMs)
-    .run();
+function buildDefaultDeviceRow({ deviceId, clientName, clientKind }) {
+  return {
+    name:
+      typeof clientName === "string" && clientName.trim()
+        ? clientName.trim().slice(0, 120)
+        : deviceId,
+    platform:
+      typeof clientKind === "string" && clientKind.trim()
+        ? clientKind.trim().slice(0, 64)
+        : "unknown",
+    appVersion: null,
+    relayHostId: null,
+    shareable: 0,
+    shareFingerprint: null,
+    reachability: "none",
+  };
 }
 
 function mapDirectoryReachabilityToLegacy(reachability) {
@@ -312,16 +279,26 @@ export async function handleSignalRoute({ request, url, pathname, env, db, keyIn
       clientRole = body.data.clientRole;
     }
 
-    await syncDeviceSessionOwnershipInD1(db, {
+    const ownership = await claimOrVerifyDeviceSessionOwnership(db, {
       userId: auth.userId,
       deviceId: deviceId.value,
       sessionId: auth.sessionId,
-      clientRole,
-      clientName: auth.clientName,
-      clientKind: auth.clientKind,
+      sessionCreatedAt: auth.sessionCreatedAt,
+      sessionRowId: auth.sessionRowId,
       createIfMissing: clientRole === "host",
+      insertRow:
+        clientRole === "host"
+          ? buildDefaultDeviceRow({
+              deviceId: deviceId.value,
+              clientName: auth.clientName,
+              clientKind: auth.clientKind,
+            })
+          : null,
       nowMs,
     });
+    if (!ownership.ok) {
+      return respond(jsonResponse(ownership.status || 409, { ok: false, error: ownership.error }));
+    }
 
     const minted = await issueSignalToken({
       userId: auth.userId,
@@ -382,13 +359,18 @@ export async function handleSignalRoute({ request, url, pathname, env, db, keyIn
         jsonResponse(405, { ok: false, error: "method_not_allowed" }, { allow: "GET" }),
       );
     }
-    await syncDeviceSessionOwnershipInD1(db, {
+    const ownership = await claimOrVerifyDeviceSessionOwnership(db, {
       userId: sigAuth.userId,
       deviceId: sigAuth.deviceId,
       sessionId: sigAuth.sessionId,
+      sessionCreatedAt: sigAuth.sessionCreatedAt,
+      sessionRowId: sigAuth.sessionRowId,
       createIfMissing: false,
       nowMs,
     });
+    if (!ownership.ok) {
+      return respond(jsonResponse(ownership.status || 409, { ok: false, error: ownership.error }));
+    }
     const headers = new Headers();
     const upgrade = request.headers.get("upgrade");
     if (upgrade) headers.set("upgrade", upgrade);
@@ -398,6 +380,7 @@ export async function handleSignalRoute({ request, url, pathname, env, db, keyIn
     headers.set("x-signal-token-iat", String(sigAuth.iat));
     headers.set("x-signal-token-exp", String(sigAuth.exp));
     headers.set("x-signal-session-created-at", String(sigAuth.sessionCreatedAt));
+    headers.set("x-signal-session-rowid", String(sigAuth.sessionRowId));
     if (sigAuth.selectedProtocol) {
       headers.set("x-signal-selected-protocol", sigAuth.selectedProtocol);
     }
@@ -472,38 +455,27 @@ export async function handleSignalRoute({ request, url, pathname, env, db, keyIn
     if (p.clientRole !== "host") {
       return respond(jsonResponse(400, { ok: false, error: "directory_host_only" }));
     }
-    await db
-      .prepare(
-        `INSERT INTO account_devices
-          (user_id, device_id, name, platform, app_version, relay_host_id, shareable, share_fingerprint, reachability, session_id, last_seen_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT (user_id, device_id) DO UPDATE SET
-           name = excluded.name,
-           platform = excluded.platform,
-           app_version = excluded.app_version,
-           relay_host_id = excluded.relay_host_id,
-           shareable = excluded.shareable,
-           share_fingerprint = excluded.share_fingerprint,
-           reachability = excluded.reachability,
-           session_id = excluded.session_id,
-           last_seen_at = excluded.last_seen_at,
-           updated_at = excluded.updated_at`,
-      )
-      .bind(
-        sigAuth.userId,
-        sigAuth.deviceId,
-        p.name,
-        p.platform,
-        p.appVersion,
-        p.relayHostId,
-        p.remoteAccessEnabled ? 1 : 0,
-        p.shareFingerprint,
-        mapDirectoryReachabilityToLegacy(p.reachability),
-        sigAuth.sessionId,
-        nowMs,
-        nowMs,
-      )
-      .run();
+    const ownership = await claimOrVerifyDeviceSessionOwnership(db, {
+      userId: sigAuth.userId,
+      deviceId: sigAuth.deviceId,
+      sessionId: sigAuth.sessionId,
+      sessionCreatedAt: sigAuth.sessionCreatedAt,
+      sessionRowId: sigAuth.sessionRowId,
+      createIfMissing: true,
+      directoryUpdate: {
+        name: p.name,
+        platform: p.platform,
+        appVersion: p.appVersion,
+        relayHostId: p.relayHostId,
+        shareable: p.remoteAccessEnabled ? 1 : 0,
+        shareFingerprint: p.shareFingerprint,
+        reachability: mapDirectoryReachabilityToLegacy(p.reachability),
+      },
+      nowMs,
+    });
+    if (!ownership.ok) {
+      return respond(jsonResponse(ownership.status || 409, { ok: false, error: ownership.error }));
+    }
 
     return respond(
       jsonResponse(200, {

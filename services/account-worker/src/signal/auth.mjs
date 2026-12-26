@@ -47,7 +47,7 @@ export async function authenticateAccountAccessBearer(request, { env, db, keyInf
 
   const sessionRow = await db
     .prepare(
-      "SELECT id, revoked_at, expires_at, created_at, client_kind, client_name FROM refresh_sessions WHERE id = ? AND user_id = ?",
+      "SELECT rowid AS session_rowid, id, revoked_at, expires_at, created_at, client_kind, client_name FROM refresh_sessions WHERE id = ? AND user_id = ?",
     )
     .bind(sessionId, claims.sub)
     .first();
@@ -63,6 +63,7 @@ export async function authenticateAccountAccessBearer(request, { env, db, keyInf
     userId: user.id,
     sessionId,
     sessionCreatedAt: Number(sessionRow.created_at ?? 0),
+    sessionRowId: Number(sessionRow.session_rowid ?? 0),
     clientKind: typeof sessionRow.client_kind === "string" ? sessionRow.client_kind : "",
     clientName: typeof sessionRow.client_name === "string" ? sessionRow.client_name : "",
     tier: user.tier || "free",
@@ -189,7 +190,7 @@ export async function checkSessionActiveInD1(db, { userId, sessionId, nowMs }) {
   const row = await db
     .prepare(
       `SELECT u.id AS user_id, u.disabled_at AS disabled_at,
-              s.id AS session_id, s.revoked_at AS revoked_at,
+              s.id AS session_id, s.rowid AS session_rowid, s.revoked_at AS revoked_at,
               s.expires_at AS expires_at, s.created_at AS created_at
        FROM users u
        LEFT JOIN refresh_sessions s
@@ -215,7 +216,193 @@ export async function checkSessionActiveInD1(db, { userId, sessionId, nowMs }) {
   return {
     ok: true,
     sessionCreatedAt: Number(row.created_at ?? 0),
+    sessionRowId: Number(row.session_rowid ?? 0),
   };
+}
+
+export function isSessionStrictlyOlder(
+  candidateCreatedAt,
+  candidateRowId,
+  ownerCreatedAt,
+  ownerRowId,
+) {
+  const cCreated = Number(candidateCreatedAt || 0);
+  const oCreated = Number(ownerCreatedAt || 0);
+  if (cCreated !== oCreated) {
+    return cCreated < oCreated;
+  }
+  return Number(candidateRowId || 0) < Number(ownerRowId || 0);
+}
+
+/**
+ * Unified monotonic device-to-session ownership rule in D1 (`account_devices.session_id`).
+ *
+ * Ordering uses `(refresh_sessions.created_at, refresh_sessions.rowid)` so a superseded older
+ * session can NEVER reclaim ownership via delayed token mint, WS reconnect, directory renewal,
+ * or DO profile registration — even when two sessions were created in the same millisecond.
+ */
+export async function claimOrVerifyDeviceSessionOwnership(
+  db,
+  {
+    userId,
+    deviceId,
+    sessionId,
+    sessionCreatedAt = 0,
+    sessionRowId = 0,
+    createIfMissing = false,
+    insertRow = null,
+    directoryUpdate = null,
+    nowMs,
+  },
+) {
+  if (!db || !userId || !deviceId || !sessionId) {
+    return { ok: true };
+  }
+
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const existing = await db
+      .prepare(
+        `SELECT d.session_id AS cur_sid,
+                s.rowid AS cur_rowid,
+                s.created_at AS cur_created_at,
+                s.revoked_at AS cur_revoked_at,
+                s.expires_at AS cur_expires_at
+         FROM account_devices d
+         LEFT JOIN refresh_sessions s
+           ON s.id = d.session_id AND s.user_id = d.user_id
+         WHERE d.user_id = ? AND d.device_id = ?`,
+      )
+      .bind(userId, deviceId)
+      .first();
+
+    if (existing) {
+      const curSid =
+        typeof existing.cur_sid === "string" && existing.cur_sid.length > 0
+          ? existing.cur_sid
+          : null;
+      const curActive =
+        Boolean(curSid) &&
+        existing.cur_rowid !== null &&
+        existing.cur_rowid !== undefined &&
+        (existing.cur_revoked_at === null || existing.cur_revoked_at === undefined) &&
+        Number(existing.cur_expires_at) > nowMs;
+
+      if (
+        curSid &&
+        curSid !== sessionId &&
+        curActive &&
+        isSessionStrictlyOlder(
+          sessionCreatedAt,
+          sessionRowId,
+          existing.cur_created_at,
+          existing.cur_rowid,
+        )
+      ) {
+        return {
+          ok: false,
+          status: 409,
+          error: "device_session_superseded",
+          ownerSessionId: curSid,
+        };
+      }
+
+      if (directoryUpdate) {
+        const res = await db
+          .prepare(
+            `UPDATE account_devices
+             SET name = ?,
+                 platform = ?,
+                 app_version = ?,
+                 relay_host_id = ?,
+                 shareable = ?,
+                 share_fingerprint = ?,
+                 reachability = ?,
+                 session_id = ?,
+                 last_seen_at = ?,
+                 updated_at = ?
+             WHERE user_id = ?
+               AND device_id = ?
+               AND ((? IS NULL AND session_id IS NULL) OR session_id = ?)`,
+          )
+          .bind(
+            directoryUpdate.name,
+            directoryUpdate.platform,
+            directoryUpdate.appVersion,
+            directoryUpdate.relayHostId,
+            directoryUpdate.shareable,
+            directoryUpdate.shareFingerprint,
+            directoryUpdate.reachability,
+            sessionId,
+            nowMs,
+            nowMs,
+            userId,
+            deviceId,
+            curSid,
+            curSid,
+          )
+          .run();
+        if ((res?.meta?.changes ?? 0) === 1) {
+          return { ok: true };
+        }
+        continue;
+      }
+
+      if (curSid === sessionId) {
+        return { ok: true };
+      }
+
+      const res = await db
+        .prepare(
+          `UPDATE account_devices
+           SET session_id = ?, updated_at = ?
+           WHERE user_id = ?
+             AND device_id = ?
+             AND ((? IS NULL AND session_id IS NULL) OR session_id = ?)`,
+        )
+        .bind(sessionId, nowMs, userId, deviceId, curSid, curSid)
+        .run();
+      if ((res?.meta?.changes ?? 0) === 1) {
+        return { ok: true };
+      }
+      continue;
+    }
+
+    if (!createIfMissing && !directoryUpdate) {
+      return { ok: true };
+    }
+
+    const row = directoryUpdate ?? insertRow;
+    if (!row) {
+      return { ok: true };
+    }
+
+    const ins = await db
+      .prepare(
+        `INSERT OR IGNORE INTO account_devices
+          (user_id, device_id, name, platform, app_version, relay_host_id, shareable, share_fingerprint, reachability, session_id, last_seen_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .bind(
+        userId,
+        deviceId,
+        row.name,
+        row.platform,
+        row.appVersion ?? null,
+        row.relayHostId ?? null,
+        row.shareable ?? 0,
+        row.shareFingerprint ?? null,
+        row.reachability ?? "none",
+        sessionId,
+        nowMs,
+        nowMs,
+      )
+      .run();
+    if ((ins?.meta?.changes ?? 0) === 1) {
+      return { ok: true };
+    }
+  }
+
+  return { ok: false, status: 409, error: "device_session_superseded" };
 }
 
 /**
@@ -254,6 +441,7 @@ export async function authenticateSignalRequest(request, url, { env, db, keyInfo
     ok: true,
     ...verified,
     sessionCreatedAt: d1State.sessionCreatedAt,
+    sessionRowId: d1State.sessionRowId,
     selectedProtocol: extracted.selectedProtocol,
   };
 }

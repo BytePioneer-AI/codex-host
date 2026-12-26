@@ -1423,3 +1423,148 @@ test("Review regressions: pair_finalize fails on target revoke/send failure and 
     harness.close();
   }
 });
+
+test("Review regression: superseded older session cannot reclaim ownership via delayed directory, token, WS reconnect, or profile register", async () => {
+  const harness = await createLocalSignalTestHarness();
+  try {
+    const controller = await loginAndCreateSession(harness, { clientName: "Controller" });
+
+    // 1. Computer logs in as Session A (unrevoked) and connects.
+    const sessA = await loginAndCreateSession(harness, { clientName: "Studio Mac A" });
+    const connA = await openAndRegisterDevice(harness, {
+      accessToken: sessA.accessToken,
+      deviceId: "dev-studio-relogin",
+      profile: {
+        name: "Studio Mac",
+        platform: "darwin",
+        remoteAccessEnabled: true,
+        reachability: "global",
+        transportKinds: ["official_relay"],
+      },
+    });
+    const initialDirA = await harness.req("/v1/signal/directory", {
+      method: "PUT",
+      headers: { authorization: `Bearer ${connA.signalToken}` },
+      body: {
+        deviceId: "dev-studio-relogin",
+        name: "Studio Mac",
+        platform: "darwin",
+        remoteAccessEnabled: true,
+        reachability: "global",
+      },
+    });
+    assert.equal(initialDirA.status, 200);
+
+    // 2. Same computer re-logs in as Session B (even in the same ms!) -> B replaces A.
+    const sessB = await loginAndCreateSession(harness, { clientName: "Studio Mac B" });
+    // First test the race where B mints token (claims D1 ownership) BEFORE opening WS,
+    // and A's still-open WS sends a delayed update_profile!
+    const mintedB = await mintSignalToken(harness, sessB.accessToken, "dev-studio-relogin");
+    assert.equal(mintedB.status, 200);
+    await connA.ws.sendJson({
+      type: "update_profile",
+      profile: {
+        name: "Studio Mac Stale A",
+        platform: "darwin",
+        remoteAccessEnabled: true,
+        reachability: "global",
+      },
+    });
+    assert.equal(
+      connA.ws.readyState,
+      3,
+      "superseded session A socket must be closed when attempting delayed profile update",
+    );
+    assert.equal(connA.ws.closeInfo.code, WS_CLOSE_REPLACED_BY_NEWER);
+
+    // Session B now connects WS and registers normally.
+    const wsResB = await harness.connectSignalWs({ signalToken: mintedB.data.signalToken });
+    assert.equal(wsResB.status, 101);
+    const wsB = wsResB.webSocket;
+    wsB.drainMessages();
+    await wsB.sendJson({
+      type: "register",
+      profile: {
+        name: "Studio Mac B",
+        platform: "darwin",
+        remoteAccessEnabled: true,
+        reachability: "global",
+        transportKinds: ["official_relay"],
+      },
+    });
+    assert.equal(wsB.drainJsonMessages()[0].type, "registered");
+
+    // 3. Delayed requests from superseded Session A MUST all be rejected with 409 and NEVER reclaim D1 ownership:
+    // 3a. Delayed PUT /v1/signal/directory
+    const delayedDirA = await harness.req("/v1/signal/directory", {
+      method: "PUT",
+      headers: { authorization: `Bearer ${connA.signalToken}` },
+      body: {
+        deviceId: "dev-studio-relogin",
+        name: "Studio Mac Stale A",
+        platform: "darwin",
+        remoteAccessEnabled: true,
+        reachability: "global",
+      },
+    });
+    assert.equal(delayedDirA.status, 409);
+    assert.equal((await delayedDirA.json()).error, "device_session_superseded");
+
+    // 3b. Delayed POST /v1/signal/token
+    const delayedMintA = await mintSignalToken(harness, sessA.accessToken, "dev-studio-relogin");
+    assert.equal(delayedMintA.status, 409);
+    assert.equal(delayedMintA.data.error, "device_session_superseded");
+
+    // 3c. Delayed GET /v1/signal/ws reconnect
+    const delayedWsA = await harness.connectSignalWs({ signalToken: connA.signalToken });
+    assert.equal(delayedWsA.status, 409);
+    assert.equal((await delayedWsA.json()).error, "device_session_superseded");
+    assert.equal(wsB.readyState, 1, "Session B live WS must remain open and undisturbed");
+
+    // 4. User clicks Kick Device WITH DO RPC failure -> D1 MUST revoke Session B (NOT A)!
+    harness.setNextRevokeRpcFailures(2);
+    const revokeRes = await harness.req("/v1/devices/dev-studio-relogin/revoke", {
+      method: "POST",
+      headers: { authorization: `Bearer ${controller.accessToken}` },
+    });
+    assert.equal(revokeRes.status, 200);
+    assert.deepEqual(await revokeRes.json(), { ok: true, revokedSession: true });
+
+    // Session B's account access (/v1/me) MUST be immediately rejected as session_revoked!
+    const bMe = await harness.req("/v1/me", {
+      headers: { authorization: `Bearer ${sessB.accessToken}` },
+    });
+    assert.equal(bMe.status, 401);
+    assert.equal((await bMe.json()).error, "session_revoked");
+
+    // Session B's reconnect MUST be rejected as session_revoked and evict its lingering WS!
+    const bReconnect = await harness.connectSignalWs({ signalToken: mintedB.data.signalToken });
+    assert.equal(bReconnect.status, 401);
+    assert.equal((await bReconnect.json()).error, "session_revoked");
+    assert.equal(wsB.readyState, 3);
+    assert.equal(wsB.closeInfo.code, WS_CLOSE_SESSION_REVOKED);
+
+    // Even after B is revoked (and account_devices row deleted), superseded Session A STILL
+    // cannot reclaim the device on DO because of DO's monotonic high-water mark!
+    const staleReclaimA = await harness.connectSignalWs({ signalToken: connA.signalToken });
+    assert.equal(staleReclaimA.status, 409);
+    assert.equal((await staleReclaimA.json()).error, "device_session_superseded");
+
+    // A brand-new Session C (fresh login) CAN cleanly claim the device!
+    harness.advanceTime(1000);
+    const sessC = await loginAndCreateSession(harness, { clientName: "Studio Mac C" });
+    const connC = await openAndRegisterDevice(harness, {
+      accessToken: sessC.accessToken,
+      deviceId: "dev-studio-relogin",
+      profile: {
+        name: "Studio Mac C",
+        platform: "darwin",
+        remoteAccessEnabled: true,
+        reachability: "global",
+      },
+    });
+    assert.equal(connC.ws.readyState, 1);
+  } finally {
+    harness.close();
+  }
+});

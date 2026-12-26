@@ -87,7 +87,7 @@ PR 1 严格保持现有生产配置 `services/account-worker/wrangler.toml` 与�
 
 ## 4. 主动撤销闭环与 RPC 失败补偿
 
-1. **D1 权威源 + 内部 binding 主动踢线**：既有撤销入口先落库 D1，成功后通过内部 `SIGNAL_HUB` binding 调用 `/internal/revoke`（最多 2 次重试，每次重试重新调用 `SIGNAL_HUB.get(id)` 获取新 stub，严禁复用抛错后的损坏 stub）；同时 `POST /v1/signal/token`、`GET /v1/signal/ws` 与 Host `register` 保持 D1 `account_devices.session_id` 与实时会话归属一致，避免重登或未完成名录写入时撤销错杀旧会话或漏杀新会话。
+1. **D1 权威源 + 内部 binding 主动踢线**：既有撤销入口先落库 D1，成功后通过内部 `SIGNAL_HUB` binding 调用 `/internal/revoke`（最多 2 次重试，每次重试重新调用 `SIGNAL_HUB.get(id)` 获取新 stub，严禁复用抛错后的损坏 stub）；同时 `POST /v1/signal/token`、`GET /v1/signal/ws`、`PUT /v1/signal/directory` 与 DO `register/update_profile` 统一执行基于 `(refresh_sessions.created_at, refresh_sessions.rowid)` 的单调设备会话归属与 CAS 更新（并在 DO `device_epochs` 记录高水位），被新会话取代的旧会话通过任何延迟请求尝试夺回归属均直接返回 `409 device_session_superseded`（或在 WS 上以 `4409` 关闭），确保撤销永远命中当前有效会话。
 2. **会话级撤销与设备级撤销严格隔离**：`scope: "session"` 仅写 `session` 墓碑并只踢匹配 `sessionId` 的连接与在途配对，绝不写 `device` 墓碑、绝不误伤同设备重新登录后的新会话。
 3. **RPC 失败三层补偿**：即使 DO `/internal/revoke` 全部失败，D1 撤销响应不受影响，且由三层防线兜底：
    - **重连/查询网关层**：所有 `/v1/signal/ws` 与 `/v1/signal/*` 必先核对 D1 `users.disabled_at` 与 `refresh_sessions.revoked_at`，命中即拒绝并向 DO 发起严格限定对应作用域的补偿踢线；

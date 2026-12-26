@@ -97,6 +97,18 @@ test("downloads original binary, HTML and empty files with attachment headers; r
   }
 });
 
+test("project ticket churn only evicts downloads from that link", () => {
+  const tickets = new WorkspaceDownloadTickets();
+  const issue = (owner: string) => tickets.issue({ owner, sessionId: "s", path: "file.txt" });
+  const full = issue("full");
+  const sibling = issue("project:b");
+  const oldest = issue("project:a");
+  for (let i = 0; i < 256; i++) issue("project:a");
+  assert.ok(tickets.resolve(full));
+  assert.ok(tickets.resolve(sibling));
+  assert.equal(tickets.resolve(oldest), undefined);
+});
+
 test("download tickets stay scoped to one file, expire, and drop when their owner is revoked", async () => {
   const root = await mkdtemp(join(tmpdir(), "ch-file-tickets-"));
   let now = 1_000;

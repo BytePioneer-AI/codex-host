@@ -12,7 +12,7 @@ import type { AccessTokenStore } from "./access-tokens.ts";
 import type { CredentialConnections } from "./auth.ts";
 
 const DOWNLOAD_TICKET_TTL_MS = 60_000;
-const MAX_DOWNLOAD_TICKETS = 256;
+const MAX_DOWNLOAD_TICKETS_PER_OWNER = 256;
 const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/u;
 const UNC_OR_DEVICE_PATH_PATTERN = /^[\\/]{2}/u;
 
@@ -37,12 +37,7 @@ export class WorkspaceDownloadTickets {
 
   issue(input: WorkspaceDownloadGrant): string {
     const current = this.now();
-    this.prune(current);
-    while (this.tickets.size >= MAX_DOWNLOAD_TICKETS) {
-      const oldest = this.tickets.keys().next().value;
-      if (oldest === undefined) break;
-      this.tickets.delete(oldest);
-    }
+    this.prune(current, input.owner);
     const token = randomBytes(32).toString("base64url");
     this.tickets.set(token, {
       ...input,
@@ -89,10 +84,17 @@ export class WorkspaceDownloadTickets {
     }
   }
 
-  private prune(current: number): void {
+  private prune(current: number, owner?: string): void {
+    let oldest: string | undefined;
+    let count = 0;
     for (const [token, entry] of this.tickets) {
       if (entry.expiresAt <= current) this.tickets.delete(token);
+      else if (entry.owner === owner) {
+        oldest ??= token;
+        count++;
+      }
     }
+    if (oldest && count >= MAX_DOWNLOAD_TICKETS_PER_OWNER) this.tickets.delete(oldest);
   }
 }
 

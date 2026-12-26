@@ -24,6 +24,7 @@ import {
 } from "@codexhost/shared-contracts";
 
 import { DelegationControlError, type DelegationCallerAuthContext } from "./delegation-types.js";
+import { readPeerDelegationBridges } from "./remote-peer-delegation.js";
 import { clientOrigin, originClientName } from "./external-client-origin.js";
 import { codexhostDataDirectory } from "./external-clients.js";
 
@@ -391,6 +392,11 @@ async function sendBridgeHttpRequest(
         { timedOut: true, timeoutMs },
       );
     }
+    // Only a refused connection proves that the bridge could not have executed the command.
+    const cause = error instanceof Error ? error.cause : undefined;
+    if (cause && typeof cause === "object" && "code" in cause && cause.code === "ECONNREFUSED") {
+      return { status: 503 };
+    }
     throw new SidebarBrowserBridgeClientError(
       "SIDEBAR_BROWSER_UNAVAILABLE",
       "Sidebar browser bridge is unreachable. Ensure CodexHost Web or Desktop Shell is running.",
@@ -398,6 +404,7 @@ async function sendBridgeHttpRequest(
     );
   }
   if (response.status === 404) {
+    await response.body?.cancel();
     return { status: 404 };
   }
   let raw: unknown;
@@ -433,6 +440,24 @@ async function sendBridgeHttpRequest(
       ...(parsed.data.inlineFiles ? { inlineFiles: parsed.data.inlineFiles } : {}),
     },
   };
+}
+
+/** The local Web process owns inbound Hub connections, independently of its browser. */
+export async function forwardPeerBrowserRequest(
+  environment: NodeJS.ProcessEnv,
+  payload: SidebarBrowserBridgeRequest,
+  signal?: AbortSignal,
+): Promise<SidebarBrowserBridgeCommandResult> {
+  if (!originClientName(payload.callerThreadId)) {
+    for (const descriptor of await readPeerDelegationBridges(environment)) {
+      const response = await sendBridgeHttpRequest(descriptor, payload, { signal });
+      if (response.result) return response.result;
+    }
+  }
+  throw new SidebarBrowserBridgeClientError(
+    "SIDEBAR_BROWSER_UNAVAILABLE",
+    "No connected sidebar browser Hub is available.",
+  );
 }
 
 /**

@@ -24,6 +24,8 @@ import {
   SIDEBAR_BROWSER_CONTROL_METHOD,
 } from "@codexhost/shared-contracts/sidebar-browser";
 
+import { peerBrowserCommands } from "./peer-browser-command.ts";
+import { remoteSessionId, remoteSessionIdentity } from "./remote-session-helpers.ts";
 import type { ChHostClient } from "./ch-host-client.ts";
 
 import {
@@ -50,6 +52,7 @@ export interface SidebarBrowserBridge {
 
 export interface SidebarBrowserBridgeOptions {
   readonly controller: SidebarBrowserCollabController;
+  readonly localAvailable?: () => Promise<boolean>;
   readonly dataDirectory: string;
 }
 
@@ -186,6 +189,13 @@ export async function startSidebarBrowserBridge(
       response.once("close", abortOnClose);
 
       try {
+        if (options.localAvailable && !(await options.localAvailable())) {
+          sendJson(response, 404, {
+            ok: false,
+            error: { code: "SIDEBAR_BROWSER_UNAVAILABLE", message: "Local browser unavailable" },
+          });
+          return;
+        }
         const reply = await options.controller.execute(parsedReq.data, abortController.signal);
         if (!response.writableEnded) {
           sendJson(response, 200, reply);
@@ -319,31 +329,24 @@ const THREAD_CLOSED_METHODS = new Set(["thread/closed", "thread/deleted", "threa
 export function subscribeSidebarBrowserTurnSettlement(
   realtime: SidebarBrowserRealtimeSource | undefined,
   browser: SidebarBrowser,
+  hostId?: string,
 ): () => void {
   if (realtime === undefined) return () => undefined;
   return realtime.subscribe((event) => {
-    if (event.type === "group-turn-notification") {
-      browser.notifyThreadTurnSettled(event.threadId);
+    if (
+      event.type !== "changed" &&
+      event.type !== "item-delta" &&
+      event.type !== "group-turn-notification"
+    )
       return;
-    }
-    if (event.type === "item-delta") {
-      browser.notifyThreadActivity(event.threadId);
-      return;
-    }
-    if (event.type !== "changed") return;
-    if (event.method === "turn/started") {
-      browser.notifyThreadTurnStarted(event.threadId);
-      return;
-    }
-    if (THREAD_CLOSED_METHODS.has(event.method)) {
-      browser.notifyThreadClosed(event.threadId);
-      return;
-    }
-    if (event.method === "turn/completed" || event.completedTurn !== undefined) {
-      browser.notifyThreadTurnSettled(event.threadId);
-    } else {
-      browser.notifyThreadActivity(event.threadId);
-    }
+    const id = hostId ? remoteSessionId(hostId, event.threadId) : event.threadId;
+    if (event.type === "group-turn-notification") browser.notifyThreadTurnSettled(id);
+    else if (event.type === "item-delta") browser.notifyThreadActivity(id);
+    else if (event.method === "turn/started") browser.notifyThreadTurnStarted(id);
+    else if (THREAD_CLOSED_METHODS.has(event.method)) browser.notifyThreadClosed(id);
+    else if (event.method === "turn/completed" || event.completedTurn !== undefined)
+      browser.notifyThreadTurnSettled(id);
+    else browser.notifyThreadActivity(id);
   });
 }
 
@@ -379,8 +382,10 @@ export function createSidebarBrowserHandbackResume(options: {
       ...(payload.reason === undefined ? {} : { reason: payload.reason }),
     });
     try {
+      const identity = isRemote ? remoteSessionIdentity(payload.threadId) : undefined;
+      if (identity && identity.hostId !== payload.originHostId) return;
       await host.request("turn/start", {
-        threadId: payload.threadId,
+        threadId: identity?.threadId ?? payload.threadId,
         input: [{ type: "text", text, text_elements: [] }],
         delivery: "queue",
         clientUserMessageId: randomUUID(),
@@ -417,6 +422,7 @@ export interface SidebarBrowserStackOptions {
 
 export interface SidebarBrowserStack {
   readonly browser: SidebarBrowser;
+  readonly peerController: ReturnType<typeof peerBrowserCommands>;
   readonly controller: SidebarBrowserCollabController;
   readonly bridge: SidebarBrowserBridge | undefined;
   readonly bridgePort: number | undefined;
@@ -495,6 +501,7 @@ export async function createSidebarBrowserStack(
 ): Promise<SidebarBrowserStack> {
   const browser = new SidebarBrowser({
     profileDirectory: options.profileDirectory,
+    peerForward: options.forwardClient,
     artifactsDirectory: join(options.dataDirectory, "browser-artifacts"),
     downloadsDirectory: join(options.dataDirectory, "browser-downloads"),
     ...(options.direct === undefined ? {} : { direct: options.direct }),
@@ -525,6 +532,7 @@ export async function createSidebarBrowserStack(
     if (bridge !== undefined) return Promise.resolve(bridge.port);
     return (bridgeStart ??= startSidebarBrowserBridge({
       controller,
+      localAvailable: () => browser.available(),
       dataDirectory: options.dataDirectory,
     })
       .then(async (started) => {
@@ -551,6 +559,10 @@ export async function createSidebarBrowserStack(
 
   return {
     browser,
+    peerController: peerBrowserCommands(browser, {
+      forwardClient: options.forwardClient,
+      getPeerClient: options.getPeerClient,
+    }),
     controller,
     get bridge() {
       return bridge;

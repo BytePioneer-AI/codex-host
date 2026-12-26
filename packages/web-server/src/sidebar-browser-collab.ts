@@ -87,7 +87,15 @@ interface ThreadTabBinding {
 }
 
 export interface SidebarBrowserCollabControllerOptions {
-  readonly browser: SidebarBrowser;
+  readonly browser: Pick<
+    SidebarBrowser,
+    | "getTab"
+    | "createOrGetTab"
+    | "closeTab"
+    | "listAllTabSummaries"
+    | "onPopupAdopted"
+    | "waitForPendingPopups"
+  >;
   readonly getPeerClient?: (hostId: string) => PeerPortForwardEndpoint | undefined;
   readonly forwardClient?: PeerPortForwardClient;
 }
@@ -333,18 +341,20 @@ export class SidebarBrowserCollabController {
     }
 
     const resolvedUrl = await this.resolveTargetUrl(params.url, req.originHostId);
+    externalSignal?.throwIfAborted();
     const agentLabel = req.agentLabel ?? "Agent";
 
-    let tab: SidebarBrowserTab | undefined;
-    if (params.newTab === true) {
-      const freshKey = `collab:${randomUUID()}`;
-      tab = this.options.browser.createOrGetTab(freshKey, {
+    const create = (key = `collab:${randomUUID()}`) =>
+      this.options.browser.createOrGetTab(key, {
         collabTab: true,
         createdByAgent: true,
         boundThreadId: req.callerThreadId,
         boundAgentLabel: agentLabel,
         ...(req.originHostId === undefined ? {} : { originHostId: req.originHostId }),
       });
+    let tab: SidebarBrowserTab | undefined;
+    if (params.newTab === true) {
+      tab = create();
     } else if (params.tabKey !== undefined) {
       const existing = this.options.browser.getTab(params.tabKey);
       if (existing !== undefined) {
@@ -360,13 +370,7 @@ export class SidebarBrowserCollabController {
         });
         tab = existing;
       } else {
-        tab = this.options.browser.createOrGetTab(params.tabKey, {
-          collabTab: true,
-          createdByAgent: true,
-          boundThreadId: req.callerThreadId,
-          boundAgentLabel: agentLabel,
-          ...(req.originHostId === undefined ? {} : { originHostId: req.originHostId }),
-        });
+        tab = create(params.tabKey);
       }
     } else {
       const existingBinding = this.latestBindingByThread.get(req.callerThreadId);
@@ -386,14 +390,7 @@ export class SidebarBrowserCollabController {
         });
         tab = existing;
       } else {
-        const freshKey = `collab:${randomUUID()}`;
-        tab = this.options.browser.createOrGetTab(freshKey, {
-          collabTab: true,
-          createdByAgent: true,
-          boundThreadId: req.callerThreadId,
-          boundAgentLabel: agentLabel,
-          ...(req.originHostId === undefined ? {} : { originHostId: req.originHostId }),
-        });
+        tab = create();
       }
     }
 

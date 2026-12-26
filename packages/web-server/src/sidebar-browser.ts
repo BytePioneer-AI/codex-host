@@ -34,6 +34,8 @@ import type { RequestTrust } from "./request-trust.ts";
 import type { SidebarBrowserDirect } from "./sidebar-browser-direct.ts";
 import { SidebarBrowserDownloads } from "./sidebar-browser-downloads.ts";
 import { SidebarBrowserFrameTotals } from "./sidebar-browser-frame-totals.ts";
+import { createPeerContext } from "./peer-browser-context.ts";
+import type { PeerPortForwardClient } from "./peer-port-forward-client.ts";
 import { sidebarBrowserCandidates } from "./sidebar-browser-candidates.ts";
 import { resolveTabArtifactsDirectory } from "./sidebar-browser-diagnostics.ts";
 import {
@@ -52,6 +54,7 @@ const POPUP_URL_TIMEOUT_MS = 5_000;
 export interface SidebarBrowserOptions {
   /** Persistent profile directory owned by the Web server. */
   readonly profileDirectory: string;
+  readonly peerForward?: PeerPortForwardClient;
   /** Directory storing per-tab snapshots, console/network NDJSON logs, and screenshots. */
   readonly artifactsDirectory?: string;
   /** Controlled temporary directory storing files downloaded by streamed pages. */
@@ -79,11 +82,39 @@ export class SidebarBrowser {
   private readonly popupAdoptedListeners = new Set<(event: AdoptedPopupTabEvent) => void>();
   private readonly pendingPopupChecks = new Set<Promise<void>>();
   private context: Promise<BrowserContext> | undefined;
+  private readonly peerContexts = new Map<string, Promise<BrowserContext>>();
+  private readonly peerOwners = new WeakMap<SidebarBrowserTab, string>();
+  private retryLaunchAt = 0;
   /** Ordinary Chrome user agent learned by the last launch, so the next one starts with it. */
   private userAgent: string | undefined;
   private idleSince: number;
   private readonly sweeper: ReturnType<typeof setInterval>;
   private closed = false;
+
+  async available(): Promise<boolean> {
+    if (this.nowFn() < this.retryLaunchAt && !this.context) return false;
+    return this.browser().then(
+      () => true,
+      () => false,
+    );
+  }
+
+  private async peerContext(id: string): Promise<BrowserContext> {
+    const base = await this.browser();
+    const existing = this.peerContexts.get(id);
+    if (existing) return existing;
+    if (!this.options.peerForward) throw Error("Peer browser unavailable");
+    const pending = createPeerContext(base, id, this.options.peerForward);
+    this.peerContexts.set(id, pending);
+    const forget = () => {
+      if (this.peerContexts.get(id) === pending) this.peerContexts.delete(id);
+    };
+    pending.then((context) => {
+      context.once("close", forget);
+      context.on("page", (page) => this.trackPopup(page));
+    }, forget);
+    return pending;
+  }
 
   constructor(private readonly options: SidebarBrowserOptions) {
     this.nowFn = options.now ?? (() => Date.now());
@@ -151,6 +182,21 @@ export class SidebarBrowser {
       if (tab.isCollabTab || tab.hasPage) summaries.push(tab.summary());
     }
     return summaries;
+  }
+
+  /** The storage and network partition is immutable even when a tab changes control. */
+  peerTab(hostId: string, key: string): SidebarBrowserTab | undefined {
+    const tab = this.tabs.get(key);
+    return tab && this.peerOwners.get(tab) === hostId ? tab : undefined;
+  }
+
+  createPeerTab(
+    hostId: string,
+    key: string,
+    init: Parameters<SidebarBrowser["createOrGetTab"]>[1],
+  ): SidebarBrowserTab | undefined {
+    if (this.tabs.has(key)) return undefined;
+    return this.createTab(key, init, hostId);
   }
 
   /** Create or fetch a collaborative tab while enforcing MAX_TABS protection invariants. */
@@ -321,11 +367,17 @@ export class SidebarBrowser {
       | "initialViewportMode"
       | "initialForwardMapping"
     >,
+    peerOwner?: string,
   ): SidebarBrowserTab | undefined {
     const now = this.nowFn();
     if (this.tabs.size >= MAX_TABS) {
       const oldest = [...this.tabs.values()]
-        .filter((candidate) => candidate.detachedAt !== undefined && !candidate.isProtected(now))
+        .filter(
+          (candidate) =>
+            (!peerOwner || this.peerOwners.get(candidate) === peerOwner) &&
+            candidate.detachedAt !== undefined &&
+            !candidate.isProtected(now),
+        )
         .sort((a, b) => (a.detachedAt ?? 0) - (b.detachedAt ?? 0))[0];
       if (oldest !== undefined) {
         this.tabs.delete(oldest.key);
@@ -335,7 +387,7 @@ export class SidebarBrowser {
     if (this.tabs.size >= MAX_TABS) return undefined;
     const tab = new SidebarBrowserTab(
       key,
-      () => this.browser(),
+      () => (peerOwner ? this.peerContext(peerOwner) : this.browser()),
       this.quality,
       this.frameTotals.add,
       {
@@ -353,6 +405,7 @@ export class SidebarBrowser {
         now: this.nowFn,
       },
     );
+    if (peerOwner) this.peerOwners.set(tab, peerOwner);
     this.tabs.set(key, tab);
     if (tab.isCollabTab) this.emitCollabChanged();
     return tab;
@@ -384,23 +437,27 @@ export class SidebarBrowser {
       )
       .then(({ context, userAgent }) => {
         this.userAgent = userAgent;
-        context.on("page", (page) => {
-          const pendingCheck = this.popup(page)
-            .catch(() => undefined)
-            .finally(() => {
-              this.pendingPopupChecks.delete(pendingCheck);
-            });
-          this.pendingPopupChecks.add(pendingCheck);
-        });
+        this.retryLaunchAt = 0;
+        context.on("page", (page) => this.trackPopup(page));
         context.on("close", () => {
           if (this.context === pending) this.context = undefined;
         });
         return context;
       }));
     pending.catch(() => {
-      if (this.context === pending) this.context = undefined;
+      if (this.context === pending) {
+        this.context = undefined;
+        this.retryLaunchAt = this.nowFn() + 30_000;
+      }
     });
     return pending;
+  }
+
+  private trackPopup(page: Page): void {
+    const check = this.popup(page)
+      .catch(() => undefined)
+      .finally(() => this.pendingPopupChecks.delete(check));
+    this.pendingPopupChecks.add(check);
   }
 
   /**
@@ -415,19 +472,23 @@ export class SidebarBrowser {
     if (openerTab !== undefined && openerTab.isCollabTab) {
       const meta = openerTab.collabMeta;
       const newKey = `collab:${randomUUID()}`;
-      const adoptedTab = this.createTab(newKey, {
-        collabTab: true,
-        createdByAgent: true,
-        ...(meta.boundThreadId === undefined ? {} : { boundThreadId: meta.boundThreadId }),
-        ...(meta.boundAgentLabel === undefined ? {} : { boundAgentLabel: meta.boundAgentLabel }),
-        ...(meta.originHostId === undefined ? {} : { originHostId: meta.originHostId }),
-        initialViewport: openerTab.currentViewport(),
-        initialDevicePreset: openerTab.devicePreset,
-        initialViewportMode: openerTab.viewportMode,
-        ...(openerTab.urlForwardMapping === undefined
-          ? {}
-          : { initialForwardMapping: openerTab.urlForwardMapping }),
-      });
+      const adoptedTab = this.createTab(
+        newKey,
+        {
+          collabTab: true,
+          createdByAgent: true,
+          ...(meta.boundThreadId === undefined ? {} : { boundThreadId: meta.boundThreadId }),
+          ...(meta.boundAgentLabel === undefined ? {} : { boundAgentLabel: meta.boundAgentLabel }),
+          ...(meta.originHostId === undefined ? {} : { originHostId: meta.originHostId }),
+          initialViewport: openerTab.currentViewport(),
+          initialDevicePreset: openerTab.devicePreset,
+          initialViewportMode: openerTab.viewportMode,
+          ...(openerTab.urlForwardMapping === undefined
+            ? {}
+            : { initialForwardMapping: openerTab.urlForwardMapping }),
+        },
+        this.peerOwners.get(openerTab),
+      );
       if (adoptedTab !== undefined) {
         const ready = adoptedTab
           .adoptPage(page)
@@ -467,7 +528,8 @@ export class SidebarBrowser {
         .catch(() => undefined);
     const url = page.url();
     await page.close().catch(() => undefined);
-    if (openerTab !== undefined && /^https?:/u.test(url)) openerTab.openRequested(url);
+    if (openerTab !== undefined && !this.peerOwners.has(openerTab) && /^https?:/u.test(url))
+      openerTab.openRequested(url);
   }
 
   private async sweep(): Promise<void> {
@@ -492,6 +554,11 @@ export class SidebarBrowser {
     }
     if (collabChanged) this.emitCollabChanged();
     await this.downloads.prune();
+    for (const [id, context] of this.peerContexts) {
+      if ([...this.tabs.values()].some((tab) => this.peerOwners.get(tab) === id)) continue;
+      this.peerContexts.delete(id);
+      await context.then((ctx) => ctx.close()).catch(() => undefined);
+    }
     if (this.tabs.size > 0 || this.context === undefined) this.idleSince = now;
     else if (now - this.idleSince > IDLE_BROWSER_MS) await this.stopBrowser();
   }

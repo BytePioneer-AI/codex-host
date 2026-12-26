@@ -52,6 +52,12 @@
   - 前端 Office 预览对远程会话跳过 Hub 本机 `officeToPdf/generation` 与跨次打开持久化缓存（仅保留同路径并发去重并彻底隔离本机 `local` 缓存），避免 Peer 重启或字体变更后命中旧 PDF；远程会话隐藏「在主机默认应用中打开」「打开所在文件夹」等本机打开入口，且服务端 `session/openWorkspacePath` 强制要求并校验已注册的真实本机会话，拒绝缺失、未知或远程 `sessionId`。
 - **侧边栏浏览器本地回环端口转发**：当本机直连客户端（回环源、`!trust.relaySockets.has(request.socket)` 且 `isLocalConnection` 成立）在已连接且声明 `portForward: 1` 的 `remote-peer:<id>` 会话或普通本机会话右侧栏浏览器访问 `http(s)://localhost:<port>`、`127.0.0.1:<port>` 或 `[::1]:<port>` 时，Hub 通过 `POST /api/sidebar-browser/forward` 按 `(hostId, remoteHost, remotePort)` 在本机 `127.0.0.1`（`exclusive: true`）建立或复用监听（远端 Peer 会话对非特权非保留端口先探测 `127.0.0.1` 与 `::1` 空闲再绑定同名端口，冲突回退随机端口，并经直连、Relay 或 SSH 托管回环隧道连接远端 `WS /api/peer/v1/port-forward`；本机会话固定绑定随机端口 `127.0.0.1:0` 直拨本机回环地址且显式拒绝 CodexHost 自身监听端口、Host Runtime、delegation bridge、SSH 托管隧道端口与转发器自身监听端口），由流式 HTTP/1.x 改写器维护端口映射 Header、剥离 `X-Frame-Options` 与 CSP `frame-ancestors` 并在 `Upgrade`/`101`/`CONNECT` 或非 HTTP 流量时切换纯字节透传；侧边栏直接渲染原生 `<iframe>`（地址栏保留目标回环地址，远端 Peer 外部打开指向本机转发地址、本机会话外部打开直接使用原始回环地址，并提供一键切回画面流）。Relay 或非本机连接（手机、跨机 Web）、普通外网 URL、非 Peer 远程会话或不支持该能力的 Peer 均直接返回 `stream` 回退到既有 Screencast 推流且不在服务端开启本地监听。
 
+### 远端会话借用 Hub 侧栏浏览器
+
+- 远端 Peer 的受管会话执行 `codexhost browser` 时优先使用本机浏览器。本机桥缺失、拒绝连接或浏览器无法启动时，Host 通过本机私有桥把请求交给 Web。Hub 根据 `sidebarBrowser: 1` 能力，经 HTTPS 直连、SSH 或 Relay v2 主动建立 Bearer 认证的 `WS /api/peer/v1/sidebar-browser`。无需反向配对，也不接受明文 HTTP 直连。没有连接或同时连接多个 Hub 时返回 `SIDEBAR_BROWSER_UNAVAILABLE`，不会广播或重放；取消和断线会中止在途命令。
+- Hub 以配对连接确定 `remote-peer:<id>`，将会话映射为 `web-remote:` 复合 ID。协作标签、接管、交还和画面流使用 Hub 侧栏；回合事件按同一身份结算，交还时只向原 Peer 的原始 Thread 发送 `turn/start`。
+- 每个 Peer 使用独立的临时浏览器上下文，只能操作自己的协作标签，不继承 Hub 登录状态。支持 `open`、`run`、快照、截图、交接等结构化命令，不转发 `run-code`。回环 URL 使用该 Peer 的端口隧道；子资源、重定向和 WebSocket 也只能访问公网地址或该 Peer 的有效映射。截图忽略远端 `out`，截图与快照通过内联文件传回，在调用端临时目录落盘。
+
 ### Hub 管理 RPC（`codexhost/remote-peers/*`）与安全边界
 
 - **本地配置持久化**：保存在当前 `web-server` 数据目录（`--data` / `CODEXHOST_WEB_DATA`）下的 `remote-peers-v1.json`（POSIX 权限 `0600`）；读取时做 Schema 校验，文件损坏时记录告警并回退为空列表，不阻塞服务启动。Access Token 永远不会通过任何 list/summary RPC 返回给前端。

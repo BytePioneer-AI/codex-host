@@ -1321,6 +1321,94 @@ button.console-usage-legend__item:hover {
   background: color-mix(in srgb, var(--settings-focus) 6%, var(--usage-card-bg));
 }
 
+.console-usage-session-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.console-usage-tree-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  margin-left: -6px;
+  padding: 0;
+  color: var(--usage-ink-secondary);
+  background: transparent;
+  border: 0;
+  border-radius: 5px;
+  cursor: pointer;
+  transition:
+    color 120ms ease,
+    background-color 120ms ease;
+}
+
+.console-usage-tree-toggle:hover {
+  color: var(--usage-ink);
+  background: var(--usage-wash);
+}
+
+.console-usage-subagent-pill {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  height: 18px;
+  padding: 0 5px;
+  color: var(--usage-ink-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  background: var(--usage-wash);
+  border-radius: 999px;
+}
+
+.console-usage-table tbody tr.console-usage-subrow > th,
+.console-usage-table tbody tr.console-usage-subrow > td {
+  padding-top: 7px;
+  padding-bottom: 7px;
+  color: var(--usage-ink-secondary);
+  font-size: 12px;
+  background: color-mix(in srgb, var(--usage-wash) 45%, transparent);
+  border-top: 1px dashed var(--usage-divider);
+}
+
+.console-usage-table tbody tr.console-usage-subrow:hover > th,
+.console-usage-table tbody tr.console-usage-subrow:hover > td {
+  background: var(--usage-wash);
+}
+
+.console-usage-subrow-indent {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding-left: calc(var(--tree-depth, 1) * 16px);
+  border-left: 1px solid var(--usage-divider);
+  margin-left: 5px;
+}
+
+.console-usage-subrow-self-label {
+  color: var(--usage-ink-secondary);
+  font-weight: 500;
+}
+
+.console-usage-subrow-missing {
+  color: var(--usage-ink-weak);
+  font-size: 11.5px;
+}
+
+@media (pointer: coarse) {
+  .console-usage-tree-toggle {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
 /* Clean hairline-separated totals footer with zero gray block */
 .console-usage-table tfoot th,
 .console-usage-table tfoot td {
@@ -1514,6 +1602,16 @@ th[aria-sort] .console-usage-sort__mark {
   font-weight: 400;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.console-usage-session.is-expandable .console-usage-row-filter {
+  padding-inline-start: 23px;
+}
+
+@media (pointer: coarse) {
+  .console-usage-session.is-expandable .console-usage-row-filter {
+    padding-inline-start: 43px;
+  }
 }
 
 .console-usage-session .console-usage-row-filter:hover,

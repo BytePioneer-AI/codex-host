@@ -110,6 +110,7 @@ describe("Host usage notifications before Desktop's method filter", () => {
         expect(f.manager.sendRequest).toHaveBeenCalledTimes(2);
         expect(f.manager.sendRequest).toHaveBeenCalledWith("codexhost/thread/usage/inspect", {
           threadId: "thread",
+          includeSubagents: true,
         });
       } finally {
         unsubscribe?.();
@@ -172,7 +173,7 @@ describe("Host usage notifications before Desktop's method filter", () => {
       subscriptions.clear();
       visible(true);
       expect(f.manager.sendRequest.mock.calls.map(([, params]) => params)).toEqual([
-        { threadId: "next" },
+        { threadId: "next", includeSubagents: true },
       ]);
     } finally {
       subscriptions.clear();
@@ -200,8 +201,8 @@ describe("Host usage notifications before Desktop's method filter", () => {
       await vi.waitFor(() => expect(received).toContain("next"));
       expect(received).toEqual(["next"]);
       expect(f.manager.sendRequest.mock.calls.map(([, params]) => params)).toEqual([
-        { threadId: "thread" },
-        { threadId: "next" },
+        { threadId: "thread", includeSubagents: true },
+        { threadId: "next", includeSubagents: true },
       ]);
     } finally {
       unsubscribe?.();

@@ -43,6 +43,8 @@ export const usageStatisticsParamsSchema = z.strictObject({
   project: project.nullable().optional(),
   /** One date in the query timezone inside the range. */
   date: localDate.optional(),
+  /** Group confirmed subagent sessions recursively under their root session in session rankings. */
+  includeSubagents: z.literal(true).optional(),
 });
 
 /**
@@ -75,6 +77,23 @@ export const usageStatisticsTotalsSchema = z.strictObject({
 
 const totals = usageStatisticsTotalsSchema.shape;
 
+export const usageStatisticsSubagentSchema = z.strictObject({
+  harness,
+  sessionId: z.string().min(1).max(512),
+  parentSessionId: z.string().min(1).max(512),
+  depth: z.number().int().min(1).max(64),
+  project: project.nullable(),
+  /** Persisted Desktop title for a mapped Session, otherwise its native name; may be absent. */
+  title: z.string().min(1).max(200).optional(),
+  /** Models the subagent used, most requests first. */
+  models: z.array(model).max(16),
+  firstAtMs: count,
+  lastAtMs: count,
+  /** True when the subagent's local usage data was partially unreadable or missing. */
+  incomplete: z.literal(true).optional(),
+  ...totals,
+});
+
 export const usageStatisticsSessionSchema = z.strictObject({
   harness,
   sessionId: z.string().min(1).max(512),
@@ -86,6 +105,16 @@ export const usageStatisticsSessionSchema = z.strictObject({
   firstAtMs: count,
   lastAtMs: count,
   ...totals,
+  /** Root session's own filtered totals before subagent rollup (present when merged with subagents). */
+  selfTotals: usageStatisticsTotalsSchema.optional(),
+  /** Total confirmed descendant subagents rolled into this root session. */
+  subagentCount: count.optional(),
+  /** Descendant subagents in tree order, each showing its own filtered contribution. */
+  subagents: z.array(usageStatisticsSubagentSchema).max(200).optional(),
+  /** True when any descendant subagent has missing/incomplete usage or unpriced requests. */
+  subagentIncomplete: z.literal(true).optional(),
+  /** Number of confirmed descendant subagents whose local usage data was missing or unreadable. */
+  missingSubagentCount: count.optional(),
 });
 
 export const usageStatisticsResultSchema = z.strictObject({
@@ -101,6 +130,7 @@ export const usageStatisticsResultSchema = z.strictObject({
     project: project.nullable(),
     unknownProject: z.boolean(),
     date: localDate.nullable(),
+    includeSubagents: z.boolean().optional(),
   }),
   /** Reading of native storage: incomplete while the first read, or a refresh, is under way. */
   reading: z.strictObject({ complete: z.boolean(), sources: count, read: count }),
@@ -174,5 +204,6 @@ export const usageStatisticsResultSchema = z.strictObject({
 
 export type UsageStatisticsParams = z.infer<typeof usageStatisticsParamsSchema>;
 export type UsageStatisticsTotals = z.infer<typeof usageStatisticsTotalsSchema>;
+export type UsageStatisticsSubagent = z.infer<typeof usageStatisticsSubagentSchema>;
 export type UsageStatisticsSession = z.infer<typeof usageStatisticsSessionSchema>;
 export type UsageStatisticsResult = z.infer<typeof usageStatisticsResultSchema>;

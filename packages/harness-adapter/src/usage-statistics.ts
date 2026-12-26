@@ -4,6 +4,21 @@ import path from "node:path";
 
 import type { HostUsageRequest } from "./usage.js";
 
+export interface HarnessUsageSubagentEdge {
+  /** Confirmed native parent session/thread ID (never an ordinary fork or Side Chat). */
+  parentSessionId: string;
+  /** Confirmed native child subagent session/thread ID. */
+  childSessionId: string;
+  /** Optional native display title for the child subagent. */
+  childTitle?: string;
+  /** Optional native display title for the parent session. */
+  parentTitle?: string;
+  /** Optional working directory of the parent session. */
+  parentCwd?: string;
+  /** Optional child activity timestamp (epoch ms) from native metadata. */
+  childUpdatedAtMs?: number;
+}
+
 /**
  * Optional Adapter capability for the machine-wide usage statistics: read-only access to the
  * Harness's own local session storage. It never starts a native process, opens a Session, or
@@ -14,6 +29,8 @@ export interface HarnessUsageStatisticsCapability {
    * Labels are not historical model identity or pricing aliases. Failure must not lose usage.
    */
   readModelLabels?(signal: AbortSignal): Promise<Readonly<Record<string, string>>>;
+  /** Optional confirmed native subagent parent-child edges (excluding ordinary forks and Side Chats). */
+  readSubagentEdges?(signal: AbortSignal): Promise<readonly HarnessUsageSubagentEdge[]>;
   /** Every unit of native storage that may hold usage, with a fingerprint read without content. */
   listSources(signal: AbortSignal): Promise<readonly HarnessUsageSource[]>;
   /** The usage entries in one unit. A copied history (a fork) may repeat entry IDs.

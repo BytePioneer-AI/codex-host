@@ -3,11 +3,18 @@ import { homedir } from "node:os";
 import { resolve, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { parseHostUsageRequest, type HostUsage } from "@codexhost/harness-adapter";
-import type { HarnessSessionUsageCapability } from "@codexhost/harness-adapter/plugin";
+import type {
+  HarnessSessionSubagentHistory,
+  HarnessSessionUsageCapability,
+} from "@codexhost/harness-adapter/plugin";
 import { createCodexSessionHistoryReader } from "./session-history.js";
 import { observeSessionUsage } from "./session-observation.js";
 import { CodexResponseTiming } from "./response-timing.js";
 import { object } from "./counters.js";
+import {
+  collectCodexDescendantsWithStatus,
+  createCodexSubagentEdgeReader,
+} from "./subagent-edges.js";
 
 /** Uses the same request reconciliation as global statistics, but never scans other threads' content. */
 export function createCodexSessionUsage(
@@ -19,6 +26,7 @@ export function createCodexSessionUsage(
   let hideRawCompleted = false;
   const live = new Map<string, HostUsage>();
   const reader = createCodexSessionHistoryReader(environment);
+  const subagentEdges = createCodexSubagentEdgeReader(environment);
   const home = resolve(
     environment.CODEX_HOME ||
       join(environment.HOME || environment.USERPROFILE || homedir(), ".codex"),
@@ -124,6 +132,87 @@ export function createCodexSessionUsage(
         }
         return { ...result, complete: result.complete && caughtUp };
       }
+    },
+    ancestorSessionIds(sessionId) {
+      return subagentEdges.cachedAncestors(sessionId);
+    },
+    async readSubagents(sessionId, signal): Promise<readonly HarnessSessionSubagentHistory[]> {
+      signal = AbortSignal.any([signal, closed]);
+      signal.throwIfAborted();
+      const edges = await subagentEdges.read(signal, { scanRolloutsWhenNoDb: true });
+      const { descendants, truncated } = collectCodexDescendantsWithStatus(edges, sessionId);
+      if (descendants.length === 0) return [];
+      const results: HarnessSessionSubagentHistory[] = [];
+      for (const descendant of descendants) {
+        signal.throwIfAborted();
+        let history: Awaited<ReturnType<typeof reader.readOwn>> | null = null;
+        let readFailed = false;
+        let caughtUp = true;
+        for (let attempt = 0; ; attempt++) {
+          try {
+            history = await reader.readOwn(descendant.sessionId, signal);
+          } catch (error) {
+            if (signal.aborted) throw error;
+            readFailed = true;
+            break;
+          }
+          if (!history) break;
+          const latest = live.get(descendant.sessionId);
+          caughtUp =
+            !latest ||
+            ((latest.inputTokens ?? 0) <= (history.usage?.inputTokens ?? 0) &&
+              (latest.outputTokens ?? 0) <= (history.usage?.outputTokens ?? 0));
+          if (!caughtUp && attempt < 2) {
+            await delay(50 * (attempt + 1), undefined, { signal });
+            continue;
+          }
+          break;
+        }
+        if (!history || readFailed) {
+          results.push({
+            sessionId: descendant.sessionId,
+            parentSessionId: descendant.parentSessionId,
+            depth: descendant.depth,
+            ...(descendant.title ? { title: descendant.title } : {}),
+            requests: [],
+            complete: false,
+          });
+          continue;
+        }
+        const requests = history.entries.map((entry) =>
+          parseHostUsageRequest({
+            requestId: entry.id,
+            historical: true,
+            ...(entry.model ? { model: entry.model } : {}),
+            inputTokens: entry.inputTokens,
+            outputTokens: entry.outputTokens,
+            ...(entry.cachedInputTokens !== undefined
+              ? { cachedInputTokens: entry.cachedInputTokens }
+              : {}),
+            cacheWriteInputTokens: entry.cacheWriteInputTokens ?? 0,
+            ...(entry.reasoningOutputTokens !== undefined
+              ? { reasoningOutputTokens: entry.reasoningOutputTokens }
+              : {}),
+          }),
+        );
+        const hasUnparsedSnapshot =
+          requests.length === 0 &&
+          ((history.usage?.inputTokens ?? 0) > 0 || (history.usage?.outputTokens ?? 0) > 0);
+        const resolvedTitle =
+          descendant.title ?? history.entries.find((entry) => entry.sessionTitle)?.sessionTitle;
+        results.push({
+          sessionId: descendant.sessionId,
+          parentSessionId: descendant.parentSessionId,
+          depth: descendant.depth,
+          ...(resolvedTitle ? { title: resolvedTitle } : {}),
+          requests,
+          complete: history.complete && caughtUp && !hasUnparsedSnapshot,
+        });
+      }
+      if (truncated && results.length > 0) {
+        results[results.length - 1]!.truncated = true;
+      }
+      return results;
     },
   };
 }

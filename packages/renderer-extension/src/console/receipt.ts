@@ -493,6 +493,27 @@ export function buildSessionRunReceipt(input: SessionReceiptBuildInput): RunRece
       accent: hitRate !== "—",
     },
   ];
+  const isSubagentIncomplete = Boolean(session.subagentIncomplete);
+  if (isSubagentIncomplete) {
+    summary.push({
+      label: messages.subagentIncomplete,
+      value:
+        session.missingSubagentCount && session.missingSubagentCount > 0
+          ? fill(messages.missingSubagents, {
+              count: exactInteger(session.missingSubagentCount, locale),
+            })
+          : messages.subagentIncompleteDetail,
+    });
+  }
+  const rawTotalCost = cost(session);
+  const totalValue =
+    isSubagentIncomplete &&
+    !isUnmetered &&
+    !allUnpriced(session) &&
+    rawTotalCost !== "—" &&
+    !rawTotalCost.startsWith("≥")
+      ? `≥${rawTotalCost}`
+      : rawTotalCost;
 
   return {
     kind: "session",
@@ -505,7 +526,7 @@ export function buildSessionRunReceipt(input: SessionReceiptBuildInput): RunRece
     items,
     summary,
     totalLabel: receipt.total,
-    totalValue: cost(session),
+    totalValue,
     barcodeValue: session.sessionId,
     fileDate: isoDateInTimeZone(session.lastAtMs, timeZone),
   };

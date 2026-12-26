@@ -812,6 +812,11 @@ export interface Column<Row> {
   title?: string;
 }
 
+export interface DataTableSubRow {
+  readonly className?: string;
+  readonly cells: Readonly<Record<string, Node | string>>;
+}
+
 export interface TableState {
   sort: string;
   descending: boolean;
@@ -840,6 +845,8 @@ export function dataTable<Row>(
     lessLabel: string;
     onState: (state: TableState) => void;
     rowClass?: (row: Row) => string | undefined;
+    /** Optional expanded child rows rendered directly beneath a parent row. */
+    subRows?: (row: Row) => readonly DataTableSubRow[] | undefined;
     /** Optional unframed summary footer row keyed by column key (coss-ui Framed Table tfoot). */
     footerRow?: Readonly<Record<string, Node | string>>;
   },
@@ -923,8 +930,8 @@ export function dataTable<Row>(
       document,
       "tbody",
       {},
-      ...shown.map((row) =>
-        h(
+      ...shown.flatMap((row) => {
+        const mainRow = h(
           document,
           "tr",
           { className: options.rowClass?.(row) },
@@ -936,8 +943,28 @@ export function dataTable<Row>(
               column.cell(row),
             ),
           ),
-        ),
-      ),
+        );
+        const children = options.subRows?.(row);
+        if (!children || children.length === 0) return [mainRow];
+        return [
+          mainRow,
+          ...children.map((sub) =>
+            h(
+              document,
+              "tr",
+              { className: sub.className },
+              ...columns.map((column, index) =>
+                h(
+                  document,
+                  index === 0 ? "th" : "td",
+                  { scope: index === 0 ? "row" : undefined, className: column.className },
+                  sub.cells[column.key] ?? "",
+                ),
+              ),
+            ),
+          ),
+        ];
+      }),
     ),
     options.footerRow && shown.length > 0
       ? h(

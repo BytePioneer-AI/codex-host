@@ -1833,9 +1833,9 @@ describe("usage statistics 4-zone ledger overhaul", () => {
           filters: {
             harness: typed.harness ?? null,
             model: typed.model ?? null,
-            unknownModel: typed.unknownModel ?? false,
+            unknownModel: typed.model === null,
             project: typed.project ?? null,
-            unknownProject: typed.unknownProject ?? false,
+            unknownProject: typed.project === null,
             date: typed.date ?? null,
           },
           totals: richTotals,
@@ -2096,6 +2096,137 @@ describe("usage statistics 4-zone ledger overhaul", () => {
     } finally {
       dispose();
       window.ResizeObserver = OriginalResizeObserver;
+    }
+  });
+
+  it("toggles Include subagents in sessions ranking, expands root breakdown, and falls back on older Hosts", async () => {
+    const calls: UsageStatisticsParams[] = [];
+    const request = vi.fn<RendererUsageStatisticsRequest>((method, params) => {
+      if (method === "codexhost/harness/plugins/list") return Promise.resolve({ plugins: [] });
+      const typed = params as UsageStatisticsParams;
+      calls.push(typed);
+      if (typed.includeSubagents) {
+        return Promise.resolve(
+          makeResult({
+            filters: {
+              harness: null,
+              model: null,
+              unknownModel: false,
+              project: null,
+              unknownProject: false,
+              date: null,
+              includeSubagents: true,
+            },
+            totals: totals(3, 18, 600),
+            sessions: [
+              {
+                harness: "codex-usage",
+                sessionId: "root-1",
+                project: "/workspace/alpha",
+                title: "Main Task",
+                models: ["gpt-5"],
+                firstAtMs: 1_700_000_000_000,
+                lastAtMs: 1_700_000_003_000,
+                ...totals(3, 18, 600),
+                selfTotals: totals(1, 10, 200),
+                subagentCount: 3,
+                subagentIncomplete: true,
+                missingSubagentCount: 1,
+                subagents: [
+                  {
+                    harness: "codex-usage",
+                    sessionId: "sub-a",
+                    parentSessionId: "root-1",
+                    depth: 1,
+                    project: "/workspace/alpha",
+                    title: "Subagent A",
+                    models: ["gpt-5"],
+                    firstAtMs: 1_700_000_001_000,
+                    lastAtMs: 1_700_000_002_000,
+                    ...totals(1, 5, 200),
+                  },
+                  {
+                    harness: "codex-usage",
+                    sessionId: "sub-b",
+                    parentSessionId: "sub-a",
+                    depth: 2,
+                    project: "/workspace/alpha",
+                    title: "Subagent B",
+                    models: ["gpt-5"],
+                    firstAtMs: 1_700_000_002_000,
+                    lastAtMs: 1_700_000_003_000,
+                    ...totals(1, 3, 200),
+                  },
+                ],
+              },
+            ],
+            recentSessions: [],
+          }),
+        );
+      }
+      return Promise.resolve(makeResult({ totals: totals(3, 18, 600) }));
+    });
+
+    const { content, dispose } = mountPage(request);
+    try {
+      await flushMicrotasks();
+      expect(calls[0]?.includeSubagents).toBeUndefined();
+
+      const includeToggle = content.querySelector<HTMLButtonElement>("[data-include-subagents]");
+      expect(includeToggle?.getAttribute("aria-pressed")).toBe("false");
+      includeToggle!.click();
+      await flushMicrotasks();
+
+      expect(calls.at(-1)?.includeSubagents).toBe(true);
+      expect(content.querySelector("[data-subagent-count]")?.textContent).toBe("+3");
+      expect(content.querySelector("[data-subagent-incomplete]")?.textContent).toBe("Incomplete");
+
+      const expandBtn = content.querySelector<HTMLButtonElement>(
+        '[data-expand-session="codex-usage:root-1"]',
+      );
+      expect(expandBtn?.getAttribute("aria-expanded")).toBe("false");
+      expandBtn!.click();
+
+      const subrows = content.querySelectorAll("tr.console-usage-subrow");
+      expect(subrows).toHaveLength(4); // Self + Subagent A + Subagent B + 1 missing notice
+      expect(subrows[0]!.textContent).toContain("This session");
+      expect(subrows[0]!.textContent).toContain("$10.00");
+      expect(subrows[1]!.textContent).toContain("Subagent A");
+      expect(subrows[1]!.textContent).toContain("$5.00");
+      expect(subrows[2]!.textContent).toContain("Subagent B");
+      expect(subrows[2]!.textContent).toContain("$3.00");
+      expect(subrows[3]!.textContent).toContain("1 subagent(s) missing usage data");
+
+      // Collapse again.
+      content
+        .querySelector<HTMLButtonElement>('[data-expand-session="codex-usage:root-1"]')!
+        .click();
+      expect(content.querySelectorAll("tr.console-usage-subrow")).toHaveLength(0);
+    } finally {
+      dispose();
+    }
+
+    // Older Host fallback: rejecting `includeSubagents` with -32602 retries cleanly without it.
+    let sawFallback = false;
+    const legacyRequest = vi.fn<RendererUsageStatisticsRequest>((method, params) => {
+      if (method === "codexhost/harness/plugins/list") return Promise.resolve({ plugins: [] });
+      const typed = params as UsageStatisticsParams;
+      if (typed.includeSubagents) {
+        return Promise.reject(
+          Object.assign(new Error("Invalid usage statistics request"), { code: -32602 }),
+        );
+      }
+      sawFallback = true;
+      return Promise.resolve(makeResult());
+    });
+    const mountedLegacy = mountPage(legacyRequest);
+    try {
+      await flushMicrotasks();
+      await flushMicrotasks();
+      expect(sawFallback).toBe(true);
+      expect(mountedLegacy.content.querySelector('[data-usage-zone="sessions"]')).not.toBeNull();
+    } finally {
+      mountedLegacy.dispose();
     }
   });
 });

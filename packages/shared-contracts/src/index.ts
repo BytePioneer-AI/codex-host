@@ -500,17 +500,21 @@ export {
   accountResetCreditsSchema,
   accountCreditsSnapshotSchema,
   composerIndicatorsSchema,
+  threadSubagentUsageEntrySchema,
   threadUsageInspectionParamsSchema,
   threadUsageInspectionSchema,
   threadUsageSnapshotSchema,
+  threadUsageSubagentRollupSchema,
 } from "./thread-usage.js";
 export type {
   AccountCreditBalance,
   AccountCreditsSnapshot,
   AccountResetCredits,
+  ThreadSubagentUsageEntry,
   ThreadUsageInspection,
   ThreadUsageInspectionParams,
   ThreadUsageSnapshot,
+  ThreadUsageSubagentRollup,
 } from "./thread-usage.js";
 export {
   harnessIdSchema,

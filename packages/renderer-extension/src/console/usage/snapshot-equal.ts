@@ -1,6 +1,7 @@
 import type {
   UsageStatisticsResult,
   UsageStatisticsSession,
+  UsageStatisticsSubagent,
   UsageStatisticsTotals,
 } from "@codexhost/shared-contracts";
 
@@ -34,6 +35,22 @@ function sameArray<T>(
   return true;
 }
 
+function sameSubagent(left: UsageStatisticsSubagent, right: UsageStatisticsSubagent): boolean {
+  return (
+    left.harness === right.harness &&
+    left.sessionId === right.sessionId &&
+    left.parentSessionId === right.parentSessionId &&
+    left.depth === right.depth &&
+    left.project === right.project &&
+    left.title === right.title &&
+    left.firstAtMs === right.firstAtMs &&
+    left.lastAtMs === right.lastAtMs &&
+    left.incomplete === right.incomplete &&
+    sameTotals(left, right) &&
+    sameArray(left.models, right.models, (a, b) => a === b)
+  );
+}
+
 function sameSession(left: UsageStatisticsSession, right: UsageStatisticsSession): boolean {
   return (
     left.harness === right.harness &&
@@ -42,6 +59,14 @@ function sameSession(left: UsageStatisticsSession, right: UsageStatisticsSession
     left.title === right.title &&
     left.firstAtMs === right.firstAtMs &&
     left.lastAtMs === right.lastAtMs &&
+    left.subagentCount === right.subagentCount &&
+    left.subagentIncomplete === right.subagentIncomplete &&
+    left.missingSubagentCount === right.missingSubagentCount &&
+    (left.selfTotals === right.selfTotals ||
+      (left.selfTotals !== undefined &&
+        right.selfTotals !== undefined &&
+        sameTotals(left.selfTotals, right.selfTotals))) &&
+    sameArray(left.subagents, right.subagents, sameSubagent) &&
     sameTotals(left, right) &&
     sameArray(left.models, right.models, (a, b) => a === b)
   );
@@ -84,6 +109,7 @@ export function sameUsageData(left: UsageStatisticsResult, right: UsageStatistic
     left.filters.project === right.filters.project &&
     left.filters.unknownProject === right.filters.unknownProject &&
     left.filters.date === right.filters.date &&
+    left.filters.includeSubagents === right.filters.includeSubagents &&
     sameTotals(left.totals, right.totals) &&
     sameArray(
       left.failures,

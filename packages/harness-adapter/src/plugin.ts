@@ -1,6 +1,7 @@
 import type { HarnessAdapter } from "./text-session.js";
 import type { HarnessSessionUsageCapability } from "./session-usage.js";
 export type {
+  HarnessSessionSubagentHistory,
   HarnessSessionUsageCapability,
   HarnessSessionUsageHistory,
   HarnessSessionUsageObservation,

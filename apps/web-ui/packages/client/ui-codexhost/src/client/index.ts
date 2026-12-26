@@ -78,8 +78,9 @@ import type { GroupOverlaysFace } from "./groups/GroupOverlays.tsx";
 import { LazyGroupOverlays } from "./groups/LazyGroupOverlays.tsx";
 import { loaders as groupsLoaders, type GroupsLocaleKey } from "./groups/locales.ts";
 import {
-  ACCOUNT_SYNC_SECTION_KEYWORDS,
-  CONNECT_DEVICES_SECTION_KEYWORDS,
+  buildAccountSyncSectionKeywords,
+  buildConnectDevicesSectionKeywords,
+  buildHostSettingsPageKeywords,
   HOST_SETTINGS_PAGE_SPECS,
 } from "./host-settings-pages.ts";
 import {
@@ -2158,7 +2159,7 @@ export function apply(ctx: ClientContext): void {
         icon: "remote",
         badge: selfHostedRelayUpdateBadge,
         label: () => t("remoteAccess"),
-        keywords: CONNECT_DEVICES_SECTION_KEYWORDS,
+        keywords: () => buildConnectDevicesSectionKeywords(t),
         locale: NS,
       },
       LazyConnectDevicesSection,
@@ -2173,7 +2174,7 @@ export function apply(ctx: ClientContext): void {
         group: "connectivity",
         icon: "accounts",
         label: () => t("settings.accountSync"),
-        keywords: ACCOUNT_SYNC_SECTION_KEYWORDS,
+        keywords: () => buildAccountSyncSectionKeywords(t),
         locale: NS,
       },
       LazyAccountSettingsSection,
@@ -2190,7 +2191,7 @@ export function apply(ctx: ClientContext): void {
           icon: entry.icon,
           ...("badge" in entry ? { badge: entry.badge } : {}),
           label: () => t(entry.label),
-          keywords: entry.keywords,
+          keywords: () => buildHostSettingsPageKeywords(entry, t),
           locale: NS,
           inject: (): HostSettingsSectionFace => ({
             pageId: entry.pageId,

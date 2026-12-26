@@ -18,10 +18,12 @@ import {
 } from "./auth.mjs";
 import {
   getSignalPublicWsUrl,
+  isSignalEnabledForUser,
   normalizeDeviceProfile,
   readTrimmedString,
   SIGNAL_DIRECTORY_RENEW_INTERVAL_MS,
   SIGNAL_DIRECTORY_STALE_WINDOW_MS,
+  SIGNAL_DISABLED_RETRY_AFTER_SEC,
   SIGNAL_KEEPALIVE_INTERVAL_MS,
   SIGNAL_ONLINE_TIMEOUT_MS,
   VALID_CLIENT_ROLES,
@@ -267,6 +269,19 @@ export async function handleSignalRoute({ request, url, pathname, env, db, keyIn
         jsonResponse(auth?.errorStatus || 401, { ok: false, error: auth?.error || "unauthorized" }),
       );
     }
+    if (!isSignalEnabledForUser(env, auth.userId)) {
+      return respond(
+        jsonResponse(
+          503,
+          {
+            ok: false,
+            error: "signal_disabled",
+            retryAfterSec: SIGNAL_DISABLED_RETRY_AFTER_SEC,
+          },
+          { "retry-after": String(SIGNAL_DISABLED_RETRY_AFTER_SEC) },
+        ),
+      );
+    }
     const body = await readJsonBody(request);
     if (body.errorStatus) {
       return respond(jsonResponse(body.errorStatus, { ok: false, error: body.error }));
@@ -363,6 +378,20 @@ export async function handleSignalRoute({ request, url, pathname, env, db, keyIn
       }
     }
     return respond(jsonResponse(sigAuth.status || 401, { ok: false, error: sigAuth.error }));
+  }
+
+  if (!isSignalEnabledForUser(env, sigAuth.userId)) {
+    return respond(
+      jsonResponse(
+        503,
+        {
+          ok: false,
+          error: "signal_disabled",
+          retryAfterSec: SIGNAL_DISABLED_RETRY_AFTER_SEC,
+        },
+        { "retry-after": String(SIGNAL_DISABLED_RETRY_AFTER_SEC) },
+      ),
+    );
   }
 
   const stub = getUserSignalStub(env, sigAuth.userId);

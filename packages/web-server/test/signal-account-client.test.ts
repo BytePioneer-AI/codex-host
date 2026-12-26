@@ -837,4 +837,318 @@ describe("Desktop SignalAccountClient (Phase 2)", () => {
       harness.close();
     }
   });
+
+  it("honors Retry-After on 429/503 and backs off cleanly on server-side signal_disabled rollback", async () => {
+    const harness = await createLocalSignalTestHarness();
+    const tmp = makeTempData("codexhost-rollback-");
+    const baseFetch = createHarnessFetch(harness);
+
+    try {
+      const sess = await createWorkerSession(harness, "Rollback Mac");
+      writeFileSync(
+        tmp.data.path(ACCOUNT_SESSION_FILENAME),
+        JSON.stringify({ version: 1, refreshToken: sess.refreshToken, user: sess.user }),
+        { mode: 0o600 },
+      );
+
+      let tokenCalls = 0;
+      const wrappedFetch: typeof fetch = (async (input, init) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.endsWith("/v1/signal/token")) {
+          tokenCalls += 1;
+        }
+        return baseFetch(input, init);
+      }) as typeof fetch;
+
+      const account = new AccountClient({
+        data: tmp.data,
+        serviceUrl: "https://account.chost.dev",
+        fetchImpl: wrappedFetch,
+        isRelayTokenNeeded: () => false,
+        now: () => harness.getNow(),
+      });
+
+      // Flip server-side kill-switch: /v1/signal/token returns 503 signal_disabled + Retry-After: 900.
+      harness.env.SIGNAL_ENABLED = "false";
+      await assert.rejects(
+        () => account.mintSignalToken("dev-rb", { clientRole: "host" }),
+        (err: unknown) => {
+          const details = (
+            err as { details?: { status?: number; error?: string; retryAfterMs?: number } }
+          )?.details;
+          return (
+            details?.status === 503 &&
+            details?.error === "signal_disabled" &&
+            details?.retryAfterMs === 900_000
+          );
+        },
+      );
+
+      // SignalAccountClient starting while server-side rollback is active must NOT tight-loop!
+      const callsBefore = tokenCalls;
+      const client = new SignalAccountClient({
+        accountClient: account,
+        localDeviceId: "dev-rb",
+        getProfile: () =>
+          buildDesktopSignalProfile({ name: "Rollback Mac", platform: "darwin", share: undefined }),
+        resolveSelfShare: async () => undefined,
+        introducePeer: async () => undefined,
+        createWebSocket: createHarnessWebSocketFactory(harness),
+        fetchImpl: wrappedFetch,
+        now: () => harness.getNow(),
+        reconnectBaseMs: 20,
+        reconnectMaxMs: 60_000,
+      });
+
+      try {
+        client.start();
+        await new Promise((r) => setTimeout(r, 180));
+        assert.equal(client.isConnected, false);
+        assert.equal(
+          tokenCalls - callsBefore,
+          1,
+          "client must honor 900s Retry-After instead of hot-looping during server-side rollback",
+        );
+      } finally {
+        client.stop();
+        account.close();
+      }
+    } finally {
+      tmp.cleanup();
+      harness.close();
+    }
+  });
+
+  it("24-hour full-day cost benchmark: compares Self-Hosted and Official Relay v2 Desktops under 1h vs 12h signalToken TTL", async () => {
+    interface BenchmarkRow {
+      scenario: string;
+      workerRequests: number;
+      d1Reads: number;
+      d1Writes: number;
+      d1DdlCalls: number;
+      authRefreshCalls: number;
+      relayTokenCalls: number;
+      signalTokenCalls: number;
+      directoryCalls: number;
+      doWakeups: number;
+      autoRespondedPings: number;
+    }
+
+    async function run24hScenario(opts: {
+      scenario: string;
+      officialRelay: boolean;
+      signalTokenTtlSec: number;
+      initialStaggerMin?: number;
+    }): Promise<BenchmarkRow> {
+      const harness = await createLocalSignalTestHarness({
+        envOverrides: { SIGNAL_TOKEN_TTL_SEC: String(opts.signalTokenTtlSec) },
+      });
+      const tmp = makeTempData("codexhost-24h-");
+      const baseFetch = createHarnessFetch(harness);
+
+      const endpointCounts = {
+        authRefresh: 0,
+        relayToken: 0,
+        signalToken: 0,
+        directory: 0,
+      };
+
+      const countingFetch: typeof fetch = (async (input, init) => {
+        const rawUrl =
+          typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        const path = new URL(rawUrl).pathname;
+        if (path === "/v1/auth/refresh") endpointCounts.authRefresh += 1;
+        else if (path === "/v1/relay-token") endpointCounts.relayToken += 1;
+        else if (path === "/v1/signal/token") endpointCounts.signalToken += 1;
+        else if (path === "/v1/signal/directory") endpointCounts.directory += 1;
+        return baseFetch(input, init);
+      }) as typeof fetch;
+
+      try {
+        const sess = await createWorkerSession(harness, opts.scenario);
+        writeFileSync(
+          tmp.data.path(ACCOUNT_SESSION_FILENAME),
+          JSON.stringify({ version: 1, refreshToken: sess.refreshToken, user: sess.user }),
+          { mode: 0o600 },
+        );
+
+        const account = new AccountClient({
+          data: tmp.data,
+          serviceUrl: "https://account.chost.dev",
+          fetchImpl: countingFetch,
+          isRelayTokenNeeded: () => opts.officialRelay,
+          now: () => harness.getNow(),
+        });
+
+        // Reset counters after login setup so we measure pure 24h steady-state runtime.
+        harness.resetMetrics();
+        endpointCounts.authRefresh = 0;
+        endpointCounts.relayToken = 0;
+        endpointCounts.signalToken = 0;
+        endpointCounts.directory = 0;
+
+        // Startup: hydrate relayToken (only if official) and mint signalToken + open DO WS + 1 directory upsert.
+        const now0 = harness.getNow();
+        let nextRelayRenewAt = Number.POSITIVE_INFINITY;
+        if (opts.officialRelay) {
+          await account.ensureValidRelayToken(true);
+          // Official relay renews 5 min before 1h relayToken TTL (55m).
+          nextRelayRenewAt = now0 + 55 * 60_000;
+        }
+
+        // Optional 25-minute stagger between Relay v2 startup and Signal WS connect.
+        if (opts.initialStaggerMin) {
+          harness.advanceTime(opts.initialStaggerMin * 60_000);
+        }
+
+        const initialSignal = await account.mintSignalToken("dev-bench-1", { clientRole: "host" });
+        const wsConn = await harness.connectSignalWs({ signalToken: initialSignal.signalToken });
+        assert.equal(wsConn.status, 101);
+        const ws = wsConn.webSocket!;
+        await ws.send(
+          JSON.stringify({
+            type: "register",
+            profile: {
+              name: opts.scenario,
+              platform: "darwin",
+              appVersion: "0.62.0",
+              clientRole: "host",
+              remoteAccessEnabled: true,
+              reachability: "global",
+              transportKinds: [opts.officialRelay ? "official_relay" : "self_hosted_relay"],
+              supportsSignalPair: true,
+            },
+          }),
+        );
+        const dirRes = await countingFetch("https://account.chost.dev/v1/signal/directory", {
+          method: "PUT",
+          headers: {
+            authorization: `Bearer ${initialSignal.signalToken}`,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({
+            deviceId: "dev-bench-1",
+            name: opts.scenario,
+            platform: "darwin",
+            clientRole: "host",
+            remoteAccessEnabled: true,
+            reachability: "global",
+          }),
+        });
+        assert.equal(dirRes.status, 200);
+
+        const signalLeadMs = 5 * 60_000;
+        let nextSignalRenewAt = initialSignal.expiresAtMs - signalLeadMs;
+        const endAt = now0 + 24 * 60 * 60 * 1000;
+
+        // Step minute-by-minute across 24 virtual hours (with hibernation eviction between events!).
+        while (harness.getNow() < endAt) {
+          harness.advanceTime(60_000);
+          const t = harness.getNow();
+
+          // Simulate DO hibernating between events and responding to 60s "ping" -> "pong" with 0 wakeups.
+          harness.evictAllDoInstances();
+          await ws.send("ping");
+
+          if (opts.officialRelay && t >= nextRelayRenewAt) {
+            const refreshedRelay = await account.ensureValidRelayToken(true);
+            assert.ok(refreshedRelay, "official relayToken renewal must succeed");
+            nextRelayRenewAt = t + 55 * 60_000;
+          }
+
+          if (t >= nextSignalRenewAt) {
+            const freshSig = await account.mintSignalToken("dev-bench-1", {
+              clientRole: "host",
+              forceRefresh: true,
+            });
+            await ws.send(
+              JSON.stringify({ type: "auth_refresh", signalToken: freshSig.signalToken }),
+            );
+            nextSignalRenewAt = freshSig.expiresAtMs - signalLeadMs;
+            // When AccountClient runs /v1/auth/refresh for signalToken, it also receives a fresh
+            // 1h relayToken and reschedules Official Relay's timer to +55m (matching real AccountClient!).
+            if (opts.officialRelay && account.currentRelayToken()) {
+              nextRelayRenewAt = t + 55 * 60_000;
+            }
+          }
+        }
+
+        account.close();
+        return {
+          scenario: opts.scenario,
+          workerRequests: harness.metrics.workerRequests,
+          d1Reads: harness.metrics.d1Reads,
+          d1Writes: harness.metrics.d1Writes,
+          d1DdlCalls: harness.metrics.d1DdlCalls,
+          authRefreshCalls: endpointCounts.authRefresh,
+          relayTokenCalls: endpointCounts.relayToken,
+          signalTokenCalls: endpointCounts.signalToken,
+          directoryCalls: endpointCounts.directory,
+          doWakeups: harness.metrics.doWakeups,
+          autoRespondedPings: harness.metrics.autoRespondedPings,
+        };
+      } finally {
+        tmp.cleanup();
+        harness.close();
+      }
+    }
+
+    const self1h = await run24hScenario({
+      scenario: "self-hosted (1h default)",
+      officialRelay: false,
+      signalTokenTtlSec: 3600,
+    });
+    const self12h = await run24hScenario({
+      scenario: "self-hosted (12h configured)",
+      officialRelay: false,
+      signalTokenTtlSec: 43200,
+    });
+    const official1h = await run24hScenario({
+      scenario: "official relay (1h default, 25m stagger)",
+      officialRelay: true,
+      signalTokenTtlSec: 3600,
+      initialStaggerMin: 25,
+    });
+    const official12h = await run24hScenario({
+      scenario: "official relay (12h configured, 25m stagger)",
+      officialRelay: true,
+      signalTokenTtlSec: 43200,
+      initialStaggerMin: 25,
+    });
+
+    for (const row of [self1h, self12h, official1h, official12h]) {
+      assert.equal(row.d1DdlCalls, 0, `${row.scenario}: zero runtime D1 DDL calls across 24h`);
+      assert.ok(row.autoRespondedPings >= 1400, `${row.scenario}: 60s auto-ping ran all day`);
+    }
+
+    // Self-hosted 12h cuts auth refreshes & D1 writes dramatically vs 1h default.
+    assert.ok(
+      self12h.authRefreshCalls <= 4 && self1h.authRefreshCalls >= 24,
+      `expected 12h self-hosted refreshes (${self12h.authRefreshCalls}) << 1h (${self1h.authRefreshCalls})`,
+    );
+    assert.ok(
+      self12h.d1Writes < self1h.d1Writes * 0.25,
+      `expected 12h self-hosted D1 writes (${self12h.d1Writes}) < 25% of 1h (${self1h.d1Writes})`,
+    );
+
+    // Official relay with 25-minute stagger must NOT double-refresh (~27/day, NOT ~52/day).
+    assert.ok(
+      official1h.authRefreshCalls <= 32,
+      `official 1h staggered refreshes must stay ~27/day, got ${official1h.authRefreshCalls}`,
+    );
+    assert.ok(
+      official12h.authRefreshCalls <= 30,
+      `official 12h staggered refreshes must stay ~27/day, got ${official12h.authRefreshCalls}`,
+    );
+    assert.ok(
+      official12h.signalTokenCalls <= 4 && official1h.signalTokenCalls >= 24,
+      `expected 12h official signalToken calls (${official12h.signalTokenCalls}) << 1h (${official1h.signalTokenCalls})`,
+    );
+
+    console.log(
+      "\n=== 24h Full-Day Benchmark (1 Desktop) ===\n" +
+        JSON.stringify([self1h, self12h, official1h, official12h], null, 2),
+    );
+  });
 });

@@ -6,15 +6,18 @@ export const DEFAULT_SIGNAL_AUDIENCE = "codexhost-signal";
 export const SIGNAL_TOKEN_SCOPE = "signal";
 export const DEFAULT_SIGNAL_TOKEN_TTL_SEC = 3600;
 export const MIN_SIGNAL_TOKEN_TTL_SEC = 60;
-export const MAX_SIGNAL_TOKEN_TTL_SEC = 7200;
+export const MAX_SIGNAL_TOKEN_TTL_SEC = 12 * 3600;
 
 export const SIGNAL_KEEPALIVE_INTERVAL_MS = 60_000;
 export const SIGNAL_ONLINE_TIMEOUT_MS = 150_000;
 export const SIGNAL_DIRECTORY_RENEW_INTERVAL_MS = 24 * 60 * 60 * 1000;
 export const SIGNAL_DIRECTORY_STALE_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
 export const SIGNAL_PAIR_REQUEST_TTL_MS = 60_000;
-export const SIGNAL_REVOCATION_RETENTION_MS = 2 * 60 * 60 * 1000;
+// Strictly greater than MAX_SIGNAL_TOKEN_TTL_SEC (12h) so a revoked signalToken can never
+// outlive its local DO revocation tombstone even when configured to the 12h ceiling.
+export const SIGNAL_REVOCATION_RETENTION_MS = 13 * 60 * 60 * 1000;
 export const SIGNAL_AUTH_RECHECK_INTERVAL_MS = 5 * 60 * 1000;
+export const SIGNAL_DISABLED_RETRY_AFTER_SEC = 900;
 
 export const SIGNAL_MAX_MESSAGE_BYTES = 32 * 1024;
 export const SIGNAL_MAX_CIPHERTEXT_BYTES = 16 * 1024;
@@ -25,6 +28,7 @@ export const WS_CLOSE_SESSION_REVOKED = 4401;
 export const WS_CLOSE_ACCOUNT_DISABLED = 4403;
 export const WS_CLOSE_KEEPALIVE_TIMEOUT = 4408;
 export const WS_CLOSE_REPLACED_BY_NEWER = 4409;
+export const WS_CLOSE_SIGNAL_DISABLED = 4410;
 export const WS_CLOSE_POLICY_VIOLATION = 4400;
 
 export const VALID_SIGNAL_REACHABILITY = new Set(["global", "tailscale", "lan", "none"]);
@@ -55,6 +59,35 @@ export function getSignalTokenTtlSec(env) {
   const raw = Number.parseInt(String(env?.SIGNAL_TOKEN_TTL_SEC ?? ""), 10);
   if (!Number.isFinite(raw)) return DEFAULT_SIGNAL_TOKEN_TTL_SEC;
   return Math.max(MIN_SIGNAL_TOKEN_TTL_SEC, Math.min(MAX_SIGNAL_TOKEN_TTL_SEC, raw));
+}
+
+export function getSignalRevocationRetentionMs(env) {
+  return Math.max(SIGNAL_REVOCATION_RETENTION_MS, (getSignalTokenTtlSec(env) + 3600) * 1000);
+}
+
+/**
+ * Pure server-side grayscale & instant kill-switch evaluation.
+ * - `SIGNAL_ENABLED=false|0|off` disables signaling globally (instant rollback).
+ * - `SIGNAL_ALLOWLIST_USER_IDS=u1,u2` restricts signaling to allowlisted accounts for staged rollout.
+ */
+export function isSignalEnabledForUser(env, userId) {
+  const enabledRaw =
+    typeof env?.SIGNAL_ENABLED === "string" ? env.SIGNAL_ENABLED.trim().toLowerCase() : "";
+  if (enabledRaw === "false" || enabledRaw === "0" || enabledRaw === "off") {
+    return false;
+  }
+  const allowRaw =
+    typeof env?.SIGNAL_ALLOWLIST_USER_IDS === "string" ? env.SIGNAL_ALLOWLIST_USER_IDS.trim() : "";
+  if (allowRaw.length > 0) {
+    const allowed = new Set(
+      allowRaw
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean),
+    );
+    return Boolean(userId && allowed.has(String(userId)));
+  }
+  return true;
 }
 
 export function getSignalPublicWsUrl(url, env) {

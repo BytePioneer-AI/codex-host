@@ -79,7 +79,11 @@ function createDoSqlAdapter(sqliteDb, metrics) {
 
 function createInstrumentedD1(baseD1, metrics) {
   function countSql(sql) {
-    if (/^\s*(select|pragma|with)\b/i.test(String(sql))) {
+    const text = String(sql);
+    if (/^\s*(create|alter|drop)\b/i.test(text)) {
+      metrics.d1DdlCalls += 1;
+    }
+    if (/^\s*(select|pragma|with)\b/i.test(text)) {
       metrics.d1Reads += 1;
     } else {
       metrics.d1Writes += 1;
@@ -292,6 +296,7 @@ export async function createLocalSignalTestHarness({
     d1Reads: 0,
     d1Writes: 0,
     d1BatchCalls: 0,
+    d1DdlCalls: 0,
     doWakeups: 0,
     autoRespondedPings: 0,
     hibernationEvictions: 0,
@@ -345,6 +350,10 @@ export async function createLocalSignalTestHarness({
 
     const ensureInstance = () => {
       if (!slot.instance) {
+        slot.env = {
+          ...env,
+          __SIGNAL_TEST_RUNTIME__: slot.runtimeOverrides,
+        };
         slot.instance = new UserSignalDO(ctx, slot.env);
       }
       return slot.instance;

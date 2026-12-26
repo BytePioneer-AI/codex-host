@@ -11,36 +11,9 @@ import {
 } from "./constants.mjs";
 
 const ACCESS_TOKEN_AUD = "codexhost-account";
-const initializedOwnershipDbs = new WeakSet();
-
-const CREATE_SIGNAL_OWNERSHIP_TABLE_SQL = `CREATE TABLE IF NOT EXISTS signal_device_ownership (
-  user_id TEXT NOT NULL,
-  device_id TEXT NOT NULL,
-  owner_session_id TEXT NOT NULL,
-  owner_created_at INTEGER NOT NULL,
-  owner_rowid INTEGER NOT NULL DEFAULT 0,
-  revoked_at INTEGER,
-  updated_at INTEGER NOT NULL,
-  PRIMARY KEY (user_id, device_id),
-  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-)`;
-
-/**
- * Lazily ensure the prototype-only authoritative device-session ownership table in D1.
- * Kept separate from the deletable `account_devices` display directory so revoking/deleting
- * a device never erases the monotonic session high-water mark.
- * Uses `prepare().run()` instead of `db.exec()` because Cloudflare D1's `exec()` splits
- * SQL by newline and rejects multi-line DDL statements with `incomplete input`.
- */
-export async function ensureSignalOwnershipTable(db) {
-  if (!db || initializedOwnershipDbs.has(db)) return;
-  await db.prepare(CREATE_SIGNAL_OWNERSHIP_TABLE_SQL).run();
-  initializedOwnershipDbs.add(db);
-}
 
 export async function markSignalDeviceOwnershipRevoked(db, { userId, deviceId, nowMs }) {
   if (!db || !userId || !deviceId) return;
-  await ensureSignalOwnershipTable(db);
   await db
     .prepare(
       `UPDATE signal_device_ownership
@@ -53,7 +26,6 @@ export async function markSignalDeviceOwnershipRevoked(db, { userId, deviceId, n
 
 export async function markSignalUserOwnershipRevoked(db, { userId, nowMs }) {
   if (!db || !userId) return;
-  await ensureSignalOwnershipTable(db);
   await db
     .prepare(
       `UPDATE signal_device_ownership
@@ -66,13 +38,11 @@ export async function markSignalUserOwnershipRevoked(db, { userId, nowMs }) {
 
 export async function deleteSignalUserOwnership(db, { userId }) {
   if (!db || !userId) return;
-  await ensureSignalOwnershipTable(db);
   await db.prepare("DELETE FROM signal_device_ownership WHERE user_id = ?").bind(userId).run();
 }
 
 export async function getAuthoritativeDeviceOwnerSessionId(db, { userId, deviceId }) {
   if (!db || !userId || !deviceId) return null;
-  await ensureSignalOwnershipTable(db);
   const row = await db
     .prepare(
       "SELECT owner_session_id FROM signal_device_ownership WHERE user_id = ? AND device_id = ?",
@@ -92,7 +62,6 @@ export async function getAuthoritativeDeviceOwnerSessionId(db, { userId, deviceI
  */
 export async function verifyDeviceSelfDeleteOwnership(db, { userId, deviceId, sessionId, nowMs }) {
   if (!db || !userId || !deviceId || !sessionId) return { ok: true };
-  await ensureSignalOwnershipTable(db);
 
   const ownerRow = await db
     .prepare(
@@ -319,7 +288,6 @@ export async function checkSessionActiveInD1(db, { userId, sessionId, deviceId =
   if (!db) {
     return { ok: false, status: 503, error: "storage_not_configured" };
   }
-  await ensureSignalOwnershipTable(db);
   const row = await db
     .prepare(
       `SELECT u.id AS user_id, u.disabled_at AS disabled_at,
@@ -413,10 +381,19 @@ export async function checkSessionsActiveBatchInD1(db, { userId, entries, nowMs 
     return results;
   }
 
-  await ensureSignalOwnershipTable(db);
-
   const uniqueSessionIds = [...new Set(entries.map((e) => e.sessionId).filter(Boolean))];
   const uniqueDeviceIds = [...new Set(entries.map((e) => e.deviceId).filter(Boolean))];
+  if (uniqueSessionIds.length === 0 || uniqueDeviceIds.length === 0) {
+    for (const entry of entries) {
+      results.set(entry.deviceId, {
+        ok: false,
+        status: 401,
+        error: "session_revoked",
+        revokeScope: "session",
+      });
+    }
+    return results;
+  }
   const sessPlaceholders = uniqueSessionIds.map(() => "?").join(", ");
   const devPlaceholders = uniqueDeviceIds.map(() => "?").join(", ");
 
@@ -577,7 +554,6 @@ export async function claimOrVerifyDeviceSessionOwnership(
   if (!db || !userId || !deviceId || !sessionId) {
     return { ok: true, supersededSessionId: null };
   }
-  await ensureSignalOwnershipTable(db);
 
   let supersededSessionId = null;
 

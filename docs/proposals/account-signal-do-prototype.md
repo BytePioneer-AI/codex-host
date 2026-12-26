@@ -130,4 +130,14 @@ PR 1 严格保持现有生产配置 `services/account-worker/wrangler.toml` 与�
 | **D1 正式迁移** | `services/account-worker/migrations/0007_signal_device_ownership.sql` | 正式落地 `signal_device_ownership` 表与 `(user_id, owner_session_id)` 索引，含 `ON DELETE CASCADE` 外键约束 |
 | **DO 批量 D1 对账查询** | `services/account-worker/src/signal/auth.mjs`（`checkSessionsActiveBatchInD1`）、`user-signal-do.mjs` | 将 `_reconcileActiveSocketsWithD1` 从 $N$ 次串行 D1 查询折叠为 **1 次 `db.batch`**（3 条索引查询，≤64 设备常数级往返） |
 | **三类凭据生命周期拆分** | `packages/web-server/src/account-client.ts`、`account-rpc.ts`、`main.ts` | `accessToken`（15m）彻底改为**纯按需刷新**（消除闲置桌面端每 10 分钟、每日 ~144 次 D1 写入）；`relayToken`（1h）仅在官方中转活跃时按 1h 周期独立续期（优先零 D1 写 `POST /v1/relay-token`）；新增独立 `mintSignalToken` |
-| **Desktop 统一信令客户端（灰度门禁默认关闭）** | `packages/web-server/src/signal-account-client.ts`、`account-device-pairing.ts` | 统一覆盖官方中转、自建中转、Tailscale、局域网与本地模式；60s 自动回复保活 + 150s 超时重连 + 原位 `auth_refresh` + 24h 低频名录续期与失败退避 + 双向 E2EE 配对（自建保持 `trustDomain: "self-hosted"`）；通过 `enableSignalChannel` 灰度开关控制（默认 `false`，**暂不切换生产流量**） |
+| **Desktop 统一信令客户端（灰度门禁默认关闭）** | `packages/web-server/src/signal-account-client.ts`、`signal-pairing-bridge.ts`、`account-device-pairing.ts` | 统一覆盖官方中转、自建中转、Tailscale、局域网与本地模式；60s 自动回复保活 + 150s 超时重连 + 原位 `auth_refresh` 退避重试与过期自愈重连 + `Retry-After` / 15m 退避上限 + `autoPair=false` 严格拒绝 + 24h 低频名录续期 + 完整接入 `listDevices()` / `pairStart()` 双向 E2EE 配对（自建保持 `trustDomain: "self-hosted"`）；通过 `enableSignalChannel` 灰度开关控制（默认 `false`，**暂不切换生产流量**） |
+| **运行期零 DDL、12h 有效期上限与服务端一键回滚** | `services/account-worker/src/signal/{constants,auth,user-signal-do,routes}.mjs` | 移除热路径运行期 D1 建表（依赖 `0007` 幂等重建外键级联迁移，`d1DdlCalls=0`）；`MAX_SIGNAL_TOKEN_TTL_SEC` 开放至 12h（默认仍为 1h），DO 撤销墓碑同步延长至 13h；新增服务端 `SIGNAL_ENABLED=false` 与 `SIGNAL_ALLOWLIST_USER_IDS` 纯服务端灰度/一键回滚开关（返回 `503 signal_disabled` + `Retry-After: 900`，在线连接在 `auth_refresh` 时以 `4410` 平滑断开） |
+
+### 6.1 官服与自建桌面端 24 小时全天模拟验收基准（单台电脑，60s 自动保活 + DO 冷驱逐）
+
+| 场景 | Worker 请求 | `/v1/auth/refresh` | `/v1/signal/token` | D1 读（语句） | D1 写（语句） | D1 DDL | DO 唤醒 | 自动保活 Ping |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 自建 / LAN / Tailscale（默认 1h） | 56 | 27 | 27 | 278 | 30 | 0 | 28 | 1,440 |
+| 自建 / LAN / Tailscale（配置 12h） | 8 | 3 | 3 | 38 | 6 | 0 | 4 | 1,440 |
+| 官方中转 v2（默认 1h，25m 错峰） | 56 | 28 | 26 | 276 | 31 | 0 | 27 | 1,415 |
+| 官方中转 v2（配置 12h，25m 错峰） | 32 | 28 | 2 | 132 | 31 | 0 | 3 | 1,415 |

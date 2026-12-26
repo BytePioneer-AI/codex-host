@@ -1999,3 +1999,144 @@ test("Phase 2 review regression: 0007 migration upgrades pre-existing prototype 
     sqlite.close();
   }
 });
+
+test("Phase 2 review round 2: zero runtime D1 DDL on DO cold wake, empty-array batch guard, 12h TTL + 13h tombstone retention, and server-side grayscale/rollback kill-switch", async () => {
+  const { checkSessionsActiveBatchInD1 } = await import("./auth.mjs");
+  const {
+    DEFAULT_SIGNAL_TOKEN_TTL_SEC,
+    MAX_SIGNAL_TOKEN_TTL_SEC,
+    SIGNAL_REVOCATION_RETENTION_MS,
+    WS_CLOSE_SIGNAL_DISABLED,
+    getSignalTokenTtlSec,
+  } = await import("./constants.mjs");
+
+  assert.equal(DEFAULT_SIGNAL_TOKEN_TTL_SEC, 3600, "default signalToken TTL must remain 1h");
+  assert.equal(
+    MAX_SIGNAL_TOKEN_TTL_SEC,
+    12 * 3600,
+    "max configurable signalToken TTL must allow 12h",
+  );
+  assert.ok(
+    SIGNAL_REVOCATION_RETENTION_MS > MAX_SIGNAL_TOKEN_TTL_SEC * 1000,
+    "DO revocation tombstone retention must strictly exceed max 12h signalToken TTL",
+  );
+  assert.equal(getSignalTokenTtlSec({}), 3600);
+  assert.equal(getSignalTokenTtlSec({ SIGNAL_TOKEN_TTL_SEC: "43200" }), 43200);
+
+  // 1. Test 12h TTL + 13h tombstone + zero runtime DDL across cold DO evictions.
+  const harness = await createLocalSignalTestHarness({
+    envOverrides: { SIGNAL_TOKEN_TTL_SEC: "43200" },
+  });
+  try {
+    const sess = await loginAndCreateSession(harness, { clientName: "12h Host" });
+    const minted = await mintSignalToken(harness, sess.accessToken, "dev-12h");
+    assert.equal(minted.status, 200);
+    const ttlMs = minted.data.expiresAt - harness.getNow();
+    assert.ok(
+      ttlMs >= 12 * 3600 * 1000 - 2000 && ttlMs <= 12 * 3600 * 1000 + 2000,
+      `expected ~12h signalToken TTL, got ${ttlMs}ms`,
+    );
+
+    const conn = await openAndRegisterDevice(harness, {
+      accessToken: sess.accessToken,
+      deviceId: "dev-12h",
+      profile: {
+        name: "12h Host",
+        platform: "darwin",
+        remoteAccessEnabled: true,
+        reachability: "global",
+      },
+    });
+    assert.equal(conn.ws.readyState, 1);
+
+    // Cold-evict DO instance and wake via reconcile + directory + revoke -> ZERO runtime D1 DDL!
+    harness.resetMetrics();
+    harness.evictAllDoInstances();
+    const rec = await harness.req("/v1/signal/reconcile", {
+      method: "POST",
+      headers: { authorization: `Bearer ${conn.signalToken}` },
+    });
+    assert.equal(rec.status, 200);
+    assert.equal(
+      harness.metrics.d1DdlCalls,
+      0,
+      "hot path must execute 0 D1 DDL calls on DO cold wake",
+    );
+
+    // Empty-array guard in checkSessionsActiveBatchInD1 (must never construct invalid `IN ()` SQL).
+    const emptyBatch = await checkSessionsActiveBatchInD1(harness.env.DB, {
+      userId: sess.user.id,
+      entries: [
+        { deviceId: "", sessionId: "" },
+        { deviceId: "dev-empty-sid", sessionId: "" },
+      ],
+      nowMs: harness.getNow(),
+    });
+    assert.equal(emptyBatch.get("dev-empty-sid")?.ok, false);
+    assert.equal(emptyBatch.get("dev-empty-sid")?.error, "session_revoked");
+
+    // Revoke session at T=0, advance 11h55m (just before 12h token expires): tombstone MUST still reject!
+    const controller = await loginAndCreateSession(harness, { clientName: "Controller" });
+    const rev = await harness.req("/v1/devices/dev-12h/revoke", {
+      method: "POST",
+      headers: { authorization: `Bearer ${controller.accessToken}` },
+    });
+    assert.equal(rev.status, 200);
+    assert.equal(conn.ws.readyState, 3);
+
+    harness.advanceTime(11 * 3600 * 1000 + 55 * 60 * 1000);
+    const lateReconnect = await harness.connectSignalWs({ signalToken: conn.signalToken });
+    assert.equal(
+      lateReconnect.status,
+      401,
+      "revoked 12h signalToken must remain rejected at T+11h55m",
+    );
+    assert.equal((await lateReconnect.json()).error, "session_revoked");
+
+    // Server-side per-user allowlist grayscale + instant kill-switch rollback (fresh 15m accessToken).
+    const controller2 = await loginAndCreateSession(harness, { clientName: "Controller 2" });
+    harness.env.SIGNAL_ALLOWLIST_USER_IDS = "other-user-only";
+    const blockedRes = await harness.req("/v1/signal/token", {
+      method: "POST",
+      headers: { authorization: `Bearer ${controller2.accessToken}` },
+      body: { deviceId: "dev-ctrl" },
+    });
+    assert.equal(blockedRes.status, 503);
+    assert.equal((await blockedRes.json()).error, "signal_disabled");
+    assert.equal(blockedRes.headers.get("retry-after"), "900");
+
+    harness.env.SIGNAL_ALLOWLIST_USER_IDS = controller2.user.id;
+    const allowedConn = await openAndRegisterDevice(harness, {
+      accessToken: controller2.accessToken,
+      deviceId: "dev-ctrl",
+      profile: {
+        name: "Controller 2",
+        platform: "darwin",
+        remoteAccessEnabled: true,
+        reachability: "global",
+      },
+    });
+    assert.equal(allowedConn.ws.readyState, 1);
+
+    // Flip global SIGNAL_ENABLED=false + redeploy DO instance (instant server-side rollback).
+    harness.env.SIGNAL_ENABLED = "false";
+    harness.evictAllDoInstances();
+    const killedRes = await harness.req("/v1/signal/token", {
+      method: "POST",
+      headers: { authorization: `Bearer ${controller2.accessToken}` },
+      body: { deviceId: "dev-ctrl" },
+    });
+    assert.equal(killedRes.status, 503);
+    assert.equal((await killedRes.json()).error, "signal_disabled");
+    assert.equal(killedRes.headers.get("retry-after"), "900");
+
+    // Active WS attempting auth_refresh after rollback closes cleanly with 4410 signal_disabled.
+    await allowedConn.ws.send(
+      JSON.stringify({ type: "auth_refresh", signalToken: allowedConn.signalToken }),
+    );
+    assert.equal(allowedConn.ws.readyState, 3);
+    assert.equal(allowedConn.ws.closeInfo.code, WS_CLOSE_SIGNAL_DISABLED);
+  } finally {
+    harness.close();
+  }
+});

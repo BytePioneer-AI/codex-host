@@ -986,10 +986,31 @@ export class AccountClient {
       });
       if (!response.ok) {
         let errorCode = `http_${String(response.status)}`;
+        let retryAfterMs = 0;
+        const retryHeader = response.headers.get("retry-after")?.trim();
+        if (retryHeader) {
+          const secs = Number(retryHeader);
+          if (Number.isFinite(secs) && secs > 0) {
+            retryAfterMs = Math.min(30 * 60_000, Math.round(secs * 1000));
+          } else {
+            const parsedDate = Date.parse(retryHeader);
+            if (Number.isFinite(parsedDate) && parsedDate > this.now()) {
+              retryAfterMs = Math.min(30 * 60_000, parsedDate - this.now());
+            }
+          }
+        }
         try {
-          const errJson = (await response.json()) as { error?: unknown };
+          const errJson = (await response.json()) as { error?: unknown; retryAfterSec?: unknown };
           if (typeof errJson?.error === "string" && errJson.error.trim()) {
             errorCode = errJson.error.trim();
+          }
+          if (
+            retryAfterMs === 0 &&
+            typeof errJson?.retryAfterSec === "number" &&
+            Number.isFinite(errJson.retryAfterSec) &&
+            errJson.retryAfterSec > 0
+          ) {
+            retryAfterMs = Math.min(30 * 60_000, Math.round(errJson.retryAfterSec * 1000));
           }
         } catch {
           // ignore non-json error body
@@ -997,7 +1018,11 @@ export class AccountClient {
         throw new RpcError(
           "account/signal-token-failed",
           `Failed to mint signalToken (${errorCode})`,
-          { status: response.status, error: errorCode },
+          {
+            status: response.status,
+            error: errorCode,
+            ...(retryAfterMs > 0 ? { retryAfterMs } : {}),
+          },
         );
       }
 

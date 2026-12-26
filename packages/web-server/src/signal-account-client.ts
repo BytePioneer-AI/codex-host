@@ -113,11 +113,12 @@ const DEFAULT_DIRECTORY_RENEW_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_AUTH_REFRESH_LEAD_MS = 5 * 60_000;
 const MIN_AUTH_REFRESH_DELAY_MS = 30_000;
 const DEFAULT_AUTH_REFRESH_RETRY_BASE_MS = 30_000;
-const DEFAULT_AUTH_REFRESH_RETRY_MAX_MS = 120_000;
+const DEFAULT_AUTH_REFRESH_RETRY_MAX_MS = 15 * 60_000;
 const DEFAULT_AUTH_REFRESH_ACK_TIMEOUT_MS = 15_000;
 const DEFAULT_PAIR_TIMEOUT_MS = 25_000;
 const DEFAULT_RECONNECT_BASE_MS = 1_000;
-const DEFAULT_RECONNECT_MAX_MS = 60_000;
+const DEFAULT_RECONNECT_MAX_MS = 15 * 60_000;
+const MAX_RETRY_AFTER_MS = 30 * 60_000;
 const DIRECTORY_RETRY_BASE_MS = 30_000;
 const DIRECTORY_RETRY_MAX_MS = 30 * 60_000;
 const MAX_INCOMING_PAIR_KEYS = 32;
@@ -461,7 +462,8 @@ export class SignalAccountClient {
         forceRefresh: forceTokenRefresh,
       });
     } catch (err) {
-      const code = (err as { code?: string; details?: { error?: string } })?.details?.error;
+      const details = (err as { details?: { error?: unknown; retryAfterMs?: unknown } })?.details;
+      const code = typeof details?.error === "string" ? details.error : undefined;
       const rpcCode = (err as { code?: string })?.code;
       if (
         rpcCode === "account/signed-out" ||
@@ -471,7 +473,13 @@ export class SignalAccountClient {
       ) {
         return;
       }
-      this.scheduleReconnect();
+      const retryAfterMs =
+        typeof details?.retryAfterMs === "number" && Number.isFinite(details.retryAfterMs)
+          ? Math.min(MAX_RETRY_AFTER_MS, Math.max(0, details.retryAfterMs))
+          : 0;
+      const minDelayMs =
+        code === "signal_disabled" ? Math.max(this.reconnectMaxMs, retryAfterMs) : retryAfterMs;
+      this.scheduleReconnect(false, minDelayMs);
       return;
     }
 
@@ -513,6 +521,11 @@ export class SignalAccountClient {
       if (this.closed || !this.started || this.fatalAuthStopped) return;
       if (code === 1000 || code === 4403) return;
       if (code === 4409 && reason === "device_session_superseded") return;
+      if (code === 4410) {
+        // Pure server-side rollback / grayscale disable: back off cleanly without hot-looping.
+        this.scheduleReconnect(false, this.reconnectMaxMs);
+        return;
+      }
       if (code === 4401 || code === 4001) {
         // Attempt a fresh token mint; if the session is truly revoked, mintSignalToken stops cleanly.
         this.scheduleReconnect(true);
@@ -598,7 +611,7 @@ export class SignalAccountClient {
     );
   }
 
-  private handleAuthRefreshFailure(sock: SignalWebSocketLike): void {
+  private handleAuthRefreshFailure(sock: SignalWebSocketLike, retryAfterMs = 0): void {
     if (this.closed || !this.started || this.ws !== sock || sock.readyState !== 1) return;
     const remainingMs = this.currentToken ? this.tokenRemainingMs(this.currentToken) : 0;
     if (remainingMs <= 0) {
@@ -609,6 +622,9 @@ export class SignalAccountClient {
       } catch {
         // ignore close error
       }
+      if (retryAfterMs > 0 && !this.reconnectTimer) {
+        this.scheduleReconnect(true, retryAfterMs);
+      }
       return;
     }
     const exp = Math.min(
@@ -616,7 +632,8 @@ export class SignalAccountClient {
       this.authRefreshRetryMaxMs,
     );
     this.authRefreshRetryAttempts += 1;
-    const delayMs = Math.min(exp, Math.max(this.minAuthRefreshDelayMs, remainingMs));
+    const requestedDelay = Math.max(exp, Math.min(MAX_RETRY_AFTER_MS, Math.max(0, retryAfterMs)));
+    const delayMs = Math.min(requestedDelay, Math.max(this.minAuthRefreshDelayMs, remainingMs));
     if (this.authRefreshTimer) clearTimeout(this.authRefreshTimer);
     this.authRefreshTimer = setTimeout(() => {
       this.authRefreshTimer = undefined;
@@ -665,13 +682,27 @@ export class SignalAccountClient {
         }
         return;
       }
-      this.handleAuthRefreshFailure(sock);
+      const details = (err as { details?: { error?: unknown; retryAfterMs?: unknown } })?.details;
+      const retryAfterMs =
+        typeof details?.retryAfterMs === "number" && Number.isFinite(details.retryAfterMs)
+          ? Math.min(MAX_RETRY_AFTER_MS, Math.max(0, details.retryAfterMs))
+          : 0;
+      if (details?.error === "signal_disabled") {
+        this.clearSocketTimers();
+        try {
+          sock.close(4410, "signal_disabled");
+        } catch {
+          // ignore
+        }
+        return;
+      }
+      this.handleAuthRefreshFailure(sock, retryAfterMs);
     } finally {
       this.authRefreshInFlight = false;
     }
   }
 
-  private scheduleReconnect(forceTokenRefresh = false): void {
+  private scheduleReconnect(forceTokenRefresh = false, minDelayMs = 0): void {
     if (this.closed || !this.started || this.reconnectTimer) return;
     const exp = Math.min(
       this.reconnectBaseMs * 2 ** Math.min(this.reconnectAttempts, 10),
@@ -679,10 +710,12 @@ export class SignalAccountClient {
     );
     this.reconnectAttempts += 1;
     const jitter = Math.floor(exp * 0.2 * Math.random());
+    const clampedMin = Math.min(MAX_RETRY_AFTER_MS, Math.max(0, minDelayMs));
+    const delayMs = Math.max(exp + jitter, clampedMin);
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = undefined;
       void this.connectOnce(forceTokenRefresh);
-    }, exp + jitter);
+    }, delayMs);
     this.reconnectTimer.unref();
   }
 

@@ -18,6 +18,8 @@ import {
   verifySignalJwtOnly,
 } from "./auth.mjs";
 import {
+  getSignalRevocationRetentionMs,
+  isSignalEnabledForUser,
   normalizeDeviceProfile,
   SIGNAL_AUTH_RECHECK_INTERVAL_MS,
   SIGNAL_DIRECTORY_RENEW_INTERVAL_MS,
@@ -26,12 +28,12 @@ import {
   SIGNAL_MAX_MESSAGE_BYTES,
   SIGNAL_ONLINE_TIMEOUT_MS,
   SIGNAL_PROTOCOL_VERSION,
-  SIGNAL_REVOCATION_RETENTION_MS,
   WS_CLOSE_ACCOUNT_DISABLED,
   WS_CLOSE_KEEPALIVE_TIMEOUT,
   WS_CLOSE_POLICY_VIOLATION,
   WS_CLOSE_REPLACED_BY_NEWER,
   WS_CLOSE_SESSION_REVOKED,
+  WS_CLOSE_SIGNAL_DISABLED,
 } from "./constants.mjs";
 import {
   handleDoPairCancel,
@@ -278,7 +280,7 @@ export class UserSignalDO {
       kind,
       targetId,
       revokedAt: nowMs,
-      expiresAt: nowMs + SIGNAL_REVOCATION_RETENTION_MS,
+      expiresAt: nowMs + getSignalRevocationRetentionMs(this.env),
       reason: d1.error || "session_revoked",
     });
     const closeCode =
@@ -540,7 +542,7 @@ export class UserSignalDO {
         ? body.data.reason.trim()
         : "session_revoked";
     const persistTombstone = body.data.persistTombstone !== false;
-    const expiresAt = nowMs + SIGNAL_REVOCATION_RETENTION_MS;
+    const expiresAt = nowMs + getSignalRevocationRetentionMs(this.env);
 
     if (scope === "user") {
       if (persistTombstone) {
@@ -830,6 +832,10 @@ export class UserSignalDO {
   }
 
   async _handleAuthRefresh(ws, attachment, msg, nowMs) {
+    if (!isSignalEnabledForUser(this.env, attachment.userId)) {
+      safeCloseSocket(ws, WS_CLOSE_SIGNAL_DISABLED, "signal_disabled");
+      return;
+    }
     const token = typeof msg.signalToken === "string" ? msg.signalToken.trim() : "";
     const keyInfo = await this._getSigningKeyInfo(this.env);
     const verified = await verifySignalJwtOnly(token, { env: this.env, keyInfo, nowMs });

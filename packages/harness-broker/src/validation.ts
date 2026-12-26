@@ -5,6 +5,7 @@ import {
   harnessConfigurationStateSchema,
   harnessInspectParamsSchema,
   harnessSessionImportCandidateSchema,
+  harnessSessionImportSourceKeySchema,
   harnessSessionImportIdSchema,
   harnessModelRefSchema,
   harnessModelCatalogSchema,
@@ -118,7 +119,10 @@ export const brokerSessionImportListParamsSchema = z
   .strict();
 
 export const brokerSessionImportResolveParamsSchema = z
-  .object({ nativeSessionId: harnessSessionImportIdSchema })
+  .object({
+    nativeSessionId: harnessSessionImportIdSchema,
+    sourceKey: harnessSessionImportSourceKeySchema.optional(),
+  })
   .strict();
 
 export const brokerSessionImportPageSchema = z

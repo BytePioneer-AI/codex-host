@@ -13,6 +13,7 @@ import {
   removePromptWindows,
   savePromptWindows,
 } from "../src/prompt-windows.js";
+import { DESKTOP_ANTIGRAVITY_APP_DATA_DIR } from "../src/native-app-data.js";
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof fsPromises>();
@@ -111,6 +112,24 @@ describe("prompt-windows append-only JSONL persistence", () => {
       savePromptWindows("../escape", [{ submittedAtMs: 1, returnedAtMs: 2 }], env),
     ).resolves.toBeUndefined();
     await expect(removePromptWindows("../escape", env)).resolves.toBeUndefined();
+  });
+
+  it("keeps CLI and Desktop prompt windows in separate source files", async () => {
+    const { env } = await setupEnv();
+    const sessionId = "same-source-id";
+    await savePromptWindows(sessionId, [{ submittedAtMs: 1, returnedAtMs: 2 }], env);
+    await savePromptWindows(
+      sessionId,
+      [{ submittedAtMs: 3, returnedAtMs: 4 }],
+      env,
+      DESKTOP_ANTIGRAVITY_APP_DATA_DIR,
+    );
+    expect(await readPromptWindows(sessionId, env)).toEqual([
+      { submittedAtMs: 1, returnedAtMs: 2 },
+    ]);
+    expect(await readPromptWindows(sessionId, env, DESKTOP_ANTIGRAVITY_APP_DATA_DIR)).toEqual([
+      { submittedAtMs: 3, returnedAtMs: 4 },
+    ]);
   });
 
   it("preserves every window across concurrent multi-process appends with no lock artifacts", async () => {

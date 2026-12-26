@@ -1,6 +1,7 @@
 import { optionalLstat, sessionImportTitle } from "@codexhost/harness-adapter/session-import";
 
 import { nativeConversationSummariesDbPath } from "./fork.js";
+import type { AntigravityAppDataDir } from "./native-app-data.js";
 
 /** Normalize an Antigravity native title for `session.title.changed`. */
 export function normalizeAntigravityNativeTitle(value: unknown): string | null {
@@ -15,9 +16,10 @@ export async function readNativeSessionTitle(
   nativeSessionId: string,
   home: string,
   signal?: AbortSignal,
+  appDataDir: AntigravityAppDataDir = "antigravity-cli",
 ): Promise<string | null> {
   if (signal?.aborted) return null;
-  const file = nativeConversationSummariesDbPath(home);
+  const file = nativeConversationSummariesDbPath(home, appDataDir);
   const info = await optionalLstat(file).catch(() => null);
   if (signal?.aborted || !info?.isFile()) return null;
   try {

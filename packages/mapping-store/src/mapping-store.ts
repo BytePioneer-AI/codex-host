@@ -114,6 +114,8 @@ import {
   type StoredThreadHandoffV1,
 } from "./thread-handoffs.js";
 import {
+  listSupersededNativeSessionIds,
+  matchesSupersededSession,
   readSupersededSessionsFile,
   writeSupersededSessionsFile,
   type StoredSupersededSessionV1,
@@ -2252,11 +2254,9 @@ export class MappingStore {
   }
 
   /** Native Sessions that an existing or former Thread of this Harness moved on from. */
-  supersededNativeSessionIds(harnessId: HarnessId): string[] {
+  supersededNativeSessionIds(harnessId: HarnessId, sourceKey?: string): string[] {
     this.#requireInitialized();
-    return this.#supersededSessions
-      .filter((session) => session.harnessId === harnessId)
-      .map(({ nativeSessionId }) => nativeSessionId);
+    return listSupersededNativeSessionIds(this.#supersededSessions, harnessId, sourceKey);
   }
 
   /**
@@ -2270,7 +2270,7 @@ export class MappingStore {
     const current = replaced.nativeSessionRef?.nativeSessionId;
     if (!current || current === previous.nativeSessionId) return;
     const same = (session: StoredSupersededSessionV1, nativeSessionId: string) =>
-      session.harnessId === previous.harnessId && session.nativeSessionId === nativeSessionId;
+      matchesSupersededSession(session, previous, nativeSessionId);
     await this.#enqueue(async () => {
       this.#supersededSessions = await writeSupersededSessionsFile(this.#supersededSessionsPath, [
         // A Session a Thread returned to is current again, and a repeated entry moves to the end.
@@ -2280,6 +2280,9 @@ export class MappingStore {
         {
           harnessId: previous.harnessId,
           nativeSessionId: previous.nativeSessionId,
+          ...("sourceKey" in previous && previous.sourceKey
+            ? { sourceKey: previous.sourceKey }
+            : {}),
           hostThreadId: replaced.hostThreadId,
           supersededAt: this.#now().toISOString(),
         },

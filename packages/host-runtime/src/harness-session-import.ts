@@ -49,6 +49,16 @@ function fixedError(code: number, message: string): ExternalThreadRpcError {
   return { code, message };
 }
 
+function nativeRefMatchesSource(
+  ref: StoredThreadSummaryV1["nativeSessionRef"],
+  sourceKey: string,
+  capability: HarnessSessionImportCapability | undefined,
+): boolean {
+  if (ref === undefined) return false;
+  if ("sourceKey" in ref) return ref.sourceKey === sourceKey;
+  return capability?.matchesNativeRefSource?.(ref, sourceKey) ?? false;
+}
+
 function importedThread(
   record: StoredThreadSummaryV1,
 ): Extract<HarnessSessionImportOutcome, { ok: true }> {
@@ -93,12 +103,17 @@ export class HarnessSessionImporter {
   #mappedRecord(
     records: readonly StoredThreadSummaryV1[],
     nativeSessionId: string,
+    sourceKey?: string,
   ): StoredThreadSummaryV1 | undefined {
     return records.find(
       (record) =>
         !record.subagent &&
         [record.nativeSessionRef, record.importSourceRef].some(
-          (ref) => ref?.harnessId === this.#harnessId && ref.nativeSessionId === nativeSessionId,
+          (ref) =>
+            ref !== undefined &&
+            ref.harnessId === this.#harnessId &&
+            ref.nativeSessionId === nativeSessionId &&
+            (sourceKey === undefined || nativeRefMatchesSource(ref, sourceKey, this.#capability)),
         ),
     );
   }
@@ -139,23 +154,45 @@ export class HarnessSessionImporter {
       ) {
         return { ok: false, error: fixedError(-32082, "Harness Session list is invalid") };
       }
-      const mapped = new Set(
-        (await this.#repository.listSummaries()).flatMap((record) =>
-          !record.subagent && record.state === "ready"
-            ? [record.nativeSessionRef, record.importSourceRef].flatMap((ref) =>
-                ref?.harnessId === this.#harnessId ? [ref.nativeSessionId] : [],
-              )
-            : [],
-        ),
-      );
-      // An earlier version of an existing Thread is not a Session the user still has to bring in.
-      const superseded = this.#repository.supersededNativeSessionIds(this.#harnessId);
+      const summaries = await this.#repository.listSummaries();
+      const mapped = new Map<string, StoredThreadSummaryV1>();
+      const mappedNativeIds = new Set<string>();
+      for (const record of summaries) {
+        if (record.subagent || record.state !== "ready") continue;
+        for (const ref of [record.nativeSessionRef, record.importSourceRef]) {
+          if (ref?.harnessId === this.#harnessId) {
+            mappedNativeIds.add(ref.nativeSessionId);
+            const sourceKey =
+              "sourceKey" in ref
+                ? ref.sourceKey
+                : this.#harnessId === "antigravity"
+                  ? "antigravity-cli"
+                  : "";
+            const key = `${ref.nativeSessionId}\u0000${sourceKey}`;
+            mapped.set(key, record);
+          }
+        }
+      }
+      const supersededBySource = new Map<string, ReadonlySet<string>>();
+      const superseded = (sourceKey: string | undefined): ReadonlySet<string> => {
+        const key = sourceKey ?? "";
+        let result = supersededBySource.get(key);
+        if (!result) {
+          result = this.#repository.supersededNativeSessionIds(
+            this.#harnessId,
+            ...(sourceKey === undefined ? [] : [sourceKey]),
+          );
+          supersededBySource.set(key, result);
+        }
+        return result;
+      };
       const query = input.query?.trim().toLowerCase() ?? "";
       const candidates = parsed.data
         .filter(
           (candidate) =>
-            !mapped.has(candidate.nativeSessionId) &&
-            !superseded.has(candidate.nativeSessionId) &&
+            !mappedNativeIds.has(candidate.nativeSessionId) &&
+            !mapped.has(`${candidate.nativeSessionId}\u0000${candidate.sourceKey ?? ""}`) &&
+            !superseded(candidate.sourceKey).has(candidate.nativeSessionId) &&
             (!query ||
               [candidate.title, candidate.nativeSessionId, candidate.cwd].some((value) =>
                 value?.toLowerCase().includes(query),
@@ -183,34 +220,42 @@ export class HarnessSessionImporter {
     }
   }
 
-  import(nativeSessionId: string): Promise<HarnessSessionImportOutcome> {
-    const pending = this.#imports.get(nativeSessionId);
+  import(nativeSessionId: string, sourceKey?: string): Promise<HarnessSessionImportOutcome> {
+    const importKey = `${nativeSessionId}\u0000${sourceKey ?? ""}`;
+    const pending = this.#imports.get(importKey);
     if (pending) return pending;
-    const operation = this.#import(nativeSessionId).finally(() => {
-      if (this.#imports.get(nativeSessionId) === operation) this.#imports.delete(nativeSessionId);
+    const operation = this.#import(nativeSessionId, sourceKey).finally(() => {
+      if (this.#imports.get(importKey) === operation) this.#imports.delete(importKey);
     });
-    this.#imports.set(nativeSessionId, operation);
+    this.#imports.set(importKey, operation);
     return operation;
   }
 
-  async #import(nativeSessionId: string): Promise<HarnessSessionImportOutcome> {
+  async #import(nativeSessionId: string, sourceKey?: string): Promise<HarnessSessionImportOutcome> {
     let records: StoredThreadSummaryV1[];
     try {
       records = await this.#repository.listSummaries();
     } catch {
       return { ok: false, error: fixedError(-32081, "Session mappings could not be read") };
     }
-    const existing = this.#mappedRecord(records, nativeSessionId);
+    const existing = this.#mappedRecord(records, nativeSessionId, sourceKey);
     if (existing) return this.#existing(existing);
     // A stale page or a direct request must not turn a replaced Session into a second Thread.
-    if (this.#repository.supersededNativeSessionIds(this.#harnessId).has(nativeSessionId))
+    if (
+      this.#repository
+        .supersededNativeSessionIds(
+          this.#harnessId,
+          ...(sourceKey === undefined ? [] : [sourceKey]),
+        )
+        .has(nativeSessionId)
+    )
       return { ok: false, error: fixedError(-32079, "Native Session is no longer available") };
     const capability = this.#capability;
     if (!capability?.resolveCandidate) return { ok: false, error: this.#unavailable() };
 
     let source;
     try {
-      source = await capability.resolveCandidate(nativeSessionId);
+      source = await capability.resolveCandidate(nativeSessionId, undefined, sourceKey);
     } catch {
       return { ok: false, error: fixedError(-32077, "Harness Session could not be resolved") };
     }
@@ -220,7 +265,7 @@ export class HarnessSessionImporter {
     } catch {
       return { ok: false, error: fixedError(-32081, "Session mappings could not be read") };
     }
-    const winner = this.#mappedRecord(records, nativeSessionId);
+    const winner = this.#mappedRecord(records, nativeSessionId, sourceKey);
     if (winner) return this.#existing(winner);
     if (!source.ok)
       return {
@@ -237,7 +282,8 @@ export class HarnessSessionImporter {
       !ref.success ||
       ref.data.harnessId !== this.#harnessId ||
       ref.data.nativeSessionId !== nativeSessionId ||
-      metadata.data.nativeSessionId !== nativeSessionId
+      metadata.data.nativeSessionId !== nativeSessionId ||
+      (sourceKey !== undefined && metadata.data.sourceKey !== sourceKey)
     ) {
       return { ok: false, error: fixedError(-32076, "Harness Session import identity is invalid") };
     }
@@ -278,8 +324,21 @@ export class HarnessSessionImporter {
           const winner = this.#mappedRecord(
             await this.#repository.listSummaries(),
             nativeSessionId,
+            sourceKey,
           );
           if (winner) return importedThread(winner);
+          if (sourceKey !== undefined) {
+            const anySource = this.#mappedRecord(
+              await this.#repository.listSummaries(),
+              nativeSessionId,
+            );
+            if (anySource) {
+              return {
+                ok: false,
+                error: fixedError(-32085, "Native Session is already mapped to another source"),
+              };
+            }
+          }
         } catch (readError) {
           this.#diagnose(readError);
         }
@@ -300,7 +359,9 @@ export class HarnessSessionImporter {
       ephemeral: false,
       historyMode: "paginated",
       importSourceRef: source.nativeRef,
-      createRequestId: `session-import:${this.#harnessId}:${createHash("sha256").update(source.nativeRef.nativeSessionId).digest("hex")}`,
+      createRequestId: `session-import:${this.#harnessId}:${createHash("sha256")
+        .update(JSON.stringify([source.nativeRef.nativeSessionId, source.nativeRef]))
+        .digest("hex")}`,
     });
     let provisional: StoredThreadRecordV1;
     try {
@@ -308,7 +369,7 @@ export class HarnessSessionImporter {
     } catch {
       return { ok: false, error: fixedError(-32081, "Session import could not be persisted") };
     }
-    // The persisted request also excludes concurrent importers and survives Host restarts.
+    // The persisted request excludes concurrent importers and survives Host restarts.
     if (provisional.hostThreadId !== input.hostThreadId) return this.#existing(provisional);
     let prepared;
     try {

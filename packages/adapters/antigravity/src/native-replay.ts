@@ -5,6 +5,7 @@ import { readProtoFields, type ProtoField } from "./native-protobuf.js";
 import { MAX_METADATA_BYTES, nativeStepCreatedAtMs } from "./native-request-timing.js";
 import { nativeConversationDbPath } from "./native-turn-boundaries.js";
 import { isTimestampInPromptWindows, type AntigravityPromptWindow } from "./prompt-windows.js";
+import type { AntigravityAppDataDir } from "./native-app-data.js";
 
 export interface DecodeNativeHistoryOptions {
   readonly afterStepIndex?: number;
@@ -133,10 +134,13 @@ export async function readNativeHistory(
   sessionId: string,
   home: string,
   options?: DecodeNativeHistoryOptions,
+  appDataDir: AntigravityAppDataDir = "antigravity-cli",
 ): Promise<ReturnType<typeof decodeNativeHistory>> {
   if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/u.test(sessionId)) throw new Error("Invalid native Session ID");
   const { DatabaseSync } = await import("node:sqlite");
-  const db = new DatabaseSync(nativeConversationDbPath(sessionId, home), { readOnly: true });
+  const db = new DatabaseSync(nativeConversationDbPath(sessionId, home, appDataDir), {
+    readOnly: true,
+  });
   try {
     db.exec("BEGIN");
     return decodeNativeHistory(db, options);

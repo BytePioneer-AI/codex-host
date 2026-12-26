@@ -829,7 +829,9 @@ export async function startHarnessBrokerServer(input: {
         return { ok: true, value: { candidates: page, total } };
       }
       if (request.method === "adapter.sessionImport.resolve") {
-        const { nativeSessionId } = brokerSessionImportResolveParamsSchema.parse(request.params);
+        const { nativeSessionId, sourceKey } = brokerSessionImportResolveParamsSchema.parse(
+          request.params,
+        );
         const capability = input.adapter.sessionImport;
         if (!capability?.resolveCandidate) {
           return {
@@ -841,7 +843,7 @@ export async function startHarnessBrokerServer(input: {
             },
           };
         }
-        const result = await capability.resolveCandidate(nativeSessionId);
+        const result = await capability.resolveCandidate(nativeSessionId, undefined, sourceKey);
         if (!result.ok) return result;
         const source = brokerSessionImportSourceSchema.safeParse(result.value);
         if (

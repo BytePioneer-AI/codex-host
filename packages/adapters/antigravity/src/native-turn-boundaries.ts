@@ -5,9 +5,14 @@ import type { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import type { HarnessError } from "@codexhost/harness-adapter";
 import { nativeStepCreatedAtMs } from "./native-request-timing.js";
+import { antigravityStoreRoot, type AntigravityAppDataDir } from "./native-app-data.js";
 
-export function nativeConversationDbPath(id: string, home = os.homedir()): string {
-  return path.join(home, ".gemini", "antigravity-cli", "conversations", `${id}.db`);
+export function nativeConversationDbPath(
+  id: string,
+  home = os.homedir(),
+  appDataDir: AntigravityAppDataDir = "antigravity-cli",
+): string {
+  return path.join(antigravityStoreRoot(home, appDataDir), "conversations", `${id}.db`);
 }
 
 /** Read native user-input boundaries without creating or repairing a missing store. */

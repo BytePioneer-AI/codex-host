@@ -12,6 +12,7 @@ import { hostItemIdSchema, nativeTurnRefSchema } from "@codexhost/shared-contrac
 import { z } from "zod";
 
 import { nativeBrainDirPath } from "./fork.js";
+import type { AntigravityAppDataDir } from "./native-app-data.js";
 import { synthesizeAntigravityCommand } from "./tool-projection.js";
 
 export const nativeSubagentIdSchema = z.uuid();
@@ -158,6 +159,7 @@ interface TranscriptInput {
   cwd: string;
   outputLimit: number;
   home?: string;
+  appDataDir?: AntigravityAppDataDir | undefined;
 }
 
 export async function readSubagentTranscript(
@@ -180,12 +182,14 @@ export async function readTranscriptIfChanged<T>(
   try {
     // Never follow a model-supplied log_uri to an arbitrary local file or network share.
     const file = path.join(
-      nativeBrainDirPath(input.childId, input.home),
+      nativeBrainDirPath(input.childId, input.home, input.appDataDir),
       ".system_generated",
       "logs",
       "transcript.jsonl",
     );
-    const brainRoot = await realpath(path.dirname(nativeBrainDirPath(input.childId, input.home)));
+    const brainRoot = await realpath(
+      path.dirname(nativeBrainDirPath(input.childId, input.home, input.appDataDir)),
+    );
     const resolved = await realpath(file);
     const expected = path.join(
       brainRoot,

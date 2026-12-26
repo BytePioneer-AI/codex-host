@@ -814,9 +814,10 @@ export const importApi = {
   importSession: async (
     harnessId: string,
     nativeSessionId: string,
+    sourceKey?: string,
   ): Promise<HarnessSessionImportResult> =>
     call<HarnessSessionImportResult>("codexhost/import", {
-      request: { harnessId, nativeSessionId },
+      request: { harnessId, nativeSessionId, ...(sourceKey ? { sourceKey } : {}) },
     }),
 };
 

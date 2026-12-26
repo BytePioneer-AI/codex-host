@@ -25,6 +25,7 @@ const storedSupersededSessionV1Schema = z
   .object({
     harnessId: harnessIdSchema,
     nativeSessionId: z.string().min(1).max(1_024),
+    sourceKey: z.string().min(1).max(256).optional(),
     /** The Thread that moved on. Kept after the Thread is removed: nobody wants its old versions. */
     hostThreadId: hostThreadIdSchema,
     supersededAt: z.string().refine((value) => !Number.isNaN(Date.parse(value)), {
@@ -34,6 +35,43 @@ const storedSupersededSessionV1Schema = z
   .strict();
 
 export type StoredSupersededSessionV1 = z.infer<typeof storedSupersededSessionV1Schema>;
+
+export function nativeSessionSourceKey(ref: {
+  harnessId: string;
+  sourceKey?: string | undefined;
+}): string | undefined {
+  return ref.sourceKey ?? (ref.harnessId === "antigravity" ? "antigravity-cli" : undefined);
+}
+
+export function supersededSessionSourceKey(session: StoredSupersededSessionV1): string | undefined {
+  return nativeSessionSourceKey(session);
+}
+
+export function matchesSupersededSession(
+  session: StoredSupersededSessionV1,
+  ref: { harnessId: string; sourceKey?: string | undefined },
+  nativeSessionId: string,
+): boolean {
+  return (
+    session.harnessId === ref.harnessId &&
+    session.nativeSessionId === nativeSessionId &&
+    supersededSessionSourceKey(session) === nativeSessionSourceKey(ref)
+  );
+}
+
+export function listSupersededNativeSessionIds(
+  sessions: readonly StoredSupersededSessionV1[],
+  harnessId: string,
+  sourceKey?: string,
+): string[] {
+  return sessions
+    .filter(
+      (session) =>
+        session.harnessId === harnessId &&
+        (sourceKey === undefined || supersededSessionSourceKey(session) === sourceKey),
+    )
+    .map(({ nativeSessionId }) => nativeSessionId);
+}
 
 const storedSupersededSessionsFileV1Schema = z
   .object({

@@ -103,4 +103,47 @@ describe("Broker Session import capability", () => {
     });
     expect(request).toHaveBeenCalledOnce();
   });
+
+  it("forwards a selected source key when resolving a candidate", async () => {
+    const request = vi.fn(async () => ({
+      ok: true as const,
+      value: {
+        candidate,
+        nativeRef: {
+          harnessId,
+          nativeSessionId: candidate.nativeSessionId,
+          sourceKey: "antigravity-desktop",
+          formatVersion: 2,
+        },
+      },
+    }));
+    const capability = createBrokerSessionImportCapability({ ...options, request });
+    await expect(
+      capability.resolveCandidate?.(candidate.nativeSessionId, undefined, "antigravity-desktop"),
+    ).resolves.toMatchObject({ ok: true });
+    expect(request).toHaveBeenCalledWith("adapter.sessionImport.resolve", {
+      nativeSessionId: candidate.nativeSessionId,
+      sourceKey: "antigravity-desktop",
+    });
+  });
+
+  it("matches legacy Antigravity CLI references through the broker", () => {
+    const capability = createBrokerSessionImportCapability({
+      ...options,
+      harnessId: harnessIdSchema.parse("antigravity"),
+      request: vi.fn(),
+    });
+    expect(
+      capability.matchesNativeRefSource?.(
+        { harnessId: "antigravity", nativeSessionId: "legacy", formatVersion: 1 },
+        "antigravity-cli",
+      ),
+    ).toBe(true);
+    expect(
+      capability.matchesNativeRefSource?.(
+        { harnessId: "antigravity", nativeSessionId: "legacy", formatVersion: 1 },
+        "antigravity-desktop",
+      ),
+    ).toBe(false);
+  });
 });

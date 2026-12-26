@@ -1,4 +1,4 @@
-import { execFile, spawn } from "node:child_process";
+import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { stat } from "node:fs/promises";
@@ -145,9 +145,15 @@ import {
   type AntigravityQuotaSnapshot,
 } from "./quota.js";
 import { readNativeDbFingerprint } from "./native-db-fingerprint.js";
+import { runAntigravityQuotaCli } from "./quota-cli.js";
 import { rollbackAntigravityLastTurn } from "./rollback.js";
 import { AntigravityScheduleTracker } from "./schedule-tracker.js";
 import { AntigravitySessionImport } from "./session-import.js";
+import {
+  appDataDirFromNativeRef,
+  antigravityStoreRoot,
+  type AntigravityAppDataDir,
+} from "./native-app-data.js";
 import * as skillDiscovery from "./skill-discovery.js";
 import { ANTIGRAVITY_COMMAND_CATALOG, resolveAntigravityCommandPrompt } from "./slash-commands.js";
 import {
@@ -198,11 +204,13 @@ export interface AntigravityAdapterOptions {
   backgroundWaitRetryDelaysMs?: readonly number[];
   createTransport?: (options: AntigravityAcpTransportOptions) => AntigravityAcpTransportLike;
 }
-function antigravityTranscriptPath(nativeSessionId: string, home: string): string {
+function antigravityTranscriptPath(
+  nativeSessionId: string,
+  home: string,
+  appDataDir: AntigravityAppDataDir = "antigravity-cli",
+): string {
   return path.join(
-    home,
-    ".gemini",
-    "antigravity-cli",
+    antigravityStoreRoot(home, appDataDir),
     "brain",
     nativeSessionId,
     ".system_generated",
@@ -288,86 +296,6 @@ function runCli(
       },
       (error, stdout) => (error ? reject(error) : resolve(stdout)),
     );
-  });
-}
-function runQuotaCli(
-  executable: string,
-  args: readonly string[],
-  cwd: string,
-  environment: NodeJS.ProcessEnv,
-  timeout: number,
-  signal: AbortSignal,
-  onStderr?: (stderr: string) => void,
-): Promise<string> {
-  if (signal.aborted) return Promise.reject(signal.reason ?? new Error("Aborted"));
-  const invocation = commandInvocation(executable, [...args], environment);
-  return new Promise((resolve, reject) => {
-    const child = spawn(invocation.command, invocation.arguments, {
-      cwd,
-      env: environment,
-      stdio: ["ignore", "pipe", "pipe"],
-      windowsHide: true,
-      windowsVerbatimArguments: invocation.windowsVerbatimArguments,
-    });
-    let stdout = "";
-    let stderr = "";
-    let settled = false;
-    const maxBytes = 4 * 1024 * 1024;
-    const maxStderrChars = 64 * 1024;
-    const finish = (done: () => void) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      signal.removeEventListener("abort", onAbort);
-      if (stderr) onStderr?.(stderr);
-      done();
-    };
-    const onAbort = () => {
-      child.kill("SIGKILL");
-      finish(() => reject(signal.reason ?? new Error("Aborted")));
-    };
-    const timer = setTimeout(() => {
-      child.kill("SIGKILL");
-      finish(() => reject(new Error("Antigravity quota command timed out")));
-    }, timeout);
-    timer.unref?.();
-    signal.addEventListener("abort", onAbort, { once: true });
-    child.on("error", (error) => {
-      finish(() => reject(error));
-    });
-    child.stderr.setEncoding("utf8");
-    child.stderr.on("data", (chunk: string) => {
-      if (settled || stderr.length >= maxStderrChars) return;
-      stderr += chunk.slice(0, maxStderrChars - stderr.length);
-    });
-    child.stdout.setEncoding("utf8");
-    child.stdout.on("data", (chunk: string) => {
-      if (settled) return;
-      stdout += chunk;
-      if (Buffer.byteLength(stdout, "utf8") > maxBytes) {
-        child.kill("SIGKILL");
-        finish(() => reject(new Error("Antigravity quota output exceeded 4 MiB")));
-        return;
-      }
-      if (stdout.includes("\n") && stdout.includes('"command_result"')) {
-        for (const line of stdout.split(/\r?\n/u).slice(0, -1)) {
-          if (line.includes('"command_result"')) {
-            const exitTimer = setTimeout(() => {
-              child.kill("SIGKILL");
-            }, 2_000);
-            exitTimer.unref?.();
-            child.once("close", () => clearTimeout(exitTimer));
-            child.unref();
-            finish(() => resolve(stdout));
-            return;
-          }
-        }
-      }
-    });
-    child.on("close", (code) => {
-      if (code === 0) finish(() => resolve(stdout));
-      else finish(() => reject(new Error(`Antigravity quota exited with code ${code ?? "null"}`)));
-    });
   });
 }
 interface RequestedConfiguration {
@@ -535,6 +463,7 @@ export class AntigravitySession implements HarnessSession {
       parentId: () => this.nativeRef?.nativeSessionId,
       cwd: options.cwd,
       home: antigravityHome(options.environment),
+      appDataDir: appDataDirFromNativeRef(options.nativeRef),
       outputLimit: options.adapter.toolOutputLimit ?? 64_000,
       observationTimeoutMs: options.adapter.subagentObservationTimeoutMs ?? 30_000,
       emit: (event) => this.#emit(event),
@@ -610,7 +539,11 @@ export class AntigravitySession implements HarnessSession {
   }
   async #readPersistedPromptWindows(nativeSessionId: string): Promise<AntigravityPromptWindow[]> {
     try {
-      return await readPromptWindows(nativeSessionId, this.#options.environment);
+      return await readPromptWindows(
+        nativeSessionId,
+        this.#options.environment,
+        appDataDirFromNativeRef(this.nativeRef ?? this.#options.nativeRef),
+      );
     } catch {
       // Prompt windows are auxiliary replay metadata; degrade to unmerged wakes instead of failing open/history.
       return [];
@@ -637,7 +570,12 @@ export class AntigravitySession implements HarnessSession {
     const attempt = this.#promptWindowWrites.then(async () => {
       const batch = mergePromptWindows(this.#unsavedPromptWindows);
       if (!batch.length) return;
-      await savePromptWindows(nativeSessionId, batch, this.#options.environment);
+      await savePromptWindows(
+        nativeSessionId,
+        batch,
+        this.#options.environment,
+        appDataDirFromNativeRef(this.nativeRef ?? this.#options.nativeRef),
+      );
       const saved = new Set(batch.map((entry) => `${entry.submittedAtMs}:${entry.returnedAtMs}`));
       this.#unsavedPromptWindows = this.#unsavedPromptWindows.filter(
         (entry) => !saved.has(`${entry.submittedAtMs}:${entry.returnedAtMs}`),
@@ -714,6 +652,7 @@ export class AntigravitySession implements HarnessSession {
         nativeSessionId,
         antigravityHome(this.#options.environment),
         this.#abort.signal,
+        appDataDirFromNativeRef(this.#options.nativeRef),
       );
       // A realtime session_info_update wins; a stored title only fills the gap.
       if (title && !this.#publishedTitle) this.#publishTitle(title);
@@ -739,6 +678,7 @@ export class AntigravitySession implements HarnessSession {
       ...(this.#options.adapter.command ? { command: this.#options.adapter.command } : {}),
       environment: this.#options.environment,
       skipPermissions,
+      appDataDir: appDataDirFromNativeRef(this.#options.nativeRef),
       ...(this.#options.adapter.commandTimeoutMs !== undefined
         ? { commandTimeoutMs: this.#options.adapter.commandTimeoutMs }
         : {}),
@@ -848,7 +788,11 @@ export class AntigravitySession implements HarnessSession {
       // A transport rebuild is not proof that a previously unconfirmed write settled.
       if (!this.#wakes) {
         this.#confirmedCount = await readNativeTurnCount(
-          nativeConversationDbPath(opened.sessionId, antigravityHome(this.#options.environment)),
+          nativeConversationDbPath(
+            opened.sessionId,
+            antigravityHome(this.#options.environment),
+            appDataDirFromNativeRef(ref),
+          ),
         ).catch((error: NodeJS.ErrnoException) => (!ref && error.code === "ENOENT" ? 0 : null));
       }
       this.#initializeUsage(opened.sessionId);
@@ -861,9 +805,14 @@ export class AntigravitySession implements HarnessSession {
         if (persistedWindows.length)
           this.#promptWindows = mergePromptWindows(persistedWindows, this.#promptWindows);
         const cursor = ref
-          ? await readNativeHistory(opened.sessionId, home, {
-              promptWindows: () => this.currentPromptWindows(),
-            }).then(
+          ? await readNativeHistory(
+              opened.sessionId,
+              home,
+              {
+                promptWindows: () => this.currentPromptWindows(),
+              },
+              appDataDirFromNativeRef(ref),
+            ).then(
               (value) => value.wakeWatermark,
               () => -1,
             )
@@ -873,6 +822,7 @@ export class AntigravitySession implements HarnessSession {
           nativeSessionId: opened.sessionId,
           cwd: this.#options.cwd,
           home,
+          appDataDir: appDataDirFromNativeRef(ref),
           cursor,
           outputLimit: this.#options.adapter.toolOutputLimit,
           canPublish: () => this.#active?.promptPhase !== "returned",
@@ -941,6 +891,7 @@ export class AntigravitySession implements HarnessSession {
         const runningIds = await readRunningNativeSubagentIds(
           antigravityHome(this.#options.environment),
           opened.sessionId,
+          appDataDirFromNativeRef(ref),
         );
         if (this.#closed || this.#faulted) return "ready";
         for (const id of runningIds) {
@@ -988,6 +939,7 @@ export class AntigravitySession implements HarnessSession {
     this.#usage = new AntigravitySessionUsageTracker({
       nativeSessionId,
       homedir: antigravityHome(this.#options.environment),
+      appDataDir: appDataDirFromNativeRef(this.#options.nativeRef),
       expectedInitialTurns: this.#confirmedCount ?? 0,
       ...(this.#state.effectiveModel ? { activeModel: this.#state.effectiveModel.id } : {}),
     });
@@ -1047,7 +999,14 @@ export class AntigravitySession implements HarnessSession {
       if (current.effort) effective.effectiveThinkingOptionId = current.effort;
     }
     this.#state = {
-      nativeRef: { harnessId, nativeSessionId: opened.sessionId, formatVersion: 1, locator },
+      nativeRef: {
+        harnessId,
+        nativeSessionId: opened.sessionId,
+        ...(this.#options.nativeRef?.formatVersion === 2
+          ? { formatVersion: 2 as const, sourceKey: this.#options.nativeRef.sourceKey }
+          : { formatVersion: 1 as const }),
+        ...(locator !== undefined ? { locator } : {}),
+      },
       ...effective,
       effectivePermissionModeId: harnessPermissionModeIdSchema.parse(
         skip ? SKIP : (opened.modes?.currentModeId ?? "default"),
@@ -1421,6 +1380,7 @@ export class AntigravitySession implements HarnessSession {
         nativeSessionId,
         antigravityHome(this.#options.environment),
         { promptWindows },
+        appDataDirFromNativeRef(nativeRef),
       );
       if (this.#closed || this.#faulted) return err("invalidState", "Session is closed");
       const turns = projectReplayedEventsToTurns({
@@ -1893,7 +1853,11 @@ export class AntigravitySession implements HarnessSession {
       if (!ref)
         throw new AntigravityTransportError("unavailable", "Native Session is not connected");
       const home = antigravityHome(this.#options.environment);
-      const file = nativeConversationDbPath(ref.nativeSessionId, home);
+      const file = nativeConversationDbPath(
+        ref.nativeSessionId,
+        home,
+        appDataDirFromNativeRef(ref),
+      );
       const parts = promptParts(command);
       mayWriteInput = !isLocalAntigravityCommandPrompt(parts);
       while (this.#configurationQueue && !turn.cancelled && this.#isCurrent(turn)) {
@@ -1940,7 +1904,11 @@ export class AntigravitySession implements HarnessSession {
       });
       const before = this.#confirmedCount;
       turn.dbPath = file;
-      const transcriptPath = antigravityTranscriptPath(ref.nativeSessionId, home);
+      const transcriptPath = antigravityTranscriptPath(
+        ref.nativeSessionId,
+        home,
+        appDataDirFromNativeRef(ref),
+      );
       const tailReader = createAntigravityTranscriptTailReader(transcriptPath);
       const [compactionAfterStep] = await Promise.all([
         readNativeStepWatermark(file),
@@ -2134,7 +2102,15 @@ export class AntigravitySession implements HarnessSession {
           formatVersion: 1,
           nativeTurnKey: key,
         };
-        outcome = { ...outcome, checkpoint: { ...ref, checkpointId: key } };
+        const checkpointBase = {
+          harnessId: ref.harnessId,
+          nativeSessionId: ref.nativeSessionId,
+          ...(ref.locator === undefined ? {} : { locator: ref.locator }),
+        };
+        outcome = {
+          ...outcome,
+          checkpoint: { ...checkpointBase, checkpointId: key, formatVersion: 1 },
+        };
         this.#confirmedCount = confirmedCount;
         confirmedCheckpoint = key;
       }
@@ -3123,7 +3099,9 @@ export class AntigravityAdapter implements HarnessAdapter {
     }
     if (input.kind === "fork" || input.kind === "rollbackLastTurn") {
       const source = [...this.#sessions].find(
-        (session) => session.nativeRef?.nativeSessionId === input.sourceRef.nativeSessionId,
+        (session) =>
+          session.nativeRef?.nativeSessionId === input.sourceRef.nativeSessionId &&
+          appDataDirFromNativeRef(session.nativeRef) === appDataDirFromNativeRef(input.sourceRef),
       );
       // A live fork reads only a WAL snapshot. It never reserves the writer's Session.
       const liveSource = input.kind === "fork" && source?.isActive ? source : undefined;
@@ -3244,11 +3222,13 @@ export class AntigravityAdapter implements HarnessAdapter {
       const promptWindows = await readPromptWindows(
         input.nativeRef.nativeSessionId,
         environment,
+        appDataDirFromNativeRef(input.nativeRef),
       ).catch(() => []);
       const { events, eventTimestamps } = await readNativeHistory(
         input.nativeRef.nativeSessionId,
         antigravityHome(environment),
         { promptWindows },
+        appDataDirFromNativeRef(input.nativeRef),
       );
       const turns = projectReplayedEventsToTurns({
         nativeSessionId: input.nativeRef.nativeSessionId,
@@ -3274,6 +3254,7 @@ export class AntigravityAdapter implements HarnessAdapter {
         antigravityHome(this.#environment),
         input.parent.nativeSessionId,
         input.nativeSubagentId,
+        appDataDirFromNativeRef(input.parent),
       );
     },
     readSnapshot: async (input) => {
@@ -3285,6 +3266,7 @@ export class AntigravityAdapter implements HarnessAdapter {
         home,
         input.parent.nativeSessionId,
         input.nativeSubagentId,
+        appDataDirFromNativeRef(input.parent),
       );
       if (!status)
         return err("sessionNotFound", "Native Subagent does not belong to this parent Session");
@@ -3295,6 +3277,7 @@ export class AntigravityAdapter implements HarnessAdapter {
         status,
         outputLimit: this.options.toolOutputLimit ?? 64_000,
         home,
+        appDataDir: appDataDirFromNativeRef(input.parent),
       });
     },
   };
@@ -3336,7 +3319,7 @@ export class AntigravityAdapter implements HarnessAdapter {
       let severeFailure = false;
       const quota = command
         ? await fetchAntigravityQuota((args) =>
-            runQuotaCli(
+            runAntigravityQuotaCli(
               command,
               args,
               this.#quotaCwd,

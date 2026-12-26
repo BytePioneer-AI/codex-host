@@ -66,6 +66,10 @@ export function createBrokerSessionImportCapability(input: {
     }
   };
   return {
+    matchesNativeRefSource(ref, sourceKey) {
+      if ("sourceKey" in ref) return ref.sourceKey === sourceKey;
+      return input.harnessId === "antigravity" && sourceKey === "antigravity-cli";
+    },
     listCandidates() {
       if (input.isClosed()) return Promise.resolve(closed());
       listing ??= list().finally(() => {
@@ -73,10 +77,13 @@ export function createBrokerSessionImportCapability(input: {
       });
       return listing;
     },
-    async resolveCandidate(nativeSessionId) {
+    async resolveCandidate(nativeSessionId, _options, sourceKey) {
       if (input.isClosed()) return closed();
       try {
-        const result = await input.request("adapter.sessionImport.resolve", { nativeSessionId });
+        const result = await input.request("adapter.sessionImport.resolve", {
+          nativeSessionId,
+          ...(sourceKey === undefined ? {} : { sourceKey }),
+        });
         if (input.isClosed()) return closed();
         if (!result.ok) return result;
         const source = brokerSessionImportSourceSchema.safeParse(result.value);

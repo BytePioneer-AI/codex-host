@@ -344,7 +344,7 @@ export class UsageStatistics {
     await this.#load();
     if (this.#sources) {
       const enabled = new Set(this.#sources().map(({ harness }) => harness));
-      for (const harness of this.#caches.keys()) {
+      for (const harness of new Set([...this.#caches.keys(), ...this.#failures.keys()])) {
         if (enabled.has(harness)) continue;
         this.#caches.delete(harness);
         this.#failures.delete(harness);
@@ -375,7 +375,11 @@ export class UsageStatistics {
       to: pure.to,
       filters: pure.filters,
       reading: {
-        complete: !aggregated.incomplete && this.#refreshedAtMs > 0 && this.#refreshing === null,
+        complete:
+          !aggregated.incomplete &&
+          this.#failures.size === 0 &&
+          this.#refreshedAtMs > 0 &&
+          this.#refreshing === null,
         sources: this.#progress.sources,
         read: this.#progress.read,
       },
@@ -532,6 +536,7 @@ export class UsageStatistics {
       harness: string;
       capability: HarnessUsageStatisticsCapability;
       ids: { id: string; fingerprint: string }[];
+      complete: boolean;
     }> = [];
     this.#progress = { sources: 0, read: 0 };
     const sources = this.#sources?.() ?? [];
@@ -556,8 +561,15 @@ export class UsageStatistics {
           // Optional display metadata must never prevent usage collection or pricing.
         }
         try {
-          const ids = [...(await capability.listSources(signal))];
-          return { harness, capability, labels, ids };
+          const listed = await capability.listSources(signal);
+          const ids = [...listed];
+          return {
+            harness,
+            capability,
+            labels,
+            ids,
+            complete: capability.listSourcesComplete?.() ?? true,
+          };
         } catch (error) {
           return { harness, capability, labels, error: message(error) };
         }
@@ -570,9 +582,21 @@ export class UsageStatistics {
         nextModelLabels.set(item.harness, item.labels);
       }
       if ("ids" in item && item.ids) {
-        listed.push({ harness: item.harness, capability: item.capability, ids: item.ids });
+        listed.push({
+          harness: item.harness,
+          capability: item.capability,
+          ids: item.ids,
+          complete: item.complete,
+        });
         this.#progress.sources += item.ids.length;
-        this.#failures.delete(item.harness);
+        if (item.complete) {
+          this.#failures.delete(item.harness);
+        } else {
+          this.#failures.set(
+            item.harness,
+            "Harness source listing was incomplete; retained cached usage data",
+          );
+        }
       } else if ("error" in item && item.error !== undefined) {
         this.#failures.set(item.harness, item.error);
       }
@@ -581,7 +605,7 @@ export class UsageStatistics {
       this.#modelLabels = nextModelLabels;
       this.#modelLabelsRevision += 1;
     }
-    for (const { harness, capability, ids } of listed) {
+    for (const { harness, capability, ids, complete } of listed) {
       // First discovery of an empty reader cannot change the data. Existing readers still need
       // the deletion pass when their last source disappears.
       if (!ids.length && !this.#caches.has(harness)) continue;
@@ -603,7 +627,12 @@ export class UsageStatistics {
           if ("entries" in result) {
             stageHarnessSource(cache, id, fingerprint, result.entries);
           } else if ("error" in result) failed ??= message(result.error);
-          else present.delete(id);
+          else {
+            present.delete(id);
+            // An explicit source removal is authoritative. Incomplete listings still
+            // preserve sources that were absent from the listing altogether.
+            removeHarnessSource(cache, id);
+          }
           this.#progress.read += 1;
           if (cache.dirty && this.#now() - checkpointFromMs >= PERSIST_INTERVAL_MS) {
             await this.#persist(harness, cache);
@@ -620,12 +649,21 @@ export class UsageStatistics {
         if (signal.aborted) return;
         throw error;
       }
-      for (const id of new Set([...cache.fingerprints.keys(), ...cache.sourceOrds.keys()])) {
-        if (!present.has(id)) {
-          removeHarnessSource(cache, id);
+      if (complete) {
+        for (const id of new Set([...cache.fingerprints.keys(), ...cache.sourceOrds.keys()])) {
+          if (!present.has(id)) {
+            removeHarnessSource(cache, id);
+          }
         }
       }
       if (failed) this.#failures.set(harness, failed);
+      if (!complete || capability.listSourcesComplete?.() === false) {
+        this.#failures.set(
+          harness,
+          this.#failures.get(harness) ??
+            "Harness source listing was incomplete; retained cached usage data",
+        );
+      }
       const hasStagedChanges = cache.stagedUpserts.size > 0 || cache.stagedDeletes.size > 0;
       const flushWithoutBackoff =
         !cache.lastPersistFailed && (!cache.persistedOnDisk || hasStagedChanges);
@@ -893,7 +931,7 @@ export class UsageStatistics {
         ? computeUtcRangeBounds(day, day, calendar.timeZone)
         : computeUtcRangeBounds(from, to, calendar.timeZone);
     let cacheCorruptedDuringRead = false;
-    let scanIncomplete = false;
+    let scanIncomplete = this.#failures.size > 0;
 
     const scanTargets: Iterable<[string, HarnessUsageCache]> = pruneToSingleHarness
       ? (() => {

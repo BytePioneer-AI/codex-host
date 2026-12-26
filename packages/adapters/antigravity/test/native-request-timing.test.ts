@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rename, rm } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -66,6 +66,20 @@ describe("Antigravity native request timings", () => {
       startedAtMs: created + 1,
       completedAtMs: created + 3,
     });
+  });
+  it("reads request timing from the selected Desktop store", async () => {
+    const cliFile = await writeNativeTimingDatabase(home, [{ step: 1 }]);
+    const desktopFile = path.join(home, ".gemini/antigravity/conversations/session.db");
+    await mkdir(path.dirname(desktopFile), { recursive: true });
+    await rename(cliFile, desktopFile);
+    const metadata = await readAntigravityRequestMetadata(
+      "session",
+      home,
+      requests,
+      new Set([1]),
+      "antigravity",
+    );
+    expect(metadata?.get(1)?.reasoningOutputTokens).toBe(0);
   });
   it.each([0, 48])(
     "verifies text-output timing independently of hidden thought tokens: %i",

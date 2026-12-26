@@ -21,6 +21,7 @@ import {
 import {
   nativeSessionRefSchema,
   type HarnessSessionImportCandidate,
+  type NativeSessionRef,
 } from "@codexhost/shared-contracts";
 
 import {
@@ -28,6 +29,13 @@ import {
   nativeConversationDbPath,
   nativeConversationSummariesDbPath,
 } from "./fork.js";
+import {
+  DEFAULT_ANTIGRAVITY_APP_DATA_DIR,
+  DESKTOP_ANTIGRAVITY_APP_DATA_DIR,
+  appDataDirFromSourceKey,
+  sourceKeyFromAppDataDir,
+  type AntigravityAppDataDir,
+} from "./native-app-data.js";
 import { antigravityHome } from "./usage-statistics.js";
 
 const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
@@ -91,6 +99,7 @@ async function firstUserTitle(file: string, signal: AbortSignal): Promise<string
 /** Read-only discovery of root Conversations; no native process or Session is opened. */
 export class AntigravitySessionImport implements HarnessSessionImportCapability {
   readonly #home: string;
+  readonly #listedSources = new Map<string, AntigravityAppDataDir>();
   readonly #scope = new SessionImportScope({
     closedMessage: "Antigravity Session import is closed",
     unavailableMessage: "Antigravity sessions could not be read; check storage access and retry",
@@ -101,21 +110,38 @@ export class AntigravitySessionImport implements HarnessSessionImportCapability 
     this.#home = antigravityHome(environment);
   }
 
+  matchesNativeRefSource(ref: NativeSessionRef, sourceKey: string): boolean {
+    if ("sourceKey" in ref) return ref.sourceKey === sourceKey;
+    return sourceKey === "antigravity-cli" && ref.harnessId === "antigravity";
+  }
+
   async listCandidates(options?: {
     signal?: AbortSignal;
   }): Promise<HarnessResult<HarnessSessionImportCandidate[]>> {
     return this.#scope.read(async (scopeSignal) => {
       const signal = options?.signal ? AbortSignal.any([scopeSignal, options.signal]) : scopeSignal;
       const candidates: HarnessSessionImportCandidate[] = [];
+      const seen = new Set<string>();
+      const nextListedSources = new Map<string, AntigravityAppDataDir>();
       for (const row of await this.#rows(signal)) {
         signal.throwIfAborted();
         try {
           const source = await this.#source(row, signal);
-          if (source) candidates.push(source.candidate);
+          if (source && !seen.has(source.candidate.nativeSessionId)) {
+            seen.add(source.candidate.nativeSessionId);
+            nextListedSources.set(
+              source.candidate.nativeSessionId,
+              (source.nativeRef.locator as { appDataDir?: AntigravityAppDataDir } | undefined)
+                ?.appDataDir ?? DEFAULT_ANTIGRAVITY_APP_DATA_DIR,
+            );
+            candidates.push(source.candidate);
+          }
         } catch (error) {
           if (!(error instanceof SessionImportChangedError)) throw error;
         }
       }
+      this.#listedSources.clear();
+      for (const [id, appDataDir] of nextListedSources) this.#listedSources.set(id, appDataDir);
       return candidates;
     });
   }
@@ -123,12 +149,25 @@ export class AntigravitySessionImport implements HarnessSessionImportCapability 
   async resolveCandidate(
     nativeSessionId: string,
     options?: { signal?: AbortSignal },
+    sourceKey?: string,
   ): Promise<HarnessResult<HarnessSessionImportSource>> {
     return this.#scope.resolve(async (scopeSignal) => {
       const signal = options?.signal ? AbortSignal.any([scopeSignal, options.signal]) : scopeSignal;
       if (!SESSION_ID.test(nativeSessionId)) return null;
-      const [row] = await this.#rows(signal, nativeSessionId);
-      return row ? this.#source(row, signal) : null;
+      const requestedStore = appDataDirFromSourceKey(sourceKey);
+      if (sourceKey !== undefined && requestedStore === undefined) return null;
+      const rows = await this.#rows(signal, nativeSessionId, requestedStore);
+      const selectedStore = requestedStore ?? this.#listedSources.get(nativeSessionId);
+      const selectedRows = selectedStore
+        ? rows.filter((row) => row.__appDataDir === selectedStore)
+        : rows;
+      // The list and submit steps share one source binding. A UUID copied between
+      // stores cannot silently switch the imported conversation between those steps.
+      for (const row of selectedRows) {
+        const source = await this.#source(row, signal, true);
+        if (source) return source;
+      }
+      return null;
     });
   }
 
@@ -136,31 +175,53 @@ export class AntigravitySessionImport implements HarnessSessionImportCapability 
     return this.#scope.close();
   }
 
-  async #rows(signal: AbortSignal, nativeSessionId?: string): Promise<Record<string, unknown>[]> {
+  async #rows(
+    signal: AbortSignal,
+    nativeSessionId?: string,
+    selectedStore?: AntigravityAppDataDir,
+  ): Promise<Array<Record<string, unknown> & { __appDataDir: AntigravityAppDataDir }>> {
     signal.throwIfAborted();
-    const file = nativeConversationSummariesDbPath(this.#home);
-    const info = await optionalLstat(file);
-    if (!info?.isFile()) return [];
     const { DatabaseSync } = await import("node:sqlite");
-    signal.throwIfAborted();
-    const db = new DatabaseSync(file, { readOnly: true });
-    try {
-      return nativeSessionId === undefined
-        ? db.prepare("SELECT * FROM conversation_summaries").all()
-        : db
-            .prepare("SELECT * FROM conversation_summaries WHERE conversation_id = ?")
-            .all(nativeSessionId);
-    } finally {
-      db.close();
+    const rows: Array<Record<string, unknown> & { __appDataDir: AntigravityAppDataDir }> = [];
+    let firstError: unknown;
+    const stores = selectedStore
+      ? [selectedStore]
+      : [DEFAULT_ANTIGRAVITY_APP_DATA_DIR, DESKTOP_ANTIGRAVITY_APP_DATA_DIR];
+    for (const appDataDir of stores) {
+      const file = nativeConversationSummariesDbPath(this.#home, appDataDir);
+      try {
+        const info = await optionalLstat(file);
+        if (!info?.isFile()) continue;
+        signal.throwIfAborted();
+        const db = new DatabaseSync(file, { readOnly: true });
+        try {
+          const selected =
+            nativeSessionId === undefined
+              ? db.prepare("SELECT * FROM conversation_summaries").all()
+              : db
+                  .prepare("SELECT * FROM conversation_summaries WHERE conversation_id = ?")
+                  .all(nativeSessionId);
+          for (const row of selected) rows.push({ ...row, __appDataDir: appDataDir });
+        } finally {
+          db.close();
+        }
+      } catch (error) {
+        firstError ??= error;
+      }
     }
+    if (firstError && (selectedStore !== undefined || !rows.length)) throw firstError;
+    return rows;
   }
 
   async #source(
     row: Record<string, unknown>,
     signal: AbortSignal,
+    strict = false,
   ): Promise<HarnessSessionImportSource | null> {
     signal.throwIfAborted();
     const id = row.conversation_id;
+    const appDataDir =
+      (row.__appDataDir as AntigravityAppDataDir | undefined) ?? DEFAULT_ANTIGRAVITY_APP_DATA_DIR;
     if (
       typeof id !== "string" ||
       !SESSION_ID.test(id) ||
@@ -172,7 +233,7 @@ export class AntigravitySessionImport implements HarnessSessionImportCapability 
     ) {
       return null;
     }
-    const file = nativeConversationDbPath(id, this.#home);
+    const file = nativeConversationDbPath(id, this.#home, appDataDir);
     try {
       return await readStableFiles([file], async ([info]) => {
         if (!info?.isFile()) return null;
@@ -190,7 +251,7 @@ export class AntigravitySessionImport implements HarnessSessionImportCapability 
           sessionImportTitle(row.preview) ??
           (await firstUserTitle(
             path.join(
-              nativeBrainDirPath(id, this.#home),
+              nativeBrainDirPath(id, this.#home, appDataDir),
               ".system_generated",
               "logs",
               "transcript.jsonl",
@@ -200,6 +261,7 @@ export class AntigravitySessionImport implements HarnessSessionImportCapability 
         signal.throwIfAborted();
         const candidate = sessionImportCandidate({
           nativeSessionId: id,
+          sourceKey: sourceKeyFromAppDataDir(appDataDir),
           cwd,
           title,
           updatedAt: row.last_modified_time,
@@ -216,7 +278,11 @@ export class AntigravitySessionImport implements HarnessSessionImportCapability 
               nativeRef: nativeSessionRefSchema.parse({
                 harnessId: "antigravity",
                 nativeSessionId: id,
-                formatVersion: 1,
+                formatVersion: 2,
+                sourceKey: sourceKeyFromAppDataDir(appDataDir),
+                ...(appDataDir === DESKTOP_ANTIGRAVITY_APP_DATA_DIR
+                  ? { locator: { appDataDir } }
+                  : {}),
               }),
             }
           : null;
@@ -224,6 +290,13 @@ export class AntigravitySessionImport implements HarnessSessionImportCapability 
     } catch (error) {
       signal.throwIfAborted();
       if (error instanceof SessionImportChangedError) throw error;
+      if (
+        strict &&
+        (error as NodeJS.ErrnoException).code !== "ENOENT" &&
+        (error as NodeJS.ErrnoException).code !== "ENOTDIR"
+      ) {
+        throw error;
+      }
       return null;
     }
   }

@@ -198,7 +198,13 @@ export class AntigravityAcpTransport implements AntigravityAcpTransportLike {
         throw new AntigravityTransportError("notInstalled", "Antigravity CLI was not found");
       const invocation = antigravityInvocation(
         executable,
-        this.skipPermissions ? ["acp", "--dangerously-skip-permissions"] : ["acp"],
+        [
+          "acp",
+          ...(this.skipPermissions ? ["--dangerously-skip-permissions"] : []),
+          ...(this.options.appDataDir && this.options.appDataDir !== "antigravity-cli"
+            ? ["--app-data-dir", this.options.appDataDir]
+            : []),
+        ],
         this.options.environment ?? process.env,
       );
       const child = spawn(invocation.command, invocation.arguments, {

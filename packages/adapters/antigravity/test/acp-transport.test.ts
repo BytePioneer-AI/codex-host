@@ -356,6 +356,11 @@ describe("native ACP stdio transport", () => {
     });
     expect(value.skipPermissions).toBe(true);
   });
+  it("selects the Desktop app-data store through the official ACP flag", async () => {
+    const value = transport("normal", { appDataDir: "antigravity" });
+    const initialized = await value.initialize();
+    expect(initialized._meta).toMatchObject({ args: ["acp", "--app-data-dir", "antigravity"] });
+  });
   it("creates sessions with roots, tier and queued commands without custom agent systemPrompt metadata", async () => {
     const value = transport();
     const { opened } = await value.openSession({

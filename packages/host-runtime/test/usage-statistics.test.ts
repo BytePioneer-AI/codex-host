@@ -100,6 +100,13 @@ class FakeStorage implements HarnessUsageStatisticsCapability {
   }
 }
 
+class IncompleteStorage extends FakeStorage {
+  complete = false;
+  listSourcesComplete(): boolean {
+    return this.complete;
+  }
+}
+
 let directory: string;
 
 beforeEach(async () => {
@@ -134,6 +141,35 @@ async function settledGet(stats: UsageStatistics, range: "today" | "7d" | "all" 
 }
 
 describe("UsageStatistics", () => {
+  it("keeps incomplete source listing visible while serving retained cache", async () => {
+    let now = NOW;
+    const storage = new IncompleteStorage(
+      new Map([["one", { fingerprint: "1", entries: [entry("one")] }]]),
+    );
+    const stats = new UsageStatistics({
+      directory: path.join(directory, "usage-statistics"),
+      prices: new ModelPriceCatalog({ directory }),
+      now: () => now,
+    });
+    stats.attach(() => [{ harness: "antigravity", capability: storage }]);
+    try {
+      expect((await settledGet(stats)).reading.complete).toBe(false);
+      expect((await stats.get("all")).failures).toEqual([
+        {
+          harness: "antigravity",
+          message: "Harness source listing was incomplete; retained cached usage data",
+        },
+      ]);
+      storage.complete = true;
+      now += 11_000;
+      const refreshed = await stats.get({ range: "all", waitForRefresh: true });
+      await stats.settled();
+      expect(refreshed.failures).toEqual([]);
+    } finally {
+      stats.close();
+    }
+  });
+
   it("retries an appended Codex rollout on first load and caches its fresh fingerprint", async () => {
     let now = NOW;
     const home = path.join(directory, "codex");
@@ -226,7 +262,7 @@ describe("UsageStatistics", () => {
         { harness: "codex-usage", message: "source keeps changing" },
       ]);
       expect(result.totals.requests).toBe(2);
-      expect(result.reading).toEqual({ complete: true, sources: 2, read: 2 });
+      expect(result.reading).toEqual({ complete: false, sources: 2, read: 2 });
     } finally {
       stats.close();
     }

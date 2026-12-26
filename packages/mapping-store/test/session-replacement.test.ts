@@ -184,3 +184,42 @@ describe.each(["last-Turn", "Fork-derived"] as const)("%s replacement expectatio
     },
   );
 });
+
+it("filters superseded Native Sessions by source while treating legacy Antigravity records as CLI", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "codexhost-source-superseded-"));
+  const store = new MappingStore({ directory });
+  resources.push({ directory, store });
+  await mkdir(path.join(directory, "superseded-sessions"), { recursive: true });
+  await writeFile(
+    path.join(directory, "superseded-sessions", "sessions.json"),
+    JSON.stringify({
+      formatVersion: 1,
+      sessions: [
+        {
+          harnessId: "antigravity",
+          nativeSessionId: "legacy-cli",
+          hostThreadId: "target",
+          supersededAt: "2026-12-25T00:00:00.000Z",
+        },
+        {
+          harnessId: "antigravity",
+          nativeSessionId: "desktop-old",
+          sourceKey: "antigravity-desktop",
+          hostThreadId: "target",
+          supersededAt: "2026-12-25T00:00:00.000Z",
+        },
+      ],
+    }),
+  );
+  await store.initialize();
+  expect(store.supersededNativeSessionIds(harnessIdSchema.parse("antigravity"))).toEqual([
+    "legacy-cli",
+    "desktop-old",
+  ]);
+  expect(
+    store.supersededNativeSessionIds(harnessIdSchema.parse("antigravity"), "antigravity-cli"),
+  ).toEqual(["legacy-cli"]);
+  expect(
+    store.supersededNativeSessionIds(harnessIdSchema.parse("antigravity"), "antigravity-desktop"),
+  ).toEqual(["desktop-old"]);
+});

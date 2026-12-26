@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { realpathSync, type Stats } from "node:fs";
-import { lstat, readdir } from "node:fs/promises";
+import { constants, realpathSync, type Stats } from "node:fs";
+import { access, lstat, readdir } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
@@ -21,6 +21,11 @@ import {
 
 import { hasImplicitZeroCacheWrite, normalizeAntigravityUsageModel } from "./acp-usage.js";
 import { nativeBrainRoot, nativeConversationSummariesDbPath } from "./fork.js";
+import {
+  DEFAULT_ANTIGRAVITY_APP_DATA_DIR,
+  DESKTOP_ANTIGRAVITY_APP_DATA_DIR,
+  type AntigravityAppDataDir,
+} from "./native-app-data.js";
 import { readNativeDbFingerprint } from "./native-db-fingerprint.js";
 
 function count(value: unknown): number | null {
@@ -47,6 +52,11 @@ function isMissing(error: unknown): boolean {
   return code === "ENOENT" || code === "ENOTDIR";
 }
 
+function isPermissionDenied(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  return code === "EACCES" || code === "EPERM";
+}
+
 /** A missing path is null; any other failure must not hide usage, so it propagates. */
 async function lstatIfPresent(target: string): Promise<Stats | null> {
   try {
@@ -65,7 +75,9 @@ async function transcriptFingerprint(file: string): Promise<string | null> {
     if (!(await lstatIfPresent(directory))?.isDirectory()) return null;
   }
   const info = await lstatIfPresent(file);
-  return info?.isFile() && info.size > 0 ? `${info.ino}:${info.size}:${info.mtimeMs}` : null;
+  if (!info?.isFile() || info.size <= 0) return null;
+  await access(file, constants.R_OK);
+  return `${info.ino}:${info.size}:${info.mtimeMs}`;
 }
 
 const LIST_CONCURRENCY = 32;
@@ -272,23 +284,34 @@ interface ListedTranscript {
 async function listTranscripts(
   brainRoot: string,
   signal: AbortSignal,
-): Promise<ListedTranscript[]> {
+): Promise<{ transcripts: ListedTranscript[]; complete: boolean }> {
   signal.throwIfAborted();
   const entries = await readdir(brainRoot, { withFileTypes: true }).catch((error: unknown) => {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw error;
   });
-  if (!entries) return [];
+  if (!entries) return { transcripts: [], complete: true };
   const directories = entries.filter((entry) => entry.isDirectory());
   const sources: ListedTranscript[] = [];
+  let complete = true;
   for (let offset = 0; offset < directories.length; offset += LIST_CONCURRENCY) {
     signal.throwIfAborted();
     const batch = directories.slice(offset, offset + LIST_CONCURRENCY);
     const inspected = await Promise.all(
       batch.map(async (entry) => {
         const file = transcriptPath(brainRoot, entry.name);
-        const fileFingerprint = await transcriptFingerprint(file);
-        return fileFingerprint ? { id: file, conversationId: entry.name, fileFingerprint } : null;
+        try {
+          const fileFingerprint = await transcriptFingerprint(file);
+          return fileFingerprint ? { id: file, conversationId: entry.name, fileFingerprint } : null;
+        } catch (error) {
+          // Permission failures make the source listing unreliable. Preserve the
+          // error so the Host can surface it instead of presenting an empty list.
+          if (isPermissionDenied(error)) throw error;
+          // Keep healthy Conversations visible, while preventing the Host from
+          // deleting a cached source that could not be inspected this round.
+          complete = false;
+          return null;
+        }
       }),
     );
     for (const source of inspected) {
@@ -296,7 +319,7 @@ async function listTranscripts(
     }
   }
   signal.throwIfAborted();
-  return sources;
+  return { transcripts: sources, complete };
 }
 
 export interface ReadAntigravityUsageOptions {
@@ -359,6 +382,7 @@ interface ListedSourceState {
   fileFingerprint: string;
   cwd: string | undefined;
   title: string | undefined;
+  summaryDbPath: string;
 }
 
 /** Read-only access to agy's own transcripts; never starts agy or calls its Language Server. */
@@ -366,71 +390,133 @@ export function createAntigravityUsageStatistics(
   environment: NodeJS.ProcessEnv,
 ): HarnessUsageStatisticsCapability {
   const home = antigravityHome(environment);
-  const brainRoot = nativeBrainRoot(home);
-  const summaryDbPath = nativeConversationSummariesDbPath(home);
+  const stores = [DEFAULT_ANTIGRAVITY_APP_DATA_DIR, DESKTOP_ANTIGRAVITY_APP_DATA_DIR].map(
+    (appDataDir: AntigravityAppDataDir) => ({
+      appDataDir,
+      brainRoot: nativeBrainRoot(home, appDataDir),
+      summaryDbPath: nativeConversationSummariesDbPath(home, appDataDir),
+    }),
+  );
   /** Fingerprints and resolved conversation metadata of the latest listing. */
   let listed = new Map<string, ListedSourceState>();
-  let summaryCache: {
-    dbFingerprint: string;
-    summaries: Map<string, ConversationSummaryMetadata>;
-  } | null = null;
-  let summaryLoading: {
-    dbFingerprint: string;
-    signal: AbortSignal;
-    promise: Promise<Map<string, ConversationSummaryMetadata>>;
-  } | null = null;
+  let lastListingComplete = true;
+  const summaryCaches = new Map<
+    string,
+    {
+      dbFingerprint: string;
+      summaries: Map<string, ConversationSummaryMetadata>;
+    }
+  >();
+  const summaryLoadings = new Map<
+    string,
+    {
+      dbFingerprint: string;
+      signal: AbortSignal;
+      promise: Promise<Map<string, ConversationSummaryMetadata>>;
+    }
+  >();
 
   async function loadSummaries(
+    summaryDbPath: string,
     signal: AbortSignal,
   ): Promise<Map<string, ConversationSummaryMetadata>> {
     signal.throwIfAborted();
     const dbFingerprint = await readNativeDbFingerprint(summaryDbPath);
     signal.throwIfAborted();
-    if (dbFingerprint !== null && summaryCache?.dbFingerprint === dbFingerprint) {
-      return summaryCache.summaries;
-    }
     if (
       dbFingerprint !== null &&
-      summaryLoading?.dbFingerprint === dbFingerprint &&
-      summaryLoading.signal === signal
+      summaryCaches.get(summaryDbPath)?.dbFingerprint === dbFingerprint
     ) {
-      return summaryLoading.promise;
+      return summaryCaches.get(summaryDbPath)?.summaries ?? new Map();
+    }
+    const loading = summaryLoadings.get(summaryDbPath);
+    if (
+      dbFingerprint !== null &&
+      loading?.dbFingerprint === dbFingerprint &&
+      loading.signal === signal
+    ) {
+      return loading.promise;
     }
     const promise = readSummaryMetadata(summaryDbPath, environment, signal).then((result) => {
       if (result.cacheable && dbFingerprint !== null) {
-        summaryCache = { dbFingerprint, summaries: result.summaries };
+        summaryCaches.set(summaryDbPath, { dbFingerprint, summaries: result.summaries });
       } else {
-        summaryCache = null;
+        summaryCaches.delete(summaryDbPath);
       }
       return result.summaries;
     });
     if (dbFingerprint === null) return promise;
     const entry = { dbFingerprint, signal, promise };
-    summaryLoading = entry;
+    summaryLoadings.set(summaryDbPath, entry);
     try {
       return await promise;
     } finally {
-      if (summaryLoading === entry) summaryLoading = null;
+      if (summaryLoadings.get(summaryDbPath) === entry) summaryLoadings.delete(summaryDbPath);
     }
   }
 
   return Object.freeze({
+    listSourcesComplete(): boolean {
+      return lastListingComplete;
+    },
     async listSources(signal: AbortSignal): Promise<HarnessUsageSource[]> {
-      const transcripts = await listTranscripts(brainRoot, signal);
-      const summaries =
-        transcripts.length > 0
-          ? await loadSummaries(signal)
-          : new Map<string, ConversationSummaryMetadata>();
+      const listedStores = await Promise.allSettled(
+        stores.map(async (store) => ({
+          store,
+          listing: await listTranscripts(store.brainRoot, signal),
+        })),
+      );
+      signal.throwIfAborted();
       const nextListed = new Map<string, ListedSourceState>();
       const sources: HarnessUsageSource[] = [];
-      for (const { id, conversationId, fileFingerprint } of transcripts) {
-        const summary = summaries.get(conversationId);
-        const cwd = summary?.cwd;
-        const title = summary?.title;
-        nextListed.set(id, { fileFingerprint, cwd, title });
-        sources.push({ id, fingerprint: combineFingerprint(fileFingerprint, cwd, title) });
+      const seenSourceIds = new Set<string>();
+      let firstStoreError: unknown;
+      const failedStores: Array<{ store: (typeof stores)[number] }> = [];
+      for (const [index, result] of listedStores.entries()) {
+        if (result.status === "rejected") {
+          firstStoreError ??= result.reason;
+          const failedStore = stores[index];
+          if (failedStore) failedStores.push({ store: failedStore });
+          continue;
+        }
+        const { store, listing } = result.value;
+        const { transcripts } = listing;
+        if (!listing.complete) {
+          failedStores.push({ store });
+        }
+        const summaries =
+          transcripts.length > 0
+            ? await loadSummaries(store.summaryDbPath, signal)
+            : new Map<string, ConversationSummaryMetadata>();
+        for (const { id, conversationId, fileFingerprint } of transcripts) {
+          if (seenSourceIds.has(id)) continue;
+          seenSourceIds.add(id);
+          const summary = summaries.get(conversationId);
+          const cwd = summary?.cwd;
+          const title = summary?.title;
+          nextListed.set(id, { fileFingerprint, cwd, title, summaryDbPath: store.summaryDbPath });
+          sources.push({ id, fingerprint: combineFingerprint(fileFingerprint, cwd, title) });
+        }
+      }
+      // Preserve a previously listed source after a transient store failure. Current
+      // successful stores have already won duplicate UUIDs at this point.
+      for (const { store } of failedStores) {
+        for (const [id, state] of listed) {
+          if (!id.startsWith(`${store.brainRoot}${path.sep}`)) continue;
+          if (seenSourceIds.has(id)) continue;
+          seenSourceIds.add(id);
+          nextListed.set(id, state);
+          sources.push({
+            id,
+            fingerprint: combineFingerprint(state.fileFingerprint, state.cwd, state.title),
+          });
+        }
+      }
+      if (sources.length === 0 && firstStoreError) {
+        throw firstStoreError;
       }
       listed = nextListed;
+      lastListingComplete = failedStores.length === 0;
       return sources;
     },
     async readSource(id: string, signal: AbortSignal) {
@@ -442,7 +528,10 @@ export function createAntigravityUsageStatistics(
         cwd = expected.cwd;
         title = expected.title;
       } else {
-        const summary = (await loadSummaries(signal)).get(sessionId);
+        const store = stores.find(({ brainRoot }) => id.startsWith(`${brainRoot}${path.sep}`));
+        const summary = store
+          ? (await loadSummaries(store.summaryDbPath, signal)).get(sessionId)
+          : undefined;
         cwd = summary?.cwd;
         title = summary?.title;
       }
@@ -473,7 +562,7 @@ export function createAntigravityUsageStatistics(
             "Antigravity transcript changed while reading; refresh to retry",
           );
         }
-        const currentSummary = (await loadSummaries(signal)).get(sessionId);
+        const currentSummary = (await loadSummaries(expected.summaryDbPath, signal)).get(sessionId);
         if (currentSummary?.cwd !== expected.cwd || currentSummary?.title !== expected.title) {
           throw new HarnessUsageSourceChangedError(
             "Antigravity conversation metadata changed while reading; refresh to retry",

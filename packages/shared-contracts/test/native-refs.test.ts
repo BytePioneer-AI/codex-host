@@ -63,6 +63,20 @@ describe("opaque native reference contracts", () => {
     expect(nativeCheckpointRefSchema.parse(checkpointRef)).toEqual(checkpointRef);
   });
 
+  it("accepts source-bound V2 session references and keeps V1 strict", () => {
+    const v2 = {
+      harnessId: "antigravity",
+      nativeSessionId: "synthetic-session",
+      sourceKey: "antigravity-desktop",
+      locator: { appDataDir: "antigravity" },
+      formatVersion: 2,
+    } as const;
+    expect(nativeSessionRefSchema.parse(v2)).toEqual(v2);
+    expect(nativeSessionRefSchema.safeParse({ ...sessionRef, formatVersion: 2 }).success).toBe(
+      false,
+    );
+  });
+
   it("returns a validation failure for a circular locator", () => {
     const locator: Record<string, unknown> = {};
     locator.self = locator;

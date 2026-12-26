@@ -68,9 +68,8 @@ export async function* readUsageStatisticsSources(
     await delay(50 * (attempt + 1), undefined, { signal });
     let current: Map<string, HarnessUsageSource>;
     try {
-      current = new Map(
-        (await capability.listSources(signal)).map((source) => [source.id, source]),
-      );
+      const sources = await capability.listSources(signal);
+      current = new Map(sources.map((source) => [source.id, source]));
     } catch (error) {
       signal.throwIfAborted();
       for (const source of changed) yield { source, error };
@@ -80,6 +79,8 @@ export async function* readUsageStatisticsSources(
     for (const source of changed) {
       const fresh = current.get(source.id);
       if (fresh) next.push(fresh);
+      else if (capability.listSourcesComplete?.() === false)
+        yield { source, error: new Error("Harness source listing was incomplete; retained cache") };
       else yield { source, removed: true };
     }
     pending = next;

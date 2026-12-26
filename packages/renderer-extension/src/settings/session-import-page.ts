@@ -60,6 +60,7 @@ export interface DesktopSessionImportHostAdapter {
     readonly hostId?: string | undefined;
     readonly harnessId: HarnessId;
     readonly nativeSessionId: string;
+    readonly sourceKey?: string | undefined;
     readonly signal: AbortSignal;
   }): Promise<HarnessSessionImportResult>;
   readonly openSession:
@@ -186,13 +187,17 @@ export function createDesktopSessionImportHostAdapter(options: {
       loadedHostKey = hostId;
       return result;
     },
-    async importSession({ hostId, harnessId, nativeSessionId, signal }) {
+    async importSession({ hostId, harnessId, nativeSessionId, sourceKey, signal }) {
       const client =
         loadedClient && loadedHostKey === hostId ? loadedClient : resolveClient(hostId);
       if (!client) {
         throw new RendererSessionImportUnavailableError();
       }
-      const result = await client.importHarnessSession({ harnessId, nativeSessionId });
+      const result = await client.importHarnessSession({
+        harnessId,
+        nativeSessionId,
+        ...(sourceKey === undefined ? {} : { sourceKey }),
+      });
       committedHostByThreadId.set(result.threadId, client.hostId);
       signal.throwIfAborted();
       return result;

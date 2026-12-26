@@ -71,6 +71,19 @@ describe("usage source retries", () => {
     expect(capability.readSource).toHaveBeenCalledOnce();
   });
 
+  it("retains a changed source when the refresh listing is explicitly incomplete", async () => {
+    const capability: HarnessUsageStatisticsCapability = {
+      listSources: async () => [],
+      listSourcesComplete: () => false,
+      readSource: async () => {
+        throw new HarnessUsageSourceChangedError("changed");
+      },
+    };
+    expect(await collect(capability, initial.slice(0, 1))).toEqual([
+      { source: initial[0], error: expect.any(Error) },
+    ]);
+  });
+
   it("overlaps pending source reads while yielding results in listing order", async () => {
     const first = Promise.withResolvers<undefined>();
     const secondStarted = Promise.withResolvers<undefined>();

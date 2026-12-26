@@ -2780,6 +2780,7 @@ export class GroupRoomHost {
             if (legacyPinned) member.cwdPinned = true;
             member.cwd = targetCwd;
             member.lastDeliveredSeq = nextDeliveredSeq;
+            delete member.acknowledgedSeqs;
             room.rosterVersion++;
             validateGroupRoster(room);
             const saved = await this.#save(room);
@@ -2981,6 +2982,7 @@ export class GroupRoomHost {
               await this.#handoffDeliveredInfo(room, member);
             replaceSeatThread(member, input.targetThread, { createdByRoom: false });
             member.lastDeliveredSeq = nextDeliveredSeq;
+            delete member.acknowledgedSeqs;
             room.rosterVersion++;
             validateGroupRoster(room);
             const saved = await this.#save(room);

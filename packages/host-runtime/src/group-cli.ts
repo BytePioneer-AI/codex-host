@@ -1203,9 +1203,14 @@ export async function runGroupCli(input: {
   );
   const messageLines = result.messages.map(formatMessage);
   if (result.pendingWakeSeqs?.length) {
-    const latestPending = result.pendingWakeSeqs[result.pendingWakeSeqs.length - 1]!;
+    const displayedSeqs = new Set(result.messages.map((msg) => msg.seq));
+    const displayedPending = result.pendingWakeSeqs.filter((seq) => displayedSeqs.has(seq));
+    const ackHint =
+      displayedPending.length > 0 && displayedPending.length <= 5
+        ? `run "codexhost group ack ${result.roomId} ${displayedPending.map((seq) => `--seq ${seq}`).join(" ")}"`
+        : `run "codexhost group ack ${result.roomId} --seq <seq>"`;
     messageLines.push(
-      `(pending wakes for you: ${result.pendingWakeSeqs.map((seq) => `#${seq}`).join(", ")}; run "codexhost group ack ${result.roomId} --up-to ${latestPending}" if already handled)`,
+      `(pending wakes for you: ${result.pendingWakeSeqs.map((seq) => `#${seq}`).join(", ")}; ${ackHint} for handled messages, or --up-to <seq> after reviewing all earlier messages)`,
     );
   }
   return renderOutput(format, result, messageLines.join("\n"));

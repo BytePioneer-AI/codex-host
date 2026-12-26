@@ -2786,6 +2786,21 @@ it("lets a busy member pull newer group messages and explicitly ack both agent a
     const readText = await cli(bobEnv, ["group", "read", roomId, "--format", "text"]);
     expect(readText.code, readText.error).toBe(0);
     expect(readText.output).toContain("pending wakes for you: #3, #4");
+    expect(readText.output).toContain(`group ack ${roomId} --seq 3 --seq 4`);
+
+    // Paginated read (--limit 1) only recommends explicit --seq for messages displayed on that page.
+    const readTextLimited = await cli(bobEnv, [
+      "group",
+      "read",
+      roomId,
+      "--limit",
+      "1",
+      "--format",
+      "text",
+    ]);
+    expect(readTextLimited.code, readTextLimited.error).toBe(0);
+    expect(readTextLimited.output).toContain(`group ack ${roomId} --seq 4`);
+    expect(readTextLimited.output).not.toContain(`--up-to 4`);
 
     // Partial ack up to seq 3 clears agent->agent wake #3 while retaining human wake #4.
     const ack3Res = await cli(bobEnv, ["group", "ack", roomId, "--up-to", "3", "--format", "json"]);

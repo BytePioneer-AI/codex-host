@@ -143,6 +143,12 @@ import {
   type GroupMemberUsageAccess,
 } from "./group-member-usage.js";
 import { canonicalizeAgentGroupMentions, parseGroupMentions } from "./group-mention-parser.js";
+import {
+  buildMemberFailureSystemNotice,
+  buildRelayLimitSystemNotice,
+  sanitizeGroupFailureReason,
+} from "./group-system-notices.js";
+export { sanitizeGroupFailureReason };
 import { type ThreadSummaryReader, withThreadSummaries } from "./group-thread-summaries.js";
 import {
   deliveryWake,
@@ -375,10 +381,6 @@ const MAX_DETACHED_STICKY_THREADS = 2048;
 const MAX_PENDING_STICKY_NOTIFICATIONS = 256;
 const RECENT_CLI_DEDUPE_MESSAGES = 20;
 const MAX_SETTLED_TURN_NOTIFICATIONS = 256;
-const GROUP_FAILURE_REASON_MAX_LENGTH = 240;
-const ANSI_ESCAPE_RE =
-  /[\u001b\u009b](?:\][^\u0007\u001b]*(?:\u0007|\u001b\\)|\[[0-?]*[ -/]*[@-~]|[@-Z\\-_])/gu;
-const CONTROL_CHAR_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/gu;
 const now = () => new Date().toISOString();
 const sha256Hex = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
 const invalid = (message: string) => new DelegationControlError("INVALID_ARGUMENT", message);
@@ -422,26 +424,6 @@ export function extractGroupTurnCompletion(
   };
 }
 
-export function sanitizeGroupFailureReason(
-  raw: string | undefined,
-  maxLength = GROUP_FAILURE_REASON_MAX_LENGTH,
-): string {
-  if (typeof raw !== "string") return "";
-  const cleaned = raw
-    .replace(ANSI_ESCAPE_RE, "")
-    .replace(CONTROL_CHAR_RE, " ")
-    .replace(/\s+/gu, " ")
-    .trim();
-  if (!cleaned) return "";
-  const chars = Array.from(cleaned);
-  if (chars.length <= maxLength) return cleaned;
-  if (maxLength <= 1) return "…";
-  return `${chars
-    .slice(0, maxLength - 1)
-    .join("")
-    .trimEnd()}…`;
-}
-
 function replaceSeatThread(
   member: GroupMember,
   target: Pick<GroupMember, "threadId" | "harnessId">,
@@ -460,10 +442,6 @@ function replaceSeatThread(
   member.lastMemoryVersion = 0;
 }
 
-function formatMemberFailureNotice(displayName: string, rawReason: string | undefined): string {
-  const reason = sanitizeGroupFailureReason(rawReason);
-  return reason ? `${displayName} failed to reply: ${reason}` : `${displayName} failed to reply.`;
-}
 const memberThreadKey = (member: Pick<GroupMember, "hostId" | "threadId">) =>
   groupMemberThreadKey(member.hostId, member.threadId);
 const roomMemberKey = (roomId: string, memberId: string) => `${roomId}:${memberId}`;
@@ -4007,11 +3985,19 @@ export class GroupRoomHost {
     }
     if (breaker) {
       room.relayPaused = true;
+      const limitNotice = buildRelayLimitSystemNotice(
+        hopLimitHit
+          ? { reason: "hop", limit: maxAgentHops }
+          : {
+              reason: "budget",
+              limit: maxAgentHops,
+              used: usedRelays,
+              requested: newRelayTargets.length,
+            },
+      );
       await this.#append(room, {
         senderType: "system",
-        content: hopLimitHit
-          ? `Automatic relay reached the ${maxAgentHops}-hop limit. Waiting for human input.`
-          : `Automatic relay reached the ${maxAgentHops}-wake limit for this round (${usedRelays} used, ${newRelayTargets.length} requested). Waiting for human input.`,
+        ...limitNotice,
         mentionedMemberIds: [],
         hopCount: hop,
       });
@@ -4035,9 +4021,15 @@ export class GroupRoomHost {
         this.#pausingRelayRooms.add(room.roomId);
         room.relayPaused = true;
         try {
+          const limitNotice = buildRelayLimitSystemNotice({
+            reason: "budget",
+            limit: maxAgentHops,
+            used: currentUsed,
+            requested: actualNewTargets.length,
+          });
           await this.#append(room, {
             senderType: "system",
-            content: `Automatic relay reached the ${maxAgentHops}-wake limit for this round (${currentUsed} used, ${actualNewTargets.length} requested). Waiting for human input.`,
+            ...limitNotice,
             mentionedMemberIds: [],
             hopCount: hop,
           });
@@ -5248,9 +5240,10 @@ export class GroupRoomHost {
         input.flight !== undefined
           ? Boolean(input.flight.isPrivate)
           : await this.#deliveredWindowHasPrivateMessage(room.roomId, member, input.threadId);
+      const failureNotice = buildMemberFailureSystemNotice(displayName, input.rawReason);
       await this.#append(room, {
         senderType: "system",
-        content: formatMemberFailureNotice(displayName, input.rawReason),
+        ...failureNotice,
         mentionedMemberIds: [],
         hopCount: input.hopCount,
         ...(isPrivate ? { visibleToMemberIds: [input.memberId] } : {}),

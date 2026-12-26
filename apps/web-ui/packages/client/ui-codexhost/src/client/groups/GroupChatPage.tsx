@@ -91,6 +91,7 @@ import {
 import { GroupEditorModal } from "./GroupEditorModal.tsx";
 import { MemberAvatar } from "./GroupAvatarStack.tsx";
 import { GroupQueueDock, type GroupQueueSteerSource } from "./GroupQueueDock.tsx";
+import { GroupRelayLimitCard, useGroupRelayLimitPopup } from "./GroupRelayLimitCard.tsx";
 import {
   GroupTimeline,
   type GroupOpenFileHandler,
@@ -480,6 +481,7 @@ export function GroupChatPage({
   translateRef.current = t;
   const cachedMessages = room === undefined ? undefined : state.messagesByRoom[room.roomId];
   const messages = cachedMessages ?? EMPTY_MESSAGES;
+  const relayLimit = useGroupRelayLimitPopup(room, messages);
   const selectedSenderIds =
     senderFilter.roomId === activeRoomId ? senderFilter.ids : EMPTY_SENDER_FILTER;
   const youLabel = t("timeline.you");
@@ -1233,6 +1235,7 @@ export function GroupChatPage({
     async (payload: GroupComposerSendPayload): Promise<void> => {
       const currentRoomId = payload.roomId ?? roomRef.current?.roomId;
       if (currentRoomId === undefined) return;
+      relayLimit.dismissForRoom(currentRoomId);
       const targetRoom =
         roomRef.current?.roomId === currentRoomId
           ? roomRef.current
@@ -1284,7 +1287,7 @@ export function GroupChatPage({
       });
       groupStore.messageQueue.resumeRoom(currentRoomId);
     },
-    [groupStore, postGroupMessage, resolveReplyToMemberId],
+    [groupStore, postGroupMessage, relayLimit, resolveReplyToMemberId],
   );
 
   const willQueueForContent = useCallback(
@@ -2024,6 +2027,7 @@ export function GroupChatPage({
                 selectedSenderIds={selectedSenderIds}
                 selectedSenderSummary={selectedSenderSummary}
                 onClearSenderFilter={handleClearSenderFilter}
+                onAdjustRelayLimit={relayLimit.openForMessage}
                 t={t}
               />
             )}
@@ -2059,6 +2063,7 @@ export function GroupChatPage({
               />
             )}
 
+            <GroupRelayLimitCard popup={relayLimit} room={room} groupStore={groupStore} t={t} />
             <GroupComposer
               key={room.roomId}
               room={room}

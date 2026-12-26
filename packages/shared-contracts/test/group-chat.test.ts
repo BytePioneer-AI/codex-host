@@ -701,6 +701,84 @@ describe("Group Chat contracts", () => {
     });
   });
 
+  it("parses structured systemNotice metadata and falls back to undefined for unknown future kinds", () => {
+    const budgetMsg = contracts.groupMessageSchema.parse({
+      ...message,
+      senderType: "system",
+      content:
+        "Automatic relay reached the 10-wake limit for this round (9 used, 2 requested). Waiting for human input.",
+      systemNotice: {
+        kind: "relay_limit",
+        reason: "budget",
+        limit: 10,
+        used: 9,
+        requested: 2,
+      },
+    });
+    expect(budgetMsg.systemNotice).toEqual({
+      kind: "relay_limit",
+      reason: "budget",
+      limit: 10,
+      used: 9,
+      requested: 2,
+    });
+
+    const hopMsg = contracts.groupMessageSchema.parse({
+      ...message,
+      senderType: "system",
+      content: "Automatic relay reached the 5-hop limit. Waiting for human input.",
+      systemNotice: {
+        kind: "relay_limit",
+        reason: "hop",
+        limit: 5,
+      },
+    });
+    expect(hopMsg.systemNotice).toEqual({
+      kind: "relay_limit",
+      reason: "hop",
+      limit: 5,
+    });
+
+    const failMsg = contracts.groupMessageSchema.parse({
+      ...message,
+      senderType: "system",
+      content: "Alpha failed to reply: Rate limit exceeded",
+      systemNotice: {
+        kind: "member_reply_failed",
+        memberName: "Alpha",
+        reason: "Rate limit exceeded",
+      },
+    });
+    expect(failMsg.systemNotice).toEqual({
+      kind: "member_reply_failed",
+      memberName: "Alpha",
+      reason: "Rate limit exceeded",
+    });
+
+    const futureKindMsg = contracts.groupMessageSchema.parse({
+      ...message,
+      senderType: "system",
+      content: "Some future system notice",
+      systemNotice: {
+        kind: "future_notice_kind",
+        detail: 42,
+      },
+    });
+    expect(futureKindMsg.systemNotice).toBeUndefined();
+
+    const malformedMsg = contracts.groupMessageSchema.parse({
+      ...message,
+      senderType: "system",
+      content: "Legacy notice",
+      systemNotice: {
+        kind: "relay_limit",
+        reason: "budget",
+        limit: 0,
+      },
+    });
+    expect(malformedMsg.systemNotice).toBeUndefined();
+  });
+
   it("rejects invalid IDs, sequences and hop limits", () => {
     expect(contracts.groupsGetParamsSchema.safeParse({ roomId: "../other" }).success).toBe(false);
     expect(

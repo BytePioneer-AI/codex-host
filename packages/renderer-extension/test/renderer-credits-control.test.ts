@@ -36,6 +36,8 @@ describe("Renderer credits control", () => {
     expect(formatRendererBalance({ amount: 12.34, currency: "CNY" }, "zh-CN")).toBe("¥12.34");
     expect(formatRendererBalance({ amount: 3, currency: "USD" })).toBe("$3.00");
     expect(formatRendererBalance({ amount: 1.5, currency: "not-a-code" })).toBe("1.50 not-a-code");
+    expect(formatRendererBalance({ amount: 355.14, currency: "credits" }, "zh-CN")).toBe("355.14");
+    expect(formatRendererBalance({ amount: 0, currency: "credits" }, "en")).toBe("0");
   });
 
   it("maps used percent into a status tone", () => {
@@ -223,6 +225,46 @@ describe("Renderer credits control", () => {
       expect(
         control.popover.querySelector("[data-codexhost-credit-balance]")?.textContent,
       ).toContain("Unlimited");
+    });
+
+    it("renders a credits-denominated balance pill and popover without currency symbols", () => {
+      const balance = { amount: 355.14, currency: "credits", label: "WorkBuddy" };
+      expect(renderRendererCreditsControl(control, null, "zh-CN", balance)).toBe(true);
+      expect(control.root.getAttribute("data-codexhost-credits-mode")).toBe("balance");
+      expect(control.root.style.display).toBe("inline-flex");
+      expect(control.trigger.textContent?.trim()).toBe("355.14");
+      expect(control.trigger.title).toBe("WorkBuddy 余额 355.14 积分");
+      expect(control.trigger.getAttribute("aria-label")).toBe("WorkBuddy 余额 355.14 积分");
+      expect(control.popover.textContent).toContain("WorkBuddy");
+      expect(control.popover.textContent).toContain("余额 · 积分");
+      expect(control.popover.textContent).toContain("355.14");
+      expect(control.popover.textContent).not.toMatch(/[¥$]/u);
+
+      expect(renderRendererCreditsControl(control, null, "en", balance)).toBe(true);
+      expect(control.trigger.textContent?.trim()).toBe("355.14");
+      expect(control.trigger.title).toBe("WorkBuddy Balance 355.14 Credits");
+      expect(control.popover.textContent).toContain("Balance · Credits");
+      expect(control.popover.textContent).not.toMatch(/[¥$]/u);
+
+      expect(
+        renderRendererCreditsControl(control, null, "zh-CN", {
+          amount: 0,
+          currency: "credits",
+          label: "WorkBuddy",
+        }),
+      ).toBe(true);
+      expect(control.trigger.textContent?.trim()).toBe("0");
+      expect(control.trigger.title).toBe("WorkBuddy 余额 0 积分");
+
+      // Enterprise unlimited uses the creditBalance branch and still renders Unlimited.
+      expect(
+        renderRendererCreditsControl(
+          control,
+          { periodType: "unknown", creditBalance: { unlimited: true } },
+          "zh-CN",
+        ),
+      ).toBe(true);
+      expect(control.trigger.textContent).toContain("无限额度");
     });
   });
 });

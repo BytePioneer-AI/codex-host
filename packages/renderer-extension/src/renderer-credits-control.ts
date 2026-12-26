@@ -1,5 +1,6 @@
 import {
   accountCreditsWindowLabel,
+  formatAccountBalanceAmount,
   formatAccountCreditBalance,
   formatAccountCreditsCompactCountdown,
   formatAccountCreditsResetCountdown,
@@ -61,6 +62,7 @@ interface RendererCreditsMessages {
   readonly balance: string;
   readonly balanceDetails: string;
   readonly creditBalance: string;
+  readonly creditsUnit: string;
 }
 
 const ENGLISH_CREDITS_MESSAGES: RendererCreditsMessages = Object.freeze({
@@ -81,6 +83,7 @@ const ENGLISH_CREDITS_MESSAGES: RendererCreditsMessages = Object.freeze({
   balance: "Balance",
   balanceDetails: "Account balance details",
   creditBalance: "Credit balance",
+  creditsUnit: "Credits",
 });
 
 const CHINESE_CREDITS_MESSAGES: RendererCreditsMessages = Object.freeze({
@@ -101,6 +104,7 @@ const CHINESE_CREDITS_MESSAGES: RendererCreditsMessages = Object.freeze({
   balance: "余额",
   balanceDetails: "账号余额详情",
   creditBalance: "剩余额度",
+  creditsUnit: "积分",
 });
 
 function rendererCreditsMessages(locale: RendererSettingsLocale): RendererCreditsMessages {
@@ -724,17 +728,7 @@ export function formatRendererBalance(
   balance: AccountBalanceSnapshot,
   locale: RendererSettingsLocale = "en",
 ): string {
-  try {
-    return new Intl.NumberFormat(locale === "zh-CN" ? "zh-CN" : "en-US", {
-      style: "currency",
-      currency: balance.currency,
-      currencyDisplay: "narrowSymbol",
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 2,
-    }).format(balance.amount);
-  } catch {
-    return `${balance.amount.toFixed(2)} ${balance.currency}`;
-  }
+  return formatAccountBalanceAmount(balance, locale);
 }
 
 function renderBalanceDetails(
@@ -757,7 +751,10 @@ function renderBalanceDetails(
   label.style.fontSize = "12.5px";
   label.style.fontWeight = "600";
   const currency = document.createElement("div");
-  currency.textContent = `${messages.balance} · ${balance.currency}`;
+  currency.textContent =
+    balance.currency === "credits"
+      ? `${messages.balance} · ${messages.creditsUnit}`
+      : `${messages.balance} · ${balance.currency}`;
   currency.style.fontSize = "11px";
   currency.style.color = "color-mix(in srgb, currentColor 62%, transparent)";
   left.append(label, currency);
@@ -778,7 +775,10 @@ function renderRendererBalanceControl(
 ): boolean {
   const messages = rendererCreditsMessages(locale);
   const formatted = formatRendererBalance(balance, locale);
-  const title = `${balance.label ?? messages.balance} ${messages.balance} ${formatted}`;
+  const title =
+    balance.currency === "credits"
+      ? `${balance.label ?? messages.balance} ${messages.balance} ${formatted} ${messages.creditsUnit}`
+      : `${balance.label ?? messages.balance} ${messages.balance} ${formatted}`;
   const ringSlot = control.trigger.querySelector<HTMLElement>("[data-codexhost-credits-ring]");
   const label = control.trigger.querySelector<HTMLElement>("[data-codexhost-credits-label]");
   if (ringSlot) {

@@ -1144,3 +1144,117 @@ describe("Codex multi-account settings page UI", () => {
     }
   });
 });
+
+describe("WorkBuddy account balance settings rows", () => {
+  it("renders credits-denominated and unlimited balances without currency codes", async () => {
+    const workbuddy = "workbuddy" as HarnessId;
+    const workbuddyCn = "workbuddy-cn" as HarnessId;
+    const pi = "pi" as HarnessId;
+    const externalAppMethods: HarnessAuthStatus["methods"] = [
+      {
+        id: "workbuddy-desktop",
+        label: "Open WorkBuddy",
+        primitive: "external-app-handoff",
+        supportsAddSlot: false,
+        remoteSupported: false,
+      },
+    ];
+    const mounted = mountPage({
+      listCodexAccounts: async () => createLiveCodexList(),
+      listHarnessAccountSources: async () => ({
+        sources: [
+          { harnessId: workbuddy, harnessName: "WorkBuddy" },
+          { harnessId: workbuddyCn, harnessName: "WorkBuddy CN" },
+          { harnessId: pi, harnessName: "Pi" },
+        ],
+      }),
+      harnessAuth: async (params) => {
+        if (params.harnessId === CODEX_ID) return createCodexMultiSlotStatus();
+        if (params.harnessId === workbuddy) {
+          return {
+            harnessId: workbuddy,
+            mode: "external-app",
+            authenticated: true,
+            activeAccountId: "workbuddy:desktop",
+            accounts: [
+              {
+                id: "workbuddy:desktop",
+                label: "WorkBuddy AI",
+                authKind: "external-app",
+                active: true,
+                removable: false,
+                switchable: false,
+              },
+            ],
+            methods: externalAppMethods,
+            externalAppName: "WorkBuddy AI",
+          };
+        }
+        if (params.harnessId === workbuddyCn) {
+          return {
+            harnessId: workbuddyCn,
+            mode: "external-app",
+            authenticated: false,
+            accounts: [],
+            methods: externalAppMethods,
+            externalAppName: "WorkBuddy",
+          };
+        }
+        return {
+          harnessId: pi,
+          mode: "single-slot",
+          authenticated: false,
+          accounts: [],
+          methods: [],
+        };
+      },
+      inspectHarnessAccount: async ({ harnessId }) => {
+        if (harnessId === workbuddy) {
+          return {
+            harnessId: workbuddy,
+            harnessName: "WorkBuddy",
+            account: {
+              label: "WorkBuddy",
+              balance: {
+                amount: 355.14,
+                currency: "credits",
+                label: "WorkBuddy",
+              },
+            },
+          };
+        }
+        if (harnessId === workbuddyCn) {
+          return {
+            harnessId: workbuddyCn,
+            harnessName: "WorkBuddy CN",
+            account: {
+              label: "WorkBuddy CN",
+              credits: { periodType: "unknown", creditBalance: { unlimited: true } },
+            },
+          };
+        }
+        return {
+          harnessId: pi,
+          harnessName: "Pi",
+          account: {
+            label: "Pi",
+            balance: { amount: 12.5, currency: "USD", label: "Pi API" },
+          },
+        };
+      },
+    });
+    try {
+      await vi.waitFor(() => {
+        expect(mounted.content.textContent).toContain("355.14 积分");
+        expect(mounted.content.textContent).toContain("无限额度");
+        expect(mounted.content.textContent).toContain("USD 12.50");
+      });
+      expect(mounted.content.textContent).not.toContain("credits 355.14");
+      expect(mounted.content.textContent).toContain("WorkBuddy · 剩余余额");
+      expect(mounted.content.textContent).toContain("WorkBuddy AI");
+      expect(mounted.content.textContent).toContain("WorkBuddy CN");
+    } finally {
+      mounted.dispose();
+    }
+  });
+});

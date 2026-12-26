@@ -1018,6 +1018,7 @@ describe("CodeBuddy native history and output projection", () => {
   it("deduplicates model-request Usage and reports credits rather than USD", () => {
     const data = {
       messageId: "model-request",
+      conversationRequestId: "request-model",
       rawUsage: { prompt_tokens: 20, completion_tokens: 5, total_tokens: 25, credit: 0.12 },
     };
     const tool = { type: "function_call", id: "tool", parentId: "user", providerData: data };
@@ -1041,6 +1042,54 @@ describe("CodeBuddy native history and output projection", () => {
     expect(() => snapshotFromHistory(history, ref, "/work").turns.length).not.toThrow();
     expect(snapshotFromHistory(history, ref, "/work").turns.length).toBeGreaterThan(0);
     expect(() => historyUsage(history)).not.toThrow();
+  });
+  it.each([
+    {
+      label: "a legacy self-parent row",
+      chain: [
+        { ...user, id: "head-user" },
+        { ...user, id: "loop", parentId: "loop", providerData: { isCompactInternal: true } },
+        { ...user, id: "followup-user", parentId: "loop" },
+        {
+          ...assistant,
+          id: "answer",
+          parentId: "followup-user",
+          providerData: {
+            messageId: "m-answer",
+            conversationRequestId: "req-answer",
+            rawUsage: { prompt_tokens: 20, completion_tokens: 5, total_tokens: 25, credit: 0.3 },
+          },
+        },
+      ],
+    },
+    {
+      label: "a multi-row parent cycle",
+      chain: [
+        { ...user, id: "head-user" },
+        { ...user, id: "cycle-a", parentId: "cycle-b" },
+        {
+          ...assistant,
+          id: "cycle-b",
+          parentId: "cycle-a",
+          providerData: {
+            messageId: "m-cycle",
+            conversationRequestId: "req-cycle",
+            rawUsage: { prompt_tokens: 20, completion_tokens: 5, total_tokens: 25, credit: 0.3 },
+          },
+        },
+        { ...assistant, id: "tail-answer", parentId: "cycle-b" },
+      ],
+    },
+  ])("tolerates $label in display/usage reads while strict rows fail closed", ({ chain }) => {
+    const history = lines(chain);
+    expect(() => nativeHistoryRows(history)).toThrow("parent cycle");
+    expect(snapshotFromHistory(history, ref, "/work").turns).toHaveLength(2);
+    expect(historyUsage(history)).toEqual({
+      inputTokens: 20,
+      outputTokens: 5,
+      totalTokens: 25,
+      totalCredits: 0.3,
+    });
   });
   it("does not expose partial arguments as output, deduplicates tool_call, and retains a failed tool", () => {
     const events: HostEvent[] = [];

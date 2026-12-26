@@ -26,6 +26,7 @@ import { SidebarBrowserCollabController } from "../src/sidebar-browser-collab.ts
 import { SidebarBrowserTabControlState } from "../src/sidebar-browser-control-state.ts";
 import { SidebarBrowserDialogManager } from "../src/sidebar-browser-dialog.ts";
 import { executeInBrowserSandbox } from "../src/sidebar-browser-sandbox.ts";
+import { executeSidebarBrowserStep } from "../src/sidebar-browser-steps.ts";
 import {
   DEFAULT_SIDEBAR_BROWSER_QUALITY,
   SidebarBrowserTab,
@@ -606,5 +607,468 @@ describe("SidebarBrowser Wave 4A backend improvements", () => {
       relativeSelectors[0],
       `xpath=ancestor::*[last()]//label[@for=concat('it', "'", 's "tricky"')]`,
     );
+  });
+
+  it("keeps user_control locked within the same turn, implicitly hands back on bound thread turn/started with needsFreshSnapshot, and ignores unrelated threads", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "codexhost-sb-turn-start-"));
+    const browser = new SidebarBrowser({
+      profileDirectory: join(dir, "profile"),
+      artifactsDirectory: join(dir, "artifacts"),
+      thinkingHoldMs: 12_000,
+    });
+    let realtimeListener: ((event: unknown) => void) | undefined;
+    const fakeRealtime = {
+      subscribe(listener: (event: unknown) => void) {
+        realtimeListener = listener;
+        return () => {
+          realtimeListener = undefined;
+        };
+      },
+    } as unknown as SidebarBrowserRealtimeSource;
+    const stopSub = subscribeSidebarBrowserTurnSettlement(fakeRealtime, browser);
+    const collabEvents: Array<Array<{ tabKey: string; controlMode: string }>> = [];
+    const stopCollab = browser.onCollabChanged((tabs) => {
+      collabEvents.push(tabs.map((t) => ({ tabKey: t.tabKey, controlMode: t.controlMode })));
+    });
+
+    try {
+      const { tab } = createFakeTab({ collabTab: true });
+      const { page } = await tab.ensurePage();
+      const pageAny = page as unknown as Record<string, unknown>;
+      let clickCount = 0;
+      pageAny.ariaSnapshotJSON = async () => ({
+        role: "document",
+        children: [{ role: "button", name: "Submit", ref: "e1" }],
+      });
+      pageAny.evaluate = async () => ({ hasVisibleModal: false, names: [] });
+      pageAny.getByRef = () => ({
+        boundingBox: async () => ({ x: 0, y: 0, width: 80, height: 30 }),
+        evaluate: async () => ({ isNativeCheckable: false }),
+        click: async () => {
+          clickCount += 1;
+        },
+      });
+
+      // Register this fake tab under a lightweight browser facade backed by SidebarBrowser's turn-start logic.
+      const boundTab = browser.createOrGetTab("collab:turn-start-1", {
+        collabTab: true,
+        createdByAgent: true,
+        boundThreadId: "thread-bound",
+        boundAgentLabel: "Agent",
+      });
+      assert.ok(boundTab);
+      boundTab.takeover("manual_button");
+      assert.equal(boundTab.controlMode, "user_control");
+
+      // Unrelated thread `turn/started` must NOT release user_control or emit collab changes.
+      const eventsBeforeOther = collabEvents.length;
+      realtimeListener?.({
+        type: "changed",
+        cursor: { epoch: "11111111-1111-4111-8111-111111111111", sequence: 10 },
+        threadId: "thread-other",
+        method: "turn/started",
+      });
+      assert.equal(boundTab.controlMode, "user_control");
+      assert.equal(collabEvents.length, eventsBeforeOther);
+
+      // Bound thread `turn/started` releases user_control -> idle, notifies frontend, and keeps needsFreshSnapshot = true.
+      realtimeListener?.({
+        type: "changed",
+        cursor: { epoch: "11111111-1111-4111-8111-111111111111", sequence: 11 },
+        threadId: "thread-bound",
+        method: "turn/started",
+      });
+      assert.equal(boundTab.controlMode, "idle");
+      assert.equal(boundTab.needsFreshSnapshot, true);
+      assert.ok(collabEvents.length > eventsBeforeOther);
+      assert.equal(collabEvents.at(-1)?.[0]?.controlMode, "idle");
+
+      // Controller-level flow: Turn 1 takeover locks same-turn commands -> bound turn/started unlocks
+      // with STALE_AFTER_HANDOFF -> snapshot clears stale flag -> click succeeds.
+      tab.bindCollab({ threadId: "thread-bound", agentLabel: "Agent" });
+      const fakeBrowser = {
+        getTab: (key: string) => (key === tab.key ? tab : undefined),
+        listAllTabSummaries: () => [tab.summary()],
+        notifyThreadTurnStarted: (threadId: string) => (tab.handbackOnTurnStart(threadId) ? 1 : 0),
+        notifyThreadTurnSettled: (threadId: string) => (tab.settleThinkingHold(threadId) ? 1 : 0),
+      } as unknown as SidebarBrowser;
+      const stopSub2 = subscribeSidebarBrowserTurnSettlement(fakeRealtime, fakeBrowser);
+      const controller = new SidebarBrowserCollabController({ browser: fakeBrowser });
+
+      try {
+        const snap1 = await controller.execute({
+          callerThreadId: "thread-bound",
+          command: "snapshot",
+          params: { tabKey: tab.key },
+        });
+        assert.equal(snap1.ok, true);
+
+        // User takes over during Turn 1.
+        tab.takeover("pointer_input");
+        assert.equal(tab.controlMode, "user_control");
+
+        // Same turn: write commands remain strictly blocked with USER_IN_CONTROL and 0 clicks.
+        const blockedInTurn1 = await controller.execute({
+          callerThreadId: "thread-bound",
+          command: "run",
+          params: { tabKey: tab.key, steps: [{ action: "click", ref: "e1" }] },
+        });
+        assert.equal(blockedInTurn1.ok, false);
+        assert.equal(blockedInTurn1.error.code, "USER_IN_CONTROL");
+        assert.equal(clickCount, 0);
+
+        // Unrelated thread turn/started leaves user_control untouched.
+        realtimeListener?.({
+          type: "changed",
+          cursor: { epoch: "11111111-1111-4111-8111-111111111111", sequence: 12 },
+          threadId: "thread-unrelated",
+          method: "turn/started",
+        });
+        assert.equal(tab.controlMode, "user_control");
+
+        // Bound thread starts Turn 2: implicit handback to idle while preserving needsFreshSnapshot.
+        realtimeListener?.({
+          type: "changed",
+          cursor: { epoch: "11111111-1111-4111-8111-111111111111", sequence: 13 },
+          threadId: "thread-bound",
+          method: "turn/started",
+        });
+        assert.equal(tab.controlMode, "idle");
+        assert.equal(tab.needsFreshSnapshot, true);
+
+        // Using pre-handoff ref in Turn 2 must still fail with STALE_AFTER_HANDOFF.
+        const staleInTurn2 = await controller.execute({
+          callerThreadId: "thread-bound",
+          command: "run",
+          params: { tabKey: tab.key, steps: [{ action: "click", ref: "e1" }] },
+        });
+        assert.equal(staleInTurn2.ok, false);
+        assert.equal(staleInTurn2.error.code, "STALE_AFTER_HANDOFF");
+        assert.equal(clickCount, 0);
+
+        // Fresh snapshot unlocks refs and normal click succeeds.
+        const snap2 = await controller.execute({
+          callerThreadId: "thread-bound",
+          command: "snapshot",
+          params: { tabKey: tab.key },
+        });
+        assert.equal(snap2.ok, true);
+        assert.equal(tab.needsFreshSnapshot, false);
+
+        const clickInTurn2 = await controller.execute({
+          callerThreadId: "thread-bound",
+          command: "run",
+          params: { tabKey: tab.key, steps: [{ action: "click", ref: "e1" }] },
+        });
+        assert.equal(clickInTurn2.ok, true);
+        assert.equal(clickCount, 1);
+      } finally {
+        stopSub2();
+        await tab.close();
+      }
+    } finally {
+      stopCollab();
+      stopSub();
+      await browser.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("clears chained and detached pending dialogs safely without leaving stale state on navigation error", async () => {
+    const fakePage = Object.assign(new EventEmitter(), {
+      isClosed: () => false,
+    });
+    const manager = new SidebarBrowserDialogManager(fakePage as never);
+
+    // Chained dialog where dismissing dialog 1 opens dialog 2, whose dismiss rejects with Not attached error.
+    let dismissCount = 0;
+    fakePage.emit("dialog", {
+      type: () => "confirm",
+      message: () => "First dialog",
+      defaultValue: () => "",
+      accept: async () => undefined,
+      dismiss: async () => {
+        dismissCount += 1;
+        fakePage.emit("dialog", {
+          type: () => "alert",
+          message: () => "Chained dialog",
+          defaultValue: () => "",
+          accept: async () => undefined,
+          dismiss: async () => {
+            dismissCount += 1;
+            throw new Error(
+              "Protocol error (Page.handleJavaScriptDialog): Not attached to an active page",
+            );
+          },
+        });
+      },
+    });
+    assert.equal(manager.hasPendingDialog, true);
+
+    await manager.clear("navigation");
+    assert.equal(dismissCount, 2);
+    assert.equal(manager.hasPendingDialog, false);
+    assert.equal(manager.pendingDialog, undefined);
+    await manager.dispose();
+
+    // Navigation failure in handleOpen must not leave a dirty pendingDialog behind.
+    const { tab } = createFakeTab({ collabTab: true });
+    try {
+      const { page } = await tab.ensurePage();
+      const pageAny = page as unknown as Record<string, unknown>;
+      pageAny.goto = async () => {
+        throw new Error("net::ERR_CONNECTION_REFUSED");
+      };
+      page.emit("dialog", {
+        type: () => "alert",
+        message: () => "Stale dialog",
+        defaultValue: () => "",
+        accept: async () => undefined,
+        dismiss: async () => {
+          throw new Error(
+            "Protocol error (Page.handleJavaScriptDialog): Not attached to an active page",
+          );
+        },
+      });
+      assert.equal(tab.pendingDialog?.message, "Stale dialog");
+
+      const fakeBrowser = {
+        getTab: (key: string) => (key === tab.key ? tab : undefined),
+        createOrGetTab: () => tab,
+        listAllTabSummaries: () => [tab.summary()],
+      } as unknown as SidebarBrowser;
+      const controller = new SidebarBrowserCollabController({ browser: fakeBrowser });
+
+      const failedOpen = await controller.execute({
+        callerThreadId: "thread-nav-err",
+        command: "open",
+        params: { tabKey: tab.key, url: "http://127.0.0.1:1/unreachable" },
+      });
+      assert.equal(failedOpen.ok, false);
+      assert.equal(tab.pendingDialog, undefined);
+    } finally {
+      await tab.close();
+    }
+  });
+
+  it("executes select step with either single value string or values string[]", async () => {
+    const calls: string[][] = [];
+    const fakeLocator = {
+      boundingBox: async () => ({ x: 10, y: 10, width: 100, height: 32 }),
+      selectOption: async (values: string[]) => {
+        calls.push(values);
+        return values;
+      },
+    };
+    const fakePage = {
+      getByRef: () => fakeLocator,
+      locator: () => fakeLocator,
+    };
+    const { tab } = createFakeTab({ collabTab: true });
+    const session = await tab.beginAgentRun({ threadId: "t-select", agentLabel: "Agent" });
+    try {
+      await executeSidebarBrowserStep({
+        tab,
+        page: fakePage as never,
+        step: { action: "select", ref: "e5", value: "available" },
+        session,
+        timeoutMs: 5_000,
+        assertActive: () => undefined,
+        createActionError: (msg) => new Error(msg),
+      });
+      await executeSidebarBrowserStep({
+        tab,
+        page: fakePage as never,
+        step: { action: "select", selector: "#multi", values: ["a", "b"] },
+        session,
+        timeoutMs: 5_000,
+        assertActive: () => undefined,
+        createActionError: (msg) => new Error(msg),
+      });
+      assert.deepEqual(calls, [["available"], ["a", "b"]]);
+    } finally {
+      session.finish();
+      await tab.close();
+    }
+  });
+
+  it("cleans up tab state and listeners on attachPage failure and removes failed popup tabs unconditionally", async () => {
+    const fakeCdp = Object.assign(new EventEmitter(), {
+      send: async (command: string) => {
+        if (command === "Page.enable") {
+          throw new Error("Target closed during Page.enable");
+        }
+        return {};
+      },
+      detach: async () => undefined,
+    });
+    const fakeContext = {
+      newCDPSession: async () => fakeCdp,
+      newPage: async () => fakePage,
+    };
+    const fakePage = Object.assign(new EventEmitter(), {
+      close: async () => undefined,
+      isClosed: () => false,
+      context: () => fakeContext,
+      frames: () => [],
+      mainFrame: () => undefined,
+      exposeBinding: async () => undefined,
+      url: () => "https://example.test/",
+      title: async () => "Example",
+    });
+
+    const tab = new SidebarBrowserTab(
+      "collab:attach-fail",
+      async () => fakeContext as unknown as BrowserContext,
+      DEFAULT_SIDEBAR_BROWSER_QUALITY,
+      () => {},
+      { collabTab: true },
+    );
+
+    await assert.rejects(() => tab.ensurePage(), /Target closed during Page\.enable/);
+    assert.equal(tab.hasPage, false);
+    assert.equal(tab.currentPage, undefined);
+    assert.equal(tab.diagnostics, undefined);
+    assert.equal(tab.dialogManager, undefined);
+    assert.equal(tab.pageInstanceId, undefined);
+    for (const event of fakePage.eventNames()) {
+      assert.equal(
+        fakePage.listenerCount(event),
+        0,
+        `Expected page listener '${String(event)}' to be detached`,
+      );
+    }
+    for (const event of fakeCdp.eventNames()) {
+      assert.equal(
+        fakeCdp.listenerCount(event),
+        0,
+        `Expected cdp listener '${String(event)}' to be detached`,
+      );
+    }
+
+    // Verify popup() unconditionally removes adopted tab even if adoptPage rejects while hasPage is true.
+    const dir = await mkdtemp(join(tmpdir(), "codexhost-sb-popup-fail-"));
+    const browser = new SidebarBrowser({
+      profileDirectory: join(dir, "profile"),
+      artifactsDirectory: join(dir, "artifacts"),
+    });
+    try {
+      const { tab: openerTab } = createFakeTab({ collabTab: true });
+      const { page: openerPage } = await openerTab.ensurePage();
+      const browserInternal = browser as unknown as {
+        tabs: Map<string, SidebarBrowserTab>;
+        popup(page: unknown): Promise<void>;
+        createTab: SidebarBrowser["createOrGetTab"];
+      };
+      browserInternal.tabs.set(openerTab.key, openerTab);
+
+      let adoptedKey: string | undefined;
+      let adoptedCloseCalls = 0;
+      const origCreateTab = browserInternal.createTab.bind(browser);
+      browserInternal.createTab = (key, init) => {
+        const created = origCreateTab(key, init);
+        if (created) {
+          adoptedKey = key;
+          Object.defineProperty(created, "hasPage", { get: () => true });
+          created.adoptPage = async () => {
+            throw new Error("Simulated post-attach failure");
+          };
+          const origClose = created.close.bind(created);
+          created.close = async () => {
+            adoptedCloseCalls += 1;
+            await origClose();
+          };
+        }
+        return created;
+      };
+
+      const fakePopup = {
+        opener: async () => openerPage,
+        url: () => "https://example.test/popup",
+        close: async () => undefined,
+      };
+      await browserInternal.popup(fakePopup);
+
+      assert.ok(adoptedKey);
+      assert.equal(browser.getTab(adoptedKey), undefined);
+      assert.equal(adoptedCloseCalls, 1);
+      await openerTab.close();
+    } finally {
+      await browser.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("deduplicates concurrent dialog clear() calls so takeover and same-tick navigation wait for dismiss", async () => {
+    let resolveDismiss!: () => void;
+    const dismissPending = new Promise<void>((resolve) => {
+      resolveDismiss = resolve;
+    });
+    let dismissCalls = 0;
+
+    const fakePage = Object.assign(new EventEmitter(), {
+      isClosed: () => false,
+    });
+    const manager = new SidebarBrowserDialogManager(fakePage as never);
+    fakePage.emit("dialog", {
+      type: () => "confirm",
+      message: () => "Leave page?",
+      defaultValue: () => "",
+      accept: async () => undefined,
+      dismiss: async () => {
+        dismissCalls += 1;
+        await dismissPending;
+      },
+    });
+
+    let secondResolved = false;
+    const firstClear = manager.clear("user_takeover");
+    const secondClear = manager.clear("navigation").then(() => {
+      secondResolved = true;
+    });
+    await setImmediate();
+    assert.equal(dismissCalls, 1);
+    assert.equal(secondResolved, false);
+
+    resolveDismiss();
+    await Promise.all([firstClear, secondClear]);
+    assert.equal(secondResolved, true);
+    assert.equal(manager.hasPendingDialog, false);
+    await manager.dispose();
+
+    // Tab-level same-tick takeover + navigate must wait for in-flight dismiss before calling page.goto.
+    const { tab, attachViewer } = createFakeTab({ collabTab: true });
+    try {
+      const { page } = await tab.ensurePage();
+      let resolveTabDismiss!: () => void;
+      const tabDismissPending = new Promise<void>((resolve) => {
+        resolveTabDismiss = resolve;
+      });
+      let gotoCalled = false;
+      (page as unknown as { goto: () => Promise<void> }).goto = async () => {
+        gotoCalled = true;
+      };
+      page.emit("dialog", {
+        type: () => "alert",
+        message: () => "Blocking alert",
+        defaultValue: () => "",
+        accept: async () => undefined,
+        dismiss: async () => {
+          await tabDismissPending;
+        },
+      });
+      const session = await tab.beginAgentRun({ threadId: "t-race", agentLabel: "Agent" });
+      const viewer = attachViewer();
+      viewer.receive({ type: "navigate", url: "https://example.test/next" });
+      await setImmediate();
+      assert.equal(tab.controlMode, "user_control");
+      assert.equal(gotoCalled, false);
+
+      resolveTabDismiss();
+      await waitForCondition(() => gotoCalled);
+      session.finish();
+    } finally {
+      await tab.close();
+    }
   });
 });

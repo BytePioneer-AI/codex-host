@@ -30,7 +30,33 @@ import { codexhostDataDirectory } from "./external-clients.js";
 export const SIDEBAR_BROWSER_CONTROL_ROUTE = "/v1/browser/command";
 const DEFAULT_BRIDGE_TIMEOUT_MS = 65_000;
 const MAX_BRIDGE_TIMEOUT_MS = 120_000;
+const BRIDGE_HTTP_TIMEOUT_HEADROOM_MS = 15_000;
 const MAX_BRIDGE_DESCRIPTOR_BYTES = 4096;
+
+/** Compute HTTP client timeout with headroom above the command's own timeout so settle/observation finish cleanly. */
+export function resolveBridgeHttpTimeoutMs(
+  payload: Pick<SidebarBrowserBridgeRequest, "timeoutMs" | "params">,
+  explicitClientTimeoutMs?: number,
+): number {
+  if (explicitClientTimeoutMs !== undefined) {
+    return Math.max(
+      1,
+      Math.min(explicitClientTimeoutMs, MAX_BRIDGE_TIMEOUT_MS + BRIDGE_HTTP_TIMEOUT_HEADROOM_MS),
+    );
+  }
+  const paramTimeout =
+    typeof payload.params?.timeoutMs === "number" && Number.isFinite(payload.params.timeoutMs)
+      ? payload.params.timeoutMs
+      : undefined;
+  const commandTimeout = payload.timeoutMs ?? paramTimeout;
+  if (commandTimeout !== undefined) {
+    return Math.min(
+      MAX_BRIDGE_TIMEOUT_MS + BRIDGE_HTTP_TIMEOUT_HEADROOM_MS,
+      Math.max(1, Math.floor(commandTimeout)) + BRIDGE_HTTP_TIMEOUT_HEADROOM_MS,
+    );
+  }
+  return DEFAULT_BRIDGE_TIMEOUT_MS;
+}
 
 export class SidebarBrowserBridgeClientError extends Error {
   constructor(
@@ -332,13 +358,7 @@ async function sendBridgeHttpRequest(
       { aborted: true },
     );
   }
-  const timeoutMs = Math.max(
-    1,
-    Math.min(
-      payload.timeoutMs ?? options.timeoutMs ?? DEFAULT_BRIDGE_TIMEOUT_MS,
-      MAX_BRIDGE_TIMEOUT_MS,
-    ),
-  );
+  const timeoutMs = resolveBridgeHttpTimeoutMs(payload, options.timeoutMs);
   const timeoutSignal = AbortSignal.timeout(timeoutMs);
   const signal = options.signal ? AbortSignal.any([options.signal, timeoutSignal]) : timeoutSignal;
   let response: Response;

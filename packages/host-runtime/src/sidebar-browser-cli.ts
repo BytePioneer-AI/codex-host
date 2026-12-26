@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import type { Readable } from "node:stream";
 import {
+  formatSidebarBrowserZodError,
   sidebarBrowserCloseParamsSchema,
   sidebarBrowserConsoleParamsSchema,
   sidebarBrowserDevicePresetSchema,
@@ -64,7 +65,8 @@ Capture the current page accessibility snapshot (default: interactive and modal-
 Execute a batch of browser action steps with bounded network settle, incremental snapshot diff, and error surfacing.
 
 Step formats:
-  click | fill | type | press | hover | select | check | scroll  (target via ref | selector | role+name)
+  click | fill | type | press | hover | check | scroll  (target via ref | selector | role+name)
+  select: {"action":"select","ref":"e5","value":"available"} (or "values":["a","b"])
   drag:   {"action":"drag","fromRef":"e1","toRef":"e2"} (or fromSelector/toSelector, fromRole/toRole)
   dialog: {"action":"dialog","decision":"accept"|"dismiss","promptText":"..."} (or "accept":true|false)
   wait:   {"action":"wait","for":"text","text":"...","state":"visible"|"hidden"}
@@ -82,6 +84,7 @@ Inspect network requests and HTTP/network failures (default: --since-open curren
 Capture a screenshot of the sidebar browser tab and return a local readable absolute file path.`,
   "run-code": `usage: codexhost browser run-code [--tab <key>] (--code '<js>' | --file <path|->) [--timeout-ms <n>] [--format compact|json]
 Escape hatch executing allowlisted Playwright code with (page, signal) on the bound collaborative tab.
+--timeout-ms accepts an integer in 1..120000 ms (default: 15000).
 
 Common allowlisted methods:
   page:    goto, reload, goBack, goForward, url, title, content, evaluate, locator, getByRole/Text/Label/Placeholder/TestId/Ref, frameLocator, mouse, keyboard, waitForSelector, waitForTimeout, waitForLoadState, waitForURL
@@ -342,16 +345,16 @@ function validateSchema<T>(
       | { success: true; data: T }
       | {
           success: false;
-          error: { issues: readonly { message: string; path: readonly PropertyKey[] }[] };
+          error: Parameters<typeof formatSidebarBrowserZodError>[0];
         };
   },
   value: unknown,
 ): T {
   const parsed = schema.safeParse(value);
   if (!parsed.success) {
-    const first = parsed.error.issues[0];
-    const loc = first?.path.length ? `${first.path.map(String).join(".")}: ` : "";
-    throw invalidArg(`${loc}${first?.message ?? "Invalid browser command arguments"}`);
+    throw invalidArg(
+      formatSidebarBrowserZodError(parsed.error, "Invalid browser command arguments"),
+    );
   }
   return parsed.data;
 }
@@ -815,6 +818,19 @@ function extractTabKeyFromResult(value: unknown, fallback?: string): string | un
   return fallback;
 }
 
+function formatOpenedTabLines(openedTabs: unknown): string[] {
+  if (!Array.isArray(openedTabs)) return [];
+  const lines: string[] = [];
+  for (const entry of openedTabs) {
+    if (!isRecord(entry) || typeof entry.tabKey !== "string" || !entry.tabKey.trim()) continue;
+    const url = typeof entry.url === "string" && entry.url.trim() ? ` ${entry.url.trim()}` : "";
+    const title =
+      typeof entry.title === "string" && entry.title.trim() ? ` "${clip(entry.title, 60)}"` : "";
+    lines.push(`[OPENED TABS] ${entry.tabKey}${url}${title} (use --tab ${entry.tabKey} to switch)`);
+  }
+  return lines;
+}
+
 function formatPendingDialogLine(pendingDialog: unknown): string | undefined {
   if (!isRecord(pendingDialog) || typeof pendingDialog.type !== "string") return undefined;
   const message = typeof pendingDialog.message === "string" ? clip(pendingDialog.message, 160) : "";
@@ -974,6 +990,7 @@ export function formatSidebarBrowserCompactOutput(
       data.pendingDialog ?? observation?.pendingDialog,
     );
     if (pendingDialogLine) lines.push(pendingDialogLine);
+    lines.push(...formatOpenedTabLines(data.openedTabs));
 
     const headerParts: string[] = [];
     if (typeof data.tabKey === "string") headerParts.push(`tab=${data.tabKey}`);

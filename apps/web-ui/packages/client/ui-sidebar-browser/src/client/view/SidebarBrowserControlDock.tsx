@@ -4,9 +4,17 @@ import type { SidebarBrowserCollabTabSummary } from "@codexhost/shared-contracts
 import type { ObservableSnapshot } from "@deepseek-ai/dsh-client-store";
 import type { TabRecord } from "@deepseek-ai/dsh-client-ui-sidebar-right/client";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
-import { Button, IconCloseOutlineRegular } from "@deepseek-ai/dsh-client-ui-primitives";
+import { Cursor02Icon } from "@hugeicons/core-free-icons";
+import {
+  Button,
+  IconCloseOutlineRegular,
+  IconRightUpOutlineRegular,
+  IconSwapOutlineRegular,
+  UiIcon,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 import type { SidebarBrowserCollabStore } from "../collab/collab-store.ts";
 import type {} from "../locales.ts";
+import { AgentHarnessIcon } from "./agent-harness-icon.tsx";
 import { shouldHideControlDock } from "./collab-layout.ts";
 import css from "./SidebarBrowserControlDock.module.css";
 
@@ -79,7 +87,23 @@ export function SidebarBrowserControlDock({
       aria-label={t("collab.dock.regionLabel")}
     >
       <div className={css.row}>
-        <span className={isDriving ? css.drivingDot : css.userDot} aria-hidden="true" />
+        <span
+          className={
+            isDriving ? css.identityBadge : `${css.identityBadge} ${css.userIdentityBadge}`
+          }
+          aria-hidden="true"
+        >
+          {isDriving ? (
+            <AgentHarnessIcon
+              agentLabel={agentName}
+              size={17}
+              className={css.harnessGlyph}
+              fallbackClassName={css.fallbackGlyph}
+            />
+          ) : (
+            <UiIcon icon={Cursor02Icon} size={14} strokeWidth={1.65} />
+          )}
+        </span>
         <span className={css.headline}>
           {isDriving ? t("collab.dock.driving", { agent: agentName }) : t("collab.dock.takenOver")}
         </span>
@@ -90,7 +114,8 @@ export function SidebarBrowserControlDock({
               <Button
                 variant="ghost"
                 size="sm"
-                className={css.actionButton}
+                icon={<IconRightUpOutlineRegular size={14} />}
+                className={`${css.actionButton} ${css.viewButton}`}
                 onClick={() => {
                   onRevealTab(String(sessionId), primary);
                 }}
@@ -100,6 +125,7 @@ export function SidebarBrowserControlDock({
               <Button
                 variant="ghost"
                 size="sm"
+                icon={<UiIcon icon={Cursor02Icon} size={14} strokeWidth={1.7} />}
                 className={`${css.actionButton} ${css.takeoverButton}`}
                 onClick={() => {
                   void collabStore.takeover(primary.tabKey);
@@ -113,6 +139,7 @@ export function SidebarBrowserControlDock({
               <Button
                 variant="ghost"
                 size="sm"
+                icon={<IconSwapOutlineRegular size={14} />}
                 className={`${css.actionButton} ${css.handbackButton}`}
                 onClick={() => {
                   void collabStore.handback(primary.tabKey);
@@ -129,7 +156,7 @@ export function SidebarBrowserControlDock({
                   collabStore.dismissDockTab(primary.tabKey);
                 }}
               >
-                <IconCloseOutlineRegular size={12} />
+                <IconCloseOutlineRegular size={14} />
               </button>
             </>
           )}

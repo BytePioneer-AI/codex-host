@@ -219,10 +219,16 @@ export function externalClientRouter(handlers: {
       );
     }
     const abortController = new AbortController();
+    const responseEvents =
+      call.response &&
+      typeof call.response.once === "function" &&
+      typeof call.response.off === "function"
+        ? call.response
+        : undefined;
     const onClose = () => {
-      if (!call.response.writableEnded) abortController.abort(new Error("Client disconnected"));
+      if (!call.response?.writableEnded) abortController.abort(new Error("Client disconnected"));
     };
-    call.response.once("close", onClose);
+    responseEvents?.once("close", onClose);
     try {
       return await routeDelegationRequest(
         handlers,
@@ -235,7 +241,7 @@ export function externalClientRouter(handlers: {
         abortController.signal,
       );
     } finally {
-      call.response.off("close", onClose);
+      responseEvents?.off("close", onClose);
     }
   };
 }

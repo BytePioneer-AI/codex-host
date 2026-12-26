@@ -6,6 +6,7 @@
  * reload or a phone switching networks reattaches, and the browser exits when no tab remains.
  */
 
+import { randomUUID } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 import { dirname, join } from "node:path";
 import type { Duplex } from "node:stream";
@@ -33,6 +34,10 @@ import type { SidebarBrowserDirect } from "./sidebar-browser-direct.ts";
 import { SidebarBrowserFrameTotals } from "./sidebar-browser-frame-totals.ts";
 import { sidebarBrowserCandidates } from "./sidebar-browser-candidates.ts";
 import { resolveTabArtifactsDirectory } from "./sidebar-browser-diagnostics.ts";
+import {
+  installPasskeySuppressionScript,
+  type AdoptedPopupTabEvent,
+} from "./sidebar-browser-popup.ts";
 
 const MAX_TABS = 12;
 /** A tab without viewers keeps its page this long, so reloads and network switches reattach. */
@@ -64,6 +69,8 @@ export class SidebarBrowser {
   private readonly artifactsRoot: string;
   private readonly nowFn: () => number;
   private readonly collabListeners = new Set<(tabs: SidebarBrowserCollabTabSummary[]) => void>();
+  private readonly popupAdoptedListeners = new Set<(event: AdoptedPopupTabEvent) => void>();
+  private readonly pendingPopupChecks = new Set<Promise<void>>();
   private context: Promise<BrowserContext> | undefined;
   /** Ordinary Chrome user agent learned by the last launch, so the next one starts with it. */
   private userAgent: string | undefined;
@@ -88,6 +95,28 @@ export class SidebarBrowser {
     return () => {
       this.collabListeners.delete(listener);
     };
+  }
+
+  onPopupAdopted(listener: (event: AdoptedPopupTabEvent) => void): () => void {
+    this.popupAdoptedListeners.add(listener);
+    return () => {
+      this.popupAdoptedListeners.delete(listener);
+    };
+  }
+
+  async waitForPendingPopups(timeoutMs = 1_500): Promise<void> {
+    if (this.pendingPopupChecks.size === 0) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        Promise.allSettled([...this.pendingPopupChecks]),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, Math.max(0, timeoutMs));
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
   }
 
   getTab(key: string): SidebarBrowserTab | undefined {
@@ -151,6 +180,15 @@ export class SidebarBrowser {
       if (tab.settleThinkingHold(threadId)) settled += 1;
     }
     return settled;
+  }
+
+  /** Implicitly hand back `user_control` on tabs bound to a thread when a new turn starts. */
+  notifyThreadTurnStarted(threadId: string): number {
+    let handedBack = 0;
+    for (const tab of this.tabs.values()) {
+      if (tab.handbackOnTurnStart(threadId)) handedBack += 1;
+    }
+    return handedBack;
   }
 
   /** Close and remove one tab explicitly. */
@@ -245,7 +283,15 @@ export class SidebarBrowser {
     key: string,
     tabInit?: Pick<
       SidebarBrowserTabOptions,
-      "collabTab" | "createdByAgent" | "boundThreadId" | "boundAgentLabel" | "originHostId"
+      | "collabTab"
+      | "createdByAgent"
+      | "boundThreadId"
+      | "boundAgentLabel"
+      | "originHostId"
+      | "initialViewport"
+      | "initialDevicePreset"
+      | "initialViewportMode"
+      | "initialForwardMapping"
     >,
   ): SidebarBrowserTab | undefined {
     const now = this.nowFn();
@@ -301,7 +347,12 @@ export class SidebarBrowser {
     ).then(({ context, userAgent }) => {
       this.userAgent = userAgent;
       context.on("page", (page) => {
-        void this.popup(page);
+        const pendingCheck = this.popup(page)
+          .catch(() => undefined)
+          .finally(() => {
+            this.pendingPopupChecks.delete(pendingCheck);
+          });
+        this.pendingPopupChecks.add(pendingCheck);
       });
       context.on("close", () => {
         if (this.context === pending) this.context = undefined;
@@ -314,11 +365,61 @@ export class SidebarBrowser {
     return pending;
   }
 
-  /** Windows a page opens become viewer tabs; the opener's page keeps its own history. */
+  /**
+   * Popups opened by collaborative tabs are adopted in-place as new `collab:` tabs so agents
+   * and viewers can switch to them directly. Non-collaborative viewer tabs keep the legacy
+   * close-and-forward behavior.
+   */
   private async popup(page: Page): Promise<void> {
     const opener = await page.opener();
     if (opener === null) return;
-    const tab = [...this.tabs.values()].find((candidate) => candidate.owns(opener));
+    const openerTab = [...this.tabs.values()].find((candidate) => candidate.owns(opener));
+    if (openerTab !== undefined && openerTab.isCollabTab) {
+      const meta = openerTab.collabMeta;
+      const newKey = `collab:${randomUUID()}`;
+      const adoptedTab = this.createTab(newKey, {
+        collabTab: true,
+        createdByAgent: true,
+        ...(meta.boundThreadId === undefined ? {} : { boundThreadId: meta.boundThreadId }),
+        ...(meta.boundAgentLabel === undefined ? {} : { boundAgentLabel: meta.boundAgentLabel }),
+        ...(meta.originHostId === undefined ? {} : { originHostId: meta.originHostId }),
+        initialViewport: openerTab.currentViewport(),
+        initialDevicePreset: openerTab.devicePreset,
+        initialViewportMode: openerTab.viewportMode,
+        ...(openerTab.urlForwardMapping === undefined
+          ? {}
+          : { initialForwardMapping: openerTab.urlForwardMapping }),
+      });
+      if (adoptedTab !== undefined) {
+        const ready = adoptedTab
+          .adoptPage(page)
+          .then(() => {
+            this.emitCollabChanged();
+          })
+          .catch(async () => {
+            if (this.tabs.get(newKey) === adoptedTab) {
+              this.tabs.delete(newKey);
+              await adoptedTab.close().catch(() => undefined);
+              this.emitCollabChanged();
+            }
+          });
+        const event: AdoptedPopupTabEvent = {
+          openerTabKey: openerTab.key,
+          tabKey: newKey,
+          tab: adoptedTab,
+          ready,
+        };
+        for (const listener of this.popupAdoptedListeners) {
+          try {
+            listener(event);
+          } catch {
+            // Isolate popup observer failures.
+          }
+        }
+        await ready;
+        return;
+      }
+    }
     if (page.url() === "about:blank")
       await page
         .waitForURL((url) => url.href !== "about:blank", {
@@ -328,7 +429,7 @@ export class SidebarBrowser {
         .catch(() => undefined);
     const url = page.url();
     await page.close().catch(() => undefined);
-    if (tab !== undefined && /^https?:/u.test(url)) tab.openRequested(url);
+    if (openerTab !== undefined && /^https?:/u.test(url)) openerTab.openRequested(url);
   }
 
   private async sweep(): Promise<void> {
@@ -390,6 +491,7 @@ async function launch(
         ...(userAgent === undefined ? {} : { userAgent }),
         args: [
           `--force-device-scale-factor=${String(deviceScale)}`,
+          "--window-size=1280,800",
           "--disable-blink-features=AutomationControlled",
         ],
       });
@@ -400,6 +502,7 @@ async function launch(
         await context.close();
         context = await open(userAgent);
       }
+      await installPasskeySuppressionScript(context);
       // The profile opens with a blank page that no viewer owns.
       await Promise.all(context.pages().map((page) => page.close()));
       return { context, userAgent };

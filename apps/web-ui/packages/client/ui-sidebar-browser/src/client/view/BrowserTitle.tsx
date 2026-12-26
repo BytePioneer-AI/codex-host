@@ -17,6 +17,7 @@ export type BrowserTitleProps = PropsRuntime<"sidebar.right.pane.tab.title"> &
   BrowserTitleInjected;
 
 const NOOP_SUBSCRIBE = () => () => {};
+const ACTIVITY_MATRIX_DOTS = [0, 1, 2, 3, 4, 5, 6, 7, 8] as const;
 
 /** Browser icon, collaborative status indicator, and current host name. */
 export function BrowserTitle({
@@ -55,11 +56,23 @@ export function BrowserTitle({
   }
 
   return (
-    <span className={css.titleCollabChip} data-control-mode={controlMode}>
-      <span className={css.titleIconWrap}>
-        <IconGlobeOutlineRegular className={css.titleIcon} />
-        <span className={css.titleStatusDot} data-control-mode={controlMode} aria-hidden="true" />
-      </span>
+    <span className={css.titleCollab} data-sidebar-browser-tab-control={controlMode}>
+      {controlMode === "agent_driving" ? (
+        <span className={css.titleActivityMatrix} data-activity-matrix aria-hidden="true">
+          {ACTIVITY_MATRIX_DOTS.map((index) => (
+            <span key={index} className={css.titleActivityDot} />
+          ))}
+        </span>
+      ) : (
+        <span className={css.titleIconWrap}>
+          <IconGlobeOutlineRegular className={css.titleIcon} />
+          <span
+            className={css.titleStatusDot}
+            data-sidebar-browser-tab-dot={controlMode}
+            aria-hidden="true"
+          />
+        </span>
+      )}
       <span className={css.titleLabel}>{label}</span>
     </span>
   );

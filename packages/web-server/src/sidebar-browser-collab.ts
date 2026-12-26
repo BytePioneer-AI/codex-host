@@ -13,6 +13,7 @@ import { imageSize } from "image-size";
 import type { Page } from "playwright-core";
 import {
   REMOTE_PEER_HOST_ID_PREFIX,
+  formatSidebarBrowserZodError,
   sidebarBrowserBridgeRequestSchema,
   sidebarBrowserCloseParamsSchema,
   sidebarBrowserConsoleParamsSchema,
@@ -45,6 +46,7 @@ import type {
   SettledActionDiagnostics,
 } from "./sidebar-browser-diagnostics.ts";
 import { captureSidebarBrowserSnapshot } from "./sidebar-browser-observe.ts";
+import { trackAdoptedPopups } from "./sidebar-browser-popup.ts";
 import { classifyRemotePeerUrl, executeInBrowserSandbox } from "./sidebar-browser-sandbox.ts";
 import {
   executeSidebarBrowserStep,
@@ -99,7 +101,7 @@ export class SidebarBrowserCollabController {
     if (!parsedReq.success) {
       return errorResponse(
         "INVALID_ARGUMENT",
-        parsedReq.error.issues[0]?.message ?? "Invalid sidebar browser bridge request",
+        formatSidebarBrowserZodError(parsedReq.error, "Invalid sidebar browser bridge request"),
       );
     }
     const req = parsedReq.data;
@@ -416,6 +418,10 @@ export class SidebarBrowserCollabController {
 
       const { page, pageInstanceId } = await raceWithSignal(tab.ensurePage(), session.signal);
       this.assertSessionActive(tab, session, pageInstanceId);
+      if (tab.dialogManager?.hasPendingDialog) {
+        await tab.dialogManager.clear("navigation");
+      }
+      this.assertSessionActive(tab, session, pageInstanceId);
       await tab.applyAgentViewport({
         ...(params.viewport === undefined ? {} : { viewport: params.viewport }),
         ...(params.viewportMode === undefined ? {} : { viewportMode: params.viewportMode }),
@@ -429,19 +435,27 @@ export class SidebarBrowserCollabController {
 
       const navTimeout = params.timeoutMs ?? req.timeoutMs ?? DEFAULT_NAVIGATION_TIMEOUT_MS;
       this.assertSessionActive(tab, session, pageInstanceId);
-      if (tab.pendingDialog !== undefined) {
-        await tab.dialogManager?.clear("navigation_replace");
+      if (tab.dialogManager?.hasPendingDialog) {
+        await tab.dialogManager.clear("navigation");
       }
-      await raceActionWithDialog(
-        tab,
-        (actionSignal) =>
-          page.goto(resolvedUrl.actualUrl, {
-            waitUntil: "domcontentloaded",
-            timeout: navTimeout,
-            signal: actionSignal,
-          }),
-        session.signal,
-      );
+      try {
+        await raceActionWithDialog(
+          tab,
+          (actionSignal) =>
+            page.goto(resolvedUrl.actualUrl, {
+              waitUntil: "domcontentloaded",
+              timeout: navTimeout,
+              signal: actionSignal,
+            }),
+          session.signal,
+        );
+      } catch (navError) {
+        if (actionWindow) diagnostics?.endActionWindow(actionWindow);
+        if (tab.dialogManager?.hasPendingDialog || page.isClosed() || tab.currentPage !== page) {
+          await tab.dialogManager?.clear("navigation_error");
+        }
+        throw navError;
+      }
       this.assertSessionActive(tab, session, pageInstanceId);
 
       this.rememberBinding(req.callerThreadId, tab.key, pageInstanceId);
@@ -600,7 +614,7 @@ export class SidebarBrowserCollabController {
     if (!parsed.success) {
       return errorResponse(
         "INVALID_ARGUMENT",
-        parsed.error.issues[0]?.message ?? "Invalid run parameters",
+        formatSidebarBrowserZodError(parsed.error, "Invalid run parameters"),
       );
     }
     const params = parsed.data;
@@ -647,6 +661,7 @@ export class SidebarBrowserCollabController {
     let completedSteps = 0;
     const diagnostics = tab.diagnostics;
     const batchWindow = diagnostics?.beginActionWindow(tab.actionSeq + 1);
+    const popupTracker = trackAdoptedPopups(this.options.browser, tab.key);
 
     try {
       const defaultTimeout = params.timeoutMs ?? req.timeoutMs ?? DEFAULT_ACTION_TIMEOUT_MS;
@@ -687,6 +702,7 @@ export class SidebarBrowserCollabController {
         settleMs: params.settleMs ?? DEFAULT_SETTLE_MS,
         preferDelta: true,
       });
+      const openedTabs = await popupTracker.finalize();
 
       return okResponse({
         tabKey: tab.key,
@@ -696,6 +712,7 @@ export class SidebarBrowserCollabController {
         totalSteps: params.steps.length,
         url: finished.displayUrl,
         title: finished.title,
+        ...(openedTabs.length > 0 ? { openedTabs: openedTabs as unknown as JsonValue } : {}),
         ...(finished.pendingDialog === undefined
           ? {}
           : { pendingDialog: finished.pendingDialog as unknown as JsonValue }),
@@ -705,6 +722,7 @@ export class SidebarBrowserCollabController {
       if (batchWindow) diagnostics?.endActionWindow(batchWindow);
       return this.mapRunError(error, tab, session.epoch, completedSteps, params.steps.length);
     } finally {
+      popupTracker.dispose();
       session.finish();
     }
   }
@@ -999,7 +1017,7 @@ export class SidebarBrowserCollabController {
       );
     }
     const params = parsed.data;
-    const { tab, page, pageInstanceId } = this.resolveBoundTab(req.callerThreadId, params.tabKey);
+    const { tab, pageInstanceId } = this.resolveBoundTab(req.callerThreadId, params.tabKey);
     tab.touchLease();
 
     const makeDialogBlockedResponse = (pendingDialog: SidebarBrowserPendingDialog) => {
@@ -1020,20 +1038,20 @@ export class SidebarBrowserCollabController {
       return makeDialogBlockedResponse(existingDialog);
     }
 
-    // Ensure at least two animation frames and layout stabilization before grabbing pixels.
+    // Ensure at least two animation frames and capture on the tab's own CDP session.
     const shotOutcome = await raceActionWithDialog(
       tab,
       async (actionSignal) => {
-        await tab.waitForStableFrame(actionSignal);
+        const png = await tab.captureScreenshot({
+          fullPage: params.fullPage === true,
+          signal: actionSignal,
+        });
         if (actionSignal.aborted) {
           throw actionSignal.reason instanceof Error
             ? actionSignal.reason
             : new Error("Action superseded by native dialog");
         }
-        return await raceWithSignal(
-          page.screenshot({ type: "png", fullPage: params.fullPage === true }),
-          actionSignal,
-        );
+        return png;
       },
       externalSignal,
     );
@@ -1091,7 +1109,7 @@ export class SidebarBrowserCollabController {
     if (!parsed.success) {
       return errorResponse(
         "INVALID_ARGUMENT",
-        parsed.error.issues[0]?.message ?? "Invalid run-code parameters",
+        formatSidebarBrowserZodError(parsed.error, "Invalid run-code parameters"),
       );
     }
     const params = parsed.data;
@@ -1114,6 +1132,7 @@ export class SidebarBrowserCollabController {
     const actionSeq = session.reportAction("code", "Running page script");
     const actionWindow = diagnostics?.beginActionWindow(actionSeq);
     const timeoutMs = params.timeoutMs ?? req.timeoutMs ?? DEFAULT_RUN_CODE_TIMEOUT_MS;
+    const popupTracker = trackAdoptedPopups(this.options.browser, tab.key);
 
     const runController = new AbortController();
     let runRevoked = false;
@@ -1213,6 +1232,7 @@ export class SidebarBrowserCollabController {
         settleMs: DEFAULT_SETTLE_MS,
         preferDelta: true,
       });
+      const openedTabs = await popupTracker.finalize();
 
       return okResponse({
         tabKey: tab.key,
@@ -1221,6 +1241,7 @@ export class SidebarBrowserCollabController {
         ...(sandboxOutcome.logs.length > 0 ? { logs: [...sandboxOutcome.logs] } : {}),
         url: finished.displayUrl,
         title: finished.title,
+        ...(openedTabs.length > 0 ? { openedTabs: openedTabs as unknown as JsonValue } : {}),
         ...(finished.pendingDialog === undefined
           ? {}
           : { pendingDialog: finished.pendingDialog as unknown as JsonValue }),
@@ -1231,6 +1252,7 @@ export class SidebarBrowserCollabController {
       if (actionWindow) diagnostics?.endActionWindow(actionWindow);
       return this.mapRunError(error, tab, session.epoch, 0, 1);
     } finally {
+      popupTracker.dispose();
       revokeRun("Script session finished");
       session.signal.removeEventListener("abort", forwardSessionAbort);
       session.finish();

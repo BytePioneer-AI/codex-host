@@ -139,9 +139,14 @@ function injectSignalOption(args: unknown[], optionsIndex: number, signal: Abort
   return next;
 }
 
-function sleepAbortable(ms: number, signal: AbortSignal, assertActive: () => void): Promise<void> {
+function sleepAbortable(
+  ms: number,
+  signal: AbortSignal,
+  assertActive: () => void,
+  maxWaitMs = 30_000,
+): Promise<void> {
   assertActive();
-  const bounded = Math.max(0, Math.min(30_000, Math.floor(ms)));
+  const bounded = Math.max(0, Math.min(maxWaitMs, Math.floor(ms)));
   if (bounded === 0) return Promise.resolve();
   return new Promise<void>((resolve, reject) => {
     const onAbort = () => {
@@ -614,6 +619,7 @@ function createWhitelistedPage(
           typeof ms === "number" && Number.isFinite(ms) ? ms : 0,
           signal,
           assertActive,
+          Math.max(30_000, Math.min(120_000, timeoutMs)),
         ),
       ),
     ),

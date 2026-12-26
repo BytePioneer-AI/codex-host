@@ -19,6 +19,25 @@ import type {
 } from "./sidebar-browser-diagnostics.ts";
 
 const MAX_DIALOG_TEXT_CHARS = 4096;
+const MAX_CLEAR_CHAIN = 8;
+const CLEAR_DISMISS_TIMEOUT_MS = 2_000;
+
+async function dismissDialogBounded(dialog: Dialog, timeoutMs: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      Promise.resolve()
+        .then(() => dialog.dismiss())
+        .catch(() => undefined),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, timeoutMs);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
 
 interface ActivePendingDialog {
   readonly generation: number;
@@ -62,6 +81,7 @@ export class SidebarBrowserDialogManager {
   private active: ActivePendingDialog | undefined;
   private generationValue = 0;
   private disposed = false;
+  private inFlightClear: Promise<void> | undefined;
   private readonly waiters = new Set<DialogWaiter>();
   private readonly nowFn: () => number;
 
@@ -353,20 +373,44 @@ export class SidebarBrowserDialogManager {
     return current.summary;
   }
 
-  /** Safely dismiss any residual pending dialog (e.g. on human takeover) without detaching listener. */
+  /** Safely dismiss any residual pending dialog (e.g. on takeover or navigation) without detaching listener. */
   async clear(reason = "Dialog cleared"): Promise<void> {
     const cancelError = new DialogWaitCancelledError(reason);
     for (const waiter of [...this.waiters]) {
       this.waiters.delete(waiter);
       waiter.onCancel(cancelError);
     }
-    const current = this.active;
-    if (current !== undefined && !current.handled) {
-      current.handled = true;
-      this.active = undefined;
-      await current.dialog.dismiss().catch(() => undefined);
-    } else {
-      this.active = undefined;
+    if (this.inFlightClear !== undefined) {
+      await this.inFlightClear;
+      return;
+    }
+    const clearing = (async () => {
+      for (let attempt = 0; attempt < MAX_CLEAR_CHAIN; attempt += 1) {
+        const current = this.active;
+        if (current === undefined || current.handled) {
+          this.active = undefined;
+          break;
+        }
+        current.handled = true;
+        this.active = undefined;
+        if (this.page.isClosed()) break;
+        try {
+          await dismissDialogBounded(current.dialog, CLEAR_DISMISS_TIMEOUT_MS);
+        } catch {
+          // Underlying page or dialog may already be detached; never block cleanup.
+        }
+      }
+      if (this.active !== undefined && (this.active.handled || this.page.isClosed())) {
+        this.active = undefined;
+      }
+    })();
+    this.inFlightClear = clearing;
+    try {
+      await clearing;
+    } finally {
+      if (this.inFlightClear === clearing) {
+        this.inFlightClear = undefined;
+      }
     }
   }
 

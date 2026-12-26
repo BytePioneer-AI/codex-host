@@ -307,7 +307,12 @@ const THREAD_SETTLED_METHODS = new Set([
   "thread/archived",
 ]);
 
-/** Subscribe to Host realtime events so thinking-hold tabs settle immediately when a turn ends. */
+/**
+ * Subscribe to Host realtime turn lifecycle events:
+ * - `turn/started`: implicitly release `user_control` on tabs bound to that thread while
+ *   keeping `needsFreshSnapshot = true` so the new turn must re-snapshot first;
+ * - turn completion / thread close: settle any inter-command thinking hold immediately.
+ */
 export function subscribeSidebarBrowserTurnSettlement(
   realtime: SidebarBrowserRealtimeSource | undefined,
   browser: SidebarBrowser,
@@ -319,6 +324,10 @@ export function subscribeSidebarBrowserTurnSettlement(
       return;
     }
     if (event.type !== "changed") return;
+    if (event.method === "turn/started") {
+      browser.notifyThreadTurnStarted(event.threadId);
+      return;
+    }
     if (
       THREAD_SETTLED_METHODS.has(event.method) ||
       (event.method === TURN_NOTIFICATION_METHOD && event.completedTurn !== undefined) ||

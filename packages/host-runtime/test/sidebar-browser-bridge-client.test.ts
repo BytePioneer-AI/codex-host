@@ -24,6 +24,7 @@ import {
   SidebarBrowserBridgeClientError,
   createHostSidebarBrowserMetadataResolver,
   readSidebarBrowserBridgeDescriptor,
+  resolveBridgeHttpTimeoutMs,
   resolveSidebarBrowserAgentLabel,
   routeSidebarBrowserControlRequest,
 } from "../src/sidebar-browser-bridge-client.js";
@@ -551,5 +552,17 @@ describe("sidebar-browser-bridge-client", () => {
       dataDirectory: dataDir,
     });
     expect(received[1]?.originHostId).toBe("local");
+  });
+
+  it("allocates bridge HTTP timeout headroom above command timeoutMs up to 120000ms", () => {
+    expect(resolveBridgeHttpTimeoutMs({ params: {} })).toBe(65_000);
+    expect(resolveBridgeHttpTimeoutMs({ timeoutMs: 90_000, params: { timeoutMs: 90_000 } })).toBe(
+      105_000,
+    );
+    expect(resolveBridgeHttpTimeoutMs({ params: { timeoutMs: 90_000 } })).toBe(105_000);
+    expect(resolveBridgeHttpTimeoutMs({ timeoutMs: 120_000, params: { timeoutMs: 120_000 } })).toBe(
+      135_000,
+    );
+    expect(resolveBridgeHttpTimeoutMs({ timeoutMs: 15_000 }, 2_000)).toBe(2_000);
   });
 });

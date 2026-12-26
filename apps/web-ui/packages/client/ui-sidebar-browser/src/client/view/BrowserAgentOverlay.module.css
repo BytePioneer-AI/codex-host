@@ -21,7 +21,7 @@
 @keyframes auraBreath {
   0%,
   100% {
-    opacity: 0.74;
+    opacity: 0.86;
   }
   50% {
     opacity: 1;
@@ -34,18 +34,6 @@
   }
   100% {
     opacity: 0;
-  }
-}
-
-@keyframes drivingDotHalo {
-  0% {
-    opacity: 0.65;
-    transform: scale(1);
-  }
-  70%,
-  100% {
-    opacity: 0;
-    transform: scale(2.4);
   }
 }
 
@@ -135,21 +123,25 @@
 }
 
 .overlayRoot {
-  --sb-aura-core: var(--dsw-alias-brand-primary);
+  --sb-aura-core: color-mix(
+    in oklch,
+    var(--dsw-alias-brand-primary) 55%,
+    var(--dsw-static-blue-500) 45%
+  );
   --sb-aura-cyan: color-mix(
     in oklch,
-    var(--dsw-static-blue-300) 68%,
-    var(--dsw-static-green-400) 32%
+    var(--dsw-static-blue-450) 64%,
+    var(--dsw-static-green-400) 36%
   );
   --sb-aura-iris: color-mix(
     in oklch,
-    var(--dsw-alias-brand-primary) 64%,
-    var(--dsw-static-red-400) 36%
+    var(--dsw-static-deepseek-450) 58%,
+    var(--dsw-static-red-400) 42%
   );
   --sb-aura-crest: color-mix(
     in srgb,
-    var(--dsw-static-neutral-00) 84%,
-    var(--dsw-static-blue-300) 16%
+    var(--dsw-static-neutral-00) 66%,
+    var(--dsw-static-blue-400) 34%
   );
   position: absolute;
   inset: 0;
@@ -161,17 +153,22 @@
 }
 
 :global(body[data-ds-dark-theme]) .overlayRoot {
+  --sb-aura-core: var(--dsw-alias-brand-primary);
   --sb-aura-cyan: color-mix(
     in oklch,
-    var(--dsw-static-blue-300) 72%,
-    var(--dsw-static-green-400) 28%
+    var(--dsw-static-blue-400) 66%,
+    var(--dsw-static-green-400) 34%
   );
   --sb-aura-iris: color-mix(
     in oklch,
-    var(--dsw-static-deepseek-300) 58%,
-    var(--dsw-static-red-400) 42%
+    var(--dsw-static-deepseek-450) 54%,
+    var(--dsw-static-red-400) 46%
   );
-  --sb-aura-crest: var(--dsw-static-neutral-00);
+  --sb-aura-crest: color-mix(
+    in srgb,
+    var(--dsw-static-neutral-00) 76%,
+    var(--dsw-static-blue-300) 24%
+  );
 }
 
 .stage {
@@ -184,7 +181,7 @@
 
 /* ==================== Three-Layer GPU Liquid Optical Aura ==================== */
 
-/* Layer 1: 28px exponentially-feathered flowing aurora wash (zero hard edge, zero blur repaint). */
+/* Layer 1: 32px exponentially-feathered flowing aurora wash (zero hard edge, zero blur repaint). */
 .auraBloom {
   position: absolute;
   inset: 0;
@@ -197,60 +194,60 @@
     linear-gradient(
       180deg,
       #000 0%,
-      rgba(0, 0, 0, 0.42) 8px,
-      rgba(0, 0, 0, 0.1) 18px,
-      transparent 30px
+      rgba(0, 0, 0, 0.64) 10px,
+      rgba(0, 0, 0, 0.25) 20px,
+      transparent 32px
     ),
     linear-gradient(
       0deg,
       #000 0%,
-      rgba(0, 0, 0, 0.42) 8px,
-      rgba(0, 0, 0, 0.1) 18px,
-      transparent 30px
+      rgba(0, 0, 0, 0.64) 10px,
+      rgba(0, 0, 0, 0.25) 20px,
+      transparent 32px
     ),
     linear-gradient(
       90deg,
       #000 0%,
-      rgba(0, 0, 0, 0.42) 8px,
-      rgba(0, 0, 0, 0.1) 18px,
-      transparent 30px
+      rgba(0, 0, 0, 0.64) 10px,
+      rgba(0, 0, 0, 0.25) 20px,
+      transparent 32px
     ),
     linear-gradient(
       270deg,
       #000 0%,
-      rgba(0, 0, 0, 0.42) 8px,
-      rgba(0, 0, 0, 0.1) 18px,
-      transparent 30px
+      rgba(0, 0, 0, 0.64) 10px,
+      rgba(0, 0, 0, 0.25) 20px,
+      transparent 32px
     );
   -webkit-mask-composite: source-over;
   mask-image:
     linear-gradient(
       180deg,
       #000 0%,
-      rgba(0, 0, 0, 0.42) 8px,
-      rgba(0, 0, 0, 0.1) 18px,
-      transparent 30px
+      rgba(0, 0, 0, 0.64) 10px,
+      rgba(0, 0, 0, 0.25) 20px,
+      transparent 32px
     ),
     linear-gradient(
       0deg,
       #000 0%,
-      rgba(0, 0, 0, 0.42) 8px,
-      rgba(0, 0, 0, 0.1) 18px,
-      transparent 30px
+      rgba(0, 0, 0, 0.64) 10px,
+      rgba(0, 0, 0, 0.25) 20px,
+      transparent 32px
     ),
     linear-gradient(
       90deg,
       #000 0%,
-      rgba(0, 0, 0, 0.42) 8px,
-      rgba(0, 0, 0, 0.1) 18px,
-      transparent 30px
+      rgba(0, 0, 0, 0.64) 10px,
+      rgba(0, 0, 0, 0.25) 20px,
+      transparent 32px
     ),
     linear-gradient(
       270deg,
       #000 0%,
-      rgba(0, 0, 0, 0.42) 8px,
-      rgba(0, 0, 0, 0.1) 18px,
-      transparent 30px
+      rgba(0, 0, 0, 0.64) 10px,
+      rgba(0, 0, 0, 0.25) 20px,
+      transparent 32px
     );
   mask-composite: add;
   transition: opacity var(--dsw-duration-fast) var(--dsw-ease-in);
@@ -266,13 +263,13 @@
   translate: -50% -50%;
   background: conic-gradient(
     from 28deg,
-    color-mix(in srgb, var(--sb-aura-cyan) 34%, transparent) 0deg,
-    color-mix(in srgb, var(--sb-aura-core) 44%, transparent) 72deg,
-    color-mix(in srgb, var(--sb-aura-iris) 38%, transparent) 144deg,
-    color-mix(in srgb, var(--sb-aura-core) 16%, transparent) 204deg,
-    color-mix(in srgb, var(--sb-aura-cyan) 38%, transparent) 276deg,
-    color-mix(in srgb, var(--sb-aura-iris) 30%, transparent) 326deg,
-    color-mix(in srgb, var(--sb-aura-cyan) 34%, transparent) 360deg
+    color-mix(in srgb, var(--sb-aura-cyan) 64%, transparent) 0deg,
+    color-mix(in srgb, var(--sb-aura-core) 76%, transparent) 68deg,
+    color-mix(in srgb, var(--sb-aura-iris) 68%, transparent) 138deg,
+    color-mix(in srgb, var(--sb-aura-core) 48%, transparent) 198deg,
+    color-mix(in srgb, var(--sb-aura-cyan) 72%, transparent) 268deg,
+    color-mix(in srgb, var(--sb-aura-iris) 60%, transparent) 322deg,
+    color-mix(in srgb, var(--sb-aura-cyan) 64%, transparent) 360deg
   );
   animation: auraBloomSpin 8.5s linear infinite;
   animation-play-state: paused;
@@ -281,18 +278,18 @@
 :global(body[data-ds-dark-theme]) .auraBloom::before {
   background: conic-gradient(
     from 28deg,
-    color-mix(in srgb, var(--sb-aura-cyan) 42%, transparent) 0deg,
-    color-mix(in srgb, var(--sb-aura-core) 52%, transparent) 72deg,
-    color-mix(in srgb, var(--sb-aura-iris) 46%, transparent) 144deg,
-    color-mix(in srgb, var(--sb-aura-core) 20%, transparent) 204deg,
-    color-mix(in srgb, var(--sb-aura-cyan) 46%, transparent) 276deg,
-    color-mix(in srgb, var(--sb-aura-iris) 36%, transparent) 326deg,
-    color-mix(in srgb, var(--sb-aura-cyan) 42%, transparent) 360deg
+    color-mix(in srgb, var(--sb-aura-cyan) 68%, transparent) 0deg,
+    color-mix(in srgb, var(--sb-aura-core) 80%, transparent) 68deg,
+    color-mix(in srgb, var(--sb-aura-iris) 72%, transparent) 138deg,
+    color-mix(in srgb, var(--sb-aura-core) 50%, transparent) 198deg,
+    color-mix(in srgb, var(--sb-aura-cyan) 74%, transparent) 268deg,
+    color-mix(in srgb, var(--sb-aura-iris) 62%, transparent) 322deg,
+    color-mix(in srgb, var(--sb-aura-cyan) 68%, transparent) 360deg
   );
 }
 
 .auraBloom[data-active="true"] {
-  opacity: 0.92;
+  opacity: 0.96;
   transition: opacity var(--dsw-duration-slow) var(--dsw-ease-out);
   animation: auraBreath 4s ease-in-out infinite;
 }
@@ -302,13 +299,13 @@
   animation-play-state: var(--dsh-anim-play-state, running);
 }
 
-/* Layer 2: 1.5px counter-rotating specular rim with ~54% quiet negative space. */
+/* Layer 2: 2.5px counter-rotating specular rim with continuous chromatic base and dual wave crests. */
 .auraRim {
   position: absolute;
   inset: 0;
   z-index: 4;
   box-sizing: border-box;
-  padding: 1.5px;
+  padding: 2.5px;
   overflow: hidden;
   container-type: size;
   pointer-events: none;
@@ -335,14 +332,18 @@
   translate: -50% -50%;
   background: conic-gradient(
     from 140deg,
-    color-mix(in srgb, var(--sb-aura-core) 8%, transparent) 0deg 88deg,
-    color-mix(in srgb, var(--sb-aura-cyan) 62%, transparent) 126deg,
-    color-mix(in srgb, var(--sb-aura-crest) 92%, transparent) 152deg,
-    color-mix(in srgb, var(--sb-aura-core) 78%, transparent) 178deg,
-    color-mix(in srgb, var(--sb-aura-iris) 66%, transparent) 212deg,
-    color-mix(in srgb, var(--sb-aura-core) 8%, transparent) 248deg 300deg,
-    color-mix(in srgb, var(--sb-aura-cyan) 42%, transparent) 328deg,
-    color-mix(in srgb, var(--sb-aura-core) 8%, transparent) 360deg
+    color-mix(in srgb, var(--sb-aura-core) 54%, transparent) 0deg,
+    color-mix(in srgb, var(--sb-aura-cyan) 74%, transparent) 52deg,
+    color-mix(in srgb, var(--sb-aura-iris) 58%, transparent) 92deg,
+    color-mix(in srgb, var(--sb-aura-cyan) 92%, transparent) 128deg,
+    color-mix(in srgb, var(--sb-aura-crest) 98%, transparent) 152deg,
+    color-mix(in srgb, var(--sb-aura-core) 96%, transparent) 176deg,
+    color-mix(in srgb, var(--sb-aura-iris) 88%, transparent) 212deg,
+    color-mix(in srgb, var(--sb-aura-core) 52%, transparent) 256deg,
+    color-mix(in srgb, var(--sb-aura-cyan) 86%, transparent) 298deg,
+    color-mix(in srgb, var(--sb-aura-crest) 94%, transparent) 322deg,
+    color-mix(in srgb, var(--sb-aura-iris) 76%, transparent) 344deg,
+    color-mix(in srgb, var(--sb-aura-core) 54%, transparent) 360deg
   );
   animation: auraRimSpin 6.8s linear infinite;
   animation-play-state: paused;
@@ -358,29 +359,29 @@
   animation-play-state: var(--dsh-anim-play-state, running);
 }
 
-/* Layer 3: soft top seam reflection fusing the toolbar hairline with the viewport aura. */
+/* Layer 3: 2px top seam refraction fusing the toolbar hairline with the viewport aura. */
 .auraTopSeam {
   position: absolute;
   top: 0;
   right: 0;
   left: 0;
   z-index: 4;
-  height: 1.5px;
+  height: 2px;
   pointer-events: none;
   opacity: 0;
   background: linear-gradient(
     90deg,
-    transparent 4%,
-    color-mix(in srgb, var(--sb-aura-cyan) 48%, transparent) 28%,
-    color-mix(in srgb, var(--sb-aura-crest) 78%, transparent) 50%,
-    color-mix(in srgb, var(--sb-aura-iris) 48%, transparent) 72%,
-    transparent 96%
+    color-mix(in srgb, var(--sb-aura-core) 32%, transparent) 0%,
+    color-mix(in srgb, var(--sb-aura-cyan) 82%, transparent) 24%,
+    color-mix(in srgb, var(--sb-aura-crest) 96%, transparent) 50%,
+    color-mix(in srgb, var(--sb-aura-iris) 82%, transparent) 76%,
+    color-mix(in srgb, var(--sb-aura-core) 32%, transparent) 100%
   );
   transition: opacity var(--dsw-duration-fast) var(--dsw-ease-in);
 }
 
 .auraTopSeam[data-active="true"] {
-  opacity: 0.85;
+  opacity: 0.95;
   transition: opacity var(--dsw-duration-slow) var(--dsw-ease-out);
 }
 
@@ -562,13 +563,13 @@
     var(--dsw-radius-pill);
 }
 
-/* ==================== Frosted Smart-Sidestep Floating HUD ==================== */
+/* ==================== Architectural Precision Floating HUD ==================== */
 
 .hudDock {
   position: absolute;
-  right: 10px;
-  left: 10px;
-  bottom: max(10px, env(safe-area-inset-bottom));
+  right: 12px;
+  left: 12px;
+  bottom: max(14px, env(safe-area-inset-bottom));
   z-index: 5;
   display: flex;
   justify-content: center;
@@ -585,7 +586,7 @@
 }
 
 .hudDock[data-placement="top-right"] {
-  top: 8px;
+  top: 10px;
   bottom: auto;
   justify-content: flex-end;
 }
@@ -593,58 +594,67 @@
 .hudPill {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
   max-width: 100%;
   min-width: 0;
-  min-height: 36px;
+  min-height: 44px;
   box-sizing: border-box;
-  padding: 4px 5px 4px 12px;
+  padding: 6px 6px 6px 14px;
   color: var(--dsw-alias-label-primary);
-  background: var(--dsw-menu-surface-fill);
+  background: color-mix(in srgb, var(--dsw-alias-bg-layer-1) 96%, var(--dsw-static-neutral-50) 4%);
   -webkit-backdrop-filter: var(--dsw-menu-backdrop-filter);
   backdrop-filter: var(--dsw-menu-backdrop-filter);
   border: 0;
-  border-radius: calc(var(--dsw-radius-lg) - 2px);
+  border-radius: var(--dsw-radius-panel);
+  --dsw-elevation-stroke-color: var(--dsw-alias-border-l4);
   box-shadow:
-    inset 0 0.5px 0 color-mix(in srgb, var(--dsw-static-neutral-00) 65%, transparent),
-    var(--dsw-elevation-panel);
+    inset 0 1px 0 color-mix(in srgb, var(--dsw-static-neutral-00) 92%, transparent),
+    var(--dsw-elevation-prominent);
   pointer-events: auto;
 }
 
 :global(body[data-ds-dark-theme]) .hudPill {
+  background: color-mix(
+    in srgb,
+    color-mix(
+        in srgb,
+        var(--dsw-static-neutral-bluish-950) 58%,
+        var(--dsw-static-neutral-bluish-900) 42%
+      )
+      96%,
+    transparent
+  );
+  --dsw-elevation-stroke-color: color-mix(in srgb, var(--dsw-static-neutral-00) 14%, transparent);
   box-shadow:
-    inset 0 0.5px 0 color-mix(in srgb, var(--dsw-static-neutral-00) 10%, transparent),
-    var(--dsw-elevation-panel);
+    inset 0 1px 0 color-mix(in srgb, var(--dsw-static-neutral-00) 8%, transparent),
+    var(--dsw-elevation-prominent);
 }
 
 .hudDock[data-placement="top-right"] .actionCopy {
   display: none;
 }
 
-.drivingDot {
-  position: relative;
+.identityBadge {
+  display: inline-flex;
   flex: none;
-  width: 6px;
-  height: 6px;
-  border-radius: var(--dsw-radius-pill);
-  background: var(--dsw-alias-brand-primary);
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  color: var(--dsw-alias-label-secondary);
 }
 
-.drivingDot::after {
-  content: "";
-  position: absolute;
-  inset: -2px;
-  border-radius: var(--dsw-radius-pill);
-  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 42%, transparent);
-  animation: drivingDotHalo 2.2s var(--dsw-ease-out) infinite;
+.userIdentityBadge {
+  color: var(--dsw-alias-label-tertiary);
 }
 
-.userDot {
+.harnessGlyph {
+  display: block;
   flex: none;
-  width: 6px;
-  height: 6px;
-  border-radius: var(--dsw-radius-pill);
-  background: var(--dsw-alias-label-tertiary);
+}
+
+.fallbackGlyph {
+  color: var(--dsw-alias-label-secondary);
 }
 
 .hudText {
@@ -657,12 +667,18 @@
 
 .agentName {
   flex: none;
-  max-width: 220px;
+  max-width: 240px;
   overflow: hidden;
   color: var(--dsw-alias-label-primary);
   font: var(--dsw-font-xs-strong-13);
+  letter-spacing: var(--dsw-tracking-ui);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+:global(body[data-ds-dark-theme]) .agentName,
+:global(body[data-ds-dark-theme]) .userLabel {
+  color: color-mix(in srgb, var(--dsw-alias-label-primary) 90%, transparent);
 }
 
 .actionCopy {
@@ -678,59 +694,123 @@
 .userLabel {
   min-width: 0;
   overflow: hidden;
-  color: var(--dsw-alias-label-secondary);
-  font: var(--dsw-font-xxs-12);
+  color: var(--dsw-alias-label-primary);
+  font: var(--dsw-font-xs-strong-13);
+  letter-spacing: var(--dsw-tracking-ui);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.hudActionButton {
+.hudControls {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   flex: none;
-  height: 26px;
-  min-height: 26px;
-  padding: 0 11px;
-  font: var(--dsw-font-xxs-strong-12);
-  border-radius: var(--dsw-radius-sm);
+}
+
+/* Concentric 10px (16px outer - 6px inset) outlined precision action buttons. */
+.hudPill .hudActionButton,
+.degradedRow .hudActionButton {
+  flex: none;
+  box-sizing: border-box;
+  height: 32px;
+  min-height: 32px;
+  padding: 0 14px 0 12px;
+  gap: 6px;
+  font: var(--dsw-font-xs-strong-13);
+  letter-spacing: var(--dsw-tracking-control);
+  border-radius: var(--dsw-radius-md);
+  white-space: nowrap;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    border-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    box-shadow var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
 }
 
 .hudActionButton.hudTakeoverButton {
-  color: var(--dsw-alias-label-primary-inverted);
-  background: var(--dsw-alias-label-primary);
-  box-shadow:
-    inset 0 0.5px 0 color-mix(in srgb, var(--dsw-alias-label-primary-inverted) 18%, transparent),
-    var(--dsw-control-shadow);
+  color: var(--dsw-alias-brand-primary);
+  background: color-mix(
+    in srgb,
+    var(--dsw-alias-brand-primary) 7%,
+    var(--dsw-alias-bg-layer-1) 93%
+  );
+  border: 1px solid color-mix(in srgb, var(--dsw-alias-brand-primary) 38%, transparent);
+  box-shadow: none;
+}
+
+:global(body[data-ds-dark-theme]) .hudActionButton.hudTakeoverButton {
+  color: color-mix(in srgb, var(--dsw-alias-link) 92%, var(--dsw-static-neutral-00) 8%);
+  background: color-mix(in srgb, var(--dsw-alias-link) 9%, transparent);
+  border: 1px solid color-mix(in srgb, var(--dsw-alias-link) 46%, transparent);
 }
 
 .hudActionButton.hudTakeoverButton:active:not(:disabled) {
-  background: color-mix(in srgb, var(--dsw-alias-label-primary) 78%, var(--dsw-alias-bg-base));
-  box-shadow: var(--dsw-control-shadow-active);
+  background: color-mix(
+    in srgb,
+    var(--dsw-alias-brand-primary) 16%,
+    var(--dsw-alias-bg-layer-1) 84%
+  );
+  border-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 62%, transparent);
+}
+
+:global(body[data-ds-dark-theme]) .hudActionButton.hudTakeoverButton:active:not(:disabled) {
+  background: color-mix(in srgb, var(--dsw-alias-link) 20%, transparent);
+  border-color: color-mix(in srgb, var(--dsw-alias-link) 72%, transparent);
 }
 
 .hudActionButton.hudHandbackButton {
   color: var(--dsw-alias-label-primary);
-  background: var(--dsw-alias-button-elevated-fill);
-  box-shadow:
-    inset 0 0 0 var(--dsw-hairline-width) var(--dsw-alias-border-l3),
-    var(--dsw-control-shadow);
+  background: var(--dsw-alias-bg-layer-1);
+  border: 1px solid var(--dsw-alias-border-l3);
+  box-shadow: var(--dsw-control-shadow);
+}
+
+:global(body[data-ds-dark-theme]) .hudActionButton.hudHandbackButton {
+  color: color-mix(in srgb, var(--dsw-alias-label-primary) 94%, transparent);
+  background: color-mix(in srgb, var(--dsw-static-neutral-00) 7%, transparent);
+  border: 1px solid color-mix(in srgb, var(--dsw-static-neutral-00) 20%, transparent);
+  box-shadow: none;
 }
 
 .hudActionButton.hudHandbackButton:active:not(:disabled) {
   background: var(--dsw-alias-interactive-bg-active);
-  box-shadow:
-    inset 0 0 0 var(--dsw-hairline-width) var(--dsw-alias-border-l4),
-    var(--dsw-control-shadow-active);
+  border-color: var(--dsw-alias-border-l4);
+  box-shadow: var(--dsw-control-shadow-active);
+}
+
+:global(body[data-ds-dark-theme]) .hudActionButton.hudHandbackButton:active:not(:disabled) {
+  background: color-mix(in srgb, var(--dsw-static-neutral-00) 15%, transparent);
+  border-color: color-mix(in srgb, var(--dsw-static-neutral-00) 32%, transparent);
+  box-shadow: none;
 }
 
 @media (hover: hover) and (pointer: fine) {
   .hudActionButton.hudTakeoverButton:hover:not(:disabled) {
-    background: color-mix(in srgb, var(--dsw-alias-label-primary) 86%, var(--dsw-alias-bg-base));
+    background: color-mix(
+      in srgb,
+      var(--dsw-alias-brand-primary) 12%,
+      var(--dsw-alias-bg-layer-1) 88%
+    );
+    border-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 56%, transparent);
+  }
+
+  :global(body[data-ds-dark-theme]) .hudActionButton.hudTakeoverButton:hover:not(:disabled) {
+    color: var(--dsw-static-blue-300);
+    background: color-mix(in srgb, var(--dsw-alias-link) 15%, transparent);
+    border-color: color-mix(in srgb, var(--dsw-alias-link) 66%, transparent);
   }
 
   .hudActionButton.hudHandbackButton:hover:not(:disabled) {
-    background: var(--dsw-alias-button-floating-hover);
-    box-shadow:
-      inset 0 0 0 var(--dsw-hairline-width) var(--dsw-alias-border-l4),
-      var(--dsw-control-shadow);
+    background: var(--dsw-static-neutral-50);
+    border-color: var(--dsw-alias-border-l4);
+  }
+
+  :global(body[data-ds-dark-theme]) .hudActionButton.hudHandbackButton:hover:not(:disabled) {
+    color: var(--dsw-alias-label-primary);
+    background: color-mix(in srgb, var(--dsw-static-neutral-00) 12%, transparent);
+    border-color: color-mix(in srgb, var(--dsw-static-neutral-00) 30%, transparent);
   }
 }
 
@@ -739,13 +819,13 @@
   flex: none;
   align-items: center;
   justify-content: center;
-  width: 26px;
-  height: 26px;
+  width: 32px;
+  height: 32px;
   padding: 0;
-  color: var(--dsw-alias-label-tertiary);
+  color: var(--dsw-alias-label-secondary);
   background: transparent;
   border: 0;
-  border-radius: var(--dsw-radius-sm);
+  border-radius: var(--dsw-radius-md);
   cursor: pointer;
   transition:
     background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
@@ -760,29 +840,81 @@
 .hudDismissButton:focus-visible {
   outline: var(--dsw-focus-ring-width) solid
     var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
-  outline-offset: 1px;
+  outline-offset: -1px;
 }
 
 .cornerDock {
   position: absolute;
-  right: 10px;
-  bottom: max(10px, env(safe-area-inset-bottom));
+  right: 12px;
+  bottom: max(14px, env(safe-area-inset-bottom));
   z-index: 5;
   pointer-events: none;
 }
 
-.cornerHandbackButton {
+.cornerDock .cornerHandbackButton {
   pointer-events: auto;
-  height: 30px;
-  min-height: 30px;
-  padding: 0 11px;
+  box-sizing: border-box;
+  height: 36px;
+  min-height: 36px;
+  padding: 0 14px 0 12px;
+  gap: 6px;
   color: var(--dsw-alias-label-primary);
-  font: var(--dsw-font-xxs-strong-12);
+  font: var(--dsw-font-xs-strong-13);
+  letter-spacing: var(--dsw-tracking-control);
+  border: 1px solid var(--dsw-alias-border-l4);
   border-radius: var(--dsw-radius-md);
-  background: var(--dsw-menu-surface-fill);
+  background: color-mix(in srgb, var(--dsw-alias-bg-layer-1) 96%, var(--dsw-static-neutral-50) 4%);
   -webkit-backdrop-filter: var(--dsw-menu-backdrop-filter);
   backdrop-filter: var(--dsw-menu-backdrop-filter);
-  box-shadow: var(--dsw-elevation-panel);
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--dsw-static-neutral-00) 92%, transparent),
+    var(--dsw-elevation-panel);
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    border-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
+}
+
+:global(body[data-ds-dark-theme]) .cornerDock .cornerHandbackButton {
+  color: color-mix(in srgb, var(--dsw-alias-label-primary) 94%, transparent);
+  background: color-mix(
+    in srgb,
+    color-mix(
+        in srgb,
+        var(--dsw-static-neutral-bluish-950) 58%,
+        var(--dsw-static-neutral-bluish-900) 42%
+      )
+      96%,
+    transparent
+  );
+  border: 1px solid color-mix(in srgb, var(--dsw-static-neutral-00) 18%, transparent);
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--dsw-static-neutral-00) 8%, transparent),
+    var(--dsw-elevation-panel);
+}
+
+.cornerDock .cornerHandbackButton:active:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-active);
+  border-color: var(--dsw-alias-border-l4);
+}
+
+:global(body[data-ds-dark-theme]) .cornerDock .cornerHandbackButton:active:not(:disabled) {
+  background: color-mix(in srgb, var(--dsw-static-neutral-bluish-850) 98%, transparent);
+  border-color: color-mix(in srgb, var(--dsw-static-neutral-00) 30%, transparent);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .cornerDock .cornerHandbackButton:hover:not(:disabled) {
+    background: var(--dsw-alias-bg-layer-1);
+    border-color: color-mix(in srgb, var(--dsw-static-neutral-bluish-1000) 26%, transparent);
+  }
+
+  :global(body[data-ds-dark-theme]) .cornerDock .cornerHandbackButton:hover:not(:disabled) {
+    color: var(--dsw-alias-label-primary);
+    background: color-mix(in srgb, var(--dsw-static-neutral-bluish-875) 98%, transparent);
+    border-color: color-mix(in srgb, var(--dsw-static-neutral-00) 28%, transparent);
+  }
 }
 
 /* ==================== Non-Stream Native Carrier Degraded Top Bar ==================== */
@@ -795,11 +927,20 @@
   border-bottom: var(--dsw-hairline-width) solid var(--dsw-alias-border-l3);
 }
 
+:global(body[data-ds-dark-theme]) .degradedWrap {
+  background: color-mix(
+    in srgb,
+    var(--dsw-static-neutral-bluish-950) 58%,
+    var(--dsw-static-neutral-bluish-900) 42%
+  );
+  border-bottom-color: color-mix(in srgb, var(--dsw-static-neutral-00) 12%, transparent);
+}
+
 .degradedBeam {
   position: relative;
   height: 2px;
   overflow: hidden;
-  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 16%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 12%, transparent);
 }
 
 .degradedBeam::after {
@@ -820,9 +961,10 @@
 .degradedRow {
   display: flex;
   align-items: center;
-  gap: 8px;
-  min-height: 32px;
-  padding: 4px 10px;
+  gap: 12px;
+  min-height: 44px;
+  box-sizing: border-box;
+  padding: 6px 12px 6px 14px;
 }
 
 .degradedText {
@@ -845,77 +987,93 @@
       linear-gradient(
         180deg,
         #000 0%,
-        rgba(0, 0, 0, 0.36) 6px,
-        rgba(0, 0, 0, 0.08) 13px,
-        transparent 20px
+        rgba(0, 0, 0, 0.56) 7px,
+        rgba(0, 0, 0, 0.2) 14px,
+        transparent 22px
       ),
       linear-gradient(
         0deg,
         #000 0%,
-        rgba(0, 0, 0, 0.36) 6px,
-        rgba(0, 0, 0, 0.08) 13px,
-        transparent 20px
+        rgba(0, 0, 0, 0.56) 7px,
+        rgba(0, 0, 0, 0.2) 14px,
+        transparent 22px
       ),
       linear-gradient(
         90deg,
         #000 0%,
-        rgba(0, 0, 0, 0.36) 6px,
-        rgba(0, 0, 0, 0.08) 13px,
-        transparent 20px
+        rgba(0, 0, 0, 0.56) 7px,
+        rgba(0, 0, 0, 0.2) 14px,
+        transparent 22px
       ),
       linear-gradient(
         270deg,
         #000 0%,
-        rgba(0, 0, 0, 0.36) 6px,
-        rgba(0, 0, 0, 0.08) 13px,
-        transparent 20px
+        rgba(0, 0, 0, 0.56) 7px,
+        rgba(0, 0, 0, 0.2) 14px,
+        transparent 22px
       );
     mask-image:
       linear-gradient(
         180deg,
         #000 0%,
-        rgba(0, 0, 0, 0.36) 6px,
-        rgba(0, 0, 0, 0.08) 13px,
-        transparent 20px
+        rgba(0, 0, 0, 0.56) 7px,
+        rgba(0, 0, 0, 0.2) 14px,
+        transparent 22px
       ),
       linear-gradient(
         0deg,
         #000 0%,
-        rgba(0, 0, 0, 0.36) 6px,
-        rgba(0, 0, 0, 0.08) 13px,
-        transparent 20px
+        rgba(0, 0, 0, 0.56) 7px,
+        rgba(0, 0, 0, 0.2) 14px,
+        transparent 22px
       ),
       linear-gradient(
         90deg,
         #000 0%,
-        rgba(0, 0, 0, 0.36) 6px,
-        rgba(0, 0, 0, 0.08) 13px,
-        transparent 20px
+        rgba(0, 0, 0, 0.56) 7px,
+        rgba(0, 0, 0, 0.2) 14px,
+        transparent 22px
       ),
       linear-gradient(
         270deg,
         #000 0%,
-        rgba(0, 0, 0, 0.36) 6px,
-        rgba(0, 0, 0, 0.08) 13px,
-        transparent 20px
+        rgba(0, 0, 0, 0.56) 7px,
+        rgba(0, 0, 0, 0.2) 14px,
+        transparent 22px
       );
+  }
+
+  .auraRim {
+    padding: 2px;
+  }
+
+  .hudDock {
+    right: 8px;
+    left: 8px;
+    bottom: max(10px, env(safe-area-inset-bottom));
   }
 
   .hudPill {
     gap: 8px;
-    padding: 4px 5px 4px 10px;
+    min-height: 42px;
+    padding: 5px 5px 5px 12px;
+  }
+
+  .hudPill .hudActionButton {
+    padding: 0 12px 0 10px;
   }
 
   .agentName {
-    max-width: 180px;
+    max-width: 170px;
   }
 }
 
 @media (pointer: coarse) {
-  .hudActionButton,
-  .cornerHandbackButton {
+  .hudPill .hudActionButton,
+  .degradedRow .hudActionButton,
+  .cornerDock .cornerHandbackButton {
     min-height: 44px;
-    min-width: 68px;
+    min-width: 72px;
   }
 
   .hudDismissButton {
@@ -927,7 +1085,7 @@
 @media (prefers-reduced-motion: reduce) {
   .auraBloom[data-active="true"] {
     animation: none;
-    opacity: 0.62;
+    opacity: 0.86;
   }
 
   .auraBloom::before,
@@ -939,10 +1097,13 @@
   }
 
   .auraRim[data-active="true"] {
-    opacity: 0.72;
+    opacity: 0.9;
   }
 
-  .drivingDot::after,
+  .auraTopSeam[data-active="true"] {
+    opacity: 0.88;
+  }
+
   .degradedBeam::after,
   .takeoverFlash,
   .clickRingPrimary,
@@ -955,6 +1116,10 @@
 
   .cursorTrack,
   .hudDock,
+  .hudPill .hudActionButton,
+  .degradedRow .hudActionButton,
+  .hudDismissButton,
+  .cornerDock .cornerHandbackButton,
   .auraBloom,
   .auraRim,
   .auraTopSeam {

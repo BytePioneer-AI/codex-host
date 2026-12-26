@@ -5,7 +5,7 @@ export type DocumentCodeKey = keyof typeof en;
 
 declare module "@deepseek-ai/dsh-client-ui-slots" {
   interface LocaleNamespaceMap {
-    documentCode: DocumentCodeKey;
+    sidebarCodePreview: DocumentCodeKey;
   }
 }
 

@@ -463,32 +463,6 @@
   word-break: break-word;
 }
 
-/* Plain text keeps the shared document inset while edge-to-edge renderers can
-   fill the scroller themselves. */
-.textDocument {
-  box-sizing: border-box;
-  min-width: 100%;
-  min-height: 100%;
-  padding: 8px;
-}
-
-/* One page of lines; pages abut so the file reads as one. */
-.page {
-  margin: 0;
-  font: var(--dsw-font-markdown-code-block);
-  font-variant-ligatures: none;
-  white-space: inherit;
-}
-
-/* The files tree row's 10px side inset, so a line's text sits where a row's does. */
-.line {
-  padding: 0 10px;
-}
-
-.lineTarget {
-  background: var(--dsw-alias-interactive-bg-hover);
-}
-
 /* The failure with nothing read yet: the whole body, centred a little above
    the middle (the spacer below). Fills the body's content box exactly (a
    percentage height resolves against it), so the body does not scroll. The

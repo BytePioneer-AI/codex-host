@@ -24,16 +24,9 @@ import type { WorkspaceFileText } from "@deepseek-ai/dsh-api-workspace-files/typ
 import { sanitizePersistedEditSession, type EditSessionState } from "./edit-state.ts";
 import type { DocumentFileBytes } from "./rpc.ts";
 import type { DocumentLoadMode } from "./document/registry.ts";
+import type { TextPage } from "./text/lines.ts";
 
-/**
- * One page as the store keeps it: its text and the Host's line count, which
- * tells a page past the file's last line (`lines: 0`) from a page holding one
- * empty line (`lines: 1`, `text: ''`).
- */
-export interface TextPage {
-  readonly text: string;
-  readonly lines: number;
-}
+export type { TextPage } from "./text/lines.ts";
 
 /** One tab's pages and view. */
 export interface TextTabState {

@@ -241,7 +241,7 @@ export class AccessTokenStore {
   }
 
   /** Adopt another process's change and report a token that is no longer current. */
-  private sync(context?: TokenRevocationContext): void {
+  sync(context?: TokenRevocationContext): void {
     if (this.fileSignature() === this.signature) return;
     const previous = this.token?.id;
     const projects = this.projects;

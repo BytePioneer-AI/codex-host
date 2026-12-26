@@ -8,6 +8,8 @@ import { basename, isAbsolute, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { RpcError } from "./transport.ts";
 import type { ProjectAccess } from "./project-access.ts";
+import type { AccessTokenStore } from "./access-tokens.ts";
+import type { CredentialConnections } from "./auth.ts";
 
 const DOWNLOAD_TICKET_TTL_MS = 60_000;
 const MAX_DOWNLOAD_TICKETS = 256;
@@ -61,6 +63,24 @@ export class WorkspaceDownloadTickets {
       path: entry.path,
       ...(entry.owner !== undefined ? { owner: entry.owner } : {}),
     };
+  }
+
+  /** Ticket-only requests bypass the normal auth gate, including its revocation tracking. */
+  redeem(
+    token: string,
+    response: ServerResponse,
+    tokens: AccessTokenStore | undefined,
+    connections: CredentialConnections,
+  ): WorkspaceDownloadGrant | undefined {
+    // Sync before lookup. A different Web process may even have reissued the same project.
+    if (this.tickets.has(token)) tokens?.sync();
+    const grant = this.resolve(token);
+    if (grant === undefined) {
+      response
+        .writeHead(401, { "content-type": "text/plain", "cache-control": "no-store" })
+        .end("download link expired");
+    } else if (grant.owner) connections.track(grant.owner, response);
+    return grant;
   }
 
   revokeOwner(owner: string): void {

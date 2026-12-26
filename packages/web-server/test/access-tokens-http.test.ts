@@ -15,6 +15,8 @@ import { FakeChHost, startFakeChDebugger } from "./support/ch-host.ts";
 import { PNG } from "./support/image.ts";
 import { startServer } from "./support/server.ts";
 import type { WorkspaceView } from "../src/workspaces.ts";
+import { AccessTokenStore } from "../src/access-tokens.ts";
+import { DataDir } from "../src/store.ts";
 
 const LOCAL_TOKEN = "local-token-for-http-tests";
 
@@ -337,13 +339,34 @@ it("issues a local project's own link only after enabling sharing on a configure
     (await send(base, "/api/auth/status", { headers: bearer(machine.secret) })).status,
     200,
   );
-  assert.ok((await copy()).ok);
+  const replacement = await copy();
+  assert.ok(replacement.ok);
+  const nextSecret = new URLSearchParams(new URL(String(replacement.value?.url)).hash.slice(1)).get(
+    "token",
+  );
+  assert.ok(nextSecret);
   assert.equal((await revoke()).ok, false);
   assert.equal(
     (await links()).find((item) => item.workspaceId === workspaceId)?.lastConnectedAt,
     null,
   );
   const otherGuest = await openStream(peerSecret, "workspace/follow");
+  const nextTicket = await send(base, "/api/workspace-file/download-ticket", {
+    method: "POST",
+    headers: bearer(nextSecret),
+    body: JSON.stringify({ sessionId: "alpha", path: image }),
+  });
+  assert.equal(nextTicket.status, 200);
+  const owner = new AccessTokenStore(new DataDir(data));
+  t.after(() => owner.close());
+  const current = owner.projectLinks().find((item) => item.workspaceId === workspaceId)!;
+  assert.ok(owner.revokeProjectLink(current.id));
+  assert.ok(owner.projectSecret(workspaceId));
+  assert.equal(
+    (await send(base, "/api/workspace-file/download?ticket=" + JSON.parse(nextTicket.body).ticket))
+      .status,
+    401,
+  );
   const disconnected = once(otherGuest.socket, "close", { signal: AbortSignal.timeout(5000) });
   assert.ok((await call("codexhost/projectSharingSet", { enabled: false })).ok);
   await disconnected;

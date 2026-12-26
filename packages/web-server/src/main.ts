@@ -1143,15 +1143,8 @@ const server = createWebServer((request, response) => {
       const requestUrl = new URL(url, "http://localhost");
       const ticket = requestUrl.searchParams.get("ticket");
       if (ticket !== null) {
-        const grant = downloadTickets.resolve(ticket);
-        if (grant === undefined) {
-          response
-            .writeHead(401, { "content-type": "text/plain", "cache-control": "no-store" })
-            .end("download link expired");
-          return;
-        }
-        // Ticket requests bypass the normal auth gate, including its revocation tracking.
-        if (grant.owner) connections.track(grant.owner, response);
+        const grant = downloadTickets.redeem(ticket, response, accessTokens, connections);
+        if (!grant) return;
         await downloadWorkspaceFile(
           request,
           response,

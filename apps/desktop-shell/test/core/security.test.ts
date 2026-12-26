@@ -192,6 +192,16 @@ describe("route validation & navigation classification", () => {
     expect(
       classifyNavigation("http://127.0.0.1:4400/api/file?path=/tmp/a.png", homeLogin, null),
     ).toBe("web_preview_resource");
+    expect(
+      classifyNavigation(
+        "http://127.0.0.1:4400/api/preview-images/pv-0123456789abcdef/handle0123456789abcd",
+        homeLogin,
+        null,
+      ),
+    ).toBe("web_preview_resource");
+    expect(
+      classifyNavigation("http://127.0.0.1:4400/api/preview-images/register", homeLogin, null),
+    ).toBe("web");
 
     expect(classifyNewWindow("blob:http://127.0.0.1:4400/uuid-1", homeLogin, null)).toBe(
       "preview_window",

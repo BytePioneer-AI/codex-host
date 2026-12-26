@@ -10,10 +10,27 @@ export interface HtmlAsset {
   readonly mediaType?: string;
 }
 
+/** One interactive local image already registered as a Host-served handle URL. */
+export interface HtmlImageAsset {
+  readonly kind: "image";
+  /** Original HTML attribute, not a Host absolute path. */
+  readonly reference: string;
+  readonly mediaType: string;
+  /** Absolute URL of a Web server image handle; scripts in the iframe cannot read its bytes or cookie. */
+  readonly url: string;
+}
+
+/** Systemic reason interactive local images could not be shown. */
+export type HtmlImageIssue = "insecure-context" | "unavailable";
+
 /** Complete bytes for one document; dependencies are finite and never requested by iframe messages. */
 export interface HtmlBundle {
   readonly data: Uint8Array<ArrayBuffer>;
   readonly assets: readonly HtmlAsset[];
+  readonly images?: readonly HtmlImageAsset[];
+  /** Local image references deliberately left without a rewritten URL; their src is removed. */
+  readonly skippedImages?: readonly string[];
+  readonly imageIssue?: HtmlImageIssue;
 }
 
 /**
@@ -34,10 +51,15 @@ export function createHtmlDocument(bundle: HtmlBundle): string {
       text: decodeText(asset.data),
     });
   }
+  const images = (bundle.images ?? [])
+    .filter((image) => /^https?:\/\//u.test(image.url))
+    .map((image) => ({ reference: image.reference, url: image.url }));
   const payload = encodeText(
     JSON.stringify({
       html: decodeText(bundle.data),
       assets,
+      images,
+      skippedImages: bundle.skippedImages ?? [],
     }),
   );
   return `<!doctype html><meta charset="utf-8"><script>(()=>{
@@ -45,7 +67,7 @@ const bytes=data=>Uint8Array.from(atob(data),character=>character.charCodeAt(0))
 const text=data=>new TextDecoder('utf-8',{fatal:true}).decode(bytes(data));
 const bundle=JSON.parse(text("${payload}"));
 let html=bundle.html;
-if(bundle.assets.length){
+if(bundle.assets.length||bundle.images.length||bundle.skippedImages.length){
   const parsed=new DOMParser().parseFromString(html,'text/html');
   for(const asset of bundle.assets){
     const script=asset.kind==='script';
@@ -54,6 +76,30 @@ if(bundle.assets.length){
     for(const element of parsed.querySelectorAll(script?'script[src]':'link[rel~="stylesheet" i][href]')){
       if(element.getAttribute(attribute)===asset.reference)element.setAttribute(attribute,url);
     }
+  }
+  const visitImages=(scope,reference,fn)=>{
+    for(const element of scope.querySelectorAll('img[src]')){
+      if(element.getAttribute('src').trim()===reference){
+        fn(element);
+      }
+    }
+    for(const template of scope.querySelectorAll('template')){
+      visitImages(template.content,reference,fn);
+    }
+  };
+  for(const image of bundle.images){
+    const fragment=image.reference.indexOf('#');
+    const suffix=fragment<0?'':image.reference.slice(fragment);
+    visitImages(parsed,image.reference,element=>{
+      element.setAttribute('src',image.url+suffix);
+      element.removeAttribute('srcset');
+    });
+  }
+  for(const reference of bundle.skippedImages){
+    visitImages(parsed,reference,element=>{
+      element.removeAttribute('src');
+      element.removeAttribute('srcset');
+    });
   }
   html='<!doctype html>'+parsed.documentElement.outerHTML;
 }

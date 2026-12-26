@@ -1,5 +1,5 @@
 /** Finite HTML-declared assets; no module, CSS dependency or runtime fetch traversal. */
-import type { HtmlAsset, HtmlBundle } from "./bootstrap.ts";
+import type { HtmlAsset, HtmlBundle, HtmlImageAsset, HtmlImageIssue } from "./bootstrap.ts";
 import type { DocumentFileBytes } from "../rpc.ts";
 import { decodeText } from "./bytes.ts";
 
@@ -17,8 +17,17 @@ export type ReadHtmlRelative = (
   onBytes?: (count: number) => void,
 ) => Promise<DocumentFileBytes>;
 
+export type RegisterHtmlImageResult =
+  { readonly url: string } | { readonly failure: "image" | HtmlImageIssue };
+
+/** Register one validated interactive image with the Host and return its handle URL or failure kind. */
+export type RegisterHtmlImage = (
+  image: { readonly mediaType: string; readonly data: Uint8Array<ArrayBuffer> },
+  signal: AbortSignal,
+) => Promise<RegisterHtmlImageResult>;
+
 const MAX_ASSET_BYTES = 4 * 1024 * 1024;
-const MAX_TOTAL_BYTES = 32 * 1024 * 1024;
+export const MAX_TOTAL_BYTES = 32 * 1024 * 1024;
 const MAX_ASSETS = 64;
 
 /** Whether this reference can be read relative to the original document, never the parent application URL. */
@@ -32,6 +41,15 @@ function relative(reference: string): boolean {
 
 function localImageReference(reference: string): boolean {
   return relative(reference) || /^(?:\/[^/]|[a-z]:[/\\])/iu.test(reference);
+}
+
+function imageReferenceWithBase(reference: string, base: string | undefined): string {
+  if (base === undefined || !relative(reference)) {
+    return reference;
+  }
+  const path = base.split(/[?#]/u, 1)[0]?.replaceAll("\\", "/") ?? "";
+  const directory = path.endsWith("/") ? path : path.slice(0, path.lastIndexOf("/") + 1);
+  return directory + reference;
 }
 
 function collectImageElements(root: ParentNode): Element[] {
@@ -56,14 +74,25 @@ function encodedImageUrlLength(mediaType: string, size: number, reference: strin
   return `data:${mediaType};base64,`.length + 4 * Math.ceil(size / 3) + suffix.length;
 }
 
+function interactiveImageUrlLength(url: string, reference: string): number {
+  const fragment = reference.indexOf("#");
+  return url.length + (fragment < 0 ? 0 : reference.slice(fragment).length);
+}
+
 /**
  * Collect static dependencies without executing or mounting document elements in the parent page.
- * Interactive mode never packs local images because its document scripts could read them; a base
- * element leaves URL resolution to the browser there. Basic mode removes base and resolves images
- * beside the source. CSS dependencies and dynamic URLs are unsupported.
+ * Interactive mode registers local images with the Host and rewrites them to short-lived handle
+ * URLs, so document scripts never receive image bytes; unrewritten local images lose src/srcset in
+ * skippedImages, and systemic transport failures are summarized in imageIssue.
+ * Basic mode embeds images as data URLs under a strict no-script CSP. Interactive rewritten image
+ * URLs are absolute and skipped local images lose src. Relative local base paths are resolved
+ * beside the source; an external base retains the browser's original URL behavior. Basic mode
+ * removes base and resolves images beside the source. CSS dependencies and dynamic URLs are unsupported.
  * @param data - complete UTF-8 HTML bytes.
  * @param readRelative - original-document-scoped read, never exposed to the iframe.
  * @param signal - stops reads and prevents publication after cancellation.
+ * @param interactive - whether document scripts run.
+ * @param registerImage - Host registration for interactive local images.
  * @returns complete HTML and its finite static asset set; decoding, limits and read failures reject.
  */
 export async function packHtml(
@@ -71,6 +100,7 @@ export async function packHtml(
   readRelative: ReadHtmlRelative,
   signal: AbortSignal,
   interactive = true,
+  registerImage?: RegisterHtmlImage,
 ): Promise<HtmlBundle> {
   signal.throwIfAborted();
   let total = data.byteLength;
@@ -78,34 +108,48 @@ export async function packHtml(
   const template = document.createElement("template");
   template.innerHTML = decodeText(data);
   const assets: HtmlAsset[] = [];
-  const hasBase = template.content.querySelector("base[href]") !== null;
+  const images: HtmlImageAsset[] = [];
+  const baseElement = template.content.querySelector("base[href]");
+  const hasBase = baseElement !== null;
+  const baseHref = baseElement?.getAttribute("href")?.trim();
+  const externalBase =
+    interactive &&
+    baseHref !== undefined &&
+    /^(?:[a-z][a-z\d+.-]*:|[/\\]{2})/iu.test(baseHref) &&
+    !/^[a-z]:[/\\]/iu.test(baseHref);
 
   const seen = new Set<string>();
-  const imageElements = interactive ? [] : [...template.content.querySelectorAll("img[src]")];
+  const imageElements =
+    !interactive || (registerImage !== undefined && !externalBase)
+      ? collectImageElements(template.content)
+      : [];
   const imageCounts = new Map<string, number>();
-  if (!interactive) {
-    for (const element of collectImageElements(template.content)) {
-      const reference = element.getAttribute("src") as string;
-      if (localImageReference(reference)) {
-        imageCounts.set(reference, (imageCounts.get(reference) ?? 0) + 1);
-      }
+  for (const element of imageElements) {
+    const reference = (element.getAttribute("src") as string).trim();
+    if (localImageReference(reference)) {
+      imageCounts.set(reference, (imageCounts.get(reference) ?? 0) + 1);
     }
   }
   const elements = [
     ...(interactive && !hasBase ? template.content.querySelectorAll("script[src],link[href]") : []),
     ...imageElements,
   ];
+  const rewrittenImages = new Set<string>();
+  let imageIssue: HtmlImageIssue | undefined;
   let imageCount = 0;
   let imageBudget = MAX_TOTAL_BYTES;
   let outputTotal = data.byteLength;
   for (const element of elements) {
     if (element.localName === "img") {
-      const reference = element.getAttribute("src") as string;
+      const reference = (element.getAttribute("src") as string).trim();
       const key = `image:${reference}`;
       if (!localImageReference(reference) || seen.has(key)) {
         continue;
       }
       seen.add(key);
+      if (interactive && imageIssue !== undefined) {
+        continue;
+      }
       if (assets.filter((asset) => asset.kind !== "image").length + imageCount >= MAX_ASSETS) {
         continue;
       }
@@ -116,9 +160,15 @@ export async function packHtml(
       }
       try {
         signal.throwIfAborted();
-        const asset = await readRelative(reference, signal, true, limit, (count) => {
-          imageBudget -= count;
-        });
+        const asset = await readRelative(
+          imageReferenceWithBase(reference, interactive ? baseHref : undefined),
+          signal,
+          true,
+          limit,
+          (count) => {
+            imageBudget -= count;
+          },
+        );
         signal.throwIfAborted();
         const size = asset.data.byteLength;
         if (size > MAX_ASSET_BYTES || total + size > MAX_TOTAL_BYTES) {
@@ -129,6 +179,38 @@ export async function packHtml(
           continue;
         }
         const occurrences = imageCounts.get(reference) ?? 1;
+        if (interactive) {
+          if (registerImage === undefined) {
+            continue;
+          }
+          const registered = await registerImage({ mediaType, data: asset.data }, signal);
+          signal.throwIfAborted();
+          if ("failure" in registered) {
+            if (registered.failure === "insecure-context") {
+              imageIssue = "insecure-context";
+            } else if (registered.failure === "unavailable") {
+              imageIssue ??= "unavailable";
+            }
+            continue;
+          }
+          if (!/^https?:\/\//u.test(registered.url)) {
+            continue;
+          }
+          const outputCost = interactiveImageUrlLength(registered.url, reference) * occurrences;
+          if (outputTotal + outputCost > MAX_TOTAL_BYTES) {
+            continue;
+          }
+          total += size;
+          outputTotal += outputCost;
+          images.push({
+            kind: "image",
+            reference,
+            mediaType,
+            url: registered.url,
+          });
+          rewrittenImages.add(reference);
+          continue;
+        }
         const outputCost = encodedImageUrlLength(mediaType, size, reference) * occurrences;
         if (outputTotal + outputCost > MAX_TOTAL_BYTES) {
           continue;
@@ -169,7 +251,19 @@ export async function packHtml(
     assets.push({ kind, reference, data: asset.data });
     seen.add(key);
   }
-  return { data, assets };
+  if (!interactive) {
+    return { data, assets };
+  }
+  const skippedImages = [...imageCounts.keys()].filter(
+    (reference) => !rewrittenImages.has(reference),
+  );
+  return {
+    data,
+    assets,
+    images,
+    ...(skippedImages.length === 0 ? {} : { skippedImages }),
+    ...(imageIssue === undefined ? {} : { imageIssue }),
+  };
 }
 
 function imageType(data: Uint8Array): string | undefined {

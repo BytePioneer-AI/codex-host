@@ -4,9 +4,10 @@ import type { ReactNode } from "react";
 import type { InjectFace, PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import type { ObservableSnapshot } from "@deepseek-ai/dsh-client-store";
 import type { DocumentPreviewProps } from "../document/contract.ts";
-import { createHtmlDocument } from "./bootstrap.ts";
+import { createHtmlDocument, type HtmlImageIssue } from "./bootstrap.ts";
 import { createBasicHtmlDocument } from "./basic-document.ts";
-import { packHtml } from "./pack.ts";
+import { MAX_TOTAL_BYTES, packHtml } from "./pack.ts";
+import type { HtmlImageRegistrar } from "./preview-image-client.ts";
 import type { ReadHtmlRelated, createReadHtmlRelative } from "./read-relative.ts";
 import type {} from "./locales.ts";
 import css from "./HtmlBody.module.css";
@@ -17,10 +18,21 @@ export type HtmlBodyProps = DocumentPreviewProps &
   InjectFace<HtmlBodyInjected>;
 
 /** Related-file reader and accepted preview mode supplied by the plugin. */
-export interface HtmlBodyInjected {
+export interface HtmlBodyInjected extends HtmlImageRegistrar {
   hooks: { interactivePreview: ObservableSnapshot<boolean> };
   /** Ordinary Remote callback bound by this renderer's Slot inject. */
   readonly readRelated: ReadHtmlRelated;
+}
+
+function createPreviewId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  const bytes = crypto.getRandomValues(new Uint8Array(18));
+  return btoa(String.fromCharCode(...bytes))
+    .replaceAll("+", "-")
+    .replaceAll("/", "_")
+    .replace(/=+$/u, "");
 }
 
 type FrameInput = Pick<
@@ -33,10 +45,13 @@ type FrameInput = Pick<
   readonly loading: ReactNode;
   readonly createReadRelative: typeof createReadHtmlRelative;
   readonly interactive: boolean;
+  readonly registerPreviewImage: HtmlBodyInjected["registerPreviewImage"];
+  readonly releasePreviewImages: HtmlBodyInjected["releasePreviewImages"];
 };
 
 type FrameState = Pick<FrameInput, "data" | "readRelated" | "interactive"> & {
   readonly html: string | undefined;
+  readonly imageIssue?: HtmlImageIssue;
 };
 
 /** One mounted file owns its root Blob; replacing content also replaces the browsing context. */
@@ -51,6 +66,8 @@ function HtmlFrame({
   loading,
   createReadRelative,
   interactive,
+  registerPreviewImage,
+  releasePreviewImages,
   t,
 }: FrameInput & { t: HtmlBodyProps["t"] }): ReactNode {
   const [frame, setFrame] = useState<FrameState>();
@@ -58,14 +75,47 @@ function HtmlFrame({
     const controller = new AbortController();
     const lifetime = AbortSignal.any([signal, controller.signal]);
     const resources = new Set<string>();
+    const previewId = interactive ? createPreviewId() : undefined;
+    let packing: Promise<void> = Promise.resolve();
+    const releasePreview = (): void => {
+      void packing
+        .catch(() => {})
+        .finally(() => {
+          if (previewId !== undefined) {
+            releasePreviewImages(previewId);
+          }
+        });
+    };
+    const onPageHide = (event: PageTransitionEvent): void => {
+      if (!event.persisted) {
+        releasePreview();
+      }
+    };
+    if (previewId !== undefined) {
+      window.addEventListener("pagehide", onPageHide);
+    }
     const readRelative = createReadRelative(readRelated, resourceAddress, signal, (address) => {
       resources.add(address);
       addResource(address);
     });
     let url: string | undefined;
-    void (async () => {
+    packing = (async () => {
       try {
-        const bundle = await packHtml(data, readRelative, lifetime, interactive);
+        if (!interactive && data.byteLength <= MAX_TOTAL_BYTES) {
+          const initialHtml = createBasicHtmlDocument(data);
+          lifetime.throwIfAborted();
+          setFrame({ data, readRelated, interactive, html: initialHtml });
+        }
+        const bundle = await packHtml(
+          data,
+          readRelative,
+          lifetime,
+          interactive,
+          previewId === undefined
+            ? undefined
+            : (image, registrationSignal) =>
+                registerPreviewImage(previewId, image.mediaType, image.data, registrationSignal),
+        );
         lifetime.throwIfAborted();
         const html = interactive
           ? createHtmlDocument(bundle)
@@ -73,7 +123,13 @@ function HtmlFrame({
         if (interactive) {
           url = URL.createObjectURL(new Blob([html], { type: "text/html" }));
         }
-        setFrame({ data, readRelated, interactive, html: url ?? html });
+        setFrame({
+          data,
+          readRelated,
+          interactive,
+          html: url ?? html,
+          ...(bundle.imageIssue === undefined ? {} : { imageIssue: bundle.imageIssue }),
+        });
       } catch {
         if (!controller.signal.aborted && !signal.aborted) {
           setFrame({ data, readRelated, interactive, html: undefined });
@@ -84,6 +140,10 @@ function HtmlFrame({
     })();
     return () => {
       controller.abort();
+      if (previewId !== undefined) {
+        window.removeEventListener("pagehide", onPageHide);
+        releasePreview();
+      }
       if (url !== undefined) {
         URL.revokeObjectURL(url);
         setFrame((current) => (current?.html === url ? undefined : current));
@@ -98,6 +158,8 @@ function HtmlFrame({
     signal,
     createReadRelative,
     interactive,
+    registerPreviewImage,
+    releasePreviewImages,
   ]);
 
   if (
@@ -115,16 +177,23 @@ function HtmlFrame({
     );
   }
   return (
-    <iframe
-      key={frame.html}
-      name={frameName}
-      className={css.frame}
-      src={interactive ? frame.html : undefined}
-      srcDoc={interactive ? undefined : frame.html}
-      sandbox={interactive ? "allow-scripts" : ""}
-      title={t("frame")}
-      data-html-preview
-    />
+    <div className={css.body}>
+      {frame.imageIssue === undefined ? null : (
+        <p className={css.notice} role="status">
+          {t(frame.imageIssue === "insecure-context" ? "insecureImages" : "imageUnavailable")}
+        </p>
+      )}
+      <iframe
+        key={frame.html}
+        name={frameName}
+        className={css.frame}
+        src={interactive ? frame.html : undefined}
+        srcDoc={interactive ? undefined : frame.html}
+        sandbox={interactive ? "allow-scripts" : ""}
+        title={t("frame")}
+        data-html-preview
+      />
+    </div>
   );
 }
 
@@ -144,6 +213,8 @@ export function HtmlBody({
   t,
   loading,
   createReadRelative,
+  registerPreviewImage,
+  releasePreviewImages,
 }: HtmlBodyProps & {
   readonly loading: ReactNode;
   readonly createReadRelative: typeof createReadHtmlRelative;
@@ -166,6 +237,8 @@ export function HtmlBody({
       setResources={setResources}
       t={t}
       interactive={interactivePreview}
+      registerPreviewImage={registerPreviewImage}
+      releasePreviewImages={releasePreviewImages}
     />
   );
 }

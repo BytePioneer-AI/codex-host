@@ -10,6 +10,37 @@ const bytes = (text: string) => new TextEncoder().encode(text);
 const png = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0]);
 
 describe("HTML local images", () => {
+  it("resolves interactive images against a relative base without replacing remote-base images", async () => {
+    const calls: string[] = [];
+    const read = async (reference: string) => {
+      calls.push(reference);
+      return { data: png, absolutePath: `/project/${reference}` } as never;
+    };
+    const register = async () => ({ url: "http://localhost/api/preview-images/id/handle" });
+    const signal = new AbortController().signal;
+    const local = await packHtml(
+      bytes('<base href="assets/sub/"><img src="../photo.png">'),
+      read,
+      signal,
+      true,
+      register,
+    );
+    expect(calls).toEqual(["assets/sub/../photo.png"]);
+    expect(local.images?.[0]?.reference).toBe("../photo.png");
+
+    calls.length = 0;
+    const remote = await packHtml(
+      bytes('<base href="https://example.com/assets/"><img src="photo.png">'),
+      read,
+      signal,
+      true,
+      register,
+    );
+    expect(calls).toEqual([]);
+    expect(remote.images).toEqual([]);
+    expect(remote.skippedImages).toBeUndefined();
+  });
+
   it.each(["C:/Users/me/pic.png", "C:\\Users\\me\\pic.png"])(
     "renders an authorized Windows absolute image in basic mode: %s",
     (reference) => {
@@ -89,6 +120,50 @@ describe("HTML local images", () => {
       false,
     );
     expect(bundle.assets).toEqual([]);
+  });
+
+  it("counts whitespace variants of a source as one sanitized image reference", async () => {
+    const content = new Uint8Array(4 * 1024 * 1024);
+    content.set(png);
+    const html = '<img src="photo.png">' + '<img src=" photo.png ">'.repeat(6);
+    const calls: string[] = [];
+    const bundle = await packHtml(
+      bytes(html),
+      async (reference) => {
+        calls.push(reference);
+        if (reference !== "photo.png") {
+          throw new Error("missing image");
+        }
+        return { data: content, absolutePath: "/project/photo.png" } as never;
+      },
+      new AbortController().signal,
+      false,
+    );
+    expect(calls).toEqual(["photo.png"]);
+    expect(bundle.assets).toEqual([]);
+  });
+
+  it("trims URL edges while retaining internal and encoded spaces", async () => {
+    const data = bytes('<img src=" photo one.png "><img src="%20photo.png%20">');
+    const calls: string[] = [];
+    const bundle = await packHtml(
+      data,
+      async (reference) => {
+        calls.push(reference);
+        return { data: png, absolutePath: `/project/${reference}` } as never;
+      },
+      new AbortController().signal,
+      false,
+    );
+    expect(calls).toEqual(["photo one.png", "%20photo.png%20"]);
+    const doc = new DOMParser().parseFromString(
+      createBasicHtmlDocument(data, bundle.assets),
+      "text/html",
+    );
+    expect([...doc.querySelectorAll("img")].map((image) => image.getAttribute("src"))).toEqual([
+      "data:image/png;base64,iVBORw0KGgoA",
+      "data:image/png;base64,iVBORw0KGgoA",
+    ]);
   });
 
   it("counts images inside nested templates against the output budget", async () => {
@@ -223,7 +298,7 @@ describe("HTML local images", () => {
     expect(lengths).toEqual([1, 99, 1]);
   });
 
-  it("does not read or pack local images for interactive previews", async () => {
+  it("does not read local images for interactive previews without a registrar", async () => {
     const requested: string[] = [];
     const bundle = await packHtml(
       bytes('<img src="photo.png"><script src="app.js"></script>'),
@@ -240,6 +315,235 @@ describe("HTML local images", () => {
     expect(bundle.assets).toEqual([
       expect.objectContaining({ kind: "script", reference: "app.js" }),
     ]);
+    expect(bundle.images ?? []).toEqual([]);
+  });
+
+  it("registers local images for interactive previews without packing image bytes", async () => {
+    const requested: string[] = [];
+    const registered: Array<{ mediaType: string; size: number }> = [];
+    const bundle = await packHtml(
+      bytes(
+        '<img src="photo.png#detail"><img src="photo.png#detail"><img src="missing.png"><script src="app.js"></script>',
+      ),
+      async (reference) => {
+        requested.push(reference);
+        if (reference === "missing.png") {
+          throw new Error("missing");
+        }
+        return {
+          data: reference === "app.js" ? bytes("console.log(1)") : png,
+          absolutePath: `/project/${reference}`,
+        } as never;
+      },
+      new AbortController().signal,
+      true,
+      async (image, signal) => {
+        signal.throwIfAborted();
+        registered.push({ mediaType: image.mediaType, size: image.data.byteLength });
+        return { url: "https://app.example/api/preview-images/pv-1/handle-1" };
+      },
+    );
+    expect(requested).toEqual(["app.js", "photo.png#detail", "missing.png"]);
+    expect(registered).toEqual([{ mediaType: "image/png", size: png.byteLength }]);
+    expect(bundle.assets).toEqual([
+      expect.objectContaining({ kind: "script", reference: "app.js" }),
+    ]);
+    expect(bundle.images).toEqual([
+      {
+        kind: "image",
+        reference: "photo.png#detail",
+        mediaType: "image/png",
+        url: "https://app.example/api/preview-images/pv-1/handle-1",
+      },
+    ]);
+    const html = createHtmlDocument(bundle);
+    const match = /const bundle=JSON\.parse\(text\("([A-Za-z0-9+/=]+)"\)\)/u.exec(html);
+    expect(match?.[1]).toBeTruthy();
+    const payload = JSON.parse(
+      new TextDecoder().decode(
+        Uint8Array.from(atob(match![1]!), (character) => character.charCodeAt(0)),
+      ),
+    ) as { images: unknown; html: string };
+    expect(payload.images).toEqual([
+      {
+        reference: "photo.png#detail",
+        url: "https://app.example/api/preview-images/pv-1/handle-1",
+      },
+    ]);
+    expect(JSON.stringify(payload)).not.toContain(Buffer.from(png).toString("base64"));
+    expect(JSON.stringify(payload)).not.toContain("data:image");
+  });
+
+  it("rewrites interactive images to handle URLs in bootstrap, including nested templates", async () => {
+    const bundle = await packHtml(
+      bytes(
+        '<img src=" photo.png " srcset="photo.png 1x, other.png 2x"><template><img src=" icons.svg#detail "></template>',
+      ),
+      async (reference) =>
+        ({
+          data: reference.includes(".svg")
+            ? bytes('<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>')
+            : png,
+          absolutePath: `/project/${reference}`,
+        }) as never,
+      new AbortController().signal,
+      true,
+      async (image) => ({
+        url:
+          image.mediaType === "image/svg+xml"
+            ? "https://app.example/api/preview-images/pv-1/handle-svg"
+            : "https://app.example/api/preview-images/pv-1/handle-png",
+      }),
+    );
+    const { JSDOM } = await import("jsdom");
+    const html = createHtmlDocument(bundle);
+    const script = /<script>([\s\S]*)<\/script>/u.exec(html)?.[1];
+    expect(script).toBeTruthy();
+    const dom = new JSDOM("<!doctype html><body></body>", {
+      runScripts: "dangerously",
+      url: "https://app.example/",
+    });
+    dom.window.eval(script!);
+    const doc = dom.window.document;
+    const image = doc.querySelector("img");
+    expect(image?.getAttribute("src")).toBe(
+      "https://app.example/api/preview-images/pv-1/handle-png",
+    );
+    expect(image?.hasAttribute("srcset")).toBe(false);
+    expect(doc.querySelector("template")?.content.querySelector("img")?.getAttribute("src")).toBe(
+      "https://app.example/api/preview-images/pv-1/handle-svg#detail",
+    );
+    dom.window.close();
+  });
+
+  it("skips an interactive image whose registration fails without failing later images", async () => {
+    const registered: number[] = [];
+    const bundle = await packHtml(
+      bytes('<img src="first.png"><img src="second.png">'),
+      async (reference) => ({ data: png, absolutePath: `/project/${reference}` }) as never,
+      new AbortController().signal,
+      true,
+      async (image) => {
+        registered.push(image.data.byteLength);
+        return registered.length === 1
+          ? { failure: "image" as const }
+          : { url: "https://app.example/api/preview-images/pv-1/second" };
+      },
+    );
+    expect(registered).toHaveLength(2);
+    expect(bundle.images).toEqual([
+      {
+        kind: "image",
+        reference: "second.png",
+        mediaType: "image/png",
+        url: "https://app.example/api/preview-images/pv-1/second",
+      },
+    ]);
+  });
+
+  it("cancels interactive image registration with the packing signal", async () => {
+    const controller = new AbortController();
+    await expect(
+      packHtml(
+        bytes('<img src="photo.png">'),
+        async () => ({ data: png, absolutePath: "/project/photo.png" }) as never,
+        controller.signal,
+        true,
+        async (_image, signal) => {
+          controller.abort();
+          signal.throwIfAborted();
+          return { url: "https://app.example/api/preview-images/pv-1/photo" };
+        },
+      ),
+    ).rejects.toThrow();
+  });
+
+  it("reports systemic registration failure and removes skipped local image src attributes", async () => {
+    const registered: string[] = [];
+    const bundle = await packHtml(
+      bytes(
+        '<img src="photo.png" srcset="photo.png 2x"><img src="other.png"><template><img src="tpl.png"></template><script src="app.js"></script>',
+      ),
+      async (reference) =>
+        ({
+          data: reference === "app.js" ? bytes("window.__ran=true") : png,
+          absolutePath: `/project/${reference}`,
+        }) as never,
+      new AbortController().signal,
+      true,
+      async (image) => {
+        registered.push(image.mediaType);
+        return { failure: "insecure-context" };
+      },
+    );
+    expect(registered).toEqual(["image/png"]);
+    expect(bundle.imageIssue).toBe("insecure-context");
+    expect(new Set(bundle.skippedImages)).toEqual(new Set(["photo.png", "other.png", "tpl.png"]));
+    expect(bundle.images).toEqual([]);
+    expect(bundle.assets).toEqual([
+      expect.objectContaining({ kind: "script", reference: "app.js" }),
+    ]);
+
+    const { JSDOM } = await import("jsdom");
+    const html = createHtmlDocument(bundle);
+    const script = /<script>([\s\S]*)<\/script>/u.exec(html)?.[1];
+    const dom = new JSDOM("<!doctype html><body></body>", {
+      runScripts: "dangerously",
+      url: "https://app.example/",
+    });
+    dom.window.URL.createObjectURL = () => "blob:mock-script";
+    dom.window.URL.revokeObjectURL = () => {};
+    dom.window.eval(script!);
+    const images = [...dom.window.document.querySelectorAll("img")];
+    const templateImages = [...dom.window.document.querySelectorAll("template")].flatMap(
+      (template) => [...template.content.querySelectorAll("img")],
+    );
+    for (const element of [...images, ...templateImages]) {
+      expect(element.hasAttribute("src")).toBe(false);
+      expect(element.hasAttribute("srcset")).toBe(false);
+    }
+    expect(dom.window.document.querySelector("script[src]")?.getAttribute("src")).toMatch(
+      /^blob:/u,
+    );
+    dom.window.close();
+  });
+
+  it("stops reading remaining images after the image service becomes unavailable", async () => {
+    const reads: string[] = [];
+    const bundle = await packHtml(
+      bytes('<img src="one.png"><img src="two.png"><img src="three.png">'),
+      async (reference) => {
+        reads.push(reference);
+        return { data: png, absolutePath: `/project/${reference}` } as never;
+      },
+      new AbortController().signal,
+      true,
+      async () => ({ failure: "unavailable" }),
+    );
+    expect(reads).toEqual(["one.png"]);
+    expect(bundle.imageIssue).toBe("unavailable");
+    expect(bundle.skippedImages).toEqual(["one.png", "two.png", "three.png"]);
+  });
+
+  it("keeps per-image failures isolated without a systemic image issue", async () => {
+    let calls = 0;
+    const bundle = await packHtml(
+      bytes('<img src="bad.png"><img src="ok.png">'),
+      async () => ({ data: png, absolutePath: "/project/x.png" }) as never,
+      new AbortController().signal,
+      true,
+      async () => {
+        calls += 1;
+        return calls === 1
+          ? { failure: "image" as const }
+          : { url: "https://app.example/api/preview-images/pv-0123456789abcdef/ok-handle-1234" };
+      },
+    );
+    expect(calls).toBe(2);
+    expect(bundle.imageIssue).toBeUndefined();
+    expect(bundle.skippedImages).toEqual(["bad.png"]);
+    expect(bundle.images).toHaveLength(1);
+    expect(bundle.images?.[0]?.reference).toBe("ok.png");
   });
 
   it("reads a complete 4 MiB image in bounded ranges and rejects premature EOF", async () => {

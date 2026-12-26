@@ -142,7 +142,7 @@ function extractPreviewFilename(rawUrl: string): string | null {
     const leaf = parts.at(-1);
     return leaf ? sanitizeTitleSegment(leaf) : null;
   }
-  if (pathname === "/api/codexhost/groups/image") {
+  if (pathname === "/api/codexhost/groups/image" || pathname.startsWith("/api/preview-images/")) {
     return null;
   }
   const segments = pathname.split("/").filter((seg) => seg.length > 0);

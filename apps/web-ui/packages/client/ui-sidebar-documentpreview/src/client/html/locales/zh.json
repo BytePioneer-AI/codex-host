@@ -1,6 +1,8 @@
 {
   "failed": "无法预览这份 HTML 文档",
   "frame": "HTML 文档预览",
+  "imageUnavailable": "部分本地图片未能安全加载，请重试或切换到基础预览",
+  "insecureImages": "HTTP 局域网访问下交互预览无法安全加载本地图片，请改用 HTTPS／本机回环地址或基础预览",
   "loading": "文档渲染中...",
   "title": "HTML"
 }

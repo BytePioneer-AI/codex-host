@@ -99,7 +99,7 @@ import {
   type WebNetworkAccessUrl,
 } from "@codexhost/shared-contracts";
 import { WEB_RELAY_STATE_CHANGED_EVENT } from "@codexhost/shared-contracts/constants";
-import { INTERNET_PEER_REFUSED, isLocalConnection, RequestTrust } from "./request-trust.ts";
+import { isLocalConnection, rejectUntrustedHttpPeer, RequestTrust } from "./request-trust.ts";
 import {
   createLocalTerminalWorkspaceResolver,
   PEER_TERMINALS_MUX_PATH,
@@ -161,6 +161,7 @@ import { DEV_WEB_UI_ENV, resolveDevWebUi, SHELL_EVENTS_PATH, WebShellReload } fr
 import { Workspaces } from "./workspaces.ts";
 import { nativeProjectCommands } from "./ch-project-commands.ts";
 import { inspectImage, readImageFile, WebImages } from "./web-images.ts";
+import { previewImages } from "./preview-image-http.ts";
 import { WebFiles } from "./web-files.ts";
 import { serveFileUpload } from "./ch-file-upload-http.ts";
 import { SESSION_ATTACHMENT_HTTP_PATH, serveSessionAttachment } from "./session-attachment-http.ts";
@@ -399,7 +400,7 @@ const accessTokens =
     ? undefined
     : new AccessTokenStore(data, values.token === undefined ? {} : { token: values.token });
 const connections = new CredentialConnections();
-const auth = accessTokens && new AccessAuth(accessTokens, trust, connections);
+const auth = accessTokens && new AccessAuth(accessTokens, trust, connections, previewImages.revoke);
 const stateVector = new StateVectorTracker();
 const rpc = new RpcRegistry(stateVector);
 const streams = new StreamRegistry();
@@ -1125,17 +1126,13 @@ const server = createWebServer((request, response) => {
   void (async () => {
     response.setHeader("X-Content-Type-Options", "nosniff");
     response.setHeader("Content-Security-Policy", "frame-ancestors 'self'");
-    if (!trust.admitsPeer(request)) {
-      response
-        .writeHead(403, {
-          "content-type": "text/plain; charset=utf-8",
-          "cache-control": "no-store",
-          connection: "close",
-        })
-        .end(INTERNET_PEER_REFUSED);
+    if (rejectUntrustedHttpPeer(request, response, trust)) {
       return;
     }
     if (trust.isRelay(request)) response.setHeader("Strict-Transport-Security", "max-age=31536000");
+    if (await previewImages.serve(request, response, pathname, auth, trust, accessTokens)) {
+      return;
+    }
     if (
       pathname === "/api/workspace-file/download" &&
       (request.method === "GET" || request.method === "HEAD")

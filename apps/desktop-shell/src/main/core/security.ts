@@ -349,6 +349,10 @@ export function isPreviewMediaPath(pathname: string): boolean {
   if (PREVIEW_MEDIA_API_PATHS.has(pathname)) {
     return true;
   }
+  if (pathname.startsWith("/api/preview-images/")) {
+    const segments = pathname.slice("/api/preview-images/".length).split("/");
+    return segments.length === 2 && segments.every((part) => /^[A-Za-z0-9_-]{16,64}$/u.test(part));
+  }
   if (pathname.startsWith("/role-avatars/") || pathname.startsWith("/group-avatars/")) {
     return true;
   }

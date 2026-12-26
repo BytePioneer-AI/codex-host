@@ -4,6 +4,7 @@ import type {} from "../index.ts";
 import type { DocumentPreviewDefinition } from "../document/registry.ts";
 import { hostFileOf } from "../rpc.ts";
 import { LazyHtmlBody } from "./LazyHtmlBody.tsx";
+import { createHtmlImageRegistrar } from "./preview-image-client.ts";
 import type { HtmlBodyInjected } from "./HtmlBody.tsx";
 import type {} from "@deepseek-ai/dsh-client-ui-settings/client";
 import { loaders as localeLoaders } from "./locales.ts";
@@ -53,6 +54,7 @@ export function apply(ctx: Context): void {
                 signal,
               );
             },
+            ...createHtmlImageRegistrar(document.baseURI),
           }),
         },
         LazyHtmlBody,

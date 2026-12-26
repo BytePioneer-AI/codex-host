@@ -217,7 +217,8 @@ export class AccessAuth {
 
   private connected(request: IncomingMessage, credential: string): void {
     const workspace = sharedWorkspace(credential);
-    if (workspace !== undefined)
+    // A v2 tunnel was recorded at authentication. Its inner streams share a loopback peer.
+    if (workspace !== undefined && !this.trust.isRelayV2Bridge(request))
       this.tokens.recordProjectConnection(workspace, this.trust.connectionIp(request));
   }
 

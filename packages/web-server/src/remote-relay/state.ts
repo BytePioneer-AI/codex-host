@@ -161,7 +161,7 @@ export class RemoteRelay {
       ...this.officialAccountConnectOpts(),
       ...this.accountPairConnectOpts(),
       isOfficialActive: () => this.authenticated && this.isOfficialV2DirectoryAllowed(),
-      getConnectV2: () => this.v2Options?.connectV2 ?? connectRelayV2,
+      getConnectV2: () => this.connectV2,
     };
     this.v2PinnedChannel = new OfficialV2PinnedChannel({
       ...sharedChannelDeps,
@@ -271,6 +271,15 @@ export class RemoteRelay {
   private resolvePskCandidates = (): readonly string[] => {
     if (this.v2Options?.getPskCandidates) return this.v2Options.getPskCandidates();
     return this.v2Options?.accessTokens?.relaySecrets() ?? [];
+  };
+
+  private readonly connectV2: typeof connectRelayV2 = (options) => {
+    const connect = this.v2Options?.connectV2 ?? connectRelayV2;
+    const tokens = this.v2Options?.accessTokens;
+    return connect({
+      ...options,
+      onAuthenticated: tokens?.recordRelayProjectConnection.bind(tokens),
+    });
   };
 
   private resolveOfficialRelayToken = (): string | undefined =>
@@ -1017,7 +1026,6 @@ export class RemoteRelay {
     transport?: RelayV2TransportMode,
     initialProbeScore?: number,
   ): Promise<boolean> {
-    const connectV2 = this.v2Options?.connectV2 ?? connectRelayV2;
     const cutoverTimeoutMs = this.v2Options?.cutoverTimeoutMs ?? DEFAULT_V2_CUTOVER_TIMEOUT_MS;
     const failureThreshold =
       this.v2Options?.failoverFailureThreshold ?? DEFAULT_V2_FAILOVER_FAILURE_THRESHOLD;
@@ -1058,7 +1066,7 @@ export class RemoteRelay {
         },
       };
 
-      const handle = connectV2({
+      const handle = this.connectV2({
         relayUrl: candidate.url,
         identity: relayIdentity(this.data),
         appVersion: this.v2Options?.appVersion ?? "0.0.0",
@@ -1260,7 +1268,6 @@ export class RemoteRelay {
       onRegisteredQuotaDraining,
       onAttemptFailed,
     } = params;
-    const connectV2 = this.v2Options?.connectV2 ?? connectRelayV2;
     this.v2SupportsCompactLink = false;
     this.selfHostedUpdater.clearLiveInfo();
     let detached = false;
@@ -1279,7 +1286,7 @@ export class RemoteRelay {
       },
     };
 
-    const handle = connectV2({
+    const handle = this.connectV2({
       relayUrl,
       ...(dialUrl && dialUrl !== relayUrl ? { dialUrl } : {}),
       identity: relayIdentity(this.data),
@@ -1530,7 +1537,6 @@ export class RemoteRelay {
     };
     this.pendingV2Migration = pending;
 
-    const connectV2 = this.v2Options?.connectV2 ?? connectRelayV2;
     const timeoutMs = options.timeoutMs ?? DEFAULT_V2_MIGRATION_TIMEOUT_MS;
     const failureThreshold =
       this.v2Options?.failoverFailureThreshold ?? DEFAULT_V2_FAILOVER_FAILURE_THRESHOLD;
@@ -1561,7 +1567,7 @@ export class RemoteRelay {
       this.v2Handle === handleRef.current;
 
     const handleRef: { current?: RelayV2ClientHandle } = {};
-    const handle = connectV2({
+    const handle = this.connectV2({
       relayUrl: targetRelayUrl,
       ...(targetDialUrl && targetDialUrl !== targetRelayUrl ? { dialUrl: targetDialUrl } : {}),
       identity: relayIdentity(this.data),

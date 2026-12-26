@@ -122,6 +122,7 @@ async function startMockRelayV2(
     basePath?: string;
     heartbeatIntervalMs?: number;
     standbyPool?: boolean;
+    clientIp?: () => string | undefined;
     enforceMaxFrameBytes?: boolean;
   } = {},
 ) {
@@ -177,7 +178,7 @@ async function startMockRelayV2(
     forward(clientWs, hostWs, true);
     forward(hostWs, clientWs, false);
     if (notifyHostPaired) {
-      hostWs.send(JSON.stringify({ type: "paired" }));
+      hostWs.send(JSON.stringify({ type: "paired", clientIp: options.clientIp?.() }));
     }
     clientWs.send(JSON.stringify({ type: "paired" }));
   };
@@ -220,6 +221,7 @@ async function startMockRelayV2(
           const publicKeyRaw = Buffer.from(String(msg.publicKey ?? ""), "base64url");
           const signature = Buffer.from(String(msg.signature ?? ""), "base64url");
           const accessKey = typeof msg.accessKey === "string" ? msg.accessKey : undefined;
+          if (options.clientIp) assert.equal(msg.requestClientIp, true);
           if (options.accessKey && accessKey !== options.accessKey) {
             ws.close(4401, "invalid accessKey");
             return;
@@ -354,7 +356,9 @@ async function startMockRelayV2(
           const pairToken = randomBytes(24).toString("base64url");
           pendingPairs.set(pairToken, { hostId, clientWs });
           clientWs.once("close", () => pendingPairs.delete(pairToken));
-          hostEntry.ws.send(JSON.stringify({ type: "incoming", pairToken }));
+          hostEntry.ws.send(
+            JSON.stringify({ type: "incoming", pairToken, clientIp: options.clientIp?.() }),
+          );
         };
         if (connectPaused) {
           deferredConnects.push(dispatch);
@@ -565,7 +569,12 @@ function createTempData(t: TestContext, prefix: string): DataDir {
 
 it("registers via Ed25519, rejects invalid PSK with 4401, bridges HTTP/streaming/WS, and recovers on drain", async (t) => {
   const accessKey = "chrv2_test_access_key_123";
-  const relayServer = await startMockRelayV2(t, { accessKey, basePath: "/relay-prefix" });
+  let clientIp: string | undefined = "2001:db8::7";
+  const relayServer = await startMockRelayV2(t, {
+    accessKey,
+    basePath: "/relay-prefix",
+    clientIp: () => clientIp,
+  });
   const data = createTempData(t, "relay-v2-host-");
   const tokens = new AccessTokenStore(data);
   t.after(() => tokens.close());
@@ -737,6 +746,7 @@ it("registers via Ed25519, rejects invalid PSK with 4401, bridges HTTP/streaming
   assert.ok(project.ok);
   const link = parseRelayV2PeerLink((project.value as { url: string }).url);
   assert.ok(link && link.key !== validPsk);
+  assert.equal(tokens.projectLinks()[0]?.lastConnectedAt, null);
   const guest = await openDirectE2eeClient({
     relayUrl: relayServer.baseUrl,
     hostId: expectedHostId,
@@ -751,6 +761,27 @@ it("registers via Ed25519, rejects invalid PSK with 4401, bridges HTTP/streaming
   const forbidden = await guest.nextMux();
   assert.equal(forbidden.type, MUX_HTTP_RES_HEAD);
   assert.equal(forbidden.head.status, 403);
+  while ((await guest.nextMux()).type !== MUX_HTTP_RES_END) {
+    // Drain the HTTP error response before opening the inner WebSocket.
+  }
+  assert.equal(tokens.projectLinks()[0]?.lastIp, "2001:db8::7");
+  guest.sendMux({
+    type: MUX_WS_OPEN,
+    streamId: 2,
+    open: { path: "/api/remote.mux", protocols: [] },
+  });
+  assert.equal((await guest.nextMux()).type, MUX_WS_OPEN_OK);
+  assert.equal(tokens.projectLinks()[0]?.lastIp, "2001:db8::7");
+  for (clientIp of [undefined, "192.0.2.1, 192.0.2.2"]) {
+    const other = await openDirectE2eeClient({
+      relayUrl: relayServer.baseUrl,
+      hostId: expectedHostId,
+      psk: link.key,
+    });
+    other.close();
+    assert.equal(tokens.projectLinks()[0]?.lastIp, null);
+    assert.ok(tokens.projectLinks()[0]?.lastConnectedAt);
+  }
   tokens.setProjectSharing(false);
 
   // 2) Valid PSK -> HTTP GET, POST, large chunked streaming download, unsafe path block, STREAM_RST, PING/PONG, WS.
@@ -1193,7 +1224,9 @@ it("uses relayV2DialUrl for co-located self-hosted Relay v2 transport without le
 });
 
 it("maintains standby accept pool, reuses loopback keep-alive sockets, and resumes 60s E2EE sessions with zero dropped inner WS streams", async (t) => {
-  const relayServer = await startMockRelayV2(t, { standbyPool: true });
+  const ips: (string | null)[] = [];
+  let clientIp = "192.0.2.7";
+  const relayServer = await startMockRelayV2(t, { standbyPool: true, clientIp: () => clientIp });
   const data = createTempData(t, "relay-v2-continuity-");
   const id = relayIdentity(data);
   const psk = "ch_continuity_psk_0123456789abcdef";
@@ -1235,6 +1268,11 @@ it("maintains standby accept pool, reuses loopback keep-alive sockets, and resum
     relayUrl: relayServer.baseUrl,
     identity: id,
     appVersion: "1.5.0-continuity",
+    accessKey: "test-key",
+    onAuthenticated: (secret, ip) => {
+      assert.equal(secret, psk);
+      ips.push(ip);
+    },
     localPort: () => backendPort,
     getPskCandidates: () => [psk],
     connecting: () => {},
@@ -1257,6 +1295,8 @@ it("maintains standby accept pool, reuses loopback keep-alive sockets, and resum
     psk,
   });
   const initialPairMs = performance.now() - pairStart;
+  assert.deepEqual(ips, ["192.0.2.7"]);
+  clientIp = "192.0.2.8";
   assert.equal(relayServer.getStandbyPairCount(), 1);
   assert.equal(relayServer.getIncomingCount(), 0);
   assert.ok(client.tunnelSessionId && client.tunnelSessionId.length >= 20);
@@ -1359,6 +1399,7 @@ it("maintains standby accept pool, reuses loopback keep-alive sockets, and resum
     resumedWs.once("error", reject);
   });
   const resumeElapsedMs = performance.now() - resumeStart;
+  assert.deepEqual(ips, ["192.0.2.7", "192.0.2.8"]);
 
   assert.equal(relayServer.getStandbyPairCount(), 2);
   assert.equal(relayServer.getIncomingCount(), 0);

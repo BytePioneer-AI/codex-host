@@ -116,9 +116,8 @@ export class AccessTokenStore {
     this.sync();
     if (this.token === undefined) return undefined;
     if (hashOf(candidate) !== this.token.hash) {
-      for (const [workspaceId, link] of this.projects ?? [])
-        if (candidate === link.secret) return PROJECT_PREFIX + workspaceId;
-      return undefined;
+      const workspaceId = this.projectForSecret(candidate);
+      return workspaceId === undefined ? undefined : PROJECT_PREFIX + workspaceId;
     }
     this.recordUse(this.token.id);
     return this.token.id;
@@ -179,6 +178,17 @@ export class AccessTokenStore {
   recordProjectConnection(workspaceId: string, lastIp: string | null): void {
     const link = this.projects?.get(workspaceId);
     if (link) this.updateProjectUsage(link.id, lastIp);
+  }
+
+  private projectForSecret(secret: string): string | undefined {
+    for (const [workspaceId, link] of this.projects ?? [])
+      if (link.secret === secret) return workspaceId;
+    return undefined;
+  }
+
+  recordRelayProjectConnection(secret: string, lastIp: string | null): void {
+    const workspaceId = this.projectForSecret(secret);
+    if (workspaceId !== undefined) this.recordProjectConnection(workspaceId, lastIp);
   }
 
   // Keep connection writes separate from grants. A stale connection can neither

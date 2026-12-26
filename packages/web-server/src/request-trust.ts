@@ -102,7 +102,11 @@ export class RequestTrust {
 
   /** Whether this request arrived through a Relay v1 TLS socket or the in-process Relay v2 bridge. */
   isRelay(request: IncomingMessage): boolean {
-    if (this.relaySockets.has(request.socket)) return true;
+    return this.relaySockets.has(request.socket) || this.isRelayV2Bridge(request);
+  }
+
+  isRelayV2Bridge(request: IncomingMessage): boolean {
+    if (this.relaySockets.has(request.socket)) return false;
     const address = normalizedAddress(request.socket.remoteAddress);
     if (!isLoopbackAddress(address)) return false;
     const token = request.headers[RELAY_V2_BRIDGE_HEADER];
@@ -211,9 +215,9 @@ export class RequestTrust {
     return forwarded ?? normalizedAddress(request.socket.remoteAddress);
   }
 
-  /** The v2 loopback bridge carries no verified client IP. Never report the bridge as the user. */
+  /** Relay v2 records activity at the tunnel. Never report the loopback bridge as the user. */
   connectionIp(request: IncomingMessage): string | null {
-    if (this.isRelay(request) && !this.relaySockets.has(request.socket)) return null;
+    if (this.isRelayV2Bridge(request)) return null;
     const address = this.clientAddress(request);
     return isIP(address) ? address : null;
   }

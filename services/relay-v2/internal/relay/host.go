@@ -21,6 +21,7 @@ type hostSession struct {
 	hostID      string
 	publicKey   ed25519.PublicKey
 	appVersion  string
+	sendPeerIP  bool
 	region      string
 	connectedAt time.Time
 	conn        *wsConn
@@ -194,6 +195,7 @@ func (s *Server) handleHost(w http.ResponseWriter, r *http.Request) {
 		hostID:      reg.HostID,
 		publicKey:   ed25519.PublicKey(append([]byte(nil), pubKey...)),
 		appVersion:  reg.AppVersion,
+		sendPeerIP:  s.accessKeyRequired && reg.RequestClientIP,
 		region:      reg.Region,
 		connectedAt: time.Now(),
 		conn:        conn,

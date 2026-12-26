@@ -326,6 +326,8 @@ macOS 或 npm 卸载前，先运行 `codexhost stop` 和 `codexhost autostart of
 
 项目链接的最近连接时间和可用的来源 IP 单独保存在 `project-link-usage.json`，按链接 ID 记录。仅本机可查看，撤销时清理对应记录。
 
+带访问密钥的自建中转 v2 支持本机注册时通过 `requestClientIp` 请求来源地址。中转仅在发给本机的 `paired`（预连接）或 `incoming`（按需连接）消息中附带 `clientIp`，取自访客连接的 TCP 对端，忽略客户端提供的转发头。中转不为此保存访问历史。本机只在隧道验证或恢复成功后更新对应项目的记录，地址仅供显示。
+
 **本机令牌：** 保存在 `auth.json`，不在界面中展示，不随重新生成改变，只用于启动输出第一行的本机链接（`?token=`），`--token` 只设置它。令牌文件权限均为 `0600`（Windows 上依赖用户目录权限）。
 
 **登录：** 未登录的页面请求返回登录页，可手动输入令牌，也可打开 `#token=<token>` 或 `?token=<token>` 链接。`#token=` 由页面脚本读取后从地址栏移除并调用 `POST /api/auth/login`；`?token=` 接受当前连接上有效的任意令牌（本机连接可换取本机令牌或访问令牌，局域网/远程连接可换取访问令牌），写入 Cookie 后 302 重定向去掉 `token` 查询参数。已登录时打开带当前令牌的链接会切换到该令牌。登录成功后写入 HttpOnly、SameSite=Lax 的 Cookie，HTTPS 访问（可信代理或中转）使用 `__Host-codexhost_token` 并带 Secure、Path=/、无 Domain，HTTP 使用 `codexhost_token`，只读取当前协议对应的名字；已有 HTTPS 登录升级后需重新登录一次；原生客户端可用 `Authorization: Bearer`。

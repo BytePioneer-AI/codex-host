@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -353,6 +354,18 @@ func (s *Server) handleStandby(w http.ResponseWriter, r *http.Request, hostID st
 	}
 }
 
+// Use the connecting socket's peer only. A client can supply arbitrary forwarding headers.
+func (h *hostSession) clientIP(remoteAddr string) string {
+	if !h.sendPeerIP {
+		return ""
+	}
+	peer, err := netip.ParseAddrPort(remoteAddr)
+	if err != nil {
+		return ""
+	}
+	return peer.Addr().Unmap().WithZone("").String()
+}
+
 func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request, hostID string) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -536,7 +549,7 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request, hostID st
 		}(ctrlConn, remaining, s.cfg.MaxStandbyPerHost)
 
 		// Notify standby host socket first; if it silently died before pairing, try the next slot.
-		if err := slot.conn.WriteJSON(PairedMessage{Type: "paired"}); err != nil {
+		if err := slot.conn.WriteJSON(PairedMessage{Type: "paired", ClientIP: host.clientIP(r.RemoteAddr)}); err != nil {
 			handoff.state.CompareAndSwap(standbyStateClaimed, standbyStateAborted)
 			handoff.firstFrameTimer.Stop()
 			pair.cancel()
@@ -598,6 +611,7 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request, hostID st
 	if err := host.conn.WriteJSON(IncomingMessage{
 		Type:      "incoming",
 		PairToken: token,
+		ClientIP:  host.clientIP(r.RemoteAddr),
 	}); err != nil {
 		client.CloseWithCode(CloseNotFound, "offline")
 		return

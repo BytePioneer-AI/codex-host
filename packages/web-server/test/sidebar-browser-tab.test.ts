@@ -16,9 +16,15 @@ async function openTab(
   t: TestContext,
   frames: () => Frame[] = () => [],
   quality = DEFAULT_SIDEBAR_BROWSER_QUALITY,
+  tabOptions?: {
+    readonly collabTab?: boolean;
+    readonly hiddenFreezeDelayMs?: number;
+    readonly thinkingHoldMs?: number;
+  },
 ) {
   const starts: Record<string, unknown>[] = [];
   const screenshots: Record<string, unknown>[] = [];
+  const lifecycleStates: string[] = [];
   const acks: Array<{ at: number; sessionId: number }> = [];
   const sessions: EventEmitter[] = [];
   const context = {
@@ -28,6 +34,8 @@ async function openTab(
           if (command === "Page.getFrameTree") return { frameTree: { frame: { id: "main" } } };
           if (command === "Page.getNavigationHistory") return { entries: [], currentIndex: 0 };
           if (command === "Page.startScreencast") starts.push(params);
+          if (command === "Page.setWebLifecycleState")
+            lifecycleStates.push(String(params.state ?? ""));
           if (command === "Page.screencastFrameAck")
             acks.push({ at: performance.now(), sessionId: Number(params.sessionId) });
           if (command === "Page.captureScreenshot") {
@@ -64,6 +72,8 @@ async function openTab(
     "test",
     async () => context as unknown as BrowserContext,
     quality,
+    () => {},
+    tabOptions,
   );
   t.after(() => tab.close());
   const attach = async () => {
@@ -102,6 +112,7 @@ async function openTab(
     paint,
     starts,
     screenshots,
+    lifecycleStates,
     acks,
     changeContent: () => editableChanged(),
   };
@@ -364,4 +375,41 @@ it("still delivers a newer frame in motion mode after an earlier same-slot arriv
   t.mock.timers.tick(40);
   await paint(7, 100, 1, 4);
   assert.equal(viewer.frames.length, deliveredBefore);
+});
+
+it("freezes hidden idle pages via CDP lifecycle state and resumes before viewer or agent activity", async (t) => {
+  const { tab, viewer, lifecycleStates } = await openTab(
+    t,
+    () => [],
+    DEFAULT_SIDEBAR_BROWSER_QUALITY,
+    { collabTab: true, hiddenFreezeDelayMs: 25, thinkingHoldMs: 500 },
+  );
+
+  // Hiding the only viewer freezes the idle page after the grace period.
+  viewer.receive({ type: "visible", visible: false });
+  await new Promise((r) => setTimeout(r, 60));
+  assert.deepEqual(lifecycleStates, ["frozen"]);
+
+  // Re-showing the viewer resumes the page immediately.
+  viewer.receive({ type: "visible", visible: true });
+  await setImmediate();
+  assert.deepEqual(lifecycleStates, ["frozen", "active"]);
+
+  // While an Agent run is active, hiding the viewer must not freeze the page.
+  const run = await tab.beginAgentRun({ threadId: "t-freeze", agentLabel: "Agent" });
+  viewer.receive({ type: "visible", visible: false });
+  await new Promise((r) => setTimeout(r, 60));
+  assert.deepEqual(lifecycleStates, ["frozen", "active"]);
+
+  // Settling the thread back to idle allows the hidden page to freeze again.
+  run.finish();
+  tab.settleThinkingHold("t-freeze");
+  await new Promise((r) => setTimeout(r, 60));
+  assert.deepEqual(lifecycleStates, ["frozen", "active", "frozen"]);
+
+  // Starting a fresh Agent run wakes the frozen page cleanly.
+  const nextRun = await tab.beginAgentRun({ threadId: "t-freeze-2", agentLabel: "Agent" });
+  await setImmediate();
+  assert.deepEqual(lifecycleStates, ["frozen", "active", "frozen", "active"]);
+  nextRun.finish();
 });

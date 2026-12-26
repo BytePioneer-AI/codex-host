@@ -3,7 +3,9 @@ import { createContext, memo, useContext, type ReactNode } from "react";
 import clsx from "clsx";
 import css from "./TextShimmer.module.css";
 
-const InsideTextShimmer = createContext(false);
+type TextShimmerContextMode = "none" | "base" | "overlay";
+
+const TextShimmerMode = createContext<TextShimmerContextMode>("none");
 
 /** Text and activity supplied by the owning row. */
 export interface TextShimmerProps {
@@ -16,16 +18,27 @@ export interface TextShimmerProps {
   contentClassName?: string | undefined;
 }
 
-function TextContent({ children, className }: Pick<TextShimmerProps, "children" | "className">) {
+function TextContent({
+  children,
+  className,
+  overlay = false,
+}: Pick<TextShimmerProps, "children" | "className"> & { readonly overlay?: boolean }) {
+  if (overlay && (typeof children === "string" || typeof children === "number")) {
+    return <span className={clsx(css.text, className)} data-shimmer-text={String(children)} />;
+  }
   return <span className={clsx(css.text, className)}>{children}</span>;
 }
 
 /**
- * Render text with a pure-CSS horizontal gradient shimmer sweep while retaining
+ * Render text with a GPU-composited horizontal shimmer sweep while retaining
  * selectable, accessible content. Nested instances inherit the outer shimmer state
  * while leaving `[data-shimmer-decoration]` separators crisp and unobscured.
+ *
+ * Active rows render an inert `aria-hidden` overlay whose opposing `transform`
+ * animations slide a static mask across pseudo-element text (`attr(data-shimmer-text)`),
+ * avoiding main-thread `background-position` repaints and duplicated `textContent`.
  * @param props - localized text, running state, and owner styling.
- * @returns retained text with optional horizontal shimmer sweep.
+ * @returns retained text with optional GPU-composited horizontal shimmer sweep.
  */
 export const TextShimmer = memo(function TextShimmer({
   children,
@@ -33,14 +46,33 @@ export const TextShimmer = memo(function TextShimmer({
   className,
   contentClassName,
 }: TextShimmerProps) {
-  const nested = useContext(InsideTextShimmer);
-  if (nested) return <TextContent className={className}>{children}</TextContent>;
-  const content = typeof children === "string" ? <TextContent>{children}</TextContent> : children;
+  const mode = useContext(TextShimmerMode);
+  if (mode !== "none") {
+    return (
+      <TextContent className={className} overlay={mode === "overlay"}>
+        {children}
+      </TextContent>
+    );
+  }
+  const isPrimitiveText = typeof children === "string" || typeof children === "number";
+  const baseContent = isPrimitiveText ? <TextContent>{children}</TextContent> : children;
+  const overlayContent = isPrimitiveText ? <TextContent overlay>{children}</TextContent> : children;
   return (
     <span className={clsx(css.root, className)} data-shimmer={active || undefined}>
-      <InsideTextShimmer.Provider value>
-        <span className={clsx(css.content, contentClassName)}>{content}</span>
-      </InsideTextShimmer.Provider>
+      <TextShimmerMode.Provider value="base">
+        <span className={clsx(css.content, contentClassName)}>{baseContent}</span>
+      </TextShimmerMode.Provider>
+      {active ? (
+        <span className={css.decoration} aria-hidden="true">
+          <span className={css.sweep}>
+            <span className={css.highlight}>
+              <TextShimmerMode.Provider value="overlay">
+                <span className={clsx(css.content, contentClassName)}>{overlayContent}</span>
+              </TextShimmerMode.Provider>
+            </span>
+          </span>
+        </span>
+      ) : null}
     </span>
   );
 });

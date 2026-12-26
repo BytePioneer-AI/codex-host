@@ -1993,4 +1993,225 @@ describe("SidebarBrowser Wave 4A backend improvements", () => {
       },
     ]);
   });
+
+  it("uses getViewport over null page.viewportSize for run-code target rects and falls back when invalid", async () => {
+    const reported: Array<{ kind: string; text: string; targetRect?: unknown }> = [];
+    const btnLocator: Record<string, unknown> = {
+      first: () => btnLocator,
+      boundingBox: async () => ({ x: 10, y: 20, width: 60, height: 30 }),
+      click: async () => undefined,
+    };
+    const fakePage = {
+      viewportSize: () => null,
+      locator: () => btnLocator,
+      click: async () => undefined,
+      mouse: {
+        move: async () => undefined,
+        click: async () => undefined,
+      },
+      keyboard: {},
+    };
+
+    await executeInBrowserSandbox({
+      code: `
+        await page.locator('#btn').click();
+        await page.click('#btn');
+        await page.mouse.move(100, 200);
+        await page.mouse.click(100, 200);
+      `,
+      page: fakePage as never,
+      signal: new AbortController().signal,
+      timeoutMs: 5_000,
+      assertActive: () => {},
+      getViewport: () => ({ width: 390, height: 844 }),
+      reportAction: (kind, text, targetRect) => {
+        reported.push({ kind, text, ...(targetRect === undefined ? {} : { targetRect }) });
+      },
+    });
+
+    assert.deepEqual(reported, [
+      {
+        kind: "click",
+        text: "Click element",
+        targetRect: {
+          x: 10,
+          y: 20,
+          width: 60,
+          height: 30,
+          viewportWidth: 390,
+          viewportHeight: 844,
+        },
+      },
+      {
+        kind: "click",
+        text: "Click element",
+        targetRect: {
+          x: 10,
+          y: 20,
+          width: 60,
+          height: 30,
+          viewportWidth: 390,
+          viewportHeight: 844,
+        },
+      },
+      {
+        kind: "hover",
+        text: "Move pointer",
+        targetRect: {
+          x: 100,
+          y: 200,
+          width: 1,
+          height: 1,
+          viewportWidth: 390,
+          viewportHeight: 844,
+        },
+      },
+      {
+        kind: "click",
+        text: "Click point",
+        targetRect: {
+          x: 100,
+          y: 200,
+          width: 1,
+          height: 1,
+          viewportWidth: 390,
+          viewportHeight: 844,
+        },
+      },
+    ]);
+
+    // Invalid getViewport falls back to valid page.viewportSize(), then 1280x800.
+    reported.length = 0;
+    await executeInBrowserSandbox({
+      code: `await page.mouse.click(12, 34);`,
+      page: { ...fakePage, viewportSize: () => ({ width: 1000, height: 800 }) } as never,
+      signal: new AbortController().signal,
+      timeoutMs: 5_000,
+      assertActive: () => {},
+      getViewport: () => ({ width: 0, height: Number.NaN }),
+      reportAction: (kind, text, targetRect) => {
+        reported.push({ kind, text, ...(targetRect === undefined ? {} : { targetRect }) });
+      },
+    });
+    assert.deepEqual(reported[0]?.targetRect, {
+      x: 12,
+      y: 34,
+      width: 1,
+      height: 1,
+      viewportWidth: 1000,
+      viewportHeight: 800,
+    });
+
+    // Collab controller wires tab.currentViewport() into run-code sandbox.
+    const { tab, attachViewer } = createFakeTab({ collabTab: true });
+    try {
+      const { page } = await tab.ensurePage();
+      await tab.applyAgentViewport({ device: "phone" });
+      const pageAny = page as unknown as Record<string, unknown>;
+      pageAny.viewportSize = () => null;
+      pageAny.locator = () => btnLocator;
+      pageAny.click = async () => undefined;
+      pageAny.mouse = {
+        move: async () => undefined,
+        click: async () => undefined,
+      };
+      const viewer = attachViewer();
+      const controller = new SidebarBrowserCollabController({
+        browser: {
+          getTab: (key: string) => (key === tab.key ? tab : undefined),
+          listAllTabSummaries: () => [tab.summary()],
+        } as unknown as SidebarBrowser,
+      });
+      const res = await controller.execute({
+        callerThreadId: "thread-vp",
+        command: "run-code",
+        params: {
+          tabKey: tab.key,
+          noSnapshot: true,
+          code: `await page.locator('#btn').click(); await page.mouse.click(25, 35);`,
+        },
+      });
+      assert.equal(res.ok, true);
+      const rects = viewer.messages
+        .map((m) => ("targetRect" in m ? m.targetRect : undefined))
+        .filter((r): r is NonNullable<typeof r> => r !== undefined);
+      assert.ok(rects.length >= 2);
+      assert.ok(rects.every((r) => r.viewportWidth === 390 && r.viewportHeight === 844));
+    } finally {
+      await tab.close();
+    }
+  });
+
+  it("bounds hanging boundingBox probes to 120ms, forwards signal, and suppresses late rejections", async () => {
+    const controller = new AbortController();
+    const reported: Array<{ kind: string; text: string; targetRect?: unknown }> = [];
+    let clicked = false;
+    let capturedOpts: { timeout?: number; signal?: AbortSignal } | undefined;
+    let rejectLate!: (reason: Error) => void;
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandled);
+
+    const hangingLocator: Record<string, unknown> = {
+      first: () => hangingLocator,
+      boundingBox: (opts?: { timeout?: number; signal?: AbortSignal }) => {
+        capturedOpts = opts;
+        return new Promise((_resolve, reject) => {
+          rejectLate = reject;
+        });
+      },
+      click: async () => {
+        clicked = true;
+      },
+    };
+    const fakePage = {
+      viewportSize: () => ({ width: 1280, height: 800 }),
+      locator: () => hangingLocator,
+      keyboard: {},
+      mouse: {},
+    };
+
+    let guardTimer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const startedAt = Date.now();
+      await Promise.race([
+        executeInBrowserSandbox({
+          code: `await page.locator('#hang').click();`,
+          page: fakePage as never,
+          signal: controller.signal,
+          timeoutMs: 5_000,
+          assertActive: () => {},
+          reportAction: (kind, text, targetRect) => {
+            reported.push({ kind, text, ...(targetRect === undefined ? {} : { targetRect }) });
+          },
+        }),
+        new Promise<never>((_resolve, reject) => {
+          guardTimer = setTimeout(
+            () => reject(new Error("boundingBox probe hung past 1000ms")),
+            1_000,
+          );
+        }),
+      ]);
+      const elapsedMs = Date.now() - startedAt;
+
+      assert.equal(clicked, true);
+      assert.equal(capturedOpts?.timeout, 120);
+      assert.equal(capturedOpts?.signal, controller.signal);
+      assert.ok(
+        elapsedMs < 1_000,
+        `Expected probe deadline to degrade promptly, got ${elapsedMs}ms`,
+      );
+      assert.deepEqual(reported, [{ kind: "click", text: "Click element" }]);
+
+      // Trigger a late rejection after the deadline already settled and ensure it is swallowed.
+      rejectLate(new Error("late boundingBox failure"));
+      await new Promise((r) => setTimeout(r, 20));
+      assert.deepEqual(unhandled, []);
+    } finally {
+      if (guardTimer !== undefined) clearTimeout(guardTimer);
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
 });

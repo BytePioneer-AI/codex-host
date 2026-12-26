@@ -41,6 +41,22 @@ export function resolveDockIconFilename(icon: AppIconPreset): string {
   }
 }
 
+export function resolveDockIconPath(iconsDir: string, icon: AppIconPreset): string | null {
+  const candidates =
+    icon === DEFAULT_APP_ICON
+      ? [resolveDockIconFilename(DEFAULT_APP_ICON)]
+      : [resolveDockIconFilename(icon), resolveDockIconFilename(DEFAULT_APP_ICON)];
+  for (const filename of candidates) {
+    const candidate = path.join(iconsDir, filename);
+    try {
+      if (fs.existsSync(candidate)) return candidate;
+    } catch {
+      // ignore fs errors
+    }
+  }
+  return null;
+}
+
 export function resolveEffectiveMenuBarIcon(
   icon: AppIconPreset,
   menuBarIcon: MenuBarIconPreset = DEFAULT_MENU_BAR_ICON,

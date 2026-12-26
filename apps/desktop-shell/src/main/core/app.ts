@@ -1,6 +1,4 @@
 import crypto from "node:crypto";
-import fs from "node:fs";
-import path from "node:path";
 
 import { app, dialog, nativeImage, shell, type BrowserWindow, type WebContents } from "electron";
 
@@ -20,7 +18,7 @@ import {
   type NativeTrayAndMenuController,
   type ShellCoreHostContext,
 } from "../../shared/contracts.js";
-import { AppIconController, resolveDockIconFilename } from "./app-icon.js";
+import { AppIconController, resolveDockIconPath } from "./app-icon.js";
 import {
   canonicalizeDataDir,
   extractCliArgsFromProcessArgv,
@@ -53,6 +51,7 @@ import {
   applyMainNavigationCommit,
   createGeometryAdapter,
   isRemoteHostNavigationActive,
+  resolveWindowIconPath,
 } from "./main-window.js";
 import {
   MemoryDiagnosticsSampler,
@@ -401,6 +400,7 @@ export class ShellApplication {
         this.hibernateCoordinator.onMainWindowVisibilityChanged();
         this.memoryDiagnostics?.syncActiveState();
       },
+      onWindowCreated: () => this.applyWindowIcon(this.appIcon.getIcon(), true),
       onCloseRequested: () => this.setMainVisible(false),
       onDestroyed: () => this.handleMainDestroyed(),
       onOpenPreviewWindow: (url, loginUrl) => this.previewWindows.open(url, loginUrl),
@@ -548,7 +548,6 @@ export class ShellApplication {
         ? embeddedUrl(ONBOARDING_PATH, `zoom=${this.zoom.getPercent()}`)
         : embeddedUrl(LOADING_PATH, `status=starting&zoom=${this.zoom.getPercent()}`);
       this.mainWindow.create(initialUrl);
-      this.applyWindowIcon(this.appIcon.getIcon());
       this.showMain(null);
       if (!this.cli.onboarding) this.beginWeb(false);
     }
@@ -835,28 +834,14 @@ export class ShellApplication {
     return state;
   }
 
-  private resolveDockIconPath(icon: AppIconPreset): string | null {
-    const iconsDir = resolveIconsDir();
-    const candidates =
-      icon === DEFAULT_APP_ICON
-        ? [resolveDockIconFilename(DEFAULT_APP_ICON)]
-        : [resolveDockIconFilename(icon), resolveDockIconFilename(DEFAULT_APP_ICON)];
-    for (const filename of candidates) {
-      const candidate = path.join(iconsDir, filename);
-      try {
-        if (fs.existsSync(candidate)) return candidate;
-      } catch {
-        // ignore fs errors
-      }
-    }
-    return null;
-  }
-
-  private applyWindowIcon(icon: AppIconPreset): void {
-    if (process.platform === "darwin") return;
+  private applyWindowIcon(icon: AppIconPreset, preserveDefault = false): void {
+    if (process.platform === "darwin" || (preserveDefault && icon === DEFAULT_APP_ICON)) return;
     const win = this.mainWindow?.getWindow();
     if (!win || win.isDestroyed() || typeof win.setIcon !== "function") return;
-    const iconPath = this.resolveDockIconPath(icon);
+    const iconPath =
+      icon === DEFAULT_APP_ICON
+        ? (resolveWindowIconPath(process.platform) ?? resolveDockIconPath(resolveIconsDir(), icon))
+        : resolveDockIconPath(resolveIconsDir(), icon);
     if (!iconPath) return;
     try {
       const image = nativeImage.createFromPath(iconPath);
@@ -872,7 +857,7 @@ export class ShellApplication {
       if (icon === DEFAULT_APP_ICON && !this.appIcon.getState().revision) {
         return;
       }
-      const iconPath = this.resolveDockIconPath(icon);
+      const iconPath = resolveDockIconPath(resolveIconsDir(), icon);
       if (iconPath) {
         try {
           const image = nativeImage.createFromPath(iconPath);

@@ -21,6 +21,7 @@ import {
   parseBuildSharedJsArguments,
   validateSharedJsBundle,
 } from "../../scripts/release/build-shared-js.mjs";
+import { DESKTOP_SHELL_ICON_FILES } from "../../scripts/release/electron-runtime.mjs";
 import { relativeModuleSpecifiers as tsRelativeModuleSpecifiers } from "../../scripts/release/harness-plugins.mjs";
 import {
   preinstalledHarnessPluginPaths,
@@ -86,11 +87,7 @@ async function createSyntheticSharedJsBundle(sharedJsRoot, targets, version = "0
     "desktop-shell/runtime-installer.mjs",
     "desktop-shell/ui/loading.html",
     "desktop-shell/ui/onboarding.html",
-    "desktop-shell/icons/AppIcon.icns",
-    "desktop-shell/icons/dock.png",
-    "desktop-shell/icons/icon.ico",
-    "desktop-shell/icons/tray-macos.png",
-    "desktop-shell/icons/tray.png",
+    ...DESKTOP_SHELL_ICON_FILES.map((iconFile) => `desktop-shell/icons/${iconFile}`),
   ];
   for (const relative of appFiles) {
     if (relative === "app/host-runtime.mjs") {
@@ -509,11 +506,7 @@ import "bare-package";
           "preload/extension-window-preload.cjs",
           "ui/loading.html",
           "ui/onboarding.html",
-          "icons/AppIcon.icns",
-          "icons/dock.png",
-          "icons/icon.ico",
-          "icons/tray-macos.png",
-          "icons/tray.png",
+          ...DESKTOP_SHELL_ICON_FILES.map((iconFile) => `icons/${iconFile}`),
         ]) {
           await writeRelativeFile(embeddedShell, relative);
         }

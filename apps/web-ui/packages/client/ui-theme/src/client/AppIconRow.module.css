@@ -52,3 +52,9 @@
 :global(body[data-ds-dark-theme]) .menuBarObsidianDark {
   display: block;
 }
+
+@media (pointer: coarse) {
+  .tray {
+    --dsh-st-pad: 2px;
+  }
+}

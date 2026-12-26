@@ -52,7 +52,7 @@
   "fonts.unsupported": "当前浏览器不支持自动枚举，可直接输入字体名",
   "fonts.useCustom": "使用“{font}”",
   "menuBarIcon.ariaLabel": "菜单栏图标",
-  "menuBarIcon.description": "显示在系统顶部菜单栏，可选原生单色 C 或彩色水獭",
+  "menuBarIcon.description": "仅用于 macOS 顶部菜单栏，经典墨黑会随壁纸反色，也可选彩色水獭",
   "menuBarIcon.follow": "跟随应用图标",
   "menuBarIcon.obsidian": "经典墨黑",
   "menuBarIcon.otter": "水獭",

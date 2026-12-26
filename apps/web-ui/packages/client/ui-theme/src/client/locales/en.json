@@ -52,7 +52,7 @@
   "fonts.unsupported": "Auto-scan unavailable here — type a font name",
   "fonts.useCustom": "Use \"{font}\"",
   "menuBarIcon.ariaLabel": "Menu bar icon",
-  "menuBarIcon.description": "Top menu bar icon; choose monochrome C or color otter",
+  "menuBarIcon.description": "macOS top menu bar icon only; Classic auto-inverts with wallpaper, or choose color otter",
   "menuBarIcon.follow": "Follow app icon",
   "menuBarIcon.obsidian": "Classic",
   "menuBarIcon.otter": "Otter",

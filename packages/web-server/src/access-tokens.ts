@@ -8,6 +8,8 @@
  */
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { chmodSync, statSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import { SessionRuntimeError as RpcError } from "@codexhost/session-runtime";
 import type { WebProjectLink } from "@codexhost/shared-contracts";
 
 import type { DataDir } from "./store.ts";
@@ -134,20 +136,44 @@ export class AccessTokenStore {
     return this.projects !== undefined;
   }
 
+  // Serialize the entire read-modify-replace operation across Web processes. SQLite provides
+  // an OS-backed lock that is released on exit. No credentials are written to the lock file.
+  private withProjectWriter<T>(edit: () => T): T {
+    const lock = new DatabaseSync(this.data.path("project-links.lock.sqlite"));
+    try {
+      try {
+        lock.exec("BEGIN IMMEDIATE");
+      } catch (error) {
+        if (error instanceof Error && "errcode" in error && error.errcode === 5)
+          throw new RpcError("project-share/busy", "Project links are being updated. Try again.");
+        throw error;
+      }
+      this.sync();
+      return edit();
+    } finally {
+      lock.close();
+    }
+  }
+
   setProjectSharing(enabled: boolean): void {
-    this.current();
-    if (enabled !== this.projectSharing) this.saveProjects(enabled ? new Map() : undefined);
+    this.withProjectWriter(() => {
+      this.current();
+      if (enabled !== this.projectSharing) this.saveProjects(enabled ? new Map() : undefined);
+    });
   }
 
   projectSecret(workspaceId: string, title = workspaceId, expectedId?: string): string | undefined {
-    this.sync();
-    if (!this.projects) return undefined;
-    const existing = this.projects.get(workspaceId);
-    if (expectedId !== undefined && existing?.id !== expectedId) return undefined;
-    if (existing) return existing.secret;
-    const secret = randomBytes(32).toString("base64url");
-    this.saveProjects(new Map(this.projects).set(workspaceId, { id: randomUUID(), title, secret }));
-    return secret;
+    return this.withProjectWriter(() => {
+      if (!this.projects) return undefined;
+      const existing = this.projects.get(workspaceId);
+      if (expectedId !== undefined && existing?.id !== expectedId) return undefined;
+      if (existing) return existing.secret;
+      const secret = randomBytes(32).toString("base64url");
+      this.saveProjects(
+        new Map(this.projects).set(workspaceId, { id: randomUUID(), title, secret }),
+      );
+      return secret;
+    });
   }
 
   projectLinks(): WebProjectLink[] {
@@ -164,15 +190,16 @@ export class AccessTokenStore {
   }
 
   revokeProjectLink(id: string): boolean {
-    this.sync();
-    const links = new Map(this.projects);
-    for (const [workspaceId, link] of links) {
-      if (link.id !== id) continue;
-      links.delete(workspaceId);
-      this.saveProjects(links);
-      return true;
-    }
-    return false;
+    return this.withProjectWriter(() => {
+      const links = new Map(this.projects);
+      for (const [workspaceId, link] of links) {
+        if (link.id !== id) continue;
+        links.delete(workspaceId);
+        this.saveProjects(links);
+        return true;
+      }
+      return false;
+    });
   }
 
   recordProjectConnection(workspaceId: string, lastIp: string | null): void {

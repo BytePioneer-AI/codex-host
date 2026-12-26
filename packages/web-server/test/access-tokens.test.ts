@@ -88,6 +88,34 @@ it("keeps project links distinct and revokes them across processes on disable or
   assert.equal(web.projectSharing, false);
 });
 
+it("serializes project link creation with revocation and disabling across Web stores", (t) => {
+  const data = dataDir(t);
+  const owner = store(t, data);
+  const second = new DataDir(data.root);
+  const web = store(t, second);
+  owner.setProjectSharing(true);
+  const secret = owner.projectSecret("first")!;
+  const id = owner.projectLinks()[0]!.id;
+  // Pause a writer after reading the table, immediately before its atomic replacement.
+  const write = second.writeJson.bind(second);
+  second.writeJson = (file, value, options) => {
+    if (file === "project-links.json") {
+      assert.throws(() => owner.revokeProjectLink(id), { code: "project-share/busy" });
+      assert.throws(() => owner.setProjectSharing(false), { code: "project-share/busy" });
+    }
+    write(file, value, options);
+  };
+  const other = web.projectSecret("second")!;
+  second.writeJson = write;
+  assert.ok(owner.revokeProjectLink(id));
+  assert.ok(web.projectSecret("third"));
+  assert.equal(owner.resolve(secret), undefined);
+  assert.ok(owner.resolve(other));
+  owner.setProjectSharing(false);
+  assert.equal(web.projectSecret("fourth"), undefined);
+  assert.equal(web.resolve(other), undefined);
+});
+
 it("delivers removal only for sessions visible to the project subscription", (t) => {
   const data = dataDir(t);
   const workspaces = new Workspaces(data, data.root);

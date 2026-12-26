@@ -138,9 +138,12 @@ it("issues a local project's own link only after enabling sharing on a configure
   alpha.turns[0]!.items.push({
     id: "images",
     type: "agentMessage",
-    text: [image, linked[1]!, "./reply.png"]
-      .map((path) => `![chart](${encodeURI(path.replaceAll("\\", "/"))})`)
-      .join("\n"),
+    text: [
+      `![chart](${encodeURI(image.replaceAll("\\", "/"))})`,
+      `![diagram](<${linked[1]!.replaceAll("\\", "/")}> 'diagram')`,
+      '![chart](./reply.png "chart")',
+      `[ordinary link](${encodeURI(join(directory, "other.png").replaceAll("\\", "/"))})`,
+    ].join("\n"),
   });
   host.add("private", join(tmpdir(), "private"));
   const debug = await startFakeChDebugger(host);

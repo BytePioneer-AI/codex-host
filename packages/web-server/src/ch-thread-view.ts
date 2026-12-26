@@ -3,6 +3,7 @@ import { commandItem } from "./ch-command-actions.ts";
 import { hasBrowserSurface, mcpResultText } from "./ch-mcp-result.ts";
 import { createHash } from "node:crypto";
 import { relative } from "node:path";
+import { markdownImages } from "./markdown-images.ts";
 import {
   REASONING_TRANSCRIPT_COMMAND,
   WEB_ACTIVE_TURN_PROJECTION,
@@ -1137,15 +1138,13 @@ export class ChThreadView {
       const local = relative(this.thread.cwd, path).replaceAll("\\", "/");
       paths.push(local, "./" + local);
     }
-    const spellings = new Set(
-      paths.flatMap((file) => [file, file.replaceAll("/", "\\"), markdownImageDestination(file)]),
-    );
-    const destinations = Array.from(spellings).flatMap((file) => [`](<${file}>)`, `](${file})`]);
     const referenced = this.thread.turns.findLast((turn) =>
       turn.items.some((item) => {
         if (item.type !== "agentMessage") return false;
         const text = agentItemText(item);
-        return destinations.some((destination) => text.includes(destination));
+        if (!text.includes("![")) return false;
+        const images = markdownImages(item, text);
+        return paths.some((path) => images.has(path));
       }),
     );
     return referenced ? this.thread.cwd : undefined;

@@ -1,13 +1,16 @@
 /* In-conversation Cmd/Ctrl+F floating Find Bar and CSS Custom Highlight styles. */
 
 :global(::highlight(codexhost-find-match)) {
-  background-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 28%, transparent);
+  background-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 26%, transparent);
   color: inherit;
 }
 
 :global(::highlight(codexhost-find-active)) {
-  background-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 68%, transparent);
+  background-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 78%, transparent);
   color: var(--dsw-alias-label-primary);
+  text-shadow:
+    0.025em 0 0 currentColor,
+    -0.015em 0 0 currentColor;
 }
 
 :global(body[data-ds-dark-theme]) :global(::highlight(codexhost-find-match)) {
@@ -16,20 +19,23 @@
 }
 
 :global(body[data-ds-dark-theme]) :global(::highlight(codexhost-find-active)) {
-  background-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 72%, transparent);
+  background-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 82%, transparent);
   color: var(--dsw-alias-bg-layer-1);
+  text-shadow:
+    0.025em 0 0 currentColor,
+    -0.015em 0 0 currentColor;
 }
 
 .bar {
   position: absolute;
-  top: 10px;
-  right: 16px;
+  top: calc(var(--chat-find-top-offset, 0px) + 6px);
+  right: var(--csp-right, 14px);
   z-index: 30;
   display: flex;
   align-items: center;
   gap: 6px;
-  max-width: calc(100% - 32px);
-  width: min(380px, calc(100% - 32px));
+  max-width: calc(100% - 28px);
+  width: min(var(--csp-width, 300px), calc(100% - 28px));
   padding: 5px 8px;
   border-radius: var(--dsw-radius-md, 10px);
   border: 1px solid var(--dsw-alias-border-l2, var(--dsw-alias-border-l1));
@@ -37,6 +43,12 @@
   box-shadow: var(--dsw-elevation-prominent);
   color: var(--dsw-alias-label-primary);
   box-sizing: border-box;
+}
+
+/* Stack FloatingSummaryIsland cleanly below the open Find Bar in the same pane without overlap. */
+:global([data-cx-region="conversation"]:has([data-chat-find-bar]) [data-floating-summary-island]) {
+  top: var(--chat-find-island-top, 108px);
+  max-height: calc(100% - var(--chat-find-island-top, 108px) - 18px);
 }
 
 .inputWrap {
@@ -145,7 +157,7 @@
 
 @media (max-width: 640px) {
   .bar {
-    top: 8px;
+    top: calc(var(--chat-find-top-offset, 0px) + 6px);
     right: 8px;
     left: 8px;
     width: auto;

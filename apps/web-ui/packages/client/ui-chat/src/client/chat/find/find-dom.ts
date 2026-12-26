@@ -4,6 +4,8 @@
  */
 import { logicalToRawScrollTop, normalizedScrollMetrics } from "../scroll-metrics.ts";
 
+import type { LoadedChatFindMatch } from "./find-loaded-model.ts";
+
 export const FIND_HIGHLIGHT_ALL = "codexhost-find-match";
 export const FIND_HIGHLIGHT_ACTIVE = "codexhost-find-active";
 
@@ -47,7 +49,11 @@ const EXCLUDED_ANCESTOR_SELECTOR = [...EXCLUDED_ANCESTOR_PARTS, '[data-variant="
 );
 const EXCLUDED_ANCESTOR_WITH_REASONING_SELECTOR = EXCLUDED_ANCESTOR_PARTS.join(", ");
 
+const VISIBLE_HIGHLIGHT_SELECTOR =
+  '[data-chat-flow-kind="user"], [data-chat-flow-kind="steering"], [data-chat-flow-kind="assistant-step"], [data-chat-flow-kind="tool-call"]';
+
 const BLOCKING_OVERLAY_SELECTOR = [
+  "[data-shortcut-modal]",
   '[role="dialog"]:not([data-chat-find-bar])',
   '[role="alertdialog"]',
   '[role="menu"]',
@@ -138,18 +144,61 @@ export function clearFindHighlights(owner?: symbol): void {
   syncCustomHighlightRegistry();
 }
 
+export interface FindDomWalkOptions {
+  readonly includeReasoning?: boolean;
+  readonly includeExpandedReasoning?: boolean;
+  readonly includeToolSummaryButtons?: boolean;
+}
+
+function normalizeWalkOptions(options: boolean | FindDomWalkOptions | undefined): {
+  readonly includeExpandedReasoning: boolean;
+  readonly includeToolSummaryButtons: boolean;
+} {
+  if (typeof options === "boolean") {
+    return { includeExpandedReasoning: options, includeToolSummaryButtons: false };
+  }
+  return {
+    includeExpandedReasoning: options?.includeExpandedReasoning === true,
+    includeToolSummaryButtons: options?.includeToolSummaryButtons === true,
+  };
+}
+
+/** True when a button renders a tool row's clickable file-path summary rather than an action control. */
+function isToolSummaryPathButton(button: Element, stopAt: Element): boolean {
+  if (button.tagName !== "BUTTON") return false;
+  if (button.querySelector("svg") !== null) return false;
+  if (button.closest('[data-tool="ask_user_question"]') !== null) return false;
+  return (
+    stopAt.matches("[data-disclosure-row]") || button.closest("[data-disclosure-row]") !== null
+  );
+}
+
 /** True when a text node lives inside a hidden or non-body UI control subtree. */
 export function isExcludedTextNode(
   node: Text,
   stopAt: Element,
-  options?: { readonly includeReasoning?: boolean },
+  options?: boolean | FindDomWalkOptions,
 ): boolean {
-  const selector = options?.includeReasoning
-    ? EXCLUDED_ANCESTOR_WITH_REASONING_SELECTOR
-    : EXCLUDED_ANCESTOR_SELECTOR;
+  const { includeExpandedReasoning, includeToolSummaryButtons } = normalizeWalkOptions(options);
+  const selector =
+    typeof options === "object" && options.includeReasoning
+      ? EXCLUDED_ANCESTOR_WITH_REASONING_SELECTOR
+      : EXCLUDED_ANCESTOR_SELECTOR;
   let parent = node.parentElement;
+  let insideReasoningBody = false;
   while (parent !== null && parent !== stopAt) {
-    if (parent.matches(selector)) return true;
+    if (includeExpandedReasoning && parent.hasAttribute("data-chat-reasoning-body")) {
+      insideReasoningBody = true;
+    }
+    if (parent.matches(selector)) {
+      const allowedReasoning =
+        includeExpandedReasoning && insideReasoningBody && parent.matches('[data-variant="think"]');
+      const allowedToolSummaryButton =
+        includeToolSummaryButtons && isToolSummaryPathButton(parent, stopAt);
+      if (!allowedReasoning && !allowedToolSummaryButton) {
+        return true;
+      }
+    }
     parent = parent.parentElement;
   }
   return false;
@@ -207,10 +256,7 @@ function nearestBlockAncestor(node: Text, stopAt: Element): Element {
  * inserting a space across block-level element boundaries (`<p>`, `<li>`, `<pre>`, `<br>`, etc.)
  * while preserving exact `{ node, startOffset, endOffset }` character mappings back to the DOM.
  */
-function buildFoldedDomText(
-  root: Element,
-  options?: { readonly includeReasoning?: boolean },
-): FoldedDomText {
+function buildFoldedDomText(root: Element, options?: boolean | FindDomWalkOptions): FoldedDomText {
   const doc = root.ownerDocument;
   const walker = doc.createTreeWalker(root, 5 /* NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT */);
   const chars: string[] = [];
@@ -282,7 +328,7 @@ function buildFoldedDomText(
 export function findRangesInElement(
   root: Element,
   foldedQuery: string,
-  options?: { readonly includeReasoning?: boolean },
+  options?: boolean | FindDomWalkOptions,
 ): Range[] {
   if (foldedQuery.length === 0) return [];
   const { text, map } = buildFoldedDomText(root, options);
@@ -336,6 +382,197 @@ export function collectConversationMatches(
     }
   }
   return matches;
+}
+
+const TOOL_SUMMARY_HEADER_SELECTOR = '[data-disclosure-row], [data-sample="bash"]';
+
+function isInsideDisclosurePanel(el: Element, stopAt: Element): boolean {
+  let current = el.parentElement;
+  while (current !== null && current !== stopAt) {
+    if (current.hasAttribute("data-phase")) return true;
+    current = current.parentElement;
+  }
+  return false;
+}
+
+function findOwnToolSummaryRow(callScope: HTMLElement): HTMLElement | null {
+  const rows = callScope.querySelectorAll<HTMLElement>(TOOL_SUMMARY_HEADER_SELECTOR);
+  for (const row of rows) {
+    if (
+      row.closest("[data-chat-call-id]") === callScope &&
+      !isInsideDisclosurePanel(row, callScope)
+    ) {
+      return row;
+    }
+  }
+  return null;
+}
+
+/**
+ * Collect all visible highlight `Range`s across mounted message bodies, expanded reasoning bodies,
+ * and visible tool-call summary headers (excluding expanded tool output panels to stay aligned
+ * with the model-level match counter).
+ */
+export function collectVisibleFindRanges(container: Element, foldedQuery: string): Range[] {
+  if (foldedQuery.length === 0) return [];
+  const rows = container.querySelectorAll<HTMLElement>(VISIBLE_HIGHLIGHT_SELECTOR);
+  const ranges: Range[] = [];
+  for (const row of rows) {
+    if (row.hasAttribute("hidden") || row.hasAttribute("data-turn-process-hidden")) continue;
+    if (row.getAttribute("data-chat-flow-kind") === "tool-call") {
+      const summaryRows = row.querySelectorAll<HTMLElement>(TOOL_SUMMARY_HEADER_SELECTOR);
+      if (summaryRows.length > 0) {
+        for (const summaryRow of summaryRows) {
+          if (isInsideDisclosurePanel(summaryRow, row)) continue;
+          const found = findRangesInElement(summaryRow, foldedQuery, {
+            includeToolSummaryButtons: true,
+          });
+          for (const range of found) ranges.push(range);
+        }
+      } else {
+        const found = findRangesInElement(row, foldedQuery, {
+          includeToolSummaryButtons: true,
+        });
+        for (const range of found) ranges.push(range);
+      }
+      continue;
+    }
+    const found = findRangesInElement(row, foldedQuery, { includeExpandedReasoning: true });
+    for (const range of found) ranges.push(range);
+  }
+  return ranges;
+}
+
+export interface ResolvedLoadedMatchScope {
+  readonly scope: HTMLElement;
+  readonly includeExpandedReasoning: boolean;
+  readonly includeToolSummaryButtons: boolean;
+}
+
+/** Resolve the mounted DOM subtree corresponding to a model-level `LoadedChatFindMatch`. */
+export function resolveLoadedMatchScope(
+  container: Element,
+  match: LoadedChatFindMatch,
+): ResolvedLoadedMatchScope | null {
+  let scope: HTMLElement | null = null;
+  if (match.flowKey !== undefined) {
+    scope = container.querySelector<HTMLElement>(
+      `[data-chat-flow-key="${escapeAttrValue(match.flowKey)}"]`,
+    );
+  }
+  if (scope === null && match.nodeKey !== undefined) {
+    scope = container.querySelector<HTMLElement>(
+      `[data-chat-node-key="${escapeAttrValue(match.nodeKey)}"]`,
+    );
+  }
+  if (scope === null) {
+    scope = container.querySelector<HTMLElement>(
+      `[data-chat-row-key="${escapeAttrValue(match.rowKey)}"]`,
+    );
+  }
+  if (scope === null) return null;
+
+  if (match.reasoningBlockIndex !== undefined) {
+    const reasoningScope = scope.querySelector<HTMLElement>(
+      `[data-chat-reasoning-index="${String(match.reasoningBlockIndex)}"]`,
+    );
+    if (reasoningScope === null) return null;
+    const bodyScope = reasoningScope.querySelector<HTMLElement>("[data-chat-reasoning-body]");
+    if (bodyScope === null) return null;
+    return {
+      scope: bodyScope,
+      includeExpandedReasoning: true,
+      includeToolSummaryButtons: false,
+    };
+  }
+
+  if (match.callId !== undefined) {
+    const callScope = scope.querySelector<HTMLElement>(
+      `[data-chat-call-id="${escapeAttrValue(match.callId)}"]`,
+    );
+    const resolvedCall = callScope ?? scope;
+    const summaryRow = findOwnToolSummaryRow(resolvedCall);
+    return {
+      scope: summaryRow ?? resolvedCall,
+      includeExpandedReasoning: false,
+      includeToolSummaryButtons: true,
+    };
+  }
+
+  return {
+    scope,
+    includeExpandedReasoning: false,
+    includeToolSummaryButtons: false,
+  };
+}
+
+/**
+ * Narrowly locate the DOM `Range` for a model-level `LoadedChatFindMatch` inside the mounted
+ * transcript column (targeting exact flow node, expanded reasoning body, or tool-call summary row).
+ */
+export function locateLoadedMatchRange(
+  container: Element,
+  match: LoadedChatFindMatch,
+  foldedQuery: string,
+  options?: { readonly strictOccurrence?: boolean },
+): Range | null {
+  if (foldedQuery.length === 0) return null;
+  const resolved = resolveLoadedMatchScope(container, match);
+  if (resolved === null) return null;
+
+  const ranges = findRangesInElement(resolved.scope, foldedQuery, {
+    includeExpandedReasoning: resolved.includeExpandedReasoning,
+    includeToolSummaryButtons: resolved.includeToolSummaryButtons,
+  });
+  if (ranges.length === 0) return null;
+  if (options?.strictOccurrence === true) {
+    const candidate = ranges[match.occurrenceInTarget];
+    if (candidate === undefined) return null;
+    // Earlier truncated code can hide occurrences and shift this visible range's index.
+    const folded = resolved.scope.querySelectorAll(
+      'button[data-code-fold-toggle][aria-expanded="false"]',
+    );
+    for (const toggle of folded) {
+      if (
+        toggle.compareDocumentPosition(candidate.startContainer) & Node.DOCUMENT_POSITION_FOLLOWING
+      )
+        return null;
+    }
+  }
+  return ranges[Math.min(match.occurrenceInTarget, ranges.length - 1)] ?? null;
+}
+
+/**
+ * Temporarily expand collapsed code block(s) wrapping `target` (or inside `target` when `target`
+ * is a message/reasoning scope) and return the clicked toggle buttons so the find controller can
+ * cleanly re-collapse them when navigating away or closing.
+ */
+export function expandTransientCodeBlocks(target: Node | Element): HTMLButtonElement[] {
+  const toggled: HTMLButtonElement[] = [];
+  const startEl =
+    target.nodeType === 1 /* Node.ELEMENT_NODE */ ? (target as Element) : target.parentElement;
+  if (startEl === null) return toggled;
+
+  const codeContent = startEl.closest<HTMLElement>("[data-code-block-content]");
+  if (codeContent !== null) {
+    const toggle = codeContent.parentElement?.querySelector<HTMLButtonElement>(
+      'button[data-code-fold-toggle][aria-expanded="false"]',
+    );
+    if (toggle !== null && toggle !== undefined) {
+      toggle.click();
+      toggled.push(toggle);
+    }
+    return toggled;
+  }
+
+  const foldedToggles = startEl.querySelectorAll<HTMLButtonElement>(
+    'button[data-code-fold-toggle][aria-expanded="false"]',
+  );
+  for (const toggle of foldedToggles) {
+    toggle.click();
+    toggled.push(toggle);
+  }
+  return toggled;
 }
 
 function isVisibleBodyMessage(el: HTMLElement): boolean {
@@ -474,26 +711,59 @@ export function shouldHandleChatFindKeyEvent(
         ? doc.activeElement
         : null;
 
-  // Never hijack shortcuts when focus is inside a right-sidebar / floating dockkit pane outside this ChatView.
+  // Never hijack shortcuts when focus is inside a right-sidebar / floating dockkit pane,
+  // terminal (`.xterm`), or settings page outside this ChatView.
   if (
     targetEl !== null &&
-    targetEl.closest("[data-dockkit-pane], [data-dockkit-float]") !== null &&
+    targetEl.closest("[data-dockkit-pane], [data-dockkit-float], .xterm, [data-settings-page]") !==
+      null &&
     (scopeEl === null || !scopeEl.contains(targetEl))
   ) {
     return false;
   }
 
+  const scopeOwnsTarget = (candidate: HTMLElement, target: Element): boolean => {
+    if (candidate.contains(target)) return true;
+    const findBar = target.closest("[data-chat-find-bar]");
+    if (findBar !== null) {
+      const contentHost = candidate.closest("[data-conversation-content]");
+      if (contentHost !== null && contentHost.contains(findBar)) return true;
+    }
+    return false;
+  };
+
   if (scopeEl === null) return true;
+  if (scopeEl.closest("[hidden]") !== null) return false;
+  const ownSplitPane = scopeEl.closest<HTMLElement>('[data-split-pane="true"]');
+  if (
+    ownSplitPane !== null &&
+    ownSplitPane.getAttribute("data-split-focused") === "false" &&
+    (targetEl === null || !scopeOwnsTarget(scopeEl, targetEl))
+  ) {
+    return false;
+  }
+
   const scopes = Array.from(doc.querySelectorAll<HTMLElement>("[data-chat-find-scope]"));
   if (scopes.length <= 1) return true;
 
   const activeOwner =
-    targetEl !== null ? scopes.find((candidate) => candidate.contains(targetEl)) : undefined;
+    targetEl !== null
+      ? scopes.find((candidate) => scopeOwnsTarget(candidate, targetEl))
+      : undefined;
   if (activeOwner !== undefined) {
     return activeOwner === scopeEl;
   }
   if (mode === "escape") {
     return true;
+  }
+  const focusedSplitScope = scopes.find(
+    (candidate) =>
+      candidate
+        .closest<HTMLElement>('[data-split-pane="true"]')
+        ?.getAttribute("data-split-focused") === "true",
+  );
+  if (focusedSplitScope !== undefined) {
+    return focusedSplitScope === scopeEl;
   }
   return scopes[0] === scopeEl;
 }
@@ -530,8 +800,39 @@ export function scrollRangeIntoViewWithMargin(target: Range | Element, topMargin
     window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
   const behavior: ScrollBehavior = reducedMotion ? "auto" : "smooth";
 
+  // 1. If the match resides inside a height-capped process group body, scroll the inner scroller first.
+  const innerProcessBody = anchorEl.closest<HTMLElement>("[data-step-process-body]");
+  if (
+    innerProcessBody !== null &&
+    innerProcessBody.scrollHeight > innerProcessBody.clientHeight + 1 &&
+    typeof target.getBoundingClientRect === "function"
+  ) {
+    const innerRect = target.getBoundingClientRect();
+    const bodyRect = innerProcessBody.getBoundingClientRect();
+    if (innerRect.height > 0 && bodyRect.height > 0) {
+      const offsetTop = innerRect.top - bodyRect.top;
+      if (offsetTop < 24 || innerRect.bottom > bodyRect.bottom - 24) {
+        const innerMetrics = normalizedScrollMetrics(innerProcessBody);
+        const nextInnerTop = logicalToRawScrollTop(
+          innerMetrics.top + offsetTop - bodyRect.height * 0.4,
+          innerMetrics.floor,
+          innerMetrics.reversed,
+        );
+        if (typeof innerProcessBody.scrollTo === "function") {
+          innerProcessBody.scrollTo({ top: nextInnerTop, behavior: "auto" });
+        } else {
+          innerProcessBody.scrollTop = nextInnerTop;
+        }
+      }
+    }
+  }
+
+  // 2. Scroll the outer conversation scrollport with safe margins clear of headerInset and the Find Bar.
   const scroller = findScrollContainer(anchorEl);
-  const targetRect = target.getBoundingClientRect();
+  const targetRect =
+    typeof target.getBoundingClientRect === "function"
+      ? target.getBoundingClientRect()
+      : anchorEl.getBoundingClientRect();
   if (scroller !== null && targetRect.height > 0) {
     const scrollerRect = scroller.getBoundingClientRect();
     const visibleTop = scrollerRect.top + topMarginPx;
@@ -539,7 +840,7 @@ export function scrollRangeIntoViewWithMargin(target: Range | Element, topMargin
     if (targetRect.top >= visibleTop && targetRect.bottom <= visibleBottom) {
       return;
     }
-    const desiredOffset = Math.max(topMarginPx, scrollerRect.height * 0.35);
+    const desiredOffset = Math.max(topMarginPx + 16, scrollerRect.height * 0.35);
     const delta = targetRect.top - (scrollerRect.top + desiredOffset);
     const metrics = normalizedScrollMetrics(scroller);
     scroller.scrollTo({
@@ -549,5 +850,5 @@ export function scrollRangeIntoViewWithMargin(target: Range | Element, topMargin
     return;
   }
 
-  anchorEl.scrollIntoView({ behavior, block: "center" });
+  anchorEl.scrollIntoView?.({ behavior, block: "center" });
 }

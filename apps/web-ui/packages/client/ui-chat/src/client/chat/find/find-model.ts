@@ -134,6 +134,35 @@ export function isFindShortcutEvent(
   return isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
 }
 
+/**
+ * Match standard next/previous find shortcuts while the Find Bar is open:
+ * - macOS: `Cmd+G` / `Shift+Cmd+G`, or `F3` / `Shift+F3`
+ * - Windows/Linux: `Ctrl+G` / `Shift+Ctrl+G`, or `F3` / `Shift+F3`
+ * Returns `1` (next), `-1` (previous), or `0` (not a find-step shortcut).
+ */
+export function isFindNextShortcutEvent(
+  event: {
+    readonly key: string;
+    readonly code?: string;
+    readonly metaKey: boolean;
+    readonly ctrlKey: boolean;
+    readonly shiftKey: boolean;
+    readonly altKey: boolean;
+  },
+  isMac: boolean,
+): 1 | -1 | 0 {
+  if (event.altKey) return 0;
+  const primary = isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+  const isG = event.code === "KeyG" || event.key.toLowerCase() === "g";
+  if (primary && isG) {
+    return event.shiftKey ? -1 : 1;
+  }
+  if (!event.metaKey && !event.ctrlKey && event.key === "F3") {
+    return event.shiftKey ? -1 : 1;
+  }
+  return 0;
+}
+
 function generateRpcId(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
     return crypto.randomUUID();

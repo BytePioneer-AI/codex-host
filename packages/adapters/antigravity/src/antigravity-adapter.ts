@@ -1,4 +1,5 @@
-import { execFile, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
+import os from "node:os";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { stat } from "node:fs/promises";
@@ -21,6 +22,7 @@ import {
   type HarnessInspection,
   type HarnessOutput,
   type HarnessResult,
+  type HarnessSampleRequest,
   type HarnessSession,
   type HarnessSessionCapabilities,
   type HarnessSessionState,
@@ -103,7 +105,8 @@ import {
   AntigravityBackgroundWaitDetector,
   createAntigravityTranscriptTailReader,
 } from "./background-wait.js";
-import { resolveAntigravityExecutable } from "./command.js";
+import { resolveAntigravityExecutable, runCli } from "./command.js";
+import { sampleAntigravity } from "./sample.js";
 import { forkAntigravitySession, nativeConversationDbPath, validNativeSessionRef } from "./fork.js";
 import * as liveFork from "./live-fork.js";
 import {
@@ -261,33 +264,6 @@ export function normalizeAntigravityError(error: unknown): HarnessError {
     message,
     retryable: false,
   };
-}
-function runCli(
-  executable: string,
-  args: readonly string[],
-  cwd: string,
-  environment: NodeJS.ProcessEnv,
-  timeout: number,
-  signal: AbortSignal,
-): Promise<string> {
-  const invocation = commandInvocation(executable, [...args], environment);
-  return new Promise((resolve, reject) => {
-    execFile(
-      invocation.command,
-      invocation.arguments,
-      {
-        cwd,
-        env: environment,
-        timeout,
-        signal,
-        killSignal: "SIGKILL",
-        windowsHide: true,
-        windowsVerbatimArguments: invocation.windowsVerbatimArguments,
-        maxBuffer: 4 * 1024 * 1024,
-      },
-      (error, stdout) => (error ? reject(error) : resolve(stdout)),
-    );
-  });
 }
 function runQuotaCli(
   executable: string,
@@ -478,6 +454,8 @@ export class AntigravitySession implements HarnessSession {
   #startupCleanup: "released" | "uncertain" | undefined;
   #opening: Promise<void> | undefined;
   #transportAccount: string | undefined;
+  #agyVersion: string | undefined;
+  #sampling: Promise<void> = Promise.resolve();
   #availableModels: AntigravityAcpAvailableModel[] = [];
   #configOptions: AntigravityAcpConfigOption[] = [];
   #catalog: HarnessModelCatalog | undefined;
@@ -734,7 +712,28 @@ export class AntigravitySession implements HarnessSession {
     return Promise.resolve(this.#options.quota.read(this.#creditsModelId));
   }
 
-  #newTransport(skipPermissions: boolean): AntigravityAcpTransportLike {
+  sample(request: HarnessSampleRequest): Promise<string> {
+    const { adapter, environment } = this.#options;
+    const sample = sampleAntigravity({
+      request: { ...request, signal: AbortSignal.any([request.signal, this.#abort.signal]) },
+      version: this.#agyVersion,
+      model: findModelConfigOption(this.#configOptions)?.currentValue,
+      home: antigravityHome(environment),
+      createTransport: (options) => this.#newTransport(false, options),
+      runCli: async (args) => {
+        const executable = resolveAntigravityExecutable({ ...adapter, environment });
+        const signal = AbortSignal.timeout(20_000);
+        if (executable) await runCli(executable, args, os.tmpdir(), environment, 20_000, signal);
+      },
+    });
+    this.#sampling = Promise.allSettled([this.#sampling, sample]).then(() => undefined);
+    return sample;
+  }
+
+  #newTransport(
+    skipPermissions: boolean,
+    overrides?: Partial<AntigravityAcpTransportOptions>,
+  ): AntigravityAcpTransportLike {
     const options: AntigravityAcpTransportOptions = {
       cwd: this.#options.cwd,
       ...(this.#options.adapter.command ? { command: this.#options.adapter.command } : {}),
@@ -754,6 +753,7 @@ export class AntigravitySession implements HarnessSession {
           this.#schedules.onNonDaemonTurnSettled();
         }
       },
+      ...overrides,
     };
     const transport =
       this.#options.adapter.createTransport?.(options) ?? new AntigravityAcpTransport(options);
@@ -810,7 +810,7 @@ export class AntigravitySession implements HarnessSession {
     });
     const previousState = this.#state;
     try {
-      await transport.initialize();
+      this.#agyVersion = (await transport.initialize()).agentInfo?.version;
       if (this.#closed || this.#faulted) {
         await transport.close();
         return "ready";
@@ -2881,7 +2881,7 @@ export class AntigravitySession implements HarnessSession {
         ]);
         if (cancelTimer) clearTimeout(cancelTimer);
       }
-      await Promise.all([this.#transport?.close(), this.#subagents.close()]);
+      await Promise.all([this.#transport?.close(), this.#subagents.close(), this.#sampling]);
       await this.#promptWindowWrites;
       if (this.nativeRef && this.#unsavedPromptWindows.length) {
         await this.#flushPromptWindows(this.nativeRef.nativeSessionId, { propagateError: true });

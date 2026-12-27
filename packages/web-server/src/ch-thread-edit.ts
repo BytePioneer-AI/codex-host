@@ -11,6 +11,16 @@ export interface EditReceipt {
   message?: string;
 }
 
+/** Field of a message to an external Harness that states the sending page's suggestion switch. */
+export function composerSuggestionsParam(
+  owner: string,
+  composerSuggestions: boolean | undefined,
+): { composerSuggestions?: boolean } {
+  return owner === "external" && typeof composerSuggestions === "boolean"
+    ? { composerSuggestions }
+    : {};
+}
+
 function ensureSentence(text: string): string {
   const trimmed = text.trim();
   if (!trimmed) return "";
@@ -28,6 +38,7 @@ export class ChThreadEditing {
     threadId: string;
     seq: number;
     text: string;
+    composerSuggestions?: boolean | undefined;
     displayed: ChThreadHistory | undefined;
     read: () => Promise<ChThreadHistory>;
     reconcile: () => Promise<void>;
@@ -79,6 +90,7 @@ export class ChThreadEditing {
         threadId,
         input: nativeInput,
         clientUserMessageId: randomUUID(),
+        ...composerSuggestionsParam(owner.owner, input.composerSuggestions),
       });
       return { status: "accepted" };
     } catch (error) {

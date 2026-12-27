@@ -99,6 +99,7 @@ import type {
 } from "@codexhost/shared-contracts";
 
 import type { RestoredQueuedMessage } from "@deepseek-ai/dsh-client-ui-conversation/client";
+import { composerSuggestionsEnabled } from "./composer-suggestions.ts";
 import type { DesktopScreenshotProgress } from "./desktop-screenshot.ts";
 import type { MobileApnsPreferences } from "./shell-notifications.ts";
 import { compactRelaySettings, type WebRelaySetSettings } from "./relay-v2-link.ts";
@@ -968,7 +969,9 @@ export const sentMessageEditApi = {
   send: (sessionId: string, atSeq: number, text: string) =>
     call<{ status: "accepted" | "rejected" | "unconfirmed" | "reverted"; message?: string }>(
       "codexhost/editMessage",
-      { request: { sessionId, atSeq, text } },
+      {
+        request: { sessionId, atSeq, text, composerSuggestions: composerSuggestionsEnabled() },
+      },
     ),
 };
 

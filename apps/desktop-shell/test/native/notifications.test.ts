@@ -539,10 +539,12 @@ describe("notification controller", () => {
 
     // The Dock menu opens a session by route: only a local page can take a pending click, while a
     // route also leaves a remote host's page.
+    // A click left over from that page must not replace the session chosen afterwards.
+    fake.click({ sessionId: "s-1" });
     controller.openSession("s 2&x");
     expect(activations.at(-1)).toEqual({ route: "/?session=s%202%26x" });
-    expect(emitted).toHaveLength(1);
-    expect(controller.hasPendingClick?.()).toBe(false);
+    expect(emitted).toHaveLength(2);
+    expect(controller.takePendingClick()).toBeNull();
 
     await controller.openSettings();
     expect(opened).toEqual([

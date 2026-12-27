@@ -823,6 +823,8 @@ export function createNotificationController(
     },
 
     openSession(sessionId) {
+      // A notification click that no local page has taken yet is older than this choice.
+      pendingClick = null;
       ctx.activateMainWindow({ route: `/?session=${encodeURIComponent(sessionId)}` });
     },
 

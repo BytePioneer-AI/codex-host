@@ -409,15 +409,31 @@ export function apply(ctx: Context): void {
     serverTabs: readonly SidebarBrowserCollabTabSummary[],
   ): void => {
     const inspected = inspectSessionBrowserTabs(sessionId);
-    if (inspected.length === 0) return;
     const activeTabId =
       ctx.sidebarRight.mounted.getSnapshot() === sessionId
         ? ctx.sidebarRight.activeTab.getSnapshot()?.id
         : undefined;
-    const { closeTabIds } = planCollabTabReconciliation(inspected, serverTabs, activeTabId);
-    for (const tabId of closeTabIds) {
-      collabStore.unbindTab(String(sessionId), tabId);
-      ctx.sidebarRight.closeIn(sessionId, tabId);
+    const closedSet = new Set<TabId>();
+    if (inspected.length > 0) {
+      const { closeTabIds } = planCollabTabReconciliation(inspected, serverTabs, activeTabId);
+      for (const tabId of closeTabIds) {
+        closedSet.add(tabId);
+        collabStore.unbindTab(String(sessionId), tabId);
+        ctx.sidebarRight.closeIn(sessionId, tabId);
+      }
+    }
+
+    const openTabKeys = new Set<string>();
+    for (const tab of inspected) {
+      if (closedSet.has(tab.tabId)) continue;
+      if (tab.tabKey !== undefined) openTabKeys.add(tab.tabKey);
+    }
+
+    const sessionKey = String(sessionId);
+    const pendingAgentTabs = collabStore.getPendingAgentTabsForSession(sessionKey, openTabKeys);
+    for (const summary of pendingAgentTabs) {
+      collabStore.markAutoOpened(summary);
+      openOrFocusCollabTab(sessionKey, summary);
     }
   };
 
@@ -447,15 +463,16 @@ export function apply(ctx: Context): void {
     () =>
       collabStore.onAutoOpen((summary) => {
         const mountedSession = ctx.sidebarRight.mounted.getSnapshot();
-        if (mountedSession === undefined) return;
+        if (mountedSession === undefined) return false;
         const mountedId = String(mountedSession);
         if (
           summary.boundThreadId !== undefined &&
           !matchesSessionId(summary.boundThreadId, mountedId)
         ) {
-          return;
+          return false;
         }
         openOrFocusCollabTab(mountedId, summary);
+        return true;
       }),
     "ui-sidebar-browser.collab-auto-open",
   );

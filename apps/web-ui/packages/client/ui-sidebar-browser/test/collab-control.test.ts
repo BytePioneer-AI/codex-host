@@ -852,4 +852,83 @@ describe("collaborative tab deduplication and zombie cleanup", () => {
     expect(sentControls.at(-1)).toEqual({ tabKey: "collab:user-1", action: "dismiss" });
     expect(store.getSnapshot().byKey.get("collab:user-1")?.controlMode).toBe("idle");
   });
+
+  it("defers auto-open until target session mounts and reattaches unshown idle Agent tabs", () => {
+    const store = new SidebarBrowserCollabStore();
+    let mountedSession = "other-room-or-thread";
+    const opened: string[] = [];
+
+    store.onAutoOpen((tab) => {
+      if (tab.boundThreadId !== undefined && tab.boundThreadId !== mountedSession) {
+        return false;
+      }
+      opened.push(tab.tabKey);
+      return true;
+    });
+
+    // Agent opens a tab while the user is viewing another thread/group room.
+    const drivingTab = summary("collab:agent-delayed", {
+      boundThreadId: "thread-target",
+      controlMode: "agent_driving",
+      createdByAgent: true,
+      updatedAt: 100,
+    });
+    store.applyServerTabs([drivingTab]);
+    expect(opened).toEqual([]);
+    expect(store.hasAutoOpened(drivingTab)).toBe(false);
+
+    // Agent finishes its command and the tab settles to idle before the user switches threads.
+    const idleTab = { ...drivingTab, controlMode: "idle" as const, updatedAt: 200 };
+    store.applyServerTabs([idleTab]);
+
+    // Switching into thread-target discovers the unshown surviving Agent tab.
+    mountedSession = "thread-target";
+    const pending = store.getPendingAgentTabsForSession(mountedSession, new Set());
+    expect(pending.map((tab) => tab.tabKey)).toEqual(["collab:agent-delayed"]);
+
+    // Once marked shown, subsequent reconciles do not reopen it after manual close.
+    store.markAutoOpened(pending[0]!);
+    expect(store.getPendingAgentTabsForSession(mountedSession, new Set())).toEqual([]);
+
+    // Unrelated sessions never receive this tab, and user-created tabs are not auto-attached.
+    store.applyServerTabs([
+      idleTab,
+      summary("collab:user-tab", {
+        boundThreadId: "thread-target",
+        controlMode: "idle",
+        createdByAgent: false,
+        updatedAt: 250,
+      }),
+    ]);
+    expect(store.getPendingAgentTabsForSession("thread-other", new Set())).toEqual([]);
+    expect(store.getPendingAgentTabsForSession("thread-target", new Set())).toEqual([]);
+
+    // If the tab later enters awaiting_user, it gets a distinct signature and re-triggers auto-open.
+    const handoffTab = {
+      ...idleTab,
+      controlMode: "awaiting_user" as const,
+      handoffReason: "Complete verification",
+      updatedAt: 300,
+    };
+    store.applyServerTabs([handoffTab]);
+    expect(opened).toEqual(["collab:agent-delayed"]);
+    expect(store.hasAutoOpened(handoffTab)).toBe(true);
+  });
+
+  it("marks already-open Agent tabs as seen so closing them manually does not reopen them", () => {
+    const store = new SidebarBrowserCollabStore();
+    const idleTab = summary("collab:already-open", {
+      boundThreadId: "thread-1",
+      controlMode: "idle",
+      createdByAgent: true,
+      updatedAt: 150,
+    });
+    store.applyServerTabs([idleTab]);
+
+    expect(
+      store.getPendingAgentTabsForSession("thread-1", new Set(["collab:already-open"])),
+    ).toEqual([]);
+    expect(store.hasAutoOpened(idleTab)).toBe(true);
+    expect(store.getPendingAgentTabsForSession("thread-1", new Set())).toEqual([]);
+  });
 });

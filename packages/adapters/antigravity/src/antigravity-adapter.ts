@@ -62,8 +62,6 @@ import {
   hostTurnIdSchema,
   type HarnessCommandCatalog,
   type HarnessModelCatalog,
-  type HarnessModelRef,
-  type HarnessPermissionModeId,
   type HarnessThinkingOptionId,
   type HostTurnId,
   type NativeSessionRef,
@@ -74,6 +72,7 @@ import { AntigravityAcpTransport } from "./acp-transport.js";
 import {
   ANTIGRAVITY_MIN_ACP_VERSION,
   AntigravityTransportError,
+  buildAntigravityOpenSessionInput,
   type AntigravityAcpAvailableModel,
   type AntigravityAcpConfigOption,
   type AntigravityAcpEvent,
@@ -82,6 +81,7 @@ import {
   type AntigravityAcpTransportOptions,
   type AntigravityPromptResult,
   type AntigravityPromptUsage,
+  type AntigravityRequestedConfiguration,
 } from "./acp-types.js";
 import {
   AntigravityToolTracker,
@@ -323,13 +323,9 @@ function runQuotaCli(
     });
   });
 }
-interface RequestedConfiguration {
-  model?: HarnessModelRef | undefined;
-  thinkingOptionId?: HarnessThinkingOptionId | undefined;
-  permissionModeId?: HarnessPermissionModeId | undefined;
-}
-interface SessionOptions extends RequestedConfiguration {
+interface SessionOptions extends AntigravityRequestedConfiguration {
   cwd: string;
+  additionalDirectories?: readonly string[] | undefined;
   environment: NodeJS.ProcessEnv;
   nativeRef?: NativeSessionRef;
   unattended: boolean;
@@ -427,7 +423,7 @@ export class AntigravitySession implements HarnessSession {
   readonly #subagents: AntigravitySubagents;
   readonly #schedules = new AntigravityScheduleTracker();
   #state: HarnessSessionState = {};
-  #requested: RequestedConfiguration;
+  #requested: AntigravityRequestedConfiguration;
   #explicitThinkingRequested = false;
   #transport: AntigravityAcpTransportLike | undefined;
   #startupCleanup: "released" | "uncertain" | undefined;
@@ -797,11 +793,9 @@ export class AntigravitySession implements HarnessSession {
         return "ready";
       }
       const ref = this.nativeRef ?? this.#options.nativeRef;
-      const { opened } = await transport.openSession({
-        kind: ref ? "resume" : "create",
-        ...(ref ? { sessionId: ref.nativeSessionId } : {}),
-        cwd: this.#options.cwd,
-      });
+      const { opened } = await transport.openSession(
+        buildAntigravityOpenSessionInput(this.#options, ref),
+      );
       if (ref && opened.sessionId !== ref.nativeSessionId)
         throw new AntigravityTransportError(
           "protocolError",
@@ -2903,6 +2897,7 @@ export class AntigravityAdapter implements HarnessAdapter {
   readonly auth: AntigravityAuthController;
   readonly commandCatalog = ANTIGRAVITY_COMMAND_CATALOG;
   readonly liveCommandCatalog = true;
+  readonly supportsAdditionalDirectories = true;
   readonly normalizeStoredModelRef = normalizeAntigravityStoredModelRef;
   readonly recoverStoredThinkingOption = recoverAntigravityStoredThinkingOption;
   readonly sessionImport: AntigravitySessionImport;
@@ -3177,6 +3172,7 @@ export class AntigravityAdapter implements HarnessAdapter {
     const savedSkip = locator.permissionModeId === SKIP;
     const session = new AntigravitySession({
       cwd: input.cwd,
+      additionalDirectories: input.additionalDirectories,
       environment: { ...this.#environment, ...input.environment },
       model: input.model,
       thinkingOptionId: input.thinkingOptionId,

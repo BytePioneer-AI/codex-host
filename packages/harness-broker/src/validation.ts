@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import {
+  MAX_WORKSPACE_ROOT_PATHS,
   harnessAuthParamsSchema,
   harnessConfigurationStateSchema,
   harnessInspectParamsSchema,
@@ -39,6 +40,7 @@ const createSchema = z
   .object({
     kind: z.literal("create"),
     cwd: cwdSchema,
+    additionalDirectories: z.array(cwdSchema).max(MAX_WORKSPACE_ROOT_PATHS).optional(),
     prewarm: z.literal(true).optional(),
     executionPolicy: z.enum(["default", "unattended-full-access"]).optional(),
     environment: brokerEnvironmentSchema.optional(),
@@ -57,6 +59,7 @@ const resumeSchema = z
     thinkingOptionId: harnessThinkingOptionIdSchema.optional(),
     nativeRef: nativeSessionRefSchema,
     cwd: cwdSchema,
+    additionalDirectories: z.array(cwdSchema).max(MAX_WORKSPACE_ROOT_PATHS).optional(),
     knownTurnRefs: z.array(nativeTurnRefSchema).max(100_000).optional(),
   })
   .strict();
@@ -67,6 +70,7 @@ const forkSchema = z
     sourceRef: nativeSessionRefSchema,
     checkpoint: nativeCheckpointRefSchema,
     cwd: cwdSchema,
+    additionalDirectories: z.array(cwdSchema).max(MAX_WORKSPACE_ROOT_PATHS).optional(),
   })
   .strict();
 const rollbackSchema = z
@@ -78,6 +82,7 @@ const rollbackSchema = z
     permissionModeId: harnessPermissionModeIdSchema.optional(),
     sourceRef: nativeSessionRefSchema,
     cwd: cwdSchema,
+    additionalDirectories: z.array(cwdSchema).max(MAX_WORKSPACE_ROOT_PATHS).optional(),
   })
   .strict();
 

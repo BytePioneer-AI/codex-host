@@ -9,6 +9,18 @@ import type {
 import type { HarnessErrorCode } from "@codexhost/harness-adapter";
 import type { AntigravityAppDataDir } from "./native-app-data.js";
 
+import type {
+  HarnessModelRef,
+  HarnessPermissionModeId,
+  HarnessThinkingOptionId,
+} from "@codexhost/shared-contracts";
+
+export interface AntigravityRequestedConfiguration {
+  model?: HarnessModelRef | undefined;
+  thinkingOptionId?: HarnessThinkingOptionId | undefined;
+  permissionModeId?: HarnessPermissionModeId | undefined;
+}
+
 export const ANTIGRAVITY_HARNESS_ID = "antigravity" as const;
 export const ANTIGRAVITY_MIN_ACP_VERSION = "1.5.8";
 
@@ -215,4 +227,19 @@ export interface AntigravityAcpTransportLike {
   cancel(): Promise<void>;
   closeSession(): Promise<void>;
   close(): Promise<void>;
+}
+
+/** Build the ACP `openSession` payload including optional multi-root `additionalDirectories`. */
+export function buildAntigravityOpenSessionInput(
+  options: { cwd: string; additionalDirectories?: readonly string[] | undefined },
+  nativeRef?: { nativeSessionId: string } | undefined,
+): AntigravityOpenAcpSessionInput {
+  return {
+    kind: nativeRef ? "resume" : "create",
+    ...(nativeRef ? { sessionId: nativeRef.nativeSessionId } : {}),
+    cwd: options.cwd,
+    ...(options.additionalDirectories?.length
+      ? { additionalDirectories: [...options.additionalDirectories] }
+      : {}),
+  };
 }

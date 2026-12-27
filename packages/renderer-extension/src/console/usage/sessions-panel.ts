@@ -67,6 +67,7 @@ function subagentAsSession(sub: UsageStatisticsSubagent): UsageStatisticsSession
     sessionId: sub.sessionId,
     project: sub.project,
     ...(sub.title ? { title: sub.title } : {}),
+    ...(sub.incomplete ? { incomplete: true } : {}),
     models: sub.models,
     firstAtMs: sub.firstAtMs,
     lastAtMs: sub.lastAtMs,

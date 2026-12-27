@@ -906,7 +906,6 @@ describe("Renderer fixed Model request client", () => {
     await expect(client.readUpdateStatus()).resolves.toEqual({ status: null });
     expect(sendRequest).toHaveBeenNthCalledWith(9, THREAD_USAGE_INSPECT_METHOD, {
       threadId: "thread-1",
-      includeSubagents: true,
     });
     expect(sendRequest).toHaveBeenNthCalledWith(10, UPDATE_CHECK_METHOD, {});
     expect(sendRequest).toHaveBeenNthCalledWith(11, UPDATE_START_METHOD, {});
@@ -1084,7 +1083,6 @@ describe("Renderer fixed Model request client", () => {
     expect(sendRequest).toHaveBeenCalledOnce();
     expect(sendRequest).toHaveBeenCalledWith(THREAD_USAGE_INSPECT_METHOD, {
       threadId: "thread-1",
-      includeSubagents: true,
     });
     expect(onUsage).toHaveBeenCalledWith({ threadId: "thread-1", usage: null, accountCredits });
     unsubscribe?.();

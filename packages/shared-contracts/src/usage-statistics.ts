@@ -105,6 +105,8 @@ export const usageStatisticsSessionSchema = z.strictObject({
   firstAtMs: count,
   lastAtMs: count,
   ...totals,
+  /** True when this session's own usage data was partially unreadable or missing. */
+  incomplete: z.literal(true).optional(),
   /** Root session's own filtered totals before subagent rollup (present when merged with subagents). */
   selfTotals: usageStatisticsTotalsSchema.optional(),
   /** Total confirmed descendant subagents rolled into this root session. */

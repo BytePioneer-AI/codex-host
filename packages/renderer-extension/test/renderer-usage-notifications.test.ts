@@ -110,7 +110,6 @@ describe("Host usage notifications before Desktop's method filter", () => {
         expect(f.manager.sendRequest).toHaveBeenCalledTimes(2);
         expect(f.manager.sendRequest).toHaveBeenCalledWith("codexhost/thread/usage/inspect", {
           threadId: "thread",
-          includeSubagents: true,
         });
       } finally {
         unsubscribe?.();
@@ -119,6 +118,23 @@ describe("Host usage notifications before Desktop's method filter", () => {
       expect(f.listeners.size).toBe(0);
     },
   );
+
+  it("includes descendant usage only when the subscriber opts in", async () => {
+    const f = fixture();
+    const changed = vi.fn();
+    const unsubscribe = f.client.subscribeThreadUsage?.(changed, undefined, undefined, () => true);
+    try {
+      f.post();
+      await vi.waitFor(() => expect(changed).toHaveBeenCalledOnce());
+      expect(f.manager.sendRequest).toHaveBeenCalledWith("codexhost/thread/usage/inspect", {
+        threadId: "thread",
+        includeSubagents: true,
+      });
+    } finally {
+      unsubscribe?.();
+      f.clients.dispose();
+    }
+  });
 
   it("ignores other Hosts, frames and methods; retains native notifications and unsubscribes", async () => {
     const f = fixture();
@@ -173,7 +189,7 @@ describe("Host usage notifications before Desktop's method filter", () => {
       subscriptions.clear();
       visible(true);
       expect(f.manager.sendRequest.mock.calls.map(([, params]) => params)).toEqual([
-        { threadId: "next", includeSubagents: true },
+        { threadId: "next" },
       ]);
     } finally {
       subscriptions.clear();
@@ -201,8 +217,8 @@ describe("Host usage notifications before Desktop's method filter", () => {
       await vi.waitFor(() => expect(received).toContain("next"));
       expect(received).toEqual(["next"]);
       expect(f.manager.sendRequest.mock.calls.map(([, params]) => params)).toEqual([
-        { threadId: "thread", includeSubagents: true },
-        { threadId: "next", includeSubagents: true },
+        { threadId: "thread" },
+        { threadId: "next" },
       ]);
     } finally {
       unsubscribe?.();

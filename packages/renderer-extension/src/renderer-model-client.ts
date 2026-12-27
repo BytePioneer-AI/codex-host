@@ -495,6 +495,7 @@ export interface RendererModelClient
     listener: (update: ThreadUsageInspection) => void,
     isInterested?: (threadId: HostThreadId) => boolean,
     visibility?: Document,
+    shouldIncludeSubagents?: (threadId: HostThreadId) => boolean,
   ): () => void;
   selectThreadModel(input: ThreadModelSelectParams): Promise<HarnessModelSelectionState>;
   selectThreadThinking(input: ThreadThinkingSelectParams): Promise<HarnessModelSelectionState>;
@@ -1124,6 +1125,7 @@ export function createRendererModelClient(
       listener: (update: ThreadUsageInspection) => void,
       isInterested: (threadId: HostThreadId) => boolean = () => true,
       visibility?: Document,
+      shouldIncludeSubagents: (threadId: HostThreadId) => boolean = () => false,
     ): () => void {
       const notifications = notificationTarget(source);
       if (!notifications?.addNotificationCallback) {
@@ -1136,7 +1138,11 @@ export function createRendererModelClient(
             const threadId = notifiedThreadId(notification);
             if (threadId) notify(threadId);
           }),
-        (params) => inspectThreadUsage({ ...params, includeSubagents: true }),
+        (params) =>
+          inspectThreadUsage({
+            ...params,
+            ...(shouldIncludeSubagents(params.threadId) ? { includeSubagents: true } : {}),
+          }),
         listener,
         isInterested,
         visibility,

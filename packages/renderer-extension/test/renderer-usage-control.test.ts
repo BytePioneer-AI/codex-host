@@ -16,6 +16,7 @@ import {
   renderRendererUsageControl,
   rendererUsageHasDisplayData,
   rendererUsageMessages,
+  rendererUsageControlWantsSubagents,
   sendRendererThreadUsageInspect,
 } from "../src/renderer-usage-control.js";
 
@@ -209,7 +210,9 @@ describe("Renderer Usage subagent rollup toggle and breakdown", () => {
       };
 
       renderRendererUsageControl(control, usage, "en", rollup);
+      expect(rendererUsageControlWantsSubagents(control)).toBe(false);
       control.trigger.click();
+      expect(rendererUsageControlWantsSubagents(control)).toBe(true);
       // jsdom does not implement `:popover-open`, so simulate an open popover's visibility for focus tests.
       control.popover.style.display = "block";
       expect(control.label.textContent).toBe("CH 95% · 120 tok/s · $10.00");

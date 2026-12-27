@@ -493,7 +493,14 @@ export function buildSessionRunReceipt(input: SessionReceiptBuildInput): RunRece
       accent: hitRate !== "—",
     },
   ];
+  const isSessionIncomplete = Boolean(session.incomplete);
   const isSubagentIncomplete = Boolean(session.subagentIncomplete);
+  if (isSessionIncomplete) {
+    summary.push({
+      label: messages.sessionIncomplete,
+      value: messages.sessionIncompleteDetail,
+    });
+  }
   if (isSubagentIncomplete) {
     summary.push({
       label: messages.subagentIncomplete,
@@ -507,7 +514,7 @@ export function buildSessionRunReceipt(input: SessionReceiptBuildInput): RunRece
   }
   const rawTotalCost = cost(session);
   const totalValue =
-    isSubagentIncomplete &&
+    (isSessionIncomplete || isSubagentIncomplete) &&
     !isUnmetered &&
     !allUnpriced(session) &&
     rawTotalCost !== "—" &&

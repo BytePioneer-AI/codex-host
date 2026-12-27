@@ -126,6 +126,7 @@ import {
   updateComposerUsage,
   type ComposerUsage,
 } from "./renderer-composer-usage.js";
+import { rendererUsageControlWantsSubagents } from "./renderer-usage-control.js";
 import { RendererMethodUnavailableError } from "./renderer-request-sender.js";
 import { thinkingOptionsForModel } from "./renderer-model-picker.js";
 import { readClaudePermissionModePreference } from "./renderer-permission-mode-preference.js";
@@ -1860,6 +1861,7 @@ export function installRendererBindingProbe(
         void refreshThreadUsage(
           mounted,
           controller.get(composer).agent !== "codex" ? "exact" : undefined,
+          true,
         );
   };
 
@@ -2025,6 +2027,7 @@ export function installRendererBindingProbe(
       if (hasExternalThreadUsageEvidence(update)) usageRefreshAttempts.delete(mounted.composer);
       renderThreadUsage(mounted, update);
     },
+    (mounted) => rendererUsageControlWantsSubagents(mounted.control.usage),
   );
 
   /**
@@ -2102,7 +2105,11 @@ export function installRendererBindingProbe(
     }
   };
 
-  const refreshThreadUsage = async (mounted: MountedComposer, refresh?: "exact"): Promise<void> => {
+  const refreshThreadUsage = async (
+    mounted: MountedComposer,
+    refresh?: "exact",
+    includeSubagents = rendererUsageControlWantsSubagents(mounted.control.usage),
+  ): Promise<void> => {
     const threadId = threadIdFromComposerModelTarget(mounted.modelTarget);
     if (!threadId) {
       await refreshDraftUsage(mounted);
@@ -2119,7 +2126,7 @@ export function installRendererBindingProbe(
     if (!client) return;
     const generation = ++mounted.usageRequestGeneration;
     try {
-      const result = await inspectComposerThreadUsage(client, threadId, refresh);
+      const result = await inspectComposerThreadUsage(client, threadId, refresh, includeSubagents);
       if (
         disposed ||
         mountedByComposer.get(mounted.composer) !== mounted ||

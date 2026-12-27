@@ -44,11 +44,12 @@ export function inspectComposerThreadUsage(
   client: RendererModelClient,
   threadId: HostThreadId,
   refresh?: "exact",
+  includeSubagents?: boolean,
 ): Promise<ThreadUsageInspection> {
   return client.inspectThreadUsage({
     threadId,
     ...(refresh ? { refresh } : {}),
-    includeSubagents: true,
+    ...(includeSubagents ? { includeSubagents: true } : {}),
   });
 }
 
@@ -82,6 +83,7 @@ export function createComposerUsageSubscriptions<T extends ComposerTarget>(
   composers: ReadonlyMap<Element, T>,
   clientForHost: (hostId: string) => RendererModelClient | null,
   apply: (mounted: T, update: ThreadUsageInspection) => void,
+  shouldIncludeSubagents: (mounted: T) => boolean = () => false,
 ) {
   const subscriptions = new Map<string, { client: RendererModelClient; dispose: () => void }>();
 
@@ -131,6 +133,12 @@ export function createComposerUsageSubscriptions<T extends ComposerTarget>(
             },
             (threadId) => !targets(hostId, threadId).next().done,
             globalThis.document,
+            (threadId) => {
+              for (const mounted of targets(hostId, threadId)) {
+                if (shouldIncludeSubagents(mounted)) return true;
+              }
+              return false;
+            },
           );
           subscriptions.set(hostId, { client, dispose });
           changed = true;

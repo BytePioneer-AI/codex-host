@@ -776,10 +776,20 @@ function renderDetails(
 
 function popoverIsOpen(popover: HTMLDivElement): boolean {
   try {
-    return popover.matches(":popover-open");
+    if (popover.matches(":popover-open")) return true;
+    if (typeof popover.showPopover === "function") return false;
   } catch {
-    return !popover.hidden;
+    // Older browsers and jsdom do not implement the :popover-open selector.
   }
+  return !popover.hidden;
+}
+
+/** Background usage refreshes include descendants only when the user opted in or opened details. */
+export function rendererUsageControlWantsSubagents(
+  control: RendererUsageControl | null | undefined,
+): boolean {
+  if (!control) return false;
+  return Boolean(controlStates.get(control)?.includeSubagents || popoverIsOpen(control.popover));
 }
 
 function positionPopover(control: Pick<RendererUsageControl, "trigger" | "popover">): void {

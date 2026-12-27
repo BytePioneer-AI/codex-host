@@ -1192,19 +1192,25 @@ it("coalesces read-only harness/inspect and harness/auth(status) while bypassing
   ]);
 });
 
-it("clears in-flight probes started during a mutation even when the mutation fails", async (t) => {
+it("clears in-flight probes started during a failed mutation", { timeout: 10_000 }, async (t) => {
   const host = new FakeChChannel();
+  const mutationStarted = Promise.withResolvers<void>();
   const mutationGate = Promise.withResolvers<never>();
+  const probeStarted = Promise.withResolvers<void>();
   const staleProbeGate = Promise.withResolvers<{ status: string }>();
   let probeCalls = 0;
 
   t.mock.method(host, "request", async (method: string, params: Record<string, unknown>) => {
     if (method === HARNESS_AUTH_METHOD && params.action === "switchAccount") {
+      mutationStarted.resolve();
       return mutationGate.promise;
     }
     if (method === "codexhost/harness/inspect") {
       probeCalls += 1;
-      if (probeCalls === 1) return staleProbeGate.promise;
+      if (probeCalls === 1) {
+        probeStarted.resolve();
+        return staleProbeGate.promise;
+      }
       return { status: "ready", fresh: true };
     }
     return {};
@@ -1232,8 +1238,9 @@ it("clears in-flight probes started during a mutation even when the mutation fai
     action: "switchAccount",
     accountId: "slot-2",
   });
+  await mutationStarted.promise;
   const midFlightProbe = post("codexhost/harness/inspect", { harnessId: "pi" });
-  await new Promise((resolve) => setTimeout(resolve, 10));
+  await probeStarted.promise;
   assert.equal(probeCalls, 1);
 
   mutationGate.reject(new Error("mutation failed"));

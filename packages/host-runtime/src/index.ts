@@ -71,6 +71,9 @@ export { handleUiCardsRequest, isUiCardsMethod } from "./ui-cards-requests.js";
 export type { UiCardsRpc } from "./ui-cards-requests.js";
 export {
   ARTIFACT_CLI_HELP,
+  ARTIFACTS_CLI_COMMENTS_LIST,
+  ARTIFACTS_CLI_COMMENTS_REPLY,
+  ARTIFACTS_CLI_COMMENTS_RESOLVE,
   ARTIFACTS_CLI_CREATE,
   ARTIFACTS_CLI_LIST,
   ARTIFACTS_CLI_READ,
@@ -78,6 +81,7 @@ export {
   ARTIFACTS_CLI_UPDATE,
   ARTIFACTS_CLI_VERSIONS,
   ARTIFACTS_SKILL_NAME,
+  ARTIFACTS_SKILL_PREVIOUS_MANAGED_DIGESTS,
   ARTIFACTS_SKILL_VERSION,
   ArtifactsService,
   CODEXHOST_ARTIFACTS_SKILL,
@@ -94,6 +98,7 @@ export {
 export type {
   ArtifactActiveTurnResolver,
   ArtifactThreadCwdResolver,
+  ArtifactUiCardLookup,
   ArtifactsChangedPayload,
   ArtifactsCliApi,
   ArtifactsRpc,
@@ -106,7 +111,10 @@ export type {
   CreateArtifactFromCliInput,
   CreateHostArtifactsBindingInput,
   HostArtifactsBinding,
+  ListArtifactCommentsFromCliInput,
+  ReplyArtifactCommentFromCliInput,
   ResolvedArtifactGroupContext,
+  ResolveArtifactCommentFromCliInput,
   RestoreArtifactFromCliInput,
   UpdateArtifactFromCliInput,
 } from "./artifacts/index.js";

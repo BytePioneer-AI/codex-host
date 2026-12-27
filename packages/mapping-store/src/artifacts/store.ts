@@ -19,6 +19,15 @@ import {
   artifactReadFileParamsSchema,
   artifactRenameParamsSchema,
   artifactRestoreVersionParamsSchema,
+  uiCardIdSchema,
+  type ArtifactCommentRecord,
+  type ArtifactCommentsCreateDraftParams,
+  type ArtifactCommentsDeleteDraftParams,
+  type ArtifactCommentsListResult,
+  type ArtifactCommentsMarkSentParams,
+  type ArtifactCommentsReplyParams,
+  type ArtifactCommentsResolveParams,
+  type ArtifactCommentsUpdateDraftParams,
   type ArtifactDetail,
   type ArtifactDiffFile,
   type ArtifactDiffResult,
@@ -35,11 +44,31 @@ import {
   type ArtifactReadFileParams,
   type ArtifactReadFileResult,
   type ArtifactRenameParams,
+  type ArtifactShareRecord,
+  type ArtifactSharesListParams,
+  type ArtifactSharesRemoveParams,
+  type ArtifactSharesUpsertParams,
   type ArtifactStreamAction,
   type ArtifactSummary,
+  type ArtifactWorkspaceSyncParams,
+  type ArtifactWorkspaceSyncResult,
 } from "@codexhost/shared-contracts";
 
 import { ArtifactCasStore } from "./cas.js";
+import {
+  countSentCommentsByArtifactIds,
+  createArtifactCommentDraft,
+  deleteArtifactCommentDraft,
+  getArtifactCommentById,
+  listArtifactComments,
+  markArtifactCommentsSent,
+  replyArtifactComment,
+  resolveArtifactComment,
+  updateArtifactCommentDraft,
+  type CommentsStoreContext,
+  type DeleteArtifactCommentDraftResult,
+  type ListArtifactCommentsInput,
+} from "./comments.js";
 import { buildArtifactDiffFile, isTextMediaType, looksBinaryBuffer } from "./diff.js";
 import {
   ArtifactsStoreError,
@@ -74,6 +103,15 @@ import {
   type UpdateArtifactInput,
 } from "./helpers.js";
 import { openArtifactsDatabase } from "./schema.js";
+import {
+  listArtifactShares,
+  listArtifactSharesByIds,
+  removeArtifactShare,
+  upsertArtifactShare,
+  type ArtifactSharesListResult,
+  type ArtifactSharesRemoveResult,
+} from "./shares.js";
+import { runArtifactWorkspaceSync } from "./workspace-sync.js";
 
 export { ArtifactsStoreError, extractArtifactExcerpt, inferArtifactMediaType };
 export type {
@@ -171,6 +209,32 @@ export class ArtifactsStore {
     return db
       .prepare("SELECT * FROM artifact_versions WHERE artifact_id = ? AND version = ?")
       .get(artifactId, version) as ArtifactVersionRow | undefined;
+  }
+
+  #enrichSummaries(db: DatabaseSync, rows: readonly ArtifactRow[]): ArtifactSummary[] {
+    if (rows.length === 0) return [];
+    const ids = rows.map((row) => row.id);
+    const sentCounts = countSentCommentsByArtifactIds(db, ids);
+    const sharesById = listArtifactSharesByIds(db, ids);
+    return rows.map((row) => ({
+      ...rowToSummary(row),
+      sentCommentCount: sentCounts.get(row.id) ?? 0,
+      shares: sharesById.get(row.id) ?? [],
+    }));
+  }
+
+  #enrichSummary(db: DatabaseSync, row: ArtifactRow): ArtifactSummary {
+    return this.#enrichSummaries(db, [row])[0]!;
+  }
+
+  #commentsContext(db: DatabaseSync): CommentsStoreContext {
+    return {
+      db,
+      cas: this.#cas,
+      ulid: this.#ulid,
+      now: this.#now,
+      runInTransaction: (txDb, work) => this.#runInTransaction(txDb, work),
+    };
   }
 
   #selectVersionFiles(
@@ -315,15 +379,24 @@ export class ArtifactsStore {
           : undefined);
 
     const db = this.#openDb();
-    this.#runInTransaction(db, () => {
+    const existingId = this.#runInTransaction(db, (): string | null => {
+      if (sourceUiCardId !== null) {
+        const existingByCard = db
+          .prepare("SELECT id FROM artifacts WHERE source_ui_card_id = ?")
+          .get(sourceUiCardId) as { readonly id: string } | undefined;
+        if (existingByCard) {
+          return existingByCard.id;
+        }
+      }
+
       db.prepare(
         `INSERT INTO artifacts (
           id, kind, title, excerpt, entry_path,
           project_path, origin_thread_id, origin_room_id,
-          source_ui_card_id, workspace_sync_path,
+          source_ui_card_id, workspace_sync_path, workspace_sync_sha256,
           head_version, file_count, total_bytes,
           created_at, updated_at, deleted_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, NULL)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 1, ?, ?, ?, ?, NULL)`,
       ).run(
         artifactId,
         kind,
@@ -361,14 +434,18 @@ export class ArtifactsStore {
         this.#insertStreamEvent(db, {
           artifactId,
           version: 1,
-          action: "created",
+          action: authorKind === "promote" ? "promoted" : "created",
           scope: streamScope,
           createdAt: nowIso,
           nowMs,
         });
       }
+      return null;
     });
 
+    if (existingId !== null) {
+      return this.get({ artifactId: existingId, includeDeleted: true });
+    }
     return this.get({ artifactId, version: 1 });
   }
 
@@ -679,7 +756,7 @@ export class ArtifactsStore {
     }
     const files = this.#selectVersionFiles(db, artifact.id, targetVersion).map(rowToFileEntry);
     return {
-      artifact: rowToSummary(artifact),
+      artifact: this.#enrichSummary(db, artifact),
       version: rowToVersionSummary(versionRow),
       files,
     };
@@ -833,7 +910,7 @@ export class ArtifactsStore {
     const rows = db.prepare(sql).all(...args, limit + 1) as unknown as ArtifactRow[];
     const hasMore = rows.length > limit;
     const pageRows = hasMore ? rows.slice(0, limit) : rows;
-    const items = pageRows.map(rowToSummary);
+    const items = this.#enrichSummaries(db, pageRows);
 
     let nextCursor: string | null = null;
     if (hasMore && pageRows.length > 0) {
@@ -969,7 +1046,7 @@ export class ArtifactsStore {
         nowIso,
         parsed.artifactId,
       );
-      return rowToSummary(this.#selectArtifactRow(db, parsed.artifactId)!);
+      return this.#enrichSummary(db, this.#selectArtifactRow(db, parsed.artifactId)!);
     });
   }
 
@@ -1127,7 +1204,7 @@ export class ArtifactsStore {
           parsedId,
         );
       }
-      return rowToSummary(this.#selectArtifactRow(db, parsedId)!);
+      return this.#enrichSummary(db, this.#selectArtifactRow(db, parsedId)!);
     });
   }
 
@@ -1149,7 +1226,7 @@ export class ArtifactsStore {
           parsedId,
         );
       }
-      return rowToSummary(this.#selectArtifactRow(db, parsedId)!);
+      return this.#enrichSummary(db, this.#selectArtifactRow(db, parsedId)!);
     });
   }
 
@@ -1234,5 +1311,111 @@ export class ArtifactsStore {
     return {
       events: rows.map(rowToStreamEvent),
     };
+  }
+
+  // ---- Promote (UI Card -> Artifact) ----
+
+  findBySourceUiCardId(cardId: string): ArtifactSummary | null {
+    const parsed = uiCardIdSchema.safeParse(cardId);
+    if (!parsed.success) return null;
+    const db = this.#openDb();
+    const row = db
+      .prepare("SELECT * FROM artifacts WHERE source_ui_card_id = ?")
+      .get(parsed.data) as ArtifactRow | undefined;
+    return row ? this.#enrichSummary(db, row) : null;
+  }
+
+  listBySourceUiCards(cardIds: readonly string[]): Record<string, ArtifactSummary> {
+    if (cardIds.length === 0) return {};
+    const validIds: string[] = [];
+    const seen = new Set<string>();
+    for (const rawId of cardIds) {
+      const parsed = uiCardIdSchema.safeParse(rawId);
+      if (parsed.success && !seen.has(parsed.data)) {
+        seen.add(parsed.data);
+        validIds.push(parsed.data);
+      }
+    }
+    if (validIds.length === 0) return {};
+    const db = this.#openDb();
+    const placeholders = validIds.map(() => "?").join(", ");
+    const rows = db
+      .prepare(
+        `SELECT * FROM artifacts
+         WHERE source_ui_card_id IN (${placeholders}) AND deleted_at IS NULL`,
+      )
+      .all(...validIds) as unknown as ArtifactRow[];
+    const summaries = this.#enrichSummaries(db, rows);
+    const result: Record<string, ArtifactSummary> = {};
+    for (const summary of summaries) {
+      if (summary.sourceUiCardId) {
+        result[summary.sourceUiCardId] = summary;
+      }
+    }
+    return result;
+  }
+
+  // ---- Comments ----
+
+  getComment(commentId: string): Promise<ArtifactCommentRecord | null> {
+    return getArtifactCommentById(this.#commentsContext(this.#openDb()), commentId);
+  }
+
+  listComments(params: ListArtifactCommentsInput = {}): Promise<ArtifactCommentsListResult> {
+    return listArtifactComments(this.#commentsContext(this.#openDb()), params);
+  }
+
+  createCommentDraft(params: ArtifactCommentsCreateDraftParams): Promise<ArtifactCommentRecord> {
+    return createArtifactCommentDraft(this.#commentsContext(this.#openDb()), params);
+  }
+
+  updateCommentDraft(params: ArtifactCommentsUpdateDraftParams): Promise<ArtifactCommentRecord> {
+    return updateArtifactCommentDraft(this.#commentsContext(this.#openDb()), params);
+  }
+
+  deleteCommentDraft(params: ArtifactCommentsDeleteDraftParams): DeleteArtifactCommentDraftResult {
+    return deleteArtifactCommentDraft(this.#commentsContext(this.#openDb()), params);
+  }
+
+  markCommentsSent(params: ArtifactCommentsMarkSentParams): Promise<ArtifactCommentsListResult> {
+    return markArtifactCommentsSent(this.#commentsContext(this.#openDb()), params);
+  }
+
+  replyComment(params: ArtifactCommentsReplyParams): Promise<ArtifactCommentRecord> {
+    return replyArtifactComment(this.#commentsContext(this.#openDb()), params);
+  }
+
+  resolveComment(params: ArtifactCommentsResolveParams): Promise<ArtifactCommentRecord> {
+    return resolveArtifactComment(this.#commentsContext(this.#openDb()), params);
+  }
+
+  // ---- Workspace .md Sync ----
+
+  workspaceSync(params: ArtifactWorkspaceSyncParams): Promise<ArtifactWorkspaceSyncResult> {
+    const db = this.#openDb();
+    return runArtifactWorkspaceSync(
+      {
+        db,
+        cas: this.#cas,
+        now: this.#now,
+        getDetail: (artifactId) => this.get({ artifactId }),
+        updateArtifact: (input) => this.update(input),
+      },
+      params,
+    );
+  }
+
+  // ---- Share Ledger (no CASCADE delete with artifact trash) ----
+
+  listShares(params: ArtifactSharesListParams = {}): ArtifactSharesListResult {
+    return listArtifactShares(this.#openDb(), params);
+  }
+
+  upsertShare(params: ArtifactSharesUpsertParams): ArtifactShareRecord {
+    return upsertArtifactShare(this.#openDb(), params);
+  }
+
+  removeShare(params: ArtifactSharesRemoveParams): ArtifactSharesRemoveResult {
+    return removeArtifactShare(this.#openDb(), params);
   }
 }

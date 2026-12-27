@@ -1,5 +1,6 @@
 export { ArtifactCasStore } from "./cas.js";
 export type { CasPutResult, CasReadSliceResult } from "./cas.js";
+export type { DeleteArtifactCommentDraftResult, ListArtifactCommentsInput } from "./comments.js";
 export {
   buildArtifactDiffFile,
   computeLineDiffStats,
@@ -7,6 +8,7 @@ export {
   looksBinaryBuffer,
 } from "./diff.js";
 export { openArtifactsDatabase } from "./schema.js";
+export type { ArtifactSharesListResult, ArtifactSharesRemoveResult } from "./shares.js";
 export {
   ArtifactsStore,
   ArtifactsStoreError,
@@ -23,3 +25,4 @@ export type {
   SweepArtifactsTrashResult,
   UpdateArtifactInput,
 } from "./store.js";
+export { computeWorkspaceSyncState, validateWorkspaceSyncRelPath } from "./workspace-sync.js";

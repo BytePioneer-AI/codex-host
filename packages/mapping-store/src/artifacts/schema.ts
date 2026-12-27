@@ -27,6 +27,7 @@ const ARTIFACTS_SCHEMA_SQL = `
     origin_room_id TEXT,
     source_ui_card_id TEXT,
     workspace_sync_path TEXT,
+    workspace_sync_sha256 TEXT,
     head_version INTEGER NOT NULL,
     file_count INTEGER NOT NULL,
     total_bytes INTEGER NOT NULL,
@@ -35,6 +36,9 @@ const ARTIFACTS_SCHEMA_SQL = `
     deleted_at TEXT
   );
 
+  CREATE UNIQUE INDEX IF NOT EXISTS uq_artifacts_source_card
+    ON artifacts (source_ui_card_id)
+    WHERE source_ui_card_id IS NOT NULL;
   CREATE INDEX IF NOT EXISTS idx_artifacts_deleted_updated
     ON artifacts (deleted_at, updated_at DESC, id DESC);
   CREATE INDEX IF NOT EXISTS idx_artifacts_project
@@ -95,7 +99,69 @@ const ARTIFACTS_SCHEMA_SQL = `
     ON artifact_stream_events (scope_kind, room_id, created_at ASC, id ASC);
   CREATE INDEX IF NOT EXISTS idx_artifact_stream_events_artifact
     ON artifact_stream_events (artifact_id, version);
+
+  CREATE TABLE IF NOT EXISTS artifact_comments (
+    id TEXT PRIMARY KEY,
+    artifact_id TEXT NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
+    anchor_version INTEGER NOT NULL,
+    anchor_json TEXT NOT NULL,
+    body TEXT NOT NULL,
+    status TEXT NOT NULL,
+    target_host_id TEXT,
+    target_scope_kind TEXT,
+    target_thread_id TEXT,
+    target_room_id TEXT,
+    sent_at TEXT,
+    resolved_at TEXT,
+    resolved_by TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_artifact_comments_artifact_status
+    ON artifact_comments (artifact_id, status, created_at ASC, id ASC);
+  CREATE INDEX IF NOT EXISTS idx_artifact_comments_scope
+    ON artifact_comments (target_scope_kind, target_thread_id, target_room_id, status);
+
+  CREATE TABLE IF NOT EXISTS artifact_comment_replies (
+    id TEXT PRIMARY KEY,
+    comment_id TEXT NOT NULL REFERENCES artifact_comments(id) ON DELETE CASCADE,
+    author_kind TEXT NOT NULL,
+    author_id TEXT,
+    body TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_artifact_comment_replies_comment
+    ON artifact_comment_replies (comment_id, created_at ASC, id ASC);
+
+  -- Intentionally no foreign key / ON DELETE CASCADE to artifacts so local 30-day
+  -- trash purges never drop active public share records needed for revocation.
+  CREATE TABLE IF NOT EXISTS artifact_shares (
+    artifact_id TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    remote_ref TEXT NOT NULL,
+    share_url TEXT NOT NULL,
+    account_id TEXT,
+    title_snapshot TEXT NOT NULL,
+    published_version INTEGER NOT NULL,
+    revision INTEGER NOT NULL,
+    access_mode TEXT NOT NULL,
+    expires_at TEXT,
+    published_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (artifact_id, provider)
+  );
 `;
+
+function ensureIncrementalMigrations(db: DatabaseSync): void {
+  const columns = db.prepare("PRAGMA table_info(artifacts)").all() as unknown as Array<{
+    readonly name: string;
+  }>;
+  if (!columns.some((col) => col.name === "workspace_sync_sha256")) {
+    db.exec("ALTER TABLE artifacts ADD COLUMN workspace_sync_sha256 TEXT;");
+  }
+}
 
 export function openArtifactsDatabase(dbPath: string): DatabaseSync {
   mkdirSync(path.dirname(dbPath), { recursive: true, mode: 0o700 });
@@ -109,6 +175,7 @@ export function openArtifactsDatabase(dbPath: string): DatabaseSync {
       PRAGMA busy_timeout = ${SQLITE_BUSY_TIMEOUT_MS};
     `);
     db.exec(ARTIFACTS_SCHEMA_SQL);
+    ensureIncrementalMigrations(db);
     return db;
   } catch (error) {
     try {

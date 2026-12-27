@@ -1,33 +1,59 @@
 import { ArtifactsStoreError } from "@codexhost/mapping-store";
 import type { JsonRpcRequest } from "@codexhost/protocol-core";
 import {
+  ARTIFACTS_COMMENTS_CREATE_DRAFT_METHOD,
+  ARTIFACTS_COMMENTS_DELETE_DRAFT_METHOD,
+  ARTIFACTS_COMMENTS_LIST_METHOD,
+  ARTIFACTS_COMMENTS_MARK_SENT_METHOD,
+  ARTIFACTS_COMMENTS_REPLY_METHOD,
+  ARTIFACTS_COMMENTS_RESOLVE_METHOD,
+  ARTIFACTS_COMMENTS_UPDATE_DRAFT_METHOD,
   ARTIFACTS_DELETE_METHOD,
   ARTIFACTS_DIFF_VERSIONS_METHOD,
   ARTIFACTS_GET_MANIFEST_METHOD,
   ARTIFACTS_GET_METHOD,
+  ARTIFACTS_LIST_BY_SOURCE_UI_CARDS_METHOD,
   ARTIFACTS_LIST_EVENTS_FOR_SCOPE_METHOD,
   ARTIFACTS_LIST_METHOD,
   ARTIFACTS_LIST_VERSIONS_METHOD,
+  ARTIFACTS_PROMOTE_FROM_UI_CARD_METHOD,
   ARTIFACTS_PURGE_DELETED_METHOD,
   ARTIFACTS_READ_FILE_METHOD,
   ARTIFACTS_RENAME_METHOD,
   ARTIFACTS_RESTORE_DELETED_METHOD,
   ARTIFACTS_RESTORE_VERSION_METHOD,
+  ARTIFACTS_SHARES_LIST_METHOD,
+  ARTIFACTS_SHARES_REMOVE_METHOD,
+  ARTIFACTS_SHARES_UPSERT_METHOD,
   ARTIFACTS_UPDATE_USER_EDIT_METHOD,
+  ARTIFACTS_WORKSPACE_SYNC_METHOD,
   ARTIFACT_ERROR_CODES,
+  artifactCommentsCreateDraftParamsSchema,
+  artifactCommentsDeleteDraftParamsSchema,
+  artifactCommentsListParamsSchema,
+  artifactCommentsMarkSentParamsSchema,
+  artifactCommentsReplyParamsSchema,
+  artifactCommentsResolveParamsSchema,
+  artifactCommentsUpdateDraftParamsSchema,
   artifactDeleteParamsSchema,
   artifactDiffVersionsParamsSchema,
   artifactGetManifestParamsSchema,
   artifactGetParamsSchema,
+  artifactListBySourceUiCardsParamsSchema,
   artifactListEventsForScopeParamsSchema,
   artifactListParamsSchema,
   artifactListVersionsParamsSchema,
+  artifactPromoteFromUiCardParamsSchema,
   artifactPurgeDeletedParamsSchema,
   artifactReadFileParamsSchema,
   artifactRenameParamsSchema,
   artifactRestoreDeletedParamsSchema,
   artifactRestoreVersionParamsSchema,
+  artifactSharesListParamsSchema,
+  artifactSharesRemoveParamsSchema,
+  artifactSharesUpsertParamsSchema,
   artifactUpdateUserEditParamsSchema,
+  artifactWorkspaceSyncParamsSchema,
   jsonValueSchema,
 } from "@codexhost/shared-contracts";
 
@@ -50,6 +76,19 @@ export type ArtifactsRpc = Pick<
   | "restoreDeleted"
   | "purgeDeleted"
   | "listEventsForScope"
+  | "promoteFromUiCard"
+  | "listBySourceUiCards"
+  | "listComments"
+  | "createCommentDraft"
+  | "updateCommentDraft"
+  | "deleteCommentDraft"
+  | "markCommentsSent"
+  | "replyComment"
+  | "resolveComment"
+  | "workspaceSync"
+  | "listShares"
+  | "upsertShare"
+  | "removeShare"
 >;
 
 function endpoint<T>(
@@ -112,6 +151,57 @@ const handlers = {
     artifactListEventsForScopeParamsSchema,
     (artifacts, params) => artifacts.listEventsForScope(params),
   ),
+  [ARTIFACTS_PROMOTE_FROM_UI_CARD_METHOD]: endpoint(
+    artifactPromoteFromUiCardParamsSchema,
+    (artifacts, params) => artifacts.promoteFromUiCard(params),
+  ),
+  [ARTIFACTS_LIST_BY_SOURCE_UI_CARDS_METHOD]: endpoint(
+    artifactListBySourceUiCardsParamsSchema,
+    (artifacts, params) => artifacts.listBySourceUiCards(params),
+  ),
+  [ARTIFACTS_COMMENTS_LIST_METHOD]: endpoint(
+    artifactCommentsListParamsSchema,
+    (artifacts, params) => artifacts.listComments(params),
+  ),
+  [ARTIFACTS_COMMENTS_CREATE_DRAFT_METHOD]: endpoint(
+    artifactCommentsCreateDraftParamsSchema,
+    (artifacts, params) => artifacts.createCommentDraft(params),
+  ),
+  [ARTIFACTS_COMMENTS_UPDATE_DRAFT_METHOD]: endpoint(
+    artifactCommentsUpdateDraftParamsSchema,
+    (artifacts, params) => artifacts.updateCommentDraft(params),
+  ),
+  [ARTIFACTS_COMMENTS_DELETE_DRAFT_METHOD]: endpoint(
+    artifactCommentsDeleteDraftParamsSchema,
+    (artifacts, params) => artifacts.deleteCommentDraft(params),
+  ),
+  [ARTIFACTS_COMMENTS_MARK_SENT_METHOD]: endpoint(
+    artifactCommentsMarkSentParamsSchema,
+    (artifacts, params) => artifacts.markCommentsSent(params),
+  ),
+  [ARTIFACTS_COMMENTS_REPLY_METHOD]: endpoint(
+    artifactCommentsReplyParamsSchema,
+    (artifacts, params) => artifacts.replyComment(params),
+  ),
+  [ARTIFACTS_COMMENTS_RESOLVE_METHOD]: endpoint(
+    artifactCommentsResolveParamsSchema,
+    (artifacts, params) => artifacts.resolveComment(params),
+  ),
+  [ARTIFACTS_WORKSPACE_SYNC_METHOD]: endpoint(
+    artifactWorkspaceSyncParamsSchema,
+    (artifacts, params) => artifacts.workspaceSync(params),
+  ),
+  [ARTIFACTS_SHARES_LIST_METHOD]: endpoint(artifactSharesListParamsSchema, (artifacts, params) =>
+    artifacts.listShares(params),
+  ),
+  [ARTIFACTS_SHARES_UPSERT_METHOD]: endpoint(
+    artifactSharesUpsertParamsSchema,
+    (artifacts, params) => artifacts.upsertShare(params),
+  ),
+  [ARTIFACTS_SHARES_REMOVE_METHOD]: endpoint(
+    artifactSharesRemoveParamsSchema,
+    (artifacts, params) => artifacts.removeShare(params),
+  ),
 };
 
 export function isArtifactsMethod(method: string): method is keyof typeof handlers {
@@ -122,8 +212,11 @@ function artifactsStoreRpcCode(error: ArtifactsStoreError): number {
   switch (error.code) {
     case ARTIFACT_ERROR_CODES.INVALID_PATH:
     case ARTIFACT_ERROR_CODES.UNSUPPORTED_MEDIA_TYPE:
+    case ARTIFACT_ERROR_CODES.PROMOTE_UNSUPPORTED:
+    case ARTIFACT_ERROR_CODES.WORKSPACE_SYNC_FORBIDDEN_PATH:
       return -32602;
     case ARTIFACT_ERROR_CODES.NOT_FOUND:
+    case ARTIFACT_ERROR_CODES.COMMENT_NOT_FOUND:
       return -32004;
     default:
       return -32000;

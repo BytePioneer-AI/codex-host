@@ -173,6 +173,7 @@ export interface ArtifactRow {
   readonly origin_room_id: string | null;
   readonly source_ui_card_id: string | null;
   readonly workspace_sync_path: string | null;
+  readonly workspace_sync_sha256: string | null;
   readonly head_version: number;
   readonly file_count: number;
   readonly total_bytes: number;

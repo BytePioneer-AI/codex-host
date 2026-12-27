@@ -1,5 +1,8 @@
 export { ARTIFACT_CLI_HELP, artifactCliHelp, runArtifactCli } from "./cli.js";
 export {
+  ARTIFACTS_CLI_COMMENTS_LIST,
+  ARTIFACTS_CLI_COMMENTS_REPLY,
+  ARTIFACTS_CLI_COMMENTS_RESOLVE,
   ARTIFACTS_CLI_CREATE,
   ARTIFACTS_CLI_LIST,
   ARTIFACTS_CLI_READ,
@@ -18,12 +21,16 @@ export { ArtifactsService } from "./service.js";
 export type {
   ArtifactActiveTurnResolver,
   ArtifactThreadCwdResolver,
+  ArtifactUiCardLookup,
   ArtifactsChangedPayload,
   ArtifactsServiceOptions,
   CliArtifactDiskFileInput,
   CliArtifactInlineFileInput,
   CreateArtifactFromCliInput,
+  ListArtifactCommentsFromCliInput,
+  ReplyArtifactCommentFromCliInput,
   ResolvedArtifactGroupContext,
+  ResolveArtifactCommentFromCliInput,
   RestoreArtifactFromCliInput,
   UpdateArtifactFromCliInput,
 } from "./service.js";
@@ -31,6 +38,7 @@ export {
   ARTIFACTS_SKILL_NAME,
   ARTIFACTS_SKILL_VERSION,
   CODEXHOST_ARTIFACTS_SKILL,
+  PREVIOUS_MANAGED_DIGESTS as ARTIFACTS_SKILL_PREVIOUS_MANAGED_DIGESTS,
   artifactsSkillPath,
   ensureArtifactsSkill,
 } from "./skill.js";

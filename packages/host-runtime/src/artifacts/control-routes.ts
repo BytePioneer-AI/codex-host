@@ -1,6 +1,8 @@
 import { ArtifactsStoreError, type ArtifactPatchInput } from "@codexhost/mapping-store";
 import {
+  ARTIFACT_COMMENT_MAX_CHARS,
   ARTIFACT_ERROR_CODES,
+  artifactCommentIdSchema,
   artifactIdSchema,
   artifactKindSchema,
   artifactListParamsSchema,
@@ -23,6 +25,9 @@ export const ARTIFACTS_CLI_READ = "/v1/artifacts/read";
 export const ARTIFACTS_CLI_LIST = "/v1/artifacts/list";
 export const ARTIFACTS_CLI_VERSIONS = "/v1/artifacts/versions";
 export const ARTIFACTS_CLI_RESTORE = "/v1/artifacts/restore";
+export const ARTIFACTS_CLI_COMMENTS_LIST = "/v1/artifacts/comments/list";
+export const ARTIFACTS_CLI_COMMENTS_REPLY = "/v1/artifacts/comments/reply";
+export const ARTIFACTS_CLI_COMMENTS_RESOLVE = "/v1/artifacts/comments/resolve";
 
 const ARTIFACTS_POST_ROUTES = new Set<string>([
   ARTIFACTS_CLI_CREATE,
@@ -31,6 +36,9 @@ const ARTIFACTS_POST_ROUTES = new Set<string>([
   ARTIFACTS_CLI_LIST,
   ARTIFACTS_CLI_VERSIONS,
   ARTIFACTS_CLI_RESTORE,
+  ARTIFACTS_CLI_COMMENTS_LIST,
+  ARTIFACTS_CLI_COMMENTS_REPLY,
+  ARTIFACTS_CLI_COMMENTS_RESOLVE,
 ]);
 
 export type ArtifactsCliApi = Pick<
@@ -42,6 +50,9 @@ export type ArtifactsCliApi = Pick<
   | "list"
   | "listVersions"
   | "restoreFromCli"
+  | "listCommentsFromCli"
+  | "replyCommentFromCli"
+  | "resolveCommentFromCli"
 >;
 
 function invalid(message: string, details?: Record<string, unknown>): DelegationControlError {
@@ -80,12 +91,16 @@ function wrapArtifactsError(error: unknown): never {
   if (error instanceof DelegationControlError) throw error;
   if (error instanceof ArtifactsStoreError) {
     const details = { code: error.code, ...(error.details ?? {}) };
-    if (error.code === ARTIFACT_ERROR_CODES.NOT_FOUND) {
+    if (
+      error.code === ARTIFACT_ERROR_CODES.NOT_FOUND ||
+      error.code === ARTIFACT_ERROR_CODES.COMMENT_NOT_FOUND
+    ) {
       throw new DelegationControlError("THREAD_NOT_FOUND", error.message, details);
     }
     if (
       error.code === ARTIFACT_ERROR_CODES.VERSION_CONFLICT ||
-      error.code === ARTIFACT_ERROR_CODES.DELETED
+      error.code === ARTIFACT_ERROR_CODES.DELETED ||
+      error.code === ARTIFACT_ERROR_CODES.WORKSPACE_SYNC_CONFLICT
     ) {
       throw new DelegationControlError("CONFLICT", error.message, details);
     }
@@ -361,6 +376,65 @@ export async function routeArtifactsPostRequest(
         ...(typeof body.anchorAfterItemId === "string"
           ? { anchorAfterItemId: body.anchorAfterItemId }
           : {}),
+      });
+    }
+
+    if (route === ARTIFACTS_CLI_COMMENTS_LIST) {
+      let artifactId: string | undefined;
+      if (body.artifactId !== undefined) {
+        const parsedId = artifactIdSchema.safeParse(body.artifactId);
+        if (!parsedId.success) throw invalid("artifactId is invalid");
+        artifactId = parsedId.data;
+      }
+      if (body.includeResolved !== undefined && typeof body.includeResolved !== "boolean") {
+        throw invalid("includeResolved must be a boolean");
+      }
+      if (body.roomId !== undefined && typeof body.roomId !== "string") {
+        throw invalid("roomId must be a string");
+      }
+      return await artifacts.listCommentsFromCli({
+        threadId,
+        ...(artifactId !== undefined ? { artifactId } : {}),
+        ...(body.includeResolved !== undefined ? { includeResolved: body.includeResolved } : {}),
+        ...(body.roomId !== undefined ? { roomId: body.roomId } : {}),
+      });
+    }
+
+    if (route === ARTIFACTS_CLI_COMMENTS_REPLY) {
+      const parsedCommentId = artifactCommentIdSchema.safeParse(body.commentId);
+      if (!parsedCommentId.success) throw invalid("commentId is invalid");
+      if (
+        typeof body.body !== "string" ||
+        body.body.trim().length === 0 ||
+        body.body.length > ARTIFACT_COMMENT_MAX_CHARS
+      ) {
+        throw invalid(`body must be 1-${ARTIFACT_COMMENT_MAX_CHARS} non-whitespace characters`);
+      }
+      if (body.roomId !== undefined && typeof body.roomId !== "string") {
+        throw invalid("roomId must be a string");
+      }
+      return await artifacts.replyCommentFromCli({
+        threadId,
+        commentId: parsedCommentId.data,
+        body: body.body,
+        ...(body.roomId !== undefined ? { roomId: body.roomId } : {}),
+      });
+    }
+
+    if (route === ARTIFACTS_CLI_COMMENTS_RESOLVE) {
+      const parsedCommentId = artifactCommentIdSchema.safeParse(body.commentId);
+      if (!parsedCommentId.success) throw invalid("commentId is invalid");
+      if (body.resolved !== undefined && typeof body.resolved !== "boolean") {
+        throw invalid("resolved must be a boolean");
+      }
+      if (body.roomId !== undefined && typeof body.roomId !== "string") {
+        throw invalid("roomId must be a string");
+      }
+      return await artifacts.resolveCommentFromCli({
+        threadId,
+        commentId: parsedCommentId.data,
+        ...(body.resolved !== undefined ? { resolved: body.resolved } : {}),
+        ...(body.roomId !== undefined ? { roomId: body.roomId } : {}),
       });
     }
 

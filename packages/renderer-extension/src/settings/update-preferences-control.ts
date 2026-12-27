@@ -2,12 +2,7 @@ import type { UpdatePreferences, UpdatePreferencesSetParams } from "@codexhost/s
 
 import type { RendererSettingsPageMountContext } from "./core.js";
 import type { RendererSettingsMessages } from "./localization.js";
-import {
-  createPreferenceGroup,
-  createPreferenceItem,
-  createPreferenceSwitch,
-  preferenceId,
-} from "./preference-ui.js";
+import { createPreferenceItem, createPreferenceSwitch, preferenceId } from "./preference-ui.js";
 
 export interface UpdatePreferencesClient {
   readUpdatePreferences?(): Promise<UpdatePreferences>;
@@ -27,8 +22,16 @@ export function mountUpdatePreferencesControl(
   } = {},
 ): HTMLElement {
   const document = context.content.ownerDocument;
-  const { group, card } = createPreferenceGroup(document, messages.updatePreferencesGroup);
-  group.classList.add("settings-update-preferences");
+  const group = document.createElement("section");
+  group.className = "settings-update-group settings-update-preferences";
+  const heading = document.createElement("h2");
+  heading.id = preferenceId("update-preferences-heading");
+  heading.className = "settings-update-group__title";
+  heading.textContent = messages.updatePreferencesGroup;
+  group.setAttribute("aria-labelledby", heading.id);
+  const card = document.createElement("div");
+  card.className = "settings-update-group__card";
+  group.append(heading, card);
 
   const controlId = preferenceId("update-background-staging");
   const { item, description } = createPreferenceItem(document, {

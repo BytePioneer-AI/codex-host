@@ -692,6 +692,12 @@ export {
   type ResponseAnnotation,
 } from "./response-annotation.js";
 
+export * from "./browser-annotation.js";
+export type {
+  BrowserAnnotateCdpOptions,
+  BrowserCdpTransport,
+} from "./browser-annotation-engine.js";
+
 export {
   REMOTE_SSH_SETUP_METHOD,
   remoteSshSetupParamsSchema,

@@ -1,9 +1,11 @@
+import { isBrowserElementAnnotation, type BrowserElementAnnotation } from "./browser-annotation.js";
+
 /**
  * Sidebar browser stream: a tab belongs to a browser on the CodexHost machine, and viewers receive
  * its pixels and send input over one authenticated WebSocket. `localhost` in such a tab is that
  * machine, and the stream needs no origin beyond the one serving CodexHost.
  *
- * Kept free of runtime dependencies and exported as `@codexhost/shared-contracts/sidebar-browser`
+ * Kept free of external dependencies and exported as `@codexhost/shared-contracts/sidebar-browser`
  * so the browser bundle does not inline the full contract package.
  */
 export const SIDEBAR_BROWSER_PATH = "/api/sidebar-browser";
@@ -231,6 +233,7 @@ export type SidebarBrowserClientMessage =
   /** Frames are sent only while some viewer is visible. */
   | { readonly type: "visible"; readonly visible: boolean; readonly touch?: boolean }
   | { readonly type: "navigate"; readonly url: string }
+  | { readonly type: "annotate"; readonly enabled: boolean }
   | { readonly type: "back" | "forward" | "reload" }
   | {
       readonly type: "mouse";
@@ -357,6 +360,8 @@ export type SidebarBrowserDownloadEventHandler = (
 
 export type SidebarBrowserServerMessage =
   | SidebarBrowserState
+  | { readonly type: "annotate-state"; readonly active: boolean }
+  | { readonly type: "annotated"; readonly annotation: BrowserElementAnnotation }
   /** Replaces the touch hit areas; applies only to frames of this viewport/geometry generation. */
   | {
       readonly type: "editable";
@@ -521,6 +526,24 @@ const SIDEBAR_BROWSER_DOWNLOAD_STATES: readonly SidebarBrowserDownloadState[] = 
   "completed",
   "failed",
 ];
+
+export function parseSidebarBrowserAnnotateState(
+  value: unknown,
+): Extract<SidebarBrowserServerMessage, { type: "annotate-state" }> | undefined {
+  const message = record(value);
+  return message?.type === "annotate-state" && typeof message.active === "boolean"
+    ? { type: "annotate-state", active: message.active }
+    : undefined;
+}
+
+export function parseSidebarBrowserAnnotated(
+  value: unknown,
+): Extract<SidebarBrowserServerMessage, { type: "annotated" }> | undefined {
+  const message = record(value);
+  return message?.type === "annotated" && isBrowserElementAnnotation(message.annotation)
+    ? { type: "annotated", annotation: message.annotation }
+    : undefined;
+}
 
 export function parseSidebarBrowserDownloadEvent(
   value: unknown,
@@ -985,6 +1008,10 @@ export function parseSidebarBrowserClientMessage(
             visible: message.visible,
             ...(message.touch === undefined ? {} : { touch: message.touch }),
           }
+        : undefined;
+    case "annotate":
+      return typeof message.enabled === "boolean"
+        ? { type: "annotate", enabled: message.enabled }
         : undefined;
     case "navigate":
       return text(message.url, SIDEBAR_BROWSER_MAX_URL_LENGTH)

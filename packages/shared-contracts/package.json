@@ -24,6 +24,14 @@
       "types": "./dist/sidebar-browser.d.ts",
       "import": "./dist/sidebar-browser.js"
     },
+    "./browser-annotation": {
+      "types": "./dist/browser-annotation.d.ts",
+      "import": "./dist/browser-annotation.js"
+    },
+    "./browser-annotation-engine": {
+      "types": "./dist/browser-annotation-engine.d.ts",
+      "import": "./dist/browser-annotation-engine.js"
+    },
     "./constants": {
       "types": "./dist/constants.d.ts",
       "import": "./dist/constants.js"

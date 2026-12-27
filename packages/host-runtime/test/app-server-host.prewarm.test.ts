@@ -1,3 +1,4 @@
+import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { HarnessOutput } from "@codexhost/harness-adapter";
 import { FakeHarnessAdapter, FakeHarnessSession } from "@codexhost/harness-adapter/testing";
@@ -866,7 +867,7 @@ describe("external Thread prewarm lifecycle", () => {
         expect(openSpy).toHaveBeenCalledWith(
           expect.objectContaining({
             kind: "create",
-            additionalDirectories: ["/workspace/extra"],
+            additionalDirectories: [path.resolve("/workspace/extra")],
           }),
         );
         const initialSession = firstSession(f);
@@ -971,7 +972,9 @@ describe("external Thread prewarm lifecycle", () => {
         expect(openSpy).toHaveBeenLastCalledWith(
           expect.objectContaining({
             kind: "create",
-            additionalDirectories: [reclaim ? "/workspace/extra" : "/workspace/replacement"],
+            additionalDirectories: [
+              path.resolve(reclaim ? "/workspace/extra" : "/workspace/replacement"),
+            ],
             model: { id: "fake-model-v1.secondary" },
             thinkingOptionId: "low",
             permissionModeId: "plan",

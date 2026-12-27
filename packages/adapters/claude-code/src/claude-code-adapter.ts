@@ -50,7 +50,6 @@ import {
   type HostQuestionInteraction,
   type HostReasoningItem,
   type HostUsage,
-  type HostUsageRequest,
   type InspectHarnessInput,
   type InteractionRespondAccepted,
   type InteractionRespondCommand,

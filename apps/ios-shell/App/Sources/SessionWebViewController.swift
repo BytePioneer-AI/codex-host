@@ -78,7 +78,7 @@ final class SessionWebViewController: UIViewController {
     private var registrationCancellable: AnyCancellable?
     private var lastDispatchedRegistrationJSON: String?
     private var pendingNotificationClick: PendingNotificationClick?
-    private var pendingUnregisterContinuations: [String: CheckedContinuation<Void, Never>] = [:]
+    private var pendingUnregisterContinuations: [String: CheckedContinuation<Bool, Never>] = [:]
 
     private var currentNotificationHostId: String {
         activeRelayV2?.hostId ?? store.get(id: hostID)?.notificationHostId ?? hostID.uuidString
@@ -266,21 +266,20 @@ final class SessionWebViewController: UIViewController {
         }
         guard dispatched, self.webView === webView, opened, !failed else { return false }
 
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+        return await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
             pendingUnregisterContinuations[requestId] = continuation
             Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .milliseconds(1500))
-                self?.resolvePendingUnregisterContinuation(requestId: requestId)
+                self?.resolvePendingUnregisterContinuation(requestId: requestId, ok: false)
             }
         }
-        return true
     }
 
-    private func resolvePendingUnregisterContinuation(requestId: String) {
+    private func resolvePendingUnregisterContinuation(requestId: String, ok: Bool) {
         guard let continuation = pendingUnregisterContinuations.removeValue(forKey: requestId) else {
             return
         }
-        continuation.resume()
+        continuation.resume(returning: ok)
     }
 
     private func resolveAllPendingUnregisterContinuations() {
@@ -288,7 +287,7 @@ final class SessionWebViewController: UIViewController {
         let continuations = Array(pendingUnregisterContinuations.values)
         pendingUnregisterContinuations.removeAll()
         for continuation in continuations {
-            continuation.resume()
+            continuation.resume(returning: false)
         }
     }
 
@@ -1557,7 +1556,7 @@ extension SessionWebViewController: WKScriptMessageHandler {
             let requestId = (body["requestId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
             pushManager.handleRegistrationSyncResult(ok: ok, reason: reason)
             if syncAction == "unregister", let requestId, !requestId.isEmpty {
-                resolvePendingUnregisterContinuation(requestId: requestId)
+                resolvePendingUnregisterContinuation(requestId: requestId, ok: ok)
             }
             if ok,
                let serverHostId = (body["hostId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),

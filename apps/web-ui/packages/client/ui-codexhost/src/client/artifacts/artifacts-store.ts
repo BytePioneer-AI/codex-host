@@ -1,0 +1,301 @@
+/** Reactive client store for Artifacts V1: viewer target, summary cache, and live invalidation. */
+import type { ArtifactSummary } from "@codexhost/shared-contracts/artifacts";
+import {
+  ArtifactsApiError,
+  getArtifact,
+  type ArtifactsChangedEventPayload,
+} from "./artifacts-api.ts";
+
+export type ArtifactViewerMode = "read" | "compare" | "edit";
+
+export interface OpenArtifactRequest {
+  readonly artifactId: string;
+  readonly version?: number | undefined;
+  readonly anchor?: string | undefined;
+  readonly hostId?: string | undefined;
+  readonly sessionId?: string | undefined;
+  readonly mode?: ArtifactViewerMode | undefined;
+  readonly compareFromVersion?: number | undefined;
+}
+
+export interface ActiveArtifactTarget {
+  readonly artifactId: string;
+  readonly version?: number | undefined;
+  readonly anchor?: string | undefined;
+  readonly hostId?: string | undefined;
+  readonly mode?: ArtifactViewerMode | undefined;
+  readonly compareFromVersion?: number | undefined;
+  readonly requestSeq: number;
+}
+
+export interface CachedArtifactSummary {
+  readonly status: "loading" | "ready" | "not_found" | "error";
+  readonly summary?: ArtifactSummary | undefined;
+  readonly error?: string | undefined;
+}
+
+export interface ArtifactsStoreSnapshot {
+  /** Artifact currently active in the right sidebar or mobile sheet. */
+  readonly active: ActiveArtifactTarget | null;
+  /** Whether the mobile full-screen BottomSheet viewer is open. */
+  readonly mobileSheetOpen: boolean;
+  /** Selected artifact inside the global Artifacts library page. */
+  readonly librarySelectedId: string | null;
+  /** Monotonic revision bumped on server `artifacts-changed` events or reconnects. */
+  readonly revision: number;
+  /** Per-artifact invalidation revision for fine-grained viewer refreshes. */
+  readonly artifactRevisions: Readonly<Record<string, number>>;
+  /** Lightweight summary cache for chat stream cards (live deleted/head state). */
+  readonly summaries: Readonly<Record<string, CachedArtifactSummary>>;
+}
+
+export type ArtifactOpenPresenter = (request: OpenArtifactRequest) => boolean;
+
+const INITIAL_SNAPSHOT: ArtifactsStoreSnapshot = {
+  active: null,
+  mobileSheetOpen: false,
+  librarySelectedId: null,
+  revision: 0,
+  artifactRevisions: {},
+  summaries: {},
+};
+
+function cacheKeyOf(artifactId: string, hostId?: string): string {
+  const normalized = hostId?.trim();
+  return !normalized || normalized === "local" ? artifactId : `${normalized}:${artifactId}`;
+}
+
+export class ArtifactsStore {
+  private snapshot: ArtifactsStoreSnapshot = INITIAL_SNAPSHOT;
+  private listeners = new Set<() => void>();
+  private presenter: ArtifactOpenPresenter | undefined;
+  private openLibraryHandler: ((artifactId?: string) => void) | undefined;
+  private inFlightSummaries = new Map<string, Promise<void>>();
+  private nextRequestSeq = 1;
+
+  readonly subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  };
+
+  readonly getSnapshot = (): ArtifactsStoreSnapshot => this.snapshot;
+
+  private emit(next: ArtifactsStoreSnapshot): void {
+    this.snapshot = next;
+    for (const listener of [...this.listeners]) {
+      try {
+        listener();
+      } catch {
+        // Isolate subscriber errors.
+      }
+    }
+  }
+
+  setPresenter(presenter: ArtifactOpenPresenter | undefined): () => void {
+    this.presenter = presenter;
+    return () => {
+      if (this.presenter === presenter) this.presenter = undefined;
+    };
+  }
+
+  setOpenLibraryHandler(handler: ((artifactId?: string) => void) | undefined): () => void {
+    this.openLibraryHandler = handler;
+    return () => {
+      if (this.openLibraryHandler === handler) this.openLibraryHandler = undefined;
+    };
+  }
+
+  openLibrary(artifactId?: string): void {
+    if (artifactId !== undefined) {
+      this.emit({ ...this.snapshot, librarySelectedId: artifactId });
+    }
+    this.openLibraryHandler?.(artifactId);
+  }
+
+  selectLibraryArtifact(artifactId: string | null): void {
+    if (this.snapshot.librarySelectedId === artifactId) return;
+    this.emit({ ...this.snapshot, librarySelectedId: artifactId });
+  }
+
+  /**
+   * Open an artifact in the right sidebar (desktop) or full-screen BottomSheet (narrow/mobile).
+   */
+  openArtifact(request: OpenArtifactRequest): void {
+    const target: ActiveArtifactTarget = {
+      artifactId: request.artifactId,
+      ...(request.version !== undefined ? { version: request.version } : {}),
+      ...(request.anchor !== undefined ? { anchor: request.anchor } : {}),
+      ...(request.hostId !== undefined ? { hostId: request.hostId } : {}),
+      ...(request.mode !== undefined ? { mode: request.mode } : {}),
+      ...(request.compareFromVersion !== undefined
+        ? { compareFromVersion: request.compareFromVersion }
+        : {}),
+      requestSeq: this.nextRequestSeq++,
+    };
+    const openedInSidebar = this.presenter?.(request) === true;
+    this.emit({
+      ...this.snapshot,
+      active: target,
+      mobileSheetOpen: !openedInSidebar,
+    });
+  }
+
+  closeMobileSheet(): void {
+    if (!this.snapshot.mobileSheetOpen) return;
+    this.emit({ ...this.snapshot, mobileSheetOpen: false });
+  }
+
+  clearActive(artifactId?: string): void {
+    if (this.snapshot.active === null) return;
+    if (artifactId !== undefined && this.snapshot.active.artifactId !== artifactId) return;
+    this.emit({ ...this.snapshot, active: null, mobileSheetOpen: false });
+  }
+
+  recordSummary(summary: ArtifactSummary, hostId?: string): void {
+    const key = cacheKeyOf(summary.id, hostId);
+    const existing = this.snapshot.summaries[key];
+    if (
+      existing?.status === "ready" &&
+      existing.summary?.headVersion === summary.headVersion &&
+      existing.summary.updatedAt === summary.updatedAt &&
+      existing.summary.deletedAt === summary.deletedAt &&
+      existing.summary.title === summary.title
+    ) {
+      return;
+    }
+    this.emit({
+      ...this.snapshot,
+      summaries: {
+        ...this.snapshot.summaries,
+        [key]: { status: "ready", summary },
+      },
+    });
+  }
+
+  markPurged(artifactId: string, hostId?: string): void {
+    const key = cacheKeyOf(artifactId, hostId);
+    const nextActive =
+      this.snapshot.active?.artifactId === artifactId ? null : this.snapshot.active;
+    const nextLibrary =
+      this.snapshot.librarySelectedId === artifactId ? null : this.snapshot.librarySelectedId;
+    this.emit({
+      ...this.snapshot,
+      active: nextActive,
+      mobileSheetOpen: nextActive === null ? false : this.snapshot.mobileSheetOpen,
+      librarySelectedId: nextLibrary,
+      revision: this.snapshot.revision + 1,
+      summaries: {
+        ...this.snapshot.summaries,
+        [key]: { status: "not_found" },
+      },
+    });
+  }
+
+  getCachedSummary(artifactId: string, hostId?: string): CachedArtifactSummary | undefined {
+    return this.snapshot.summaries[cacheKeyOf(artifactId, hostId)];
+  }
+
+  ensureSummary(artifactId: string, hostId?: string, force = false): void {
+    const key = cacheKeyOf(artifactId, hostId);
+    const existing = this.snapshot.summaries[key];
+    if (!force && (existing?.status === "ready" || existing?.status === "not_found")) return;
+    if (this.inFlightSummaries.has(key)) return;
+
+    if (existing === undefined) {
+      this.emit({
+        ...this.snapshot,
+        summaries: {
+          ...this.snapshot.summaries,
+          [key]: { status: "loading" },
+        },
+      });
+    }
+
+    const promise = getArtifact(artifactId, { hostId })
+      .then((detail) => {
+        this.emit({
+          ...this.snapshot,
+          summaries: {
+            ...this.snapshot.summaries,
+            [key]: { status: "ready", summary: detail.artifact },
+          },
+        });
+      })
+      .catch((error: unknown) => {
+        if (error instanceof ArtifactsApiError && error.code === "ARTIFACT_NOT_FOUND") {
+          this.emit({
+            ...this.snapshot,
+            summaries: {
+              ...this.snapshot.summaries,
+              [key]: { status: "not_found" },
+            },
+          });
+          return;
+        }
+        this.emit({
+          ...this.snapshot,
+          summaries: {
+            ...this.snapshot.summaries,
+            [key]: {
+              status: "error",
+              error: error instanceof Error ? error.message : String(error),
+            },
+          },
+        });
+      })
+      .finally(() => {
+        this.inFlightSummaries.delete(key);
+      });
+
+    this.inFlightSummaries.set(key, promise);
+  }
+
+  notifyMutation(artifactId?: string, hostId?: string): void {
+    const nextArtifactRevisions =
+      artifactId !== undefined
+        ? {
+            ...this.snapshot.artifactRevisions,
+            [artifactId]: (this.snapshot.artifactRevisions[artifactId] ?? 0) + 1,
+          }
+        : this.snapshot.artifactRevisions;
+    this.emit({
+      ...this.snapshot,
+      revision: this.snapshot.revision + 1,
+      artifactRevisions: nextArtifactRevisions,
+    });
+    if (artifactId !== undefined) {
+      const key = cacheKeyOf(artifactId, hostId);
+      if (this.snapshot.summaries[key] !== undefined) {
+        this.ensureSummary(artifactId, hostId, true);
+      }
+    }
+  }
+
+  handleChangedEvent(payload: ArtifactsChangedEventPayload): void {
+    this.notifyMutation(payload.artifactId, payload.hostId);
+  }
+
+  handleReconnect(): void {
+    this.emit({
+      ...this.snapshot,
+      revision: this.snapshot.revision + 1,
+    });
+    for (const [key, entry] of Object.entries(this.snapshot.summaries)) {
+      if (entry.status !== "ready" && entry.status !== "error") continue;
+      const sepIndex = key.indexOf(":");
+      const hostId = sepIndex === -1 ? undefined : key.slice(0, sepIndex);
+      const artifactId = sepIndex === -1 ? key : key.slice(sepIndex + 1);
+      this.ensureSummary(artifactId, hostId, true);
+    }
+  }
+
+  reset(): void {
+    this.inFlightSummaries.clear();
+    this.nextRequestSeq = 1;
+    this.emit(INITIAL_SNAPSHOT);
+  }
+}
+
+export const artifactsStore = new ArtifactsStore();

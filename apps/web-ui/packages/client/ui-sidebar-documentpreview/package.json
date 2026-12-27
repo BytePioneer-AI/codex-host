@@ -10,6 +10,8 @@
       "default": "./src/index.ts"
     },
     "./source-preview": "./src/client/SourcePreview.tsx",
+    "./markdown-toc": "./src/client/markdown/toc-export.ts",
+    "./zoom": "./src/client/zoom/index.ts",
     "./client": {
       "types": "./src/client/index.ts",
       "default": "./lib/client.js"

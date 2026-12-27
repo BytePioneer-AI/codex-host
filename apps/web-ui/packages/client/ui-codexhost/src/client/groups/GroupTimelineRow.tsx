@@ -58,6 +58,8 @@ import {
 import { startUnifiedUrlDownload } from "../download-dispatch.ts";
 import { RoleHarnessIcon } from "../roles/RoleHarnessIcon.tsx";
 import { UiCardView } from "../ui-cards/UiCardView.tsx";
+import type { ArtifactStreamEvent } from "@codexhost/shared-contracts/artifacts";
+import { GroupArtifactEventCards } from "../artifacts/entry/GroupArtifactEvents.tsx";
 import {
   formatAttachmentBytes,
   groupAttachmentDownloadUrl,
@@ -578,6 +580,7 @@ export function formatGroupPrivateVisibilityLabel(
 
 export interface GroupTimelineRowProps {
   readonly msg: GroupMessage;
+  readonly artifactEvents?: readonly ArtifactStreamEvent[] | undefined;
   readonly deliveryReceipt?: InlineSteerReceiptSummary | undefined;
   readonly privateVisibilityLabel?: string | undefined;
   readonly interactionAnswerMemberName?: string | undefined;
@@ -624,6 +627,7 @@ export interface GroupTimelineRowProps {
 
 export const GroupTimelineRow = memo(function GroupTimelineRow({
   msg,
+  artifactEvents,
   deliveryReceipt,
   privateVisibilityLabel,
   interactionAnswerMemberName,
@@ -1258,6 +1262,13 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
               roomId={msg.roomId}
               hostId={senderHostId ?? roomHostId}
               recipientName={displayName}
+              className={css.groupUiCard}
+            />
+          )}
+          {artifactEvents !== undefined && artifactEvents.length > 0 && (
+            <GroupArtifactEventCards
+              events={artifactEvents}
+              hostId={senderHostId ?? roomHostId}
               className={css.groupUiCard}
             />
           )}

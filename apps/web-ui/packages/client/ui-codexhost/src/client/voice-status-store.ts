@@ -19,6 +19,17 @@ export function roomIdFromGroupVoiceKey(key: string): string | undefined {
     : undefined;
 }
 
+export const SIDE_CHAT_VOICE_KEY_PREFIX = "sidechat:";
+
+/** Synthetic voice coordinator key for one Side Chat create or reply composer. */
+export function sideChatVoiceKey(parentId: string, childId?: string): string {
+  return `${SIDE_CHAT_VOICE_KEY_PREFIX}${childId === undefined ? `new:${parentId}` : `${parentId}:${childId}`}`;
+}
+
+export function isSideChatVoiceKey(key: string): boolean {
+  return key.startsWith(SIDE_CHAT_VOICE_KEY_PREFIX);
+}
+
 export const IDLE_VOICE_STATE: VoiceInputState = Object.freeze({ phase: "idle", seconds: 0 });
 
 /** Public voice coordinator contract shared by eager `VoiceInput` and lazy `LazyVoiceInput`. */

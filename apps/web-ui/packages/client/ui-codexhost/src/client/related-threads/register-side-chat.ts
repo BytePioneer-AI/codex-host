@@ -2,10 +2,12 @@ import type { Context as ClientContext } from "@deepseek-ai/cordis";
 import type { RelatedThreadTarget } from "@codexhost/shared-contracts";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import { randomUUID } from "@deepseek-ai/dsh-util-crypto";
+import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import type {} from "@deepseek-ai/dsh-client-locale/client";
 import type {} from "@deepseek-ai/dsh-client-ui-chat/client";
 import type {} from "@deepseek-ai/dsh-client-ui-renderer/client";
 import type {} from "@deepseek-ai/dsh-client-ui-sidebar-right/client";
+import type { VoiceInputLike } from "../voice-status-store.ts";
 import { GuideArtworkSideChat } from "./SideChatIcon.tsx";
 import {
   SideChatTabTitle,
@@ -43,10 +45,16 @@ export interface SideChatSidebarController {
   readonly openTarget: (target: RelatedThreadTarget) => void;
 }
 
+export interface SideChatRegistrationOptions {
+  readonly voice?: VoiceInputLike | undefined;
+  readonly voiceT?: TranslateNS<"codexhostImport"> | undefined;
+}
+
 /** Register the independent top-level Side Chat right-sidebar tab (`codexhost-side-chat`). */
 export function registerSideChat(
   ctx: ClientContext,
   store: RelatedThreadsStore,
+  options?: SideChatRegistrationOptions,
 ): SideChatSidebarController {
   const t = ctx.locale.bind(RELATED_THREADS_LOCALE_NS);
   const getLocale = () => ctx.locale.getLocale().active;
@@ -99,7 +107,12 @@ export function registerSideChat(
     "ui-codexhost: side-chat right-sidebar tab type",
   );
 
-  const viewerInject: SideChatViewerInjected = { store, getLocale };
+  const viewerInject: SideChatViewerInjected = {
+    store,
+    getLocale,
+    ...(options?.voice ? { voice: options.voice } : {}),
+    ...(options?.voiceT ? { voiceT: options.voiceT } : {}),
+  };
   ctx.effect(
     () =>
       ctx.slots.inject("sidebar.right.pane.tab", () =>

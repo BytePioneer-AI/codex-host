@@ -9,10 +9,20 @@ import {
   GROUP_VOICE_KEY_PREFIX,
   groupVoiceKey,
   IDLE_VOICE_STATE,
+  isSideChatVoiceKey,
   roomIdFromGroupVoiceKey,
+  SIDE_CHAT_VOICE_KEY_PREFIX,
+  sideChatVoiceKey,
 } from "./voice-status-store.ts";
 
-export { GROUP_VOICE_KEY_PREFIX, groupVoiceKey, roomIdFromGroupVoiceKey };
+export {
+  GROUP_VOICE_KEY_PREFIX,
+  groupVoiceKey,
+  isSideChatVoiceKey,
+  roomIdFromGroupVoiceKey,
+  SIDE_CHAT_VOICE_KEY_PREFIX,
+  sideChatVoiceKey,
+};
 
 const WAV_MIME_PATTERN = /^audio\/(?:x-)?wav(?:;|$)/i;
 

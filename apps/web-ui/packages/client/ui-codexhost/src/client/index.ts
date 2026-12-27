@@ -112,6 +112,7 @@ import { RealtimeVoice } from "./codex-realtime-voice/realtime-voice.ts";
 import { LazyVoiceInput } from "./voice-input-loader.ts";
 import {
   groupVoiceKey,
+  isSideChatVoiceKey,
   refreshCachedVoiceStatus,
   roomIdFromGroupVoiceKey,
   watchVoiceStatusLifecycle,
@@ -454,12 +455,15 @@ export function apply(ctx: ClientContext): void {
   const voice = new LazyVoiceInput(voiceApi.transcribe, {
     isMicrophoneReserved: realtimeVoice.hasActiveCall,
     retainSession: (sessionId) => {
-      if (roomIdFromGroupVoiceKey(sessionId) !== undefined) return undefined;
+      if (roomIdFromGroupVoiceKey(sessionId) !== undefined || isSideChatVoiceKey(sessionId)) {
+        return undefined;
+      }
       const id = sessionId as SessionId;
       const target = ctx.sessions.subagentAddress(id) ?? id;
       return ctx.sessions.retain(target, { source: "controllerOperation" });
     },
     isSessionPresent: (sessionId) => {
+      if (isSideChatVoiceKey(sessionId)) return true;
       const groupRoomId = roomIdFromGroupVoiceKey(sessionId);
       if (groupRoomId !== undefined) {
         const snap = activeGroupStore?.store.getSnapshot();
@@ -480,6 +484,7 @@ export function apply(ctx: ClientContext): void {
       return true;
     },
     isSessionLocked: (sessionId) => {
+      if (isSideChatVoiceKey(sessionId)) return false;
       if (roomIdFromGroupVoiceKey(sessionId) !== undefined) return false;
       const id = sessionId as SessionId;
       if (ctx.get("conversation")?.blocks.storeFor(id).getSnapshot() !== undefined) return true;
@@ -809,7 +814,7 @@ export function apply(ctx: ClientContext): void {
   ctx.inject(["sidebarRight", "sidebarRightTabs"], (scope) => {
     scope.effect(() => quotaOrbRightSidebar.bind(scope.sidebarRight.expanded));
     registerGitSidebar(scope, gitStore);
-    relatedController = registerRelatedThreads(scope, relatedStore);
+    relatedController = registerRelatedThreads(scope, relatedStore, { voice, voiceT: t });
     pendingRelatedAside?.(relatedController);
     if (typeof scope.uiWorkspace.setRelatedThreadRedirect === "function") {
       scope.effect(

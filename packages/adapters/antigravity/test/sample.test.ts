@@ -1,5 +1,5 @@
 import { existsSync, readdirSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -17,7 +17,7 @@ import { sampleAntigravity } from "../src/sample.js";
 
 vi.mock("node:fs/promises", async (load) => {
   const original = await load<typeof import("node:fs/promises")>();
-  return { ...original, readdir: vi.fn(original.readdir) };
+  return { ...original, readdir: vi.fn(original.readdir), stat: vi.fn(original.stat) };
 });
 
 const CONVERSATION = "5f8767f6-d8eb-44c7-8576-f890c894dd5f";
@@ -246,18 +246,12 @@ it("answers although agy cannot delete the conversation, and deletes it before t
 });
 
 it("keeps the record while it cannot tell whether agy deleted the conversation", async () => {
-  const home = await newHome();
-  const conversations = path.dirname(nativeConversationDbPath(CONVERSATION, home));
-  const sample = await fixture({
-    home,
-    onCleanup: async () => {
-      await chmod(conversations, 0o000);
-      throw new Error("agy could not delete it");
-    },
-  });
+  const sample = await fixture();
   await sample.prompted();
+  const denied = Object.assign(new Error("permission denied"), { code: "EACCES" });
+  vi.mocked(stat).mockRejectedValueOnce(denied);
   sample.finish();
-  await sample.answer.finally(() => chmod(conversations, 0o700));
+  await sample.answer;
   expect(sample.records()).toHaveLength(1);
 });
 

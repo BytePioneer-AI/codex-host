@@ -131,12 +131,14 @@ async function executeCurrentLastTurnRollback(input: {
     };
   }
 
+  const directories = current.openDirectories ?? [];
   const configuration = currentConfiguration(current);
   let opened: Awaited<ReturnType<HarnessAdapter["open"]>>;
   try {
     opened = await adapter.open({
       kind: "rollbackLastTurn",
       cwd: current.cwd,
+      ...(directories.length ? { additionalDirectories: directories } : {}),
       environment: threadDelegationEnvironment(input.environment ?? process.env, current.id),
       sourceRef: currentNativeRef as NativeSessionRef,
       ...(configuration.effectiveModel ? { model: configuration.effectiveModel } : {}),
@@ -211,6 +213,7 @@ async function executeCurrentLastTurnRollback(input: {
     sessionId: current.sessionId,
   });
   const replaced = await runtime.replace(current, {
+    openDirectories: directories,
     record: aligned.record,
     session,
     sessionId: current.sessionId,
@@ -252,6 +255,7 @@ async function executeCurrentMultiTurnRollback(input: {
     };
   }
 
+  const directories = current.openDirectories ?? [];
   const configuration = currentConfiguration(current);
   const env = threadDelegationEnvironment(input.environment ?? process.env, current.id);
   const configHints = {
@@ -279,6 +283,7 @@ async function executeCurrentMultiTurnRollback(input: {
       opened = await adapter.open({
         kind: "create",
         cwd: current.cwd,
+        ...(directories.length ? { additionalDirectories: directories } : {}),
         environment: env,
         ...configHints,
       });
@@ -297,6 +302,7 @@ async function executeCurrentMultiTurnRollback(input: {
           forkedOne = await adapter.open({
             kind: "fork",
             cwd: current.cwd,
+            ...(directories.length ? { additionalDirectories: directories } : {}),
             environment: env,
             sourceRef: currentNativeRef as NativeSessionRef,
             checkpoint: firstCheckpoint as NativeCheckpointRef,
@@ -323,6 +329,7 @@ async function executeCurrentMultiTurnRollback(input: {
           opened = await adapter.open({
             kind: "rollbackLastTurn",
             cwd: current.cwd,
+            ...(directories.length ? { additionalDirectories: directories } : {}),
             environment: env,
             sourceRef: oneTurnRef,
             ...configHints,
@@ -344,6 +351,7 @@ async function executeCurrentMultiTurnRollback(input: {
       opened = await adapter.open({
         kind: "fork",
         cwd: current.cwd,
+        ...(directories.length ? { additionalDirectories: directories } : {}),
         environment: env,
         sourceRef: currentNativeRef as NativeSessionRef,
         checkpoint: boundary.nativeCheckpointRef as NativeCheckpointRef,
@@ -418,6 +426,7 @@ async function executeCurrentMultiTurnRollback(input: {
     sessionId: current.sessionId,
   });
   const replaced = await runtime.replace(current, {
+    openDirectories: directories,
     record: aligned.record,
     session,
     sessionId: current.sessionId,
@@ -850,11 +859,13 @@ async function rollbackIdleThread(
     };
   }
 
+  const directories = derived.openDirectories ?? [];
   let opened: Awaited<ReturnType<HarnessAdapter["open"]>>;
   try {
     opened = await adapter.open({
       kind: "fork",
       cwd: derived.cwd,
+      ...(directories.length ? { additionalDirectories: directories } : {}),
       environment: threadDelegationEnvironment(input.environment ?? process.env, derived.id),
       sourceRef: sourceNativeRef as NativeSessionRef,
       checkpoint: boundary.nativeCheckpointRef as NativeCheckpointRef,
@@ -913,6 +924,7 @@ async function rollbackIdleThread(
     sessionId: derived.sessionId,
   });
   const replaced = await runtime.replace(derived, {
+    openDirectories: directories,
     record: aligned.record,
     session,
     sessionId: derived.sessionId,

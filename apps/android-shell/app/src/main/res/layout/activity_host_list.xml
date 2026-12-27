@@ -32,10 +32,14 @@
         </FrameLayout>
 
         <TextView
-            android:layout_width="wrap_content"
+            android:id="@+id/appTitle"
+            android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_marginStart="10dp"
+            android:layout_weight="1"
+            android:ellipsize="end"
             android:fontFamily="sans-serif-medium"
+            android:maxLines="1"
             android:text="CodexHost"
             android:textColor="@color/text_primary"
             android:textSize="16sp" />
@@ -46,15 +50,11 @@
             android:layout_height="wrap_content"
             android:layout_marginStart="8dp"
             android:background="@drawable/bg_pill_subtle"
+            android:maxLines="1"
             android:paddingHorizontal="8dp"
             android:paddingVertical="2dp"
             android:textColor="@color/text_tertiary"
             android:textSize="11sp" />
-
-        <View
-            android:layout_width="0dp"
-            android:layout_height="1dp"
-            android:layout_weight="1" />
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/accountSignInButton"
@@ -95,25 +95,13 @@
             android:visibility="gone" />
 
         <com.google.android.material.button.MaterialButton
-            android:id="@+id/notificationsButton"
+            android:id="@+id/moreActionsButton"
             style="@style/Widget.Codexhost.Button.IconTonal"
             android:layout_width="40dp"
             android:layout_height="40dp"
-            android:layout_marginEnd="6dp"
-            android:contentDescription="@string/notify_settings"
+            android:contentDescription="@string/more_actions"
             android:padding="0dp"
-            app:icon="@drawable/ic_direct_bell"
-            app:iconGravity="textStart"
-            app:iconPadding="0dp" />
-
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/checkUpdateButton"
-            style="@style/Widget.Codexhost.Button.IconTonal"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
-            android:contentDescription="@string/check_update"
-            android:padding="0dp"
-            app:icon="@drawable/ic_update"
+            app:icon="@drawable/ic_more_vert"
             app:iconGravity="textStart"
             app:iconPadding="0dp" />
     </LinearLayout>

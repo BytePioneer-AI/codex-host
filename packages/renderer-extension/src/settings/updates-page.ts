@@ -2,6 +2,8 @@ import type {
   UpdateCheckParams,
   UpdateCheckResult,
   UpdateInstallation,
+  UpdatePreferences,
+  UpdatePreferencesSetParams,
   UpdateReleaseHistoryEntry,
   UpdateReleaseHistoryParams,
   UpdateReleaseHistoryResult,
@@ -35,6 +37,7 @@ import {
   runBoundedRendererUpdateRequest,
 } from "./update-request.js";
 import { createRendererUpdateStatusPoll } from "./update-status-poll.js";
+import { mountUpdatePreferencesControl } from "./update-preferences-control.js";
 
 const RELEASE_HISTORY_LIMIT = 8;
 
@@ -43,6 +46,8 @@ export interface UpdatesPageClient extends GitHubStarClient {
   listReleaseHistory?(params?: UpdateReleaseHistoryParams): Promise<UpdateReleaseHistoryResult>;
   startUpdate(): Promise<UpdateStartResult>;
   readUpdateStatus(): Promise<UpdateStatusResult>;
+  readUpdatePreferences?(): Promise<UpdatePreferences>;
+  setUpdatePreferences?(params: UpdatePreferencesSetParams): Promise<UpdatePreferences>;
 }
 
 export interface UpdatesPageUrls {
@@ -522,12 +527,25 @@ export function createUpdatesSettingsPage(
       };
       syncControlsVisibility();
 
+      const preferencesGroup = mountUpdatePreferencesControl(context, messages, getClient, {
+        onChanged(enabled) {
+          if (pending || isPendingStatus(checkedStatus)) return;
+          if (
+            latestCheckResult &&
+            (latestCheckResult.backgroundPhase === "downloading" ||
+              latestCheckResult.backgroundPhase === "failed" ||
+              (enabled && latestCheckResult.updateAvailable))
+          ) {
+            void load({ silent: true });
+          }
+        },
+      });
       // Multi-version changelog timeline section (with lightweight GitHub Releases link in header).
       const notes = document.createElement("section");
       notes.className = "settings-update-notes-section";
       const starBanner = updateStarBanner(context, messages, getClient());
 
-      page.append(header, heroCard, controls, notes, starBanner);
+      page.append(header, heroCard, preferencesGroup, controls, notes, starBanner);
       context.content.append(page);
 
       let latestCheckResult: UpdateCheckResult | null = cache.getCheck();

@@ -567,6 +567,8 @@ export type {
 } from "./native-refs.js";
 export {
   UPDATE_ERROR_MAX_LENGTH,
+  UPDATE_PREFERENCES_GET_METHOD,
+  UPDATE_PREFERENCES_SET_METHOD,
   UPDATE_SEMVER_PATTERN,
   updateBackgroundDownloadSchema,
   updateBackgroundPhaseSchema,
@@ -575,6 +577,8 @@ export {
   updateEmptyParamsSchema,
   updateInstallationSchema,
   updatePhaseSchema,
+  updatePreferencesSchema,
+  updatePreferencesSetParamsSchema,
   updateReleaseHistoryEntrySchema,
   updateReleaseHistoryParamsSchema,
   updateReleaseHistoryResultSchema,
@@ -593,6 +597,8 @@ export type {
   UpdateCheckResult,
   UpdateInstallation,
   UpdatePhase,
+  UpdatePreferences,
+  UpdatePreferencesSetParams,
   UpdateReleaseHistoryEntry,
   UpdateReleaseHistoryParams,
   UpdateReleaseHistoryResult,
@@ -996,7 +1002,12 @@ export {
   officialCodexModelSelection,
   normalizeOfficialCodexModelRef,
 } from "./official-codex-model-ref.js";
-export { desktopProjectDefinitions, desktopProjectPathKey } from "./desktop-project-definitions.js";
+export {
+  MAX_WORKSPACE_ROOT_PATHS,
+  desktopProjectDefinitions,
+  desktopProjectPathKey,
+  workspaceRootPathKey,
+} from "./desktop-project-definitions.js";
 
 export * from "./harness-enablement.js";
 export * from "./worktree.js";

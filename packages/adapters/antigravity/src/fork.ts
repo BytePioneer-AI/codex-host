@@ -635,6 +635,9 @@ export async function forkAntigravitySession(
       kind: "resume",
       nativeRef: input.sourceRef,
       cwd: input.cwd,
+      ...(input.additionalDirectories?.length
+        ? { additionalDirectories: input.additionalDirectories }
+        : {}),
       ...(input.environment ? { environment: input.environment } : {}),
     },
     input.sourceRef,

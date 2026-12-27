@@ -60,6 +60,17 @@
   text-overflow: ellipsis;
 }
 
+.multiRootCount {
+  flex: none;
+  padding: 0 5px;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: var(--dsw-font-xxxs-11-font-size);
+  line-height: var(--dsw-font-xxxs-11-line-height);
+  font-variant-numeric: tabular-nums;
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 7%, transparent);
+  border-radius: var(--dsw-radius-pill);
+}
+
 .headerActions {
   display: inline-flex;
   flex: none;
@@ -470,6 +481,38 @@
   margin: 0;
   padding: 0;
   list-style: none;
+}
+
+.multiRootList {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.rootSection {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.rootSection > .level {
+  padding-left: 16px;
+}
+
+.rootHeader {
+  font-weight: 500;
+}
+
+.rootPrimaryBadge {
+  flex: none;
+  margin-left: auto;
+  padding: 1px 6px;
+  color: var(--dsw-alias-state-business-primary);
+  font-size: var(--dsw-font-xxxs-11-font-size);
+  line-height: var(--dsw-font-xxxs-11-line-height);
+  font-weight: 500;
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 12%, transparent);
+  border-radius: var(--dsw-radius-pill);
 }
 
 @supports (font: -apple-system-body) {

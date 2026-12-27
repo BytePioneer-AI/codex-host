@@ -599,8 +599,22 @@ export const ChatGroupSeat = memo(function ChatGroupSeat({
       [virtualState, groupKey],
     ),
     useCallback(
-      () => (virtualState === null ? false : virtualState.isGroupOpen(groupKey)),
+      () => (virtualState === null ? false : virtualState.isGroupEffectivelyOpen(groupKey)),
       [virtualState, groupKey],
+    ),
+    () => false,
+  );
+  const searchTurnForcedOpen = useSyncExternalStore(
+    useCallback(
+      (listener) =>
+        virtualState === null || turn === undefined
+          ? NOOP_SUBSCRIBE()
+          : virtualState.subscribeTurnSearchReveal(turn, listener),
+      [virtualState, turn],
+    ),
+    useCallback(
+      () => virtualState !== null && virtualState.isTurnSearchRevealed(turn),
+      [virtualState, turn],
     ),
     () => false,
   );
@@ -625,6 +639,30 @@ export const ChatGroupSeat = memo(function ChatGroupSeat({
     () => undefined,
   );
   const visibleWindow = virtualState !== null ? hoistedVisibleWindow : localVisibleWindow;
+  const searchMemberKey = useSyncExternalStore(
+    useCallback(
+      (listener) => virtualState?.subscribeSearchReveal(listener) ?? NOOP_SUBSCRIBE(),
+      [virtualState],
+    ),
+    useCallback(() => {
+      const reveal = virtualState?.getSearchReveal();
+      return reveal?.groupKey === groupKey ? reveal.groupMemberKey : undefined;
+    }, [groupKey, virtualState]),
+    () => undefined,
+  );
+  // Reveal a hit outside the normal chunk without changing the user's saved window.
+  const searchWindow = useMemo(
+    () =>
+      members === undefined || searchMemberKey === undefined
+        ? undefined
+        : computeExpandedGroupVisibleWindowForReveal(
+            members,
+            searchMemberKey,
+            visibleWindow,
+            closed,
+          ),
+    [closed, members, searchMemberKey, visibleWindow],
+  );
   const setVisibleWindow = useCallback(
     (next: GroupVisibleWindowState | undefined) => {
       if (virtualState !== null) {
@@ -689,7 +727,12 @@ export const ChatGroupSeat = memo(function ChatGroupSeat({
     [turn],
   );
   const stored = props.useStore(selectStored);
-  const outerHidden = computeGroupOuterHidden(presentation, stored, foldCompleted);
+  const outerHidden = computeGroupOuterHidden(
+    presentation,
+    stored,
+    foldCompleted,
+    searchTurnForcedOpen,
+  );
   const revealOuter = useCallback(() => {
     if (spec !== undefined && !alwaysOpen) {
       props.actions.setTurnProcessOpen(spec.turn, spec.answerStep ?? 0, true);
@@ -773,10 +816,10 @@ export const ChatGroupSeat = memo(function ChatGroupSeat({
   ]);
 
   useEffect(() => {
-    if (!outerHidden) return;
+    if (!outerHidden || virtualState?.isGroupSearchRevealed(groupKey)) return;
     if (open) setOpen(false);
     else if (visibleWindow !== undefined) setVisibleWindow(undefined);
-  }, [outerHidden, open, setOpen, setVisibleWindow, visibleWindow]);
+  }, [groupKey, outerHidden, open, setOpen, setVisibleWindow, virtualState, visibleWindow]);
 
   const chatFocus = useChatRunningFocus();
   const isSubagentGroupFocus =
@@ -839,7 +882,7 @@ export const ChatGroupSeat = memo(function ChatGroupSeat({
           grouped={grouped}
           open={open}
           setOpen={setOpen}
-          visibleWindow={visibleWindow}
+          visibleWindow={searchWindow ?? visibleWindow}
           setVisibleWindow={setVisibleWindow}
         />
       )}

@@ -945,6 +945,7 @@ const roles = new WebRoles(
 roles.register(rpc);
 const webGit = new WebGit(
   {
+    fileWorkspaceRoots: (id) => sessions.fileWorkspaceRoots(id),
     fileWorkspaceRoot: (id) => sessions.fileWorkspaceRoot(id),
     ensureLocalWorkspaceRoot: (id, signal) => sessions.ensureLocalWorkspaceRoot(id, signal),
   },

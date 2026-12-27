@@ -76,3 +76,51 @@ it("evicts idle workspace search indexes after idleTtlMs and preserves shared ca
   const rebuilt = await shared.list(root, "beta", new AbortController().signal);
   assert.deepEqual(rebuilt, [{ path: "beta.ts", kind: "file" }]);
 });
+
+it("lists and searches across multiple workspace source folders", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "web-file-references-multi-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const frontend = join(root, "etch-web");
+  const backend = join(root, "etch-api");
+  await mkdir(join(frontend, "src"), { recursive: true });
+  await mkdir(join(backend, "srv"), { recursive: true });
+  await writeFile(join(frontend, "src", "app.ts"), "export const token = 'MULTI_ROOT_HIT';\n");
+  await writeFile(join(backend, "srv", "routes.ts"), "export const api = 'MULTI_ROOT_HIT';\n");
+
+  const service = new WebFileReferences((id) => (id === "multi" ? [frontend, backend] : undefined));
+  t.after(() => service.close());
+  const rpc = new RpcRegistry();
+  service.register(rpc);
+
+  const listAll = await rpc.dispatch("fileReferences/list", {
+    args: { agentId: "multi", query: ".ts" },
+  });
+  assert.equal(listAll.ok, true);
+  const paths = (listAll.ok ? (listAll.value as Array<{ path: string }>) : []).map((c) => c.path);
+  assert.ok(paths.includes("src/app.ts"));
+  const backendFile = join(backend, "srv", "routes.ts").replaceAll("\\", "/");
+  assert.ok(paths.includes(backendFile));
+
+  const absolute = await rpc.dispatch("fileReferences/list", {
+    args: { agentId: "multi", query: backendFile },
+  });
+  assert.deepEqual(absolute.ok ? absolute.value : undefined, [{ path: backendFile, kind: "file" }]);
+
+  const folderScoped = await rpc.dispatch("fileReferences/list", {
+    args: { agentId: "multi", query: "etch-api/routes" },
+  });
+  assert.equal(folderScoped.ok, true);
+  assert.deepEqual(folderScoped.ok ? folderScoped.value : undefined, [
+    { path: backendFile, kind: "file" },
+  ]);
+
+  const content = await rpc.dispatch("codexhost/workspaceFiles/searchContent", {
+    args: { sessionId: "multi", query: "MULTI_ROOT_HIT" },
+  });
+  assert.equal(content.ok, true);
+  const matchPaths = (
+    content.ok ? (content.value as { matches: Array<{ path: string }> }).matches : []
+  ).map((m) => m.path);
+  assert.ok(matchPaths.includes("src/app.ts"));
+  assert.ok(matchPaths.includes(backendFile));
+});

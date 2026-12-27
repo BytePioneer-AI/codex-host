@@ -26,6 +26,12 @@ const DEFAULT_QUERY_MAX_BYTES = 16 * 1024;
 const DEFAULT_SETTLE_QUIET_MS = 150;
 const BODY_PREVIEW_WAIT_MS = 300;
 const TRACKED_SETTLE_RESOURCE_TYPES = new Set(["fetch", "xhr", "document", "script"]);
+const STREAMING_CONTENT_TYPE_TOKENS = [
+  "text/event-stream",
+  "application/x-ndjson",
+  "application/stream+json",
+  "multipart/x-mixed-replace",
+];
 
 interface TrackedRequest {
   readonly item: {
@@ -125,8 +131,38 @@ function normalizeConsoleLevel(type: string): SidebarBrowserConsoleItem["level"]
   }
 }
 
+function getHeaderIgnoreCase(
+  headers: Record<string, string> | undefined,
+  name: string,
+): string | undefined {
+  if (!headers) return undefined;
+  const direct = headers[name];
+  if (direct !== undefined) return direct;
+  const lowerName = name.toLowerCase();
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.toLowerCase() === lowerName) return value;
+  }
+  return undefined;
+}
+
+function isStreamingContentType(contentType: string | undefined): boolean {
+  if (!contentType) return false;
+  const lower = contentType.toLowerCase();
+  return STREAMING_CONTENT_TYPE_TOKENS.some((token) => lower.includes(token));
+}
+
+function isStreamingRequestHeaders(headers: Record<string, string> | undefined): boolean {
+  const accept = getHeaderIgnoreCase(headers, "accept");
+  if (accept && accept.toLowerCase().includes("text/event-stream")) {
+    return true;
+  }
+  const upgrade = getHeaderIgnoreCase(headers, "upgrade");
+  return Boolean(upgrade && upgrade.trim().length > 0);
+}
+
 function isTextualContentType(contentType: string | undefined): boolean {
   if (!contentType) return true;
+  if (isStreamingContentType(contentType)) return false;
   const lower = contentType.toLowerCase();
   return (
     lower.startsWith("text/") ||
@@ -225,7 +261,7 @@ export class BrowserDiagnosticsLog {
   private readonly networkWriter: RotatedNdjsonWriter;
   private readonly inFlight = new Map<Request, TrackedRequest>();
   private readonly activeWindows = new Set<ActionDiagnosticsWindow>();
-  private readonly windowListeners = new Set<() => void>();
+  private readonly windowListeners = new Set<(resetQuietClock: boolean) => void>();
   private consoleSeq = 0;
   private networkSeq = 0;
   private openSeq = 0;
@@ -309,7 +345,8 @@ export class BrowserDiagnosticsLog {
 
   /**
    * Wait for requests initiated during `window` (`fetch`, `xhr`, `document`, `script`) to settle
-   * within `settleMs`. Exits early after `150ms` of quiet if no tracked requests fire.
+   * within `settleMs`. Returns immediately when `settleMs <= 0`, skips long-lived streaming/SSE
+   * connections, and exits early after `150ms` of quiet if no tracked short requests remain.
    */
   async waitForSettle(
     window: ActionDiagnosticsWindow,
@@ -317,60 +354,64 @@ export class BrowserDiagnosticsLog {
     signal?: AbortSignal,
   ): Promise<SettledActionDiagnostics> {
     try {
-      if (settleMs > 0 && !signal?.aborted) {
-        const deadline = Date.now() + settleMs;
-        let lastEventAt = Date.now();
-        await new Promise<void>((resolve) => {
-          let finished = false;
-          let timer: ReturnType<typeof setTimeout> | undefined;
-
-          const finish = () => {
-            if (finished) return;
-            finished = true;
-            if (timer !== undefined) clearTimeout(timer);
-            this.windowListeners.delete(onWindowEvent);
-            signal?.removeEventListener("abort", finish);
-            resolve();
-          };
-
-          const check = () => {
-            if (finished) return;
-            if (signal?.aborted) {
-              finish();
-              return;
-            }
-            const now = Date.now();
-            const remaining = deadline - now;
-            if (remaining <= 0) {
-              finish();
-              return;
-            }
-            const hasPending = [...window.tracked].some((req) => !req.settled);
-            if (timer !== undefined) clearTimeout(timer);
-            if (hasPending) {
-              lastEventAt = now;
-              timer = setTimeout(check, remaining);
-            } else {
-              const quietElapsed = now - lastEventAt;
-              const quietRemaining = DEFAULT_SETTLE_QUIET_MS - quietElapsed;
-              if (quietRemaining <= 0) {
-                finish();
-                return;
-              }
-              timer = setTimeout(check, Math.min(quietRemaining, remaining));
-            }
-          };
-
-          const onWindowEvent = () => {
-            lastEventAt = Date.now();
-            check();
-          };
-
-          this.windowListeners.add(onWindowEvent);
-          signal?.addEventListener("abort", finish, { once: true });
-          check();
-        });
+      if (!(settleMs > 0) || signal?.aborted) {
+        return this.summarizeWindow(window);
       }
+
+      const deadline = Date.now() + settleMs;
+      let lastEventAt = Date.now();
+      await new Promise<void>((resolve) => {
+        let finished = false;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+
+        const finish = () => {
+          if (finished) return;
+          finished = true;
+          if (timer !== undefined) clearTimeout(timer);
+          this.windowListeners.delete(onWindowEvent);
+          signal?.removeEventListener("abort", finish);
+          resolve();
+        };
+
+        const check = () => {
+          if (finished) return;
+          if (signal?.aborted) {
+            finish();
+            return;
+          }
+          const now = Date.now();
+          const remaining = deadline - now;
+          if (remaining <= 0) {
+            finish();
+            return;
+          }
+          const hasPending = [...window.tracked].some((req) => !req.settled);
+          if (timer !== undefined) clearTimeout(timer);
+          if (hasPending) {
+            lastEventAt = now;
+            timer = setTimeout(check, remaining);
+          } else {
+            const quietElapsed = now - lastEventAt;
+            const quietRemaining = DEFAULT_SETTLE_QUIET_MS - quietElapsed;
+            if (quietRemaining <= 0) {
+              finish();
+              return;
+            }
+            timer = setTimeout(check, Math.min(quietRemaining, remaining));
+          }
+        };
+
+        const onWindowEvent = (resetQuietClock: boolean) => {
+          if (resetQuietClock) {
+            lastEventAt = Date.now();
+          }
+          check();
+        };
+
+        this.windowListeners.add(onWindowEvent);
+        signal?.addEventListener("abort", finish, { once: true });
+        check();
+      });
 
       // Wait briefly for body previews on failed HTTP responses captured during this action.
       const previewPromises: Promise<void>[] = [];
@@ -378,10 +419,23 @@ export class BrowserDiagnosticsLog {
         if (req.bodyPromise) previewPromises.push(req.bodyPromise);
       }
       if (previewPromises.length > 0 && !signal?.aborted) {
-        await Promise.race([
-          Promise.allSettled(previewPromises),
-          new Promise<void>((resolve) => setTimeout(resolve, BODY_PREVIEW_WAIT_MS)),
-        ]);
+        let previewTimer: ReturnType<typeof setTimeout> | undefined;
+        let onAbort: (() => void) | undefined;
+        try {
+          await Promise.race([
+            Promise.allSettled(previewPromises),
+            new Promise<void>((resolve) => {
+              previewTimer = setTimeout(resolve, BODY_PREVIEW_WAIT_MS);
+              if (signal) {
+                onAbort = resolve;
+                signal.addEventListener("abort", onAbort, { once: true });
+              }
+            }),
+          ]);
+        } finally {
+          if (previewTimer !== undefined) clearTimeout(previewTimer);
+          if (signal && onAbort) signal.removeEventListener("abort", onAbort);
+        }
       }
 
       return this.summarizeWindow(window);
@@ -611,6 +665,8 @@ export class BrowserDiagnosticsLog {
 
   private recordRequest(request: Request): void {
     const resourceType = request.resourceType();
+    const requestHeaders = typeof request.headers === "function" ? request.headers() : undefined;
+    const isStreamingRequest = isStreamingRequestHeaders(requestHeaders);
     const record: TrackedRequest = {
       item: {
         seq: ++this.networkSeq,
@@ -626,11 +682,11 @@ export class BrowserDiagnosticsLog {
       settled: false,
     };
     this.inFlight.set(request, record);
-    if (TRACKED_SETTLE_RESOURCE_TYPES.has(resourceType)) {
+    if (TRACKED_SETTLE_RESOURCE_TYPES.has(resourceType) && !isStreamingRequest) {
       for (const window of this.activeWindows) {
         window.tracked.add(record);
       }
-      this.notifyWindowListeners();
+      this.notifyWindowListeners(true);
     }
   }
 
@@ -641,12 +697,30 @@ export class BrowserDiagnosticsLog {
     this.inFlight.delete(request);
 
     const status = response.status();
+    const responseHeaders = typeof response.headers === "function" ? response.headers() : undefined;
+    const contentType = getHeaderIgnoreCase(responseHeaders, "content-type");
     const isError = status >= 400;
+    const isStreamingResponse = !isError && (status === 101 || isStreamingContentType(contentType));
+
     record.item.status = status;
     record.item.ok = !isError;
     record.item.durationMs = Math.max(0, Math.round(performance.now() - record.startedAt));
     record.item.kind = isError ? "httpError" : "ok";
     record.settled = true;
+
+    let wasTrackedInAnyWindow = false;
+    for (const window of this.activeWindows) {
+      if (isStreamingResponse) {
+        if (window.tracked.delete(record)) {
+          wasTrackedInAnyWindow = true;
+        }
+      } else if (window.tracked.has(record)) {
+        wasTrackedInAnyWindow = true;
+      } else if (isError && record.item.seq > window.startNetworkSeq) {
+        // Ensure failed streaming/subresource requests still surface error body previews in the window.
+        window.tracked.add(record);
+      }
+    }
 
     const finalize = () => {
       const publicItem = this.toPublicNetworkItem(record.item);
@@ -654,7 +728,7 @@ export class BrowserDiagnosticsLog {
       this.networkWriter.append(publicItem);
     };
 
-    if (isError && isTextualContentType(response.headers()["content-type"])) {
+    if (isError && isTextualContentType(contentType)) {
       record.bodyPromise = response
         .text()
         .then((body) => {
@@ -668,7 +742,9 @@ export class BrowserDiagnosticsLog {
     } else {
       finalize();
     }
-    this.notifyWindowListeners();
+    if (wasTrackedInAnyWindow) {
+      this.notifyWindowListeners(!isStreamingResponse);
+    }
   }
 
   private recordRequestFailed(request: Request): void {
@@ -682,10 +758,19 @@ export class BrowserDiagnosticsLog {
     record.item.kind = "networkFailure";
     record.settled = true;
 
+    let wasTrackedInAnyWindow = false;
+    for (const window of this.activeWindows) {
+      if (window.tracked.has(record)) {
+        wasTrackedInAnyWindow = true;
+      }
+    }
+
     const publicItem = this.toPublicNetworkItem(record.item);
     this.networkItems.push({ item: publicItem, openSeq: record.openSeq });
     this.networkWriter.append(publicItem);
-    this.notifyWindowListeners();
+    if (wasTrackedInAnyWindow) {
+      this.notifyWindowListeners(true);
+    }
   }
 
   private toPublicNetworkItem(item: TrackedRequest["item"]): SidebarBrowserNetworkSummaryItem {
@@ -705,9 +790,9 @@ export class BrowserDiagnosticsLog {
     };
   }
 
-  private notifyWindowListeners(): void {
+  private notifyWindowListeners(resetQuietClock: boolean): void {
     for (const listener of [...this.windowListeners]) {
-      listener();
+      listener(resetQuietClock);
     }
   }
 }

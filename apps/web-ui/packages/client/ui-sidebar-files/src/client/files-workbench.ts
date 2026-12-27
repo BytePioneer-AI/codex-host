@@ -427,3 +427,59 @@ export function searchLoadedTreeEntries(
     referencePath: relativePathFor(workspaceRoot, item.path),
   }));
 }
+
+/** Normalize separators and trailing slashes for deduplicating multi-root paths. */
+export function rootCompareKey(raw: string): string {
+  const clean = normalizeSlashes(raw).replace(/\/+$/u, "");
+  return clean === "" ? "/" : clean;
+}
+
+/** Compact basename label for a workspace directory pill or multi-root section header. */
+export function compactWorkspaceLabel(rootPath: string, remoteDisplayName?: string): string {
+  if (rootPath === "." && remoteDisplayName?.trim()) return remoteDisplayName.trim();
+  const clean = normalizeSlashes(rootPath).replace(/\/+$/u, "");
+  const slash = clean.lastIndexOf("/");
+  const leaf = slash >= 0 ? clean.slice(slash + 1) : clean;
+  if (leaf !== "") return leaf;
+  return remoteDisplayName?.trim() || rootPath;
+}
+
+/** Merge `cwd` and workspace `rootPaths` into a deduplicated ordered root list. */
+export function deduplicateSessionRoots(
+  cwd: string | undefined,
+  workspaceRootPaths: readonly string[],
+): readonly string[] {
+  if (cwd === undefined) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const add = (candidate: string): void => {
+    if (!candidate) return;
+    const key = rootCompareKey(candidate);
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(candidate);
+  };
+  add(cwd);
+  for (const candidate of workspaceRootPaths) add(candidate);
+  return out;
+}
+
+/** Format a multi-root file path concisely as `<folderName>/...` for flat result lists. */
+export function displayPathAcrossRoots(
+  absPath: string,
+  fallbackRelative: string,
+  roots: readonly string[],
+): string {
+  if (roots.length < 2) return fallbackRelative;
+  const cleanTarget = normalizeSlashes(absPath).replace(/\/+$/u, "");
+  for (let i = 0; i < roots.length; i += 1) {
+    const root = roots[i]!;
+    const cleanRoot = normalizeSlashes(root).replace(/\/+$/u, "");
+    if (cleanTarget === cleanRoot) return compactWorkspaceLabel(root);
+    if (cleanTarget.startsWith(`${cleanRoot}/`)) {
+      const inner = cleanTarget.slice(cleanRoot.length + 1);
+      return i === 0 ? inner : `${compactWorkspaceLabel(root)}/${inner}`;
+    }
+  }
+  return fallbackRelative;
+}

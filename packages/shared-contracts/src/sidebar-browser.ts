@@ -358,6 +358,26 @@ export type SidebarBrowserDownloadEventHandler = (
   event: SidebarBrowserRemoteDownloadLifecycleEvent,
 ) => void | Promise<void>;
 
+/** The page opened a window; the viewer opens it as another tab (attaching directly when `attachOnly` is set). */
+export interface SidebarBrowserOpenMessage {
+  readonly type: "open";
+  readonly url: string;
+  /** Server-side tab key when the popup page was already adopted and kept alive on the server. */
+  readonly tabKey?: string;
+  /** True when the adopted popup belongs to the collaborative stream namespace. */
+  readonly collabTab?: boolean;
+  /** True when the viewer should attach to `tabKey` directly without sending an initial `navigate`. */
+  readonly attachOnly?: boolean;
+  /** True when the adopted popup was triggered while an Agent was driving the opener tab. */
+  readonly createdByAgent?: boolean;
+}
+
+/** The server-side page closed itself (for example via `window.close()` after OAuth or checkout). */
+export interface SidebarBrowserClosedMessage {
+  readonly type: "closed";
+  readonly reason?: "page_closed" | "tab_closed";
+}
+
 export type SidebarBrowserServerMessage =
   | SidebarBrowserState
   | { readonly type: "annotate-state"; readonly active: boolean }
@@ -373,8 +393,8 @@ export type SidebarBrowserServerMessage =
       readonly type: "select-popup";
       readonly popup: SidebarBrowserSelectPopup | null;
     }
-  /** The page opened a window; the viewer opens it as another tab. */
-  | { readonly type: "open"; readonly url: string }
+  | SidebarBrowserOpenMessage
+  | SidebarBrowserClosedMessage
   | SidebarBrowserTransport
   | SidebarBrowserControlState
   | SidebarBrowserDownloadEvent;
@@ -679,6 +699,49 @@ export function parseSidebarBrowserTransport(value: unknown): SidebarBrowserTran
   if (message.via === "direct" && integer(message.from, 1))
     return { type: "transport", binding, via: "direct", from: message.from };
   return undefined;
+}
+
+export function parseSidebarBrowserOpenMessage(
+  value: unknown,
+): SidebarBrowserOpenMessage | undefined {
+  const message = record(value);
+  if (message?.type !== "open") return undefined;
+  const { url, tabKey, collabTab, attachOnly, createdByAgent } = message;
+  if (!text(url, SIDEBAR_BROWSER_MAX_URL_LENGTH)) return undefined;
+  if (tabKey !== undefined && (typeof tabKey !== "string" || !isSidebarBrowserTabKey(tabKey))) {
+    return undefined;
+  }
+  if (collabTab !== undefined && typeof collabTab !== "boolean") return undefined;
+  if (attachOnly !== undefined && typeof attachOnly !== "boolean") return undefined;
+  if (createdByAgent !== undefined && typeof createdByAgent !== "boolean") return undefined;
+  if (attachOnly === true) {
+    if (tabKey === undefined) return undefined;
+  } else if (url.length === 0) {
+    return undefined;
+  }
+  return {
+    type: "open",
+    url,
+    ...(tabKey === undefined ? {} : { tabKey }),
+    ...(collabTab === undefined ? {} : { collabTab }),
+    ...(attachOnly === undefined ? {} : { attachOnly }),
+    ...(createdByAgent === undefined ? {} : { createdByAgent }),
+  };
+}
+
+export function parseSidebarBrowserClosedMessage(
+  value: unknown,
+): SidebarBrowserClosedMessage | undefined {
+  const message = record(value);
+  if (message?.type !== "closed") return undefined;
+  const { reason } = message;
+  if (reason !== undefined && reason !== "page_closed" && reason !== "tab_closed") {
+    return undefined;
+  }
+  return {
+    type: "closed",
+    ...(reason === undefined ? {} : { reason }),
+  };
 }
 
 export function parseSidebarBrowserAck(value: unknown): SidebarBrowserAck | undefined {

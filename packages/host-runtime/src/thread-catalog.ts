@@ -61,9 +61,10 @@ function scopeMatcher(scope: NonNullable<ThreadCatalogReadParams["scope"]>) {
       );
     };
   }
+  const roots = scope.rootPaths?.length ? scope.rootPaths : [scope.cwd];
   return ({ cwd }: JsonObject) =>
     typeof cwd === "string" &&
-    withinFolder(scope.cwd, cwd) &&
+    roots.some((root) => withinFolder(root, cwd)) &&
     !scope.excludeCwds.some((folder) => withinFolder(folder, cwd));
 }
 

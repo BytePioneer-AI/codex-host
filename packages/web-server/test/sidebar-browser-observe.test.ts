@@ -125,4 +125,160 @@ describe("SidebarBrowser snapshot observation", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it("batches same-frame control hint probes via locator.or().elementHandles() per frame and skips modal eval without dialogs", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "codexhost-sb-observe-batch-"));
+    try {
+      const hintByRef: Record<string, string> = {
+        e2: "testid=row-1-edit",
+        e4: "testid=icon-close",
+        e5: "testid=row-2-edit",
+        f1e1: "testid=frame-ok",
+        f1e2: "testid=frame-cancel",
+      };
+      const batchCalls: Array<readonly string[]> = [];
+      let disposedCount = 0;
+      let pageEvaluateCalls = 0;
+
+      const makeBatchLocator = (refs: readonly string[]) => ({
+        or: (other: { readonly __refs: readonly string[] }) =>
+          makeBatchLocator([...refs, ...other.__refs]),
+        elementHandles: async () => {
+          batchCalls.push(refs);
+          return refs.map((ref) => ({
+            __ref: ref,
+            evaluate: async (
+              _fn: unknown,
+              payload: {
+                readonly elements: ReadonlyArray<{ __ref: string }>;
+                readonly expectedCount: number;
+              },
+            ) => {
+              assert.equal(payload.expectedCount, refs.length);
+              return { ok: true, hints: payload.elements.map((el) => hintByRef[el.__ref] ?? "") };
+            },
+            dispose: async () => {
+              disposedCount += 1;
+            },
+          }));
+        },
+        __refs: refs,
+      });
+
+      const fakePage = {
+        ariaSnapshotJSON: async () => ({
+          role: "document",
+          name: "Dashboard",
+          children: [
+            { role: "button", name: "Edit", ref: "e2" },
+            { role: "button", name: "", ref: "e4" },
+            { role: "button", name: "Edit", ref: "e5" },
+            {
+              role: "iframe",
+              ref: "e6",
+              children: [
+                { role: "button", name: "", ref: "f1e1" },
+                { role: "button", name: "", ref: "f1e2" },
+              ],
+            },
+          ],
+        }),
+        evaluate: async () => {
+          pageEvaluateCalls += 1;
+          return { hasVisibleModal: false, names: [] };
+        },
+        getByRef: (ref: string) => makeBatchLocator([ref]),
+      } as unknown as Page;
+
+      const result = await captureSidebarBrowserSnapshot({
+        page: fakePage,
+        displayUrl: "http://127.0.0.1:8080/dashboard",
+        artifactsDirectory: dir,
+        previous: undefined,
+      });
+
+      // No dialog node exists in the ARIA tree -> skip detectVisibleModal IPC.
+      assert.equal(pageEvaluateCalls, 0);
+
+      // Strictly 1 batched elementHandles + evaluate call per frame (2 total instead of 5).
+      assert.equal(batchCalls.length, 2);
+      assert.deepEqual(batchCalls, [
+        ["e2", "e4", "e5"],
+        ["f1e1", "f1e2"],
+      ]);
+      assert.equal(disposedCount, 5);
+
+      assert.ok(
+        result.snapshot.text.includes('- button "Edit" [ref=e2] [hint: testid=row-1-edit]'),
+      );
+      assert.ok(result.snapshot.text.includes("- button [ref=e4] [hint: testid=icon-close]"));
+      assert.ok(
+        result.snapshot.text.includes('- button "Edit" [ref=e5] [hint: testid=row-2-edit]'),
+      );
+      assert.ok(result.snapshot.text.includes("- button [ref=f1e1] [hint: testid=frame-ok]"));
+      assert.ok(result.snapshot.text.includes("- button [ref=f1e2] [hint: testid=frame-cancel]"));
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("falls back to per-ref probing when batched DOM order/attachment check returns ok=false", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "codexhost-sb-observe-fallback-"));
+    try {
+      const calls: Array<readonly string[]> = [];
+      const makeFallbackLocator = (refs: readonly string[]) => ({
+        or: (other: { readonly __refs: readonly string[] }) =>
+          makeFallbackLocator([...refs, ...other.__refs]),
+        elementHandles: async () => {
+          calls.push(refs);
+          if (refs.length === 1 && refs[0] === "e3") {
+            return [];
+          }
+          return refs.map((ref) => ({
+            __ref: ref,
+            evaluate: async (_fn: unknown, payload: { readonly expectedCount: number }) => {
+              if (payload.expectedCount > 1) {
+                // Simulate aria-owns / Shadow DOM / detached element rejecting batch attribution.
+                return { ok: false, hints: [] };
+              }
+              return {
+                ok: true,
+                hints: [ref === "e2" ? "testid=survived-a" : "testid=survived-c"],
+              };
+            },
+            dispose: async () => undefined,
+          }));
+        },
+        __refs: refs,
+      });
+
+      const fakePage = {
+        ariaSnapshotJSON: async () => ({
+          role: "document",
+          children: [
+            { role: "button", name: "", ref: "e2" },
+            { role: "button", name: "", ref: "e3" },
+            { role: "button", name: "", ref: "e4" },
+          ],
+        }),
+        evaluate: async () => ({ hasVisibleModal: false, names: [] }),
+        getByRef: (ref: string) => makeFallbackLocator([ref]),
+      } as unknown as Page;
+
+      const result = await captureSidebarBrowserSnapshot({
+        page: fakePage,
+        displayUrl: "http://127.0.0.1:8080/shadow",
+        artifactsDirectory: dir,
+        previous: undefined,
+      });
+
+      assert.deepEqual(calls, [["e2", "e3", "e4"], ["e2"], ["e3"], ["e4"]]);
+      assert.ok(result.snapshot.text.includes("- button [ref=e2] [hint: testid=survived-a]"));
+      assert.ok(result.snapshot.text.includes("- button [ref=e3]"));
+      assert.ok(!result.snapshot.text.includes("[ref=e3] [hint:"));
+      assert.ok(result.snapshot.text.includes("- button [ref=e4] [hint: testid=survived-c]"));
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

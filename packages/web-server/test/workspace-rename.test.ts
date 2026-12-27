@@ -78,6 +78,9 @@ describe("workspace/rename display aliases", () => {
     assert.equal(workspaces.byPath(appA)?.title, "Storefront App");
     assert.equal(workspaces.byPath(appA)?.path, appA);
 
+    await workspaces.updateWorkspace(wsA.workspaceId, { title: "New Storefront" });
+    assert.equal(workspaces.byPath(appA)?.title, "New Storefront");
+
     // Reloading from disk (simulated restart) preserves the custom title through sync.
     const reloaded = new Workspaces(new DataDir(root), root);
     reloaded.syncReferencedSessions(
@@ -95,7 +98,7 @@ describe("workspace/rename display aliases", () => {
         { name: "app", rootPaths: [appB] },
       ],
     );
-    assert.equal(reloaded.byPath(appA)?.title, "Storefront App");
+    assert.equal(reloaded.byPath(appA)?.title, "New Storefront");
     assert.equal(reloaded.byPath(appA)?.path, appA);
 
     // Restoring back to the default folder name works and persists across syncs.

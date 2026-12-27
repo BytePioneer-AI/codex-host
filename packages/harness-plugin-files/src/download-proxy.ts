@@ -1,4 +1,4 @@
-import type { Dispatcher } from "undici";
+import type { Agent, Dispatcher, fetch as undiciFetch, ProxyAgent } from "undici";
 
 /**
  * Proxy routing for host extension downloads.
@@ -231,6 +231,62 @@ export function downloadProxyUrlFor(url: URL, slots: DownloadProxySlots): string
   return bypassesDownloadProxy(slots.noProxy, url) ? undefined : proxy;
 }
 
+/** The `undici` exports download routing and fetching depend on. */
+export interface DownloadUndiciRuntime {
+  readonly Agent: typeof Agent;
+  readonly ProxyAgent: typeof ProxyAgent;
+  readonly fetch: typeof undiciFetch;
+}
+
+/**
+ * Normalize the module namespace returned by `import("undici")`.
+ *
+ * In unbundled Node and single-file esbuild outputs, `undici`'s CommonJS exports appear directly on
+ * the namespace object. In code-split esbuild ESM bundles (`splitting: true`), the CommonJS module
+ * is emitted into a separate chunk with only a `default` export, leaving named properties on the
+ * namespace `undefined`.
+ */
+export function resolveUndiciNamespace(loaded: unknown): DownloadUndiciRuntime {
+  const direct =
+    loaded !== null && typeof loaded === "object"
+      ? (loaded as Partial<DownloadUndiciRuntime> & { readonly default?: unknown })
+      : undefined;
+  const candidate =
+    typeof direct?.fetch === "function"
+      ? direct
+      : direct?.default !== null && typeof direct?.default === "object"
+        ? (direct.default as Partial<DownloadUndiciRuntime>)
+        : undefined;
+  if (
+    typeof candidate?.fetch !== "function" ||
+    typeof candidate.Agent !== "function" ||
+    typeof candidate.ProxyAgent !== "function"
+  ) {
+    throw new Error("Loaded undici module is missing required exports");
+  }
+  return {
+    Agent: candidate.Agent,
+    ProxyAgent: candidate.ProxyAgent,
+    fetch: candidate.fetch,
+  };
+}
+
+let undiciRuntime: Promise<DownloadUndiciRuntime> | undefined;
+
+/**
+ * Dynamically load this package's `undici` once, normalizing CommonJS interop across unbundled
+ * Node and code-split ESM release bundles.
+ */
+export function loadDownloadUndici(): Promise<DownloadUndiciRuntime> {
+  if (undiciRuntime !== undefined) return undiciRuntime;
+  const loading = import("undici").then(resolveUndiciNamespace).catch((error) => {
+    if (undiciRuntime === loading) undiciRuntime = undefined;
+    throw error;
+  });
+  undiciRuntime = loading;
+  return loading;
+}
+
 /** Cached dispatcher per proxy URL, so concurrent downloads share one pool instead of dialling per call. */
 const dispatchers = new Map<string, Promise<Dispatcher>>();
 
@@ -249,9 +305,12 @@ export async function downloadProxyDispatcherFor(
   const cached = dispatchers.get(proxy);
   if (cached !== undefined) return cached;
   const created = (async (): Promise<Dispatcher> => {
-    const { ProxyAgent } = await import("undici");
+    const { ProxyAgent } = await loadDownloadUndici();
     return new ProxyAgent({ uri: proxy });
-  })();
+  })().catch((error) => {
+    if (dispatchers.get(proxy) === created) dispatchers.delete(proxy);
+    throw error;
+  });
   dispatchers.set(proxy, created);
   return created;
 }
@@ -266,9 +325,14 @@ export async function downloadProxyDispatcherFor(
 let directDispatcher: Promise<Dispatcher> | undefined;
 
 export function downloadDirectDispatcher(): Promise<Dispatcher> {
-  directDispatcher ??= (async (): Promise<Dispatcher> => {
-    const { Agent } = await import("undici");
+  if (directDispatcher !== undefined) return directDispatcher;
+  const created = (async (): Promise<Dispatcher> => {
+    const { Agent } = await loadDownloadUndici();
     return new Agent();
-  })();
-  return directDispatcher;
+  })().catch((error) => {
+    if (directDispatcher === created) directDispatcher = undefined;
+    throw error;
+  });
+  directDispatcher = created;
+  return created;
 }

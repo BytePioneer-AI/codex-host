@@ -50,7 +50,6 @@ import {
   type HostQuestionInteraction,
   type HostReasoningItem,
   type HostUsage,
-  type HostUsageRequest,
   type InspectHarnessInput,
   type InteractionRespondAccepted,
   type InteractionRespondCommand,
@@ -97,6 +96,11 @@ import {
 
 import { ClaudeBackgroundOccupancy } from "./background-occupancy.js";
 import { ClaudeAuthController, type ClaudeAuthDependencies } from "./claude-auth.js";
+import {
+  bindSessionTransport,
+  extractAdditionalDirectories,
+  type ClaudeHarnessSessionOptions,
+} from "./claude-sdk.js";
 import {
   probeClaudeCustomProviderAccounts,
   type ClaudeCustomProviderAccountsProbeResult,
@@ -669,32 +673,7 @@ class ClaudeHarnessSession implements HarnessSession {
     onPlanLimitObserved: (
       planLimit: ClaudePlanLimitEvent,
     ) => { planLimit: ClaudePlanLimitEvent; replace: boolean } | null,
-    options: {
-      environment?: NodeJS.ProcessEnv;
-      bypassPermissionsAvailable: boolean;
-      openMode: "create" | "resume";
-      sessionId: string;
-      nativeRef?: NativeSessionRef;
-      pendingSessions: ClaudePendingSessions;
-      knownConfiguration?: boolean;
-      requestedModel?: HarnessModelRef;
-      requestedPermissionModeId: HarnessPermissionModeId;
-      requestedThinkingOptionId: HarnessThinkingOptionId;
-      modelCatalog: () => HarnessModelCatalog | undefined;
-      toolOutputLimit: number;
-      cancelTimeoutMs: number;
-      /** Shutdown budget: wider than the wait for transcript writes on Windows. */
-      closeBudgetMs: number;
-      continuationQuiescenceMs: number;
-      /** Native requests already in the transcript, replayed for Host usage metering. */
-      usageHistory: {
-        requests: HostUsageRequest[];
-        complete: boolean;
-        lastResponseAtUnix?: number;
-        promptCacheTtlSeconds?: ClaudePromptCacheTtlSeconds;
-      };
-      accountCreditsSupported: boolean;
-    },
+    options: ClaudeHarnessSessionOptions,
   ) {
     this.#cwd = cwd;
     this.#lastAssistantResponseAtUnix = options.usageHistory.lastResponseAtUnix;
@@ -708,10 +687,11 @@ class ClaudeHarnessSession implements HarnessSession {
     this.initialUsage = composerIndicators.length ? { composerIndicators } : null;
     this.#latestUsage = this.initialUsage;
     this.#pendingSessions = options.pendingSessions;
-    const environment = options.environment;
-    this.#createTransport = environment
-      ? (input) => dependencies.createTransport({ ...input, environment })
-      : dependencies.createTransport;
+    this.#createTransport = bindSessionTransport(
+      dependencies.createTransport,
+      options.environment,
+      options.additionalDirectories,
+    );
     this.#bypassPermissionsAvailable = options.bypassPermissionsAvailable;
     this.#randomUUID = dependencies.randomUUID;
     this.#nativeTitle = new ClaudeNativeTitlePublisher({
@@ -3382,6 +3362,7 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
   readonly normalizeStoredModelRef = normalizeStoredClaudeModelRef;
   readonly commandCatalog = claudeCommandCatalog;
   readonly liveCommandCatalog = true;
+  readonly supportsAdditionalDirectories = true;
   readonly harnessId: HarnessId = claudeCodeHarnessId;
   readonly auth: HarnessAuthCapability;
   readonly #authController: ClaudeAuthController;
@@ -4258,6 +4239,7 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
       (planLimit) => this.#recordPlanLimit(session, planLimit),
       {
         ...(environment ? { environment } : {}),
+        additionalDirectories: extractAdditionalDirectories(input),
         bypassPermissionsAvailable,
         openMode,
         pendingSessions: this.#pendingSessions,

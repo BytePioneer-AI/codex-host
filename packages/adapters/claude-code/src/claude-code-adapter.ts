@@ -4,7 +4,6 @@ import {
   type SubagentConfiguration,
 } from "@codexhost/harness-adapter";
 import {
-  claudeUsageHistory,
   readClaudeSessionUsageHistory,
   transcriptRequestUsage,
   type ClaudeUsageRecord,

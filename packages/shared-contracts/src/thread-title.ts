@@ -8,7 +8,7 @@ export const THREAD_TITLE_SOURCES = ["prompt-fallback", "generated", "native", "
 export const threadTitleSourceSchema = z.enum(THREAD_TITLE_SOURCES);
 export type ThreadTitleSource = z.infer<typeof threadTitleSourceSchema>;
 
-export const threadTitleInputSchema = z.strictObject({
+export const threadTitleInputSchema = z.object({
   prompt: z.string().trim().min(1).max(2000),
   cwd: z.string().max(4096).nullable(),
   threadId: z.string().min(1).max(512).optional(),

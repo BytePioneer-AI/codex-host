@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -12,18 +12,46 @@ import type {
   AntigravityPromptResult,
 } from "../src/acp-types.js";
 import { nativeBrainDirPath } from "../src/fork.js";
+import { nativeConversationDbPath } from "../src/native-turn-boundaries.js";
 import { sampleAntigravity } from "../src/sample.js";
 
 const CONVERSATION = "5f8767f6-d8eb-44c7-8576-f890c894dd5f";
 const directories: string[] = [];
+const samples: Array<{ abort: AbortController; answer: Promise<string> }> = [];
 afterEach(async () => {
+  for (const { abort } of samples) abort.abort();
+  await Promise.allSettled(samples.splice(0).map(({ answer }) => answer));
   for (const directory of directories.splice(0)) await rm(directory, { recursive: true });
 });
 
-/** An `agy acp` process that saves its conversation on the first prompt, like the real one. */
-async function fixture({ version = "1.6.4", onCleanup = (_: AbortController) => {} } = {}) {
+async function newHome(): Promise<string> {
   const home = await mkdtemp(path.join(os.tmpdir(), "codexhost-agy-home-"));
   directories.push(home);
+  return home;
+}
+
+/** An `agy acp` process that saves its conversation on the first prompt, like the real one. */
+async function fixture(
+  input: {
+    version?: string;
+    id?: string;
+    home?: string;
+    /** Account that a new process would use at the n-th check. */
+    liveAccount?: (check: number) => string;
+    /** Runs in `agy conversations clean`, which fails if this throws. */
+    onCleanup?: (abort: AbortController) => void;
+  } = {},
+) {
+  const { version = "1.6.4", id = CONVERSATION } = input;
+  const home = input.home ?? (await newHome());
+  const environment = {
+    HOME: home,
+    USERPROFILE: home,
+    CODEXHOST_DATA_DIR: path.join(home, "data"),
+  };
+  const pending = path.join(home, "data", "antigravity-samples");
+  let checks = 0;
+  const database = nativeConversationDbPath(id, home);
   const abort = new AbortController();
   const log: string[] = [];
   const options: AntigravityAcpConfigOption[] = [
@@ -62,14 +90,16 @@ async function fixture({ version = "1.6.4", onCleanup = (_: AbortController) => 
           "utf8",
         ),
       };
-      return { opened: { sessionId: CONVERSATION, configOptions: options } };
+      return { opened: { sessionId: id, configOptions: options } };
     },
     setConfigOption: async (id: string, value: string) => {
       log.push(`${id}=${value}`);
       return options;
     },
     prompt: async (parts: Array<{ text: string }>, handler: AntigravityActivePromptHandler) => {
-      await mkdir(nativeBrainDirPath(CONVERSATION, home), { recursive: true });
+      await mkdir(nativeBrainDirPath(id, home), { recursive: true });
+      await mkdir(path.dirname(database), { recursive: true });
+      await writeFile(database, "");
       prompted = { text: parts[0]?.text ?? "", handler };
       log.push("prompt");
       return new Promise<AntigravityPromptResult>((resolve, reject) => {
@@ -86,7 +116,9 @@ async function fixture({ version = "1.6.4", onCleanup = (_: AbortController) => 
     request: { instructions: "Predict it.", input: "[conversation]", signal: abort.signal },
     version,
     model: "session-model",
-    home,
+    account: "me@example.com",
+    liveAccount: async () => input.liveAccount?.(++checks) ?? "me@example.com",
+    environment,
     createTransport: (input) => {
       cwd = input.cwd;
       log.push(`agent=${input.agent}`);
@@ -94,18 +126,24 @@ async function fixture({ version = "1.6.4", onCleanup = (_: AbortController) => 
     },
     runCli: async (args) => {
       log.push(args.join(" "));
-      onCleanup(abort);
+      input.onCleanup?.(abort);
+      await rm(nativeConversationDbPath(args.at(-1) ?? "", home));
     },
   });
+  samples.push({ abort, answer });
   answer.catch(() => undefined);
   return {
+    home,
     abort,
     answer,
     log,
     agent: () => agent,
     prompted: () => vi.waitFor(() => prompted ?? Promise.reject(new Error("Not prompted yet"))),
     finish: () => settle.resolve({ stopReason: "end_turn" }),
-    leftovers: () => [cwd, nativeBrainDirPath(CONVERSATION, home)].filter(existsSync),
+    leftovers: () =>
+      [cwd, database, nativeBrainDirPath(id, home), path.join(pending, id)].filter(existsSync),
+    /** As if this sample had run an hour ago. */
+    age: () => utimes(path.join(pending, id), new Date(), new Date(Date.now() - 3_600_000)),
   };
 }
 
@@ -138,7 +176,7 @@ it("asks an Agent without tools on the Session's Model and leaves nothing behind
 it("stops the native request and discards the conversation when it is no longer wanted", async () => {
   const sample = await fixture();
   await sample.prompted();
-  expect(sample.leftovers()).toHaveLength(2);
+  expect(sample.leftovers()).toHaveLength(4);
   sample.abort.abort();
   await expect(sample.answer).rejects.toThrow();
   expect(sample.log.slice(-2)).toEqual(["close", DISCARD]);
@@ -170,14 +208,53 @@ it("starts no conversation when it is no longer wanted before agy runs", async (
   expect(sample.leftovers()).toEqual([]);
 });
 
-it("still answers when it cannot remove what agy left behind", async () => {
-  const sample = await fixture();
-  const { handler } = await sample.prompted();
+it("answers although agy cannot delete the conversation, and deletes it before the next sample", async () => {
+  const onCleanup = () => {
+    throw new Error("agy could not delete it");
+  };
+  const first = await fixture({ onCleanup });
+  const { handler } = await first.prompted();
   handler.onEvent({ type: "agent.text", text: "answer" });
-  const transcripts = path.dirname(sample.leftovers()[1] ?? "");
-  await chmod(transcripts, 0o500);
-  sample.finish();
-  await expect(sample.answer.finally(() => chmod(transcripts, 0o700))).resolves.toBe("answer");
+  first.finish();
+  await expect(first.answer).resolves.toBe("answer");
+  expect(first.leftovers()).toHaveLength(4);
+
+  // Otherwise every further sample could leave one more conversation behind.
+  const blocked = await fixture({ home: first.home, onCleanup });
+  await expect(blocked.answer).rejects.toThrow("agy could not delete it");
+  expect(blocked.log).toEqual([DISCARD]);
+
+  const next = await fixture({ home: first.home, id: "next" });
+  await next.prompted();
+  expect(next.log.slice(0, 2)).toEqual([DISCARD, "agent=codexhost-sample"]);
+  expect(first.leftovers()).toEqual([]);
+});
+
+it("leaves a running sample alone, but cleans up after one whose Host was killed", async () => {
+  const first = await fixture();
+  await first.prompted();
+  const second = await fixture({ home: first.home, id: "second" });
+  await second.prompted();
+  expect(second.log).not.toContain(DISCARD);
+
+  await first.age();
+  const third = await fixture({ home: first.home, id: "third" });
+  await third.prompted();
+  expect(third.log.slice(0, 2)).toEqual([DISCARD, "agent=codexhost-sample"]);
+  expect(first.leftovers()).toEqual([]);
+  expect(second.leftovers()).toHaveLength(4);
+});
+
+it.each([
+  ["before agy runs", 1],
+  ["while agy starts", 2],
+])("does not send the conversation on another account (switched %s)", async (_, switched) => {
+  const sample = await fixture({
+    liveAccount: (check) => (check < switched ? "me@example.com" : "other@example.com"),
+  });
+  await expect(sample.answer).rejects.toThrow("account");
+  expect(sample.log).not.toContain("prompt");
+  expect(sample.leftovers()).toEqual([]);
 });
 
 it("does not run an agy version that cannot delete conversations", async () => {

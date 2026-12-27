@@ -1,4 +1,5 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { HarnessSampleRequest } from "@codexhost/harness-adapter";
@@ -9,9 +10,17 @@ import {
   type AntigravityAcpTransportLike,
   type AntigravityAcpTransportOptions,
 } from "./acp-types.js";
+import { detectAntigravityEnvOverrides } from "./antigravity-auth-storage.js";
 import { nativeBrainDirPath } from "./fork.js";
+import { nativeConversationDbPath } from "./native-turn-boundaries.js";
+import { codexhostDataDirectory } from "./prompt-windows.js";
+import { antigravityHome } from "./usage-statistics.js";
 
 const SAMPLE_AGENT = "codexhost-sample";
+const VALID_ID = /^[a-zA-Z0-9][a-zA-Z0-9_-]*$/u;
+const SAMPLE_FOLDER = /^codexhost-agy-sample-\w+$/u;
+/** Longer than a sample can run: the Host gives up after 60 s, and each step of the clean-up has a limit. */
+const ABANDONED_AFTER_MS = 10 * 60_000;
 /** First agy with `agy conversations clean`. Older ones would keep every sample in the user's list. */
 const MIN_SAMPLE_VERSION = [1, 5, 19] as const;
 
@@ -19,9 +28,13 @@ export interface AntigravitySampleInput {
   readonly request: HarnessSampleRequest;
   /** Version of agy that runs the Session. */
   readonly version: string | undefined;
+  /** Account that the Session's process started with. */
+  readonly account: string | undefined;
+  /** Account that a new process would use now. */
+  readonly liveAccount: (() => Promise<string | undefined>) | undefined;
   /** ACP value of the Session's current Model. */
   readonly model: string | undefined;
-  readonly home: string;
+  readonly environment: NodeJS.ProcessEnv;
   createTransport(
     options: Required<Pick<AntigravityAcpTransportOptions, "cwd" | "agent" | "logFile">>,
   ): AntigravityAcpTransportLike;
@@ -80,6 +93,8 @@ export async function sampleAntigravity(input: AntigravitySampleInput): Promise<
       "unsupported",
       `Antigravity samples require agy >= ${MIN_SAMPLE_VERSION.join(".")}`,
     );
+  await discardAbandonedSamples(input);
+  await confirmAccount(input);
   const cwd = await mkdtemp(path.join(os.tmpdir(), "codexhost-agy-sample-"));
   const transport = input.createTransport({
     cwd,
@@ -97,9 +112,14 @@ export async function sampleAntigravity(input: AntigravitySampleInput): Promise<
     await writeFile(path.join(agents, `${SAMPLE_AGENT}.md`), agentDefinition(instructions));
     await transport.initialize();
     const { opened } = await transport.openSession({ kind: "create", cwd });
+    if (!VALID_ID.test(opened.sessionId))
+      throw new AntigravityTransportError("protocolError", "Antigravity returned an invalid ID");
+    // From the first prompt on, agy keeps the conversation until it is told to delete it.
+    await writeFile(path.join(pendingDirectory(input), opened.sessionId), path.basename(cwd));
     conversationId = opened.sessionId;
     const options = await select(transport, opened.configOptions ?? [], "model", input.model);
     await select(transport, options, "thought_level", "low");
+    await confirmAccount(input);
     await transport.prompt([{ type: "text", text }], {
       onEvent: (event) => {
         if (event.type === "agent.text") answer += event.text;
@@ -113,16 +133,71 @@ export async function sampleAntigravity(input: AntigravitySampleInput): Promise<
     signal.removeEventListener("abort", stop);
     await transport.close().catch(() => undefined);
     // Leftovers are no reason to lose the answer.
-    if (conversationId) await deleteConversation(conversationId, input).catch(() => undefined);
-    await rm(cwd, { recursive: true, force: true, maxRetries: 3 }).catch(() => undefined);
+    await discardSample(conversationId, path.basename(cwd), input).catch(() => undefined);
   }
   signal.throwIfAborted();
   return answer;
 }
 
+/** `agy acp` reads the Keyring when it starts, so a sample could send the conversation on another account. */
+async function confirmAccount({
+  account,
+  liveAccount,
+  environment,
+}: AntigravitySampleInput): Promise<void> {
+  // These credentials are the same for every process.
+  if (detectAntigravityEnvOverrides(environment).length > 0) return;
+  const live = await liveAccount?.();
+  if (!live || live !== account)
+    throw new AntigravityTransportError(
+      "unavailable",
+      "The signed-in Antigravity account is unknown or not that of this Session",
+    );
+}
+
+/** One file per sampling conversation, named after it and holding its folder, until both are deleted. */
+function pendingDirectory({ environment }: AntigravitySampleInput): string {
+  return path.join(codexhostDataDirectory(environment), "antigravity-samples");
+}
+
+/** Finishes the clean-up of earlier samples. While that fails, no further conversation is created. */
+async function discardAbandonedSamples(input: AntigravitySampleInput): Promise<void> {
+  const pending = pendingDirectory(input);
+  await mkdir(pending, { recursive: true });
+  for (const id of await readdir(pending)) {
+    if (!VALID_ID.test(id)) continue;
+    const { mtimeMs } = await stat(path.join(pending, id));
+    if (Date.now() - mtimeMs > ABANDONED_AFTER_MS)
+      await discardSample(id, await readFile(path.join(pending, id), "utf8"), input);
+  }
+}
+
+async function discardSample(
+  id: string | undefined,
+  folder: string,
+  input: AntigravitySampleInput,
+): Promise<void> {
+  const record = id && path.join(pendingDirectory(input), id);
+  try {
+    if (id) await deleteConversation(id, input);
+    if (SAMPLE_FOLDER.test(folder))
+      await rm(path.join(os.tmpdir(), folder), { recursive: true, force: true, maxRetries: 3 });
+    if (record) await rm(record, { force: true });
+  } catch (error) {
+    // No longer in use: the next sample may retry at once.
+    if (record) await utimes(record, 0, 0).catch(() => undefined);
+    throw error;
+  }
+}
+
 async function deleteConversation(id: string, input: AntigravitySampleInput): Promise<void> {
-  if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/u.test(id)) return;
-  await input.runCli(["conversations", "clean", "--yes", id]).catch(() => undefined);
+  const home = antigravityHome(input.environment);
+  let failure: unknown = new Error("Antigravity kept a sampling conversation");
+  await input.runCli(["conversations", "clean", "--yes", id]).catch((error: unknown) => {
+    failure = error;
+  });
+  // agy also fails for a conversation that it never saved, such as that of a cancelled sample.
+  if (existsSync(nativeConversationDbPath(id, home))) throw failure;
   // The command leaves the transcript folder of a deleted conversation behind.
-  await rm(nativeBrainDirPath(id, input.home), { recursive: true, force: true });
+  await rm(nativeBrainDirPath(id, home), { recursive: true, force: true });
 }

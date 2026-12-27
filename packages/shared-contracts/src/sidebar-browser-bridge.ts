@@ -2,7 +2,9 @@ import { z } from "zod";
 import { jsonObjectSchema, jsonValueSchema } from "./json-value.js";
 import { SIDEBAR_BROWSER_MAX_URL_LENGTH } from "./sidebar-browser.js";
 
-/** Descriptor filename written under the CodexHost data directory by the Web Server bridge. */
+/** Subdirectory under the CodexHost data directory holding per-instance Web Server bridge descriptors. */
+export const SIDEBAR_BROWSER_BRIDGE_DIR = "sidebar-browser-bridges";
+/** Legacy single-file descriptor filename retained for compatibility with older Host Runtimes. */
 export const SIDEBAR_BROWSER_BRIDGE_DESCRIPTOR_FILE = "sidebar-browser-bridge.json";
 export const SIDEBAR_BROWSER_BRIDGE_VERSION = 1;
 /** Authenticated loopback HTTP route exposed by the Web Server for Host Runtime browser commands. */
@@ -345,6 +347,7 @@ export const sidebarBrowserOpenParamsSchema = z.strictObject({
   device: sidebarBrowserDevicePresetSchema.optional(),
   settleMs: z.number().int().min(0).max(30_000).optional(),
   timeoutMs: z.number().int().min(1).max(120_000).optional(),
+  noSnapshot: z.boolean().optional(),
 });
 export type SidebarBrowserOpenParams = z.infer<typeof sidebarBrowserOpenParamsSchema>;
 
@@ -411,6 +414,7 @@ export const sidebarBrowserRunCodeParamsSchema = z.strictObject({
     .string()
     .min(1)
     .max(64 * 1024),
+  settleMs: z.number().int().min(0).max(30_000).optional(),
   timeoutMs: z.number().int().min(1).max(120_000).optional(),
   noSnapshot: z.boolean().optional(),
 });

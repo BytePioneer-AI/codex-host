@@ -147,7 +147,10 @@ it("persists APNs registrations with 0600 permissions, validates inputs, and enf
     },
     auth("cred-a"),
   );
-  assert.deepEqual(okReg, { ok: true, value: { registered: true, devices: 1 } });
+  assert.deepEqual(okReg, {
+    ok: true,
+    value: { registered: true, devices: 1, hostId: "host-mac-1" },
+  });
   // Windows reports DOS attributes through stat.mode, not POSIX permission bits.
   if (process.platform !== "win32") {
     const fileMode = statSync(data.path("apns-devices.json")).mode & 0o777;
@@ -283,10 +286,14 @@ it("filters alerts by preference, respects hideTitles, clears gone alertToken, a
   assert.equal(calls.length, 1);
   assert.equal(calls[0]?.body.deviceToken, ALERT_TOKEN_A);
   const payload0 = calls[0]?.body.payload as {
-    aps: { alert: { title: string; body: string }; "interruption-level": string };
+    aps: {
+      alert: { title: string; subtitle?: string; body: string };
+      "interruption-level": string;
+    };
     codexhost: { kind: string; hostId: string; sessionId: string; roomId: string };
   };
   assert.equal(payload0.aps.alert.title, "Work MacBook");
+  assert.equal(payload0.aps.alert.subtitle, undefined);
   assert.equal(payload0.aps.alert.body, "待授权");
   assert.equal(payload0.aps["interruption-level"], "time-sensitive");
   assert.deepEqual(payload0.codexhost, {
@@ -311,10 +318,14 @@ it("filters alerts by preference, respects hideTitles, clears gone alertToken, a
   assert.equal(calls.length, 2);
   assert.equal(calls[1]?.body.deviceToken, ALERT_TOKEN_B);
   const payload1 = calls[1]?.body.payload as {
-    aps: { alert: { title: string; body: string }; "interruption-level": string };
+    aps: {
+      alert: { title: string; subtitle?: string; body: string };
+      "interruption-level": string;
+    };
     codexhost: { kind: string; hostId: string; sessionId: string; roomId: string };
   };
   assert.equal(payload1.aps.alert.title, "Build Feature");
+  assert.equal(payload1.aps.alert.subtitle, "Work MacBook");
   assert.equal(payload1.aps["interruption-level"], "active");
   assert.equal(payload1.codexhost.roomId, "room-9");
 
@@ -996,4 +1007,42 @@ it("allows TUN Fake-IP addresses only for the exact default official APNs gatewa
       assert.equal(calls.length, 0);
     }
   }
+});
+
+it("defaults ApnsPushNotifier hostId to persistent relayIdentity and wires hostId/hostName through createWebNotificationStack", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "codexhost-apns-stack-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const data = new DataDir(root);
+  const defaultApns = new ApnsPushNotifier(data);
+  assert.ok(defaultApns.hostId.length > 0, "default hostId must fall back to relayIdentity");
+
+  const host = new FakeChChannel();
+  const row = host.add("thread-stack", "/workspace", "Deploy Job");
+  const events = new EventHub();
+  Object.defineProperty(events, "clientCount", { get: () => 1 });
+  const notified: Array<Record<string, unknown>> = [];
+  const originalEmit = events.emit.bind(events);
+  events.emit = ((event: string, ...args: unknown[]) => {
+    if (event === "codexhost/notification" && args[0] && typeof args[0] === "object") {
+      notified.push(args[0] as Record<string, unknown>);
+    }
+    return originalEmit(event, ...args);
+  }) as EventHub["emit"];
+  const stack = createWebNotificationStack({
+    data,
+    events,
+    realtime: host.realtime,
+    localCredential: "local",
+    hostId: () => "host-stack-abc",
+    hostName: () => "Home Mac Mini",
+  });
+  t.after(() => stack.close());
+
+  host.changed(row.id, "turn/completed");
+  await delay(0);
+
+  assert.equal(notified.length, 1);
+  assert.equal(notified[0]?.hostId, "host-stack-abc");
+  assert.equal(notified[0]?.hostName, "Home Mac Mini");
+  assert.equal(notified[0]?.url, "./?hostId=host-stack-abc&session=thread-stack");
 });

@@ -150,7 +150,7 @@ export function RelayControl({
   busy: boolean;
   onChange(enabled: boolean, settings?: WebRelaySetSettings): void;
   onRefresh(): void;
-  onProbeNodes?: (() => Promise<WebRelayV2Node[] | void>) | undefined;
+  onProbeNodes?: ((options?: { force?: boolean }) => Promise<WebRelayV2Node[] | void>) | undefined;
   onOpenV2Migration?: (() => void) | undefined;
   v2MigrationPeerHint?: string | undefined;
   children?: ReactNode;

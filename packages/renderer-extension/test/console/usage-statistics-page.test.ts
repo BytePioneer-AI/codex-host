@@ -15,6 +15,7 @@ import {
 } from "../../src/console/receipt-image.js";
 import { indexUsageCredits } from "../../src/console/usage/credits.js";
 import { emptyTotals } from "../../src/console/usage/format.js";
+import { clearUsageStatisticsSwrCache } from "../../src/console/usage/swr-cache.js";
 import { ALL_USAGE_HOSTS } from "../../src/console/usage/usage-hosts.js";
 import { RendererSettingsPageScope } from "../../src/settings/core.js";
 
@@ -144,6 +145,7 @@ function mountPage(
 describe("usage statistics page performance & lifecycle", () => {
   beforeEach(() => {
     window.localStorage.clear();
+    clearUsageStatisticsSwrCache(document);
     Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
       configurable: true,
       writable: true,
@@ -159,6 +161,7 @@ describe("usage statistics page performance & lifecycle", () => {
     vi.restoreAllMocks();
     document.body.innerHTML = "";
     window.localStorage.clear();
+    clearUsageStatisticsSwrCache(document);
   });
 
   it("renders local host immediately in multi-host mode without waiting for slow or failing peers, and avoids duplicate plugin reads", async () => {
@@ -1336,6 +1339,7 @@ describe("usage statistics page performance & lifecycle", () => {
 describe("usage statistics run receipt", () => {
   beforeEach(() => {
     window.localStorage.clear();
+    clearUsageStatisticsSwrCache(document);
     Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
       configurable: true,
       writable: true,
@@ -1353,6 +1357,7 @@ describe("usage statistics run receipt", () => {
     vi.restoreAllMocks();
     document.body.innerHTML = "";
     window.localStorage.clear();
+    clearUsageStatisticsSwrCache(document);
   });
 
   it("opens the TUFFUI thermal period receipt without CSV/timezone/filler subtitle, caps default rows at 6, renders barcode & GitHub link, and exports/copies PNG", async () => {
@@ -1765,6 +1770,7 @@ describe("usage statistics run receipt", () => {
 describe("usage statistics 4-zone ledger overhaul", () => {
   beforeEach(() => {
     window.localStorage.clear();
+    clearUsageStatisticsSwrCache(document);
     Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
       configurable: true,
       writable: true,
@@ -1782,6 +1788,7 @@ describe("usage statistics 4-zone ledger overhaul", () => {
     vi.restoreAllMocks();
     document.body.innerHTML = "";
     window.localStorage.clear();
+    clearUsageStatisticsSwrCache(document);
   });
 
   it("renders AffectUI Clean unified Hero Card, 1-row filter bar with removable chips, tabbed Breakdown with tfoot totals, DeliveryHeatmap, and merged Sessions tabs", async () => {
@@ -1833,9 +1840,9 @@ describe("usage statistics 4-zone ledger overhaul", () => {
           filters: {
             harness: typed.harness ?? null,
             model: typed.model ?? null,
-            unknownModel: typed.unknownModel ?? false,
+            unknownModel: typed.model === null,
             project: typed.project ?? null,
-            unknownProject: typed.unknownProject ?? false,
+            unknownProject: typed.project === null,
             date: typed.date ?? null,
           },
           totals: richTotals,
@@ -2096,6 +2103,362 @@ describe("usage statistics 4-zone ledger overhaul", () => {
     } finally {
       dispose();
       window.ResizeObserver = OriginalResizeObserver;
+    }
+  });
+
+  it("toggles Include subagents in sessions ranking, expands root breakdown, and falls back on older Hosts", async () => {
+    const calls: UsageStatisticsParams[] = [];
+    const request = vi.fn<RendererUsageStatisticsRequest>((method, params) => {
+      if (method === "codexhost/harness/plugins/list") return Promise.resolve({ plugins: [] });
+      const typed = params as UsageStatisticsParams;
+      calls.push(typed);
+      if (typed.includeSubagents) {
+        return Promise.resolve(
+          makeResult({
+            filters: {
+              harness: null,
+              model: null,
+              unknownModel: false,
+              project: null,
+              unknownProject: false,
+              date: null,
+              includeSubagents: true,
+            },
+            totals: totals(3, 18, 600),
+            sessions: [
+              {
+                harness: "codex-usage",
+                sessionId: "root-1",
+                project: "/workspace/alpha",
+                title: "Main Task",
+                models: ["gpt-5"],
+                firstAtMs: 1_700_000_000_000,
+                lastAtMs: 1_700_000_003_000,
+                ...totals(3, 18, 600),
+                selfTotals: totals(1, 10, 200),
+                subagentCount: 3,
+                subagentIncomplete: true,
+                missingSubagentCount: 1,
+                subagents: [
+                  {
+                    harness: "codex-usage",
+                    sessionId: "sub-a",
+                    parentSessionId: "root-1",
+                    depth: 1,
+                    project: "/workspace/alpha",
+                    title: "Subagent A",
+                    models: ["gpt-5"],
+                    firstAtMs: 1_700_000_001_000,
+                    lastAtMs: 1_700_000_002_000,
+                    ...totals(1, 5, 200),
+                  },
+                  {
+                    harness: "codex-usage",
+                    sessionId: "sub-b",
+                    parentSessionId: "sub-a",
+                    depth: 2,
+                    project: "/workspace/alpha",
+                    title: "Subagent B",
+                    models: ["gpt-5"],
+                    firstAtMs: 1_700_000_002_000,
+                    lastAtMs: 1_700_000_003_000,
+                    ...totals(1, 3, 200),
+                  },
+                ],
+              },
+            ],
+            recentSessions: [],
+          }),
+        );
+      }
+      return Promise.resolve(makeResult({ totals: totals(3, 18, 600) }));
+    });
+
+    const { content, dispose } = mountPage(request);
+    try {
+      await flushMicrotasks();
+      expect(calls[0]?.includeSubagents).toBeUndefined();
+
+      const includeToggle = content.querySelector<HTMLButtonElement>("[data-include-subagents]");
+      expect(includeToggle?.getAttribute("aria-pressed")).toBe("false");
+      includeToggle!.click();
+      await flushMicrotasks();
+
+      expect(calls.at(-1)?.includeSubagents).toBe(true);
+      expect(content.querySelector("[data-subagent-count]")?.textContent).toBe("+3");
+      expect(content.querySelector("[data-subagent-incomplete]")?.textContent).toBe("Incomplete");
+
+      const expandBtn = content.querySelector<HTMLButtonElement>(
+        '[data-expand-session="codex-usage:root-1"]',
+      );
+      expect(expandBtn?.getAttribute("aria-expanded")).toBe("false");
+      expandBtn!.click();
+
+      const subrows = content.querySelectorAll("tr.console-usage-subrow");
+      expect(subrows).toHaveLength(4); // Self + Subagent A + Subagent B + 1 missing notice
+      expect(subrows[0]!.textContent).toContain("This session");
+      expect(subrows[0]!.textContent).toContain("$10.00");
+      expect(subrows[1]!.textContent).toContain("Subagent A");
+      expect(subrows[1]!.textContent).toContain("$5.00");
+      expect(subrows[2]!.textContent).toContain("Subagent B");
+      expect(subrows[2]!.textContent).toContain("$3.00");
+      expect(subrows[3]!.textContent).toContain("1 subagent(s) missing usage data");
+
+      // Collapse again.
+      content
+        .querySelector<HTMLButtonElement>('[data-expand-session="codex-usage:root-1"]')!
+        .click();
+      expect(content.querySelectorAll("tr.console-usage-subrow")).toHaveLength(0);
+    } finally {
+      dispose();
+    }
+
+    // Older Host fallback: rejecting `includeSubagents` with -32602 retries cleanly without it.
+    let sawFallback = false;
+    const legacyRequest = vi.fn<RendererUsageStatisticsRequest>((method, params) => {
+      if (method === "codexhost/harness/plugins/list") return Promise.resolve({ plugins: [] });
+      const typed = params as UsageStatisticsParams;
+      if (typed.includeSubagents) {
+        return Promise.reject(
+          Object.assign(new Error("Invalid usage statistics request"), { code: -32602 }),
+        );
+      }
+      sawFallback = true;
+      return Promise.resolve(makeResult());
+    });
+    const mountedLegacy = mountPage(legacyRequest);
+    try {
+      await flushMicrotasks();
+      await flushMicrotasks();
+      expect(sawFallback).toBe(true);
+      expect(mountedLegacy.content.querySelector('[data-usage-zone="sessions"]')).not.toBeNull();
+    } finally {
+      mountedLegacy.dispose();
+    }
+  });
+
+  it("renders SWR cached snapshot immediately on remount without blanking or duplicate requests and updates live when background refresh settles", async () => {
+    clearUsageStatisticsSwrCache(document);
+    let usageCalls = 0;
+    const firstMountRequest = vi.fn<RendererUsageStatisticsRequest>((method) => {
+      if (method === "codexhost/harness/plugins/list") {
+        return Promise.resolve({
+          plugins: [{ id: "claude-code", name: "Claude Code", version: "1.0.0" }],
+        });
+      }
+      usageCalls += 1;
+      return Promise.resolve(makeResult({ totals: totals(4, 12.34, 400) }));
+    });
+
+    const first = mountPage(firstMountRequest);
+    try {
+      await flushMicrotasks();
+      expect(first.content.querySelector('[data-tile="cost"] strong')?.textContent).toBe("$12.34");
+      // Initial response had reading.complete = true -> no redundant waitForRefresh follow-up call.
+      expect(usageCalls).toBe(1);
+    } finally {
+      first.dispose();
+    }
+
+    // Remount a brand-new page instance (as Web Settings does on tab switch) with a deferred RPC.
+    const refreshReply = deferred<UsageStatisticsResult>();
+    let secondUsageCalls = 0;
+    let secondPluginCalls = 0;
+    const secondMountRequest = vi.fn<RendererUsageStatisticsRequest>((method) => {
+      if (method === "codexhost/harness/plugins/list") {
+        secondPluginCalls += 1;
+        return Promise.resolve({ plugins: [] });
+      }
+      secondUsageCalls += 1;
+      return refreshReply.promise;
+    });
+
+    const second = mountPage(secondMountRequest);
+    try {
+      // 0ms synchronous render from SWR snapshot before the background RPC resolves.
+      expect(second.content.querySelector('[data-tile="cost"] strong')?.textContent).toBe("$12.34");
+      expect(
+        second.content
+          .querySelector<HTMLElement>(".console-usage")
+          ?.classList.contains("is-pending"),
+      ).toBe(false);
+      await flushMicrotasks();
+      // Cached harness plugin names avoid redundant plugin fetches on remount, and 1 background usage fetch fires.
+      expect(secondPluginCalls).toBe(0);
+      expect(secondUsageCalls).toBe(1);
+      expect(second.content.querySelector('[data-tile="cost"] strong')?.textContent).toBe("$12.34");
+      expect(
+        second.content
+          .querySelector<HTMLElement>(".console-usage")
+          ?.classList.contains("is-pending"),
+      ).toBe(false);
+
+      // Background refresh settles with updated totals -> live in-place update, no follow-up call.
+      refreshReply.resolve(makeResult({ totals: totals(6, 25.0, 600) }));
+      await flushMicrotasks();
+      expect(second.content.querySelector('[data-tile="cost"] strong')?.textContent).toBe("$25.00");
+      expect(secondUsageCalls).toBe(1);
+    } finally {
+      second.dispose();
+    }
+
+    // Explicit Refresh button still fetches fresh data and updates the rendered totals.
+    const manualReply = deferred<UsageStatisticsResult>();
+    let thirdCalls = 0;
+    const thirdRequest = vi.fn<RendererUsageStatisticsRequest>((method) => {
+      if (method === "codexhost/harness/plugins/list") return Promise.resolve({ plugins: [] });
+      thirdCalls += 1;
+      if (thirdCalls === 1) return Promise.resolve(makeResult({ totals: totals(6, 25.0, 600) }));
+      return manualReply.promise;
+    });
+    const third = mountPage(thirdRequest);
+    try {
+      await flushMicrotasks();
+      const refreshBtn = third.content.querySelector<HTMLButtonElement>(
+        'button[aria-label="Refresh"]',
+      )!;
+      refreshBtn.click();
+      expect(
+        third.content
+          .querySelector<HTMLElement>(".console-usage")
+          ?.classList.contains("is-pending"),
+      ).toBe(true);
+      manualReply.resolve(makeResult({ totals: totals(8, 40.0, 800) }));
+      await flushMicrotasks();
+      expect(third.content.querySelector('[data-tile="cost"] strong')?.textContent).toBe("$40.00");
+    } finally {
+      third.dispose();
+    }
+  });
+
+  it("hydrates lightweight localStorage snapshot across reload and keeps waitForRefresh follow-up non-blocking", async () => {
+    vi.useFakeTimers();
+    clearUsageStatisticsSwrCache(document);
+    // Seed persisted localStorage snapshot through a completed default-range mount.
+    const seedRequest = vi.fn<RendererUsageStatisticsRequest>((method) => {
+      if (method === "codexhost/harness/plugins/list") return Promise.resolve({ plugins: [] });
+      return Promise.resolve(makeResult({ totals: totals(3, 9.5, 300) }));
+    });
+    const seeded = mountPage(seedRequest);
+    await vi.advanceTimersByTimeAsync(0);
+    seeded.dispose();
+
+    // Verify snapshot was persisted in localStorage, then drop only in-memory cache via a fresh document-less clear check.
+    const persisted = window.localStorage.getItem("codexhost.console.usageStatistics.snapshot.v1");
+    expect(persisted).not.toBeNull();
+    clearUsageStatisticsSwrCache(document);
+    window.localStorage.setItem("codexhost.console.usageStatistics.snapshot.v1", persisted!);
+
+    const calls: UsageStatisticsParams[] = [];
+    const followUpReply = deferred<UsageStatisticsResult>();
+    const reloadRequest = vi.fn<RendererUsageStatisticsRequest>((method, params) => {
+      if (method === "codexhost/harness/plugins/list") return Promise.resolve({ plugins: [] });
+      const typed = params as UsageStatisticsParams;
+      calls.push(typed);
+      if (!typed.waitForRefresh) {
+        return Promise.resolve(
+          makeResult({
+            reading: { complete: false, sources: 4, read: 2 },
+            totals: totals(3, 9.5, 300),
+          }),
+        );
+      }
+      return followUpReply.promise;
+    });
+
+    const reloaded = mountPage(reloadRequest);
+    try {
+      // Immediately hydrated from localStorage snapshot at 0ms without blanking.
+      expect(reloaded.content.querySelector('[data-tile="cost"] strong')?.textContent).toBe(
+        "$9.50",
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      // First RPC returned reading.complete = false; view stays live (not blanked/dimmed) while follow-up runs.
+      expect(calls).toHaveLength(1);
+      expect(
+        reloaded.content
+          .querySelector<HTMLElement>(".console-usage")
+          ?.classList.contains("is-pending"),
+      ).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(50);
+      expect(calls).toHaveLength(2);
+      expect(calls[1]!.waitForRefresh).toBe(true);
+      expect(reloaded.content.querySelector('[data-tile="cost"] strong')?.textContent).toBe(
+        "$9.50",
+      );
+
+      followUpReply.resolve(
+        makeResult({
+          reading: { complete: true, sources: 4, read: 4 },
+          totals: totals(5, 14.25, 500),
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(reloaded.content.querySelector('[data-tile="cost"] strong')?.textContent).toBe(
+        "$14.25",
+      );
+      // Once complete, no further follow-up requests fire.
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(calls).toHaveLength(2);
+    } finally {
+      reloaded.dispose();
+    }
+  });
+
+  it("clears persisted localStorage snapshot when the default local view receives a complete empty result", async () => {
+    vi.useFakeTimers();
+    clearUsageStatisticsSwrCache(document);
+    const seed = mountPage(
+      vi.fn<RendererUsageStatisticsRequest>((method) => {
+        if (method === "codexhost/harness/plugins/list") return Promise.resolve({ plugins: [] });
+        return Promise.resolve(makeResult({ totals: totals(3, 9.5, 300) }));
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    seed.dispose();
+    expect(
+      window.localStorage.getItem("codexhost.console.usageStatistics.snapshot.v1"),
+    ).not.toBeNull();
+
+    const followUp = deferred<UsageStatisticsResult>();
+    const refreshed = mountPage(
+      vi.fn<RendererUsageStatisticsRequest>((method, params) => {
+        if (method === "codexhost/harness/plugins/list") return Promise.resolve({ plugins: [] });
+        const typed = params as UsageStatisticsParams;
+        if (!typed.waitForRefresh) {
+          return Promise.resolve(
+            makeResult({
+              reading: { complete: false, sources: 4, read: 2 },
+              totals: totals(0, 0, 0),
+            }),
+          );
+        }
+        return followUp.promise;
+      }),
+    );
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      // Incomplete empty result must not evict the previously persisted snapshot.
+      expect(
+        window.localStorage.getItem("codexhost.console.usageStatistics.snapshot.v1"),
+      ).not.toBeNull();
+
+      await vi.advanceTimersByTimeAsync(50);
+      followUp.resolve(
+        makeResult({
+          reading: { complete: true, sources: 4, read: 4 },
+          totals: totals(0, 0, 0),
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      // Complete empty result removes the stale persisted snapshot so reloads will not flash it.
+      expect(
+        window.localStorage.getItem("codexhost.console.usageStatistics.snapshot.v1"),
+      ).toBeNull();
+      expect(refreshed.content.querySelector('[data-tile="cost"]')).toBeNull();
+    } finally {
+      refreshed.dispose();
     }
   });
 });

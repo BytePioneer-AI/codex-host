@@ -116,8 +116,10 @@ export async function runSharedHostService(
   const usageStatistics = new UsageStatistics({
     directory: path.join(defaultModelPriceDirectory(env), "usage-statistics"),
     prices,
+    staleAfterMs: 20_000,
     diagnose: (message) => process.stderr.write(`${message}\n`),
   });
+  usageStatistics.scheduleWarmup();
   try {
     return await prepareDelegationRuntime({
       environment: env,
@@ -339,6 +341,7 @@ export async function runSharedHostService(
       },
     });
   } finally {
+    usageStatistics.close();
     prices.close();
     await store.close();
   }

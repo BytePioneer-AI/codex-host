@@ -134,6 +134,7 @@ import { listedHarnessAccounts, listHarnessAccountSources } from "./harness-acco
 import type { HarnessDisplaySettingsStore } from "./harness-display-settings.js";
 import { handleHarnessInstallation, HarnessInstallationError } from "./harness-installation.js";
 import { HarnessInstallationTasks } from "./harness-installation-tasks.js";
+import type { HarnessProbeCache } from "./harness-probe-cache.js";
 import {
   CodexEngineError,
   CodexInstallationTasks,
@@ -205,6 +206,8 @@ export interface DesktopControlRequestHost {
   readonly modelPrices: ModelPriceCatalog;
   readonly usageStatistics: UsageStatistics | undefined;
   readonly externalAdapters: ReadonlyMap<ExternalHarnessId, HarnessAdapter>;
+  readonly probeCache?: HarnessProbeCache;
+  readonly invalidateAvailability?: (harnessId: string) => void;
   readonly codexAuth?: CodexAuthCapability;
   readonly codexEngine?: CodexEngineController;
   pluginDescriptors(): readonly HarnessPluginDescriptor[];
@@ -889,16 +892,20 @@ export class DesktopControlRequests {
     }
     if (request.method === CREDENTIAL_IMPORTS_METHOD) {
       this.#host.dispatchReply(request, async () => {
-        if (!credentialImportsParamsSchema.safeParse(request.params).success) {
+        const parsed = credentialImportsParamsSchema.safeParse(request.params);
+        if (!parsed.success) {
           await this.#host.writeJson(
             rpcError(request, -32602, "Invalid credential import request"),
           );
           return;
         }
         await this.#host.waitForPlugins();
+        const mutationHarnessId =
+          parsed.data.request.action !== "list" ? parsed.data.targetHarnessId : undefined;
+        if (mutationHarnessId) this.#host.probeCache?.invalidate(mutationHarnessId);
         try {
           const result = await handleCredentialImports(
-            request.params,
+            parsed.data,
             this.#host.externalAdapters.values(),
             this.#host.environment,
           );
@@ -914,6 +921,8 @@ export class DesktopControlRequests {
               "Credential operation failed. Check the source login, choose an unused Provider name, and verify Pi configuration access.",
             ),
           );
+        } finally {
+          if (mutationHarnessId) this.#host.probeCache?.invalidate(mutationHarnessId);
         }
       });
       return true;
@@ -944,23 +953,36 @@ export class DesktopControlRequests {
               params.data.action === "loginSubmit" ||
               params.data.action === "loginCancel";
             const executeCodexAuth = async (): Promise<void> => {
+              const runCodexAuth = async (): Promise<HarnessAuthStatus> => {
+                let result: HarnessAuthStatus;
+                let authChanged: boolean;
+                let liveChanged: boolean;
+                if (codexAuth.handleWithOutcome) {
+                  const outcome = await codexAuth.handleWithOutcome(params.data);
+                  result = harnessAuthStatusSchema.parse(outcome.status);
+                  authChanged = outcome.authChanged;
+                  liveChanged = outcome.liveChanged;
+                } else {
+                  result = harnessAuthStatusSchema.parse(await codexAuth.handle(params.data));
+                  const inferred = inferFallbackCodexAuthOutcome(params.data, result);
+                  authChanged = inferred.authChanged;
+                  liveChanged = inferred.liveChanged;
+                }
+                if (authChanged) {
+                  this.#host.notifyCodexAuthChanged?.({ liveChanged });
+                }
+                return result;
+              };
               let result: HarnessAuthStatus;
-              let authChanged: boolean;
-              let liveChanged: boolean;
-              if (codexAuth.handleWithOutcome) {
-                const outcome = await codexAuth.handleWithOutcome(params.data);
-                result = harnessAuthStatusSchema.parse(outcome.status);
-                authChanged = outcome.authChanged;
-                liveChanged = outcome.liveChanged;
+              if (params.data.action === "status" && this.#host.probeCache) {
+                result = await this.#host.probeCache.authStatus(params.data, runCodexAuth);
               } else {
-                result = harnessAuthStatusSchema.parse(await codexAuth.handle(params.data));
-                const inferred = inferFallbackCodexAuthOutcome(params.data, result);
-                authChanged = inferred.authChanged;
-                liveChanged = inferred.liveChanged;
-              }
-
-              if (authChanged) {
-                this.#host.notifyCodexAuthChanged?.({ liveChanged });
+                this.#host.probeCache?.invalidateAuth(harnessId);
+                try {
+                  result = await runCodexAuth();
+                } finally {
+                  this.#host.probeCache?.invalidateAuth(harnessId);
+                }
               }
               await this.#host.writeJson(
                 rpcEnvelope(request, { result: jsonValueSchema.parse(result) }),
@@ -1005,72 +1027,96 @@ export class DesktopControlRequests {
             params.data.action === "loginSubmit" ||
             params.data.action === "loginCancel";
           const executeAuth = async (): Promise<void> => {
-            const activeInstallation = this.#installationTasks.activeAction(harnessId);
-            const mayInterruptSessions =
-              params.data.action === "switchAccount" ||
-              params.data.action === "logout" ||
-              params.data.action === "loginStart";
-            let prepared:
-              | { readonly interruptedTurnCount: number; readonly releasedSessionCount: number }
-              | undefined;
-            if (mayInterruptSessions && this.#host.prepareHarnessAuthMutation) {
-              const currentStatus = harnessAuthStatusSchema.parse(
-                await adapter.auth!.handle({ harnessId, action: "status" }),
+            if (params.data.action === "status" && this.#host.probeCache) {
+              const statusParams = params.data;
+              const result = await this.#host.probeCache.authStatus(statusParams, async () => {
+                const activeInstallation = this.#installationTasks.activeAction(harnessId);
+                const handled = await adapter.auth!.handle(statusParams);
+                return harnessAuthStatusSchema.parse({
+                  ...handled,
+                  ...(activeInstallation ? { activeInstallation } : {}),
+                });
+              });
+              this.#authAuthenticated.set(harnessId, result.authenticated);
+              this.#authActiveAccountId.set(harnessId, result.activeAccountId);
+              await this.#host.writeJson(
+                rpcEnvelope(request, { result: jsonValueSchema.parse(result) }),
               );
-              const defaultInterrupt = shouldPrepareAuthSessionInterrupt(
-                currentStatus,
-                params.data,
-              );
-              const canRunPreflight =
-                currentStatus.mode !== "coexistence" &&
-                currentStatus.mode !== "external-app" &&
-                (defaultInterrupt || params.data.action === "loginStart");
-              if (canRunPreflight) {
-                const preflight = await adapter.auth!.preflightMutation?.(params.data);
-                const shouldInterrupt = preflight?.mutatesLiveCredential ?? defaultInterrupt;
-                if (shouldInterrupt) {
-                  prepared = await this.#host.prepareHarnessAuthMutation(harnessId);
+              return;
+            }
+            this.#host.probeCache?.invalidateAuth(harnessId);
+            try {
+              const activeInstallation = this.#installationTasks.activeAction(harnessId);
+              const mayInterruptSessions =
+                params.data.action === "switchAccount" ||
+                params.data.action === "logout" ||
+                params.data.action === "loginStart";
+              let prepared:
+                | { readonly interruptedTurnCount: number; readonly releasedSessionCount: number }
+                | undefined;
+              if (mayInterruptSessions && this.#host.prepareHarnessAuthMutation) {
+                const currentStatus = harnessAuthStatusSchema.parse(
+                  await adapter.auth!.handle({ harnessId, action: "status" }),
+                );
+                const defaultInterrupt = shouldPrepareAuthSessionInterrupt(
+                  currentStatus,
+                  params.data,
+                );
+                const canRunPreflight =
+                  currentStatus.mode !== "coexistence" &&
+                  currentStatus.mode !== "external-app" &&
+                  (defaultInterrupt || params.data.action === "loginStart");
+                if (canRunPreflight) {
+                  const preflight = await adapter.auth!.preflightMutation?.(params.data);
+                  const shouldInterrupt = preflight?.mutatesLiveCredential ?? defaultInterrupt;
+                  if (shouldInterrupt) {
+                    prepared = await this.#host.prepareHarnessAuthMutation(harnessId);
+                  }
                 }
               }
-            }
-            const handled = await adapter.auth!.handle(params.data);
-            const interruptedTurnCount =
-              (prepared?.interruptedTurnCount ?? 0) + (handled.interruptedTurnCount ?? 0);
-            const result = harnessAuthStatusSchema.parse({
-              ...handled,
-              ...(activeInstallation ? { activeInstallation } : {}),
-              ...(interruptedTurnCount > 0 ? { interruptedTurnCount } : {}),
-            });
-            const previousAuthenticated = this.#authAuthenticated.get(harnessId);
-            const previousActiveAccountId = this.#authActiveAccountId.get(harnessId);
-            this.#authAuthenticated.set(harnessId, result.authenticated);
-            this.#authActiveAccountId.set(harnessId, result.activeAccountId);
-            const authChanged =
-              params.data.action === "switchAccount" ||
-              params.data.action === "logout" ||
-              ((params.data.action === "loginStart" || params.data.action === "loginSubmit") &&
-                (!result.activeLogin || result.activeLogin.state === "succeeded")) ||
-              (params.data.action === "loginStatus" &&
-                (result.activeLogin?.state === "succeeded" ||
-                  (previousAuthenticated !== undefined &&
-                    previousAuthenticated !== result.authenticated) ||
-                  (!result.activeLogin && result.authenticated && previousAuthenticated !== true)));
-            if (authChanged) {
-              const isPureStandbyAddition =
-                (params.data.action === "loginStart" ||
-                  params.data.action === "loginSubmit" ||
-                  params.data.action === "loginStatus") &&
-                previousAuthenticated === true &&
-                result.authenticated &&
-                previousActiveAccountId !== undefined &&
-                previousActiveAccountId === result.activeAccountId;
-              this.#host.notifyHarnessAuthChanged(harnessId, {
-                recycleSessions: !isPureStandbyAddition,
+              const handled = await adapter.auth!.handle(params.data);
+              const interruptedTurnCount =
+                (prepared?.interruptedTurnCount ?? 0) + (handled.interruptedTurnCount ?? 0);
+              const result = harnessAuthStatusSchema.parse({
+                ...handled,
+                ...(activeInstallation ? { activeInstallation } : {}),
+                ...(interruptedTurnCount > 0 ? { interruptedTurnCount } : {}),
               });
+              const previousAuthenticated = this.#authAuthenticated.get(harnessId);
+              const previousActiveAccountId = this.#authActiveAccountId.get(harnessId);
+              this.#authAuthenticated.set(harnessId, result.authenticated);
+              this.#authActiveAccountId.set(harnessId, result.activeAccountId);
+              const authChanged =
+                params.data.action === "switchAccount" ||
+                params.data.action === "logout" ||
+                ((params.data.action === "loginStart" || params.data.action === "loginSubmit") &&
+                  (!result.activeLogin || result.activeLogin.state === "succeeded")) ||
+                (params.data.action === "loginStatus" &&
+                  (result.activeLogin?.state === "succeeded" ||
+                    (previousAuthenticated !== undefined &&
+                      previousAuthenticated !== result.authenticated) ||
+                    (!result.activeLogin &&
+                      result.authenticated &&
+                      previousAuthenticated !== true)));
+              if (authChanged) {
+                const isPureStandbyAddition =
+                  (params.data.action === "loginStart" ||
+                    params.data.action === "loginSubmit" ||
+                    params.data.action === "loginStatus") &&
+                  previousAuthenticated === true &&
+                  result.authenticated &&
+                  previousActiveAccountId !== undefined &&
+                  previousActiveAccountId === result.activeAccountId;
+                this.#host.notifyHarnessAuthChanged(harnessId, {
+                  recycleSessions: !isPureStandbyAddition,
+                });
+              }
+              await this.#host.writeJson(
+                rpcEnvelope(request, { result: jsonValueSchema.parse(result) }),
+              );
+            } finally {
+              this.#host.probeCache?.invalidateAuth(harnessId);
             }
-            await this.#host.writeJson(
-              rpcEnvelope(request, { result: jsonValueSchema.parse(result) }),
-            );
           };
           if (isMutation) {
             await this.#serializeAuthMutation(harnessId, executeAuth);
@@ -1205,12 +1251,30 @@ export class DesktopControlRequests {
           return;
         }
         try {
+          const requestedAction =
+            typeof request.params === "object" &&
+            request.params !== null &&
+            "action" in request.params
+              ? (request.params as { action?: unknown }).action
+              : undefined;
+          const isMutation =
+            request.method !== CODEX_INSTALLATION_STATUS_METHOD &&
+            (requestedAction === "install" || requestedAction === "update");
+          if (isMutation) this.#host.probeCache?.invalidate("codex");
           const result =
             request.method === CODEX_INSTALLATION_START_METHOD
-              ? this.#codexInstallationTasks.start(request.params, this.#host.codexEngine)
+              ? this.#codexInstallationTasks.start(
+                  request.params,
+                  this.#host.codexEngine,
+                  (action) => {
+                    if (action !== "check") this.#host.probeCache?.invalidate("codex");
+                  },
+                )
               : request.method === CODEX_INSTALLATION_STATUS_METHOD
                 ? this.#codexInstallationTasks.status(request.params)
-                : await this.#host.codexEngine.installation(request.params);
+                : await this.#host.codexEngine.installation(request.params).finally(() => {
+                    if (isMutation) this.#host.probeCache?.invalidate("codex");
+                  });
           await this.#host.writeJson(
             rpcEnvelope(request, { result: jsonValueSchema.parse(result) }),
           );
@@ -1237,12 +1301,34 @@ export class DesktopControlRequests {
         try {
           if (request.method !== HARNESS_INSTALLATION_STATUS_METHOD)
             await this.#host.waitForPlugins();
+          const reqRecord =
+            typeof request.params === "object" && request.params !== null
+              ? (request.params as { harnessId?: unknown; action?: unknown })
+              : undefined;
+          const mutationHarnessId =
+            request.method !== HARNESS_INSTALLATION_STATUS_METHOD &&
+            typeof reqRecord?.harnessId === "string" &&
+            (reqRecord.action === "install" || reqRecord.action === "update")
+              ? reqRecord.harnessId
+              : undefined;
+          if (mutationHarnessId) this.#host.probeCache?.invalidate(mutationHarnessId);
           const result =
             request.method === HARNESS_INSTALLATION_START_METHOD
-              ? this.#installationTasks.start(request.params, this.#host.externalAdapters)
+              ? this.#installationTasks.start(
+                  request.params,
+                  this.#host.externalAdapters,
+                  (harnessId, action) => {
+                    if (action !== "check") this.#host.probeCache?.invalidate(harnessId);
+                  },
+                )
               : request.method === HARNESS_INSTALLATION_STATUS_METHOD
                 ? this.#installationTasks.status(request.params)
-                : await handleHarnessInstallation(request.params, this.#host.externalAdapters);
+                : await handleHarnessInstallation(
+                    request.params,
+                    this.#host.externalAdapters,
+                  ).finally(() => {
+                    if (mutationHarnessId) this.#host.probeCache?.invalidate(mutationHarnessId);
+                  });
           await this.#host.writeJson(
             rpcEnvelope(request, { result: jsonValueSchema.parse(result) }),
           );
@@ -1292,10 +1378,16 @@ export class DesktopControlRequests {
         try {
           const result =
             request.method === HARNESS_LAUNCH_SETTINGS_SET_METHOD
-              ? await this.#host.launchSettings.set(
-                  params.data.harnessId,
-                  harnessLaunchSettingsSetSchema.parse(request.params).path,
-                )
+              ? await this.#host.launchSettings
+                  .set(
+                    params.data.harnessId,
+                    harnessLaunchSettingsSetSchema.parse(request.params).path,
+                  )
+                  .then((saved) => {
+                    this.#host.probeCache?.invalidate(params.data.harnessId);
+                    this.#host.invalidateAvailability?.(params.data.harnessId);
+                    return saved;
+                  })
               : await this.#host.launchSettings.get(params.data.harnessId);
           await this.#host.writeJson(
             rpcEnvelope(request, { result: jsonValueSchema.parse(result) }),

@@ -499,17 +499,21 @@ export {
   accountResetCreditsSchema,
   accountCreditsSnapshotSchema,
   composerIndicatorsSchema,
+  threadSubagentUsageEntrySchema,
   threadUsageInspectionParamsSchema,
   threadUsageInspectionSchema,
   threadUsageSnapshotSchema,
+  threadUsageSubagentRollupSchema,
 } from "./thread-usage.js";
 export type {
   AccountCreditBalance,
   AccountCreditsSnapshot,
   AccountResetCredits,
+  ThreadSubagentUsageEntry,
   ThreadUsageInspection,
   ThreadUsageInspectionParams,
   ThreadUsageSnapshot,
+  ThreadUsageSubagentRollup,
 } from "./thread-usage.js";
 export {
   harnessIdSchema,
@@ -698,6 +702,12 @@ export {
   type ResponseAnnotation,
 } from "./response-annotation.js";
 
+export * from "./browser-annotation.js";
+export type {
+  BrowserAnnotateCdpOptions,
+  BrowserCdpTransport,
+} from "./browser-annotation-engine.js";
+
 export {
   REMOTE_SSH_SETUP_METHOD,
   remoteSshSetupParamsSchema,
@@ -725,9 +735,12 @@ export {
 
 export {
   THREAD_NAME_AUTO_SOURCE_PARAM,
+  THREAD_TITLE_SOURCES,
   threadTitleInputSchema,
   threadTitleResultSchema,
+  threadTitleSourceSchema,
   type ThreadTitleInput,
+  type ThreadTitleSource,
 } from "./thread-title.js";
 
 export {

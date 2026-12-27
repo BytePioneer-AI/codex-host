@@ -440,6 +440,8 @@ export class HostExtensionManager {
     const { mimeType, bytes } = await fetchCachedCatalogIcon({
       dataDir: this.dataDir,
       iconUrl: entry.icon,
+      id: entry.id,
+      version: entry.version,
       signal: this.#closeController.signal,
     });
     return { mimeType, base64: bytes.toString("base64") };

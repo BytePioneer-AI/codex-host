@@ -508,6 +508,10 @@ export function QuotaFloatingOrb({
     }
     const initialTimer = window.setTimeout(() => {
       if (document.visibilityState === "hidden") return;
+      if (settingsOpenStore.getSnapshot()) {
+        deferRead(true);
+        return;
+      }
       runFetch();
     }, INITIAL_FETCH_DELAY_MS);
     const pollTimer = window.setInterval(() => {

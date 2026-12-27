@@ -19,6 +19,7 @@ import {
   GROUP_ROOMS_CAPABILITY,
   GROUP_TURN_NOTIFICATIONS_CAPABILITY,
   HARNESS_ACCOUNTS_CHANGED_CAPABILITY,
+  HARNESS_AUTH_METHOD,
   HARNESS_INSTALLATION_METHOD,
   HOST_EXTENSIONS_RPC,
   HOST_EXTENSION_ASSETS_PREFIX,
@@ -1103,4 +1104,153 @@ it("deduplicates concurrent read-only /api/ch/v1/rpc calls while bypassing cache
   assert.deepEqual(firstReply, { result: { harnessId: "pi", harnessName: "Pi", account: null } });
   assert.deepEqual(secondReply, { result: { harnessId: "pi", harnessName: "Pi", account: null } });
   assert.equal(calls, 2);
+});
+
+it("coalesces read-only harness/inspect and harness/auth(status) while bypassing refresh, retry, and mutations", async (t) => {
+  const host = new FakeChChannel();
+  let inspectCalls = 0;
+  let authStatusCalls = 0;
+  let authMutationCalls = 0;
+  const inspectGate = Promise.withResolvers<{ status: string }>();
+  const authGate = Promise.withResolvers<{ authenticated: boolean }>();
+
+  t.mock.method(host, "request", async (method: string, params: Record<string, unknown>) => {
+    if (method === "codexhost/harness/inspect") {
+      inspectCalls += 1;
+      if (params.refresh === true || params.credentialAccess === "retry") {
+        return { status: "ready", mode: params.credentialAccess ?? "refresh" };
+      }
+      return inspectGate.promise;
+    }
+    if (method === HARNESS_AUTH_METHOD) {
+      if (params.action === "status") {
+        authStatusCalls += 1;
+        if (params.refresh === true) return { authenticated: true, refreshed: true };
+        return authGate.promise;
+      }
+      authMutationCalls += 1;
+      return { authenticated: true, mutated: params.action };
+    }
+    return {};
+  });
+
+  const server = createServer((request, response) => {
+    void serveChClientGateway(host, request, response);
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/ch/v1/rpc`;
+  const post = (method: string, params: Record<string, unknown>) =>
+    fetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ method, params }),
+    }).then((res) => res.json());
+
+  // 1. Concurrent identical harness/inspect coalesce; retry and refresh bypass dedupe.
+  const inspectA = post("codexhost/harness/inspect", { harnessId: "pi" });
+  const inspectB = post("codexhost/harness/inspect", { harnessId: "pi" });
+  const inspectRetry = post("codexhost/harness/inspect", {
+    harnessId: "pi",
+    credentialAccess: "retry",
+  });
+  const inspectRefresh = post("codexhost/harness/inspect", { harnessId: "pi", refresh: true });
+  assert.deepEqual(await inspectRetry, { result: { status: "ready", mode: "retry" } });
+  assert.deepEqual(await inspectRefresh, { result: { status: "ready", mode: "refresh" } });
+  assert.equal(inspectCalls, 3);
+  inspectGate.resolve({ status: "ready" });
+  assert.deepEqual(await Promise.all([inspectA, inspectB]), [
+    { result: { status: "ready" } },
+    { result: { status: "ready" } },
+  ]);
+
+  // 2. Concurrent identical harness/auth(status) coalesce; refresh and non-status actions bypass dedupe.
+  const authA = post(HARNESS_AUTH_METHOD, { harnessId: "pi", action: "status" });
+  const authB = post(HARNESS_AUTH_METHOD, { harnessId: "pi", action: "status" });
+  const authRefresh = post(HARNESS_AUTH_METHOD, {
+    harnessId: "pi",
+    action: "status",
+    refresh: true,
+  });
+  const authSwitch = post(HARNESS_AUTH_METHOD, {
+    harnessId: "pi",
+    action: "switchAccount",
+    accountId: "slot-2",
+  });
+  assert.deepEqual(await authRefresh, { result: { authenticated: true, refreshed: true } });
+  assert.deepEqual(await authSwitch, { result: { authenticated: true, mutated: "switchAccount" } });
+  assert.equal(authStatusCalls, 2);
+  assert.equal(authMutationCalls, 1);
+  authGate.resolve({ authenticated: true });
+  assert.deepEqual(await Promise.all([authA, authB]), [
+    { result: { authenticated: true } },
+    { result: { authenticated: true } },
+  ]);
+});
+
+it("clears in-flight probes started during a failed mutation", { timeout: 10_000 }, async (t) => {
+  const host = new FakeChChannel();
+  const mutationStarted = Promise.withResolvers<void>();
+  const mutationGate = Promise.withResolvers<never>();
+  const probeStarted = Promise.withResolvers<void>();
+  const staleProbeGate = Promise.withResolvers<{ status: string }>();
+  let probeCalls = 0;
+
+  t.mock.method(host, "request", async (method: string, params: Record<string, unknown>) => {
+    if (method === HARNESS_AUTH_METHOD && params.action === "switchAccount") {
+      mutationStarted.resolve();
+      return mutationGate.promise;
+    }
+    if (method === "codexhost/harness/inspect") {
+      probeCalls += 1;
+      if (probeCalls === 1) {
+        probeStarted.resolve();
+        return staleProbeGate.promise;
+      }
+      return { status: "ready", fresh: true };
+    }
+    return {};
+  });
+
+  const server = createServer((request, response) => {
+    void serveChClientGateway(host, request, response);
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/ch/v1/rpc`;
+  const post = (method: string, params: Record<string, unknown>) =>
+    fetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ method, params }),
+    }).then((res) => res.json());
+
+  const mutation = post(HARNESS_AUTH_METHOD, {
+    harnessId: "pi",
+    action: "switchAccount",
+    accountId: "slot-2",
+  });
+  await mutationStarted.promise;
+  const midFlightProbe = post("codexhost/harness/inspect", { harnessId: "pi" });
+  await probeStarted.promise;
+  assert.equal(probeCalls, 1);
+
+  mutationGate.reject(new Error("mutation failed"));
+  const mutationReply = (await mutation) as { error?: { message?: string } };
+  assert.match(mutationReply.error?.message ?? "", /mutation failed/u);
+
+  const postMutationProbe = await post("codexhost/harness/inspect", { harnessId: "pi" });
+  assert.deepEqual(postMutationProbe, { result: { status: "ready", fresh: true } });
+  assert.equal(probeCalls, 2);
+
+  staleProbeGate.resolve({ status: "stale" });
+  assert.deepEqual(await midFlightProbe, { result: { status: "stale" } });
 });

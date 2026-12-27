@@ -519,6 +519,8 @@ export function createShellIpcHandlers(ctx: ShellIpcBindingState): ShellIpcHandl
       ctx.setActiveSidebarTab(ctx.sidebar.hasActiveTab?.() ?? true);
     },
     sidebarBrowserNavigate: (tabId: string, url: string) => ctx.sidebar.navigate(tabId, url),
+    sidebarBrowserSetAnnotate: async (tabId, enabled) =>
+      ctx.sidebar.setAnnotate?.(tabId, enabled) ?? false,
     sidebarBrowserSetBounds: (tabId: string, bounds: SidebarBrowserBounds) =>
       ctx.sidebar.setBounds(tabId, bounds),
     sidebarBrowserNavAction: (tabId: string, action: SidebarBrowserNavAction) =>

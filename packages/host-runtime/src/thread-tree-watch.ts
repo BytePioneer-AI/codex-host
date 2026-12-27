@@ -1034,7 +1034,14 @@ export class ThreadTreeWatch {
               if (seats ? this.#read.has(id) : !this.#needsTreeRead(id)) continue;
               this.#read.add(id);
               if (seats) this.#pendingSeatReads.set(id, false);
-              const reply = await this.options.readOfficial(id).catch(() => null);
+              const response = await this.options.readOfficial(id).catch(() => null);
+              // Native Codex can reject archived sessions before returning rollout metadata.
+              const reply: JsonObject | null =
+                object(response?.error) &&
+                typeof response.error.message === "string" &&
+                response.error.message.startsWith(`session ${id} is archived.`)
+                  ? { result: { thread: { id, archived: true } } }
+                  : response;
               if (generation !== this.#officialGeneration || this.#closed) break;
               const treeWaiting = seats && this.#pendingSeatReads.get(id);
               if (seats) this.#pendingSeatReads.delete(id);

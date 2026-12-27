@@ -47,6 +47,7 @@ export type {
   HarnessUsageSession,
   HarnessUsageSource,
   HarnessUsageStatisticsCapability,
+  HarnessUsageSubagentEdge,
 } from "./usage-statistics.js";
 export type {
   AutonomousTurnStartedEvent,

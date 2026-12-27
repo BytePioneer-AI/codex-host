@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { RefObject } from "react";
+import { createShellResizeDeferrer } from "@deepseek-ai/dsh-client-ui-primitives";
 import { applyMarkedReflowScroll } from "./scroll-metrics.ts";
 import { useChatVirtualState } from "./virtual-state-context.tsx";
 
@@ -118,6 +119,8 @@ export function useUserBubbleCollapse(
           return;
         }
         measuredRef.current = { key: contentKey, width: inlineSize, height: blockSize };
+      } else {
+        measuredRef.current = null;
       }
       const height = contentEl.scrollHeight;
       setCollapsible((current) => {
@@ -130,10 +133,16 @@ export function useUserBubbleCollapse(
       measure();
       return;
     }
+    const deferrer = createShellResizeDeferrer(contentEl, () => measure());
+    const onResize = (entry: ResizeObserverEntry) => {
+      if (deferrer.defer()) return;
+      measure(entry);
+    };
     const coordinator = sharedBubbleResizeCoordinator(contentEl.ownerDocument);
-    coordinator.listeners.set(contentEl, measure);
+    coordinator.listeners.set(contentEl, onResize);
     coordinator.observer.observe(contentEl);
     return () => {
+      deferrer.dispose();
       coordinator.listeners.delete(contentEl);
       coordinator.observer.unobserve(contentEl);
     };

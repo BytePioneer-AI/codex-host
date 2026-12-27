@@ -405,8 +405,10 @@ export async function runFullHostRuntime(
   const usageStatistics = new UsageStatistics({
     directory: path.join(defaultModelPriceDirectory(input.environment), "usage-statistics"),
     prices: modelPrices,
+    staleAfterMs: 20_000,
     diagnose: (message) => process.stderr.write(`codexhost Host Runtime: ${message}\n`),
   });
+  usageStatistics.scheduleWarmup();
   const ownedUpdateCoordinator =
     !input.updateCoordinator &&
     hostRuntimePath &&
@@ -832,6 +834,7 @@ export async function runFullHostRuntime(
   try {
     return await runBody();
   } finally {
+    usageStatistics.close();
     ownedUpdateCoordinator?.dispose?.();
   }
 }

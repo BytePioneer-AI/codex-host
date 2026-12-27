@@ -177,6 +177,197 @@ print(json.dumps(sum("MIN(id)" in query for query in queries)), file=sys.__stdou
       }
     },
   );
+
+  it.skipIf(!systemPython)(
+    "maps canonical source='local' to an adoptable local surface and carries receipt reasoning_effort when deriving",
+    async () => {
+      const home = await mkdtemp(path.join(os.tmpdir(), "hermes-derive-source-test-"));
+      const harness = `
+import io, json, os, sqlite3, sys, types
+
+path = os.path.join(sys.argv[1], "state.db")
+conn = sqlite3.connect(path)
+conn.execute("CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, content TEXT, display_identity TEXT, compacted INTEGER DEFAULT 0, _compressed_summary INTEGER DEFAULT 0)")
+conn.executemany("INSERT INTO messages (id, session_id, role, content, display_identity) VALUES (?, ?, ?, ?, ?)",
+    [(1, "src-created", "user", "first", "u1"), (2, "src-created", "assistant", "reply 1", "a1"),
+     (3, "src-created", "user", "second", "u2"), (4, "src-created", "assistant", "reply 2", "a2"),
+     (5, "src-policy", "user", "only", "u3"), (6, "src-policy", "assistant", "reply", "a3"),
+     (7, "src-fallback", "user", "only", "u4"), (8, "src-fallback", "assistant", "reply", "a4")])
+conn.commit()
+conn.close()
+
+def read_rows(session_id):
+    with sqlite3.connect(path) as conn:
+        conn.row_factory = sqlite3.Row
+        return [dict(row) for row in conn.execute("SELECT * FROM messages WHERE session_id = ? ORDER BY id", (session_id,))]
+
+EXPORTS = {
+    "src-created": {
+        "id": "src-created", "source": "local", "created_source": "tui", "cwd": sys.argv[1],
+        "profile_name": "default", "model": "test-model", "model_config": json.dumps({"gateway_runtime": {"provider": "custom"}}),
+    },
+    "src-policy": {
+        "id": "src-policy", "source": "local", "created_source": None, "cwd": sys.argv[1],
+        "profile_name": "default", "model": "test-model", "model_config": json.dumps({"reasoning_config": {"enabled": True, "effort": "medium"}}),
+    },
+    "src-fallback": {
+        "id": "src-fallback", "source": "local", "created_source": None, "cwd": sys.argv[1],
+        "profile_name": "default", "model": "test-model", "model_config": "{}",
+    },
+}
+RECEIPTS = {
+    "src-created": types.SimpleNamespace(policy={
+        "source": "tui", "platform": "tui",
+        "config_json": json.dumps({"agent": {"reasoning_effort": "high"}}),
+    }),
+    "src-policy": types.SimpleNamespace(policy={
+        "source": "local", "platform": "desktop",
+        "config_json": json.dumps({"agent": {"reasoning_effort": "low"}}),
+    }),
+}
+
+records = []
+stored_messages = {}
+counter = [0]
+
+class FakeStore:
+    def __init__(self):
+        self.sessions = self
+        self.messages = self
+        self.maintenance = self
+        self.lineage = types.SimpleNamespace(
+            lineage=lambda sid: [sid],
+            resolve_resume_target=lambda sid: sid,
+        )
+        self.bindings = self
+    def __enter__(self): return self
+    def __exit__(self, *args): pass
+    def get(self, sid): return None
+    def create(self, new_session):
+        records.append(("create", new_session.session_id, new_session.source, new_session.profile_name))
+    def read_transcript(self, sid, _req):
+        rows = stored_messages.get(sid) if sid in stored_messages else read_rows(sid)
+        return [types.SimpleNamespace(as_wire_row=lambda r=row: dict(r)) for row in rows]
+    def read_resume_conversations(self, sid):
+        rows = read_rows(sid)
+        return types.SimpleNamespace(display=[types.SimpleNamespace(as_openai_message=lambda r=row: {"_row_id": r["id"]}) for row in rows])
+    def export_session(self, sid):
+        if sid not in EXPORTS: return None
+        return {"session": EXPORTS[sid], "messages": read_rows(sid)}
+    def import_sessions(self, sessions):
+        imported = []
+        for payload in sessions:
+            cid = payload["id"]
+            records.append(("import", cid, payload.get("source"), payload.get("model_config")))
+            stored_messages[cid] = [dict(m, session_id=cid) for m in payload["messages"]]
+            imported.append(cid)
+        return types.SimpleNamespace(imported_ids=imported)
+    def update_tool_pin(self, sid, tools): pass
+    def receipt(self, sid):
+        if sid not in RECEIPTS: raise RuntimeError("not bound")
+        return RECEIPTS[sid]
+
+def module(name, **values):
+    sys.modules[name] = types.ModuleType(name)
+    vars(sys.modules[name]).update(values)
+
+class NewSession:
+    def __init__(self, **kwargs): self.__dict__.update(kwargs)
+
+module("persistence")
+module("persistence.conversation")
+module("persistence.conversation.messages", TranscriptRead=lambda **kw: kw, TranscriptView=types.SimpleNamespace(ALL="all", ACTIVE="active"))
+module("persistence.conversation.sessions", INTERNAL_LISTING_SOURCES=(), NewSession=NewSession, SessionOrder=types.SimpleNamespace(LAST_ACTIVE="last"), SessionQuery=lambda **kw: kw, SessionWindow=lambda **kw: kw)
+module("persistence.authority")
+module("persistence.authority.vocabulary", LEGACY_LOCAL_SOURCES=frozenset({"cli", "tui", "gui", "desktop", "oneshot", "tool", "acp"}))
+module("persistence_assembly",
+    open_persistence=lambda scope: FakeStore(),
+    open_persistence_reader=lambda d: FakeStore(),
+    profile_scope=lambda: types.SimpleNamespace(profile_dir=sys.argv[1]),
+    store_location=lambda scope: path)
+def next_id():
+    counter[0] += 1
+    return f"derived-{counter[0]}"
+module("session_rules")
+module("session_rules.session_ids", new_session_id=next_id)
+module("hermes_cli")
+module("hermes_cli.session_export", to_legacy_export_dict=lambda exp: {**exp["session"], "messages": exp["messages"]})
+module("hermes_constants", parse_reasoning_effort=lambda v: {"enabled": False} if v == "none" else {"enabled": True, "effort": v})
+module("tui_gateway")
+module("tui_gateway.server", _history_to_messages=lambda rows: [{"text": row["content"]} for row in rows])
+module("agent")
+module("agent.context_compressor", user_originated_turn_view=lambda row: row)
+
+def run_op(req):
+    buf = io.StringIO()
+    sys.stdin = io.StringIO(json.dumps(req))
+    old_stdout = sys.stdout
+    sys.stdout = buf
+    try:
+        exec(${JSON.stringify(GATEWAY_HISTORY_SCRIPT)}, {})
+    finally:
+        sys.stdout = old_stdout
+    return json.loads(buf.getvalue().strip())
+
+snap = run_op({"operation": "read", "sessionId": "src-created"})
+cp = {"harnessId": "hermes", "nativeSessionId": "src-created", "checkpointId": "1", "formatVersion": 1, "locator": snap["boundaries"]["1"]}
+run_op({"operation": "derive", "sessionId": "src-created", "checkpoint": cp})
+run_op({"operation": "derive", "sessionId": "src-created", "rollbackLastTurn": True})
+run_op({"operation": "derive", "sessionId": "src-policy", "rollbackLastTurn": True})
+run_op({"operation": "derive", "sessionId": "src-fallback", "rollbackLastTurn": True})
+print(json.dumps(records), file=sys.__stdout__)
+`;
+      try {
+        const result = spawnSync(systemPython!, ["-I", "-c", harness, home], {
+          encoding: "utf8",
+          timeout: 10_000,
+          windowsHide: true,
+        });
+        expect(result.status, result.stderr).toBe(0);
+        const records = JSON.parse(result.stdout.trim()) as Array<
+          [string, string, string, unknown]
+        >;
+        expect(records).toEqual([
+          [
+            "import",
+            "derived-1",
+            "tui",
+            {
+              gateway_runtime: { provider: "custom" },
+              _branched_from: "src-created",
+              reasoning_config: { enabled: true, effort: "high" },
+            },
+          ],
+          ["create", "derived-1", "tui", "default"],
+          [
+            "import",
+            "derived-2",
+            "tui",
+            {
+              gateway_runtime: { provider: "custom" },
+              _branched_from: "src-created",
+              reasoning_config: { enabled: true, effort: "high" },
+            },
+          ],
+          ["create", "derived-2", "tui", "default"],
+          [
+            "import",
+            "derived-3",
+            "desktop",
+            {
+              reasoning_config: { enabled: true, effort: "medium" },
+              _branched_from: "src-policy",
+            },
+          ],
+          ["create", "derived-3", "desktop", "default"],
+          ["import", "derived-4", "cli", { _branched_from: "src-fallback" }],
+          ["create", "derived-4", "cli", "default"],
+        ]);
+      } finally {
+        await rm(home, { recursive: true, force: true });
+      }
+    },
+  );
 });
 
 // Optional real installed SDK exercise; no downloaded code or user state is used

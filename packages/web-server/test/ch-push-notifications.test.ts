@@ -680,3 +680,42 @@ it("derives stable, distinct eventIds for approval -> question -> turn and acros
     "local and distinct peers must never collide on eventId",
   );
 });
+
+it("attaches hostId, hostName, and host-scoped click URLs for session and room notifications", async (t) => {
+  const f = fixture({
+    hostId: () => "host-alpha-123",
+    hostName: () => "Studio Mac",
+  });
+  t.after(() => f.notifications.close());
+
+  f.host.changed(f.row.id, "turn/completed");
+  await delay(0);
+  assert.deepEqual(f.messages, [
+    {
+      kind: "turn",
+      title: "My task",
+      body: "已回复",
+      hostId: "host-alpha-123",
+      hostName: "Studio Mac",
+      tag: f.row.id,
+      sessionId: f.row.id,
+      url: "./?hostId=host-alpha-123&session=thread%2Fid",
+    },
+  ]);
+
+  f.row.turns.push({ id: "group-turn-1", status: "completed", items: [] });
+  f.emit({
+    type: "group-turn-notification",
+    cursor: { epoch: f.host.epoch, sequence: ++f.host.sequence },
+    threadId: f.row.id,
+    turnId: "group-turn-1",
+    roomId: "room/42",
+    silent: false,
+  });
+  await delay(0);
+  assert.equal(f.messages.length, 2);
+  assert.equal(f.messages[1]?.hostId, "host-alpha-123");
+  assert.equal(f.messages[1]?.hostName, "Studio Mac");
+  assert.equal(f.messages[1]?.roomId, "room/42");
+  assert.equal(f.messages[1]?.url, "./?hostId=host-alpha-123&room=room%2F42");
+});

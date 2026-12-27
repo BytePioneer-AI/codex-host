@@ -1211,6 +1211,78 @@ describe("mapping-store package", () => {
     }
   });
 
+  it("enforces four-tier title source precedence and preserves legacy compatibility", async () => {
+    const directory = await temporaryStoreDirectory();
+    const store = new MappingStore({ directory });
+    await store.initialize();
+    const id = await createReadyThread(store, "title-precedence", "");
+    try {
+      const fallback = await store.setTitle(id, "Prompt preview", {
+        ifUnnamed: true,
+        source: "prompt-fallback",
+      });
+      expect(fallback).toMatchObject({
+        title: "Prompt preview",
+        titleSource: "prompt-fallback",
+        titleIsPromptFallback: true,
+      });
+
+      // Another prompt-fallback cannot overwrite prompt-fallback.
+      await expect(
+        store.setTitle(id, "Second preview", { ifUnnamed: true, source: "prompt-fallback" }),
+      ).resolves.toMatchObject({ title: "Prompt preview", titleSource: "prompt-fallback" });
+
+      // Generated title upgrades prompt-fallback and clears legacy flag.
+      const generated = await store.setTitle(id, "Auto title", {
+        ifUnnamed: true,
+        source: "generated",
+      });
+      expect(generated).toMatchObject({ title: "Auto title", titleSource: "generated" });
+      expect(generated.titleIsPromptFallback).toBeUndefined();
+
+      // Generated cannot overwrite generated.
+      await expect(
+        store.setTitle(id, "Another auto title", { ifUnnamed: true, source: "generated" }),
+      ).resolves.toMatchObject({ title: "Auto title", titleSource: "generated" });
+
+      // Native title (e.g. manual /name in external Harness) upgrades generated.
+      const native = await store.setTitle(id, "Native title", {
+        ifUnnamed: true,
+        source: "native",
+      });
+      expect(native).toMatchObject({ title: "Native title", titleSource: "native" });
+
+      // Generated and prompt-fallback cannot overwrite native; native cannot overwrite native.
+      await expect(
+        store.setTitle(id, "Late auto", { ifUnnamed: true, source: "generated" }),
+      ).resolves.toMatchObject({ title: "Native title", titleSource: "native" });
+      await expect(
+        store.setTitle(id, "Late native", { ifUnnamed: true, source: "native" }),
+      ).resolves.toMatchObject({ title: "Native title", titleSource: "native" });
+
+      // Concurrent user rename beats late automatic title.
+      const [renamed, lateAuto] = await Promise.all([
+        store.setTitle(id, "User title", { source: "user" }),
+        store.setTitle(id, "Race auto", { ifUnnamed: true, source: "generated" }),
+      ]);
+      expect(renamed).toMatchObject({ title: "User title", titleSource: "user" });
+      expect(lateAuto).toEqual(renamed);
+
+      // Native never overwrites user title.
+      await expect(
+        store.setTitle(id, "Native after user", { ifUnnamed: true, source: "native" }),
+      ).resolves.toMatchObject({ title: "User title", titleSource: "user" });
+
+      // Legacy non-empty record without titleSource or titleIsPromptFallback is protected as user.
+      const legacyId = await createReadyThread(store, "title-legacy", "Legacy title");
+      await expect(
+        store.setTitle(legacyId, "Native over legacy", { ifUnnamed: true, source: "native" }),
+      ).resolves.toMatchObject({ title: "Legacy title" });
+    } finally {
+      await store.close();
+    }
+  });
+
   it("persists preview separately without renaming or changing recency", async () => {
     const directory = await temporaryStoreDirectory();
     let now = new Date("2026-01-01T00:00:00.000Z");

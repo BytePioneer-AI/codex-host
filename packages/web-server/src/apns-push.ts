@@ -16,6 +16,7 @@ import { ChPushNotifications, type ChNotificationMeta } from "./ch-push-notifica
 import { ShellNotificationStream } from "./shell-notification-stream.ts";
 import { remoteGroupRoomId } from "./groups.ts";
 import { PushNotifier, type PushMessage } from "./push.ts";
+import { relayIdentity } from "./remote-relay/identity.ts";
 import { remoteSessionId } from "./remote-sessions.ts";
 import { requestOf, type DataDir } from "./store.ts";
 import type { EventHub, RpcRegistry } from "./transport.ts";
@@ -305,7 +306,8 @@ export class ApnsPushNotifier {
     private readonly data: DataDir,
     options: ApnsPushNotifierOptions = {},
   ) {
-    this.hostIdProvider = options.hostId ?? (() => "");
+    let fallbackHostId: string | undefined;
+    this.hostIdProvider = options.hostId ?? (() => (fallbackHostId ??= relayIdentity(data).id));
     this.hostNameProvider = options.hostName ?? (() => "CodexHost");
     this.isOwnerValid = options.isOwnerValid;
     this.customFetchProvided = options.fetchImpl !== undefined;
@@ -480,7 +482,12 @@ export class ApnsPushNotifier {
       this.devices.push(next);
       this.save();
       for (const listener of this.changeListeners) listener(next);
-      return { registered: true as const, devices: this.devices.length };
+      const resolvedHostId = this.hostId.trim();
+      return {
+        registered: true as const,
+        devices: this.devices.length,
+        ...(resolvedHostId.length > 0 ? { hostId: resolvedHostId } : {}),
+      };
     });
 
     rpc.register("codexhost/apnsUnregister", (args, context) => {
@@ -585,7 +592,10 @@ export class ApnsPushNotifier {
   ): Promise<ApnsGatewayDeliveryResult> {
     const token = device.alertToken;
     if (token === undefined) return { ok: false, reason: "missing_alert_token" };
+    const rawHostName = this.hostNameProvider().trim();
     const title = device.preferences.hideTitles ? this.hostName : message.title;
+    const subtitle =
+      !device.preferences.hideTitles && rawHostName.length > 0 ? rawHostName : undefined;
     const interruptionLevel =
       message.kind === "approval" || message.kind === "question" ? "time-sensitive" : "active";
     const collapseId =
@@ -603,6 +613,7 @@ export class ApnsPushNotifier {
         aps: {
           alert: {
             title,
+            ...(subtitle === undefined ? {} : { subtitle }),
             body: message.body,
           },
           sound: "default",
@@ -859,7 +870,7 @@ export function createWebNotificationStack(options: {
   shellStream?: ShellNotificationStream | undefined;
 }): WebNotificationStack {
   const { data, events, realtime, accessTokens, localCredential, hostId, hostName } = options;
-  const push = new PushNotifier(data);
+  const push = new PushNotifier(data, undefined, { hostId, hostName });
   const shellStream = options.shellStream ?? new ShellNotificationStream();
   const isOwnerValid =
     accessTokens === undefined
@@ -895,6 +906,8 @@ export function createWebNotificationStack(options: {
   const localNotifications = realtime
     ? new ChPushNotifications(realtime, push, {
         apns,
+        hostId,
+        hostName,
         onInteractions: (update) => liveActivity?.syncInteractions(update),
         onNotification,
         hasListeners,
@@ -908,6 +921,8 @@ export function createWebNotificationStack(options: {
     watchPeer: (peerHostId, peerRealtime) =>
       new ChPushNotifications(peerRealtime, push, {
         apns,
+        hostId,
+        hostName,
         onNotification,
         hasListeners,
         sessionId: (threadId) => remoteSessionId(peerHostId, threadId),

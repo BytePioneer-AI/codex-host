@@ -553,4 +553,51 @@ describe("ModelCatalogDirectory SWR, seeding, and cold-boot snapshot", () => {
       vi.useRealTimers();
     }
   });
+
+  it("coalesces boot modelCatalog across same-host connection/reset while bypassing on host switch", async () => {
+    let calls = 0;
+    let gate = Promise.withResolvers<{ ok: true; value: ModelCatalog }>();
+    const harness = createTestHarness({
+      initialHostHome: "/Users/alice",
+      modelCatalog: async () => {
+        calls += 1;
+        return gate.promise;
+      },
+    });
+
+    const resolver = new ModelDirectoryResolver(harness.ctx);
+    expect(calls).toBe(1);
+
+    // Same-host connection/reset while initial boot request is in flight reuses the active RPC.
+    harness.emitReset();
+    expect(calls).toBe(1);
+
+    gate.resolve({ ok: true, value: hostACatalog });
+    await vi.waitFor(() => expect(resolver.harnessCatalog.getSnapshot().status).toBe("ready"));
+    expect(calls).toBe(1);
+
+    // Cross-host switch clears the in-flight dedupe entry and issues a fresh RPC.
+    gate = Promise.withResolvers<{ ok: true; value: ModelCatalog }>();
+    harness.setHostHome("/Users/bob");
+    harness.emitReset();
+    expect(calls).toBe(2);
+
+    // Reset with an unknown host home must also clear the in-flight dedupe entry.
+    const unknownGate = Promise.withResolvers<{ ok: true; value: ModelCatalog }>();
+    const previousGate = gate;
+    gate = unknownGate;
+    harness.setHostHome(undefined);
+    harness.emitReset();
+    expect(calls).toBe(3);
+
+    previousGate.resolve({ ok: true, value: hostACatalog });
+    unknownGate.resolve({ ok: true, value: hostBCatalog });
+    await vi.waitFor(() =>
+      expect(resolver.harnessCatalog.getSnapshot().value?.groups.map((g) => g.id)).toEqual([
+        "claude-code",
+      ]),
+    );
+
+    harness.dispose();
+  });
 });

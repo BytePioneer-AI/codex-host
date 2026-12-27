@@ -357,6 +357,7 @@ export function ChatView({
         dialog: t("image.dialog"),
         close: t("image.close"),
         annotator: {
+          annotate: t("image.annotator.annotate"),
           toolbarAria: t("image.annotator.toolbarAria"),
           toolsGroupAria: t("image.annotator.toolsGroupAria"),
           historyGroupAria: t("image.annotator.historyGroupAria"),

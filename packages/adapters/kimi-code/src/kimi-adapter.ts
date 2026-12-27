@@ -119,15 +119,29 @@ export interface KimiAdapterOptions {
 async function applyRequestedConfig(
   transport: KimiAcpTransportLike,
   configOptions: unknown[] | undefined,
-  requested: Array<{ id: "model" | "thinking" | "mode"; value: string }>,
+  requested: Array<{
+    id: "model" | "thinking" | "mode";
+    value: string;
+    optionalIfUnavailable?: boolean;
+  }>,
 ): Promise<unknown[]> {
   let confirmed = configOptions ?? [];
   for (const option of requested) {
     if (
-      option.id === "thinking" &&
-      !readKimiThinkingOptions(confirmed).some(({ id }) => id === option.value)
+      option.id === "mode" &&
+      option.value === "plan" &&
+      readKimiEffectiveConfig(confirmed).permissionModeId === "plan"
     ) {
-      throw new KimiThinkingSelectionError(option.value);
+      continue;
+    }
+    if (option.id === "thinking") {
+      const available = readKimiThinkingOptions(confirmed);
+      if (option.optionalIfUnavailable && available.length === 0) {
+        continue;
+      }
+      if (!available.some(({ id }) => id === option.value)) {
+        throw new KimiThinkingSelectionError(option.value);
+      }
     }
     confirmed = await transport.setConfigOption(option.id, option.value);
     const effective = readKimiEffectiveConfig(confirmed);
@@ -407,6 +421,13 @@ export class KimiAdapter implements HarnessAdapter {
   }
 
   async open(input: OpenSessionInput): Promise<HarnessResult<HarnessSession>> {
+    return this.#open(input);
+  }
+
+  async #open(
+    input: OpenSessionInput,
+    internal?: { optionalThinking?: boolean },
+  ): Promise<HarnessResult<HarnessSession>> {
     if (this.#closed) {
       return err("invalidState", "Adapter is closed");
     }
@@ -665,7 +686,13 @@ export class KimiAdapter implements HarnessAdapter {
         const requested = [
           ...(input.model ? [{ id: "model" as const, value: input.model.id }] : []),
           ...(input.thinkingOptionId
-            ? [{ id: "thinking" as const, value: input.thinkingOptionId }]
+            ? [
+                {
+                  id: "thinking" as const,
+                  value: input.thinkingOptionId,
+                  ...(internal?.optionalThinking ? { optionalIfUnavailable: true } : {}),
+                },
+              ]
             : []),
           ...(input.permissionModeId
             ? [{ id: "mode" as const, value: input.permissionModeId }]
@@ -772,17 +799,20 @@ export class KimiAdapter implements HarnessAdapter {
       if (!isDeepStrictEqual(comparable(derived.turns), comparable(snapshot.turns.slice(0, -1))))
         throw new Error("Native rollback did not preserve exactly the preceding conversation");
       await copyKimiCommandHistory(commands, derivedId, historyOptions);
-      const opened = await this.open({
-        kind: "resume",
-        nativeRef: createKimiNativeSessionRef(derivedId, input.cwd),
-        cwd: input.cwd,
-        environment,
-        model: input.model ?? kimiModelRef(rolledBack.model),
-        thinkingOptionId:
-          input.thinkingOptionId ?? harnessThinkingOptionIdSchema.parse(rolledBack.thinking),
-        permissionModeId:
-          input.permissionModeId ?? harnessPermissionModeIdSchema.parse(rolledBack.mode),
-      });
+      const opened = await this.#open(
+        {
+          kind: "resume",
+          nativeRef: createKimiNativeSessionRef(derivedId, input.cwd),
+          cwd: input.cwd,
+          environment,
+          model: input.model ?? kimiModelRef(rolledBack.model),
+          thinkingOptionId:
+            input.thinkingOptionId ?? harnessThinkingOptionIdSchema.parse(rolledBack.thinking),
+          permissionModeId:
+            input.permissionModeId ?? harnessPermissionModeIdSchema.parse(rolledBack.mode),
+        },
+        { optionalThinking: input.thinkingOptionId === undefined },
+      );
       if (!opened.ok) throw new Error(opened.error.message);
       return opened;
     } catch (error) {

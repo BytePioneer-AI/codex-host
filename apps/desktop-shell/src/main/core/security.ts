@@ -112,6 +112,7 @@ export const IPC_COMMAND_PERMISSIONS: Readonly<Record<ShellIpcCommand, IpcPermis
   open_codex_desktop: HOME_WEB_MAIN_ONLY,
   sidebar_browser_ensure: HOME_WEB_MAIN_ONLY,
   sidebar_browser_navigate: HOME_WEB_MAIN_ONLY,
+  sidebar_browser_set_annotate: HOME_WEB_MAIN_ONLY,
   sidebar_browser_set_bounds: HOME_WEB_MAIN_ONLY,
   sidebar_browser_nav_action: HOME_WEB_MAIN_ONLY,
   sidebar_browser_close: HOME_WEB_MAIN_ONLY,

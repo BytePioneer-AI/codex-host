@@ -131,6 +131,10 @@
 "notifications.toggle.live_activities" = "Dynamic Island & Lock Screen";
 "notifications.toggle.needs_attention" = "Needs Attention (Approvals & Questions)";
 "notifications.toggle.task_finished" = "Task Finished (Completed & Failed)";
+"notifications.unmatched_host.message_generic" = "This notification came from a computer that is not paired or has been removed from this device. Select or pair the computer manually.";
+"notifications.unmatched_host.message_id" = "This notification came from an unpaired or removed computer (%@). Pair or select the computer manually.";
+"notifications.unmatched_host.message_named" = "This notification came from \"%@\", which is not paired or has been removed from this device.";
+"notifications.unmatched_host.title" = "Computer Not Found";
 
 /* Session WebView */
 "session.error.auth_repeated" = "Authentication failed repeatedly. Try reconnecting or pairing again.";

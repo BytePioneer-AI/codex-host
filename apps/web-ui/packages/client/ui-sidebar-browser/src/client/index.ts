@@ -2,7 +2,14 @@
 import type { ShortcutCommandId } from "@deepseek-ai/dsh-client-shortcuts/client";
 import type { Context } from "@deepseek-ai/cordis";
 import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
-import { triggerMobileHapticImpact } from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  shouldAutoFocusTextInput,
+  triggerMobileHapticImpact,
+} from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  MAX_BROWSER_ANNOTATIONS,
+  type BrowserElementAnnotation,
+} from "@codexhost/shared-contracts/browser-annotation";
 import type { TabId } from "@deepseek-ai/dsh-client-ui-dockkit";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type {} from "@deepseek-ai/dsh-api-remotes/client";
@@ -33,6 +40,7 @@ import type { BrowserInjected, BrowserPreferences } from "./browser/BrowserContr
 import {
   decodeSessionIdentity,
   isCollabTabKey,
+  isPopupTabKey,
   matchesSessionId,
   parseSidebarBrowserCollabTabsPayload,
   SidebarBrowserCollabStore,
@@ -107,7 +115,12 @@ export type {
   SidebarBrowserCollabStoreOptions,
   SidebarBrowserLocalFrameControl,
 } from "./collab/collab-store.ts";
-export type { BrowserPage, BrowserPageFactory, BrowserPageOptions } from "./browser/BrowserPage.ts";
+export type {
+  BrowserOpenTabRequest,
+  BrowserPage,
+  BrowserPageFactory,
+  BrowserPageOptions,
+} from "./browser/BrowserPage.ts";
 export type { BrowserPresentation } from "./view/BrowserPresentation.ts";
 export type {
   BrowserFailure,
@@ -133,14 +146,26 @@ declare module "@deepseek-ai/dsh-client-ui-sidebar-right/client" {
 }
 
 function isCollabPageOptions(options: BrowserPageOptions): boolean {
+  if (options.collabTab !== undefined) return options.collabTab;
   return (
-    options.collabTab === true ||
-    options.attachOnly === true ||
     options.initial?.collabTab === true ||
     isCollabTabKey(options.remoteTabKey) ||
     isCollabTabKey(options.initial?.remoteTabKey) ||
     isCollabTabKey(options.tabId)
   );
+}
+
+function isAttachOnlyPageOptions(options: BrowserPageOptions): boolean {
+  if (options.attachOnly !== undefined) return options.attachOnly;
+  return (
+    options.initial?.attachOnly === true ||
+    isPopupTabKey(options.remoteTabKey) ||
+    isPopupTabKey(options.initial?.remoteTabKey)
+  );
+}
+
+function usesRemoteStreamPage(options: BrowserPageOptions): boolean {
+  return isCollabPageOptions(options) || isAttachOnlyPageOptions(options);
 }
 
 function resolveRemoteTabKey(
@@ -402,15 +427,31 @@ export function apply(ctx: Context): void {
     serverTabs: readonly SidebarBrowserCollabTabSummary[],
   ): void => {
     const inspected = inspectSessionBrowserTabs(sessionId);
-    if (inspected.length === 0) return;
     const activeTabId =
       ctx.sidebarRight.mounted.getSnapshot() === sessionId
         ? ctx.sidebarRight.activeTab.getSnapshot()?.id
         : undefined;
-    const { closeTabIds } = planCollabTabReconciliation(inspected, serverTabs, activeTabId);
-    for (const tabId of closeTabIds) {
-      collabStore.unbindTab(String(sessionId), tabId);
-      ctx.sidebarRight.closeIn(sessionId, tabId);
+    const closedSet = new Set<TabId>();
+    if (inspected.length > 0) {
+      const { closeTabIds } = planCollabTabReconciliation(inspected, serverTabs, activeTabId);
+      for (const tabId of closeTabIds) {
+        closedSet.add(tabId);
+        collabStore.unbindTab(String(sessionId), tabId);
+        ctx.sidebarRight.closeIn(sessionId, tabId);
+      }
+    }
+
+    const openTabKeys = new Set<string>();
+    for (const tab of inspected) {
+      if (closedSet.has(tab.tabId)) continue;
+      if (tab.tabKey !== undefined) openTabKeys.add(tab.tabKey);
+    }
+
+    const sessionKey = String(sessionId);
+    const pendingAgentTabs = collabStore.getPendingAgentTabsForSession(sessionKey, openTabKeys);
+    for (const summary of pendingAgentTabs) {
+      collabStore.markAutoOpened(summary);
+      openOrFocusCollabTab(sessionKey, summary);
     }
   };
 
@@ -440,15 +481,16 @@ export function apply(ctx: Context): void {
     () =>
       collabStore.onAutoOpen((summary) => {
         const mountedSession = ctx.sidebarRight.mounted.getSnapshot();
-        if (mountedSession === undefined) return;
+        if (mountedSession === undefined) return false;
         const mountedId = String(mountedSession);
         if (
           summary.boundThreadId !== undefined &&
           !matchesSessionId(summary.boundThreadId, mountedId)
         ) {
-          return;
+          return false;
         }
         openOrFocusCollabTab(mountedId, summary);
+        return true;
       }),
     "ui-sidebar-browser.collab-auto-open",
   );
@@ -504,8 +546,9 @@ export function apply(ctx: Context): void {
           return {
             collabTab:
               summary?.collabTab === true ||
-              navParams?.collabTab === true ||
-              saved?.collabTab === true,
+              (navParams?.collabTab !== undefined
+                ? navParams.collabTab
+                : saved?.collabTab === true || isCollabTabKey(tabKey)),
             attachOnly: navParams?.attachOnly === true,
             ...(tabKey === undefined ? {} : { tabKey }),
             ...(summary?.controlMode === undefined ? {} : { controlMode: summary.controlMode }),
@@ -543,6 +586,34 @@ export function apply(ctx: Context): void {
   const toggleFullscreen = (element?: Element | null): void => {
     const target = ctx.sidebarRight.commandTarget(element);
     if (target !== undefined) ctx.sidebarRight.toggleFullscreen(target);
+  };
+
+  const attachElementToSession = (
+    sessionId: BrowserBodyProps["sessionId"],
+    annotation: BrowserElementAnnotation,
+  ): void => {
+    const conversation = ctx.get("conversation");
+    const sessions = ctx.get("sessions");
+    if (conversation === undefined || sessions === undefined) return;
+    const binding = sessions.binding(sessionId);
+    if (binding === undefined || binding.session.getSnapshot().removed) return;
+    let sessionInput;
+    try {
+      sessionInput = conversation.input.for(binding.ctx);
+    } catch {
+      return;
+    }
+    const result = sessionInput.addBrowserAnnotation(annotation);
+    if (result.limitReached) {
+      sessionInput.notify(
+        "error",
+        t("annotate.limitReached", { max: String(MAX_BROWSER_ANNOTATIONS) }),
+      );
+      return;
+    }
+    if ((result.added || result.updated) && shouldAutoFocusTextInput()) {
+      sessionInput.focus();
+    }
   };
 
   const installFrames = (
@@ -588,6 +659,9 @@ export function apply(ctx: Context): void {
                         .getSnapshot()
                         .some((tab) => tab.sessionId === sessionId && tab.tabId === tabId),
                     preferences,
+                    (annotation) => {
+                      attachElementToSession(sessionId, annotation);
+                    },
                   ),
                   collabStore,
                   toggleFullscreen,
@@ -605,11 +679,12 @@ export function apply(ctx: Context): void {
   const onTouchTakeover = (): void => {
     triggerMobileHapticImpact("light");
   };
-  const createCollabRemotePage = (
+  const createStreamRemotePage = (
     sessionId: BrowserBodyProps["sessionId"],
     options: BrowserPageOptions,
-  ) =>
-    createRemotePage(
+  ) => {
+    const attachOnly = isAttachOnlyPageOptions(options);
+    return createRemotePage(
       options,
       resolveRemoteTabKey(sessionId, options),
       t("remote.input"),
@@ -617,17 +692,18 @@ export function apply(ctx: Context): void {
       String(sessionId),
       {
         forceStream: true,
-        collabTab: true,
+        collabTab: isCollabPageOptions(options),
         ...(options.createdByAgent === undefined ? {} : { createdByAgent: options.createdByAgent }),
-        ...(options.attachOnly === true ? { attachOnly: true } : {}),
+        ...(attachOnly ? { attachOnly: true } : {}),
         collabStore,
         onTouchTakeover,
       },
     );
+  };
   if (desktop !== undefined) {
     ctx.inject(["workspaces"], (scope) => {
       installFrames(scope, (sessionId) => (options) => {
-        if (isCollabPageOptions(options)) return createCollabRemotePage(sessionId, options);
+        if (usesRemoteStreamPage(options)) return createStreamRemotePage(sessionId, options);
         return createElectronPage(options, desktop, (signal) =>
           browserWorkspace(scope.workspaces.list, sessionId, signal),
         );
@@ -635,7 +711,7 @@ export function apply(ctx: Context): void {
     });
   } else if (tauriBridge !== undefined) {
     installFrames(ctx, (sessionId) => (options) => {
-      if (isCollabPageOptions(options)) return createCollabRemotePage(sessionId, options);
+      if (usesRemoteStreamPage(options)) return createStreamRemotePage(sessionId, options);
       return createTauriPage(
         options,
         `${String(sessionId)}:${options.tabId}`,
@@ -646,6 +722,7 @@ export function apply(ctx: Context): void {
   } else {
     installFrames(ctx, (sessionId) => (options) => {
       const collab = isCollabPageOptions(options);
+      const attachOnly = isAttachOnlyPageOptions(options);
       return createRemotePage(
         options,
         resolveRemoteTabKey(sessionId, options),
@@ -653,12 +730,12 @@ export function apply(ctx: Context): void {
         direct,
         String(sessionId),
         {
-          forceStream: collab,
+          forceStream: collab || attachOnly,
           collabTab: collab,
           ...(options.createdByAgent === undefined
             ? {}
             : { createdByAgent: options.createdByAgent }),
-          ...(options.attachOnly === true ? { attachOnly: true } : {}),
+          ...(attachOnly ? { attachOnly: true } : {}),
           collabStore,
           onTouchTakeover,
         },

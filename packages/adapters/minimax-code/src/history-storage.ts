@@ -81,6 +81,44 @@ export function withHistoryDatabase<T>(root: string, read: (db: DatabaseSync) =>
   }
 }
 
+function matchesCanonicalPath(
+  root: string,
+  expected: string,
+  declared: unknown,
+  allowMissingLeaf = false,
+): boolean {
+  if (typeof declared !== "string" || !path.isAbsolute(declared) || declared.includes("\0"))
+    return false;
+  if (
+    allowMissingLeaf &&
+    (declared.endsWith(path.sep) || (process.platform === "win32" && declared.endsWith("/")))
+  ) {
+    return false;
+  }
+  try {
+    return path.relative(expected, containedPath(root, declared)) === "";
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | undefined)?.code === "ENOTDIR") return false;
+    if (!missing(error)) throw error;
+    if (!allowMissingLeaf) return false;
+    try {
+      lstatSync(expected);
+      return false;
+    } catch (statError) {
+      if (!missing(statError)) throw statError;
+    }
+    const parent = path.dirname(declared);
+    if (parent === declared || path.basename(declared) !== path.basename(expected)) return false;
+    try {
+      return path.relative(path.dirname(expected), containedPath(root, parent)) === "";
+    } catch (parentError) {
+      const code = (parentError as NodeJS.ErrnoException | undefined)?.code;
+      if (code === "ENOENT" || code === "ENOTDIR") return false;
+      throw parentError;
+    }
+  }
+}
+
 export function historyLedger(
   root: string,
   id: string,
@@ -101,8 +139,8 @@ export function historyLedger(
     value.layout !== "v2-final-dated-session" ||
     value.sessionId !== id ||
     (createdAtMs !== undefined && value.createdAtMs !== createdAtMs) ||
-    paths?.sessionDir !== directory ||
-    paths.messages !== ledger
+    !matchesCanonicalPath(root, directory, paths?.sessionDir) ||
+    !matchesCanonicalPath(directory, ledger, paths?.messages, true)
   )
     throw historyError();
   return ledger;

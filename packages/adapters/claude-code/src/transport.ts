@@ -444,5 +444,9 @@ export interface ClaudeAdapterDependencies {
     sessionId: string;
     nativeSubagentId: string;
   }): Promise<unknown[]>;
+  sample?(input: {
+    request: { instructions: string; input: string; signal: AbortSignal };
+    model?: string;
+  }): Promise<string>;
   randomUUID(): string;
 }

@@ -1,3 +1,4 @@
+import { renderPoolAvatarNode } from "./contributors-avatar-loader.js";
 import {
   CODEXHOST_EVOLUTION_MILESTONES,
   type ContributorEntry,
@@ -786,7 +787,7 @@ export function mountContributorsPool(
 
   let hasInteracted = false;
   let hintFadeTimer: ReturnType<typeof setTimeout> | null = null;
-  let lastCardBodyId: number | null = null;
+  let lastCardKey: string | null = null;
   let lastCardPeerCount = -1;
   let destroyed = false;
   let isInViewport = true;
@@ -914,16 +915,15 @@ export function mountContributorsPool(
         const avWrap = doc.createElement("span");
         avWrap.className = "cp-ver-spotlight-av";
         avWrap.style.background = getMorandiColor(person.login);
-        const av = engine.avatarCache.get(person.id);
-        if (av && av.loaded && av.img) {
-          const img = doc.createElement("img");
-          img.src = person.avatar;
-          img.alt = "";
-          img.referrerPolicy = "no-referrer";
-          avWrap.append(img);
-        } else {
-          avWrap.textContent = getInitials(person.login);
-        }
+        renderPoolAvatarNode(
+          doc,
+          avWrap,
+          person,
+          engine.getAvatar(person),
+          "",
+          getInitials(person.login),
+          (item) => engine.prioritizeAvatar(item),
+        );
         const name = doc.createElement("span");
         name.className = "cp-ver-spotlight-name";
         name.textContent = `@${person.login}`;
@@ -1171,7 +1171,7 @@ export function mountContributorsPool(
   const hideHoverCard = (): void => {
     hoverCard.classList.remove("visible", "interactive");
     hoverCard.setAttribute("aria-hidden", "true");
-    lastCardBodyId = null;
+    lastCardKey = null;
     lastCardPeerCount = -1;
   };
 
@@ -1185,21 +1185,16 @@ export function mountContributorsPool(
       return;
     }
     const c = body.data;
-    if (lastCardBodyId !== c.id || lastCardPeerCount !== peerCount) {
-      lastCardBodyId = c.id;
+    const av = engine.getAvatar(c);
+    const cardKey = `${c.login.toLowerCase()}|${c.avatar}|${av?.loaded ? "1" : "0"}|${c.contributions}|${c.prs}|${c.tier}`;
+    if (lastCardKey !== cardKey || lastCardPeerCount !== peerCount) {
+      lastCardKey = cardKey;
       lastCardPeerCount = peerCount;
-      const av = engine.avatarCache.get(c.id);
       hcAvatarWrap.style.background = av ? av.color : "#52525b";
       hcAvatarWrap.innerHTML = "";
-      if (av && av.loaded && av.img) {
-        const imgEl = doc.createElement("img");
-        imgEl.src = c.avatar;
-        imgEl.alt = c.login;
-        imgEl.referrerPolicy = "no-referrer";
-        hcAvatarWrap.append(imgEl);
-      } else {
-        hcAvatarWrap.textContent = av ? av.initials : "?";
-      }
+      renderPoolAvatarNode(doc, hcAvatarWrap, c, av, c.login, av ? av.initials : "?", (item) =>
+        engine.prioritizeAvatar(item),
+      );
 
       hcLogin.textContent = `@${c.login}`;
       hcTierDot.style.background = tierColorCssVar(c.tier);
@@ -1661,6 +1656,7 @@ export function mountContributorsPool(
         const entry = entries[0];
         if (!entry) return;
         isInViewport = entry.isIntersecting;
+        engine.setAvatarLoadingVisible(isInViewport);
         if (isInViewport) {
           ensureLoopRunning();
         } else if (rafId !== 0) {
@@ -1677,6 +1673,7 @@ export function mountContributorsPool(
   const destroy = (): void => {
     if (destroyed) return;
     destroyed = true;
+    engine.dispose();
     if (rafId !== 0) {
       win.cancelAnimationFrame(rafId);
       rafId = 0;
@@ -1697,6 +1694,8 @@ export function mountContributorsPool(
   return {
     updateDataset(next) {
       if (destroyed) return;
+      lastCardKey = null;
+      lastCardPeerCount = -1;
       engine.updateDataset(next);
       rebuildEvolutionTimeline(next);
     },

@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { KimiAdapter, type KimiAcpTransportLike } from "../src/kimi-adapter.js";
-import { KimiRollbackError } from "../src/native-rollback.js";
+import { KimiRollbackError, rollbackKimiNativeSession } from "../src/native-rollback.js";
 import {
   createKimiNativeSessionRef,
   extractKimiUsageFromWireLog,
@@ -333,6 +333,64 @@ describe("Kimi native rollback", () => {
     expect(closeSpies[0]).toHaveBeenCalledTimes(1);
     expect(closeSpies[1]).toHaveBeenCalledTimes(1);
   });
+
+  it("restores a rolled-back session whose model advertises no thinking options", async () => {
+    await save("source", records);
+    const native = vi.fn(async () => {
+      await save("derived", records.slice(0, 2));
+      return {
+        sessionId: "derived",
+        model: "no-think-model",
+        thinking: "medium",
+        mode: "plan" as const,
+      };
+    });
+    const config: Record<string, string> = { model: "no-think-model", mode: "plan" };
+    const transport = {
+      sessionId: "derived",
+      isClosed: false,
+      setActivePromptHandler: vi.fn(),
+      setSessionEventHandler: vi.fn(),
+      inspect: vi.fn(),
+      prompt: vi.fn(),
+      cancel: vi.fn(),
+      close: vi.fn(),
+      openSession: vi.fn(async () => ({
+        sessionId: "derived",
+        configOptions: [
+          { id: "model", currentValue: "no-think-model" },
+          { id: "mode", currentValue: "plan" },
+        ],
+      })),
+      setConfigOption: vi.fn(async (id: string, value: string) => {
+        config[id] = value;
+        return Object.entries(config).map(([id, currentValue]) => ({ id, currentValue }));
+      }),
+    } satisfies KimiAcpTransportLike;
+    const adapter = new KimiAdapter(
+      { environment: { KIMI_CODE_HOME: nativeHome } },
+      {
+        resolveExecutable: () => "kimi",
+        createTransport: () => transport,
+        rollbackNativeSession: native,
+      },
+    );
+    const result = await adapter.open({
+      kind: "rollbackLastTurn",
+      sourceRef: createKimiNativeSessionRef("source", root),
+      cwd: root,
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error(result.error.message);
+    expect(result.value.initialState).toMatchObject({
+      effectiveModel: encodeKimiModelRef("no-think-model"),
+      effectivePermissionModeId: "plan",
+      availableThinkingOptions: [],
+    });
+    expect(transport.setConfigOption).not.toHaveBeenCalledWith("thinking", expect.anything());
+    expect(transport.setConfigOption).not.toHaveBeenCalledWith("mode", "plan");
+    await adapter.close();
+  });
 });
 
 it("reads the active native branch after repeated undo and continuation, including usage", async () => {
@@ -357,4 +415,208 @@ it("reads the active native branch after repeated undo and continuation, includi
       wire([{ type: "agent.switched", branch: "b1", base: { branch: "missing", line: 0 } }]),
     ),
   ).toThrow("Invalid Kimi branch base");
+});
+
+describe("rollbackKimiNativeSession HTTP protocol", () => {
+  let root: string;
+  beforeEach(async () => {
+    root = await mkdtemp(path.join(os.tmpdir(), "kimi-native-rollback-"));
+  });
+  afterEach(async () => {
+    await rm(root, { recursive: true, force: true });
+  });
+
+  async function writeFakeKimiCli(mode: "kap" | "kap-undo-40911" | "kap-busy-40901" | "legacy") {
+    const logPath = path.join(root, `requests-${mode}.jsonl`);
+    const scriptPath = path.join(root, `fake-kimi-${mode}.mjs`);
+    const script = `
+import http from "node:http";
+import fs from "node:fs";
+
+const mode = ${JSON.stringify(mode)};
+const logPath = ${JSON.stringify(logPath)};
+const token = "test-ephemeral-token";
+const server = http.createServer((req, res) => {
+  let raw = "";
+  req.on("data", (chunk) => (raw += chunk));
+  req.on("end", () => {
+    const body = raw ? JSON.parse(raw) : undefined;
+    fs.appendFileSync(logPath, JSON.stringify({ method: req.method, url: req.url, body }) + "\\n");
+    if (req.headers.authorization !== "Bearer " + token) {
+      res.writeHead(401, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ message: "unauthorized" }));
+      return;
+    }
+    const send = (status, payload) => {
+      res.writeHead(status, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(payload));
+    };
+    if (req.method === "POST" && req.url === "/api/v1/sessions/source:fork") {
+      return send(200, { code: 0, msg: "success", data: { id: "derived-1" } });
+    }
+    if (req.method === "POST" && req.url === "/api/v1/sessions/derived-1:archive") {
+      return send(200, { code: 0, msg: "success", data: { archived: true } });
+    }
+    if (req.method === "POST" && req.url === "/api/v1/shutdown") {
+      send(200, { code: 0, msg: "success", data: {} });
+      setImmediate(() => server.close(() => process.exit(0)));
+      return;
+    }
+    if (mode === "legacy") {
+      if (req.method === "GET" && req.url === "/api/v1/sessions/derived-1/status") {
+        return send(200, {
+          code: 0,
+          data: { model: "legacy-model", thinking_level: "medium", permission: "manual", plan_mode: false },
+        });
+      }
+      if (req.method === "POST" && req.url === "/api/v1/sessions/derived-1:undo") {
+        if (body?.count !== 1) return send(200, { code: 40001, message: "expected count=1" });
+        return send(200, { code: 0, data: {} });
+      }
+      return send(404, { statusCode: 404, error: "Not Found", message: "Route " + req.method + ":" + req.url + " not found" });
+    }
+    if (req.method === "POST" && req.url === "/api/v1/sessions/derived-1/profile") {
+      return send(200, {
+        code: 0,
+        msg: "success",
+        data: {
+          session: { id: "derived-1" },
+          agent: { model: "kimi-k2", thinking: "high", permission_mode: "auto", plan_mode: false },
+        },
+      });
+    }
+    if (req.method === "GET" && req.url === "/api/v1/sessions/derived-1/agents/main/turns?page_size=1") {
+      return send(200, {
+        code: 0,
+        msg: "success",
+        data: { turns: [{ turn_id: "t_last_turn", ordinal: 1, kind: "agent", status: "ended" }] },
+      });
+    }
+    if (req.method === "POST" && req.url === "/api/v1/sessions/derived-1:undo") {
+      if (typeof body?.turn_id !== "string") {
+        return send(200, { code: 40001, msg: "expected string at turn_id", data: null });
+      }
+      if (mode === "kap-undo-40911") {
+        return send(200, { code: 40911, msg: "compaction boundary", data: null });
+      }
+      if (mode === "kap-busy-40901") {
+        return send(200, { code: 40901, msg: "session is running a turn", data: null });
+      }
+      return send(200, { code: 0, msg: "success", data: { removed_turn_ids: [body.turn_id] } });
+    }
+    return send(404, { statusCode: 404, error: "Not Found", message: "Route " + req.method + ":" + req.url + " not found" });
+  });
+});
+server.listen(0, "127.0.0.1", () => {
+  const { port } = server.address();
+  process.stdout.write("http://127.0.0.1:" + port + "/#token=" + token + "\\n");
+});
+`;
+    await writeFile(scriptPath, script, "utf8");
+    const binPath =
+      process.platform === "win32"
+        ? path.join(root, `kimi-${mode}.cmd`)
+        : path.join(root, `kimi-${mode}`);
+    await writeFile(
+      binPath,
+      process.platform === "win32"
+        ? `@"${process.execPath}" "${scriptPath}" %*\r\n`
+        : `#!/bin/sh\nexec "${process.execPath}" "${scriptPath}" "$@"\n`,
+      { mode: 0o755 },
+    );
+    return { binPath, logPath };
+  }
+
+  it("uses KAP profile, turns, and turn_id undo routes on Kimi 2.11+", async () => {
+    const { binPath, logPath } = await writeFakeKimiCli("kap");
+    const result = await rollbackKimiNativeSession({
+      command: binPath,
+      cwd: root,
+      environment: process.env,
+      sourceSessionId: "source",
+      timeoutMs: 10_000,
+    });
+    expect(result).toEqual({
+      sessionId: "derived-1",
+      model: "kimi-k2",
+      thinking: "high",
+      mode: "auto",
+    });
+    const requests = (await readFile(logPath, "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { method: string; url: string; body?: unknown });
+    expect(requests.map((r) => `${r.method} ${r.url}`)).toEqual([
+      "POST /api/v1/sessions/source:fork",
+      "POST /api/v1/sessions/derived-1/profile",
+      "GET /api/v1/sessions/derived-1/agents/main/turns?page_size=1",
+      "POST /api/v1/sessions/derived-1:undo",
+      "POST /api/v1/shutdown",
+    ]);
+    expect(requests[1]?.body).toEqual({ agent_config: {} });
+    expect(requests[3]?.body).toEqual({ turn_id: "t_last_turn" });
+  });
+
+  it("falls back to legacy /status and count undo when /profile returns 404", async () => {
+    const { binPath, logPath } = await writeFakeKimiCli("legacy");
+    const result = await rollbackKimiNativeSession({
+      command: binPath,
+      cwd: root,
+      environment: process.env,
+      sourceSessionId: "source",
+      timeoutMs: 10_000,
+    });
+    expect(result).toEqual({
+      sessionId: "derived-1",
+      model: "legacy-model",
+      thinking: "medium",
+      mode: "default",
+    });
+    const requests = (await readFile(logPath, "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { method: string; url: string; body?: unknown });
+    expect(requests.map((r) => `${r.method} ${r.url}`)).toEqual([
+      "POST /api/v1/sessions/source:fork",
+      "POST /api/v1/sessions/derived-1/profile",
+      "GET /api/v1/sessions/derived-1/status",
+      "POST /api/v1/sessions/derived-1:undo",
+      "POST /api/v1/shutdown",
+    ]);
+    expect(requests[3]?.body).toEqual({ count: 1 });
+  });
+
+  it("maps KAP 40911 and 40901 error envelopes with msg and archives the derived fork", async () => {
+    const unsupported = await writeFakeKimiCli("kap-undo-40911");
+    await expect(
+      rollbackKimiNativeSession({
+        command: unsupported.binPath,
+        cwd: root,
+        environment: process.env,
+        sourceSessionId: "source",
+        timeoutMs: 10_000,
+      }),
+    ).rejects.toMatchObject({
+      code: "unsupported",
+      message: expect.stringContaining("compaction boundary"),
+    });
+    expect(await readFile(unsupported.logPath, "utf8")).toContain(
+      "/api/v1/sessions/derived-1:archive",
+    );
+
+    const busy = await writeFakeKimiCli("kap-busy-40901");
+    await expect(
+      rollbackKimiNativeSession({
+        command: busy.binPath,
+        cwd: root,
+        environment: process.env,
+        sourceSessionId: "source",
+        timeoutMs: 10_000,
+      }),
+    ).rejects.toMatchObject({
+      code: "sessionBusy",
+      message: expect.stringContaining("session is running a turn"),
+    });
+    expect(await readFile(busy.logPath, "utf8")).toContain("/api/v1/sessions/derived-1:archive");
+  });
 });

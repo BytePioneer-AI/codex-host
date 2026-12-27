@@ -1,5 +1,9 @@
 import { parseAnnotatedMessage } from "@codexhost/shared-contracts/annotations";
 import {
+  splitBrowserAnnotationsPrompt,
+  type BrowserElementAnnotation,
+} from "@codexhost/shared-contracts/browser-annotation";
+import {
   parseBrowserHandbackNotice,
   parseThreadWatchNoticeSections,
   parseUiCardReceiptMessages,
@@ -23,6 +27,7 @@ import {
 
 export interface ResolvedUserBubbleEnvelope {
   readonly text: string;
+  readonly browserAnnotations: readonly BrowserElementAnnotation[];
   readonly notice: ParsedThreadWatchNoticeSection[] | undefined;
   readonly browserHandback: BrowserHandbackNotice | undefined;
   readonly groupContext: ParsedGroupContextMessage | null;
@@ -61,6 +66,7 @@ export function resolveUserBubbleEnvelope(rawTexts: readonly string[]): Resolved
   ) {
     return {
       text: rawText,
+      browserAnnotations: [],
       notice: rawNotice,
       browserHandback: rawBrowserHandback,
       groupContext: rawGroupContext,
@@ -69,7 +75,24 @@ export function resolveUserBubbleEnvelope(rawTexts: readonly string[]): Resolved
       uiCardReceipts: rawUiCardReceipts,
     };
   }
-  const text = rawTexts.map((part) => parseAnnotatedMessage(part).body).join("");
+  const browserAnnotations: BrowserElementAnnotation[] = [];
+  const strippedParts = rawTexts.map((part) => {
+    const split = splitBrowserAnnotationsPrompt(part);
+    if (split !== null) {
+      browserAnnotations.push(...split.annotations);
+      return split.text;
+    }
+    return part;
+  });
+  let partsForResponse = strippedParts;
+  if (browserAnnotations.length === 0 && rawTexts.length > 1) {
+    const joinedSplit = splitBrowserAnnotationsPrompt(rawText);
+    if (joinedSplit !== null) {
+      browserAnnotations.push(...joinedSplit.annotations);
+      partsForResponse = [joinedSplit.text];
+    }
+  }
+  const text = partsForResponse.map((part) => parseAnnotatedMessage(part).body).join("");
   const notice = parseThreadWatchNoticeSections(text);
   const browserHandback = notice ? undefined : parseBrowserHandbackNotice(text);
   const groupContext = notice || browserHandback ? null : parseGroupContextMessage(text);
@@ -81,6 +104,7 @@ export function resolveUserBubbleEnvelope(rawTexts: readonly string[]): Resolved
       : parseUiCardReceiptMessages(text);
   return {
     text,
+    browserAnnotations,
     notice,
     browserHandback,
     groupContext,

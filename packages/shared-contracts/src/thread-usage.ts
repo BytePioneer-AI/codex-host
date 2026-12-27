@@ -360,10 +360,48 @@ export const threadUsageInspectionParamsSchema = z
   .object({
     threadId: hostThreadIdSchema,
     refresh: z.literal("exact").optional(),
+    includeSubagents: z.literal(true).optional(),
   })
   .strict();
 
 export type ThreadUsageInspectionParams = z.infer<typeof threadUsageInspectionParamsSchema>;
+
+const rollupContributionFields = {
+  inputTokens: nonNegativeSafeIntegerSchema.optional(),
+  cachedInputTokens: nonNegativeSafeIntegerSchema.optional(),
+  cacheWriteInputTokens: nonNegativeSafeIntegerSchema.optional(),
+  outputTokens: nonNegativeSafeIntegerSchema.optional(),
+  totalTokens: nonNegativeSafeIntegerSchema.optional(),
+  totalCostUsd: finiteNonNegativeNumberSchema.optional(),
+  costSource: z.enum(["publicPrice", "native"]).optional(),
+  unpricedModels: z.array(z.string().min(1)).min(1).optional(),
+  incomplete: z.boolean().optional(),
+} as const;
+
+export const threadSubagentUsageEntrySchema = z
+  .object({
+    threadId: z.string().min(1).max(512),
+    parentThreadId: z.string().min(1).max(512),
+    depth: z.number().int().min(1).max(64),
+    title: z.string().min(1).max(200).optional(),
+    ...rollupContributionFields,
+  })
+  .strict();
+
+export type ThreadSubagentUsageEntry = z.infer<typeof threadSubagentUsageEntrySchema>;
+
+export const threadUsageSubagentRollupSchema = z
+  .object({
+    subagentCount: z.number().int().min(1).max(10_000),
+    ...rollupContributionFields,
+    incomplete: z.boolean(),
+    incompleteSubagentCount: z.number().int().min(0).max(10_000).optional(),
+    self: z.object(rollupContributionFields).strict(),
+    subagents: z.array(threadSubagentUsageEntrySchema).max(200),
+  })
+  .strict();
+
+export type ThreadUsageSubagentRollup = z.infer<typeof threadUsageSubagentRollupSchema>;
 
 export const threadUsageInspectionSchema = z
   .object({
@@ -375,6 +413,8 @@ export const threadUsageInspectionSchema = z
     /** Whether this source can provide cached account quota (credits or a prepaid balance)
      * independently of usage. */
     accountCreditsSupported: z.boolean().optional(),
+    /** Optional recursive token and cost rollup across confirmed descendant subagents. */
+    subagentRollup: threadUsageSubagentRollupSchema.optional(),
   })
   .strict();
 

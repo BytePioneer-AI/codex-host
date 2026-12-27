@@ -41,6 +41,7 @@ import {
 import { isSystemProxyVariable, requestDesktopRemoteConnections } from "@codexhost/desktop-control";
 import { CodexEngineController } from "./codex-engine.js";
 import { invalidateHarnessInstallationCache } from "./harness-installation.js";
+import { HarnessProbeCache } from "./harness-probe-cache.js";
 import type { CodexAuthChangedEvent, OfficialCodexRuntimeControl } from "./native-account-host.js";
 import type { RuntimeMaintenance } from "./runtime-maintenance.js";
 import { readThreadCatalog } from "./thread-catalog.js";
@@ -69,6 +70,11 @@ import { SkillLibrary } from "@codexhost/skill-library";
 import { SKILLS_LIST_METHOD, SKILLS_CHANGED_METHOD } from "@codexhost/shared-contracts";
 import { resolveThreadDisplayName, subagentIdentity } from "@codexhost/shared-contracts";
 import { handleSkillsList } from "./skill-library-host.js";
+import {
+  collectHostUsageNotificationTargets,
+  createHostRollupInspector,
+  runThreadUsageInspection,
+} from "./usage-subagent-rollup.js";
 import {
   EXTERNAL_RESUME_INTERRUPTED_UNSUPPORTED,
   RESUME_INTERRUPTED_TASK_TRIGGER,
@@ -261,8 +267,6 @@ import type {
   HostQuestionInteraction,
 } from "@codexhost/harness-adapter";
 import {
-  parseHarnessAccountBalance,
-  parseHarnessAccountCredits,
   nativeUsageForPublication,
   type HostEvent,
   type HostUsage,
@@ -272,6 +276,7 @@ import type {
   HarnessUsageStatisticsAdapter,
 } from "@codexhost/harness-adapter/plugin";
 import {
+  canOverwriteTitleSource,
   storedThreadMetadataV1Schema,
   type StoredSectionPlacementV1,
   type StoredThreadSection,
@@ -346,7 +351,6 @@ import {
   permissionModeFixedAtCreate,
   HARNESS_PERMISSION_MODE_CATALOG_MAX_LENGTH,
   sameHarnessModelRef,
-  type AccountBalanceSnapshot,
   type AccountCreditsSnapshot,
   type HarnessModelRef,
   type HarnessPermissionModeId,
@@ -1279,6 +1283,7 @@ export class AppServerHost {
   readonly #preferences: HarnessPreferencesStore;
   #appliedPreferenceRevision = -1;
   readonly #accountInspections: HarnessAccountInspectionCache;
+  readonly #probeCache = new HarnessProbeCache();
   #unsubscribeAvailability: (() => void) | undefined;
   #unsubscribeAccountInspections: (() => void) | undefined;
   #unsubscribeCodexAuthChanged: (() => void) | undefined;
@@ -1511,6 +1516,7 @@ export class AppServerHost {
       });
     this.#client = new ClientChannelHost({
       events: this.clientEvents,
+      titleAdapters: () => this.#externalAdapters,
       diagnoseNativeTitle: (event) =>
         this.#diagnose(`Native thread title: ${JSON.stringify(event)}`),
       interactions: {
@@ -2492,6 +2498,10 @@ export class AppServerHost {
       modelPrices: this.#modelPrices,
       usageStatistics: this.#options.usageStatistics,
       externalAdapters: this.#externalAdapters,
+      probeCache: this.#probeCache,
+      invalidateAvailability: (harnessId) => {
+        void this.#options.availabilityCache?.invalidate(harnessId);
+      },
       sessionCatalog: (threadId, harnessId) => {
         const live = this.#externalRuntime.get(threadId);
         return live?.harnessId === harnessId ? live.session.modelCatalog?.() : undefined;
@@ -2759,6 +2769,10 @@ export class AppServerHost {
               : [],
         ),
       () => this.#repository.listSummaries(),
+      {
+        listThreadSummaries: () => this.#repository.listSummaries(),
+        listDelegations: () => this.#repository.listDelegations(),
+      },
     );
   }
 
@@ -2808,6 +2822,7 @@ export class AppServerHost {
         .filter(({ id, kind }) => kind === "usage" || this.#externalAdapters.has(id)) ?? [];
     this.#memberHarnessInspector?.invalidate(id);
     this.#accountInspections.invalidate(id);
+    this.#probeCache.invalidate(id);
     invalidateHarnessInstallationCache(id, this.#plugins?.adapters.get(id));
     await this.#options.availabilityCache?.invalidate(id);
     this.clientEvents.harnessInspectionChanged(id, true);
@@ -2870,6 +2885,8 @@ export class AppServerHost {
     for (const [id, adapter] of plugins.adapters) {
       if (!onlyId || onlyId === id) this.#externalAdapters.set(id, adapter);
     }
+    if (onlyId) this.#probeCache.invalidate(onlyId);
+    else this.#probeCache.invalidateAll();
   }
 
   async #closeAdapters(): Promise<void> {
@@ -2938,6 +2955,7 @@ export class AppServerHost {
     broadcastToSiblings: boolean,
   ): void {
     const codexId = harnessIdSchema.parse("codex");
+    this.#probeCache.invalidateAuth("codex");
     if (!options.liveChanged) {
       this.clientEvents.harnessAccountsChanged(codexId);
       if (!this.#options.externalOnly) {
@@ -2952,6 +2970,7 @@ export class AppServerHost {
     }
 
     this.#officialRateLimits.clear();
+    this.#probeCache.invalidate("codex");
     void this.#options.availabilityCache?.invalidate("codex");
     this.#memberHarnessInspector?.invalidate(codexId);
     this.clientEvents.harnessAccountsChanged(codexId);
@@ -3012,6 +3031,7 @@ export class AppServerHost {
     options?: { readonly recycleSessions?: boolean },
   ): void {
     const externalId = harnessId as ExternalHarnessId;
+    this.#probeCache.invalidate(harnessId);
     void this.#options.availabilityCache?.invalidate(harnessId);
     this.#accountInspections.invalidate(harnessId as HarnessId);
     invalidateHarnessInstallationCache(harnessId, this.#externalAdapters.get(externalId));
@@ -3044,6 +3064,7 @@ export class AppServerHost {
     try {
       // The cache may be shared by several connections; each forwards changes to its clients.
       this.#unsubscribeAvailability = this.#options.availabilityCache?.subscribe((harnessId) => {
+        this.#probeCache.invalidateInspect(harnessId);
         this.#memberHarnessInspector?.invalidate(harnessId as HarnessId);
         this.clientEvents.harnessInspectionChanged(harnessId);
         // Desktop treats notInstalled and ready as settled and does not poll them.
@@ -4924,7 +4945,8 @@ export class AppServerHost {
     // Don't delay the native protocol while the plugin is loading.
     void (this.#usagePluginsReady ?? Promise.resolve())
       .then(async () => {
-        for (const threadId of this.#observedSessionUsage.observe(value, observedAtMs)) {
+        const observed = this.#observedSessionUsage.observe(value, observedAtMs);
+        for (const threadId of await this.#usageNotificationTargets(observed)) {
           if (this.#options.externalOnly)
             this.clientEvents.changed(threadId, THREAD_USAGE_UPDATED_METHOD);
           else
@@ -9528,7 +9550,15 @@ export class AppServerHost {
           ? await availabilityCache.inspect(availabilityRequest, (refresh) =>
               adapter.inspect(refresh ? { ...inspectInput, refresh } : inspectInput),
             )
-          : await adapter.inspect(inspectInput);
+          : await this.#probeCache.inspect(
+              params.data,
+              () => adapter.inspect(inspectInput),
+              (value) => {
+                if (!isCurrent()) return undefined;
+                const parsed = harnessInspectionSchema.safeParse(value);
+                return parsed.success && parsed.data.status === "ready" ? parsed.data : undefined;
+              },
+            );
     } catch (error) {
       await this.#writer.json(
         rpcError(request, -32077, `Harness inspection failed: ${errorMessage(error)}`),
@@ -9536,6 +9566,9 @@ export class AppServerHost {
       return;
     } finally {
       if (params.data.refresh && isCurrent()) {
+        if (params.data.purpose === "availability" && this.#options.availabilityCache) {
+          this.#probeCache.invalidateInspect(params.data.harnessId);
+        }
         invalidateHarnessInstallationCache(params.data.harnessId);
         this.#memberHarnessInspector?.invalidate(params.data.harnessId);
         this.clientEvents.harnessInspectionChanged(params.data.harnessId);
@@ -9881,69 +9914,59 @@ export class AppServerHost {
       await this.#writer.json(rpcError(request, location.error.code, location.error.message));
       return;
     }
-    if (location.kind === "official") {
-      if (params.data.refresh !== undefined) {
-        await this.#writer.json(
-          rpcError(request, -32602, "Exact Usage refresh is only available for External Threads"),
-        );
-        return;
-      }
-      await this.#waitForPlugins();
-      const accountId = await this.#currentCodexAccountId();
-      if (accountId) await this.#refreshOfficialRateLimits(accountId);
-      const accountCredits = this.#officialAccountCredits(accountId ?? undefined);
-      const result = threadUsageInspectionSchema.parse({
-        threadId: params.data.threadId,
-        usage: await this.#observedSessionUsage.read(params.data.threadId),
-        accountCreditsSupported: true,
-        ...(accountCredits ? { accountCredits } : {}),
-      });
-      await this.#writer.json(rpcEnvelope(request, { result: jsonValueSchema.parse(result) }));
+    if (location.kind === "official" && params.data.refresh !== undefined) {
+      await this.#writer.json(
+        rpcError(request, -32602, "Exact Usage refresh is only available for External Threads"),
+      );
       return;
     }
-    const thread = location.thread;
-    const session = thread?.session;
-    if (thread && params.data.refresh === "exact" && typeof session?.refreshUsage === "function") {
-      const refreshUsage = session.refreshUsage;
-      void this.#refreshExternalThreadUsage(thread, () => refreshUsage.call(session));
-    }
-    const harnessId = (thread?.harnessId ?? location.record.harnessId) as ExternalHarnessId;
-    if (!thread) await this.#waitForPlugins();
-    const adapter = this.#externalAdapters.get(harnessId);
-    if (!session?.readAccountCredits && adapter?.credits && adapter.refreshCredits)
-      void Promise.resolve()
-        .then(() => adapter.refreshCredits?.())
-        .catch(() => undefined);
-    if (adapter?.balance && adapter.refreshBalance)
-      void Promise.resolve()
-        .then(() => adapter.refreshBalance?.())
-        .catch(() => undefined);
-    let credits: AccountCreditsSnapshot | null = null;
-    let balance: AccountBalanceSnapshot | null = null;
-    try {
-      credits = parseHarnessAccountCredits(
-        session?.readAccountCredits ? await session.readAccountCredits() : adapter?.credits?.(),
-      );
-    } catch {
-      // Optional account telemetry cannot fail the Thread's usage inspection.
-    }
-    try {
-      if (!credits) balance = parseHarnessAccountBalance(adapter?.balance?.());
-    } catch {
-      // Same isolation as credits.
-    }
-    const usage = thread
-      ? await this.#threadUsage(thread)
-      : this.#persistedThreadUsage(location.record);
-    const result = threadUsageInspectionSchema.parse({
-      threadId: params.data.threadId,
-      usage,
-      accountCreditsSupported:
-        typeof session?.readAccountCredits === "function" ||
-        typeof adapter?.credits === "function" ||
-        typeof adapter?.balance === "function",
-      ...(credits ? { accountCredits: credits } : {}),
-      ...(balance ? { accountBalance: balance } : {}),
+    const inspector = createHostRollupInspector({
+      observed: this.#observedSessionUsage,
+      repository: this.#repository,
+      prices: this.#modelPrices,
+      locateChild: async (childId) => {
+        const childLoc = await this.#locateExternalThread(childId);
+        if (childLoc.kind !== "external") return { kind: childLoc.kind };
+        const snap = childLoc.thread?.usageMeter.snapshotRequests();
+        const fallbackUsage = childLoc.thread
+          ? await this.#threadUsage(childLoc.thread)
+          : this.#persistedThreadUsage(childLoc.record);
+        return {
+          kind: "external",
+          requests: snap?.requests,
+          metered: Boolean(snap?.metered),
+          complete: Boolean(snap?.complete),
+          fallbackUsage,
+        };
+      },
+    });
+    const result = await runThreadUsageInspection(params.data, location.kind, {
+      inspector,
+      waitForPlugins: () => this.#waitForPlugins(),
+      currentCodexAccountId: () => this.#currentCodexAccountId(),
+      refreshOfficialRateLimits: (id) => this.#refreshOfficialRateLimits(id),
+      officialAccountCredits: (id) => this.#officialAccountCredits(id),
+      inspectExternal: async (_threadId, refresh) => {
+        if (location.kind !== "external") throw new Error("Expected external thread");
+        const { thread, record } = location;
+        const session = thread?.session;
+        if (thread && refresh === "exact" && typeof session?.refreshUsage === "function") {
+          const refreshUsage = session.refreshUsage;
+          void this.#refreshExternalThreadUsage(thread, () => refreshUsage.call(session));
+        }
+        if (!thread) await this.#waitForPlugins();
+        const snap = thread?.usageMeter.snapshotRequests();
+        return {
+          usage: thread ? await this.#threadUsage(thread) : this.#persistedThreadUsage(record),
+          selfRequests: snap?.requests,
+          selfMetered: Boolean(snap?.metered),
+          selfComplete: Boolean(snap?.complete),
+          session,
+          adapter: this.#externalAdapters.get(
+            (thread?.harnessId ?? record.harnessId) as ExternalHarnessId,
+          ),
+        };
+      },
     });
     await this.#writer.json(rpcEnvelope(request, { result: jsonValueSchema.parse(result) }));
   }
@@ -12157,7 +12180,13 @@ export class AppServerHost {
       return;
     }
     const ifUnnamed = automatic !== undefined;
-    if (ifUnnamed && location.record.title) {
+    const source =
+      automatic === "fallback"
+        ? "prompt-fallback"
+        : automatic === "generated"
+          ? "generated"
+          : "user";
+    if (ifUnnamed && !canOverwriteTitleSource(location.record, source)) {
       await this.#writer.json(rpcEnvelope(request, { result: {} }));
       return;
     }
@@ -12165,7 +12194,7 @@ export class AppServerHost {
     try {
       record = await this.#repository.setTitle(location.record.hostThreadId, name, {
         ifUnnamed,
-        ...(automatic === "fallback" ? { source: "prompt-fallback" } : {}),
+        source,
       });
     } catch {
       await this.#writer.json(
@@ -14314,7 +14343,7 @@ export class AppServerHost {
       if (
         this.#externalRuntime.get(thread.id) !== thread ||
         thread.record.state !== "ready" ||
-        (thread.record.title && !thread.record.titleIsPromptFallback) ||
+        !canOverwriteTitleSource(thread.record, "native") ||
         typeof event.title !== "string" ||
         !event.title.trim()
       )
@@ -14380,10 +14409,7 @@ export class AppServerHost {
       });
       if (event.usage === null) {
         thread.usageTurnId = null;
-        await this.#writer.json({
-          method: THREAD_USAGE_UPDATED_METHOD,
-          params: { threadId: thread.id },
-        });
+        await this.#notifyThreadUsage(thread);
         return;
       }
       const turnId = event.observedForTurnId
@@ -14396,10 +14422,7 @@ export class AppServerHost {
         await waitForTurnResponse(thread, turnId);
         await this.#writeExternalUsage(thread, turnId);
       }
-      await this.#writer.json({
-        method: THREAD_USAGE_UPDATED_METHOD,
-        params: { threadId: thread.id },
-      });
+      await this.#notifyThreadUsage(thread);
       return;
     }
     if (
@@ -15436,11 +15459,13 @@ export class AppServerHost {
     }
   }
 
+  #usageNotificationTargets(ids: Iterable<string>): Promise<string[]> {
+    return collectHostUsageNotificationTargets(ids, this.#observedSessionUsage, this.#repository);
+  }
+
   async #notifyThreadUsage(thread: ExternalThread): Promise<void> {
-    await this.#writer.json({
-      method: THREAD_USAGE_UPDATED_METHOD,
-      params: { threadId: thread.id },
-    });
+    for (const threadId of await this.#usageNotificationTargets([thread.id]))
+      await this.#writer.json({ method: THREAD_USAGE_UPDATED_METHOD, params: { threadId } });
   }
 
   /** Host-observed Turn timing; returns true when a derived metric changed. */

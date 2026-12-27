@@ -123,9 +123,11 @@ export {
   SidebarBrowserBridgeClientError,
   forwardSidebarBrowserBridgeRequest,
   readSidebarBrowserBridgeDescriptor,
+  readSidebarBrowserBridgeDescriptors,
   resolveSidebarBrowserAgentLabel,
   routeSidebarBrowserControlRequest,
   sidebarBrowserBridgeDescriptorPath,
+  sidebarBrowserBridgeDirectory,
 } from "./sidebar-browser-bridge-client.js";
 export type {
   SidebarBrowserBridgeClientOptions,

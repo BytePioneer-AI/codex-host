@@ -1,3 +1,4 @@
+import { sendRendererThreadUsageInspect } from "./renderer-usage-control.js";
 import {
   EXTENSION_AUTO_STAR_GET_METHOD,
   EXTENSION_AUTO_STAR_SET_METHOD,
@@ -210,8 +211,6 @@ import {
   threadThinkingSelectParamsSchema,
   threadOwnershipListParamsSchema,
   threadOwnershipListResultSchema,
-  threadUsageInspectionParamsSchema,
-  threadUsageInspectionSchema,
   RELEASE_ANNOUNCEMENT_ACKNOWLEDGE_METHOD,
   RELEASE_ANNOUNCEMENT_GET_METHOD,
   releaseAnnouncementAcknowledgeParamsSchema,
@@ -496,6 +495,7 @@ export interface RendererModelClient
     listener: (update: ThreadUsageInspection) => void,
     isInterested?: (threadId: HostThreadId) => boolean,
     visibility?: Document,
+    shouldIncludeSubagents?: (threadId: HostThreadId) => boolean,
   ): () => void;
   selectThreadModel(input: ThreadModelSelectParams): Promise<HarnessModelSelectionState>;
   selectThreadThinking(input: ThreadThinkingSelectParams): Promise<HarnessModelSelectionState>;
@@ -756,13 +756,8 @@ export function createRendererModelClient(
     const result = await manager.sendRequest(THREAD_COMMAND_EXECUTE_METHOD, params);
     return threadCommandExecuteResultSchema.parse(result);
   };
-  const inspectThreadUsage = async (
-    input: ThreadUsageInspectionParams,
-  ): Promise<ThreadUsageInspection> => {
-    const params = threadUsageInspectionParamsSchema.parse(input);
-    const result = await manager.sendRequest(THREAD_USAGE_INSPECT_METHOD, params);
-    return threadUsageInspectionSchema.parse(result);
-  };
+  const inspectThreadUsage = (input: ThreadUsageInspectionParams): Promise<ThreadUsageInspection> =>
+    sendRendererThreadUsageInspect(manager, THREAD_USAGE_INSPECT_METHOD, input);
   const selectThreadModel = async (
     input: ThreadModelSelectParams,
   ): Promise<HarnessModelSelectionState> => {
@@ -1130,6 +1125,7 @@ export function createRendererModelClient(
       listener: (update: ThreadUsageInspection) => void,
       isInterested: (threadId: HostThreadId) => boolean = () => true,
       visibility?: Document,
+      shouldIncludeSubagents: (threadId: HostThreadId) => boolean = () => false,
     ): () => void {
       const notifications = notificationTarget(source);
       if (!notifications?.addNotificationCallback) {
@@ -1142,7 +1138,11 @@ export function createRendererModelClient(
             const threadId = notifiedThreadId(notification);
             if (threadId) notify(threadId);
           }),
-        inspectThreadUsage,
+        (params) =>
+          inspectThreadUsage({
+            ...params,
+            ...(shouldIncludeSubagents(params.threadId) ? { includeSubagents: true } : {}),
+          }),
         listener,
         isInterested,
         visibility,

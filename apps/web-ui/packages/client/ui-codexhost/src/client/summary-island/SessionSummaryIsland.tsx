@@ -15,6 +15,7 @@ import {
   type ReactNode,
 } from "react";
 import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
+import { createShellResizeDeferrer } from "@deepseek-ai/dsh-client-ui-primitives";
 import type {
   SessionListState,
   SessionSummary,
@@ -625,22 +626,29 @@ export function SessionFloatingSummaryIsland({
       );
     };
     measure();
+    const deferrer = createShellResizeDeferrer(host, measure);
+    const onGeometryChange = (): void => {
+      if (deferrer.defer()) return;
+      measure();
+    };
     let mutationObserver: MutationObserver | undefined;
     if (contentEl !== null && typeof MutationObserver !== "undefined") {
-      mutationObserver = new MutationObserver(measure);
+      mutationObserver = new MutationObserver(onGeometryChange);
       mutationObserver.observe(contentEl, { attributes: true, attributeFilter: ["style"] });
     }
     if (typeof ResizeObserver === "undefined") {
-      window.addEventListener("resize", measure);
+      window.addEventListener("resize", onGeometryChange);
       return () => {
-        window.removeEventListener("resize", measure);
+        deferrer.dispose();
+        window.removeEventListener("resize", onGeometryChange);
         mutationObserver?.disconnect();
         controller.clearPaneLayout(sessionId);
       };
     }
-    const observer = new ResizeObserver(measure);
+    const observer = new ResizeObserver(onGeometryChange);
     observer.observe(host);
     return () => {
+      deferrer.dispose();
       observer.disconnect();
       mutationObserver?.disconnect();
       controller.clearPaneLayout(sessionId);

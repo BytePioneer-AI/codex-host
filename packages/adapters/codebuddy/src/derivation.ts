@@ -33,6 +33,8 @@ import {
   nativeHistoryRows,
   nativeRawHistoryRows,
   nativeRowsDigest,
+  normalizeForkProviderData,
+  sameInheritedCopyRow,
   snapshotFromHistory,
   validateNativeRef,
 } from "./history.js";
@@ -165,6 +167,8 @@ export async function copyCodeBuddySession(
   });
 }
 
+const PROMPT_CONTEXT_FOR_KEY = "__codebuddyPromptContextFor";
+
 function withoutIdentity(row: Row) {
   const result = { ...row };
   delete result.id;
@@ -172,6 +176,60 @@ function withoutIdentity(row: Row) {
   delete result.logicalParentId;
   delete result.sessionId;
   return result;
+}
+
+/** Native `--fork-session` keeps IDs and parent edges but strips sessionId and goal metadata. */
+export function assertNativeCopyPrefix(source: Row[], copied: Row[], targetSessionId?: string) {
+  if (copied.length !== source.length)
+    throw new CodeBuddyError("unsupported", "Native history copy changed the source prefix");
+  for (const [index, row] of source.entries()) {
+    const clone = copied[index];
+    if (!clone || !sameInheritedCopyRow(row, clone, targetSessionId))
+      throw new CodeBuddyError("unsupported", "Native history copy changed the source prefix");
+  }
+}
+
+function sameForkedPrefixRow(row: Row, clone: Row, ids: ReadonlyMap<string, string>) {
+  if (
+    ["parentId", "logicalParentId"].some(
+      (key) => text(clone[key]) !== (ids.get(text(row[key])) ?? ""),
+    )
+  )
+    return false;
+  const normalized = normalizeForkProviderData(withoutIdentity(row), withoutIdentity(clone));
+  const left = normalized.source;
+  const right = normalized.copied;
+  if (
+    typeof left.providerData === "object" &&
+    left.providerData !== null &&
+    !Array.isArray(left.providerData) &&
+    typeof right.providerData === "object" &&
+    right.providerData !== null &&
+    !Array.isArray(right.providerData)
+  ) {
+    const leftProvider = left.providerData as Row;
+    const rightProvider = right.providerData as Row;
+    const sourcePromptContextFor = leftProvider[PROMPT_CONTEXT_FOR_KEY];
+    if (typeof sourcePromptContextFor === "string") {
+      const mapped = ids.get(sourcePromptContextFor);
+      const clonePromptContextFor = rightProvider[PROMPT_CONTEXT_FOR_KEY];
+      const validRemap =
+        mapped !== undefined
+          ? clonePromptContextFor === mapped || clonePromptContextFor === sourcePromptContextFor
+          : !(PROMPT_CONTEXT_FOR_KEY in rightProvider) ||
+            clonePromptContextFor === sourcePromptContextFor;
+      if (!validRemap) return false;
+      const nextLeft = { ...leftProvider };
+      const nextRight = { ...rightProvider };
+      delete nextLeft[PROMPT_CONTEXT_FOR_KEY];
+      delete nextRight[PROMPT_CONTEXT_FOR_KEY];
+      return isDeepStrictEqual(
+        { ...left, providerData: nextLeft },
+        { ...right, providerData: nextRight },
+      );
+    }
+  }
+  return isDeepStrictEqual(left, right);
 }
 
 /** Native /fork remaps IDs; compare content and both parent edges, not generated IDs. */
@@ -182,12 +240,7 @@ export function assertCopiedPrefix(source: Row[], copied: Row[]) {
   for (const [index, row] of source.entries()) {
     const clone = copied[index];
     if (!clone) throw new CodeBuddyError("unsupported", "Native Fork omitted history");
-    if (
-      !isDeepStrictEqual(withoutIdentity(row), withoutIdentity(clone)) ||
-      ["parentId", "logicalParentId"].some(
-        (key) => text(clone[key]) !== (ids.get(text(row[key])) ?? ""),
-      )
-    )
+    if (!sameForkedPrefixRow(row, clone, ids))
       throw new CodeBuddyError(
         "unsupported",
         "Native Fork did not preserve the exact history prefix",
@@ -636,8 +689,11 @@ export async function deriveCodeBuddySession(
     ...(strictHistoryBinding ? { requirePrimary: true as const } : {}),
     inheritedContents: source.contents,
   });
-  if (!isDeepStrictEqual(nativeHistoryRows(nativeCopy.contents), sourceRows))
-    throw new CodeBuddyError("unsupported", "Native history copy changed the source prefix");
+  assertNativeCopyPrefix(
+    sourceRows,
+    nativeHistoryRows(nativeCopy.contents),
+    temporary.nativeSessionId,
+  );
   const bridge = strictHistoryBinding
     ? await bridgeCopyToTarget(
         sourceCwd,
@@ -718,8 +774,14 @@ export async function deriveCodeBuddySession(
     const opened = await client.open(input.cwd, temporary.nativeSessionId);
     if (opened.sessionId && opened.sessionId !== temporary.nativeSessionId)
       throw new CodeBuddyError("protocolError", "ACP loaded a different temporary Session");
-    const nativeState = (await openedConfiguration(opened.configOptions, profile, environment))
-      .state;
+    const nativeState = (
+      await openedConfiguration(
+        opened.configOptions,
+        profile,
+        environment,
+        record(opened.models).availableModels,
+      )
+    ).state;
     const available = await bounded(commands, 5_000, "Native command discovery", abort);
     if (!Array.isArray(available) || !available.some((entry) => record(entry).name === "fork"))
       throw new CodeBuddyError("unsupported", "Native Session does not advertise /fork");
@@ -830,30 +892,40 @@ export async function deriveCodeBuddySession(
       ...nativeState,
       ...(text(saved.model) ? { effectiveModel: modelRef(text(saved.model)) } : {}),
     };
-    const model =
-      input.kind === "rollbackLastTurn" && input.model ? input.model : state.effectiveModel;
-    const thinking =
-      input.kind === "rollbackLastTurn" && input.thinkingOptionId
-        ? input.thinkingOptionId
-        : (options.state?.effectiveThinkingOptionId ??
-          (text(saved.thinking)
-            ? harnessThinkingOptionIdSchema.parse(saved.thinking)
-            : state.effectiveThinkingOptionId));
-    const mode =
-      input.kind === "rollbackLastTurn" && input.permissionModeId
-        ? input.permissionModeId
-        : (options.state?.effectivePermissionModeId ??
-          (text(saved.mode)
-            ? harnessPermissionModeIdSchema.parse(saved.mode)
-            : state.effectivePermissionModeId));
+    const inheritedModel = state.effectiveModel;
+    const inheritedThinking = options.state
+      ? options.state.effectiveThinkingOptionId
+      : text(saved.thinking)
+        ? harnessThinkingOptionIdSchema.parse(saved.thinking)
+        : state.effectiveThinkingOptionId;
+    const inheritedMode =
+      options.state?.effectivePermissionModeId ??
+      (text(saved.mode)
+        ? harnessPermissionModeIdSchema.parse(saved.mode)
+        : state.effectivePermissionModeId);
+    const configuredRef = nativeSessionRefSchema.parse({
+      ...ref,
+      locator: {
+        ...record(ref.locator),
+        configuration: {
+          model: inheritedModel?.id ?? "",
+          mode: inheritedMode ?? "",
+          thinking: inheritedThinking ?? "",
+        },
+      },
+    });
     const resume: ResumeSessionInput = {
       kind: "resume",
-      nativeRef: ref,
+      nativeRef: configuredRef,
       cwd: input.cwd,
       ...(input.environment ? { environment: input.environment } : {}),
-      ...(model ? { model } : {}),
-      ...(thinking ? { thinkingOptionId: thinking } : {}),
-      ...(mode ? { permissionModeId: mode } : {}),
+      ...(input.kind === "rollbackLastTurn" && input.model ? { model: input.model } : {}),
+      ...(input.kind === "rollbackLastTurn" && input.thinkingOptionId
+        ? { thinkingOptionId: input.thinkingOptionId }
+        : {}),
+      ...(input.kind === "rollbackLastTurn" && input.permissionModeId
+        ? { permissionModeId: input.permissionModeId }
+        : {}),
     };
     derivationSucceeded = true;
     return resume;

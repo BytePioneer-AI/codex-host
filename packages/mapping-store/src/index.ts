@@ -1,6 +1,8 @@
 import { WORKSPACE_CONTRACT_VERSION } from "@codexhost/shared-contracts";
 
 export { hasDisplacedAntigravityTurn } from "./antigravity-turn-repair.js";
+export { canOverwriteTitleSource, effectiveTitleSource } from "./title-source.js";
+export type { TitleSourceCarrier } from "./title-source.js";
 export { MappingStore, MappingStoreError } from "./mapping-store.js";
 export type {
   MappingStoreErrorCode,

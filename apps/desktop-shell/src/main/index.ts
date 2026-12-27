@@ -48,6 +48,7 @@ function createDefaultNativeCapabilities(): NativeCapabilitiesFactory {
       notifications: bundle.notifications,
       trayAndMenu: bundle.trayMenu,
       occlusion: bundle.occlusion,
+      allowSetForegroundAny: bundle.allowSetForegroundAny,
       listSystemFonts: bundle.listSystemFonts,
       dispose: bundle.dispose,
       supportsSidebarBrowser: true,

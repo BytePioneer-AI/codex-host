@@ -26,7 +26,16 @@ export function withHostSessionTitles(
   const decorate = (sessions: UsageStatisticsSession[]): UsageStatisticsSession[] =>
     sessions.map((session) => {
       const title = titles.get(`${session.harness}\u0000${session.sessionId}`)?.title;
-      return title ? { ...session, title } : session;
+      const subagents = session.subagents?.map((sub) => {
+        const subTitle = titles.get(`${sub.harness}\u0000${sub.sessionId}`)?.title;
+        return subTitle ? { ...sub, title: subTitle } : sub;
+      });
+      if (!title && !subagents) return session;
+      return {
+        ...session,
+        ...(title ? { title } : {}),
+        ...(subagents ? { subagents } : {}),
+      };
     });
   return {
     ...result,

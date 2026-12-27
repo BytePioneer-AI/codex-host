@@ -13,6 +13,7 @@ import accountsCss from "../src/settings/accounts.css?raw";
 import { createRendererModelClient } from "../src/renderer-model-client.js";
 import { createAccountsSettingsPage } from "../src/settings/accounts-page.js";
 import {
+  ACCOUNTS_SNAPSHOT_FRESH_MS,
   clearAccountsPageSnapshot,
   clearPausedAccountProbes,
   readAccountsPageSnapshot,
@@ -1988,6 +1989,11 @@ describe("Harness Auth client bridge and unified UI", () => {
     });
     firstCleanup?.();
     firstCtrl.abort();
+
+    // Age the cached snapshot past the fresh-skip window so reopen exercises stale-while-revalidate.
+    const saved = readAccountsPageSnapshot(document);
+    expect(saved).not.toBeNull();
+    writeAccountsPageSnapshot(document, saved!, Date.now() - ACCOUNTS_SNAPSHOT_FRESH_MS - 1_000);
 
     // 2. Reopen page while all live RPCs are still pending: cached accounts & quotas paint synchronously!
     const reopenCodex = makeDeferred<CodexList>();

@@ -1482,7 +1482,21 @@ export class PeerHostClient {
         };
       }
       case "usage":
-        return rpc("codexhost/thread/usage/inspect", base);
+        return rpc("codexhost/thread/usage/inspect", { ...base, includeSubagents: true }).catch(
+          (error: unknown) => {
+            if (
+              (typeof error === "object" &&
+                error !== null &&
+                "code" in error &&
+                error.code === -32602) ||
+              (error instanceof Error &&
+                error.message.includes("Invalid Thread Usage inspection params"))
+            ) {
+              return rpc("codexhost/thread/usage/inspect", base);
+            }
+            throw error;
+          },
+        );
       case "create":
         return rpc("thread/start", { cwd: op.cwd, historyMode: "paginated" });
       case "startSelected":

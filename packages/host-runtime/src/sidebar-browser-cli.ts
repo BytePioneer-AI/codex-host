@@ -60,8 +60,9 @@ const BROWSER_FREE_TEXT_OPTIONS: ReadonlySet<string> = new Set([
 const BROWSER_COMMAND_HELP: Readonly<Record<SidebarBrowserBridgeCommand, string>> = {
   tabs: `usage: codexhost browser tabs [--format compact|json]
 List active collaborative sidebar browser tabs and attachable streamed tabs.`,
-  open: `usage: codexhost browser open <url> [--tab <key>] [--new] [--viewport <WxH|auto>] [--device desktop|phone] [--settle-ms <n>] [--timeout-ms <n>] [--format compact|json]
-Open or reuse a collaborative sidebar browser tab, navigate to <url>, and return initial snapshot + error observations.`,
+  open: `usage: codexhost browser open <url> [--tab <key>] [--new] [--viewport <WxH|auto>] [--device desktop|phone] [--settle-ms <n>] [--timeout-ms <n>] [--no-snapshot] [--format compact|json]
+Open or reuse a collaborative sidebar browser tab, navigate to <url>, and return initial snapshot + error observations.
+--no-snapshot skips the initial accessibility snapshot while keeping navigation, settle, and error diagnostics ([ERRORS DETECTED]).`,
   snapshot: `usage: codexhost browser snapshot [--tab <key>] [-i|--interactive] [--full] [--max-depth <n>] [--format compact|json]
 Capture the current page accessibility snapshot (default: interactive and modal-scoped).`,
   run: `usage: codexhost browser run [--tab <key>] (--steps '<json>' | --file <path|->) [--settle-ms <n>] [--timeout-ms <n>] [--stop-on-http-error] [--format compact|json]
@@ -85,10 +86,12 @@ Inspect console messages and uncaught page errors (default: --since-open current
 Inspect network requests and HTTP/network failures (default: --since-open current navigation window).`,
   screenshot: `usage: codexhost browser screenshot [--tab <key>] [--full-page] [--out <path>] [--format compact|json]
 Capture a screenshot of the sidebar browser tab and return a local readable absolute file path.`,
-  "run-code": `usage: codexhost browser run-code [--tab <key>] (--code '<js>' | --file <path|->) [--timeout-ms <n>] [--no-snapshot] [--format compact|json]
+  "run-code": `usage: codexhost browser run-code [--tab <key>] (--code '<js>' | --file <path|->) [--settle-ms <n>] [--timeout-ms <n>] [--no-snapshot] [--format compact|json]
 Escape hatch executing allowlisted Playwright code with (page, signal) on the bound collaborative tab.
+--settle-ms accepts an integer in 0..30000 ms (default: 1500; pass --settle-ms 0 to skip trailing settle wait).
 --timeout-ms accepts an integer in 1..120000 ms (default: 15000).
 --no-snapshot skips the trailing accessibility snapshot while keeping settle and error diagnostics ([ERRORS DETECTED]).
+page.screenshot({ path | out, fullPage? }) saves named screenshots directly (remote peers stay confined to tab artifacts).
 Action and read/state calls default to a 6000ms fast-fail timeout unless an explicit { timeout } is passed; navigations and explicit waits keep their longer timeout.
 
 Common allowlisted methods:
@@ -104,14 +107,14 @@ Read the tab's controlMode (idle|agent_driving|awaiting_user|user_control), snap
 
 export const SIDEBAR_BROWSER_HELP = `usage:
   codexhost browser tabs [--format compact|json]
-  codexhost browser open <url> [--tab <key>] [--new] [--viewport <WxH|auto>] [--device desktop|phone] [--settle-ms <n>] [--timeout-ms <n>] [--format compact|json]
+  codexhost browser open <url> [--tab <key>] [--new] [--viewport <WxH|auto>] [--device desktop|phone] [--settle-ms <n>] [--timeout-ms <n>] [--no-snapshot] [--format compact|json]
   codexhost browser snapshot [--tab <key>] [-i|--interactive] [--full] [--max-depth <n>] [--format compact|json]
   codexhost browser run [--tab <key>] (--steps '<json>' | --file <path|->) [--settle-ms <n>] [--timeout-ms <n>] [--stop-on-http-error] [--format compact|json]
   codexhost browser dialog <accept [text] | dismiss> [--tab <key>] [--text <str>] [--settle-ms <n>] [--timeout-ms <n>] [--format compact|json]
   codexhost browser console [--tab <key>] [--level error|warn|all] [--since-open | --all-navigations] [--since-action <seq>] [--grep <re>] [--limit <n>] [--format compact|json]
   codexhost browser network [--tab <key>] [--status 4xx|5xx|failed|all] [--type <csv>] [--since-open | --all-navigations] [--since-action <seq>] [--grep <re>] [--limit <n>] [--format compact|json]
   codexhost browser screenshot [--tab <key>] [--full-page] [--out <path>] [--format compact|json]
-  codexhost browser run-code [--tab <key>] (--code '<js>' | --file <path|->) [--timeout-ms <n>] [--no-snapshot] [--format compact|json]
+  codexhost browser run-code [--tab <key>] (--code '<js>' | --file <path|->) [--settle-ms <n>] [--timeout-ms <n>] [--no-snapshot] [--format compact|json]
   codexhost browser handoff --reason <text> [--tab <key>] [--format compact|json]
   codexhost browser close [--tab <key>] [--force] [--format compact|json]
   codexhost browser status [--tab <key>] [--format compact|json]
@@ -419,6 +422,7 @@ export async function parseSidebarBrowserCommand(input: {
         "--device",
         "--settle-ms",
         "--timeout-ms",
+        "--no-snapshot",
       ]);
       if (parsed.positionals.length !== 1 || !parsed.positionals[0]?.trim()) {
         throw invalidArg("browser open requires exactly one <url> argument");
@@ -437,6 +441,7 @@ export async function parseSidebarBrowserCommand(input: {
           : undefined;
       const settleMs = parseIntOption(parsed, "--settle-ms", 0, 30_000);
       const timeoutMs = parseIntOption(parsed, "--timeout-ms", 1, 120_000);
+      const noSnapshot = parseBooleanSwitch(parsed, "--no-snapshot");
       const params = validateSchema(sidebarBrowserOpenParamsSchema, {
         url: parsed.positionals[0],
         ...(tabKey !== undefined ? { tabKey } : {}),
@@ -446,6 +451,7 @@ export async function parseSidebarBrowserCommand(input: {
         ...(device !== undefined ? { device } : {}),
         ...(settleMs !== undefined ? { settleMs } : {}),
         ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+        ...(noSnapshot !== undefined ? { noSnapshot } : {}),
       });
       return {
         command,
@@ -654,7 +660,14 @@ export async function parseSidebarBrowserCommand(input: {
       return { command, params: params as JsonObject, format };
     }
     case "run-code": {
-      rejectUnknownOptions(parsed, ["--tab", "--code", "--file", "--timeout-ms", "--no-snapshot"]);
+      rejectUnknownOptions(parsed, [
+        "--tab",
+        "--code",
+        "--file",
+        "--settle-ms",
+        "--timeout-ms",
+        "--no-snapshot",
+      ]);
       if (parsed.positionals.length > 0) {
         throw invalidArg("browser run-code accepts no positional arguments");
       }
@@ -670,11 +683,13 @@ export async function parseSidebarBrowserCommand(input: {
         file !== undefined
           ? await readBoundedFileOrStdin(file, "--file", MAX_CODE_FILE_BYTES, input.stdin)
           : inlineCode!;
+      const settleMs = parseIntOption(parsed, "--settle-ms", 0, 30_000);
       const timeoutMs = parseIntOption(parsed, "--timeout-ms", 1, 120_000);
       const noSnapshot = parseBooleanSwitch(parsed, "--no-snapshot");
       const params = validateSchema(sidebarBrowserRunCodeParamsSchema, {
         ...(tabKey !== undefined ? { tabKey } : {}),
         code,
+        ...(settleMs !== undefined ? { settleMs } : {}),
         ...(timeoutMs !== undefined ? { timeoutMs } : {}),
         ...(noSnapshot !== undefined ? { noSnapshot } : {}),
       });

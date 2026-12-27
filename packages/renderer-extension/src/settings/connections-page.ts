@@ -28,6 +28,7 @@ import type { RemoteConnectionsControl } from "../remote-connections-control.js"
 import type { RendererAdapterStatus } from "../versioned-renderer-adapter.js";
 import { createConnectionEnablementSwitch } from "./connection-enablement.js";
 import {
+  connectionDiagnosticText,
   connectionStatusLabel,
   connectionStatusTone,
   createConnectionIdentityIcon,
@@ -45,8 +46,11 @@ import {
 } from "./codex-engine-panel.js";
 import { createConnectionUpdates } from "./connection-updates.js";
 import { createConnectionVersions } from "./connection-versions.js";
+import { clearAccountsPageSnapshot } from "./accounts-cache.js";
+import * as connectionsCache from "./connections-cache.js";
 import type { CliInstallationCache } from "./cli-installation-cache.js";
 import type { RendererSettingsPageDefinition, RendererSettingsPageMountContext } from "./core.js";
+import { invalidateDelegationCatalogCache } from "./delegation-page.js";
 import { harnessInstallStore } from "./harness-install-store.js";
 import { harnessHasInstallCommands } from "./harness-installation-guides.js";
 import { createHarnessInstallationPanel } from "./harness-installation-panel.js";
@@ -123,30 +127,6 @@ export interface RendererConnectionDiagnostics {
     path: string | null,
   ): Promise<HarnessLaunchSettings>;
   subscribe(listener: () => void): () => void;
-}
-
-function diagnosticText(
-  hostId: string,
-  item: Pick<ConnectionListItem, "name" | "availability" | "error">,
-): string {
-  const error = item.error;
-  return [
-    "codexhost connection diagnostics",
-    `host: ${hostId}`,
-    `agent: ${item.name}`,
-    `status: ${item.availability}`,
-    ...(error
-      ? [
-          `error.code: ${error.code}`,
-          `error.message: ${error.message}`,
-          `retryable: ${error.retryable}`,
-          ...(error.stage ? [`stage: ${error.stage}`] : []),
-          ...(error.durationMs !== undefined ? [`durationMs: ${error.durationMs}`] : []),
-          ...(error.diagnostic ? [`diagnostic: ${error.diagnostic}`] : []),
-          ...(error.stderrTail ? [`stderr:\n${error.stderrTail}`] : []),
-        ]
-      : []),
-  ].join("\n");
 }
 
 function setCopyButtonLabel(button: HTMLButtonElement, label: string): void {
@@ -368,7 +348,7 @@ function inspectorRenderSignature(
     Boolean(item.openWebUi),
     hasLaunchControls,
     hasAuthPanel,
-    item.error ? diagnosticText(hostId, item) : "",
+    item.error ? connectionDiagnosticText(hostId, item) : "",
     Boolean(item.enablement),
     item.restartToRelease,
     item.enablementReadOnly,
@@ -526,7 +506,7 @@ function renderConnectionInspector(
     copy.type = "button";
     copy.className = "settings-command-button settings-command-button--secondary";
     setCopyButtonLabel(copy, messages.connectionCopyDetails);
-    const report = diagnosticText(hostId, item);
+    const report = connectionDiagnosticText(hostId, item);
     copy.addEventListener("click", () => {
       copyDiagnosticsToClipboard(document, copy, report, messages, messages.connectionCopyDetails);
     });
@@ -697,12 +677,7 @@ function connectionItems(
   ];
 }
 
-// Lets another surface (currently: the Agent picker's error indicator, see
-// renderer-agent-picker.ts) ask the Connections page to focus a specific
-// Agent's row the next time it mounts, instead of falling back to "the
-// first Agent that needs attention". Consumed once, then cleared — if the
-// requested Agent isn't present under whichever Host tab is selected by
-// default, this silently falls through to the existing fallback below.
+// Lets another surface ask Connections to focus an Agent row on next mount.
 let pendingFocusAgent: string | null = null;
 const pendingFocusListeners = new Set<() => void>();
 
@@ -880,7 +855,7 @@ export function createConnectionsSettingsPage(
         context.content,
         messages,
         context.signal,
-        diagnostics,
+        connectionsCache.boundConnectionsProbeDiagnostics(diagnostics),
         scheduleRender,
       );
       const codexVersions = createCodexEngineVersions(
@@ -1049,6 +1024,7 @@ export function createConnectionsSettingsPage(
         if (pending || !diagnostics) return;
         pending = true;
         refresh.disabled = true;
+        invalidateDelegationCatalogCache(document);
         refresh.replaceChildren(
           createRendererSettingsIcon("diagnose", 16),
           messages.connectionRefreshing,
@@ -1064,6 +1040,7 @@ export function createConnectionsSettingsPage(
               messages.connectionRefresh,
             );
             diagnostics.installationCache?.invalidateAll();
+            invalidateDelegationCatalogCache(document);
             versions.invalidateAll();
             codexVersions.invalidateAll();
             render(diagnostics.snapshot());
@@ -1158,6 +1135,8 @@ export function createConnectionsSettingsPage(
                   ...(item.agentSnapshot.plugin ? { plugin: item.agentSnapshot.plugin } : {}),
                   compact: true,
                   onAuthChanged: () => {
+                    clearAccountsPageSnapshot(document);
+                    invalidateDelegationCatalogCache(document, parsedHarnessId.data);
                     void currentDiagnostics?.refresh(hostId, "retry").catch(() => undefined);
                   },
                 },
@@ -1197,6 +1176,7 @@ export function createConnectionsSettingsPage(
           () => {
             if (currentDiagnostics?.refreshCodex) {
               codexVersionPanel?.invalidate();
+              invalidateDelegationCatalogCache(document, "codex");
               void currentDiagnostics
                 .refreshCodex(hostId)
                 .then(() => codexVersionPanel?.check({ force: true }))
@@ -1217,7 +1197,8 @@ export function createConnectionsSettingsPage(
         renderedInspector = { signature, versionElement };
       };
 
-      const render = (snapshot: RendererConnectionSnapshot | null): void => {
+      const render = (input: RendererConnectionSnapshot | null): void => {
+        const snapshot = connectionsCache.resolveConnectionsSnapshot(document, input);
         latestSnapshot = snapshot;
         if (!snapshot) {
           renderedHostId = null;

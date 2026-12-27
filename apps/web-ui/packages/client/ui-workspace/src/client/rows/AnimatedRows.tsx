@@ -24,6 +24,8 @@ const ROW_ENTER_MS = 190;
 const ROW_EXIT_MS = 135;
 const ROW_GLIDE_MS = 225;
 const HOVER_GRACE_HIDE_MS = 90;
+const SCROLL_HOVER_SETTLE_MS = 120;
+const MAX_RADIUS_CACHE_ENTRIES = 64;
 const NON_ROW_INTERACTIVE_SELECTOR = "button, a, input, [role='button'], [role='heading']";
 const ROW_ENTER_STAGGER_MS = 16;
 const MAX_ENTER_STAGGER_ITEMS = 5;
@@ -128,6 +130,7 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
   private readonly glidePill = createRef<HTMLDivElement>();
   private readonly movements = new Map<HTMLElement, Animation>();
   private readonly exits = new Map<string, { element: HTMLElement; animation: Animation }>();
+  private readonly radiusCache = new Map<string, string>();
   private hoveredRow: HTMLElement | null = null;
   private glideTarget: HTMLElement | null = null;
   private glideSource: GlideSource = null;
@@ -135,6 +138,9 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
   private glideGeometry: GlideGeometry | null = null;
   private lastPointer: HoverPoint | null = null;
   private hoverSyncFrame: number | null = null;
+  private pointerMoveFrame: number | null = null;
+  private pendingPointerTarget: Element | null = null;
+  private scrollHoverTimer: ReturnType<typeof setTimeout> | null = null;
   private graceHideTimer: ReturnType<typeof setTimeout> | null = null;
   private compensatedScrollTop: number | null = null;
 
@@ -349,6 +355,7 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
     window.removeEventListener("blur", this.clearPointerAndHideGlide);
     document.removeEventListener("visibilitychange", this.handleVisibilityChange);
     this.clearPointerAndHideGlide();
+    this.radiusCache.clear();
     this.clear();
   }
 
@@ -437,7 +444,7 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
     animation.onfinish = () => {
       this.movements.delete(element);
       animation.cancel();
-      if (this.movements.size === 0 && this.hoveredRow === null) {
+      if (this.movements.size === 0 && this.hoveredRow === null && this.scrollHoverTimer === null) {
         this.scheduleHoverSync();
       }
     };
@@ -455,6 +462,30 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
       cancelAnimationFrame(this.hoverSyncFrame);
       this.hoverSyncFrame = null;
     }
+  }
+
+  private cancelPointerMoveSync(): void {
+    this.pendingPointerTarget = null;
+    if (this.pointerMoveFrame !== null) {
+      cancelAnimationFrame(this.pointerMoveFrame);
+      this.pointerMoveFrame = null;
+    }
+  }
+
+  private cancelScrollHoverSync(): void {
+    if (this.scrollHoverTimer !== null) {
+      clearTimeout(this.scrollHoverTimer);
+      this.scrollHoverTimer = null;
+    }
+  }
+
+  private scheduleScrollHoverSync(): void {
+    if (this.lastPointer === null || document.hidden) return;
+    this.cancelScrollHoverSync();
+    this.scrollHoverTimer = setTimeout(() => {
+      this.scrollHoverTimer = null;
+      this.syncHoverAtLastPointer(this.movements, false);
+    }, SCROLL_HOVER_SETTLE_MS);
   }
 
   private cancelGraceHide(): void {
@@ -485,7 +516,12 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
     blockedRows: Pick<ReadonlySet<HTMLElement>, "has"> = this.movements,
     resetChanged = false,
   ): void {
+    if (resetChanged) {
+      this.cancelScrollHoverSync();
+      this.radiusCache.clear();
+    }
     if (this.lastPointer !== null) {
+      if (this.scrollHoverTimer !== null) return;
       this.syncHoverAtLastPointer(blockedRows, !resetChanged, resetChanged);
       return;
     }
@@ -549,7 +585,6 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
     ) {
       this.hideGlide();
     }
-    this.setHoveredRow(row);
     this.positionGlide(row, "pointer", blockedRows);
   }
 
@@ -560,11 +595,13 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
   private clearPointerAndHideGlide = (): void => {
     this.lastPointer = null;
     this.compensatedScrollTop = null;
+    this.cancelScrollHoverSync();
     this.hideGlide();
   };
 
   private hideGlide = (): void => {
     this.cancelHoverSync();
+    this.cancelPointerMoveSync();
     this.cancelGraceHide();
     this.setHoveredRow(null);
     this.glideTarget = null;
@@ -573,12 +610,32 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
     this.glideGeometry = null;
     const list = this.list.current;
     const pill = this.glidePill.current;
-    if (list !== null) delete list.dataset.glideActive;
+    if (list !== null && list.dataset.glideActive !== undefined) {
+      delete list.dataset.glideActive;
+    }
     if (pill !== null) {
-      delete pill.dataset.visible;
-      delete pill.dataset.instant;
+      if (pill.dataset.visible !== undefined) delete pill.dataset.visible;
+      if (pill.dataset.instant !== undefined) delete pill.dataset.instant;
     }
   };
+
+  private readRowBorderRadius(row: HTMLElement): string {
+    const inlineRadius = row.style.borderRadius;
+    if (inlineRadius !== "") return inlineRadius;
+    const className = row.className;
+    if (typeof className !== "string" || className === "") {
+      return getComputedStyle(row).borderRadius;
+    }
+    const cacheKey = `${row.tagName}|${className}`;
+    const cached = this.radiusCache.get(cacheKey);
+    if (cached !== undefined) return cached;
+    const radius = getComputedStyle(row).borderRadius;
+    if (this.radiusCache.size >= MAX_RADIUS_CACHE_ENTRIES) {
+      this.radiusCache.clear();
+    }
+    this.radiusCache.set(cacheKey, radius);
+    return radius;
+  }
 
   private positionGlide(
     row: HTMLElement | null,
@@ -610,7 +667,7 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
       y: Math.round(rowRect.top - contentRect.top),
       w: Math.round(rowRect.width),
       h: Math.round(rowRect.height),
-      radius: getComputedStyle(row).borderRadius,
+      radius: this.readRowBorderRadius(row),
     };
 
     if (
@@ -619,6 +676,7 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
       sameGlideGeometry(this.glideGeometry, geometry)
     ) {
       this.glideSource = source;
+      if (source === "pointer") this.setHoveredRow(row);
       return;
     }
 
@@ -646,6 +704,7 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
     } else if (!sameGlideGeometry(this.glideGeometry, geometry)) {
       applyGeometry();
     }
+    if (source === "pointer") this.setHoveredRow(row);
     if (list.dataset.glideActive !== "true") list.dataset.glideActive = "true";
     if (pill.dataset.visible !== "true") pill.dataset.visible = "true";
   }
@@ -653,13 +712,66 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
   private handlePointerMove = (event: PointerEvent<HTMLDivElement>): void => {
     if (!isHoverPointer(event.pointerType)) {
       this.lastPointer = null;
+      this.cancelScrollHoverSync();
+      this.cancelPointerMoveSync();
       return;
     }
     if (event.buttons !== 0) return;
+    if (
+      this.scrollHoverTimer !== null &&
+      this.lastPointer !== null &&
+      event.clientX === this.lastPointer.x &&
+      event.clientY === this.lastPointer.y
+    ) {
+      return;
+    }
+    this.cancelScrollHoverSync();
     this.lastPointer = { x: event.clientX, y: event.clientY };
     const target = event.target instanceof Element ? event.target : null;
     const row = target?.closest<HTMLElement>("[data-row-key]") ?? null;
+    if (
+      row !== null &&
+      row === this.glideTarget &&
+      this.glideVisible &&
+      this.glideSource === "pointer" &&
+      this.hoveredRow === row
+    ) {
+      this.cancelPointerMoveSync();
+      this.cancelGraceHide();
+      return;
+    }
+    if (
+      row === null &&
+      this.hoveredRow === null &&
+      !this.glideVisible &&
+      this.graceHideTimer === null
+    ) {
+      this.cancelPointerMoveSync();
+      return;
+    }
+    this.pendingPointerTarget = target;
+    if (this.pointerMoveFrame === null) {
+      if (typeof requestAnimationFrame === "function") {
+        this.pointerMoveFrame = requestAnimationFrame(() => {
+          this.pointerMoveFrame = null;
+          this.flushPointerMove();
+        });
+      } else {
+        this.flushPointerMove();
+      }
+    }
+  };
+
+  private flushPointerMove(): void {
+    const target = this.pendingPointerTarget;
+    this.pendingPointerTarget = null;
+    if (this.lastPointer === null || document.hidden) return;
     const list = this.list.current;
+    if (target !== null && !target.isConnected) {
+      this.syncHoverAtLastPointer(this.movements, true);
+      return;
+    }
+    const row = target?.closest<HTMLElement>("[data-row-key]") ?? null;
     if (row === null || list === null || !list.contains(row)) {
       if (
         list !== null &&
@@ -685,10 +797,16 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
       return;
     }
     this.cancelGraceHide();
-    this.setHoveredRow(row);
-    if (row === this.glideTarget && this.glideVisible && this.glideSource === "pointer") return;
+    if (
+      row === this.glideTarget &&
+      this.glideVisible &&
+      this.glideSource === "pointer" &&
+      this.hoveredRow === row
+    ) {
+      return;
+    }
     this.positionGlide(row, "pointer");
-  };
+  }
 
   private handleScroll: UIEventHandler<HTMLDivElement> = (event) => {
     const compensatedScrollTop = this.compensatedScrollTop;
@@ -698,18 +816,32 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
       this.list.current !== null &&
       Math.abs(this.list.current.scrollTop - compensatedScrollTop) <= 0.5
     ) {
-      if (this.lastPointer !== null) this.syncHoverAtLastPointer();
+      if (this.lastPointer !== null && this.scrollHoverTimer === null) {
+        this.syncHoverAtLastPointer();
+      }
       this.props.onScroll?.(event);
       return;
     }
     if (this.lastPointer !== null) {
-      this.scheduleHoverSync(true);
+      this.cancelPointerMoveSync();
+      if (
+        this.glideSource !== "focus" &&
+        (this.hoveredRow !== null ||
+          this.glideVisible ||
+          this.hoverSyncFrame !== null ||
+          this.graceHideTimer !== null)
+      ) {
+        this.hideGlide();
+      }
+      this.scheduleScrollHoverSync();
     }
     this.props.onScroll?.(event);
   };
 
   private handlePointerDownCapture = (event: PointerEvent<HTMLDivElement>): void => {
     this.armed = true;
+    this.cancelScrollHoverSync();
+    this.cancelPointerMoveSync();
     if (!isHoverPointer(event.pointerType)) {
       this.lastPointer = null;
       if (this.hoveredRow !== null || this.glideVisible) this.hideGlide();
@@ -735,10 +867,12 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
       focusVisible = false;
     }
     if (focusVisible) {
+      this.cancelScrollHoverSync();
+      this.cancelPointerMoveSync();
       this.cancelGraceHide();
       this.lastPointer = null;
-      this.setHoveredRow(null);
       this.positionGlide(row, "focus");
+      this.setHoveredRow(null);
     }
   };
 

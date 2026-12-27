@@ -957,7 +957,11 @@ function officialTurnRunning(turn: unknown): boolean {
   return isRecord(turn) && (turn.status === "inProgress" || turn.status === "running");
 }
 
-function officialThreadBusy(thread: Record<string, unknown> | null): boolean {
+function officialThreadBusy(
+  thread: Record<string, unknown> | null,
+  knownActiveTurnId?: string,
+): boolean {
+  if (knownActiveTurnId) return true;
   const turns = thread && Array.isArray(thread.turns) ? thread.turns : [];
   // A recent-turn lookup is more current than the lightweight thread status.
   // Prefer it when present so a stale `status.type: active` cannot keep a
@@ -7119,7 +7123,10 @@ export class AppServerHost {
       input: [{ type: "text", text: input.message }],
       ...(input.sourceHostId ? { [THREAD_REFERENCE_SOURCE_HOST_PARAM]: input.sourceHostId } : {}),
     };
-    if (officialThreadBusy(currentThread)) {
+    const knownActiveTurnId = input.steer
+      ? this.#liveActiveOfficialTurnId(input.threadId)
+      : undefined;
+    if (officialThreadBusy(currentThread, knownActiveTurnId)) {
       const latestTurn =
         currentThread && Array.isArray(currentThread.turns) ? currentThread.turns.at(-1) : null;
       const turnId =
@@ -7127,7 +7134,7 @@ export class AppServerHost {
         typeof latestTurn.id === "string" &&
         (latestTurn.status === "inProgress" || latestTurn.status === "running")
           ? latestTurn.id
-          : this.#activeOfficialTurnId(input.threadId);
+          : (knownActiveTurnId ?? this.#activeOfficialTurnId(input.threadId));
       if (!input.steer || !turnId) {
         throw new DelegationControlError("THREAD_BUSY", "Thread already has an active Turn");
       }

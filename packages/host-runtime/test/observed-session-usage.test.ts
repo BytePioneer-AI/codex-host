@@ -116,6 +116,111 @@ it("refreshes history after compaction even when a pre-compaction read is pendin
   }
 });
 
+it("reuses the active Turn history phase across repeated reads", async () => {
+  const { bridge, read, observe } = setup();
+  try {
+    await bridge.read("s");
+    read.mockClear();
+    const firstRefresh = {
+      ...history(),
+      usage: { inputTokens: 200, outputTokens: 20 },
+      requests: [{ ...history().requests[0], requestId: "first-refresh" }],
+    };
+    const secondRefresh = {
+      ...history(),
+      usage: { inputTokens: 400, outputTokens: 40 },
+      requests: [{ ...history().requests[0], requestId: "second-refresh" }],
+    };
+    read.mockResolvedValueOnce(firstRefresh).mockResolvedValueOnce(secondRefresh);
+    observe({ sessionId: "s", turn: { id: "t", phase: "started" } }, 1000);
+    observe({ sessionId: "s", usage: { inputTokens: 123 } }, 1100);
+
+    expect((await bridge.read("s"))?.inputTokens).toBe(123);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect((await bridge.readSnapshot("s")).requests.map(({ requestId }) => requestId)).toEqual([
+      "first-refresh",
+    ]);
+    expect((await bridge.read("s"))?.inputTokens).toBe(123);
+    expect(read).toHaveBeenCalledTimes(1);
+
+    observe({ sessionId: "s", usage: { inputTokens: 456 } }, 1200);
+    expect((await bridge.read("s"))?.inputTokens).toBe(456);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect((await bridge.readSnapshot("s")).requests.map(({ requestId }) => requestId)).toEqual([
+      "second-refresh",
+    ]);
+
+    // A later usage observation must advance the history reconciliation token.
+    observe({ sessionId: "s", usage: { inputTokens: 789 } }, 1250);
+    expect((await bridge.read("s"))?.inputTokens).toBe(789);
+    expect(read).toHaveBeenCalledTimes(3);
+
+    observe({ sessionId: "s", turn: { id: "t", phase: "completed" } }, 1300);
+    await bridge.read("s");
+    expect(read).toHaveBeenCalledTimes(4);
+  } finally {
+    await bridge.close();
+  }
+});
+
+it("retries an active Turn history read after failure", async () => {
+  const { bridge, read, observe } = setup();
+  try {
+    observe({ sessionId: "s", turn: { id: "t", phase: "started" } }, 1000);
+    observe({ sessionId: "s", usage: { inputTokens: 123 } }, 1100);
+    read.mockRejectedValueOnce(new Error("history unavailable"));
+
+    expect((await bridge.read("s"))?.inputTokens).toBe(123);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect((await bridge.read("s"))?.totalCostUsd).toBe(2.55);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect((await bridge.read("s"))?.totalCostUsd).toBe(2.55);
+    expect(read).toHaveBeenCalledTimes(2);
+  } finally {
+    await bridge.close();
+  }
+});
+
+it("retries an active Turn history read when the snapshot is incomplete", async () => {
+  const { bridge, read, observe } = setup();
+  try {
+    observe({ sessionId: "s", turn: { id: "t", phase: "started" } }, 1000);
+    observe({ sessionId: "s", usage: { inputTokens: 123 } }, 1100);
+    read.mockResolvedValueOnce({ ...history(), complete: false });
+
+    expect((await bridge.read("s"))?.inputTokens).toBe(123);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect((await bridge.read("s"))?.totalCostUsd).toBe(2.55);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect((await bridge.read("s"))?.totalCostUsd).toBe(2.55);
+    expect(read).toHaveBeenCalledTimes(2);
+  } finally {
+    await bridge.close();
+  }
+});
+
+it("does not pin a session to a provider after malformed history", async () => {
+  const badRead = vi.fn<HarnessSessionUsageCapability["read"]>().mockResolvedValue({
+    ...history(),
+    usage: {} as never,
+  });
+  const goodRead = vi.fn<HarnessSessionUsageCapability["read"]>().mockResolvedValue(history());
+  const bad: HarnessSessionUsageCapability = { observe: () => null, read: badRead };
+  const good: HarnessSessionUsageCapability = { observe: () => null, read: goodRead };
+  const bridge = new ObservedSessionUsage(
+    () => [bad, good],
+    new ModelPriceCatalog({ directory }),
+    vi.fn(),
+  );
+  try {
+    expect((await bridge.read("s"))?.totalCostUsd).toBe(2.55);
+    expect(badRead).toHaveBeenCalledTimes(1);
+    expect(goodRead).toHaveBeenCalledTimes(1);
+  } finally {
+    await bridge.close();
+  }
+});
+
 it("suppresses stale cost after read failure, while retaining live tokens and TTFT", async () => {
   const { bridge, read, observe, diagnose } = setup();
   try {
@@ -126,6 +231,22 @@ it("suppresses stale cost after read failure, while retaining live tokens and TT
     expect(result?.inputTokens).toBe(2000000);
     expect(result).not.toHaveProperty("totalCostUsd");
     expect(diagnose).toHaveBeenCalled();
+  } finally {
+    bridge.close();
+  }
+});
+
+it("does not reuse an active Turn fast path before live usage arrives", async () => {
+  const { bridge, read, observe } = setup();
+  try {
+    await bridge.read("s");
+    read.mockClear();
+    observe({ sessionId: "s", turn: { id: "t", phase: "started" } }, 1000);
+
+    await bridge.read("s");
+    expect(read).toHaveBeenCalledTimes(1);
+    await bridge.read("s");
+    expect(read).toHaveBeenCalledTimes(2);
   } finally {
     bridge.close();
   }

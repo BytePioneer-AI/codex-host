@@ -237,6 +237,7 @@ export function SidebarRoot({
   // leaves. A pointer that returns within that window cancels the pending
   // hide rather than restarting from a hidden bar.
   const column = useRef<HTMLDivElement>(null);
+  const columnRect = useRef<DOMRect | null>(null);
   const [pointerInside, setPointerInside] = useState(false);
   const lingerTimer = useRef<number | undefined>(undefined);
   const armLinger = (): void => {
@@ -250,20 +251,46 @@ export function SidebarRoot({
     window.clearTimeout(lingerTimer.current);
     lingerTimer.current = undefined;
   };
+  // Invalidate cached column geometry when sidebar layout props change without
+  // tearing down the active pointermove listener or cancelling a pending linger.
+  useEffect(() => {
+    columnRect.current = null;
+  }, [width, collapsed, wide]);
   // Leaving is decided by the column's BOX, not by DOM containment, and only
   // while the bars are drawn. ui-settings renders its full-viewport panel as a
   // fixed-position DESCENDANT of this column, so a pointer moved onto that
   // panel — or onto the conversation once it closes — fires no `pointerleave`
   // here, and the bars would stay drawn over a column nobody is pointing at.
+  // Cache the column bounding box and invalidate on column/window resize so
+  // pointer sweeps across the sidebar avoid per-move DOM layout reads.
   // The element's own leave stays as the one signal geometry cannot give: a
   // pointer that leaves the window emits no further moves.
   useEffect(() => {
-    if (!pointerInside) return;
+    if (!pointerInside) {
+      columnRect.current = null;
+      return;
+    }
+    const node = column.current;
+    columnRect.current = null;
+    const invalidateRect = (): void => {
+      columnRect.current = null;
+    };
+    const resizeObserver =
+      node !== null && typeof ResizeObserver === "function"
+        ? new ResizeObserver(invalidateRect)
+        : null;
+    if (resizeObserver !== null && node !== null) {
+      resizeObserver.observe(node);
+    }
     const onMove = (event: PointerEvent): void => {
       if (event.buttons !== 0) return;
-      const rect = column.current?.getBoundingClientRect();
-      /* v8 ignore next -- the listener only exists while the column is mounted and revealed. */
-      if (rect === undefined) return;
+      let rect = columnRect.current;
+      if (rect === null) {
+        rect = column.current?.getBoundingClientRect() ?? null;
+        /* v8 ignore next -- the listener only exists while the column is mounted and revealed. */
+        if (rect === null) return;
+        columnRect.current = rect;
+      }
       const inside =
         event.clientX >= rect.left &&
         event.clientX < rect.right &&
@@ -272,9 +299,13 @@ export function SidebarRoot({
       if (inside) cancelLinger();
       else armLinger();
     };
-    document.addEventListener("pointermove", onMove);
+    window.addEventListener("resize", invalidateRect, { passive: true });
+    document.addEventListener("pointermove", onMove, { passive: true });
     return () => {
+      resizeObserver?.disconnect();
+      window.removeEventListener("resize", invalidateRect);
       document.removeEventListener("pointermove", onMove);
+      columnRect.current = null;
       cancelLinger();
     };
   }, [pointerInside]);

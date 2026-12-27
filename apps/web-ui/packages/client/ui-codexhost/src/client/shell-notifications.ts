@@ -190,6 +190,7 @@ export interface MobileApnsPreferences {
 export interface ApnsRegistrationSyncPayload {
   readonly action?: "register" | "unregister";
   readonly deviceId: string;
+  readonly requestId?: string;
   readonly alertToken?: string;
   readonly pushToStartToken?: string;
   readonly activityToken?: string;
@@ -217,7 +218,13 @@ export interface MobileNotificationsBridge {
   onRegistrationChange(listener: (payload: ApnsRegistrationSyncPayload) => void): () => void;
   onTestRequest(listener: (req: { deviceId: string }) => void): () => void;
   reportTestResult(result: { ok: boolean; sent: number; reason?: string }): void;
-  reportRegistrationSync?(result: { ok: boolean; reason?: string; hostId?: string }): void;
+  reportRegistrationSync?(result: {
+    ok: boolean;
+    reason?: string;
+    hostId?: string;
+    action?: "register" | "unregister";
+    requestId?: string;
+  }): void;
   onNotificationClick(
     listener: (payload: { sessionId?: string; roomId?: string }) => void,
   ): () => void;

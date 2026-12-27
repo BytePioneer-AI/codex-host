@@ -5618,6 +5618,7 @@ session,
 getRegistration = null,
 permission = typeof Notification !== "undefined" ? Notification.permission : "default",
 userAgent = typeof navigator !== "undefined" ? navigator.userAgent || "" : "",
+otherHostIds = [],
 timeoutMs = DEFAULT_PUSH_REBIND_TIMEOUT_MS,
 } = {},
 ) {
@@ -5677,11 +5678,19 @@ const publicKey = trimString(config?.publicKey);
 if (!publicKey) return { attempted: true, rebound: false };
 const expectedKey = urlBase64ToBytes(publicKey);
 let subscription = await reg.pushManager.getSubscription();
+let previousEndpoint = "";
 if (
 subscription &&
 !vapidKeysMatch(subscription.options?.applicationServerKey, expectedKey)
 ) {
+previousEndpoint = trimString(subscription.endpoint);
 await subscription.unsubscribe().catch(() => false);
+const affectedOtherHostIds = (Array.isArray(otherHostIds) ? otherHostIds : [])
+.map((id) => trimString(id))
+.filter((id) => id && id !== hostId);
+if (affectedOtherHostIds.length > 0) {
+markHostsPendingPushRebind(affectedOtherHostIds);
+}
 subscription = null;
 }
 if (!subscription) {
@@ -5694,6 +5703,7 @@ const subJson =
 typeof subscription.toJSON === "function" ? subscription.toJSON() : subscription;
 await runRpc("codexhost/pushSubscribe", {
 subscription: subJson,
+...(previousEndpoint ? { previousEndpoint } : {}),
 ...(userAgent ? { userAgent } : {}),
 });
 clearHostPendingPushRebind(hostId);
@@ -5763,17 +5773,27 @@ Math.max(100, timeoutMs),
 if (tempSession && typeof tempSession.start === "function") {
 tempSession.start();
 }
-const res = await Promise.race([
-session.fetchOverMux({
+const task = (async () => {
+const res = await session.fetchOverMux({
 method: "POST",
 path: "/api/codexhost/pushUnsubscribe",
 headers: { "content-type": "application/json" },
 body,
 signal: controller?.signal || null,
-}),
-timeoutPromise,
-]);
-return Boolean(res && typeof res.status === "number" && res.status >= 200 && res.status < 300);
+});
+if (!res || typeof res.status !== "number" || res.status < 200 || res.status >= 300) {
+return false;
+}
+const text =
+res.body instanceof Uint8Array
+? new TextDecoder().decode(res.body)
+: typeof res.body === "string"
+? res.body
+: "";
+const parsed = text ? JSON.parse(text) : {};
+return Boolean(parsed?.result?.ok);
+})();
+return await Promise.race([task, timeoutPromise]);
 } catch {
 return false;
 } finally {
@@ -12389,6 +12409,7 @@ hostName,
 };
 this._connectSeq += 1;
 this._cancelActiveNativeStagedAttempt();
+this._cancelAccountPairing();
 this._stopQrScanner();
 this._stopCountdown();
 this._stopBeams();
@@ -12473,10 +12494,14 @@ const session = this.session;
 if (!profile?.hostId || !session || session.state !== "ready") return Promise.resolve();
 if (!hasPendingPushRebind(profile.hostId)) return Promise.resolve();
 if (this._pushRebindInFlight) return this._pushRebindInFlight;
+const otherHostIds = loadSavedHosts()
+.map((host) => (typeof host?.hostId === "string" ? host.hostId.trim() : ""))
+.filter((id) => id && id !== profile.hostId);
 const task = Promise.resolve(
 this._rebindHostWebPush(profile, session, {
 getRegistration: this._getPushRegistration,
 permission: this._getNotificationPermission(),
+otherHostIds,
 }),
 )
 .catch(() => ({ attempted: true, rebound: false }))
@@ -12677,25 +12702,22 @@ window.location.replace("/");
 };
 if (wasMounted) {
 if (profile) {
-void this._unsubscribeHostsWebPush([profile], {
+return this._unsubscribeHostsWebPush([profile], {
 activeSession: prevSession,
 timeoutMs: 1500,
 }).finally(finishTeardown);
-return;
 }
 finishTeardown();
-return;
+return Promise.resolve();
 }
-if (profile) {
-void this._unsubscribeHostsWebPush([profile], {
+const cleanup = profile
+? this._unsubscribeHostsWebPush([profile], {
 activeSession: prevSession,
 timeoutMs: 1500,
 }).finally(() => {
 prevSession?.close();
-});
-} else if (prevSession) {
-prevSession.close();
-}
+})
+: (prevSession?.close(), Promise.resolve());
 if (prevSwBridge) {
 prevSwBridge.unbind();
 }
@@ -12707,6 +12729,7 @@ this.render();
 if (this.accountClient.isSignedIn()) {
 void this._refreshAccountDevices({ silent: false });
 }
+return cleanup;
 }
 switchHost() {
 this._connectSeq += 1;

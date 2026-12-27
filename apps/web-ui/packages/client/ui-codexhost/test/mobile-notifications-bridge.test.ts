@@ -474,7 +474,13 @@ describe("startMobileNotificationsBridge", () => {
 
   it("forwards server hostId from apnsRegister response to bridge.reportRegistrationSync", async () => {
     const fake = makeFakeMobileBridge();
-    const syncResults: Array<{ ok: boolean; reason?: string; hostId?: string }> = [];
+    const syncResults: Array<{
+      ok: boolean;
+      reason?: string;
+      hostId?: string;
+      action?: "register" | "unregister";
+      requestId?: string;
+    }> = [];
     fake.bridge.reportRegistrationSync = vi.fn((res) => {
       syncResults.push(res);
     });
@@ -510,7 +516,22 @@ describe("startMobileNotificationsBridge", () => {
     });
     await Promise.resolve();
 
-    expect(syncResults).toEqual([{ ok: true, hostId: "direct-server-host-id" }]);
+    expect(syncResults).toEqual([
+      { ok: true, action: "register", hostId: "direct-server-host-id" },
+    ]);
+
+    fake.emitRegistration({
+      action: "unregister",
+      deviceId: "iphone-direct",
+      requestId: "unreg-req-1",
+    });
+    await Promise.resolve();
+
+    expect(syncResults[1]).toEqual({
+      ok: true,
+      action: "unregister",
+      requestId: "unreg-req-1",
+    });
     dispose();
   });
 });

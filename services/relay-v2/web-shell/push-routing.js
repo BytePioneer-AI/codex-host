@@ -312,6 +312,7 @@ export async function rebindHostWebPushIfPending(
     getRegistration = null,
     permission = typeof Notification !== "undefined" ? Notification.permission : "default",
     userAgent = typeof navigator !== "undefined" ? navigator.userAgent || "" : "",
+    otherHostIds = [],
     timeoutMs = DEFAULT_PUSH_REBIND_TIMEOUT_MS,
   } = {},
 ) {
@@ -375,11 +376,19 @@ export async function rebindHostWebPushIfPending(
       const expectedKey = urlBase64ToBytes(publicKey);
 
       let subscription = await reg.pushManager.getSubscription();
+      let previousEndpoint = "";
       if (
         subscription &&
         !vapidKeysMatch(subscription.options?.applicationServerKey, expectedKey)
       ) {
+        previousEndpoint = trimString(subscription.endpoint);
         await subscription.unsubscribe().catch(() => false);
+        const affectedOtherHostIds = (Array.isArray(otherHostIds) ? otherHostIds : [])
+          .map((id) => trimString(id))
+          .filter((id) => id && id !== hostId);
+        if (affectedOtherHostIds.length > 0) {
+          markHostsPendingPushRebind(affectedOtherHostIds);
+        }
         subscription = null;
       }
       if (!subscription) {
@@ -392,6 +401,7 @@ export async function rebindHostWebPushIfPending(
         typeof subscription.toJSON === "function" ? subscription.toJSON() : subscription;
       await runRpc("codexhost/pushSubscribe", {
         subscription: subJson,
+        ...(previousEndpoint ? { previousEndpoint } : {}),
         ...(userAgent ? { userAgent } : {}),
       });
       clearHostPendingPushRebind(hostId);
@@ -475,17 +485,28 @@ export async function unsubscribeHostWebPush(
       tempSession.start();
     }
 
-    const res = await Promise.race([
-      session.fetchOverMux({
+    const task = (async () => {
+      const res = await session.fetchOverMux({
         method: "POST",
         path: "/api/codexhost/pushUnsubscribe",
         headers: { "content-type": "application/json" },
         body,
         signal: controller?.signal || null,
-      }),
-      timeoutPromise,
-    ]);
-    return Boolean(res && typeof res.status === "number" && res.status >= 200 && res.status < 300);
+      });
+      if (!res || typeof res.status !== "number" || res.status < 200 || res.status >= 300) {
+        return false;
+      }
+      const text =
+        res.body instanceof Uint8Array
+          ? new TextDecoder().decode(res.body)
+          : typeof res.body === "string"
+            ? res.body
+            : "";
+      const parsed = text ? JSON.parse(text) : {};
+      return Boolean(parsed?.result?.ok);
+    })();
+
+    return await Promise.race([task, timeoutPromise]);
   } catch {
     return false;
   } finally {

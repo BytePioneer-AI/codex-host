@@ -285,12 +285,15 @@ it("push-routing parses query params, resolves fail-closed, and cleans URLs clea
 });
 
 it("unsubscribeHostWebPush uses active session or short-lived session and never throws on failure", async () => {
+  const okResp = new TextEncoder().encode(
+    JSON.stringify({ result: { ok: true, value: { subscribed: false, subscriptions: 0 } } }),
+  );
   const calls = [];
   const activeSession = {
     state: "ready",
     async fetchOverMux(req) {
       calls.push(req);
-      return { status: 200, headers: {}, body: new Uint8Array() };
+      return { status: 200, headers: {}, body: okResp };
     },
   };
   const okActive = await unsubscribeHostWebPush(
@@ -301,6 +304,54 @@ it("unsubscribeHostWebPush uses active session or short-lived session and never 
   assert.equal(calls.length, 1);
   assert.equal(calls[0].path, "/api/codexhost/pushUnsubscribe");
   assert.equal(JSON.parse(calls[0].body).payload.args.endpoint, "https://push.example/ep1");
+
+  const rpcFalse = await unsubscribeHostWebPush(
+    { hostId: "host-a", relayUrl: "https://ws.chost.dev", key: "secret" },
+    {
+      endpoint: "https://push.example/ep-false",
+      activeSession: {
+        state: "ready",
+        async fetchOverMux() {
+          return {
+            status: 200,
+            headers: {},
+            body: new TextEncoder().encode(
+              JSON.stringify({ result: { ok: false, error: { message: "denied" } } }),
+            ),
+          };
+        },
+      },
+    },
+  );
+  assert.equal(rpcFalse, false);
+
+  const emptyBodyFalse = await unsubscribeHostWebPush(
+    { hostId: "host-a", relayUrl: "https://ws.chost.dev", key: "secret" },
+    {
+      endpoint: "https://push.example/ep-empty",
+      activeSession: {
+        state: "ready",
+        async fetchOverMux() {
+          return { status: 200, headers: {}, body: new Uint8Array() };
+        },
+      },
+    },
+  );
+  assert.equal(emptyBodyFalse, false);
+
+  const badJsonFalse = await unsubscribeHostWebPush(
+    { hostId: "host-a", relayUrl: "https://ws.chost.dev", key: "secret" },
+    {
+      endpoint: "https://push.example/ep-bad-json",
+      activeSession: {
+        state: "ready",
+        async fetchOverMux() {
+          return { status: 200, headers: {}, body: "{not-json" };
+        },
+      },
+    },
+  );
+  assert.equal(badJsonFalse, false);
 
   let started = false;
   let closed = false;
@@ -317,7 +368,7 @@ it("unsubscribeHostWebPush uses active session or short-lived session and never 
             closed = true;
           },
           async fetchOverMux() {
-            return { status: 200, headers: {}, body: new Uint8Array() };
+            return { status: 200, headers: {}, body: okResp };
           },
         };
       },
@@ -526,10 +577,17 @@ it("ShellApp init() routes ?hostId= to Computer A over ACTIVE_HOST_KEY Computer 
         return true;
       },
     });
+    let closedSignOutSession = false;
     appSignOut.activeProfile = savedHosts[0];
-    appSignOut.session = { state: "ready", hostId: "host-a", close() {} };
-    appSignOut.signOut();
-    await new Promise((r) => setTimeout(r, 20));
+    appSignOut.session = {
+      state: "ready",
+      hostId: "host-a",
+      close() {
+        closedSignOutSession = true;
+      },
+    };
+    await appSignOut.signOut();
+    assert.equal(closedSignOutSession, true);
     assert.deepEqual(unsubCalls, [
       { hostId: "host-a", endpoint: "https://push.example/ep-signout" },
     ]);
@@ -686,6 +744,60 @@ it("rotatePushSubscriptionIfNeeded covers offline failure, online success, last-
     assert.deepEqual(subscribedKey, [1, 2, 3]);
     assert.deepEqual(rpcCalls, ["codexhost/pushConfig", "codexhost/pushSubscribe"]);
     assert.deepEqual(loadPendingPushRebindHostIds(), []);
+
+    // 3b. Cross-VAPID rebind passes previousEndpoint and re-marks other saved hosts pending.
+    markHostsPendingPushRebind(["host-b"]);
+    const crossVapidCalls = [];
+    let unsubOldVapid = 0;
+    const crossReg = {
+      pushManager: {
+        async getSubscription() {
+          return {
+            endpoint: "https://push.example/old-vapid-ep",
+            options: { applicationServerKey: new Uint8Array([9, 9, 9]).buffer },
+            async unsubscribe() {
+              unsubOldVapid += 1;
+              return true;
+            },
+          };
+        },
+        async subscribe() {
+          return {
+            endpoint: "https://push.example/new-vapid-ep",
+            toJSON: () => ({
+              endpoint: "https://push.example/new-vapid-ep",
+              keys: { p256dh: "p2", auth: "a2" },
+            }),
+          };
+        },
+      },
+    };
+    const crossSession = {
+      state: "ready",
+      async fetchOverMux(req) {
+        const parsed = JSON.parse(req.body);
+        crossVapidCalls.push(parsed);
+        const value =
+          parsed.method === "codexhost/pushConfig" ? { publicKey: "AQID" } : { subscribed: true };
+        return {
+          status: 200,
+          headers: {},
+          body: new TextEncoder().encode(JSON.stringify({ result: { ok: true, value } })),
+        };
+      },
+    };
+    const crossRes = await rebindHostWebPushIfPending(hostB, crossSession, {
+      getRegistration: async () => crossReg,
+      permission: "granted",
+      otherHostIds: ["host-b", "host-c"],
+    });
+    assert.equal(crossRes.rebound, true);
+    assert.equal(unsubOldVapid, 1);
+    assert.equal(
+      crossVapidCalls[1].payload.args.previousEndpoint,
+      "https://push.example/old-vapid-ep",
+    );
+    assert.deepEqual(loadPendingPushRebindHostIds(), ["host-c"]);
 
     // 4. Deleting the last remaining host rotates even when online unsubscribe succeeded, with no pending rebind.
     markHostsPendingPushRebind(["host-b"]);

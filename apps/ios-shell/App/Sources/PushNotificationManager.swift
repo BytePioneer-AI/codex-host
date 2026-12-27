@@ -113,7 +113,7 @@ final class PushNotificationManager: ObservableObject {
 
     var onSendTestRequest: ((String) -> Bool)?
     var onSyncRegistrationNow: (() -> Void)?
-    var onUnregisterActiveHost: ((UUID, String) async -> Void)?
+    var onUnregisterActiveHost: ((UUID, String) async -> Bool)?
 
     private let authClient = AuthSessionClient()
 
@@ -494,38 +494,45 @@ final class PushNotificationManager: ObservableObject {
         let unregisterActive = onUnregisterActiveHost
         let client = authClient
 
+        let fallbackUnregister: @Sendable (HostProfile, String?) async -> Void = { profile, token in
+            if let relayV2 = profile.relayV2,
+               let token,
+               !token.isEmpty {
+                _ = await RelayV2OneShotHttpClient.unregisterApns(
+                    relayV2: relayV2,
+                    accessKey: token,
+                    deviceId: targetDeviceId,
+                    timeoutSeconds: timeoutSeconds
+                )
+                return
+            }
+            if profile.relayV2 == nil,
+               let origin = profile.parsedOrigin,
+               let token,
+               !token.isEmpty {
+                await client.unregisterApns(
+                    origin: origin,
+                    token: token,
+                    deviceId: targetDeviceId,
+                    timeoutSeconds: timeoutSeconds
+                )
+            }
+        }
+
         await withTaskGroup(of: Void.self) { group in
             for (profile, token) in profiles {
                 if let activeHostID, profile.id == activeHostID, let unregisterActive {
                     group.addTask { @MainActor in
-                        await unregisterActive(profile.id, targetDeviceId)
+                        let handled = await unregisterActive(profile.id, targetDeviceId)
+                        if !handled {
+                            await fallbackUnregister(profile, token)
+                        }
                     }
                     continue
                 }
-                if let relayV2 = profile.relayV2,
-                   let token,
-                   !token.isEmpty {
+                if let token, !token.isEmpty, profile.relayV2 != nil || profile.parsedOrigin != nil {
                     group.addTask {
-                        _ = await RelayV2OneShotHttpClient.unregisterApns(
-                            relayV2: relayV2,
-                            accessKey: token,
-                            deviceId: targetDeviceId,
-                            timeoutSeconds: timeoutSeconds
-                        )
-                    }
-                    continue
-                }
-                if profile.relayV2 == nil,
-                   let origin = profile.parsedOrigin,
-                   let token,
-                   !token.isEmpty {
-                    group.addTask {
-                        await client.unregisterApns(
-                            origin: origin,
-                            token: token,
-                            deviceId: targetDeviceId,
-                            timeoutSeconds: timeoutSeconds
-                        )
+                        await fallbackUnregister(profile, token)
                     }
                 }
             }

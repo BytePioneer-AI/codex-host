@@ -119,6 +119,7 @@ public struct ApnsRegistrationPayload: Codable, Equatable, Hashable, Sendable {
 
     public let action: Action
     public let deviceId: String
+    public let requestId: String?
     public let alertToken: String?
     public let pushToStartToken: String?
     public let activityToken: String?
@@ -129,6 +130,7 @@ public struct ApnsRegistrationPayload: Codable, Equatable, Hashable, Sendable {
     public init(
         action: Action,
         deviceId: String,
+        requestId: String? = nil,
         alertToken: String? = nil,
         pushToStartToken: String? = nil,
         activityToken: String? = nil,
@@ -138,6 +140,7 @@ public struct ApnsRegistrationPayload: Codable, Equatable, Hashable, Sendable {
     ) {
         self.action = action
         self.deviceId = deviceId
+        self.requestId = requestId
         self.alertToken = alertToken
         self.pushToStartToken = pushToStartToken
         self.activityToken = activityToken

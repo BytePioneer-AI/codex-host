@@ -233,20 +233,30 @@ export function startMobileNotificationsBridge(
     const seq = registrationSeq;
     if (!force && lastSyncedSeq === seq) return;
     const payload = latestRegistration;
+    const action: "register" | "unregister" = isUnregisterPayload(payload)
+      ? "unregister"
+      : "register";
+    const requestId =
+      typeof payload.requestId === "string" && payload.requestId.trim().length > 0
+        ? payload.requestId.trim()
+        : undefined;
     syncInFlight = true;
-    const run = isUnregisterPayload(payload)
-      ? api.unregister(payload.deviceId)
-      : api.register({
-          deviceId: payload.deviceId,
-          ...(payload.alertToken === undefined ? {} : { alertToken: payload.alertToken }),
-          ...(payload.pushToStartToken === undefined
-            ? {}
-            : { pushToStartToken: payload.pushToStartToken }),
-          ...(payload.activityToken === undefined ? {} : { activityToken: payload.activityToken }),
-          environment: payload.environment!,
-          ...(payload.gatewayUrl === undefined ? {} : { gatewayUrl: payload.gatewayUrl }),
-          preferences: payload.preferences!,
-        });
+    const run =
+      action === "unregister"
+        ? api.unregister(payload.deviceId)
+        : api.register({
+            deviceId: payload.deviceId,
+            ...(payload.alertToken === undefined ? {} : { alertToken: payload.alertToken }),
+            ...(payload.pushToStartToken === undefined
+              ? {}
+              : { pushToStartToken: payload.pushToStartToken }),
+            ...(payload.activityToken === undefined
+              ? {}
+              : { activityToken: payload.activityToken }),
+            environment: payload.environment!,
+            ...(payload.gatewayUrl === undefined ? {} : { gatewayUrl: payload.gatewayUrl }),
+            preferences: payload.preferences!,
+          });
     const finish = (): void => {
       syncInFlight = false;
       activeSyncPromise = undefined;
@@ -276,6 +286,8 @@ export function startMobileNotificationsBridge(
               : undefined;
           bridge.reportRegistrationSync?.({
             ok: true,
+            action,
+            ...(requestId === undefined ? {} : { requestId }),
             ...(serverHostId === undefined ? {} : { hostId: serverHostId }),
           });
         }
@@ -286,6 +298,8 @@ export function startMobileNotificationsBridge(
         if (!disposed) {
           bridge.reportRegistrationSync?.({
             ok: false,
+            action,
+            ...(requestId === undefined ? {} : { requestId }),
             reason: error instanceof Error ? error.message : String(error),
           });
         }

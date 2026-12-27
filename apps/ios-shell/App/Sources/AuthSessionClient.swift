@@ -77,7 +77,7 @@ public final class AuthSessionClient: @unchecked Sendable {
         timeoutSeconds: TimeInterval = 2.5
     ) async {
         let cleanDeviceId = deviceId.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard isValidToken(token), !cleanDeviceId.isEmpty else { return }
+        guard origin.secure, isValidToken(token), !cleanDeviceId.isEmpty else { return }
         guard let loginURL = URL(string: "\(origin.address)/api/auth/login"),
               let unregURL = URL(string: "\(origin.address)/api/codexhost/apnsUnregister") else {
             return

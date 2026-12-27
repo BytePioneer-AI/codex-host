@@ -7235,6 +7235,7 @@ export class ShellApp {
     };
     this._connectSeq += 1;
     this._cancelActiveNativeStagedAttempt();
+    this._cancelAccountPairing();
     this._stopQrScanner();
     this._stopCountdown();
     this._stopBeams();
@@ -7325,10 +7326,14 @@ export class ShellApp {
     if (!profile?.hostId || !session || session.state !== "ready") return Promise.resolve();
     if (!hasPendingPushRebind(profile.hostId)) return Promise.resolve();
     if (this._pushRebindInFlight) return this._pushRebindInFlight;
+    const otherHostIds = loadSavedHosts()
+      .map((host) => (typeof host?.hostId === "string" ? host.hostId.trim() : ""))
+      .filter((id) => id && id !== profile.hostId);
     const task = Promise.resolve(
       this._rebindHostWebPush(profile, session, {
         getRegistration: this._getPushRegistration,
         permission: this._getNotificationPermission(),
+        otherHostIds,
       }),
     )
       .catch(() => ({ attempted: true, rebound: false }))
@@ -7539,25 +7544,22 @@ export class ShellApp {
     };
     if (wasMounted) {
       if (profile) {
-        void this._unsubscribeHostsWebPush([profile], {
+        return this._unsubscribeHostsWebPush([profile], {
           activeSession: prevSession,
           timeoutMs: 1500,
         }).finally(finishTeardown);
-        return;
       }
       finishTeardown();
-      return;
+      return Promise.resolve();
     }
-    if (profile) {
-      void this._unsubscribeHostsWebPush([profile], {
-        activeSession: prevSession,
-        timeoutMs: 1500,
-      }).finally(() => {
-        prevSession?.close();
-      });
-    } else if (prevSession) {
-      prevSession.close();
-    }
+    const cleanup = profile
+      ? this._unsubscribeHostsWebPush([profile], {
+          activeSession: prevSession,
+          timeoutMs: 1500,
+        }).finally(() => {
+          prevSession?.close();
+        })
+      : (prevSession?.close(), Promise.resolve());
     if (prevSwBridge) {
       prevSwBridge.unbind();
     }
@@ -7569,6 +7571,7 @@ export class ShellApp {
     if (this.accountClient.isSignedIn()) {
       void this._refreshAccountDevices({ silent: false });
     }
+    return cleanup;
   }
 
   switchHost() {

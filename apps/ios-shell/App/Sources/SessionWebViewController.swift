@@ -78,7 +78,7 @@ final class SessionWebViewController: UIViewController {
     private var registrationCancellable: AnyCancellable?
     private var lastDispatchedRegistrationJSON: String?
     private var pendingNotificationClick: PendingNotificationClick?
-    private var pendingUnregisterContinuations: [CheckedContinuation<Void, Never>] = []
+    private var pendingUnregisterContinuations: [String: CheckedContinuation<Void, Never>] = [:]
 
     private var currentNotificationHostId: String {
         activeRelayV2?.hostId ?? store.get(id: hostID)?.notificationHostId ?? hostID.uuidString
@@ -244,30 +244,48 @@ final class SessionWebViewController: UIViewController {
         }
 
         pushManager.onUnregisterActiveHost = { [weak self] targetHostID, deviceId in
-            guard let self, self.hostID == targetHostID else { return }
-            await self.bestEffortUnregisterCurrentHost(deviceId: deviceId)
+            guard let self, self.hostID == targetHostID else { return false }
+            return await self.bestEffortUnregisterCurrentHost(deviceId: deviceId)
         }
     }
 
-    private func bestEffortUnregisterCurrentHost(deviceId: String) async {
-        guard let webView, opened, !failed else { return }
-        let payload = ApnsRegistrationPayload(action: .unregister, deviceId: deviceId)
-        guard let payloadJSON = payload.toJSONString() else { return }
+    private func bestEffortUnregisterCurrentHost(deviceId: String) async -> Bool {
+        guard let webView, opened, !failed else { return false }
+        let requestId = "unreg-\(UUID().uuidString.lowercased())"
+        let payload = ApnsRegistrationPayload(
+            action: .unregister,
+            deviceId: deviceId,
+            requestId: requestId
+        )
+        guard let payloadJSON = payload.toJSONString() else { return false }
         let script = NativeBridgeScript.makeNotificationRegistrationDispatchScript(payloadJSON: payloadJSON)
-        webView.evaluateJavaScript(script, completionHandler: nil)
-
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            pendingUnregisterContinuations.append(continuation)
-            Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .milliseconds(1500))
-                self?.resolvePendingUnregisterContinuations()
+        let dispatched: Bool = await withCheckedContinuation { continuation in
+            webView.evaluateJavaScript(script) { result, error in
+                continuation.resume(returning: error == nil && (result as? Bool) == true)
             }
         }
+        guard dispatched, self.webView === webView, opened, !failed else { return false }
+
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            pendingUnregisterContinuations[requestId] = continuation
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(1500))
+                self?.resolvePendingUnregisterContinuation(requestId: requestId)
+            }
+        }
+        return true
     }
 
-    private func resolvePendingUnregisterContinuations() {
+    private func resolvePendingUnregisterContinuation(requestId: String) {
+        guard let continuation = pendingUnregisterContinuations.removeValue(forKey: requestId) else {
+            return
+        }
+        continuation.resume()
+    }
+
+    private func resolveAllPendingUnregisterContinuations() {
         guard !pendingUnregisterContinuations.isEmpty else { return }
-        let continuations = pendingUnregisterContinuations
+        let continuations = Array(pendingUnregisterContinuations.values)
         pendingUnregisterContinuations.removeAll()
         for continuation in continuations {
             continuation.resume()
@@ -572,7 +590,7 @@ final class SessionWebViewController: UIViewController {
         pushManager.onSendTestRequest = nil
         pushManager.onSyncRegistrationNow = nil
         pushManager.onUnregisterActiveHost = nil
-        resolvePendingUnregisterContinuations()
+        resolveAllPendingUnregisterContinuations()
         pathMonitor.cancel()
         NotificationCenter.default.removeObserver(self)
         resetConnection()
@@ -1535,8 +1553,12 @@ extension SessionWebViewController: WKScriptMessageHandler {
         case "reportRegistrationSync":
             let ok = body["ok"] as? Bool ?? false
             let reason = body["reason"] as? String
+            let syncAction = (body["syncAction"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let requestId = (body["requestId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
             pushManager.handleRegistrationSyncResult(ok: ok, reason: reason)
-            resolvePendingUnregisterContinuations()
+            if syncAction == "unregister", let requestId, !requestId.isEmpty {
+                resolvePendingUnregisterContinuation(requestId: requestId)
+            }
             if ok,
                let serverHostId = (body["hostId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
                !serverHostId.isEmpty {

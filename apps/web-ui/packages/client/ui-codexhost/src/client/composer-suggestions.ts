@@ -1,4 +1,8 @@
-import { COMPOSER_SUGGESTION_METHOD, type ComposerSuggestion } from "@codexhost/shared-contracts";
+import {
+  COMPOSER_SUGGESTION_METHOD,
+  type ComposerSuggestion,
+  type ComposerSuggestionParams,
+} from "@codexhost/shared-contracts";
 
 const STORAGE_KEY = "codexhost.composer-suggestions.enabled.v1";
 
@@ -74,21 +78,13 @@ function activeConsumerId(): string {
   return feedConsumerId ?? composerSuggestionConsumerId();
 }
 
-async function postSubscription(
-  threadId: string,
-  action: "subscribe" | "unsubscribe",
-  signal?: AbortSignal,
-  consumerId = activeConsumerId(),
-): Promise<boolean> {
+async function post(params: ComposerSuggestionParams, signal?: AbortSignal): Promise<boolean> {
   try {
     const response = await fetch("api/ch/v1/rpc", {
       method: "POST",
       credentials: "same-origin",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        method: COMPOSER_SUGGESTION_METHOD,
-        params: { threadId, consumerId, action },
-      }),
+      body: JSON.stringify({ method: COMPOSER_SUGGESTION_METHOD, params }),
       ...(signal === undefined ? {} : { signal }),
     });
     return response.ok;
@@ -96,6 +92,31 @@ async function postSubscription(
     // Suggestions are optional; a lost response must not surface as an error.
     return false;
   }
+}
+
+function postSubscription(
+  threadId: string,
+  action: "subscribe" | "unsubscribe",
+  signal?: AbortSignal,
+  consumerId = activeConsumerId(),
+): Promise<boolean> {
+  return post({ threadId, consumerId, action }, signal);
+}
+
+/**
+ * Tells the Host the switch, now and whenever it changes: a new Thread starts before its page can
+ * subscribe. Off is the default, so a page where it was never on sends nothing.
+ */
+export function reportComposerSuggestionSwitch(): () => void {
+  let reported = false;
+  const report = (): void => {
+    const enabled = composerSuggestionsEnabled();
+    if (enabled === reported) return;
+    reported = enabled;
+    void post({ action: "switch", enabled });
+  };
+  report();
+  return subscribeComposerSuggestions(report);
 }
 
 async function subscribeThread(threadId: string, signal?: AbortSignal): Promise<void> {

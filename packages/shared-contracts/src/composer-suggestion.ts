@@ -21,6 +21,8 @@ export const composerSuggestionParamsSchema = z.discriminatedUnion("action", [
     action: z.literal("unsubscribe"),
   }),
   z.strictObject({ consumerId: identifierSchema, action: z.literal("release") }),
+  /** State of the page's switch. A new Thread starts before its page can subscribe to it. */
+  z.strictObject({ action: z.literal("switch"), enabled: z.boolean() }),
 ]);
 export type ComposerSuggestionParams = z.infer<typeof composerSuggestionParamsSchema>;
 

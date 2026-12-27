@@ -13,6 +13,7 @@ import { ComposerSuggestion, ComposerSuggestionSetting } from "./ComposerSuggest
 import {
   clearAllComposerSuggestions,
   composerSuggestionsEnabled,
+  reportComposerSuggestionSwitch,
   setComposerSuggestion,
 } from "./composer-suggestions.ts";
 
@@ -24,6 +25,10 @@ export function registerComposerSuggestion(ctx: ClientContext, namespace: "codex
         if (composerSuggestionsEnabled()) setComposerSuggestion(payload);
       }),
     "ui-codexhost: composer suggestion event",
+  );
+  ctx.effect(
+    () => reportComposerSuggestionSwitch(),
+    "ui-codexhost: report the composer suggestion switch",
   );
   ctx.effect(
     () =>

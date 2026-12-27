@@ -65,6 +65,10 @@ export class ExternalComposerSuggestions {
 
   /** Takes subscriptions to native Codex Threads as well: they show that the switch is on. */
   update(input: ComposerSuggestionParams): void {
+    if (input.action === "switch") {
+      this.#switchedOn = input.enabled;
+      return;
+    }
     if (input.action === "subscribe") {
       const consumers = this.#consumers.get(input.threadId) ?? new Set();
       this.#consumers.set(input.threadId, consumers.add(input.consumerId));
@@ -87,8 +91,9 @@ export class ExternalComposerSuggestions {
   }
 
   /**
-   * Option for a Turn that is about to start. A queued Turn reuses the choice made when its
-   * message was sent; without a choice the Harness keeps what it runs with.
+   * Option for a Turn that is about to start. The latest message sent to the Thread decides, also
+   * for Turns queued before it: once the switch is off, they must not use quota for a suggestion.
+   * Without a choice the Harness keeps what it runs with.
    */
   startOption(thread: ExternalThread): { composerSuggestions?: boolean } {
     const choice = this.#choices.get(thread.id);

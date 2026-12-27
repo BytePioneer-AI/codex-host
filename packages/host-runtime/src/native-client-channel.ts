@@ -631,7 +631,9 @@ export class NativeClientChannel {
     }
   }
 
-  async composerSuggestion(input: ComposerSuggestionParams): Promise<NativeClientReply> {
+  async composerSuggestion(
+    input: Exclude<ComposerSuggestionParams, { action: "switch" }>,
+  ): Promise<NativeClientReply> {
     if (input.action === "release") this.#suggestions.releaseConsumer(input.consumerId);
     else if (input.action === "subscribe")
       this.#suggestions.subscribe(input.threadId, input.consumerId);

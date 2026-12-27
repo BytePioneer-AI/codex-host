@@ -33,6 +33,8 @@ async function pages() {
     suggestions: () => received.filter((event) => event.type === "composer-suggestion"),
     page: (action: "subscribe" | "unsubscribe", threadId: string) =>
       request(COMPOSER_SUGGESTION_METHOD, { action, threadId, consumerId: "page" }),
+    reportSwitch: (enabled: boolean) =>
+      request(COMPOSER_SUGGESTION_METHOD, { action: "switch", enabled }),
     async openThread(supported = true) {
       const { thread } = await request("thread/start", {
         model: "codexhost/pi-native",
@@ -127,7 +129,23 @@ it("starts a new Thread with the last known switch because its page subscribes t
   expect(next.choices()).toEqual([false]);
 });
 
-it("keeps the sender's choice for a queued message that starts after the page has left", async () => {
+it("starts a new Thread with the switch its page reports, not with whether it left a Thread", async () => {
+  const { page, reportSwitch, openThread } = await pages();
+  const firstChoice = async () => {
+    const thread = await openThread();
+    await thread.send("first");
+    return thread.choices();
+  };
+  await reportSwitch(true);
+  expect(await firstChoice()).toEqual([true]);
+  await page("subscribe", "native-codex-thread");
+  await page("unsubscribe", "native-codex-thread");
+  expect(await firstChoice()).toEqual([true]);
+  await reportSwitch(false);
+  expect(await firstChoice()).toEqual([false]);
+});
+
+it("starts queued messages with the latest sender's choice, even after its page has left", async () => {
   const { page, openThread } = await pages();
   const thread = await openThread();
   await page("subscribe", thread.threadId);
@@ -136,6 +154,14 @@ it("keeps the sender's choice for a queued message that starts after the page ha
   await page("unsubscribe", thread.threadId);
   thread.session.succeedTurn();
   await vi.waitFor(() => expect(thread.choices()).toEqual([true, true]));
+
+  // The latest message decides for all of them: a switch turned off must not use quota any more.
+  await page("subscribe", thread.threadId);
+  await thread.send("sent with the switch on", "queue");
+  await page("unsubscribe", thread.threadId);
+  await thread.send("sent with the switch off", "queue");
+  thread.session.succeedTurn();
+  await vi.waitFor(() => expect(thread.choices()).toEqual([true, true, false]));
 });
 
 it("does not send the choice to a Session that cannot generate suggestions", async () => {

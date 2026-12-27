@@ -1,4 +1,7 @@
 import { EventEmitter } from "node:events";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 
 import type { MenuItemConstructorOptions } from "electron";
 import { describe, expect, it, vi } from "vitest";
@@ -115,6 +118,8 @@ function setup(
   const window = {
     isDestroyed: () => false,
     isVisible: () => true,
+    isMinimized: () => false,
+    setSkipTaskbar: vi.fn(),
     setOverlayIcon: overlay,
     webContents: { getZoomFactor: () => 1.5, reload: vi.fn() },
   };
@@ -137,6 +142,7 @@ function setup(
   );
   return {
     controller,
+    electron,
     appMenus,
     popups,
     trays,
@@ -238,6 +244,72 @@ describe("tray and menu controller", () => {
     expect(dock.setBadge).toHaveBeenLastCalledWith("99+");
     controller.setBadgeCount(0);
     expect(dock.setBadge).toHaveBeenLastCalledWith("");
+  });
+
+  it("syncs the installed shell's taskbar icon without taking over other or customized shortcuts", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "ch-icon-"));
+    try {
+      const { controller, electron, window } = setup("win32");
+      const exe = path.join(root, "libexec", "codexhost-shell", "codexhost-shell.exe");
+      const icons = path.join(path.dirname(exe), "resources", "app", "shell", "icons");
+      const link = path.join(
+        root,
+        "Microsoft",
+        "Windows",
+        "Start Menu",
+        "Programs",
+        "codexhost.lnk",
+      );
+      fs.mkdirSync(path.dirname(link), { recursive: true });
+      fs.mkdirSync(icons, { recursive: true });
+      fs.writeFileSync(link, "");
+      const wave = path.join(icons, "otter-wave.ico");
+      fs.writeFileSync(wave, "");
+      const original = {
+        target: exe,
+        appUserModelId: "com.codexhost.shell",
+        args: "",
+        icon: "",
+        iconIndex: 0,
+      };
+      let shortcut = { ...original };
+      Object.assign(electron.app, {
+        isPackaged: true,
+        getPath: (key: string) => (key === "exe" ? exe : root),
+      });
+      Object.assign(electron, {
+        shell: {
+          readShortcutLink: (file: string) => (file === link ? shortcut : undefined),
+          writeShortcutLink: (file: string, op: string, update: object) => {
+            if (file !== link || op !== "update") return false;
+            Object.assign(shortcut, update);
+            return true;
+          },
+        },
+      });
+      controller.setTrayVisible(false);
+      controller.setAppIcon?.("otter-wave");
+      expect(shortcut).toEqual({ ...original, icon: wave });
+      expect(window.setSkipTaskbar).toHaveBeenLastCalledWith(false);
+      shortcut.target = path.join(root, "bin", "codexhost-start.exe");
+      controller.setAppIcon?.("obsidian");
+      expect(shortcut.icon).toBe("");
+
+      for (const change of [
+        { target: path.join(root, "another-install", "codexhost-shell.exe") },
+        { appUserModelId: "another.app" },
+        { args: "--custom" },
+        { icon: "custom.ico" },
+        { iconIndex: 1 },
+      ]) {
+        shortcut = { ...original, ...change };
+        controller.setAppIcon?.("otter-wave");
+        expect(shortcut).toEqual({ ...original, ...change });
+        controller.setAppIcon?.("obsidian");
+      }
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it("clears the default application menu on Windows/Linux and applies Windows overlay and tray badges", () => {

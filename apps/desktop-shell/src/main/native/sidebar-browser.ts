@@ -27,6 +27,7 @@ import type {
   SidebarBrowserEvent,
   SidebarBrowserNavAction,
 } from "../../shared/contracts.js";
+import { SidebarBrowserAnnotateHandle } from "./sidebar-browser-annotate.js";
 
 export const SIDEBAR_BROWSER_EVENT_CHANNEL = "codexhost:sidebar-browser-state";
 export const SIDEBAR_BROWSER_PARTITION = "persist:sidebar-browser";
@@ -376,12 +377,14 @@ export interface SidebarBrowserDeps {
 }
 
 export interface SidebarBrowserController extends NativeSidebarController {
+  setAnnotate(tabId: string, enabled: boolean): Promise<boolean>;
   hasActiveTab(): boolean;
 }
 
 interface TabRecord {
   view: WebContentsView;
   host: BrowserWindow;
+  annotate: SidebarBrowserAnnotateHandle;
   lastUsed: number;
   hasLoadedHttp: boolean;
 }
@@ -453,6 +456,7 @@ export function createSidebarBrowserController(
     !record.view.webContents.isDestroyed() && !record.host.isDestroyed();
 
   const destroyRecord = (record: TabRecord) => {
+    void record.annotate.disable(false);
     try {
       record.view.setVisible(false);
     } catch {}
@@ -528,16 +532,22 @@ export function createSidebarBrowserController(
     webContents.on("will-navigate", (event) => guard(event, event.url, event.isMainFrame));
     webContents.on("will-redirect", (event) => guard(event, event.url, event.isMainFrame));
     webContents.on("did-start-loading", () => {
-      if (current()) emitState(tabId, record, { loading: true });
+      if (!current()) return;
+      void record.annotate.disable(false);
+      emitState(tabId, record, { loading: true });
     });
     webContents.on("did-stop-loading", () => {
       if (current()) emitState(tabId, record, { loading: false });
     });
     webContents.on("did-navigate", () => {
-      if (current()) emitState(tabId, record, {});
+      if (!current()) return;
+      void record.annotate.disable(false);
+      emitState(tabId, record, {});
     });
     webContents.on("did-navigate-in-page", (_event, _url, isMainFrame) => {
-      if (current() && isMainFrame) emitState(tabId, record, {});
+      if (!current() || !isMainFrame) return;
+      void record.annotate.disable(true);
+      emitState(tabId, record, {});
     });
     webContents.on("page-title-updated", (_event, title) => {
       if (current()) emitState(tabId, record, { title });
@@ -546,6 +556,7 @@ export function createSidebarBrowserController(
       "did-fail-load",
       (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
         if (!current() || !isMainFrame || errorCode === ERR_ABORTED) return;
+        void record.annotate.disable(false);
         emitState(tabId, record, {
           url: validatedURL,
           loading: false,
@@ -656,6 +667,7 @@ export function createSidebarBrowserController(
   };
 
   const load = (record: TabRecord, url: string) => {
+    void record.annotate.disable(false);
     record.hasLoadedHttp = true;
     // Failures surface through `did-fail-load`; superseded loads reject with ERR_ABORTED.
     record.view.webContents.loadURL(url).catch(() => {});
@@ -710,7 +722,25 @@ export function createSidebarBrowserController(
       if (!host || host.isDestroyed()) throw new Error("Main desktop window is unavailable");
       const view = createView(sidebarWebContentsViewOptions());
       configureSidebarSession(view.webContents.session);
-      const record: TabRecord = { view, host, lastUsed: now(), hasLoadedHttp: false };
+      const annotate = new SidebarBrowserAnnotateHandle({
+        tabId,
+        host,
+        webContents: view.webContents,
+        emit,
+        canEnable: () => {
+          const wc = view.webContents;
+          if (tabs.get(tabId) !== record || !isAlive(record) || wc.isCrashed() || wc.isLoading()) {
+            return false;
+          }
+          try {
+            validateSidebarNavigationUrl(wc.getURL(), ctx.getHomeOrigin());
+            return true;
+          } catch {
+            return false;
+          }
+        },
+      });
+      const record: TabRecord = { view, host, annotate, lastUsed: now(), hasLoadedHttp: false };
       tabs.set(tabId, record);
       wireView(tabId, record);
       host.contentView.addChildView(view);
@@ -734,11 +764,27 @@ export function createSidebarBrowserController(
       if (record) applyBounds(record, bounds);
     },
 
+    async setAnnotate(tabId, enabled) {
+      validateTabId(tabId);
+      const record = lookup(tabId);
+      if (!record) return false;
+      if (!enabled) {
+        await record.annotate.disable();
+        return false;
+      }
+      const previous = [];
+      for (const other of tabs.values()) {
+        if (other !== record) previous.push(other.annotate.disable());
+      }
+      return record.annotate.enable(previous);
+    },
+
     async navAction(tabId, action) {
       validateTabId(tabId);
       const parsed = parseSidebarNavAction(action);
       const record = lookup(tabId);
       if (!record) return;
+      void record.annotate.disable(false);
       const webContents = record.view.webContents;
       if (parsed === "reload") {
         webContents.reload();

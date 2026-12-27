@@ -1620,6 +1620,7 @@ extension SessionWebViewController: WKNavigationDelegate {
 
         if !navigationResponse.canShowMIMEType || isAttachment {
             if let url = navigationResponse.response.url,
+               url.scheme?.lowercased() != "about",
                selectedOrigin.allowsWebRequest(
                    target: url.absoluteString,
                    isMainFrame: false,

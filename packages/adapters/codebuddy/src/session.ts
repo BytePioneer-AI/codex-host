@@ -359,12 +359,36 @@ export class CodeBuddySession implements HarnessSession {
       if (this.input.kind === "create" && this.input.executionPolicy === "unattended-full-access") {
         // Unlike bypassPermissions, the native fullAccess option also covers HIGH/CRITICAL actions.
         await this.#configure("mode", "fullAccess");
-      } else if (this.input.permissionModeId || text(saved.mode))
-        await this.#configure("mode", this.input.permissionModeId ?? text(saved.mode));
-      if (this.input.model || text(saved.model))
-        await this.#configure("model", this.input.model?.id ?? text(saved.model));
-      if (this.input.thinkingOptionId || text(saved.thinking))
-        await this.#configure("thought_level", this.input.thinkingOptionId ?? text(saved.thinking));
+      } else if (this.input.permissionModeId) {
+        await this.#configure("mode", this.input.permissionModeId);
+      } else if (
+        text(saved.mode) &&
+        text(saved.mode) !== this.#config?.state.effectivePermissionModeId
+      ) {
+        await this.#configure("mode", text(saved.mode));
+      }
+      if (this.input.model) {
+        await this.#configure("model", this.input.model.id);
+      } else if (
+        text(saved.model) &&
+        text(saved.model) !== this.#config?.state.effectiveModel?.id
+      ) {
+        await this.#configure("model", text(saved.model));
+      }
+      if (this.input.thinkingOptionId) {
+        await this.#configure("thought_level", this.input.thinkingOptionId);
+      } else {
+        const savedThinking = text(saved.thinking);
+        if (
+          savedThinking &&
+          savedThinking !== this.#config?.state.effectiveThinkingOptionId &&
+          this.#config?.state.availableThinkingOptions?.some(
+            (option) => option.id === savedThinking,
+          )
+        ) {
+          await this.#configure("thought_level", savedThinking);
+        }
+      }
       this.#assertClient(generation);
       if (!this.profile.staticCommandCatalog && replay.commands) this.#commands = replay.commands;
       this.initialState = { ...this.#state };

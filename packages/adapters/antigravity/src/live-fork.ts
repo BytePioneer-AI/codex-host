@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 import { projectReplayedEventsToTurns } from "./acp-projection.js";
+import type { AntigravityAppDataDir } from "./native-app-data.js";
 import { readNativeHistory } from "./native-replay.js";
 import { readPromptWindows, type AntigravityPromptWindow } from "./prompt-windows.js";
 import { antigravityHome } from "./usage-statistics.js";
@@ -34,13 +35,17 @@ export async function readConfirmedHistoryTurns(params: {
   nativeSessionId: string;
   cwd: string;
   home: string;
+  appDataDir?: AntigravityAppDataDir;
   promptWindows: readonly AntigravityPromptWindow[] | (() => readonly AntigravityPromptWindow[]);
   outputLimit?: number | undefined;
 }) {
   const { events, eventTimestamps, turnCount } = await readNativeHistory(
     params.nativeSessionId,
     params.home,
-    { promptWindows: params.promptWindows },
+    {
+      promptWindows: params.promptWindows,
+      ...(params.appDataDir ? { appDataDir: params.appDataDir } : {}),
+    },
   );
   const turns = projectReplayedEventsToTurns({
     nativeSessionId: params.nativeSessionId,
@@ -57,6 +62,7 @@ export async function readAntigravityThreadSnapshot(params: {
   cwd: string;
   adapterEnvironment: NodeJS.ProcessEnv;
   environment?: Readonly<Record<string, string | undefined>> | undefined;
+  appDataDir?: AntigravityAppDataDir;
   outputLimit?: number | undefined;
 }) {
   const environment: NodeJS.ProcessEnv = { ...params.adapterEnvironment };
@@ -65,13 +71,16 @@ export async function readAntigravityThreadSnapshot(params: {
       if (value !== undefined) environment[key] = value;
     }
   }
-  const promptWindows = await readPromptWindows(params.nativeSessionId, environment).catch(
-    () => [],
-  );
+  const promptWindows = await readPromptWindows(
+    params.nativeSessionId,
+    environment,
+    params.appDataDir,
+  ).catch(() => []);
   return readConfirmedHistoryTurns({
     nativeSessionId: params.nativeSessionId,
     cwd: params.cwd,
     home: antigravityHome(environment),
+    ...(params.appDataDir ? { appDataDir: params.appDataDir } : {}),
     promptWindows,
     outputLimit: params.outputLimit,
   });
@@ -81,6 +90,7 @@ export async function seedConfirmedCheckpointsFromHistory(params: {
   nativeSessionId: string;
   cwd: string;
   home: string;
+  appDataDir?: AntigravityAppDataDir;
   promptWindows: () => readonly AntigravityPromptWindow[];
   outputLimit?: number | undefined;
   confirmedCheckpoints: Set<string>;
@@ -88,6 +98,7 @@ export async function seedConfirmedCheckpointsFromHistory(params: {
   try {
     const value = await readNativeHistory(params.nativeSessionId, params.home, {
       promptWindows: params.promptWindows,
+      ...(params.appDataDir ? { appDataDir: params.appDataDir } : {}),
     });
     const turns = projectReplayedEventsToTurns({
       nativeSessionId: params.nativeSessionId,

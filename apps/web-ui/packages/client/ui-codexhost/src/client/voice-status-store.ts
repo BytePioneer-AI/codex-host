@@ -310,7 +310,7 @@ export function getCachedVoiceStatusSnapshot(): CachedVoiceStatus {
 const FALLBACK_VOICE_COPY: Partial<Record<ImportLocaleKey, string>> = {
   "voice.label": "Voice input",
   "voice.permission": "Waiting for microphone permission…",
-  "voice.paused": "Recording stopped",
+  "voice.paused": "Stopped",
   "voice.stop": "Stop and insert into draft",
   "voice.send": "Transcribe and send",
   "voice.done": "Done",

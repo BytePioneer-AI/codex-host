@@ -689,7 +689,7 @@
   "voice.error.timeout": "Transcription timed out. The recording is kept; no need to speak again.",
   "voice.insert": "Insert at cursor",
   "voice.label": "Voice input",
-  "voice.paused": "Recording stopped",
+  "voice.paused": "Stopped",
   "voice.permission": "Waiting for microphone permission…",
   "voice.rerecord": "Record again",
   "voice.retry": "Retry transcription",

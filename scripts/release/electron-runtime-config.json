@@ -1,0 +1,52 @@
+{
+  "schemaVersion": 1,
+  "runtimeVersion": "45.8.2-1",
+  "electronVersion": "45.8.2",
+  "releaseTagPrefix": "electron-runtime-v",
+  "r2Prefix": "releases/electron-runtime",
+  "githubRepo": "BytePioneer-AI/codex-host",
+  "cnbRepo": "BytePioneer-AI/codex-host",
+  "r2Origin": "https://dl.chost.dev",
+  "targets": {
+    "darwin-arm64": {
+      "releaseTargetId": "macos-arm64",
+      "electronZip": "electron-v45.8.2-darwin-arm64.zip",
+      "assetName": "codexhost-electron-runtime-45.8.2-1-darwin-arm64.tar.gz",
+      "archiveFormat": "tar.gz",
+      "bundleRoot": "CodexHost.app",
+      "executableRelativePath": "CodexHost.app/Contents/MacOS/CodexHost",
+      "size": 119283026,
+      "sha256": "e471340d27a78a193811217af104ce3d49657f923d6f50f125add14d97a2b988"
+    },
+    "darwin-x64": {
+      "releaseTargetId": "macos-x64",
+      "electronZip": "electron-v45.8.2-darwin-x64.zip",
+      "assetName": "codexhost-electron-runtime-45.8.2-1-darwin-x64.tar.gz",
+      "archiveFormat": "tar.gz",
+      "bundleRoot": "CodexHost.app",
+      "executableRelativePath": "CodexHost.app/Contents/MacOS/CodexHost",
+      "size": 125417304,
+      "sha256": "ca7cc1b1ed75f1d887582e531a310a89338a68583a831425c6ab2a55bc267d73"
+    },
+    "win32-x64": {
+      "releaseTargetId": "windows-x64",
+      "electronZip": "electron-v45.8.2-win32-x64.zip",
+      "assetName": "codexhost-electron-runtime-45.8.2-1-win32-x64.zip",
+      "archiveFormat": "zip",
+      "bundleRoot": "codexhost-shell",
+      "executableRelativePath": "codexhost-shell/codexhost-shell.exe",
+      "size": 146588782,
+      "sha256": "468114e0574cca4a7e545eaa630bed35232dcfc8f60dccf0ab2df55aeadfef81"
+    },
+    "win32-arm64": {
+      "releaseTargetId": "windows-arm64",
+      "electronZip": "electron-v45.8.2-win32-arm64.zip",
+      "assetName": "codexhost-electron-runtime-45.8.2-1-win32-arm64.zip",
+      "archiveFormat": "zip",
+      "bundleRoot": "codexhost-shell",
+      "executableRelativePath": "codexhost-shell/codexhost-shell.exe",
+      "size": 144284783,
+      "sha256": "394bcd56ab02a3a13061cbb04aba039f953a468367be312d4e41c2685757b42f"
+    }
+  }
+}

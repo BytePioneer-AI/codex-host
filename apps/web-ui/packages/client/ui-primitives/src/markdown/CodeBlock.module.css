@@ -16,6 +16,8 @@
   margin: 16px 0;
   color: var(--dsw-alias-label-primary);
   background: var(--dsl-code-block-background);
+  --dsw-elevation-stroke-color: var(--dsw-alias-border-l1);
+  box-shadow: var(--dsw-elevation-stroke);
   border-radius: var(--dsl-code-block-border-radius);
 }
 
@@ -299,6 +301,7 @@
   .bannerWrap {
     border-radius: 0;
     background: transparent;
+    box-shadow: none;
   }
 
   .bannerWrap > :global([data-code-block-banner]) {

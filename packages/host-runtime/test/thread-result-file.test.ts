@@ -211,35 +211,64 @@ describe("Thread result files", () => {
     },
   );
 
-  it("rejects unlinked files and links outside the workspace", async () => {
-    await writeFile(path.join(directory, "private.txt"), "private");
+  it("exports explicitly linked files outside the workspace while rejecting unlinked files", async () => {
+    const outsideFile = path.join(directory, "shared-artifact.txt");
+    await writeFile(outsideFile, "shared-artifact");
     await writeFile(path.join(workspace, "draft.txt"), "draft");
-    snapshot.result.text = `[outside](../private.txt)`;
-    for (const file of ["../private.txt", "draft.txt", path.join(directory, "private.txt")]) {
+    snapshot.result.text = `[outside](../shared-artifact.txt)`;
+    for (const file of ["../shared-artifact.txt", outsideFile]) {
       await expect(
         readThreadResultFile(api, { threadId: "task-1", path: file }),
-      ).rejects.toMatchObject({ code: "FORBIDDEN" });
+      ).resolves.toMatchObject({
+        path: outsideFile,
+        filename: "shared-artifact.txt",
+        data: Buffer.from("shared-artifact").toString("base64"),
+      });
     }
+    await expect(
+      readThreadResultFile(api, { threadId: "task-1", path: "draft.txt" }),
+    ).rejects.toMatchObject({ code: "FORBIDDEN" });
   });
 
-  it("rejects workspace symlinks that escape and directories", async () => {
+  it("exports linked symlinks to regular files while rejecting directories, broken symlinks, and unsafe paths", async () => {
     const outside = path.join(directory, "outside");
     await mkdir(outside);
-    await writeFile(path.join(outside, "private.txt"), "private");
+    await writeFile(path.join(outside, "artifact.txt"), "linked-artifact");
     await symlink(
       outside,
-      path.join(workspace, "escape"),
+      path.join(workspace, "linked-dir"),
       process.platform === "win32" ? "junction" : "dir",
     );
-    snapshot.result.text = `[outside](escape/private.txt) [directory](escape)`;
+    await symlink(path.join(outside, "missing.txt"), path.join(workspace, "broken.txt"));
+    snapshot.result.text = `[artifact](linked-dir/artifact.txt) [directory](linked-dir) [broken](broken.txt)`;
     await expect(
-      readThreadResultFile(api, { threadId: "task-1", path: "escape/private.txt" }),
-    ).rejects.toMatchObject({ code: "FORBIDDEN" });
+      readThreadResultFile(api, { threadId: "task-1", path: "linked-dir/artifact.txt" }),
+    ).resolves.toMatchObject({
+      path: path.join("linked-dir", "artifact.txt"),
+      data: Buffer.from("linked-artifact").toString("base64"),
+    });
+    await expect(
+      readThreadResultFile(api, { threadId: "task-1", path: "linked-dir" }),
+    ).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+    await expect(
+      readThreadResultFile(api, { threadId: "task-1", path: "broken.txt" }),
+    ).rejects.toMatchObject({ code: "DELEGATION_FAILED" });
     snapshot.result.text = `[folder](folder)`;
     await mkdir(path.join(workspace, "folder"));
     await expect(
       readThreadResultFile(api, { threadId: "task-1", path: "folder" }),
     ).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+    for (const badPath of [
+      "//server/share/file.txt",
+      "\\\\server\\share\\file.txt",
+      "\\\\?\\C:\\temp\\file.txt",
+      "bad\u0000.txt",
+      "bad\n.txt",
+    ]) {
+      await expect(
+        readThreadResultFile(api, { threadId: "task-1", path: badPath }),
+      ).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+    }
   });
 
   it("refuses downloads without a final result or a known workspace", async () => {

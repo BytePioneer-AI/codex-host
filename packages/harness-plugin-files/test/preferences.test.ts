@@ -12,6 +12,41 @@ vi.mock("node:fs/promises", async (original) => {
 });
 
 describe("shared Harness preferences", () => {
+  it.each(["newThread", "delegation", "favorite"])(
+    "invalidates all versions on initialize-only %s imports",
+    async (kind) => {
+      const directory = await mkdtemp(join(tmpdir(), "harness-preferences-"));
+      const store = new HarnessPreferencesStore(directory);
+      try {
+        const key = "model-ref-migration-v1";
+        await writeFile(
+          store.file,
+          JSON.stringify({
+            version: 1,
+            revision: 0,
+            scopes: { [key]: ["pi", "pi:model:2", "pi:thinking:1", "pico:model:2"] },
+          }),
+        );
+        await store.patch(
+          harnessPreferencePatchSchema.parse({
+            initializeOnly: true,
+            operations: [
+              kind === "favorite"
+                ? { kind, harnessId: "pi", modelId: "old", enabled: true }
+                : { kind, harnessId: "pi", configuration: { thinkingOptionId: "old" } },
+            ],
+          }),
+        );
+        expect(JSON.parse(await readFile(store.file, "utf8")).scopes[key]).toEqual([
+          "pico:model:2",
+        ]);
+      } finally {
+        await store.close();
+        await rm(directory, { recursive: true, force: true });
+      }
+    },
+  );
+
   it("merges granular writes, migrates only missing values, and survives restart", async () => {
     const directory = await mkdtemp(join(tmpdir(), "harness-preferences-"));
     const store = new HarnessPreferencesStore(directory);

@@ -71,10 +71,10 @@ const ICON_BUTTON_CLASS =
   "inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md border border-transparent bg-transparent text-settings-muted transition-colors hover:bg-settings-hover hover:text-settings-text disabled:cursor-default disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-settings-focus";
 
 const INPUT_CLASS =
-  "h-8 w-full min-w-0 rounded-lg border border-settings-border bg-settings-panel px-2.5 text-xs text-settings-text placeholder:text-settings-subtle focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-settings-focus disabled:opacity-50";
+  "h-8 w-full min-w-0 rounded-lg border border-settings-border bg-settings-panel px-2.5 text-xs max-sm:text-base pointer-coarse:text-base text-settings-text placeholder:text-settings-subtle focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-settings-focus disabled:opacity-50";
 
 const SELECT_CLASS =
-  "h-8 w-full min-w-0 rounded-lg border border-settings-border bg-settings-panel px-2.5 text-xs text-settings-text focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-settings-focus disabled:opacity-50";
+  "h-8 w-full min-w-0 rounded-lg border border-settings-border bg-settings-panel px-2.5 text-xs max-sm:text-base pointer-coarse:text-base text-settings-text focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-settings-focus disabled:opacity-50";
 
 const WAITING_BANNER_BASE_CLASS =
   "flex min-w-0 items-center gap-2 rounded-lg border border-settings-border bg-settings-panel px-2.5 py-2 text-xs leading-[18px] text-settings-muted";

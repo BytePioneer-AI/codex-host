@@ -137,6 +137,35 @@ export function parseRelatedDeepLink(url: URL, allowNewSession = false): ParsedD
   return { kind: "none" };
 }
 
+/** Remove consumed session/room/related deep-link params from the URL and return any Android click id. */
+export function consumeRelatedDeepLinkUrl(
+  url: URL,
+  consumeNotificationClick: boolean,
+): string | null {
+  const deliveryId = consumeNotificationClick ? url.searchParams.get("notificationClick") : null;
+  if (deliveryId) url.searchParams.delete("notificationClick");
+  url.searchParams.delete("room");
+  url.searchParams.delete("session");
+  url.searchParams.delete("relatedKind");
+  url.searchParams.delete("relatedChild");
+  if (url.hash.startsWith("#")) {
+    const hashParams = new URLSearchParams(url.hash.slice(1));
+    if (hashParams.has("sidechat")) {
+      hashParams.delete("sidechat");
+      const remainingHash = hashParams.toString();
+      url.hash = remainingHash.length > 0 ? `#${remainingHash}` : "";
+    }
+  }
+  window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+  return deliveryId;
+}
+
+/** Remove consumed new-session deep-link query parameters from the current URL. */
+export function clearNewSessionDeepLinkUrl(url: URL): void {
+  for (const key of Object.values(NEW_SESSION_QUERY)) url.searchParams.delete(key);
+  window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+}
+
 export type RelatedProbeFailureKind = "unsupported" | "offline" | "unavailable";
 
 /** Classify a probe or verification error so invalid/offline links never fall back to polluting main view. */
@@ -179,11 +208,11 @@ export async function navigateRelatedLink(
   navigation: AbortSignal,
   actions: {
     openSession: (id: string) => void;
-    openRelated: (target: RelatedThreadTarget, navigation: AbortSignal) => void;
+    openRelated: (target: RelatedThreadTarget, navigation: AbortSignal) => Promise<boolean>;
     showUnavailable: (offline: boolean) => void;
   },
-): Promise<void> {
-  if (navigation.aborted) return;
+): Promise<"session" | "related" | "unavailable" | "retry" | "cancelled"> {
+  if (navigation.aborted) return "cancelled";
   let target: string | RelatedThreadTarget | null = input;
   let offline = false;
   try {
@@ -200,46 +229,51 @@ export async function navigateRelatedLink(
     if (typeof input !== "string" || failure !== "unsupported") target = null;
     offline = failure === "offline";
   }
-  if (navigation.aborted) return;
-  if (target === null) actions.showUnavailable(offline);
-  else if (typeof target === "string") actions.openSession(target);
-  else actions.openRelated(target, navigation);
+  if (navigation.aborted) return "cancelled";
+  if (target === null) {
+    actions.showUnavailable(offline);
+    return offline ? "retry" : "unavailable";
+  }
+  if (typeof target === "string") {
+    actions.openSession(target);
+    return "session";
+  }
+  const opened = await actions.openRelated(target, navigation);
+  if (navigation.aborted) return "cancelled";
+  return opened ? "related" : "retry";
 }
 
 /** Open only once the requesting parent owns the sidebar, unless a newer navigation wins. */
-export function waitForRelatedParent(
+export async function waitForRelatedParent(
   parentId: string,
   ready:
     { getSnapshot(): string | undefined; subscribe(listener: () => void): () => void } | undefined,
   navigation: AbortSignal,
   open: () => void,
   unavailable: () => void,
-): void {
-  if (navigation.aborted) return;
-  if (ready?.getSnapshot() === parentId) {
-    open();
-    return;
-  }
-  const done = new AbortController();
-  const waiting = AbortSignal.any([navigation, done.signal]);
-  const finish = (callback: () => void): void => {
-    if (waiting.aborted) return;
-    done.abort();
-    callback();
-  };
-  // Older sidebar implementations have no readiness source.
-  const timer = setTimeout(
-    () => finish(ready === undefined ? open : unavailable),
-    ready === undefined ? 100 : 10_000,
-  );
-  waiting.addEventListener("abort", () => clearTimeout(timer), { once: true });
-  if (ready !== undefined) {
-    const check = (): void => {
-      if (ready.getSnapshot() === parentId) finish(open);
+): Promise<boolean> {
+  if (navigation.aborted) return false;
+  if (ready?.getSnapshot() !== parentId) {
+    const waiting = Promise.withResolvers<void>();
+    const check = () => {
+      if (ready?.getSnapshot() === parentId) waiting.resolve();
     };
-    const unsubscribe = ready.subscribe(check);
-    if (waiting.aborted) unsubscribe();
-    else waiting.addEventListener("abort", unsubscribe, { once: true });
+    const stop = () => waiting.resolve();
+    navigation.addEventListener("abort", stop, { once: true });
+    // Older sidebar implementations have no readiness source.
+    const timer = setTimeout(stop, ready === undefined ? 100 : 10_000);
+    const unsubscribe = ready?.subscribe(check);
     check();
+    await waiting.promise;
+    unsubscribe?.();
+    clearTimeout(timer);
+    navigation.removeEventListener("abort", stop);
+    if (navigation.aborted) return false;
+    if (ready !== undefined && ready.getSnapshot() !== parentId) {
+      unavailable();
+      return false;
+    }
   }
+  open();
+  return true;
 }

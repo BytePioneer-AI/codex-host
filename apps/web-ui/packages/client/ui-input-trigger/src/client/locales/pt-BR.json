@@ -1,0 +1,14 @@
+{
+  "command": "Comandos",
+  "crumbs.aria": "Navegação de pastas",
+  "drill.aria": "Abrir pasta",
+  "drill.hint": "Abrir pasta",
+  "drill.key": "Tab",
+  "loading": "Carregando…",
+  "search.aria": "Menu de busca",
+  "search.empty": "Sem correspondências",
+  "search.placeholder": "Buscar comandos, habilidades, sessões ou agentes…",
+  "skill": "Habilidades",
+  "subagent": "Subagentes",
+  "suggestions.aria": "Acionar sugestões"
+}

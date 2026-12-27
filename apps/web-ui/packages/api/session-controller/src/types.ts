@@ -57,6 +57,16 @@ export interface SessionListMetadata {
   readonly blank: boolean;
   /** Latest human-authored prompt time in the folded prefix. */
   readonly lastPromptAt: number | null;
+  /** When false, hide this Session from regular sidebar lists unless pinned or opened directly. */
+  readonly showInSidebar?: boolean | undefined;
+  /** Originating scheduled run metadata for schedule-created Sessions. */
+  readonly scheduleRef?:
+    | {
+        readonly scheduleId: string;
+        readonly runId: string;
+        readonly runNumber: number;
+      }
+    | undefined;
 }
 
 /**
@@ -407,6 +417,8 @@ export interface SessionPromptRequest {
   /** At least one non-whitespace text part or attachment. */
   readonly content: readonly PromptContentPart[];
   readonly clientTimeZone?: string;
+  /** Whether the sending page shows next-message suggestions. */
+  readonly composerSuggestions?: boolean;
 }
 
 /** Receipt after one prompt enters the target Agent inbox. */

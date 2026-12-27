@@ -60,6 +60,52 @@ function textField(fields: readonly ProtoField[], number: number): string {
   return bytes ? Buffer.from(bytes).toString("utf8") : "";
 }
 
+function userInputText(body: ProtoField[]): string {
+  const items = body.flatMap((field) =>
+    field.number === 3 && field.wire === 2 ? [textField(message(field.value), 1)] : [],
+  );
+  return items.join("") || textField(body, 2) || textField(body, 1);
+}
+
+/** The original prompt or a previous steer may still be waiting for its first durable step.
+ * Never let a late commit of identical text serve as the receipt for the next prompt. */
+export function steerInputBoundary(
+  dbPath: string,
+  afterStep: number,
+  expectedInputs: number,
+): number | undefined {
+  let db: DatabaseSync | undefined;
+  try {
+    db = new DatabaseSync(dbPath, { readOnly: true });
+    const rows = db
+      .prepare("SELECT idx, status FROM steps WHERE idx > ? AND step_type = ? ORDER BY idx LIMIT ?")
+      .all(afterStep, USER_INPUT, expectedInputs + 1);
+    if (rows.length !== expectedInputs || rows.some((row) => row.status !== DONE)) return undefined;
+    const idx = rows.at(-1)?.idx;
+    return typeof idx === "number" && Number.isSafeInteger(idx) ? idx : undefined;
+  } catch {
+    return undefined;
+  } finally {
+    db?.close();
+  }
+}
+
+/** Read the first user input past the pre-submission boundary, never a prior matching message. */
+export function readSteerInput(dbPath: string, after: number): string | undefined {
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    const row = db
+      .prepare(
+        "SELECT status, step_payload FROM steps WHERE idx > ? AND step_type = ? ORDER BY idx LIMIT 1",
+      )
+      .get(after, USER_INPUT);
+    if (!row || row.status !== DONE) return undefined;
+    return userInputText(nested(message(row.step_payload), 19));
+  } finally {
+    db.close();
+  }
+}
+
 function planContinuationType(step: readonly ProtoField[]): PlanDirection | undefined {
   const eventType = textField(nested(step, 114), 3);
   return eventType === "plan_mode_handoff" || eventType === "plan_mode_handback"
@@ -365,6 +411,7 @@ export function decodeNativeHistory(db: DatabaseSync, options?: DecodeNativeHist
   let lastOwner: OwnerKind = "foreground";
   let candidate: WakeCandidate | undefined;
   let wake: ActiveWake | undefined;
+  const discardedUnsettledWakeSteps: number[] = [];
   let userInsertIndex: number | undefined;
   let routingToUser = false;
   let finalPlanner = false;
@@ -383,11 +430,20 @@ export function decodeNativeHistory(db: DatabaseSync, options?: DecodeNativeHist
       }
     }
   };
-  const endWake = () => {
+  const endWake = (promote = false) => {
     if (wake && !wake.settled) {
       events.length = wake.eventIndex;
       eventTimestamps.length = wake.eventIndex;
+      const continuationIdx = interleavedPromptSteps.get(wake.stepIndex);
+      if (continuationIdx !== undefined) {
+        lastUserStepIndex = Math.max(lastUserStepIndex, continuationIdx);
+      }
       interleavedPromptSteps.delete(wake.stepIndex);
+      discardedUnsettledWakeSteps.push(wake.stepIndex);
+    } else if (wake?.settled) {
+      discardedUnsettledWakeSteps.length = 0;
+    } else if (!promote && candidate) {
+      discardedUnsettledWakeSteps.push(candidate.stepIndex);
     }
     if (userInsertIndex !== undefined && userInsertIndex >= events.length) {
       userInsertIndex = undefined;
@@ -450,6 +506,7 @@ export function decodeNativeHistory(db: DatabaseSync, options?: DecodeNativeHist
     const nativeTurnIndex = row.step_type === USER_INPUT ? turnCount++ : undefined;
     if (nativeTurnIndex !== undefined) {
       endWake();
+      discardedUnsettledWakeSteps.length = 0;
       run = "";
       foregroundRuns = new Set();
       inPromptRuns = new Set();
@@ -459,7 +516,7 @@ export function decodeNativeHistory(db: DatabaseSync, options?: DecodeNativeHist
       finalPlanner = false;
       userInsertIndex = undefined;
       routingToUser = false;
-      lastUserStepIndex = -1;
+      lastUserStepIndex = idx;
       userToolCalls = new Map();
       toolCalls = userToolCalls;
     }
@@ -586,10 +643,7 @@ export function decodeNativeHistory(db: DatabaseSync, options?: DecodeNativeHist
       row.step_type === GENERIC_TOOL ? nested(step, 140) : message(messageField(step, number));
     switch (row.step_type) {
       case USER_INPUT: {
-        const items = body.flatMap((field) =>
-          field.number === 3 && field.wire === 2 ? [textField(message(field.value), 1)] : [],
-        );
-        const text = items.join("") || textField(body, 2) || textField(body, 1);
+        const text = userInputText(body);
         if (text && nativeTurnIndex !== undefined) {
           events.push({ type: "user.text", text, nativeTurnIndex });
           eventTimestamps.push(currentStepTimestampMs);
@@ -637,7 +691,7 @@ export function decodeNativeHistory(db: DatabaseSync, options?: DecodeNativeHist
             createdAtMs,
           } = candidate;
           const promotedCandidate = candidate;
-          endWake();
+          endWake(true);
           routingToUser = false;
           if (turnCount > 0 && userInsertIndex === undefined) userInsertIndex = events.length;
           wake = {
@@ -834,8 +888,35 @@ export function decodeNativeHistory(db: DatabaseSync, options?: DecodeNativeHist
       }
     }
   }
+  let maxUserStepIndex = lastUserStepIndex;
+  for (const continuationIdx of interleavedPromptSteps.values()) {
+    if (continuationIdx > maxUserStepIndex) maxUserStepIndex = continuationIdx;
+  }
+  let unsettledWakeStepIndex: number | undefined;
+  if (!wake?.settled) {
+    for (const candidateStep of [
+      ...discardedUnsettledWakeSteps,
+      wake && !wake.settled ? wake.stepIndex : undefined,
+      candidate?.stepIndex,
+    ]) {
+      if (
+        candidateStep !== undefined &&
+        candidateStep > maxUserStepIndex &&
+        (unsettledWakeStepIndex === undefined || candidateStep < unsettledWakeStepIndex)
+      ) {
+        unsettledWakeStepIndex = candidateStep;
+      }
+    }
+  }
   endWake();
   const wakeWatermark =
     events.findLast((event) => event.type === "history.autonomous")?.stepIndex ?? -1;
-  return { events, eventTimestamps, turnCount, wakeWatermark, interleavedPromptSteps };
+  return {
+    events,
+    eventTimestamps,
+    turnCount,
+    wakeWatermark,
+    interleavedPromptSteps,
+    ...(unsettledWakeStepIndex !== undefined ? { unsettledWakeStepIndex } : {}),
+  };
 }

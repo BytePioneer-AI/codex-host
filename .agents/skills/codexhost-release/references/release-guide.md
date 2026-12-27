@@ -37,35 +37,36 @@ git pull --ff-only
 npm run release:prepare -- <version>
 ```
 
-该命令同步以下七个文件：
+该命令同步以下六个文件：
 
 ```text
 package.json
 package-lock.json
 Cargo.toml
 Cargo.lock
-apps/desktop-shell/src-tauri/Cargo.toml
-apps/desktop-shell/src-tauri/Cargo.lock
-apps/desktop-shell/src-tauri/tauri.conf.json
+apps/desktop-shell/package.json
+apps/desktop-shell/package-lock.json
 ```
 
-3. 检查版本文件 diff（默认走远端 CI 门禁时不在本地跑全套 `npm run check`；仅在用户明确选择 `skip_ci=true` 跳过远端 CI 时才在本地执行 `npm run check` 兜底）：
+3. 检查版本文件 diff（默认走 `skip_ci=true`，不在本地强跑全套 `npm run check`；仅在用户明确要求本地兜底时才执行）：
 
 ```powershell
 git diff
 ```
 
-若因 `skip_ci=true` 执行本地 `npm run check` 时被已有的、与本次版本无关的问题阻断，必须报告问题，不要顺手修改无关文件。
+若执行本地 `npm run check` 时被已有的、与本次版本无关的问题阻断，必须报告问题，不要顺手修改无关文件。
 
 4. 提交并推送版本变更：
 
 ```powershell
-git add package.json package-lock.json Cargo.toml Cargo.lock apps/desktop-shell/src-tauri/Cargo.toml apps/desktop-shell/src-tauri/Cargo.lock apps/desktop-shell/src-tauri/tauri.conf.json
+git add package.json package-lock.json Cargo.toml Cargo.lock apps/desktop-shell/package.json apps/desktop-shell/package-lock.json
 git commit -m "chore: prepare v<version>"
 git push origin main
 ```
 
-默认在推送 Tag 前，必须确认该版本提交对应的 `CI`（`main` 的 push run）已成功。可以在 CI 运行期间编写 Release Notes 并等待用户确认。Tag 触发的发布工作流也会最多等待 30 分钟；远端 CI 失败或超时仍会阻止默认发布。用户明确选择不等待且不校验 CI 时，使用下述手动发布的 `skip_ci=true`，不能通过普通 Tag push 选择跳过。
+常规版本发布直接复用并核验 `scripts/release/electron-runtime-config.json` 中锁定的预定制 Electron 运行时骨架包（独立工作流 `.github/workflows/build-electron-runtime.yml` 以不可变 Tag `electron-runtime-v<runtimeVersion>` 发布且豁免 R2/CNB 常规旧版滚动清理；macOS 骨架须经 Apple Developer ID 深度签名、公证并 staple，正式发布禁止 ad-hoc 或跳过公证；Windows 骨架当前以 SHA-256 清单校验分发，待配置 Authenticode 证书后启用代码签名）。仅当需要升级 Electron 版本、修改 `bootstrap.cjs` 或 macOS N-API 原生桥接时，先递增 `runtimeVersion` 修订号（如 `-2`，禁止覆盖已有骨架 Release），手动运行 `Build Electron Runtime Skeletons` 发布新骨架并将输出的 `sha256` 与 `size` 锁定写回 `scripts/release/electron-runtime-config.json`（常规发版在未锁定 `sha256` 时会直接失败；仅首次冷启动或本地测试允许显式设置 `CODEXHOST_ALLOW_UNPINNED_ELECTRON_RUNTIME=1`）。
+
+默认走 `skip_ci=true`，推送版本提交后可直接准备 Release Notes 并待用户确认后推 Tag 自动发版，无需等待远端 `main push` CI。仅当用户明确要求执行 CI 时，才在推送 Tag 前等待该版本提交对应的 `main push` CI 成功，或手动运行 `Release packages` 并显式传入 `skip_ci=false` 启用远端 CI 门禁（最多等待 30 分钟）。
 
 5. 编写 Release Notes 到临时文件 `.git/release-notes-v<version>.md`。首行是 Tag 标题 `codexhost v<version>`，空一行后是正文，正文必须非空。按下面的模板和写作规范写：
 
@@ -145,7 +146,7 @@ Long conversations can now be compacted automatically or on demand without leavi
 
 6. Release Notes 完成后，必须向用户展示全文并取得明确确认。用户未确认或要求修改时，必须暂停，不得创建或推送 Tag。
 
-7. 用户确认文案，并确认确切提交远端 CI 成功或明确选择手动发布的 `skip_ci=true` 后，选择发布入口。
+7. 用户确认文案后（若用户明确要求执行 CI，还须确认确切提交远端 CI 成功或通过手动发布传 `skip_ci=false`），选择发布入口。
 
 ### 正式发布或 SemVer 预发布
 
@@ -173,29 +174,26 @@ skip_npm=false
 
 该输入只影响新建 GitHub Release 的状态，不改变 npm dist-tag，不修改已有 Release。恢复此类发布时不能直接重跑旧的 tag push run，必须重新手动 dispatch 并保持 `github_prerelease=true`。
 
-### 手动发布的可选 CI 门禁
+### 可选 CI 门禁（默认 `skip_ci=true`）
 
-手动运行 `Release packages` 时，`skip_ci` 默认是 `false`：最多等待 30 分钟并要求确切提交的四项基线 CI job 成功，发布前复验同一 run / attempt。
+默认无论 Tag 推送还是从 `main` 手动运行 `Release packages`，`skip_ci` 均为 `true`：不等待、不查询或校验远端 CI，但版本、annotated Tag、Release Notes、提交在 `main`、构建及产物校验保持不变；跳过记录写入 `release-evidence.json` 和 Actions Summary，并发出警告，不视为 CI 通过。
 
-用户明确授权后可设为 `true`：不等待、不查询或校验 CI；即使没有 CI、CI 未完成或失败，也继续执行其余发布流程。版本、annotated Tag、Release Notes、提交在 `main`、构建及产物校验保持不变。跳过记录写入 `release-evidence.json` 和 Actions Summary，并发出警告，不视为 CI 通过。此设置可与 `github_prerelease` 和 `skip_npm` 组合，恢复或重启发布时需重新传入。
-
-该选项要求从 `main` 手动发布已有的正确 annotated Tag。新 Tag push 自动触发的发布仍要求 CI；若要新 Tag 仅走手动发布，必须先取得用户对临时禁用整个发布工作流的授权，按静默预览发行相同的禁用、推送、恢复、手动运行步骤操作，不先推 Tag 再取消。此选项不免除本地验证、Release Notes 确认或 Tag 操作授权。
+仅当用户明确要求执行 CI 时，从 `main` 手动运行 `Release packages` 并显式传 `skip_ci=false`（可与 `github_prerelease` 和 `skip_npm` 组合），或在确切提交的 `main push` CI 四项基线 job 全部成功后再推送 Tag。`skip_ci=false` 会最多等待 30 分钟并要求确切提交的四项基线 CI job 成功，发布前复验同一 run / attempt。重启发布时须保持用户确认的 CI 策略。默认跳过远端 CI 不免除文案确认或 Tag 操作授权。
 
 ## 自动发布结果
 
 Tag 推送后，GitHub Actions 会自动：
 
-- 校验 Tag、npm 版本和 Cargo Workspace 版本一致。
-- 构建 Windows x64/arm64 EXE。
-- 构建 macOS x64/arm64 DMG。
-- 发布 macOS、Windows、Linux 的 x64/arm64 共六个平台 npm 包和 `@codexhost/cli` 元包。
+- 校验 Tag、npm 版本、Cargo Workspace 版本和 `apps/desktop-shell/package.json` 版本一致。
+- 拉取并核验 `scripts/release/electron-runtime-config.json` 锁定的 Electron 运行时骨架包（macOS 为 Apple Developer ID 深度签名、公证并 staple 的骨架，Windows 当前以 SHA-256 清单校验分发），构建 Windows x64/arm64 EXE 与 macOS x64/arm64 DMG（内置 Electron 桌面壳），Linux 继续输出无头 `.tar.gz` 归档。
+- 发布 macOS、Windows、Linux 的 x64/arm64 共六个平台 npm 包和 `@codexhost/cli` 元包（npm 平台包仅含轻量化 JS 壳与运行时清单，不内置 Electron 二进制）。
 - 根据版本及手动发布输入创建公开 GitHub Release Prerelease 或正式 Release；`test` 渠道不创建 GitHub Release。
 - GitHub Release（与 CNB 镜像）正文由流水线自动在 Tag 正文顶部拼装锚点跳转、底部拼装常用安装包文件名与官网下载链接；`release-manifest.json` 仍保留原始纯净的 Tag 正文以兼容应用内更新弹窗。
 - GitHub Release 上传各平台安装包、Relay v2 二进制及 `release-manifest.json`，不上传 npm tarball。
 
 ## 失败处理
 
-- 构建或最终发布失败：先查看失败步骤，核实原因与已发布产物，再决定是否重跑失败 jobs；不默认放宽测试超时；跳过 CI 必须由用户明确选择手动发布的 `skip_ci=true`。
+- 构建或最终发布失败：先查看失败步骤，核实原因与已发布产物，再决定是否重跑失败 jobs；不默认放宽测试超时；若用户要求带 CI 校验重试，显式传入 `skip_ci=false`。
 - 用户要求暂停时取消当前运行，核实 jobs 已停止及是否部分发布，不默认禁用整个工作流。GitHub Actions 不支持原地暂停后续跑。
 - 手动发布的模式输入必须保持一致；原 tag push 的默认正式发布不能作为静默预览发行的恢复入口。
 - npm 已接受某个版本后，不得修改内容并重新发布同一版本。

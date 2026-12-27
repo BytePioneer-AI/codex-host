@@ -246,6 +246,7 @@ export class ShortcutRegistry {
     const command = this.commands.get(id);
     if (
       command === undefined ||
+      command.enabled?.() === false ||
       (context.modal !== null && !command.modals.includes(context.modal))
     )
       return;
@@ -281,7 +282,11 @@ export class ShortcutRegistry {
     const command = this.bindings.get(key) ?? this.conflicts.get(key);
     const priority =
       this.runtime === "desktop" && (this.platform === "windows" || this.platform === "macos");
-    if (command === undefined || (!priority && !command.regions.includes(context.region)))
+    if (
+      command === undefined ||
+      command.enabled?.() === false ||
+      (!priority && !command.regions.includes(context.region))
+    )
       return { status: "pass" };
     if (
       !priority &&

@@ -314,12 +314,19 @@ export function createConnectionRowView(
           const button = document.createElement("button");
           button.type = "button";
           button.className = "settings-connection-view-error";
-          button.textContent = messages.connectionViewError;
           button.addEventListener("click", (event) => {
             event.stopPropagation();
             currentSelect();
           });
           viewErrorButton = button;
+        }
+        const actionLabel =
+          item.error.code === "authenticationRequired" ||
+          item.error.code === "configurationRequired"
+            ? messages.connectionViewDetails
+            : messages.connectionViewError;
+        if (viewErrorButton.textContent !== actionLabel) {
+          viewErrorButton.textContent = actionLabel;
         }
         nextActions.push(viewErrorButton);
       }

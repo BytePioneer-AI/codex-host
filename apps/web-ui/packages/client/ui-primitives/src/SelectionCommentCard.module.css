@@ -7,8 +7,8 @@
   width: 344px;
   padding: 12px;
   box-sizing: border-box;
-  border-radius: 16px;
-  border: 0.5px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-lg);
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
   background: var(--dsw-specific-input-major);
   box-shadow: var(--dsw-shadow-lv3);
   color: var(--dsw-alias-label-primary);

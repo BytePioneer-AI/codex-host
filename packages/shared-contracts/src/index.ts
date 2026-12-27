@@ -1,8 +1,11 @@
 export * from "./client-channel.js";
 export * from "./state-vector.js";
 export * from "./native-codex-goal.js";
+export * from "./composer-suggestion.js";
 export * from "./thread-catalog.js";
+export * from "./thread-link.js";
 export * from "./related-threads.js";
+export * from "./subagent-identity.js";
 export * from "./watch-sets.js";
 export * from "./thread-tree-watch.js";
 export * from "./thread-groups-watch.js";
@@ -39,6 +42,7 @@ export * from "./usage-statistics.js";
 export * from "./thread-prewarm.js";
 export * from "./thread-questions.js";
 export {
+  COMPOSER_SUGGESTION_EVENT,
   THREAD_HANDOFF_METHOD,
   WEB_ACTIVE_TURN_PROJECTION,
   WEB_CONNECT_DEVICES_ALLOWED_METHODS,
@@ -46,6 +50,9 @@ export {
   WEB_FOLLOW_PROJECTION_KEYS,
   WEB_HANDOFF_PROJECTION,
   WEB_OPEN_METHOD,
+  WEB_THREAD_PROGRESS_PROJECTION,
+  WEB_REALTIME_TRANSCRIPT_PROJECTION,
+  type WebRealtimeTranscriptProjection,
   webToolOutputPreviews,
   type WebConnectDevicesAllowedMethod,
   type WebToolOutputPreview,
@@ -88,7 +95,11 @@ export {
 } from "./roles-pure.js";
 export * from "./agent-role.js";
 export {
+  BUILTIN_GROUP_AVATAR_IDS,
+  BUILTIN_GROUP_AVATAR_OTTER_IDS,
+  BUILTIN_GROUP_AVATAR_STUDIO_IDS,
   DEFAULT_GROUP_MAX_AGENT_HOPS,
+  GROUP_AVATAR_FILENAME_PATTERN,
   GROUP_ATTACHMENT_FILE_ID_HASH_LENGTH,
   GROUP_ATTACHMENT_FILE_ID_MAX_ENCODED_NAME_LENGTH,
   GROUP_ATTACHMENT_FILE_ID_PREFIX,
@@ -139,34 +150,47 @@ export {
   GROUPS_UPLOAD_ATTACHMENT_METHOD,
   GROUPS_READ_ATTACHMENT_IMAGE_METHOD,
   GROUPS_OPEN_LOCAL_FILE_METHOD,
+  GROUPS_LIST_INTERACTIONS_METHOD,
+  GROUPS_RESPOND_INTERACTION_METHOD,
+  GROUP_RECORD_INTERACTION_ANSWER_METHOD,
   type GroupsRpcMethod,
   groupMemberThreadKey,
   hasPrivateGroupInput,
   isGroupMessageVisibleToMember,
   isRemoteGroupMember,
   LEGACY_MAX_GROUP_AGENT_HOPS,
-  MAX_FORMER_THREAD_IDS_PER_SEAT,
   MAX_GROUP_AGENT_HOPS,
   buildGroupFileAttachmentId,
   formatGroupMemberMentionLink,
   formerThreadIdsAfterRebind,
   groupUtf8ByteLength,
   hasGroupNoReplyDirective,
+  isBuiltinGroupAvatarId,
+  isCustomGroupAvatar,
   isGroupNoReply,
+  isGroupRoomAvatar,
   maskGroupMentionCode,
   normalizeGroupFormerThreadIds,
   parseGroupContextMessage,
   resolveGroupMaxAgentHops,
   resolveGroupMemoryMaxBytes,
+  resolveGroupRoomAvatar,
   sanitizeGroupAttachmentFilename,
   splitGroupMentionSegments,
   stripGroupMentionLinks,
+  type BuiltinGroupAvatar,
+  type BuiltinGroupAvatarId,
+  type CustomGroupAvatar,
   type GroupMentionSegment,
+  type GroupRoomAvatar,
   type ParsedGroupContextEntry,
   type ParsedGroupContextMessage,
   type SanitizeGroupAttachmentFilenameOptions,
 } from "./group-chat-pure.js";
 export * from "./group-chat.js";
+export * from "./schedules-pure.js";
+export * from "./schedules.js";
+export * from "./ui-cards.js";
 export * from "./web.js";
 export * from "./web-git.js";
 export * from "./workspace-content-search.js";
@@ -199,6 +223,7 @@ export {
   loadedSessionsSchema,
   type LoadedSession,
 } from "./loaded-sessions.js";
+export * from "./worktree-storage.js";
 export {
   SESSIONS_RECYCLE_METHOD,
   sessionRecycleHarnessOutcomeSchema,
@@ -536,18 +561,18 @@ export type {
   NativeTurnRefV1,
 } from "./native-refs.js";
 export {
-  MACOS_SIGNING_REMOVE_METHOD,
-  MACOS_SIGNING_SETUP_METHOD,
-  MACOS_SIGNING_STATUS_METHOD,
   UPDATE_ERROR_MAX_LENGTH,
   UPDATE_SEMVER_PATTERN,
-  macosLocalSigningStatusSchema,
   updateBackgroundDownloadSchema,
   updateBackgroundPhaseSchema,
+  updateCheckParamsSchema,
   updateCheckResultSchema,
   updateEmptyParamsSchema,
   updateInstallationSchema,
   updatePhaseSchema,
+  updateReleaseHistoryEntrySchema,
+  updateReleaseHistoryParamsSchema,
+  updateReleaseHistoryResultSchema,
   updateSemanticVersionSchema,
   updateStartResultSchema,
   npmDownloadProgressSchema,
@@ -557,12 +582,15 @@ export {
   updateServiceRecoverySchema,
 } from "./updates.js";
 export type {
-  MacOsLocalSigningStatus,
   UpdateBackgroundDownload,
   UpdateBackgroundPhase,
+  UpdateCheckParams,
   UpdateCheckResult,
   UpdateInstallation,
   UpdatePhase,
+  UpdateReleaseHistoryEntry,
+  UpdateReleaseHistoryParams,
+  UpdateReleaseHistoryResult,
   UpdateStartResult,
   UpdateStatus,
   UpdateStatusResult,
@@ -593,8 +621,15 @@ export {
   DELEGATION_MENTION_PATH_PREFIX,
   REMOTE_DELEGATION_MENTION_PATH_PREFIX,
   HARNESS_COMMAND_MENTION_PATH_PREFIX,
+  EXPLICIT_DELEGATION_CONFIG_GUIDANCE,
   delegationMentionPath,
   remoteDelegationMentionPath,
+  formatDelegationModelRef,
+  disambiguateDelegationModelLabels,
+  isValidDelegationMentionConfigSuffix,
+  isValidDelegationModel,
+  isValidDelegationThinking,
+  sanitizeDelegationMentionLabel,
   ROLE_DELEGATION_MENTION_PATH_PREFIX,
   roleDelegationMentionPath,
   harnessCommandMentionPath,
@@ -609,12 +644,20 @@ export {
   projectDelegationMentionParts,
   restoreDelegationMentionParts,
   type DelegationMention,
+  type DelegationMentionPathOptions,
   type DelegationMentionRewrite,
   type ParsedDelegationMentionFooter,
   type HarnessCommandReference,
 } from "./delegation-mention.js";
 
 export { desktopImageAttachmentPaths } from "./desktop-attachments.js";
+
+export {
+  BROWSER_HANDBACK_NOTICE_PREFIX,
+  formatBrowserHandbackNotice,
+  parseBrowserHandbackNotice,
+  type BrowserHandbackNotice,
+} from "./browser-handback-notice.js";
 
 export {
   THREAD_WATCH_NOTICE_HEADER,
@@ -682,6 +725,7 @@ export {
 } from "./thread-title.js";
 
 export {
+  MAX_USAGE_OUTPUT_TIMINGS,
   persistedThreadUsageValuesSchema,
   usageMeasurementsSchema,
   mergeUsageOutputTimings,
@@ -710,6 +754,7 @@ export {
   remoteSessionOperationSchema,
   remoteSessionRequestBytes,
   REMOTE_CONTROLLER_REQUEST_MAX_BYTES,
+  REMOTE_PROJECTLESS_PROMPT_HINT_MAX_LENGTH,
   REMOTE_IDENTITY_MAX_LENGTH,
   type RemoteDeliveryReply,
   type RemoteQueueSnapshot,
@@ -750,16 +795,25 @@ export {
   remotePeerNodeIdSchema,
   remotePeerHostIdSchema,
   remotePeerTransportKindSchema,
+  remotePeerRelayV2TrustDomainSchema,
   remotePeerRelayV2ConfigSchema,
   remotePeerSshAuthModeSchema,
   remotePeerSshConfigSchema,
   remotePeerSshSummarySchema,
+  remotePeerEditableSshSchema,
+  remotePeerEditableResultSchema,
+  remotePeerSshUpdateSchema,
   remotePeerColorSchema,
   remotePeerStateSchema,
   remotePeerShareOriginKindSchema,
   remotePeerShareOriginSchema,
   remotePeerSummarySchema,
   remotePeerListResultSchema,
+  remotePeerSetLocalNameParamsSchema,
+  remotePeerSetLocalNameResultSchema,
+  remotePeerSwitchTargetParamsSchema,
+  remotePeerSwitchTargetUnavailableReasonSchema,
+  remotePeerSwitchTargetResultSchema,
   remotePeerAddParamsSchema,
   remotePeerIntroducedSshTargetSchema,
   remotePeerSshPrepareParamsSchema,
@@ -852,15 +906,24 @@ export {
   type RemotePeerCapabilities,
   type RemotePeerHostId,
   type RemotePeerTransportKind,
+  type RemotePeerRelayV2TrustDomain,
   type RemotePeerRelayV2Config,
   type RemotePeerSshAuthMode,
   type RemotePeerSshConfig,
   type RemotePeerSshSummary,
+  type RemotePeerEditableSsh,
+  type RemotePeerEditableResult,
+  type RemotePeerSshUpdate,
   type RemotePeerState,
   type RemotePeerShareOriginKind,
   type RemotePeerShareOrigin,
   type RemotePeerSummary,
   type RemotePeerListResult,
+  type RemotePeerSetLocalNameParams,
+  type RemotePeerSetLocalNameResult,
+  type RemotePeerSwitchTargetParams,
+  type RemotePeerSwitchTargetUnavailableReason,
+  type RemotePeerSwitchTargetResult,
   type RemotePeerAddParams,
   type RemotePeerIntroducedSshTarget,
   type RemotePeerSshPrepareParams,
@@ -922,3 +985,15 @@ export {
 export { desktopProjectDefinitions, desktopProjectPathKey } from "./desktop-project-definitions.js";
 
 export * from "./harness-enablement.js";
+export * from "./worktree.js";
+export * from "./account.js";
+export * from "./sidebar-browser-bridge.js";
+export type {
+  SidebarBrowserActionKind,
+  SidebarBrowserCollabTabSummary,
+  SidebarBrowserControlAction,
+  SidebarBrowserControlMode,
+  SidebarBrowserControlState,
+  SidebarBrowserTakeoverReason,
+  SidebarBrowserTargetRect,
+} from "./sidebar-browser.js";

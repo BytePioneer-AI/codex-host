@@ -1164,6 +1164,13 @@ it("validates, guards, and forwards native thread/revert while clearing async qu
   expect(
     await channel.request("turn/start", { threadId: "native-thread", input: [] }),
   ).toMatchObject({ error: { code: -32078 } });
+  expect(
+    await channel.request("thread/realtime/start", {
+      threadId: "native-thread",
+      voiceSessionId: "voice-during-revert",
+      sdp: "offer",
+    }),
+  ).toMatchObject({ error: { code: -32078 } });
 
   const nativeReply = {
     result: {
@@ -1177,6 +1184,88 @@ it("validates, guards, and forwards native thread/revert while clearing async qu
   expect(channel.interactions("native-thread")).toEqual([]);
   expect(changed).toHaveBeenCalledWith("native-thread", "codexhost/thread/questions/updated");
   expect(changed).toHaveBeenCalledWith("native-thread", "thread/reverted");
+});
+
+it("fences plan changes and reverts while native Web voice is active", async () => {
+  const { channel, request } = snapshotChannel();
+  await channel.request("codexhost/thread/inspect", { threadId: "native-thread" });
+  request.mockResolvedValueOnce({ result: {} });
+
+  const starting = channel.request("thread/realtime/start", {
+    threadId: "native-thread",
+    voiceSessionId: "voice-active",
+    sdp: "offer",
+  });
+  await vi.waitFor(() =>
+    expect(request).toHaveBeenLastCalledWith(
+      "thread/realtime/start",
+      expect.objectContaining({ threadId: "native-thread", voiceSessionId: "voice-active" }),
+    ),
+  );
+  channel.observeMessage({
+    method: "thread/realtime/sdp",
+    params: { threadId: "native-thread", sdp: "answer" },
+  });
+  await expect(starting).resolves.toEqual({ result: { sdp: "answer" } });
+
+  expect(
+    await channel.request("codexhost/thread/collaboration-mode/select", {
+      threadId: "native-thread",
+      mode: "plan",
+    }),
+  ).toMatchObject({ error: { code: -32078, message: expect.stringContaining("voice call") } });
+  expect(
+    await channel.request("thread/revert", {
+      threadId: "native-thread",
+      beforeTurnId: "turn-1",
+    }),
+  ).toMatchObject({ error: { code: -32078, message: expect.stringContaining("voice call") } });
+  expect(request).not.toHaveBeenCalledWith("thread/settings/update", expect.anything());
+  expect(request).not.toHaveBeenCalledWith("thread/revert", expect.anything());
+});
+
+it("reserves native Web voice admission while Thread resume is pending", async () => {
+  const events = new ClientChannelEvents();
+  let releaseResume!: (reply: NativeClientReply) => void;
+  const request = vi.fn(async (method: string): Promise<NativeClientReply> => {
+    if (method === "thread/resume")
+      return new Promise((resolve) => {
+        releaseResume = resolve;
+      });
+    if (method === "thread/realtime/start") return { result: {} };
+    throw new Error(`Unexpected native method ${method}`);
+  });
+  const channel = new NativeClientChannel({ events, request, respond: async () => {} });
+  const starting = channel.request("thread/realtime/start", {
+    threadId: "native-thread",
+    voiceSessionId: "voice-resuming",
+    sdp: "offer",
+  });
+  await vi.waitFor(() => expect(request).toHaveBeenCalledWith("thread/resume", expect.anything()));
+
+  expect(
+    await channel.request("codexhost/thread/collaboration-mode/select", {
+      threadId: "native-thread",
+      mode: "plan",
+    }),
+  ).toMatchObject({ error: { code: -32078, message: expect.stringContaining("voice call") } });
+  expect(
+    await channel.request("thread/realtime/start", {
+      threadId: "native-thread",
+      voiceSessionId: "voice-duplicate",
+      sdp: "offer",
+    }),
+  ).toMatchObject({ error: { code: -32078 } });
+
+  releaseResume({ result: { thread } });
+  await vi.waitFor(() =>
+    expect(request).toHaveBeenCalledWith("thread/realtime/start", expect.anything()),
+  );
+  channel.observeMessage({
+    method: "thread/realtime/sdp",
+    params: { threadId: "native-thread", sdp: "answer" },
+  });
+  await expect(starting).resolves.toEqual({ result: { sdp: "answer" } });
 });
 
 it("preserves skipped async questions across thread/reverted and releases claim on -32078 busy rejection", async () => {

@@ -122,6 +122,19 @@ fn options(arguments: &[String]) -> Result<Options, Box<dyn Error>> {
 }
 
 pub(super) fn clean(command: &mut Command) {
+    // Drop matching Windows fallbacks with their markers. The supervisor will
+    // read system settings again, while explicit or changed values survive.
+    #[cfg(windows)]
+    for key in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"] {
+        use sha2::{Digest, Sha256};
+        if let (Ok(value), Ok(marker)) =
+            (env::var(key), env::var(format!("CODEXHOST_SYSTEM_{key}")))
+            && !value.is_empty()
+            && format!("{:x}", Sha256::digest(value)) == marker
+        {
+            command.env_remove(key);
+        }
+    }
     command
         .env_remove(codexhost_platform::CODEX_DESKTOP_MANAGED_ENV)
         .env_remove(codexhost_platform::CODEX_SERVICE_OWNER_ENV);
@@ -197,7 +210,16 @@ fn ensure(arguments: &[String], options: Options) -> Result<(), Box<dyn Error>> 
     }
     let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
     let ready = launches.join(format!("{}-{nonce}.ready", std::process::id()));
-    let mut command = Command::new(env::current_exe()?);
+    let current_exe = node_entrypoint_path(&env::current_exe()?);
+    let mut command = Command::new(&current_exe);
+    #[cfg(target_os = "macos")]
+    if crate::is_update_recovery_disclaim_active() {
+        command
+            .arg("internal")
+            .arg("exec-disclaimed")
+            .arg("--")
+            .arg(&current_exe);
+    }
     command
         .current_dir(&options.data)
         .arg("host")
@@ -234,35 +256,43 @@ fn ensure(arguments: &[String], options: Options) -> Result<(), Box<dyn Error>> 
 }
 
 fn serve_command(options: &Options, node_ready: &Path) -> Result<Command, Box<dyn Error>> {
-    let mut command = Command::new(&options.node);
+    let node = node_entrypoint_path(&options.node);
+    let runtime = node_entrypoint_path(&options.runtime);
+    let data = node_entrypoint_path(&options.data);
+    let launcher_executable = node_entrypoint_path(&env::current_exe()?);
+    let descriptor_path =
+        node_entrypoint_path(&crate::runtime_instance::default_descriptor_path()?);
+    let mut command = Command::new(&node);
     clean(&mut command);
     command
-        .current_dir(&options.data)
+        .current_dir(&data)
         .args(crate::NODE_RUNTIME_ARGS)
-        .arg(node_entrypoint_path(&options.runtime))
+        .arg(&runtime)
         .arg("--codexhost-shared-host")
         .arg("--data")
-        .arg(&options.data)
+        .arg(&data)
         .arg("--ready-file")
         .arg(node_ready)
         .args(&options.extras)
-        .env("CODEXHOST_DATA_DIR", &options.data)
-        .env("CODEXHOST_HOST_RUNTIME_PATH", &options.runtime)
-        .env("CODEXHOST_CLI_NODE_PATH", &options.node)
-        .env("CODEXHOST_HOST_NODE_PATH", &options.node)
-        .env("CODEXHOST_LAUNCHER_EXECUTABLE", env::current_exe()?)
+        .env("CODEXHOST_DATA_DIR", &data)
+        .env("CODEXHOST_HOST_RUNTIME_PATH", &runtime)
+        .env("CODEXHOST_CLI_NODE_PATH", &node)
+        .env("CODEXHOST_HOST_NODE_PATH", &node)
+        .env("CODEXHOST_LAUNCHER_EXECUTABLE", &launcher_executable)
         .env("CODEXHOST_LAUNCHER_PID", std::process::id().to_string())
-        .env(
-            "CODEXHOST_RUNTIME_DESCRIPTOR_PATH",
-            crate::runtime_instance::default_descriptor_path()?,
-        )
+        .env("CODEXHOST_RUNTIME_DESCRIPTOR_PATH", &descriptor_path)
         .env("CODEXHOST_UPDATE_SERVICE", "1")
         // Host-side fetch (for example voice transcription) follows the system proxy.
         .envs(codexhost_platform::proxy_environment());
-    if let Some(shell) =
-        crate::installation_layout::InstalledResources::from_current_executable()?.desktop_shell
+    #[cfg(target_os = "macos")]
+    command.env(crate::LAUNCHER_EXEC_DISCLAIMED_ENV, "1");
+    let installed = crate::installation_layout::InstalledResources::from_current_executable()?;
+    // Only a shell with built-in code can be started from this path alone.
+    if let Some(shell) = installed
+        .desktop_shell
+        .filter(|_| installed.desktop_shell_app_dir.is_none())
     {
-        command.env("CODEXHOST_DESKTOP_SHELL_PATH", shell);
+        command.env("CODEXHOST_DESKTOP_SHELL_PATH", node_entrypoint_path(&shell));
     }
     if let Some(path) = codexhost_platform::user_shell_path() {
         command.env("PATH", path);

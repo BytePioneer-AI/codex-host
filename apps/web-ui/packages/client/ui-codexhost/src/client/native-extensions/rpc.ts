@@ -15,7 +15,7 @@ import {
   type JsonValue,
   type ThreadTreeSnapshot,
 } from "@codexhost/shared-contracts";
-import { groupsApi } from "../groups/api.ts";
+import { GroupRequestError, groupsApi } from "../groups/api.ts";
 
 /** Structured RPC failure preserving the server's error code. */
 export class WebExtensionRpcError extends Error {
@@ -130,5 +130,13 @@ export const webNativeExtensionRpcClient: WebNativeExtensionRpcClient = {
     return reply.result;
   },
   threadTree: (signal) => callHostExtensionsRpc(HOST_EXTENSIONS_RPC.threadTree, {}, signal),
-  groupsList: (signal) => groupsApi.list({}, signal === undefined ? undefined : { signal }),
+  groupsList: async (signal) => {
+    const options = signal === undefined ? undefined : { signal };
+    try {
+      return await groupsApi.list({ includeThreads: true }, options);
+    } catch (error) {
+      if (!(error instanceof GroupRequestError) || error.code !== "groups/invalid") throw error;
+      return groupsApi.list({}, options);
+    }
+  },
 };

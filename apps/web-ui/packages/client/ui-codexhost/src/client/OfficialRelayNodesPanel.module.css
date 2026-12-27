@@ -1,0 +1,295 @@
+/* Official Relay v2 multi-node showcase — flat 3-column adaptive card grid on --dsw-* tokens. */
+
+.root {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.headerTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.headerIcon {
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.headerLabel {
+  font: var(--dsw-font-xxs-strong-12);
+  color: var(--dsw-alias-label-secondary);
+  white-space: nowrap;
+}
+
+.countPill {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: var(--dsw-radius-pill);
+  corner-shape: round;
+  border: 1px solid var(--dsw-alias-border-l1);
+  background: var(--dsw-alias-bg-module-platform);
+  color: var(--dsw-alias-label-tertiary);
+  font: var(--dsw-font-xxxs-11);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.retestBtn {
+  height: 24px;
+  padding: 0 8px;
+  gap: 5px;
+  border-radius: var(--dsw-radius-sm);
+  font: var(--dsw-font-xxs-12);
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.retestBtn:hover:not(:disabled) {
+  color: var(--dsw-alias-label-primary);
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr));
+  gap: 8px;
+  min-width: 0;
+}
+
+.card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  padding: 10px 12px;
+  border-radius: var(--dsw-radius-md);
+  border: 1px solid var(--dsw-alias-border-l1);
+  background: var(--dsw-alias-settings-subpanel-fill);
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    border-color var(--dsw-duration-fast) var(--dsw-ease-snappy);
+}
+
+.card[data-current="true"] {
+  background: color-mix(
+    in srgb,
+    var(--dsw-alias-state-success-primary) 7%,
+    var(--dsw-alias-settings-subpanel-fill)
+  );
+  border-color: color-mix(
+    in srgb,
+    var(--dsw-alias-state-success-primary) 34%,
+    var(--dsw-alias-border-l2)
+  );
+}
+
+.cardTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.regionName {
+  font: var(--dsw-font-xs-strong-13);
+  color: var(--dsw-alias-label-primary);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.card[data-node-status="unavailable"] .regionName {
+  color: var(--dsw-alias-label-secondary);
+}
+
+/* Soft tinted status capsule with hairline border and live pulse dot. */
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: var(--dsw-radius-pill);
+  corner-shape: round;
+  border: 1px solid transparent;
+  font: var(--dsw-font-xxxs-11);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.badge[data-badge-tone="active"] {
+  background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 13%, transparent);
+  border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 28%, transparent);
+  color: color-mix(
+    in srgb,
+    var(--dsw-alias-state-success-primary) 82%,
+    var(--dsw-alias-label-primary)
+  );
+}
+
+.badge[data-badge-tone="healthy"] {
+  background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 10%, transparent);
+  border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 20%, transparent);
+  color: color-mix(
+    in srgb,
+    var(--dsw-alias-state-success-primary) 82%,
+    var(--dsw-alias-label-primary)
+  );
+}
+
+.badge[data-badge-tone="busy"] {
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 12%, transparent);
+  border-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 24%, transparent);
+  color: var(--dsw-alias-state-warn-label);
+}
+
+.badge[data-badge-tone="capacity"] {
+  background: var(--dsw-alias-bg-module-platform);
+  border-color: var(--dsw-alias-border-l2);
+  color: var(--dsw-alias-label-secondary);
+}
+
+.dot {
+  position: relative;
+  display: inline-block;
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--dsw-radius-pill);
+  background: var(--dsw-alias-label-tertiary);
+}
+
+.badge[data-badge-tone="active"] .dot,
+.badge[data-badge-tone="healthy"] .dot {
+  background: var(--dsw-alias-state-success-primary);
+}
+
+.badge[data-badge-tone="busy"] .dot {
+  background: var(--dsw-alias-state-warn-primary);
+}
+
+.dotPulse::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: var(--dsw-radius-pill);
+  background: var(--dsw-alias-state-success-primary);
+  opacity: 0.55;
+  animation: relayNodePulse 2s var(--dsw-ease-out) infinite;
+}
+
+@keyframes relayNodePulse {
+  0% {
+    transform: scale(1);
+    opacity: 0.55;
+  }
+  70%,
+  100% {
+    transform: scale(2.2);
+    opacity: 0;
+  }
+}
+
+.cardBottom {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 16px;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.rtt {
+  font: var(--dsw-font-xxs-12);
+  font-weight: 500;
+  color: var(--dsw-alias-label-secondary);
+  white-space: nowrap;
+}
+
+.card[data-current="true"] .rtt {
+  color: var(--dsw-alias-label-primary);
+}
+
+.rtt[data-muted="true"] {
+  font-weight: 400;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.historyBar {
+  display: inline-flex;
+  align-items: center;
+  gap: 1.5px;
+  height: 12px;
+  flex: none;
+}
+
+.historySegment {
+  width: 2px;
+  height: 10px;
+  border-radius: var(--dsw-radius-pill);
+  background: var(--dsw-alias-border-l3);
+}
+
+.historySegment[data-bucket="ok"] {
+  background: var(--dsw-alias-state-success-primary);
+}
+
+.historySegment[data-bucket="degraded"] {
+  background: var(--dsw-alias-state-warn-primary);
+}
+
+.historySegment[data-bucket="down"] {
+  background: var(--dsw-alias-label-tertiary);
+}
+
+@keyframes relayNodeSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.spin {
+  animation: relayNodeSpin 900ms linear infinite;
+}
+
+@media (max-width: 640px) {
+  .grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (pointer: coarse) {
+  .retestBtn {
+    min-height: 44px;
+    padding: 0 12px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .card {
+    transition: none;
+  }
+  .dotPulse::after,
+  .spin {
+    animation: none;
+    opacity: 0;
+  }
+}

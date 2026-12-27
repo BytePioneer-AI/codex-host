@@ -51,7 +51,7 @@ export class ElectronWebViewImpl implements BrowserFrame {
     private readonly presentation: ElectronWebviewPresentation,
   ) {
     this.checkpoint = currentBrowserTarget(options.initial);
-    this.store = createSnapshotStore(emptyBrowserFrame());
+    this.store = createSnapshotStore({ ...emptyBrowserFrame(), carrierKind: "electron" });
   }
 
   /** @returns immutable carrier-neutral navigation state. */

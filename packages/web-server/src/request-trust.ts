@@ -39,7 +39,7 @@ export const INTERNET_PEER_REFUSED = [
  * One spelling per address, so configured proxies match the peer addresses Node reports:
  * lowercase, IPv4-mapped IPv6 as plain IPv4, and other IPv6 in compressed (RFC 5952) form.
  */
-function normalizedAddress(address: string | undefined): string {
+export function normalizedAddress(address: string | undefined): string {
   const value = (address ?? "").trim().toLowerCase();
   const mapped = value.startsWith("::ffff:") ? value.slice("::ffff:".length) : undefined;
   if (mapped !== undefined && isIP(mapped) === 4) return mapped;
@@ -52,7 +52,7 @@ function normalizedAddress(address: string | undefined): string {
   }
 }
 
-function isLoopbackAddress(address: string): boolean {
+export function isLoopbackAddress(address: string): boolean {
   return address === "::1" || (isIP(address) === 4 && address.startsWith("127."));
 }
 
@@ -220,6 +220,14 @@ export class RequestTrust {
     );
   }
 
+  /** Honor the adjacent proxy's external host only when the socket is trusted. */
+  requestHost(request: IncomingMessage): string | undefined {
+    const forwardedHost = this.fromTrustedProxy(request)
+      ? lastHeaderValue(request.headers["x-forwarded-host"])
+      : undefined;
+    return forwardedHost ?? request.headers.host;
+  }
+
   /**
    * Reject cross-origin browser requests (CSRF / cross-site WebSocket hijacking). Requests without
    * an Origin header (native clients, curl) are allowed; they still need an access token.
@@ -229,11 +237,8 @@ export class RequestTrust {
     if (origin === undefined || origin === "null") return origin === undefined;
     const relay = this.relaySockets.get(request.socket);
     if (relay !== undefined) return origin === relay.origin;
-    const forwardedHost = this.fromTrustedProxy(request)
-      ? lastHeaderValue(request.headers["x-forwarded-host"])
-      : undefined;
     try {
-      return new URL(origin).host === (forwardedHost ?? request.headers.host);
+      return new URL(origin).host === this.requestHost(request);
     } catch {
       return false;
     }

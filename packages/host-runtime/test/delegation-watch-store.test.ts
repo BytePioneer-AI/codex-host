@@ -81,7 +81,7 @@ describe("FileDelegationWatchStore", () => {
   });
 
   it.each([
-    { title: "审查最近PR · 委派" },
+    { title: "审查最近PR · 委派", skipQuestions: ["q-1", "q-2"] },
     {},
     {
       state: "pendingDelivery" as const,

@@ -848,6 +848,7 @@ it("shares canonical CH identity and cwd without a Web index/history or physical
       requestId: "send-1",
       content: [{ type: "text", text: "hello from Web" }],
       mode: "queue",
+      composerSuggestions: true,
     },
   });
   const created = [...host.threads.values()].find((row) => row.id !== "gui-thread");
@@ -865,7 +866,12 @@ it("shares canonical CH identity and cwd without a Web index/history or physical
   const start = host.requests.find((req) => req.method === "thread/start");
   assert.ok(start);
   assert.equal("projectId" in start.params, false);
-  assert.equal(host.requests.filter((req) => req.method === "turn/start").length, 1);
+  assert.deepEqual(
+    host.requests
+      .filter((req) => req.method === "turn/start")
+      .map((req) => req.params.composerSuggestions),
+    [true],
+  );
   const again = await call<{ items: Array<{ sessionId: string }> }>("session/list");
   assert.ok(again.items.some((row) => row.sessionId === created.id));
   assert.ok(!again.items.some((row) => row.sessionId === draft.sessionId));
@@ -1864,6 +1870,7 @@ it("binds local Web steer to the displayed Turn and a supporting external Host",
           content: [{ type: "text", text: "keep this message" }],
           mode: "steer",
           expectedTurnId,
+          composerSuggestions: false,
         },
       },
     });
@@ -1880,6 +1887,21 @@ it("binds local Web steer to the displayed Turn and a supporting external Host",
   );
 
   thread[THREAD_STEER_STRICT_TARGET_FIELD] = true;
+  const compactionItem = {
+    id: "compact-item",
+    type: "contextCompaction",
+    status: "inProgress",
+  };
+  thread.turns.at(-1)!.items.push(compactionItem);
+  const compactingSteer = await steer("current-turn");
+  assert.equal(compactingSteer.ok, false);
+  assert.equal(compactingSteer.error.code, "session/busy");
+  assert.deepEqual(
+    host.requests.filter(({ method }) => method.startsWith("turn/")),
+    [],
+  );
+
+  compactionItem.status = "completed";
   assert.deepEqual(await steer("current-turn"), { ok: true, value: { accepted: true } });
   assert.deepEqual(
     host.requests.filter(({ method }) => method.startsWith("turn/")),
@@ -1891,6 +1913,7 @@ it("binds local Web steer to the displayed Turn and a supporting external Host",
           expectedTurnId: "current-turn",
           clientUserMessageId: "message",
           codexhostSteerStrictTarget: true,
+          composerSuggestions: false,
           input: [{ type: "text", text: "keep this message", text_elements: [] }],
         },
       },

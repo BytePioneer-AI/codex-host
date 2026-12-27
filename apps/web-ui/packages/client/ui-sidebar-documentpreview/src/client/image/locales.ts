@@ -1,31 +1,25 @@
-import { zoomEn, zoomZh } from "../zoom/locales.ts";
+import type {} from "@deepseek-ai/dsh-client-ui-slots";
+import type en from "./locales/en.json";
 
-/** Locale-owned image renderer labels and status text. */
-export const zh = {
-  ...zoomZh,
-  title: "图片",
-  preview: "图片预览：{name}",
-  loading: "图片加载中...",
-  failed: "无法显示这张图片",
-  unsupported: "图片预览需要完整文件内容",
-} satisfies Record<string, string>;
-
-/** Image renderer dictionary keys. */
-export type ImagePreviewKey = keyof typeof zh;
-
-/** English dictionary with the same keys as the Chinese dictionary. */
-export const en = {
-  ...zoomEn,
-  title: "Image",
-  preview: "Image preview: {name}",
-  loading: "Loading image...",
-  failed: "This image could not be displayed.",
-  unsupported: "Image preview requires the complete file contents.",
-} satisfies Record<ImagePreviewKey, string>;
+export type ImagePreviewKey = keyof typeof en;
 
 declare module "@deepseek-ai/dsh-client-ui-slots" {
   interface LocaleNamespaceMap {
-    /** Image preview selection, accessible name, and status text. */
     sidebarImage: ImagePreviewKey;
   }
 }
+
+// @i18n-loaders-start dir="./locales" export="loaders"
+export const loaders = {
+  en: () => import("./locales/en.json").then((m) => m.default),
+  zh: () => import("./locales/zh.json").then((m) => m.default),
+  de: () => import("./locales/de.json").then((m) => m.default),
+  es: () => import("./locales/es.json").then((m) => m.default),
+  fr: () => import("./locales/fr.json").then((m) => m.default),
+  ja: () => import("./locales/ja.json").then((m) => m.default),
+  ko: () => import("./locales/ko.json").then((m) => m.default),
+  "pt-BR": () => import("./locales/pt-BR.json").then((m) => m.default),
+  ru: () => import("./locales/ru.json").then((m) => m.default),
+  "zh-TW": () => import("./locales/zh-TW.json").then((m) => m.default),
+} as const;
+// @i18n-loaders-end

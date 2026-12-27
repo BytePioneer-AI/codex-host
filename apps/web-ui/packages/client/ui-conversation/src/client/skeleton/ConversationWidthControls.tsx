@@ -1,5 +1,6 @@
 import { useCallback, useLayoutEffect, useRef } from "react";
 import type { ConversationWidthControlsProps } from "../contract/slots.ts";
+import { forwardConversationWheel } from "./conversation-scrollport.ts";
 import css from "./ConversationRoot.module.css";
 
 /** localStorage key for the dragged transcript width preference (px). */
@@ -8,9 +9,6 @@ const WIDTH_PREF_KEY = "dsh.conversation.contentWidth";
 const CONTENT_MIN = 640;
 /** Horizontal room reserved for both handles and their safe edge zones. */
 const CONTENT_EDGE_BUDGET = 176;
-const WHEEL_DELTA_LINE = 1;
-const WHEEL_DELTA_PAGE = 2;
-const FALLBACK_WHEEL_LINE_PX = 16;
 
 let lastObservedColumnWidth: number | null = null;
 
@@ -26,17 +24,7 @@ function readWidthPreference(): number | null {
 function resolveContentWidth(columnWidth: number, preference: number | null): number {
   const max = Math.max(CONTENT_MIN, columnWidth - CONTENT_EDGE_BUDGET);
   if (preference !== null) return Math.min(Math.max(preference, CONTENT_MIN), max);
-  return Math.max(680, Math.min(columnWidth * 0.64, 920));
-}
-
-/** Convert a wheel event's vertical delta to scrollport pixels. */
-function wheelDeltaY(event: React.WheelEvent, scrollport: HTMLElement): number {
-  if (event.deltaMode === WHEEL_DELTA_LINE) {
-    const lineHeight = Number.parseFloat(getComputedStyle(scrollport).lineHeight);
-    return event.deltaY * (Number.isFinite(lineHeight) ? lineHeight : FALLBACK_WHEEL_LINE_PX);
-  }
-  if (event.deltaMode === WHEEL_DELTA_PAGE) return event.deltaY * scrollport.clientHeight;
-  return event.deltaY;
+  return Math.max(CONTENT_MIN, Math.min(columnWidth * 0.72, 768));
 }
 
 /** One pointer-captured transcript width handle. */
@@ -111,14 +99,8 @@ function WidthHandle(props: {
     callbacks.current.onEnd();
   }, []);
   const onWheel = useCallback((event: React.WheelEvent<HTMLDivElement>) => {
-    const body = event.currentTarget.parentElement;
-    /* v8 ignore next -- a width handle renders only inside the Conversation body. */
-    if (body === null) return;
-    const scrollport = body.querySelector<HTMLElement>(":scope > [data-conversation-scroll]");
-    /* v8 ignore next -- the Conversation body always contains its direct scroll element. */
-    if (scrollport === null) return;
     if (event.ctrlKey || event.deltaY === 0) return;
-    scrollport.scrollBy({ top: wheelDeltaY(event, scrollport) });
+    forwardConversationWheel(event.currentTarget, event.nativeEvent);
   }, []);
 
   return (

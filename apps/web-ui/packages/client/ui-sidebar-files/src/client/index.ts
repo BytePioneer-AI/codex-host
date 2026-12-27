@@ -20,7 +20,7 @@ import { FILES_ID, filesDefinition } from "./definition.tsx";
 import { createList, createWatch, filesFace } from "./face.ts";
 import { FilesBody } from "./FilesBody.tsx";
 import { FilesTitle } from "./FilesTitle.tsx";
-import { en, zh } from "./locales.ts";
+import { loaders as localeLoaders } from "./locales.ts";
 import { createFilesStore } from "./store.ts";
 import type {} from "@deepseek-ai/dsh-client-ui-input-trigger/client";
 import {
@@ -133,7 +133,7 @@ export function apply(ctx: ClientContext): void {
     () => ctx.sidebarRightTabs.register(filesDefinition(t)),
     "ui-sidebar-files: files type",
   );
-  ctx.effect(() => ctx.locale.register(NS, { zh, en }), "ui-sidebar-files: dictionaries");
+  ctx.effect(() => ctx.locale.registerLazy(NS, localeLoaders), "ui-sidebar-files: dictionaries");
 
   const store = createFilesStore();
   type FileReferencesService = {

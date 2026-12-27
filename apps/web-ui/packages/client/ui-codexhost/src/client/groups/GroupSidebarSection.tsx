@@ -2,29 +2,16 @@
 import { useCallback, useSyncExternalStore, type ReactNode } from "react";
 import clsx from "clsx";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
-import { Plus } from "lucide-react";
+import { Add01Icon, ViewOffIcon } from "@hugeicons/core-free-icons";
 import {
   IconChevronDownOutlineRegular,
   Tooltip,
   usePhoneSidebar,
+  UiIcon,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { SidebarGroupMemberExpand } from "@deepseek-ai/dsh-client-ui-workspace/client";
 import { GroupSidebarRowView, type GroupSidebarRowFace } from "./GroupSidebarRow.tsx";
 import css from "./GroupSidebar.module.css";
-
-function EyeOffIcon(): ReactNode {
-  return (
-    <svg width={13} height={13} viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <path
-        d="M2.2 2.2L13.8 13.8M6.53 6.53a2.1 2.1 0 0 0 2.94 2.94M4.3 4.35C2.96 5.28 1.98 6.62 1.5 8c1.1 3.05 3.68 4.75 6.5 4.75 1.15 0 2.23-.28 3.2-.78M7.34 3.3c.22-.03.44-.05.66-.05 2.82 0 5.4 1.7 6.5 4.75-.38 1.05-1 2-1.82 2.75"
-        stroke="currentColor"
-        strokeWidth="1.35"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
-}
 
 export function GroupSidebarSection({
   expanded,
@@ -114,7 +101,7 @@ export function GroupSidebarSection({
                 groupStore.setShowInSidebar(false, { notify: true });
               }}
             >
-              <EyeOffIcon />
+              <UiIcon icon={ViewOffIcon} size={14} />
             </button>
           </Tooltip>
           {allowCreate && (
@@ -128,7 +115,7 @@ export function GroupSidebarSection({
                   handleOpenCreate();
                 }}
               >
-                <Plus size={14} strokeWidth={1.7} aria-hidden="true" />
+                <UiIcon icon={Add01Icon} size={14} />
               </button>
             </Tooltip>
           )}
@@ -143,7 +130,7 @@ export function GroupSidebarSection({
           )}
           {allowCreate && visibleRooms.length === 0 && state.listStatus === "ready" && (
             <button type="button" className={css.emptyAction} onClick={handleOpenCreate}>
-              <Plus size={13} strokeWidth={1.7} aria-hidden="true" />
+              <UiIcon icon={Add01Icon} size={13} />
               <span>{t("section.createHint")}</span>
             </button>
           )}

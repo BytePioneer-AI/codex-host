@@ -8,8 +8,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use codexhost_platform::{
-    ProcessIdentity, configure_background_command, configure_detached_service_command,
-    process_identity, process_snapshot,
+    DesktopShellRuntimeManifest, ProcessIdentity, RUNTIME_MANIFEST_RELATIVE,
+    configure_background_command, configure_detached_service_command, process_identity,
+    process_snapshot, runtime_cache_root,
 };
 use serde::{Deserialize, de::DeserializeOwned};
 
@@ -17,6 +18,9 @@ use crate::request::{Installation, RestartTarget, UpdateRequest};
 
 const RELAUNCH_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_DESCRIPTOR_BYTES: u64 = 16 * 1024;
+const SHELL_READY_TIMEOUT: Duration = Duration::from_secs(46);
+/// The relaunched Launcher first downloads a runtime version that is not cached.
+const SHELL_RUNTIME_INSTALL_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -348,14 +352,7 @@ fn shell_owner(request: &UpdateRequest) -> Result<Option<ShellOwner>, Box<dyn Er
     let Some(owner) = read_descriptor::<ShellOwner>(&data.join(SHELL_READY))? else {
         return Ok(None);
     };
-    let root = request.installation.resources_root();
-    let shell_name = format!("codexhost-shell{}", std::env::consts::EXE_SUFFIX);
-    let candidates = [
-        root.join("libexec").join(&shell_name),
-        root.join("bin").join(&shell_name),
-        root.join("libexec/CodexHost.app/Contents/MacOS/CodexHost"),
-        root.join("../Helpers/CodexHost.app/Contents/MacOS/CodexHost"),
-    ];
+    let candidates = shell_candidates(request);
     Ok(process_snapshot(owner.pid).ok().and_then(|live| {
         (live.started_at_micros == owner.started_at_micros
             && same_path(&live.executable, &owner.executable)
@@ -370,6 +367,50 @@ pub(crate) fn current_desktop_shell(
     request: &UpdateRequest,
 ) -> Result<Option<ShellInstance>, Box<dyn Error>> {
     Ok(shell_owner(request)?.map(|owner| owner.instance()))
+}
+
+/// Executables a ready desktop shell of this installation may run from.
+fn shell_candidates(request: &UpdateRequest) -> Vec<PathBuf> {
+    let root = request.installation.resources_root();
+    let shell_name = format!("codexhost-shell{}", std::env::consts::EXE_SUFFIX);
+    let mut candidates = vec![
+        root.join("libexec/codexhost-shell").join(&shell_name),
+        root.join("libexec").join(&shell_name),
+        root.join("bin").join(&shell_name),
+        root.join("libexec/CodexHost.app/Contents/MacOS/CodexHost"),
+        root.join("../Helpers/CodexHost.app/Contents/MacOS/CodexHost"),
+    ];
+    if let Some((manifest, version_directory)) = npm_runtime(request) {
+        candidates.push(version_directory.join(&manifest.executable_relative_path));
+    }
+    candidates
+}
+
+/// The shared-cache runtime an npm package declares, with its version
+/// directory. Packages that keep the runtime version reuse the same directory.
+fn npm_runtime(request: &UpdateRequest) -> Option<(DesktopShellRuntimeManifest, PathBuf)> {
+    if !matches!(request.installation, Installation::Npm(_)) {
+        return None;
+    }
+    let data = request.data_directory.as_ref()?;
+    let manifest = DesktopShellRuntimeManifest::read(
+        &request
+            .installation
+            .resources_root()
+            .join(RUNTIME_MANIFEST_RELATIVE),
+    )
+    .ok()?;
+    let version_directory = manifest.cache_directory(&runtime_cache_root(data));
+    Some((manifest, version_directory))
+}
+
+fn shell_ready_timeout(request: &UpdateRequest) -> Duration {
+    match npm_runtime(request) {
+        Some((manifest, directory)) if manifest.ready_executable(&directory).is_none() => {
+            SHELL_RUNTIME_INSTALL_TIMEOUT
+        }
+        _ => SHELL_READY_TIMEOUT,
+    }
 }
 
 pub(crate) fn relaunch_desktop_shell(
@@ -397,7 +438,7 @@ pub(crate) fn relaunch_desktop_shell(
             crate::diagnostics::log_details(&log, false)
         )
     })?;
-    let deadline = Instant::now() + Duration::from_secs(46);
+    let deadline = Instant::now() + shell_ready_timeout(request);
     loop {
         if let Some(status) = child.try_wait()?
             && !status.success()
@@ -789,6 +830,116 @@ mod tests {
         .unwrap();
         verify_available_services(&request).unwrap();
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn npm_relaunch_accepts_the_cached_runtime_and_waits_for_a_new_runtime_version() {
+        use std::os::unix::fs::PermissionsExt;
+
+        const MARKER: &str = "CODEXHOST_TEST_NPM_RUNTIME_ISOLATED";
+        const TEST: &str = "restart::tests::npm_relaunch_accepts_the_cached_runtime_and_waits_for_a_new_runtime_version";
+        if std::env::var_os(MARKER).is_none() {
+            let status = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", TEST])
+                .env(MARKER, "1")
+                .env_remove(codexhost_platform::RUNTIME_CACHE_DIR_ENV)
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+
+        let root = std::env::temp_dir().join(format!(
+            "codexhost-npm-shell-runtime-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let data = root.join("data");
+        let package = root.join("package");
+        fs::create_dir_all(package.join("app")).unwrap();
+        fs::create_dir_all(&data).unwrap();
+        let target = codexhost_platform::current_runtime_target().unwrap();
+        let manifest = serde_json::json!({
+            "schemaVersion": 1, "runtimeVersion": "45.8.2-1", "electronVersion": "45.8.2",
+            "target": target, "assetName": "r.tar.gz", "archiveFormat": "tar.gz",
+            "executableRelativePath": "shell/codexhost-shell", "size": 1,
+            "sha256": "ab".repeat(32), "mirrors": {"github": "https://example.invalid/r"}
+        });
+        fs::write(
+            package.join("app/desktop-shell-runtime.json"),
+            manifest.to_string(),
+        )
+        .unwrap();
+        let request: UpdateRequest = serde_json::from_value(serde_json::json!({
+            "schema_version": 1, "version": "1.2.3", "wait_pid": 1,
+            "wait_executable": root.join("node"), "runtime_descriptor_path": root.join("desktop.json"),
+            "status_path": root.join("status.json"), "restart_target": "web",
+            "restart_desktop_shell": true, "data_directory": data,
+            "installation": {"kind":"npm", "node_path":root.join("node"), "npm_cli_path":root.join("npm.js"), "npm_launcher_path":root.join("wrapper.js"), "npm_package_root":package}
+        }))
+        .unwrap();
+        assert_eq!(shell_ready_timeout(&request), SHELL_RUNTIME_INSTALL_TIMEOUT);
+        let version = data.join(format!("runtime/electron-45.8.2-1-{target}"));
+        let executable = version.join("shell/codexhost-shell");
+        assert!(shell_candidates(&request).contains(&executable));
+
+        let bundle_dir = executable.parent().unwrap();
+        fs::create_dir_all(bundle_dir.join("resources/app")).unwrap();
+        fs::write(&executable, "#!/bin/sh\n").unwrap();
+        fs::write(
+            bundle_dir.join("resources/app/bootstrap.cjs"),
+            "module.exports = {};",
+        )
+        .unwrap();
+        fs::write(
+            bundle_dir.join("resources/app/package.json"),
+            "{\"main\":\"bootstrap.cjs\"}",
+        )
+        .unwrap();
+        fs::write(bundle_dir.join("resources.pak"), "pak").unwrap();
+        fs::write(bundle_dir.join("icudtl.dat"), "icu").unwrap();
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(
+            version.join(".runtime-ready.json"),
+            serde_json::json!({
+                "schemaVersion": 1, "runtimeVersion": "45.8.2-1", "electronVersion": "45.8.2",
+                "target": target, "sha256": "ab".repeat(32),
+                "executableRelativePath": "shell/codexhost-shell", "installedAt": "2026-12-23T16:00:00Z"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        // The upgrade keeps the runtime version: the cached runtime is reused.
+        assert_eq!(shell_ready_timeout(&request), SHELL_READY_TIMEOUT);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn windows_installer_shell_candidates_accept_both_electron_directory_and_legacy_file() {
+        let root = PathBuf::from("/fixture/codexhost-win");
+        let request: UpdateRequest = serde_json::from_value(serde_json::json!({
+            "schema_version": 1,
+            "version": "1.2.3",
+            "wait_pid": 1,
+            "wait_executable": root.join("bin/codexhost.exe"),
+            "runtime_descriptor_path": root.join("desktop.json"),
+            "status_path": root.join("status.json"),
+            "restart_target": "web",
+            "restart_desktop_shell": true,
+            "installation": {
+                "kind": "windows-installer",
+                "install_root": root,
+                "installer_path": root.join("installer.exe"),
+                "artifact_sha256": "ab".repeat(32)
+            }
+        }))
+        .unwrap();
+        let shell_name = format!("codexhost-shell{}", std::env::consts::EXE_SUFFIX);
+        let candidates = shell_candidates(&request);
+        assert!(candidates.contains(&root.join("libexec/codexhost-shell").join(&shell_name)));
+        assert!(candidates.contains(&root.join("libexec").join(&shell_name)));
+        assert_eq!(shell_ready_timeout(&request), SHELL_READY_TIMEOUT);
     }
 
     #[test]

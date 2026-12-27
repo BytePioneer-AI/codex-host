@@ -3,7 +3,7 @@
  * only. Three-tier visibility: business packages see InputState via the
  * InputZone currency; the scoped input events carry the mutation verbs; the
  * conversation wiring layer alone sees the full SessionInput. The draft text
- * and its reference chips live in the shell's Lexical editor; the machine
+ * and its reference chips live in the shell's draft editor; the machine
  * here is the submit plane (phase, claim, attempt) alone.
  */
 import type { Context } from "@deepseek-ai/cordis";
@@ -368,6 +368,10 @@ export interface InputState {
   readonly draft: string;
   /** Ordered runtime-only attachment ids; browser objects stay in ConversationController. */
   readonly attachmentIds: readonly DraftAttachmentId[];
+  /** Draft attachment ids currently undergoing an in-place replacement upload. */
+  readonly replacingAttachmentIds?: readonly DraftAttachmentId[];
+  /** Draft attachments whose replacement failed; keeps send blocked until retried or removed. */
+  readonly failedReplacementAttachments?: Readonly<Record<string, string>>;
   /** Selected passages attached to the next message, in attachment order. */
   readonly responseAnnotations: readonly DraftResponseAnnotation[];
   /** Attached annotation currently hovered in the tray or transcript margin. */

@@ -1,0 +1,17 @@
+{
+  "failed": "PDF を表示できません：{message}",
+  "loading": "ドキュメントを描画中...",
+  "pageImage": "PDF {page} ページ",
+  "password": "この PDF にはパスワードが必要です。パスワード保護されたファイルのプレビューには対応していません。",
+  "rendering": "ページを描画中…",
+  "retry": "再試行",
+  "title": "PDF",
+  "unsupported": "PDF プレビューにはファイル全体の内容が必要です。",
+  "workerFailed": "PDF 描画プロセスを続行できませんでした。再試行してください。",
+  "zoomControls": "ズーム操作",
+  "zoomFitWidth": "幅に合わせる",
+  "zoomIn": "拡大",
+  "zoomMenu": "拡大率を選択",
+  "zoomOut": "縮小",
+  "zoomValue": "{percent}%"
+}

@@ -63,7 +63,7 @@ export function ensureModelOptionStyle(ownerDocument: Document): void {
 }
 
 export function createModelFavoriteIcon(ownerDocument: Document): SVGElement {
-  // Match Paseo's FavoriteStar: Lucide Star, ICON_SIZE.md (16), default stroke 2.
+  // Lucide Star icon: 16px, default stroke width 2.
   return ownerDocument.adoptNode(
     createElement(Star, {
       width: 16,

@@ -74,6 +74,121 @@ it("seeds only active IDs after start and makes the first read include running a
   });
 });
 
+it("resolves a native subagent's display name and identity in an activity session", async () => {
+  const events = new ClientChannelEvents();
+  const subagentThread = {
+    ...snapshot(true).thread,
+    id: "subagent",
+    modelProvider: "openai",
+    name: null,
+    agentNickname: "Gauss",
+    agentRole: null,
+    agentPath: "/root/product_research",
+    parentThreadId: "parent-1",
+    source: { subAgent: { thread_spawn: { parent_thread_id: "parent-1", depth: 1 } } },
+  };
+  const readSnapshot = vi.fn(
+    async () =>
+      ({
+        ...snapshot(true),
+        thread: subagentThread,
+      }) as unknown as ClientThreadSnapshot,
+  );
+  const activity = new ExtensionActivity({ events, snapshot: readSnapshot });
+  cleanup.push(() => activity.close());
+  activity.start();
+  events.changed("subagent", "turn/started");
+  await expect.poll(() => activity.read().sessions[0]?.title).toBe("Gauss · product_research");
+  expect(activity.read().sessions[0]).toMatchObject({
+    threadId: "subagent",
+    title: "Gauss · product_research",
+    parentThreadId: "parent-1",
+    agentNickname: "Gauss",
+  });
+  expect(activity.read().sessions[0]?.agentRole).toBeUndefined();
+});
+
+it("replaces a generic subagent tool name with the resolved display name", async () => {
+  const events = new ClientChannelEvents();
+  const readSnapshot = vi.fn(
+    async () =>
+      ({
+        ...snapshot(true),
+        thread: {
+          ...snapshot(true).thread,
+          id: "generic-subagent",
+          modelProvider: "openai",
+          name: "invoke_subagent",
+          agentNickname: "Mendel",
+          parentThreadId: "parent-1",
+        },
+      }) as unknown as ClientThreadSnapshot,
+  );
+  const activity = new ExtensionActivity({ events, snapshot: readSnapshot });
+  cleanup.push(() => activity.close());
+  activity.start();
+  events.changed("generic-subagent", "turn/started");
+  await expect.poll(() => activity.read().sessions[0]?.title).toBe("Mendel");
+  expect(activity.read().sessions[0]?.parentThreadId).toBe("parent-1");
+});
+
+it("keeps the previous defaults when a native subagent identity is unavailable", async () => {
+  const events = new ClientChannelEvents();
+  const readSnapshot = vi.fn(
+    async () =>
+      ({
+        ...snapshot(true),
+        thread: {
+          ...snapshot(true).thread,
+          id: "anonymous-subagent",
+          modelProvider: "openai",
+          name: null,
+          agentNickname: null,
+          agentRole: "default",
+          agentPath: null,
+          source: { subAgent: { other: "subAgentOther" } },
+        },
+      }) as unknown as ClientThreadSnapshot,
+  );
+  const activity = new ExtensionActivity({ events, snapshot: readSnapshot });
+  cleanup.push(() => activity.close());
+  activity.start();
+  events.changed("anonymous-subagent", "turn/started");
+  await expect.poll(() => activity.read().sessions[0]?.threadId).toBe("anonymous-subagent");
+  expect(activity.read().sessions[0]?.title).toBe("");
+  expect(activity.read().sessions[0]?.parentThreadId).toBeUndefined();
+  expect(activity.read().sessions[0]?.agentNickname).toBeUndefined();
+  expect(activity.read().sessions[0]?.agentRole).toBeUndefined();
+});
+
+it("does not expose subagent identity for an external codexhost session", async () => {
+  const events = new ClientChannelEvents();
+  const readSnapshot = vi.fn(
+    async () =>
+      ({
+        ...snapshot(true),
+        thread: {
+          ...snapshot(true).thread,
+          id: "external-subagent",
+          modelProvider: "codexhost",
+          name: null,
+          agentNickname: "Gauss",
+          agentRole: "reviewer",
+          parentThreadId: "parent-1",
+        },
+      }) as unknown as ClientThreadSnapshot,
+  );
+  const activity = new ExtensionActivity({ events, snapshot: readSnapshot });
+  cleanup.push(() => activity.close());
+  activity.start();
+  events.changed("external-subagent", "turn/started");
+  await expect.poll(() => activity.read().sessions[0]?.threadId).toBe("external-subagent");
+  expect(activity.read().sessions[0]?.title).toBe("");
+  expect(activity.read().sessions[0]?.parentThreadId).toBeUndefined();
+  expect(activity.read().sessions[0]?.agentNickname).toBeUndefined();
+  expect(activity.read().sessions[0]?.agentRole).toBeUndefined();
+});
+
 it("finishes empty seeding immediately without snapshots or timers", async () => {
   vi.useFakeTimers();
   const readSnapshot = vi.fn(async () => snapshot());

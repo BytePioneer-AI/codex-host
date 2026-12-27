@@ -36,7 +36,7 @@
 
 - [x] 6.1 Run the focused HarnessAdapter, Protocol Core, Host Runtime, and Claude Adapter tests plus formatting, lint, typecheck, and affected builds
 - [x] 6.2 Run a controlled real Claude SDK and Desktop Gate proving a permission-requiring Tool waits, Allow resumes only that callback, Deny prevents that Tool, cancellation converges, and the Session can continue without recording prompt, input, or complete IDs
-- [x] 6.3 Audit package boundaries, diagnostics, Fixtures, Mapping Store, and git status so native input, SDK suggestions, complete IDs, decisions, raw captures, and Paseo reference code are not committed or leaked
+- [x] 6.3 Audit package boundaries, diagnostics, Fixtures, Mapping Store, and git status so native input, SDK suggestions, complete IDs, decisions, and raw captures are not committed or leaked
 - [x] 6.4 Update affected HarnessAdapter/Claude status documentation, run `openspec validate implement-claude-code-tool-approval-slice --strict`, and run `git diff --check`
 
 ## 7. Native Permission Suggestion Fidelity

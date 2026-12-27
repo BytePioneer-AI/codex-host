@@ -22,6 +22,8 @@ const project = z.string().min(1).max(4096);
  */
 export const usageStatisticsParamsSchema = z.strictObject({
   range: z.enum(USAGE_STATISTICS_RANGES),
+  /** Follow-up read only. Wait up to two seconds for a running refresh before taking a snapshot. */
+  waitForRefresh: z.literal(true).optional(),
   /** Display timezone for ranges, dates and hourly buckets; omitted means the Host's local zone. */
   timeZone: z
     .string()

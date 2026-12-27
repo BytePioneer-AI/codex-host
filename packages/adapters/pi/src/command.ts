@@ -61,7 +61,15 @@ export function resolvePiExecutable(
     },
     { ...(dependencies.isExecutable ? { isExecutable: dependencies.isExecutable } : {}) },
   );
-  return resolution?.executable ?? input.command ?? input.environment.PI_COMMAND ?? "pi";
+  if (!resolution) return input.command ?? input.environment.PI_COMMAND ?? "pi";
+  const { executable } = resolution;
+  const paths = (dependencies.platform ?? process.platform) === "win32" ? path.win32 : path.posix;
+  // POSIX resolves symlinks before "..". Keep the launcher's own name for wrapper scripts.
+  if (paths === path.posix && executable.split("/").includes("..")) {
+    const directory = fs.realpathSync.native(paths.dirname(executable));
+    return paths.join(directory, paths.basename(executable));
+  }
+  return paths.isAbsolute(executable) ? executable : paths.resolve(executable);
 }
 
 function isExecutableFile(filePath: string, platform: NodeJS.Platform): boolean {
@@ -133,26 +141,133 @@ export function withPiNodeRuntimeOnPath(
   return withNodeRuntimeOnPath(next, options.runtimeExecutable, platform);
 }
 
+export function readManagedPiEntrypoint(
+  installRoot: string,
+  allowSymlink = false,
+): string | undefined {
+  const marker = JSON.parse(
+    fs.readFileSync(path.join(installRoot, "managed-install.json"), "utf8").trim(),
+  ) as {
+    kind?: unknown;
+    schemaVersion?: unknown;
+    layout?: unknown;
+    entrypoint?: { type?: unknown; path?: unknown };
+  };
+  if (
+    marker.kind === "pi-managed-install" &&
+    marker.schemaVersion === 1 &&
+    marker.layout === "releases-v1" &&
+    (marker.entrypoint?.type === "script" ||
+      (allowSymlink && marker.entrypoint?.type === "symlink")) &&
+    typeof marker.entrypoint.path === "string" &&
+    path.isAbsolute(marker.entrypoint.path)
+  ) {
+    const entry = path.resolve(marker.entrypoint.path);
+    if (allowSymlink) {
+      if (fs.lstatSync(entry).isSymbolicLink() !== (marker.entrypoint.type === "symlink"))
+        return undefined;
+      return fs.realpathSync(entry);
+    }
+    return entry;
+  }
+  return undefined;
+}
+
+function piManifest(directory: string): { bin?: unknown } | undefined {
+  try {
+    const manifest = JSON.parse(fs.readFileSync(path.join(directory, "package.json"), "utf8")) as {
+      name?: unknown;
+      bin?: unknown;
+    };
+    return manifest.name === PI_PACKAGE_NAME ? manifest : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+// Recognize a managed shell script even if the installation lost its marker.
+function isManagedShellLauncher(executable: string): boolean {
+  if (path.basename(executable) !== "pi" || fs.statSync(executable).size > 64 * 1024) return false;
+  const source = fs.readFileSync(executable, "utf8");
+  return (
+    source.startsWith("#!/bin/sh") &&
+    source.includes("pi_current_file=$pi_agent_dir/install/current-version") &&
+    source.includes("pi_release_dir=$pi_agent_dir/install/releases/$pi_current_version") &&
+    source.includes("pi_release_bin=$pi_release_dir/node_modules/.bin/pi") &&
+    source.includes('exec "$pi_release_bin" "$@"')
+  );
+}
+
+function managedPiPackage(
+  executable: string,
+  installRoot: string,
+  shell: boolean,
+): string | undefined {
+  try {
+    const bin = path.dirname(executable);
+    const entry = readManagedPiEntrypoint(installRoot, shell);
+    if (!entry) return undefined;
+    if (shell) {
+      if (path.relative(entry, executable) !== "") return undefined;
+    } else {
+      // On Windows the installer records pi.cmd for all three sibling wrappers.
+      if (
+        (path.relative(entry, executable) !== "" &&
+          path.relative(entry, path.join(bin, "pi.cmd")) !== "") ||
+        !fs.statSync(path.join(bin, "pi-launcher.js")).isFile() ||
+        !fs.readFileSync(executable, "utf8").includes("pi-launcher.js")
+      ) {
+        return undefined;
+      }
+    }
+
+    const current = fs.readFileSync(path.join(installRoot, "current-version"), "utf8");
+    const version = shell ? current.replace(/\n$/u, "") : current.trim();
+    if (version === "." || version === ".." || !/^[0-9A-Za-z._+-]+$/u.test(version)) {
+      return undefined;
+    }
+    const pkg = path.join(installRoot, "releases", version, PI_PACKAGE_PATH);
+    if (path.relative(pkg, fs.realpathSync(pkg)) !== "" || !findPiCliEntry(pkg)) return undefined;
+    return pkg;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Find the package backing the executable selected by the Pi Harness resolver. */
 export function findPiPackageDirectory(executable: string): string | undefined {
+  // An unresolved bare command must never become a package lookup in the Host's cwd.
+  if (!path.isAbsolute(executable)) return undefined;
+  try {
+    executable = fs.realpathSync(executable);
+    if (!fs.statSync(executable).isFile()) return undefined;
+  } catch {
+    return undefined;
+  }
   let directory = path.dirname(executable);
+  if (
+    path.basename(directory) === "bin" &&
+    /^pi(?:\.cmd|\.ps1)?$/iu.test(path.basename(executable))
+  ) {
+    const installRoot = path.join(path.dirname(directory), "install");
+    let shell: boolean;
+    try {
+      shell = isManagedShellLauncher(executable);
+    } catch {
+      return undefined;
+    }
+    if (
+      shell ||
+      fs.existsSync(path.join(directory, "pi-launcher.js")) ||
+      fs.existsSync(path.join(installRoot, "managed-install.json"))
+    ) {
+      // A broken managed installation must not fall back to an unrelated ancestor package.
+      return managedPiPackage(executable, installRoot, shell);
+    }
+  }
   while (true) {
     for (const candidate of [directory, path.join(directory, PI_PACKAGE_PATH)]) {
-      try {
-        const manifest: unknown = JSON.parse(
-          fs.readFileSync(path.join(candidate, "package.json"), "utf8"),
-        );
-        if (
-          typeof manifest === "object" &&
-          manifest !== null &&
-          "name" in manifest &&
-          manifest.name === PI_PACKAGE_NAME
-        ) {
-          return candidate;
-        }
-      } catch {
-        // Keep looking through the executable's install roots and npm shim directories.
-      }
+      if (piManifest(candidate)) return candidate;
     }
     const parent = path.dirname(directory);
     if (parent === directory) return undefined;
@@ -163,11 +278,7 @@ export function findPiPackageDirectory(executable: string): string | undefined {
 /** Resolve Pi's declared JavaScript CLI entry instead of trying to execute a Windows .cmd shim via Node. */
 export function findPiCliEntry(packageDirectory: string): string | undefined {
   try {
-    const manifest: unknown = JSON.parse(
-      fs.readFileSync(path.join(packageDirectory, "package.json"), "utf8"),
-    );
-    if (typeof manifest !== "object" || manifest === null || !("bin" in manifest)) return undefined;
-    const bin = manifest.bin;
+    const bin = piManifest(packageDirectory)?.bin;
     const entry =
       typeof bin === "string"
         ? bin

@@ -523,7 +523,7 @@ class FakePiRpcProcess extends EventEmitter {
       this.#respond(command, {
         levels:
           this.#scenario === "malformed-thinking"
-            ? ["off", "invalid option"]
+            ? ["off", "invalid\noption"]
             : ["off", "low", "high"],
       });
       return;

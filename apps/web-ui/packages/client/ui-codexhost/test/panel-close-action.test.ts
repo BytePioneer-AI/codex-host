@@ -8,12 +8,13 @@ import type { HostExtensionInstallation } from "@codexhost/shared-contracts";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import { RolesPage, type RolesPageStoreState } from "../src/client/roles/RolesPage.tsx";
 import { ROLES_PANEL_ID, RolesAction } from "../src/client/roles/RolesIcon.tsx";
-import { en as rolesEn, type RolesLocaleKey } from "../src/client/roles/locales.ts";
+import rolesEn from "../src/client/roles/locales/en.json";
+import { type RolesLocaleKey } from "../src/client/roles/locales.ts";
 import { PluginsAction } from "../src/client/PluginsIcon.tsx";
 import { PluginsSection } from "../src/client/PluginsSection.tsx";
 import { PLUGINS_PANEL_ID, type PluginsNavigation } from "../src/client/plugins-navigation.ts";
 import { ImportPage } from "../src/client/ImportPage.tsx";
-import { en as importEn, type ImportLocaleKey } from "../src/client/locales.ts";
+import { en as importEn, type ImportLocaleKey } from "./locale-test-dicts.ts";
 import type { SessionImportHostAdapter } from "../src/client/session-import-host-adapter.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -98,6 +99,55 @@ describe("standalone panel header close button", () => {
       closeBtn?.click();
     });
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows a Settings entry left of the RolesPage close button only when onOpenSettings is provided", () => {
+    const onOpenSettings = vi.fn();
+    const onClose = vi.fn();
+    const props = {
+      rolesStore: createSnapshotStore<RolesPageStoreState>({
+        roles: [],
+        status: "ready",
+        error: null,
+      }),
+      loadRoles: async () => [],
+      refreshRoles: async () => [],
+      loadRoleCatalog: async () => ({ roles: [], likes: {}, myLikes: {}, stale: false }),
+      likeRoleCatalog: async () => ({ slug: "", likes: 0, myLikes: 0 }),
+      saveRole: async () => {
+        throw new Error("unused");
+      },
+      deleteRole: async () => undefined,
+      harnessCatalog: createSnapshotStore({
+        value: null,
+        status: "ready" as const,
+        error: null,
+      }),
+      locale: { get: () => "en", subscribe: () => () => {} },
+      startChatWithRole: async () => undefined,
+      onClose,
+      t: tRoles,
+    };
+
+    const host = mount(createElement(RolesPage, { ...props, onOpenSettings }));
+    const settingsBtn = host.querySelector<HTMLButtonElement>(
+      'button[aria-label="Open CodexHost settings"]',
+    );
+    const closeBtn = host.querySelector<HTMLButtonElement>("[data-panel-close]");
+    expect(settingsBtn?.parentElement).toBe(closeBtn?.parentElement);
+    expect(settingsBtn?.parentElement?.firstElementChild).toBe(settingsBtn);
+    act(() => {
+      settingsBtn?.click();
+    });
+    expect(onOpenSettings).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Web passes no settings opener and keeps its header unchanged.
+    act(() => {
+      activeRoot?.render(createElement(RolesPage, props));
+    });
+    expect(host.querySelector('button[aria-label="Open CodexHost settings"]')).toBeNull();
+    expect(host.querySelector("[data-panel-close]")).not.toBeNull();
   });
 
   it("renders the close button on ImportPage on Web and omits it when onClose is omitted", async () => {

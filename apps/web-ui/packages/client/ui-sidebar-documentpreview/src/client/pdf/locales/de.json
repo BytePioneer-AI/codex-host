@@ -1,0 +1,17 @@
+{
+  "failed": "PDF kann nicht angezeigt werden: {message}",
+  "loading": "Dokument wird gerendert...",
+  "pageImage": "PDF-Seite {page}",
+  "password": "Dieses PDF erfordert ein Passwort; passwortgeschützte Vorschauen werden nicht unterstützt.",
+  "rendering": "Seite wird gerendert…",
+  "retry": "Erneut versuchen",
+  "title": "PDF",
+  "unsupported": "Die PDF-Vorschau erfordert den vollständigen Dateiinhalt.",
+  "workerFailed": "Der PDF-Renderingprozess konnte nicht fortgesetzt werden. Bitte erneut versuchen.",
+  "zoomControls": "Zoom-Steuerung",
+  "zoomFitWidth": "An Breite anpassen",
+  "zoomIn": "Vergrößern",
+  "zoomMenu": "Zoomstufe wählen",
+  "zoomOut": "Verkleinern",
+  "zoomValue": "{percent}%"
+}

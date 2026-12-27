@@ -66,10 +66,6 @@
   transform: rotate(-90deg);
 }
 
-.ringSpin {
-  animation: document-download-spin 900ms linear infinite;
-}
-
 .ringTrack {
   fill: none;
   stroke: currentColor;
@@ -208,12 +204,6 @@
   }
 }
 
-@keyframes document-download-spin {
-  to {
-    transform: rotate(270deg);
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
   .tool,
   .primaryCta,
@@ -225,9 +215,5 @@
   .tool:active:not(:disabled),
   .primaryCta:active:not(:disabled) {
     transform: none;
-  }
-
-  .ringSpin {
-    animation: none;
   }
 }

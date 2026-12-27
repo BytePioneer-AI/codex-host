@@ -85,7 +85,7 @@ describe.runIf(process.env.CODEXHOST_COPILOT_NATIVE_TEST === "1")(
       } finally {
         await adapter.close();
         if (id) {
-          const cleanup = createCopilotClient({ cwd, environment: process.env });
+          const cleanup = await createCopilotClient({ cwd, environment: process.env });
           try {
             await cleanup.start();
             await cleanup.deleteSession(id);

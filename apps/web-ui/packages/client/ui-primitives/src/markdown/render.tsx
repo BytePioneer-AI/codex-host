@@ -7,8 +7,9 @@
  * External link and image destinations pass a protocol allowlist; application
  * links resolve through the owner to allowlisted URLs, and settled local file
  * links use an explicit owner callback. Images additionally require
- * absolute HTTP(S), raw HTML renders as literal text (no HTML enters the
- * DOM), and KaTeX runs without trusted commands. Fragment-anchor URLs fail
+ * absolute HTTP(S), raw HTML renders as literal text (no HTML parser enters
+ * the pipeline; only exact `<br>` tags render as `<br />` elements), and
+ * KaTeX runs without trusted commands. Fragment-anchor URLs fail
  * the allowlist, so footnote references and back-references render as plain
  * text rather than in-page links.
  *
@@ -26,8 +27,11 @@ import { normalizeUri } from "micromark-util-sanitize-uri";
 import type { CodeToolbarLabels } from "../CodeToolbar.tsx";
 import type { CodexFileCitationNode } from "./annotation-directives.ts";
 import { CodeBlock } from "./CodeBlock.tsx";
+import { LocalImagePreviews } from "./LocalImagePreviews.tsx";
+import type { LocalImagePreviewItem } from "./local-image-previews.ts";
+import { MarkdownTable } from "./MarkdownTable.tsx";
 import { MermaidBlock, type MermaidLabels } from "./MermaidBlock.tsx";
-import { isLocalFilePath, parseFileLink } from "./file-link.ts";
+import { isInlineVideoPath, isLocalFilePath, parseFileLink } from "./file-link.ts";
 import { linkContextMenuProps } from "./link-context-menu.ts";
 import { freshImageUrl, nextImageLoad } from "./image-load.ts";
 import { LazyKatexMath } from "./lazy-katex.tsx";
@@ -44,8 +48,15 @@ import { responseAnnotationIndex } from "@codexhost/shared-contracts/annotations
 import { ResponseAnnotationLabel } from "../ResponseAnnotation.tsx";
 import type { ResponseAnnotationLabels, ResponseAnnotationView } from "../ResponseAnnotation.tsx";
 import { ImageLightbox } from "../ImageLightbox.tsx";
+import { useImageLightboxGallery } from "../ImageLightboxGallery.tsx";
+import { routeAnnotatedFileToComposer } from "../image-annotator-core.ts";
+import { normalizeLightboxImageUrl } from "./extract-images.ts";
 import { ImagePreview } from "../ImagePreview.tsx";
-import { IconLoadingOutlineRegular } from "../icons/index.tsx";
+import {
+  isControlledSameOriginImageUrl,
+  useControlledImagePreview,
+} from "../image-downsample/index.ts";
+import { StateDot } from "../StateDot.tsx";
 import type { PositionedBlock } from "./incremental.ts";
 import css from "./MarkdownText.module.css";
 
@@ -190,12 +201,18 @@ export interface MarkdownFileMentions {
    * Resolve one inline-code token.
    * @param value - The authored token, exactly as written.
    * @returns The opener with its accessible label, full-path title, and
-   * optional resolved file path (without line suffixes) for icon classification,
+   * optional resolved path and line for file actions and icon classification,
    * or undefined when the token names no known file — it then stays inert code.
    */
-  resolve(
-    value: string,
-  ): { open: () => void; label: string; title: string; path?: string | undefined } | undefined;
+  resolve(value: string):
+    | {
+        open: () => void;
+        label: string;
+        title: string;
+        path?: string | undefined;
+        line?: number | undefined;
+      }
+    | undefined;
 }
 
 /**
@@ -235,6 +252,8 @@ export interface MarkdownRenderContext {
   readonly footnoteOrder: string[];
   /** References rendered per identifier; drives the section's back-reference count. */
   readonly footnoteCounts: Map<string, number>;
+  /** Opt-in per-block local image previews planned for settled chat replies. */
+  readonly localImagePreviews?: ReadonlyMap<Md.Nodes, readonly LocalImagePreviewItem[]> | undefined;
 }
 
 /**
@@ -278,7 +297,9 @@ export function wrapBlockChildren(elements: readonly ReactNode[], edges: boolean
  * other blocks (list items unwrap them when tight; footnote bodies receive
  * their back-references inside the trailing paragraph).
  */
-type BlockEntry = { paragraph: ReactNode[] } | { element: ReactNode };
+type BlockEntry =
+  | { paragraph: ReactNode[]; previews?: readonly LocalImagePreviewItem[] | undefined }
+  | { element: ReactNode };
 
 /** Render container children into {@link BlockEntry} values, dropping empty renders. */
 function renderBlockEntries(
@@ -296,7 +317,12 @@ function renderBlockEntries(
           paragraph: renderChildren(images, { ...context, standaloneImage: true }),
         });
       } else {
-        entries.push({ paragraph: renderChildren(block.children, context) });
+        const previews = context.localImagePreviews?.get(block);
+        entries.push(
+          previews !== undefined && previews.length > 0
+            ? { paragraph: renderChildren(block.children, context), previews }
+            : { paragraph: renderChildren(block.children, context) },
+        );
       }
     } else {
       const element = renderNode(block, index, context);
@@ -401,6 +427,8 @@ function renderChildren(
   });
 }
 
+const HTML_LINE_BREAK_PATTERN = /^<br\s*\/?>$/i;
+
 function renderNode(node: Md.RootContent, key: Key, context: MarkdownRenderContext): ReactNode {
   switch (node.type) {
     case "text":
@@ -411,7 +439,15 @@ function renderNode(node: Md.RootContent, key: Key, context: MarkdownRenderConte
       if (images !== undefined && images.length === 1) {
         return <p key={key}>{renderChildren(images, { ...context, standaloneImage: true })}</p>;
       }
-      return <p key={key}>{renderChildren(node.children, context)}</p>;
+      const paragraph = <p key={key}>{renderChildren(node.children, context)}</p>;
+      const previews = context.localImagePreviews?.get(node);
+      if (previews === undefined || previews.length === 0) return paragraph;
+      return (
+        <Fragment key={key}>
+          {paragraph}
+          <LocalImagePreviews items={previews} />
+        </Fragment>
+      );
     }
     case "heading":
       return createElement(`h${node.depth}`, { key }, ...renderChildren(node.children, context));
@@ -456,31 +492,8 @@ function renderNode(node: Md.RootContent, key: Key, context: MarkdownRenderConte
       // file; the resolver, not this renderer, decides what names a file.
       // Inside an anchor the token stays inert — a button cannot nest there.
       const mention = context.inLink === true ? undefined : context.fileMentions?.resolve(value);
-      if (mention !== undefined) {
-        return (
-          <code key={key}>
-            <button
-              type="button"
-              className={css.fileMention}
-              title={mention.title}
-              aria-label={mention.label}
-              aria-description={mention.title}
-              onClick={(event) => {
-                if (event.currentTarget.ownerDocument.getSelection()?.isCollapsed === false) return;
-                mention.open();
-              }}
-            >
-              {withLeadingGlyph(
-                <LinkIconMedium
-                  kind={classifyLinkPath(mention.path ?? value)}
-                  className={css.linkIcon}
-                />,
-                [value],
-              )}
-            </button>
-          </code>
-        );
-      }
+      if (mention !== undefined)
+        return <MarkdownFileCitation key={key} path={value} citation={mention} inline />;
       return <code key={key}>{value}</code>;
     }
     case "codexAnnotation": {
@@ -515,7 +528,8 @@ function renderNode(node: Md.RootContent, key: Key, context: MarkdownRenderConte
       return <Fragment key={key}>{fileCitationMarker(node)}</Fragment>;
     }
     case "html":
-      // No HTML parser enters the pipeline: raw HTML stays literal text.
+      if (HTML_LINE_BREAK_PATTERN.test(node.value)) return <br key={key} />;
+      // No HTML parser enters the pipeline: all other raw HTML stays literal text.
       return node.value;
     case "code":
       return renderCode(node, key, context);
@@ -674,9 +688,15 @@ function renderListItem(
   for (const [index, entry] of entries.entries()) {
     const isParagraph = "paragraph" in entry;
     if (loose || index !== 0 || !isParagraph) parts.push("\n");
-    if (!isParagraph) parts.push(entry.element);
-    else if (loose) parts.push(<p key={`p-${index}`}>{entry.paragraph}</p>);
-    else parts.push(<Fragment key={`p-${index}`}>{entry.paragraph}</Fragment>);
+    if (!isParagraph) {
+      parts.push(entry.element);
+    } else {
+      if (loose) parts.push(<p key={`p-${index}`}>{entry.paragraph}</p>);
+      else parts.push(<Fragment key={`p-${index}`}>{entry.paragraph}</Fragment>);
+      if (entry.previews !== undefined && entry.previews.length > 0) {
+        parts.push(<LocalImagePreviews key={`p-${index}-previews`} items={entry.previews} />);
+      }
+    }
   }
   const tail = entries[entries.length - 1];
   if (tail !== undefined && (loose || !("paragraph" in tail))) parts.push("\n");
@@ -684,27 +704,6 @@ function renderListItem(
     <li key={key} className={task ? "task-list-item" : undefined}>
       {parts}
     </li>
-  );
-}
-
-function WideTableScroll({
-  className,
-  children,
-}: {
-  readonly className: string;
-  readonly children: ReactNode;
-}): ReactNode {
-  const { registerWideTable } = useMarkdownDelegate();
-  const ref = useRef<HTMLDivElement | null>(null);
-  useLayoutEffect(() => {
-    const element = ref.current;
-    if (element === null || registerWideTable === undefined) return;
-    return registerWideTable(element);
-  }, [registerWideTable]);
-  return (
-    <div ref={ref} className={className} tabIndex={0}>
-      {children}
-    </div>
   );
 }
 
@@ -728,21 +727,23 @@ function renderTable(node: Md.Table, key: Key, context: MarkdownRenderContext): 
       )}
     </table>
   );
-  if (wide) {
-    // Wide tables rest with overflow-x hidden (the hover-revealed bar in
-    // MarkdownText.module.css), which drops Chromium's implicit scroller
-    // focusability — the explicit tabindex keeps them keyboard-reachable,
-    // and :focus-visible restores scrolling.
-    return (
-      <WideTableScroll key={key} className={clsx(css.tableScroll, "md-table-wide")}>
-        {table}
-      </WideTableScroll>
-    );
-  }
-  return (
-    <div key={key} className={clsx(css.tableScroll, css.tableFill)}>
+  const markdownTable = (
+    <MarkdownTable
+      key={key}
+      wide={wide}
+      copyLabel={context.labels?.code.copyLabel ?? "Copy"}
+      copiedLabel={context.labels?.code.copiedLabel ?? "Copied"}
+    >
       {table}
-    </div>
+    </MarkdownTable>
+  );
+  const previews = context.localImagePreviews?.get(node);
+  if (previews === undefined || previews.length === 0) return markdownTable;
+  return (
+    <Fragment key={key}>
+      {markdownTable}
+      <LocalImagePreviews items={previews} />
+    </Fragment>
   );
 }
 
@@ -934,13 +935,16 @@ function MarkdownFileLink({
 function MarkdownFileCitation({
   path,
   citation,
+  inline = false,
 }: {
+  readonly inline?: boolean;
   readonly path: string;
   readonly citation: NonNullable<ReturnType<MarkdownFileMentions["resolve"]>>;
 }): ReactNode {
   const { openFile, onLinkContextMenu } = useMarkdownDelegate();
   // Keep literal # and % characters in filenames. The owner decides which actions are available.
-  const menu = openFile && isLocalFilePath(path) ? onLinkContextMenu : undefined;
+  const target = inline ? citation.path : path;
+  const menu = openFile && target && isLocalFilePath(target) ? onLinkContextMenu : undefined;
   return (
     <code>
       <button
@@ -948,11 +952,21 @@ function MarkdownFileCitation({
         className={css.fileMention}
         title={citation.title}
         aria-label={citation.label}
-        onClick={citation.open}
-        {...linkContextMenuProps(menu, { kind: "file", href: path, path })}
+        aria-description={inline ? citation.title : undefined}
+        onClick={(event) => {
+          if (inline && event.currentTarget.ownerDocument.getSelection()?.isCollapsed === false)
+            return;
+          citation.open();
+        }}
+        {...linkContextMenuProps(menu, {
+          kind: "file",
+          href: path,
+          path: target ?? path,
+          ...(inline && citation.line !== undefined ? { line: citation.line } : {}),
+        })}
       >
         {withLeadingGlyph(
-          <LinkIconMedium kind={classifyLinkPath(path)} className={css.linkIcon} />,
+          <LinkIconMedium kind={classifyLinkPath(target ?? path)} className={css.linkIcon} />,
           [path],
         )}
       </button>
@@ -1019,8 +1033,19 @@ function MarkdownImage({
   inLink: boolean;
   standalone: boolean;
 }): ReactNode {
-  const { fileImages } = useMarkdownDelegate();
+  const { fileImages, fileVideos } = useMarkdownDelegate();
   const file = streaming ? undefined : parseFileLink(destination);
+  if (file !== undefined && !inLink && isInlineVideoPath(file.path) && fileVideos !== undefined) {
+    const videoSrc = fileVideos.resolve(file.path);
+    const label = alt || destination;
+    const fallback = (
+      <MarkdownFileLink href={destination} file={file} glyph>
+        {[label]}
+      </MarkdownFileLink>
+    );
+    if (videoSrc === undefined) return fallback;
+    return <MarkdownVideo key={videoSrc} src={videoSrc} alt={label} fallback={fallback} />;
+  }
   const resolved = file === undefined ? undefined : fileImages?.resolve(file.path);
   const source =
     resolved === undefined
@@ -1036,6 +1061,49 @@ function MarkdownImage({
       destination={destination}
       preview={inLink ? undefined : fileImages}
       standalone={standalone}
+    />
+  );
+}
+
+function MarkdownVideo({
+  src,
+  alt,
+  fallback,
+}: {
+  src: string;
+  alt: string;
+  fallback: ReactNode;
+}): ReactNode {
+  const [failed, setFailed] = useState(false);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const attachVideoRef = useCallback(
+    (node: HTMLVideoElement | null) => {
+      const prev = videoRef.current;
+      videoRef.current = node;
+      if (prev !== null && prev !== node) {
+        prev.pause();
+        prev.removeAttribute("src");
+        prev.load();
+      }
+      if (node !== null && !node.hasAttribute("src")) {
+        node.src = src;
+      }
+    },
+    [src],
+  );
+  if (failed) return <>{fallback}</>;
+  return (
+    <video
+      ref={attachVideoRef}
+      className={css.video}
+      src={src}
+      controls
+      playsInline
+      preload="metadata"
+      aria-label={alt}
+      onError={() => {
+        setFailed(true);
+      }}
     />
   );
 }
@@ -1057,31 +1125,68 @@ function LoadedMarkdownImage({
 }): ReactNode {
   const [status, setStatus] = useState<"loading" | "ready" | "revealed" | "failed">("loading");
   const [retryLoad, setRetryLoad] = useState<number | undefined>(undefined);
+  const [thumbnailFailedSrc, setThumbnailFailedSrc] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
+  const gallery = useImageLightboxGallery();
+  const buttonRef = useRef<HTMLButtonElement | null>(null);
   const effectiveSrc =
     cacheBustable && retryLoad !== undefined ? freshImageUrl(src, retryLoad) : src;
+  const controlledPreviewEligible = cacheBustable && isControlledSameOriginImageUrl(effectiveSrc);
+  const controlledPreview = useControlledImagePreview({
+    originalUrl: effectiveSrc,
+    enabled: controlledPreviewEligible,
+    scopeKey: preview?.scopeKey,
+    displayWidthPx: standalone ? 320 : 640,
+    maxLongEdgePx: 1280,
+  });
+  const useThumbnailUrl =
+    controlledPreviewEligible &&
+    controlledPreview.url !== undefined &&
+    thumbnailFailedSrc !== controlledPreview.url;
+  const displaySrc = !controlledPreviewEligible
+    ? effectiveSrc
+    : useThumbnailUrl
+      ? controlledPreview.url
+      : controlledPreview.fallbackToDirect || thumbnailFailedSrc !== null
+        ? effectiveSrc
+        : undefined;
+  const observeImgDirectly = preview === undefined && !standalone;
+  const observeRef = controlledPreview.observeRef;
+  const attachButtonRef = useCallback(
+    (node: HTMLButtonElement | null) => {
+      buttonRef.current = node;
+      observeRef(node);
+    },
+    [observeRef],
+  );
   const imgRef = useRef<HTMLImageElement | null>(null);
-  const srcRef = useRef(effectiveSrc);
-  srcRef.current = effectiveSrc;
-  const attachImgRef = useCallback((node: HTMLImageElement | null) => {
-    const prev = imgRef.current;
-    imgRef.current = node;
-    if (prev !== null && prev !== node) {
-      prev.removeAttribute("src");
-    }
-    if (node !== null && !node.hasAttribute("src")) {
-      node.src = srcRef.current;
-    }
-  }, []);
+  const srcRef = useRef<string | undefined>(displaySrc);
+  srcRef.current = displaySrc;
+  const attachImgRef = useCallback(
+    (node: HTMLImageElement | null) => {
+      const prev = imgRef.current;
+      imgRef.current = node;
+      if (prev !== null && prev !== node) {
+        prev.removeAttribute("src");
+      }
+      if (node !== null && !node.hasAttribute("src") && srcRef.current !== undefined) {
+        node.src = srcRef.current;
+      }
+      if (observeImgDirectly) {
+        observeRef(node);
+      }
+    },
+    [observeImgDirectly, observeRef],
+  );
   const close = useCallback(() => {
     setOpen(false);
   }, []);
   useLayoutEffect(() => {
     const el = imgRef.current;
-    if (el !== null && el.complete && el.naturalWidth > 0) {
+    if (el !== null && displaySrc !== undefined && el.complete && el.naturalWidth > 0) {
       setStatus("ready");
     }
-  }, [effectiveSrc]);
+  }, [displaySrc]);
   if (status === "failed")
     return (
       <span className={css.imageAlt}>
@@ -1099,7 +1204,7 @@ function LoadedMarkdownImage({
         framed && loading && css.imageLoading,
         status === "revealed" && css.imageReveal,
       )}
-      src={effectiveSrc}
+      src={displaySrc}
       alt={alt}
       onLoad={(event) => {
         if (imgRef.current !== event.currentTarget) return;
@@ -1107,9 +1212,14 @@ function LoadedMarkdownImage({
       }}
       onError={(event) => {
         if (imgRef.current !== event.currentTarget) return;
+        if (useThumbnailUrl && controlledPreview.url !== undefined) {
+          setThumbnailFailedSrc(controlledPreview.url);
+          return;
+        }
         if (cacheBustable && retryLoad === undefined) {
           const load = nextImageLoad();
           if (freshImageUrl(src, load) !== effectiveSrc) {
+            setThumbnailFailedSrc(null);
             setRetryLoad(load);
             return;
           }
@@ -1124,7 +1234,7 @@ function LoadedMarkdownImage({
   const placeholder =
     framed && loading ? (
       <span className={css.imagePlaceholder} role="status" aria-live="polite">
-        <IconLoadingOutlineRegular size={16} className={css.imageSpinner} />
+        <StateDot state="ongoing" size={16} inheritColor />
         {preview !== undefined && <span>{preview.labels.loading}</span>}
       </span>
     ) : null;
@@ -1132,6 +1242,7 @@ function LoadedMarkdownImage({
     if (!standalone) return img;
     return (
       <span
+        ref={observeRef}
         className={clsx(css.imageFrame, loading && css.imageFrameLoading)}
         aria-busy={loading || undefined}
       >
@@ -1143,6 +1254,7 @@ function LoadedMarkdownImage({
   return (
     <>
       <button
+        ref={attachButtonRef}
         type="button"
         className={clsx(
           css.imageButton,
@@ -1159,14 +1271,53 @@ function LoadedMarkdownImage({
         }
         aria-busy={loading || undefined}
         onClick={() => {
-          if (!loading) setOpen(true);
+          if (loading) return;
+          if (
+            gallery !== null &&
+            gallery.openImage({
+              key: `url:${normalizeLightboxImageUrl(effectiveSrc)}`,
+              src: effectiveSrc,
+              alt,
+              fileName: alt || destination,
+              returnFocusTarget: buttonRef.current,
+              fallbackEntry: {
+                key: `url:${normalizeLightboxImageUrl(effectiveSrc)}`,
+                src: effectiveSrc,
+                alt,
+                fileName: alt || destination,
+                returnFocusTarget: buttonRef.current,
+                onInsert:
+                  preview.onInsertAnnotatedImage === null
+                    ? null
+                    : (preview.onInsertAnnotatedImage ??
+                      ((file) => routeAnnotatedFileToComposer(file, imgRef.current))),
+              },
+            })
+          ) {
+            return;
+          }
+          setOpen(true);
         }}
       >
         {placeholder}
         {img}
       </button>
-      {open && (
-        <ImageLightbox src={effectiveSrc} alt={alt} labels={preview.labels} onClose={close} />
+      {gallery === null && (
+        <ImageLightbox
+          open={open}
+          src={effectiveSrc}
+          alt={alt}
+          labels={preview.labels}
+          onClose={close}
+          annotate={{
+            fileName: alt || destination,
+            onInsert:
+              preview.onInsertAnnotatedImage === null
+                ? undefined
+                : (preview.onInsertAnnotatedImage ??
+                  ((file) => routeAnnotatedFileToComposer(file, imgRef.current))),
+          }}
+        />
       )}
     </>
   );

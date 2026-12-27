@@ -6,7 +6,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { harnessIdSchema } from "@codexhost/shared-contracts";
 
 import { readCredentialRef, readDeepSeekApiKey } from "../src/account-balance.js";
-import { DSH_API_KEY_METHOD_ID, updateDshCredentialsYaml } from "../src/auth.js";
+import {
+  createDeepSeekAuth,
+  DSH_API_KEY_METHOD_ID,
+  updateDshCredentialsYaml,
+} from "../src/auth.js";
 import { DeepSeekHarnessAdapter } from "../src/deepseek-harness-adapter.js";
 import { createHarnessAdapter } from "../src/plugin.js";
 
@@ -314,6 +318,45 @@ describe("DeepSeekHarnessAdapter auth & .credentials.yaml atomic switching", () 
     } finally {
       await adapter.close();
     }
+  });
+
+  it("reports a DSH browser sign-in as read-only without treating its grant as an API key", async () => {
+    const home = await makeTempDir("cx-dsh-account-");
+    const file = path.join(home, ".credentials.yaml");
+    const environment = { DSH_HOME: home };
+    const auth = createDeepSeekAuth({ environment });
+    const status = () => auth.handle({ harnessId, action: "status" });
+    const credentials = [
+      "version: 1",
+      "refs: {}",
+      "records:",
+      "  deepseek-account-platform/default:",
+      "    kind: grant",
+      "    payload:",
+      "      version: 1",
+      "      issuer: https://platform.deepseek.com",
+      "      token: test-browser-grant",
+      "",
+    ].join("\n");
+    await writeFile(file, credentials);
+    const signedIn = await status();
+    expect(signedIn).toMatchObject({
+      authenticated: true,
+      activeAccountId: "dsh-account",
+      accounts: [{ id: "dsh-account", active: true, removable: false, switchable: false }],
+    });
+    expect(JSON.stringify(signedIn)).not.toContain("test-browser-grant");
+    expect(await readDeepSeekApiKey(environment)).toBeUndefined();
+    expect(await readFile(file, "utf8")).toBe(credentials);
+
+    await writeFile(file, credentials.replace("refs: {}", "refs: { DEEPSEEK_API_KEY: sk-test }"));
+    expect((await status()).activeAccountId).toBe("native");
+    await writeFile(file, credentials.replace("test-browser-grant", "''"));
+    expect((await status()).authenticated).toBe(false);
+    await writeFile(file, credentials.replace("/default:", "/device:"));
+    expect((await status()).authenticated).toBe(false);
+    await writeFile(file, credentials.replace("platform.deepseek.com", "other.example"));
+    expect((await status()).authenticated).toBe(false);
   });
 
   it("recognizes DEEPSEEK_API_KEY in ~/.dsh/.env consistently with account-balance precedence and logout", async () => {

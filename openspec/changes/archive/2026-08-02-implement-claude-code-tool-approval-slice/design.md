@@ -2,7 +2,7 @@
 
 The current Claude Code transport runs the user-installed executable through Agent SDK `0.3.220`, inherits Claude Code's native Tool set, uses `permissionMode: "default"`, and supplies `canUseTool`. The callback currently exposes only validated `AskUserQuestion` requests; every other Tool permission callback is denied immediately. The public Harness contract, Protocol Core projector, and Host-owned server-request registry likewise support Question but not Approval.
 
-The prior Claude semantics Gate proved that an ordinary Tool permission callback carries a Tool Use ID, a separate control Request ID, an AbortSignal, the proposed input, and optional permission updates. It also proved that `AskUserQuestion` uses the same callback but has Question semantics. Paseo demonstrates the minimal implementation pattern needed here: retain a deferred callback in provider-owned memory, expose a bounded approval request, and resolve only that callback after an allow or deny response. This change follows that behavior independently and does not copy Paseo's AGPL implementation or its unified Permission protocol.
+The prior Claude semantics Gate proved that an ordinary Tool permission callback carries a Tool Use ID, a separate control Request ID, an AbortSignal, the proposed input, and optional permission updates. It also proved that `AskUserQuestion` uses the same callback but has Question semantics. This change retains a deferred callback in provider-owned memory, exposes a bounded approval request, and resolves only that callback after an allow or deny response, implemented independently without copying third-party AGPL code or adopting an external unified Permission protocol.
 
 The current supported Codex Desktop exposes several native Approval server-request surfaces. The compatibility Gate below selected one generic external-Harness shape that truthfully provides one-shot decisions. Follow-up inspection of the same Renderer found that this shape also accepts private `persist: "session" | "always"` metadata and returns the selected scope. External cancellation leaves a known presentation limitation in this Desktop build, but Host and Adapter lifecycle convergence can remain exact.
 
@@ -77,7 +77,7 @@ Alternative: encode Approval as a two-option Question. Rejected because it would
 
 Alternative: put native permission updates directly on `HostApprovalAction`. Rejected because it would expose provider protocol payloads to generic Host and Protocol Core code. Stable semantic effects are sufficient for projection and reverse routing.
 
-### 2. Retain a provider-owned deferred callback, following the Paseo pattern
+### 2. Retain a provider-owned deferred callback
 
 For each valid non-`AskUserQuestion` callback during an active Turn, the Claude transport stores a private pending record containing the original input, Tool Use ID, control Request ID, AbortSignal listener, exact valid suggestion array, and `PermissionResult` resolver. The transport emits a private Approval request with bounded display fields derived in priority order from SDK `title`, `displayName`, `description`, and Tool name, plus only a `session` or `always` scope discriminator. No update object crosses the package boundary.
 

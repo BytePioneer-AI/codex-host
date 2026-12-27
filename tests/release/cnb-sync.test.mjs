@@ -233,15 +233,27 @@ describe("CNB release ordering, pruning, and sanitization", () => {
         draft: false,
         prerelease: false,
       },
+      {
+        id: "r-electron-runtime",
+        tag_name: "electron-runtime-v45.8.2-1",
+        published_at: "2025-12-01T00:00:00Z",
+        draft: false,
+        prerelease: false,
+      },
     ];
 
-    // Normal sync of newest tag with keep=3 -> prune v0.42.0, v0.41.0, legacy-build (keep draft/prerelease).
+    // Normal sync of newest tag with keep=3 -> prune v0.42.0, v0.41.0, legacy-build (keep draft/prerelease/electron-runtime-*).
     const prunedNormal = selectReleasesToPrune(releases, { keep: 3, currentTag: "v0.45.0" });
     expect(prunedNormal.map((r) => r.tag_name)).toEqual(["v0.42.0", "v0.41.0", "legacy-build"]);
 
-    // Backfill sync of older tag v0.41.0 with keep=3 -> NEVER delete v0.41.0!
+    // Backfill sync of older tag v0.41.0 with keep=3 -> NEVER delete v0.41.0 or electron-runtime-*!
     const prunedBackfill = selectReleasesToPrune(releases, { keep: 3, currentTag: "v0.41.0" });
     expect(prunedBackfill.map((r) => r.tag_name)).toEqual(["v0.42.0", "legacy-build"]);
+
+    // Runtime skeleton releases never take over make_latest.
+    expect(
+      resolveMakeLatest(releases, { tag: "electron-runtime-v46.0.0-1", prerelease: false }),
+    ).toBe("false");
   });
 
   it("redacts tokens, Bearer headers, and signed URL query parameters", () => {

@@ -31,10 +31,13 @@ const DEFAULT_MEDIA_SWR_SECONDS = 7 * 24 * 60 * 60;
 const DEFAULT_REBIND_TIMEOUT_MS = 2000;
 const DEFAULT_PENDING_HEAD_TIMEOUT_MS = 30_000;
 const SHELL_PATHS = new Set([
+  "/",
+  "/index.html",
   "/sw.js",
   "/boot.js",
   "/crypto.js",
   "/mux.js",
+  "/native-transport.js",
   "/qr.js",
   "/styles.css",
   "/cove-otter-day.webp",
@@ -509,11 +512,18 @@ function getHostCacheScope(entry) {
 }
 
 function isBuiltinImmutableAvatarPath(url) {
-  return url.pathname.startsWith("/role-avatars/builtin/") && Boolean(url.searchParams.get("v"));
+  return (
+    (url.pathname.startsWith("/role-avatars/builtin/") ||
+      url.pathname.startsWith("/group-avatars/builtin/")) &&
+    Boolean(url.searchParams.get("v"))
+  );
 }
 
 function isHostScopedImmutableAvatarPath(url) {
-  return url.pathname.startsWith("/role-avatars/custom/");
+  return (
+    url.pathname.startsWith("/role-avatars/custom/") ||
+    url.pathname.startsWith("/group-avatars/custom/")
+  );
 }
 
 function isHostMediaCacheablePath(url) {
@@ -525,7 +535,11 @@ function isHostMediaCacheablePath(url) {
 }
 
 function isCoalescedMediaPath(url) {
-  return url.pathname.startsWith("/harness-icons/") || url.pathname.startsWith("/role-avatars/");
+  return (
+    url.pathname.startsWith("/harness-icons/") ||
+    url.pathname.startsWith("/role-avatars/") ||
+    url.pathname.startsWith("/group-avatars/")
+  );
 }
 
 function isCasEligiblePath(url, entry = null) {
@@ -1203,6 +1217,7 @@ function isShellNavigation(request, url) {
     !url.pathname.startsWith("/plugins/") &&
     !url.pathname.startsWith("/preview/") &&
     !url.pathname.startsWith("/role-avatars/") &&
+    !url.pathname.startsWith("/group-avatars/") &&
     !url.pathname.startsWith("/harness-icons/") &&
     !url.pathname.startsWith("/__codexhost_") &&
     url.pathname !== "/codexhost-settings.js"

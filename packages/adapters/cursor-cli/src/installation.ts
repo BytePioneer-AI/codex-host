@@ -9,7 +9,12 @@ export function createCursorInstallation(environment: NodeJS.ProcessEnv) {
   const run = (args: string[], timeout?: number) => {
     const invocation = cursorInvocation(environment, undefined, args);
     // The Windows launcher resolves to its bundled Node entrypoint; retain that prefix.
-    return runInstallationCommand(invocation.command, invocation.arguments, environment, timeout);
+    return runInstallationCommand(
+      invocation.command,
+      invocation.arguments,
+      { ...environment, NO_OPEN_BROWSER: "1" },
+      timeout,
+    );
   };
   return createInstallationManager({
     async check() {

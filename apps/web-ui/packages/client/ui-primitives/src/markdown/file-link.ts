@@ -10,6 +10,17 @@ export function isLocalFilePath(path: string): boolean {
   );
 }
 
+const INLINE_VIDEO_EXTENSION = /\.(?:mp4|m4v|mov|webm|ogv)$/iu;
+
+/**
+ * Check whether a decoded local path names a video format the media route serves.
+ * @param path - Decoded local file path.
+ * @returns True for browser-supported video extensions handled by the streaming route.
+ */
+export function isInlineVideoPath(path: string): boolean {
+  return INLINE_VIDEO_EXTENSION.test(path);
+}
+
 /**
  * Decode a local file destination with a line fragment, range, or line/column suffix.
  * Fragments take precedence over colon suffixes; invalid locations open the file

@@ -115,7 +115,7 @@ describe("Copilot native account quota projection", () => {
 describe("Copilot fresh account reads and bounded cache", () => {
   it("coalesces queries, cleans its own draft, expires cache, and sends no model input", async () => {
     const native = client();
-    vi.mocked(createCopilotClient).mockReturnValue(native as unknown as CopilotClient);
+    vi.mocked(createCopilotClient).mockResolvedValue(native as unknown as CopilotClient);
     const account = new CopilotAccount({});
     const first = account.inspect();
     expect(account.inspect()).toBe(first);
@@ -144,7 +144,7 @@ describe("Copilot fresh account reads and bounded cache", () => {
   });
   it("retires the previous identity before refresh and rejects a change during the query", async () => {
     const native = client();
-    vi.mocked(createCopilotClient).mockReturnValue(native as unknown as CopilotClient);
+    vi.mocked(createCopilotClient).mockResolvedValue(native as unknown as CopilotClient);
     const account = new CopilotAccount({});
     await account.inspect();
     native.getAuthStatus
@@ -174,7 +174,7 @@ describe("Copilot fresh account reads and bounded cache", () => {
       login: "",
       host: "github.com",
     });
-    vi.mocked(createCopilotClient).mockReturnValue(native as unknown as CopilotClient);
+    vi.mocked(createCopilotClient).mockResolvedValue(native as unknown as CopilotClient);
     const account = new CopilotAccount({});
     expect(await account.inspect()).toBeNull();
     expect(native.createSession).not.toHaveBeenCalled();
@@ -184,7 +184,7 @@ describe("Copilot fresh account reads and bounded cache", () => {
     const native = client();
     const quotaRead = Promise.withResolvers<Quota>();
     native.session.rpc.quota.refresh.mockReturnValue(quotaRead.promise);
-    vi.mocked(createCopilotClient).mockReturnValue(native as unknown as CopilotClient);
+    vi.mocked(createCopilotClient).mockResolvedValue(native as unknown as CopilotClient);
     const account = new CopilotAccount({});
     const reading = account.inspect();
     await vi.waitFor(() => expect(native.session.rpc.quota.refresh).toHaveBeenCalled());
@@ -199,7 +199,7 @@ describe("Copilot fresh account reads and bounded cache", () => {
   it("retries deletion of a failed inspection draft on close", async () => {
     const native = client();
     native.deleteSession.mockRejectedValueOnce(new Error("temporary cleanup failure"));
-    vi.mocked(createCopilotClient).mockReturnValue(native as unknown as CopilotClient);
+    vi.mocked(createCopilotClient).mockResolvedValue(native as unknown as CopilotClient);
     const account = new CopilotAccount({});
     expect(await account.inspect()).toBeNull();
     const id = native.deleteSession.mock.calls[0];

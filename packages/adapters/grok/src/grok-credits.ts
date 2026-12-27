@@ -1,12 +1,22 @@
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
+import { commandInvocation } from "@codexhost/harness-discovery";
 import type { HarnessAccountSnapshot, HarnessLocalizations } from "@codexhost/shared-contracts";
 import os from "node:os";
 import path from "node:path";
+
+import { resolveGrokExecutable } from "./command.js";
 
 export const GROK_CREDITS_ENDPOINT = "https://cli-chat-proxy.grok.com/v1/billing?format=credits";
 /** The native CLI reads the subscription name from here (`subscription_tier_display`). */
 export const GROK_SETTINGS_ENDPOINT = "https://cli-chat-proxy.grok.com/v1/settings";
 const REQUEST_TIMEOUT_MS = 15_000;
+// Leave room for process cleanup inside the Host's 12s inspection.
+const USAGE_TIMEOUT_MS = 8_000;
+// A silent notification can arrive after the Host cache expires, between orb polls.
+const ORB_REFRESH_MS = 12 * 60_000;
 /** The plan is optional decoration, so it never delays the quota for long. */
 const PLAN_TIMEOUT_MS = 2_000;
 
@@ -25,6 +35,8 @@ export interface GrokCreditsSnapshot {
 }
 
 export interface FetchGrokCreditsInput {
+  unifiedCache?: UnifiedQuotaCache;
+  command?: string;
   environment?: NodeJS.ProcessEnv;
   signal?: AbortSignal;
   now?: Date;
@@ -32,9 +44,39 @@ export interface FetchGrokCreditsInput {
   fetch?(url: string, init: RequestInit): Promise<Response>;
 }
 
+export interface UnifiedQuotaCache {
+  refresh?: Promise<void>;
+  cleanup?: Promise<void>;
+  usage?: {
+    login: string;
+    signal: AbortSignal | undefined;
+    result: Promise<HarnessAccountSnapshot | null>;
+  };
+  entry?: {
+    snapshot: GrokCreditsSnapshot;
+    unified?: {
+      login: string;
+      until: number;
+      account: HarnessAccountSnapshot;
+      isCurrent(): boolean;
+    };
+  };
+}
+
+// credits() is synchronous. Check only metadata there, never reload credentials or run a CLI.
+export function authVersion(file: string): string | null {
+  try {
+    const info = statSync(file, { bigint: true });
+    return `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
+  } catch {
+    return null;
+  }
+}
+
 export interface FetchGrokAccountInput extends FetchGrokCreditsInput {
   /** Also read the subscription name for the account page; Composer polling skips it. */
   includePlan?: boolean;
+  allowCredentialRefresh?: boolean;
   planTimeoutMs?: number;
 }
 
@@ -188,9 +230,224 @@ function selectAccessToken(
   return null;
 }
 
+// The supervisor owns a private kill-on-close Job before it starts the CLI.
+// A .cmd shim can exit while descendants still hold its output pipes. Use only
+// the supervisor handle for cancellation, never a possibly recycled PID.
+const windowsUsageJob = `
+$ErrorActionPreference = "Stop"
+Add-Type -Name Job -Namespace Grok -MemberDefinition '
+[DllImport("kernel32.dll")] public static extern IntPtr CreateJobObjectW(IntPtr attributes, IntPtr name);
+[DllImport("kernel32.dll")] public static extern bool SetInformationJobObject(IntPtr job, int kind, byte[] info, int size);
+[DllImport("kernel32.dll")] public static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);'
+$job = [Grok.Job]::CreateJobObjectW(0, 0)
+# JOBOBJECT_EXTENDED_LIMIT_INFORMATION, LimitFlags at byte 16, KILL_ON_JOB_CLOSE (0x2000).
+$limits = New-Object byte[] 144
+$limits[17] = 32
+if (![Grok.Job]::SetInformationJobObject($job, 9, $limits, $limits.Length)) { exit 1 }
+if (![Grok.Job]::AssignProcessToJobObject($job, [Diagnostics.Process]::GetCurrentProcess().Handle)) { exit 1 }
+$info = New-Object Diagnostics.ProcessStartInfo
+$info.UseShellExecute = $false
+$info.FileName = $env:CODEXHOST_USAGE_COMMAND
+$info.Arguments = $env:CODEXHOST_USAGE_ARGUMENTS
+$env:CODEXHOST_USAGE_COMMAND = $env:CODEXHOST_USAGE_ARGUMENTS = $null
+$p = [Diagnostics.Process]::Start($info)
+$p.WaitForExit()
+exit $p.ExitCode
+`;
+
+function readUsage(
+  executable: string,
+  env: NodeJS.ProcessEnv,
+  { signal, unifiedCache }: FetchGrokAccountInput,
+): Promise<string | null> {
+  const invocation = commandInvocation(executable, ["usage", "--json"], env);
+  return new Promise((resolve) => {
+    if (signal?.aborted) return resolve(null);
+    let { command, arguments: args } = invocation;
+    if (process.platform === "win32") {
+      const systemRoot = process.env.SystemRoot ?? "C:\\Windows";
+      env = {
+        SystemRoot: systemRoot,
+        TEMP: os.tmpdir(),
+        TMP: os.tmpdir(),
+        ...env,
+        CODEXHOST_USAGE_COMMAND:
+          command === "cmd.exe" ? path.join(systemRoot, "System32", command) : command,
+        CODEXHOST_USAGE_ARGUMENTS: args.join(" "),
+      };
+      command = path.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+      args = ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", windowsUsageJob];
+    }
+    const child = spawn(command, args, {
+      cwd: os.homedir(),
+      env,
+      detached: process.platform !== "win32",
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+    });
+    const chunks: Buffer[] = [];
+    let bytes = 0;
+    let done = false;
+    const timer = setTimeout(stop, USAGE_TIMEOUT_MS);
+    function finish(output: string | null) {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", stop);
+      if (output === null) {
+        if (process.platform === "win32") {
+          if (child.pid && child.exitCode === null && child.signalCode === null) {
+            // A deadline answers the caller immediately. Do not start a second
+            // command until Windows closes the previous supervisor and its pipes.
+            if (unifiedCache) {
+              unifiedCache.cleanup = new Promise<void>((released) => {
+                child.once("close", () => {
+                  delete unifiedCache.cleanup;
+                  released();
+                });
+              });
+            }
+            child.kill();
+          }
+        } else if (child.pid) {
+          try {
+            process.kill(-child.pid, "SIGKILL");
+          } catch {
+            child.kill("SIGKILL");
+          }
+        }
+        child.stdout.destroy();
+        child.stderr.destroy();
+        child.unref();
+      }
+      resolve(output);
+    }
+    function stop() {
+      finish(null);
+    }
+    signal?.addEventListener("abort", stop, { once: true });
+    child.once("error", stop);
+    child.once("close", (code) =>
+      finish(code === 0 ? Buffer.concat(chunks).toString("utf8") : null),
+    );
+    for (const stream of [child.stdout, child.stderr]) {
+      stream.once("error", stop);
+      stream.on("data", (chunk: Buffer) => {
+        if (done) return;
+        bytes += chunk.length;
+        if (bytes > 64 * 1024) return stop();
+        if (stream === child.stdout) chunks.push(chunk);
+      });
+    }
+  });
+}
+
+function validReset(value: unknown, now: number): value is string {
+  if (
+    typeof value !== "string" ||
+    !/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/iu.test(
+      value,
+    ) ||
+    !(Date.parse(value) > now)
+  )
+    return false;
+  // Date.parse rolls Feb 30 into March. Check the wall date before applying the offset.
+  const date = value.slice(0, 10);
+  return new Date(date).toISOString().slice(0, 10) === date;
+}
+
+/** Unified Grok Build owns the sign-in. Never forward its credentials to xAI billing. */
+async function unifiedAccount(
+  auth: unknown,
+  environment: NodeJS.ProcessEnv,
+  input: FetchGrokAccountInput,
+): Promise<HarnessAccountSnapshot | null> {
+  if (
+    input.signal?.aborted ||
+    !isRecord(auth) ||
+    !Object.values(auth).some(
+      (entry) =>
+        isRecord(entry) &&
+        entry.auth_mode === "oidc" &&
+        entry.oidc_issuer === "https://cursor.com" &&
+        entry.api_origin === "https://api2.cursor.sh",
+    )
+  )
+    return null;
+
+  const executable = resolveGrokExecutable({
+    environment,
+    ...(input.command ? { command: input.command } : {}),
+  });
+  const env = { ...environment };
+  for (const name of Object.keys(env)) {
+    if (/^CODEXHOST_(CLIENT|RUNTIME)_/iu.test(name)) delete env[name];
+  }
+  // A stuck supervisor must never carry the next call beyond the Host deadline.
+  if (input.unifiedCache?.cleanup) {
+    const cleanup = input.unifiedCache.cleanup;
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      const released = await Promise.race([
+        cleanup.then(() => true),
+        new Promise<boolean>((done) => {
+          timer = setTimeout(() => done(false), 1_000);
+        }),
+      ]);
+      if (!released) return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  const output = await readUsage(executable, env, input);
+  if (output === null) return null;
+  const usage: unknown = JSON.parse(output);
+  if (!isRecord(usage) || usage.status !== "ok" || usage.partialFailure != null) return null;
+  const { usedPercent, period, resetsAt } = usage;
+  if (
+    typeof usedPercent !== "number" ||
+    !Number.isFinite(usedPercent) ||
+    usedPercent < 0 ||
+    usedPercent > 100 ||
+    (period !== "weekly" && period !== "monthly") ||
+    !validReset(resetsAt, input.now?.getTime() ?? Date.now())
+  )
+    return null;
+  // This plan is already in the CLI reply, unlike the separate legacy settings request.
+  const plan = parseGrokPlan({ subscription_tier_display: usage.plan });
+  return {
+    credits: { usedPercent, periodType: period, resetsAt },
+    ...(plan ? { plan } : {}),
+  };
+}
+
+// Share only the command that's still running. Each reader rechecks the login
+// before committing, and a refresh after command completion gets a new sample.
+function readUnifiedQuota(
+  login: string,
+  auth: unknown,
+  environment: NodeJS.ProcessEnv,
+  input: FetchGrokAccountInput,
+) {
+  const cache = input.unifiedCache;
+  if (!cache) return unifiedAccount(auth, environment, input);
+  const active = cache.usage;
+  if (active?.login === login && active.signal === input.signal) return active.result;
+  const result = unifiedAccount(auth, environment, input).finally(() => {
+    if (cache.usage?.result === result) delete cache.usage;
+  });
+  cache.usage = { login, signal: input.signal, result };
+  return result;
+}
+
 export async function fetchGrokAccount(
   input: FetchGrokAccountInput = {},
 ): Promise<HarnessAccountSnapshot | null> {
+  const cache = input.unifiedCache;
+  const refresh =
+    cache && input.allowCredentialRefresh !== false ? Promise.withResolvers<void>() : undefined;
+  if (cache && refresh) cache.refresh = refresh.promise;
+  let next: UnifiedQuotaCache["entry"];
   try {
     const environment = input.environment ?? process.env;
     // Do not attribute a saved OAuth account to an explicitly API-configured environment.
@@ -202,11 +459,56 @@ export async function fetchGrokAccount(
       return null;
     const now = input.now ?? new Date();
     const authPath = path.join(grokHome(environment), "auth.json");
-    const raw = input.readAuthFile
-      ? await input.readAuthFile(authPath)
-      : await readFile(authPath, "utf8");
-    const token = selectAccessToken(JSON.parse(raw) as unknown, now);
-    if (!token) return null;
+    // A transient auth read, parse or billing failure may retain legacy credits only.
+    if (!cache?.entry?.unified) next = cache?.entry;
+    const readAuth = () => input.readAuthFile?.(authPath) ?? readFile(authPath, "utf8");
+    const raw = await readAuth();
+    const auth: unknown = JSON.parse(raw);
+    const token = selectAccessToken(auth, now);
+    if (!token) {
+      next = undefined;
+      const login = cache
+        ? createHash("sha256").update(authPath).update("\0").update(raw).digest("hex")
+        : "";
+      if (input.allowCredentialRefresh === false) {
+        const entry = cache?.entry?.unified;
+        return !input.signal?.aborted && entry?.login === login && entry.until > now.getTime()
+          ? structuredClone(entry.account)
+          : null;
+      }
+      const account = await readUnifiedQuota(login, auth, environment, input);
+      if (!account) return null;
+      // An external CLI login change bypasses the Adapter's auth generation.
+      const version = cache ? authVersion(authPath) : null;
+      if ((await readAuth()) !== raw || input.signal?.aborted) return null;
+      if (cache && cache.refresh !== refresh?.promise) {
+        // Composer reads the shared snapshot itself. An account caller needs the
+        // winning result, but must never commit its own superseded reading.
+        if (input.includePlan === false) return null;
+        while (cache.refresh && !input.signal?.aborted) await cache.refresh;
+        const latest = cache.entry?.unified;
+        return !input.signal?.aborted &&
+          latest?.login === login &&
+          latest.until > (input.now?.getTime() ?? Date.now()) &&
+          latest.isCurrent()
+          ? structuredClone(latest.account)
+          : null;
+      }
+      if (cache && account.credits?.resetsAt) {
+        const snapshot = creditsSnapshot(account.credits, now);
+        if (!snapshot) return null;
+        next = {
+          snapshot,
+          unified: {
+            login,
+            until: Math.min(Date.parse(account.credits.resetsAt), now.getTime() + ORB_REFRESH_MS),
+            account: structuredClone(account),
+            isCurrent: () => version !== null && authVersion(authPath) === version,
+          },
+        };
+      }
+      return input.includePlan === false ? { credits: account.credits } : account;
+    }
     const fetchImpl = input.fetch ?? fetch;
     const request = (url: string, timeoutMs: number): Promise<Response> =>
       fetchImpl(url, {
@@ -235,6 +537,7 @@ export async function fetchGrokAccount(
     const snapshot = parseGrokCreditsResponse(await response.json(), now.toISOString());
     if (!snapshot) return null;
     const planName = await plan;
+    next = { snapshot };
     return {
       credits: {
         usedPercent: snapshot.usedPercent,
@@ -248,6 +551,14 @@ export async function fetchGrokAccount(
     };
   } catch {
     return null;
+  } finally {
+    // Account inspection and Composer refreshes share a single ordered commit point.
+    if (cache && refresh && cache.refresh === refresh.promise) {
+      delete cache.refresh;
+      if (next) cache.entry = next;
+      else delete cache.entry;
+    }
+    refresh?.resolve();
   }
 }
 
@@ -255,15 +566,21 @@ export async function fetchGrokCredits(
   input: FetchGrokCreditsInput = {},
 ): Promise<GrokCreditsSnapshot | null> {
   const account = await fetchGrokAccount({ ...input, includePlan: false });
-  const credits = account?.credits;
-  if (!credits || credits.usedPercent === undefined) return null;
+  return creditsSnapshot(account?.credits, input.now ?? new Date());
+}
+
+function creditsSnapshot(
+  credits: HarnessAccountSnapshot["credits"],
+  now: Date,
+): GrokCreditsSnapshot | null {
+  if (credits?.usedPercent === undefined) return null;
   return {
     usedPercent: credits.usedPercent,
     periodType:
       credits.periodType === "weekly" || credits.periodType === "monthly"
         ? credits.periodType
         : "unknown",
-    fetchedAt: (input.now ?? new Date()).toISOString(),
+    fetchedAt: now.toISOString(),
     ...(credits.resetsAt ? { resetsAt: credits.resetsAt } : {}),
     ...(credits.productUsage ? { productUsage: credits.productUsage } : {}),
   };

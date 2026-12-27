@@ -9,9 +9,16 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import { createPortal } from "react-dom";
+import type { ObservableSnapshot } from "@deepseek-ai/dsh-client-store";
 import type { ConnectionHandle } from "@deepseek-ai/dsh-client-connection/client";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
-import { useBackDismiss, useDismissOnOutsidePointer } from "@deepseek-ai/dsh-client-ui-primitives";
+import { ViewOffIcon } from "@hugeicons/core-free-icons";
+import {
+  useBackDismiss,
+  useDismissOnOutsidePointer,
+  usePresenceExit,
+  UiIcon,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 import type { HarnessAccountInspectResult } from "@codexhost/shared-contracts";
 import { opsStripApi } from "./api.ts";
 import { publishOrbLiveQuota, subscribeLiveQuota } from "./live-quota-store.ts";
@@ -30,6 +37,7 @@ import {
   buildDroppedOrbPosition,
   buildQuotaProbeFilter,
   clampDraggedOrbCenter,
+  clampOrbRailTopPx,
   codexAccountKey,
   computeMaxVisibleOrbs,
   computeQuotaPopoverLayout,
@@ -47,6 +55,7 @@ import {
   type OpsAccountQuota,
   type OpsQuotaPeriodLabels,
 } from "./ops-strip-model.ts";
+import { shouldAvoidRightSidebarEdge } from "./quota-orb-visibility.ts";
 import { QuotaOrbPopover } from "./QuotaOrbPopover.tsx";
 import { settingsOpenStore } from "./settings-open-store.ts";
 import { QuotaOrbButton } from "./QuotaOrbButton.tsx";
@@ -57,16 +66,55 @@ export interface QuotaFloatingOrbFace {
   openSection: (id: string) => void;
   /** Subscribe to Host notifications that a Harness Account cache was refreshed. */
   subscribeHarnessAccountsChanged: (listener: () => void) => () => void;
+  /** Reactive expansion state of the right Sidebar, used for right-edge avoidance. */
+  rightSidebarExpanded?: ObservableSnapshot<boolean>;
 }
+
+const NOOP_SIDEBAR_EXPANDED: ObservableSnapshot<boolean> = {
+  getSnapshot: () => false,
+  subscribe: () => () => undefined,
+};
 
 type QuotaFloatingOrbProps = PropsLocale<"codexhostImport"> & QuotaFloatingOrbFace;
 
 const INITIAL_FETCH_DELAY_MS = 2_500;
 const REFRESH_INTERVAL_MS = 12 * 60_000;
 const QUOTA_INSPECT_CONCURRENCY = 2;
-const RPC_TIMEOUT_MS = 12_000;
+/** Exceeds the Host's 12s per-Harness account probe timeout so Host fallbacks settle before browser abort. */
+const RPC_TIMEOUT_MS = 15_000;
 const HOVER_RETREAT_DELAY_MS = 80;
 const DRAG_THRESHOLD_PX = 6;
+const MOBILE_BREAKPOINT_PX = 640;
+const MOBILE_CHROME_CLEARANCE_GAP_PX = 8;
+const MOBILE_FALLBACK_HEADER_CLEARANCE_PX = 56;
+const MOBILE_TOP_CHROME_SELECTOR =
+  "[data-conversation-header], [data-group-header-layout], [data-shell-leading], [data-mobile-needs-you]";
+
+function measureMobileTopClearancePx(anchorEl: HTMLElement | null, viewportHeight: number): number {
+  if (typeof window === "undefined" || typeof document === "undefined") {
+    return MOBILE_FALLBACK_HEADER_CLEARANCE_PX;
+  }
+  const maxClearance = Math.max(10, Math.floor(viewportHeight * 0.45));
+  let safeAreaTop = 0;
+  if (anchorEl) {
+    const parsed = Number.parseFloat(window.getComputedStyle(anchorEl).scrollMarginTop);
+    if (Number.isFinite(parsed) && parsed > 0) safeAreaTop = parsed;
+  }
+  let chromeBottom = 0;
+  const nodes = document.querySelectorAll<HTMLElement>(MOBILE_TOP_CHROME_SELECTOR);
+  for (const node of nodes) {
+    const rect = node.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) continue;
+    if (rect.top < -4 || rect.bottom <= 0 || rect.bottom > maxClearance) continue;
+    chromeBottom = Math.max(chromeBottom, Math.ceil(rect.bottom));
+  }
+  const fallbackClearance = Math.ceil(safeAreaTop) + MOBILE_FALLBACK_HEADER_CLEARANCE_PX;
+  const measured =
+    chromeBottom > 0
+      ? Math.max(chromeBottom + MOBILE_CHROME_CLEARANCE_GAP_PX, fallbackClearance)
+      : fallbackClearance;
+  return Math.max(10, Math.min(measured, maxClearance));
+}
 
 async function runWithTimeout<T>(
   signal: AbortSignal,
@@ -234,11 +282,13 @@ async function fetchAccountQuotas(
   if (harnessOk) {
     for (const inspection of sourcesSettled.value) {
       const reported = inspection.accounts ?? (inspection.account ? [inspection.account] : []);
-      if (reported.length === 1 && reported[0]?.credits) {
+      const account = reported.length === 1 ? reported[0] : undefined;
+      if (account?.credits || account?.balance) {
         publishOrbLiveQuota({
           harnessId: inspection.harnessId,
           harnessName: inspection.harnessName,
-          accountCredits: reported[0].credits,
+          ...(account.credits ? { accountCredits: account.credits } : {}),
+          ...(account.balance ? { accountBalance: account.balance } : {}),
         });
       }
     }
@@ -277,10 +327,17 @@ export function QuotaFloatingOrb({
   connection,
   openSection,
   subscribeHarnessAccountsChanged,
+  rightSidebarExpanded,
   t,
 }: QuotaFloatingOrbProps) {
   const connected =
     useSyncExternalStore(connection.state.subscribe, connection.state.getSnapshot) === "connected";
+  const sidebarExpandedSource = rightSidebarExpanded ?? NOOP_SIDEBAR_EXPANDED;
+  const isRightSidebarExpanded = useSyncExternalStore(
+    sidebarExpandedSource.subscribe,
+    sidebarExpandedSource.getSnapshot,
+    sidebarExpandedSource.getSnapshot,
+  );
   const settingsOpen = useSyncExternalStore(
     settingsOpenStore.subscribe,
     settingsOpenStore.getSnapshot,
@@ -315,6 +372,11 @@ export function QuotaFloatingOrb({
   const [refreshing, setRefreshing] = useState(false);
   const [revealed, setRevealed] = useState(false);
   const [popoverOpen, setPopoverOpen] = useState(false);
+  const { mounted: popoverMounted, leaving: popoverLeaving } = usePresenceExit(popoverOpen, 140);
+  const lastPopoverLayoutRef = useRef<{
+    style: CSSProperties;
+    side: "top" | "bottom" | "left" | "right";
+  } | null>(null);
   const [dragging, setDragging] = useState(false);
   const [dragCenter, setDragCenter] = useState<{ readonly x: number; readonly y: number } | null>(
     null,
@@ -323,6 +385,12 @@ export function QuotaFloatingOrb({
     width: typeof window === "undefined" ? 1440 : window.innerWidth,
     height: typeof window === "undefined" ? 900 : window.innerHeight,
   }));
+  const isMobile = viewport.width <= MOBILE_BREAKPOINT_PX;
+  const [mobileTopClearance, setMobileTopClearance] = useState(() =>
+    typeof window !== "undefined" && window.innerWidth <= MOBILE_BREAKPOINT_PX
+      ? MOBILE_FALLBACK_HEADER_CLEARANCE_PX
+      : 0,
+  );
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const activeControllerRef = useRef<AbortController | null>(null);
@@ -331,6 +399,9 @@ export function QuotaFloatingOrb({
   connectedRef.current = connected;
   const viewportRef = useRef(viewport);
   viewportRef.current = viewport;
+  const mobileTopClearanceRef = useRef(mobileTopClearance);
+  mobileTopClearanceRef.current = mobileTopClearance;
+  const viewportAnchorRef = useRef<HTMLDivElement | null>(null);
   const lastFetchedAtRef = useRef(0);
   const prevSettingsOpenRef = useRef(settingsOpen);
   const retreatTimerRef = useRef<number | null>(null);
@@ -576,6 +647,97 @@ export function QuotaFloatingOrb({
   // Hidden entries keep the orb alive even before any account data arrives (cold start):
   // the neutral manage orb is Web's only recovery entry into the popover's hidden section.
   const orbShown = !prefs.quotaOrbHidden && (accounts.length > 0 || hiddenEntries.length > 0);
+
+  // Track iOS/Android safe-area-inset-top + floating mobile topbar / shortcut tab bar height
+  // so docked or dragged mobile orbs never overlap header controls. Desktop (!isMobile) stays 0.
+  useEffect(() => {
+    if (!isMobile || !orbShown) {
+      if (!isMobile) {
+        mobileTopClearanceRef.current = 0;
+        setMobileTopClearance(0);
+      }
+      return;
+    }
+
+    let rafId: number | null = null;
+    const observedHeaders = new Set<HTMLElement>();
+    let resizeObserver: ResizeObserver | null = null;
+
+    const updateClearance = (): void => {
+      const next = measureMobileTopClearancePx(
+        viewportAnchorRef.current,
+        viewportRef.current.height,
+      );
+      mobileTopClearanceRef.current = next;
+      setMobileTopClearance((prev) => (prev === next ? prev : next));
+    };
+
+    const syncObservedHeaders = (): void => {
+      if (!resizeObserver) return;
+      const current = new Set(document.querySelectorAll<HTMLElement>(MOBILE_TOP_CHROME_SELECTOR));
+      for (const el of observedHeaders) {
+        if (!current.has(el)) {
+          resizeObserver.unobserve(el);
+          observedHeaders.delete(el);
+        }
+      }
+      for (const el of current) {
+        if (!observedHeaders.has(el)) {
+          resizeObserver.observe(el);
+          observedHeaders.add(el);
+        }
+      }
+    };
+
+    const scheduleMeasure = (): void => {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        syncObservedHeaders();
+        updateClearance();
+      });
+    };
+
+    if (typeof ResizeObserver !== "undefined") {
+      resizeObserver = new ResizeObserver(scheduleMeasure);
+      syncObservedHeaders();
+    }
+
+    updateClearance();
+    scheduleMeasure();
+
+    let mutationObserver: MutationObserver | null = null;
+    if (typeof MutationObserver !== "undefined") {
+      const root = document.querySelector<HTMLElement>('[data-cx-region="app"]') ?? document.body;
+      if (root) {
+        mutationObserver = new MutationObserver(() => {
+          let needsResync = observedHeaders.size === 0;
+          if (!needsResync) {
+            for (const el of observedHeaders) {
+              if (!el.isConnected) {
+                needsResync = true;
+                break;
+              }
+            }
+          }
+          if (needsResync) scheduleMeasure();
+        });
+        mutationObserver.observe(root, { childList: true, subtree: true });
+      }
+    }
+
+    window.addEventListener("resize", scheduleMeasure);
+    const visualViewport = window.visualViewport;
+    visualViewport?.addEventListener("resize", scheduleMeasure);
+
+    return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      resizeObserver?.disconnect();
+      mutationObserver?.disconnect();
+      window.removeEventListener("resize", scheduleMeasure);
+      visualViewport?.removeEventListener("resize", scheduleMeasure);
+    };
+  }, [isMobile, orbShown]);
   useBackDismiss(
     dockRef,
     orbShown && !settingsOpen && revealed && !popoverOpen && !dragging,
@@ -607,13 +769,14 @@ export function QuotaFloatingOrb({
 
   if (!orbShown) return null;
 
-  const isMobile = viewport.width <= 640;
+  const topClearance = isMobile ? mobileTopClearance : 0;
   const anchor = resolveOrbAnchor(
     prefs.quotaOrbPosition,
     viewport.width,
     viewport.height,
     isMobile,
     prefs.hasCustomOrbPosition,
+    topClearance,
   );
   const { visible, overflowCount } = selectOrbQuotas(
     enabledAccounts,
@@ -635,6 +798,11 @@ export function QuotaFloatingOrb({
         : anchor.edge !== null
           ? "tucked"
           : "floating";
+  const avoidRightSidebar = shouldAvoidRightSidebarEdge({
+    rightSidebarExpanded: isRightSidebarExpanded,
+    edge: anchor.edge,
+    dockMode,
+  });
   // Keep data readouts (floating & expanded) strictly vertical; only top/bottom tucked or
   // compact icon rails lay horizontally along the top/bottom edge.
   const isHorizontal =
@@ -649,16 +817,32 @@ export function QuotaFloatingOrb({
     if (settingsOpen || event.button !== 0 || popoverOpen) return;
     dragCleanupRef.current?.();
     const rect = dockRef.current?.getBoundingClientRect();
-    const rawOffsetX = rect ? rect.left + rect.width / 2 - event.clientX : 0;
+    // Use the collapsed orb gauge for horizontal offset so dragging an expanded readout does not
+    // carry its readout width into the collapsed dragging position.
+    const gaugeRect = !isHorizontal
+      ? dockRef.current?.querySelector(`.${css.orbGauge}`)?.getBoundingClientRect()
+      : undefined;
+    const rawOffsetX = gaugeRect
+      ? gaugeRect.left + gaugeRect.width / 2 - event.clientX
+      : rect
+        ? rect.left + rect.width / 2 - event.clientX
+        : 0;
     const rawOffsetY = rect ? rect.top + rect.height / 2 - event.clientY : 0;
+    const maxOffsetY = rect ? Math.max(24, rect.height / 2) : 24;
     const offsetX = Math.max(-24, Math.min(24, rawOffsetX));
-    const offsetY = Math.max(-24, Math.min(24, rawOffsetY));
+    const offsetY = Math.max(-maxOffsetY, Math.min(maxOffsetY, rawOffsetY));
     const pointerId = event.pointerId;
     const startX = event.clientX;
     const startY = event.clientY;
     let currentX = anchor.cx;
     let currentY = anchor.cy;
     let moved = false;
+    if (viewportRef.current.width <= MOBILE_BREAKPOINT_PX) {
+      mobileTopClearanceRef.current = measureMobileTopClearancePx(
+        viewportAnchorRef.current,
+        viewportRef.current.height,
+      );
+    }
 
     const cleanup = (): void => {
       window.removeEventListener("pointermove", onWindowPointerMove);
@@ -679,7 +863,18 @@ export function QuotaFloatingOrb({
       }, 60);
       if (commit) {
         const { width, height } = viewportRef.current;
-        setQuotaOrbPosition(buildDroppedOrbPosition(currentX, currentY, width, height));
+        const mobileViewport = width <= MOBILE_BREAKPOINT_PX;
+        const activeTopClearance = mobileViewport ? mobileTopClearanceRef.current : 0;
+        setQuotaOrbPosition(
+          buildDroppedOrbPosition(
+            currentX,
+            currentY,
+            width,
+            height,
+            activeTopClearance,
+            mobileViewport,
+          ),
+        );
       }
       setDragging(false);
       setDragCenter(null);
@@ -698,11 +893,13 @@ export function QuotaFloatingOrb({
         setDragging(true);
       }
       const { width, height } = viewportRef.current;
+      const activeTopClearance = width <= MOBILE_BREAKPOINT_PX ? mobileTopClearanceRef.current : 0;
       const clamped = clampDraggedOrbCenter(
         moveEvent.clientX + offsetX,
         moveEvent.clientY + offsetY,
         width,
         height,
+        activeTopClearance,
       );
       currentX = clamped.cx;
       currentY = clamped.cy;
@@ -812,7 +1009,13 @@ export function QuotaFloatingOrb({
   // the free-floating anchor so the whole rail (plus its `+N` row) stays on screen.
   const railCount = allHidden ? 1 : displayedOrbs.length;
   const railHeight = railHeightPx(railCount, showOverflow);
+  const overflowWidth = showOverflow ? 18 + (String(overflowCount).length + 1) * 7 : 0;
+  const horizontalRailWidth = railCount * 28 + Math.max(0, railCount - 1) * 6 + 10 + overflowWidth;
+  const minRailTop = isMobile ? Math.max(10, topClearance) : 10;
   const maxRailTop = Math.max(10, viewport.height - railHeight - 10);
+  const effectiveMinRailTop = Math.min(minRailTop, maxRailTop);
+  const clampedRailTop = clampOrbRailTopPx(anchor.cy, railHeight, viewport.height, minRailTop);
+  const maxRailLeft = Math.max(10, viewport.width - horizontalRailWidth - 10);
   const anchorStyle: CSSProperties =
     dragging && dragCenter
       ? {
@@ -824,37 +1027,50 @@ export function QuotaFloatingOrb({
             ? { right: "0px" }
             : anchor.edge === "left"
               ? { left: "0px" }
-              : anchor.alignX === "end"
+              : isHorizontal
                 ? {
-                    right: `${String(Math.max(10, Math.round(viewport.width - anchor.cx - halfOrb)))}px`,
+                    left: `${String(
+                      Math.min(
+                        Math.max(10, Math.round(anchor.cx - horizontalRailWidth / 2)),
+                        maxRailLeft,
+                      ),
+                    )}px`,
                   }
-                : { left: `${String(Math.max(10, Math.round(anchor.cx - halfOrb)))}px` }),
+                : anchor.alignX === "end"
+                  ? {
+                      right: `${String(Math.max(10, Math.round(viewport.width - anchor.cx - halfOrb)))}px`,
+                    }
+                  : { left: `${String(Math.max(10, Math.round(anchor.cx - halfOrb)))}px` }),
           ...(anchor.edge === "top"
-            ? { top: "0px" }
+            ? { top: isMobile ? `${String(effectiveMinRailTop)}px` : "0px" }
             : anchor.edge === "bottom"
               ? { bottom: "0px" }
-              : anchor.alignY === "end"
-                ? {
-                    bottom: `${String(Math.min(Math.max(10, Math.round(viewport.height - anchor.cy - halfOrb)), maxRailTop))}px`,
-                  }
-                : {
-                    top: `${String(Math.min(Math.max(10, Math.round(anchor.cy - halfOrb)), maxRailTop))}px`,
-                  }),
+              : {
+                  top: `${String(clampedRailTop)}px`,
+                }),
         };
 
   const snapPreviewEdge: QuotaOrbEdge | null =
     dragging && dragCenter
-      ? detectOrbSnapEdge(dragCenter.x, dragCenter.y, viewport.width, viewport.height)
+      ? detectOrbSnapEdge(dragCenter.x, dragCenter.y, viewport.width, viewport.height, topClearance)
       : null;
 
   const snapGuideStyle: CSSProperties | undefined =
     snapPreviewEdge && dragCenter
       ? snapPreviewEdge === "left" || snapPreviewEdge === "right"
         ? {
-            top: `${String(Math.max(36, Math.min(viewport.height - 36, dragCenter.y)))}px`,
+            top: `${String(
+              Math.max(
+                Math.max(36, effectiveMinRailTop + 18),
+                Math.min(viewport.height - 36, dragCenter.y),
+              ),
+            )}px`,
           }
         : {
             left: `${String(Math.max(36, Math.min(viewport.width - 36, dragCenter.x)))}px`,
+            ...(snapPreviewEdge === "top" && isMobile && topClearance > 0
+              ? { top: `${String(effectiveMinRailTop)}px` }
+              : {}),
           }
       : undefined;
 
@@ -863,12 +1079,39 @@ export function QuotaFloatingOrb({
     viewport.width,
     viewport.height,
     isMobile,
+    topClearance,
   );
-  const popoverStyle: CSSProperties = {
+  const computedPopoverSide: "top" | "bottom" | "left" | "right" =
+    anchor.edge === "right"
+      ? "left"
+      : anchor.edge === "left"
+        ? "right"
+        : anchor.edge === "top"
+          ? "bottom"
+          : anchor.edge === "bottom"
+            ? "top"
+            : anchor.alignX === "end"
+              ? "left"
+              : "right";
+  const computedPopoverStyle: CSSProperties = {
     left: `${String(popoverLayout.left)}px`,
     top: `${String(popoverLayout.top)}px`,
     maxHeight: `${String(popoverLayout.maxHeight)}px`,
   };
+  if (popoverOpen) {
+    lastPopoverLayoutRef.current = {
+      style: computedPopoverStyle,
+      side: computedPopoverSide,
+    };
+  }
+  const activePopoverStyle =
+    popoverLeaving && lastPopoverLayoutRef.current
+      ? lastPopoverLayoutRef.current.style
+      : computedPopoverStyle;
+  const activePopoverSide =
+    popoverLeaving && lastPopoverLayoutRef.current
+      ? lastPopoverLayoutRef.current.side
+      : computedPopoverSide;
 
   return (
     <>
@@ -881,6 +1124,7 @@ export function QuotaFloatingOrb({
         />
       ) : null}
       <div
+        ref={viewportAnchorRef}
         className={css.viewportAnchor}
         data-quota-orb-hidden={settingsOpen || undefined}
         data-dragging={dragging || undefined}
@@ -899,6 +1143,7 @@ export function QuotaFloatingOrb({
           data-state={isRevealed ? "revealed" : "tucked"}
           data-mode={dockMode}
           data-edge={anchor.edge ?? "none"}
+          data-sidebar-avoid={avoidRightSidebar ? "true" : undefined}
           data-align-x={anchor.alignX}
           data-orientation={isHorizontal ? "horizontal" : "vertical"}
           data-count={allHidden ? 1 : displayedOrbs.length}
@@ -943,11 +1188,7 @@ export function QuotaFloatingOrb({
                     <svg className={css.manageOrbRing} viewBox="0 0 28 28" aria-hidden="true">
                       <circle cx="14" cy="14" r="12.8" />
                     </svg>
-                    <svg className={css.manageOrbIcon} viewBox="0 0 16 16" aria-hidden="true">
-                      <path d="M1.75 8S4.05 3.75 8 3.75 14.25 8 14.25 8 11.95 12.25 8 12.25 1.75 8 1.75 8Z" />
-                      <circle cx="8" cy="8" r="1.9" />
-                      <path d="M2.5 2.5l11 11" />
-                    </svg>
+                    <UiIcon icon={ViewOffIcon} size={14} className={css.manageOrbIcon} />
                   </span>
                 </button>
               ) : null}
@@ -967,11 +1208,13 @@ export function QuotaFloatingOrb({
           </div>
         </div>
 
-        {popoverOpen
+        {popoverMounted
           ? createPortal(
               <QuotaOrbPopover
                 t={t}
-                style={popoverStyle}
+                style={activePopoverStyle}
+                animateSide={activePopoverSide}
+                leaving={popoverLeaving}
                 popoverRef={popoverRef}
                 locale={locale}
                 nowMs={nowMs}

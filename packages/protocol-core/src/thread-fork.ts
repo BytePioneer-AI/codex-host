@@ -164,6 +164,22 @@ export function decodeThreadRevertRequest(
   return { threadId, beforeTurnId: hostTurnIdSchema.parse(beforeTurnId) };
 }
 
+export function decodeThreadRewindRequest(
+  request: JsonRpcRequest,
+): DecodedThreadRevertRequest | null {
+  if (request.method !== "codexhost/thread/rewind") return null;
+  if (!isRecord(request.params))
+    throw new Error("codexhost/thread/rewind params must be an object");
+  const { threadId, beforeTurnId } = request.params;
+  if (typeof threadId !== "string" || threadId.length === 0) {
+    throw new Error("codexhost/thread/rewind params.threadId must be non-empty text");
+  }
+  if (typeof beforeTurnId !== "string" || beforeTurnId.length === 0) {
+    throw new Error("codexhost/thread/rewind params.beforeTurnId must be non-empty text");
+  }
+  return { threadId, beforeTurnId: hostTurnIdSchema.parse(beforeTurnId) };
+}
+
 export function decodeThreadRollbackRequest(
   request: JsonRpcRequest,
 ): DecodedThreadRollbackRequest | null {

@@ -15,6 +15,7 @@ import { BlockList, isIP, isIPv4, type LookupFunction } from "node:net";
 import { Readable, type Duplex } from "node:stream";
 import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import { checkServerIdentity, connect as tlsConnect, type DetailedPeerCertificate } from "node:tls";
+import { WebSocket, type ClientOptions as WebSocketClientOptions } from "ws";
 import {
   assertAllowedPeerHost,
   PeerHostPolicyError,
@@ -423,6 +424,7 @@ class ProxyHttpsAgent extends HttpsAgent {
   constructor(
     private readonly proxy: URL,
     keepAlive = true,
+    private readonly defaultSignal?: AbortSignal,
   ) {
     super({ keepAlive, autoSelectFamilyAttemptTimeout: 2_000, proxyEnv: {} });
   }
@@ -431,7 +433,7 @@ class ProxyHttpsAgent extends HttpsAgent {
     options: ProxyConnectOptions,
     callback?: (error: Error | null, socket: Duplex) => void,
   ): undefined {
-    const connectSignal = options[CONNECT_SIGNAL];
+    const connectSignal = options[CONNECT_SIGNAL] ?? this.defaultSignal;
     if (connectSignal?.aborted) {
       callback?.(toAbortError(connectSignal), undefined as unknown as Duplex);
       return undefined;
@@ -596,7 +598,10 @@ function getProxyHttpsAgent(proxy: URL): ProxyHttpsAgent {
 }
 
 class ProxyHttpConnectAgent extends HttpAgent {
-  constructor(private readonly proxy: URL) {
+  constructor(
+    private readonly proxy: URL,
+    private readonly defaultSignal?: AbortSignal,
+  ) {
     super({ keepAlive: false, proxyEnv: {} });
   }
 
@@ -604,7 +609,7 @@ class ProxyHttpConnectAgent extends HttpAgent {
     options: HttpRequestOptions & { [CONNECT_SIGNAL]?: AbortSignal; [CONNECT_TIMEOUT]?: number },
     callback?: (error: Error | null, socket: Duplex) => void,
   ): undefined {
-    const connectSignal = options[CONNECT_SIGNAL];
+    const connectSignal = options[CONNECT_SIGNAL] ?? this.defaultSignal;
     if (connectSignal?.aborted) {
       callback?.(toAbortError(connectSignal), undefined as unknown as Duplex);
       return undefined;
@@ -1258,4 +1263,86 @@ export async function peerOutboundFetch(
     throw err;
   }
   return nodeFetchViaAdapter(target, init, route);
+}
+
+export interface PeerOutboundWebSocketOptions {
+  readonly headers?: Record<string, string> | undefined;
+  readonly signal?: AbortSignal | undefined;
+  readonly handshakeTimeoutMs?: number | undefined;
+  readonly allowLoopback?: boolean | undefined;
+  readonly managedLoopbackPort?: (() => number | undefined) | undefined;
+  readonly dnsLookup?: PeerDnsLookup | undefined;
+  readonly resolvedAddresses?: readonly PeerResolvedAddress[] | undefined;
+}
+
+/**
+ * Open an authenticated outbound WebSocket to a Remote Peer using the exact same SSRF,
+ * managed-loopback, pinned-DNS, and HTTP(S)_PROXY/NO_PROXY policy as `peerOutboundFetch`.
+ */
+export async function openPeerWebSocket(
+  input: string | URL,
+  options: PeerOutboundWebSocketOptions = {},
+): Promise<WebSocket> {
+  const wsTarget = typeof input === "string" ? new URL(input) : new URL(input.href);
+  if (wsTarget.protocol !== "ws:" && wsTarget.protocol !== "wss:") {
+    throw new Error(`Unsupported WebSocket protocol: ${wsTarget.protocol}`);
+  }
+  const httpTarget = new URL(wsTarget.href);
+  httpTarget.protocol = wsTarget.protocol === "wss:" ? "https:" : "http:";
+
+  const route = await resolvePeerOutboundRoute(httpTarget, {
+    allowLoopback: options.allowLoopback,
+    managedLoopbackPort: options.managedLoopbackPort,
+    dnsLookup: options.dnsLookup,
+    resolvedAddresses: options.resolvedAddresses,
+    signal: options.signal,
+  });
+
+  if (options.signal?.aborted) {
+    throw toAbortError(options.signal);
+  }
+
+  let ephemeralAgent: HttpAgent | HttpsAgent | undefined;
+  let agent: HttpAgent | HttpsAgent | undefined;
+  if (route.proxy) {
+    ephemeralAgent =
+      wsTarget.protocol === "wss:"
+        ? new ProxyHttpsAgent(route.proxy, false, options.signal)
+        : new ProxyHttpConnectAgent(route.proxy, options.signal);
+    agent = ephemeralAgent;
+  } else {
+    agent = wsTarget.protocol === "wss:" ? directNoKeepAliveHttpsAgent : directNoKeepAliveHttpAgent;
+  }
+
+  const wsOptions: WebSocketClientOptions = {
+    agent,
+    headers: options.headers,
+    handshakeTimeout: options.handshakeTimeoutMs ?? CONNECT_TIMEOUT_MS,
+    ...(!route.proxy && route.lookup ? { lookup: route.lookup } : {}),
+  };
+
+  const ws = new WebSocket(wsTarget, wsOptions);
+  const onAbort = () => {
+    ephemeralAgent?.destroy();
+    if (ws.readyState === ws.CONNECTING || ws.readyState === ws.OPEN) {
+      try {
+        ws.terminate();
+      } catch {
+        // Ignore terminate errors on abort.
+      }
+    }
+  };
+  if (options.signal) {
+    options.signal.addEventListener("abort", onAbort, { once: true });
+    const detachAbort = () => options.signal?.removeEventListener("abort", onAbort);
+    ws.once("open", detachAbort);
+    ws.once("close", detachAbort);
+    ws.once("error", detachAbort);
+  }
+  if (ephemeralAgent) {
+    const destroyAgent = () => ephemeralAgent.destroy();
+    ws.once("close", destroyAgent);
+    ws.once("error", destroyAgent);
+  }
+  return ws;
 }

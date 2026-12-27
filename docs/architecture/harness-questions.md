@@ -1,6 +1,6 @@
-# External Harness multi-select questions
+# External Harness shared question cards
 
-External Harness interactions containing at least one choice field with `multiple: true` use a shared codexhost card above the active chat Composer. The complete interaction stays together: any accompanying single-choice and non-secret text fields are answered in the same card. Other interactions, including single-choice questions with Other, plain text questions, and tool approvals, retain the existing native Desktop projection. Official Codex traffic is unchanged.
+External Harness interactions use a shared codexhost card above the active chat Composer when they contain at least one choice field with `multiple: true`, or when the Adapter explicitly marks a non-secret text question with `sharedCard: true` (Pi's `input` and `editor` prompts opt in this way). The complete interaction stays together: any accompanying single-choice and non-secret text fields are answered in the same card. Other interactions, including single-choice-only groups (even if flagged), secret text questions, and tool approvals, retain the existing native Desktop projection. Official Codex traffic is unchanged.
 
 ## Ownership and answers
 
@@ -18,17 +18,17 @@ The Host retains shared cards in the same pending-question lifecycle as native q
 - Existing shared-Thread routing carries these methods to the Session owner; multiple GUI viewers do not create multiple native questions or permit duplicate answers.
 - Authenticated Web clients read the same pending interactions through Client Channel snapshots. Their label-based answers are decoded by the existing question projection and sent through the shared response handler, preserving the same validation and first-writer ownership as Desktop. Shared-question changes invalidate client snapshots without publishing a native single-choice request.
 
-Secret text remains unsupported and fails closed, including in a mixed multi-select group. This feature does not expose Grok-specific countdowns, activity resets, plan actions or native preview controls. It does not change what Pi, OMP or another single-choice-only Harness can ask.
+Secret text remains unsupported and fails closed, including in a mixed multi-select group. This feature does not expose Grok-specific countdowns, activity resets, plan actions or native preview controls. Pi's `input` and `editor` text prompts opt in through `sharedCard`; its `select` and `confirm` choices stay native. It does not change what OMP or another single-choice-only Harness can ask.
 
 ## Grok integration
 
-The [Grok Adapter](../harnesses/grok/questions.md) handles native `_x.ai/ask_user_question` requests and maps them into this existing public contract. Multi-select groups use the shared card; single-choice/text-only groups retain native Desktop cards. Grok owns native answer encoding, cancellation and timeout withdrawal. Updating only the card does not add this capability to an older Grok plugin.
+The [Grok Adapter](../harnesses/grok/questions.md) handles native `_x.ai/ask_user_question` requests and maps them into this existing public contract. Multi-select groups use the shared card; single-choice and text-only groups without an explicit `sharedCard` flag retain native Desktop cards. Grok owns native answer encoding, cancellation and timeout withdrawal. Updating only the card does not add this capability to an older Grok plugin.
 
 ## Renderer lifecycle
 
 The versioned Renderer binding chooses one visible external Composer and its existing Host route. Ambiguous, hidden or official Composers show no shared card. The component is mounted **outside** the native Composer, with an open Shadow DOM to isolate Desktop CSS resets and keep question inputs out of chat-editor discovery. Its header preserves the interaction title, falling back to “Question” when untitled.
 
-Only one list request is in flight; polling runs every 750 ms while a card is open, the Thread has an active Turn, or activity occurred within 15 s, and throttles to 10 s when idle. Live `codexhost/thread/questions/updated` notifications for the active external Thread also trigger an immediate refresh. Timer polls pause while the window is hidden and refresh immediately on visibility/focus return; Composer scans also refresh context and invalidate stale cards immediately on Thread switch. Responses are bound to the initiating connection, Host, Thread and Composer. Answer acknowledgements invalidate older in-flight list results. A failed list refresh hides the stale card. An old Host returning method-not-found disables polling for that connection.
+Only one list request is in flight; polling runs every 750 ms while a card is open, the Thread has an active Turn, or activity occurred within 15 s, and throttles to 10 s when idle. Live `codexhost/thread/questions/updated` notifications for the active external Thread also trigger an immediate refresh. An empty result with no card skips the second Composer layout check. Hiding the window cancels the poll timer. Returning to the window refreshes immediately and resumes polling; Composer scans also refresh context and invalidate stale cards immediately on Thread switch. Responses are bound to the initiating connection, Host, Thread and Composer. Answer acknowledgements invalidate older in-flight list results. A failed list refresh hides the stale card. An old Host returning method-not-found disables polling for that connection.
 
 ### Desktop notifications and sidebar attention indicator
 

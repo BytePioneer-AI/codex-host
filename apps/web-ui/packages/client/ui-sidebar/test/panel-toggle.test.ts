@@ -49,8 +49,13 @@ describe("SidebarRoot PanelRow toggle", () => {
       usePanels: <T>(sel: (rows: readonly SidebarPanelMetadata[]) => T) => sel(panels),
       usePrimaryActions: <T>(sel: (rows: readonly SidebarNavigationEntry[]) => T) =>
         sel(emptyActions),
+      useEntryOrder: <T>(sel: (order: readonly string[]) => T) => sel([]),
       useHiddenEntries: <T>(sel: (entries: ReadonlySet<string>) => T) => sel(hidden),
       useShortcuts: <T>(sel: (rows: readonly never[]) => T) => sel([]),
+      goBack: vi.fn(),
+      goForward: vi.fn(),
+      useNavigationHistory: <T>(sel: (state: { canGoBack: boolean; canGoForward: boolean }) => T) =>
+        sel({ canGoBack: false, canGoForward: false }),
       usePanelInfo: <T>(sel: (info: PanelInfo) => T) => sel({ activePanelId }),
       t: ((key: string) => key) as unknown as TranslateNS<"sidebar">,
       renderSlot: () => null,
@@ -127,8 +132,14 @@ describe("SidebarRoot PanelRow toggle", () => {
           usePanels: <T>(sel: (rows: readonly SidebarPanelMetadata[]) => T) => sel(panels),
           usePrimaryActions: <T>(sel: (rows: readonly SidebarNavigationEntry[]) => T) =>
             sel(primaryActions),
+          useEntryOrder: <T>(sel: (order: readonly string[]) => T) => sel([]),
           useHiddenEntries: <T>(sel: (entries: ReadonlySet<string>) => T) => sel(hidden),
           useShortcuts: <T>(sel: (rows: readonly never[]) => T) => sel([]),
+          goBack: vi.fn(),
+          goForward: vi.fn(),
+          useNavigationHistory: <T>(
+            sel: (state: { canGoBack: boolean; canGoForward: boolean }) => T,
+          ) => sel({ canGoBack: false, canGoForward: false }),
           usePanelInfo: <T>(sel: (info: PanelInfo) => T) => sel({ activePanelId }),
           t: ((key: string) => key) as unknown as TranslateNS<"sidebar">,
           renderSlot: ((name: string, props: Record<string, unknown>) => {

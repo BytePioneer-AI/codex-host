@@ -2,6 +2,7 @@ use std::ffi::OsString;
 use std::io;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::process::ExitStatusExt;
+use std::path::Path;
 use std::process::{Child, ExitStatus};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -24,7 +25,7 @@ use windows::Win32::UI::Shell::{
 };
 use windows::core::{HSTRING, Owned};
 
-use super::process::desktop_root_process_ids;
+use super::process::packaged_desktop_root_process_ids;
 use super::{APPX_RESUME_ARGUMENT, PlatformError, WindowsAppxActivationIdentity};
 
 pub mod taskbar_shortcut;
@@ -363,11 +364,12 @@ pub fn resume_packaged_application(arguments: &[String]) -> Result<(), PlatformE
 
 fn wait_for_desktop_root(
     activation_process_id: u32,
+    desktop_executable: &Path,
     timeout: Duration,
 ) -> Result<(), PlatformError> {
     let started = Instant::now();
     loop {
-        match desktop_root_process_ids()?.as_slice() {
+        match packaged_desktop_root_process_ids(desktop_executable)?.as_slice() {
             [process_id] if *process_id == activation_process_id => {
                 return Ok(());
             }
@@ -394,6 +396,7 @@ fn wait_for_desktop_root(
 
 pub fn activate_packaged_desktop(
     activation: &WindowsAppxActivationIdentity,
+    desktop_executable: &Path,
     owl: bool,
     arguments: &[OsString],
     environment: &[(OsString, OsString)],
@@ -419,7 +422,11 @@ pub fn activate_packaged_desktop(
     }
     .map_err(|error| activation_error("cannot activate Codex Desktop AppX package", error))?;
     let desktop = ActivatedProcessGuard::new(supervise_desktop(activation_process_id)?);
-    wait_for_desktop_root(activation_process_id, Duration::from_secs(15))?;
+    wait_for_desktop_root(
+        activation_process_id,
+        desktop_executable,
+        Duration::from_secs(15),
+    )?;
     if owl {
         // The root already inherited the managed environment. Keeping package
         // debugging active while Owl starts its helpers can stall app.whenReady().
@@ -455,6 +462,7 @@ pub fn supervise_desktop(process_id: u32) -> Result<WindowsDesktopProcess, Platf
 pub fn activate_stock_desktop(
     package_full_name: &str,
     app_user_model_id: &str,
+    desktop_executable: &Path,
 ) -> Result<WindowsDesktopProcess, PlatformError> {
     let _apartment = ComApartment::initialize()?;
     // Recover from a Launcher that was terminated after enabling package
@@ -485,7 +493,11 @@ pub fn activate_stock_desktop(
     }
     .map_err(|error| windows_error("cannot activate stock Codex Desktop", error))?;
     let desktop = ActivatedProcessGuard::new(supervise_desktop(activation_process_id)?);
-    wait_for_desktop_root(activation_process_id, Duration::from_secs(5))?;
+    wait_for_desktop_root(
+        activation_process_id,
+        desktop_executable,
+        Duration::from_secs(5),
+    )?;
     Ok(desktop.disarm())
 }
 

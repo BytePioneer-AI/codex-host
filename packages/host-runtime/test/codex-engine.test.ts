@@ -312,11 +312,17 @@ describe("CodexEngineController", () => {
     const fixture = createScopeFixture();
     let installed = false;
     let appliedPath = "";
+    let revision = 0;
     const runtimeControl: OfficialCodexRuntimeControl = {
-      currentStartup: () => ({ stockCodexPath: appliedPath, fromDesktop: false, environment: {} }),
+      currentStartup: () => ({
+        revision,
+        stockCodexPath: appliedPath,
+        fromDesktop: false,
+        environment: {},
+      }),
       applyDiscoveredExecutable: vi.fn(async (nextPath: string) => {
         appliedPath = nextPath;
-        return { applied: true };
+        return { applied: true as const, revision: ++revision };
       }),
       stopIfIdle: vi.fn(async () => ({ stopped: true })),
     };
@@ -486,13 +492,14 @@ describe("CodexEngineController", () => {
       await fixture.scope.stop();
       return { stopped: true };
     });
-    const applyDiscoveredExecutable = vi.fn(async () => ({ applied: true }));
+    const applyDiscoveredExecutable = vi.fn(async () => ({ applied: true as const, revision: 0 }));
 
     const controller = new CodexEngineController({
       officialRuntimeScope: fixture.scope,
       environment: () => ({}),
       runtimeControl: {
         currentStartup: () => ({
+          revision: 0,
           stockCodexPath: "/usr/local/bin/codex",
           fromDesktop: false,
           environment: {},
@@ -548,6 +555,8 @@ describe("CodexEngineController", () => {
     expect(npmUpdate).toHaveBeenCalledWith("0.172.0");
     expect(stopIfIdle).toHaveBeenCalled();
     expect(applyDiscoveredExecutable).toHaveBeenCalledWith("/usr/local/bin/codex", {
+      expectedRevision: 0,
+      fromDesktop: false,
       forceRestartIdle: true,
     });
 
@@ -589,5 +598,81 @@ describe("CodexEngineController", () => {
     const refreshed = await controller.installation({ action: "check" });
     expect(refreshed.latestVersion).toBe("0.173.0");
     expect(fetchLatestVersion).toHaveBeenCalledTimes(2);
+  });
+
+  it("reapplies a rediscovered Desktop executable and clears removed Desktop paths", async () => {
+    const fixture = createScopeFixture();
+    const current = {
+      revision: 0,
+      stockCodexPath: "C:\\WindowsApps\\OpenAI.Codex_old\\app\\resources\\codex.exe",
+      fromDesktop: true,
+      environment: {},
+    };
+    const upgradedPath = "C:\\WindowsApps\\OpenAI.Codex_new\\app\\resources\\codex.exe";
+    const available = {
+      executablePath: upgradedPath,
+      rawCandidatePath: null,
+      version: "0.180.0-alpha.5",
+      source: "desktop",
+      installChannel: "desktop",
+      rejectedCandidate: null,
+      canUpdateNpm: false,
+    } as const;
+    const absent = {
+      ...available,
+      executablePath: null,
+      version: null,
+      source: "none",
+      installChannel: "none",
+    } as const;
+    const discover = vi.fn<typeof discoverOfficialCodexExecutable>().mockResolvedValue(available);
+    const applyDiscoveredExecutable = vi.fn<
+      OfficialCodexRuntimeControl["applyDiscoveredExecutable"]
+    >(async (nextPath, options) => {
+      if (options?.expectedRevision !== current.revision) return { applied: false };
+      current.stockCodexPath = nextPath;
+      current.fromDesktop = options.fromDesktop ?? false;
+      return { applied: true, revision: ++current.revision };
+    });
+    const controller = new CodexEngineController({
+      officialRuntimeScope: fixture.scope,
+      environment: () => ({}),
+      runtimeControl: {
+        currentStartup: () => ({ ...current }),
+        applyDiscoveredExecutable,
+        stopIfIdle: async () => ({ stopped: true }),
+      },
+      discover,
+    });
+    const upgraded = await controller.status();
+    expect(upgraded).toMatchObject({
+      status: "ready",
+      executablePath: upgradedPath,
+      source: "desktop",
+      version: available.version,
+    });
+    expect(current).toMatchObject({ stockCodexPath: upgradedPath, fromDesktop: true });
+    expect(await controller.status()).toEqual(upgraded);
+    expect(discover).toHaveBeenCalledOnce();
+
+    // A Desktop reconnected at the same absolute path while the missing probe was in flight.
+    discover.mockResolvedValueOnce(absent);
+    const stale = controller.status({ refresh: true });
+    current.revision++;
+    expect(await stale).toMatchObject({ status: "ready", executablePath: upgradedPath });
+    expect(await controller.status()).toMatchObject({
+      status: "ready",
+      executablePath: upgradedPath,
+    });
+    expect(current.stockCodexPath).toBe(upgradedPath);
+
+    discover.mockResolvedValueOnce(absent);
+    const removed = await controller.status({ refresh: true });
+    expect(removed).toMatchObject({
+      status: "notInstalled",
+      source: "none",
+      executablePath: null,
+    });
+    expect(current).toMatchObject({ stockCodexPath: "", fromDesktop: false });
   });
 });

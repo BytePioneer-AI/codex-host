@@ -27,10 +27,50 @@ import { GroupChatPage } from "../groups/GroupChatPage.tsx";
 import { GroupOverlays } from "../groups/GroupOverlays.tsx";
 import { GroupSidebarRowView } from "../groups/GroupSidebarRow.tsx";
 import sidebarCss from "../groups/GroupSidebar.module.css";
-import { en as groupsEn, zh as groupsZh, type GroupsLocaleKey } from "../groups/locales.ts";
+import type { GroupsLocaleKey } from "../groups/locales.ts";
+import groupsDe from "../groups/locales/de.json";
+import groupsEn from "../groups/locales/en.json";
+import groupsEs from "../groups/locales/es.json";
+import groupsFr from "../groups/locales/fr.json";
+import groupsJa from "../groups/locales/ja.json";
+import groupsKo from "../groups/locales/ko.json";
+import groupsPtBR from "../groups/locales/pt-BR.json";
+import groupsRu from "../groups/locales/ru.json";
+import groupsZh from "../groups/locales/zh.json";
+import groupsZhTW from "../groups/locales/zh-TW.json";
 import { RolesPage } from "../roles/RolesPage.tsx";
-import { en as rolesEn, zh as rolesZh, type RolesLocaleKey } from "../roles/locales.ts";
-import { en as importEn, zh as importZh, type ImportLocaleKey } from "../locales.ts";
+import type { RolesLocaleKey } from "../roles/locales.ts";
+import rolesDe from "../roles/locales/de.json";
+import rolesEn from "../roles/locales/en.json";
+import rolesEs from "../roles/locales/es.json";
+import rolesFr from "../roles/locales/fr.json";
+import rolesJa from "../roles/locales/ja.json";
+import rolesKo from "../roles/locales/ko.json";
+import rolesPtBR from "../roles/locales/pt-BR.json";
+import rolesRu from "../roles/locales/ru.json";
+import rolesZh from "../roles/locales/zh.json";
+import rolesZhTW from "../roles/locales/zh-TW.json";
+import type { ImportLocaleKey } from "../locales.ts";
+import importCoreDe from "../locales/de.json";
+import importCoreEn from "../locales/en.json";
+import importCoreEs from "../locales/es.json";
+import importCoreFr from "../locales/fr.json";
+import importCoreJa from "../locales/ja.json";
+import importCoreKo from "../locales/ko.json";
+import importCorePtBR from "../locales/pt-BR.json";
+import importCoreRu from "../locales/ru.json";
+import importCoreZh from "../locales/zh.json";
+import importCoreZhTW from "../locales/zh-TW.json";
+import importSettingsDe from "../settings-locales/de.json";
+import importSettingsEn from "../settings-locales/en.json";
+import importSettingsEs from "../settings-locales/es.json";
+import importSettingsFr from "../settings-locales/fr.json";
+import importSettingsJa from "../settings-locales/ja.json";
+import importSettingsKo from "../settings-locales/ko.json";
+import importSettingsPtBR from "../settings-locales/pt-BR.json";
+import importSettingsRu from "../settings-locales/ru.json";
+import importSettingsZh from "../settings-locales/zh.json";
+import importSettingsZhTW from "../settings-locales/zh-TW.json";
 import { ConnectDevicesSection } from "../ConnectDevicesSection.tsx";
 import { createDesktopConnectDevicesHostAdapter } from "../connect-devices-host-adapter.ts";
 import { ImportPage } from "../ImportPage.tsx";
@@ -68,16 +108,109 @@ declare const __DESKTOP_SURFACES_DOCUMENT_CSS__: string;
 
 const GROUP_PANEL_ID = "codexhost-group-chat";
 
+type DesktopLocaleId = "zh-TW" | "zh" | "ja" | "ko" | "ru" | "es" | "pt-BR" | "fr" | "de" | "en";
+
+interface DesktopLocaleBundle<K extends string> {
+  readonly en: Readonly<Record<K, string>>;
+  readonly zh: Readonly<Partial<Record<K, string>>>;
+  readonly "zh-TW"?: Readonly<Partial<Record<K, string>>>;
+  readonly ja?: Readonly<Partial<Record<K, string>>>;
+  readonly ko?: Readonly<Partial<Record<K, string>>>;
+  readonly ru?: Readonly<Partial<Record<K, string>>>;
+  readonly es?: Readonly<Partial<Record<K, string>>>;
+  readonly "pt-BR"?: Readonly<Partial<Record<K, string>>>;
+  readonly fr?: Readonly<Partial<Record<K, string>>>;
+  readonly de?: Readonly<Partial<Record<K, string>>>;
+}
+
+const GROUPS_BUNDLE: DesktopLocaleBundle<GroupsLocaleKey> = {
+  en: groupsEn,
+  zh: groupsZh,
+  "zh-TW": groupsZhTW,
+  ja: groupsJa,
+  ko: groupsKo,
+  ru: groupsRu,
+  es: groupsEs,
+  "pt-BR": groupsPtBR,
+  fr: groupsFr,
+  de: groupsDe,
+};
+
+const ROLES_BUNDLE: DesktopLocaleBundle<RolesLocaleKey> = {
+  en: rolesEn,
+  zh: rolesZh,
+  "zh-TW": rolesZhTW,
+  ja: rolesJa,
+  ko: rolesKo,
+  ru: rolesRu,
+  es: rolesEs,
+  "pt-BR": rolesPtBR,
+  fr: rolesFr,
+  de: rolesDe,
+};
+
+const IMPORT_BUNDLE: DesktopLocaleBundle<ImportLocaleKey> = {
+  en: { ...importCoreEn, ...importSettingsEn },
+  zh: { ...importCoreZh, ...importSettingsZh },
+  "zh-TW": { ...importCoreZhTW, ...importSettingsZhTW },
+  ja: { ...importCoreJa, ...importSettingsJa },
+  ko: { ...importCoreKo, ...importSettingsKo },
+  ru: { ...importCoreRu, ...importSettingsRu },
+  es: { ...importCoreEs, ...importSettingsEs },
+  "pt-BR": { ...importCorePtBR, ...importSettingsPtBR },
+  fr: { ...importCoreFr, ...importSettingsFr },
+  de: { ...importCoreDe, ...importSettingsDe },
+};
+
+function resolveDesktopLocaleChain(locale: string): readonly DesktopLocaleId[] {
+  const normalized = locale.trim().toLowerCase();
+  if (normalized === "zh-tw" || /^zh-(?:hant|hk|mo)(?:-|$)/u.test(normalized)) {
+    return ["zh-TW", "zh", "en"];
+  }
+  if (normalized === "zh" || normalized.startsWith("zh-")) {
+    return ["zh", "en"];
+  }
+  if (normalized === "ja" || normalized.startsWith("ja-")) {
+    return ["ja", "en"];
+  }
+  if (normalized === "ko" || normalized.startsWith("ko-")) {
+    return ["ko", "en"];
+  }
+  if (normalized === "ru" || normalized.startsWith("ru-")) {
+    return ["ru", "en"];
+  }
+  if (normalized === "es" || normalized.startsWith("es-")) {
+    return ["es", "en"];
+  }
+  if (normalized === "pt" || normalized.startsWith("pt-")) {
+    return ["pt-BR", "en"];
+  }
+  if (normalized === "fr" || normalized.startsWith("fr-")) {
+    return ["fr", "en"];
+  }
+  if (normalized === "de" || normalized.startsWith("de-")) {
+    return ["de", "en"];
+  }
+  return ["en"];
+}
+
 function createTranslator<K extends string>(
-  enTable: Readonly<Record<K, string>>,
-  zhTable: Readonly<Record<K, string>>,
+  bundle: DesktopLocaleBundle<K>,
   locale: string,
 ): (key: K, params?: Record<string, string | number>) => string {
-  const table = locale.trim().toLowerCase().startsWith("zh") ? zhTable : enTable;
+  const chain = resolveDesktopLocaleChain(locale);
   return (key, params) => {
-    const raw = table[key] ?? enTable[key] ?? String(key);
-    if (!params) return raw;
-    return raw.replace(/\{([a-zA-Z0-9_]+)\}/gu, (_match, name: string) =>
+    let raw: string | undefined;
+    for (const lang of chain) {
+      const candidate = bundle[lang]?.[key];
+      if (candidate !== undefined) {
+        raw = candidate;
+        break;
+      }
+    }
+    const resolved = raw ?? String(key);
+    if (!params) return resolved;
+    return resolved.replace(/\{([a-zA-Z0-9_]+)\}/gu, (_match, name: string) =>
       Object.hasOwn(params, name) ? String(params[name]) : `{${name}}`,
     );
   };
@@ -185,11 +318,7 @@ function DesktopGroupsSidebarApp({
   const locale = useAdapterLocale(adapter);
   const t = useMemo(
     () =>
-      createTranslator<GroupsLocaleKey>(
-        groupsEn,
-        groupsZh,
-        locale,
-      ) as TranslateNS<"codexhostGroups">,
+      createTranslator<GroupsLocaleKey>(GROUPS_BUNDLE, locale) as TranslateNS<"codexhostGroups">,
     [locale],
   );
   const [expanded, setExpanded] = useState(true);
@@ -273,6 +402,7 @@ function DesktopGroupsSidebarApp({
           aria-label={t("section.title")}
           className={clsx(css.sidebarHost, sidebarCss.section)}
           data-sidebar-group-chats=""
+          data-uncoordinated-hover="true"
         >
           <div
             role="treeitem"
@@ -391,11 +521,7 @@ function DesktopGroupsMainApp({
   const locale = useAdapterLocale(adapter);
   const t = useMemo(
     () =>
-      createTranslator<GroupsLocaleKey>(
-        groupsEn,
-        groupsZh,
-        locale,
-      ) as TranslateNS<"codexhostGroups">,
+      createTranslator<GroupsLocaleKey>(GROUPS_BUNDLE, locale) as TranslateNS<"codexhostGroups">,
     [locale],
   );
   const state = useSyncExternalStore(
@@ -442,8 +568,8 @@ function DesktopGroupsMainApp({
             harnessCatalog={stores.harnessCatalog}
             loadModelCatalog={stores.loadModelCatalog}
             handoffMember={stores.handoffMember}
+            openFile={stores.openFile}
             supportsMemberSidebarVisibility
-            hideLocalFileActions
             t={t}
           />
         </main>
@@ -470,8 +596,7 @@ function DesktopRolesApp({
 }): ReactNode {
   const locale = useAdapterLocale(adapter);
   const t = useMemo(
-    () =>
-      createTranslator<RolesLocaleKey>(rolesEn, rolesZh, locale) as TranslateNS<"codexhostRoles">,
+    () => createTranslator<RolesLocaleKey>(ROLES_BUNDLE, locale) as TranslateNS<"codexhostRoles">,
     [locale],
   );
   const localeSource = useMemo(
@@ -503,6 +628,7 @@ function DesktopRolesApp({
             }
           }}
           onClose={adapter.onClose}
+          onOpenSettings={adapter.onOpenSettings}
           t={t}
         />
       </div>
@@ -518,11 +644,7 @@ function DesktopExtensionsSettingsApp({
   const locale = useAdapterLocale(adapter);
   const t = useMemo(
     () =>
-      createTranslator<ImportLocaleKey>(
-        importEn,
-        importZh,
-        locale,
-      ) as TranslateNS<"codexhostImport">,
+      createTranslator<ImportLocaleKey>(IMPORT_BUNDLE, locale) as TranslateNS<"codexhostImport">,
     [locale],
   );
   const localeSource = useMemo(
@@ -580,11 +702,7 @@ function DesktopMobileWebSettingsApp({
   const locale = useAdapterLocale(adapter);
   const t = useMemo(
     () =>
-      createTranslator<ImportLocaleKey>(
-        importEn,
-        importZh,
-        locale,
-      ) as TranslateNS<"codexhostImport">,
+      createTranslator<ImportLocaleKey>(IMPORT_BUNDLE, locale) as TranslateNS<"codexhostImport">,
     [locale],
   );
   const connectDevicesAdapter = useMemo(
@@ -607,11 +725,7 @@ function DesktopSessionImportSettingsApp({
   const locale = useAdapterLocale(adapter);
   const t = useMemo(
     () =>
-      createTranslator<ImportLocaleKey>(
-        importEn,
-        importZh,
-        locale,
-      ) as TranslateNS<"codexhostImport">,
+      createTranslator<ImportLocaleKey>(IMPORT_BUNDLE, locale) as TranslateNS<"codexhostImport">,
     [locale],
   );
 

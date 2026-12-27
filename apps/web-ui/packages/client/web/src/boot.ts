@@ -16,7 +16,12 @@ import type {
 import type { WebNativeExtensionHostHandle } from "@deepseek-ai/dsh-client-ui-codexhost/src/client/native-extensions/index.ts";
 import { isNativeShell } from "@deepseek-ai/dsh-client-ui-codexhost/src/client/shell-notifications.ts";
 import type {} from "@deepseek-ai/dsh-client-ui-layout/client";
-import { isMobileDevice } from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  clearHighlightResultCaches,
+  clearSettledMarkdownAstCache,
+  evictUnleasedControlledImageThumbnails,
+  isMobileDevice,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 import {
   bootClient,
   bootStaticBuiltins,
@@ -31,7 +36,8 @@ import { guardIosComposerPageScroll } from "./ios-composer-scroll.ts";
 import { mountClient } from "./mount.ts";
 import { loadStaticModules } from "./seed.ts";
 import { installWindowDragRecall } from "./window-drag/recall.ts";
-import { installWindowVisibilityGate } from "./window-visibility.ts";
+import { installWindowVisibilityGate, onSustainedWindowHidden } from "./window-visibility.ts";
+import { installPostMountRecovery, type PostMountWindowLike } from "./post-mount-recovery.ts";
 import "./base.css";
 
 /** One statically bundled built-in plugin entry (already in the ESM graph). */
@@ -74,6 +80,8 @@ export class AppWebEntry {
   private ctx: Context | undefined;
   private stopDragRecall: (() => void) | undefined;
   private stopWindowVisibilityGate: (() => void) | undefined;
+  private stopSustainedHiddenCleanup: (() => void) | undefined;
+  private stopPostMountRecovery: (() => void) | undefined;
   private nativeExtensions: WebNativeExtensionHostHandle | undefined;
   private stopDeferredWatcher: (() => void) | undefined;
   private disposed = false;
@@ -102,6 +110,11 @@ export class AppWebEntry {
     this.stopWindowVisibilityGate = installWindowVisibilityGate({
       document: container.ownerDocument,
       window: browser ?? undefined,
+    });
+    this.stopSustainedHiddenCleanup = onSustainedWindowHidden(() => {
+      clearHighlightResultCaches();
+      clearSettledMarkdownAstCache();
+      evictUnleasedControlledImageThumbnails();
     });
     this.page = new BootPage(container);
   }
@@ -170,6 +183,7 @@ export class AppWebEntry {
       await this.awaitActiveLocale(ctx);
       this.stopDragRecall = installWindowDragRecall({ document: this.container.ownerDocument });
       await mountClient(ctx, this.container);
+      this.installPostMountRecoveryGuard(browser);
 
       if (this.disposed || extensionsOff) return;
 
@@ -230,6 +244,7 @@ export class AppWebEntry {
     await this.awaitActiveLocale(ctx);
     this.stopDragRecall = installWindowDragRecall({ document: this.container.ownerDocument });
     await mountClient(ctx, this.container);
+    this.installPostMountRecoveryGuard(this.container.ownerDocument.defaultView);
 
     if (this.disposed) return;
 
@@ -429,6 +444,8 @@ export class AppWebEntry {
   /** Dispose the native extension host, client plugin tree, and boot page. */
   async dispose(): Promise<void> {
     this.disposed = true;
+    this.stopPostMountRecovery?.();
+    this.stopPostMountRecovery = undefined;
     this.stopDeferredWatcher?.();
     this.stopDeferredWatcher = undefined;
     this.nativeExtensions?.dispose();
@@ -436,12 +453,25 @@ export class AppWebEntry {
     this.pwaInstall?.dispose();
     this.stopDragRecall?.();
     this.stopDragRecall = undefined;
+    this.stopSustainedHiddenCleanup?.();
+    this.stopSustainedHiddenCleanup = undefined;
     this.stopWindowVisibilityGate?.();
     this.stopWindowVisibilityGate = undefined;
     const ctx = this.ctx;
     this.ctx = undefined;
     if (ctx !== undefined) await ctx.fiber.dispose();
     this.page.dispose();
+  }
+
+  private installPostMountRecoveryGuard(browser: Window | null): void {
+    this.stopPostMountRecovery?.();
+    this.stopPostMountRecovery = undefined;
+    if (this.disposed || browser === null) return;
+    this.stopPostMountRecovery = installPostMountRecovery({
+      container: this.container,
+      document: this.container.ownerDocument,
+      window: browser as unknown as PostMountWindowLike,
+    });
   }
 
   /** Prefetch stage-one core bundles and their dynamic requests before concurrent plugin imports. */

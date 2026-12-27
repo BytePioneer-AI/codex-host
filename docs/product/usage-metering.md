@@ -29,6 +29,12 @@ Pi、OMP、OpenCode v2、Claude Code、DeepSeek Harness（dsh）、CodeBuddy、W
 
 接入的 Adapter 在每次打开会话时回放原生历史中的全部请求，再声明历史是否完整；运行中每完成一次模型请求发布一条请求记录。请求记录的 `startedAtMs` / `completedAtMs` 是计时区间；区间未覆盖全部输出时，Adapter 用 `timedOutputTokens` 给出区间内生成的 Token（不超过 `outputTokens`，缺省为全部输出），Host 的本轮速度、保存的计时和会话平均都使用它，费用与 Token 累计仍按 `outputTokens`。费用、Token 和缓存率仍按历史请求重新计量，不缓存旧总数；速度与 TTFT 通过最新指标快照恢复。原生提供可靠速度的 Harness 也沿用同一元数据保存入口，不改变其原生费用口径。
 
+Adapter 可以在初始或实时 `HostUsage` 中声明 `tokenUsageUnknown: true`，表示当前累计 Token 权威未知，禁止用同一会话已保存的累计桶补齐；该标记不能与累计桶同时提供。它允许保留独立的上下文、最近缓存率、请求计量费用和速度，不等同于整个 `usage: null`。Host 在冷恢复、实时派生及快照持久化中撤销旧累计值，即使请求历史回放不完整也不恢复这些旧桶；没有其他可保存值时清除旧快照。标记只用于 Adapter/Host 之间的契约，不进入 UI 或持久化字段。未声明标记的普通部分更新、初始 `usage: null` 和其他 Harness 的既有恢复规则不变。
+
+价格读取或派生结果校验失败时，Host 仅回退到经过 `nativeUsageForPublication` 清理、校验的原生字段；异常出口同样移除 `tokenUsageUnknown`、内部 `sessionCacheUsage` 及 Adapter 无权提供的 Host 派生字段。合法的独立上下文、最近缓存率、Credits 和原生费用保留；清理后为空或仍不合法则不发布 usage，不把内部标记送入严格的公开 inspect schema。
+
+外部 Harness 的 `thread/tokenUsage/updated` 兼容载体沿用既有行为：没有 `totalTokens` 时，`total` 使用零值占位，`last` 和 `modelContextWindow` 仍承载可信上下文。载体不改写规范 usage，也不代表确认累计消费为零；用量浮窗和持久化仍以规范 usage 的字段有无表示未知。
+
 ## 官方 Codex 会话
 
 `codex-usage` 通过可选 `sessionUsage` 能力接入，不创建 `HarnessSession`、不启动进程、不接管官方会话操作。它与 Pi 一样向公共计量器提供完整性声明和逐请求事实；区别是 Pi 随 Session 回放事件，Codex 插件只读已有 rollout，并观察现有官方连接。Token 与轮次事件的私有解析位于插件，Host 只处理归一后的快照、生命周期与历史。
@@ -82,7 +88,7 @@ Copilot 的实时速度与最近缓存命中率来自原生 assistant.usage，�
 
 ## 账号额度与会话用量分离
 
-会话用量查询可以附带 Adapter 的账号额度缓存，但它不是该历史 Thread 实际使用的 Account/Billing Source 绑定。插件通过正式可选 `credits()` / `refreshCredits()` 提供读取与刷新；Host 校验快照并隔离失败，用 `accountCreditsSupported` 声明是否存在这项能力，客户端不维护 Harness 白名单。设置页的 `inspectAccount(s)` 仍执行新鲜账号查询，两者不互相代替。只报告预付费余额的插件改用 `balance()` / `refreshBalance()`，对话框的额度胶囊此时显示金额与币种（如 `¥12.34`），浮窗只列来源和余额，不画进度条或百分比。
+会话用量查询可以附带 Adapter 的账号额度缓存，但它不是该历史 Thread 实际使用的 Account/Billing Source 绑定。插件通过正式可选 `credits()` / `refreshCredits()` 提供读取与刷新；Host 校验快照并隔离失败，用 `accountCreditsSupported` 声明是否存在这项能力，客户端不维护 Harness 白名单。设置页的 `inspectAccount(s)` 仍执行新鲜账号查询，两者不互相代替。只报告预付费余额的插件改用 `balance()` / `refreshBalance()`，对话框的额度胶囊此时显示金额与币种（如 `¥12.34`），浮窗只列来源和余额，不画进度条或百分比；非货币积分余额使用 `currency: "credits"`，显示为 `355.14 积分` / `355.14 credits`（当前为 WorkBuddy 国际版/国内版；DeepSeek Harness 余额仍为法币）。
 
 Web 的 Codex CLI 插件通过原生 `account/read` 确认当前 ChatGPT 身份，再读取 `account/rateLimits/read`，复用输入框下方的账号额度百分比和详情浮窗。5 小时、7 天以及模型独立窗口按原生返回展示，缺少的窗口不补零；API Key、自定义 Provider 无 OpenAI 认证要求或查询失败时不显示套餐额度。额度查询不创建 Thread 或 Model Turn，不参与模型检查或 Session 创建前置校验。后台查询合并并限制为每 30 秒最多一次，缓存 60 秒后失效；账号设置页显式查询读取新鲜结果。
 

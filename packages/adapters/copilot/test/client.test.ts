@@ -25,7 +25,7 @@ describe("official Copilot SDK process transport (synthetic RPC peer)", () => {
       CODEXHOST_COPILOT_TEST_MARKER: "base",
       CODEXHOST_COPILOT_TEST_DELETE: "base",
     };
-    const client = createCopilotClient({
+    const client = await createCopilotClient({
       cwd: directory,
       environment,
       sessionEnvironment: {
@@ -57,7 +57,7 @@ describe("official Copilot SDK process transport (synthetic RPC peer)", () => {
     const command = path.join(directory, "copilot-peer.js");
     await cp(new URL("./fixtures/stdio.js", import.meta.url), command);
     await chmod(command, 0o755);
-    const client = createCopilotClient({
+    const client = await createCopilotClient({
       cwd: directory,
       environment: {
         ...process.env,

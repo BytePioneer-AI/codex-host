@@ -1,10 +1,13 @@
-import type { CSSProperties, Ref } from "react";
+import { useRef, type CSSProperties, type Ref } from "react";
 import { createPortal } from "react-dom";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   IconCheckOutlineMedium,
   IconChevronRightOutlineRegular,
   IconRefreshOutlineRegular,
+  MenuSurface,
+  StateDot,
+  usePresenceExit,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type {
   CliUpdateErrorKind,
@@ -15,6 +18,7 @@ import { RoleHarnessIcon } from "./roles/RoleHarnessIcon.tsx";
 import css from "./CliUpdatesPopover.module.css";
 
 const MEASURE_STYLE: CSSProperties = { visibility: "hidden", left: 0, top: 0 };
+const POPOVER_EXIT_MS = 140;
 
 type Translate = PropsLocale<"codexhostImport">["t"];
 
@@ -56,15 +60,6 @@ function errorLabelForRow(row: CliUpdateRow, t: Translate): string {
   }
 }
 
-function SpinnerIcon({ className }: { readonly className?: string }) {
-  return (
-    <svg className={className} viewBox="0 0 14 14" aria-hidden="true">
-      <circle cx="7" cy="7" r="5" className={css.spinnerTrack} />
-      <path d="M7 2a5 5 0 0 1 5 5" className={css.spinnerArc} />
-    </svg>
-  );
-}
-
 export function CliUpdatesPopover({
   open,
   popoverRef,
@@ -81,7 +76,15 @@ export function CliUpdatesPopover({
   onIgnoreCurrent,
   t,
 }: CliUpdatesPopoverProps) {
-  if (!open || snapshot.rows.length === 0) return null;
+  const shouldOpen = open && snapshot.rows.length > 0;
+  const { mounted, leaving } = usePresenceExit(shouldOpen, POPOVER_EXIT_MS);
+  const lastPositionRef = useRef<CSSProperties | null>(null);
+  if (shouldOpen && position !== null) {
+    lastPositionRef.current = position;
+  }
+  const effectivePosition = leaving ? (lastPositionRef.current ?? position) : position;
+
+  if (!mounted || snapshot.rows.length === 0) return null;
 
   const { rows, updatingCount, failedCount, updatedCount, pendingCount, waveTotal, waveCompleted } =
     snapshot;
@@ -96,13 +99,19 @@ export function CliUpdatesPopover({
   const canIgnore = updatingCount === 0 && pendingCount > 0;
 
   return createPortal(
-    <div
+    <MenuSurface
       ref={popoverRef}
+      material="translucent"
+      animateSide={effectivePosition !== null ? "top" : undefined}
+      animateAlign="end"
+      leaving={leaving}
       className={css.popover}
       data-cli-updates-popover=""
       role="dialog"
+      aria-hidden={leaving || undefined}
+      inert={leaving || undefined}
       aria-label={`${t("opsStrip.cliSectionTitle")} (${String(headerCount)})`}
-      style={position ?? MEASURE_STYLE}
+      style={effectivePosition ?? MEASURE_STYLE}
     >
       <div className={css.header} data-updating={updatingCount > 0 || undefined}>
         <div className={css.headerTitleGroup}>
@@ -134,7 +143,7 @@ export function CliUpdatesPopover({
               data-cli-updates-bulk=""
               disabled
             >
-              <SpinnerIcon className={css.buttonSpinner} />
+              <StateDot state="ongoing" size={13} inheritColor />
               <span>
                 {t("opsStrip.cliUpdatingProgress", {
                   done: String(waveCompleted),
@@ -255,7 +264,7 @@ export function CliUpdatesPopover({
                   </button>
                 ) : row.status === "updating" ? (
                   <span className={css.updatingStatus} role="status">
-                    <SpinnerIcon className={css.rowSpinner} />
+                    <StateDot state="ongoing" size={13} inheritColor />
                     <span>{t("opsStrip.cliUpdating")}</span>
                   </span>
                 ) : row.status === "updated" ? (
@@ -325,7 +334,7 @@ export function CliUpdatesPopover({
           </button>
         ) : null}
       </div>
-    </div>,
+    </MenuSurface>,
     document.body,
   );
 }

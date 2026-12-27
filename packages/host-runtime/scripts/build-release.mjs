@@ -128,12 +128,48 @@ export function auditHostBundleSource(source) {
   }
 }
 
+function auditLightweightEntries(outputs) {
+  const entries = [
+    "release-main",
+    "runtime-launch",
+    "local-shared-host",
+    "desktop-mcp-bridge",
+    "delegation-cli",
+  ];
+  for (const entry of entries) {
+    const file = Object.keys(outputs).find((key) =>
+      outputs[key].entryPoint?.endsWith(`/host-runtime/src/${entry}.ts`),
+    );
+    if (!file) throw new Error(`Missing lightweight Host entry: ${entry}`);
+    const reachable = new Set([file]);
+    for (const key of reachable) {
+      const output = outputs[key];
+      for (const input of Object.keys(output.inputs)) {
+        if (
+          /\/(?:app-server-host|harness-plugin-loader|usage-statistics)\.ts$/u.test(input) ||
+          packageNameFromInput(input) === "@deepseek-ai/cordis"
+        ) {
+          throw new Error(`Lightweight Host entry ${entry} loads ${input}`);
+        }
+      }
+      for (const dependency of output.imports) {
+        if (!dependency.external && dependency.kind !== "dynamic-import")
+          reachable.add(dependency.path);
+      }
+    }
+  }
+}
+
 export async function buildReleaseHostBundle({ repositoryRoot, outputPath }) {
   await mkdir(path.dirname(outputPath), { recursive: true });
   const result = await esbuildBuild({
     absWorkingDir: repositoryRoot,
-    entryPoints: ["packages/host-runtime/src/release-main.ts"],
-    outfile: outputPath,
+    entryPoints: { [path.parse(outputPath).name]: "packages/host-runtime/src/release-main.ts" },
+    outdir: path.dirname(outputPath),
+    outExtension: { ".js": ".mjs" },
+    splitting: true,
+    // Keep import.meta.url relative to app/ for sibling resources such as plugins/.
+    chunkNames: "host-chunk-[hash]",
     bundle: true,
     platform: "node",
     format: "esm",
@@ -155,7 +191,10 @@ export async function buildReleaseHostBundle({ repositoryRoot, outputPath }) {
   });
   if (!result.metafile) throw new Error("release Host Bundle build did not return a metafile");
   const audit = auditHostBundleMetafile(result.metafile);
-  auditHostBundleSource(await readFile(outputPath, "utf8"));
+  auditLightweightEntries(result.metafile.outputs);
+  for (const output of Object.keys(result.metafile.outputs)) {
+    auditHostBundleSource(await readFile(path.resolve(repositoryRoot, output), "utf8"));
+  }
 
   const outputDirectory = path.dirname(outputPath);
   const clientHelperPath = path.join(outputDirectory, "desktop-mcp-client.mjs");

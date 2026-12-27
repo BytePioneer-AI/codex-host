@@ -12,8 +12,10 @@ import type {
 import { createPortal } from "react-dom";
 import clsx from "clsx";
 import {
+  IconChevronDownOutlineRegular,
   IconCloseFillRegular,
   IconCloseOutlineRegular,
+  IconCornerDownLeftOutlineRegular,
   IconEditOutlineRegular,
   IconTrashOutlineRegular,
 } from "./icons/index.tsx";
@@ -54,6 +56,8 @@ export interface ResponseAnnotationView {
   readonly annotation?: string;
   /** Optional source speaker display name (used by Group Chat). */
   readonly from?: string;
+  /** Optional source Thread or conversation ID (e.g. a Side Chat ID). */
+  readonly sourceId?: string;
   /** Optional source message sequence number (used by Group Chat). */
   readonly seq?: number;
 }
@@ -77,6 +81,20 @@ const VIEWPORT_MARGIN = 8;
 function excerptOf(text: string): string {
   const folded = text.replace(/\s+/gu, " ").trim();
   return folded.length <= MAX_RAIL_EXCERPT ? folded : `${folded.slice(0, MAX_RAIL_EXCERPT - 1)}…`;
+}
+
+/** Compact single-line chip preview: strips light inline Markdown without altering stored text. */
+function previewExcerptOf(text: string): string {
+  const cleaned = text
+    .replace(/\*\*(.+?)\*\*/gu, "$1")
+    .replace(/__(.+?)__/gu, "$1")
+    .replace(/`([^`]+)`/gu, "$1")
+    .replace(/^\s{0,3}(?:#{1,6}|>|-|\*|\d+\.)\s+/gmu, "")
+    .replace(/\s+/gu, " ")
+    .trim();
+  return cleaned.length <= MAX_RAIL_EXCERPT
+    ? cleaned
+    : `${cleaned.slice(0, MAX_RAIL_EXCERPT - 1)}…`;
 }
 
 /**
@@ -122,7 +140,8 @@ export function ResponseAnnotationCard({
 /** Anchor geometry of an open card, resolved before paint and while it is open. */
 interface CardPosition {
   readonly left: number;
-  readonly top: number;
+  readonly top?: number;
+  readonly bottom?: number;
   readonly width: number;
   readonly maxHeight: number;
 }
@@ -298,7 +317,7 @@ export function ResponseAnnotationPopover({
   open?: boolean;
   onOpenChange?: ((open: boolean) => void) | undefined;
   onActivate?: (() => void) | undefined;
-  onUpdate?: ((annotation: string | undefined) => void) | undefined;
+  onUpdate?: ((annotation: string | undefined) => boolean | void) | undefined;
   onRemove?: (() => void) | undefined;
   editDisabled?: boolean | undefined;
   index?: number | undefined;
@@ -345,16 +364,15 @@ export function ResponseAnnotationPopover({
       const belowTop = Math.max(topMargin, trigger.bottom + CARD_GAP);
       const above = Math.max(0, trigger.top - CARD_GAP - topMargin);
       const below = Math.max(0, window.innerHeight - belowTop - VIEWPORT_MARGIN);
-      // Height is known once the card is laid out; the caller re-places after
-      // mount, so a card that does not fit below sits flush above the trigger.
-      const height = Math.min(cardRef.current?.offsetHeight ?? 0, above);
-      const onTop = below < 80 && above > below;
+      const onTop = below < 260 && above > below;
       setPosition({
         left: Math.max(
           VIEWPORT_MARGIN,
           Math.min(trigger.left, window.innerWidth - width - VIEWPORT_MARGIN),
         ),
-        top: onTop ? Math.max(topMargin, trigger.top - CARD_GAP - height) : belowTop,
+        ...(onTop
+          ? { bottom: Math.max(VIEWPORT_MARGIN, window.innerHeight - trigger.top + CARD_GAP) }
+          : { top: belowTop }),
         width,
         maxHeight: onTop ? above : below,
       });
@@ -404,7 +422,8 @@ export function ResponseAnnotationPopover({
             data-selection-actions=""
             style={{
               left: position.left,
-              top: position.top,
+              ...(position.top === undefined ? {} : { top: position.top }),
+              ...(position.bottom === undefined ? {} : { bottom: position.bottom }),
               width: position.width,
               maxHeight: position.maxHeight,
             }}
@@ -416,7 +435,7 @@ export function ResponseAnnotationPopover({
                 labels={labels}
                 disabled={editDisabled}
                 onSave={(next) => {
-                  if (next !== annotation.annotation) onUpdate(next);
+                  if (next !== annotation.annotation && onUpdate(next) === false) return;
                   close();
                 }}
                 onCancel={close}
@@ -479,7 +498,7 @@ export function ResponseAnnotationChip({
           <>
             <span className={css.chipNumber}>{labels.railLabel(index)}</span>
             {source !== undefined && <span className={css.chipSource}>{source}</span>}
-            <span className={css.chipText}>{excerptOf(annotation.text)}</span>
+            <span className={css.chipText}>{previewExcerptOf(annotation.text)}</span>
           </>
         }
       />
@@ -536,6 +555,8 @@ export interface ResponseAnnotationTrayLabels {
   readonly regionAria: string;
   readonly count: (count: number) => string;
   readonly clearAll: string;
+  readonly collapse?: string;
+  readonly expand?: string;
   readonly emptyComment: string;
   readonly editHint: (index: number) => string;
   readonly revealHint: (index: number) => string;
@@ -559,7 +580,7 @@ function syncAutoHeight(field: HTMLTextAreaElement, maxHeight: number): void {
 }
 
 /**
- * Embedded composer annotation tray inspired by Kettu's comment list:
+ * Embedded composer annotation tray:
  * shows quoted excerpt + editable comment per row, links hover state with
  * transcript highlights, and supports inline editing and one-click clear-all.
  */
@@ -568,6 +589,7 @@ export function ResponseAnnotationTray({
   hoveredId,
   disabled = false,
   labels,
+  cardLabels,
   onHover,
   onReveal,
   onUpdate,
@@ -578,12 +600,14 @@ export function ResponseAnnotationTray({
   hoveredId?: string | undefined;
   disabled?: boolean | undefined;
   labels: ResponseAnnotationTrayLabels;
+  cardLabels?: ResponseAnnotationLabels | undefined;
   onHover?: ((id: string | null) => void) | undefined;
   onReveal?: ((id: string) => void) | undefined;
   onUpdate?: ((id: string, annotation: string | undefined) => void) | undefined;
   onRemove?: ((id: string) => void) | undefined;
   onClearAll?: (() => void) | undefined;
 }): ReactNode {
+  const [collapsed, setCollapsed] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftNote, setDraftNote] = useState("");
   const editFieldRef = useRef<HTMLTextAreaElement>(null);
@@ -664,7 +688,33 @@ export function ResponseAnnotationTray({
     syncAutoHeight(editFieldRef.current, TRAY_EDIT_MAX_HEIGHT);
   }, [editingId, draftNote]);
 
+  const hasTrayRows = annotations.some(
+    (item) => !(item.from !== undefined && item.canReveal === false),
+  );
+
+  useEffect(() => {
+    if (!hasTrayRows) {
+      setCollapsed(false);
+    }
+  }, [hasTrayRows]);
+
   if (annotations.length === 0) return null;
+
+  const indexed = annotations.map((item, idx) => ({ item, number: idx + 1 }));
+  const quoteChips = indexed.filter(
+    ({ item }) => item.from !== undefined && item.canReveal === false,
+  );
+  const trayRows = indexed.filter(
+    ({ item }) => !(item.from !== undefined && item.canReveal === false),
+  );
+  const resolvedCardLabels: ResponseAnnotationLabels = cardLabels ?? {
+    label: (index) => `#${String(index)}`,
+    railLabel: (index) => `${String(index)}.`,
+    selectedText: labels.regionAria,
+    userComment: labels.emptyComment,
+    railTitle: (index, excerpt) => `${String(index)}. ${excerpt}`,
+    remove: labels.remove,
+  };
 
   const beginEditFromPointer = (
     event: ReactMouseEvent<HTMLButtonElement>,
@@ -722,183 +772,312 @@ export function ResponseAnnotationTray({
   };
 
   return (
-    <section
-      className={css.tray}
-      aria-label={labels.regionAria}
-      data-composer-annotations
-      onPointerLeave={(event) => {
-        if (event.pointerType === "touch") return;
-        setHovered(null);
-      }}
-    >
-      <div className={css.trayHead}>
-        <span className={css.trayCount}>{labels.count(annotations.length)}</span>
-        {canClearAll && (
-          <button
-            type="button"
-            className={css.trayClear}
-            onMouseDown={(event) => {
-              event.preventDefault();
-            }}
-            onClick={() => {
-              skipBlurCommitRef.current = true;
-              setEditingId(null);
-              setHovered(null);
-              onClearAll();
-            }}
-          >
-            {labels.clearAll}
-          </button>
-        )}
-      </div>
-      <ol className={css.trayList}>
-        {annotations.map((item, idx) => {
-          const number = idx + 1;
-          const isHovered = hoveredId === item.id;
-          const isEditing = canEdit && editingId === item.id;
-          const quotePreview = item.text.replace(/\s+/gu, " ").trim();
-          const source = formatAnnotationSource(item);
-          return (
-            <li
-              key={item.id}
-              className={clsx(css.trayRow, isHovered && css.trayRowHovered)}
-              data-response-annotation={number}
-              data-response-annotation-id={item.id}
-              onPointerEnter={(event) => {
-                if (event.pointerType === "touch") return;
-                setHovered(item.id);
-              }}
-              onFocus={(event) => {
-                if (event.target instanceof Element && event.target.matches(":focus-visible")) {
-                  setHovered(item.id);
-                }
-              }}
-              onBlur={(event) => {
-                if (
-                  !event.currentTarget.contains(event.relatedTarget as Node | null) &&
-                  hoveredId === item.id
-                ) {
-                  setHovered(null);
-                }
-              }}
-            >
-              <span
-                className={clsx(css.trayNumber, isHovered && css.trayNumberHovered)}
-                aria-hidden="true"
+    <>
+      {quoteChips.length > 0 && (
+        <div
+          className={clsx(css.quoteStrip, trayRows.length > 0 && css.quoteStripWithTray)}
+          role="list"
+          aria-label={labels.regionAria}
+          data-composer-quote-chips=""
+        >
+          {quoteChips.map(({ item, number }) => {
+            const source = formatAnnotationSource(item);
+            const preview = previewExcerptOf(item.text);
+            const hasNote = Boolean(item.annotation);
+            const chipTitle = source
+              ? hasNote
+                ? `${source} · ${preview}\n${item.annotation}`
+                : `${source} · ${preview}`
+              : preview;
+            return (
+              <div
+                key={item.id}
+                role="listitem"
+                className={clsx(css.quoteChip, hasNote && css.quoteChipWithNote)}
+                data-response-annotation={number}
+                data-response-annotation-id={item.id}
+                data-response-quote-chip=""
+                data-source-id={item.sourceId}
               >
-                {number}
-              </span>
-              <div className={css.trayBody}>
-                {source !== undefined && <div className={css.traySource}>{source}</div>}
-                {item.canReveal !== false && onReveal !== undefined ? (
+                <ResponseAnnotationPopover
+                  annotation={item}
+                  index={number}
+                  labels={resolvedCardLabels}
+                  title={chipTitle}
+                  className={css.quoteChipTrigger}
+                  editDisabled={!canEdit}
+                  onUpdate={
+                    onUpdate === undefined
+                      ? undefined
+                      : (comment) => {
+                          onUpdate(item.id, comment);
+                        }
+                  }
+                  onRemove={
+                    canRemove
+                      ? () => {
+                          if (hoveredId === item.id) setHovered(null);
+                          onRemove(item.id);
+                        }
+                      : undefined
+                  }
+                  anchor={
+                    <>
+                      <IconCornerDownLeftOutlineRegular size={12} className={css.quoteChipIcon} />
+                      {source !== undefined && (
+                        <span className={css.quoteChipSource}>{source}</span>
+                      )}
+                      {source !== undefined && (
+                        <span className={css.quoteChipSep} aria-hidden="true" />
+                      )}
+                      <span className={css.quoteChipText}>{preview}</span>
+                      {hasNote && <span className={css.quoteChipNoteDot} aria-hidden="true" />}
+                    </>
+                  }
+                />
+                {canRemove && (
                   <button
                     type="button"
-                    className={css.trayQuote}
-                    title={labels.revealHint(number)}
-                    onClick={() => {
-                      onReveal(item.id);
-                    }}
-                  >
-                    {quotePreview}
-                  </button>
-                ) : (
-                  <div className={css.trayQuoteStatic}>{quotePreview}</div>
-                )}
-                {isEditing ? (
-                  <textarea
-                    ref={editFieldRef}
-                    rows={1}
-                    className={css.trayEdit}
-                    aria-label={labels.editHint(number)}
-                    value={draftNote}
-                    onChange={(event) => {
-                      setDraftNote(event.target.value);
-                    }}
-                    onKeyDown={(event) => {
-                      handleEditKeyDown(event, item);
-                    }}
-                    onBlur={() => {
-                      if (skipBlurCommitRef.current) {
-                        skipBlurCommitRef.current = false;
-                        return;
-                      }
-                      commitEdit(item);
-                    }}
-                  />
-                ) : canEdit ? (
-                  <button
-                    ref={(node) => {
-                      if (node === null) commentButtonRefs.current.delete(item.id);
-                      else commentButtonRefs.current.set(item.id, node);
-                    }}
-                    type="button"
-                    className={clsx(css.trayComment, !item.annotation && css.trayCommentEmpty)}
-                    aria-label={labels.editHint(number)}
-                    title={labels.editHint(number)}
+                    className={css.quoteChipRemove}
+                    aria-label={labels.remove(number)}
                     onMouseDown={(event) => {
-                      beginEditFromPointer(event, item);
+                      event.preventDefault();
                     }}
                     onClick={() => {
-                      beginEditOnClick(item);
+                      if (hoveredId === item.id) setHovered(null);
+                      onRemove(item.id);
                     }}
                   >
-                    {item.annotation ?? labels.emptyComment}
+                    <IconCloseOutlineRegular size={11} />
                   </button>
-                ) : (
-                  <div
-                    className={clsx(
-                      css.trayCommentStatic,
-                      !item.annotation && css.trayCommentEmpty,
-                    )}
-                  >
-                    {item.annotation ?? labels.emptyComment}
-                  </div>
                 )}
               </div>
-              {(canEdit || canRemove) && (
-                <div className={css.trayActions}>
-                  {canEdit && !isEditing && (
-                    <button
-                      type="button"
-                      className={css.trayEditBtn}
-                      aria-label={labels.editHint(number)}
-                      title={labels.editHint(number)}
-                      onMouseDown={(event) => {
-                        beginEditFromPointer(event, item);
-                      }}
-                      onClick={() => {
-                        beginEditOnClick(item);
-                      }}
+            );
+          })}
+        </div>
+      )}
+      {trayRows.length > 0 && (
+        <section
+          className={clsx(css.tray, collapsed && css.trayCollapsed)}
+          aria-label={labels.regionAria}
+          data-composer-annotations
+          data-collapsed={collapsed ? "true" : undefined}
+          onPointerLeave={(event) => {
+            if (event.pointerType === "touch") return;
+            setHovered(null);
+          }}
+        >
+          <div className={clsx(css.trayHead, collapsed && css.trayHeadCollapsed)}>
+            <button
+              type="button"
+              className={css.trayToggle}
+              aria-expanded={!collapsed}
+              aria-label={collapsed ? labels.expand : labels.collapse}
+              title={collapsed ? labels.expand : labels.collapse}
+              onMouseDown={(event) => {
+                event.preventDefault();
+              }}
+              onClick={() => {
+                if (!collapsed && editingId !== null) {
+                  const active = annotations.find((entry) => entry.id === editingId);
+                  if (active !== undefined) {
+                    const trimmed = draftNote.trim();
+                    const next = trimmed === "" ? undefined : trimmed;
+                    if (next !== active.annotation) onUpdate?.(active.id, next);
+                  }
+                  skipBlurCommitRef.current = true;
+                  setEditingId(null);
+                }
+                setHovered(null);
+                setCollapsed((prev) => !prev);
+              }}
+            >
+              <IconChevronDownOutlineRegular
+                size={12}
+                className={clsx(css.trayChevron, collapsed && css.trayChevronCollapsed)}
+              />
+              <span className={css.trayCount}>{labels.count(trayRows.length)}</span>
+            </button>
+            {canClearAll && (quoteChips.length === 0 || canRemove) && (
+              <button
+                type="button"
+                className={css.trayClear}
+                onMouseDown={(event) => {
+                  event.preventDefault();
+                }}
+                onClick={() => {
+                  skipBlurCommitRef.current = true;
+                  setEditingId(null);
+                  setHovered(null);
+                  // Keep clear-all scoped to the rows displayed in this tray.
+                  if (quoteChips.length === 0) {
+                    onClearAll();
+                  } else {
+                    for (const { item } of trayRows) onRemove?.(item.id);
+                  }
+                }}
+              >
+                {labels.clearAll}
+              </button>
+            )}
+          </div>
+          {!collapsed && (
+            <ol className={css.trayList}>
+              {trayRows.map(({ item, number }) => {
+                const isHovered = hoveredId === item.id;
+                const isEditing = canEdit && editingId === item.id;
+                const quotePreview = item.text.replace(/\s+/gu, " ").trim();
+                const source = formatAnnotationSource(item);
+                return (
+                  <li
+                    key={item.id}
+                    className={clsx(css.trayRow, isHovered && css.trayRowHovered)}
+                    data-response-annotation={number}
+                    data-response-annotation-id={item.id}
+                    onPointerEnter={(event) => {
+                      if (event.pointerType === "touch") return;
+                      setHovered(item.id);
+                    }}
+                    onFocus={(event) => {
+                      if (
+                        event.target instanceof Element &&
+                        event.target.matches(":focus-visible")
+                      ) {
+                        setHovered(item.id);
+                      }
+                    }}
+                    onBlur={(event) => {
+                      if (
+                        !event.currentTarget.contains(event.relatedTarget as Node | null) &&
+                        hoveredId === item.id
+                      ) {
+                        setHovered(null);
+                      }
+                    }}
+                  >
+                    <span
+                      className={clsx(css.trayNumber, isHovered && css.trayNumberHovered)}
+                      aria-hidden="true"
                     >
-                      <IconEditOutlineRegular size={12} />
-                    </button>
-                  )}
-                  {canRemove && (
-                    <button
-                      type="button"
-                      className={css.trayRemove}
-                      aria-label={labels.remove(number)}
-                      onMouseDown={(event) => {
-                        event.preventDefault();
-                      }}
-                      onClick={() => {
-                        if (editingId === item.id) {
-                          skipBlurCommitRef.current = true;
-                          setEditingId(null);
-                        }
-                        if (hoveredId === item.id) setHovered(null);
-                        onRemove(item.id);
-                      }}
-                    >
-                      <IconCloseOutlineRegular size={12} />
-                    </button>
-                  )}
-                </div>
-              )}
-            </li>
-          );
-        })}
-      </ol>
-    </section>
+                      {number}
+                    </span>
+                    <div className={css.trayBody}>
+                      {source !== undefined && <div className={css.traySource}>{source}</div>}
+                      {item.canReveal !== false && onReveal !== undefined ? (
+                        <button
+                          type="button"
+                          className={css.trayQuote}
+                          title={labels.revealHint(number)}
+                          onClick={() => {
+                            onReveal(item.id);
+                          }}
+                        >
+                          {quotePreview}
+                        </button>
+                      ) : (
+                        <div className={css.trayQuoteStatic}>{quotePreview}</div>
+                      )}
+                      {isEditing ? (
+                        <textarea
+                          ref={editFieldRef}
+                          rows={1}
+                          className={css.trayEdit}
+                          aria-label={labels.editHint(number)}
+                          value={draftNote}
+                          onChange={(event) => {
+                            setDraftNote(event.target.value);
+                          }}
+                          onKeyDown={(event) => {
+                            handleEditKeyDown(event, item);
+                          }}
+                          onBlur={() => {
+                            if (skipBlurCommitRef.current) {
+                              skipBlurCommitRef.current = false;
+                              return;
+                            }
+                            commitEdit(item);
+                          }}
+                        />
+                      ) : canEdit ? (
+                        <button
+                          ref={(node) => {
+                            if (node === null) commentButtonRefs.current.delete(item.id);
+                            else commentButtonRefs.current.set(item.id, node);
+                          }}
+                          type="button"
+                          className={clsx(
+                            css.trayComment,
+                            !item.annotation && css.trayCommentEmpty,
+                          )}
+                          aria-label={labels.editHint(number)}
+                          title={labels.editHint(number)}
+                          onMouseDown={(event) => {
+                            beginEditFromPointer(event, item);
+                          }}
+                          onClick={() => {
+                            beginEditOnClick(item);
+                          }}
+                        >
+                          {item.annotation ?? labels.emptyComment}
+                        </button>
+                      ) : (
+                        <div
+                          className={clsx(
+                            css.trayCommentStatic,
+                            !item.annotation && css.trayCommentEmpty,
+                          )}
+                        >
+                          {item.annotation ?? labels.emptyComment}
+                        </div>
+                      )}
+                    </div>
+                    {(canEdit || canRemove) && (
+                      <div className={css.trayActions}>
+                        {canEdit && !isEditing && (
+                          <button
+                            type="button"
+                            className={css.trayEditBtn}
+                            aria-label={labels.editHint(number)}
+                            title={labels.editHint(number)}
+                            onMouseDown={(event) => {
+                              beginEditFromPointer(event, item);
+                            }}
+                            onClick={() => {
+                              beginEditOnClick(item);
+                            }}
+                          >
+                            <IconEditOutlineRegular size={12} />
+                          </button>
+                        )}
+                        {canRemove && (
+                          <button
+                            type="button"
+                            className={css.trayRemove}
+                            aria-label={labels.remove(number)}
+                            onMouseDown={(event) => {
+                              event.preventDefault();
+                            }}
+                            onClick={() => {
+                              if (editingId === item.id) {
+                                skipBlurCommitRef.current = true;
+                                setEditingId(null);
+                              }
+                              if (hoveredId === item.id) setHovered(null);
+                              onRemove(item.id);
+                            }}
+                          >
+                            <IconCloseOutlineRegular size={12} />
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
+            </ol>
+          )}
+        </section>
+      )}
+    </>
   );
 }

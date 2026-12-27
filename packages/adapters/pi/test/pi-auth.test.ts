@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -91,6 +91,153 @@ describe("resolvePiAgentDir", () => {
         USERPROFILE: "/Users/win-user",
       }),
     ).toBe(path.join("/Users/win-user", ".pi", "agent"));
+  });
+});
+
+describe("Pi installer account discovery", () => {
+  function managedPi() {
+    const root = realpathSync(createTempDir());
+    const bin = path.join(root, "bin");
+    const install = path.join(root, "install");
+    mkdirSync(bin);
+    mkdirSync(install);
+    const command = path.join(bin, "pi.cmd");
+    const shim = readFileSync(path.join(import.meta.dirname, "fixtures/pi-managed.cmd"), "utf8");
+    writeFileSync(command, shim, "utf8");
+    writeFileSync(
+      path.join(bin, "pi.ps1"),
+      '$launcher=Join-Path $basedir "pi-launcher.js"',
+      "utf8",
+    );
+    writeFileSync(path.join(bin, "pi-launcher.js"), 'throw Error("unexpected launch")', "utf8");
+    writeFileSync(
+      path.join(install, "managed-install.json"),
+      JSON.stringify({
+        kind: "pi-managed-install",
+        schemaVersion: 1,
+        layout: "releases-v1",
+        entrypoint: { type: "script", path: command },
+      }),
+      "utf8",
+    );
+    const current = path.join(install, "current-version");
+    writeFileSync(current, "1.10.0\r\n", "utf8");
+    const agentDir = createTempDir();
+    writeFileSync(
+      path.join(agentDir, "auth.json"),
+      JSON.stringify({ "openai-codex": { type: "oauth", access: "fake-access" } }),
+      "utf8",
+    );
+    return { root, bin, install, current, environment: { PI_CODING_AGENT_DIR: agentDir } };
+  }
+
+  function writeRuntime(prefix: string, provider: string) {
+    const pkg = path.join(prefix, "node_modules/@earendil-works/pi-coding-agent");
+    const core = path.join(pkg, "dist/core");
+    mkdirSync(core, { recursive: true });
+    writeFileSync(
+      path.join(pkg, "package.json"),
+      JSON.stringify({ name: "@earendil-works/pi-coding-agent", type: "module", bin: "cli.js" }),
+      "utf8",
+    );
+    writeFileSync(path.join(pkg, "cli.js"), "", "utf8");
+    writeFileSync(
+      path.join(core, "auth-storage.js"),
+      `import { readFileSync } from "node:fs";
+       export class FileAuthStorageBackend {
+         constructor(path) { this.path = path; }
+         withLock(fn) { return fn(readFileSync(this.path, "utf8")).result; }
+       }
+       export const AuthStorage = { fromStorage: backend => backend };`,
+      "utf8",
+    );
+    writeFileSync(
+      path.join(core, "model-runtime.js"),
+      `export const ModelRuntime = {
+         create: () => ({
+           getProviders: () => [{ id: "${provider}", auth: { oauth: {} } }],
+           async login(id, type, interaction, options) {
+             const deviceId = options?.getDeviceId?.();
+             if (!deviceId) throw new Error("Sign in with ChatGPT requires a device ID");
+             const url = "https://example.test/authorize?ext_agent_host_id=urn:uuid:" + deviceId;
+             interaction.notify({ type: "auth_url", url });
+             await interaction.prompt({ type: "manual_code", message: "Paste callback URL" });
+           }
+         })
+       };`,
+      "utf8",
+    );
+    return core;
+  }
+
+  it("persists Pi's global device ID before returning the ChatGPT authorization URL and reuses it", async () => {
+    const { bin, install, current, environment } = managedPi();
+    writeFileSync(current, "1.11.0", "utf8");
+    const core = writeRuntime(path.join(install, "releases/1.11.0"), "openai");
+    const agentDir = environment.PI_CODING_AGENT_DIR;
+    const settingsPath = path.join(agentDir, "settings.json");
+    writeFileSync(settingsPath, "{}", "utf8");
+    writeFileSync(
+      path.join(core, "settings-manager.js"),
+      `import { randomUUID } from "node:crypto";
+       import { readFileSync, writeFileSync } from "node:fs";
+       export const SettingsManager = {
+         create(cwd, dir, options) {
+           if (dir !== ${JSON.stringify(agentDir)} || options?.projectTrusted !== false) {
+             throw new Error("Expected global Pi settings only");
+           }
+           const file = ${JSON.stringify(settingsPath)};
+           const settings = JSON.parse(readFileSync(file, "utf8"));
+           return {
+             getOrCreateDeviceId() { return settings.deviceId ??= randomUUID(); },
+             async flush() {
+               await new Promise(setImmediate);
+               writeFileSync(file, JSON.stringify(settings), "utf8");
+             }
+           };
+         }
+       };`,
+      "utf8",
+    );
+    const auth = createPiAuthCapability({ command: path.join(bin, "pi.cmd"), environment });
+    await auth.handle({ harnessId, action: "status" });
+    expect(readFileSync(settingsPath, "utf8")).toBe("{}");
+    const start = () => auth.handle({ harnessId, action: "loginStart", methodId: "oauth:openai" });
+    const first = await start();
+    expect(first.error).toBeUndefined();
+    const { deviceId } = JSON.parse(readFileSync(settingsPath, "utf8"));
+    expect(deviceId).toBeTruthy();
+    const verificationUri = `https://example.test/authorize?ext_agent_host_id=urn:uuid:${deviceId}`;
+    expect(first.activeLogin).toMatchObject({ state: "waiting", verificationUri });
+    await auth.handle({ harnessId, action: "loginCancel", loginId: first.activeLogin!.loginId });
+    expect((await start()).activeLogin).toMatchObject({ state: "waiting", verificationUri });
+    auth.dispose?.();
+  });
+
+  it.each(["pi.cmd", "pi.ps1"])("reads the active Pi account via %s", async (name) => {
+    const { bin, install, environment } = managedPi();
+    writeRuntime(path.join(install, "releases/1.10.0"), "openai-codex");
+    writeRuntime(path.join(install, "releases/1.11.0"), "other");
+    const auth = createPiAuthCapability({ command: path.join(bin, name), environment });
+    const status = await auth.handle({ harnessId, action: "status" });
+    expect(status.error).toBeUndefined();
+    expect(status).toMatchObject({
+      authenticated: true,
+      activeAccountId: "openai-codex",
+      accounts: [{ provider: "openai-codex", authKind: "oauth" }],
+      methods: [{ id: "oauth:openai-codex" }],
+    });
+    expect(JSON.stringify(status)).not.toContain("fake-access");
+  });
+
+  it("does not borrow an ancestor package when the managed version is invalid", async () => {
+    const { root, bin, current, environment } = managedPi();
+    writeRuntime(root, "other");
+    writeFileSync(current, "../..", "utf8");
+    const auth = createPiAuthCapability({ command: path.join(bin, "pi.cmd"), environment });
+    const status = await auth.handle({ harnessId, action: "status" });
+    expect(status).toMatchObject({ authenticated: false, accounts: [], methods: [] });
+    expect(status.error).toBeDefined();
   });
 });
 

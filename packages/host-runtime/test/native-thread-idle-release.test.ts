@@ -483,6 +483,7 @@ describe("AppServerHost native idle release wiring", () => {
     };
     let turns: JsonObject[] | null = [];
     let queued: JsonObject[] = [];
+    let readError: JsonObject | null = null;
     let loaded = false;
     let started = false;
     const executions: JsonObject[] = [];
@@ -503,6 +504,7 @@ describe("AppServerHost native idle release wiring", () => {
           if (started) thread.id = "native-reset";
           started = true;
           loaded = false;
+          if (params.ephemeral === true) thread.ephemeral = true;
         }
         // A named empty rollout has only metadata until Codex records settings or a Turn.
         if ((method === "thread/resume" || method === "thread/start") && !loaded) {
@@ -550,6 +552,33 @@ describe("AppServerHost native idle release wiring", () => {
           writeRequest(fixture.official.stdout, {
             id: req.id,
             error: { code: -32600, message: "Thread is not loaded" },
+          });
+          continue;
+        }
+        if (method === "thread/read" && readError) {
+          writeRequest(fixture.official.stdout, {
+            id: req.id,
+            error: readError,
+          });
+          continue;
+        }
+        if (method === "thread/turns/list" && thread.ephemeral === true) {
+          writeRequest(fixture.official.stdout, {
+            id: req.id,
+            error: {
+              code: -32600,
+              message: "ephemeral threads do not support thread/turns/list",
+            },
+          });
+          continue;
+        }
+        if (method === "thread/queue/list" && thread.ephemeral === true) {
+          writeRequest(fixture.official.stdout, {
+            id: req.id,
+            error: {
+              code: -32600,
+              message: `ephemeral thread does not support queued submissions: ${thread.id}`,
+            },
           });
           continue;
         }
@@ -672,6 +701,9 @@ describe("AppServerHost native idle release wiring", () => {
       },
       setQueue: (data: JsonObject[]) => {
         queued = data;
+      },
+      setReadError: (error: JsonObject | null) => {
+        readError = error;
       },
       async loadedSessions() {
         const id = `loaded-${fixture.collector.messages.length}`;
@@ -1159,4 +1191,44 @@ describe("AppServerHost native idle release wiring", () => {
     await vi.advanceTimersByTimeAsync(5 * MINUTE);
     await vi.waitFor(() => expect(methods).toContain("thread/unsubscribe"));
   });
+
+  it.each(["idle", "systemError"] as const)(
+    "releases an ephemeral native Thread once live thread/read confirms %s status",
+    async (terminalStatus) => {
+      const { fixture, methods, thread, setReadError, loadedSessions } = await sharedNativeThread();
+      let diagnostics = "";
+      fixture.diagnosticOutput.on("data", (chunk: Buffer) => {
+        diagnostics += chunk.toString();
+      });
+      thread.status = { type: "active", activeFlags: [] };
+      const started = await fixture.host.handleClientRequest("thread/start", {
+        cwd: "/synthetic",
+        ephemeral: true,
+      });
+      expect(started).toMatchObject({ result: { thread: { id: "native-e2e", ephemeral: true } } });
+
+      methods.length = 0;
+      await vi.advanceTimersByTimeAsync(5 * MINUTE);
+      await vi.waitFor(() => expect(methods).toContain("thread/read"));
+      await loadedSessions();
+      expect(methods).not.toContain("thread/turns/list");
+      expect(methods).not.toContain("thread/unsubscribe");
+      expect(diagnostics).toBe("");
+
+      if (terminalStatus === "idle") {
+        setReadError({ code: -32603, message: "transient read failure" });
+        await vi.advanceTimersByTimeAsync(MINUTE);
+        await vi.waitFor(() => expect(diagnostics).toContain("ephemeral Thread status"));
+        expect(methods).not.toContain("thread/unsubscribe");
+        setReadError(null);
+      }
+
+      thread.status = { type: terminalStatus };
+      await vi.advanceTimersByTimeAsync(MINUTE);
+      await vi.waitFor(() => expect(methods).toContain("thread/unsubscribe"));
+      expect(methods).not.toContain("thread/turns/list");
+      expect(methods).not.toContain("thread/queue/list");
+      expect(await loadedSessions()).toMatchObject({ result: [] });
+    },
+  );
 });

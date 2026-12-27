@@ -8,7 +8,12 @@ import {
   type ReactNode,
 } from "react";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-locale/client";
-import { Tooltip, useBackDismiss } from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  MenuSurface,
+  Tooltip,
+  useBackDismiss,
+  usePresenceExit,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 import type { GitBusyAction } from "./git-store.ts";
 import {
   CheckIcon,
@@ -104,6 +109,8 @@ export interface GitBranchMenuProps {
   readonly onRefresh: () => void;
 }
 
+const POPOVER_EXIT_MS = 140;
+
 export function GitBranchMenu({
   status,
   repos,
@@ -125,6 +132,7 @@ export function GitBranchMenu({
   onRefresh,
 }: GitBranchMenuProps): ReactNode {
   const [open, setOpen] = useState(false);
+  const { mounted, leaving } = usePresenceExit(open, POPOVER_EXIT_MS);
   const [query, setQuery] = useState("");
   const containerRef = useRef<HTMLDivElement | null>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);
@@ -273,11 +281,18 @@ export function GitBranchMenu({
           </button>
         </Tooltip>
 
-        {open && (
-          <div
+        {mounted && (
+          <MenuSurface
             ref={popoverRef}
+            compact
+            material="translucent"
+            animateSide="bottom"
+            animateAlign="start"
+            leaving={leaving}
             className={css.popover}
             role="dialog"
+            aria-hidden={leaving || undefined}
+            inert={leaving || undefined}
             aria-label={t("branch.switchTitle")}
           >
             <div className={css.searchRow}>
@@ -287,6 +302,7 @@ export function GitBranchMenu({
                   ref={searchRef}
                   type="text"
                   className={css.searchInput}
+                  disabled={leaving}
                   value={query}
                   onChange={(event) => setQuery(event.target.value)}
                   onKeyDown={handleSearchKeyDown}
@@ -392,7 +408,7 @@ export function GitBranchMenu({
                 </button>
               </div>
             )}
-          </div>
+          </MenuSurface>
         )}
       </div>
 

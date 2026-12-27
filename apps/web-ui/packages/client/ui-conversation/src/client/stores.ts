@@ -117,3 +117,29 @@ export function readConversationViewPreference(sessionId: SessionId): string | n
     return null;
   }
 }
+
+/**
+ * Persist the preferred View id directly when the Session store is not yet mounted,
+ * preserving saved drafts and pending view requests.
+ */
+export function writeConversationViewPreference(sessionId: SessionId, view: string): void {
+  const key = conversationStorageKey(sessionId);
+  try {
+    if (typeof localStorage === "undefined") return;
+    let base: Record<string, unknown> = { draft: "", viewRequest: null };
+    const raw = localStorage.getItem(key);
+    if (raw !== null) {
+      try {
+        const parsed: unknown = JSON.parse(raw);
+        if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+          base = parsed as Record<string, unknown>;
+        }
+      } catch {
+        // Corrupted or truncated JSON falls back to defaults so the view update still lands.
+      }
+    }
+    localStorage.setItem(key, JSON.stringify({ ...base, view }));
+  } catch {
+    // Unavailable browser storage or quota failures match the store persistence contract.
+  }
+}

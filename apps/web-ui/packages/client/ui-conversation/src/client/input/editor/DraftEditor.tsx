@@ -1,15 +1,15 @@
 /** Stateless text-area presentation over the InputBar's borrowed editor. */
 import type { CSSProperties, KeyboardEventHandler, ReactNode, RefObject } from "react";
-import type { LexicalEditor } from "lexical";
+import type { DraftEditorHandle } from "../../contract/draft-editor.ts";
 import clsx from "clsx";
 import type { InputState } from "../../contract/input.ts";
 import { ComposerContentEditable } from "./ComposerContentEditable.tsx";
-import { DecoratorPortals } from "./DecoratorPortals.tsx";
+import markdownCss from "./composer-markdown.module.css";
 
 /** Text-area values and the scrollport reference retained by InputBar. */
 export interface DraftEditorProps {
   readonly classNames: Readonly<Record<string, string>>;
-  readonly editor: LexicalEditor | null;
+  readonly editor: DraftEditorHandle | null;
   readonly scrollRef: RefObject<HTMLDivElement | null>;
   readonly editable: boolean;
   readonly editorDisabled: boolean;
@@ -22,6 +22,7 @@ export interface DraftEditorProps {
   readonly onWorkspaceKeyDown: KeyboardEventHandler<HTMLDivElement>;
   readonly hint: string | null;
   readonly showPlaceholder: boolean;
+  readonly suggestion?: ReactNode;
 }
 
 /**
@@ -44,6 +45,7 @@ export function DraftEditor({
   onWorkspaceKeyDown,
   hint,
   showPlaceholder,
+  suggestion,
 }: DraftEditorProps): ReactNode {
   return (
     <div ref={scrollRef} className={css.scroll} data-input-scroll>
@@ -52,7 +54,7 @@ export function DraftEditor({
           editor={workspaceTrigger ? null : editor}
           editable={editable}
           preserveFocus={preserveFocus}
-          className={clsx(css.input, editorDisabled && css.inputDisabled)}
+          className={clsx(css.input, markdownCss.surface, editorDisabled && css.inputDisabled)}
           data-phase={phase}
           aria-disabled={editorDisabled || undefined}
           data-placeholder={placeholderText}
@@ -74,7 +76,7 @@ export function DraftEditor({
             {placeholderText}
           </div>
         )}
-        <DecoratorPortals editor={workspaceTrigger ? null : editor} />
+        {suggestion}
       </div>
     </div>
   );

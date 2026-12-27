@@ -1,3 +1,4 @@
+import { normalizeAdapterSelection } from "./stored-model-ref.js";
 import type { HarnessAdapter, HarnessSession } from "@codexhost/harness-adapter";
 import type { StoredThreadRecordV1 } from "@codexhost/mapping-store";
 import {
@@ -476,6 +477,7 @@ export async function executeThreadHandoff(
 
   return createExternalHandoffTarget({
     adapter: targetAdapter,
+    explicitModel: params.targetModel !== undefined,
     sourceCwd,
     targetHarnessId: targetHarnessId as ExternalHarnessId,
     cwd,
@@ -660,6 +662,7 @@ async function createOfficialHandoffTarget(input: {
 }
 
 async function createExternalHandoffTarget(input: {
+  explicitModel: boolean;
   adapter: HarnessAdapter;
   targetHarnessId: ExternalHarnessId;
   cwd: string;
@@ -680,13 +683,22 @@ async function createExternalHandoffTarget(input: {
 }): Promise<ThreadHandoffExecutionResult> {
   const { adapter, targetHarnessId, cwd, repository, runtime, environment } = input;
   const title = normalizeExternalThreadTitle(input.title);
+  const { model, thinkingOptionId: targetThinkingOptionId } = await normalizeAdapterSelection(
+    adapter,
+    {
+      model: input.targetModelRef,
+      thinkingOptionId: input.targetThinkingOptionId,
+    },
+    cwd,
+    undefined,
+    !input.explicitModel,
+  );
+  const targetModelRef = input.explicitModel ? input.targetModelRef : model;
   const transportModelId =
-    input.targetModelRef || input.targetThinkingOptionId
+    targetModelRef || targetThinkingOptionId
       ? encodeExternalTransportSelection(targetHarnessId, {
-          ...(input.targetModelRef ? { model: input.targetModelRef } : {}),
-          ...(input.targetThinkingOptionId
-            ? { thinkingOptionId: input.targetThinkingOptionId }
-            : {}),
+          ...(targetModelRef ? { model: targetModelRef } : {}),
+          ...(targetThinkingOptionId ? { thinkingOptionId: targetThinkingOptionId } : {}),
         })
       : transportModelIdForHarness(targetHarnessId);
 
@@ -718,8 +730,8 @@ async function createExternalHandoffTarget(input: {
       kind: "create",
       cwd,
       environment: threadDelegationEnvironment(environment, record.hostThreadId),
-      ...(input.targetModelRef ? { model: input.targetModelRef } : {}),
-      ...(input.targetThinkingOptionId ? { thinkingOptionId: input.targetThinkingOptionId } : {}),
+      ...(targetModelRef ? { model: targetModelRef } : {}),
+      ...(targetThinkingOptionId ? { thinkingOptionId: targetThinkingOptionId } : {}),
     });
   } catch {
     await repository.removeProvisional(record.hostThreadId).catch(() => undefined);
@@ -763,10 +775,8 @@ async function createExternalHandoffTarget(input: {
         sessionId: record.hostThreadId,
         thread,
         turns: [],
-        ...(input.targetModelRef ? { requestedModel: input.targetModelRef } : {}),
-        ...(input.targetThinkingOptionId
-          ? { requestedThinkingOptionId: input.targetThinkingOptionId }
-          : {}),
+        ...(targetModelRef ? { requestedModel: targetModelRef } : {}),
+        ...(targetThinkingOptionId ? { requestedThinkingOptionId: targetThinkingOptionId } : {}),
       });
       return {
         ok: true as const,

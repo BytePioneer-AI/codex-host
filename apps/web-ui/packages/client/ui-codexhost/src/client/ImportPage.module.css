@@ -148,6 +148,17 @@
   flex: none;
 }
 
+.harnessTabs {
+  align-self: flex-start;
+  max-width: 100%;
+  --dsh-st-icon: 14px;
+}
+
+.harnessTabs [role="tab"],
+.harnessTabs [role="tablist"] > [aria-hidden="true"] {
+  border-radius: var(--dsw-radius-pill);
+}
+
 /* Harness & Host chips. */
 .tabs {
   display: flex;

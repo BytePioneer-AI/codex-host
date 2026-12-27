@@ -3,7 +3,7 @@ import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "rea
 import {
   Button,
   Checkbox,
-  IconLoadingOutlineRegular,
+  StateDot,
   Modal,
   SelectField,
   type SelectFieldOption,
@@ -543,17 +543,24 @@ export function PairingReportBanner({
           </button>
         </div>
       </div>
-      {expanded && (
-        <ul className={css.pairingStepList}>
-          {report.results.map((step, index) => (
-            <PairingStepRow
-              key={`${step.targetPeerId}-${step.introducedHost}-${String(index)}`}
-              step={step}
-              t={t}
-            />
-          ))}
-        </ul>
-      )}
+      <div
+        className={css.pairingDetailsCollapse}
+        data-open={expanded ? "true" : "false"}
+        aria-hidden={!expanded}
+        inert={!expanded || undefined}
+      >
+        <div className={css.pairingDetailsCollapseInner}>
+          <ul className={css.pairingStepList}>
+            {report.results.map((step, index) => (
+              <PairingStepRow
+                key={`${step.targetPeerId}-${step.introducedHost}-${String(index)}`}
+                step={step}
+                t={t}
+              />
+            ))}
+          </ul>
+        </div>
+      </div>
     </section>
   );
 }
@@ -1229,17 +1236,24 @@ export function SyncMeshModal({
                 <ResultChevronIcon expanded={detailsExpanded} />
               </button>
             </div>
-            {detailsExpanded && (
-              <ul className={`${css.pairingStepList} ${css.syncResultStepList}`}>
-                {report.results.map((step, index) => (
-                  <PairingStepRow
-                    key={`${step.targetPeerId}-${step.introducedHost}-${String(index)}`}
-                    step={step}
-                    t={t}
-                  />
-                ))}
-              </ul>
-            )}
+            <div
+              className={css.pairingDetailsCollapse}
+              data-open={detailsExpanded ? "true" : "false"}
+              aria-hidden={!detailsExpanded}
+              inert={!detailsExpanded || undefined}
+            >
+              <div className={css.pairingDetailsCollapseInner}>
+                <ul className={`${css.pairingStepList} ${css.syncResultStepList}`}>
+                  {report.results.map((step, index) => (
+                    <PairingStepRow
+                      key={`${step.targetPeerId}-${step.introducedHost}-${String(index)}`}
+                      step={step}
+                      t={t}
+                    />
+                  ))}
+                </ul>
+              </div>
+            </div>
           </div>
         )}
 
@@ -1472,11 +1486,7 @@ export function SyncMeshModal({
                         aria-busy={enablingRelay}
                         onClick={() => void handleEnableRelay(toPeer, row.key)}
                       >
-                        {enablingRelay && (
-                          <span className={css.spinner} aria-hidden="true">
-                            <IconLoadingOutlineRegular size={11} />
-                          </span>
-                        )}
+                        {enablingRelay && <StateDot state="ongoing" size={11} inheritColor />}
                         <span>
                           {t(
                             enablingRelay

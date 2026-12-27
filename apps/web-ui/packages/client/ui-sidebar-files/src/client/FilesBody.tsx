@@ -39,13 +39,14 @@ import {
   WORKSPACE_FILE_DRAG_MIME,
   extractLatestTurnChangedFiles,
   filterItemsByPath,
-  flattenLoadedTreeEntries,
   gitStatusShortLabel,
+  isPathWithinRoot,
   normalizeGitChangedFiles,
   parseFilesSearchQuery,
   relativePathFor,
   resolveGitChangedEntry,
   resolvePathUnderRoot,
+  searchLoadedTreeEntries,
   serializeWorkspaceFileDrag,
   type FilesFilterMode,
   type GitChangedFileItem,
@@ -355,6 +356,7 @@ function FlatFileList({
   readonly items: readonly {
     readonly path: string;
     readonly relativePath: string;
+    readonly referencePath?: string;
     readonly kind: "file" | "directory";
     readonly status?: GitChangedFileItem["status"];
     readonly added?: number;
@@ -395,7 +397,7 @@ function FlatFileList({
                 startWorkspaceFileDrag(
                   event,
                   item.path,
-                  item.relativePath,
+                  item.referencePath ?? item.relativePath,
                   item.kind,
                   dragWorkspaceRoot,
                   sessionId,
@@ -487,6 +489,8 @@ export function FilesBody({
   const params = tab.navigation.params;
   const directory = params !== undefined && "directory" in params ? params.directory : undefined;
   const root = filesRoot(cwd, directory, remoteFilesReady);
+  const isOutsideWorkspace =
+    root !== undefined && (workspaceRoot === undefined || !isPathWithinRoot(workspaceRoot, root));
   const stored = useStore((store) => store.byTab[tab.id]);
   const state = stored?.root === root ? stored : undefined;
   const stateLevelsRef = useRef(state?.levels);
@@ -608,6 +612,7 @@ export function FilesBody({
   useEffect(() => {
     if (
       root === undefined ||
+      isOutsideWorkspace ||
       parsedSearch.mode !== "path" ||
       parsedSearch.needle === "" ||
       filterMode !== "all" ||
@@ -693,6 +698,7 @@ export function FilesBody({
     };
   }, [
     root,
+    isOutsideWorkspace,
     sessionId,
     remoteHost,
     remoteFilesReady,
@@ -889,7 +895,11 @@ export function FilesBody({
 
   const pathSearchItems = (() => {
     if (parsedSearch.mode !== "path" || filterMode !== "all") return [];
-    if (pathSearchState.kind === "ready" && pathSearchState.results.length > 0) {
+    if (
+      !isOutsideWorkspace &&
+      pathSearchState.kind === "ready" &&
+      pathSearchState.results.length > 0
+    ) {
       return pathSearchState.results.map((candidate) => ({
         path: resolvePathUnderRoot(searchBaseRoot, candidate.path),
         relativePath: candidate.path,
@@ -898,13 +908,15 @@ export function FilesBody({
       }));
     }
     if (
+      isOutsideWorkspace ||
       searchPaths === undefined ||
       pathSearchState.kind === "error" ||
       pathSearchState.kind === "unsupported"
     ) {
-      return filterItemsByPath(
-        flattenLoadedTreeEntries(searchBaseRoot, state.levels),
-        (item) => item.relativePath,
+      return searchLoadedTreeEntries(
+        isOutsideWorkspace ? state.root : searchBaseRoot,
+        workspaceRoot,
+        state.levels,
         parsedSearch.needle,
       ).map((item) => ({
         ...item,

@@ -1,5 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { disclaimedMacosAppInvocation } from "@codexhost/harness-discovery";
 import { ZcodeError } from "./errors.js";
 import { record, text } from "./protocol.js";
 import { resolveInstallation, type ZcodeInstallation } from "./installation.js";
@@ -112,26 +113,27 @@ export class CliTransport {
     this.#codingPlan = codingPlan;
     // ZCode Desktop runs its Agent CLI on its own Electron build as Node; the CLI's native
     // plugin modules are built for that runtime. Its tool children inherit the variable, as there.
-    const child = spawn(
+    const invocation = disclaimedMacosAppInvocation(
       installation.runtime,
       [installation.cli, "app-server", "--stdio", "--surface", "desktop"],
-      {
-        cwd: this.options.cwd,
-        env: {
-          ...this.options.environment,
-          ELECTRON_RUN_AS_NODE: "1",
-          // Desktop injects the App version the same way; without it the CLI self-reports its
-          // internal version in the request fingerprint headers (User-Agent, X-ZCode-App-Version),
-          // and the Start Plan gateway rejects those requests as unusual activity.
-          ZCODE_APP_VERSION: installation.version,
-          ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: installation.builtinProviderConfig,
-          ZCODE_PERSONAL_PROVIDER_CONFIG_FILE: installation.personalProviderConfig,
-        },
-        stdio: "pipe",
-        windowsHide: true,
-        detached: process.platform !== "win32",
-      },
+      this.options.environment,
     );
+    const child = spawn(invocation.command, invocation.arguments, {
+      cwd: this.options.cwd,
+      env: {
+        ...this.options.environment,
+        ELECTRON_RUN_AS_NODE: "1",
+        // Desktop injects the App version the same way; without it the CLI self-reports its
+        // internal version in the request fingerprint headers (User-Agent, X-ZCode-App-Version),
+        // and the Start Plan gateway rejects those requests as unusual activity.
+        ZCODE_APP_VERSION: installation.version,
+        ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: installation.builtinProviderConfig,
+        ZCODE_PERSONAL_PROVIDER_CONFIG_FILE: installation.personalProviderConfig,
+      },
+      stdio: "pipe",
+      windowsHide: true,
+      detached: process.platform !== "win32",
+    });
     this.#child = child;
     child.stderr.resume();
     child.on("error", () => this.#fail(new ZcodeError("unavailable", "Could not start ZCode")));
@@ -198,9 +200,17 @@ export class CliTransport {
     clearTimeout(pending.timer);
     if (message.error) {
       // Native error text may echo request data; report only the numeric protocol code.
-      const code = record(message.error).code;
-      const kind =
-        code === -32601
+      const error = record(message.error);
+      const code = error.code;
+      // A deferred draft that was never persisted fails ZCode's lineage check on resume: its
+      // Session exists nowhere, so it is reported as missing. The message classifies only.
+      const missingLineage =
+        code === -32603 &&
+        typeof error.message === "string" &&
+        error.message.includes("project.session-lineage-invalid");
+      const kind = missingLineage
+        ? "sessionNotFound"
+        : code === -32601
           ? "unsupported"
           : code === -32602
             ? "invalidRequest"
@@ -290,16 +300,33 @@ export class CliTransport {
     this.#child.stdin.write(JSON.stringify(message) + "\n");
   }
 
-  #call(method: string, params: unknown, timeoutMs?: number): Promise<unknown> {
+  #call(
+    method: string,
+    params: unknown,
+    timeoutMs?: number,
+    softTimeout = false,
+  ): Promise<unknown> {
     if (!this.#child || this.#closed || this.#fault)
       return Promise.reject(this.#fault ?? new ZcodeError("invalidState", "ZCode is closed"));
     const id = ++this.#nextId;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(
-        () =>
+        () => {
+          const pending = this.#pending.get(id);
+          // A best-effort request abandons only itself; a missing reply must not fault a live transport.
+          if (softTimeout) {
+            if (pending) {
+              this.#pending.delete(id);
+              pending.reject(
+                new ZcodeError("unavailable", "ZCode request timed out; delivery is unconfirmed"),
+              );
+            }
+            return;
+          }
           this.#fail(
             new ZcodeError("unavailable", "ZCode request timed out; delivery is unconfirmed"),
-          ),
+          );
+        },
         timeoutMs ?? this.options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
       );
       this.#pending.set(id, { resolve, reject, timer });
@@ -307,9 +334,22 @@ export class CliTransport {
     });
   }
 
-  request(method: NativeMethod, params: Record<string, unknown> = {}): Promise<unknown> {
+  /**
+   * Sends one native request. `softTimeout` rejects only this request when its reply is
+   * missing, leaving the transport usable for later calls.
+   */
+  request(
+    method: NativeMethod,
+    params: Record<string, unknown> = {},
+    options?: { timeoutMs?: number; softTimeout?: boolean },
+  ): Promise<unknown> {
     const call = nativeCall(method, params, this.#context);
-    return this.#call(call.method, call.params, call.timeoutMs);
+    return this.#call(
+      call.method,
+      call.params,
+      options?.timeoutMs ?? call.timeoutMs,
+      options?.softTimeout === true,
+    );
   }
 
   async listen(

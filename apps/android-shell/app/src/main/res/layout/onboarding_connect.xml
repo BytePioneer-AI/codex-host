@@ -1,0 +1,90 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/connectContent"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:layout_weight="1"
+    android:gravity="center"
+    android:orientation="vertical"
+    android:paddingHorizontal="20dp"
+    android:paddingBottom="16dp"
+    android:visibility="gone">
+
+    <TextView
+        style="@style/OnboardingTitle"
+        android:layout_marginBottom="16dp"
+        android:text="@string/onboarding_connect"
+        android:textSize="25sp" />
+
+    <com.google.android.material.card.MaterialCardView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        app:cardBackgroundColor="@color/onboarding_glass_fill"
+        app:cardCornerRadius="24dp"
+        app:cardElevation="0dp"
+        app:strokeColor="@color/onboarding_glass_stroke"
+        app:strokeWidth="1dp">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:padding="16dp">
+
+            <TextView
+                style="@style/OnboardingRowTitle"
+                android:text="@string/onboarding_qr_title" />
+
+            <TextView
+                style="@style/OnboardingRowBody"
+                android:text="@string/onboarding_qr_body" />
+
+            <View style="@style/OnboardingDivider" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <TextView
+                        style="@style/OnboardingRowTitle"
+                        android:text="@string/onboarding_alerts_title" />
+
+                    <TextView
+                        style="@style/OnboardingRowBody"
+                        android:text="@string/onboarding_alerts_body" />
+                </LinearLayout>
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/enableAlertsButton"
+                    style="@style/OnboardingSecondary"
+                    android:layout_marginStart="8dp"
+                    android:insetTop="8dp"
+                    android:insetBottom="8dp"
+                    android:minWidth="64dp"
+                    android:paddingStart="12dp"
+                    android:paddingEnd="12dp"
+                    android:textSize="13sp"
+                    app:backgroundTint="@color/onboarding_accent_tint" />
+            </LinearLayout>
+
+            <View style="@style/OnboardingDivider" />
+
+            <TextView
+                style="@style/OnboardingRowTitle"
+                android:text="@string/onboarding_camera_title" />
+
+            <TextView
+                style="@style/OnboardingRowBody"
+                android:text="@string/onboarding_camera_body" />
+        </LinearLayout>
+    </com.google.android.material.card.MaterialCardView>
+</LinearLayout>

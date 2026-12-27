@@ -52,6 +52,10 @@
       "types": "./dist/group-chat-pure.d.ts",
       "import": "./dist/group-chat-pure.js"
     },
+    "./schedules": {
+      "types": "./dist/schedules-pure.d.ts",
+      "import": "./dist/schedules-pure.js"
+    },
     "./schemas": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"

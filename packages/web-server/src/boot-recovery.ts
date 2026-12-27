@@ -12,13 +12,21 @@
  *   downloads and remove it automatically once `#root` mounts.
  */
 export const BOOT_RECOVERY_SCRIPT = `(() => {
-  // The Tauri desktop shell is intentionally absent from this list: its WKWebView/WebView2
-  // window has no address bar or reload control, so a failed entry bundle strands it exactly
-  // like a PWA. Shells that carry their own native recovery stay excluded.
+  const getMobileSwitcher = () => {
+    const mobile = globalThis.__codexhostMobileHostSwitcher;
+    if (typeof mobile?.openHostSwitcher === "function") return mobile;
+    const android = globalThis.__codexhostAndroidHostSwitcher;
+    if (typeof android?.openHostSwitcher === "function") return android;
+    return null;
+  };
+  // The Tauri desktop shell and Android/iOS mobile shells stay enabled here: their WebView
+  // windows have no address bar or reload control, so a failed entry bundle strands them
+  // like a PWA (and mobile shells expose Switch computer in the overlay). Other shells that
+  // carry their own native recovery remain excluded.
   if (
     "dshDesktop" in globalThis ||
     "dshDesktopBoot" in globalThis ||
-    globalThis.__CODEXHOST_NATIVE_SHELL__ === true
+    (globalThis.__CODEXHOST_NATIVE_SHELL__ === true && getMobileSwitcher() === null)
   ) {
     return;
   }
@@ -164,7 +172,25 @@ export const BOOT_RECOVERY_SCRIPT = `(() => {
         location.reload();
       });
     });
-    card.append(heading, message, button);
+    const mobileSwitcher = getMobileSwitcher();
+    if (mobileSwitcher) {
+      const switchButton = document.createElement("button");
+      switchButton.type = "button";
+      switchButton.setAttribute("data-boot-recovery-action", "switch-host");
+      switchButton.style.cssText =
+        "margin-left:10px;padding:10px 20px;border:1px solid " +
+        (dark ? "rgba(255,255,255,0.16)" : "rgba(0,0,0,0.14)") +
+        ";border-radius:10px;font:inherit;font-weight:500;cursor:pointer;background:transparent;color:inherit;";
+      switchButton.textContent = zh ? "切换电脑" : "Switch computer";
+      switchButton.addEventListener("click", () => {
+        try {
+          mobileSwitcher.openHostSwitcher();
+        } catch {}
+      });
+      card.append(heading, message, button, switchButton);
+    } else {
+      card.append(heading, message, button);
+    }
     overlay.append(card);
     host.append(overlay);
   };

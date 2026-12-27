@@ -65,13 +65,19 @@
   font-variant-numeric: tabular-nums;
 }
 
-.viewport {
+.fullscreen {
   flex: 1;
   min-height: 0;
-  overflow: auto;
   overscroll-behavior: contain;
-  cursor: grab;
   background: var(--dsw-alias-markdown-code-block);
+}
+
+.viewport {
+  overflow: auto;
+}
+
+.viewport[data-pannable] {
+  cursor: grab;
 }
 
 .viewport[data-dragging] {
@@ -84,7 +90,6 @@
   width: max-content;
   min-width: 100%;
   min-height: 100%;
-  padding: 24px;
 }
 
 .image {

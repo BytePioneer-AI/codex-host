@@ -821,10 +821,18 @@ export async function locateGrokNativeSessionInStores(
     }
     if (!isRecord(parsed)) continue;
     const info = parsed.info;
-    const cwd =
-      isRecord(info) && typeof info.cwd === "string" && info.cwd.length > 0
-        ? path.resolve(info.cwd)
-        : path.resolve(decodeURIComponent(entry.name));
+    let cwd: string | undefined;
+    if (isRecord(info) && typeof info.cwd === "string" && info.cwd.length > 0) {
+      cwd = path.resolve(info.cwd);
+    } else {
+      try {
+        const decoded = decodeURIComponent(entry.name);
+        if (decoded.length > 0) cwd = path.resolve(decoded);
+      } catch {
+        continue;
+      }
+    }
+    if (!cwd) continue;
     const sourceWorkspaceDir =
       typeof parsed.source_workspace_dir === "string" && parsed.source_workspace_dir.length > 0
         ? path.resolve(parsed.source_workspace_dir)

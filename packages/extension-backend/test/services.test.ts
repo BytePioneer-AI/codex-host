@@ -1,10 +1,12 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, stat, writeFile } from "node:fs/promises";
+import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { expect, it, vi } from "vitest";
 import { ExtensionBackendProcess } from "../src/index.js";
+import { extensionWindowIdForDataDir } from "../src/windows.js";
 import { extensionHarnessPresentationSchema } from "@codexhost/shared-contracts";
 
 it("exposes current activity over isolated backend IPC without inheriting Host secrets", async () => {
@@ -442,5 +444,92 @@ it("gates notification subscriptions on manifest permission and isolates failing
     await denied.stop();
     await legacy.stop();
     await rm(deniedDirectory, { recursive: true, force: true });
+  }
+});
+
+it("cleans up lingering managed floating windows when the backend crashes or disconnects", async () => {
+  const directory = await realpath(await mkdtemp(path.join(tmpdir(), "extension-orphan-window-")));
+  const hostDataDir = path.join(directory, "host");
+  const extDataDir = path.join(directory, "ext");
+  await mkdir(hostDataDir, { recursive: true });
+  await mkdir(extDataDir, { recursive: true });
+
+  const nonce = "0123456789abcdef".repeat(4);
+  const requests: Array<{ nonce: string; action: unknown }> = [];
+  const server = net.createServer((socket) => {
+    let buffer = "";
+    socket.on("data", (chunk) => {
+      buffer += chunk.toString("utf8");
+      const newline = buffer.indexOf("\n");
+      if (newline < 0) return;
+      const parsed = JSON.parse(buffer.slice(0, newline)) as { nonce: string; action: unknown };
+      requests.push(parsed);
+      socket.end(`${JSON.stringify({ ok: true })}\n`);
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("Expected TCP address");
+  await writeFile(
+    path.join(hostDataDir, "desktop-shell-instance.json"),
+    `{"pid":${process.pid},"started_at_micros":13411000000000001,"port":${address.port},"nonce":${JSON.stringify(nonce)}}\n`,
+  );
+
+  const source = `export function activate(ctx) {
+    ctx.handle('open-window', () =>
+      ctx.windows.open({ url: 'http://127.0.0.1:45100/pet', width: 240, height: 280 }),
+    );
+    ctx.handle('crash', () => {
+      setTimeout(() => process.exit(1), 10);
+      return 'crashing';
+    });
+  }`;
+  const entry = path.join(directory, "backend.mjs");
+  await writeFile(entry, source);
+  const { dev, ino } = await stat(directory, { bigint: true });
+  const expectedWindowId = extensionWindowIdForDataDir(extDataDir);
+  const diagnose = vi.fn();
+
+  const backend = new ExtensionBackendProcess({
+    readSettings: async () => ({}),
+    writeSettings: async (values) => values,
+    diagnose,
+  });
+  try {
+    await backend.activate({
+      extensionId: "orphan-pet",
+      extensionDir: directory,
+      dataDir: extDataDir,
+      hostDataDir,
+      url: pathToFileURL(entry).href,
+      hash: createHash("sha256").update(source).digest("hex"),
+      installation: `${dev}:${ino}`,
+    });
+
+    await backend.invoke("open-window", null);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.action).toMatchObject({
+      extensionWindowOpen: {
+        windowId: expectedWindowId,
+        url: "http://127.0.0.1:45100/pet",
+      },
+    });
+
+    // Simulate abnormal backend crash without running dispose or ctx.windows.close()
+    await backend.invoke("crash", null);
+    await expect.poll(() => requests.length, { timeout: 5_000 }).toBe(2);
+    expect(requests[1]).toEqual({
+      nonce,
+      action: {
+        extensionWindowClose: {
+          windowId: expectedWindowId,
+        },
+      },
+    });
+    expect(diagnose).toHaveBeenCalled();
+  } finally {
+    await backend.stop();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await rm(directory, { recursive: true, force: true });
   }
 });

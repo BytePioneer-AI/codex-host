@@ -1,5 +1,9 @@
 import { useMemo, useState } from "react";
-import { ApprovalCard, type ApprovalCardAction } from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  ApprovalCard,
+  triggerMobileHapticNotification,
+  type ApprovalCardAction,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ApprovalReview, PendingQuestion, QuestionComposerProps } from "./contract/slots.ts";
 import css from "./ApprovalReviewPanel.module.css";
 
@@ -43,6 +47,7 @@ export function ApprovalReviewPanel({ pending, review, t }: ApprovalReviewPanelP
         });
       })
       .catch((cause: unknown) => {
+        triggerMobileHapticNotification("error");
         setBusy(false);
         setError(cause instanceof Error ? cause.message : String(cause));
       });

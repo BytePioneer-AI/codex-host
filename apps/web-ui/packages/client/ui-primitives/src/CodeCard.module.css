@@ -3,6 +3,8 @@
   margin: 16px 0;
   color: var(--dsw-alias-label-primary);
   background: var(--dsw-alias-markdown-code-block);
+  --dsw-elevation-stroke-color: var(--dsw-alias-border-l1);
+  box-shadow: var(--dsw-elevation-stroke);
   border-radius: var(--dsw-radius-lg);
   font: var(--dsw-font-markdown-code-block);
   font-variant-ligatures: none;

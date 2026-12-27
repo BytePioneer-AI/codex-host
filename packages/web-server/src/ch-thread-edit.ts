@@ -11,14 +11,34 @@ export interface EditReceipt {
   message?: string;
 }
 
-/** Prevent overlapping edits of one Thread; other operations keep their existing Host checks. */
+/** Field of a message to an external Harness that states the sending page's suggestion switch. */
+export function composerSuggestionsParam(
+  owner: string,
+  composerSuggestions: boolean | undefined,
+): { composerSuggestions?: boolean } {
+  return owner === "external" && typeof composerSuggestions === "boolean"
+    ? { composerSuggestions }
+    : {};
+}
+
+function ensureSentence(text: string): string {
+  const trimmed = text.trim();
+  if (!trimmed) return "";
+  return /[.!?。！？]$/u.test(trimmed) ? trimmed : `${trimmed}.`;
+}
+
+/** Prevent overlapping edits/rewinds of one Thread; other operations keep their existing Host checks. */
 export class ChThreadEditing {
-  private readonly busy = new Set<string>();
+  private readonly busy: Set<string>;
+  constructor(busy: Set<string> = new Set<string>()) {
+    this.busy = busy;
+  }
   async edit(input: {
     host: ChHostClient;
     threadId: string;
     seq: number;
     text: string;
+    composerSuggestions?: boolean | undefined;
     displayed: ChThreadHistory | undefined;
     read: () => Promise<ChThreadHistory>;
     reconcile: () => Promise<void>;
@@ -70,16 +90,22 @@ export class ChThreadEditing {
         threadId,
         input: nativeInput,
         clientUserMessageId: randomUUID(),
+        ...composerSuggestionsParam(owner.owner, input.composerSuggestions),
       });
       return { status: "accepted" };
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
+      const detail = ensureSentence(reason);
       return {
         status: reverted ? "reverted" : dispatched ? "unconfirmed" : "rejected",
         message: reverted
-          ? `Host confirmed the rollback, but did not confirm the rerun. ${reason} No automatic resend; check current history.`
+          ? detail
+            ? `Host confirmed the rollback, but did not confirm the rerun. ${detail} No automatic resend; check current history.`
+            : "Host confirmed the rollback, but did not confirm the rerun. No automatic resend; check current history."
           : dispatched
-            ? `Host did not confirm the edit. ${reason} No automatic resend; check current history.`
+            ? detail
+              ? `Host did not confirm the edit. ${detail} No automatic resend; check current history.`
+              : "Host did not confirm the edit. No automatic resend; check current history."
             : reason,
       };
     } finally {

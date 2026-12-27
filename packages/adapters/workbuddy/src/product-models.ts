@@ -1,6 +1,10 @@
 import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
-import { modelRef } from "@codexhost/adapter-codebuddy";
+import {
+  modelRef,
+  withContextWindowVariants,
+  type CodeBuddyRuntimeProfile,
+} from "@codexhost/adapter-codebuddy";
 import type { HarnessModelCatalog } from "@codexhost/harness-adapter";
 import {
   HARNESS_MODEL_LABEL_MAX_LENGTH,
@@ -21,6 +25,8 @@ export interface WorkBuddyProductModel {
   name: string;
   credits?: string;
   bundledCandidate?: boolean;
+  /** Account-snapshot context budgets this Model can be switched to (e.g. `[300000, 1000000]`). */
+  contextWindowLengths?: number[];
 }
 
 const tiers = new Set(["fast-model", "balanced-model", "primary-model", "deep-model"]);
@@ -42,6 +48,18 @@ function nonBlank(value: unknown): string | undefined {
   if (typeof value !== "string") return;
   const normalized = value.trim();
   return normalized || undefined;
+}
+
+function contextWindowLengthsOf(source: Record<string, unknown>): number[] | undefined {
+  const lengths = record(source.contextWindow).supportedLengths ?? source.supportedLengths;
+  if (!Array.isArray(lengths)) return;
+  const parsed = lengths
+    .map((length) => (typeof length === "string" ? Number(length) : length))
+    .filter(
+      (length): length is number =>
+        typeof length === "number" && Number.isFinite(length) && length > 0,
+    );
+  return parsed.length ? parsed : undefined;
 }
 
 function isBundledChatModel(source: Record<string, unknown>, id: string): boolean {
@@ -105,6 +123,7 @@ export function parseWorkBuddyProductModels(
     if (name.length > HARNESS_MODEL_LABEL_MAX_LENGTH) continue;
     ids.add(id);
     const credits = nonBlank(source.credits);
+    const contextWindowLengths = contextWindowLengthsOf(source);
     parsed.push({
       id,
       name,
@@ -113,6 +132,7 @@ export function parseWorkBuddyProductModels(
         : credits && credits.length <= 64
           ? { credits }
           : {}),
+      ...(contextWindowLengths ? { contextWindowLengths } : {}),
     });
   }
   return parsed;
@@ -169,6 +189,9 @@ export function mergeWorkBuddyProductModels(
   catalog: HarnessModelCatalog,
   productModels: readonly WorkBuddyProductModel[],
   listedIds?: readonly string[],
+  contextWindowVariant?: NonNullable<CodeBuddyRuntimeProfile["contextWindowVariant"]>,
+  options?: readonly Record<string, unknown>[],
+  capabilityModels: readonly WorkBuddyProductModel[] = productModels,
 ): HarnessModelCatalog {
   // A currentValue outside the options has only a synthetic label. Keep its
   // native Thinking support but restore its position and label from the bundle.
@@ -209,10 +232,26 @@ export function mergeWorkBuddyProductModels(
           : productModel.name,
     });
   }
+  const supportsContextWindow = contextWindowVariant
+    ? (modelId: string) => {
+        const model = capabilityModels.find((candidate) => candidate.id === modelId);
+        if (!model?.contextWindowLengths) return undefined;
+        return model.contextWindowLengths.includes(Number(contextWindowVariant.value));
+      }
+    : undefined;
+  const withVariants = (target: HarnessModelCatalog) =>
+    contextWindowVariant
+      ? withContextWindowVariants(
+          target,
+          contextWindowVariant,
+          options ?? [],
+          supportsContextWindow,
+        )
+      : target;
   if (models.length === 0) {
-    return catalog;
+    return withVariants(catalog);
   }
-  return harnessModelCatalogSchema.parse({
+  const merged = harnessModelCatalogSchema.parse({
     ...catalog,
     thinkingOptionsScope: "activeModel",
     models: [
@@ -225,4 +264,5 @@ export function mergeWorkBuddyProductModels(
       ...models,
     ],
   });
+  return withVariants(merged);
 }

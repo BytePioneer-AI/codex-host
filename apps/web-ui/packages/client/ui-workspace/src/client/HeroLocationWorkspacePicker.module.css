@@ -186,7 +186,13 @@
   overflow-y: auto;
 }
 
+.listHighlight {
+  border-radius: var(--dsw-radius-md);
+}
+
 .row {
+  position: relative;
+  z-index: 1;
   display: flex;
   align-items: center;
   gap: 9px;
@@ -203,12 +209,11 @@
   font-weight: 450;
   text-align: left;
   cursor: pointer;
-  transition: background-color 90ms ease;
+  transition: background-color var(--dsw-duration-instant) var(--dsw-ease-out);
 }
 
-.row:hover,
-.rowActive {
-  background: color-mix(in srgb, var(--dsw-alias-label-primary) 8%, transparent);
+.list[data-highlight-disabled] .rowActive {
+  background: var(--dsw-alias-interactive-bg-hover);
 }
 
 .rowIcon {

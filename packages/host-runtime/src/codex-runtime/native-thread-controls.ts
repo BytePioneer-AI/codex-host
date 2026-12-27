@@ -13,6 +13,24 @@ import {
 const isRecord = (value: unknown): value is JsonObject =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
+// Desktop lists native models for the Provider on each Thread. External Threads use
+// a marker, but a user may also have a real Provider with that name. Let Codex decide.
+export function isUnconfiguredExternalModelList(
+  method: string,
+  params: JsonObject,
+  error: unknown,
+): boolean {
+  return (
+    method === "model/list" &&
+    params.modelProvider === "codexhost" &&
+    isRecord(error) &&
+    error.code === -32600 &&
+    isRecord(error.data) &&
+    error.data.type === "modelProviderNotConfigured" &&
+    error.data.modelProvider === params.modelProvider
+  );
+}
+
 export function canInheritOfficialForkModel(
   params: JsonObject,
 ): params is JsonObject & { threadId: string } {
@@ -133,7 +151,7 @@ export async function updateNativeThreadSettings(
   }
 }
 
-function nativeSkills(result: JsonObject) {
+function nativeSkills(result: JsonObject, globalOnly = false) {
   const skills = new Map<string, { name: string; path: string }>();
   const commands = [];
   const warnings: string[] = [];
@@ -147,6 +165,13 @@ function nativeSkills(result: JsonObject) {
       warnings.push(`Codex Skill error: ${JSON.stringify(error)}`);
     }
     for (const skill of entry.skills) {
+      // Filter before deduplication so a repo Skill cannot shadow a global one.
+      if (
+        globalOnly &&
+        (!isRecord(skill) ||
+          (skill.scope !== "user" && skill.scope !== "system" && skill.scope !== "admin"))
+      )
+        continue;
       if (isRecord(skill) && skill.enabled === false) continue;
       const command = harnessCommandDescriptorSchema.safeParse(
         isRecord(skill)
@@ -195,9 +220,13 @@ export function nativeThreadSkillInput(result: JsonObject, name: string): JsonOb
 }
 
 /** A draft has no Thread yet, so it can offer Skills but not `/compact` or `/review`. */
-export function nativeDraftSkillCommands(skills: JsonObject) {
-  const catalog = nativeThreadCommands(skills);
-  return { ...catalog, commands: catalog.commands.filter(({ kind }) => kind === "skill") };
+export function nativeDraftSkillCommands(skills: JsonObject, globalOnly = false) {
+  const { commands, warnings } = nativeSkills(skills, globalOnly);
+  return harnessCommandCatalogSchema.parse({
+    source: "live",
+    commands,
+    ...(warnings.length ? { warnings } : {}),
+  });
 }
 
 export function nativeThreadCommands(skills: JsonObject) {

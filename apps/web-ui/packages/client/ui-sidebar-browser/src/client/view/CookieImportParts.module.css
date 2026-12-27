@@ -1,0 +1,613 @@
+/* Shared visual primitives styling for sidebar browser cookie import surfaces. */
+
+/* ==================== Stepper ==================== */
+
+.stepList {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 16px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  min-width: 0;
+}
+
+.stepItem {
+  display: inline-flex;
+  align-items: center;
+}
+
+.stepStatic,
+.stepButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  background: transparent;
+  border: 0;
+}
+
+.stepButton {
+  border-radius: var(--dsw-radius-xs);
+  cursor: pointer;
+  transition: opacity var(--dsw-duration-fast) var(--dsw-ease-snappy);
+}
+
+.stepButton:hover {
+  opacity: 0.8;
+}
+
+.stepButton:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid
+    var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 2px;
+}
+
+.stepBadge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: var(--dsw-radius-pill);
+  /* ui-style-allow: compact optical step digit size inside 16px indicator */
+  font-size: 10px;
+  line-height: 1;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.stepBadgeCurrent {
+  color: var(--dsw-alias-bg-base);
+  background: var(--dsw-alias-label-primary);
+}
+
+.stepDoneCheck {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  color: var(--dsw-alias-state-success-primary);
+}
+
+.stepBadgeUpcoming {
+  color: var(--dsw-alias-label-tertiary);
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--dsw-alias-border-l3);
+}
+
+.stepLabel {
+  font: var(--dsw-font-xxs-12);
+  white-space: nowrap;
+}
+
+.stepLabelCurrent {
+  color: var(--dsw-alias-label-primary);
+  font-weight: 500;
+}
+
+.stepLabelDone {
+  color: var(--dsw-alias-label-secondary);
+}
+
+.stepLabelUpcoming {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+/* ==================== Browser Icon & Site Tile ==================== */
+
+.browserIcon {
+  display: block;
+  flex: 0 0 auto;
+  object-fit: contain;
+  user-select: none;
+}
+
+.browserIconFallback {
+  display: block;
+  flex: 0 0 auto;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.browserIconDimmed {
+  opacity: 0.45;
+  filter: grayscale(0.75);
+}
+
+.siteTile {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: 0;
+  user-select: none;
+}
+
+.siteTileSm {
+  width: 16px;
+  height: 16px;
+  border-radius: var(--dsw-radius-xs);
+  /* ui-style-allow: optical monogram size inside 16px tile */
+  font-size: 10px;
+}
+
+.siteTileMd {
+  width: 18px;
+  height: 18px;
+  /* ui-style-allow: optical concentric radius for 18px tile */
+  border-radius: 5px;
+  font-size: var(--dsw-font-xxxs-11-font-size);
+}
+
+.siteTileLg {
+  width: 20px;
+  height: 20px;
+  /* ui-style-allow: optical concentric radius for 20px tile */
+  border-radius: 6px;
+  font-size: var(--dsw-font-xxxs-11-font-size);
+}
+
+.tileToneMuted {
+  color: var(--dsw-alias-label-tertiary);
+  background: var(--dsw-alias-bg-module-platform);
+}
+
+/* Deterministic 8-tone vibrant solid site monogram palette with crisp white letters (Light & Dark). */
+.tileTone0 {
+  /* ui-style-allow: deterministic vibrant site monogram palette */
+  color: #ffffff;
+  /* ui-style-allow: deterministic vibrant site monogram palette */
+  background: #16a34a;
+}
+
+.tileTone1 {
+  /* ui-style-allow: deterministic vibrant site monogram palette */
+  color: #ffffff;
+  /* ui-style-allow: deterministic vibrant site monogram palette */
+  background: #0ea5e9;
+}
+
+.tileTone2 {
+  /* ui-style-allow: deterministic vibrant site monogram palette */
+  color: #ffffff;
+  /* ui-style-allow: deterministic vibrant site monogram palette */
+  background: #f59e0b;
+}
+
+.tileTone3 {
+  /* ui-style-allow: deterministic vibrant site monogram palette */
+  color: #ffffff;
+  /* ui-style-allow: deterministic vibrant site monogram palette */
+  background: #ef4444;
+}
+
+.tileTone4 {
+  /* ui-style-allow: deterministic vibrant site monogram palette */
+  color: #ffffff;
+  /* ui-style-allow: deterministic vibrant site monogram palette */
+  background: #6366f1;
+}
+
+.tileTone5 {
+  /* ui-style-allow: deterministic vibrant site monogram palette */
+  color: #ffffff;
+  /* ui-style-allow: deterministic vibrant site monogram palette */
+  background: #14b8a6;
+}
+
+.tileTone6 {
+  /* ui-style-allow: deterministic vibrant site monogram palette */
+  color: #ffffff;
+  /* ui-style-allow: deterministic vibrant site monogram palette */
+  background: #ec4899;
+}
+
+.tileTone7 {
+  /* ui-style-allow: deterministic vibrant site monogram palette */
+  color: #ffffff;
+  /* ui-style-allow: deterministic vibrant site monogram palette */
+  background: #3b82f6;
+}
+
+/* ==================== Split Keychain Guide ==================== */
+
+.keychainSplit {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  min-width: 0;
+  padding: 6px 0;
+}
+
+.keychainMockStage {
+  flex: 0 0 236px;
+  width: 236px;
+  padding: 6px 2px;
+}
+
+.keychainCard {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  box-sizing: border-box;
+  width: 100%;
+  padding: 13px 13px 11px;
+  /* ui-style-allow: miniature macOS Keychain sheet surface */
+  background: linear-gradient(180deg, #fafafa 0%, #f1f2f4 100%);
+  /* ui-style-allow: miniature macOS Keychain sheet radius */
+  border-radius: 11px;
+  /* ui-style-allow: miniature macOS Keychain sheet depth */
+  box-shadow:
+    0 0 0 0.5px rgba(0, 0, 0, 0.14),
+    0 8px 22px -6px rgba(15, 23, 42, 0.2),
+    0 2px 6px rgba(15, 23, 42, 0.08);
+  transform: rotate(-1.2deg);
+}
+
+:global(body[data-ds-dark-theme]) .keychainCard {
+  /* ui-style-allow: miniature macOS Keychain dark sheet surface */
+  background: linear-gradient(180deg, #323338 0%, #27282c 100%);
+  /* ui-style-allow: miniature macOS Keychain dark sheet depth */
+  box-shadow:
+    0 0 0 0.5px rgba(255, 255, 255, 0.14),
+    0 10px 26px -6px rgba(0, 0, 0, 0.52),
+    0 2px 6px rgba(0, 0, 0, 0.3);
+}
+
+.keychainCardTop {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  min-width: 0;
+}
+
+.keychainLockBadge {
+  display: inline-flex;
+  flex: 0 0 34px;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  /* ui-style-allow: miniature macOS Keychain badge tint */
+  color: #4b5563;
+  /* ui-style-allow: miniature macOS Keychain badge surface */
+  background: linear-gradient(180deg, #ffffff 0%, #e5e7eb 100%);
+  border-radius: var(--dsw-radius-sm);
+  /* ui-style-allow: miniature macOS Keychain badge rim */
+  box-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.12),
+    inset 0 1px 0 rgba(255, 255, 255, 0.8);
+}
+
+:global(body[data-ds-dark-theme]) .keychainLockBadge {
+  /* ui-style-allow: miniature macOS Keychain dark badge tint */
+  color: #d1d5db;
+  /* ui-style-allow: miniature macOS Keychain dark badge surface */
+  background: linear-gradient(180deg, #4b4d54 0%, #383a40 100%);
+  /* ui-style-allow: miniature macOS Keychain dark badge rim */
+  box-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.35),
+    inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+
+.keychainCardHeading {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.keychainCardTitle {
+  margin: 0;
+  color: var(--dsw-alias-label-primary);
+  /* ui-style-allow: miniature macOS Keychain schematic text */
+  font-size: 10px;
+  line-height: 1.38;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.keychainCardSubtitle {
+  margin: 0;
+  color: var(--dsw-alias-label-tertiary);
+  /* ui-style-allow: miniature macOS Keychain schematic caption */
+  font-size: 9px;
+  line-height: 1.35;
+}
+
+.keychainPasswordRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.keychainPasswordLabel {
+  flex: 0 0 auto;
+  color: var(--dsw-alias-label-secondary);
+  /* ui-style-allow: miniature macOS Keychain password label */
+  font-size: 9.5px;
+  line-height: 1;
+}
+
+.keychainPasswordBox {
+  display: inline-flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 3px;
+  height: 20px;
+  padding: 0 7px;
+  /* ui-style-allow: miniature macOS Keychain recessed input */
+  background: #ffffff;
+  /* ui-style-allow: miniature macOS Keychain recessed radius */
+  border-radius: 5px;
+  /* ui-style-allow: miniature macOS Keychain recessed stroke */
+  box-shadow:
+    inset 0 1px 1.5px rgba(0, 0, 0, 0.08),
+    0 0 0 0.5px rgba(0, 0, 0, 0.16);
+}
+
+:global(body[data-ds-dark-theme]) .keychainPasswordBox {
+  /* ui-style-allow: miniature macOS Keychain dark recessed input */
+  background: #1d1e22;
+  /* ui-style-allow: miniature macOS Keychain dark recessed stroke */
+  box-shadow:
+    inset 0 1px 1.5px rgba(0, 0, 0, 0.4),
+    0 0 0 0.5px rgba(255, 255, 255, 0.14);
+}
+
+.keychainDot {
+  width: 3.5px;
+  height: 3.5px;
+  background: var(--dsw-alias-label-secondary);
+  border-radius: var(--dsw-radius-pill);
+}
+
+.keychainButtonRow {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding-top: 2px;
+}
+
+.keychainBtnSpacer {
+  flex: 1 1 auto;
+}
+
+.keychainBtnAlways,
+.keychainBtnDeny,
+.keychainBtnAllow {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 20px;
+  padding: 0 7px;
+  /* ui-style-allow: miniature macOS Keychain button radius */
+  border-radius: 5px;
+  /* ui-style-allow: miniature macOS Keychain button font size */
+  font-size: 9.5px;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.keychainBtnAlways {
+  color: var(--dsw-alias-label-tertiary);
+  /* ui-style-allow: miniature macOS Keychain secondary button */
+  background: rgba(120, 120, 128, 0.12);
+  opacity: 0.55;
+}
+
+.keychainBtnDeny {
+  color: var(--dsw-alias-label-secondary);
+  /* ui-style-allow: miniature macOS Keychain secondary button */
+  background: rgba(120, 120, 128, 0.16);
+}
+
+.keychainBtnAllow {
+  position: relative;
+  padding: 0 9px;
+  /* ui-style-allow: miniature macOS system accent Allow button */
+  color: #ffffff;
+  font-weight: 600;
+  /* ui-style-allow: miniature macOS system accent Allow button */
+  background: #007aff;
+  /* ui-style-allow: miniature macOS system accent Allow shadow */
+  box-shadow: 0 1px 2px rgba(0, 122, 255, 0.35);
+}
+
+.keychainBtnAllow::after {
+  position: absolute;
+  inset: -3px;
+  /* ui-style-allow: miniature macOS Allow breathing ring */
+  border: 2px solid #007aff;
+  border-radius: inherit;
+  content: "";
+  pointer-events: none;
+  animation: keychainAllowRing 2.1s var(--dsw-ease-out) infinite;
+}
+
+@keyframes keychainAllowRing {
+  0% {
+    opacity: 0.72;
+    transform: scale(0.98);
+  }
+  70% {
+    opacity: 0;
+    transform: scale(1.28);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.28);
+  }
+}
+
+.keychainGuide {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.keychainSitePillSlot {
+  display: flex;
+  min-width: 0;
+  margin-bottom: 2px;
+}
+
+.keychainGuideTitle {
+  margin: 0;
+  color: var(--dsw-alias-label-primary);
+  font: var(--dsw-font-s-strong-14);
+  font-weight: 600;
+}
+
+.keychainGuidePrimary {
+  margin: 0;
+  color: var(--dsw-alias-label-secondary);
+  font: var(--dsw-font-xs-13);
+}
+
+.keychainGuideSecondary {
+  margin: 0;
+  color: var(--dsw-alias-label-tertiary);
+  font: var(--dsw-font-xxs-12);
+}
+
+/* ==================== Result Summary View ==================== */
+
+.resultView {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 14px 8px 8px;
+  text-align: center;
+}
+
+.resultBadge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 48px;
+  height: 48px;
+  border-radius: var(--dsw-radius-pill);
+  animation: resultBadgePop var(--dsw-duration-slow) var(--dsw-ease-spring) both;
+}
+
+@keyframes resultBadgePop {
+  from {
+    opacity: 0;
+    transform: scale(0.76);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.resultBadgeSuccess {
+  color: var(--dsw-alias-state-success-primary);
+  background: var(--dsw-alias-state-success-tertiary);
+}
+
+.resultBadgeWarning {
+  color: var(--dsw-alias-state-warn-primary);
+  background: var(--dsw-alias-state-warn-tertiary);
+}
+
+.resultBadgeError {
+  color: var(--dsw-alias-state-error-primary);
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 12%, transparent);
+}
+
+.resultTitle {
+  margin: 4px 0 0;
+  color: var(--dsw-alias-label-primary);
+  /* ui-style-allow: result headline optical 15px step between 14px and 16px */
+  font-size: 15px;
+  line-height: 1.4;
+  font-weight: 600;
+}
+
+.resultSubtitle {
+  margin: 0;
+  max-width: 420px;
+  color: var(--dsw-alias-label-secondary);
+  font: var(--dsw-font-xs-13);
+  overflow-wrap: anywhere;
+}
+
+.resultSiteList {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  max-height: 160px;
+  margin-top: 8px;
+  padding: 2px 4px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.resultSiteChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 4px 9px 4px 6px;
+  color: var(--dsw-alias-label-primary);
+  font: var(--dsw-font-xxs-12);
+  background: var(--dsw-alias-bg-layer-1);
+  border-radius: var(--dsw-radius-pill);
+  box-shadow: var(--dsw-elevation-stroke);
+}
+
+.resultSiteChipText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 500px) {
+  .keychainSplit {
+    flex-direction: column;
+    text-align: center;
+    gap: 16px;
+  }
+
+  .keychainMockStage {
+    flex: 0 0 auto;
+    width: min(236px, 100%);
+  }
+
+  .keychainGuide {
+    align-items: center;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stepButton {
+    transition: none;
+  }
+
+  .resultBadge,
+  .keychainBtnAllow::after {
+    animation: none;
+  }
+
+  .keychainBtnAllow::after {
+    opacity: 0;
+  }
+
+  .keychainCard {
+    transform: none;
+  }
+}

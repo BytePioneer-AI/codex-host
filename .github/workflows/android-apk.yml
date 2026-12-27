@@ -6,6 +6,8 @@ on:
       - "apps/android-shell/**"
       - ".github/workflows/android-apk.yml"
   push:
+    branches:
+      - main
     paths:
       - "apps/android-shell/**"
       - ".github/workflows/android-apk.yml"
@@ -13,6 +15,10 @@ on:
 
 permissions:
   contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && format('push-{0}', github.ref) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
 
 jobs:
   debug-apk:

@@ -27,6 +27,9 @@ import {
   GROUPS_UPLOAD_ATTACHMENT_METHOD,
   GROUPS_READ_ATTACHMENT_IMAGE_METHOD,
   GROUPS_OPEN_LOCAL_FILE_METHOD,
+  GROUPS_LIST_INTERACTIONS_METHOD,
+  GROUPS_RESPOND_INTERACTION_METHOD,
+  GROUP_RECORD_INTERACTION_ANSWER_METHOD,
   groupsAddMemberParamsSchema,
   groupsCancelWakeParamsSchema,
   groupsSteerWakeParamsSchema,
@@ -54,11 +57,15 @@ import {
   groupsUploadAttachmentParamsSchema,
   groupsReadAttachmentImageParamsSchema,
   groupsOpenLocalFileParamsSchema,
+  groupsListInteractionsParamsSchema,
+  groupsRespondInteractionParamsSchema,
+  groupsRecordInteractionAnswerParamsSchema,
   jsonValueSchema,
 } from "@codexhost/shared-contracts";
-import { rpcEnvelope, rpcError } from "./desktop-rpc.js";
+import { rpcEnvelope, rpcError, type HostRequestOrigin } from "./desktop-rpc.js";
 import { DelegationControlError } from "./delegation-types.js";
 import type { GroupRoomHost } from "./group-room-host.js";
+import { recordGroupRoomTriggerOrigin } from "./sidebar-browser-prompt.js";
 
 export type GroupRoomRpc = Pick<
   GroupRoomHost,
@@ -89,6 +96,9 @@ export type GroupRoomRpc = Pick<
   | "uploadAttachment"
   | "readAttachmentImage"
   | "openLocalFile"
+  | "listInteractions"
+  | "respondInteraction"
+  | "recordInteractionAnswer"
 >;
 
 function endpoint<T>(
@@ -104,7 +114,7 @@ function endpoint<T>(
 }
 
 const handlers = {
-  [GROUPS_LIST_METHOD]: endpoint(groupsListParamsSchema, (groups) => groups.list()),
+  [GROUPS_LIST_METHOD]: endpoint(groupsListParamsSchema, (groups, params) => groups.list(params)),
   [GROUPS_GET_METHOD]: endpoint(groupsGetParamsSchema, (groups, params) => groups.get(params)),
   [GROUPS_CREATE_METHOD]: endpoint(groupsCreateParamsSchema, (groups, params) =>
     groups.create(params),
@@ -184,18 +194,68 @@ const handlers = {
   [GROUPS_OPEN_LOCAL_FILE_METHOD]: endpoint(groupsOpenLocalFileParamsSchema, (groups, params) =>
     groups.openLocalFile(params),
   ),
+  [GROUPS_LIST_INTERACTIONS_METHOD]: endpoint(
+    groupsListInteractionsParamsSchema,
+    (groups, params) => groups.listInteractions(params),
+  ),
+  [GROUPS_RESPOND_INTERACTION_METHOD]: endpoint(
+    groupsRespondInteractionParamsSchema,
+    (groups, params) => groups.respondInteraction(params),
+  ),
+  [GROUP_RECORD_INTERACTION_ANSWER_METHOD]: endpoint(
+    groupsRecordInteractionAnswerParamsSchema,
+    (groups, params) => groups.recordInteractionAnswer(params),
+  ),
 };
+
+const CLIENT_CHANNEL_PROMPT_TRIGGER_METHODS: ReadonlySet<string> = new Set([
+  GROUPS_CREATE_METHOD,
+  GROUPS_POST_MESSAGE_METHOD,
+]);
 
 export function isGroupMethod(method: string): method is keyof typeof handlers {
   return Object.hasOwn(handlers, method);
 }
 
-export async function handleGroupRoomRequest(request: JsonRpcRequest, groups: GroupRoomRpc) {
+export async function handleGroupRoomRequest(
+  request: JsonRpcRequest,
+  groups: GroupRoomRpc,
+  origin?: HostRequestOrigin,
+) {
   const { method } = request;
   if (!isGroupMethod(method)) return rpcError(request, -32601, "Unknown Group Room method");
+  const isTriggerMethod = CLIENT_CHANNEL_PROMPT_TRIGGER_METHODS.has(method);
+  const effectiveOrigin: HostRequestOrigin = origin ?? "desktop";
   try {
+    if (
+      isTriggerMethod &&
+      request.params &&
+      typeof request.params === "object" &&
+      !Array.isArray(request.params) &&
+      typeof (request.params as { roomId?: unknown }).roomId === "string"
+    ) {
+      recordGroupRoomTriggerOrigin(
+        groups,
+        (request.params as { roomId: string }).roomId,
+        effectiveOrigin,
+      );
+    }
+    const result = await handlers[method](groups, request.params ?? {});
+    if (
+      isTriggerMethod &&
+      result &&
+      typeof result === "object" &&
+      !Array.isArray(result) &&
+      typeof (result as { room?: { roomId?: unknown } }).room?.roomId === "string"
+    ) {
+      recordGroupRoomTriggerOrigin(
+        groups,
+        (result as { room: { roomId: string } }).room.roomId,
+        effectiveOrigin,
+      );
+    }
     return rpcEnvelope(request, {
-      result: jsonValueSchema.parse(await handlers[method](groups, request.params ?? {})),
+      result: jsonValueSchema.parse(result),
     });
   } catch (error) {
     if (!(error instanceof DelegationControlError)) throw error;

@@ -33,13 +33,13 @@
 
 ## 6. 调查结论与边界
 
-- [x] 6.1 编写带来源引用的`调查结论.md`，记录官方SDK、本机Claude和Paseo对照结论
+- [x] 6.1 编写带来源引用的`调查结论.md`，记录官方SDK与本机Claude核验结论
 - [x] 6.2 明确后续最小ClaudeCodeAdapter建议、Tool/Cancel公共契约反馈和仍未验证事实
-- [x] 6.3 记录Anthropic法律、分发、第三方OAuth和程序化计费为独立发布前决策，不把Paseo说明当作政策事实源
+- [x] 6.3 记录Anthropic法律、分发、第三方OAuth和程序化计费为独立发布前决策，仅以官方条款为政策事实源
 
 ## 7. 验证与审计
 
 - [x] 7.1 运行Hermetic测试、Inspect、受控Live场景和脱敏报告生成
 - [x] 7.2 运行`npm run check`、`npm run build`和独立OpenSpec strict validation，记录未执行或环境阻塞项
-- [x] 7.3 审计Git状态，确认Paseo引用、原始Capture、Transcript、Prompt、账号、完整ID和本地路径未进入版本控制
+- [x] 7.3 审计Git状态，确认原始Capture、Transcript、Prompt、账号、完整ID和本地路径未进入版本控制
 - [x] 7.4 审计变更未修改HarnessAdapter、PiAdapter、Protocol Core、Host Runtime、Renderer、Mapping Store或产品路由

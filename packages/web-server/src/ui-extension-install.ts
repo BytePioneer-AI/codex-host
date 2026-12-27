@@ -108,12 +108,21 @@ export async function installExtensionPackage(
     join(directory, "package.json"),
     JSON.stringify({ private: true, name: "codexhost-ui-extension", version: "0.0.0" }),
   );
+  // npm 10's pacote can invoke prepare directly when packing directories and Git
+  // checkouts despite --ignore-scripts. Use an absolute no-op shell so package
+  // binaries cannot shadow it. If unavailable, preparation must fail closed.
+  const scriptShell =
+    process.platform === "win32"
+      ? join(process.env.ProgramFiles ?? "C:\\Program Files", "Git", "usr", "bin", "true.exe")
+      : "/usr/bin/true";
   // Git dependencies can spawn another npm process; keep scripts disabled there as well.
   const environment = withNodeRuntimeOnPath(process.env);
   for (const key of Object.keys(environment)) {
-    if (key.toLowerCase() === "npm_config_ignore_scripts") Reflect.deleteProperty(environment, key);
+    if (/^npm_config_(ignore_scripts|script_shell)$/iu.test(key))
+      Reflect.deleteProperty(environment, key);
   }
   environment.npm_config_ignore_scripts = "true";
+  environment.npm_config_script_shell = scriptShell;
   const scope = /^(@[^/]+)\//u.exec(spec)?.[1];
   // Resolve before entering the package directory: a bare npm.cmd can derive
   // its own prefix from cwd on Windows rather than from the installed shim.
@@ -132,6 +141,8 @@ export async function installExtensionPackage(
       "--global=false",
       "--workspaces=false",
       "--ignore-scripts",
+      "--script-shell",
+      scriptShell,
       "--install-links",
       "--omit=dev",
       "--legacy-peer-deps",

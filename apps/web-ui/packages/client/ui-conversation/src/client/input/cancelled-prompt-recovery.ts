@@ -333,6 +333,14 @@ export class CancelledPromptRecovery {
     this.trimGlobalSubmissions();
   }
 
+  /** Consume and return a remembered lossless submission snapshot for one prompt `requestId`. */
+  takeRemembered(requestId: string): RecoverableComposerSubmission | undefined {
+    const entry = this.submissions.get(requestId);
+    if (entry === undefined) return undefined;
+    this.submissions.delete(requestId);
+    return entry.submission;
+  }
+
   /** Mark one submission as already restored by failed-send handling so cancel never duplicates it. */
   markFailed(requestId: string): void {
     this.submissions.delete(requestId);

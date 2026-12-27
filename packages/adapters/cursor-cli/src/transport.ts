@@ -91,7 +91,7 @@ export class CursorTransport {
     const process = AcpProcess.spawn({
       invocation,
       cwd: this.options.cwd,
-      environment: this.options.environment,
+      environment: { ...this.options.environment, NO_OPEN_BROWSER: "1" },
       ...(this.options.timeoutMs === undefined ? {} : { timeoutMs: this.options.timeoutMs }),
       stderr: "discard",
       onSessionUpdate: (notification) => {

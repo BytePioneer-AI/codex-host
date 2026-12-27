@@ -6,7 +6,6 @@ export interface ReorderableWorkspace {
 export interface WorkspaceReorderContext {
   readonly sectionOf?: ReadonlyMap<string, string> | ReadonlySet<string> | undefined;
   readonly sectionOrders?: ReadonlyMap<string, readonly string[]> | undefined;
-  readonly parents?: ReadonlyMap<string, string | undefined> | undefined;
 }
 
 export interface WorkspaceDropAnchor {
@@ -52,18 +51,12 @@ export function canReorderWorkspaces(
     )
       return false;
   }
-  if (
-    context.parents !== undefined &&
-    context.parents.get(sourceId) !== context.parents.get(targetId)
-  ) {
-    return false;
-  }
   return true;
 }
 
 /**
  * Resolve the `beforeWorkspaceId` anchor for dropping `sourceId` before or after `over.id`.
- * Evaluates against the full same-parent sibling list (including collapsed or
+ * Evaluates against the full sibling list (including collapsed or
  * host-filtered siblings) so dropping after the last visible row stays immediately after it.
  * Returns `null` when the drop is invalid or leaves the order unchanged.
  */
@@ -74,15 +67,13 @@ export function resolveWorkspaceDropAnchor(
   context: WorkspaceReorderContext = {},
 ): WorkspaceDropAnchor | null {
   if (!canReorderWorkspaces(allWorkspaces, sourceId, over.id, context)) return null;
-  const owner = context.parents?.get(sourceId);
   const sectionId = sectionIdOf(context.sectionOf, sourceId);
-  const orderedIds =
+  const siblings =
     sectionId === undefined
       ? allWorkspaces.flatMap(({ workspaceId }) =>
           isSectioned(context.sectionOf, workspaceId) ? [] : [workspaceId],
         )
       : (context.sectionOrders?.get(sectionId) ?? []);
-  const siblings = orderedIds.filter((id) => context.parents?.get(id) === owner);
   const rowIndex = siblings.indexOf(over.id);
   const sourceIndex = siblings.indexOf(sourceId);
   if (rowIndex === -1 || sourceIndex === -1) return null;

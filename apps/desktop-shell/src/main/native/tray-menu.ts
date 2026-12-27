@@ -637,8 +637,11 @@ export function createTrayAndMenuController(
     setBadgeCount(count, sessions = []) {
       badgeCount = Number.isFinite(count) && count > 0 ? Math.floor(count) : 0;
       applyBadge();
-      badgeSessions = sessions;
-      if (isMac) applyDockMenu();
+      // Only the Dock menu needs the sessions, so other platforms do not keep them.
+      if (isMac) {
+        badgeSessions = sessions;
+        applyDockMenu();
+      }
     },
 
     syncBadgeAfterWindowShow(wasVisible) {

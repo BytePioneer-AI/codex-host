@@ -391,7 +391,10 @@ import {
   ExternalThreadSearchRequestError,
   searchExternalThreadOccurrences,
 } from "./external-thread-search.js";
-import { executeExternalThreadRollback } from "./external-thread-rollback.js";
+import {
+  executeExternalThreadRollback,
+  externalTurnAdmissionBusy,
+} from "./external-thread-rollback.js";
 import {
   createExternalThreadRecordInput,
   createProductionExternalThreadStore,
@@ -10754,7 +10757,7 @@ export class AppServerHost {
     }
     // Admission belongs to the caller. A steering replacement retains its
     // reservation until this command starts, after the old Turn has stopped.
-    if (thread.running || thread.activeTurnId || thread.admittingTurnId) {
+    if (externalTurnAdmissionBusy(thread)) {
       throw new ExternalCommandError(
         -32072,
         "External Thread already has an active operation",
@@ -12871,12 +12874,7 @@ export class AppServerHost {
   }
 
   #externalThreadBusy(thread: ExternalThread): boolean {
-    return (
-      thread.running ||
-      thread.activeTurnId !== null ||
-      thread.admittingTurnId !== null ||
-      this.#externalSteering.hasPending(thread.id)
-    );
+    return externalTurnAdmissionBusy(thread) || this.#externalSteering.hasPending(thread.id);
   }
 
   #externalThreadActive(thread: ExternalThread): boolean {
@@ -13969,12 +13967,7 @@ export class AppServerHost {
     if (!this.#externalSessionAvailable(thread)) {
       throw new ExternalSteerError(-32073, "External Thread is no longer available");
     }
-    if (
-      thread.running ||
-      thread.activeTurnId ||
-      thread.admittingTurnId ||
-      this.#pendingExternalCommandRequests.has(thread.id)
-    ) {
+    if (externalTurnAdmissionBusy(thread) || this.#pendingExternalCommandRequests.has(thread.id)) {
       throw new ExternalSteerError(
         -32072,
         "External Thread already has an active Turn",

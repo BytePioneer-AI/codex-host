@@ -405,6 +405,10 @@ it("reads an applied-but-unacknowledged rollback from Host without treating it a
   const result = await edit(seq);
   assert.ok(result.ok);
   assert.equal((result.value as { status: string }).status, "unconfirmed");
+  assert.equal(
+    (result.value as { message?: string }).message,
+    "Host did not confirm the edit. Reply lost after rollback. No automatic resend; check current history.",
+  );
   assert.equal(source.turns.length, 0);
   assert.equal(host.requests.filter((r) => r.method === "thread/revert").length, 1);
   assert.equal(

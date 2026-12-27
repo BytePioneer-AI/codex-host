@@ -43,6 +43,10 @@ export function apply(ctx: Context): void {
           inject: (): HtmlBodyInjected => ({
             read: (sessionId, path, options, signal) =>
               ctx.remote.workspaceFiles.readBytes(sessionId, path, options, signal),
+            stat: (sessionId, path, signal) =>
+              ctx.remote.workspaceFiles.stat(sessionId, path, signal),
+            changes: (sessionId, path, signal) =>
+              ctx.remote.workspaceFiles.changes(sessionId, path, signal),
           }),
         },
         LazyHtmlBody,

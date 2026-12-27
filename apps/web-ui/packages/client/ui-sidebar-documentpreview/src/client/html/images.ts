@@ -7,7 +7,7 @@ import type { DocumentFileBytes, SessionFile } from "../rpc.ts";
 export interface ImageReader {
   readonly read: ClientRemote["workspaceFiles"]["readBytes"];
   readonly signal: AbortSignal;
-  readonly addResource: (address: string) => void;
+  readonly addResource: (address: string, version?: string | null, path?: string) => void;
 }
 
 const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
@@ -67,7 +67,10 @@ export async function imageUrl(
         continue;
       }
       if ("path" in details && typeof details.path === "string") {
-        addResource(sessionFileAddress(file.sessionId, details.path));
+        addResource(
+          sessionFileAddress(file.sessionId, details.path),
+          code === "workspace-file/not-found" ? null : undefined,
+        );
       }
       return undefined;
     }
@@ -75,7 +78,7 @@ export async function imageUrl(
     budget.remaining -= part.data.length;
     if (!first) {
       first = part;
-      addResource(sessionFileAddress(file.sessionId, part.absolutePath));
+      addResource(sessionFileAddress(file.sessionId, part.absolutePath), part.version, path);
     }
     if (
       part.offset !== offset ||

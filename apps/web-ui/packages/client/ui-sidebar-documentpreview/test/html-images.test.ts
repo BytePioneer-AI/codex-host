@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
 import { expect, it } from "vitest";
+import { Context } from "@deepseek-ai/cordis";
+import { ResourceRegistry } from "@deepseek-ai/dsh-client-resources/src/client/resources.ts";
 import { RemoteError } from "@deepseek-ai/dsh-typert-protocol";
 import { sessionFileAddress } from "@deepseek-ai/dsh-util-workspace-path";
+import { ResourceGroup } from "../src/client/document/resource-group.ts";
 import { createBasicHtmlDocument, type HtmlPreview } from "../src/client/html/basic-document.ts";
 
 const bytes = (text: string) => new TextEncoder().encode(text);
@@ -9,7 +12,11 @@ const png = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
 const session = "web-remote:peer";
 const address = sessionFileAddress(session, "/work/page.html");
 
-function preview(source: string, files: Record<string, Uint8Array<ArrayBuffer>>) {
+function preview(
+  source: string,
+  files: Record<string, Uint8Array<ArrayBuffer>>,
+  group?: ResourceGroup,
+) {
   const reads: unknown[] = [];
   const resources = new Set<string>();
   const controller = new AbortController();
@@ -17,7 +24,10 @@ function preview(source: string, files: Record<string, Uint8Array<ArrayBuffer>>)
   const options: HtmlPreview = {
     address,
     signal: controller.signal,
-    addResource: (path) => resources.add(path),
+    addResource: (path, version) => {
+      resources.add(path);
+      group?.add(path, version);
+    },
     show: (html) => {
       initial = html;
     },
@@ -82,6 +92,34 @@ it("shows sanitized text first and resolves local images using the HTML session 
   ]);
   expect(resources).toContain(sessionFileAddress(session, "/work/art/sub/missing"));
   expect(resources).toContain(sessionFileAddress(session, "/a.svg"));
+});
+
+it("detects images restored or replaced before the first watch snapshot", async () => {
+  const registry = new ResourceRegistry(new Context());
+  const release = registry.register({
+    protocol: "file",
+    async *open(path) {
+      yield { ok: true, value: { absolutePath: path, version: path.endsWith("same") ? "1" : "2" } };
+    },
+  });
+  let changes = 0;
+  const group = new ResourceGroup(registry, () => {
+    changes++;
+  });
+  try {
+    await preview(
+      '<img src="missing"><img src="updated"><img src="same">',
+      {
+        updated: png,
+        same: png,
+      },
+      group,
+    ).result;
+    expect(changes).toBe(2);
+  } finally {
+    group.close();
+    release();
+  }
 });
 
 it("never turns remote base URLs into Host paths", async () => {

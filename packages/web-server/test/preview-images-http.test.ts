@@ -1000,15 +1000,13 @@ function errorCode(body: string): string | undefined {
 }
 
 async function waitForStarted(started: string[], ids: string[]): Promise<void> {
-  await withTimeout(
-    (async () => {
-      while (!ids.every((id) => started.includes(id))) {
-        await delay(5);
-      }
-    })(),
-    1_000,
-    `server admission of ${ids.join(", ")}`,
-  );
+  const deadline = Date.now() + 1_000;
+  while (!ids.every((id) => started.includes(id))) {
+    if (Date.now() >= deadline) {
+      throw new Error(`Timed out: server admission of ${ids.join(", ")}`);
+    }
+    await delay(5);
+  }
   // The budget reservation runs synchronously right after `await auth.gate`.
   await new Promise<void>((resolve) => setImmediate(resolve));
 }
@@ -1147,7 +1145,7 @@ it("bounds in-flight register request counts and releases them on client disconn
   const d = openRawUpload(t, base, {
     previewId: "pv-count-d-000001",
     contentLength: 10,
-    credential: "cred-b",
+    credential: "cred-c",
   });
   const dResponse = await withTimeout(d.response, 1_500, "global request count cap");
   assert.equal(dResponse.status, 429);

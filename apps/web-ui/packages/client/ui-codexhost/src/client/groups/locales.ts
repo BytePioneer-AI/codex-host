@@ -102,6 +102,7 @@ export function groupAnnotationTrayLabels(
 
 export function groupImageAnnotatorLabels(t: TranslateNS<"codexhostGroups">): ImageAnnotatorLabels {
   return {
+    annotate: t("image.annotator.annotate"),
     toolbarAria: t("image.annotator.toolbarAria"),
     toolsGroupAria: t("image.annotator.toolsGroupAria"),
     historyGroupAria: t("image.annotator.historyGroupAria"),

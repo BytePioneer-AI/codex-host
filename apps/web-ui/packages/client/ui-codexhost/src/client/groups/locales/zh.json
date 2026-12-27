@@ -247,6 +247,7 @@
   "host.state.disconnected": "离线",
   "host.state.offline": "离线",
   "image.annotator.addAsNewTip": "作为新附件插入",
+  "image.annotator.annotate": "标注",
   "image.annotator.arrow": "箭头 · A",
   "image.annotator.clear": "清空标注",
   "image.annotator.colorsGroupAria": "标注颜色",

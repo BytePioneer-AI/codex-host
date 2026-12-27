@@ -11,6 +11,7 @@ import type { MessageImageLabels } from "../MessageImage.tsx";
 /** Resolve inline image annotator strings from the conversation namespace. */
 export function imageAnnotatorLabels(t: TranslateNS<"conversation">): ImageAnnotatorLabels {
   return {
+    annotate: t("image.annotator.annotate"),
     toolbarAria: t("image.annotator.toolbarAria"),
     toolsGroupAria: t("image.annotator.toolsGroupAria"),
     historyGroupAria: t("image.annotator.historyGroupAria"),

@@ -9,6 +9,8 @@ import type {
   HarnessId,
 } from "@codexhost/shared-contracts";
 
+import { ACCOUNTS_PROBE_CONCURRENCY, runWithConcurrencyLimit } from "./accounts-cache.js";
+
 /** Returns true when an auth status update changes the active live identity for a Harness. */
 export function hasHarnessActiveIdentityChanged(
   previous: HarnessAuthStatus | undefined,
@@ -116,42 +118,42 @@ export function createHarnessAccounts(
     force: boolean,
     silent: boolean,
     isCurrent: () => boolean,
-  ): Promise<boolean> => {
+  ): Promise<"ok" | "failed" | "fallback"> => {
     let sources: HarnessAccountSourceListResult;
     try {
       sources = await client.listHarnessAccountSources();
     } catch {
-      return false;
+      return "fallback";
     }
-    if (!isCurrent()) return true;
+    if (!isCurrent()) return "ok";
     sourceHarnessIds = new Set(sources.sources.map((source) => source.harnessId));
     for (const source of sources.sources) {
       if (source.harnessName) sourceHarnessNames.set(source.harnessId, source.harnessName);
     }
     onChange();
-    await Promise.all(
-      sources.sources.map(async (source) => {
-        if (initial?.shouldSkipHarness?.(source.harnessId)) return;
-        const generation = harnessGenerations.get(source.harnessId) ?? 0;
-        const isFresh = (): boolean =>
-          isCurrent() && (harnessGenerations.get(source.harnessId) ?? 0) === generation;
-        try {
-          const result = await client.inspectHarnessAccount({
-            harnessId: source.harnessId,
-            ...(force ? { refresh: true } : {}),
-            ...(silent ? { allowCredentialRefresh: false } : {}),
-          });
-          if (!isFresh() || result.harnessId !== source.harnessId) return;
-          replaceHarnessRows(result.harnessId, result);
-        } catch {
-          if (!isFresh()) return;
-          accounts = accounts.filter((account) => account.harnessId !== source.harnessId);
-        }
-        if (isFresh()) {
-          onChange();
-        }
-      }),
-    );
+    let hadFailure = false;
+    await runWithConcurrencyLimit(sources.sources, ACCOUNTS_PROBE_CONCURRENCY, async (source) => {
+      if (initial?.shouldSkipHarness?.(source.harnessId)) return;
+      const generation = harnessGenerations.get(source.harnessId) ?? 0;
+      const isFresh = (): boolean =>
+        isCurrent() && (harnessGenerations.get(source.harnessId) ?? 0) === generation;
+      try {
+        const result = await client.inspectHarnessAccount({
+          harnessId: source.harnessId,
+          ...(force ? { refresh: true } : {}),
+          ...(silent ? { allowCredentialRefresh: false } : {}),
+        });
+        if (!isFresh() || result.harnessId !== source.harnessId) return;
+        replaceHarnessRows(result.harnessId, result);
+      } catch {
+        if (!isFresh()) return;
+        hadFailure = true;
+        accounts = accounts.filter((account) => account.harnessId !== source.harnessId);
+      }
+      if (isFresh()) {
+        onChange();
+      }
+    });
     if (isCurrent()) {
       const pruned = accounts.filter((row) => sourceHarnessIds.has(row.harnessId));
       if (pruned.length !== accounts.length) {
@@ -159,23 +161,26 @@ export function createHarnessAccounts(
         onChange();
       }
     }
-    return true;
+    return hadFailure ? "failed" : "ok";
   };
 
   /**
    * `silent` re-reads what the Host already has without clearing the list or
    * blocking the manual action, for a Host notification that its cache changed.
    */
-  const refresh = async (force = false, options?: { silent?: boolean }): Promise<void> => {
-    if (signal.aborted) return;
+  const refresh = async (
+    force = false,
+    options?: { silent?: boolean },
+  ): Promise<"ok" | "failed" | "skipped"> => {
+    if (signal.aborted) return "skipped";
     const silent = options?.silent === true;
     if (refreshing || (silent && silentRefreshing)) {
       // A notification that lands mid-refresh is replayed once, after that refresh.
       if (silent) pendingSilentRefresh = true;
-      return;
+      return "skipped";
     }
     const client = getClient();
-    if (!client) return;
+    if (!client) return "failed";
     const refreshId = ++currentRefresh;
     const isCurrent = (): boolean => refreshId === currentRefresh && !signal.aborted;
     if (silent) silentRefreshing = true;
@@ -183,6 +188,7 @@ export function createHarnessAccounts(
     if (!silent) {
       onChange();
     }
+    let outcome: "ok" | "failed" | "skipped" = "ok";
     try {
       const progressive =
         client.listHarnessAccountSources && client.inspectHarnessAccount
@@ -195,10 +201,17 @@ export function createHarnessAccounts(
               silent,
               isCurrent,
             )
-          : false;
-      if (progressive || !isCurrent()) return;
+          : "fallback";
+      if (!isCurrent()) return "skipped";
+      if (progressive !== "fallback") {
+        outcome = progressive;
+        return outcome;
+      }
       sourceHarnessIds.clear();
-      if (!client.listHarnessAccounts) return;
+      if (!client.listHarnessAccounts) {
+        outcome = "failed";
+        return outcome;
+      }
       // Legacy Hosts return every Harness in one response. Clearing one identity
       // while that request is pending must discard only its old rows.
       const generations = new Map(harnessGenerations);
@@ -213,11 +226,18 @@ export function createHarnessAccounts(
           ...accounts.filter((row) => !isFresh(row)),
           ...result.accounts.filter(isFresh),
         ]);
+      } else {
+        outcome = "skipped";
       }
     } catch {
       // Do not keep stale identities after authentication changes or a failed query.
       // A silent re-read keeps the list that is already shown.
-      if (isCurrent() && !silent) accounts = [];
+      if (isCurrent()) {
+        outcome = "failed";
+        if (!silent) accounts = [];
+      } else {
+        outcome = "skipped";
+      }
     } finally {
       if (silent) silentRefreshing = false;
       else refreshing = false;
@@ -234,14 +254,14 @@ export function createHarnessAccounts(
         void refresh(false, { silent: true });
       }
     }
+    return outcome;
   };
 
-  const refreshHarness = async (harnessId: HarnessId, force = false): Promise<void> => {
-    if (signal.aborted) return;
+  const refreshHarness = async (harnessId: HarnessId, force = false): Promise<boolean> => {
+    if (signal.aborted) return false;
     const client = getClient();
     if (!client?.inspectHarnessAccount) {
-      await refresh(force, { silent: true });
-      return;
+      return (await refresh(force, { silent: true })) === "ok";
     }
     const generation = bumpHarnessGeneration(harnessId);
     try {
@@ -254,39 +274,40 @@ export function createHarnessAccounts(
         (harnessGenerations.get(harnessId) ?? 0) !== generation ||
         result.harnessId !== harnessId
       ) {
-        return;
+        return false;
       }
       sourceHarnessIds.add(harnessId);
       replaceHarnessRows(harnessId, result);
       onChange();
+      return true;
     } catch {
       // Keep existing cached rows on single-harness resume failure.
+      return false;
     }
   };
 
   const refreshAfterAuthChange = async (
     harnessId: HarnessId,
     liveChanged: boolean,
-  ): Promise<void> => {
+  ): Promise<"ok" | "failed" | "skipped"> => {
     if (liveChanged) {
       clearHarness(harnessId);
       // The account's auth status already refers to the new identity.
       if (initial?.shouldSkipHarness?.(harnessId)) {
         pendingAuthRefreshes.delete(harnessId);
-        return;
+        return "skipped";
       }
       if (sourceHarnessIds.has(harnessId) && getClient()?.inspectHarnessAccount) {
-        await refreshHarness(harnessId, true);
-        return;
+        return (await refreshHarness(harnessId, true)) ? "ok" : "failed";
       }
       // Without a single-Harness probe, retry the forced aggregate read once
       // the in-flight manual refresh has settled rather than dropping it.
       if (refreshing) {
         pendingAuthRefreshes.add(harnessId);
-        return;
+        return "skipped";
       }
     }
-    await refresh(true);
+    return refresh(true);
   };
 
   return {

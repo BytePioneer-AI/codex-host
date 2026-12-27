@@ -14,6 +14,42 @@ const PAUSED_PROBES_STORAGE_KEY = "codexhost.settings.accounts.paused-probes.v1"
 const MAX_SNAPSHOT_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_PAUSED_PROBE_KEYS = 256;
 
+export const ACCOUNTS_PROBE_CONCURRENCY = 2;
+export const ACCOUNTS_SNAPSHOT_FRESH_MS = 45_000;
+
+export async function runWithConcurrencyLimit<T>(
+  items: readonly T[],
+  limit: number,
+  worker: (item: T) => Promise<void>,
+): Promise<void> {
+  if (items.length === 0) return;
+  const workerCount = Math.max(1, Math.min(limit, items.length));
+  let nextIndex = 0;
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (nextIndex < items.length) {
+        const index = nextIndex++;
+        await worker(items[index]!);
+      }
+    }),
+  );
+}
+
+export interface AccountsPageSettledFlags {
+  readonly codex?: boolean;
+  readonly harnessAccounts?: boolean;
+  readonly auth?: boolean;
+  readonly plugins?: boolean;
+}
+
+export interface AccountsPageSettledTimestamps {
+  readonly codex?: number;
+  readonly codexUsage?: number;
+  readonly harnessAccounts?: number;
+  readonly auth?: number;
+  readonly plugins?: number;
+}
+
 export interface CachedCodexUsageEntry {
   readonly credits: AccountCreditsSnapshot;
   readonly freshness: "live" | "cached";
@@ -33,6 +69,85 @@ export interface AccountsPageCachedSnapshot {
   readonly sourceHarnessIds?: readonly HarnessId[];
   readonly authByHarness?: readonly HarnessAuthStatus[];
   readonly plugins?: readonly HarnessPluginDescriptor[];
+  readonly settled?: AccountsPageSettledFlags;
+  readonly settledAt?: AccountsPageSettledTimestamps;
+}
+
+export interface FreshAccountsSnapshotFlags {
+  readonly codex: boolean;
+  readonly codexUsage: boolean;
+  readonly harnessAccounts: boolean;
+  readonly auth: boolean;
+  readonly plugins: boolean;
+}
+
+export function selectAuthProbeTargets<T extends { readonly id: HarnessId }>(
+  candidates: readonly T[],
+  options: {
+    readonly mode: "initial" | "resync" | "refresh";
+    readonly skipInitial: boolean;
+    readonly probed: ReadonlySet<HarnessId>;
+    readonly unavailable: ReadonlySet<HarnessId>;
+    readonly hasPendingLogin: (harnessId: HarnessId) => boolean;
+  },
+): T[] {
+  if (options.mode !== "initial") return [...candidates];
+  if (options.skipInitial) {
+    return candidates.filter((candidate) => options.hasPendingLogin(candidate.id));
+  }
+  return candidates.filter(
+    (candidate) => !options.probed.has(candidate.id) && !options.unavailable.has(candidate.id),
+  );
+}
+
+export function isAccountsSnapshotFresh(
+  snapshot: AccountsPageCachedSnapshot | null,
+  now = Date.now(),
+  freshMs = ACCOUNTS_SNAPSHOT_FRESH_MS,
+): snapshot is AccountsPageCachedSnapshot {
+  if (!snapshot) return false;
+  const age = now - snapshot.savedAt;
+  return age >= 0 && age < freshMs;
+}
+
+function isFreshTimestamp(timestamp: number | undefined, now: number, freshMs: number): boolean {
+  if (typeof timestamp !== "number" || !Number.isFinite(timestamp)) return false;
+  const age = now - timestamp;
+  return age >= 0 && age < freshMs;
+}
+
+export function resolveFreshAccountsSnapshotFlags(
+  snapshot: AccountsPageCachedSnapshot | null,
+  now = Date.now(),
+  freshMs = ACCOUNTS_SNAPSHOT_FRESH_MS,
+): FreshAccountsSnapshotFlags {
+  if (!isAccountsSnapshotFresh(snapshot, now, freshMs) || !snapshot.settled) {
+    return {
+      codex: false,
+      codexUsage: false,
+      harnessAccounts: false,
+      auth: false,
+      plugins: false,
+    };
+  }
+  const hasCodexUsage = Boolean(snapshot.codexUsage && Object.keys(snapshot.codexUsage).length > 0);
+  const sectionFresh = (
+    section: keyof AccountsPageSettledTimestamps,
+    settled: boolean,
+  ): boolean => {
+    if (!settled) return false;
+    const timestamp = snapshot.settledAt?.[section];
+    if (timestamp !== undefined) return isFreshTimestamp(timestamp, now, freshMs);
+    return snapshot.settledAt === undefined;
+  };
+  const codex = sectionFresh("codex", snapshot.settled.codex === true);
+  return {
+    codex,
+    codexUsage: codex && hasCodexUsage && sectionFresh("codexUsage", true),
+    harnessAccounts: sectionFresh("harnessAccounts", snapshot.settled.harnessAccounts === true),
+    auth: sectionFresh("auth", snapshot.settled.auth === true),
+    plugins: sectionFresh("plugins", snapshot.settled.plugins === true),
+  };
 }
 
 export type AccountsPageSnapshotInput = Omit<AccountsPageCachedSnapshot, "version" | "savedAt">;
@@ -135,6 +250,40 @@ function parseSnapshot(raw: unknown, now: number): AccountsPageCachedSnapshot | 
           isObjectRecord(plugin) && typeof plugin.id === "string",
       ) as HarnessPluginDescriptor[])
     : undefined;
+  let settled: AccountsPageSettledFlags | undefined;
+  if (isObjectRecord(raw.settled)) {
+    const next: {
+      codex?: boolean;
+      harnessAccounts?: boolean;
+      auth?: boolean;
+      plugins?: boolean;
+    } = {};
+    if (typeof raw.settled.codex === "boolean") next.codex = raw.settled.codex;
+    if (typeof raw.settled.harnessAccounts === "boolean") {
+      next.harnessAccounts = raw.settled.harnessAccounts;
+    }
+    if (typeof raw.settled.auth === "boolean") next.auth = raw.settled.auth;
+    if (typeof raw.settled.plugins === "boolean") next.plugins = raw.settled.plugins;
+    if (Object.keys(next).length > 0) settled = next;
+  }
+
+  let settledAt: AccountsPageSettledTimestamps | undefined;
+  if (isObjectRecord(raw.settledAt)) {
+    const next: {
+      codex?: number;
+      codexUsage?: number;
+      harnessAccounts?: number;
+      auth?: number;
+      plugins?: number;
+    } = {};
+    for (const key of ["codex", "codexUsage", "harnessAccounts", "auth", "plugins"] as const) {
+      const value = raw.settledAt[key];
+      if (typeof value === "number" && Number.isFinite(value) && value - now <= 60_000) {
+        next[key] = value;
+      }
+    }
+    if (Object.keys(next).length > 0) settledAt = next;
+  }
 
   return {
     version: 1,
@@ -145,6 +294,8 @@ function parseSnapshot(raw: unknown, now: number): AccountsPageCachedSnapshot | 
     ...(sourceHarnessIds ? { sourceHarnessIds } : {}),
     ...(authByHarness ? { authByHarness } : {}),
     ...(plugins ? { plugins } : {}),
+    ...(settled ? { settled } : {}),
+    ...(settledAt ? { settledAt } : {}),
   };
 }
 
@@ -174,6 +325,7 @@ export function writeAccountsPageSnapshot(
   input: AccountsPageSnapshotInput,
   now = Date.now(),
 ): void {
+  const hasSettledAt = input.settledAt && Object.keys(input.settledAt).length > 0;
   const snapshot: AccountsPageCachedSnapshot = {
     version: 1,
     savedAt: now,
@@ -185,6 +337,8 @@ export function writeAccountsPageSnapshot(
     ...(input.sourceHarnessIds ? { sourceHarnessIds: input.sourceHarnessIds } : {}),
     ...(input.authByHarness ? { authByHarness: input.authByHarness.map(sanitizeAuthStatus) } : {}),
     ...(input.plugins ? { plugins: input.plugins } : {}),
+    ...(input.settled ? { settled: input.settled } : {}),
+    ...(hasSettledAt ? { settledAt: input.settledAt } : {}),
   };
   documentSnapshots.set(document, snapshot);
   const storage = storageFor(document);

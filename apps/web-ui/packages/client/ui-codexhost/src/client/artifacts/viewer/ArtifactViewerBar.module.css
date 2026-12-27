@@ -1,0 +1,136 @@
+/* Three-column symmetric viewer header (1fr auto 1fr) for sidebar and main stage. */
+
+.bar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 4px 10px;
+  background: var(--dsw-alias-bg-base);
+  border-bottom: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
+  flex: none;
+}
+
+.barCompact {
+  min-height: 36px;
+  padding: 3px 8px;
+}
+
+.barNarrow {
+  grid-template-columns: minmax(0, 1fr) auto;
+  min-height: 44px;
+  padding: 4px 10px;
+}
+
+.left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.center {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+}
+
+.right {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  min-width: 0;
+}
+
+.kindIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.titleButton {
+  margin: 0;
+  padding: 2px 6px;
+  min-width: 0;
+  border: none;
+  border-radius: var(--dsw-radius-xs);
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font: var(--dsw-font-xs-strong-13);
+  letter-spacing: var(--dsw-tracking-ui);
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.titleButton:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.titleButton:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-alias-brand-primary);
+  outline-offset: 1px;
+}
+
+.titleInput {
+  min-width: 0;
+  width: 100%;
+  max-width: 240px;
+  height: 26px;
+  padding: 0 8px;
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-brand-primary);
+  border-radius: var(--dsw-radius-xs);
+  background: var(--dsw-alias-bg-base);
+  color: var(--dsw-alias-label-primary);
+  font: var(--dsw-font-xs-strong-13);
+  outline: none;
+}
+
+.versionTrigger {
+  font-variant-numeric: tabular-nums;
+  flex: none;
+}
+
+.modeControl {
+  flex: none;
+}
+
+.narrowModeRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  background: var(--dsw-specific-sidebar-fill);
+  border-bottom: var(--dsw-hairline-width) solid var(--dsw-alias-border-l1);
+  flex: none;
+}
+
+.narrowModeRow :global([role="tablist"]) {
+  flex: 1 1 auto;
+}
+
+@media (pointer: coarse) {
+  .titleInput {
+    height: 36px;
+    font-size: var(--dsw-font-base-16-font-size);
+  }
+
+  .bar :global(button) {
+    min-height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .titleButton {
+    transition: none;
+  }
+}

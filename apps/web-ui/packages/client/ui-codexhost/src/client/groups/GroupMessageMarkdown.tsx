@@ -11,6 +11,7 @@ import {
   THREAD_LINK_PATTERN,
   resolveThreadLinkSessionId,
 } from "@deepseek-ai/dsh-client-ui-conversation/thread-reference";
+import { composeArtifactLinkResolver } from "../artifacts/artifact-link-resolver.ts";
 import {
   classifyLinkPath,
   MarkdownDelegateProvider,
@@ -331,27 +332,32 @@ export const AgentMessageMarkdown = memo(function AgentMessageMarkdown({
       "local",
     [threadId, remoteProxySessionId],
   );
-  const resolveThreadLink = useMemo<MarkdownLinkResolver | undefined>(() => {
-    if (onJumpThread === undefined) return undefined;
-    const resolver = (href: string) => {
-      const targetSessionId = resolveThreadLinkSessionId(href, senderHostId);
-      if (targetSessionId === undefined) return undefined;
-      const safeUrl =
-        typeof window !== "undefined"
-          ? (() => {
-              const url = new URL(window.location.href);
-              url.searchParams.set("session", targetSessionId);
-              return url.href;
-            })()
-          : `https://codexhost.local/threads/${encodeURIComponent(targetSessionId)}`;
-      return {
-        href: safeUrl,
-        open: () => {
-          onJumpThread(targetSessionId);
-        },
-      };
-    };
-    return Object.assign(resolver, { autoLinkPattern: THREAD_LINK_PATTERN });
+  const resolveThreadLink = useMemo<MarkdownLinkResolver>(() => {
+    const baseResolver: MarkdownLinkResolver | undefined =
+      onJumpThread === undefined
+        ? undefined
+        : Object.assign(
+            (href: string) => {
+              const targetSessionId = resolveThreadLinkSessionId(href, senderHostId);
+              if (targetSessionId === undefined) return undefined;
+              const safeUrl =
+                typeof window !== "undefined"
+                  ? (() => {
+                      const url = new URL(window.location.href);
+                      url.searchParams.set("session", targetSessionId);
+                      return url.href;
+                    })()
+                  : `https://codexhost.local/threads/${encodeURIComponent(targetSessionId)}`;
+              return {
+                href: safeUrl,
+                open: () => {
+                  onJumpThread(targetSessionId);
+                },
+              };
+            },
+            { autoLinkPattern: THREAD_LINK_PATTERN },
+          );
+    return composeArtifactLinkResolver(baseResolver, { hostId: senderHostId });
   }, [onJumpThread, senderHostId]);
 
   return (

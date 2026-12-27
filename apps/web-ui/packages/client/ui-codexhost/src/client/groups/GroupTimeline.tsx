@@ -113,6 +113,10 @@ import {
 } from "./use-group-timeline-scroll.ts";
 import type { MemberPreviewControl } from "./GroupMemberPreview.tsx";
 import { GroupPendingCardDock } from "../ui-cards/PendingCardDock.tsx";
+import {
+  GroupArtifactEventCards,
+  useGroupArtifactEvents,
+} from "../artifacts/entry/GroupArtifactEvents.tsx";
 import { roomCardScopeKey, uiCardsStore } from "../ui-cards/ui-cards-store.ts";
 import css from "./GroupChatPage.module.css";
 
@@ -241,6 +245,7 @@ export const GroupTimeline = memo(function GroupTimeline({
 }: GroupTimelineProps): ReactNode {
   const timelineFrameRef = useRef<HTMLDivElement | null>(null);
   const galleryRef = useRef<ImageLightboxGalleryContextValue | null>(null);
+  const groupArtifactEvents = useGroupArtifactEvents(room.roomId, room.remote?.hostId);
   const [linkMenu, setLinkMenu] = useState<GroupLinkMenuState | null>(null);
   const activeFilterIds = selectedSenderIds ?? EMPTY_SENDER_FILTER;
   const isFilterActive = activeFilterIds.size > 0;
@@ -1026,6 +1031,7 @@ export const GroupTimeline = memo(function GroupTimeline({
     return (
       <GroupTimelineRow
         msg={msg}
+        artifactEvents={groupArtifactEvents.bySeq.get(msg.seq)}
         deliveryReceipt={inlineSteerReceipts.get(msg.seq)}
         privateVisibilityLabel={privateVisibilityLabel}
         interactionAnswerMemberName={interactionAnswerMemberName}
@@ -1236,6 +1242,13 @@ export const GroupTimeline = memo(function GroupTimeline({
                   <div style={{ height: afterSpacerHeight }} aria-hidden="true" />
                 )}
               </>
+            )}
+
+            {groupArtifactEvents.unanchored.length > 0 && (
+              <GroupArtifactEventCards
+                events={groupArtifactEvents.unanchored}
+                hostId={room.remote?.hostId}
+              />
             )}
 
             <GroupLiveStack

@@ -49,7 +49,11 @@ const DETACHED_TAB_MS = 5 * 60_000;
 /** The browser process exits once no tab has existed for this long. */
 const IDLE_BROWSER_MS = 60_000;
 const SWEEP_MS = 15_000;
-const POPUP_URL_TIMEOUT_MS = 5_000;
+/** Remember self-closed tabs briefly so late viewer attaches close cleanly instead of spawning a blank tab. */
+const RECENTLY_CLOSED_TAB_MS = 60_000;
+/** Cap rapid popup bursts from a single opener tab to prevent malicious popup floods. */
+const POPUP_BURST_LIMIT = 4;
+const POPUP_BURST_WINDOW_MS = 2_000;
 
 export interface SidebarBrowserOptions {
   /** Persistent profile directory owned by the Web server. */
@@ -81,6 +85,8 @@ export class SidebarBrowser {
   private readonly collabListeners = new Set<(tabs: SidebarBrowserCollabTabSummary[]) => void>();
   private readonly popupAdoptedListeners = new Set<(event: AdoptedPopupTabEvent) => void>();
   private readonly pendingPopupChecks = new Set<Promise<void>>();
+  private readonly popupTimestamps = new WeakMap<SidebarBrowserTab, number[]>();
+  private readonly recentlyClosedTabs = new Map<string, number>();
   private context: Promise<BrowserContext> | undefined;
   private readonly peerContexts = new Map<string, Promise<BrowserContext>>();
   private readonly peerOwners = new WeakMap<SidebarBrowserTab, string>();
@@ -326,6 +332,11 @@ export class SidebarBrowser {
         attachDirect?.(ws);
         return;
       }
+      if (!this.tabs.has(key) && this.isRecentlyClosed(key)) {
+        ws.send(JSON.stringify({ type: "closed", reason: "page_closed" }));
+        ws.close(1000, "closed");
+        return;
+      }
       const tab = this.tab(key);
       if (tab === undefined)
         ws.close(
@@ -385,6 +396,7 @@ export class SidebarBrowser {
       }
     }
     if (this.tabs.size >= MAX_TABS) return undefined;
+    this.recentlyClosedTabs.delete(key);
     const tab = new SidebarBrowserTab(
       key,
       () => (peerOwner ? this.peerContext(peerOwner) : this.browser()),
@@ -398,6 +410,13 @@ export class SidebarBrowser {
         ...(this.options.onHandbackResume === undefined
           ? {}
           : { onHandbackResume: this.options.onHandbackResume }),
+        onPageClosed: () => {
+          if (this.tabs.get(key) !== tab) return;
+          this.recentlyClosedTabs.set(key, this.nowFn());
+          this.tabs.delete(key);
+          void tab.close();
+          if (tab.isCollabTab) this.emitCollabChanged();
+        },
         getDefaultUserAgent: () => this.userAgent,
         ...(this.options.thinkingHoldMs === undefined
           ? {}
@@ -461,75 +480,118 @@ export class SidebarBrowser {
   }
 
   /**
-   * Popups opened by collaborative tabs are adopted in-place as new `collab:` tabs so agents
-   * and viewers can switch to them directly. Non-collaborative viewer tabs keep the legacy
-   * close-and-forward behavior.
+   * Adopt popups opened by streamed tabs in-place so `window.opener` and one-time
+   * payment/OAuth redirect states stay alive, then notify the opener's viewers to attach.
    */
   private async popup(page: Page): Promise<void> {
     const opener = await page.opener();
     if (opener === null) return;
     const openerTab = [...this.tabs.values()].find((candidate) => candidate.owns(opener));
-    if (openerTab !== undefined && openerTab.isCollabTab) {
-      const meta = openerTab.collabMeta;
-      const newKey = `collab:${randomUUID()}`;
-      const adoptedTab = this.createTab(
-        newKey,
-        {
-          collabTab: true,
-          createdByAgent: true,
-          ...(meta.boundThreadId === undefined ? {} : { boundThreadId: meta.boundThreadId }),
-          ...(meta.boundAgentLabel === undefined ? {} : { boundAgentLabel: meta.boundAgentLabel }),
-          ...(meta.originHostId === undefined ? {} : { originHostId: meta.originHostId }),
-          initialViewport: openerTab.currentViewport(),
-          initialDevicePreset: openerTab.devicePreset,
-          initialViewportMode: openerTab.viewportMode,
-          ...(openerTab.urlForwardMapping === undefined
-            ? {}
-            : { initialForwardMapping: openerTab.urlForwardMapping }),
-        },
-        this.peerOwners.get(openerTab),
-      );
-      if (adoptedTab !== undefined) {
-        const ready = adoptedTab
-          .adoptPage(page)
-          .then(() => {
-            this.emitCollabChanged();
-          })
-          .catch(async () => {
-            if (this.tabs.get(newKey) === adoptedTab) {
-              this.tabs.delete(newKey);
-              await adoptedTab.close().catch(() => undefined);
-              this.emitCollabChanged();
-            }
-          });
-        const event: AdoptedPopupTabEvent = {
-          openerTabKey: openerTab.key,
-          tabKey: newKey,
-          tab: adoptedTab,
-          ready,
-        };
-        for (const listener of this.popupAdoptedListeners) {
-          try {
-            listener(event);
-          } catch {
-            // Isolate popup observer failures.
-          }
+    if (openerTab === undefined) {
+      await page.close().catch(() => undefined);
+      return;
+    }
+    if (!this.allowPopupFrom(openerTab)) {
+      await page.close().catch(() => undefined);
+      return;
+    }
+    const isCollab = openerTab.isCollabTab;
+    const createdByAgent = openerTab.controlMode === "agent_driving";
+    const meta = openerTab.collabMeta;
+    const newKey = isCollab ? `collab:${randomUUID()}` : `popup:${randomUUID()}`;
+    const adoptedTab = this.createTab(
+      newKey,
+      {
+        collabTab: isCollab,
+        createdByAgent,
+        ...(isCollab && meta.boundThreadId !== undefined
+          ? { boundThreadId: meta.boundThreadId }
+          : {}),
+        ...(isCollab && meta.boundAgentLabel !== undefined
+          ? { boundAgentLabel: meta.boundAgentLabel }
+          : {}),
+        ...(isCollab && meta.originHostId !== undefined ? { originHostId: meta.originHostId } : {}),
+        initialViewport: openerTab.currentViewport(),
+        initialDevicePreset: openerTab.devicePreset,
+        initialViewportMode: openerTab.viewportMode,
+        ...(openerTab.urlForwardMapping === undefined
+          ? {}
+          : { initialForwardMapping: openerTab.urlForwardMapping }),
+      },
+      this.peerOwners.get(openerTab),
+    );
+    if (adoptedTab === undefined) {
+      await page.close().catch(() => undefined);
+      return;
+    }
+    let viewerNotified = false;
+    const notifyViewer = () => {
+      if (viewerNotified || this.tabs.get(newKey) !== adoptedTab) return;
+      viewerNotified = true;
+      const rawUrl = adoptedTab.currentDisplayUrl() ?? page.url();
+      const url = rawUrl && rawUrl !== "about:blank" ? rawUrl : "";
+      openerTab.openRequested({
+        url,
+        tabKey: newKey,
+        collabTab: adoptedTab.isCollabTab,
+        attachOnly: true,
+        createdByAgent,
+      });
+    };
+    const ready = adoptedTab
+      .adoptPage(page, () => {
+        if (adoptedTab.isCollabTab) this.emitCollabChanged();
+        notifyViewer();
+      })
+      .then(() => {
+        if (adoptedTab.isCollabTab) this.emitCollabChanged();
+        notifyViewer();
+      })
+      .catch(async () => {
+        if (this.tabs.get(newKey) === adoptedTab) {
+          this.tabs.delete(newKey);
+          await adoptedTab.close().catch(() => undefined);
+          if (adoptedTab.isCollabTab) this.emitCollabChanged();
         }
-        await ready;
-        return;
+      });
+    const event: AdoptedPopupTabEvent = {
+      openerTabKey: openerTab.key,
+      tabKey: newKey,
+      tab: adoptedTab,
+      ready,
+    };
+    for (const listener of this.popupAdoptedListeners) {
+      try {
+        listener(event);
+      } catch {
+        // Isolate popup observer failures.
       }
     }
-    if (page.url() === "about:blank")
-      await page
-        .waitForURL((url) => url.href !== "about:blank", {
-          waitUntil: "commit",
-          timeout: POPUP_URL_TIMEOUT_MS,
-        })
-        .catch(() => undefined);
-    const url = page.url();
-    await page.close().catch(() => undefined);
-    if (openerTab !== undefined && !this.peerOwners.has(openerTab) && /^https?:/u.test(url))
-      openerTab.openRequested(url);
+    await ready;
+  }
+
+  private allowPopupFrom(openerTab: SidebarBrowserTab): boolean {
+    const now = this.nowFn();
+    const recent = (this.popupTimestamps.get(openerTab) ?? []).filter(
+      (timestamp) => now - timestamp < POPUP_BURST_WINDOW_MS,
+    );
+    if (recent.length >= POPUP_BURST_LIMIT) {
+      this.popupTimestamps.set(openerTab, recent);
+      return false;
+    }
+    recent.push(now);
+    this.popupTimestamps.set(openerTab, recent);
+    return true;
+  }
+
+  private isRecentlyClosed(key: string): boolean {
+    const closedAt = this.recentlyClosedTabs.get(key);
+    if (closedAt === undefined) return false;
+    if (this.nowFn() - closedAt > RECENTLY_CLOSED_TAB_MS) {
+      this.recentlyClosedTabs.delete(key);
+      return false;
+    }
+    return true;
   }
 
   private async sweep(): Promise<void> {
@@ -553,6 +615,9 @@ export class SidebarBrowser {
       }
     }
     if (collabChanged) this.emitCollabChanged();
+    for (const [key, closedAt] of this.recentlyClosedTabs) {
+      if (now - closedAt > RECENTLY_CLOSED_TAB_MS) this.recentlyClosedTabs.delete(key);
+    }
     await this.downloads.prune();
     for (const [id, context] of this.peerContexts) {
       if ([...this.tabs.values()].some((tab) => this.peerOwners.get(tab) === id)) continue;

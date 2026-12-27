@@ -2303,4 +2303,161 @@ describe("SidebarBrowser Wave 4A backend improvements", () => {
       process.off("unhandledRejection", onUnhandled);
     }
   });
+
+  it("adopts collab and non-collab popups in-place, broadcasts attachOnly open messages, enforces burst cap, and cleans up on window.close()", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "codexhost-sb-popup-adopt-"));
+    let now = 10_000;
+    const browser = new SidebarBrowser({
+      profileDirectory: join(dir, "profile"),
+      artifactsDirectory: join(dir, "artifacts"),
+      now: () => now,
+    });
+    const makeFakePopupPage = (openerPage: unknown, initialUrl: string) => {
+      let closed = false;
+      let closeCalls = 0;
+      const fakeCdp = Object.assign(new EventEmitter(), {
+        send: async (command: string) => {
+          if (command === "Page.getFrameTree")
+            return { frameTree: { frame: { id: "popup-main" } } };
+          if (command === "Page.getNavigationHistory") {
+            return { entries: [{ url: initialUrl }], currentIndex: 0 };
+          }
+          return {};
+        },
+        detach: async () => undefined,
+      });
+      const fakeContext = {
+        newCDPSession: async () => fakeCdp,
+      };
+      const popupPage = Object.assign(new EventEmitter(), {
+        opener: async () => openerPage,
+        close: async () => {
+          closeCalls += 1;
+          closed = true;
+        },
+        isClosed: () => closed,
+        context: () => fakeContext,
+        frames: () => [],
+        mainFrame: () => undefined,
+        exposeBinding: async () => undefined,
+        waitForURL: async () => undefined,
+        waitForLoadState: async () => undefined,
+        url: () => initialUrl,
+        title: async () => "Checkout",
+      });
+      return {
+        popupPage,
+        get closeCalls() {
+          return closeCalls;
+        },
+      };
+    };
+
+    try {
+      const browserInternal = browser as unknown as {
+        tabs: Map<string, SidebarBrowserTab>;
+        popup(page: unknown): Promise<void>;
+        isRecentlyClosed(key: string): boolean;
+      };
+
+      // 1. User-clicked popup from an idle collab tab keeps the real Page alive, marks createdByAgent=false,
+      // and broadcasts an attachOnly open message to the opener viewer.
+      const { tab: collabOpener, attachViewer: attachCollabOpener } = createFakeTab({
+        collabTab: true,
+      });
+      const { page: collabOpenerPage } = await collabOpener.ensurePage();
+      browserInternal.tabs.set(collabOpener.key, collabOpener);
+      const openerViewer = attachCollabOpener();
+
+      const checkout = makeFakePopupPage(collabOpenerPage, "https://checkout.example/session/1");
+      await browserInternal.popup(checkout.popupPage);
+
+      assert.equal(checkout.closeCalls, 0, "Adopted popup page must not be closed and reopened");
+      const openMessages = openerViewer.messages.filter((msg) => msg.type === "open");
+      assert.equal(openMessages.length, 1);
+      const adoptedOpen = openMessages[0]!;
+      assert.equal(adoptedOpen.type, "open");
+      assert.equal(adoptedOpen.url, "https://checkout.example/session/1");
+      assert.equal(adoptedOpen.collabTab, true);
+      assert.equal(adoptedOpen.attachOnly, true);
+      assert.equal(adoptedOpen.createdByAgent, false);
+      assert.ok(adoptedOpen.tabKey?.startsWith("collab:"));
+
+      const adoptedTab = browser.getTab(adoptedOpen.tabKey);
+      assert.ok(adoptedTab);
+      assert.equal(adoptedTab.owns(checkout.popupPage as never), true);
+      assert.equal(adoptedTab.collabMeta.createdByAgent, false);
+
+      // Attach a viewer to the adopted popup tab and simulate page calling window.close().
+      const popupMessages: SidebarBrowserServerMessage[] = [];
+      let popupSocketClosed = false;
+      const popupSocket = Object.assign(new EventEmitter(), {
+        OPEN: 1,
+        readyState: 1,
+        bufferedAmount: 0,
+        send: (data: string | Buffer) => {
+          if (!Buffer.isBuffer(data)) {
+            popupMessages.push(JSON.parse(data) as SidebarBrowserServerMessage);
+          }
+        },
+        close: () => {
+          popupSocketClosed = true;
+          popupSocket.emit("close");
+        },
+      });
+      adoptedTab.attach(popupSocket as unknown as WebSocket);
+      checkout.popupPage.emit("close");
+      await setImmediate();
+
+      assert.ok(
+        popupMessages.some((msg) => msg.type === "closed" && msg.reason === "page_closed"),
+        `Expected closed notification on window.close(), got ${JSON.stringify(popupMessages)}`,
+      );
+      assert.equal(popupSocketClosed, true);
+      assert.equal(browser.getTab(adoptedOpen.tabKey), undefined);
+      assert.equal(browserInternal.isRecentlyClosed(adoptedOpen.tabKey), true);
+
+      // 2. Non-collab remote stream tab also adopts popups in-place under `popup:` with collabTab=false
+      // and caps rapid popup bursts cleanly.
+      const { tab: plainOpener, attachViewer: attachPlainOpener } = createFakeTab({
+        collabTab: false,
+      });
+      const { page: plainOpenerPage } = await plainOpener.ensurePage();
+      browserInternal.tabs.set("session-plain:tab-1", plainOpener);
+      const plainViewer = attachPlainOpener();
+
+      const oauthPopups = Array.from({ length: 5 }, (_, index) =>
+        makeFakePopupPage(plainOpenerPage, `https://oauth.example/step/${index}`),
+      );
+      for (const entry of oauthPopups) {
+        await browserInternal.popup(entry.popupPage);
+      }
+
+      const plainOpens = plainViewer.messages.filter((msg) => msg.type === "open");
+      assert.equal(plainOpens.length, 4, "Burst cap should admit 4 rapid popups and drop the 5th");
+      for (const msg of plainOpens) {
+        assert.equal(msg.type, "open");
+        assert.equal(msg.collabTab, false);
+        assert.equal(msg.attachOnly, true);
+        assert.equal(msg.createdByAgent, false);
+        assert.ok(msg.tabKey?.startsWith("popup:"));
+        assert.ok(browser.getTab(msg.tabKey));
+      }
+      assert.equal(oauthPopups[0]!.closeCalls, 0);
+      assert.equal(oauthPopups[4]!.closeCalls, 1, "Excess popup beyond burst cap must be closed");
+
+      // After the burst window passes, new popups are admitted again.
+      now += 2_500;
+      const afterWindow = makeFakePopupPage(plainOpenerPage, "https://oauth.example/after");
+      await browserInternal.popup(afterWindow.popupPage);
+      assert.equal(afterWindow.closeCalls, 0);
+      assert.equal(plainViewer.messages.filter((msg) => msg.type === "open").length, 5);
+
+      await collabOpener.close();
+      await plainOpener.close();
+    } finally {
+      await browser.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

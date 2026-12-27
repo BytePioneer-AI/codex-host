@@ -9,6 +9,48 @@ import type { SidebarBrowserTab } from "./sidebar-browser-tab.ts";
 
 const FONTS_READY_TIMEOUT_MS = 1_500;
 const POPUP_TRACK_SETTLE_TIMEOUT_MS = 2_000;
+const ADOPTED_POPUP_SETTLE_TIMEOUT_MS = 2_000;
+
+/** Wait briefly for a freshly adopted popup page to leave `about:blank` and reach DOMContentLoaded. */
+export async function settleAdoptedPopupPage(page: Page): Promise<void> {
+  if (page.url() === "about:blank" && !page.isClosed()) {
+    await page
+      .waitForURL((url) => url.href !== "about:blank", {
+        waitUntil: "commit",
+        timeout: ADOPTED_POPUP_SETTLE_TIMEOUT_MS,
+      })
+      .catch(() => undefined);
+  }
+  if (!page.isClosed()) {
+    await page
+      .waitForLoadState("domcontentloaded", { timeout: ADOPTED_POPUP_SETTLE_TIMEOUT_MS })
+      .catch(() => undefined);
+  }
+}
+
+export interface AdoptPopupPageHooks {
+  readonly attach: () => Promise<unknown>;
+  readonly markBlankLoading: () => void;
+  readonly observe: () => Promise<void>;
+  readonly refreshAfterSettle: () => void;
+  readonly onAttached?: () => void;
+}
+
+/** Attach an already-created popup page, notify listeners immediately, then observe once settled. */
+export async function adoptPopupPage(page: Page, hooks: AdoptPopupPageHooks): Promise<Page> {
+  await hooks.attach();
+  if (!page.isClosed()) {
+    if (page.url() === "about:blank") hooks.markBlankLoading();
+    else await hooks.observe();
+    hooks.onAttached?.();
+  }
+  await settleAdoptedPopupPage(page);
+  if (!page.isClosed()) {
+    await hooks.observe();
+    hooks.refreshAfterSettle();
+  }
+  return page;
+}
 
 export interface AdoptedPopupTabEvent {
   readonly openerTabKey: string;

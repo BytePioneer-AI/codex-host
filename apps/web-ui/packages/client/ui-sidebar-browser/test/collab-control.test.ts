@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   encodeSidebarBrowserFrameHeader,
+  parseSidebarBrowserClosedMessage,
+  parseSidebarBrowserOpenMessage,
   type SidebarBrowserCollabTabSummary,
   type SidebarBrowserControlState,
   type SidebarBrowserState,
@@ -218,6 +220,182 @@ describe("collaborative attach-only RemoteFrame & BrowserController", () => {
     ]);
 
     void controller.dispose();
+  });
+
+  it("forwards attachOnly popup open messages without re-navigating and closes cleanly on remote closed", () => {
+    setupBrowserEnv();
+    const collabStore = new SidebarBrowserCollabStore();
+    const makePresentation = () =>
+      ({
+        current: [{ type: "visible", visible: true }],
+        mount: vi.fn(() => () => {}),
+        setNativeIframe: vi.fn(),
+        setEditables: vi.fn(),
+        dispose: vi.fn(),
+      }) as unknown as RemotePresentation;
+    const direct = {
+      subscribe: vi.fn(() => () => {}),
+    } as unknown as DirectSession;
+
+    expect(
+      parseSidebarBrowserOpenMessage({
+        type: "open",
+        url: "",
+        tabKey: "collab:popup-blank",
+        collabTab: true,
+        attachOnly: true,
+        createdByAgent: false,
+      }),
+    ).toEqual({
+      type: "open",
+      url: "",
+      tabKey: "collab:popup-blank",
+      collabTab: true,
+      attachOnly: true,
+      createdByAgent: false,
+    });
+    expect(
+      parseSidebarBrowserOpenMessage({
+        type: "open",
+        url: "https://example.com/",
+        attachOnly: true,
+      }),
+    ).toBeUndefined();
+    expect(parseSidebarBrowserClosedMessage({ type: "closed", reason: "page_closed" })).toEqual({
+      type: "closed",
+      reason: "page_closed",
+    });
+
+    const openerAbort = new AbortController();
+    const openedRequests: Array<Record<string, unknown>> = [];
+    const openerController = new BrowserController({
+      tabId: "tab-opener" as TabId,
+      signal: openerAbort.signal,
+      applicationOrigin: "http://127.0.0.1:4400",
+      initial: undefined,
+      actions: { replace: vi.fn(), forget: vi.fn() } as never,
+      remoteTabKey: "collab:thread-9:1",
+      collabTab: true,
+      openTab: (request) => {
+        openedRequests.push(request as Record<string, unknown>);
+      },
+      preferences: {
+        searchEngine: () => "google",
+        addressOpening: () => "sidebar",
+        openExternal: vi.fn(),
+      },
+      createPage: (options) => {
+        const presentation = makePresentation();
+        const frame = new RemoteFrame(
+          options,
+          "collab:thread-9:1",
+          presentation,
+          direct,
+          { sessionId: "thread-9", isLocalOrigin: () => true },
+          { forceStream: true, collabTab: true, collabStore },
+        );
+        return { frame, presentation };
+      },
+    });
+    openerController.mount("viewport-opener");
+    const openerSocket = FakeSocket.instances[0]!;
+    openerSocket.emitOpen();
+
+    // 1. Adopted popup with checkout URL forwards tabKey + attachOnly + createdByAgent=false.
+    openerSocket.emitJson({
+      type: "open",
+      url: "https://checkout.example/session?token=once",
+      tabKey: "collab:popup-pay-1",
+      collabTab: true,
+      attachOnly: true,
+      createdByAgent: false,
+    });
+    // 2. Adopted popup whose URL is still about:blank / empty still opens cleanly without addressFailure.
+    openerSocket.emitJson({
+      type: "open",
+      url: "",
+      tabKey: "popup:blank-1",
+      collabTab: false,
+      attachOnly: true,
+      createdByAgent: false,
+    });
+    expect(openerController.getSnapshot().addressFailure).toBeUndefined();
+    expect(openedRequests).toEqual([
+      {
+        tabKey: "collab:popup-pay-1",
+        collabTab: true,
+        attachOnly: true,
+        createdByAgent: false,
+        url: "https://checkout.example/session?token=once",
+      },
+      {
+        tabKey: "popup:blank-1",
+        collabTab: false,
+        attachOnly: true,
+        createdByAgent: false,
+      },
+    ]);
+
+    // 3. Opening the popup tab with those params attaches directly to tabKey without sending navigate,
+    // and closes cleanly when the server broadcasts { type: "closed", reason: "page_closed" }.
+    const popupAbort = new AbortController();
+    const closeTab = vi.fn();
+    const firstReq = openedRequests[0]!;
+    const popupController = new BrowserController({
+      tabId: "tab-popup-1" as TabId,
+      signal: popupAbort.signal,
+      applicationOrigin: "http://127.0.0.1:4400",
+      initial: undefined,
+      actions: { replace: vi.fn(), forget: vi.fn() } as never,
+      remoteTabKey: String(firstReq.tabKey),
+      collabTab: Boolean(firstReq.collabTab),
+      attachOnly: Boolean(firstReq.attachOnly),
+      createdByAgent: Boolean(firstReq.createdByAgent),
+      initialDisplayUrl: String(firstReq.url),
+      openTab: vi.fn(),
+      closeTab,
+      preferences: {
+        searchEngine: () => "google",
+        addressOpening: () => "sidebar",
+        openExternal: vi.fn(),
+      },
+      createPage: (options) => {
+        const presentation = makePresentation();
+        const frame = new RemoteFrame(
+          options,
+          String(firstReq.tabKey),
+          presentation,
+          direct,
+          { sessionId: "thread-9", isLocalOrigin: () => true },
+          {
+            forceStream: true,
+            collabTab: true,
+            attachOnly: true,
+            createdByAgent: false,
+            collabStore,
+          },
+        );
+        return { frame, presentation };
+      },
+    });
+    popupController.mount("viewport-popup");
+    popupController.start(undefined, true);
+    const popupSocket = FakeSocket.instances[1]!;
+    expect(popupSocket.url).toContain("tab=collab%3Apopup-pay-1");
+    popupSocket.emitOpen();
+    expect(
+      popupSocket.sent
+        .map((raw) => JSON.parse(raw) as { type: string })
+        .filter((m) => m.type === "navigate"),
+    ).toHaveLength(0);
+
+    popupSocket.emitJson({ type: "closed", reason: "page_closed" });
+    expect(closeTab).toHaveBeenCalledTimes(1);
+    expect(popupSocket.readyState).toBe(3);
+    expect(popupController.getSnapshot().frame.error).toBeUndefined();
+
+    void popupController.dispose();
+    void openerController.dispose();
   });
 
   it("drops intermediate queued frames during decode, ACKs skipped frames, and shields canvas input while agent_driving", async () => {

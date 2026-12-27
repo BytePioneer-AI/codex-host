@@ -114,7 +114,12 @@ export type {
   SidebarBrowserCollabStoreOptions,
   SidebarBrowserLocalFrameControl,
 } from "./collab/collab-store.ts";
-export type { BrowserPage, BrowserPageFactory, BrowserPageOptions } from "./browser/BrowserPage.ts";
+export type {
+  BrowserOpenTabRequest,
+  BrowserPage,
+  BrowserPageFactory,
+  BrowserPageOptions,
+} from "./browser/BrowserPage.ts";
 export type { BrowserPresentation } from "./view/BrowserPresentation.ts";
 export type {
   BrowserFailure,
@@ -140,14 +145,17 @@ declare module "@deepseek-ai/dsh-client-ui-sidebar-right/client" {
 }
 
 function isCollabPageOptions(options: BrowserPageOptions): boolean {
+  if (options.collabTab !== undefined) return options.collabTab;
   return (
-    options.collabTab === true ||
-    options.attachOnly === true ||
     options.initial?.collabTab === true ||
     isCollabTabKey(options.remoteTabKey) ||
     isCollabTabKey(options.initial?.remoteTabKey) ||
     isCollabTabKey(options.tabId)
   );
+}
+
+function usesRemoteStreamPage(options: BrowserPageOptions): boolean {
+  return isCollabPageOptions(options) || options.attachOnly === true;
 }
 
 function resolveRemoteTabKey(
@@ -511,8 +519,9 @@ export function apply(ctx: Context): void {
           return {
             collabTab:
               summary?.collabTab === true ||
-              navParams?.collabTab === true ||
-              saved?.collabTab === true,
+              (navParams?.collabTab !== undefined
+                ? navParams.collabTab
+                : saved?.collabTab === true || isCollabTabKey(tabKey)),
             attachOnly: navParams?.attachOnly === true,
             ...(tabKey === undefined ? {} : { tabKey }),
             ...(summary?.controlMode === undefined ? {} : { controlMode: summary.controlMode }),
@@ -643,7 +652,7 @@ export function apply(ctx: Context): void {
   const onTouchTakeover = (): void => {
     triggerMobileHapticImpact("light");
   };
-  const createCollabRemotePage = (
+  const createStreamRemotePage = (
     sessionId: BrowserBodyProps["sessionId"],
     options: BrowserPageOptions,
   ) =>
@@ -655,7 +664,7 @@ export function apply(ctx: Context): void {
       String(sessionId),
       {
         forceStream: true,
-        collabTab: true,
+        collabTab: isCollabPageOptions(options),
         ...(options.createdByAgent === undefined ? {} : { createdByAgent: options.createdByAgent }),
         ...(options.attachOnly === true ? { attachOnly: true } : {}),
         collabStore,
@@ -665,7 +674,7 @@ export function apply(ctx: Context): void {
   if (desktop !== undefined) {
     ctx.inject(["workspaces"], (scope) => {
       installFrames(scope, (sessionId) => (options) => {
-        if (isCollabPageOptions(options)) return createCollabRemotePage(sessionId, options);
+        if (usesRemoteStreamPage(options)) return createStreamRemotePage(sessionId, options);
         return createElectronPage(options, desktop, (signal) =>
           browserWorkspace(scope.workspaces.list, sessionId, signal),
         );
@@ -673,7 +682,7 @@ export function apply(ctx: Context): void {
     });
   } else if (tauriBridge !== undefined) {
     installFrames(ctx, (sessionId) => (options) => {
-      if (isCollabPageOptions(options)) return createCollabRemotePage(sessionId, options);
+      if (usesRemoteStreamPage(options)) return createStreamRemotePage(sessionId, options);
       return createTauriPage(
         options,
         `${String(sessionId)}:${options.tabId}`,
@@ -691,7 +700,7 @@ export function apply(ctx: Context): void {
         direct,
         String(sessionId),
         {
-          forceStream: collab,
+          forceStream: collab || options.attachOnly === true,
           collabTab: collab,
           ...(options.createdByAgent === undefined
             ? {}

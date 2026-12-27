@@ -134,6 +134,7 @@ describe("Sidebar browser retention across session switches and view eviction", 
     let leaseSeq = 0;
     const acquired: string[] = [];
     const released: string[] = [];
+    let openListener: ((url: string) => void) | undefined;
     const bridge: DesktopBrowserBridge = {
       acquire: vi.fn(async () => {
         const lease = `lease-${++leaseSeq}` as DesktopBrowserLeaseId;
@@ -143,7 +144,12 @@ describe("Sidebar browser retention across session switches and view eviction", 
       release: vi.fn(async (lease) => {
         released.push(lease);
       }),
-      onOpenRequested: vi.fn(() => () => {}),
+      onOpenRequested: vi.fn((_lease, listener) => {
+        openListener = listener;
+        return () => {
+          if (openListener === listener) openListener = undefined;
+        };
+      }),
     };
 
     const releasedSessions: SessionId[] = [];
@@ -181,6 +187,8 @@ describe("Sidebar browser retention across session switches and view eviction", 
     const s1View = views.source.getSnapshot().find((item) => item.sessionId === S1)!;
     const unmountViewMount = views.mount(s1View.reference);
     s1View.retainTab(tabId, tabLifetime.signal, { pin: true });
+    const openedTabs: Array<Record<string, unknown>> = [];
+    const closeTab = vi.fn();
     const unmountBrowser = controllers.mount({
       tabId,
       signal: tabLifetime.signal,
@@ -188,7 +196,10 @@ describe("Sidebar browser retention across session switches and view eviction", 
       applicationOrigin: "http://127.0.0.1:4487",
       initial: undefined,
       initialUrl: "https://example.com/page-1",
-      openTab: () => {},
+      openTab: (request) => {
+        openedTabs.push(request as Record<string, unknown>);
+      },
+      closeTab,
     });
 
     // Wait for guest lease acquisition + dom-ready + initial page-1 load.
@@ -198,6 +209,12 @@ describe("Sidebar browser retention across session switches and view eviction", 
     expect(released).toEqual([]);
     expect(state().frame.target?.url).toBe("https://example.com/page-1");
     expect(state().frame.canGoBack).toBe(false);
+
+    // Popups and guest window.close() propagate to the sidebar tab callbacks.
+    openListener?.("https://example.com/popup");
+    expect(openedTabs).toEqual([{ url: "https://example.com/popup" }]);
+    createdElements[0]!.dispatchEvent(new Event("close"));
+    expect(closeTab).toHaveBeenCalledTimes(1);
 
     // 2. Navigate to page-2 and enter an uncommitted address-bar draft.
     controllers.submitAddress(tabId, "https://example.com/page-2");

@@ -5,8 +5,10 @@ import {
   decodeSidebarBrowserFrameHeader,
   parseSidebarBrowserAnnotateState,
   parseSidebarBrowserAnnotated,
+  parseSidebarBrowserClosedMessage,
   parseSidebarBrowserControlState,
   parseSidebarBrowserDownloadEvent,
+  parseSidebarBrowserOpenMessage,
   parseSidebarBrowserSelectPopup,
   parseSidebarBrowserTransport,
   type SidebarBrowserClientMessage,
@@ -150,6 +152,7 @@ export class RemoteFrame implements BrowserFrame {
   private pendingAnnotate = false;
   private pendingNavigation: PendingStreamNavigation | undefined;
   private receivedStateOnSocket = false;
+  private remoteClosed = false;
   private disposed = false;
 
   /**
@@ -568,6 +571,7 @@ export class RemoteFrame implements BrowserFrame {
   }
 
   private navigateViaStream(target: BrowserTarget): void {
+    this.remoteClosed = false;
     this.activeForward = undefined;
     this.presentation.setNativeIframe(undefined);
     this.presentation.setAnnotating?.(false);
@@ -651,7 +655,7 @@ export class RemoteFrame implements BrowserFrame {
       this.draw(socket, event.data);
     });
     socket.addEventListener("close", (event) => {
-      if (this.socket !== socket || this.disposed) return;
+      if (this.socket !== socket || this.disposed || this.remoteClosed) return;
       this.socket = undefined;
       this.receivedStateOnSocket = false;
       this.pendingNavigation = undefined;
@@ -825,7 +829,29 @@ export class RemoteFrame implements BrowserFrame {
       return;
     }
     if (message.type === "open") {
-      this.options.openRequested(message.url);
+      const open = parseSidebarBrowserOpenMessage(message);
+      if (open !== undefined) {
+        if (open.attachOnly === true && open.tabKey !== undefined) {
+          this.options.openRequested({
+            url: open.url,
+            tabKey: open.tabKey,
+            ...(open.collabTab === undefined ? {} : { collabTab: open.collabTab }),
+            attachOnly: true,
+            ...(open.createdByAgent === undefined ? {} : { createdByAgent: open.createdByAgent }),
+          });
+        } else {
+          this.options.openRequested(open.url);
+        }
+      }
+      return;
+    }
+    if (message.type === "closed") {
+      const closed = parseSidebarBrowserClosedMessage(message);
+      if (closed !== undefined) {
+        this.remoteClosed = true;
+        this.disconnectStream();
+        this.options.closeRequested?.();
+      }
       return;
     }
     if (message.type === "control-state") {

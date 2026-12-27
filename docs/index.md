@@ -10,6 +10,7 @@
 | [`project/README.zh-CN.md`](project/README.zh-CN.md) | 中文项目介绍、安装方式和功能概览；维护中文用户入口时阅读。根目录 `README.md` 为英文默认入口。 |
 | [`project/领域术语表.md`](project/领域术语表.md) | Harness、Model、Provider、Account、Thread 等领域术语；命名产品和代码概念前阅读。 |
 | [`../DESIGN.md`](../DESIGN.md) | 跨端 UI 设计底线、两层表面策略（冷静工作面 / 克制光晕舞台）、共享组件目录与参考实现；修改 Web / Renderer / Console 界面前阅读。 |
+| [`development/performance-and-responsiveness.md`](development/performance-and-responsiveness.md) | 本地页面秒开、HTTP/1.1 并发预算、前后端 SWR、60–120fps 交互流畅度规范与可复用原语目录；新增设置页、列表、拖拽/滚动或并发 RPC 前阅读。 |
 
 ## Harness 架构与公共能力
 

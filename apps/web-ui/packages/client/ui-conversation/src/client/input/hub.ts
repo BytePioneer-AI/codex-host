@@ -624,6 +624,7 @@ export class InputHub implements SessionInputResolver {
           draft: snapshot.draft,
           occurrences: snapshot.occurrences,
           responseAnnotations: snapshot.responseAnnotations,
+          browserAnnotations: snapshot.browserAnnotations,
           localFiles,
         });
       },
@@ -862,6 +863,9 @@ export class InputHub implements SessionInputResolver {
             text: item.submission.draft,
             occurrences: item.submission.occurrences,
             responseAnnotations: item.submission.responseAnnotations,
+            ...(item.submission.browserAnnotations === undefined
+              ? {}
+              : { browserAnnotations: item.submission.browserAnnotations }),
             attachmentIds: staged.map((attachment) => attachment.id),
           });
           if (!applied) {

@@ -6,6 +6,7 @@ import {
 } from "@deepseek-ai/dsh-client-store";
 import type { TabId } from "@deepseek-ai/dsh-client-ui-dockkit";
 import type { HostObservable } from "@deepseek-ai/dsh-client-ui-slots";
+import type { BrowserElementAnnotation } from "@codexhost/shared-contracts/browser-annotation";
 import type { SidebarBrowserTakeoverReason } from "@codexhost/shared-contracts/sidebar-browser";
 import type { BrowserFrameState } from "./BrowserFrame.ts";
 import type { BrowserPage, BrowserPageFactory } from "./BrowserPage.ts";
@@ -55,6 +56,7 @@ export interface BrowserControllerOptions {
   readonly createdByAgent?: boolean;
   readonly attachOnly?: boolean;
   readonly initialDisplayUrl?: string;
+  readonly onElementAnnotated?: (annotation: BrowserElementAnnotation) => void;
 }
 
 /** Owns input validation and page lifetime without inspecting the carrier type. */
@@ -85,6 +87,9 @@ export class BrowserController implements HostObservable<BrowserControllerState>
       ...(options.initialDisplayUrl === undefined
         ? {}
         : { initialDisplayUrl: options.initialDisplayUrl }),
+      ...(options.onElementAnnotated === undefined
+        ? {}
+        : { onElementAnnotated: options.onElementAnnotated }),
       persist: (state) => {
         if (this.disposed) return;
         const createdByAgent = state.createdByAgent ?? options.createdByAgent;
@@ -265,6 +270,12 @@ export class BrowserController implements HostObservable<BrowserControllerState>
       });
   }
 
+  /** Toggle interactive DOM element picking mode on this tab. */
+  setAnnotate(enabled: boolean): void {
+    if (this.disposed) return;
+    this.page.frame.setAnnotate?.(enabled);
+  }
+
   /** Take control immediately from an active Agent on this tab. */
   takeover(reason?: SidebarBrowserTakeoverReason): void {
     if (this.disposed) return;
@@ -371,6 +382,7 @@ export interface BrowserMountRequest {
   readonly createdByAgent?: boolean;
   readonly attachOnly?: boolean;
   readonly initialDisplayUrl?: string;
+  readonly onElementAnnotated?: (annotation: BrowserElementAnnotation) => void;
 }
 
 /** Plain Slot callbacks and a framework-bound state source, not a desktop protocol. */
@@ -400,6 +412,8 @@ export interface BrowserInjected {
   setSandbox(tabId: TabId, enabled: boolean): void;
   /** @param tabId - owning tab leaving native port-forward mode for stream rendering. */
   switchToStream(tabId: TabId): void;
+  /** @param tabId - owning tab toggling interactive DOM element picking mode. */
+  setAnnotate(tabId: TabId, enabled: boolean): void;
   /** @param tabId - owning tab taking control from an active Agent. */
   takeover(tabId: TabId, reason?: SidebarBrowserTakeoverReason): void;
   /** @param tabId - owning tab handing control back to an Agent. */
@@ -425,6 +439,7 @@ export function createBrowserControllers(
   createPage: BrowserPageFactory,
   isTabOpen: (tabId: TabId) => boolean,
   preferences: BrowserPreferences,
+  onElementAnnotated?: (annotation: BrowserElementAnnotation) => void,
 ): BrowserInjected {
   let currentActions = actions;
   const controllers = new Map<
@@ -452,6 +467,7 @@ export function createBrowserControllers(
           actions: currentActions,
           createPage,
           preferences,
+          ...(onElementAnnotated === undefined ? {} : { onElementAnnotated }),
         });
         const forget = (): void => {
           controllers.delete(tabId);
@@ -501,6 +517,9 @@ export function createBrowserControllers(
     },
     switchToStream: (id) => {
       controller(id)?.switchToStream();
+    },
+    setAnnotate: (id, enabled) => {
+      controller(id)?.setAnnotate(enabled);
     },
     takeover: (id, reason) => {
       controller(id)?.takeover(reason);

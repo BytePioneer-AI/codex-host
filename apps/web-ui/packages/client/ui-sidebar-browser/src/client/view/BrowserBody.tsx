@@ -4,9 +4,11 @@ import type { FormEvent, KeyboardEvent, ReactNode } from "react";
 import {
   ArrowExpand01Icon,
   ArrowShrink01Icon,
+  CursorRectangleSelection01Icon,
   Globe02Icon,
   Key01Icon,
 } from "@hugeicons/core-free-icons";
+import { isAnnotatableBrowserUrl } from "@codexhost/shared-contracts/browser-annotation";
 import {
   Button,
   IconChevronLeftOutlineRegular,
@@ -93,6 +95,7 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
     reload,
     setSandbox,
     switchToStream,
+    setAnnotate,
     takeover,
     handback,
     dismiss,
@@ -214,7 +217,29 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
   };
   const isAgentDriving = frame.agentControl?.mode === "agent_driving";
   const visibleSelectPopup = isAgentDriving ? undefined : frame.selectPopup;
+  const annotating = frame.annotating === true;
+  const annotateSupported = frame.annotateSupported === true;
+  const canAnnotateUrl = target !== undefined && isAnnotatableBrowserUrl(target.url);
+  const annotateDisabled =
+    !annotateSupported || isAgentDriving || frame.loading || error !== undefined || !canAnnotateUrl;
+  const annotateTooltip = !annotateSupported
+    ? t("annotate.disabledUnsupported")
+    : isAgentDriving
+      ? t("annotate.disabledAgentDriving")
+      : frame.loading
+        ? t("annotate.disabledLoading")
+        : error !== undefined || !canAnnotateUrl
+          ? t("annotate.disabledNoPage")
+          : annotating
+            ? t("annotate.stop")
+            : t("annotate.start");
   const handleKeyDownCapture = (event: KeyboardEvent<HTMLDivElement>): void => {
+    if (event.key === "Escape" && annotating) {
+      event.preventDefault();
+      event.stopPropagation();
+      setAnnotate(tab.id, false);
+      return;
+    }
     if (event.key === "Escape" && visibleSelectPopup !== undefined) {
       event.preventDefault();
       event.stopPropagation();
@@ -340,6 +365,28 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
             <IconLinkOutlineRegular />
           </button>
         </div>
+        <Tooltip label={annotateTooltip} side="bottom" delayMs={350}>
+          <span className={css.toolTriggerWrap}>
+            <button
+              type="button"
+              className={[css.tool, annotating ? css.toolActive : ""].join(" ")}
+              aria-label={annotateTooltip}
+              aria-pressed={annotating}
+              data-browser-annotate-toggle=""
+              disabled={annotateDisabled}
+              onClick={() => {
+                setAnnotate(tab.id, !annotating);
+              }}
+            >
+              <UiIcon
+                icon={CursorRectangleSelection01Icon}
+                size={14}
+                strokeWidth={1.7}
+                aria-hidden="true"
+              />
+            </button>
+          </span>
+        </Tooltip>
         <button
           type="button"
           className={css.tool}
@@ -418,6 +465,29 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
           </Tooltip>
         )}
       </form>
+      {annotating && (
+        <div className={css.annotateBar} role="status" data-browser-annotate-bar="">
+          <span className={css.annotateBarText}>
+            <UiIcon
+              icon={CursorRectangleSelection01Icon}
+              size={13}
+              strokeWidth={1.7}
+              className={css.annotateBarIcon}
+              aria-hidden="true"
+            />
+            <span className={css.annotateBarLabel}>{t("annotate.hint")}</span>
+          </span>
+          <button
+            type="button"
+            className={css.annotateDone}
+            onClick={() => {
+              setAnnotate(tab.id, false);
+            }}
+          >
+            {t("annotate.done")}
+          </button>
+        </div>
+      )}
       {!isStreamCarrier && (
         <BrowserDegradedControlBar
           control={frame.agentControl}

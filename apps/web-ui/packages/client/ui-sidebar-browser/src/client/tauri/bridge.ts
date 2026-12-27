@@ -1,4 +1,5 @@
 /** Type-safe access to the Tauri desktop shell's controlled sidebar child Webview bridge. */
+import type { BrowserElementAnnotation } from "@codexhost/shared-contracts/browser-annotation";
 import { isLocalBrowserHostname } from "../remote/port-forward.ts";
 
 /** CSS viewport geometry synchronized from the right sidebar slot to the native child Webview. */
@@ -33,6 +34,16 @@ export type TauriSidebarBrowserEvent =
   | {
       readonly tabId: string;
       readonly kind: "closed";
+    }
+  | {
+      readonly tabId: string;
+      readonly kind: "annotateState";
+      readonly active: boolean;
+    }
+  | {
+      readonly tabId: string;
+      readonly kind: "annotated";
+      readonly annotation: BrowserElementAnnotation;
     };
 
 export type SidebarCookieBrowserId =
@@ -143,6 +154,7 @@ export interface TauriSidebarBrowserBridge {
   navAction(tabId: string, action: TauriSidebarBrowserNavAction): Promise<void>;
   close(tabId: string): Promise<void>;
   subscribe(listener: (event: TauriSidebarBrowserEvent) => void): () => void;
+  setAnnotate?(tabId: string, enabled: boolean): Promise<boolean>;
   readonly cookieImport?: SidebarBrowserCookieImportBridge;
 }
 
@@ -212,6 +224,9 @@ export function getTauriSidebarBrowserBridge(
       navAction: bridge.navAction.bind(bridge),
       close: bridge.close.bind(bridge),
       subscribe: bridge.subscribe.bind(bridge),
+      ...(typeof bridge.setAnnotate === "function"
+        ? { setAnnotate: bridge.setAnnotate.bind(bridge) }
+        : {}),
       cookieImport: {
         listSources: cookieImport.listSources.bind(cookieImport),
         listSites: cookieImport.listSites.bind(cookieImport),
@@ -230,6 +245,9 @@ export function getTauriSidebarBrowserBridge(
     navAction: bridge.navAction.bind(bridge),
     close: bridge.close.bind(bridge),
     subscribe: bridge.subscribe.bind(bridge),
+    ...(typeof bridge.setAnnotate === "function"
+      ? { setAnnotate: bridge.setAnnotate.bind(bridge) }
+      : {}),
   };
 }
 

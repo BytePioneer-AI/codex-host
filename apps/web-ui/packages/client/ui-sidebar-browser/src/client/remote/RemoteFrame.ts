@@ -3,6 +3,8 @@ import { createSnapshotStore, type SnapshotStore } from "@deepseek-ai/dsh-client
 import {
   SIDEBAR_BROWSER_TAB_PARAM,
   decodeSidebarBrowserFrameHeader,
+  parseSidebarBrowserAnnotateState,
+  parseSidebarBrowserAnnotated,
   parseSidebarBrowserControlState,
   parseSidebarBrowserDownloadEvent,
   parseSidebarBrowserSelectPopup,
@@ -128,6 +130,7 @@ export class RemoteFrame implements BrowserFrame {
   private readonly completedDownloadIds = new Set<string>();
   private optimisticTakeoverBaseRevision: number | undefined;
   private unregisterCollabControl: (() => void) | undefined;
+  private pendingAnnotate = false;
   private disposed = false;
 
   /**
@@ -179,6 +182,8 @@ export class RemoteFrame implements BrowserFrame {
         : { target: initialTarget, address: "observed" as const }),
       collabTab: this.collabTab,
       carrierKind: "stream",
+      annotating: false,
+      annotateSupported: true,
     });
     this.unregisterCollabControl = this.collabStore?.registerFrameControl(this.key, {
       takeover: () => {
@@ -219,6 +224,8 @@ export class RemoteFrame implements BrowserFrame {
 
   loadUrl(target: BrowserTarget): void {
     const token = ++this.navigationToken;
+    this.pendingAnnotate = false;
+    this.setAnnotatingState(false);
     this.cancelPendingForward();
     if (this.canAttemptForward() && isLoopbackNavigationUrl(target.url)) {
       this.resolveAndOpenLoopback(token, target, 0);
@@ -229,17 +236,23 @@ export class RemoteFrame implements BrowserFrame {
 
   goBack(): void {
     if (this.activeForward !== undefined) return;
+    this.pendingAnnotate = false;
+    this.setAnnotatingState(false);
     this.clearSelectPopup();
     this.command({ type: "back" });
   }
 
   goForward(): void {
     if (this.activeForward !== undefined) return;
+    this.pendingAnnotate = false;
+    this.setAnnotatingState(false);
     this.clearSelectPopup();
     this.command({ type: "forward" });
   }
 
   reload(): void {
+    this.pendingAnnotate = false;
+    this.setAnnotatingState(false);
     if (this.activeForward !== undefined) {
       const token = ++this.navigationToken;
       this.cancelPendingForward();
@@ -263,6 +276,36 @@ export class RemoteFrame implements BrowserFrame {
     this.navigationToken += 1;
     this.cancelPendingForward();
     this.navigateViaStream(forwarded.target);
+  }
+
+  setAnnotate(enabled: boolean): void {
+    if (this.disposed) return;
+    const current = this.store.getSnapshot();
+    if (!enabled) {
+      this.pendingAnnotate = false;
+      this.setAnnotatingState(false);
+      if (this.socket?.readyState === WebSocket.OPEN) {
+        this.send({ type: "annotate", enabled: false });
+      }
+      return;
+    }
+    if (current.agentControl?.mode === "agent_driving") return;
+    if (this.activeForward !== undefined) {
+      this.pendingAnnotate = true;
+      this.switchToStream();
+      return;
+    }
+    if (
+      this.socket?.readyState === WebSocket.OPEN &&
+      !current.loading &&
+      current.target !== undefined &&
+      current.error === undefined
+    ) {
+      this.pendingAnnotate = false;
+      this.send({ type: "annotate", enabled: true });
+      return;
+    }
+    this.pendingAnnotate = true;
   }
 
   /** Update displayed canvas scale metrics reported by `RemotePresentation`. */
@@ -346,6 +389,7 @@ export class RemoteFrame implements BrowserFrame {
   /** The server keeps the page briefly so a reopened viewer of this tab reattaches. */
   dispose(): Promise<void> {
     this.disposed = true;
+    this.pendingAnnotate = false;
     this.navigationToken += 1;
     this.cancelPendingForward();
     this.activeForward = undefined;
@@ -444,6 +488,8 @@ export class RemoteFrame implements BrowserFrame {
     result: Extract<SidebarBrowserForwardResponse, { readonly mode: "forwarded" }>,
     reloadNonce: number,
   ): void {
+    this.pendingAnnotate = false;
+    this.setAnnotatingState(false);
     this.disconnectStream();
     const scope = result.scope ?? "remote";
     const parsedDisplay = parseBrowserAddress(result.displayUrl);
@@ -506,6 +552,7 @@ export class RemoteFrame implements BrowserFrame {
   private navigateViaStream(target: BrowserTarget): void {
     this.activeForward = undefined;
     this.presentation.setNativeIframe(undefined);
+    this.presentation.setAnnotating?.(false);
     this.store.set({
       ...this.store.getSnapshot(),
       target,
@@ -515,6 +562,8 @@ export class RemoteFrame implements BrowserFrame {
       externalUrl: undefined,
       portForward: undefined,
       selectPopup: undefined,
+      annotating: false,
+      annotateSupported: true,
       carrierKind: "stream",
     });
     this.persist(target);
@@ -537,6 +586,7 @@ export class RemoteFrame implements BrowserFrame {
     this.socket = undefined;
     socket?.close(1000);
     this.presentation.setEditables(undefined);
+    this.setAnnotatingState(false);
     this.clearSelectPopup();
   }
 
@@ -562,6 +612,7 @@ export class RemoteFrame implements BrowserFrame {
       const queued = this.queued;
       this.queued = undefined;
       if (queued !== undefined) this.send(queued);
+      this.flushPendingAnnotateIfReady();
       this.subscribeDirect(socket);
     });
     socket.addEventListener("message", (event: MessageEvent<ArrayBuffer | string>) => {
@@ -577,6 +628,8 @@ export class RemoteFrame implements BrowserFrame {
       this.socket = undefined;
       this.detachDirect();
       this.presentation.setEditables(undefined);
+      this.pendingAnnotate = false;
+      this.setAnnotatingState(false);
       this.clearSelectPopup();
       const current = this.store.getSnapshot();
       if (current.target !== undefined)
@@ -756,6 +809,21 @@ export class RemoteFrame implements BrowserFrame {
       if (download !== undefined) this.applyDownloadEvent(download);
       return;
     }
+    if (message.type === "annotate-state") {
+      const parsed = parseSidebarBrowserAnnotateState(message);
+      if (parsed !== undefined) {
+        if (parsed.active) this.pendingAnnotate = false;
+        this.setAnnotatingState(parsed.active);
+      }
+      return;
+    }
+    if (message.type === "annotated") {
+      const parsed = parseSidebarBrowserAnnotated(message);
+      if (parsed !== undefined) {
+        this.options.onElementAnnotated?.(parsed.annotation);
+      }
+      return;
+    }
     this.apply(message);
   }
 
@@ -796,11 +864,16 @@ export class RemoteFrame implements BrowserFrame {
     }
     if (controlState.collabTab) this.collabTab = true;
     const current = this.store.getSnapshot();
+    const stopAnnotate = controlState.mode === "agent_driving";
+    if (stopAnnotate) {
+      this.pendingAnnotate = false;
+      this.presentation.setAnnotating?.(false);
+    }
     this.store.set({
       ...current,
       agentControl: controlState,
       collabTab: this.collabTab,
-      ...(controlState.mode === "agent_driving" ? { selectPopup: undefined } : {}),
+      ...(stopAnnotate ? { selectPopup: undefined, annotating: false } : {}),
     });
     this.collabStore?.reportLocalControlState(this.key, this.sessionId, controlState, {
       url: current.target?.url,
@@ -815,6 +888,13 @@ export class RemoteFrame implements BrowserFrame {
     const target = parsed?.ok
       ? { ...parsed.target, title: state.title || parsed.target.title }
       : current.target;
+    const urlChanged =
+      target?.url !== undefined &&
+      current.target?.url !== undefined &&
+      target.url !== current.target.url;
+    const resetAnnotating = state.error !== undefined || state.loading || urlChanged;
+    if (state.error !== undefined) this.pendingAnnotate = false;
+    if (resetAnnotating && current.annotating) this.presentation.setAnnotating?.(false);
     this.store.set({
       ...current,
       target,
@@ -826,8 +906,32 @@ export class RemoteFrame implements BrowserFrame {
       sandboxEnabled: undefined,
       carrierKind: "stream",
       collabTab: this.collabTab,
+      annotateSupported: true,
+      ...(resetAnnotating ? { annotating: false } : {}),
     });
     if (parsed?.ok && target !== undefined) this.persist(target);
+    this.flushPendingAnnotateIfReady();
+  }
+
+  private setAnnotatingState(active: boolean): void {
+    this.presentation.setAnnotating?.(active);
+    const current = this.store.getSnapshot();
+    if (current.annotating === active) return;
+    this.store.set({ ...current, annotating: active });
+  }
+
+  private flushPendingAnnotateIfReady(): void {
+    if (!this.pendingAnnotate || this.disposed || this.activeForward !== undefined) return;
+    if (this.socket?.readyState !== WebSocket.OPEN) return;
+    const current = this.store.getSnapshot();
+    if (current.agentControl?.mode === "agent_driving") {
+      this.pendingAnnotate = false;
+      return;
+    }
+    if (!current.loading && current.target !== undefined && current.error === undefined) {
+      this.pendingAnnotate = false;
+      this.send({ type: "annotate", enabled: true });
+    }
   }
 
   private clearSelectPopup(): void {

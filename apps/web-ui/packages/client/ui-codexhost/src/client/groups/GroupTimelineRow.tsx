@@ -10,8 +10,21 @@ import {
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from "react";
+import { createPortal } from "react-dom";
 import clsx from "clsx";
-import { Clock04Icon, TaskDone01Icon } from "@hugeicons/core-free-icons";
+import {
+  Clock04Icon,
+  CursorRectangleSelection01Icon,
+  Globe02Icon,
+  Note01Icon,
+  TaskDone01Icon,
+} from "@hugeicons/core-free-icons";
+import {
+  browserAnnotationHost,
+  browserAnnotationLabel,
+  splitBrowserAnnotationsPrompt,
+  type BrowserElementAnnotation,
+} from "@codexhost/shared-contracts/browser-annotation";
 import {
   GROUP_MEMBER_MENTION_ALL_TARGET,
   splitGroupMentionSegments,
@@ -27,6 +40,7 @@ import type {
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   clampMultiClickSelection,
+  hasCoarsePrimaryPointer,
   IconCheckOutlineRegular,
   IconCopyOutlineRegular,
   isControlledSameOriginImageUrl,
@@ -36,6 +50,7 @@ import {
   selectionAnswerClassName,
   Tooltip,
   useControlledImagePreview,
+  useDismissOnOutsidePointer,
   type MarkdownLabels,
   type MarkdownResponseAnnotations,
   type ResponseAnnotationLabels,
@@ -77,6 +92,256 @@ import {
   parseGroupAnnotatedContent,
 } from "./response-annotations.tsx";
 import css from "./GroupChatPage.module.css";
+import browserChipCss from "./GroupBrowserAnnotationChips.module.css";
+
+const EMPTY_GROUP_BROWSER_ANNOTATIONS: readonly BrowserElementAnnotation[] = [];
+
+function GroupBrowserAnnotationChips({
+  annotations,
+  t,
+}: {
+  readonly annotations: readonly BrowserElementAnnotation[];
+  readonly t: TranslateNS<"codexhostGroups">;
+}): ReactNode {
+  const [openState, setOpenState] = useState<{
+    readonly index: number;
+    readonly mode: "hover" | "click";
+  } | null>(null);
+  const chipRefs = useRef(new Map<number, HTMLButtonElement>());
+  const cardRef = useRef<HTMLDivElement>(null);
+  const anchorRef = useRef<HTMLElement | null>(null);
+  const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const [position, setPosition] = useState<{
+    readonly left: number;
+    readonly top?: number;
+    readonly bottom?: number;
+    readonly width: number;
+    readonly maxHeight: number;
+  } | null>(null);
+
+  const clearHoverTimer = useCallback((): void => {
+    if (hoverTimerRef.current !== undefined) {
+      clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = undefined;
+    }
+  }, []);
+  useEffect(() => clearHoverTimer, [clearHoverTimer]);
+
+  const closePopover = useCallback(() => {
+    clearHoverTimer();
+    setOpenState(null);
+  }, [clearHoverTimer]);
+
+  const activeItem = openState === null ? undefined : annotations[openState.index];
+  anchorRef.current = openState === null ? null : (chipRefs.current.get(openState.index) ?? null);
+  useDismissOnOutsidePointer(anchorRef, openState?.mode === "click", closePopover, cardRef);
+
+  useEffect(() => {
+    if (openState === null || anchorRef.current === null) {
+      setPosition(null);
+      return;
+    }
+    const place = (): void => {
+      const anchor = anchorRef.current;
+      if (anchor === null || !anchor.isConnected) return;
+      const rect = anchor.getBoundingClientRect();
+      const width = Math.min(340, window.innerWidth - 16);
+      const left = Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8));
+      const above = Math.max(0, rect.top - 16);
+      const below = Math.max(0, window.innerHeight - rect.bottom - 16);
+      const preferBelow = below >= 220 || below >= above;
+      setPosition({
+        left,
+        width,
+        maxHeight: Math.max(120, preferBelow ? below : above),
+        ...(preferBelow
+          ? { top: Math.max(8, rect.bottom + 8) }
+          : { bottom: Math.max(8, window.innerHeight - rect.top + 8) }),
+      });
+    };
+    place();
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
+    const onEscape = (event: KeyboardEvent): void => {
+      if (openState.mode === "click" && event.key === "Escape" && !event.isComposing) {
+        event.preventDefault();
+        closePopover();
+      }
+    };
+    window.addEventListener("keydown", onEscape);
+    return () => {
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", place, true);
+      window.removeEventListener("keydown", onEscape);
+    };
+  }, [openState, closePopover]);
+
+  if (annotations.length === 0) return null;
+
+  const scheduleHoverOpen = (index: number): void => {
+    if (hasCoarsePrimaryPointer()) return;
+    clearHoverTimer();
+    hoverTimerRef.current = setTimeout(() => {
+      setOpenState((cur) => (cur?.mode === "click" ? cur : { index, mode: "hover" }));
+    }, 180);
+  };
+  const scheduleHoverClose = (): void => {
+    clearHoverTimer();
+    hoverTimerRef.current = setTimeout(() => {
+      setOpenState((cur) => (cur?.mode === "hover" ? null : cur));
+    }, 140);
+  };
+
+  return (
+    <div
+      className={browserChipCss.row}
+      role="list"
+      aria-label={t("browserAnnotation.rail")}
+      data-message-browser-annotations=""
+    >
+      {annotations.map((item, index) => {
+        const label = browserAnnotationLabel(item);
+        const host = browserAnnotationHost(item.url);
+        const hasNote = Boolean(item.note?.trim());
+        const isOpen = openState?.index === index && openState.mode === "click";
+        return (
+          <button
+            key={`${String(index)}:${item.url}:${item.selector}`}
+            ref={(el) => {
+              if (el === null) chipRefs.current.delete(index);
+              else chipRefs.current.set(index, el);
+            }}
+            type="button"
+            role="listitem"
+            className={clsx(
+              browserChipCss.chip,
+              hasNote && browserChipCss.chipWithNote,
+              isOpen && browserChipCss.chipActive,
+            )}
+            aria-expanded={isOpen}
+            aria-label={t("browserAnnotation.inspectHint", { label })}
+            data-sent-browser-annotation-chip=""
+            onMouseEnter={() => scheduleHoverOpen(index)}
+            onMouseLeave={scheduleHoverClose}
+            onClick={() => {
+              clearHoverTimer();
+              setOpenState((cur) =>
+                cur?.index === index && cur.mode === "click" ? null : { index, mode: "click" },
+              );
+            }}
+          >
+            <UiIcon
+              icon={CursorRectangleSelection01Icon}
+              size={13}
+              strokeWidth={1.7}
+              className={browserChipCss.chipIcon}
+              aria-hidden="true"
+            />
+            <span className={browserChipCss.chipLabel}>{label}</span>
+            {host !== "" && <span className={browserChipCss.chipHost}>{host}</span>}
+            {hasNote && (
+              <span
+                className={browserChipCss.noteBadge}
+                title={item.note}
+                aria-label={t("browserAnnotation.hasNote")}
+              >
+                <UiIcon icon={Note01Icon} size={11} strokeWidth={1.8} aria-hidden="true" />
+              </span>
+            )}
+          </button>
+        );
+      })}
+      {openState !== null &&
+        activeItem !== undefined &&
+        position !== null &&
+        createPortal(
+          <div
+            ref={cardRef}
+            className={browserChipCss.popover}
+            role={openState.mode === "click" ? "dialog" : "tooltip"}
+            aria-label={browserAnnotationLabel(activeItem)}
+            data-hover-card=""
+            onMouseEnter={clearHoverTimer}
+            onMouseLeave={() => {
+              if (openState.mode === "hover") scheduleHoverClose();
+            }}
+            style={{
+              left: position.left,
+              width: position.width,
+              maxHeight: position.maxHeight,
+              ...(position.top === undefined ? {} : { top: position.top }),
+              ...(position.bottom === undefined ? {} : { bottom: position.bottom }),
+            }}
+          >
+            <div className={browserChipCss.popoverHeader}>
+              <UiIcon
+                icon={Globe02Icon}
+                size={13}
+                strokeWidth={1.7}
+                className={browserChipCss.popoverGlobe}
+                aria-hidden="true"
+              />
+              <div className={browserChipCss.popoverPageMeta}>
+                {activeItem.pageTitle && (
+                  <div className={browserChipCss.popoverPageTitle}>{activeItem.pageTitle}</div>
+                )}
+                <div className={browserChipCss.popoverUrl}>{activeItem.url}</div>
+              </div>
+            </div>
+            <div className={browserChipCss.metaRow}>
+              <code className={browserChipCss.metaBadge}>{`<${activeItem.tag}>`}</code>
+              {activeItem.role && (
+                <span className={browserChipCss.metaBadge}>{activeItem.role}</span>
+              )}
+              <span className={browserChipCss.metaSize}>
+                {`${String(Math.round(activeItem.rect.width))} × ${String(Math.round(activeItem.rect.height))}`}
+              </span>
+            </div>
+            <div className={browserChipCss.section}>
+              <div className={browserChipCss.sectionLabel}>{t("browserAnnotation.selector")}</div>
+              <code className={browserChipCss.selectorCode}>{activeItem.selector}</code>
+            </div>
+            {activeItem.text && (
+              <div className={browserChipCss.section}>
+                <div className={browserChipCss.sectionLabel}>
+                  {t("browserAnnotation.visibleText")}
+                </div>
+                <div className={browserChipCss.detailText}>{activeItem.text}</div>
+              </div>
+            )}
+            {Object.entries(activeItem.attributes).some(
+              (entry) => typeof entry[1] === "string" && entry[1] !== "",
+            ) && (
+              <div className={browserChipCss.section}>
+                <div className={browserChipCss.sectionLabel}>
+                  {t("browserAnnotation.attributes")}
+                </div>
+                <div className={browserChipCss.attrList}>
+                  {Object.entries(activeItem.attributes).map(([key, value]) =>
+                    typeof value === "string" && value !== "" ? (
+                      <span key={key} className={browserChipCss.attrItem}>
+                        <span className={browserChipCss.attrKey}>{key}</span>
+                        <span className={browserChipCss.attrVal}>{value}</span>
+                      </span>
+                    ) : null,
+                  )}
+                </div>
+              </div>
+            )}
+            {activeItem.note && (
+              <div className={browserChipCss.section}>
+                <div className={browserChipCss.sectionLabel}>
+                  {t("browserAnnotation.noteLabel")}
+                </div>
+                <div className={browserChipCss.detailText}>{activeItem.note}</div>
+              </div>
+            )}
+          </div>,
+          document.body,
+        )}
+    </div>
+  );
+}
 
 export interface GroupTimelineMemberVisual {
   readonly displayName: string;
@@ -404,10 +669,15 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
   t,
 }: GroupTimelineRowProps): ReactNode {
   const answerRef = useRef<HTMLDivElement>(null);
-  const userParsed = useMemo(
-    () => (msg.senderType === "user" ? parseGroupAnnotatedContent(msg.content) : null),
-    [msg.senderType, msg.content],
-  );
+  const userParsed = useMemo(() => {
+    if (msg.senderType !== "user") return null;
+    const browserSplit = splitBrowserAnnotationsPrompt(msg.content);
+    const parsed = parseGroupAnnotatedContent(browserSplit ? browserSplit.text : msg.content);
+    return {
+      ...parsed,
+      browserAnnotations: browserSplit?.annotations ?? EMPTY_GROUP_BROWSER_ANNOTATIONS,
+    };
+  }, [msg.senderType, msg.content]);
   const userSegments = useMemo(
     () => (userParsed !== null ? splitGroupMentionSegments(userParsed.body) : null),
     [userParsed],
@@ -551,6 +821,8 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
   if (msg.senderType === "user") {
     const segments = userSegments ?? [];
     const userAnnotations = userParsed?.annotations ?? EMPTY_GROUP_ANNOTATIONS;
+    const userBrowserAnnotations =
+      userParsed?.browserAnnotations ?? EMPTY_GROUP_BROWSER_ANNOTATIONS;
     const msgAttachments = msg.attachments ?? [];
     const imageAttachments = msgAttachments.filter(
       (item): item is GroupAttachment => item.kind === "image",
@@ -689,6 +961,9 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
               />
             ))}
           </div>
+        )}
+        {userBrowserAnnotations.length > 0 && (
+          <GroupBrowserAnnotationChips annotations={userBrowserAnnotations} t={t} />
         )}
         {imageAttachments.length > 0 && (
           <div className={css.msgImageGrid}>

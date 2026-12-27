@@ -67,6 +67,10 @@ export interface BrowserFrameState {
   readonly selectPopup?: SidebarBrowserSelectPopup;
   /** Active rendering carrier, used to keep overlays unobstructed on native WebViews. */
   readonly carrierKind?: BrowserCarrierKind;
+  /** True while interactive DOM element picking mode is active on this tab. */
+  readonly annotating?: boolean;
+  /** True when the active carrier supports interactive DOM element picking. */
+  readonly annotateSupported?: boolean;
 }
 
 /** Optional iframe policy control, not an Electron process-sandbox switch. */
@@ -88,6 +92,8 @@ export interface BrowserFrame extends HostObservable<BrowserFrameState> {
   reload(): void;
   /** Leave local port-forward iframe mode and reload the current target via server-side stream. */
   switchToStream?(): void;
+  /** Toggle interactive DOM element picking mode on this tab. */
+  setAnnotate?(enabled: boolean): void;
   /** Take over control from an active Agent immediately. */
   takeover?(reason?: SidebarBrowserTakeoverReason): void;
   /** Hand control back to the Agent after a user takeover. */

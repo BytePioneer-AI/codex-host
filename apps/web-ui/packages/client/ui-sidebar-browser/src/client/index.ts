@@ -2,7 +2,14 @@
 import type { ShortcutCommandId } from "@deepseek-ai/dsh-client-shortcuts/client";
 import type { Context } from "@deepseek-ai/cordis";
 import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
-import { triggerMobileHapticImpact } from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  shouldAutoFocusTextInput,
+  triggerMobileHapticImpact,
+} from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  MAX_BROWSER_ANNOTATIONS,
+  type BrowserElementAnnotation,
+} from "@codexhost/shared-contracts/browser-annotation";
 import type { TabId } from "@deepseek-ai/dsh-client-ui-dockkit";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type {} from "@deepseek-ai/dsh-api-remotes/client";
@@ -545,6 +552,34 @@ export function apply(ctx: Context): void {
     if (target !== undefined) ctx.sidebarRight.toggleFullscreen(target);
   };
 
+  const attachElementToSession = (
+    sessionId: BrowserBodyProps["sessionId"],
+    annotation: BrowserElementAnnotation,
+  ): void => {
+    const conversation = ctx.get("conversation");
+    const sessions = ctx.get("sessions");
+    if (conversation === undefined || sessions === undefined) return;
+    const binding = sessions.binding(sessionId);
+    if (binding === undefined || binding.session.getSnapshot().removed) return;
+    let sessionInput;
+    try {
+      sessionInput = conversation.input.for(binding.ctx);
+    } catch {
+      return;
+    }
+    const result = sessionInput.addBrowserAnnotation(annotation);
+    if (result.limitReached) {
+      sessionInput.notify(
+        "error",
+        t("annotate.limitReached", { max: String(MAX_BROWSER_ANNOTATIONS) }),
+      );
+      return;
+    }
+    if ((result.added || result.updated) && shouldAutoFocusTextInput()) {
+      sessionInput.focus();
+    }
+  };
+
   const installFrames = (
     scope: Context,
     factory: (sessionId: BrowserBodyProps["sessionId"]) => BrowserPageFactory,
@@ -588,6 +623,9 @@ export function apply(ctx: Context): void {
                         .getSnapshot()
                         .some((tab) => tab.sessionId === sessionId && tab.tabId === tabId),
                     preferences,
+                    (annotation) => {
+                      attachElementToSession(sessionId, annotation);
+                    },
                   ),
                   collabStore,
                   toggleFullscreen,

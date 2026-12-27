@@ -1,5 +1,6 @@
 /** Prefetch queued image bytes and restore a removed queued message into the local composer draft. */
 import { splitAnnotatedMessage } from "@codexhost/shared-contracts/annotations";
+import { splitBrowserAnnotationsPrompt } from "@codexhost/shared-contracts/browser-annotation";
 import { restoreDelegationMentionCarriersForEdit } from "@codexhost/shared-contracts/mentions";
 import type { ImageAttachmentRef } from "@deepseek-ai/dsh-attachment";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
@@ -58,7 +59,9 @@ export function restoreQueuedTextAndAnnotations(
   rawText: string,
   rpcId?: string,
 ): void {
-  const { annotations, body: rawBody } = splitAnnotatedMessage(rawText);
+  const browserSplit = splitBrowserAnnotationsPrompt(rawText);
+  const withoutBrowser = browserSplit ? browserSplit.text : rawText;
+  const { annotations, body: rawBody } = splitAnnotatedMessage(withoutBrowser);
   // Both edit paths check before removal. If an older Host returns different
   // text after taking the item, preserve it verbatim instead of dropping targets.
   const restored = restoreDelegationMentionCarriersForEdit(rawBody) ?? rawBody;
@@ -70,6 +73,9 @@ export function restoreQueuedTextAndAnnotations(
       : restored;
   if (annotations.length > 0) {
     shell.addResponseAnnotations(shell.takeSubmittedAnnotationAnchors(rpcId, annotations));
+  }
+  if (browserSplit && browserSplit.annotations.length > 0) {
+    shell.addBrowserAnnotations(browserSplit.annotations);
   }
   if (body !== "") {
     // Preserve text, references and attachments typed while removal was pending.

@@ -609,14 +609,14 @@ export class ContributorsPoolEngine {
     const maxIdx = Math.max(0, nextDataset.tags.length - 1);
     const nextIdx = wasAtEnd ? maxIdx : Math.min(this.currentTagIndex, maxIdx);
     this.syncPoolToTag(nextIdx, false);
-    const activeFocus = this.selectedBody ?? this.pointer.hoverBody;
+    const activeFocus = this.pointer.hoverBody ?? this.selectedBody;
     if (activeFocus && activeFocus.state === "active") {
       this.activeCohortTargetId = null;
       this.updateCohortPeers(activeFocus);
       this.callbacks.onCardSync(
         activeFocus,
         this.activeCohortPeers.length,
-        this.selectedBody === activeFocus,
+        this.selectedBody === activeFocus && this.pointer.hoverBody !== activeFocus,
       );
     }
   }

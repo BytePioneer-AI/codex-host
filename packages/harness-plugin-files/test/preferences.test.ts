@@ -309,4 +309,37 @@ describe("shared Harness preferences", () => {
       await rm(directory, { recursive: true, force: true });
     }
   });
+
+  it("persists updateBackgroundStaging outside scopes.external so older strict readers stay compatible", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "harness-pref-update-staging-"));
+    const store = new HarnessPreferencesStore(directory);
+    const patch = (input: unknown) => store.patch(harnessPreferencePatchSchema.parse(input));
+    try {
+      const disabled = await patch({
+        operations: [{ kind: "updateBackgroundStaging", enabled: false }],
+      });
+      expect(disabled.revision).toBe(1);
+      expect(disabled.values.updateBackgroundStaging).toBe(false);
+
+      const saved = JSON.parse(await readFile(store.file, "utf8")) as {
+        scopes: Record<string, Record<string, unknown>>;
+      };
+      expect(saved.scopes.external).not.toHaveProperty("updateBackgroundStaging");
+      expect(saved.scopes["update-background-staging-v1"]).toEqual({ enabled: false });
+
+      await store.close();
+      const reopened = new HarnessPreferencesStore(directory);
+      expect((await reopened.get()).values.updateBackgroundStaging).toBe(false);
+      const reenabled = await reopened.patch(
+        harnessPreferencePatchSchema.parse({
+          operations: [{ kind: "updateBackgroundStaging", enabled: true }],
+        }),
+      );
+      expect(reenabled.values.updateBackgroundStaging).toBe(true);
+      await reopened.close();
+    } finally {
+      await store.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
 });

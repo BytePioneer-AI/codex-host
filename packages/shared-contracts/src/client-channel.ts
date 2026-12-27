@@ -392,6 +392,8 @@ export const CLIENT_CHANNEL_METHODS = [
   "codexhost/update/releases",
   "codexhost/update/start",
   "codexhost/update/status",
+  "codexhost/update/preferences/get",
+  "codexhost/update/preferences/set",
   "codexhost/announcement/get",
   "codexhost/announcement/acknowledge",
   PRODUCT_TELEMETRY_GET_METHOD,

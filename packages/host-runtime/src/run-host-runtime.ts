@@ -84,6 +84,7 @@ import { consoleEntrypoint, createHostConsoleOpener } from "./console-opener.js"
 import { createHostDesktopShellOpener } from "./desktop-shell-opener.js";
 import { createHostWebOpener } from "./web-opener.js";
 import { createHostUpdateCoordinator } from "./update-coordinator.js";
+import { readUpdateBackgroundStagingPreference } from "./update-rpc.js";
 import { HostReleaseAnnouncement } from "./release-announcement.js";
 import { HostProductTelemetry } from "./product-telemetry.js";
 import { ModelPriceCatalog, defaultModelPriceDirectory } from "./model-prices.js";
@@ -416,6 +417,8 @@ export async function runFullHostRuntime(
           hostRuntimePath,
           environment: input.environment,
           background: { enabled: true },
+          readBackgroundStagingEnabled: () =>
+            readUpdateBackgroundStagingPreference(input.environment),
         })
       : undefined;
   const updateCoordinator = input.updateCoordinator ?? ownedUpdateCoordinator;

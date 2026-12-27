@@ -2,6 +2,8 @@ import {
   clientChannelEventSchema,
   type UpdateCheckParams,
   type UpdateCheckResult,
+  type UpdatePreferences,
+  type UpdatePreferencesSetParams,
   type UpdateReleaseHistoryParams,
   type UpdateReleaseHistoryResult,
   type UpdateStartResult,
@@ -145,5 +147,8 @@ export function consoleUpdateClient(): RendererUpdateClient {
       consolePost<UpdateReleaseHistoryResult>("/api/update/releases", params ?? {}),
     startUpdate: () => consolePost<UpdateStartResult>("/api/update/start"),
     readUpdateStatus: () => consoleGet<UpdateStatusResult>("/api/update/status"),
+    readUpdatePreferences: () => consoleGet<UpdatePreferences>("/api/update/preferences"),
+    setUpdatePreferences: (params: UpdatePreferencesSetParams) =>
+      consolePost<UpdatePreferences>("/api/update/preferences", params),
   };
 }

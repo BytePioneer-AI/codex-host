@@ -745,3 +745,34 @@ it("explicitly reports missing Console event transport for legacy fallback", asy
     events: false,
   });
 });
+
+it("rejects update preferences mutations with 400 on invalid payloads and 503 when Host is offline", async () => {
+  const offline = await start();
+  expect((await fetch(`${offline.base}/api/update/preferences`)).status).toBe(503);
+  const invalid = await fetch(`${offline.base}/api/update/preferences`, {
+    method: "POST",
+    headers: { origin: offline.base, ...CHANGE },
+    body: JSON.stringify({ backgroundStagingEnabled: "no" }),
+  });
+  expect(invalid.status).toBe(400);
+  const unavailable = await fetch(`${offline.base}/api/update/preferences`, {
+    method: "POST",
+    headers: { origin: offline.base, ...CHANGE },
+    body: JSON.stringify({ backgroundStagingEnabled: false }),
+  });
+  expect(unavailable.status).toBe(503);
+});
+
+it("proxies update background staging preferences to the running Host", async () => {
+  const request = vi.fn(async () => ({ result: { backgroundStagingEnabled: false } }));
+  const online = await start({ host: { available: async () => true, request } });
+  const proxied = await fetch(`${online.base}/api/update/preferences`, {
+    method: "POST",
+    headers: { origin: online.base, ...CHANGE },
+    body: JSON.stringify({ backgroundStagingEnabled: false }),
+  });
+  expect(proxied.status).toBe(200);
+  expect(request).toHaveBeenCalledWith("codexhost/update/preferences/set", {
+    backgroundStagingEnabled: false,
+  });
+});

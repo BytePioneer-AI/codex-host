@@ -531,6 +531,10 @@ export interface RendererSettingsMessages {
   readonly updateBackgroundDownloading: string;
   readonly updateBackgroundFailedTitle: string;
   readonly updateBackgroundFailedHint: string;
+  readonly updatePreferencesGroup: string;
+  readonly updateBackgroundStagingTitle: string;
+  readonly updateBackgroundStagingDescription: string;
+  readonly updatePreferencesSaveFailed: string;
   readonly updateNpmDownloadProgress: string;
   readonly updateAndRestart: string;
   readonly updateRestartToUpdate: string;
@@ -946,6 +950,11 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
   updateBackgroundFailedTitle: "New version v{version} found, but background download failed.",
   updateBackgroundFailedHint:
     "You can retry automatic update, or install manually using the command or GitHub Release link below.",
+  updatePreferencesGroup: "Update preferences",
+  updateBackgroundStagingTitle: "Download updates in the background",
+  updateBackgroundStagingDescription:
+    "When off, CodexHost still checks for updates and notifies you, but downloads the package only when you start an update.",
+  updatePreferencesSaveFailed: "Could not save update preference. Please try again.",
   updateNpmDownloadProgress: "Downloading npm packages ({completed}/{total} · {percent}%)",
   updateAndRestart: "Update",
   updateRestartToUpdate: "Restart to update",
@@ -1424,6 +1433,11 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   updateBackgroundFailedTitle: "已发现新版本 v{version}，后台自动下载失败",
   updateBackgroundFailedHint:
     "你可以点击重试，或直接使用下方的手动更新命令与 GitHub Release 下载链接安装。",
+  updatePreferencesGroup: "更新偏好",
+  updateBackgroundStagingTitle: "后台自动预下载更新",
+  updateBackgroundStagingDescription:
+    "关闭后仍会自动检查更新并提醒，仅在你手动点击更新时再下载安装包。",
+  updatePreferencesSaveFailed: "无法保存更新偏好，请重试。",
   updateNpmDownloadProgress: "正在下载 npm 安装包（{completed}/{total} · {percent}%）",
   updateAndRestart: "更新",
   updateRestartToUpdate: "重启以更新",

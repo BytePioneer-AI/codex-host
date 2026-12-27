@@ -422,3 +422,47 @@ describe("Updates service reconnection", () => {
     expect(version?.textContent).toBe("v1.2.3");
   });
 });
+
+describe("Updates background staging preference", () => {
+  it("hydrates, toggles, and rolls back the background staging switch on error", async () => {
+    const readUpdatePreferences = vi.fn(async () => ({ backgroundStagingEnabled: true }));
+    const setUpdatePreferences = vi
+      .fn<
+        (params: { backgroundStagingEnabled: boolean }) => Promise<{
+          backgroundStagingEnabled: boolean;
+        }>
+      >()
+      .mockResolvedValueOnce({ backgroundStagingEnabled: false })
+      .mockRejectedValueOnce(new Error("save failed"));
+    const client: RendererUpdateClient = {
+      ...makeClient(),
+      readUpdatePreferences,
+      setUpdatePreferences,
+    };
+    const view = await mount(client);
+    const group = view.content.querySelector<HTMLElement>(".settings-update-preferences");
+    const toggle = group?.querySelector<HTMLInputElement>('input[role="switch"]');
+    expect(group?.hidden).toBe(false);
+    expect(toggle?.checked).toBe(true);
+    expect(toggle?.disabled).toBe(false);
+
+    toggle!.click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(setUpdatePreferences).toHaveBeenNthCalledWith(1, { backgroundStagingEnabled: false });
+    expect(toggle?.checked).toBe(false);
+    expect(toggle?.disabled).toBe(false);
+
+    toggle!.click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(setUpdatePreferences).toHaveBeenNthCalledWith(2, { backgroundStagingEnabled: true });
+    expect(toggle?.checked).toBe(false);
+    expect(group?.textContent).toContain(messages.updatePreferencesSaveFailed);
+  });
+
+  it("hides the preference group when the client does not expose update preferences", async () => {
+    const client = makeClient();
+    const view = await mount(client);
+    const group = view.content.querySelector<HTMLElement>(".settings-update-preferences");
+    expect(group?.hidden).toBe(true);
+  });
+});

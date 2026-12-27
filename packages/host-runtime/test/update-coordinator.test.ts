@@ -5,7 +5,12 @@ import os from "node:os";
 import path from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { updateCheckResultSchema } from "@codexhost/shared-contracts";
+import { HarnessPreferencesStore } from "@codexhost/harness-plugin-files";
+import {
+  UPDATE_PREFERENCES_GET_METHOD,
+  UPDATE_PREFERENCES_SET_METHOD,
+  updateCheckResultSchema,
+} from "@codexhost/shared-contracts";
 import type * as UpdateManager from "@codexhost/update-manager";
 
 import {
@@ -18,6 +23,7 @@ import {
   createHostUpdateCoordinator,
   HOST_UPDATE_DISCOVERY_TIMEOUT_MS,
 } from "../src/update-coordinator.js";
+import { handleHostUpdateRequest } from "../src/update-rpc.js";
 
 const discovery = vi.hoisted(() => ({
   cli: vi.fn(),
@@ -1371,6 +1377,129 @@ describe("Host update coordinator", () => {
       expect(fetchRecentReleases).toHaveBeenCalledTimes(2);
     } finally {
       coordinator.dispose?.();
+    }
+  });
+
+  it("keeps automatic background checks running while skipping staging when disabled, and stages once re-enabled", async () => {
+    vi.useFakeTimers();
+    const fixture = await npmFixture();
+    let stagingEnabled = false;
+    const fetchLatest = vi.fn(async () => release("1.2.3"));
+    const coordinator = createHostUpdateCoordinator({
+      ...fixture,
+      platform: "darwin",
+      architecture: "arm64",
+      fetchLatest,
+      readBackgroundStagingEnabled: () => stagingEnabled,
+      background: {
+        enabled: true,
+        initialDelayMs: 500,
+        intervalMs: 60_000,
+        jitterMs: 0,
+      },
+    });
+
+    try {
+      await vi.advanceTimersByTimeAsync(500);
+      await vi.waitFor(() => expect(fetchLatest).toHaveBeenCalledTimes(1));
+      expect(npmRegistry.prefetch).not.toHaveBeenCalled();
+
+      const checked = await coordinator.check();
+      expect(checked).toMatchObject({
+        currentVersion: "1.2.2",
+        latestVersion: "1.2.3",
+        updateAvailable: true,
+        installationAvailable: true,
+      });
+      expect(checked.stagedVersion).toBeUndefined();
+
+      stagingEnabled = true;
+      coordinator.setBackgroundStagingEnabled?.(true);
+      await vi.waitFor(() => expect(npmRegistry.prefetch).toHaveBeenCalledTimes(1));
+    } finally {
+      coordinator.dispose?.();
+    }
+  });
+
+  it("reads and persists background staging preference via update RPC and notifies the coordinator", async () => {
+    vi.useFakeTimers();
+    const fixture = await npmFixture();
+    const store = new HarnessPreferencesStore(path.join(fixture.root, "preferences"));
+    const fetchLatest = vi.fn(async () => release("1.2.3"));
+    const coordinator = createHostUpdateCoordinator({
+      ...fixture,
+      platform: "darwin",
+      architecture: "arm64",
+      fetchLatest,
+      readBackgroundStagingEnabled: async () =>
+        (await store.get("external")).values.updateBackgroundStaging !== false,
+      background: {
+        enabled: true,
+        initialDelayMs: 500,
+        intervalMs: 60_000,
+        jitterMs: 0,
+      },
+    });
+    try {
+      const initial = await handleHostUpdateRequest(
+        coordinator,
+        { id: 1, method: UPDATE_PREFERENCES_GET_METHOD, params: {} },
+        () => 0,
+        store,
+      );
+      expect(initial).toEqual({
+        id: 1,
+        result: { backgroundStagingEnabled: true },
+      });
+
+      const disabled = await handleHostUpdateRequest(
+        coordinator,
+        {
+          id: 2,
+          method: UPDATE_PREFERENCES_SET_METHOD,
+          params: { backgroundStagingEnabled: false },
+        },
+        () => 0,
+        store,
+      );
+      expect(disabled).toEqual({
+        id: 2,
+        result: { backgroundStagingEnabled: false },
+      });
+
+      await vi.advanceTimersByTimeAsync(500);
+      await vi.waitFor(() => expect(fetchLatest).toHaveBeenCalledTimes(1));
+      expect(npmRegistry.prefetch).not.toHaveBeenCalled();
+
+      const reread = await handleHostUpdateRequest(
+        coordinator,
+        { id: 3, method: UPDATE_PREFERENCES_GET_METHOD, params: {} },
+        () => 0,
+        store,
+      );
+      expect(reread).toEqual({
+        id: 3,
+        result: { backgroundStagingEnabled: false },
+      });
+
+      const reenabled = await handleHostUpdateRequest(
+        coordinator,
+        {
+          id: 4,
+          method: UPDATE_PREFERENCES_SET_METHOD,
+          params: { backgroundStagingEnabled: true },
+        },
+        () => 0,
+        store,
+      );
+      expect(reenabled).toEqual({
+        id: 4,
+        result: { backgroundStagingEnabled: true },
+      });
+      await vi.waitFor(() => expect(npmRegistry.prefetch).toHaveBeenCalledTimes(1));
+    } finally {
+      coordinator.dispose?.();
+      await store.close();
     }
   });
 

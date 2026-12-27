@@ -29,6 +29,7 @@ import {
   scrollSideChatToTurn,
 } from "../src/client/chat/SideChatTurnNavigator.tsx";
 import { WideTableRegistry } from "../src/client/chat/wide-table-registry.ts";
+import { readViewportAndColumnResize } from "../src/client/chat/reading-anchor.ts";
 import { SessionRowSizeCache } from "../src/client/chat/session-row-sizes.ts";
 import {
   measureRowWithTopOverscanSync,
@@ -674,6 +675,34 @@ describe("SideChatTurnNavigator direct-DOM helpers & WideTableRegistry", () => {
     registry.clear();
     expect(t2.style.getPropertyValue("--dsh-chat-viewport-width")).toBe("");
     off2();
+  });
+
+  it("reads viewport padding-box client dimensions instead of contentBoxSize for wide tables", () => {
+    const dom = new JSDOM(`<div id="vp"><div id="col"></div></div>`);
+    const vp = dom.window.document.getElementById("vp") as HTMLElement;
+    const col = dom.window.document.getElementById("col") as HTMLElement;
+    Object.defineProperty(vp, "clientWidth", { value: 960 });
+    Object.defineProperty(vp, "clientHeight", { value: 640 });
+    const entries = [
+      {
+        target: vp,
+        contentBoxSize: [{ inlineSize: 880, blockSize: 600 }],
+        borderBoxSize: [{ inlineSize: 975, blockSize: 640 }],
+        contentRect: { width: 880, height: 600 },
+      },
+      {
+        target: col,
+        contentBoxSize: [{ inlineSize: 700, blockSize: 500 }],
+        borderBoxSize: [{ inlineSize: 748, blockSize: 500 }],
+        contentRect: { width: 700, height: 500 },
+      },
+    ] as unknown as ResizeObserverEntry[];
+
+    expect(readViewportAndColumnResize(entries, vp, col)).toEqual({
+      viewportHeight: 640,
+      viewportWidth: 960,
+      colWidth: 748,
+    });
   });
 
   it("retains measured row sizes per session at matching widths with bounded LRU eviction", () => {

@@ -85,8 +85,9 @@ export function pruneOffscreenVirtualSizes(
 }
 
 /**
- * Extract viewport content-box size and column border-box width from a
- * ResizeObserver batch, falling back to direct DOM reads only when absent.
+ * Extract viewport padding-box size (`clientWidth`/`clientHeight`, matching
+ * `wideTables` CSS padding deduction) and column border-box width from a
+ * ResizeObserver batch, falling back to direct DOM reads when absent.
  */
 export function readViewportAndColumnResize(
   entries: readonly ResizeObserverEntry[] | undefined,
@@ -107,11 +108,6 @@ export function readViewportAndColumnResize(
     for (const entry of entries) {
       if (entry.target === viewportEl) {
         sawViewport = true;
-        const contentBox = readResizeObserverBoxSize(entry, "content-box");
-        if (contentBox !== null) {
-          viewportHeight = Math.round(contentBox.blockSize);
-          viewportWidth = Math.round(contentBox.inlineSize);
-        }
       }
       if (entry.target === colTarget) {
         sawCol = true;
@@ -123,7 +119,7 @@ export function readViewportAndColumnResize(
     }
   }
 
-  if (sawViewport && (viewportHeight === null || viewportWidth === null)) {
+  if (sawViewport) {
     viewportHeight = Math.round(viewportEl.clientHeight);
     viewportWidth = Math.round(viewportEl.clientWidth);
   }

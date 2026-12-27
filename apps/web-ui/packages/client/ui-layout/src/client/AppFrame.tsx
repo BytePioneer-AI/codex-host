@@ -39,6 +39,8 @@ import {
   RIGHTBAR_MIN,
   SIDEBAR_AUTO_COLLAPSE,
   SIDEBAR_COLLAPSED,
+  SIDEBAR_MAX,
+  SIDEBAR_MIN,
 } from "./columns.ts";
 import { DocumentTitle } from "./DocumentTitle.tsx";
 import type { RightbarOwnerProps } from "./index.ts";
@@ -497,7 +499,9 @@ export function AppFrame({
       RIGHTBAR_MIN,
       Math.max(RIGHTBAR_MIN, env.viewport * RIGHTBAR_MAX_RATIO),
     );
-    const liveSidebarPref = env.sidebarCollapsed ? 0 : nextSidebarPref;
+    const liveSidebarPref = env.sidebarCollapsed
+      ? 0
+      : clampWidth(nextSidebarPref, SIDEBAR_MIN, SIDEBAR_MAX);
     const liveNormal = computeColumns(
       env.viewport,
       !env.rightbarShown && env.narrow ? 0 : liveSidebarPref,
@@ -587,6 +591,8 @@ export function AppFrame({
       env.rightbarTrack ? env.rightbarPreference : 0,
       env.collapsedWidth,
     );
+    colsRef.current = restoredCols;
+    rightbarWidth.current = restoredNormal.rightbar;
     const restoredRightbarMax =
       restoredCols.rightbar === 0
         ? 0

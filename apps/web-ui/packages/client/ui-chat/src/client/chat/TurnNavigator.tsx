@@ -193,6 +193,9 @@ function TurnNavigatorRail(
         }
         lastColumnW = colW;
         lastScrollerW = scrW;
+      } else {
+        lastColumnW = -1;
+        lastScrollerW = -1;
       }
       const bounds = scroller.getBoundingClientRect();
       const scale = scroller.offsetWidth > 0 ? bounds.width / scroller.offsetWidth : 1;

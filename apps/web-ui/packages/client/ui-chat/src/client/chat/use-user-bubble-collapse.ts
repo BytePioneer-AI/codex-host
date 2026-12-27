@@ -119,6 +119,8 @@ export function useUserBubbleCollapse(
           return;
         }
         measuredRef.current = { key: contentKey, width: inlineSize, height: blockSize };
+      } else {
+        measuredRef.current = null;
       }
       const height = contentEl.scrollHeight;
       setCollapsible((current) => {

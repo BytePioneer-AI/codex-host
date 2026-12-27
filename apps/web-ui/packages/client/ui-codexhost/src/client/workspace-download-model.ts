@@ -81,6 +81,7 @@ export interface DownloadItem {
   readonly key: string;
   readonly sessionId: string;
   readonly filePath: string;
+  readonly saveAs?: boolean;
   readonly sourceUrl?: string;
   readonly mimeType?: string;
   readonly fileName: string;

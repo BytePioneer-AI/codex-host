@@ -307,6 +307,7 @@ export class WorkspaceDownloadManager {
           key,
           sessionId: params.sessionId,
           filePath: params.filePath,
+          saveAs: params.saveAs,
           fileName,
           isRemote,
           transport: "desktop",
@@ -324,6 +325,7 @@ export class WorkspaceDownloadManager {
           key,
           sessionId: params.sessionId,
           filePath: params.filePath,
+          saveAs: params.saveAs,
           sourceUrl: url,
           fileName,
           isRemote,
@@ -343,6 +345,7 @@ export class WorkspaceDownloadManager {
           key,
           sessionId: params.sessionId,
           filePath: params.filePath,
+          saveAs: params.saveAs,
           fileName,
           isRemote,
           transport: "ios-pwa",
@@ -388,6 +391,7 @@ export class WorkspaceDownloadManager {
               key,
               sessionId: params.sessionId,
               filePath: params.filePath,
+              saveAs: params.saveAs,
               fileName,
               isRemote,
               transport: "browser",
@@ -412,6 +416,7 @@ export class WorkspaceDownloadManager {
             key,
             sessionId: params.sessionId,
             filePath: params.filePath,
+            saveAs: params.saveAs,
             fileName,
             isRemote,
             transport: "browser",
@@ -432,6 +437,7 @@ export class WorkspaceDownloadManager {
           key,
           sessionId: params.sessionId,
           filePath: params.filePath,
+          saveAs: params.saveAs,
           fileName,
           isRemote,
           transport: "browser-native",
@@ -450,6 +456,7 @@ export class WorkspaceDownloadManager {
         key,
         sessionId: params.sessionId,
         filePath: params.filePath,
+        saveAs: params.saveAs,
         fileName,
         isRemote,
         transport: "browser",
@@ -865,6 +872,7 @@ export class WorkspaceDownloadManager {
         sessionId: item.sessionId,
         filePath: item.filePath,
         fileName: item.fileName,
+        ...(item.saveAs ? { saveAs: true } : {}),
         ...(item.totalBytes !== null ? { sizeBytes: item.totalBytes } : {}),
       });
     }
@@ -1030,7 +1038,7 @@ export class WorkspaceDownloadManager {
 
   private findDedupItem(key: string): DownloadItem | undefined {
     const nowMs = this.now();
-    return this.state.items.find(
+    const matches = this.state.items.filter(
       (item) =>
         item.key === key &&
         (isActiveDownloadPhase(item.phase) ||
@@ -1038,6 +1046,7 @@ export class WorkspaceDownloadManager {
             item.finishedAt !== undefined &&
             nowMs - item.finishedAt < HANDOFF_DEDUP_WINDOW_MS)),
     );
+    return matches.find((item) => isActiveDownloadPhase(item.phase)) ?? matches[0];
   }
 
   private createBaseItem(params: {
@@ -1045,6 +1054,7 @@ export class WorkspaceDownloadManager {
     readonly key: string;
     readonly sessionId: string;
     readonly filePath: string;
+    readonly saveAs?: boolean;
     readonly sourceUrl?: string;
     readonly mimeType?: string;
     readonly fileName: string;
@@ -1058,6 +1068,7 @@ export class WorkspaceDownloadManager {
       key: params.key,
       sessionId: params.sessionId,
       filePath: params.filePath,
+      ...(params.saveAs === true ? { saveAs: true } : {}),
       ...(params.sourceUrl !== undefined ? { sourceUrl: params.sourceUrl } : {}),
       ...(params.mimeType !== undefined ? { mimeType: params.mimeType } : {}),
       fileName: params.fileName,

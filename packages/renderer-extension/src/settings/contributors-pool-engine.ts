@@ -1,3 +1,7 @@
+import {
+  ContributorsAvatarLoader,
+  type ContributorAvatarEntry,
+} from "./contributors-avatar-loader.js";
 import type {
   ContributorEntry,
   ContributorReleaseTag,
@@ -167,14 +171,7 @@ const MORANDI_PALETTE = [
   "#7d806a",
 ] as const;
 
-export interface AvatarCacheEntry {
-  img: HTMLImageElement | null;
-  loaded: boolean;
-  failed: boolean;
-  loading: boolean;
-  color: string;
-  initials: string;
-}
+export type AvatarCacheEntry = ContributorAvatarEntry;
 
 export interface PhysicsBody {
   id: number;
@@ -410,7 +407,7 @@ export class ContributorsPoolEngine {
 
   readonly bodies: PhysicsBody[] = [];
   readonly bodyById = new Map<number, PhysicsBody>();
-  readonly avatarCache = new Map<number, AvatarCacheEntry>();
+  readonly avatarCache: Map<number, AvatarCacheEntry>;
   readonly sparks: SparkParticle[] = [];
   readonly shockwaves: ShockwaveRing[] = [];
   readonly coreRipples: CoreRipple[] = [];
@@ -474,14 +471,12 @@ export class ContributorsPoolEngine {
   private tagTriggerTime: number[] = [];
   private contributorWeightMap = new Map<number, number>();
   private sumWeightSq = 1;
-  private avatarQueue: ContributorEntry[] = [];
-  private activeAvatarLoads = 0;
+  private readonly avatarLoader: ContributorsAvatarLoader;
   private spawnSequenceCounter = 0;
   private contactFlashCursor = 0;
   private spatialCells = new Map<number, PhysicsBody[]>();
   private maxRadius = 32;
   private readonly callbacks: EngineCallbacks;
-  private readonly imageCtor: typeof Image | null;
 
   constructor(
     dataset: ContributorsDataset,
@@ -490,7 +485,12 @@ export class ContributorsPoolEngine {
   ) {
     this.dataset = dataset;
     this.callbacks = callbacks;
-    this.imageCtor = imageCtor;
+    this.avatarLoader = new ContributorsAvatarLoader({
+      imageCtor,
+      getColor: getMorandiColor,
+      getInitials,
+    });
+    this.avatarCache = this.avatarLoader.cache;
 
     for (let i = 0; i < MAX_CONTACT_FLASHES; i++) {
       this.contactFlashes.push({
@@ -571,50 +571,19 @@ export class ContributorsPoolEngine {
       acc += rawDur[i]!;
     }
 
-    // Queue avatars prioritized by commits
-    const ordered = [...contributors].sort((a, b) => b.contributions - a.contributions);
-    for (const c of ordered) {
-      if (!this.avatarCache.has(c.id)) {
-        this.avatarCache.set(c.id, {
-          img: null,
-          loaded: false,
-          failed: false,
-          loading: false,
-          color: getMorandiColor(c.login),
-          initials: getInitials(c.login),
-        });
-        this.avatarQueue.push(c);
-      }
-    }
-    this.pumpAvatarQueue();
+    this.avatarLoader.prepare(contributors);
   }
 
-  private pumpAvatarQueue(): void {
-    if (!this.imageCtor) return;
-    while (this.activeAvatarLoads < 12 && this.avatarQueue.length > 0) {
-      const c = this.avatarQueue.shift()!;
-      const entry = this.avatarCache.get(c.id);
-      if (!entry || entry.loaded || entry.failed || entry.loading) continue;
-      entry.loading = true;
-      this.activeAvatarLoads++;
-      const img = new this.imageCtor();
-      img.decoding = "async";
-      img.referrerPolicy = "no-referrer";
-      img.onload = () => {
-        entry.img = img;
-        entry.loaded = img.naturalWidth > 0;
-        entry.loading = false;
-        this.activeAvatarLoads = Math.max(0, this.activeAvatarLoads - 1);
-        this.pumpAvatarQueue();
-      };
-      img.onerror = () => {
-        entry.failed = true;
-        entry.loading = false;
-        this.activeAvatarLoads = Math.max(0, this.activeAvatarLoads - 1);
-        this.pumpAvatarQueue();
-      };
-      img.src = c.avatar;
-    }
+  prioritizeAvatar(contributor: ContributorEntry): void {
+    this.avatarLoader.prioritize(contributor);
+  }
+
+  setAvatarLoadingVisible(visible: boolean): void {
+    this.avatarLoader.setVisible(visible);
+  }
+
+  dispose(): void {
+    this.avatarLoader.dispose();
   }
 
   updateDataset(nextDataset: ContributorsDataset): void {

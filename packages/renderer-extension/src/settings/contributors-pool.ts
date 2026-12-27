@@ -1,3 +1,4 @@
+import { renderPoolAvatarNode } from "./contributors-avatar-loader.js";
 import {
   CODEXHOST_EVOLUTION_MILESTONES,
   type ContributorEntry,
@@ -914,16 +915,15 @@ export function mountContributorsPool(
         const avWrap = doc.createElement("span");
         avWrap.className = "cp-ver-spotlight-av";
         avWrap.style.background = getMorandiColor(person.login);
-        const av = engine.avatarCache.get(person.id);
-        if (av && av.loaded && av.img) {
-          const img = doc.createElement("img");
-          img.src = person.avatar;
-          img.alt = "";
-          img.referrerPolicy = "no-referrer";
-          avWrap.append(img);
-        } else {
-          avWrap.textContent = getInitials(person.login);
-        }
+        renderPoolAvatarNode(
+          doc,
+          avWrap,
+          person,
+          engine.avatarCache.get(person.id),
+          "",
+          getInitials(person.login),
+          (item) => engine.prioritizeAvatar(item),
+        );
         const name = doc.createElement("span");
         name.className = "cp-ver-spotlight-name";
         name.textContent = `@${person.login}`;
@@ -1191,15 +1191,9 @@ export function mountContributorsPool(
       const av = engine.avatarCache.get(c.id);
       hcAvatarWrap.style.background = av ? av.color : "#52525b";
       hcAvatarWrap.innerHTML = "";
-      if (av && av.loaded && av.img) {
-        const imgEl = doc.createElement("img");
-        imgEl.src = c.avatar;
-        imgEl.alt = c.login;
-        imgEl.referrerPolicy = "no-referrer";
-        hcAvatarWrap.append(imgEl);
-      } else {
-        hcAvatarWrap.textContent = av ? av.initials : "?";
-      }
+      renderPoolAvatarNode(doc, hcAvatarWrap, c, av, c.login, av ? av.initials : "?", (item) =>
+        engine.prioritizeAvatar(item),
+      );
 
       hcLogin.textContent = `@${c.login}`;
       hcTierDot.style.background = tierColorCssVar(c.tier);
@@ -1661,6 +1655,7 @@ export function mountContributorsPool(
         const entry = entries[0];
         if (!entry) return;
         isInViewport = entry.isIntersecting;
+        engine.setAvatarLoadingVisible(isInViewport);
         if (isInViewport) {
           ensureLoopRunning();
         } else if (rafId !== 0) {
@@ -1677,6 +1672,7 @@ export function mountContributorsPool(
   const destroy = (): void => {
     if (destroyed) return;
     destroyed = true;
+    engine.dispose();
     if (rafId !== 0) {
       win.cancelAnimationFrame(rafId);
       rafId = 0;

@@ -14,6 +14,7 @@ import {
 import { makeZip } from "../../../tests/fixtures/desktop-extension-zip.js";
 import {
   DEFAULT_HOST_EXTENSION_STATS_URL,
+  clearCatalogIconMemoryCache,
   discoverHostExtensions,
   ExtensionDownloadError,
   fetchCachedCatalogIcon,
@@ -940,6 +941,63 @@ it("caches catalog icons to disk with signature validation and supports strippin
   await expect(fetchCachedCatalogIcon({ dataDir, iconUrl: badIconUrl })).rejects.toThrow(
     "Unsupported catalog icon image signature",
   );
+});
+
+it("serves catalog icons from disk after memory clear, deduplicates in-flight fetches, and validates keys", async () => {
+  const iconUrl = `https://cdn.example.com/icons/${Date.now()}-dedupe.png`;
+  let fetches = 0;
+  let releaseFetch!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    releaseFetch = resolve;
+  });
+
+  vi.stubGlobal("fetch", async () => {
+    fetches += 1;
+    await gate;
+    return new Response(Uint8Array.from(png));
+  });
+
+  // Concurrent requests for the same (id, version, url) coalesce into a single download.
+  const inflight = [
+    fetchCachedCatalogIcon({ dataDir, iconUrl, id: "sample-ext", version: "1.0.0" }),
+    fetchCachedCatalogIcon({ dataDir, iconUrl, id: "sample-ext", version: "1.0.0" }),
+    fetchCachedCatalogIcon({ dataDir, iconUrl, id: "sample-ext", version: "1.0.0" }),
+  ];
+  releaseFetch();
+  const settled = await Promise.all(inflight);
+  expect(fetches).toBe(1);
+  for (const item of settled) {
+    expect(item.mimeType).toBe("image/png");
+    expect(item.bytes.equals(png)).toBe(true);
+  }
+
+  // Clearing memory simulates a Host restart; next call reads from disk with 0 network fetches.
+  clearCatalogIconMemoryCache(dataDir);
+  const fromDisk = await fetchCachedCatalogIcon({
+    dataDir,
+    iconUrl,
+    id: "sample-ext",
+    version: "1.0.0",
+  });
+  expect(fromDisk.mimeType).toBe("image/png");
+  expect(fromDisk.bytes.equals(png)).toBe(true);
+  expect(fetches).toBe(1);
+
+  // Version bump invalidates the cache key even when the icon URL is unchanged.
+  const bumped = await fetchCachedCatalogIcon({
+    dataDir,
+    iconUrl,
+    id: "sample-ext",
+    version: "1.0.1",
+  });
+  expect(bumped.bytes.equals(png)).toBe(true);
+  expect(fetches).toBe(2);
+
+  // Unsafe extension IDs are rejected before touching disk or network.
+  await expect(
+    fetchCachedCatalogIcon({ dataDir, iconUrl, id: "../evil", version: "1.0.0" }),
+  ).rejects.toThrow("Invalid catalog icon extension id");
+  expect(fetches).toBe(2);
 });
 
 it("caches catalog screenshots to disk and rejects non-HTTPS, non-image, and oversized responses", async () => {

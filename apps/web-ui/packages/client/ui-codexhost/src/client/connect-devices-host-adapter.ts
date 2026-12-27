@@ -94,7 +94,7 @@ export interface ConnectDevicesAccessTokenApi {
   autostart(enabled: boolean): Promise<WebAutostartState>;
   serve(enabled: boolean): Promise<WebServeResult>;
   relay(enabled: boolean, settings?: WebRelaySetSettings): Promise<WebRelayState>;
-  probeRelayNodes?(): Promise<WebRelayV2Node[]>;
+  probeRelayNodes?(options?: { force?: boolean }): Promise<WebRelayV2Node[]>;
   updateSelfHostedRelay?(): Promise<WebRelaySelfUpdateResult>;
   migrateToV2?(params?: RelayMigrateToV2Params): Promise<RelayMigrateToV2Result>;
 }
@@ -235,8 +235,11 @@ export function createDesktopConnectDevicesHostAdapter(
         webRelayStateSchema.parse(
           await call("codexhost/relaySet", { enabled, ...compactRelaySettings(settings) }),
         ),
-      probeRelayNodes: async () => {
-        const raw = await call<unknown>("codexhost/relayProbeV2Nodes", {});
+      probeRelayNodes: async (options?: { force?: boolean }) => {
+        const raw = await call<unknown>(
+          "codexhost/relayProbeV2Nodes",
+          options?.force ? { force: true } : {},
+        );
         return Array.isArray(raw) ? raw.map((item) => webRelayV2NodeSchema.parse(item)) : [];
       },
       updateSelfHostedRelay: async () =>

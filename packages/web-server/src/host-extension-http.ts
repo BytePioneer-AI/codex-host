@@ -174,6 +174,28 @@ async function serveUpload(
   response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ result }));
 }
 
+const catalogIconInFlightByChannel = new WeakMap<HostChannel, Map<string, Promise<unknown>>>();
+
+function requestCatalogIconDeduped(
+  channel: HostChannel,
+  id: string,
+  versionHint: string,
+): Promise<unknown> {
+  let inflight = catalogIconInFlightByChannel.get(channel);
+  if (!inflight) {
+    inflight = new Map();
+    catalogIconInFlightByChannel.set(channel, inflight);
+  }
+  const key = `${id}\0${versionHint}`;
+  const existing = inflight.get(key);
+  if (existing) return existing;
+  const created = channel.request(HOST_EXTENSIONS_RPC.catalogIcon, { id }).finally(() => {
+    if (inflight?.get(key) === created) inflight.delete(key);
+  });
+  inflight.set(key, created);
+  return created;
+}
+
 async function serveCatalogIcon(
   channel: HostChannel,
   request: IncomingMessage,
@@ -188,9 +210,10 @@ async function serveCatalogIcon(
     response.writeHead(400).end();
     return;
   }
+  const versionHint = query.get("v") ?? "";
   let result: unknown;
   try {
-    result = await channel.request(HOST_EXTENSIONS_RPC.catalogIcon, { id: parsedId.data });
+    result = await requestCatalogIconDeduped(channel, parsedId.data, versionHint);
   } catch {
     response.writeHead(404).end();
     return;

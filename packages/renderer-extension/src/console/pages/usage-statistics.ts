@@ -4,7 +4,6 @@ import {
   harnessPluginListResultSchema,
   usageStatisticsResultSchema,
   type UsageStatisticsParams,
-  type UsageStatisticsRange,
   type UsageStatisticsResult,
 } from "@codexhost/shared-contracts";
 
@@ -26,6 +25,18 @@ import {
   sameUsageData,
   sameUsageReading,
 } from "../usage/snapshot-equal.js";
+import {
+  AUTO_REFRESH_CHOICES,
+  readCachedHostPlugins,
+  readUsageSwrSnapshot,
+  readUsageView,
+  writeCachedHostPlugins,
+  writeUsageSwrSnapshot,
+  writeUsageView,
+  type Granularity,
+  type UsageStatisticsSwrKey,
+  type UsageViewState,
+} from "../usage/swr-cache.js";
 import { costWithCredits, indexUsageCredits, type UsageCreditsIndex } from "../usage/credits.js";
 import {
   createHostLoadingStatus,
@@ -98,7 +109,6 @@ export type {
   RendererUsageStatisticsHost,
   RendererUsageStatisticsHostsProvider,
 } from "../usage/usage-hosts.js";
-type Granularity = "day" | "week" | "month";
 
 type HostSlot =
   | { status: "pending" }
@@ -149,89 +159,10 @@ const HOST_DISCOVERY_TIMEOUT_MS = 10_000;
 /** Filter key of the requests whose record names no Model or project; never a real value. */
 const UNKNOWN = "\u0000unknown";
 const OTHERS = "\u0000others";
-/** Per-viewer view state: range, measure, filters and refresh survive leaving the page. */
-const VIEW_STORAGE_KEY = "codexhost.console.usageStatistics.view.v2";
-
-function usageViewStorageKey(): string {
-  const g = (
-    globalThis as {
-      __CODEXHOST_RELAY_V2__?: { hostId?: unknown; getState?: () => { hostId?: unknown } };
-    }
-  ).__CODEXHOST_RELAY_V2__;
-  if (typeof g !== "object" || g === null) return VIEW_STORAGE_KEY;
-  let hostId = typeof g.hostId === "string" ? g.hostId.trim() : "";
-  if (!hostId) {
-    try {
-      const fromState = g.getState?.()?.hostId;
-      hostId = typeof fromState === "string" ? fromState.trim() : "";
-    } catch {
-      hostId = "";
-    }
-  }
-  return hostId ? `${VIEW_STORAGE_KEY}:${encodeURIComponent(hostId)}` : VIEW_STORAGE_KEY;
-}
-const AUTO_REFRESH_CHOICES = [0, 30_000, 60_000, 300_000] as const;
 const TABLE_LIMIT = 6;
 const PROJECT_INITIAL_LIMIT = 10;
 const PROJECT_BATCH_SIZE = 50;
 const SESSION_LIMIT = 10;
-
-interface View {
-  hostId: string;
-  range: UsageStatisticsRange;
-  measure: Measure;
-  granularity: Granularity | null;
-  harness: string;
-  model: string;
-  project: string;
-  autoRefreshMs: number;
-  includeSubagents: boolean;
-}
-
-function readView(): Partial<View> {
-  try {
-    const value: unknown = JSON.parse(window.localStorage.getItem(usageViewStorageKey()) ?? "null");
-    if (!value || typeof value !== "object") return {};
-    const view = value as Record<string, unknown>;
-    const text = (name: string): string | undefined =>
-      typeof view[name] === "string" ? (view[name] as string) : undefined;
-    const range = text("range") as UsageStatisticsRange | undefined;
-    const measure = text("measure") as Measure | undefined;
-    const granularity = text("granularity");
-    const hostId = text("hostId");
-    const harness = text("harness");
-    const model = text("model");
-    const project = text("project");
-    const auto = Number(view.autoRefreshMs);
-    const includeSubagents =
-      typeof view.includeSubagents === "boolean" ? view.includeSubagents : undefined;
-    return {
-      ...(range && USAGE_STATISTICS_RANGES.includes(range) ? { range } : {}),
-      ...(measure && MEASURES.includes(measure) ? { measure } : {}),
-      ...(granularity === "day" || granularity === "week" || granularity === "month"
-        ? { granularity }
-        : {}),
-      ...(hostId !== undefined && hostId.length > 0 ? { hostId } : {}),
-      ...(harness !== undefined ? { harness } : {}),
-      ...(model !== undefined ? { model } : {}),
-      ...(project !== undefined ? { project } : {}),
-      ...((AUTO_REFRESH_CHOICES as readonly number[]).includes(auto)
-        ? { autoRefreshMs: auto }
-        : {}),
-      ...(includeSubagents !== undefined ? { includeSubagents } : {}),
-    };
-  } catch {
-    return {};
-  }
-}
-
-function writeView(view: View): void {
-  try {
-    window.localStorage.setItem(usageViewStorageKey(), JSON.stringify(view));
-  } catch {
-    // Storage may be unavailable; the view then starts from defaults next time.
-  }
-}
 
 /** Filter key to request value: "" is every value, UNKNOWN is the requests naming none. */
 function filterValue(key: string): string | null | undefined {
@@ -314,8 +245,8 @@ export function createUsageStatisticsPage(
       const count = (value: number): string => formatCount(value, locale);
       const tokenCount = (totals: Totals, value: number): string =>
         formatTokenCount(totals, value, locale);
-      const saved = readView();
-      const view: View = {
+      const saved = readUsageView();
+      const view: UsageViewState = {
         hostId: saved.hostId ?? LOCAL_USAGE_HOST_ID,
         range: saved.range ?? "30d",
         measure: saved.measure ?? "cost",
@@ -372,7 +303,40 @@ export function createUsageStatisticsPage(
       >();
       let copiedSession: string | null = null;
 
-      const save = (): void => writeView(view);
+      const save = (): void => writeUsageView(view);
+      const currentSwrKey = (): UsageStatisticsSwrKey => ({
+        hostId: view.hostId,
+        range: view.range,
+        timeZone,
+        harness: view.harness,
+        model: view.model,
+        project: view.project,
+        date,
+        includeSubagents: view.includeSubagents,
+      });
+      const swrKeyForParams = (
+        requested: UsageStatisticsParams,
+        hostId: string,
+      ): UsageStatisticsSwrKey => ({
+        hostId,
+        range: requested.range,
+        timeZone: requested.timeZone ?? timeZone,
+        harness: requested.harness ?? "",
+        model: requested.model === undefined ? "" : keyOf(requested.model),
+        project: requested.project === undefined ? "" : keyOf(requested.project),
+        date: requested.date ?? null,
+        includeSubagents: requested.includeSubagents === true,
+      });
+      const hydrateNamesFromCache = (hostIds: readonly string[]): void => {
+        for (const hostId of hostIds) {
+          const cached = hostPluginNames.get(hostId) ?? readCachedHostPlugins(document, hostId);
+          if (!cached) continue;
+          hostPluginNames.set(hostId, cached);
+          for (const plugin of cached) {
+            if (!names.has(plugin.id)) names.set(plugin.id, plugin.name);
+          }
+        }
+      };
       const harnessName = (id: string): string => names.get(id) ?? id;
       let modelLabelLookup: (model: string, harness?: string) => string = (model) => model;
       let creditsIndex: UsageCreditsIndex = { byHarness: new Map(), byModel: new Map() };
@@ -471,13 +435,16 @@ export function createUsageStatisticsPage(
       let awaitingHosts = usageHosts !== undefined && view.hostId === ALL_USAGE_HOSTS;
       let hostsFailed = false;
       let hostsGeneration = 0;
-      const offerHosts = (options: { loadAfter?: boolean; forceNames?: boolean } = {}): void => {
+      const offerHosts = (
+        options: { loadAfter?: boolean; forceNames?: boolean; background?: boolean } = {},
+      ): void => {
         if (mountController.signal.aborted) return;
         const loadAfter = options.loadAfter ?? true;
         const forceNames = options.forceNames ?? false;
+        const background = options.background ?? false;
         if (!usageHosts) {
           if (forceNames) void refreshHarnessNames(true);
-          if (loadAfter) load();
+          if (loadAfter) load({ background });
           return;
         }
         const generation = ++hostsGeneration;
@@ -494,13 +461,13 @@ export function createUsageStatisticsPage(
             if (forceNames || after !== before) {
               void refreshHarnessNames(forceNames);
             }
-            if (loadAfter || after !== before) load();
+            if (loadAfter || after !== before) load({ background });
           },
           () => {
             if (mountController.signal.aborted || generation !== hostsGeneration) return;
             hostsFailed = true;
             awaitingHosts = false;
-            if (loadAfter || view.hostId === ALL_USAGE_HOSTS) load();
+            if (loadAfter || view.hostId === ALL_USAGE_HOSTS) load({ background });
           },
         );
       };
@@ -1840,8 +1807,11 @@ export function createUsageStatisticsPage(
         force: boolean,
       ): Promise<readonly { id: string; name: string }[]> {
         if (!force) {
-          const cached = hostPluginNames.get(hostId);
-          if (cached) return Promise.resolve(cached);
+          const cached = hostPluginNames.get(hostId) ?? readCachedHostPlugins(document, hostId);
+          if (cached) {
+            hostPluginNames.set(hostId, cached);
+            return Promise.resolve(cached);
+          }
           const inflight = inflightPluginReads.get(hostId);
           if (inflight) return inflight;
         }
@@ -1850,11 +1820,12 @@ export function createUsageStatisticsPage(
             const plugins = harnessPluginListResultSchema.parse(value).plugins;
             if (inflightPluginReads.get(hostId) === pending) {
               hostPluginNames.set(hostId, plugins);
+              writeCachedHostPlugins(document, hostId, plugins);
             }
             return plugins;
           })
           // Names fall back to cached names, or Harness IDs if none exist.
-          .catch(() => hostPluginNames.get(hostId) ?? [])
+          .catch(() => hostPluginNames.get(hostId) ?? readCachedHostPlugins(document, hostId) ?? [])
           .finally(() => {
             if (inflightPluginReads.get(hostId) === pending) inflightPluginReads.delete(hostId);
           });
@@ -1942,6 +1913,14 @@ export function createUsageStatisticsPage(
         if (pending.length === 0) {
           // A day the Host ignored (outside the new range) is no longer selected.
           date = merged.filters.date;
+          if (failures.length === 0 && (merged.reading.complete || merged.totals.requests > 0)) {
+            writeUsageSwrSnapshot(
+              document,
+              swrKeyForParams(session.requested, view.hostId),
+              merged,
+              loadedAt,
+            );
+          }
         }
         body.classList.remove("is-pending");
         updatedText();
@@ -2229,7 +2208,7 @@ export function createUsageStatisticsPage(
         }
       }
 
-      function load(): void {
+      function load(options: { background?: boolean } = {}): void {
         if (mountController.signal.aborted) return;
         if (awaitingHosts && view.hostId === ALL_USAGE_HOSTS) return;
         window.clearTimeout(autoRefreshTimer);
@@ -2243,7 +2222,7 @@ export function createUsageStatisticsPage(
         };
         activeSession = session;
         updateReceiptState();
-        if (result !== null) body.classList.add("is-pending");
+        if (result !== null && !options.background) body.classList.add("is-pending");
         void context.runLatest((signal) => runSession(session, signal), {
           success() {
             if (mountController.signal.aborted || activeSession !== session) return;
@@ -2272,13 +2251,19 @@ export function createUsageStatisticsPage(
         notices,
         body,
       );
+      hydrateNamesFromCache(usageHostIds(offeredHosts, view.hostId));
+      const initialSnapshot = readUsageSwrSnapshot(document, currentSwrKey());
+      if (initialSnapshot) {
+        result = initialSnapshot.result;
+        loadedAt = initialSnapshot.loadedAt;
+      }
       render();
       void refreshHarnessNames(false);
       if (usageHosts && view.hostId !== ALL_USAGE_HOSTS) {
-        load();
+        load({ background: initialSnapshot !== null });
         offerHosts({ loadAfter: false });
       } else {
-        offerHosts({ loadAfter: true });
+        offerHosts({ loadAfter: true, background: initialSnapshot !== null });
       }
       return () => {
         context.signal.removeEventListener("abort", onContextAbort);

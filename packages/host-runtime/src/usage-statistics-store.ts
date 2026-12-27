@@ -700,6 +700,24 @@ export async function verifyPersistedHarnessCache(
   cache: HarnessUsageCache,
 ): Promise<boolean> {
   if (!cache.persistedOnDisk) return true;
+  // Fast path: a single stat() detects deletions, truncation, in-place edits, and inode
+  // replacements without opening and reading the 16-byte SQLite header on every warm read.
+  if (cache.diskFileIno !== null && cache.diskFileSignature !== "") {
+    try {
+      const info = await stat(filePath);
+      if (
+        info.isFile() &&
+        info.size >= SQLITE_HEADER.length &&
+        info.ino === cache.diskFileIno &&
+        formatDiskFileSignature(info) === cache.diskFileSignature
+      ) {
+        return true;
+      }
+    } catch {
+      dropUnstagedFingerprints(cache);
+      return false;
+    }
+  }
   const identity = await readSqliteFileIdentity(filePath);
   if (identity === null) {
     dropUnstagedFingerprints(cache);

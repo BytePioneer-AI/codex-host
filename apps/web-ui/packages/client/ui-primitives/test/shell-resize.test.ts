@@ -57,6 +57,102 @@ describe("shell-resize", () => {
     stopObserve();
   });
 
+  it.each(["data-dragging", "data-width-dragging", "data-animating"] as const)(
+    "detects active shell motion via %s (with and without element) and flushes once on settle",
+    async (attr) => {
+      const app = document.createElement("div");
+      app.setAttribute("data-cx-region", "app");
+      const child = document.createElement("div");
+      app.appendChild(child);
+      document.body.appendChild(app);
+
+      const changes: boolean[] = [];
+      const stopObserve = observeShellResize(child, (resizing) => changes.push(resizing));
+
+      let settledCount = 0;
+      const deferrer = createShellResizeDeferrer(child, () => {
+        settledCount += 1;
+      });
+
+      expect(isShellResizing(child)).toBe(false);
+      expect(isShellResizing()).toBe(false);
+
+      app.setAttribute(attr, "");
+      await Promise.resolve();
+      expect(isShellResizing(child)).toBe(true);
+      expect(isShellResizing()).toBe(true);
+      expect(changes).toEqual([true]);
+
+      expect(deferrer.defer()).toBe(true);
+      expect(settledCount).toBe(0);
+
+      app.removeAttribute(attr);
+      await Promise.resolve();
+      expect(isShellResizing(child)).toBe(false);
+      expect(isShellResizing()).toBe(false);
+      expect(changes).toEqual([true, false]);
+      expect(settledCount).toBe(1);
+
+      deferrer.dispose();
+      stopObserve();
+    },
+  );
+
+  it("keeps shell resizing active across overlapping attributes and flushes only when all clear", async () => {
+    const app = document.createElement("div");
+    app.setAttribute("data-cx-region", "app");
+    const child = document.createElement("div");
+    app.appendChild(child);
+    document.body.appendChild(app);
+
+    const changes: boolean[] = [];
+    const stopObserve = observeShellResize(child, (resizing) => changes.push(resizing));
+
+    let settledCount = 0;
+    const deferrer = createShellResizeDeferrer(child, () => {
+      settledCount += 1;
+    });
+
+    // Pane divider drag starts, then sidebar animation overlaps before drag ends.
+    app.setAttribute("data-dragging", "");
+    await Promise.resolve();
+    expect(isShellResizing(child)).toBe(true);
+    expect(changes).toEqual([true]);
+    expect(deferrer.defer()).toBe(true);
+
+    app.setAttribute("data-animating", "");
+    await Promise.resolve();
+    expect(changes).toEqual([true]);
+
+    // Drag ends while animation is still active: must stay resizing and not flush yet.
+    app.removeAttribute("data-dragging");
+    await Promise.resolve();
+    expect(isShellResizing(child)).toBe(true);
+    expect(isShellResizing()).toBe(true);
+    expect(changes).toEqual([true]);
+    expect(settledCount).toBe(0);
+
+    // Width-handle drag overlaps with animation before animation ends.
+    app.setAttribute("data-width-dragging", "");
+    await Promise.resolve();
+    app.removeAttribute("data-animating");
+    await Promise.resolve();
+    expect(isShellResizing(child)).toBe(true);
+    expect(changes).toEqual([true]);
+    expect(settledCount).toBe(0);
+
+    // Final attribute clears: emits false once and flushes deferred work once.
+    app.removeAttribute("data-width-dragging");
+    await Promise.resolve();
+    expect(isShellResizing(child)).toBe(false);
+    expect(isShellResizing()).toBe(false);
+    expect(changes).toEqual([true, false]);
+    expect(settledCount).toBe(1);
+
+    deferrer.dispose();
+    stopObserve();
+  });
+
   it("defers width-only ResizeObserver updates while dragging and flushes cached rect on settle", async () => {
     let observerCallback: ResizeObserverCallback | null = null;
     class FakeResizeObserver {

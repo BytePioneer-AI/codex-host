@@ -8,6 +8,7 @@ import { describe, it } from "node:test";
 import { ACCOUNT_CHANGED_EVENT } from "@codexhost/shared-contracts";
 import { WebSocketServer } from "ws";
 import { AccountClient } from "../src/account-client.ts";
+import { createRelayAccountOptions } from "../src/account-rpc.ts";
 import { ACCOUNT_SESSION_FILENAME } from "../src/account-store.ts";
 import { connectRelayV2 } from "../src/remote-relay-v2/client.ts";
 import { RemoteRelay } from "../src/remote-relay/state.ts";
@@ -638,6 +639,188 @@ describe("AccountClient & Official Relay v2 relayToken integration", () => {
       client.close();
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));
+      tmp.cleanup();
+    }
+  });
+
+  it("refreshes relayToken before first official register when switching from self-hosted to official Relay v2, and flushes mid-handshake refreshAuth", async () => {
+    const tmp = makeTempDir("codexhost-switch-official-");
+    let refreshCalls = 0;
+    const receivedMessages: Array<Record<string, unknown>> = [];
+    let holdNextRegistered: (() => void) | undefined;
+
+    const accountServer = createServer(async (req, res) => {
+      if (req.method === "POST" && req.url === "/v1/auth/refresh") {
+        refreshCalls += 1;
+        const nowSec = Math.floor(Date.now() / 1000);
+        sendJson(res, 200, {
+          accessToken: makeFakeJwt({
+            sub: "u-sw",
+            n: refreshCalls,
+            iat: nowSec,
+            exp: nowSec + 3600,
+          }),
+          refreshToken: `rt-sw-${refreshCalls}`,
+          relayToken: makeFakeJwt({
+            sub: "u-sw",
+            n: refreshCalls,
+            iat: nowSec,
+            exp: nowSec + 3600,
+          }),
+          user: { id: "u-sw", displayName: "Switcher", tier: "free" },
+        });
+        return;
+      }
+      sendJson(res, 404, { error: "not found" });
+    });
+    await new Promise<void>((resolve) => accountServer.listen(0, "127.0.0.1", resolve));
+    const accountPort = (accountServer.address() as { port: number }).port;
+
+    const wss = new WebSocketServer({ port: 0, host: "127.0.0.1" });
+    await new Promise<void>((resolve) => wss.once("listening", resolve));
+    const wsPort = (wss.address() as { port: number }).port;
+    const wsUrl = `http://127.0.0.1:${wsPort}`;
+
+    wss.on("connection", (ws, req) => {
+      if (req.url === "/v2/host") {
+        ws.send(JSON.stringify({ type: "challenge", nonce: "nonce-switch" }));
+        ws.on("message", (raw) => {
+          const msg = JSON.parse(raw.toString()) as Record<string, unknown>;
+          receivedMessages.push(msg);
+          if (msg.type === "register") {
+            const reply = () =>
+              ws.send(
+                JSON.stringify({
+                  type: "registered",
+                  hostId: msg.hostId,
+                  heartbeatIntervalMs: 30_000,
+                }),
+              );
+            if (holdNextRegistered) {
+              const prev = holdNextRegistered;
+              holdNextRegistered = () => {
+                prev();
+                reply();
+              };
+            } else {
+              reply();
+            }
+          }
+        });
+      }
+    });
+
+    writeFileSync(
+      tmp.data.path(ACCOUNT_SESSION_FILENAME),
+      JSON.stringify({
+        version: 1,
+        refreshToken: "rt-sw-0",
+        user: { id: "u-sw", displayName: "Switcher", tier: "free" },
+      }),
+      { mode: 0o600 },
+    );
+
+    const httpServer = createServer((_req, res) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ version: 2, features: [] }));
+    });
+    const relayRef: { current?: RemoteRelay } = {};
+    const accountClient = new AccountClient({
+      data: tmp.data,
+      serviceUrl: `http://127.0.0.1:${accountPort}`,
+      isOfficialRelayActive: () => relayRef.current?.isOfficialV2Active() === true,
+    });
+    const relay = new RemoteRelay(tmp.data, true, httpServer, new RequestTrust(), undefined, {
+      localPort: () => 4400,
+      getPskCandidates: () => ["psk-1"],
+      fetchNodes: async () => ({
+        ok: true,
+        nodes: [{ id: "us-test", url: wsUrl, tier: "official", healthy: true }],
+        pinnedNodes: [],
+      }),
+      connectV2: connectRelayV2,
+      ...createRelayAccountOptions({ accountClient, syncEngine: {} as never }, () => undefined),
+    });
+    relayRef.current = relay;
+    accountClient.onRelayTokenChange((token) => relay.refreshRelayAuth(token));
+
+    let midHandshakeHandle: ReturnType<typeof connectRelayV2> | undefined;
+    try {
+      // 1. Start on self-hosted Relay v2 -> 0 token refreshes and register omits relayToken.
+      accountClient.start();
+      relay.setEnabled(true, undefined, {
+        kind: "self-hosted",
+        protocol: "v2",
+        relayUrl: wsUrl,
+      });
+      await waitFor(
+        () => receivedMessages.some((m) => m.type === "register"),
+        3_000,
+        "self-hosted register",
+      );
+      assert.equal(refreshCalls, 0);
+      assert.equal(receivedMessages[0]?.relayToken, undefined);
+
+      // 2. Switch from self-hosted to official Relay v2 -> pre-refreshes relayToken before first register.
+      receivedMessages.length = 0;
+      relay.setEnabled(false);
+      relay.setEnabled(true, undefined, { kind: "official", protocol: "v2" });
+      await waitFor(
+        () => receivedMessages.some((m) => m.type === "register"),
+        3_000,
+        "official register after switch",
+      );
+      const officialReg = receivedMessages.find((m) => m.type === "register");
+      assert.equal(refreshCalls, 1);
+      assert.equal(typeof officialReg?.relayToken, "string");
+      assert.ok((officialReg?.relayToken as string).length > 0);
+      assert.equal(officialReg?.relayToken, accountClient.currentRelayToken());
+
+      // 3. Even if refreshAuth arrives mid-handshake before `registered`, connectRelayV2 flushes it once registered.
+      receivedMessages.length = 0;
+      const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+      let releaseRegistered = () => undefined;
+      holdNextRegistered = () => undefined;
+      midHandshakeHandle = connectRelayV2({
+        relayUrl: wsUrl,
+        identity: {
+          id: "hostmidhandshake0000000001",
+          privateKey,
+          publicKey: publicKey.export({ format: "der", type: "spki" }),
+        },
+        appVersion: "0.62.0",
+        localPort: () => 4400,
+        getPskCandidates: () => ["psk-1"],
+        getRelayToken: () => undefined,
+        connecting: () => undefined,
+        registered: () => undefined,
+        stopped: () => undefined,
+      });
+      await waitFor(
+        () => receivedMessages.some((m) => m.type === "register"),
+        3_000,
+        "mid-handshake register without token",
+      );
+      assert.equal(receivedMessages[0]?.relayToken, undefined);
+      midHandshakeHandle.refreshAuth("rt-queued-mid-handshake");
+      releaseRegistered = holdNextRegistered;
+      holdNextRegistered = undefined;
+      releaseRegistered();
+      await waitFor(
+        () =>
+          receivedMessages.some(
+            (m) => m.type === "refresh_auth" && m.relayToken === "rt-queued-mid-handshake",
+          ),
+        3_000,
+        "queued refresh_auth flushed after registered",
+      );
+    } finally {
+      midHandshakeHandle?.close();
+      relay.close();
+      accountClient.close();
+      accountServer.closeAllConnections();
+      await new Promise<void>((resolve) => accountServer.close(() => resolve()));
+      await new Promise<void>((resolve) => wss.close(() => resolve()));
       tmp.cleanup();
     }
   });

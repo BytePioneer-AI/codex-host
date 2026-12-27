@@ -66,4 +66,6 @@ export interface PeerHostRegisterOptions {
   localNameStore?: LocalComputerNameStore;
   localDelegationAvailable?: () => boolean;
   localHarnesses?: () => Promise<c.DelegationHostHarnessOption[]>;
+  onPeerReconnect?:
+    ((info: { readonly peerId: string; readonly nodeId: string }) => void) | undefined;
 }

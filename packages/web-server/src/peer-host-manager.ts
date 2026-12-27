@@ -2164,8 +2164,11 @@ export class PeerHostManager {
               });
               return { peer: this.summarize(installed) };
             }
+            const reconnectNodeId =
+              !client.isHttpReady && client.record.enabled ? peerNodeId(client) : undefined;
             const next = this.install(client.record);
             this.changed(next.hostId);
+            if (reconnectNodeId) options.onPeerReconnect?.({ peerId, nodeId: reconnectNodeId });
             return { peer: this.summarize(next) };
           }
           case "usage": {

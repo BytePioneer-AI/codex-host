@@ -350,10 +350,13 @@ export function SideChatComposer({
   const textRef = useRef("");
   const draftRevRef = useRef(0);
   const mountedRef = useRef(false);
-  /** Attachments captured by "transcribe and send"; null when the transcript is only inserted. */
-  const voiceSendAttachmentsRef = useRef<{
+  const selectedModelRef = useRef(selectedModel);
+  selectedModelRef.current = selectedModel;
+  /** What "transcribe and send" was asked to send; null when the transcript is only inserted. */
+  const voiceSendRef = useRef<{
     readonly quotes: readonly RelatedSideChatQuote[];
     readonly images: readonly SideChatImageDraft[];
+    readonly model: SideChatModelChoice | null;
   } | null>(null);
   const setDraftText = useCallback((next: string) => {
     textRef.current = next;
@@ -676,8 +679,14 @@ export function SideChatComposer({
       captureInsertion: (placement) => {
         const value = textRef.current;
         const len = value.length;
-        voiceSendAttachmentsRef.current =
-          placement === "end" ? { quotes: quotesRef.current, images: imagesRef.current } : null;
+        voiceSendRef.current =
+          placement === "end"
+            ? {
+                quotes: quotesRef.current,
+                images: imagesRef.current,
+                model: selectedModelRef.current,
+              }
+            : null;
         if (placement === "end") {
           return { start: len, end: len, draftRev: draftRevRef.current };
         }
@@ -692,11 +701,12 @@ export function SideChatComposer({
         // Returning false keeps the transcript as a recoverable card in this Side Chat.
         if (!mountedRef.current || lockedRef.current) return false;
         if (span.draftRev !== draftRevRef.current) return false;
-        const sendAttachments = voiceSendAttachmentsRef.current;
+        const pendingSend = voiceSendRef.current;
         if (
-          sendAttachments !== null &&
-          (sendAttachments.quotes !== quotesRef.current ||
-            sendAttachments.images !== imagesRef.current)
+          pendingSend !== null &&
+          (pendingSend.quotes !== quotesRef.current ||
+            pendingSend.images !== imagesRef.current ||
+            pendingSend.model !== selectedModelRef.current)
         ) {
           return false;
         }
@@ -740,7 +750,7 @@ export function SideChatComposer({
       event.preventDefault();
       const liveVoiceAction = resolveVoicePrimaryAction(voice, activeVoiceKey, voiceState.phase);
       if (liveVoiceAction !== undefined) {
-        if (!event.repeat && !liveVoiceAction.disabled) liveVoiceAction.run();
+        if (!running && !event.repeat && !liveVoiceAction.disabled) liveVoiceAction.run();
         return;
       }
       void handleSubmit();

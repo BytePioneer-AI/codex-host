@@ -704,6 +704,11 @@ function SideChatDetailView({
     getSnapshot,
   );
 
+  const deleted = snapshot.errorCode === "related-thread/deleted";
+  useEffect(() => {
+    if (deleted) voice?.discard(sideChatVoiceKey(target.parentId, target.childId));
+  }, [deleted, target.childId, target.parentId, voice]);
+
   const pendingInteraction = useSessionStatus(
     (map) => map.get(target.childId as SessionId)?.pendingInteraction,
   );

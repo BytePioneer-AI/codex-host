@@ -367,7 +367,11 @@ Host 按 Thread 串行处理配置 RPC（包括观察确认状态和写入映射
 
 ## 输入框下一步建议
 
-能自行预测用户下一条消息的 Harness，在 Session 能力中声明 `composerSuggestions: true`。Host 只向声明了该能力的 Session 在 `turn.start` 和命令调用中传入可选的 `composerSuggestions`：`true` 表示发送消息的页面会显示建议，`false` 表示不要生成；省略表示沿用上次的选择。Adapter 在 Turn 成功结束后发送 `turn.suggestion`，携带该 Turn 的 ID 和文本。Host 仅在线程空闲、没有排队消息且仍有页面订阅时转发，不写入历史。产品行为见[下一步建议](../product/standalone-web.md#下一步建议)。
+能自行预测用户下一条消息的 Harness，在 Session 能力中声明 `composerSuggestions: true`。Host 只向声明了该能力的 Session 在 `turn.start` 和命令调用中传入可选的 `composerSuggestions`：`true` 表示发送消息的页面会显示建议，`false` 表示不要生成；省略表示沿用上次的选择。Adapter 在 Turn 成功结束后发送 `turn.suggestion`，携带该 Turn 的 ID 和文本。Host 仅在线程空闲、没有排队消息且仍有页面订阅时转发，不写入历史。
+
+自身不做预测的 Harness 可以改为实现 `HarnessSession.sample(request)`：用 Session 的账号和模型单独回答一次请求，不使用工具，不改变也不显示在原生会话中，`request.signal` 取消时停止原生请求。提示词、触发时机、取消、超时和结果解析由 Host 负责。Broker 不转发此方法。
+
+产品行为见[下一步建议](../product/standalone-web.md#下一步建议)。
 
 ## 无状态冷读历史
 

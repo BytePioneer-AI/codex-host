@@ -70,6 +70,7 @@ export type {
   HarnessPermissionModeId,
   HarnessOutput,
   HarnessResult,
+  HarnessSampleRequest,
   HarnessSession,
   HarnessSessionCapabilities,
   HarnessSessionImportCandidate,

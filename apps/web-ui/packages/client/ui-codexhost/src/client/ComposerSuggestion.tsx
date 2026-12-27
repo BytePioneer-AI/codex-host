@@ -12,6 +12,8 @@ import {
 } from "./composer-suggestions.ts";
 import css from "./ComposerSuggestion.module.css";
 
+const SUGGESTING_HARNESSES = new Set(["codex", "claude-code", "antigravity"]);
+
 type SuggestionProps = PropsRuntime<"conversation.input.suggestion"> &
   PropsLocale<"codexhostImport">;
 
@@ -74,7 +76,7 @@ export function ComposerSuggestion({
   const generatesItself = harness?.id === "claude-code";
   const sessionReady =
     open &&
-    (harness?.id === "codex" || generatesItself) &&
+    SUGGESTING_HARNESSES.has(harness?.id ?? "") &&
     local &&
     (connection === undefined || connection?.state === "connected");
   // Keep the Runtime subscription across active Turns: turn/completed reaches

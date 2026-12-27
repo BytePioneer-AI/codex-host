@@ -303,8 +303,20 @@ export class ClientChannelHost {
           this.clientEvents.changed(id, value.method, turn.id, turn.status);
         else this.clientEvents.changed(id, value.method);
         this.#deltaTracker.observe(id, value.method, params as JsonObject, this.clientEvents);
+        if (value.method === "turn/started" || value.method === "thread/queue/changed")
+          this.externalSuggestions.cancelSample(id);
+        else if (typeof turn?.id === "string" && turn.status === "completed")
+          this.#sampleSuggestion(id, turn.id);
       }
     }
+  }
+
+  #sampleSuggestion(threadId: string, turnId: string): void {
+    const loaded = this.#host.loadedThread(threadId);
+    if (loaded && this.#host.queueSnapshot(threadId).items.length === 0)
+      void this.externalSuggestions.sample(loaded, turnId, () =>
+        this.#host.clientHistoryTurns(loaded),
+      );
   }
 
   /** Native app-server notifications are invalidations and server requests for

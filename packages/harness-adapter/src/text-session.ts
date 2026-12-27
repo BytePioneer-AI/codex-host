@@ -708,6 +708,14 @@ export type HostEvent =
 export type HarnessOutput =
   { kind: "event"; event: HostEvent } | { kind: "interaction"; interaction: HostInteraction };
 
+/** One question to the Model outside the native conversation, which must not change or show it. */
+export interface HarnessSampleRequest {
+  instructions: string;
+  input: string;
+  /** Stops the native request. Its answer is no longer wanted. */
+  signal: AbortSignal;
+}
+
 export interface HarnessSession {
   readonly harnessId: HarnessId;
   readonly capabilities: HarnessSessionCapabilities;
@@ -746,6 +754,11 @@ export interface HarnessSession {
    */
   modelCatalog?(): HarnessModelCatalog | undefined;
   refreshUsage?(): Promise<void>;
+  /**
+   * Answers a {@link HarnessSampleRequest} on this Session's account and Model, without tools.
+   * Rejects when it fails or is aborted. Omit it if the Harness predicts the next message itself.
+   */
+  sample?(request: HarnessSampleRequest): Promise<string>;
   /** Account quota attributed to this Session, rather than shared across the Adapter. */
   readAccountCredits?(): Promise<AccountCreditsSnapshot | null>;
   /** Native background work (e.g. a background command) is still running; the Session must not be released. */

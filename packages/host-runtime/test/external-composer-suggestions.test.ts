@@ -1,4 +1,4 @@
-import type { TurnStartCommand } from "@codexhost/harness-adapter";
+import type { HarnessSampleRequest, TurnStartCommand } from "@codexhost/harness-adapter";
 import type { JsonObject } from "@codexhost/protocol-core";
 import {
   COMPOSER_SUGGESTION_METHOD,
@@ -145,3 +145,66 @@ it("does not send the choice to a Session that cannot generate suggestions", asy
   await thread.send("first");
   expect(thread.choices()).toEqual([undefined]);
 });
+
+/** A Thread whose Harness predicts nothing itself but answers one separate request. */
+async function sampledThread() {
+  const host = await pages();
+  const thread = await host.openThread(false);
+  const requests: Array<HarnessSampleRequest & { answer(text: string): void }> = [];
+  Object.assign(thread.session, {
+    sample: (request: HarnessSampleRequest) =>
+      new Promise<string>((resolve) => requests.push({ ...request, answer: resolve })),
+  });
+  return { ...host, ...thread, requests };
+}
+
+it("samples a Harness that predicts nothing itself once per succeeded Turn", async () => {
+  const { page, threadId, send, session, idle, requests, suggestions } = await sampledThread();
+  await page("subscribe", threadId);
+  const turnId = await send("add two numbers");
+  session.appendText("def add(a, b): return a + b. Shall I write a test?");
+  session.succeedTurn();
+  await idle();
+  await vi.waitFor(() => expect(requests).toHaveLength(1));
+  expect(requests[0]?.instructions).toContain("Suggest one short, concrete next message");
+  expect(JSON.parse(requests[0]?.input ?? "")).toEqual([
+    { role: "user", text: "add two numbers" },
+    { role: "assistant", text: "def add(a, b): return a + b. Shall I write a test?" },
+  ]);
+  requests[0]?.answer('{"suggestion":"write the test"}');
+  await vi.waitFor(() =>
+    expect(suggestions()).toMatchObject([
+      { threadId, sourceTurnId: turnId, text: "write the test" },
+    ]),
+  );
+});
+
+it("samples nothing for a failed Turn or while no page waits for a suggestion", async () => {
+  const { page, threadId, send, session, idle, requests } = await sampledThread();
+  await send("nobody is looking");
+  session.succeedTurn();
+  await idle();
+  await page("subscribe", threadId);
+  await send("this one fails");
+  session.failTurn({ code: "nativeFailure", message: "Synthetic failure", retryable: true });
+  await idle();
+  expect(requests).toEqual([]);
+});
+
+it.each(["message", "leave"] as const)(
+  "aborts a pending sample when it is overtaken (%s)",
+  async (reason) => {
+    const { page, threadId, send, session, idle, requests, suggestions } = await sampledThread();
+    await page("subscribe", threadId);
+    await send("first");
+    session.succeedTurn();
+    await idle();
+    await vi.waitFor(() => expect(requests).toHaveLength(1));
+    if (reason === "message") await send("second");
+    else await page("unsubscribe", threadId);
+    expect(requests[0]?.signal.aborted).toBe(true);
+    requests[0]?.answer('{"suggestion":"too late"}');
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(suggestions()).toEqual([]);
+  },
+);

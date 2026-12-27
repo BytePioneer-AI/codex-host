@@ -28,6 +28,7 @@ import type { RemoteConnectionsControl } from "../remote-connections-control.js"
 import type { RendererAdapterStatus } from "../versioned-renderer-adapter.js";
 import { createConnectionEnablementSwitch } from "./connection-enablement.js";
 import {
+  connectionDiagnosticText,
   connectionStatusLabel,
   connectionStatusTone,
   createConnectionIdentityIcon,
@@ -126,30 +127,6 @@ export interface RendererConnectionDiagnostics {
     path: string | null,
   ): Promise<HarnessLaunchSettings>;
   subscribe(listener: () => void): () => void;
-}
-
-function diagnosticText(
-  hostId: string,
-  item: Pick<ConnectionListItem, "name" | "availability" | "error">,
-): string {
-  const error = item.error;
-  return [
-    "codexhost connection diagnostics",
-    `host: ${hostId}`,
-    `agent: ${item.name}`,
-    `status: ${item.availability}`,
-    ...(error
-      ? [
-          `error.code: ${error.code}`,
-          `error.message: ${error.message}`,
-          `retryable: ${error.retryable}`,
-          ...(error.stage ? [`stage: ${error.stage}`] : []),
-          ...(error.durationMs !== undefined ? [`durationMs: ${error.durationMs}`] : []),
-          ...(error.diagnostic ? [`diagnostic: ${error.diagnostic}`] : []),
-          ...(error.stderrTail ? [`stderr:\n${error.stderrTail}`] : []),
-        ]
-      : []),
-  ].join("\n");
 }
 
 function setCopyButtonLabel(button: HTMLButtonElement, label: string): void {
@@ -371,7 +348,7 @@ function inspectorRenderSignature(
     Boolean(item.openWebUi),
     hasLaunchControls,
     hasAuthPanel,
-    item.error ? diagnosticText(hostId, item) : "",
+    item.error ? connectionDiagnosticText(hostId, item) : "",
     Boolean(item.enablement),
     item.restartToRelease,
     item.enablementReadOnly,
@@ -529,7 +506,7 @@ function renderConnectionInspector(
     copy.type = "button";
     copy.className = "settings-command-button settings-command-button--secondary";
     setCopyButtonLabel(copy, messages.connectionCopyDetails);
-    const report = diagnosticText(hostId, item);
+    const report = connectionDiagnosticText(hostId, item);
     copy.addEventListener("click", () => {
       copyDiagnosticsToClipboard(document, copy, report, messages, messages.connectionCopyDetails);
     });

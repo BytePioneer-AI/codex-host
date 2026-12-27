@@ -218,6 +218,144 @@ describe("Lightweight delegation and interrupt official Thread reads", () => {
     }
   });
 
+  it("refreshes a stale live Turn before an ordinary send", async () => {
+    let api: DelegationControlApi | undefined;
+    const fixture = createFixture({
+      onDelegationApi: (value) => {
+        api = value;
+        return undefined;
+      },
+    });
+    await bindOfficialThread(fixture, "stale-live-thread");
+    if (!api) throw new Error("Missing Delegation API");
+
+    let completed = false;
+    const recorded = attachOfficialResponder(fixture, (req) => {
+      if (req.method === "initialize") return { result: {} };
+      if (req.method === "thread/read") {
+        return {
+          result: {
+            thread: {
+              id: "stale-live-thread",
+              status: { type: "idle" },
+              turns: [],
+            },
+          },
+        };
+      }
+      if (req.method === "thread/turns/list") {
+        return {
+          result: {
+            data: [
+              {
+                id: "stale-turn",
+                status: completed ? "completed" : "inProgress",
+              },
+            ],
+            nextCursor: null,
+          },
+        };
+      }
+      if (req.method === "thread/resume") {
+        return {
+          result: {
+            thread: { id: "stale-live-thread", status: { type: "idle" }, turns: [] },
+          },
+        };
+      }
+      if (req.method === "turn/start") {
+        return { result: { turn: { id: completed ? "replacement-turn" : "stale-turn" } } };
+      }
+      return null;
+    });
+
+    try {
+      await expect(
+        api.send({ threadId: "stale-live-thread", message: "first" }),
+      ).resolves.toMatchObject({ turnId: "stale-turn" });
+
+      // The completion notification is intentionally lost. The next lightweight read
+      // still reports idle without history, so send must query recent Turn headers.
+      completed = true;
+      await expect(
+        api.send({ threadId: "stale-live-thread", message: "continue" }),
+      ).resolves.toMatchObject({ turnId: "replacement-turn" });
+
+      expect(recorded.filter((request) => request.method === "thread/turns/list")).toEqual([
+        {
+          method: "thread/turns/list",
+          params: {
+            threadId: "stale-live-thread",
+            limit: 5,
+            sortDirection: "desc",
+            itemsView: "notLoaded",
+          },
+        },
+      ]);
+    } finally {
+      await stopFixture(fixture);
+    }
+  });
+
+  it("keeps ordinary send busy when recent history omits the live Turn", async () => {
+    let api: DelegationControlApi | undefined;
+    const fixture = createFixture({
+      onDelegationApi: (value) => {
+        api = value;
+        return undefined;
+      },
+    });
+    await bindOfficialThread(fixture, "unmatched-live-thread");
+    if (!api) throw new Error("Missing Delegation API");
+
+    const recorded = attachOfficialResponder(fixture, (req) => {
+      if (req.method === "initialize") return { result: {} };
+      if (req.method === "thread/read") {
+        return {
+          result: {
+            thread: {
+              id: "unmatched-live-thread",
+              status: { type: "idle" },
+              turns: [],
+            },
+          },
+        };
+      }
+      if (req.method === "thread/turns/list") {
+        return {
+          result: {
+            data: [{ id: "newer-completed-turn", status: "completed" }],
+            nextCursor: null,
+          },
+        };
+      }
+      if (req.method === "thread/resume") {
+        return {
+          result: {
+            thread: { id: "unmatched-live-thread", status: { type: "idle" }, turns: [] },
+          },
+        };
+      }
+      if (req.method === "turn/start") {
+        return { result: { turn: { id: "live-turn" } } };
+      }
+      return null;
+    });
+
+    try {
+      await expect(
+        api.send({ threadId: "unmatched-live-thread", message: "first" }),
+      ).resolves.toMatchObject({ turnId: "live-turn" });
+
+      await expect(
+        api.send({ threadId: "unmatched-live-thread", message: "continue" }),
+      ).rejects.toMatchObject({ code: "THREAD_BUSY" });
+      expect(recorded.filter((request) => request.method === "turn/start")).toHaveLength(1);
+    } finally {
+      await stopFixture(fixture);
+    }
+  });
+
   it("preserves systemError quota retry via thread/turns/list desc->asc reversal and falls back when thread/turns/list is unsupported", async () => {
     let api: DelegationControlApi | undefined;
     const fixture = createFixture({

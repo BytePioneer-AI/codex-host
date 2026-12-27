@@ -26,7 +26,12 @@ import {
   normalizeTargetScopeHostId,
 } from "./annotations/artifact-comments-store.ts";
 import { ComposerAnnotationDock } from "./annotations/ComposerAnnotationDock.tsx";
-import { ARTIFACTS_CHANGED_EVENTS, parseArtifactsChangedEvent } from "./artifacts-api.ts";
+import {
+  ARTIFACTS_CHANGED_EVENTS,
+  getArtifact,
+  parseArtifactsChangedEvent,
+  type ArtifactsChangedEventPayload,
+} from "./artifacts-api.ts";
 import { artifactNodeDefinition } from "./artifact-node.ts";
 import { artifactsStore, type OpenArtifactRequest } from "./artifacts-store.ts";
 import { ArtifactChatNode } from "./entry/ArtifactChatNode.tsx";
@@ -59,9 +64,14 @@ declare module "@deepseek-ai/cordis" {
 }
 
 const NARROW_VIEWPORT_MAX_PX = 460;
+const AUTO_OPEN_MIN_DESKTOP_PX = 1024;
 
 function isNarrowViewport(): boolean {
   return typeof window !== "undefined" && window.innerWidth < NARROW_VIEWPORT_MAX_PX;
+}
+
+function matchesMountedThreadId(mountedSessionId: string, threadId: string): boolean {
+  return mountedSessionId === threadId || mountedSessionId.endsWith(`:${threadId}`);
 }
 
 export function registerArtifacts(ctx: ClientContext): void {
@@ -254,8 +264,62 @@ export function registerArtifacts(ctx: ClientContext): void {
     ),
   );
 
+  let getMountedSidebarSession: (() => string | undefined) | undefined;
+  const autoOpenedArtifactIds = new Set<string>();
+
+  const handleLiveArtifactsChanged = (payload: ArtifactsChangedEventPayload): void => {
+    artifactsStore.handleChangedEvent(payload);
+    if (
+      typeof window === "undefined" ||
+      window.innerWidth < AUTO_OPEN_MIN_DESKTOP_PX ||
+      payload.artifactId === undefined ||
+      payload.threadId === undefined ||
+      autoOpenedArtifactIds.has(payload.artifactId)
+    ) {
+      return;
+    }
+    const mountedSession = getMountedSidebarSession?.();
+    if (mountedSession === undefined || !matchesMountedThreadId(mountedSession, payload.threadId)) {
+      return;
+    }
+    const artifactId = payload.artifactId;
+    const hostId = payload.hostId;
+    autoOpenedArtifactIds.add(artifactId);
+    void getArtifact(artifactId, { hostId })
+      .then((summary) => {
+        if (summary.headVersion !== 1 || summary.deletedAt !== null) return;
+        const currentMounted = getMountedSidebarSession?.();
+        if (
+          currentMounted === undefined ||
+          !matchesMountedThreadId(currentMounted, payload.threadId!)
+        ) {
+          return;
+        }
+        artifactsStore.openArtifact({
+          artifactId,
+          version: 1,
+          hostId,
+          sessionId: currentMounted,
+          mode: "read",
+        });
+      })
+      .catch(() => {
+        autoOpenedArtifactIds.delete(artifactId);
+      });
+  };
+
   ctx.inject(["sidebarRight", "sidebarRightTabs"], (scope) => {
     const t = scope.locale.bind(ARTIFACTS_NS);
+
+    scope.effect(() => {
+      getMountedSidebarSession = () => {
+        const mounted = scope.sidebarRight.mounted.getSnapshot();
+        return mounted === undefined ? undefined : String(mounted);
+      };
+      return () => {
+        getMountedSidebarSession = undefined;
+      };
+    }, "ui-codexhost: artifact mounted session tracker");
 
     scope.effect(
       () =>
@@ -334,7 +398,7 @@ export function registerArtifacts(ctx: ClientContext): void {
       subscribeHostExtensionEvents({
         document: typeof document === "undefined" ? undefined : document,
         onArtifactsChanged: (payload) => {
-          artifactsStore.handleChangedEvent(payload);
+          handleLiveArtifactsChanged(payload);
         },
         onReconnect: () => {
           artifactsStore.handleReconnect();
@@ -347,7 +411,7 @@ export function registerArtifacts(ctx: ClientContext): void {
     ctx.effect(
       () =>
         ctx.remote.$on(eventName, (raw: unknown) => {
-          artifactsStore.handleChangedEvent(parseArtifactsChangedEvent(raw));
+          handleLiveArtifactsChanged(parseArtifactsChangedEvent(raw));
         }),
       `ui-codexhost: ${eventName}`,
     );

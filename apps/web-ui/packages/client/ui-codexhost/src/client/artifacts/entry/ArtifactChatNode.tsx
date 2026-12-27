@@ -5,6 +5,7 @@ import {
   useEffect,
   useState,
   useSyncExternalStore,
+  type KeyboardEvent,
   type ReactNode,
 } from "react";
 import clsx from "clsx";
@@ -159,39 +160,52 @@ export const ArtifactEventCard = memo(function ArtifactEventCard({
         ? t("card.versionTransition", { from: compareFrom, to: version })
         : t("version.label", { version });
 
+  const kindLabel = t(`kind.${effectiveKind}`);
   const actionLabel = t(`card.action.${action}`);
   const timeText = formatArtifactRelativeTime(time, t);
+
+  const handleCardKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
+    if (event.target !== event.currentTarget) return;
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      handleOpen();
+    }
+  };
 
   return (
     <div
       className={clsx(css.card, isActive && css.cardActive, className)}
+      role="button"
+      tabIndex={0}
+      aria-label={`${effectiveTitle} (${kindLabel} ${versionText})`}
       data-artifact-card={artifactId}
       data-artifact-kind={effectiveKind}
       data-artifact-action={action}
       data-artifact-active={isActive ? "true" : undefined}
+      onClick={handleOpen}
+      onKeyDown={handleCardKeyDown}
     >
       <div className={css.mainLine}>
         <div className={css.identity}>
           <span
-            className={clsx(kindCss.mark, kindCss.markLg, css.icon)}
+            className={clsx(kindCss.mark, css.iconTile)}
             data-artifact-kind={effectiveKind}
             aria-hidden="true"
           >
-            {artifactKindIcon(effectiveKind, 14)}
+            {artifactKindIcon(effectiveKind, 18)}
           </span>
           <div className={css.textBlock}>
             <div className={css.titleRow}>
-              <button
-                type="button"
-                className={css.titleButton}
-                title={effectiveTitle}
-                onClick={handleOpen}
-              >
+              <span className={css.titleText} title={effectiveTitle}>
                 {effectiveTitle}
-              </button>
+              </span>
               <span className={css.versionBadge}>{versionText}</span>
             </div>
             <div className={css.metaRow}>
+              <span>{kindLabel}</span>
+              <span className={css.sep} aria-hidden="true">
+                &middot;
+              </span>
               <span>{actionLabel}</span>
               {timeText !== "" && (
                 <>
@@ -204,7 +218,11 @@ export const ArtifactEventCard = memo(function ArtifactEventCard({
             </div>
           </div>
         </div>
-        <div className={css.actions}>
+        <div
+          className={css.actions}
+          onClick={(event) => event.stopPropagation()}
+          onKeyDown={(event) => event.stopPropagation()}
+        >
           {canCompare && (
             <Tooltip label={t("diff.compareLabel", { from: compareFrom, to: version })} side="top">
               <Button
@@ -217,14 +235,13 @@ export const ArtifactEventCard = memo(function ArtifactEventCard({
               </Button>
             </Tooltip>
           )}
-          <Button
-            variant={isActive ? "tinted" : "outline"}
-            size="sm"
-            icon={<UiIcon icon={ArrowRight01Icon} size={14} />}
-            onClick={handleOpen}
-          >
-            {t("action.open")}
-          </Button>
+          {isActive ? (
+            <span className={css.viewingBadge}>{t("history.viewing")}</span>
+          ) : (
+            <span className={css.openCue} aria-hidden="true">
+              <UiIcon icon={ArrowRight01Icon} size={15} />
+            </span>
+          )}
         </div>
       </div>
 

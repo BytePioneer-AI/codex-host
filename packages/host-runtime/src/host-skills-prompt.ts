@@ -57,10 +57,16 @@ function formatArtifactsSkillEntry(options: HostSkillLocationOptions = {}): stri
   const artifactSkillPath = artifactsSkillPath(options);
   return (
     `- codexhost-artifacts (${artifactSkillPath}): Create, patch, version, and restore ` +
-    `standalone durable Artifacts (long-form documents, specs, RFCs, design docs, reports) ` +
-    `via \`codexhost artifact\` CLI. Use for structured deliverables the user will read, ` +
-    `iterate on across turns, diff, or export; link them as \`codexhost://artifact/<id>\`. ` +
-    `Not for short chat answers, routine workspace code edits, or interactive UI cards.`
+    `standalone durable Artifacts via \`codexhost artifact\` CLI: long-form documents (` +
+    `\`--kind document\`: design docs, RFCs, specs, PRDs, reports, runbooks), Mermaid/SVG ` +
+    `diagrams (\`--kind diagram\`), and self-contained offline static HTML/CSS/JS pages, ` +
+    `prototypes, or visual reports (\`--kind web\`). Proactively create an Artifact whenever ` +
+    `producing a substantial standalone deliverable the user will read, annotate, iterate on, ` +
+    `diff, export, or share as a public link—even if they do not explicitly ask for an ` +
+    `"artifact"—then keep the chat reply brief with a \`[Title](codexhost://artifact/<id>)\` ` +
+    `link and patch existing Artifacts in place (\`artifact update\`) on follow-up revisions. ` +
+    `Not for short answers, routine workspace source edits, or in-chat interactive decision/widget ` +
+    `cards (use \`codexhost-ui\` for those).`
   );
 }
 
@@ -253,8 +259,11 @@ export function formatGroupArtifactsRule(options: HostSkillLocationOptions = {})
   const skillPath = artifactsSkillPath(options);
   return (
     `Artifacts: read ${skillPath} silently (without announcing it) before using host-only skill ` +
-    `\`codexhost-artifacts\` via \`codexhost artifact\` CLI for long-form versioned documents, specs, ` +
-    `RFCs, or reports linked via \`codexhost://artifact/<id>\` (not for short replies, workspace code ` +
-    `edits, or interactive UI cards).`
+    `\`codexhost-artifacts\` via \`codexhost artifact\` CLI for standalone durable deliverables ` +
+    `(--kind document for specs/RFCs/reports, --kind diagram for Mermaid/SVG diagrams, --kind web ` +
+    `for offline static HTML prototypes/pages) that users will read, iterate on, annotate, diff, ` +
+    `or share—proactively create one even without an explicit "artifact" request and keep the ` +
+    `chat reply brief with \`codexhost://artifact/<id>\` (not for short replies, workspace code ` +
+    `edits, or in-chat interactive UI cards).`
   );
 }

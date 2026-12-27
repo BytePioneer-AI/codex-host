@@ -156,6 +156,11 @@
   overflow-x: auto;
 }
 
+.dock :global(button) {
+  white-space: nowrap;
+  flex: none;
+}
+
 .dockDivider {
   width: var(--dsw-hairline-width);
   height: 16px;

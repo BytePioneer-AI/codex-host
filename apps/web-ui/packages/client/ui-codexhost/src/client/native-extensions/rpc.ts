@@ -14,8 +14,12 @@ import {
   type JsonObject,
   type JsonValue,
   type ThreadTreeSnapshot,
+  type WebGitReadonlyMethod,
+  type WebGitReadonlyParams,
+  type WebGitReadonlyResult,
 } from "@codexhost/shared-contracts";
 import { GroupRequestError, groupsApi } from "../groups/api.ts";
+import { callWebExtensionGitRpc } from "./git-readonly.ts";
 
 /** Structured RPC failure preserving the server's error code. */
 export class WebExtensionRpcError extends Error {
@@ -103,6 +107,11 @@ export interface WebNativeExtensionRpcClient {
   ): Promise<JsonValue>;
   threadTree?(signal?: AbortSignal): Promise<ThreadTreeSnapshot>;
   groupsList?(signal?: AbortSignal): Promise<GroupsListResult>;
+  gitReadonly?<M extends WebGitReadonlyMethod>(
+    method: M,
+    params: WebGitReadonlyParams<M>,
+    signal?: AbortSignal,
+  ): Promise<WebGitReadonlyResult<M>>;
 }
 
 /** Default same-origin RPC client backed by `HOST_EXTENSIONS_RPC` on `POST api/ch/v1/rpc`. */
@@ -139,4 +148,5 @@ export const webNativeExtensionRpcClient: WebNativeExtensionRpcClient = {
       return groupsApi.list({}, options);
     }
   },
+  gitReadonly: (method, params, signal) => callWebExtensionGitRpc(method, params, signal),
 };

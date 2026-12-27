@@ -94,29 +94,45 @@ function MainPanel({
  * occupant's panel is positioned against the column's right edge, which never
  * moves, so it can hang over the centre when there is no track.
  */
-function RightbarColumn(props: { children?: ReactNode; style?: CSSProperties | undefined }) {
+function RightbarColumn(props: {
+  children?: ReactNode;
+  style?: CSSProperties | undefined;
+  columnRef?: React.RefObject<HTMLDivElement | null>;
+}) {
   return (
-    <div className={css.rightbarCol} data-rightbar-col style={props.style}>
+    <div ref={props.columnRef} className={css.rightbarCol} data-rightbar-col style={props.style}>
       {props.children}
     </div>
   );
 }
 
+function findVisibleRightbarPanel(col: HTMLDivElement | null): HTMLElement | null {
+  if (col === null) return null;
+  const panels = col.querySelectorAll<HTMLElement>(
+    '[data-sidebar-right-panel="push"][data-sidebar-right-open]',
+  );
+  for (const panel of panels) {
+    if (panel.closest("[hidden]") === null) return panel;
+  }
+  return null;
+}
+
 /**
- * One drag handle: pointer capture, rAF-throttled dx reports against the drag-start origin.
+ * One drag handle: pointer capture, synchronous dx reports against the drag-start
+ * origin (zero rAF pipeline lag, zero React re-renders on press/release).
  * `side` keys the hover-reveal CSS to the owning column.
  */
 function DragHandle(props: {
   side: "sidebar" | "rightbar";
   left: number;
+  handleRef?: React.RefObject<HTMLDivElement | null>;
+  frameRef?: React.RefObject<HTMLDivElement | null>;
   onStart: () => void;
   onDrag: (dx: number, commit: boolean) => void;
   onEnd: () => void;
 }) {
-  const [dragging, setDragging] = useState(false);
   const origin = useRef(0);
-  const latest = useRef(0);
-  const frame = useRef<number | null>(null);
+  const scale = useRef(1);
   const capture = useRef<{ element: HTMLDivElement; id: number } | null>(null);
   const callbacks = useRef({ onStart: props.onStart, onDrag: props.onDrag, onEnd: props.onEnd });
   callbacks.current = { onStart: props.onStart, onDrag: props.onDrag, onEnd: props.onEnd };
@@ -125,39 +141,50 @@ function DragHandle(props: {
     const active = capture.current;
     if (active === null) return;
     capture.current = null;
-    if (frame.current !== null) {
-      cancelAnimationFrame(frame.current);
-      frame.current = null;
-    }
     if (active.element.hasPointerCapture(active.id))
       active.element.releasePointerCapture(active.id);
-    setDragging(false);
+    active.element.removeAttribute("data-dragging");
     callbacks.current.onEnd();
   }, []);
   useEffect(() => endDrag, [endDrag]);
 
-  const onPointerDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0 || capture.current !== null) return;
-    e.preventDefault();
-    e.currentTarget.setPointerCapture(e.pointerId);
-    capture.current = { element: e.currentTarget, id: e.pointerId };
-    origin.current = e.clientX;
-    latest.current = e.clientX;
-    callbacks.current.onStart();
-    setDragging(true);
-  }, []);
-  const onPointerMove = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
-    if (capture.current?.id !== e.pointerId) return;
-    latest.current = e.clientX;
-    frame.current ??= requestAnimationFrame(() => {
-      frame.current = null;
-      callbacks.current.onDrag(latest.current - origin.current, false);
-    });
-  }, []);
+  const onPointerDown = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (e.button !== 0 || capture.current !== null) return;
+      e.preventDefault();
+      const frame = props.frameRef?.current;
+      const frameWidth = frame ? frame.offsetWidth : 0;
+      const nextScale =
+        frame !== null && frame !== undefined && frameWidth > 0
+          ? frame.getBoundingClientRect().width / frameWidth
+          : 1;
+      scale.current = nextScale > 0 && Number.isFinite(nextScale) ? nextScale : 1;
+      e.currentTarget.setPointerCapture(e.pointerId);
+      capture.current = { element: e.currentTarget, id: e.pointerId };
+      origin.current = e.clientX;
+      e.currentTarget.setAttribute("data-dragging", "");
+      callbacks.current.onStart();
+    },
+    [props.frameRef],
+  );
+  const onPointerMove = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (capture.current?.id !== e.pointerId) return;
+      const dx = Math.round((e.clientX - origin.current) / scale.current);
+      if (e.buttons === 0) {
+        callbacks.current.onDrag(dx, true);
+        endDrag();
+        return;
+      }
+      callbacks.current.onDrag(dx, false);
+    },
+    [endDrag],
+  );
   const onPointerUp = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
       if (capture.current?.id !== e.pointerId) return;
-      callbacks.current.onDrag(e.clientX - origin.current, true);
+      const dx = Math.round((e.clientX - origin.current) / scale.current);
+      callbacks.current.onDrag(dx, true);
       endDrag();
     },
     [endDrag],
@@ -171,10 +198,13 @@ function DragHandle(props: {
 
   return (
     <div
+      ref={props.handleRef}
       className={css.handle}
       style={{ left: props.left }}
       data-side={props.side}
-      data-dragging={dragging || undefined}
+      onMouseDown={(e) => {
+        if (e.button === 0) e.preventDefault();
+      }}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
@@ -344,18 +374,29 @@ export function AppFrame({
     darwin || phone || document.documentElement.hasAttribute("data-windows-titlebar")
       ? 0
       : SIDEBAR_COLLAPSED;
+  const windowsTitlebar = document.documentElement.hasAttribute("data-windows-titlebar");
+  const rightbarColRef = useRef<HTMLDivElement | null>(null);
+  const sidebarHandleRef = useRef<HTMLDivElement | null>(null);
+  const rightbarHandleRef = useRef<HTMLDivElement | null>(null);
+  // Active drag dimensions live in a ref and write directly to the frame DOM so
+  // dragging runs at native refresh rate without re-rendering all three columns
+  // on every pixel. Reading the ref here also prevents unrelated mid-drag React
+  // commits from snapping the grid tracks back to pre-drag store values.
+  const liveDragRef = useRef<{ sidebar: number; rightbar: number } | null>(null);
+  const effectiveSidebarPref = liveDragRef.current?.sidebar ?? sidebarPreference;
+  const effectiveRightbarPref = liveDragRef.current?.rightbar ?? rightbarPreference;
   // Opening on a narrow frame collapses the left sidebar. Eligibility must
   // include that space before the occupant's first shown report arrives.
   const normal = computeColumns(
     viewport,
-    !layoutInfo.rightbarShown && narrow ? 0 : sidebarPreference,
-    rightbarPreference,
+    !layoutInfo.rightbarShown && narrow ? 0 : effectiveSidebarPref,
+    effectiveRightbarPref,
     collapsedWidth,
   );
   const cols = computeColumns(
     viewport,
-    sidebarPreference,
-    layoutInfo.rightbarTrack ? rightbarPreference : 0,
+    effectiveSidebarPref,
+    layoutInfo.rightbarTrack ? effectiveRightbarPref : 0,
     collapsedWidth,
   );
   const colsRef = useRef(cols);
@@ -364,6 +405,32 @@ export function AppFrame({
   rightbarWidth.current = normal.rightbar;
   const rightbarSlot = useRef<MainPanelId | null>(layoutInfo.rightbarSlot);
   rightbarSlot.current = layoutInfo.rightbarSlot;
+  const dragEnvRef = useRef({
+    viewport,
+    narrow,
+    phone,
+    sidebarCollapsed,
+    sidebarPreference,
+    rightbarPreference,
+    collapsedWidth,
+    rightbarShown: layoutInfo.rightbarShown,
+    rightbarTrack: layoutInfo.rightbarTrack,
+    rightbarFullscreen: layoutInfo.rightbarFullscreen,
+    windowsTitlebar,
+  });
+  dragEnvRef.current = {
+    viewport,
+    narrow,
+    phone,
+    sidebarCollapsed,
+    sidebarPreference,
+    rightbarPreference,
+    collapsedWidth,
+    rightbarShown: layoutInfo.rightbarShown,
+    rightbarTrack: layoutInfo.rightbarTrack,
+    rightbarFullscreen: layoutInfo.rightbarFullscreen,
+    windowsTitlebar,
+  };
 
   // The drag base is the rendered width captured at drag start (grabbing a
   // concession-clamped panel must not jump back to the stored preference);
@@ -372,11 +439,11 @@ export function AppFrame({
   const rightbarBase = useRef(0);
   const rightbarDragSlot = useRef<MainPanelId | null>(null);
   const rightbarMoved = useRef(false);
-  // Track-level transitions pause for the whole gesture: eased tracks would
-  // detach the column edge from the pointer (AppFrame.module.css).
-  const [dragging, setDragging] = useState(false);
+  const dragCommitted = useRef(false);
+  const activePanelElRef = useRef<HTMLElement | null>(null);
+  // Track-level transitions pause for the whole gesture via DOM `data-dragging`
+  // without triggering a React re-render on pointerdown or pointerup.
   const draggingRef = useRef(false);
-  draggingRef.current = dragging;
   // Track easing is scoped to a discrete open/close toggle or focus ratio change:
   // data-animating goes up when the collapse state, rightbar track, or focus width
   // ratio flips and comes down at transition end (timeout as the reduced-motion /
@@ -419,34 +486,211 @@ export function AppFrame({
       clearTimeout(timer);
     };
   }, [animating]);
-  const onDragEnd = useCallback(() => {
-    setDragging(false);
+  const lastLivePanelWidth = useRef<string | null>(null);
+  const lastLiveGridTemplate = useRef<string | null>(null);
+  const applyLiveColumns = useCallback((nextSidebarPref: number, nextRightbarPref: number) => {
+    const frame = frameRef.current;
+    if (frame === null) return;
+    const env = dragEnvRef.current;
+    const clampedRightbarPref = clampWidth(
+      nextRightbarPref,
+      RIGHTBAR_MIN,
+      Math.max(RIGHTBAR_MIN, env.viewport * RIGHTBAR_MAX_RATIO),
+    );
+    const liveSidebarPref = env.sidebarCollapsed ? 0 : nextSidebarPref;
+    const liveNormal = computeColumns(
+      env.viewport,
+      !env.rightbarShown && env.narrow ? 0 : liveSidebarPref,
+      clampedRightbarPref,
+      env.collapsedWidth,
+    );
+    const liveCols = computeColumns(
+      env.viewport,
+      liveSidebarPref,
+      env.rightbarTrack ? clampedRightbarPref : 0,
+      env.collapsedWidth,
+    );
+    liveDragRef.current = {
+      sidebar: liveSidebarPref,
+      rightbar: clampedRightbarPref,
+    };
+    colsRef.current = liveCols;
+    rightbarWidth.current = liveNormal.rightbar;
+    const liveGridSidebar = env.phone ? 0 : liveCols.sidebar;
+    const liveGridRightbar = env.phone ? 0 : liveCols.rightbar;
+    const nextGridTemplate = `${liveGridSidebar}px minmax(0, 1fr) ${liveGridRightbar}px`;
+    if (lastLiveGridTemplate.current !== nextGridTemplate) {
+      lastLiveGridTemplate.current = nextGridTemplate;
+      frame.style.gridTemplateColumns = nextGridTemplate;
+    }
+    const nextCompact = !env.phone && !env.sidebarCollapsed && liveCols.sidebar < 180;
+    if (frame.hasAttribute("data-sidebar-compact") !== nextCompact) {
+      frame.toggleAttribute("data-sidebar-compact", nextCompact);
+    }
+    if (env.rightbarShown && !env.rightbarFullscreen && liveNormal.rightbar > 0) {
+      let panelEl = activePanelElRef.current;
+      if (panelEl !== null && (!panelEl.isConnected || panelEl.closest("[hidden]") !== null)) {
+        panelEl = null;
+        activePanelElRef.current = null;
+      }
+      panelEl ??= findVisibleRightbarPanel(rightbarColRef.current);
+      if (panelEl !== null) {
+        activePanelElRef.current = panelEl;
+        const nextPanelWidth = `${liveNormal.rightbar}px`;
+        if (lastLivePanelWidth.current !== nextPanelWidth) {
+          lastLivePanelWidth.current = nextPanelWidth;
+          panelEl.style.width = nextPanelWidth;
+        }
+      }
+    }
+    if (sidebarHandleRef.current !== null) {
+      const nextSidebarLeft = `${liveCols.sidebar}px`;
+      if (sidebarHandleRef.current.style.left !== nextSidebarLeft) {
+        sidebarHandleRef.current.style.left = nextSidebarLeft;
+      }
+    }
+    if (rightbarHandleRef.current !== null) {
+      const nextRightbarLeft = `${env.viewport - liveNormal.rightbar}px`;
+      if (rightbarHandleRef.current.style.left !== nextRightbarLeft) {
+        rightbarHandleRef.current.style.left = nextRightbarLeft;
+      }
+    }
+    if (env.windowsTitlebar && rightbarColRef.current !== null) {
+      const nextWinSidebar = `${liveCols.sidebar}px`;
+      if (
+        rightbarColRef.current.style.getPropertyValue("--dsh-windows-sidebar-width") !==
+        nextWinSidebar
+      ) {
+        rightbarColRef.current.style.setProperty("--dsh-windows-sidebar-width", nextWinSidebar);
+      }
+    }
   }, []);
+  const clearLiveDragStyles = useCallback((restoreCommitted: boolean) => {
+    const frame = frameRef.current;
+    const panelEl = activePanelElRef.current;
+    liveDragRef.current = null;
+    lastLivePanelWidth.current = null;
+    lastLiveGridTemplate.current = null;
+    activePanelElRef.current = null;
+    if (frame === null) return;
+    if (!restoreCommitted) return;
+    const env = dragEnvRef.current;
+    const restoredNormal = computeColumns(
+      env.viewport,
+      !env.rightbarShown && env.narrow ? 0 : env.sidebarPreference,
+      env.rightbarPreference,
+      env.collapsedWidth,
+    );
+    const restoredCols = computeColumns(
+      env.viewport,
+      env.sidebarPreference,
+      env.rightbarTrack ? env.rightbarPreference : 0,
+      env.collapsedWidth,
+    );
+    const restoredRightbarMax =
+      restoredCols.rightbar === 0
+        ? 0
+        : clampWidth(env.rightbarPreference, RIGHTBAR_MIN, env.viewport * RIGHTBAR_MAX_RATIO);
+    const restoredGridSidebar = env.phone ? 0 : restoredCols.sidebar;
+    frame.style.gridTemplateColumns = `${restoredGridSidebar}px minmax(${restoredCols.rightbar === 0 || env.phone ? 0 : CENTER_MIN}px, 1fr) minmax(0px, ${env.phone ? 0 : restoredRightbarMax}px)`;
+    frame.toggleAttribute(
+      "data-sidebar-compact",
+      !env.phone && !env.sidebarCollapsed && restoredCols.sidebar < 180,
+    );
+    if (
+      panelEl !== null &&
+      env.rightbarShown &&
+      !env.rightbarFullscreen &&
+      restoredNormal.rightbar > 0
+    ) {
+      panelEl.style.width = `${restoredNormal.rightbar}px`;
+    }
+    if (sidebarHandleRef.current !== null) {
+      sidebarHandleRef.current.style.left = `${restoredCols.sidebar}px`;
+    }
+    if (rightbarHandleRef.current !== null) {
+      rightbarHandleRef.current.style.left = `${env.viewport - restoredNormal.rightbar}px`;
+    }
+    if (env.windowsTitlebar && rightbarColRef.current !== null) {
+      rightbarColRef.current.style.setProperty(
+        "--dsh-windows-sidebar-width",
+        `${restoredCols.sidebar}px`,
+      );
+    }
+  }, []);
+  const onDragEnd = useCallback(() => {
+    const committed = dragCommitted.current;
+    dragCommitted.current = false;
+    draggingRef.current = false;
+    clearLiveDragStyles(!committed);
+    frameRef.current?.removeAttribute("data-dragging");
+  }, [clearLiveDragStyles]);
   const onSidebarStart = useCallback(() => {
     sidebarBase.current = colsRef.current.sidebar;
-    setDragging(true);
+    dragCommitted.current = false;
+    draggingRef.current = true;
+    activePanelElRef.current = findVisibleRightbarPanel(rightbarColRef.current);
+    frameRef.current?.setAttribute("data-dragging", "");
   }, []);
   const onSidebarDrag = useCallback(
     (dx: number, commit: boolean) => {
-      const width = sidebarBase.current + dx;
+      const width = Math.round(sidebarBase.current + dx);
+      applyLiveColumns(width, dragEnvRef.current.rightbarPreference);
+      if (!commit) return;
+      dragCommitted.current = true;
+      // Restore responsive minmax template on commit so subsequent viewport
+      // resizes keep native CSS Grid squeeze behavior even if width is unchanged.
+      const env = dragEnvRef.current;
+      const finalCols = colsRef.current;
+      const finalRightbarMax =
+        finalCols.rightbar === 0
+          ? 0
+          : clampWidth(env.rightbarPreference, RIGHTBAR_MIN, env.viewport * RIGHTBAR_MAX_RATIO);
+      if (frameRef.current !== null) {
+        frameRef.current.style.gridTemplateColumns = `${env.phone ? 0 : finalCols.sidebar}px minmax(${finalCols.rightbar === 0 || env.phone ? 0 : CENTER_MIN}px, 1fr) minmax(0px, ${env.phone ? 0 : finalRightbarMax}px)`;
+      }
+      clearLiveDragStyles(false);
       actions.setSidebar(width);
-      if (commit && dx !== 0) saveSidebarWidth(width);
+      if (dx !== 0) saveSidebarWidth(width);
     },
-    [actions],
+    [actions, applyLiveColumns, clearLiveDragStyles],
   );
   const onRightbarStart = useCallback(() => {
     rightbarBase.current = rightbarWidth.current;
     rightbarDragSlot.current = rightbarSlot.current;
     rightbarMoved.current = false;
-    setDragging(true);
+    dragCommitted.current = false;
+    draggingRef.current = true;
+    activePanelElRef.current = findVisibleRightbarPanel(rightbarColRef.current);
+    frameRef.current?.setAttribute("data-dragging", "");
   }, []);
   const onRightbarDrag = useCallback(
-    (dx: number) => {
-      if (dx === 0 && !rightbarMoved.current) return;
+    (dx: number, commit: boolean) => {
+      if (dx === 0 && !rightbarMoved.current) {
+        if (commit) {
+          dragCommitted.current = true;
+          clearLiveDragStyles(false);
+        }
+        return;
+      }
       rightbarMoved.current = true;
-      actions.setRightbar(rightbarBase.current - dx, rightbarDragSlot.current);
+      const width = Math.round(rightbarBase.current - dx);
+      applyLiveColumns(dragEnvRef.current.sidebarPreference, width);
+      if (!commit) return;
+      dragCommitted.current = true;
+      const env = dragEnvRef.current;
+      const finalCols = colsRef.current;
+      const finalRightbarMax =
+        finalCols.rightbar === 0
+          ? 0
+          : clampWidth(width, RIGHTBAR_MIN, env.viewport * RIGHTBAR_MAX_RATIO);
+      if (frameRef.current !== null) {
+        frameRef.current.style.gridTemplateColumns = `${env.phone ? 0 : finalCols.sidebar}px minmax(${finalCols.rightbar === 0 || env.phone ? 0 : CENTER_MIN}px, 1fr) minmax(0px, ${env.phone ? 0 : finalRightbarMax}px)`;
+      }
+      clearLiveDragStyles(false);
+      actions.setRightbar(width, rightbarDragSlot.current);
     },
-    [actions],
+    [actions, applyLiveColumns, clearLiveDragStyles],
   );
   const productTitle = process.env.DSH_CLIENT_TITLE ?? t("brand.localBuild");
   // The rendered template lets the grid solve the squeeze natively: the centre
@@ -459,7 +703,7 @@ export function AppFrame({
   const rightbarMax =
     cols.rightbar === 0
       ? 0
-      : clampWidth(rightbarPreference, RIGHTBAR_MIN, viewport * RIGHTBAR_MAX_RATIO);
+      : clampWidth(effectiveRightbarPref, RIGHTBAR_MIN, viewport * RIGHTBAR_MAX_RATIO);
   const drawerWidth = Math.min(316, Math.round(viewport * 0.81));
   const effectiveSidebarCollapsed = phone ? false : sidebarCollapsed;
   const effectiveSidebarWidth = phone ? drawerWidth - 8 : cols.sidebar;
@@ -488,6 +732,18 @@ export function AppFrame({
     () => <MainPanel usePanelInfo={usePanelInfo} renderSlot={renderSlot} />,
     [usePanelInfo, renderSlot],
   );
+  const rightbar = useMemo(
+    () =>
+      renderSlot("rightbar", {
+        width: normal.rightbar,
+        viewportWidth: viewport,
+        bindSwipeNavigation,
+        canShow: normal.rightbar > 0,
+        trackedCenterWidth: normal.center,
+      }),
+    [renderSlot, normal.rightbar, viewport, bindSwipeNavigation, normal.center],
+  );
+  const bottom = useMemo(() => renderSlot("shell.bottom", {}), [renderSlot]);
   const overlays = useMemo(() => renderSlot("shell.overlay", {}), [renderSlot]);
   // Window-chrome seat over the main panels' top-left corner: only a fully
   // hidden sidebar column on macOS desktop leaves window chrome without a
@@ -501,8 +757,8 @@ export function AppFrame({
   // leadingSeat mounted avoids a blank flicker while the drawer slides closed.
   const leadingMounted = phone || (darwin && sidebarHidden);
   const gridSidebar = phone ? 0 : cols.sidebar;
+  const sidebarCompact = !phone && !sidebarCollapsed && cols.sidebar < 180;
 
-  const windowsTitlebar = document.documentElement.hasAttribute("data-windows-titlebar");
   const rightbarColumnStyle = windowsTitlebar
     ? ({ "--dsh-windows-sidebar-width": `${cols.sidebar}px` } as CSSProperties)
     : undefined;
@@ -516,12 +772,12 @@ export function AppFrame({
       }}
       data-phone={phone || undefined}
       data-sidebar-collapsed={sidebarCollapsed || undefined}
+      data-sidebar-compact={sidebarCompact || undefined}
       data-sidebar-hidden={(!phone && sidebarHidden) || undefined}
       data-sidebar-zero={(!phone && cols.sidebar === 0) || undefined}
       data-rightbar-collapsed={cols.rightbar === 0 || undefined}
       data-rightbar-fullscreen={layoutInfo.rightbarFullscreen || undefined}
       data-rightbar-instant={layoutInfo.rightbarInstant || undefined}
-      data-dragging={dragging || undefined}
       data-animating={animating > 0 || undefined}
       data-cx-region="app"
     >
@@ -583,17 +839,11 @@ export function AppFrame({
           />
         )}
       </div>
-      <RightbarColumn style={rightbarColumnStyle}>
-        {renderSlot("rightbar", {
-          width: normal.rightbar,
-          viewportWidth: viewport,
-          bindSwipeNavigation,
-          canShow: normal.rightbar > 0,
-          trackedCenterWidth: normal.center,
-        })}
+      <RightbarColumn columnRef={rightbarColRef} style={rightbarColumnStyle}>
+        {rightbar}
       </RightbarColumn>
       <div className={css.bottomRow} data-shell-bottom>
-        {renderSlot("shell.bottom", {})}
+        {bottom}
       </div>
       <div className={css.overlayLayer} data-shell-overlay>
         {overlays}
@@ -601,6 +851,8 @@ export function AppFrame({
       {/* Neither the collapsed rail nor the phone drawer is resizable. */}
       {!phone && !sidebarCollapsed && (
         <DragHandle
+          handleRef={sidebarHandleRef}
+          frameRef={frameRef}
           side="sidebar"
           left={cols.sidebar}
           onStart={onSidebarStart}
@@ -611,6 +863,8 @@ export function AppFrame({
       {layoutInfo.rightbarShown && !layoutInfo.rightbarFullscreen && normal.rightbar > 0 && (
         <DragHandle
           key={layoutInfo.rightbarSlot === null ? "default" : `panel:${layoutInfo.rightbarSlot}`}
+          handleRef={rightbarHandleRef}
+          frameRef={frameRef}
           side="rightbar"
           left={viewport - normal.rightbar}
           onStart={onRightbarStart}

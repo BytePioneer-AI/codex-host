@@ -22,6 +22,7 @@ import {
   useVirtualizer,
   type Range,
 } from "@tanstack/react-virtual";
+import { createShellResizeDeferrer } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ChatViewSlotProps } from "../contract/slots.ts";
 import type { TurnRailItem } from "./turn-rail-items.ts";
 import css from "./TurnNavigator.module.css";
@@ -200,10 +201,17 @@ function TurnNavigatorRail(
       nav.style.setProperty("--turn-gutter", `${Math.floor(gutter)}px`);
     };
     if (typeof ResizeObserver !== "undefined") {
-      const observer = new ResizeObserver((entries) => measure(entries));
+      const deferrer = createShellResizeDeferrer(scroller, () => measure());
+      const observer = new ResizeObserver((entries) => {
+        if (deferrer.defer()) return;
+        measure(entries);
+      });
       observer.observe(column);
       observer.observe(scroller);
-      return () => observer.disconnect();
+      return () => {
+        deferrer.dispose();
+        observer.disconnect();
+      };
     }
     measure();
     return undefined;

@@ -1312,4 +1312,102 @@ describe("installWindowDragRecall", () => {
       }
     },
   );
+
+  it("defers body recall pulses while pane resize drag is active and pulses once on settle", () => {
+    const originalMO = globalThis.MutationObserver;
+    const originalElement = globalThis.Element;
+    let observerCallback: MutationCallback | null = null;
+    class FakeElement {}
+    globalThis.Element = FakeElement as unknown as typeof Element;
+    globalThis.MutationObserver = class {
+      constructor(cb: MutationCallback) {
+        observerCallback = cb;
+      }
+      observe() {}
+      disconnect() {}
+    } as unknown as typeof MutationObserver;
+    try {
+      let dragging = true;
+      let width = 260;
+      const row = Object.assign(new FakeElement(), {
+        getBoundingClientRect: () => ({ x: 0, y: 0, width, height: 42 }),
+      }) as unknown as Element;
+      const frame = Object.assign(new FakeElement(), {
+        contains: (node: unknown) => node === row,
+        closest: () => null,
+      }) as unknown as Element;
+      const ops: string[] = [];
+      const queue: Array<() => void> = [];
+      const doc = {
+        hidden: false,
+        defaultView: { __CODEXHOST_ELECTRON_SHELL__: true },
+        documentElement: {
+          dataset: { platform: "darwin" },
+          hasAttribute: (name: string) => name === "data-codexhost-shell",
+        },
+        body: {
+          setAttribute: (name: string) => ops.push(`set:${name}`),
+          removeAttribute: (name: string) => ops.push(`remove:${name}`),
+        },
+        querySelector: (selector: string) =>
+          selector.includes("data-dragging") ? (dragging ? frame : null) : null,
+        querySelectorAll: () => [row],
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      } as unknown as Document;
+
+      const dispose = installWindowDragRecall({
+        document: doc,
+        scheduleFrame: (fn) => {
+          queue.push(fn);
+          return () => {};
+        },
+        watchBox: () => () => {},
+      });
+
+      const flush = () => {
+        const next = queue.shift();
+        if (next) next();
+      };
+
+      // During active drag, no recall mark writes happen on body.
+      flush();
+      width = 340;
+      observerCallback?.(
+        [
+          {
+            type: "attributes",
+            attributeName: "style",
+            target: frame,
+            addedNodes: [] as unknown as NodeList,
+            removedNodes: [] as unknown as NodeList,
+          } as MutationRecord,
+        ],
+        {} as MutationObserver,
+      );
+      flush();
+      expect(ops).toEqual([]);
+
+      // When drag finishes, observer re-arms and pulses once after quiet settle frames.
+      dragging = false;
+      observerCallback?.(
+        [
+          {
+            type: "attributes",
+            attributeName: "data-dragging",
+            target: frame,
+            addedNodes: [] as unknown as NodeList,
+            removedNodes: [] as unknown as NodeList,
+          } as MutationRecord,
+        ],
+        {} as MutationObserver,
+      );
+      for (let i = 0; i < 6 && queue.length > 0; i++) flush();
+      expect(ops).toEqual(["set:data-window-drag-recall", "remove:data-window-drag-recall"]);
+      dispose();
+    } finally {
+      globalThis.MutationObserver = originalMO;
+      globalThis.Element = originalElement;
+    }
+  });
 });

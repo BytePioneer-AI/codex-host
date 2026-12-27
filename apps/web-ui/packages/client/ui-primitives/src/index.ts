@@ -575,3 +575,12 @@ export {
   type TopOverscanSyncVirtualizer,
 } from "./chat-scroll/virtual-helpers.ts";
 export type { VirtualRowMeasurerInstance } from "./chat-scroll/virtual-helpers.ts";
+export {
+  createShellResizeDeferrer,
+  isShellResizing,
+  observeShellResize,
+  observeVerticalScrollRect,
+  SHELL_APP_SELECTOR,
+  SHELL_RESIZE_SELECTOR,
+} from "./shell-resize.ts";
+export type { ShellResizeDeferrer } from "./shell-resize.ts";

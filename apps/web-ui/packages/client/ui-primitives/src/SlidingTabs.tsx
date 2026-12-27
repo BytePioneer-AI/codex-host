@@ -21,6 +21,7 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
+import { createShellResizeDeferrer, isShellResizing } from "./shell-resize.ts";
 import css from "./SlidingTabs.module.css";
 
 export type SlidingTabsSize = "sm" | "md" | "lg";
@@ -244,17 +245,22 @@ export function SlidingTabs<T extends string = string>({
         w = content.offsetWidth;
       }
     }
-    const instant = !p.dataset.ready || (!animate && !gliding.current);
+    const shellResizing = isShellResizing(t);
+    const instant = !shellResizing && (!p.dataset.ready || (!animate && !gliding.current));
     const prev = parseFloat(p.style.left) || 0;
-    if (!instant && x !== prev) p.dataset.dir = x > prev ? "right" : "left";
+    if (!shellResizing && !instant && x !== prev) p.dataset.dir = x > prev ? "right" : "left";
     if (instant) p.style.transition = "none";
-    p.style.opacity = "1";
-    p.style.left = `${x}px`;
-    p.style.right = `${t.clientWidth - x - w}px`;
+    if (p.style.opacity !== "1") p.style.opacity = "1";
+    const nextLeft = `${x}px`;
+    const nextRight = `${t.clientWidth - x - w}px`;
+    if (p.style.left !== nextLeft) p.style.left = nextLeft;
+    if (p.style.right !== nextRight) p.style.right = nextRight;
     if (instant) {
       p.dataset.ready = "1";
       void p.offsetWidth;
       p.style.transition = "";
+    } else if (shellResizing && !p.dataset.ready) {
+      p.dataset.ready = "1";
     }
   };
 
@@ -287,24 +293,54 @@ export function SlidingTabs<T extends string = string>({
     const s = scroller.current;
     if (!t || !s) return;
     let cancelled = false;
-    const sync = (): void => {
+    let pendingFullMeasure = false;
+    const syncFull = (): void => {
       if (cancelled) return;
       measure();
       place(false);
       fades();
     };
-    sync();
+    const syncLayout = (): void => {
+      if (cancelled) return;
+      place(false);
+      if (!isShellResizing(t)) fades();
+    };
+    syncFull();
     const ready = requestAnimationFrame(() => {
       if (!cancelled) root.current?.setAttribute("data-ready", "");
     });
     let frame = 0;
-    const scheduleSync = (): void => {
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(sync);
+    const scheduleSync = (needsMeasure: boolean): void => {
+      if (needsMeasure) pendingFullMeasure = true;
+      if (frame !== 0) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        const full = pendingFullMeasure;
+        pendingFullMeasure = false;
+        if (full) syncFull();
+        else syncLayout();
+      });
     };
+    const shellDeferrer = createShellResizeDeferrer(t, () => {
+      if (!cancelled) scheduleSync(true);
+    });
     let ro: ResizeObserver | undefined;
     if (typeof ResizeObserver === "function") {
-      ro = new ResizeObserver(scheduleSync);
+      ro = new ResizeObserver((entries) => {
+        if (shellDeferrer.defer()) {
+          // For flex (non-fullWidth) tabs, left-aligned option offsets stay fixed
+          // while the container resizes; only fullWidth grid tracks need live pill
+          // alignment, and running it here (post-layout) avoids forcing a layout
+          // inside requestAnimationFrame.
+          if (fullWidth) place(false);
+          return;
+        }
+        const contentResized = entries.some(
+          (entry) =>
+            entry.target instanceof Element && entry.target.hasAttribute("data-st-content"),
+        );
+        scheduleSync(contentResized);
+      });
       ro.observe(s);
       ro.observe(t);
       t.querySelectorAll("[data-st-opt], [data-st-content]").forEach((el) => ro?.observe(el));
@@ -312,11 +348,12 @@ export function SlidingTabs<T extends string = string>({
     const fontSet = typeof document !== "undefined" ? document.fonts : undefined;
     if (fontSet?.ready) {
       void fontSet.ready.then(() => {
-        if (!cancelled) scheduleSync();
+        if (!cancelled) scheduleSync(true);
       });
     }
     return () => {
       cancelled = true;
+      shellDeferrer.dispose();
       ro?.disconnect();
       cancelAnimationFrame(frame);
       cancelAnimationFrame(ready);

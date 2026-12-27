@@ -1,3 +1,8 @@
+import {
+  createShellResizeDeferrer,
+  readResizeObserverBoxSize,
+} from "@deepseek-ai/dsh-client-ui-primitives";
+
 /**
  * A live anchor for rewrapping a mounted message. Only row keys and pixel offsets
  * are persisted between sessions. A Range must never outlive its scrollport.
@@ -60,4 +65,116 @@ export function readingAnchorDelta(anchor: ReadingAnchor, top: number): number |
   }
   // A streaming Markdown render can replace the text node.
   return row.getBoundingClientRect().top - top - anchor.rowTop;
+}
+
+/** Drop cached offscreen row sizes after a column width resize settles. */
+export function pruneOffscreenVirtualSizes(
+  virtualizer: {
+    readonly itemSizeCache: Map<string | number | bigint, number>;
+    readonly elementsCache: Map<string | number | bigint, Element>;
+  } | null,
+  deferredKeys: Set<string | number | bigint>,
+): void {
+  if (virtualizer === null) return;
+  for (const key of virtualizer.itemSizeCache.keys()) {
+    if (!virtualizer.elementsCache.has(key)) {
+      virtualizer.itemSizeCache.delete(key);
+      deferredKeys.delete(key);
+    }
+  }
+}
+
+/**
+ * Extract viewport content-box size and column border-box width from a
+ * ResizeObserver batch, falling back to direct DOM reads only when absent.
+ */
+export function readViewportAndColumnResize(
+  entries: readonly ResizeObserverEntry[] | undefined,
+  viewportEl: HTMLElement,
+  colTarget: HTMLElement,
+): {
+  readonly viewportHeight: number | null;
+  readonly viewportWidth: number | null;
+  readonly colWidth: number | null;
+} {
+  let viewportHeight: number | null = null;
+  let viewportWidth: number | null = null;
+  let colWidth: number | null = null;
+  let sawViewport = entries === undefined;
+  let sawCol = entries === undefined;
+
+  if (entries !== undefined) {
+    for (const entry of entries) {
+      if (entry.target === viewportEl) {
+        sawViewport = true;
+        const contentBox = readResizeObserverBoxSize(entry, "content-box");
+        if (contentBox !== null) {
+          viewportHeight = Math.round(contentBox.blockSize);
+          viewportWidth = Math.round(contentBox.inlineSize);
+        }
+      }
+      if (entry.target === colTarget) {
+        sawCol = true;
+        const borderBox = readResizeObserverBoxSize(entry, "border-box");
+        if (borderBox !== null) {
+          colWidth = Math.round(borderBox.inlineSize);
+        }
+      }
+    }
+  }
+
+  if (sawViewport && (viewportHeight === null || viewportWidth === null)) {
+    viewportHeight = Math.round(viewportEl.clientHeight);
+    viewportWidth = Math.round(viewportEl.clientWidth);
+  }
+  if (sawCol && colWidth === null) {
+    colWidth = Math.round(colTarget.getBoundingClientRect().width);
+  }
+
+  return { viewportHeight, viewportWidth, colWidth };
+}
+
+/**
+ * Debounce width-resize settle work, deferring through an active shell divider
+ * drag so offscreen cache pruning and `setSettledWidth` run once on release.
+ */
+export function createWidthResizeSettler(
+  el: Element,
+  delayMs: number,
+  timerRef: { current: ReturnType<typeof setTimeout> | null },
+  onSettle: (width: number) => void,
+): {
+  schedule(width: number): void;
+  dispose(): void;
+} {
+  let pendingWidth: number | null = null;
+  const flush = (): void => {
+    if (timerRef.current !== null) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    const settled = pendingWidth;
+    pendingWidth = null;
+    if (settled !== null) onSettle(settled);
+  };
+  const deferrer = createShellResizeDeferrer(el, flush);
+  return {
+    schedule(width: number): void {
+      pendingWidth = width;
+      if (timerRef.current !== null) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+      if (deferrer.defer()) return;
+      timerRef.current = setTimeout(flush, delayMs);
+    },
+    dispose(): void {
+      deferrer.dispose();
+      pendingWidth = null;
+      if (timerRef.current !== null) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+    },
+  };
 }

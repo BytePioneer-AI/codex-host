@@ -11,6 +11,7 @@ import {
   GROUP_ROOMS_CAPABILITY,
   SCHEDULES_CAPABILITY,
   UI_CARDS_CAPABILITY,
+  ARTIFACTS_CAPABILITY,
   GROUP_TURN_NOTIFICATIONS_CAPABILITY,
   HARNESS_ACCOUNTS_CHANGED_CAPABILITY,
   LIVE_DELTA_CAPABILITY,
@@ -177,6 +178,7 @@ export class HostClientChannel {
       url.searchParams.set(GROUP_ROOMS_CAPABILITY, "1");
       url.searchParams.set(SCHEDULES_CAPABILITY, "1");
       url.searchParams.set(UI_CARDS_CAPABILITY, "1");
+      url.searchParams.set(ARTIFACTS_CAPABILITY, "1");
       url.searchParams.set(AGENT_ROLES_CAPABILITY, "1");
       url.searchParams.set(GROUP_TURN_NOTIFICATIONS_CAPABILITY, "1");
       url.searchParams.set(HARNESS_ACCOUNTS_CHANGED_CAPABILITY, "1");

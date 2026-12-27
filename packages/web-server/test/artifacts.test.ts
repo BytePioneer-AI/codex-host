@@ -1,0 +1,357 @@
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { describe, it } from "node:test";
+
+import {
+  ARTIFACTS_CHANGED_WEB_EVENT,
+  ARTIFACTS_GET_METHOD,
+  ARTIFACTS_LIST_METHOD,
+  ARTIFACTS_READ_FILE_METHOD,
+  ARTIFACTS_RPC_METHODS,
+  ARTIFACT_EVENT_SOURCE_KIND,
+  type ArtifactStreamEvent,
+  type GroupMessage,
+} from "@codexhost/shared-contracts";
+import {
+  createWebArtifacts,
+  injectArtifactEvents,
+  mergeGroupArtifactEvents,
+  serveArtifactExport,
+  syncTurnViewsWithArtifactEvents,
+  type ArtifactsHostClient,
+} from "../src/artifacts/index.ts";
+import { SessionLog, type WireEvent } from "../src/session-log.ts";
+import { RpcError, type RpcRegistry } from "../src/transport.ts";
+
+describe("WebArtifacts RPC bridge & peer forwarding", () => {
+  it("registers all 13 RPC methods, forwards remote peer targets, rejects offline peers, and emits EventHub invalidations", async () => {
+    let localListener: ((event: Record<string, unknown>) => void) | undefined;
+    let peerListener: ((event: { hostId: string; artifactId?: string }) => void) | undefined;
+
+    let localCallCount = 0;
+    const localHost: ArtifactsHostClient = {
+      request: (async (method: string, params: Record<string, unknown>) => {
+        localCallCount += 1;
+        return { source: "local", method, params };
+      }) as ArtifactsHostClient["request"],
+      realtime: {
+        subscribe: ((listener: (event: Record<string, unknown>) => void) => {
+          localListener = listener;
+          return () => {
+            localListener = undefined;
+          };
+        }) as NonNullable<ArtifactsHostClient["realtime"]>["subscribe"],
+      },
+    };
+    const peerHost: ArtifactsHostClient = {
+      request: (async (method: string, params: Record<string, unknown>) => ({
+        source: "peer-1",
+        method,
+        params,
+      })) as ArtifactsHostClient["request"],
+    };
+
+    const emitted: Array<{ event: string; payload: unknown }> = [];
+    const events = {
+      emit: (event: string, payload: unknown) => {
+        emitted.push({ event, payload });
+      },
+    };
+
+    const handlers = new Map<string, (args: unknown) => Promise<unknown>>();
+    const rpc = {
+      register: (method: string, handler: (args: unknown) => Promise<unknown>) => {
+        handlers.set(method, handler);
+      },
+    } as unknown as RpcRegistry;
+
+    const bridge = createWebArtifacts(localHost, events, {
+      peerHost: (hostId) => (hostId === "remote-peer:peer-1" ? peerHost : undefined),
+      onArtifactsChange: (listener) => {
+        peerListener = listener;
+        return () => {
+          peerListener = undefined;
+        };
+      },
+    });
+
+    try {
+      bridge.register(rpc);
+      for (const method of ARTIFACTS_RPC_METHODS) {
+        assert.equal(handlers.has(method), true, `missing RPC registration for ${method}`);
+      }
+
+      const localRes = (await handlers.get(ARTIFACTS_LIST_METHOD)!({ kind: "document" })) as {
+        source: string;
+        method: string;
+      };
+      assert.equal(localRes.source, "local");
+      assert.equal(localRes.method, ARTIFACTS_LIST_METHOD);
+
+      const remoteRes = (await handlers.get(ARTIFACTS_GET_METHOD)!({
+        hostId: "remote-peer:peer-1",
+        artifactId: "art_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+      })) as { source: string; params: Record<string, unknown> };
+      assert.equal(remoteRes.source, "peer-1");
+      assert.deepEqual(remoteRes.params, { artifactId: "art_01ARZ3NDEKTSV4RRFFQ69G5FAV" });
+
+      // Disconnected remote peer MUST throw and NEVER fall back to local
+      await assert.rejects(
+        () => handlers.get(ARTIFACTS_LIST_METHOD)!({ hostId: "remote-peer:offline-peer" }),
+        (error: unknown) => error instanceof RpcError && error.code === "remote/host-unavailable",
+      );
+      assert.equal(localCallCount, 1);
+
+      localListener?.({
+        type: "artifacts-changed",
+        artifactId: "art_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+        threadId: "thread-1",
+      });
+      peerListener?.({
+        hostId: "remote-peer:peer-1",
+        artifactId: "art_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+      });
+      assert.deepEqual(emitted, [
+        {
+          event: ARTIFACTS_CHANGED_WEB_EVENT,
+          payload: { artifactId: "art_01ARZ3NDEKTSV4RRFFQ69G5FAV", threadId: "thread-1" },
+        },
+        {
+          event: ARTIFACTS_CHANGED_WEB_EVENT,
+          payload: {
+            hostId: "remote-peer:peer-1",
+            artifactId: "art_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+          },
+        },
+      ]);
+    } finally {
+      bridge.close();
+    }
+  });
+});
+
+describe("ch-artifacts 1:1 and Group stream projection", () => {
+  const sampleEvent = (overrides: Partial<ArtifactStreamEvent> = {}): ArtifactStreamEvent => ({
+    id: "aev_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+    artifactId: "art_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+    version: 1,
+    action: "created",
+    scopeKind: "thread",
+    threadId: "thread-1",
+    turnId: "turn-1",
+    anchorAfterItemId: null,
+    roomId: null,
+    groupSeq: null,
+    title: "Architecture Spec",
+    kind: "document",
+    summary: "Initial draft",
+    deletedAt: null,
+    createdAt: "2026-06-01T10:00:05.000Z",
+    ...overrides,
+  });
+
+  it("injects thread artifact events idempotently, defers unloaded turns, and updates metadata in place", () => {
+    const baseEvents: WireEvent[] = [
+      { type: "turn/start", seq: 10, time: 1_000, data: { turn: 1, turnId: "turn-1" } },
+      {
+        type: "user/message",
+        seq: 11,
+        time: 1_001,
+        data: { role: "user", content: [{ type: "text", text: "Write spec" }] },
+      },
+      { type: "assistant/message", seq: 12, time: 1_002, data: { message: { id: "msg-1" } } },
+      { type: "turn/end", seq: 13, time: 1_003, data: { turn: 1 } },
+    ];
+
+    const ev1 = sampleEvent();
+    const evOlder = sampleEvent({
+      id: "aev_01ARZ3NDEKTSV4RRFFQ69G5FAW",
+      turnId: "turn-0",
+      createdAt: "2026-06-01T09:00:00.000Z",
+    });
+
+    const deferred = injectArtifactEvents(baseEvents, [evOlder, ev1], {
+      deferUnmatchedTurns: true,
+    });
+    const injectedNodes = deferred.filter(
+      (e) =>
+        (e.data as { source?: { kind?: string } } | undefined)?.source?.kind ===
+        ARTIFACT_EVENT_SOURCE_KIND,
+    );
+    assert.equal(injectedNodes.length, 1);
+    assert.deepEqual((deferred[2]!.data as { source: unknown }).source, {
+      kind: ARTIFACT_EVENT_SOURCE_KIND,
+      eventId: ev1.id,
+      artifactId: ev1.artifactId,
+      version: 1,
+      action: "created",
+    });
+
+    // Deduplicated idempotent re-injection
+    const again = injectArtifactEvents(deferred, [ev1, ev1]);
+    assert.equal(again.length, deferred.length);
+
+    // Live log sync refreshes renamed title in place without reconnecting
+    const log = new SessionLog(
+      { version: 4, id: "thread-1", createdAt: 0, isSeeded: false },
+      {
+        readLines: () => [],
+        readJson: (_path, fallback) => fallback,
+        writeLines: () => {},
+        writeJson: () => {},
+        appendLine: () => {},
+      },
+      () => {},
+    );
+    for (const ev of baseEvents) {
+      log.append(ev.type, ev.data, undefined, ev.time);
+    }
+    const turns = new Map([
+      ["turn-1", { turn: 1, startSeq: 0, endSeq: 3, itemSeqs: new Map<string, number>() }],
+    ]);
+    assert.equal(syncTurnViewsWithArtifactEvents(log, turns, [ev1], false), true);
+    const epochAfterInsert = log.epoch;
+    assert.equal(
+      syncTurnViewsWithArtifactEvents(log, turns, [sampleEvent({ title: "Renamed Spec" })], false),
+      true,
+    );
+    assert.equal(log.epoch, epochAfterInsert);
+  });
+
+  it("merges and deduplicates group artifact events anchored by groupSeq", () => {
+    const messages = [
+      { seq: 1, messageId: "m1", content: "hi" },
+      { seq: 2, messageId: "m2", content: "spec ready" },
+    ] as unknown as GroupMessage[];
+
+    const ev = sampleEvent({
+      scopeKind: "group",
+      threadId: "thread-1",
+      roomId: "grp_1",
+      groupSeq: 1,
+    });
+    const merged = mergeGroupArtifactEvents(messages, [ev, ev]);
+    assert.deepEqual(
+      merged.map((entry) => entry.kind),
+      ["message", "artifact-event", "message"],
+    );
+  });
+});
+
+describe("serveArtifactExport HTTP security headers and rendering", () => {
+  it("exports md and sanitized offline html with mandatory non-executing attachment headers", async () => {
+    const artifactId = "art_01ARZ3NDEKTSV4RRFFQ69G5FAV";
+    const localHost = {
+      request: (async (method: string) => {
+        if (method === ARTIFACTS_GET_METHOD) {
+          return {
+            artifact: {
+              id: artifactId,
+              kind: "document",
+              title: "Architecture / Notes <v1>",
+              excerpt: "Summary",
+              entryPath: "document.md",
+              projectPath: null,
+              originThreadId: null,
+              originRoomId: null,
+              sourceUiCardId: null,
+              workspaceSyncPath: null,
+              headVersion: 1,
+              fileCount: 1,
+              totalBytes: 42,
+              createdAt: "2026-06-01T10:00:00.000Z",
+              updatedAt: "2026-06-01T10:00:00.000Z",
+              deletedAt: null,
+            },
+            version: {
+              version: 1,
+              authorKind: "agent",
+              authorId: null,
+              note: null,
+              restoredFromVersion: null,
+              fileCount: 1,
+              totalBytes: 42,
+              createdAt: "2026-06-01T10:00:00.000Z",
+            },
+            files: [
+              {
+                path: "document.md",
+                sha256: "a".repeat(64),
+                mediaType: "text/markdown",
+                byteLength: 42,
+              },
+            ],
+          };
+        }
+        if (method === ARTIFACTS_READ_FILE_METHOD) {
+          return {
+            artifactId,
+            version: 1,
+            path: "document.md",
+            sha256: "a".repeat(64),
+            mediaType: "text/markdown",
+            byteLength: 42,
+            encoding: "utf8",
+            content:
+              "# Hello\n\n<script>alert(1)</script> [click](javascript:alert(2)) [safe](https://example.com)\n",
+            truncated: false,
+          };
+        }
+        throw new Error(`unexpected method ${method}`);
+      }) as ArtifactsHostClient["request"],
+    };
+
+    const server = createServer((req, res) => {
+      void serveArtifactExport(localHost, req, res, {
+        resolvePeerHost: () => undefined,
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as AddressInfo).port;
+
+    try {
+      const mdResp = await fetch(
+        `http://127.0.0.1:${port}/api/artifacts/${artifactId}/export?version=1&format=md`,
+      );
+      assert.equal(mdResp.status, 200);
+      assert.equal(mdResp.headers.get("content-type"), "application/octet-stream");
+      assert.equal(
+        mdResp.headers.get("content-disposition"),
+        'attachment; filename="Architecture-Notes-v1.md"',
+      );
+      assert.equal(mdResp.headers.get("x-content-type-options"), "nosniff");
+      assert.equal(mdResp.headers.get("cache-control"), "no-store");
+      assert.equal(mdResp.headers.get("content-security-policy"), "sandbox; default-src 'none'");
+      assert.match(await mdResp.text(), /# Hello/u);
+
+      const htmlResp = await fetch(
+        `http://127.0.0.1:${port}/api/artifacts/${artifactId}/export?format=html`,
+      );
+      assert.equal(htmlResp.status, 200);
+      assert.equal(htmlResp.headers.get("content-type"), "application/octet-stream");
+      assert.equal(
+        htmlResp.headers.get("content-disposition"),
+        'attachment; filename="Architecture-Notes-v1.html"',
+      );
+      assert.equal(htmlResp.headers.get("content-security-policy"), "sandbox; default-src 'none'");
+      const html = await htmlResp.text();
+      assert.match(html, /<h1>Hello<\/h1>/u);
+      assert.doesNotMatch(html, /<script>/u);
+      assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/u);
+      assert.doesNotMatch(html, /javascript:/u);
+      assert.match(html, /href="https:\/\/example\.com"/u);
+
+      const offlinePeerResp = await fetch(
+        `http://127.0.0.1:${port}/api/artifacts/${artifactId}/export?format=md&hostId=remote-peer:missing`,
+      );
+      assert.equal(offlinePeerResp.status, 503);
+      assert.equal(
+        offlinePeerResp.headers.get("content-security-policy"),
+        "sandbox; default-src 'none'",
+      );
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+});

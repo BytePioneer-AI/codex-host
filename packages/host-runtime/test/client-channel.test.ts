@@ -2274,6 +2274,7 @@ describe("bounded invalidation recovery", () => {
       const skillsHint = formatHostSkillsPrompt({
         uiCards: true,
         sidebarBrowser: true,
+        artifacts: true,
         dataDirectory: fixture.mappingStoreDirectory,
       });
       expect(snapshot.value.turns[0]?.input[0]?.text).toBe(

@@ -123,6 +123,7 @@ import { codexhostDataDirectory } from "./external-clients.js";
 import { ProjectlessWorkspaceSettingsStore } from "./projectless-workspace.js";
 import { isGroupMethod } from "./group-room-requests.js";
 import { isScheduleMethod } from "./schedule-requests.js";
+import { isArtifactsMethod } from "./artifacts/requests.js";
 import { isUiCardsMethod } from "./ui-cards-requests.js";
 import type { RoleCatalogService } from "./role-catalog.js";
 import type { RoleStore } from "./role-store.js";
@@ -235,6 +236,7 @@ export interface DesktopControlRequestHost {
   handleGroupRequest(request: JsonRpcRequest, origin?: HostRequestOrigin): Promise<void>;
   handleScheduleRequest(request: JsonRpcRequest): Promise<void>;
   handleUiCardsRequest(request: JsonRpcRequest): Promise<void>;
+  handleArtifactsRequest(request: JsonRpcRequest): Promise<void>;
   handleUpdateRequest(request: JsonRpcRequest): Promise<void>;
   handleConsoleOpen(request: JsonRpcRequest): Promise<void>;
   handleWebOpen(request: JsonRpcRequest): Promise<void>;
@@ -375,6 +377,10 @@ export class DesktopControlRequests {
     }
     if (isUiCardsMethod(request.method)) {
       this.#host.dispatchReply(request, () => this.#host.handleUiCardsRequest(request));
+      return true;
+    }
+    if (isArtifactsMethod(request.method)) {
+      this.#host.dispatchReply(request, () => this.#host.handleArtifactsRequest(request));
       return true;
     }
     if (isRoleMethod(request.method)) {

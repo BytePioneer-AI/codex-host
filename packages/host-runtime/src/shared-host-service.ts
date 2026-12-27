@@ -241,6 +241,7 @@ export async function runSharedHostService(
           owner,
           sharedExternalStoreOwner: host.sharedExternalStoreOwner(),
           delegatedThreadActivity,
+          sharedArtifacts: host.artifacts,
           hostExtensions: host.hostExtensions,
           store,
           prices,

@@ -12,6 +12,7 @@
 import { randomUUID } from "node:crypto";
 import { requestRemoteSession } from "@codexhost/desktop-control";
 import { PeerHostManager, createCompositeRemoteCall } from "./peer-host-manager.ts";
+import { createWebArtifacts } from "./artifacts/rpc.ts";
 import { createWebSchedules } from "./schedules.ts";
 import { createWebUiCards } from "./ui-cards-rpc.ts";
 import { loadOrCreatePeerNodeId, PeerHostStore } from "./peer-host-store.ts";
@@ -990,6 +991,8 @@ const schedules = createWebSchedules(chHost, events, peerManager);
 schedules.register(rpc);
 const uiCards = createWebUiCards(chHost, events, peerManager);
 uiCards.register(rpc);
+const artifacts = createWebArtifacts(chHost, events, peerManager);
+artifacts.register(rpc);
 displaySettings.register(rpc);
 settings.register(rpc);
 notifications.register(rpc);
@@ -1766,6 +1769,7 @@ function shutdown(exitCode = 0): Promise<void> {
       groups.close();
       schedules.close();
       uiCards.close();
+      artifacts.close();
       displaySettings.close();
     } catch (error) {
       console.error("[web] shutdown failed", error);

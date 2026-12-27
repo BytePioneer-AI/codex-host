@@ -9,6 +9,7 @@ import {
   GROUP_ROOMS_CAPABILITY,
   SCHEDULES_CAPABILITY,
   UI_CARDS_CAPABILITY,
+  ARTIFACTS_CAPABILITY,
   GROUP_TURN_NOTIFICATIONS_CAPABILITY,
   HARNESS_ACCOUNTS_CHANGED_CAPABILITY,
   RELATED_THREADS_CHANGED_CAPABILITY,
@@ -41,6 +42,8 @@ import {
 } from "@codexhost/shared-contracts";
 import { LOCAL_CREDENTIAL, type RequestAuth } from "./auth.ts";
 import type { ChHostClient } from "./ch-host-client.ts";
+import { isArtifactsRpcMethod } from "./artifacts/ch-artifacts.ts";
+import { parseArtifactExportPath, serveArtifactExport } from "./artifacts/export-http.ts";
 import { isUiCardsRpcMethod } from "./ch-ui-cards.ts";
 import { compressResponse } from "./compression.ts";
 import { remoteGroupRoomIdentity } from "./groups.ts";
@@ -257,6 +260,7 @@ export async function serveChClientGateway(
       const supportsGroups = url.searchParams.get(GROUP_ROOMS_CAPABILITY) === "1";
       const supportsSchedules = url.searchParams.get(SCHEDULES_CAPABILITY) === "1";
       const supportsUiCards = url.searchParams.get(UI_CARDS_CAPABILITY) === "1";
+      const supportsArtifacts = url.searchParams.get(ARTIFACTS_CAPABILITY) === "1";
       const supportsRoles = url.searchParams.get(AGENT_ROLES_CAPABILITY) === "1";
       const supportsGroupTurnNotifications =
         url.searchParams.get(GROUP_TURN_NOTIFICATIONS_CAPABILITY) === "1";
@@ -295,6 +299,7 @@ export async function serveChClientGateway(
           (event.type === "groups-changed" && !supportsGroups) ||
           (event.type === "schedules-changed" && !supportsSchedules) ||
           (event.type === "ui-cards-changed" && !supportsUiCards) ||
+          (event.type === "artifacts-changed" && !supportsArtifacts) ||
           (event.type === "roles-changed" && !supportsRoles) ||
           (event.type === "group-turn-notification" && !supportsGroupTurnNotifications) ||
           (event.type === "harness-accounts-changed" && !supportsHarnessAccountsChanged) ||
@@ -493,7 +498,7 @@ export async function serveChClientGateway(
         });
         return;
       }
-      if (isUiCardsRpcMethod(input.method)) {
+      if (isUiCardsRpcMethod(input.method) || isArtifactsRpcMethod(input.method)) {
         const rawParams = input.params as Record<string, unknown>;
         const { hostId: paramHostId, ...outgoingParams } = rawParams;
         const explicitHostId =
@@ -506,19 +511,36 @@ export async function serveChClientGateway(
           typeof outgoingParams.threadId === "string"
             ? remoteSessionIdentity(outgoingParams.threadId)
             : undefined;
+        const remoteOriginThread =
+          typeof outgoingParams.originThreadId === "string"
+            ? remoteSessionIdentity(outgoingParams.originThreadId)
+            : undefined;
         const remoteRoom =
           typeof outgoingParams.roomId === "string"
             ? remoteGroupRoomIdentity(outgoingParams.roomId)
             : undefined;
-        if (remoteThread && remoteRoom && remoteThread.hostId !== remoteRoom.hostId) {
+        const remoteOriginRoom =
+          typeof outgoingParams.originRoomId === "string"
+            ? remoteGroupRoomIdentity(outgoingParams.originRoomId)
+            : undefined;
+        const inferredHostIds = new Set(
+          [
+            remoteThread?.hostId,
+            remoteOriginThread?.hostId,
+            remoteRoom?.hostId,
+            remoteOriginRoom?.hostId,
+          ].filter((id): id is string => id !== undefined),
+        );
+        if (inferredHostIds.size > 1) {
           await reply(400, {
             error: {
               code: -32602,
-              message: "Mismatched remote host identities in UI card request",
+              message: "Mismatched remote host identities in request",
             },
           });
           return;
         }
+        const inferredHostId = [...inferredHostIds][0];
         let targetHostId: string | undefined;
         if (explicitHostId && explicitHostId !== "local") {
           const parsedHostId = remotePeerHostIdSchema.safeParse(explicitHostId);
@@ -526,30 +548,23 @@ export async function serveChClientGateway(
             await reply(400, { error: { code: -32602, message: "Invalid hostId" } });
             return;
           }
-          if (remoteThread && remoteThread.hostId !== parsedHostId.data) {
+          if (inferredHostId && inferredHostId !== parsedHostId.data) {
             await reply(400, {
               error: {
                 code: -32602,
-                message: "Target thread hostId does not match requested hostId",
-              },
-            });
-            return;
-          }
-          if (remoteRoom && remoteRoom.hostId !== parsedHostId.data) {
-            await reply(400, {
-              error: {
-                code: -32602,
-                message: "Target room hostId does not match requested hostId",
+                message: "Target scope hostId does not match requested hostId",
               },
             });
             return;
           }
           targetHostId = parsedHostId.data;
         } else {
-          targetHostId = remoteThread?.hostId ?? remoteRoom?.hostId;
+          targetHostId = inferredHostId;
         }
         if (remoteThread) outgoingParams.threadId = remoteThread.threadId;
+        if (remoteOriginThread) outgoingParams.originThreadId = remoteOriginThread.threadId;
         if (remoteRoom) outgoingParams.roomId = remoteRoom.roomId;
+        if (remoteOriginRoom) outgoingParams.originRoomId = remoteOriginRoom.roomId;
         let targetChannel = channel;
         if (targetHostId !== undefined) {
           const peerChannel = resolvePeerHost?.(targetHostId)?.realtime;
@@ -628,6 +643,12 @@ export async function tryServeChGatewayOrUiCardAsset(
   }
   if (pathname.startsWith(UI_CARD_ASSETS_PREFIX)) {
     await serveUiCardAsset(chHost, request, response, {
+      ...(options.resolvePeerHost ? { resolvePeerHost: options.resolvePeerHost } : {}),
+    });
+    return true;
+  }
+  if (parseArtifactExportPath(pathname) !== undefined) {
+    await serveArtifactExport(chHost, request, response, {
       ...(options.resolvePeerHost ? { resolvePeerHost: options.resolvePeerHost } : {}),
     });
     return true;

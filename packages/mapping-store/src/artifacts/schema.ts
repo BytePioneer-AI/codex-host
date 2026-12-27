@@ -1,0 +1,121 @@
+import { mkdirSync } from "node:fs";
+import { createRequire } from "node:module";
+import path from "node:path";
+import type * as NodeSqlite from "node:sqlite";
+import type { DatabaseSync } from "node:sqlite";
+
+const SQLITE_BUSY_TIMEOUT_MS = 5_000;
+const requireNodeBuiltin = createRequire(import.meta.url);
+let databaseSyncConstructor: typeof DatabaseSync | undefined;
+
+function loadDatabaseSync(): typeof DatabaseSync {
+  if (databaseSyncConstructor) return databaseSyncConstructor;
+  const sqlite = requireNodeBuiltin("node:sqlite") as typeof NodeSqlite;
+  databaseSyncConstructor = sqlite.DatabaseSync;
+  return databaseSyncConstructor;
+}
+
+const ARTIFACTS_SCHEMA_SQL = `
+  CREATE TABLE IF NOT EXISTS artifacts (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    title TEXT NOT NULL,
+    excerpt TEXT NOT NULL,
+    entry_path TEXT NOT NULL,
+    project_path TEXT,
+    origin_thread_id TEXT,
+    origin_room_id TEXT,
+    source_ui_card_id TEXT,
+    workspace_sync_path TEXT,
+    head_version INTEGER NOT NULL,
+    file_count INTEGER NOT NULL,
+    total_bytes INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    deleted_at TEXT
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_artifacts_deleted_updated
+    ON artifacts (deleted_at, updated_at DESC, id DESC);
+  CREATE INDEX IF NOT EXISTS idx_artifacts_project
+    ON artifacts (project_path, deleted_at, updated_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_artifacts_thread
+    ON artifacts (origin_thread_id, deleted_at, updated_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_artifacts_room
+    ON artifacts (origin_room_id, deleted_at, updated_at DESC);
+
+  CREATE TABLE IF NOT EXISTS artifact_versions (
+    artifact_id TEXT NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
+    version INTEGER NOT NULL,
+    entry_path TEXT NOT NULL,
+    author_kind TEXT NOT NULL,
+    author_id TEXT,
+    note TEXT,
+    restored_from_version INTEGER,
+    file_count INTEGER NOT NULL,
+    total_bytes INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (artifact_id, version)
+  );
+
+  CREATE TABLE IF NOT EXISTS artifact_version_files (
+    artifact_id TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    rel_path TEXT NOT NULL,
+    sha256 TEXT NOT NULL,
+    media_type TEXT NOT NULL,
+    byte_length INTEGER NOT NULL,
+    PRIMARY KEY (artifact_id, version, rel_path),
+    FOREIGN KEY (artifact_id, version)
+      REFERENCES artifact_versions(artifact_id, version)
+      ON DELETE CASCADE
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_artifact_version_files_sha256
+    ON artifact_version_files (sha256);
+
+  CREATE TABLE IF NOT EXISTS artifact_stream_events (
+    id TEXT PRIMARY KEY,
+    artifact_id TEXT NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
+    version INTEGER NOT NULL,
+    action TEXT NOT NULL,
+    scope_kind TEXT NOT NULL,
+    thread_id TEXT,
+    turn_id TEXT,
+    anchor_after_item_id TEXT,
+    room_id TEXT,
+    group_seq INTEGER,
+    summary TEXT,
+    created_at TEXT NOT NULL
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_artifact_stream_events_thread
+    ON artifact_stream_events (scope_kind, thread_id, created_at ASC, id ASC);
+  CREATE INDEX IF NOT EXISTS idx_artifact_stream_events_room
+    ON artifact_stream_events (scope_kind, room_id, created_at ASC, id ASC);
+  CREATE INDEX IF NOT EXISTS idx_artifact_stream_events_artifact
+    ON artifact_stream_events (artifact_id, version);
+`;
+
+export function openArtifactsDatabase(dbPath: string): DatabaseSync {
+  mkdirSync(path.dirname(dbPath), { recursive: true, mode: 0o700 });
+  const DatabaseSyncCtor = loadDatabaseSync();
+  const db = new DatabaseSyncCtor(dbPath);
+  try {
+    db.exec(`
+      PRAGMA journal_mode = WAL;
+      PRAGMA synchronous = NORMAL;
+      PRAGMA foreign_keys = ON;
+      PRAGMA busy_timeout = ${SQLITE_BUSY_TIMEOUT_MS};
+    `);
+    db.exec(ARTIFACTS_SCHEMA_SQL);
+    return db;
+  } catch (error) {
+    try {
+      db.close();
+    } catch {
+      // Ignore close errors while reporting initialization failure.
+    }
+    throw error;
+  }
+}

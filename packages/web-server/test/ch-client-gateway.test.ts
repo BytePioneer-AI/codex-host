@@ -39,9 +39,13 @@ import { startFakeChDebugger } from "./support/ch-host.ts";
 import { startServer } from "./support/server.ts";
 import { defined } from "./support/defined.ts";
 import { AccessTokenStore } from "../src/access-tokens.ts";
-import { LOCAL_CREDENTIAL } from "../src/auth.ts";
+import { LOCAL_CREDENTIAL, type RequestAuth } from "../src/auth.ts";
 import { createChHostClient } from "../src/ch-host-client.ts";
-import { isLocalOwnerRequest, serveChClientGateway } from "../src/ch-client-gateway.ts";
+import {
+  isLocalOwnerRequest,
+  mayUseSuggestions,
+  serveChClientGateway,
+} from "../src/ch-client-gateway.ts";
 import { RequestTrust } from "../src/request-trust.ts";
 import { DataDir } from "../src/store.ts";
 
@@ -882,6 +886,21 @@ it("denies localOwner for remote credentials and unauthenticated loopback revers
     isLocalOwnerRequest(relayed, plainTrust, true, { credential: LOCAL_CREDENTIAL, local: true }),
     false,
   );
+
+  // Suggestions use quota unasked: known users only, and never in safe mode.
+  const allowed = (request: IncomingMessage, requestAuth?: RequestAuth, safeMode = false) =>
+    mayUseSuggestions(request, {
+      trust: plainTrust,
+      hasAuth: requestAuth !== undefined,
+      requestAuth,
+      safeMode,
+    });
+  const signedIn = { credential: "token", local: false } as RequestAuth;
+  assert.equal(allowed(direct), true);
+  assert.equal(allowed(relayed), false);
+  assert.equal(allowed(relayed, signedIn), true);
+  assert.equal(allowed(direct, undefined, true), false);
+  assert.equal(allowed(relayed, signedIn, true), false);
 });
 
 it("allows enablement reads and guards mutations at the Web gateway", async (t) => {

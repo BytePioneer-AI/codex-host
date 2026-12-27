@@ -159,6 +159,32 @@ export function isLocalOwnerRequest(
   return !trust.isExplicitTrustedProxy(request) && !trust.trustLoopback;
 }
 
+/** What the auth gate found out about one request. */
+interface ClientGate {
+  readonly trust: RequestTrust;
+  readonly hasAuth: boolean;
+  readonly requestAuth: RequestAuth | undefined;
+  readonly safeMode: boolean;
+}
+
+function clientAccess(request: IncomingMessage, gate: ClientGate) {
+  return {
+    authenticated: gate.requestAuth !== undefined,
+    safeMode: gate.safeMode,
+    localOwner: isLocalOwnerRequest(request, gate.trust, gate.hasAuth, gate.requestAuth),
+  };
+}
+
+/** Suggestions use model quota unasked, so they need a known user and stay off in safe mode. */
+function suggestionsAllowed(access: ReturnType<typeof clientAccess>): boolean {
+  return (access.authenticated || access.localOwner) && !access.safeMode;
+}
+
+/** Whether a page may subscribe to suggestions, and whether its messages may have them generated. */
+export function mayUseSuggestions(request: IncomingMessage, gate: ClientGate): boolean {
+  return suggestionsAllowed(clientAccess(request, gate));
+}
+
 /** Generic App protocol behind the Web server's auth + same-origin gate. Never
  * exposes the private loopback descriptor/token or creates an execution owner. */
 export async function serveChClientGateway(
@@ -438,7 +464,7 @@ export async function serveChClientGateway(
       }
       if (
         input.method === COMPOSER_SUGGESTION_METHOD &&
-        ((!authenticated && !localOwner) || safeMode)
+        !suggestionsAllowed({ authenticated, localOwner, safeMode })
       ) {
         await reply(403, {
           error: {
@@ -577,11 +603,7 @@ export async function tryServeChGatewayOrUiCardAsset(
   chHost: ChHostClient,
   request: IncomingMessage,
   response: ServerResponse,
-  options: {
-    readonly trust: RequestTrust;
-    readonly hasAuth: boolean;
-    readonly requestAuth: RequestAuth | undefined;
-    readonly safeMode: boolean;
+  options: ClientGate & {
     readonly resolvePeerHost?: (hostId: string) => ChHostClient | undefined;
   },
 ): Promise<boolean> {
@@ -593,9 +615,7 @@ export async function tryServeChGatewayOrUiCardAsset(
       return true;
     }
     await serveChClientGateway(chHost, request, response, {
-      authenticated: options.requestAuth !== undefined,
-      safeMode: options.safeMode,
-      localOwner: isLocalOwnerRequest(request, options.trust, options.hasAuth, options.requestAuth),
+      ...clientAccess(request, options),
       ...(options.resolvePeerHost ? { resolvePeerHost: options.resolvePeerHost } : {}),
     });
     return true;

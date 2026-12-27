@@ -35,10 +35,6 @@
       "radius": 1,
       "font-size": 1
     },
-    "apps/web-ui/packages/client/ui-chat/src/client/chat/ChangesDock.module.css": {
-      "radius": 2,
-      "duration": 2
-    },
     "apps/web-ui/packages/client/ui-chat/src/client/chat/ChatGroupSeat.module.css": {
       "duration": 2
     },

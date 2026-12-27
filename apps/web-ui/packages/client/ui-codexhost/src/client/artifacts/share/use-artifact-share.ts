@@ -1,5 +1,5 @@
-/** State and mutation hook for dual-channel Artifact online sharing. */
-import { useCallback, useEffect, useMemo, useState } from "react";
+/** State and mutation hook with request generation & abort safety for dual-channel Artifact sharing. */
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   ArtifactShareAccessMode,
   ArtifactShareProvider,
@@ -41,25 +41,61 @@ export function useArtifactShare({
   const [ttlDays, setTtlDays] = useState<ArtifactShareTtlDays>(30);
   const [oneTimeCode, setOneTimeCode] = useState<string | null>(null);
 
+  const loadGenRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
+  const activeKeyRef = useRef(`${hostId ?? ""}:${artifactId}`);
+  activeKeyRef.current = `${hostId ?? ""}:${artifactId}`;
+
+  useEffect(() => {
+    loadGenRef.current += 1;
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setStatus(null);
+    setError(null);
+    setOneTimeCode(null);
+    setLoading(false);
+    setBusy(false);
+  }, [artifactId, hostId]);
+
   const loadStatus = useCallback(async () => {
+    const gen = loadGenRef.current + 1;
+    loadGenRef.current = gen;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
     setLoading(true);
     setError(null);
     try {
-      const next = await getArtifactShareStatus({ artifactId, hostId });
+      const next = await getArtifactShareStatus({
+        artifactId,
+        hostId,
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted || loadGenRef.current !== gen) return;
       setStatus(next);
     } catch (err: unknown) {
+      if (controller.signal.aborted || loadGenRef.current !== gen) return;
       setError(err instanceof Error ? err.message : t("share.loadFailed"));
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted && loadGenRef.current === gen) {
+        setLoading(false);
+      }
     }
   }, [artifactId, hostId, t]);
 
   useEffect(() => {
     if (!open) {
+      loadGenRef.current += 1;
+      abortRef.current?.abort();
+      abortRef.current = null;
       setOneTimeCode(null);
+      setLoading(false);
       return;
     }
     void loadStatus();
+    return () => {
+      abortRef.current?.abort();
+    };
   }, [open, loadStatus]);
 
   const activeShare = useMemo(
@@ -75,6 +111,7 @@ export function useArtifactShare({
 
   const handlePublish = useCallback(async () => {
     if (busy) return;
+    const key = activeKeyRef.current;
     setBusy(true);
     setError(null);
     setOneTimeCode(null);
@@ -86,14 +123,16 @@ export function useArtifactShare({
         ...(provider === "official" ? { accessMode, ttlDays } : { accessMode: "public" }),
         hostId,
       });
+      if (activeKeyRef.current !== key) return;
       if (result.accessCode) setOneTimeCode(result.accessCode);
       await loadStatus();
       artifactsStore.notifyMutation(artifactId, hostId);
       onNotify(t("share.publishedToast"), "success");
     } catch (err: unknown) {
+      if (activeKeyRef.current !== key) return;
       setError(err instanceof Error ? err.message : t("share.publishFailed"));
     } finally {
-      setBusy(false);
+      if (activeKeyRef.current === key) setBusy(false);
     }
   }, [
     accessMode,
@@ -110,6 +149,7 @@ export function useArtifactShare({
 
   const handleUpdate = useCallback(async () => {
     if (busy || activeShare === null) return;
+    const key = activeKeyRef.current;
     setBusy(true);
     setError(null);
     setOneTimeCode(null);
@@ -122,14 +162,16 @@ export function useArtifactShare({
         ...(provider === "official" ? { accessMode: activeShare.accessMode, ttlDays } : {}),
         hostId,
       });
+      if (activeKeyRef.current !== key) return;
       if (result.accessCode) setOneTimeCode(result.accessCode);
       await loadStatus();
       artifactsStore.notifyMutation(artifactId, hostId);
       onNotify(t("share.updatedToast", { version: headVersion }), "success");
     } catch (err: unknown) {
+      if (activeKeyRef.current !== key) return;
       setError(err instanceof Error ? err.message : t("share.updateFailed"));
     } finally {
-      setBusy(false);
+      if (activeKeyRef.current === key) setBusy(false);
     }
   }, [
     activeShare,
@@ -146,6 +188,7 @@ export function useArtifactShare({
 
   const handleRevoke = useCallback(async (): Promise<boolean> => {
     if (busy || activeShare === null) return false;
+    const key = activeKeyRef.current;
     setBusy(true);
     setError(null);
     try {
@@ -155,16 +198,18 @@ export function useArtifactShare({
         remoteRef: activeShare.remoteRef,
         hostId,
       });
+      if (activeKeyRef.current !== key) return false;
       setOneTimeCode(null);
       await loadStatus();
       artifactsStore.notifyMutation(artifactId, hostId);
       onNotify(t("share.revokedToast"), "success");
       return true;
     } catch (err: unknown) {
+      if (activeKeyRef.current !== key) return false;
       setError(err instanceof Error ? err.message : t("share.revokeFailed"));
       return false;
     } finally {
-      setBusy(false);
+      if (activeKeyRef.current === key) setBusy(false);
     }
   }, [activeShare, artifactId, busy, hostId, loadStatus, onNotify, provider, t]);
 

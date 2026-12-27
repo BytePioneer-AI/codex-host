@@ -68,6 +68,39 @@
   overflow: hidden;
 }
 
+@keyframes drawerSlideIn {
+  from {
+    opacity: 0;
+    transform: translateX(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes drawerSlideOut {
+  from {
+    opacity: 1;
+    transform: translateX(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateX(12px);
+  }
+}
+
+@keyframes stageContentEnter {
+  from {
+    opacity: 0;
+    transform: translateY(var(--dsw-enter-offset));
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 .stageSlot {
   position: relative;
   display: flex;
@@ -78,15 +111,47 @@
   overflow: hidden;
 }
 
-.drawerSlot {
+.stageContent {
   display: flex;
   flex-direction: column;
-  flex: 0 0 auto;
-  width: min(320px, 44%);
-  min-width: 240px;
+  flex: 1 1 auto;
+  min-width: 0;
   min-height: 0;
-  border-left: var(--dsw-hairline-width) solid var(--dsw-alias-border-l1);
   overflow: hidden;
+  animation: stageContentEnter var(--dsw-duration-fast) var(--dsw-ease-out) both;
+}
+
+.stageContent[data-transitioning="true"] {
+  opacity: 0.65;
+  transition: opacity var(--dsw-duration-instant) var(--dsw-ease-out);
+}
+
+.drawerSlot {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 26;
+  display: flex;
+  flex-direction: column;
+  width: min(328px, calc(100% - 20px));
+  max-width: 100%;
+  min-height: 0;
+  border-left: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-layer-1);
+  box-shadow: var(--dsw-elevation-prominent-shadow);
+  overflow: hidden;
+  animation: drawerSlideIn var(--dsw-duration-normal) var(--dsw-ease-out) both;
+}
+
+:global(body[data-ds-dark-theme]) .drawerSlot {
+  background: var(--dsw-specific-sidebar-fill);
+  box-shadow: var(--dsw-shadow-lv3);
+}
+
+.drawerSlot[data-leaving="true"] {
+  pointer-events: none;
+  animation: drawerSlideOut var(--dsw-duration-fast) var(--dsw-ease-in) both;
 }
 
 .stateBox {
@@ -148,5 +213,15 @@
 @media (pointer: coarse) {
   .historicalActions :global(button) {
     min-height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stageContent,
+  .stageContent[data-transitioning="true"],
+  .drawerSlot,
+  .drawerSlot[data-leaving="true"] {
+    animation: none;
+    transition: none;
   }
 }

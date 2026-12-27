@@ -18,11 +18,7 @@
   color: var(--dsw-alias-label-primary);
   cursor: pointer;
   user-select: none;
-  transition:
-    border-color var(--dsw-duration-fast) var(--dsw-ease-out),
-    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
-    box-shadow var(--dsw-duration-fast) var(--dsw-ease-out),
-    transform var(--dsw-duration-instant) var(--dsw-ease-out);
+  transition: transform var(--dsw-duration-instant) var(--dsw-ease-out);
 }
 
 .card:focus-visible {
@@ -214,9 +210,11 @@
   opacity: 0.88;
   transition:
     opacity var(--dsw-duration-fast) var(--dsw-ease-out),
-    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
-    border-color var(--dsw-duration-fast) var(--dsw-ease-out),
-    color var(--dsw-duration-fast) var(--dsw-ease-out);
+    transform var(--dsw-duration-instant) var(--dsw-ease-out);
+}
+
+.compareBtn:active {
+  transform: scale(var(--dsw-press-scale-sm));
 }
 
 :global(body[data-ds-dark-theme]) .compareBtn {
@@ -255,9 +253,7 @@
   width: 24px;
   height: 24px;
   color: var(--dsw-alias-label-caption);
-  transition:
-    color var(--dsw-duration-fast) var(--dsw-ease-out),
-    transform var(--dsw-duration-fast) var(--dsw-ease-out);
+  transition: transform var(--dsw-duration-fast) var(--dsw-ease-out);
 }
 
 .card:hover .openCue {

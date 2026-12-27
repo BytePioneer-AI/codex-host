@@ -32,6 +32,7 @@ const THEME_TOKENS = [
   "--dsw-alias-link",
   "--dsw-font-family",
   "--dsw-font-mono",
+  "--dsw-radius-xs",
   "--dsw-radius-sm",
   "--dsw-radius-md",
   "--dsw-radius-lg",
@@ -172,7 +173,7 @@ function ensureBox(){
   if(hoverBox&&hoverBox.isConnected)return hoverBox;
   hoverBox=document.createElement("div");
   hoverBox.setAttribute("data-codexhost-pick-box","1");
-  hoverBox.style.cssText="position:fixed;pointer-events:none;z-index:2147483647;border:2px solid var(--dsw-alias-brand-primary,#2563eb);background:rgba(37,99,235,0.08);border-radius:4px;display:none;";
+  hoverBox.style.cssText="position:fixed;pointer-events:none;z-index:2147483647;border:2px solid var(--dsw-alias-brand-primary,currentColor);background:color-mix(in srgb,var(--dsw-alias-brand-primary,currentColor) 10%,transparent);border-radius:var(--dsw-radius-xs);display:none;";
   (document.body||document.documentElement).appendChild(hoverBox);
   return hoverBox;
 }

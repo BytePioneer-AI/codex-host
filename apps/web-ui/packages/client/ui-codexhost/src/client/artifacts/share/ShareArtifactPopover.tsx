@@ -1,5 +1,5 @@
-/** Dual-channel online share popover (320px on desktop, BottomSheet on narrow viewports). */
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+/** Dual-channel online share popover anchored via useAnchoredPosition + MenuSurface + usePresenceExit. */
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import {
   Copy01Icon,
@@ -19,14 +19,16 @@ import {
   Button,
   MenuSurface,
   RiskConfirmation,
-  SegmentedControl,
   SelectField,
   Skeleton,
+  SlidingTabs,
   Tag,
   UiIcon,
+  useAnchoredPosition,
   useDismissOnOutsidePointer,
+  usePresenceExit,
   writeClipboard,
-  type SegmentedControlOption,
+  type SlidingTabOption,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { artifactsStore } from "../artifacts-store.ts";
 import { formatArtifactBytes } from "../artifact-format.ts";
@@ -37,6 +39,7 @@ import css from "./ShareArtifactPopover.module.css";
 
 export const ARTIFACT_SHARE_SETTINGS_SECTION_ID = "codexhost-artifact-sharing";
 const ACCOUNT_SETTINGS_SECTION_ID = "codexhost-account-sync";
+const POPOVER_EXIT_MS = 140;
 
 export interface ShareArtifactPopoverProps {
   readonly open: boolean;
@@ -71,11 +74,28 @@ export function ShareArtifactPopover({
   const [revokeConfirmOpen, setRevokeConfirmOpen] = useState(false);
   const [revokeAck, setRevokeAck] = useState(false);
 
+  const isDesktopOpen = open && layoutTier !== "narrow";
+  const desktopPresence = usePresenceExit(isDesktopOpen, POPOVER_EXIT_MS);
+  const position = useAnchoredPosition({
+    open: desktopPresence.mounted,
+    anchorRef,
+    panelRef,
+    side: "bottom",
+    align: "end",
+    gap: 8,
+    margin: 12,
+  });
+
+  useEffect(() => {
+    setRevokeConfirmOpen(false);
+    setRevokeAck(false);
+  }, [artifactId, hostId]);
+
   const share = useArtifactShare({ open, artifactId, headVersion, hostId, onNotify, t });
 
   useDismissOnOutsidePointer(
     anchorRef,
-    open && layoutTier !== "narrow" && !revokeConfirmOpen,
+    isDesktopOpen && !revokeConfirmOpen,
     (next) => {
       if (!next) onClose();
     },
@@ -91,7 +111,7 @@ export function ShareArtifactPopover({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [onClose, open, revokeConfirmOpen]);
 
-  const providerOptions = useMemo<readonly SegmentedControlOption<ArtifactShareProvider>[]>(
+  const providerOptions = useMemo<readonly SlidingTabOption<ArtifactShareProvider>[]>(
     () => [
       { value: "official", label: t("share.providerOfficial") },
       { value: "cloudflare_byo", label: t("share.providerCloudflare") },
@@ -99,7 +119,7 @@ export function ShareArtifactPopover({
     [t],
   );
 
-  const accessOptions = useMemo<readonly SegmentedControlOption<ArtifactShareAccessMode>[]>(
+  const accessOptions = useMemo<readonly SlidingTabOption<ArtifactShareAccessMode>[]>(
     () => [
       { value: "public", label: t("share.accessPublic") },
       { value: "code", label: t("share.accessCode") },
@@ -130,9 +150,11 @@ export function ShareArtifactPopover({
         <Tag tone="quiet">{t("version.label", { version: headVersion })}</Tag>
       </div>
 
-      <SegmentedControl
-        id="artifact-share-provider"
-        label={t("share.providerAria")}
+      <SlidingTabs
+        variant="tray"
+        size="sm"
+        fullWidth
+        aria-label={t("share.providerAria")}
         value={share.provider}
         options={providerOptions}
         onChange={share.selectProvider}
@@ -263,9 +285,11 @@ export function ShareArtifactPopover({
             <>
               <div className={css.fieldRow}>
                 <span className={css.fieldLabel}>{t("share.accessModeLabel")}</span>
-                <SegmentedControl
-                  id="artifact-share-access"
-                  label={t("share.accessModeLabel")}
+                <SlidingTabs
+                  variant="tray"
+                  size="sm"
+                  fullWidth
+                  aria-label={t("share.accessModeLabel")}
                   value={share.accessMode}
                   options={accessOptions}
                   onChange={share.setAccessMode}
@@ -348,38 +372,38 @@ export function ShareArtifactPopover({
     />
   );
 
-  if (!open) return confirmDialog;
-
-  if (layoutTier === "narrow") {
-    return (
-      <>
-        <BottomSheet open title={t("share.title")} onClose={onClose} dataSheet="artifact-share">
-          <div className={css.sheetBody}>{content}</div>
-        </BottomSheet>
-        {confirmDialog}
-      </>
-    );
-  }
-
-  const rect = anchorEl?.getBoundingClientRect();
-  const top = rect ? Math.min(window.innerHeight - 120, rect.bottom + 8) : 52;
-  const right = rect ? Math.max(12, window.innerWidth - rect.right) : 16;
+  const popoverStyle: CSSProperties =
+    position !== null ? position : { visibility: "hidden", left: 0, top: 0 };
 
   return (
     <>
-      {createPortal(
-        <MenuSurface
-          ref={panelRef}
-          material="solid"
-          animateSide="bottom"
-          animateAlign="end"
-          className={css.popover}
-          style={{ top, right }}
+      {layoutTier === "narrow" && (
+        <BottomSheet
+          open={open}
+          title={t("share.title")}
+          onClose={onClose}
+          dataSheet="artifact-share"
         >
-          {content}
-        </MenuSurface>,
-        document.body,
+          <div className={css.sheetBody}>{content}</div>
+        </BottomSheet>
       )}
+
+      {desktopPresence.mounted &&
+        createPortal(
+          <MenuSurface
+            ref={panelRef}
+            material="solid"
+            animateSide="bottom"
+            animateAlign="end"
+            leaving={desktopPresence.leaving}
+            className={css.popover}
+            style={popoverStyle}
+          >
+            {content}
+          </MenuSurface>,
+          document.body,
+        )}
+
       {confirmDialog}
     </>
   );

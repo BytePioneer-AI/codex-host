@@ -6,14 +6,14 @@ import {
   DiffBlock,
   MarkdownText,
   observeComposition,
-  SegmentedControl,
+  SlidingTabs,
   Tag,
   UiIcon,
   writeClipboard,
   type DiffBlockLabels,
   type DiffHunk,
   type MarkdownLabels,
-  type SegmentedControlOption,
+  type SlidingTabOption,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ArtifactsTranslate } from "../locales.ts";
 import css from "./ArtifactDocumentView.module.css";
@@ -78,7 +78,7 @@ export function ArtifactDocumentEditor({
     };
   }, []);
 
-  const editLayoutOptions = useMemo<readonly SegmentedControlOption<EditLayout>[]>(
+  const editLayoutOptions = useMemo<readonly SlidingTabOption<EditLayout>[]>(
     () => [
       { value: "edit", label: t("editor.layout.edit") },
       { value: "split", label: t("editor.layout.split") },
@@ -117,9 +117,10 @@ export function ArtifactDocumentEditor({
           </div>
           <div className={css.editActions}>
             {canSplitEdit && (
-              <SegmentedControl
-                id="artifact-edit-layout"
-                label={t("mode.edit")}
+              <SlidingTabs
+                variant="tray"
+                size="sm"
+                aria-label={t("mode.edit")}
                 value={effectiveEditLayout}
                 options={editLayoutOptions}
                 onChange={setEditLayout}

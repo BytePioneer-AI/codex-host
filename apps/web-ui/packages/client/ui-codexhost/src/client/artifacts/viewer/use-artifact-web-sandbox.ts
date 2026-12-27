@@ -128,6 +128,9 @@ export function useArtifactWebSandbox({
     setLoading(true);
     setLoadError(null);
     setRuntimeError(null);
+    setSrcDoc(null);
+    setCompareFromSrcDoc(null);
+    setCompareToSrcDoc(null);
 
     void (async () => {
       try {

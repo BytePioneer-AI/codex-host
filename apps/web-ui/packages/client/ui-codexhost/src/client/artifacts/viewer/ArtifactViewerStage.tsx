@@ -1,5 +1,5 @@
-/** Stage body and side-by-side right rail (History / Annotations) for ArtifactViewer. */
-import type { ReactNode } from "react";
+/** Stage body and non-reflowing overlay right drawer (History / Annotations) with presence exit. */
+import { useRef, type ReactNode } from "react";
 import type {
   ArtifactCommentAnchor,
   ArtifactCommentRecord,
@@ -7,7 +7,12 @@ import type {
   ArtifactDiffResult,
   ArtifactVersionSummary,
 } from "@codexhost/shared-contracts/artifacts";
-import { Button, Skeleton, type MermaidImage } from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  Button,
+  Skeleton,
+  usePresenceExit,
+  type MermaidImage,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 import type { MarkdownHeading } from "@deepseek-ai/dsh-client-ui-sidebar-documentpreview/markdown-toc";
 import { artifactsStore, type ArtifactViewerMode } from "../artifacts-store.ts";
 import { artifactCommentsStore } from "../annotations/artifact-comments-store.ts";
@@ -20,6 +25,8 @@ import { ArtifactDocumentView } from "./ArtifactDocumentView.tsx";
 import type { ViewerLayoutTier } from "./ArtifactViewerBar.tsx";
 import { ArtifactWebView } from "./ArtifactWebView.tsx";
 import css from "./ArtifactViewer.module.css";
+
+const DRAWER_EXIT_MS = 150;
 
 export interface ArtifactViewerStageProps {
   readonly artifactId: string;
@@ -120,8 +127,17 @@ export function ArtifactViewerStage({
   onNotify,
   t,
 }: ArtifactViewerStageProps): ReactNode {
+  const lastRailRef = useRef<"history" | "comments" | null>(activeRightRail);
+  if (activeRightRail !== null) lastRailRef.current = activeRightRail;
+  const railPresence = usePresenceExit(activeRightRail !== null, DRAWER_EXIT_MS);
+  const renderedRail = activeRightRail ?? lastRailRef.current;
+
+  const isStaleVersion = detail !== null && loading;
+  const stageKey =
+    detail !== null ? `${detail.artifact.id}:${detail.artifact.kind}:${mode}` : "empty";
+
   return (
-    <div className={css.body}>
+    <div className={css.body} aria-busy={loading || undefined}>
       <div className={css.stageSlot}>
         {loading && detail === null ? (
           <div className={css.loadingWrap}>
@@ -140,82 +156,94 @@ export function ArtifactViewerStage({
               {t("action.refresh")}
             </Button>
           </div>
-        ) : detail !== null && detail.artifact.kind === "document" ? (
-          <ArtifactDocumentView
-            mode={mode}
-            layoutTier={layoutTier}
-            containerWidth={containerWidth}
-            canSplitEdit={canSplitEdit}
-            content={content}
-            entryPath={detail.artifact.entryPath}
-            headings={headings}
-            anchor={anchor}
-            anchorSeq={requestSeq}
-            outlineOpen={outlineOpen}
-            onCloseOutline={onCloseOutline}
-            diff={diff}
-            diffLoading={diffLoading}
-            compareFromVersion={compareFrom}
-            compareToVersion={compareTo}
-            draft={draft}
-            isDirty={isDirty}
-            saving={saving}
-            conflict={conflict}
-            onDraftChange={onDraftChange}
-            onSave={onSave}
-            onCancelEdit={onCancelEdit}
-            onNotify={onNotify}
-            isDeleted={isDeleted}
-            onCreateTextComment={onCreateComment}
-            t={t}
-          />
-        ) : detail !== null && detail.artifact.kind === "diagram" ? (
-          <ArtifactDiagramView
-            artifactId={artifactId}
-            version={activeVersion}
-            entryPath={detail.artifact.entryPath}
-            mediaType={entryMediaType}
-            content={content}
-            mode={mode}
-            compareFromVersion={compareFrom}
-            compareToVersion={compareTo}
-            hostId={hostId}
-            isDeleted={isDeleted}
-            comments={comments}
-            selectedCommentId={selectedCommentId}
-            onSelectComment={onSelectComment}
-            onCreateComment={onCreateComment}
-            onRenderedImageChange={onRenderedImageChange}
-            t={t}
-          />
-        ) : detail !== null && detail.artifact.kind === "web" ? (
-          <ArtifactWebView
-            artifactId={artifactId}
-            title={detail.artifact.title}
-            version={activeVersion}
-            entryPath={detail.artifact.entryPath}
-            mode={mode}
-            compareFromVersion={compareFrom}
-            compareToVersion={compareTo}
-            hostId={hostId}
-            isDeleted={isDeleted}
-            comments={comments}
-            selectedCommentId={selectedCommentId}
-            onSelectComment={onSelectComment}
-            onCreateComment={onCreateComment}
-            onNotify={onNotify}
-            t={t}
-          />
         ) : (
-          <div className={css.stateBox}>
-            <p className={css.stateHint}>{t("unsupported.kind")}</p>
+          <div
+            key={stageKey}
+            className={css.stageContent}
+            data-transitioning={isStaleVersion ? "true" : undefined}
+          >
+            {detail !== null && detail.artifact.kind === "document" ? (
+              <ArtifactDocumentView
+                mode={mode}
+                layoutTier={layoutTier}
+                containerWidth={containerWidth}
+                canSplitEdit={canSplitEdit}
+                content={content}
+                entryPath={detail.artifact.entryPath}
+                headings={headings}
+                anchor={anchor}
+                anchorSeq={requestSeq}
+                outlineOpen={outlineOpen}
+                onCloseOutline={onCloseOutline}
+                diff={diff}
+                diffLoading={diffLoading}
+                compareFromVersion={compareFrom}
+                compareToVersion={compareTo}
+                draft={draft}
+                isDirty={isDirty}
+                saving={saving}
+                conflict={conflict}
+                onDraftChange={onDraftChange}
+                onSave={onSave}
+                onCancelEdit={onCancelEdit}
+                onNotify={onNotify}
+                isDeleted={isDeleted}
+                onCreateTextComment={onCreateComment}
+                t={t}
+              />
+            ) : detail !== null && detail.artifact.kind === "diagram" ? (
+              <ArtifactDiagramView
+                artifactId={artifactId}
+                version={activeVersion}
+                entryPath={detail.artifact.entryPath}
+                mediaType={entryMediaType}
+                content={content}
+                mode={mode}
+                compareFromVersion={compareFrom}
+                compareToVersion={compareTo}
+                hostId={hostId}
+                isDeleted={isDeleted}
+                comments={comments}
+                selectedCommentId={selectedCommentId}
+                onSelectComment={onSelectComment}
+                onCreateComment={onCreateComment}
+                onRenderedImageChange={onRenderedImageChange}
+                t={t}
+              />
+            ) : detail !== null && detail.artifact.kind === "web" ? (
+              <ArtifactWebView
+                artifactId={artifactId}
+                title={detail.artifact.title}
+                version={activeVersion}
+                entryPath={detail.artifact.entryPath}
+                mode={mode}
+                compareFromVersion={compareFrom}
+                compareToVersion={compareTo}
+                hostId={hostId}
+                isDeleted={isDeleted}
+                comments={comments}
+                selectedCommentId={selectedCommentId}
+                onSelectComment={onSelectComment}
+                onCreateComment={onCreateComment}
+                onNotify={onNotify}
+                t={t}
+              />
+            ) : (
+              <div className={css.stateBox}>
+                <p className={css.stateHint}>{t("unsupported.kind")}</p>
+              </div>
+            )}
           </div>
         )}
       </div>
 
-      {activeRightRail !== null && (
-        <div className={css.drawerSlot}>
-          {activeRightRail === "history" ? (
+      {railPresence.mounted && renderedRail !== null && (
+        <div
+          className={css.drawerSlot}
+          data-leaving={railPresence.leaving ? "true" : undefined}
+          inert={railPresence.leaving || undefined}
+        >
+          {renderedRail === "history" ? (
             <VersionHistoryDrawer
               versions={versions}
               loading={versionsLoading}
@@ -231,6 +259,7 @@ export function ArtifactViewerStage({
             />
           ) : (
             <ArtifactCommentsDrawer
+              key={artifactId}
               comments={comments}
               loading={commentsLoading}
               isDeleted={isDeleted}

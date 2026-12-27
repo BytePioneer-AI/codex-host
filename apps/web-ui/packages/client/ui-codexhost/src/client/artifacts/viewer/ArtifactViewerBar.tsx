@@ -20,10 +20,10 @@ import type {
 import {
   Button,
   Menu,
-  SegmentedControl,
+  SlidingTabs,
   Tooltip,
   UiIcon,
-  type SegmentedControlOption,
+  type SlidingTabOption,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ArtifactViewerMode } from "../artifacts-store.ts";
 import type { ArtifactsTranslate } from "../locales.ts";
@@ -134,8 +134,8 @@ export function ArtifactViewerBar({
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
 
-  const modeOptions = useMemo<readonly SegmentedControlOption<ArtifactViewerMode>[]>(() => {
-    const base: SegmentedControlOption<ArtifactViewerMode>[] = [
+  const modeOptions = useMemo<readonly SlidingTabOption<ArtifactViewerMode>[]>(() => {
+    const base: SlidingTabOption<ArtifactViewerMode>[] = [
       { value: "read", label: t("mode.read") },
       {
         value: "compare",
@@ -329,9 +329,11 @@ export function ArtifactViewerBar({
 
         {!isNarrow && (
           <div className={css.center}>
-            <SegmentedControl
-              id="artifact-viewer-mode"
-              label={t("mode.aria")}
+            <SlidingTabs
+              variant="tray"
+              size="sm"
+              kind="tabs"
+              aria-label={t("mode.aria")}
               value={mode}
               options={modeOptions}
               onChange={onModeChange}
@@ -479,9 +481,12 @@ export function ArtifactViewerBar({
 
       {isNarrow && (
         <div className={css.narrowModeRow}>
-          <SegmentedControl
-            id="artifact-viewer-mode-narrow"
-            label={t("mode.aria")}
+          <SlidingTabs
+            variant="tray"
+            size="sm"
+            kind="tabs"
+            fullWidth
+            aria-label={t("mode.aria")}
             value={mode}
             options={modeOptions}
             onChange={onModeChange}

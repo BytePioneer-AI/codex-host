@@ -124,6 +124,7 @@
   background: var(--dsw-menu-surface-fill);
   backdrop-filter: var(--dsw-menu-backdrop-filter);
   box-shadow: var(--dsw-elevation-prominent-shadow);
+  overflow-x: auto;
 }
 
 .dock :global(button) {

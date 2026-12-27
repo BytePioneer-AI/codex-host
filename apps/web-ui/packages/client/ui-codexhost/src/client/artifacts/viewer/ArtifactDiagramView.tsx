@@ -16,12 +16,12 @@ import type {
 import {
   Button,
   CodeBlock,
-  SegmentedControl,
   Skeleton,
+  SlidingTabs,
   UiIcon,
   renderMermaid,
   type MermaidImage,
-  type SegmentedControlOption,
+  type SlidingTabOption,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import {
   FIT_WIDTH,
@@ -120,6 +120,8 @@ export function ArtifactDiagramView({
   const [pendingPin, setPendingPin] = useState<PendingPinComposer | null>(null);
   const [submittingPin, setSubmittingPin] = useState(false);
 
+  const renderGenRef = useRef(0);
+  const compareRenderGenRef = useRef(0);
   const abortControllerRef = useRef<AbortController | null>(null);
   if (abortControllerRef.current === null) {
     abortControllerRef.current = new AbortController();
@@ -136,6 +138,9 @@ export function ArtifactDiagramView({
   useEffect(() => {
     setPendingPin(null);
     setZoomPreference(FIT_WIDTH);
+    setImage(null);
+    setCompareFromImage(null);
+    setCompareToImage(null);
   }, [artifactId, version, compareFromVersion, compareToVersion]);
 
   const isCompareValid =
@@ -195,6 +200,10 @@ export function ArtifactDiagramView({
     if (!isCompareValid) return;
     if (compareFromContent === null || compareToContent === null) return;
     let alive = true;
+    const gen = compareRenderGenRef.current + 1;
+    compareRenderGenRef.current = gen;
+    setCompareFromImage(null);
+    setCompareToImage(null);
     setRendering(true);
     setCompareError(false);
     void Promise.all([
@@ -202,20 +211,20 @@ export function ArtifactDiagramView({
       renderDiagramImage(compareToContent, isSvg, dark),
     ])
       .then(([fromImg, toImg]) => {
-        if (!alive) return;
+        if (!alive || compareRenderGenRef.current !== gen) return;
         setCompareFromImage(fromImg);
         setCompareToImage(toImg);
         setCompareError(fromImg === null || toImg === null);
         onRenderedImageChange?.(toImg);
       })
       .catch(() => {
-        if (!alive) return;
+        if (!alive || compareRenderGenRef.current !== gen) return;
         setCompareFromImage(null);
         setCompareToImage(null);
         setCompareError(true);
       })
       .finally(() => {
-        if (alive) setRendering(false);
+        if (alive && compareRenderGenRef.current === gen) setRendering(false);
       });
     return () => {
       alive = false;
@@ -225,6 +234,8 @@ export function ArtifactDiagramView({
   useEffect(() => {
     if (mode === "compare") return;
     let alive = true;
+    const gen = renderGenRef.current + 1;
+    renderGenRef.current = gen;
     if (content.trim().length === 0) {
       setImage(null);
       setRenderError(false);
@@ -232,23 +243,24 @@ export function ArtifactDiagramView({
       onRenderedImageChange?.(null);
       return;
     }
+    setImage(null);
     setRendering(true);
     setRenderError(false);
     void renderDiagramImage(content, isSvg, dark)
       .then((rendered) => {
-        if (!alive) return;
+        if (!alive || renderGenRef.current !== gen) return;
         setImage(rendered);
         setRenderError(rendered === null);
         onRenderedImageChange?.(rendered);
       })
       .catch(() => {
-        if (!alive) return;
+        if (!alive || renderGenRef.current !== gen) return;
         setImage(null);
         setRenderError(true);
         onRenderedImageChange?.(null);
       })
       .finally(() => {
-        if (alive) setRendering(false);
+        if (alive && renderGenRef.current === gen) setRendering(false);
       });
     return () => {
       alive = false;
@@ -258,7 +270,7 @@ export function ArtifactDiagramView({
   const zoomLabels = useMemo(() => buildDiagramZoomLabels(t), [t]);
   const noopScrollportRef = useCallback(() => {}, []);
 
-  const tabOptions = useMemo<readonly SegmentedControlOption<DiagramDisplayTab>[]>(
+  const tabOptions = useMemo<readonly SlidingTabOption<DiagramDisplayTab>[]>(
     () => [
       { value: "preview", label: t("diagram.preview"), icon: <UiIcon icon={EyeIcon} size={13} /> },
       { value: "source", label: t("diagram.source"), icon: <UiIcon icon={CodeIcon} size={13} /> },
@@ -459,9 +471,10 @@ export function ArtifactDiagramView({
       )}
 
       <div className={css.dock} data-artifact-diagram-dock="">
-        <SegmentedControl
-          id="artifact-diagram-display"
-          label={t("diagram.displayMode")}
+        <SlidingTabs
+          variant="tray"
+          size="sm"
+          aria-label={t("diagram.displayMode")}
           value={displayTab}
           options={tabOptions}
           onChange={(next) => {

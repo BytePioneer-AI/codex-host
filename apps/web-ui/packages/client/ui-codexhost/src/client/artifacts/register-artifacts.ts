@@ -210,14 +210,17 @@ export function registerArtifacts(ctx: ClientContext): void {
     ),
   );
 
-  const openLibrary = (): void => {
+  const openLibrary = (artifactId?: string): void => {
+    if (artifactId === undefined) {
+      artifactsStore.selectLibraryArtifact(null);
+    }
     ctx.layout.selectPanel(ARTIFACTS_PANEL_ID);
   };
 
   ctx.effect(
     () =>
-      artifactsStore.setOpenLibraryHandler(() => {
-        openLibrary();
+      artifactsStore.setOpenLibraryHandler((artifactId) => {
+        openLibrary(artifactId);
       }),
     "ui-codexhost: artifacts library handler",
   );

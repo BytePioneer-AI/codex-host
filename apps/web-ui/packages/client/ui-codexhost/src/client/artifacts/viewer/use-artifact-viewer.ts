@@ -62,6 +62,9 @@ export function useArtifactViewer({
   const [saving, setSaving] = useState(false);
   const [restoringVersion, setRestoringVersion] = useState<number | null>(null);
   const [conflict, setConflict] = useState<ConflictState | null>(null);
+  const [loadGen, setLoadGen] = useState(0);
+  const loadGenRef = useRef(0);
+  const prevArtifactKeyRef = useRef(`${hostId ?? ""}:${artifactId}`);
   const contentRef = useRef(content);
   contentRef.current = content;
   const modeRef = useRef(mode);
@@ -75,6 +78,16 @@ export function useArtifactViewer({
   const artifactRevision = storeSnap.artifactRevisions[artifactId] ?? 0;
 
   useEffect(() => {
+    const nextKey = `${hostId ?? ""}:${artifactId}`;
+    if (prevArtifactKeyRef.current !== nextKey) {
+      prevArtifactKeyRef.current = nextKey;
+      setDetail(null);
+      setContent("");
+      setDraft("");
+      setDiff(null);
+      setVersions([]);
+      setLoadError(null);
+    }
     setSelectedVersion(initialVersion);
     setMode(initialMode ?? "read");
     if (initialCompareFromVersion !== undefined && initialVersion !== undefined) {
@@ -82,10 +95,13 @@ export function useArtifactViewer({
       setCompareTo(initialVersion);
     }
     setConflict(null);
-  }, [artifactId, initialCompareFromVersion, initialMode, initialVersion, requestSeq]);
+  }, [artifactId, hostId, initialCompareFromVersion, initialMode, initialVersion, requestSeq]);
 
   useEffect(() => {
     const controller = new AbortController();
+    const gen = loadGenRef.current + 1;
+    loadGenRef.current = gen;
+    setLoadGen(gen);
     setLoading(true);
     setLoadError(null);
     void (async () => {
@@ -95,10 +111,9 @@ export function useArtifactViewer({
           hostId,
           signal: controller.signal,
         });
-        if (controller.signal.aborted) return;
-        setDetail(fetched);
-        artifactsStore.recordSummary(fetched.artifact, hostId);
+        if (controller.signal.aborted || loadGenRef.current !== gen) return;
         const resolvedVersion = fetched.version.version;
+        let nextContent = "";
         if (fetched.artifact.kind === "document" || fetched.artifact.kind === "diagram") {
           const fileResult = await readArtifactFile(artifactId, {
             version: resolvedVersion,
@@ -106,27 +121,30 @@ export function useArtifactViewer({
             hostId,
             signal: controller.signal,
           });
-          if (controller.signal.aborted) return;
-          setContent(fileResult.content);
-          setDraft((prev) =>
-            modeRef.current === "edit" && prev !== contentRef.current ? prev : fileResult.content,
-          );
-        } else {
-          setContent("");
+          if (controller.signal.aborted || loadGenRef.current !== gen) return;
+          nextContent = fileResult.content;
         }
+        setDetail(fetched);
+        setContent(nextContent);
+        if (fetched.artifact.kind === "document" || fetched.artifact.kind === "diagram") {
+          setDraft((prev) =>
+            modeRef.current === "edit" && prev !== contentRef.current ? prev : nextContent,
+          );
+        }
+        artifactsStore.recordSummary(fetched.artifact, hostId);
         setCompareTo((prev) => (modeRef.current === "compare" ? prev : resolvedVersion));
         setCompareFrom((prev) =>
           modeRef.current === "compare" ? prev : Math.max(1, resolvedVersion - 1),
         );
       } catch (error: unknown) {
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || loadGenRef.current !== gen) return;
         setLoadError(
           error instanceof ArtifactsApiError && error.code === "ARTIFACT_NOT_FOUND"
             ? t("error.notFound")
             : t("error.loadFailed"),
         );
       } finally {
-        if (!controller.signal.aborted) setLoading(false);
+        if (!controller.signal.aborted && loadGenRef.current === gen) setLoading(false);
       }
     })();
     return () => controller.abort();
@@ -244,7 +262,18 @@ export function useArtifactViewer({
       setRestoringVersion(targetVersion);
       try {
         const restored = await restoreArtifactVersion(artifactId, targetVersion, { hostId });
+        let restoredContent = "";
+        if (restored.artifact.kind === "document" || restored.artifact.kind === "diagram") {
+          const fileResult = await readArtifactFile(artifactId, {
+            version: restored.version.version,
+            path: restored.artifact.entryPath,
+            hostId,
+          });
+          restoredContent = fileResult.content;
+        }
         setDetail(restored);
+        setContent(restoredContent);
+        setDraft(restoredContent);
         setSelectedVersion(undefined);
         setMode("read");
         artifactsStore.recordSummary(restored.artifact, hostId);
@@ -278,6 +307,7 @@ export function useArtifactViewer({
     content,
     versions,
     loading,
+    loadGen,
     versionsLoading,
     loadError,
     selectedVersion,

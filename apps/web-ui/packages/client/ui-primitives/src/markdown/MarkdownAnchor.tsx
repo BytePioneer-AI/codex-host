@@ -127,7 +127,7 @@ export function MarkdownAnchor({
       {glyph
         ? withLeadingGlyph(
             <LinkIconMedium
-              kind={artifactResolved ? "file" : "url"}
+              kind={artifactResolved ? "document" : "url"}
               href={safeHref}
               className={css.linkIcon}
             />,

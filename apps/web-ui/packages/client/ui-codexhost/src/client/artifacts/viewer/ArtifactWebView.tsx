@@ -15,12 +15,12 @@ import type {
 import {
   Button,
   CodeBlock,
-  SegmentedControl,
   SelectField,
   Skeleton,
+  SlidingTabs,
   UiIcon,
   languageForPath,
-  type SegmentedControlOption,
+  type SlidingTabOption,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { artifactsStore, type ArtifactViewerMode } from "../artifacts-store.ts";
 import {
@@ -172,7 +172,7 @@ export function ArtifactWebView({
     );
   }, [onNotify, sandbox.runtimeError, t, title, version]);
 
-  const presetOptions = useMemo<readonly SegmentedControlOption<ViewportPreset>[]>(
+  const presetOptions = useMemo<readonly SlidingTabOption<ViewportPreset>[]>(
     () => [
       { value: "responsive", label: t("web.viewportResponsive") },
       { value: "1280", label: "1280" },
@@ -182,7 +182,7 @@ export function ArtifactWebView({
     [t],
   );
 
-  const tabOptions = useMemo<readonly SegmentedControlOption<WebDisplayTab>[]>(
+  const tabOptions = useMemo<readonly SlidingTabOption<WebDisplayTab>[]>(
     () => [
       { value: "preview", label: t("diagram.preview"), icon: <UiIcon icon={EyeIcon} size={13} /> },
       { value: "source", label: t("diagram.source"), icon: <UiIcon icon={CodeIcon} size={13} /> },
@@ -376,9 +376,10 @@ export function ArtifactWebView({
       )}
 
       <div className={css.dock} data-artifact-web-dock="">
-        <SegmentedControl
-          id="artifact-web-display"
-          label={t("diagram.displayMode")}
+        <SlidingTabs
+          variant="tray"
+          size="sm"
+          aria-label={t("diagram.displayMode")}
           value={displayTab}
           options={tabOptions}
           onChange={(next) => {
@@ -392,9 +393,10 @@ export function ArtifactWebView({
         {displayTab === "preview" && (
           <>
             <span className={css.dockDivider} aria-hidden="true" />
-            <SegmentedControl
-              id="artifact-web-viewport"
-              label={t("web.viewportAria")}
+            <SlidingTabs
+              variant="tray"
+              size="sm"
+              aria-label={t("web.viewportAria")}
               value={viewportPreset}
               options={presetOptions}
               onChange={setViewportPreset}

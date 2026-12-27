@@ -10,6 +10,10 @@
   overflow: hidden;
 }
 
+.rootPending {
+  opacity: 0;
+}
+
 .surfaceWeb {
   background: var(--dsw-specific-sidebar-fill);
 }
@@ -79,6 +83,10 @@
   overflow: hidden;
 }
 
+.swipeFromLayer {
+  clip-path: inset(0 calc(100% - var(--compare-split, 50%)) 0 0);
+}
+
 .swipeDragging .swipeLayer {
   pointer-events: none;
   user-select: none;
@@ -97,6 +105,7 @@
   position: absolute;
   top: 0;
   bottom: 0;
+  left: var(--compare-split, 50%);
   z-index: 15;
   width: 28px;
   transform: translateX(-50%);
@@ -132,10 +141,7 @@
   background: var(--dsw-alias-bg-layer-1);
   color: var(--dsw-alias-label-primary);
   box-shadow: var(--dsw-elevation-prominent-shadow);
-  transition:
-    border-color var(--dsw-duration-fast) var(--dsw-ease-out),
-    transform var(--dsw-duration-instant) var(--dsw-ease-out),
-    color var(--dsw-duration-fast) var(--dsw-ease-out);
+  transition: transform var(--dsw-duration-instant) var(--dsw-ease-out);
   pointer-events: none;
 }
 

@@ -83,9 +83,9 @@ export function ArtifactViewerOverlays({
 }: ArtifactViewerOverlaysProps): ReactNode {
   return (
     <>
-      {historyOpen && layoutTier === "narrow" && detail !== null && (
+      {layoutTier === "narrow" && detail !== null && (
         <BottomSheet
-          open
+          open={historyOpen}
           title={t("history.title")}
           onClose={onCloseHistory}
           dataSheet="artifact-history"
@@ -113,14 +113,15 @@ export function ArtifactViewerOverlays({
         </BottomSheet>
       )}
 
-      {commentsOpen && layoutTier === "narrow" && detail !== null && (
+      {layoutTier === "narrow" && detail !== null && (
         <BottomSheet
-          open
+          open={commentsOpen}
           title={t("annotations.title")}
           onClose={onCloseComments}
           dataSheet="artifact-comments"
         >
           <ArtifactCommentsDrawer
+            key={artifactId}
             comments={comments}
             loading={commentsLoading}
             isDeleted={isDeleted}

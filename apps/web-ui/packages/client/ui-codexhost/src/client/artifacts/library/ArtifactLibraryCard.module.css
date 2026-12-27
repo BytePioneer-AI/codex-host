@@ -10,10 +10,7 @@
   background: var(--dsw-alias-bg-base);
   box-shadow: var(--dsw-shadow-lv1);
   overflow: hidden;
-  transition:
-    transform var(--dsw-duration-fast) var(--dsw-ease-out),
-    border-color var(--dsw-duration-fast) var(--dsw-ease-out),
-    box-shadow var(--dsw-duration-fast) var(--dsw-ease-out);
+  transition: transform var(--dsw-duration-fast) var(--dsw-ease-out);
 }
 
 :global(body[data-ds-dark-theme]) .card {
@@ -184,10 +181,11 @@
   backdrop-filter: var(--dsw-menu-backdrop-filter);
   color: var(--dsw-alias-label-secondary);
   cursor: pointer;
-  transition:
-    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
-    color var(--dsw-duration-fast) var(--dsw-ease-out),
-    border-color var(--dsw-duration-fast) var(--dsw-ease-out);
+  transition: transform var(--dsw-duration-instant) var(--dsw-ease-out);
+}
+
+.moreButton:active {
+  transform: scale(var(--dsw-press-scale-sm));
 }
 
 .moreButton:hover,

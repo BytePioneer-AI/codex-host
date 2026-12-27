@@ -3,7 +3,13 @@ import { memo, type ReactNode } from "react";
 import clsx from "clsx";
 import { Cancel01Icon, GitCompareIcon, RotateLeft01Icon } from "@hugeicons/core-free-icons";
 import type { ArtifactVersionSummary } from "@codexhost/shared-contracts/artifacts";
-import { Button, Skeleton, Tag, UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  Button,
+  Skeleton,
+  SlidingListHighlight,
+  Tag,
+  UiIcon,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 import {
   artifactAuthorLabel,
   formatArtifactBytes,
@@ -73,85 +79,90 @@ export const VersionHistoryDrawer = memo(function VersionHistoryDrawer({
       ) : ordered.length === 0 ? (
         <p className={css.empty}>{t("history.empty")}</p>
       ) : (
-        <ul className={css.list} role="list">
-          {ordered.map((entry) => {
-            const isHead = entry.version === headVersion;
-            const isViewing = entry.version === activeVersion;
-            const isRestoring = restoringVersion === entry.version;
-            const canCompareWithLatest = entry.version < headVersion;
-            const canCompareWithPrev = entry.version > 1;
+        <SlidingListHighlight className={css.list} itemSelector="[data-slide-item]">
+          <ul className={css.listInner} role="list">
+            {ordered.map((entry) => {
+              const isHead = entry.version === headVersion;
+              const isViewing = entry.version === activeVersion;
+              const isRestoring = restoringVersion === entry.version;
+              const canCompareWithLatest = entry.version < headVersion;
+              const canCompareWithPrev = entry.version > 1;
 
-            return (
-              <li
-                key={entry.version}
-                className={clsx(css.item, isViewing && css.itemActive)}
-                data-artifact-version-item={entry.version}
-              >
-                <div className={css.itemTop}>
-                  <button
-                    type="button"
-                    className={css.versionButton}
-                    aria-current={isViewing ? "true" : undefined}
-                    onClick={() => onSelectVersion(entry.version)}
-                  >
-                    <span>{t("version.label", { version: entry.version })}</span>
-                    {isHead && <Tag tone="info">{t("history.current")}</Tag>}
-                    {isViewing && !isHead && <Tag tone="neutral">{t("history.viewing")}</Tag>}
-                  </button>
-                  <span className={css.time}>{formatArtifactRelativeTime(entry.createdAt, t)}</span>
-                </div>
+              return (
+                <li
+                  key={entry.version}
+                  className={clsx(css.item, isViewing && css.itemActive)}
+                  data-slide-item=""
+                  data-artifact-version-item={entry.version}
+                >
+                  <div className={css.itemTop}>
+                    <button
+                      type="button"
+                      className={css.versionButton}
+                      aria-current={isViewing ? "true" : undefined}
+                      onClick={() => onSelectVersion(entry.version)}
+                    >
+                      <span>{t("version.label", { version: entry.version })}</span>
+                      {isHead && <Tag tone="info">{t("history.current")}</Tag>}
+                      {isViewing && !isHead && <Tag tone="neutral">{t("history.viewing")}</Tag>}
+                    </button>
+                    <span className={css.time}>
+                      {formatArtifactRelativeTime(entry.createdAt, t)}
+                    </span>
+                  </div>
 
-                <div className={css.meta}>
-                  <Tag tone="outline">{artifactAuthorLabel(entry.authorKind, t)}</Tag>
-                  {entry.restoredFromVersion !== null && (
-                    <Tag tone="warning">
-                      {t("history.restoredFrom", { version: entry.restoredFromVersion })}
-                    </Tag>
+                  <div className={css.meta}>
+                    <Tag tone="outline">{artifactAuthorLabel(entry.authorKind, t)}</Tag>
+                    {entry.restoredFromVersion !== null && (
+                      <Tag tone="warning">
+                        {t("history.restoredFrom", { version: entry.restoredFromVersion })}
+                      </Tag>
+                    )}
+                    <span>{formatArtifactBytes(entry.totalBytes)}</span>
+                  </div>
+
+                  {entry.note !== null && entry.note.trim().length > 0 && (
+                    <p className={css.note}>{entry.note}</p>
                   )}
-                  <span>{formatArtifactBytes(entry.totalBytes)}</span>
-                </div>
 
-                {entry.note !== null && entry.note.trim().length > 0 && (
-                  <p className={css.note}>{entry.note}</p>
-                )}
+                  <div className={css.actions}>
+                    {canCompareWithLatest ? (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        icon={<UiIcon icon={GitCompareIcon} size={13} />}
+                        onClick={() => onCompareVersion(entry.version, headVersion)}
+                      >
+                        {t("diff.compareLabel", { from: entry.version, to: headVersion })}
+                      </Button>
+                    ) : canCompareWithPrev ? (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        icon={<UiIcon icon={GitCompareIcon} size={13} />}
+                        onClick={() => onCompareVersion(entry.version - 1, entry.version)}
+                      >
+                        {t("diff.compareLabel", { from: entry.version - 1, to: entry.version })}
+                      </Button>
+                    ) : null}
 
-                <div className={css.actions}>
-                  {canCompareWithLatest ? (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      icon={<UiIcon icon={GitCompareIcon} size={13} />}
-                      onClick={() => onCompareVersion(entry.version, headVersion)}
-                    >
-                      {t("diff.compareLabel", { from: entry.version, to: headVersion })}
-                    </Button>
-                  ) : canCompareWithPrev ? (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      icon={<UiIcon icon={GitCompareIcon} size={13} />}
-                      onClick={() => onCompareVersion(entry.version - 1, entry.version)}
-                    >
-                      {t("diff.compareLabel", { from: entry.version - 1, to: entry.version })}
-                    </Button>
-                  ) : null}
-
-                  {!isHead && (
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      disabled={restoringVersion !== null}
-                      icon={<UiIcon icon={RotateLeft01Icon} size={13} />}
-                      onClick={() => onRestoreVersion(entry.version)}
-                    >
-                      {isRestoring ? t("action.saving") : t("action.restoreAsNew")}
-                    </Button>
-                  )}
-                </div>
-              </li>
-            );
-          })}
-        </ul>
+                    {!isHead && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={restoringVersion !== null}
+                        icon={<UiIcon icon={RotateLeft01Icon} size={13} />}
+                        onClick={() => onRestoreVersion(entry.version)}
+                      >
+                        {isRestoring ? t("action.saving") : t("action.restoreAsNew")}
+                      </Button>
+                    )}
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        </SlidingListHighlight>
       )}
     </aside>
   );

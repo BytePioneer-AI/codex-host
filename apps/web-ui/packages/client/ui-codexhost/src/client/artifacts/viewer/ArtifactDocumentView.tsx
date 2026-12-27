@@ -12,6 +12,7 @@ import {
   SelectionActions,
   Skeleton,
   selectionAnswerClassName,
+  usePresenceExit,
   type DiffHunk,
   type SelectionActionsLabels,
   type SelectionAnnotationDraft,
@@ -268,15 +269,19 @@ export function ArtifactDocumentView({
   const showFloatingToc = layoutTier === "wide" && outlineOpen && headings.length >= 2;
   const showPopoverToc = layoutTier === "medium" && outlineOpen && headings.length >= 2;
   const showSheetToc = layoutTier === "narrow" && outlineOpen && headings.length >= 2;
-  const needsLeftClearance = showFloatingToc && containerWidth < 1260;
+  const tocOpen = showFloatingToc || showPopoverToc;
+  const tocPresence = usePresenceExit(tocOpen, 150);
+  const lastTocModeRef = useRef<"floating" | "popover">(showFloatingToc ? "floating" : "popover");
+  if (tocOpen) lastTocModeRef.current = showFloatingToc ? "floating" : "popover";
 
   return (
     <div className={css.stage}>
-      {(showFloatingToc || showPopoverToc) && (
+      {tocPresence.mounted && (
         <ArtifactOutlineCard
           headings={headings}
           activeIndex={activeHeadingIndex}
-          mode={showFloatingToc ? "floating" : "popover"}
+          mode={lastTocModeRef.current}
+          leaving={tocPresence.leaving}
           onSelect={(heading) => scrollToHeadingIndex(heading.index, "smooth")}
           onClose={onCloseOutline}
           t={t}
@@ -285,7 +290,7 @@ export function ArtifactDocumentView({
 
       <div
         ref={scrollportRef}
-        className={clsx(css.readPane, needsLeftClearance && css.readPaneWithTocClearance)}
+        className={css.readPane}
         onScroll={handleReadScroll}
         data-artifact-read-view=""
       >
@@ -308,8 +313,13 @@ export function ArtifactDocumentView({
         />
       )}
 
-      {showSheetToc && (
-        <BottomSheet open title={t("toc.title")} onClose={onCloseOutline} dataSheet="artifact-toc">
+      {layoutTier === "narrow" && (
+        <BottomSheet
+          open={showSheetToc}
+          title={t("toc.title")}
+          onClose={onCloseOutline}
+          dataSheet="artifact-toc"
+        >
           <ArtifactOutlineCard
             headings={headings}
             activeIndex={activeHeadingIndex}

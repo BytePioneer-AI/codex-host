@@ -1,21 +1,19 @@
-/** Shared visual compare stage (Side-by-Side & Swipe Curtain) for Web and Diagram artifacts. */
+/** Shared 60fps visual compare stage (Side-by-Side & Swipe Curtain) for Web and Diagram artifacts. */
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
 import clsx from "clsx";
 import { ArrowHorizontalIcon, LayoutTwoColumnIcon } from "@hugeicons/core-free-icons";
-import {
-  SegmentedControl,
-  UiIcon,
-  type SegmentedControlOption,
-} from "@deepseek-ai/dsh-client-ui-primitives";
+import { SlidingTabs, UiIcon, type SlidingTabOption } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ArtifactsTranslate } from "../locales.ts";
 import css from "./ArtifactVisualCompareStage.module.css";
 
@@ -59,102 +57,175 @@ export function ArtifactVisualCompareStage({
 }: ArtifactVisualCompareStageProps): ReactNode {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const swipeStageRef = useRef<HTMLDivElement | null>(null);
+  const sliderRef = useRef<HTMLDivElement | null>(null);
   const userChoseLayoutRef = useRef(false);
+  const stageSizeRef = useRef({ width: 0, height: 0 });
+  const dragRectRef = useRef<{ readonly left: number; readonly width: number } | null>(null);
+  const liveRatioRef = useRef<number>(clampRatio(initialRatio));
+  const rafIdRef = useRef<number | null>(null);
   const onStageSizeChangeRef = useRef(onStageSizeChange);
   onStageSizeChangeRef.current = onStageSizeChange;
 
-  const [layout, setLayout] = useState<VisualCompareLayout>("swipe");
+  const [measured, setMeasured] = useState(false);
+  const [layout, setLayout] = useState<VisualCompareLayout>("side");
+  const layoutRef = useRef<VisualCompareLayout>(layout);
+  layoutRef.current = layout;
+
   const [ratio, setRatio] = useState<number>(() => clampRatio(initialRatio));
   const [dragging, setDragging] = useState(false);
 
-  const stageSizeRef = useRef({ width: 720, height: 520 });
+  const applySplitDom = useCallback((nextPct: number) => {
+    liveRatioRef.current = nextPct;
+    const stage = swipeStageRef.current;
+    if (stage !== null) {
+      stage.style.setProperty("--compare-split", `${nextPct}%`);
+    }
+    const slider = sliderRef.current;
+    if (slider !== null) {
+      slider.setAttribute("aria-valuenow", String(Math.round(nextPct)));
+    }
+    const root = rootRef.current;
+    if (root !== null) {
+      root.setAttribute("data-compare-ratio", String(Math.round(nextPct)));
+    }
+  }, []);
 
-  useEffect(() => {
+  // Measure synchronously before paint so wide/narrow views never flash the wrong layout.
+  useLayoutEffect(() => {
     const el = rootRef.current;
-    if (el === null || typeof ResizeObserver === "undefined") return;
+    if (el === null) return;
     const syncSize = () => {
       const width = el.clientWidth;
       const height = el.clientHeight;
       if (width <= 0 || height <= 0) return;
       stageSizeRef.current = { width, height };
-      const nextAutoLayout: VisualCompareLayout =
-        width >= SIDE_BY_SIDE_MIN_WIDTH ? "side" : "swipe";
-      if (!userChoseLayoutRef.current) {
-        setLayout(nextAutoLayout);
-        onStageSizeChangeRef.current?.({ width, height, layout: nextAutoLayout });
-      } else {
-        onStageSizeChangeRef.current?.({ width, height, layout });
+      const resolvedLayout: VisualCompareLayout = userChoseLayoutRef.current
+        ? layoutRef.current
+        : width >= SIDE_BY_SIDE_MIN_WIDTH
+          ? "side"
+          : "swipe";
+      if (!userChoseLayoutRef.current && resolvedLayout !== layoutRef.current) {
+        layoutRef.current = resolvedLayout;
+        setLayout(resolvedLayout);
       }
+      setMeasured(true);
+      onStageSizeChangeRef.current?.({ width, height, layout: resolvedLayout });
     };
     syncSize();
+    if (typeof ResizeObserver === "undefined") {
+      setMeasured(true);
+      return;
+    }
     const observer = new ResizeObserver(syncSize);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [layout]);
+  }, []);
+
+  useEffect(
+    () => () => {
+      if (rafIdRef.current !== null) cancelAnimationFrame(rafIdRef.current);
+    },
+    [],
+  );
 
   const handleLayoutChange = useCallback((next: VisualCompareLayout) => {
     userChoseLayoutRef.current = true;
+    layoutRef.current = next;
     setLayout(next);
-    onStageSizeChangeRef.current?.({
-      width: stageSizeRef.current.width,
-      height: stageSizeRef.current.height,
-      layout: next,
-    });
+    if (stageSizeRef.current.width > 0) {
+      onStageSizeChangeRef.current?.({
+        width: stageSizeRef.current.width,
+        height: stageSizeRef.current.height,
+        layout: next,
+      });
+    }
   }, []);
 
-  const updateRatioFromClientX = useCallback((clientX: number) => {
-    const stage = swipeStageRef.current;
-    if (stage === null) return;
-    const rect = stage.getBoundingClientRect();
-    if (rect.width <= 0) return;
-    const next = ((clientX - rect.left) / rect.width) * 100;
-    setRatio(clampRatio(next));
-  }, []);
+  const scheduleRatioUpdate = useCallback(
+    (clientX: number) => {
+      const rect = dragRectRef.current;
+      if (rect === null || rect.width <= 0) return;
+      const next = clampRatio(((clientX - rect.left) / rect.width) * 100);
+      liveRatioRef.current = next;
+      if (rafIdRef.current !== null) return;
+      rafIdRef.current = requestAnimationFrame(() => {
+        rafIdRef.current = null;
+        applySplitDom(liveRatioRef.current);
+      });
+    },
+    [applySplitDom],
+  );
 
   const handlePointerDown = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>) => {
       if (event.button !== 0 && event.pointerType === "mouse") return;
+      const stage = swipeStageRef.current;
+      if (stage === null) return;
       event.preventDefault();
       event.currentTarget.setPointerCapture(event.pointerId);
+      const rect = stage.getBoundingClientRect();
+      dragRectRef.current = { left: rect.left, width: rect.width };
       setDragging(true);
-      updateRatioFromClientX(event.clientX);
+      scheduleRatioUpdate(event.clientX);
     },
-    [updateRatioFromClientX],
+    [scheduleRatioUpdate],
   );
 
   const handlePointerMove = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>) => {
-      if (!dragging) return;
-      updateRatioFromClientX(event.clientX);
+      if (dragRectRef.current === null) return;
+      scheduleRatioUpdate(event.clientX);
     },
-    [dragging, updateRatioFromClientX],
+    [scheduleRatioUpdate],
   );
 
-  const handlePointerUpOrCancel = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
-    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-      event.currentTarget.releasePointerCapture(event.pointerId);
-    }
-    setDragging(false);
-  }, []);
+  const finishDrag = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+        event.currentTarget.releasePointerCapture(event.pointerId);
+      }
+      if (rafIdRef.current !== null) {
+        cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = null;
+      }
+      dragRectRef.current = null;
+      applySplitDom(liveRatioRef.current);
+      setRatio(liveRatioRef.current);
+      setDragging(false);
+    },
+    [applySplitDom],
+  );
 
-  const handleSliderKeyDown = useCallback((event: ReactKeyboardEvent<HTMLDivElement>) => {
-    const step = event.shiftKey ? 10 : 2;
-    if (event.key === "ArrowLeft") {
-      event.preventDefault();
-      setRatio((prev) => clampRatio(prev - step));
-    } else if (event.key === "ArrowRight") {
-      event.preventDefault();
-      setRatio((prev) => clampRatio(prev + step));
-    } else if (event.key === "Home") {
-      event.preventDefault();
-      setRatio(5);
-    } else if (event.key === "End") {
-      event.preventDefault();
-      setRatio(95);
-    }
-  }, []);
+  const commitRatio = useCallback(
+    (next: number) => {
+      const clamped = clampRatio(next);
+      applySplitDom(clamped);
+      setRatio(clamped);
+    },
+    [applySplitDom],
+  );
 
-  const layoutOptions = useMemo<readonly SegmentedControlOption<VisualCompareLayout>[]>(
+  const handleSliderKeyDown = useCallback(
+    (event: ReactKeyboardEvent<HTMLDivElement>) => {
+      const step = event.shiftKey ? 10 : 2;
+      if (event.key === "ArrowLeft") {
+        event.preventDefault();
+        commitRatio(liveRatioRef.current - step);
+      } else if (event.key === "ArrowRight") {
+        event.preventDefault();
+        commitRatio(liveRatioRef.current + step);
+      } else if (event.key === "Home") {
+        event.preventDefault();
+        commitRatio(5);
+      } else if (event.key === "End") {
+        event.preventDefault();
+        commitRatio(95);
+      }
+    },
+    [commitRatio],
+  );
+
+  const layoutOptions = useMemo<readonly SlidingTabOption<VisualCompareLayout>[]>(
     () => [
       {
         value: "side",
@@ -171,11 +242,16 @@ export function ArtifactVisualCompareStage({
   );
 
   const roundedRatio = Math.round(ratio);
+  const swipeStyle = { "--compare-split": `${ratio}%` } as CSSProperties;
 
   return (
     <div
       ref={rootRef}
-      className={clsx(css.root, surfaceVariant === "diagram" ? css.surfaceDiagram : css.surfaceWeb)}
+      className={clsx(
+        css.root,
+        surfaceVariant === "diagram" ? css.surfaceDiagram : css.surfaceWeb,
+        !measured && css.rootPending,
+      )}
       data-artifact-visual-compare=""
       data-compare-layout={layout}
       data-compare-ratio={roundedRatio}
@@ -200,37 +276,31 @@ export function ArtifactVisualCompareStage({
         <div
           ref={swipeStageRef}
           className={clsx(css.swipeStage, dragging && css.swipeDragging)}
+          style={swipeStyle}
           data-compare-swipe-stage=""
         >
           <div className={css.swipeLayer} data-compare-layer="to">
             {toContent}
           </div>
-          <div
-            className={css.swipeLayer}
-            data-compare-layer="from"
-            style={{ clipPath: `inset(0 ${100 - ratio}% 0 0)` }}
-          >
+          <div className={clsx(css.swipeLayer, css.swipeFromLayer)} data-compare-layer="from">
             {fromContent}
           </div>
 
           {dragging && <div className={css.dragShield} aria-hidden="true" />}
 
-          {ratio >= 8 && (
-            <span className={clsx(css.versionChip, css.chipLeft)} aria-hidden="true">
-              {fromLabel}
-            </span>
-          )}
-          {ratio <= 92 && (
-            <span
-              className={clsx(css.versionChip, css.versionChipTarget, css.chipRight)}
-              aria-hidden="true"
-            >
-              <span className={css.targetDot} />
-              <span>{toLabel}</span>
-            </span>
-          )}
+          <span className={clsx(css.versionChip, css.chipLeft)} aria-hidden="true">
+            {fromLabel}
+          </span>
+          <span
+            className={clsx(css.versionChip, css.versionChipTarget, css.chipRight)}
+            aria-hidden="true"
+          >
+            <span className={css.targetDot} />
+            <span>{toLabel}</span>
+          </span>
 
           <div
+            ref={sliderRef}
             className={css.dividerRail}
             role="slider"
             tabIndex={0}
@@ -239,13 +309,12 @@ export function ArtifactVisualCompareStage({
             aria-valuemax={100}
             aria-valuenow={roundedRatio}
             data-compare-slider=""
-            style={{ left: `${ratio}%` }}
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
-            onPointerUp={handlePointerUpOrCancel}
-            onPointerCancel={handlePointerUpOrCancel}
+            onPointerUp={finishDrag}
+            onPointerCancel={finishDrag}
             onKeyDown={handleSliderKeyDown}
-            onDoubleClick={() => setRatio(50)}
+            onDoubleClick={() => commitRatio(50)}
           >
             <span className={css.dividerLine} aria-hidden="true" />
             <span className={css.dividerHandle} aria-hidden="true">
@@ -256,9 +325,10 @@ export function ArtifactVisualCompareStage({
       )}
 
       <div className={css.dock} data-artifact-compare-dock="">
-        <SegmentedControl
-          id="artifact-visual-compare-layout"
-          label={t("compare.layoutAria")}
+        <SlidingTabs
+          variant="tray"
+          size="sm"
+          aria-label={t("compare.layoutAria")}
           value={layout}
           options={layoutOptions}
           onChange={handleLayoutChange}

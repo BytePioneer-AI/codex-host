@@ -73,8 +73,9 @@ export const ArtifactEventCard = memo(function ArtifactEventCard({
   const isDeleted = !isPurged && (liveSummary?.deletedAt ?? deletedAt ?? null) !== null;
   const effectiveTitle = liveSummary?.title ?? title;
   const effectiveKind = liveSummary?.kind ?? kind;
-  const isActive = snapshot.active?.artifactId === artifactId;
-  const isComparingActive = isActive && snapshot.active?.mode === "compare";
+  const isActive =
+    snapshot.active?.artifactId === artifactId &&
+    (snapshot.active.version === undefined || snapshot.active.version === version);
   const canCompare =
     !isDeleted && !isPurged && (action === "updated" || action === "restored") && version > 1;
   const compareFrom = previousVersion ?? Math.max(1, version - 1);
@@ -209,25 +210,19 @@ export const ArtifactEventCard = memo(function ArtifactEventCard({
           onClick={(event) => event.stopPropagation()}
           onKeyDown={(event) => event.stopPropagation()}
         >
-          {isActive && (
+          {isActive ? (
             <span className={css.viewingStatus}>
               <span className={css.viewingDot} aria-hidden="true" />
               <span>{t("history.viewing")}</span>
             </span>
-          )}
-          {canCompare && (
+          ) : canCompare ? (
             <Tooltip label={t("diff.compareLabel", { from: compareFrom, to: version })} side="top">
-              <button
-                type="button"
-                className={clsx(css.compareBtn, isComparingActive && css.compareBtnActive)}
-                onClick={handleCompare}
-              >
+              <button type="button" className={css.compareBtn} onClick={handleCompare}>
                 <UiIcon icon={GitCompareIcon} size={13} />
                 <span>{t("action.compare")}</span>
               </button>
             </Tooltip>
-          )}
-          {!isActive && !canCompare && (
+          ) : (
             <span className={css.openCue} aria-hidden="true">
               <UiIcon icon={ArrowRight01Icon} size={15} />
             </span>

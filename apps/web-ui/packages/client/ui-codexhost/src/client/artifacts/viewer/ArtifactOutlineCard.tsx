@@ -13,6 +13,7 @@ import { Cancel01Icon } from "@hugeicons/core-free-icons";
 import {
   Button,
   SearchField,
+  SlidingListHighlight,
   UiIcon,
   useDismissOnOutsidePointer,
 } from "@deepseek-ai/dsh-client-ui-primitives";
@@ -27,6 +28,7 @@ export interface ArtifactOutlineCardProps {
   readonly headings: readonly MarkdownHeading[];
   readonly activeIndex: number;
   readonly mode: "floating" | "popover" | "sheet";
+  readonly leaving?: boolean | undefined;
   readonly onSelect: (heading: MarkdownHeading) => void;
   readonly onClose: () => void;
   readonly t: ArtifactsTranslate;
@@ -36,6 +38,7 @@ export function ArtifactOutlineCard({
   headings,
   activeIndex,
   mode,
+  leaving = false,
   onSelect,
   onClose,
   t,
@@ -52,7 +55,11 @@ export function ArtifactOutlineCard({
     [onClose],
   );
 
-  useDismissOnOutsidePointer(anchorRef, mode === "popover", handleDismiss, cardRef);
+  useDismissOnOutsidePointer(anchorRef, mode === "popover" && !leaving, handleDismiss, cardRef);
+
+  useEffect(() => {
+    setQuery("");
+  }, [headings]);
 
   useEffect(() => {
     if (mode !== "popover") return;
@@ -86,6 +93,8 @@ export function ArtifactOutlineCard({
       className={clsx(css.card, mode === "popover" && css.popover, mode === "sheet" && css.sheet)}
       aria-label={t("toc.title")}
       data-artifact-outline={mode}
+      data-leaving={leaving ? "true" : undefined}
+      inert={leaving || undefined}
     >
       {mode !== "sheet" && (
         <div className={css.header}>
@@ -122,31 +131,34 @@ export function ArtifactOutlineCard({
       {filtered.length === 0 ? (
         <p className={css.empty}>{t("toc.empty")}</p>
       ) : (
-        <ul className={css.list} role="list">
-          {filtered.map((heading) => {
-            const active = heading.index === activeIndex;
-            const indent = Math.min(4, Math.max(0, heading.depth - minDepth));
-            return (
-              <li key={heading.id}>
-                <button
-                  ref={active ? activeItemRef : undefined}
-                  type="button"
-                  className={clsx(css.item, active && css.itemActive)}
-                  style={{ "--toc-indent": indent } as CSSProperties}
-                  data-toc-depth={heading.depth}
-                  aria-current={active ? "location" : undefined}
-                  title={heading.text}
-                  onClick={() => {
-                    onSelect(heading);
-                    if (mode !== "floating") onClose();
-                  }}
-                >
-                  <span className={css.itemText}>{heading.text}</span>
-                </button>
-              </li>
-            );
-          })}
-        </ul>
+        <SlidingListHighlight className={css.list} itemSelector="[data-slide-item]">
+          <ul className={css.listInner} role="list">
+            {filtered.map((heading) => {
+              const active = heading.index === activeIndex;
+              const indent = Math.min(4, Math.max(0, heading.depth - minDepth));
+              return (
+                <li key={heading.id}>
+                  <button
+                    ref={active ? activeItemRef : undefined}
+                    type="button"
+                    className={clsx(css.item, active && css.itemActive)}
+                    style={{ "--toc-indent": indent } as CSSProperties}
+                    data-slide-item=""
+                    data-toc-depth={heading.depth}
+                    aria-current={active ? "location" : undefined}
+                    title={heading.text}
+                    onClick={() => {
+                      onSelect(heading);
+                      if (mode !== "floating") onClose();
+                    }}
+                  >
+                    <span className={css.itemText}>{heading.text}</span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </SlidingListHighlight>
       )}
     </aside>
   );

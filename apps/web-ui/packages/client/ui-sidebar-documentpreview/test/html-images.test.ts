@@ -4,6 +4,7 @@ import { Context } from "@deepseek-ai/cordis";
 import { ResourceRegistry } from "@deepseek-ai/dsh-client-resources/src/client/resources.ts";
 import { RemoteError } from "@deepseek-ai/dsh-typert-protocol";
 import { sessionFileAddress } from "@deepseek-ai/dsh-util-workspace-path";
+import { RemoteStreamCarrierError } from "../../../api/gateway/src/client/stream-client.ts";
 import { ResourceGroup } from "../src/client/document/resource-group.ts";
 import { createBasicHtmlDocument, type HtmlPreview } from "../src/client/html/basic-document.ts";
 import { watchImageLinks } from "../src/client/html/image-links.ts";
@@ -219,6 +220,42 @@ it("watches the parents of symlinked image directories as well as the target dir
   controller.abort();
 });
 
+it.each([
+  ["/link/a.png", "/"],
+  ["C:\\link\\a.png", "C:\\"],
+] as const)("watches a symlink parent at the filesystem root %s", async (path, root) => {
+  const opened: string[] = [];
+  const controller = new AbortController();
+  const files = {
+    stat: async () => ({ ok: true as const, value: { absolutePath: "/work/old/a.png" } }),
+    changes: async function* (_session: string, directory: string) {
+      opened.push(directory);
+      await new Promise<void>((resolve) => {
+        controller.signal.addEventListener("abort", () => resolve(), { once: true });
+      });
+    },
+    $stream: (options: { open: (signal: AbortSignal) => AsyncIterable<unknown> }) => ({
+      async *[Symbol.asyncIterator]() {
+        for await (const value of options.open(controller.signal)) {
+          yield { value, accept: () => undefined };
+        }
+      },
+      dispose: async () => undefined,
+    }),
+  };
+  watchImageLinks(
+    files,
+    "local:test",
+    "/work/page.html",
+    new Map([[path, sessionFileAddress("local:test", "/work/old/a.png")]]),
+    controller.signal,
+    () => undefined,
+  );
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(opened).toContain(root);
+  controller.abort();
+});
+
 it("rechecks image links after the supervised watch reconnects", async () => {
   let opens = 0;
   let stats = 0;
@@ -235,7 +272,7 @@ it("rechecks image links after the supervised watch reconnects", async () => {
     changes: async function* () {
       opens++;
       if (opens === 1) {
-        throw new Error("raw stream ended");
+        throw new RemoteStreamCarrierError("raw stream ended");
       }
       yield { kind: "ready" as const };
       await new Promise<void>((resolve) => {
@@ -249,7 +286,10 @@ it("rechecks image links after the supervised watch reconnects", async () => {
             for await (const value of options.open(controller.signal)) {
               yield { value, accept: () => undefined };
             }
-          } catch {
+          } catch (error) {
+            if (!(error instanceof RemoteStreamCarrierError)) {
+              throw error;
+            }
             continue;
           }
           return;
@@ -262,7 +302,7 @@ it("rechecks image links after the supervised watch reconnects", async () => {
     files,
     "local:test",
     "/work/page.html",
-    new Map([["a.png", sessionFileAddress("local:test", "/work/old/a.png")]]),
+    new Map([["/a.png", sessionFileAddress("local:test", "/work/old/a.png")]]),
     controller.signal,
     () => {
       changed++;

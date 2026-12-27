@@ -33,9 +33,6 @@ export function watchImageLinks(
     }
     let directory = pathPartsOf(original).directory;
     while (directory !== "") {
-      if (directory === "/" || /^[A-Za-z]:[\\/]*$/u.test(directory)) {
-        break;
-      }
       const links = directories.get(directory) ?? new Map<string, string>();
       links.set(original, target);
       directories.set(directory, links);

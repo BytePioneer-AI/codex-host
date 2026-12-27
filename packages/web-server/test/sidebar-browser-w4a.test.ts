@@ -7,7 +7,10 @@ import { describe, it } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import type { BrowserContext } from "playwright-core";
 import type { WebSocket } from "ws";
-import { SIDEBAR_BROWSER_BRIDGE_DESCRIPTOR_FILE } from "@codexhost/shared-contracts";
+import {
+  SIDEBAR_BROWSER_BRIDGE_DESCRIPTOR_FILE,
+  SIDEBAR_BROWSER_BRIDGE_DIR,
+} from "@codexhost/shared-contracts";
 import type {
   SidebarBrowserControlState,
   SidebarBrowserServerMessage,
@@ -173,6 +176,90 @@ describe("SidebarBrowser Wave 4A backend improvements", () => {
       await assert.rejects(() => stat(descriptorPath));
     } finally {
       await stack.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps surviving bridge discoverable after a second shared-dataDir bridge exits cleanly and prunes stale dead-PID descriptors", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "codexhost-sb-multi-"));
+    const legacyPath = join(dir, SIDEBAR_BROWSER_BRIDGE_DESCRIPTOR_FILE);
+    const bridgeDir = join(dir, SIDEBAR_BROWSER_BRIDGE_DIR);
+    const makeController = (label: string) =>
+      ({
+        execute: async () => ({ ok: true, value: { from: label } }),
+      }) as unknown as SidebarBrowserCollabController;
+
+    const resident = await startSidebarBrowserBridge({
+      controller: makeController("resident"),
+      dataDirectory: dir,
+    });
+    const transient = await startSidebarBrowserBridge({
+      controller: makeController("transient"),
+      dataDirectory: dir,
+    });
+
+    try {
+      // Both instances publish distinct 0600 per-instance descriptors under sidebar-browser-bridges/.
+      assert.notEqual(resident.descriptorPath, transient.descriptorPath);
+      assert.equal((await stat(resident.descriptorPath)).mode & 0o777, 0o600);
+      assert.equal((await stat(transient.descriptorPath)).mode & 0o777, 0o600);
+
+      // Closing the newer transient instance must keep the resident's per-instance file
+      // and restore the legacy single-file pointer to the surviving resident instance.
+      await transient.close();
+      await assert.rejects(() => stat(transient.descriptorPath));
+      const residentOnDisk = JSON.parse(await readFile(resident.descriptorPath, "utf8")) as {
+        instanceId: string;
+        endpoint: string;
+      };
+      assert.equal(residentOnDisk.instanceId, resident.descriptor.instanceId);
+
+      const healedLegacy = JSON.parse(await readFile(legacyPath, "utf8")) as {
+        instanceId: string;
+        endpoint: string;
+      };
+      assert.equal(healedLegacy.instanceId, resident.descriptor.instanceId);
+      assert.equal(healedLegacy.endpoint, resident.descriptor.endpoint);
+
+      // Plant a stale dead-PID descriptor in sidebar-browser-bridges/ and start a new bridge:
+      // the dead-PID file is pruned while the live resident descriptor stays intact.
+      const deadPath = join(bridgeDir, "bridge-999999-dead-inst.json");
+      const { writeFile } = await import("node:fs/promises");
+      await writeFile(
+        deadPath,
+        JSON.stringify({
+          version: 1,
+          instanceId: "dead-inst",
+          pid: 999999,
+          endpoint: "http://127.0.0.1:43210",
+          token: "a".repeat(64),
+          startedAt: Date.now() - 60_000,
+        }),
+        { mode: 0o600 },
+      );
+
+      const third = await startSidebarBrowserBridge({
+        controller: makeController("third"),
+        dataDirectory: dir,
+        isProcessAlive: (pid) => pid === process.pid,
+      });
+      try {
+        await assert.rejects(() => stat(deadPath));
+        assert.ok(await stat(resident.descriptorPath));
+        assert.ok(await stat(third.descriptorPath));
+      } finally {
+        await third.close();
+      }
+
+      // After third exits, legacy pointer still heals back to resident.
+      const healedAgain = JSON.parse(await readFile(legacyPath, "utf8")) as {
+        instanceId: string;
+      };
+      assert.equal(healedAgain.instanceId, resident.descriptor.instanceId);
+    } finally {
+      await transient.close();
+      await resident.close();
+      await assert.rejects(() => stat(legacyPath));
       await rm(dir, { recursive: true, force: true });
     }
   });

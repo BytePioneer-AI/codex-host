@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -495,4 +495,55 @@ describe("Qwen Code history", () => {
       await rm(root, { recursive: true, force: true });
     }
   });
+
+  it.skipIf(process.platform === "win32")(
+    "reads history written under the realpath of a symlinked workspace",
+    async () => {
+      const root = await mkdtemp(path.join(os.tmpdir(), "codexhost-qwen-symlink-"));
+      try {
+        const realWorkspace = path.join(root, "real-workspace");
+        const linkWorkspace = path.join(root, "link-workspace");
+        const runtimeDir = path.join(root, "runtime");
+        await mkdir(realWorkspace, { recursive: true });
+        await symlink(realWorkspace, linkWorkspace);
+        const canonicalWorkspace = await realpath(realWorkspace);
+        const chats = path.join(
+          runtimeDir,
+          "projects",
+          projectDirectory(canonicalWorkspace),
+          "chats",
+        );
+        await mkdir(chats, { recursive: true });
+        await writeFile(
+          path.join(chats, `${sessionId}.jsonl`),
+          [
+            { type: "user", message: { role: "user", parts: [{ text: "from symlink" }] } },
+            { type: "assistant", message: { role: "model", parts: [{ text: "restored" }] } },
+          ]
+            .map((record) => JSON.stringify(record))
+            .join("\n"),
+          "utf8",
+        );
+
+        const snapshot = await readQwenCodeHistory(
+          linkWorkspace,
+          harnessId,
+          sessionId,
+          [],
+          64_000,
+          {
+            QWEN_RUNTIME_DIR: runtimeDir,
+          },
+        );
+
+        expect(snapshot.turns).toHaveLength(1);
+        expect(snapshot.turns[0]).toMatchObject({
+          input: [{ type: "text", text: "from symlink" }],
+          items: [{ item: { type: "agentMessage", text: "restored" } }],
+        });
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+  );
 });

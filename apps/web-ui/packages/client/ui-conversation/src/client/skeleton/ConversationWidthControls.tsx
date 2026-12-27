@@ -1,4 +1,5 @@
 import { useCallback, useLayoutEffect, useRef } from "react";
+import { createShellResizeDeferrer, isShellResizing } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ConversationWidthControlsProps } from "../contract/slots.ts";
 import { forwardConversationWheel } from "./conversation-scrollport.ts";
 import css from "./ConversationRoot.module.css";
@@ -180,13 +181,38 @@ export function ConversationWidthControls({
   useLayoutEffect(() => {
     const body = resolveBody();
     if (body === null) return;
+    let lastResolvedWidth: number | null = null;
+    let pendingColumnWidth: number | null = null;
+    const apply = (column: number, fromSettle: boolean): void => {
+      if (column <= 0) return;
+      if (!fromSettle && isShellResizing(body)) {
+        const resolved = Math.round(resolveContentWidth(column, readWidthPreference()));
+        if (lastResolvedWidth !== null && resolved === lastResolvedWidth) {
+          pendingColumnWidth = column;
+          shellDeferrer.defer();
+          return;
+        }
+        lastResolvedWidth = resolved;
+        pendingColumnWidth = null;
+        publishWidths(body, column);
+        return;
+      }
+      lastResolvedWidth = Math.round(resolveContentWidth(column, readWidthPreference()));
+      pendingColumnWidth = null;
+      publishWidths(body, column);
+    };
+    const shellDeferrer = createShellResizeDeferrer(body, () => {
+      if (pendingColumnWidth !== null) {
+        apply(pendingColumnWidth, true);
+      }
+    });
     const observer = new ResizeObserver((entries) => {
       for (const entry of entries) {
         const sizes = entry.borderBoxSize;
         if (sizes !== undefined && sizes.length > 0) {
-          for (const size of sizes) publishWidths(body, Math.round(size.inlineSize));
+          for (const size of sizes) apply(Math.round(size.inlineSize), false);
         } else {
-          publishWidths(body, body.offsetWidth);
+          apply(body.offsetWidth, false);
         }
       }
     });
@@ -195,9 +221,10 @@ export function ConversationWidthControls({
       body.style.getPropertyValue("--dsh-conversation-column-width") === "" &&
       !applyInitialConversationWidths(body)
     ) {
-      publishWidths(body, body.offsetWidth);
+      apply(body.offsetWidth, true);
     }
     return () => {
+      shellDeferrer.dispose();
       observer.disconnect();
     };
   }, [resolveBody, publishWidths]);

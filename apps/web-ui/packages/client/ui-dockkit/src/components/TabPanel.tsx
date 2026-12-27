@@ -25,6 +25,7 @@ import type { ReactNode, RefObject } from "react";
 import clsx from "clsx";
 import {
   Button,
+  createShellResizeDeferrer,
   focusWithoutRing,
   IconCheckOutlineRegular,
   IconChevronDownOutlineRegular,
@@ -285,10 +286,15 @@ function useStripMetrics(
 
     box.addEventListener("scroll", onScroll, { passive: true });
     if (typeof ResizeObserver !== "undefined") {
-      const observer = new ResizeObserver(sync);
+      const deferrer = createShellResizeDeferrer(box, sync);
+      const observer = new ResizeObserver(() => {
+        if (deferrer.defer()) return;
+        sync();
+      });
       observer.observe(strip);
       observer.observe(box);
       return () => {
+        deferrer.dispose();
         box.removeEventListener("scroll", onScroll);
         observer.disconnect();
       };

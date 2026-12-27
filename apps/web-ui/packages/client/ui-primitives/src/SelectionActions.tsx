@@ -19,6 +19,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode, RefObject } from "react";
 import { createPortal } from "react-dom";
 import { isMobileDevice } from "./focus.ts";
+import { isShellResizing } from "./shell-resize.ts";
 import { highlightResponseRanges, lastSelectionRect } from "./ResponseAnnotationMarks.tsx";
 import {
   captureResponseAnnotationAnchor,
@@ -401,6 +402,9 @@ export function SelectionActions({
       schedule();
     };
     const onScroll = (event: Event): void => {
+      if (!composingRef.current && visibleSelectionRef.current === null && isShellResizing()) {
+        return;
+      }
       // The note field scrolls itself when its text overflows; that is not
       // the transcript moving away from the passage.
       const target = event.target;

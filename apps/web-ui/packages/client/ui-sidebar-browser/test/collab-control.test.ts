@@ -9,6 +9,7 @@ import {
 } from "@codexhost/shared-contracts/sidebar-browser";
 import type { TabId } from "@deepseek-ai/dsh-client-ui-dockkit";
 import { BrowserController } from "../src/client/browser/BrowserController.ts";
+import { browserAddressCheckpoint } from "../src/client/browser/BrowserPersistence.ts";
 import {
   findExistingCollabTabForKey,
   planCollabTabReconciliation,
@@ -17,6 +18,7 @@ import {
 } from "../src/client/collab/collab-reconcile.ts";
 import {
   decodeSessionIdentity,
+  isPopupTabKey,
   matchesSessionId,
   SidebarBrowserCollabStore,
 } from "../src/client/collab/collab-store.ts";
@@ -510,6 +512,133 @@ describe("collaborative attach-only RemoteFrame & BrowserController", () => {
     ]);
 
     await frame.dispose();
+  });
+
+  it("persists attachOnly only when true and keeps non-collab popup tabs in remote attach-only mode", () => {
+    setupBrowserEnv();
+    const target = { url: "https://oauth.example/callback", title: "OAuth" };
+    expect(browserAddressCheckpoint(target, 1)).not.toHaveProperty("attachOnly");
+    expect(browserAddressCheckpoint(target, 1, { attachOnly: false })).not.toHaveProperty(
+      "attachOnly",
+    );
+    expect(
+      browserAddressCheckpoint(target, 1, {
+        attachOnly: true,
+        remoteTabKey: "popup:oauth-1",
+      }),
+    ).toMatchObject({
+      attachOnly: true,
+      remoteTabKey: "popup:oauth-1",
+    });
+    expect(isPopupTabKey("popup:oauth-1")).toBe(true);
+    expect(isPopupTabKey("collab:oauth-1")).toBe(false);
+
+    const persisted: Array<Record<string, unknown>> = [];
+    const presentation = {
+      current: [{ type: "visible", visible: true }],
+      mount: vi.fn(() => () => {}),
+      setNativeIframe: vi.fn(),
+      setEditables: vi.fn(),
+      dispose: vi.fn(),
+    } as unknown as RemotePresentation;
+    const direct = {
+      subscribe: vi.fn(() => () => {}),
+    } as unknown as DirectSession;
+    const abort = new AbortController();
+    const controller = new BrowserController({
+      tabId: "tab-popup-persist" as TabId,
+      signal: abort.signal,
+      applicationOrigin: "http://127.0.0.1:4400",
+      initial: undefined,
+      actions: {
+        replace: (_tabId: string, state: Record<string, unknown>) => {
+          persisted.push(state);
+        },
+        forget: vi.fn(),
+      } as never,
+      remoteTabKey: "popup:oauth-1",
+      collabTab: false,
+      attachOnly: true,
+      openTab: vi.fn(),
+      preferences: {
+        searchEngine: () => "google",
+        addressOpening: () => "sidebar",
+        openExternal: vi.fn(),
+      },
+      createPage: (options) => {
+        const frame = new RemoteFrame(
+          options,
+          "popup:oauth-1",
+          presentation,
+          direct,
+          { sessionId: "thread-9", isLocalOrigin: () => true },
+          { forceStream: true, collabTab: false, attachOnly: true },
+        );
+        return { frame, presentation };
+      },
+    });
+
+    controller.mount("viewport-popup-persist");
+    controller.start(undefined, true);
+    expect(persisted.at(-1)).toMatchObject({
+      attachOnly: true,
+      remoteTabKey: "popup:oauth-1",
+    });
+    expect(persisted.at(-1)).not.toHaveProperty("collabTab");
+
+    const socket = FakeSocket.instances[0]!;
+    socket.emitOpen();
+    socket.emitJson({
+      type: "state",
+      url: "https://oauth.example/step-2",
+      title: "Step 2",
+      loading: false,
+      canGoBack: false,
+      canGoForward: false,
+      error: undefined,
+    });
+    expect(persisted.at(-1)).toMatchObject({
+      attachOnly: true,
+      remoteTabKey: "popup:oauth-1",
+      entries: [{ url: "https://oauth.example/step-2", title: "Step 2" }],
+    });
+    expect(persisted.at(-1)).not.toHaveProperty("collabTab");
+
+    // Re-mounting with only persisted state restores attachOnly without sending navigate.
+    const restoredAbort = new AbortController();
+    const restoredController = new BrowserController({
+      tabId: "tab-popup-persist" as TabId,
+      signal: restoredAbort.signal,
+      applicationOrigin: "http://127.0.0.1:4400",
+      initial: persisted.at(-1) as never,
+      actions: { replace: vi.fn(), forget: vi.fn() } as never,
+      remoteTabKey: "popup:oauth-1",
+      openTab: vi.fn(),
+      preferences: {
+        searchEngine: () => "google",
+        addressOpening: () => "sidebar",
+        openExternal: vi.fn(),
+      },
+      createPage: (options) => {
+        const frame = new RemoteFrame(options, "popup:oauth-1", presentation, direct, {
+          sessionId: "thread-9",
+          isLocalOrigin: () => true,
+        });
+        return { frame, presentation };
+      },
+    });
+    restoredController.mount("viewport-popup-restored");
+    restoredController.start(undefined, true);
+    const restoredSocket = FakeSocket.instances[1]!;
+    restoredSocket.emitOpen();
+    expect(
+      restoredSocket.sent
+        .map((raw) => JSON.parse(raw) as { type: string })
+        .filter((msg) => msg.type === "navigate"),
+    ).toHaveLength(0);
+
+    void controller.dispose();
+    void restoredController.dispose();
   });
 });
 

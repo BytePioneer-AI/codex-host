@@ -40,6 +40,7 @@ import type { BrowserInjected, BrowserPreferences } from "./browser/BrowserContr
 import {
   decodeSessionIdentity,
   isCollabTabKey,
+  isPopupTabKey,
   matchesSessionId,
   parseSidebarBrowserCollabTabsPayload,
   SidebarBrowserCollabStore,
@@ -154,8 +155,17 @@ function isCollabPageOptions(options: BrowserPageOptions): boolean {
   );
 }
 
+function isAttachOnlyPageOptions(options: BrowserPageOptions): boolean {
+  if (options.attachOnly !== undefined) return options.attachOnly;
+  return (
+    options.initial?.attachOnly === true ||
+    isPopupTabKey(options.remoteTabKey) ||
+    isPopupTabKey(options.initial?.remoteTabKey)
+  );
+}
+
 function usesRemoteStreamPage(options: BrowserPageOptions): boolean {
-  return isCollabPageOptions(options) || options.attachOnly === true;
+  return isCollabPageOptions(options) || isAttachOnlyPageOptions(options);
 }
 
 function resolveRemoteTabKey(
@@ -655,8 +665,9 @@ export function apply(ctx: Context): void {
   const createStreamRemotePage = (
     sessionId: BrowserBodyProps["sessionId"],
     options: BrowserPageOptions,
-  ) =>
-    createRemotePage(
+  ) => {
+    const attachOnly = isAttachOnlyPageOptions(options);
+    return createRemotePage(
       options,
       resolveRemoteTabKey(sessionId, options),
       t("remote.input"),
@@ -666,11 +677,12 @@ export function apply(ctx: Context): void {
         forceStream: true,
         collabTab: isCollabPageOptions(options),
         ...(options.createdByAgent === undefined ? {} : { createdByAgent: options.createdByAgent }),
-        ...(options.attachOnly === true ? { attachOnly: true } : {}),
+        ...(attachOnly ? { attachOnly: true } : {}),
         collabStore,
         onTouchTakeover,
       },
     );
+  };
   if (desktop !== undefined) {
     ctx.inject(["workspaces"], (scope) => {
       installFrames(scope, (sessionId) => (options) => {
@@ -693,6 +705,7 @@ export function apply(ctx: Context): void {
   } else {
     installFrames(ctx, (sessionId) => (options) => {
       const collab = isCollabPageOptions(options);
+      const attachOnly = isAttachOnlyPageOptions(options);
       return createRemotePage(
         options,
         resolveRemoteTabKey(sessionId, options),
@@ -700,12 +713,12 @@ export function apply(ctx: Context): void {
         direct,
         String(sessionId),
         {
-          forceStream: collab || options.attachOnly === true,
+          forceStream: collab || attachOnly,
           collabTab: collab,
           ...(options.createdByAgent === undefined
             ? {}
             : { createdByAgent: options.createdByAgent }),
-          ...(options.attachOnly === true ? { attachOnly: true } : {}),
+          ...(attachOnly ? { attachOnly: true } : {}),
           collabStore,
           onTouchTakeover,
         },

@@ -14,6 +14,7 @@ import type { Duplex } from "node:stream";
 import type { BrowserContext, Page } from "playwright-core";
 import { WebSocketServer, type WebSocket } from "ws";
 import {
+  SIDEBAR_BROWSER_MAX_URL_LENGTH,
   SIDEBAR_BROWSER_TAB_PARAM,
   isSidebarBrowserTabKey,
   type SidebarBrowserCollabTabSummary,
@@ -529,7 +530,10 @@ export class SidebarBrowser {
       if (viewerNotified || this.tabs.get(newKey) !== adoptedTab) return;
       viewerNotified = true;
       const rawUrl = adoptedTab.currentDisplayUrl() ?? page.url();
-      const url = rawUrl && rawUrl !== "about:blank" ? rawUrl : "";
+      const url =
+        rawUrl && rawUrl !== "about:blank" && rawUrl.length <= SIDEBAR_BROWSER_MAX_URL_LENGTH
+          ? rawUrl
+          : "";
       openerTab.openRequested({
         url,
         tabKey: newKey,

@@ -31,7 +31,11 @@ import {
 import type { BrowserPageOptions } from "../browser/BrowserPage.ts";
 import { browserAddressCheckpoint, currentBrowserTarget } from "../browser/BrowserPersistence.ts";
 import { parseBrowserAddress, type BrowserTarget } from "../browser/url.ts";
-import { isCollabTabKey, type SidebarBrowserCollabStore } from "../collab/collab-store.ts";
+import {
+  isCollabTabKey,
+  isPopupTabKey,
+  type SidebarBrowserCollabStore,
+} from "../collab/collab-store.ts";
 import { DirectFrames } from "./DirectFrames.ts";
 import type { DirectSession } from "./DirectSession.ts";
 import {
@@ -147,6 +151,7 @@ export class RemoteFrame implements BrowserFrame {
     | Omit<DispatchSidebarBrowserDownloadEventOptions, "onRemoteDownload" | "onDownloadEvent">
     | undefined;
   private readonly completedDownloadIds = new Set<string>();
+  private readonly attachOnly: boolean;
   private optimisticTakeoverBaseRevision: number | undefined;
   private unregisterCollabControl: (() => void) | undefined;
   private pendingAnnotate = false;
@@ -169,13 +174,17 @@ export class RemoteFrame implements BrowserFrame {
     streamOptions?: RemoteFrameStreamOptions,
   ) {
     this.checkpoint = currentBrowserTarget(options.initial);
-    const attachOnly = streamOptions?.attachOnly === true || options.attachOnly === true;
+    this.attachOnly =
+      streamOptions?.attachOnly === true ||
+      options.attachOnly === true ||
+      options.initial?.attachOnly === true ||
+      isPopupTabKey(key);
     this.collabTab =
       streamOptions?.collabTab === true ||
       options.collabTab === true ||
       options.initial?.collabTab === true ||
       isCollabTabKey(key);
-    this.forceStream = streamOptions?.forceStream === true || this.collabTab || attachOnly;
+    this.forceStream = streamOptions?.forceStream === true || this.collabTab || this.attachOnly;
     this.sessionId = streamOptions?.sessionId ?? forward?.sessionId;
     this.collabStore = streamOptions?.collabStore;
     this.onDownloadEvent = streamOptions?.onDownloadEvent;
@@ -187,7 +196,7 @@ export class RemoteFrame implements BrowserFrame {
       options.createdByAgent ??
       options.initial?.createdByAgent ??
       initialSummary?.createdByAgent;
-    const seedUrl = attachOnly
+    const seedUrl = this.attachOnly
       ? (options.initialDisplayUrl ?? initialSummary?.displayUrl ?? this.checkpoint?.url)
       : undefined;
     const parsedSeed = seedUrl === undefined ? undefined : parseBrowserAddress(seedUrl);
@@ -1056,9 +1065,10 @@ export class RemoteFrame implements BrowserFrame {
       browserAddressCheckpoint(
         target,
         ++this.revision,
-        this.collabTab
+        this.collabTab || this.attachOnly
           ? {
-              collabTab: true,
+              ...(this.collabTab ? { collabTab: true } : {}),
+              ...(this.attachOnly ? { attachOnly: true } : {}),
               remoteTabKey: this.key,
               ...(createdByAgent === undefined ? {} : { createdByAgent }),
             }

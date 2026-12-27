@@ -435,7 +435,7 @@ export class SidebarBrowserTab {
   ): Promise<{ page: Page; pageInstanceId: string }> {
     const adopted = await (this.opening ??= adoptPopupPage(page, {
       attach: () => this.attachPage(page),
-      markBlankLoading: () => this.publish({ ...this.state, loading: true }),
+      setLoading: (loading) => this.publish({ ...this.state, loading }),
       observe: () => this.observe(),
       refreshAfterSettle: () => {
         this.editables.refresh();

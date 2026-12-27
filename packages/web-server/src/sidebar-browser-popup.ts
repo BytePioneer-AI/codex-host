@@ -28,9 +28,21 @@ export async function settleAdoptedPopupPage(page: Page): Promise<void> {
   }
 }
 
+/** True when a freshly adopted popup remained on `about:blank` with a ready document. */
+export async function isSettledBlankPopupPage(page: Page): Promise<boolean> {
+  if (page.isClosed() || page.url() !== "about:blank") return false;
+  if (typeof page.evaluate !== "function") return true;
+  try {
+    const readyState = await page.evaluate(() => document.readyState);
+    return readyState === "interactive" || readyState === "complete";
+  } catch {
+    return false;
+  }
+}
+
 export interface AdoptPopupPageHooks {
   readonly attach: () => Promise<unknown>;
-  readonly markBlankLoading: () => void;
+  readonly setLoading: (loading: boolean) => void;
   readonly observe: () => Promise<void>;
   readonly refreshAfterSettle: () => void;
   readonly onAttached?: () => void;
@@ -39,13 +51,19 @@ export interface AdoptPopupPageHooks {
 /** Attach an already-created popup page, notify listeners immediately, then observe once settled. */
 export async function adoptPopupPage(page: Page, hooks: AdoptPopupPageHooks): Promise<Page> {
   await hooks.attach();
+  let markedBlankLoading = false;
   if (!page.isClosed()) {
-    if (page.url() === "about:blank") hooks.markBlankLoading();
-    else await hooks.observe();
+    if (page.url() === "about:blank") {
+      markedBlankLoading = true;
+      hooks.setLoading(true);
+    } else await hooks.observe();
     hooks.onAttached?.();
   }
   await settleAdoptedPopupPage(page);
   if (!page.isClosed()) {
+    if (markedBlankLoading && (await isSettledBlankPopupPage(page))) {
+      hooks.setLoading(false);
+    }
     await hooks.observe();
     hooks.refreshAfterSettle();
   }

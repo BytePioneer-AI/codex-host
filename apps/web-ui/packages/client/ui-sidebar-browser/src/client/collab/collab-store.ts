@@ -9,6 +9,7 @@ import {
 } from "@codexhost/shared-contracts/sidebar-browser";
 
 const COLLAB_TAB_PREFIX = "collab:";
+const POPUP_TAB_PREFIX = "popup:";
 const REMOTE_SESSION_PREFIX = "web-remote:";
 const REMOTE_DRAFT_PREFIX = "web-remote:draft-";
 const REMOTE_CONTROL_PREFIX = "remote-control:";
@@ -103,6 +104,10 @@ export function matchesSessionId(
 
 export function isCollabTabKey(tabKey: string | undefined): boolean {
   return typeof tabKey === "string" && tabKey.startsWith(COLLAB_TAB_PREFIX);
+}
+
+export function isPopupTabKey(tabKey: string | undefined): boolean {
+  return typeof tabKey === "string" && tabKey.startsWith(POPUP_TAB_PREFIX);
 }
 
 export function buildCollabTabKey(sessionId: string, tabId: string): string {

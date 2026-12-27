@@ -35,6 +35,7 @@ import type { BrowserStore } from "../browser/store.ts";
 import {
   buildCollabTabKey,
   isCollabTabKey,
+  isPopupTabKey,
   type SidebarBrowserCollabStore,
 } from "../collab/collab-store.ts";
 import { getSidebarCookieImportBridge, type SidebarBrowserCookieOffer } from "../tauri/bridge.ts";
@@ -131,7 +132,10 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
       }
     | undefined;
   const attachOnlyParam = useRef(
-    navParams?.attachOnly === true || (saved?.collabTab === true && navParams?.url === undefined),
+    navParams?.attachOnly === true ||
+      (navParams?.attachOnly !== false &&
+        (saved?.attachOnly === true || isPopupTabKey(navParams?.tabKey ?? saved?.remoteTabKey))) ||
+      (saved?.collabTab === true && navParams?.url === undefined),
   );
   const initialUrl = useRef(attachOnlyParam.current ? undefined : navParams?.url);
   const initialDisplayUrl = useRef(
@@ -623,15 +627,14 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
           </section>
         )}
         {restoreTarget === undefined &&
-          !(
-            attachOnlyParam.current &&
-            (target !== undefined ||
-              frame.agentControl?.mode === "agent_driving" ||
-              frame.agentControl?.mode === "awaiting_user" ||
-              frame.agentControl?.mode === "user_control")
-          ) &&
-          (target === undefined || frame.loading) &&
-          error === undefined && (
+          error === undefined &&
+          (attachOnlyParam.current
+            ? frame.loading &&
+              target === undefined &&
+              frame.agentControl?.mode !== "agent_driving" &&
+              frame.agentControl?.mode !== "awaiting_user" &&
+              frame.agentControl?.mode !== "user_control"
+            : target === undefined || frame.loading) && (
             <div className={css.placeholder}>
               <div className={css.start}>
                 {target === undefined && !attachOnlyParam.current ? (

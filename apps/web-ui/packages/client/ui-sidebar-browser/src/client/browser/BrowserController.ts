@@ -94,9 +94,11 @@ export class BrowserController implements HostObservable<BrowserControllerState>
       persist: (state) => {
         if (this.disposed) return;
         const createdByAgent = state.createdByAgent ?? options.createdByAgent;
+        const attachOnly = options.attachOnly === true || state.attachOnly === true;
         const enriched: BrowserTabState = {
           ...state,
           ...(options.collabTab === true || state.collabTab === true ? { collabTab: true } : {}),
+          ...(attachOnly ? { attachOnly: true } : {}),
           ...(options.remoteTabKey !== undefined
             ? { remoteTabKey: options.remoteTabKey }
             : state.remoteTabKey !== undefined
@@ -169,6 +171,7 @@ export class BrowserController implements HostObservable<BrowserControllerState>
             : { status: "known", revision: 0 },
         failure: undefined,
         ...(options.collabTab === true ? { collabTab: true } : {}),
+        ...(options.attachOnly === true ? { attachOnly: true } : {}),
         ...(options.remoteTabKey === undefined ? {} : { remoteTabKey: options.remoteTabKey }),
         ...(options.createdByAgent === undefined ? {} : { createdByAgent: options.createdByAgent }),
       };

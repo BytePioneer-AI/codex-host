@@ -1518,7 +1518,7 @@ describe("Pi HarnessAdapter Session", () => {
     await adapter.close();
   });
 
-  it("declares native auto titles and republishes Pi's Session name when a known Session opens", async () => {
+  it("republishes Pi's Session name when a known Session opens", async () => {
     const { adapter, dependencies, transports } = fixture();
     vi.mocked(dependencies.createTransport).mockImplementationOnce((options) => {
       const transport = new FakePiTransport();
@@ -1541,7 +1541,6 @@ describe("Pi HarnessAdapter Session", () => {
 
     const opened = await adapter.open({ kind: "resume", cwd: "/synthetic", nativeRef });
     if (!opened.ok) throw new Error(opened.error.message);
-    expect(opened.value.capabilities.nativeAutoTitle).toBe(true);
     await expect(nextEvent(opened.value.outputs[Symbol.asyncIterator]())).resolves.toEqual({
       type: "session.title.changed",
       title: "Refactor auth module",
@@ -1553,7 +1552,6 @@ describe("Pi HarnessAdapter Session", () => {
   it("publishes a live Pi Session name only once and ignores blank or cleared names", async () => {
     const { adapter, transports } = fixture();
     const session = await openSession(adapter);
-    expect(session.capabilities.nativeAutoTitle).toBe(true);
     const iterator = session.outputs[Symbol.asyncIterator]();
     await session.execute(textTurn("bootstrap"));
     const transport = transports[0];
@@ -1609,6 +1607,65 @@ describe("Pi HarnessAdapter Session", () => {
     expect((await nextEvent(iterator)).type).toBe("turn.started");
     expect((await nextEvent(iterator)).type).toBe("item.started");
     await session.close();
+  });
+
+  it("withholds a Model catalog reload candidate's Session name until the candidate is adopted", async () => {
+    const sessionDir = await mkdtemp(path.join(os.tmpdir(), "codexhost-pi-reload-title-"));
+    const sessionFile = path.join(sessionDir, "persisted.jsonl");
+    await writeFile(
+      sessionFile,
+      `${JSON.stringify({
+        type: "session",
+        version: 3,
+        id: "pi-session-1",
+        timestamp: "2026-01-01T00:00:00.000Z",
+        cwd: "/synthetic",
+      })}\n`,
+      "utf8",
+    );
+    try {
+      const transports: FakePiTransport[] = [];
+      const adapter = new PiAdapter(
+        {},
+        {
+          createTransport: (options) => {
+            const transport = new FakePiTransport();
+            transport.options = options;
+            transport.state = { ...transport.state, sessionFile };
+            if (transports.length === 1) {
+              transport.start.mockImplementationOnce(async () => {
+                transport.titleHandler?.("Candidate name");
+              });
+              transport.getAvailableModels.mockRejectedValueOnce(new Error("catalog read failed"));
+            }
+            transports.push(transport);
+            return transport;
+          },
+        },
+      );
+      const session = await openSession(adapter);
+      const iterator = session.outputs[Symbol.asyncIterator]();
+      await session.readSnapshot();
+      await nextEvent(iterator); // session.state.changed
+      await expect(
+        session.execute({
+          type: "model.select",
+          model: encodePiModelRef({ provider: "cpa", id: "unlisted" }),
+        }),
+      ).resolves.toMatchObject({ ok: false });
+      const seen: string[] = [];
+      for (;;) {
+        const event = await nextEvent(iterator);
+        seen.push(event.type);
+        if (event.type === "session.faulted") break;
+      }
+      expect(seen).not.toContain("session.title.changed");
+      expect(transports).toHaveLength(2);
+      expect(transports[1]?.titleHandler).not.toBeNull();
+      await adapter.close();
+    } finally {
+      await rm(sessionDir, { recursive: true, force: true });
+    }
   });
 
   it("resumes an import-discovered locator, projects history, and continues the same native session", async () => {

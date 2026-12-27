@@ -471,7 +471,6 @@ class PiHarnessSession implements HarnessSession {
   #usageGeneration = 0;
   #usageRefreshSequence = 0;
   #nativeTitlePublished = false;
-  #nativeTitleReady = false;
   #pendingNativeTitle: string | null | undefined;
 
   constructor(
@@ -508,8 +507,6 @@ class PiHarnessSession implements HarnessSession {
       history: { fork: true, forkAcrossCwd: true, rollbackLastTurn: true },
       autonomousTurns: { observe: true },
       subagents: { observe: true, readTranscript: true },
-      // Pi stores its own Session name (`/name`, `--name`, `setSessionName`); republish it.
-      nativeAutoTitle: true,
       // Root Tools provide an admission window; the transport also checks native receipt order.
       confirmedSteer: "text" as const,
       get steer(): boolean {
@@ -546,7 +543,6 @@ class PiHarnessSession implements HarnessSession {
     this.#event({ type: "usage.history", complete: usageHistory.complete });
     if (this.#transport) {
       this.#bindAutonomousTurnHandler(this.#transport);
-      this.#nativeTitleReady = true;
       this.#observeNativeTitle(this.#transport.state.sessionName);
     }
   }
@@ -1024,12 +1020,14 @@ class PiHarnessSession implements HarnessSession {
       this.#transport = nextTransport;
       this.#ownedNativeSessionId = nextTransport.state.sessionId;
       this.#modelIndex = index;
+      this.#adoptNativeTitle(nextTransport.state.sessionName);
       return { transport: nextTransport, models, index };
     } catch (error) {
       if (replacement && this.#candidateTransport === replacement) {
         this.#candidateTransport = null;
         this.#candidateFault = null;
       }
+      this.#pendingNativeTitle = undefined;
       if (replacement) {
         this.#retiredTransports.add(replacement);
         this.#pendingAutonomousTurns = this.#pendingAutonomousTurns.filter(
@@ -1565,10 +1563,7 @@ class PiHarnessSession implements HarnessSession {
         this.#transport = transport;
         this.#ownedNativeSessionId = transport.state.sessionId;
         this.#publishTransportState(state, thinkingLevels);
-        this.#nativeTitleReady = true;
-        const pendingTitle = this.#pendingNativeTitle;
-        this.#pendingNativeTitle = undefined;
-        this.#observeNativeTitle(pendingTitle !== undefined ? pendingTitle : state.sessionName);
+        this.#adoptNativeTitle(state.sessionName);
         this.#drainPendingAutonomousTurns(transport);
         return transport;
       })
@@ -1618,9 +1613,9 @@ class PiHarnessSession implements HarnessSession {
     });
     transport.setSessionTitleHandler?.((name) => {
       if (this.#phase !== "open") return;
-      // Before the first state publish the Host Thread may still be creating and would drop
-      // the title; keep the latest name for the adoption point to publish.
-      if (!this.#nativeTitleReady) this.#pendingNativeTitle = name;
+      // Only an adopted transport may publish: the Host Thread can still be creating before the
+      // first state publish, and a catalog-reload candidate is not verified yet.
+      if (this.#transport !== transport) this.#pendingNativeTitle = name;
       else this.#observeNativeTitle(name);
     });
     if (transport.setAutonomousTurnLifecycleHandler) {
@@ -1890,10 +1885,15 @@ class PiHarnessSession implements HarnessSession {
     this.#event({ type: "session.state.changed", state: this.#state });
   }
 
+  #adoptNativeTitle(sessionName: string | null | undefined): void {
+    const pendingTitle = this.#pendingNativeTitle;
+    this.#pendingNativeTitle = undefined;
+    this.#observeNativeTitle(pendingTitle === undefined ? sessionName : pendingTitle);
+  }
+
   /**
    * Republishes Pi's native Session name as `session.title.changed`, at most once: the Host keeps
-   * only the first native title while its Thread is unnamed or prompt-fallback, and a missing or
-   * blank name leaves the prompt fallback in place.
+   * only a first title while the Thread is unnamed or prompt-fallback; blank names are ignored.
    */
   #observeNativeTitle(name: string | null | undefined): void {
     if (this.#nativeTitlePublished || this.#phase !== "open") return;

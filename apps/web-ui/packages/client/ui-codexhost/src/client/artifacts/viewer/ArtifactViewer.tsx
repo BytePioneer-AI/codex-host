@@ -1,6 +1,7 @@
-/** Unified ArtifactViewer rendered inside right sidebar, main library stage, or mobile BottomSheet. */
+/** Unified full-bleed ArtifactViewer shell with frameless outline, slide-out history, and slim historical strip. */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Clock02Icon, RotateLeft01Icon } from "@hugeicons/core-free-icons";
+import { RotateLeft01Icon } from "@hugeicons/core-free-icons";
+import type { ArtifactSummary } from "@codexhost/shared-contracts/artifacts";
 import {
   BottomSheet,
   Button,
@@ -28,6 +29,8 @@ export interface ArtifactViewerProps {
   readonly requestSeq?: number | undefined;
   readonly hostId?: string | undefined;
   readonly surface: "sidebar" | "main" | "sheet";
+  readonly switcherItems?: readonly ArtifactSummary[] | undefined;
+  readonly onSwitchArtifact?: ((artifactId: string) => void) | undefined;
   readonly onBack?: (() => void) | undefined;
   readonly onDeleted?: ((artifactId: string) => void) | undefined;
   readonly t: ArtifactsTranslate;
@@ -41,7 +44,7 @@ interface ToastState {
 
 function tierFromWidth(width: number, surface: ArtifactViewerProps["surface"]): ViewerLayoutTier {
   if (surface === "sheet" || width < 460) return "narrow";
-  if (width >= 760) return "wide";
+  if (width >= 1040) return "wide";
   return "medium";
 }
 
@@ -54,6 +57,8 @@ export function ArtifactViewer({
   requestSeq = 0,
   hostId,
   surface,
+  switcherItems,
+  onSwitchArtifact,
   onBack,
   onDeleted,
   t,
@@ -61,7 +66,9 @@ export function ArtifactViewer({
   const rootRef = useRef<HTMLDivElement | null>(null);
   const autoOpenedTocRef = useRef(false);
   const toastSeqRef = useRef(1);
-  const [containerWidth, setContainerWidth] = useState(surface === "sheet" ? 390 : 680);
+  const [containerWidth, setContainerWidth] = useState(
+    surface === "sheet" ? 390 : surface === "main" ? 1120 : 600,
+  );
   const [outlineOpen, setOutlineOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [pendingLeaveAction, setPendingLeaveAction] = useState<(() => void) | null>(null);
@@ -178,7 +185,7 @@ export function ArtifactViewer({
         state.setCompareFrom(from);
         state.setCompareTo(to);
         state.setMode("compare");
-        if (layoutTier === "narrow") setHistoryOpen(false);
+        if (layoutTier !== "wide") setHistoryOpen(false);
       });
     },
     [guardUnsaved, layoutTier, state],
@@ -187,9 +194,7 @@ export function ArtifactViewer({
   useEffect(() => {
     if (!canEdit || state.mode !== "read") return;
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.metaKey || event.ctrlKey || event.altKey || event.key.toLowerCase() !== "e") {
-        return;
-      }
+      if (event.metaKey || event.ctrlKey || event.altKey || event.key.toLowerCase() !== "e") return;
       const target = event.target as HTMLElement | null;
       if (
         target !== null &&
@@ -222,7 +227,7 @@ export function ArtifactViewer({
   const toggleOutline = useCallback(() => {
     setOutlineOpen((prev) => {
       const next = !prev;
-      if (next && layoutTier === "medium") setHistoryOpen(false);
+      if (next && layoutTier !== "wide") setHistoryOpen(false);
       return next;
     });
   }, [layoutTier]);
@@ -230,7 +235,7 @@ export function ArtifactViewer({
   const toggleHistory = useCallback(() => {
     setHistoryOpen((prev) => {
       const next = !prev;
-      if (next && layoutTier === "medium") setOutlineOpen(false);
+      if (next && layoutTier !== "wide") setOutlineOpen(false);
       return next;
     });
   }, [layoutTier]);
@@ -245,14 +250,16 @@ export function ArtifactViewer({
     >
       {state.detail !== null && (
         <ArtifactViewerBar
+          artifactId={artifactId}
           title={state.detail.artifact.title}
           kind={state.detail.artifact.kind}
           activeVersion={activeVersion}
           headVersion={headVersion}
           versions={state.versions}
+          switcherItems={switcherItems}
           mode={state.mode}
           layoutTier={layoutTier}
-          compact={surface === "sidebar"}
+          surface={surface}
           isDeleted={isDeleted}
           canEdit={canEdit}
           showOutlineToggle={state.mode === "read" && headings.length >= 2}
@@ -261,6 +268,11 @@ export function ArtifactViewer({
           exporting={exporting}
           showBack={onBack !== undefined}
           onBack={onBack !== undefined ? () => guardUnsaved(onBack) : undefined}
+          onSwitchArtifact={
+            onSwitchArtifact !== undefined
+              ? (nextId) => guardUnsaved(() => onSwitchArtifact(nextId))
+              : undefined
+          }
           onModeChange={handleModeChange}
           onSelectVersion={handleSelectVersion}
           onRename={state.handleRename}
@@ -275,12 +287,14 @@ export function ArtifactViewer({
       )}
 
       {isHistorical && (
-        <div className={css.banner} role="status" data-artifact-historical-banner="">
-          <span className={css.bannerText}>
-            <UiIcon icon={Clock02Icon} size={14} />
-            {t("historical.banner", { version: activeVersion })}
-          </span>
-          <div className={css.bannerActions}>
+        <div className={css.historicalStrip} role="status" data-artifact-historical-banner="">
+          <div className={css.historicalLead}>
+            <span className={css.historicalDot} aria-hidden="true" />
+            <span className={css.historicalText}>
+              {t("historical.banner", { version: activeVersion })}
+            </span>
+          </div>
+          <div className={css.historicalActions}>
             <Button variant="ghost" size="sm" onClick={() => handleSelectVersion(headVersion)}>
               {t("action.returnLatest")}
             </Button>
@@ -322,6 +336,7 @@ export function ArtifactViewer({
           <ArtifactDocumentView
             mode={state.mode}
             layoutTier={layoutTier}
+            containerWidth={containerWidth}
             canSplitEdit={canSplitEdit}
             content={state.content}
             entryPath={state.detail.artifact.entryPath}

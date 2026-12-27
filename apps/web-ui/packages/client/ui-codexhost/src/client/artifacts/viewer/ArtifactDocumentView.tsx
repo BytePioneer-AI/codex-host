@@ -1,5 +1,6 @@
-/** Document viewer surface: Markdown reader with TOC, DiffBlock comparison, and editor bridge. */
+/** Document viewer surface: full-bleed centered paper with floating TOC, DiffBlock, and editor bridge. */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import clsx from "clsx";
 import type { ArtifactDiffResult } from "@codexhost/shared-contracts/artifacts";
 import {
   BottomSheet,
@@ -10,13 +11,13 @@ import {
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import {
   collectRenderedMarkdownHeadings,
-  MarkdownToc,
   type MarkdownHeading,
 } from "@deepseek-ai/dsh-client-ui-sidebar-documentpreview/markdown-toc";
 import type { ArtifactViewerMode } from "../artifacts-store.ts";
 import { buildArtifactDiffLabels, buildArtifactMarkdownLabels } from "../artifact-format.ts";
 import type { ArtifactsTranslate } from "../locales.ts";
 import { ArtifactDocumentEditor, type ConflictState } from "./ArtifactDocumentEditor.tsx";
+import { ArtifactOutlineCard } from "./ArtifactOutlineCard.tsx";
 import type { ViewerLayoutTier } from "./ArtifactViewerBar.tsx";
 import css from "./ArtifactDocumentView.module.css";
 
@@ -25,6 +26,7 @@ export type { ConflictState };
 export interface ArtifactDocumentViewProps {
   readonly mode: ArtifactViewerMode;
   readonly layoutTier: ViewerLayoutTier;
+  readonly containerWidth: number;
   readonly canSplitEdit: boolean;
   readonly content: string;
   readonly entryPath: string;
@@ -51,6 +53,7 @@ export interface ArtifactDocumentViewProps {
 export function ArtifactDocumentView({
   mode,
   layoutTier,
+  containerWidth,
   canSplitEdit,
   content,
   entryPath,
@@ -89,7 +92,7 @@ export function ArtifactDocumentView({
     let active = 0;
     for (let i = 0; i < elements.length; i += 1) {
       const el = elements[i]!;
-      if (el.getBoundingClientRect().top - scrollerTop <= 48) active = i;
+      if (el.getBoundingClientRect().top - scrollerTop <= 56) active = i;
       else break;
     }
     setActiveHeadingIndex((prev) => (prev === active ? prev : active));
@@ -118,7 +121,7 @@ export function ArtifactDocumentView({
     if (targetEl === undefined) return;
     const scrollerRect = scroller.getBoundingClientRect();
     const targetRect = targetEl.getBoundingClientRect();
-    const top = Math.max(0, scroller.scrollTop + targetRect.top - scrollerRect.top - 16);
+    const top = Math.max(0, scroller.scrollTop + targetRect.top - scrollerRect.top - 24);
     scroller.scrollTo({ top, behavior });
     setActiveHeadingIndex(index);
   }, []);
@@ -135,26 +138,6 @@ export function ArtifactDocumentView({
     });
     return () => cancelAnimationFrame(frame);
   }, [anchor, anchorSeq, headings, mode, scrollToHeadingIndex]);
-
-  const tocTranslate = useCallback(
-    (key: string): string => {
-      switch (key) {
-        case "toc.title":
-          return t("toc.title");
-        case "toc.close":
-          return t("toc.close");
-        case "toc.searchPlaceholder":
-          return t("toc.searchPlaceholder");
-        case "toc.clearSearch":
-          return t("toc.clearSearch");
-        case "toc.empty":
-          return t("toc.empty");
-        default:
-          return key;
-      }
-    },
-    [t],
-  );
 
   const diffHunks = useMemo<DiffHunk[]>(() => {
     if (diff === null) return [];
@@ -190,29 +173,31 @@ export function ArtifactDocumentView({
     return (
       <div className={css.stage}>
         <div className={css.comparePane} data-artifact-compare-view="">
-          <div className={css.compareBar}>
-            <span>
-              {t("diff.compareLabel", { from: compareFromVersion, to: compareToVersion })}
-            </span>
-            {diff !== null && (
-              <span className={css.compareStats}>
-                <span className={css.addedStat}>+{diffTotalsCount.added}</span>
-                <span className={css.removedStat}>-{diffTotalsCount.removed}</span>
+          <div className={css.compareInner}>
+            <div className={css.compareBar}>
+              <span>
+                {t("diff.compareLabel", { from: compareFromVersion, to: compareToVersion })}
               </span>
+              {diff !== null && (
+                <span className={css.compareStats}>
+                  <span className={css.addedStat}>+{diffTotalsCount.added}</span>
+                  <span className={css.removedStat}>-{diffTotalsCount.removed}</span>
+                </span>
+              )}
+            </div>
+            {diffLoading ? (
+              <div className={css.emptyState}>
+                <Skeleton height={22} />
+                <Skeleton height={120} />
+              </div>
+            ) : diffHunks.length === 0 ? (
+              <div className={css.emptyState}>
+                {t("diff.empty", { from: compareFromVersion, to: compareToVersion })}
+              </div>
+            ) : (
+              <DiffBlock diffs={diffHunks} labels={diffLabels} maxLines={400} />
             )}
           </div>
-          {diffLoading ? (
-            <div className={css.emptyState}>
-              <Skeleton height={22} />
-              <Skeleton height={120} />
-            </div>
-          ) : diffHunks.length === 0 ? (
-            <div className={css.emptyState}>
-              {t("diff.empty", { from: compareFromVersion, to: compareToVersion })}
-            </div>
-          ) : (
-            <DiffBlock diffs={diffHunks} labels={diffLabels} maxLines={400} />
-          )}
         </div>
       </div>
     );
@@ -238,26 +223,27 @@ export function ArtifactDocumentView({
     );
   }
 
-  const showDockedToc = layoutTier === "wide" && outlineOpen && headings.length >= 2;
-  const showOverlayToc = layoutTier === "medium" && outlineOpen && headings.length >= 2;
+  const showFloatingToc = layoutTier === "wide" && outlineOpen && headings.length >= 2;
+  const showPopoverToc = layoutTier === "medium" && outlineOpen && headings.length >= 2;
   const showSheetToc = layoutTier === "narrow" && outlineOpen && headings.length >= 2;
+  const needsLeftClearance = showFloatingToc && containerWidth < 1260;
 
   return (
     <div className={css.stage}>
-      {(showDockedToc || showOverlayToc) && (
-        <MarkdownToc
+      {(showFloatingToc || showPopoverToc) && (
+        <ArtifactOutlineCard
           headings={headings}
           activeIndex={activeHeadingIndex}
-          mode={showDockedToc ? "docked" : "overlay"}
+          mode={showFloatingToc ? "floating" : "popover"}
           onSelect={(heading) => scrollToHeadingIndex(heading.index, "smooth")}
           onClose={onCloseOutline}
-          t={tocTranslate as never}
+          t={t}
         />
       )}
 
       <div
         ref={scrollportRef}
-        className={css.readPane}
+        className={clsx(css.readPane, needsLeftClearance && css.readPaneWithTocClearance)}
         onScroll={handleReadScroll}
         data-artifact-read-view=""
       >
@@ -268,16 +254,13 @@ export function ArtifactDocumentView({
 
       {showSheetToc && (
         <BottomSheet open title={t("toc.title")} onClose={onCloseOutline} dataSheet="artifact-toc">
-          <MarkdownToc
+          <ArtifactOutlineCard
             headings={headings}
             activeIndex={activeHeadingIndex}
-            mode="docked"
-            onSelect={(heading) => {
-              scrollToHeadingIndex(heading.index, "smooth");
-              onCloseOutline();
-            }}
+            mode="sheet"
+            onSelect={(heading) => scrollToHeadingIndex(heading.index, "smooth")}
             onClose={onCloseOutline}
-            t={tocTranslate as never}
+            t={t}
           />
         </BottomSheet>
       )}

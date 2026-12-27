@@ -1,0 +1,267 @@
+/* Single-layer gallery card: neutral top preview surface + crisp bottom metadata footer. */
+
+.card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border-radius: var(--dsw-alias-settings-card-radius);
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-layer-1);
+  box-shadow: var(--dsw-shadow-lv1);
+  overflow: hidden;
+  transition:
+    transform var(--dsw-duration-normal) var(--dsw-ease-out),
+    border-color var(--dsw-duration-normal) var(--dsw-ease-out),
+    box-shadow var(--dsw-duration-normal) var(--dsw-ease-out);
+}
+
+:global(body[data-ds-dark-theme]) .card {
+  box-shadow: none;
+}
+
+.card:not(.cardTrashed):hover,
+.card[data-menu-open="true"] {
+  transform: translateY(-2px);
+  border-color: var(--dsw-alias-border-l3);
+  box-shadow: var(--dsw-elevation-panel-shadow);
+}
+
+:global(body[data-ds-dark-theme]) .card:not(.cardTrashed):hover,
+:global(body[data-ds-dark-theme]) .card[data-menu-open="true"] {
+  border-color: var(--dsw-alias-border-l4);
+  box-shadow: var(--dsw-shadow-lv2);
+}
+
+.card:has(.cardInteractive:focus-visible) {
+  border-color: var(--dsw-alias-brand-primary);
+  box-shadow:
+    0 0 0 2px color-mix(in srgb, var(--dsw-alias-brand-primary) 20%, transparent),
+    var(--dsw-shadow-lv1);
+}
+
+.cardBody {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  outline: none;
+}
+
+.cardInteractive {
+  cursor: pointer;
+}
+
+/* Upper half: calm neutral miniature preview surface (zero ambient glows or nested boxes). */
+.previewArea {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  overflow: hidden;
+  background: var(--dsw-specific-sidebar-fill);
+  border-bottom: var(--dsw-hairline-width) solid var(--dsw-alias-border-l1);
+}
+
+:global(body[data-ds-dark-theme]) .previewArea {
+  background: var(--dsw-alias-bg-base);
+}
+
+.cardTrashed .previewArea {
+  opacity: 0.65;
+  filter: grayscale(0.85);
+}
+
+.kindChip {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 7px 0 4px;
+  border-radius: var(--dsw-radius-sm);
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l1);
+  background: color-mix(in srgb, var(--dsw-alias-bg-base) 90%, transparent);
+  font: var(--dsw-font-xxxs-11);
+  color: var(--dsw-alias-label-secondary);
+}
+
+.kindChipIcon {
+  width: 15px;
+  height: 15px;
+}
+
+/* Lower half: clean title, tabular version badge, relative time, and hover-revealed actions. */
+.footer {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  padding: 12px 14px 13px;
+  background: var(--dsw-alias-bg-layer-1);
+}
+
+.footerTop {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  padding-right: 28px;
+}
+
+.cardTrashed .footerTop {
+  padding-right: 0;
+}
+
+.title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: var(--dsw-font-s-strong-14);
+  letter-spacing: var(--dsw-tracking-ui);
+  color: var(--dsw-alias-label-primary);
+}
+
+.cardTrashed .title {
+  color: var(--dsw-alias-label-secondary);
+}
+
+.renameInput {
+  min-width: 0;
+  width: 100%;
+  height: 24px;
+  box-sizing: border-box;
+  padding: 0 7px;
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-brand-primary);
+  border-radius: var(--dsw-radius-xs);
+  background: var(--dsw-alias-bg-base);
+  color: var(--dsw-alias-label-primary);
+  font: var(--dsw-font-xs-strong-13);
+  outline: none;
+}
+
+.metaRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font: var(--dsw-font-xxs-12);
+  color: var(--dsw-alias-label-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+.versionBadge {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: var(--dsw-radius-xs);
+  background: var(--dsw-specific-sidebar-fill);
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l1);
+  font-family: var(--dsw-font-mono);
+  font-size: var(--dsw-font-xxxs-11-font-size);
+  line-height: 1;
+  color: var(--dsw-alias-label-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.sep {
+  opacity: 0.45;
+}
+
+.time {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.moreWrap {
+  position: absolute;
+  right: 10px;
+  bottom: 34px;
+  opacity: 0;
+  transition: opacity var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.card:hover .moreWrap,
+.card:focus-within .moreWrap,
+.card[data-menu-open="true"] .moreWrap {
+  opacity: 1;
+}
+
+.moreButton {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    color var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.moreButton:hover,
+.moreButton[aria-expanded="true"] {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.moreButton:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-alias-brand-primary);
+  outline-offset: 1px;
+}
+
+.trashFooter {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  padding: 8px 12px 10px;
+  border-top: var(--dsw-hairline-width) solid var(--dsw-alias-border-l1);
+  background: var(--dsw-specific-sidebar-fill);
+}
+
+@media (pointer: coarse) {
+  .moreWrap {
+    opacity: 1;
+    bottom: 28px;
+  }
+
+  .moreButton {
+    width: 36px;
+    height: 36px;
+  }
+
+  .renameInput {
+    height: 36px;
+    font-size: var(--dsw-font-base-16-font-size);
+  }
+
+  .trashFooter :global(button) {
+    min-height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .card,
+  .moreWrap,
+  .moreButton {
+    transition: none;
+  }
+
+  .card:not(.cardTrashed):hover,
+  .card[data-menu-open="true"] {
+    transform: none;
+  }
+}

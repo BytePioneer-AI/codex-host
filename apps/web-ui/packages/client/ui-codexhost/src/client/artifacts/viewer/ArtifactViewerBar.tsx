@@ -1,5 +1,5 @@
-/** Symmetric three-segment top bar shared by sidebar, main stage, and mobile sheet. */
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+/** Lightweight three-segment viewer bar with Artifact Switcher menu and clean right controls. */
+import { useMemo, useState, type ReactNode } from "react";
 import clsx from "clsx";
 import {
   ArrowDown01Icon,
@@ -12,11 +12,14 @@ import {
   MoreHorizontalIcon,
   PencilEdit01Icon,
 } from "@hugeicons/core-free-icons";
-import type { ArtifactKind, ArtifactVersionSummary } from "@codexhost/shared-contracts/artifacts";
+import type {
+  ArtifactKind,
+  ArtifactSummary,
+  ArtifactVersionSummary,
+} from "@codexhost/shared-contracts/artifacts";
 import {
   Button,
   Menu,
-  observeComposition,
   SegmentedControl,
   Tooltip,
   UiIcon,
@@ -24,21 +27,23 @@ import {
   type SegmentedControlOption,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ArtifactViewerMode } from "../artifacts-store.ts";
-import { artifactKindIcon } from "../artifact-format.ts";
 import type { ArtifactsTranslate } from "../locales.ts";
+import { ArtifactBarTitle } from "./ArtifactBarTitle.tsx";
 import css from "./ArtifactViewerBar.module.css";
 
 export type ViewerLayoutTier = "wide" | "medium" | "narrow";
 
 export interface ArtifactViewerBarProps {
+  readonly artifactId: string;
   readonly title: string;
   readonly kind: ArtifactKind;
   readonly activeVersion: number;
   readonly headVersion: number;
   readonly versions: readonly ArtifactVersionSummary[];
+  readonly switcherItems?: readonly ArtifactSummary[] | undefined;
   readonly mode: ArtifactViewerMode;
   readonly layoutTier: ViewerLayoutTier;
-  readonly compact: boolean;
+  readonly surface: "sidebar" | "main" | "sheet";
   readonly isDeleted: boolean;
   readonly canEdit: boolean;
   readonly showOutlineToggle: boolean;
@@ -47,6 +52,7 @@ export interface ArtifactViewerBarProps {
   readonly exporting: boolean;
   readonly showBack?: boolean | undefined;
   readonly onBack?: (() => void) | undefined;
+  readonly onSwitchArtifact?: ((artifactId: string) => void) | undefined;
   readonly onModeChange: (mode: ArtifactViewerMode) => void;
   readonly onSelectVersion: (version: number) => void;
   readonly onRename: (nextTitle: string) => Promise<void>;
@@ -60,14 +66,16 @@ export interface ArtifactViewerBarProps {
 }
 
 export function ArtifactViewerBar({
+  artifactId,
   title,
   kind,
   activeVersion,
   headVersion,
   versions,
+  switcherItems,
   mode,
   layoutTier,
-  compact,
+  surface,
   isDeleted,
   canEdit,
   showOutlineToggle,
@@ -76,6 +84,7 @@ export function ArtifactViewerBar({
   exporting,
   showBack,
   onBack,
+  onSwitchArtifact,
   onModeChange,
   onSelectVersion,
   onRename,
@@ -88,40 +97,9 @@ export function ArtifactViewerBar({
   t,
 }: ArtifactViewerBarProps): ReactNode {
   const [renaming, setRenaming] = useState(false);
-  const [titleDraft, setTitleDraft] = useState(title);
   const [versionMenuOpen, setVersionMenuOpen] = useState(false);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
-  const titleInputRef = useRef<HTMLInputElement | null>(null);
-  const compositionRef = useRef<ReturnType<typeof observeComposition> | null>(null);
-
-  useEffect(() => {
-    setTitleDraft(title);
-  }, [title]);
-
-  useEffect(() => {
-    if (!renaming) return;
-    const input = titleInputRef.current;
-    if (input === null) return;
-    input.focus();
-    input.select();
-    const guard = observeComposition(input.ownerDocument);
-    compositionRef.current = guard;
-    return () => {
-      guard.dispose();
-      if (compositionRef.current === guard) compositionRef.current = null;
-    };
-  }, [renaming]);
-
-  const commitRename = async (): Promise<void> => {
-    const trimmed = titleDraft.trim();
-    setRenaming(false);
-    if (trimmed.length === 0 || trimmed === title) {
-      setTitleDraft(title);
-      return;
-    }
-    await onRename(trimmed);
-  };
 
   const modeOptions = useMemo<readonly SegmentedControlOption<ArtifactViewerMode>[]>(
     () => [
@@ -227,67 +205,53 @@ export function ArtifactViewerBar({
   }, [isDeleted, layoutTier, showOutlineToggle, t]);
 
   const isNarrow = layoutTier === "narrow";
+  const isCompact = surface === "sidebar";
+  const showWordButtons = surface === "main" && layoutTier === "wide";
 
   return (
     <>
       <header
-        className={clsx(css.bar, compact && !isNarrow && css.barCompact, isNarrow && css.barNarrow)}
+        className={clsx(
+          css.bar,
+          isCompact && !isNarrow && css.barCompact,
+          isNarrow && css.barNarrow,
+          surface === "main" && css.barMain,
+        )}
         data-artifact-viewer-bar=""
       >
         <div className={css.left}>
           {showBack && onBack !== undefined && (
-            <Tooltip label={t("action.back")} side="bottom">
+            <Tooltip label={t("library.backToGallery")} side="bottom">
               <Button
                 variant="ghost"
                 size="sm"
-                aria-label={t("action.back")}
+                className={css.barButton}
+                aria-label={t("library.backToGallery")}
                 icon={<UiIcon icon={ArrowLeft01Icon} size={15} />}
                 onClick={onBack}
-              />
+              >
+                {showWordButtons ? t("action.back") : undefined}
+              </Button>
             </Tooltip>
           )}
-          <span className={css.kindIcon} aria-hidden="true">
-            {artifactKindIcon(kind, 15)}
-          </span>
-          {renaming ? (
-            <input
-              ref={titleInputRef}
-              type="text"
-              className={css.titleInput}
-              value={titleDraft}
-              aria-label={t("action.rename")}
-              onChange={(event) => setTitleDraft(event.currentTarget.value)}
-              onBlur={() => void commitRename()}
-              onKeyDown={(event) => {
-                if (
-                  compositionRef.current?.guards(event.nativeEvent) ||
-                  event.nativeEvent.isComposing
-                ) {
-                  return;
-                }
-                if (event.key === "Enter") {
-                  event.preventDefault();
-                  void commitRename();
-                } else if (event.key === "Escape") {
-                  event.preventDefault();
-                  setTitleDraft(title);
-                  setRenaming(false);
-                }
-              }}
-            />
-          ) : (
-            <button
-              type="button"
-              className={css.titleButton}
-              title={title}
-              disabled={isDeleted}
-              onClick={() => {
-                if (!isDeleted) setRenaming(true);
-              }}
-            >
-              {title}
-            </button>
-          )}
+
+          <ArtifactBarTitle
+            artifactId={artifactId}
+            title={title}
+            kind={kind}
+            surface={surface}
+            isDeleted={isDeleted}
+            renaming={renaming}
+            switcherItems={switcherItems}
+            onSwitchArtifact={onSwitchArtifact}
+            onStartRename={() => setRenaming(true)}
+            onCancelRename={() => setRenaming(false)}
+            onCommitRename={async (nextTitle) => {
+              setRenaming(false);
+              await onRename(nextTitle);
+            }}
+            t={t}
+          />
 
           <Menu
             open={versionMenuOpen}
@@ -305,7 +269,7 @@ export function ArtifactViewerBar({
               <Button
                 variant="ghost"
                 size="sm"
-                className={css.versionTrigger}
+                className={clsx(css.barButton, css.versionTrigger)}
                 aria-label={t("version.menuLabel")}
                 onClick={() => setVersionMenuOpen((prev) => !prev)}
               >
@@ -335,11 +299,18 @@ export function ArtifactViewerBar({
               <Button
                 variant={outlineOpen ? "tinted" : "ghost"}
                 size="sm"
+                className={css.barButton}
                 aria-label={t("action.outline")}
                 aria-pressed={outlineOpen}
-                icon={<UiIcon icon={LeftToRightListBulletIcon} size={15} />}
+                icon={
+                  showWordButtons ? undefined : (
+                    <UiIcon icon={LeftToRightListBulletIcon} size={15} />
+                  )
+                }
                 onClick={onToggleOutline}
-              />
+              >
+                {showWordButtons ? t("action.outline") : undefined}
+              </Button>
             </Tooltip>
           )}
 
@@ -348,11 +319,14 @@ export function ArtifactViewerBar({
               <Button
                 variant={historyOpen ? "tinted" : "ghost"}
                 size="sm"
+                className={css.barButton}
                 aria-label={t("action.history")}
                 aria-pressed={historyOpen}
-                icon={<UiIcon icon={Clock02Icon} size={15} />}
+                icon={showWordButtons ? undefined : <UiIcon icon={Clock02Icon} size={15} />}
                 onClick={onToggleHistory}
-              />
+              >
+                {showWordButtons ? t("action.history") : undefined}
+              </Button>
             </Tooltip>
           )}
 
@@ -374,10 +348,13 @@ export function ArtifactViewerBar({
                   <Button
                     variant="ghost"
                     size="sm"
+                    className={css.barButton}
                     aria-label={t("action.export")}
-                    icon={<UiIcon icon={Download01Icon} size={15} />}
+                    icon={showWordButtons ? undefined : <UiIcon icon={Download01Icon} size={15} />}
                     onClick={() => setExportMenuOpen((prev) => !prev)}
-                  />
+                  >
+                    {showWordButtons ? t("action.export") : undefined}
+                  </Button>
                 </Tooltip>
               }
             />
@@ -405,6 +382,7 @@ export function ArtifactViewerBar({
                   <Button
                     variant="ghost"
                     size="sm"
+                    className={css.barButton}
                     aria-label={t("action.more")}
                     icon={<UiIcon icon={MoreHorizontalIcon} size={15} />}
                     onClick={() => setMoreMenuOpen((prev) => !prev)}

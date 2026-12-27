@@ -1,4 +1,4 @@
-/** Compact conversation stream card for Artifact write events (1:1 & group chat). */
+/** Clean single-layer conversation stream card for Artifact write events (1:1 & group chat). */
 import {
   memo,
   useCallback,
@@ -17,6 +17,7 @@ import { remoteSessionHostIdOf } from "../../groups/derive.ts";
 import { restoreDeletedArtifact } from "../artifacts-api.ts";
 import { artifactsStore } from "../artifacts-store.ts";
 import { artifactKindIcon, formatArtifactRelativeTime } from "../artifact-format.ts";
+import kindCss from "../artifact-kind.module.css";
 import type { ArtifactsTranslate } from "../locales.ts";
 import type {} from "../artifact-node.ts";
 import css from "./ArtifactChatNode.module.css";
@@ -79,13 +80,7 @@ export const ArtifactEventCard = memo(function ArtifactEventCard({
 
   const handleOpen = useCallback(() => {
     if (isPurged || isDeleted) return;
-    artifactsStore.openArtifact({
-      artifactId,
-      version,
-      hostId,
-      sessionId,
-      mode: "read",
-    });
+    artifactsStore.openArtifact({ artifactId, version, hostId, sessionId, mode: "read" });
   }, [artifactId, hostId, isDeleted, isPurged, sessionId, version]);
 
   const handleCompare = useCallback(() => {
@@ -171,13 +166,18 @@ export const ArtifactEventCard = memo(function ArtifactEventCard({
     <div
       className={clsx(css.card, isActive && css.cardActive, className)}
       data-artifact-card={artifactId}
+      data-artifact-kind={effectiveKind}
       data-artifact-action={action}
       data-artifact-active={isActive ? "true" : undefined}
     >
       <div className={css.mainLine}>
         <div className={css.identity}>
-          <span className={css.icon} aria-hidden="true">
-            {artifactKindIcon(effectiveKind, 15)}
+          <span
+            className={clsx(kindCss.mark, kindCss.markLg, css.icon)}
+            data-artifact-kind={effectiveKind}
+            aria-hidden="true"
+          >
+            {artifactKindIcon(effectiveKind, 14)}
           </span>
           <div className={css.textBlock}>
             <div className={css.titleRow}>
@@ -189,13 +189,18 @@ export const ArtifactEventCard = memo(function ArtifactEventCard({
               >
                 {effectiveTitle}
               </button>
-              <Tag tone={isActive ? "info" : "neutral"} className={css.versionTag}>
-                {versionText}
-              </Tag>
+              <span className={css.versionBadge}>{versionText}</span>
             </div>
             <div className={css.metaRow}>
               <span>{actionLabel}</span>
-              {timeText !== "" && <span>{timeText}</span>}
+              {timeText !== "" && (
+                <>
+                  <span className={css.sep} aria-hidden="true">
+                    &middot;
+                  </span>
+                  <span>{timeText}</span>
+                </>
+              )}
             </div>
           </div>
         </div>
@@ -222,6 +227,7 @@ export const ArtifactEventCard = memo(function ArtifactEventCard({
           </Button>
         </div>
       </div>
+
       {summary !== undefined && summary.length > 0 && <p className={css.summary}>{summary}</p>}
     </div>
   );

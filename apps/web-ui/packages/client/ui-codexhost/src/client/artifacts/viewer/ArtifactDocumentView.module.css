@@ -1,4 +1,4 @@
-/* Document reader (TOC + 72ch paper), DiffBlock compare view, and borderless Markdown editor. */
+/* Full-bleed paper reading stage (720px centered measure), DiffBlock compare view, and Markdown editor. */
 
 .stage {
   position: relative;
@@ -16,11 +16,15 @@
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 24px 28px 48px;
+  padding: 36px 48px 96px;
+}
+
+.readPaneWithTocClearance {
+  padding-left: 260px;
 }
 
 .paper {
-  max-width: 72ch;
+  max-width: 720px;
   margin: 0 auto;
   min-width: 0;
   color: var(--dsw-alias-label-primary);
@@ -33,8 +37,17 @@
   min-width: 0;
   min-height: 0;
   overflow-y: auto;
-  padding: 16px 20px 32px;
+  padding: 24px 32px 48px;
+}
+
+.compareInner {
+  display: flex;
+  flex-direction: column;
   gap: 12px;
+  width: 100%;
+  max-width: 960px;
+  margin: 0 auto;
+  min-width: 0;
 }
 
 .compareBar {
@@ -175,7 +188,7 @@
   min-height: 0;
   box-sizing: border-box;
   margin: 0;
-  padding: 20px 24px 48px;
+  padding: 24px 28px 64px;
   border: none;
   outline: none;
   resize: none;
@@ -196,14 +209,18 @@
   min-width: 0;
   min-height: 0;
   overflow-y: auto;
-  padding: 20px 24px 48px;
+  padding: 24px 32px 64px;
   background: var(--dsw-specific-sidebar-fill);
   border-left: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
 }
 
 @media (max-width: 600px) {
   .readPane {
-    padding: 16px 16px 40px;
+    padding: 20px 16px 48px;
+  }
+
+  .readPaneWithTocClearance {
+    padding-left: 16px;
   }
 
   .comparePane {

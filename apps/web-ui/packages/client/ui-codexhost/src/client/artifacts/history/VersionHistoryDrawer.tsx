@@ -1,4 +1,4 @@
-/** Reverse-chronological version history drawer with compare and append-only restore. */
+/** Reverse-chronological version history floating card (or sheet body on mobile). */
 import { memo, type ReactNode } from "react";
 import clsx from "clsx";
 import { Cancel01Icon, GitCompareIcon, RotateLeft01Icon } from "@hugeicons/core-free-icons";
@@ -51,11 +51,12 @@ export const VersionHistoryDrawer = memo(function VersionHistoryDrawer({
         <div className={css.header}>
           <div className={css.titleRow}>
             <h3 className={css.title}>{t("history.title")}</h3>
-            <Tag tone="quiet">{ordered.length}</Tag>
+            <span className={css.count}>{ordered.length}</span>
           </div>
           <Button
             variant="ghost"
             size="sm"
+            className={css.closeBtn}
             aria-label={t("action.close")}
             icon={<UiIcon icon={Cancel01Icon} size={14} />}
             onClick={onClose}

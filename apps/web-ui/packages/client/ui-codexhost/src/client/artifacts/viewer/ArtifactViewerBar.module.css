@@ -1,24 +1,31 @@
-/* Three-column symmetric viewer header (1fr auto 1fr) for sidebar and main stage. */
+/* Lightweight three-column viewer header (40px main stage / 34px sidebar) with inset hairline. */
 
 .bar {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
   gap: 8px;
-  min-height: 40px;
-  padding: 4px 10px;
+  height: 40px;
+  padding: 0 10px;
   background: var(--dsw-alias-bg-base);
-  border-bottom: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
+  box-shadow: inset 0 calc(var(--dsw-hairline-width) * -1) 0 var(--dsw-alias-border-l1);
   flex: none;
 }
 
+.barMain {
+  height: calc(40px + var(--dsh-frame-top-clearance, 0px));
+  padding-top: var(--dsh-frame-top-clearance, 0px);
+  padding-inline: 12px;
+}
+
 .barCompact {
-  min-height: 36px;
-  padding: 3px 8px;
+  height: 34px;
+  padding: 0 8px;
 }
 
 .barNarrow {
   grid-template-columns: minmax(0, 1fr) auto;
+  height: auto;
   min-height: 44px;
   padding: 4px 10px;
 }
@@ -26,7 +33,7 @@
 .left {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   min-width: 0;
 }
 
@@ -41,43 +48,57 @@
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 4px;
+  gap: 2px;
   min-width: 0;
 }
 
-.kindIcon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: none;
+.barButton {
   color: var(--dsw-alias-label-secondary);
 }
 
-.titleButton {
-  margin: 0;
-  padding: 2px 6px;
+.switcherTrigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
   min-width: 0;
+  max-width: 100%;
+  height: 28px;
+  padding: 0 7px 0 5px;
   border: none;
-  border-radius: var(--dsw-radius-xs);
+  border-radius: var(--dsw-radius-sm);
   background: transparent;
   color: var(--dsw-alias-label-primary);
   font: var(--dsw-font-xs-strong-13);
   letter-spacing: var(--dsw-tracking-ui);
   text-align: left;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   cursor: pointer;
   transition: background-color var(--dsw-duration-fast) var(--dsw-ease-out);
 }
 
-.titleButton:hover {
+.switcherTrigger:hover:not(:disabled),
+.switcherTrigger[aria-expanded="true"] {
   background: var(--dsw-alias-interactive-bg-hover);
 }
 
-.titleButton:focus-visible {
+.switcherTrigger:disabled {
+  cursor: default;
+}
+
+.switcherTrigger:focus-visible {
   outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-alias-brand-primary);
   outline-offset: 1px;
+}
+
+.titleText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chevron {
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
 }
 
 .titleInput {
@@ -97,6 +118,7 @@
 .versionTrigger {
   font-variant-numeric: tabular-nums;
   flex: none;
+  color: var(--dsw-alias-label-tertiary);
 }
 
 .modeControl {
@@ -110,12 +132,18 @@
   gap: 8px;
   padding: 6px 10px;
   background: var(--dsw-specific-sidebar-fill);
-  border-bottom: var(--dsw-hairline-width) solid var(--dsw-alias-border-l1);
+  box-shadow: inset 0 calc(var(--dsw-hairline-width) * -1) 0 var(--dsw-alias-border-l1);
   flex: none;
 }
 
 .narrowModeRow :global([role="tablist"]) {
   flex: 1 1 auto;
+}
+
+@media (max-width: 768px) {
+  .barMain {
+    padding-left: 52px;
+  }
 }
 
 @media (pointer: coarse) {
@@ -124,13 +152,17 @@
     font-size: var(--dsw-font-base-16-font-size);
   }
 
+  .switcherTrigger {
+    min-height: 40px;
+  }
+
   .bar :global(button) {
-    min-height: 44px;
+    min-height: 40px;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .titleButton {
+  .switcherTrigger {
     transition: none;
   }
 }

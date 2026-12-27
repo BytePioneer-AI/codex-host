@@ -1,20 +1,8 @@
-/** Main-column global Artifacts library with virtualized list, trash retention, and inline viewer. */
+/** Centered wide-canvas Artifacts gallery that transitions seamlessly into a 100% full-bleed ArtifactViewer stage. */
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Alert02Icon, ArrowLeft01Icon, Delete02Icon } from "@hugeicons/core-free-icons";
 import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-  type ReactNode,
-} from "react";
-import clsx from "clsx";
-import { useVirtualizer } from "@tanstack/react-virtual";
-import { Alert02Icon, Delete02Icon } from "@hugeicons/core-free-icons";
-import {
-  ARTIFACT_DEFAULT_LIST_LIMIT,
   ARTIFACT_TRASH_RETENTION_DAYS,
-  type ArtifactKind,
   type ArtifactSummary,
 } from "@codexhost/shared-contracts/artifacts";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
@@ -23,17 +11,21 @@ import {
   Button,
   RiskConfirmation,
   SearchField,
-  SegmentedTabs,
   Skeleton,
+  SlidingTabs,
   Toast,
   UiIcon,
-  type SegmentedTab,
+  type SlidingTabOption,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { PanelCloseButton } from "../../PanelCloseButton.tsx";
-import { listArtifacts, purgeDeletedArtifact, restoreDeletedArtifact } from "../artifacts-api.ts";
 import { artifactsStore } from "../artifacts-store.ts";
 import { ArtifactViewer } from "../viewer/ArtifactViewer.tsx";
-import { ArtifactLibraryRow } from "./ArtifactLibraryRow.tsx";
+import { ArtifactLibraryCard } from "./ArtifactLibraryCard.tsx";
+import {
+  useArtifactsLibrary,
+  type LibraryKindTab,
+  type LibraryTab,
+} from "./use-artifacts-library.ts";
 import css from "./ArtifactsLibraryPage.module.css";
 
 export interface ArtifactsLibraryPageFace {
@@ -43,9 +35,6 @@ export interface ArtifactsLibraryPageFace {
 export type ArtifactsLibraryPageProps = ArtifactsLibraryPageFace &
   PropsLocale<"codexhostArtifacts">;
 
-type LibraryKindTab = "all" | ArtifactKind;
-type LibraryTab = LibraryKindTab | "trash";
-
 interface ToastState {
   readonly id: number;
   readonly text: string;
@@ -54,35 +43,21 @@ interface ToastState {
 
 export function ArtifactsLibraryPage({ onClose, t }: ArtifactsLibraryPageProps): ReactNode {
   const pageRef = useRef<HTMLDivElement | null>(null);
-  const listRef = useRef<HTMLDivElement | null>(null);
   const toastSeqRef = useRef(1);
-  const [pageWidth, setPageWidth] = useState(1024);
+  const [pageWidth, setPageWidth] = useState(1120);
   const [tab, setTab] = useState<LibraryTab>("all");
   const [query, setQuery] = useState("");
-  const [items, setItems] = useState<readonly ArtifactSummary[]>([]);
-  const [nextCursor, setNextCursor] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [loadingMore, setLoadingMore] = useState(false);
   const [purgeTarget, setPurgeTarget] = useState<ArtifactSummary | null>(null);
   const [purgeAck, setPurgeAck] = useState(false);
-  const [busyId, setBusyId] = useState<string | null>(null);
   const [narrowViewerId, setNarrowViewerId] = useState<string | null>(null);
   const [toast, setToast] = useState<ToastState | null>(null);
-
-  const storeSnap = useSyncExternalStore(
-    artifactsStore.subscribe,
-    artifactsStore.getSnapshot,
-    artifactsStore.getSnapshot,
-  );
-
-  const isSplitStage = pageWidth >= 880;
-  const isTrash = tab === "trash";
-  const selectedId = storeSnap.librarySelectedId;
 
   const notify = useCallback((text: string, tone?: "success") => {
     toastSeqRef.current += 1;
     setToast({ id: toastSeqRef.current, text, ...(tone !== undefined ? { tone } : {}) });
   }, []);
+
+  const lib = useArtifactsLibrary({ tab, query, onNotify: notify, t });
 
   useEffect(() => {
     const el = pageRef.current;
@@ -96,319 +71,203 @@ export function ArtifactsLibraryPage({ onClose, t }: ArtifactsLibraryPageProps):
     return () => observer.disconnect();
   }, []);
 
-  useEffect(() => {
-    const controller = new AbortController();
-    setLoading(true);
-    const timer = window.setTimeout(
-      () => {
-        void listArtifacts(
-          {
-            kind: tab === "all" || tab === "trash" ? undefined : tab,
-            deletedOnly: tab === "trash",
-            query,
-            limit: ARTIFACT_DEFAULT_LIST_LIMIT,
-          },
-          controller.signal,
-        )
-          .then((result) => {
-            if (controller.signal.aborted) return;
-            setItems(result.items);
-            setNextCursor(result.nextCursor);
-            for (const item of result.items) artifactsStore.recordSummary(item);
-            if (
-              tab !== "trash" &&
-              isSplitStage &&
-              result.items.length > 0 &&
-              (selectedId === null || !result.items.some((item) => item.id === selectedId))
-            ) {
-              artifactsStore.selectLibraryArtifact(result.items[0]!.id);
-            }
-          })
-          .catch(() => {
-            if (!controller.signal.aborted) {
-              setItems([]);
-              setNextCursor(null);
-            }
-          })
-          .finally(() => {
-            if (!controller.signal.aborted) setLoading(false);
-          });
-      },
-      query.length > 0 ? 150 : 0,
-    );
+  const isCompactViewport = pageWidth < 640;
+  const isTrash = tab === "trash";
 
-    return () => {
-      window.clearTimeout(timer);
-      controller.abort();
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab, query, storeSnap.revision]);
-
-  const handleLoadMore = useCallback(async () => {
-    if (nextCursor === null || loadingMore) return;
-    setLoadingMore(true);
-    try {
-      const result = await listArtifacts({
-        kind: tab === "all" || tab === "trash" ? undefined : tab,
-        deletedOnly: tab === "trash",
-        query,
-        cursor: nextCursor,
-        limit: ARTIFACT_DEFAULT_LIST_LIMIT,
-      });
-      setItems((prev) => [...prev, ...result.items]);
-      setNextCursor(result.nextCursor);
-    } catch {
-      // Keep current page on transient load-more failure.
-    } finally {
-      setLoadingMore(false);
-    }
-  }, [loadingMore, nextCursor, query, tab]);
-
-  const handleRestore = useCallback(
-    async (item: ArtifactSummary) => {
-      setBusyId(item.id);
-      try {
-        const restored = await restoreDeletedArtifact(item.id);
-        artifactsStore.recordSummary(restored);
-        artifactsStore.notifyMutation(item.id);
-        setItems((prev) => prev.filter((candidate) => candidate.id !== item.id));
-        notify(t("toast.restoredDeleted"), "success");
-      } catch {
-        notify(t("error.restoreFailed"));
-      } finally {
-        setBusyId(null);
-      }
-    },
-    [notify, t],
-  );
-
-  const handleConfirmPurge = useCallback(async () => {
-    if (purgeTarget === null) return;
-    const target = purgeTarget;
-    setBusyId(target.id);
-    try {
-      await purgeDeletedArtifact(target.id);
-      setPurgeTarget(null);
-      setPurgeAck(false);
-      artifactsStore.markPurged(target.id);
-      setItems((prev) => prev.filter((candidate) => candidate.id !== target.id));
-      notify(t("toast.purged"), "success");
-    } catch {
-      notify(t("error.saveFailed"));
-    } finally {
-      setBusyId(null);
-    }
-  }, [notify, purgeTarget, t]);
-
-  const tabs = useMemo<readonly [SegmentedTab<LibraryKindTab>, ...SegmentedTab<LibraryKindTab>[]]>(
+  const kindTabs = useMemo<readonly SlidingTabOption<LibraryKindTab>[]>(
     () => [
-      {
-        value: "all",
-        label: t("kind.all"),
-        id: "artifacts-tab-all",
-        panelId: "artifacts-list-panel",
-      },
-      {
-        value: "document",
-        label: t("kind.document"),
-        id: "artifacts-tab-document",
-        panelId: "artifacts-list-panel",
-      },
-      {
-        value: "diagram",
-        label: t("kind.diagram"),
-        id: "artifacts-tab-diagram",
-        panelId: "artifacts-list-panel",
-      },
-      {
-        value: "web",
-        label: t("kind.web"),
-        id: "artifacts-tab-web",
-        panelId: "artifacts-list-panel",
-      },
+      { value: "all", label: t("kind.all"), controls: "artifacts-gallery-panel" },
+      { value: "document", label: t("kind.document"), controls: "artifacts-gallery-panel" },
+      { value: "diagram", label: t("kind.diagram"), controls: "artifacts-gallery-panel" },
+      { value: "web", label: t("kind.web"), controls: "artifacts-gallery-panel" },
     ],
     [t],
   );
 
-  const virtualizer = useVirtualizer({
-    count: items.length,
-    getScrollElement: () => listRef.current,
-    estimateSize: () => 74,
-    overscan: 6,
-  });
-
-  const handleSelectItem = useCallback(
+  const handleOpenCard = useCallback(
     (item: ArtifactSummary) => {
       if (isTrash) return;
-      artifactsStore.selectLibraryArtifact(item.id);
-      if (!isSplitStage) setNarrowViewerId(item.id);
+      if (isCompactViewport) setNarrowViewerId(item.id);
+      else artifactsStore.selectLibraryArtifact(item.id);
     },
-    [isSplitStage, isTrash],
+    [isCompactViewport, isTrash],
   );
 
-  const activeStageId =
-    !isTrash && selectedId !== null && items.some((item) => item.id === selectedId)
-      ? selectedId
-      : null;
+  const handleConfirmPurge = useCallback(async () => {
+    if (purgeTarget === null) return;
+    const ok = await lib.handlePurge(purgeTarget);
+    if (ok) {
+      setPurgeTarget(null);
+      setPurgeAck(false);
+    }
+  }, [lib, purgeTarget]);
+
+  const activeStageId = !isTrash && !isCompactViewport ? lib.selectedId : null;
+  const switcherItems = useMemo(() => (isTrash ? [] : lib.items), [isTrash, lib.items]);
+  const emptyTitle =
+    query.trim().length > 0
+      ? t("library.noMatch")
+      : isTrash
+        ? t("library.emptyTrash")
+        : t("library.empty");
+  const emptyHint =
+    query.trim().length > 0
+      ? t("library.noMatchHint")
+      : isTrash
+        ? t("library.emptyTrashHint", { days: ARTIFACT_TRASH_RETENTION_DAYS })
+        : t("library.emptyHint");
 
   return (
     <div ref={pageRef} className={css.page} data-artifacts-library="">
-      <header className={css.header}>
-        <div className={css.headerTitle}>
-          <h1 className={css.title}>{t("library.title")}</h1>
-          {!loading && (
-            <span className={css.count}>{t("library.count", { count: items.length })}</span>
-          )}
-        </div>
-        <div className={css.headerActions}>
-          <Button
-            size="sm"
-            variant={isTrash ? "tinted" : "ghost"}
-            onClick={() => {
-              setTab((current) => (current === "trash" ? "all" : "trash"));
-              setNarrowViewerId(null);
+      {activeStageId !== null ? (
+        <main className={css.fullStage}>
+          <ArtifactViewer
+            artifactId={activeStageId}
+            surface="main"
+            switcherItems={switcherItems}
+            onSwitchArtifact={(nextId) => artifactsStore.selectLibraryArtifact(nextId)}
+            onBack={() => artifactsStore.selectLibraryArtifact(null)}
+            onDeleted={() => {
+              artifactsStore.selectLibraryArtifact(null);
+              artifactsStore.notifyMutation();
             }}
-            aria-pressed={isTrash}
-          >
-            <UiIcon icon={Delete02Icon} size={14} />
-            {t("kind.trash")}
-          </Button>
-          {onClose !== undefined && (
-            <PanelCloseButton label={t("action.close")} onClose={onClose} />
-          )}
-        </div>
-      </header>
+            t={t}
+          />
+        </main>
+      ) : (
+        <div className={css.scroller}>
+          <div className={css.container}>
+            <header className={css.header}>
+              <div className={css.headerTitle}>
+                <h1 className={css.title}>{isTrash ? t("kind.trash") : t("library.title")}</h1>
+                {!lib.loading && lib.items.length > 0 && (
+                  <span className={css.count}>
+                    {t("library.count", { count: lib.items.length })}
+                  </span>
+                )}
+              </div>
+              <div className={css.headerActions}>
+                <Button
+                  size="sm"
+                  variant={isTrash ? "tinted" : "ghost"}
+                  className={css.trashButton}
+                  aria-pressed={isTrash}
+                  icon={<UiIcon icon={Delete02Icon} size={14} />}
+                  onClick={() => {
+                    setTab((current) => (current === "trash" ? "all" : "trash"));
+                    setNarrowViewerId(null);
+                  }}
+                >
+                  {t("kind.trash")}
+                </Button>
+                {onClose !== undefined && (
+                  <PanelCloseButton label={t("action.close")} onClose={onClose} />
+                )}
+              </div>
+            </header>
 
-      <div className={css.workspace}>
-        <section
-          className={clsx(css.rail, !isSplitStage && css.railFull)}
-          id="artifacts-list-panel"
-          aria-label={t("library.title")}
-        >
-          <div className={css.controls}>
-            <SearchField
-              value={query}
-              onChange={setQuery}
-              onClear={() => setQuery("")}
-              placeholder={t("library.searchPlaceholder")}
-              clearLabel={t("library.searchClear")}
-              aria-label={t("library.searchPlaceholder")}
-            />
-            <SegmentedTabs
-              items={tabs}
-              value={isTrash ? "all" : tab}
-              onChange={(next) => {
-                setTab(next);
-                setNarrowViewerId(null);
-              }}
-              label={t("library.filterAria")}
-            />
-          </div>
+            <div className={css.toolbar}>
+              {isTrash ? (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className={css.backFromTrash}
+                  icon={<UiIcon icon={ArrowLeft01Icon} size={14} />}
+                  onClick={() => {
+                    setTab("all");
+                    setNarrowViewerId(null);
+                  }}
+                >
+                  {t("library.backToGallery")}
+                </Button>
+              ) : (
+                <SlidingTabs
+                  kind="tabs"
+                  variant="tray"
+                  size="sm"
+                  options={kindTabs}
+                  value={tab}
+                  aria-label={t("library.filterAria")}
+                  onChange={(next) => {
+                    setTab(next);
+                    setNarrowViewerId(null);
+                  }}
+                  className={css.kindTabs}
+                />
+              )}
 
-          {isTrash && (
-            <div className={css.trashBanner} role="status">
-              <UiIcon icon={Alert02Icon} size={14} />
-              <span>{t("library.trashNotice", { days: ARTIFACT_TRASH_RETENTION_DAYS })}</span>
+              <SearchField
+                className={css.searchField}
+                value={query}
+                onChange={setQuery}
+                onClear={() => setQuery("")}
+                placeholder={t("library.searchPlaceholder")}
+                clearLabel={t("library.searchClear")}
+                aria-label={t("library.searchPlaceholder")}
+              />
             </div>
-          )}
 
-          {loading ? (
-            <div className={css.skeletonList}>
-              <Skeleton height={56} />
-              <Skeleton height={56} />
-              <Skeleton height={56} />
-              <Skeleton height={56} />
-            </div>
-          ) : items.length === 0 ? (
-            <div className={css.emptyPane}>
-              <p className={css.emptyTitle}>
-                {query.trim().length > 0
-                  ? t("library.noMatch")
-                  : isTrash
-                    ? t("library.emptyTrash")
-                    : t("library.empty")}
-              </p>
-              <p className={css.emptyHint}>
-                {query.trim().length > 0
-                  ? t("library.noMatchHint")
-                  : isTrash
-                    ? t("library.emptyTrashHint", { days: ARTIFACT_TRASH_RETENTION_DAYS })
-                    : t("library.emptyHint")}
-              </p>
-            </div>
-          ) : (
-            <div ref={listRef} className={css.listScroller} data-artifacts-virtual-list="">
-              <div
-                className={css.virtualInner}
-                style={{ height: `${virtualizer.getTotalSize()}px` }}
-              >
-                {virtualizer.getVirtualItems().map((virtualRow) => {
-                  const item = items[virtualRow.index];
-                  if (item === undefined) return null;
-                  return (
-                    <div
-                      key={item.id}
-                      ref={virtualizer.measureElement}
-                      data-index={virtualRow.index}
-                      className={css.virtualRow}
-                      style={{ transform: `translateY(${virtualRow.start}px)` }}
-                    >
-                      <ArtifactLibraryRow
+            {isTrash && (
+              <div className={css.trashBanner} role="status">
+                <UiIcon icon={Alert02Icon} size={14} />
+                <span>{t("library.trashNotice", { days: ARTIFACT_TRASH_RETENTION_DAYS })}</span>
+              </div>
+            )}
+
+            <section id="artifacts-gallery-panel" aria-label={t("library.title")}>
+              {lib.loading ? (
+                <div className={css.grid}>
+                  <Skeleton height={228} className={css.skeletonCard} />
+                  <Skeleton height={228} className={css.skeletonCard} />
+                  <Skeleton height={228} className={css.skeletonCard} />
+                </div>
+              ) : lib.items.length === 0 ? (
+                <div className={css.emptyPane}>
+                  <p className={css.emptyTitle}>{emptyTitle}</p>
+                  <p className={css.emptyHint}>{emptyHint}</p>
+                </div>
+              ) : (
+                <>
+                  <div className={css.grid} data-artifacts-gallery-grid="">
+                    {lib.items.map((item) => (
+                      <ArtifactLibraryCard
+                        key={item.id}
                         item={item}
                         isTrash={isTrash}
-                        isSelected={!isTrash && item.id === activeStageId}
-                        isBusy={busyId === item.id}
-                        onSelect={handleSelectItem}
-                        onRestore={(candidate) => void handleRestore(candidate)}
+                        isBusy={lib.busyId === item.id}
+                        onOpen={handleOpenCard}
+                        onRename={lib.handleRenameCard}
+                        onDelete={lib.handleDeleteCard}
+                        onRestore={(candidate) => void lib.handleRestore(candidate)}
                         onRequestPurge={(candidate) => {
                           setPurgeAck(false);
                           setPurgeTarget(candidate);
                         }}
                         t={t}
                       />
+                    ))}
+                  </div>
+
+                  {lib.nextCursor !== null && (
+                    <div className={css.loadMoreRow}>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={lib.loadingMore}
+                        onClick={() => void lib.handleLoadMore()}
+                      >
+                        {t("action.loadMore")}
+                      </Button>
                     </div>
-                  );
-                })}
-              </div>
-
-              {nextCursor !== null && (
-                <div className={css.loadMoreRow}>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    disabled={loadingMore}
-                    onClick={() => void handleLoadMore()}
-                  >
-                    {t("action.loadMore")}
-                  </Button>
-                </div>
+                  )}
+                </>
               )}
-            </div>
-          )}
-        </section>
+            </section>
+          </div>
+        </div>
+      )}
 
-        {isSplitStage && (
-          <main className={css.stage}>
-            {activeStageId !== null ? (
-              <ArtifactViewer
-                artifactId={activeStageId}
-                surface="main"
-                onDeleted={() => {
-                  artifactsStore.selectLibraryArtifact(null);
-                  artifactsStore.notifyMutation();
-                }}
-                t={t}
-              />
-            ) : (
-              <div className={css.emptyPane}>
-                <p className={css.emptyHint}>{t("library.selectHint")}</p>
-              </div>
-            )}
-          </main>
-        )}
-      </div>
-
-      {!isSplitStage && (
+      {isCompactViewport && (
         <BottomSheet
           open={narrowViewerId !== null}
           title={t("tab.title")}
@@ -443,7 +302,7 @@ export function ArtifactsLibraryPage({ onClose, t }: ArtifactsLibraryPageProps):
         closeLabel={t("action.close")}
         confirmLabel={t("library.purgeConfirm")}
         acknowledged={purgeAck}
-        disabled={busyId !== null}
+        disabled={lib.busyId !== null}
         onAcknowledgedChange={setPurgeAck}
         onCancel={() => {
           setPurgeTarget(null);

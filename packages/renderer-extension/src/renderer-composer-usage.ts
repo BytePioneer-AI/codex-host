@@ -7,6 +7,11 @@ import type {
   ThreadUsageSubagentRollup,
 } from "@codexhost/shared-contracts";
 import type { RendererModelClient } from "./renderer-model-client.js";
+import { RendererMethodUnavailableError } from "./renderer-request-sender.js";
+import {
+  rendererUsageControlWantsSubagents,
+  type RendererUsageControl,
+} from "./renderer-usage-control.js";
 import { threadIdFromComposerModelTarget } from "./versioned-renderer-adapter.js";
 
 interface ComposerTarget {
@@ -51,6 +56,93 @@ export function inspectComposerThreadUsage(
     ...(refresh ? { refresh } : {}),
     ...(includeSubagents ? { includeSubagents: true } : {}),
   });
+}
+
+export interface ComposerUsageRefreshTarget extends ComposerTarget, ComposerUsage {
+  control: { usage?: RendererUsageControl | null };
+  usageRequestGeneration: number;
+  accountCreditsSupported: boolean;
+}
+
+export interface ComposerUsageRefreshContext<T extends ComposerUsageRefreshTarget> {
+  composers: ReadonlyMap<Element, T>;
+  hasModelControl: () => boolean;
+  isDisposed: () => boolean;
+  clientFor: (mounted: T) => RendererModelClient | null;
+  refreshDraft: (mounted: T) => Promise<void>;
+  render: (mounted: T) => void;
+  renderUsage: (mounted: T, result: ThreadUsageInspection) => void;
+  clearRetryAttempts: (composer: Element) => void;
+  shouldRetry: (
+    accountCreditsSupported: boolean,
+    usage: ThreadUsageSnapshot | null,
+    accountCredits?: AccountCreditsSnapshot | null,
+    accountBalance?: AccountBalanceSnapshot | null,
+  ) => boolean;
+  scheduleRetry: (mounted: T) => void;
+}
+
+export async function refreshComposerThreadUsage<T extends ComposerUsageRefreshTarget>(
+  mounted: T,
+  refresh: "exact" | undefined,
+  includeSubagents: boolean | undefined,
+  context: ComposerUsageRefreshContext<T>,
+): Promise<void> {
+  const wantsSubagents =
+    includeSubagents ?? rendererUsageControlWantsSubagents(mounted.control.usage);
+  const threadId = threadIdFromComposerModelTarget(mounted.modelTarget);
+  if (!threadId) {
+    await context.refreshDraft(mounted);
+    return;
+  }
+  if (!context.hasModelControl()) {
+    clearComposerUsage(mounted);
+    context.clearRetryAttempts(mounted.composer);
+    context.render(mounted);
+    return;
+  }
+  const hostId = mounted.hostId;
+  const client = context.clientFor(mounted);
+  if (!client) return;
+  const generation = ++mounted.usageRequestGeneration;
+  try {
+    const result = await inspectComposerThreadUsage(client, threadId, refresh, wantsSubagents);
+    if (
+      context.isDisposed() ||
+      context.composers.get(mounted.composer) !== mounted ||
+      !mounted.composer.isConnected ||
+      mounted.usageRequestGeneration !== generation ||
+      mounted.hostId !== hostId ||
+      context.clientFor(mounted) !== client ||
+      threadIdFromComposerModelTarget(mounted.modelTarget) !== threadId ||
+      result.threadId !== threadId
+    ) {
+      return;
+    }
+    mounted.accountCreditsSupported = result.accountCreditsSupported ?? false;
+    context.renderUsage(mounted, result);
+    if (
+      context.shouldRetry(
+        mounted.accountCreditsSupported,
+        result.usage,
+        result.accountCredits ?? null,
+        result.accountBalance ?? null,
+      )
+    ) {
+      context.scheduleRetry(mounted);
+    } else {
+      context.clearRetryAttempts(mounted.composer);
+    }
+  } catch (error) {
+    if (
+      context.composers.get(mounted.composer) === mounted &&
+      mounted.usageRequestGeneration === generation &&
+      !(error instanceof RendererMethodUnavailableError) &&
+      context.shouldRetry(mounted.accountCreditsSupported, null, null)
+    ) {
+      context.scheduleRetry(mounted);
+    }
+  }
 }
 
 export function clearComposerUsage(current: ComposerUsage): void {

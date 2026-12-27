@@ -122,7 +122,7 @@ import {
   clearComposerUsage,
   createComposerUsageSubscriptions,
   initialComposerUsage,
-  inspectComposerThreadUsage,
+  refreshComposerThreadUsage,
   updateComposerUsage,
   type ComposerUsage,
 } from "./renderer-composer-usage.js";
@@ -2105,65 +2105,23 @@ export function installRendererBindingProbe(
     }
   };
 
-  const refreshThreadUsage = async (
+  const refreshThreadUsage = (
     mounted: MountedComposer,
     refresh?: "exact",
-    includeSubagents = rendererUsageControlWantsSubagents(mounted.control.usage),
-  ): Promise<void> => {
-    const threadId = threadIdFromComposerModelTarget(mounted.modelTarget);
-    if (!threadId) {
-      await refreshDraftUsage(mounted);
-      return;
-    }
-    if (!modelControl) {
-      clearComposerUsage(mounted);
-      usageRefreshAttempts.delete(mounted.composer);
-      renderMounted(mounted);
-      return;
-    }
-    const hostId = mounted.hostId;
-    const client = composerClient(mounted);
-    if (!client) return;
-    const generation = ++mounted.usageRequestGeneration;
-    try {
-      const result = await inspectComposerThreadUsage(client, threadId, refresh, includeSubagents);
-      if (
-        disposed ||
-        mountedByComposer.get(mounted.composer) !== mounted ||
-        !mounted.composer.isConnected ||
-        mounted.usageRequestGeneration !== generation ||
-        mounted.hostId !== hostId ||
-        composerClient(mounted) !== client ||
-        threadIdFromComposerModelTarget(mounted.modelTarget) !== threadId ||
-        result.threadId !== threadId
-      ) {
-        return;
-      }
-      mounted.accountCreditsSupported = result.accountCreditsSupported ?? false;
-      renderThreadUsage(mounted, result);
-      if (
-        shouldRetryExternalThreadUsage(
-          mounted.accountCreditsSupported,
-          result.usage,
-          result.accountCredits ?? null,
-          result.accountBalance ?? null,
-        )
-      ) {
-        scheduleThreadUsageRefresh(mounted);
-      } else {
-        usageRefreshAttempts.delete(mounted.composer);
-      }
-    } catch (error) {
-      if (
-        mountedByComposer.get(mounted.composer) === mounted &&
-        mounted.usageRequestGeneration === generation &&
-        !(error instanceof RendererMethodUnavailableError) &&
-        shouldRetryExternalThreadUsage(mounted.accountCreditsSupported, null, null)
-      ) {
-        scheduleThreadUsageRefresh(mounted);
-      }
-    }
-  };
+    includeSubagents?: boolean,
+  ): Promise<void> =>
+    refreshComposerThreadUsage(mounted, refresh, includeSubagents, {
+      composers: mountedByComposer,
+      hasModelControl: () => modelControl !== null,
+      isDisposed: () => disposed,
+      clientFor: composerClient,
+      refreshDraft: refreshDraftUsage,
+      render: renderMounted,
+      renderUsage: renderThreadUsage,
+      clearRetryAttempts: (composer) => usageRefreshAttempts.delete(composer),
+      shouldRetry: shouldRetryExternalThreadUsage,
+      scheduleRetry: scheduleThreadUsageRefresh,
+    });
 
   const scheduleThreadUsageRefresh = (mounted: MountedComposer): void => {
     if (usageRefreshTimers.has(mounted.composer)) return;

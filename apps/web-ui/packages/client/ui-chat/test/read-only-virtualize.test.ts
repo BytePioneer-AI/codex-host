@@ -93,6 +93,45 @@ function makeRunningRow(): ChatVirtualRow {
   };
 }
 
+type NonVirtualizedHarnessProps = {
+  readonly rows: ChatVirtualRow[];
+  readonly onController: (controller: ReadOnlyScrollController) => void;
+  readonly onListElement: (element: HTMLDivElement | null) => void;
+  readonly onScrollWrite: (target: number, cause: "follow" | "navigate" | "reflow") => void;
+};
+
+function NonVirtualizedHarness({
+  rows,
+  onController,
+  onListElement,
+  onScrollWrite,
+}: NonVirtualizedHarnessProps) {
+  const listRef = useRef<HTMLDivElement>(null);
+  const columnRef = useRef<HTMLDivElement>(null);
+  const topChromeRef = useRef<HTMLDivElement>(null);
+  const controller = useReadOnlyVirtualizer({
+    readOnlyId: "ro-non-virtual",
+    rows,
+    listRef,
+    columnRef,
+    topChromeRef,
+    hasTopChrome: false,
+    onScrollWrite,
+  });
+  onController(controller);
+  return createElement(
+    "div",
+    {
+      ref: (element: HTMLDivElement | null) => {
+        listRef.current = element;
+        onListElement(element);
+      },
+    },
+    createElement("div", { ref: topChromeRef }),
+    createElement("div", { ref: columnRef }),
+  );
+}
+
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -1167,6 +1206,52 @@ describe("ReadOnlyChatView virtualized in-view find (unmounted history)", () => 
     expect(virtualUiState.isGroupOpen("g-80")).toBe(true);
     expect(revealedKey).toBe("step-80-secret");
     expect(scrollToRowIndex).toHaveBeenCalledWith(expectedGroup80RowIndex, { align: "center" });
+
+    await act(async () => {
+      root.unmount();
+    });
+    dom.window.close();
+  });
+
+  it("reports onScrollWrite when scrollToBottom runs in non-virtualized mode", async () => {
+    const dom = new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>");
+    vi.stubGlobal("window", dom.window);
+    vi.stubGlobal("document", dom.window.document);
+    vi.stubGlobal("HTMLElement", dom.window.HTMLElement);
+    vi.stubGlobal("Node", dom.window.Node);
+    vi.stubGlobal("Element", dom.window.Element);
+
+    const host = dom.window.document.getElementById("root") as HTMLElement;
+    const rows = [makeNodeRow("u1", 1), makeNodeRow("a1", 1, "response")];
+    const writes: Array<{ target: number; cause: string }> = [];
+    let controller: ReadOnlyScrollController | null = null;
+    let listEl: HTMLDivElement | null = null;
+
+    const root: Root = createRoot(host);
+    await act(async () => {
+      root.render(
+        createElement(NonVirtualizedHarness, {
+          rows,
+          onController: (value) => {
+            controller = value;
+          },
+          onListElement: (value) => {
+            listEl = value;
+          },
+          onScrollWrite: (target, cause) => {
+            writes.push({ target, cause });
+          },
+        }),
+      );
+    });
+
+    expect(controller!.virtualized).toBe(false);
+    Object.defineProperty(listEl!, "scrollHeight", { value: 1200, configurable: true });
+    Object.defineProperty(listEl!, "clientHeight", { value: 300, configurable: true });
+
+    controller!.scrollToBottom();
+    expect(listEl!.scrollTop).toBe(900);
+    expect(writes).toEqual([{ target: 900, cause: "follow" }]);
 
     await act(async () => {
       root.unmount();

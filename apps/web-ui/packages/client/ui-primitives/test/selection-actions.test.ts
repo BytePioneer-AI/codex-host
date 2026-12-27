@@ -536,4 +536,86 @@ describe("SelectionActions resilience", () => {
       document.querySelector("[data-selection-actions]")!.querySelectorAll("button"),
     ).toHaveLength(3);
   });
+
+  it("short-circuits idle scroll events without calling window.getSelection while preserving selection and composing scroll tracking", async () => {
+    transcriptEl.innerHTML = `<div data-selection-answer='["a1",null]'><p>Zero-cost scroll passage</p></div>`;
+    const containerRef: RefObject<Element | null> = { current: transcriptEl };
+    const onAdd = vi.fn(() => true);
+
+    await act(async () => {
+      root.render(
+        createElement(SelectionActions, { labels: LABELS, onAdd, container: containerRef }),
+      );
+    });
+
+    const getSelectionSpy = vi.spyOn(window, "getSelection");
+    const closestSpy = vi.spyOn(transcriptEl, "closest");
+
+    // Idle scrolling with no selection must bypass DOM walks and Selection queries completely.
+    await act(async () => {
+      transcriptEl.dispatchEvent(new Event("scroll", { bubbles: false }));
+      transcriptEl.dispatchEvent(new Event("scroll", { bubbles: false }));
+    });
+    expect(getSelectionSpy).not.toHaveBeenCalled();
+    expect(closestSpy).not.toHaveBeenCalled();
+
+    // Selecting via keyboard (keyup without selectionchange) still activates scroll tracking.
+    const text = transcriptEl.querySelector("p")!.firstChild as Text;
+    const range = document.createRange();
+    range.setStart(text, 0);
+    range.setEnd(text, 9);
+    await act(async () => {
+      const sel = window.getSelection()!;
+      sel.removeAllRanges();
+      sel.addRange(range);
+      window.dispatchEvent(new KeyboardEvent("keyup", { key: "ArrowRight", bubbles: true }));
+    });
+    expect(document.querySelector("[data-selection-actions]")).not.toBeNull();
+
+    // Scrolling off-screen hides the popover; scrolling back restores it while selection stays live.
+    currentRect = makeDomRect(-80, -40);
+    await act(async () => {
+      transcriptEl.dispatchEvent(new Event("scroll", { bubbles: false }));
+    });
+    expect(document.querySelector("[data-selection-actions]")).toBeNull();
+
+    currentRect = makeDomRect(140, 160);
+    await act(async () => {
+      transcriptEl.dispatchEvent(new Event("scroll", { bubbles: false }));
+    });
+    expect(document.querySelector("[data-selection-actions]")).not.toBeNull();
+
+    // Opening the comment card keeps it mounted while focused during scroll.
+    const buttons = document.querySelectorAll<HTMLButtonElement>("[data-selection-actions] button");
+    await act(async () => {
+      buttons[1]!.click();
+    });
+    const noteField = document.querySelector<HTMLTextAreaElement>(
+      "[data-selection-actions] textarea",
+    );
+    expect(noteField).not.toBeNull();
+    noteField!.focus();
+    await act(async () => {
+      transcriptEl.dispatchEvent(new Event("scroll", { bubbles: false }));
+    });
+    expect(document.querySelector("[data-selection-actions] textarea")).not.toBeNull();
+
+    // Closing the comment card and returning to no selection re-enables the zero-cost scroll fast path.
+    const cancelBtn = document.querySelector<HTMLButtonElement>(
+      `[data-selection-actions] button[aria-label="${LABELS.cancel}"]`,
+    );
+    expect(cancelBtn).not.toBeNull();
+    await act(async () => {
+      cancelBtn!.click();
+    });
+    expect(document.querySelector("[data-selection-actions]")).toBeNull();
+
+    getSelectionSpy.mockClear();
+    closestSpy.mockClear();
+    await act(async () => {
+      transcriptEl.dispatchEvent(new Event("scroll", { bubbles: false }));
+    });
+    expect(getSelectionSpy).not.toHaveBeenCalled();
+    expect(closestSpy).not.toHaveBeenCalled();
+  });
 });

@@ -832,6 +832,12 @@ button.crumb:hover {
   z-index: 8;
 }
 
+/* Disable handle edge transitions while dragging shell dividers or width handles
+   so both handles track content width changes synchronously without transition churn. */
+:global([data-cx-region="app"]:is([data-dragging], [data-width-dragging])) .widthHandle {
+  transition: none;
+}
+
 /* Views that elect a composer overlay (trajectory etc.) own their full-bleed
    scrollers; the strips would sit over their content and steal clicks. */
 .root:has([data-conversation-composer-overlay]) .widthHandle {

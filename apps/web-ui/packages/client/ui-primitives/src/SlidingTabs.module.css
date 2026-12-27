@@ -301,8 +301,8 @@
   padding: 0 5px;
 }
 
-/* Disable pill glide transitions while dragging shell dividers so pill updates never force reflow. */
-:global([data-cx-region="app"][data-dragging]) .pill {
+/* Disable pill glide transitions during shell resize/motion so pill updates never force reflow. */
+:global([data-cx-region="app"]:is([data-dragging], [data-width-dragging], [data-animating])) .pill {
   transition: none;
 }
 

@@ -1,5 +1,9 @@
-import { useCallback, useLayoutEffect, useRef } from "react";
-import { createShellResizeDeferrer, isShellResizing } from "@deepseek-ai/dsh-client-ui-primitives";
+import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
+import {
+  createShellResizeDeferrer,
+  isShellResizing,
+  SHELL_APP_SELECTOR,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ConversationWidthControlsProps } from "../contract/slots.ts";
 import { forwardConversationWheel } from "./conversation-scrollport.ts";
 import css from "./ConversationRoot.module.css";
@@ -37,68 +41,97 @@ function WidthHandle(props: {
   onEnd: () => void;
 }) {
   const dragging = useRef(false);
+  const pointerId = useRef<number | null>(null);
+  const handleEl = useRef<HTMLDivElement | null>(null);
   const base = useRef(0);
   const origin = useRef(0);
   const latest = useRef(0);
-  const frame = useRef<number | null>(null);
+  const handleTop = useRef(0);
+  const scale = useRef(1);
+  const lastPointerY = useRef<string | null>(null);
   const callbacks = useRef(props);
   callbacks.current = props;
 
   const outwardWidth = () => {
-    const dx = latest.current - origin.current;
+    const dx = (latest.current - origin.current) / scale.current;
     const outward = callbacks.current.side === "right" ? dx : -dx;
     return base.current + outward * 2;
   };
-  const cancelFrame = () => {
-    if (frame.current !== null) {
-      cancelAnimationFrame(frame.current);
-      frame.current = null;
+  const cancelDrag = useCallback(() => {
+    if (!dragging.current) return;
+    dragging.current = false;
+    const activePointerId = pointerId.current;
+    pointerId.current = null;
+    lastPointerY.current = null;
+    const el = handleEl.current;
+    handleEl.current = null;
+    if (el !== null) {
+      el.toggleAttribute("data-dragging", false);
+      if (activePointerId !== null && el.hasPointerCapture(activePointerId)) {
+        el.releasePointerCapture(activePointerId);
+      }
     }
-  };
+    callbacks.current.onEnd();
+  }, []);
+  useEffect(() => cancelDrag, [cancelDrag]);
+
+  const onMouseDown = useCallback((event: React.MouseEvent<HTMLDivElement>) => {
+    if (event.button === 0) event.preventDefault();
+  }, []);
   const onPointerDown = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0) return;
+    if (event.button !== 0 || dragging.current) return;
     event.preventDefault();
-    event.currentTarget.setPointerCapture(event.pointerId);
+    const target = event.currentTarget;
+    const box = target.getBoundingClientRect();
+    const offsetHeight = target.offsetHeight;
+    const nextScale = offsetHeight > 0 ? box.height / offsetHeight : 1;
+    scale.current = nextScale > 0 && Number.isFinite(nextScale) ? nextScale : 1;
+    handleTop.current = box.top;
+    lastPointerY.current = null;
+    target.setPointerCapture(event.pointerId);
+    handleEl.current = target;
+    pointerId.current = event.pointerId;
     origin.current = event.clientX;
     latest.current = event.clientX;
     base.current = callbacks.current.onStart();
     dragging.current = true;
-    event.currentTarget.toggleAttribute("data-dragging", true);
+    target.toggleAttribute("data-dragging", true);
   }, []);
   const onPointerMove = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
-    if (!dragging.current) return;
-    if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
-    const box = event.currentTarget.getBoundingClientRect();
-    event.currentTarget.style.setProperty(
-      "--dsh-width-handle-pointer-y",
-      `${event.clientY - box.top}px`,
-    );
+    if (!dragging.current || pointerId.current !== event.pointerId) return;
+    const target = event.currentTarget;
+    if (!target.hasPointerCapture(event.pointerId)) return;
+    const nextPointerY = `${Math.round((event.clientY - handleTop.current) / scale.current)}px`;
+    if (lastPointerY.current !== nextPointerY) {
+      lastPointerY.current = nextPointerY;
+      target.style.setProperty("--dsh-width-handle-pointer-y", nextPointerY);
+    }
     latest.current = event.clientX;
-    frame.current ??= requestAnimationFrame(() => {
-      frame.current = null;
-      callbacks.current.onDrag(outwardWidth());
-    });
+    callbacks.current.onDrag(outwardWidth());
   }, []);
   const onPointerUp = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
-    if (!dragging.current) return;
-    if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
+    if (!dragging.current || pointerId.current !== event.pointerId) return;
+    const target = event.currentTarget;
+    if (!target.hasPointerCapture(event.pointerId)) return;
     dragging.current = false;
-    event.currentTarget.toggleAttribute("data-dragging", false);
-    event.currentTarget.releasePointerCapture(event.pointerId);
-    cancelFrame();
+    pointerId.current = null;
+    handleEl.current = null;
+    lastPointerY.current = null;
+    target.toggleAttribute("data-dragging", false);
+    target.releasePointerCapture(event.pointerId);
     latest.current = event.clientX;
     // A press-only gesture must not overwrite a wider preference with its window-clamped display value.
     if (latest.current !== origin.current) callbacks.current.onCommit(outwardWidth());
     callbacks.current.onEnd();
   }, []);
-  const onPointerCancel = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
-    if (!dragging.current) return;
-    dragging.current = false;
-    event.currentTarget.toggleAttribute("data-dragging", false);
-    // Cancellation abandons persistence and restores the saved width through onEnd.
-    cancelFrame();
-    callbacks.current.onEnd();
-  }, []);
+  const onPointerCancel = useCallback(
+    (event: React.PointerEvent<HTMLDivElement>) => {
+      if (!dragging.current || pointerId.current !== event.pointerId) return;
+      // Cancellation abandons persistence and restores the saved width through onEnd.
+      cancelDrag();
+    },
+    [cancelDrag],
+  );
   const onWheel = useCallback((event: React.WheelEvent<HTMLDivElement>) => {
     if (event.ctrlKey || event.deltaY === 0) return;
     forwardConversationWheel(event.currentTarget, event.nativeEvent);
@@ -109,6 +142,7 @@ function WidthHandle(props: {
       className={css.widthHandle}
       data-side={props.side}
       data-width-handle={props.side}
+      onMouseDown={onMouseDown}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
@@ -229,19 +263,37 @@ export function ConversationWidthControls({
     };
   }, [resolveBody, publishWidths]);
 
+  const dragBodyWidthRef = useRef(0);
+  const dragAppRootRef = useRef<Element | null>(null);
+  const lastDragUserWidthRef = useRef<string | null>(null);
+
   const onStart = useCallback((): number => {
     const body = resolveBody();
-    if (body === null) return 680;
-    return resolveContentWidth(body.offsetWidth, readWidthPreference());
+    if (body === null) {
+      dragBodyWidthRef.current = 0;
+      dragAppRootRef.current = null;
+      lastDragUserWidthRef.current = null;
+      return 680;
+    }
+    const bodyWidth = body.offsetWidth;
+    dragBodyWidthRef.current = bodyWidth;
+    const appRoot = body.closest(SHELL_APP_SELECTOR);
+    dragAppRootRef.current = appRoot;
+    appRoot?.setAttribute("data-width-dragging", "");
+    lastDragUserWidthRef.current = null;
+    return resolveContentWidth(bodyWidth, readWidthPreference());
   }, [resolveBody]);
   const onDrag = useCallback(
     (width: number): void => {
       const body = resolveBody();
       if (body === null) return;
-      body.style.setProperty(
-        "--dsh-chat-user-width",
-        `${resolveContentWidth(body.offsetWidth, width)}px`,
-      );
+      const bodyWidth = dragBodyWidthRef.current;
+      const nextUser = `${Math.round(resolveContentWidth(bodyWidth, width))}px`;
+      if (lastDragUserWidthRef.current === nextUser) return;
+      lastDragUserWidthRef.current = nextUser;
+      if (body.style.getPropertyValue("--dsh-chat-user-width") !== nextUser) {
+        body.style.setProperty("--dsh-chat-user-width", nextUser);
+      }
     },
     [resolveBody],
   );
@@ -249,13 +301,19 @@ export function ConversationWidthControls({
     (width: number): void => {
       const body = resolveBody();
       if (body === null) return;
-      localStorage.setItem(WIDTH_PREF_KEY, `${resolveContentWidth(body.offsetWidth, width)}`);
+      const bodyWidth = dragBodyWidthRef.current || body.offsetWidth;
+      localStorage.setItem(WIDTH_PREF_KEY, `${Math.round(resolveContentWidth(bodyWidth, width))}`);
     },
     [resolveBody],
   );
   const onEnd = useCallback((): void => {
     const body = resolveBody();
+    const appRoot = dragAppRootRef.current;
+    dragAppRootRef.current = null;
+    dragBodyWidthRef.current = 0;
+    lastDragUserWidthRef.current = null;
     if (body !== null) publishWidths(body, body.offsetWidth);
+    appRoot?.removeAttribute("data-width-dragging");
   }, [resolveBody, publishWidths]);
 
   const probe = container === null ? <span ref={probeRef} hidden /> : null;

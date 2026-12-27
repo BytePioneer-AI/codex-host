@@ -354,8 +354,11 @@ function QuestionFlow({ pending, t, useStore, useQuestionCard, actions }: Questi
   // card switch that unmounts this panel; local busy only covers cancelling.
   const submitting = card.submitting || busy === "answer";
   // The answer surface freezes while a submission is in flight, and for good on
-  // a review card: its call has already settled.
-  const locked = submitting || busy === "cancel" || review !== undefined;
+  // a review card: its call has already settled. Submission/cancel busy state
+  // also freezes pane actions (close, collapse, pager), but a review card only
+  // freezes its answer surface.
+  const busyLocked = submitting || busy === "cancel";
+  const answerLocked = busyLocked || review !== undefined;
   // A waterfall submission is only "sent": the gateway drops an outcome that
   // arrives after another Client settled the event, without telling anyone.
   // The draft therefore survives until the projection closes the card, and a
@@ -485,7 +488,7 @@ function QuestionFlow({ pending, t, useStore, useQuestionCard, actions }: Questi
   }, [pending]);
 
   const dismissFlow = (): void => {
-    if (locked) return;
+    if (busyLocked) return;
     // A tool-call-keyed panel only leaves the seat; nothing is sent and nothing
     // is persisted, and the tool call row brings it back.
     if (pending.dismissal === "hide") {
@@ -688,7 +691,7 @@ function QuestionFlow({ pending, t, useStore, useQuestionCard, actions }: Questi
               aria-label={t(minimized ? "nav.maximize" : "nav.minimize")}
               title={t(minimized ? "nav.maximize" : "nav.minimize")}
               aria-expanded={!minimized}
-              disabled={locked}
+              disabled={busyLocked}
               onClick={() => {
                 setMinimized((current) => !current);
               }}
@@ -700,7 +703,7 @@ function QuestionFlow({ pending, t, useStore, useQuestionCard, actions }: Questi
               className={css.iconButton}
               aria-label={t(pending.dismissal === "hide" ? "nav.close" : "nav.cancel")}
               title={t(pending.dismissal === "hide" ? "nav.close" : "nav.cancel")}
-              disabled={locked}
+              disabled={busyLocked}
               onClick={dismissFlow}
             >
               <IconCloseOutlineRegular />
@@ -769,7 +772,7 @@ function QuestionFlow({ pending, t, useStore, useQuestionCard, actions }: Questi
                       role={question.multiSelect === true ? "checkbox" : "radio"}
                       aria-checked={selected}
                       aria-label={display.label}
-                      disabled={locked}
+                      disabled={answerLocked}
                       onClick={() => {
                         choose(option.label);
                       }}
@@ -832,7 +835,7 @@ function QuestionFlow({ pending, t, useStore, useQuestionCard, actions }: Questi
                       <AnswerField
                         variant="inline"
                         value={draft.custom}
-                        disabled={locked}
+                        disabled={answerLocked}
                         placeholder={t("custom.placeholder")}
                         onChange={draftCustom}
                         onKeyDown={continueFromCustom}
@@ -845,12 +848,12 @@ function QuestionFlow({ pending, t, useStore, useQuestionCard, actions }: Questi
                       autoFocus={
                         canSubmit &&
                         countdown === undefined &&
-                        !locked &&
+                        !answerLocked &&
                         !focusedQuestions.current.has(index)
                       }
                       variant="block"
                       value={draft.custom}
-                      disabled={locked}
+                      disabled={answerLocked}
                       placeholder={t("custom.placeholder")}
                       onFocus={() => {
                         focusedQuestions.current.add(index);
@@ -872,7 +875,7 @@ function QuestionFlow({ pending, t, useStore, useQuestionCard, actions }: Questi
                   type="button"
                   className={css.iconButton}
                   aria-label={t("nav.prev")}
-                  disabled={index === 0 || locked}
+                  disabled={index === 0 || busyLocked}
                   onClick={() => {
                     replaceProgress(index - 1, drafts);
                     setError(null);
@@ -887,7 +890,7 @@ function QuestionFlow({ pending, t, useStore, useQuestionCard, actions }: Questi
                   type="button"
                   className={css.iconButton}
                   aria-label={t("nav.next")}
-                  disabled={index === questions.length - 1 || locked}
+                  disabled={index === questions.length - 1 || busyLocked}
                   onClick={() => {
                     replaceProgress(index + 1, drafts);
                     setError(null);
@@ -903,13 +906,15 @@ function QuestionFlow({ pending, t, useStore, useQuestionCard, actions }: Questi
             {/* A review card has nothing to send: the pager alone walks the record. */}
             {review === undefined && (
               <div className={css.footerActions}>
-                <Button variant="ghost" disabled={locked} onClick={skipQuestion}>
+                <Button variant="ghost" disabled={answerLocked} onClick={skipQuestion}>
                   {t("action.skip")}
                 </Button>
                 <Button
                   variant="primary"
                   disabled={
-                    locked || !answered(draft) || (index === questions.length - 1 && !canSubmit)
+                    answerLocked ||
+                    !answered(draft) ||
+                    (index === questions.length - 1 && !canSubmit)
                   }
                   onClick={continueFlow}
                 >

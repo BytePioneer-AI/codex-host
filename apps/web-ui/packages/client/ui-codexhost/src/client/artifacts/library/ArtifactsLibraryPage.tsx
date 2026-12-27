@@ -20,6 +20,7 @@ import {
 import { PanelCloseButton } from "../../PanelCloseButton.tsx";
 import { artifactsStore } from "../artifacts-store.ts";
 import { ArtifactViewer } from "../viewer/ArtifactViewer.tsx";
+import { ActiveSharesPanel } from "./ActiveSharesPanel.tsx";
 import { ArtifactLibraryCard } from "./ArtifactLibraryCard.tsx";
 import {
   useArtifactsLibrary,
@@ -49,6 +50,8 @@ export function ArtifactsLibraryPage({ onClose, t }: ArtifactsLibraryPageProps):
   const [query, setQuery] = useState("");
   const [purgeTarget, setPurgeTarget] = useState<ArtifactSummary | null>(null);
   const [purgeAck, setPurgeAck] = useState(false);
+  const [deleteSharedTarget, setDeleteSharedTarget] = useState<ArtifactSummary | null>(null);
+  const [deleteSharedAck, setDeleteSharedAck] = useState(false);
   const [narrowViewerId, setNarrowViewerId] = useState<string | null>(null);
   const [toast, setToast] = useState<ToastState | null>(null);
 
@@ -92,6 +95,29 @@ export function ArtifactsLibraryPage({ onClose, t }: ArtifactsLibraryPageProps):
     },
     [isCompactViewport, isTrash],
   );
+
+  const handleRequestDeleteCard = useCallback(
+    async (item: ArtifactSummary) => {
+      const hasShares =
+        (item.shares?.length ?? 0) > 0 ||
+        lib.activeShares.some((share) => share.artifactId === item.id);
+      if (hasShares) {
+        setDeleteSharedAck(false);
+        setDeleteSharedTarget(item);
+        return;
+      }
+      await lib.handleDeleteCard(item);
+    },
+    [lib],
+  );
+
+  const handleConfirmDeleteShared = useCallback(async () => {
+    if (deleteSharedTarget === null) return;
+    const target = deleteSharedTarget;
+    setDeleteSharedTarget(null);
+    setDeleteSharedAck(false);
+    await lib.handleDeleteCard(target);
+  }, [deleteSharedTarget, lib]);
 
   const handleConfirmPurge = useCallback(async () => {
     if (purgeTarget === null) return;
@@ -208,10 +234,17 @@ export function ArtifactsLibraryPage({ onClose, t }: ArtifactsLibraryPageProps):
             </div>
 
             {isTrash && (
-              <div className={css.trashBanner} role="status">
-                <UiIcon icon={Alert02Icon} size={14} />
-                <span>{t("library.trashNotice", { days: ARTIFACT_TRASH_RETENTION_DAYS })}</span>
-              </div>
+              <>
+                <div className={css.trashBanner} role="status">
+                  <UiIcon icon={Alert02Icon} size={14} />
+                  <span>{t("library.trashNotice", { days: ARTIFACT_TRASH_RETENTION_DAYS })}</span>
+                </div>
+                <ActiveSharesPanel
+                  shares={lib.activeShares}
+                  onRevoke={lib.handleRevokeShare}
+                  t={t}
+                />
+              </>
             )}
 
             <section id="artifacts-gallery-panel" aria-label={t("library.title")}>
@@ -237,7 +270,7 @@ export function ArtifactsLibraryPage({ onClose, t }: ArtifactsLibraryPageProps):
                         isBusy={lib.busyId === item.id}
                         onOpen={handleOpenCard}
                         onRename={lib.handleRenameCard}
-                        onDelete={lib.handleDeleteCard}
+                        onDelete={handleRequestDeleteCard}
                         onRestore={(candidate) => void lib.handleRestore(candidate)}
                         onRequestPurge={(candidate) => {
                           setPurgeAck(false);
@@ -290,6 +323,28 @@ export function ArtifactsLibraryPage({ onClose, t }: ArtifactsLibraryPageProps):
           )}
         </BottomSheet>
       )}
+
+      <RiskConfirmation
+        open={deleteSharedTarget !== null}
+        title={t("share.deleteWithShareTitle")}
+        description={
+          deleteSharedTarget !== null
+            ? t("share.deleteWithShareDescription", { title: deleteSharedTarget.title })
+            : ""
+        }
+        acknowledgeLabel={t("share.deleteWithShareAcknowledge")}
+        cancelLabel={t("action.cancel")}
+        closeLabel={t("action.close")}
+        confirmLabel={t("action.delete")}
+        acknowledged={deleteSharedAck}
+        disabled={lib.busyId !== null}
+        onAcknowledgedChange={setDeleteSharedAck}
+        onCancel={() => {
+          setDeleteSharedTarget(null);
+          setDeleteSharedAck(false);
+        }}
+        onConfirm={() => void handleConfirmDeleteShared()}
+      />
 
       <RiskConfirmation
         open={purgeTarget !== null}

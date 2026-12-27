@@ -1,22 +1,31 @@
 /**
- * Client plugin registration for CodexHost Artifacts V1 (Wave 1):
+ * Client plugin registration for CodexHost Artifacts V1 (Waves 1–4):
  * - Lazy bilingual `codexhostArtifacts` dictionary (`en` / `zh`)
  * - 1:1 conversation node projection (`codexhost-artifact-event` -> `artifact`)
  * - Right sidebar viewer tab (`sidebar.right.pane.tab` + `sidebar.right.pane.tab.title`)
  * - Primary sidebar action & main panel for the global Artifacts library
  * - Narrow/mobile full-screen BottomSheet overlay (`shell.overlay`)
+ * - Composer annotation dock (`conversation.input.dock`) + external draft submission provider
+ * - Settings section for BYO Cloudflare sharing credentials (`settings.section`)
  * - ClientChannel & Web EventHub `codexhost/artifacts-changed` live invalidation
  */
 import type { Context as ClientContext } from "@deepseek-ai/cordis";
 import type {} from "@deepseek-ai/dsh-client-locale/client";
 import type {} from "@deepseek-ai/dsh-client-ui-chat/client";
-import type {} from "@deepseek-ai/dsh-client-ui-conversation/client";
+import { registerComposerExternalDraftProvider } from "@deepseek-ai/dsh-client-ui-conversation/client";
 import type {} from "@deepseek-ai/dsh-client-ui-layout/client";
 import type {} from "@deepseek-ai/dsh-client-ui-renderer/client";
+import type {} from "@deepseek-ai/dsh-client-ui-settings/client";
 import type {} from "@deepseek-ai/dsh-client-ui-sidebar/client";
 import type {} from "@deepseek-ai/dsh-client-ui-sidebar-right/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
+import { remoteSessionHostIdOf } from "../groups/derive.ts";
 import { subscribeHostExtensionEvents } from "../host-extensions-events.ts";
+import {
+  artifactCommentsStore,
+  normalizeTargetScopeHostId,
+} from "./annotations/artifact-comments-store.ts";
+import { ComposerAnnotationDock } from "./annotations/ComposerAnnotationDock.tsx";
 import { ARTIFACTS_CHANGED_EVENTS, parseArtifactsChangedEvent } from "./artifacts-api.ts";
 import { artifactNodeDefinition } from "./artifact-node.ts";
 import { artifactsStore, type OpenArtifactRequest } from "./artifacts-store.ts";
@@ -30,6 +39,8 @@ import {
 import type { ArtifactsLibraryPageFace } from "./library/ArtifactsLibraryPage.tsx";
 import { LazyArtifactsLibraryPage } from "./library/LazyArtifactsLibraryPage.tsx";
 import { ARTIFACTS_NS, loaders as artifactLocaleLoaders } from "./locales.ts";
+import { LazyShareSettingsSection } from "./share/LazyShareSettingsSection.tsx";
+import { ARTIFACT_SHARE_SETTINGS_SECTION_ID } from "./share/ShareArtifactPopover.tsx";
 import { ArtifactMobileSheet } from "./viewer/ArtifactMobileSheet.tsx";
 import {
   ARTIFACTS_TAB_ID,
@@ -87,6 +98,105 @@ export function registerArtifacts(ctx: ClientContext): void {
         locale: ARTIFACTS_NS,
       },
       ArtifactChatNode,
+    ),
+  );
+
+  // Wave 3: 1:1 Composer annotation capsule dock + external submission block provider.
+  ctx.slots.inject("conversation.input.dock", () =>
+    ctx.slots.register(
+      {
+        name: "conversation.input.dock",
+        id: "codexhost.artifact-annotations",
+        order: 8,
+        locale: ARTIFACTS_NS,
+      },
+      ComposerAnnotationDock,
+    ),
+  );
+
+  ctx.effect(
+    () =>
+      registerComposerExternalDraftProvider({
+        id: "codexhost-artifact-annotations",
+        hasPending: (sessionId) => {
+          const hostId = normalizeTargetScopeHostId(remoteSessionHostIdOf(sessionId));
+          return (
+            artifactCommentsStore.getDraftsForScope({
+              hostId,
+              scopeKind: "thread",
+              threadId: sessionId,
+            }).length > 0
+          );
+        },
+        prepareSubmission: (sessionId) => {
+          const hostId = normalizeTargetScopeHostId(remoteSessionHostIdOf(sessionId));
+          const prepared = artifactCommentsStore.prepareScopeSubmission({
+            hostId,
+            scopeKind: "thread",
+            threadId: sessionId,
+          });
+          return prepared === null
+            ? null
+            : { blockText: prepared.blockText, onSent: prepared.onSent };
+        },
+        subscribe: artifactCommentsStore.subscribe,
+      }),
+    "ui-codexhost: artifact annotations composer provider",
+  );
+
+  // Wave 2: Insert Web sandbox runtime errors into active 1:1 composer.
+  ctx.effect(
+    () =>
+      artifactsStore.setInsertComposerTextHandler((text) => {
+        const scope = artifactCommentsStore.getActiveScope();
+        if (scope?.scopeKind !== "thread" || !scope.threadId) return false;
+        const binding = ctx.sessions.binding(scope.threadId as SessionId);
+        const conv = ctx.get("conversation");
+        if (binding === undefined || conv === undefined) return false;
+        try {
+          const input = conv.input.for(binding.ctx);
+          const current = input.state.getSnapshot().draft;
+          input.setDraft(current.trim().length > 0 ? `${current}\n\n${text}` : text);
+          input.focus();
+          return true;
+        } catch {
+          return false;
+        }
+      }),
+    "ui-codexhost: insert artifact error into composer",
+  );
+
+  // Wave 4: Settings navigation & BYO Cloudflare sharing settings section.
+  ctx.inject(["settingsNavigation"], (scope) => {
+    scope.effect(
+      () =>
+        artifactsStore.setOpenSettingsHandler((sectionId) => {
+          scope.settingsNavigation.openSection(sectionId);
+        }),
+      "ui-codexhost: artifact settings navigation",
+    );
+  });
+
+  ctx.slots.inject("settings.section", () =>
+    ctx.slots.register(
+      {
+        name: "settings.section",
+        id: ARTIFACT_SHARE_SETTINGS_SECTION_ID,
+        order: 22,
+        group: "connectivity",
+        icon: "remote",
+        label: () => ctx.locale.bind(ARTIFACTS_NS)("shareSettings.navLabel"),
+        keywords: () => [
+          ctx.locale.bind(ARTIFACTS_NS)("shareSettings.navLabel"),
+          "artifact",
+          "share",
+          "cloudflare",
+          "pages",
+          "r2",
+        ],
+        locale: ARTIFACTS_NS,
+      },
+      LazyShareSettingsSection,
     ),
   );
 

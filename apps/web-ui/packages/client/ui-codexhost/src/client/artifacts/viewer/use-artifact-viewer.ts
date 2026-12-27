@@ -99,7 +99,7 @@ export function useArtifactViewer({
         setDetail(fetched);
         artifactsStore.recordSummary(fetched.artifact, hostId);
         const resolvedVersion = fetched.version.version;
-        if (fetched.artifact.kind === "document") {
+        if (fetched.artifact.kind === "document" || fetched.artifact.kind === "diagram") {
           const fileResult = await readArtifactFile(artifactId, {
             version: resolvedVersion,
             path: fetched.artifact.entryPath,

@@ -383,6 +383,7 @@ export { MarkdownText } from "./markdown/MarkdownText.tsx";
 export { MarkdownAnchor } from "./markdown/MarkdownAnchor.tsx";
 export { useDiagramZoom } from "./markdown/DiagramViewer.tsx";
 export { diagramPng } from "./markdown/diagram-png.ts";
+export { renderMermaid } from "./markdown/mermaid.ts";
 export type { MermaidImage } from "./markdown/mermaid.ts";
 export type {
   MarkdownCodeLabels,

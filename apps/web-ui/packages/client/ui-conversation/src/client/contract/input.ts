@@ -398,6 +398,8 @@ export interface InputState {
   readonly hoveredResponseAnnotationId?: DraftAttachmentId;
   /** Picked sidebar-browser elements attached to the next message, in pick order. */
   readonly browserAnnotations: readonly BrowserElementAnnotation[];
+  /** Whether an external feature plugin (e.g. Artifact annotations) has pending drafts for this session. */
+  readonly hasExternalDrafts?: boolean;
   /** Monotonic editor revision (span CAS compares against this). */
   readonly draftRev: number;
   /** Mounted input extension's primary-send action; absent restores the default button. */

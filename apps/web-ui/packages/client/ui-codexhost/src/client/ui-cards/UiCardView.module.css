@@ -10,6 +10,13 @@
   gap: 2px;
 }
 
+.promoteBtn {
+  height: 28px;
+  min-height: 28px;
+  padding: 0 8px;
+  color: var(--dsw-alias-label-secondary);
+}
+
 .iconActionBtn {
   width: 28px;
   height: 28px;

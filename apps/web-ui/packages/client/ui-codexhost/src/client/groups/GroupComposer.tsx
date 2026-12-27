@@ -17,7 +17,6 @@ import {
 import { flushSync } from "react-dom";
 import clsx from "clsx";
 import { Notification01Icon, NotificationOff01Icon } from "@hugeicons/core-free-icons";
-import { composeAnnotatedMessage } from "@codexhost/shared-contracts/annotations";
 import { GROUP_MEMBER_MENTION_ALL_TARGET } from "@codexhost/shared-contracts/group-chat";
 import { resolveRemotePeerColor } from "@codexhost/shared-contracts/remote-peers";
 import type {
@@ -26,8 +25,13 @@ import type {
   GroupMessage,
   GroupRoom,
   GroupsUpdateParams,
-  ResponseAnnotation,
 } from "@codexhost/shared-contracts";
+import {
+  normalizeTargetScopeHostId,
+  useScopeArtifactDrafts,
+} from "../artifacts/annotations/artifact-comments-store.ts";
+import { ComposerAnnotationCapsule } from "../artifacts/annotations/ComposerAnnotationDock.tsx";
+import { executeGroupComposerSend } from "./group-composer-send.ts";
 import type { WorkspaceSnapshot } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import {
@@ -796,15 +800,31 @@ export const GroupComposer = memo(function GroupComposer({
         item.replaceError === undefined,
     )
     .map((item) => item.uploaded);
+  const artifactScope = useMemo(
+    () => ({
+      hostId: normalizeTargetScopeHostId(room.remote?.hostId),
+      scopeKind: "group" as const,
+      roomId: room.roomId,
+    }),
+    [room.remote?.hostId, room.roomId],
+  );
+  const artifactDrafts = useScopeArtifactDrafts(artifactScope);
   const privateSupported = room.remote === undefined;
   const isPrivate = privateSupported && privateMode;
   const privateTargetValid = !isPrivate || isValidPrivateReplyTarget(effectiveReply);
-  const hasDraft = text.trim().length > 0 || attachments.length > 0 || annotations.length > 0;
+  const hasDraft =
+    text.trim().length > 0 ||
+    attachments.length > 0 ||
+    annotations.length > 0 ||
+    artifactDrafts.length > 0;
   const canSend =
     !sending &&
     privateTargetValid &&
     readyAttachments.length === attachments.length &&
-    (text.trim().length > 0 || readyAttachments.length > 0 || annotations.length > 0);
+    (text.trim().length > 0 ||
+      readyAttachments.length > 0 ||
+      annotations.length > 0 ||
+      artifactDrafts.length > 0);
   const showStopAll = onStopAll !== undefined && runningCount > 0 && !hasDraft && !sending;
   const stopAllLabel = stoppingAll
     ? t("composer.stopping")
@@ -829,120 +849,29 @@ export const GroupComposer = memo(function GroupComposer({
       focusSource: GroupComposerSendFocusSource = "programmatic",
     ): Promise<void> => {
       const targetRoomId = explicitRoomId ?? activeRoomRef.current;
-      const targetMembers = explicitMembers ?? roomRef.current.members;
-      const store = draftStoreRef.current;
-      const snapshot = store.getSnapshot(targetRoomId);
-      if (snapshot.sending) return;
-      const currentAttachments = snapshot.attachments;
-      const currentReadyAttachments = currentAttachments
-        .filter(
-          (item): item is GroupPendingAttachment & { readonly uploaded: GroupAttachment } =>
-            item.status === "ready" &&
-            item.uploaded !== undefined &&
-            item.replacing !== true &&
-            item.replaceError === undefined,
-        )
-        .map((item) => item.uploaded);
-      if (currentReadyAttachments.length !== currentAttachments.length) return;
-      const currentDraft = snapshot.draft;
-      const currentAnnotations = snapshot.annotations;
-      if (
-        currentDraft.text.trim().length === 0 &&
-        currentReadyAttachments.length === 0 &&
-        currentAnnotations.length === 0
-      )
-        return;
-      const bodyContent = serializeMentionDraft(currentDraft, targetMembers);
-      const currentReplyTarget = hasExternalDraftStoreRef.current
-        ? snapshot.replyTarget
-        : replyTargetRef.current;
-      const currentReplyWake = replyWakeRef.current;
-      const currentReplyToMemberId =
-        currentReplyWake && currentReplyTarget?.senderType === "agent"
-          ? currentReplyTarget.senderMemberId
-          : undefined;
-      const targetRoom = roomRef.current;
-      const sendPrivate =
-        privateModeRef.current &&
-        targetRoom.roomId === targetRoomId &&
-        targetRoom.remote === undefined;
-      if (sendPrivate) {
-        const replyCheck = deriveGroupComposerReplyTarget({
-          room: targetRoom,
-          content: bodyContent,
-          replyToMemberId: currentReplyToMemberId,
-          replyWake: currentReplyTarget !== null ? currentReplyWake : undefined,
-        });
-        if (!isValidPrivateReplyTarget(replyCheck)) {
-          if (mountedRef.current && activeRoomRef.current === targetRoomId) {
-            setLocalError(translateRef.current("composer.privateRequiresMention"));
-          }
-          return;
-        }
-      }
-      const currentContent =
-        currentAnnotations.length > 0
-          ? composeAnnotatedMessage(
-              currentAnnotations.map(
-                ({ text: selected, annotation, from, seq }): ResponseAnnotation => ({
-                  text: selected,
-                  ...(annotation === undefined ? {} : { annotation }),
-                  ...(from === undefined ? {} : { from }),
-                  ...(seq === undefined ? {} : { seq }),
-                }),
-              ),
-              bodyContent,
-            )
-          : bodyContent;
-      const sendFocus =
-        mountedRef.current && activeRoomRef.current === targetRoomId
-          ? composerFocus.captureSendGuard(focusSource)
-          : null;
-      if (!store.beginSend(targetRoomId)) {
-        sendFocus?.dispose();
-        return;
-      }
-      if (sendFocus !== null) composerFocus.activateSendGuard(sendFocus);
-      if (mountedRef.current && activeRoomRef.current === targetRoomId) {
-        setLocalError(null);
-        setMentionMatch(null);
-      }
-      try {
-        await onSendRef.current({
-          roomId: targetRoomId,
-          content: currentContent,
-          bodyContent,
-          draft: currentDraft,
-          ...(currentReadyAttachments.length > 0 ? { attachments: currentReadyAttachments } : {}),
-          ...(currentAnnotations.length > 0 ? { annotations: currentAnnotations } : {}),
-          ...(currentReplyTarget ? { replyToSeq: currentReplyTarget.seq } : {}),
-          ...(currentReplyToMemberId !== undefined
-            ? { replyToMemberId: currentReplyToMemberId }
-            : {}),
-          ...(currentReplyTarget !== null && !currentReplyWake ? { replyWake: false } : {}),
-          ...(sendPrivate ? { private: true } : {}),
-        });
-        store.finishSendSuccess(targetRoomId);
-        if (mountedRef.current && activeRoomRef.current === targetRoomId) {
+      await executeGroupComposerSend({
+        targetRoomId,
+        targetMembers: explicitMembers ?? roomRef.current.members,
+        targetRoom: roomRef.current,
+        store: draftStoreRef.current,
+        hasExternalDraftStore: hasExternalDraftStoreRef.current,
+        fallbackReplyTarget: replyTargetRef.current,
+        replyWake: replyWakeRef.current,
+        privateMode: privateModeRef.current,
+        isActiveMountedRoom: () => mountedRef.current && activeRoomRef.current === targetRoomId,
+        focusSource,
+        composerFocus,
+        onSend: (payload) => onSendRef.current(payload),
+        onClearReply: () => onClearReplyRef.current(),
+        onLocalError: setLocalError,
+        onClearMention: () => setMentionMatch(null),
+        onResetComposerState: () => {
           setPrivateMode(false);
           setReplyWake(true);
           setMentionMatch(null);
-          onClearReplyRef.current();
-        }
-      } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : String(err);
-        store.finishSendFailure(
-          targetRoomId,
-          translateRef.current("composer.postFailed", { message: msg }),
-        );
-      } finally {
-        if (sendFocus !== null) {
-          composerFocus.finishSendGuard(
-            sendFocus,
-            mountedRef.current && activeRoomRef.current === targetRoomId,
-          );
-        }
-      }
+        },
+        t: translateRef.current,
+      });
     },
     [composerFocus],
   );
@@ -1465,6 +1394,8 @@ export const GroupComposer = memo(function GroupComposer({
         )}
 
         {queueDock}
+
+        <ComposerAnnotationCapsule scope={artifactScope} />
 
         <div
           ref={composerBoxRef}

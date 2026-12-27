@@ -1,22 +1,21 @@
-/** Unified full-bleed ArtifactViewer shell with frameless outline, slide-out history, and slim historical strip. */
+/** Unified full-bleed ArtifactViewer shell for document, diagram, and web artifacts. */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { RotateLeft01Icon } from "@hugeicons/core-free-icons";
-import type { ArtifactSummary } from "@codexhost/shared-contracts/artifacts";
-import {
-  BottomSheet,
-  Button,
-  RiskConfirmation,
-  Skeleton,
-  Toast,
-  UiIcon,
-} from "@deepseek-ai/dsh-client-ui-primitives";
+import type { ArtifactCommentAnchor, ArtifactSummary } from "@codexhost/shared-contracts/artifacts";
+import { Button, Toast, UiIcon, type MermaidImage } from "@deepseek-ai/dsh-client-ui-primitives";
 import { extractMarkdownHeadings } from "@deepseek-ai/dsh-client-ui-sidebar-documentpreview/markdown-toc";
 import { artifactsStore, type ArtifactViewerMode } from "../artifacts-store.ts";
+import {
+  artifactCommentsStore,
+  useArtifactComments,
+} from "../annotations/artifact-comments-store.ts";
 import { useArtifactExport } from "../share/use-artifact-export.ts";
-import { VersionHistoryDrawer } from "../history/VersionHistoryDrawer.tsx";
 import type { ArtifactsTranslate } from "../locales.ts";
-import { ArtifactDocumentView } from "./ArtifactDocumentView.tsx";
-import { ArtifactViewerBar, type ViewerLayoutTier } from "./ArtifactViewerBar.tsx";
+import { ArtifactViewerBar } from "./ArtifactViewerBar.tsx";
+import { ArtifactViewerOverlays } from "./ArtifactViewerOverlays.tsx";
+import { ArtifactViewerStage } from "./ArtifactViewerStage.tsx";
+import { WorkspaceSyncBar } from "./WorkspaceSyncBar.tsx";
+import { useArtifactViewerChrome } from "./use-artifact-viewer-chrome.ts";
 import { useArtifactViewer } from "./use-artifact-viewer.ts";
 import css from "./ArtifactViewer.module.css";
 
@@ -42,12 +41,6 @@ interface ToastState {
   readonly tone?: "success" | undefined;
 }
 
-function tierFromWidth(width: number, surface: ArtifactViewerProps["surface"]): ViewerLayoutTier {
-  if (surface === "sheet" || width < 460) return "narrow";
-  if (width >= 1040) return "wide";
-  return "medium";
-}
-
 export function ArtifactViewer({
   artifactId,
   initialVersion,
@@ -64,13 +57,8 @@ export function ArtifactViewer({
   t,
 }: ArtifactViewerProps): ReactNode {
   const rootRef = useRef<HTMLDivElement | null>(null);
-  const autoOpenedTocRef = useRef(false);
   const toastSeqRef = useRef(1);
-  const [containerWidth, setContainerWidth] = useState(
-    surface === "sheet" ? 390 : surface === "main" ? 1120 : 600,
-  );
-  const [outlineOpen, setOutlineOpen] = useState(false);
-  const [historyOpen, setHistoryOpen] = useState(false);
+  const [diagramImage, setDiagramImage] = useState<MermaidImage | null>(null);
   const [pendingLeaveAction, setPendingLeaveAction] = useState<(() => void) | null>(null);
   const [leaveAck, setLeaveAck] = useState(false);
   const [toast, setToast] = useState<ToastState | null>(null);
@@ -92,23 +80,10 @@ export function ArtifactViewer({
     t,
   });
 
-  const layoutTier = tierFromWidth(containerWidth, surface);
-  const canSplitEdit = containerWidth >= 900;
+  const { comments, loading: commentsLoading } = useArtifactComments(artifactId, hostId);
 
   useEffect(() => {
-    const el = rootRef.current;
-    if (el === null || typeof ResizeObserver === "undefined") return;
-    const measure = () => {
-      if (el.clientWidth > 0) setContainerWidth(el.clientWidth);
-    };
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, []);
-
-  useEffect(() => {
-    autoOpenedTocRef.current = false;
+    setDiagramImage(null);
   }, [artifactId, requestSeq]);
 
   const headings = useMemo(
@@ -117,18 +92,6 @@ export function ArtifactViewer({
     [state.content, state.detail?.artifact.kind],
   );
 
-  useEffect(() => {
-    if (
-      !autoOpenedTocRef.current &&
-      layoutTier === "wide" &&
-      state.mode === "read" &&
-      headings.length >= 2
-    ) {
-      autoOpenedTocRef.current = true;
-      setOutlineOpen(true);
-    }
-  }, [headings.length, layoutTier, state.mode]);
-
   const activeVersion = state.detail?.version.version ?? state.selectedVersion ?? 1;
   const headVersion = state.detail?.artifact.headVersion ?? activeVersion;
   const isHistorical = state.detail !== null && activeVersion < headVersion;
@@ -136,6 +99,9 @@ export function ArtifactViewer({
     state.detail?.artifact.deletedAt !== null && state.detail?.artifact.deletedAt !== undefined;
   const isDirty = state.mode === "edit" && state.draft !== state.content;
   const canEdit = state.detail?.artifact.kind === "document" && !isHistorical && !isDeleted;
+  const entryMediaType = state.detail?.files.find(
+    (f) => f.path === state.detail?.artifact.entryPath,
+  )?.mediaType;
 
   const guardUnsaved = useCallback(
     (action: () => void) => {
@@ -149,6 +115,16 @@ export function ArtifactViewer({
     [isDirty],
   );
 
+  const chromeRef = useRef<{
+    setOutlineOpen: (v: boolean) => void;
+    setHistoryOpen: (v: boolean) => void;
+    layoutTier: string;
+  }>({
+    setOutlineOpen: () => {},
+    setHistoryOpen: () => {},
+    layoutTier: "medium",
+  });
+
   const handleModeChange = useCallback(
     (nextMode: ArtifactViewerMode) => {
       if (nextMode === state.mode) return;
@@ -156,7 +132,7 @@ export function ArtifactViewer({
         if (nextMode === "edit") {
           state.setDraft(state.content);
           state.setConflict(null);
-          setOutlineOpen(false);
+          chromeRef.current.setOutlineOpen(false);
         } else if (nextMode === "compare") {
           const targetTo = activeVersion > 1 ? activeVersion : headVersion;
           state.setCompareTo(targetTo);
@@ -167,6 +143,18 @@ export function ArtifactViewer({
     },
     [activeVersion, guardUnsaved, headVersion, state],
   );
+
+  const chrome = useArtifactViewerChrome({
+    rootRef,
+    surface,
+    artifactId,
+    requestSeq,
+    mode: state.mode,
+    headingsCount: headings.length,
+    canEdit,
+    onEnterEdit: () => handleModeChange("edit"),
+  });
+  chromeRef.current = chrome;
 
   const handleSelectVersion = useCallback(
     (version: number) => {
@@ -185,36 +173,21 @@ export function ArtifactViewer({
         state.setCompareFrom(from);
         state.setCompareTo(to);
         state.setMode("compare");
-        if (layoutTier !== "wide") setHistoryOpen(false);
+        if (chrome.layoutTier !== "wide") chrome.setHistoryOpen(false);
       });
     },
-    [guardUnsaved, layoutTier, state],
+    [chrome, guardUnsaved, state],
   );
 
-  useEffect(() => {
-    if (!canEdit || state.mode !== "read") return;
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.metaKey || event.ctrlKey || event.altKey || event.key.toLowerCase() !== "e") return;
-      const target = event.target as HTMLElement | null;
-      if (
-        target !== null &&
-        (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)
-      ) {
-        return;
-      }
-      if (rootRef.current !== null && target !== null && !rootRef.current.contains(target)) return;
-      event.preventDefault();
-      handleModeChange("edit");
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [canEdit, handleModeChange, state.mode]);
-
-  const { exporting, copyMarkdown, exportMarkdown, exportHtml } = useArtifactExport({
+  const exportApi = useArtifactExport({
     artifactId,
     title: state.detail?.artifact.title ?? artifactId,
     version: activeVersion,
-    content: state.detail?.artifact.kind === "document" ? state.content : null,
+    content:
+      state.detail?.artifact.kind === "document" || state.detail?.artifact.kind === "diagram"
+        ? state.content
+        : null,
+    diagramImage,
     hostId,
     onNotify: notify,
     labels: {
@@ -224,28 +197,40 @@ export function ArtifactViewer({
     },
   });
 
-  const toggleOutline = useCallback(() => {
-    setOutlineOpen((prev) => {
-      const next = !prev;
-      if (next && layoutTier !== "wide") setHistoryOpen(false);
-      return next;
-    });
-  }, [layoutTier]);
+  const handleCreateComment = useCallback(
+    async (commentAnchor: ArtifactCommentAnchor, body: string) => {
+      try {
+        const created = await artifactCommentsStore.createDraft({
+          artifactId,
+          anchorVersion: activeVersion,
+          anchor: commentAnchor,
+          body,
+          hostId,
+        });
+        chrome.setSelectedCommentId(created.id);
+        notify(t("annotations.createdToast"), "success");
+      } catch {
+        notify(t("annotations.actionFailed"));
+      }
+    },
+    [activeVersion, artifactId, chrome, hostId, notify, t],
+  );
 
-  const toggleHistory = useCallback(() => {
-    setHistoryOpen((prev) => {
-      const next = !prev;
-      if (next && layoutTier !== "wide") setOutlineOpen(false);
-      return next;
-    });
-  }, [layoutTier]);
+  const activeRightRail =
+    chrome.layoutTier !== "narrow" && state.detail !== null
+      ? chrome.historyOpen
+        ? "history"
+        : chrome.commentsOpen
+          ? "comments"
+          : null
+      : null;
 
   return (
     <div
       ref={rootRef}
       className={css.root}
       data-artifact-viewer={artifactId}
-      data-artifact-layout={layoutTier}
+      data-artifact-layout={chrome.layoutTier}
       tabIndex={-1}
     >
       {state.detail !== null && (
@@ -253,19 +238,23 @@ export function ArtifactViewer({
           artifactId={artifactId}
           title={state.detail.artifact.title}
           kind={state.detail.artifact.kind}
+          entryPath={state.detail.artifact.entryPath}
           activeVersion={activeVersion}
           headVersion={headVersion}
           versions={state.versions}
           switcherItems={switcherItems}
           mode={state.mode}
-          layoutTier={layoutTier}
+          layoutTier={chrome.layoutTier}
           surface={surface}
           isDeleted={isDeleted}
           canEdit={canEdit}
           showOutlineToggle={state.mode === "read" && headings.length >= 2}
-          outlineOpen={outlineOpen}
-          historyOpen={historyOpen}
-          exporting={exporting}
+          outlineOpen={chrome.outlineOpen}
+          historyOpen={chrome.historyOpen}
+          commentsOpen={chrome.commentsOpen}
+          commentsCount={comments.filter((c) => c.status !== "resolved").length}
+          shareOpen={chrome.shareOpen}
+          exporting={exportApi.exporting}
           showBack={onBack !== undefined}
           onBack={onBack !== undefined ? () => guardUnsaved(onBack) : undefined}
           onSwitchArtifact={
@@ -276,11 +265,20 @@ export function ArtifactViewer({
           onModeChange={handleModeChange}
           onSelectVersion={handleSelectVersion}
           onRename={state.handleRename}
-          onToggleOutline={toggleOutline}
-          onToggleHistory={toggleHistory}
-          onExportMarkdown={() => void exportMarkdown()}
-          onCopyMarkdown={() => void copyMarkdown()}
-          onExportHtml={() => void exportHtml()}
+          onToggleOutline={() => chrome.toggleDrawer("outline")}
+          onToggleHistory={() => chrome.toggleDrawer("history")}
+          onToggleComments={() => chrome.toggleDrawer("comments")}
+          onToggleShare={(el) => {
+            chrome.setShareAnchorEl(el);
+            chrome.setShareOpen((prev) => !prev);
+          }}
+          onExportMarkdown={() => void exportApi.exportMarkdown()}
+          onCopyMarkdown={() => void exportApi.copyMarkdown()}
+          onExportHtml={() => void exportApi.exportHtml()}
+          onExportZip={() => void exportApi.exportZip()}
+          onExportDiagramMmd={() => void exportApi.exportDiagramMmd()}
+          onExportDiagramSvg={() => void exportApi.exportDiagramSvg()}
+          onExportDiagramPng={() => void exportApi.exportDiagramPng()}
           onDelete={() => void state.handleDelete()}
           t={t}
         />
@@ -313,120 +311,102 @@ export function ArtifactViewer({
         </div>
       )}
 
-      <div className={css.body}>
-        {state.loading && state.detail === null ? (
-          <div className={css.loadingWrap}>
-            <Skeleton height={28} />
-            <Skeleton height={16} />
-            <Skeleton height={16} />
-            <Skeleton height={140} />
-          </div>
-        ) : state.loadError !== null ? (
-          <div className={css.stateBox}>
-            <p className={css.stateTitle}>{state.loadError}</p>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => artifactsStore.notifyMutation(artifactId, hostId)}
-            >
-              {t("action.refresh")}
-            </Button>
-          </div>
-        ) : state.detail !== null && state.detail.artifact.kind === "document" ? (
-          <ArtifactDocumentView
-            mode={state.mode}
-            layoutTier={layoutTier}
-            containerWidth={containerWidth}
-            canSplitEdit={canSplitEdit}
-            content={state.content}
-            entryPath={state.detail.artifact.entryPath}
-            headings={headings}
-            anchor={anchor}
-            anchorSeq={requestSeq}
-            outlineOpen={outlineOpen}
-            onCloseOutline={() => setOutlineOpen(false)}
-            diff={state.diff}
-            diffLoading={state.diffLoading}
-            compareFromVersion={state.compareFrom}
-            compareToVersion={state.compareTo}
-            draft={state.draft}
-            isDirty={isDirty}
-            saving={state.saving}
-            conflict={state.conflict}
-            onDraftChange={state.setDraft}
-            onSave={(overrideVersion) => void state.handleSave(overrideVersion)}
-            onCancelEdit={() => handleModeChange("read")}
-            onNotify={notify}
-            t={t}
-          />
-        ) : (
-          <div className={css.stateBox}>
-            <p className={css.stateHint}>{t("unsupported.kind")}</p>
-          </div>
-        )}
-
-        {historyOpen && layoutTier !== "narrow" && state.detail !== null && (
-          <VersionHistoryDrawer
-            versions={state.versions}
-            loading={state.versionsLoading}
-            headVersion={headVersion}
-            activeVersion={activeVersion}
-            restoringVersion={state.restoringVersion}
-            surface="rail"
-            onSelectVersion={handleSelectVersion}
-            onCompareVersion={handleCompareVersion}
-            onRestoreVersion={(v) => void state.handleRestoreVersion(v)}
-            onClose={() => setHistoryOpen(false)}
-            t={t}
-          />
-        )}
-      </div>
-
-      {historyOpen && layoutTier === "narrow" && state.detail !== null && (
-        <BottomSheet
-          open
-          title={t("history.title")}
-          onClose={() => setHistoryOpen(false)}
-          dataSheet="artifact-history"
-        >
-          <VersionHistoryDrawer
-            versions={state.versions}
-            loading={state.versionsLoading}
-            headVersion={headVersion}
-            activeVersion={activeVersion}
-            restoringVersion={state.restoringVersion}
-            surface="sheet"
-            onSelectVersion={(v) => {
-              handleSelectVersion(v);
-              setHistoryOpen(false);
-            }}
-            onCompareVersion={handleCompareVersion}
-            onRestoreVersion={(v) => {
-              void state.handleRestoreVersion(v).then((ok) => {
-                if (ok) setHistoryOpen(false);
-              });
-            }}
-            onClose={() => setHistoryOpen(false)}
-            t={t}
-          />
-        </BottomSheet>
+      {state.detail !== null && state.detail.artifact.kind === "document" && !isDeleted && (
+        <WorkspaceSyncBar
+          artifactId={artifactId}
+          title={state.detail.artifact.title}
+          headVersion={headVersion}
+          workspaceSyncPath={state.detail.artifact.workspaceSyncPath}
+          hostId={hostId}
+          onSynced={() => artifactsStore.notifyMutation(artifactId, hostId)}
+          onNotify={notify}
+          t={t}
+        />
       )}
 
-      <RiskConfirmation
-        open={pendingLeaveAction !== null}
-        title={t("editor.unsavedTitle")}
-        description={t("editor.unsavedDescription")}
-        acknowledgeLabel={t("editor.unsavedAcknowledge")}
-        cancelLabel={t("action.cancel")}
-        closeLabel={t("action.close")}
-        confirmLabel={t("editor.unsavedConfirm")}
-        acknowledged={leaveAck}
-        onAcknowledgedChange={setLeaveAck}
-        onCancel={() => {
+      <ArtifactViewerStage
+        artifactId={artifactId}
+        hostId={hostId}
+        detail={state.detail}
+        loading={state.loading}
+        loadError={state.loadError}
+        mode={state.mode}
+        layoutTier={chrome.layoutTier}
+        containerWidth={chrome.containerWidth}
+        canSplitEdit={chrome.canSplitEdit}
+        activeVersion={activeVersion}
+        headVersion={headVersion}
+        isDeleted={isDeleted}
+        entryMediaType={entryMediaType}
+        content={state.content}
+        headings={headings}
+        anchor={anchor}
+        requestSeq={requestSeq}
+        outlineOpen={chrome.outlineOpen}
+        onCloseOutline={() => chrome.setOutlineOpen(false)}
+        diff={state.diff}
+        diffLoading={state.diffLoading}
+        compareFrom={state.compareFrom}
+        compareTo={state.compareTo}
+        draft={state.draft}
+        isDirty={isDirty}
+        saving={state.saving}
+        conflict={state.conflict}
+        onDraftChange={state.setDraft}
+        onSave={(overrideVersion) => void state.handleSave(overrideVersion)}
+        onCancelEdit={() => handleModeChange("read")}
+        versions={state.versions}
+        versionsLoading={state.versionsLoading}
+        restoringVersion={state.restoringVersion}
+        onSelectVersion={handleSelectVersion}
+        onCompareVersion={handleCompareVersion}
+        onRestoreVersion={(v) => void state.handleRestoreVersion(v)}
+        comments={comments}
+        commentsLoading={commentsLoading}
+        selectedCommentId={chrome.selectedCommentId}
+        onSelectComment={chrome.openCommentInDrawer}
+        onCreateComment={handleCreateComment}
+        activeRightRail={activeRightRail}
+        onCloseHistory={() => chrome.setHistoryOpen(false)}
+        onCloseComments={() => chrome.setCommentsOpen(false)}
+        onRenderedImageChange={setDiagramImage}
+        onNotify={notify}
+        t={t}
+      />
+
+      <ArtifactViewerOverlays
+        artifactId={artifactId}
+        detail={state.detail}
+        hostId={hostId}
+        layoutTier={chrome.layoutTier}
+        activeVersion={activeVersion}
+        headVersion={headVersion}
+        isDeleted={isDeleted}
+        versions={state.versions}
+        versionsLoading={state.versionsLoading}
+        restoringVersion={state.restoringVersion}
+        historyOpen={chrome.historyOpen}
+        onCloseHistory={() => chrome.setHistoryOpen(false)}
+        onSelectVersion={handleSelectVersion}
+        onCompareVersion={handleCompareVersion}
+        onRestoreVersion={state.handleRestoreVersion}
+        comments={comments}
+        commentsLoading={commentsLoading}
+        commentsOpen={chrome.commentsOpen}
+        selectedCommentId={chrome.selectedCommentId}
+        onCloseComments={() => chrome.setCommentsOpen(false)}
+        onCreateComment={handleCreateComment}
+        shareOpen={chrome.shareOpen}
+        shareAnchorEl={chrome.shareAnchorEl}
+        onCloseShare={() => chrome.setShareOpen(false)}
+        leaveOpen={pendingLeaveAction !== null}
+        leaveAck={leaveAck}
+        onLeaveAckChange={setLeaveAck}
+        onCancelLeave={() => {
           setPendingLeaveAction(null);
           setLeaveAck(false);
         }}
-        onConfirm={() => {
+        onConfirmLeave={() => {
           const action = pendingLeaveAction;
           setPendingLeaveAction(null);
           setLeaveAck(false);
@@ -434,6 +414,8 @@ export function ArtifactViewer({
           state.setDraft(state.content);
           action?.();
         }}
+        onNotify={notify}
+        t={t}
       />
 
       {toast !== null && (

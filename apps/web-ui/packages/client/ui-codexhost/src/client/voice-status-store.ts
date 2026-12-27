@@ -310,6 +310,7 @@ export function getCachedVoiceStatusSnapshot(): CachedVoiceStatus {
 const FALLBACK_VOICE_COPY: Partial<Record<ImportLocaleKey, string>> = {
   "voice.label": "Voice input",
   "voice.permission": "Waiting for microphone permission…",
+  "voice.paused": "Recording stopped",
   "voice.stop": "Stop and insert into draft",
   "voice.send": "Transcribe and send",
   "voice.done": "Done",
@@ -447,8 +448,12 @@ export function useVoiceTray(tray: VoiceTray, sessionId: string): boolean {
   return useSyncExternalStore(subscribe, getSnapshot);
 }
 
+export function canFinishVoiceClip(phase: VoiceInputState["phase"]): boolean {
+  return phase === "recording" || phase === "paused";
+}
+
 export function isVoicePhaseLive(phase: VoiceInputState["phase"]): boolean {
-  return phase === "permission" || phase === "recording" || phase === "transcribing";
+  return phase === "permission" || canFinishVoiceClip(phase) || phase === "transcribing";
 }
 
 export const isVoiceLive = (state: VoiceInputState): boolean => isVoicePhaseLive(state.phase);
@@ -461,7 +466,7 @@ export interface VoicePrimaryAction {
 
 /**
  * Shared primary-action rule for both ordinary and group composers while voice
- * input is live (`permission`, `recording`, or `transcribing`): recording sends
+ * input is live: a recording or paused clip sends
  * after transcription completes; permission and transcribing block premature send.
  */
 export function resolveVoicePrimaryAction(
@@ -471,7 +476,7 @@ export function resolveVoicePrimaryAction(
 ): VoicePrimaryAction | undefined {
   if (voice === undefined || !isVoicePhaseLive(phase)) return undefined;
   return {
-    disabled: phase !== "recording",
+    disabled: !canFinishVoiceClip(phase),
     run: () => {
       voice.send(targetId);
     },

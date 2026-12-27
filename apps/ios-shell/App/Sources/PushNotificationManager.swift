@@ -207,7 +207,7 @@ final class PushNotificationManager: ObservableObject {
     func refreshSystemPermissions() {
         liveActivityManager.refreshAuthorizationStatus()
         isRegisteredForRemoteNotifications = UIApplication.shared.isRegisteredForRemoteNotifications
-        if preferences.enabled || preferences.liveActivityEnabled {
+        if !preferences.shouldUnregister {
             UIApplication.shared.registerForRemoteNotifications()
         }
         Task { @MainActor [weak self] in
@@ -315,7 +315,7 @@ final class PushNotificationManager: ObservableObject {
         // APNs may confirm the same token after the host dropped its registration.
         // A fresh system callback must reach the host even if the last JSON is identical.
         if normalized == alertToken {
-            if preferences.enabled { onSyncRegistrationNow?() }
+            if !preferences.shouldUnregister { onSyncRegistrationNow?() }
             return
         }
         alertToken = normalized

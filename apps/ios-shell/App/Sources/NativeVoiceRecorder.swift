@@ -308,16 +308,18 @@ final class NativeVoiceRecorder: NSObject, AVAudioRecorderDelegate {
 
     /// Background audio belongs to WebKit's live call. Keep an unfinished dictation
     /// available for the existing stop/cancel actions without recording off screen.
-    func finishForBackground() {
+    func finishForBackground() -> Int? {
         switch state {
         case .idle, .finished:
-            return
+            return nil
         case .requestingPermission:
             cancelImmediately()
+            return nil
         case .recording:
+            let seconds = Int(resources.activeRecorder?.currentTime ?? 0)
             state = .finished
             resources.stopRecordingAndReturnFileURL(keepFileForLater: true)
-            onLevel?(0)
+            return seconds
         }
     }
 

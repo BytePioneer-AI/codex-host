@@ -401,6 +401,7 @@ public enum NativeBridgeScript {
             var pendingVoiceRequests = new Map();
             var voiceLevelListeners = new Set();
             var voiceErrorListeners = new Set();
+            var voiceFinishedListeners = new Set();
 
             function makeVoiceRecorderError(code, message) {
               var normalizedCode = typeof code === "string" && code ? code : "record_failed";
@@ -446,6 +447,14 @@ public enum NativeBridgeScript {
                 } else {
                   pending.reject(makeVoiceRecorderError(payload.code, payload.message));
                 }
+                return;
+              }
+
+              if (type === "captureFinished") {
+                if (!Number.isFinite(payload.seconds) || payload.seconds < 0) return;
+                Array.from(voiceFinishedListeners).forEach(function (listener) {
+                  try { listener(Math.floor(payload.seconds)); } catch (_e) {}
+                });
                 return;
               }
 
@@ -505,6 +514,11 @@ public enum NativeBridgeScript {
                     requestId: id
                   });
                 });
+              },
+              onCaptureFinished: function (listener) {
+                if (typeof listener !== "function") return function () {};
+                voiceFinishedListeners.add(listener);
+                return function () { voiceFinishedListeners.delete(listener); };
               },
               onLevel: function (listener) {
                 if (typeof listener !== "function") {

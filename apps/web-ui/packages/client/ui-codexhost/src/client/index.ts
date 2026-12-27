@@ -111,6 +111,7 @@ import { registerRealtimeVoice } from "./codex-realtime-voice/register-realtime-
 import { RealtimeVoice } from "./codex-realtime-voice/realtime-voice.ts";
 import { LazyVoiceInput } from "./voice-input-loader.ts";
 import {
+  canFinishVoiceClip,
   groupVoiceKey,
   refreshCachedVoiceStatus,
   roomIdFromGroupVoiceKey,
@@ -536,7 +537,7 @@ export function apply(ctx: ClientContext): void {
       const sessionId = activeVoiceSessionId();
       if (!sessionId) return;
       const { phase } = voice.getSnapshot(sessionId);
-      if (event.key === "Escape" && (phase === "recording" || phase === "transcribing")) {
+      if (event.key === "Escape" && (canFinishVoiceClip(phase) || phase === "transcribing")) {
         event.preventDefault();
         voice.cancel(sessionId);
       } else if (

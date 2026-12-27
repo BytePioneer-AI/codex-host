@@ -33,7 +33,7 @@ A lightweight SwiftUI + `WKWebView` iOS shell (iOS 17.0+, with native iOS 26 Liq
 
 ### Calls and notification taps in the background
 
-An ongoing WebRTC conversation uses WebKit's audio session and the app's background audio mode. Start the call in the foreground. Switching apps or locking the screen does not start a new recording. A one-shot dictation stops capturing on background entry and keeps its clip for the usual stop or cancel action. System interruptions, network loss and WebContent termination can still end a call.
+An ongoing WebRTC conversation uses WebKit's audio session and the app's background audio mode. Start the call in the foreground. Switching apps or locking the screen does not start a new recording. When the app goes into the background, a one-shot dictation stops capturing. The timer freezes at the recorded duration and the clip stays available to transcribe or discard. System interruptions, network loss and WebContent termination can still end a call.
 
 Text tasks continue on the paired computer. Enable notifications and task completion alerts to receive APNs updates. A tap opens the original conversation once the app is active and its document accepts the destination. The Web UI holds the destination during reconnection. No background audio is needed for text delivery.
 
@@ -95,7 +95,7 @@ An App Store Connect app record with bundle ID `ai.bytepioneer.codexhost.ios` mu
 
 ## Device verification checklist
 
-- Start a live call, switch apps, then lock the screen. Check both microphone input and remote audio in each state, including after unlocking. End the call and check that the microphone indicator turns off. Repeat with a short dictation and check that speech after backgrounding is absent from the clip.
+- Start a live call, switch apps, then lock the screen. Check both microphone input and remote audio in each state, including after unlocking. End the call and check that the microphone indicator turns off. Repeat with a short dictation. Confirm the elapsed time stops, there is no silence warning, and speech after backgrounding is absent from the clip. Try both finishing and cancelling.
 - On a push-enabled signed build, leave a text task running, switch apps and tap its completion alert. Verify the correct host and conversation open once, including on a cold launch and during reconnection.
 
 - QR scan pairing (`AVCaptureSession`) and manual address/token entry across direct HTTP/HTTPS and Relay v2 links; verify the privacy shield covers credentials when switching apps.

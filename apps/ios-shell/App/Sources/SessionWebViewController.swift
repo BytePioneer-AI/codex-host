@@ -569,7 +569,9 @@ final class SessionWebViewController: UIViewController {
 
     @objc private func handleDidEnterBackground() {
         enteredBackground = true
-        voiceRecorder.finishForBackground()
+        if let seconds = voiceRecorder.finishForBackground() {
+            dispatchVoiceRecorderEvent(["type": "captureFinished", "seconds": seconds])
+        }
     }
 
     @objc private func handleDidBecomeActive() {

@@ -12,13 +12,17 @@ export interface GitSummaryStoreLike {
   subscribe(sessionId: string, listener: () => void): () => void;
   getSnapshot(sessionId: string): GitSessionState;
   getChangeCount(sessionId: string): number;
-  refreshStatusThrottled(sessionId: string): Promise<WebGitStatusResult | undefined>;
+  refreshStatusThrottled(
+    sessionId: string,
+    options?: { readonly signal?: AbortSignal },
+  ): Promise<WebGitStatusResult | undefined>;
   refreshStatus(
     sessionId: string,
     options?: {
       readonly silent?: boolean;
       readonly refreshDiff?: boolean;
       readonly repoRoot?: string;
+      readonly signal?: AbortSignal;
     },
   ): Promise<WebGitStatusResult | undefined>;
 }
@@ -97,10 +101,14 @@ export class LazyGitWorkbenchStore implements GitSummaryStoreLike {
     return this.instance !== null ? this.instance.getChangeCount(sessionId) : 0;
   }
 
-  async refreshStatusThrottled(sessionId: string): Promise<WebGitStatusResult | undefined> {
+  async refreshStatusThrottled(
+    sessionId: string,
+    options?: { readonly signal?: AbortSignal },
+  ): Promise<WebGitStatusResult | undefined> {
+    if (options?.signal?.aborted) return undefined;
     const store = await this.load();
-    if (store === null) return undefined;
-    return store.refreshStatusThrottled(sessionId);
+    if (store === null || options?.signal?.aborted) return undefined;
+    return store.refreshStatusThrottled(sessionId, options);
   }
 
   async refreshStatus(
@@ -109,10 +117,12 @@ export class LazyGitWorkbenchStore implements GitSummaryStoreLike {
       readonly silent?: boolean;
       readonly refreshDiff?: boolean;
       readonly repoRoot?: string;
+      readonly signal?: AbortSignal;
     },
   ): Promise<WebGitStatusResult | undefined> {
+    if (options?.signal?.aborted) return undefined;
     const store = await this.load();
-    if (store === null) return undefined;
+    if (store === null || options?.signal?.aborted) return undefined;
     return store.refreshStatus(sessionId, options);
   }
 

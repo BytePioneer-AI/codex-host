@@ -79,12 +79,16 @@ export class WebRoles {
     private readonly host: RoleHostClient,
     private readonly events: Pick<EventHub, "emit">,
     private readonly remotePeers?: RemoteRolePeerSource,
+    private readonly onLocalRolesChanged?: () => void,
   ) {
     this.unsubscribe = host.realtime?.subscribe((event) => {
       if (this.closed) return;
       if (event.type === "roles-changed" || event.type === "hello") {
         this.realtimeSeq += 1;
         this.events.emit(ROLES_CHANGED_EVENT);
+        if (event.type === "roles-changed") {
+          this.onLocalRolesChanged?.();
+        }
       }
     });
     this.unsubscribeRemote = remotePeers?.subscribe?.((event) => {
@@ -109,6 +113,9 @@ export class WebRoles {
         );
         if (changes && (this.unsubscribe === undefined || this.realtimeSeq === watermark)) {
           this.events.emit(ROLES_CHANGED_EVENT);
+        }
+        if (changes) {
+          this.onLocalRolesChanged?.();
         }
         return value;
       });

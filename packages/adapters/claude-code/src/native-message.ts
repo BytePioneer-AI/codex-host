@@ -396,6 +396,15 @@ function parsePlanLimitWindow(
   return { utilizationPercent, ...(resetsAtUnix !== undefined ? { resetsAtUnix } : {}) };
 }
 
+/** Text of Claude Code's predicted next prompt, or null for every other native message. */
+export function parseClaudePromptSuggestion(message: unknown): string | null {
+  return isRecord(message) &&
+    message.type === "prompt_suggestion" &&
+    typeof message.suggestion === "string"
+    ? message.suggestion
+    : null;
+}
+
 /**
  * `rate_limit_event` is Session-level and can arrive with no Turn active on the
  * transport, so it is parsed independently of the per-Turn accumulator.

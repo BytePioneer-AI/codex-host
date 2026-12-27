@@ -29,7 +29,7 @@
 | --- | --- | --- | --- |
 | `CODEXHOST_INSTALL_ROOT` | 指定便携版或绿色解压版 Codex Desktop 安装根目录（包含 `app/ChatGPT.exe` 或直接包含 `ChatGPT.exe`）。 | 自动探测系统已安装的 Codex Desktop | CLI `--custom-install` |
 | `CODEXHOST_STOCK_CODEX_PATH` | 指定官方 `codex` CLI 可执行文件路径。 | 自动探测 Desktop 内置或本机 `codex` | CLI `--stock-codex` |
-| `CODEXHOST_DESKTOP_SHELL_PATH` | 覆盖 CodexHost 独立原生桌面壳可执行文件路径。 | 发行包内置桌面壳 | 无 |
+| `CODEXHOST_DESKTOP_SHELL_PATH` | 覆盖 CodexHost 独立 Electron 桌面壳可执行文件路径。 | 发行包内置或 npm 运行时缓存的 Electron 桌面壳 | 无 |
 | `CODEXHOST_RUNTIME_CACHE_DIR` | 覆盖 npm 桌面壳 Electron 运行时共享缓存根目录。 | `<数据目录>/runtime`（仅接受绝对路径，相对路径会被忽略） | 无 |
 | `CODEXHOST_DESKTOP_PROXY_SERVER` | 仅 Windows：为通过 CodexHost 启动的官方 Codex Desktop 单独配置 Chromium 代理服务器。 | 不设置（沿用系统代理）；`http://host[:port]` 或 `https://host[:port]` | 无 |
 | `CODEXHOST_DESKTOP_PROXY_BYPASS_LIST` | 仅 Windows：配合 `CODEXHOST_DESKTOP_PROXY_SERVER` 设置分号分隔的 Chromium 代理绕过规则（不可包含 `<-loopback>`）。 | 空 | 无 |

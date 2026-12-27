@@ -25,6 +25,8 @@ interface StoredSubscription {
 export interface PushMessage {
   title: string;
   body: string;
+  /** Stable per-event identifier for cross-transport deduplication. */
+  eventId?: string;
   /** Groups and replaces notifications for one Session. */
   tag?: string;
   /** Document-relative URL opened on click. */

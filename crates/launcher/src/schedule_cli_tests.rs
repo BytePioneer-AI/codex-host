@@ -10,11 +10,16 @@ pub(crate) fn is_delegation_cli_command(command: &str) -> bool {
             | "group"
             | "role"
             | "schedule"
+            | "browser"
+            | "ui"
     )
 }
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::OsStr;
+    use std::path::Path;
+
     use super::is_delegation_cli_command;
     use crate::USAGE;
 
@@ -52,5 +57,78 @@ mod tests {
     #[test]
     fn is_delegation_cli_command_recognizes_schedule() {
         assert!(is_delegation_cli_command("schedule"));
+    }
+
+    #[test]
+    fn browser_dispatches_to_delegation_cli() {
+        assert!(is_delegation_cli_command("browser"));
+        assert!(!is_delegation_cli_command("broker"));
+        assert!(USAGE.contains(
+            "codexhost browser tabs|open|snapshot|run|console|network|screenshot|run-code|close|status ..."
+        ));
+        let cases: &[&[&str]] = &[
+            &["browser", "--help"],
+            &["browser", "open", "http://localhost:3000"],
+            &["browser", "tabs", "--json"],
+            &["browser", "run-code", "--help"],
+        ];
+        for raw_args in cases {
+            let args = raw_args
+                .iter()
+                .map(|arg| (*arg).to_owned())
+                .collect::<Vec<_>>();
+            assert!(
+                crate::cli_help::subcommand_usage(&args).is_none(),
+                "launcher must not intercept {args:?}"
+            );
+            assert!(is_delegation_cli_command(&args[0]));
+            let command = crate::delegation_cli_command(
+                Path::new("/bin/node"),
+                Path::new("/opt/codexhost/host-runtime.js"),
+                Path::new("/opt/codexhost/codexhost"),
+                &args,
+            );
+            let forwarded = command
+                .get_args()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect::<Vec<_>>();
+            let mut expected = vec![
+                "/opt/codexhost/host-runtime.js".to_owned(),
+                "--codexhost-delegation-cli".to_owned(),
+            ];
+            expected.extend(args);
+            assert_eq!(forwarded, expected);
+            assert_eq!(
+                command.get_envs().collect::<Vec<_>>(),
+                vec![(
+                    OsStr::new(crate::CODEXHOST_CLI_PATH_ENV),
+                    Some(OsStr::new("/opt/codexhost/codexhost"))
+                )]
+            );
+        }
+    }
+
+    #[test]
+    fn ui_dispatches_to_delegation_cli() {
+        assert!(is_delegation_cli_command("ui"));
+        assert!(USAGE.contains("codexhost ui decide|render ..."));
+        let cases: &[&[&str]] = &[
+            &["ui", "--help"],
+            &["ui", "decide", "--file", "-"],
+            &[
+                "ui", "render", "--mode", "html", "--title", "Preview", "--file", "-",
+            ],
+            &["ui", "render", "--mode", "spec", "--file", "-"],
+        ];
+        for raw_args in cases {
+            let args = raw_args
+                .iter()
+                .map(|arg| (*arg).to_owned())
+                .collect::<Vec<_>>();
+            assert!(
+                crate::cli_help::subcommand_usage(&args).is_none(),
+                "launcher must not intercept {args:?}"
+            );
+        }
     }
 }

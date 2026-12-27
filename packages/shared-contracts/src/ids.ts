@@ -36,3 +36,9 @@ export const REMOTE_PEER_ID_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/u;
 export const remotePeerIdSchema = z.string().regex(REMOTE_PEER_ID_PATTERN);
 export const remotePeerHostIdSchema = z.string().regex(/^remote-peer:[a-zA-Z0-9_-]{1,64}$/u);
 export type RemotePeerHostId = z.infer<typeof remotePeerHostIdSchema>;
+
+export const remoteGroupRoomIdSchema = z.string().regex(/^remote:[A-Za-z0-9_-]{8,512}$/u);
+export const groupRoomIdSchema = z.union([z.uuidv4(), remoteGroupRoomIdSchema]);
+export const groupMemberIdSchema = z.uuidv4();
+export type GroupRoomId = z.infer<typeof groupRoomIdSchema>;
+export type GroupMemberId = z.infer<typeof groupMemberIdSchema>;

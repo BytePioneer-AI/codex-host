@@ -2,6 +2,7 @@
  * Zero-DOM-mutation visible-text range walker, collapsed-container auto-expander,
  * and CSS Custom Highlight API manager for in-conversation search.
  */
+import { logicalToRawScrollTop, normalizedScrollMetrics } from "../scroll-metrics.ts";
 
 export const FIND_HIGHLIGHT_ALL = "codexhost-find-match";
 export const FIND_HIGHLIGHT_ACTIVE = "codexhost-find-active";
@@ -17,7 +18,7 @@ export interface DomFindMatch {
 const VISIBLE_MESSAGE_SELECTOR =
   '[data-chat-flow-kind="user"], [data-chat-flow-kind="steering"], [data-chat-flow-kind="assistant-step"]';
 
-const EXCLUDED_ANCESTOR_SELECTOR = [
+const EXCLUDED_ANCESTOR_PARTS = [
   ".katex-mathml",
   "annotation",
   "math",
@@ -31,7 +32,6 @@ const EXCLUDED_ANCESTOR_SELECTOR = [
   "[data-chat-find-bar]",
   "[data-chat-actions]",
   "[data-json-block]",
-  '[data-variant="think"]',
   "button",
   "svg",
   "style",
@@ -40,7 +40,12 @@ const EXCLUDED_ANCESTOR_SELECTOR = [
   "template",
   "[aria-hidden='true']",
   "[hidden]",
-].join(", ");
+] as const;
+
+const EXCLUDED_ANCESTOR_SELECTOR = [...EXCLUDED_ANCESTOR_PARTS, '[data-variant="think"]'].join(
+  ", ",
+);
+const EXCLUDED_ANCESTOR_WITH_REASONING_SELECTOR = EXCLUDED_ANCESTOR_PARTS.join(", ");
 
 const BLOCKING_OVERLAY_SELECTOR = [
   '[role="dialog"]:not([data-chat-find-bar])',
@@ -134,10 +139,17 @@ export function clearFindHighlights(owner?: symbol): void {
 }
 
 /** True when a text node lives inside a hidden or non-body UI control subtree. */
-export function isExcludedTextNode(node: Text, stopAt: Element): boolean {
+export function isExcludedTextNode(
+  node: Text,
+  stopAt: Element,
+  options?: { readonly includeReasoning?: boolean },
+): boolean {
+  const selector = options?.includeReasoning
+    ? EXCLUDED_ANCESTOR_WITH_REASONING_SELECTOR
+    : EXCLUDED_ANCESTOR_SELECTOR;
   let parent = node.parentElement;
   while (parent !== null && parent !== stopAt) {
-    if (parent.matches(EXCLUDED_ANCESTOR_SELECTOR)) return true;
+    if (parent.matches(selector)) return true;
     parent = parent.parentElement;
   }
   return false;
@@ -195,7 +207,10 @@ function nearestBlockAncestor(node: Text, stopAt: Element): Element {
  * inserting a space across block-level element boundaries (`<p>`, `<li>`, `<pre>`, `<br>`, etc.)
  * while preserving exact `{ node, startOffset, endOffset }` character mappings back to the DOM.
  */
-function buildFoldedDomText(root: Element): FoldedDomText {
+function buildFoldedDomText(
+  root: Element,
+  options?: { readonly includeReasoning?: boolean },
+): FoldedDomText {
   const doc = root.ownerDocument;
   const walker = doc.createTreeWalker(root, 5 /* NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT */);
   const chars: string[] = [];
@@ -215,7 +230,7 @@ function buildFoldedDomText(root: Element): FoldedDomText {
       continue;
     }
     const textNode = current as Text;
-    if (!isExcludedTextNode(textNode, root)) {
+    if (!isExcludedTextNode(textNode, root, options)) {
       const block = nearestBlockAncestor(textNode, root);
       const crossedBlockBoundary =
         prevBlock !== null && (block !== prevBlock || sawLineBreakElement);
@@ -264,9 +279,13 @@ function buildFoldedDomText(root: Element): FoldedDomText {
 }
 
 /** Find all non-overlapping literal case-insensitive `Range`s for `foldedQuery` inside `root`. */
-export function findRangesInElement(root: Element, foldedQuery: string): Range[] {
+export function findRangesInElement(
+  root: Element,
+  foldedQuery: string,
+  options?: { readonly includeReasoning?: boolean },
+): Range[] {
   if (foldedQuery.length === 0) return [];
-  const { text, map } = buildFoldedDomText(root);
+  const { text, map } = buildFoldedDomText(root, options);
   if (text.length < foldedQuery.length) return [];
 
   const doc = root.ownerDocument;
@@ -522,8 +541,9 @@ export function scrollRangeIntoViewWithMargin(target: Range | Element, topMargin
     }
     const desiredOffset = Math.max(topMarginPx, scrollerRect.height * 0.35);
     const delta = targetRect.top - (scrollerRect.top + desiredOffset);
+    const metrics = normalizedScrollMetrics(scroller);
     scroller.scrollTo({
-      top: Math.max(0, scroller.scrollTop + delta),
+      top: logicalToRawScrollTop(metrics.top + delta, metrics.floor, metrics.reversed),
       behavior,
     });
     return;

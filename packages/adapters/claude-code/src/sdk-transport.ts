@@ -1,4 +1,4 @@
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import type { ChildProcessWithoutNullStreams } from "node:child_process";
 
 import { loadClaudeSdk } from "./claude-sdk.js";
 import type {
@@ -21,7 +21,7 @@ import {
 import { projectClaudeAccountUsage } from "./account-usage.js";
 import { isValidApprovalToolName, parseApprovalRequest } from "./approval-request.js";
 
-import { resolveClaudeCodeExecutable, withNodeRuntimeOnPath } from "./command.js";
+import { resolveClaudeCodeExecutable, spawnClaudeCli, withNodeRuntimeOnPath } from "./command.js";
 import { withCloseFailureDetail } from "./close-diagnostics.js";
 import {
   mergeClaudeModelPickerOptions,
@@ -31,9 +31,10 @@ import {
 import {
   ClaudeNativeTurnAccumulator,
   parseClaudePlanLimitEvent,
+  parseClaudePromptSuggestion,
   parseClaudeWorkflowAgents,
 } from "./native-message.js";
-import { isClaudePermissionMode, type ClaudePermissionMode } from "./permission-modes.js";
+import { permissionModeFromMessage, type ClaudePermissionMode } from "./permission-modes.js";
 import { closeClaudeProcessGroup } from "./process-fence.js";
 import {
   claudeThinkingConfiguration,
@@ -157,6 +158,7 @@ export interface ClaudeSdkTransportOptions {
   onPermissionModeChanged(permissionMode: ClaudePermissionMode): void;
   onFault(error: unknown): void;
   onPlanLimit(planLimit: ClaudePlanLimitEvent): void;
+  onPromptSuggestion?: ((text: string) => void) | undefined;
   queryFactory?: typeof query;
 }
 
@@ -197,19 +199,6 @@ function processExited(child: ChildProcessWithoutNullStreams): boolean {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function permissionModeFromMessage(value: unknown): ClaudePermissionMode | undefined {
-  if (
-    !isRecord(value) ||
-    value.type !== "system" ||
-    (value.subtype !== "init" && value.subtype !== "status") ||
-    !("permissionMode" in value) ||
-    value.permissionMode === undefined
-  ) {
-    return undefined;
-  }
-  return isClaudePermissionMode(value.permissionMode) ? value.permissionMode : undefined;
 }
 
 function parseContextUsage(value: unknown): ClaudeTransportContextUsage {
@@ -399,6 +388,7 @@ export class ClaudeSdkTransport implements ClaudeTurnTransport {
   readonly #onFault: (error: unknown) => void;
   readonly #onPermissionModeChanged: (permissionMode: ClaudePermissionMode) => void;
   readonly #onPlanLimit: (planLimit: ClaudePlanLimitEvent) => void;
+  readonly #onPromptSuggestion: ((text: string) => void) | undefined;
   readonly #openMode: "create" | "resume";
   #permissionMode: ClaudePermissionMode;
   readonly #allowDangerouslySkipPermissions: boolean;
@@ -464,6 +454,7 @@ export class ClaudeSdkTransport implements ClaudeTurnTransport {
     this.#onFault = options.onFault;
     this.#onPermissionModeChanged = options.onPermissionModeChanged;
     this.#onPlanLimit = options.onPlanLimit;
+    this.#onPromptSuggestion = options.onPromptSuggestion;
     this.#openMode = options.openMode;
     this.#permissionMode = options.permissionMode;
     this.#allowDangerouslySkipPermissions = options.allowDangerouslySkipPermissions ?? false;
@@ -536,6 +527,7 @@ export class ClaudeSdkTransport implements ClaudeTurnTransport {
         persistSession: true,
         includePartialMessages: true,
         forwardSubagentText: true,
+        ...(this.#onPromptSuggestion ? { promptSuggestions: true } : {}),
         env: withNodeRuntimeOnPath({
           // Non-interactive Claude Code omits TaskCreate/TaskGet/TaskList/TaskUpdate unless
           // asked; they feed the Codex plan panel. A user-set value wins. CLAUDE_CODE_ENABLE_TASKS
@@ -1493,6 +1485,11 @@ export class ClaudeSdkTransport implements ClaudeTurnTransport {
         const planLimit = parseClaudePlanLimitEvent(message);
         if (planLimit) this.#onPlanLimit(planLimit);
         this.#observeSteer(message);
+        const suggestion = parseClaudePromptSuggestion(message);
+        if (suggestion !== null) {
+          this.#onPromptSuggestion?.(suggestion);
+          continue; // It belongs to no Segment, so it must not open an autonomous one.
+        }
         const active = this.#active;
         if (active) {
           this.#observeRootToolCalls(message);
@@ -1574,11 +1571,10 @@ export class ClaudeSdkTransport implements ClaudeTurnTransport {
 
   #spawn(options: SpawnOptions): ChildProcessWithoutNullStreams {
     if (this.#closing) throw new Error("Claude SDK transport is closing");
-    const child = spawn(options.command, options.args, {
+    const child = spawnClaudeCli(options.command, options.args, {
       cwd: options.cwd,
       env: options.env,
       signal: options.signal,
-      stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
       detached: process.platform !== "win32",
     });
@@ -1742,11 +1738,10 @@ export class ClaudeSdkModelInspector implements ClaudeModelInspector {
   }
 
   #spawn(options: SpawnOptions): ChildProcessWithoutNullStreams {
-    const child = spawn(options.command, options.args, {
+    const child = spawnClaudeCli(options.command, options.args, {
       cwd: options.cwd,
       env: options.env,
       signal: options.signal,
-      stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
     });
     child.stderr.on("data", (chunk: Buffer | string) => {

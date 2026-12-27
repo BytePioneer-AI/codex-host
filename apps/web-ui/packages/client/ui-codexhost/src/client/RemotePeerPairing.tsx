@@ -3,7 +3,7 @@ import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "rea
 import {
   Button,
   Checkbox,
-  IconLoadingOutlineRegular,
+  StateDot,
   Modal,
   SelectField,
   type SelectFieldOption,
@@ -1486,11 +1486,7 @@ export function SyncMeshModal({
                         aria-busy={enablingRelay}
                         onClick={() => void handleEnableRelay(toPeer, row.key)}
                       >
-                        {enablingRelay && (
-                          <span className={css.spinner} aria-hidden="true">
-                            <IconLoadingOutlineRegular size={11} />
-                          </span>
-                        )}
+                        {enablingRelay && <StateDot state="ongoing" size={11} inheritColor />}
                         <span>
                           {t(
                             enablingRelay

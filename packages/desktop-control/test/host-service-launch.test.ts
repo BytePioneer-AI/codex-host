@@ -163,12 +163,30 @@ it("never takes over a healthy legacy Desktop owner", async () => {
   expect(native).not.toHaveBeenCalled();
 });
 
+it.each([
+  ["missing", "no usable Host descriptor found"],
+  ["legacy", "non-service Host descriptor"],
+])("reports a %s descriptor after host ensure", async (kind, reason) => {
+  const f = await fixture();
+  native.mockImplementationOnce((_file, _args, _options, callback) => {
+    if (kind === "missing") return callback(null, "", "");
+    const legacy = { ...f.descriptor };
+    delete legacy.owner;
+    void f.save(legacy).then(() => callback(null, "", ""), callback);
+  });
+  await expect(ensureHostService(f.launch)).rejects.toMatchObject({
+    message: `Independent CH Host did not publish a ready authenticated endpoint (${reason})`,
+  });
+});
+
 it("does not mistake a live PID or wrong epoch for a ready service", async () => {
   const f = await fixture();
   await f.save({ ...f.descriptor, epoch: randomUUID() });
   expect(await isHostClientChannelOnline({ ...f.descriptor, token: "0".repeat(64) })).toBe(false);
   native.mockImplementation((_file, _args, _options, callback) => callback(null, "", ""));
-  await expect(ensureHostService(f.launch)).rejects.toThrow("ready authenticated endpoint");
+  await expect(ensureHostService(f.launch)).rejects.toThrow(
+    "ready authenticated endpoint (event channel probe failed)",
+  );
   expect(native).toHaveBeenCalledOnce();
 });
 
@@ -183,7 +201,10 @@ it.each([
     native.mockImplementation((_file, _args, _options, callback) => callback(null, "", ""));
     const ready = ensureHostService(f.launch, { probeMs: 100, busyWaitMs: 500 });
     if (outcome === "resolves") await expect(ready).resolves.toBeUndefined();
-    else await expect(ready).rejects.toThrow("ready authenticated endpoint");
+    else
+      await expect(ready).rejects.toThrow(
+        "ready authenticated endpoint (timed out waiting for the event channel)",
+      );
     expect(native).toHaveBeenCalledOnce();
   },
 );

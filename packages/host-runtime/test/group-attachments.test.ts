@@ -143,7 +143,6 @@ function createMemoryRoomStore(initialRooms: readonly GroupRoom[]): GroupRoomSto
   return {
     listGroupRooms: async () => [...rooms.values()].map((r) => structuredClone(r)),
     listGroupRoomsStrict: async () => [...rooms.values()].map((r) => structuredClone(r)),
-    listGroupRoomIds: async () => [...rooms.keys()],
     getGroupRoom: async (roomId) => {
       const found = rooms.get(roomId);
       return found ? structuredClone(found) : null;
@@ -158,7 +157,6 @@ function createMemoryRoomStore(initialRooms: readonly GroupRoom[]): GroupRoomSto
     deleteGroupRoom: async (roomId) => rooms.delete(roomId),
     appendGroupMessage: async () => undefined,
     readGroupMessages: async () => ({ messages: [], totalSeq: 0 }),
-    readFormerGroupSeatThreads: async () => [],
     readGroupMemory: async () => ({ content: "", updatedAt: "2026-01-01T00:00:00.000Z" }),
     writeGroupMemory: async () => undefined,
   };

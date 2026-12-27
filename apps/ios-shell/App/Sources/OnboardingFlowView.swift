@@ -183,14 +183,23 @@ struct OnboardingFlowView: View {
             Spacer(minLength: compact ? 12 : 18)
             ConnectionGuidePanel(pushManager: appState.pushManager, compact: compact)
             Spacer(minLength: compact ? 16 : 22)
-            OnboardingButton(title: L10n.Onboarding.scan, symbol: "qrcode.viewfinder") {
-                pair(.scan)
+            OnboardingButton(
+                title: L10n.Account.signInCodexHost,
+                symbol: "person.crop.circle.badge.checkmark"
+            ) {
+                appState.isShowingAccountLogin = true
             }
-            Button(L10n.Onboarding.manual) { pair(.manual) }
-                .font(.subheadline.weight(.medium))
-                .tint(OnboardingStyle.accent)
-                .frame(minHeight: 44)
-                .padding(.top, compact ? 2 : 6)
+            Button {
+                pair(.scan)
+            } label: {
+                Text(L10n.Onboarding.continueWithoutAccount)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(OnboardingStyle.accent)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(.top, compact ? 4 : 8)
         }
         .padding(.horizontal, 20)
         .padding(.bottom, compact ? 2 : 6)

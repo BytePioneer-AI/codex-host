@@ -105,8 +105,10 @@ export class RecentSessionViews {
     this.cachedBytes -= entry.bytes;
   }
 
-  clear(): void {
+  clear(): SessionId[] {
+    const ids = [...this.views.keys()];
     this.views.clear();
     this.cachedBytes = 0;
+    return ids;
   }
 }

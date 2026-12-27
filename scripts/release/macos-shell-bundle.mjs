@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { chmod, copyFile, mkdir, writeFile } from "node:fs/promises";
+import { existsSync, lstatSync, readdirSync } from "node:fs";
+import { chmod, copyFile, mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 export const MACOS_SHELL_APP_RELATIVE = "libexec/CodexHost.app";
@@ -10,8 +11,29 @@ export const MACOS_SHELL_BUNDLE_PATHS = Object.freeze([
   MACOS_SHELL_EXECUTABLE_PATH,
   `${MACOS_SHELL_APP_RELATIVE}/Contents/PkgInfo`,
   `${MACOS_SHELL_APP_RELATIVE}/Contents/Resources/AppIcon.icns`,
+  `${MACOS_SHELL_APP_RELATIVE}/Contents/Resources/app/bootstrap.cjs`,
+  `${MACOS_SHELL_APP_RELATIVE}/Contents/Resources/app/shell/main.cjs`,
+  `${MACOS_SHELL_APP_RELATIVE}/Contents/Resources/app/shell/shell-version.json`,
+  `${MACOS_SHELL_APP_RELATIVE}/Contents/Resources/app/shell/preload/main-preload.cjs`,
+  `${MACOS_SHELL_APP_RELATIVE}/Contents/Resources/app/shell/preload/extension-window-preload.cjs`,
   MACOS_SHELL_SIGNATURE_PATH,
 ]);
+
+export const MACOS_APP_ENTITLEMENTS_PATH = path.resolve(
+  import.meta.dirname,
+  "macos",
+  "entitlements-app.plist",
+);
+export const MACOS_ELECTRON_ENTITLEMENTS_PATH = path.resolve(
+  import.meta.dirname,
+  "macos",
+  "entitlements-electron.plist",
+);
+export const MACOS_ELECTRON_HELPER_ENTITLEMENTS_PATH = path.resolve(
+  import.meta.dirname,
+  "macos",
+  "entitlements-electron-helper.plist",
+);
 
 function escapeXml(value) {
   return String(value)
@@ -103,7 +125,7 @@ export function createMacosShellInfoPlist(version) {
   <key>CFBundleVersion</key>
   <string>${safeVersion}</string>
   <key>LSMinimumSystemVersion</key>
-  <string>12.0</string>
+  <string>13.0</string>
   <key>LSUIElement</key>
   <true/>
   <key>NSHighResolutionCapable</key>
@@ -115,38 +137,149 @@ export function createMacosShellInfoPlist(version) {
 `;
 }
 
-export const MACOS_APP_ENTITLEMENTS_PATH = path.resolve(
-  import.meta.dirname,
-  "macos",
-  "entitlements-app.plist",
-);
+/**
+ * Copies a macOS `.app` bundle using `/usr/bin/ditto` so internal `.framework`
+ * relative symbolic links, permissions, and bundle layout remain intact.
+ */
+export async function copyMacosAppBundle(
+  sourceAppPath,
+  destinationAppPath,
+  { execFile = execFileSync } = {},
+) {
+  await rm(destinationAppPath, { recursive: true, force: true });
+  await mkdir(path.dirname(destinationAppPath), { recursive: true });
+  execFile("/usr/bin/ditto", [sourceAppPath, destinationAppPath], { stdio: "pipe" });
+}
 
-export function signMacosShellBundle(appPath, { signIdentity, execFile = execFileSync } = {}) {
+/**
+ * Collects nested signable items inside a macOS Electron `.app` bundle in strict
+ * bottom-up order:
+ * 1. Native libraries (`.dylib`, `.so`, `.node`, skipping symlinks)
+ * 2. Standalone framework helper executables (e.g., `chrome_crashpad_handler`, `ShipIt`)
+ * 3. Nested `.framework` bundles (deepest first)
+ * 4. Nested `*Helper*.app` bundles
+ */
+export function collectMacosElectronSigningTargets(appPath) {
+  const libraries = [];
+  const frameworkHelpers = [];
+  const frameworks = [];
+  const helperApps = [];
+
+  if (!existsSync(appPath)) {
+    return { libraries, frameworkHelpers, frameworks, helperApps };
+  }
+
+  function walk(directory) {
+    const entries = readdirSync(directory, { withFileTypes: true }).sort((left, right) =>
+      left.name.localeCompare(right.name),
+    );
+    for (const entry of entries) {
+      const fullPath = path.join(directory, entry.name);
+      const stats = lstatSync(fullPath);
+      if (stats.isSymbolicLink()) continue;
+      if (stats.isDirectory()) {
+        walk(fullPath);
+        if (entry.name.endsWith(".framework")) {
+          frameworks.push(fullPath);
+        } else if (
+          entry.name.endsWith(".app") &&
+          fullPath !== appPath &&
+          entry.name.includes("Helper")
+        ) {
+          helperApps.push(fullPath);
+        }
+        continue;
+      }
+      if (!stats.isFile()) continue;
+      if (/\.(?:dylib|so|node)$/u.test(entry.name)) {
+        libraries.push(fullPath);
+        continue;
+      }
+      const relative = path.relative(appPath, fullPath).split(path.sep).join("/");
+      if (
+        relative.startsWith("Contents/Frameworks/") &&
+        relative.includes(".framework/") &&
+        (entry.name === "chrome_crashpad_handler" ||
+          entry.name === "ShipIt" ||
+          path.basename(path.dirname(fullPath)) === "Helpers")
+      ) {
+        frameworkHelpers.push(fullPath);
+      }
+    }
+  }
+
+  walk(appPath);
+  libraries.sort();
+  frameworkHelpers.sort();
+  // Deepest nested frameworks first, then deterministic lexicographic order.
+  frameworks.sort((left, right) => {
+    const depthDiff = right.split(path.sep).length - left.split(path.sep).length;
+    return depthDiff !== 0 ? depthDiff : left.localeCompare(right);
+  });
+  helperApps.sort();
+  return { libraries, frameworkHelpers, frameworks, helperApps };
+}
+
+function codesignLibrary(target, identity, execFile) {
+  const args =
+    identity === "-"
+      ? ["--force", "--sign", "-", target]
+      : ["--force", "--timestamp", "--sign", identity, target];
+  execFile("/usr/bin/codesign", args, { stdio: "pipe" });
+}
+
+function codesignExecutable(target, identity, entitlementsPath, execFile) {
+  if (identity === "-") {
+    execFile("/usr/bin/codesign", ["--force", "--sign", "-", target], { stdio: "pipe" });
+    return;
+  }
+  const args = ["--force", "--options", "runtime", "--timestamp"];
+  if (entitlementsPath) {
+    args.push("--entitlements", entitlementsPath);
+  }
+  args.push("--sign", identity, target);
+  execFile("/usr/bin/codesign", args, { stdio: "pipe" });
+}
+
+/**
+ * Performs strict bottom-up macOS deep code signing on `CodexHost.app`:
+ * `.dylib`/`.so`/`.node` -> framework helpers -> `.framework` -> `*Helper*.app` -> `CodexHost.app`
+ * followed by `codesign --verify --deep --strict`.
+ */
+export function signMacosShellBundle(
+  appPath,
+  {
+    signIdentity,
+    execFile = execFileSync,
+    mainEntitlements = MACOS_ELECTRON_ENTITLEMENTS_PATH,
+    helperEntitlements = MACOS_ELECTRON_HELPER_ENTITLEMENTS_PATH,
+  } = {},
+) {
   const identity = signIdentity ?? (process.env.CODEXHOST_MACOS_SIGN_IDENTITY || "-");
+  const { libraries, frameworkHelpers, frameworks, helperApps } =
+    collectMacosElectronSigningTargets(appPath);
+
+  for (const library of libraries) {
+    codesignLibrary(library, identity, execFile);
+  }
+  for (const helperBin of frameworkHelpers) {
+    codesignExecutable(helperBin, identity, helperEntitlements, execFile);
+  }
+  for (const framework of frameworks) {
+    codesignLibrary(framework, identity, execFile);
+  }
+  for (const helperApp of helperApps) {
+    codesignExecutable(helperApp, identity, helperEntitlements, execFile);
+  }
+
   // Bind Info.plist (CFBundleIdentifier = com.codexhost.shell) and seal bundle resources so
   // macOS usernotificationsd matches the signing identifier instead of the linker-signed binary name.
   if (identity === "-") {
-    execFile("/usr/bin/codesign", ["--force", "--sign", identity, appPath], {
-      stdio: "pipe",
-    });
+    execFile("/usr/bin/codesign", ["--force", "--sign", "-", appPath], { stdio: "pipe" });
   } else {
     const executablePath = path.join(appPath, "Contents", "MacOS", "CodexHost");
-    const signingArgs = [
-      "--force",
-      "--options",
-      "runtime",
-      "--timestamp",
-      "--entitlements",
-      MACOS_APP_ENTITLEMENTS_PATH,
-      "--sign",
-      identity,
-    ];
-    execFile("/usr/bin/codesign", [...signingArgs, executablePath], {
-      stdio: "pipe",
-    });
-    execFile("/usr/bin/codesign", [...signingArgs, appPath], {
-      stdio: "pipe",
-    });
+    codesignExecutable(executablePath, identity, mainEntitlements, execFile);
+    codesignExecutable(appPath, identity, mainEntitlements, execFile);
   }
   execFile("/usr/bin/codesign", ["--verify", "--deep", "--strict", appPath], {
     stdio: "pipe",

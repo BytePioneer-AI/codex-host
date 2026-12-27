@@ -162,6 +162,22 @@
   }
 }
 
+.content {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.trailingMeta {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  margin-left: 6px;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  line-height: calc(24px + var(--dsh-content-font-delta, 0px));
+  white-space: nowrap;
+}
+
 .title {
   flex: none;
   font-size: var(--dsh-content-font-size-secondary, 13px);

@@ -364,22 +364,39 @@ fn install_npm(
     Ok(())
 }
 
+#[cfg(any(target_os = "windows", test))]
+fn windows_installer_dir_argument_with(
+    install_root: &Path,
+    normalize: impl FnOnce(&Path) -> std::path::PathBuf,
+) -> std::ffi::OsString {
+    let mut directory = std::ffi::OsString::from("/DIR=");
+    directory.push(normalize(install_root));
+    directory
+}
+
+#[cfg(target_os = "windows")]
+fn windows_installer_dir_argument(install_root: &Path) -> std::ffi::OsString {
+    windows_installer_dir_argument_with(install_root, codexhost_platform::node_entrypoint_path)
+}
+
 #[cfg(target_os = "windows")]
 fn install_windows(
     request: &UpdateRequest,
     windows: &WindowsInstallation,
 ) -> Result<(), Box<dyn Error>> {
     verify_artifact(&windows.installer_path, &windows.artifact_sha256)?;
-    let mut command = Command::new(&windows.installer_path);
+    let mut command = Command::new(codexhost_platform::node_entrypoint_path(
+        &windows.installer_path,
+    ));
     command.args(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-"]);
     // Keep the running installation's directory, and leave Inno's log beside the
     // operation status for diagnosis.
-    let mut directory = std::ffi::OsString::from("/DIR=");
-    directory.push(&windows.install_root);
-    command.arg(directory);
+    command.arg(windows_installer_dir_argument(&windows.install_root));
     if let Some(operation) = request.status_path.parent() {
         let mut log = std::ffi::OsString::from("/LOG=");
-        log.push(operation.join("installer.log"));
+        log.push(codexhost_platform::node_entrypoint_path(
+            &operation.join("installer.log"),
+        ));
         command.arg(log);
     }
     configure_background_command(&mut command);
@@ -1251,6 +1268,45 @@ printf '{{"schemaVersion":1,"version":"%s","distribution":"npm","target":"fixtur
         assert!(
             stdout_error.contains("stdout fallback detail"),
             "{stdout_error}"
+        );
+    }
+
+    #[test]
+    fn windows_installer_dir_argument_strips_safe_verbatim_prefixes() {
+        use std::ffi::OsString;
+        use std::path::{Path, PathBuf};
+
+        let normalize = |path: &Path| {
+            PathBuf::from(codexhost_platform::strip_windows_verbatim_prefix_str(
+                &path.to_string_lossy(),
+            ))
+        };
+
+        assert_eq!(
+            super::windows_installer_dir_argument_with(
+                Path::new(r"\\?\D:\Programs\codexhost"),
+                normalize,
+            ),
+            OsString::from(r"/DIR=D:\Programs\codexhost"),
+        );
+        assert_eq!(
+            super::windows_installer_dir_argument_with(
+                Path::new(r"\\?\UNC\server\share\codexhost"),
+                normalize,
+            ),
+            OsString::from(r"/DIR=\\server\share\codexhost"),
+        );
+        assert_eq!(
+            super::windows_installer_dir_argument_with(
+                Path::new(r"\\?\D:\Programs \codexhost"),
+                normalize,
+            ),
+            OsString::from(r"/DIR=\\?\D:\Programs \codexhost"),
+        );
+        let long_root = format!(r"\\?\D:\{}", "a".repeat(260));
+        assert_eq!(
+            super::windows_installer_dir_argument_with(Path::new(&long_root), normalize),
+            OsString::from(format!("/DIR={long_root}")),
         );
     }
 

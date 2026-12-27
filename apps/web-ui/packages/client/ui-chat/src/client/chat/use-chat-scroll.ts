@@ -69,6 +69,8 @@ import { WideTableRegistry } from "./wide-table-registry.ts";
 export { computePreSubmitDistanceFromBottom, OWN_INPUT_FOLLOW_THRESHOLD_PX };
 
 const READING_PERSIST_IDLE_MS = 500;
+/** Breathing room between the last transcript row and the floating composer top edge. */
+const CHAT_BOTTOM_CLEARANCE_PX = 40;
 /** IntersectionObserver rootMargin above top for prefetching older history. */
 const OLDER_HISTORY_PREFETCH_PX = 600;
 /** Keep virtual overscan tight to avoid burst measurements. */
@@ -100,13 +102,8 @@ function innerScrollerCanConsumeVertical(
       const overflowY = getComputedStyle(node).overflowY;
       if (overflowY === "auto" || overflowY === "scroll") {
         const metrics = normalizedScrollMetrics(node);
-        if (metrics.floor > 0.5) {
-          if (
-            direction === "up" ? metrics.distanceFromTop > 0.5 : metrics.distanceFromBottom > 0.5
-          ) {
-            return true;
-          }
-        }
+        const remaining = direction === "up" ? metrics.distanceFromTop : metrics.distanceFromBottom;
+        if (metrics.floor > 0.5 && remaining > 0.5) return true;
       }
     }
     node = node.parentElement;
@@ -262,7 +259,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
   const composerHeight = hostGeometry.composerHeight;
   const headerInset = hostGeometry.headerInset;
   const paddingStart = 16 + headerInset;
-  const paddingEnd = 16 + composerHeight;
+  const paddingEnd = CHAT_BOTTOM_CLEARANCE_PX + composerHeight;
 
   const listRef = useRef<HTMLDivElement | null>(null);
   const columnRef = useRef<HTMLDivElement | null>(null);
@@ -335,8 +332,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
   const prevPaddingStartRef = useRef(paddingStart);
   const virtualizerRef = useRef<Virtualizer<HTMLDivElement, HTMLDivElement> | null>(null);
 
-  // Detect in-place session swap BEFORE overwriting refs so the outgoing session's
-  // reading position and measured row heights are persisted before incoming state takes over.
+  // Save the outgoing session's reading position and row heights before replacing its refs.
   const prevSessionIdRef = useRef(sessionId);
   const swappingSession = prevSessionIdRef.current !== sessionId;
   if (swappingSession) {
@@ -598,9 +594,8 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
     paddingEnd,
     scrollMargin: topChromeHeight,
     scrollPaddingStart: restorePaddingStart ?? 24 + headerInset,
-    scrollPaddingEnd: 16 + composerHeight,
-    // Switch `anchorTo` to "start" during swaps so an in-place session swap
-    // never tries to end-anchor an outgoing session's row inside the incoming session.
+    scrollPaddingEnd: CHAT_BOTTOM_CLEARANCE_PX + composerHeight,
+    // Start anchoring prevents an outgoing row from anchoring the new session to the end.
     anchorTo: swappingSession ? "start" : "end",
     followOnAppend: false,
     scrollEndThreshold: -1,

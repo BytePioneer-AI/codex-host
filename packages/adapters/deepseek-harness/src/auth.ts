@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { chmod, lstat, mkdir, open, readFile, rename, rm } from "node:fs/promises";
 import path from "node:path";
-import { isMap, parseDocument } from "yaml";
 
 import {
   createAuthSlotStore,
@@ -22,6 +21,7 @@ import {
   dshHome,
   parseInlineYamlMapping,
   readCredentialRef,
+  readDeepSeekAccountGrantToken,
   readDshDotEnvApiKey,
 } from "./account-balance.js";
 
@@ -331,18 +331,7 @@ async function captureLiveDeepSeekKey(
 
 /** DSH owns the browser grant. Check its presence locally without using it as an API key. */
 function hasDshAccountGrant(text: string): boolean {
-  const document = parseDocument(text, { logLevel: "silent", prettyErrors: false });
-  if (document.errors.length || document.get("version") !== 1) return false;
-  const account = document.getIn(["records", "deepseek-account-platform/default"]);
-  if (!isMap(account) || account.get("kind") !== "grant") return false;
-  const payload = account.get("payload");
-  if (!isMap(payload) || payload.get("version") !== 1) return false;
-  const token = payload.get("token");
-  return (
-    payload.get("issuer") === "https://platform.deepseek.com" &&
-    typeof token === "string" &&
-    token.trim().length > 0
-  );
+  return readDeepSeekAccountGrantToken(text) !== undefined;
 }
 
 async function readExternalAccount(

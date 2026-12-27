@@ -79,6 +79,22 @@
   padding: 8px;
 }
 
+/* Keep an already-open push panel's width moving in lockstep with the frame's
+   animated grid tracks during focus-ratio transitions, while leaving drag,
+   fullscreen, instant exit, and initial slide-in untouched. */
+@media (prefers-reduced-motion: no-preference) {
+  :global(
+      [data-animating]:not([data-dragging]):not([data-rightbar-fullscreen]):not(
+          [data-rightbar-instant]
+        )
+    )
+    .panel[data-sidebar-right-panel="push"][data-sidebar-right-open]:not(
+      [data-sidebar-right-opening]
+    ) {
+    transition: width var(--dsh-rightbar-duration) var(--dsh-rightbar-ease);
+  }
+}
+
 :global([data-windows-titlebar]) .panel[data-sidebar-right-panel="push"] {
   padding-top: 0;
 }
@@ -300,6 +316,7 @@
 .panel[data-sidebar-right-phone-motion] :global([data-dockkit-pane-header]),
 .panel[data-sidebar-right-phone-motion] :global([data-dockkit-empty]) {
   pointer-events: auto;
+  touch-action: pan-y pinch-zoom;
 }
 
 .panel[data-sidebar-right-panel="fullscreen"] {
@@ -412,17 +429,13 @@
 :global([data-phone]) .panel :global([data-dockkit-pane-frame]),
 :global([data-phone]) .panel :global([data-dockkit-empty]) {
   /* ui-style-allow: directional left-edge push shadow; no horizontal --dsw-elevation-* token exists */
-  box-shadow:
-    -8px 0 24px rgb(15 17 21 / 0.14),
-    -1px 0 0 rgb(15 17 21 / 0.06);
+  box-shadow: -6px 0 18px rgb(15 17 21 / 0.12);
 }
 
 :global(body[data-ds-dark-theme]) :global([data-phone]) .panel :global([data-dockkit-pane-frame]),
 :global(body[data-ds-dark-theme]) :global([data-phone]) .panel :global([data-dockkit-empty]) {
   /* ui-style-allow: directional left-edge push shadow; no horizontal --dsw-elevation-* token exists */
-  box-shadow:
-    -12px 0 32px rgb(0 0 0 / 0.45),
-    -1px 0 0 rgb(255 255 255 / 0.08);
+  box-shadow: -8px 0 24px rgb(0 0 0 / 0.36);
 }
 
 :global([data-phone]) .panel :global([data-dockkit-pane-frame])::after,
@@ -442,6 +455,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .panel,
   .panel :global([data-dockkit-host="dock"]),
   .panel :global([data-dockkit-pane-header]),
   .panel :global([data-dockkit-pane-frame]),

@@ -12,6 +12,7 @@ import {
 import { keymap } from "prosemirror-keymap";
 import { Fragment, Slice, type Mark, type Node } from "prosemirror-model";
 import {
+  AllSelection,
   EditorState,
   NodeSelection,
   Selection,
@@ -315,6 +316,18 @@ export class DraftEditorRuntime implements DraftEditorHandle {
     if (handled) return true;
     if (
       !composing &&
+      event.key === "ArrowDown" &&
+      !event.shiftKey &&
+      !event.altKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      this.exitBlockBelow(view)
+    ) {
+      event.preventDefault();
+      return true;
+    }
+    if (
+      !composing &&
       event.key === "Enter" &&
       event.shiftKey &&
       !event.ctrlKey &&
@@ -327,6 +340,20 @@ export class DraftEditorRuntime implements DraftEditorHandle {
       return true;
     }
     return false;
+  }
+
+  /** ArrowDown at the end of a trailing non-paragraph block continues in a new paragraph below. */
+  private exitBlockBelow(view: EditorView): boolean {
+    const { state } = view;
+    const last = state.doc.lastChild;
+    if (!last || last.type.name === "paragraph") return false;
+    const end = Selection.atEnd(state.doc);
+    if (state.selection.from !== end.from || state.selection.to !== end.to) return false;
+    const at = state.doc.content.size;
+    const tr = state.tr.insert(at, schema.node("paragraph"));
+    tr.setSelection(TextSelection.create(tr.doc, at + 1));
+    view.dispatch(tr.scrollIntoView());
+    return true;
   }
 
   handleThreadDrag(event: DragEvent): boolean {
@@ -407,6 +434,36 @@ export class DraftEditorRuntime implements DraftEditorHandle {
     this.apply(tr.setMeta("addToHistory", false), true);
   }
 
+  isEmpty(): boolean {
+    return (
+      this.projection.clipboardText === "" &&
+      this.projection.occurrences.length === 0 &&
+      !hasRichMarkdown(this.state.doc)
+    );
+  }
+
+  /**
+   * Copy another editor's live ProseMirror document and selection losslessly
+   * (preserving rich Markdown blocks, reference chips, and caret position).
+   * Returns false when the source document is empty.
+   */
+  adoptFrom(source: DraftEditorRuntime): boolean {
+    source.flush();
+    if (source.isEmpty()) return false;
+    this.occurrenceSeq = Math.max(this.occurrenceSeq, source.occurrenceSeq);
+    const tr = this.state.tr.replaceWith(0, this.state.doc.content.size, source.state.doc.content);
+    let selection: Selection;
+    try {
+      selection = Selection.fromJSON(tr.doc, source.state.selection.toJSON());
+    } catch {
+      selection = Selection.atEnd(tr.doc);
+    }
+    tr.setSelection(selection);
+    this.apply(tr.setMeta("addToHistory", false), false, false);
+    this.clearHistory();
+    return true;
+  }
+
   setDraft(text: string, undoable = false): void {
     const clean = cleanText(text);
     if (
@@ -459,9 +516,14 @@ export class DraftEditorRuntime implements DraftEditorHandle {
         parsed.firstChild?.type.name !== "paragraph" &&
         this.state.selection.$from.parent.content.size > 0;
       if (!isSingleLineBlock && hasRichMarkdown(parsed)) {
+        const trailingParagraph = parsed.lastChild?.type.name !== "paragraph";
+        const content = trailingParagraph
+          ? parsed.content.append(Fragment.from(schema.node("paragraph")))
+          : parsed.content;
         const openStart = parsed.firstChild?.type.name === "paragraph" ? 1 : 0;
-        const openEnd = parsed.lastChild?.type.name === "paragraph" ? 1 : 0;
-        const slice = new Slice(parsed.content, openStart, openEnd);
+        // Leave the caret in a normal paragraph: an open end lands in the
+        // appended paragraph, or in the existing trailing paragraph.
+        const slice = new Slice(content, openStart, 1);
         this.apply(this.state.tr.replaceSelection(slice).scrollIntoView(), false, true);
         return;
       }
@@ -485,6 +547,18 @@ export class DraftEditorRuntime implements DraftEditorHandle {
   insertAsyncText(span: EditSelection, text: string): boolean {
     const sel = this.state.selection;
     const caret = this.projection.selection;
+    if (
+      sel instanceof AllSelection &&
+      caret !== null &&
+      span.start === caret.start &&
+      span.end === caret.end
+    ) {
+      const block = schema.node("paragraph", null, inlineText(cleanText(text)));
+      const tr = this.state.tr.replaceWith(0, this.state.doc.content.size, [block]);
+      const pos = Math.min(1 + block.content.size, tr.doc.content.size);
+      tr.setSelection(TextSelection.create(tr.doc, pos));
+      return this.apply(tr, false, true);
+    }
     if (
       sel instanceof NodeSelection &&
       sel.node.isBlock &&

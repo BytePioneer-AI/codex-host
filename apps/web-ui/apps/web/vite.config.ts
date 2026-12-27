@@ -8,6 +8,7 @@ import type { Alias, Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import { pdfCollections } from "../../packages/client/ui-sidebar-documentpreview/pdf-collections.ts";
 import { clientBuildEnvironmentDefines } from "../../scripts/client-build-environment.ts";
+import { windowPowerGatePostcssPlugin } from "./power-gate-postcss.ts";
 import { productWebBundleIsolation } from "./product-isolation.ts";
 
 const src = (rel: string): string => fileURLToPath(new URL(rel, import.meta.url));
@@ -356,6 +357,11 @@ const MARKDOWN_PACKAGES: ReadonlySet<string> = new Set([
 
 export default defineConfig({
   base: "./",
+  css: {
+    postcss: {
+      plugins: [windowPowerGatePostcssPlugin()],
+    },
+  },
   plugins: [
     rejectStandaloneServe(),
     clientDocumentTitle(),

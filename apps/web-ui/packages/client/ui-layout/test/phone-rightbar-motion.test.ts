@@ -76,6 +76,34 @@ function makePointerEvent(
   return event;
 }
 
+function makeTouchEvent(
+  type: "touchstart" | "touchmove" | "touchend" | "touchcancel",
+  touches: Array<{ identifier?: number; clientX: number; clientY: number }>,
+  timeStamp: number,
+  changedTouches = touches,
+): TouchEvent {
+  const toTouchList = (
+    items: Array<{ identifier?: number; clientX: number; clientY: number }>,
+  ): TouchList => {
+    const list = items.map((item, idx) => ({
+      identifier: item.identifier ?? idx + 1,
+      clientX: item.clientX,
+      clientY: item.clientY,
+    })) as unknown as Touch[];
+    return Object.assign(list, {
+      item: (index: number) => list[index] ?? null,
+    }) as unknown as TouchList;
+  };
+  const event = new Event(type, { bubbles: true, cancelable: true }) as TouchEvent;
+  Object.defineProperty(event, "touches", { configurable: true, value: toTouchList(touches) });
+  Object.defineProperty(event, "changedTouches", {
+    configurable: true,
+    value: toTouchList(changedTouches),
+  });
+  Object.defineProperty(event, "timeStamp", { configurable: true, value: timeStamp });
+  return event;
+}
+
 function withSyncRaf<T>(fn: () => T): T {
   const rafOrig = globalThis.requestAnimationFrame;
   const cafOrig = globalThis.cancelAnimationFrame;
@@ -350,7 +378,8 @@ describe("bindPhoneRightbarMotion (fullscreen iOS Navigation Push)", () => {
 
         f.chat.dispatchEvent(makePointerEvent("pointermove", 120, 324, 130));
         expect(f.stage.getAttribute("data-phone-stage-active")).toBe("right");
-        expect(f.paintCalls.at(-1)).toEqual({ offset: 270, visible: true });
+        // 120px left travel minus 8px activation deadzone = 112px -> offset 390 - 112 = 278.
+        expect(f.paintCalls.at(-1)).toEqual({ offset: 278, visible: true });
 
         f.chat.dispatchEvent(makePointerEvent("pointerup", 20, 324, 160));
         expect(f.onExpandedChange).toHaveBeenCalledWith(true);
@@ -540,5 +569,64 @@ describe("bindPhoneRightbarMotion (fullscreen iOS Navigation Push)", () => {
         f.binding.dispose();
       }
     });
+  });
+
+  it("classifies iOS touch gestures on first touchmove, stays silent on right-swipe, passes right-edge buttons, and fires haptic", () => {
+    const f = createFixture(false);
+    const impact = vi.fn();
+    (
+      window as unknown as { __codexhostMobileHaptics?: { impact: typeof impact } }
+    ).__codexhostMobileHaptics = { impact };
+    const queuedRaf: FrameRequestCallback[] = [];
+    const origRaf = globalThis.requestAnimationFrame;
+    globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+      queuedRaf.push(cb);
+      return queuedRaf.length;
+    }) as typeof requestAnimationFrame;
+    try {
+      // Opposite-direction swipe (rightward, intended for left drawer) unloads touchmove
+      // silently without triggering an extra resting paint().
+      const initialPaintCount = f.paintCalls.length;
+      f.chat.dispatchEvent(makeTouchEvent("touchstart", [{ clientX: 160, clientY: 320 }], 100));
+      expect(f.activeNonPassiveTouchMoves.size).toBe(1);
+      const rightward = makeTouchEvent("touchmove", [{ clientX: 174, clientY: 321 }], 116);
+      f.chat.dispatchEvent(rightward);
+      expect(rightward.defaultPrevented).toBe(false);
+      expect(f.activeNonPassiveTouchMoves.size).toBe(0);
+      expect(f.paintCalls.length).toBe(initialPaintCount);
+      f.chat.dispatchEvent(makeTouchEvent("touchend", [], 130, [{ clientX: 174, clientY: 321 }]));
+
+      // Left-edge (x <= 28) is reserved for the left drawer and ignored by rightbar.
+      f.chat.dispatchEvent(makeTouchEvent("touchstart", [{ clientX: 16, clientY: 320 }], 150));
+      expect(f.activeNonPassiveTouchMoves.size).toBe(0);
+      f.chat.dispatchEvent(makeTouchEvent("touchend", [], 160, [{ clientX: 16, clientY: 320 }]));
+
+      // Right-edge swipe (x >= 362) passes through resting buttons, preempts scroll early,
+      // paints synchronously without extra rAF latency, and fires light haptic on open.
+      const btn = document.createElement("button");
+      f.chat.append(btn);
+      btn.dispatchEvent(makeTouchEvent("touchstart", [{ clientX: 378, clientY: 300 }], 200));
+      const earlyLeft = makeTouchEvent("touchmove", [{ clientX: 375, clientY: 301 }], 208);
+      btn.dispatchEvent(earlyLeft);
+      expect(earlyLeft.defaultPrevented).toBe(true);
+      expect(f.stage.hasAttribute("data-phone-stage-active")).toBe(false);
+
+      const claimLeft = makeTouchEvent("touchmove", [{ clientX: 371, clientY: 302 }], 216);
+      btn.dispatchEvent(claimLeft);
+      expect(claimLeft.defaultPrevented).toBe(true);
+      // 7px travel minus 5px edge deadzone = 2px -> offset 390 - 2 = 388, painted synchronously.
+      expect(f.paintCalls.at(-1)).toEqual({ offset: 388, visible: true });
+      expect(queuedRaf).toHaveLength(0);
+
+      btn.dispatchEvent(makeTouchEvent("touchmove", [{ clientX: 120, clientY: 310 }], 248));
+      btn.dispatchEvent(makeTouchEvent("touchend", [], 260, [{ clientX: 100, clientY: 310 }]));
+      expect(f.onExpandedChange).toHaveBeenCalledWith(true);
+      expect(impact).toHaveBeenCalledWith("light");
+      expect(f.activeNonPassiveTouchMoves.size).toBe(0);
+    } finally {
+      globalThis.requestAnimationFrame = origRaf;
+      delete (window as unknown as { __codexhostMobileHaptics?: unknown }).__codexhostMobileHaptics;
+      f.binding.dispose();
+    }
   });
 });

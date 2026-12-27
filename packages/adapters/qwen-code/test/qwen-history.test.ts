@@ -141,6 +141,95 @@ describe("Qwen Code history", () => {
     ]);
   });
 
+  it("projects every parallel tool result in a single record with its own output and status", () => {
+    const snapshot = mapQwenCodeHistory(
+      [
+        { type: "user", message: { role: "user", parts: [{ text: "run all three" }] } },
+        {
+          type: "assistant",
+          message: {
+            role: "model",
+            parts: [
+              {
+                functionCall: {
+                  id: "call-1",
+                  name: "run_shell_command",
+                  args: { command: "echo one" },
+                },
+              },
+              {
+                functionCall: {
+                  id: "call-2",
+                  name: "run_shell_command",
+                  args: { command: "exit 1" },
+                },
+              },
+              {
+                functionCall: {
+                  id: "call-3",
+                  name: "read_file",
+                  args: { file_path: "/workspace/missing.txt" },
+                },
+              },
+            ],
+          },
+        },
+        {
+          type: "user",
+          toolCallResult: {
+            callId: "call-1",
+            status: "success",
+            resultDisplay: "display-1",
+          },
+          message: {
+            role: "user",
+            parts: [
+              { functionResponse: { id: "call-1", response: "raw-1" } },
+              {
+                functionResponse: {
+                  id: "call-2",
+                  status: "error",
+                  error: true,
+                  response: "stderr-2",
+                },
+              },
+              {
+                functionResponse: {
+                  id: "call-3",
+                  status: "cancelled",
+                  response: "aborted-3",
+                },
+              },
+            ],
+          },
+        },
+      ],
+      harnessId,
+      sessionId,
+      "/workspace",
+    );
+
+    expect(snapshot.turns).toHaveLength(1);
+    expect(snapshot.turns[0]?.items).toMatchObject([
+      {
+        item: { type: "commandExecution", command: "echo one", output: "display-1" },
+        outcome: { status: "succeeded" },
+      },
+      {
+        item: { type: "commandExecution", command: "exit 1", output: "stderr-2" },
+        outcome: { status: "failed", error: { code: "nativeFailure" } },
+      },
+      {
+        item: {
+          type: "toolExecution",
+          toolName: "read_file",
+          output: { content: [{ type: "text", text: "aborted-3" }] },
+        },
+        outcome: { status: "cancelled" },
+      },
+    ]);
+  });
+
   it("continues Turn ordinals from the highest persisted key", () => {
     expect(nextQwenCodeTurnOrdinal([turnRef("qwen-turn-2"), turnRef("qwen-turn-5")])).toBe(6);
     expect(nextQwenCodeTurnOrdinal([turnRef("mapped-0")])).toBe(0);

@@ -1,4 +1,6 @@
 #[cfg(target_os = "windows")]
+use super::process_store_desktop::{self as store, StoreDesktopProbeOutcome as ProbeOutcome};
+#[cfg(target_os = "windows")]
 use super::windows_process;
 use super::{DesktopInstallation, PlatformError};
 use std::path::{Path, PathBuf};
@@ -1423,19 +1425,15 @@ pub(crate) fn require_no_running_store_desktop(
         // failures are not proof that it is safe to start another Desktop.
         let path = match windows_process::process_image_path(entry.id) {
             Ok(path) => path,
-            Err(error)
-                if error.raw_os_error()
-                    == Some(windows::Win32::Foundation::ERROR_INVALID_PARAMETER.0 as i32) =>
-            {
-                continue;
-            }
-            Err(source) => {
-                return Err(PlatformError::ProcessInspection {
+            Err(error) => match store::classify_store_desktop_probe_error(error.raw_os_error()) {
+                ProbeOutcome::Exited => continue,
+                ProbeOutcome::Conflict => return Err(PlatformError::UnmanagedDesktopConflict),
+                ProbeOutcome::Inspect => Err(PlatformError::ProcessInspection {
                     process_id: entry.id,
                     operation: "check for a running Codex Desktop before Store launch",
-                    source,
-                });
-            }
+                    source: error,
+                })?,
+            },
         };
         let key = windows_executable_key(&path);
         // Store updates can leave the previous version running.

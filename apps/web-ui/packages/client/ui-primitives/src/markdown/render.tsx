@@ -7,8 +7,9 @@
  * External link and image destinations pass a protocol allowlist; application
  * links resolve through the owner to allowlisted URLs, and settled local file
  * links use an explicit owner callback. Images additionally require
- * absolute HTTP(S), raw HTML renders as literal text (no HTML enters the
- * DOM), and KaTeX runs without trusted commands. Fragment-anchor URLs fail
+ * absolute HTTP(S), raw HTML renders as literal text (no HTML parser enters
+ * the pipeline; only exact `<br>` tags render as `<br />` elements), and
+ * KaTeX runs without trusted commands. Fragment-anchor URLs fail
  * the allowlist, so footnote references and back-references render as plain
  * text rather than in-page links.
  *
@@ -26,6 +27,8 @@ import { normalizeUri } from "micromark-util-sanitize-uri";
 import type { CodeToolbarLabels } from "../CodeToolbar.tsx";
 import type { CodexFileCitationNode } from "./annotation-directives.ts";
 import { CodeBlock } from "./CodeBlock.tsx";
+import { LocalImagePreviews } from "./LocalImagePreviews.tsx";
+import type { LocalImagePreviewItem } from "./local-image-previews.ts";
 import { MarkdownTable } from "./MarkdownTable.tsx";
 import { MermaidBlock, type MermaidLabels } from "./MermaidBlock.tsx";
 import { isInlineVideoPath, isLocalFilePath, parseFileLink } from "./file-link.ts";
@@ -49,7 +52,11 @@ import { useImageLightboxGallery } from "../ImageLightboxGallery.tsx";
 import { routeAnnotatedFileToComposer } from "../image-annotator-core.ts";
 import { normalizeLightboxImageUrl } from "./extract-images.ts";
 import { ImagePreview } from "../ImagePreview.tsx";
-import { IconLoadingOutlineRegular } from "../icons/index.tsx";
+import {
+  isControlledSameOriginImageUrl,
+  useControlledImagePreview,
+} from "../image-downsample/index.ts";
+import { StateDot } from "../StateDot.tsx";
 import type { PositionedBlock } from "./incremental.ts";
 import css from "./MarkdownText.module.css";
 
@@ -245,6 +252,8 @@ export interface MarkdownRenderContext {
   readonly footnoteOrder: string[];
   /** References rendered per identifier; drives the section's back-reference count. */
   readonly footnoteCounts: Map<string, number>;
+  /** Opt-in per-block local image previews planned for settled chat replies. */
+  readonly localImagePreviews?: ReadonlyMap<Md.Nodes, readonly LocalImagePreviewItem[]> | undefined;
 }
 
 /**
@@ -288,7 +297,9 @@ export function wrapBlockChildren(elements: readonly ReactNode[], edges: boolean
  * other blocks (list items unwrap them when tight; footnote bodies receive
  * their back-references inside the trailing paragraph).
  */
-type BlockEntry = { paragraph: ReactNode[] } | { element: ReactNode };
+type BlockEntry =
+  | { paragraph: ReactNode[]; previews?: readonly LocalImagePreviewItem[] | undefined }
+  | { element: ReactNode };
 
 /** Render container children into {@link BlockEntry} values, dropping empty renders. */
 function renderBlockEntries(
@@ -306,7 +317,12 @@ function renderBlockEntries(
           paragraph: renderChildren(images, { ...context, standaloneImage: true }),
         });
       } else {
-        entries.push({ paragraph: renderChildren(block.children, context) });
+        const previews = context.localImagePreviews?.get(block);
+        entries.push(
+          previews !== undefined && previews.length > 0
+            ? { paragraph: renderChildren(block.children, context), previews }
+            : { paragraph: renderChildren(block.children, context) },
+        );
       }
     } else {
       const element = renderNode(block, index, context);
@@ -411,6 +427,8 @@ function renderChildren(
   });
 }
 
+const HTML_LINE_BREAK_PATTERN = /^<br\s*\/?>$/i;
+
 function renderNode(node: Md.RootContent, key: Key, context: MarkdownRenderContext): ReactNode {
   switch (node.type) {
     case "text":
@@ -421,7 +439,15 @@ function renderNode(node: Md.RootContent, key: Key, context: MarkdownRenderConte
       if (images !== undefined && images.length === 1) {
         return <p key={key}>{renderChildren(images, { ...context, standaloneImage: true })}</p>;
       }
-      return <p key={key}>{renderChildren(node.children, context)}</p>;
+      const paragraph = <p key={key}>{renderChildren(node.children, context)}</p>;
+      const previews = context.localImagePreviews?.get(node);
+      if (previews === undefined || previews.length === 0) return paragraph;
+      return (
+        <Fragment key={key}>
+          {paragraph}
+          <LocalImagePreviews items={previews} />
+        </Fragment>
+      );
     }
     case "heading":
       return createElement(`h${node.depth}`, { key }, ...renderChildren(node.children, context));
@@ -502,7 +528,8 @@ function renderNode(node: Md.RootContent, key: Key, context: MarkdownRenderConte
       return <Fragment key={key}>{fileCitationMarker(node)}</Fragment>;
     }
     case "html":
-      // No HTML parser enters the pipeline: raw HTML stays literal text.
+      if (HTML_LINE_BREAK_PATTERN.test(node.value)) return <br key={key} />;
+      // No HTML parser enters the pipeline: all other raw HTML stays literal text.
       return node.value;
     case "code":
       return renderCode(node, key, context);
@@ -661,9 +688,15 @@ function renderListItem(
   for (const [index, entry] of entries.entries()) {
     const isParagraph = "paragraph" in entry;
     if (loose || index !== 0 || !isParagraph) parts.push("\n");
-    if (!isParagraph) parts.push(entry.element);
-    else if (loose) parts.push(<p key={`p-${index}`}>{entry.paragraph}</p>);
-    else parts.push(<Fragment key={`p-${index}`}>{entry.paragraph}</Fragment>);
+    if (!isParagraph) {
+      parts.push(entry.element);
+    } else {
+      if (loose) parts.push(<p key={`p-${index}`}>{entry.paragraph}</p>);
+      else parts.push(<Fragment key={`p-${index}`}>{entry.paragraph}</Fragment>);
+      if (entry.previews !== undefined && entry.previews.length > 0) {
+        parts.push(<LocalImagePreviews key={`p-${index}-previews`} items={entry.previews} />);
+      }
+    }
   }
   const tail = entries[entries.length - 1];
   if (tail !== undefined && (loose || !("paragraph" in tail))) parts.push("\n");
@@ -694,7 +727,7 @@ function renderTable(node: Md.Table, key: Key, context: MarkdownRenderContext): 
       )}
     </table>
   );
-  return (
+  const markdownTable = (
     <MarkdownTable
       key={key}
       wide={wide}
@@ -703,6 +736,14 @@ function renderTable(node: Md.Table, key: Key, context: MarkdownRenderContext): 
     >
       {table}
     </MarkdownTable>
+  );
+  const previews = context.localImagePreviews?.get(node);
+  if (previews === undefined || previews.length === 0) return markdownTable;
+  return (
+    <Fragment key={key}>
+      {markdownTable}
+      <LocalImagePreviews items={previews} />
+    </Fragment>
   );
 }
 
@@ -1084,33 +1125,68 @@ function LoadedMarkdownImage({
 }): ReactNode {
   const [status, setStatus] = useState<"loading" | "ready" | "revealed" | "failed">("loading");
   const [retryLoad, setRetryLoad] = useState<number | undefined>(undefined);
+  const [thumbnailFailedSrc, setThumbnailFailedSrc] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
   const gallery = useImageLightboxGallery();
   const buttonRef = useRef<HTMLButtonElement | null>(null);
   const effectiveSrc =
     cacheBustable && retryLoad !== undefined ? freshImageUrl(src, retryLoad) : src;
+  const controlledPreviewEligible = cacheBustable && isControlledSameOriginImageUrl(effectiveSrc);
+  const controlledPreview = useControlledImagePreview({
+    originalUrl: effectiveSrc,
+    enabled: controlledPreviewEligible,
+    scopeKey: preview?.scopeKey,
+    displayWidthPx: standalone ? 320 : 640,
+    maxLongEdgePx: 1280,
+  });
+  const useThumbnailUrl =
+    controlledPreviewEligible &&
+    controlledPreview.url !== undefined &&
+    thumbnailFailedSrc !== controlledPreview.url;
+  const displaySrc = !controlledPreviewEligible
+    ? effectiveSrc
+    : useThumbnailUrl
+      ? controlledPreview.url
+      : controlledPreview.fallbackToDirect || thumbnailFailedSrc !== null
+        ? effectiveSrc
+        : undefined;
+  const observeImgDirectly = preview === undefined && !standalone;
+  const observeRef = controlledPreview.observeRef;
+  const attachButtonRef = useCallback(
+    (node: HTMLButtonElement | null) => {
+      buttonRef.current = node;
+      observeRef(node);
+    },
+    [observeRef],
+  );
   const imgRef = useRef<HTMLImageElement | null>(null);
-  const srcRef = useRef(effectiveSrc);
-  srcRef.current = effectiveSrc;
-  const attachImgRef = useCallback((node: HTMLImageElement | null) => {
-    const prev = imgRef.current;
-    imgRef.current = node;
-    if (prev !== null && prev !== node) {
-      prev.removeAttribute("src");
-    }
-    if (node !== null && !node.hasAttribute("src")) {
-      node.src = srcRef.current;
-    }
-  }, []);
+  const srcRef = useRef<string | undefined>(displaySrc);
+  srcRef.current = displaySrc;
+  const attachImgRef = useCallback(
+    (node: HTMLImageElement | null) => {
+      const prev = imgRef.current;
+      imgRef.current = node;
+      if (prev !== null && prev !== node) {
+        prev.removeAttribute("src");
+      }
+      if (node !== null && !node.hasAttribute("src") && srcRef.current !== undefined) {
+        node.src = srcRef.current;
+      }
+      if (observeImgDirectly) {
+        observeRef(node);
+      }
+    },
+    [observeImgDirectly, observeRef],
+  );
   const close = useCallback(() => {
     setOpen(false);
   }, []);
   useLayoutEffect(() => {
     const el = imgRef.current;
-    if (el !== null && el.complete && el.naturalWidth > 0) {
+    if (el !== null && displaySrc !== undefined && el.complete && el.naturalWidth > 0) {
       setStatus("ready");
     }
-  }, [effectiveSrc]);
+  }, [displaySrc]);
   if (status === "failed")
     return (
       <span className={css.imageAlt}>
@@ -1128,7 +1204,7 @@ function LoadedMarkdownImage({
         framed && loading && css.imageLoading,
         status === "revealed" && css.imageReveal,
       )}
-      src={effectiveSrc}
+      src={displaySrc}
       alt={alt}
       onLoad={(event) => {
         if (imgRef.current !== event.currentTarget) return;
@@ -1136,9 +1212,14 @@ function LoadedMarkdownImage({
       }}
       onError={(event) => {
         if (imgRef.current !== event.currentTarget) return;
+        if (useThumbnailUrl && controlledPreview.url !== undefined) {
+          setThumbnailFailedSrc(controlledPreview.url);
+          return;
+        }
         if (cacheBustable && retryLoad === undefined) {
           const load = nextImageLoad();
           if (freshImageUrl(src, load) !== effectiveSrc) {
+            setThumbnailFailedSrc(null);
             setRetryLoad(load);
             return;
           }
@@ -1153,7 +1234,7 @@ function LoadedMarkdownImage({
   const placeholder =
     framed && loading ? (
       <span className={css.imagePlaceholder} role="status" aria-live="polite">
-        <IconLoadingOutlineRegular size={16} className={css.imageSpinner} />
+        <StateDot state="ongoing" size={16} inheritColor />
         {preview !== undefined && <span>{preview.labels.loading}</span>}
       </span>
     ) : null;
@@ -1161,6 +1242,7 @@ function LoadedMarkdownImage({
     if (!standalone) return img;
     return (
       <span
+        ref={observeRef}
         className={clsx(css.imageFrame, loading && css.imageFrameLoading)}
         aria-busy={loading || undefined}
       >
@@ -1172,7 +1254,7 @@ function LoadedMarkdownImage({
   return (
     <>
       <button
-        ref={buttonRef}
+        ref={attachButtonRef}
         type="button"
         className={clsx(
           css.imageButton,

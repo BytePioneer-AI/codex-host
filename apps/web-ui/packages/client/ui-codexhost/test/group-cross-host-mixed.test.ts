@@ -409,6 +409,7 @@ describe("cross-host mixed group chat pure logic", () => {
     expect(zhDisc).toEqual({
       text: groupsZh["timeline.memberRemoteDisconnectedGeneric"].replace("{name}", "Ops Bot"),
       isError: true,
+      kind: "error",
     });
     expect(zhDisc.text).not.toContain("remote-peer:");
 
@@ -492,7 +493,7 @@ describe("cross-host mixed group chat pure logic", () => {
       undefined,
       makePeersByHostId(),
     );
-    expect(hostlessZh).toEqual({ text: expectedGenericZh, isError: true });
+    expect(hostlessZh).toEqual({ text: expectedGenericZh, isError: true, kind: "error" });
     expect(hostlessZh.text).not.toContain("Mac Studio A");
     expect(hostlessZh.text).not.toContain("Linux Worker B");
 
@@ -507,7 +508,7 @@ describe("cross-host mixed group chat pure logic", () => {
       undefined,
       makePeersByHostId(),
     );
-    expect(hostlessEn).toEqual({ text: expectedGenericEn, isError: true });
+    expect(hostlessEn).toEqual({ text: expectedGenericEn, isError: true, kind: "error" });
     expect(hostlessEn.text).not.toContain("Linux Worker B");
 
     // 2. Explicit hostId takes strict precedence over earlier removed same-name member on another host

@@ -264,6 +264,109 @@ public final class KeychainHostStore: @unchecked Sendable {
         return savedProfile
     }
 
+    /// Saves or updates a `HostProfile` obtained from same-account direct connect.
+    /// Only matches existing account-managed profiles so manually scanned local hosts are never
+    /// converted into account-cached credentials or removed on sign-out.
+    @discardableResult
+    public func upsertFromAccountPairing(
+        payload: PairPeerSharePayload,
+        accountDeviceId: String,
+        accountUserId: String? = nil,
+        shareFingerprint: String? = nil,
+        fallbackRelayPin: String? = nil,
+        existingProfileId: UUID? = nil,
+        now: Date = Date()
+    ) throws -> HostProfile {
+        lock.lock()
+        defer { lock.unlock() }
+
+        var profiles = loadProfilesLocked()
+        let normalizedOrigin = Origin.parse(payload.origin.trimmingCharacters(in: .whitespacesAndNewlines))?.address
+        let normalizedUserId = accountUserId?.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let belongsToSameAccount: (HostProfile) -> Bool = { profile in
+            guard profile.isAccountCachedCredential else { return false }
+            guard let normalizedUserId, !normalizedUserId.isEmpty,
+                  let owner = profile.accountUserId?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !owner.isEmpty else {
+                return true
+            }
+            return owner == normalizedUserId
+        }
+
+        let matchedIndex: Int? = {
+            if let existingProfileId,
+               let idx = profiles.firstIndex(where: { $0.id == existingProfileId && belongsToSameAccount($0) }) {
+                return idx
+            }
+            if let idx = profiles.firstIndex(where: { $0.accountDeviceId == accountDeviceId && belongsToSameAccount($0) }) {
+                return idx
+            }
+            if let payloadHostId = payload.relayV2?.hostId.trimmingCharacters(in: .whitespacesAndNewlines),
+               !payloadHostId.isEmpty,
+               let idx = profiles.firstIndex(where: {
+                   belongsToSameAccount($0) && $0.relayV2?.hostId == payloadHostId
+               }) {
+                return idx
+            }
+            if payload.relayV2 == nil, let normalizedOrigin,
+               let idx = profiles.firstIndex(where: {
+                   belongsToSameAccount($0)
+                       && $0.relayV2 == nil
+                       && $0.origin == normalizedOrigin
+               }) {
+                return idx
+            }
+            return nil
+        }()
+
+        let existing = matchedIndex.map { profiles[$0] }
+        let (converted, token) = try payload.toHostProfile(
+            existing: existing,
+            accountDeviceId: accountDeviceId,
+            accountUserId: accountUserId,
+            shareFingerprint: shareFingerprint,
+            fallbackRelayPin: fallbackRelayPin,
+            now: now
+        )
+
+        if let matchedIndex {
+            profiles[matchedIndex] = converted
+        } else {
+            profiles.append(converted)
+        }
+
+        try saveTokenLocked(token, for: converted.id)
+        try persistProfilesLocked(profiles)
+        return converted
+    }
+
+    /// Clears all credentials automatically cached by an account sign-in (or belonging to other
+    /// accounts when `excludingUserId` is set), preserving manually scanned local hosts intact.
+    @discardableResult
+    public func clearAccountCachedHosts(excludingUserId: String? = nil) async -> [UUID] {
+        let removedIds: [UUID] = {
+            lock.lock()
+            defer { lock.unlock() }
+            let profiles = loadProfilesLocked()
+            if let excludingUserId {
+                return HostProfile.removingAccountCachedCredentials(
+                    from: profiles,
+                    excludingUserId: excludingUserId
+                ).removedIds
+            }
+            return HostProfile.removingAccountCachedCredentials(from: profiles).removedIds
+        }()
+        guard !removedIds.isEmpty else { return [] }
+
+        for targetId in removedIds {
+            try? clearToken(for: targetId)
+            await Self.clearWebsiteDataStore(forIdentifier: targetId)
+        }
+        try? removeProfileMetadata(ids: Set(removedIds))
+        return removedIds
+    }
+
     @discardableResult
     public func commitVerifiedRelayV2Pairing(
         targetProfileId: UUID,
@@ -346,8 +449,8 @@ public final class KeychainHostStore: @unchecked Sendable {
         }()
         guard !targets.isEmpty else { return }
         for targetId in targets {
-            try? await WKWebsiteDataStore.remove(forIdentifier: targetId)
             try? clearToken(for: targetId)
+            await Self.clearWebsiteDataStore(forIdentifier: targetId)
         }
         try removeProfileMetadata(ids: Set(targets))
     }
@@ -432,10 +535,30 @@ public final class KeychainHostStore: @unchecked Sendable {
     public func delete(id: UUID) async throws {
         let targetIds = deletionIds(for: id)
         for targetId in targetIds {
-            try await WKWebsiteDataStore.remove(forIdentifier: targetId)
             try clearToken(for: targetId)
         }
         try removeProfileMetadata(ids: Set(targetIds))
+        for targetId in targetIds {
+            await Self.clearWebsiteDataStore(forIdentifier: targetId)
+        }
+    }
+
+    @MainActor
+    private static func clearWebsiteDataStore(forIdentifier id: UUID) async {
+        let existingIdentifiers = await WKWebsiteDataStore.allDataStoreIdentifiers
+        guard existingIdentifiers.contains(id) else {
+            return
+        }
+        do {
+            try await WKWebsiteDataStore.remove(forIdentifier: id)
+        } catch {
+            let dataStore = WKWebsiteDataStore(forIdentifier: id)
+            await dataStore.removeData(
+                ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(),
+                modifiedSince: .distantPast
+            )
+            try? await WKWebsiteDataStore.remove(forIdentifier: id)
+        }
     }
 
     private func deletionIds(for id: UUID) -> [UUID] {

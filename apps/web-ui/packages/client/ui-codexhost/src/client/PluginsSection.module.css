@@ -51,9 +51,8 @@
   outline-offset: -2px;
 }
 
-/* Desktop shell: keep the plugin center's sticky toolbar pinned while
-   WKWebView bounces this scroller. */
-:global(html[data-tauri-shell]) .panel {
+/* Desktop shell: keep the plugin center's sticky toolbar pinned during edge rubber-banding. */
+:global(html:is([data-codexhost-shell], [data-tauri-shell])) .panel {
   overscroll-behavior-y: none;
 }
 

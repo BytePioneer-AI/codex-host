@@ -87,6 +87,8 @@ export function groupAnnotationTrayLabels(
     regionAria: t("annotation.rail"),
     count: (count) => t("annotation.trayCount", { count: String(count) }),
     clearAll: t("annotation.clearAll"),
+    collapse: t("annotation.collapse"),
+    expand: t("annotation.expand"),
     emptyComment: t("annotation.emptyComment"),
     editHint: (index) => t("annotation.editHint", { index: String(index) }),
     revealHint: (index) => t("annotation.revealHint", { index: String(index) }),

@@ -17,6 +17,7 @@ import {
   deriveSessionActiveSubsessions,
   extractMemoryBriefSummary,
   extractMemoryDisplayTitle,
+  parseSummaryIslandChatWidthPx,
   readSummaryIslandOpenPreference,
   resolveSummaryIslandState,
   selectActiveSubsessionsForIsland,
@@ -171,13 +172,15 @@ describe("selectActiveSubsessionsForIsland", () => {
       "s-run-2",
       "s-run-3",
     ]);
+    // The folded item stays addressable so the island can expand `+N` on demand.
+    expect(selection.overflow.map((item) => item.threadId)).toEqual(["s-run-1"]);
   });
 
   it("returns empty selection when all subsessions are idle", () => {
     const selection = selectActiveSubsessionsForIsland([
       { threadId: "s-1" as SessionId, title: "Done", status: "completed", updatedAt: 100 },
     ]);
-    expect(selection).toEqual({ visible: [], overflowCount: 0, totalActive: 0 });
+    expect(selection).toEqual({ visible: [], overflow: [], overflowCount: 0, totalActive: 0 });
   });
 });
 
@@ -558,6 +561,55 @@ describe("summary island preference persistence", () => {
     expect(storage.data[SUMMARY_ISLAND_STORAGE_KEY]).toBe("false");
     expect(notifications).toBe(2);
     unsubscribe();
+  });
+});
+
+describe("parseSummaryIslandChatWidthPx", () => {
+  it("parses explicit pixel and percentage widths while rejecting unresolved CSS expressions", () => {
+    expect(parseSummaryIslandChatWidthPx("742px", 1160)).toBe(742);
+    expect(parseSummaryIslandChatWidthPx("  742.5PX ", 1160)).toBe(742.5);
+    expect(parseSummaryIslandChatWidthPx(".5px", 1160)).toBe(0.5);
+    expect(parseSummaryIslandChatWidthPx("100%", 430)).toBe(430);
+    expect(parseSummaryIslandChatWidthPx(" 80.5% ", 400)).toBeCloseTo(322);
+
+    expect(parseSummaryIslandChatWidthPx("100%", 0)).toBeUndefined();
+    expect(parseSummaryIslandChatWidthPx("100%", Number.NaN)).toBeUndefined();
+    expect(parseSummaryIslandChatWidthPx("", 430)).toBeUndefined();
+    expect(parseSummaryIslandChatWidthPx("100", 430)).toBeUndefined();
+    expect(parseSummaryIslandChatWidthPx("0px", 430)).toBeUndefined();
+    expect(parseSummaryIslandChatWidthPx("-100px", 430)).toBeUndefined();
+    expect(parseSummaryIslandChatWidthPx("0%", 430)).toBeUndefined();
+    expect(parseSummaryIslandChatWidthPx("min(calc(100% - 32px), 768px)", 430)).toBeUndefined();
+    expect(parseSummaryIslandChatWidthPx("calc(100% - 16px)", 430)).toBeUndefined();
+    expect(parseSummaryIslandChatWidthPx("auto", 430)).toBeUndefined();
+    expect(parseSummaryIslandChatWidthPx("50rem", 430)).toBeUndefined();
+    expect(parseSummaryIslandChatWidthPx("100px 200px", 430)).toBeUndefined();
+  });
+
+  it("keeps 430px and 390px mobile viewports in closed-by-default overlay mode when chat width is 100%", () => {
+    for (const hostWidth of [430, 390]) {
+      const chatWidth = parseSummaryIslandChatWidthPx("100%", hostWidth);
+      expect(chatWidth).toBe(hostWidth);
+      const layout = computeSummaryIslandLayout(hostWidth, chatWidth);
+      expect(layout).toEqual({
+        visible: true,
+        mode: "overlay",
+        width: 300,
+        right: 10,
+        shiftReserve: 0,
+        compact: false,
+      });
+      expect(resolveSummaryIslandState(layout, true, false, false)).toEqual({
+        open: false,
+        activeShiftReserve: 0,
+        isOverlay: true,
+      });
+      expect(resolveSummaryIslandState(layout, true, true, false)).toEqual({
+        open: true,
+        activeShiftReserve: 0,
+        isOverlay: true,
+      });
+    }
   });
 });
 

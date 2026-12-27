@@ -223,6 +223,268 @@ it("interrupts an active turn and rolls back via codexhost/thread/rewind when th
   assert.equal(source.turns.length, 1);
 });
 
+it("continues rewinding to an earlier turn when the interrupted active turn vanishes uncommitted and still rejects unrelated drift", async (t) => {
+  const { host, source, page, userSeqs } = fixture(t, 3);
+  source.status.type = "active";
+  defined(source.turns[2]).status = "inProgress";
+  const recent = await page();
+  const targetSeq = defined(userSeqs(recent)[1]);
+  const fakeView = {
+    thread: source,
+    ownerSnapshot: { activeTurnId: "native-2" },
+    rewindTargetBySeq: () => ({
+      seq: targetSeq,
+      turnId: "native-1",
+      turnsToDrop: 2,
+      active: false,
+      text: "User prompt 1",
+      rpcId: "rpc-1",
+    }),
+  } as unknown as NonNullable<Parameters<ChThreadRewind["rewind"]>[0]["displayed"]>;
+
+  const origRequest = host.request.bind(host);
+  let rewindAttempts = 0;
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "turn/interrupt") {
+      host.requests.push({ method, params });
+      // Model harness discarding the uncommitted active turn upon interrupt.
+      source.turns.pop();
+      source.status.type = "idle";
+      return {} as T;
+    }
+    if (method === "codexhost/thread/rewind") {
+      rewindAttempts += 1;
+      if (rewindAttempts === 1) {
+        throw new RpcError("host/rejected", "External Thread has an active operation", {
+          hostCode: -32072,
+        });
+      }
+    }
+    return origRequest<T>(method, params);
+  };
+
+  const rewinder = new ChThreadRewind();
+  const result = await rewinder.rewind({
+    host,
+    threadId: source.id,
+    seq: targetSeq,
+    displayed: fakeView,
+    read: async () => fakeView,
+    reconcile: async () => {},
+    busyRetryTimeoutMs: 200,
+    busyRetryPollMs: 5,
+  });
+  assert.deepEqual(result, {
+    status: "rewound",
+    text: "User prompt 1",
+    rpcId: "rpc-1",
+    interrupted: true,
+    turnsRemoved: 2,
+  });
+  assert.equal(rewindAttempts, 2);
+  assert.deepEqual(
+    host.requests.filter((r) => r.method === "codexhost/thread/rewind").map((r) => r.params),
+    [{ threadId: "source", beforeTurnId: "native-1" }],
+  );
+  assert.equal(source.turns.length, 1);
+
+  // Unrelated history mutation during interrupt must still fail closed.
+  const { host: host2, source: source2, page: page2, userSeqs: userSeqs2 } = fixture(t, 3);
+  source2.status.type = "active";
+  defined(source2.turns[2]).status = "inProgress";
+  const targetSeq2 = defined(userSeqs2(await page2())[1]);
+  const fakeView2 = {
+    thread: source2,
+    ownerSnapshot: { activeTurnId: "native-2" },
+    rewindTargetBySeq: () => ({
+      seq: targetSeq2,
+      turnId: "native-1",
+      turnsToDrop: 2,
+      active: false,
+      text: "User prompt 1",
+    }),
+  } as unknown as NonNullable<Parameters<ChThreadRewind["rewind"]>[0]["displayed"]>;
+  const orig2 = host2.request.bind(host2);
+  host2.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "turn/interrupt") {
+      defined(source2.turns[2]).id = "native-99";
+      defined(source2.turns[2]).status = "completed";
+      source2.status.type = "idle";
+      return {} as T;
+    }
+    return orig2<T>(method, params);
+  };
+  const rejected = await rewinder.rewind({
+    host: host2,
+    threadId: source2.id,
+    seq: targetSeq2,
+    displayed: fakeView2,
+    read: async () => fakeView2,
+    reconcile: async () => {},
+  });
+  assert.equal(rejected.status, "rejected");
+  assert.equal(rejected.interrupted, true);
+  assert.match(rejected.message ?? "", /Conversation history changed/);
+  assert.equal(
+    host2.requests.some((r) => r.method === "codexhost/thread/rewind"),
+    false,
+  );
+});
+
+it("invalidates message search index on confirmed rewind even when reopening history fails", async (t) => {
+  const { host, source, sessions, dispatch, page, userSeqs, rewind } = fixture(t, 12);
+  defined(source.turns[10]).items[0]!.content = [
+    { type: "text", text: "UniqueRewoundNeedle prompt 10" },
+  ];
+  await sessions.refresh();
+
+  const recent = await page();
+  const seqs = userSeqs(recent);
+  // Load older page so paginated history is indexed in messageSearch.
+  await page(defined(recent.records[0]).event.seq);
+
+  const beforeSearch = await dispatch("session/search", { query: "UniqueRewoundNeedle" });
+  assert.ok(beforeSearch.ok);
+  assert.equal(
+    (beforeSearch.value as { items: Array<{ sessionId: string }> }).items.some(
+      (item) => item.sessionId === source.id,
+    ),
+    true,
+  );
+
+  // After host confirms rewind, fail the immediate reopen read inside reconcile.
+  const origRequest = host.request.bind(host);
+  let rewoundOnHost = false;
+  let failReopen = false;
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (failReopen && (method === "thread/read" || method === "codexhost/thread/page")) {
+      throw new Error("Simulated reopen failure after confirmed rewind");
+    }
+    const res = await origRequest<T>(method, params);
+    if (method === "codexhost/thread/rewind") {
+      rewoundOnHost = true;
+      failReopen = true;
+    }
+    return res;
+  };
+
+  // Rewind to turn index 9 (drops turns 9..11 including UniqueRewoundNeedle, leaving 9 turns so a
+  // later single-page reopen still has hasMoreHistory=true and takes the mergeSession path).
+  const targetSeq = defined(seqs[2]);
+  const result = await rewind(targetSeq);
+  assert.equal(rewoundOnHost, true);
+  assert.deepEqual(result, {
+    ok: true,
+    value: {
+      status: "rewound",
+      text: "User prompt 9",
+      rpcId: "rpc-9",
+      interrupted: false,
+      turnsRemoved: 3,
+    },
+  });
+
+  // Search index must already be purged even though reconcile failed to reopen the session.
+  const afterFailedReopenSearch = await dispatch("session/search", {
+    query: "UniqueRewoundNeedle",
+  });
+  assert.ok(afterFailedReopenSearch.ok);
+  assert.deepEqual((afterFailedReopenSearch.value as { items: unknown[] }).items, []);
+
+  // Reopening a single paginated page later (mergeSession) must not resurrect the rewound turn.
+  failReopen = false;
+  await page();
+  const afterPartialReopenSearch = await dispatch("session/search", {
+    query: "UniqueRewoundNeedle",
+  });
+  assert.ok(afterPartialReopenSearch.ok);
+  assert.deepEqual((afterPartialReopenSearch.value as { items: unknown[] }).items, []);
+});
+
+it("preserves indexed older history when an explicit -32072 rewind rejection fails to reopen, but purges on unconfirmed write reopen failure", async (t) => {
+  const { host, source, sessions, dispatch, page, userSeqs, rewind } = fixture(t, 12);
+  defined(source.turns[1]).items[0]!.content = [
+    { type: "text", text: "EarlyHistoryNeedle prompt 1" },
+  ];
+  await sessions.refresh();
+
+  const recent = await page();
+  const seqs = userSeqs(recent);
+  // Load older pages so turn 1 ("EarlyHistoryNeedle") is indexed in messageSearch.
+  const older = await page(defined(recent.records[0]).event.seq);
+  await page(defined(older.records[0]).event.seq);
+
+  const beforeSearch = await dispatch("session/search", { query: "EarlyHistoryNeedle" });
+  assert.ok(beforeSearch.ok);
+  assert.equal(
+    (beforeSearch.value as { items: Array<{ sessionId: string }> }).items.some(
+      (item) => item.sessionId === source.id,
+    ),
+    true,
+  );
+
+  // 1) Explicit -32072 rejection followed by connection drop during retry & reconcile:
+  // history was definitely not modified, so older indexed pages must remain searchable.
+  const origRequest = host.request.bind(host);
+  let disconnected = false;
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (disconnected && (method === "thread/read" || method === "codexhost/thread/page")) {
+      throw new Error("Connection lost during retry");
+    }
+    if (method === "codexhost/thread/rewind") {
+      disconnected = true;
+      throw new RpcError("host/rejected", "External Thread has an active operation", {
+        hostCode: -32072,
+      });
+    }
+    return origRequest<T>(method, params);
+  };
+
+  const rejected = await rewind(defined(seqs[2]));
+  assert.deepEqual(rejected, {
+    ok: true,
+    value: {
+      status: "rejected",
+      message: "Connection lost during retry",
+    },
+  });
+
+  const afterRejectedSearch = await dispatch("session/search", { query: "EarlyHistoryNeedle" });
+  assert.ok(afterRejectedSearch.ok);
+  assert.equal(
+    (afterRejectedSearch.value as { items: Array<{ sessionId: string }> }).items.some(
+      (item) => item.sessionId === source.id,
+    ),
+    true,
+  );
+
+  // 2) Unknown write outcome (non-busy error after rewind dispatch) followed by failed reopen:
+  // history may have changed, so the search index must be purged defensively.
+  disconnected = false;
+  host.request = origRequest;
+  const reopenedRecent = await page();
+  const reopenedSeqs = userSeqs(reopenedRecent);
+  let failAfterUnconfirmed = false;
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (failAfterUnconfirmed && (method === "thread/read" || method === "codexhost/thread/page")) {
+      throw new Error("Connection lost after unconfirmed rewind");
+    }
+    if (method === "codexhost/thread/rewind") {
+      failAfterUnconfirmed = true;
+      throw new Error("Transport closed before rewind confirmation");
+    }
+    return origRequest<T>(method, params);
+  };
+
+  const unconfirmed = await rewind(defined(reopenedSeqs[2]));
+  assert.equal(unconfirmed.ok, true);
+  assert.equal((unconfirmed.value as { status: string }).status, "unconfirmed");
+
+  const afterUnconfirmedSearch = await dispatch("session/search", { query: "EarlyHistoryNeedle" });
+  assert.ok(afterUnconfirmedSearch.ok);
+  assert.deepEqual((afterUnconfirmedSearch.value as { items: unknown[] }).items, []);
+});
+
 it("fails closed when interrupt times out, capabilities are unsupported, queue is non-empty, or another edit/rewind is busy", async (t) => {
   const { host, source, dispatch, page, userSeqs, rewind } = fixture(t, 2, {
     fork: false,

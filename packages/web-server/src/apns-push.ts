@@ -12,7 +12,8 @@ import { request as httpsRequest } from "node:https";
 import { isIP } from "node:net";
 import type { ChHostClient } from "./ch-host-client.ts";
 import type { AccessTokenStore } from "./access-tokens.ts";
-import { ChPushNotifications } from "./ch-push-notifications.ts";
+import { ChPushNotifications, type ChNotificationMeta } from "./ch-push-notifications.ts";
+import { ShellNotificationStream } from "./shell-notification-stream.ts";
 import { remoteGroupRoomId } from "./groups.ts";
 import { PushNotifier, type PushMessage } from "./push.ts";
 import { remoteSessionId } from "./remote-sessions.ts";
@@ -32,7 +33,7 @@ const DEFAULT_APNS_GATEWAY_ORIGIN = new URL(DEFAULT_APNS_GATEWAY_URL).origin;
 const DEVICES_FILE = "apns-devices.json";
 const GATEWAY_CONFIG_FILE = "apns-gateway.json";
 const MAX_APNS_DEVICES = 32;
-const HEX_TOKEN_RE = /^[0-9a-fA-F]{64,256}$/u;
+const HEX_TOKEN_RE = /^[0-9a-fA-F]{64,512}$/u;
 const REQUEST_TIMEOUT_MS = 10_000;
 
 export type ApnsEnvironment = "production" | "sandbox";
@@ -108,7 +109,7 @@ function validateToken(value: unknown, fieldName: string): string | "" | undefin
   if (!HEX_TOKEN_RE.test(trimmed)) {
     throw new RpcError(
       "apns/invalid-registration",
-      `${fieldName} must be 64-256 hex characters`,
+      `${fieldName} must be 64-512 hex characters`,
       {},
     );
   }
@@ -178,6 +179,45 @@ function isPrivateOrLocalHostname(rawHost: string): boolean {
     return (value & 0xe000) !== 0x2000;
   }
   return !host.includes(".");
+}
+
+function isTunFakeIpAddress(rawHost: string): boolean {
+  const host = rawHost
+    .replace(/^\[|\]$/gu, "")
+    .trim()
+    .toLowerCase();
+  const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/u.exec(host);
+  if (ipv4Match) {
+    const a = Number(ipv4Match[1]);
+    const b = Number(ipv4Match[2]);
+    const c = Number(ipv4Match[3]);
+    const d = Number(ipv4Match[4]);
+    if ([a, b, c, d].some((n) => n < 0 || n > 255)) return false;
+    // RFC 2544 benchmark range (198.18.0.0/15), commonly used by TUN Fake-IP proxies.
+    return a === 198 && (b === 18 || b === 19);
+  }
+  if (isIP(host) === 6) {
+    const firstGroup = host.split(":")[0] ?? "";
+    if (!firstGroup || !/^[0-9a-f]{1,4}$/u.test(firstGroup)) return false;
+    const value = Number.parseInt(firstGroup, 16);
+    // ULA fd00::/8 subset commonly assigned by TUN Fake-IP proxies.
+    return (value & 0xff00) === 0xfd00;
+  }
+  return false;
+}
+
+function isOfficialDefaultGatewayUrl(parsedUrl: URL): boolean {
+  if (
+    parsedUrl.protocol !== "https:" ||
+    parsedUrl.username !== "" ||
+    parsedUrl.password !== "" ||
+    parsedUrl.search !== "" ||
+    parsedUrl.hash !== ""
+  ) {
+    return false;
+  }
+  const normalized = `${parsedUrl.origin}${parsedUrl.pathname.replace(/\/+$/u, "")}`;
+  return normalized === DEFAULT_APNS_GATEWAY_URL;
 }
 
 function validateGatewayUrl(value: unknown, allowInsecure: boolean): string {
@@ -613,6 +653,7 @@ export class ApnsPushNotifier {
 
   private async resolvePinnedAddress(
     parsedUrl: URL,
+    options: { allowTunFakeIp?: boolean } = {},
   ): Promise<{ address: string; family: number } | undefined> {
     const bareHost = parsedUrl.hostname.replace(/^\[|\]$/gu, "");
     const ipFamily = isIP(bareHost);
@@ -625,8 +666,14 @@ export class ApnsPushNotifier {
       this.resolveHostname ?? ((host: string) => dnsLookup(host, { all: true, verbatim: true }));
     const addresses = await resolver(bareHost);
     if (addresses.length === 0) return undefined;
+    const allowTunFakeIp = options.allowTunFakeIp === true;
     for (const entry of addresses) {
-      if (isPrivateOrLocalHostname(entry.address)) return undefined;
+      if (
+        isPrivateOrLocalHostname(entry.address) &&
+        !(allowTunFakeIp && isTunFakeIpAddress(entry.address))
+      ) {
+        return undefined;
+      }
     }
     const first = addresses[0]!;
     return { address: first.address, family: first.family };
@@ -646,10 +693,13 @@ export class ApnsPushNotifier {
         clearTimeout(timer);
         resolve(result);
       };
+      // node:https never follows 3xx redirects; keep strict certificate and SNI checks pinned to the hostname.
       const req = httpsRequest(
         parsedUrl,
         {
           method: "POST",
+          servername: parsedUrl.hostname,
+          rejectUnauthorized: true,
           headers: {
             ...headers,
             "content-length": String(Buffer.byteLength(payload)),
@@ -712,7 +762,10 @@ export class ApnsPushNotifier {
         if (isPrivateOrLocalHostname(parsedUrl.hostname)) {
           return { ok: false, reason: "gateway_address_blocked" };
         }
-        const pinned = await this.resolvePinnedAddress(parsedUrl);
+        // Permit TUN Fake-IP ranges (198.18.0.0/15, fd00::/8) only for the exact official default
+        // gateway URL; custom gateway URLs remain restricted to non-private pinned addresses.
+        const allowTunFakeIp = isOfficialDefaultGatewayUrl(parsedUrl);
+        const pinned = await this.resolvePinnedAddress(parsedUrl, { allowTunFakeIp });
         if (pinned === undefined) {
           return { ok: false, reason: "gateway_address_blocked" };
         }
@@ -755,6 +808,7 @@ export interface WebNotificationStack {
   readonly push: PushNotifier;
   readonly apns: ApnsPushNotifier;
   readonly liveActivity: ApnsLiveActivityTracker | undefined;
+  readonly shellStream: ShellNotificationStream;
   watchPeer(hostId: string, realtime: NonNullable<ChHostClient["realtime"]>): { close(): void };
   register(rpc: RpcRegistry): void;
   close(): void;
@@ -802,9 +856,11 @@ export function createWebNotificationStack(options: {
   gatewayAuthToken?: string | undefined;
   gatewayAuthOrigin?: string | undefined;
   fetchImpl?: typeof fetch | undefined;
+  shellStream?: ShellNotificationStream | undefined;
 }): WebNotificationStack {
   const { data, events, realtime, accessTokens, localCredential, hostId, hostName } = options;
   const push = new PushNotifier(data);
+  const shellStream = options.shellStream ?? new ShellNotificationStream();
   const isOwnerValid =
     accessTokens === undefined
       ? undefined
@@ -827,12 +883,14 @@ export function createWebNotificationStack(options: {
     accessTokens.onRevoked((id) => {
       push.dropOwner(id);
       apns.dropOwner(id);
+      shellStream.revokeCredential(id);
     });
   }
-  const onNotification = (message: PushMessage): void => {
-    events.emit("codexhost/notification", message);
+  const onNotification = (message: PushMessage, meta: ChNotificationMeta): void => {
+    events.emit("codexhost/notification", { ...message, eventId: meta.eventId });
+    shellStream.publish(meta.eventId, message);
   };
-  const hasListeners = (): boolean => events.clientCount > 0;
+  const hasListeners = (): boolean => events.clientCount > 0 || shellStream.hasDemand;
   const liveActivity = realtime ? new ApnsLiveActivityTracker(realtime, apns) : undefined;
   const localNotifications = realtime
     ? new ChPushNotifications(realtime, push, {
@@ -846,6 +904,7 @@ export function createWebNotificationStack(options: {
     push,
     apns,
     liveActivity,
+    shellStream,
     watchPeer: (peerHostId, peerRealtime) =>
       new ChPushNotifications(peerRealtime, push, {
         apns,
@@ -861,6 +920,7 @@ export function createWebNotificationStack(options: {
     close: () => {
       localNotifications?.close();
       liveActivity?.close();
+      shellStream.close();
     },
   };
 }

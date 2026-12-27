@@ -1,20 +1,26 @@
-const PROTECTED_SELECTOR =
-  'input, textarea, select, a, [contenteditable]:not([contenteditable="false"]), [role="slider"], [data-phone-drawer], canvas, iframe, video, [data-sidebar-terminal], [data-dockkit-host="float"], [data-dockkit-divider], [data-dockkit-strip-tabs]';
+const EDGE_PROTECTED_SELECTOR =
+  'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="slider"], [data-phone-drawer], canvas, iframe, video, [data-sidebar-terminal], [data-dockkit-host="float"], [data-dockkit-divider]';
+const PROTECTED_SELECTOR = `${EDGE_PROTECTED_SELECTOR}, a, [data-dockkit-strip-tabs]`;
 const BUTTON_GUARD_SELECTOR = "button, [data-sidebar-right-session]";
 
-/** Shared start-target guard; right-panel return gestures also allow buttons. */
+/** Shared start-target guard; right-panel return gestures also allow buttons, and screen-edge swipes pass through resting controls. */
 export function isPhoneSidebarGestureTarget(
   frame: HTMLElement,
   target: Element,
   allowButtons = false,
   point?: { x: number; y: number },
+  fromEdge: boolean | "left" | "right" = false,
 ): boolean {
   if (!frame.contains(target)) return false;
-  if (
+  const edge = fromEdge === true ? "left" : fromEdge || null;
+  if (edge !== null) {
+    if (target.closest(EDGE_PROTECTED_SELECTOR)) return false;
+  } else if (
     target.closest(PROTECTED_SELECTOR) ||
     (!allowButtons && target.closest(BUTTON_GUARD_SELECTOR))
-  )
+  ) {
     return false;
+  }
   for (
     let node: Element | null = target;
     node !== null && node !== frame;
@@ -22,7 +28,11 @@ export function isPhoneSidebarGestureTarget(
   ) {
     if (node.scrollWidth <= node.clientWidth + 1) continue;
     const overflow = getComputedStyle(node).overflowX;
-    if (/^(auto|scroll)$/.test(overflow)) return false;
+    if (/^(auto|scroll)$/.test(overflow)) {
+      if (edge === "left" && node.scrollLeft <= 1) continue;
+      if (edge === "right" && node.scrollLeft + node.clientWidth >= node.scrollWidth - 1) continue;
+      return false;
+    }
   }
   // Inert content retargets touches to its moving background. Keep its protected
   // regions excluded when grabbing a closing panel, even though they cannot focus.

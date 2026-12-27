@@ -794,6 +794,50 @@ describe("AppServerHost idle resource release", () => {
 });
 
 describe("AppServerHost official forwarding", () => {
+  it("returns an empty native Model list only for the unconfigured external Thread marker", async () => {
+    const fixture = createFixture();
+    try {
+      await fixture.ready;
+      const params = { modelProvider: "codexhost", limit: 100 };
+      const missing = {
+        code: -32600,
+        message: "Provider is not configured",
+        data: { type: "modelProviderNotConfigured", modelProvider: "codexhost" },
+      };
+      let id = 0;
+      const exchange = async (
+        method: string,
+        input: JsonObject,
+        reply: JsonObject,
+        expected = reply,
+      ) => {
+        const request = { id: ++id, method, params: input };
+        writeRequest(fixture.desktopInput, request);
+        expect(await readJsonLine(fixture.official.stdin)).toEqual(request);
+        writeRequest(fixture.official.stdout, { id, ...reply });
+        expect(await fixture.collector.waitFor((message) => requestId(message, id))).toEqual({
+          id,
+          ...expected,
+        });
+      };
+
+      const other = { ...missing, data: { ...missing.data, modelProvider: "custom" } };
+      await exchange("model/list", params, {
+        result: { data: [{ id: "custom-model" }], nextCursor: "more" },
+      });
+      await exchange("model/list", { modelProvider: "custom" }, { error: other });
+      await exchange("model/list", params, { error: { code: -32600, message: missing.message } });
+      await exchange("model/list", params, { error: { ...missing, code: -32603 } });
+      await exchange("model/list", params, { error: other });
+      await exchange("model/list", {}, { error: missing });
+      await exchange("thread/start", { modelProvider: "codexhost" }, { error: missing });
+      const emptyPage = { result: { data: [], nextCursor: null } };
+      await exchange("model/list", params, { error: missing }, emptyPage);
+    } finally {
+      await stopFixture(fixture);
+    }
+  });
+
   it.each([
     { method: "codexhost/unknown", params: {} },
     {

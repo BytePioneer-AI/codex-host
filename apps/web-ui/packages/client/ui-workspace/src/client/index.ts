@@ -61,14 +61,12 @@ import {
   type SessionArchiveConfirmRequest,
   type RenameSessionInjected,
   type RowToast,
-  type HeroRecentSessionsInjected,
   type RowToastInjected,
   type RowToastState,
   type SessionRenameDialogInjected,
   type WorkspaceBrowserInjected,
   type WorkspacePickerInjected,
 } from "./contract/slots.ts";
-import { HeroRecentSessions } from "./HeroRecentSessions.tsx";
 import { createWorkspaceShortcutControls, installWorkspaceShortcuts } from "./shortcuts.ts";
 import { UiWorkspaceService } from "./navigation.ts";
 import { registerDelegatedCompletionAutoAck } from "./delegated-completion-ack.ts";
@@ -141,6 +139,7 @@ import {
   deleteCandidates,
   runningSubagentsInThreadSubtree,
 } from "./thread-tree-catalog.ts";
+import { runArchiveSession } from "./archive-run.ts";
 
 export { ReferenceSessionMenuItem } from "./session-actions/ReferenceSession.tsx";
 export type {
@@ -538,31 +537,22 @@ export function apply(ctx: Context): void {
       });
     },
   });
-  const runArchive = async (
+  const runArchive = (
     sessionId: SessionId,
     children: readonly SessionId[],
     stopActivity = false,
-  ): Promise<void> => {
-    await uiWorkspace.archiveSession(sessionId, { stopActivity });
-    const archived = workspaces.list.getSnapshot().archivedSessionIds.includes(sessionId);
-    let failedChildren = 0;
-    for (const child of children) {
-      if (workspaces.list.getSnapshot().archivedSessionIds.includes(child)) continue;
-      try {
-        const list = sessions.list.getSnapshot();
-        if (list.byId[child]?.running || runningSubagentsInThreadSubtree(list, child, []).length)
-          throw new Error("Child Session is active");
-        await uiWorkspace.archiveSession(child);
-      } catch {
-        failedChildren++;
-      }
-    }
-    notify(
-      archived
-        ? { kind: stopActivity ? "stoppedAndArchived" : "archived", sessionId, failedChildren }
-        : { kind: "deleted", ...(failedChildren > 0 ? { failedChildren } : {}) },
+  ): Promise<void> =>
+    runArchiveSession(
+      {
+        archiveSession: (id, options) => uiWorkspace.archiveSession(id, options),
+        archivedSessionIds: () => workspaces.list.getSnapshot().archivedSessionIds,
+        sessions: () => sessions.list.getSnapshot(),
+        notify,
+      },
+      sessionId,
+      children,
+      stopActivity,
     );
-  };
   const requestArchive = (sessionId: SessionId, children: readonly SessionId[]): void => {
     const list = sessions.list.getSnapshot();
     const summary = list.byId[sessionId];
@@ -1154,23 +1144,6 @@ export function apply(ctx: Context): void {
         locale: NS,
       },
       WorkspacePicker,
-    ),
-  );
-  ctx.slots.inject("conversation.hero.recent", () =>
-    ctx.slots.register(
-      {
-        name: "conversation.hero.recent",
-        children: {
-          "workspace.hero.recent.identity": { kind: "list", scope: "root" },
-        },
-        inject: (): HeroRecentSessionsInjected => ({
-          openSession: (id) => {
-            uiWorkspace.openSession(id);
-          },
-        }),
-        locale: NS,
-      },
-      HeroRecentSessions,
     ),
   );
 }

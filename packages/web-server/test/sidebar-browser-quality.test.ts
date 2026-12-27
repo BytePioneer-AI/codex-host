@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
+import {
+  DEFAULT_SIDEBAR_BROWSER_QUALITY,
+  computeCastDimensions,
+} from "../src/sidebar-browser-cast.ts";
 import { SidebarBrowserQualitySelection } from "../src/sidebar-browser-quality.ts";
 
 const ANIMATION = 758 * 1024;
@@ -63,4 +67,68 @@ it("keeps 1x for slow interactive viewers but evaluates motion against its own 2
   sample(quality, 600, { bytes: jpeg });
   assert.equal(quality.update(601, [jpeg * 15]), "motion");
   assert.equal(quality.update(602, [jpeg * 9]), "reduced");
+});
+
+it("enters motion JPEG promptly during active scrolling without waiting for queue drops, then restores PNG", () => {
+  const quality = new SidebarBrowserQualitySelection("png");
+  const fastScrollBytes = 200 * 1024; // Below passive 384KB floor, above interactive 96KB & 0.2 B/px.
+  const pixels = 1000 * 625;
+  quality.input(100);
+  assert.equal(
+    sample(quality, 100, { bytes: fastScrollBytes, pixels, replacedPending: false }),
+    "full",
+  );
+  assert.equal(
+    sample(quality, 125, { bytes: fastScrollBytes, pixels, replacedPending: false }),
+    "full",
+  );
+  assert.equal(
+    sample(quality, 150, { bytes: fastScrollBytes, pixels, replacedPending: false }),
+    "motion",
+  );
+  assert.equal(quality.update(550, []), "full");
+});
+
+it("keeps full-mode cast dimensions at least 1x logical size while capping by maxPixels and preserving reduced/motion downscaling", () => {
+  const viewport = { width: 1280, height: 800 };
+
+  assert.deepEqual(computeCastDimensions(viewport, "full", DEFAULT_SIDEBAR_BROWSER_QUALITY, 0.43), {
+    scale: 1,
+    width: 1280,
+    height: 800,
+  });
+  assert.deepEqual(computeCastDimensions(viewport, "full", DEFAULT_SIDEBAR_BROWSER_QUALITY, 0.75), {
+    scale: 1.5,
+    width: 1920,
+    height: 1200,
+  });
+  assert.deepEqual(
+    computeCastDimensions(
+      { width: 4000, height: 2000 },
+      "full",
+      DEFAULT_SIDEBAR_BROWSER_QUALITY,
+      0.43,
+    ),
+    {
+      scale: 0.8,
+      width: 3200,
+      height: 1600,
+    },
+  );
+  assert.deepEqual(
+    computeCastDimensions(viewport, "reduced", DEFAULT_SIDEBAR_BROWSER_QUALITY, 0.43),
+    {
+      scale: 0.43,
+      width: 550,
+      height: 344,
+    },
+  );
+  assert.deepEqual(
+    computeCastDimensions(viewport, "motion", DEFAULT_SIDEBAR_BROWSER_QUALITY, 0.43),
+    {
+      scale: 0.86,
+      width: 1101,
+      height: 688,
+    },
+  );
 });

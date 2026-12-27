@@ -22,6 +22,7 @@ import { randomUUID } from "@deepseek-ai/dsh-util-crypto";
 import type { CodexResetCreditsOutcome } from "@codexhost/shared-contracts";
 import {
   CODEX_RESET_CREDITS_ERROR_CODES,
+  formatAccountBalance,
   formatAccountCreditBalance,
   formatAccountCreditsCompactCountdown,
   formatAccountCreditsCompactExpiry,
@@ -741,10 +742,13 @@ function HostUsageDockBody({
 }) {
   const usage = projection?.usage ?? null;
   const projectedAccount = projection?.accountCredits;
+  const projectedBalance = projection?.accountBalance;
   const harnessId = harness?.id;
   const harnessName = harness?.name;
   const [orbSyncedAccount, setOrbSyncedAccount] = useState<HostAccountCredits | undefined>(() =>
-    projectedAccount === undefined ? readOrbLiveQuotaCredits(harnessId) : undefined,
+    projectedAccount === undefined && projectedBalance === undefined
+      ? readOrbLiveQuotaCredits(harnessId)
+      : undefined,
   );
   const [redeemedAccount, setRedeemedAccount] = useState<HostAccountCredits | undefined>(undefined);
   const [resetPhase, setResetPhase] = useState<ResetRedeemPhase>("idle");
@@ -772,6 +776,15 @@ function HostUsageDockBody({
         harnessId,
         ...(harnessName ? { harnessName } : {}),
         accountCredits: projectedAccount,
+        ...(projectedBalance !== undefined ? { accountBalance: projectedBalance } : {}),
+      });
+      lastSessionSeqRef.current = getLiveQuotaEntry(harnessId)?.seq ?? lastSessionSeqRef.current;
+    } else if (projectedBalance !== undefined) {
+      setOrbSyncedAccount(undefined);
+      publishSessionLiveQuota({
+        harnessId,
+        ...(harnessName ? { harnessName } : {}),
+        accountBalance: projectedBalance,
       });
       lastSessionSeqRef.current = getLiveQuotaEntry(harnessId)?.seq ?? lastSessionSeqRef.current;
     } else if (
@@ -789,7 +802,7 @@ function HostUsageDockBody({
     } else {
       setOrbSyncedAccount(readOrbLiveQuotaCredits(harnessId));
     }
-  }, [harnessId, harnessName, projectedAccount, usage]);
+  }, [harnessId, harnessName, projectedAccount, projectedBalance, usage]);
 
   // Apply fresher account credits fetched by the floating orb (e.g. manual refresh) for this Harness.
   useEffect(() => {
@@ -926,9 +939,14 @@ function HostUsageDockBody({
     account?.creditBalance,
     t("usage.dateLocale"),
   );
+  const accountBalanceText = projection?.accountBalance
+    ? formatAccountBalance(projection.accountBalance, t("usage.dateLocale"))
+    : null;
+  const quotaFooterText = creditBalanceText ?? accountBalanceText;
+  const quotaFooterLabel = creditBalanceText ? t("usage.creditBalance") : t("opsStrip.balance");
   const hasContext = usage !== null && contextPercent(usage) !== undefined;
   const summaryText = summary.join(" · ");
-  const hasQuotaControl = Boolean(primary || creditBalanceText);
+  const hasQuotaControl = Boolean(primary || quotaFooterText);
   return (
     <>
       {hasQuotaControl && (
@@ -945,7 +963,7 @@ function HostUsageDockBody({
           label={
             primary
               ? `${t("usage.quota.remaining")}: ${primary.value}`
-              : `${t("usage.creditBalance")}: ${creditBalanceText}`
+              : `${quotaFooterLabel}: ${quotaFooterText}`
           }
           title={t("usage.quota.details")}
           trigger={
@@ -970,7 +988,7 @@ function HostUsageDockBody({
                 <span>{primary.value}</span>
               </>
             ) : (
-              <span>{creditBalanceText}</span>
+              <span>{quotaFooterText}</span>
             )
           }
         >
@@ -1034,14 +1052,14 @@ function HostUsageDockBody({
               ))}
             </section>
           ))}
-          {creditBalanceText && (
+          {quotaFooterText && (
             <div
               className={css.creditBalanceFooter}
               data-has-windows={quotas.length > 0 ? "" : undefined}
               data-credit-balance-footer=""
             >
-              <span className={css.creditBalanceLabel}>{t("usage.creditBalance")}</span>
-              <strong className={css.creditBalanceValue}>{creditBalanceText}</strong>
+              <span className={css.creditBalanceLabel}>{quotaFooterLabel}</span>
+              <strong className={css.creditBalanceValue}>{quotaFooterText}</strong>
             </div>
           )}
           {account?.resetCredits && (

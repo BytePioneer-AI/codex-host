@@ -55,6 +55,12 @@ export function validateFinishReason(value: Record<string, unknown>): void {
   }
 }
 
+export function validateResponseIds(value: Record<string, unknown>, label: string): void {
+  for (const key of ["requestId", "traceId"]) {
+    if (value[key] !== undefined) requiredString(value[key], `${label} ${key}`);
+  }
+}
+
 export function validateLlmFailure(value: unknown, label: string): void {
   if (!isRecord(value)) {
     fail(`Modern history ${label} is malformed`);
@@ -62,7 +68,7 @@ export function validateLlmFailure(value: unknown, label: string): void {
   requiredOptionalKeys(
     value,
     ["message", "code"],
-    ["status", "providerRetryAfterMs", "requestId", "offloadImages"],
+    ["status", "providerRetryAfterMs", "requestId", "traceId", "offloadImages"],
   );
   if (typeof value.message !== "string" || typeof value.code !== "string") {
     fail(`Modern history ${label} is malformed`);
@@ -73,9 +79,7 @@ export function validateLlmFailure(value: unknown, label: string): void {
   if (value.providerRetryAfterMs !== undefined) {
     nonNegativeInteger(value.providerRetryAfterMs, `${label} providerRetryAfterMs`);
   }
-  if (value.requestId !== undefined) {
-    requiredString(value.requestId, `${label} requestId`);
-  }
+  validateResponseIds(value, label);
   if (value.offloadImages !== undefined) {
     nonNegativeInteger(value.offloadImages, `${label} offloadImages`);
   }
@@ -121,6 +125,12 @@ export function positiveInteger(value: unknown, label: string): number {
 
 export function nonNegativeInteger(value: unknown, label: string): number {
   return boundedInteger(value, label, 0);
+}
+
+export function validateSeqArray(value: unknown, label: string): asserts value is number[] {
+  if (!Array.isArray(value) || value.some((seq) => !Number.isSafeInteger(seq) || seq < 0)) {
+    fail(`Modern history ${label} is malformed`);
+  }
 }
 
 export function nonNegativeFiniteNumber(value: unknown, label: string): number {

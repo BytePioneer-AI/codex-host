@@ -183,9 +183,19 @@ export interface OriginalImageLease {
   readonly release: () => void;
 }
 
-/** Durable image loader with an optional synchronous cache read and on-demand original lease. */
+/** Scoped lease over a cached preview image URL with live swap handoff. */
+export interface HistoricalImageLease {
+  readonly url: string;
+  readonly subscribeUrlChange: (listener: (nextUrl: string) => void) => () => void;
+  readonly confirmUrlChange: () => void;
+  readonly release: () => void;
+}
+
+/** Durable image loader with optional synchronous cache reads, preview leases, and on-demand original lease. */
 export type MessageImageLoader = ((attachment: ImageAttachmentRef) => Promise<string>) & {
   peek?: (attachment: ImageAttachmentRef) => string | undefined;
+  peekLease?: (attachment: ImageAttachmentRef) => HistoricalImageLease | undefined;
+  acquireLease?: (attachment: ImageAttachmentRef) => Promise<HistoricalImageLease>;
   /** Revalidate the image reference after the user explicitly retries a failed thumbnail. */
   reload?: (attachment: ImageAttachmentRef) => Promise<string>;
   dimensions?: (
@@ -318,12 +328,6 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
       scope: "session-maybe";
       owner: HeroAgentPresetOwnerProps;
     };
-    /** Compact recent-sessions strip rendered below the blank-session Hero composer. */
-    "conversation.hero.recent": {
-      kind: "single";
-      scope: "root";
-      owner: HeroRecentOwnerProps;
-    };
     /** Full-width entries above the composer card. */
     "conversation.input.dock": { kind: "list"; scope: "session"; owner: InputZone };
     /** Floating entries rendered inside the resident composer card. */
@@ -412,7 +416,6 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
         "conversation.input.dock": { kind: "list"; scope: "session" };
         "conversation.hero.workspace": { kind: "single"; scope: "root" };
         "conversation.hero.agentPreset": { kind: "single"; scope: "session-maybe" };
-        "conversation.hero.recent": { kind: "single"; scope: "root" };
       };
       inject: ConversationInjected;
       locale: "conversation";
@@ -450,12 +453,6 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
 /** Owner share of the Hero agent-preset control. */
 export interface HeroAgentPresetOwnerProps {
   /** Marker field: the occupant owns its roster and staged selection. */
-  children?: never;
-}
-
-/** Owner share of the Hero recent-sessions resume strip. */
-export interface HeroRecentOwnerProps {
-  /** Marker field: the occupant reads recent Sessions from workspace/session stores. */
   children?: never;
 }
 

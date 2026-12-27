@@ -479,22 +479,6 @@
   color: var(--dsw-alias-label-tertiary);
 }
 
-.spinner {
-  width: 12px;
-  height: 12px;
-  border-radius: 50%;
-  border: 1.5px solid var(--dsw-alias-border-l2);
-  border-top-color: var(--dsw-alias-label-secondary);
-  animation: paletteSpin 700ms linear infinite;
-  flex: none;
-}
-
-@keyframes paletteSpin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
 /* ==================== Footer Hints ==================== */
 
 .footer {
@@ -614,10 +598,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .spinner {
-    animation: none;
-  }
-
   .searchBar,
   .searchIcon,
   .itemRow,

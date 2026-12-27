@@ -6,7 +6,7 @@ import type {
   Occurrence,
   ReferenceInsert,
 } from "../../contract/draft-editor.ts";
-import { serializeDocToMarkdown } from "./markdown-codec.ts";
+import { codeFenceFor, inlineCodeSpan, serializeDocToMarkdown } from "./markdown-codec.ts";
 import { hasRichMarkdown } from "./schema.ts";
 
 export interface EditorProjection {
@@ -24,15 +24,120 @@ export interface LeafBlockVisit {
   readonly pos: number;
   readonly contentStart: number;
   readonly contentEnd: number;
+  /** Rendered detect range of the whole block, including code fences. */
   readonly detectStart: number;
   readonly detectEnd: number;
+  /** Detect range mapped to the block's editable content (inside code fences). */
+  readonly contentDetectStart: number;
+  readonly contentDetectEnd: number;
   readonly index: number;
+}
+
+function isCodeMarked(child: PMNode): boolean {
+  return child.marks.some((mark) => mark.type.spec.code === true);
+}
+
+function inlineDetectText(node: PMNode): string {
+  let text = "";
+  node.forEach((child) => {
+    if (child.type.name === "reference_chip") text += "\uFFFC";
+    else if (child.type.name === "hard_break") text += "\n";
+    else if (isCodeMarked(child)) text += inlineCodeSpan(child.text ?? "");
+    else text += child.text ?? "";
+  });
+  return text;
+}
+
+function childDetectLength(child: PMNode): number {
+  if (child.type.name === "reference_chip" || child.type.name === "hard_break") return 1;
+  const value = child.text ?? "";
+  return isCodeMarked(child) ? inlineCodeSpan(value).length : value.length;
+}
+
+function codeBlockOpening(node: PMNode): string {
+  return codeFenceFor(node.textContent, 3) + String(node.attrs.language ?? "") + "\n";
+}
+
+function codeBlockClosing(node: PMNode): string {
+  return codeFenceFor(node.textContent, 3);
+}
+
+/** Map a ProseMirror position inside a textblock to its detect-text offset. */
+export function textblockContentToDetect(
+  node: PMNode,
+  contentStart: number,
+  detectStart: number,
+  targetPos: number,
+): number {
+  const contentOffset = targetPos - contentStart;
+  let content = 0;
+  let detect = detectStart;
+  let result: number | null = null;
+  node.forEach((child) => {
+    if (result !== null) return;
+    const size = child.nodeSize;
+    const length = childDetectLength(child);
+    if (contentOffset <= content) {
+      result = detect;
+      return;
+    }
+    if (contentOffset < content + size) {
+      result = isCodeMarked(child)
+        ? detect + (length - size) / 2 + (contentOffset - content)
+        : detect + (contentOffset - content);
+      return;
+    }
+    if (contentOffset === content + size) {
+      result = detect + length;
+      return;
+    }
+    content += size;
+    detect += length;
+  });
+  return result ?? detect;
+}
+
+/** Map a detect-text offset inside a textblock back to its ProseMirror position. */
+export function textblockDetectToContent(
+  node: PMNode,
+  contentStart: number,
+  detectStart: number,
+  offset: number,
+): number {
+  let content = 0;
+  let detect = detectStart;
+  let result: number | null = null;
+  node.forEach((child) => {
+    if (result !== null) return;
+    const size = child.nodeSize;
+    const length = childDetectLength(child);
+    if (offset <= detect) {
+      result = contentStart + content;
+      return;
+    }
+    if (offset <= detect + length) {
+      if (isCodeMarked(child)) {
+        const open = (length - size) / 2;
+        if (offset <= detect + open) result = contentStart + content;
+        else if (offset <= detect + open + size)
+          result = contentStart + content + (offset - detect - open);
+        else result = contentStart + content + size;
+      } else {
+        result = contentStart + content + (offset - detect);
+      }
+      return;
+    }
+    content += size;
+    detect += length;
+  });
+  return result ?? contentStart + content;
 }
 
 /**
  * Walk every leaf block (textblock or atom block such as horizontal_rule) in
  * document order, pairing ProseMirror positions with detect-text UTF-16 ranges.
- * Inside a textblock every inline child's PM nodeSize equals its detect length.
+ * Code blocks contribute their Markdown fences and inline code contributes its
+ * backtick delimiters so trigger detection sees the same code context.
  */
 export function forEachLeafBlock(
   doc: PMNode,
@@ -48,7 +153,19 @@ export function forEachLeafBlock(
       if (index > 0) detectOffset += 1;
       const detectStart = detectOffset;
       const size = node.content.size;
-      const detectEnd = detectStart + size;
+      let contentDetectStart = detectStart;
+      let contentDetectEnd: number;
+      let detectEnd: number;
+      if (node.type.spec.code === true) {
+        const opening = codeBlockOpening(node);
+        const closing = codeBlockClosing(node);
+        contentDetectStart = detectStart + opening.length;
+        contentDetectEnd = contentDetectStart + size;
+        detectEnd = contentDetectEnd + (size ? 1 : 0) + closing.length;
+      } else {
+        contentDetectEnd = detectStart + inlineDetectText(node).length;
+        detectEnd = contentDetectEnd;
+      }
       detectOffset = detectEnd;
       const keepGoing = visit({
         node,
@@ -57,6 +174,8 @@ export function forEachLeafBlock(
         contentEnd: pos + 1 + size,
         detectStart,
         detectEnd,
+        contentDetectStart,
+        contentDetectEnd,
         index,
       });
       index += 1;
@@ -73,6 +192,8 @@ export function forEachLeafBlock(
         contentEnd: pos,
         detectStart,
         detectEnd: detectStart,
+        contentDetectStart: detectStart,
+        contentDetectEnd: detectStart,
         index,
       });
       index += 1;
@@ -87,25 +208,31 @@ function detectOffsetAtPos(doc: PMNode, targetPos: number, detectLength: number)
   let result: number | null = null;
   let lastDetectEnd = 0;
 
-  forEachLeafBlock(doc, ({ node, pos, contentStart, contentEnd, detectStart, detectEnd }) => {
-    if (node.isTextblock) {
-      if (targetPos < contentStart) {
-        result = targetPos <= pos ? lastDetectEnd : detectStart;
-        return false;
+  forEachLeafBlock(
+    doc,
+    ({ node, pos, contentStart, contentEnd, detectStart, detectEnd, contentDetectStart }) => {
+      if (node.isTextblock) {
+        if (targetPos < contentStart) {
+          result = targetPos <= pos ? lastDetectEnd : detectStart;
+          return false;
+        }
+        if (targetPos <= contentEnd) {
+          result =
+            node.type.spec.code === true
+              ? contentDetectStart + (targetPos - contentStart)
+              : textblockContentToDetect(node, contentStart, detectStart, targetPos);
+          return false;
+        }
+        lastDetectEnd = detectEnd;
+        return;
       }
-      if (targetPos <= contentEnd) {
-        result = detectStart + (targetPos - contentStart);
+      if (targetPos <= pos + node.nodeSize) {
+        result = detectStart;
         return false;
       }
       lastDetectEnd = detectEnd;
-      return;
-    }
-    if (targetPos <= pos + node.nodeSize) {
-      result = detectStart;
-      return false;
-    }
-    lastDetectEnd = detectEnd;
-  });
+    },
+  );
 
   return result ?? detectLength;
 }
@@ -122,6 +249,8 @@ export function projectComposer({ doc, selection }: EditorState): EditorProjecti
       if (!rich) plainClipboard += "\n";
     }
     if (!node.isTextblock) return;
+    const codeBlock = node.type.spec.code === true;
+    if (codeBlock) detectText += codeBlockOpening(node);
     node.forEach((child) => {
       if (child.type.name === "reference_chip") {
         const chip = child.attrs as ChipAttrs;
@@ -142,10 +271,17 @@ export function projectComposer({ doc, selection }: EditorState): EditorProjecti
         detectText += "\uFFFC";
       } else {
         const text = child.text ?? "\n";
-        detectText += text;
+        if (codeBlock) detectText += text;
+        else if (child.type.name === "hard_break") detectText += "\n";
+        else if (isCodeMarked(child)) detectText += inlineCodeSpan(text);
+        else detectText += text;
         if (!rich) plainClipboard += text;
       }
     });
+    if (codeBlock) {
+      if (node.content.size) detectText += "\n";
+      detectText += codeBlockClosing(node);
+    }
   });
 
   const serialized = rich ? serializeDocToMarkdown(doc) : null;

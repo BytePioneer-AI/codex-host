@@ -21,6 +21,7 @@ import {
 import {
   SHARED_JS_MANIFEST_FILE,
   SHARED_JS_SCHEMA_VERSION,
+  stageDesktopShellFromCheckout,
   targetPlatformKey,
 } from "./shared-js.mjs";
 import { releaseTarget, supportedReleaseTargets } from "./targets.mjs";
@@ -157,6 +158,13 @@ export async function validateSharedJsBundle({ outputRoot, targets, root = defau
     "app/web-modules/server.mjs",
     "app/web-modules/subprocess-runner.mjs",
     "app/web-modules/office-engines.json",
+    "desktop-shell/main.cjs",
+    "desktop-shell/shell-version.json",
+    "desktop-shell/preload/main-preload.cjs",
+    "desktop-shell/preload/extension-window-preload.cjs",
+    "desktop-shell/runtime-installer.mjs",
+    "desktop-shell/ui/loading.html",
+    "desktop-shell/ui/onboarding.html",
     "notices/installer/THIRD_PARTY_NOTICES.txt",
     "notices/npm/THIRD_PARTY_NOTICES.txt",
   ]) {
@@ -211,6 +219,14 @@ export async function buildSharedJsBundle({
     );
     await runCommand(
       { label: "Renderer build", ...npmReleaseCommand(["run", "build:renderer"]) },
+      root,
+    );
+    await runCommand(
+      {
+        label: "Desktop shell JS build",
+        command: process.execPath,
+        args: ["apps/desktop-shell/scripts/build.mjs", "--js-only"],
+      },
       root,
     );
   }
@@ -284,6 +300,13 @@ export async function buildSharedJsBundle({
     }),
     root,
   );
+
+  await stageDesktopShellFromCheckout({
+    repositoryRoot: root,
+    destinationDir: path.join(outputRoot, "desktop-shell"),
+    includeRuntimeInstaller: true,
+    appVersion: version,
+  });
 
   await writeInstallerThirdPartyNotices(root, installerNoticesRoot);
   await writeNpmThirdPartyNotices(root, npmNoticesRoot);

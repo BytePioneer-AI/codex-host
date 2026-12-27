@@ -9,6 +9,12 @@ import type { GitSummaryStoreLike } from "../git/git-store-loader.ts";
 
 const noopUnsubscribe = (): void => {};
 
+interface GitStatusLifecycle {
+  readonly controller: AbortController;
+  inFlight: boolean;
+  cancelPending: (() => void) | undefined;
+}
+
 export function useGitSummaryStatus(options: {
   readonly gitStore?: GitSummaryStoreLike | undefined;
   readonly sessionId?: SessionId | undefined;
@@ -38,6 +44,28 @@ export function useGitSummaryStatus(options: {
   const changeCount =
     gitStore !== undefined && sessionId !== undefined ? gitStore.getChangeCount(sessionId) : 0;
 
+  const lifecycleRef = useRef<GitStatusLifecycle | undefined>(undefined);
+  useEffect(() => {
+    if (!enabled || gitStore === undefined || sessionId === undefined) {
+      lifecycleRef.current = undefined;
+      return;
+    }
+    const lifecycle: GitStatusLifecycle = {
+      controller: new AbortController(),
+      inFlight: false,
+      cancelPending: undefined,
+    };
+    lifecycleRef.current = lifecycle;
+    return () => {
+      lifecycle.cancelPending?.();
+      lifecycle.cancelPending = undefined;
+      lifecycle.controller.abort();
+      if (lifecycleRef.current === lifecycle) {
+        lifecycleRef.current = undefined;
+      }
+    };
+  }, [enabled, gitStore, sessionId]);
+
   const prevSessionRef = useRef<SessionId | undefined>(sessionId);
   const prevTokenRef = useRef<string | number | boolean | undefined>(refreshToken);
   useEffect(() => {
@@ -45,36 +73,71 @@ export function useGitSummaryStatus(options: {
     const prevToken = prevTokenRef.current;
     prevSessionRef.current = sessionId;
     prevTokenRef.current = refreshToken;
-    if (!enabled || gitStore === undefined || sessionId === undefined) {
+    const lifecycle = lifecycleRef.current;
+    if (!enabled || gitStore === undefined || sessionId === undefined || lifecycle === undefined) {
       return;
     }
+    const { controller } = lifecycle;
     if (sameSession && prevToken === true && refreshToken === false) {
+      lifecycle.cancelPending?.();
+      lifecycle.cancelPending = undefined;
+      lifecycle.inFlight = true;
       void gitStore
-        .refreshStatus(sessionId, { silent: true, refreshDiff: true })
-        .catch(() => undefined);
+        .refreshStatus(sessionId, { silent: true, refreshDiff: true, signal: controller.signal })
+        .catch(() => undefined)
+        .finally(() => {
+          lifecycle.inFlight = false;
+        });
+      return;
+    }
+    // Keep any scheduled or in-flight read alive when only refreshToken updates.
+    if (lifecycle.inFlight || lifecycle.cancelPending !== undefined) {
       return;
     }
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let frame: number | null = null;
+    const cancelPending = (): void => {
+      if (frame !== null) cancelAnimationFrame(frame);
+      frame = null;
+      if (timer !== undefined) clearTimeout(timer);
+      timer = undefined;
+      if (lifecycle.cancelPending === cancelPending) {
+        lifecycle.cancelPending = undefined;
+      }
+    };
+    lifecycle.cancelPending = cancelPending;
     const schedule = (): void => {
+      frame = null;
       timer = setTimeout(() => {
-        void gitStore.refreshStatusThrottled(sessionId).catch(() => undefined);
+        timer = undefined;
+        if (lifecycle.cancelPending === cancelPending) {
+          lifecycle.cancelPending = undefined;
+        }
+        if (controller.signal.aborted || lifecycle.inFlight) return;
+        lifecycle.inFlight = true;
+        void gitStore
+          .refreshStatusThrottled(sessionId, { signal: controller.signal })
+          .catch(() => undefined)
+          .finally(() => {
+            lifecycle.inFlight = false;
+          });
       }, 180);
     };
-    const frame =
-      typeof requestAnimationFrame === "function" ? requestAnimationFrame(schedule) : null;
+    frame = typeof requestAnimationFrame === "function" ? requestAnimationFrame(schedule) : null;
     if (frame === null) schedule();
-    return () => {
-      if (frame !== null) cancelAnimationFrame(frame);
-      clearTimeout(timer);
-    };
   }, [enabled, gitStore, sessionId, refreshToken]);
 
   useEffect(() => {
     if (!enabled || gitStore === undefined || sessionId === undefined) return;
     if (typeof document === "undefined" || typeof window === "undefined") return;
+    let recoverController: AbortController | undefined;
     const onRecover = (): void => {
       if (document.visibilityState === "visible") {
-        void gitStore.refreshStatusThrottled(sessionId).catch(() => undefined);
+        recoverController?.abort();
+        recoverController = new AbortController();
+        void gitStore
+          .refreshStatusThrottled(sessionId, { signal: recoverController.signal })
+          .catch(() => undefined);
       }
     };
     document.addEventListener("visibilitychange", onRecover);
@@ -82,6 +145,7 @@ export function useGitSummaryStatus(options: {
     return () => {
       document.removeEventListener("visibilitychange", onRecover);
       window.removeEventListener("focus", onRecover);
+      recoverController?.abort();
     };
   }, [enabled, gitStore, sessionId]);
 

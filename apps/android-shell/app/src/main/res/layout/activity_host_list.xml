@@ -57,16 +57,55 @@
             android:layout_weight="1" />
 
         <com.google.android.material.button.MaterialButton
+            android:id="@+id/accountSignInButton"
+            style="@style/Widget.Material3.Button.TonalButton"
+            android:layout_width="wrap_content"
+            android:layout_height="36dp"
+            android:layout_marginEnd="6dp"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:minWidth="0dp"
+            android:minHeight="36dp"
+            android:paddingHorizontal="12dp"
+            android:text="@string/account_sign_in"
+            android:textAllCaps="false"
+            android:textColor="@color/text_primary"
+            android:textSize="12.5sp"
+            app:backgroundTint="@color/surface_subtle"
+            app:cornerRadius="999dp"
+            app:icon="@drawable/ic_account"
+            app:iconGravity="textStart"
+            app:iconPadding="5dp"
+            app:iconSize="16dp"
+            app:iconTint="@color/text_primary" />
+
+        <TextView
+            android:id="@+id/accountAvatarButton"
+            android:layout_width="36dp"
+            android:layout_height="36dp"
+            android:layout_marginEnd="6dp"
+            android:background="@drawable/bg_account_avatar"
+            android:clickable="true"
+            android:focusable="true"
+            android:fontFamily="sans-serif-medium"
+            android:gravity="center"
+            android:textColor="@color/brand_emerald_text"
+            android:textSize="14sp"
+            android:textStyle="bold"
+            android:visibility="gone" />
+
+        <com.google.android.material.button.MaterialButton
             android:id="@+id/notificationsButton"
             style="@style/Widget.Codexhost.Button.IconTonal"
-            android:layout_width="48dp"
-            android:layout_height="48dp"
-            android:contentDescription="@string/notify_settings"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
             android:layout_marginEnd="6dp"
+            android:contentDescription="@string/notify_settings"
             android:padding="0dp"
             app:icon="@drawable/ic_direct_bell"
             app:iconGravity="textStart"
             app:iconPadding="0dp" />
+
         <com.google.android.material.button.MaterialButton
             android:id="@+id/checkUpdateButton"
             style="@style/Widget.Codexhost.Button.IconTonal"
@@ -88,14 +127,52 @@
         android:paddingTop="8dp"
         android:paddingBottom="14dp">
 
-        <TextView
-            android:layout_width="wrap_content"
+        <LinearLayout
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:fontFamily="sans-serif-medium"
-            android:letterSpacing="-0.02"
-            android:text="@string/host_list"
-            android:textColor="@color/text_primary"
-            android:textSize="26sp" />
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:fontFamily="sans-serif-medium"
+                android:letterSpacing="-0.02"
+                android:text="@string/host_list"
+                android:textColor="@color/text_primary"
+                android:textSize="26sp" />
+
+            <FrameLayout
+                android:id="@+id/refreshDevicesContainer"
+                android:layout_width="36dp"
+                android:layout_height="36dp"
+                android:visibility="gone">
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/refreshDevicesButton"
+                    style="@style/Widget.Codexhost.Button.IconTonal"
+                    android:layout_width="36dp"
+                    android:layout_height="36dp"
+                    android:contentDescription="@string/account_devices_refresh"
+                    android:padding="0dp"
+                    app:icon="@drawable/ic_refresh"
+                    app:iconGravity="textStart"
+                    app:iconPadding="0dp"
+                    app:iconSize="18dp" />
+
+                <com.google.android.material.progressindicator.CircularProgressIndicator
+                    android:id="@+id/refreshDevicesProgress"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_gravity="center"
+                    android:indeterminate="true"
+                    android:visibility="gone"
+                    app:indicatorColor="@color/brand_emerald"
+                    app:indicatorSize="18dp"
+                    app:trackThickness="2.5dp" />
+            </FrameLayout>
+        </LinearLayout>
 
         <TextView
             android:id="@+id/subtitleText"
@@ -193,6 +270,7 @@
                     </androidx.constraintlayout.widget.ConstraintLayout>
 
                     <TextView
+                        android:id="@+id/emptyTitle"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginHorizontal="20dp"
@@ -203,6 +281,7 @@
                         android:textSize="18sp" />
 
                     <TextView
+                        android:id="@+id/emptyBody"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginHorizontal="20dp"
@@ -214,16 +293,30 @@
                         android:textSize="14sp" />
 
                     <com.google.android.material.button.MaterialButton
-                        android:id="@+id/emptyAddButton"
+                        android:id="@+id/emptySignInButton"
                         style="@style/OnboardingPrimary"
                         android:layout_marginHorizontal="20dp"
                         android:layout_marginTop="20dp"
-                        android:text="@string/add_host"
-                        app:icon="@drawable/ic_qr_scan" />
+                        android:text="@string/account_sign_in_cta"
+                        app:icon="@drawable/ic_account" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/emptyAddButton"
+                        style="@style/Widget.Codexhost.Button.Secondary"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginHorizontal="20dp"
+                        android:layout_marginTop="10dp"
+                        android:text="@string/account_skip_login_cta"
+                        app:icon="@drawable/ic_qr_scan"
+                        app:iconGravity="textStart"
+                        app:iconPadding="8dp"
+                        app:iconSize="18dp" />
 
                     <com.google.android.material.button.MaterialButton
                         android:id="@+id/viewGuideButton"
                         style="@style/OnboardingSecondary"
+                        android:layout_marginTop="2dp"
                         android:text="@string/onboarding_view_guide" />
                 </LinearLayout>
             </com.google.android.material.card.MaterialCardView>

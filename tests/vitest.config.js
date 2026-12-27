@@ -9,7 +9,9 @@ const root = path.resolve(import.meta.dirname, "..");
 
 export const vitestInclude = [
   "packages/**/test/**/*.test.ts",
+  "apps/desktop-shell/test/**/*.test.ts",
   "tests/integration/**/*.test.ts",
+  "apps/web-ui/apps/web/test/*.test.ts",
   "apps/web-ui/packages/api/session-controller/test/archived-query.test.ts",
   "apps/web-ui/packages/api/session-controller/test/prompt-delivery.test.ts",
   "apps/web-ui/packages/api/session-controller/test/session-open-error.test.ts",
@@ -27,6 +29,7 @@ export const vitestInclude = [
   "apps/web-ui/packages/client/ui-primitives/test/*.test.ts",
   "apps/web-ui/packages/client/ui-renderer/test/*.test.ts",
   "apps/web-ui/packages/client/ui-session/test/*.test.ts",
+  "apps/web-ui/packages/client/ui-settings-general/test/*.test.ts",
   "apps/web-ui/packages/client/ui-sidebar/test/*.test.ts",
   "apps/web-ui/packages/client/ui-sidebar-browser/test/*.test.ts",
   "apps/web-ui/packages/client/ui-sidebar-documentpreview/test/*.test.ts",
@@ -40,6 +43,7 @@ export const vitestInclude = [
   "apps/web-ui/packages/client/ui-workspace/test/project-move.test.ts",
   "apps/web-ui/packages/client/ui-workspace/test/recent-visits.test.ts",
   "apps/web-ui/packages/client/ui-workspace/test/relative-time-clock.test.ts",
+  "apps/web-ui/packages/client/ui-workspace/test/session-menu-groups.test.ts",
   "apps/web-ui/packages/client/ui-workspace/test/sidebar-hover.test.ts",
   "apps/web-ui/packages/client/ui-workspace/test/workspace-picker-search.test.ts",
   "apps/web-ui/packages/client/ui-workspace/test/workspace-rename.test.ts",

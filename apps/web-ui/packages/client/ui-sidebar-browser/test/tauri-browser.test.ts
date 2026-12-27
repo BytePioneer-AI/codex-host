@@ -7,7 +7,12 @@ import {
   type TauriSidebarBrowserEvent,
   type TauriSidebarBrowserNavAction,
 } from "../src/client/tauri/bridge.ts";
-import { isOccludedByOverlay, rectsIntersect, type RectLike } from "../src/client/tauri/overlay.ts";
+import {
+  OVERLAY_SELECTOR,
+  isOccludedByOverlay,
+  rectsIntersect,
+  type RectLike,
+} from "../src/client/tauri/overlay.ts";
 import { createTauriPage } from "../src/client/tauri/pages.ts";
 
 function makeRect(left: number, top: number, width: number, height: number): RectLike {
@@ -154,6 +159,31 @@ describe("overlay occlusion geometry", () => {
     overlays = [];
     hasDockkitDrag = true;
     expect(isOccludedByOverlay(slot, slotRect, fakeDoc)).toBe(true);
+  });
+
+  it("includes selectors for drop overlays, hover cards, selection actions, expanded floating drawers/trays, and recovery overlays", () => {
+    const selectors = OVERLAY_SELECTOR.split(",").map((part) => part.trim());
+    expect(selectors).toEqual(
+      expect.arrayContaining([
+        '[role="dialog"]',
+        '[role="alertdialog"]',
+        '[role="menu"]',
+        '[role="listbox"]',
+        '[role="tooltip"]',
+        '[aria-modal="true"]',
+        "[data-menu-popup]",
+        "[data-drop-overlay]",
+        "[data-hover-card]",
+        "[data-selection-actions]",
+        '[data-preview-floating-chat="expanded"]',
+        '[data-download-tray="expanded"]',
+        "#codexhost-post-mount-recovery",
+        '[data-state="open"]',
+        "dialog[open]",
+      ]),
+    );
+    expect(selectors).not.toContain('[data-preview-floating-chat="collapsed"]');
+    expect(selectors).not.toContain('[data-download-tray="collapsed"]');
   });
 });
 

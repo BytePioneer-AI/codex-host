@@ -36,11 +36,14 @@ import {
   QUOTA_POPOVER_WIDTH,
   buildDroppedOrbPosition,
   buildQuotaProbeFilter,
+  clampDraggedOrbCenter,
+  clampOrbRailTopPx,
   codexAccountKey,
   codexInstallationToCliCheckInput,
   computeMaxVisibleOrbs,
   computeQuotaPopoverLayout,
   detectOrbSnapEdge,
+  formatCompactBalance,
   formatCompactPercent,
   formatOrbPairLabels,
   harnessAccountKey,
@@ -105,6 +108,22 @@ describe("ops-strip-model", () => {
     expect(quotaTone(95)).toBe("critical");
     expect(formatCompactPercent(0.4)).toBe("<1%");
     expect(formatCompactPercent(32.4)).toBe("32%");
+  });
+
+  it("formats credits-denominated account balances without dropping fractional credits", () => {
+    expect(formatCompactBalance({ amount: 355.14, currency: "credits" }, "zh-CN")).toBe(
+      "355.14 积分",
+    );
+    expect(formatCompactBalance({ amount: 355.14, currency: "credits" }, "en-US")).toBe(
+      "355.14 credits",
+    );
+    expect(formatCompactBalance({ amount: 166.9, currency: "credits" }, "zh-CN")).toBe(
+      "166.9 积分",
+    );
+    expect(formatCompactBalance({ amount: 0, currency: "credits" }, "zh-CN")).toBe("0 积分");
+    // Fiat balances keep their compact currency formatting (0 decimals >= 100).
+    expect(formatCompactBalance({ amount: 355.14, currency: "USD" }, "en-US")).toBe("$355");
+    expect(formatCompactBalance({ amount: 12.34, currency: "USD" }, "en-US")).toBe("$12.34");
   });
 
   it("summarizes Codex and Harness accounts, picks tightest window, and sorts tightest first", () => {
@@ -879,6 +898,72 @@ describe("ops-strip-model", () => {
     const shortMobile = computeQuotaPopoverLayout({ cx: 195, cy: 300, edge: null }, 390, 420, true);
     expect(shortMobile.top).toBe(68);
     expect(shortMobile.top + shortMobile.maxHeight).toBeLessThanOrEqual(420 - 16);
+
+    const iosMobile = computeQuotaPopoverLayout(
+      { cx: 373, cy: 270, edge: "right" },
+      390,
+      844,
+      true,
+      155,
+    );
+    expect(iosMobile.top).toBeGreaterThanOrEqual(155);
+    expect(iosMobile.top + iosMobile.maxHeight).toBeLessThanOrEqual(844 - 16);
+  });
+
+  it("keeps mobile docked, dragged, and default orbs clear of top safe-area and header bars", () => {
+    const topClearance = 155; // iOS safe-area (~59px) + 2-row header/tabs (88px) + 8px gap
+    const threeOrbRailHeight = 110;
+
+    // Default mobile position clears the 2-row header cleanly.
+    const defaultAnchor = resolveOrbAnchor(
+      DEFAULT_ORB_POSITION,
+      390,
+      844,
+      true,
+      false,
+      topClearance,
+    );
+    expect(defaultAnchor.edge).toBe("right");
+    expect(
+      clampOrbRailTopPx(defaultAnchor.cy, threeOrbRailHeight, 844, topClearance),
+    ).toBeGreaterThanOrEqual(topClearance);
+
+    // Even a custom position saved near the very top is pushed below the mobile top chrome.
+    const highCustom = resolveOrbAnchor(
+      { xRatio: 1, yRatio: 0.04, edge: "right" },
+      390,
+      844,
+      true,
+      true,
+      topClearance,
+    );
+    expect(highCustom.cy).toBeGreaterThanOrEqual(topClearance + 17);
+    expect(clampOrbRailTopPx(highCustom.cy, threeOrbRailHeight, 844, topClearance)).toBe(
+      topClearance,
+    );
+
+    // Dragging into the header band clamps below topClearance and round-trips without jumping.
+    const dragged = clampDraggedOrbCenter(380, 40, 390, 844, topClearance);
+    expect(dragged.cy).toBe(topClearance + 17);
+    const dropped = buildDroppedOrbPosition(380, 40, 390, 844, topClearance, true);
+    const resolvedDrop = resolveOrbAnchor(dropped, 390, 844, true, true, topClearance);
+    expect(resolvedDrop.cy).toBeGreaterThanOrEqual(topClearance + 17);
+
+    // Top-edge docking respects topClearance instead of overlapping status bar at y=0.
+    const topDocked = resolveOrbAnchor(
+      { xRatio: 0.5, yRatio: 0.02, edge: "top" },
+      390,
+      844,
+      true,
+      true,
+      topClearance,
+    );
+    expect(topDocked.cy).toBe(topClearance + 17);
+
+    // Very short viewports still prevent bottom overflow.
+    const shortTop = clampOrbRailTopPx(180, threeOrbRailHeight, 220, topClearance);
+    expect(shortTop + threeOrbRailHeight).toBeLessThanOrEqual(220 - 10);
+    expect(shortTop).toBe(100);
   });
 });
 
@@ -1692,5 +1777,47 @@ describe("Codex Free monthly quota and creditBalance summarization", () => {
     );
     expect(merged).toHaveLength(1);
     expect(merged[0]?.creditBalance).toEqual({ unlimited: true });
+
+    const balance = { amount: 355.14, currency: "credits", label: "WorkBuddy" };
+    // A finite balance replaces a previously unlimited credits snapshot on the same Harness.
+    const replacedByBalance = mergeLiveQuotaCredits(
+      merged,
+      { harnessId: "codex", harnessName: "Codex", accountBalance: balance },
+      "zh-CN",
+      labels,
+    );
+    expect(replacedByBalance[0]?.creditBalance).toBeUndefined();
+    expect(replacedByBalance[0]?.balance).toEqual(balance);
+    expect(replacedByBalance[0]?.tightest).toBeUndefined();
+    expect(replacedByBalance[0]?.windows).toEqual([]);
+
+    // New credits replace the finite balance again.
+    const replacedByCredits = mergeLiveQuotaCredits(
+      replacedByBalance,
+      {
+        harnessId: "codex",
+        harnessName: "Codex",
+        accountCredits: { periodType: "unknown", creditBalance: { unlimited: true } },
+      },
+      "zh-CN",
+      labels,
+    );
+    expect(replacedByCredits[0]?.balance).toBeUndefined();
+    expect(replacedByCredits[0]?.creditBalance).toEqual({ unlimited: true });
+
+    // A single snapshot carrying both keeps both values.
+    const both = mergeLiveQuotaCredits(
+      [],
+      {
+        harnessId: "workbuddy",
+        harnessName: "WorkBuddy",
+        accountCredits: { periodType: "unknown", creditBalance: { unlimited: true } },
+        accountBalance: balance,
+      },
+      "zh-CN",
+      labels,
+    );
+    expect(both[0]?.creditBalance).toEqual({ unlimited: true });
+    expect(both[0]?.balance).toEqual(balance);
   });
 });

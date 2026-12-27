@@ -169,6 +169,11 @@ export interface TurnStartCommand {
   type: "turn.start";
   turnId: HostTurnId;
   input: HostTextInput[];
+  /**
+   * Whether a page shows suggestions for the next message after this Turn. Sent only to Sessions
+   * with the `composerSuggestions` capability; without it the Session keeps its last choice.
+   */
+  composerSuggestions?: boolean | undefined;
 }
 
 /**
@@ -227,6 +232,8 @@ export interface HostQuestionInteraction {
   itemId?: HostItemId;
   title?: string;
   questions: HostQuestion[];
+  /** Render through codexhost's shared question card instead of the native one. */
+  sharedCard?: boolean;
   expiresAt?: string;
 }
 
@@ -289,6 +296,8 @@ export interface HarnessCommandInvocation {
   turnId: HostTurnId;
   commandId: string;
   arguments?: JsonObject;
+  /** Same choice as {@link TurnStartCommand.composerSuggestions}. */
+  composerSuggestions?: boolean | undefined;
 }
 
 export interface HarnessCommandAccepted {
@@ -656,6 +665,13 @@ export interface TurnCompletedEvent {
   outcome: TurnOutcome;
 }
 
+/** Predicted next user message. Sent after its Turn completed; live only, never part of history. */
+export interface TurnSuggestionEvent {
+  type: "turn.suggestion";
+  turnId: HostTurnId;
+  text: string;
+}
+
 export interface InteractionClosedEvent {
   type: "interaction.closed";
   interactionId: HostInteractionId;
@@ -688,10 +704,19 @@ export type HostEvent =
   | ItemBackgroundStartedEvent
   | InteractionClosedEvent
   | TurnCompletedEvent
+  | TurnSuggestionEvent
   | SessionFaultedEvent;
 
 export type HarnessOutput =
   { kind: "event"; event: HostEvent } | { kind: "interaction"; interaction: HostInteraction };
+
+/** One question to the Model outside the native conversation, which must not change or show it. */
+export interface HarnessSampleRequest {
+  instructions: string;
+  input: string;
+  /** Stops the native request. Its answer is no longer wanted. */
+  signal: AbortSignal;
+}
 
 export interface HarnessSession {
   readonly harnessId: HarnessId;
@@ -731,6 +756,12 @@ export interface HarnessSession {
    */
   modelCatalog?(): HarnessModelCatalog | undefined;
   refreshUsage?(): Promise<void>;
+  /**
+   * Answers a {@link HarnessSampleRequest} on this Session's account and Model, without tools.
+   * Rejects when it fails or is aborted; closing the Session aborts it and waits for its cleanup.
+   * Omit it if the Harness predicts the next message itself.
+   */
+  sample?(request: HarnessSampleRequest): Promise<string>;
   /** Account quota attributed to this Session, rather than shared across the Adapter. */
   readAccountCredits?(): Promise<AccountCreditsSnapshot | null>;
   /** Native background work (e.g. a background command) is still running; the Session must not be released. */

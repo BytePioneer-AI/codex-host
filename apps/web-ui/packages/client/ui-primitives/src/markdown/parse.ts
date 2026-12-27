@@ -40,9 +40,9 @@ export function parseGfm(text: string): Root {
 }
 
 /** Bounded LRU cache for settled Markdown ASTs reused across session switches. */
-export const SETTLED_MARKDOWN_AST_CACHE_MAX_ENTRIES = 250;
-/** Approximate byte budget for cached settled Markdown ASTs (16 MiB). */
-export const SETTLED_MARKDOWN_AST_CACHE_MAX_BYTES = 16 * 1024 * 1024;
+export const SETTLED_MARKDOWN_AST_CACHE_MAX_ENTRIES = 120;
+/** Approximate byte budget for cached settled Markdown ASTs (4 MiB). */
+export const SETTLED_MARKDOWN_AST_CACHE_MAX_BYTES = 4 * 1024 * 1024;
 const SETTLED_MARKDOWN_AST_CACHE_MAX_CHARS = 128_000;
 
 interface MdastLikeNode {
@@ -127,7 +127,7 @@ export class SettledMarkdownAstCache {
 
 const settledAstCache = new SettledMarkdownAstCache();
 
-/** Clear the settled Markdown AST LRU cache (intended for tests). */
+/** Clear the settled Markdown AST LRU cache. */
 export function clearSettledMarkdownAstCache(): void {
   settledAstCache.clear();
 }

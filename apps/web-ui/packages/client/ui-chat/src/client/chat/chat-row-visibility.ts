@@ -110,10 +110,19 @@ export function computeGroupOuterHidden(
   );
 }
 
-/** Resolve the stable external `data-message-id` carried by a user, steering, or final assistant node. */
+const UI_CARD_MESSAGE_ID_PREFIX = "ui-card:";
+
+/** Resolve the stable external `data-message-id` carried by a user, steering, final assistant, or UI card node. */
 export function messageIdOfNode(node: ChatNode | undefined): string | undefined {
   if (node === undefined) return undefined;
   if (node.kind === "user" || node.kind === "steering") return node.id || undefined;
   if (node.kind === "assistant-step") return node.data.finalNode?.messageId || undefined;
+  if ((node.kind as string) === "ui-card") {
+    const cardId = (node.data as { readonly cardId?: unknown } | undefined)?.cardId;
+    if (typeof cardId === "string" && cardId.length > 0) {
+      return `${UI_CARD_MESSAGE_ID_PREFIX}${cardId}`;
+    }
+    return node.id || undefined;
+  }
   return undefined;
 }

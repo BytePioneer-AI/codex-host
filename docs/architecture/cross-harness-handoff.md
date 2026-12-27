@@ -13,6 +13,8 @@
 - **元数据持久化**（`packages/mapping-store/src/thread-handoffs.ts`）：
   - 以目标 `targetThreadId` 为键写入 `<store>/handoffs/handoffs.json`，官方 Codex 与外部 Harness 目标统一保存。
   - 删除目标 Thread 时自动清理对应交接记录；读取该元数据不唤醒冷态会话。
+- **子会话父节点迁移**：
+  - 常规最新轮次交接（与活跃 watch 承接对齐：`!targetRoleSlug` 且 `boundaryTurnNumber === totalTurns`）成功后，Host 自动将源 Thread 的直接委派子会话（含已完成与运行中）的 `parentHostThreadId` 迁移至目标 Thread，孙节点、已脱离（`detached`）记录与无关树保持不变，并保留原有委派 `createdAt`、交接链历史与防自环/防成环约束；随后通过 `codexhost/thread/tree/changed` 刷新 Desktop、Web 与 CLI 查询视图。历史轮次切点分叉、角色交接（`targetRoleSlug`）以及源 Thread 具有远端 Peer 委派祖先（`peer:<scope>`）时跳过迁移；交接失败时不迁移任何子会话。
 
 ## 活跃 watch 承接
 

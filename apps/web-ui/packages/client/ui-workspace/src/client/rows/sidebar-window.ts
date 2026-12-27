@@ -221,6 +221,29 @@ export function sidebarWindow<T extends SidebarRow>(
 }
 
 /**
+ * Whether an expanded local Workspace still has fewer than `limit` loaded
+ * non-draft conversations and should auto-fetch one history page. Active
+ * states (running, subagents, pending interactions) keep rows visible outside
+ * the ordinary display quota, yet still represent loaded conversations here so
+ * sending a message does not trigger an unexpected workspace history fetch.
+ */
+export function needsWorkspaceHistoryFill(
+  sessions: readonly Pick<SidebarRow, "blank" | "pinned">[],
+  limit: number = GROUP_INITIAL_ROWS,
+  options?: { readonly keepPinned?: boolean },
+): boolean {
+  if (limit <= 0) return false;
+  const keepPinned = options?.keepPinned ?? true;
+  let loaded = 0;
+  for (const session of sessions) {
+    if (session.blank || (keepPinned && session.pinned)) continue;
+    loaded += 1;
+    if (loaded >= limit) return false;
+  }
+  return true;
+}
+
+/**
  * Window over Recents combining standalone sessions and Group Chat rooms.
  * Active group member sessions are grouped under their room so a multi-member
  * group counts as a single entry toward `limit` instead of crowding out

@@ -6,10 +6,10 @@
 
 .actions {
   /* With tail content, this adds to the root gap; without it, the Chat flow's
-     preceding-item offset supplies the other 16px. -6px aligns the 16px glyph
+     preceding-item offset supplies the other 16px. -7px aligns the 14px glyph
      inside its 28px hit target flush with the left edge of body prose. */
   margin-top: 4px;
-  margin-left: -6px;
+  margin-left: -7px;
 }
 
 .forkError {

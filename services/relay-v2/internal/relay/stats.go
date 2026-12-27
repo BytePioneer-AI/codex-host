@@ -86,10 +86,32 @@ type LiveStats struct {
 
 // PolicySnapshot describes active traffic protection settings.
 type PolicySnapshot struct {
-	RateBytesPerSec   int64 `json:"rateBytesPerSec"`
-	DailyQuotaBytes   int64 `json:"dailyQuotaBytes"`
-	MonthlyQuotaBytes int64 `json:"monthlyQuotaBytes"`
-	BillingDay        int   `json:"billingDay"`
+	RateBytesPerSec        int64 `json:"rateBytesPerSec"`
+	DailyQuotaBytes        int64 `json:"dailyQuotaBytes"`
+	AccountDailyQuotaBytes int64 `json:"accountDailyQuotaBytes"`
+	MonthlyQuotaBytes      int64 `json:"monthlyQuotaBytes"`
+	BillingDay             int   `json:"billingDay"`
+}
+
+// AccountUserDailyStats holds a single UTC day's counters for one authenticated account (opt-in only).
+type AccountUserDailyStats struct {
+	Tier        string `json:"tier,omitempty"`
+	Bytes       int64  `json:"bytes"`
+	Upload      int64  `json:"upload"`
+	Download    int64  `json:"download"`
+	Connections int64  `json:"connections"`
+	QuotaCount  int64  `json:"quotaCount"`
+}
+
+// AccountUserStatsSnapshot is the API representation of an authenticated account's daily metrics (opt-in only).
+type AccountUserStatsSnapshot struct {
+	UserID      string `json:"userId"`
+	Tier        string `json:"tier,omitempty"`
+	Bytes       int64  `json:"bytes"`
+	Upload      int64  `json:"upload"`
+	Download    int64  `json:"download"`
+	Connections int64  `json:"connections"`
+	QuotaCount  int64  `json:"quotaCount"`
 }
 
 // HostDailyStats holds a single UTC day's counters for one host (opt-in only).
@@ -156,22 +178,24 @@ type DayHostBreakdown struct {
 }
 
 // StatsSnapshot is the full JSON payload returned by GET /api/stats.
-// Per-host fields are strictly omitted unless --admin-host-stats is enabled and IncludeHosts is true.
+// Per-host and per-account fields are strictly omitted unless --admin-host-stats is enabled and IncludeHosts is true.
 type StatsSnapshot struct {
-	SchemaVersion    int                           `json:"schemaVersion"`
-	NodeID           string                        `json:"nodeId"`
-	Version          string                        `json:"version"`
-	StartedAt        string                        `json:"startedAt"`
-	UptimeSeconds    int64                         `json:"uptimeSeconds"`
-	Live             LiveStats                     `json:"live"`
-	Policy           PolicySnapshot                `json:"policy"`
-	CurrentMonth     CurrentMonthStats             `json:"currentMonth"`
-	Totals           StatsTotals                   `json:"totals"`
-	Daily            []DailyStats                  `json:"daily"`
-	HostStatsEnabled bool                          `json:"hostStatsEnabled,omitempty"`
-	Hosts            *[]HostStatsSnapshot          `json:"hosts,omitempty"`
-	DailyTopHosts    map[string][]DayHostRankEntry `json:"dailyTopHosts,omitempty"`
-	DayBreakdown     *DayHostBreakdown             `json:"dayBreakdown,omitempty"`
+	SchemaVersion     int                                   `json:"schemaVersion"`
+	NodeID            string                                `json:"nodeId"`
+	Version           string                                `json:"version"`
+	StartedAt         string                                `json:"startedAt"`
+	UptimeSeconds     int64                                 `json:"uptimeSeconds"`
+	Live              LiveStats                             `json:"live"`
+	Policy            PolicySnapshot                        `json:"policy"`
+	CurrentMonth      CurrentMonthStats                     `json:"currentMonth"`
+	Totals            StatsTotals                           `json:"totals"`
+	Daily             []DailyStats                          `json:"daily"`
+	HostStatsEnabled  bool                                  `json:"hostStatsEnabled,omitempty"`
+	Hosts             *[]HostStatsSnapshot                  `json:"hosts,omitempty"`
+	DailyTopHosts     map[string][]DayHostRankEntry         `json:"dailyTopHosts,omitempty"`
+	DayBreakdown      *DayHostBreakdown                     `json:"dayBreakdown,omitempty"`
+	AccountUsersToday *[]AccountUserStatsSnapshot           `json:"accountUsersToday,omitempty"`
+	DailyTopAccounts  map[string][]AccountUserStatsSnapshot `json:"dailyTopAccounts,omitempty"`
 }
 
 // SnapshotOptions configures a StatsLedger.Snapshot call.
@@ -210,10 +234,17 @@ type persistedHostRecord struct {
 	Daily            map[string]*HostDailyStats `json:"daily,omitempty"`
 }
 
+type persistedAccountRecord struct {
+	UserID string                            `json:"userId"`
+	Tier   string                            `json:"tier,omitempty"`
+	Daily  map[string]*AccountUserDailyStats `json:"daily,omitempty"`
+}
+
 type persistedHostStatsFile struct {
-	SchemaVersion int                             `json:"schemaVersion"`
-	SavedAt       string                          `json:"savedAt"`
-	Hosts         map[string]*persistedHostRecord `json:"hosts"`
+	SchemaVersion int                                `json:"schemaVersion"`
+	SavedAt       string                             `json:"savedAt"`
+	Hosts         map[string]*persistedHostRecord    `json:"hosts"`
+	Accounts      map[string]*persistedAccountRecord `json:"accounts,omitempty"`
 }
 
 type hostRuntimeRecord struct {
@@ -273,19 +304,20 @@ type StatsLedger struct {
 	curOnlineHosts int64
 	curActiveConns int64
 
-	// Strictly opt-in per-host metrics (only non-nil when adminHostStats == true).
-	hosts map[string]*hostRuntimeRecord
+	// Strictly opt-in per-host & per-account metrics (only non-nil when adminHostStats == true).
+	hosts    map[string]*hostRuntimeRecord
+	accounts map[string]*persistedAccountRecord
 
-	// Ephemeral in-memory UTC daily counter used only when daily quota is active
-	// and adminHostStats == false; never persisted or exposed.
-	ephemeralDailyHostBytes map[string]int64
+	// Ephemeral in-memory UTC daily counter keyed by quotaSubject ("u:<userId>" or "h:<hostId>");
+	// never persisted to stats.json or exposed publicly.
+	ephemeralDailySubjectBytes map[string]int64
 
 	// In-flight quota reservations preventing concurrent pumps from overshooting
 	// monthly or daily hard caps with multiple simultaneous boundary-crossing frames.
-	reservedCycleStart     string
-	reservedMonthBytes     int64
-	reservedDayKey         string
-	reservedHostDailyBytes map[string]int64
+	reservedCycleStart        string
+	reservedMonthBytes        int64
+	reservedDayKey            string
+	reservedSubjectDailyBytes map[string]int64
 
 	dirty      bool
 	hostsDirty bool
@@ -300,20 +332,20 @@ func NewStatsLedger(dataDir string, adminHostStats bool, nowFn func() time.Time)
 	now := nowFn().UTC()
 
 	l := &StatsLedger{
-		dataDir:                dataDir,
-		adminHostStats:         adminHostStats,
-		nowFn:                  nowFn,
-		startedAt:              now,
-		billingDay:             DefaultBillingDay,
-		daily:                  make(map[string]*DailyStats),
-		activeHosts:            make(map[uint64]*activeDurationSession),
-		activePairs:            make(map[uint64]*activeDurationSession),
-		reservedHostDailyBytes: make(map[string]int64),
+		dataDir:                    dataDir,
+		adminHostStats:             adminHostStats,
+		nowFn:                      nowFn,
+		startedAt:                  now,
+		billingDay:                 DefaultBillingDay,
+		daily:                      make(map[string]*DailyStats),
+		activeHosts:                make(map[uint64]*activeDurationSession),
+		activePairs:                make(map[uint64]*activeDurationSession),
+		ephemeralDailySubjectBytes: make(map[string]int64),
+		reservedSubjectDailyBytes:  make(map[string]int64),
 	}
 	if adminHostStats {
 		l.hosts = make(map[string]*hostRuntimeRecord)
-	} else {
-		l.ephemeralDailyHostBytes = make(map[string]int64)
+		l.accounts = make(map[string]*persistedAccountRecord)
 	}
 
 	if dataDir != "" {
@@ -331,6 +363,9 @@ func NewStatsLedger(dataDir string, adminHostStats bool, nowFn func() time.Time)
 	}
 
 	l.ensureDayLocked(now)
+	if adminHostStats {
+		l.seedTodaySubjectsFromOptInLocked()
+	}
 	l.recomputeMonthLocked(now)
 	l.pruneDailyLocked(now)
 	return l, nil
@@ -399,11 +434,9 @@ func (l *StatsLedger) ensureDayLocked(now time.Time) {
 	newCycleStart, _ := BillingCycleBounds(now, l.billingDay)
 
 	if l.todayKey != "" && l.todayKey != dayKey {
-		// Day rolled over: clear ephemeral per-host daily quota counters and prune old buckets.
-		if l.ephemeralDailyHostBytes != nil {
-			clear(l.ephemeralDailyHostBytes)
-		}
-		clear(l.reservedHostDailyBytes)
+		// Day rolled over: clear ephemeral per-subject daily quota counters and prune old buckets.
+		clear(l.ephemeralDailySubjectBytes)
+		clear(l.reservedSubjectDailyBytes)
 		l.reservedDayKey = dayKey
 		l.pruneDailyLocked(now)
 	} else if l.reservedDayKey == "" {
@@ -476,7 +509,57 @@ func (l *StatsLedger) pruneDailyLocked(now time.Time) {
 				}
 			}
 		}
+		for _, a := range l.accounts {
+			for dayKey := range a.Daily {
+				if dayKey < cutoff {
+					delete(a.Daily, dayKey)
+				}
+			}
+		}
 	}
+}
+
+func (l *StatsLedger) seedTodaySubjectsFromOptInLocked() {
+	for userID, a := range l.accounts {
+		if d, ok := a.Daily[l.todayKey]; ok && d.Bytes > 0 {
+			l.ephemeralDailySubjectBytes["u:"+userID] = d.Bytes
+		}
+	}
+	for hostID, h := range l.hosts {
+		if d, ok := h.Daily[l.todayKey]; ok && d.Bytes > 0 {
+			l.ephemeralDailySubjectBytes["h:"+hostID] = d.Bytes
+		}
+	}
+}
+
+func (l *StatsLedger) ensureAccountLocked(userID, tier string) *persistedAccountRecord {
+	a, existed := l.accounts[userID]
+	if !existed {
+		a = &persistedAccountRecord{
+			UserID: userID,
+			Tier:   tier,
+			Daily:  make(map[string]*AccountUserDailyStats),
+		}
+		l.accounts[userID] = a
+	}
+	if tier != "" {
+		a.Tier = tier
+	}
+	if a.Daily == nil {
+		a.Daily = make(map[string]*AccountUserDailyStats)
+	}
+	return a
+}
+
+func ensureAccountDaily(a *persistedAccountRecord, dayKey, tier string) *AccountUserDailyStats {
+	d, ok := a.Daily[dayKey]
+	if !ok {
+		d = &AccountUserDailyStats{Tier: tier}
+		a.Daily[dayKey] = d
+	} else if tier != "" {
+		d.Tier = tier
+	}
+	return d
 }
 
 func (l *StatsLedger) ensureHostLocked(hostID string) (*hostRuntimeRecord, bool) {
@@ -532,7 +615,7 @@ func (l *StatsLedger) hostTodayLocked(hostID string) int64 {
 		}
 		return 0
 	}
-	return l.ephemeralDailyHostBytes[hostID]
+	return l.ephemeralDailySubjectBytes["h:"+hostID]
 }
 
 // HostTodayBytes returns a host's current UTC day relay traffic in bytes.
@@ -547,10 +630,23 @@ func (l *StatsLedger) HostTodayBytes(hostID string) int64 {
 	return l.hostTodayLocked(hostID)
 }
 
+// SubjectTodayBytes returns a quotaSubject's ("u:<userId>" or "h:<hostId>") current UTC day relay traffic in bytes.
+func (l *StatsLedger) SubjectTodayBytes(subject string) int64 {
+	if subject == "" {
+		return 0
+	}
+	now := l.now()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.ensureDayLocked(now)
+	return l.ephemeralDailySubjectBytes[subject]
+}
+
 // QuotaReservation holds an in-flight monthly/daily quota reservation for a single binary frame.
 type QuotaReservation struct {
 	active     bool
 	hostID     string
+	subject    string
 	bytes      int64
 	cycleStart string
 	dayKey     string
@@ -558,15 +654,23 @@ type QuotaReservation struct {
 	trackDaily bool
 }
 
-// ReserveRelayQuota atomically checks monthly and daily hard caps (including in-flight reservations)
-// and reserves n bytes for one frame. At most one boundary-crossing frame is admitted across concurrent
-// pumps before the cap is reached. Returns ("", ok) or a non-empty rejection reason.
+// ReserveRelayQuota atomically checks monthly and per-host daily hard caps and reserves n bytes.
 func (l *StatsLedger) ReserveRelayQuota(hostID string, n, monthlyQuota, dailyQuota int64) (QuotaReservation, string) {
+	return l.ReserveRelayQuotaForSubject(hostID, quotaSubjectForHost(hostID), n, monthlyQuota, dailyQuota)
+}
+
+// ReserveRelayQuotaForSubject atomically checks monthly and quotaSubject daily hard caps (including in-flight
+// reservations) and reserves n bytes for one frame. Returns ("", ok) or a non-empty rejection reason.
+func (l *StatsLedger) ReserveRelayQuotaForSubject(hostID, subject string, n, monthlyQuota, dailyQuota int64) (QuotaReservation, string) {
+	if subject == "" && hostID != "" {
+		subject = quotaSubjectForHost(hostID)
+	}
 	if n <= 0 || (monthlyQuota <= 0 && dailyQuota <= 0) {
 		return QuotaReservation{
 			hostID:     hostID,
+			subject:    subject,
 			bytes:      n,
-			trackDaily: dailyQuota > 0,
+			trackDaily: dailyQuota > 0 || strings.HasPrefix(subject, "u:"),
 		}, ""
 	}
 	now := l.now()
@@ -577,7 +681,7 @@ func (l *StatsLedger) ReserveRelayQuota(hostID string, n, monthlyQuota, dailyQuo
 	if monthlyQuota > 0 && (l.monthBytesVal+l.reservedMonthBytes) >= monthlyQuota {
 		return QuotaReservation{}, "monthly_quota_exceeded"
 	}
-	if dailyQuota > 0 && hostID != "" && (l.hostTodayLocked(hostID)+l.reservedHostDailyBytes[hostID]) >= dailyQuota {
+	if dailyQuota > 0 && subject != "" && (l.ephemeralDailySubjectBytes[subject]+l.reservedSubjectDailyBytes[subject]) >= dailyQuota {
 		return QuotaReservation{}, "daily_quota_exceeded"
 	}
 
@@ -585,13 +689,14 @@ func (l *StatsLedger) ReserveRelayQuota(hostID string, n, monthlyQuota, dailyQuo
 	if trackMonth {
 		l.reservedMonthBytes += n
 	}
-	trackDaily := dailyQuota > 0 && hostID != ""
-	if trackDaily {
-		l.reservedHostDailyBytes[hostID] += n
+	trackDaily := (dailyQuota > 0 || strings.HasPrefix(subject, "u:")) && subject != ""
+	if dailyQuota > 0 && subject != "" {
+		l.reservedSubjectDailyBytes[subject] += n
 	}
 	return QuotaReservation{
 		active:     true,
 		hostID:     hostID,
+		subject:    subject,
 		bytes:      n,
 		cycleStart: l.cycleStart,
 		dayKey:     l.todayKey,
@@ -610,12 +715,12 @@ func (l *StatsLedger) releaseReservationLocked(res QuotaReservation) {
 			l.reservedMonthBytes = 0
 		}
 	}
-	if res.trackDaily && res.dayKey == l.reservedDayKey && res.hostID != "" {
-		rem := l.reservedHostDailyBytes[res.hostID] - res.bytes
+	if res.dayKey == l.reservedDayKey && res.subject != "" && l.reservedSubjectDailyBytes[res.subject] > 0 {
+		rem := l.reservedSubjectDailyBytes[res.subject] - res.bytes
 		if rem <= 0 {
-			delete(l.reservedHostDailyBytes, res.hostID)
+			delete(l.reservedSubjectDailyBytes, res.subject)
 		} else {
-			l.reservedHostDailyBytes[res.hostID] = rem
+			l.reservedSubjectDailyBytes[res.subject] = rem
 		}
 	}
 }
@@ -632,6 +737,11 @@ func (l *StatsLedger) ReleaseRelayQuota(res QuotaReservation) {
 
 // CommitRelayQuota releases res and atomically records the successfully forwarded bytes.
 func (l *StatsLedger) CommitRelayQuota(res QuotaReservation, upload, download int64) (int64, int64) {
+	return l.CommitRelayQuotaWithTier(res, upload, download, "")
+}
+
+// CommitRelayQuotaWithTier releases res, records bytes for host and quotaSubject, and returns (monthBytes, subjectTodayBytes).
+func (l *StatsLedger) CommitRelayQuotaWithTier(res QuotaReservation, upload, download int64, tier string) (int64, int64) {
 	total := upload + download
 	if total <= 0 {
 		if res.active {
@@ -645,9 +755,9 @@ func (l *StatsLedger) CommitRelayQuota(res QuotaReservation, upload, download in
 	l.mu.Lock()
 	l.ensureDayLocked(now)
 	l.releaseReservationLocked(res)
-	monthTotal, hostToday := l.recordRelayBytesLocked(nowSec, res.hostID, upload, download, res.trackDaily)
+	monthTotal, subjectToday := l.recordRelayBytesLocked(nowSec, res.hostID, res.subject, tier, upload, download, res.trackDaily)
 	l.mu.Unlock()
-	return monthTotal, hostToday
+	return monthTotal, subjectToday
 }
 
 // RecordRelayBytes records forwarded binary frame bytes (upload = host->client, download = client->host).
@@ -662,12 +772,12 @@ func (l *StatsLedger) RecordRelayBytes(hostID string, upload, download int64, tr
 
 	l.mu.Lock()
 	l.ensureDayLocked(now)
-	monthTotal, hostToday := l.recordRelayBytesLocked(nowSec, hostID, upload, download, trackEphemeralDaily)
+	monthTotal, hostToday := l.recordRelayBytesLocked(nowSec, hostID, quotaSubjectForHost(hostID), "", upload, download, trackEphemeralDaily)
 	l.mu.Unlock()
 	return monthTotal, hostToday
 }
 
-func (l *StatsLedger) recordRelayBytesLocked(nowSec int64, hostID string, upload, download int64, trackEphemeralDaily bool) (int64, int64) {
+func (l *StatsLedger) recordRelayBytesLocked(nowSec int64, hostID, subject, tier string, upload, download int64, trackSubjectDaily bool) (int64, int64) {
 	total := upload + download
 
 	l.totals.Upload += upload
@@ -697,7 +807,7 @@ func (l *StatsLedger) recordRelayBytesLocked(nowSec int64, hostID string, upload
 		slot.download += download
 	}
 
-	var hostToday int64
+	var subjectToday int64
 	if l.adminHostStats && hostID != "" {
 		h, _ := l.ensureHostLocked(hostID)
 		h.Upload += upload
@@ -707,15 +817,29 @@ func (l *StatsLedger) recordRelayBytesLocked(nowSec int64, hostID string, upload
 		hd.Upload += upload
 		hd.Download += download
 		hd.Bytes += total
-		hostToday = hd.Bytes
+		if subject == "" || subject == "h:"+hostID {
+			subjectToday = hd.Bytes
+		}
 		l.hostsDirty = true
-	} else if trackEphemeralDaily && hostID != "" {
-		l.ephemeralDailyHostBytes[hostID] += total
-		hostToday = l.ephemeralDailyHostBytes[hostID]
+	}
+	if l.adminHostStats && strings.HasPrefix(subject, "u:") {
+		userID := strings.TrimPrefix(subject, "u:")
+		if userID != "" {
+			a := l.ensureAccountLocked(userID, tier)
+			ad := ensureAccountDaily(a, l.todayKey, tier)
+			ad.Upload += upload
+			ad.Download += download
+			ad.Bytes += total
+			l.hostsDirty = true
+		}
+	}
+	if subject != "" && (trackSubjectDaily || strings.HasPrefix(subject, "u:") || strings.HasPrefix(subject, "h:")) {
+		l.ephemeralDailySubjectBytes[subject] += total
+		subjectToday = l.ephemeralDailySubjectBytes[subject]
 	}
 
 	l.dirty = true
-	return l.monthBytesVal, hostToday
+	return l.monthBytesVal, subjectToday
 }
 
 // RecordCDNBytes records HTTP static/CDN response bytes served on the main listener.
@@ -735,6 +859,11 @@ func (l *StatsLedger) RecordCDNBytes(n int64) {
 
 // RecordQuotaRejected increments monthly/daily quota rejection counters.
 func (l *StatsLedger) RecordQuotaRejected(hostID string) {
+	l.RecordSubjectQuotaRejected(hostID, "")
+}
+
+// RecordSubjectQuotaRejected increments monthly/daily quota rejection counters for both host and account subject.
+func (l *StatsLedger) RecordSubjectQuotaRejected(hostID, subject string) {
 	now := l.now()
 	l.mu.Lock()
 	l.ensureDayLocked(now)
@@ -746,6 +875,15 @@ func (l *StatsLedger) RecordQuotaRejected(hostID string) {
 		hd := ensureHostDaily(h, l.todayKey)
 		hd.QuotaCount++
 		l.hostsDirty = true
+	}
+	if l.adminHostStats && strings.HasPrefix(subject, "u:") {
+		userID := strings.TrimPrefix(subject, "u:")
+		if userID != "" {
+			a := l.ensureAccountLocked(userID, "")
+			ad := ensureAccountDaily(a, l.todayKey, "")
+			ad.QuotaCount++
+			l.hostsDirty = true
+		}
 	}
 	l.dirty = true
 	l.mu.Unlock()
@@ -867,6 +1005,11 @@ func (l *StatsLedger) OnHostOffline(sid uint64, reason string, onlineHostsCount 
 
 // OnPairStart records the start of a paired data tunnel and returns a pair tracking ID.
 func (l *StatsLedger) OnPairStart(hostID string) uint64 {
+	return l.OnPairStartForSubject(hostID, "", "")
+}
+
+// OnPairStartForSubject records the start of a paired data tunnel for hostID and optional account subject.
+func (l *StatsLedger) OnPairStartForSubject(hostID, subject, tier string) uint64 {
 	now := l.now()
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -891,6 +1034,15 @@ func (l *StatsLedger) OnPairStart(hostID string) uint64 {
 		hd := ensureHostDaily(h, l.todayKey)
 		hd.Connections++
 		l.hostsDirty = true
+	}
+	if l.adminHostStats && strings.HasPrefix(subject, "u:") {
+		userID := strings.TrimPrefix(subject, "u:")
+		if userID != "" {
+			a := l.ensureAccountLocked(userID, tier)
+			ad := ensureAccountDaily(a, l.todayKey, tier)
+			ad.Connections++
+			l.hostsDirty = true
+		}
 	}
 	return pid
 }
@@ -1116,9 +1268,62 @@ func (l *StatsLedger) Snapshot(opts SnapshotOptions) StatsSnapshot {
 			bd := l.buildDayBreakdownLocked(opts.Day, opts.DisabledHosts)
 			snap.DayBreakdown = &bd
 		}
+		todayAccounts := l.buildAccountDaySnapshotsLocked(l.todayKey, 0)
+		snap.AccountUsersToday = &todayAccounts
+		snap.DailyTopAccounts = l.buildDailyTopAccountsLocked(windowDayKeys)
 	}
 
 	return snap
+}
+
+func (l *StatsLedger) buildAccountDaySnapshotsLocked(dayKey string, limit int) []AccountUserStatsSnapshot {
+	out := make([]AccountUserStatsSnapshot, 0)
+	for userID, a := range l.accounts {
+		ad, ok := a.Daily[dayKey]
+		if !ok {
+			continue
+		}
+		if ad.Bytes == 0 && ad.Connections == 0 && ad.QuotaCount == 0 {
+			continue
+		}
+		tier := ad.Tier
+		if tier == "" {
+			tier = a.Tier
+		}
+		out = append(out, AccountUserStatsSnapshot{
+			UserID:      userID,
+			Tier:        tier,
+			Bytes:       ad.Bytes,
+			Upload:      ad.Upload,
+			Download:    ad.Download,
+			Connections: ad.Connections,
+			QuotaCount:  ad.QuotaCount,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Bytes != out[j].Bytes {
+			return out[i].Bytes > out[j].Bytes
+		}
+		if out[i].Connections != out[j].Connections {
+			return out[i].Connections > out[j].Connections
+		}
+		return out[i].UserID < out[j].UserID
+	})
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out
+}
+
+func (l *StatsLedger) buildDailyTopAccountsLocked(windowDayKeys []string) map[string][]AccountUserStatsSnapshot {
+	result := make(map[string][]AccountUserStatsSnapshot)
+	for _, dayKey := range windowDayKeys {
+		entries := l.buildAccountDaySnapshotsLocked(dayKey, maxDailyTopHosts)
+		if len(entries) > 0 {
+			result[dayKey] = entries
+		}
+	}
+	return result
 }
 
 func (l *StatsLedger) buildHostSnapshotsLocked(windowDayKeys []string, disabled map[string]DisabledHostEntry) []HostStatsSnapshot {
@@ -1305,10 +1510,24 @@ func (l *StatsLedger) Save() error {
 			}
 			hostsCopy[k] = &rec
 		}
+		var accountsCopy map[string]*persistedAccountRecord
+		if len(l.accounts) > 0 {
+			accountsCopy = make(map[string]*persistedAccountRecord, len(l.accounts))
+			for uid, a := range l.accounts {
+				arec := *a
+				arec.Daily = make(map[string]*AccountUserDailyStats, len(a.Daily))
+				for dk, dv := range a.Daily {
+					dcp := *dv
+					arec.Daily[dk] = &dcp
+				}
+				accountsCopy[uid] = &arec
+			}
+		}
 		hFile := persistedHostStatsFile{
 			SchemaVersion: statsSchemaVersion,
 			SavedAt:       now.Format(time.RFC3339),
 			Hosts:         hostsCopy,
+			Accounts:      accountsCopy,
 		}
 		hostsPayload, marshalErr = json.MarshalIndent(hFile, "", "  ")
 		if marshalErr == nil {
@@ -1395,6 +1614,17 @@ func (l *StatsLedger) loadFromDisk() error {
 			l.hosts[hostID] = &hostRuntimeRecord{
 				persistedHostRecord: cp,
 			}
+		}
+		for userID, arec := range f.Accounts {
+			if arec == nil || userID == "" {
+				continue
+			}
+			cp := *arec
+			cp.UserID = userID
+			if cp.Daily == nil {
+				cp.Daily = make(map[string]*AccountUserDailyStats)
+			}
+			l.accounts[userID] = &cp
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("read %s: %w", hostsPath, err)

@@ -610,6 +610,7 @@ export const remotePeerCapabilitiesSchema = z.object({
   projectlessWorkspaces: z.literal(1).optional(),
   /** WS /api/peer/v1/port-forward is available for controlled loopback TCP forwarding. */
   portForward: z.literal(1).optional(),
+  sidebarBrowser: z.literal(1).optional(),
   /** Host supports Relay v2 tunneling, Relay v2 shareOrigins, and one-click Relay v2 migration. */
   relayV2: z.literal(1).optional(),
 });
@@ -619,6 +620,8 @@ export const remotePeerManifestSchema = z.object({
   version: z.string().max(128),
   platform: z.string().max(64),
   hostname: z.string().max(255),
+  /** Underlying OS hostname when `hostname` reflects a custom local computer name. */
+  defaultHostname: z.string().max(255).optional(),
   homeDir: z.string().max(4096).optional(),
   epoch: z.string().min(1).max(256),
   nodeId: remotePeerNodeIdSchema.optional(),

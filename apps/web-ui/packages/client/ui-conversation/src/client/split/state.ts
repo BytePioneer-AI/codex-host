@@ -174,6 +174,35 @@ export function syncMainSession(
 }
 
 /**
+ * Replace an existing pane's session id in place (e.g., when a temporary draft
+ * binds to its canonical Host thread). If the target session is already open in
+ * another pane, closes the superseded source pane and focuses the target pane
+ * when the source pane held focus.
+ */
+export function replacePaneSession(
+  state: SplitPaneState,
+  sourceId: SessionId,
+  targetId: SessionId,
+): SplitPaneState {
+  if (sourceId === targetId) return state;
+  const sourceIndex = state.panes.findIndex((pane) => pane.sessionId === sourceId);
+  if (sourceIndex === -1) return state;
+  const sourcePane = state.panes[sourceIndex]!;
+  const existingTarget = state.panes.find((pane) => pane.sessionId === targetId);
+  if (existingTarget !== undefined) {
+    if (state.panes.length <= 1) return state;
+    const closed = closePane(state, sourcePane.id);
+    return state.focusedPaneId === sourcePane.id
+      ? { ...closed, focusedPaneId: existingTarget.id }
+      : closed;
+  }
+  const panes = state.panes.map((pane) =>
+    pane.sessionId === sourceId ? { ...pane, sessionId: targetId } : pane,
+  );
+  return { ...state, panes };
+}
+
+/**
  * Open a session into a split pane according to the resolved drop intent.
  * Deduplicates sessions that are already open in another pane and respects `maxPanes`.
  */

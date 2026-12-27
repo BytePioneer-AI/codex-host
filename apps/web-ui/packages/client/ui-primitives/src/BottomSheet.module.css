@@ -109,7 +109,7 @@
   overflow-y: auto;
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
-  padding: 0 16px max(18px, calc(env(safe-area-inset-bottom, 0px) + 14px));
+  padding: 4px 16px max(18px, calc(env(safe-area-inset-bottom, 0px) + 14px));
 }
 
 @keyframes bottomSheetScrimEnter {

@@ -65,8 +65,8 @@ pub fn set_presentation(presentation: Presentation) {
 }
 
 fn node_command(command: &ConsoleCommand) -> Result<Command, Box<dyn Error>> {
-    let launcher = env::current_exe()?.canonicalize()?;
-    let mut process = Command::new(&command.node);
+    let launcher = node_entrypoint_path(&env::current_exe()?.canonicalize()?);
+    let mut process = Command::new(node_entrypoint_path(&command.node));
     process
         // Suppress only the experimental proxy notice and trust system CAs.
         .args(crate::NODE_RUNTIME_ARGS)
@@ -423,7 +423,9 @@ pub fn inspect_json(
     Ok(json!({
         "schemaVersion": INSPECT_SCHEMA_VERSION,
         "launcherVersion": env!("CARGO_PKG_VERSION"),
-        "launcherExecutable": env::current_exe()?.canonicalize()?.display().to_string(),
+        "launcherExecutable": node_entrypoint_path(&env::current_exe()?.canonicalize()?)
+            .display()
+            .to_string(),
         "desktop": desktop,
         "desktopError": desktop_error,
         "runtime": runtime_json(),

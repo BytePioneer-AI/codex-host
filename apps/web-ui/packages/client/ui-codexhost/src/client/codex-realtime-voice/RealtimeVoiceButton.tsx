@@ -2,14 +2,13 @@ import { useSyncExternalStore } from "react";
 import {
   AudioLinesIcon,
   Cancel01Icon,
-  LoaderCircleIcon,
   Mic01Icon,
   MicOff01Icon,
   RotateCwIcon,
   VolumeHighIcon,
   VolumeOffIcon,
 } from "@hugeicons/core-free-icons";
-import { Button, Tooltip, UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
+import { Button, StateDot, Tooltip, UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { LazyVoiceInput } from "../voice-input-loader.ts";
@@ -112,13 +111,7 @@ export function RealtimeVoiceControls({
           : "realtimeVoice.start",
   );
   const actionIcon =
-    phase === "stopFailed"
-      ? RotateCwIcon
-      : phase === "ending"
-        ? LoaderCircleIcon
-        : connecting
-          ? Cancel01Icon
-          : AudioLinesIcon;
+    phase === "stopFailed" ? RotateCwIcon : connecting ? Cancel01Icon : AudioLinesIcon;
   const microphoneLabel = t(
     microphoneMuted ? "realtimeVoice.unmuteMicrophone" : "realtimeVoice.muteMicrophone",
   );
@@ -135,7 +128,7 @@ export function RealtimeVoiceControls({
     >
       {connecting && (
         <span className={css.indicator} aria-hidden="true">
-          <UiIcon icon={LoaderCircleIcon} className={css.spinner} size={16} />
+          <StateDot state="ongoing" size={16} inheritColor />
         </span>
       )}
       {connected ? (
@@ -158,7 +151,11 @@ export function RealtimeVoiceControls({
             disabled={phase === "ending" || (phase === "idle" && startDisabled)}
             onClick={() => toggleRealtimeVoice(sessionId)}
           >
-            <UiIcon icon={actionIcon} size={16} />
+            {phase === "ending" ? (
+              <StateDot state="ongoing" size={16} inheritColor />
+            ) : (
+              <UiIcon icon={actionIcon} size={16} />
+            )}
           </Button>
         </Tooltip>
       )}

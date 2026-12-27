@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { userBubbleText } from "../src/client/chat/user-bubble-text.ts";
+import { resolveUserBubbleEnvelope, userBubbleText } from "../src/client/chat/user-bubble-text.ts";
 
 const reply = {
   questionItemId: JSON.stringify(["request_user_input_async", "call-demo", 0]),
@@ -45,4 +45,90 @@ it("strips Host delegation footers from copied text and restores carriers for ed
   });
   const quoted = `说明如下：\n\n${footer}\n以上是示例`;
   expect(userBubbleText(quoted)).toEqual({ copyText: quoted });
+});
+
+it("resolves bare and mailbox-wrapped UI card receipts while preserving mixed mailbox messages", () => {
+  const receiptA = [
+    "[codexhost ui-card receipt]",
+    "cardId: card-a",
+    "title: Header layout",
+    "status: submitted",
+    "selectedOptionId: opt-a",
+    "selectedLabel: Option A",
+    "summaryLine: Option A",
+  ].join("\n");
+  const receiptB = [
+    "[codexhost ui-card receipt]",
+    "cardId: card-b",
+    "title: Spacing polish",
+    "status: submitted",
+    "summaryLine: Compact",
+  ].join("\n");
+
+  const bare = resolveUserBubbleEnvelope([receiptA]);
+  expect(bare.uiCardReceipt).toEqual({
+    cardId: "card-a",
+    title: "Header layout",
+    status: "submitted",
+    summary: "Option A",
+  });
+  expect(bare.uiCardReceipts).toHaveLength(1);
+
+  const singleMailbox = resolveUserBubbleEnvelope([
+    [
+      "[codexhost mailbox] Messages sent to you while you were busy, oldest first:",
+      "",
+      "--- From an unidentified sender, sent 2 min ago ---",
+      receiptA,
+    ].join("\n"),
+  ]);
+  expect(singleMailbox.uiCardReceipts).toEqual(bare.uiCardReceipts);
+
+  const multiMailbox = resolveUserBubbleEnvelope([
+    [
+      "[codexhost mailbox] Messages sent to you while you were busy, oldest first:",
+      "",
+      "--- From an unidentified sender, sent 2 min ago ---",
+      receiptA,
+      "",
+      "--- From an unidentified sender, sent 10 s ago ---",
+      receiptB,
+    ].join("\n"),
+  ]);
+  expect(multiMailbox.uiCardReceipts?.map((r) => r.cardId)).toEqual(["card-a", "card-b"]);
+
+  const mixedMailbox = resolveUserBubbleEnvelope([
+    [
+      "[codexhost mailbox] Messages sent to you while you were busy, oldest first:",
+      "",
+      "--- From an unidentified sender, sent 2 min ago ---",
+      receiptA,
+      "",
+      "--- From [Helper](thread://thread-2), sent 5 s ago ---",
+      "Normal follow-up message",
+    ].join("\n"),
+  ]);
+  expect(mixedMailbox.uiCardReceipt).toBeNull();
+  expect(mixedMailbox.uiCardReceipts).toBeNull();
+});
+
+it("resolves browser handback wake-up envelopes with and without reason while keeping quoted prose plain", () => {
+  const withReason = [
+    "[codexhost browser handback] User handed back tab collab:1 (https://github.com/login). Run 'codexhost browser snapshot' to inspect the latest page state and continue without repeating completed steps.",
+    "Reason: Complete 2FA sign-in",
+  ].join("\n");
+  expect(resolveUserBubbleEnvelope([withReason]).browserHandback).toEqual({
+    tabKey: "collab:1",
+    url: "https://github.com/login",
+    reason: "Complete 2FA sign-in",
+  });
+
+  const withoutReason =
+    "[codexhost browser handback] User handed back tab collab:2 (http://localhost:3000/app). Run 'codexhost browser snapshot' to inspect the latest page state and continue without repeating completed steps.";
+  expect(resolveUserBubbleEnvelope([withoutReason]).browserHandback).toEqual({
+    tabKey: "collab:2",
+    url: "http://localhost:3000/app",
+  });
+
+  expect(resolveUserBubbleEnvelope([`Note: ${withoutReason}`]).browserHandback).toBeUndefined();
 });

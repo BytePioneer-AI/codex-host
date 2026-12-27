@@ -32,6 +32,7 @@ import {
 import { describe, expect, it, vi } from "vitest";
 
 import { boundDelegationToken } from "../src/bearer-token.js";
+import { estimateColdHistoryEntryBytes } from "../src/cold-history-cache.js";
 import { ExternalThreadRepository } from "../src/external-thread-repository.js";
 import {
   ConcurrencyGate,
@@ -3041,4 +3042,328 @@ describe("ExternalThreadRuntime pending Turn identity", () => {
       }
     },
   );
+});
+
+describe("ExternalThreadRuntime cold history cache byte budget", () => {
+  function makeRecord(id: string, revision = 1): StoredThreadRecordV1 {
+    const parsedId = hostThreadIdSchema.parse(id);
+    const nativeSessionId = `native-${id}`;
+    return {
+      ...record(),
+      hostThreadId: parsedId,
+      createRequestId: `create-${id}`,
+      revision,
+      nativeSessionRef: nativeSessionRefSchema.parse({
+        harnessId,
+        nativeSessionId,
+        formatVersion: 1,
+      }),
+      turnMappings: [
+        {
+          hostTurnId: hostTurnIdSchema.parse(`turn-${id}-1`),
+          nativeTurnRef: nativeTurnRefSchema.parse({
+            harnessId,
+            nativeSessionId,
+            nativeTurnKey: `native-turn-${id}-1`,
+            formatVersion: 1,
+          }),
+        },
+      ],
+    };
+  }
+
+  async function coldCacheFixture(options: {
+    maxEntries?: number;
+    maxBytes?: number;
+    maxEntryBytes?: number;
+  }) {
+    const adapter = new FakeHarnessAdapter(harnessId);
+    const storedById = new Map<string, StoredThreadRecordV1>();
+    const payloads = new Map<
+      string,
+      {
+        turns: Record<string, unknown>[];
+        historicalPlans: Map<
+          string,
+          {
+            explanation: string | null;
+            plan: { step: string; status: "pending" | "inProgress" | "completed" }[];
+          }
+        >;
+      }
+    >();
+    let deferredBackgroundRead: PromiseWithResolvers<{
+      ok: true;
+      value: { turns: [] };
+    }> | null = null;
+    const readSnapshotSpy = vi.fn<NonNullable<HarnessAdapter["readSnapshot"]>>(async () => {
+      if (deferredBackgroundRead) return deferredBackgroundRead.promise;
+      return { ok: true, value: { turns: [] } };
+    });
+    adapter.readSnapshot = readSnapshotSpy;
+    vi.spyOn(adapter, "open").mockImplementation(async (input) => {
+      const nativeRef =
+        input.kind === "resume"
+          ? input.nativeRef
+          : nativeSessionRefSchema.parse({
+              harnessId,
+              nativeSessionId: "native-new",
+              formatVersion: 1,
+            });
+      return {
+        ok: true,
+        value: new FakeHarnessSession(harnessId, adapter.catalog, undefined, nativeRef),
+      };
+    });
+    const repository = {
+      find: async (id: string) => storedById.get(id) ?? null,
+      alignSnapshot: async (current: StoredThreadRecordV1) => {
+        const payload = payloads.get(current.hostThreadId) ?? {
+          turns: [],
+          historicalPlans: new Map(),
+        };
+        return {
+          record: current,
+          turns: payload.turns,
+          historicalPlans: new Map(payload.historicalPlans),
+        };
+      },
+      sessionTreeId: async (current: StoredThreadRecordV1) => current.hostThreadId,
+      setTransportModelId: vi.fn(async (id: string, transportModelId: string) => {
+        const existing = storedById.get(id)!;
+        const next = { ...existing, transportModelId };
+        storedById.set(id, next);
+        return next;
+      }),
+    } as unknown as ExternalThreadRepository;
+    const runtime = new ExternalThreadRuntime({
+      adapters: new Map([["pi", adapter]]),
+      repository,
+      consumeOutputs: async () => undefined,
+      diagnose: () => undefined,
+      coldHistoryCache: options,
+    });
+    return {
+      adapter,
+      runtime,
+      storedById,
+      payloads,
+      readSnapshotSpy,
+      deferNextReadSnapshot() {
+        deferredBackgroundRead = Promise.withResolvers<{ ok: true; value: { turns: [] } }>();
+        return deferredBackgroundRead;
+      },
+      clearDeferredReadSnapshot() {
+        deferredBackgroundRead = null;
+      },
+    };
+  }
+
+  it("evicts oldest cached histories by total byte budget including historicalPlans and preserves consume-on-read", async () => {
+    const t1 = "thread-cold-1";
+    const t2 = "thread-cold-2";
+    const t3 = "thread-cold-3";
+    const turns1 = [
+      {
+        id: "turn-1",
+        status: "completed",
+        items: [{ type: "agentMessage", text: "a".repeat(600) }],
+      },
+    ];
+    const plans1 = new Map();
+    const turns2 = [{ id: "turn-2", status: "completed", items: [] }];
+    const plans2 = new Map([
+      [
+        "turn-2",
+        {
+          explanation: "plan-" + "p".repeat(500),
+          plan: [{ step: "step-" + "s".repeat(200), status: "inProgress" as const }],
+        },
+      ],
+    ]);
+    const turns3 = [
+      {
+        id: "turn-3",
+        status: "completed",
+        items: [{ type: "agentMessage", text: "c".repeat(600) }],
+      },
+    ];
+    const plans3 = new Map();
+
+    const bytes1 = estimateColdHistoryEntryBytes(t1, {
+      revision: 1,
+      turns: turns1,
+      historicalPlans: plans1,
+    });
+    const bytes2 = estimateColdHistoryEntryBytes(t2, {
+      revision: 1,
+      turns: turns2,
+      historicalPlans: plans2,
+    });
+    const bytes3 = estimateColdHistoryEntryBytes(t3, {
+      revision: 1,
+      turns: turns3,
+      historicalPlans: plans3,
+    });
+    expect(bytes2).toBeGreaterThan(
+      estimateColdHistoryEntryBytes(t2, { revision: 1, turns: turns2, historicalPlans: new Map() }),
+    );
+
+    const f = await coldCacheFixture({
+      maxBytes: bytes1 + bytes2 + 32,
+      maxEntryBytes: Math.max(bytes1, bytes2, bytes3) + 64,
+    });
+    try {
+      f.storedById.set(t1, makeRecord(t1, 1));
+      f.storedById.set(t2, makeRecord(t2, 1));
+      f.storedById.set(t3, makeRecord(t3, 1));
+      f.payloads.set(t1, { turns: turns1, historicalPlans: plans1 });
+      f.payloads.set(t2, { turns: turns2, historicalPlans: plans2 });
+      f.payloads.set(t3, { turns: turns3, historicalPlans: plans3 });
+
+      expect((await f.runtime.readCold(t1)).kind).toBe("cold");
+      expect(f.runtime.coldHistoryCacheStats).toEqual({ size: 1, totalBytes: bytes1 });
+      expect((await f.runtime.readCold(t2)).kind).toBe("cold");
+      expect(f.runtime.coldHistoryCacheStats).toEqual({ size: 2, totalBytes: bytes1 + bytes2 });
+
+      // Adding t3 exceeds maxBytes and evicts oldest entry t1 while retaining t2 and t3.
+      expect((await f.runtime.readCold(t3)).kind).toBe("cold");
+      expect(f.runtime.coldHistoryCacheStats).toEqual({ size: 2, totalBytes: bytes2 + bytes3 });
+
+      // t2 hits cache, restores historicalPlans without background readSnapshot, and is consumed on read.
+      const callsBeforeT2 = f.readSnapshotSpy.mock.calls.length;
+      const resolved2 = await f.runtime.resolve(t2, { skipInitialSnapshot: true });
+      expect(resolved2.kind).toBe("external");
+      if (resolved2.kind !== "external") return;
+      expect(resolved2.thread.historyHydrated).toBe(true);
+      expect(resolved2.thread.historicalPlans.get("turn-2")).toEqual(plans2.get("turn-2"));
+      expect(f.readSnapshotSpy.mock.calls.length).toBe(callsBeforeT2);
+      expect(f.runtime.coldHistoryCacheStats).toEqual({ size: 1, totalBytes: bytes3 });
+
+      // Evicted t1 misses cache and falls back to background hydration.
+      const bgRead = f.deferNextReadSnapshot();
+      const callsBeforeT1 = f.readSnapshotSpy.mock.calls.length;
+      const resolved1 = await f.runtime.resolve(t1, { skipInitialSnapshot: true });
+      expect(resolved1.kind).toBe("external");
+      if (resolved1.kind !== "external") return;
+      expect(resolved1.thread.historyHydrated).toBe(false);
+      await vi.waitFor(() => expect(f.readSnapshotSpy.mock.calls.length).toBe(callsBeforeT1 + 1));
+      bgRead.resolve({ ok: true, value: { turns: [] } });
+      f.clearDeferredReadSnapshot();
+      await vi.waitFor(() => expect(resolved1.thread.historyHydrated).toBe(true));
+      expect(f.runtime.coldHistoryCacheStats).toEqual({ size: 1, totalBytes: bytes3 });
+    } finally {
+      f.runtime.close();
+      await f.adapter.close();
+    }
+  });
+
+  it("skips oversized entries, drops stale prior entries, and keeps bytes exact across replace, revision mismatch, remove, clear, and close", async () => {
+    const t1 = "thread-cold-a";
+    const t2 = "thread-cold-b";
+    const smallTurns = [
+      {
+        id: "turn-s",
+        status: "completed",
+        items: [{ type: "agentMessage", text: "x".repeat(120) }],
+      },
+    ];
+    const mediumTurns = [
+      {
+        id: "turn-m",
+        status: "completed",
+        items: [{ type: "agentMessage", text: "y".repeat(300) }],
+      },
+    ];
+    const hugeTurns = [
+      {
+        id: "turn-h",
+        status: "completed",
+        items: [{ type: "agentMessage", text: "z".repeat(2_000) }],
+      },
+    ];
+
+    const smallBytes1 = estimateColdHistoryEntryBytes(t1, {
+      revision: 1,
+      turns: smallTurns,
+      historicalPlans: new Map(),
+    });
+    const mediumBytes1 = estimateColdHistoryEntryBytes(t1, {
+      revision: 1,
+      turns: mediumTurns,
+      historicalPlans: new Map(),
+    });
+    const smallBytes2 = estimateColdHistoryEntryBytes(t2, {
+      revision: 1,
+      turns: smallTurns,
+      historicalPlans: new Map(),
+    });
+
+    const f = await coldCacheFixture({
+      maxBytes: mediumBytes1 + smallBytes2 + 512,
+      maxEntryBytes: mediumBytes1 + 64,
+    });
+    try {
+      f.storedById.set(t1, makeRecord(t1, 1));
+      f.storedById.set(t2, makeRecord(t2, 1));
+      f.payloads.set(t1, { turns: smallTurns, historicalPlans: new Map() });
+      f.payloads.set(t2, { turns: smallTurns, historicalPlans: new Map() });
+
+      // Initial cache + replacement on same hostThreadId keeps totalBytes exact.
+      expect((await f.runtime.readCold(t1)).kind).toBe("cold");
+      expect(f.runtime.coldHistoryCacheStats).toEqual({ size: 1, totalBytes: smallBytes1 });
+      f.payloads.set(t1, { turns: mediumTurns, historicalPlans: new Map() });
+      expect((await f.runtime.readCold(t1)).kind).toBe("cold");
+      expect(f.runtime.coldHistoryCacheStats).toEqual({ size: 1, totalBytes: mediumBytes1 });
+      expect((await f.runtime.readCold(t2)).kind).toBe("cold");
+      expect(f.runtime.coldHistoryCacheStats).toEqual({
+        size: 2,
+        totalBytes: mediumBytes1 + smallBytes2,
+      });
+
+      // Oversized write for t1 skips caching AND removes t1's stale entry without touching t2.
+      f.payloads.set(t1, { turns: hugeTurns, historicalPlans: new Map() });
+      expect((await f.runtime.readCold(t1)).kind).toBe("cold");
+      expect(f.runtime.coldHistoryCacheStats).toEqual({ size: 1, totalBytes: smallBytes2 });
+
+      // Revision mismatch on t2 rejects stale cache, triggers background hydration, and consumes the entry.
+      f.storedById.set(t2, makeRecord(t2, 2));
+      const bgRead = f.deferNextReadSnapshot();
+      const callsBeforeT2 = f.readSnapshotSpy.mock.calls.length;
+      const resolved2 = await f.runtime.resolve(t2, { skipInitialSnapshot: true });
+      expect(resolved2.kind).toBe("external");
+      if (resolved2.kind !== "external") return;
+      expect(resolved2.thread.historyHydrated).toBe(false);
+      expect(f.runtime.coldHistoryCacheStats).toEqual({ size: 0, totalBytes: 0 });
+      await vi.waitFor(() => expect(f.readSnapshotSpy.mock.calls.length).toBe(callsBeforeT2 + 1));
+      bgRead.resolve({ ok: true, value: { turns: [] } });
+      f.clearDeferredReadSnapshot();
+      await vi.waitFor(() => expect(resolved2.thread.historyHydrated).toBe(true));
+
+      // remove(), clear(), and close() keep totalBytes synchronized and never negative.
+      f.runtime.remove(t2);
+      f.payloads.set(t1, { turns: smallTurns, historicalPlans: new Map() });
+      expect((await f.runtime.readCold(t1)).kind).toBe("cold");
+      expect((await f.runtime.readCold(t2)).kind).toBe("cold");
+      expect(f.runtime.coldHistoryCacheStats).toEqual({
+        size: 2,
+        totalBytes: smallBytes1 + smallBytes2,
+      });
+      f.runtime.remove(t1);
+      expect(f.runtime.coldHistoryCacheStats).toEqual({ size: 1, totalBytes: smallBytes2 });
+      f.runtime.remove(t1);
+      expect(f.runtime.coldHistoryCacheStats).toEqual({ size: 1, totalBytes: smallBytes2 });
+
+      f.runtime.clear();
+      expect(f.runtime.coldHistoryCacheStats).toEqual({ size: 0, totalBytes: 0 });
+
+      expect((await f.runtime.readCold(t1)).kind).toBe("cold");
+      expect(f.runtime.coldHistoryCacheStats).toEqual({ size: 1, totalBytes: smallBytes1 });
+      f.runtime.close();
+      expect(f.runtime.coldHistoryCacheStats).toEqual({ size: 0, totalBytes: 0 });
+    } finally {
+      f.runtime.close();
+      await f.adapter.close();
+    }
+  });
 });

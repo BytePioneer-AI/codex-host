@@ -33,6 +33,7 @@ import {
   type SessionRowState,
 } from "../src/client/tree.ts";
 import { threadTreeOrderSource, workspaceTreeMembers } from "../src/client/thread-tree-order.ts";
+import { runArchiveSession } from "../src/client/archive-run.ts";
 import {
   archiveCandidates,
   deleteCandidates,
@@ -739,6 +740,86 @@ it("matches full derivation when reusing precomputed forest and order sources, a
     pinOrderSource(workspaces, list, state, precomputedOrder),
     pinOrderSource(workspaces, list, state),
   );
+});
+
+function archiveFailure(code: string, details: unknown): Error {
+  return Object.assign(new Error(`workspace session archive failed: ${code}`), {
+    name: "WorkspaceArchiveError",
+    rpcError: { code, message: "", details },
+  });
+}
+
+it("reports failed descendants from a remote partial tree archive without retrying per child", async () => {
+  const root = id("root");
+  const child = id("child");
+  const calls: unknown[] = [];
+  const toasts: unknown[] = [];
+  await runArchiveSession(
+    {
+      archiveSession: async (sessionId, options) => {
+        calls.push({ sessionId, options });
+        throw archiveFailure("session/archive-partial", {
+          failedSessionIds: [child, id("grandchild")],
+        });
+      },
+      archivedSessionIds: () => [root],
+      sessions: () => catalog(row("root"), row("child", "root"), row("grandchild", "child")),
+      notify: (toast) => toasts.push(toast),
+    },
+    root,
+    [child],
+  );
+  assert.deepEqual(calls, [{ sessionId: root, options: { stopActivity: false, scope: "tree" } }]);
+  assert.deepEqual(toasts, [{ kind: "archived", sessionId: root, failedChildren: 2 }]);
+});
+
+it("counts malformed partial archive details as zero failed descendants", async () => {
+  const root = id("root");
+  for (const details of [undefined, {}, { failedSessionIds: "child" }]) {
+    const toasts: unknown[] = [];
+    await runArchiveSession(
+      {
+        archiveSession: async () => {
+          throw archiveFailure("session/archive-partial", details);
+        },
+        archivedSessionIds: () => [root],
+        sessions: () => catalog(row("root")),
+        notify: (toast) => toasts.push(toast),
+      },
+      root,
+      [id("child")],
+    );
+    assert.deepEqual(toasts, [{ kind: "archived", sessionId: root, failedChildren: 0 }]);
+  }
+});
+
+it("falls back to per-Session archives when the Host rejects tree scope", async () => {
+  const root = id("root");
+  const child = id("child");
+  const archived = new Set<SessionId>();
+  const calls: unknown[] = [];
+  const toasts: unknown[] = [];
+  await runArchiveSession(
+    {
+      archiveSession: async (sessionId, options) => {
+        calls.push({ sessionId, options });
+        if (options?.scope === "tree") throw archiveFailure("session/archive-invalid", {});
+        archived.add(sessionId);
+        return {};
+      },
+      archivedSessionIds: () => [...archived],
+      sessions: () => catalog(row("root"), row("child", "root")),
+      notify: (toast) => toasts.push(toast),
+    },
+    root,
+    [child],
+  );
+  assert.deepEqual(calls, [
+    { sessionId: root, options: { stopActivity: false, scope: "tree" } },
+    { sessionId: root, options: { stopActivity: false } },
+    { sessionId: child, options: undefined },
+  ]);
+  assert.deepEqual(toasts, [{ kind: "archived", sessionId: root, failedChildren: 0 }]);
 });
 
 it("collects delete candidates in leaf-first order including archived children while excluding forks", () => {

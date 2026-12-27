@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
 import {
@@ -364,6 +364,55 @@ test("stage, unstage, discard (tracked + untracked), commit, and amend mutate re
     const amended = webGitCommitResultSchema.parse(amendRes.value);
     assert.equal(amended.subject, "feat: amended change");
     assert.notEqual(amended.sha, committed.sha);
+  } finally {
+    await rm(repo, { recursive: true, force: true });
+  }
+});
+
+test("file actions and diffs treat brackets in a path literally", async () => {
+  const repo = await initTempRepo();
+  try {
+    const route = "app/[slug]/page.tsx";
+    const sibling = "app/u/page.tsx"; // matched by the pattern app/[slug]/page.tsx
+    for (const path of [route, sibling]) {
+      await mkdir(dirname(join(repo, path)), { recursive: true });
+      await writeFile(join(repo, path), "base\n", "utf8");
+    }
+    await runGit(repo, ["add", "-A"]);
+    await runGit(repo, ["commit", "-m", "initial"]);
+    for (const path of [route, sibling]) {
+      await writeFile(join(repo, path), `edited ${path}\n`, "utf8");
+    }
+
+    const { call } = createHarness({ s1: repo });
+    const changed = () => runGit(repo, ["diff", "--name-only"]);
+    const staged = () => runGit(repo, ["diff", "--cached", "--name-only"]);
+
+    const diffRes = await call(WEB_GIT_METHODS.diff, {
+      sessionId: "s1",
+      path: route,
+      scope: "unstaged",
+    });
+    assert.equal(diffRes.ok, true);
+    const { patch } = webGitDiffResultSchema.parse(diffRes.value);
+    assert.match(patch, /app\/\[slug\]\/page\.tsx/u);
+    assert.doesNotMatch(patch, /app\/u\/page/u);
+
+    await call(WEB_GIT_METHODS.stage, { sessionId: "s1", paths: [route] });
+    assert.equal(await staged(), route);
+
+    await runGit(repo, ["add", "-A"]);
+    await call(WEB_GIT_METHODS.unstage, { sessionId: "s1", paths: [route] });
+    assert.equal(await staged(), sibling);
+
+    await runGit(repo, ["reset", "-q"]);
+    await call(WEB_GIT_METHODS.discard, { sessionId: "s1", paths: [route] });
+    assert.equal(await readFile(join(repo, route), "utf8"), "base\n");
+    assert.equal(await readFile(join(repo, sibling), "utf8"), `edited ${sibling}\n`);
+
+    await writeFile(join(repo, route), "edited again\n", "utf8");
+    await call(WEB_GIT_METHODS.stashPush, { sessionId: "s1", paths: [route] });
+    assert.equal(await changed(), sibling);
   } finally {
     await rm(repo, { recursive: true, force: true });
   }
@@ -1536,4 +1585,60 @@ test("disabledReadHooksPath uses NUL on win32 and /dev/null on POSIX platforms",
   assert.equal(disabledReadHooksPath("win32"), "NUL");
   assert.equal(disabledReadHooksPath("darwin"), "/dev/null");
   assert.equal(disabledReadHooksPath("linux"), "/dev/null");
+});
+
+test("status refcounts caller AbortSignals so aborting one caller keeps sibling alive and aborting all aborts flight", async () => {
+  const repo = await initTempRepo("ch-web-git-signal-");
+  try {
+    const releaseFirst = Promise.withResolvers<void>();
+    const releaseSecond = Promise.withResolvers<void>();
+    let resolveCalls = 0;
+    const observedSignals: Array<AbortSignal | undefined> = [];
+    const git = new WebGit({
+      fileWorkspaceRoot: () => undefined,
+      ensureLocalWorkspaceRoot: async () => {
+        resolveCalls += 1;
+        if (resolveCalls === 1) await releaseFirst.promise;
+        else if (resolveCalls === 2) await releaseSecond.promise;
+        return repo;
+      },
+    });
+    const originalCompute = (
+      git as unknown as {
+        computeStatus: (root: string, signal?: AbortSignal) => Promise<WebGitStatusResult>;
+      }
+    ).computeStatus.bind(git);
+    (
+      git as unknown as {
+        computeStatus: (root: string, signal?: AbortSignal) => Promise<WebGitStatusResult>;
+      }
+    ).computeStatus = (root, signal) => {
+      observedSignals.push(signal);
+      return originalCompute(root, signal);
+    };
+
+    const callerA = new AbortController();
+    const callerB = new AbortController();
+    const firstA = git.status("s1", callerA.signal);
+    const firstB = git.status("s1", callerB.signal);
+    callerA.abort();
+    await assert.rejects(firstA, /Abort/iu);
+    releaseFirst.resolve();
+    const statusB = await firstB;
+    assert.equal(statusB.isGitRepo, true);
+    assert.equal(resolveCalls, 1);
+    assert.equal(observedSignals[0]?.aborted, false);
+
+    // When the sole caller aborts, the shared flight clears and a subsequent call starts fresh.
+    const sole = new AbortController();
+    const abortedCall = git.status("s1", sole.signal);
+    sole.abort();
+    await assert.rejects(abortedCall, /Abort/iu);
+    releaseSecond.resolve();
+    const recovered = await git.status("s1");
+    assert.equal(recovered.isGitRepo, true);
+    assert.equal(resolveCalls, 3);
+  } finally {
+    await rm(repo, { recursive: true, force: true });
+  }
 });

@@ -949,31 +949,29 @@ class OpenCodeHarnessSession implements HarnessSession, OpenCodeTransportListene
     }
   }
 
-  #projectPart(active: ActiveTurn, part: Part): void {
+  #projectPart(active: ActiveTurn, part: Part, terminal = false): void {
     if (part.type === "text" || part.type === "reasoning") {
       if (part.type === "text" && part.ignored) return;
       // Native streams establish Part identity with empty text, then send deltas. Retain that
       // typed seed so the first delta can be projected before the final full-text update.
       const existing = active.items.get(part.id);
+      const ended = part.time?.end !== undefined;
       if (!existing) {
         this.#completePendingCompactions(active);
-        const item: HostAgentMessageItem | HostReasoningItem =
-          part.type === "text"
-            ? { type: "agentMessage", itemId: hostItemIdSchema.parse(part.id), text: part.text }
-            : { type: "reasoning", itemId: hostItemIdSchema.parse(part.id), text: part.text };
+        const item: HostAgentMessageItem | HostReasoningItem = {
+          type: part.type === "text" ? "agentMessage" : "reasoning",
+          itemId: hostItemIdSchema.parse(part.id),
+          text: part.text,
+        };
         active.items.set(part.id, { item, content: part.text, completed: false });
         this.#event({ type: "item.started", turnId: active.turnId, item });
-      } else if (typeof existing.content === "string" && part.text.startsWith(existing.content)) {
-        const suffix = part.text.slice(existing.content.length);
-        if (suffix) this.#appendText(active, part.id, suffix);
       } else if (typeof existing.content === "string" && existing.content !== part.text) {
-        throw new OpenCodeTransportError(
-          "protocolError",
-          `OpenCode Part '${part.id}' returned inconsistent streamed text`,
-        );
+        if (part.text.startsWith(existing.content))
+          this.#updateText(active, part.id, "append", part.text.slice(existing.content.length));
+        else if (!existing.content.startsWith(part.text) || terminal || ended)
+          this.#updateText(active, part.id, "replace", part.text);
       }
-      if (part.time?.end !== undefined)
-        this.#completeLiveItem(active, part.id, { status: "succeeded" });
+      if (ended) this.#completeLiveItem(active, part.id, { status: "succeeded" });
       return;
     }
     if (part.type === "tool") {
@@ -998,13 +996,13 @@ class OpenCodeHarnessSession implements HarnessSession, OpenCodeTransportListene
     // Terminal reconciliation reads the complete Part if the initial update was
     // missed entirely.
     if (!existing) return;
-    this.#appendText(active, partID, delta);
+    this.#updateText(active, partID, "append", delta);
   }
 
-  #appendText(active: ActiveTurn, partID: string, delta: string): void {
+  #updateText(active: ActiveTurn, partID: string, mode: "append" | "replace", text: string): void {
     const live = active.items.get(partID);
     if (!live || live.completed || typeof live.content !== "string") return;
-    live.content += delta;
+    live.content = mode === "append" ? live.content + text : text;
     if (live.item.type === "agentMessage" || live.item.type === "reasoning") {
       live.item = { ...live.item, text: live.content };
     }
@@ -1012,7 +1010,7 @@ class OpenCodeHarnessSession implements HarnessSession, OpenCodeTransportListene
       type: "item.updated",
       turnId: active.turnId,
       itemId: live.item.itemId,
-      update: { type: "text.append", text: delta },
+      update: mode === "append" ? { type: "text.append", text } : { type: "text.replace", text },
     });
   }
 
@@ -1221,7 +1219,7 @@ class OpenCodeHarnessSession implements HarnessSession, OpenCodeTransportListene
       ) {
         if (active.cancellationRequested) {
           for (const entry of assistants) {
-            for (const part of entry.parts) this.#projectPart(active, part);
+            for (const part of entry.parts) this.#projectPart(active, part, true);
           }
           this.#completeTurn(
             active,
@@ -1238,7 +1236,7 @@ class OpenCodeHarnessSession implements HarnessSession, OpenCodeTransportListene
         return;
       }
       for (const entry of assistants) {
-        for (const part of entry.parts) this.#projectPart(active, part);
+        for (const part of entry.parts) this.#projectPart(active, part, true);
       }
       active.terminalAssistant = terminal;
       const userMessageID = active.userMessageID as string;

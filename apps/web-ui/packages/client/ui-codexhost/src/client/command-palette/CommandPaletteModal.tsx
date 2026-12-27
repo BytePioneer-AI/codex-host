@@ -32,6 +32,7 @@ import {
   IconSettingsOutlineRegular,
   Modal,
   SlidingTabs,
+  StateDot,
   relativeTime,
   type SlidingTabOption,
 } from "@deepseek-ai/dsh-client-ui-primitives";
@@ -1092,14 +1093,14 @@ export function CommandPaletteModal({
 
           {(scope === "all" || scope === "messages") && messageSearchLoading && (
             <div className={css.inlineStatus} role="status">
-              <span className={css.spinner} aria-hidden="true" />
+              <StateDot state="ongoing" size={12} inheritColor />
               <span>{t("messages.loading")}</span>
             </div>
           )}
 
           {(scope === "all" || scope === "projects") && fileSearchLoading && (
             <div className={css.inlineStatus} role="status">
-              <span className={css.spinner} aria-hidden="true" />
+              <StateDot state="ongoing" size={12} inheritColor />
               <span>{t("files.loading")}</span>
             </div>
           )}

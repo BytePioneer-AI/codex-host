@@ -14,6 +14,7 @@ import {
   readKimiSessionSnapshot,
   readKimiSessionUsage,
 } from "../src/history.js";
+import { parseKimiUsage } from "../src/projection.js";
 
 describe("Kimi Code History & Diff", () => {
   let tempDir: string;
@@ -543,6 +544,28 @@ describe("Kimi Code History & Diff", () => {
     it("returns null when wire log contains no usage records", () => {
       expect(extractKimiUsageFromWireLog("", 200_000)).toBeNull();
       expect(extractKimiUsageFromWireLog('{"type":"metadata"}', 200_000)).toBeNull();
+    });
+
+    it("omits contextWindowTokens when wire log or usage update has no context token count", () => {
+      const outputOnlyWire = JSON.stringify({
+        type: "usage.record",
+        turnId: 0,
+        usage: { output: 42 },
+      });
+      const wireUsage = extractKimiUsageFromWireLog(outputOnlyWire, 200_000);
+      expect(wireUsage).toEqual({
+        inputTokens: 0,
+        outputTokens: 42,
+        cachedInputTokens: 0,
+        cacheWriteInputTokens: 0,
+        totalTokens: 42,
+      });
+
+      expect(parseKimiUsage({}, 200_000)).toBeNull();
+      expect(parseKimiUsage({ output: 42 }, 200_000)).toEqual({
+        outputTokens: 42,
+        totalTokens: 42,
+      });
     });
 
     it("reads usage for a located session via readKimiSessionUsage", async () => {

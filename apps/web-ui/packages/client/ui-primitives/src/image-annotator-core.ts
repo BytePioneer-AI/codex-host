@@ -150,6 +150,17 @@ export interface ImageAnnotatorLabels {
   readonly toastCorsError: string;
   readonly toastExportError: string;
   readonly toastTextTooTall?: string;
+  readonly zoomIn?: string;
+  readonly zoomOut?: string;
+  readonly zoomToggle?: string;
+  readonly zoomFit?: string;
+  readonly zoomFitTip?: string;
+  readonly zoomActual?: string;
+  readonly zoomActualTip?: string;
+  readonly zoomWidth?: string;
+  readonly zoomWidthTip?: string;
+  readonly zoomHudAria?: string;
+  readonly dimTitle?: string;
 }
 
 /** Default English labels used when an opener supplies only partial or omitted annotator labels. */
@@ -161,7 +172,7 @@ export const DEFAULT_IMAGE_ANNOTATOR_LABELS: ImageAnnotatorLabels = {
   stylePopoverAria: "Color and stroke width",
   colorsGroupAria: "Annotation color",
   sizesGroupAria: "Stroke width",
-  view: "View · V",
+  view: "Pan & Read · V (Hold Space or Middle-drag while annotating)",
   rect: "Rectangle · R",
   ellipse: "Ellipse · O",
   arrow: "Arrow · A",
@@ -193,6 +204,17 @@ export const DEFAULT_IMAGE_ANNOTATOR_LABELS: ImageAnnotatorLabels = {
   toastCorsError: "This cross-origin image cannot be exported due to CORS",
   toastExportError: "Failed to export annotated image",
   toastTextTooTall: "Text is taller than the image; shorten it or use a smaller size",
+  zoomIn: "Zoom in · +",
+  zoomOut: "Zoom out · -",
+  zoomToggle: "Toggle Fit / 1:1",
+  zoomFit: "Fit",
+  zoomFitTip: "Fit & stretch to window · F / 0",
+  zoomActual: "1:1",
+  zoomActualTip: "Actual pixels · 1",
+  zoomWidth: "Width",
+  zoomWidthTip: "Fit width & top-align (long images) · W",
+  zoomHudAria: "Image zoom and reading controls",
+  dimTitle: "Original image dimensions",
 };
 
 /** Merge optional caller-provided labels onto the English defaults. */

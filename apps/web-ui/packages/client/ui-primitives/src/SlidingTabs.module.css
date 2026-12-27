@@ -226,7 +226,7 @@
   flex: none;
   align-items: center;
   justify-content: center;
-  overflow: hidden;
+  overflow: visible;
   color: var(--dsw-alias-label-tertiary);
   transition: color var(--dsw-duration-instant) var(--dsw-ease-out);
 }

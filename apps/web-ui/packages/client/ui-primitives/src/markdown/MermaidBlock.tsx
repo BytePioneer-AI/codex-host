@@ -1,9 +1,21 @@
 /** Settled Mermaid fences with an expandable passive diagram and the original copyable source. */
 import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
+import {
+  FitToScreenIcon,
+  FullScreenIcon,
+  ZoomInIcon,
+  ZoomOutIcon,
+} from "@hugeicons/core-free-icons";
 import { renderMermaid } from "./mermaid.ts";
 import type { MermaidImage } from "./mermaid.ts";
-import { DiagramViewer, type DiagramViewerLabels } from "./DiagramViewer.tsx";
+import {
+  DiagramViewer,
+  DiagramViewport,
+  useDiagramZoom,
+  type DiagramViewerLabels,
+} from "./DiagramViewer.tsx";
+import { UiIcon } from "../UiIcon.tsx";
 import { Tooltip } from "../Tooltip.tsx";
 import css from "./MermaidBlock.module.css";
 
@@ -253,39 +265,12 @@ export function MermaidBlock({
   const { image } = current;
   return (
     <div className={css.block} data-mermaid-block>
-      <div className={css.header}>
-        <span className={css.title}>Mermaid</span>
-        <Tooltip label={labels.expand} side="top" portal>
-          <button
-            type="button"
-            className={css.expand}
-            aria-label={labels.expand}
-            onClick={() => setExpanded(true)}
-          >
-            <svg
-              width="16"
-              height="16"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.5"
-              aria-hidden="true"
-            >
-              <path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5" />
-            </svg>
-          </button>
-        </Tooltip>
-      </div>
-      <div className={css.viewport} tabIndex={0} role="region" aria-label={labels.diagram}>
-        <img
-          className={css.image}
-          src={image.src}
-          alt={labels.diagram}
-          width={image.width}
-          height={image.height}
-          onError={() => setResult({ code, dark })}
-        />
-      </div>
+      <DiagramPreview
+        image={image}
+        labels={labels}
+        onExpand={() => setExpanded(true)}
+        onError={() => setResult({ code, dark })}
+      />
       {expanded && (
         <DiagramViewer
           key={image.src}
@@ -301,5 +286,56 @@ export function MermaidBlock({
         {children}
       </details>
     </div>
+  );
+}
+
+function DiagramPreview({
+  image,
+  labels,
+  onExpand,
+  onError,
+}: {
+  readonly image: MermaidImage;
+  readonly labels: MermaidLabels;
+  readonly onExpand: () => void;
+  readonly onError: () => void;
+}): ReactNode {
+  const zoom = useDiagramZoom(image, 0);
+  const actions = [
+    { label: labels.zoomOut, icon: ZoomOutIcon, onClick: zoom.zoomOut, disabled: zoom.atMin },
+    { label: labels.zoomIn, icon: ZoomInIcon, onClick: zoom.zoomIn, disabled: zoom.atMax },
+    { label: labels.fit, icon: FitToScreenIcon, onClick: zoom.fit },
+    { label: labels.expand, icon: FullScreenIcon, onClick: onExpand },
+  ];
+  return (
+    <>
+      <div className={css.header}>
+        <span className={css.title}>Mermaid</span>
+        <div className={css.controls}>
+          {actions.map(({ label, icon, onClick, disabled }) => (
+            <Tooltip key={label} label={label} side="top" portal>
+              <button type="button" aria-label={label} onClick={onClick} disabled={disabled}>
+                <UiIcon icon={icon} size={17} />
+              </button>
+            </Tooltip>
+          ))}
+        </div>
+      </div>
+      <div
+        className={css.frame}
+        style={{
+          aspectRatio: image.width / image.height,
+          maxHeight: `min(55vh, 520px, ${image.height}px)`,
+        }}
+      >
+        <DiagramViewport
+          className={css.viewport}
+          image={image}
+          title={labels.diagram}
+          zoom={zoom}
+          onError={onError}
+        />
+      </div>
+    </>
   );
 }

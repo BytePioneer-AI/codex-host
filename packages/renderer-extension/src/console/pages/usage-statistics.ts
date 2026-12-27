@@ -37,6 +37,7 @@ import {
 import { summaryTiles } from "../usage/summary.js";
 import type { ConsoleMessages } from "../messages.js";
 import { createModelPricesDialog } from "../model-prices.js";
+import { createUsageReceiptDialog } from "../receipt.js";
 import { createRendererSettingsIcon } from "../../settings/icons.js";
 import type {
   RendererSettingsPageDefinition,
@@ -53,10 +54,11 @@ import {
 } from "../usage/charts.js";
 import {
   ComboBox,
+  attachSlidingIndicator,
   dataTable,
-  download,
   focusKey,
   rebuildKeepingFocus,
+  renderSegmentedInSlot,
   segmented,
   type Column,
   type TableState,
@@ -246,16 +248,30 @@ function slot<K>(map: Map<K, Totals>, key: K): Totals {
   return totals;
 }
 
-function csvCell(value: string | number): string {
-  const text = String(value);
-  return /[",\n]/u.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
-}
-
 /** The Monday on or before `date`. */
 function weekStart(date: string): string {
   const day = asDate(date);
   day.setDate(day.getDate() - ((day.getDay() + 6) % 7));
   return isoDate(day);
+}
+
+/** Today's YYYY-MM-DD date in the viewer's time zone for marking the in-progress trend bar. */
+function todayInTimeZone(timeZone: string): string {
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      timeZone,
+    }).formatToParts(new Date());
+    const year = parts.find((part) => part.type === "year")?.value;
+    const month = parts.find((part) => part.type === "month")?.value;
+    const day = parts.find((part) => part.type === "day")?.value;
+    if (year && month && day) return `${year}-${month}-${day}`;
+  } catch {
+    // Fall back to local clock date if the time zone is unavailable.
+  }
+  return isoDate(new Date());
 }
 
 /**
@@ -307,6 +323,8 @@ export function createUsageStatisticsPage(
       };
       let date: string | null = null;
       let unpricedOnly = false;
+      let breakdownTab: "model" | "harness" | "project" = "model";
+      let sessionsTab: "sessions" | "recent" = "sessions";
       let result: UsageStatisticsResult | null = null;
       let error: string | null = null;
       /** Machines the combined view could not read; the figures cover the others. */
@@ -393,6 +411,7 @@ export function createUsageStatisticsPage(
         mountController.signal,
         load,
       );
+      const receiptDialog = createUsageReceiptDialog(document, messages, mountController.signal);
 
       // --- Machine selector: each Host aggregates only its own machine ---------------------------
       /** Machines offered by the embedding entry; absent when it can reach only the local Host. */
@@ -526,28 +545,43 @@ export function createUsageStatisticsPage(
           view.autoRefreshMs === 0 ? "" : String(view.autoRefreshMs),
         );
       autoOptions();
-      const exportButton = h(
+      const receiptButton = h(
         document,
         "button",
         {
           type: "button",
-          className: "settings-command-button settings-command-button--secondary",
+          className: "console-usage-receipt-trigger",
+          "data-usage-receipt-trigger": "period",
           disabled: true,
         },
-        messages.exportCsv,
+        createRendererSettingsIcon("receipt", 14),
+        h(document, "span", {}, messages.receipt.trigger),
       );
-      exportButton.addEventListener("click", () => exportCsv());
-      function canExportCsv(): boolean {
+      function canOpenPeriodReceipt(): boolean {
         return (
           result !== null &&
+          result.totals.requests > 0 &&
           result.reading.complete &&
           activeSession !== null &&
           activeSession.hasPublished &&
           pendingHostIds.length === 0
         );
       }
-      function updateExportState(): void {
-        exportButton.disabled = !canExportCsv();
+      receiptButton.addEventListener("click", () => {
+        if (!canOpenPeriodReceipt() || !result) return;
+        receiptDialog.openPeriod({
+          result,
+          locale,
+          timeZone,
+          hostLabel: hostCombo.element.hidden ? null : hostName(view.hostId),
+          harnessName,
+          modelName,
+          projectName,
+          creditsIndex,
+        });
+      });
+      function updateReceiptState(): void {
+        receiptButton.disabled = !canOpenPeriodReceipt();
       }
       const header = h(
         document,
@@ -562,7 +596,7 @@ export function createUsageStatisticsPage(
           updated,
           refresh,
           auto.element,
-          exportButton,
+          receiptButton,
         ),
       );
 
@@ -576,6 +610,7 @@ export function createUsageStatisticsPage(
           changed();
         },
       });
+      modelCombo.element.dataset.filterCombo = "model";
       const projectCombo = new ComboBox(document, {
         label: messages.filterProject,
         searchLabel: messages.search,
@@ -586,17 +621,28 @@ export function createUsageStatisticsPage(
           changed();
         },
       });
+      projectCombo.element.dataset.filterCombo = "project";
       const rangeSlot = h(document, "div", { className: "console-usage-slot" });
-      const harnessSlot = h(document, "div", { className: "console-usage-slot" });
-      const chipSlot = h(document, "div", { className: "console-usage-slot console-usage-chips" });
+      const harnessSlot = h(document, "div", { className: "console-usage-harness-row" });
+      const chipSlot = h(document, "div", { className: "console-usage-chips" });
       const filters = h(
         document,
         "div",
-        { className: "console-usage-filters" },
-        rangeSlot,
+        { className: "console-usage-filter-stack" },
+        h(
+          document,
+          "div",
+          { className: "console-usage-filters" },
+          rangeSlot,
+          h(
+            document,
+            "div",
+            { className: "console-usage-filter-combos" },
+            modelCombo.element,
+            projectCombo.element,
+          ),
+        ),
         harnessSlot,
-        modelCombo.element,
-        projectCombo.element,
         chipSlot,
       );
       const hostStatusSlot = h(document, "div", { className: "console-usage-slot" });
@@ -615,24 +661,22 @@ export function createUsageStatisticsPage(
       const body = h(document, "div", { className: "console-usage" });
       const summarySlot = h(document, "div", { className: "console-usage-slot" });
       const trendSlot = h(document, "div", { className: "console-usage-slot" });
-      const harnessPanelSlot = h(document, "div", { className: "console-usage-slot" });
-      const modelPanelSlot = h(document, "div", { className: "console-usage-slot" });
-      const projectPanelSlot = h(document, "div", { className: "console-usage-slot" });
-      const hourlyPanelSlot = h(document, "div", { className: "console-usage-slot" });
-      const gridContainer = h(
+      const heroCard = h(
         document,
-        "div",
-        { className: "console-usage-grid" },
-        harnessPanelSlot,
-        modelPanelSlot,
-        projectPanelSlot,
-        hourlyPanelSlot,
+        "section",
+        { className: "console-usage-card", "data-usage-zone": "hero" },
+        summarySlot,
+        trendSlot,
       );
-      const recentSlot = h(document, "div", { className: "console-usage-slot" });
+      const breakdownSlot = h(document, "div", { className: "console-usage-slot" });
+      const hourlyPanelSlot = h(document, "div", { className: "console-usage-slot" });
       const sessionsSlot = h(document, "div", { className: "console-usage-slot" });
       let hasDashboardLayout = false;
       let trendController: AbortController | null = null;
       let hourlyController: AbortController | null = null;
+      let breakdownController: AbortController | null = null;
+      let sessionsController: AbortController | null = null;
+      let harnessController: AbortController | null = null;
 
       function createChartSignal(previous: AbortController | null): AbortController {
         previous?.abort();
@@ -641,13 +685,29 @@ export function createUsageStatisticsPage(
         return controller;
       }
 
+      function abortHarnessController(): void {
+        harnessController?.abort();
+        harnessController = null;
+      }
+
       function abortChartControllers(): void {
         trendController?.abort();
         trendController = null;
         hourlyController?.abort();
         hourlyController = null;
+        breakdownController?.abort();
+        breakdownController = null;
+        sessionsController?.abort();
+        sessionsController = null;
       }
-      mountController.signal.addEventListener("abort", abortChartControllers, { once: true });
+      mountController.signal.addEventListener(
+        "abort",
+        () => {
+          abortChartControllers();
+          abortHarnessController();
+        },
+        { once: true },
+      );
 
       /** A filter changed: reflect selection immediately, keep previous data dimmed, then fetch. */
       function changed(): void {
@@ -672,15 +732,11 @@ export function createUsageStatisticsPage(
 
       function setCopiedSession(id: string): void {
         copiedSession = id;
-        for (const container of [recentSlot, sessionsSlot]) {
-          for (const button of container.querySelectorAll<HTMLButtonElement>(
-            "[data-copy-session]",
-          )) {
-            button.textContent =
-              button.dataset.copySession === id
-                ? messages.copied
-                : (button.dataset.copyLabel ?? "");
-          }
+        for (const button of sessionsSlot.querySelectorAll<HTMLButtonElement>(
+          "[data-copy-session]",
+        )) {
+          button.textContent =
+            button.dataset.copySession === id ? messages.copied : (button.dataset.copyLabel ?? "");
         }
       }
 
@@ -703,29 +759,37 @@ export function createUsageStatisticsPage(
 
       // --- Rendering -----------------------------------------------------------------------------
       function renderRangeControl(): void {
-        rebuildKeepingFocus(rangeSlot, [
-          segmented(
-            document,
-            messages.label,
-            USAGE_STATISTICS_RANGES.map((value) => ({ value, label: messages.ranges[value] })),
-            view.range,
-            (value) => {
-              view.range = value;
-              changed();
-            },
-            "range",
-          ),
-        ]);
+        renderSegmentedInSlot(
+          rangeSlot,
+          document,
+          messages.label,
+          USAGE_STATISTICS_RANGES.map((value) => ({ value, label: messages.ranges[value] })),
+          view.range,
+          (value) => {
+            view.range = value;
+            changed();
+          },
+          "range",
+          mountController.signal,
+        );
       }
 
       function ensureDashboardLayout(): void {
         if (hasDashboardLayout) return;
         hasDashboardLayout = true;
-        body.replaceChildren(summarySlot, trendSlot, gridContainer, recentSlot, sessionsSlot);
+        body.replaceChildren(heroCard, breakdownSlot, hourlyPanelSlot, sessionsSlot);
       }
 
       function renderSummaryPanel(data: UsageStatisticsResult): void {
-        rebuildKeepingFocus(summarySlot, [summaryTiles(document, data.totals, messages, locale)]);
+        const singleDay = data.filters.date !== null || data.range === "today";
+        let dayCount = 1;
+        if (!singleDay) {
+          const first = data.from ?? data.daily[0]?.date ?? data.to;
+          dayCount = datesBetween(first, data.to).length;
+        }
+        rebuildKeepingFocus(summarySlot, [
+          summaryTiles(document, data.totals, messages, locale, { dayCount }),
+        ]);
       }
 
       function renderTrendPanel(data: UsageStatisticsResult): void {
@@ -739,16 +803,9 @@ export function createUsageStatisticsPage(
         rebuildKeepingFocus(trendSlot, [trendPanel(data, trendController.signal)]);
       }
 
-      function renderHarnessPanel(data: UsageStatisticsResult): void {
-        rebuildKeepingFocus(harnessPanelSlot, [harnessPanel(data)]);
-      }
-
-      function renderModelPanel(data: UsageStatisticsResult): void {
-        rebuildKeepingFocus(modelPanelSlot, [modelPanel(data)]);
-      }
-
-      function renderProjectPanel(data: UsageStatisticsResult): void {
-        rebuildKeepingFocus(projectPanelSlot, [projectPanel(data)]);
+      function renderBreakdownPanel(data: UsageStatisticsResult): void {
+        breakdownController = createChartSignal(breakdownController);
+        rebuildKeepingFocus(breakdownSlot, [breakdownPanel(data, breakdownController.signal)]);
       }
 
       function renderHourlyPanel(data: UsageStatisticsResult): void {
@@ -756,29 +813,16 @@ export function createUsageStatisticsPage(
         rebuildKeepingFocus(hourlyPanelSlot, [hourlyPanel(data, hourlyController.signal)]);
       }
 
-      function renderRecentPanel(data: UsageStatisticsResult): void {
-        rebuildKeepingFocus(
-          recentSlot,
-          data.recentSessions
-            ? [sessionsPanel(messages.recentSessions, data.recentSessions, "recent")]
-            : [],
-        );
-      }
-
       function renderSessionsPanel(data: UsageStatisticsResult): void {
-        rebuildKeepingFocus(sessionsSlot, [
-          sessionsPanel(messages.topSessions, data.sessions, "sessions"),
-        ]);
+        sessionsController = createChartSignal(sessionsController);
+        rebuildKeepingFocus(sessionsSlot, [mergedSessionsPanel(data, sessionsController.signal)]);
       }
 
       function renderMeasureDependentPanels(data: UsageStatisticsResult): void {
         if (!hasDashboardLayout) return;
         renderTrendPanel(data);
-        renderHarnessPanel(data);
-        renderModelPanel(data);
-        renderProjectPanel(data);
+        renderBreakdownPanel(data);
         renderHourlyPanel(data);
-        renderRecentPanel(data);
         renderSessionsPanel(data);
       }
 
@@ -811,24 +855,24 @@ export function createUsageStatisticsPage(
         ensureDashboardLayout();
         renderSummaryPanel(data);
         renderTrendPanel(data);
-        renderHarnessPanel(data);
-        renderModelPanel(data);
-        renderProjectPanel(data);
+        renderBreakdownPanel(data);
         renderHourlyPanel(data);
-        renderRecentPanel(data);
         renderSessionsPanel(data);
       }
 
       function render(): void {
         renderRangeControl();
         updatedText();
-        updateExportState();
+        updateReceiptState();
         if (!result) {
           abortChartControllers();
+          abortHarnessController();
           hasDashboardLayout = false;
           body.classList.remove("is-pending");
           rebuildKeepingFocus(harnessSlot, []);
+          harnessSlot.hidden = true;
           rebuildKeepingFocus(chipSlot, []);
+          chipSlot.hidden = true;
           modelCombo.element.hidden = true;
           projectCombo.element.hidden = true;
           hostStatusSlot.replaceChildren();
@@ -853,10 +897,12 @@ export function createUsageStatisticsPage(
       function renderFilters(data: UsageStatisticsResult): void {
         const harnesses = [...data.options.harnesses];
         if (view.harness && !harnesses.includes(view.harness)) harnesses.push(view.harness);
-        rebuildKeepingFocus(harnessSlot, [
-          segmented(
+        if (harnesses.length > 0) {
+          harnessSlot.hidden = false;
+          renderSegmentedInSlot(
+            harnessSlot,
             document,
-            messages.harness,
+            messages.filterHarness,
             [
               { value: "", label: messages.allHarnesses },
               ...harnesses.map((id) => ({ value: id, label: harnessName(id) })),
@@ -867,8 +913,16 @@ export function createUsageStatisticsPage(
               changed();
             },
             "harness",
-          ),
-        ]);
+            () => {
+              harnessController = createChartSignal(harnessController);
+              return harnessController.signal;
+            },
+          );
+        } else {
+          abortHarnessController();
+          rebuildKeepingFocus(harnessSlot, []);
+          harnessSlot.hidden = true;
+        }
         const modelKeys = data.options.models.map(keyOf);
         if (view.model && !modelKeys.includes(view.model)) modelKeys.unshift(view.model);
         modelCombo.element.hidden = false;
@@ -894,26 +948,57 @@ export function createUsageStatisticsPage(
           view.project,
         );
         const chips: Node[] = [];
-        if (date) {
+        const addChip = (key: string, label: string, title: string, onRemove: () => void): void => {
           const chip = focusKey(
             h(
               document,
               "button",
-              { type: "button", className: "console-usage-chip", title: messages.clearDay },
-              longDate.format(asDate(date)),
-              h(document, "span", { "aria-hidden": "true" }, " ✕"),
+              {
+                type: "button",
+                className: "console-usage-filter-chip",
+                "data-active-chip": key,
+                title,
+              },
+              h(document, "span", { className: "console-usage-filter-chip__label" }, label),
+              h(
+                document,
+                "span",
+                { className: "console-usage-filter-chip__x", "aria-hidden": "true" },
+                "✕",
+              ),
             ),
-            "chip:date",
+            `chip:${key}`,
           );
-          chip.addEventListener("click", () => selectDate(null));
+          chip.addEventListener("click", onRemove);
           chips.push(chip);
+        };
+        if (view.harness) {
+          addChip("harness", harnessName(view.harness), messages.clearFilter, () => {
+            view.harness = "";
+            changed();
+          });
         }
-        if (view.harness || view.model || view.project || date) {
+        if (view.model) {
+          addChip("model", modelName(view.model), messages.clearFilter, () => {
+            view.model = "";
+            changed();
+          });
+        }
+        if (view.project) {
+          addChip("project", projectName(view.project), messages.clearFilter, () => {
+            view.project = "";
+            changed();
+          });
+        }
+        if (date) {
+          addChip("date", longDate.format(asDate(date)), messages.clearDay, () => selectDate(null));
+        }
+        if (chips.length > 0) {
           const clear = focusKey(
             h(
               document,
               "button",
-              { type: "button", className: "console-usage-link" },
+              { type: "button", className: "console-usage-clear-filters" },
               messages.clearFilters,
             ),
             "chip:clear",
@@ -928,6 +1013,7 @@ export function createUsageStatisticsPage(
           chips.push(clear);
         }
         rebuildKeepingFocus(chipSlot, chips);
+        chipSlot.hidden = chips.length === 0;
       }
 
       function renderNotices(data: UsageStatisticsResult): void {
@@ -1012,15 +1098,33 @@ export function createUsageStatisticsPage(
           ranked.length > SERIES_COLORS.length ? ranked.slice(0, SERIES_COLORS.length - 1) : ranked;
         const seriesOf = (harness: string): string =>
           !stacked ? "all" : named.includes(harness) ? harness : OTHERS;
+        const othersTotals = emptyTotals();
+        for (const id of ranked) {
+          if (!named.includes(id)) {
+            const itemTotals = byHarness.get(id);
+            if (itemTotals) addTotals(othersTotals, itemTotals);
+          }
+        }
+        const seriesValue = (totals: Totals): string =>
+          view.measure === "cost" ? cost(totals) : tokenCount(totals, measured(totals, "tokens"));
         const series: Series[] = stacked
           ? [
               ...named.map((id, index) => ({
                 key: id,
                 label: harnessName(id),
                 color: SERIES_COLORS[index] ?? OTHERS_COLOR,
+                valueText: seriesValue(byHarness.get(id) ?? emptyTotals()),
+                active: view.harness === id,
               })),
               ...(ranked.length > named.length
-                ? [{ key: OTHERS, label: messages.others, color: OTHERS_COLOR }]
+                ? [
+                    {
+                      key: OTHERS,
+                      label: messages.others,
+                      color: OTHERS_COLOR,
+                      valueText: seriesValue(othersTotals),
+                    },
+                  ]
                 : []),
             ]
           : [
@@ -1028,6 +1132,9 @@ export function createUsageStatisticsPage(
                 key: "all",
                 label: ranked[0] ? harnessName(ranked[0]) : "",
                 color: SERIES_COLORS[0] ?? OTHERS_COLOR,
+                ...(ranked[0]
+                  ? { valueText: seriesValue(byHarness.get(ranked[0]) ?? emptyTotals()) }
+                  : {}),
               },
             ];
 
@@ -1037,6 +1144,7 @@ export function createUsageStatisticsPage(
             : granularity === "week"
               ? weekStart(day)
               : `${day.slice(0, 7)}-01`;
+        const todayKey = bucketKey(todayInTimeZone(timeZone));
         const buckets = new Map<string, Bucket>();
         for (const day of dates) {
           const key = bucketKey(day);
@@ -1075,6 +1183,7 @@ export function createUsageStatisticsPage(
               if (result) renderMeasureDependentPanels(result);
             },
             "measure",
+            signal,
           ),
           dates.length > 14
             ? segmented(
@@ -1092,43 +1201,51 @@ export function createUsageStatisticsPage(
                   if (result) renderTrendPanel(result);
                 },
                 "granularity",
+                signal,
               )
             : null,
         );
         return h(
           document,
-          "section",
-          { className: "console-panel" },
+          "div",
+          { className: "console-usage-hero__trend", "data-usage-zone": "trend" },
           h(
             document,
             "div",
-            { className: "console-panel__header" },
-            h(document, "h2", { className: "console-panel__title" }, messages.trend),
+            { className: "console-usage-card__header is-inset" },
+            h(document, "h2", { className: "console-usage-card__title" }, messages.trend),
             controls,
           ),
-          trendChart(document, {
-            key: "trend",
-            locale,
-            buckets: [...buckets.values()],
-            series,
-            measure: view.measure,
-            labels: {
-              cost: messages.cost,
-              tokens: messages.tokens,
-              hint: messages.chartHint,
-            },
-            selected: granularity === "day" ? date : null,
-            ...(granularity === "day" && dates.length > 1 ? { onSelect: selectDate } : {}),
-            ...(stacked
-              ? {
-                  onSeries: (key: string) => {
-                    if (key !== OTHERS) toggleFilter("harness", key);
-                  },
-                }
-              : {}),
-            pointer,
-            signal,
-          }),
+          h(
+            document,
+            "div",
+            { className: "console-usage-card__body" },
+            trendChart(document, {
+              key: "trend",
+              locale,
+              buckets: [...buckets.values()],
+              series,
+              measure: view.measure,
+              todayKey,
+              labels: {
+                cost: messages.cost,
+                tokens: messages.tokens,
+                hint: messages.chartHint,
+                todayPartial: messages.todayPartial,
+              },
+              selected: granularity === "day" ? date : null,
+              ...(granularity === "day" && dates.length > 1 ? { onSelect: selectDate } : {}),
+              ...(stacked
+                ? {
+                    onSeries: (key: string) => {
+                      if (key !== OTHERS) toggleFilter("harness", key);
+                    },
+                  }
+                : {}),
+              pointer,
+              signal,
+            }),
+          ),
         );
       }
 
@@ -1289,40 +1406,40 @@ export function createUsageStatisticsPage(
         return button;
       }
 
-      function panel(
-        title: string,
-        content: Node,
-        extra: Node | null = null,
-        wide = false,
-      ): HTMLElement {
-        return h(
-          document,
-          "section",
-          {
-            className: wide
-              ? "console-panel console-usage-panel is-wide"
-              : "console-panel console-usage-panel",
-          },
-          h(
-            document,
-            "div",
-            { className: "console-panel__header" },
-            h(document, "h2", { className: "console-panel__title" }, title),
-            extra,
-          ),
-          content,
-        );
-      }
-
       function tableOf<Row extends Totals>(
         key: "harness" | "model" | "project",
         rows: Row[],
         name: Column<Row>,
         selected: (row: Row) => boolean,
         costCell?: (row: Row) => string | HTMLElement,
-        options: { limit?: number; batchSize?: number; onUpdate?: () => void } = {},
+        options: {
+          limit?: number;
+          batchSize?: number;
+          footerTotals?: Totals;
+          footerCredits?: UsageStatisticsResult["credits"];
+          onUpdate?: () => void;
+        } = {},
       ): HTMLElement {
         const whole = rows.reduce((total, row) => total + measured(row, view.measure), 0);
+        const footerTotals = options.footerTotals;
+        const footerRow =
+          footerTotals && rows.length > 0
+            ? {
+                name: messages.total,
+                share:
+                  unmetered(footerTotals) ||
+                  (view.measure === "cost" && allUnpriced(footerTotals)) ||
+                  !(whole > 0)
+                    ? "—"
+                    : "100%",
+                requests: count(footerTotals.requests),
+                input: tokenCount(footerTotals, inputWithoutCache(footerTotals)),
+                cacheRead: tokenCount(footerTotals, footerTotals.cachedInputTokens),
+                output: tokenCount(footerTotals, footerTotals.outputTokens),
+                hit: cacheHitRate(footerTotals),
+                cost: creditCost(footerTotals, options.footerCredits),
+              }
+            : undefined;
         return dataTable(document, {
           key,
           columns: [name, ...figureColumns<Row>(whole, costCell)],
@@ -1336,6 +1453,7 @@ export function createUsageStatisticsPage(
                   fill(messages.showMoreBatch, { count: nextCount, remaining }),
               }
             : {}),
+          ...(footerRow ? { footerRow } : {}),
           sortLabel: (label) => fill(messages.sortBy, { name: label }),
           moreLabel: (hidden) => fill(messages.showMore, { count: hidden }),
           lessLabel: messages.showLess,
@@ -1347,53 +1465,112 @@ export function createUsageStatisticsPage(
         });
       }
 
-      function harnessPanel(data: UsageStatisticsResult): HTMLElement {
-        return panel(
-          messages.byHarness,
-          tableOf(
-            "harness",
-            data.byHarness,
-            {
-              key: "name",
-              label: messages.harness,
-              sort: (row) => harnessName(row.harness),
-              cell: (row) => rowFilter("harness", row.harness, harnessName(row.harness)),
-            },
-            (row) => view.harness === row.harness,
-            (row) => creditCost(row, creditsIndex.byHarness.get(row.harness), row.harness),
-            { onUpdate: () => result && renderHarnessPanel(result) },
-          ),
-        );
-      }
-
-      function modelPanel(data: UsageStatisticsResult): HTMLElement {
+      function breakdownPanel(data: UsageStatisticsResult, signal: AbortSignal): HTMLElement {
         const anyUnpriced = data.byModel.some((row) => row.unpricedRequests > 0);
         if (!anyUnpriced) unpricedOnly = false;
-        const rows = unpricedOnly
-          ? data.byModel.filter((row) => row.unpricedRequests > 0)
-          : data.byModel;
-        const toggle = anyUnpriced
-          ? focusKey(
-              h(
-                document,
-                "button",
-                {
-                  type: "button",
-                  className: "console-usage-chip",
-                  "aria-pressed": unpricedOnly ? "true" : "false",
-                },
-                messages.unpricedOnly,
-              ),
-              "model:unpriced",
-            )
-          : null;
-        toggle?.addEventListener("click", () => {
-          unpricedOnly = !unpricedOnly;
-          if (result) renderModelPanel(result);
+
+        const tabs: Array<{
+          key: "model" | "harness" | "project";
+          label: string;
+          count: number;
+          filtered: boolean;
+        }> = [
+          {
+            key: "model",
+            label: messages.byModel,
+            count: data.byModel.length,
+            filtered: view.model !== "",
+          },
+          {
+            key: "harness",
+            label: messages.byHarness,
+            count: data.byHarness.length,
+            filtered: view.harness !== "",
+          },
+          {
+            key: "project",
+            label: messages.byProject,
+            count: data.byProject.length,
+            filtered: view.project !== "",
+          },
+        ];
+
+        const tabStrip = h(
+          document,
+          "div",
+          {
+            className: "console-usage-tabs",
+            role: "tablist",
+            "aria-label": messages.breakdownTabs,
+          },
+          ...tabs.map((tab) => {
+            const active = breakdownTab === tab.key;
+            const button = h(
+              document,
+              "button",
+              {
+                type: "button",
+                role: "tab",
+                className: tab.filtered ? "console-usage-tab is-filtered" : "console-usage-tab",
+                "aria-selected": active ? "true" : "false",
+                "data-breakdown-tab": tab.key,
+              },
+              h(document, "span", {}, tab.label),
+              h(document, "span", { className: "console-usage-tab__count" }, count(tab.count)),
+              tab.filtered
+                ? h(document, "span", {
+                    className: "console-usage-tab__dot",
+                    "aria-hidden": "true",
+                  })
+                : null,
+            );
+            button.addEventListener("click", () => {
+              if (breakdownTab === tab.key) return;
+              breakdownTab = tab.key;
+              if (result) renderBreakdownPanel(result);
+            });
+            return focusKey(button, `breakdown:tab:${tab.key}`);
+          }),
+        );
+        attachSlidingIndicator(document, tabStrip, {
+          key: "breakdown-tabs",
+          activeSelector: '.console-usage-tab[aria-selected="true"]',
+          thumbClass: "console-usage-tabs__indicator",
+          mode: "underline",
+          signal,
         });
-        return panel(
-          messages.byModel,
-          tableOf(
+
+        let extra: Node | null = null;
+        let table: HTMLElement;
+
+        if (breakdownTab === "model") {
+          const rows = unpricedOnly
+            ? data.byModel.filter((row) => row.unpricedRequests > 0)
+            : data.byModel;
+          const subsetTotals = unpricedOnly
+            ? rows.reduce((acc, row) => addTotals(acc, row), emptyTotals())
+            : data.totals;
+          const toggle = anyUnpriced
+            ? focusKey(
+                h(
+                  document,
+                  "button",
+                  {
+                    type: "button",
+                    className: "console-usage-chip",
+                    "aria-pressed": unpricedOnly ? "true" : "false",
+                  },
+                  messages.unpricedOnly,
+                ),
+                "model:unpriced",
+              )
+            : null;
+          toggle?.addEventListener("click", () => {
+            unpricedOnly = !unpricedOnly;
+            if (result) renderBreakdownPanel(result);
+          });
+          extra = toggle;
+          table = tableOf(
             "model",
             rows,
             {
@@ -1431,7 +1608,13 @@ export function createUsageStatisticsPage(
                     h(
                       document,
                       "button",
-                      { type: "button", className: "console-link" },
+                      {
+                        type: "button",
+                        className:
+                          row.unpricedRequests > 0
+                            ? "console-link is-unpriced-cta"
+                            : "console-link",
+                      },
                       row.unpricedRequests > 0 ? messages.setPrice : messages.editPrice,
                     ),
                     `model:price:${model}`,
@@ -1445,16 +1628,32 @@ export function createUsageStatisticsPage(
             },
             (row) => view.model === keyOf(row.model),
             (row) => creditCost(row, creditsIndex.byModel.get(row.model)),
-            { onUpdate: () => result && renderModelPanel(result) },
-          ),
-          toggle,
-        );
-      }
-
-      function projectPanel(data: UsageStatisticsResult): HTMLElement {
-        return panel(
-          messages.byProject,
-          tableOf(
+            {
+              footerTotals: subsetTotals,
+              footerCredits: unpricedOnly ? undefined : data.credits,
+              onUpdate: () => result && renderBreakdownPanel(result),
+            },
+          );
+        } else if (breakdownTab === "harness") {
+          table = tableOf(
+            "harness",
+            data.byHarness,
+            {
+              key: "name",
+              label: messages.harness,
+              sort: (row) => harnessName(row.harness),
+              cell: (row) => rowFilter("harness", row.harness, harnessName(row.harness)),
+            },
+            (row) => view.harness === row.harness,
+            (row) => creditCost(row, creditsIndex.byHarness.get(row.harness), row.harness),
+            {
+              footerTotals: data.totals,
+              footerCredits: data.credits,
+              onUpdate: () => result && renderBreakdownPanel(result),
+            },
+          );
+        } else {
+          table = tableOf(
             "project",
             data.byProject,
             {
@@ -1471,38 +1670,77 @@ export function createUsageStatisticsPage(
             {
               limit: PROJECT_INITIAL_LIMIT,
               batchSize: PROJECT_BATCH_SIZE,
-              onUpdate: () => result && renderProjectPanel(result),
+              footerTotals: data.totals,
+              footerCredits: data.credits,
+              onUpdate: () => result && renderBreakdownPanel(result),
             },
+          );
+        }
+
+        return h(
+          document,
+          "section",
+          { className: "console-usage-card", "data-usage-zone": "breakdown" },
+          h(
+            document,
+            "div",
+            { className: "console-usage-card__header" },
+            tabStrip,
+            extra ? h(document, "div", { className: "console-usage-card__actions" }, extra) : null,
           ),
+          table,
         );
       }
 
       function hourlyPanel(data: UsageStatisticsResult, signal: AbortSignal): HTMLElement {
         const singleDay = data.filters.date !== null || data.range === "today";
-        return panel(
-          singleDay ? messages.hourlyDay : messages.hourly,
-          hourlyChart(document, {
-            cells: data.hourly.map((cell) => ({
-              weekday: cell.weekday,
-              hour: cell.hour,
-              totals: cell,
-            })),
-            measure: view.measure,
-            singleDay,
-            locale,
-            weekStartsOnMonday: !locale.startsWith("en"),
-            labels: { cost: messages.cost, tokens: messages.tokens },
-            signal,
-          }),
-          h(document, "span", { className: "console-muted console-usage-zone" }, timeZone),
+        return h(
+          document,
+          "section",
+          { className: "console-usage-card", "data-usage-zone": "hourly" },
+          h(
+            document,
+            "div",
+            { className: "console-usage-card__header" },
+            h(
+              document,
+              "h2",
+              { className: "console-usage-card__title" },
+              singleDay ? messages.hourlyDay : messages.hourly,
+            ),
+          ),
+          h(
+            document,
+            "div",
+            { className: "console-usage-card__body" },
+            hourlyChart(document, {
+              cells: data.hourly.map((cell) => ({
+                weekday: cell.weekday,
+                hour: cell.hour,
+                totals: cell,
+              })),
+              measure: view.measure,
+              singleDay,
+              locale,
+              weekStartsOnMonday: !locale.startsWith("en"),
+              labels: {
+                cost: messages.cost,
+                tokens: messages.tokens,
+                hint: messages.heatmapHint,
+                weekdayShare: messages.weekdayShare,
+              },
+              signal,
+            }),
+          ),
         );
       }
 
-      function sessionsPanel(
-        title: string,
-        rows: UsageStatisticsSession[],
-        tableKey: "sessions" | "recent",
-      ): HTMLElement {
+      function mergedSessionsPanel(data: UsageStatisticsResult, signal: AbortSignal): HTMLElement {
+        const hasRecent = data.recentSessions !== undefined;
+        const activeTab: "sessions" | "recent" =
+          hasRecent && sessionsTab === "recent" ? "recent" : "sessions";
+        const rows = activeTab === "recent" ? (data.recentSessions ?? []) : data.sessions;
+        const tableKey = activeTab;
         const columns: Column<UsageStatisticsSession>[] = [
           {
             key: "session",
@@ -1595,11 +1833,107 @@ export function createUsageStatisticsPage(
                   cell: (row: UsageStatisticsSession) => cost(row),
                 },
               ]),
+          {
+            key: "receipt",
+            label: "",
+            className: "console-usage-table__action",
+            cell: (row) => {
+              const id = `${row.harness}:${row.sessionId}`;
+              const trigger = focusKey(
+                h(
+                  document,
+                  "button",
+                  {
+                    type: "button",
+                    className: "console-usage-session-receipt",
+                    title: messages.receipt.trigger,
+                    "aria-label": `${messages.receipt.trigger}: ${row.title || messages.untitledSession}`,
+                    "data-session-receipt": id,
+                  },
+                  createRendererSettingsIcon("receipt", 13),
+                  h(document, "span", {}, messages.receipt.sessionTrigger),
+                ),
+                `${tableKey}:receipt:${id}`,
+              );
+              trigger.addEventListener("click", () => {
+                receiptDialog.openSession({
+                  session: row,
+                  locale,
+                  timeZone,
+                  harnessName,
+                  modelName,
+                  projectName,
+                });
+              });
+              return trigger;
+            },
+          },
         ];
-        return panel(
-          title,
+
+        const headerLead: Node = hasRecent
+          ? h(
+              document,
+              "div",
+              {
+                className: "console-usage-tabs",
+                role: "tablist",
+                "aria-label": messages.sessionsTabs,
+              },
+              ...(
+                [
+                  { key: "sessions", label: messages.topSessions, count: data.sessions.length },
+                  {
+                    key: "recent",
+                    label: messages.recentSessions,
+                    count: data.recentSessions?.length ?? 0,
+                  },
+                ] as const
+              ).map((tab) => {
+                const button = h(
+                  document,
+                  "button",
+                  {
+                    type: "button",
+                    role: "tab",
+                    className: "console-usage-tab",
+                    "aria-selected": activeTab === tab.key ? "true" : "false",
+                    "data-sessions-tab": tab.key,
+                  },
+                  h(document, "span", {}, tab.label),
+                  h(document, "span", { className: "console-usage-tab__count" }, count(tab.count)),
+                );
+                button.addEventListener("click", () => {
+                  if (sessionsTab === tab.key) return;
+                  sessionsTab = tab.key;
+                  if (result) renderSessionsPanel(result);
+                });
+                return focusKey(button, `sessions:tab:${tab.key}`);
+              }),
+            )
+          : h(document, "h2", { className: "console-usage-card__title" }, messages.topSessions);
+
+        if (hasRecent && headerLead instanceof HTMLElement) {
+          attachSlidingIndicator(document, headerLead, {
+            key: "sessions-tabs",
+            activeSelector: '.console-usage-tab[aria-selected="true"]',
+            thumbClass: "console-usage-tabs__indicator",
+            mode: "underline",
+            signal,
+          });
+        }
+
+        return h(
+          document,
+          "section",
+          { className: "console-usage-card", "data-usage-zone": "sessions" },
+          h(document, "div", { className: "console-usage-card__header" }, headerLead),
           rows.length === 0
-            ? h(document, "p", { className: "console-muted" }, messages.empty)
+            ? h(
+                document,
+                "div",
+                { className: "console-usage-table-empty" },
+                h(document, "p", { className: "console-muted" }, messages.empty),
+              )
             : dataTable(document, {
                 key: tableKey,
                 columns,
@@ -1611,55 +1945,9 @@ export function createUsageStatisticsPage(
                 lessLabel: messages.showLess,
                 onState: (state) => {
                   tables[tableKey] = state;
-                  if (!result) return;
-                  if (tableKey === "recent") renderRecentPanel(result);
-                  else renderSessionsPanel(result);
+                  if (result) renderSessionsPanel(result);
                 },
               }),
-          null,
-          true,
-        );
-      }
-
-      function exportCsv(): void {
-        if (!canExportCsv() || !result) return;
-        const lines = [
-          [
-            "date",
-            "harness",
-            "requests",
-            "input_without_cache",
-            "cache_read",
-            "cache_write",
-            "output",
-            "reasoning",
-            "cost_usd",
-            "unpriced_requests",
-          ].join(","),
-        ];
-        for (const row of result.daily) {
-          lines.push(
-            [
-              row.date,
-              harnessName(row.harness),
-              row.requests,
-              inputWithoutCache(row),
-              row.cachedInputTokens,
-              row.cacheWriteInputTokens,
-              row.outputTokens,
-              row.reasoningOutputTokens,
-              row.costUsd.toFixed(6),
-              row.unpricedRequests,
-            ]
-              .map(csvCell)
-              .join(","),
-          );
-        }
-        download(
-          document,
-          `codexhost-usage-${result.range}-${result.to}.csv`,
-          `${lines.join("\n")}\n`,
-          "text/csv;charset=utf-8",
         );
       }
 
@@ -1773,7 +2061,7 @@ export function createUsageStatisticsPage(
             // Wait for remaining hosts before transitioning to a full-page error state.
             pendingHostIds = pending;
             hostFailures = failures;
-            updateExportState();
+            updateReceiptState();
             return;
           }
           error = allHostsFailedMessage(failures);
@@ -1803,7 +2091,7 @@ export function createUsageStatisticsPage(
         }
         body.classList.remove("is-pending");
         updatedText();
-        updateExportState();
+        updateReceiptState();
 
         const dataUnchanged =
           prevResult !== null &&
@@ -1813,7 +2101,7 @@ export function createUsageStatisticsPage(
           if (!wasPublishedInSession || date !== previousDate) renderFilters(merged);
           if (projectLimitDirty) {
             projectLimitDirty = false;
-            if (hasDashboardLayout) renderProjectPanel(merged);
+            if (hasDashboardLayout && breakdownTab === "project") renderBreakdownPanel(merged);
           }
           const noticesChanged =
             !sameUsageReading(prevResult.reading, merged.reading) ||
@@ -2093,13 +2381,13 @@ export function createUsageStatisticsPage(
           hasPublished: false,
         };
         activeSession = session;
-        updateExportState();
+        updateReceiptState();
         if (result !== null) body.classList.add("is-pending");
         void context.runLatest((signal) => runSession(session, signal), {
           success() {
             if (mountController.signal.aborted || activeSession !== session) return;
             body.classList.remove("is-pending");
-            updateExportState();
+            updateReceiptState();
             schedule();
           },
           failure(failure) {
@@ -2115,7 +2403,14 @@ export function createUsageStatisticsPage(
         });
       }
 
-      context.content.replaceChildren(header, prices.element, filters, notices, body);
+      context.content.replaceChildren(
+        header,
+        prices.element,
+        receiptDialog.element,
+        filters,
+        notices,
+        body,
+      );
       render();
       void refreshHarnessNames(false);
       if (usageHosts && view.hostId !== ALL_USAGE_HOSTS) {

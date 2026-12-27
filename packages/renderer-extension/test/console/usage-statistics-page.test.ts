@@ -7,6 +7,13 @@ import {
   createUsageStatisticsPage,
   type RendererUsageStatisticsRequest,
 } from "../../src/console/pages/usage-statistics.js";
+import { buildPeriodRunReceipt } from "../../src/console/receipt.js";
+import {
+  buildReceiptBarcode,
+  receiptFileName,
+  renderRunReceiptToCanvas,
+} from "../../src/console/receipt-image.js";
+import { indexUsageCredits } from "../../src/console/usage/credits.js";
 import { emptyTotals } from "../../src/console/usage/format.js";
 import { ALL_USAGE_HOSTS } from "../../src/console/usage/usage-hosts.js";
 import { RendererSettingsPageScope } from "../../src/settings/core.js";
@@ -381,23 +388,24 @@ describe("usage statistics page performance & lifecycle", () => {
 
       const summaryNode = content.querySelector(".console-usage-tiles")!;
       const trendSvgNode = content.querySelector("svg.console-usage-chart")!;
-      const modelTableNode = content
-        .querySelector('[data-focus-key="model:sort:name"]')!
-        .closest("table")!;
       const sessionsTableNode = content
         .querySelector('[data-focus-key="sessions:copy:claude-code:sess-1"]')!
         .closest("table")!;
 
-      // 1. Sorting By Harness updates ONLY the harness table; trend SVG & model table stay untouched.
+      // 1. Switching breakdown tab to Harness and sorting updates ONLY the breakdown ledger;
+      // summary tiles, trend SVG & sessions table stay untouched.
+      content.querySelector<HTMLButtonElement>('[data-breakdown-tab="harness"]')!.click();
       const harnessSortBtn = content.querySelector<HTMLButtonElement>(
         '[data-focus-key="harness:sort:name"]',
       )!;
       harnessSortBtn.click();
       expect(content.querySelector(".console-usage-tiles")).toBe(summaryNode);
       expect(content.querySelector("svg.console-usage-chart")).toBe(trendSvgNode);
-      expect(content.querySelector('[data-focus-key="model:sort:name"]')?.closest("table")).toBe(
-        modelTableNode,
-      );
+      expect(
+        content
+          .querySelector('[data-focus-key="sessions:copy:claude-code:sess-1"]')
+          ?.closest("table"),
+      ).toBe(sessionsTableNode);
 
       // 2. Copy session ID updates ONLY the button text without rebuilding the sessions table.
       const copyBtn = content.querySelector<HTMLButtonElement>(
@@ -413,7 +421,8 @@ describe("usage statistics page performance & lifecycle", () => {
           ?.closest("table"),
       ).toBe(sessionsTableNode);
 
-      // 3. Project table initially renders 10 rows and expands incrementally by 50 without rebuilding trend SVG.
+      // 3. Project tab initially renders 10 rows and expands incrementally by 50 without rebuilding trend SVG.
+      content.querySelector<HTMLButtonElement>('[data-breakdown-tab="project"]')!.click();
       const projectRows = () =>
         content
           .querySelector('[data-focus-key="project:sort:name"]')!
@@ -491,8 +500,8 @@ describe("usage statistics page performance & lifecycle", () => {
     const { content, dispose } = mountPage(request, hosts);
     try {
       await vi.advanceTimersByTimeAsync(0);
-      const exportBtn = content.querySelector<HTMLButtonElement>(
-        ".console-usage-toolbar .settings-command-button",
+      const receiptBtn = content.querySelector<HTMLButtonElement>(
+        '[data-usage-receipt-trigger="period"]',
       )!;
       // Local renders immediately, flaky transport AbortError enters error notice immediately (not stuck pending).
       expect(content.querySelector('[data-tile="cost"] strong')?.textContent).toBe("$4.00");
@@ -500,14 +509,14 @@ describe("usage statistics page performance & lifecycle", () => {
       expect(content.querySelector(".console-usage-notices")?.textContent).toContain(
         "Loading Hung Box",
       );
-      expect(exportBtn.disabled).toBe(true);
+      expect(receiptBtn.disabled).toBe(true);
 
-      // Advance past 20s per-host read timeout: Hung Box transitions to timeout error, export unlocks.
+      // Advance past 20s per-host read timeout: Hung Box transitions to timeout error, receipt unlocks.
       await vi.advanceTimersByTimeAsync(20_000);
       expect(content.querySelector('[data-tile="cost"] strong')?.textContent).toBe("$4.00");
       expect(content.querySelector(".console-usage-notices")?.textContent).toContain("Hung Box");
       expect(content.querySelector(".console-usage-notices")?.textContent).toContain("20s");
-      expect(exportBtn.disabled).toBe(false);
+      expect(receiptBtn.disabled).toBe(false);
 
       // Late resolution from the timed-out attempt must be ignored.
       lateHungReply.resolve(makeResult({ totals: totals(9, 999.0, 900) }));
@@ -683,15 +692,8 @@ describe("usage statistics page performance & lifecycle", () => {
     }
   });
 
-  it("blocks CSV export while reading.complete is false and unlocks once reading completes", async () => {
+  it("blocks period receipt while reading.complete is false and unlocks once reading completes", async () => {
     vi.useFakeTimers();
-    const createObjectUrl = vi.fn(() => "blob:mock");
-    const revokeObjectUrl = vi.fn();
-    vi.stubGlobal("URL", {
-      ...URL,
-      createObjectURL: createObjectUrl,
-      revokeObjectURL: revokeObjectUrl,
-    });
     const request: RendererUsageStatisticsRequest = async (method, params) => {
       if (method === "codexhost/harness/plugins/list") return { plugins: [] };
       const complete = (params as UsageStatisticsParams).waitForRefresh === true;
@@ -704,21 +706,107 @@ describe("usage statistics page performance & lifecycle", () => {
     const { content, dispose } = mountPage(request);
     try {
       await vi.advanceTimersByTimeAsync(0);
-      const exportBtn = content.querySelector<HTMLButtonElement>(
-        ".console-usage-toolbar .settings-command-button",
+      const receiptBtn = content.querySelector<HTMLButtonElement>(
+        '[data-usage-receipt-trigger="period"]',
       )!;
-      expect(exportBtn.disabled).toBe(true);
-      exportBtn.disabled = false;
-      exportBtn.click();
-      expect(createObjectUrl).not.toHaveBeenCalled();
+      const dialog = content.querySelector<HTMLDialogElement>("dialog.console-receipt-dialog")!;
+      expect(receiptBtn.disabled).toBe(true);
+      receiptBtn.disabled = false;
+      receiptBtn.click();
+      expect(dialog.hasAttribute("open")).toBe(false);
 
-      // A completed refresh should unlock export without waiting for the next two-second tick.
+      // A completed refresh should unlock the receipt without waiting for the next two-second tick.
       await vi.advanceTimersByTimeAsync(150);
-      expect(exportBtn.disabled).toBe(false);
-      exportBtn.click();
-      expect(createObjectUrl).toHaveBeenCalledTimes(1);
+      expect(receiptBtn.disabled).toBe(false);
+      receiptBtn.click();
+      expect(dialog.hasAttribute("open")).toBe(true);
     } finally {
-      vi.unstubAllGlobals();
+      dispose();
+    }
+  });
+
+  it("blocks period receipt while a new filter query has not published its current generation", async () => {
+    const replies: ReturnType<typeof deferred<UsageStatisticsResult>>[] = [];
+    const request = vi.fn<RendererUsageStatisticsRequest>((method) => {
+      if (method === "codexhost/harness/plugins/list") return Promise.resolve({ plugins: [] });
+      const d = deferred<UsageStatisticsResult>();
+      replies.push(d);
+      return d.promise;
+    });
+
+    const { content, dispose } = mountPage(request);
+    try {
+      await flushMicrotasks();
+      const receiptBtn = content.querySelector<HTMLButtonElement>(
+        '[data-usage-receipt-trigger="period"]',
+      )!;
+      const dialog = content.querySelector<HTMLDialogElement>("dialog.console-receipt-dialog")!;
+      expect(receiptBtn.disabled).toBe(true);
+
+      replies[0]!.resolve(makeResult({ range: "30d", totals: totals(1, 2.0) }));
+      await flushMicrotasks();
+      expect(receiptBtn.disabled).toBe(false);
+
+      // Switch to 7d: previous 30d data stays dimmed, but period receipt is disabled & blocked.
+      content.querySelector<HTMLButtonElement>('[data-focus-key="range:7d"]')!.click();
+      await flushMicrotasks();
+      expect(receiptBtn.disabled).toBe(true);
+      receiptBtn.disabled = false;
+      receiptBtn.click();
+      expect(dialog.hasAttribute("open")).toBe(false);
+
+      // Once 7d resolves, period receipt unlocks and opens the current generation.
+      replies[1]!.resolve(makeResult({ range: "7d", totals: totals(1, 9.0) }));
+      await flushMicrotasks();
+      expect(receiptBtn.disabled).toBe(false);
+      receiptBtn.click();
+      expect(dialog.hasAttribute("open")).toBe(true);
+    } finally {
+      dispose();
+    }
+  });
+
+  it("closes only the receipt dialog on Escape without closing an outer settings modal listener", async () => {
+    const outerEscape = vi.fn();
+    // Simulate Web SettingsRoot/useModalLayer, which registers a bubble listener before the page mounts.
+    document.addEventListener("keydown", outerEscape);
+    const request: RendererUsageStatisticsRequest = async (method) => {
+      if (method === "codexhost/harness/plugins/list") return { plugins: [] };
+      return makeResult({ totals: totals(2, 4) });
+    };
+
+    const { content, dispose } = mountPage(request);
+    try {
+      await flushMicrotasks();
+      const receiptBtn = content.querySelector<HTMLButtonElement>(
+        '[data-usage-receipt-trigger="period"]',
+      )!;
+      const dialog = content.querySelector<HTMLDialogElement>("dialog.console-receipt-dialog")!;
+      receiptBtn.click();
+      expect(dialog.hasAttribute("open")).toBe(true);
+
+      const firstEscape = new KeyboardEvent("keydown", {
+        key: "Escape",
+        bubbles: true,
+        cancelable: true,
+        composed: true,
+      });
+      dialog.dispatchEvent(firstEscape);
+      expect(firstEscape.defaultPrevented).toBe(true);
+      expect(dialog.hasAttribute("open")).toBe(false);
+      expect(outerEscape).not.toHaveBeenCalled();
+
+      // Once the receipt is closed, a subsequent Escape reaches the outer settings modal.
+      const secondEscape = new KeyboardEvent("keydown", {
+        key: "Escape",
+        bubbles: true,
+        cancelable: true,
+        composed: true,
+      });
+      dialog.dispatchEvent(secondEscape);
+      expect(outerEscape).toHaveBeenCalledTimes(1);
+    } finally {
+      document.removeEventListener("keydown", outerEscape);
       dispose();
     }
   });
@@ -747,54 +835,6 @@ describe("usage statistics page performance & lifecycle", () => {
       await vi.advanceTimersByTimeAsync(2_000);
       expect(content.querySelector('[data-tile="cost"] strong')?.textContent).toBe("$3.00");
     } finally {
-      dispose();
-    }
-  });
-
-  it("blocks CSV export while a new filter query has not published its current generation", async () => {
-    const createObjectUrl = vi.fn(() => "blob:mock");
-    const revokeObjectUrl = vi.fn();
-    vi.stubGlobal("URL", {
-      ...URL,
-      createObjectURL: createObjectUrl,
-      revokeObjectURL: revokeObjectUrl,
-    });
-    const replies: ReturnType<typeof deferred<UsageStatisticsResult>>[] = [];
-    const request = vi.fn<RendererUsageStatisticsRequest>((method) => {
-      if (method === "codexhost/harness/plugins/list") return Promise.resolve({ plugins: [] });
-      const d = deferred<UsageStatisticsResult>();
-      replies.push(d);
-      return d.promise;
-    });
-
-    const { content, dispose } = mountPage(request);
-    try {
-      await flushMicrotasks();
-      const exportBtn = content.querySelector<HTMLButtonElement>(
-        ".console-usage-toolbar .settings-command-button",
-      )!;
-      expect(exportBtn.disabled).toBe(true);
-
-      replies[0]!.resolve(makeResult({ range: "30d", totals: totals(1, 2.0) }));
-      await flushMicrotasks();
-      expect(exportBtn.disabled).toBe(false);
-
-      // Switch to 7d: previous 30d data stays dimmed, but CSV export is disabled & blocked.
-      content.querySelector<HTMLButtonElement>('[data-focus-key="range:7d"]')!.click();
-      await flushMicrotasks();
-      expect(exportBtn.disabled).toBe(true);
-      exportBtn.disabled = false; // Even bypassing DOM disabled attribute must be blocked in exportCsv().
-      exportBtn.click();
-      expect(createObjectUrl).not.toHaveBeenCalled();
-
-      // Once 7d resolves, export is re-enabled and downloads the current generation.
-      replies[1]!.resolve(makeResult({ range: "7d", totals: totals(1, 9.0) }));
-      await flushMicrotasks();
-      expect(exportBtn.disabled).toBe(false);
-      exportBtn.click();
-      expect(createObjectUrl).toHaveBeenCalledTimes(1);
-    } finally {
-      vi.unstubAllGlobals();
       dispose();
     }
   });
@@ -828,22 +868,26 @@ describe("usage statistics page performance & lifecycle", () => {
       await flushMicrotasks();
       expect(pluginReplies).toHaveLength(2);
 
+      const readHarnessOptionLabels = () =>
+        [
+          ...content.querySelectorAll<HTMLButtonElement>(
+            '[data-segmented-key="harness"] .console-usage-segment',
+          ),
+        ].map((item) => item.textContent?.trim() ?? "");
+
       // Newer forced read resolves first with "Claude Fresh", older initial read resolves later with "Claude Stale".
       pluginReplies[1]!.resolve({
         plugins: [{ id: "claude-code", name: "Claude Fresh", version: "1.0.0" }],
       });
       await flushMicrotasks();
-      expect(content.querySelector('[data-focus-key="harness:claude-code"]')?.textContent).toBe(
-        "Claude Fresh",
-      );
+      expect(readHarnessOptionLabels()).toContain("Claude Fresh");
 
       pluginReplies[0]!.resolve({
         plugins: [{ id: "claude-code", name: "Claude Stale", version: "1.0.0" }],
       });
       await flushMicrotasks();
-      expect(content.querySelector('[data-focus-key="harness:claude-code"]')?.textContent).toBe(
-        "Claude Fresh",
-      );
+      expect(readHarnessOptionLabels()).toContain("Claude Fresh");
+      expect(readHarnessOptionLabels()).not.toContain("Claude Stale");
 
       // Switch host away and back: cached local name must still be "Claude Fresh" (never overwritten).
       const hostBtn = content.querySelector<HTMLButtonElement>(
@@ -855,9 +899,7 @@ describe("usage statistics page performance & lifecycle", () => {
       ];
       options.find((item) => item.textContent?.includes("Studio"))!.click();
       await flushMicrotasks();
-      expect(content.querySelector('[data-focus-key="harness:claude-code"]')?.textContent).toBe(
-        "Remote Claude",
-      );
+      expect(readHarnessOptionLabels()).toContain("Remote Claude");
 
       hostBtn.click();
       const backOptions = [
@@ -865,9 +907,7 @@ describe("usage statistics page performance & lifecycle", () => {
       ];
       backOptions.find((item) => item.textContent?.includes("This machine"))!.click();
       await flushMicrotasks();
-      expect(content.querySelector('[data-focus-key="harness:claude-code"]')?.textContent).toBe(
-        "Claude Fresh",
-      );
+      expect(readHarnessOptionLabels()).toContain("Claude Fresh");
       // Returning to local reused the cache without issuing a 3rd plugin read.
       expect(pluginReplies).toHaveLength(2);
     } finally {
@@ -1098,18 +1138,20 @@ describe("usage statistics page performance & lifecycle", () => {
 
     const { content, dispose } = mountPage(request);
     try {
+      const readHarnessOptionLabels = () =>
+        [
+          ...content.querySelectorAll<HTMLButtonElement>(
+            '[data-segmented-key="harness"] .console-usage-segment',
+          ),
+        ].map((item) => item.textContent?.trim() ?? "");
       await flushMicrotasks();
-      expect(content.querySelector('[data-focus-key="harness:claude-code"]')?.textContent).toBe(
-        "Claude Code",
-      );
+      expect(readHarnessOptionLabels()).toContain("Claude Code");
 
       // Manual refresh forces readHostPlugins(hostId, true); failure must keep cached "Claude Code".
       content.querySelector<HTMLButtonElement>(".console-usage-icon-button")!.click();
       await flushMicrotasks();
       expect(pluginCalls).toBe(2);
-      expect(content.querySelector('[data-focus-key="harness:claude-code"]')?.textContent).toBe(
-        "Claude Code",
-      );
+      expect(readHarnessOptionLabels()).toContain("Claude Code");
     } finally {
       dispose();
     }
@@ -1287,6 +1329,773 @@ describe("usage statistics page performance & lifecycle", () => {
       expect(content.querySelector(".console-muted")).not.toBeNull();
     } finally {
       dispose();
+    }
+  });
+});
+
+describe("usage statistics run receipt", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
+      configurable: true,
+      writable: true,
+      value: vi.fn(),
+    });
+    if (typeof HTMLDialogElement !== "undefined" && !HTMLDialogElement.prototype.close) {
+      HTMLDialogElement.prototype.close = vi.fn(function (this: HTMLDialogElement) {
+        this.removeAttribute("open");
+      });
+    }
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    document.body.innerHTML = "";
+    window.localStorage.clear();
+  });
+
+  it("opens the TUFFUI thermal period receipt without CSV/timezone/filler subtitle, caps default rows at 6, renders barcode & GitHub link, and exports/copies PNG", async () => {
+    const clipboardWrite = vi.fn(async (items: FakeClipboardItem[]) => {
+      const png = items[0]?.items["image/png"];
+      if (png) await png;
+    });
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { write: clipboardWrite },
+    });
+    class FakeClipboardItem {
+      constructor(readonly items: Record<string, Blob | Promise<Blob>>) {}
+    }
+    vi.stubGlobal("ClipboardItem", FakeClipboardItem);
+
+    const createObjectUrl = vi.fn(() => "blob:receipt-png");
+    const revokeObjectUrl = vi.fn();
+    vi.stubGlobal("URL", {
+      ...URL,
+      createObjectURL: createObjectUrl,
+      revokeObjectURL: revokeObjectUrl,
+    });
+    vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation((callback) => {
+      callback(new Blob([new Uint8Array([137, 80, 78, 71])], { type: "image/png" }));
+    });
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => undefined);
+
+    const richTotals = {
+      ...emptyTotals(),
+      requests: 12,
+      inputTokens: 120_000,
+      cachedInputTokens: 80_000,
+      cacheWriteInputTokens: 10_000,
+      cacheKnownInputTokens: 120_000,
+      cacheHitCachedInputTokens: 80_000,
+      cacheHitInputTokens: 120_000,
+      outputTokens: 15_000,
+      reasoningOutputTokens: 4_000,
+      costUsd: 2.34,
+      unpricedRequests: 2,
+      unmeteredRequests: 0,
+    };
+
+    const extraModels = Array.from({ length: 8 }, (_, idx) => ({
+      model: `model-${idx + 1}`,
+      harnessPricedRequests: 0,
+      ...emptyTotals(),
+      requests: idx + 1,
+      inputTokens: 40_000,
+      cachedInputTokens: 20_000,
+      cacheKnownInputTokens: 40_000,
+      cacheHitCachedInputTokens: 20_000,
+      cacheHitInputTokens: 40_000,
+      outputTokens: 5_000,
+      costUsd: Number((1.0 - idx * 0.1).toFixed(2)),
+      unpricedRequests: idx === 7 ? 2 : 0,
+    }));
+
+    const request = vi.fn<RendererUsageStatisticsRequest>((method) => {
+      if (method === "codexhost/harness/plugins/list") {
+        return Promise.resolve({
+          plugins: [
+            { id: "claude-code", name: "Claude Code", version: "1.0.0" },
+            { id: "codex-usage", name: "Codex", version: "1.0.0" },
+          ],
+        });
+      }
+      return Promise.resolve(
+        makeResult({
+          totals: richTotals,
+          credits: [
+            {
+              harness: "codex-usage",
+              model: "model-8",
+              credits: 303.821164,
+              reportedRequests: 2,
+              requests: 2,
+            },
+          ],
+          byHarness: [
+            {
+              harness: "claude-code",
+              ...richTotals,
+              requests: 8,
+              costUsd: 1.84,
+              unpricedRequests: 0,
+            },
+            {
+              harness: "codex-usage",
+              ...emptyTotals(),
+              requests: 4,
+              inputTokens: 20_000,
+              outputTokens: 5_000,
+              costUsd: 0.5,
+              unpricedRequests: 2,
+            },
+          ],
+          byModel: extraModels,
+        }),
+      );
+    });
+
+    const { content, dispose } = mountPage(request);
+    try {
+      await flushMicrotasks();
+
+      // Export CSV button & timezone pill are removed.
+      expect(content.querySelector(".console-usage-toolbar")?.textContent).not.toContain(
+        "Export CSV",
+      );
+      expect(content.querySelector(".console-usage-zone")).toBeNull();
+
+      const trigger = content.querySelector<HTMLButtonElement>(
+        '[data-usage-receipt-trigger="period"]',
+      );
+      expect(trigger).not.toBeNull();
+      expect(trigger?.disabled).toBe(false);
+
+      trigger?.click();
+      const dialog = content.querySelector<HTMLDialogElement>("dialog.console-receipt-dialog");
+      expect(dialog?.hasAttribute("open")).toBe(true);
+      expect(dialog?.querySelector('[data-receipt-kind="period"]')).not.toBeNull();
+
+      // Unfiltered receipt omits filler subtitle & timezone; renders zigzag tear, TOTAL pill, barcode, GitHub link.
+      expect(dialog?.querySelector(".console-receipt__subtitle")).toBeNull();
+      expect(dialog?.querySelector(".console-receipt__timestamp")?.textContent).toBe(
+        "2026-11-16 – 2026-12-15",
+      );
+      expect(dialog?.querySelector("svg.console-receipt__tear")).not.toBeNull();
+      expect(dialog?.querySelector(".console-receipt__total-pill")).not.toBeNull();
+      expect(dialog?.querySelector("svg.console-receipt__barcode-svg")).not.toBeNull();
+      expect(dialog?.querySelector(".console-receipt__barcode-code")?.textContent).toBe(
+        "ch-20261116-20261215",
+      );
+      const ghLink = dialog?.querySelector<HTMLAnchorElement>("a.console-receipt__github");
+      expect(ghLink?.href).toBe("https://github.com/BytePioneer-AI/codex-host");
+      expect(ghLink?.textContent).toContain("github.com/BytePioneer-AI/codex-host");
+
+      // Default caps at 5 items + 1 "Other 3 items" row; two-column name/amount without ×count.
+      const items = dialog?.querySelectorAll(".console-receipt__item") ?? [];
+      expect(items).toHaveLength(6);
+      expect(items[5]?.textContent).toContain("Other 3 items");
+      expect(dialog?.querySelector(".console-receipt__item-qty")).toBeNull();
+      expect(items[0]?.querySelector(".console-receipt__item-main")?.textContent).not.toContain(
+        "×",
+      );
+      const firstDetail = items[0]?.querySelector(".console-receipt__item-detail")?.textContent;
+      expect(firstDetail).toBe("20K in · 5K out");
+      expect(firstDetail).not.toContain("cache");
+      expect(firstDetail).not.toContain("unpriced");
+      expect(firstDetail).not.toContain("credits");
+
+      // Summary stays restrained and bottom footnotes are completely omitted.
+      expect(dialog?.querySelector(".console-receipt__footnote")).toBeNull();
+      const text = dialog?.textContent ?? "";
+      expect(text).toContain("TOKEN USAGE RECEIPT");
+      expect(text).toContain("$2.34");
+      expect(text).toContain("30,000");
+      expect(text).toContain("80,000");
+      expect(text).toContain("66.7%");
+      expect(text).not.toContain("Excludes 2 unpriced requests.");
+      expect(text).not.toContain("Native credits");
+
+      // Expanding shows all 8 items inside .console-receipt__items without removing barcode or tear.
+      dialog?.querySelector<HTMLButtonElement>('[data-receipt-expand="true"]')?.click();
+      expect(dialog?.querySelectorAll(".console-receipt__item")).toHaveLength(8);
+      expect(dialog?.querySelector("svg.console-receipt__tear")).not.toBeNull();
+      expect(dialog?.querySelector("svg.console-receipt__barcode-svg")).not.toBeNull();
+
+      // Switching to By Harness shows resolved plugin names.
+      dialog?.querySelector<HTMLButtonElement>('[data-receipt-mode="harness"]')?.click();
+      expect(dialog?.textContent).toContain("Claude Code");
+      expect(dialog?.textContent).toContain("Codex");
+
+      // Save image triggers PNG download; Copy image writes image/png to clipboard; Copy text is gone.
+      expect(dialog?.querySelector('[data-receipt-copy="true"]')).toBeNull();
+      dialog?.querySelector<HTMLButtonElement>('[data-receipt-save="true"]')?.click();
+      await flushMicrotasks();
+      expect(createObjectUrl).toHaveBeenCalledTimes(1);
+
+      dialog?.querySelector<HTMLButtonElement>('[data-receipt-copy-image="true"]')?.click();
+      // Clipboard write must start synchronously inside the click gesture with a PNG Blob Promise.
+      expect(clipboardWrite).toHaveBeenCalledTimes(1);
+      const writtenItem = clipboardWrite.mock.calls[0]?.[0]?.[0];
+      expect(writtenItem?.items["image/png"]).toBeInstanceOf(Promise);
+      await flushMicrotasks();
+
+      // Escape closes the dialog.
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      expect(dialog?.hasAttribute("open")).toBe(false);
+
+      // Reopen and close by clicking the backdrop (dialog itself).
+      trigger?.click();
+      expect(dialog?.hasAttribute("open")).toBe(true);
+      dialog?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      expect(dialog?.hasAttribute("open")).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+      dispose();
+    }
+  });
+
+  it("renders filtered receipt subtitle when scoped, builds deterministic barcode, and draws 2x canvas in light and dark themes", () => {
+    const data = makeResult({
+      filters: {
+        harness: "claude-code",
+        model: null,
+        unknownModel: false,
+        project: "/workspace/alpha",
+        unknownProject: false,
+        date: null,
+      },
+    });
+    const receipt = buildPeriodRunReceipt({
+      result: data,
+      messages: consoleMessages("zh-CN").usageStatistics,
+      locale: "zh-CN",
+      timeZone: "Asia/Shanghai",
+      harnessName: () => "Claude Code",
+      modelName: (key) => key,
+      projectName: () => "alpha",
+      creditsIndex: indexUsageCredits(data.credits),
+    });
+
+    expect(receipt.subtitle).toBe("Claude Code · alpha");
+    expect(receipt.timestamp).toBe("2026-11-16 – 2026-12-15");
+    expect(receipt.timestamp).not.toContain("Asia/Shanghai");
+    expect(receiptFileName(receipt)).toBe("codexhost-usage-receipt-2026-12-15.png");
+    expect(buildReceiptBarcode(receipt.barcodeValue)).toEqual(
+      buildReceiptBarcode(receipt.barcodeValue),
+    );
+
+    const lightCanvas = renderRunReceiptToCanvas({ receipt, theme: "light", scale: 2, document });
+    const darkCanvas = renderRunReceiptToCanvas({ receipt, theme: "dark", scale: 2, document });
+    expect(lightCanvas.width).toBe((360 + 28 * 2) * 2);
+    expect(lightCanvas.height).toBeGreaterThan(0);
+    expect(darkCanvas.width).toBe(lightCanvas.width);
+  });
+
+  it("keeps all Harness credit lines and source labels for a shared unpriced model", () => {
+    const sharedTotals = {
+      ...emptyTotals(),
+      requests: 3,
+      inputTokens: 10_000,
+      outputTokens: 1_000,
+      unpricedRequests: 3,
+    };
+    const multiData = makeResult({
+      totals: sharedTotals,
+      byModel: [
+        { model: "shared-auto", harnessPricedRequests: 0, ...sharedTotals },
+        { model: "solo-auto", harnessPricedRequests: 0, ...sharedTotals },
+      ],
+      credits: [
+        {
+          harness: "workbuddy",
+          model: "shared-auto",
+          credits: 14.81,
+          reportedRequests: 2,
+          requests: 2,
+        },
+        {
+          harness: "codebuddy",
+          model: "shared-auto",
+          credits: 2,
+          reportedRequests: 1,
+          requests: 1,
+        },
+        {
+          harness: "workbuddy",
+          model: "solo-auto",
+          credits: 5.5,
+          reportedRequests: 1,
+          requests: 1,
+        },
+      ],
+    });
+    const receipt = buildPeriodRunReceipt({
+      result: multiData,
+      messages: consoleMessages("en").usageStatistics,
+      locale: "en",
+      timeZone: "UTC",
+      harnessName: (id) => (id === "workbuddy" ? "WorkBuddy" : "CodeBuddy"),
+      modelName: (key) => key,
+      projectName: (key) => key,
+      creditsIndex: indexUsageCredits(multiData.credits),
+    });
+
+    expect(receipt.items[0]).toMatchObject({
+      label: "shared-auto",
+      amount: "WorkBuddy 14.81 credits",
+      extraAmounts: ["CodeBuddy 2 credits"],
+      muted: false,
+    });
+    expect(receipt.items[1]).toMatchObject({
+      label: "solo-auto",
+      amount: "WorkBuddy 5.5 credits",
+      muted: false,
+    });
+    expect(receipt.items[1]?.extraAmounts).toBeUndefined();
+  });
+
+  it("opens single-session receipts with real token breakdown and honest unpriced state", async () => {
+    const request = vi.fn<RendererUsageStatisticsRequest>((method) => {
+      if (method === "codexhost/harness/plugins/list") {
+        return Promise.resolve({
+          plugins: [
+            { id: "claude-code", name: "Claude Code", version: "1.0.0" },
+            { id: "codex-usage", name: "Codex", version: "1.0.0" },
+          ],
+        });
+      }
+      return Promise.resolve(
+        makeResult({
+          sessions: [
+            {
+              harness: "claude-code",
+              sessionId: "sess-priced-1",
+              project: "/workspace/alpha",
+              title: "Refactor receipt modal",
+              models: ["claude-sonnet-4"],
+              firstAtMs: 1_700_000_000_000,
+              lastAtMs: 1_700_000_252_000,
+              requests: 6,
+              inputTokens: 50_000,
+              cachedInputTokens: 32_000,
+              cacheWriteInputTokens: 6_000,
+              cacheKnownInputTokens: 50_000,
+              cacheHitCachedInputTokens: 32_000,
+              cacheHitInputTokens: 50_000,
+              outputTokens: 4_200,
+              reasoningOutputTokens: 1_100,
+              costUsd: 0.412,
+              unpricedRequests: 0,
+              unmeteredRequests: 0,
+            },
+            {
+              harness: "codex-usage",
+              sessionId: "sess-unpriced-2",
+              project: "/workspace/beta",
+              title: "Custom model run",
+              models: ["local-custom-llm"],
+              firstAtMs: 1_700_000_000_000,
+              lastAtMs: 1_700_000_060_000,
+              requests: 3,
+              inputTokens: 9_000,
+              cachedInputTokens: 0,
+              cacheWriteInputTokens: 0,
+              cacheKnownInputTokens: 0,
+              cacheHitCachedInputTokens: 0,
+              cacheHitInputTokens: 0,
+              outputTokens: 1_500,
+              reasoningOutputTokens: 0,
+              costUsd: 0,
+              unpricedRequests: 3,
+              unmeteredRequests: 0,
+            },
+          ],
+          recentSessions: [],
+        }),
+      );
+    });
+
+    const { content, dispose } = mountPage(request);
+    try {
+      await flushMicrotasks();
+      const pricedTrigger = content.querySelector<HTMLButtonElement>(
+        '[data-session-receipt="claude-code:sess-priced-1"]',
+      );
+      expect(pricedTrigger).not.toBeNull();
+      pricedTrigger?.click();
+
+      const dialog = content.querySelector<HTMLDialogElement>("dialog.console-receipt-dialog");
+      expect(dialog?.hasAttribute("open")).toBe(true);
+      expect(dialog?.querySelector('[data-receipt-kind="session"]')).not.toBeNull();
+
+      const pricedText = dialog?.textContent ?? "";
+      expect(pricedText).toContain("AGENT RUN RECEIPT");
+      expect(pricedText).toContain("Refactor receipt modal");
+      expect(pricedText).toContain("Claude Code");
+      expect(pricedText).toContain("12,000"); // 50,000 - 32,000 - 6,000 non-cached input
+      expect(pricedText).toContain("32,000"); // cache read
+      expect(pricedText).toContain("6,000"); // cache write
+      expect(pricedText).toContain("4,200"); // output
+      expect(pricedText).toContain("1,100"); // thinking inside output
+      expect(pricedText).toContain("64%"); // cache hit
+      expect(pricedText).toContain("$0.412");
+      expect(pricedText).toContain("sess-priced-1");
+
+      // Close and open the unpriced session: must show "—" instead of $0.00 and omit redundant footnotes.
+      dialog?.querySelector<HTMLButtonElement>('[data-receipt-close="true"]')?.click();
+      expect(dialog?.hasAttribute("open")).toBe(false);
+
+      const unpricedTrigger = content.querySelector<HTMLButtonElement>(
+        '[data-session-receipt="codex-usage:sess-unpriced-2"]',
+      );
+      unpricedTrigger?.click();
+
+      const totalVal = dialog?.querySelector(".console-receipt__total-value")?.textContent;
+      expect(totalVal).toBe("—");
+      expect(dialog?.querySelector(".console-receipt__footnote")).toBeNull();
+      expect(dialog?.textContent).not.toContain("$0.00");
+    } finally {
+      dispose();
+    }
+  });
+});
+
+describe("usage statistics 4-zone ledger overhaul", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
+      configurable: true,
+      writable: true,
+      value: vi.fn(),
+    });
+    if (typeof HTMLDialogElement !== "undefined" && !HTMLDialogElement.prototype.close) {
+      HTMLDialogElement.prototype.close = vi.fn(function (this: HTMLDialogElement) {
+        this.removeAttribute("open");
+      });
+    }
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    document.body.innerHTML = "";
+    window.localStorage.clear();
+  });
+
+  it("renders AffectUI Clean unified Hero Card, 1-row filter bar with removable chips, tabbed Breakdown with tfoot totals, DeliveryHeatmap, and merged Sessions tabs", async () => {
+    const today = new Date();
+    const todayIso = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
+    const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
+    const yesterdayIso = `${yesterday.getFullYear()}-${String(yesterday.getMonth() + 1).padStart(2, "0")}-${String(yesterday.getDate()).padStart(2, "0")}`;
+
+    const richTotals = {
+      ...emptyTotals(),
+      requests: 10,
+      inputTokens: 100_000,
+      cachedInputTokens: 60_000,
+      cacheWriteInputTokens: 10_000,
+      cacheKnownInputTokens: 100_000,
+      cacheHitCachedInputTokens: 60_000,
+      cacheHitInputTokens: 100_000,
+      outputTokens: 20_000,
+      costUsd: 5.25,
+    };
+
+    const request = vi.fn<RendererUsageStatisticsRequest>((method, params) => {
+      if (method === "codexhost/harness/plugins/list") {
+        return Promise.resolve({
+          plugins: [
+            { id: "claude-code", name: "Claude Code", version: "1.0.0" },
+            { id: "codex-usage", name: "Codex", version: "1.0.0" },
+          ],
+        });
+      }
+      const typed = params as UsageStatisticsParams;
+      if (typed.range === "today") {
+        return Promise.resolve(
+          makeResult({
+            range: "today",
+            from: todayIso,
+            to: todayIso,
+            totals: totals(2, 1.25, 200),
+            daily: [{ date: todayIso, harness: "claude-code", ...totals(2, 1.25, 200) }],
+            hourly: [{ weekday: today.getDay(), hour: 14, ...totals(2, 1.25, 200) }],
+          }),
+        );
+      }
+      return Promise.resolve(
+        makeResult({
+          range: "7d",
+          from: yesterdayIso,
+          to: todayIso,
+          filters: {
+            harness: typed.harness ?? null,
+            model: typed.model ?? null,
+            unknownModel: typed.unknownModel ?? false,
+            project: typed.project ?? null,
+            unknownProject: typed.unknownProject ?? false,
+            date: typed.date ?? null,
+          },
+          totals: richTotals,
+          daily: [
+            { date: yesterdayIso, harness: "claude-code", ...totals(4, 2.0, 8_000) },
+            { date: todayIso, harness: "claude-code", ...totals(4, 2.25, 8_000) },
+            { date: todayIso, harness: "codex-usage", ...totals(2, 1.0, 4_000) },
+          ],
+          hourly: [
+            { weekday: 1, hour: 10, ...totals(4, 2.0, 8_000) },
+            { weekday: 3, hour: 15, ...totals(6, 3.25, 12_000) },
+          ],
+          byModel: [
+            { model: "claude-sonnet-4", harnessPricedRequests: 0, ...totals(6, 4.25, 16_000) },
+            {
+              model: "custom-unpriced",
+              harnessPricedRequests: 0,
+              ...totals(4, 0, 4_000),
+              unpricedRequests: 4,
+            },
+          ],
+          byHarness: [
+            { harness: "claude-code", ...totals(8, 4.25, 16_000) },
+            { harness: "codex-usage", ...totals(2, 1.0, 4_000) },
+          ],
+          byProject: [
+            { project: "/workspace/alpha", ...totals(7, 3.75, 14_000) },
+            { project: "/workspace/beta", ...totals(3, 1.5, 6_000) },
+          ],
+        }),
+      );
+    });
+
+    const { content, dispose } = mountPage(request);
+    try {
+      await flushMicrotasks();
+
+      // Filter bar: range segmented control + Model/Project ComboBoxes + expanded Harness segmented row; chips hidden when idle.
+      expect(content.querySelector('[data-filter-combo="harness"]')).toBeNull();
+      expect(
+        content.querySelector('[data-segmented-key="range"] .console-usage-segmented__thumb'),
+      ).not.toBeNull();
+      expect(
+        content.querySelector('[data-segmented-key="harness"] .console-usage-segmented__thumb'),
+      ).not.toBeNull();
+      expect(content.querySelector('[data-filter-combo="model"]')).not.toBeNull();
+      expect(content.querySelector('[data-filter-combo="project"]')).not.toBeNull();
+      expect(content.querySelector<HTMLElement>(".console-usage-chips")?.hidden).toBe(true);
+
+      // Unified Hero Card: 3-column hairline KPI strip + embedded trend chart; no sparkline / RGB bar / green meter.
+      const hero = content.querySelector('[data-usage-zone="hero"]')!;
+      expect(hero).not.toBeNull();
+      expect(hero.querySelector('[data-tile="cost"] svg.console-usage-sparkline')).toBeNull();
+      expect(hero.querySelector('[data-tile="cost"]')?.textContent).toContain("10 requests");
+      expect(hero.querySelectorAll('[data-tile="tokens"] .console-usage-segbar__seg')).toHaveLength(
+        0,
+      );
+      const tokensValue = hero.querySelector<HTMLElement>('[data-tile="tokens"] strong')!;
+      expect(tokensValue.textContent).toBe("120K");
+      expect(tokensValue.title).toBe("120,000");
+      expect(hero.querySelector('[data-tile="cache"] strong')?.textContent).toBe("60%");
+      expect(hero.querySelector('[data-tile="cache"] .console-usage-meter__fill')).toBeNull();
+
+      // Embedded trend chart: Today's bar renders solid (no diagonal hatch) & bottom Harness legend displays totals.
+      expect(hero.querySelector('[data-usage-zone="trend"] g[data-today="true"]')).not.toBeNull();
+      expect(hero.querySelector('[data-usage-zone="trend"] defs pattern')).toBeNull();
+      const legendItems = hero.querySelectorAll(
+        '[data-usage-zone="trend"] .console-usage-legend__item',
+      );
+      expect(legendItems.length).toBe(2);
+      expect(legendItems[0]?.textContent).toContain("Claude Code");
+      expect(legendItems[0]?.textContent).toContain("$4.25");
+
+      // Selecting Harness from the expanded segmented row reveals removable filter chips and clears cleanly.
+      const claudeHarnessBtn = content.querySelector<HTMLButtonElement>(
+        '[data-focus-key="harness:claude-code"]',
+      )!;
+      expect(claudeHarnessBtn).not.toBeNull();
+      claudeHarnessBtn.click();
+      await flushMicrotasks();
+      expect(content.querySelector<HTMLElement>(".console-usage-chips")?.hidden).toBe(false);
+      expect(content.querySelector('[data-active-chip="harness"]')?.textContent).toContain(
+        "Claude Code",
+      );
+      content.querySelector<HTMLButtonElement>('[data-active-chip="harness"]')!.click();
+      await flushMicrotasks();
+      expect(content.querySelector<HTMLElement>(".console-usage-chips")?.hidden).toBe(true);
+
+      // Breakdown single-layer card: underline tabs with counts + clean tfoot totals row.
+      const breakdown = () => content.querySelector('[data-usage-zone="breakdown"]')!;
+      expect(
+        breakdown().querySelector('[data-breakdown-tab="model"]')?.getAttribute("aria-selected"),
+      ).toBe("true");
+      expect(
+        breakdown().querySelector('[data-breakdown-tab="model"] .console-usage-tab__count')
+          ?.textContent,
+      ).toBe("2");
+      expect(breakdown().querySelector('[data-focus-key="model:unpriced"]')).not.toBeNull();
+      const tfoot = breakdown().querySelector("table tfoot")!;
+      expect(tfoot).not.toBeNull();
+      expect(tfoot.textContent).toContain("Total");
+      expect(tfoot.textContent).toContain("10");
+      expect(tfoot.textContent).toContain("60%");
+      expect(tfoot.textContent).toContain("$5.25");
+
+      // Switching tabs keeps single Breakdown card and switches dimensions cleanly.
+      breakdown().querySelector<HTMLButtonElement>('[data-breakdown-tab="harness"]')!.click();
+      expect(
+        breakdown().querySelector('[data-breakdown-tab="harness"]')?.getAttribute("aria-selected"),
+      ).toBe("true");
+      expect(breakdown().querySelector('[data-focus-key="harness:sort:name"]')).not.toBeNull();
+      expect(breakdown().querySelector("table tfoot")?.textContent).toContain("$5.25");
+
+      breakdown().querySelector<HTMLButtonElement>('[data-breakdown-tab="project"]')!.click();
+      expect(breakdown().querySelector('[data-focus-key="project:sort:name"]')).not.toBeNull();
+      expect(breakdown().querySelector("table tfoot")?.textContent).toContain("$5.25");
+
+      // DeliveryHeatmap renders 24 dot-matrix summary cols, 7x24 slot cells, and 7 weekday rails.
+      const hourly = content.querySelector('[data-usage-zone="hourly"]')!;
+      expect(hourly.querySelectorAll(".console-usage-heatmap__dotcol")).toHaveLength(24);
+      expect(hourly.querySelectorAll(".console-usage-heatmap__cell")).toHaveLength(7 * 24);
+      expect(hourly.querySelectorAll(".console-usage-heatmap__rail")).toHaveLength(7);
+
+      // Keyboard navigation highlights the vertical guide column and reveals the tooltip.
+      const heatmapGrid = hourly.querySelector<HTMLElement>(".console-usage-heatmap")!;
+      heatmapGrid.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+      expect(hourly.querySelectorAll(".is-col-active").length).toBeGreaterThan(0);
+      expect(hourly.querySelector<HTMLElement>(".console-usage-tooltip")?.hidden).toBe(false);
+      heatmapGrid.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      expect(hourly.querySelectorAll(".is-col-active")).toHaveLength(0);
+
+      // Merged Sessions card switches between Top and Latest tabs preserving Receipt trigger.
+      const sessions = () => content.querySelector('[data-usage-zone="sessions"]')!;
+      expect(
+        sessions().querySelector('[data-sessions-tab="sessions"]')?.getAttribute("aria-selected"),
+      ).toBe("true");
+      expect(
+        sessions().querySelector('[data-session-receipt="claude-code:sess-1"]'),
+      ).not.toBeNull();
+
+      sessions().querySelector<HTMLButtonElement>('[data-sessions-tab="recent"]')!.click();
+      expect(
+        sessions().querySelector('[data-sessions-tab="recent"]')?.getAttribute("aria-selected"),
+      ).toBe("true");
+      expect(sessions().querySelector('[data-session-receipt="codex:sess-2"]')).not.toBeNull();
+      expect(sessions().querySelector('[data-session-receipt="claude-code:sess-1"]')).toBeNull();
+
+      // Single-day range hides trend inside Hero Card and switches DeliveryHeatmap to 24h bars.
+      content.querySelector<HTMLButtonElement>('[data-focus-key="range:today"]')!.click();
+      await flushMicrotasks();
+      expect(content.querySelector('[data-usage-zone="trend"]')).toBeNull();
+      expect(content.querySelectorAll(".console-usage-hours__column")).toHaveLength(24);
+    } finally {
+      dispose();
+    }
+  });
+
+  it("disconnects previous ResizeObservers when sliding tab panels re-render or harnessSlot is replaced or cleared", async () => {
+    const observers: Array<{
+      elements: Element[];
+      disconnect: ReturnType<typeof vi.fn>;
+    }> = [];
+    const OriginalResizeObserver = window.ResizeObserver;
+    class TrackingResizeObserver {
+      elements: Element[] = [];
+      disconnect = vi.fn();
+      observe(el: Element) {
+        this.elements.push(el);
+      }
+      unobserve() {}
+    }
+    window.ResizeObserver = class {
+      private inner = new TrackingResizeObserver();
+      constructor() {
+        observers.push(this.inner);
+      }
+      observe(el: Element) {
+        this.inner.observe(el);
+      }
+      unobserve() {
+        this.inner.unobserve();
+      }
+      disconnect() {
+        this.inner.disconnect();
+      }
+    } as unknown as typeof ResizeObserver;
+
+    const isBreakdownTabs = (el: Element) =>
+      el.matches(".console-usage-tabs") && el.closest('[data-usage-zone="breakdown"]') !== null;
+    const isSessionsTabs = (el: Element) =>
+      el.matches(".console-usage-tabs") && el.closest('[data-usage-zone="sessions"]') !== null;
+    const isHarnessSegmented = (el: Element) => el.matches('[data-segmented-key="harness"]');
+
+    const findActiveObservers = (match: (el: Element) => boolean) =>
+      observers.filter((obs) => obs.elements.some(match));
+
+    let harnesses = ["claude-code", "codex"];
+    let failNext = false;
+    const request = vi.fn<RendererUsageStatisticsRequest>((method) => {
+      if (method === "codexhost/harness/plugins/list") return Promise.resolve({ plugins: [] });
+      if (failNext) return Promise.reject(new Error("boom"));
+      return Promise.resolve(
+        makeResult({
+          options: {
+            harnesses,
+            models: ["claude-sonnet-4"],
+            projects: ["/workspace/alpha"],
+          },
+        }),
+      );
+    });
+
+    const { content, dispose } = mountPage(request);
+    try {
+      await flushMicrotasks();
+
+      const breakdownObs1 = findActiveObservers(isBreakdownTabs);
+      const sessionsObs1 = findActiveObservers(isSessionsTabs);
+      const harnessObs1 = findActiveObservers(isHarnessSegmented);
+      expect(breakdownObs1).toHaveLength(1);
+      expect(sessionsObs1).toHaveLength(1);
+      expect(harnessObs1).toHaveLength(1);
+
+      // Re-rendering breakdown tabs disconnects the previous breakdown ResizeObserver only.
+      content.querySelector<HTMLButtonElement>('[data-breakdown-tab="harness"]')!.click();
+      expect(breakdownObs1[0]!.disconnect).toHaveBeenCalledTimes(1);
+      expect(sessionsObs1[0]!.disconnect).toHaveBeenCalledTimes(0);
+      expect(harnessObs1[0]!.disconnect).toHaveBeenCalledTimes(0);
+      const breakdownObs2 = findActiveObservers(isBreakdownTabs).at(-1)!;
+      expect(breakdownObs2.disconnect).toHaveBeenCalledTimes(0);
+
+      // Re-rendering sessions tabs disconnects the previous sessions ResizeObserver only.
+      content.querySelector<HTMLButtonElement>('[data-sessions-tab="recent"]')!.click();
+      expect(sessionsObs1[0]!.disconnect).toHaveBeenCalledTimes(1);
+      expect(breakdownObs2.disconnect).toHaveBeenCalledTimes(0);
+      expect(harnessObs1[0]!.disconnect).toHaveBeenCalledTimes(0);
+      const sessionsObs2 = findActiveObservers(isSessionsTabs).at(-1)!;
+
+      // Replacing harnessSlot options disconnects the previous harness ResizeObserver and attaches a new one.
+      harnesses = ["claude-code", "codex", "gemini"];
+      content.querySelector<HTMLButtonElement>('[data-focus-key="range:7d"]')!.click();
+      await flushMicrotasks();
+      expect(harnessObs1[0]!.disconnect).toHaveBeenCalledTimes(1);
+      const harnessObs2 = findActiveObservers(isHarnessSegmented).at(-1)!;
+      expect(harnessObs2).not.toBe(harnessObs1[0]);
+      expect(harnessObs2.disconnect).toHaveBeenCalledTimes(0);
+
+      // Clearing result (result === null) disconnects the active harness and tab ResizeObservers.
+      const latestBreakdown = findActiveObservers(isBreakdownTabs).at(-1)!;
+      const latestSessions = findActiveObservers(isSessionsTabs).at(-1)!;
+      failNext = true;
+      content.querySelector<HTMLButtonElement>('[data-focus-key="range:90d"]')!.click();
+      await flushMicrotasks();
+      expect(harnessObs2.disconnect).toHaveBeenCalledTimes(1);
+      expect(latestBreakdown.disconnect).toHaveBeenCalledTimes(1);
+      expect(latestSessions.disconnect).toHaveBeenCalledTimes(1);
+      expect(sessionsObs2.disconnect).toHaveBeenCalledTimes(1);
+    } finally {
+      dispose();
+      window.ResizeObserver = OriginalResizeObserver;
     }
   });
 });

@@ -1,3 +1,4 @@
+import { normalizeAdapterSelection } from "./stored-model-ref.js";
 import type { HarnessAdapter, HarnessSession } from "@codexhost/harness-adapter";
 import type { StoredThreadRecordV1 } from "@codexhost/mapping-store";
 import {
@@ -42,6 +43,10 @@ import type {
   ExternalThreadResolution,
   ExternalThreadRuntime,
 } from "./external-thread-runtime.js";
+import {
+  hasCompleteNativePermissionSettings,
+  nativeInheritedPermissionSettings,
+} from "./codex-runtime/native-permission-presets.js";
 import { officialCodexModelSelection } from "./official-codex-model-ref.js";
 import { roleInstructions, roleSnapshot as buildRoleSnapshot } from "./role-threads.js";
 import { buildThreadHandoffPackage, type BuildThreadHandoffInput } from "./thread-handoff.js";
@@ -306,6 +311,7 @@ export async function executeThreadHandoff(
   let latestPlan: TodoPlan | null = null;
   let sourceRoleSnapshot: ThreadRoleSnapshot | undefined;
   let sourceProjectlessWorkspace: StoredThreadRecordV1["projectlessWorkspace"];
+  let inheritedOfficialPermissions: JsonObject | undefined;
 
   if (location.kind === "official") {
     let response: JsonObject;
@@ -354,6 +360,28 @@ export async function executeThreadHandoff(
     turns = Array.isArray(thread.turns)
       ? thread.turns.filter((turn): turn is JsonObject => isRecord(turn))
       : [];
+    if (targetHarnessId === "codex") {
+      const readSource: JsonObject = { ...thread, ...(result ?? {}) };
+      let permissionSource = readSource;
+      if (!hasCompleteNativePermissionSettings(readSource)) {
+        const resumed = await input
+          .requestOfficial("thread/resume", {
+            threadId: params.sourceThreadId,
+            excludeTurns: true,
+          })
+          .catch(() => null);
+        if (resumed && isRecord(resumed.result) && !isRecord(resumed.error)) {
+          const resumedInherited = nativeInheritedPermissionSettings(resumed.result);
+          if (Object.keys(resumedInherited).length > 0) {
+            permissionSource = resumed.result;
+          }
+        }
+      }
+      const inherited = nativeInheritedPermissionSettings(permissionSource);
+      if (Object.keys(inherited).length > 0) {
+        inheritedOfficialPermissions = inherited;
+      }
+    }
   } else {
     const resolution = await input.resolveExternalThread(params.sourceThreadId);
     if (resolution.kind === "error") return { ok: false, error: resolution.error };
@@ -456,6 +484,7 @@ export async function executeThreadHandoff(
       ...(title ? { title } : {}),
       ...(targetModelRef ? { targetModelRef } : {}),
       ...(targetThinkingOptionId ? { targetThinkingOptionId } : {}),
+      ...(inheritedOfficialPermissions ? { permissionSettings: inheritedOfficialPermissions } : {}),
       ...(role ? { role } : {}),
       ...(roleSnapshot ? { roleSnapshot } : {}),
       contextText: built.value.contextText,
@@ -476,6 +505,7 @@ export async function executeThreadHandoff(
 
   return createExternalHandoffTarget({
     adapter: targetAdapter,
+    explicitModel: params.targetModel !== undefined,
     sourceCwd,
     targetHarnessId: targetHarnessId as ExternalHarnessId,
     cwd,
@@ -522,6 +552,7 @@ async function createOfficialHandoffTarget(input: {
   title?: string;
   targetModelRef?: HarnessModelRef;
   targetThinkingOptionId?: HarnessThinkingOptionId;
+  permissionSettings?: JsonObject;
   role?: AgentRole;
   roleSnapshot?: ThreadRoleSnapshot;
   contextText: string;
@@ -538,6 +569,7 @@ async function createOfficialHandoffTarget(input: {
   try {
     started = await input.requestOfficial("thread/start", {
       cwd: input.cwd,
+      ...input.permissionSettings,
       ...nativeSelection,
       ...(input.targetThinkingOptionId
         ? { config: { model_reasoning_effort: input.targetThinkingOptionId } }
@@ -660,6 +692,7 @@ async function createOfficialHandoffTarget(input: {
 }
 
 async function createExternalHandoffTarget(input: {
+  explicitModel: boolean;
   adapter: HarnessAdapter;
   targetHarnessId: ExternalHarnessId;
   cwd: string;
@@ -680,13 +713,22 @@ async function createExternalHandoffTarget(input: {
 }): Promise<ThreadHandoffExecutionResult> {
   const { adapter, targetHarnessId, cwd, repository, runtime, environment } = input;
   const title = normalizeExternalThreadTitle(input.title);
+  const { model, thinkingOptionId: targetThinkingOptionId } = await normalizeAdapterSelection(
+    adapter,
+    {
+      model: input.targetModelRef,
+      thinkingOptionId: input.targetThinkingOptionId,
+    },
+    cwd,
+    undefined,
+    !input.explicitModel,
+  );
+  const targetModelRef = input.explicitModel ? input.targetModelRef : model;
   const transportModelId =
-    input.targetModelRef || input.targetThinkingOptionId
+    targetModelRef || targetThinkingOptionId
       ? encodeExternalTransportSelection(targetHarnessId, {
-          ...(input.targetModelRef ? { model: input.targetModelRef } : {}),
-          ...(input.targetThinkingOptionId
-            ? { thinkingOptionId: input.targetThinkingOptionId }
-            : {}),
+          ...(targetModelRef ? { model: targetModelRef } : {}),
+          ...(targetThinkingOptionId ? { thinkingOptionId: targetThinkingOptionId } : {}),
         })
       : transportModelIdForHarness(targetHarnessId);
 
@@ -718,8 +760,8 @@ async function createExternalHandoffTarget(input: {
       kind: "create",
       cwd,
       environment: threadDelegationEnvironment(environment, record.hostThreadId),
-      ...(input.targetModelRef ? { model: input.targetModelRef } : {}),
-      ...(input.targetThinkingOptionId ? { thinkingOptionId: input.targetThinkingOptionId } : {}),
+      ...(targetModelRef ? { model: targetModelRef } : {}),
+      ...(targetThinkingOptionId ? { thinkingOptionId: targetThinkingOptionId } : {}),
     });
   } catch {
     await repository.removeProvisional(record.hostThreadId).catch(() => undefined);
@@ -763,10 +805,8 @@ async function createExternalHandoffTarget(input: {
         sessionId: record.hostThreadId,
         thread,
         turns: [],
-        ...(input.targetModelRef ? { requestedModel: input.targetModelRef } : {}),
-        ...(input.targetThinkingOptionId
-          ? { requestedThinkingOptionId: input.targetThinkingOptionId }
-          : {}),
+        ...(targetModelRef ? { requestedModel: targetModelRef } : {}),
+        ...(targetThinkingOptionId ? { requestedThinkingOptionId: targetThinkingOptionId } : {}),
       });
       return {
         ok: true as const,

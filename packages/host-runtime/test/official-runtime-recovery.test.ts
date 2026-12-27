@@ -314,6 +314,40 @@ describe("official Runtime Scope recovery", () => {
     }
   });
 
+  it("retries a missing executable in the same start but does not rediscover on EACCES", async () => {
+    const official = officialProcesses();
+    const recoverMissingExecutable = vi.fn(async () => true);
+    let failure: "ENOENT" | "EACCES" | undefined = "ENOENT";
+    const scope = new OfficialRuntimeScope({
+      permanentHome: "/synthetic/home",
+      diagnosticOutput: new PassThrough(),
+      recoverMissingExecutable,
+      createBackend: () => {
+        const backend = official.createBackend();
+        const code = failure;
+        failure = undefined;
+        if (code)
+          backend.start = async () => {
+            throw Object.assign(new Error(`spawn ${code}`), { code });
+          };
+        return backend;
+      },
+    });
+    try {
+      await scope.start();
+      expect(scope.gate.phase).toBe("ready");
+      expect(official.events).toEqual(["stop:0", "start:1"]);
+      expect(recoverMissingExecutable).toHaveBeenCalledOnce();
+
+      await scope.stop();
+      failure = "EACCES";
+      await expect(scope.start()).rejects.toThrow("unavailable");
+      expect(recoverMissingExecutable).toHaveBeenCalledOnce();
+    } finally {
+      await scope.close();
+    }
+  });
+
   it("classifies protocol initialization failure and sanitized loopback stderr without leaking tokens", async () => {
     const { EventEmitter } = await import("node:events");
     const spawnOfficial = vi.fn(() => {

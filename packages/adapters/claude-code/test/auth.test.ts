@@ -889,4 +889,70 @@ describe("ClaudeAuthController flows", () => {
       await controller.dispose();
     }
   });
+
+  it("launches a non-executable .js Claude entrypoint via Node for default login and logout", async () => {
+    const home = await makeTempDir("cx-claude-js-entry-");
+    const slotsDir = await makeTempDir("cx-claude-js-slots-");
+    const tempRoot = await makeTempDir("cx-claude-js-tmp-");
+    const cliJs = path.join(home, "cli.js");
+    const logFile = path.join(home, "invocations.log");
+    await writeFile(
+      cliJs,
+      [
+        'const fs = require("node:fs");',
+        'fs.appendFileSync(process.env.TEST_LOG_FILE, JSON.stringify(process.argv.slice(2)) + "\\n");',
+        'if (process.argv[2] === "auth" && process.argv[3] === "login") {',
+        '  console.log("https://claude.ai/oauth/authorize?client_id=js&redirect_uri=http%3A%2F%2Flocalhost%3A4123%2Fcb");',
+        "  setTimeout(() => {}, 5000);",
+        "} else {",
+        "  process.exit(0);",
+        "}",
+      ].join("\n"),
+      { mode: 0o600 },
+    );
+
+    const controller = new ClaudeAuthController({
+      environment: { HOME: home, USER: "alice", TEST_LOG_FILE: logFile },
+      authSlotsDir: slotsDir,
+      dependencies: {
+        storage: { platform: "linux", homeDirectory: home },
+        resolveExecutable: () => cliJs,
+        tempRoot,
+        initialUrlWaitMs: 2_000,
+        killGraceMs: 200,
+      },
+    });
+
+    try {
+      const started = await controller.handle({
+        harnessId: claudeId,
+        action: "loginStart",
+        methodId: CLAUDE_OAUTH_METHOD_ID,
+      });
+      expect(started.activeLogin?.state).toBe("waiting");
+      expect(started.activeLogin?.verificationUri).toContain("https://claude.ai/oauth/authorize");
+      await controller.handle({
+        harnessId: claudeId,
+        action: "loginCancel",
+        loginId: started.activeLogin!.loginId,
+      });
+
+      const loggedOut = await controller.handle({
+        harnessId: claudeId,
+        action: "logout",
+      });
+      expect(loggedOut.lastError).toBeUndefined();
+
+      const lines = (await readFile(logFile, "utf8"))
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line) as string[]);
+      expect(lines).toEqual([
+        ["auth", "login"],
+        ["auth", "logout"],
+      ]);
+    } finally {
+      await controller.dispose();
+    }
+  });
 });

@@ -7,6 +7,7 @@ import {
 } from "@codexhost/shared-contracts";
 import { externalImportHistoryItems, IMPORTED_TURN } from "./ch-external-import-history.ts";
 import type { ChHostClient } from "./ch-host-client.ts";
+import { isNativeResumeMessage } from "./ch-resume.ts";
 import { threadListTitle } from "./ch-thread-title.ts";
 import type { ChItem, ChThread, ChTurn } from "./ch-thread-view.ts";
 import { imagePath, nativeUserInput } from "./native-user-input.ts";
@@ -166,7 +167,7 @@ export function formatThreadAsMarkdown(
     const startCount = rawEntries.length;
     let assistantSegment: ChItem[] = [];
     for (const item of externalImportHistoryItems(turn, turn.items)) {
-      if (isImportedToolCompatItem(turn, item)) continue;
+      if (isImportedToolCompatItem(turn, item) || isNativeResumeMessage(item)) continue;
       if (item.type === "userMessage") {
         flushAssistantSegment(assistantSegment, rawEntries);
         assistantSegment = [];

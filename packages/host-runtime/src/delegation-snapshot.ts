@@ -254,8 +254,21 @@ export function projectDelegationThreadSnapshot(
     snapshot.matchedTurns = [];
     for (const turn of input.turns) {
       if (!wanted.size) break;
-      if (typeof turn?.id === "string" && wanted.delete(turn.id))
-        snapshot.matchedTurns.push({ turnId: turn.id, status: turnStatus(turn.status) });
+      if (typeof turn?.id === "string" && wanted.delete(turn.id)) {
+        const turnFinal = latestAgentMessages(turn)
+          .filter((message) => message.phase === "final")
+          .at(-1);
+        const turnErrorMessage =
+          isRecord(turn.error) && typeof turn.error.message === "string"
+            ? turn.error.message
+            : undefined;
+        snapshot.matchedTurns.push({
+          turnId: turn.id,
+          status: turnStatus(turn.status),
+          ...(turnFinal ? { text: turnFinal.text } : {}),
+          ...(turnErrorMessage !== undefined ? { errorMessage: turnErrorMessage } : {}),
+        });
+      }
     }
   }
   if (input.view === "messages") {

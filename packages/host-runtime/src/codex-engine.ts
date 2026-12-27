@@ -110,6 +110,9 @@ export interface CodexEngineControllerOptions {
   readonly hasNpm?: (environment: NodeJS.ProcessEnv) => boolean;
 }
 
+type CodexStartup = ReturnType<OfficialCodexRuntimeControl["currentStartup"]>;
+type StatusInspection = { result: CodexStatusResult; discovery: OfficialCodexDiscovery };
+
 export class CodexEngineController {
   readonly #options: CodexEngineControllerOptions;
   readonly #discover: typeof discoverOfficialCodexExecutable;
@@ -118,11 +121,9 @@ export class CodexEngineController {
   readonly #installNpmCodex: (environment: NodeJS.ProcessEnv) => Promise<void>;
   readonly #hasNpm: (environment: NodeJS.ProcessEnv) => boolean;
 
-  #cachedStatus:
-    { result: CodexStatusResult; discovery: OfficialCodexDiscovery; expiresAt: number } | undefined;
+  #cachedStatus: (StatusInspection & { key: number | string; expiresAt: number }) | undefined;
   #cachedLatest: { version: string; expiresAt: number } | undefined;
-  #inFlightStatus:
-    Promise<{ result: CodexStatusResult; discovery: OfficialCodexDiscovery }> | undefined;
+  #inFlightStatus: { key: number | string; run: Promise<StatusInspection> } | undefined;
   #inFlightMutation: Promise<CodexInstallationState> | undefined;
 
   constructor(options: CodexEngineControllerOptions) {
@@ -136,6 +137,7 @@ export class CodexEngineController {
 
   invalidate(): void {
     this.#cachedStatus = undefined;
+    this.#inFlightStatus = undefined;
     this.#cachedLatest = undefined;
   }
 
@@ -169,28 +171,31 @@ export class CodexEngineController {
     return mutation;
   }
 
-  #currentStartup(): {
-    stockCodexPath: string;
-    fromDesktop: boolean;
-    environment: NodeJS.ProcessEnv;
-  } {
+  #currentStartup(): CodexStartup {
     if (this.#options.runtimeControl) {
       return this.#options.runtimeControl.currentStartup();
     }
     const stockCodexPath = this.#options.stockCodexPath?.() ?? "";
     return {
+      revision: 0,
       stockCodexPath,
       fromDesktop: isCodexDesktopPath(stockCodexPath),
       environment: this.#options.environment(),
     };
   }
 
+  #statusKey(startup: CodexStartup): number | string {
+    return this.#options.runtimeControl ? startup.revision : startup.stockCodexPath;
+  }
+
   async #inspectStatus(
     refresh: boolean,
-  ): Promise<{ result: CodexStatusResult; discovery: OfficialCodexDiscovery }> {
-    const scope = this.#options.officialRuntimeScope;
-    const now = Date.now();
-    if (!refresh && this.#cachedStatus && this.#cachedStatus.expiresAt > now) {
+    { forceRestartIdle = false, retry = true } = {},
+  ): Promise<StatusInspection> {
+    const { officialRuntimeScope: scope, runtimeControl } = this.#options;
+    const startup = this.#currentStartup();
+    const key = this.#statusKey(startup);
+    if (!refresh && this.#cachedStatus?.key === key && this.#cachedStatus.expiresAt > Date.now()) {
       return {
         discovery: this.#cachedStatus.discovery,
         result: codexStatusResultSchema.parse({
@@ -200,86 +205,46 @@ export class CodexEngineController {
         }),
       };
     }
-    if (!refresh && this.#inFlightStatus) return this.#inFlightStatus;
+    if (!refresh && this.#inFlightStatus?.key === key) return this.#inFlightStatus.run;
 
-    const run = (async () => {
-      const startup = this.#currentStartup();
-      const discovery = await this.#discover(startup.stockCodexPath, startup.environment, {
-        fromDesktop: startup.fromDesktop,
-        verifyExplicitExecutable: true,
-        inspectNpm: this.#inspectNpm,
-      });
-
-      if (discovery.executablePath && !startup.fromDesktop && this.#options.runtimeControl) {
-        await this.#options.runtimeControl.applyDiscoveredExecutable(discovery.executablePath);
-      } else if (
-        !discovery.executablePath &&
-        !startup.fromDesktop &&
-        startup.stockCodexPath &&
-        this.#options.runtimeControl
+    const run = this.#discover(startup.stockCodexPath, startup.environment, {
+      fromDesktop: startup.fromDesktop,
+      verifyExplicitExecutable: true,
+      inspectNpm: this.#inspectNpm,
+    }).then(async (discovery): Promise<StatusInspection> => {
+      let resultKey = key;
+      let cacheable = true;
+      const isCurrent = () =>
+        this.#inFlightStatus?.run === run && resultKey === this.#statusKey(this.#currentStartup());
+      const nextPath = discovery.executablePath ?? "";
+      if (
+        runtimeControl &&
+        (nextPath !== startup.stockCodexPath ||
+          (nextPath && (!startup.fromDesktop || forceRestartIdle))) &&
+        this.#inFlightStatus?.run === run
       ) {
-        await this.#options.runtimeControl.applyDiscoveredExecutable("");
-      }
-
-      if (!discovery.executablePath) {
-        const result = codexStatusResultSchema.parse({
-          status: discovery.rejectedCandidate?.reason === "outdated" ? "outdated" : "notInstalled",
-          source: discovery.source,
-          installChannel: discovery.installChannel,
-          executablePath: null,
-          version: discovery.version,
-          minimumVersion: OFFICIAL_CODEX_MINIMUM_VERSION,
-          rejectedCandidate: discovery.rejectedCandidate,
-          running: scope.owner.running,
-          hasActiveWork: scope.owner.hasActiveWork,
-          errorMessage: null,
+        const update = await runtimeControl.applyDiscoveredExecutable(nextPath, {
+          expectedRevision: startup.revision,
+          fromDesktop: discovery.source === "desktop",
+          ...(forceRestartIdle && nextPath ? { forceRestartIdle: true } : {}),
         });
-        this.#cachedStatus = { result, discovery, expiresAt: Date.now() + STATUS_CACHE_TTL_MS };
-        return { result, discovery };
+        // Only this probe's own commit can transfer its result to a new startup revision.
+        if (update.applied) resultKey = update.revision;
+        else cacheable = false;
       }
 
-      // Lightweight binary discovery succeeded; probe live health/auth via official app-server.
-      let statusKind: CodexStatusResult["status"] = "ready";
-      let errorMessage: string | null = null;
-      try {
-        if (!scope.owner.running && !scope.closed) {
-          await scope.start();
-        }
-        if (scope.owner.running) {
-          try {
-            const response = await scope.owner.controlRequest("account/read", {
-              refreshToken: false,
-            });
-            if (isRecord(response.error)) {
-              statusKind = "error";
-              errorMessage = sanitizeErrorMessage(
-                response.error.message,
-                "Official Codex health check failed",
-              );
-            } else if (
-              isRecord(response.result) &&
-              response.result.requiresOpenaiAuth === true &&
-              response.result.account === null
-            ) {
-              statusKind = "authenticationRequired";
-            } else {
-              statusKind = "ready";
-            }
-          } catch (error) {
-            // Standalone scopes without a management reader still report running readiness.
-            if (!(error instanceof OfficialAdmissionError && scope.owner.running)) {
-              statusKind = "error";
-              errorMessage = sanitizeErrorMessage(error, "Official Codex health check failed");
-            }
-          }
-        }
-      } catch (error) {
-        statusKind = "error";
-        errorMessage = sanitizeErrorMessage(error, "Could not start official Codex");
-      }
-
+      // A reconnect, recovery or explicit refresh can supersede either asynchronous probe.
+      // Reuse the newer result or retry once, without repeating an install's forced restart.
+      if (retry && !isCurrent()) return this.#inspectStatus(false, { retry: false });
+      const health = discovery.executablePath
+        ? await this.#probeHealth()
+        : {
+            status:
+              discovery.rejectedCandidate?.reason === "outdated" ? "outdated" : "notInstalled",
+            errorMessage: null,
+          };
       const result = codexStatusResultSchema.parse({
-        status: statusKind,
+        ...health,
         source: discovery.source,
         installChannel: discovery.installChannel,
         executablePath: discovery.executablePath,
@@ -288,18 +253,58 @@ export class CodexEngineController {
         rejectedCandidate: discovery.rejectedCandidate,
         running: scope.owner.running,
         hasActiveWork: scope.owner.hasActiveWork,
-        errorMessage,
       });
-      this.#cachedStatus = { result, discovery, expiresAt: Date.now() + STATUS_CACHE_TTL_MS };
+      if (!isCurrent()) {
+        if (retry) return this.#inspectStatus(false, { retry: false });
+      } else if (cacheable) {
+        this.#cachedStatus = {
+          result,
+          discovery,
+          key: resultKey,
+          expiresAt: Date.now() + STATUS_CACHE_TTL_MS,
+        };
+      }
       return { result, discovery };
-    })();
+    });
 
-    this.#inFlightStatus = run;
+    this.#inFlightStatus = { key, run };
     try {
       return await run;
     } finally {
-      if (this.#inFlightStatus === run) this.#inFlightStatus = undefined;
+      if (this.#inFlightStatus?.run === run) this.#inFlightStatus = undefined;
     }
+  }
+
+  async #probeHealth(): Promise<Pick<CodexStatusResult, "status" | "errorMessage">> {
+    const scope = this.#options.officialRuntimeScope;
+    try {
+      if (!scope.owner.running && !scope.closed) await scope.start();
+    } catch (error) {
+      return {
+        status: "error",
+        errorMessage: sanitizeErrorMessage(error, "Could not start official Codex"),
+      };
+    }
+    const failure = (error: unknown) => ({
+      status: "error" as const,
+      errorMessage: sanitizeErrorMessage(error, "Official Codex health check failed"),
+    });
+    if (!scope.owner.running) return failure("Official Codex is unavailable");
+    try {
+      const response = await scope.owner.controlRequest("account/read", { refreshToken: false });
+      if (isRecord(response.error)) return failure(response.error.message);
+      if (
+        isRecord(response.result) &&
+        response.result.requiresOpenaiAuth === true &&
+        response.result.account === null
+      ) {
+        return { status: "authenticationRequired", errorMessage: null };
+      }
+    } catch (error) {
+      // Standalone scopes without a management reader still report running readiness.
+      if (!(error instanceof OfficialAdmissionError && scope.owner.running)) return failure(error);
+    }
+    return { status: "ready", errorMessage: null };
   }
 
   async #resolveLatestVersion(force = false): Promise<{ version: string; unknown: boolean }> {
@@ -411,12 +416,9 @@ export class CodexEngineController {
       });
     }
     this.invalidate();
-    const { result: afterStatus, discovery: afterDiscovery } = await this.#inspectStatus(true);
-    if (afterStatus.executablePath && this.#options.runtimeControl) {
-      await this.#options.runtimeControl.applyDiscoveredExecutable(afterStatus.executablePath, {
-        forceRestartIdle: true,
-      });
-    }
+    const { result: afterStatus, discovery: afterDiscovery } = await this.#inspectStatus(true, {
+      forceRestartIdle: true,
+    });
     const afterLatest = await this.#resolveLatestVersion(false);
     return this.#buildInstallationState(afterStatus, afterDiscovery, afterLatest, {
       reasonCode: afterStatus.executablePath ? "ok" : "failed",
@@ -522,12 +524,9 @@ export class CodexEngineController {
     }
 
     this.invalidate();
-    const { result: afterStatus, discovery: afterDiscovery } = await this.#inspectStatus(true);
-    if (afterStatus.executablePath && this.#options.runtimeControl) {
-      await this.#options.runtimeControl.applyDiscoveredExecutable(afterStatus.executablePath, {
-        forceRestartIdle: true,
-      });
-    }
+    const { result: afterStatus, discovery: afterDiscovery } = await this.#inspectStatus(true, {
+      forceRestartIdle: true,
+    });
     return this.#buildInstallationState(
       afterStatus,
       afterDiscovery,

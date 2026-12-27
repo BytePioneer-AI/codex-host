@@ -1,11 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowUpRight, ChevronDown } from "lucide-react";
+import { ArrowDown01Icon, ArrowUpRight01Icon } from "@hugeicons/core-free-icons";
 import type { GroupMember } from "@codexhost/shared-contracts";
 import type { ISessions, SessionReference } from "@deepseek-ai/dsh-api-session-controller/client";
 import { SessionId } from "@deepseek-ai/dsh-session/types";
 import type {} from "@deepseek-ai/dsh-client-ui-chat/client";
 import type { PropsRenderSlots, TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
-import { Button, Tooltip } from "@deepseek-ai/dsh-client-ui-primitives";
+import { Button, Tooltip, UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
 import { MemberAvatar } from "./GroupAvatarStack.tsx";
 import css from "./GroupMemberPreview.module.css";
 
@@ -119,7 +119,7 @@ export function GroupMemberPreview({
             aria-label={t("member.openThread")}
             onClick={() => onJumpThread(id)}
           >
-            <ArrowUpRight size={16} strokeWidth={1.7} aria-hidden="true" />
+            <UiIcon icon={ArrowUpRight01Icon} size={16} />
           </button>
         </Tooltip>
         <Tooltip portal label={t("member.previewCollapse")}>
@@ -129,7 +129,7 @@ export function GroupMemberPreview({
             aria-label={t("member.previewCollapse")}
             onClick={onCollapse}
           >
-            <ChevronDown size={16} strokeWidth={1.7} aria-hidden="true" />
+            <UiIcon icon={ArrowDown01Icon} size={16} />
           </button>
         </Tooltip>
       </div>

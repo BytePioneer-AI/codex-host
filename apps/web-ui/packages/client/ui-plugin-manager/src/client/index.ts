@@ -25,7 +25,7 @@ import { PluginRefreshToast, type PluginRefreshToastFace } from "./PluginRefresh
 import { PluginsPanelIcon } from "./PluginsPanelIcon.tsx";
 import { configLedgerSource } from "./config-ledger.ts";
 import { PluginManagerController } from "./manager-store.ts";
-import { en, zh, type PluginManagerLocaleKey } from "./locales.ts";
+import { type PluginManagerLocaleKey, loaders as localeLoaders } from "./locales.ts";
 import { createNavigationStore } from "./navigation-store.ts";
 import type {} from "./slot-contract.ts";
 
@@ -89,7 +89,7 @@ export const inject = [
  * @param ctx - the browser plugin context.
  */
 export function apply(ctx: ClientContext): void {
-  ctx.effect(() => ctx.locale.register(NS, { zh, en }), "ui-plugin-manager: dictionaries");
+  ctx.effect(() => ctx.locale.registerLazy(NS, localeLoaders), "ui-plugin-manager: dictionaries");
   const t = ctx.locale.bind(NS);
   const controller = new PluginManagerController(ctx);
   ctx.effect(

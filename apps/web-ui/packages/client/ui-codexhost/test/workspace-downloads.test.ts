@@ -1,5 +1,23 @@
 import { describe, expect, test, vi } from "vitest";
 import {
+  MOBILE_DOWNLOAD_CHUNK_BYTES,
+  getMobileDownloadBridge,
+  registerUnifiedBlobDownloadHandler,
+  saveExportedBlob,
+  type MobileDownloadBridge,
+} from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  DESKTOP_AUTO_HIDE_MS,
+  MOBILE_AUTO_HIDE_MS,
+  WEB_AUTO_HIDE_MS,
+  itemSubtitle,
+  resolveDownloadTrayAutoHideMs,
+} from "../src/client/DownloadTray.tsx";
+import {
+  setActiveWorkspaceDownloads,
+  startUnifiedUrlDownload,
+} from "../src/client/download-dispatch.ts";
+import {
   DESKTOP_BROWSER_MEMORY_LIMIT_BYTES,
   MOBILE_BROWSER_MEMORY_LIMIT_BYTES,
   WorkspaceDownloadManager,
@@ -9,9 +27,11 @@ import {
   parseContentDispositionFilename,
   summarizeDownloadTray,
   updateEmaSpeed,
+  type DownloadItem,
   type NativeDownloadEvent,
   type ShellDownloadBridge,
 } from "../src/client/workspace-downloads.ts";
+import { en, zh, type ImportLocaleKey } from "./locale-test-dicts.ts";
 
 function makeStreamResponse(
   chunks: Uint8Array[],
@@ -651,6 +671,672 @@ describe("WorkspaceDownloadManager", () => {
     });
     expect(mgr.getSnapshot().items.find((i) => i.id === id2)?.errorCode).toBe("too_large");
     expect(openWindow).not.toHaveBeenCalled();
+    mgr.dispose();
+  });
+
+  test("getMobileDownloadBridge validates v1 contract and rejects malformed candidates", () => {
+    const validBridge: MobileDownloadBridge = {
+      version: 1,
+      platform: "android",
+      begin: vi.fn(async () => undefined),
+      writeChunk: vi.fn(async () => undefined),
+      finish: vi.fn(async () => ({ destination: "downloads" as const, canOpen: true })),
+      open: vi.fn(async () => undefined),
+      abort: vi.fn(async () => undefined),
+    };
+    expect(
+      getMobileDownloadBridge({ __codexhostMobileDownloads: validBridge } as unknown as Window),
+    ).toBe(validBridge);
+    expect(
+      getMobileDownloadBridge({
+        __codexhostMobileDownloads: { ...validBridge, version: 2 },
+      } as unknown as Window),
+    ).toBeUndefined();
+    expect(
+      getMobileDownloadBridge({
+        __codexhostMobileDownloads: { ...validBridge, platform: "windows" },
+      } as unknown as Window),
+    ).toBeUndefined();
+    expect(
+      getMobileDownloadBridge({
+        __codexhostMobileDownloads: { ...validBridge, abort: undefined },
+      } as unknown as Window),
+    ).toBeUndefined();
+  });
+
+  test("streams via mobile native bridge in <=256 KiB chunks without 50MB cap and supports open()", async () => {
+    let clock = 1000;
+    const chunksReceived: Uint8Array[] = [];
+    const beginMock = vi.fn(async () => undefined);
+    const writeChunkMock = vi.fn(async ({ dataBase64 }: { id: string; dataBase64: string }) => {
+      const bytes = Uint8Array.from(atob(dataBase64), (ch) => ch.charCodeAt(0));
+      expect(bytes.byteLength).toBeLessThanOrEqual(MOBILE_DOWNLOAD_CHUNK_BYTES);
+      chunksReceived.push(bytes);
+    });
+    const finishMock = vi.fn(async () => ({
+      savedPath: "/storage/emulated/0/Download/bundle.bin",
+      destination: "downloads" as const,
+      canOpen: true,
+    }));
+    const openMock = vi.fn(async () => undefined);
+    const abortMock = vi.fn(async () => undefined);
+
+    const mobileBridge: MobileDownloadBridge = {
+      version: 1,
+      platform: "android",
+      begin: beginMock,
+      writeChunk: writeChunkMock,
+      finish: finishMock,
+      open: openMock,
+      abort: abortMock,
+    };
+
+    // Single network chunk > 256 KiB must be sliced into <= 256 KiB native bridge chunks.
+    const payload = new Uint8Array(MOBILE_DOWNLOAD_CHUNK_BYTES * 2 + 123);
+    for (let i = 0; i < payload.length; i += 1) payload[i] = i % 251;
+
+    const fetchSpy = vi.fn(async () =>
+      makeStreamResponse(
+        [payload],
+        {
+          "content-length": String(payload.byteLength),
+          "content-type": "application/octet-stream",
+        },
+        () => {
+          clock += 250;
+        },
+      ),
+    );
+
+    const mgr = new WorkspaceDownloadManager({
+      desktopBridge: null,
+      mobileBridge,
+      fetchImpl: fetchSpy as unknown as typeof fetch,
+      now: () => clock,
+      isRelayV2NoSw: () => true,
+      isMobileBrowser: () => true,
+    });
+
+    expect(mgr.getSnapshot().mobileShellPlatform).toBe("android");
+    expect(mgr.getSnapshot().isMobileClient).toBe(true);
+
+    // Even with sizeBytes > 50MB in Relay v2 No-SW, mobile bridge streams with no memory cap.
+    const id = mgr.start({
+      sessionId: "s1",
+      filePath: "exports/bundle.bin",
+      sizeBytes: MOBILE_BROWSER_MEMORY_LIMIT_BYTES + 1024,
+    });
+
+    await vi.waitFor(() => {
+      expect(mgr.getSnapshot().items[0]?.phase).toBe("completed");
+    });
+
+    expect(beginMock).toHaveBeenCalledWith({
+      id,
+      fileName: "bundle.bin",
+      mimeType: "application/octet-stream",
+      totalBytes: payload.byteLength,
+    });
+    expect(writeChunkMock).toHaveBeenCalledTimes(3);
+    expect(finishMock).toHaveBeenCalledWith({ id });
+    expect(abortMock).not.toHaveBeenCalled();
+
+    const reconstructed = new Uint8Array(
+      chunksReceived.reduce((sum, part) => sum + part.length, 0),
+    );
+    let offset = 0;
+    for (const part of chunksReceived) {
+      reconstructed.set(part, offset);
+      offset += part.length;
+    }
+    expect(reconstructed).toEqual(payload);
+
+    const item = mgr.getSnapshot().items[0]!;
+    expect(item.transport).toBe("mobile-shell");
+    expect(item.destination).toBe("downloads");
+    expect(item.canOpen).toBe(true);
+    expect(item.savedPath).toBe("/storage/emulated/0/Download/bundle.bin");
+
+    expect(await mgr.open(id)).toBe(true);
+    expect(openMock).toHaveBeenCalledWith({ id });
+    mgr.dispose();
+  });
+
+  test("mobile native bridge falls back to arrayBuffer(), aborts on cancel, and marks failed on bridge error", async () => {
+    const abortMock = vi.fn(async () => undefined);
+    const writeChunkMock = vi.fn(async () => undefined);
+    const finishMock = vi.fn(async () => ({ destination: "share_sheet" as const, canOpen: true }));
+    const mobileBridge: MobileDownloadBridge = {
+      version: 1,
+      platform: "ios",
+      begin: vi.fn(async () => undefined),
+      writeChunk: writeChunkMock,
+      finish: finishMock,
+      open: vi.fn(async () => undefined),
+      abort: abortMock,
+    };
+
+    // 1. Response without `body` stream falls back to `arrayBuffer()` slicing.
+    const noBodyFetch = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      headers: new Headers({ "content-type": "image/png" }),
+      body: null,
+      arrayBuffer: async () => new Uint8Array([1, 2, 3, 4]).buffer,
+    }));
+    const mgr1 = new WorkspaceDownloadManager({
+      desktopBridge: null,
+      mobileBridge,
+      fetchImpl: noBodyFetch as unknown as typeof fetch,
+    });
+    const id1 = mgr1.startUrlDownload({ url: "/api/roles/avatar/demo.png", fileName: "demo.png" });
+    await vi.waitFor(() => {
+      expect(mgr1.getSnapshot().items.find((i) => i.id === id1)?.phase).toBe("completed");
+    });
+    expect(writeChunkMock).toHaveBeenCalledTimes(1);
+    expect(mgr1.getSnapshot().items.find((i) => i.id === id1)?.destination).toBe("share_sheet");
+    mgr1.dispose();
+
+    // 2. Cancel mid-stream aborts AbortController AND calls bridge.abort once.
+    let resolveWrite!: () => void;
+    let fetchAborted = false;
+    const cancelAbortMock = vi.fn(async () => undefined);
+    const cancelBridge: MobileDownloadBridge = {
+      version: 1,
+      platform: "android",
+      begin: vi.fn(async () => undefined),
+      writeChunk: vi.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveWrite = resolve;
+          }),
+      ),
+      finish: vi.fn(async () => ({ destination: "downloads" as const, canOpen: true })),
+      open: vi.fn(async () => undefined),
+      abort: cancelAbortMock,
+    };
+    const cancelFetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      init?.signal?.addEventListener("abort", () => {
+        fetchAborted = true;
+      });
+      return makeStreamResponse([new Uint8Array([9, 8, 7])]);
+    });
+    const mgr2 = new WorkspaceDownloadManager({
+      desktopBridge: null,
+      mobileBridge: cancelBridge,
+      fetchImpl: cancelFetch as unknown as typeof fetch,
+    });
+    const id2 = mgr2.start({ sessionId: "s1", filePath: "big.zip" });
+    await vi.waitFor(() => {
+      expect(resolveWrite).toBeDefined();
+    });
+    mgr2.cancel(id2);
+    resolveWrite();
+    await Promise.resolve();
+    expect(fetchAborted).toBe(true);
+    expect(cancelAbortMock).toHaveBeenCalledTimes(1);
+    expect(cancelAbortMock).toHaveBeenCalledWith({ id: id2 });
+    expect(mgr2.getSnapshot().items.find((i) => i.id === id2)?.phase).toBe("cancelled");
+    mgr2.dispose();
+
+    // 3. writeChunk failure calls bridge.abort once and marks item failed (never fake success).
+    const failAbortMock = vi.fn(async () => undefined);
+    const failBridge: MobileDownloadBridge = {
+      version: 1,
+      platform: "android",
+      begin: vi.fn(async () => undefined),
+      writeChunk: vi.fn(async () => {
+        throw new Error("disk full");
+      }),
+      finish: vi.fn(async () => ({ destination: "downloads" as const })),
+      open: vi.fn(async () => undefined),
+      abort: failAbortMock,
+    };
+    const mgr3 = new WorkspaceDownloadManager({
+      desktopBridge: null,
+      mobileBridge: failBridge,
+      fetchImpl: vi.fn(async () =>
+        makeStreamResponse([new Uint8Array([1, 2, 3])]),
+      ) as unknown as typeof fetch,
+    });
+    const id3 = mgr3.start({ sessionId: "s1", filePath: "report.pdf" });
+    await vi.waitFor(() => {
+      expect(mgr3.getSnapshot().items.find((i) => i.id === id3)?.phase).toBe("failed");
+    });
+    expect(failAbortMock).toHaveBeenCalledTimes(1);
+    expect(mgr3.getSnapshot().items.find((i) => i.id === id3)?.errorCode).toBe("native");
+    expect(mgr3.getSnapshot().items.find((i) => i.id === id3)?.errorDetail).toBe("disk full");
+    mgr3.dispose();
+  });
+
+  test("saveBlob and startUrlDownload route through mobile bridge and unified dispatch", async () => {
+    const beginMock = vi.fn(async () => undefined);
+    const writeChunkMock = vi.fn(async () => undefined);
+    const finishMock = vi.fn(async () => ({ destination: "share_sheet" as const, canOpen: true }));
+    const mobileBridge: MobileDownloadBridge = {
+      version: 1,
+      platform: "ios",
+      begin: beginMock,
+      writeChunk: writeChunkMock,
+      finish: finishMock,
+      open: vi.fn(async () => undefined),
+      abort: vi.fn(async () => undefined),
+    };
+
+    const mgr = new WorkspaceDownloadManager({
+      desktopBridge: null,
+      mobileBridge,
+      fetchImpl: vi.fn(
+        async () => new Response(new Uint8Array([7, 8, 9]), { status: 200 }),
+      ) as unknown as typeof fetch,
+    });
+
+    // Register unified hooks just like `ui-codexhost` apply(ctx).
+    const fakeWin = {} as Window;
+    const unregBlob = registerUnifiedBlobDownloadHandler(async ({ blob, fileName, mimeType }) => {
+      await mgr.saveBlob({ blob, fileName, mimeType });
+    }, fakeWin);
+    const unregActive = setActiveWorkspaceDownloads(mgr);
+
+    try {
+      const pngBlob = new Blob([new Uint8Array(MOBILE_DOWNLOAD_CHUNK_BYTES + 10)], {
+        type: "image/png",
+      });
+      await saveExportedBlob(
+        { blob: pngBlob, fileName: "mermaid-diagram.png", mimeType: "image/png" },
+        { targetWindow: fakeWin },
+      );
+
+      expect(beginMock).toHaveBeenCalledTimes(1);
+      expect(writeChunkMock).toHaveBeenCalledTimes(2);
+      expect(finishMock).toHaveBeenCalledTimes(1);
+      expect(mgr.getSnapshot().items[0]?.fileName).toBe("mermaid-diagram.png");
+      expect(mgr.getSnapshot().items[0]?.phase).toBe("completed");
+      expect(mgr.getSnapshot().items[0]?.destination).toBe("share_sheet");
+
+      const settled = await startUnifiedUrlDownload({
+        url: "/api/group-attachments/att-1?name=spec.pdf",
+        fileName: "spec.pdf",
+      });
+      expect(settled?.phase).toBe("completed");
+      expect(settled?.fileName).toBe("spec.pdf");
+    } finally {
+      unregBlob();
+      unregActive();
+      mgr.dispose();
+    }
+  });
+
+  test("ordinary iOS Safari avoids silent async a.click() failures for direct and Relay v2 downloads", async () => {
+    const handedOff: Array<{ url: string; name: string }> = [];
+    const createdUrls: string[] = [];
+    const revokedUrls: string[] = [];
+    const saveBlobSpy = vi.fn();
+
+    // 1. Direct HTTP on ordinary iOS Safari triggers synchronous native handoff inside tap gesture.
+    const directMgr = new WorkspaceDownloadManager({
+      desktopBridge: null,
+      mobileBridge: null,
+      isIosPwa: () => false,
+      isIosBrowser: () => true,
+      isMobileBrowser: () => true,
+      isRelayV2Active: () => false,
+      isRelayV2NoSw: () => false,
+      triggerNativeDownload: (url, name) => handedOff.push({ url, name }),
+      saveBlob: saveBlobSpy,
+      fetchImpl: vi.fn() as unknown as typeof fetch,
+    });
+    const directId = directMgr.start({ sessionId: "s1", filePath: "docs/guide.pdf" });
+    expect(handedOff).toEqual([
+      { url: "/api/workspace-file/download?sessionId=s1&path=docs%2Fguide.pdf", name: "guide.pdf" },
+    ]);
+    expect(directMgr.getSnapshot().items.find((i) => i.id === directId)?.phase).toBe("handed_off");
+    expect(directMgr.getSnapshot().items.find((i) => i.id === directId)?.mobilePlatform).toBe(
+      "ios",
+    );
+    directMgr.dispose();
+
+    // 2. Relay v2 No-SW on ordinary iOS Safari transitions to ready_action instead of fake-completed a.click().
+    const noSwMgr = new WorkspaceDownloadManager({
+      desktopBridge: null,
+      mobileBridge: null,
+      isIosPwa: () => false,
+      isIosBrowser: () => true,
+      isMobileBrowser: () => true,
+      isRelayV2Active: () => true,
+      isRelayV2NoSw: () => true,
+      canShareFile: () => false,
+      shareFile: vi.fn(async () => undefined),
+      saveBlob: saveBlobSpy,
+      createObjectUrl: () => {
+        const url = `blob:ios-ready/${createdUrls.length + 1}`;
+        createdUrls.push(url);
+        return url;
+      },
+      revokeObjectUrl: (url) => revokedUrls.push(url),
+      fetchImpl: vi.fn(
+        async () => new Response(new Uint8Array([1, 2, 3]), { status: 200 }),
+      ) as unknown as typeof fetch,
+    });
+
+    const id = noSwMgr.start({ sessionId: "s1", filePath: "archive.tar.gz" });
+    await vi.waitFor(() => {
+      expect(noSwMgr.getSnapshot().items.find((i) => i.id === id)?.phase).toBe("ready_action");
+    });
+    expect(saveBlobSpy).not.toHaveBeenCalled();
+    expect(noSwMgr.getSnapshot().items.find((i) => i.id === id)?.iosReady).toEqual({
+      kind: "download",
+      url: "blob:ios-ready/1",
+      name: "archive.tar.gz",
+    });
+
+    // Dismissing revokes the held ready_action object URL cleanly.
+    noSwMgr.dismiss(id);
+    expect(revokedUrls).toEqual(["blob:ios-ready/1"]);
+    noSwMgr.dispose();
+  });
+
+  test("DownloadTray formats clear destination guidance and longer mobile auto-hide delay", () => {
+    const makeT = (dict: Record<ImportLocaleKey, string>) => {
+      return ((key: ImportLocaleKey, params?: Record<string, string>) => {
+        let out = dict[key];
+        if (params) {
+          for (const [k, v] of Object.entries(params)) {
+            out = out.replaceAll(`{${k}}`, v);
+          }
+        }
+        return out;
+      }) as Parameters<typeof itemSubtitle>[1];
+    };
+    const tZh = makeT(zh);
+    const tEn = makeT(en);
+
+    const base: DownloadItem = {
+      id: "1",
+      key: "k",
+      sessionId: "s1",
+      filePath: "a.pdf",
+      fileName: "a.pdf",
+      isRemote: false,
+      transport: "mobile-shell",
+      phase: "completed",
+      downloadedBytes: 2048,
+      totalBytes: 2048,
+      speedBytesPerSec: null,
+      etaSeconds: null,
+      canReveal: false,
+      startedAt: 1,
+      highlightSeq: 0,
+    };
+
+    expect(
+      itemSubtitle({ ...base, mobilePlatform: "android", destination: "downloads" }, tZh),
+    ).toBe("已保存到系统「下载」· 2.0 KB");
+    expect(itemSubtitle({ ...base, mobilePlatform: "ios", destination: "share_sheet" }, tZh)).toBe(
+      "已准备好保存或分享 · 2.0 KB",
+    );
+    expect(
+      itemSubtitle(
+        { ...base, transport: "browser-native", phase: "handed_off", mobilePlatform: "ios" },
+        tZh,
+      ),
+    ).toBe("已交由浏览器下载 · 可在「文件 → 下载项」查看");
+    expect(
+      itemSubtitle(
+        { ...base, transport: "browser", phase: "completed", mobilePlatform: "android" },
+        tEn,
+      ),
+    ).toBe("Downloaded · Check system Downloads · 2.0 KB");
+    expect(
+      itemSubtitle(
+        {
+          ...base,
+          transport: "browser",
+          phase: "ready_action",
+          mobilePlatform: "ios",
+          iosReady: { kind: "download", url: "blob:1", name: "a.pdf" },
+        },
+        tZh,
+      ),
+    ).toBe("点击下方按钮保存到「文件 → 下载项」");
+
+    expect(resolveDownloadTrayAutoHideMs({ isDesktopShell: false, isMobileClient: true })).toBe(
+      MOBILE_AUTO_HIDE_MS,
+    );
+    expect(MOBILE_AUTO_HIDE_MS).toBeGreaterThanOrEqual(12000);
+    expect(resolveDownloadTrayAutoHideMs({ isDesktopShell: true, isMobileClient: false })).toBe(
+      DESKTOP_AUTO_HIDE_MS,
+    );
+    expect(resolveDownloadTrayAutoHideMs({ isDesktopShell: false, isMobileClient: false })).toBe(
+      WEB_AUTO_HIDE_MS,
+    );
+  });
+
+  test("maps sidebar browser started -> completed / failed lifecycle onto one unified tray item", async () => {
+    const saved: Array<{ size: number; name: string }> = [];
+    const fetchSpy = vi.fn(async () =>
+      makeStreamResponse([new TextEncoder().encode("browser payload")], {
+        "content-length": "15",
+        "content-disposition": 'attachment; filename="sample-report.txt"',
+      }),
+    );
+
+    const mgr = new WorkspaceDownloadManager({
+      desktopBridge: null,
+      mobileBridge: null,
+      fetchImpl: fetchSpy as unknown as typeof fetch,
+      isIosPwa: () => false,
+      isIosBrowser: () => false,
+      isMobileBrowser: () => false,
+      saveBlob: (blob, name) => saved.push({ size: blob.size, name }),
+      triggerNativeDownload: vi.fn(),
+    });
+
+    const dlId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const url = `/api/sidebar-browser/downloads/${dlId}`;
+    const startedItemId = mgr.handleSidebarBrowserDownloadEvent({
+      downloadId: dlId,
+      tabId: "session-1:tab-1",
+      fileName: "sample-report.txt",
+      state: "started",
+      url,
+    });
+    expect(startedItemId).toBeDefined();
+    expect(mgr.getSnapshot().items).toHaveLength(1);
+    expect(mgr.getSnapshot().items[0]?.phase).toBe("connecting");
+
+    const completedItemId = mgr.handleSidebarBrowserDownloadEvent({
+      downloadId: dlId,
+      tabId: "session-1:tab-1",
+      fileName: "sample-report.txt",
+      state: "completed",
+      url,
+      sizeBytes: 15,
+    });
+    expect(completedItemId).toBe(startedItemId);
+    const settled = await mgr.whenSettled(startedItemId!);
+    expect(mgr.getSnapshot().items).toHaveLength(1);
+    expect(settled?.phase).toBe("completed");
+    expect(saved).toEqual([{ size: 15, name: "sample-report.txt" }]);
+
+    // Host failure transitions the same tray item to failed with clear detail and no retry sourceUrl.
+    const failDlId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    const failUrl = `/api/sidebar-browser/downloads/${failDlId}`;
+    const failItemId = mgr.handleSidebarBrowserDownloadEvent({
+      downloadId: failDlId,
+      tabId: "session-1:tab-1",
+      fileName: "too-large.bin",
+      state: "started",
+      url: failUrl,
+    });
+    mgr.handleSidebarBrowserDownloadEvent({
+      downloadId: failDlId,
+      tabId: "session-1:tab-1",
+      fileName: "too-large.bin",
+      state: "failed",
+      url: failUrl,
+      error: "File exceeds the 100 MB download limit.",
+    });
+    const failedItem = mgr.getSnapshot().items.find((entry) => entry.id === failItemId);
+    expect(failedItem?.phase).toBe("failed");
+    expect(failedItem?.errorDetail).toBe("File exceeds the 100 MB download limit.");
+    expect(failedItem?.sourceUrl).toBeUndefined();
+
+    // Cancelling while host is preparing suppresses subsequent completed fetch.
+    const cancelDlId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+    const cancelItemId = mgr.handleSidebarBrowserDownloadEvent({
+      downloadId: cancelDlId,
+      tabId: "session-1:tab-1",
+      fileName: "slow.zip",
+      state: "started",
+      url: `/api/sidebar-browser/downloads/${cancelDlId}`,
+    });
+    mgr.cancel(cancelItemId!);
+    mgr.handleSidebarBrowserDownloadEvent({
+      downloadId: cancelDlId,
+      tabId: "session-1:tab-1",
+      fileName: "slow.zip",
+      state: "completed",
+      url: `/api/sidebar-browser/downloads/${cancelDlId}`,
+      sizeBytes: 100,
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(mgr.getSnapshot().items.find((entry) => entry.id === cancelItemId)?.phase).toBe(
+      "cancelled",
+    );
+
+    mgr.dispose();
+  });
+
+  test("ignores completed/failed sidebar browser events after clearFinished or dismiss of cancelled item", async () => {
+    const fetchSpy = vi.fn(async () => makeStreamResponse([new Uint8Array([1, 2, 3])]));
+    const mgr = new WorkspaceDownloadManager({
+      desktopBridge: null,
+      mobileBridge: null,
+      fetchImpl: fetchSpy as unknown as typeof fetch,
+      isIosPwa: () => false,
+      isIosBrowser: () => false,
+      isMobileBrowser: () => false,
+      saveBlob: vi.fn(),
+      triggerNativeDownload: vi.fn(),
+    });
+
+    // 1. cancel -> clearFinished (auto-hide) -> completed / failed must not revive or fetch.
+    const clearDlId = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+    const clearUrl = `/api/sidebar-browser/downloads/${clearDlId}`;
+    const clearItemId = mgr.handleSidebarBrowserDownloadEvent({
+      downloadId: clearDlId,
+      tabId: "session-1:tab-1",
+      fileName: "cancelled-cleared.zip",
+      state: "started",
+      url: clearUrl,
+    });
+    mgr.cancel(clearItemId!);
+    mgr.clearFinished();
+    expect(mgr.getSnapshot().items).toHaveLength(0);
+
+    mgr.handleSidebarBrowserDownloadEvent({
+      downloadId: clearDlId,
+      tabId: "session-1:tab-1",
+      fileName: "cancelled-cleared.zip",
+      state: "completed",
+      url: clearUrl,
+      sizeBytes: 128,
+    });
+    mgr.handleSidebarBrowserDownloadEvent({
+      downloadId: clearDlId,
+      tabId: "session-1:tab-1",
+      fileName: "cancelled-cleared.zip",
+      state: "failed",
+      url: clearUrl,
+      error: "late failure",
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(mgr.getSnapshot().items).toHaveLength(0);
+
+    // 2. cancel -> manual dismiss -> completed must not revive or fetch.
+    const dismissDlId = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+    const dismissUrl = `/api/sidebar-browser/downloads/${dismissDlId}`;
+    const dismissItemId = mgr.handleSidebarBrowserDownloadEvent({
+      downloadId: dismissDlId,
+      tabId: "session-1:tab-1",
+      fileName: "cancelled-dismissed.zip",
+      state: "started",
+      url: dismissUrl,
+    });
+    mgr.cancel(dismissItemId!);
+    mgr.dismiss(dismissItemId!);
+    expect(mgr.getSnapshot().items).toHaveLength(0);
+
+    mgr.handleSidebarBrowserDownloadEvent({
+      downloadId: dismissDlId,
+      tabId: "session-1:tab-1",
+      fileName: "cancelled-dismissed.zip",
+      state: "completed",
+      url: dismissUrl,
+      sizeBytes: 256,
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(mgr.getSnapshot().items).toHaveLength(0);
+
+    // 3. dismiss directly while connecting -> completed must not revive or fetch.
+    const activeDismissDlId = "ffffffff-ffff-4fff-8fff-ffffffffffff";
+    const activeDismissUrl = `/api/sidebar-browser/downloads/${activeDismissDlId}`;
+    const activeDismissItemId = mgr.handleSidebarBrowserDownloadEvent({
+      downloadId: activeDismissDlId,
+      tabId: "session-1:tab-1",
+      fileName: "active-dismissed.zip",
+      state: "started",
+      url: activeDismissUrl,
+    });
+    mgr.dismiss(activeDismissItemId!);
+    mgr.handleSidebarBrowserDownloadEvent({
+      downloadId: activeDismissDlId,
+      tabId: "session-1:tab-1",
+      fileName: "active-dismissed.zip",
+      state: "completed",
+      url: activeDismissUrl,
+      sizeBytes: 64,
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(mgr.getSnapshot().items).toHaveLength(0);
+
+    // 4. Suppressed set is bounded to 256 entries (FIFO eviction).
+    const firstId = "00000000-0000-4000-8000-000000000000";
+    for (let i = 0; i < 257; i++) {
+      const id = `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`;
+      const itemId = mgr.handleSidebarBrowserDownloadEvent({
+        downloadId: id,
+        tabId: "session-1:tab-1",
+        fileName: `f-${i}.bin`,
+        state: "started",
+        url: `/api/sidebar-browser/downloads/${id}`,
+      });
+      mgr.cancel(itemId!);
+      mgr.clearFinished();
+    }
+    const lastId = `00000000-0000-4000-8000-${String(256).padStart(12, "0")}`;
+    mgr.handleSidebarBrowserDownloadEvent({
+      downloadId: lastId,
+      tabId: "session-1:tab-1",
+      fileName: "f-256.bin",
+      state: "completed",
+      url: `/api/sidebar-browser/downloads/${lastId}`,
+      sizeBytes: 3,
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    const evictedItemId = mgr.handleSidebarBrowserDownloadEvent({
+      downloadId: firstId,
+      tabId: "session-1:tab-1",
+      fileName: "f-0.bin",
+      state: "completed",
+      url: `/api/sidebar-browser/downloads/${firstId}`,
+      sizeBytes: 3,
+    });
+    await mgr.whenSettled(evictedItemId!);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
     mgr.dispose();
   });
 });

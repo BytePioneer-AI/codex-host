@@ -31,6 +31,7 @@ import {
   IconChevronLeftOutlineRegular,
   IconChevronRightOutlineRegular,
   IconCloseOutlineRegular,
+  IconSearchOutlineRegular,
   IconSettingsAboutOutline,
   IconSettingsAccountsOutline,
   IconSettingsAgentsOutline,
@@ -48,6 +49,7 @@ import type { ConnectionIndicatorState } from "@deepseek-ai/dsh-client-ui-primit
 import type { SlotBadge } from "@deepseek-ai/dsh-client-ui-slots";
 import type { SettingsKey } from "./locales.ts";
 import type { SettingsRootComponentProps, SettingsSectionRow } from "./shell-contract.ts";
+import { filterSettingsGroups, type SettingsNavGroupBucket } from "./settings-search.ts";
 import { GeneralItemRenderProvider } from "./general-item-context.ts";
 import css from "./SettingsRoot.module.css";
 import { DesktopUpdateIndicator } from "./DesktopUpdateIndicator.tsx";
@@ -127,16 +129,10 @@ function NavBadge({ badge, label }: { badge: SlotBadge | undefined; label: strin
   );
 }
 
-interface NavGroupBucket {
-  readonly key: string;
-  readonly label: string | undefined;
-  readonly rows: readonly SettingsSectionRow[];
-}
-
 function groupSections(
   rows: readonly SettingsSectionRow[],
   t: SettingsRootComponentProps["t"],
-): readonly NavGroupBucket[] {
+): readonly SettingsNavGroupBucket[] {
   const buckets = new Map<string, SettingsSectionRow[]>();
   for (const row of rows) {
     const groupKey = row.group ?? (row.id.startsWith("cx-ext-settings:") ? "extensions" : "other");
@@ -186,7 +182,19 @@ function SettingsPanel({
 }: PanelProps) {
   // Entries can unmount underneath the requested id, so the render-time
   // projection falls back to the first row when the id is gone.
+  const [navQuery, setNavQuery] = useState("");
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(max-width: 640px)");
+    if (mq.matches) setNavQuery("");
+    const onChange = (event: MediaQueryListEvent) => {
+      if (event.matches) setNavQuery("");
+    };
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
   const groups = useMemo(() => groupSections(rows, t), [rows, t]);
+  const visibleGroups = useMemo(() => filterSettingsGroups(groups, navQuery), [groups, navQuery]);
   const orderedRows = useMemo(() => groups.flatMap((group) => group.rows), [groups]);
   const active = orderedRows.find((r) => r.id === activeId)?.id ?? orderedRows[0]?.id;
   const titleId = useId();
@@ -306,42 +314,61 @@ function SettingsPanel({
               <span className={css.hiddenLabel}>{renderSlot("settings.close", {})}</span>
             </button>
           </div>
+          <div className={css.navSearchWrap}>
+            <label className={css.navSearch}>
+              <IconSearchOutlineRegular className={css.navSearchIcon} size={13} />
+              <input
+                type="search"
+                className={css.navSearchInput}
+                value={navQuery}
+                placeholder={t("nav.searchPlaceholder")}
+                aria-label={t("nav.searchPlaceholder")}
+                onChange={(event) => {
+                  setNavQuery(event.currentTarget.value);
+                }}
+              />
+            </label>
+          </div>
           <SlidingListHighlight
             ref={navList}
             className={css.navList}
             indicatorClassName={css.navHighlight}
             disabled={leaving}
           >
-            {groups.map((group) => (
-              <div key={group.key} className={css.navGroup}>
-                {group.label !== undefined && (
-                  <div className={css.navGroupLabel} aria-hidden="true">
-                    {group.label}
+            {visibleGroups.length === 0 ? (
+              <div className={css.navEmpty}>{t("nav.searchEmpty")}</div>
+            ) : (
+              visibleGroups.map((group) => (
+                <div key={group.key} className={css.navGroup}>
+                  {group.label !== undefined && (
+                    <div className={css.navGroupLabel} aria-hidden="true">
+                      {group.label}
+                    </div>
+                  )}
+                  <div className={css.navGroupCard}>
+                    {group.rows.map((row) => (
+                      <button
+                        key={row.id}
+                        type="button"
+                        data-slide-item=""
+                        className={clsx(css.navCell, row.id === active && css.active)}
+                        aria-current={row.id === active ? "true" : undefined}
+                        data-modal-autofocus={row.id === active ? "" : undefined}
+                        onClick={() => {
+                          onSelect(row.id);
+                          setMobileView("detail");
+                        }}
+                      >
+                        <span className={css.navIconWrap}>{renderNavIcon(row)}</span>
+                        <span className={css.navLabel}>{row.label}</span>
+                        <NavBadge badge={row.badge} label={t("nav.updateAvailable")} />
+                        <IconChevronRightOutlineRegular className={css.navChevron} size={14} />
+                      </button>
+                    ))}
                   </div>
-                )}
-                <div className={css.navGroupCard}>
-                  {group.rows.map((row) => (
-                    <button
-                      key={row.id}
-                      type="button"
-                      data-slide-item=""
-                      className={clsx(css.navCell, row.id === active && css.active)}
-                      aria-current={row.id === active ? "true" : undefined}
-                      data-modal-autofocus={row.id === active ? "" : undefined}
-                      onClick={() => {
-                        onSelect(row.id);
-                        setMobileView("detail");
-                      }}
-                    >
-                      <span className={css.navIconWrap}>{renderNavIcon(row)}</span>
-                      <span className={css.navLabel}>{row.label}</span>
-                      <NavBadge badge={row.badge} label={t("nav.updateAvailable")} />
-                      <IconChevronRightOutlineRegular className={css.navChevron} size={14} />
-                    </button>
-                  ))}
                 </div>
-              </div>
-            ))}
+              ))
+            )}
           </SlidingListHighlight>
         </nav>
         <div className={css.content}>
@@ -359,8 +386,8 @@ function SettingsPanel({
                 setMobileView("index");
               }}
             >
-              <IconChevronLeftOutlineRegular size={16} />
-              <span>{t("title")}</span>
+              <IconChevronLeftOutlineRegular size={18} />
+              <span className={css.hiddenLabel}>{t("title")}</span>
             </button>
             <div className={css.mobileDetailTitle}>{activeRow?.label}</div>
             <div className={css.actions}>{renderSlot("settings.action", {})}</div>

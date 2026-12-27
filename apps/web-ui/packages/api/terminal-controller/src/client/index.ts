@@ -144,6 +144,7 @@ export class ClientTerminals extends Service {
     contentId: string,
     terminalId?: WebTerminalId,
     shellPath?: string,
+    hostId?: string,
   ): TerminalView {
     let views = this.views.get(sessionId);
     if (views === undefined) {
@@ -166,6 +167,7 @@ export class ClientTerminals extends Service {
         saved === undefined,
         shellPath,
         (signal) => this.hold(sessionId, id).ready(signal),
+        hostId,
       );
       views.set(key, view);
       this.reconcileHolds();
@@ -264,10 +266,14 @@ export class ClientTerminals extends Service {
    * @param signal - the menu request lifetime.
    * @returns installed shells and the currently usable browser preference.
    */
-  async launchShells(sessionId: SessionId, signal: AbortSignal): Promise<TerminalLaunchShells> {
+  async launchShells(
+    sessionId: SessionId,
+    signal: AbortSignal,
+    hostId?: string,
+  ): Promise<TerminalLaunchShells> {
     const result = await this.remote.shells(sessionId, signal);
     if (!result.ok) throw new Error(result.error.message);
-    const previous = preferredShell();
+    const previous = preferredShell(sessionId, hostId);
     return {
       shells: result.value,
       selectedShell:
@@ -278,9 +284,11 @@ export class ClientTerminals extends Service {
   /**
    * Remember the guide selection before allocating its terminal tab.
    * @param path - shell selected from Host discovery.
+   * @param sessionId - optional Session identity for host-scoped preference isolation.
+   * @param hostId - optional Remote host identity (e.g. for remote workspace drafts).
    */
-  selectShell(path: string): void {
-    rememberShell(path);
+  selectShell(path: string, sessionId?: SessionId, hostId?: string): void {
+    rememberShell(path, sessionId, hostId);
   }
 
   /**

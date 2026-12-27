@@ -78,7 +78,12 @@ export function ReturnToGroupBanner({
         : {})}
     >
       <button type="button" className={css.pill} onClick={() => groupStore.openRoom(room.roomId)}>
-        <GroupAvatarStack members={room.members} avatar={room.avatar} size="xs" />
+        <GroupAvatarStack
+          members={room.members}
+          avatar={room.avatar}
+          hostId={room.remote?.hostId}
+          size="xs"
+        />
         <span className={css.label} title={backLabel}>
           {backLabel}
         </span>

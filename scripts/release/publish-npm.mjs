@@ -21,7 +21,7 @@ const publishConflictPattern =
 export const DEFAULT_NPM_REGISTRY = "https://registry.npmjs.org";
 export const DEFAULT_NPMMIRROR_REGISTRY = "https://registry-direct.npmmirror.com";
 export const DEFAULT_WAIT_TIMEOUT_MS = 180 * 60 * 1000;
-export const DEFAULT_POLL_INTERVAL_MS = 15_000;
+export const DEFAULT_POLL_INTERVAL_MS = 5_000;
 export const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
 export const MAX_TIMER_MS = 2_147_483_647;
 

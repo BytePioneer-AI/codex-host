@@ -250,7 +250,10 @@ export function createHarnessVersionPanel(
   update.className = "settings-command-button settings-command-button--secondary";
   update.dataset.harnessVersionAction = "update";
   const note = document.createElement("p");
-  note.className = "settings-connection-issue-note";
+  const dsh = agent === "deepseek-harness";
+  note.className = dsh
+    ? "whitespace-pre-line text-xs leading-relaxed text-settings-muted"
+    : "settings-connection-issue-note";
   note.textContent = messages.harnessVersionNote;
   actions.append(update);
   panel.append(heading, versions, status, actions, note);
@@ -259,12 +262,21 @@ export function createHarnessVersionPanel(
     const state = session.state;
     const statusKind = session.statusKind;
     const busy = statusKind === "checking" || statusKind === "updating";
+    const desktopDsh =
+      dsh &&
+      state?.versionKind === "application" &&
+      !state.canUpdate &&
+      state.latestVersionKind === "unknown" &&
+      !state.manualUpdateUrl;
+    latest.hidden = desktopDsh;
+    actions.hidden = desktopDsh;
     heading.textContent =
       state?.versionKind === "application"
         ? messages.harnessVersionApplicationTitle
         : messages.harnessVersionTitle;
     current.textContent = `${messages.harnessVersionCurrent}: ${state?.currentVersion ?? "—"}`;
     latest.textContent = `${messages.harnessVersionLatest}: ${harnessVersionLabel(state, messages.harnessVersion)}`;
+    const detail = harnessVersionNote(state, messages.harnessVersion);
     status.textContent =
       statusKind === "checking"
         ? messages.harnessVersionChecking
@@ -278,7 +290,7 @@ export function createHarnessVersionPanel(
                 ? !state?.canUpdate
                   ? messages.harnessVersionManual
                   : messages.harnessVersionUpdated
-                : state && !state.canUpdate
+                : state && !state.canUpdate && !(dsh && detail)
                   ? messages.harnessVersionManual
                   : "";
     update.disabled = busy || signal.aborted || !state?.canUpdate || !state.updateAvailable;
@@ -300,7 +312,7 @@ export function createHarnessVersionPanel(
       state?.canUpdate && state.latestVersion !== "Unknown" && !state.updateAvailable
         ? messages.harnessVersionUpToDate
         : messages.harnessVersionUpdate;
-    const detail = harnessVersionNote(state, messages.harnessVersion);
+    status.hidden = dsh && !status.textContent;
     note.textContent = detail
       ? !state?.canUpdate
         ? detail

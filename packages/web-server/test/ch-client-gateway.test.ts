@@ -19,6 +19,7 @@ import {
   GROUP_ROOMS_CAPABILITY,
   GROUP_TURN_NOTIFICATIONS_CAPABILITY,
   HARNESS_ACCOUNTS_CHANGED_CAPABILITY,
+  HARNESS_INSTALLATION_METHOD,
   HOST_EXTENSIONS_RPC,
   HOST_EXTENSION_ASSETS_PREFIX,
   HOST_EXTENSION_UPLOAD_PATH,
@@ -26,6 +27,7 @@ import {
   PEER_WATCH_NUDGE_METHOD,
   RELATED_THREADS_CHANGED_CAPABILITY,
   RELATED_THREADS_HOST_READ_METHOD,
+  STORAGE_OPEN_FOLDER_METHOD,
   WATCH_SETS_CHANGED_CAPABILITY,
   WATCH_SETS_HOST_LIST_METHOD,
   THREAD_SECTION_CAPABILITY,
@@ -37,9 +39,13 @@ import { startFakeChDebugger } from "./support/ch-host.ts";
 import { startServer } from "./support/server.ts";
 import { defined } from "./support/defined.ts";
 import { AccessTokenStore } from "../src/access-tokens.ts";
-import { LOCAL_CREDENTIAL } from "../src/auth.ts";
+import { LOCAL_CREDENTIAL, type RequestAuth } from "../src/auth.ts";
 import { createChHostClient } from "../src/ch-host-client.ts";
-import { isLocalOwnerRequest, serveChClientGateway } from "../src/ch-client-gateway.ts";
+import {
+  isLocalOwnerRequest,
+  mayUseSuggestions,
+  serveChClientGateway,
+} from "../src/ch-client-gateway.ts";
 import { RequestTrust } from "../src/request-trust.ts";
 import { DataDir } from "../src/store.ts";
 
@@ -158,6 +164,15 @@ it(
     });
     assert.equal(deniedRelatedRead.status, 403);
     assert.match(await deniedRelatedRead.text(), /internal to the Web server/u);
+    const deniedRemoteOpenFolder = await fetch(`${origin}/api/ch/v1/rpc`, {
+      method: "POST",
+      headers: remoteHeaders,
+      body: JSON.stringify({ method: STORAGE_OPEN_FOLDER_METHOD, params: { path: directory } }),
+    });
+    assert.equal(deniedRemoteOpenFolder.status, 403);
+    assert.deepEqual(await deniedRemoteOpenFolder.json(), {
+      error: { code: -32003, message: "Opening local folders is restricted to local clients" },
+    });
     for (const method of [GITHUB_STAR_STATUS_METHOD, GITHUB_STAR_ADD_METHOD]) {
       for (const forwarded of [false, true]) {
         const reply = await fetch(`${origin}/api/ch/v1/rpc`, {
@@ -871,6 +886,56 @@ it("denies localOwner for remote credentials and unauthenticated loopback revers
     isLocalOwnerRequest(relayed, plainTrust, true, { credential: LOCAL_CREDENTIAL, local: true }),
     false,
   );
+
+  // Suggestions use quota unasked: known users only, and never in safe mode.
+  const allowed = (request: IncomingMessage, requestAuth?: RequestAuth, safeMode = false) =>
+    mayUseSuggestions(request, {
+      trust: plainTrust,
+      hasAuth: requestAuth !== undefined,
+      requestAuth,
+      safeMode,
+    });
+  const signedIn = { credential: "token", local: false } as RequestAuth;
+  assert.equal(allowed(direct), true);
+  assert.equal(allowed(relayed), false);
+  assert.equal(allowed(relayed, signedIn), true);
+  assert.equal(allowed(direct, undefined, true), false);
+  assert.equal(allowed(relayed, signedIn, true), false);
+});
+
+it("does not let a raw client message turn suggestions on where they are not allowed", async (t) => {
+  const host = new FakeChChannel();
+  const flags = { authenticated: true, localOwner: false, safeMode: false };
+  const forwarded: unknown[] = [];
+  t.mock.method(host, "request", async (_method: string, params: Record<string, unknown>) => {
+    forwarded.push(params.composerSuggestions);
+    return {};
+  });
+  const server = createServer((request, response) => {
+    void serveChClientGateway(host, request, response, flags);
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/ch/v1/rpc`;
+  const send = async (method: string, stated: object) => {
+    const params = { threadId: "thread", input: [], ...stated };
+    const sent = await fetch(url, { method: "POST", body: JSON.stringify({ method, params }) });
+    assert.equal(sent.status, 200);
+    return forwarded.at(-1);
+  };
+  const on = { composerSuggestions: true };
+  assert.equal(await send("turn/start", on), true);
+  for (const refused of [{ safeMode: true }, { safeMode: false, authenticated: false }]) {
+    Object.assign(flags, refused);
+    // The Host keeps the last stated switch: leaving the field out would keep suggestions on.
+    for (const method of ["turn/start", "turn/steer", "codexhost/thread/command/execute"])
+      assert.equal(await send(method, on), false);
+    assert.equal(await send("turn/start", {}), undefined);
+  }
 });
 
 it("allows enablement reads and guards mutations at the Web gateway", async (t) => {
@@ -917,4 +982,125 @@ it("allows enablement reads and guards mutations at the Web gateway", async (t) 
     if (!authenticated || safeMode) assert.equal((await send("set")).status, 403);
   }
   assert.deepEqual(await (await send("set")).json(), { result: { enabled: false } });
+});
+
+it("returns JSON-RPC errors with HTTP 200 for unavailable Harness installation checks", async (t) => {
+  const host = new FakeChChannel();
+  let errorCode = -32077;
+  t.mock.method(host, "request", async () => {
+    throw Object.assign(new Error("Could not check Harness versions"), { code: errorCode });
+  });
+  const server = createServer((request, response) => {
+    void serveChClientGateway(host, request, response);
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/ch/v1/rpc`;
+  const post = (action: string) =>
+    fetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        method: HARNESS_INSTALLATION_METHOD,
+        params: { harnessId: "pi", action },
+      }),
+    });
+
+  for (const code of [-32077, -32078]) {
+    errorCode = code;
+    const reply = await post("check");
+    assert.equal(reply.status, 200);
+    assert.deepEqual(await reply.json(), {
+      error: { code, message: "Could not check Harness versions" },
+    });
+  }
+
+  errorCode = -32077;
+  const updateReply = await post("update");
+  assert.equal(updateReply.status, 400);
+  assert.deepEqual(await updateReply.json(), {
+    error: { code: -32077, message: "Could not check Harness versions" },
+  });
+
+  errorCode = -32602;
+  const invalidReply = await post("check");
+  assert.equal(invalidReply.status, 400);
+});
+
+it("deduplicates concurrent read-only /api/ch/v1/rpc calls while bypassing cache on explicit refresh", async (t) => {
+  const host = new FakeChChannel();
+  let calls = 0;
+  const pending = Promise.withResolvers<{
+    harnessId: string;
+    harnessName: string;
+    account: null;
+  }>();
+  t.mock.method(host, "request", async (method: string, params: Record<string, unknown>) => {
+    if (method === "codexhost/harness/accounts/inspect") {
+      calls += 1;
+      if (params.refresh === true) {
+        return { harnessId: "pi", harnessName: "Pi", account: null, refreshed: true };
+      }
+      return pending.promise;
+    }
+    return {};
+  });
+  const server = createServer((request, response) => {
+    void serveChClientGateway(host, request, response);
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/ch/v1/rpc`;
+  const post = (params: Record<string, unknown>) =>
+    fetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ method: "codexhost/harness/accounts/inspect", params }),
+    }).then((res) => res.json());
+
+  const first = post({ harnessId: "pi" });
+  const second = post({ harnessId: "pi" });
+  const forced = post({ harnessId: "pi", refresh: true });
+
+  const forcedReply = await forced;
+  assert.deepEqual(forcedReply, {
+    result: { harnessId: "pi", harnessName: "Pi", account: null, refreshed: true },
+  });
+  assert.equal(calls, 2);
+
+  // After forced refresh succeeds, a subsequent normal read must not piggyback on the pre-refresh flight.
+  const thirdPending = Promise.withResolvers<{
+    harnessId: string;
+    harnessName: string;
+    account: null;
+    afterRefresh: boolean;
+  }>();
+  let normalCallsAfterRefresh = 0;
+  t.mock.method(host, "request", async (method: string, params: Record<string, unknown>) => {
+    if (method === "codexhost/harness/accounts/inspect" && params.refresh !== true) {
+      normalCallsAfterRefresh += 1;
+      return thirdPending.promise;
+    }
+    return {};
+  });
+  const third = post({ harnessId: "pi" });
+  thirdPending.resolve({ harnessId: "pi", harnessName: "Pi", account: null, afterRefresh: true });
+  assert.deepEqual(await third, {
+    result: { harnessId: "pi", harnessName: "Pi", account: null, afterRefresh: true },
+  });
+  assert.equal(normalCallsAfterRefresh, 1);
+
+  pending.resolve({ harnessId: "pi", harnessName: "Pi", account: null });
+  const [firstReply, secondReply] = await Promise.all([first, second]);
+  assert.deepEqual(firstReply, { result: { harnessId: "pi", harnessName: "Pi", account: null } });
+  assert.deepEqual(secondReply, { result: { harnessId: "pi", harnessName: "Pi", account: null } });
+  assert.equal(calls, 2);
 });

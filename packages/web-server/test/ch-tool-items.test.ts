@@ -501,3 +501,29 @@ it("projects the official native spawn activity as a card for its exact child", 
   assert.equal(payload.tool, "spawnAgent");
   assert.deepEqual(payload.receiverThreadIds, ["child-a"]);
 });
+
+it("keeps the browser activity hint on a large MCP preview without forwarding raw metadata", () => {
+  const view = new ChThreadView(thread(), "codex", () => {});
+  view.update(
+    thread([
+      {
+        id: "browser",
+        type: "mcpToolCall",
+        server: "cua_repl",
+        tool: "js",
+        status: "completed",
+        arguments: { code: "await inspect()", title: "Inspect page" },
+        result: {
+          content: [{ type: "text", text: "x".repeat(50000) }],
+          _meta: { "codex/toolSurface": { kind: "browserUse", browserId: "private-browser-id" } },
+        },
+        error: null,
+      },
+    ]),
+  );
+  const result = view.log.events.find((event) => event.type === "tool/result")?.data as {
+    meta?: { browserUse?: boolean };
+  };
+  assert.equal(result.meta?.browserUse, true);
+  assert.doesNotMatch(JSON.stringify(result), /private-browser-id/);
+});

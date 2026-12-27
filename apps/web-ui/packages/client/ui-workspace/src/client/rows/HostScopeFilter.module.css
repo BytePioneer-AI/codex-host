@@ -84,6 +84,7 @@
   width: 5px;
   height: 5px;
   border-radius: 50%;
+  corner-shape: round;
   background: var(--dsw-alias-state-business-primary);
 }
 
@@ -93,6 +94,7 @@
   width: 5px;
   height: 5px;
   border-radius: 50%;
+  corner-shape: round;
   background: var(--dsw-alias-label-tertiary);
   opacity: 0.42;
 }
@@ -173,6 +175,7 @@
   width: 6px;
   height: 6px;
   border-radius: 50%;
+  corner-shape: round;
   background: var(--dsw-alias-label-tertiary);
   opacity: 0.5;
 }
@@ -247,7 +250,7 @@
   opacity: 0.82;
 }
 
-/* Crisp Linear/Cindy popover surface */
+/* Crisp popover surface */
 .popover {
   position: fixed;
   z-index: 1100;

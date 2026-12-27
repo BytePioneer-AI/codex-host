@@ -1,0 +1,17 @@
+{
+  "charts": "Diagramme",
+  "conditionalFormatting": "bedingte Formatierung",
+  "encoding": "Diese Textkodierung konnte nicht gelesen werden. Datei als UTF-8 oder UTF-16 mit BOM speichern und erneut versuchen.",
+  "featureSeparator": ", ",
+  "formulaWarning": "Diese Arbeitsmappe enthält Formeln. Angezeigte Ergebnisse können fehlen oder ungenau sein.",
+  "images": "Bilder",
+  "invalid": "Diese Tabelle konnte nicht geöffnet werden. Prüfen Sie Format, Inhalt oder Passwortschutz.",
+  "language": "de",
+  "loading": "Dokument wird gerendert...",
+  "retry": "Erneut",
+  "shapes": "Formen",
+  "timeout": "Zeitüberschreitung beim Öffnen dieser Arbeitsmappe. Versuchen Sie eine kleinere Datei.",
+  "title": "Tabelle",
+  "tooLarge": "Diese Arbeitsmappe überschreitet das Größenlimit für die Vorschau.",
+  "unsupportedNotice": "Diese Vorschau unterstützt {features} in dieser Arbeitsmappe nicht. Öffnen Sie sie für die vollständige Ansicht in einer Systemanwendung."
+}

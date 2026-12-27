@@ -8,6 +8,7 @@ import {
   peerDelegationHostSummarySchema,
   remotePeerAddParamsSchema,
   remotePeerColorSchema,
+  remotePeerEditableResultSchema,
   remotePeerIntroduceParamsSchema,
   remotePeerIntroduceResultSchema,
   remotePeerManifestSchema,
@@ -330,5 +331,62 @@ describe("remote peer host colors", () => {
     });
     expect(result.status).toBe("partial");
     expect(result.skippedOfflinePeers).toHaveLength(1);
+  });
+
+  it("validates getEditable results and SSH fields on remote-peers/update", () => {
+    expect(REMOTE_PEERS_METHODS.getEditable).toBe("codexhost/remote-peers/getEditable");
+
+    const standardEditable = remotePeerEditableResultSchema.parse({
+      peerId: "peer-http",
+      transportKind: "lan",
+      connectionUrl: "http://192.168.1.5:4400/#token=secret-123",
+      origin: "http://192.168.1.5:4400",
+      token: "secret-123",
+      futureField: "ignored",
+    });
+    expect(standardEditable).toEqual({
+      peerId: "peer-http",
+      transportKind: "lan",
+      connectionUrl: "http://192.168.1.5:4400/#token=secret-123",
+      origin: "http://192.168.1.5:4400",
+      token: "secret-123",
+    });
+
+    const sshEditable = remotePeerEditableResultSchema.parse({
+      peerId: "peer-ssh",
+      transportKind: "ssh",
+      ssh: {
+        host: "gpu.example.com",
+        port: 2222,
+        user: "ubuntu",
+        identityFile: "~/.ssh/id_ed25519",
+        authMode: "key",
+        keyInstalled: false,
+      },
+    });
+    expect(sshEditable.ssh?.identityFile).toBe("~/.ssh/id_ed25519");
+
+    const sshUpdate = remotePeerUpdateParamsSchema.parse({
+      peerId: "peer-ssh",
+      ssh: {
+        host: "gpu-2.example.com",
+        port: null,
+        user: null,
+        identityFile: "",
+        authMode: "password",
+      },
+      password: "ephemeral-password",
+      installAuthorizedKey: true,
+      sessionId: "sess-edit-1",
+    });
+    expect(sshUpdate.ssh).toEqual({
+      host: "gpu-2.example.com",
+      port: null,
+      user: null,
+      identityFile: "",
+      authMode: "password",
+    });
+    expect(sshUpdate.installAuthorizedKey).toBe(true);
+    expect(sshUpdate.sessionId).toBe("sess-edit-1");
   });
 });

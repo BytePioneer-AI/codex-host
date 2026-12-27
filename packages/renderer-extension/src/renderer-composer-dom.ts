@@ -241,7 +241,7 @@ export function isComposerInputIntent(event: KeyboardEvent): boolean {
 }
 
 export function isComposerSubmissionKey(event: KeyboardEvent): boolean {
-  return event.key === "Enter" && !event.shiftKey && !event.isComposing;
+  return event.key === "Enter" && !event.shiftKey && !event.isComposing && event.keyCode !== 229;
 }
 
 export function composerForEditor(editor: Element): Element | null {

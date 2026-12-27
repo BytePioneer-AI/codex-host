@@ -28,6 +28,14 @@ const MESSAGE_TYPES = new Set(["user/message", "assistant/message"]);
 const sessionListMetadataSchema: z.ZodType<SessionListMetadata> = z.object({
   blank: z.boolean(),
   lastPromptAt: z.number().nullable(),
+  showInSidebar: z.boolean().optional(),
+  scheduleRef: z
+    .object({
+      scheduleId: z.string(),
+      runId: z.string(),
+      runNumber: z.number().int().positive(),
+    })
+    .optional(),
 });
 
 const imageLimitsSchema = z.object({

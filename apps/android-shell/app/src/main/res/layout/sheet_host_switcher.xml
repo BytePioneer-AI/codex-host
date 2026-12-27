@@ -67,6 +67,48 @@
         </LinearLayout>
 
         <com.google.android.material.button.MaterialButton
+            android:id="@+id/sheetAccountSignInButton"
+            style="@style/Widget.Codexhost.Button.IconTonal"
+            android:layout_width="36dp"
+            android:layout_height="36dp"
+            android:layout_marginEnd="6dp"
+            android:contentDescription="@string/account_sign_in"
+            android:padding="0dp"
+            app:icon="@drawable/ic_account"
+            app:iconGravity="textStart"
+            app:iconPadding="0dp"
+            app:iconSize="18dp" />
+
+        <TextView
+            android:id="@+id/sheetAccountAvatarButton"
+            android:layout_width="34dp"
+            android:layout_height="34dp"
+            android:layout_marginEnd="6dp"
+            android:background="@drawable/bg_account_avatar"
+            android:clickable="true"
+            android:focusable="true"
+            android:fontFamily="sans-serif-medium"
+            android:gravity="center"
+            android:textColor="@color/brand_emerald_text"
+            android:textSize="13sp"
+            android:textStyle="bold"
+            android:visibility="gone" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/sheetRefreshButton"
+            style="@style/Widget.Codexhost.Button.IconTonal"
+            android:layout_width="36dp"
+            android:layout_height="36dp"
+            android:layout_marginEnd="6dp"
+            android:contentDescription="@string/account_devices_refresh"
+            android:padding="0dp"
+            android:visibility="gone"
+            app:icon="@drawable/ic_refresh"
+            app:iconGravity="textStart"
+            app:iconPadding="0dp"
+            app:iconSize="18dp" />
+
+        <com.google.android.material.button.MaterialButton
             android:id="@+id/sheetCheckUpdateButton"
             style="@style/Widget.Codexhost.Button.IconTonal"
             android:layout_width="36dp"

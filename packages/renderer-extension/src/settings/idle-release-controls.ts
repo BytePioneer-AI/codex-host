@@ -16,6 +16,10 @@ import type { RendererSettingsMessages } from "./localization.js";
 import type { RendererSettingsPageMountContext } from "./core.js";
 import { mountLoadedSessionsTable, type LoadedSessionsClient } from "./loaded-sessions-table.js";
 import {
+  mountStorageWorktreesControls,
+  type StorageWorktreesClient,
+} from "./storage-worktrees-controls.js";
+import {
   createNumberField,
   createPreferenceGroup,
   createPreferenceItem,
@@ -33,7 +37,7 @@ export interface MountIdleReleaseControlsOptions {
 export function mountIdleReleaseControls(
   context: RendererSettingsPageMountContext,
   messages: RendererSettingsMessages,
-  getLoadedSessionsClient: () => LoadedSessionsClient | null,
+  getLoadedSessionsClient: () => (LoadedSessionsClient & StorageWorktreesClient) | null,
   options?: MountIdleReleaseControlsOptions,
 ): () => void {
   const { content } = context;
@@ -48,7 +52,7 @@ export function mountIdleReleaseControls(
     group.setAttribute("aria-labelledby", options.headingTarget.headingId);
     header = options.headingTarget.header;
     card = document.createElement("div");
-    card.className = "rounded-[12px] border border-settings-border bg-settings-panel";
+    card.className = "rounded-[12px] border-0 bg-settings-panel shadow-settings-card";
     group.append(card);
   } else {
     ({ group, header, card } = createPreferenceGroup(document, messages.idleReleaseSection));
@@ -92,10 +96,14 @@ export function mountIdleReleaseControls(
   timeout.item.append(field);
   const timeoutCollapse = document.createElement("div");
   timeoutCollapse.id = preferenceId("idle-release-timeout");
-  timeoutCollapse.className = "settings-idle-timeout-row border-t border-settings-divider";
+  timeoutCollapse.className =
+    "settings-idle-timeout-row relative before:pointer-events-none before:absolute before:top-0 before:right-4 before:left-4 before:h-px before:bg-settings-divider";
   const timeoutInner = document.createElement("div");
   timeoutInner.className = "settings-idle-timeout-row__inner";
-  timeout.item.className = timeout.item.className.replace("border-t border-settings-divider", "");
+  timeout.item.className = timeout.item.className.replace(
+    " before:pointer-events-none before:absolute before:top-0 before:right-4 before:left-4 before:h-px before:bg-settings-divider first:before:hidden",
+    "",
+  );
   timeoutInner.append(timeout.item);
   timeoutCollapse.append(timeoutInner);
   enabled.setAttribute("aria-controls", timeoutCollapse.id);
@@ -106,6 +114,7 @@ export function mountIdleReleaseControls(
     messages,
     getLoadedSessionsClient,
   );
+  const disposeStorage = mountStorageWorktreesControls(context, messages, getLoadedSessionsClient);
 
   const statusMessages: Record<Exclude<IdleReleaseSyncStatus, "applied">, string> = {
     pending: messages.idleReleasePending,
@@ -168,6 +177,7 @@ export function mountIdleReleaseControls(
   showStatus(rendererHarnessPreferenceStatus());
   return () => {
     disposeTable();
+    disposeStorage();
     owner.removeEventListener(IDLE_RELEASE_CHANGE_EVENT, sync);
     owner.removeEventListener(IDLE_RELEASE_STATUS_EVENT, onStatus);
   };

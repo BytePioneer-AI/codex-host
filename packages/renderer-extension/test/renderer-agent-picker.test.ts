@@ -1,14 +1,50 @@
+// @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
 
 import { isNativeModelControlCandidate } from "../src/renderer-composer-dom.js";
 import { codexAccountDisplayName } from "../src/renderer-codex-account-options.js";
 import {
+  mountRendererAgentPicker,
+  renderRendererAgentPicker,
   rendererAgentMenuPlacement,
   rendererAgentPickerTooltip,
   rendererAgentPickerView,
 } from "../src/renderer-agent-picker.js";
 
 describe("Renderer Agent picker presentation", () => {
+  it("leaves an unchanged picker alone and updates installation and error states", () => {
+    const picker = mountRendererAgentPicker(
+      "composer",
+      ["codex", "pi"],
+      () => {},
+      () => {},
+    );
+    const observe = new MutationObserver(() => {});
+    const render = (pi: "notInstalled" | "error") =>
+      renderRendererAgentPicker(picker, { agent: "codex", phase: "locked" }, "ready", false, {
+        pi,
+      });
+    try {
+      render("notInstalled");
+      for (const node of [picker.root, picker.menu]) {
+        observe.observe(node, { subtree: true, childList: true, attributes: true });
+      }
+      render("notInstalled");
+      expect(observe.takeRecords().length).toBe(0);
+      const action = picker.options.pi?.action;
+      expect(action?.textContent).toBe("+");
+      render("error");
+      expect(action?.textContent).toBe("!");
+      expect(action?.getAttribute("aria-label")).toContain("connection error");
+      render("notInstalled");
+      expect(action?.textContent).toBe("+");
+      expect(action?.title).toContain("Install");
+    } finally {
+      observe.disconnect();
+      picker.dispose();
+    }
+  });
+
   it("normalizes viewport coordinates against the Codex window zoom", () => {
     expect(
       rendererAgentMenuPlacement(

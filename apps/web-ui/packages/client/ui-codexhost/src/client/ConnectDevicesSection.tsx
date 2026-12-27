@@ -4,18 +4,31 @@ import {
   useEffect,
   useId,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { Check, Copy, ExternalLink, Globe, Info, SlidersHorizontal } from "lucide-react";
+import {
+  ArrowDown01Icon,
+  Copy01Icon,
+  Globe02Icon,
+  InformationCircleIcon,
+  LinkSquare02Icon,
+  Tick02Icon,
+} from "@hugeicons/core-free-icons";
 import {
   Button,
-  DisclosureRow,
   Modal,
-  relativeTime,
+  SettingsGroup,
+  SettingsPage,
+  SettingsRow,
+  Skeleton,
   SlidingTabs,
+  relativeTime,
+  settingsControlStyles,
   type SlidingTabOption,
+  UiIcon,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import type { WebAccessState } from "@codexhost/shared-contracts";
@@ -27,9 +40,11 @@ import {
   webConnectDevicesHostAdapter,
   type ConnectDevicesHostAdapter,
 } from "./connect-devices-host-adapter.ts";
-import { relayPreparing } from "./RelayControl.tsx";
+import { isSelfHostedRelayOutdated, relayPreparing } from "./RelayControl.tsx";
+import { setSelfHostedRelayUpdateAvailable } from "./update-badge-store.ts";
 import { RelayMigrationBanner } from "./RelayMigrationBanner.tsx";
 import { RelayMigrationModal } from "./RelayMigrationModal.tsx";
+import { subscribeRelayStateChanged } from "./relay-migration-events.ts";
 import { ConnectionCard } from "./ConnectionCard.tsx";
 import { MobileGuideCard } from "./MobileGuideCard.tsx";
 import {
@@ -98,7 +113,7 @@ function Confirm({
       className={css.confirm}
       footer={
         <>
-          <Button variant="outline" disabled={busy} onClick={onClose}>
+          <Button variant="ghost" disabled={busy} onClick={onClose}>
             {t("connectDevices.cancel")}
           </Button>
           <Button
@@ -142,7 +157,28 @@ function ShareThisComputerPanel({
   const [error, setError] = useState<string | null>(null);
   const [tokenCopied, setTokenCopied] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
-  const restored = useCallback((data: WebAccessState) => setView({ kind: "ready", data }), []);
+  const helpPanelId = useId();
+  const requestSeqRef = useRef(0);
+  const appliedSeqRef = useRef(0);
+  const restored = useCallback((data: WebAccessState) => {
+    appliedSeqRef.current = ++requestSeqRef.current;
+    setView({ kind: "ready", data });
+  }, []);
+  const applyIfLatest = useCallback((seq: number, data: WebAccessState) => {
+    if (seq > appliedSeqRef.current) {
+      appliedSeqRef.current = seq;
+      setView({ kind: "ready", data });
+    }
+  }, []);
+  const readLatest = useCallback(() => {
+    const seq = ++requestSeqRef.current;
+    void adapter.accessToken.get().then(
+      (data) => {
+        applyIfLatest(seq, data);
+      },
+      () => undefined,
+    );
+  }, [adapter, applyIfLatest]);
   const restart = useDirectRestart(restored, t("connectDevices.restartTimeout"));
   const working = busy || restart.target !== null;
 
@@ -154,6 +190,7 @@ function ShareThisComputerPanel({
 
   useEffect(() => {
     const controller = new AbortController();
+    const seq = ++requestSeqRef.current;
     void adapter
       .readAuthStatus(controller.signal)
       .then((status) => {
@@ -162,10 +199,11 @@ function ShareThisComputerPanel({
       .catch(() => undefined);
     void adapter.accessToken.get().then(
       (data) => {
-        if (!controller.signal.aborted) setView({ kind: "ready", data });
+        if (!controller.signal.aborted) applyIfLatest(seq, data);
       },
       (cause: unknown) => {
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || seq <= appliedSeqRef.current) return;
+        if (seq !== requestSeqRef.current) return;
         if (adapter.isWebNotRunningError(cause)) {
           onWebNotRunning?.();
           return;
@@ -174,11 +212,24 @@ function ShareThisComputerPanel({
       },
     );
     return () => {
+      appliedSeqRef.current = ++requestSeqRef.current;
       controller.abort();
     };
-  }, [adapter, onWebNotRunning]);
+  }, [adapter, applyIfLatest, onWebNotRunning]);
   const relayState = view.kind === "ready" ? view.data.relay?.state : undefined;
   const relaySettling = relayState !== undefined && relayPreparing(relayState);
+  useEffect(() => {
+    if (view.kind !== "ready") return;
+    const relay = view.data.relay;
+    const outdated =
+      relay !== undefined &&
+      relay.enabled &&
+      relay.kind === "self-hosted" &&
+      relay.protocol === "v2" &&
+      relay.state.status === "connected" &&
+      isSelfHostedRelayOutdated(relay.v2CustomServerVersion, relay.v2LatestVersion) !== null;
+    setSelfHostedRelayUpdateAvailable(outdated);
+  }, [view]);
   const connectedLegacyRelayV1 =
     view.kind === "ready" &&
     view.data.relay?.enabled === true &&
@@ -211,13 +262,19 @@ function ShareThisComputerPanel({
     if (!relaySettling) return;
     // Registration and the first certificate finish in the background; follow them until they settle.
     const timer = setTimeout(() => {
-      void adapter.accessToken.get().then(restored, () => undefined);
+      readLatest();
     }, 2_000);
     return () => clearTimeout(timer);
-  }, [adapter, relaySettling, view, restored]);
+  }, [relaySettling, view, readLatest]);
+  useEffect(() => {
+    return subscribeRelayStateChanged(() => {
+      readLatest();
+    });
+  }, [readLatest]);
   const refresh = async (): Promise<WebAccessState> => {
+    const seq = ++requestSeqRef.current;
     const data = await adapter.accessToken.get();
-    restored(data);
+    applyIfLatest(seq, data);
     return data;
   };
   const run = async (action: () => Promise<void>): Promise<void> => {
@@ -286,24 +343,28 @@ function ShareThisComputerPanel({
 
   if (view.kind === "loading")
     return (
-      <div role="status" aria-busy="true" className={css.skeletonStack}>
+      <div role="status" aria-busy="true" className={css.tabbedBody}>
         <span className={css.srOnly}>{t("connectDevices.loading")}</span>
-        <div className={css.skeletonCard} aria-hidden="true">
-          <div className={css.skeletonGrid}>
-            <span className={`${css.skeletonBlock} ${css.skeletonTile}`} />
-            <span className={`${css.skeletonBlock} ${css.skeletonTile}`} />
+        <SettingsGroup aria-label={t("connectDevices.loading")}>
+          <div className={css.skeletonBody} aria-hidden="true">
+            <div className={css.methodGrid}>
+              <Skeleton height={58} radius="var(--dsw-radius-md)" />
+              <Skeleton height={58} radius="var(--dsw-radius-md)" />
+            </div>
+            <div className={css.skeletonRow}>
+              <Skeleton width="55%" height={14} radius="var(--dsw-radius-xs)" />
+              <Skeleton width={76} height={30} radius="var(--dsw-radius-sm)" />
+            </div>
           </div>
-          <div className={css.skeletonRow}>
-            <span className={`${css.skeletonBlock} ${css.skeletonLine}`} />
-            <span className={`${css.skeletonBlock} ${css.skeletonPill}`} />
+        </SettingsGroup>
+        <SettingsGroup aria-label={t("connectDevices.loading")}>
+          <div className={css.skeletonBody} aria-hidden="true">
+            <div className={css.skeletonRow}>
+              <Skeleton width="38%" height={12} radius="var(--dsw-radius-xs)" />
+              <Skeleton width={76} height={30} radius="var(--dsw-radius-sm)" />
+            </div>
           </div>
-        </div>
-        <div className={css.skeletonCard} aria-hidden="true">
-          <div className={css.skeletonRow}>
-            <span className={`${css.skeletonBlock} ${css.skeletonSubline}`} />
-            <span className={`${css.skeletonBlock} ${css.skeletonPill}`} />
-          </div>
-        </div>
+        </SettingsGroup>
       </div>
     );
   if (view.kind === "disabled")
@@ -356,7 +417,7 @@ function ShareThisComputerPanel({
         : "connectDevices.localAccess",
   );
   return (
-    <div className={css.shareContent}>
+    <div className={css.groups}>
       <RelayMigrationBanner variant="inline" accessState={data} t={t} />
       <ConnectionCard
         data={data}
@@ -376,6 +437,15 @@ function ShareThisComputerPanel({
             await refresh();
           });
         }}
+        onProbeRelayNodes={
+          adapter.accessToken.probeRelayNodes !== undefined
+            ? async () => {
+                const nodes = await adapter.accessToken.probeRelayNodes?.();
+                await refresh().catch(() => undefined);
+                return nodes;
+              }
+            : undefined
+        }
         onOpenV2Migration={
           adapter.accessToken.migrateToV2 !== undefined
             ? () => {
@@ -392,72 +462,70 @@ function ShareThisComputerPanel({
           {shownError}
         </p>
       )}
-      <MobileGuideCard t={t} />
-      <section className={css.manage} aria-label={t("connectDevices.manageTitle")}>
-        <div className={css.manageRow}>
-          <div className={css.manageText}>
-            <span className={css.manageTitle}>{t("connectDevices.tokenTitle")}</span>
-            <span
-              className={css.meta}
-              title={lastUsedAt === null ? undefined : new Date(lastUsedAt).toLocaleString()}
-            >
+      <SettingsGroup aria-label={t("connectDevices.manageTitle")}>
+        <SettingsRow
+          title={t("connectDevices.tokenTitle")}
+          description={
+            <span title={lastUsedAt === null ? undefined : new Date(lastUsedAt).toLocaleString()}>
               {used === undefined
                 ? t("connectDevices.neverUsed")
                 : t("connectDevices.lastUsed", {
                     time: t(`connectDevices.relative.${used.unit}`, { n: used.n }),
                   })}
             </span>
-          </div>
-          <div className={css.manageActions}>
-            <Button
-              variant="outline"
-              className={css.iconActionButton}
-              disabled={working}
-              onClick={() => {
-                setError(null);
-                void adapter.copyText(secret).then(
-                  () => setTokenCopied(true),
-                  () => setError(t("connectDevices.copyFailed")),
-                );
-              }}
-            >
-              <span
-                key={tokenCopied ? "check" : "copy"}
-                className={css.copyIconPop}
-                aria-hidden="true"
+          }
+          control={
+            <>
+              <Button
+                variant="tinted"
+                className={settingsControlStyles.tintedAction}
+                disabled={working}
+                onClick={() => {
+                  setError(null);
+                  void adapter.copyText(secret).then(
+                    () => setTokenCopied(true),
+                    () => setError(t("connectDevices.copyFailed")),
+                  );
+                }}
               >
-                {tokenCopied ? (
-                  <Check size={14} strokeWidth={1.7} />
-                ) : (
-                  <Copy size={14} strokeWidth={1.7} />
-                )}
-              </span>
-              <span>{t(tokenCopied ? "connectDevices.copied" : "connectDevices.copyToken")}</span>
-            </Button>
-            <Button
-              variant="outline"
-              disabled={working}
-              onClick={() => {
-                setError(null);
-                setConfirming("regenerate");
-              }}
-            >
-              {t("connectDevices.regenerate")}
-            </Button>
-          </div>
-        </div>
+                <span
+                  key={tokenCopied ? "check" : "copy"}
+                  className={css.copyIconPop}
+                  aria-hidden="true"
+                >
+                  {tokenCopied ? (
+                    <UiIcon icon={Tick02Icon} size={14} />
+                  ) : (
+                    <UiIcon icon={Copy01Icon} size={14} />
+                  )}
+                </span>
+                <span>{t(tokenCopied ? "connectDevices.copied" : "connectDevices.copyToken")}</span>
+              </Button>
+              <Button
+                variant="outline"
+                className={css.inlineAction}
+                disabled={working}
+                onClick={() => {
+                  setError(null);
+                  setConfirming("regenerate");
+                }}
+              >
+                {t("connectDevices.regenerate")}
+              </Button>
+            </>
+          }
+        />
         {background !== undefined && (
           <AutostartControl state={background} disabled={working} restored={restored} t={t} />
         )}
         {remote && adapter.signOut !== undefined && (
-          <div className={css.manageRow}>
-            <div className={css.manageText}>
-              <span className={css.manageTitle}>{t("connectDevices.signOutRowTitle")}</span>
-              <span className={css.meta}>{t("connectDevices.signOutHint")}</span>
-            </div>
-            <div className={css.manageActions}>
+          <SettingsRow
+            title={t("connectDevices.signOutRowTitle")}
+            description={t("connectDevices.signOutHint")}
+            control={
               <Button
                 variant="outline"
+                className={css.inlineAction}
                 disabled={working}
                 onClick={() => {
                   setError(null);
@@ -466,19 +534,17 @@ function ShareThisComputerPanel({
               >
                 {t("connectDevices.signOut")}
               </Button>
-            </div>
-          </div>
+            }
+          />
         )}
         {canStop && (
-          <div className={css.manageRow}>
-            <div className={css.manageText}>
-              <span className={css.manageTitle}>{t("connectDevices.stopTitleShort")}</span>
-              <span className={css.meta}>{t("connectDevices.stopHint")}</span>
-            </div>
-            <div className={css.manageActions}>
+          <SettingsRow
+            title={t("connectDevices.stopTitleShort")}
+            description={t("connectDevices.stopHint")}
+            control={
               <Button
                 variant="outline"
-                className={css.dangerOutline}
+                className={`${css.inlineAction} ${css.dangerOutline}`}
                 disabled={working}
                 onClick={() => {
                   setError(null);
@@ -487,51 +553,72 @@ function ShareThisComputerPanel({
               >
                 {t("connectDevices.stop")}
               </Button>
-            </div>
-          </div>
+            }
+          />
         )}
-      </section>
-      <section className={css.disclosureCard} data-remote-options>
-        <DisclosureRow
-          icon={<SlidersHorizontal size={15} strokeWidth={1.7} />}
+      </SettingsGroup>
+      <SettingsGroup aria-label={t("connectDevices.help")}>
+        <MobileGuideCard t={t} />
+        <SettingsRow
+          data-remote-options=""
           title={t("connectDevices.help")}
-          open={helpOpen}
-          expandable
-          expandOnRowClick
-          onToggle={() => setHelpOpen((open) => !open)}
-          rowClassName={css.disclosureHeader}
-          contentClassName={css.disclosureHeaderContent}
-          titleClassName={css.disclosureTitle}
-        >
-          <div className={css.remoteList}>
-            <p className={css.notice}>{t("connectDevices.keepAwake")}</p>
-            <div className={css.routeText}>
-              <span className={css.routeTitle}>Tailscale</span>
-              <span className={css.meta}>{t("connectDevices.remote.tailscale")}</span>
-              <a
-                className={css.link}
-                href="https://tailscale.com/download"
-                target="_blank"
-                rel="noreferrer"
-              >
-                {t("connectDevices.remote.tailscaleLink")}
-              </a>
-            </div>
-            <div className={css.routeText}>
-              <span className={css.routeTitle}>{t("connectDevices.remote.tunnelTitle")}</span>
-              <span className={css.meta}>{t("connectDevices.remote.tunnel")}</span>
-              <a
-                className={css.link}
-                href="https://github.com/BytePioneer-AI/codex-host/blob/main/docs/product/web-remote-access.md"
-                target="_blank"
-                rel="noreferrer"
-              >
-                {t("connectDevices.remote.tunnelLink")}
-              </a>
-            </div>
-          </div>
-        </DisclosureRow>
-      </section>
+          mainClassName={css.expandableRowMain}
+          onClick={(event) => {
+            if ((event.target as HTMLElement).closest("button, a, input")) return;
+            setHelpOpen((open) => !open);
+          }}
+          control={
+            <Button
+              variant="ghost"
+              size="sm"
+              className={css.chevronBtn}
+              aria-expanded={helpOpen}
+              aria-controls={helpPanelId}
+              aria-label={t("connectDevices.help")}
+              onClick={() => setHelpOpen((open) => !open)}
+            >
+              <UiIcon
+                icon={ArrowDown01Icon}
+                size={15}
+                className={
+                  helpOpen ? settingsControlStyles.chevronOpen : settingsControlStyles.chevron
+                }
+              />
+            </Button>
+          }
+          expanded={
+            helpOpen ? (
+              <div id={helpPanelId} className={css.stack}>
+                <p className={css.notice}>{t("connectDevices.keepAwake")}</p>
+                <div className={css.routeText}>
+                  <span className={css.routeTitle}>Tailscale</span>
+                  <span className={css.meta}>{t("connectDevices.remote.tailscale")}</span>
+                  <a
+                    className={css.link}
+                    href="https://tailscale.com/download"
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    {t("connectDevices.remote.tailscaleLink")}
+                  </a>
+                </div>
+                <div className={css.routeText}>
+                  <span className={css.routeTitle}>{t("connectDevices.remote.tunnelTitle")}</span>
+                  <span className={css.meta}>{t("connectDevices.remote.tunnel")}</span>
+                  <a
+                    className={css.link}
+                    href="https://github.com/BytePioneer-AI/codex-host/blob/main/docs/product/web-remote-access.md"
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    {t("connectDevices.remote.tunnelLink")}
+                  </a>
+                </div>
+              </div>
+            ) : undefined
+          }
+        />
+      </SettingsGroup>
       {data.relay !== undefined && (
         <RelayMigrationModal
           open={v2MigrationOpen}
@@ -665,139 +752,141 @@ function ConnectDevicesContent({ t }: PropsLocale<"codexhostImport">): ReactNode
     }
   }, [adapter, openingBrowser, startingWeb, t, webNotRunning]);
 
+  const headerActions =
+    !webNotRunning && adapter.openInBrowser !== undefined ? (
+      <Button
+        variant="outline"
+        className={css.inlineAction}
+        disabled={openingBrowser}
+        aria-busy={openingBrowser}
+        onClick={() => void handleOpenInBrowser()}
+      >
+        <span>
+          {t(openingBrowser ? "connectDevices.openingInBrowser" : "connectDevices.openInBrowser")}
+        </span>
+        <UiIcon icon={LinkSquare02Icon} size={13} />
+      </Button>
+    ) : undefined;
+
   return (
-    <div className={css.page} data-connect-devices>
-      <header className={css.pageHeader}>
-        <div className={css.pageHeaderRow}>
-          <h2 className={css.pageTitle}>{t("remoteAccess")}</h2>
-          {!webNotRunning && adapter.openInBrowser !== undefined && (
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={openingBrowser}
-              aria-busy={openingBrowser}
-              onClick={() => void handleOpenInBrowser()}
-            >
-              <span>
-                {t(
-                  openingBrowser
-                    ? "connectDevices.openingInBrowser"
-                    : "connectDevices.openInBrowser",
-                )}
-              </span>
-              <ExternalLink size={13} strokeWidth={1.7} />
-            </Button>
-          )}
-        </div>
-        <p className={css.description}>{t("connectDevices.pageDescription")}</p>
+    <div className={css.host} data-connect-devices>
+      <SettingsPage
+        title={t("remoteAccess")}
+        description={t("connectDevices.pageDescription")}
+        actions={headerActions}
+        width="wide"
+      >
         {!webNotRunning && serviceError !== null && (
           <p className={css.error} role="alert">
             {serviceError}
           </p>
         )}
-      </header>
-      {webNotRunning ? (
-        <section className={css.webStoppedCard} data-connect-web-not-running="">
-          <div className={css.webStoppedIcon} aria-hidden="true">
-            <Globe size={20} strokeWidth={1.7} />
-          </div>
-          <div className={css.webStoppedCopy}>
-            <h3 className={css.subTitle}>{t("connectDevices.webNotRunningTitle")}</h3>
-            <p className={css.description}>{t("connectDevices.webNotRunningDescription")}</p>
-          </div>
-          <div className={css.actions}>
-            {adapter.startWebService !== undefined && (
-              <Button
-                variant="primary"
-                disabled={startingWeb || openingBrowser}
-                aria-busy={startingWeb}
-                onClick={() => void handleStartWeb()}
-              >
-                {t(
-                  startingWeb
-                    ? "connectDevices.startingWebService"
-                    : "connectDevices.startWebService",
+        {webNotRunning ? (
+          <SettingsGroup aria-label={t("connectDevices.webNotRunningTitle")}>
+            <div className={css.webStoppedBody} data-connect-web-not-running="">
+              <div className={css.webStoppedIcon} aria-hidden="true">
+                <UiIcon icon={Globe02Icon} size={20} />
+              </div>
+              <div className={css.webStoppedCopy}>
+                <h3 className={css.subTitle}>{t("connectDevices.webNotRunningTitle")}</h3>
+                <p className={css.notice}>{t("connectDevices.webNotRunningDescription")}</p>
+              </div>
+              <div className={css.actions}>
+                {adapter.startWebService !== undefined && (
+                  <Button
+                    variant="tinted"
+                    className={settingsControlStyles.tintedAction}
+                    disabled={startingWeb || openingBrowser}
+                    aria-busy={startingWeb}
+                    onClick={() => void handleStartWeb()}
+                  >
+                    {t(
+                      startingWeb
+                        ? "connectDevices.startingWebService"
+                        : "connectDevices.startWebService",
+                    )}
+                  </Button>
                 )}
-              </Button>
-            )}
-            {adapter.openInBrowser !== undefined && (
-              <Button
-                variant="outline"
-                disabled={startingWeb || openingBrowser}
-                aria-busy={openingBrowser}
-                onClick={() => void handleOpenInBrowser()}
-              >
-                <span>
-                  {t(
-                    openingBrowser
-                      ? "connectDevices.openingInBrowser"
-                      : "connectDevices.openInBrowser",
-                  )}
-                </span>
-                <ExternalLink size={13} strokeWidth={1.7} />
-              </Button>
-            )}
-          </div>
-          {serviceError !== null && (
-            <p className={css.error} role="alert">
-              {serviceError}
-            </p>
-          )}
-        </section>
-      ) : (
-        <>
-          <div className={css.tabBar}>
-            <SlidingTabs<ConnectDevicesTab>
-              aria-label={t("connectDevices.tabsLabel")}
-              variant="tray"
-              size="md"
-              kind="tabs"
-              fullWidth
-              value={activeTab}
-              onChange={setConnectDevicesTab}
-              className={css.tabs}
-              options={topTabOptions}
-            />
-          </div>
-          {activeTab === "share" ? (
-            <div
-              key="share"
-              id={sharePanelId}
-              role="tabpanel"
-              aria-label={t("connectDevices.tabShare")}
-              className={css.tabPanel}
-            >
-              <ShareThisComputerPanel key={reloadKey} t={t} onWebNotRunning={handleWebNotRunning} />
-            </div>
-          ) : (
-            <div
-              key="peers"
-              id={peersPanelId}
-              role="tabpanel"
-              aria-label={t("connectDevices.tabPeers")}
-              className={css.tabPanel}
-            >
-              {adapter.host === "desktop" && (
-                <p className={css.desktopPeersHint} role="note" data-desktop-peers-scope-hint="">
-                  <Info
-                    size={14}
-                    strokeWidth={1.7}
-                    className={css.desktopPeersHintIcon}
-                    aria-hidden="true"
-                  />
-                  <span>{t("connectDevices.desktopPeersScopeHint")}</span>
+                {adapter.openInBrowser !== undefined && (
+                  <Button
+                    variant="outline"
+                    className={css.inlineAction}
+                    disabled={startingWeb || openingBrowser}
+                    aria-busy={openingBrowser}
+                    onClick={() => void handleOpenInBrowser()}
+                  >
+                    <span>
+                      {t(
+                        openingBrowser
+                          ? "connectDevices.openingInBrowser"
+                          : "connectDevices.openInBrowser",
+                      )}
+                    </span>
+                    <UiIcon icon={LinkSquare02Icon} size={13} />
+                  </Button>
+                )}
+              </div>
+              {serviceError !== null && (
+                <p className={css.error} role="alert">
+                  {serviceError}
                 </p>
               )}
-              <RemotePeersPanel
-                key={reloadKey}
-                t={t}
-                onOpenShareTab={() => setConnectDevicesTab("share")}
-                onWebNotRunning={handleWebNotRunning}
+            </div>
+          </SettingsGroup>
+        ) : (
+          <div className={css.tabbedBody}>
+            <div className={css.tabBar}>
+              <SlidingTabs<ConnectDevicesTab>
+                aria-label={t("connectDevices.tabsLabel")}
+                variant="tray"
+                size="lg"
+                kind="tabs"
+                fullWidth
+                value={activeTab}
+                onChange={setConnectDevicesTab}
+                className={css.tabs}
+                options={topTabOptions}
               />
             </div>
-          )}
-        </>
-      )}
+            {activeTab === "share" ? (
+              <div
+                key="share"
+                id={sharePanelId}
+                role="tabpanel"
+                aria-label={t("connectDevices.tabShare")}
+                className={css.tabPanel}
+              >
+                <ShareThisComputerPanel
+                  key={reloadKey}
+                  t={t}
+                  onWebNotRunning={handleWebNotRunning}
+                />
+              </div>
+            ) : (
+              <div
+                key="peers"
+                id={peersPanelId}
+                role="tabpanel"
+                aria-label={t("connectDevices.tabPeers")}
+                className={css.tabPanel}
+              >
+                {adapter.host === "desktop" && (
+                  <p className={css.callout} role="note" data-desktop-peers-scope-hint="">
+                    <UiIcon icon={InformationCircleIcon} size={14} />
+                    <span>{t("connectDevices.desktopPeersScopeHint")}</span>
+                  </p>
+                )}
+                <RemotePeersPanel
+                  key={reloadKey}
+                  t={t}
+                  onOpenShareTab={() => setConnectDevicesTab("share")}
+                  onWebNotRunning={handleWebNotRunning}
+                />
+              </div>
+            )}
+          </div>
+        )}
+      </SettingsPage>
     </div>
   );
 }

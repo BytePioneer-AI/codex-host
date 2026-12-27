@@ -1,0 +1,22 @@
+{
+  "images": [
+    {
+      "filename": "onboarding-connect-light.jpg",
+      "idiom": "universal"
+    },
+    {
+      "filename": "onboarding-connect-dark.jpg",
+      "idiom": "universal",
+      "appearances": [
+        {
+          "appearance": "luminosity",
+          "value": "dark"
+        }
+      ]
+    }
+  ],
+  "info": {
+    "author": "xcode",
+    "version": 1
+  }
+}

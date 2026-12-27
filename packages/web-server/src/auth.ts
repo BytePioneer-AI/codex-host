@@ -443,13 +443,21 @@ export class AccessAuth {
     } catch {
       token = undefined;
     }
-    if (typeof token !== "string" || this.credentialFor(token, request) === undefined) {
+    const credential = typeof token === "string" ? this.credentialFor(token, request) : undefined;
+    if (typeof token !== "string" || credential === undefined) {
       this.countFailure(request);
       const message = remotePairingHint(request);
       reply(401, { error: { code: "auth/invalid-token", ...(message ? { message } : {}) } });
       return;
     }
+    const presented = this.presentedToken(request);
+    const unchanged =
+      presented?.source === "cookie" && this.credentialFor(presented.token, request) === credential;
     this.trust.authenticated(request);
-    reply(200, { ok: true }, this.cookie(request, token, COOKIE_MAX_AGE_SECONDS));
+    reply(
+      200,
+      { ok: true, ...(unchanged ? { unchanged: true } : {}) },
+      this.cookie(request, token, COOKIE_MAX_AGE_SECONDS),
+    );
   }
 }

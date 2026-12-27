@@ -17,6 +17,7 @@ import path from "node:path";
 import {
   GROUPS_ADD_MEMBER_METHOD,
   GROUPS_CREATE_METHOD,
+  GROUPS_UPDATE_MEMBER_CONFIG_METHOD,
   GROUPS_DELETE_METHOD,
   GROUPS_GET_METHOD,
   GROUPS_INSPECT_CWD_METHOD,
@@ -47,6 +48,7 @@ import {
   groupsGetResultSchema,
   groupsInspectCwdResultSchema,
   groupsListInteractionsResultSchema,
+  groupsListResultSchema,
   groupsPostMessageResultSchema,
   groupsReadMemoryResultSchema,
   groupsReadMessagesResultSchema,
@@ -77,6 +79,7 @@ import {
 } from "@codexhost/shared-contracts";
 import { afterEach, expect, it, vi } from "vitest";
 import type { HarnessOutput } from "@codexhost/harness-adapter";
+import type { StoredThreadSummaryV1 } from "@codexhost/mapping-store";
 import { DelegationControlError } from "../src/delegation-types.js";
 import {
   delegationWorktreeTarget,
@@ -209,6 +212,83 @@ async function storeThreadWithVanishedSession(
   return record.hostThreadId;
 }
 
+it("lists current and earlier local seat Threads without requiring a tree edge", async () => {
+  const { fixture, create, call, nativeInitialize, nativeReply } = await setup();
+  await nativeInitialize();
+  const previous = hostThreadIdSchema.parse(await startPiThread(fixture));
+  const room = await create([{ kind: "existing", threadId: previous }]);
+  expect(room).not.toHaveProperty("formerSeatHistoryVersion");
+  const native = { id: "native-replacement", name: "New draft", status: { type: "idle" } };
+  const rebind = call(GROUPS_REBIND_MEMBER_METHOD, {
+    roomId: room.roomId,
+    memberId: room.members[0]!.memberId,
+    threadId: native.id,
+  });
+  await nativeReply("thread/read", { thread: native });
+  await rebind;
+  await fixture.mappingStore.setTitle(previous, "Earlier draft");
+  const archived = await fixture.mappingStore.setArchived(previous, true);
+  expect(await call(GROUPS_LIST_METHOD)).not.toHaveProperty("threads");
+  const listed = call(GROUPS_LIST_METHOD, { includeThreads: true });
+  expect(await nativeReply("thread/read", { thread: native })).toEqual({
+    threadId: native.id,
+    includeTurns: false,
+  });
+  expect(groupsListResultSchema.parse(await listed).threads).toEqual({
+    [previous]: {
+      title: "Earlier draft",
+      harnessId: "pi",
+      status: "idle",
+      archived: true,
+      updatedAtMs: Date.parse(archived.updatedAt),
+    },
+    [native.id]: { title: "New draft", harnessId: "codex", status: "idle", archived: false },
+  });
+});
+
+it("keeps group memberships available when optional seat summaries fail", async () => {
+  const { fixture, create, call } = await setup();
+  const room = await create([{ kind: "harness", harnessId: "pi", handle: "worker" }]);
+  const plain = await call(GROUPS_LIST_METHOD);
+  vi.spyOn(fixture.mappingStore, "getThreadSummary").mockImplementationOnce(() => {
+    throw new Error("Seat summary unavailable");
+  });
+  const list = () => call(GROUPS_LIST_METHOD, { includeThreads: true });
+  expect(await list()).toEqual(plain);
+  const recovered = groupsListResultSchema.parse(await list());
+  expect(recovered.threads?.[room.members[0]!.threadId]?.harnessId).toBe("pi");
+
+  vi.spyOn(fixture.mappingStore, "listGroupRooms").mockRejectedValueOnce(new Error("Rooms failed"));
+  const failed = fixture.host.handleClientRequest(GROUPS_LIST_METHOD, { includeThreads: true });
+  await expect(failed).resolves.toMatchObject({ error: { code: -32603 } });
+});
+
+it("bounds the catalog wait for seats when the store has no summary index", async () => {
+  const { fixture, create, call } = await setup();
+  const room = await create([{ kind: "harness", harnessId: "pi", handle: "worker" }]);
+  const plain = await call(GROUPS_LIST_METHOD);
+  Object.defineProperty(fixture.mappingStore, "getThreadSummary", { value: undefined });
+  const pending = Promise.withResolvers<StoredThreadSummaryV1[]>();
+  const started = Promise.withResolvers<void>();
+  vi.spyOn(fixture.mappingStore, "listThreadSummaries").mockImplementationOnce(() => {
+    started.resolve();
+    return pending.promise;
+  });
+  const list = () => call(GROUPS_LIST_METHOD, { includeThreads: true });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const stalled = list();
+    await started.promise;
+    await vi.advanceTimersByTimeAsync(200);
+    expect(await stalled).toEqual(plain);
+  } finally {
+    pending.resolve([]);
+    vi.useRealTimers();
+  }
+  const recovered = groupsListResultSchema.parse(await list());
+  expect(recovered.threads?.[room.members[0]!.threadId]?.harnessId).toBe("pi");
+});
+
 it("serves mixed member CRUD over the client channel and preserves underlying Threads on removal/deletion", async () => {
   const adapter = new FakeHarnessAdapter(
     harnessIdSchema.parse("pi"),
@@ -227,6 +307,14 @@ it("serves mixed member CRUD over the client channel and preserves underlying Th
   );
   const { fixture, call, create, post, read, started, answer, nativeReply, nativeInitialize } =
     await setup({ externalAdapters: new Map([["pi", adapter]]) });
+  Object.assign(adapter, {
+    normalizeStoredThinkingOptionId: (id: string) =>
+      id === "legacy-high"
+        ? harnessThinkingOptionIdSchema.parse("high")
+        : id === "legacy-low"
+          ? harnessThinkingOptionIdSchema.parse("low")
+          : undefined,
+  });
   await nativeInitialize();
   const role = rolesSaveResultSchema.parse(
     await call(ROLES_SAVE_METHOD, {
@@ -236,7 +324,7 @@ it("serves mixed member CRUD over the client channel and preserves underlying Th
       instructions: "First-turn role instructions",
       harnessId: "pi",
       model: "fake-model-v1.primary",
-      thinkingOptionId: "high",
+      thinkingOptionId: "legacy-high",
       avatar: "builtin:reviewer-otter",
       accentColor: "sage",
     }),
@@ -278,6 +366,14 @@ it("serves mixed member CRUD over the client channel and preserves underlying Th
     effectivePermissionModeId: "review",
   });
   expect(fixture.adapter.sessions[1]?.initialState.effectivePermissionModeId).toBe("edit");
+  expect(
+    await call(GROUPS_UPDATE_MEMBER_CONFIG_METHOD, {
+      roomId,
+      memberId: pi!.memberId,
+      model: { id: "fake-model-v1.secondary" },
+      thinkingOptionId: "legacy-low",
+    }),
+  ).toMatchObject({ configuration: { effectiveThinkingOptionId: "low" } });
   expect(await call(GROUPS_LIST_METHOD)).toMatchObject({ rooms: [{ roomId }] });
   expect(
     await call(GROUPS_UPDATE_METHOD, { roomId, title: "Renamed", pinned: true }),
@@ -934,6 +1030,11 @@ it("stops after ten agent hops by default and clears the breaker on the next hum
     expect(messages.at(-1)).toMatchObject({
       senderType: "system",
       content: expect.stringContaining("10-hop limit"),
+      systemNotice: {
+        kind: "relay_limit",
+        reason: "hop",
+        limit: 10,
+      },
     });
   });
   const resumed = await post(roomId, `${formatGroupMemberMentionLink("a", "a")} resume`);
@@ -1765,6 +1866,241 @@ it("does not recreate a non-empty external member Thread whose Native Session va
   }
 });
 
+it.each([
+  { method: "thread/read", params: { includeTurns: true } },
+  { method: "thread/resume", params: {} },
+])(
+  "rebuilds a never-run external Thread whose unpersisted Native Session is missing when Desktop sends $method",
+  async ({ method, params }) => {
+    const { fixture } = await setup();
+    const threadId = await storeThreadWithVanishedSession(fixture, "unpersisted-native-session");
+    // Like ZCode, the Harness cannot read an unloaded Session, so the request must open it.
+    Object.defineProperty(fixture.adapter, "readSnapshot", {
+      value: undefined,
+      configurable: true,
+    });
+    const openSpy = vi.spyOn(fixture.adapter, "open");
+
+    expect(await fixture.host.handleClientRequest(method, { threadId, ...params })).toHaveProperty(
+      "result",
+    );
+
+    expect(openSpy.mock.calls.map(([input]) => input.kind)).toEqual(["resume", "create"]);
+    const restored = await fixture.mappingStore.getThread(threadId);
+    expect(restored?.nativeSessionRef?.nativeSessionId).toBeTruthy();
+    expect(restored?.nativeSessionRef?.nativeSessionId).not.toBe("unpersisted-native-session");
+  },
+);
+
+it("does not rebuild a non-empty external Thread that Desktop resumes after its Native Session vanished", async () => {
+  const workspace = mkdtempSync(path.join(tmpdir(), "codexhost-nonempty-resume-"));
+  try {
+    let { fixture } = await setup();
+    const threadId = hostThreadIdSchema.parse(
+      await startExternalThread(fixture, "codexhost/pi-native", 1, { cwd: workspace }),
+    );
+    await completePiTurn(fixture, threadId, 2);
+    await vi.waitFor(async () => {
+      expect((await fixture.mappingStore.getThread(threadId))?.turnMappings.length).toBe(1);
+    });
+    const beforeRestart = await fixture.mappingStore.getThread(threadId);
+
+    const { mappingStoreDirectory } = fixture;
+    await closeFixture(fixture);
+    fixtures.splice(fixtures.indexOf(fixture), 1);
+    ({ fixture } = await setup({ mappingStoreDirectory }));
+
+    const openSpy = vi.spyOn(fixture.adapter, "open");
+    expect(await fixture.host.handleClientRequest("thread/resume", { threadId })).toEqual({
+      error: { code: -32079, message: "External Native Session is unavailable" },
+    });
+    expect(openSpy.mock.calls.map(([input]) => input.kind)).toEqual(["resume"]);
+    const after = await fixture.mappingStore.getThread(threadId);
+    expect(after?.nativeSessionRef).toEqual(beforeRestart?.nativeSessionRef);
+    expect(after?.turnMappings.length).toBe(1);
+  } finally {
+    rmSync(workspace, { recursive: true, force: true });
+  }
+});
+
+function deferNativeRefOnCreate(adapter: FakeHarnessAdapter) {
+  const realOpen = adapter.open.bind(adapter);
+  return vi.spyOn(adapter, "open").mockImplementation(async (input) => {
+    const opened = await realOpen(input);
+    if (input.kind === "create" && opened.ok && opened.value instanceof FakeHarnessSession) {
+      const session = opened.value;
+      const nativeRef = session.initialState.nativeRef;
+      const state = { ...session.initialState };
+      delete state.nativeRef;
+      (session as { initialState: typeof state }).initialState = state;
+      const realOutputs = session.outputs;
+      let committed = false;
+      const realExecute = session.execute.bind(session);
+      Object.defineProperty(session, "outputs", {
+        configurable: true,
+        value: (async function* () {
+          let injected = false;
+          for await (const output of realOutputs) {
+            if (committed && !injected) {
+              injected = true;
+              if (nativeRef) {
+                yield {
+                  kind: "event" as const,
+                  event: { type: "session.state.changed" as const, state: { ...state, nativeRef } },
+                };
+              }
+            }
+            yield output;
+          }
+        })(),
+      });
+      vi.spyOn(session, "execute").mockImplementation(async (command) => {
+        if (command.type === "turn.start") committed = true;
+        return realExecute(command);
+      });
+    }
+    return opened;
+  });
+}
+
+it("recovers a zero-turn deferred creating group seat across restart and commits nativeRef on first turn", async () => {
+  const workspace = mkdtempSync(path.join(tmpdir(), "codexhost-deferred-group-seat-"));
+  const makeAdapter = () =>
+    new FakeHarnessAdapter(
+      harnessIdSchema.parse("pi"),
+      undefined,
+      true,
+      true,
+      null,
+      harnessPermissionModeCatalogSchema.parse({
+        modes: [
+          { id: "ask", label: "Ask" },
+          { id: "edit", label: "Edit" },
+        ],
+        defaultModeId: "ask",
+      }),
+    );
+  try {
+    let adapter = makeAdapter();
+    let { fixture, call, post, read, started } = await setup({
+      externalAdapters: new Map([["pi", adapter]]),
+    });
+    deferNativeRefOnCreate(adapter);
+    const room = groupsCreateResultSchema.parse(
+      await call(GROUPS_CREATE_METHOD, {
+        title: "Deferred Seat",
+        defaultCwd: workspace,
+        members: [
+          {
+            kind: "harness",
+            harnessId: "pi",
+            handle: "worker",
+            displayName: "Worker",
+            permissionModeId: "edit",
+          },
+        ],
+      }),
+    ).room;
+    const member = room.members[0]!;
+    const beforeRestart = await fixture.mappingStore.getThread(member.threadId);
+    expect(beforeRestart).toMatchObject({
+      state: "creating",
+      turnMappings: [],
+    });
+    expect(beforeRestart?.nativeSessionRef).toBeUndefined();
+    expect(beforeRestart?.pendingInjectedText).toBeUndefined();
+
+    const { mappingStoreDirectory } = fixture;
+    await closeFixture(fixture);
+    fixtures.splice(fixtures.indexOf(fixture), 1);
+
+    adapter = makeAdapter();
+    ({ fixture, post, read, started } = await setup({
+      mappingStoreDirectory,
+      externalAdapters: new Map([["pi", adapter]]),
+    }));
+    const openSpy = deferNativeRefOnCreate(adapter);
+    // Desktop opening the unloaded creating seat must succeed via create instead of -32079.
+    expect(
+      await fixture.host.handleClientRequest("thread/turns/list", {
+        threadId: member.threadId,
+        limit: 5,
+        sortDirection: "desc",
+      }),
+    ).toHaveProperty("result");
+    expect(openSpy.mock.calls.map(([input]) => input.kind)).toEqual(["create"]);
+
+    // Unload again by restarting so group wake must also recover the creating seat directly.
+    await closeFixture(fixture);
+    fixtures.splice(fixtures.indexOf(fixture), 1);
+
+    adapter = makeAdapter();
+    ({ fixture, post, read, started } = await setup({
+      mappingStoreDirectory,
+      externalAdapters: new Map([["pi", adapter]]),
+    }));
+    const wakeOpenSpy = deferNativeRefOnCreate(adapter);
+    await post(room.roomId, `${formatGroupMemberMentionLink("Worker", member.memberId)} hello`);
+    const turnId = await started(member.threadId);
+    const native = adapter.sessions[0]!;
+    native.appendText("Deferred seat replied");
+    native.succeedTurn();
+    await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", turnId));
+    await vi.waitFor(async () => {
+      expect((await read(room.roomId)).at(-1)).toMatchObject({
+        senderType: "agent",
+        content: "Deferred seat replied",
+      });
+    });
+    expect(wakeOpenSpy.mock.calls.map(([input]) => input.kind)).toEqual(["create"]);
+    const after = await fixture.mappingStore.getThread(member.threadId);
+    expect(after?.state).toBe("ready");
+    expect(after?.nativeSessionRef?.nativeSessionId).toBeTruthy();
+  } finally {
+    rmSync(workspace, { recursive: true, force: true });
+  }
+});
+
+it.each([
+  { label: "archived", archived: true },
+  { label: "with failedTurns", failedTurns: true },
+  { label: "subagent", subagent: true },
+])(
+  "keeps returning -32079 for creating seat without nativeRef when $label",
+  async ({ archived, failedTurns, subagent }) => {
+    const { fixture } = await setup();
+    const threadId = hostThreadIdSchema.parse(randomUUID());
+    await fixture.mappingStore.createProvisional({
+      hostThreadId: threadId,
+      createRequestId: `synthetic-creating-${threadId}`,
+      harnessId: harnessIdSchema.parse("pi"),
+      cwd: tmpdir(),
+      title: "Broken creating",
+      transportModelId: "codexhost/pi-native",
+      ephemeral: false,
+      historyMode: "legacy",
+      ...(subagent
+        ? {
+            subagent: {
+              parentHostThreadId: hostThreadIdSchema.parse(randomUUID()),
+              nativeSubagentId: "child",
+            },
+          }
+        : {}),
+    });
+    if (archived) await fixture.mappingStore.setArchived(threadId, true);
+    if (failedTurns) {
+      await fixture.mappingStore.saveFailedTurn(threadId, {
+        hostTurnId: hostTurnIdSchema.parse(randomUUID()),
+        error: "executionFailed",
+      });
+    }
+    expect(await fixture.host.handleClientRequest("thread/read", { threadId })).toEqual({
+      error: { code: -32079, message: "External Native Session is unavailable" },
+    });
+  },
+);
+
 it("passes through a transient resume failure, logs sanitized diagnostics, and retries the wake", async () => {
   const workspace = mkdtempSync(path.join(tmpdir(), "codexhost-resume-retry-"));
   try {
@@ -2312,23 +2648,22 @@ it("steers one waiting member, preserves earlier work and publishes the same Tur
   const sessionA = fixture.adapter.sessions[0]!;
   const sessionB = fixture.adapter.sessions[1]!;
   expect(sessionA.steers).toHaveLength(0);
-  expect(sessionB.steers[0]).toMatchObject({ turnId: turnB });
+  expect(sessionB.steers[0]).toMatchObject({ turnId: turnB, requireConfirmation: true });
   expect(sessionB.steers[0]?.input[0]?.text).toContain("skip migrations");
   expect(sessionB.steers[0]?.input[0]?.text).not.toContain("keep this queued");
 
   // Already posted: steer only the latest waiting trigger. Stale clicks cannot take its place.
   const extra = await post(roomId, "check index", { targetMemberIds: [b!.memberId] });
-  const steer = async (triggerSeq: number, expectedTurnId = turnB) =>
+  const steer = async (triggerSeq: number) =>
     groupsSteerWakeResultSchema.parse(
       await call(GROUPS_STEER_WAKE_METHOD, {
         roomId,
         memberId: b!.memberId,
-        expectedTurnId,
+        expectedTurnId: turnB,
         triggerSeq,
       }),
     );
   expect((await steer(prior.message.seq)).steered).toBe(false);
-  expect((await steer(extra.message.seq, turnA)).steered).toBe(false);
   expect((await steer(extra.message.seq)).steered).toBe(true);
   expect((await steer(extra.message.seq)).steered).toBe(false);
   expect(sessionB.steers.map((s) => s.turnId)).toEqual([turnB, turnB]);
@@ -2364,7 +2699,175 @@ it("steers one waiting member, preserves earlier work and publishes the same Tur
   ]);
 });
 
-it("keeps image and submission-only corrections queued for a text-only external member", async () => {
+it("allows a Desktop interrupt through a pending external group steer", async () => {
+  const { fixture, create, post, started } = await setup();
+  fixture.adapter.supportsSteer = true;
+  const {
+    roomId,
+    members: [member],
+  } = await create([{ kind: "harness", harnessId: "pi", handle: "target" }]);
+  const threadId = member!.threadId;
+  await post(roomId, "start", { mentionAll: true });
+  const turnId = await started(threadId);
+  const submitted = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const session = fixture.adapter.sessions[0]!;
+  vi.spyOn(session, "execute").mockImplementationOnce(async () => {
+    submitted.resolve();
+    await release.promise;
+    return {
+      ok: false as const,
+      error: { code: "unsupported" as const, message: "not taken", retryable: false },
+    };
+  });
+  const pending = post(roomId, "@!target correction");
+  try {
+    await submitted.promise;
+    writeRequest(fixture.desktopInput, {
+      id: 811,
+      method: "turn/interrupt",
+      params: { threadId, turnId },
+    });
+    await vi.waitFor(() =>
+      expect(fixture.collector.messages.find((m) => requestId(m, 811))).toMatchObject({
+        result: {},
+      }),
+    );
+    session.completeCancellation();
+  } finally {
+    release.resolve();
+    await pending;
+  }
+});
+
+const interruptedSteerCases = [
+  "late acceptance",
+  "refusal after failed stop",
+  "refusal after pause",
+  "storage unavailable",
+] as const;
+it.each(interruptedSteerCases)(
+  "reconciles the selected message after an interrupted group steer (%s)",
+  async (scenario) => {
+    const { fixture, create, post, call, started, answer, read } = await setup();
+    fixture.adapter.supportsSteer = true;
+    const {
+      roomId,
+      members: [member],
+    } = await create([{ kind: "harness", harnessId: "pi", handle: "target" }]);
+    await post(roomId, "start", { mentionAll: true });
+    const turnId = await started(member!.threadId);
+    const submitted = Promise.withResolvers<void>();
+    const receipt = Promise.withResolvers<void>();
+    const rejected = scenario !== "late acceptance";
+    const session = fixture.adapter.sessions[0]!;
+    vi.spyOn(session, "execute").mockImplementationOnce(async () => {
+      submitted.resolve();
+      await receipt.promise;
+      return rejected
+        ? {
+            ok: false as const,
+            error: { code: "unsupported" as const, message: "not taken", retryable: false },
+          }
+        : { ok: true as const, value: { accepted: true as const } };
+    });
+    try {
+      const pending = post(roomId, "@!target correction");
+      await submitted.promise;
+      let failedRollback = false;
+      if (scenario === "refusal after failed stop" || scenario === "storage unavailable") {
+        const save = fixture.mappingStore.saveGroupRoom.bind(fixture.mappingStore);
+        vi.spyOn(fixture.mappingStore, "saveGroupRoom").mockImplementation(async (room) => {
+          if (room.relayPaused) throw new Error("failed to save stop");
+          if (
+            scenario === "storage unavailable" &&
+            !failedRollback &&
+            !room.members[0]?.steeredSeqs?.length
+          ) {
+            failedRollback = true;
+            throw new Error("failed to roll back reservation");
+          }
+          return save(room);
+        });
+        await expect(call(GROUPS_STOP_METHOD, { roomId })).rejects.toThrow();
+      } else {
+        await call(GROUPS_UPDATE_METHOD, { roomId, relayPaused: true });
+      }
+      const result = await pending;
+      expect(result.steerResults?.[0]?.status).toBe("unconfirmed");
+      receipt.resolve();
+      if (rejected) {
+        await vi.waitFor(async () => {
+          const { room } = groupsGetResultSchema.parse(await call(GROUPS_GET_METHOD, { roomId }));
+          expect(room?.pendingWakes).toMatchObject([
+            { memberId: member!.memberId, triggerSeq: result.message.seq },
+          ]);
+          if (scenario === "storage unavailable") expect(failedRollback).toBe(true);
+          else expect(room?.members[0]?.steeredSeqs ?? []).not.toContain(result.message.seq);
+        });
+        await answer(turnId, 0, GROUP_NO_REPLY_MARKER);
+        const next = await started(member!.threadId, turnId);
+        await answer(next, 0, GROUP_NO_REPLY_MARKER);
+        const snapshot = await session.readSnapshot();
+        if (!snapshot.ok) throw new Error(snapshot.error.message);
+        expect(snapshot.value.turns[1]?.input[0]?.text).toContain("correction");
+      } else {
+        await answer(turnId, 0, "accepted correction");
+        await vi.waitFor(async () => {
+          const replies = (await read(roomId)).filter((m) => m.senderType === "agent");
+          expect(replies).toMatchObject([{ content: "accepted correction", sourceTurnId: turnId }]);
+        });
+      }
+    } finally {
+      receipt.resolve();
+    }
+  },
+);
+
+it.each(["unsupported", "changed Turn", "direct chat"])(
+  "interrupts before sending only the selected wake, then delivers earlier work once (%s)",
+  async (scenario) => {
+    const { fixture, create, post, call, started, answer, read } = await setup();
+    fixture.adapter.supportsSteer = scenario !== "unsupported";
+    const { roomId, members } = await create([
+      { kind: "harness", harnessId: "pi", handle: "target" },
+    ]);
+    const { threadId, memberId } = members[0]!;
+    if (scenario === "direct chat") {
+      await call("turn/start", { threadId, input: [{ type: "text", text: "private history" }] });
+    } else await post(roomId, "start", { targetMemberIds: [memberId] });
+    const expectedTurnId = await started(threadId);
+    const session = fixture.adapter.sessions[0]!;
+    session.appendText("partial reply");
+    await post(roomId, "ordinary-A", { targetMemberIds: [memberId] });
+    await post(roomId, "ordinary-B", { targetMemberIds: [memberId] });
+    const selected = await post(roomId, "urgent-C", { targetMemberIds: [memberId] });
+    await call(GROUPS_STEER_WAKE_METHOD, {
+      roomId,
+      memberId,
+      expectedTurnId: scenario === "changed Turn" ? "earlier-turn" : expectedTurnId,
+      triggerSeq: selected.message.seq,
+    });
+    await vi.waitFor(() => session.completeCancellation());
+    expect(session.steers).toHaveLength(0);
+    const replacement = await started(threadId);
+    await answer(replacement, 0, GROUP_NO_REPLY_MARKER);
+    await answer(await started(threadId), 0, GROUP_NO_REPLY_MARKER);
+    const snapshot = await session.readSnapshot();
+    if (!snapshot.ok) throw new Error(snapshot.error.message);
+    const inputs = snapshot.value.turns.map((t) => t.input[0]?.text);
+    expect(inputs).toHaveLength(3);
+    expect(inputs.slice(1).join(" ")).not.toMatch(/private history|partial reply/u);
+    expect(inputs[1]).toContain("urgent-C");
+    expect(inputs[1]).not.toContain("ordinary-");
+    expect(inputs[2]).toContain("ordinary-A");
+    expect(inputs[2]).toContain("ordinary-B");
+    expect(inputs[2]).not.toContain("urgent-C");
+    expect((await read(roomId)).filter((m) => m.senderType === "agent")).toEqual([]);
+  },
+);
+
+it("restarts for images and submission-only corrections even with synchronous cancellation", async () => {
   const { fixture, create, post, started, answer } = await setup();
   fixture.adapter.supportsSteer = true;
   const {
@@ -2374,7 +2877,8 @@ it("keeps image and submission-only corrections queued for a text-only external 
   await post(roomId, "work", { mentionAll: true });
   const running = await started(member!.threadId);
   const session = fixture.adapter.sessions[0]!;
-  const photo = await post(roomId, "@!b see image", {
+  session.completeCancellationOnRequest();
+  await post(roomId, "@!b see image", {
     attachments: [
       {
         kind: "image",
@@ -2385,21 +2889,20 @@ it("keeps image and submission-only corrections queued for a text-only external 
       },
     ],
   });
-  expect(photo.room.pendingWakes?.[0]?.triggerSeq).toBe(photo.message.seq);
-  delete session.capabilities.confirmedSteer;
-  const text = await post(roomId, "@!b keep queued");
-  expect(text.room.pendingWakes?.[0]?.triggerSeq).toBe(text.message.seq);
-  expect(session.steers).toHaveLength(0);
-  await answer(running, 0, "done");
   const next = await started(member!.threadId, running);
-  await answer(next, 0, GROUP_NO_REPLY_MARKER);
+  delete session.capabilities.confirmedSteer;
+  session.completeCancellationOnRequest();
+  await post(roomId, "@!b new direction");
+  await answer(await started(member!.threadId, next), 0, GROUP_NO_REPLY_MARKER);
+  expect(session.steers).toHaveLength(0);
   const snapshot = await session.readSnapshot();
   if (!snapshot.ok) throw new Error(snapshot.error.message);
   expect(snapshot.value.turns[1]?.input[0]?.text).toContain("demo.png");
-  expect(snapshot.value.turns[1]?.input[0]?.text).toContain("keep queued");
+  expect(snapshot.value.turns[2]?.input[0]?.text).toContain("new direction");
+  expect(snapshot.value.turns[2]?.input[0]?.text).not.toContain("demo.png");
 });
 
-it("routes urgent teammate mentions through native insertion and queues refusals without interruption", async () => {
+it("routes urgent teammate mentions through native insertion and interrupts on refusal", async () => {
   const { fixture, create, post, read, started, answer } = await setup();
   fixture.adapter.supportsSteer = true;
   const {
@@ -2419,23 +2922,19 @@ it("routes urgent teammate mentions through native insertion and queues refusals
   expect(session.steers[0]?.turnId).toBe(turnB);
   expect(session.steers[0]?.input[0]?.text).toContain(roleLink);
   session.refuseNextSteer();
-  const queued = await post(roomId, "@!b normal fallback");
-  expect(queued.room.pendingWakes).toMatchObject([
-    { memberId: b!.memberId, triggerSeq: queued.message.seq },
-  ]);
-  const whisper = await post(roomId, "@!b confidential", { private: true });
-  expect(whisper.room.pendingWakes).toMatchObject([
-    { memberId: b!.memberId, triggerSeq: whisper.message.seq },
-  ]);
-  expect(session.steers).toHaveLength(1);
-  await answer(turnB, 1, "accepted new API");
+  session.completeCancellationOnRequest();
+  await post(roomId, "@!b normal fallback");
   const next = await started(b!.threadId, turnB);
-  await answer(next, 1, "private result");
+  session.completeCancellationOnRequest();
+  await post(roomId, "@!b confidential", { private: true });
+  expect(session.steers).toHaveLength(1);
+  await answer(await started(b!.threadId, next), 1, "private result");
   const snapshot = await session.readSnapshot();
   if (!snapshot.ok) throw new Error(snapshot.error.message);
   const context = snapshot.value.turns[1]?.input[0]?.text;
   expect(context).toContain("normal fallback");
-  expect(context).toContain("confidential");
+  expect(context).not.toContain("confidential");
+  expect(snapshot.value.turns[2]?.input[0]?.text).toContain("confidential");
   expect(context).not.toContain("use the new API");
   await vi.waitFor(async () =>
     expect((await read(roomId)).at(-1)).toMatchObject({
@@ -3520,6 +4019,13 @@ it("enforces custom maxAgentHops as a per-epoch total relay wake budget to curb 
     expect(messages.at(-1)).toMatchObject({
       senderType: "system",
       content: expect.stringContaining("3-wake limit"),
+      systemNotice: {
+        kind: "relay_limit",
+        reason: "budget",
+        limit: 3,
+        used: 2,
+        requested: 2,
+      },
     });
   });
 
@@ -6622,6 +7128,7 @@ it("auto-initializes Git inside projectless group workspaces without climbing in
     }
 
     // 1. Protected directories (/, $HOME, os.tmpdir(), dataDir, and symlinks to them) must never be auto-initialized.
+    mkdirSync(worktreeDataDir, { recursive: true });
     const tmpSymlink = path.join(baseTmp, "tmp-link");
     symlinkSync(tmpdir(), tmpSymlink, "dir");
     const rootFsPath = path.parse(baseTmp).root;
@@ -6725,7 +7232,7 @@ it("auto-initializes Git inside projectless group workspaces without climbing in
 
       // Conversely, a read-only managed worktrees root must fail preflight BEFORE writing `.git`.
       const roDataDir = path.join(baseTmp, "readonly-data-dir");
-      const roWorktreesRoot = path.join(roDataDir, "worktrees");
+      const roWorktreesRoot = managedWorktreesRoot({ CODEXHOST_DATA_DIR: roDataDir });
       mkdirSync(roWorktreesRoot, { recursive: true });
       const blockedByRoRoot = path.join(baseTmp, "blocked-by-ro-managed-root");
       mkdirSync(blockedByRoRoot);
@@ -7124,9 +7631,12 @@ it("auto-initializes Git inside projectless group workspaces without climbing in
       const spacedDataDir = path.join(baseTmp, "host-data ");
       const spacedEnv: NodeJS.ProcessEnv = { CODEXHOST_DATA_DIR: spacedDataDir };
       expect(managedWorktreesRoot(spacedEnv)).toBe(
-        path.join(codexhostDataDirectory(spacedEnv), "worktrees"),
+        `${codexhostDataDirectory(spacedEnv)}-worktrees`,
       );
       expect(await isProtectedAutoInitDirectory(spacedDataDir, spacedEnv)).toBe(true);
+      expect(await isProtectedAutoInitDirectory(managedWorktreesRoot(spacedEnv), spacedEnv)).toBe(
+        true,
+      );
       expect(
         await isProtectedAutoInitDirectory(path.join(spacedDataDir, "worktrees"), spacedEnv),
       ).toBe(true);
@@ -7161,8 +7671,6 @@ it("preserves memberId identity during CLI/turn dedup, serializes dedup inside r
   >();
   let memoryOnlyRoomId: string | null = null;
   const wrappedStore = {
-    listGroupRoomIds: async () => [...(await rawStore.listGroupRoomIds()), ...memoryRooms.keys()],
-    readFormerGroupSeatThreads: rawStore.readFormerGroupSeatThreads.bind(rawStore),
     listGroupRooms: async () => {
       const diskRooms = await rawStore.listGroupRooms();
       return [...diskRooms, ...memoryRooms.values().map((r) => structuredClone(r))];
@@ -7741,6 +8249,11 @@ it("surfaces external and official member turn failures as non-awakening system 
     expect(msgs[1]).toMatchObject({
       senderType: "system",
       content: "Alpha failed to reply: Antigravity does not offer model=gemini-4-neon",
+      systemNotice: {
+        kind: "member_reply_failed",
+        memberName: "Alpha",
+        reason: "Antigravity does not offer model=gemini-4-neon",
+      },
       mentionedMemberIds: [],
     });
   });
@@ -8886,6 +9399,103 @@ it("falls back to thread/items/list when official turn/completed carries non-fin
   );
   expect(fallbackText).toBe("legacy read ok");
   expect(fallbackCalls).toEqual(["thread/items/list", "thread/read"]);
+});
+
+it("interrupts the local official Turn when Codex refuses a group steer", async () => {
+  const { fixture, create, post, nativeReply, nativeInitialize } = await setup();
+  await nativeInitialize();
+  const threadId = "codex-refused-steer";
+  const creating = create([
+    { kind: "existing", threadId, handle: "reviewer", displayName: "Reviewer" },
+  ]);
+  const thread = { id: threadId, cwd: "/synthetic", status: { type: "idle" }, turns: [] };
+  await nativeReply("thread/read", { thread });
+  const { roomId, members } = await creating;
+  const memberId = members[0]!.memberId;
+  const first = post(roomId, "check", { targetMemberIds: [memberId] });
+  await nativeReply("thread/resume", { thread });
+  const turnId = "local-group-turn";
+  await nativeReply("turn/start", { turn: { id: turnId, status: "inProgress", items: [] } });
+  await first;
+  const urgent = post(roomId, formatGroupMemberMentionLink("!Reviewer", memberId) + " revise");
+  const steer = await readJsonLine(fixture.official.stdin);
+  expect(steer.method).toBe("turn/steer");
+  writeRequest(fixture.official.stdout, {
+    id: requiredMessageId(steer),
+    error: { code: -32601, message: "Unsupported" },
+  });
+  await urgent;
+  expect(await nativeReply("turn/interrupt", {})).toEqual({ threadId, turnId });
+});
+
+it("retains the Codex group steer target when history still lists an older unfinished turn", async () => {
+  const { fixture, create, post, call, nativeReply, nativeInitialize } = await setup();
+  await nativeInitialize();
+  const threadId = "codex-group-steer";
+  const creating = create([
+    { kind: "existing", threadId, handle: "reviewer", displayName: "Reviewer" },
+  ]);
+  const thread = { id: threadId, cwd: "/synthetic", status: { type: "idle" }, turns: [] };
+  await nativeReply("thread/read", { thread });
+  const {
+    roomId,
+    members: [member],
+  } = await creating;
+  const memberId = member!.memberId;
+  const turn = { id: "live-group", status: "inProgress", startedAt: 200, completedAt: null };
+  const target = { memberId, expectedTurnId: turn.id };
+  const first = post(roomId, "check", { targetMemberIds: [memberId] });
+  await nativeReply("thread/resume", { thread });
+  await nativeReply("turn/start", { turn });
+  await first;
+  const targets = async () =>
+    groupsGetResultSchema.parse(await call(GROUPS_GET_METHOD, { roomId })).room?.steerTargets;
+  await vi.waitFor(async () => expect(await targets()).toContainEqual(target));
+  const queued = await post(roomId, "please revise", { targetMemberIds: [memberId] });
+  // A process restart left the old rollout without a terminal event. The live turn is still running.
+  writeRequest(fixture.desktopInput, {
+    id: 501,
+    method: "thread/turns/list",
+    params: { threadId, sortDirection: "desc", limit: 4, itemsView: "notLoaded" },
+  });
+  await nativeReply("thread/turns/list", {
+    data: [turn, { ...turn, id: "previous-run", startedAt: 100 }],
+  });
+  await fixture.collector.waitFor((message) => requestId(message, 501));
+  expect(await targets()).toContainEqual(target);
+
+  const button = call(GROUPS_STEER_WAKE_METHOD, {
+    roomId,
+    ...target,
+    triggerSeq: queued.message.seq,
+  });
+  const sent = await nativeReply("turn/steer", { turnId: turn.id });
+  expect(sent).toMatchObject({
+    threadId,
+    expectedTurnId: turn.id,
+    input: [{ text: expect.stringContaining("please revise") }],
+  });
+  expect(await button).toMatchObject({ steered: true, status: "inserted" });
+
+  const urgent = post(
+    roomId,
+    formatGroupMemberMentionLink("!Reviewer", memberId) + " latest change",
+  );
+  const follow = await nativeReply("turn/steer", { turnId: turn.id });
+  expect(follow).toMatchObject({
+    threadId,
+    expectedTurnId: turn.id,
+    input: [{ text: expect.stringContaining("latest change") }],
+  });
+  expect((await urgent).steerResults).toEqual([{ memberId, status: "inserted" }]);
+  writeRequest(fixture.official.stdout, {
+    method: "turn/completed",
+    params: {
+      threadId,
+      turn: { ...turn, status: "completed", items: [{ type: "agentMessage", text: "done" }] },
+    },
+  });
+  await vi.waitFor(async () => expect(await targets()).toBeUndefined());
 });
 
 it("releases official Codex group flights on thread/closed so subsequent group relays are not permanently blocked", async () => {
@@ -11156,4 +11766,88 @@ it("group room persists, updates, and clears room avatar via groups/create and g
     await call(GROUPS_GET_METHOD, { roomId: created.roomId }),
   );
   expect(reloaded.room?.avatar).toBeUndefined();
+});
+
+it("re-injects the Role card alongside the group header on the next wake after Codex compaction (#3167)", async () => {
+  const { fixture, call, create, post, read, nativeReply, nativeInitialize } = await setup();
+  await nativeInitialize();
+  const roleRule =
+    "When asking a teammate to act, put @Name in your final reply and never end with [[NO_REPLY]].";
+  const role = rolesSaveResultSchema.parse(
+    await call(ROLES_SAVE_METHOD, {
+      slug: "coord",
+      name: "Coordinator",
+      description: "Coordinates group work",
+      instructions: roleRule,
+      harnessId: "codex",
+      avatar: "builtin:pm-otter",
+      accentColor: "mist",
+    }),
+  ).role;
+
+  const nativeSettings = {
+    thread: { id: "codex-group-compact", cwd: "/synthetic", name: "Coord" },
+    model: "gpt-5.4",
+    modelProvider: "openai",
+    reasoningEffort: "medium",
+    approvalPolicy: "on-request",
+    approvalsReviewer: "user",
+    sandbox: { type: "readOnly" },
+    cwd: "/synthetic",
+  };
+  const createPending = create([{ kind: "role", roleSlug: role.slug, displayName: "Coord" }], {
+    title: "Compaction Role Room",
+  });
+  const startParams = await nativeReply("thread/start", nativeSettings);
+  expect(startParams.developerInstructions).toContain(`<codexhost_role slug="${role.slug}"`);
+  await nativeReply("thread/name/set", {});
+  await nativeReply("thread/settings/update", {});
+  await nativeReply("thread/resume", nativeSettings);
+  const room = await createPending;
+  const coord = room.members[0]!;
+
+  const wakeAndComplete = async (message: string, turnId: string, reply: string) => {
+    await post(room.roomId, `${formatGroupMemberMentionLink("Coord", coord.memberId)} ${message}`);
+    const turnStart = await nativeReply("turn/start", {
+      turn: { id: turnId, status: "inProgress", items: [] },
+    });
+    const text = String((turnStart.input as Array<{ type: string; text?: string }>)[0]?.text ?? "");
+    writeRequest(fixture.official.stdout, {
+      method: "turn/completed",
+      params: {
+        threadId: "codex-group-compact",
+        turn: {
+          id: turnId,
+          status: "completed",
+          items: [{ type: "agentMessage", text: reply }],
+        },
+      },
+    });
+    await vi.waitFor(async () => expect((await read(room.roomId)).at(-1)?.content).toBe(reply));
+    return text;
+  };
+
+  const w1 = await wakeAndComplete("first task", "gt-1", "ack 1");
+  expect(w1).toContain("<codexhost_group ");
+  expect(w1).not.toContain("<codexhost_role ");
+
+  const w2 = await wakeAndComplete("second uncompacted", "gt-2", "ack 2");
+  expect(w2).not.toContain("<codexhost_role ");
+
+  writeRequest(fixture.official.stdout, {
+    method: "thread/compacted",
+    params: { threadId: "codex-group-compact" },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+
+  const w3 = await wakeAndComplete("third after compact", "gt-3", "ack 3");
+  expect(w3).toContain(
+    `<codexhost_role slug="${role.slug}" name="Coordinator">\n${roleRule}\n</codexhost_role>`,
+  );
+  expect(w3).toContain("<codexhost_group ");
+  expect(w3).toContain("Public group chat:");
+  expect(w3.indexOf("<codexhost_role ")).toBeLessThan(w3.indexOf("<codexhost_group "));
+
+  const w4 = await wakeAndComplete("fourth uncompacted", "gt-4", "ack 4");
+  expect(w4).not.toContain("<codexhost_role ");
 });

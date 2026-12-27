@@ -50,6 +50,11 @@
 ## Coding Style & Naming Conventions
 
 - Follow `docs/project/领域术语表.md`; in particular, do not conflate Harness, Model, Provider, Account, or Billing Source.
+- Web UI i18n rules:
+  - Keep UI dictionaries in per-language flat JSON files (`locales/en.json`, `locales/zh.json`, etc.) with dot-notation keys and `{param}` placeholders; `en.json` is the structural source of truth for TypeScript keys (`keyof typeof en`).
+  - Feature PRs must update `en.json` and `zh.json` together and must not hand-edit derived locales (`zh-TW.json`, `ja.json`, `ko.json`, etc.), which are synced asynchronously by maintainer runs.
+  - Keep Tier-0 vs deferred loading explicit via `ctx.locale.registerLazy(ns, loaders, { defer: "post-paint" })` or `ctx.locale.registerTieredLazy(ns, { core, deferred })`; do not introduce Vite-only `import.meta.glob` in shared client packages.
+  - When adding a new language JSON file or editing dictionaries, run `npm run check:i18n` (or `npm run check:i18n -- --fix` to sort keys and sync `@i18n-loaders-start` blocks).
 
 ## Repository Skills
 
@@ -82,6 +87,7 @@ Load a skill only when its task occurs; read its `SKILL.md` before following it.
 - Split code by responsibility and ownership, not solely to satisfy a line-count target.
 - Keep executable scripts focused on orchestration. Move reusable, domain, parsing, persistence, and testable logic into the owning package or crate.
 - Generated files, fixtures, migrations, and declarative schemas are exempt from line-count guidance.
+- `tools/check-file-size.mjs` (wired into `npm run lint`) enforces a 1,500-line ceiling on unlisted production source files and ratchets existing oversized files against `tools/file-size-baseline.json`. Extract cohesive new logic into sibling modules instead of growing baselined files, and run `node tools/check-file-size.mjs --update` after shrinking one to lower its limit.
 
 ## Testing & Completion
 

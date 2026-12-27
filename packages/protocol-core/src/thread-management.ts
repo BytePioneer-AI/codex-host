@@ -51,11 +51,26 @@ export interface ThreadListExternalAnchor {
   threadId: string;
 }
 
+export interface HostThreadListBackwardsPrefix {
+  cursor: string | null;
+  count: number;
+  /** Official scan mode used to produce the prefix batch, preserved for cold backwards replay. */
+  useStateDbOnly?: boolean;
+}
+
 export interface HostThreadListCursor {
   queryFingerprint: string;
   sortDirection: ThreadListSortDirection;
   officialCursor: string | null;
   officialDone: boolean;
+  /** Leading rows already consumed from the official page starting at `officialCursor`. */
+  officialSkip?: number;
+  /** Opaque per-Host cache token for reusing an unconsumed official page remainder. */
+  officialBatchToken?: string;
+  /** Official prefix rows preceding a mid-batch page start, for backwards traversal. */
+  officialBackwardsPrefix?: HostThreadListBackwardsPrefix;
+  /** Whether this cursor's official pagination sequence uses `useStateDbOnly: true`. */
+  officialStateDbOnly?: boolean;
   externalAnchor: ThreadListExternalAnchor | null;
   externalDone: boolean;
 }
@@ -190,6 +205,9 @@ function queryFingerprint(value: JsonObject): string {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
 
+const OFFICIAL_BATCH_TOKEN_PATTERN = /^[A-Za-z0-9_-]{1,64}$/u;
+const MAX_OFFICIAL_SKIP = 10_000;
+
 function cursorPayload(value: HostThreadListCursor): JsonObject {
   return {
     formatVersion: 1,
@@ -197,6 +215,26 @@ function cursorPayload(value: HostThreadListCursor): JsonObject {
     sortDirection: value.sortDirection,
     officialCursor: value.officialCursor,
     officialDone: value.officialDone,
+    ...(value.officialSkip !== undefined && value.officialSkip > 0
+      ? { officialSkip: value.officialSkip }
+      : {}),
+    ...(value.officialBatchToken !== undefined
+      ? { officialBatchToken: value.officialBatchToken }
+      : {}),
+    ...(value.officialBackwardsPrefix !== undefined
+      ? {
+          officialBackwardsPrefix: {
+            cursor: value.officialBackwardsPrefix.cursor,
+            count: value.officialBackwardsPrefix.count,
+            ...(value.officialBackwardsPrefix.useStateDbOnly !== undefined
+              ? { useStateDbOnly: value.officialBackwardsPrefix.useStateDbOnly }
+              : {}),
+          },
+        }
+      : {}),
+    ...(value.officialStateDbOnly !== undefined
+      ? { officialStateDbOnly: value.officialStateDbOnly }
+      : {}),
     externalAnchor: value.externalAnchor
       ? { timestamp: value.externalAnchor.timestamp, threadId: value.externalAnchor.threadId }
       : null,
@@ -207,7 +245,14 @@ function cursorPayload(value: HostThreadListCursor): JsonObject {
 function parseCursorPayload(value: unknown): HostThreadListCursor {
   if (!isRecord(value) || value.formatVersion !== 1) throw new Error("Host cursor is invalid");
   const { queryFingerprint: fingerprint, sortDirection, officialCursor, officialDone } = value;
-  const { externalAnchor, externalDone } = value;
+  const {
+    officialSkip,
+    officialBatchToken,
+    officialBackwardsPrefix,
+    officialStateDbOnly,
+    externalAnchor,
+    externalDone,
+  } = value;
   if (
     typeof fingerprint !== "string" ||
     !/^[a-f0-9]{64}$/u.test(fingerprint) ||
@@ -217,6 +262,57 @@ function parseCursorPayload(value: unknown): HostThreadListCursor {
     typeof externalDone !== "boolean"
   ) {
     throw new Error("Host cursor is invalid");
+  }
+  let parsedOfficialSkip: number | undefined;
+  if (officialSkip !== undefined) {
+    if (
+      officialDone ||
+      !Number.isSafeInteger(officialSkip) ||
+      (officialSkip as number) < 1 ||
+      (officialSkip as number) > MAX_OFFICIAL_SKIP
+    ) {
+      throw new Error("Host cursor is invalid");
+    }
+    parsedOfficialSkip = officialSkip as number;
+  }
+  let parsedOfficialBatchToken: string | undefined;
+  if (officialBatchToken !== undefined) {
+    if (
+      typeof officialBatchToken !== "string" ||
+      !OFFICIAL_BATCH_TOKEN_PATTERN.test(officialBatchToken)
+    ) {
+      throw new Error("Host cursor is invalid");
+    }
+    parsedOfficialBatchToken = officialBatchToken;
+  }
+  let parsedBackwardsPrefix: HostThreadListBackwardsPrefix | undefined;
+  if (officialBackwardsPrefix !== undefined) {
+    if (
+      !isRecord(officialBackwardsPrefix) ||
+      (officialBackwardsPrefix.cursor !== null &&
+        typeof officialBackwardsPrefix.cursor !== "string") ||
+      !Number.isSafeInteger(officialBackwardsPrefix.count) ||
+      (officialBackwardsPrefix.count as number) < 1 ||
+      (officialBackwardsPrefix.count as number) > MAX_OFFICIAL_SKIP ||
+      (officialBackwardsPrefix.useStateDbOnly !== undefined &&
+        typeof officialBackwardsPrefix.useStateDbOnly !== "boolean")
+    ) {
+      throw new Error("Host cursor is invalid");
+    }
+    parsedBackwardsPrefix = {
+      cursor: officialBackwardsPrefix.cursor as string | null,
+      count: officialBackwardsPrefix.count as number,
+      ...(officialBackwardsPrefix.useStateDbOnly !== undefined
+        ? { useStateDbOnly: officialBackwardsPrefix.useStateDbOnly }
+        : {}),
+    };
+  }
+  let parsedStateDbOnly: boolean | undefined;
+  if (officialStateDbOnly !== undefined) {
+    if (typeof officialStateDbOnly !== "boolean") {
+      throw new Error("Host cursor is invalid");
+    }
+    parsedStateDbOnly = officialStateDbOnly;
   }
   let anchor: ThreadListExternalAnchor | null = null;
   if (externalAnchor !== null) {
@@ -238,6 +334,14 @@ function parseCursorPayload(value: unknown): HostThreadListCursor {
     sortDirection,
     officialCursor: officialCursor as string | null,
     officialDone,
+    ...(parsedOfficialSkip !== undefined ? { officialSkip: parsedOfficialSkip } : {}),
+    ...(parsedOfficialBatchToken !== undefined
+      ? { officialBatchToken: parsedOfficialBatchToken }
+      : {}),
+    ...(parsedBackwardsPrefix !== undefined
+      ? { officialBackwardsPrefix: parsedBackwardsPrefix }
+      : {}),
+    ...(parsedStateDbOnly !== undefined ? { officialStateDbOnly: parsedStateDbOnly } : {}),
     externalAnchor: anchor,
     externalDone,
   };
@@ -377,6 +481,13 @@ export function decodeThreadListRequest(request: JsonRpcRequest): DecodedThreadL
           sortDirection,
         })
       : null;
+  if (
+    cursor &&
+    params.useStateDbOnly === false &&
+    (cursor.officialStateDbOnly === true || cursor.officialBackwardsPrefix?.useStateDbOnly === true)
+  ) {
+    throw new Error("thread/list cursor does not match the current query");
+  }
   const sectionOffset =
     isSectionCursor && cursorText ? decodeSectionCursor(cursorText, fingerprint) : null;
   return {

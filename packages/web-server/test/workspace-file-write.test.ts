@@ -93,71 +93,139 @@ test("saves UTF-8 text atomically, preserves mode, and advances optimistic lock 
   }
 });
 
-test("rejects paths outside workspace, directory traversal, and symlink escapes", async () => {
+test("allows writing regular files outside workspace and through symlinks while rejecting directories, broken symlinks, and UNC paths", async () => {
   const { root, outside, cleanup } = await createTempWorkspace();
   try {
-    const outsideFile = join(outside, "secret.txt");
-    await writeFile(outsideFile, "do not touch\n", "utf8");
+    const outsideFile = join(outside, "notes.txt");
+    await writeFile(outsideFile, "initial outside\n", "utf8");
     const insideFile = join(root, "inside.md");
     await writeFile(insideFile, "inside\n", "utf8");
 
-    const escapingLink = join(root, "escape.md");
-    await symlink(outsideFile, escapingLink);
+    const relWrite = await writeConfinedWorkspaceFile({
+      workspaceRoot: root,
+      path: "../outside/notes.txt",
+      content: "updated via relative ..\n",
+    });
+    assert.equal(relWrite.ok, true);
+    assert.equal(await readFile(outsideFile, "utf8"), "updated via relative ..\n");
 
-    const escapingDirLink = join(root, "escape-dir");
-    await symlink(outside, escapingDirLink);
+    const absWrite = await writeConfinedWorkspaceFile({
+      workspaceRoot: root,
+      path: outsideFile,
+      content: "updated via absolute\n",
+      expectedVersion: relWrite.version,
+    });
+    assert.equal(absWrite.ok, true);
+    assert.equal(await readFile(outsideFile, "utf8"), "updated via absolute\n");
 
-    const internalLink = join(root, "internal-link.md");
-    await symlink(insideFile, internalLink);
+    if (process.platform !== "win32") {
+      const outsideLink = join(root, "escape.md");
+      await symlink(outsideFile, outsideLink);
+      const outsideDirLink = join(root, "escape-dir");
+      await symlink(outside, outsideDirLink);
+      const internalLink = join(root, "internal-link.md");
+      await symlink(insideFile, internalLink);
+      const brokenLink = join(root, "broken.md");
+      await symlink(join(outside, "missing.txt"), brokenLink);
 
-    await assert.rejects(
-      writeConfinedWorkspaceFile({
-        workspaceRoot: root,
-        path: "../outside/secret.txt",
-        content: "pwnd",
-      }),
-      { code: "workspace-file/outside-workspace" },
-    );
-
-    await assert.rejects(
-      writeConfinedWorkspaceFile({
-        workspaceRoot: root,
-        path: outsideFile,
-        content: "pwnd",
-      }),
-      { code: "workspace-file/outside-workspace" },
-    );
-
-    await assert.rejects(
-      writeConfinedWorkspaceFile({
+      const viaFileLink = await writeConfinedWorkspaceFile({
         workspaceRoot: root,
         path: "escape.md",
-        content: "pwnd",
-      }),
-      { code: "workspace-file/outside-workspace" },
-    );
+        content: "updated via file symlink\n",
+      });
+      assert.equal(viaFileLink.ok, true);
+      assert.equal(await readFile(outsideFile, "utf8"), "updated via file symlink\n");
+      assert.equal((await lstat(outsideLink)).isSymbolicLink(), true);
 
-    await assert.rejects(
-      writeConfinedWorkspaceFile({
+      const viaDirLink = await writeConfinedWorkspaceFile({
         workspaceRoot: root,
-        path: "escape-dir/secret.txt",
-        content: "pwnd",
-      }),
-      { code: "workspace-file/outside-workspace" },
-    );
+        path: "escape-dir/notes.txt",
+        content: "updated via dir symlink\n",
+      });
+      assert.equal(viaDirLink.ok, true);
+      assert.equal(await readFile(outsideFile, "utf8"), "updated via dir symlink\n");
 
-    await assert.rejects(
-      writeConfinedWorkspaceFile({
+      const viaInternalLink = await writeConfinedWorkspaceFile({
         workspaceRoot: root,
         path: "internal-link.md",
-        content: "via symlink",
+        content: "via internal symlink\n",
+      });
+      assert.equal(viaInternalLink.ok, true);
+      assert.equal(await readFile(insideFile, "utf8"), "via internal symlink\n");
+      assert.equal((await lstat(internalLink)).isSymbolicLink(), true);
+
+      await assert.rejects(
+        writeConfinedWorkspaceFile({
+          workspaceRoot: root,
+          path: "broken.md",
+          content: "should fail",
+        }),
+        { code: "workspace-file/not-found" },
+      );
+
+      await assert.rejects(
+        writeConfinedWorkspaceFile({
+          workspaceRoot: root,
+          path: "escape-dir",
+          content: "dir write",
+        }),
+        { code: "workspace-file/not-regular-file" },
+      );
+    }
+
+    await assert.rejects(
+      writeConfinedWorkspaceFile({
+        workspaceRoot: root,
+        path: outside,
+        content: "dir write",
       }),
       { code: "workspace-file/not-regular-file" },
     );
 
-    // Ensure neither outside file nor inside file was modified.
-    assert.equal(await readFile(outsideFile, "utf8"), "do not touch\n");
-    assert.equal(await readFile(insideFile, "utf8"), "inside\n");
+    await assert.rejects(
+      writeConfinedWorkspaceFile({
+        workspaceRoot: root,
+        path: "//server/share/file.txt",
+        content: "unc",
+      }),
+      { code: "gateway/bad-request" },
+    );
+
+    // Absolute paths succeed even when workspaceRoot is empty (projectless) or deleted
+    const deletedRoot = join(outside, "deleted-worktree");
+    for (const missingRoot of ["", deletedRoot] as const) {
+      const absNoRoot = await writeConfinedWorkspaceFile({
+        workspaceRoot: missingRoot,
+        path: outsideFile,
+        content: `written with root=${missingRoot}\n`,
+      });
+      assert.equal(absNoRoot.ok, true);
+      assert.equal(await readFile(outsideFile, "utf8"), `written with root=${missingRoot}\n`);
+
+      await assert.rejects(
+        writeConfinedWorkspaceFile({
+          workspaceRoot: missingRoot,
+          path: "relative.txt",
+          content: "needs root",
+        }),
+        { code: "workspace-file/not-found" },
+      );
+    }
+
+    // RPC registration allows known projectless sessions ("") for absolute paths while rejecting unknown sessions (undefined)
+    const rpc = new RpcRegistry();
+    registerWorkspaceFileWrite(rpc, (sessionId) => (sessionId === "projectless" ? "" : undefined));
+    const projectlessRpc = await rpc.dispatch(WORKSPACE_FILE_WRITE_METHOD, {
+      args: { sessionId: "projectless", path: outsideFile, content: "projectless rpc\n" },
+    });
+    assert.equal(projectlessRpc.ok, true);
+    assert.equal(await readFile(outsideFile, "utf8"), "projectless rpc\n");
+
+    const unknownRpc = await rpc.dispatch(WORKSPACE_FILE_WRITE_METHOD, {
+      args: { sessionId: "unknown", path: outsideFile, content: "blocked\n" },
+    });
+    assert.equal(unknownRpc.ok, false);
+    assert.equal(unknownRpc.error.code, "workspace-file/not-found");
   } finally {
     await cleanup();
   }
@@ -244,6 +312,21 @@ test("detects external modifications, returns latest disk snapshot on conflict, 
     assert.equal(forced.ok, true);
     assert.equal(forced.sha256, sha256("# User Draft Forced\n"));
     assert.equal(await readFile(filePath, "utf8"), "# User Draft Forced\n");
+
+    const fsPromises = await import("node:fs/promises");
+    const raced = await writeConfinedWorkspaceFile({
+      workspaceRoot: root,
+      path: "plan.md",
+      content: "# User Draft\n",
+      fsOps: {
+        ...fsPromises,
+        platform: process.platform,
+        beforeWrite: async (realPath) => writeFile(realPath, "# External during save\n"),
+      },
+    });
+    assert.equal(raced.ok, false);
+    assert.equal(raced.currentContent, "# External during save\n");
+    assert.equal(await readFile(filePath, "utf8"), "# External during save\n");
   } finally {
     await cleanup();
   }
@@ -295,6 +378,129 @@ test("RPC handler rejects remote sessions with remote/write-unsupported and serv
     await cleanup();
   }
 });
+
+test(
+  "concurrent RPC saves share the real file version across sessions and path forms",
+  { timeout: 10_000 },
+  async () => {
+    const { root, cleanup } = await createTempWorkspace();
+    try {
+      const fsPromises = await import("node:fs/promises");
+      const directory = join(root, "docs");
+      await mkdir(directory);
+      const filePath = join(directory, "notes.md");
+      for (const withExpectedVersion of [true, false]) {
+        await writeFile(filePath, "initial\n");
+        const expectedVersion = workspaceFileVersionOf(await lstat(filePath, { bigint: true }));
+        const ready = Promise.withResolvers<void>();
+        let arrivals = 0;
+        const rpc = new RpcRegistry();
+        registerWorkspaceFileWrite(rpc, (id) => (id.endsWith("0") ? directory : root), {
+          ...fsPromises,
+          platform: process.platform,
+          beforeWrite: async () => {
+            if (++arrivals === 6) ready.resolve();
+            await ready.promise;
+          },
+        });
+        const results = await Promise.all(
+          Array.from({ length: 6 }, async (_, index) => {
+            const response = await rpc.dispatch(WORKSPACE_FILE_WRITE_METHOD, {
+              args: {
+                sessionId: `local-session-${index}`,
+                path: index % 2 === 0 ? filePath : "./docs/notes.md",
+                content: `save ${index}\n`,
+                ...(withExpectedVersion
+                  ? { expectedVersion, expectedSha256: sha256("initial\n") }
+                  : {}),
+              },
+            });
+            assert.equal(response.ok, true);
+            return response.value as WorkspaceFileWriteResult;
+          }),
+        );
+        const successes = results.filter((result) => result.ok);
+        assert.equal(successes.length, 1);
+        const [winner] = successes;
+        assert.ok(winner);
+        const currentContent = await readFile(filePath, "utf8");
+        assert.equal(winner.sha256, sha256(currentContent));
+        assert.equal(
+          winner.version,
+          workspaceFileVersionOf(await lstat(filePath, { bigint: true })),
+        );
+        for (const result of results) {
+          if (result.ok) continue;
+          assert.deepEqual(result, {
+            ok: false,
+            conflict: true,
+            currentVersion: winner.version,
+            currentSha256: winner.sha256,
+            currentContent,
+            bytes: winner.bytes,
+            mtimeMs: winner.mtimeMs,
+          });
+        }
+      }
+    } finally {
+      await cleanup();
+    }
+  },
+);
+
+test(
+  "a failed save releases its file for later writes while other files and cancellation proceed",
+  { timeout: 10_000 },
+  async () => {
+    const { root, cleanup } = await createTempWorkspace();
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    try {
+      const fsPromises = await import("node:fs/promises");
+      const filePath = join(root, "notes.md");
+      await writeFile(filePath, "original\n");
+      await writeFile(join(root, "other.md"), "other\n");
+      const input = { workspaceRoot: root, path: filePath, content: "updated\n" };
+      const failed = assert.rejects(
+        writeConfinedWorkspaceFile({
+          ...input,
+          fsOps: {
+            ...fsPromises,
+            platform: process.platform,
+            rename: async () => {
+              entered.resolve();
+              await release.promise;
+              throw Object.assign(new Error("I/O failure"), { code: "EIO" });
+            },
+          },
+        }),
+        { code: "EIO" },
+      );
+      await entered.promise;
+
+      const controller = new AbortController();
+      const cancelled = assert.rejects(
+        writeConfinedWorkspaceFile({ ...input, content: "cancelled\n", signal: controller.signal }),
+        { code: "gateway/cancelled" },
+      );
+      const next = writeConfinedWorkspaceFile({ ...input, force: true });
+      const other = await writeConfinedWorkspaceFile({ ...input, path: "other.md" });
+      assert.equal(other.ok, true);
+      assert.equal(await readFile(filePath, "utf8"), "original\n");
+      controller.abort();
+      release.resolve();
+
+      await Promise.all([failed, cancelled]);
+      const saved = await next;
+      assert.equal(saved.ok, true);
+      assert.equal(await readFile(filePath, "utf8"), input.content);
+      assert.deepEqual((await readdir(root)).sort(), ["notes.md", "other.md"]);
+    } finally {
+      release.resolve();
+      await cleanup();
+    }
+  },
+);
 
 test("preserves UTF-8 BOM and CRLF bytes on conflict snapshots and successful saves", async () => {
   const { root, cleanup } = await createTempWorkspace();

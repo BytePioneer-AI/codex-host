@@ -4,7 +4,7 @@ import path from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { resolveClaudeCodeExecutable } from "../src/command.js";
+import { claudeCliInvocation, resolveClaudeCodeExecutable } from "../src/command.js";
 
 const directories: string[] = [];
 afterEach(() => {
@@ -71,10 +71,16 @@ describe("Claude Code executable resolution", () => {
     expect(() => resolveClaudeCodeExecutable(input)).toThrow("not installed");
   });
 
-  it("resolves the Windows npm shim to Claude Code's native executable", () => {
+  it("resolves the Windows npm shim to Claude Code's native executable before falling back to cli.js", () => {
     const appData = String.raw`C:\Users\test\AppData\Roaming`;
     const shim = String.raw`C:\Users\test\AppData\Roaming\npm\claude.cmd`;
     const nativeExecutable = String.raw`C:\Users\test\AppData\Roaming\npm\node_modules\@anthropic-ai\claude-code\bin\claude.exe`;
+    const jsEntry = String.raw`C:\Users\test\AppData\Roaming\npm\node_modules\@anthropic-ai\claude-code\cli.js`;
+    const shimContent = [
+      "@ECHO off",
+      'IF EXIST "%dp0%\\node.exe" (SET "_prog=%dp0%\\node.exe") ELSE (SET "_prog=node")',
+      'endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\node_modules\\@anthropic-ai\\claude-code\\cli.js" %*',
+    ].join("\r\n");
 
     expect(
       resolveClaudeCodeExecutable(
@@ -87,20 +93,161 @@ describe("Claude Code executable resolution", () => {
           homeDirectory: String.raw`C:\Users\test`,
           platform: "win32",
         },
-        { isExecutable: (candidate) => candidate === shim || candidate === nativeExecutable },
+        {
+          isExecutable: (candidate) =>
+            candidate === shim || candidate === nativeExecutable || candidate === jsEntry,
+          readFile: (file) => (file === shim ? shimContent : undefined),
+        },
       ),
     ).toBe(nativeExecutable);
   });
 
-  it("rejects a Windows npm shim without a native executable", () => {
-    const shim = String.raw`C:\tools\claude.cmd`;
+  it("resolves a Windows npm JS claude.cmd shim to cli.js without picking node.exe", () => {
+    const appData = String.raw`C:\Users\test\AppData\Roaming`;
+    const shim = String.raw`C:\Users\test\AppData\Roaming\npm\claude.cmd`;
+    const nodeExe = String.raw`C:\Users\test\AppData\Roaming\npm\node.exe`;
+    const jsEntry = String.raw`C:\Users\test\AppData\Roaming\npm\node_modules\@anthropic-ai\claude-code\cli.js`;
+    const npmShim = [
+      "@ECHO off",
+      "GOTO start",
+      ":find_dp0",
+      "SET dp0=%~dp0",
+      "EXIT /b",
+      ":start",
+      "SETLOCAL",
+      "CALL :find_dp0",
+      'IF EXIST "%dp0%\\node.exe" (',
+      '  SET "_prog=%dp0%\\node.exe"',
+      ") ELSE (",
+      '  SET "_prog=node"',
+      "  SET PATHEXT=%PATHEXT:;.JS;=;%",
+      ")",
+      'endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\node_modules\\@anthropic-ai\\claude-code\\cli.js" %*',
+    ].join("\r\n");
 
-    expect(() =>
+    expect(
       resolveClaudeCodeExecutable(
-        { command: shim, environment: {}, platform: "win32" },
-        { isExecutable: (candidate) => candidate === shim },
+        {
+          environment: { APPDATA: appData, PATH: "" },
+          homeDirectory: String.raw`C:\Users\test`,
+          platform: "win32",
+        },
+        {
+          isExecutable: (candidate) =>
+            candidate === shim || candidate === nodeExe || candidate === jsEntry,
+          readFile: (file) => (file === shim ? npmShim : undefined),
+        },
       ),
-    ).toThrow("not installed");
+    ).toBe(jsEntry);
+  });
+
+  it.each([
+    {
+      label: "PNPM_HOME with %~dp0",
+      environment: { PNPM_HOME: String.raw`D:\pnpm`, PATH: "" },
+      shim: String.raw`D:\pnpm\claude.cmd`,
+      jsEntry: String.raw`D:\pnpm\global\5\node_modules\@anthropic-ai\claude-code\cli.js`,
+      content: [
+        "@SETLOCAL",
+        "@SET PATHEXT=%PATHEXT:;.JS;=;%",
+        '@IF EXIST "%~dp0\\node.exe" (',
+        '  "%~dp0\\node.exe"  "%~dp0\\global\\5\\node_modules\\@anthropic-ai\\claude-code\\cli.js" %*',
+        ") ELSE (",
+        '  node  "%~dp0\\global\\5\\node_modules\\@anthropic-ai\\claude-code\\cli.js" %*',
+        ")",
+      ].join("\r\n"),
+    },
+    {
+      label: "LOCALAPPDATA\\pnpm with %dp0%",
+      environment: {
+        LOCALAPPDATA: String.raw`C:\Users\test\AppData\Local`,
+        PATH: "",
+      },
+      shim: String.raw`C:\Users\test\AppData\Local\pnpm\claude.cmd`,
+      jsEntry: String.raw`C:\Users\test\AppData\Local\pnpm\global\5\node_modules\@anthropic-ai\claude-code\cli.js`,
+      content:
+        'endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\global\\5\\node_modules\\@anthropic-ai\\claude-code\\cli.js" %*\r\n',
+    },
+    {
+      label: "APPDATA\\pnpm with relative %~dp0\\..",
+      environment: {
+        APPDATA: String.raw`C:\Users\test\AppData\Roaming`,
+        PATH: "",
+      },
+      shim: String.raw`C:\Users\test\AppData\Roaming\pnpm\claude.cmd`,
+      jsEntry: String.raw`C:\Users\test\AppData\Roaming\global\5\node_modules\@anthropic-ai\claude-code\cli.js`,
+      content:
+        '@node "%~dp0..\\global\\5\\node_modules\\@anthropic-ai\\claude-code\\cli.js" %*\r\n',
+    },
+  ])(
+    "resolves a Windows pnpm claude.cmd shim via $label",
+    ({ environment, shim, jsEntry, content }) => {
+      expect(
+        resolveClaudeCodeExecutable(
+          {
+            environment,
+            homeDirectory: String.raw`C:\Users\test`,
+            platform: "win32",
+          },
+          {
+            isExecutable: (candidate) => candidate === shim || candidate === jsEntry,
+            readFile: (file) => (file === shim ? content : undefined),
+            subdirectories: () => [],
+          },
+        ),
+      ).toBe(jsEntry);
+    },
+  );
+
+  it("rejects a Windows claude.cmd shim without a valid local target", () => {
+    const shim = String.raw`C:\tools\claude.cmd`;
+    const missing = String.raw`C:\tools\node_modules\@anthropic-ai\claude-code\cli.js`;
+
+    for (const content of [
+      undefined,
+      "@echo off\r\necho hello\r\n",
+      'IF EXIST "%dp0%\\node.exe" SET "_prog=%dp0%\\node.exe"\r\n',
+      'REM "%dp0%\\cli.js"\r\nECHO Missing "%dp0%\\cli.js"\r\n',
+      '"%_prog%" "%dp0%\\cli.js & calc.exe" %*\r\n',
+      '"%_prog%" "%TEMP%\\cli.js" %*\r\n',
+      '"\\\\attacker\\share\\claude.exe" %*\r\n',
+      '"%_prog%" "%dp0%\\D:\\evil.js" %*\r\n',
+      `"%_prog%" "${missing}" %*\r\n`,
+    ]) {
+      expect(() =>
+        resolveClaudeCodeExecutable(
+          { command: shim, environment: {}, platform: "win32" },
+          {
+            isExecutable: (candidate) => candidate === shim,
+            readFile: () => content,
+          },
+        ),
+      ).toThrow("not installed");
+    }
+  });
+
+  it("wraps JS entrypoints with the Node runtime and leaves native executables direct", () => {
+    const node = String.raw`C:\Program Files\nodejs\node.exe`;
+    expect(claudeCliInvocation(String.raw`C:\pnpm\cli.js`, ["auth", "login"], node)).toEqual({
+      command: node,
+      args: [String.raw`C:\pnpm\cli.js`, "auth", "login"],
+    });
+    expect(claudeCliInvocation(String.raw`C:\pnpm\cli.mjs`, ["--version"], node)).toEqual({
+      command: node,
+      args: [String.raw`C:\pnpm\cli.mjs`, "--version"],
+    });
+    expect(claudeCliInvocation(String.raw`C:\pnpm\CLI.CJS`, ["auth", "logout"], node)).toEqual({
+      command: node,
+      args: [String.raw`C:\pnpm\CLI.CJS`, "auth", "logout"],
+    });
+    expect(claudeCliInvocation(String.raw`C:\bin\claude.exe`, ["auth", "login"], node)).toEqual({
+      command: String.raw`C:\bin\claude.exe`,
+      args: ["auth", "login"],
+    });
+    expect(claudeCliInvocation("node", ["C:\\pnpm\\cli.js"], node)).toEqual({
+      command: "node",
+      args: ["C:\\pnpm\\cli.js"],
+    });
   });
 
   it("finds a user npm installation when a Finder-style PATH omits it", () => {

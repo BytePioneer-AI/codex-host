@@ -908,6 +908,18 @@ describe("DeepSeek Harness Modern history projection", () => {
     ).toThrowError(ModernHistoryError);
   });
 
+  it("accepts a trace id on native retry and terminal failures", () => {
+    const failure = { message: "provider error", code: "SERVER", traceId: "trace-1" };
+    const validator = new ModernEventValidator();
+    validator.accept(llmRetry(100, failure));
+    validator.accept(event(1, "turn/start", { turn: 1 }));
+    expect(() =>
+      validator.accept(
+        event(2, "turn/end", { turn: 1, reason: { kind: "error", error: failure } }),
+      ),
+    ).not.toThrow();
+  });
+
   it("accepts the recorded DSH image-offload failure in an assistant attempt", () => {
     const recorded = {
       type: "assistant/attempt",
@@ -1049,7 +1061,10 @@ describe("DeepSeek Harness Modern history projection", () => {
   });
 });
 
-function llmRetry(delayMs: unknown) {
+function llmRetry(
+  delayMs: unknown,
+  failure = { message: "502 status code (no body)", code: "SERVER" },
+) {
   return event(0, "llm/retry", {
     retryId: "retry-1",
     turn: 1,
@@ -1060,6 +1075,6 @@ function llmRetry(delayMs: unknown) {
     retry: 1,
     maxRetries: 5,
     delayMs,
-    failure: { message: "502 status code (no body)", code: "SERVER" },
+    failure,
   });
 }

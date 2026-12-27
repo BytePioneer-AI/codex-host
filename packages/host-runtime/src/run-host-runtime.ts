@@ -44,6 +44,8 @@ import {
   type ExternalClientServer,
 } from "./external-client-server.js";
 import { installDelegationSkills } from "./delegation-skill.js";
+import { installSidebarBrowserSkill } from "./sidebar-browser-skill.js";
+import { ensureUiCardsSkill } from "./ui-cards-skill.js";
 import type { DelegationControlRegistration } from "./delegation-types.js";
 import { readRemoteDelegationThread } from "./remote-delegation-read.js";
 import { createRemotePeerDelegationClient } from "./remote-peer-delegation.js";
@@ -56,6 +58,7 @@ import {
 } from "./delegation-types.js";
 import { createProductionExternalThreadStore } from "./external-thread-repository.js";
 import { SharedThreadOwner } from "./shared-thread-owner.js";
+import { DelegatedThreadActivity } from "./delegated-thread-activity.js";
 import { startClientChannelServer } from "./client-channel-server.js";
 import {
   SharedThreadBridge,
@@ -279,6 +282,20 @@ export async function prepareDelegationRuntime(input: {
     .catch((error) => {
       process.stderr.write(`codexhost delegation Skill installation failed: ${String(error)}\n`);
     });
+  await installSidebarBrowserSkill({ environment: input.environment })
+    .then((result) => {
+      if (result.status === "conflict") {
+        process.stderr.write(
+          `codexhost browser Skill conflict: preserving user-managed file at ${result.path}\n`,
+        );
+      }
+    })
+    .catch((error) => {
+      process.stderr.write(`codexhost browser Skill installation failed: ${String(error)}\n`);
+    });
+  await ensureUiCardsSkill({ environment: input.environment }).catch((error) => {
+    process.stderr.write(`codexhost ui Skill installation failed: ${String(error)}\n`);
+  });
   try {
     return await input.createHost(environment, (value) => registry.register(value), registry);
   } finally {
@@ -524,6 +541,7 @@ export async function runFullHostRuntime(
             }
           }
           const mappingStore = createProductionExternalThreadStore(delegationEnvironment);
+          const delegatedThreadActivity = new DelegatedThreadActivity();
           const availabilityCache = new HarnessAvailabilityCache(
             path.join(
               codexhostDataDirectory(delegationEnvironment),
@@ -544,6 +562,7 @@ export async function runFullHostRuntime(
               ...installedHarnessPluginOptions(delegationEnvironment, false, input.hostRuntimeUrl),
               mappingStore,
               closeMappingStoreOnExit: false,
+              delegatedThreadActivity,
               ...announcementOptions,
               ...(updateCoordinator ? { updateCoordinator } : {}),
               ...(consoleOpener ? { consoleOpener } : {}),
@@ -571,6 +590,8 @@ export async function runFullHostRuntime(
                   usageStatistics,
                   ...common,
                   remoteControlGroupRooms: { locks: roomLocks, primary: false },
+                  sharedSchedules: host.schedules,
+                  sharedUiCards: host.uiCards,
                   hostExtensions: host.hostExtensions,
                   arguments: [],
                   desktopInput,

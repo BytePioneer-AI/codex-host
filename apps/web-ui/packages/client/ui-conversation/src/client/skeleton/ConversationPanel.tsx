@@ -24,9 +24,10 @@ import type {
 import type { ObservableSnapshot } from "@deepseek-ai/dsh-client-store";
 import type {} from "../contract/slots.ts";
 import {
-  THREAD_REFERENCE_MIME,
+  clearThreadReferenceDrag,
+  hasThreadReferenceDrag,
   localThreadId,
-  parseThreadReferenceDrag,
+  readThreadReferenceDrag,
   threadReferenceOf,
   threadReferenceUri,
   type ThreadReference,
@@ -381,13 +382,6 @@ export function ConversationPanel({
       clearOverlays();
     };
 
-    const transferOf = (event: DragEvent): DataTransfer | null => {
-      const transfer = event.dataTransfer;
-      return transfer?.types.includes(THREAD_REFERENCE_MIME) && !transfer.types.includes("Files")
-        ? transfer
-        : null;
-    };
-
     const resolveSessionId = (candidate: ThreadReference | undefined): SessionId | undefined => {
       if (candidate === undefined) return undefined;
       const id = localThreadId(threadReferenceUri(candidate)) as SessionId | undefined;
@@ -398,12 +392,9 @@ export function ConversationPanel({
       return id;
     };
 
-    const extractDragged = (transfer: DataTransfer): ThreadReference | undefined => {
-      if (dragged !== undefined) return dragged;
-      const raw = transfer.getData(THREAD_REFERENCE_MIME);
-      if (!raw) return undefined;
-      const parsed = parseThreadReferenceDrag(raw);
-      return resolveSessionId(parsed) !== undefined ? parsed : undefined;
+    const extractDragged = (event: DragEvent): ThreadReference | undefined => {
+      const candidate = readThreadReferenceDrag(event, root.ownerDocument) ?? dragged;
+      return resolveSessionId(candidate) !== undefined ? candidate : undefined;
     };
 
     const paneElementAt = (event: DragEvent): HTMLElement | null => {
@@ -491,17 +482,14 @@ export function ConversationPanel({
 
     const onDragStart = (event: DragEvent) => {
       reset();
-      const transfer = transferOf(event);
-      if (transfer === null) return;
-      const candidate = parseThreadReferenceDrag(transfer.getData(THREAD_REFERENCE_MIME));
+      const candidate = readThreadReferenceDrag(event, root.ownerDocument);
       if (resolveSessionId(candidate) !== undefined) {
         dragged = candidate;
       }
     };
 
     const onDragOver = (event: DragEvent) => {
-      const transfer = transferOf(event);
-      if (transfer === null || maxPanesRef.current < 2) {
+      if (!hasThreadReferenceDrag(event, root.ownerDocument) || maxPanesRef.current < 2) {
         clearOverlays();
         return;
       }
@@ -516,7 +504,7 @@ export function ConversationPanel({
         return;
       }
 
-      const candidate = extractDragged(transfer);
+      const candidate = extractDragged(event);
       const sessionId = resolveSessionId(candidate);
       if (sessionId === undefined) {
         clearOverlays();
@@ -553,7 +541,7 @@ export function ConversationPanel({
         ) {
           event.preventDefault();
           event.stopPropagation();
-          transfer.dropEffect = "copy";
+          if (event.dataTransfer !== null) event.dataTransfer.dropEffect = "copy";
 
           const title = candidate?.title ?? "";
           setEdgeHint(null);
@@ -623,13 +611,11 @@ export function ConversationPanel({
     };
 
     const onDrop = (event: DragEvent) => {
-      const transfer = transferOf(event);
-      if (transfer !== null && maxPanesRef.current >= 2) {
+      if (hasThreadReferenceDrag(event, root.ownerDocument) && maxPanesRef.current >= 2) {
         const paneEl = paneElementAt(event);
         const targetPaneId = paneEl?.dataset.splitPaneId;
         if (paneEl !== null && targetPaneId) {
-          const candidate =
-            parseThreadReferenceDrag(transfer.getData(THREAD_REFERENCE_MIME)) ?? dragged;
+          const candidate = readThreadReferenceDrag(event, root.ownerDocument) ?? dragged;
           const sessionId = resolveSessionId(candidate);
           if (sessionId !== undefined) {
             const info = inspectPaneDrop(event, paneEl, targetPaneId);
@@ -659,7 +645,8 @@ export function ConversationPanel({
               ) {
                 event.preventDefault();
                 event.stopPropagation();
-                transfer.dropEffect = "copy";
+                if (event.dataTransfer !== null) event.dataTransfer.dropEffect = "copy";
+                clearThreadReferenceDrag();
                 suppressAutoFocusUntil.current = performance.now() + 250;
                 splitActions.openInSplit({
                   sessionId,

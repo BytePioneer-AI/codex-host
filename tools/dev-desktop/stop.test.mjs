@@ -65,20 +65,31 @@ describe("development stop", () => {
       expect(await identify(candidate(200, command))).toBeNull();
   });
 
-  it("recognizes desktop shell executables across source, Windows, and macOS bundle layouts", async () => {
+  it("recognizes managed Electron and packaged desktop shell executables without matching Codex Desktop or unrelated Electron apps", async () => {
     for (const command of [
-      "/repo/apps/desktop-shell/src-tauri/target/debug/codexhost-shell --onboarding",
-      '"C:\\repo\\apps\\desktop-shell\\src-tauri\\target\\debug\\codexhost-shell.exe"',
+      "/repo/apps/desktop-shell/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron /repo/apps/desktop-shell --onboarding",
+      '"C:\\repo\\apps\\desktop-shell\\node_modules\\electron\\dist\\electron.exe" "C:\\repo\\apps\\desktop-shell" --onboarding',
+      "/repo/libexec/codexhost-shell/codexhost-shell --onboarding",
+      '"C:\\Users\\dev\\AppData\\Local\\Programs\\codexhost\\libexec\\codexhost-shell\\codexhost-shell.exe" --onboarding',
       "/Applications/codexhost.app/Contents/Helpers/CodexHost.app/Contents/MacOS/CodexHost --onboarding",
       '"/Users/dev/Library/Application Support/CodexHost.app/Contents/MacOS/CodexHost"',
+      "/Users/dev/.codexhost/runtime/electron-45.8.2-1-darwin-arm64/CodexHost.app/Contents/MacOS/CodexHost --tray",
     ]) {
-      expect(await identify(candidate(90, command))).toMatchObject({ kind: "shell" });
+      expect(await identify(candidate(90, command)), command).toMatchObject({ kind: "shell" });
     }
     for (const command of [
+      "/Applications/Codex.app/Contents/MacOS/Codex",
+      "/Applications/Codex.app/Contents/Frameworks/Codex Helper (Renderer).app/Contents/MacOS/Codex Helper (Renderer) --type=renderer",
+      '"C:\\Users\\dev\\AppData\\Local\\Programs\\Codex\\Codex.exe"',
+      "/Applications/Visual Studio Code.app/Contents/MacOS/Electron",
+      "/other/project/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron /other/project",
+      '"C:\\other\\project\\node_modules\\electron\\dist\\electron.exe" "C:\\other\\project"',
+      "/repo/apps/desktop-shell/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron --type=gpu-process",
+      "/Applications/codexhost.app/Contents/Helpers/CodexHost.app/Contents/MacOS/CodexHost --type=renderer",
       "/usr/bin/node script.js --shell /repo/codexhost-shell",
       "/usr/bin/open /Applications/CodexHost.app/Contents/MacOS/CodexHost",
     ]) {
-      expect(await identify(candidate(91, command))).toBeNull();
+      expect(await identify(candidate(91, command)), command).toBeNull();
     }
   });
 
@@ -204,6 +215,7 @@ describe("development stop", () => {
     expect(enumerate.mock.calls[0][1].at(-1)).toContain("GetOwnerSid");
     expect(enumerate.mock.calls[0][1].at(-1)).toContain("Name = 'codexhost.exe'");
     expect(enumerate.mock.calls[0][1].at(-1)).toContain("Name = 'codexhost-shell.exe'");
+    expect(enumerate.mock.calls[0][1].at(-1)).toContain("Name = 'electron.exe'");
   });
 
   it("reports services that remain rather than claiming completion", async () => {

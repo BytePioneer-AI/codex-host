@@ -229,10 +229,11 @@ export function roleModelSelection(
             : undefined;
   if (resolved === undefined) return undefined;
   const efforts = resolved.reasoning?.efforts ?? [];
+  // External aliases can only be resolved by the owning Host.
   const roleThinking =
-    role.thinkingOptionId !== undefined &&
-    ((catalogModel === undefined && roleModelKey !== undefined) ||
-      efforts.some((option) => option.id === role.thinkingOptionId))
+    role.harnessId !== "codex" ||
+    (catalogModel === undefined && roleModelKey !== undefined) ||
+    efforts.some((option) => option.id === role.thinkingOptionId)
       ? role.thinkingOptionId
       : undefined;
   const reasoningEffort =

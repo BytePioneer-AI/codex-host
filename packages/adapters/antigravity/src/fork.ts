@@ -24,6 +24,14 @@ import {
   rewriteTrajectoryMetadataCascadeId,
 } from "./native-trajectory-metadata.js";
 import { decodeNativeHistory, type DecodeNativeHistoryOptions } from "./native-replay.js";
+import {
+  assertDerivedSummarySubagentsIdle,
+  assertLiveNumericRetention,
+  resolveLiveForkCutoff,
+  validateLiveForkSubagents,
+  type AntigravityLiveForkContext,
+  type LiveForkSummaryState,
+} from "./live-fork.js";
 import { nativeConversationDbPath, nativeHistoryError } from "./native-turn-boundaries.js";
 import {
   filterRetainedPromptWindows,
@@ -39,6 +47,7 @@ export {
   minimalRawSummaryBlob,
   minimalTrajectoryMetadataBlob,
 } from "./native-trajectory-metadata.js";
+export type { AntigravityLiveForkContext } from "./live-fork.js";
 
 export { nativeConversationDbPath } from "./native-turn-boundaries.js";
 export function nativeConversationSummariesDbPath(home = os.homedir()): string {
@@ -72,7 +81,10 @@ export async function cloneNativeConversationDb(
   retainedTurnsCountOrHome?: number | string | DerivationBoundary,
   homeOption = os.homedir(),
   fork?: {
+    live?: boolean;
     activeTurnIndex?: number;
+    activeTurnSubagentIds?: ReadonlySet<string>;
+    runningSubagentIds?: ReadonlySet<string>;
     promptWindows?: readonly AntigravityPromptWindow[] | (() => readonly AntigravityPromptWindow[]);
     onRetainedBounds?: (bounds: {
       cutoff: number | undefined;
@@ -92,6 +104,9 @@ export async function cloneNativeConversationDb(
   let owned = false;
   let cutoff: number | undefined;
   const activeTurnIndex = fork?.activeTurnIndex;
+  const liveFork = Boolean(fork?.live || activeTurnIndex !== undefined);
+  let liveForkSummary: LiveForkSummaryState | undefined;
+  const createActiveForkError = (message: string) => new ActiveForkUnavailable(message);
   try {
     const releaseFingerprintExclusion = holdNativeDbFingerprintExclusion(sourcePath);
     let source: DatabaseSync | undefined;
@@ -99,20 +114,13 @@ export async function cloneNativeConversationDb(
       source = new DatabaseSync(sourcePath, { readOnly: true });
       source.exec("BEGIN");
       // WAL readers do not hold up commits by the active agy process.
-      if (
-        activeTurnIndex !== undefined &&
-        source.prepare("PRAGMA journal_mode").get()?.journal_mode !== "wal"
-      )
+      if (liveFork && source.prepare("PRAGMA journal_mode").get()?.journal_mode !== "wal")
         throw new ActiveForkUnavailable(
           "Running Antigravity Session has no WAL snapshot; retry when idle",
         );
       const count = Number(
         source.prepare("SELECT count(*) AS n FROM steps WHERE step_type = 14").get()?.n ?? 0,
       );
-      if (activeTurnIndex !== undefined && count <= activeTurnIndex)
-        throw new ActiveForkUnavailable(
-          "The running Antigravity Turn has no committed user input yet; retry shortly",
-        );
       if (
         retained !== undefined &&
         (!Number.isSafeInteger(retained) || retained < 0 || retained > count)
@@ -120,47 +128,87 @@ export async function cloneNativeConversationDb(
         if (fork) throw new ForkBoundaryError();
         throw new Error("Invalid retained native Turn count");
       }
+      const stepsColumns = new Set(
+        (source.prepare("PRAGMA table_info(steps)").all() as { name?: unknown }[]).flatMap(
+          (column) => (typeof column.name === "string" ? [column.name] : []),
+        ),
+      );
       if (typeof retainedTurnsCountOrHome === "object") {
-        const { boundaries, interleavedPromptSteps } = readDerivationSnapshot(
-          source,
-          fork?.promptWindows ? { promptWindows: fork.promptWindows } : undefined,
-        );
+        const { boundaries, interleavedPromptSteps, unsettledWakeStepIndex } =
+          readDerivationSnapshot(
+            source,
+            fork?.promptWindows ? { promptWindows: fork.promptWindows } : undefined,
+          );
         if ("checkpointId" in retainedTurnsCountOrHome) {
           const index = boundaries.findIndex(
             ({ checkpointId }) => checkpointId === retainedTurnsCountOrHome.checkpointId,
           );
-          if (index < 0) throw new ForkBoundaryError();
+          const selected = index >= 0 ? boundaries[index] : undefined;
+          if (!selected) throw new ForkBoundaryError();
           cutoff = boundaries[index + 1]?.idx;
+          if (liveFork) {
+            cutoff = resolveLiveForkCutoff({
+              source,
+              userTurnCount: count,
+              selectedIdx: selected.idx,
+              cutoff,
+              activeTurnIndex,
+              unsettledWakeStepIndex,
+              hasStatusColumn: stepsColumns.has("status"),
+              createError: createActiveForkError,
+            });
+          }
         } else {
           const last = boundaries.at(-1);
           if (!last) throw new NoRollbackTurn();
           cutoff = boundaries.length === 1 ? 0 : last.idx;
         }
         requireContinuousPrefix(cutoff, interleavedPromptSteps);
-      } else if (retained !== undefined && retained < count) {
-        const boundary = source
-          .prepare("SELECT idx FROM steps WHERE step_type = 14 ORDER BY idx LIMIT 1 OFFSET ?")
-          .get(retained);
-        cutoff = retained === 0 ? 0 : Number(boundary?.idx);
+      } else {
+        if (retained !== undefined && retained < count) {
+          const boundary = source
+            .prepare("SELECT idx FROM steps WHERE step_type = 14 ORDER BY idx LIMIT 1 OFFSET ?")
+            .get(retained);
+          cutoff = retained === 0 ? 0 : Number(boundary?.idx);
+        }
+        if (liveFork) {
+          assertLiveNumericRetention({
+            source,
+            userTurnCount: count,
+            retained,
+            cutoff,
+            activeTurnIndex,
+            hasStatusColumn: stepsColumns.has("status"),
+            createError: createActiveForkError,
+          });
+        }
+      }
+      if (liveFork) {
+        liveForkSummary = validateLiveForkSubagents({
+          DatabaseSyncCtor: DatabaseSync,
+          source,
+          sourceId,
+          summaryPath: nativeConversationSummariesDbPath(home),
+          cutoff,
+          activeTurnIndex,
+          activeTurnSubagentIds: fork?.activeTurnSubagentIds,
+          runningSubagentIds: fork?.runningSubagentIds,
+          hasStepPayload: stepsColumns.has("step_payload"),
+          createError: createActiveForkError,
+        });
       }
       if (fork?.onRetainedBounds) {
         let maxRetainedStepCreatedAtMs: number | undefined;
-        if (cutoff !== undefined && cutoff > 0) {
-          const hasMetadata = (
-            source.prepare("PRAGMA table_info(steps)").all() as { name?: unknown }[]
-          ).some((column) => column.name === "metadata");
-          if (hasMetadata) {
-            for (const row of source
-              .prepare("SELECT metadata FROM steps WHERE idx < ? AND metadata IS NOT NULL")
-              .iterate(cutoff)) {
-              const createdAtMs = nativeStepCreatedAtMs(row.metadata);
-              if (
-                createdAtMs !== undefined &&
-                (maxRetainedStepCreatedAtMs === undefined ||
-                  createdAtMs > maxRetainedStepCreatedAtMs)
-              )
-                maxRetainedStepCreatedAtMs = createdAtMs;
-            }
+        if (cutoff !== undefined && cutoff > 0 && stepsColumns.has("metadata")) {
+          for (const row of source
+            .prepare("SELECT metadata FROM steps WHERE idx < ? AND metadata IS NOT NULL")
+            .iterate(cutoff)) {
+            const createdAtMs = nativeStepCreatedAtMs(row.metadata);
+            if (
+              createdAtMs !== undefined &&
+              (maxRetainedStepCreatedAtMs === undefined || createdAtMs > maxRetainedStepCreatedAtMs)
+            )
+              maxRetainedStepCreatedAtMs = createdAtMs;
           }
         }
         fork.onRetainedBounds({ cutoff, maxRetainedStepCreatedAtMs });
@@ -251,7 +299,7 @@ export async function cloneNativeConversationDb(
     } finally {
       target.close();
     }
-    await registerDerivedSummary(sourceId, derivedId, home, activeTurnIndex !== undefined);
+    await registerDerivedSummary(sourceId, derivedId, home, liveForkSummary);
     return true;
   } catch (error) {
     if (owned) await removeDerivedDb(derivedId, home);
@@ -263,7 +311,7 @@ async function registerDerivedSummary(
   sourceId: string,
   derivedId: string,
   home: string,
-  liveFork: boolean,
+  liveFork: LiveForkSummaryState | undefined,
 ): Promise<void> {
   const summaryPath = nativeConversationSummariesDbPath(home);
   try {
@@ -279,20 +327,18 @@ async function registerDerivedSummary(
       .prepare("SELECT * FROM conversation_summaries WHERE conversation_id = ?")
       .get(sourceId);
     if (!template) return;
-    if (
-      liveFork &&
-      "parent_conversation_id" in template &&
-      summaries
-        .prepare(
-          `SELECT 1 FROM conversation_summaries
-        WHERE parent_conversation_id = ? AND status IS NOT 'CASCADE_RUN_STATUS_IDLE' LIMIT 1`,
-        )
-        .get(sourceId)
-    )
-      throw new ActiveForkUnavailable("A native Subagent is not idle; retry after it settles");
     const derived = new DatabaseSync(nativeConversationDbPath(derivedId, home), { readOnly: true });
     let row;
     try {
+      if (liveFork && "parent_conversation_id" in template) {
+        assertDerivedSummarySubagentsIdle({
+          summaries,
+          derived,
+          sourceId,
+          liveFork,
+          createError: (message) => new ActiveForkUnavailable(message),
+        });
+      }
       const metadata = derived
         .prepare("SELECT data FROM trajectory_metadata_blob WHERE id = 'main'")
         .get()?.data;
@@ -392,7 +438,9 @@ export interface NativeDerivationOptions {
 export interface ForkAntigravitySessionOptions extends NativeDerivationOptions {
   input: ForkSessionInput;
   sourceSession?: NativeDerivationOptions["sourceSession"] & {
+    hasBackgroundWork?(): boolean;
     activeForkTurnIndex?(checkpointId: string, home: string): number | undefined;
+    liveForkContext?(checkpointId: string, home: string): AntigravityLiveForkContext | undefined;
   };
 }
 
@@ -402,7 +450,12 @@ export async function openDerivedAntigravitySession(
   input: ResumeSessionInput,
   sourceRef: NativeSessionRef,
   retained: DerivationBoundary,
-  fork?: { activeTurnIndex?: number },
+  fork?: {
+    live?: boolean;
+    activeTurnIndex?: number;
+    activeTurnSubagentIds?: ReadonlySet<string>;
+    runningSubagentIds?: ReadonlySet<string>;
+  },
 ): Promise<HarnessResult<HarnessSession>> {
   const environment = { ...options.adapterEnvironment, ...input.environment };
   const home = antigravityHome(environment);
@@ -442,7 +495,7 @@ export async function openDerivedAntigravitySession(
       await savePromptWindows(derivedId, inheritedWindows, environment).catch(() => undefined);
     }
     // Brain files have neither a snapshot nor a Turn boundary. Resume can load the SQLite prefix alone.
-    if (fork?.activeTurnIndex === undefined)
+    if (!fork?.live && fork?.activeTurnIndex === undefined)
       await copyNativeBrainDirIfExists(sourceRef.nativeSessionId, derivedId, home);
     const result = await options.openSession({
       ...input,
@@ -517,16 +570,27 @@ export async function forkAntigravitySession(
   if (!match) return checkpointError();
   const index = Number(match[2]);
   if (!Number.isSafeInteger(index + 1)) return checkpointError();
-  let activeTurnIndex: number | undefined;
-  if (options.sourceSession?.isActive) {
-    activeTurnIndex = options.sourceSession.activeForkTurnIndex?.(
-      checkpointId,
-      antigravityHome({ ...options.adapterEnvironment, ...input.environment }),
-    );
-    if (match[1] !== "turn" || activeTurnIndex === undefined || index >= activeTurnIndex)
+  let liveFork: ({ live: true } & AntigravityLiveForkContext) | undefined;
+  if (options.sourceSession?.isActive || options.sourceSession?.hasBackgroundWork?.()) {
+    const home = antigravityHome({ ...options.adapterEnvironment, ...input.environment });
+    const legacyIndex = options.sourceSession.liveForkContext
+      ? undefined
+      : options.sourceSession.activeForkTurnIndex?.(checkpointId, home);
+    const liveContext = options.sourceSession.liveForkContext
+      ? options.sourceSession.liveForkContext(checkpointId, home)
+      : legacyIndex !== undefined
+        ? { activeTurnIndex: legacyIndex }
+        : undefined;
+    if (
+      !liveContext ||
+      (liveContext.activeTurnIndex !== undefined &&
+        match[1] === "turn" &&
+        index >= liveContext.activeTurnIndex)
+    )
       return activeForkError(
         "Fork requires a confirmed completed Turn before the running Antigravity Turn and no active Subagents; retry when idle",
       );
+    liveFork = { live: true, ...liveContext };
   }
   return openDerivedAntigravitySession(
     options,
@@ -538,7 +602,7 @@ export async function forkAntigravitySession(
     },
     input.sourceRef,
     { checkpointId },
-    activeTurnIndex === undefined ? {} : { activeTurnIndex },
+    liveFork,
   );
 }
 function activeForkError(message: string): HarnessResult<never> {
@@ -566,15 +630,22 @@ function readDerivationSnapshot(db: DatabaseSync, options?: DecodeNativeHistoryO
     checkpointId: `turn-${index}`,
   }));
   if (!db.prepare("SELECT 1 FROM steps WHERE step_type = 101 LIMIT 1").get()) {
-    return { boundaries, interleavedPromptSteps: undefined };
+    return {
+      boundaries,
+      interleavedPromptSteps: undefined,
+      unsettledWakeStepIndex: undefined,
+    };
   }
-  const { events, interleavedPromptSteps } = decodeNativeHistory(db, options);
+  const { events, interleavedPromptSteps, unsettledWakeStepIndex } = decodeNativeHistory(
+    db,
+    options,
+  );
   for (const event of events) {
     if (event.type === "history.autonomous")
       boundaries.push({ idx: event.stepIndex, checkpointId: `wake-${event.stepIndex}` });
   }
   boundaries.sort((a, b) => a.idx - b.idx);
-  return { boundaries, interleavedPromptSteps };
+  return { boundaries, interleavedPromptSteps, unsettledWakeStepIndex };
 }
 
 function requireContinuousPrefix(

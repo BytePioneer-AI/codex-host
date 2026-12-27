@@ -486,6 +486,7 @@ describe("Host diagnostic formatting", () => {
       "connect https://example.invalid;password=[redacted]",
     ],
     ['password="synthetic password with spaces"', "password=[redacted]"],
+    ['-auth password="synthetic password with spaces"', "-auth password=[redacted]"],
     [
       "connect https://user:fixture-prefix;token='fixture-suffix@example.invalid/path'",
       "connect https://example.invalid/path'",

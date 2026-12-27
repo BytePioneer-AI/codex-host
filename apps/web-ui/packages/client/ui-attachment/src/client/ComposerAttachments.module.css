@@ -18,7 +18,7 @@
   padding: 0;
   overflow: hidden;
   border: 0.5px solid var(--dsw-alias-border-l2-darkmode-thin);
-  border-radius: var(--dsw-radius-xl);
+  border-radius: var(--dsw-radius-composer-tray);
   background: var(--dsw-alias-interactive-bg-hover);
   cursor: zoom-in;
 }
@@ -38,7 +38,7 @@
   place-items: center;
   padding: 0;
   border: none;
-  border-radius: var(--dsw-radius-xl);
+  border-radius: var(--dsw-radius-composer-tray);
   background: rgb(0 0 0 / 45%);
   color: #fff;
   font-size: 13px;

@@ -107,24 +107,40 @@
   font-weight: 500;
 }
 
+/* iOS 26 back button: a 36px round button with the chevron alone; the invisible ring
+   keeps the 44px touch target. */
 .back {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex: none;
-  width: 44px;
-  height: 44px;
+  width: 36px;
+  height: 36px;
+  margin: 4px 8px 4px 8px;
   padding: 0;
   border: 0;
-  border-radius: var(--dsw-radius-md);
-  color: inherit;
-  background: transparent;
+  border-radius: var(--dsw-radius-pill);
+  corner-shape: round;
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-layer-2);
+  box-shadow: var(--dsw-control-shadow);
   cursor: pointer;
   touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.back::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
 }
 
 .back:active {
-  background: var(--dsw-alias-interactive-bg-hover);
+  background: var(--dsw-alias-interactive-bg-active);
+  transform: scale(var(--dsw-press-scale-sm));
 }
 
 .view:focus {

@@ -11,11 +11,12 @@ import {
   IconChevronDownOutlineRegular,
   Menu,
   RiskConfirmation,
+  SettingsRow,
+  settingsControlStyles,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PermissionSettingsState } from "./settings-store.ts";
 import type { PermissionSettingsKey } from "./locales.ts";
 import { displayPermissionPreset, FULL_ACCESS_PRESET } from "./presentation.ts";
-import css from "./PermissionRow.module.css";
 
 /** Registration-side business face for the host-backed preference. */
 export interface PermissionRowInjected {
@@ -67,49 +68,54 @@ export function PermissionRow({ load, select, usePermission, t }: PermissionRowP
 
   return (
     <>
-      <div className={css.row}>
-        <div className={css.rowText}>
-          <div className={css.title}>{t("title")}</div>
-          <div className={css.desc} role={state.error === null ? undefined : "alert"}>
-            {description}
-          </div>
-        </div>
-        <Menu
-          open={open}
-          onClose={() => {
-            setOpen(false);
-          }}
-          items={state.options.map((option) => ({ id: option.id, label: optionLabel(option) }))}
-          selectedId={state.currentValue}
-          onSelect={(id) => {
-            setOpen(false);
-            if (id === state.currentValue) return;
-            if (id === FULL_ACCESS_PRESET) {
-              setAcknowledged(false);
-              setConfirmingFullAccess(true);
-              return;
+      <SettingsRow
+        title={t("title")}
+        description={description}
+        descriptionTone={state.error === null ? "default" : "error"}
+        descriptionRole={state.error === null ? undefined : "alert"}
+        control={
+          <Menu
+            open={open}
+            onClose={() => {
+              setOpen(false);
+            }}
+            items={state.options.map((option) => ({ id: option.id, label: optionLabel(option) }))}
+            selectedId={state.currentValue}
+            onSelect={(id) => {
+              setOpen(false);
+              if (id === state.currentValue) return;
+              if (id === FULL_ACCESS_PRESET) {
+                setAcknowledged(false);
+                setConfirmingFullAccess(true);
+                return;
+              }
+              void select(id);
+            }}
+            align="end"
+            portal
+            anchor={
+              <button
+                type="button"
+                className={settingsControlStyles.trigger}
+                aria-haspopup="menu"
+                aria-expanded={open}
+                disabled={busy || !state.writable || state.options.length === 0}
+                onClick={() => {
+                  setOpen((value) => !value);
+                }}
+              >
+                <span className={settingsControlStyles.triggerLabel}>{label}</span>
+                <IconChevronDownOutlineRegular
+                  size={14}
+                  className={
+                    open ? settingsControlStyles.chevronOpen : settingsControlStyles.chevron
+                  }
+                />
+              </button>
             }
-            void select(id);
-          }}
-          align="end"
-          portal
-          anchor={
-            <button
-              type="button"
-              className={css.selector}
-              aria-haspopup="menu"
-              aria-expanded={open}
-              disabled={busy || !state.writable || state.options.length === 0}
-              onClick={() => {
-                setOpen((value) => !value);
-              }}
-            >
-              {label}
-              <IconChevronDownOutlineRegular className={css.chevron} />
-            </button>
-          }
-        />
-      </div>
+          />
+        }
+      />
       <RiskConfirmation
         open={confirmingFullAccess}
         title={t("confirm.title")}

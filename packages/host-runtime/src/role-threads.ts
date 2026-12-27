@@ -5,6 +5,7 @@ import {
   roleSlugSchema,
   threadRoleSnapshotSchema,
   type AgentRole,
+  type ThreadRoleSnapshot,
 } from "@codexhost/shared-contracts";
 import {
   decodeCreateRoute,
@@ -13,8 +14,327 @@ import {
   type JsonRpcRequest,
 } from "@codexhost/protocol-core";
 
+export class RoleCompactionTracker {
+  readonly #tokens = new Map<string, number>();
+  readonly #maxEntries: number;
+  #nextToken = 0;
+
+  constructor(maxEntries = 1024) {
+    this.#maxEntries = maxEntries;
+  }
+
+  mark(threadId: string): void {
+    if (!threadId) return;
+    this.#tokens.delete(threadId);
+    this.#tokens.set(threadId, ++this.#nextToken);
+    while (this.#tokens.size > this.#maxEntries) {
+      const oldest = this.#tokens.keys().next().value;
+      if (oldest === undefined) break;
+      this.#tokens.delete(oldest);
+    }
+  }
+
+  token(threadId: string): number {
+    return this.#tokens.get(threadId) ?? 0;
+  }
+
+  clear(threadId: string, expectedToken?: number): void {
+    if (expectedToken === undefined || this.#tokens.get(threadId) === expectedToken) {
+      this.#tokens.delete(threadId);
+    }
+  }
+
+  delete(threadId: string): void {
+    this.#tokens.delete(threadId);
+  }
+}
+
 export function roleSnapshot(role: AgentRole) {
   return threadRoleSnapshotSchema.parse(role);
+}
+
+export function attachOfficialRoleSnapshots(
+  rows: readonly JsonObject[],
+  snapshots: ReadonlyMap<string, ThreadRoleSnapshot>,
+  isHiddenFromSidebar: (threadId: string) => boolean,
+): JsonObject[] {
+  return rows.map((row) => {
+    if (typeof row.id !== "string") return row;
+    const snapshot = snapshots.get(row.id);
+    const hidden = isHiddenFromSidebar(row.id);
+    if (!snapshot && !hidden) return row;
+    return {
+      ...row,
+      ...(snapshot ? { roleSnapshot: snapshot } : {}),
+      ...(hidden ? { showInSidebar: false } : {}),
+    };
+  });
+}
+
+export function hasRoleInstructionsEntry(text: string): boolean {
+  return text.trimStart().startsWith("<codexhost_role ");
+}
+
+const ATTACHMENT_REQUEST_HEADING = /(?:^|\n)## My request:[ \t]*(?:\r?\n|$)/u;
+
+/**
+ * Prepend a `<codexhost_role>` envelope to a Turn input text, preserving Desktop's leading
+ * attachment context block (`# Files mentioned by the user: ... ## My request:`) when present.
+ */
+export function prependRoleToTurnText(text: string, envelope: string): string {
+  if (hasRoleInstructionsEntry(text)) return text;
+  if (/^\s*# Files mentioned by the user:/u.test(text)) {
+    const heading = ATTACHMENT_REQUEST_HEADING.exec(text);
+    if (heading) {
+      const end = heading.index + heading[0].length;
+      const context = text.slice(0, end);
+      const rest = text.slice(end);
+      const sep = rest.length === 0 && !context.endsWith("\n") ? "\n" : "";
+      if (hasRoleInstructionsEntry(rest)) return text;
+      return `${context}${sep}${envelope}\n\n${rest}`;
+    }
+  }
+  return `${envelope}\n\n${text}`;
+}
+
+export function prependRoleToTurnStartParams(
+  params: JsonObject,
+  envelope: string,
+): JsonObject | null {
+  if (!Array.isArray(params.input)) return null;
+  const input = [...params.input];
+  const textIndex = input.findIndex(
+    (part) =>
+      typeof part === "object" &&
+      part !== null &&
+      !Array.isArray(part) &&
+      part.type === "text" &&
+      typeof part.text === "string",
+  );
+  if (textIndex === -1) {
+    return { ...params, input: [{ type: "text", text: envelope }, ...input] };
+  }
+  const part = input[textIndex] as JsonObject;
+  const updatedText = prependRoleToTurnText(part.text as string, envelope);
+  if (updatedText === part.text) return null;
+  input[textIndex] = { ...part, text: updatedText };
+  return { ...params, input };
+}
+
+export async function resolveCompactedRoleEnvelope(
+  snapshot: ThreadRoleSnapshot | null | undefined,
+  getRole: (slug: string) => Promise<AgentRole | null>,
+): Promise<string | undefined> {
+  if (!snapshot) return undefined;
+  const role = await getRole(snapshot.slug).catch(() => null);
+  if (!role || role.instructions.trim().length === 0) return undefined;
+  return roleInstructions(role);
+}
+
+export interface PreparedOfficialRoleTurnStart {
+  readonly threadId: string;
+  readonly token: number;
+  readonly params?: JsonObject | undefined;
+}
+
+export async function prepareOfficialRoleTurnStart(input: {
+  readonly method: string;
+  readonly params: JsonObject;
+  readonly compactions: RoleCompactionTracker;
+  readonly getSnapshot: (threadId: string) => Promise<ThreadRoleSnapshot | null>;
+  readonly getRole: (slug: string) => Promise<AgentRole | null>;
+}): Promise<PreparedOfficialRoleTurnStart | undefined> {
+  if (input.method !== "turn/start" || typeof input.params.threadId !== "string") return undefined;
+  const { threadId } = input.params;
+  const token = input.compactions.token(threadId);
+  if (token === 0) return undefined;
+  const snapshot = await input.getSnapshot(threadId);
+  if (!snapshot) {
+    input.compactions.delete(threadId);
+    return undefined;
+  }
+  const envelope = await resolveCompactedRoleEnvelope(snapshot, input.getRole);
+  if (!envelope) {
+    input.compactions.clear(threadId, token);
+    return undefined;
+  }
+  if (!Array.isArray(input.params.input)) return undefined;
+  const params = prependRoleToTurnStartParams(input.params, envelope);
+  return params ? { threadId, token, params } : { threadId, token };
+}
+
+export async function saveOfficialGroupRole(
+  repository: {
+    savePendingRoleInstructions(id: string, instructions: string): Promise<void>;
+    saveOfficialRoleSnapshot(id: string, snapshot: ThreadRoleSnapshot): Promise<void>;
+    removePendingRoleInstructions(id: string): Promise<void>;
+  },
+  id: string,
+  snapshot: ThreadRoleSnapshot,
+  instructions: string,
+): Promise<void> {
+  await repository.savePendingRoleInstructions(id, instructions);
+  try {
+    await repository.saveOfficialRoleSnapshot(id, snapshot);
+  } catch (error) {
+    await repository.removePendingRoleInstructions(id);
+    throw error;
+  }
+}
+
+export async function resolveCompactedExternalRole(input: {
+  readonly threadId: string;
+  readonly snapshot: ThreadRoleSnapshot | null | undefined;
+  readonly compactions: RoleCompactionTracker;
+  readonly getRole: (slug: string) => Promise<AgentRole | null>;
+}): Promise<{ readonly token: number; readonly envelope?: string | undefined }> {
+  const token = input.compactions.token(input.threadId);
+  if (token === 0) return { token: 0 };
+  if (!input.snapshot) {
+    input.compactions.delete(input.threadId);
+    return { token: 0 };
+  }
+  const envelope = await resolveCompactedRoleEnvelope(input.snapshot, input.getRole);
+  if (!envelope) {
+    input.compactions.clear(input.threadId, token);
+    return { token: 0 };
+  }
+  return { token, envelope };
+}
+
+export async function persistOfficialRoleThreadSnapshot(
+  threadId: string,
+  role: AgentRole,
+  save: (threadId: string, snapshot: ThreadRoleSnapshot) => Promise<void>,
+  cleanup: () => Promise<unknown>,
+  diagnose: (error: unknown) => void,
+): Promise<ThreadRoleSnapshot> {
+  const snapshot = roleSnapshot(role);
+  try {
+    await save(threadId, snapshot);
+  } catch (error) {
+    await cleanup().catch(diagnose);
+    throw error;
+  }
+  return snapshot;
+}
+
+export async function startOfficialRoleThreadResult(input: {
+  readonly role: AgentRole;
+  readonly clientOrigin: boolean;
+  readonly externalOnly: boolean;
+  readonly params: JsonObject;
+  readonly buildDeveloperInstructions: (existing: unknown, envelope: string) => string;
+  readonly prepareClientParams: (
+    params: JsonObject,
+  ) => Promise<{ params: JsonObject; error?: undefined } | { error: JsonObject }>;
+  readonly startClient: (params: JsonObject) => Promise<JsonObject>;
+  readonly startOfficial: (params: JsonObject) => Promise<JsonObject>;
+  readonly deleteThread: (threadId: string) => Promise<unknown>;
+  readonly saveSnapshot: (threadId: string, snapshot: ThreadRoleSnapshot) => Promise<void>;
+  readonly diagnose: (error: unknown) => void;
+}): Promise<
+  | { readonly ok: true; readonly threadId: string; readonly result: JsonObject }
+  | { readonly ok: false; readonly error: JsonObject }
+> {
+  const { roleSlug: _slug, developerInstructions, ...rest } = input.params;
+  const nativeParams: JsonObject = {
+    ...rest,
+    developerInstructions: input.buildDeveloperInstructions(
+      developerInstructions,
+      roleInstructions(input.role),
+    ),
+  };
+  let started: JsonObject;
+  if (input.clientOrigin) {
+    if (!input.externalOnly) {
+      return {
+        ok: false,
+        error: { code: -32078, message: "Native Codex is unavailable to this client" },
+      };
+    }
+    const prepared = await input.prepareClientParams(nativeParams);
+    if (prepared.error) return { ok: false, error: prepared.error };
+    started = await input.startClient(prepared.params);
+  } else {
+    started = await input.startOfficial(nativeParams);
+  }
+  if (
+    typeof started.error === "object" &&
+    started.error !== null &&
+    !Array.isArray(started.error)
+  ) {
+    return { ok: false, error: started.error as JsonObject };
+  }
+  const result =
+    typeof started.result === "object" && started.result !== null && !Array.isArray(started.result)
+      ? (started.result as JsonObject)
+      : null;
+  const thread =
+    result &&
+    typeof result.thread === "object" &&
+    result.thread !== null &&
+    !Array.isArray(result.thread)
+      ? (result.thread as JsonObject)
+      : null;
+  if (!thread || typeof thread.id !== "string") {
+    throw new Error("Official thread/start returned no Thread identity");
+  }
+  const threadId = thread.id;
+  const snapshot = await persistOfficialRoleThreadSnapshot(
+    threadId,
+    input.role,
+    input.saveSnapshot,
+    () => input.deleteThread(threadId),
+    input.diagnose,
+  );
+  return {
+    ok: true,
+    threadId,
+    result: {
+      ...result,
+      thread: {
+        ...thread,
+        roleSnapshot: snapshot,
+        turns: Array.isArray(thread.turns) ? thread.turns : [],
+      },
+    },
+  };
+}
+
+export async function resumeUnmaterializedOfficialRoleThread(input: {
+  readonly params: JsonObject;
+  readonly generation: number;
+  readonly cache: Map<string, { generation: number; result: JsonObject }>;
+  readonly resume: (params: JsonObject) => Promise<JsonObject>;
+}): Promise<{ result?: JsonObject; error?: JsonObject } | undefined> {
+  const { threadId } = input.params;
+  if (typeof threadId !== "string") return undefined;
+  const cached = input.cache.get(threadId);
+  if (!cached) return undefined;
+  if (cached.generation !== input.generation) {
+    input.cache.delete(threadId);
+    return undefined;
+  }
+  const resumed = await input.resume(input.params);
+  if (typeof resumed.error !== "object" || resumed.error === null || Array.isArray(resumed.error)) {
+    input.cache.delete(threadId);
+    return {
+      result: (resumed.result ?? null) as JsonObject,
+    };
+  }
+  const error = resumed.error as JsonObject;
+  if (typeof error.message === "string" && /no rollout found/i.test(error.message)) {
+    return {
+      result: {
+        ...cached.result,
+        ...(cached.result.initialTurnsPage === undefined ? { initialTurnsPage: null } : {}),
+        ...(cached.result.turnsBackwardsCursor === undefined ? { turnsBackwardsCursor: null } : {}),
+        ...(cached.result.itemsBackwardsCursor === undefined ? { itemsBackwardsCursor: null } : {}),
+      },
+    };
+  }
+  return { error };
 }
 
 /**

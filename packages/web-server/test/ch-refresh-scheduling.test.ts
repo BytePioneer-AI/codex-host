@@ -3,12 +3,32 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it, type TestContext } from "node:test";
+import { ChRealtime } from "../src/ch-realtime.ts";
 import { ChSessions } from "../src/ch-sessions.ts";
 import { DataDir } from "../src/store.ts";
 import { EventHub, RpcRegistry, StreamRegistry } from "../src/transport.ts";
 import { Workspaces } from "../src/workspaces.ts";
 import { FakeChHost } from "./support/ch-host.ts";
 import { FakeChChannel } from "./support/ch-channel.ts";
+
+it("refreshes usage for a followed thread on compaction", (t) => {
+  const host = new FakeChChannel();
+  const updates: string[] = [];
+  const realtime = new ChRealtime(host.realtime, {
+    thread: async () => {},
+    usage: (id) => updates.push(id),
+    catalog: async () => {},
+    connection: () => {},
+    reset: () => {},
+    error: (_, error) => {
+      throw error;
+    },
+  });
+  t.after(() => realtime.close());
+  realtime.follow("thread");
+  host.changed("thread", "thread/compacted");
+  assert.deepEqual(updates, ["thread"]);
+});
 
 async function settle() {
   for (let i = 0; i < 8; i++) await new Promise<void>((resolve) => setImmediate(resolve));

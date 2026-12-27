@@ -170,6 +170,7 @@ const LIST_IGNORED_PROJECTION_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 const SYNC_BRIDGE_KEY = Symbol.for("codexhost.connection.sync-bridge.v1");
+const SUSTAINED_WINDOW_HIDDEN_EVENT = "codexhost:window-hidden-sustained";
 
 interface LatestConnectionGeneration {
   readonly id: number;
@@ -246,10 +247,45 @@ export class SessionManager {
   private readonly notifier = new Notifier(() => {
     this.listSnapshotCache = this.buildListSnapshot();
   });
+  private readonly stopSustainedHiddenTrim: (() => void) | undefined;
 
   /** @param remote - generated Remote namespaces used by catalog and history readers. */
   constructor(private readonly remote: SessionRemotes) {
     this.listSnapshotCache = this.buildListSnapshot();
+    if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+      const onSustainedHidden = (): void => {
+        this.trimDetachedViews();
+        // Also sweep detached views created synchronously by downstream listeners
+        // (e.g. SessionKeepalive releasing stopped warm sessions on the same event).
+        queueMicrotask(() => {
+          if (!this.disposed) this.trimDetachedViews();
+        });
+      };
+      window.addEventListener(SUSTAINED_WINDOW_HIDDEN_EVENT, onSustainedHidden);
+      this.stopSustainedHiddenTrim = () => {
+        window.removeEventListener(SUSTAINED_WINDOW_HIDDEN_EVENT, onSustainedHidden);
+      };
+    }
+  }
+
+  /**
+   * Drop detached cached session views and their follow-scoped projection keys
+   * while leaving currently resident sessions intact.
+   */
+  trimDetachedViews(): number {
+    if (this.disposed) return 0;
+    const evicted = this.recentViews.clear();
+    let invalidated = false;
+    for (const sessionId of evicted) {
+      if (!this.sessions.has(sessionId)) {
+        if (this.projectionStores.get(sessionId)?.discard(WEB_FOLLOW_PROJECTION_KEYS) === true) {
+          this.projectionLoads.delete(sessionId);
+          invalidated = true;
+        }
+      }
+    }
+    if (invalidated) this.notifier.markDirty();
+    return evicted.length;
   }
 
   /**
@@ -331,6 +367,7 @@ export class SessionManager {
    */
   async dispose(): Promise<void> {
     this.disposed = true;
+    this.stopSustainedHiddenTrim?.();
     this.resetListQueries();
     this.engagedSessions.clear();
     const reads = [...this.projectionInflight.values()];
@@ -498,7 +535,14 @@ export class SessionManager {
         if (controller.signal.aborted) return;
         if (result.ok) {
           if (result.value !== null) {
-            store.seed({ ...result.value, asOfSeq: sessionSeqCursor(result.value.asOfSeq) });
+            // A concurrent frame may have updated same-seq keys while the RPC was in flight;
+            // only let a fresh baseline override equal-seq rows.
+            store.seed(
+              { ...result.value, asOfSeq: sessionSeqCursor(result.value.asOfSeq) },
+              undefined,
+              undefined,
+              store.revision === initialRevision,
+            );
           } else if (store.revision === initialRevision) {
             // A later frame proves existence independently of an earlier missing read.
             store.clear();
@@ -1311,6 +1355,10 @@ function applyMutation(
       );
       if (index === -1) return [mutation.summary, ...summaries];
       const existing = summaries[index]!;
+      const nextUpdatedAt =
+        mutation.kind === "upsert" && mutation.summary.updatedAt > existing.updatedAt
+          ? mutation.summary.updatedAt
+          : existing.updatedAt;
       const filled: SessionSummary = {
         ...existing,
         // Blank only lowers: a stale true (session-added racing the local
@@ -1320,6 +1368,7 @@ function applyMutation(
           ? {
               agentAvailable: mutation.summary.agentAvailable,
               running: mutation.summary.running,
+              updatedAt: nextUpdatedAt,
             }
           : {}),
         ...(existing.cwd === undefined && mutation.summary.cwd !== undefined
@@ -1338,7 +1387,8 @@ function applyMutation(
         filled.origin === existing.origin &&
         filled.blank === existing.blank &&
         filled.agentAvailable === existing.agentAvailable &&
-        filled.running === existing.running
+        filled.running === existing.running &&
+        filled.updatedAt === existing.updatedAt
       )
         return summaries as SessionSummary[];
       const next = [...summaries];

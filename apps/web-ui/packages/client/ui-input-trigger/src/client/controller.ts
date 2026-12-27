@@ -744,6 +744,7 @@ export class InputTriggerController {
     if (candidate.disabledReason !== undefined) return;
     const outcome = src.onPick({
       trigger: hit.trigger,
+      launcher: this.launcher.getSnapshot() ?? undefined,
       candidate,
       session: this.project(),
       position: hit.position,
@@ -753,10 +754,18 @@ export class InputTriggerController {
     });
     if (outcome === "refresh") {
       const prevScoped = this.scopedSource;
+      let activeHit = hit;
       if (action === "drill") {
+        // Launcher searches live in `hit.query` rather than the Composer draft;
+        // clear the query on drill so the next level starts unfiltered without
+        // mutating the Composer.
+        if (this.launcher.getSnapshot() !== null && hit.query !== "") {
+          activeHit = { ...hit, query: "" };
+          this.hit = activeHit;
+        }
         const activeHeader = src.header?.(this.project(), {
-          query: hit.query,
-          quoted: hit.quoted,
+          query: activeHit.query,
+          quoted: activeHit.quoted,
           drilled: true,
         });
         const hasHeader = activeHeader !== undefined && activeHeader.length > 0;
@@ -765,10 +774,10 @@ export class InputTriggerController {
           this.scopedSource = hasHeader ? src.name : null;
         }
       }
-      if (this.scopedSource !== prevScoped) {
-        const roster = this.menuSources(hit);
+      if (action === "drill" || this.scopedSource !== prevScoped) {
+        const roster = this.menuSources(activeHit);
         this.menu.set(seedGroups(this.menu.getSnapshot(), roster));
-        this.reduce({ type: "hit", hit });
+        this.reduce({ type: "hit", hit: activeHit });
       }
       this.refreshOpenMenu();
       return;

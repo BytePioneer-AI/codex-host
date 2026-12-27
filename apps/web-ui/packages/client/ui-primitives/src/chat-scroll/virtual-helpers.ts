@@ -57,6 +57,89 @@ export function measureExactBlockHeight(element: HTMLElement, entry?: ResizeObse
 }
 
 /**
+ * Read the box size from a `ResizeObserverEntry` without touching DOM layout
+ * properties (`getBoundingClientRect`, `clientWidth`, or `clientHeight`).
+ */
+export function readResizeObserverBoxSize(
+  entry: ResizeObserverEntry,
+  box: "border-box" | "content-box" = "border-box",
+): { readonly inlineSize: number; readonly blockSize: number } | null {
+  const boxes = box === "content-box" ? entry.contentBoxSize : entry.borderBoxSize;
+  const first = boxes?.[0];
+  if (first !== undefined) {
+    return { inlineSize: first.inlineSize, blockSize: first.blockSize };
+  }
+  if (box === "content-box" && entry.contentRect !== undefined) {
+    return { inlineSize: entry.contentRect.width, blockSize: entry.contentRect.height };
+  }
+  return null;
+}
+
+export interface VirtualRowMeasurerInstance<TElement extends Element = HTMLElement> {
+  readonly options: {
+    readonly useCachedMeasurements?: boolean;
+    readonly getItemKey: (index: number) => string | number | bigint;
+    readonly estimateSize: (index: number) => number;
+  };
+  readonly itemSizeCache: Map<string | number | bigint, number>;
+  indexFromElement(element: TElement): number;
+}
+
+/**
+ * Measure a virtualized row without forcing synchronous DOM layout on ref mount.
+ *
+ * - ResizeObserver deliveries (`entry !== undefined`): use exact fractional
+ *   `borderBoxSize[0].blockSize` and clear any deferred-estimate sentinel so
+ *   TanStack Virtual still recognizes the first real measurement (`isFirstMeasure`).
+ * - Sync ref-mount callbacks (`entry === undefined`): reuse cached measurements,
+ *   or when `ResizeObserver` is available, defer to the upcoming batched
+ *   `ResizeObserver` delivery by returning `estimateSize(index)` and tracking the
+ *   key in `deferredKeys` instead of forcing `getBoundingClientRect()`.
+ * - Environments without `ResizeObserver` (e.g. jsdom tests): fall back to
+ *   `getBoundingClientRect().height` / `fallback`.
+ */
+export function measureVirtualRowHeight<TElement extends HTMLElement>(
+  element: TElement,
+  entry: ResizeObserverEntry | undefined,
+  instance: VirtualRowMeasurerInstance<TElement>,
+  deferredKeys: Set<string | number | bigint>,
+  fallback: () => number,
+): number {
+  if (instance.options.useCachedMeasurements) {
+    return fallback();
+  }
+  const index = instance.indexFromElement(element);
+  const key = instance.options.getItemKey(index);
+  if (entry !== undefined) {
+    if (deferredKeys.delete(key)) {
+      // Remove the estimate recorded by TanStack during the deferred ref-mount so
+      // `resizeItem` and `shouldAdjustScrollPositionOnItemSizeChange` observe
+      // `!instance.itemSizeCache.has(key)` on the first real ResizeObserver delivery.
+      instance.itemSizeCache.delete(key);
+    }
+    const box = entry.borderBoxSize?.[0];
+    if (box) {
+      return box.blockSize;
+    }
+    const rectHeight = element.getBoundingClientRect().height;
+    return rectHeight > 0 ? rectHeight : fallback();
+  }
+  const cachedSize = instance.itemSizeCache.get(key);
+  if (cachedSize !== undefined) {
+    return cachedSize;
+  }
+  if (typeof ResizeObserver !== "undefined") {
+    deferredKeys.add(key);
+    return instance.options.estimateSize(index);
+  }
+  const rectHeight = element.getBoundingClientRect().height;
+  if (rectHeight > 0) {
+    return rectHeight;
+  }
+  return fallback();
+}
+
+/**
  * O(1)-per-char visual line count estimate for markdown text (code fences, tables,
  * headings, and line wraps) used to seed virtualizer estimates before DOM mount.
  */

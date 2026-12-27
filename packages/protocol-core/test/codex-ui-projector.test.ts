@@ -508,7 +508,7 @@ describe("Codex UI projector", () => {
           item: {
             type: "commandExecution",
             status: "completed",
-            aggregatedOutput: null,
+            aggregatedOutput: "done\n",
             exitCode: 0,
             durationMs: 25,
           },
@@ -951,6 +951,23 @@ describe("Codex UI projector", () => {
     );
   });
 
+  it("keeps a compaction receipt in the client snapshot, not on the Desktop wire", () => {
+    const value = projector();
+    const item = { type: "contextCompaction" as const, itemId: itemId("manual") };
+    value.project({ type: "turn.started", turnId });
+    value.project({ type: "item.started", turnId, item });
+    const { messages } = value.project({
+      type: "item.completed",
+      turnId,
+      snapshot: {
+        item: { ...item, compactionResult: "committed" },
+        outcome: { status: "succeeded" },
+      },
+    });
+    expect(value.snapshotTurn().items).toMatchObject([{ compactionResult: "committed" }]);
+    expect(JSON.stringify(messages)).not.toContain("compactionResult");
+  });
+
   it("projects native context compaction before the continued Agent reply", () => {
     const value = projector();
     const compactionId = itemId("compaction-1");
@@ -1181,6 +1198,41 @@ describe("Codex UI projector", () => {
         outcome: { status: "cancelled", reason: "user" },
       }).completedTurn,
     ).toMatchObject({ status: "interrupted", items: [] });
+  });
+
+  it("retains streamed Command output when item.completed omits snapshot output", () => {
+    const value = projector();
+    const commandId = itemId("command-streamed-omitted-final");
+    const command: HostCommandExecutionItem = {
+      type: "commandExecution",
+      itemId: commandId,
+      command: "printf done",
+    };
+    value.project({ type: "turn.started", turnId });
+    value.project({ type: "item.started", turnId, item: command });
+    value.project({
+      type: "item.updated",
+      turnId,
+      itemId: commandId,
+      update: { type: "output.append", text: "part 1\n" },
+    });
+    value.project({
+      type: "item.updated",
+      turnId,
+      itemId: commandId,
+      update: { type: "output.append", text: "part 2\n" },
+    });
+    const completed = value.project({
+      type: "item.completed",
+      turnId,
+      snapshot: { item: { ...command, exitCode: 0 }, outcome: { status: "succeeded" } },
+    });
+    expect(completed.messages).toMatchObject([
+      {
+        method: "item/completed",
+        params: { item: { aggregatedOutput: "part 1\npart 2\n", exitCode: 0 } },
+      },
+    ]);
   });
 
   it("keeps final Command output when no output delta was projected", () => {
@@ -1638,7 +1690,7 @@ describe("Codex UI projector", () => {
             type: "commandExecution",
             command: "read src/app.ts",
             status: "completed",
-            aggregatedOutput: null,
+            aggregatedOutput: "export const app = 1;\n",
           },
         },
       },
@@ -1795,6 +1847,65 @@ describe("Codex UI projector", () => {
       params: { threadId: "thread-1", turnId: "turn-2", explanation: null, plan: [] },
     });
   });
+
+  it("restores a deferred tool in call order without delaying later tools or publishing a plan", () => {
+    const value = projector();
+    const pending: HostToolExecutionItem = {
+      type: "toolExecution",
+      itemId: itemId("pending"),
+      toolName: "TodoWrite",
+      arguments: {},
+    };
+    const next = { ...pending, itemId: itemId("next"), toolName: "lookup" };
+    value.project({ type: "turn.started", turnId });
+    expect(value.project({ type: "item.started", turnId, item: pending }).messages).toEqual([]);
+    value.project({ type: "item.started", turnId, item: next });
+    expect(value.snapshotTurn().items).toMatchObject([{ id: next.itemId }]);
+    const restored = value.project({
+      type: "item.completed",
+      turnId,
+      snapshot: { item: { ...pending, toolName: "steps" }, outcome: { status: "cancelled" } },
+    });
+    expect(restored.messages).toMatchObject([
+      { method: "item/started", params: { item: { id: pending.itemId, tool: "steps" } } },
+      { method: "item/completed", params: { item: { id: pending.itemId, status: "failed" } } },
+    ]);
+    expect(value.snapshotTurn().items).toMatchObject([{ id: pending.itemId }, { id: next.itemId }]);
+  });
+
+  it.each([true, false])(
+    "keeps the last successful plan by call order (clear last: %s)",
+    (clearLast) => {
+      const value = projector();
+      value.project({ type: "turn.started", turnId });
+      const start = (id: string) => {
+        const item: HostToolExecutionItem = {
+          type: "toolExecution",
+          itemId: itemId(id),
+          toolName: "TodoWrite",
+          arguments: {},
+        };
+        value.project({ type: "item.started", turnId, item });
+        return item;
+      };
+      const finish = (item: HostToolExecutionItem, clear: boolean) =>
+        value.project({
+          type: "item.completed",
+          turnId,
+          snapshot: {
+            item: { ...item, arguments: { todos: clear ? [] : ["Build"] } },
+            outcome: { status: "succeeded" },
+          },
+        }).messages;
+      const first = start("first");
+      const second = start("second");
+      expect(finish(second, clearLast)).toMatchObject([
+        { method: "turn/plan/updated", params: { plan: clearLast ? [] : [{ step: "Build" }] } },
+      ]);
+      expect(finish(first, !clearLast)).toEqual([]);
+      expect(value.snapshotTurn().items).toEqual([]);
+    },
+  );
 
   it("does not clear the plan for a failed generic todo_write", () => {
     const value = projector();
@@ -2660,6 +2771,75 @@ it.each([false, true])(
     ]);
   },
 );
+
+it("does not flush replaced agent text to the wire before completion", () => {
+  const value = projector();
+  const messageId = itemId("replaced-agent");
+  const toolId = itemId("tool-after-replacement");
+  value.project({ type: "turn.started", turnId });
+  value.project({
+    type: "item.started",
+    turnId,
+    item: { type: "agentMessage", itemId: messageId, text: "" },
+  });
+  expect(
+    value.project({
+      type: "item.updated",
+      turnId,
+      itemId: messageId,
+      update: { type: "text.append", text: "Draft" },
+    }).messages,
+  ).toContainEqual(
+    expect.objectContaining({
+      method: "item/agentMessage/delta",
+      params: expect.objectContaining({ delta: "Draft" }),
+    }),
+  );
+  expect(
+    value.project({
+      type: "item.updated",
+      turnId,
+      itemId: messageId,
+      update: { type: "text.replace", text: "`final`" },
+    }).messages,
+  ).toEqual([]);
+
+  const tool = {
+    type: "commandExecution" as const,
+    itemId: toolId,
+    command: "ls",
+  };
+  const startedTool = value.project({ type: "item.started", turnId, item: tool });
+  expect(startedTool.messages.some((message) => message.method === "item/agentMessage/delta")).toBe(
+    false,
+  );
+  const completedMessage = value.project({
+    type: "item.completed",
+    turnId,
+    snapshot: {
+      item: { type: "agentMessage", itemId: messageId, text: "`final`" },
+      outcome: { status: "succeeded" },
+    },
+  });
+  expect(completedMessage.messages).toContainEqual(
+    expect.objectContaining({
+      method: "item/completed",
+      params: expect.objectContaining({
+        item: expect.objectContaining({ id: messageId, text: "`final`" }),
+      }),
+    }),
+  );
+  value.project({
+    type: "item.completed",
+    turnId,
+    snapshot: { item: tool, outcome: { status: "succeeded" } },
+  });
+  value.project({
+    type: "turn.completed",
+    turnId,
+    outcome: { status: "succeeded" },
+  });
+});
 
 it("preserves startedAt on in-progress snapshotTurn() while keeping explicit base compatible", () => {
   const turnId = hostTurnIdSchema.parse("turn-started-at");

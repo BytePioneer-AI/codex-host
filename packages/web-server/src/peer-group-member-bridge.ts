@@ -1240,6 +1240,18 @@ export async function handlePeerGroupMemberBridgeRequest(
         };
       }
 
+      case "interruptTurn": {
+        const threadId = parseOptionalString(input.threadId);
+        const turnId = parseOptionalString(input.expectedTurnId);
+        if (!threadId || !turnId)
+          throw new BridgeError("INVALID_ARGUMENT", "Missing interrupt target");
+        const { peerHost } = requireReadyPeer(deps, hostId);
+        const snapshot = await peerHost.realtime.snapshot(threadId, { truncateToolOutput: true });
+        if (snapshot.activeTurnId !== turnId) return { ok: true, value: { interrupted: false } };
+        throwIfBridgeAborted(deps.signal);
+        await peerHost.request("turn/interrupt", { threadId, turnId });
+        return { ok: true, value: { interrupted: true } };
+      }
       case "steerTurn":
       case "startTurn": {
         const threadId = parseOptionalString(input.threadId);

@@ -16,7 +16,8 @@ import {
   stepSelectionIndex,
   type CommandPaletteSources,
 } from "../src/client/command-palette/model.ts";
-import { en, zh } from "../src/client/command-palette/locales.ts";
+import en from "../src/client/command-palette/locales/en.json";
+import zh from "../src/client/command-palette/locales/zh.json";
 import { createCommandPaletteController } from "../src/client/command-palette/store.ts";
 import {
   createImeGuard,
@@ -242,6 +243,30 @@ describe("global search 5-scope taxonomy and cross-resource aggregation", () => 
       { text: "token", highlighted: true },
       { text: " refresh", highlighted: false },
     ]);
+  });
+
+  it("keeps highlights in place after a dotted capital I", () => {
+    expect(splitHighlightSegments("İzmir ve İstanbul, sonra Ankara", "sonra istanbul")).toEqual([
+      { text: "İzmir ve ", highlighted: false },
+      { text: "İstanbul", highlighted: true },
+      { text: ", ", highlighted: false },
+      { text: "sonra", highlighted: true },
+      { text: " Ankara", highlighted: false },
+    ]);
+    expect(scoreSearchMatch("istanbul", "İstanbul")).toBe(scoreSearchMatch("istanbul", "istanbul"));
+
+    // The same letter written as "i" plus a combining dot, as "İ".toLowerCase() returns it.
+    expect(scoreSearchMatch("i\u0307stanbul", "İstanbul")).toBeGreaterThan(0);
+    expect(splitHighlightSegments("i\u0307zmir ve i\u0307stanbul", "İstanbul")).toEqual([
+      { text: "i\u0307zmir ve ", highlighted: false },
+      { text: "i\u0307stanbul", highlighted: true },
+    ]);
+  });
+
+  it("locates a message with a dotted capital I", () => {
+    const dom = new JSDOM("<main><p>Ankara</p><p>İzmir ve İstanbul</p></main>");
+    const main = dom.window.document.querySelector("main")!;
+    expect(findMatchingMessageElement(main, "İstanbul", "")?.textContent).toBe("İzmir ve İstanbul");
   });
 
   it("sanitizes NUL characters and preserves surrogate pairs at the wire limit", () => {

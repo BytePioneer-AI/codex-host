@@ -1,0 +1,18 @@
+{
+  "busy": "A visualização do Office está ocupada. Tente novamente em breve.",
+  "changed": "O arquivo foi alterado durante a leitura. Reabra a visualização.",
+  "closeDetails": "Fechar detalhes da fonte",
+  "downloading": "Baixando o componente de visualização do Office. A visualização aparecerá automaticamente.",
+  "failed": "A conversão do Office não produziu um PDF utilizável. Verifique o arquivo e tente novamente.",
+  "invalid": "Não é possível visualizar este arquivo do Office. Ele pode estar corrompido, protegido por senha ou com a extensão incorreta.",
+  "loading": "Renderizando documento...",
+  "missingFontsCount": "Fontes: {count}",
+  "missingFontsDescription": "Estas fontes não estão disponíveis para esta visualização. O texto e o layout podem diferir do documento original.",
+  "missingFontsTitle": "Fontes ausentes",
+  "retry": "Tentar novamente",
+  "timeout": "A conversão do Office atingiu o tempo limite. Tente novamente.",
+  "title": "Documento Office",
+  "tooLarge": "O arquivo do Office ou o PDF convertido excede o limite de tamanho da visualização. Reduza o tamanho do arquivo ou ajuste a configuração de visualização.",
+  "unavailable": "O componente de visualização do Office está indisponível ou falhou ao baixar. Verifique a rede no computador que executa a Web e tente novamente.",
+  "viewMissingFonts": "Fontes ausentes: {count}. Clique para ver."
+}

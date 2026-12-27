@@ -115,23 +115,30 @@ export function hostReleaseTarget(platform = process.platform, arch = process.ar
 
 export function releaseUsage() {
   return [
-    "usage: npm run release:package -- --target <target>",
+    "usage: npm run release:package -- --target <target> [--skip-build] [--reuse-shared-js <directory>] [--electron-runtime-dir <directory>]",
     `targets: ${supportedReleaseTargets().join(", ")}`,
   ].join("\n");
 }
 
 export function npmReleaseUsage() {
   return [
-    "usage: npm run release:npm -- [--target <target>] [--version <semver>] [--pack] [--skip-build]",
+    "usage: npm run release:npm -- [--target <target>] [--version <semver>] [--pack] [--skip-build] [--reuse-shared-js <directory> | --reuse-payload <directory>] [--electron-runtime-manifest <file>]",
     `targets: ${supportedReleaseTargets().join(", ")} (default: current host)`,
   ].join("\n");
 }
 
 export function parseReleaseArguments(arguments_, hostPlatform = process.platform) {
   let targetName;
+  let skipBuild = false;
+  let reuseSharedJs;
+  let electronRuntimeDir;
   for (let index = 0; index < arguments_.length; index += 1) {
     const argument = arguments_[index];
     if (argument === "--help" || argument === "-h") return { help: true };
+    if (argument === "--skip-build") {
+      skipBuild = true;
+      continue;
+    }
     if (argument === "--target") {
       if (targetName !== undefined) throw new Error("--target may only be provided once");
       targetName = arguments_[index + 1];
@@ -145,8 +152,48 @@ export function parseReleaseArguments(arguments_, hostPlatform = process.platfor
       if (!targetName) throw new Error("--target requires a value");
       continue;
     }
+    if (argument === "--reuse-shared-js") {
+      if (reuseSharedJs !== undefined) {
+        throw new Error("--reuse-shared-js may only be provided once");
+      }
+      reuseSharedJs = arguments_[index + 1];
+      if (!reuseSharedJs) throw new Error("--reuse-shared-js requires a value");
+      index += 1;
+      continue;
+    }
+    if (argument.startsWith("--reuse-shared-js=")) {
+      if (reuseSharedJs !== undefined) {
+        throw new Error("--reuse-shared-js may only be provided once");
+      }
+      reuseSharedJs = argument.slice("--reuse-shared-js=".length);
+      if (!reuseSharedJs) throw new Error("--reuse-shared-js requires a value");
+      continue;
+    }
+    if (argument === "--electron-runtime-dir") {
+      if (electronRuntimeDir !== undefined) {
+        throw new Error("--electron-runtime-dir may only be provided once");
+      }
+      electronRuntimeDir = arguments_[index + 1];
+      if (!electronRuntimeDir) throw new Error("--electron-runtime-dir requires a value");
+      index += 1;
+      continue;
+    }
+    if (argument.startsWith("--electron-runtime-dir=")) {
+      if (electronRuntimeDir !== undefined) {
+        throw new Error("--electron-runtime-dir may only be provided once");
+      }
+      electronRuntimeDir = argument.slice("--electron-runtime-dir=".length);
+      if (!electronRuntimeDir) throw new Error("--electron-runtime-dir requires a value");
+      continue;
+    }
     throw new Error(`unknown release option: ${argument}`);
   }
   if (targetName === undefined) throw new Error("--target is required");
-  return { help: false, target: releaseTargetForHost(targetName, hostPlatform) };
+  return {
+    help: false,
+    target: releaseTargetForHost(targetName, hostPlatform),
+    skipBuild,
+    reuseSharedJs,
+    electronRuntimeDir,
+  };
 }

@@ -21,6 +21,7 @@ import * as c from "@codexhost/shared-contracts";
 import { AccessTokenStore } from "../src/access-tokens.ts";
 import { AccessAuth, CredentialConnections } from "../src/auth.ts";
 import { PeerHostManager } from "../src/peer-host-manager.ts";
+import { executeSshPeerUpdate, resolveSshPeerUpdate } from "../src/peer-host-editable.ts";
 import { PeerHostPolicyError, PeerHostStore } from "../src/peer-host-store.ts";
 import { peerOutboundFetch } from "../src/peer-outbound-proxy.ts";
 import {
@@ -1209,3 +1210,502 @@ it(
     assert.match(run.stdout, /NATIVE_ARGS=web ssh-handshake --json/u);
   },
 );
+
+it("updates SSH peer metadata without reconnecting, edits SSH config preserving peerId/hostId, rotates managed keys, and rolls back on failure", async (t) => {
+  const peerA = await startFakePeerHttpServer(t, {
+    token: "ssh-edit-tok-a",
+    nodeId: "node-ssh-edit-a",
+    hostname: "gpu-a",
+  });
+  const peerB = await startFakePeerHttpServer(t, {
+    token: "ssh-edit-tok-b",
+    nodeId: "node-ssh-edit-b",
+    hostname: "gpu-b",
+  });
+  const peerC = await startFakePeerHttpServer(t, {
+    token: "ssh-edit-tok-c",
+    nodeId: "node-ssh-edit-c",
+    hostname: "gpu-c",
+  });
+
+  const root = mkdtempSync(join(tmpdir(), "codexhost-ssh-edit-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const data = new DataDir(root);
+  const store = new PeerHostStore(data);
+  const events = new EventHub(root);
+  const rpc = new RpcRegistry();
+
+  let handshakeCalls = 0;
+  let tunnelSpawnCalls = 0;
+  let activePort = peerA.port;
+  let keyCounter = 0;
+
+  const manager = new PeerHostManager(store, async () => [], events, {
+    allowLoopback: false,
+    localNodeId: "local-hub-ssh-edit",
+    sshRuntime: {
+      spawnImpl: () => {
+        tunnelSpawnCalls += 1;
+        return createFakeChild(() => {});
+      },
+      allocatePortImpl: async () => activePort,
+      waitForReadyImpl: async () => true,
+      installKeyImpl: async (_cfg, opts) => {
+        keyCounter += 1;
+        mkdirSync(opts.keysDir, { recursive: true });
+        const keyPath = join(opts.keysDir, opts.keyId ?? `${opts.peerId}-${keyCounter}`);
+        writeFileSync(keyPath, `fake-private-key-${keyCounter}`, "utf8");
+        writeFileSync(`${keyPath}.pub`, `ssh-ed25519 fake-pub-${keyCounter}`, "utf8");
+        return { keyPath };
+      },
+      handshakeImpl: async (cfg) => {
+        handshakeCalls += 1;
+        if (cfg.host === "broken.internal") {
+          return {
+            ok: false,
+            codexhostInstalled: false,
+            errorCode: "remote/ssh-unreachable",
+            error: "Connection refused",
+            latencyMs: 5,
+          };
+        }
+        if (cfg.host === "host-b.internal") {
+          activePort = peerB.port;
+          return {
+            ok: true,
+            latencyMs: 10,
+            handshake: {
+              port: peerB.port,
+              token: "ssh-edit-tok-b",
+              nodeId: "node-ssh-edit-b",
+              version: "0.45.0",
+              platform: "linux",
+              hostname: "gpu-b",
+            },
+          };
+        }
+        if (cfg.host === "host-c.internal") {
+          activePort = peerC.port;
+          return {
+            ok: true,
+            latencyMs: 10,
+            handshake: {
+              port: peerC.port,
+              token: "ssh-edit-tok-c",
+              nodeId: "node-ssh-edit-c",
+              version: "0.45.0",
+              platform: "linux",
+              hostname: "gpu-c",
+            },
+          };
+        }
+        activePort = peerA.port;
+        return {
+          ok: true,
+          latencyMs: 10,
+          handshake: {
+            port: peerA.port,
+            token: "ssh-edit-tok-a",
+            nodeId: "node-ssh-edit-a",
+            version: "0.45.0",
+            platform: "linux",
+            hostname: "gpu-a",
+          },
+        };
+      },
+    },
+  });
+  t.after(() => manager.close());
+  manager.register(rpc);
+
+  const authCtx = { auth: true };
+
+  // 1. Add initial SSH peer with a managed key.
+  const addedA = await rpc.dispatch(
+    c.REMOTE_PEERS_METHODS.addSsh,
+    {
+      args: {
+        host: "host-a.internal",
+        user: "alice",
+        port: 2222,
+        authMode: "password",
+        password: "initial-secret-pw",
+        installAuthorizedKey: true,
+        name: "GPU A",
+      },
+    },
+    authCtx,
+  );
+  assert.equal(addedA.ok, true, JSON.stringify(addedA));
+  if (!addedA.ok) throw Error();
+  const peer = c.remotePeerSummarySchema.parse((addedA.value as { peer: unknown }).peer);
+  const originalPeerId = peer.peerId;
+  const originalHostId = peer.hostId;
+  const firstKeyPath = store.load().find((r) => r.peerId === originalPeerId)?.sshKeyPath;
+  assert.ok(firstKeyPath && existsSync(firstKeyPath));
+
+  // Add a second SSH peer so we can test duplicate conflict rollback later.
+  const addedC = await rpc.dispatch(
+    c.REMOTE_PEERS_METHODS.addSsh,
+    {
+      args: { host: "host-c.internal", user: "carol", port: 22, authMode: "auto", name: "GPU C" },
+    },
+    authCtx,
+  );
+  assert.equal(addedC.ok, true);
+
+  const handshakesBeforeRename = handshakeCalls;
+  const spawnsBeforeRename = tunnelSpawnCalls;
+
+  // 2. Metadata-only update (name + color) must NOT reconnect SSH.
+  const renamed = await rpc.dispatch(
+    c.REMOTE_PEERS_METHODS.update,
+    { args: { peerId: originalPeerId, name: "GPU A Renamed", color: "purple" } },
+    authCtx,
+  );
+  assert.equal(renamed.ok, true);
+  assert.equal(handshakeCalls, handshakesBeforeRename);
+  assert.equal(tunnelSpawnCalls, spawnsBeforeRename);
+
+  // 3. Failed handshake rolls back cleanly: original config, connection, and managed key remain intact.
+  const failedEdit = await rpc.dispatch(
+    c.REMOTE_PEERS_METHODS.update,
+    {
+      args: {
+        peerId: originalPeerId,
+        ssh: { host: "broken.internal", port: 2200, user: "bob" },
+        password: "ephemeral-fail-pw",
+        installAuthorizedKey: true,
+      },
+    },
+    authCtx,
+  );
+  assert.equal(failedEdit.ok, false);
+  assert.equal(existsSync(firstKeyPath), true);
+  const afterFailRecord = store.load().find((r) => r.peerId === originalPeerId);
+  assert.equal(afterFailRecord?.origin, "ssh://alice@host-a.internal:2222");
+  assert.equal(afterFailRecord?.sshKeyPath, firstKeyPath);
+
+  // 4. Duplicate origin conflict rolls back cleanly without deleting original key.
+  const conflictEdit = await rpc.dispatch(
+    c.REMOTE_PEERS_METHODS.update,
+    {
+      args: {
+        peerId: originalPeerId,
+        ssh: { host: "host-c.internal", user: "carol", port: 22 },
+      },
+    },
+    authCtx,
+  );
+  assert.equal(conflictEdit.ok, false);
+  if (!conflictEdit.ok) assert.equal(conflictEdit.error.code, "remote/duplicate-peer");
+  assert.equal(existsSync(firstKeyPath), true);
+
+  // 5. Update host/port/user with a new password + managed key: preserves peerId/hostId, replaces & cleans old key, never persists password.
+  const editSecretPassword = "never-persist-this-password";
+  const updatedWithKey = await rpc.dispatch(
+    c.REMOTE_PEERS_METHODS.update,
+    {
+      args: {
+        peerId: originalPeerId,
+        name: "GPU B",
+        ssh: { host: "host-b.internal", port: null, user: null, authMode: "password" },
+        password: editSecretPassword,
+        installAuthorizedKey: true,
+        sessionId: "sess-edit-key",
+      },
+    },
+    authCtx,
+  );
+  assert.equal(updatedWithKey.ok, true, JSON.stringify(updatedWithKey));
+  if (!updatedWithKey.ok) throw Error();
+  assert.equal(JSON.stringify(updatedWithKey).includes(editSecretPassword), false);
+  const updatedSummary = c.remotePeerSummarySchema.parse(
+    (updatedWithKey.value as { peer: unknown }).peer,
+  );
+  assert.equal(updatedSummary.peerId, originalPeerId);
+  assert.equal(updatedSummary.hostId, originalHostId);
+  assert.equal(updatedSummary.origin, "ssh://host-b.internal:22");
+  assert.equal(updatedSummary.ssh?.host, "host-b.internal");
+  assert.equal(updatedSummary.ssh?.port, undefined);
+  assert.equal(updatedSummary.ssh?.user, undefined);
+  assert.equal(updatedSummary.ssh?.keyInstalled, true);
+
+  const persistedAfterKey = readFileSync(data.path("remote-peers-v1.json"), "utf8");
+  assert.equal(persistedAfterKey.includes(editSecretPassword), false);
+  const secondKeyPath = store.load().find((r) => r.peerId === originalPeerId)?.sshKeyPath;
+  assert.ok(secondKeyPath && secondKeyPath !== firstKeyPath);
+  assert.equal(existsSync(secondKeyPath), true);
+  assert.equal(existsSync(firstKeyPath), false);
+
+  // 6. Switching to a custom identityFile cleans up the managed key on commit.
+  const updatedCustomKey = await rpc.dispatch(
+    c.REMOTE_PEERS_METHODS.update,
+    {
+      args: {
+        peerId: originalPeerId,
+        ssh: {
+          host: "host-b.internal",
+          user: "deploy",
+          port: 2202,
+          identityFile: "~/.ssh/custom_ed25519",
+          authMode: "key",
+        },
+      },
+    },
+    authCtx,
+  );
+  assert.equal(updatedCustomKey.ok, true, JSON.stringify(updatedCustomKey));
+  assert.equal(existsSync(secondKeyPath), false);
+
+  const editableAfterCustom = await rpc.dispatch(
+    c.REMOTE_PEERS_METHODS.getEditable,
+    { args: { peerId: originalPeerId } },
+    authCtx,
+  );
+  assert.equal(editableAfterCustom.ok, true);
+  if (!editableAfterCustom.ok) throw Error();
+  const editable = c.remotePeerEditableResultSchema.parse(editableAfterCustom.value);
+  assert.deepEqual(editable.ssh, {
+    host: "host-b.internal",
+    port: 2202,
+    user: "deploy",
+    identityFile: "~/.ssh/custom_ed25519",
+    authMode: "key",
+  });
+});
+
+it("rejects disabled SSH key install/password edits, stale concurrent metadata overwrites, and aborted probes while distinguishing omitted vs port 22", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "codexhost-ssh-edit-guards-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const keysDir = join(root, "ssh-keys");
+  mkdirSync(keysDir, { recursive: true });
+  const oldKeyPath = join(keysDir, "old-managed");
+  writeFileSync(oldKeyPath, "old-private", "utf8");
+  writeFileSync(`${oldKeyPath}.pub`, "ssh-ed25519 old-pub", "utf8");
+
+  const baseRecord = {
+    peerId: "peer-guard",
+    name: "Initial Name",
+    origin: "ssh://dev@guard.internal:22",
+    token: "tok-guard",
+    enabled: true,
+    transportKind: "ssh" as const,
+    ssh: {
+      host: "guard.internal",
+      user: "dev",
+      identityFile: oldKeyPath,
+      authMode: "auto" as const,
+    },
+    sshKeyPath: oldKeyPath,
+    createdAt: "2026-12-01T00:00:00.000Z",
+    updatedAt: "2026-12-01T00:00:00.000Z",
+  };
+
+  // Omitted port vs explicit port 22 must register as a connection change.
+  const portToggle = resolveSshPeerUpdate(baseRecord, {
+    peerId: "peer-guard",
+    ssh: { host: "guard.internal", port: 22 },
+  });
+  assert.equal(portToggle.hasConnectionChange, true);
+  assert.equal(portToggle.sshConfig.port, 22);
+
+  // Disabled update with installAuthorizedKey/password must fail before saving or deleting old key.
+  const saved: unknown[] = [];
+  const fakeClient = {
+    hostId: "remote-peer:peer-guard",
+    record: baseRecord,
+    manifest: { nodeId: "node-guard" },
+    close() {},
+    async probe() {},
+  } as unknown as Parameters<typeof executeSshPeerUpdate>[0]["client"];
+
+  const disabledAskpass = new SshAskpassBroker(new EventHub("guard-disabled"));
+  t.after(() => disabledAskpass.close());
+  const makeDeps = (overrides: Partial<Parameters<typeof executeSshPeerUpdate>[0]>) => ({
+    client: fakeClient,
+    params: { peerId: "peer-guard" },
+    signal: undefined,
+    localNodeId: "local-hub",
+    keysDir,
+    askpass: disabledAskpass,
+    sshRuntime: {
+      handshakeImpl: async () => ({
+        ok: true as const,
+        latencyMs: 5,
+        handshake: {
+          port: 4400,
+          token: "tok-next",
+          nodeId: "node-guard",
+          version: "0.45.0",
+          platform: "linux",
+          hostname: "guard",
+        },
+      }),
+      installKeyImpl: async (_cfg, opts) => {
+        const keyPath = join(opts.keysDir, opts.keyId ?? "new-key");
+        writeFileSync(keyPath, "new-private", "utf8");
+        writeFileSync(`${keyPath}.pub`, "ssh-ed25519 new-pub", "utf8");
+        return { keyPath };
+      },
+    },
+    peerNodeId: () => "node-guard",
+    isCurrentClient: () => true,
+    assertUniquePeer: () => {},
+    createTunnel: () =>
+      ({
+        open: async () => {},
+        close() {},
+      }) as unknown as ReturnType<Parameters<typeof executeSshPeerUpdate>[0]["createTunnel"]>,
+    createClient: () =>
+      ({
+        manifest: { nodeId: "node-guard" },
+        probe: async () => {},
+        close() {},
+      }) as unknown as ReturnType<Parameters<typeof executeSshPeerUpdate>[0]["createClient"]>,
+    saveRecord: (_id: string, record: unknown) => {
+      saved.push(record);
+    },
+    install: () => fakeClient,
+    bumpAndCancelReconnect: () => {},
+    clearUpgrade: () => {},
+    emitMetadataChanged: () => {},
+    changed: () => {},
+    summarize: () => ({}) as c.RemotePeerSummary,
+    ...overrides,
+  });
+
+  await assert.rejects(
+    () =>
+      executeSshPeerUpdate(
+        makeDeps({
+          askpass: disabledAskpass,
+          params: {
+            peerId: "peer-guard",
+            enabled: false,
+            password: "pw",
+            installAuthorizedKey: true,
+          },
+        }),
+      ),
+    (err: unknown) =>
+      err instanceof Error &&
+      "code" in err &&
+      (err as { code?: unknown }).code === "remote/ssh-invalid-config",
+  );
+  assert.equal(saved.length, 0);
+  assert.equal(existsSync(oldKeyPath), true);
+
+  // Concurrent metadata update (client.record replaced in place) must abort commit without overwriting.
+  const staleAskpass = new SshAskpassBroker(new EventHub("guard-stale"));
+  t.after(() => staleAskpass.close());
+  let createdKeyInStale: string | undefined;
+  await assert.rejects(
+    () =>
+      executeSshPeerUpdate(
+        makeDeps({
+          askpass: staleAskpass,
+          params: {
+            peerId: "peer-guard",
+            ssh: { host: "guard-next.internal", port: 2222 },
+            password: "pw",
+            installAuthorizedKey: true,
+          },
+          sshRuntime: {
+            handshakeImpl: async () => ({
+              ok: true as const,
+              latencyMs: 5,
+              handshake: {
+                port: 4400,
+                token: "tok-next",
+                nodeId: "node-guard",
+                version: "0.45.0",
+                platform: "linux",
+                hostname: "guard",
+              },
+            }),
+            installKeyImpl: async (_cfg, opts) => {
+              const keyPath = join(opts.keysDir, opts.keyId ?? "stale-key");
+              writeFileSync(keyPath, "new-private", "utf8");
+              writeFileSync(`${keyPath}.pub`, "ssh-ed25519 new-pub", "utf8");
+              createdKeyInStale = keyPath;
+              return { keyPath };
+            },
+          },
+          createClient: () =>
+            ({
+              manifest: { nodeId: "node-guard" },
+              probe: async () => {
+                fakeClient.record = { ...baseRecord, name: "Concurrent Rename" };
+              },
+              close() {},
+            }) as unknown as ReturnType<Parameters<typeof executeSshPeerUpdate>[0]["createClient"]>,
+        }),
+      ),
+    /changed during SSH update/u,
+  );
+  assert.equal(saved.length, 0);
+  assert.equal(fakeClient.record.name, "Concurrent Rename");
+  assert.equal(existsSync(oldKeyPath), true);
+  assert.ok(createdKeyInStale && !existsSync(createdKeyInStale));
+
+  // Abort signal must propagate to candidateClient.probe(signal) and prevent commit on abort.
+  fakeClient.record = baseRecord;
+  const abortAskpass = new SshAskpassBroker(new EventHub("guard-abort"));
+  t.after(() => abortAskpass.close());
+  const controller = new AbortController();
+  let probeReceivedSignal: AbortSignal | undefined;
+  let createdKeyInAbort: string | undefined;
+  await assert.rejects(
+    () =>
+      executeSshPeerUpdate(
+        makeDeps({
+          askpass: abortAskpass,
+          signal: controller.signal,
+          params: {
+            peerId: "peer-guard",
+            ssh: { host: "guard-abort.internal" },
+            password: "pw",
+            installAuthorizedKey: true,
+          },
+          sshRuntime: {
+            handshakeImpl: async () => ({
+              ok: true as const,
+              latencyMs: 5,
+              handshake: {
+                port: 4400,
+                token: "tok-next",
+                nodeId: "node-guard",
+                version: "0.45.0",
+                platform: "linux",
+                hostname: "guard",
+              },
+            }),
+            installKeyImpl: async (_cfg, opts) => {
+              const keyPath = join(opts.keysDir, opts.keyId ?? "abort-key");
+              writeFileSync(keyPath, "new-private", "utf8");
+              writeFileSync(`${keyPath}.pub`, "ssh-ed25519 new-pub", "utf8");
+              createdKeyInAbort = keyPath;
+              return { keyPath };
+            },
+          },
+          createClient: () =>
+            ({
+              manifest: { nodeId: "node-guard" },
+              probe: async (signal?: AbortSignal) => {
+                probeReceivedSignal = signal;
+                controller.abort(new Error("client disconnected"));
+              },
+              close() {},
+            }) as unknown as ReturnType<Parameters<typeof executeSshPeerUpdate>[0]["createClient"]>,
+        }),
+      ),
+    /client disconnected/u,
+  );
+  assert.equal(probeReceivedSignal, controller.signal);
+  assert.equal(saved.length, 0);
+  assert.equal(existsSync(oldKeyPath), true);
+  assert.ok(createdKeyInAbort && !existsSync(createdKeyInAbort));
+});

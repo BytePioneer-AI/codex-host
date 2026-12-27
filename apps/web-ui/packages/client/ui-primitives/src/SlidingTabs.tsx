@@ -182,12 +182,17 @@ export function SlidingTabs<T extends string = string>({
     const widths = els.map((btn) => {
       const cs = getComputedStyle(btn);
       const maxWidth = parseFloat(cs.maxWidth);
-      const rectWidth = btn.getBoundingClientRect().width;
-      const baseWidth = rectWidth > 0 ? rectWidth : btn.offsetWidth;
-      if (baseWidth <= 0) return 0;
-      // Add a sub-pixel safety cushion before ceil so text-overflow: ellipsis never
-      // fires on fractional DPR/font glyph widths, while respecting explicit max-width.
-      const desired = Math.ceil(baseWidth + 0.5);
+      // Use unscaled layout width (`offsetWidth`) rather than `getBoundingClientRect().width`
+      // so tabs mounted inside a CSS-scaled enter animation (e.g. Modal `scale(0.965)`) never
+      // freeze at a shrunk inline width and trigger false ellipsis once the scale reaches 1.
+      let desired = 0;
+      if (btn.offsetWidth > 0) {
+        desired = btn.offsetWidth + 1;
+      } else {
+        const rectWidth = btn.getBoundingClientRect().width;
+        if (rectWidth > 0) desired = Math.ceil(rectWidth + 0.5);
+      }
+      if (desired <= 0) return 0;
       return Number.isFinite(maxWidth) && maxWidth > 0 ? Math.min(desired, maxWidth) : desired;
     });
 

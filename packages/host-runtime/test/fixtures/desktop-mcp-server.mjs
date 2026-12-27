@@ -84,6 +84,9 @@ for await (const line of createInterface({ input: process.stdin })) {
     } else if (message.params.name === "wait") {
       waiting.set(message.id, true);
     } else {
+      const envKeys = Array.isArray(message.params.arguments?.envKeys)
+        ? message.params.arguments.envKeys.filter((key) => typeof key === "string")
+        : undefined;
       const value = {
         arguments: message.params.arguments,
         meta: message.params._meta,
@@ -92,6 +95,11 @@ for await (const line of createInterface({ input: process.stdin })) {
         cwd: process.cwd(),
         marker: process.env.FIXTURE_MARKER,
         browserPipe: process.env.BROWSER_USE_ACCESS_PIPE_PATH,
+        ...(envKeys
+          ? {
+              env: Object.fromEntries(envKeys.map((key) => [key, process.env[key] ?? null])),
+            }
+          : {}),
         calls: ++calls,
       };
       if (message.params._meta?.progressToken !== undefined) {

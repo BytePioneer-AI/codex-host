@@ -82,6 +82,7 @@ interface MockPeerNode {
   readonly rpcLog: Array<{ method: string; params: Record<string, unknown> }>;
   online: boolean;
   remoteRooms: GroupRoom[];
+  noConfirmedSteer?: boolean;
   loseNextSteerReceipt?: boolean;
   steerOutcomeUnknown?: boolean;
   completeNextTurnWith?: (thread: MockPeerThread, turnId: string, prompt: string) => string | null;
@@ -239,7 +240,7 @@ async function startMockPeerNode(options: {
               modelProvider: thread.harnessId === "codex" ? "openai" : "codexhost",
               cliVersion: "codexhost",
               codexhostSupportsStrictSteer: true,
-              codexhostSupportsConfirmedSteer: true,
+              codexhostSupportsConfirmedSteer: !node.noConfirmedSteer,
               createdAt: 1700000000,
               updatedAt: 1700000000,
               name: thread.title,
@@ -415,6 +416,16 @@ async function startMockPeerNode(options: {
         return;
       }
 
+      if (method === "turn/interrupt") {
+        const thread = threads.get(String(params.threadId));
+        const turn = thread?.turns.at(-1);
+        if (!thread || !turn || turn.id !== params.turnId) return replyErr(-32074, "Turn changed");
+        turn.status = "interrupted";
+        thread.running = false;
+        thread.activeTurnId = null;
+        replyOk({});
+        return;
+      }
       if (method === "turn/steer") {
         const thread = threads.get(String(params.threadId));
         const turn = thread?.turns.at(-1);
@@ -663,8 +674,8 @@ it("runs real multi-host loopback HTTP mixed group chat across Hub A + modern Pe
       localTurns.push({ threadId, turnId, context });
       return turnId;
     },
-    steerTurn: (member, turnId, context, images) =>
-      coordinator.steerTurn(member, turnId, context, images),
+    steerTurn: (...args) => coordinator.steerTurn(...args),
+    interruptTurn: (...args) => coordinator.interruptTurn(...args),
     startRemoteTurn: (input) => coordinator.startTurn(input),
     inspectRemoteCwd: (hostId, cwd) => coordinator.inspectCwd(hostId, cwd),
     trackRemoteMember: (hostId, threadId) => coordinator.trackMember(hostId, threadId),
@@ -928,6 +939,43 @@ it("runs real multi-host loopback HTTP mixed group chat across Hub A + modern Pe
           .steerTargets?.length,
     );
   }
+
+  assert.equal(
+    peerA.rpcLog.some((r) => r.method === "turn/interrupt"),
+    false,
+  );
+  peerA.noConfirmedSteer = true;
+  await callWebRpc(GROUPS_POST_MESSAGE_METHOD, {
+    roomId: room.roomId,
+    content: "busy peer",
+    targetMemberIds: [memberId],
+  });
+  await waitFor(
+    async () =>
+      (
+        await callWebRpc<{ room: GroupRoom }>(GROUPS_GET_METHOD, { roomId: room.roomId })
+      ).room.steerTargets?.some((t) => t.memberId === memberId) === true,
+  );
+  const current = (
+    await callWebRpc<{ room: GroupRoom }>(GROUPS_GET_METHOD, { roomId: room.roomId })
+  ).room.steerTargets!.find((t) => t.memberId === memberId)!;
+  peerA.completeNextTurnWith = () => "Replacement reply";
+  await callWebRpc(GROUPS_POST_MESSAGE_METHOD, {
+    roomId: room.roomId,
+    content: formatGroupMemberMentionLink("!Studio Antigravity", memberId) + " replace peer work",
+  });
+  await waitFor(
+    async () =>
+      (
+        await callWebRpc<{ messages: GroupMessage[] }>(GROUPS_READ_MESSAGES_METHOD, {
+          roomId: room.roomId,
+        })
+      ).messages.at(-1)?.content === "Replacement reply",
+  );
+  assert.deepEqual(peerA.rpcLog.find((r) => r.method === "turn/interrupt")?.params, {
+    threadId: steer?.params.threadId,
+    turnId: current.expectedTurnId,
+  });
 
   // 8. Verify existing remote-owned room on Peer A coexists cleanly with local mixed room in `groups/list`.
   const remoteNativeRoomId = "99999999-9999-4999-8999-999999999999";

@@ -172,6 +172,44 @@ describe("Antigravity read-only Session import", () => {
     });
   });
 
+  it("strips CodexHost injected blocks from preview and USER_INPUT transcript entries", async () => {
+    const skills =
+      "<codexhost_skills>\nSession host: CodexHost.\n- codexhost-ui (/tmp/SKILL.md): UI cards.\n</codexhost_skills>";
+    const role = '<codexhost_role slug="qa" name="QA">\nVerify carefully.\n</codexhost_role>';
+
+    const wrapped = await conversation({ title: "", preview: "<codexhost_skills>" });
+    const skippedFirst = await conversation({ title: "", preview: "" });
+    const hostOnly = await conversation({ title: "", preview: "<codexhost_ui>" });
+
+    const writeTranscript = async (id: string, records: unknown[]) => {
+      const file = path.join(root, "brain", id, ".system_generated", "logs", "transcript.jsonl");
+      await mkdir(path.dirname(file), { recursive: true });
+      await writeFile(file, records.map((record) => JSON.stringify(record)).join("\n"));
+    };
+
+    await writeTranscript(wrapped, [
+      {
+        type: "USER_INPUT",
+        content: `<USER_REQUEST>\n${role}\n\n${skills}\n\nFix sidebar width\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nmeta\n</ADDITIONAL_METADATA>`,
+      },
+    ]);
+    await writeTranscript(skippedFirst, [
+      { type: "USER_INPUT", content: `<USER_REQUEST>\n${skills}\n</USER_REQUEST>` },
+      { type: "USER_INPUT", content: "Follow-up real prompt" },
+    ]);
+    await writeTranscript(hostOnly, [{ type: "USER_INPUT", content: `${role}\n\n${skills}` }]);
+
+    const result = await discovery.listCandidates();
+    expect(result).toMatchObject({
+      ok: true,
+      value: [
+        { nativeSessionId: wrapped, title: "Fix sidebar width" },
+        { nativeSessionId: skippedFirst, title: "Follow-up real prompt" },
+        { nativeSessionId: hostOnly, title: null },
+      ],
+    });
+  });
+
   it("revalidates selected Sessions rather than trusting a previous listing", async () => {
     const missingDb = await conversation();
     const child = await conversation();

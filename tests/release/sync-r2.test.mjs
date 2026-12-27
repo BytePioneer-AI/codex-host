@@ -30,9 +30,12 @@ function sha256(buf) {
 }
 
 describe("scripts/release/sync-r2.mjs", () => {
-  it("selects only old releases/v*/ prefixes beyond keep=5, preserving currentTag and non-version prefixes", () => {
+  it("selects only old releases/v*/ prefixes beyond keep=5, preserving currentTag, electron-runtime, and non-version prefixes", () => {
     const prefixes = [
       "releases/latest/",
+      "releases/electron-runtime/",
+      "releases/electron-runtime/45.8.2-1/",
+      "releases/electron-runtime-v45.8.2-1/",
       "releases/v0.40.0/",
       "releases/v0.41.0/",
       "releases/v0.42.0/",
@@ -47,6 +50,19 @@ describe("scripts/release/sync-r2.mjs", () => {
       "releases/v0.41.0/",
       "releases/v0.40.0/",
     ]);
+
+    // Explicitly exempts electron-runtime prefixes even when targeted directly.
+    expect(
+      selectR2PrefixesToPrune(
+        [
+          "releases/electron-runtime/45.8.2-1/",
+          "releases/electron-runtime/45.8.2-2/",
+          "releases/electron-runtime/v45.8.2-1/",
+          "releases/electron-runtime/v45.8.2-2/",
+        ],
+        { keep: 1, prefix: "releases/electron-runtime/" },
+      ),
+    ).toEqual([]);
 
     // Always preserves currentTag even when backporting an older version.
     expect(selectR2PrefixesToPrune(prefixes, { keep: 5, currentTag: "v0.40.0" })).toEqual([

@@ -14,11 +14,16 @@
 | Codex | `$CODEX_HOME/skills`（默认 `~/.codex/skills`） | `.codex/skills` |
 | Claude Code | `~/.claude/skills` | `.claude/skills` |
 | Pi | `~/.pi/agent/skills` | `.pi/skills` |
+| OMP | `$PI_CODING_AGENT_DIR/skills`（默认 `~/.omp/agent/skills`）及 `$PI_CODING_AGENT_DIR/config.yml` 的 `skills.customDirectories` | `.omp/skills` 及 `.omp/config.yml` `skills.customDirectories` |
+| OMP Plugin | `~/.omp/plugins/installed_plugins.json`、`~/.omp/plugins/node_modules` 中已启用插件、`$PI_CODING_AGENT_DIR/config.yml` 的 `extensions` 扩展包 | `.omp/plugins/installed_plugins.json`、`.omp/plugins/node_modules` 中已启用插件、`.omp/config.yml` `extensions` 扩展包 |
 | OpenCode | `~/.config/opencode/skills`、`~/.config/opencode/skill` | `.opencode/skills`、`.opencode/skill` |
 | DeepSeek Harness | — | `.dsh/skills` |
 
 - 全局目录总是显示，与当前 Harness 无关。
 - 项目目录从会话工作目录向上，逐级扫描到最近一个含 `.git`（目录或文件）的祖先为止；找不到 `.git` 时只扫描工作目录本身。
+- OMP 的 `PI_CODING_AGENT_DIR` 默认是 `~/.omp/agent`，支持以 `~` 开头的用户目录路径。
+- OMP Plugin 支持链接安装。扫描目录和 `SKILL.md` 的真实路径必须位于插件真实根目录内。除默认的 `skills/` 外，还会扫描 `.omp-plugin/plugin.json` 和 `.claude-plugin/plugin.json` 声明的 `skills`。共享安装目录的 `marketplace.json` 为选中插件指定路径时，按指定路径扫描，跳过默认目录。
+- 跳过 `installed_plugins.json` 或 `omp-plugins.lock.json` 中已禁用的插件。项目 `.omp/plugin-overrides.json` 的 `disabled` 按名称过滤该项目的 node_modules 和 Marketplace 插件，也支持完整 Marketplace ID（`名称@市场`）。全局索引独立于项目。
 - 其他 Harness 的目录尚未核实，不在清单内。新增来源只改清单。
 
 ## 扫描

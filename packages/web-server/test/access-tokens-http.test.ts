@@ -121,6 +121,10 @@ it("signs in with links, cookies, and bearer tokens, keeping the access token ou
     /<link rel="apple-touch-icon" sizes="180x180" href="\/apple-touch-icon\.png">/u,
   );
   assert.match(anonymous.body, /<link rel="manifest" href="\/manifest\.webmanifest">/u);
+  assert.match(
+    anonymous.body,
+    /<link rel="icon" type="image\/png" sizes="32x32" href="\/favicon-32\.png">/u,
+  );
   assert.equal(anonymous.headers["set-cookie"], undefined);
   assert.equal(anonymous.headers["x-content-type-options"], "nosniff");
   assert.equal(anonymous.headers["content-security-policy"], "frame-ancestors 'self'");
@@ -133,6 +137,7 @@ it("signs in with links, cookies, and bearer tokens, keeping the access token ou
   assert.equal(manifestRes.status, 200);
   assert.match(String(manifestRes.headers["content-type"]), /^application\/manifest\+json/u);
   for (const iconPath of [
+    "/favicon-32.png",
     "/apple-touch-icon.png",
     "/apple-touch-icon-precomposed.png",
     "/apple-touch-icon-180x180.png",
@@ -150,9 +155,6 @@ it("signs in with links, cookies, and bearer tokens, keeping the access token ou
       `${iconPath} must be a valid PNG`,
     );
   }
-  const faviconSvg = await send(base, "/favicon.svg");
-  assert.equal(faviconSvg.status, 200);
-  assert.equal(faviconSvg.headers["content-type"], "image/svg+xml");
   const faviconIco = await fetch(new URL("/favicon.ico", base));
   assert.equal(faviconIco.status, 200);
   assert.equal(faviconIco.headers.get("content-type"), "image/x-icon");
@@ -342,6 +344,7 @@ it("allows remote token reads and rotates the caller cookie on remote regenerati
       cookie: remoteCookie,
     },
   );
+  assert.equal(Object.hasOwn(resultOf(viaCookie).value ?? {}, "activeRoutes"), false);
   const second = (resultOf(viaCookie).value as unknown as AccessState).secret;
   assert.notEqual(second, secret);
   const rotatedHeader = String(viaCookie.headers["set-cookie"] ?? "");
@@ -439,8 +442,22 @@ it("trusts forwarding headers only from a configured proxy", async (t) => {
     403,
   );
 
-  const proxied = await start(t, ["--trusted-proxy", "127.0.0.1"]);
+  const proxied = await start(t, ["--trusted-proxy", "127.0.0.1", "--public-url", forged.origin]);
   const named = await proxied.access();
+  // Old Desktop and Console clients strictly validate both token responses.
+  assert.equal(Object.hasOwn(named, "activeRoutes"), false);
+  const routes = async () =>
+    resultOf(await rpcCall(proxied.base, "codexhost/accessRoutesGet", {}, bearer(LOCAL_TOKEN)))
+      .value;
+  const socket = new WebSocket(new URL("/api/remote.mux", proxied.base), {
+    headers: { ...forged, ...bearer(named.secret) },
+  });
+  t.after(() => socket.terminate());
+  await once(socket, "open");
+  assert.deepEqual(await routes(), ["public"]);
+  socket.close();
+  await once(socket, "close");
+  assert.deepEqual(await routes(), []);
   const login = await send(proxied.base, "/api/auth/login", {
     method: "POST",
     headers: forged,
@@ -630,6 +647,10 @@ it("refuses management and keeps push subscriptions working with authentication 
     resultOf(await rpcCall(base, "codexhost/accessTokenGet", {}, {})).error?.code,
     "auth/disabled",
   );
+  assert.equal(
+    resultOf(await rpcCall(base, "codexhost/accessRoutesGet", {}, {})).error?.code,
+    "auth/disabled",
+  );
   const subscribed = resultOf(
     await rpcCall(
       base,
@@ -776,4 +797,73 @@ it("isolates loopback cookies across SSH tunnel ports without breaking legacy se
   assert.equal(lanFallbackRes.status, 200);
   assert.deepEqual(JSON.parse(lanFallbackRes.body), { authenticated: true, local: false });
   assert.match(String(lanFallbackRes.headers["set-cookie"]), /^codexhost_token=/u);
+});
+
+it("reports unchanged only when /api/auth/login matches an already-valid session cookie", async (t) => {
+  const { base, access } = await start(t);
+  const { secret } = await access();
+
+  // 1. Fresh login with no cookie does not mark session as unchanged.
+  const firstLogin = await send(base, "/api/auth/login", {
+    method: "POST",
+    body: JSON.stringify({ token: secret }),
+  });
+  assert.equal(firstLogin.status, 200);
+  assert.deepEqual(JSON.parse(firstLogin.body), { ok: true });
+  const remoteCookie = String(firstLogin.headers["set-cookie"] ?? "").split(";")[0] ?? "";
+  assert.ok(remoteCookie.length > 0);
+
+  // 2. Re-submitting the same valid token with its matching cookie returns unchanged: true.
+  const sameSession = await send(base, "/api/auth/login", {
+    method: "POST",
+    headers: { cookie: remoteCookie },
+    body: JSON.stringify({ token: secret }),
+  });
+  assert.equal(sameSession.status, 200);
+  assert.deepEqual(JSON.parse(sameSession.body), { ok: true, unchanged: true });
+  assert.ok(String(sameSession.headers["set-cookie"] ?? "").length > 0);
+
+  // 3. Switching to a different valid credential (remote access token -> local token) is NOT unchanged.
+  const switchToLocal = await send(base, "/api/auth/login", {
+    method: "POST",
+    headers: { cookie: remoteCookie },
+    body: JSON.stringify({ token: LOCAL_TOKEN }),
+  });
+  assert.equal(switchToLocal.status, 200);
+  assert.deepEqual(JSON.parse(switchToLocal.body), { ok: true });
+  const localCookie = String(switchToLocal.headers["set-cookie"] ?? "").split(";")[0] ?? "";
+  assert.notEqual(localCookie, remoteCookie);
+
+  // 4. Re-submitting the local token with the local cookie is unchanged: true.
+  const sameLocal = await send(base, "/api/auth/login", {
+    method: "POST",
+    headers: { cookie: localCookie },
+    body: JSON.stringify({ token: LOCAL_TOKEN }),
+  });
+  assert.equal(sameLocal.status, 200);
+  assert.deepEqual(JSON.parse(sameLocal.body), { ok: true, unchanged: true });
+
+  // 5. Invalid token with a valid cookie is still rejected without leaking cookie state.
+  const invalidWithValidCookie = await send(base, "/api/auth/login", {
+    method: "POST",
+    headers: { cookie: localCookie },
+    body: JSON.stringify({ token: "not-a-valid-token" }),
+  });
+  assert.equal(invalidWithValidCookie.status, 401);
+  assert.equal(invalidWithValidCookie.headers["set-cookie"], undefined);
+  assert.equal("unchanged" in JSON.parse(invalidWithValidCookie.body), false);
+
+  // 6. Switching back to a newly regenerated access token with the old cookie is NOT unchanged.
+  const regen = resultOf(
+    await rpcCall(base, "codexhost/accessTokenRegenerate", {}, bearer(LOCAL_TOKEN)),
+  );
+  assert.equal(regen.ok, true);
+  const rotatedSecret = (regen.value as unknown as AccessState).secret;
+  const loginWithOldCookie = await send(base, "/api/auth/login", {
+    method: "POST",
+    headers: { cookie: remoteCookie },
+    body: JSON.stringify({ token: rotatedSecret }),
+  });
+  assert.equal(loginWithOldCookie.status, 200);
+  assert.deepEqual(JSON.parse(loginWithOldCookie.body), { ok: true });
 });

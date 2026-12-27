@@ -64,6 +64,7 @@ export class OfficialRuntimeScope {
   readonly #diagnosticOutput: Writable;
   readonly #recovery: { delaysMs: readonly number[]; stableMs: number } | undefined;
   readonly #shouldReplaceIdleBackend: (() => boolean) | undefined;
+  readonly #recoverMissingExecutable: (() => Promise<boolean>) | undefined;
   #starting: Promise<void> | undefined;
   #stopping: Promise<void> | undefined;
   #maintenance: Promise<void> | undefined;
@@ -81,11 +82,14 @@ export class OfficialRuntimeScope {
       /** Only long-lived deployments opt in; others keep one generation per Scope start. */
       recovery?: OfficialRuntimeRecoveryOptions;
       shouldReplaceIdleBackend?: () => boolean;
+      /** Attempt to re-resolve the official executable after an ENOENT launch failure. */
+      recoverMissingExecutable?: () => Promise<boolean>;
     },
   ) {
     this.permanentHome = input.permanentHome;
     this.#diagnosticOutput = input.diagnosticOutput;
     this.#shouldReplaceIdleBackend = input.shouldReplaceIdleBackend;
+    this.#recoverMissingExecutable = input.recoverMissingExecutable;
     const delaysMs = input.recovery?.delaysMs ?? DEFAULT_RECOVERY_DELAYS_MS;
     if (input.recovery && delaysMs.length === 0)
       throw new Error("Official runtime recovery requires at least one delay");
@@ -130,8 +134,25 @@ export class OfficialRuntimeScope {
     this.#clearRecoveryTimer();
     const starting = (async () => {
       await this.#stopGeneration();
-      await this.owner.start();
-      if (this.#closed) throw new OfficialAdmissionError("unavailable");
+      if (this.#closed || this.#stopping) throw new OfficialAdmissionError("unavailable");
+      try {
+        await this.owner.start();
+      } catch (error) {
+        const cause = error instanceof OfficialAdmissionError ? error.cause : error;
+        if (
+          this.#closed ||
+          this.#stopping ||
+          !this.#recoverMissingExecutable ||
+          officialStartupReason(cause) !== "ENOENT"
+        )
+          throw error;
+        const recovered = await this.#recoverMissingExecutable().catch(() => false);
+        if (!recovered || this.#closed || this.#stopping) throw error;
+        await this.#stopGeneration();
+        if (this.#closed || this.#stopping) throw error;
+        await this.owner.start();
+      }
+      if (this.#closed || this.#stopping) throw new OfficialAdmissionError("unavailable");
       this.#started = true;
       this.#readyAt = Date.now();
       this.#lastRecoveryLogKey = undefined;
@@ -143,11 +164,11 @@ export class OfficialRuntimeScope {
       () => {
         if (this.#starting === starting) this.#starting = undefined;
         // The generation may already have failed while this start was settling.
-        if (this.gate.phase === "unavailable") this.#scheduleRecovery();
+        if (this.gate.phase === "unavailable" && !this.#stopping) this.#scheduleRecovery();
       },
       (error: unknown) => {
         if (this.#starting === starting) this.#starting = undefined;
-        this.#scheduleRecovery(error);
+        if (!this.#stopping) this.#scheduleRecovery(error);
       },
     );
     return starting;
@@ -207,9 +228,14 @@ export class OfficialRuntimeScope {
     }
   }
 
-  /** Retire an idle generation without closing its clients or scheduling recovery. */
-  stop(): Promise<void> {
-    if (this.#maintenance) return this.#maintenance.then(() => this.stop());
+  /** An idle retirement must not stop work or a successor installed during maintenance. */
+  stop(idleGeneration?: number): Promise<void> {
+    if (this.#maintenance) return this.#maintenance.then(() => this.stop(idleGeneration));
+    if (
+      idleGeneration !== undefined &&
+      (this.owner.generation !== idleGeneration || !this.owner.running || this.owner.busyForRestart)
+    )
+      return Promise.resolve();
     return this.#stopCore();
   }
 
@@ -366,13 +392,18 @@ export class OfficialRuntimeClient {
     return this.#session.unsubscribeIdleThread(threadId);
   }
 
-  request(method: string, params: JsonObject, beforeSend?: () => void): Promise<JsonObject> {
+  request(
+    method: string,
+    params: JsonObject,
+    beforeSend?: () => void,
+    onRequestId?: (id: string) => void,
+  ): Promise<JsonObject> {
     const dispatch = (): Promise<JsonObject> => {
       const probeState = officialStatusProbeContext.getStore();
       if (probeState !== undefined && method === "thread/read" && params.includeTurns === true) {
-        return this.#probeOfficialThreadRead(params, probeState, beforeSend);
+        return this.#probeOfficialThreadRead(params, probeState, beforeSend, onRequestId);
       }
-      return this.#session.request(method, params, beforeSend);
+      return this.#session.request(method, params, beforeSend, onRequestId);
     };
     if (this.#refreshBeforeRequests) {
       const refreshing = this.#scope.refreshBeforeRequest();
@@ -385,6 +416,7 @@ export class OfficialRuntimeClient {
     params: JsonObject,
     probeState: OfficialStatusProbeState,
     beforeSend?: () => void,
+    onRequestId?: (id: string) => void,
   ): Promise<JsonObject> {
     const threadId = typeof params.threadId === "string" ? params.threadId : undefined;
     if (
@@ -438,7 +470,7 @@ export class OfficialRuntimeClient {
     }
     probeState.skippedHistory = false;
     // Thread reached a terminal/interactive state or updated since last sync: fetch full turns.
-    return this.#session.request("thread/read", params, beforeSend);
+    return this.#session.request("thread/read", params, beforeSend, onRequestId);
   }
   send(value: JsonObject): Promise<void> {
     if (this.#closed) return Promise.reject(new Error("Official Codex is unavailable"));

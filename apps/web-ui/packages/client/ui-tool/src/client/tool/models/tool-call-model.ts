@@ -326,7 +326,18 @@ export function toolRowModel(
   home?: string,
 ): ToolRowModel {
   const variant = classifyTool(toolName);
-  const titleKey = toolTitleKey(toolName);
+  const browser = toolName === "cua_repl__js";
+  const titleKey = browser ? "tool.title.browserUse" : toolTitleKey(toolName);
+  const title =
+    browser || toolName === "node_repl__js"
+      ? block.args.text("title")?.trim().replace(/\s+/gu, " ")
+      : undefined;
+  const activity =
+    title && title.toLowerCase() !== "js"
+      ? title.length > 80
+        ? title.slice(0, 79).trimEnd() + "…"
+        : title
+      : undefined;
   const done = "kind" in block;
   const argsRaw = done
     ? (block.call?.argsRaw ?? "")
@@ -350,14 +361,15 @@ export function toolRowModel(
       : argsRaw === ""
         ? block.callId
         : abbreviateHomePath(relativizeToCwd(deriveSummary(variant, argsRaw), cwd), home);
-  const summary = [titleKey === "tool.title.generic" ? toolName : "", base]
-    .filter(Boolean)
-    .join(" · ");
+  const summary =
+    activity ??
+    [titleKey === "tool.title.generic" ? toolName : "", base].filter(Boolean).join(" · ");
   // The empty string is "no text" for both derived result fields: a settled
   // call with blank content has nothing to expand, and a blank first line
   // would erase the collapsed error row's summary slot.
   const output = done ? resultText(block) || null : null;
-  const errorSummary = state === "error" && output !== null ? firstLine(output) : null;
+  const errorSummary =
+    state === "error" && output !== null ? (activity ?? firstLine(output)) : null;
   const bodyRaw = argsRaw === "" ? null : argsRaw;
   return {
     variant,

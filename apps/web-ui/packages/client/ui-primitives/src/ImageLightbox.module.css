@@ -15,6 +15,7 @@
 
 .backdropAnnotatable {
   padding-bottom: var(--dsh-annotator-clearance, 92px);
+  overscroll-behavior: contain;
 }
 
 .backdropAnnotatable .image {
@@ -23,11 +24,46 @@
   -webkit-user-drag: none;
 }
 
+.backdropAnnotatable .image[data-reader-stage="true"] {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 1;
+  margin: 0;
+  max-width: none;
+  max-height: none;
+  min-width: 0;
+  min-height: 0;
+  transform-origin: 0 0;
+  animation: none;
+  will-change: transform;
+  pointer-events: none;
+}
+
+.backdropAnnotatable[data-leaving="true"] .image[data-reader-stage="true"] {
+  animation: lightbox-fade-out var(--dsw-duration-fast) var(--dsw-ease-in) both;
+}
+
+.backdropAnnotatable .counter {
+  top: max(20px, env(safe-area-inset-top, 20px));
+  left: 20px;
+  bottom: auto;
+  transform: none;
+}
+
+@media (max-width: 640px) {
+  .backdropAnnotatable .counter {
+    top: calc(max(16px, env(safe-area-inset-top, 16px)) + 48px);
+    left: 50%;
+    transform: translateX(-50%);
+  }
+}
+
 /* Shared dimming mask below the preview and its controls. */
 .mask {
   position: absolute;
   inset: 0;
-  background: var(--dsw-alias-bg-mask-1);
+  background: var(--dsw-alias-bg-mask-photo);
   backdrop-filter: var(--dsw-mask-blur);
   animation: lightbox-fade var(--dsw-duration-normal) var(--dsw-ease-out) both;
 }
@@ -53,6 +89,20 @@
   z-index: 1;
   display: grid;
   place-items: center;
+}
+
+.fallbackCard {
+  max-width: min(420px, calc(100vw - 96px));
+  padding: 12px 18px;
+  border: 0.5px solid var(--dsw-alias-border-l2-darkmode-thin);
+  border-radius: var(--dsw-radius-lg);
+  background: var(--dsw-specific-input-major);
+  color: var(--dsw-alias-label-secondary);
+  font-size: var(--dsw-font-xs-13-font-size);
+  line-height: var(--dsw-font-xs-13-line-height);
+  text-align: center;
+  overflow-wrap: break-word;
+  box-shadow: var(--dsw-elevation-panel);
 }
 
 .backdrop[data-leaving="true"] .fallback {
@@ -198,6 +248,7 @@
   .fallback,
   .backdrop[data-leaving="true"] .mask,
   .backdrop[data-leaving="true"] .image,
+  .backdropAnnotatable[data-leaving="true"] .image[data-reader-stage="true"],
   .backdrop[data-leaving="true"] .fallback,
   .backdrop[data-leaving="true"] .close,
   .backdrop[data-leaving="true"] .navButton,

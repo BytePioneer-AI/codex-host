@@ -1,3 +1,4 @@
+import type { WebRealtimeTranscriptProjection } from "@codexhost/shared-contracts";
 /**
  * Pure semantic virtual row projection, size estimation, and message/annotation
  * target resolution for the virtualized primary Chat transcript.
@@ -45,6 +46,10 @@ export type ChatVirtualRow =
       readonly seq?: number | undefined;
     })
   | (VirtualRowBase & {
+      readonly kind: "voice-transcript";
+      readonly message: WebRealtimeTranscriptProjection["messages"][number];
+    })
+  | (VirtualRowBase & {
       readonly kind: "group";
       readonly groupKey: GroupKey;
       readonly groupKind: string | undefined;
@@ -75,6 +80,7 @@ export interface BuildVirtualRowsInput {
   readonly sessionId: string;
   readonly entries: readonly RenderEntry[];
   readonly nodeStore: ChatNodeStore;
+  readonly realtimeTranscript?: WebRealtimeTranscriptProjection | undefined;
   readonly groupedView: ConversationGroupedView<"chat"> | undefined;
   readonly chatStoreState: Readonly<ChatStoreState>;
   readonly foldCompleted: boolean;
@@ -316,6 +322,35 @@ export function buildVirtualRows(input: BuildVirtualRowsInput): readonly ChatVir
     }
   };
 
+  const speech = input.realtimeTranscript?.messages ?? [];
+  let speechIndex = 0;
+  const appendSpeechBefore = (anchorSeq: number): void => {
+    for (; speechIndex < speech.length; speechIndex++) {
+      const message = speech[speechIndex]!;
+      if (message.afterSeq >= anchorSeq) break;
+      const key = `voice:${message.id}`;
+      raw.push({
+        kind: "voice-transcript",
+        key,
+        turn: null,
+        isUserInput: message.role === "user",
+        isOutputForRunningDivider: message.role === "assistant",
+        isTurnProcessHeader: false,
+        isCompactAnswer: false,
+        isResponsePart: false,
+        build: (gapBefore, isLatestUserInput) => ({
+          kind: "voice-transcript",
+          key,
+          message,
+          gapBefore,
+          turn: null,
+          isLatestUserInput,
+          estimatedSize: 56,
+        }),
+      });
+    }
+  };
+
   for (let i = 0; i < input.entries.length; i += 1) {
     const entry = input.entries[i]!;
     if (splicedSubmissionIndex !== -1 && i === input.entries.length - 1) {
@@ -325,6 +360,7 @@ export function buildVirtualRows(input: BuildVirtualRowsInput): readonly ChatVir
     if (entry.kind === "node") {
       const node = input.nodeStore.get(entry.key) as ChatNode | undefined;
       if (node === undefined) continue;
+      appendSpeechBefore(node.anchorSeq);
       const processPresentation = input.nodeStore.processSource(entry.key).getSnapshot();
       const specTurn = processPresentation?.spec.turn;
       const storedEntry =
@@ -374,6 +410,8 @@ export function buildVirtualRows(input: BuildVirtualRowsInput): readonly ChatVir
       const group = input.groupedView?.groupSource(entry.key)?.getSnapshot();
       if (group === undefined || group.members.length === 0) continue;
       const firstKey = group.members[0]?.key ?? "";
+      const firstNode = input.nodeStore.get(firstKey);
+      if (firstNode) appendSpeechBefore(firstNode.anchorSeq);
       const firstProcess = input.nodeStore.processSource(firstKey).getSnapshot();
       const groupTurn = group.data.turn;
       const storedEntry =
@@ -411,6 +449,7 @@ export function buildVirtualRows(input: BuildVirtualRowsInput): readonly ChatVir
     }
   }
 
+  appendSpeechBefore(Infinity);
   for (let i = 0; i < input.pendingInputs.length; i += 1) {
     if (i === splicedSubmissionIndex) continue;
     pushPendingItem(input.pendingInputs[i]!);
@@ -599,12 +638,14 @@ export function findMessageRevealTarget(input: {
   readonly groupedView: ConversationGroupedView<"chat"> | undefined;
   readonly nodeStore: ChatNodeStore;
   readonly messageId?: string | undefined;
+  readonly seq?: number | undefined;
   readonly query: string;
   readonly snippet: string;
 }): SemanticRevealResolution | null {
-  const { entries, groupedView, nodeStore, messageId, query, snippet } = input;
+  const { entries, groupedView, nodeStore, messageId, seq, query, snippet } = input;
 
-  if (typeof messageId === "string" && messageId !== "") {
+  const hasExplicitMessageId = typeof messageId === "string" && messageId !== "";
+  if (hasExplicitMessageId) {
     let reasoningFallback: SemanticRevealResolution | null = null;
     for (const entry of entries) {
       if (entry.kind === "node") {
@@ -634,7 +675,48 @@ export function findMessageRevealTarget(input: {
         }
       }
     }
-    return reasoningFallback;
+    if (reasoningFallback !== null || seq === undefined) return reasoningFallback;
+  }
+
+  if (typeof seq === "number" && Number.isFinite(seq)) {
+    let reasoningFallback: SemanticRevealResolution | null = null;
+    for (const entry of entries) {
+      if (entry.kind === "node") {
+        const node = nodeStore.get(entry.key) as ChatNode | undefined;
+        const nodeMessageId = messageIdOfNode(node);
+        if (
+          node?.anchorSeq === seq &&
+          (!hasExplicitMessageId || nodeMessageId === undefined || nodeMessageId === messageId)
+        ) {
+          const match: SemanticRevealResolution = {
+            rowKey: chatRenderKey(entry),
+            turnToExpand: turnExpansionForNode(entry.key, nodeStore),
+          };
+          if (entry.groupPart !== "reasoning") return match;
+          reasoningFallback ??= match;
+        }
+      } else {
+        const group = groupedView?.groupSource(entry.key)?.getSnapshot();
+        if (group === undefined) continue;
+        for (const member of group.members) {
+          const node = nodeStore.get(member.key) as ChatNode | undefined;
+          const nodeMessageId = messageIdOfNode(node);
+          if (
+            node?.anchorSeq === seq &&
+            (!hasExplicitMessageId || nodeMessageId === undefined || nodeMessageId === messageId)
+          ) {
+            const match: SemanticRevealResolution = {
+              rowKey: chatRenderKey(entry),
+              turnToExpand: turnExpansionForNode(member.key, nodeStore),
+              groupKeyToExpand: entry.key,
+            };
+            if (member.groupPart !== "reasoning") return match;
+            reasoningFallback ??= match;
+          }
+        }
+      }
+    }
+    if (reasoningFallback !== null || hasExplicitMessageId) return reasoningFallback;
   }
 
   const tokens = normalizeSearchText(query)

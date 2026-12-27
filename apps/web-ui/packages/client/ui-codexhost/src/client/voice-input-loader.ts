@@ -10,7 +10,8 @@ import type {
   VoiceInputOptions,
   VoiceInputState,
 } from "./voice-input.ts";
-import { IDLE_VOICE_STATE, type VoiceInputLike } from "./voice-status-store.ts";
+import { reportShellMediaActivity } from "./shell-notifications.ts";
+import { IDLE_VOICE_STATE, isVoicePhaseLive, type VoiceInputLike } from "./voice-status-store.ts";
 
 interface PendingVoiceBinding {
   readonly sessionId: string;
@@ -30,6 +31,12 @@ export class LazyVoiceInput implements VoiceInputLike {
   private instance: VoiceInput | null = null;
   private loading: Promise<VoiceInput | null> | null = null;
   private disposed = false;
+  private capturing = false;
+  private readonly captureListeners = new Set<() => void>();
+  private readonly watchedMediaSessions = new Map<string, () => void>();
+  private readonly activeMediaSessions = new Set<string>();
+  private readonly boundSessionCounts = new Map<string, number>();
+  private reportedMediaActivity = false;
   private audioFormat: VoiceAudioFormat = "native";
   private readonly pendingBindings = new Map<string, Set<PendingVoiceBinding>>();
   private readonly mountOrder: string[] = [];
@@ -40,13 +47,53 @@ export class LazyVoiceInput implements VoiceInputLike {
       audio: Blob,
       signal: AbortSignal,
     ) => Promise<VoiceTranscribeResult>,
-    private readonly options: VoiceInputOptions = {},
+    private readonly options: Omit<VoiceInputOptions, "onMicrophoneCaptureChange"> = {},
   ) {}
+
+  isCapturing = (): boolean => this.capturing;
+
+  subscribeCapture = (listener: () => void): (() => void) => {
+    this.captureListeners.add(listener);
+    return () => this.captureListeners.delete(listener);
+  };
 
   preload = (): void => {
     if (this.disposed || this.instance !== null || this.loading !== null) return;
     void this.load().catch(() => {});
   };
+
+  private syncMediaActivity(): void {
+    const active = this.capturing || this.activeMediaSessions.size > 0;
+    if (active === this.reportedMediaActivity) return;
+    this.reportedMediaActivity = active;
+    reportShellMediaActivity("voice-recording", active);
+  }
+
+  private syncSessionMediaPhase(sessionId: string): void {
+    const phase = this.instance?.getSnapshot(sessionId).phase ?? "idle";
+    if (isVoicePhaseLive(phase)) {
+      this.activeMediaSessions.add(sessionId);
+    } else {
+      this.activeMediaSessions.delete(sessionId);
+      if ((this.boundSessionCounts.get(sessionId) ?? 0) === 0) {
+        const unsub = this.watchedMediaSessions.get(sessionId);
+        if (unsub) {
+          this.watchedMediaSessions.delete(sessionId);
+          unsub();
+        }
+      }
+    }
+    this.syncMediaActivity();
+  }
+
+  private watchSessionMedia(sessionId: string): void {
+    if (this.disposed || this.instance === null || this.watchedMediaSessions.has(sessionId)) return;
+    const unsub = this.instance.subscribe(sessionId, () => {
+      this.syncSessionMediaPhase(sessionId);
+    });
+    this.watchedMediaSessions.set(sessionId, unsub);
+    this.syncSessionMediaPhase(sessionId);
+  }
 
   private load(): Promise<VoiceInput | null> {
     if (this.disposed) return Promise.resolve(null);
@@ -58,7 +105,14 @@ export class LazyVoiceInput implements VoiceInputLike {
             this.loading = null;
             return null;
           }
-          const created = new VoiceInputCtor(this.transcribe, this.options);
+          const created = new VoiceInputCtor(this.transcribe, {
+            ...this.options,
+            onMicrophoneCaptureChange: (capturing) => {
+              this.capturing = capturing;
+              this.syncMediaActivity();
+              for (const listener of this.captureListeners) listener();
+            },
+          });
           created.setAudioFormat(this.audioFormat);
           this.instance = created;
           this.loading = null;
@@ -76,12 +130,14 @@ export class LazyVoiceInput implements VoiceInputLike {
               );
               created.syncBinding(sessionId, entry.actions, entry.locked, entry.available);
             }
+            this.watchSessionMedia(sessionId);
           }
 
           const subs = [...this.pendingSubs];
           this.pendingSubs.clear();
           for (const sub of subs) {
             sub.attach(created);
+            this.watchSessionMedia(sub.sessionId);
             sub.listener();
           }
           return created;
@@ -131,8 +187,32 @@ export class LazyVoiceInput implements VoiceInputLike {
     available = true,
   ): () => void {
     if (this.disposed) return () => {};
+    this.boundSessionCounts.set(sessionId, (this.boundSessionCounts.get(sessionId) ?? 0) + 1);
+    const releaseBoundCount = () => {
+      const nextCount = (this.boundSessionCounts.get(sessionId) ?? 1) - 1;
+      if (nextCount > 0) {
+        this.boundSessionCounts.set(sessionId, nextCount);
+      } else {
+        this.boundSessionCounts.delete(sessionId);
+        if (!this.activeMediaSessions.has(sessionId)) {
+          const unsub = this.watchedMediaSessions.get(sessionId);
+          if (unsub) {
+            this.watchedMediaSessions.delete(sessionId);
+            unsub();
+          }
+        }
+      }
+    };
     if (this.instance !== null) {
-      return this.instance.bind(sessionId, actions, locked, available);
+      this.watchSessionMedia(sessionId);
+      const unbind = this.instance.bind(sessionId, actions, locked, available);
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        unbind();
+        releaseBoundCount();
+      };
     }
     const entry: PendingVoiceBinding = {
       sessionId,
@@ -151,7 +231,10 @@ export class LazyVoiceInput implements VoiceInputLike {
     if (existingIndex !== -1) this.mountOrder.splice(existingIndex, 1);
     this.mountOrder.push(sessionId);
 
+    let released = false;
     return () => {
+      if (released) return;
+      released = true;
       const current = this.pendingBindings.get(sessionId);
       if (current) {
         current.delete(entry);
@@ -163,6 +246,7 @@ export class LazyVoiceInput implements VoiceInputLike {
       }
       entry.unbindReal?.();
       entry.unbindReal = null;
+      releaseBoundCount();
     };
   }
 
@@ -202,6 +286,7 @@ export class LazyVoiceInput implements VoiceInputLike {
   async start(sessionId: string): Promise<void> {
     if (this.disposed) return;
     if (this.instance !== null) {
+      this.watchSessionMedia(sessionId);
       await this.instance.start(sessionId);
       return;
     }
@@ -210,6 +295,7 @@ export class LazyVoiceInput implements VoiceInputLike {
     if (!latest || latest.locked) return;
     const real = await this.load();
     if (real === null) return;
+    this.watchSessionMedia(sessionId);
     await real.start(sessionId);
   }
 
@@ -220,6 +306,7 @@ export class LazyVoiceInput implements VoiceInputLike {
   toggle(sessionId: string): void {
     if (this.disposed) return;
     if (this.instance !== null) {
+      this.watchSessionMedia(sessionId);
       this.instance.toggle(sessionId);
       return;
     }
@@ -235,11 +322,13 @@ export class LazyVoiceInput implements VoiceInputLike {
   }
 
   undo(sessionId: string): void {
+    if (this.instance !== null) this.watchSessionMedia(sessionId);
     this.instance?.undo(sessionId);
   }
 
   rerecord(sessionId: string): void {
     if (this.instance !== null) {
+      this.watchSessionMedia(sessionId);
       this.instance.rerecord(sessionId);
       return;
     }
@@ -251,6 +340,7 @@ export class LazyVoiceInput implements VoiceInputLike {
   }
 
   async retry(sessionId: string): Promise<void> {
+    if (this.instance !== null) this.watchSessionMedia(sessionId);
     await this.instance?.retry(sessionId);
   }
 
@@ -266,6 +356,13 @@ export class LazyVoiceInput implements VoiceInputLike {
     if (this.disposed) return;
     this.disposed = true;
     this.pendingSubs.clear();
+    this.captureListeners.clear();
+    for (const unsub of this.watchedMediaSessions.values()) unsub();
+    this.watchedMediaSessions.clear();
+    this.activeMediaSessions.clear();
+    this.boundSessionCounts.clear();
+    this.capturing = false;
+    this.syncMediaActivity();
     this.pendingBindings.clear();
     this.mountOrder.length = 0;
     this.instance?.dispose();

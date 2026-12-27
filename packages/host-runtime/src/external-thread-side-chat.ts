@@ -14,6 +14,67 @@ import { errorMessage } from "./desktop-rpc.js";
 import type { ExternalThreadRepository } from "./external-thread-repository.js";
 import type { ExternalThread, ExternalThreadRuntime } from "./external-thread-runtime.js";
 
+export function isDeferredPendingRecord(
+  record: Pick<StoredThreadRecordV1, "state" | "nativeSessionRef" | "pendingInjectedText">,
+): boolean {
+  return (
+    record.state === "creating" &&
+    !record.nativeSessionRef &&
+    (record.pendingInjectedText?.length ?? 0) > 0
+  );
+}
+
+type EmptySeatRecord = Pick<
+  StoredThreadRecordV1,
+  | "state"
+  | "nativeSessionRef"
+  | "subagent"
+  | "archived"
+  | "forkSource"
+  | "importSourceRef"
+  | "attachedToThreadId"
+  | "turnMappings"
+  | "failedTurns"
+  | "inheritedTurnCount"
+  | "injectedTurnPrefixes"
+>;
+
+function hasNoOwnedHistory(record: EmptySeatRecord): boolean {
+  return (
+    !record.subagent &&
+    !record.archived &&
+    !record.forkSource &&
+    !record.importSourceRef &&
+    !record.attachedToThreadId &&
+    record.turnMappings.length === 0 &&
+    (record.failedTurns?.length ?? 0) === 0 &&
+    (record.inheritedTurnCount ?? 0) === 0 &&
+    (record.injectedTurnPrefixes?.length ?? 0) === 0
+  );
+}
+
+/**
+ * Whether a stored External Thread has never executed a Turn and owns no imported/forked history,
+ * so a vanished Native Session (e.g. a Harness that only persists Sessions on first Turn) can be
+ * recreated on wake without losing any conversation state.
+ */
+export function isRecreateableEmptyRecord(record: EmptySeatRecord): boolean {
+  return (
+    record.state === "ready" && record.nativeSessionRef !== undefined && hasNoOwnedHistory(record)
+  );
+}
+
+/**
+ * Whether a zero-turn `creating` record without a committed Native Session identity (e.g. a group
+ * seat opened on a deferred Harness) can be reopened via `open({ kind: "create" })`.
+ */
+export function isRecoverableCreatingRecord(record: StoredThreadRecordV1): boolean {
+  return (
+    isDeferredPendingRecord(record) ||
+    (record.state === "creating" && !record.nativeSessionRef && hasNoOwnedHistory(record))
+  );
+}
+
 /**
  * Holds `thread/inject_items` text, such as Desktop's Side Chat boundary, for the next Turn.
  * External Harnesses have no item-history API, so the text leads that Turn's native input.
@@ -87,10 +148,12 @@ export function withInjectedText(
     Pick<StoredThreadRecordV1, "pendingInjectedText" | "releasedInjectedTexts"> | null | undefined,
   text: string,
   hideInput = false,
+  extraPrefixes: readonly string[] = [],
 ): InjectedTurnText {
   const pending = held?.pendingInjectedText ?? [];
   const released = held?.releasedInjectedTexts ?? 0;
-  const heldPrefix = pending.length ? `${pending.join("\n\n")}\n\n` : "";
+  const allPrefixes = extraPrefixes.length ? [...pending, ...extraPrefixes] : pending;
+  const heldPrefix = allPrefixes.length ? `${allPrefixes.join("\n\n")}\n\n` : "";
   const attachmentContext = splitAttachmentContext(text);
   // A request heading at the very end has no newline for the held text to follow. Supply one so
   // the heading still closes the attachment context, and include it in the prefix so replay
@@ -157,6 +220,27 @@ export function withRoleOnlyInjectedText(
     };
   }
   return { text, through: released };
+}
+
+/**
+ * Prepend an ephemeral compacted Role envelope ahead of an already-built `InjectedTurnText`
+ * without altering `through`, preserving replay stripping metadata and queued 1:1 injections.
+ */
+export function prependCompactedRoleInjectedText(
+  injected: InjectedTurnText,
+  envelope: string,
+): InjectedTurnText {
+  if (injected.text.trimStart().startsWith("<codexhost_role ")) return injected;
+  // Never shift or drop a non-zero offset prefix (e.g. after Desktop attachment context).
+  if (injected.prefix && injected.prefix.offset !== 0) return injected;
+  const lead = `${envelope}\n\n`;
+  const existingLength = injected.prefix?.offset === 0 ? injected.prefix.length : 0;
+  const combinedPrefix = `${lead}${injected.text.slice(0, existingLength)}`;
+  return {
+    text: `${lead}${injected.text}`,
+    through: injected.through,
+    prefix: { length: combinedPrefix.length, sha256: sha256(combinedPrefix), offset: 0 },
+  };
 }
 
 /** Once the Harness accepted the Turn, release the held text it carried. */

@@ -56,11 +56,13 @@ function HandoffSwapIcon({ className }: { className?: string }) {
 function HarnessIcon({
   id,
   hostId,
+  hostOnline,
   deferRemote = false,
   size = 20,
 }: {
   id: string;
   hostId?: string | undefined;
+  hostOnline?: boolean | undefined;
   deferRemote?: boolean;
   size?: number;
 }) {
@@ -73,6 +75,7 @@ function HarnessIcon({
       id={id}
       src={icon.src}
       presentationUrl={icon.presentationUrl}
+      hostOnline={hostOnline}
       size={size}
       className={css.icon}
       fallback={<IconDataOutlineRegular size={size} />}
@@ -134,10 +137,12 @@ export function HarnessSelect({
     state.notInstalled.find((missing) => missing.id === id)?.name ??
     id;
   const currentName = harnessName(currentId);
-  const busy = state.pending !== null;
   const boundHarnessId = state.boundHarnessId;
   const boundHandoffEnabled = boundHarnessId !== null && handoffStatus !== "unsupported";
   const draftMode = state.isBlank && boundHarnessId === null && roleSnapshot === null;
+  const optimisticDraft = draftMode && state.optimistic === true;
+  const busy = state.pending !== null && !optimisticDraft;
+  const showSpinner = busy && state.pendingSource === "harness";
   const draftRole: AgentRole | undefined =
     draftMode && draftRoleSlug !== null
       ? roleState.roles.find((role) => role.slug === draftRoleSlug)
@@ -346,6 +351,7 @@ export function HarnessSelect({
             <HarnessIcon
               id={entry.id}
               hostId={iconHostId}
+              hostOnline={iconHostOnline}
               deferRemote={deferRemoteIcon}
               size={16}
             />
@@ -501,6 +507,7 @@ export function HarnessSelect({
                 <HarnessIcon
                   id={role.harnessId}
                   hostId={iconHostId}
+                  hostOnline={iconHostOnline}
                   deferRemote={deferRemoteIcon}
                   size={16}
                 />
@@ -553,14 +560,14 @@ export function HarnessSelect({
         anchor={
           <button
             ref={trigger}
-            data-toolbar-fixed="harness"
+            data-harness-trigger=""
             type="button"
             className={shownRole === undefined ? css.trigger : `${css.trigger} ${css.roleTrigger}`}
             title={triggerTitle}
             aria-label={triggerAria}
             aria-haspopup="menu"
             aria-expanded={open}
-            aria-busy={busy}
+            aria-busy={showSpinner}
             disabled={locked || busy}
             onClick={() => {
               if (open) close();
@@ -571,7 +578,7 @@ export function HarnessSelect({
               }
             }}
           >
-            {busy ? (
+            {showSpinner ? (
               <StateDot state="ongoing" />
             ) : shownRole !== undefined ? (
               <>
@@ -586,6 +593,7 @@ export function HarnessSelect({
                       <HarnessIcon
                         id={currentId}
                         hostId={iconHostId}
+                        hostOnline={iconHostOnline}
                         deferRemote={deferRemoteIcon}
                         size={16}
                       />
@@ -601,6 +609,7 @@ export function HarnessSelect({
                 key={currentId}
                 id={currentId}
                 hostId={iconHostId}
+                hostOnline={iconHostOnline}
                 deferRemote={deferRemoteIcon}
                 size={16}
               />

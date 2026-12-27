@@ -1,11 +1,16 @@
 import type { AttachmentId, ImageAttachmentRef } from "@deepseek-ai/dsh-attachment";
 import { WEB_ACTIVE_TURN_PROJECTION } from "@codexhost/shared-contracts/constants";
+import { CommandId } from "@deepseek-ai/dsh-commands/brand";
 import { SessionId, SessionSeq } from "@deepseek-ai/dsh-session/types";
 import { carrierFailure } from "@deepseek-ai/dsh-api-gateway/client";
 import { RemoteError } from "@deepseek-ai/dsh-typert-protocol";
 import { LlmAttemptId, MessageId } from "@deepseek-ai/dsh-llm/brand";
 import { expect, it, vi } from "vitest";
 import { TYPERT_REMOTE } from "../generated/remote.js";
+import {
+  COMPOSER_SUGGESTIONS_STORAGE_KEY,
+  storeComposerSuggestionsEnabled,
+} from "../src/client/composer-suggestions-switch.ts";
 import { ProjectionValueStore } from "../src/client/sessions/projection-store.ts";
 import type { SessionRemotes } from "../src/client/sessions/remotes.ts";
 import { Session } from "../src/client/sessions/session.ts";
@@ -244,6 +249,40 @@ it("uses the current projection for a direct steer without a registered submissi
   await session.dispose();
 });
 
+it("retires only the matching typed command echo without a user message", async () => {
+  const { session: draft } = fixture(SessionId("draft-thread"));
+  const { session } = fixture();
+  const send = () => draft.beginSubmission({ mode: "queue", text: "/compress", attachments: [] });
+  const first = send();
+  const second = send();
+  session.eventSource.replace(
+    [
+      {
+        type: "event",
+        event: {
+          type: "command/run",
+          seq: SessionSeq(0),
+          time: 1,
+          data: {
+            commandId: CommandId("manual"),
+            name: "compress",
+            source: { kind: "user", rpcId: first.requestId },
+          },
+        },
+      },
+    ],
+    false,
+  );
+  draft.handoffSubmissions(session);
+  await draft.dispose();
+  await vi.waitFor(() =>
+    expect(session.getSnapshot().pendingSubmissions.map((s) => s.requestId)).toEqual([
+      second.requestId,
+    ]),
+  );
+  await session.dispose();
+});
+
 it("keeps the first echo across canonical binding and draft disposal", async () => {
   const { session: draft } = fixture(SessionId("draft-thread"));
   const { session: canonical } = fixture(SessionId("canonical-thread"));
@@ -379,6 +418,35 @@ it.each([
   await session.dispose();
 });
 
+it("states with each prompt whether this page shows next-message suggestions", async () => {
+  const { prompt, session } = fixture();
+  const stated = async () => {
+    await session.prompt(content, "queue");
+    return prompt.mock.lastCall?.[0].composerSuggestions;
+  };
+  const stored = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => stored.get(key) ?? null,
+    setItem: (key: string, value: string) => stored.set(key, value),
+  });
+  try {
+    expect(await stated()).toBe(false);
+    // Another window of this browser turns it on.
+    stored.set(COMPOSER_SUGGESTIONS_STORAGE_KEY, "true");
+    expect(await stated()).toBe(true);
+    storeComposerSuggestionsEnabled(false);
+    expect(await stated()).toBe(false);
+    // The browser denies storage: the switch lasts until the page is reloaded.
+    vi.stubGlobal("localStorage", undefined);
+    storeComposerSuggestionsEnabled(true);
+    expect(await stated()).toBe(true);
+  } finally {
+    storeComposerSuggestionsEnabled(false);
+    vi.unstubAllGlobals();
+    await session.dispose();
+  }
+});
+
 it("preserves the remote delivery fields in the strict prompt wire codecs", () => {
   const prompt = TYPERT_REMOTE.descriptors.find(
     (descriptor) => descriptor.namespace === "session" && descriptor.method === "prompt",
@@ -397,7 +465,7 @@ it("preserves the remote delivery fields in the strict prompt wire codecs", () =
     ...input,
     expectedTurnId: null,
   });
-  const idle = { ...input, mode: "queue", sendWhenIdle: true };
+  const idle = { ...input, mode: "queue", sendWhenIdle: true, composerSuggestions: true };
   expect(request.create().parse(idle)).toEqual(idle);
   expect(receipt.create().parse({ accepted: true, queueStartUnconfirmed: true })).toEqual({
     accepted: true,

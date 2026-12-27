@@ -8,6 +8,8 @@ import androidx.core.app.NotificationManagerCompat
 import ai.bytepioneer.codexhost.android.core.DirectEvent
 import ai.bytepioneer.codexhost.android.core.HttpNetworkPins
 import ai.bytepioneer.codexhost.android.core.NotificationPolicy
+import ai.bytepioneer.codexhost.android.core.Origin
+import ai.bytepioneer.codexhost.android.core.RelayClientCertificateStore
 import java.util.concurrent.ConcurrentHashMap
 
 internal object TaskNotifications {
@@ -18,8 +20,14 @@ internal object TaskNotifications {
         "question" to R.string.notify_question,
     )
 
+    private const val PREF_INITIAL_ONBOARDING_DONE = "initial_onboarding_done"
+
     fun prefs(context: Context) = context.getSharedPreferences("task_notifications", Context.MODE_PRIVATE)
     fun enabled(context: Context) = prefs(context).getBoolean("enabled", false)
+    fun isInitialOnboardingDone(context: Context) = prefs(context).getBoolean(PREF_INITIAL_ONBOARDING_DONE, false)
+    fun markInitialOnboardingDone(context: Context) {
+        prefs(context).edit().putBoolean(PREF_INITIAL_ONBOARDING_DONE, true).apply()
+    }
     var visible: Pair<String, String>? = null
     fun accepts(context: Context, source: String, event: DirectEvent.Alert) = NotificationPolicy.deliver(
         source, current, visible?.takeIf { it.first == source }?.second,
@@ -31,6 +39,7 @@ internal object TaskNotifications {
         private set
 
     val httpNetworks = HttpNetworkPins<Network>()
+    val relayClientCertificates = RelayClientCertificateStore<RelayClientCertificate>()
     private val invalidated = ConcurrentHashMap.newKeySet<String>()
 
     fun activeNetwork(context: Context): Network? =
@@ -54,13 +63,34 @@ internal object TaskNotifications {
     }
 
     fun enable(context: Context, value: Boolean) {
-        prefs(context).edit().putBoolean("enabled", value).apply()
+        prefs(context).edit()
+            .putBoolean("enabled", value)
+            .putBoolean(PREF_INITIAL_ONBOARDING_DONE, true)
+            .apply()
         follow(context, current)
+    }
+
+    fun rememberClientCertificate(
+        context: Context,
+        id: String,
+        relayOrigin: Origin,
+        identity: RelayClientCertificate,
+    ) {
+        relayClientCertificates.remember(id, relayOrigin, identity)
+        val target = NotificationPolicy.target(
+            current?.takeIf { it == id },
+            enabled(context),
+            NotificationManagerCompat.from(context).areNotificationsEnabled(),
+        )
+        if (target != null && !needsConfirmation(context) && !isInvalid(target)) {
+            DirectNotificationService.start(context, target)
+        }
     }
 
     fun forget(id: String) {
         invalidated.remove(id)
         httpNetworks.forget(id)
+        relayClientCertificates.forget(id)
         if (current == id) current = null
     }
 
@@ -70,6 +100,17 @@ internal object TaskNotifications {
         if (target == null || needsConfirmation(context) || isInvalid(target)) {
             context.stopService(Intent(context, DirectNotificationService::class.java))
         } else if (DirectNotificationService.listening != target) {
+            DirectNotificationService.start(context, target)
+        }
+    }
+
+    fun refresh(context: Context, id: String) {
+        val target = NotificationPolicy.target(
+            current?.takeIf { it == id },
+            enabled(context),
+            NotificationManagerCompat.from(context).areNotificationsEnabled(),
+        ) ?: return
+        if (DirectNotificationService.listening == target && !needsConfirmation(context) && !isInvalid(target)) {
             DirectNotificationService.start(context, target)
         }
     }

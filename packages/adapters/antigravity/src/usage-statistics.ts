@@ -15,6 +15,7 @@ import {
   HarnessUsageSourceChangedError,
   jsonlRecords,
   nativeTimeMs,
+  usageSessionTitle,
   withUsageSession,
 } from "@codexhost/harness-adapter/usage-statistics";
 
@@ -172,55 +173,90 @@ function selectWorkspaceCwd(raw: unknown, tempPrefixes: readonly string[]): stri
   return rootFallback;
 }
 
-interface SummaryWorkspacesResult {
-  workspaces: Map<string, string>;
+interface ConversationSummaryMetadata {
+  cwd?: string;
+  title?: string;
+}
+
+interface SummaryMetadataResult {
+  summaries: Map<string, ConversationSummaryMetadata>;
   cacheable: boolean;
 }
 
 /**
- * Best-effort read-only batch read of persisted conversation workspaces from
- * `conversation_summaries.db`. Missing, locked, schema-mismatched, or unreadable databases
+ * Best-effort read-only batch read of persisted conversation metadata (`workspace_uris`, `title`)
+ * from `conversation_summaries.db`. Missing, locked, schema-mismatched, or unreadable databases
  * degrade to an empty map without failing usage statistics.
  */
-async function readSummaryWorkspaces(
+async function readSummaryMetadata(
   dbPath: string,
   environment: NodeJS.ProcessEnv,
   signal: AbortSignal,
-): Promise<SummaryWorkspacesResult> {
+): Promise<SummaryMetadataResult> {
   signal.throwIfAborted();
   let info: Stats | null;
   try {
     info = await lstatIfPresent(dbPath);
   } catch {
-    return { workspaces: new Map(), cacheable: false };
+    return { summaries: new Map(), cacheable: false };
   }
-  if (!info?.isFile()) return { workspaces: new Map(), cacheable: true };
+  if (!info?.isFile()) return { summaries: new Map(), cacheable: true };
   let db: DatabaseSync | undefined;
   try {
     const { DatabaseSync } = await import("node:sqlite");
     signal.throwIfAborted();
     db = new DatabaseSync(dbPath, { readOnly: true });
-    const tempPrefixes = runtimeTempPrefixes(environment);
-    const workspaces = new Map<string, string>();
+    const columns = new Set<string>();
+    for (const column of db.prepare("PRAGMA table_info(conversation_summaries)").iterate()) {
+      if (typeof column.name === "string") columns.add(column.name.toLowerCase());
+    }
+    const hasWorkspaceUris = columns.has("workspace_uris");
+    const hasTitle = columns.has("title");
+    if (!columns.has("conversation_id") || (!hasWorkspaceUris && !hasTitle)) {
+      return { summaries: new Map(), cacheable: false };
+    }
+    const selectedColumns = ["conversation_id AS conversation_id"];
+    if (hasWorkspaceUris) selectedColumns.push("workspace_uris AS workspace_uris");
+    if (hasTitle) selectedColumns.push("title AS title");
+    const tempPrefixes = hasWorkspaceUris ? runtimeTempPrefixes(environment) : [];
+    const summaries = new Map<string, ConversationSummaryMetadata>();
     for (const row of db
-      .prepare("SELECT conversation_id, workspace_uris FROM conversation_summaries")
+      .prepare(`SELECT ${selectedColumns.join(", ")} FROM conversation_summaries`)
       .iterate()) {
       if (typeof row.conversation_id !== "string" || row.conversation_id.length === 0) continue;
-      const cwd = selectWorkspaceCwd(row.workspace_uris, tempPrefixes);
-      if (cwd !== undefined) workspaces.set(row.conversation_id, cwd);
+      const cwd = hasWorkspaceUris
+        ? selectWorkspaceCwd(row.workspace_uris, tempPrefixes)
+        : undefined;
+      const title = hasTitle ? usageSessionTitle(row.title) : undefined;
+      if (cwd !== undefined || title !== undefined) {
+        summaries.set(row.conversation_id, {
+          ...(cwd !== undefined ? { cwd } : {}),
+          ...(title !== undefined ? { title } : {}),
+        });
+      }
     }
-    return { workspaces, cacheable: true };
+    return { summaries, cacheable: true };
   } catch {
     signal.throwIfAborted();
-    return { workspaces: new Map(), cacheable: false };
+    return { summaries: new Map(), cacheable: false };
   } finally {
     db?.close();
   }
 }
 
-function combineFingerprint(fileFingerprint: string, cwd: string | undefined): string {
-  if (cwd === undefined) return fileFingerprint;
-  return `${fileFingerprint}:cwd:${createHash("sha256").update(cwd).digest("hex")}`;
+function combineFingerprint(
+  fileFingerprint: string,
+  cwd: string | undefined,
+  title: string | undefined,
+): string {
+  let fingerprint = fileFingerprint;
+  if (cwd !== undefined) {
+    fingerprint += `:cwd:${createHash("sha256").update(cwd).digest("hex")}`;
+  }
+  if (title !== undefined) {
+    fingerprint += `:title:${createHash("sha256").update(title).digest("hex")}`;
+  }
+  return fingerprint;
 }
 
 function conversationIdFromTranscript(file: string): string {
@@ -265,6 +301,7 @@ async function listTranscripts(
 
 export interface ReadAntigravityUsageOptions {
   cwd?: string;
+  title?: string;
 }
 
 /**
@@ -272,8 +309,8 @@ export interface ReadAntigravityUsageOptions {
  * step per request with its `input_tokens`, `cache_read_tokens`, `output_tokens` and UTC
  * `created_at`. `input_tokens` excludes cache reads, so input is recombined to include them.
  * CLI 1.5.9 also records the model; older transcripts leave it unknown. Cache writes and thinking
- * tokens stay unknown; the working directory comes from `conversation_summaries.db` when
- * available. The entry ID leaves out the Conversation, so a copy of a request in a derived
+ * tokens stay unknown; the working directory and session title come from `conversation_summaries.db`
+ * when available. The entry ID leaves out the Conversation, so a copy of a request in a derived
  * Conversation deduplicates with the original.
  */
 export async function readAntigravityUsage(
@@ -283,6 +320,7 @@ export async function readAntigravityUsage(
 ): Promise<HarnessUsageEntry[]> {
   const sessionId = conversationIdFromTranscript(file);
   const cwd = options?.cwd;
+  const title = options?.title;
   // A step written again replaces its earlier record rather than counting twice.
   const requests = new Map<number, HarnessUsageEntry>();
   for await (const record of jsonlRecords(file, '"input_tokens"', signal)) {
@@ -310,7 +348,7 @@ export async function readAntigravityUsage(
             : {}),
           outputTokens: output,
         },
-        { sessionId, cwd },
+        { sessionId, cwd, title },
       ),
     );
   }
@@ -320,6 +358,7 @@ export async function readAntigravityUsage(
 interface ListedSourceState {
   fileFingerprint: string;
   cwd: string | undefined;
+  title: string | undefined;
 }
 
 /** Read-only access to agy's own transcripts; never starts agy or calls its Language Server. */
@@ -329,21 +368,26 @@ export function createAntigravityUsageStatistics(
   const home = antigravityHome(environment);
   const brainRoot = nativeBrainRoot(home);
   const summaryDbPath = nativeConversationSummariesDbPath(home);
-  /** Fingerprints and resolved workspaces of the latest listing. */
+  /** Fingerprints and resolved conversation metadata of the latest listing. */
   let listed = new Map<string, ListedSourceState>();
-  let summaryCache: { dbFingerprint: string; workspaces: Map<string, string> } | null = null;
+  let summaryCache: {
+    dbFingerprint: string;
+    summaries: Map<string, ConversationSummaryMetadata>;
+  } | null = null;
   let summaryLoading: {
     dbFingerprint: string;
     signal: AbortSignal;
-    promise: Promise<Map<string, string>>;
+    promise: Promise<Map<string, ConversationSummaryMetadata>>;
   } | null = null;
 
-  async function loadWorkspaces(signal: AbortSignal): Promise<Map<string, string>> {
+  async function loadSummaries(
+    signal: AbortSignal,
+  ): Promise<Map<string, ConversationSummaryMetadata>> {
     signal.throwIfAborted();
     const dbFingerprint = await readNativeDbFingerprint(summaryDbPath);
     signal.throwIfAborted();
     if (dbFingerprint !== null && summaryCache?.dbFingerprint === dbFingerprint) {
-      return summaryCache.workspaces;
+      return summaryCache.summaries;
     }
     if (
       dbFingerprint !== null &&
@@ -352,13 +396,13 @@ export function createAntigravityUsageStatistics(
     ) {
       return summaryLoading.promise;
     }
-    const promise = readSummaryWorkspaces(summaryDbPath, environment, signal).then((result) => {
+    const promise = readSummaryMetadata(summaryDbPath, environment, signal).then((result) => {
       if (result.cacheable && dbFingerprint !== null) {
-        summaryCache = { dbFingerprint, workspaces: result.workspaces };
+        summaryCache = { dbFingerprint, summaries: result.summaries };
       } else {
         summaryCache = null;
       }
-      return result.workspaces;
+      return result.summaries;
     });
     if (dbFingerprint === null) return promise;
     const entry = { dbFingerprint, signal, promise };
@@ -373,14 +417,18 @@ export function createAntigravityUsageStatistics(
   return Object.freeze({
     async listSources(signal: AbortSignal): Promise<HarnessUsageSource[]> {
       const transcripts = await listTranscripts(brainRoot, signal);
-      const workspaces =
-        transcripts.length > 0 ? await loadWorkspaces(signal) : new Map<string, string>();
+      const summaries =
+        transcripts.length > 0
+          ? await loadSummaries(signal)
+          : new Map<string, ConversationSummaryMetadata>();
       const nextListed = new Map<string, ListedSourceState>();
       const sources: HarnessUsageSource[] = [];
       for (const { id, conversationId, fileFingerprint } of transcripts) {
-        const cwd = workspaces.get(conversationId);
-        nextListed.set(id, { fileFingerprint, cwd });
-        sources.push({ id, fingerprint: combineFingerprint(fileFingerprint, cwd) });
+        const summary = summaries.get(conversationId);
+        const cwd = summary?.cwd;
+        const title = summary?.title;
+        nextListed.set(id, { fileFingerprint, cwd, title });
+        sources.push({ id, fingerprint: combineFingerprint(fileFingerprint, cwd, title) });
       }
       listed = nextListed;
       return sources;
@@ -388,11 +436,26 @@ export function createAntigravityUsageStatistics(
     async readSource(id: string, signal: AbortSignal) {
       const expected = listed.get(id);
       const sessionId = conversationIdFromTranscript(id);
-      const cwd =
-        expected !== undefined ? expected.cwd : (await loadWorkspaces(signal)).get(sessionId);
+      let cwd: string | undefined;
+      let title: string | undefined;
+      if (expected !== undefined) {
+        cwd = expected.cwd;
+        title = expected.title;
+      } else {
+        const summary = (await loadSummaries(signal)).get(sessionId);
+        cwd = summary?.cwd;
+        title = summary?.title;
+      }
       let entries: HarnessUsageEntry[];
       try {
-        entries = await readAntigravityUsage(id, signal, cwd !== undefined ? { cwd } : undefined);
+        const options: ReadAntigravityUsageOptions | undefined =
+          cwd !== undefined || title !== undefined
+            ? {
+                ...(cwd !== undefined ? { cwd } : {}),
+                ...(title !== undefined ? { title } : {}),
+              }
+            : undefined;
+        entries = await readAntigravityUsage(id, signal, options);
       } catch (error) {
         // A listed transcript removed before it was opened is a changed source, not a failure.
         if (expected !== undefined && isMissing(error)) {
@@ -410,10 +473,10 @@ export function createAntigravityUsageStatistics(
             "Antigravity transcript changed while reading; refresh to retry",
           );
         }
-        const currentCwd = (await loadWorkspaces(signal)).get(sessionId);
-        if (currentCwd !== expected.cwd) {
+        const currentSummary = (await loadSummaries(signal)).get(sessionId);
+        if (currentSummary?.cwd !== expected.cwd || currentSummary?.title !== expected.title) {
           throw new HarnessUsageSourceChangedError(
-            "Antigravity conversation workspace changed while reading; refresh to retry",
+            "Antigravity conversation metadata changed while reading; refresh to retry",
           );
         }
       }

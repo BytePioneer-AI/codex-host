@@ -46,9 +46,12 @@ import type { GroupNode, SearchResultNode, SessionNode } from "../tree.ts";
 import { effectiveThreadDescendantCount } from "../thread-tree.ts";
 import {
   THREAD_REFERENCE_MIME,
+  beginThreadReferenceDrag,
+  clearThreadReferenceDrag,
   threadReferenceInsert,
 } from "@deepseek-ai/dsh-client-ui-conversation/thread-reference";
 import { SessionRowContent } from "./SessionRowContent.tsx";
+import { SessionMenuContent } from "./SessionMenuContent.tsx";
 import { InvertedClickGuard } from "./inverted-click.ts";
 import { useRelativeTimeText } from "./relative-time-clock.ts";
 import { sessionStatuses, SessionStatusDots } from "./session-status.tsx";
@@ -425,6 +428,9 @@ export function ProjectRowItem({
       }
       onDragEnd={drag?.end}
     >
+      {(currentLocation || menuOpen || touchDrag.dragging) && (
+        <span className={css.rowSurface} aria-hidden="true" />
+      )}
       <span className={clsx(css.slot, row.expanded && css.folderExpanded)}>
         {isRemoteFallback ? (
           <IconQueueOutlineRegular size={16} />
@@ -1036,12 +1042,23 @@ export const SessionNodeItem = memo(
                     ? node.id
                     : threadReferenceInsert(reference).clipboardText,
                 );
-                if (reference !== undefined)
+                if (reference !== undefined) {
                   e.dataTransfer.setData(THREAD_REFERENCE_MIME, JSON.stringify(reference));
+                  beginThreadReferenceDrag(reference, e.currentTarget);
+                } else {
+                  clearThreadReferenceDrag();
+                }
                 if (reorderable) drag?.start();
               }
         }
-        onDragEnd={!draggable ? undefined : (e) => drag?.end(e.dataTransfer.dropEffect === "copy")}
+        onDragEnd={
+          !draggable
+            ? undefined
+            : (e) => {
+                clearThreadReferenceDrag();
+                drag?.end(e.dataTransfer.dropEffect === "copy");
+              }
+        }
         onDragOver={
           drag === undefined
             ? undefined
@@ -1061,10 +1078,14 @@ export const SessionNodeItem = memo(
                 if (e.dataTransfer.dropEffect === "copy") return;
                 e.preventDefault();
                 e.stopPropagation();
+                clearThreadReferenceDrag();
                 drag.drop(rowHalf(e), e.dataTransfer.dropEffect);
               }
         }
       >
+        {(selected || menuOpen || Boolean(drag?.touchDragging)) && (
+          <span className={css.rowSurface} aria-hidden="true" />
+        )}
         <div className={css.sessionMain}>
           <SessionRowContent
             identityLabel={
@@ -1139,7 +1160,7 @@ export const SessionNodeItem = memo(
                     <StateDot state="ongoing" size={14} className={css.sectionMovingSpinner} />
                   ) : !row.blank ? (
                     <RelativeTimeLabel
-                      updatedAt={row.updatedAt}
+                      updatedAt={!expanded && tree !== undefined ? tree.updatedAt : row.updatedAt}
                       now={now}
                       variant="compact"
                       t={t}
@@ -1192,16 +1213,15 @@ export const SessionNodeItem = memo(
                       </button>
                     }
                   >
-                    {renderSlot(
-                      "sidebar.workspaces.session.menu.item",
-                      {
-                        sessionId: node.id,
-                        displayTitle: row.title,
-                        threadTreeChild: depth > 0,
-                        ...(markChildThreadsRead === undefined ? {} : { markChildThreadsRead }),
-                      },
-                      { hookContext: menuOpenState },
-                    )}
+                    <SessionMenuContent
+                      sessionId={node.id}
+                      displayTitle={row.title}
+                      threadTreeChild={depth > 0}
+                      markChildThreadsRead={markChildThreadsRead}
+                      renderSlot={renderSlot}
+                      menuOpenState={menuOpenState}
+                      t={t}
+                    />
                   </Menu>
                   <span className={css.quickActions}>
                     {renderSlot("sidebar.workspaces.session.row.action", {

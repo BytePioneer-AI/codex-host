@@ -15,6 +15,7 @@ import { kimiModelRef as encodeKimiModelRef } from "../src/models.js";
 import {
   harnessPermissionModeIdSchema,
   harnessThinkingOptionIdSchema,
+  hostTurnIdSchema,
 } from "@codexhost/shared-contracts";
 
 const records = [
@@ -257,6 +258,80 @@ describe("Kimi native rollback", () => {
     expect(await readFile(path.join(source, "agents", "main", "wire.jsonl"), "utf8")).toBe(
       original,
     );
+  });
+
+  it("rejects rollback while a reopened session has an active turn after an earlier session closed", async () => {
+    await save("source", records);
+    const native = vi.fn(async () => {
+      await save("derived", records.slice(0, 2));
+      return config;
+    });
+    const promptBlocked = Promise.withResolvers<{ stopReason: "end_turn" | "cancelled" }>();
+    const promptStarted = Promise.withResolvers<undefined>();
+    const closeSpies: Array<ReturnType<typeof vi.fn>> = [];
+    let transportIndex = 0;
+    const adapter = new KimiAdapter(
+      { environment: { KIMI_CODE_HOME: nativeHome } },
+      {
+        resolveExecutable: () => "kimi",
+        rollbackNativeSession: native,
+        createTransport: () => {
+          const idx = ++transportIndex;
+          const close = vi.fn(async () => undefined);
+          closeSpies.push(close);
+          return {
+            sessionId: "source",
+            isClosed: false,
+            setActivePromptHandler: vi.fn(),
+            setSessionEventHandler: vi.fn(),
+            inspect: vi.fn(),
+            cancel: vi.fn(async () => {
+              if (idx === 2) promptBlocked.resolve({ stopReason: "cancelled" });
+            }),
+            close,
+            openSession: vi.fn(async () => ({ sessionId: "source", configOptions: [] })),
+            setConfigOption: vi.fn(async () => []),
+            prompt: vi.fn(async () => {
+              if (idx === 2) {
+                promptStarted.resolve(undefined);
+                return promptBlocked.promise;
+              }
+              return { stopReason: "end_turn" as const };
+            }),
+          };
+        },
+      },
+    );
+    const sourceRef = createKimiNativeSessionRef("source", root);
+    const first = await adapter.open({ kind: "resume", nativeRef: sourceRef, cwd: root });
+    if (!first.ok) throw new Error(first.error.message);
+    await first.value.close();
+
+    const second = await adapter.open({ kind: "resume", nativeRef: sourceRef, cwd: root });
+    if (!second.ok) throw new Error(second.error.message);
+    try {
+      const started = await second.value.execute({
+        type: "turn.start",
+        turnId: hostTurnIdSchema.parse("active-turn-after-reopen"),
+        input: [{ type: "text", text: "still running" }],
+      });
+      expect(started.ok).toBe(true);
+      await promptStarted.promise;
+
+      expect(
+        await adapter.open({
+          kind: "rollbackLastTurn",
+          sourceRef,
+          cwd: root,
+        }),
+      ).toMatchObject({ ok: false, error: { code: "sessionBusy" } });
+      expect(native).not.toHaveBeenCalled();
+    } finally {
+      await adapter.close();
+      promptBlocked.resolve({ stopReason: "cancelled" });
+    }
+    expect(closeSpies[0]).toHaveBeenCalledTimes(1);
+    expect(closeSpies[1]).toHaveBeenCalledTimes(1);
   });
 });
 

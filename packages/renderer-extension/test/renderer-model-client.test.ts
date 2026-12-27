@@ -688,6 +688,8 @@ describe("Renderer fixed Model request client", () => {
     expect(Object.keys(client).sort()).toEqual([
       "acknowledgeReleaseAnnouncement",
       "checkUpdate",
+      "cleanManagedWorktrees",
+      "cleanStorageCache",
       "codexInstallation",
       "consumeCodexResetCredit",
       "credentialImports",
@@ -705,8 +707,9 @@ describe("Renderer fixed Model request client", () => {
       "getHarnessLaunchSettings",
       "getHarnessPreferences",
       "getHostExtensionSettings",
-      "getMacOsSigningStatus",
       "getReleaseAnnouncement",
+      "getStorageSummary",
+      "getWorktreeStorageSettings",
       "handoffCapabilities",
       "handoffThread",
       "harnessAuth",
@@ -732,12 +735,15 @@ describe("Renderer fixed Model request client", () => {
       "listHostExtensionCatalog",
       "listHostExtensions",
       "listLoadedSessions",
+      "listManagedWorktrees",
+      "listReleaseHistory",
       "listSessionImportSources",
       "listSkills",
       "listThreadOwnership",
       "openConsole",
       "openDesktopShell",
       "openHarnessWebUi",
+      "openStorageFolder",
       "openWeb",
       "patchHarnessPreferences",
       "readDelegationThread",
@@ -745,10 +751,10 @@ describe("Renderer fixed Model request client", () => {
       "readHostExtensionAsset",
       "readHostExtensionCatalogIcon",
       "readHostExtensionCatalogScreenshot",
+      "readThreadCwd",
       "readUpdateStatus",
       "recoverHostExtensions",
       "refreshCodexAccounts",
-      "removeMacOsSigning",
       "requestWebConnectDevices",
       "runtimeStatus",
       "selectThreadModel",
@@ -763,7 +769,7 @@ describe("Renderer fixed Model request client", () => {
       "setHarnessLaunchSettings",
       "setHostExtensionSettings",
       "setIdleReleaseSettings",
-      "setupMacOsSigning",
+      "setWorktreeStorageSettings",
       "setupSsh",
       "snapshotHostExtensions",
       "starGitHubRepository",
@@ -1516,6 +1522,36 @@ describe("Renderer fixed Model request client", () => {
     ]);
   });
 
+  it.each(["code", "jsonRpcCode"])(
+    "retries groups/list without includeThreads only for invalid params in %s",
+    async (key) => {
+      const invalid = Object.assign(new Error("Invalid params"), { [key]: -32602 });
+      const unavailable = Object.assign(new Error("Host unavailable"), { [key]: -32000 });
+      const sendRequest = vi
+        .fn()
+        .mockRejectedValueOnce(invalid)
+        .mockResolvedValueOnce({ rooms: [] })
+        .mockRejectedValueOnce(unavailable)
+        .mockRejectedValueOnce(invalid);
+      const client = createRendererModelClient([{ sendRequest }]);
+      if (!client) throw new Error("Synthetic Desktop surface client was not created");
+
+      const method = "codexhost/groups/list";
+      const params = { includeThreads: true };
+      await expect(client.sendDesktopSurfaceRequest?.(method, params)).resolves.toEqual({
+        rooms: [],
+      });
+      await expect(client.sendDesktopSurfaceRequest?.(method, params)).rejects.toBe(unavailable);
+      await expect(client.sendDesktopSurfaceRequest?.(method, {})).rejects.toBe(invalid);
+      expect(sendRequest.mock.calls).toEqual([
+        [method, params],
+        [method, {}],
+        [method, params],
+        [method, {}],
+      ]);
+    },
+  );
+
   it("enforces the Desktop surface method allowlist, starts Role threads, and forwards groups changed events", async () => {
     const sendRequest = vi
       .fn()
@@ -1828,5 +1864,25 @@ describe("Renderer fixed Model request client", () => {
       name: "RendererMethodUnavailableError",
       code: -32601,
     });
+  });
+
+  it("reads an existing thread's cwd via metadata-only thread/read", async () => {
+    const threadId = hostThreadIdSchema.parse("thread-cwd-1");
+    const sendRequest = vi
+      .fn()
+      .mockResolvedValueOnce({ thread: { id: threadId, cwd: "/repo/project-a" } })
+      .mockResolvedValueOnce({ thread: { id: "other-thread", cwd: "/repo/wrong" } })
+      .mockResolvedValueOnce({ thread: { id: threadId, cwd: "   " } });
+    const client = createRendererModelClient([{ sendRequest }]);
+    if (!client?.readThreadCwd) throw new Error("Missing readThreadCwd");
+
+    await expect(client.readThreadCwd(threadId)).resolves.toBe("/repo/project-a");
+    await expect(client.readThreadCwd(threadId)).resolves.toBeNull();
+    await expect(client.readThreadCwd(threadId)).resolves.toBeNull();
+    expect(sendRequest.mock.calls).toEqual([
+      ["thread/read", { threadId, includeTurns: false }],
+      ["thread/read", { threadId, includeTurns: false }],
+      ["thread/read", { threadId, includeTurns: false }],
+    ]);
   });
 });

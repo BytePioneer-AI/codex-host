@@ -10,7 +10,7 @@ import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/c
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import { groupsApi } from "../src/client/groups/api.ts";
-import { zh } from "../src/client/groups/locales.ts";
+import zh from "../src/client/groups/locales/zh.json";
 import {
   canSaveQueuedItemEdit,
   formatWaitingMembersSummary,

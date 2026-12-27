@@ -1,46 +1,36 @@
-/** Route composer clicks through the live reference owner without editing the draft. */
-import {
-  $getNearestNodeFromDOMNode,
-  $getSelection,
-  $isRangeSelection,
-  CLICK_COMMAND,
-  COMMAND_PRIORITY_LOW,
-} from "lexical";
-import type { LexicalEditor } from "lexical";
+import type { EditorView } from "prosemirror-view";
 import type { ReferenceInsert } from "../../contract/draft-editor.ts";
-import { $isReferenceChipNode } from "./chip-node.tsx";
-import { TextRefNode } from "./text-ref.ts";
+import type { ChipAttrs } from "./projection.ts";
 
-/**
- * Install preview activation for atomic chips and editable reference tokens.
- * @param editor - composer editor.
- * @param open - live source routing; false preserves ordinary editor handling.
- * @returns command disposer.
- */
-export function registerReferenceActivation(
-  editor: LexicalEditor,
+export function activateReference(
+  view: EditorView,
+  event: MouseEvent,
   open: (
     source: string | undefined,
     reference: Pick<ReferenceInsert, "ref" | "appearance">,
   ) => boolean,
-): () => void {
-  return editor.registerCommand(
-    CLICK_COMMAND,
-    (event) => {
-      if (event.target === null || event.button !== 0 || event.detail > 1) return false;
-      const selection = $getSelection();
-      if ($isRangeSelection(selection) && !selection.isCollapsed()) return false;
-      const node = $getNearestNodeFromDOMNode(event.target as Node);
-      if ($isReferenceChipNode(node)) {
-        if (node.isInvalid()) return false;
-        const appearance = node.getAppearance();
-        return open(node.getSource(), {
-          ref: node.getReference(),
-          ...(appearance === undefined ? {} : { appearance }),
-        });
-      }
-      return node instanceof TextRefNode && open(undefined, { ref: node.getTextContent() });
-    },
-    COMMAND_PRIORITY_LOW,
-  );
+): boolean {
+  if (
+    !(event.target instanceof Element) ||
+    event.button !== 0 ||
+    event.detail > 1 ||
+    !view.state.selection.empty
+  )
+    return false;
+  const chip = event.target.closest("[data-composer-chip]");
+  if (chip) {
+    const pos = view.posAtDOM(chip, 0, -1);
+    const node = view.state.doc.nodeAt(pos);
+    if (node?.type.name !== "reference_chip") return false;
+    const attrs = node.attrs as ChipAttrs;
+    return (
+      !attrs.invalid &&
+      open(attrs.source, {
+        ref: attrs.ref,
+        ...(attrs.appearance == null ? {} : { appearance: attrs.appearance }),
+      })
+    );
+  }
+  const token = event.target.closest("[data-composer-text-ref]");
+  return token !== null && open(undefined, { ref: token.textContent ?? "" });
 }

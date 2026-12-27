@@ -16,7 +16,8 @@ import type { RolesPageCatalogState, RolesPageStoreState } from "../src/client/r
 import { groupsApi, setGroupRpcTransport } from "../src/client/groups/api.ts";
 import { isRemoteGroupPeerOffline, remoteSessionHostIdOf } from "../src/client/groups/derive.ts";
 import { GroupEditorModal } from "../src/client/groups/GroupEditorModal.tsx";
-import { en as groupsEn, type GroupsLocaleKey } from "../src/client/groups/locales.ts";
+import groupsEn from "../src/client/groups/locales/en.json";
+import { type GroupsLocaleKey } from "../src/client/groups/locales.ts";
 import { createRoomMemberConfigCache } from "../src/client/groups/member-config-cache.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

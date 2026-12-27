@@ -1089,6 +1089,55 @@ describe("Cross-Host Mixed Group Chat (GroupRoomHost + RemoteGroupMemberCoordina
     await waitFor(() => h.peerA.startTurnCalls.length === 2);
   });
 
+  it("rechecks a group steer after discovering and probing the remote bridges", async () => {
+    const { createRemoteGroupMemberBridge } = await import("../src/group-remote-members.js");
+    const { writeFileSync, mkdirSync } = await import("node:fs");
+    const root = mkdtempSync(path.join(tmpdir(), "cx-steer-probe-"));
+    const dir = path.join(root, "peer-delegation-bridges");
+    try {
+      mkdirSync(dir);
+      for (const port of [4400, 4401])
+        writeFileSync(
+          path.join(dir, "bridge-" + port + ".json"),
+          JSON.stringify({
+            version: 1,
+            instanceId: "probe-" + port,
+            pid: process.pid,
+            endpoint: "http://127.0.0.1:" + port,
+            token: "a".repeat(64),
+            startedAt: Date.now(),
+          }),
+          { mode: 0o600 },
+        );
+      let paused = false;
+      const sent: string[] = [];
+      const bridge = createRemoteGroupMemberBridge(
+        { CODEXHOST_DATA_DIR: root },
+        {
+          fetchImpl: async (_url, options) => {
+            const { operation } = JSON.parse(String(options?.body));
+            if (operation === "hostStatus") paused = true;
+            else sent.push(operation);
+            return Response.json({ ok: true, value: { hostId: PEER_A, online: true } });
+          },
+        },
+      );
+      await expect(
+        bridge.call(
+          { operation: "steerTurn", hostId: PEER_A, input: { context: "correction" } },
+          {
+            beforeSend: () => {
+              if (paused) throw new Error("paused while probing");
+            },
+          },
+        ),
+      ).rejects.toThrow("paused while probing");
+      expect(sent).toEqual([]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("classifies ECONNREFUSED as notStarted while routing post-send ECONNRESET into bounded clientUserMessageId recovery without duplicate execution", async () => {
     const { createRemoteGroupMemberBridge } = await import("../src/group-remote-members.ts");
     const { writeFileSync, mkdirSync } = await import("node:fs");

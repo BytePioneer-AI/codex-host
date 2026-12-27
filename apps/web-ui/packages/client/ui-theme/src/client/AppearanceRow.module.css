@@ -1,20 +1,5 @@
 /* Appearance row: three miniature UI preview cards with unmistakable selection ring. */
 
-.group {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 16px 0;
-  border-bottom: 0.5px solid var(--dsw-alias-border-l2);
-}
-
-.title {
-  font-size: var(--dsw-font-s-14-font-size);
-  font-weight: var(--dsw-font-ui-weight, 430);
-  line-height: var(--dsw-font-s-14-line-height);
-  color: var(--dsw-alias-label-primary);
-}
-
 .cubeRow {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -231,10 +216,6 @@
 }
 
 @media (max-width: 640px) {
-  .group {
-    padding: 14px 0;
-  }
-
   .cubeRow {
     gap: 10px;
   }

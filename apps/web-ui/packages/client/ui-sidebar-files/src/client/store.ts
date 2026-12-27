@@ -14,6 +14,7 @@ import { defineStore, type EngineStoreHandle } from "@deepseek-ai/dsh-client-sto
 import type { RemoteFailure } from "@deepseek-ai/dsh-api-remotes/client";
 import type { TabId } from "@deepseek-ai/dsh-client-ui-dockkit";
 import type { WorkspaceDirectoryEntry } from "@deepseek-ai/dsh-api-workspace-files/types";
+import { childPath } from "./root.ts";
 
 /**
  * One directory's contents, as one expanded level of the tree.
@@ -132,13 +133,14 @@ export function createFilesStore(): EngineStoreHandle<FilesState, FilesActions> 
           );
           for (const entry of previous.level.entries) {
             if (entry.type !== "directory" || directories.has(entry.name)) continue;
-            const removed = `${path.replace(/[/\\]+$/, "")}/${entry.name}`;
+            const removed = childPath(path, entry.name);
+            const removedPrefix = `${removed.replace(/[/\\]+$/u, "")}/`;
             state.expanded = state.expanded.filter(
-              (value) => value !== removed && !value.startsWith(`${removed}/`),
+              (value) => value !== removed && !value.startsWith(removedPrefix),
             );
             state.levels = Object.fromEntries(
               Object.entries(state.levels).filter(
-                ([key]) => key !== removed && !key.startsWith(`${removed}/`),
+                ([key]) => key !== removed && !key.startsWith(removedPrefix),
               ),
             );
           }

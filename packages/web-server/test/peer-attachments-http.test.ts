@@ -410,14 +410,26 @@ it("serves verified images within workspace or Web storage and blocks escapes, n
   assert.equal(conditionalHead.status, 304);
   assert.equal(conditionalHead.headers.get("etag"), etag);
 
-  // 200 for WebImages, WebFiles, and outside-workspace absolute PNG paths (including projectless known thread)
-  for (const [threadId, targetPath] of [
+  // 200 for WebImages, WebFiles, outside-workspace paths (including `..` and symlinks), and projectless known thread
+  const outsideSibling = join(root, "sibling.png");
+  writeFileSync(outsideSibling, PNG_BYTES);
+  const allowedCases: Array<[string, string]> = [
     ["thread-1", storedImage],
     ["projectless-1", storedImage],
     ["thread-1", uploadedFilePngPath],
     ["thread-1", outsidePng],
     ["projectless-1", outsidePng],
-  ] as const) {
+    ["thread-1", "../sibling.png"],
+    ["thread-1", `${outside}/../${outside.split(/[/\\]/u).at(-1)}/secret.png`],
+    ...(process.platform !== "win32"
+      ? ([
+          ["thread-1", "escape-file.png"],
+          ["thread-1", "escape-dir/secret.png"],
+          ["thread-1", outsideSymlinkPng],
+        ] as Array<[string, string]>)
+      : []),
+  ];
+  for (const [threadId, targetPath] of allowedCases) {
     const res = await fetch(
       `${srv.origin}/api/peer/v1/file?${new URLSearchParams({ threadId, path: targetPath })}`,
     );
@@ -450,9 +462,7 @@ it("serves verified images within workspace or Web storage and blocks escapes, n
     ["unknown-thread", storedImage],
     ["unknown-thread", outsidePng],
     ["projectless-1", "sub/diagram.png"],
-    ["thread-1", join("..", "..", "etc", "passwd")],
-    ["thread-1", "../secret.png"],
-    ["thread-1", `${outside}/../secret.png`],
+    ["thread-1", "//server/share/secret.png"],
     ["thread-1", "sub/missing.png"],
     ["thread-1", insideTxt],
     ["thread-1", insideFakePng],
@@ -460,13 +470,6 @@ it("serves verified images within workspace or Web storage and blocks escapes, n
     ["thread-1", outsideTxt],
     ["thread-1", outsideFakePng],
     ["thread-1", uploadedFileTxtPath],
-    ...(process.platform !== "win32"
-      ? ([
-          ["thread-1", "escape-file.png"],
-          ["thread-1", "escape-dir/secret.png"],
-          ["thread-1", outsideSymlinkPng],
-        ] as Array<[string, string]>)
-      : []),
   ];
   for (const [threadId, targetPath] of forbiddenCases) {
     const res = await fetch(
@@ -483,11 +486,11 @@ it("serves verified images within workspace or Web storage and blocks escapes, n
   }
 });
 
-it("blocks parent-directory symlink replacement TOCTOU between realpath and open", async (t) => {
+it("rejects non-regular files and files replaced between lstat and open", async (t) => {
   if (process.platform === "win32") return;
-  const root = mkdtempSync(join(tmpdir(), "peer-file-toctou-"));
+  const root = mkdtempSync(join(tmpdir(), "peer-file-swap-"));
   const workspace = join(root, "workspace");
-  const outside = mkdtempSync(join(tmpdir(), "peer-file-toctou-out-"));
+  const outside = mkdtempSync(join(tmpdir(), "peer-file-swap-out-"));
   t.after(() => {
     rmSync(root, { recursive: true, force: true });
     rmSync(outside, { recursive: true, force: true });
@@ -503,7 +506,10 @@ it("blocks parent-directory symlink replacement TOCTOU between realpath and open
   const images = new WebImages(data);
   const files = new WebFiles(data, images);
 
-  // Swap `workspace/sub` to a symlink pointing outside right before `open` (after `realpath` & `preStat`).
+  // Directory cannot be read as an image
+  assert.equal(await readVerifiedAttachmentFile(subDir, workspace, { files, images }), "missing");
+
+  // Replacing the resolved file with another inode between lstat and open returns missing
   let swapped = false;
   const result = await readVerifiedAttachmentFile(
     insidePng,
@@ -517,8 +523,8 @@ it("blocks parent-directory symlink replacement TOCTOU between realpath and open
       open: async (targetPath, flags) => {
         if (!swapped) {
           swapped = true;
-          renameSync(subDir, join(workspace, "sub-original"));
-          symlinkSync(outside, subDir);
+          renameSync(insidePng, join(subDir, "diagram-original.png"));
+          writeFileSync(insidePng, PNG_BYTES);
         }
         return open(targetPath, flags);
       },
@@ -526,72 +532,4 @@ it("blocks parent-directory symlink replacement TOCTOU between realpath and open
   );
   assert.equal(swapped, true);
   assert.equal(result, "missing");
-
-  // Also test swapping before preStat (right after realpath check)
-  const subDir2 = join(workspace, "sub2");
-  mkdirSync(subDir2, { recursive: true });
-  const insidePng2 = join(subDir2, "diagram.png");
-  writeFileSync(insidePng2, PNG_BYTES);
-  let swappedAfterRealpath = false;
-  let realpathCalls = 0;
-  const resultAfterRealpath = await readVerifiedAttachmentFile(
-    insidePng2,
-    workspace,
-    { files, images },
-    {
-      lstat,
-      stat,
-      open,
-      platform: process.platform,
-      realpath: (async (targetPath, options) => {
-        const resolved =
-          options === "buffer" || (typeof options === "object" && options?.encoding === "buffer")
-            ? await realpath(targetPath, { encoding: "buffer" })
-            : await realpath(targetPath, options);
-        realpathCalls++;
-        if (realpathCalls === 2 && !swappedAfterRealpath) {
-          swappedAfterRealpath = true;
-          renameSync(subDir2, join(workspace, "sub2-original"));
-          symlinkSync(outside, subDir2);
-        }
-        return resolved;
-      }) as typeof realpath,
-    },
-  );
-  assert.equal(swappedAfterRealpath, true);
-  assert.equal(resultAfterRealpath, "missing");
-
-  // Swapping the workspace root itself to a symlink pointing outside right after realpath must also be rejected.
-  const workspaceToSwap = join(root, "workspace-root-swap");
-  mkdirSync(workspaceToSwap, { recursive: true });
-  const rootInsidePng = join(workspaceToSwap, "diagram.png");
-  writeFileSync(rootInsidePng, PNG_BYTES);
-  let swappedWorkspaceRoot = false;
-  let rootSwapRealpathCalls = 0;
-  const resultRootSwap = await readVerifiedAttachmentFile(
-    rootInsidePng,
-    workspaceToSwap,
-    { files, images },
-    {
-      lstat,
-      stat,
-      open,
-      platform: process.platform,
-      realpath: (async (targetPath, options) => {
-        const resolved =
-          options === "buffer" || (typeof options === "object" && options?.encoding === "buffer")
-            ? await realpath(targetPath, { encoding: "buffer" })
-            : await realpath(targetPath, options);
-        rootSwapRealpathCalls++;
-        if (rootSwapRealpathCalls === 2 && !swappedWorkspaceRoot) {
-          swappedWorkspaceRoot = true;
-          renameSync(workspaceToSwap, join(root, "workspace-root-swap-original"));
-          symlinkSync(outside, workspaceToSwap);
-        }
-        return resolved;
-      }) as typeof realpath,
-    },
-  );
-  assert.equal(swappedWorkspaceRoot, true);
-  assert.equal(resultRootSwap, "missing");
 });

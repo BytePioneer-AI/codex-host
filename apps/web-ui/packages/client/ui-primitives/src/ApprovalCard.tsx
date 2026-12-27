@@ -7,6 +7,7 @@ import {
 } from "./icons/index.tsx";
 import { Menu, type MenuItem } from "./Menu.tsx";
 import { focusWithoutRing } from "./focus.ts";
+import { triggerMobileHapticImpact } from "./mobile-haptics.ts";
 import { isBehindModal, topModal } from "./useModalLayer.ts";
 import css from "./ApprovalCard.module.css";
 
@@ -278,6 +279,11 @@ export function ApprovalCard({
   const allowMenuActive = allowMenuOpen && secondaryAllows.length > 0;
   const denyMenuActive = denyMenuOpen && secondaryDenies.length > 0;
 
+  const dispatchAction = (action: ApprovalCardAction): void => {
+    triggerMobileHapticImpact(action.effect === "deny" ? "light" : "medium");
+    onAction(action);
+  };
+
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
     if (busy || allowMenuActive || denyMenuActive) return;
     const element = event.target as Element;
@@ -305,7 +311,7 @@ export function ApprovalCard({
       event.keyCode === 229
     )
       return;
-    onAction(target);
+    dispatchAction(target);
   };
 
   const isTerminal = meta === "bash" || meta === "shell" || Boolean(trimmedCommand);
@@ -346,7 +352,7 @@ export function ApprovalCard({
           onClick={() => {
             setAllowMenuOpen(false);
             setDenyMenuOpen(false);
-            onAction(primaryDeny);
+            dispatchAction(primaryDeny);
           }}
         >
           <span className={css.btnLabel}>{primaryDeny.label}</span>
@@ -367,7 +373,7 @@ export function ApprovalCard({
           onClick={() => {
             setAllowMenuOpen(false);
             setDenyMenuOpen(false);
-            onAction(primaryDeny);
+            dispatchAction(primaryDeny);
           }}
         >
           <span className={css.btnLabel}>{primaryDeny.label}</span>
@@ -407,7 +413,7 @@ export function ApprovalCard({
         onSelect={(id) => {
           setDenyMenuOpen(false);
           const chosen = actionById.get(id);
-          if (chosen !== undefined) onAction(chosen);
+          if (chosen !== undefined) dispatchAction(chosen);
         }}
         anchor={denySplitTrigger}
         className={css.splitMenuAnchor}
@@ -428,7 +434,7 @@ export function ApprovalCard({
           onClick={() => {
             setAllowMenuOpen(false);
             setDenyMenuOpen(false);
-            onAction(primaryAllow);
+            dispatchAction(primaryAllow);
           }}
         >
           <span className={css.btnLabel}>{primaryAllow.label}</span>
@@ -449,7 +455,7 @@ export function ApprovalCard({
           onClick={() => {
             setAllowMenuOpen(false);
             setDenyMenuOpen(false);
-            onAction(primaryAllow);
+            dispatchAction(primaryAllow);
           }}
         >
           <span className={css.btnLabel}>{primaryAllow.label}</span>
@@ -489,7 +495,7 @@ export function ApprovalCard({
         onSelect={(id) => {
           setAllowMenuOpen(false);
           const chosen = actionById.get(id);
-          if (chosen !== undefined) onAction(chosen);
+          if (chosen !== undefined) dispatchAction(chosen);
         }}
         anchor={splitTrigger}
         className={css.splitMenuAnchor}

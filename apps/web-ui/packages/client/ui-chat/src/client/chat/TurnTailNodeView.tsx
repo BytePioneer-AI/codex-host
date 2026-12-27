@@ -1,4 +1,4 @@
-import { memo, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import type { PropsRenderSlots } from "@deepseek-ai/dsh-client-ui-slots";
 import type { ChatNodeViewProps, TurnTailOwnerProps } from "../contract/slots.ts";
 import { MessageIconActions } from "./MessageIconActions.tsx";
@@ -39,6 +39,7 @@ export const TurnTailNodeView = memo(function TurnTailNodeView({
   readOnly,
   openFile,
   forkAt,
+  messageFork,
   handoffAt,
   bringToMain,
   loadTurnDiffs,
@@ -50,27 +51,40 @@ export const TurnTailNodeView = memo(function TurnTailNodeView({
 }: TurnTailNodeViewProps) {
   const historyReady = useSession((snapshot) => snapshot.openState === "open");
   const forking = useRef(false);
-  const [forkPending, setForkPending] = useState(false);
-  const [forkError, setForkError] = useState<string>();
+  const mounted = useRef(true);
+  const [localForkPending, setLocalForkPending] = useState(false);
+  const [localForkError, setLocalForkError] = useState<string>();
+  useEffect(
+    () => () => {
+      mounted.current = false;
+    },
+    [],
+  );
   const data = node.data;
   const nodeStore = useChat((snapshot) => snapshot.nodes);
   const hasLaterChatNode = useChat(
-    (snapshot) =>
-      (lastContent(snapshot, data.turn, true)?.anchorSeq ?? -1) >
-      (data.closing?.finalNode.seq ?? data.seq),
+    (snapshot) => (lastContent(snapshot, data.turn, true)?.anchorSeq ?? -1) > data.seq,
   );
-  const endsWithResponse = useChat((snapshot) => {
-    if (snapshot.timeline.turnOrder.at(-1) !== data.turn) return false;
+  const isLatestCompletedTurn = useChat((snapshot) => {
+    let latestCompletedTurn: number | undefined;
+    for (let index = snapshot.timeline.turnOrder.length - 1; index >= 0; index -= 1) {
+      const candidateTurn = snapshot.timeline.turnOrder[index];
+      if (candidateTurn === undefined) continue;
+      if (snapshot.timeline.turns.get(candidateTurn)?.data.get("turn-tail") !== undefined) {
+        latestCompletedTurn = candidateTurn;
+        break;
+      }
+    }
+    if (latestCompletedTurn !== data.turn) return false;
+    if (data.closing === null) return !data.branchUnavailable;
     const last = lastContent(snapshot, data.turn, false);
-    const block =
-      last?.kind === "assistant-step"
-        ? last.data.blocks.findLast(
-            (candidate) =>
-              (candidate.kind !== "text" && candidate.kind !== "reasoning") ||
-              candidate.text.trim() !== "",
-          )
-        : undefined;
-    return block !== undefined && hasAssistantReplyContent([block]);
+    if (last?.kind !== "assistant-step") return !data.branchUnavailable;
+    const block = last.data.blocks.findLast(
+      (candidate) =>
+        (candidate.kind !== "text" && candidate.kind !== "reasoning") ||
+        candidate.text.trim() !== "",
+    );
+    return !data.branchUnavailable || (block !== undefined && hasAssistantReplyContent([block]));
   });
   const turn =
     node.location.kind === "turn" || node.location.kind === "step" ? node.location.turn : undefined;
@@ -79,7 +93,10 @@ export const TurnTailNodeView = memo(function TurnTailNodeView({
   const closing = data.closing;
   const owner: TurnTailOwnerProps = { turn, seq: closing?.finalNode.seq ?? data.seq, openFile };
   const tail = readOnly === true ? null : renderSlot("conversation.chat.turnTail", owner);
-  if (closing === null)
+  const canFork = messageFork !== undefined || forkAt !== undefined;
+  const canShowTurnBoundaryActions =
+    closing !== null || (!data.branchUnavailable && (canFork || handoffAt !== undefined));
+  if (!canShowTurnBoundaryActions)
     return tail === null ? null : (
       <div className={css.root} data-turn-tail={data.turn}>
         {tail}
@@ -87,17 +104,29 @@ export const TurnTailNodeView = memo(function TurnTailNodeView({
     );
   // Interruption-frozen partials carry no messageId, so they address no
   // durable message and contribute no per-message actions.
-  const messageId = closing.finalNode.messageId;
+  const messageId = closing?.finalNode.messageId;
   const assistantActions =
     readOnly === true || messageId === undefined
       ? null
       : renderSlot("conversation.chat.assistant-actions", { messageId });
-  const replyText = assistantText(closing.blocks);
+  const replyText = closing === null ? undefined : assistantText(closing.blocks);
+  const branchPending =
+    messageFork !== undefined ? messageFork.pendingSeq === data.seq : localForkPending;
+  const branchDisabled =
+    messageFork !== undefined
+      ? messageFork.pendingSeq !== null && messageFork.pendingSeq !== data.seq
+      : false;
+  const forkError =
+    messageFork !== undefined
+      ? messageFork.error?.seq === data.seq
+        ? messageFork.error.message
+        : undefined
+      : localForkError;
   return (
     <div
       className={css.root}
       data-turn-tail={data.turn}
-      data-actions-reveal={endsWithResponse ? "always" : "hover"}
+      data-actions-reveal={isLatestCompletedTurn ? "always" : "hover"}
     >
       <TurnChangesCard
         nodeStore={nodeStore}
@@ -113,33 +142,43 @@ export const TurnTailNodeView = memo(function TurnTailNodeView({
         time={time}
         clock="end"
         onBringToMain={
-          bringToMain !== undefined && messageId !== undefined && replyText.trim().length > 0
+          bringToMain !== undefined &&
+          messageId !== undefined &&
+          replyText !== undefined &&
+          replyText.trim().length > 0
             ? () => bringToMain(replyText)
             : undefined
         }
         // The branch action owns boundary resolution: it sends the real
         // turn/end seq it already has, and the Host cuts exactly there.
         onBranch={
-          forkAt === undefined
+          !canFork
             ? undefined
             : () => {
-                if (forking.current || !historyReady) return;
+                if (!historyReady) return;
+                if (messageFork !== undefined) {
+                  messageFork.fork(data.seq);
+                  return;
+                }
+                if (forkAt === undefined || forking.current) return;
                 forking.current = true;
-                setForkPending(true);
-                setForkError(undefined);
-                void forkAt(data.seq)
+                setLocalForkPending(true);
+                setLocalForkError(undefined);
+                void Promise.resolve()
+                  .then(() => forkAt(data.seq))
                   .catch((error: unknown) => {
-                    setForkError(error instanceof Error ? error.message : String(error));
+                    if (!mounted.current) return;
+                    setLocalForkError(error instanceof Error ? error.message : String(error));
                   })
                   .finally(() => {
                     forking.current = false;
-                    setForkPending(false);
+                    if (mounted.current) setLocalForkPending(false);
                   });
               }
         }
-        branchUnavailable={
-          !historyReady || forkPending || data.branchUnavailable || hasLaterChatNode
-        }
+        branchPending={branchPending}
+        branchDisabled={branchDisabled}
+        branchUnavailable={!historyReady || data.branchUnavailable || hasLaterChatNode}
         onHandoff={
           handoffAt === undefined
             ? undefined
@@ -154,7 +193,9 @@ export const TurnTailNodeView = memo(function TurnTailNodeView({
         t={t}
       />
       {forkError !== undefined && (
-        <p role="alert">{t("message.branchFailed", { message: forkError })}</p>
+        <p role="alert" className={css.forkError}>
+          {t("message.branchFailed", { message: forkError })}
+        </p>
       )}
     </div>
   );

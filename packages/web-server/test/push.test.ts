@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createECDH, randomBytes } from "node:crypto";
 import { createServer } from "node:http";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, statSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it, type TestContext } from "node:test";
@@ -9,6 +9,8 @@ import webpush from "web-push";
 import { PushNotifier } from "../src/push.ts";
 import { DataDir } from "../src/store.ts";
 import { RpcRegistry } from "../src/transport.ts";
+
+type Subscription = Parameters<typeof webpush.sendNotification>[0];
 
 function proxyEnvironment(t: TestContext, values: NodeJS.ProcessEnv) {
   const names = [
@@ -191,16 +193,70 @@ it(
   },
 );
 
-it("keeps subscriptions after a timeout so later notifications can succeed", async (t) => {
-  const { push } = fixture(t);
+it("keeps re-registered subscriptions when older deliveries return 404 or 410", async (t) => {
+  const healthy = "https://push.example.test/healthy";
+  const renewed = [404, 410].map((statusCode) => ({
+    endpoint: `https://push.example.test/${statusCode}`,
+    keys: { p256dh: `new-key-${statusCode}`, auth: `new-auth-${statusCode}` },
+    statusCode,
+    delivery: Promise.withResolvers<void>(),
+  }));
+  const endpoints = [healthy, ...renewed.map((entry) => entry.endpoint)];
+  const { data, push } = fixture(t, endpoints);
+  const rpc = new RpcRegistry();
+  push.register(rpc);
+  const send = t.mock.method(webpush, "sendNotification", async ({ endpoint }: Subscription) => {
+    await renewed.find((entry) => entry.endpoint === endpoint)?.delivery.promise;
+  });
+  const message = { kind: "turn", title: "Test", body: "Body" } as const;
+  const delivering = push.notify(message);
+  assert.deepEqual(
+    send.mock.calls.map((call) => call.arguments[0]?.endpoint),
+    endpoints,
+  );
+
+  for (const { endpoint, keys } of renewed) {
+    assert.deepEqual(
+      await rpc.dispatch("codexhost/pushSubscribe", { args: { subscription: { endpoint, keys } } }),
+      { ok: true, value: { subscribed: true, subscriptions: 3 } },
+    );
+  }
+  const file = data.path("push-subscriptions.json");
+  // Make an unnecessary save observable even on filesystems with coarse timestamps.
+  const savedAt = new Date("2020-01-01T00:00:00Z");
+  utimesSync(file, savedAt, savedAt);
+  for (const { delivery, statusCode } of renewed) delivery.reject({ statusCode });
+  assert.equal(await delivering, 1);
+
+  send.mock.mockImplementation(async () => {});
+  send.mock.resetCalls();
+  assert.equal(await new PushNotifier(data).notify(message), 3);
+  assert.deepEqual(
+    send.mock.calls.map(({ arguments: [{ endpoint, keys }] }) => ({ endpoint, keys })),
+    [
+      { endpoint: healthy, keys: { p256dh: "test-key", auth: "test-auth" } },
+      ...renewed.map(({ endpoint, keys }) => ({ endpoint, keys })),
+    ],
+  );
+  assert.equal(statSync(file).mtimeMs, savedAt.getTime());
+});
+
+it("drops gone subscriptions and keeps timed-out subscriptions for later notifications", async (t) => {
+  const healthy = "https://push.example.test/healthy";
+  const gone = [404, 410].map((status) => `https://push.example.test/${status}`);
+  const { data, push } = fixture(t, [healthy, ...gone]);
   const log = t.mock.method(console, "error", () => {});
   let attempts = 0;
-  t.mock.method(webpush, "sendNotification", async () => {
+  t.mock.method(webpush, "sendNotification", async ({ endpoint }: Subscription) => {
+    if (endpoint === gone[0]) throw { statusCode: 404 };
+    if (endpoint === gone[1]) throw { statusCode: 410 };
     if (attempts++ === 0) throw new Error("Socket timeout");
   });
   const message = { kind: "turn", title: "Test", body: "Body" } as const;
   assert.equal(await push.notify(message), 0);
   assert.equal(push.subscriptionCount, 1);
   assert.equal(log.mock.calls.length, 1);
-  assert.equal(await push.notify(message), 1);
+  const reopened = new PushNotifier(data);
+  assert.equal(reopened.subscriptionCount, 1);
+  assert.equal(await reopened.notify(message), 1);
 });

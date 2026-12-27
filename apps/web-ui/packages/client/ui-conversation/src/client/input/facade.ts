@@ -1,5 +1,5 @@
 /**
- * SessionInput shell: owns the per-session Lexical editor (text + chip
+ * SessionInput shell: owns the per-session draft editor (text + chip
  * truth) and the pure SubmitMachine (phase/claim/attempt), and choreographs
  * everything between them — projections and InputState publication, the
  * scoped-event application verbs, the submit transaction plumbing
@@ -21,7 +21,6 @@ import {
   type ObservableSnapshot,
   type SnapshotStore,
 } from "@deepseek-ai/dsh-client-store";
-import { $getRoot, type LexicalEditor } from "lexical";
 import type {
   CommandClaim,
   ComposerPrimaryAction,
@@ -46,6 +45,7 @@ import type {
   ArbitrateKey,
   ArbitrateOutcome,
   ComposerKeyboard,
+  DraftEditorHandle,
   DraftInput,
   DraftSnapshot,
   Occurrence,
@@ -57,6 +57,7 @@ import type {
   MessageSubmission,
   MessageSubmissionState,
 } from "../contract/composer-submission.ts";
+import type { PasteMarkdownMode } from "../../submission-settings.ts";
 import { SubmitMachine } from "./machine.ts";
 import { resolveDraftInput, snapshotDraft } from "../draft.ts";
 import { DraftEditorRuntime } from "./editor/runtime.ts";
@@ -65,19 +66,14 @@ import {
   composeAnnotatedMessage,
   type ResponseAnnotation,
 } from "@codexhost/shared-contracts/annotations";
-
-function copyAnnotationInput(
-  annotation: DraftResponseAnnotationInput,
-): DraftResponseAnnotationInput {
-  return {
-    text: annotation.text.trim(),
-    ...(annotation.annotation === undefined ? {} : { annotation: annotation.annotation }),
-    ...(annotation.from === undefined ? {} : { from: annotation.from }),
-    ...(annotation.sourceId === undefined ? {} : { sourceId: annotation.sourceId }),
-    ...(annotation.seq === undefined ? {} : { seq: annotation.seq }),
-    ...(annotation.anchor === undefined ? {} : { anchor: annotation.anchor }),
-  };
-}
+import {
+  applyAttachmentReplacementState,
+  copyAnnotationInput,
+  loadedPrompts,
+  pruneAttachmentReplacementState,
+  type AttachmentReplacementTransfer,
+  type LoadedPrompt,
+} from "./facade-helpers.ts";
 
 /** Popup face the shell needs (dismissal only; typed structurally to avoid a value import). */
 export interface PopupDismissFace {
@@ -135,7 +131,7 @@ export interface SessionInputDeps {
     unsupportedNotice(token: string): string;
   };
   /** Fallback draft writer used when no view-scoped Conversation store is bound. */
-  fallbackPersistDraft?: ((draft: DraftSnapshot) => void) | undefined;
+  fallbackPersistDraft?: ((draft: DraftSnapshot) => boolean | void) | undefined;
   /** Retain the owning Session binding while an asynchronous submit flight is unsettled. */
   retainSession?: (() => { release(): void } | undefined) | undefined;
   /** Record a default submission once its prompt requestId is minted. */
@@ -143,6 +139,8 @@ export interface SessionInputDeps {
     ((requestId: string, snapshot: SubmittedDraftSnapshot) => void) | undefined;
   /** Mark a minted requestId as already restored by failed-send handling. */
   onSubmissionFailed?: ((requestId: string) => void) | undefined;
+  /** Live Markdown-paste mode preference read by the composer editor on paste. */
+  pasteMarkdownMode?: (() => PasteMarkdownMode) | undefined;
 }
 
 /** Guard tier from the machine phase. */
@@ -172,41 +170,6 @@ function projectionContentChanged(prev: EditorProjection, next: EditorProjection
 const EMPTY_QUEUE: InboxState["next-turn"] = [];
 const MAX_SUBMITTED_ANNOTATION_ANCHORS = 32;
 
-/** One recallable prompt; a run of consecutive identical prompts folds into one, spanning `oldest`..`newest`. */
-interface LoadedPrompt {
-  readonly text: string;
-  readonly newest: SessionSeq;
-  oldest: SessionSeq;
-}
-
-/**
- * The recallable human prompts of a loaded event window, newest first:
- * their joined text blocks, skipping prompts without text and folding
- * consecutive repeats.
- * @param entries - the loaded window, oldest first.
- * @returns prompts newest first.
- */
-function loadedPrompts(entries: readonly SessionEventLikeEntry[]): readonly LoadedPrompt[] {
-  const prompts: LoadedPrompt[] = [];
-  for (let index = entries.length - 1; index >= 0; index -= 1) {
-    const entry = entries[index];
-    if (
-      entry?.type !== "event" ||
-      entry.event.type !== "user/message" ||
-      entry.event.data.source.kind !== "user"
-    )
-      continue;
-    const text = entry.event.data.content
-      .flatMap((block) => (block.type === "text" ? [block.text] : []))
-      .join("");
-    if (text.trim() === "") continue;
-    const last = prompts.at(-1);
-    if (last?.text === text) last.oldest = entry.event.seq;
-    else prompts.push({ text, newest: entry.event.seq, oldest: entry.event.seq });
-  }
-  return prompts;
-}
-
 /** Coalesce synchronous localStorage draft writes during continuous typing. */
 export const DRAFT_PERSIST_DEBOUNCE_MS = 180;
 
@@ -225,7 +188,7 @@ interface DetachedDraft {
 /**
  * The per-session input facade: scoped-event application verbs +
  * setDraft/submit + the published InputState store, over a shell-owned
- * Lexical editor.
+ * draft editor.
  */
 export class SessionInputShell implements SessionInput {
   /** Published editor projection + submit-plane state + queue overlay (the InputZone currency source). */
@@ -235,8 +198,8 @@ export class SessionInputShell implements SessionInput {
     null,
   );
   /** The shell-owned editor (text + chip truth); the composer binds its contenteditable to it. */
-  get editor(): LexicalEditor {
-    return this.draftEditor.editor;
+  get editor(): DraftEditorHandle {
+    return this.draftEditor;
   }
   /** Whether this shell has been disposed; used by async restoration guards after release. */
   get isDisposed(): boolean {
@@ -257,6 +220,7 @@ export class SessionInputShell implements SessionInput {
   /** The public provide-channel action face (one stable identity per session). */
   readonly actions: InputActions = {
     captureInsertion: (placement) => {
+      this.editor.flush();
       const end = this.projection.detectText.length;
       return {
         ...(placement === "end" ? { start: end, end } : this.caretSpan()),
@@ -273,6 +237,7 @@ export class SessionInputShell implements SessionInput {
       };
     },
     insertText: (text, span) => {
+      this.editor.flush();
       if (
         this.snapshot.phase === "adjudicating" ||
         this.snapshot.phase === "submitting" ||
@@ -329,7 +294,8 @@ export class SessionInputShell implements SessionInput {
     return this.draftEditor.projection;
   }
   private rev = 0;
-  private readonly unregister: () => void;
+  private pendingEditorUpdate = false;
+  private pendingContent = false;
   private noticeSeq = 0;
   private lastPublishedDraft: DraftSnapshot | undefined;
   private draftSnapshotCache: { revision: number; value: DraftSnapshot } | undefined;
@@ -348,13 +314,12 @@ export class SessionInputShell implements SessionInput {
   private disposed = false;
   private static readonly memoryDrafts = new Set<SessionInputShell>();
   /** Conversation store writer for the current semantic document. */
-  private persistDraft: ((draft: DraftSnapshot) => void) | undefined;
+  private persistDraft: ((draft: DraftSnapshot) => boolean | void) | undefined;
   private persistDraftTimer: ReturnType<typeof setTimeout> | undefined;
   private pendingPersistDraft: DraftSnapshot | undefined;
   private deferredFlushSeq = 0;
   private deferredFlushScheduled = false;
   private removeUnloadFlush: (() => void) | undefined;
-  private deferredTriggerTrack = false;
   /** The mounted composer's file-picker opener (scoped pick-files event target). */
   private filePicker: Parameters<ComposerKeyboard["bindFilePicker"]>[0] | undefined;
   /** Default sends retained until admission settles or scope disposal releases their attachments. */
@@ -394,19 +359,21 @@ export class SessionInputShell implements SessionInput {
 
   constructor(private readonly deps: SessionInputDeps) {
     this.draftEditor = new DraftEditorRuntime({
-      onUpdate: () => {
-        this.onEditorUpdate();
-      },
+      onUpdate: (prev, native) => this.onEditorUpdate(prev, native),
+      onFlush: () => this.flushEditorUpdate(),
       onCompositionEnd: () => {
-        this.onCompositionEnd();
+        this.pendingEditorUpdate = true;
+        this.flushEditorUpdate();
       },
       openReference: (source, reference) =>
         this.deps.inputTriggers?.()?.openReference(source, reference) ?? false,
       activeClaimToken: () => this.activeClaimToken(),
       lexicon: () => this.lexicon.getSnapshot(),
       resolveLexicon: () => this.deps.inputTriggers?.()?.lexicon,
+      ...(deps.pasteMarkdownMode === undefined
+        ? {}
+        : { pasteMarkdownMode: deps.pasteMarkdownMode }),
     });
-    this.unregister = this.draftEditor.register();
     this.state = createSnapshotStore<InputState>(this.compose());
     this.unsubscribeInbox = deps.inbox?.subscribe(() => {
       this.publish();
@@ -415,9 +382,8 @@ export class SessionInputShell implements SessionInput {
 
   // ---- editor plumbing ----
 
-  /** Re-project, run the claim watch, publish, and feed trigger tracking after every editor commit. */
-  private onEditorUpdate(): void {
-    const prev = this.draftEditor.refreshProjection();
+  /** Revisions guard async edits immediately, even inside a native correction burst. */
+  private onEditorUpdate(prev: EditorProjection, native: boolean): void {
     // Selection-only commits advance neither the revision nor the published
     // state: menus still track the caret below, while draftRev moves only
     // with content so a snapshot-built span (apply.ts) stays CAS-valid across
@@ -429,22 +395,22 @@ export class SessionInputShell implements SessionInput {
         this.failedRestorePrefix = undefined;
         this.failedRestoreRev = undefined;
       }
-      this.dispatchRun({ type: "draft-changed", draft: this.projection.clipboardText });
+      this.pendingContent = true;
     }
-    if (this.draftEditor.isComposing()) {
-      this.deferredTriggerTrack = true;
-      return;
-    }
-    this.deferredTriggerTrack = false;
-    this.trackCurrentTriggers();
+    if (native && this.pendingEditorUpdate) return;
+    this.pendingEditorUpdate = true;
+    if (native) queueMicrotask(() => this.flushEditorUpdate());
+    else this.flushEditorUpdate();
   }
 
-  private onCompositionEnd(): void {
-    if (this.disposed) return;
-    this.draftEditor.refreshProjection();
-    if (!this.deferredTriggerTrack && this.projection.caret === null) return;
-    this.deferredTriggerTrack = false;
-    this.trackCurrentTriggers();
+  private flushEditorUpdate(): void {
+    if (!this.pendingEditorUpdate || this.disposed) return;
+    this.pendingEditorUpdate = false;
+    if (this.pendingContent) {
+      this.pendingContent = false;
+      this.dispatchRun({ type: "draft-changed", draft: this.projection.clipboardText });
+    }
+    if (!this.draftEditor.isComposing()) this.trackCurrentTriggers();
   }
 
   private trackCurrentTriggers(): void {
@@ -466,14 +432,49 @@ export class SessionInputShell implements SessionInput {
   /**
    * Replace the whole draft (persisted-draft seed and programmatic writes).
    * Placeholder-sanitized; newlines split paragraphs; the caret lands at the
-   * end. Merged into history so a seed is not an undoable step of its own.
+   * end. A seed is not an undoable step of its own.
    * @param text - plain text or the complete semantic document.
    */
   setDraft(text: DraftInput): void {
+    this.editor.flush();
     this.generation += 1;
     const draft = resolveDraftInput(text);
     if (draft.references.length === 0) this.draftEditor.setDraft(draft.text);
     else this.draftEditor.restoreDraft(draft.text, draft.references);
+  }
+
+  /** Whether the editor itself holds no text, chips, or rich Markdown blocks. */
+  isEmptyEditor(): boolean {
+    this.editor.flush();
+    return this.draftEditor.isEmpty();
+  }
+
+  /** Whether the composer holds no editor content, draft attachments, or annotations. */
+  isEmptyDraft(): boolean {
+    return (
+      this.isEmptyEditor() &&
+      this.attachmentIds.length === 0 &&
+      this.responseAnnotations.length === 0
+    );
+  }
+
+  /** Copy another shell's ProseMirror document and selection losslessly into this shell. */
+  adoptEditorFrom(source: SessionInputShell): boolean {
+    this.editor.flush();
+    this.generation += 1;
+    return this.draftEditor.adoptFrom(source.draftEditor);
+  }
+
+  /** Clear this shell after its draft was handed off without writing an orphaned storage key. */
+  clearTransferredDraft(): void {
+    this.generation += 1;
+    this.draftEditor.setDraft("");
+    this.draftEditor.clearHistory();
+    this.clearPersistTimer();
+    this.deferredFlushSeq += 1;
+    this.deferredFlushScheduled = false;
+    this.pendingPersistDraft = undefined;
+    this.lastPublishedDraft = this.draftSnapshot;
   }
 
   /** Reconnect optional catalog notifications without waiting for another edit. */
@@ -489,24 +490,28 @@ export class SessionInputShell implements SessionInput {
     return value;
   }
 
-  private get draftWriter(): ((draft: DraftSnapshot) => void) | undefined {
+  private get draftWriter(): ((draft: DraftSnapshot) => boolean | void) | undefined {
     if (this.disposed) return undefined;
     return this.persistDraft ?? this.deps.fallbackPersistDraft;
   }
 
   /** Persist the latest document immediately without waiting for the debounce timer. */
-  persistCurrentDraft(): void {
+  persistCurrentDraft(): boolean {
+    if (this.disposed) return false;
+    this.editor.flush();
     const draft = this.draftSnapshot;
     this.lastPublishedDraft = draft;
     this.clearPersistTimer();
     this.deferredFlushSeq += 1;
     this.deferredFlushScheduled = false;
     this.pendingPersistDraft = undefined;
-    this.draftWriter?.(draft);
+    const writer = this.draftWriter;
+    return writer !== undefined && writer(draft) !== false;
   }
 
   /** Flush any pending debounced draft write synchronously. */
   flushDraftPersistence(): void {
+    this.editor.flush();
     this.clearPersistTimer();
     this.deferredFlushSeq += 1;
     this.deferredFlushScheduled = false;
@@ -619,12 +624,16 @@ export class SessionInputShell implements SessionInput {
 
   /** Insert at a captured draft position through the same chip/spacing/undo path as drop. */
   insertReferences(references: readonly ReferenceInsert[], span: TokenSpan): boolean {
+    this.editor.flush();
     if (!this.canInsertReferences() || span.draftRev !== this.rev) return false;
     return this.draftEditor.insertFileReferences(references, span);
   }
 
   /** Append ordered attachment ids unless the shell is disposed or an admission transaction is locked. */
-  addAttachments(ids: readonly DraftAttachmentId[]): boolean {
+  addAttachments(
+    ids: readonly DraftAttachmentId[],
+    replacementState?: AttachmentReplacementTransfer,
+  ): boolean {
     if (
       this.disposed ||
       this.snapshot.phase === "adjudicating" ||
@@ -633,6 +642,12 @@ export class SessionInputShell implements SessionInput {
       return false;
     if (ids.length === 0) return true;
     this.attachmentIds = [...this.attachmentIds, ...ids];
+    applyAttachmentReplacementState(
+      ids,
+      replacementState,
+      this.replacingAttachments,
+      this.failedReplacementAttachments,
+    );
     this.publish();
     return true;
   }
@@ -644,6 +659,7 @@ export class SessionInputShell implements SessionInput {
    * @returns false when admission is locked or the editor refuses the insertion.
    */
   addFiles(references: readonly ReferenceInsert[], ids: readonly DraftAttachmentId[]): boolean {
+    this.editor.flush();
     if (this.snapshot.phase === "adjudicating" || this.snapshot.phase === "submitting")
       return false;
     if (!this.draftEditor.insertFileReferences(references)) return false;
@@ -733,19 +749,11 @@ export class SessionInputShell implements SessionInput {
   pruneAttachments(available: readonly DraftAttachmentId[]): void {
     const keep = new Set(available);
     const next = this.attachmentIds.filter((id) => keep.has(id));
-    let replacingChanged = false;
-    for (const id of [...this.replacingAttachments]) {
-      if (!keep.has(id)) {
-        this.replacingAttachments.delete(id);
-        replacingChanged = true;
-      }
-    }
-    for (const id of [...this.failedReplacementAttachments.keys()]) {
-      if (!keep.has(id)) {
-        this.failedReplacementAttachments.delete(id);
-        replacingChanged = true;
-      }
-    }
+    const replacingChanged = pruneAttachmentReplacementState(
+      keep,
+      this.replacingAttachments,
+      this.failedReplacementAttachments,
+    );
     if (next.length === this.attachmentIds.length && !replacingChanged) return;
     this.attachmentIds = next;
     this.publish();
@@ -992,7 +1000,7 @@ export class SessionInputShell implements SessionInput {
   /**
    * Insert pasted plain text over the current editor selection
    * (placeholder-sanitized). The paste event's own default is suppressed by
-   * the caller; PASTE_TAG makes the paste its own history boundary, so one
+   * the caller; the paste has its own history boundary, so one
    * undo never removes both the paste and typing inside the merge window.
    * @param text - pasted plain text.
    */
@@ -1007,6 +1015,7 @@ export class SessionInputShell implements SessionInput {
    * dismisses and the menu tracks frozen.
    */
   submit(mode: InputSubmitMode = "queue", source?: "click" | "enter"): void {
+    this.editor.flush();
     if (
       this.disposed ||
       this.replacingAttachments.size > 0 ||
@@ -1172,12 +1181,12 @@ export class SessionInputShell implements SessionInput {
   /**
    * Step through the human prompts in the loaded Session history as plain
    * text. Browsing starts from an empty draft and continues only while the
-   * draft is the unedited prompt it last showed. Inside an editor update (a
-   * key command), the replacement runs in a microtask after that update.
+   * draft is the unedited prompt it last showed.
    * @param direction - history direction.
    * @returns whether an adjacent prompt exists and the replacement is scheduled.
    */
   recallHistory(direction: "older" | "newer"): boolean {
+    this.editor.flush();
     const phase = this.core.state.phase;
     if (this.disposed || (phase !== "plain" && phase !== "claimed")) return false;
     const position = this.recallPosition?.rev === this.rev ? this.recallPosition : undefined;
@@ -1197,13 +1206,8 @@ export class SessionInputShell implements SessionInput {
     index += direction === "older" ? 1 : -1;
     if (index < -1 || index >= prompts.length) return false;
     const target = index < 0 ? undefined : prompts[index];
-    this.draftEditor.afterUpdate(() => {
-      if (this.disposed) return;
-      // An undoable edit: undo returns to the draft shown before the step.
-      this.draftEditor.setDraft(target?.text ?? "", true);
-      this.recallPosition =
-        target === undefined ? undefined : { seq: target.newest, rev: this.rev };
-    });
+    this.draftEditor.setDraft(target?.text ?? "", true);
+    this.recallPosition = target === undefined ? undefined : { seq: target.newest, rev: this.rev };
     return true;
   }
 
@@ -1244,13 +1248,14 @@ export class SessionInputShell implements SessionInput {
    * @returns whether the edit applied (phase, span CAS, and leading guard passed).
    */
   beginCommand(claim: CommandClaim, span: TokenSpan): boolean {
+    this.editor.flush();
     const phase = this.core.state.phase;
     if (phase !== "plain" && phase !== "claimed") return false;
     if (span.draftRev !== this.rev) return false;
     // Leading-trigger contract: only whitespace may precede the span; the
     // whitespace prefix is dropped so the claimed watch (startsWith) holds.
     if (this.projection.detectText.slice(0, span.start).trim() !== "") return false;
-    const applied = this.draftEditor.replaceText({ start: 0, end: span.end }, claim.token);
+    const applied = this.draftEditor.replaceCommandClaim({ start: 0, end: span.end }, claim.token);
     if (!applied) return false;
     this.dispatchRun({ type: "claim", claim });
     return true;
@@ -1265,6 +1270,7 @@ export class SessionInputShell implements SessionInput {
    * @returns whether the edit applied.
    */
   insertReference(ref: ReferenceInsert, span: TokenSpan): boolean {
+    this.editor.flush();
     const phase = this.core.state.phase;
     if (phase !== "plain" && phase !== "claimed") return false;
     if (span.draftRev !== this.rev) return false;
@@ -1280,6 +1286,7 @@ export class SessionInputShell implements SessionInput {
    * @returns whether the token was consumed.
    */
   consumeToken(guard: ConsumeTokenRequest["guard"]): boolean {
+    this.editor.flush();
     if (guard.kind === "span") {
       if (guard.span.draftRev !== this.rev || guard.span.start === guard.span.end) return false;
       return this.draftEditor.replaceText(guard.span, "");
@@ -1303,6 +1310,7 @@ export class SessionInputShell implements SessionInput {
    * @returns whether the text was applied.
    */
   insertText(text: string, span: TokenSpan, keepCompleting = false): boolean {
+    this.editor.flush();
     void keepCompleting;
     if (span.draftRev !== this.rev) return false;
     return this.draftEditor.replaceText(span, text);
@@ -1323,18 +1331,7 @@ export class SessionInputShell implements SessionInput {
    * @param placement - force the caret to the end instead.
    */
   focus(placement?: "end"): void {
-    this.editor.getRootElement()?.focus({ preventScroll: true });
-    if (placement === "end") {
-      // Native focus can put the DOM caret at the start of a replaced draft.
-      this.editor.update(
-        () => {
-          $getRoot().selectEnd();
-        },
-        { discrete: true },
-      );
-    } else {
-      this.editor.focus();
-    }
+    this.editor.focus(placement);
   }
 
   // ---- wiring-layer extras (not on the frozen SessionInput face) ----
@@ -1360,7 +1357,7 @@ export class SessionInputShell implements SessionInput {
     this.disposed = true;
     this.dispatchRun({ type: "release" });
     this.unsubscribeInbox?.();
-    this.unregister();
+    this.draftEditor.dispose();
     this.detachedDrafts.clear();
     this.failedDetached.clear();
     this.failedRestorePrefix = undefined;
@@ -1437,7 +1434,7 @@ export class SessionInputShell implements SessionInput {
     const beforeToken = this.activeClaimToken();
     const effects = this.core.dispatch(ev);
     this.run(effects);
-    if (this.activeClaimToken() !== beforeToken) this.draftEditor.refreshClaimDecoration();
+    if (this.activeClaimToken() !== beforeToken) this.draftEditor.rescanTextRefs();
   }
 
   private run(effects: readonly InputEffect[]): void {

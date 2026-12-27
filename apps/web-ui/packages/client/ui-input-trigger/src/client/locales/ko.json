@@ -1,0 +1,14 @@
+{
+  "command": "명령",
+  "crumbs.aria": "폴더 탐색",
+  "drill.aria": "폴더 찾아보기",
+  "drill.hint": "폴더 찾아보기",
+  "drill.key": "Tab",
+  "loading": "불러오는 중…",
+  "search.aria": "메뉴 검색",
+  "search.empty": "일치 항목 없음",
+  "search.placeholder": "명령, 스킬, Session 또는 에이전트 검색…",
+  "skill": "스킬",
+  "subagent": "서브 에이전트",
+  "suggestions.aria": "트리거 추천"
+}

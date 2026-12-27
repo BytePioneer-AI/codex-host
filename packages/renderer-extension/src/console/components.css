@@ -5,10 +5,11 @@
   gap: 14px;
   min-width: 0;
   margin-bottom: 12px;
-  padding: 18px;
+  padding: 16px;
   background: var(--settings-panel);
-  border: 1px solid var(--settings-border);
-  border-radius: 12px;
+  border: 0;
+  border-radius: var(--settings-card-radius);
+  box-shadow: var(--settings-card-shadow);
 }
 
 .console-panel__header {
@@ -23,7 +24,8 @@
   margin: 0;
   overflow: hidden;
   font-size: 14px;
-  font-weight: 600;
+  font-weight: 500;
+  line-height: 22px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -116,20 +118,35 @@
   padding: 0 10px;
   color: var(--settings-text);
   font: inherit;
-  font-size: 12px;
-  background: var(--settings-inset);
-  border: 1px solid var(--settings-border);
+  font-size: 13px;
+  background: var(--settings-control-fill);
+  border: 0;
   border-radius: 8px;
+  box-shadow: var(--settings-control-shadow);
+  transition: box-shadow 140ms ease;
+}
+
+.console-input:hover:not(:disabled):not(:focus) {
+  box-shadow: var(--settings-control-shadow-hover);
 }
 
 .console-input:focus-visible {
-  outline: 2px solid var(--settings-focus);
-  outline-offset: 1px;
+  outline: none;
+  box-shadow:
+    0 0 0 1px var(--settings-focus),
+    0 0 0 3px color-mix(in srgb, var(--settings-focus) 16%, transparent);
 }
 
 @media (max-width: 640px), (pointer: coarse) {
   .console-input {
     font-size: 16px;
+  }
+}
+
+@media (pointer: coarse) {
+  .console-input {
+    min-height: 44px;
+    height: 44px;
   }
 }
 

@@ -40,6 +40,7 @@ import type {
 } from "@codexhost/shared-contracts";
 import { GroupRequestError, groupsApi } from "./api.ts";
 import type { GroupComposerDraftStore, GroupDraftAnnotationInput } from "./composer-drafts.ts";
+import { mergeSteerReceiptsForSeq, type GroupSteerReceiptRecord } from "./group-system-notice.ts";
 import {
   deriveSessionGroupPrefixes,
   deriveSidebarGroupRooms,
@@ -143,8 +144,11 @@ export interface GroupStoreState {
   readonly activeRoomId: string | null;
   readonly lastReadSeqByRoom: Readonly<Record<string, number>>;
   readonly messagesByRoom: Readonly<Record<string, readonly GroupMessage[]>>;
+  readonly steerReceiptsByRoom: Readonly<
+    Record<string, Readonly<Record<number, readonly GroupSteerReceiptRecord[]>>>
+  >;
   readonly hasMoreByRoom: Readonly<Record<string, boolean>>;
-  readonly loadingRoomId: string | null;
+  readonly loadingRoomIds: readonly string[];
   readonly loadingOlderRoomId: string | null;
   readonly roomError: string | null;
   readonly stopErrorByRoom: Readonly<Record<string, string>>;
@@ -327,6 +331,14 @@ export type GroupChatRuntimeFactory = (hooks: {
   readonly onLeaderStateChange: (roomId: string, state: RoomLeaderQueueState) => void;
 }) => GroupChatRuntime;
 
+export function effectiveActiveRoomId(
+  state: Pick<GroupStoreState, "activeRoomId" | "rooms">,
+  rooms: readonly GroupRoom[] = state.rooms,
+): string | null {
+  if (state.activeRoomId !== null) return state.activeRoomId;
+  return rooms[0]?.roomId ?? null;
+}
+
 export class GroupStoreCore {
   readonly store: SnapshotStore<GroupStoreState> = createSnapshotStore<GroupStoreState>({
     rooms: [],
@@ -336,8 +348,9 @@ export class GroupStoreCore {
     activeRoomId: null,
     lastReadSeqByRoom: readPersistedLastReadSeq(),
     messagesByRoom: {},
+    steerReceiptsByRoom: {},
     hasMoreByRoom: {},
-    loadingRoomId: null,
+    loadingRoomIds: [],
     loadingOlderRoomId: null,
     roomError: null,
     stopErrorByRoom: {},
@@ -384,6 +397,7 @@ export class GroupStoreCore {
   private roomStale = new Set<string>();
   private roomLoadedAt = new Map<string, number>();
   private roomEpoch = new Map<string, number>();
+  private failedLoadSeqByRoom = new Map<string, number>();
   private messageWindowGen = new Map<string, number>();
   private changedFlushTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingChangedAll = false;
@@ -563,9 +577,10 @@ export class GroupStoreCore {
   }
 
   openRoom(roomId: string): void {
-    const prevActiveRoomId = this.store.getSnapshot().activeRoomId;
+    const prevActiveRoomId = effectiveActiveRoomId(this.store.getSnapshot());
     const existingRoom = this.store.getSnapshot().rooms.find((room) => room.roomId === roomId);
     const panelActive = this.callbacks.isGroupPanelActive();
+    this.failedLoadSeqByRoom.delete(roomId);
     this.touchMessageRoom(roomId);
     this.store.update((draft) => {
       draft.activeRoomId = roomId;
@@ -587,12 +602,25 @@ export class GroupStoreCore {
     this.callbacks.selectGroupPanel();
   }
 
+  /** Refresh room metadata and catch up the active group room after a transport reset. */
+  handleReconnect(): void {
+    this.roomLoadedAt.clear();
+    this.failedLoadSeqByRoom.clear();
+    if (this.callbacks.isGroupPanelActive()) {
+      const activeRoomId = effectiveActiveRoomId(this.store.getSnapshot());
+      if (activeRoomId !== null && this.roomInflight.has(activeRoomId)) {
+        this.roomStale.add(activeRoomId);
+      }
+    }
+    void this.refreshRooms().catch(() => undefined);
+  }
+
   /** Sync read cursor and trim tail cache when switching into or out of the Group Chat panel. */
   handleGroupPanelActive(active: boolean): void {
     const state = this.store.getSnapshot();
-    if (state.activeRoomId === null) return;
+    const activeRoomId = effectiveActiveRoomId(state);
+    if (activeRoomId === null) return;
     if (!active) {
-      const activeRoomId = state.activeRoomId;
       const existing = state.messagesByRoom[activeRoomId];
       if (
         existing !== undefined &&
@@ -605,13 +633,23 @@ export class GroupStoreCore {
       }
       return;
     }
-    const room = state.rooms.find((item) => item.roomId === state.activeRoomId);
+    if (state.activeRoomId === null) {
+      this.store.update((draft) => {
+        if (draft.activeRoomId === null) {
+          draft.activeRoomId = activeRoomId;
+        }
+      });
+      this.syncSidebarMeta();
+    }
+    const latest = this.store.getSnapshot();
+    const room = latest.rooms.find((item) => item.roomId === activeRoomId);
     if (room !== undefined) {
       this.markRoomRead(room.roomId, room.lastSeq);
-      const cached = state.messagesByRoom[room.roomId];
+      const cached = latest.messagesByRoom[room.roomId];
       const cachedLastSeq =
         cached !== undefined && cached.length > 0 ? cached[cached.length - 1]!.seq : 0;
       if (cached === undefined || cachedLastSeq < room.lastSeq) {
+        this.failedLoadSeqByRoom.delete(room.roomId);
         void this.loadRoom(room.roomId, { reuseInflight: true, freshWithinMs: 1_500 }).catch(
           () => undefined,
         );
@@ -651,6 +689,17 @@ export class GroupStoreCore {
       if (options?.reuseInflight !== true) {
         this.roomStale.add(roomId);
       }
+      const snap = this.store.getSnapshot();
+      if (snap.messagesByRoom[roomId] === undefined && !snap.loadingRoomIds.includes(roomId)) {
+        this.store.update((draft) => {
+          if (
+            draft.messagesByRoom[roomId] === undefined &&
+            !draft.loadingRoomIds.includes(roomId)
+          ) {
+            draft.loadingRoomIds = [...draft.loadingRoomIds, roomId];
+          }
+        });
+      }
       return existing;
     }
     if (options?.freshWithinMs !== undefined && !this.roomStale.has(roomId)) {
@@ -670,14 +719,17 @@ export class GroupStoreCore {
     this.roomStale.delete(roomId);
     const reqRoomEpoch = this.roomEpoch.get(roomId) ?? 0;
     this.store.update((draft) => {
-      if (draft.messagesByRoom[roomId] === undefined) {
-        draft.loadingRoomId = roomId;
+      if (draft.messagesByRoom[roomId] === undefined && !draft.loadingRoomIds.includes(roomId)) {
+        draft.loadingRoomIds = [...draft.loadingRoomIds, roomId];
       }
-      draft.roomError = null;
+      if (effectiveActiveRoomId(draft) === roomId) {
+        draft.roomError = null;
+      }
     });
     const op = groupsApi
       .get({ roomId, limit: MESSAGE_PAGE_LIMIT })
       .then(({ room, messages, hasMore }) => {
+        this.failedLoadSeqByRoom.delete(roomId);
         if ((this.roomEpoch.get(roomId) ?? 0) !== reqRoomEpoch) {
           this.roomStale.add(roomId);
         }
@@ -730,17 +782,25 @@ export class GroupStoreCore {
               };
             }
           }
-          if (draft.activeRoomId !== roomId) {
+          const effectiveRoomId = effectiveActiveRoomId(draft);
+          if (effectiveRoomId !== roomId) {
             this.shrinkInactiveRoomMessages(draft, roomId);
           }
-          this.evictExcessInactiveRoomMessages(draft, draft.activeRoomId);
-          if (draft.loadingRoomId === roomId) draft.loadingRoomId = null;
+          this.evictExcessInactiveRoomMessages(draft, effectiveRoomId);
+          if (draft.loadingRoomIds.includes(roomId)) {
+            draft.loadingRoomIds = draft.loadingRoomIds.filter((id) => id !== roomId);
+          }
         });
       })
       .catch((error: unknown) => {
+        const currentRoomSeq =
+          this.store.getSnapshot().rooms.find((item) => item.roomId === roomId)?.lastSeq ?? -1;
+        this.failedLoadSeqByRoom.set(roomId, currentRoomSeq);
         this.store.update((draft) => {
-          if (draft.loadingRoomId === roomId) draft.loadingRoomId = null;
-          if (draft.activeRoomId === roomId) {
+          if (draft.loadingRoomIds.includes(roomId)) {
+            draft.loadingRoomIds = draft.loadingRoomIds.filter((id) => id !== roomId);
+          }
+          if (effectiveActiveRoomId(draft) === roomId) {
             draft.roomError = error instanceof Error ? error.message : String(error);
           }
         });
@@ -748,6 +808,13 @@ export class GroupStoreCore {
       })
       .finally(() => {
         this.roomInflight.delete(roomId);
+        if (this.store.getSnapshot().loadingRoomIds.includes(roomId)) {
+          this.store.update((draft) => {
+            if (draft.loadingRoomIds.includes(roomId)) {
+              draft.loadingRoomIds = draft.loadingRoomIds.filter((id) => id !== roomId);
+            }
+          });
+        }
         if (this.roomStale.has(roomId)) {
           this.roomStale.delete(roomId);
           void this.loadRoom(roomId).catch(() => undefined);
@@ -790,7 +857,7 @@ export class GroupStoreCore {
           ...draft.hasMoreByRoom,
           [roomId]: hasMore,
         };
-        this.evictExcessInactiveRoomMessages(draft, draft.activeRoomId);
+        this.evictExcessInactiveRoomMessages(draft, effectiveActiveRoomId(draft));
       });
     } finally {
       this.store.update((draft) => {
@@ -881,6 +948,21 @@ export class GroupStoreCore {
   async steerWake(params: GroupsSteerWakeParams): Promise<GroupsSteerWakeResult> {
     const result = await groupsApi.steerWake(params);
     this.upsertRoom(result.room);
+    if (result.status !== undefined) {
+      const status = result.status;
+      this.store.update((draft) => {
+        const roomReceipts = draft.steerReceiptsByRoom[params.roomId] ?? {};
+        draft.steerReceiptsByRoom = {
+          ...draft.steerReceiptsByRoom,
+          [params.roomId]: {
+            ...roomReceipts,
+            [params.triggerSeq]: mergeSteerReceiptsForSeq(roomReceipts[params.triggerSeq], [
+              { memberId: params.memberId, status },
+            ]),
+          },
+        };
+      });
+    }
     return result;
   }
 
@@ -1194,7 +1276,10 @@ export class GroupStoreCore {
     this.syncSidebarRooms(this.store.getSnapshot().rooms);
     this.syncSidebarMeta();
     void this.refreshRooms().catch(() => undefined);
-    const activeRoomId = this.store.getSnapshot().activeRoomId;
+    const snapAfterHandoff = this.store.getSnapshot();
+    const activeRoomId = this.callbacks.isGroupPanelActive()
+      ? effectiveActiveRoomId(snapAfterHandoff)
+      : snapAfterHandoff.activeRoomId;
     if (activeRoomId !== null && reboundRoomIds.has(activeRoomId)) {
       void this.loadRoom(activeRoomId).catch(() => undefined);
     }
@@ -1256,7 +1341,17 @@ export class GroupStoreCore {
           draft.hasMoreByRoom = { ...draft.hasMoreByRoom, [room.roomId]: trimmed.hasMore };
         }
       }
-      this.evictExcessInactiveRoomMessages(draft, draft.activeRoomId);
+      if (result.steerResults && result.steerResults.length > 0) {
+        const roomReceipts = draft.steerReceiptsByRoom[room.roomId] ?? {};
+        draft.steerReceiptsByRoom = {
+          ...draft.steerReceiptsByRoom,
+          [room.roomId]: {
+            ...roomReceipts,
+            [message.seq]: mergeSteerReceiptsForSeq(roomReceipts[message.seq], result.steerResults),
+          },
+        };
+      }
+      this.evictExcessInactiveRoomMessages(draft, effectiveActiveRoomId(draft));
     });
     if (needsRefresh) {
       void this.loadRoom(room.roomId).catch(() => undefined);
@@ -1555,7 +1650,9 @@ export class GroupStoreCore {
     const next = visible
       ? deriveSidebarGroupRooms(rooms, this.latestSessionList, {
           lastReadSeqByRoom: snap.lastReadSeqByRoom,
-          selectedRoomId: this.callbacks.isGroupPanelActive() ? snap.activeRoomId : null,
+          selectedRoomId: this.callbacks.isGroupPanelActive()
+            ? effectiveActiveRoomId(snap, rooms)
+            : null,
         })
       : [];
     const prev = this.sidebarRooms.getSnapshot();
@@ -1601,12 +1698,22 @@ export class GroupStoreCore {
       this.pendingChangedAll = false;
       this.pendingChangedRoomIds.clear();
       void this.refreshRooms().catch(() => undefined);
-      const activeRoomId = this.store.getSnapshot().activeRoomId;
+      const snap = this.store.getSnapshot();
+      const activeRoomId = effectiveActiveRoomId(snap);
       if (
         activeRoomId !== null &&
         this.callbacks.isGroupPanelActive() &&
         (hadAll || roomIds.has(activeRoomId))
       ) {
+        if (snap.activeRoomId === null) {
+          this.store.update((draft) => {
+            if (draft.activeRoomId === null) {
+              draft.activeRoomId = activeRoomId;
+            }
+          });
+          this.syncSidebarMeta();
+        }
+        this.failedLoadSeqByRoom.delete(activeRoomId);
         void this.loadRoom(activeRoomId).catch(() => undefined);
       }
     }, GROUPS_CHANGED_COALESCE_MS);
@@ -1615,7 +1722,7 @@ export class GroupStoreCore {
   isViewingRoom(roomId: string, rooms?: readonly GroupRoom[]): boolean {
     const state = this.store.getSnapshot();
     const targetRooms = rooms ?? state.rooms;
-    const activeRoomId = state.activeRoomId ?? targetRooms[0]?.roomId ?? null;
+    const activeRoomId = effectiveActiveRoomId(state, targetRooms);
     return activeRoomId === roomId && this.callbacks.isGroupPanelActive();
   }
 
@@ -1761,32 +1868,59 @@ export class GroupStoreCore {
     const shouldClearReturn =
       snap.returnToGroupRoomId !== null &&
       !sorted.some((room) => room.roomId === snap.returnToGroupRoomId);
+    const shouldSettleActiveRoom =
+      this.callbacks.isGroupPanelActive() && snap.activeRoomId === null && sorted.length > 0;
     const failedUnchanged = sameStringList(snap.failedHostIds, failedHostIds);
     const statusUnchanged = snap.listStatus === "ready" && snap.listError === null;
     if (
-      roomsUnchanged &&
-      statusUnchanged &&
-      failedUnchanged &&
-      nextLastRead === null &&
-      !shouldClearReturn
+      !roomsUnchanged ||
+      !statusUnchanged ||
+      !failedUnchanged ||
+      nextLastRead !== null ||
+      shouldClearReturn ||
+      shouldSettleActiveRoom
     ) {
-      return;
+      this.store.update((draft) => {
+        if (!roomsUnchanged) draft.rooms = sorted;
+        draft.listStatus = "ready";
+        draft.listError = null;
+        if (shouldSettleActiveRoom && draft.activeRoomId === null) {
+          draft.activeRoomId = sorted[0]!.roomId;
+        }
+        if (!failedUnchanged) draft.failedHostIds = [...failedHostIds];
+        if (nextLastRead !== null) draft.lastReadSeqByRoom = nextLastRead;
+        if (shouldClearReturn) {
+          draft.returnToGroupRoomId = null;
+          draft.returnToGroupThreadId = null;
+        }
+      });
+      if (nextLastRead !== null) writePersistedLastReadSeq(nextLastRead);
+      this.syncSidebarRooms(roomsUnchanged ? prevRooms : sorted);
+      this.syncSidebarStatus();
+      this.syncSidebarMeta();
     }
-    this.store.update((draft) => {
-      if (!roomsUnchanged) draft.rooms = sorted;
-      draft.listStatus = "ready";
-      draft.listError = null;
-      if (!failedUnchanged) draft.failedHostIds = [...failedHostIds];
-      if (nextLastRead !== null) draft.lastReadSeqByRoom = nextLastRead;
-      if (shouldClearReturn) {
-        draft.returnToGroupRoomId = null;
-        draft.returnToGroupThreadId = null;
-      }
-    });
-    if (nextLastRead !== null) writePersistedLastReadSeq(nextLastRead);
-    this.syncSidebarRooms(roomsUnchanged ? prevRooms : sorted);
-    this.syncSidebarStatus();
-    this.syncSidebarMeta();
+    this.syncActiveRoomIfBehind(roomsUnchanged ? prevRooms : sorted);
+  }
+
+  /**
+   * Catch up the currently viewed room when room metadata reports newer messages
+   * than the local cache (or no cache yet), without looping after a failed fetch.
+   */
+  private syncActiveRoomIfBehind(rooms: readonly GroupRoom[]): void {
+    if (!this.callbacks.isGroupPanelActive()) return;
+    const state = this.store.getSnapshot();
+    const activeRoomId = effectiveActiveRoomId(state, rooms);
+    if (activeRoomId === null) return;
+    const room = rooms.find((item) => item.roomId === activeRoomId);
+    if (room === undefined) return;
+    if (this.roomInflight.has(activeRoomId)) return;
+    const cached = state.messagesByRoom[activeRoomId];
+    const cachedLastSeq =
+      cached !== undefined && cached.length > 0 ? cached[cached.length - 1]!.seq : 0;
+    if (cached !== undefined && cachedLastSeq >= room.lastSeq) return;
+    const failedSeq = this.failedLoadSeqByRoom.get(activeRoomId);
+    if (failedSeq !== undefined && room.lastSeq <= failedSeq) return;
+    void this.loadRoom(activeRoomId, { reuseInflight: true }).catch(() => undefined);
   }
 
   private upsertRoom(room: GroupRoom): void {
@@ -1851,13 +1985,21 @@ export class GroupStoreCore {
       if (draft.renameRoomId === roomId) draft.renameRoomId = null;
       if (draft.deleteRoomId === roomId) draft.deleteRoomId = null;
       const { [roomId]: _removedMsgs, ...restMsgs } = draft.messagesByRoom;
+      const { [roomId]: _removedReceipts, ...restReceipts } = draft.steerReceiptsByRoom;
       const { [roomId]: _removedMore, ...restMore } = draft.hasMoreByRoom;
       const { [roomId]: _removedStopError, ...restStopError } = draft.stopErrorByRoom;
       draft.messagesByRoom = restMsgs;
+      draft.steerReceiptsByRoom = restReceipts;
       draft.hasMoreByRoom = restMore;
       draft.stopErrorByRoom = restStopError;
+      if (draft.loadingRoomIds.includes(roomId)) {
+        draft.loadingRoomIds = draft.loadingRoomIds.filter((id) => id !== roomId);
+      }
     });
     if (removedReadEntry) writePersistedLastReadSeq(restLastRead);
+    this.failedLoadSeqByRoom.delete(roomId);
+    this.roomLoadedAt.delete(roomId);
+    this.roomStale.delete(roomId);
     this.scrollStateByRoom.delete(roomId);
     this.followingTailByRoom.delete(roomId);
     this.senderFilterOwnersByRoom.delete(roomId);

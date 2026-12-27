@@ -1,19 +1,17 @@
-/** Pure perspective translation for `thread://...?hostId=...` and `subagent://codexhost-remote/...` links across paired Peers. */
+/** Pure perspective translation for `thread://...`, `codex://threads/...`, and `subagent://codexhost-remote/...` links across paired Peers. */
 import {
   DELEGATION_MENTION_PATH_PREFIX,
   REMOTE_DELEGATION_MENTION_PATH_PREFIX,
+  isValidDelegationMentionConfigSuffix,
   peerIdFromRemoteHostId,
 } from "@codexhost/shared-contracts";
 
-/**
- * Matches `thread://<encodedId>?hostId=<encodedHostId>` inside prose or Markdown links
- * without swallowing surrounding Markdown delimiters or sentence punctuation.
- */
-const THREAD_HOST_LINK_RE =
-  /(?<![\w:/])thread:\/\/([^/?#\s<>()[\]`"'，。！？；：、]+)\?hostId=([^\s<>()[\]`"'，。！？；：、]+(?<![.,;]))/gu;
+/** Match complete explicit Markdown destinations before applying bare prose boundaries. */
+const THREAD_TEXT_LINK_RE =
+  /<((?:codex:\/\/threads\/|thread:\/\/)[^\s<>]+)>|\]\(((?:codex:\/\/threads\/|thread:\/\/)[^\s<>()]+)(?=[\s)])|(?<![\w:/])((?:codex:\/\/threads\/|thread:\/\/)[^\s<>()[\]`"'，。！？；：、（）【】「」『』《》“”‘’]+(?<![.,;:!]))/gu;
 
 const REMOTE_DELEGATION_LINK_RE =
-  /\[@([^\]\n]+)\]\((<)?subagent:\/\/codexhost-remote\/([A-Za-z0-9_%-]+)(?:\/([a-z0-9][a-z0-9-]*))?(>)?\)/gu;
+  /\[@([^\]\n]+)\]\((<)?subagent:\/\/codexhost-remote\/([A-Za-z0-9_%-]+)(?:\/([a-z0-9][a-z0-9-]*)((?:\/m\/[A-Za-z0-9._~%-]+)?(?:\/t\/[A-Za-z0-9._~%-]+)?))?(>)?\)/gu;
 
 export interface PeerOutboundLinkContext {
   /** Target Peer's hostId in the sender's (Hub A) perspective (`remote-peer:<peerB_on_A>`). */
@@ -27,6 +25,8 @@ export interface PeerOutboundLinkContext {
 }
 
 export interface PeerInboundLinkContext {
+  /** Source Peer's hostId in the viewer's (Hub A) perspective (`remote-peer:<peerB_on_A>`). */
+  sourceHostId?: string | undefined;
   /** Source Peer's anonymous `remote-peer:<peerX_on_B> -> nodeId` map from its manifest. */
   sourcePeerNodes?: Readonly<Record<string, string>> | undefined;
   /** Resolve a stable nodeId to the viewer's (Hub A) hostId (`local` or `remote-peer:*`). */
@@ -42,27 +42,46 @@ function isValidLinkSegment(encoded: string): boolean {
   }
 }
 
+function rewriteThreadLinks(text: string, rewrite: (href: string) => string): string {
+  return text.replace(
+    THREAD_TEXT_LINK_RE,
+    (fullMatch, angle: string | undefined, markdown: string | undefined, bare: string) => {
+      const href = angle ?? markdown ?? bare;
+      return fullMatch.replace(href, () => rewrite(href));
+    },
+  );
+}
+
 function rewriteThreadHostLinks(
   text: string,
   mapHostId: (decodedHostId: string) => string | undefined,
 ): string {
   if (!text.includes("thread://")) return text;
-  return text.replace(
-    THREAD_HOST_LINK_RE,
-    (fullMatch, rawThreadId: string, rawHostId: string): string => {
-      if (/[&#?]/u.test(rawHostId) || !isValidLinkSegment(rawThreadId)) return fullMatch;
-      let decodedHostId: string;
-      try {
-        decodedHostId = decodeURIComponent(rawHostId);
-      } catch {
-        return fullMatch;
-      }
-      if (!decodedHostId || /[\u0000-\u001f\u007f]/u.test(decodedHostId)) return fullMatch;
-      const mapped = mapHostId(decodedHostId);
-      if (!mapped || mapped === decodedHostId) return fullMatch;
-      return `thread://${rawThreadId}?hostId=${encodeURIComponent(mapped)}`;
-    },
-  );
+  return rewriteThreadLinks(text, (href) => {
+    const match = /^thread:\/\/([^/?#]+)\?hostId=([^&#?]+)$/u.exec(href);
+    if (!match?.[1] || !match[2] || !isValidLinkSegment(match[1])) return href;
+    const [, rawThreadId, rawHostId] = match;
+    let decodedHostId: string;
+    try {
+      decodedHostId = decodeURIComponent(rawHostId);
+    } catch {
+      return href;
+    }
+    if (!decodedHostId || /[\u0000-\u001f\u007f]/u.test(decodedHostId)) return href;
+    const mapped = mapHostId(decodedHostId);
+    if (!mapped || mapped === decodedHostId) return href;
+    return `thread://${rawThreadId}?hostId=${encodeURIComponent(mapped)}`;
+  });
+}
+
+function rewriteSourcePeerRelativeThreadLinks(text: string, sourceHostId: string): string {
+  if (!text.includes("codex://threads/") && !text.includes("thread://")) return text;
+  const encodedSourceHostId = encodeURIComponent(sourceHostId);
+  return rewriteThreadLinks(text, (href) => {
+    const match = /^(?:codex:\/\/threads\/|thread:\/\/)([^/?#]+)$/u.exec(href);
+    if (!match?.[1] || !isValidLinkSegment(match[1])) return href;
+    return `thread://${match[1]}?hostId=${encodedSourceHostId}`;
+  });
 }
 
 function rewriteRemoteDelegationLinks(
@@ -79,6 +98,7 @@ function rewriteRemoteDelegationLinks(
       openAngle: string | undefined,
       rawHostId: string,
       harnessId: string | undefined,
+      configSuffix: string | undefined,
       closeAngle: string | undefined,
     ): string => {
       if (Boolean(openAngle) !== Boolean(closeAngle)) return fullMatch;
@@ -95,13 +115,15 @@ function rewriteRemoteDelegationLinks(
       if (!mapped || mapped === decodedHostId) return fullMatch;
       const open = openAngle ?? "";
       const close = closeAngle ?? "";
+      const suffix = configSuffix ?? "";
+      if (suffix && !isValidDelegationMentionConfigSuffix(suffix)) return fullMatch;
       if (collapseLocalWithHarness && mapped === "local" && harnessId !== undefined) {
-        return `[@${label}](${open}${DELEGATION_MENTION_PATH_PREFIX}${harnessId}${close})`;
+        return `[@${label}](${open}${DELEGATION_MENTION_PATH_PREFIX}${harnessId}${suffix}${close})`;
       }
       const path =
         harnessId === undefined
           ? `${REMOTE_DELEGATION_MENTION_PATH_PREFIX}${encodeURIComponent(mapped)}`
-          : `${REMOTE_DELEGATION_MENTION_PATH_PREFIX}${encodeURIComponent(mapped)}/${harnessId}`;
+          : `${REMOTE_DELEGATION_MENTION_PATH_PREFIX}${encodeURIComponent(mapped)}/${harnessId}${suffix}`;
       return `[@${label}](${open}${path}${close})`;
     },
   );
@@ -142,7 +164,8 @@ export function translateThreadLinksForPeer(
 
 /**
  * Unambiguously restore Peer B-perspective `remote-peer:*` links in projected history back to
- * Hub A's perspective using B's `peerNodes` and A's known nodeIds.
+ * Hub A's perspective using B's `peerNodes` and A's known nodeIds, and qualify host-relative
+ * `codex://threads/<id>` / bare `thread://<id>` links emitted on Peer B with `sourceHostId`.
  *
  * `hostId=local` is intentionally left untouched on readback: when B has not paired A (or before
  * mutual pairing was established), A's `hostId=local` links land verbatim on B, so rewriting
@@ -152,17 +175,26 @@ export function translateThreadLinksFromPeer(
   text: string,
   context: PeerInboundLinkContext,
 ): string {
+  let translated = text;
   const peerNodes = context.sourcePeerNodes;
-  if (!peerNodes) return text;
-  const mapHostId = (hostId: string): string | undefined => {
-    if (peerIdFromRemoteHostId(hostId) === undefined) return undefined;
-    if (!Object.hasOwn(peerNodes, hostId)) return undefined;
-    const nodeId = peerNodes[hostId];
-    if (!nodeId) return undefined;
-    return context.hostIdForNodeId(nodeId);
-  };
-  const withThreads = rewriteThreadHostLinks(text, mapHostId);
-  return rewriteRemoteDelegationLinks(withThreads, mapHostId, false);
+  if (peerNodes) {
+    const mapHostId = (hostId: string): string | undefined => {
+      if (peerIdFromRemoteHostId(hostId) === undefined) return undefined;
+      if (!Object.hasOwn(peerNodes, hostId)) return undefined;
+      const nodeId = peerNodes[hostId];
+      if (!nodeId) return undefined;
+      return context.hostIdForNodeId(nodeId);
+    };
+    const withThreads = rewriteThreadHostLinks(translated, mapHostId);
+    translated = rewriteRemoteDelegationLinks(withThreads, mapHostId, false);
+  }
+  if (
+    context.sourceHostId !== undefined &&
+    peerIdFromRemoteHostId(context.sourceHostId) !== undefined
+  ) {
+    translated = rewriteSourcePeerRelativeThreadLinks(translated, context.sourceHostId);
+  }
+  return translated;
 }
 
 /** Map `text` fields on content part arrays without mutating inputs or touching non-text parts. */

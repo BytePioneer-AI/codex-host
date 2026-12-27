@@ -1,6 +1,7 @@
 /** Display-only projection; message actions retain the complete logged notice text. */
 import { type MouseEvent, useSyncExternalStore } from "react";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
+import { encodeThreadLinkComponent } from "@codexhost/shared-contracts/constants";
 import type {
   ParsedThreadWatchNoticeSection,
   ThreadWatchSetMemberOutcome,
@@ -107,8 +108,8 @@ function NoticeEntry({
   const href =
     target?.href ??
     (entry.hostId
-      ? `thread://${entry.threadId}?hostId=${encodeURIComponent(entry.hostId)}`
-      : `codex://threads/${entry.threadId}`);
+      ? `thread://${encodeThreadLinkComponent(entry.threadId)}?hostId=${encodeThreadLinkComponent(entry.hostId)}`
+      : `codex://threads/${encodeThreadLinkComponent(entry.threadId)}`);
   const title = () => links?.describe?.(href)?.title;
   const currentTitle = useSyncExternalStore(links?.resolve.subscribe ?? noChanges, title, title);
   const known = currentTitle !== undefined;

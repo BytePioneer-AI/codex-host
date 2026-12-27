@@ -1,7 +1,7 @@
 /** Window-chrome controls for the fully hidden sidebar (frame shell.leading seat). */
 import clsx from "clsx";
-import { PanelLeft, SquarePen } from "lucide-react";
-import { Tooltip } from "@deepseek-ai/dsh-client-ui-primitives";
+import { PencilEdit02Icon, SidebarLeftIcon } from "@hugeicons/core-free-icons";
+import { Tooltip, UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { InjectFace, PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 // Type-only: pulls the frame's shell.leading slot and root standard hook declarations.
 import type {} from "@deepseek-ai/dsh-client-ui-layout/client";
@@ -67,7 +67,7 @@ export function HeaderLeadingControls({
             toggleSidebar();
           }}
         >
-          <PanelLeft size={15} strokeWidth={1.7} className={css.sidebarIcon} aria-hidden="true" />
+          <UiIcon icon={SidebarLeftIcon} size={18} className={css.sidebarIcon} />
           {indicator !== undefined && (
             <span className={css.indicator} data-indicator={indicator} aria-hidden="true" />
           )}
@@ -83,7 +83,7 @@ export function HeaderLeadingControls({
             startSession();
           }}
         >
-          <SquarePen size={15} strokeWidth={1.7} aria-hidden="true" />
+          <UiIcon icon={PencilEdit02Icon} size={15} />
         </button>
       </Tooltip>
       <HistoryNavigation

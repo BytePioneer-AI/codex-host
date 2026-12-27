@@ -83,7 +83,11 @@ export function ConnectionIndicator({
       onClick={onReconnect}
     >
       <span className={css.icon} aria-hidden="true">
-        {connecting ? <StateDot state="ongoing" /> : <IconRefreshOutlineRegular size={14} />}
+        {connecting ? (
+          <StateDot state="ongoing" inheritColor />
+        ) : (
+          <IconRefreshOutlineRegular size={14} />
+        )}
       </span>
       <span className={css.label}>
         {connecting ? (

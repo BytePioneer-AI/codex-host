@@ -1,7 +1,6 @@
 /** Command identity and localized input spelling over the effective Host catalog. */
 import type { CommandDescriptor } from "@deepseek-ai/dsh-commands/types";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-locale/client";
-import { en, zh } from "./locales.ts";
 
 const BUILTINS = {
   goal: "@deepseek-ai/dsh-command-goal",
@@ -37,9 +36,18 @@ export function claimToken(descriptor: CommandDescriptor, t: TranslateNS<"comman
   return name === undefined ? descriptor.name : t(`token.${name}`);
 }
 
+const LOCALIZED_TOKEN_ALIASES: Readonly<Record<BuiltinCommandName, readonly string[]>> = {
+  goal: ["goal", "目标", "目標"],
+  plan: ["plan", "计划", "計畫"],
+  feedback: ["feedback", "反馈", "意見回饋"],
+  compact: ["compact", "压缩", "壓縮"],
+  permission: ["permission", "权限", "權限"],
+  export: ["export", "导出", "匯出"],
+};
+
 const TOKEN_ALIASES = new Map(
   (Object.keys(BUILTINS) as BuiltinCommandName[]).flatMap((name) =>
-    [zh[`token.${name}`], en[`token.${name}`]].map((token) => [token, name] as const),
+    LOCALIZED_TOKEN_ALIASES[name].map((token) => [token, name] as const),
   ),
 );
 

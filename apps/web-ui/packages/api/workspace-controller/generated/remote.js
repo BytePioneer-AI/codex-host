@@ -30,12 +30,13 @@ const _deepseek_ai_dsh_api_workspace_controller_directoryPicker_pick_result$sche
 let _deepseek_ai_dsh_api_workspace_controller_workspace_archiveSession_parameter_0$schema$value
 const _deepseek_ai_dsh_api_workspace_controller_workspace_archiveSession_parameter_0$schema = () => (_deepseek_ai_dsh_api_workspace_controller_workspace_archiveSession_parameter_0$schema$value ??= z.object({
   'sessionId': z.intersection(z.string(), z.unknown()).readonly(),
-  'scope': z.union([z.undefined(), z.literal("single")]).readonly().optional(),
+  'scope': z.union([z.undefined(), z.literal("single"), z.literal("tree")]).readonly().optional(),
   'stopActivity': z.union([z.undefined(), z.literal(false), z.literal(true)]).readonly().optional(),
 }))
 let _deepseek_ai_dsh_api_workspace_controller_workspace_archiveSession_result$schema$value
 const _deepseek_ai_dsh_api_workspace_controller_workspace_archiveSession_result$schema = () => (_deepseek_ai_dsh_api_workspace_controller_workspace_archiveSession_result$schema$value ??= z.object({
   'archivedSessionIds': z.array(z.intersection(z.string(), z.unknown())).readonly(),
+  'failedSessionIds': z.array(z.intersection(z.string(), z.unknown())).readonly().optional(),
 }))
 let _deepseek_ai_dsh_api_workspace_controller_workspace_create_parameter_0$schema$value
 const _deepseek_ai_dsh_api_workspace_controller_workspace_create_parameter_0$schema = () => (_deepseek_ai_dsh_api_workspace_controller_workspace_create_parameter_0$schema$value ??= z.object({

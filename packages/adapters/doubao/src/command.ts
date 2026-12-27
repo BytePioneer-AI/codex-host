@@ -176,6 +176,16 @@ export function doubaoCliFailure(result: DoubaoCliResult, version?: string): Dou
     const match = /^([a-z][a-z_]*):\s*(.*)$/mu.exec(result.stderr);
     code = match?.[1];
     detail = match?.[2];
+    if (code === "node" && detail?.startsWith("internal/modules/")) {
+      // Node loader diagnostics can contain local paths, source lines and credentials.
+      code = undefined;
+      const reason = /^Error(?: \[ERR_MODULE_NOT_FOUND\])?: Cannot find (?:module|package) /mu.test(
+        result.stderr,
+      )
+        ? "Node.js could not find a module"
+        : "Node.js module loader error";
+      detail = `${reason}; run doubao --version in a terminal for details`;
+    }
   }
   const cli = version ? `Doubao CLI ${version}` : "Doubao CLI";
   if (code === "login_required")

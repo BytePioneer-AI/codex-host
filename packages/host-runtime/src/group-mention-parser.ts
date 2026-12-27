@@ -68,10 +68,11 @@ export function canonicalizeAgentGroupMentions(
   if (tokenList.length === 0) return content;
 
   tokenList.sort((a, b) => b.length - a.length);
-  const pattern = new RegExp(
-    `(?<![A-Za-z0-9_+./@＠-])[@＠](!?)(${tokenList.map((token) => escapeRegex(token)).join("|")})`,
-    "giu",
+  // The name must end here. As part of the pattern, "@Codex 24" falls back from "Codex 2" to "Codex".
+  const alternatives = tokenList.map(
+    (token) => escapeRegex(token) + (isAsciiWordChar(token.at(-1)) ? "(?![A-Za-z0-9_/-])" : ""),
   );
+  const pattern = new RegExp(`(?<![A-Za-z0-9_+./@＠-])[@＠](!?)(${alternatives.join("|")})`, "giu");
 
   let output = "";
   let cursor = 0;
@@ -88,13 +89,9 @@ export function canonicalizeAgentGroupMentions(
         continue;
       const matched = match[2]!;
       const endIndex = matchStart + match[0].length;
-      const lastChar = matched.at(-1);
       const nextChar = segment.text[endIndex];
       const nextNextChar = segment.text[endIndex + 1];
-      if (
-        (nextChar === "." && /[\p{L}\p{N}]/u.test(nextNextChar ?? "")) ||
-        (isAsciiWordChar(lastChar) && isAsciiWordChar(nextChar))
-      ) {
+      if (nextChar === "." && /[\p{L}\p{N}]/u.test(nextNextChar ?? "")) {
         continue;
       }
       const target = tokenToMember.get(matched.toLowerCase());

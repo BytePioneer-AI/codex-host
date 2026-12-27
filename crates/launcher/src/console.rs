@@ -65,8 +65,8 @@ pub fn set_presentation(presentation: Presentation) {
 }
 
 fn node_command(command: &ConsoleCommand) -> Result<Command, Box<dyn Error>> {
-    let launcher = env::current_exe()?.canonicalize()?;
-    let mut process = Command::new(&command.node);
+    let launcher = node_entrypoint_path(&env::current_exe()?.canonicalize()?);
+    let mut process = Command::new(node_entrypoint_path(&command.node));
     process
         // Suppress only the experimental proxy notice and trust system CAs.
         .args(crate::NODE_RUNTIME_ARGS)
@@ -370,6 +370,7 @@ fn desktop_json(installation: &DesktopInstallation, process_ids: &[u32]) -> Valu
         "version": installation.version,
         "build": installation.build,
         "installRoot": installation.install_root.display().to_string(),
+        "executableCodexCli": installation.executable_codex_cli.display().to_string(),
         "processIds": process_ids,
     })
 }
@@ -422,7 +423,9 @@ pub fn inspect_json(
     Ok(json!({
         "schemaVersion": INSPECT_SCHEMA_VERSION,
         "launcherVersion": env!("CARGO_PKG_VERSION"),
-        "launcherExecutable": env::current_exe()?.canonicalize()?.display().to_string(),
+        "launcherExecutable": node_entrypoint_path(&env::current_exe()?.canonicalize()?)
+            .display()
+            .to_string(),
         "desktop": desktop,
         "desktopError": desktop_error,
         "runtime": runtime_json(),
@@ -854,6 +857,10 @@ mod tests {
             msix_json["identity"]["appxActivation"]["appUserModelId"],
             "OpenAI.Codex_2p2nqsd0c76g0!App"
         );
+        assert_eq!(
+            msix_json["executableCodexCli"],
+            "C:\\Program Files\\WindowsApps\\OpenAI.Codex\\app\\resources\\codex.exe"
+        );
 
         let portable_installation = DesktopInstallation {
             identity: DesktopIdentity::WindowsPackage {
@@ -888,6 +895,10 @@ mod tests {
         assert_eq!(
             portable_json["identity"].get("appxActivation"),
             Some(&Value::Null)
+        );
+        assert_eq!(
+            portable_json["executableCodexCli"],
+            "E:\\Develop\\codex\\versions\\current\\app\\resources\\codex.exe"
         );
     }
 }

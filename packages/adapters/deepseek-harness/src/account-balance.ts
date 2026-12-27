@@ -1,4 +1,4 @@
-import { readFile, stat } from "node:fs/promises";
+import { lstat, readFile, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { parseEnv } from "node:util";
@@ -9,9 +9,31 @@ import {
   type HarnessAccountSnapshot,
 } from "@codexhost/shared-contracts";
 
+import {
+  DEEPSEEK_ACCOUNT_BALANCE_ENDPOINT,
+  DEEPSEEK_ACCOUNT_ISSUER,
+  DEEPSEEK_ACCOUNT_TOKEN_HEADER,
+  fetchDeepSeekAccountBalances,
+  hasAccountPlatformPatch,
+  projectDeepSeekAccountBalances,
+  readDeepSeekAccountGrant,
+  readDeepSeekAccountGrantToken,
+} from "./account-platform-balance.js";
+
+export {
+  DEEPSEEK_ACCOUNT_BALANCE_ENDPOINT,
+  DEEPSEEK_ACCOUNT_ISSUER,
+  DEEPSEEK_ACCOUNT_TOKEN_HEADER,
+  fetchDeepSeekAccountBalances,
+  hasAccountPlatformPatch,
+  projectDeepSeekAccountBalances,
+  readDeepSeekAccountGrant,
+  readDeepSeekAccountGrantToken,
+};
+
 /**
- * DSH's DeepSeek provider authenticates with one API key. DeepSeek publishes the
- * key's prepaid balance; the key is sent only to DeepSeek's own balance endpoint.
+ * DSH authenticates either with a standard `DEEPSEEK_API_KEY` or a browser-signed-in DeepSeek
+ * Platform account grant. Each credential is sent only to its own official balance endpoint.
  */
 export const DEEPSEEK_BALANCE_ENDPOINT = "https://api.deepseek.com/user/balance";
 const DEEPSEEK_API_KEY_REF = "DEEPSEEK_API_KEY";
@@ -232,13 +254,29 @@ export async function readDshDotEnvApiKey(
   return dotEnv[DEEPSEEK_API_KEY_REF]?.trim() || undefined;
 }
 
-/** Resolve the standard API-key reference only for the public API. */
-export async function readDeepSeekApiKey(
-  environment: NodeJS.ProcessEnv,
+async function readCredentialsOptional(
+  file: string,
   signal?: AbortSignal,
 ): Promise<string | undefined> {
-  const home = dshHome(environment);
-  const dotEnv = await readDshDotEnv(environment, signal);
+  try {
+    signal?.throwIfAborted();
+    const stats = await lstat(file);
+    if (stats.isSymbolicLink() || !stats.isFile()) {
+      throw new Error("Expected a regular DSH credentials file");
+    }
+    return await readFile(file, { encoding: "utf8", ...(signal ? { signal } : {}) });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
+async function isOfficialApiKeyAllowed(
+  home: string,
+  environment: NodeJS.ProcessEnv,
+  dotEnv: NodeJS.Dict<string>,
+  signal?: AbortSignal,
+): Promise<boolean> {
   const baseUrl = environment.DEEPSEEK_BASE_URL ?? dotEnv.DEEPSEEK_BASE_URL;
   if (baseUrl !== undefined) {
     const endpoint = URL.parse(baseUrl);
@@ -246,14 +284,25 @@ export async function readDeepSeekApiKey(
       endpoint?.protocol !== "https:" ||
       endpoint.origin !== new URL(DEEPSEEK_BALANCE_ENDPOINT).origin
     ) {
-      return undefined;
+      return false;
     }
   }
   for (const directory of [home, path.join(home, "profiles", "web")]) {
     const patch = await readOptional(path.join(directory, "cordis.patch.yml"), signal);
-    if (patch !== undefined && hasProviderOrCredentialPatch(patch)) return undefined;
+    if (patch !== undefined && hasProviderOrCredentialPatch(patch)) return false;
   }
-  const credentials = await readOptional(path.join(home, ".credentials.yaml"), signal);
+  return true;
+}
+
+/** Resolve the standard API-key reference only for the public API. */
+export async function readDeepSeekApiKey(
+  environment: NodeJS.ProcessEnv,
+  signal?: AbortSignal,
+): Promise<string | undefined> {
+  const home = dshHome(environment);
+  const dotEnv = await readDshDotEnv(environment, signal);
+  if (!(await isOfficialApiKeyAllowed(home, environment, dotEnv, signal))) return undefined;
+  const credentials = await readCredentialsOptional(path.join(home, ".credentials.yaml"), signal);
   const fromCredentials = credentials
     ? readCredentialRef(credentials, DEEPSEEK_API_KEY_REF)
     : undefined;
@@ -263,6 +312,38 @@ export async function readDeepSeekApiKey(
     dotEnv[DEEPSEEK_API_KEY_REF]?.trim() ||
     undefined
   );
+}
+
+type DeepSeekBalanceSource =
+  | { readonly kind: "api-key"; readonly apiKey: string }
+  | { readonly kind: "dsh-account"; readonly token: string };
+
+/**
+ * Matches `auth.ts` precedence: any configured `DEEPSEEK_API_KEY` (credentials file, env, `.env`)
+ * owns balance inspection; only when no API key is configured do we fall back to the read-only
+ * DSH browser-login Platform grant.
+ */
+async function resolveDeepSeekBalanceSource(
+  environment: NodeJS.ProcessEnv,
+  signal?: AbortSignal,
+): Promise<DeepSeekBalanceSource | undefined> {
+  const home = dshHome(environment);
+  const dotEnv = await readDshDotEnv(environment, signal);
+  const credentials = await readCredentialsOptional(path.join(home, ".credentials.yaml"), signal);
+  const fromCredentials = credentials
+    ? readCredentialRef(credentials, DEEPSEEK_API_KEY_REF)
+    : undefined;
+  const apiKey =
+    fromCredentials ||
+    environment[DEEPSEEK_API_KEY_REF]?.trim() ||
+    dotEnv[DEEPSEEK_API_KEY_REF]?.trim() ||
+    undefined;
+  if (apiKey) {
+    if (!(await isOfficialApiKeyAllowed(home, environment, dotEnv, signal))) return undefined;
+    return { kind: "api-key", apiKey };
+  }
+  const grantToken = await readDeepSeekAccountGrant(home, signal, credentials);
+  return grantToken ? { kind: "dsh-account", token: grantToken } : undefined;
 }
 
 function record(value: unknown): Record<string, unknown> {
@@ -305,13 +386,35 @@ export function projectDeepSeekBalances(payload: unknown): HarnessAccountSnapsho
   });
 }
 
-/** Fresh DeepSeek balance for the key DSH uses. Every failure yields no rows. */
+async function fetchDeepSeekApiKeyBalances(
+  key: string,
+  signal: AbortSignal,
+  fetchImpl: typeof fetch,
+): Promise<HarnessAccountSnapshot[]> {
+  signal.throwIfAborted();
+  const response = await fetchImpl(DEEPSEEK_BALANCE_ENDPOINT, {
+    headers: { Authorization: `Bearer ${key}`, Accept: "application/json" },
+    redirect: "error",
+    signal,
+  });
+  if (!response.ok) {
+    void response.body?.cancel().catch(() => {});
+    return [];
+  }
+  const payload: unknown = await response.json();
+  signal.throwIfAborted();
+  return projectDeepSeekBalances(payload);
+}
+
+/** Fresh DeepSeek balance for the active DSH credential (API key or Platform account). */
 export async function fetchDeepSeekBalances(
   input: {
     environment?: NodeJS.ProcessEnv;
     signal?: AbortSignal;
     fetch?: typeof fetch;
     readApiKey?: () => Promise<string | undefined>;
+    readAccountGrant?: () => Promise<string | undefined>;
+    now?: () => Date;
   } = {},
 ): Promise<HarnessAccountSnapshot[]> {
   try {
@@ -319,23 +422,34 @@ export async function fetchDeepSeekBalances(
     const signal = input.signal ? AbortSignal.any([input.signal, timeout]) : timeout;
     signal.throwIfAborted();
     const environment = input.environment ?? process.env;
-    const key = await (input.readApiKey
-      ? input.readApiKey()
-      : readDeepSeekApiKey(environment, signal));
-    if (!key) return [];
-    signal.throwIfAborted();
-    const response = await (input.fetch ?? fetch)(DEEPSEEK_BALANCE_ENDPOINT, {
-      headers: { Authorization: `Bearer ${key}`, Accept: "application/json" },
-      redirect: "error",
-      signal,
-    });
-    if (!response.ok) {
-      void response.body?.cancel().catch(() => {});
-      return [];
+    const fetchImpl = input.fetch ?? fetch;
+    if (input.readApiKey || input.readAccountGrant) {
+      const key = input.readApiKey ? await input.readApiKey() : undefined;
+      if (key) return await fetchDeepSeekApiKeyBalances(key, signal, fetchImpl);
+      const token = input.readAccountGrant ? await input.readAccountGrant() : undefined;
+      if (!token) return [];
+      return await fetchDeepSeekAccountBalances({
+        token,
+        environment,
+        signal,
+        applyTimeout: false,
+        fetch: fetchImpl,
+        ...(input.now ? { now: input.now } : {}),
+      });
     }
-    const payload: unknown = await response.json();
-    signal.throwIfAborted();
-    return projectDeepSeekBalances(payload);
+    const source = await resolveDeepSeekBalanceSource(environment, signal);
+    if (!source) return [];
+    if (source.kind === "api-key") {
+      return await fetchDeepSeekApiKeyBalances(source.apiKey, signal, fetchImpl);
+    }
+    return await fetchDeepSeekAccountBalances({
+      token: source.token,
+      environment,
+      signal,
+      applyTimeout: false,
+      fetch: fetchImpl,
+      ...(input.now ? { now: input.now } : {}),
+    });
   } catch {
     return [];
   }

@@ -2,11 +2,12 @@
 import { useCallback, useSyncExternalStore, type ReactNode } from "react";
 import clsx from "clsx";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
-import { EyeOff, Plus } from "lucide-react";
+import { Add01Icon, ViewOffIcon } from "@hugeicons/core-free-icons";
 import {
   IconChevronDownOutlineRegular,
   Tooltip,
   usePhoneSidebar,
+  UiIcon,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { SidebarGroupMemberExpand } from "@deepseek-ai/dsh-client-ui-workspace/client";
 import { GroupSidebarRowView, type GroupSidebarRowFace } from "./GroupSidebarRow.tsx";
@@ -100,7 +101,7 @@ export function GroupSidebarSection({
                 groupStore.setShowInSidebar(false, { notify: true });
               }}
             >
-              <EyeOff size={14} strokeWidth={1.7} aria-hidden="true" />
+              <UiIcon icon={ViewOffIcon} size={14} />
             </button>
           </Tooltip>
           {allowCreate && (
@@ -114,7 +115,7 @@ export function GroupSidebarSection({
                   handleOpenCreate();
                 }}
               >
-                <Plus size={14} strokeWidth={1.7} aria-hidden="true" />
+                <UiIcon icon={Add01Icon} size={14} />
               </button>
             </Tooltip>
           )}
@@ -129,7 +130,7 @@ export function GroupSidebarSection({
           )}
           {allowCreate && visibleRooms.length === 0 && state.listStatus === "ready" && (
             <button type="button" className={css.emptyAction} onClick={handleOpenCreate}>
-              <Plus size={13} strokeWidth={1.7} aria-hidden="true" />
+              <UiIcon icon={Add01Icon} size={13} />
               <span>{t("section.createHint")}</span>
             </button>
           )}

@@ -132,6 +132,7 @@ import {
   type PiTurnEvent,
   type PiTurnResult,
 } from "./pi-rpc-session.js";
+import { piInteractionQuestion } from "./interaction-question.js";
 import {
   createPiModelIndex,
   normalizePiModelCatalog,
@@ -2004,44 +2005,7 @@ class PiHarnessSession implements HarnessSession {
       throw new Error("Pi Interaction started more than once");
     }
     const interactionId = hostInteractionIdSchema.parse(randomUUID());
-    const question =
-      request.method === "select"
-        ? {
-            id: "answer",
-            type: "choice" as const,
-            prompt: request.title,
-            options: request.options.map((option) => ({ value: option, label: option })),
-            multiple: false,
-            allowOther: false,
-            optional: false,
-          }
-        : request.method === "confirm"
-          ? {
-              id: "answer",
-              type: "choice" as const,
-              prompt: request.message || request.title,
-              options: [
-                { value: "yes", label: "Yes" },
-                { value: "no", label: "No" },
-              ],
-              multiple: false,
-              allowOther: false,
-              optional: false,
-            }
-          : {
-              id: "answer",
-              type: "text" as const,
-              prompt: request.title,
-              multiline: request.method === "editor",
-              secret: false,
-              optional: false,
-              ...(request.method === "input" && request.placeholder
-                ? { placeholder: request.placeholder }
-                : {}),
-              ...(request.method === "editor" && request.prefill
-                ? { prefill: request.prefill }
-                : {}),
-            };
+    const question = piInteractionQuestion(request);
     const associatedTool = active.tools.size === 1 ? [...active.tools.values()][0] : undefined;
     const interaction: HostQuestionInteraction = {
       type: "question",
@@ -2052,6 +2016,7 @@ class PiHarnessSession implements HarnessSession {
         : {}),
       title: "Pi",
       questions: [question],
+      ...(request.method === "input" || request.method === "editor" ? { sharedCard: true } : {}),
       ...(request.timeoutMs !== undefined
         ? { expiresAt: new Date(Date.now() + request.timeoutMs).toISOString() }
         : {}),
@@ -2591,17 +2556,13 @@ export class PiAdapter implements HarnessAdapter {
       this.#inspectionInFlight.clear();
       this.#thinkingSelectionSupported = null;
     };
-    const updateCatalog = async (operation: Promise<void>): Promise<void> => {
-      await operation;
-      invalidateInspection();
-    };
+    // A failed operation can still have changed the on-disk catalog.
+    const updateCatalog = (operation: Promise<void>) => operation.finally(invalidateInspection);
     this.credentialImports = {
-      providers: imports.providers,
-      list: () => imports.list(),
-      listOthers: () => imports.listOthers?.() ?? Promise.resolve([]),
+      ...imports,
       add: (name, credential) => updateCatalog(imports.add(name, credential)),
       reimport: (name, credential) => updateCatalog(imports.reimport(name, credential)),
-      remove: (name) => updateCatalog(imports.remove(name)),
+      remove: (name, expected) => updateCatalog(imports.remove(name, expected)),
     };
     this.auth = createPiAuthCapability({
       ...(options.command ? { command: options.command } : {}),

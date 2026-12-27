@@ -6,6 +6,7 @@ import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import ai.bytepioneer.codexhost.android.core.NotificationDelivery
 import ai.bytepioneer.codexhost.android.core.NotificationPolicy
 import ai.bytepioneer.codexhost.android.core.Origin
 
@@ -13,7 +14,7 @@ internal class NotificationBridge(
     private val activity: NativeActivity,
     private val pageVisible: () -> Boolean,
 ) {
-    private var deliveryId: String? = null
+    val delivery = NotificationDelivery()
     var supportsReceipt = false
         private set
     private var port: JavaScriptReplyProxy? = null
@@ -37,7 +38,8 @@ internal class NotificationBridge(
         TaskNotifications.visible = target?.takeIf { activity.hasWindowFocus() && pageVisible() }?.let { id to it }
     }
 
-    fun reset() {
+    fun reset(navigationId: String? = null) {
+        delivery.reset(navigationId)
         port = null
         supportsReceipt = false
         target = null
@@ -46,8 +48,7 @@ internal class NotificationBridge(
 
     // Older pages use the existing URL deep link when no click listener is registered.
     fun beginDelivery(intent: Intent): String? {
-        deliveryId = if (destination(intent) == null) null else java.util.UUID.randomUUID().toString()
-        return deliveryId
+        return destination(intent)?.let { delivery.begin() }
     }
 
     private fun destination(intent: Intent) = NotificationPolicy.destination(
@@ -55,15 +56,24 @@ internal class NotificationBridge(
         intent.getStringExtra(DirectNotificationService.ROOM),
     )
 
-    fun open(intent: Intent): Boolean {
+    fun open(intent: Intent, relay: Boolean = false): Boolean {
         val destination = destination(intent) ?: return false
         val listener = port ?: return false
         if (!pageVisible() || !WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return false
-        val message = if (supportsReceipt) "click:${beginDelivery(intent)}:$destination" else destination
-        return runCatching { listener.postMessage(message) }.isSuccess
+        val id = if (supportsReceipt) delivery.begin(destination.takeIf { relay }) else null
+        val message = if (id != null) "click:$id:$destination" else destination
+        return runCatching { listener.postMessage(message) }
+            .onFailure { if (id != null) delivery.reset() }
+            .isSuccess
     }
 
-    fun install(view: WebView, origin: Origin, current: () -> Boolean, received: () -> Unit) {
+    fun install(
+        view: WebView,
+        origin: Origin,
+        current: () -> Boolean,
+        received: () -> Unit,
+        onListen: () -> Unit = {},
+    ) {
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return
         WebViewCompat.addWebMessageListener(
             view, "__codexhostAndroidNotifications", setOf(origin.address),
@@ -73,18 +83,21 @@ internal class NotificationBridge(
             ) return@addWebMessageListener
             when (val data = message.data.orEmpty()) {
                 "receipts:v2" -> supportsReceipt = true
-                "listen" -> port = proxy
+                "listen" -> {
+                    port = proxy
+                    onListen()
+                }
                 "unlisten" -> port = null
                 "settings" -> if (view.hasWindowFocus() && pageVisible()) activity.showNotificationSettings()
                 else -> {
-                    if (data.startsWith("received:") || data.startsWith("cancelled:")) {
-                        if (deliveryId == data.substringAfter(':')) {
-                            deliveryId = null
-                            received()
-                        }
+                    if (data.startsWith("received:") || data.startsWith("cancelled:") ||
+                        data.startsWith("opened:") || data.startsWith("retry:")
+                    ) {
+                        if (delivery.onReceipt(data, target)) received()
                         return@addWebMessageListener
                     }
                     target = data.takeIf { it.length <= 4096 && (it.startsWith("session:") || it.startsWith("room:")) }
+                    if (delivery.onVisible(target)) received()
                     refresh()
                 }
             }

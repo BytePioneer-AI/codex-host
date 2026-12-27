@@ -1,0 +1,13 @@
+{
+  "allowOnce": "允许一次",
+  "categoryFiles": "编辑文件",
+  "categoryPermission": "权限请求",
+  "categoryTerminal": "终端",
+  "collapse": "收起",
+  "detail.aria": "审批详情",
+  "escalation": "允许运行工具 {toolName}？",
+  "expand": "展开",
+  "moreOptions": "更多允许选项",
+  "reject": "拒绝",
+  "waiting": "等待审批"
+}

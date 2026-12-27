@@ -1,49 +1,18 @@
-.wrapper {
-  min-width: 0;
-}
-
-.row {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 12px 20px;
-  padding: 16px 0;
-}
-
-.text {
-  flex: 1 1 280px;
-  min-width: 0;
-}
-
-.title {
-  color: var(--dsw-alias-label-primary);
-  font-size: 14px;
-  line-height: 20px;
-}
-
-.description {
-  margin-top: 4px;
-  color: var(--dsw-alias-label-secondary);
-  font-size: 12px;
-  line-height: 18px;
-}
-
 .pathLine {
+  flex: 1 0 100%;
   display: flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
-  margin-top: 10px;
 }
 
 .source {
   flex: none;
   padding: 1px 7px;
-  border-radius: 999px;
+  border-radius: var(--dsw-radius-pill);
   background: color-mix(in srgb, var(--dsw-alias-label-primary) 7%, transparent);
   color: var(--dsw-alias-label-tertiary);
-  font-size: 11px;
+  font-size: var(--dsw-font-xxxs-11-font-size);
   line-height: 17px;
   font-weight: 500;
 }
@@ -55,9 +24,9 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--dsw-alias-label-secondary);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 12px;
-  line-height: 18px;
+  font-family: var(--ds-font-family-code);
+  font-size: var(--dsw-font-xxs-12-font-size);
+  line-height: var(--dsw-font-xxs-12-line-height);
 }
 
 .muted {
@@ -66,9 +35,9 @@
 
 .notice,
 .error {
-  margin-top: 8px;
-  font-size: 12px;
-  line-height: 18px;
+  flex: 1 0 100%;
+  font-size: var(--dsw-font-xxs-12-font-size);
+  line-height: var(--dsw-font-xxs-12-line-height);
 }
 
 .notice {
@@ -118,23 +87,13 @@
 }
 
 .browser {
-  padding: 4px 0 12px;
-}
-
-@media (pointer: coarse) {
-  .actions > button {
-    min-height: 44px;
-  }
+  padding: 12px 16px;
 }
 
 @media (max-width: 640px) {
-  .row {
-    gap: 10px;
-    padding: 12px 0;
-  }
-
-  .text {
-    flex-basis: 100%;
+  .controlSlot {
+    flex: 1 0 100%;
+    justify-content: stretch;
   }
 
   .actions {
@@ -146,7 +105,14 @@
   }
 
   .browser {
-    padding: 4px 0 8px;
+    padding: 12px 14px;
+  }
+}
+
+@media (pointer: coarse) {
+  .resetButton {
+    min-height: 44px;
+    height: 44px;
   }
 }
 

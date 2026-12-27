@@ -75,6 +75,75 @@ describe("Codex session usage capability", () => {
     }
   });
 
+  it.each([
+    { nested: false, size: 12_000, padding: 3295 },
+    { nested: true, size: 4096, padding: 0 },
+    { nested: true, size: 180_000, padding: 8192 },
+  ])(
+    "counts a sorted compaction exactly once (nested=$nested, padding=$padding)",
+    async ({ nested, size, padding }) => {
+      const compact = JSON.stringify({
+        ordinal: 3,
+        payload: {
+          replacement_history: nested ? [{ type: "response_item" }] : [],
+          text: "x".repeat(size),
+          compaction_response_id: "r2",
+          latest_token_usage_record: {
+            thread_id: thread,
+            session_id: thread,
+            turn_id: "r1",
+            response_id: "r2",
+            usage: { input_tokens: 40, output_tokens: 5, cached_input_tokens: 0 },
+          },
+        },
+        timestamp: "2026-01-01T00:00:01Z",
+        type: "compacted",
+      });
+      const padded = compact + " ".repeat(padding) + "\r\n";
+      await appendFile(file, padded + padded);
+      const plugin = adapter();
+      try {
+        const history = await plugin.sessionUsage.read(thread, signal());
+        expect(history?.complete).toBe(true);
+        expect(history?.requests).toHaveLength(2);
+        expect(history?.usage?.totalTokens).toBe(165);
+      } finally {
+        await plugin.close();
+      }
+    },
+  );
+
+  it.each([
+    { size: 32, prefixSize: 0 },
+    { size: 180_000, prefixSize: 0 },
+    { size: 180_000, prefixSize: 4096 },
+  ])(
+    "detects truncated replacement history (size=$size, prefix=$prefixSize)",
+    async ({ size, prefixSize }) => {
+      const plugin = adapter();
+      try {
+        const item = {
+          type: "response_item",
+          payload: { role: "user", text: "x".repeat(size), type: "message" },
+        };
+        // Stop right after the inner message, before the outer item and row have closed.
+        const text = "x".repeat(prefixSize);
+        const prefix = `{"ordinal":3,"payload":{"text":"${text}","replacement_history":[`;
+        await appendFile(file, prefix + JSON.stringify(item).slice(0, -1));
+        expect((await plugin.sessionUsage.read(thread, signal()))?.complete).toBe(false);
+
+        // An unknown but valid row must not keep the session incomplete.
+        await appendFile(file, '}]},"timestamp":"2026-01-01T00:00:01Z","type":"future_record"}\n');
+        expect(await plugin.sessionUsage.read(thread, signal())).toMatchObject({
+          complete: true,
+          usage: { totalTokens: 120 },
+        });
+      } finally {
+        await plugin.close();
+      }
+    },
+  );
+
   it("restores turn timing when the completion marker is beyond the row head", async () => {
     await appendFile(
       file,
@@ -133,6 +202,9 @@ describe("Codex session usage capability", () => {
         contextWindowTokens: 1000,
       });
       await appendFile(file, '{"type":"token_usage_record","payload":');
+      expect((await plugin.sessionUsage.read(thread, signal()))?.complete).toBe(false);
+      // The nested object ends in a type, but the outer record is still truncated.
+      await appendFile(file, '{"type":"message"}');
       expect((await plugin.sessionUsage.read(thread, signal()))?.complete).toBe(false);
       await writeFile(
         file,

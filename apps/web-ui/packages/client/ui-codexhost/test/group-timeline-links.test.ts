@@ -19,7 +19,11 @@ import {
   resolveGroupWorkspaceSessionId,
   waitForSidebarMounted,
 } from "../src/client/groups/open-file.ts";
-import { parseThreadIdFromMemoryLink } from "../src/client/groups/GroupSharedMemoryView.tsx";
+import {
+  parseThreadIdFromMemoryLink,
+  resolveMemoryThreadLink,
+} from "../src/client/groups/GroupSharedMemoryView.tsx";
+import { resolveThreadLinkSessionId } from "@deepseek-ai/dsh-client-ui-conversation/thread-reference";
 import { GROUP_MEMORY_TAB_KIND } from "../src/client/groups/register-group-memory-sidebar.tsx";
 import { GroupStore } from "../src/client/groups/store.ts";
 
@@ -1284,6 +1288,26 @@ describe("openGroupWorkspaceFile", () => {
     expect(parseThreadIdFromMemoryLink("thread://session-42#top")).toBe("session-42");
     expect(parseThreadIdFromMemoryLink("https://example.com/docs")).toBeUndefined();
     expect(parseThreadIdFromMemoryLink("codex://threads/nested/path")).toBeUndefined();
+
+    const peerC = "remote-peer:peer-c";
+    const peerD = "remote-peer:peer-d";
+    const expectedPeerCChild = resolveThreadLinkSessionId("codex://threads/child-1", peerC);
+    const expectedPeerDChild = resolveThreadLinkSessionId("codex://threads/child-d", peerD);
+    expect(expectedPeerCChild).toMatch(/^web-remote:/u);
+    expect(expectedPeerDChild).toMatch(/^web-remote:/u);
+
+    expect(resolveMemoryThreadLink("codex://threads/child-1", peerC)).toBe(expectedPeerCChild);
+    expect(resolveMemoryThreadLink("thread://child-1", peerC)).toBe(expectedPeerCChild);
+    expect(
+      resolveMemoryThreadLink(`thread://child-d?hostId=${encodeURIComponent(peerD)}`, peerC),
+    ).toBe(expectedPeerDChild);
+    expect(resolveMemoryThreadLink("thread://local-1?hostId=local", peerC)).toBe("local-1");
+    expect(resolveMemoryThreadLink("thread://bad?hostId=evil", peerC)).toBeUndefined();
+    expect(resolveMemoryThreadLink("codex://threads/thr_abc123?foo=1", "local")).toBe("thr_abc123");
+    expect(resolveMemoryThreadLink("thread://session-42#top", "local")).toBe("session-42");
+    expect(
+      resolveMemoryThreadLink(`thread://child-d?hostId=${encodeURIComponent(peerD)}`, "local"),
+    ).toBe(expectedPeerDChild);
   });
 
   it("estimates content-aware group message heights and retains measured heights across room switches", () => {

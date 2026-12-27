@@ -12,7 +12,11 @@ import {
 } from "./tree.ts";
 import { indexThreadForest } from "./thread-tree.ts";
 import type { SidebarGroupRoomItem } from "./contract/slots.ts";
-import { collectHiddenGroupMemberIds } from "./rows/sidebar-window.ts";
+import {
+  collectHiddenGroupMemberIds,
+  collectHiddenMetadataSessionIds,
+  sidebarActivePriorityOf,
+} from "./rows/sidebar-window.ts";
 import {
   collectGroupShownMemberIds,
   resolveGroupMemberNodes,
@@ -90,8 +94,8 @@ function hasOwnUnread(node: SessionNode): boolean {
  */
 export function activityPriorityOf(node: SessionNode): ActivityPriority | null {
   if (node.archived || node.blank) return null;
-  if (hasOwnPending(node) || (node.tree?.activity.pendingInteraction ?? 0) > 0) return 0;
-  if (hasOwnRunning(node) || (node.tree?.activity.running ?? 0) > 0) return 1;
+  const priority = sidebarActivePriorityOf(node);
+  if (priority < 2) return priority;
   if (hasOwnUnread(node) || (node.tree?.activity.completed ?? 0) > 0) return 2;
   return null;
 }
@@ -159,6 +163,7 @@ export function deriveActivityView(
   };
   const forest = deriveThreadForest(list, activeRowState, statuses);
   const hiddenMemberIds = collectHiddenGroupMemberIds(groupRooms);
+  const hiddenMetadataIds = collectHiddenMetadataSessionIds(list.byId);
   // A hidden seat's earlier Threads fold like the seat's current Thread. A Thread any room
   // shows as a visible seat (current or earlier) stays a row of its own.
   const visibleSeatIds = new Set<string>();
@@ -212,11 +217,12 @@ export function deriveActivityView(
     ),
   );
   let visibleForest = forest;
-  if (hiddenMemberIds.size > 0 || hiddenSeatFormerIds.size > 0) {
-    // Hide only what a group member tree shows. A hidden member absent from the forest
-    // (archived, unpinned) leaves its delegated children as roots that no member tree
-    // contains, so those stay reachable as standalone rows.
-    const shownHiddenIds = new Set<string>();
+  if (hiddenMemberIds.size > 0 || hiddenSeatFormerIds.size > 0 || hiddenMetadataIds.size > 0) {
+    // Hide only what a group member tree shows, plus sessions explicitly flagged
+    // `showInSidebar: false` (which still stay visible if pinned). A hidden member
+    // absent from the forest (archived, unpinned) leaves its delegated children as
+    // roots that no member tree contains, so those stay reachable as standalone rows.
+    const shownHiddenIds = new Set<string>(hiddenMetadataIds);
     const fold = (node: SessionNode): void => {
       if (visibleSeatIds.has(node.id) || protectedIds.has(node.id)) return;
       shownHiddenIds.add(node.id);

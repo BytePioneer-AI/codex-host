@@ -58,7 +58,10 @@ export default defineConfig({
   description: "在 Codex Desktop 与 Web 中运行本机编码 Agent。",
   cleanUrls: true,
   srcExclude: ["README.md"],
-  head: [["link", { rel: "icon", type: "image/svg+xml", href: "/favicon.svg" }]],
+  head: [
+    ["link", { rel: "icon", type: "image/png", sizes: "32x32", href: "/favicon-32.png" }],
+    ["link", { rel: "icon", href: "/favicon.ico", sizes: "any" }],
+  ],
   locales: {
     root: {
       label: "简体中文",
@@ -117,7 +120,7 @@ export default defineConfig({
     },
   },
   themeConfig: {
-    logo: { src: "/logo.svg", alt: "CodexHost" },
+    logo: { src: "/app-icon.png", alt: "CodexHost" },
     socialLinks: [{ icon: "github", link: "https://github.com/BytePioneer-AI/codex-host" }],
     search: {
       provider: "local",

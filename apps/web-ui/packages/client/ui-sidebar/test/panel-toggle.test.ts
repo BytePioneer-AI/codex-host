@@ -49,6 +49,7 @@ describe("SidebarRoot PanelRow toggle", () => {
       usePanels: <T>(sel: (rows: readonly SidebarPanelMetadata[]) => T) => sel(panels),
       usePrimaryActions: <T>(sel: (rows: readonly SidebarNavigationEntry[]) => T) =>
         sel(emptyActions),
+      useEntryOrder: <T>(sel: (order: readonly string[]) => T) => sel([]),
       useHiddenEntries: <T>(sel: (entries: ReadonlySet<string>) => T) => sel(hidden),
       useShortcuts: <T>(sel: (rows: readonly never[]) => T) => sel([]),
       goBack: vi.fn(),
@@ -131,6 +132,7 @@ describe("SidebarRoot PanelRow toggle", () => {
           usePanels: <T>(sel: (rows: readonly SidebarPanelMetadata[]) => T) => sel(panels),
           usePrimaryActions: <T>(sel: (rows: readonly SidebarNavigationEntry[]) => T) =>
             sel(primaryActions),
+          useEntryOrder: <T>(sel: (order: readonly string[]) => T) => sel([]),
           useHiddenEntries: <T>(sel: (entries: ReadonlySet<string>) => T) => sel(hidden),
           useShortcuts: <T>(sel: (rows: readonly never[]) => T) => sel([]),
           goBack: vi.fn(),

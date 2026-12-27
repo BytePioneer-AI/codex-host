@@ -1,0 +1,13 @@
+{
+  "failed": "无法显示这张图片",
+  "loading": "图片加载中...",
+  "preview": "图片预览：{name}",
+  "title": "图片",
+  "unsupported": "图片预览需要完整文件内容",
+  "zoomControls": "缩放控件",
+  "zoomFitWidth": "适应宽度",
+  "zoomIn": "放大",
+  "zoomMenu": "选择缩放比例",
+  "zoomOut": "缩小",
+  "zoomValue": "{percent}%"
+}

@@ -4,6 +4,7 @@ import android.app.Activity
 import android.security.KeyChain
 import android.security.KeyChainException
 import android.webkit.ClientCertRequest
+import java.security.Principal
 import java.security.PrivateKey
 import java.security.cert.X509Certificate
 import kotlin.coroutines.resume
@@ -17,6 +18,20 @@ internal class RelayClientCertificate(val privateKey: PrivateKey, val chain: Arr
 internal suspend fun chooseRelayClientCertificate(
     activity: Activity,
     request: ClientCertRequest,
+): RelayClientCertificate? = chooseRelayClientCertificate(
+    activity = activity,
+    keyTypes = request.keyTypes,
+    principals = request.principals,
+    host = request.host,
+    port = request.port,
+)
+
+internal suspend fun chooseRelayClientCertificate(
+    activity: Activity,
+    keyTypes: Array<String>?,
+    principals: Array<Principal>?,
+    host: String?,
+    port: Int,
 ): RelayClientCertificate? {
     val context = activity.applicationContext
     return try {
@@ -24,10 +39,10 @@ internal suspend fun chooseRelayClientCertificate(
             KeyChain.choosePrivateKeyAlias(
                 activity,
                 { continuation.resume(it) },
-                request.keyTypes,
-                request.principals,
-                request.host,
-                request.port,
+                keyTypes,
+                principals,
+                host,
+                port,
                 null,
             )
         } ?: return null

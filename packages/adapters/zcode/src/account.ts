@@ -2,6 +2,10 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
+import {
+  harnessAccountSnapshotSchema,
+  type HarnessAccountSnapshot,
+} from "@codexhost/shared-contracts";
 import { builtinProviderConfigSchema } from "./builtin-provider-config.js";
 import { ZcodeError } from "./errors.js";
 import type { ZcodeInstallation } from "./installation.js";
@@ -62,8 +66,18 @@ const balanceResponseSchema = z.object({
           z.object({
             user_plan_id: z.string().nullish(),
             plan_id: z.string().nullish(),
+            plan_name: z.string().nullish(),
+            entitlement_id: z.string().nullish(),
+            meter: z.string().nullish(),
+            unit_type: z.string().nullish(),
             capabilities: z.array(z.string()).nullish(),
             show_name: z.string().nullish(),
+            total_units: z.number().nullish(),
+            used_units: z.number().nullish(),
+            remaining_units: z.number().nullish(),
+            available_units: z.number().nullish(),
+            expires_at: z.union([z.number(), z.string()]).nullish(),
+            period_end: z.union([z.number(), z.string()]).nullish(),
           }),
         )
         .nullish(),
@@ -72,14 +86,18 @@ const balanceResponseSchema = z.object({
 });
 type BalanceData = z.infer<typeof balanceResponseSchema>["data"];
 
-/**
- * The Models of the account's active, unexpired Start Plans, named as the installed App's
- * `builtinModelIds` spell them. Empty means the account is not entitled.
- */
-function resolveStartPlanModels(data?: BalanceData, builtinModelIds?: string[]): string[] {
-  if (!data?.plans || !data.balances) return [];
+type BalancePlan = NonNullable<BalanceData>["plans"] extends (infer Plan)[] | null | undefined
+  ? NonNullable<Plan>
+  : never;
+type BalanceRow = NonNullable<BalanceData>["balances"] extends (infer Row)[] | null | undefined
+  ? NonNullable<Row>
+  : never;
+
+/** Active, unexpired Start Plans in a balance payload. Empty means not entitled. */
+function validStartPlans(data?: BalanceData): BalancePlan[] {
+  if (!data?.plans) return [];
   const nowSec = data.server_time ?? Date.now() / 1000;
-  const validPlans = data.plans.filter((plan) => {
+  return data.plans.filter((plan) => {
     if (plan.status?.trim().toLowerCase() !== "active") return false;
     const id = plan.plan_id?.trim().toLowerCase();
     const name = plan.name?.trim().toLowerCase();
@@ -93,17 +111,122 @@ function resolveStartPlanModels(data?: BalanceData, builtinModelIds?: string[]):
     const ends = Number(plan.ends_at);
     return !(Number.isFinite(ends) && ends > 0 && ends <= nowSec);
   });
+}
+
+function balanceBelongsToPlan(balance: BalanceRow, plan: BalancePlan): boolean {
+  if (balance.user_plan_id && plan.user_plan_id) return plan.user_plan_id === balance.user_plan_id;
+  if (balance.plan_id) return plan.plan_id === balance.plan_id;
+  return !balance.user_plan_id;
+}
+
+const nonNegativeAmount = (value: unknown): number | null =>
+  typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
+
+/**
+ * Project the Start Plan balance into a read-only account snapshot. Each balance is a
+ * per-entitlement token grant; the tightest grant leads and the rest follow as extra
+ * windows. Grants are one-time, so their deadline is not reported as a reset time.
+ */
+export function projectStartPlanBalance(
+  data: BalanceData,
+  label: string,
+): HarnessAccountSnapshot | null {
+  const accountLabel = label.trim().slice(0, 128);
+  if (!accountLabel || !data?.balances) return null;
+  const plans = validStartPlans(data);
+  if (!plans.length) return null;
+  interface StartPlanWindow {
+    planName: string;
+    scopeId: string;
+    scopeLabel: string;
+    used: number;
+    limit: number;
+    unit: string;
+    usagePercent: number;
+  }
+  const windows: StartPlanWindow[] = [];
+  for (const balance of data.balances) {
+    const plan = plans.find((candidate) => balanceBelongsToPlan(balance, candidate));
+    if (!plan) continue;
+    const limit = nonNegativeAmount(balance.total_units);
+    if (limit === null || limit <= 0) continue;
+    const remaining =
+      nonNegativeAmount(balance.remaining_units) ?? nonNegativeAmount(balance.available_units);
+    const used =
+      nonNegativeAmount(balance.used_units) ??
+      (remaining !== null ? Math.max(0, limit - remaining) : null);
+    if (used === null) continue;
+    const capabilityModel = (balance.capabilities ?? [])
+      .map((capability) => capability.trim())
+      .find((capability) => capability.toLowerCase().startsWith("model:"))
+      ?.slice(6)
+      .trim();
+    const scopeLabel = balance.show_name?.trim() || capabilityModel || "Grant";
+    const unitText = balance.unit_type?.trim().toLowerCase() ?? "";
+    windows.push({
+      planName: plan.name?.trim() || balance.plan_name?.trim() || "Start Plan",
+      scopeId: (
+        balance.entitlement_id?.trim() ||
+        `${plan.plan_id?.trim() || plan.name?.trim() || "start-plan"}:${balance.meter?.trim() || scopeLabel}`
+      ).slice(0, 256),
+      scopeLabel: scopeLabel.slice(0, 256),
+      used,
+      limit,
+      unit: /^[a-z][a-z_ -]{0,31}$/u.test(unitText) ? unitText : "tokens",
+      usagePercent: Math.min(100, Math.max(0, (used / limit) * 100)),
+    });
+  }
+  if (!windows.length) return null;
+  const primaryIndex = windows.reduce(
+    (tightest, window, index) =>
+      window.usagePercent > (windows[tightest]?.usagePercent ?? -1) ? index : tightest,
+    0,
+  );
+  const primary = windows[primaryIndex];
+  if (!primary) return null;
+  const others = windows.filter((_, index) => index !== primaryIndex);
+  const parsed = harnessAccountSnapshotSchema.safeParse({
+    label: accountLabel,
+    plan: primary.planName.slice(0, 128),
+    credits: {
+      label: `${primary.planName} · ${primary.scopeLabel}`.slice(0, 256),
+      used: primary.used,
+      limit: primary.limit,
+      unit: primary.unit,
+      scope: { id: primary.scopeId, label: primary.scopeLabel },
+      usedPercent: primary.usagePercent,
+      periodType: "unknown",
+      ...(others.length
+        ? {
+            productUsage: others.map((window) => ({
+              product: `${window.planName} · ${window.scopeLabel}`.slice(0, 256),
+              periodType: "unknown" as const,
+              scope: { id: window.scopeId, label: window.scopeLabel },
+              used: window.used,
+              limit: window.limit,
+              unit: window.unit,
+              usagePercent: window.usagePercent,
+            })),
+          }
+        : {}),
+    },
+  });
+  return parsed.success ? parsed.data : null;
+}
+
+/**
+ * The Models of the account's active, unexpired Start Plans, named as the installed App's
+ * `builtinModelIds` spell them. Empty means the account is not entitled.
+ */
+function resolveStartPlanModels(data?: BalanceData, builtinModelIds?: string[]): string[] {
+  if (!data?.plans || !data.balances) return [];
+  const validPlans = validStartPlans(data);
   if (!validPlans.length) return [];
 
   const seen = new Set<string>();
   const models: string[] = [];
   for (const balance of data.balances) {
-    const belongs = validPlans.some((plan) => {
-      if (balance.user_plan_id && plan.user_plan_id)
-        return plan.user_plan_id === balance.user_plan_id;
-      if (balance.plan_id) return plan.plan_id === balance.plan_id;
-      return !balance.user_plan_id;
-    });
+    const belongs = validPlans.some((plan) => balanceBelongsToPlan(balance, plan));
     if (!belongs) continue;
     const caps = (balance.capabilities ?? [])
       .map((c) => c.trim())
@@ -145,17 +268,20 @@ async function queryStartPlanBalance(
   appVersion: string,
   jwt: string,
   deviceMid: string,
+  options: { fetch?: typeof fetch; signal?: AbortSignal; timeoutMs?: number } = {},
 ): Promise<BalanceData | undefined> {
   try {
     const url = new URL(`${origin}/api/v1/zcode-plan/billing/balance`);
     url.searchParams.set("app_version", appVersion);
-    const response = await fetch(url, {
+    const timeout = AbortSignal.timeout(options.timeoutMs ?? 15_000);
+    const response = await (options.fetch ?? fetch)(url, {
       method: "GET",
       headers: {
         Authorization: `Bearer ${jwt}`,
         "X-Device-Mid": deviceMid,
       },
-      signal: AbortSignal.timeout(15_000),
+      redirect: "error",
+      signal: options.signal ? AbortSignal.any([options.signal, timeout]) : timeout,
     });
     if (!response.ok) return undefined;
     const parsed = balanceResponseSchema.safeParse(await response.json());
@@ -170,6 +296,36 @@ async function queryStartPlanBalance(
     return payload.data;
   } catch {
     return undefined;
+  }
+}
+
+/**
+ * Read-only Start Plan usage for the account quota surfaces. Uses the same balance
+ * request as entitlement resolution, with a shorter bound so a slow gateway cannot
+ * hold the account query open. Returns null without a JWT, device id, or valid grant.
+ */
+export async function fetchStartPlanAccountSnapshot(
+  installation: ZcodeInstallation,
+  environment: NodeJS.ProcessEnv,
+  credential: CredentialReader,
+  channel: LoginChannel,
+  label: string,
+  options: { fetch?: typeof fetch; signal?: AbortSignal } = {},
+): Promise<HarnessAccountSnapshot | null> {
+  try {
+    const jwt = await readStartJwt(credential, channel);
+    const deviceMid = await readDeviceMid(installation);
+    if (!jwt || !deviceMid) return null;
+    const data = await queryStartPlanBalance(
+      resolveEndpointOrigin(environment),
+      installation.version,
+      jwt,
+      deviceMid,
+      { timeoutMs: 10_000, ...options },
+    );
+    return data ? projectStartPlanBalance(data, label) : null;
+  } catch {
+    return null;
   }
 }
 

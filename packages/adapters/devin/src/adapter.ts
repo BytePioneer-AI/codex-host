@@ -38,13 +38,15 @@ import {
   nativeTurnRefSchema,
 } from "@codexhost/shared-contracts";
 import {
+  canonicalDevinThinkingOptionId,
+  decodeDevinThinkingValue,
   devinCapabilities,
   devinCatalog,
   devinConfigurationState,
   devinThinking,
-  devinThinkingOptionId,
   devinModels,
   normalizeStoredDevinModelRef,
+  normalizeStoredDevinThinkingOptionId,
   devinModes,
   devinNativeModel,
 } from "./models.js";
@@ -96,6 +98,7 @@ function rejected(code: HarnessError["code"], message: string): { ok: false; err
 const openingSessions = new WeakSet<DevinSession>();
 export class DevinAdapter implements HarnessAdapter {
   readonly normalizeStoredModelRef = normalizeStoredDevinModelRef;
+  readonly normalizeStoredThinkingOptionId = normalizeStoredDevinThinkingOptionId;
   readonly harnessId = harnessIdSchema.parse("devin");
   readonly auth: HarnessAuthCapability;
   readonly #auth: DevinAuthController;
@@ -303,9 +306,13 @@ export class DevinAdapter implements HarnessAdapter {
       }
       if (input.kind === "rollbackLastTurn") {
         const state = session.initialState;
+        const expectedThinkingOptionId =
+          input.thinkingOptionId && canonicalDevinThinkingOptionId(input.thinkingOptionId);
         if (
           (input.model && !isDeepStrictEqual(state.effectiveModel, input.model)) ||
-          (input.thinkingOptionId && state.effectiveThinkingOptionId !== input.thinkingOptionId) ||
+          (input.thinkingOptionId &&
+            (!expectedThinkingOptionId ||
+              state.effectiveThinkingOptionId !== expectedThinkingOptionId)) ||
           (input.permissionModeId && state.effectivePermissionModeId !== input.permissionModeId)
         )
           throw new Error("Devin rollback did not preserve the requested configuration");
@@ -640,9 +647,11 @@ export class DevinSession implements HarnessSession {
         value = devinNativeModel(this.info, command.model.id);
         configId = devinModels(this.info).configId;
       } else if (command.type === "thinking.select") {
-        const native = thinking.values.find(
-          ({ value }) => devinThinkingOptionId(value) === command.thinkingOptionId,
-        );
+        const requestedNativeValue = decodeDevinThinkingValue(command.thinkingOptionId);
+        const native =
+          requestedNativeValue === undefined
+            ? undefined
+            : thinking.values.find(({ value }) => value === requestedNativeValue);
         if (!native || !thinking.selector)
           return rejected(
             "invalidRequest",

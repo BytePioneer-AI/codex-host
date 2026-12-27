@@ -135,8 +135,13 @@ export const COMPOSER_SUGGESTION_CAPABILITY = "composerSuggestionV1";
 export const SIDEBAR_BROWSER_COLLAB_CHANGED_CAPABILITY = "sidebar-browser-collab-changed";
 export { SIDEBAR_BROWSER_CONTROL_METHOD };
 
-export const sidebarBrowserControlModeSchema = z.enum(["idle", "agent_driving", "user_control"]);
-export const sidebarBrowserControlActionSchema = z.enum(["takeover", "handback"]);
+export const sidebarBrowserControlModeSchema = z.enum([
+  "idle",
+  "agent_driving",
+  "awaiting_user",
+  "user_control",
+]);
+export const sidebarBrowserControlActionSchema = z.enum(["takeover", "handback", "dismiss"]);
 export const sidebarBrowserCollabTabSummarySchema = z.object({
   tabKey: z.string().min(1).max(256),
   pageInstanceId: z.string().min(1).max(256),
@@ -146,6 +151,7 @@ export const sidebarBrowserCollabTabSummarySchema = z.object({
   boundAgentLabel: z.string().min(1).max(256).optional(),
   controlMode: sidebarBrowserControlModeSchema,
   actionText: z.string().max(1024).optional(),
+  handoffReason: z.string().max(512).optional(),
   displayUrl: z.string().max(SIDEBAR_BROWSER_MAX_URL_LENGTH).optional(),
   title: z.string().max(2048),
   updatedAt: z.number().int().nonnegative(),

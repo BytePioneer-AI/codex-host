@@ -12,6 +12,7 @@ import {
   nativeTurnRefSchema,
   threadRoleSnapshotSchema,
   threadScheduleRefSchema,
+  threadTitleSourceSchema,
   type HarnessId,
   type HostThreadId,
   type HostTurnId,
@@ -76,6 +77,7 @@ const storedThreadCoreV1Shape = {
   cwd: nonBlankTextSchema.max(16_384),
   title: z.string().max(4_096),
   titleIsPromptFallback: z.literal(true).optional(),
+  titleSource: threadTitleSourceSchema.optional().catch(undefined),
   archived: z.boolean(),
   transportModelId: nonBlankTextSchema.max(HARNESS_TRANSPORT_MODEL_ID_MAX_LENGTH),
   ephemeral: z.boolean(),
@@ -446,6 +448,13 @@ export interface ReplaceReadySessionAfterLastTurnInput {
   expectedNativeSessionRef: NativeSessionRef;
   nativeSessionRef: NativeSessionRef;
   turnMappings: StoredTurnMappingV1[];
+  removeFailedTurnIds?: readonly HostTurnId[];
 }
 
 export type ReplaceReadySessionPrefixInput = ReplaceReadySessionAfterLastTurnInput;
+
+export interface RemoveFailedTurnsInput {
+  hostThreadId: HostThreadId;
+  expectedRevision: number;
+  hostTurnIds: readonly HostTurnId[];
+}

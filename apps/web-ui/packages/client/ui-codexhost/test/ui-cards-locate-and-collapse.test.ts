@@ -20,6 +20,15 @@ import codexhostEn from "../src/client/locales/en.json";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
+// Vitest 4.1.10 cannot convert jsdom 30.1 Blobs to Node Blobs (vitest-dev/vitest#11336).
+function mockPreviewObjectUrls() {
+  let id = 0;
+  vi.spyOn(URL, "createObjectURL").mockImplementation(
+    () => `blob:https://codexhost.local/preview-${String(++id)}`,
+  );
+  vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+}
+
 function createTranslator() {
   const dict = codexhostEn as unknown as Record<string, string>;
   return ((key: string, params?: Record<string, string>) => {
@@ -183,6 +192,7 @@ describe("ChatPendingCardDock 1:1 locate flow", () => {
   let root: Root;
 
   beforeEach(() => {
+    mockPreviewObjectUrls();
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
@@ -367,6 +377,7 @@ describe("UiCardView collapse & reveal behavior", () => {
   let root: Root;
 
   beforeEach(() => {
+    mockPreviewObjectUrls();
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);

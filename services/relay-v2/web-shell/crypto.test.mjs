@@ -70,6 +70,7 @@ import {
   buildRelayInfoUrl,
 } from "./mux.js";
 import {
+  RECONNECT_BANNER_GRACE_MS,
   ShellApp,
   clearAllHosts,
   createProxiedWebSocketClass,
@@ -2456,7 +2457,7 @@ describe("Relay v2 Service Worker per-clientId routing, idle-rebind, Content-Len
     assert.equal(shown.opts.requireInteraction, true);
     assert.equal(shown.opts.data.hostId, "host-b");
     assert.equal(shown.opts.data.sessionId, "sess-9");
-    assert.equal(shown.opts.data.url, "/#session=sess-9");
+    assert.equal(shown.opts.data.url, "/?hostId=host-b#session=sess-9");
 
     let closedCount = 0;
     await sw.dispatchEvent("notificationclick", {
@@ -2477,16 +2478,16 @@ describe("Relay v2 Service Worker per-clientId routing, idle-rebind, Content-Len
         sessionId: "sess-9",
         roomId: "room-2",
         hostId: "host-b",
-        url: "/#session=sess-9",
+        url: "/?hostId=host-b#session=sess-9",
       },
     );
 
-    // When no window is open, openWindow preserves URL metadata.
+    // When no window is open, openWindow preserves URL metadata with hostId.
     sw.clientsMap.clear();
     await sw.dispatchEvent("notificationclick", {
       notification: { data: shown.opts.data, close: () => {} },
     });
-    assert.deepEqual(sw.openedWindows, ["https://app.chost.dev/#session=sess-9"]);
+    assert.deepEqual(sw.openedWindows, ["https://app.chost.dev/?hostId=host-b#session=sess-9"]);
   });
 
   it("bypasses SW tunnel interception for /v2/* relay endpoints such as /v2/info", async () => {
@@ -4886,7 +4887,7 @@ describe("Relay v2 No-SW HTTP/DOM Parity & Tunnel ES-Module Loader", () => {
 });
 
 describe("Relay v2 __CODEXHOST_RELAY_V2__ global bridge contract", () => {
-  it("exposes hostId, noSw, updateCurrentHostKey, and signOut cleanly", () => {
+  it("exposes hostId, noSw, updateCurrentHostKey, and signOut cleanly", async () => {
     const store = new Map();
     const prevStorage = globalThis.localStorage;
     const prevGlobal = globalThis.__CODEXHOST_RELAY_V2__;
@@ -4949,7 +4950,7 @@ describe("Relay v2 __CODEXHOST_RELAY_V2__ global bridge contract", () => {
         },
       };
       const prevSession = app.session;
-      bridge.signOut();
+      await bridge.signOut();
       assert.equal(prevSession._closedByUser, true);
       assert.equal(swUnbound, 1);
       assert.equal(bridge.hostId, "");
@@ -5304,7 +5305,7 @@ describe("Relay v2 Add Computer minimal UI state machine", () => {
       assert.equal(store.has("codexhost.relayV2.hosts.v1"), false);
 
       app.appMounted = false;
-      bridge.signOut();
+      await bridge.signOut();
       assert.equal(store.has("codexhost.relayV2.hosts.v1"), false);
       assert.equal(store.has("codexhost.relayV2.activeHost.v1"), false);
 
@@ -5404,7 +5405,7 @@ describe("Relay v2 Add Computer minimal UI state machine", () => {
         label: "Temp",
         ephemeral: true,
       });
-      bridge.signOut();
+      await bridge.signOut();
       assert.equal(JSON.parse(store.get("codexhost.relayV2.hosts.v1")).length, 1);
 
       // Add a second saved host -> hosts list renders adaptive 2-host grid + "clear all" button,
@@ -6776,6 +6777,174 @@ describe("Relay v2 Add Computer minimal UI state machine", () => {
       else globalThis.localStorage = prevStorage;
       if (prevDoc === undefined) delete globalThis.document;
       else globalThis.document = prevDoc;
+    }
+  });
+});
+
+describe("ShellApp runtime reconnect banner grace period", () => {
+  function createBannerDomHarness() {
+    const bodyChildren = [];
+    const docListeners = new Map();
+    const winListeners = new Map();
+    const makeEl = (tag) => {
+      const el = {
+        tagName: tag.toUpperCase(),
+        shadowRoot: null,
+        removed: false,
+        attachShadow() {
+          const shadowListeners = new Map();
+          el.shadowRoot = {
+            innerHTML: "",
+            getElementById(id) {
+              return {
+                addEventListener(type, fn) {
+                  shadowListeners.set(`${id}:${type}`, fn);
+                },
+              };
+            },
+            trigger(id, type) {
+              shadowListeners.get(`${id}:${type}`)?.();
+            },
+          };
+          return el.shadowRoot;
+        },
+        remove() {
+          el.removed = true;
+          const idx = bodyChildren.indexOf(el);
+          if (idx >= 0) bodyChildren.splice(idx, 1);
+        },
+      };
+      return el;
+    };
+    const fakeDocument = {
+      visibilityState: "visible",
+      body: {
+        appendChild(child) {
+          bodyChildren.push(child);
+        },
+      },
+      createElement: makeEl,
+      getElementById: () => null,
+      addEventListener(type, fn) {
+        if (!docListeners.has(type)) docListeners.set(type, new Set());
+        docListeners.get(type).add(fn);
+      },
+      removeEventListener(type, fn) {
+        docListeners.get(type)?.delete(fn);
+      },
+      emit(type) {
+        for (const fn of [...(docListeners.get(type) || [])]) fn({});
+      },
+    };
+    const fakeWindow = {
+      location: {
+        hash: "",
+        origin: "https://app.chost.dev",
+        pathname: "/",
+        search: "",
+        replace() {},
+      },
+      addEventListener(type, fn) {
+        if (!winListeners.has(type)) winListeners.set(type, new Set());
+        winListeners.get(type).add(fn);
+      },
+      emit(type, ev = {}) {
+        for (const fn of [...(winListeners.get(type) || [])]) fn(ev);
+      },
+    };
+    return { fakeDocument, fakeWindow, bodyChildren };
+  }
+
+  it("delays reconnecting banner, cancels on quick recovery, keeps immediate error states, and clears timers", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const prevDoc = globalThis.document;
+    const prevWin = globalThis.window;
+    const { fakeDocument, fakeWindow, bodyChildren } = createBannerDomHarness();
+    globalThis.document = fakeDocument;
+    globalThis.window = fakeWindow;
+    try {
+      const app = new ShellApp();
+      app.appMounted = true;
+      app.init();
+
+      // 1. Brief connecting/reconnecting within grace window never flashes a banner.
+      app._updateRuntimeBanner("reconnecting");
+      assert.equal(bodyChildren.length, 0);
+      t.mock.timers.tick(RECONNECT_BANNER_GRACE_MS - 100);
+      assert.equal(bodyChildren.length, 0);
+      app._updateRuntimeBanner(null);
+      t.mock.timers.tick(RECONNECT_BANNER_GRACE_MS);
+      assert.equal(bodyChildren.length, 0);
+
+      // 2. Repeated reconnecting ticks during one outage do not reset the original grace timer.
+      app._updateRuntimeBanner("reconnecting");
+      t.mock.timers.tick(1500);
+      app._updateRuntimeBanner("reconnecting");
+      t.mock.timers.tick(RECONNECT_BANNER_GRACE_MS - 1500);
+      assert.equal(bodyChildren.length, 1);
+      assert.ok(
+        app.bannerHost.shadowRoot.innerHTML.includes("Reconnecting") ||
+          app.bannerHost.shadowRoot.innerHTML.includes("重连") ||
+          app.bannerHost.shadowRoot.innerHTML.includes("reconnecting"),
+      );
+
+      // 3. Clearing removes banner immediately.
+      app._updateRuntimeBanner(null);
+      assert.equal(bodyChildren.length, 0);
+
+      // 4. Immediate states (offline, auth-error, daily-quota) bypass the grace window.
+      for (const mode of ["offline", "auth-error", "daily-quota"]) {
+        app._updateRuntimeBanner(mode);
+        assert.equal(bodyChildren.length, 1, `expected ${mode} banner to show immediately`);
+        app._updateRuntimeBanner(null);
+        assert.equal(bodyChildren.length, 0);
+      }
+
+      // 5. Non-retrying session error shows immediately while retrying error waits the grace period.
+      const fakeSession = { relayUrl: "https://ws.chost.dev", close() {}, probeLiveness() {} };
+      app.session = fakeSession;
+      await app._onSessionState(fakeSession, { state: "error", reason: "disabled", retryInMs: 0 });
+      assert.equal(bodyChildren.length, 1, "expected terminal error to show immediately");
+      app._updateRuntimeBanner(null);
+      await app._onSessionState(fakeSession, {
+        state: "error",
+        reason: "transient",
+        retryInMs: 2000,
+      });
+      assert.equal(bodyChildren.length, 0, "expected retrying error to wait grace period");
+      app._updateRuntimeBanner(null);
+
+      // 6. Hiding the tab pauses the pending timer and returning visible grants a fresh grace period.
+      app._updateRuntimeBanner("reconnecting");
+      t.mock.timers.tick(RECONNECT_BANNER_GRACE_MS - 500);
+      fakeDocument.visibilityState = "hidden";
+      fakeDocument.emit("visibilitychange");
+      t.mock.timers.tick(RECONNECT_BANNER_GRACE_MS);
+      assert.equal(bodyChildren.length, 0, "hidden tab must not pop banner");
+      fakeDocument.visibilityState = "visible";
+      fakeDocument.emit("visibilitychange");
+      t.mock.timers.tick(RECONNECT_BANNER_GRACE_MS - 1);
+      assert.equal(bodyChildren.length, 0, "foreground return must restart fresh grace period");
+      t.mock.timers.tick(1);
+      assert.equal(bodyChildren.length, 1);
+      app._updateRuntimeBanner(null);
+
+      // 7. pagehide cancels pending timer without leaking.
+      app._updateRuntimeBanner("reconnecting");
+      fakeWindow.emit("pagehide");
+      t.mock.timers.tick(RECONNECT_BANNER_GRACE_MS * 2);
+      assert.equal(bodyChildren.length, 0);
+
+      // 8. switchHost cancels pending timer cleanly.
+      app._updateRuntimeBanner("reconnecting");
+      app.switchHost();
+      t.mock.timers.tick(RECONNECT_BANNER_GRACE_MS * 2);
+      assert.equal(bodyChildren.length, 0);
+    } finally {
+      if (prevDoc === undefined) delete globalThis.document;
+      else globalThis.document = prevDoc;
+      if (prevWin === undefined) delete globalThis.window;
+      else globalThis.window = prevWin;
     }
   });
 });

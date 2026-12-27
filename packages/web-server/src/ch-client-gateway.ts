@@ -19,6 +19,7 @@ import {
   GITHUB_STAR_ADD_METHOD,
   GITHUB_STAR_PROMPT_ACTION_METHOD,
   GITHUB_STAR_PROMPT_GET_METHOD,
+  HARNESS_AUTH_METHOD,
   HARNESS_ENABLEMENT_GET_METHOD,
   HARNESS_ENABLEMENT_SET_METHOD,
   HARNESS_INSTALLATION_METHOD,
@@ -58,6 +59,8 @@ const READ_ONLY_DEDUPE_METHODS = new Set<string>([
   "codexhost/account/usage/inspect",
   "codexhost/harness/accounts/sources",
   "codexhost/harness/accounts/inspect",
+  "codexhost/harness/inspect",
+  HARNESS_AUTH_METHOD,
   "codexhost/harness/plugins/list",
   HARNESS_INSTALLATION_METHOD,
   CODEX_INSTALLATION_METHOD,
@@ -77,6 +80,8 @@ function stableJsonKey(value: unknown): string {
 function dedupeKeyForChannelRpc(method: string, params: Record<string, unknown>): string | null {
   if (!READ_ONLY_DEDUPE_METHODS.has(method)) return null;
   if (params.refresh === true || params.force === true) return null;
+  if (method === "codexhost/harness/inspect" && params.credentialAccess === "retry") return null;
+  if (method === HARNESS_AUTH_METHOD && params.action !== "status") return null;
   if (
     (method === HARNESS_INSTALLATION_METHOD || method === CODEX_INSTALLATION_METHOD) &&
     params.action !== "check"
@@ -86,16 +91,23 @@ function dedupeKeyForChannelRpc(method: string, params: Record<string, unknown>)
   return `${method}\0${stableJsonKey(params)}`;
 }
 
-function isForcedReadOnlyRefresh(method: string, params: Record<string, unknown>): boolean {
-  if (!READ_ONLY_DEDUPE_METHODS.has(method)) return false;
-  if (params.refresh !== true && params.force !== true) return false;
+function invalidatedDedupePrefixes(method: string, params: Record<string, unknown>): string[] {
+  if (method === HARNESS_AUTH_METHOD && params.action !== "status") {
+    return [`${HARNESS_AUTH_METHOD}\0`, "codexhost/harness/inspect\0"];
+  }
+  if (!READ_ONLY_DEDUPE_METHODS.has(method)) return [];
+  const isForced =
+    params.refresh === true ||
+    params.force === true ||
+    (method === "codexhost/harness/inspect" && params.credentialAccess === "retry");
+  if (!isForced) return [];
   if (
     (method === HARNESS_INSTALLATION_METHOD || method === CODEX_INSTALLATION_METHOD) &&
     params.action !== "check"
   ) {
-    return false;
+    return [];
   }
-  return true;
+  return [`${method}\0`];
 }
 
 function requestWithChannelDedupe(
@@ -103,22 +115,19 @@ function requestWithChannelDedupe(
   method: string,
   params: Record<string, unknown>,
 ): Promise<unknown> {
-  if (isForcedReadOnlyRefresh(method, params)) {
-    const bucket = inFlightChannelRpcs.get(targetChannel);
-    const prefix = `${method}\0`;
-    const staleFlights = bucket
-      ? [...bucket.entries()].filter(([entryKey]) => entryKey.startsWith(prefix))
-      : [];
-    return targetChannel.request(method, params).then((result) => {
-      if (bucket) {
-        for (const [entryKey, staleFlight] of staleFlights) {
-          if (bucket.get(entryKey) === staleFlight) {
-            bucket.delete(entryKey);
-          }
+  const invalidatedPrefixes = invalidatedDedupePrefixes(method, params);
+  if (invalidatedPrefixes.length > 0) {
+    const clearMatchingFlights = (): void => {
+      const bucket = inFlightChannelRpcs.get(targetChannel);
+      if (!bucket) return;
+      for (const entryKey of [...bucket.keys()]) {
+        if (invalidatedPrefixes.some((prefix) => entryKey.startsWith(prefix))) {
+          bucket.delete(entryKey);
         }
       }
-      return result;
-    });
+    };
+    clearMatchingFlights();
+    return targetChannel.request(method, params).finally(clearMatchingFlights);
   }
   const key = dedupeKeyForChannelRpc(method, params);
   if (key === null) return targetChannel.request(method, params);
@@ -157,6 +166,32 @@ export function isLocalOwnerRequest(
     return requestAuth?.local === true && requestAuth.credential === LOCAL_CREDENTIAL;
   }
   return !trust.isExplicitTrustedProxy(request) && !trust.trustLoopback;
+}
+
+/** What the auth gate found out about one request. */
+interface ClientGate {
+  readonly trust: RequestTrust;
+  readonly hasAuth: boolean;
+  readonly requestAuth: RequestAuth | undefined;
+  readonly safeMode: boolean;
+}
+
+function clientAccess(request: IncomingMessage, gate: ClientGate) {
+  return {
+    authenticated: gate.requestAuth !== undefined,
+    safeMode: gate.safeMode,
+    localOwner: isLocalOwnerRequest(request, gate.trust, gate.hasAuth, gate.requestAuth),
+  };
+}
+
+/** Suggestions use model quota unasked, so they need a known user and stay off in safe mode. */
+function suggestionsAllowed(access: ReturnType<typeof clientAccess>): boolean {
+  return (access.authenticated || access.localOwner) && !access.safeMode;
+}
+
+/** Whether a request may subscribe to suggestions, and whether its messages may have them generated. */
+export function mayUseSuggestions(request: IncomingMessage, gate: ClientGate): boolean {
+  return suggestionsAllowed(clientAccess(request, gate));
 }
 
 /** Generic App protocol behind the Web server's auth + same-origin gate. Never
@@ -336,6 +371,12 @@ export async function serveChClientGateway(
     ) {
       rpcMethod = input.method;
       rpcParams = input.params as Record<string, unknown>;
+      // The Host keeps the switch that a message stated last, so a refused one must be off, not absent.
+      if (
+        rpcParams.composerSuggestions !== undefined &&
+        !suggestionsAllowed({ authenticated, localOwner, safeMode })
+      )
+        rpcParams.composerSuggestions = false;
       if (input.method === PEER_DELEGATION_CHANNEL_METHOD) {
         await reply(403, {
           error: {
@@ -438,7 +479,7 @@ export async function serveChClientGateway(
       }
       if (
         input.method === COMPOSER_SUGGESTION_METHOD &&
-        ((!authenticated && !localOwner) || safeMode)
+        !suggestionsAllowed({ authenticated, localOwner, safeMode })
       ) {
         await reply(403, {
           error: {
@@ -577,11 +618,7 @@ export async function tryServeChGatewayOrUiCardAsset(
   chHost: ChHostClient,
   request: IncomingMessage,
   response: ServerResponse,
-  options: {
-    readonly trust: RequestTrust;
-    readonly hasAuth: boolean;
-    readonly requestAuth: RequestAuth | undefined;
-    readonly safeMode: boolean;
+  options: ClientGate & {
     readonly resolvePeerHost?: (hostId: string) => ChHostClient | undefined;
   },
 ): Promise<boolean> {
@@ -593,9 +630,7 @@ export async function tryServeChGatewayOrUiCardAsset(
       return true;
     }
     await serveChClientGateway(chHost, request, response, {
-      authenticated: options.requestAuth !== undefined,
-      safeMode: options.safeMode,
-      localOwner: isLocalOwnerRequest(request, options.trust, options.hasAuth, options.requestAuth),
+      ...clientAccess(request, options),
       ...(options.resolvePeerHost ? { resolvePeerHost: options.resolvePeerHost } : {}),
     });
     return true;

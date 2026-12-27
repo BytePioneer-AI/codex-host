@@ -167,6 +167,7 @@ import {
   parseRelayV2ReadyPayload,
 } from "./relay-migration-events.ts";
 import { SessionOpeningOverlayNotice } from "./SessionOpeningNotice.tsx";
+import { handleBoundDraftSession } from "./bind-draft-session.ts";
 import { registerConversationHeaderNotices } from "./register-header-notices.ts";
 import { HostUsageDock } from "./HostUsageDock.tsx";
 import type {
@@ -2212,7 +2213,6 @@ export function apply(ctx: ClientContext): void {
   for (const [name, roleSize] of [
     ["sidebar.session.row.identity", 22],
     ["workspace.recent.shortcut.identity", 22],
-    ["workspace.hero.recent.identity", 20],
   ] as const) {
     ctx.slots.inject(name, () =>
       ctx.slots.register(
@@ -2309,15 +2309,17 @@ export function apply(ctx: ClientContext): void {
     ),
   );
 
+  const boundDraftDeps = {
+    sessions: ctx.sessions,
+    bindVoice: (draftId: SessionId, threadId: SessionId) =>
+      realtimeVoice.bindSession(draftId, threadId),
+    getConversation: () => ctx.get("conversation"),
+    openSession: (sessionId: SessionId) => ctx.uiWorkspace.openSession(sessionId),
+  };
   ctx.effect(
     () =>
       ctx.remote.$on("codexhost/session-bound", (draftId, threadId) => {
-        realtimeVoice.bindSession(draftId as SessionId, threadId as SessionId);
-        ctx.sessions.handoffSubmissions(draftId as SessionId, threadId as SessionId);
-        if (
-          (ctx.sessions.list.getSnapshot().byId[draftId as SessionId]?.retainedBy.mainView ?? 0) > 0
-        )
-          ctx.uiWorkspace.openSession(threadId as SessionId);
+        handleBoundDraftSession(boundDraftDeps, draftId as SessionId, threadId as SessionId);
       }),
     "ui-codexhost: canonical CH identity",
   );

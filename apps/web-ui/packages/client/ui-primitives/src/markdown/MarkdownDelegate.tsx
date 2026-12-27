@@ -2,6 +2,7 @@
 import { createContext, useContext, useMemo } from "react";
 import type { ReactNode } from "react";
 import type { ImageLightboxLabels } from "../ImageLightbox.tsx";
+import type { LightboxOriginalLease } from "../ImageLightboxGallery.tsx";
 import type { MarkdownLinkMenuTarget } from "./link-context-menu.ts";
 
 /**
@@ -28,6 +29,19 @@ export interface MarkdownDelegate {
     | {
         /** Absolute preview URL; non-data/blob URLs receive a per-mount `load` query parameter. */
         resolve: (path: string) => string | undefined;
+        /**
+         * Optional gallery target metadata for decoded local paths (e.g. Desktop Group RPC
+         * `group-path:` keys, resolved canonical paths, and full-resolution original leases).
+         */
+        resolveGalleryTarget?:
+          | ((path: string) =>
+              | {
+                  readonly key?: string | undefined;
+                  readonly filePath?: string | undefined;
+                  readonly loadOriginal?: (() => Promise<LightboxOriginalLease>) | undefined;
+                }
+              | undefined)
+          | undefined;
         /** Optional session or room scope key to isolate downsampled preview cache entries. */
         readonly scopeKey?: string | undefined;
         labels: ImageLightboxLabels & { open: string; loading: string; failed: string };

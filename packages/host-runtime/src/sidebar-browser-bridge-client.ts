@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { open } from "node:fs/promises";
+import { open, readdir } from "node:fs/promises";
 import path from "node:path";
 import type { StoredThreadRecordV1 } from "@codexhost/mapping-store";
 import {
   SIDEBAR_BROWSER_BRIDGE_DESCRIPTOR_FILE,
+  SIDEBAR_BROWSER_BRIDGE_DIR,
   SIDEBAR_BROWSER_BRIDGE_ROUTE,
   hostThreadIdSchema,
   jsonObjectSchema,
@@ -24,6 +25,7 @@ import {
 } from "@codexhost/shared-contracts";
 
 import { DelegationControlError, type DelegationCallerAuthContext } from "./delegation-types.js";
+import { readPeerDelegationBridges } from "./remote-peer-delegation.js";
 import { clientOrigin, originClientName } from "./external-client-origin.js";
 import { codexhostDataDirectory } from "./external-clients.js";
 
@@ -225,19 +227,21 @@ export function sidebarBrowserBridgeDescriptorPath(
   return path.join(dataDir, SIDEBAR_BROWSER_BRIDGE_DESCRIPTOR_FILE);
 }
 
-/**
- * Discover and validate `<codexhostDataDir>/sidebar-browser-bridge.json` (ownership, mode,
- * strict schema, loopback endpoint, and live PID check).
- */
-export async function readSidebarBrowserBridgeDescriptor(
+export function sidebarBrowserBridgeDirectory(
   options: {
     readonly dataDirectory?: string | undefined;
     readonly environment?: NodeJS.ProcessEnv | undefined;
-    readonly isProcessAlive?: ((pid: number) => boolean) | undefined;
   } = {},
+): string {
+  const dataDir =
+    options.dataDirectory ?? codexhostDataDirectory(options.environment ?? process.env);
+  return path.join(dataDir, SIDEBAR_BROWSER_BRIDGE_DIR);
+}
+
+async function readBridgeDescriptorFile(
+  filePath: string,
+  alive: (pid: number) => boolean,
 ): Promise<SidebarBrowserBridgeDescriptor | undefined> {
-  const filePath = sidebarBrowserBridgeDescriptorPath(options);
-  const alive = options.isProcessAlive ?? defaultIsProcessAlive;
   let handle;
   try {
     handle = await open(filePath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
@@ -265,6 +269,59 @@ export async function readSidebarBrowserBridgeDescriptor(
   } finally {
     await handle?.close().catch(() => undefined);
   }
+}
+
+/**
+ * Discover and validate live sidebar browser bridge descriptors from per-instance files under
+ * `<codexhostDataDir>/sidebar-browser-bridges/` and the legacy single file
+ * `<codexhostDataDir>/sidebar-browser-bridge.json`, deduplicated by `instanceId` and ordered
+ * newest-first.
+ */
+export async function readSidebarBrowserBridgeDescriptors(
+  options: {
+    readonly dataDirectory?: string | undefined;
+    readonly environment?: NodeJS.ProcessEnv | undefined;
+    readonly isProcessAlive?: ((pid: number) => boolean) | undefined;
+  } = {},
+): Promise<SidebarBrowserBridgeDescriptor[]> {
+  const alive = options.isProcessAlive ?? defaultIsProcessAlive;
+  const dir = sidebarBrowserBridgeDirectory(options);
+  const legacyPath = sidebarBrowserBridgeDescriptorPath(options);
+
+  let names: string[];
+  try {
+    names = await readdir(dir);
+  } catch {
+    names = [];
+  }
+  const candidates = names.filter((name) => name.startsWith("bridge-") && name.endsWith(".json"));
+  const [perInstance, legacy] = await Promise.all([
+    Promise.all(candidates.map((name) => readBridgeDescriptorFile(path.join(dir, name), alive))),
+    readBridgeDescriptorFile(legacyPath, alive),
+  ]);
+
+  const byInstanceId = new Map<string, SidebarBrowserBridgeDescriptor>();
+  for (const descriptor of perInstance) {
+    if (descriptor) byInstanceId.set(descriptor.instanceId, descriptor);
+  }
+  if (legacy && !byInstanceId.has(legacy.instanceId)) {
+    byInstanceId.set(legacy.instanceId, legacy);
+  }
+  return [...byInstanceId.values()].sort((left, right) => right.startedAt - left.startedAt);
+}
+
+/**
+ * Discover and validate the preferred live sidebar browser bridge descriptor (newest live
+ * per-instance descriptor or legacy single-file descriptor).
+ */
+export async function readSidebarBrowserBridgeDescriptor(
+  options: {
+    readonly dataDirectory?: string | undefined;
+    readonly environment?: NodeJS.ProcessEnv | undefined;
+    readonly isProcessAlive?: ((pid: number) => boolean) | undefined;
+  } = {},
+): Promise<SidebarBrowserBridgeDescriptor | undefined> {
+  return (await readSidebarBrowserBridgeDescriptors(options))[0];
 }
 
 async function resolveSidebarBrowserCaller(
@@ -391,6 +448,11 @@ async function sendBridgeHttpRequest(
         { timedOut: true, timeoutMs },
       );
     }
+    // Only a refused connection proves that the bridge could not have executed the command.
+    const cause = error instanceof Error ? error.cause : undefined;
+    if (cause && typeof cause === "object" && "code" in cause && cause.code === "ECONNREFUSED") {
+      return { status: 503 };
+    }
     throw new SidebarBrowserBridgeClientError(
       "SIDEBAR_BROWSER_UNAVAILABLE",
       "Sidebar browser bridge is unreachable. Ensure CodexHost Web or Desktop Shell is running.",
@@ -398,6 +460,7 @@ async function sendBridgeHttpRequest(
     );
   }
   if (response.status === 404) {
+    await response.body?.cancel();
     return { status: 404 };
   }
   let raw: unknown;
@@ -435,6 +498,35 @@ async function sendBridgeHttpRequest(
   };
 }
 
+/** The local Web process owns inbound Hub connections, independently of its browser. */
+export async function forwardPeerBrowserRequest(
+  environment: NodeJS.ProcessEnv,
+  payload: SidebarBrowserBridgeRequest,
+  signal?: AbortSignal,
+): Promise<SidebarBrowserBridgeCommandResult> {
+  if (!originClientName(payload.callerThreadId)) {
+    for (const descriptor of await readPeerDelegationBridges(environment)) {
+      try {
+        const response = await sendBridgeHttpRequest(descriptor, payload, { signal });
+        if (response.result) return response.result;
+      } catch (error) {
+        if (
+          error instanceof SidebarBrowserBridgeClientError &&
+          error.code === "SIDEBAR_BROWSER_UNAVAILABLE" &&
+          error.details?.notDispatched === true
+        ) {
+          continue;
+        }
+        throw error;
+      }
+    }
+  }
+  throw new SidebarBrowserBridgeClientError(
+    "SIDEBAR_BROWSER_UNAVAILABLE",
+    "No connected sidebar browser Hub is available.",
+  );
+}
+
 /**
  * Forward an authenticated Host Runtime sidebar browser request to the active Web Server
  * Loopback Bridge (or an optional remote Peer Hub forwarder).
@@ -454,12 +546,12 @@ export async function forwardSidebarBrowserBridgeRequest(
     );
   }
   const environment = options.environment ?? process.env;
-  const descriptor = await readSidebarBrowserBridgeDescriptor({
+  const descriptors = await readSidebarBrowserBridgeDescriptors({
     dataDirectory: options.dataDirectory,
     environment,
     isProcessAlive: options.isProcessAlive,
   });
-  if (descriptor) {
+  for (const descriptor of descriptors) {
     const response = await sendBridgeHttpRequest(descriptor, validated.data, options);
     if (response.result) return response.result;
   }

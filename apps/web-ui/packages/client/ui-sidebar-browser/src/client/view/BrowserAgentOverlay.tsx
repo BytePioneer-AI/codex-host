@@ -29,6 +29,7 @@ export interface BrowserAgentOverlayProps {
   readonly streamMetrics?: BrowserStreamMetrics;
   readonly onTakeover: () => void;
   readonly onHandback: () => void;
+  readonly onDismiss?: () => void;
   readonly t: TranslateNS<"sidebarBrowser">;
 }
 
@@ -55,13 +56,17 @@ export function BrowserAgentOverlay({
   streamMetrics,
   onTakeover,
   onHandback,
+  onDismiss,
   t,
 }: BrowserAgentOverlayProps): ReactNode {
   const mode = control?.mode ?? "idle";
   const isDriving = control?.mode === "agent_driving";
+  const isAwaitingUser = control?.mode === "awaiting_user";
   const isUserControl = control?.mode === "user_control";
   const canHandback = control?.mode === "user_control" && control.canHandback !== false;
   const tookOverAt = control?.mode === "user_control" ? control.tookOverAt : undefined;
+  const awaitingReason = control?.mode === "awaiting_user" ? control.reason : undefined;
+  const userHandoffReason = control?.mode === "user_control" ? control.handoffReason : undefined;
 
   const previousModeRef = useRef(mode);
   const nudgeTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -122,14 +127,17 @@ export function BrowserAgentOverlay({
     };
   }, [isUserControl, tookOverAt]);
 
-  if (!isDriving && !isUserControl && !takeoverFlash) {
+  if (!isDriving && !isAwaitingUser && !isUserControl && !takeoverFlash) {
     return null;
   }
 
   const hudPlacement = resolveHudDockPlacement(control);
   const agentLabel =
-    control?.mode === "agent_driving" ? control.agentLabel : t("collab.defaultAgent");
+    control?.mode === "agent_driving" || control?.mode === "awaiting_user"
+      ? control.agentLabel
+      : t("collab.defaultAgent");
   const operatingCopy = t("collab.operating", { agent: agentLabel });
+  const awaitingCopy = t("collab.awaitingUser");
   const stageStyle = stageStyleFor(streamMetrics);
   const isFramedStage =
     streamMetrics !== undefined && (streamMetrics.offsetX > 0 || streamMetrics.offsetY > 0);
@@ -267,6 +275,71 @@ export function BrowserAgentOverlay({
         </div>
       )}
 
+      {isAwaitingUser && (
+        <div
+          className={css.hudDock}
+          data-placement="bottom-center"
+          role="status"
+          aria-live="polite"
+        >
+          <div
+            className={css.hudPill}
+            data-mode="awaiting"
+            onPointerDown={(event) => {
+              event.stopPropagation();
+            }}
+          >
+            <span
+              className={`${css.identityBadge} ${css.awaitingIdentityBadge}`}
+              aria-hidden="true"
+            >
+              <AgentHarnessIcon
+                agentLabel={agentLabel}
+                size={17}
+                className={css.harnessGlyph}
+                fallbackClassName={css.fallbackGlyph}
+              />
+            </span>
+            <span className={css.hudText}>
+              <span className={css.agentName}>{awaitingCopy}</span>
+              {awaitingReason && (
+                <span className={css.reasonCopy} title={awaitingReason}>
+                  {awaitingReason}
+                </span>
+              )}
+            </span>
+            <div className={css.hudControls}>
+              <Button
+                variant="ghost"
+                size="sm"
+                icon={<IconSwapOutlineRegular size={14} />}
+                className={`${css.hudActionButton} ${css.hudHandbackButton}`}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onHandback();
+                }}
+              >
+                {t("collab.handback")}
+              </Button>
+              {onDismiss !== undefined && (
+                <button
+                  type="button"
+                  className={css.hudDismissButton}
+                  aria-label={t("collab.dismiss")}
+                  title={t("collab.dismiss")}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    onDismiss();
+                  }}
+                >
+                  <IconCloseOutlineRegular size={14} />
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       {isUserControl && !collapsedUserPill && (
         <div
           className={css.hudDock}
@@ -284,7 +357,14 @@ export function BrowserAgentOverlay({
             <span className={`${css.identityBadge} ${css.userIdentityBadge}`} aria-hidden="true">
               <UiIcon icon={Cursor02Icon} size={14} strokeWidth={1.65} />
             </span>
-            <span className={css.userLabel}>{t("collab.takenOver")}</span>
+            <span className={css.hudText}>
+              <span className={css.userLabel}>{t("collab.takenOver")}</span>
+              {userHandoffReason && (
+                <span className={css.reasonCopy} title={userHandoffReason}>
+                  {userHandoffReason}
+                </span>
+              )}
+            </span>
             <div className={css.hudControls}>
               {canHandback && (
                 <Button
@@ -307,7 +387,8 @@ export function BrowserAgentOverlay({
                 title={t("collab.dismiss")}
                 onClick={(event) => {
                   event.stopPropagation();
-                  setCollapsedUserPill(true);
+                  if (onDismiss !== undefined) onDismiss();
+                  else setCollapsedUserPill(true);
                 }}
               >
                 <IconCloseOutlineRegular size={14} />
@@ -319,23 +400,41 @@ export function BrowserAgentOverlay({
 
       {isUserControl && collapsedUserPill && canHandback && (
         <div className={css.cornerDock}>
-          <Tooltip label={t("collab.handback")} side="top">
-            <Button
-              variant="ghost"
-              size="sm"
-              icon={<IconSwapOutlineRegular size={14} />}
-              className={css.cornerHandbackButton}
-              onPointerDown={(event) => {
-                event.stopPropagation();
-              }}
-              onClick={(event) => {
-                event.stopPropagation();
-                onHandback();
-              }}
-            >
-              {t("collab.handbackShort")}
-            </Button>
-          </Tooltip>
+          <div
+            className={css.cornerCapsule}
+            onPointerDown={(event) => {
+              event.stopPropagation();
+            }}
+          >
+            <Tooltip label={t("collab.handback")} side="top">
+              <Button
+                variant="ghost"
+                size="sm"
+                icon={<IconSwapOutlineRegular size={14} />}
+                className={css.cornerHandbackButton}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onHandback();
+                }}
+              >
+                {t("collab.handbackShort")}
+              </Button>
+            </Tooltip>
+            {onDismiss !== undefined && (
+              <button
+                type="button"
+                className={css.cornerDismissButton}
+                aria-label={t("collab.dismiss")}
+                title={t("collab.dismiss")}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onDismiss();
+                }}
+              >
+                <IconCloseOutlineRegular size={13} />
+              </button>
+            )}
+          </div>
         </div>
       )}
     </div>
@@ -346,6 +445,7 @@ export interface BrowserDegradedControlBarProps {
   readonly control?: SidebarBrowserControlState;
   readonly onTakeover: () => void;
   readonly onHandback: () => void;
+  readonly onDismiss?: () => void;
   readonly t: TranslateNS<"sidebarBrowser">;
 }
 
@@ -357,24 +457,37 @@ export function BrowserDegradedControlBar({
   control,
   onTakeover,
   onHandback,
+  onDismiss,
   t,
 }: BrowserDegradedControlBarProps): ReactNode {
   if (control === undefined || control.mode === "idle") return null;
   const isDriving = control.mode === "agent_driving";
+  const isAwaitingUser = control.mode === "awaiting_user";
   const label = isDriving
     ? t("collab.operating", { agent: control.agentLabel })
-    : t("collab.takenOver");
+    : isAwaitingUser
+      ? t("collab.awaitingUser")
+      : t("collab.takenOver");
+  const secondaryReason = isAwaitingUser
+    ? control.reason
+    : control.mode === "user_control"
+      ? control.handoffReason
+      : undefined;
   return (
     <div className={css.degradedWrap} data-mode={control.mode} role="status" aria-live="polite">
       {isDriving && <div className={css.degradedBeam} aria-hidden="true" />}
       <div className={css.degradedRow}>
         <span
           className={
-            isDriving ? css.identityBadge : `${css.identityBadge} ${css.userIdentityBadge}`
+            isDriving
+              ? css.identityBadge
+              : isAwaitingUser
+                ? `${css.identityBadge} ${css.awaitingIdentityBadge}`
+                : `${css.identityBadge} ${css.userIdentityBadge}`
           }
           aria-hidden="true"
         >
-          {isDriving ? (
+          {isDriving || isAwaitingUser ? (
             <AgentHarnessIcon
               agentLabel={control.agentLabel}
               size={17}
@@ -387,28 +500,46 @@ export function BrowserDegradedControlBar({
         </span>
         <span className={css.degradedText}>
           <span className={css.agentName}>{label}</span>
+          {secondaryReason && (
+            <span className={css.reasonCopy} title={secondaryReason}>
+              {secondaryReason}
+            </span>
+          )}
         </span>
-        {isDriving ? (
-          <Button
-            variant="ghost"
-            size="sm"
-            icon={<UiIcon icon={Cursor02Icon} size={14} strokeWidth={1.7} />}
-            className={`${css.degradedAction} ${css.hudActionButton} ${css.hudTakeoverButton}`}
-            onClick={onTakeover}
-          >
-            {t("collab.takeover")}
-          </Button>
-        ) : control.canHandback !== false ? (
-          <Button
-            variant="ghost"
-            size="sm"
-            icon={<IconSwapOutlineRegular size={14} />}
-            className={`${css.degradedAction} ${css.hudActionButton} ${css.hudHandbackButton}`}
-            onClick={onHandback}
-          >
-            {t("collab.handback")}
-          </Button>
-        ) : null}
+        <div className={css.hudControls}>
+          {isDriving ? (
+            <Button
+              variant="ghost"
+              size="sm"
+              icon={<UiIcon icon={Cursor02Icon} size={14} strokeWidth={1.7} />}
+              className={`${css.degradedAction} ${css.hudActionButton} ${css.hudTakeoverButton}`}
+              onClick={onTakeover}
+            >
+              {t("collab.takeover")}
+            </Button>
+          ) : isAwaitingUser || control.canHandback !== false ? (
+            <Button
+              variant="ghost"
+              size="sm"
+              icon={<IconSwapOutlineRegular size={14} />}
+              className={`${css.degradedAction} ${css.hudActionButton} ${css.hudHandbackButton}`}
+              onClick={onHandback}
+            >
+              {t("collab.handback")}
+            </Button>
+          ) : null}
+          {!isDriving && onDismiss !== undefined && (
+            <button
+              type="button"
+              className={css.hudDismissButton}
+              aria-label={t("collab.dismiss")}
+              title={t("collab.dismiss")}
+              onClick={onDismiss}
+            >
+              <IconCloseOutlineRegular size={14} />
+            </button>
+          )}
+        </div>
       </div>
     </div>
   );

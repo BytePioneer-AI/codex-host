@@ -171,6 +171,8 @@ export function getBrowserAppCandidatePaths(
         ];
       case "brave":
         return ["/Applications/Brave Browser.app", path.posix.join(userApps, "Brave Browser.app")];
+      case "ego-lite":
+        return ["/Applications/ego lite.app", path.posix.join(userApps, "ego lite.app")];
       case "firefox":
         return ["/Applications/Firefox.app", path.posix.join(userApps, "Firefox.app")];
       case "safari":
@@ -259,6 +261,7 @@ export function getBrowserAppCandidatePaths(
             : undefined,
         ]);
       case "arc":
+      case "ego-lite":
       case "safari":
         return [];
     }

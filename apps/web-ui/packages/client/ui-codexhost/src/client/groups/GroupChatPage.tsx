@@ -2005,6 +2005,7 @@ export function GroupChatPage({
                 hideLocalFileActions={hideLocalFileActions ?? room.remote !== undefined}
                 selectedSenderIds={selectedSenderIds}
                 selectedSenderSummary={selectedSenderSummary}
+                senderFilterOptions={senderFilterOptions}
                 onClearSenderFilter={handleClearSenderFilter}
                 onAdjustRelayLimit={relayLimit.openForMessage}
                 t={t}
@@ -2043,14 +2044,14 @@ export function GroupChatPage({
             )}
 
             <GroupRelayLimitCard
-              key={room.roomId}
+              key={`relay-limit:${room.roomId}`}
               popup={relayLimit}
               room={room}
               groupStore={groupStore}
               t={t}
             />
             <GroupComposer
-              key={room.roomId}
+              key={`composer:${room.roomId}`}
               room={room}
               workspacesSnapshot={workspacesSnapshot}
               peersByHostId={remotePeersByHostId}

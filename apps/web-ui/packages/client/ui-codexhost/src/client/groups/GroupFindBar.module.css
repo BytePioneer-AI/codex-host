@@ -1,0 +1,260 @@
+/* Group Chat Cmd/Ctrl+F floating Find Bar with sender filter and CSS Custom Highlight styles. */
+
+:global(::highlight(codexhost-group-find-match)) {
+  background-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 28%, transparent);
+  color: inherit;
+}
+
+:global(::highlight(codexhost-group-find-active)) {
+  background-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 68%, transparent);
+  color: var(--dsw-alias-label-primary);
+}
+
+:global(body[data-ds-dark-theme]) :global(::highlight(codexhost-group-find-match)) {
+  background-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 24%, transparent);
+  color: inherit;
+}
+
+:global(body[data-ds-dark-theme]) :global(::highlight(codexhost-group-find-active)) {
+  background-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 72%, transparent);
+  color: var(--dsw-alias-bg-layer-1);
+}
+
+.bar {
+  position: absolute;
+  top: 10px;
+  right: 16px;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: calc(100% - 32px);
+  width: min(460px, calc(100% - 32px));
+  padding: 5px 8px;
+  border-radius: var(--dsw-radius-md, 10px);
+  border: 1px solid var(--dsw-alias-border-l2, var(--dsw-alias-border-l1));
+  background: var(--dsw-alias-bg-layer-2);
+  box-shadow: var(--dsw-elevation-prominent);
+  color: var(--dsw-alias-label-primary);
+  box-sizing: border-box;
+}
+
+.inputWrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 140px;
+  min-width: 0;
+  border-radius: var(--dsw-radius-sm, 6px);
+}
+
+.inputWrap:focus-within {
+  outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-brand-primary));
+  outline-offset: 2px;
+}
+
+.searchIcon {
+  flex: 0 0 auto;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.input {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 100%;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font-size: var(--dsw-font-xs-13-font-size);
+  line-height: 20px;
+  padding: 2px 0;
+}
+
+.input::placeholder {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.senderSelectWrap {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 136px;
+}
+
+.senderTrigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  max-width: 100%;
+  height: 26px;
+  padding: 0 6px 0 8px;
+  border: 1px solid var(--dsw-alias-border-l2, var(--dsw-alias-border-l1));
+  border-radius: var(--dsw-radius-sm, 6px);
+  background: var(--dsw-alias-bg-module-platform);
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  font-size: var(--dsw-font-xxs-12-font-size);
+  line-height: 18px;
+  cursor: pointer;
+}
+
+.senderTrigger:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.senderTriggerActive {
+  border-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 45%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 12%, transparent);
+  color: var(--dsw-alias-brand-primary);
+}
+
+.senderTriggerActive:hover {
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 18%, transparent);
+  color: var(--dsw-alias-brand-primary);
+}
+
+.senderTrigger:focus-visible {
+  outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-brand-primary));
+  outline-offset: 1px;
+}
+
+.senderTriggerLabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.senderTriggerChevron {
+  flex: none;
+  opacity: 0.75;
+}
+
+.count {
+  flex: 0 0 auto;
+  font-size: var(--dsw-font-xxs-12-font-size);
+  line-height: 16px;
+  color: var(--dsw-alias-label-secondary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  padding: 0 2px;
+}
+
+.countEmpty {
+  color: var(--dsw-alias-state-warn-primary);
+}
+
+.loadEarlierBtn {
+  flex: 0 0 auto;
+  border: 0;
+  border-radius: var(--dsw-radius-full, 999px);
+  padding: 2px 7px;
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 14%, transparent);
+  color: var(--dsw-alias-brand-primary);
+  font: inherit;
+  font-size: var(--dsw-font-xxxs-11-font-size, 11px);
+  line-height: 16px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.loadEarlierBtn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 22%, transparent);
+}
+
+.loadEarlierBtn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.loadEarlierBtn:focus-visible {
+  outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-brand-primary));
+  outline-offset: 1px;
+}
+
+.divider {
+  flex: 0 0 auto;
+  width: 1px;
+  height: 16px;
+  background: var(--dsw-alias-border-l2, var(--dsw-alias-border-l1));
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 0 auto;
+}
+
+.iconButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: var(--dsw-radius-sm, 6px);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+}
+
+.iconButton:hover:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.iconButton:focus-visible {
+  outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-brand-primary));
+  outline-offset: 1px;
+}
+
+.iconButton:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+@media (max-width: 640px) {
+  .bar {
+    top: 8px;
+    right: 8px;
+    left: 8px;
+    width: auto;
+    max-width: calc(100% - 16px);
+    flex-wrap: wrap;
+    padding: 6px 8px;
+  }
+
+  .input {
+    font-size: max(16px, var(--dsh-content-font-size, 14px));
+    line-height: 22px;
+  }
+
+  .senderSelectWrap {
+    max-width: 168px;
+  }
+}
+
+@media (pointer: coarse) {
+  .bar {
+    flex-wrap: wrap;
+  }
+
+  .senderTrigger {
+    min-height: 44px;
+    padding: 0 10px;
+  }
+
+  .loadEarlierBtn {
+    min-height: 44px;
+    padding: 0 12px;
+  }
+
+  .iconButton {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}

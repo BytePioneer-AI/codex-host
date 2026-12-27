@@ -14,6 +14,10 @@ import {
   responseAnnotationsOf,
   type ResponseAnnotation,
 } from "@codexhost/shared-contracts/annotations";
+import {
+  formatBrowserAnnotationsPrompt,
+  type BrowserElementAnnotation,
+} from "@codexhost/shared-contracts/browser-annotation";
 import { unresolvedDelegationLabels } from "@codexhost/shared-contracts/mentions";
 import { ResponseAnnotationChip } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ResponseAnnotationLabels } from "@deepseek-ai/dsh-client-ui-primitives";
@@ -49,6 +53,7 @@ import type {
   TurnErrorNode,
   UserMessageNode,
 } from "../contract/snapshot.ts";
+import { BrowserHandbackNotice } from "./BrowserHandbackNotice.tsx";
 import { GroupContextMessage } from "./GroupContextMessage.tsx";
 import { ScheduledRunNotice } from "./ScheduledRunNotice.tsx";
 import { UiCardReceiptNotice } from "./UiCardReceiptNotice.tsx";
@@ -59,6 +64,7 @@ import { MessageIconActions } from "./MessageIconActions.tsx";
 import { clampMultiClickSelection } from "./response-selection.ts";
 import { useTurnMessageTime } from "./turn-message-time.ts";
 import { SentMessageEditor } from "./SentMessageEditor.tsx";
+import { SentBrowserAnnotationChips } from "./SentBrowserAnnotationChips.tsx";
 import { MessageRewindControl } from "./MessageRewindControl.tsx";
 import { fileNativePath, sentFileOpenPath, sentFileSizeLabel } from "./sent-file-open.ts";
 import { useUserBubbleCollapse } from "./use-user-bubble-collapse.ts";
@@ -135,7 +141,8 @@ export function isSuppressedUiCardReceiptNode(
   }
   const { rawTexts, attachments, rest } = contentParts(data.content);
   if (attachments.length > 0 || rest.length > 0) return false;
-  const { uiCardReceipts } = resolveUserBubbleEnvelope(rawTexts);
+  const { uiCardReceipts, browserAnnotations } = resolveUserBubbleEnvelope(rawTexts);
+  if (browserAnnotations.length > 0) return false;
   return (
     uiCardReceipts !== null &&
     uiCardReceipts.length > 0 &&
@@ -387,7 +394,11 @@ function UserStyleBubble({
   editor?: ReactNode;
   renderMessageImages: ChatNodeOwnerProps["renderMessageImages"];
   /** Copy the displayed text; offer editing only for recoverable input. */
-  actions?: (copyText: string, sourceText: string | null) => ReactNode;
+  actions?: (
+    copyText: string,
+    sourceText: string | null,
+    browserAnnotations: readonly BrowserElementAnnotation[],
+  ) => ReactNode;
   /** Whether this is the Host-authoritative pre-admission steering projection. */
   pending?: boolean;
   /** Whether this is a local submission echo (invisible marker; the echo renders exactly like its durable replacement). */
@@ -404,8 +415,15 @@ function UserStyleBubble({
   t: ChatViewSlotProps["t"];
 }): ReactNode {
   const { rawTexts, attachments: contentAttachments, rest } = contentParts(content);
-  const { text, notice, groupContext, scheduleDelivery, uiCardReceipts } =
-    resolveUserBubbleEnvelope(rawTexts);
+  const {
+    text,
+    browserAnnotations,
+    notice,
+    browserHandback,
+    groupContext,
+    scheduleDelivery,
+    uiCardReceipts,
+  } = resolveUserBubbleEnvelope(rawTexts);
   const renderedUiCardIds = useContext(RenderedUiCardIdsContext);
   const visibleUiCardReceipts = uiCardReceipts
     ? uiCardReceipts.filter((receipt) => !renderedUiCardIds.has(receipt.cardId))
@@ -416,8 +434,15 @@ function UserStyleBubble({
   const compactImages = attachments.length > 1;
   const truncated = (total: number): string => t("json.truncated", { total });
   const showBubble = text !== "" || rest.length > 0;
+  const isCenteredNotice = Boolean(notice || browserHandback);
   const canCollapse =
-    !notice && !groupContext && !scheduleDelivery && !uiCardReceipts && !editor && showBubble;
+    !notice &&
+    !browserHandback &&
+    !groupContext &&
+    !scheduleDelivery &&
+    !uiCardReceipts &&
+    !editor &&
+    showBubble;
   const collapse = useUserBubbleCollapse(
     canCollapse,
     `${editText ?? text}\0${String(rest.length)}`,
@@ -430,17 +455,18 @@ function UserStyleBubble({
     !editor &&
     attachments.length === 0 &&
     rest.length === 0 &&
-    responseAnnotations.length === 0
+    responseAnnotations.length === 0 &&
+    browserAnnotations.length === 0
   ) {
     return null;
   }
   return (
     <div
-      className={notice ? css.noticeRow : css.userRow}
+      className={isCenteredNotice ? css.noticeRow : css.userRow}
       data-pending-steering={pending || undefined}
       data-submission-echo={echo || undefined}
     >
-      <div className={notice ? css.noticeStack : css.userStack}>
+      <div className={isCenteredNotice ? css.noticeStack : css.userStack}>
         {responseAnnotations.length > 0 && (
           <div className={css.annotationRow} data-message-annotations>
             {responseAnnotations.map((annotation, index) => (
@@ -452,6 +478,9 @@ function UserStyleBubble({
               />
             ))}
           </div>
+        )}
+        {browserAnnotations.length > 0 && (
+          <SentBrowserAnnotationChips annotations={browserAnnotations} t={t} />
         )}
         {attachments.length > 0 && (
           <div className={css.attachmentRow} data-message-attachments>
@@ -485,6 +514,23 @@ function UserStyleBubble({
                 }}
               >
                 <ThreadWatchNotice sections={notice} links={links} sessionId={sessionId} t={t} />
+                {rest.map((block, i) => (
+                  <JsonBlock
+                    key={i}
+                    label={t("message.extraBlock")}
+                    payload={block}
+                    truncatedLabel={truncated}
+                  />
+                ))}
+              </div>
+            ) : browserHandback ? (
+              <div
+                className={css.structuredEnvelope}
+                onClick={(event) => {
+                  if (event.detail >= 2) clampMultiClickSelection(event.currentTarget);
+                }}
+              >
+                <BrowserHandbackNotice notice={browserHandback} t={t} />
                 {rest.map((block, i) => (
                   <JsonBlock
                     key={i}
@@ -628,7 +674,7 @@ function UserStyleBubble({
           </div>
         )}
       </div>
-      {!notice && actions?.(copyText, editText)}
+      {!isCenteredNotice && actions?.(copyText, editText, browserAnnotations)}
     </div>
   );
 }
@@ -789,7 +835,7 @@ export const UserMessageNodeView = memo(function UserMessageNodeView({
       {...(data.referenceLabels === undefined ? {} : { referenceLabels: data.referenceLabels })}
       {...(data.skillNames === undefined ? {} : { skillNames: data.skillNames })}
       t={t}
-      actions={(text, sourceText) => (
+      actions={(text, sourceText, browserAnnotations) => (
         <MessageIconActions
           extraActions={
             node.kind === "user" ? (
@@ -797,7 +843,11 @@ export const UserMessageNodeView = memo(function UserMessageNodeView({
                 {messageRewind?.targets.has(data.seq) && (
                   <MessageRewindControl
                     seq={data.seq}
-                    fallbackText={sourceText ?? text}
+                    fallbackText={
+                      browserAnnotations.length > 0
+                        ? formatBrowserAnnotationsPrompt(sourceText ?? text, browserAnnotations)
+                        : (sourceText ?? text)
+                    }
                     rewind={messageRewind}
                     t={t}
                   />
@@ -816,6 +866,7 @@ export const UserMessageNodeView = memo(function UserMessageNodeView({
                           sourceText,
                           data.content,
                           data.responseAnnotations,
+                          browserAnnotations,
                         )
                       }
                     >

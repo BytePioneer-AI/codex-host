@@ -2,7 +2,9 @@ import { z } from "zod";
 import { jsonObjectSchema, jsonValueSchema } from "./json-value.js";
 import { SIDEBAR_BROWSER_MAX_URL_LENGTH } from "./sidebar-browser.js";
 
-/** Descriptor filename written under the CodexHost data directory by the Web Server bridge. */
+/** Subdirectory under the CodexHost data directory holding per-instance Web Server bridge descriptors. */
+export const SIDEBAR_BROWSER_BRIDGE_DIR = "sidebar-browser-bridges";
+/** Legacy single-file descriptor filename retained for compatibility with older Host Runtimes. */
 export const SIDEBAR_BROWSER_BRIDGE_DESCRIPTOR_FILE = "sidebar-browser-bridge.json";
 export const SIDEBAR_BROWSER_BRIDGE_VERSION = 1;
 /** Authenticated loopback HTTP route exposed by the Web Server for Host Runtime browser commands. */
@@ -28,6 +30,7 @@ export const SIDEBAR_BROWSER_BRIDGE_COMMANDS = [
   "network",
   "screenshot",
   "run-code",
+  "handoff",
   "close",
   "status",
 ] as const;
@@ -414,6 +417,12 @@ export const sidebarBrowserRunCodeParamsSchema = z.strictObject({
   noSnapshot: z.boolean().optional(),
 });
 export type SidebarBrowserRunCodeParams = z.infer<typeof sidebarBrowserRunCodeParamsSchema>;
+
+export const sidebarBrowserHandoffParamsSchema = z.strictObject({
+  tabKey: z.string().min(1).max(256).optional(),
+  reason: z.string().trim().min(1).max(512),
+});
+export type SidebarBrowserHandoffParams = z.infer<typeof sidebarBrowserHandoffParamsSchema>;
 
 export const sidebarBrowserCloseParamsSchema = z.strictObject({
   tabKey: z.string().min(1).max(256).optional(),

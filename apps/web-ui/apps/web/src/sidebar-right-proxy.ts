@@ -13,7 +13,7 @@
  */
 import type { Context } from "@deepseek-ai/cordis";
 import { notifySubscribers, type ObservableSnapshot } from "@deepseek-ai/dsh-client-store";
-import type { MainPanelId } from "@deepseek-ai/dsh-client-ui-layout/client";
+import type { MainPanelId, RightbarFocusPolicy } from "@deepseek-ai/dsh-client-ui-layout/client";
 import type {} from "@deepseek-ai/dsh-client-ui-session/client";
 import type {
   FloatRect,
@@ -128,6 +128,7 @@ export function createSidebarRightProxyPlugin(loadReal: () => Promise<RealPlugin
       let realTabs: RealTabs | undefined;
       let loadPromise: Promise<void> | undefined;
       let scheduledCancel: (() => void) | undefined;
+      let hasProxyFocusPolicy = false;
       const cleanups: (() => void)[] = [];
       const timers = new Set<ReturnType<typeof setTimeout>>();
       const queue: QueuedAction[] = [];
@@ -210,6 +211,7 @@ export function createSidebarRightProxyPlugin(loadReal: () => Promise<RealPlugin
             ready.attach(controller.ready),
             expanded.attach(controller.expanded),
             activeTab.attach(controller.activeTab),
+            activeTabHost.attach(controller.activeTabHost),
             openTabs.attach(controller.openTabs),
           );
 
@@ -299,6 +301,7 @@ export function createSidebarRightProxyPlugin(loadReal: () => Promise<RealPlugin
       });
       const expanded = createBridge<boolean>(false);
       const activeTab = createBridge<TabRecord | undefined>(undefined);
+      const activeTabHost = createBridge<"dock" | "float" | undefined>(undefined);
       const openTabs = createBridge<readonly SidebarRightOpenTab[]>(EMPTY_OPEN_TABS);
 
       const syncFallbackMounted = (): void => {
@@ -381,6 +384,7 @@ export function createSidebarRightProxyPlugin(loadReal: () => Promise<RealPlugin
         ready,
         expanded,
         activeTab,
+        activeTabHost,
         openTabs,
         get tabDomain() {
           return realController?.tabDomain;
@@ -555,8 +559,20 @@ export function createSidebarRightProxyPlugin(loadReal: () => Promise<RealPlugin
         },
         float: (tabId: TabId, rect?: FloatRect) => realController?.float(tabId, rect),
         dock: (paneId: PaneId) => realController?.dock(paneId),
+        setRightbarFocus(policy: RightbarFocusPolicy | null): void {
+          if (realController !== undefined) {
+            hasProxyFocusPolicy = false;
+            realController.setRightbarFocus(policy);
+            return;
+          }
+          hasProxyFocusPolicy = policy !== null;
+          ctx.layout.setRightbarFocus(policy);
+        },
         _undo: () => realController?._undo(),
         _redo: () => realController?._redo(),
+      } satisfies Omit<RealController, "tabDomain"> & {
+        readonly tabDomain: RealController["tabDomain"] | undefined;
+        readonly __ensureLoaded: () => Promise<void>;
       };
 
       const disposeRegistry = ctx.reflect.provide("sidebarRightTabs", proxyTabs);
@@ -568,6 +584,10 @@ export function createSidebarRightProxyPlugin(loadReal: () => Promise<RealPlugin
           scheduledCancel?.();
           scheduledCancel = undefined;
           stopMountedFallback();
+          if (hasProxyFocusPolicy && realController === undefined) {
+            hasProxyFocusPolicy = false;
+            ctx.layout.setRightbarFocus(null);
+          }
           for (const timer of timers) clearTimeout(timer);
           timers.clear();
           for (const cleanup of cleanups.splice(0, cleanups.length)) cleanup();

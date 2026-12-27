@@ -11,6 +11,7 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
+import { MessageMultiple02Icon } from "@hugeicons/core-free-icons";
 import { stripGroupMentionLinks } from "@codexhost/shared-contracts/group-chat";
 import type {
   GroupAttachment,
@@ -21,10 +22,12 @@ import type {
 import type { WorkspaceSnapshot } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import {
+  DisclosureRow,
   IconChevronDownOutlineRegular,
   ImageLightboxGalleryProvider,
   locateResponseAnnotation,
   SelectionActions,
+  UiIcon,
   writeClipboard,
   type ImageLightboxGalleryContextValue,
   type SelectionAnnotationDraft,
@@ -38,6 +41,15 @@ import {
   isGroupAttachmentsEnabled,
 } from "./api.ts";
 import { peekGroupAttachmentImage, type GroupAttachmentImageSource } from "./attachment-images.ts";
+import {
+  foldSenderNames,
+  groupCollaborationFoldState,
+  type CollaborationFold,
+} from "./collaboration-folds.ts";
+import {
+  useCollaborationFolds,
+  useCollaborationFoldScrollEffects,
+} from "./use-collaboration-folds.ts";
 import { remoteSessionHostIdOf, resolveMemberHost, type RemotePeerSummaryLike } from "./derive.ts";
 import { MAX_GROUP_COMPOSER_ATTACHMENTS, type GroupDraftAnnotation } from "./composer-drafts.ts";
 import {
@@ -86,11 +98,14 @@ import {
 } from "./response-annotations.tsx";
 import {
   EMPTY_SENDER_FILTER,
+  EMPTY_SENDER_FILTER_OPTIONS,
   filterGroupLiveEntries,
   filterGroupMessages,
   matchesSenderFilter,
   serializeSenderFilterKey,
+  type GroupSenderFilterOption,
 } from "./sender-filter.ts";
+import { GroupFindBar } from "./GroupFindBar.tsx";
 import type { GroupStore } from "./store.ts";
 import {
   GROUP_OWN_MESSAGE_FOLLOW_THRESHOLD_PX,
@@ -142,12 +157,14 @@ export interface GroupTimelineProps {
   readonly hideLocalFileActions?: boolean | undefined;
   readonly selectedSenderIds?: ReadonlySet<string> | undefined;
   readonly selectedSenderSummary?: string | undefined;
+  readonly senderFilterOptions?: readonly GroupSenderFilterOption[] | undefined;
   readonly onClearSenderFilter?: (() => void) | undefined;
   readonly onAdjustRelayLimit?: ((message: GroupMessage) => void) | undefined;
   readonly t: TranslateNS<"codexhostGroups">;
 }
 
 const OLDER_LOADING_LABEL_DELAY_MS = 200;
+const MAX_FOLD_SENDER_NAMES = 3;
 
 /** Delay the loading label by 200ms so fast local pages finish silently without flicker. */
 function DelayedOlderLoadingLabel({ label }: { readonly label: string }): ReactNode {
@@ -217,6 +234,7 @@ export const GroupTimeline = memo(function GroupTimeline({
   hideLocalFileActions = false,
   selectedSenderIds,
   selectedSenderSummary,
+  senderFilterOptions = EMPTY_SENDER_FILTER_OPTIONS,
   onClearSenderFilter,
   onAdjustRelayLimit,
   t,
@@ -232,7 +250,7 @@ export const GroupTimeline = memo(function GroupTimeline({
     () => filterGroupMessages(messages, activeFilterIds),
     [messages, activeFilterIds],
   );
-  const displayMessages = useMemo(() => {
+  const conversationMessages = useMemo(() => {
     const foldableTargetSeqs = new Set(
       filteredMessages.filter((row) => row.senderType !== "system").map((row) => row.seq),
     );
@@ -241,6 +259,17 @@ export const GroupTimeline = memo(function GroupTimeline({
       return !(inlineReceipt !== null && foldableTargetSeqs.has(inlineReceipt.targetSeq));
     });
   }, [filteredMessages, t]);
+  const messageBySeq = useMemo(() => new Map(messages.map((m) => [m.seq, m])), [messages]);
+  const foldCtrl = useCollaborationFolds({
+    room,
+    viewKey,
+    isFilterActive,
+    messagesLength: messages.length,
+    conversationMessages,
+    messageBySeq,
+    groupStore,
+  });
+  const { folds, displayMessages, fixedRowSize, rowKey, expandFoldForSeq } = foldCtrl;
   const effectiveHasLiveEntries =
     hasLiveEntries ??
     (liveEntries !== undefined && filterGroupLiveEntries(liveEntries, activeFilterIds).length > 0);
@@ -251,6 +280,8 @@ export const GroupTimeline = memo(function GroupTimeline({
     isFilterActive,
     messages: displayMessages,
     allMessages: messages,
+    fixedRowSize,
+    rowKey,
     activeFilterIds,
     matchesFilter: matchesSenderFilter,
     hasMore,
@@ -260,6 +291,7 @@ export const GroupTimeline = memo(function GroupTimeline({
     onLoadEarlier,
     onFollowingTailChange,
   });
+  const handleFoldToggle = useCollaborationFoldScrollEffects(foldCtrl, scroll, groupStore);
 
   const displayMessagesRef = useRef(displayMessages);
   displayMessagesRef.current = displayMessages;
@@ -732,7 +764,6 @@ export const GroupTimeline = memo(function GroupTimeline({
     return nextCache;
   }, [room, isRemoteRoom, workspacesSnapshot, peersByHostId]);
 
-  const messageBySeq = useMemo(() => new Map(messages.map((m) => [m.seq, m])), [messages]);
   const inlineSteerReceipts = useMemo(
     () =>
       collectInlineSteerReceipts({
@@ -809,11 +840,12 @@ export const GroupTimeline = memo(function GroupTimeline({
         }
       }
       if (targetTop === null) return false;
+      groupCollaborationFoldState.clearResumeFollow(room.roomId);
       scroll.scrollToNavigationTop(targetTop);
       flashAnnotationHighlight(annotation.id);
       return true;
     },
-    [flashAnnotationHighlight, scroll],
+    [flashAnnotationHighlight, room.roomId, scroll],
   );
 
   useEffect(() => {
@@ -836,14 +868,47 @@ export const GroupTimeline = memo(function GroupTimeline({
     }
     lastHandledRevealSeqRef.current = revealAnnotationRequest.seq;
     const target = revealAnnotationRequest.annotation;
+    if (target.seq !== undefined && expandFoldForSeq(target.seq)) {
+      pendingRevealRef.current = { annotation: target, attempts: 0 };
+      setRevealRetryTick((n) => n + 1);
+      return;
+    }
     if (alignMountedAnnotation(target)) return;
     if (target.seq !== undefined && scroll.revealMessageBySeq(target.seq, "center")) {
+      groupCollaborationFoldState.clearResumeFollow(room.roomId);
       pendingRevealRef.current = { annotation: target, attempts: 0 };
       setRevealRetryTick((n) => n + 1);
       return;
     }
     showToast(t("annotation.revealUnavailable"));
-  }, [revealAnnotationRequest, room.roomId, alignMountedAnnotation, scroll, showToast, t]);
+  }, [
+    revealAnnotationRequest,
+    room.roomId,
+    expandFoldForSeq,
+    alignMountedAnnotation,
+    scroll,
+    showToast,
+    t,
+  ]);
+
+  const revealMessageForFind = useCallback(
+    (seq: number, align?: "start" | "center"): boolean => {
+      if (expandFoldForSeq(seq)) return false;
+      if (scroll.revealMessageBySeq(seq, align)) {
+        groupCollaborationFoldState.clearResumeFollow(room.roomId);
+        return true;
+      }
+      return false;
+    },
+    [expandFoldForSeq, room.roomId, scroll.revealMessageBySeq],
+  );
+  const scrollToFindTop = useCallback(
+    (targetTop: number): void => {
+      groupCollaborationFoldState.clearResumeFollow(room.roomId);
+      scroll.scrollToNavigationTop(targetTop);
+    },
+    [room.roomId, scroll.scrollToNavigationTop],
+  );
 
   useLayoutEffect(() => {
     const pending = pendingRevealRef.current;
@@ -862,7 +927,7 @@ export const GroupTimeline = memo(function GroupTimeline({
     }
     pendingRevealRef.current = null;
     showToast(t("annotation.revealUnavailable"));
-  }, [revealRetryTick, filteredMessages, alignMountedAnnotation, scroll, showToast, t]);
+  }, [revealRetryTick, displayMessages, alignMountedAnnotation, scroll, showToast, t]);
 
   const virtualItems = scroll.virtualizer.getVirtualItems();
   const totalSize = scroll.virtualizer.getTotalSize();
@@ -1010,6 +1075,37 @@ export const GroupTimeline = memo(function GroupTimeline({
     );
   };
 
+  const renderFoldHeader = (fold: CollaborationFold): ReactNode => {
+    const names = foldSenderNames(fold, (msg) =>
+      msg.senderMemberId === undefined
+        ? msg.senderName
+        : (memberVisualById.get(msg.senderMemberId)?.displayName ??
+          memberById.get(msg.senderMemberId)?.displayName ??
+          msg.senderName),
+    );
+    const shown = names.slice(0, MAX_FOLD_SENDER_NAMES).join(t("timeline.nameSeparator"));
+    return (
+      <DisclosureRow
+        icon={<UiIcon icon={MessageMultiple02Icon} size={14} />}
+        title={t(
+          names.length > MAX_FOLD_SENDER_NAMES ? "timeline.fold.titleMore" : "timeline.fold.title",
+          {
+            count: fold.messages.length,
+            names: shown,
+            people: names.length,
+            more: names.length - MAX_FOLD_SENDER_NAMES,
+          },
+        )}
+        open={fold.expanded}
+        expandable
+        expandOnRowClick
+        onToggle={() => handleFoldToggle(fold)}
+        className={clsx(css.collaborationFold, fold.expanded && css.collaborationFoldOpen)}
+        rowClassName={css.collaborationFoldRow}
+      />
+    );
+  };
+
   return (
     <ImageLightboxGalleryProvider
       scopeKey={room.roomId}
@@ -1021,6 +1117,21 @@ export const GroupTimeline = memo(function GroupTimeline({
       onInsertAnnotatedImage={canInsertAnnotatedImage ? insertAnnotatedImage : null}
     >
       <div ref={timelineFrameRef} className={css.timelineFrame} data-group-virtualized="">
+        <GroupFindBar
+          roomId={room.roomId}
+          messages={filteredMessages}
+          senderFilterOptions={senderFilterOptions}
+          selectedSenderIds={selectedSenderIds}
+          hasMore={hasMore}
+          loadingOlder={loadingOlder}
+          onLoadEarlier={scroll.loadEarlier}
+          scopeRef={timelineFrameRef}
+          scrollRef={scroll.scrollRef}
+          innerRef={scroll.innerRef}
+          revealMessageBySeq={revealMessageForFind}
+          scrollToNavigationTop={scrollToFindTop}
+          t={t}
+        />
         <div
           ref={scroll.scrollRef}
           className={css.timelineScroll}
@@ -1100,10 +1211,14 @@ export const GroupTimeline = memo(function GroupTimeline({
                 {virtualItems.map((virtualItem, i) => {
                   const msg = displayMessages[virtualItem.index];
                   if (msg === undefined) return null;
+                  const fold = folds.foldByRowId.get(msg.messageId);
                   return (
                     <div
                       key={virtualItem.key}
                       data-index={virtualItem.index}
+                      data-collaboration-fold-row-id={
+                        fold !== undefined ? msg.messageId : undefined
+                      }
                       ref={scroll.virtualizer.measureElement}
                       className={css.virtualRow}
                       style={
@@ -1112,7 +1227,8 @@ export const GroupTimeline = memo(function GroupTimeline({
                           : undefined
                       }
                     >
-                      {renderMessageRow(msg)}
+                      {fold !== undefined && renderFoldHeader(fold)}
+                      {fold?.expanded !== false && renderMessageRow(msg)}
                     </div>
                   );
                 })}

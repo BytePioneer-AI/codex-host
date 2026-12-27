@@ -150,6 +150,7 @@ enum L10n {
         static var testErrorNoActiveHost: String { L10n.string("notifications.test.error.no_active_host") }
         static var testErrorDisabled: String { L10n.string("notifications.test.error.disabled") }
         static var testErrorTimeout: String { L10n.string("notifications.test.error.timeout") }
+        static var testErrorGatewayAddressBlocked: String { L10n.string("notifications.test.error.gateway_address_blocked") }
         static var testErrorGeneric: String { L10n.string("notifications.test.error.generic") }
 
         static func statusApnsError(_ reason: String) -> String {
@@ -166,6 +167,19 @@ enum L10n {
 
         static func testErrorWithReason(_ reason: String) -> String {
             L10n.format("notifications.test.error.with_reason", reason)
+        }
+
+        static var unmatchedHostTitle: String { L10n.string("notifications.unmatched_host.title") }
+        static var unmatchedHostGenericMessage: String {
+            L10n.string("notifications.unmatched_host.message_generic")
+        }
+
+        static func unmatchedHostNamedMessage(_ name: String) -> String {
+            L10n.format("notifications.unmatched_host.message_named", name)
+        }
+
+        static func unmatchedHostIdMessage(_ hostId: String) -> String {
+            L10n.format("notifications.unmatched_host.message_id", hostId)
         }
     }
 

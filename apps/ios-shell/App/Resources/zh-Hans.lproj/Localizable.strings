@@ -119,6 +119,7 @@
 "notifications.status.sync_error" = "同步到电脑失败：%@";
 "notifications.test.awaiting_token" = "请求已受理，等待设备令牌同步。";
 "notifications.test.error.disabled" = "请先开启任务通知。";
+"notifications.test.error.gateway_address_blocked" = "推送网关地址被拦截。若 Mac 开启了 TUN/Fake-IP 代理，请将 push.chost.dev 加入代理直连或 Fake-IP 过滤列表，或检查代理设置。";
 "notifications.test.error.generic" = "测试通知发送失败。";
 "notifications.test.error.no_active_host" = "请先连接到一台已配对电脑。";
 "notifications.test.error.timeout" = "电脑端未响应，请确认电脑端 codexhost 已更新后重试。";
@@ -130,6 +131,10 @@
 "notifications.toggle.live_activities" = "灵动岛与锁屏实时活动";
 "notifications.toggle.needs_attention" = "需要我处理时（审批 / 提问）";
 "notifications.toggle.task_finished" = "任务结束时（完成 / 失败）";
+"notifications.unmatched_host.message_generic" = "该通知来自未配对或已移除的电脑，请在列表中手动选择或重新配对目标电脑。";
+"notifications.unmatched_host.message_id" = "该通知来自未配对或已移除的电脑（%@），请手动选择或重新配对目标电脑。";
+"notifications.unmatched_host.message_named" = "收到来自“%@”的通知，但该电脑未配对或已从此设备移除。";
+"notifications.unmatched_host.title" = "未找到对应电脑";
 
 /* 会话页面 */
 "session.error.auth_repeated" = "身份验证多次失败，请尝试重新连接或重新配对。";

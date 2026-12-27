@@ -56,12 +56,22 @@ import { DesktopRequestQueue } from "./desktop-request-queue.js";
 import { ExternalThreadIdleRelease } from "./external-thread-idle-release.js";
 import { projectExternalTurn } from "./external-subagent-threads.js";
 import {
+  applyHostFailedTurnPrune,
+  classifyHostFailedTurn,
+  liveFailedTurnItems,
+  orderedFailedTurns,
+  pruneLiveFailures,
   withFailedTurns,
   hasOpenDetachedCommands,
+  type HostFailedTurnStatus,
   type LiveFailedTurn,
   type ProjectedTurn,
 } from "./external-turn-projection.js";
-import { isDeferredPendingRecord, ownTurns } from "./external-thread-side-chat.js";
+import {
+  isRecoverableCreatingRecord,
+  isRecreateableEmptyRecord,
+  ownTurns,
+} from "./external-thread-side-chat.js";
 import { reconcileExternalTurnItemIds } from "./external-turn-item-ids.js";
 import {
   ExternalSessionReleaseError,
@@ -483,27 +493,6 @@ function restoreUsageMeasurements(meter: UsageMeter, record: StoredThreadRecordV
   }
 }
 
-/**
- * Whether a stored External Thread has never executed a Turn and owns no imported/forked history,
- * so a vanished Native Session (e.g. a Harness that only persists Sessions on first Turn) can be
- * recreated on wake without losing any conversation state.
- */
-function isRecreateableEmptyRecord(record: StoredThreadRecordV1): boolean {
-  return (
-    record.state === "ready" &&
-    record.nativeSessionRef !== undefined &&
-    !record.subagent &&
-    !record.archived &&
-    !record.forkSource &&
-    !record.importSourceRef &&
-    !record.attachedToThreadId &&
-    record.turnMappings.length === 0 &&
-    (record.failedTurns?.length ?? 0) === 0 &&
-    (record.inheritedTurnCount ?? 0) === 0 &&
-    (record.injectedTurnPrefixes?.length ?? 0) === 0
-  );
-}
-
 /** Host-persisted usage telemetry for an unloaded External Thread without opening its Session. */
 export function persistedThreadUsage(record: StoredThreadRecordV1): HostUsage | null {
   const savedSnapshot = validPersistedUsageSnapshot(record)?.values ?? null;
@@ -854,6 +843,15 @@ export class ExternalThreadRuntime {
     });
   }
 
+  /** Runs Thread ownership work behind the same per-Thread lifecycle barrier as resolve/restore. */
+  runLifecycle<T>(
+    threadId: string,
+    operation: () => Promise<T>,
+    options?: { retryRelease: boolean },
+  ): Promise<T> {
+    return this.#withLifecycle(threadId, operation, options);
+  }
+
   #withLifecycle<T>(
     threadId: string,
     operation: () => Promise<T>,
@@ -1078,6 +1076,7 @@ export class ExternalThreadRuntime {
       historicalPlans: ReadonlyMap<string, TodoPlan>;
       restoredState?: HarnessSessionState;
       preserveStoredModelOnFallback?: boolean;
+      removedFailedTurnIds?: ReadonlySet<string>;
     },
   ): Promise<ExternalThread> {
     if (
@@ -1103,25 +1102,13 @@ export class ExternalThreadRuntime {
     this.#cancelUsageSnapshotFlush(current.id);
     await this.#retireSubagents(current, true);
     const live = this.#liveFailures.get(current.id);
-    if (live) {
-      const undone = new Set<string>(
-        current.record.turnMappings
-          .slice(input.record.turnMappings.length)
-          .map(({ hostTurnId }) => hostTurnId),
-      );
-      for (const [id, entry] of live) {
-        const { afterTurnId } = entry.failure;
-        if (undone.has(id) || (afterTurnId && undone.has(afterTurnId))) {
-          live.delete(id);
-        } else {
-          entry.failure = {
-            ...entry.failure,
-            nativeTurnRef: input.record.turnMappings.find(({ hostTurnId }) => hostTurnId === id)
-              ?.nativeTurnRef,
-          };
-        }
-      }
-    }
+    pruneLiveFailures(
+      live,
+      current.record.turnMappings,
+      input.record.turnMappings,
+      input.removedFailedTurnIds,
+    );
+    if (live?.size === 0) this.#liveFailures.delete(current.id);
     const preserveStoredModelOnFallback =
       input.preserveStoredModelOnFallback ?? current.preserveStoredModelOnFallback;
     const replacementState = input.restoredState ?? input.session.initialState;
@@ -1159,6 +1146,35 @@ export class ExternalThreadRuntime {
       turns,
       thread: { ...input.thread, turns: ownTurns(input.record, turns) },
     });
+  }
+
+  failedTurnStatus(thread: ExternalThread, turnId: string): HostFailedTurnStatus {
+    return classifyHostFailedTurn(thread.record, this.#liveFailures.get(thread.id), turnId);
+  }
+
+  async pruneHostFailedTurns(
+    current: ExternalThread,
+    ids: readonly HostTurnId[],
+  ): Promise<JsonObject | null> {
+    const expected = current.record;
+    return this.#withLifecycle(current.id, () =>
+      this.#historyWrites.run(current.id, async () => {
+        if (
+          this.#threads.get(current.id) !== current ||
+          current.record.revision !== expected.revision ||
+          current.running ||
+          current.admittingTurnId !== null
+        )
+          return null;
+        const record = await this.#repository.removeFailedTurns(expected, ids);
+        const live = this.#liveFailures.get(current.id);
+        const running = this.#hasRunningDescendants(current.id) || hasOpenDetachedCommands(current);
+        const thread = applyHostFailedTurnPrune(current, record, live, ids, running);
+        if (live?.size === 0) this.#liveFailures.delete(current.id);
+        this.#coldHistoryCache.delete(current.id);
+        return thread;
+      }),
+    );
   }
 
   async #retireSubagents(parent: ExternalThread, bestEffort = false): Promise<void> {
@@ -1261,7 +1277,7 @@ export class ExternalThreadRuntime {
     if (!record) return { kind: "official" };
     if (
       (record.state !== "ready" || !record.nativeSessionRef) &&
-      !isDeferredPendingRecord(record)
+      !isRecoverableCreatingRecord(record)
     ) {
       return {
         kind: "error",
@@ -1865,22 +1881,12 @@ export class ExternalThreadRuntime {
   }
 
   #failedTurns(record: StoredThreadRecordV1) {
-    const durable = record.failedTurns ?? [];
-    const live = this.#liveFailures.get(record.hostThreadId);
-    if (!live?.size) return durable;
-    // Keep the durable prefix and live tail in order even if a live write failed.
-    return [
-      ...durable.filter(({ hostTurnId }) => !live.has(hostTurnId)),
-      ...Array.from(live.values(), ({ failure }) => failure),
-    ];
+    return orderedFailedTurns(record, this.#liveFailures.get(record.hostThreadId));
   }
 
   #mergeFailedTurns(record: StoredThreadRecordV1, native: JsonObject[]): JsonObject[] {
-    return withFailedTurns(
-      native,
-      this.#failedTurns(record),
-      this.#liveFailures.get(record.hostThreadId),
-    );
+    const live = this.#liveFailures.get(record.hostThreadId);
+    return withFailedTurns(native, orderedFailedTurns(record, live), live);
   }
 
   /** Native mapping positions count toward the range even if their contents are unavailable. */
@@ -2186,7 +2192,7 @@ export class ExternalThreadRuntime {
     thread.sessionUnavailable = true;
     const harnessId = thread.record.harnessId as ExternalHarnessId;
     const adapter = this.#adapters.get(harnessId);
-    const isDeferredCreate = isDeferredPendingRecord(thread.record);
+    const isDeferredCreate = isRecoverableCreatingRecord(thread.record);
     if (!adapter || (!thread.record.nativeSessionRef && !isDeferredCreate)) {
       await this.#dropIdleSession(thread);
       return { code: -32077, message: "External Harness is unavailable" };
@@ -2731,16 +2737,7 @@ export class ExternalThreadRuntime {
         error,
       } as const;
       const live = this.#liveFailures.get(thread.id) ?? new Map<string, LiveFailedTurn>();
-      const items = Array.isArray(turn.items)
-        ? turn.items.filter(
-            (item): item is JsonObject =>
-              item !== null &&
-              typeof item === "object" &&
-              !Array.isArray(item) &&
-              (item.type === "userMessage" || item.type === "agentMessage"),
-          )
-        : [];
-      live.set(event.turnId, { failure, items, error: { message } });
+      live.set(event.turnId, { failure, items: liveFailedTurnItems(turn), error: { message } });
       this.#liveFailures.set(thread.id, live);
       this.#diagnose(
         `External Turn failed (harnessId=${thread.harnessId}, threadId=${thread.id}, turnId=${event.turnId}, phase=execute, code=${code})`,
@@ -2945,7 +2942,7 @@ export class ExternalThreadRuntime {
   ): Promise<Extract<ExternalThreadResolution, { kind: "external" }>> {
     const harnessId = record.harnessId as ExternalHarnessId;
     const adapter = this.#adapters.get(harnessId);
-    const isDeferredCreate = isDeferredPendingRecord(record);
+    const isDeferredCreate = isRecoverableCreatingRecord(record);
     if (!adapter || (!record.nativeSessionRef && !isDeferredCreate)) {
       throw new ExternalThreadOpenError({
         code: -32077,

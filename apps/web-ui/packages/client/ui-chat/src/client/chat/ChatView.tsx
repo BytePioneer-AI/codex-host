@@ -357,6 +357,7 @@ export function ChatView({
         dialog: t("image.dialog"),
         close: t("image.close"),
         annotator: {
+          annotate: t("image.annotator.annotate"),
           toolbarAria: t("image.annotator.toolbarAria"),
           toolsGroupAria: t("image.annotator.toolsGroupAria"),
           historyGroupAria: t("image.annotator.historyGroupAria"),
@@ -1168,7 +1169,7 @@ export function ChatView({
                 data-chat-virtualized=""
                 data-chat-find-scope=""
               >
-                <ChatFindBar find={find} t={t} />
+                <ChatFindBar find={find} t={t} topOffset={scroll.headerInset} />
                 {scroll.initialized && (
                   <TurnNavigator
                     variant="primary"

@@ -24,6 +24,57 @@ export function isDeferredPendingRecord(
   );
 }
 
+type EmptySeatRecord = Pick<
+  StoredThreadRecordV1,
+  | "state"
+  | "nativeSessionRef"
+  | "subagent"
+  | "archived"
+  | "forkSource"
+  | "importSourceRef"
+  | "attachedToThreadId"
+  | "turnMappings"
+  | "failedTurns"
+  | "inheritedTurnCount"
+  | "injectedTurnPrefixes"
+>;
+
+function hasNoOwnedHistory(record: EmptySeatRecord): boolean {
+  return (
+    !record.subagent &&
+    !record.archived &&
+    !record.forkSource &&
+    !record.importSourceRef &&
+    !record.attachedToThreadId &&
+    record.turnMappings.length === 0 &&
+    (record.failedTurns?.length ?? 0) === 0 &&
+    (record.inheritedTurnCount ?? 0) === 0 &&
+    (record.injectedTurnPrefixes?.length ?? 0) === 0
+  );
+}
+
+/**
+ * Whether a stored External Thread has never executed a Turn and owns no imported/forked history,
+ * so a vanished Native Session (e.g. a Harness that only persists Sessions on first Turn) can be
+ * recreated on wake without losing any conversation state.
+ */
+export function isRecreateableEmptyRecord(record: EmptySeatRecord): boolean {
+  return (
+    record.state === "ready" && record.nativeSessionRef !== undefined && hasNoOwnedHistory(record)
+  );
+}
+
+/**
+ * Whether a zero-turn `creating` record without a committed Native Session identity (e.g. a group
+ * seat opened on a deferred Harness) can be reopened via `open({ kind: "create" })`.
+ */
+export function isRecoverableCreatingRecord(record: StoredThreadRecordV1): boolean {
+  return (
+    isDeferredPendingRecord(record) ||
+    (record.state === "creating" && !record.nativeSessionRef && hasNoOwnedHistory(record))
+  );
+}
+
 /**
  * Holds `thread/inject_items` text, such as Desktop's Side Chat boundary, for the next Turn.
  * External Harnesses have no item-history API, so the text leads that Turn's native input.

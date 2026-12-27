@@ -153,7 +153,17 @@ html[data-platform="darwin"] [data-window-drag-recall] {
   -webkit-app-region: no-drag;
 }
 
-html[data-platform="darwin"] body > :not(#root) {
+/* Raised overlays portaled beside #root subtract themselves from drag rows.
+   Exclude non-interactive extension host containers: `data-cx-host-widget` is a
+   full-viewport `pointer-events: none` shell, and `data-cx-web-ext-mount` sits
+   directly under `body` where Blink inherits `-webkit-app-region: no-drag` onto
+   full-viewport overlay/canvas descendants (ignoring `pointer-events: none` and
+   `opacity: 0`), which would otherwise swallow every drag row inside `#root`.
+   Interactive controls inside light-DOM extension mounts are still subtracted
+   by the global interactive selector below. */
+html[data-platform="darwin"]
+  body
+  > :not(#root):not([data-cx-host-widget]):not([data-cx-web-ext-mount]) {
   -webkit-app-region: no-drag;
 }
 

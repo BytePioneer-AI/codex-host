@@ -1,4 +1,9 @@
 import { expect, it } from "vitest";
+import { composeAnnotatedMessage } from "@codexhost/shared-contracts/annotations";
+import {
+  formatBrowserAnnotationsPrompt,
+  type BrowserElementAnnotation,
+} from "@codexhost/shared-contracts/browser-annotation";
 import { resolveUserBubbleEnvelope, userBubbleText } from "../src/client/chat/user-bubble-text.ts";
 
 const reply = {
@@ -110,4 +115,65 @@ it("resolves bare and mailbox-wrapped UI card receipts while preserving mixed ma
   ]);
   expect(mixedMailbox.uiCardReceipt).toBeNull();
   expect(mixedMailbox.uiCardReceipts).toBeNull();
+});
+
+it("resolves browser handback wake-up envelopes with and without reason while keeping quoted prose plain", () => {
+  const withReason = [
+    "[codexhost browser handback] User handed back tab collab:1 (https://github.com/login). Run 'codexhost browser snapshot' to inspect the latest page state and continue without repeating completed steps.",
+    "Reason: Complete 2FA sign-in",
+  ].join("\n");
+  expect(resolveUserBubbleEnvelope([withReason]).browserHandback).toEqual({
+    tabKey: "collab:1",
+    url: "https://github.com/login",
+    reason: "Complete 2FA sign-in",
+  });
+
+  const withoutReason =
+    "[codexhost browser handback] User handed back tab collab:2 (http://localhost:3000/app). Run 'codexhost browser snapshot' to inspect the latest page state and continue without repeating completed steps.";
+  expect(resolveUserBubbleEnvelope([withoutReason]).browserHandback).toEqual({
+    tabKey: "collab:2",
+    url: "http://localhost:3000/app",
+  });
+
+  expect(resolveUserBubbleEnvelope([`Note: ${withoutReason}`]).browserHandback).toBeUndefined();
+});
+
+it("strips trailing browser element blocks alongside response annotations without leaking protocol text", () => {
+  const element: BrowserElementAnnotation = {
+    id: "el-1",
+    url: "https://example.com/settings",
+    pageTitle: "Settings",
+    selector: "#save-btn",
+    tag: "button",
+    domId: "save-btn",
+    role: "button",
+    accessibleName: "Save",
+    text: "Save",
+    attributes: { type: "submit" },
+    rect: { x: 12, y: 24, width: 96, height: 32 },
+    viewport: { width: 1440, height: 900 },
+    note: "Increase contrast",
+  };
+
+  const combined = formatBrowserAnnotationsPrompt(
+    composeAnnotatedMessage(
+      [{ text: "Quote text", annotation: "Check layout" }],
+      "Polish this CTA",
+    ),
+    [element],
+  );
+  const resolved = resolveUserBubbleEnvelope([combined]);
+  expect(resolved.text).toBe("Polish this CTA");
+  expect(resolved.browserAnnotations).toHaveLength(1);
+  expect(resolved.browserAnnotations[0]).toMatchObject({
+    url: element.url,
+    selector: element.selector,
+    note: element.note,
+  });
+  expect(userBubbleText(resolved.text)).toEqual({ copyText: "Polish this CTA" });
+
+  const elementOnly = formatBrowserAnnotationsPrompt("", [element]);
+  const resolvedOnly = resolveUserBubbleEnvelope([elementOnly]);
+  expect(resolvedOnly.text).toBe("");
+  expect(resolvedOnly.browserAnnotations).toHaveLength(1);
 });

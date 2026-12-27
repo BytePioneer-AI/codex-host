@@ -19,6 +19,13 @@ export const webNetworkAccessUrlSchema = z
   })
   .strict();
 
+/** The two relay cards share one network URL kind but track separate connections. */
+export const webAccessRouteKindSchema = webNetworkAccessUrlSchema.shape.kind.or(
+  z.literal("self-hosted-relay"),
+);
+export type WebAccessRouteKind = z.infer<typeof webAccessRouteKindSchema>;
+export const webActiveRoutesSchema = z.array(webAccessRouteKindSchema);
+
 export const webTailscaleStateSchema = z.discriminatedUnion("status", [
   z.object({ status: z.literal("not-installed") }),
   z.object({ status: z.literal("not-running") }),

@@ -6,9 +6,12 @@ import type { BrowserContext, Frame } from "playwright-core";
 import type { WebSocket } from "ws";
 import {
   SIDEBAR_BROWSER_FRAME_HEADER_BYTES,
+  SIDEBAR_BROWSER_MAX_URL_LENGTH,
   decodeSidebarBrowserFrameHeader,
+  parseSidebarBrowserOpenMessage,
   type SidebarBrowserServerMessage,
 } from "@codexhost/shared-contracts/sidebar-browser";
+import { SidebarBrowser } from "../src/sidebar-browser.ts";
 import { DEFAULT_SIDEBAR_BROWSER_QUALITY, SidebarBrowserTab } from "../src/sidebar-browser-tab.ts";
 import { SidebarBrowserIdleLifecycle } from "../src/sidebar-browser-lifecycle.ts";
 
@@ -694,4 +697,142 @@ it("serializes concurrent idle lifecycle resumes behind a single CDP active barr
   assert.equal(lifecycle.isFrozen, false);
   assert.equal(firstResolved, true);
   assert.equal(secondResolved, true);
+});
+
+it("clears loading after a settled about:blank popup and keeps it while document is still loading", async (t) => {
+  const adoptWithReadyState = async (
+    readyState: string | Error,
+  ): Promise<Array<Extract<SidebarBrowserServerMessage, { type: "state" }>>> => {
+    const cdp = Object.assign(new EventEmitter(), {
+      send: async (command: string) => {
+        if (command === "Page.getFrameTree") return { frameTree: { frame: { id: "popup-main" } } };
+        if (command === "Page.getNavigationHistory") {
+          return { entries: [{ url: "about:blank" }], currentIndex: 0 };
+        }
+        return {};
+      },
+      detach: async () => undefined,
+    });
+    const fakeContext = { newCDPSession: async () => cdp };
+    const page = Object.assign(new EventEmitter(), {
+      close: async () => undefined,
+      isClosed: () => false,
+      context: () => fakeContext,
+      frames: () => [],
+      mainFrame: () => undefined,
+      exposeBinding: async () => undefined,
+      waitForURL: async () => undefined,
+      waitForLoadState: async () => undefined,
+      evaluate: async () => {
+        if (readyState instanceof Error) throw readyState;
+        return readyState;
+      },
+      url: () => "about:blank",
+      title: async () => "Receipt",
+    });
+    const tab = new SidebarBrowserTab(
+      "popup:blank-test",
+      async () => fakeContext as unknown as BrowserContext,
+      DEFAULT_SIDEBAR_BROWSER_QUALITY,
+    );
+    t.after(() => tab.close());
+    const states: Array<Extract<SidebarBrowserServerMessage, { type: "state" }>> = [];
+    const socket = Object.assign(new EventEmitter(), {
+      OPEN: 1,
+      readyState: 1,
+      bufferedAmount: 0,
+      send: (data: string | Buffer) => {
+        if (typeof data === "string") {
+          const parsed = JSON.parse(data) as SidebarBrowserServerMessage;
+          if (parsed.type === "state") states.push(parsed);
+        }
+      },
+      close: () => socket.emit("close"),
+    });
+    tab.attach(socket as unknown as WebSocket);
+    await tab.adoptPage(page as never);
+    return states;
+  };
+
+  const settledStates = await adoptWithReadyState("complete");
+  assert.ok(settledStates.some((state) => state.loading === true));
+  assert.equal(settledStates.at(-1)?.loading, false);
+
+  const loadingStates = await adoptWithReadyState("loading");
+  assert.equal(loadingStates.at(-1)?.loading, true);
+
+  const navigatingStates = await adoptWithReadyState(new Error("Execution context destroyed"));
+  assert.equal(navigatingStates.at(-1)?.loading, true);
+});
+
+it("emits empty url for oversized popup URLs so clients still accept attachOnly open notifications", async (t) => {
+  const { mkdtemp, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = await mkdtemp(join(tmpdir(), "codexhost-sb-popup-url-"));
+  const browser = new SidebarBrowser({ profileDirectory: dir });
+  t.after(async () => {
+    await browser.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  const makePage = (url: string, opener: unknown) => {
+    const cdp = Object.assign(new EventEmitter(), {
+      send: async (command: string) => {
+        if (command === "Page.getFrameTree") return { frameTree: { frame: { id: "main" } } };
+        if (command === "Page.getNavigationHistory") return { entries: [{ url }], currentIndex: 0 };
+        return {};
+      },
+      detach: async () => undefined,
+    });
+    const fakeContext = { newCDPSession: async () => cdp };
+    return Object.assign(new EventEmitter(), {
+      opener: async () => opener,
+      close: async () => undefined,
+      isClosed: () => false,
+      context: () => fakeContext,
+      frames: () => [],
+      mainFrame: () => undefined,
+      exposeBinding: async () => undefined,
+      waitForURL: async () => undefined,
+      waitForLoadState: async () => undefined,
+      evaluate: async () => "complete",
+      url: () => url,
+      title: async () => "SSO",
+    });
+  };
+
+  const openerPage = makePage("https://app.example/", null);
+  const openerTab = new SidebarBrowserTab(
+    "session-plain:tab-1",
+    async () => ({ newPage: async () => openerPage }) as unknown as BrowserContext,
+    DEFAULT_SIDEBAR_BROWSER_QUALITY,
+  );
+  t.after(() => openerTab.close());
+  await openerTab.ensurePage();
+  const opened: SidebarBrowserServerMessage[] = [];
+  const socket = Object.assign(new EventEmitter(), {
+    OPEN: 1,
+    readyState: 1,
+    bufferedAmount: 0,
+    send: (data: string | Buffer) => {
+      if (typeof data === "string") opened.push(JSON.parse(data) as SidebarBrowserServerMessage);
+    },
+    close: () => socket.emit("close"),
+  });
+  openerTab.attach(socket as unknown as WebSocket);
+  const browserInternal = browser as unknown as {
+    tabs: Map<string, SidebarBrowserTab>;
+    popup: (page: unknown) => Promise<void>;
+  };
+  browserInternal.tabs.set(openerTab.key, openerTab);
+
+  const oversizedUrl = `https://sso.example/saml?state=${"a".repeat(SIDEBAR_BROWSER_MAX_URL_LENGTH)}`;
+  await browserInternal.popup(makePage(oversizedUrl, openerPage));
+  const openMsg = opened.filter((msg) => msg.type === "open").at(-1);
+  assert.ok(openMsg && openMsg.type === "open");
+  assert.equal(openMsg.url, "");
+  assert.equal(openMsg.attachOnly, true);
+  assert.ok(openMsg.tabKey?.startsWith("popup:"));
+  assert.ok(parseSidebarBrowserOpenMessage(openMsg));
 });

@@ -13,6 +13,8 @@ export function ExtensionArtwork({ src }: { src: string | undefined }) {
           width={32}
           height={32}
           alt=""
+          loading="lazy"
+          decoding="async"
           className={css.packageImage}
           data-extension-icon
           onError={() => setFailed(src)}

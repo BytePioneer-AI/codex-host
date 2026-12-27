@@ -320,3 +320,101 @@ test("WebGit reports initialized submodule failures distinctly while keeping wor
     },
   );
 });
+
+test("WebGit rejects with commandFailed when cleanup response omits the target worktree", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "web-git-wt-mismatch-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const repoDir = join(root, "repo");
+  mkdirSync(repoDir, { recursive: true });
+  git(repoDir, "init", "-b", "main");
+  git(repoDir, "config", "user.name", "Test User");
+  git(repoDir, "config", "user.email", "test@example.com");
+  writeFileSync(join(repoDir, "README.md"), "hello\n", "utf8");
+  git(repoDir, "add", "README.md");
+  git(repoDir, "commit", "-m", "initial");
+
+  const managedPool = join(root, "managed-worktrees");
+  const targetWt = join(managedPool, "repo-aaa", "feat-target");
+  const otherWt = join(managedPool, "repo-aaa", "feat-other");
+  mkdirSync(join(managedPool, "repo-aaa"), { recursive: true });
+  git(repoDir, "worktree", "add", "-b", "feat/target", targetWt, "HEAD");
+  git(repoDir, "worktree", "add", "-b", "feat/other", otherWt, "HEAD");
+
+  const canonicalRepo = realpathSync(repoDir);
+  const canonicalTargetWt = realpathSync(targetWt);
+  const canonicalOtherWt = realpathSync(otherWt);
+
+  let nextResult: WorktreeStorageCleanResult = {
+    removedCount: 0,
+    skippedCount: 1,
+    failedCount: 0,
+    freedBytes: 0,
+    prunedRepos: [],
+    items: [{ path: canonicalOtherWt, status: "skipped", freedBytes: 0, reason: "active" }],
+  };
+
+  const worktreeStorage: WebGitWorktreeStorageClient = {
+    async request<T>(method: string): Promise<T> {
+      if (method === WORKTREE_STORAGE_SETTINGS_GET_METHOD) {
+        return {
+          configuredDir: managedPool,
+          effectiveDir: managedPool,
+          defaultDir: join(root, "default-worktrees"),
+          envOverrideDir: null,
+          dataDir: join(root, "data"),
+          legacyDir: join(root, "data", "worktrees"),
+        } as T;
+      }
+      if (method === WORKTREE_STORAGE_CLEAN_METHOD) {
+        return nextResult as T;
+      }
+      throw new RpcError("host/method-unavailable", `Unexpected method: ${method}`);
+    },
+  };
+
+  let ensureRootCalls = 0;
+  const webGit = new WebGit(
+    {
+      fileWorkspaceRoot: () => canonicalRepo,
+      ensureLocalWorkspaceRoot: async () => {
+        ensureRootCalls += 1;
+        return undefined;
+      },
+    },
+    { environment: { ...process.env, CODEXHOST_WORKTREES_DIR: managedPool }, worktreeStorage },
+  );
+
+  // (a) Other worktree skipped(active) must not be misattributed as target active (invalidRequest)
+  await assert.rejects(
+    webGit.removeWorktree({ sessionId: "s-main", repoPath: canonicalTargetWt, force: false }),
+    (err: unknown) => {
+      assert.ok(err instanceof RpcError);
+      assert.equal(err.code, WEB_GIT_ERROR_CODES.commandFailed);
+      assert.match(err.message, /did not report a cleanup result/iu);
+      return true;
+    },
+  );
+  assert.equal(ensureRootCalls, 0);
+
+  // (b) Other worktree removed(removedCount: 1) must reject and never report target removed
+  nextResult = {
+    removedCount: 1,
+    skippedCount: 0,
+    failedCount: 0,
+    freedBytes: 0,
+    prunedRepos: [],
+    items: [{ path: canonicalOtherWt, status: "removed", freedBytes: 0 }],
+  };
+  await assert.rejects(
+    webGit.removeWorktree({ sessionId: "s-main", repoPath: canonicalTargetWt, force: false }),
+    (err: unknown) => {
+      assert.ok(err instanceof RpcError);
+      assert.equal(err.code, WEB_GIT_ERROR_CODES.commandFailed);
+      assert.match(err.message, /did not report a cleanup result/iu);
+      return true;
+    },
+  );
+  assert.equal(ensureRootCalls, 0);
+  assert.equal(existsSync(canonicalTargetWt), true);
+});

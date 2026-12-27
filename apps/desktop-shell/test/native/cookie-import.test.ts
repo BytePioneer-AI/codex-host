@@ -773,11 +773,15 @@ describe("cross-platform browser source discovery", () => {
     fs.mkdirSync(arcProfile, { recursive: true });
     fs.writeFileSync(path.join(arcProfile, "Cookies"), "");
 
+    const egoProfile = path.join(appSupport, "Citro Labs", "ego lite", "Profile 3");
+    fs.mkdirSync(egoProfile, { recursive: true });
+    fs.writeFileSync(path.join(egoProfile, "Cookies"), "");
+
     fs.mkdirSync(path.join(home, "Library", "Safari"), { recursive: true });
 
     const result = discoverBrowserSources({ platform: "darwin", homeDir: home });
     expect(result.platform).toBe("darwin");
-    expect(result.sources.map((s) => s.browserId)).toEqual(["chrome", "arc", "safari"]);
+    expect(result.sources.map((s) => s.browserId)).toEqual(["chrome", "arc", "ego-lite", "safari"]);
 
     const chrome = result.sources.find((s) => s.browserId === "chrome")!;
     expect(chrome.available).toBe(true);
@@ -790,6 +794,14 @@ describe("cross-platform browser source discovery", () => {
 
     const arc = result.sources.find((s) => s.browserId === "arc")!;
     expect(arc.keychainItem).toBe("Arc Safe Storage");
+
+    expect(result.sources.find((s) => s.browserId === "ego-lite")).toMatchObject({
+      label: "Ego Lite",
+      available: true,
+      requiresKeychain: true,
+      keychainItem: "ego safe storage",
+      profiles: [{ id: "Profile 3", isDefault: true }],
+    });
 
     const safari = result.sources.find((s) => s.browserId === "safari")!;
     expect(safari).toMatchObject({
@@ -1816,6 +1828,10 @@ describe("browser-icons path resolution and caching", () => {
     expect(
       getBrowserAppCandidatePaths("chrome", { platform: "darwin", homeDir: "/Users/tester" }),
     ).toEqual(["/Applications/Google Chrome.app", "/Users/tester/Applications/Google Chrome.app"]);
+
+    expect(
+      getBrowserAppCandidatePaths("ego-lite", { platform: "darwin", homeDir: "/Users/tester" }),
+    ).toEqual(["/Applications/ego lite.app", "/Users/tester/Applications/ego lite.app"]);
 
     expect(
       getBrowserAppCandidatePaths("safari", { platform: "darwin", homeDir: "/Users/tester" }),

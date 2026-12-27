@@ -61,6 +61,7 @@
   position: fixed;
   z-index: 820;
   pointer-events: none;
+  scroll-margin-top: env(safe-area-inset-top, 0px);
   transition: opacity 180ms ease;
 }
 

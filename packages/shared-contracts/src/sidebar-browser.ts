@@ -1,9 +1,11 @@
+import { isBrowserElementAnnotation, type BrowserElementAnnotation } from "./browser-annotation.js";
+
 /**
  * Sidebar browser stream: a tab belongs to a browser on the CodexHost machine, and viewers receive
  * its pixels and send input over one authenticated WebSocket. `localhost` in such a tab is that
  * machine, and the stream needs no origin beyond the one serving CodexHost.
  *
- * Kept free of runtime dependencies and exported as `@codexhost/shared-contracts/sidebar-browser`
+ * Kept free of external dependencies and exported as `@codexhost/shared-contracts/sidebar-browser`
  * so the browser bundle does not inline the full contract package.
  */
 export const SIDEBAR_BROWSER_PATH = "/api/sidebar-browser";
@@ -129,10 +131,10 @@ export interface SidebarBrowserDirectFragment {
 
 export type SidebarBrowserMouseButton = "none" | "left" | "middle" | "right";
 
-export type SidebarBrowserControlMode = "idle" | "agent_driving" | "user_control";
+export type SidebarBrowserControlMode = "idle" | "agent_driving" | "awaiting_user" | "user_control";
 export type SidebarBrowserTakeoverReason =
   "manual_button" | "pointer_input" | "keyboard_input" | "navigation";
-export type SidebarBrowserControlAction = "takeover" | "handback";
+export type SidebarBrowserControlAction = "takeover" | "handback" | "dismiss";
 
 export type SidebarBrowserActionKind =
   | "navigate"
@@ -186,6 +188,17 @@ export type SidebarBrowserControlState =
     }
   | {
       readonly type: "control-state";
+      readonly mode: "awaiting_user";
+      readonly revision: number;
+      readonly collabTab: boolean;
+      readonly threadId: string;
+      readonly agentLabel: string;
+      readonly reason: string;
+      readonly requestedAt: number;
+      readonly canTakeover: true;
+    }
+  | {
+      readonly type: "control-state";
       readonly mode: "user_control";
       readonly revision: number;
       readonly collabTab: boolean;
@@ -194,6 +207,8 @@ export type SidebarBrowserControlState =
       readonly previousAgentLabel?: string;
       readonly tookOverAt: number;
       readonly canHandback?: boolean;
+      readonly canResume?: boolean;
+      readonly handoffReason?: string;
     };
 
 /** Compact summary of a collaborative sidebar browser tab for sidebar chrome and chat takeovers. */
@@ -206,6 +221,7 @@ export interface SidebarBrowserCollabTabSummary {
   readonly boundAgentLabel?: string | undefined;
   readonly controlMode: SidebarBrowserControlMode;
   readonly actionText?: string | undefined;
+  readonly handoffReason?: string | undefined;
   readonly displayUrl?: string | undefined;
   readonly title: string;
   readonly updatedAt: number;
@@ -217,6 +233,7 @@ export type SidebarBrowserClientMessage =
   /** Frames are sent only while some viewer is visible. */
   | { readonly type: "visible"; readonly visible: boolean; readonly touch?: boolean }
   | { readonly type: "navigate"; readonly url: string }
+  | { readonly type: "annotate"; readonly enabled: boolean }
   | { readonly type: "back" | "forward" | "reload" }
   | {
       readonly type: "mouse";
@@ -341,8 +358,30 @@ export type SidebarBrowserDownloadEventHandler = (
   event: SidebarBrowserRemoteDownloadLifecycleEvent,
 ) => void | Promise<void>;
 
+/** The page opened a window; the viewer opens it as another tab (attaching directly when `attachOnly` is set). */
+export interface SidebarBrowserOpenMessage {
+  readonly type: "open";
+  readonly url: string;
+  /** Server-side tab key when the popup page was already adopted and kept alive on the server. */
+  readonly tabKey?: string;
+  /** True when the adopted popup belongs to the collaborative stream namespace. */
+  readonly collabTab?: boolean;
+  /** True when the viewer should attach to `tabKey` directly without sending an initial `navigate`. */
+  readonly attachOnly?: boolean;
+  /** True when the adopted popup was triggered while an Agent was driving the opener tab. */
+  readonly createdByAgent?: boolean;
+}
+
+/** The server-side page closed itself (for example via `window.close()` after OAuth or checkout). */
+export interface SidebarBrowserClosedMessage {
+  readonly type: "closed";
+  readonly reason?: "page_closed" | "tab_closed";
+}
+
 export type SidebarBrowserServerMessage =
   | SidebarBrowserState
+  | { readonly type: "annotate-state"; readonly active: boolean }
+  | { readonly type: "annotated"; readonly annotation: BrowserElementAnnotation }
   /** Replaces the touch hit areas; applies only to frames of this viewport/geometry generation. */
   | {
       readonly type: "editable";
@@ -354,8 +393,8 @@ export type SidebarBrowserServerMessage =
       readonly type: "select-popup";
       readonly popup: SidebarBrowserSelectPopup | null;
     }
-  /** The page opened a window; the viewer opens it as another tab. */
-  | { readonly type: "open"; readonly url: string }
+  | SidebarBrowserOpenMessage
+  | SidebarBrowserClosedMessage
   | SidebarBrowserTransport
   | SidebarBrowserControlState
   | SidebarBrowserDownloadEvent;
@@ -508,6 +547,24 @@ const SIDEBAR_BROWSER_DOWNLOAD_STATES: readonly SidebarBrowserDownloadState[] = 
   "failed",
 ];
 
+export function parseSidebarBrowserAnnotateState(
+  value: unknown,
+): Extract<SidebarBrowserServerMessage, { type: "annotate-state" }> | undefined {
+  const message = record(value);
+  return message?.type === "annotate-state" && typeof message.active === "boolean"
+    ? { type: "annotate-state", active: message.active }
+    : undefined;
+}
+
+export function parseSidebarBrowserAnnotated(
+  value: unknown,
+): Extract<SidebarBrowserServerMessage, { type: "annotated" }> | undefined {
+  const message = record(value);
+  return message?.type === "annotated" && isBrowserElementAnnotation(message.annotation)
+    ? { type: "annotated", annotation: message.annotation }
+    : undefined;
+}
+
 export function parseSidebarBrowserDownloadEvent(
   value: unknown,
 ): SidebarBrowserDownloadEvent | undefined {
@@ -642,6 +699,49 @@ export function parseSidebarBrowserTransport(value: unknown): SidebarBrowserTran
   if (message.via === "direct" && integer(message.from, 1))
     return { type: "transport", binding, via: "direct", from: message.from };
   return undefined;
+}
+
+export function parseSidebarBrowserOpenMessage(
+  value: unknown,
+): SidebarBrowserOpenMessage | undefined {
+  const message = record(value);
+  if (message?.type !== "open") return undefined;
+  const { url, tabKey, collabTab, attachOnly, createdByAgent } = message;
+  if (!text(url, SIDEBAR_BROWSER_MAX_URL_LENGTH)) return undefined;
+  if (tabKey !== undefined && (typeof tabKey !== "string" || !isSidebarBrowserTabKey(tabKey))) {
+    return undefined;
+  }
+  if (collabTab !== undefined && typeof collabTab !== "boolean") return undefined;
+  if (attachOnly !== undefined && typeof attachOnly !== "boolean") return undefined;
+  if (createdByAgent !== undefined && typeof createdByAgent !== "boolean") return undefined;
+  if (attachOnly === true) {
+    if (tabKey === undefined) return undefined;
+  } else if (url.length === 0) {
+    return undefined;
+  }
+  return {
+    type: "open",
+    url,
+    ...(tabKey === undefined ? {} : { tabKey }),
+    ...(collabTab === undefined ? {} : { collabTab }),
+    ...(attachOnly === undefined ? {} : { attachOnly }),
+    ...(createdByAgent === undefined ? {} : { createdByAgent }),
+  };
+}
+
+export function parseSidebarBrowserClosedMessage(
+  value: unknown,
+): SidebarBrowserClosedMessage | undefined {
+  const message = record(value);
+  if (message?.type !== "closed") return undefined;
+  const { reason } = message;
+  if (reason !== undefined && reason !== "page_closed" && reason !== "tab_closed") {
+    return undefined;
+  }
+  return {
+    type: "closed",
+    ...(reason === undefined ? {} : { reason }),
+  };
 }
 
 export function parseSidebarBrowserAck(value: unknown): SidebarBrowserAck | undefined {
@@ -833,18 +933,48 @@ export function parseSidebarBrowserControlState(
       startedAt,
     };
   }
+  if (mode === "awaiting_user") {
+    const { threadId, agentLabel, reason, requestedAt, canTakeover } = message;
+    if (
+      !text(threadId, 1024) ||
+      threadId === "" ||
+      !text(agentLabel, 256) ||
+      agentLabel === "" ||
+      !text(reason, 512) ||
+      reason.trim() === "" ||
+      !integer(requestedAt, 0) ||
+      canTakeover !== true
+    ) {
+      return undefined;
+    }
+    return {
+      type: "control-state",
+      mode: "awaiting_user",
+      revision,
+      collabTab,
+      threadId,
+      agentLabel,
+      reason,
+      requestedAt,
+      canTakeover: true,
+    };
+  }
   if (mode === "user_control") {
     const { reason, tookOverAt } = message;
     const previousThreadId = optionalBoundedString(message.previousThreadId, 1024);
     const previousAgentLabel = optionalBoundedString(message.previousAgentLabel, 256);
     const canHandback = optionalBoolean(message.canHandback);
+    const canResume = optionalBoolean(message.canResume);
+    const handoffReason = optionalBoundedString(message.handoffReason, 512);
     if (
       typeof reason !== "string" ||
       !(SIDEBAR_BROWSER_TAKEOVER_REASONS as readonly string[]).includes(reason) ||
       !integer(tookOverAt, 0) ||
       previousThreadId === null ||
       previousAgentLabel === null ||
-      canHandback === null
+      canHandback === null ||
+      canResume === null ||
+      handoffReason === null
     ) {
       return undefined;
     }
@@ -858,6 +988,8 @@ export function parseSidebarBrowserControlState(
       ...(previousAgentLabel === undefined ? {} : { previousAgentLabel }),
       tookOverAt,
       ...(canHandback === undefined ? {} : { canHandback }),
+      ...(canResume === undefined ? {} : { canResume }),
+      ...(handoffReason === undefined ? {} : { handoffReason }),
     };
   }
   return undefined;
@@ -940,6 +1072,10 @@ export function parseSidebarBrowserClientMessage(
             ...(message.touch === undefined ? {} : { touch: message.touch }),
           }
         : undefined;
+    case "annotate":
+      return typeof message.enabled === "boolean"
+        ? { type: "annotate", enabled: message.enabled }
+        : undefined;
     case "navigate":
       return text(message.url, SIDEBAR_BROWSER_MAX_URL_LENGTH)
         ? { type: "navigate", url: message.url }
@@ -957,7 +1093,9 @@ export function parseSidebarBrowserClientMessage(
         ? { type: "transport", binding: message.binding, peer: message.peer }
         : undefined;
     case "control":
-      return message.action === "takeover" || message.action === "handback"
+      return message.action === "takeover" ||
+        message.action === "handback" ||
+        message.action === "dismiss"
         ? { type: "control", action: message.action }
         : undefined;
     case "select-option":

@@ -151,7 +151,9 @@ export function createDevinAuth(options: DevinAuthOptions): DevinAuthController 
     const existing = await devinApiKey(baseEnv);
     if (existing) {
       const fromEnv = Boolean(
-        baseEnv.CODEXHOST_DEVIN_API_KEY?.trim() || baseEnv.DEVIN_API_KEY?.trim(),
+        baseEnv.CODEXHOST_DEVIN_API_KEY?.trim() ||
+        baseEnv.DEVIN_API_KEY?.trim() ||
+        baseEnv.WINDSURF_API_KEY?.trim(),
       );
       const externalAccount: HarnessAuthAccount = {
         id: fromEnv ? "env" : "native",
@@ -193,15 +195,24 @@ export function createDevinAuth(options: DevinAuthOptions): DevinAuthController 
       ? index.slots.find((slot) => slot.id === index.activeSlotId)
       : undefined;
     if (!activeSlot) return merged;
-    if (
-      overrideEnvironment?.CODEXHOST_DEVIN_API_KEY?.trim() ||
-      overrideEnvironment?.DEVIN_API_KEY?.trim()
-    ) {
+    const explicitCodexhostKey = overrideEnvironment?.CODEXHOST_DEVIN_API_KEY?.trim();
+    const explicitDevinKey = overrideEnvironment?.DEVIN_API_KEY?.trim();
+    const overrideWindsurfKey = overrideEnvironment?.WINDSURF_API_KEY?.trim();
+    const explicitWindsurfKey =
+      overrideWindsurfKey && overrideWindsurfKey !== baseEnvironment.WINDSURF_API_KEY?.trim()
+        ? overrideWindsurfKey
+        : undefined;
+    if (explicitCodexhostKey || explicitDevinKey || explicitWindsurfKey) {
+      if (explicitWindsurfKey && !explicitCodexhostKey && !explicitDevinKey) {
+        delete merged.CODEXHOST_DEVIN_API_KEY;
+        delete merged.DEVIN_API_KEY;
+      }
       return merged;
     }
     const payload = await store.readSlotJson<DevinSlotSecretPayload>(activeSlot.id);
     if (payload.apiKey) {
       delete merged.CODEXHOST_DEVIN_API_KEY;
+      delete merged.WINDSURF_API_KEY;
       merged.DEVIN_API_KEY = payload.apiKey;
     }
     return merged;

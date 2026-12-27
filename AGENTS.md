@@ -66,6 +66,7 @@ Load a skill only when its task occurs; read its `SKILL.md` before following it.
 | Reviewing a PR or local diff for correctness and boundaries | [codexhost-code-review](.agents/skills/codexhost-code-review/SKILL.md) |
 | Isolated Web/Desktop testing, CDP automation/mocking, and UI screenshot verification | [codexhost-isolated-testing](.agents/skills/codexhost-isolated-testing/SKILL.md) |
 | Finding evidence-backed simplification candidates (read-only audit) | [codexhost-find-simplifications](.agents/skills/codexhost-find-simplifications/SKILL.md) |
+| Auditing runtime performance, page-open latency, and interaction smoothness (read-only audit) | [codexhost-perf-audit](.agents/skills/codexhost-perf-audit/SKILL.md) |
 | Auditing comments and docs for reasoning-transcript leakage | [codexhost-trim-cot-leakage](.agents/skills/codexhost-trim-cot-leakage/SKILL.md) |
 | Developing, packaging, or troubleshooting a Desktop UI extension | [codexhost-add-desktop-extension](.agents/skills/codexhost-add-desktop-extension/SKILL.md) |
 

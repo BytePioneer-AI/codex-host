@@ -395,6 +395,315 @@ describe("mapping-store package", () => {
     await store.close();
   });
 
+  it("reparents direct delegations across chained moves and hand-backs, blocks self-loops and cycles, and preserves timestamps across restart", async () => {
+    const directory = await temporaryStoreDirectory();
+    let now = new Date("2026-01-01T00:00:00.000Z");
+    const store = new MappingStore({
+      directory,
+      instanceId: "reparent-first",
+      now: () => now,
+    });
+    await store.initialize();
+
+    const parentA = hostThreadIdSchema.parse("parent-a");
+    const parentB = hostThreadIdSchema.parse("parent-b");
+    const parentC = hostThreadIdSchema.parse("parent-c");
+    const childDone = hostThreadIdSchema.parse("child-done");
+    const childRunning = hostThreadIdSchema.parse("child-running");
+    const grandchild = hostThreadIdSchema.parse("grandchild");
+    const otherParent = hostThreadIdSchema.parse("other-parent");
+    const otherChild = hostThreadIdSchema.parse("other-child");
+    const targetHarnessId = harnessIdSchema.parse("claude-code");
+
+    const delDone = await store.createDelegation({
+      delegationId: hostThreadIdSchema.parse("del-done"),
+      parentHostThreadId: parentA,
+      childHostThreadId: childDone,
+      sourceHarnessId: harnessId,
+      targetHarnessId,
+      status: "completed",
+      taskDigest: "1".repeat(64),
+    });
+    now = new Date("2026-01-01T00:01:00.000Z");
+    const delRunning = await store.createDelegation({
+      delegationId: hostThreadIdSchema.parse("del-running"),
+      parentHostThreadId: parentA,
+      childHostThreadId: childRunning,
+      sourceHarnessId: harnessId,
+      targetHarnessId,
+      status: "running",
+      taskDigest: "2".repeat(64),
+    });
+    now = new Date("2026-01-01T00:02:00.000Z");
+    await store.createDelegation({
+      delegationId: hostThreadIdSchema.parse("del-grandchild"),
+      parentHostThreadId: childDone,
+      childHostThreadId: grandchild,
+      sourceHarnessId: harnessId,
+      targetHarnessId,
+      status: "completed",
+      taskDigest: "3".repeat(64),
+    });
+    await store.createDelegation({
+      delegationId: hostThreadIdSchema.parse("del-other"),
+      parentHostThreadId: otherParent,
+      childHostThreadId: otherChild,
+      sourceHarnessId: harnessId,
+      targetHarnessId,
+      status: "completed",
+      taskDigest: "4".repeat(64),
+    });
+
+    // Self reparenting is a no-op.
+    await expect(store.reparentDelegations(parentA, parentA)).resolves.toEqual([]);
+
+    // A -> B moves direct children (completed + running), preserves createdAt/updatedAt, leaves grandchildren & other trees intact.
+    now = new Date("2026-01-01T00:10:00.000Z");
+    const movedAB = await store.reparentDelegations(parentA, parentB);
+    expect(movedAB.map((r) => r.childHostThreadId).sort()).toEqual([childDone, childRunning]);
+    for (const record of movedAB) {
+      expect(record.parentHostThreadId).toBe(parentB);
+      expect(record.revision).toBe(2);
+    }
+    const movedDone = movedAB.find((r) => r.childHostThreadId === childDone);
+    const movedRunning = movedAB.find((r) => r.childHostThreadId === childRunning);
+    expect(movedDone?.createdAt).toBe(delDone.createdAt);
+    expect(movedDone?.updatedAt).toBe(delDone.updatedAt);
+    expect(movedRunning?.createdAt).toBe(delRunning.createdAt);
+    expect(movedRunning?.updatedAt).toBe(delRunning.updatedAt);
+    await expect(store.listDelegations(parentA)).resolves.toEqual([]);
+    await expect(store.listDelegations(childDone)).resolves.toMatchObject([
+      { childHostThreadId: grandchild, parentHostThreadId: childDone, revision: 1 },
+    ]);
+    await expect(store.listDelegations(otherParent)).resolves.toMatchObject([
+      { childHostThreadId: otherChild, parentHostThreadId: otherParent, revision: 1 },
+    ]);
+
+    // Chained B -> C and hand-back C -> A follow current owner cleanly without duplicates.
+    await store.reparentDelegations(parentB, parentC);
+    await expect(store.listDelegations(parentB)).resolves.toEqual([]);
+    expect((await store.listDelegations(parentC)).map((r) => r.childHostThreadId).sort()).toEqual([
+      childDone,
+      childRunning,
+    ]);
+    await store.reparentDelegations(parentC, parentA);
+    await expect(store.listDelegations(parentC)).resolves.toEqual([]);
+    expect((await store.listDelegations(parentA)).map((r) => r.childHostThreadId).sort()).toEqual([
+      childDone,
+      childRunning,
+    ]);
+
+    // Multi-hop cycle guard: A -> childDone -> grandchild; reparenting A -> grandchild skips childDone
+    // (preventing grandchild -> childDone -> grandchild cycle) while safely moving sibling childRunning.
+    const movedToGrandchild = await store.reparentDelegations(parentA, grandchild);
+    expect(movedToGrandchild.map((r) => r.childHostThreadId)).toEqual([childRunning]);
+    await expect(store.getDelegationByChild(childDone)).resolves.toMatchObject({
+      parentHostThreadId: parentA,
+    });
+    await expect(store.getDelegationByChild(childRunning)).resolves.toMatchObject({
+      parentHostThreadId: grandchild,
+    });
+
+    // Direct self-loop guard: reparenting A -> childDone skips childDone.
+    await expect(store.reparentDelegations(parentA, childDone)).resolves.toEqual([]);
+    await expect(store.getDelegationByChild(childDone)).resolves.toMatchObject({
+      parentHostThreadId: parentA,
+    });
+
+    // Reopen store from disk and verify persisted parent pointers and timestamps.
+    await store.close();
+    const reopened = new MappingStore({ directory, instanceId: "reparent-second" });
+    await reopened.initialize();
+    await expect(reopened.getDelegationByChild(childRunning)).resolves.toMatchObject({
+      parentHostThreadId: grandchild,
+      status: "running",
+      createdAt: delRunning.createdAt,
+      updatedAt: delRunning.updatedAt,
+      revision: 5,
+    });
+    await expect(reopened.getDelegationByChild(childDone)).resolves.toMatchObject({
+      parentHostThreadId: parentA,
+      status: "completed",
+      createdAt: delDone.createdAt,
+      updatedAt: delDone.updatedAt,
+      revision: 4,
+    });
+    await expect(reopened.getDelegationByChild(grandchild)).resolves.toMatchObject({
+      parentHostThreadId: childDone,
+      revision: 1,
+    });
+    await reopened.close();
+  });
+
+  it("skips detached delegation records in reparent candidate filtering and ancestor traversal", async () => {
+    const directory = await temporaryStoreDirectory();
+    const store = new MappingStore({ directory, instanceId: "reparent-detached" });
+    await store.initialize();
+    const root = hostThreadIdSchema.parse("detach-root");
+    const liveChild = hostThreadIdSchema.parse("detach-live-child");
+    const detachedChild = hostThreadIdSchema.parse("detach-dropped-child");
+    const target = hostThreadIdSchema.parse("detach-target");
+    const newParent = hostThreadIdSchema.parse("detach-new-parent");
+
+    await store.createDelegation({
+      delegationId: hostThreadIdSchema.parse("del-detach-live"),
+      parentHostThreadId: root,
+      childHostThreadId: liveChild,
+      sourceHarnessId: harnessId,
+      targetHarnessId: harnessId,
+      status: "completed",
+      taskDigest: "1".repeat(64),
+    });
+    await store.createDelegation({
+      delegationId: hostThreadIdSchema.parse("del-detach-dropped"),
+      parentHostThreadId: root,
+      childHostThreadId: detachedChild,
+      sourceHarnessId: harnessId,
+      targetHarnessId: harnessId,
+      status: "completed",
+      taskDigest: "2".repeat(64),
+    });
+    await store.createDelegation({
+      delegationId: hostThreadIdSchema.parse("del-detach-bridge"),
+      parentHostThreadId: liveChild,
+      childHostThreadId: target,
+      sourceHarnessId: harnessId,
+      targetHarnessId: harnessId,
+      status: "completed",
+      taskDigest: "3".repeat(64),
+    });
+
+    await expect(
+      store.detachDelegation(hostThreadIdSchema.parse("del-detach-dropped")),
+    ).resolves.toBe(true);
+    await expect(
+      store.detachDelegation(hostThreadIdSchema.parse("del-detach-bridge")),
+    ).resolves.toBe(true);
+
+    // Ancestor traversal stops at detached bridge `del-detach-bridge`, so `liveChild` can move
+    // under `target`; detached `del-detach-dropped` is skipped and remains under `root`.
+    const movedToTarget = await store.reparentDelegations(root, target);
+    expect(movedToTarget.map((r) => r.childHostThreadId)).toEqual([liveChild]);
+    await expect(
+      store.getDelegationByChild(detachedChild, { includeDetached: true }),
+    ).resolves.toMatchObject({ parentHostThreadId: root, detached: true });
+
+    await expect(store.reparentDelegations(root, newParent)).resolves.toEqual([]);
+    await expect(
+      store.getDelegationByChild(detachedChild, { includeDetached: true }),
+    ).resolves.toMatchObject({ parentHostThreadId: root, detached: true });
+    await store.close();
+  });
+
+  it("serializes concurrent setDelegationStatus and reparentDelegations and isolates partial I/O errors via onError", async () => {
+    const directory = await temporaryStoreDirectory();
+    const store = new MappingStore({ directory, instanceId: "reparent-concurrent" });
+    await store.initialize();
+
+    const parentA = hostThreadIdSchema.parse("parent-conc-a");
+    const parentB = hostThreadIdSchema.parse("parent-conc-b");
+    const parentC = hostThreadIdSchema.parse("parent-conc-c");
+    const del1 = hostThreadIdSchema.parse("del-conc-1");
+    const del2 = hostThreadIdSchema.parse("del-conc-2");
+    const child1 = hostThreadIdSchema.parse("child-conc-1");
+    const child2 = hostThreadIdSchema.parse("child-conc-2");
+
+    await store.createDelegation({
+      delegationId: del1,
+      parentHostThreadId: parentA,
+      childHostThreadId: child1,
+      sourceHarnessId: harnessId,
+      targetHarnessId: harnessId,
+      status: "running",
+      taskDigest: "5".repeat(64),
+    });
+    await store.createDelegation({
+      delegationId: del2,
+      parentHostThreadId: parentA,
+      childHostThreadId: child2,
+      sourceHarnessId: harnessId,
+      targetHarnessId: harnessId,
+      status: "running",
+      taskDigest: "6".repeat(64),
+    });
+
+    // Race reparent A -> B with completing del1: neither update may clobber the other.
+    await Promise.all([
+      store.reparentDelegations(parentA, parentB),
+      store.setDelegationStatus(del1, "completed"),
+    ]);
+    await expect(store.getDelegation(del1)).resolves.toMatchObject({
+      parentHostThreadId: parentB,
+      status: "completed",
+      revision: 3,
+    });
+    await expect(store.getDelegation(del2)).resolves.toMatchObject({
+      parentHostThreadId: parentB,
+      status: "running",
+      revision: 2,
+    });
+
+    // Replace del1's file with a directory to force an atomic rename error (EISDIR) on del1 only.
+    const blockedPath = path.join(directory, "delegations", `${del1}.json`);
+    await rm(blockedPath);
+    await mkdir(blockedPath);
+    const errors: Array<{ delegationId: HostThreadId; error: unknown }> = [];
+    const movedBC = await store.reparentDelegations(parentB, parentC, {
+      onError: (error, delegationId) => {
+        errors.push({ delegationId, error });
+      },
+    });
+    expect(errors).toHaveLength(1);
+    expect(errors[0]?.delegationId).toBe(del1);
+    expect(movedBC.map((r) => r.delegationId)).toEqual([del2]);
+    // Failed record stays at parentB in memory (matching disk); healthy sibling moved to parentC.
+    await expect(store.getDelegation(del1)).resolves.toMatchObject({
+      parentHostThreadId: parentB,
+      revision: 3,
+    });
+    await expect(store.getDelegation(del2)).resolves.toMatchObject({
+      parentHostThreadId: parentC,
+      revision: 3,
+    });
+
+    // Without onError, reparentDelegations rejects on I/O failure and recovers the write queue.
+    await expect(store.reparentDelegations(parentB, parentC)).rejects.toMatchObject({
+      code: "IO_ERROR",
+    });
+    await rm(blockedPath, { recursive: true, force: true });
+    const recovered = await store.reparentDelegations(parentB, parentC);
+    expect(recovered.map((r) => r.delegationId)).toEqual([del1]);
+    await expect(store.getDelegation(del1)).resolves.toMatchObject({
+      parentHostThreadId: parentC,
+      revision: 4,
+    });
+
+    // close() must wait for a delegation write enqueued while close() is already draining.
+    const parentD = hostThreadIdSchema.parse("parent-conc-d");
+    const firstMove = store.reparentDelegations(parentC, parentB);
+    const closing = store.close();
+    let secondCompleted = false;
+    const secondMove = store.reparentDelegations(parentB, parentD).then((records) => {
+      secondCompleted = true;
+      return records;
+    });
+    await closing;
+    expect(secondCompleted).toBe(true);
+    await Promise.all([firstMove, secondMove]);
+
+    const reopened = new MappingStore({ directory, instanceId: "reparent-concurrent-reopened" });
+    await reopened.initialize();
+    await expect(reopened.getDelegation(del1)).resolves.toMatchObject({
+      parentHostThreadId: parentD,
+      revision: 6,
+    });
+    await expect(reopened.getDelegation(del2)).resolves.toMatchObject({
+      parentHostThreadId: parentD,
+      revision: 5,
+    });
+    await reopened.close();
+  });
+
   it("retains unknown fields but rejects cross-Session Checkpoints", () => {
     const base = {
       formatVersion: 1,
@@ -897,6 +1206,78 @@ describe("mapping-store package", () => {
       await expect(
         store.setTitle(id, "Improved delegation title", { expectedTitle: "User title" }),
       ).resolves.toMatchObject({ title: "Improved delegation title" });
+    } finally {
+      await store.close();
+    }
+  });
+
+  it("enforces four-tier title source precedence and preserves legacy compatibility", async () => {
+    const directory = await temporaryStoreDirectory();
+    const store = new MappingStore({ directory });
+    await store.initialize();
+    const id = await createReadyThread(store, "title-precedence", "");
+    try {
+      const fallback = await store.setTitle(id, "Prompt preview", {
+        ifUnnamed: true,
+        source: "prompt-fallback",
+      });
+      expect(fallback).toMatchObject({
+        title: "Prompt preview",
+        titleSource: "prompt-fallback",
+        titleIsPromptFallback: true,
+      });
+
+      // Another prompt-fallback cannot overwrite prompt-fallback.
+      await expect(
+        store.setTitle(id, "Second preview", { ifUnnamed: true, source: "prompt-fallback" }),
+      ).resolves.toMatchObject({ title: "Prompt preview", titleSource: "prompt-fallback" });
+
+      // Generated title upgrades prompt-fallback and clears legacy flag.
+      const generated = await store.setTitle(id, "Auto title", {
+        ifUnnamed: true,
+        source: "generated",
+      });
+      expect(generated).toMatchObject({ title: "Auto title", titleSource: "generated" });
+      expect(generated.titleIsPromptFallback).toBeUndefined();
+
+      // Generated cannot overwrite generated.
+      await expect(
+        store.setTitle(id, "Another auto title", { ifUnnamed: true, source: "generated" }),
+      ).resolves.toMatchObject({ title: "Auto title", titleSource: "generated" });
+
+      // Native title (e.g. manual /name in external Harness) upgrades generated.
+      const native = await store.setTitle(id, "Native title", {
+        ifUnnamed: true,
+        source: "native",
+      });
+      expect(native).toMatchObject({ title: "Native title", titleSource: "native" });
+
+      // Generated and prompt-fallback cannot overwrite native; native cannot overwrite native.
+      await expect(
+        store.setTitle(id, "Late auto", { ifUnnamed: true, source: "generated" }),
+      ).resolves.toMatchObject({ title: "Native title", titleSource: "native" });
+      await expect(
+        store.setTitle(id, "Late native", { ifUnnamed: true, source: "native" }),
+      ).resolves.toMatchObject({ title: "Native title", titleSource: "native" });
+
+      // Concurrent user rename beats late automatic title.
+      const [renamed, lateAuto] = await Promise.all([
+        store.setTitle(id, "User title", { source: "user" }),
+        store.setTitle(id, "Race auto", { ifUnnamed: true, source: "generated" }),
+      ]);
+      expect(renamed).toMatchObject({ title: "User title", titleSource: "user" });
+      expect(lateAuto).toEqual(renamed);
+
+      // Native never overwrites user title.
+      await expect(
+        store.setTitle(id, "Native after user", { ifUnnamed: true, source: "native" }),
+      ).resolves.toMatchObject({ title: "User title", titleSource: "user" });
+
+      // Legacy non-empty record without titleSource or titleIsPromptFallback is protected as user.
+      const legacyId = await createReadyThread(store, "title-legacy", "Legacy title");
+      await expect(
+        store.setTitle(legacyId, "Native over legacy", { ifUnnamed: true, source: "native" }),
+      ).resolves.toMatchObject({ title: "Legacy title" });
     } finally {
       await store.close();
     }

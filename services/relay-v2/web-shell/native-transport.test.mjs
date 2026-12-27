@@ -432,8 +432,7 @@ describe("Native relay transport adapter (window.__codexhostNativeRelayTransport
       app.session?.close();
 
       app.connect(app.activeProfile);
-      app.signOut();
-      await new Promise((resolve) => setImmediate(resolve));
+      await app.signOut();
       assert.equal(Boolean(app.session), false);
       assert.equal(openedPublicUrls.length, 1);
 

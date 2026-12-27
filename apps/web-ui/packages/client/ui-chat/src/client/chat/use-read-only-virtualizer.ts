@@ -28,13 +28,21 @@ import {
 import {
   hasUnseenScrollWrite,
   isIOSWebKitBrowser,
+  isShellResizing,
   measureVirtualRowHeight,
+  observeVerticalScrollRect,
   readResizeObserverBoxSize,
   sessionRowSizeCache,
   useRetainedKeySequence,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { TurnNavigationItem } from "../contract/snapshot.ts";
-import { captureReadingAnchor, readingAnchorDelta, type ReadingAnchor } from "./reading-anchor.ts";
+import {
+  captureReadingAnchor,
+  createWidthResizeSettler,
+  pruneOffscreenVirtualSizes,
+  readingAnchorDelta,
+  type ReadingAnchor,
+} from "./reading-anchor.ts";
 import {
   buildReadOnlyRowIndex,
   clampReadOnlyScrollTop,
@@ -245,6 +253,7 @@ export function useReadOnlyVirtualizer({
     followOnAppend: false,
     scrollEndThreshold: -1,
     scrollToFn: elementScroll,
+    observeElementRect: observeVerticalScrollRect,
     useCachedMeasurements: false,
     useAnimationFrameWithResizeObserver: false,
     useScrollendEvent: false,
@@ -387,7 +396,11 @@ export function useReadOnlyVirtualizer({
         widthResizeAnchorRef.current = null;
         return;
       }
-      if (widthResizeSettleTimerRef.current !== null && widthResizeAnchorRef.current) return;
+      if (
+        (widthResizeSettleTimerRef.current !== null || isShellResizing(el)) &&
+        widthResizeAnchorRef.current
+      )
+        return;
       const item = v.getVirtualItemForOffset(v.scrollOffset ?? el.scrollTop);
       const rowEl = item && v.elementsCache.get(item.key);
       if (!rowEl?.isConnected) return;
@@ -418,21 +431,31 @@ export function useReadOnlyVirtualizer({
     const col = columnRef.current;
     if (el === null || typeof ResizeObserver === "undefined") return;
     const colTarget = col ?? el;
+    const settler = createWidthResizeSettler(
+      el,
+      WIDTH_RESIZE_SETTLE_MS,
+      widthResizeSettleTimerRef,
+      (settled) => {
+        if (virtualizedRef.current) {
+          pruneOffscreenVirtualSizes(virtualizerRef.current, deferredMeasureKeysRef.current);
+          setSettledWidth(settled);
+        }
+        onWidthResizeRef.current?.();
+      },
+    );
 
     const observer = new ResizeObserver((entries) => {
       let nextColWidth: number | null = null;
-      let sawCol = false;
       for (const entry of entries) {
         if (entry.target === colTarget) {
-          sawCol = true;
           const box = readResizeObserverBoxSize(entry, "border-box");
           if (box !== null) nextColWidth = Math.round(box.inlineSize);
         }
       }
-      if (sawCol && nextColWidth === null) {
+      if (nextColWidth === null) {
         nextColWidth = Math.round(colTarget.getBoundingClientRect().width);
       }
-      if (nextColWidth === null || nextColWidth <= 0) return;
+      if (nextColWidth <= 0) return;
 
       const prevWidth = lastColumnWidthRef.current;
       if (prevWidth === nextColWidth) return;
@@ -454,32 +477,13 @@ export function useReadOnlyVirtualizer({
         }
       }
 
-      if (widthResizeSettleTimerRef.current !== null) {
-        clearTimeout(widthResizeSettleTimerRef.current);
-      }
-      widthResizeSettleTimerRef.current = setTimeout(() => {
-        widthResizeSettleTimerRef.current = null;
-        const v = virtualizerRef.current;
-        if (v !== null && virtualizedRef.current) {
-          for (const key of v.itemSizeCache.keys()) {
-            if (!v.elementsCache.has(key)) {
-              v.itemSizeCache.delete(key);
-              deferredMeasureKeysRef.current.delete(key);
-            }
-          }
-          setSettledWidth(nextColWidth);
-        }
-        onWidthResizeRef.current?.();
-      }, WIDTH_RESIZE_SETTLE_MS);
+      settler.schedule(nextColWidth);
     });
 
     observer.observe(colTarget);
     return () => {
+      settler.dispose();
       observer.disconnect();
-      if (widthResizeSettleTimerRef.current !== null) {
-        clearTimeout(widthResizeSettleTimerRef.current);
-        widthResizeSettleTimerRef.current = null;
-      }
     };
   }, [listRef, columnRef, isFollowingTailRef]);
 

@@ -417,6 +417,8 @@ export interface SessionPromptRequest {
   /** At least one non-whitespace text part or attachment. */
   readonly content: readonly PromptContentPart[];
   readonly clientTimeZone?: string;
+  /** Whether the sending page shows next-message suggestions. */
+  readonly composerSuggestions?: boolean;
 }
 
 /** Receipt after one prompt enters the target Agent inbox. */

@@ -77,11 +77,12 @@ export function readConversationDraft(sessionId: SessionId): DraftSnapshot {
  * view-scoped store is unmounted, preserving saved view preferences.
  * @param sessionId - Session-scoped persistence suffix.
  * @param draft - semantic draft snapshot to store.
+ * @returns true when browser storage accepted the write.
  */
-export function writeConversationDraft(sessionId: SessionId, draft: DraftSnapshot): void {
+export function writeConversationDraft(sessionId: SessionId, draft: DraftSnapshot): boolean {
   const key = conversationStorageKey(sessionId);
   try {
-    if (typeof localStorage === "undefined") return;
+    if (typeof localStorage === "undefined") return false;
     let base: Record<string, unknown> = { view: null, viewRequest: null };
     const raw = localStorage.getItem(key);
     if (raw !== null) {
@@ -95,8 +96,24 @@ export function writeConversationDraft(sessionId: SessionId, draft: DraftSnapsho
       }
     }
     localStorage.setItem(key, JSON.stringify({ ...base, draft }));
+    return true;
   } catch {
     // Unavailable browser storage or quota failures match the store persistence contract.
+    return false;
+  }
+}
+
+/**
+ * Remove a superseded Session's persisted conversation entry (e.g., after a
+ * temporary draft binds to its canonical Host thread).
+ * @param sessionId - Session-scoped persistence suffix.
+ */
+export function clearConversationDraft(sessionId: SessionId): void {
+  try {
+    if (typeof localStorage === "undefined") return;
+    localStorage.removeItem(conversationStorageKey(sessionId));
+  } catch {
+    // Unavailable browser storage matches the store persistence contract.
   }
 }
 

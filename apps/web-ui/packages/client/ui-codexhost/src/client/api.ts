@@ -86,6 +86,7 @@ import type {
   VoiceConfigUpdateParams,
   VoiceStatusResult,
   VoiceTranscribeResult,
+  WebAccessRouteKind,
   WebAccessState,
   WebBackgroundState,
   WebFileDiff,
@@ -98,6 +99,7 @@ import type {
 } from "@codexhost/shared-contracts";
 
 import type { RestoredQueuedMessage } from "@deepseek-ai/dsh-client-ui-conversation/client";
+import { composerSuggestionsEnabled } from "./composer-suggestions.ts";
 import type { DesktopScreenshotProgress } from "./desktop-screenshot.ts";
 import type { MobileApnsPreferences } from "./shell-notifications.ts";
 import { compactRelaySettings, type WebRelaySetSettings } from "./relay-v2-link.ts";
@@ -847,8 +849,8 @@ export async function copyText(text: string): Promise<void> {
 export const accessTokenApi = {
   relay: async (enabled: boolean, settings?: WebRelaySetSettings): Promise<WebRelayState> =>
     call<WebRelayState>("codexhost/relaySet", { enabled, ...compactRelaySettings(settings) }),
-  probeRelayNodes: async (): Promise<WebRelayV2Node[]> =>
-    call<WebRelayV2Node[]>("codexhost/relayProbeV2Nodes", {}),
+  probeRelayNodes: async (options?: { force?: boolean }): Promise<WebRelayV2Node[]> =>
+    call<WebRelayV2Node[]>("codexhost/relayProbeV2Nodes", options?.force ? { force: true } : {}),
   updateSelfHostedRelay: async (): Promise<WebRelaySelfUpdateResult> =>
     call<WebRelaySelfUpdateResult>("codexhost/relayUpdateSelfHosted", {}),
   migrateToV2: async (params: RelayMigrateToV2Params = {}): Promise<RelayMigrateToV2Result> =>
@@ -863,6 +865,8 @@ export const accessTokenApi = {
   serve: async (enabled: boolean): Promise<{ state: WebTailscaleState; error?: string }> =>
     call<{ state: WebTailscaleState; error?: string }>("codexhost/tailscaleServeSet", { enabled }),
   get: async (): Promise<WebAccessState> => call<WebAccessState>("codexhost/accessTokenGet", {}),
+  activeRoutes: (signal: AbortSignal) =>
+    call<WebAccessRouteKind[]>("codexhost/accessRoutesGet", {}, { signal }),
   regenerate: async (): Promise<WebAccessState> => {
     const next = await call<WebAccessState>("codexhost/accessTokenRegenerate", {});
     const relayV2 = getRelayV2Global();
@@ -907,7 +911,8 @@ export const apnsApi = {
     environment: "production" | "sandbox";
     gatewayUrl?: string;
     preferences: MobileApnsPreferences;
-  }) => call<{ registered: true; devices: number }>("codexhost/apnsRegister", payload),
+  }) =>
+    call<{ registered: true; devices: number; hostId?: string }>("codexhost/apnsRegister", payload),
   unregister: (deviceId: string) =>
     call<{ registered: false; devices: number }>("codexhost/apnsUnregister", { deviceId }),
   test: (deviceId: string) =>
@@ -965,7 +970,9 @@ export const sentMessageEditApi = {
   send: (sessionId: string, atSeq: number, text: string) =>
     call<{ status: "accepted" | "rejected" | "unconfirmed" | "reverted"; message?: string }>(
       "codexhost/editMessage",
-      { request: { sessionId, atSeq, text } },
+      {
+        request: { sessionId, atSeq, text, composerSuggestions: composerSuggestionsEnabled() },
+      },
     ),
 };
 

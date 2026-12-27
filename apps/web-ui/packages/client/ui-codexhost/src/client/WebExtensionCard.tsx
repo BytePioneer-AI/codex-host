@@ -29,6 +29,11 @@ import {
   type DesktopExtensionTrustTier,
 } from "@codexhost/shared-contracts";
 import {
+  acquireCatalogIconSlot,
+  isRemoteCatalogIconUrl,
+  observeElementNearViewport,
+} from "./extension-icon-loader.ts";
+import {
   categoryLabelForLocale,
   formatExtensionCount,
   formatPositiveExtensionCount,
@@ -83,6 +88,7 @@ export function ExtensionIcon({
   );
   const [loadedSrc, setLoadedSrc] = useState<string | null>(null);
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const containerRef = useRef<HTMLSpanElement | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
   const loadSrcRef = useRef(loadSrc);
   loadSrcRef.current = loadSrc;
@@ -90,36 +96,104 @@ export function ExtensionIcon({
   const resolvedAsyncUrl =
     !safeSyncUrl && loadSrcKey && asyncUrl?.key === loadSrcKey ? asyncUrl.url : null;
   const safeUrl = safeSyncUrl ?? resolvedAsyncUrl;
+  const needsViewportGate =
+    size === "card" &&
+    (isRemoteCatalogIconUrl(safeSyncUrl) || (!safeSyncUrl && Boolean(loadSrcKey)));
+  const [isNearViewport, setIsNearViewport] = useState(() => !needsViewportGate);
+  const [slotGrantedFor, setSlotGrantedFor] = useState<string | null>(null);
+  const releaseSlotRef = useRef<(() => void) | null>(null);
   const category = categories?.[0] ?? "tools";
   const glyphSize = size === "detail" ? 24 : size === "sidebar" ? 12 : 16;
 
   useEffect(() => {
-    if (safeSyncUrl || !loadSrcKey || !loadSrcRef.current) return;
+    if (!needsViewportGate) {
+      setIsNearViewport(true);
+      return;
+    }
+    if (isNearViewport) return;
+    return observeElementNearViewport(containerRef.current, () => {
+      setIsNearViewport(true);
+    });
+  }, [needsViewportGate, isNearViewport]);
+
+  useEffect(() => {
+    if (!isNearViewport || safeSyncUrl || !loadSrcKey || !loadSrcRef.current) return;
     let cancelled = false;
-    void loadSrcRef.current().then(
-      (result) => {
-        if (cancelled) return;
-        const safe = parseSafeIconUrl(result);
-        if (safe) setAsyncUrl({ key: loadSrcKey, url: safe });
-      },
-      () => {
-        // Keep category glyph fallback when icon loading fails.
-      },
-    );
+    let releaseSlot: (() => void) | null = null;
+    releaseSlot = acquireCatalogIconSlot(() => {
+      if (cancelled || !loadSrcRef.current) {
+        releaseSlot?.();
+        return;
+      }
+      void loadSrcRef
+        .current()
+        .then(
+          (result) => {
+            if (cancelled) return;
+            const safe = parseSafeIconUrl(result);
+            if (safe) setAsyncUrl({ key: loadSrcKey, url: safe });
+          },
+          () => {
+            // Keep category glyph fallback when icon loading fails.
+          },
+        )
+        .finally(() => {
+          releaseSlot?.();
+          releaseSlot = null;
+        });
+    });
     return () => {
       cancelled = true;
+      releaseSlot?.();
+      releaseSlot = null;
     };
-  }, [safeSyncUrl, loadSrcKey]);
+  }, [isNearViewport, safeSyncUrl, loadSrcKey]);
+
+  const needsImageSlot =
+    size === "card" &&
+    safeUrl !== null &&
+    isRemoteCatalogIconUrl(safeUrl) &&
+    safeUrl !== failedSrc &&
+    safeUrl !== loadedSrc;
+
+  useEffect(() => {
+    if (!needsImageSlot || !isNearViewport || !safeUrl) {
+      releaseSlotRef.current?.();
+      releaseSlotRef.current = null;
+      return;
+    }
+    let cancelled = false;
+    const release = acquireCatalogIconSlot(() => {
+      if (cancelled) {
+        release();
+        return;
+      }
+      setSlotGrantedFor(safeUrl);
+    });
+    releaseSlotRef.current = release;
+    return () => {
+      cancelled = true;
+      release();
+      if (releaseSlotRef.current === release) {
+        releaseSlotRef.current = null;
+      }
+    };
+  }, [needsImageSlot, isNearViewport, safeUrl]);
 
   useEffect(() => {
     if (!safeUrl || safeUrl === failedSrc || safeUrl === loadedSrc) return;
     const img = imgRef.current;
     if (img && img.complete && img.naturalWidth > 0) {
+      releaseSlotRef.current?.();
+      releaseSlotRef.current = null;
       setLoadedSrc(safeUrl);
     }
-  }, [safeUrl, failedSrc, loadedSrc]);
+  }, [safeUrl, failedSrc, loadedSrc, slotGrantedFor]);
 
-  const shouldTryImage = safeUrl !== null && safeUrl !== failedSrc;
+  const shouldTryImage =
+    safeUrl !== null &&
+    safeUrl !== failedSrc &&
+    (!needsImageSlot || (isNearViewport && slotGrantedFor === safeUrl));
   const isImageLoaded = shouldTryImage && loadedSrc === safeUrl;
 
   const sizeClass =
@@ -127,6 +201,7 @@ export function ExtensionIcon({
 
   return (
     <span
+      ref={containerRef}
       className={`${css.icon} ${sizeClass}`}
       data-icon-kind={isImageLoaded ? "image" : "fallback"}
       data-icon-loaded={isImageLoaded ? "true" : undefined}
@@ -146,8 +221,16 @@ export function ExtensionIcon({
           className={css.iconImg}
           data-extension-icon
           data-loaded={isImageLoaded ? "true" : undefined}
-          onLoad={() => setLoadedSrc(safeUrl)}
-          onError={() => setFailedSrc(safeUrl)}
+          onLoad={() => {
+            releaseSlotRef.current?.();
+            releaseSlotRef.current = null;
+            setLoadedSrc(safeUrl);
+          }}
+          onError={() => {
+            releaseSlotRef.current?.();
+            releaseSlotRef.current = null;
+            setFailedSrc(safeUrl);
+          }}
         />
       )}
     </span>

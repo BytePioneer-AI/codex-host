@@ -119,6 +119,7 @@
 "notifications.status.sync_error" = "Computer sync failed: %@";
 "notifications.test.awaiting_token" = "Request accepted, awaiting device token sync.";
 "notifications.test.error.disabled" = "Enable task notifications first.";
+"notifications.test.error.gateway_address_blocked" = "The push gateway address was blocked. If your Mac uses a TUN/Fake-IP proxy, add push.chost.dev to direct/Fake-IP bypass rules or check your proxy settings.";
 "notifications.test.error.generic" = "Test notification failed.";
 "notifications.test.error.no_active_host" = "Connect to a paired computer first.";
 "notifications.test.error.timeout" = "No response from the computer. Update codexhost on your computer and try again.";
@@ -130,6 +131,10 @@
 "notifications.toggle.live_activities" = "Dynamic Island & Lock Screen";
 "notifications.toggle.needs_attention" = "Needs Attention (Approvals & Questions)";
 "notifications.toggle.task_finished" = "Task Finished (Completed & Failed)";
+"notifications.unmatched_host.message_generic" = "This notification came from a computer that is not paired or has been removed from this device. Select or pair the computer manually.";
+"notifications.unmatched_host.message_id" = "This notification came from an unpaired or removed computer (%@). Pair or select the computer manually.";
+"notifications.unmatched_host.message_named" = "This notification came from \"%@\", which is not paired or has been removed from this device.";
+"notifications.unmatched_host.title" = "Computer Not Found";
 
 /* Session WebView */
 "session.error.auth_repeated" = "Authentication failed repeatedly. Try reconnecting or pairing again.";

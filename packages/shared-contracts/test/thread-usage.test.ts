@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  accountBalanceSnapshotSchema,
   accountCreditBalanceSchema,
   accountCreditsSnapshotSchema,
+  formatAccountBalance,
+  formatAccountBalanceAmount,
   formatAccountCreditBalance,
   threadUsageInspectionParamsSchema,
   threadUsageInspectionSchema,
@@ -250,5 +253,59 @@ describe("Thread Usage contracts", () => {
     expect(formatAccountCreditBalance({ balance: null }, "zh-CN")).toBe("可用");
     expect(formatAccountCreditBalance({ balance: null }, "en-US")).toBe("Available");
     expect(formatAccountCreditBalance(null, "en-US")).toBeNull();
+  });
+
+  it("parses credit-denominated account balances using the existing currency field", () => {
+    const creditsBalance = { amount: 355.14, currency: "credits" };
+    expect(accountBalanceSnapshotSchema.parse(creditsBalance)).toEqual(creditsBalance);
+    expect(accountBalanceSnapshotSchema.parse({ amount: 0, currency: "credits" })).toEqual({
+      amount: 0,
+      currency: "credits",
+    });
+    expect(
+      threadUsageInspectionSchema.parse({
+        threadId: "workbuddy-thread",
+        usage: null,
+        accountCreditsSupported: true,
+        accountBalance: creditsBalance,
+      }).accountBalance,
+    ).toEqual(creditsBalance);
+    // Fiat balance stays unchanged.
+    expect(accountBalanceSnapshotSchema.parse({ amount: 12.34, currency: "CNY" })).toEqual({
+      amount: 12.34,
+      currency: "CNY",
+    });
+    for (const invalid of [
+      { ...creditsBalance, unit: "credits" },
+      { ...creditsBalance, extra: true },
+      { amount: -1, currency: "credits" },
+    ]) {
+      expect(accountBalanceSnapshotSchema.safeParse(invalid).success).toBe(false);
+    }
+  });
+
+  it("formats credits-denominated balances without a currency symbol and keeps fiat unchanged", () => {
+    const balance = { amount: 355.14, currency: "credits" } as const;
+    expect(formatAccountBalanceAmount(balance, "zh-CN")).toBe("355.14");
+    expect(formatAccountBalanceAmount(balance, "en-US")).toBe("355.14");
+    expect(formatAccountBalance(balance, "zh-CN")).toBe("355.14 积分");
+    expect(formatAccountBalance(balance, "zh-TW")).toBe("355.14 积分");
+    expect(formatAccountBalance(balance, "en")).toBe("355.14 credits");
+    expect(formatAccountBalance(balance, "en-US")).toBe("355.14 credits");
+    expect(formatAccountBalance({ amount: 0, currency: "credits" }, "zh-CN")).toBe("0 积分");
+    expect(formatAccountBalance({ amount: 0, currency: "credits" }, "en-US")).toBe("0 credits");
+    expect(formatAccountBalance({ amount: 1234.5, currency: "credits" }, "en-US")).toBe(
+      "1,234.5 credits",
+    );
+    expect(formatAccountBalance({ amount: 166.9, currency: "credits" }, "zh-CN")).toBe(
+      "166.9 积分",
+    );
+
+    expect(formatAccountBalanceAmount({ amount: 12.34, currency: "CNY" }, "zh-CN")).toBe("¥12.34");
+    expect(formatAccountBalanceAmount({ amount: 3, currency: "USD" }, "en")).toBe("$3.00");
+    expect(formatAccountBalance({ amount: 3, currency: "USD" }, "en")).toBe("$3.00");
+    expect(formatAccountBalanceAmount({ amount: 1.5, currency: "not-a-code" }, "en")).toBe(
+      "1.50 not-a-code",
+    );
   });
 });

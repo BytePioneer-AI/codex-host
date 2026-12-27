@@ -13,6 +13,7 @@ import type {
   ThreadHandoffReboundWatch,
   ThreadHandoffWatchRebindFailure,
 } from "@codexhost/shared-contracts";
+import type { BrowserElementAnnotation } from "@codexhost/shared-contracts/browser-annotation";
 import type { ModelCatalog, RemoteResult } from "@deepseek-ai/dsh-api-remotes/client";
 import type {
   WorkspaceFileRange,
@@ -264,6 +265,7 @@ export interface SentMessageEditing {
     text: string;
     content: readonly unknown[];
     responseAnnotations: readonly ResponseAnnotation[];
+    browserAnnotations?: readonly BrowserElementAnnotation[];
     pending: boolean;
     blocked: boolean;
     error?: string;
@@ -273,6 +275,7 @@ export interface SentMessageEditing {
     text: string,
     content: readonly unknown[],
     responseAnnotations?: readonly ResponseAnnotation[],
+    browserAnnotations?: readonly BrowserElementAnnotation[],
   ): void;
   change(text: string): void;
   cancel(): void;

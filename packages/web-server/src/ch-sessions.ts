@@ -90,7 +90,7 @@ import { ChHarnessCommands, codexPlanCommand, permissionCommand } from "./ch-har
 import { ChNativeGoals, goalCommand, goalReceipt, parseGoalArguments } from "./ch-native-goal.ts";
 import { WebSkills } from "./skills.ts";
 import { hostThreadIdSchema } from "@codexhost/shared-contracts";
-import { ChThreadEditing } from "./ch-thread-edit.ts";
+import { ChThreadEditing, composerSuggestionsParam, suggestionSwitch } from "./ch-thread-edit.ts";
 import { ChThreadRewind } from "./ch-thread-rewind.ts";
 import { canEditQueuedInput, takeQueuedItemForEdit } from "./ch-queue-edit.ts";
 import { editedNativeInput } from "./native-user-input.ts";
@@ -136,7 +136,7 @@ import {
 } from "./transport.ts";
 import type { ThreadSectionView, Workspaces } from "./workspaces.ts";
 import { defaultProjections } from "./session-log.ts";
-import { applyUsageProjections } from "./usage-projection.ts";
+import { applyUsageProjections, inspectThreadUsageWithSubagents } from "./usage-projection.ts";
 import { toolOutputRecords, toolOutputSink } from "./tool-output.ts";
 import type { WireEvent } from "./session-log.ts";
 import { SessionListTiming } from "./session-list-timing.ts";
@@ -1848,7 +1848,7 @@ export class ChSessions {
           state.dirty = false;
           try {
             const result = threadUsageInspectionSchema.parse(
-              await this.host.request("codexhost/thread/usage/inspect", { threadId: id }),
+              await inspectThreadUsageWithSubagents(this.host, id),
             );
             if (!isCurrent()) return;
             applyUsageProjections(view.log, result);
@@ -3189,8 +3189,13 @@ export class ChSessions {
       if (!this.realtime) await this.view(threadId).catch(() => undefined);
       return { accepted: true };
     });
-    rpc.register("codexhost/editMessage", async (args) => {
-      const request = requestOf<{ sessionId: string; atSeq: number; text: string }>(args);
+    rpc.register("codexhost/editMessage", async (args, context) => {
+      const request = requestOf<{
+        sessionId: string;
+        atSeq: number;
+        text: string;
+        composerSuggestions?: boolean;
+      }>(args);
       if (
         typeof request.sessionId !== "string" ||
         !request.sessionId ||
@@ -3208,6 +3213,7 @@ export class ChSessions {
         threadId: id,
         seq: request.atSeq,
         text: request.text,
+        composerSuggestions: suggestionSwitch(request.composerSuggestions, context),
         displayed: this.threads.view(id),
         read: () => this.view(id),
         reconcile: async () => {
@@ -4022,14 +4028,16 @@ export class ChSessions {
         });
       return {};
     });
-    rpc.register("session/prompt", async (args) => {
+    rpc.register("session/prompt", async (args, context) => {
       const request = requestOf<{
         sessionId: string;
         requestId?: string;
         content: Array<{ type: string; text?: string }>;
         mode?: string;
         expectedTurnId?: string | null;
+        composerSuggestions?: boolean;
       }>(args);
+      const composerSuggestions = suggestionSwitch(request.composerSuggestions, context);
       if (!this.images && request.content.some((part) => part.type !== "text"))
         throw new RpcError(
           "session/attachment-invalid",
@@ -4132,6 +4140,7 @@ export class ChSessions {
           input,
           ...(owner.owner === "external" ? { [THREAD_STEER_STRICT_TARGET_PARAM]: true } : {}),
           ...(request.requestId ? { clientUserMessageId: request.requestId } : {}),
+          ...composerSuggestionsParam(owner.owner, composerSuggestions),
         });
         startedTurnId = steerTurnId;
       } else {
@@ -4142,6 +4151,7 @@ export class ChSessions {
             ? { delivery: "queue", presentationInput: presentation }
             : {}),
           ...(request.requestId ? { clientUserMessageId: request.requestId } : {}),
+          ...composerSuggestionsParam(owner.owner, composerSuggestions),
         });
         if (typeof startedRaw === "object" && startedRaw !== null) {
           const rec = startedRaw as Record<string, unknown>;

@@ -9,6 +9,7 @@ import {
 } from "@codexhost/shared-contracts/sidebar-browser";
 
 const COLLAB_TAB_PREFIX = "collab:";
+const POPUP_TAB_PREFIX = "popup:";
 const REMOTE_SESSION_PREFIX = "web-remote:";
 const REMOTE_DRAFT_PREFIX = "web-remote:draft-";
 const REMOTE_CONTROL_PREFIX = "remote-control:";
@@ -81,7 +82,7 @@ export function decodeSessionIdentity(sessionId: string): DecodedSessionIdentity
 
 /**
  * Exact session matching across bare thread IDs and compound remote Peer session IDs,
- * rejecting cross-host collisions when both sides carry distinct host identities.
+ * permitting legacy bare bindings but never projecting a scoped binding onto a local session.
  */
 export function matchesSessionId(
   candidateId: string | undefined,
@@ -91,11 +92,7 @@ export function matchesSessionId(
   if (candidateId === sessionId) return true;
   const candidate = decodeSessionIdentity(candidateId);
   const session = decodeSessionIdentity(sessionId);
-  if (
-    candidate.hostId !== undefined &&
-    session.hostId !== undefined &&
-    candidate.hostId !== session.hostId
-  ) {
+  if (candidate.hostId !== undefined && candidate.hostId !== session.hostId) {
     return false;
   }
   return (
@@ -107,6 +104,10 @@ export function matchesSessionId(
 
 export function isCollabTabKey(tabKey: string | undefined): boolean {
   return typeof tabKey === "string" && tabKey.startsWith(COLLAB_TAB_PREFIX);
+}
+
+export function isPopupTabKey(tabKey: string | undefined): boolean {
+  return typeof tabKey === "string" && tabKey.startsWith(POPUP_TAB_PREFIX);
 }
 
 export function buildCollabTabKey(sessionId: string, tabId: string): string {
@@ -141,7 +142,12 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
 }
 
 function isControlMode(value: unknown): value is SidebarBrowserControlMode {
-  return value === "idle" || value === "agent_driving" || value === "user_control";
+  return (
+    value === "idle" ||
+    value === "agent_driving" ||
+    value === "awaiting_user" ||
+    value === "user_control"
+  );
 }
 
 /** Validate a single collaborative tab summary without pulling in zod. */
@@ -159,6 +165,7 @@ export function parseSidebarBrowserCollabTabSummary(
     boundAgentLabel,
     controlMode,
     actionText,
+    handoffReason,
     displayUrl,
     title,
     updatedAt,
@@ -179,6 +186,7 @@ export function parseSidebarBrowserCollabTabSummary(
   if (boundThreadId !== undefined && typeof boundThreadId !== "string") return undefined;
   if (boundAgentLabel !== undefined && typeof boundAgentLabel !== "string") return undefined;
   if (actionText !== undefined && typeof actionText !== "string") return undefined;
+  if (handoffReason !== undefined && typeof handoffReason !== "string") return undefined;
   if (displayUrl !== undefined && typeof displayUrl !== "string") return undefined;
   return {
     tabKey,
@@ -189,6 +197,7 @@ export function parseSidebarBrowserCollabTabSummary(
     ...(boundAgentLabel === undefined ? {} : { boundAgentLabel }),
     controlMode,
     ...(actionText === undefined ? {} : { actionText }),
+    ...(handoffReason === undefined ? {} : { handoffReason }),
     ...(displayUrl === undefined ? {} : { displayUrl }),
     title,
     updatedAt,
@@ -282,6 +291,7 @@ export interface SidebarBrowserCollabSnapshot {
 export interface SidebarBrowserLocalFrameControl {
   readonly takeover: () => void;
   readonly handback: () => void;
+  readonly dismiss: () => void;
 }
 
 interface TabBinding {
@@ -302,7 +312,7 @@ function tabBindingKey(sessionId: string, tabId: string): string {
 /** Lightweight reactive store bridging WebSocket control-state, Host collab events, and chat dock. */
 export class SidebarBrowserCollabStore {
   private readonly listeners = new Set<() => void>();
-  private readonly autoOpenListeners = new Set<(tab: SidebarBrowserCollabTabSummary) => void>();
+  private readonly autoOpenListeners = new Set<(tab: SidebarBrowserCollabTabSummary) => unknown>();
   private readonly serverSyncListeners = new Set<
     (tabs: readonly SidebarBrowserCollabTabSummary[]) => void
   >();
@@ -338,11 +348,49 @@ export class SidebarBrowserCollabStore {
     };
   };
 
-  onAutoOpen(listener: (tab: SidebarBrowserCollabTabSummary) => void): () => void {
+  /**
+   * Register a handler invoked when an unshown driving/handoff tab arrives.
+   * Return `false` if the target session is not currently mounted so auto-open stays pending.
+   */
+  onAutoOpen(listener: (tab: SidebarBrowserCollabTabSummary) => unknown): () => void {
     this.autoOpenListeners.add(listener);
     return () => {
       this.autoOpenListeners.delete(listener);
     };
+  }
+
+  private autoOpenSignature(
+    tab: Pick<
+      SidebarBrowserCollabTabSummary,
+      "tabKey" | "pageInstanceId" | "controlMode" | "handoffReason"
+    >,
+  ): string {
+    return tab.controlMode === "awaiting_user"
+      ? `${tab.tabKey}::${tab.pageInstanceId}::awaiting_user::${tab.handoffReason ?? ""}`
+      : `${tab.tabKey}::${tab.pageInstanceId}`;
+  }
+
+  /** True once this client has already shown or attached `tab` for its current state signature. */
+  hasAutoOpened(
+    tab: Pick<
+      SidebarBrowserCollabTabSummary,
+      "tabKey" | "pageInstanceId" | "controlMode" | "handoffReason"
+    >,
+  ): boolean {
+    return this.autoOpenedSignatures.has(this.autoOpenSignature(tab));
+  }
+
+  /** Mark `tab` as already shown/attached so manual closure will not immediately reopen it. */
+  markAutoOpened(
+    tab: Pick<
+      SidebarBrowserCollabTabSummary,
+      "tabKey" | "pageInstanceId" | "controlMode" | "handoffReason"
+    >,
+  ): void {
+    this.autoOpenedSignatures.add(`${tab.tabKey}::${tab.pageInstanceId}`);
+    if (tab.controlMode === "awaiting_user") {
+      this.autoOpenedSignatures.add(this.autoOpenSignature(tab));
+    }
   }
 
   /** Subscribe to server-authoritative `collab-changed` / `collab-list` snapshots. */
@@ -426,11 +474,17 @@ export class SidebarBrowserCollabStore {
       if (local !== undefined && tab.updatedAt >= local.updatedAt) {
         this.localOverrides.delete(tab.tabKey);
       }
-      if (tab.controlMode === "agent_driving") {
+      if (tab.controlMode === "idle" || tab.controlMode === "agent_driving") {
+        const prefix = `${tab.tabKey}::`;
+        for (const sig of this.autoOpenedSignatures) {
+          if (sig.startsWith(prefix) && sig.includes("::awaiting_user::")) {
+            this.autoOpenedSignatures.delete(sig);
+          }
+        }
+      }
+      if (tab.controlMode === "agent_driving" || tab.controlMode === "awaiting_user") {
         this.dismissedDockTokens.delete(tab.tabKey);
-        const signature = `${tab.tabKey}::${tab.pageInstanceId}`;
-        if (!this.autoOpenedSignatures.has(signature)) {
-          this.autoOpenedSignatures.add(signature);
+        if (!this.hasAutoOpened(tab)) {
           newlyDriving.push(tab);
         }
       }
@@ -452,7 +506,12 @@ export class SidebarBrowserCollabStore {
     for (const listener of this.serverSyncListeners) listener(authoritativeTabs);
 
     for (const tab of newlyDriving) {
-      for (const listener of this.autoOpenListeners) listener(tab);
+      if (this.hasAutoOpened(tab)) continue;
+      let opened = false;
+      for (const listener of this.autoOpenListeners) {
+        if (listener(tab) !== false) opened = true;
+      }
+      if (opened) this.markAutoOpened(tab);
     }
   }
 
@@ -466,17 +525,23 @@ export class SidebarBrowserCollabStore {
     const existing = this.localOverrides.get(tabKey) ?? this.serverTabs.get(tabKey);
     const now = Date.now();
     const boundThreadId =
-      state.mode === "agent_driving"
+      state.mode === "agent_driving" || state.mode === "awaiting_user"
         ? state.threadId
         : state.mode === "user_control"
           ? (state.previousThreadId ?? existing?.boundThreadId ?? sessionId)
           : (state.boundThreadId ?? existing?.boundThreadId ?? sessionId);
     const boundAgentLabel =
-      state.mode === "agent_driving"
+      state.mode === "agent_driving" || state.mode === "awaiting_user"
         ? state.agentLabel
         : state.mode === "user_control"
           ? (state.previousAgentLabel ?? existing?.boundAgentLabel)
           : (state.boundAgentLabel ?? existing?.boundAgentLabel);
+    const handoffReason =
+      state.mode === "awaiting_user"
+        ? state.reason
+        : state.mode === "user_control"
+          ? state.handoffReason
+          : undefined;
 
     const summary: SidebarBrowserCollabTabSummary = {
       tabKey,
@@ -487,6 +552,7 @@ export class SidebarBrowserCollabStore {
       ...(boundAgentLabel === undefined ? {} : { boundAgentLabel }),
       controlMode: state.mode,
       ...(state.mode === "agent_driving" ? { actionText: state.actionText } : {}),
+      ...(handoffReason === undefined ? {} : { handoffReason }),
       ...(meta?.url !== undefined
         ? { displayUrl: meta.url }
         : state.mode === "idle" && state.displayUrl !== undefined
@@ -498,7 +564,7 @@ export class SidebarBrowserCollabStore {
       updatedAt: now,
     };
 
-    if (state.mode === "agent_driving") {
+    if (state.mode === "agent_driving" || state.mode === "awaiting_user") {
       this.dismissedDockTokens.delete(tabKey);
     }
     this.localOverrides.set(tabKey, summary);
@@ -538,6 +604,7 @@ export class SidebarBrowserCollabStore {
           ...existing,
           controlMode: "idle",
           actionText: undefined,
+          handoffReason: undefined,
           updatedAt: Date.now(),
         });
         this.emit();
@@ -546,21 +613,39 @@ export class SidebarBrowserCollabStore {
     await this.sendControl(tabKey, "handback");
   }
 
-  /** Dismiss the `user_control` chat dock strip for a tab until its next state change. */
-  dismissDockTab(tabKey: string): void {
-    const current = this.snapshot.byKey.get(tabKey);
-    this.dismissedDockTokens.set(tabKey, current?.updatedAt ?? Date.now());
-    this.emit();
+  /** Dismiss `user_control` or `awaiting_user` back to `idle` without waking the Agent. */
+  async dismiss(tabKey: string): Promise<void> {
+    this.dismissedDockTokens.delete(tabKey);
+    const frameControl = this.frameControls.get(tabKey);
+    if (frameControl !== undefined) {
+      frameControl.dismiss();
+    } else {
+      const existing = this.snapshot.byKey.get(tabKey);
+      if (existing !== undefined) {
+        this.localOverrides.set(tabKey, {
+          ...existing,
+          controlMode: "idle",
+          actionText: undefined,
+          handoffReason: undefined,
+          updatedAt: Date.now(),
+        });
+        this.emit();
+      }
+    }
+    await this.sendControl(tabKey, "dismiss");
   }
 
   isDockDismissed(tab: SidebarBrowserCollabTabSummary): boolean {
-    if (tab.controlMode === "agent_driving") return false;
+    if (tab.controlMode === "agent_driving" || tab.controlMode === "awaiting_user") return false;
     const token = this.dismissedDockTokens.get(tab.tabKey);
     return token !== undefined && token >= tab.updatedAt;
   }
 
   private tabBelongsToSession(tab: SidebarBrowserCollabTabSummary, sessionId: string): boolean {
     if (!sessionId) return false;
+    if (tab.boundThreadId) {
+      return matchesSessionId(tab.boundThreadId, sessionId);
+    }
     const decodedSession = decodeSessionIdentity(sessionId);
     const threadPrefix =
       decodedSession.threadId !== undefined && decodedSession.threadId !== sessionId
@@ -568,7 +653,6 @@ export class SidebarBrowserCollabStore {
         : undefined;
     const binding = this.bindingsByKey.get(tab.tabKey);
     return (
-      matchesSessionId(tab.boundThreadId, sessionId) ||
       matchesSessionId(binding?.sessionId, sessionId) ||
       tab.tabKey.startsWith(`${sessionId}:`) ||
       tab.tabKey.startsWith(`${COLLAB_TAB_PREFIX}${sessionId}:`) ||
@@ -605,7 +689,33 @@ export class SidebarBrowserCollabStore {
     return undefined;
   }
 
-  /** Active (`agent_driving` or non-dismissed `user_control`) tabs associated with one session. */
+  /**
+   * Surviving Agent-created collaborative tabs belonging to `sessionId` that have not yet been
+   * mounted/shown in this client (including tabs that already settled into `idle` before the user
+   * navigated to the thread). Existing open tabs are marked seen so manual closure is respected.
+   */
+  getPendingAgentTabsForSession(
+    sessionId: string,
+    openTabKeys: ReadonlySet<string> = new Set(),
+  ): readonly SidebarBrowserCollabTabSummary[] {
+    if (!sessionId) return [];
+    const pending: SidebarBrowserCollabTabSummary[] = [];
+    for (const tab of this.serverTabs.values()) {
+      if (!tab.createdByAgent) continue;
+      if (!this.tabBelongsToSession(tab, sessionId)) continue;
+      if (openTabKeys.has(tab.tabKey) && tab.controlMode !== "awaiting_user") {
+        this.markAutoOpened(tab);
+        continue;
+      }
+      if (this.hasAutoOpened(tab)) continue;
+      pending.push(tab);
+    }
+    // Open oldest-to-newest so the most recently updated tab ends up focused.
+    pending.sort((a, b) => a.updatedAt - b.updatedAt);
+    return pending;
+  }
+
+  /** Active (`awaiting_user`, `agent_driving`, or non-dismissed `user_control`) tabs associated with one session. */
   getActiveTabsForSession(sessionId: string): readonly SidebarBrowserCollabTabSummary[] {
     if (!sessionId) return [];
     const results: SidebarBrowserCollabTabSummary[] = [];
@@ -614,10 +724,11 @@ export class SidebarBrowserCollabStore {
       if (tab.controlMode === "user_control" && this.isDockDismissed(tab)) continue;
       if (this.tabBelongsToSession(tab, sessionId)) results.push(tab);
     }
-    // Prioritize `agent_driving` tabs first, then most recently updated.
+    const rank = (mode: SidebarBrowserControlMode): number =>
+      mode === "awaiting_user" ? 0 : mode === "agent_driving" ? 1 : 2;
     results.sort((a, b) => {
       if (a.controlMode !== b.controlMode) {
-        return a.controlMode === "agent_driving" ? -1 : 1;
+        return rank(a.controlMode) - rank(b.controlMode);
       }
       return b.updatedAt - a.updatedAt;
     });

@@ -162,6 +162,7 @@ export function createRelayAccountOptions(
 ) {
   return {
     getRelayToken: () => services.accountClient.currentRelayToken(),
+    ensureRelayToken: () => services.accountClient.ensureValidRelayToken(),
     accountPresence: services.devicePairing?.relayPresenceHooks(),
     handleAccountPairHello: services.accountConnectPair,
     onStateChanged: () => {

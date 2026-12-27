@@ -33,7 +33,7 @@
 | B4 | 无人值守执行 | 必做（支持或明确拒绝） | P1 | 支持 | src/kimi-adapter.ts | test/review-regressions.test.ts | 原生确认 yolo |
 | B5 | Fork | 原生有则必做 | P1 | 受限 | src/kimi-adapter.ts | test/kimi-adapter.test.ts | 仅原生 head checkpoint |
 | B6 | 跨目录 Fork | 原生有则必做 | P2 | 受限 | src/kimi-session.ts | test/kimi-adapter.test.ts | 声明 forkAcrossCwd=false |
-| B7 | 回滚最后一轮 | 原生有则必做 | P1 | 支持 | src/native-rollback.ts | test/rollback.test.ts | |
+| B7 | 回滚最后一轮 | 原生有则必做 | P1 | 支持 | src/native-rollback.ts | test/rollback.test.ts | 适配 KAP 1.0（`/profile` + `/agents/main/turns` + `:undo { turn_id }`）并兼容旧版 `/status` |
 | B8 | 工具、命令、文件内容 | 原生有则必做 | P0 | 支持 | src/kimi-session.ts、src/history.ts、src/slash-commands.ts | test/history-and-diff.test.ts、test/slash-commands.test.ts | |
 | B9 | 审批 | 原生有则必做 | P0 | 支持 | src/kimi-session.ts、src/plan-approval.ts | test/kimi-session.test.ts、test/plan-approval.test.ts | |
 | B10 | 提问 | 原生有则必做 | P0 | 支持 | src/kimi-session.ts | test/kimi-session.test.ts | |
@@ -83,3 +83,4 @@
 | Desktop / 委派 | 未启动界面或真实委派 | 未执行 |
 | 后台通知回归 | history-and-diff、autonomous-turns、kimi-session、kimi-adapter、rollback 聚焦测试 | 修复前复现空白 unknown 回合及后台回复未推送；修复后用例通过，覆盖运行期 started/流式输出/取消/sessionBusy 防护、历史一致、去重、普通回合隔离、关闭清理，以及分叉/修订拒绝未结束通知（含取消请求） |
 | 后台通知打包链路 | 仅构建 Kimi 插件，经真实 Loader 加载；本机 Kimi 2.9.0 创建隔离会话后重放原生通知片段 | 未结束通知不进入历史；无需重读历史即收到一次 180 字回复；快照与历史一致。未发起模型请求或真实后台任务，未重启用户 Host |
+| 回滚最后一轮（Kimi 2.11.1） | `npx vitest run --config tests/vitest.config.js packages/adapters/kimi-code`、`npx tsc -b packages/adapters/kimi-code` 与本机 Kimi 2.11.1 隔离多轮会话实测 | 适配 KAP 1.0 `/profile`、`/agents/main/turns` 与 `:undo { turn_id }`（含旧版 `/status` 404 回退及无 thinking 模型恢复）；多轮会话回滚后精确保留前序轮次与配置 |

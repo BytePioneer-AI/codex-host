@@ -121,9 +121,12 @@ import type { RendererModelClient } from "./renderer-model-client.js";
 import {
   clearComposerUsage,
   createComposerUsageSubscriptions,
+  initialComposerUsage,
+  refreshComposerThreadUsage,
   updateComposerUsage,
   type ComposerUsage,
 } from "./renderer-composer-usage.js";
+import { rendererUsageControlWantsSubagents } from "./renderer-usage-control.js";
 import { RendererMethodUnavailableError } from "./renderer-request-sender.js";
 import { thinkingOptionsForModel } from "./renderer-model-picker.js";
 import { readClaudePermissionModePreference } from "./renderer-permission-mode-preference.js";
@@ -1850,14 +1853,16 @@ export function installRendererBindingProbe(
       mounted.accountBalance,
       mounted.handoffAvailable,
       mountedRole,
+      mounted.subagentRollup,
     );
     updateUsageGate(mounted, externalSubmissionReady);
-    if (control.usage) {
-      control.usage.onOpen = () => {
-        const exact = controller.get(composer).agent !== "codex";
-        void refreshThreadUsage(mounted, exact ? "exact" : undefined);
-      };
-    }
+    if (control.usage)
+      control.usage.onOpen = () =>
+        void refreshThreadUsage(
+          mounted,
+          controller.get(composer).agent !== "codex" ? "exact" : undefined,
+          true,
+        );
   };
 
   const updateUsageGate = (
@@ -2022,6 +2027,7 @@ export function installRendererBindingProbe(
       if (hasExternalThreadUsageEvidence(update)) usageRefreshAttempts.delete(mounted.composer);
       renderThreadUsage(mounted, update);
     },
+    (mounted) => rendererUsageControlWantsSubagents(mounted.control.usage),
   );
 
   /**
@@ -2099,64 +2105,23 @@ export function installRendererBindingProbe(
     }
   };
 
-  const refreshThreadUsage = async (mounted: MountedComposer, refresh?: "exact"): Promise<void> => {
-    const threadId = threadIdFromComposerModelTarget(mounted.modelTarget);
-    if (!threadId) {
-      await refreshDraftUsage(mounted);
-      return;
-    }
-    if (!modelControl) {
-      clearComposerUsage(mounted);
-      usageRefreshAttempts.delete(mounted.composer);
-      renderMounted(mounted);
-      return;
-    }
-    const hostId = mounted.hostId;
-    const client = composerClient(mounted);
-    if (!client) return;
-    const generation = ++mounted.usageRequestGeneration;
-    try {
-      const result = await client.inspectThreadUsage({
-        threadId,
-        ...(refresh ? { refresh } : {}),
-      });
-      if (
-        disposed ||
-        mountedByComposer.get(mounted.composer) !== mounted ||
-        !mounted.composer.isConnected ||
-        mounted.usageRequestGeneration !== generation ||
-        mounted.hostId !== hostId ||
-        composerClient(mounted) !== client ||
-        threadIdFromComposerModelTarget(mounted.modelTarget) !== threadId ||
-        result.threadId !== threadId
-      ) {
-        return;
-      }
-      mounted.accountCreditsSupported = result.accountCreditsSupported ?? false;
-      renderThreadUsage(mounted, result);
-      if (
-        shouldRetryExternalThreadUsage(
-          mounted.accountCreditsSupported,
-          result.usage,
-          result.accountCredits ?? null,
-          result.accountBalance ?? null,
-        )
-      ) {
-        scheduleThreadUsageRefresh(mounted);
-      } else {
-        usageRefreshAttempts.delete(mounted.composer);
-      }
-    } catch (error) {
-      if (
-        mountedByComposer.get(mounted.composer) === mounted &&
-        mounted.usageRequestGeneration === generation &&
-        !(error instanceof RendererMethodUnavailableError) &&
-        shouldRetryExternalThreadUsage(mounted.accountCreditsSupported, null, null)
-      ) {
-        scheduleThreadUsageRefresh(mounted);
-      }
-    }
-  };
+  const refreshThreadUsage = (
+    mounted: MountedComposer,
+    refresh?: "exact",
+    includeSubagents?: boolean,
+  ): Promise<void> =>
+    refreshComposerThreadUsage(mounted, refresh, includeSubagents, {
+      composers: mountedByComposer,
+      hasModelControl: () => modelControl !== null,
+      isDisposed: () => disposed,
+      clientFor: composerClient,
+      refreshDraft: refreshDraftUsage,
+      render: renderMounted,
+      renderUsage: renderThreadUsage,
+      clearRetryAttempts: (composer) => usageRefreshAttempts.delete(composer),
+      shouldRetry: shouldRetryExternalThreadUsage,
+      scheduleRetry: scheduleThreadUsageRefresh,
+    });
 
   const scheduleThreadUsageRefresh = (mounted: MountedComposer): void => {
     if (usageRefreshTimers.has(mounted.composer)) return;
@@ -4777,9 +4742,7 @@ export function installRendererBindingProbe(
       roleSnapshot: inherited?.roleSnapshot ?? null,
       threadConfiguration: inherited?.threadConfiguration,
       sessionCatalog: inherited?.sessionCatalog,
-      usage: inherited?.usage ?? null,
-      accountCredits: inherited?.accountCredits ?? null,
-      accountBalance: inherited?.accountBalance ?? null,
+      ...initialComposerUsage(inherited),
       accountCreditsSupported: inherited?.accountCreditsSupported ?? false,
       hostId: inherited?.hostId ?? hostId,
       usageRequestGeneration: 0,

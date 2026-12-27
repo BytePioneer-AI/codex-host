@@ -82,19 +82,102 @@ export interface VirtualRowMeasurerInstance<TElement extends Element = HTMLEleme
     readonly estimateSize: (index: number) => number;
   };
   readonly itemSizeCache: Map<string | number | bigint, number>;
+  readonly range?: { readonly startIndex: number; readonly endIndex: number } | null | undefined;
   indexFromElement(element: TElement): number;
 }
 
+export interface TopOverscanSyncVirtualizer<
+  TElement extends Element = HTMLElement,
+> extends VirtualRowMeasurerInstance<TElement> {
+  isScrolling: boolean;
+  readonly range: { readonly startIndex: number; readonly endIndex: number } | null;
+  measureElement: (node: TElement | null) => void;
+}
+
 /**
- * Measure a virtualized row without forcing synchronous DOM layout on ref mount.
+ * Synchronously measure uncached rows mounted above the visible range
+ * (`index < range.startIndex`) during active scrolling so normal-flow spacer
+ * layouts apply scroll compensation before paint.
+ */
+export function measureRowWithTopOverscanSync<TElement extends HTMLElement>(
+  node: TElement | null,
+  instance: TopOverscanSyncVirtualizer<TElement>,
+  baseMeasureElement: (node: TElement | null) => void,
+  enabled: boolean,
+  onSyncStart?: () => void,
+  onSyncEnd?: () => void,
+): void {
+  if (
+    !enabled ||
+    node === null ||
+    !node.isConnected ||
+    !instance.isScrolling ||
+    instance.range === null
+  ) {
+    baseMeasureElement(node);
+    return;
+  }
+  const index = instance.indexFromElement(node);
+  if (index < 0 || index >= instance.range.startIndex) {
+    baseMeasureElement(node);
+    return;
+  }
+  const key = instance.options.getItemKey(index);
+  if (instance.itemSizeCache.has(key)) {
+    baseMeasureElement(node);
+    return;
+  }
+  onSyncStart?.();
+  instance.isScrolling = false;
+  try {
+    baseMeasureElement(node);
+  } finally {
+    instance.isScrolling = true;
+    onSyncEnd?.();
+  }
+}
+
+/**
+ * Install a stable-identity `measureElement` wrapper once on a virtualizer instance
+ * so newly mounted top-overscan rows measure synchronously before paint while
+ * preserving the caller's `syncActiveRef` flag for gesture-hold checks.
+ */
+export function installTopOverscanMeasureSync<TElement extends HTMLElement>(
+  instance: TopOverscanSyncVirtualizer<TElement>,
+  installedBaseRef: { current: ((node: TElement | null) => void) | null },
+  syncActiveRef: { current: boolean },
+  isEnabled: () => boolean,
+): void {
+  if (installedBaseRef.current !== null) return;
+  const base = instance.measureElement;
+  installedBaseRef.current = base;
+  instance.measureElement = (node: TElement | null) => {
+    measureRowWithTopOverscanSync(
+      node,
+      instance,
+      base,
+      isEnabled(),
+      () => {
+        syncActiveRef.current = true;
+      },
+      () => {
+        syncActiveRef.current = false;
+      },
+    );
+  };
+}
+
+/**
+ * Measure a virtualized row without forcing synchronous DOM layout on ref mount,
+ * except for uncached top-overscan rows when `syncTopOverscan` is enabled.
  *
  * - ResizeObserver deliveries (`entry !== undefined`): use exact fractional
  *   `borderBoxSize[0].blockSize` and clear any deferred-estimate sentinel so
  *   TanStack Virtual still recognizes the first real measurement (`isFirstMeasure`).
- * - Sync ref-mount callbacks (`entry === undefined`): reuse cached measurements,
- *   or when `ResizeObserver` is available, defer to the upcoming batched
- *   `ResizeObserver` delivery by returning `estimateSize(index)` and tracking the
- *   key in `deferredKeys` instead of forcing `getBoundingClientRect()`.
+ * - Sync ref-mount callbacks (`entry === undefined`): reuse cached measurements;
+ *   when `syncTopOverscan` is true and `index < range.startIndex`, measure the
+ *   connected element synchronously so spacer height and scroll compensation land
+ *   in the same paint; otherwise defer to `ResizeObserver` via `estimateSize`.
  * - Environments without `ResizeObserver` (e.g. jsdom tests): fall back to
  *   `getBoundingClientRect().height` / `fallback`.
  */
@@ -104,6 +187,7 @@ export function measureVirtualRowHeight<TElement extends HTMLElement>(
   instance: VirtualRowMeasurerInstance<TElement>,
   deferredKeys: Set<string | number | bigint>,
   fallback: () => number,
+  options?: { readonly syncTopOverscan?: boolean },
 ): number {
   if (instance.options.useCachedMeasurements) {
     return fallback();
@@ -127,6 +211,17 @@ export function measureVirtualRowHeight<TElement extends HTMLElement>(
   const cachedSize = instance.itemSizeCache.get(key);
   if (cachedSize !== undefined) {
     return cachedSize;
+  }
+  const isTopOverscan =
+    options?.syncTopOverscan === true &&
+    instance.range != null &&
+    index >= 0 &&
+    index < instance.range.startIndex;
+  if (isTopOverscan && element.isConnected) {
+    const rectHeight = element.getBoundingClientRect().height;
+    if (rectHeight > 0) {
+      return rectHeight;
+    }
   }
   if (typeof ResizeObserver !== "undefined") {
     deferredKeys.add(key);

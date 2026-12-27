@@ -86,24 +86,62 @@ fn resolve_options(
     })
 }
 
+fn allow_service_downgrade(options: &Options) -> bool {
+    crate::installation_layout::current_executable_is_source_checkout_build()
+        || options.dev_web_ui.is_some()
+}
+
 // Called with the Web lifecycle lock held, before GUI clients can connect.
 fn replace_outdated(
     options: &Options,
     changed: bool,
     expected_runtime: Option<&Path>,
 ) -> Result<(), Box<dyn Error>> {
+    replace_outdated_with_policy(
+        options,
+        changed,
+        expected_runtime,
+        allow_service_downgrade(options),
+    )
+}
+
+fn plan_replacement_with_policy(
+    options: &Options,
+    changed: bool,
+    allow_downgrade: bool,
+) -> Result<crate::service_version::ReplacementPlan, Box<dyn Error>> {
     let host = host_service::current_runtime(&options.data);
     let web = web_service::owner(&options.data)?;
-    let host_mismatched = host.as_ref().is_some_and(|(runtime, version)| {
-        runtime != &options.host_runtime || version.as_deref() != Some(env!("CARGO_PKG_VERSION"))
-    });
-    let web_mismatched = web.as_ref().is_some_and(|owner| {
-        !owner.matches_installation(&options.runtime, options.dev_web_ui.as_deref())
-    });
-    if changed || host_mismatched || web_mismatched {
+    crate::service_version::plan_service_replacement(
+        host.as_ref()
+            .map(|(runtime, version)| (runtime.as_path(), version.as_deref())),
+        web.as_ref().map(|owner| {
+            (
+                owner.runtime.as_path(),
+                owner.version.as_str(),
+                owner.matches_installation(&options.runtime, options.dev_web_ui.as_deref()),
+            )
+        }),
+        &options.host_runtime,
+        &options.runtime,
+        env!("CARGO_PKG_VERSION"),
+        changed,
+        allow_downgrade,
+    )
+    .map_err(|error| error as Box<dyn Error>)
+}
+
+fn replace_outdated_with_policy(
+    options: &Options,
+    changed: bool,
+    expected_runtime: Option<&Path>,
+    allow_downgrade: bool,
+) -> Result<(), Box<dyn Error>> {
+    let plan = plan_replacement_with_policy(options, changed, allow_downgrade)?;
+    if plan.stop_web {
         web_service::stop(options, expected_runtime)?;
     }
-    if host_mismatched {
+    if plan.restart_host {
         println!("codexhost: switching Host to this version and installation");
         host_service::run(&options.host_arguments("restart"))?;
     }
@@ -115,12 +153,27 @@ fn ensure_current(
     settings: &[String],
     update_recovery: bool,
 ) -> Result<(), Box<dyn Error>> {
+    ensure_current_with_policy(
+        options,
+        settings,
+        update_recovery,
+        allow_service_downgrade(options),
+    )
+}
+
+fn ensure_current_with_policy(
+    options: &Options,
+    settings: &[String],
+    update_recovery: bool,
+    allow_downgrade: bool,
+) -> Result<(), Box<dyn Error>> {
     let _guard = host_service::lifecycle_lock(&options.data, "web-service-lifecycle.lock")?;
     crate::service_update::ensure_start_allowed(&options.data)?;
     if update_recovery {
         validate_installation(options)?;
     }
     let changed = if !settings.is_empty() {
+        plan_replacement_with_policy(options, false, allow_downgrade)?;
         let mut command = Command::new(&options.node);
         host_service::clean(&mut command);
         let status = command
@@ -143,7 +196,7 @@ fn ensure_current(
     // be scoped to this installation's runtime, or it could stop an orphan
     // from another installation that stop-for-update deliberately left alone.
     let expected_runtime = update_recovery.then_some(options.runtime.as_path());
-    replace_outdated(options, changed, expected_runtime)?;
+    replace_outdated_with_policy(options, changed, expected_runtime, allow_downgrade)?;
     web_service::ensure(options, expected_runtime)
 }
 
@@ -205,7 +258,7 @@ fn open_web_with(
             let mut stdout = io::stdout();
             if prompt_headless_pair_wizard(&mut stdin, &mut stdout, zh)? {
                 drop(stdin);
-                return pair_web(options, &[]);
+                return pair_web(options, &[], allow_service_downgrade(options));
             }
         }
     }
@@ -254,7 +307,17 @@ pub fn prepare_host_for_update(
     host_service::run(&resolved.host_arguments("ensure"))
 }
 
-fn record_failure(error: &dyn std::fmt::Display) {
+fn record_failure(error: &(dyn Error + 'static)) {
+    // The updater owns service recovery. A concurrent launch was deferred
+    // before it could try starting Web, so preserve the last real failure.
+    if error
+        .downcast_ref::<io::Error>()
+        .and_then(io::Error::get_ref)
+        .is_some_and(|cause| cause.is::<crate::service_update::UpdateInProgress>())
+    {
+        return;
+    }
+
     if let Some(data) = data_directory() {
         let _ = fs::create_dir_all(&data);
         let _ = host_service::publish_status(&data.join(web_service::FAILURE), &error.to_string());
@@ -285,7 +348,10 @@ pub fn start_for_launch(options: &LaunchOptions, desktop_root: Option<&Path>) {
     let resolved = match prepare() {
         Ok(options) => options,
         Err(error) => {
-            record_failure(&error);
+            if error.is::<crate::service_version::ServiceDowngradeBlocked>() {
+                eprintln!("codexhost: {error}");
+            }
+            record_failure(error.as_ref());
             return;
         }
     };
@@ -299,7 +365,7 @@ pub fn start_for_launch(options: &LaunchOptions, desktop_root: Option<&Path>) {
             web_service::ensure(&resolved, expected_runtime)
         };
         if let Err(error) = start() {
-            record_failure(&error);
+            record_failure(error.as_ref());
         }
     });
     if let Ok(mut slot) = WEB_STARTUP.lock() {
@@ -662,7 +728,11 @@ pub fn run(action: &str, arguments: &[String]) -> Result<(), Box<dyn Error>> {
         if pair_has_trusted_proxy && !pair_has_public_url {
             return Err("--trusted-proxy requires --public-url".into());
         }
-        return pair_web(&options, &pairing_options);
+        return pair_web(
+            &options,
+            &pairing_options,
+            allow_service_downgrade(&options),
+        );
     }
     if ssh_handshake {
         return crate::ssh_handshake::run(&options);
@@ -672,7 +742,7 @@ pub fn run(action: &str, arguments: &[String]) -> Result<(), Box<dyn Error>> {
         if background {
             let result = ensure_current(&options, &settings, update_recovery);
             if let Err(error) = &result {
-                record_failure(error);
+                record_failure(error.as_ref());
             }
             result
         } else {
@@ -954,7 +1024,31 @@ fn is_host_mismatched(options: &Options) -> bool {
     })
 }
 
-fn pair_web(options: &Options, arguments: &[String]) -> Result<(), Box<dyn Error>> {
+fn restart_web_only_for_pair(
+    options: &Options,
+    allow_downgrade: bool,
+) -> Result<String, Box<dyn Error>> {
+    let _guard = host_service::lifecycle_lock(&options.data, "web-service-lifecycle.lock")?;
+    crate::service_update::ensure_start_allowed(&options.data)?;
+    if is_host_mismatched(options) {
+        return Err(
+            "Shared Host changed while waiting for confirmation; retry pairing when ready.".into(),
+        );
+    }
+    plan_replacement_with_policy(options, false, allow_downgrade)?;
+    web_service::stop(options, None)?;
+    web_service::ensure(options, None)?;
+    Ok(web_service::owner(&options.data)?
+        .ok_or("Web exited before its address could be read")?
+        .access
+        .login_url)
+}
+
+fn pair_web(
+    options: &Options,
+    arguments: &[String],
+    allow_downgrade: bool,
+) -> Result<(), Box<dyn Error>> {
     // Always release web-service-lifecycle.lock before waiting for user input.
     let (mut login_url, running_web_version, web_mismatched, host_mismatched) = {
         let _guard = host_service::lifecycle_lock(&options.data, "web-service-lifecycle.lock")?;
@@ -994,26 +1088,13 @@ fn pair_web(options: &Options, arguments: &[String]) -> Result<(), Box<dyn Error
             VersionMismatchAction::Cancel => return Ok(()),
             VersionMismatchAction::ContinueRunning => {}
             VersionMismatchAction::RestartWebOnly => {
-                let _guard =
-                    host_service::lifecycle_lock(&options.data, "web-service-lifecycle.lock")?;
-                crate::service_update::ensure_start_allowed(&options.data)?;
-                if is_host_mismatched(options) {
-                    return Err(
-                        "Shared Host changed while waiting for confirmation; retry pairing when ready."
-                            .into(),
-                    );
-                }
-                web_service::stop(options, None)?;
-                web_service::ensure(options, None)?;
-                let owner = web_service::owner(&options.data)?
-                    .ok_or("Web exited before its address could be read")?;
-                login_url = owner.access.login_url;
+                login_url = restart_web_only_for_pair(options, allow_downgrade)?;
             }
             VersionMismatchAction::RestartWebAndHost => {
                 let _guard =
                     host_service::lifecycle_lock(&options.data, "web-service-lifecycle.lock")?;
                 crate::service_update::ensure_start_allowed(&options.data)?;
-                replace_outdated(options, false, None)?;
+                replace_outdated_with_policy(options, false, None, allow_downgrade)?;
                 web_service::ensure(options, None)?;
                 let owner = web_service::owner(&options.data)?
                     .ok_or("Web exited before its address could be read")?;
@@ -1398,3 +1479,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "services_tests.rs"]
+mod downgrade_tests;

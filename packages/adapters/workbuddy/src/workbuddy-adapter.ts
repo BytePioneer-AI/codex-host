@@ -4,11 +4,22 @@ import {
   type CodeBuddyInvocationFactory,
   type CodeBuddyRuntimeProfile,
 } from "@codexhost/adapter-codebuddy";
-import type { HarnessResult, HarnessSession, OpenSessionInput } from "@codexhost/harness-adapter";
+import type {
+  HarnessResult,
+  HarnessSession,
+  InspectHarnessAccountInput,
+  OpenSessionInput,
+} from "@codexhost/harness-adapter";
+import type {
+  AccountBalanceSnapshot,
+  AccountCreditsSnapshot,
+  HarnessAccountSnapshot,
+} from "@codexhost/shared-contracts";
 import { workBuddyInvocation } from "./command.js";
 import { workBuddyRuntimeProfile } from "./common.js";
 import type { WorkBuddyDistribution } from "./distribution.js";
 import { WorkBuddyAuthController, type WorkBuddyAuthDependencies } from "./auth.js";
+import { WorkBuddyBalanceService, type WorkBuddyBalanceDependencies } from "./account-balance.js";
 import {
   isTierCatalog,
   loadWorkBuddyProductModels,
@@ -26,11 +37,13 @@ export type WorkBuddyAdapterOptions = Omit<
   distribution?: WorkBuddyDistribution;
   managedRemoteHost?: boolean;
   authDependencies?: WorkBuddyAuthDependencies;
+  balanceDependencies?: WorkBuddyBalanceDependencies;
 };
 
 export class WorkBuddyAdapter extends CodeBuddyAdapter {
   override readonly auth: WorkBuddyAuthController;
   readonly #displayName: string;
+  readonly #accountBalance: WorkBuddyBalanceService;
 
   constructor(options: WorkBuddyAdapterOptions = {}) {
     const {
@@ -39,6 +52,7 @@ export class WorkBuddyAdapter extends CodeBuddyAdapter {
       distribution = "global",
       managedRemoteHost = false,
       authDependencies,
+      balanceDependencies,
       ...codeBuddyOptions
     } = options;
     const environment = { ...(codeBuddyOptions.environment ?? process.env) };
@@ -90,6 +104,13 @@ export class WorkBuddyAdapter extends CodeBuddyAdapter {
       invocationFactory: invocation,
     });
     this.#displayName = baseProfile.displayName;
+    this.#accountBalance = new WorkBuddyBalanceService({
+      distribution,
+      platform,
+      environment,
+      label: baseProfile.displayName,
+      ...(balanceDependencies ? { dependencies: balanceDependencies } : {}),
+    });
     this.auth = new WorkBuddyAuthController({
       distribution,
       environment,
@@ -119,7 +140,36 @@ export class WorkBuddyAdapter extends CodeBuddyAdapter {
     return super.open(input);
   }
 
+  credits(): AccountCreditsSnapshot | null {
+    return this.#accountBalance.credits();
+  }
+
+  refreshCredits(): Promise<AccountCreditsSnapshot | null> {
+    return this.#accountBalance.refreshCredits();
+  }
+
+  balance(): AccountBalanceSnapshot | null {
+    return this.#accountBalance.balance();
+  }
+
+  refreshBalance(): Promise<AccountBalanceSnapshot | null> {
+    return this.#accountBalance.refreshBalance();
+  }
+
+  inspectAccounts(input?: InspectHarnessAccountInput): Promise<readonly HarnessAccountSnapshot[]> {
+    return this.#accountBalance.inspectAccounts(input);
+  }
+
+  inspectAccount(input?: InspectHarnessAccountInput): Promise<HarnessAccountSnapshot | null> {
+    return this.#accountBalance.inspectAccount(input);
+  }
+
+  accountCacheVersion(): string | null {
+    return this.#accountBalance.accountCacheVersion();
+  }
+
   override async close(): Promise<void> {
+    this.#accountBalance.close();
     this.auth.dispose();
     await super.close();
   }

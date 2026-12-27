@@ -70,6 +70,10 @@
   user-select: none;
 }
 
+.canvas[data-annotating="true"] {
+  cursor: crosshair;
+}
+
 /* Framed desktop monitor card: zero-layout-width outer hairline stroke so canvas content
    matches BrowserAgentOverlay .stage to the exact integer CSS pixel. */
 .canvas[data-framed="true"] {

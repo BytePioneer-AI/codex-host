@@ -88,6 +88,8 @@ export default defineConfig({
         "ALL_PROXY",
         "no_proxy",
         "NO_PROXY",
+        "node_use_env_proxy",
+        "NODE_USE_ENV_PROXY",
       ].map((name) => [name, ""]),
     ),
     // Allow explicit `?raw` CSS text imports (e.g. renderer-extension stylesheet regression tests)

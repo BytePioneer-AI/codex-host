@@ -161,6 +161,11 @@ class MockWebSocket {
     const data = JSON.stringify(payload);
     for (const fn of this.listeners.get("message") ?? []) fn({ data });
   }
+
+  emitClose(code = 1006, reason = ""): void {
+    this.readyState = MockWebSocket.CLOSED;
+    for (const fn of this.listeners.get("close") ?? []) fn({ code, reason });
+  }
 }
 
 describe("RemoteFrame element picking after forwarded-to-stream switch", () => {
@@ -183,7 +188,7 @@ describe("RemoteFrame element picking after forwarded-to-stream switch", () => {
     });
   });
 
-  it("waits for an observed stream URL before enabling queued element picking", async () => {
+  async function setupForwardedFrame(displayUrl: string, localUrl = "http://127.0.0.1:54321/") {
     MockWebSocket.instances = [];
     globalThis.WebSocket = MockWebSocket as unknown as typeof WebSocket;
     const baseUrl = "http://127.0.0.1:4400/";
@@ -202,6 +207,7 @@ describe("RemoteFrame element picking after forwarded-to-stream switch", () => {
       current: [],
       setNativeIframe: vi.fn(),
       setEditables: vi.fn(),
+      setAnnotating: vi.fn(),
       dispose: vi.fn(),
     } as unknown as RemotePresentation;
     const direct = {
@@ -210,10 +216,10 @@ describe("RemoteFrame element picking after forwarded-to-stream switch", () => {
 
     const resolveForward = vi.fn(async (): Promise<SidebarBrowserForwardResponse> => ({
       mode: "forwarded",
-      localUrl: "http://127.0.0.1:54321/billing",
-      displayUrl: "http://127.0.0.1:5173/billing",
+      localUrl,
+      displayUrl,
       localPort: 54321,
-      remotePort: 5173,
+      remotePort: 60034,
       remapped: true,
       scope: "local",
     }));
@@ -235,12 +241,24 @@ describe("RemoteFrame element picking after forwarded-to-stream switch", () => {
       },
     );
 
-    const parsed = parseBrowserAddress("http://127.0.0.1:5173/billing");
+    const parsed = parseBrowserAddress(displayUrl);
     if (!parsed.ok) throw new Error("expected valid URL");
     frame.loadUrl(parsed.target);
     await Promise.resolve();
     await Promise.resolve();
     expect(frame.getSnapshot().carrierKind).toBe("forwarded");
+    return { frame };
+  }
+
+  function sentMessages(socket: MockWebSocket): Array<Record<string, unknown>> {
+    return socket.sent.map((raw) => JSON.parse(raw) as Record<string, unknown>);
+  }
+
+  it("waits for an observed stream URL before enabling queued element picking", async () => {
+    const { frame } = await setupForwardedFrame(
+      "http://127.0.0.1:5173/billing",
+      "http://127.0.0.1:54321/billing",
+    );
 
     // Enabling picker while forwarded auto-switches to stream and queues annotate.
     frame.setAnnotate(true);
@@ -258,7 +276,7 @@ describe("RemoteFrame element picking after forwarded-to-stream switch", () => {
       canGoForward: false,
       error: undefined,
     });
-    expect(socket.sent.some((raw) => JSON.parse(raw).type === "annotate")).toBe(false);
+    expect(sentMessages(socket).some((msg) => msg.type === "annotate")).toBe(false);
 
     // Once the navigated URL is observed and finished loading, queued annotate flushes.
     socket.emitMessage({
@@ -270,11 +288,303 @@ describe("RemoteFrame element picking after forwarded-to-stream switch", () => {
       canGoForward: false,
       error: undefined,
     });
-    expect(socket.sent.map((raw) => JSON.parse(raw))).toContainEqual({
+    expect(sentMessages(socket)).toContainEqual({
       type: "annotate",
       enabled: true,
     });
 
     await frame.dispose();
+  });
+
+  it("ignores stale previous-page state before the switched target URL finishes loading", async () => {
+    const { frame } = await setupForwardedFrame("http://127.0.0.1:60034/");
+
+    frame.setAnnotate(true);
+    const socket = MockWebSocket.instances[0]!;
+    socket.emitOpen();
+
+    // Server immediately pushes the previous stream tab's idle state before processing navigate.
+    socket.emitMessage({
+      type: "state",
+      url: "http://127.0.0.1:59912/",
+      title: "Old Page A",
+      loading: false,
+      canGoBack: false,
+      canGoForward: false,
+      error: undefined,
+    });
+    expect(sentMessages(socket).some((msg) => msg.type === "annotate")).toBe(false);
+    expect(frame.getSnapshot().target?.url).toBe("http://127.0.0.1:60034/");
+    expect(frame.getSnapshot().loading).toBe(true);
+
+    // Server begins navigating away from Old Page A to Page B.
+    socket.emitMessage({
+      type: "state",
+      url: "http://127.0.0.1:59912/",
+      title: "Old Page A",
+      loading: true,
+      canGoBack: false,
+      canGoForward: false,
+      error: undefined,
+    });
+    socket.emitMessage({
+      type: "state",
+      url: "http://127.0.0.1:60034/",
+      title: "Page B",
+      loading: true,
+      canGoBack: true,
+      canGoForward: false,
+      error: undefined,
+    });
+    expect(sentMessages(socket).some((msg) => msg.type === "annotate")).toBe(false);
+
+    // Once Page B finishes loading, queued annotate flushes exactly once.
+    socket.emitMessage({
+      type: "state",
+      url: "http://127.0.0.1:60034/",
+      title: "Page B",
+      loading: false,
+      canGoBack: true,
+      canGoForward: false,
+      error: undefined,
+    });
+    expect(sentMessages(socket).filter((msg) => msg.type === "annotate")).toEqual([
+      { type: "annotate", enabled: true },
+    ]);
+
+    await frame.dispose();
+  });
+
+  it("waits for reload to finish when the stream tab already held the same URL", async () => {
+    const { frame } = await setupForwardedFrame("http://127.0.0.1:60034/");
+
+    frame.setAnnotate(true);
+    const socket = MockWebSocket.instances[0]!;
+    socket.emitOpen();
+
+    // Pre-navigate attach() snapshot carries the exact same URL from an earlier stream session.
+    socket.emitMessage({
+      type: "state",
+      url: "http://127.0.0.1:60034/",
+      title: "Page B",
+      loading: false,
+      canGoBack: false,
+      canGoForward: false,
+      error: undefined,
+    });
+    expect(sentMessages(socket).some((msg) => msg.type === "annotate")).toBe(false);
+
+    // Server processes navigate, starts loading, then completes.
+    socket.emitMessage({
+      type: "state",
+      url: "http://127.0.0.1:60034/",
+      title: "Page B",
+      loading: true,
+      canGoBack: false,
+      canGoForward: false,
+      error: undefined,
+    });
+    expect(sentMessages(socket).some((msg) => msg.type === "annotate")).toBe(false);
+
+    socket.emitMessage({
+      type: "state",
+      url: "http://127.0.0.1:60034/",
+      title: "Page B",
+      loading: false,
+      canGoBack: false,
+      canGoForward: false,
+      error: undefined,
+    });
+    expect(sentMessages(socket).filter((msg) => msg.type === "annotate")).toEqual([
+      { type: "annotate", enabled: true },
+    ]);
+
+    await frame.dispose();
+  });
+
+  it("enables queued element picking after a redirected navigation completes", async () => {
+    const { frame } = await setupForwardedFrame("http://127.0.0.1:60034/");
+
+    frame.setAnnotate(true);
+    const socket = MockWebSocket.instances[0]!;
+    socket.emitOpen();
+
+    // Stale attach() state for Old Page A must be ignored.
+    socket.emitMessage({
+      type: "state",
+      url: "http://127.0.0.1:59912/",
+      title: "Old Page A",
+      loading: false,
+      canGoBack: false,
+      canGoForward: false,
+      error: undefined,
+    });
+    expect(sentMessages(socket).some((msg) => msg.type === "annotate")).toBe(false);
+
+    // Navigation starts, redirects to a different origin/path, and finishes.
+    socket.emitMessage({
+      type: "state",
+      url: "http://127.0.0.1:59912/",
+      title: "Old Page A",
+      loading: true,
+      canGoBack: false,
+      canGoForward: false,
+      error: undefined,
+    });
+    socket.emitMessage({
+      type: "state",
+      url: "https://sso.example.com/login",
+      title: "Sign In",
+      loading: true,
+      canGoBack: true,
+      canGoForward: false,
+      error: undefined,
+    });
+    expect(sentMessages(socket).some((msg) => msg.type === "annotate")).toBe(false);
+
+    socket.emitMessage({
+      type: "state",
+      url: "https://sso.example.com/login",
+      title: "Sign In",
+      loading: false,
+      canGoBack: true,
+      canGoForward: false,
+      error: undefined,
+    });
+    expect(frame.getSnapshot().target?.url).toBe("https://sso.example.com/login");
+    expect(sentMessages(socket).filter((msg) => msg.type === "annotate")).toEqual([
+      { type: "annotate", enabled: true },
+    ]);
+
+    await frame.dispose();
+  });
+
+  it("matches normalized target URLs without requiring an intermediate loading frame", async () => {
+    const { frame } = await setupForwardedFrame("http://LOCALHOST:80/billing");
+
+    frame.setAnnotate(true);
+    const socket = MockWebSocket.instances[0]!;
+    socket.emitOpen();
+
+    // Stale attach() snapshot for an unrelated page is ignored.
+    socket.emitMessage({
+      type: "state",
+      url: "http://127.0.0.1:59912/",
+      title: "Old Page A",
+      loading: false,
+      canGoBack: false,
+      canGoForward: false,
+      error: undefined,
+    });
+    expect(sentMessages(socket).some((msg) => msg.type === "annotate")).toBe(false);
+
+    // Server reports canonicalized URL directly once settled.
+    socket.emitMessage({
+      type: "state",
+      url: "http://localhost/billing",
+      title: "Billing",
+      loading: false,
+      canGoBack: false,
+      canGoForward: false,
+      error: undefined,
+    });
+    expect(sentMessages(socket).filter((msg) => msg.type === "annotate")).toEqual([
+      { type: "annotate", enabled: true },
+    ]);
+
+    await frame.dispose();
+  });
+
+  it("handles repeated enable clicks and cancel while waiting for switched navigation", async () => {
+    const { frame } = await setupForwardedFrame("http://127.0.0.1:60034/");
+
+    frame.setAnnotate(true);
+    const socket = MockWebSocket.instances[0]!;
+    socket.emitOpen();
+
+    // Stale previous-page state arrives; a repeated enable click must still wait.
+    socket.emitMessage({
+      type: "state",
+      url: "http://127.0.0.1:59912/",
+      title: "Old Page A",
+      loading: false,
+      canGoBack: false,
+      canGoForward: false,
+      error: undefined,
+    });
+    frame.setAnnotate(true);
+    expect(sentMessages(socket).some((msg) => msg.type === "annotate")).toBe(false);
+
+    // Canceling before navigation completes prevents annotate from enabling afterward.
+    frame.setAnnotate(false);
+    socket.emitMessage({
+      type: "state",
+      url: "http://127.0.0.1:60034/",
+      title: "Page B",
+      loading: false,
+      canGoBack: false,
+      canGoForward: false,
+      error: undefined,
+    });
+    expect(sentMessages(socket).filter((msg) => msg.type === "annotate")).toEqual([
+      { type: "annotate", enabled: false },
+    ]);
+
+    await frame.dispose();
+  });
+
+  it("clears queued element picking on navigation error or socket close", async () => {
+    // 1) Navigation error clears pendingAnnotate and does not trigger on later idle state.
+    const { frame: errorFrame } = await setupForwardedFrame("http://127.0.0.1:60034/");
+    errorFrame.setAnnotate(true);
+    const errorSocket = MockWebSocket.instances[0]!;
+    errorSocket.emitOpen();
+    errorSocket.emitMessage({
+      type: "state",
+      url: "http://127.0.0.1:59912/",
+      title: "Old Page A",
+      loading: false,
+      canGoBack: false,
+      canGoForward: false,
+      error: undefined,
+    });
+    errorSocket.emitMessage({
+      type: "state",
+      url: "http://127.0.0.1:59912/",
+      title: "Old Page A",
+      loading: false,
+      canGoBack: false,
+      canGoForward: false,
+      error: "net::ERR_CONNECTION_REFUSED",
+    });
+    errorSocket.emitMessage({
+      type: "state",
+      url: "http://127.0.0.1:60034/",
+      title: "Page B",
+      loading: false,
+      canGoBack: false,
+      canGoForward: false,
+      error: undefined,
+    });
+    expect(sentMessages(errorSocket).some((msg) => msg.type === "annotate")).toBe(false);
+    await errorFrame.dispose();
+
+    // 2) Socket close clears pendingAnnotate before navigation completes.
+    const { frame: closeFrame } = await setupForwardedFrame("http://127.0.0.1:60034/");
+    closeFrame.setAnnotate(true);
+    const closeSocket = MockWebSocket.instances[0]!;
+    closeSocket.emitOpen();
+    closeSocket.emitMessage({
+      type: "state",
+      url: "http://127.0.0.1:59912/",
+      title: "Old Page A",
+      loading: false,
+      canGoBack: false,
+      canGoForward: false,
+      error: undefined,
+    });
+    closeSocket.emitClose(1006, "network dropped");
+    expect(sentMessages(closeSocket).some((msg) => msg.type === "annotate")).toBe(false);
+    await closeFrame.dispose();
   });
 });

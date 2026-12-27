@@ -2405,4 +2405,60 @@ describe("usage statistics 4-zone ledger overhaul", () => {
       reloaded.dispose();
     }
   });
+
+  it("clears persisted localStorage snapshot when the default local view receives a complete empty result", async () => {
+    vi.useFakeTimers();
+    clearUsageStatisticsSwrCache(document);
+    const seed = mountPage(
+      vi.fn<RendererUsageStatisticsRequest>((method) => {
+        if (method === "codexhost/harness/plugins/list") return Promise.resolve({ plugins: [] });
+        return Promise.resolve(makeResult({ totals: totals(3, 9.5, 300) }));
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    seed.dispose();
+    expect(
+      window.localStorage.getItem("codexhost.console.usageStatistics.snapshot.v1"),
+    ).not.toBeNull();
+
+    const followUp = deferred<UsageStatisticsResult>();
+    const refreshed = mountPage(
+      vi.fn<RendererUsageStatisticsRequest>((method, params) => {
+        if (method === "codexhost/harness/plugins/list") return Promise.resolve({ plugins: [] });
+        const typed = params as UsageStatisticsParams;
+        if (!typed.waitForRefresh) {
+          return Promise.resolve(
+            makeResult({
+              reading: { complete: false, sources: 4, read: 2 },
+              totals: totals(0, 0, 0),
+            }),
+          );
+        }
+        return followUp.promise;
+      }),
+    );
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      // Incomplete empty result must not evict the previously persisted snapshot.
+      expect(
+        window.localStorage.getItem("codexhost.console.usageStatistics.snapshot.v1"),
+      ).not.toBeNull();
+
+      await vi.advanceTimersByTimeAsync(50);
+      followUp.resolve(
+        makeResult({
+          reading: { complete: true, sources: 4, read: 4 },
+          totals: totals(0, 0, 0),
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      // Complete empty result removes the stale persisted snapshot so reloads will not flash it.
+      expect(
+        window.localStorage.getItem("codexhost.console.usageStatistics.snapshot.v1"),
+      ).toBeNull();
+      expect(refreshed.content.querySelector('[data-tile="cost"]')).toBeNull();
+    } finally {
+      refreshed.dispose();
+    }
+  });
 });

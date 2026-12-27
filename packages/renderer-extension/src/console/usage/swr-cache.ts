@@ -201,11 +201,15 @@ function writePersistedSnapshot(
   key: UsageStatisticsSwrKey,
   snapshot: CachedUsageStatisticsSnapshot,
 ): void {
-  if (
-    !isPersistableDefaultKey(key) ||
-    !snapshot.result.reading.complete ||
-    snapshot.result.totals.requests <= 0
-  ) {
+  if (!isPersistableDefaultKey(key) || !snapshot.result.reading.complete) {
+    return;
+  }
+  if (snapshot.result.totals.requests <= 0) {
+    try {
+      window.localStorage.removeItem(scopedStorageKey(SNAPSHOT_STORAGE_KEY));
+    } catch {
+      // Ignore unavailable storage.
+    }
     return;
   }
   try {

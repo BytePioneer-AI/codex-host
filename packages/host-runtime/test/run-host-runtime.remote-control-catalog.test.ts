@@ -72,7 +72,12 @@ vi.mock("../src/model-prices.js", () => ({
   },
   defaultModelPriceDirectory: () => "/synthetic/prices",
 }));
-vi.mock("../src/usage-statistics.js", () => ({ UsageStatistics: vi.fn() }));
+vi.mock("../src/usage-statistics.js", () => ({
+  UsageStatistics: class {
+    scheduleWarmup = vi.fn();
+    close = vi.fn();
+  },
+}));
 vi.mock("../src/remote-control-app-server.js", () => ({
   createRemoteControlAppServerPlan: vi.fn(
     ({ environment }: { environment: NodeJS.ProcessEnv }) => ({

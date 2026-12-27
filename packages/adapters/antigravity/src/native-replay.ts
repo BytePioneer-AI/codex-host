@@ -411,6 +411,7 @@ export function decodeNativeHistory(db: DatabaseSync, options?: DecodeNativeHist
   let lastOwner: OwnerKind = "foreground";
   let candidate: WakeCandidate | undefined;
   let wake: ActiveWake | undefined;
+  const discardedUnsettledWakeSteps: number[] = [];
   let userInsertIndex: number | undefined;
   let routingToUser = false;
   let finalPlanner = false;
@@ -429,11 +430,20 @@ export function decodeNativeHistory(db: DatabaseSync, options?: DecodeNativeHist
       }
     }
   };
-  const endWake = () => {
+  const endWake = (promote = false) => {
     if (wake && !wake.settled) {
       events.length = wake.eventIndex;
       eventTimestamps.length = wake.eventIndex;
+      const continuationIdx = interleavedPromptSteps.get(wake.stepIndex);
+      if (continuationIdx !== undefined) {
+        lastUserStepIndex = Math.max(lastUserStepIndex, continuationIdx);
+      }
       interleavedPromptSteps.delete(wake.stepIndex);
+      discardedUnsettledWakeSteps.push(wake.stepIndex);
+    } else if (wake?.settled) {
+      discardedUnsettledWakeSteps.length = 0;
+    } else if (!promote && candidate) {
+      discardedUnsettledWakeSteps.push(candidate.stepIndex);
     }
     if (userInsertIndex !== undefined && userInsertIndex >= events.length) {
       userInsertIndex = undefined;
@@ -496,6 +506,7 @@ export function decodeNativeHistory(db: DatabaseSync, options?: DecodeNativeHist
     const nativeTurnIndex = row.step_type === USER_INPUT ? turnCount++ : undefined;
     if (nativeTurnIndex !== undefined) {
       endWake();
+      discardedUnsettledWakeSteps.length = 0;
       run = "";
       foregroundRuns = new Set();
       inPromptRuns = new Set();
@@ -505,7 +516,7 @@ export function decodeNativeHistory(db: DatabaseSync, options?: DecodeNativeHist
       finalPlanner = false;
       userInsertIndex = undefined;
       routingToUser = false;
-      lastUserStepIndex = -1;
+      lastUserStepIndex = idx;
       userToolCalls = new Map();
       toolCalls = userToolCalls;
     }
@@ -680,7 +691,7 @@ export function decodeNativeHistory(db: DatabaseSync, options?: DecodeNativeHist
             createdAtMs,
           } = candidate;
           const promotedCandidate = candidate;
-          endWake();
+          endWake(true);
           routingToUser = false;
           if (turnCount > 0 && userInsertIndex === undefined) userInsertIndex = events.length;
           wake = {
@@ -877,8 +888,35 @@ export function decodeNativeHistory(db: DatabaseSync, options?: DecodeNativeHist
       }
     }
   }
+  let maxUserStepIndex = lastUserStepIndex;
+  for (const continuationIdx of interleavedPromptSteps.values()) {
+    if (continuationIdx > maxUserStepIndex) maxUserStepIndex = continuationIdx;
+  }
+  let unsettledWakeStepIndex: number | undefined;
+  if (!wake?.settled) {
+    for (const candidateStep of [
+      ...discardedUnsettledWakeSteps,
+      wake && !wake.settled ? wake.stepIndex : undefined,
+      candidate?.stepIndex,
+    ]) {
+      if (
+        candidateStep !== undefined &&
+        candidateStep > maxUserStepIndex &&
+        (unsettledWakeStepIndex === undefined || candidateStep < unsettledWakeStepIndex)
+      ) {
+        unsettledWakeStepIndex = candidateStep;
+      }
+    }
+  }
   endWake();
   const wakeWatermark =
     events.findLast((event) => event.type === "history.autonomous")?.stepIndex ?? -1;
-  return { events, eventTimestamps, turnCount, wakeWatermark, interleavedPromptSteps };
+  return {
+    events,
+    eventTimestamps,
+    turnCount,
+    wakeWatermark,
+    interleavedPromptSteps,
+    ...(unsettledWakeStepIndex !== undefined ? { unsettledWakeStepIndex } : {}),
+  };
 }

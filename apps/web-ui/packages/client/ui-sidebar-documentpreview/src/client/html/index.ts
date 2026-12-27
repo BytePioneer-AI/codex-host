@@ -2,10 +2,8 @@
 import type { Context } from "@deepseek-ai/cordis";
 import type {} from "../index.ts";
 import type { DocumentPreviewDefinition } from "../document/registry.ts";
-import { hostFileOf } from "../rpc.ts";
 import { LazyHtmlBody } from "./LazyHtmlBody.tsx";
 import type { HtmlBodyInjected } from "./HtmlBody.tsx";
-import type {} from "@deepseek-ai/dsh-client-ui-settings/client";
 import { loaders as localeLoaders } from "./locales.ts";
 
 /** HTML implementation identity, shared by metadata and the keyed slot. */
@@ -43,16 +41,8 @@ export function apply(ctx: Context): void {
           key: HTML_BODY_ID,
           locale: "documentHtml",
           inject: (): HtmlBodyInjected => ({
-            hooks: { interactivePreview: ctx.configForms.developerTools.enabled },
-            readRelated: (address, relativePath, signal) => {
-              const file = hostFileOf(address);
-              return ctx.remote.workspaceFiles.readBytes(
-                file.sessionId,
-                relativePath,
-                { baseFile: file.path },
-                signal,
-              );
-            },
+            read: (sessionId, path, options, signal) =>
+              ctx.remote.workspaceFiles.readBytes(sessionId, path, options, signal),
           }),
         },
         LazyHtmlBody,

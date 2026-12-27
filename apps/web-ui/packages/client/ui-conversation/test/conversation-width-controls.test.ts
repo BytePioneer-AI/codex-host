@@ -232,4 +232,83 @@ describe("ConversationWidthControls", () => {
     });
     expect(appEl.hasAttribute("data-width-dragging")).toBe(false);
   });
+
+  it("restores --dsh-chat-user-width on a pure vertical move after external overwrite", async () => {
+    const handle = await renderControls();
+    installPointerCapture(handle);
+
+    handle.dispatchEvent(createPointerEvent("pointerdown", { clientX: 500, clientY: 220 }));
+    handle.dispatchEvent(createPointerEvent("pointermove", { clientX: 515, clientY: 240 }));
+    expect(bodyEl.style.getPropertyValue("--dsh-chat-user-width")).toBe("798px");
+
+    // Simulate a sidebar animation rewriting the inline variable mid-drag.
+    bodyEl.style.setProperty("--dsh-chat-user-width", "720px");
+    handle.dispatchEvent(createPointerEvent("pointermove", { clientX: 515, clientY: 280 }));
+    expect(bodyEl.style.getPropertyValue("--dsh-chat-user-width")).toBe("798px");
+
+    handle.dispatchEvent(createPointerEvent("pointercancel", { clientX: 515, clientY: 280 }));
+    expect(appEl.hasAttribute("data-width-dragging")).toBe(false);
+  });
+
+  it("clamps committed preference against current body.offsetWidth on pointerup", async () => {
+    const handle = await renderControls();
+    installPointerCapture(handle);
+
+    handle.dispatchEvent(createPointerEvent("pointerdown", { clientX: 500, clientY: 220 }));
+    // Drag outward +100px => +200px from 768px => 968px (fits within 1200 - 176 = 1024).
+    handle.dispatchEvent(createPointerEvent("pointermove", { clientX: 600, clientY: 220 }));
+    expect(bodyEl.style.getPropertyValue("--dsh-chat-user-width")).toBe("968px");
+
+    // Container shrinks before release: max becomes 1000 - 176 = 824.
+    bodyWidthValue = 1000;
+    handle.dispatchEvent(createPointerEvent("pointerup", { clientX: 600, clientY: 220 }));
+    expect(localStorage.getItem(WIDTH_PREF_KEY)).toBe("824");
+    expect(bodyEl.style.getPropertyValue("--dsh-chat-user-width")).toBe("824px");
+    expect(appEl.hasAttribute("data-width-dragging")).toBe(false);
+  });
+
+  it("does not strand data-width-dragging when localStorage throws during start, commit, or end", async () => {
+    const handle = await renderControls();
+    installPointerCapture(handle);
+
+    const storageProto = Object.getPrototypeOf(localStorage) as Storage;
+    const errors: unknown[] = [];
+    const onError = (event: ErrorEvent) => {
+      event.preventDefault();
+      errors.push(event.error);
+    };
+    window.addEventListener("error", onError);
+    try {
+      // Throw when reading preference on start: data-width-dragging must not be set.
+      vi.spyOn(storageProto, "getItem").mockImplementationOnce(() => {
+        throw new Error("read failed");
+      });
+      handle.dispatchEvent(createPointerEvent("pointerdown", { clientX: 500, clientY: 220 }));
+      expect(errors).toHaveLength(1);
+      expect(appEl.hasAttribute("data-width-dragging")).toBe(false);
+
+      // Start cleanly, then throw when committing preference on pointerup.
+      handle.dispatchEvent(createPointerEvent("pointerdown", { clientX: 500, clientY: 220 }));
+      expect(appEl.hasAttribute("data-width-dragging")).toBe(true);
+      handle.dispatchEvent(createPointerEvent("pointermove", { clientX: 520, clientY: 220 }));
+      vi.spyOn(storageProto, "setItem").mockImplementationOnce(() => {
+        throw new Error("quota exceeded");
+      });
+      handle.dispatchEvent(createPointerEvent("pointerup", { clientX: 520, clientY: 220 }));
+      expect(errors).toHaveLength(2);
+      expect(appEl.hasAttribute("data-width-dragging")).toBe(false);
+
+      // Start cleanly, then throw when reading preference inside publishWidths during onEnd.
+      handle.dispatchEvent(createPointerEvent("pointerdown", { clientX: 500, clientY: 220 }));
+      expect(appEl.hasAttribute("data-width-dragging")).toBe(true);
+      vi.spyOn(storageProto, "getItem").mockImplementationOnce(() => {
+        throw new Error("read failed on end");
+      });
+      handle.dispatchEvent(createPointerEvent("pointercancel", { clientX: 500, clientY: 220 }));
+      expect(errors).toHaveLength(3);
+      expect(appEl.hasAttribute("data-width-dragging")).toBe(false);
+    } finally {
+      window.removeEventListener("error", onError);
+    }
+  });
 });

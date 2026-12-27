@@ -121,8 +121,11 @@ function WidthHandle(props: {
     target.releasePointerCapture(event.pointerId);
     latest.current = event.clientX;
     // A press-only gesture must not overwrite a wider preference with its window-clamped display value.
-    if (latest.current !== origin.current) callbacks.current.onCommit(outwardWidth());
-    callbacks.current.onEnd();
+    try {
+      if (latest.current !== origin.current) callbacks.current.onCommit(outwardWidth());
+    } finally {
+      callbacks.current.onEnd();
+    }
   }, []);
   const onPointerCancel = useCallback(
     (event: React.PointerEvent<HTMLDivElement>) => {
@@ -265,23 +268,21 @@ export function ConversationWidthControls({
 
   const dragBodyWidthRef = useRef(0);
   const dragAppRootRef = useRef<Element | null>(null);
-  const lastDragUserWidthRef = useRef<string | null>(null);
 
   const onStart = useCallback((): number => {
     const body = resolveBody();
     if (body === null) {
       dragBodyWidthRef.current = 0;
       dragAppRootRef.current = null;
-      lastDragUserWidthRef.current = null;
       return 680;
     }
     const bodyWidth = body.offsetWidth;
-    dragBodyWidthRef.current = bodyWidth;
+    const baseWidth = resolveContentWidth(bodyWidth, readWidthPreference());
     const appRoot = body.closest(SHELL_APP_SELECTOR);
+    dragBodyWidthRef.current = bodyWidth;
     dragAppRootRef.current = appRoot;
     appRoot?.setAttribute("data-width-dragging", "");
-    lastDragUserWidthRef.current = null;
-    return resolveContentWidth(bodyWidth, readWidthPreference());
+    return baseWidth;
   }, [resolveBody]);
   const onDrag = useCallback(
     (width: number): void => {
@@ -289,8 +290,6 @@ export function ConversationWidthControls({
       if (body === null) return;
       const bodyWidth = dragBodyWidthRef.current;
       const nextUser = `${Math.round(resolveContentWidth(bodyWidth, width))}px`;
-      if (lastDragUserWidthRef.current === nextUser) return;
-      lastDragUserWidthRef.current = nextUser;
       if (body.style.getPropertyValue("--dsh-chat-user-width") !== nextUser) {
         body.style.setProperty("--dsh-chat-user-width", nextUser);
       }
@@ -301,8 +300,10 @@ export function ConversationWidthControls({
     (width: number): void => {
       const body = resolveBody();
       if (body === null) return;
-      const bodyWidth = dragBodyWidthRef.current || body.offsetWidth;
-      localStorage.setItem(WIDTH_PREF_KEY, `${Math.round(resolveContentWidth(bodyWidth, width))}`);
+      localStorage.setItem(
+        WIDTH_PREF_KEY,
+        `${Math.round(resolveContentWidth(body.offsetWidth, width))}`,
+      );
     },
     [resolveBody],
   );
@@ -311,9 +312,11 @@ export function ConversationWidthControls({
     const appRoot = dragAppRootRef.current;
     dragAppRootRef.current = null;
     dragBodyWidthRef.current = 0;
-    lastDragUserWidthRef.current = null;
-    if (body !== null) publishWidths(body, body.offsetWidth);
-    appRoot?.removeAttribute("data-width-dragging");
+    try {
+      if (body !== null) publishWidths(body, body.offsetWidth);
+    } finally {
+      appRoot?.removeAttribute("data-width-dragging");
+    }
   }, [resolveBody, publishWidths]);
 
   const probe = container === null ? <span ref={probeRef} hidden /> : null;

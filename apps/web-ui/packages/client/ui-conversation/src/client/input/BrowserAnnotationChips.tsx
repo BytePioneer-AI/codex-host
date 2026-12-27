@@ -1,16 +1,16 @@
 /**
- * Composer tray of picked sidebar-browser elements with desktop hover preview
- * and click-to-edit per-element note popover.
+ * Composer strip of picked sidebar-browser elements with a quiet hover preview
+ * and a lightweight CodexHost-native inline note popover on click.
  */
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
 import clsx from "clsx";
 import {
   Cancel01Icon,
   CursorRectangleSelection01Icon,
+  Delete02Icon,
   Globe02Icon,
-  Note01Icon,
 } from "@hugeicons/core-free-icons";
 import {
   BROWSER_ANNOTATION_LIMITS,
@@ -31,11 +31,13 @@ import css from "./BrowserAnnotationChips.module.css";
 /** Stable empty array for sessions without picked browser elements. */
 export const EMPTY_BROWSER_ANNOTATIONS: readonly BrowserElementAnnotation[] = [];
 
-const CARD_WIDTH = 340;
-const CARD_GAP = 8;
+const PREVIEW_WIDTH = 296;
+const EDIT_WIDTH = 316;
+const CARD_GAP = 6;
 const VIEWPORT_MARGIN = 8;
-const HOVER_OPEN_DELAY_MS = 180;
+const HOVER_OPEN_DELAY_MS = 200;
 const HOVER_CLOSE_DELAY_MS = 140;
+const NOTE_MAX_HEIGHT = 104;
 
 interface PopoverPosition {
   readonly left: number;
@@ -50,16 +52,24 @@ type OpenState = {
   readonly mode: "hover" | "edit";
 };
 
-function computePopoverPosition(anchor: HTMLElement): PopoverPosition {
+function supportsFieldSizingContent(): boolean {
+  return (
+    typeof CSS !== "undefined" &&
+    typeof CSS.supports === "function" &&
+    CSS.supports("field-sizing", "content")
+  );
+}
+
+function computePopoverPosition(anchor: HTMLElement, maxWidth: number): PopoverPosition {
   const rect = anchor.getBoundingClientRect();
-  const width = Math.min(CARD_WIDTH, window.innerWidth - VIEWPORT_MARGIN * 2);
+  const width = Math.min(maxWidth, window.innerWidth - VIEWPORT_MARGIN * 2);
   const left = Math.max(
     VIEWPORT_MARGIN,
     Math.min(rect.left, window.innerWidth - width - VIEWPORT_MARGIN),
   );
   const above = Math.max(0, rect.top - CARD_GAP - VIEWPORT_MARGIN);
   const below = Math.max(0, window.innerHeight - rect.bottom - CARD_GAP - VIEWPORT_MARGIN);
-  const preferAbove = above >= 220 || above >= below;
+  const preferAbove = above >= 160 || above >= below;
   return {
     left,
     width,
@@ -70,60 +80,72 @@ function computePopoverPosition(anchor: HTMLElement): PopoverPosition {
   };
 }
 
-function BrowserElementDetails({
+function elementMetaLine(item: BrowserElementAnnotation): string {
+  const parts: string[] = [`<${item.tag}>`];
+  if (item.role && item.role !== item.tag) parts.push(item.role);
+  if (item.rect.width > 0 || item.rect.height > 0) {
+    parts.push(`${String(Math.round(item.rect.width))} × ${String(Math.round(item.rect.height))}`);
+  }
+  return parts.join(" · ");
+}
+
+function BrowserElementHoverBody({
   item,
   t,
 }: {
   readonly item: BrowserElementAnnotation;
   readonly t: TranslateNS<"conversation">;
 }): ReactNode {
+  const label = browserAnnotationLabel(item);
   const attrEntries = Object.entries(item.attributes).filter(
     (entry): entry is [string, string] => typeof entry[1] === "string" && entry[1] !== "",
   );
-  const sizeText = `${String(Math.round(item.rect.width))} × ${String(Math.round(item.rect.height))}`;
+  const showTextExcerpt = Boolean(item.text && item.text.trim() !== label.trim());
+
   return (
     <>
-      <div className={css.popoverHeader}>
+      <div className={css.previewPage}>
         <UiIcon
           icon={Globe02Icon}
-          size={13}
-          strokeWidth={1.7}
-          className={css.popoverGlobe}
+          size={12}
+          strokeWidth={1.65}
+          className={css.previewGlobe}
           aria-hidden="true"
         />
-        <div className={css.popoverPageMeta}>
-          {item.pageTitle && <div className={css.popoverPageTitle}>{item.pageTitle}</div>}
-          <div className={css.popoverUrl}>{item.url}</div>
+        <div className={css.previewPageMeta}>
+          {item.pageTitle && <div className={css.previewPageTitle}>{item.pageTitle}</div>}
+          <div className={css.previewUrl}>{item.url}</div>
         </div>
       </div>
-      <div className={css.metaRow}>
-        <code className={css.metaBadge}>{`<${item.tag}>`}</code>
-        {item.role && <span className={css.metaBadge}>{item.role}</span>}
-        <span className={css.metaSize}>{sizeText}</span>
-      </div>
-      <div className={css.section}>
-        <div className={css.sectionLabel}>{t("browserAnnotation.selector")}</div>
-        <code className={css.selectorCode}>{item.selector}</code>
-      </div>
-      {item.text && (
-        <div className={css.section}>
-          <div className={css.sectionLabel}>{t("browserAnnotation.visibleText")}</div>
-          <div className={css.detailText}>{item.text}</div>
+
+      <div className={css.locatorBlock}>
+        <div className={css.locatorMeta}>
+          <span>{t("browserAnnotation.selector")}</span>
+          <span className={css.metaLine}>{elementMetaLine(item)}</span>
         </div>
-      )}
+        <code className={css.selectorWell}>{item.selector}</code>
+      </div>
+
+      {showTextExcerpt && <blockquote className={css.excerpt}>{item.text}</blockquote>}
+
       {attrEntries.length > 0 && (
-        <div className={css.section}>
-          <div className={css.sectionLabel}>{t("browserAnnotation.attributes")}</div>
-          <div className={css.attrList}>
-            {attrEntries.map(([key, value]) => (
-              <span key={key} className={css.attrItem}>
-                <span className={css.attrKey}>{key}</span>
-                <span className={css.attrVal}>{value}</span>
-              </span>
-            ))}
-          </div>
+        <div className={css.attrRow}>
+          {attrEntries.map(([key, value]) => (
+            <span key={key} className={css.attrPair}>
+              <span className={css.attrKey}>{`${key}=`}</span>
+              <span className={css.attrVal}>{JSON.stringify(value)}</span>
+            </span>
+          ))}
         </div>
       )}
+
+      <div className={css.previewFoot}>
+        {item.note ? (
+          <div className={css.previewNote}>{item.note}</div>
+        ) : (
+          <div className={css.hoverHint}>{t("browserAnnotation.clickToAddNote")}</div>
+        )}
+      </div>
     </>
   );
 }
@@ -157,7 +179,10 @@ function BrowserAnnotationPopover({
   const fieldRef = useRef<HTMLTextAreaElement>(null);
   const compositionRef = useRef<ReturnType<typeof observeComposition> | null>(null);
   const [draft, setDraft] = useState(item.note ?? "");
-  const [position, setPosition] = useState<PopoverPosition>(() => computePopoverPosition(anchor));
+  const cardMaxWidth = mode === "edit" ? EDIT_WIDTH : PREVIEW_WIDTH;
+  const [position, setPosition] = useState<PopoverPosition>(() =>
+    computePopoverPosition(anchor, cardMaxWidth),
+  );
 
   useEffect(() => {
     setDraft(item.note ?? "");
@@ -167,7 +192,9 @@ function BrowserAnnotationPopover({
 
   useEffect(() => {
     const place = (): void => {
-      if (anchorRef.current.isConnected) setPosition(computePopoverPosition(anchorRef.current));
+      if (anchorRef.current.isConnected) {
+        setPosition(computePopoverPosition(anchorRef.current, cardMaxWidth));
+      }
     };
     place();
     window.addEventListener("resize", place);
@@ -176,7 +203,7 @@ function BrowserAnnotationPopover({
       window.removeEventListener("resize", place);
       window.removeEventListener("scroll", place, true);
     };
-  }, [anchor, mode]);
+  }, [anchor, cardMaxWidth]);
 
   useEffect(() => {
     if (mode !== "edit") return;
@@ -204,6 +231,14 @@ function BrowserAnnotationPopover({
     field.setSelectionRange(field.value.length, field.value.length);
   }, [mode, item.id, disabled]);
 
+  useLayoutEffect(() => {
+    if (mode !== "edit") return;
+    const field = fieldRef.current;
+    if (field === null || supportsFieldSizingContent()) return;
+    field.style.height = "auto";
+    field.style.height = `${String(Math.min(field.scrollHeight, NOTE_MAX_HEIGHT))}px`;
+  }, [mode, draft]);
+
   const commit = (): void => {
     if (disabled) return;
     const trimmed = draft.trim();
@@ -211,17 +246,24 @@ function BrowserAnnotationPopover({
   };
 
   const label = browserAnnotationLabel(item);
+  const subtitleSource = item.pageTitle || browserAnnotationHost(item.url);
+  const subtitleMeta = elementMetaLine(item);
 
   return createPortal(
     <div
       ref={cardRef}
-      className={css.popover}
+      className={clsx(css.popover, mode === "edit" && css.popoverEdit)}
       role={mode === "edit" ? "dialog" : "tooltip"}
       aria-label={label}
       data-hover-card=""
       data-browser-annotation-popover={mode}
       onMouseEnter={onMouseEnter}
       onMouseLeave={onMouseLeave}
+      onMouseDown={(event) => {
+        if (mode === "edit" && event.target !== fieldRef.current) {
+          event.preventDefault();
+        }
+      }}
       style={{
         left: position.left,
         width: position.width,
@@ -230,37 +272,60 @@ function BrowserAnnotationPopover({
         ...(position.bottom === undefined ? {} : { bottom: position.bottom }),
       }}
     >
-      <BrowserElementDetails item={item} t={t} />
       {mode === "hover" ? (
-        item.note ? (
-          <div className={css.section}>
-            <div className={css.sectionLabel}>{t("browserAnnotation.noteLabel")}</div>
-            <div className={css.detailText}>{item.note}</div>
-          </div>
-        ) : (
-          <div className={css.hoverHint}>{t("browserAnnotation.clickToAddNote")}</div>
-        )
+        <BrowserElementHoverBody item={item} t={t} />
       ) : (
         <>
-          <div className={css.section}>
-            <div className={css.noteHeaderRow}>
-              <label className={css.sectionLabel} htmlFor={`browser-note-${item.id}`}>
-                {t("browserAnnotation.noteLabel")}
-              </label>
-              {draft.length > 350 && (
-                <span className={css.charCount}>
-                  {`${String(draft.length)}/${String(BROWSER_ANNOTATION_LIMITS.note)}`}
-                </span>
+          <div className={css.editHead}>
+            <div className={css.editMeta}>
+              <div className={css.editTitleRow}>
+                <span className={css.editTitle}>{label}</span>
+                {item.selector !== label && (
+                  <code className={css.editSelector}>{item.selector}</code>
+                )}
+              </div>
+              {(subtitleSource !== "" || subtitleMeta !== "") && (
+                <div className={css.editSub}>
+                  {subtitleSource !== "" && (
+                    <span className={css.editSubSource}>{subtitleSource}</span>
+                  )}
+                  <span className={css.editSubMeta}>{subtitleMeta}</span>
+                </div>
               )}
             </div>
+            <div className={css.editHeadActions}>
+              <button
+                type="button"
+                className={css.headDangerBtn}
+                disabled={disabled}
+                aria-label={t("browserAnnotation.remove", { label })}
+                title={t("browserAnnotation.removeAction")}
+                onClick={onRemove}
+              >
+                <UiIcon icon={Delete02Icon} size={13} strokeWidth={1.65} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className={css.headCloseBtn}
+                aria-label={t("browserAnnotation.cancel")}
+                title={t("browserAnnotation.cancel")}
+                onClick={onCancel}
+              >
+                <UiIcon icon={Cancel01Icon} size={13} strokeWidth={1.65} aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+
+          <div className={css.noteRow}>
             <textarea
               id={`browser-note-${item.id}`}
               ref={fieldRef}
-              rows={2}
+              rows={1}
               maxLength={BROWSER_ANNOTATION_LIMITS.note}
               className={css.noteField}
               value={draft}
               disabled={disabled}
+              aria-label={t("browserAnnotation.noteLabel")}
               placeholder={t("browserAnnotation.notePlaceholder")}
               onChange={(event) => {
                 setDraft(event.target.value);
@@ -281,20 +346,15 @@ function BrowserAnnotationPopover({
                 }
               }}
             />
-          </div>
-          <div className={css.popoverActions}>
-            <button type="button" className={css.removeBtn} disabled={disabled} onClick={onRemove}>
-              {t("browserAnnotation.removeAction")}
+            <button type="button" className={css.saveBtn} disabled={disabled} onClick={commit}>
+              {t("browserAnnotation.save")}
             </button>
-            <div className={css.popoverActionGroup}>
-              <button type="button" className={css.cancelBtn} onClick={onCancel}>
-                {t("browserAnnotation.cancel")}
-              </button>
-              <button type="button" className={css.saveBtn} disabled={disabled} onClick={commit}>
-                {t("browserAnnotation.save")}
-              </button>
-            </div>
           </div>
+          {draft.length > 350 && (
+            <div className={css.charCount}>
+              {`${String(draft.length)}/${String(BROWSER_ANNOTATION_LIMITS.note)}`}
+            </div>
+          )}
         </>
       )}
     </div>,
@@ -312,8 +372,8 @@ export interface BrowserAnnotationChipsProps {
 }
 
 /**
- * Compact strip of picked browser elements above the composer editor.
- * Hover previews element details on desktop; click opens the note editor.
+ * Compact pill strip of picked browser elements above the composer editor.
+ * Hover previews element details on desktop; click opens the lightweight inline note editor.
  */
 export function BrowserAnnotationChips({
   annotations,
@@ -335,6 +395,13 @@ export function BrowserAnnotationChips({
   }, []);
 
   useEffect(() => clearHoverTimer, [clearHoverTimer]);
+
+  const showHost = useMemo(() => {
+    const hosts = new Set(
+      annotations.map((item) => browserAnnotationHost(item.url)).filter((host) => host !== ""),
+    );
+    return hosts.size > 1;
+  }, [annotations]);
 
   const activeItem =
     openState === null ? undefined : annotations.find((item) => item.id === openState.id);
@@ -391,7 +458,7 @@ export function BrowserAnnotationChips({
     >
       {annotations.map((item) => {
         const label = browserAnnotationLabel(item);
-        const host = browserAnnotationHost(item.url);
+        const host = showHost ? browserAnnotationHost(item.url) : "";
         const hasNote = Boolean(item.note?.trim());
         const isEditing = openState?.id === item.id && openState.mode === "edit";
         return (
@@ -426,8 +493,8 @@ export function BrowserAnnotationChips({
             >
               <UiIcon
                 icon={CursorRectangleSelection01Icon}
-                size={13}
-                strokeWidth={1.7}
+                size={12}
+                strokeWidth={1.65}
                 className={css.chipIcon}
                 aria-hidden="true"
               />
@@ -435,12 +502,10 @@ export function BrowserAnnotationChips({
               {host !== "" && <span className={css.chipHost}>{host}</span>}
               {hasNote && (
                 <span
-                  className={css.noteBadge}
+                  className={css.noteDot}
                   title={item.note}
                   aria-label={t("browserAnnotation.hasNote")}
-                >
-                  <UiIcon icon={Note01Icon} size={11} strokeWidth={1.8} aria-hidden="true" />
-                </span>
+                />
               )}
             </button>
             <button
@@ -453,7 +518,7 @@ export function BrowserAnnotationChips({
                 handleRemove(item.id);
               }}
             >
-              <UiIcon icon={Cancel01Icon} size={12} strokeWidth={1.8} aria-hidden="true" />
+              <UiIcon icon={Cancel01Icon} size={11} strokeWidth={1.75} aria-hidden="true" />
             </button>
           </div>
         );

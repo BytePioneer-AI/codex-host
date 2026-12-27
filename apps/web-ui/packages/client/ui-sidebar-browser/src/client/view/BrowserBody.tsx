@@ -381,7 +381,7 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
               <UiIcon
                 icon={CursorRectangleSelection01Icon}
                 size={14}
-                strokeWidth={1.7}
+                strokeWidth={1.65}
                 aria-hidden="true"
               />
             </button>
@@ -471,7 +471,7 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
             <UiIcon
               icon={CursorRectangleSelection01Icon}
               size={13}
-              strokeWidth={1.7}
+              strokeWidth={1.65}
               className={css.annotateBarIcon}
               aria-hidden="true"
             />

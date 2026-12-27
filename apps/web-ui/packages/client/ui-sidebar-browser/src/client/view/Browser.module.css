@@ -57,12 +57,9 @@
 .toolActive {
   color: var(--dsw-alias-button-tinted-label);
   background: var(--dsw-alias-button-tinted-fill);
-  box-shadow: var(--dsw-elevation-stroke);
-  --dsw-elevation-stroke-color: color-mix(
-    in srgb,
-    var(--dsw-alias-state-business-primary) 42%,
-    transparent
-  );
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    color var(--dsw-duration-fast) var(--dsw-ease-snappy);
 }
 
 .toolActive:hover:not(:disabled) {
@@ -77,16 +74,16 @@
   align-items: center;
   justify-content: space-between;
   min-width: 0;
-  padding: 5px 10px;
-  color: var(--dsw-alias-button-tinted-label);
+  min-height: 30px;
+  padding: 3px 10px;
+  color: var(--dsw-alias-label-secondary);
   font: var(--dsw-font-xxs-12);
   background: color-mix(
     in srgb,
-    var(--dsw-alias-state-business-primary) 8%,
+    var(--dsw-alias-state-business-primary) 5%,
     var(--dsw-alias-bg-layer-1)
   );
-  border-bottom: var(--dsw-hairline-width) solid
-    color-mix(in srgb, var(--dsw-alias-state-business-primary) 24%, var(--dsw-alias-border-l3));
+  border-bottom: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
 }
 
 .annotateBarText {
@@ -110,14 +107,17 @@
 }
 
 .annotateDone {
+  display: inline-flex;
   flex: 0 0 auto;
-  padding: 3px 9px;
+  align-items: center;
+  justify-content: center;
+  height: 22px;
+  padding: 0 10px;
   color: var(--dsw-alias-button-tinted-label);
   font: var(--dsw-font-xxxs-strong-11);
   background: var(--dsw-alias-button-tinted-fill);
-  border: var(--dsw-hairline-width) solid
-    color-mix(in srgb, var(--dsw-alias-state-business-primary) 30%, transparent);
-  border-radius: var(--dsw-radius-xs);
+  border: 0;
+  border-radius: var(--dsw-radius-pill);
   cursor: pointer;
   transition:
     background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),

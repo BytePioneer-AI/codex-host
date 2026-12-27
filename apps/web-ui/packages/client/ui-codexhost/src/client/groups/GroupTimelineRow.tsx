@@ -16,7 +16,6 @@ import {
   Clock04Icon,
   CursorRectangleSelection01Icon,
   Globe02Icon,
-  Note01Icon,
   TaskDone01Icon,
 } from "@hugeicons/core-free-icons";
 import {
@@ -127,6 +126,13 @@ function GroupBrowserAnnotationChips({
   }, []);
   useEffect(() => clearHoverTimer, [clearHoverTimer]);
 
+  const showHost = useMemo(() => {
+    const hosts = new Set(
+      annotations.map((item) => browserAnnotationHost(item.url)).filter((host) => host !== ""),
+    );
+    return hosts.size > 1;
+  }, [annotations]);
+
   const closePopover = useCallback(() => {
     clearHoverTimer();
     setOpenState(null);
@@ -145,18 +151,18 @@ function GroupBrowserAnnotationChips({
       const anchor = anchorRef.current;
       if (anchor === null || !anchor.isConnected) return;
       const rect = anchor.getBoundingClientRect();
-      const width = Math.min(340, window.innerWidth - 16);
+      const width = Math.min(296, window.innerWidth - 16);
       const left = Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8));
-      const above = Math.max(0, rect.top - 16);
-      const below = Math.max(0, window.innerHeight - rect.bottom - 16);
-      const preferBelow = below >= 220 || below >= above;
+      const above = Math.max(0, rect.top - 14);
+      const below = Math.max(0, window.innerHeight - rect.bottom - 14);
+      const preferAbove = above >= 180 || above >= below;
       setPosition({
         left,
         width,
-        maxHeight: Math.max(120, preferBelow ? below : above),
-        ...(preferBelow
-          ? { top: Math.max(8, rect.bottom + 8) }
-          : { bottom: Math.max(8, window.innerHeight - rect.top + 8) }),
+        maxHeight: Math.max(120, preferAbove ? above : below),
+        ...(preferAbove
+          ? { bottom: Math.max(8, window.innerHeight - rect.top + 6) }
+          : { top: Math.max(8, rect.bottom + 6) }),
       });
     };
     place();
@@ -201,7 +207,7 @@ function GroupBrowserAnnotationChips({
     >
       {annotations.map((item, index) => {
         const label = browserAnnotationLabel(item);
-        const host = browserAnnotationHost(item.url);
+        const host = showHost ? browserAnnotationHost(item.url) : "";
         const hasNote = Boolean(item.note?.trim());
         const isOpen = openState?.index === index && openState.mode === "click";
         return (
@@ -232,8 +238,8 @@ function GroupBrowserAnnotationChips({
           >
             <UiIcon
               icon={CursorRectangleSelection01Icon}
-              size={13}
-              strokeWidth={1.7}
+              size={12}
+              strokeWidth={1.65}
               className={browserChipCss.chipIcon}
               aria-hidden="true"
             />
@@ -241,12 +247,10 @@ function GroupBrowserAnnotationChips({
             {host !== "" && <span className={browserChipCss.chipHost}>{host}</span>}
             {hasNote && (
               <span
-                className={browserChipCss.noteBadge}
+                className={browserChipCss.noteDot}
                 title={item.note}
                 aria-label={t("browserAnnotation.hasNote")}
-              >
-                <UiIcon icon={Note01Icon} size={11} strokeWidth={1.8} aria-hidden="true" />
-              </span>
+              />
             )}
           </button>
         );
@@ -273,67 +277,59 @@ function GroupBrowserAnnotationChips({
               ...(position.bottom === undefined ? {} : { bottom: position.bottom }),
             }}
           >
-            <div className={browserChipCss.popoverHeader}>
+            <div className={browserChipCss.previewPage}>
               <UiIcon
                 icon={Globe02Icon}
-                size={13}
-                strokeWidth={1.7}
-                className={browserChipCss.popoverGlobe}
+                size={12}
+                strokeWidth={1.65}
+                className={browserChipCss.previewGlobe}
                 aria-hidden="true"
               />
-              <div className={browserChipCss.popoverPageMeta}>
+              <div className={browserChipCss.previewPageMeta}>
                 {activeItem.pageTitle && (
-                  <div className={browserChipCss.popoverPageTitle}>{activeItem.pageTitle}</div>
+                  <div className={browserChipCss.previewPageTitle}>{activeItem.pageTitle}</div>
                 )}
-                <div className={browserChipCss.popoverUrl}>{activeItem.url}</div>
+                <div className={browserChipCss.previewUrl}>{activeItem.url}</div>
               </div>
             </div>
-            <div className={browserChipCss.metaRow}>
-              <code className={browserChipCss.metaBadge}>{`<${activeItem.tag}>`}</code>
-              {activeItem.role && (
-                <span className={browserChipCss.metaBadge}>{activeItem.role}</span>
+            <div className={browserChipCss.locatorBlock}>
+              <div className={browserChipCss.locatorMeta}>
+                <span>{t("browserAnnotation.selector")}</span>
+                <span className={browserChipCss.metaLine}>
+                  {[
+                    `<${activeItem.tag}>`,
+                    activeItem.role && activeItem.role !== activeItem.tag ? activeItem.role : null,
+                    activeItem.rect.width > 0 || activeItem.rect.height > 0
+                      ? `${String(Math.round(activeItem.rect.width))} × ${String(Math.round(activeItem.rect.height))}`
+                      : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </span>
+              </div>
+              <code className={browserChipCss.selectorWell}>{activeItem.selector}</code>
+            </div>
+            {activeItem.text &&
+              activeItem.text.trim() !== browserAnnotationLabel(activeItem).trim() && (
+                <blockquote className={browserChipCss.excerpt}>{activeItem.text}</blockquote>
               )}
-              <span className={browserChipCss.metaSize}>
-                {`${String(Math.round(activeItem.rect.width))} × ${String(Math.round(activeItem.rect.height))}`}
-              </span>
-            </div>
-            <div className={browserChipCss.section}>
-              <div className={browserChipCss.sectionLabel}>{t("browserAnnotation.selector")}</div>
-              <code className={browserChipCss.selectorCode}>{activeItem.selector}</code>
-            </div>
-            {activeItem.text && (
-              <div className={browserChipCss.section}>
-                <div className={browserChipCss.sectionLabel}>
-                  {t("browserAnnotation.visibleText")}
-                </div>
-                <div className={browserChipCss.detailText}>{activeItem.text}</div>
-              </div>
-            )}
             {Object.entries(activeItem.attributes).some(
               (entry) => typeof entry[1] === "string" && entry[1] !== "",
             ) && (
-              <div className={browserChipCss.section}>
-                <div className={browserChipCss.sectionLabel}>
-                  {t("browserAnnotation.attributes")}
-                </div>
-                <div className={browserChipCss.attrList}>
-                  {Object.entries(activeItem.attributes).map(([key, value]) =>
-                    typeof value === "string" && value !== "" ? (
-                      <span key={key} className={browserChipCss.attrItem}>
-                        <span className={browserChipCss.attrKey}>{key}</span>
-                        <span className={browserChipCss.attrVal}>{value}</span>
-                      </span>
-                    ) : null,
-                  )}
-                </div>
+              <div className={browserChipCss.attrRow}>
+                {Object.entries(activeItem.attributes).map(([key, value]) =>
+                  typeof value === "string" && value !== "" ? (
+                    <span key={key} className={browserChipCss.attrPair}>
+                      <span className={browserChipCss.attrKey}>{`${key}=`}</span>
+                      <span className={browserChipCss.attrVal}>{JSON.stringify(value)}</span>
+                    </span>
+                  ) : null,
+                )}
               </div>
             )}
             {activeItem.note && (
-              <div className={browserChipCss.section}>
-                <div className={browserChipCss.sectionLabel}>
-                  {t("browserAnnotation.noteLabel")}
-                </div>
-                <div className={browserChipCss.detailText}>{activeItem.note}</div>
+              <div className={browserChipCss.noteFoot}>
+                <div className={browserChipCss.noteText}>{activeItem.note}</div>
               </div>
             )}
           </div>,

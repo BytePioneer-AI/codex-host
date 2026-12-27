@@ -1,13 +1,9 @@
-/** Read-only browser element chips restored above historical user messages. */
-import { useCallback, useEffect, useRef, useState } from "react";
+/** Read-only browser element pills restored above historical user messages. */
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
 import clsx from "clsx";
-import {
-  CursorRectangleSelection01Icon,
-  Globe02Icon,
-  Note01Icon,
-} from "@hugeicons/core-free-icons";
+import { CursorRectangleSelection01Icon, Globe02Icon } from "@hugeicons/core-free-icons";
 import {
   browserAnnotationHost,
   browserAnnotationLabel,
@@ -21,10 +17,10 @@ import {
 import type { ChatViewSlotProps } from "../contract/slots.ts";
 import css from "./SentBrowserAnnotationChips.module.css";
 
-const CARD_WIDTH = 340;
-const CARD_GAP = 8;
+const CARD_WIDTH = 296;
+const CARD_GAP = 6;
 const VIEWPORT_MARGIN = 8;
-const HOVER_OPEN_DELAY_MS = 180;
+const HOVER_OPEN_DELAY_MS = 200;
 const HOVER_CLOSE_DELAY_MS = 140;
 
 interface PopoverPosition {
@@ -49,15 +45,24 @@ function computePopoverPosition(anchor: HTMLElement): PopoverPosition {
   );
   const above = Math.max(0, rect.top - CARD_GAP - VIEWPORT_MARGIN);
   const below = Math.max(0, window.innerHeight - rect.bottom - CARD_GAP - VIEWPORT_MARGIN);
-  const preferBelow = below >= 220 || below >= above;
+  const preferAbove = above >= 180 || above >= below;
   return {
     left,
     width,
-    maxHeight: Math.max(120, preferBelow ? below : above),
-    ...(preferBelow
-      ? { top: Math.max(VIEWPORT_MARGIN, rect.bottom + CARD_GAP) }
-      : { bottom: Math.max(VIEWPORT_MARGIN, window.innerHeight - rect.top + CARD_GAP) }),
+    maxHeight: Math.max(120, preferAbove ? above : below),
+    ...(preferAbove
+      ? { bottom: Math.max(VIEWPORT_MARGIN, window.innerHeight - rect.top + CARD_GAP) }
+      : { top: Math.max(VIEWPORT_MARGIN, rect.bottom + CARD_GAP) }),
   };
+}
+
+function elementMetaLine(item: BrowserElementAnnotation): string {
+  const parts: string[] = [`<${item.tag}>`];
+  if (item.role && item.role !== item.tag) parts.push(item.role);
+  if (item.rect.width > 0 || item.rect.height > 0) {
+    parts.push(`${String(Math.round(item.rect.width))} × ${String(Math.round(item.rect.height))}`);
+  }
+  return parts.join(" · ");
 }
 
 function SentBrowserAnnotationPopover({
@@ -110,11 +115,11 @@ function SentBrowserAnnotationPopover({
     };
   }, [mode, onClose]);
 
+  const label = browserAnnotationLabel(item);
   const attrEntries = Object.entries(item.attributes).filter(
     (entry): entry is [string, string] => typeof entry[1] === "string" && entry[1] !== "",
   );
-  const sizeText = `${String(Math.round(item.rect.width))} × ${String(Math.round(item.rect.height))}`;
-  const label = browserAnnotationLabel(item);
+  const showTextExcerpt = Boolean(item.text && item.text.trim() !== label.trim());
 
   return createPortal(
     <div
@@ -134,51 +139,44 @@ function SentBrowserAnnotationPopover({
         ...(position.bottom === undefined ? {} : { bottom: position.bottom }),
       }}
     >
-      <div className={css.popoverHeader}>
+      <div className={css.previewPage}>
         <UiIcon
           icon={Globe02Icon}
-          size={13}
-          strokeWidth={1.7}
-          className={css.popoverGlobe}
+          size={12}
+          strokeWidth={1.65}
+          className={css.previewGlobe}
           aria-hidden="true"
         />
-        <div className={css.popoverPageMeta}>
-          {item.pageTitle && <div className={css.popoverPageTitle}>{item.pageTitle}</div>}
-          <div className={css.popoverUrl}>{item.url}</div>
+        <div className={css.previewPageMeta}>
+          {item.pageTitle && <div className={css.previewPageTitle}>{item.pageTitle}</div>}
+          <div className={css.previewUrl}>{item.url}</div>
         </div>
       </div>
-      <div className={css.metaRow}>
-        <code className={css.metaBadge}>{`<${item.tag}>`}</code>
-        {item.role && <span className={css.metaBadge}>{item.role}</span>}
-        <span className={css.metaSize}>{sizeText}</span>
-      </div>
-      <div className={css.section}>
-        <div className={css.sectionLabel}>{t("browserAnnotation.selector")}</div>
-        <code className={css.selectorCode}>{item.selector}</code>
-      </div>
-      {item.text && (
-        <div className={css.section}>
-          <div className={css.sectionLabel}>{t("browserAnnotation.visibleText")}</div>
-          <div className={css.detailText}>{item.text}</div>
+
+      <div className={css.locatorBlock}>
+        <div className={css.locatorMeta}>
+          <span>{t("browserAnnotation.selector")}</span>
+          <span className={css.metaLine}>{elementMetaLine(item)}</span>
         </div>
-      )}
+        <code className={css.selectorWell}>{item.selector}</code>
+      </div>
+
+      {showTextExcerpt && <blockquote className={css.excerpt}>{item.text}</blockquote>}
+
       {attrEntries.length > 0 && (
-        <div className={css.section}>
-          <div className={css.sectionLabel}>{t("browserAnnotation.attributes")}</div>
-          <div className={css.attrList}>
-            {attrEntries.map(([key, value]) => (
-              <span key={key} className={css.attrItem}>
-                <span className={css.attrKey}>{key}</span>
-                <span className={css.attrVal}>{value}</span>
-              </span>
-            ))}
-          </div>
+        <div className={css.attrRow}>
+          {attrEntries.map(([key, value]) => (
+            <span key={key} className={css.attrPair}>
+              <span className={css.attrKey}>{`${key}=`}</span>
+              <span className={css.attrVal}>{JSON.stringify(value)}</span>
+            </span>
+          ))}
         </div>
       )}
+
       {item.note && (
-        <div className={css.section}>
-          <div className={css.sectionLabel}>{t("browserAnnotation.noteLabel")}</div>
-          <div className={css.detailText}>{item.note}</div>
+        <div className={css.noteFoot}>
+          <div className={css.noteText}>{item.note}</div>
         </div>
       )}
     </div>,
@@ -205,6 +203,13 @@ export function SentBrowserAnnotationChips({
   }, []);
 
   useEffect(() => clearHoverTimer, [clearHoverTimer]);
+
+  const showHost = useMemo(() => {
+    const hosts = new Set(
+      annotations.map((item) => browserAnnotationHost(item.url)).filter((host) => host !== ""),
+    );
+    return hosts.size > 1;
+  }, [annotations]);
 
   const closePopover = useCallback(() => {
     clearHoverTimer();
@@ -244,7 +249,7 @@ export function SentBrowserAnnotationChips({
     >
       {annotations.map((item, index) => {
         const label = browserAnnotationLabel(item);
-        const host = browserAnnotationHost(item.url);
+        const host = showHost ? browserAnnotationHost(item.url) : "";
         const hasNote = Boolean(item.note?.trim());
         const isOpen = openState?.index === index && openState.mode === "click";
         return (
@@ -275,8 +280,8 @@ export function SentBrowserAnnotationChips({
           >
             <UiIcon
               icon={CursorRectangleSelection01Icon}
-              size={13}
-              strokeWidth={1.7}
+              size={12}
+              strokeWidth={1.65}
               className={css.chipIcon}
               aria-hidden="true"
             />
@@ -284,12 +289,10 @@ export function SentBrowserAnnotationChips({
             {host !== "" && <span className={css.chipHost}>{host}</span>}
             {hasNote && (
               <span
-                className={css.noteBadge}
+                className={css.noteDot}
                 title={item.note}
                 aria-label={t("browserAnnotation.hasNote")}
-              >
-                <UiIcon icon={Note01Icon} size={11} strokeWidth={1.8} aria-hidden="true" />
-              </span>
+              />
             )}
           </button>
         );

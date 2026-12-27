@@ -180,7 +180,7 @@ function suggestionsAllowed(access: ReturnType<typeof clientAccess>): boolean {
   return (access.authenticated || access.localOwner) && !access.safeMode;
 }
 
-/** Whether a page may subscribe to suggestions, and whether its messages may have them generated. */
+/** Whether a request may subscribe to suggestions, and whether its messages may have them generated. */
 export function mayUseSuggestions(request: IncomingMessage, gate: ClientGate): boolean {
   return suggestionsAllowed(clientAccess(request, gate));
 }
@@ -362,6 +362,12 @@ export async function serveChClientGateway(
     ) {
       rpcMethod = input.method;
       rpcParams = input.params as Record<string, unknown>;
+      // The Host keeps the switch that a message stated last, so a refused one must be off, not absent.
+      if (
+        rpcParams.composerSuggestions !== undefined &&
+        !suggestionsAllowed({ authenticated, localOwner, safeMode })
+      )
+        rpcParams.composerSuggestions = false;
       if (input.method === PEER_DELEGATION_CHANNEL_METHOD) {
         await reply(403, {
           error: {

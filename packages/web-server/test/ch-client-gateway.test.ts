@@ -903,6 +903,41 @@ it("denies localOwner for remote credentials and unauthenticated loopback revers
   assert.equal(allowed(relayed, signedIn, true), false);
 });
 
+it("does not let a raw client message turn suggestions on where they are not allowed", async (t) => {
+  const host = new FakeChChannel();
+  const flags = { authenticated: true, localOwner: false, safeMode: false };
+  const forwarded: unknown[] = [];
+  t.mock.method(host, "request", async (_method: string, params: Record<string, unknown>) => {
+    forwarded.push(params.composerSuggestions);
+    return {};
+  });
+  const server = createServer((request, response) => {
+    void serveChClientGateway(host, request, response, flags);
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/ch/v1/rpc`;
+  const send = async (method: string, stated: object) => {
+    const params = { threadId: "thread", input: [], ...stated };
+    const sent = await fetch(url, { method: "POST", body: JSON.stringify({ method, params }) });
+    assert.equal(sent.status, 200);
+    return forwarded.at(-1);
+  };
+  const on = { composerSuggestions: true };
+  assert.equal(await send("turn/start", on), true);
+  for (const refused of [{ safeMode: true }, { safeMode: false, authenticated: false }]) {
+    Object.assign(flags, refused);
+    // The Host keeps the last stated switch: leaving the field out would keep suggestions on.
+    for (const method of ["turn/start", "turn/steer", "codexhost/thread/command/execute"])
+      assert.equal(await send(method, on), false);
+    assert.equal(await send("turn/start", {}), undefined);
+  }
+});
+
 it("allows enablement reads and guards mutations at the Web gateway", async (t) => {
   const host = new FakeChChannel();
   const flags = { authenticated: false, safeMode: false };

@@ -240,6 +240,7 @@
   "hint.goal.active": "goal active — edit / pause / resume / clear",
   "hint.plan": "describe your task to generate plan",
   "image.annotator.addAsNewTip": "Insert as new attachment",
+  "image.annotator.annotate": "Annotate",
   "image.annotator.arrow": "Arrow · A",
   "image.annotator.clear": "Clear all",
   "image.annotator.colorsGroupAria": "Annotation color",

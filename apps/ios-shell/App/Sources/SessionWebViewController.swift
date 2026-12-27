@@ -86,6 +86,8 @@ final class SessionWebViewController: UIViewController {
     private var enteredBackground = false
     private var connectGeneration: UInt64 = 0
     private var connectTask: Task<Void, Never>?
+    private var hardReloadTask: Task<Void, Never>?
+    private var lastEntryURL: URL?
     private var fallbackPillTask: Task<Void, Never>?
     private struct PendingDownloadShareSheet {
         let fileURL: URL
@@ -772,6 +774,7 @@ final class SessionWebViewController: UIViewController {
                 return
             }
 
+            self.lastEntryURL = destinationURL
             webView.load(URLRequest(url: destinationURL))
         }
     }
@@ -851,6 +854,9 @@ final class SessionWebViewController: UIViewController {
     }
 
     private func teardownWebView() {
+        hardReloadTask?.cancel()
+        hardReloadTask = nil
+        lastEntryURL = nil
         voiceRecorder.cancelImmediately()
         mobileDownloadsBridge.cleanupAll()
         for fileURL in downloadDestinations.values {
@@ -1468,6 +1474,8 @@ extension SessionWebViewController: WKScriptMessageHandler {
             fallbackPillButton.isHidden = true
         case "openHostSwitcher":
             onOpenHostSwitcher?()
+        case "hardReload":
+            handleHardReload(webView: webView)
         case "updateSystemBarsTheme":
             let rawColor = body["backgroundColor"] as? String
             let isDark = body["isDark"] as? Bool
@@ -1537,6 +1545,39 @@ extension SessionWebViewController: WKScriptMessageHandler {
             )
         default:
             break
+        }
+    }
+
+    private func handleHardReload(webView: WKWebView) {
+        guard hardReloadTask == nil else { return }
+        let dataStore = webView.configuration.websiteDataStore
+        // Remove HTTP caches only so cookies, LocalStorage, and IndexedDB login state stay intact.
+        let cacheTypes: Set<String> = [
+            WKWebsiteDataTypeDiskCache,
+            WKWebsiteDataTypeMemoryCache,
+            WKWebsiteDataTypeFetchCache,
+        ]
+        hardReloadTask = Task { @MainActor [weak self, weak webView] in
+            await dataStore.removeData(ofTypes: cacheTypes, modifiedSince: .distantPast)
+            guard let self else { return }
+            if !Task.isCancelled {
+                self.hardReloadTask = nil
+            }
+            guard !Task.isCancelled,
+                  let webView,
+                  self.webView === webView,
+                  !self.failed,
+                  !self.revoked else {
+                return
+            }
+            if webView.url != nil {
+                webView.reloadFromOrigin()
+            } else if let fallbackURL = self.lastEntryURL
+                ?? self.selectedOrigin.flatMap({ URL(string: "\($0.address)/") }) {
+                var request = URLRequest(url: fallbackURL)
+                request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+                webView.load(request)
+            }
         }
     }
 

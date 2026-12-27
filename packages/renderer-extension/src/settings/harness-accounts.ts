@@ -9,6 +9,8 @@ import type {
   HarnessId,
 } from "@codexhost/shared-contracts";
 
+import { ACCOUNTS_PROBE_CONCURRENCY, runWithConcurrencyLimit } from "./accounts-cache.js";
+
 /** Returns true when an auth status update changes the active live identity for a Harness. */
 export function hasHarnessActiveIdentityChanged(
   previous: HarnessAuthStatus | undefined,
@@ -129,29 +131,27 @@ export function createHarnessAccounts(
       if (source.harnessName) sourceHarnessNames.set(source.harnessId, source.harnessName);
     }
     onChange();
-    await Promise.all(
-      sources.sources.map(async (source) => {
-        if (initial?.shouldSkipHarness?.(source.harnessId)) return;
-        const generation = harnessGenerations.get(source.harnessId) ?? 0;
-        const isFresh = (): boolean =>
-          isCurrent() && (harnessGenerations.get(source.harnessId) ?? 0) === generation;
-        try {
-          const result = await client.inspectHarnessAccount({
-            harnessId: source.harnessId,
-            ...(force ? { refresh: true } : {}),
-            ...(silent ? { allowCredentialRefresh: false } : {}),
-          });
-          if (!isFresh() || result.harnessId !== source.harnessId) return;
-          replaceHarnessRows(result.harnessId, result);
-        } catch {
-          if (!isFresh()) return;
-          accounts = accounts.filter((account) => account.harnessId !== source.harnessId);
-        }
-        if (isFresh()) {
-          onChange();
-        }
-      }),
-    );
+    await runWithConcurrencyLimit(sources.sources, ACCOUNTS_PROBE_CONCURRENCY, async (source) => {
+      if (initial?.shouldSkipHarness?.(source.harnessId)) return;
+      const generation = harnessGenerations.get(source.harnessId) ?? 0;
+      const isFresh = (): boolean =>
+        isCurrent() && (harnessGenerations.get(source.harnessId) ?? 0) === generation;
+      try {
+        const result = await client.inspectHarnessAccount({
+          harnessId: source.harnessId,
+          ...(force ? { refresh: true } : {}),
+          ...(silent ? { allowCredentialRefresh: false } : {}),
+        });
+        if (!isFresh() || result.harnessId !== source.harnessId) return;
+        replaceHarnessRows(result.harnessId, result);
+      } catch {
+        if (!isFresh()) return;
+        accounts = accounts.filter((account) => account.harnessId !== source.harnessId);
+      }
+      if (isFresh()) {
+        onChange();
+      }
+    });
     if (isCurrent()) {
       const pruned = accounts.filter((row) => sourceHarnessIds.has(row.harnessId));
       if (pruned.length !== accounts.length) {

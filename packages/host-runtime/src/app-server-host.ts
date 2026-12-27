@@ -41,6 +41,7 @@ import {
 import { isSystemProxyVariable, requestDesktopRemoteConnections } from "@codexhost/desktop-control";
 import { CodexEngineController } from "./codex-engine.js";
 import { invalidateHarnessInstallationCache } from "./harness-installation.js";
+import { HarnessProbeCache } from "./harness-probe-cache.js";
 import type { CodexAuthChangedEvent, OfficialCodexRuntimeControl } from "./native-account-host.js";
 import type { RuntimeMaintenance } from "./runtime-maintenance.js";
 import { readThreadCatalog } from "./thread-catalog.js";
@@ -1282,6 +1283,7 @@ export class AppServerHost {
   readonly #preferences: HarnessPreferencesStore;
   #appliedPreferenceRevision = -1;
   readonly #accountInspections: HarnessAccountInspectionCache;
+  readonly #probeCache = new HarnessProbeCache();
   #unsubscribeAvailability: (() => void) | undefined;
   #unsubscribeAccountInspections: (() => void) | undefined;
   #unsubscribeCodexAuthChanged: (() => void) | undefined;
@@ -2496,6 +2498,10 @@ export class AppServerHost {
       modelPrices: this.#modelPrices,
       usageStatistics: this.#options.usageStatistics,
       externalAdapters: this.#externalAdapters,
+      probeCache: this.#probeCache,
+      invalidateAvailability: (harnessId) => {
+        void this.#options.availabilityCache?.invalidate(harnessId);
+      },
       sessionCatalog: (threadId, harnessId) => {
         const live = this.#externalRuntime.get(threadId);
         return live?.harnessId === harnessId ? live.session.modelCatalog?.() : undefined;
@@ -2816,6 +2822,7 @@ export class AppServerHost {
         .filter(({ id, kind }) => kind === "usage" || this.#externalAdapters.has(id)) ?? [];
     this.#memberHarnessInspector?.invalidate(id);
     this.#accountInspections.invalidate(id);
+    this.#probeCache.invalidate(id);
     invalidateHarnessInstallationCache(id, this.#plugins?.adapters.get(id));
     await this.#options.availabilityCache?.invalidate(id);
     this.clientEvents.harnessInspectionChanged(id, true);
@@ -2878,6 +2885,8 @@ export class AppServerHost {
     for (const [id, adapter] of plugins.adapters) {
       if (!onlyId || onlyId === id) this.#externalAdapters.set(id, adapter);
     }
+    if (onlyId) this.#probeCache.invalidate(onlyId);
+    else this.#probeCache.invalidateAll();
   }
 
   async #closeAdapters(): Promise<void> {
@@ -2943,6 +2952,7 @@ export class AppServerHost {
     broadcastToSiblings: boolean,
   ): void {
     const codexId = harnessIdSchema.parse("codex");
+    this.#probeCache.invalidateAuth("codex");
     if (!options.liveChanged) {
       this.clientEvents.harnessAccountsChanged(codexId);
       if (!this.#options.externalOnly) {
@@ -2957,6 +2967,7 @@ export class AppServerHost {
     }
 
     this.#officialRateLimits.clear();
+    this.#probeCache.invalidate("codex");
     void this.#options.availabilityCache?.invalidate("codex");
     this.#memberHarnessInspector?.invalidate(codexId);
     this.clientEvents.harnessAccountsChanged(codexId);
@@ -3017,6 +3028,7 @@ export class AppServerHost {
     options?: { readonly recycleSessions?: boolean },
   ): void {
     const externalId = harnessId as ExternalHarnessId;
+    this.#probeCache.invalidate(harnessId);
     void this.#options.availabilityCache?.invalidate(harnessId);
     this.#accountInspections.invalidate(harnessId as HarnessId);
     invalidateHarnessInstallationCache(harnessId, this.#externalAdapters.get(externalId));
@@ -3049,6 +3061,7 @@ export class AppServerHost {
     try {
       // The cache may be shared by several connections; each forwards changes to its clients.
       this.#unsubscribeAvailability = this.#options.availabilityCache?.subscribe((harnessId) => {
+        this.#probeCache.invalidateInspect(harnessId);
         this.#memberHarnessInspector?.invalidate(harnessId as HarnessId);
         this.clientEvents.harnessInspectionChanged(harnessId);
         // Desktop treats notInstalled and ready as settled and does not poll them.
@@ -9532,7 +9545,15 @@ export class AppServerHost {
           ? await availabilityCache.inspect(availabilityRequest, (refresh) =>
               adapter.inspect(refresh ? { ...inspectInput, refresh } : inspectInput),
             )
-          : await adapter.inspect(inspectInput);
+          : await this.#probeCache.inspect(
+              params.data,
+              () => adapter.inspect(inspectInput),
+              (value) => {
+                if (!isCurrent()) return undefined;
+                const parsed = harnessInspectionSchema.safeParse(value);
+                return parsed.success && parsed.data.status === "ready" ? parsed.data : undefined;
+              },
+            );
     } catch (error) {
       await this.#writer.json(
         rpcError(request, -32077, `Harness inspection failed: ${errorMessage(error)}`),
@@ -9540,6 +9561,9 @@ export class AppServerHost {
       return;
     } finally {
       if (params.data.refresh && isCurrent()) {
+        if (params.data.purpose === "availability" && this.#options.availabilityCache) {
+          this.#probeCache.invalidateInspect(params.data.harnessId);
+        }
         invalidateHarnessInstallationCache(params.data.harnessId);
         this.#memberHarnessInspector?.invalidate(params.data.harnessId);
         this.clientEvents.harnessInspectionChanged(params.data.harnessId);

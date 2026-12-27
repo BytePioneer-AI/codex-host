@@ -358,4 +358,36 @@ describe("Harness Account silent re-read", () => {
     await refreshing;
     expect(rows(accounts)).toEqual(["pi:cached"]);
   });
+
+  it("caps concurrent progressive harness account probes to 2 across many harnesses", async () => {
+    const many = ["h1", "h2", "h3", "h4", "h5"].map((id) => ({
+      harnessId: id,
+      harnessName: id.toUpperCase(),
+    }));
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const client: RendererHarnessAccountClient = {
+      listHarnessAccountSources: async () => ({ sources: many as never }),
+      inspectHarnessAccount: async ({ harnessId }) => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        inFlight -= 1;
+        return {
+          harnessId,
+          harnessName: harnessId.toUpperCase(),
+          account: { label: harnessId, credits: { usedPercent: 10, periodType: "weekly" } },
+        };
+      },
+    };
+    const controller = new AbortController();
+    const accounts = createHarnessAccounts(
+      controller.signal,
+      () => client,
+      () => undefined,
+    );
+    await accounts.refresh();
+    expect(maxInFlight).toBeLessThanOrEqual(2);
+    expect(accounts.accounts).toHaveLength(5);
+  });
 });

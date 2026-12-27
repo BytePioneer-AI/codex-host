@@ -548,7 +548,11 @@ export class CodexInstallationTasks {
     }
   }
 
-  start(params: unknown, controller: CodexEngineController): CodexInstallationTask {
+  start(
+    params: unknown,
+    controller: CodexEngineController,
+    onSettled?: (action: "check" | "install" | "update") => void,
+  ): CodexInstallationTask {
     const parsed = codexInstallationParamsSchema.safeParse(params);
     if (!parsed.success) {
       throw new CodexEngineError(-32602, "Invalid Codex installation request");
@@ -587,6 +591,7 @@ export class CodexInstallationTasks {
       .finally(() => {
         task.finishedAt = Date.now();
         this.#active.delete(key);
+        onSettled?.(parsed.data.action);
       });
     return task.state;
   }

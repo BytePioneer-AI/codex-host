@@ -4139,6 +4139,7 @@ export class ChSessions {
           input,
           ...(owner.owner === "external" ? { [THREAD_STEER_STRICT_TARGET_PARAM]: true } : {}),
           ...(request.requestId ? { clientUserMessageId: request.requestId } : {}),
+          ...composerSuggestionsParam(owner.owner, request.composerSuggestions),
         });
         startedTurnId = steerTurnId;
       } else {

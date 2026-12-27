@@ -11,7 +11,7 @@ export interface EditReceipt {
   message?: string;
 }
 
-/** `turn/start` field that tells an external Harness whether the sending page shows suggestions. */
+/** Field of a message to an external Harness that states the sending page's suggestion switch. */
 export function composerSuggestionsParam(
   owner: string,
   composerSuggestions: boolean | undefined,

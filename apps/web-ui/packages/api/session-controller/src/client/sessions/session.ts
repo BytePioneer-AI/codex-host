@@ -57,7 +57,7 @@ import type { SessionRemotes } from "./remotes.ts";
 import { ProjectionValueStore } from "./projection-store.ts";
 import type { SessionJournalCache, SessionViewData } from "./recent-views.ts";
 import type { ProjectionsBaseline } from "./projection-store.ts";
-import { composerSuggestionsSwitchedOn } from "../composer-suggestions-switch.ts";
+import { composerSuggestionsEnabled } from "../composer-suggestions-switch.ts";
 import { resolvedClientTimeZone } from "../time-zone.ts";
 import { ClientAssistantStream, type ClientAssistantStreamResult } from "./assistant-stream.ts";
 import {
@@ -482,7 +482,7 @@ export class Session implements SessionFace {
               : {}),
             content,
             clientTimeZone,
-            composerSuggestions: composerSuggestionsSwitchedOn(),
+            composerSuggestions: composerSuggestionsEnabled(),
           },
           signal,
         );

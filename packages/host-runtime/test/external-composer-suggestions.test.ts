@@ -123,16 +123,29 @@ it("follows the switch that a message states, from the first message of a new Th
   expect(untouched.choices()).toEqual([undefined]);
 });
 
-it("starts queued messages with the choice of the latest message", async () => {
-  const { openThread } = await pages();
-  const thread = await openThread();
-  await thread.send("first", { composerSuggestions: true });
-  await thread.send("sent with the switch on", { composerSuggestions: true, delivery: "queue" });
-  // A switch turned off since then must not use quota any more.
-  await thread.send("sent with the switch off", { composerSuggestions: false, delivery: "queue" });
-  thread.session.succeedTurn();
-  await vi.waitFor(() => expect(thread.choices()).toEqual([true, false]));
-});
+it.each(["queued", "steered"] as const)(
+  "starts queued messages with the choice of the latest message (%s)",
+  async (latest) => {
+    const { request, openThread } = await pages();
+    const thread = await openThread();
+    thread.session.capabilities.steer = true;
+    const expectedTurnId = await thread.send("first", { composerSuggestions: true });
+    await thread.send("sent with the switch on", { composerSuggestions: true, delivery: "queue" });
+    // A switch turned off since then must not use quota any more.
+    const text = "sent with the switch off";
+    if (latest === "queued")
+      await thread.send(text, { composerSuggestions: false, delivery: "queue" });
+    else
+      await request("turn/steer", {
+        threadId: thread.threadId,
+        expectedTurnId: expectedTurnId ?? null,
+        input: [{ type: "text", text }],
+        composerSuggestions: false,
+      });
+    thread.session.succeedTurn();
+    await vi.waitFor(() => expect(thread.choices()).toEqual([true, false]));
+  },
+);
 
 it("does not send the choice to a Session that cannot generate suggestions", async () => {
   const { openThread } = await pages();

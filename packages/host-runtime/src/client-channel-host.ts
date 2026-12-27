@@ -565,7 +565,7 @@ export class ClientChannelHost {
         return { error: { code: -32078, message: "Thread is not owned by this external Host" } };
       if (
         location.kind === "external" &&
-        (method === "turn/start" || method === "codexhost/thread/command/execute")
+        ["turn/start", "turn/steer", "codexhost/thread/command/execute"].includes(method)
       )
         this.externalSuggestions.messageSent(params.threadId, params.composerSuggestions);
     } else if (

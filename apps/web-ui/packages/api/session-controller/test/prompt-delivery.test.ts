@@ -1,8 +1,5 @@
 import type { AttachmentId, ImageAttachmentRef } from "@deepseek-ai/dsh-attachment";
-import {
-  COMPOSER_SUGGESTIONS_STORAGE_KEY,
-  WEB_ACTIVE_TURN_PROJECTION,
-} from "@codexhost/shared-contracts/constants";
+import { WEB_ACTIVE_TURN_PROJECTION } from "@codexhost/shared-contracts/constants";
 import { CommandId } from "@deepseek-ai/dsh-commands/brand";
 import { SessionId, SessionSeq } from "@deepseek-ai/dsh-session/types";
 import { carrierFailure } from "@deepseek-ai/dsh-api-gateway/client";
@@ -10,6 +7,10 @@ import { RemoteError } from "@deepseek-ai/dsh-typert-protocol";
 import { LlmAttemptId, MessageId } from "@deepseek-ai/dsh-llm/brand";
 import { expect, it, vi } from "vitest";
 import { TYPERT_REMOTE } from "../generated/remote.js";
+import {
+  COMPOSER_SUGGESTIONS_STORAGE_KEY,
+  storeComposerSuggestionsEnabled,
+} from "../src/client/composer-suggestions-switch.ts";
 import { ProjectionValueStore } from "../src/client/sessions/projection-store.ts";
 import type { SessionRemotes } from "../src/client/sessions/remotes.ts";
 import { Session } from "../src/client/sessions/session.ts";
@@ -419,17 +420,28 @@ it.each([
 
 it("states with each prompt whether this page shows next-message suggestions", async () => {
   const { prompt, session } = fixture();
-  const getItem = vi.fn().mockReturnValueOnce(null).mockReturnValueOnce("true");
-  vi.stubGlobal("localStorage", { getItem });
+  const stated = async () => {
+    await session.prompt(content, "queue");
+    return prompt.mock.lastCall?.[0].composerSuggestions;
+  };
+  const stored = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => stored.get(key) ?? null,
+    setItem: (key: string, value: string) => stored.set(key, value),
+  });
   try {
-    await session.prompt(content, "queue");
-    await session.prompt(content, "queue");
-    expect(prompt.mock.calls.map(([request]) => request.composerSuggestions)).toEqual([
-      false,
-      true,
-    ]);
-    expect(getItem).toHaveBeenLastCalledWith(COMPOSER_SUGGESTIONS_STORAGE_KEY);
+    expect(await stated()).toBe(false);
+    // Another window of this browser turns it on.
+    stored.set(COMPOSER_SUGGESTIONS_STORAGE_KEY, "true");
+    expect(await stated()).toBe(true);
+    storeComposerSuggestionsEnabled(false);
+    expect(await stated()).toBe(false);
+    // The browser denies storage: the switch lasts until the page is reloaded.
+    vi.stubGlobal("localStorage", undefined);
+    storeComposerSuggestionsEnabled(true);
+    expect(await stated()).toBe(true);
   } finally {
+    storeComposerSuggestionsEnabled(false);
     vi.unstubAllGlobals();
     await session.dispose();
   }

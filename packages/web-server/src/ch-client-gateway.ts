@@ -37,6 +37,8 @@ import {
   WATCH_SETS_HOST_LIST_METHOD,
   PRODUCT_TELEMETRY_SET_METHOD,
   PRODUCT_TELEMETRY_SIGNAL_METHOD,
+  UPDATE_PREFERENCES_GET_METHOD,
+  UPDATE_PREFERENCES_SET_METHOD,
   remotePeerHostIdSchema,
 } from "@codexhost/shared-contracts";
 import { LOCAL_CREDENTIAL, type RequestAuth } from "./auth.ts";
@@ -51,6 +53,7 @@ import { RpcError } from "./transport.ts";
 
 const READ_ONLY_DEDUPE_METHODS = new Set<string>([
   "codexhost/update/check",
+  UPDATE_PREFERENCES_GET_METHOD,
   GITHUB_STAR_PROMPT_GET_METHOD,
   PROJECTLESS_WORKSPACE_GET_METHOD,
   RELEASE_ANNOUNCEMENT_GET_METHOD,
@@ -421,6 +424,17 @@ export async function serveChClientGateway(
           error: {
             code: -32000,
             message: "Authentication must be enabled to change telemetry settings.",
+          },
+        });
+        return;
+      }
+      if (input.method === UPDATE_PREFERENCES_SET_METHOD && (!authenticated || safeMode)) {
+        await reply(403, {
+          error: {
+            code: -32000,
+            message: safeMode
+              ? "Update preferences are read-only in safe mode."
+              : "Authentication must be enabled to change update preferences.",
           },
         });
         return;

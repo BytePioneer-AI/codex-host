@@ -5,7 +5,12 @@ import os from "node:os";
 import path from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { updateCheckResultSchema } from "@codexhost/shared-contracts";
+import { HarnessPreferencesStore } from "@codexhost/harness-plugin-files";
+import {
+  UPDATE_PREFERENCES_GET_METHOD,
+  UPDATE_PREFERENCES_SET_METHOD,
+  updateCheckResultSchema,
+} from "@codexhost/shared-contracts";
 import type * as UpdateManager from "@codexhost/update-manager";
 
 import {
@@ -14,12 +19,8 @@ import {
   type CodexhostLatestRelease,
 } from "@codexhost/update-manager";
 
-import {
-  BACKGROUND_UPDATE_ENV,
-  BACKGROUND_UPDATE_PREFERENCES_FILE,
-  isBackgroundUpdateDisabledByEnvironment,
-} from "../src/background-update-config.js";
 import { createHostUpdateCoordinator } from "../src/update-coordinator.js";
+import { handleHostUpdateRequest } from "../src/update-rpc.js";
 
 const discovery = vi.hoisted(() => ({
   cli: vi.fn(),
@@ -1363,77 +1364,17 @@ describe("Host update coordinator", () => {
     }
   });
 
-  it.each([
-    ["environment variable 0", { [BACKGROUND_UPDATE_ENV]: "0" }, null],
-    ["environment variable false", { [BACKGROUND_UPDATE_ENV]: "false" }, null],
-    ["environment variable off", { [BACKGROUND_UPDATE_ENV]: "off" }, null],
-    [
-      "persistent preferences file with enabled: false",
-      {},
-      JSON.stringify({ version: 1, enabled: false }),
-    ],
-  ])(
-    "disables automatic background discovery and staging via %s while keeping manual check() working",
-    async (_label, extraEnv, fileContents) => {
-      vi.useFakeTimers();
-      const fixture = await macFixture();
-      const dataDir = path.join(fixture.root, "data");
-      if (fileContents !== null) {
-        await mkdir(dataDir, { recursive: true });
-        await writeFile(path.join(dataDir, BACKGROUND_UPDATE_PREFERENCES_FILE), fileContents);
-      }
-      const fetchLatest = vi.fn(async () => release("1.2.3"));
-      const coordinator = createHostUpdateCoordinator({
-        hostRuntimePath: fixture.hostRuntimePath,
-        environment: {
-          ...fixture.environment,
-          CODEXHOST_DATA_DIR: dataDir,
-          ...extraEnv,
-        },
-        platform: "darwin",
-        architecture: "arm64",
-        fetchLatest,
-        background: {
-          enabled: true,
-          initialDelayMs: 500,
-          intervalMs: 60_000,
-          jitterMs: 0,
-        },
-      });
-
-      try {
-        expect(vi.getTimerCount()).toBe(0);
-        await vi.advanceTimersByTimeAsync(120_000);
-        expect(fetchLatest).not.toHaveBeenCalled();
-
-        await expect(coordinator.check()).resolves.toMatchObject({
-          currentVersion: "1.2.2",
-          latestVersion: "1.2.3",
-          updateAvailable: true,
-        });
-        expect(fetchLatest).toHaveBeenCalledTimes(1);
-      } finally {
-        coordinator.dispose?.();
-      }
-    },
-  );
-
-  it("keeps background updates enabled when preferences file is malformed or enabled is not false", async () => {
+  it("keeps automatic background checks running while skipping staging when disabled, and stages once re-enabled", async () => {
     vi.useFakeTimers();
-    const fixture = await macFixture();
-    const dataDir = path.join(fixture.root, "data");
-    await mkdir(dataDir, { recursive: true });
-    await writeFile(path.join(dataDir, BACKGROUND_UPDATE_PREFERENCES_FILE), "{not-json");
-    const fetchLatest = vi.fn(async () => release("1.2.2"));
+    const fixture = await npmFixture();
+    let stagingEnabled = false;
+    const fetchLatest = vi.fn(async () => release("1.2.3"));
     const coordinator = createHostUpdateCoordinator({
-      hostRuntimePath: fixture.hostRuntimePath,
-      environment: {
-        ...fixture.environment,
-        CODEXHOST_DATA_DIR: dataDir,
-      },
+      ...fixture,
       platform: "darwin",
       architecture: "arm64",
       fetchLatest,
+      readBackgroundStagingEnabled: () => stagingEnabled,
       background: {
         enabled: true,
         initialDelayMs: 500,
@@ -1445,17 +1386,76 @@ describe("Host update coordinator", () => {
     try {
       await vi.advanceTimersByTimeAsync(500);
       await vi.waitFor(() => expect(fetchLatest).toHaveBeenCalledTimes(1));
+      expect(npmRegistry.prefetch).not.toHaveBeenCalled();
+
+      const checked = await coordinator.check();
+      expect(checked).toMatchObject({
+        currentVersion: "1.2.2",
+        latestVersion: "1.2.3",
+        updateAvailable: true,
+        installationAvailable: true,
+      });
+      expect(checked.stagedVersion).toBeUndefined();
+
+      stagingEnabled = true;
+      coordinator.setBackgroundStagingEnabled?.(true);
+      await vi.waitFor(() => expect(npmRegistry.prefetch).toHaveBeenCalledTimes(1));
     } finally {
       coordinator.dispose?.();
     }
   });
 
-  it("matches background update env variable names case-insensitively on Windows only", () => {
-    expect(
-      isBackgroundUpdateDisabledByEnvironment({ codexhost_background_update: "0" }, "win32"),
-    ).toBe(true);
-    expect(
-      isBackgroundUpdateDisabledByEnvironment({ codexhost_background_update: "0" }, "darwin"),
-    ).toBe(false);
+  it("reads and persists background staging preference via update RPC and notifies the coordinator", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "codexhost-update-pref-rpc-"));
+    roots.push(root);
+    const store = new HarnessPreferencesStore(root);
+    const setBackgroundStagingEnabled = vi.fn();
+    const coordinator = {
+      check: vi.fn(),
+      start: vi.fn(),
+      status: vi.fn(),
+      setBackgroundStagingEnabled,
+    };
+    try {
+      const initial = await handleHostUpdateRequest(
+        coordinator,
+        { id: 1, method: UPDATE_PREFERENCES_GET_METHOD, params: {} },
+        () => 0,
+        store,
+      );
+      expect(initial).toEqual({
+        id: 1,
+        result: { backgroundStagingEnabled: true },
+      });
+
+      const disabled = await handleHostUpdateRequest(
+        coordinator,
+        {
+          id: 2,
+          method: UPDATE_PREFERENCES_SET_METHOD,
+          params: { backgroundStagingEnabled: false },
+        },
+        () => 0,
+        store,
+      );
+      expect(disabled).toEqual({
+        id: 2,
+        result: { backgroundStagingEnabled: false },
+      });
+      expect(setBackgroundStagingEnabled).toHaveBeenCalledWith(false);
+
+      const reread = await handleHostUpdateRequest(
+        coordinator,
+        { id: 3, method: UPDATE_PREFERENCES_GET_METHOD, params: {} },
+        () => 0,
+        store,
+      );
+      expect(reread).toEqual({
+        id: 3,
+        result: { backgroundStagingEnabled: false },
+      });
+    } finally {
+      await store.close();
+    }
   });
 });

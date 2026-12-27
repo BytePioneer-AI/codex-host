@@ -10,6 +10,7 @@ import { createProductionExternalThreadStore } from "./external-thread-repositor
 import { installedHarnessPluginOptions } from "./installed-harness-plugins.js";
 import { hasLauncherManagedUpdateRuntime, prepareDelegationRuntime } from "./run-host-runtime.js";
 import { createHostUpdateCoordinator } from "./update-coordinator.js";
+import { readUpdateBackgroundStagingPreference } from "./update-rpc.js";
 import { HostReleaseAnnouncement } from "./release-announcement.js";
 import { HostProductTelemetry } from "./product-telemetry.js";
 import { prepareLocalCodex } from "./native-account-host.js";
@@ -153,6 +154,8 @@ export async function runSharedHostService(
                 environment: hostEnvironment,
                 runningTaskCount: () => runningTasksCount(),
                 background: { enabled: true },
+                readBackgroundStagingEnabled: () =>
+                  readUpdateBackgroundStagingPreference(hostEnvironment),
               })
             : undefined;
         const releaseAnnouncement = new HostReleaseAnnouncement(

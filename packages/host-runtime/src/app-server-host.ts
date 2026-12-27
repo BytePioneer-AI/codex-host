@@ -9586,6 +9586,7 @@ export class AppServerHost {
         this.#options.updateCoordinator,
         request,
         () => this.runningThreadIds().length,
+        this.#preferences,
       ),
     );
   }

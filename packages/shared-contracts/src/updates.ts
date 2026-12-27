@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+export const UPDATE_PREFERENCES_GET_METHOD = "codexhost/update/preferences/get";
+export const UPDATE_PREFERENCES_SET_METHOD = "codexhost/update/preferences/set";
 export const UPDATE_ERROR_MAX_LENGTH = 500;
 export const UPDATE_SEMVER_PATTERN =
   /^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/u;
@@ -133,6 +135,14 @@ export const updateStatusResultSchema = z.strictObject({
   status: updateStatusSchema.nullable(),
 });
 
+export const updatePreferencesSchema = z.strictObject({
+  backgroundStagingEnabled: z.boolean(),
+});
+
+export const updatePreferencesSetParamsSchema = z.strictObject({
+  backgroundStagingEnabled: z.boolean(),
+});
+
 export type UpdateInstallation = z.infer<typeof updateInstallationSchema>;
 export type UpdatePhase = z.infer<typeof updatePhaseSchema>;
 export type UpdateStatus = z.infer<typeof updateStatusSchema>;
@@ -145,3 +155,5 @@ export type UpdateReleaseHistoryParams = z.infer<typeof updateReleaseHistoryPara
 export type UpdateReleaseHistoryResult = z.infer<typeof updateReleaseHistoryResultSchema>;
 export type UpdateStartResult = z.infer<typeof updateStartResultSchema>;
 export type UpdateStatusResult = z.infer<typeof updateStatusResultSchema>;
+export type UpdatePreferences = z.infer<typeof updatePreferencesSchema>;
+export type UpdatePreferencesSetParams = z.infer<typeof updatePreferencesSetParamsSchema>;

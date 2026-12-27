@@ -745,3 +745,38 @@ it("explicitly reports missing Console event transport for legacy fallback", asy
     events: false,
   });
 });
+
+it("reads, persists, and proxies update background staging preferences", async () => {
+  const offline = await start();
+  expect(await (await fetch(`${offline.base}/api/update/preferences`)).json()).toEqual({
+    backgroundStagingEnabled: true,
+  });
+  const invalid = await fetch(`${offline.base}/api/update/preferences`, {
+    method: "POST",
+    headers: { origin: offline.base, ...CHANGE },
+    body: JSON.stringify({ backgroundStagingEnabled: "no" }),
+  });
+  expect(invalid.status).toBe(400);
+  const saved = await fetch(`${offline.base}/api/update/preferences`, {
+    method: "POST",
+    headers: { origin: offline.base, ...CHANGE },
+    body: JSON.stringify({ backgroundStagingEnabled: false }),
+  });
+  expect(saved.status).toBe(200);
+  expect(await saved.json()).toEqual({ backgroundStagingEnabled: false });
+  expect(await (await fetch(`${offline.base}/api/update/preferences`)).json()).toEqual({
+    backgroundStagingEnabled: false,
+  });
+
+  const request = vi.fn(async () => ({ result: { backgroundStagingEnabled: false } }));
+  const online = await start({ host: { available: async () => true, request } });
+  const proxied = await fetch(`${online.base}/api/update/preferences`, {
+    method: "POST",
+    headers: { origin: online.base, ...CHANGE },
+    body: JSON.stringify({ backgroundStagingEnabled: false }),
+  });
+  expect(proxied.status).toBe(200);
+  expect(request).toHaveBeenCalledWith("codexhost/update/preferences/set", {
+    backgroundStagingEnabled: false,
+  });
+});

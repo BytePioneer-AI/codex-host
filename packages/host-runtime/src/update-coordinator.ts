@@ -38,8 +38,6 @@ import {
   type NpmReleaseAvailability,
 } from "@codexhost/update-manager";
 
-import { isBackgroundUpdateDisabled } from "./background-update-config.js";
-
 const ERROR_MAX_LENGTH = 500;
 const DEFAULT_BACKGROUND_INITIAL_DELAY_MS = 45_000;
 const DEFAULT_BACKGROUND_INTERVAL_MS = 4 * 60 * 60 * 1000;
@@ -76,6 +74,7 @@ export interface HostUpdateCoordinator {
   releases?(options?: HostUpdateReleaseHistoryOptions): Promise<UpdateReleaseHistoryResult>;
   start(): Promise<UpdateStartResult>;
   status(): Promise<UpdateStatusResult>;
+  setBackgroundStagingEnabled?(enabled: boolean): void;
   dispose?(): void;
 }
 
@@ -96,6 +95,8 @@ export interface CreateHostUpdateCoordinatorOptions {
   npmRelease?: NpmReleaseAvailability;
   runningTaskCount?(): number;
   background?: HostUpdateBackgroundOptions;
+  /** Reads whether background pre-download (staging) is enabled; defaults to true. */
+  readBackgroundStagingEnabled?(): Promise<boolean> | boolean;
   /** TTL for cached remote release checks (ms). Defaults to 15 minutes. */
   checkCacheTtlMs?: number;
   /** TTL for cached multi-version release history (ms). Defaults to 30 minutes. */
@@ -152,9 +153,7 @@ export function createHostUpdateCoordinator(
     options.releaseHistoryTtlMs ?? DEFAULT_RELEASE_HISTORY_TTL_MS,
   );
   const backgroundConfig = {
-    enabled:
-      (options.background?.enabled ?? false) &&
-      !isBackgroundUpdateDisabled(options.environment, platform),
+    enabled: options.background?.enabled ?? false,
     initialDelayMs: options.background?.initialDelayMs ?? DEFAULT_BACKGROUND_INITIAL_DELAY_MS,
     intervalMs: options.background?.intervalMs ?? DEFAULT_BACKGROUND_INTERVAL_MS,
     jitterMs: options.background?.jitterMs ?? DEFAULT_BACKGROUND_JITTER_MS,
@@ -249,6 +248,8 @@ export function createHostUpdateCoordinator(
     activeStaging;
 
   let disposed = false;
+  let backgroundStagingEnabled = true;
+  let backgroundStagingEpoch = 0;
   const backgroundAbort = new AbortController();
   let scheduleTimer: ReturnType<typeof setTimeout> | null = null;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -259,15 +260,29 @@ export function createHostUpdateCoordinator(
     return Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : 0;
   }
 
+  function clearRetryTimer(): void {
+    if (retryTimer !== null) {
+      clearTimeout(retryTimer);
+      retryTimer = null;
+    }
+  }
+
   function clearTimers(): void {
     if (scheduleTimer !== null) {
       clearTimeout(scheduleTimer);
       scheduleTimer = null;
     }
-    if (retryTimer !== null) {
-      clearTimeout(retryTimer);
-      retryTimer = null;
+    clearRetryTimer();
+  }
+
+  async function resolveBackgroundStagingEnabled(): Promise<boolean> {
+    if (!options.readBackgroundStagingEnabled) return backgroundStagingEnabled;
+    try {
+      backgroundStagingEnabled = (await options.readBackgroundStagingEnabled()) !== false;
+    } catch {
+      // Fall back to the last known preference (default true) on transient read failure.
     }
+    return backgroundStagingEnabled;
   }
 
   function resetBackgroundState(): void {
@@ -396,7 +411,8 @@ export function createHostUpdateCoordinator(
     context: InstalledUpdateContext,
     release: CodexhostLatestRelease,
   ): Promise<void> {
-    if (disposed) return;
+    const epoch = backgroundStagingEpoch;
+    if (disposed || !backgroundStagingEnabled) return;
     if (activeStaging) {
       if (activeStaging.version === release.version) {
         await activeStaging.promise;
@@ -404,7 +420,7 @@ export function createHostUpdateCoordinator(
       return;
     }
     await recoverUpdateOperationLock(context.common.stateDirectory);
-    if (disposed) return;
+    if (disposed || !backgroundStagingEnabled || epoch !== backgroundStagingEpoch) return;
     if (await isUpdateOperationActive(context.common.stateDirectory)) return;
 
     if (await hasVerifiedStagedRelease(context, release)) {
@@ -418,7 +434,7 @@ export function createHostUpdateCoordinator(
     }
 
     // Re-check concurrency and lifecycle guards after awaiting disk/npm checks.
-    if (disposed) return;
+    if (disposed || !backgroundStagingEnabled || epoch !== backgroundStagingEpoch) return;
     const concurrentStaging = currentActiveStaging();
     if (concurrentStaging) {
       if (concurrentStaging.version === release.version) {
@@ -479,6 +495,11 @@ export function createHostUpdateCoordinator(
         retryState = null;
       } catch (error) {
         if (disposed) return;
+        if (!backgroundStagingEnabled || epoch !== backgroundStagingEpoch) {
+          resetBackgroundState();
+          retryState = null;
+          return;
+        }
         backgroundPhase = "failed";
         backgroundDownload = null;
         backgroundError = boundedError(error);
@@ -544,6 +565,12 @@ export function createHostUpdateCoordinator(
           return;
         }
         if (!installableResult.available) return;
+        if (!(await resolveBackgroundStagingEnabled())) {
+          clearRetryTimer();
+          retryState = null;
+          if (backgroundPhase === "failed") resetBackgroundState();
+          return;
+        }
         if (retryState && retryState.version !== release.version) {
           retryState = null;
           backgroundError = null;
@@ -1081,6 +1108,31 @@ export function createHostUpdateCoordinator(
         return { status: await latestStatus(context) };
       } catch {
         return { status: null };
+      }
+    },
+
+    setBackgroundStagingEnabled(enabled: boolean): void {
+      if (disposed) return;
+      const previous = backgroundStagingEnabled;
+      backgroundStagingEnabled = enabled;
+      if (!enabled) {
+        backgroundStagingEpoch += 1;
+        clearRetryTimer();
+        retryState = null;
+        if (backgroundPhase === "failed") {
+          resetBackgroundState();
+        }
+        return;
+      }
+      if (
+        !previous &&
+        backgroundConfig.enabled &&
+        cachedDiscovery &&
+        cachedDiscovery.installable.available &&
+        !activeStaging &&
+        !activeBackgroundCycle
+      ) {
+        void runBackgroundCycle();
       }
     },
 

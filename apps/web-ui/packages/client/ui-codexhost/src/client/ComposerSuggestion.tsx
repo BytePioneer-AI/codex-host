@@ -71,15 +71,18 @@ export function ComposerSuggestion({
   const harness = useProjection("harnessIdentity");
   const connection = useProjection("nativeConnection");
   const local = !threadId.startsWith("web-remote:");
+  const generatesItself = harness?.id === "claude-code";
   const sessionReady =
     open &&
-    harness?.id === "codex" &&
+    (harness?.id === "codex" || generatesItself) &&
     local &&
     (connection === undefined || connection?.state === "connected");
   // Keep the Runtime subscription across active Turns: turn/completed reaches
   // the Runtime before the UI can observe running=false, so the subscription
   // must survive the run for completion to trigger generation.
-  const subscribed = enabled && visiblePage && sessionReady && !locked;
+  // Claude Code generates in its own process, which learns the switch when a message
+  // is sent. Its subscription must not lapse while the user types or looks away.
+  const subscribed = enabled && sessionReady && (generatesItself || (visiblePage && !locked));
   const blocked = !sessionReady || locked || running || submitting;
   const [dismissedTurn, setDismissedTurn] = useState<string | null>(null);
 

@@ -1,0 +1,147 @@
+import type { TurnStartCommand } from "@codexhost/harness-adapter";
+import type { JsonObject } from "@codexhost/protocol-core";
+import {
+  COMPOSER_SUGGESTION_METHOD,
+  hostTurnIdSchema,
+  type ClientChannelEvent,
+} from "@codexhost/shared-contracts";
+import { afterEach, expect, it, vi } from "vitest";
+
+import { createFixture, stopFixture } from "./app-server-host-fixture.js";
+
+const cleanup: Array<() => Promise<void>> = [];
+afterEach(async () => {
+  for (const close of cleanup.splice(0)) await close();
+});
+
+/** A shared Host whose external Harness generates composer suggestions itself. */
+async function pages() {
+  const fixture = createFixture({ externalOnly: true });
+  cleanup.push(() => stopFixture(fixture));
+  await vi.waitFor(async () => expect(await fixture.mappingStore.listThreads()).toEqual([]));
+  const received: ClientChannelEvent[] = [];
+  fixture.host.clientEvents.subscribe((event) => received.push(event), undefined, {
+    composerSuggestion: true,
+  });
+  const request = async (method: string, params: JsonObject): Promise<JsonObject> => {
+    const reply = await fixture.host.handleClientRequest(method, params);
+    if (!("result" in reply)) throw new Error(JSON.stringify(reply));
+    return reply.result as JsonObject;
+  };
+  return {
+    request,
+    suggestions: () => received.filter((event) => event.type === "composer-suggestion"),
+    page: (action: "subscribe" | "unsubscribe", threadId: string) =>
+      request(COMPOSER_SUGGESTION_METHOD, { action, threadId, consumerId: "page" }),
+    async openThread(supported = true) {
+      const { thread } = await request("thread/start", {
+        model: "codexhost/pi-native",
+        cwd: "/synthetic",
+      });
+      const threadId = String((thread as JsonObject).id);
+      const session = fixture.adapter.sessions.at(-1);
+      if (!session) throw new Error("Expected an external Session");
+      if (supported) Object.assign(session.capabilities, { composerSuggestions: true });
+      const execute = vi.spyOn(session, "execute");
+      const idle = () =>
+        vi.waitFor(async () =>
+          expect((await fixture.host.clientSnapshot(threadId)).thread.status).toMatchObject({
+            type: "idle",
+          }),
+        );
+      return {
+        threadId,
+        session,
+        idle,
+        /** Choice of every Turn the Harness was asked to start. */
+        choices: () =>
+          execute.mock.calls
+            .map(([command]) => command as TurnStartCommand)
+            .filter((command) => command.type === "turn.start")
+            .map((command) => command.composerSuggestions),
+        async send(text: string, delivery?: "queue") {
+          const { turn } = await request("turn/start", {
+            threadId,
+            input: [{ type: "text", text }],
+            ...(delivery ? { delivery } : {}),
+          });
+          return hostTurnIdSchema.safeParse((turn as JsonObject | undefined)?.id).data;
+        },
+      };
+    },
+  };
+}
+
+it("asks an external Harness for suggestions while a page shows them and forwards the result", async () => {
+  const { page, openThread, suggestions } = await pages();
+  const thread = await openThread();
+  await thread.send("first");
+  thread.session.succeedTurn();
+  await thread.idle();
+
+  await page("subscribe", thread.threadId);
+  const turnId = await thread.send("second");
+  if (!turnId) throw new Error("Expected a started Turn");
+  thread.session.emitEvent({ type: "turn.suggestion", turnId, text: "late for the first Turn" });
+  thread.session.succeedTurn();
+  await thread.idle();
+  thread.session.emitEvent({ type: "turn.suggestion", turnId, text: "run the tests" });
+  await vi.waitFor(() =>
+    expect(suggestions()).toMatchObject([
+      { threadId: thread.threadId, sourceTurnId: turnId, text: "run the tests" },
+    ]),
+  );
+
+  await page("unsubscribe", thread.threadId);
+  await thread.send("third");
+  thread.session.succeedTurn();
+  await thread.idle();
+  thread.session.emitEvent({ type: "turn.suggestion", turnId, text: "nobody is looking" });
+  await thread.idle();
+  expect(suggestions()).toHaveLength(1);
+  expect(thread.choices()).toEqual([false, true, false]);
+});
+
+it("starts a new Thread with the last known switch because its page subscribes too late", async () => {
+  const { page, openThread } = await pages();
+  // A native Codex Thread also shows that the switch is on; other Harnesses never subscribe.
+  await page("subscribe", "native-codex-thread");
+  await page("unsubscribe", "native-codex-thread");
+  const unsupported = await openThread(false);
+  for (const text of ["first", "second"]) {
+    await unsupported.send(text);
+    unsupported.session.succeedTurn();
+    await unsupported.idle();
+  }
+
+  const created = await openThread();
+  await created.send("first");
+  created.session.succeedTurn();
+  await created.idle();
+  // This page never subscribed, so its switch is off after all.
+  await created.send("second");
+  expect(created.choices()).toEqual([true, false]);
+
+  const next = await openThread();
+  await next.send("first");
+  expect(next.choices()).toEqual([false]);
+});
+
+it("keeps the sender's choice for a queued message that starts after the page has left", async () => {
+  const { page, openThread } = await pages();
+  const thread = await openThread();
+  await page("subscribe", thread.threadId);
+  await thread.send("first");
+  await thread.send("queued", "queue");
+  await page("unsubscribe", thread.threadId);
+  thread.session.succeedTurn();
+  await vi.waitFor(() => expect(thread.choices()).toEqual([true, true]));
+});
+
+it("does not send the choice to a Session that cannot generate suggestions", async () => {
+  const { page, openThread } = await pages();
+  const thread = await openThread(false);
+  await page("subscribe", thread.threadId);
+  await thread.send("first");
+  expect(thread.choices()).toEqual([undefined]);
+});

@@ -59,6 +59,7 @@ import { ClientChannelRequestError } from "./client-channel-error.js";
 import { ClientCommandReceipts } from "./client-command-receipts.js";
 import { compactClientSnapshot, ExternalSnapshotPage } from "./client-snapshot-compaction.js";
 import { copyAsJson } from "./client-snapshot-copy.js";
+import { ExternalComposerSuggestions } from "./external-composer-suggestions.js";
 import { listExternalTurns } from "./external-thread-history.js";
 import type { ExternalThreadQueueSnapshot } from "./external-thread-queue.js";
 import type {
@@ -258,6 +259,9 @@ export class ClientChannelHost {
   readonly #clientOwnedThreads = new Set<string>();
   readonly #clientReceipts = new ClientCommandReceipts();
   readonly #snapshotPages = new WeakMap<ExternalThread, ExternalSnapshotPage>();
+  readonly externalSuggestions = new ExternalComposerSuggestions((suggestion) =>
+    this.clientEvents.composerSuggestion(suggestion),
+  );
   readonly #deltaTracker = new ItemDeltaOffsetTracker();
 
   constructor(host: ClientChannelHostDependencies) {
@@ -382,6 +386,7 @@ export class ClientChannelHost {
       const input = composerSuggestionParamsSchema.safeParse(params);
       if (!input.success)
         return { error: { code: -32602, message: "Invalid composer suggestion params" } };
+      this.externalSuggestions.update(input.data);
       if (!this.#native) return { result: {} };
       if (
         input.data.action !== "release" &&
@@ -546,6 +551,14 @@ export class ClientChannelHost {
         return { error: { code: -32602, message: "Plan mode requires a native Codex Thread" } };
       if (location.kind !== "external" && !native && official !== "host")
         return { error: { code: -32078, message: "Thread is not owned by this external Host" } };
+      if (
+        location.kind === "external" &&
+        (method === "turn/start" || method === "codexhost/thread/command/execute")
+      )
+        this.externalSuggestions.messageSent(
+          params.threadId,
+          location.record.turnMappings.length === 0,
+        );
     } else if (
       (method === NATIVE_CODEX_GOAL_METHOD ||
         method.startsWith("thread/") ||

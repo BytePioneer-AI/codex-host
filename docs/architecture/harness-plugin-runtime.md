@@ -365,6 +365,10 @@ Host 按 Thread 串行处理配置 RPC（包括观察确认状态和写入映射
 
 外部 Thread 的「调整方向」使用公共 `turn.cancel` → 等待旧轮终态 → `turn.start`，不要求插件新增 steer 命令。Host 负责替换协调，Renderer 复用正常发送展示；官方 Codex Thread 保留原生 steer。执行、版本化绑定、输入限制和验证边界见[外部 Thread 调整方向](external-thread-steering.md)。
 
+## 输入框下一步建议
+
+能自行预测用户下一条消息的 Harness，在 Session 能力中声明 `composerSuggestions: true`。Host 只向声明了该能力的 Session 在 `turn.start` 和命令调用中传入可选的 `composerSuggestions`：`true` 表示发送消息的页面会显示建议，`false` 表示不要生成；省略表示沿用上次的选择。Adapter 在 Turn 成功结束后发送 `turn.suggestion`，携带该 Turn 的 ID 和文本。Host 仅在线程空闲、没有排队消息且仍有页面订阅时转发，不写入历史。产品行为见[下一步建议](../product/standalone-web.md#下一步建议)。
+
 ## 无状态冷读历史
 
 `HarnessAdapter.readSnapshot?(input)` 是可选的无状态只读入口，允许支持本地历史解析的 Adapter（如 Pi、OMP、Antigravity、Claude Code、CodeBuddy、WorkBuddy 国际版与国内版、Kiro 等）直接从原生历史文件/数据库投影 `HostThreadSnapshot`，无需 `open({ kind: "resume" })` 或拉起 Harness 子进程；Broker 通过 `adapter.readSnapshot` 转发该方法，未实现时返回 `unsupported`。Host 在 `thread/read`、`thread/turns/list`、`thread/items/list`、`ClientChannelHost.clientSnapshot` 以及委派 `/v1/thread/read`、`exportThread` 中对未加载（或已故障空闲）的外部 Thread 优先走冷读（未运行的 Subagent Thread 同样优先走 `adapter.subagents.readSnapshot` 无状态冷读，不常驻 `ReadonlySnapshotSession`），且只读路径不重置已加载会话的 `idleRelease` 空闲计时器、不因补齐历史 Turn 映射或迁移 `transportModelId` 而改写 `updatedAt`。当 Adapter 返回 `unsupported` 时：委派 `/v1/thread/read` 与 `exportThread` 走受并发上限约束的临时恢复-读取-释放回退（经 `ExternalThreadLifecycle.release()` 确认关闭，不注册进常驻 `#threads`）；Desktop/Web 交互式读取（`thread/read`、`thread/turns/list`、`clientSnapshot`）则回退到热恢复以便复用会话。父会话空闲释放时同步回收其已加载的子 Agent 会话。冷读返回 `persistentPlan: true` 的快照在 `thread/read` 时同样重放 `turn/plan/updated`，挂靠 Side Chat 仍按 `ownTurns` 裁剪父会话历史。

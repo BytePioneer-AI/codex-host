@@ -154,6 +154,7 @@ export type {
   TurnStartAccepted,
   TurnStartCommand,
   TurnStartedEvent,
+  TurnSuggestionEvent,
 } from "./text-session.js";
 
 export const packageMetadata = {

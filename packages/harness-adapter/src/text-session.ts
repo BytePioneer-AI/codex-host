@@ -169,6 +169,11 @@ export interface TurnStartCommand {
   type: "turn.start";
   turnId: HostTurnId;
   input: HostTextInput[];
+  /**
+   * Whether a page shows suggestions for the next message after this Turn. Sent only to Sessions
+   * with the `composerSuggestions` capability; without it the Session keeps its last choice.
+   */
+  composerSuggestions?: boolean | undefined;
 }
 
 /**
@@ -289,6 +294,8 @@ export interface HarnessCommandInvocation {
   turnId: HostTurnId;
   commandId: string;
   arguments?: JsonObject;
+  /** Same choice as {@link TurnStartCommand.composerSuggestions}. */
+  composerSuggestions?: boolean | undefined;
 }
 
 export interface HarnessCommandAccepted {
@@ -656,6 +663,13 @@ export interface TurnCompletedEvent {
   outcome: TurnOutcome;
 }
 
+/** Predicted next user message. Sent after its Turn completed; live only, never part of history. */
+export interface TurnSuggestionEvent {
+  type: "turn.suggestion";
+  turnId: HostTurnId;
+  text: string;
+}
+
 export interface InteractionClosedEvent {
   type: "interaction.closed";
   interactionId: HostInteractionId;
@@ -688,6 +702,7 @@ export type HostEvent =
   | ItemBackgroundStartedEvent
   | InteractionClosedEvent
   | TurnCompletedEvent
+  | TurnSuggestionEvent
   | SessionFaultedEvent;
 
 export type HarnessOutput =

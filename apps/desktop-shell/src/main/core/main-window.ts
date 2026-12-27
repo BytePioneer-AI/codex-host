@@ -29,6 +29,7 @@ import type { PendingHostSwitch, ShellPage } from "./types.js";
 import {
   WINDOW_HIDE_RECONCILE_DELAYS_MS,
   WindowVisibilityTracker,
+  computeWindowFocused,
   computeWindowHidden,
 } from "./visibility.js";
 import type { RectBounds, WindowGeometryAdapter, WindowStateStore } from "./window-state.js";
@@ -232,6 +233,7 @@ export interface MainWindowCallbacks {
   onRecoveryNavigationFailed?: (failingUrl: string, recoveryReason: string) => void;
   onRenderProcessGone: (details: RenderProcessGoneInfo) => void;
   onVisibilityStateChanged?: () => void;
+  onWindowCreated?: (win: BrowserWindow) => void;
   onCloseRequested: () => void;
   onDestroyed: () => void;
   onOpenPreviewWindow: (url: string, loginUrl: string | null) => void;
@@ -342,6 +344,7 @@ export class MainWindowController {
     this.emitEvent({
       type: "window-hidden",
       hidden: state.hidden,
+      focused: state.focused,
       revision: state.revision,
     });
   }
@@ -366,16 +369,44 @@ export class MainWindowController {
     return computeWindowHidden(win.isVisible(), win.isMinimized(), this.isWindowOccluded());
   }
 
+  computeFocused(hidden = this.computeHidden()): boolean {
+    const win = this.getWindow();
+    if (!win || hidden) {
+      return false;
+    }
+    if (typeof win.isFocused === "function") {
+      return computeWindowFocused(hidden, win.isFocused());
+    }
+    return computeWindowFocused(hidden, this.cb.visibility.getState().focused);
+  }
+
+  computeVisibilityState(): { hidden: boolean; focused: boolean } {
+    const hidden = this.computeHidden();
+    return {
+      hidden,
+      focused: this.computeFocused(hidden),
+    };
+  }
+
   refreshVisibility(): void {
-    const next = this.cb.visibility.update(this.computeHidden());
+    const { hidden, focused } = this.computeVisibilityState();
+    const next = this.cb.visibility.update(hidden, focused);
     if (next) {
       this.emitVisibility(next);
     }
   }
 
-  syncVisibilityExplicit(hidden: boolean): void {
+  syncVisibilityExplicit(hidden: boolean, focused?: boolean): void {
     this.clearReconcileTimers();
-    const next = this.cb.visibility.setExplicit(hidden);
+    const win = this.getWindow();
+    const resolvedFocused = hidden
+      ? false
+      : focused !== undefined
+        ? focused
+        : win && typeof win.isFocused === "function"
+          ? win.isFocused()
+          : true;
+    const next = this.cb.visibility.setExplicit(hidden, resolvedFocused);
     if (next) {
       this.emitVisibility(next);
     }
@@ -390,7 +421,8 @@ export class MainWindowController {
       if (this.cb.isStopping() || !this.cb.visibility.isReconcileCurrent(generation)) {
         return;
       }
-      const next = this.cb.visibility.applyReconciled(generation, this.computeHidden());
+      const { hidden, focused } = this.computeVisibilityState();
+      const next = this.cb.visibility.applyReconciled(generation, hidden, focused);
       if (next) {
         this.emitVisibility(next);
       }
@@ -445,6 +477,7 @@ export class MainWindowController {
     });
 
     this.win = win;
+    this.cb.onWindowCreated?.(win);
     const wc = win.webContents;
     this.lastRendererPid = safeGetOsProcessId(wc);
     wc.setUserAgent(this.cb.userAgent);
@@ -675,6 +708,14 @@ export class MainWindowController {
     win.on("maximize", captureWindowState);
     win.on("unmaximize", captureWindowState);
 
+    win.on("show", () => {
+      this.refreshVisibility();
+    });
+
+    win.on("hide", () => {
+      this.syncVisibilityExplicit(true, false);
+    });
+
     win.on("minimize", () => {
       this.scheduleVisibilityRefresh();
       this.cb.onVisibilityStateChanged?.();
@@ -687,13 +728,17 @@ export class MainWindowController {
 
     win.on("focus", () => {
       const hidden = this.computeHidden();
-      this.syncVisibilityExplicit(hidden);
+      this.syncVisibilityExplicit(hidden, !hidden);
       if (hidden) {
         this.scheduleVisibilityRefresh();
       }
     });
 
     win.on("blur", () => {
+      const next = this.cb.visibility.update(this.computeHidden(), false);
+      if (next) {
+        this.emitVisibility(next);
+      }
       this.scheduleVisibilityRefresh();
     });
 

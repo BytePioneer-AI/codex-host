@@ -4,7 +4,15 @@ import path from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { HibernateTimer, emptyHibernateBlockers } from "../../src/main/core/hibernate.js";
+import {
+  HibernateTimer,
+  activeHibernateBlockerNames,
+  applyPreHibernateRoute,
+  emptyHibernateBlockers,
+  evaluateNotificationTakeoverPrecheck,
+  extractSafePreHibernateRoute,
+  sanitizeRouteHash,
+} from "../../src/main/core/hibernate.js";
 import { CRASH_LOOP_ERROR_MESSAGE, WebContentRecovery } from "../../src/main/core/recovery.js";
 import {
   normalizeDiagnosticInput,
@@ -13,7 +21,11 @@ import {
   sanitizeDiagnosticUrl,
   startupLogPath,
 } from "../../src/main/core/startup-log.js";
-import { WindowVisibilityTracker, computeWindowHidden } from "../../src/main/core/visibility.js";
+import {
+  WindowVisibilityTracker,
+  computeWindowFocused,
+  computeWindowHidden,
+} from "../../src/main/core/visibility.js";
 import {
   WINDOW_STATE_VERSION,
   WindowStateStore,
@@ -208,18 +220,38 @@ describe("window-state debounce & multi-display restoration", () => {
 });
 
 describe("visibility tracker, hibernate timer, and crash-loop recovery", () => {
-  it("merges visible/minimized/occluded and drops stale reconcile generations", () => {
+  it("merges visible/minimized/occluded with focus state and drops stale reconcile generations", () => {
     expect(computeWindowHidden(true, false, false)).toBe(false);
     expect(computeWindowHidden(true, false, true)).toBe(true);
     expect(computeWindowHidden(true, true, false)).toBe(true);
     expect(computeWindowHidden(false, false, false)).toBe(true);
+    expect(computeWindowFocused(false, true)).toBe(true);
+    expect(computeWindowFocused(false, false)).toBe(false);
+    expect(computeWindowFocused(true, true)).toBe(false);
 
     const tracker = new WindowVisibilityTracker(false);
+    expect(tracker.getState()).toEqual({ hidden: false, focused: true, revision: 0 });
+    expect(tracker.update(false, false)).toEqual({ hidden: false, focused: false, revision: 1 });
+    expect(tracker.update(false, false)).toBeNull();
+
     const oldGen = tracker.beginReconcile();
     const currentGen = tracker.beginReconcile();
-    expect(tracker.applyReconciled(oldGen, true)).toBeNull();
-    expect(tracker.applyReconciled(currentGen, true)).toEqual({ hidden: true, revision: 1 });
-    expect(tracker.setExplicit(false)).toEqual({ hidden: false, revision: 2 });
+    expect(tracker.applyReconciled(oldGen, true, false)).toBeNull();
+    expect(tracker.applyReconciled(currentGen, true, true)).toEqual({
+      hidden: true,
+      focused: false,
+      revision: 2,
+    });
+    expect(tracker.setExplicit(false, false)).toEqual({
+      hidden: false,
+      focused: false,
+      revision: 3,
+    });
+    expect(tracker.setExplicit(false)).toEqual({
+      hidden: false,
+      focused: true,
+      revision: 4,
+    });
   });
 
   it("retries hibernation when memoryDraft or other blockers are active and destroys when clear", () => {
@@ -233,6 +265,7 @@ describe("visibility tracker, hibernate timer, and crash-loop recovery", () => {
 
     for (const blocker of [
       { memoryDraft: true },
+      { mediaActivity: true },
       { downloads: true },
       { notifications: true },
       { preview: true },
@@ -248,6 +281,124 @@ describe("visibility tracker, hibernate timer, and crash-loop recovery", () => {
     const destroyed = timer.evaluateExpire(curGen, { kind: "web" }, emptyHibernateBlockers());
     expect(destroyed.action).toBe("destroy");
     expect(destroyed.nextPage).toEqual({ kind: "hibernated" });
+  });
+
+  it("extracts and reapplies safe same-origin pre-hibernate routes while stripping sensitive params", () => {
+    const homeLogin = "http://127.0.0.1:4400/?token=home-secret";
+
+    // Same-origin business routes preserve path/query/hash and strip token/access_token.
+    expect(
+      extractSafePreHibernateRoute(
+        "http://127.0.0.1:4400/threads/abc?tab=diff&token=leak&ACCESS_TOKEN=leak2#bottom",
+        homeLogin,
+      ),
+    ).toBe("/threads/abc?tab=diff#bottom");
+    expect(extractSafePreHibernateRoute("http://127.0.0.1:4400/groups/xyz", homeLogin)).toBe(
+      "/groups/xyz",
+    );
+    expect(
+      extractSafePreHibernateRoute(
+        "http://127.0.0.1:4400/?session=s1&token=leak#sidechat=sc1",
+        homeLogin,
+      ),
+    ).toBe("/?session=s1#sidechat=sc1");
+    expect(
+      extractSafePreHibernateRoute(
+        "http://127.0.0.1:4400/index.html?room=r1#token=leak&panel=1",
+        homeLogin,
+      ),
+    ).toBe("/?room=r1#panel=1");
+    expect(sanitizeRouteHash("#/settings?token=secret&tab=2")).toBe("#/settings?tab=2");
+    expect(sanitizeRouteHash("#/settings?token=secret")).toBe("#/settings");
+    expect(sanitizeRouteHash("#/settings?ACCESS_TOKEN=secret&tab=3")).toBe("#/settings?tab=3");
+    expect(
+      extractSafePreHibernateRoute(
+        "http://127.0.0.1:4400/#/settings?token=secret&tab=2",
+        homeLogin,
+      ),
+    ).toBe("/#/settings?tab=2");
+    expect(
+      extractSafePreHibernateRoute("http://127.0.0.1:4400/#/settings?token=secret", homeLogin),
+    ).toBe("/#/settings");
+
+    // Default root / index.html without business state returns null.
+    expect(extractSafePreHibernateRoute("http://127.0.0.1:4400/", homeLogin)).toBeNull();
+    expect(
+      extractSafePreHibernateRoute("http://127.0.0.1:4400/?token=home-secret", homeLogin),
+    ).toBeNull();
+    expect(
+      extractSafePreHibernateRoute("http://127.0.0.1:4400/index.html?access_token=abc", homeLogin),
+    ).toBeNull();
+
+    // Cross-origin, embedded, API, preview media, traversal, well-known, and malformed URLs return null.
+    for (const unsafe of [
+      null,
+      "",
+      "about:blank",
+      "codexhost-app://localhost/loading.html",
+      "https://remote-peer.example.com/threads/abc",
+      "http://127.0.0.1:4401/threads/abc",
+      "http://127.0.0.1:4400/api",
+      "http://127.0.0.1:4400/api/file?path=/tmp/a.png",
+      "http://127.0.0.1:4400/.well-known/openid-configuration",
+      "http://127.0.0.1:4400/threads/../secret",
+      "http://127.0.0.1:4400/%2e%2e/etc/passwd",
+      "http://127.0.0.1:4400/javascript:alert(1)",
+      "http://127.0.0.1:4400/#javascript:alert(1)",
+      "http://127.0.0.1:4400/assets/app.js",
+      "http://127.0.0.1:4400/sw.js",
+      "http://127.0.0.1:4400/role-avatars/a.png",
+      "http://127.0.0.1:4400/photo.png",
+      `http://127.0.0.1:4400/threads/${"a".repeat(2100)}`,
+    ]) {
+      expect(extractSafePreHibernateRoute(unsafe, homeLogin), String(unsafe)).toBeNull();
+    }
+
+    // Reapplying preserves homeLogin token and rejects unsafe routes.
+    expect(applyPreHibernateRoute(homeLogin, "/threads/abc?tab=1#top")).toBe(
+      "http://127.0.0.1:4400/threads/abc?tab=1&token=home-secret#top",
+    );
+    expect(applyPreHibernateRoute(homeLogin, "/?session=s1&token=evil")).toBe(
+      "http://127.0.0.1:4400/?session=s1&token=home-secret",
+    );
+    expect(applyPreHibernateRoute(homeLogin, "/#/settings?token=evil&tab=2")).toBe(
+      "http://127.0.0.1:4400/?token=home-secret#/settings?tab=2",
+    );
+    expect(applyPreHibernateRoute(homeLogin, "//evil.example.com/phish")).toBe(homeLogin);
+    expect(applyPreHibernateRoute(homeLogin, "/api/file?x=1")).toBe(homeLogin);
+    expect(applyPreHibernateRoute(homeLogin, "/.well-known/security.txt")).toBe(homeLogin);
+    expect(applyPreHibernateRoute(homeLogin, "/threads/../secret")).toBe(homeLogin);
+    expect(applyPreHibernateRoute(homeLogin, "/#javascript:alert(1)")).toBe(homeLogin);
+
+    expect(
+      activeHibernateBlockerNames(
+        emptyHibernateBlockers({ notifications: true, mediaActivity: true, remote: true }),
+      ),
+    ).toEqual(["notifications", "mediaActivity", "remote"]);
+    expect(
+      evaluateNotificationTakeoverPrecheck({ kind: "web" }, emptyHibernateBlockers(), true),
+    ).toBe("takeover");
+    expect(
+      evaluateNotificationTakeoverPrecheck(
+        { kind: "web" },
+        emptyHibernateBlockers({ downloads: true }),
+        true,
+      ),
+    ).toBe("retry");
+    expect(
+      evaluateNotificationTakeoverPrecheck(
+        { kind: "web" },
+        emptyHibernateBlockers({ mediaActivity: true }),
+        true,
+      ),
+    ).toBe("retry");
+    expect(
+      evaluateNotificationTakeoverPrecheck(
+        { kind: "web" },
+        emptyHibernateBlockers({ visible: true }),
+        true,
+      ),
+    ).toBe("cancel");
   });
 
   it("enforces 60s / 3-reload circuit breaker and ignores hibernated/dormant pages", () => {

@@ -5,6 +5,7 @@ import type {} from "@deepseek-ai/dsh-client-ui-settings/client";
 import {
   IconCheckOutlineMedium,
   IconSettingsOutlineMedium,
+  StateDot,
   Tooltip,
   useAnchoredPosition,
   useDismissOnOutsidePointer,
@@ -390,10 +391,7 @@ export function SettingsLauncher({
           <span className={css.cliHintPill}>
             {pillState.mode === "updating" ? (
               <>
-                <svg className={css.cliHintSpinner} viewBox="0 0 12 12" aria-hidden="true">
-                  <circle cx="6" cy="6" r="4.25" className={css.cliHintSpinnerTrack} />
-                  <path d="M6 1.75A4.25 4.25 0 0 1 10.25 6" className={css.cliHintSpinnerArc} />
-                </svg>
+                <StateDot state="ongoing" size={12} inheritColor />
                 <span className={css.cliHintCount}>
                   {pillState.done}/{pillState.total}
                 </span>

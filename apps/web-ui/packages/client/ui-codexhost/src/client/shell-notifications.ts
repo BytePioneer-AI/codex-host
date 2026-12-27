@@ -5,11 +5,38 @@ export type ShellNotificationPermission = "granted" | "denied" | "prompt" | "uns
 /** Reminder style once native-shell notifications are enabled. */
 export type ShellNotificationMode = "banner" | "badge" | "both";
 
-/** Built-in and special notification sound options offered by the desktop shell. */
+// A standalone Web build can also run against a shell from before platform-specific sounds.
+export const LEGACY_NOTIFICATION_SOUNDS = [
+  "system",
+  "none",
+  "chime",
+  "bell",
+  "ping",
+  "pop",
+  "drop",
+  "custom",
+] as const;
+export const SHELL_BUILTIN_SOUNDS = [
+  "default",
+  "classic",
+  "Basso",
+  "Glass",
+  "Ping",
+  "Pop",
+  "Purr",
+  "Tink",
+] as const;
+export type ShellBuiltinSound = (typeof SHELL_BUILTIN_SOUNDS)[number];
 export type ShellNotificationSoundPreset =
-  "system" | "none" | "chime" | "bell" | "ping" | "pop" | "drop" | "custom";
+  (typeof LEGACY_NOTIFICATION_SOUNDS)[number] | ShellBuiltinSound;
+
+export interface ShellBuiltinSoundOption {
+  readonly sound: ShellBuiltinSound;
+  readonly available: boolean;
+}
 
 export interface ShellNotificationSoundConfig {
+  readonly builtinSounds?: readonly ShellBuiltinSoundOption[];
   readonly sound: ShellNotificationSoundPreset;
   readonly soundVolume: number;
   readonly customSoundPath: string | null;
@@ -30,6 +57,7 @@ export interface ShellNotificationState {
   readonly badgeSupported?: boolean;
   /** Absent or false on shells that predate configurable notification sounds. */
   readonly soundSupported?: boolean;
+  readonly builtinSounds?: readonly ShellBuiltinSoundOption[];
   readonly sound?: ShellNotificationSoundPreset;
   readonly soundVolume?: number;
   readonly customSoundPath?: string | null;
@@ -38,6 +66,7 @@ export interface ShellNotificationState {
 export interface ShellNotificationPayload {
   readonly title: string;
   readonly body: string;
+  readonly eventId?: string;
   readonly tag?: string;
   readonly sessionId?: string;
   readonly roomId?: string;
@@ -45,12 +74,19 @@ export interface ShellNotificationPayload {
 }
 
 export interface ShellNotificationClickPayload {
+  readonly hostId?: string;
+  readonly hostName?: string;
   readonly sessionId?: string;
   readonly roomId?: string;
 }
 
+export interface ShellNotificationHandoffPayload {
+  readonly viewingSessionId?: string | null;
+  readonly viewingRoomId?: string | null;
+}
+
 export interface ShellNotificationBridge {
-  getState(): Promise<ShellNotificationState>;
+  getState(includeSounds?: boolean): Promise<ShellNotificationState>;
   requestPermission(): Promise<ShellNotificationPermission>;
   setEnabled(enabled: boolean): Promise<boolean>;
   send(payload: ShellNotificationPayload): Promise<boolean>;
@@ -64,6 +100,8 @@ export interface ShellNotificationBridge {
   pickSoundFile?(): Promise<string | null>;
   /** Shows the unread session count on the application icon; `0` clears it. */
   setBadgeCount?(count: number): Promise<boolean>;
+  /** Signals the desktop shell that live Web notification delivery is connected and ready for handoff. */
+  notifyReady?(handoff?: ShellNotificationHandoffPayload): Promise<void>;
   onClick(listener: (payload: ShellNotificationClickPayload) => void): () => void;
   openSystemSettings?: () => Promise<void>;
 }
@@ -152,6 +190,7 @@ export interface MobileApnsPreferences {
 export interface ApnsRegistrationSyncPayload {
   readonly action?: "register" | "unregister";
   readonly deviceId: string;
+  readonly requestId?: string;
   readonly alertToken?: string;
   readonly pushToStartToken?: string;
   readonly activityToken?: string;
@@ -179,7 +218,13 @@ export interface MobileNotificationsBridge {
   onRegistrationChange(listener: (payload: ApnsRegistrationSyncPayload) => void): () => void;
   onTestRequest(listener: (req: { deviceId: string }) => void): () => void;
   reportTestResult(result: { ok: boolean; sent: number; reason?: string }): void;
-  reportRegistrationSync?(result: { ok: boolean; reason?: string }): void;
+  reportRegistrationSync?(result: {
+    ok: boolean;
+    reason?: string;
+    hostId?: string;
+    action?: "register" | "unregister";
+    requestId?: string;
+  }): void;
   onNotificationClick(
     listener: (payload: { sessionId?: string; roomId?: string }) => void,
   ): () => void;
@@ -190,11 +235,28 @@ type NativeShellWindow = Window & {
   __codexhostAndroidNotifications?: AndroidNotificationPort;
   __codexhostMobileNotifications?: Partial<MobileNotificationsBridge>;
   __codexhostNotifications?: Partial<ShellNotificationBridge>;
+  __codexhostSetMediaActivity?: (source: string, active: boolean) => void;
   __CODEXHOST_DESKTOP_SHELL__?: boolean;
   __CODEXHOST_NATIVE_SHELL__?: boolean;
+  __CODEXHOST_RELAY_V2__?: {
+    readonly hostId?: string;
+    getState?: () => { readonly hostId?: string };
+  };
   __codexhostMobileHostSwitcher?: unknown;
   __codexhostAndroidHostSwitcher?: unknown;
 };
+
+/** Reports active renderer media work (e.g. realtime voice, recording) to prevent shell hibernation. */
+export function reportShellMediaActivity(
+  source: string,
+  active: boolean,
+  targetWindow: Window | undefined = typeof window === "undefined" ? undefined : window,
+): void {
+  const report = (targetWindow as NativeShellWindow | undefined)?.__codexhostSetMediaActivity;
+  if (typeof report === "function") {
+    report(source, active);
+  }
+}
 
 export function getAndroidNotificationPort(): AndroidNotificationPort | undefined {
   if (typeof window === "undefined") return undefined;
@@ -252,16 +314,196 @@ export function isNativeShell(
   );
 }
 
+export function shouldHandleServiceWorkerSessionOpen(
+  data:
+    | {
+        readonly type?: string;
+        readonly hostId?: string;
+        readonly hostBindingMissing?: boolean;
+      }
+    | null
+    | undefined,
+  options: {
+    readonly targetWindow?: Window | undefined;
+    readonly currentHostId?: string | undefined;
+  } = {},
+): boolean {
+  if (data?.type !== "codexhost/open-session") return false;
+  const win = (options.targetWindow ?? (typeof window === "undefined" ? undefined : window)) as
+    NativeShellWindow | undefined;
+  const relayBridge = win?.__CODEXHOST_RELAY_V2__;
+  const inRelayV2Shell = relayBridge !== undefined;
+  const resolvedCurrentHostId = (
+    options.currentHostId ??
+    relayBridge?.hostId ??
+    relayBridge?.getState?.()?.hostId ??
+    ""
+  ).trim();
+  const incomingHostId = typeof data.hostId === "string" ? data.hostId.trim() : "";
+
+  if (inRelayV2Shell) {
+    if (data.hostBindingMissing === true || incomingHostId.length === 0) return false;
+    if (resolvedCurrentHostId.length === 0) return false;
+    return incomingHostId === resolvedCurrentHostId;
+  }
+
+  if (incomingHostId.length > 0 && resolvedCurrentHostId.length > 0) {
+    return incomingHostId === resolvedCurrentHostId;
+  }
+  return true;
+}
+
 export function listenServiceWorkerSessionOpen(
   openNotification: (payload: ShellNotificationClickPayload) => void,
+  options: { readonly currentHostId?: () => string | undefined } = {},
 ): (() => void) | undefined {
   if (getShellNotificationBridge() !== undefined || !("serviceWorker" in navigator)) {
     return undefined;
   }
   const onMessage = (event: MessageEvent): void => {
-    const data = event.data as { type?: string; sessionId?: string; roomId?: string } | undefined;
-    if (data?.type === "codexhost/open-session") openNotification(data);
+    const data = event.data as
+      | {
+          type?: string;
+          hostId?: string;
+          hostName?: string;
+          hostBindingMissing?: boolean;
+          sessionId?: string;
+          roomId?: string;
+        }
+      | undefined;
+    if (
+      !shouldHandleServiceWorkerSessionOpen(data, {
+        currentHostId: options.currentHostId?.(),
+      })
+    ) {
+      return;
+    }
+    if (data !== undefined) openNotification(data);
   };
   navigator.serviceWorker.addEventListener("message", onMessage);
   return () => navigator.serviceWorker.removeEventListener("message", onMessage);
+}
+
+export function buildShellNotificationPayload(message: {
+  readonly kind: string;
+  readonly title: string;
+  readonly body: string;
+  readonly eventId?: string;
+  readonly tag?: string;
+  readonly sessionId?: string;
+  readonly roomId?: string;
+}): ShellNotificationPayload {
+  return {
+    kind: message.kind,
+    title: message.title,
+    body: message.body,
+    ...(message.eventId === undefined ? {} : { eventId: message.eventId }),
+    ...(message.tag === undefined ? {} : { tag: message.tag }),
+    ...(message.sessionId === undefined ? {} : { sessionId: message.sessionId }),
+    ...(message.roomId === undefined ? {} : { roomId: message.roomId }),
+  };
+}
+
+/** Resolves the opaque session/room ID currently viewed in the focused foreground window. */
+export function resolveShellHandoffViewingTarget(options: {
+  readonly visibilityState?: DocumentVisibilityState;
+  readonly hasFocus?: boolean;
+  readonly isMainViewCovered: () => boolean;
+  readonly sessionsById: () => Record<
+    string,
+    { readonly id: string; readonly retainedBy: { readonly mainView?: number } } | undefined
+  >;
+  readonly groupStore?: {
+    readonly store: {
+      getSnapshot(): {
+        readonly activeRoomId: string | null;
+        readonly rooms: readonly { readonly roomId: string }[];
+      };
+    };
+    isViewingRoom(roomId: string): boolean;
+  };
+}): ShellNotificationHandoffPayload | undefined {
+  const visibilityState =
+    options.visibilityState ??
+    (typeof document !== "undefined" ? document.visibilityState : "hidden");
+  const hasFocus =
+    options.hasFocus ?? (typeof document !== "undefined" ? document.hasFocus() : false);
+  if (visibilityState !== "visible" || !hasFocus) {
+    return undefined;
+  }
+  const groupSnap = options.groupStore?.store.getSnapshot();
+  const roomId = groupSnap?.activeRoomId ?? groupSnap?.rooms[0]?.roomId;
+  if (
+    typeof roomId === "string" &&
+    roomId.length > 0 &&
+    options.groupStore?.isViewingRoom(roomId) === true
+  ) {
+    return { viewingRoomId: roomId };
+  }
+  if (!options.isMainViewCovered()) {
+    const viewingSessionId = Object.values(options.sessionsById()).find(
+      (row) => (row?.retainedBy.mainView ?? 0) > 0,
+    )?.id;
+    if (typeof viewingSessionId === "string" && viewingSessionId.length > 0) {
+      return { viewingSessionId };
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Notifies the desktop shell whenever the Host connection enters `"connected"`, allowing
+ * any main-process hibernation notification stream to hand off without losing events.
+ */
+export function watchShellNotificationHandoff(
+  bridge: Pick<ShellNotificationBridge, "notifyReady">,
+  connection: {
+    getSnapshot(): string | undefined;
+    subscribe(listener: () => void): () => void;
+  },
+  getViewingTarget?: () => ShellNotificationHandoffPayload | undefined,
+): () => void {
+  if (typeof bridge.notifyReady !== "function") return () => {};
+  let wasConnected = false;
+  const sync = (): void => {
+    const connected = connection.getSnapshot() === "connected";
+    if (connected && !wasConnected) {
+      const target = getViewingTarget?.();
+      const viewingSessionId =
+        typeof target?.viewingSessionId === "string" && target.viewingSessionId.length > 0
+          ? target.viewingSessionId
+          : undefined;
+      const viewingRoomId =
+        typeof target?.viewingRoomId === "string" && target.viewingRoomId.length > 0
+          ? target.viewingRoomId
+          : undefined;
+      const payload =
+        viewingSessionId !== undefined || viewingRoomId !== undefined
+          ? {
+              ...(viewingSessionId === undefined ? {} : { viewingSessionId }),
+              ...(viewingRoomId === undefined ? {} : { viewingRoomId }),
+            }
+          : undefined;
+      void (payload === undefined ? bridge.notifyReady?.() : bridge.notifyReady?.(payload))?.catch(
+        () => undefined,
+      );
+    }
+    wasConnected = connected;
+  };
+  sync();
+  return connection.subscribe(sync);
+}
+
+/** Forward a live Host notification to the native desktop shell when not suppressed by foreground viewing. */
+export async function deliverShellNotificationMessage(options: {
+  readonly bridge: Pick<ShellNotificationBridge, "getState" | "send">;
+  readonly message: Parameters<typeof buildShellNotificationPayload>[0];
+  readonly isViewingTarget: () => boolean;
+  readonly recordBadgeNotification: (sessionId?: string) => void;
+}): Promise<void> {
+  const state = await options.bridge.getState().catch(() => undefined);
+  if (state === undefined || !state.enabled || options.isViewingTarget()) return;
+  options.recordBadgeNotification(options.message.sessionId);
+  if (state.permission !== "granted") return;
+  await options.bridge.send(buildShellNotificationPayload(options.message)).catch(() => undefined);
 }

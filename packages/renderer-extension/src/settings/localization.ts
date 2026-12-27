@@ -557,6 +557,7 @@ export interface RendererSettingsMessages {
   readonly updateInstalling: string;
   readonly updateInstallingNpm: string;
   readonly updateRequestTimeout: string;
+  readonly updateCheckTimeoutRetained: string;
   readonly updateServiceUnavailable: string;
   readonly updateReconnecting: string;
   readonly updateResultUnavailable: string;
@@ -977,6 +978,7 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
   updateInstallingNpm: "Installing update through npm...",
   updateRequestTimeout:
     "The update service did not respond. Download the latest version from GitHub Releases below.",
+  updateCheckTimeoutRetained: "Update check timed out. Showing the last known update status.",
   updateServiceUnavailable:
     "Automatic updates are unavailable right now. Download the latest version from GitHub Releases below.",
   updateReconnecting: "Waiting for the update service to reconnect...",
@@ -1456,6 +1458,7 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   updateInstalling: "正在安装更新...",
   updateInstallingNpm: "正在通过 npm 安装...",
   updateRequestTimeout: "更新服务未响应，请通过下方 GitHub Releases 手动下载最新版本。",
+  updateCheckTimeoutRetained: "本次检查更新超时，当前仍保留上次获取的更新状态。",
   updateServiceUnavailable: "暂时无法自动更新，请通过下方 GitHub Releases 手动下载最新版本。",
   updateReconnecting: "正在等待更新服务重新连接...",
   updateResultUnavailable: "暂时无法确认更新结果，请稍后重新打开更新页面查看。",

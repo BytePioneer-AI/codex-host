@@ -28,9 +28,39 @@ export interface DesktopCatalogScreenshotLoader {
 
 const MAX_CACHE_ENTRIES = 200;
 const MAX_SCREENSHOT_CACHE_ENTRIES = 64;
+const MAX_CONCURRENT_MEDIA_LOADS = 3;
 const FAILED_RETRY_DELAY_MS = 60_000;
 const SAFE_SCREENSHOT_DATA_URL_PATTERN =
   /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/u;
+
+function createBoundedConcurrencyRunner(maxConcurrent = MAX_CONCURRENT_MEDIA_LOADS) {
+  let active = 0;
+  const queue: Array<() => void> = [];
+
+  const next = (): void => {
+    while (active < maxConcurrent && queue.length > 0) {
+      const start = queue.shift();
+      if (!start) break;
+      active += 1;
+      start();
+    }
+  };
+
+  return function run<T>(task: () => Promise<T>): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      queue.push(() => {
+        Promise.resolve()
+          .then(task)
+          .then(resolve, reject)
+          .finally(() => {
+            active = Math.max(0, active - 1);
+            next();
+          });
+      });
+      next();
+    });
+  };
+}
 
 function iconCacheKey(entry: HostExtensionCatalogEntry): string {
   return `${entry.id}@${entry.version}`;
@@ -57,10 +87,12 @@ function setBounded<K, V>(map: Map<K, V>, key: K, value: V, limit = MAX_CACHE_EN
  */
 export function createDesktopCatalogIconLoader(
   getReader: () => ReadHostExtensionCatalogIconFn | undefined,
+  maxConcurrent = MAX_CONCURRENT_MEDIA_LOADS,
 ): DesktopCatalogIconLoader {
   const resolved = new Map<string, string>();
   const failedAt = new Map<string, number>();
   const inFlight = new Map<string, Promise<string | null>>();
+  const schedule = createBoundedConcurrencyRunner(maxConcurrent);
 
   return {
     isAvailable: () => typeof getReader() === "function",
@@ -84,7 +116,7 @@ export function createDesktopCatalogIconLoader(
       const reader = getReader();
       if (!reader) return null;
 
-      const task = (async (): Promise<string | null> => {
+      const task = schedule(async (): Promise<string | null> => {
         try {
           const result = await reader({ id: entry.id });
           const dataUrl = `data:${result.mimeType};base64,${result.base64}`;
@@ -102,7 +134,7 @@ export function createDesktopCatalogIconLoader(
         } finally {
           inFlight.delete(key);
         }
-      })();
+      });
 
       inFlight.set(key, task);
       return task;
@@ -116,10 +148,12 @@ export function createDesktopCatalogIconLoader(
  */
 export function createDesktopCatalogScreenshotLoader(
   getReader: () => ReadHostExtensionCatalogScreenshotFn | undefined,
+  maxConcurrent = MAX_CONCURRENT_MEDIA_LOADS,
 ): DesktopCatalogScreenshotLoader {
   const resolved = new Map<string, string>();
   const failedAt = new Map<string, number>();
   const inFlight = new Map<string, Promise<string | null>>();
+  const schedule = createBoundedConcurrencyRunner(maxConcurrent);
 
   return {
     isAvailable: () => typeof getReader() === "function",
@@ -143,7 +177,7 @@ export function createDesktopCatalogScreenshotLoader(
       const reader = getReader();
       if (!reader) return null;
 
-      const task = (async (): Promise<string | null> => {
+      const task = schedule(async (): Promise<string | null> => {
         try {
           const result = await reader({ id: entry.id, index });
           const dataUrl = `data:${result.mimeType};base64,${result.base64}`;
@@ -160,7 +194,7 @@ export function createDesktopCatalogScreenshotLoader(
         } finally {
           inFlight.delete(key);
         }
-      })();
+      });
 
       inFlight.set(key, task);
       return task;

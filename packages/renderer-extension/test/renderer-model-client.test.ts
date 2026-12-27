@@ -1081,7 +1081,9 @@ describe("Renderer fixed Model request client", () => {
 
     await vi.waitFor(() => expect(onUsage).toHaveBeenCalledOnce());
     expect(sendRequest).toHaveBeenCalledOnce();
-    expect(sendRequest).toHaveBeenCalledWith(THREAD_USAGE_INSPECT_METHOD, { threadId: "thread-1" });
+    expect(sendRequest).toHaveBeenCalledWith(THREAD_USAGE_INSPECT_METHOD, {
+      threadId: "thread-1",
+    });
     expect(onUsage).toHaveBeenCalledWith({ threadId: "thread-1", usage: null, accountCredits });
     unsubscribe?.();
   });

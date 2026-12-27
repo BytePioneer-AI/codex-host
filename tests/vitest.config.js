@@ -11,6 +11,7 @@ export const vitestInclude = [
   "packages/**/test/**/*.test.ts",
   "apps/desktop-shell/test/**/*.test.ts",
   "tests/integration/**/*.test.ts",
+  "apps/web-ui/apps/web/test/*.test.ts",
   "apps/web-ui/packages/api/session-controller/test/archived-query.test.ts",
   "apps/web-ui/packages/api/session-controller/test/prompt-delivery.test.ts",
   "apps/web-ui/packages/api/session-controller/test/session-open-error.test.ts",
@@ -28,6 +29,7 @@ export const vitestInclude = [
   "apps/web-ui/packages/client/ui-primitives/test/*.test.ts",
   "apps/web-ui/packages/client/ui-renderer/test/*.test.ts",
   "apps/web-ui/packages/client/ui-session/test/*.test.ts",
+  "apps/web-ui/packages/client/ui-settings-general/test/*.test.ts",
   "apps/web-ui/packages/client/ui-sidebar/test/*.test.ts",
   "apps/web-ui/packages/client/ui-sidebar-browser/test/*.test.ts",
   "apps/web-ui/packages/client/ui-sidebar-documentpreview/test/*.test.ts",
@@ -41,6 +43,7 @@ export const vitestInclude = [
   "apps/web-ui/packages/client/ui-workspace/test/project-move.test.ts",
   "apps/web-ui/packages/client/ui-workspace/test/recent-visits.test.ts",
   "apps/web-ui/packages/client/ui-workspace/test/relative-time-clock.test.ts",
+  "apps/web-ui/packages/client/ui-workspace/test/session-menu-groups.test.ts",
   "apps/web-ui/packages/client/ui-workspace/test/sidebar-hover.test.ts",
   "apps/web-ui/packages/client/ui-workspace/test/workspace-picker-search.test.ts",
   "apps/web-ui/packages/client/ui-workspace/test/workspace-rename.test.ts",
@@ -72,6 +75,23 @@ export default defineConfig({
   root,
   test: {
     environment: "node",
+    // Unit tests are hermetic: extension downloads now honor the developer's proxy environment,
+    // so the shared vitest run neutralizes the proxy names (blank reads as unset) instead of
+    // letting a proxied machine redirect stubbed-network tests through a live proxy.
+    env: Object.fromEntries(
+      [
+        "http_proxy",
+        "HTTP_PROXY",
+        "https_proxy",
+        "HTTPS_PROXY",
+        "all_proxy",
+        "ALL_PROXY",
+        "no_proxy",
+        "NO_PROXY",
+        "node_use_env_proxy",
+        "NODE_USE_ENV_PROXY",
+      ].map((name) => [name, ""]),
+    ),
     // Allow explicit `?raw` CSS text imports (e.g. renderer-extension stylesheet regression tests)
     // without enabling full CSS/PostCSS processing for regular `.css` imports.
     css: { include: [/[?&]raw(?:&|$)/u] },

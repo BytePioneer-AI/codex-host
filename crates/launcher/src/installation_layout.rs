@@ -32,8 +32,10 @@ impl InstalledResources {
     }
 
     pub fn from_current_executable() -> Result<Self, String> {
-        let executable = env::current_exe()
-            .map_err(|error| format!("cannot locate the codexhost executable: {error}"))?;
+        let executable = codexhost_platform::node_entrypoint_path(
+            &env::current_exe()
+                .map_err(|error| format!("cannot locate the codexhost executable: {error}"))?,
+        );
         Self::from_executable(&executable)
     }
 

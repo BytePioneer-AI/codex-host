@@ -185,6 +185,26 @@ export async function handleSyncPut({ request, url, env, db, userId, nowMs }) {
   const etag = `"${(await sha256Hex(bodyRead.bytes)).slice(0, 32)}"`;
   const r2Key = `users/${userId}/${key}`;
 
+  const rollbackMetadata = async () => {
+    if (existing) {
+      await db
+        .prepare(
+          `UPDATE sync_metadata
+           SET etag = ?, size_bytes = ?, updated_at = ?
+           WHERE user_id = ? AND object_key = ? AND etag = ?`,
+        )
+        .bind(existing.etag, existing.size_bytes, existing.updated_at, userId, key, etag)
+        .run()
+        .catch(() => {});
+    } else {
+      await db
+        .prepare("DELETE FROM sync_metadata WHERE user_id = ? AND object_key = ? AND etag = ?")
+        .bind(userId, key, etag)
+        .run()
+        .catch(() => {});
+    }
+  };
+
   if (ifMatch !== null) {
     const condUpdate = await db
       .prepare(
@@ -197,27 +217,7 @@ export async function handleSyncPut({ request, url, env, db, userId, nowMs }) {
     if ((condUpdate?.meta?.changes ?? 0) !== 1) {
       return jsonResponse(412, { ok: false, error: "precondition_failed" });
     }
-    try {
-      await env.SYNC_BUCKET.put(r2Key, bodyRead.bytes, {
-        httpMetadata: { contentType },
-      });
-    } catch (err) {
-      await db
-        .prepare(
-          `UPDATE sync_metadata
-           SET etag = ?, size_bytes = ?, updated_at = ?
-           WHERE user_id = ? AND object_key = ? AND etag = ?`,
-        )
-        .bind(existing.etag, existing.size_bytes, existing.updated_at, userId, key, etag)
-        .run()
-        .catch(() => {});
-      throw err;
-    }
   } else {
-    await env.SYNC_BUCKET.put(r2Key, bodyRead.bytes, {
-      httpMetadata: { contentType },
-    });
-
     await db
       .prepare(
         `INSERT INTO sync_metadata (user_id, object_key, etag, size_bytes, updated_at)
@@ -231,24 +231,55 @@ export async function handleSyncPut({ request, url, env, db, userId, nowMs }) {
       .run();
   }
 
-  const postStats = await getUserSyncStats(db, userId);
-  if (postStats.usedBytes > quotaBytes || (!existing && postStats.objectCount > maxObjects)) {
-    if (!existing) {
-      await db
-        .prepare("DELETE FROM sync_metadata WHERE user_id = ? AND object_key = ? AND etag = ?")
-        .bind(userId, key, etag)
-        .run();
-      await env.SYNC_BUCKET.delete(r2Key);
+  const checkPostQuota = async (rollbackR2) => {
+    const postStats = await getUserSyncStats(db, userId);
+    if (postStats.usedBytes > quotaBytes || (!existing && postStats.objectCount > maxObjects)) {
+      await rollbackMetadata();
+      if (rollbackR2) {
+        if (!existing) {
+          await env.SYNC_BUCKET.delete(r2Key).catch(() => {});
+        } else if (previousR2Bytes !== null) {
+          await env.SYNC_BUCKET.put(r2Key, previousR2Bytes, {
+            httpMetadata: { contentType: previousR2ContentType },
+          }).catch(() => {});
+        }
+      }
+      const overObjects = !existing && postStats.objectCount > maxObjects;
+      return jsonResponse(413, {
+        ok: false,
+        error: overObjects ? "object_limit_exceeded" : "quota_exceeded",
+        ...(overObjects
+          ? { objectCount: postStats.objectCount, maxObjects }
+          : { usedBytes: postStats.usedBytes, quotaBytes }),
+      });
     }
-    const overObjects = !existing && postStats.objectCount > maxObjects;
-    return jsonResponse(413, {
-      ok: false,
-      error: overObjects ? "object_limit_exceeded" : "quota_exceeded",
-      ...(overObjects
-        ? { objectCount: postStats.objectCount, maxObjects }
-        : { usedBytes: postStats.usedBytes, quotaBytes }),
-    });
+    return null;
+  };
+
+  let previousR2Bytes = null;
+  let previousR2ContentType = contentType;
+  const prePutBreach = await checkPostQuota(false);
+  if (prePutBreach) return prePutBreach;
+
+  if (existing) {
+    const prevObj = await env.SYNC_BUCKET.get(r2Key).catch(() => null);
+    if (prevObj) {
+      previousR2Bytes = await prevObj.arrayBuffer();
+      previousR2ContentType = prevObj.httpMetadata?.contentType || contentType;
+    }
   }
+
+  try {
+    await env.SYNC_BUCKET.put(r2Key, bodyRead.bytes, {
+      httpMetadata: { contentType },
+    });
+  } catch (err) {
+    await rollbackMetadata();
+    throw err;
+  }
+
+  const postPutBreach = await checkPostQuota(true);
+  if (postPutBreach) return postPutBreach;
 
   return jsonResponse(200, {
     key,

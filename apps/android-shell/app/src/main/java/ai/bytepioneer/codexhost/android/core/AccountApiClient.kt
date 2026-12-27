@@ -3,11 +3,6 @@ package ai.bytepioneer.codexhost.android.core
 import java.io.IOException
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -46,11 +41,15 @@ internal sealed interface DeviceLoginPollResult {
 }
 
 internal enum class DevicePairErrorCode {
+    HOST_UNREACHABLE,
+    HOST_KEY_MISSING,
+    NO_ENTRY,
+    HOST_SIGNATURE_INVALID,
     REJECTED,
-    EXPIRED,
-    FAILED,
+    TICKET_INVALID,
     AUTH_EXPIRED,
     NETWORK,
+    FAILED,
 }
 
 internal class DevicePairException(
@@ -58,17 +57,6 @@ internal class DevicePairException(
     message: String,
     cause: Throwable? = null,
 ) : Exception(message, cause)
-
-internal sealed interface PairProgress {
-    data object Connecting : PairProgress
-    data class Verifying(val sasCode: String) : PairProgress
-}
-
-internal data class PairCompletedResult(
-    val requestId: String,
-    val sasCode: String,
-    val payload: PairPeerSharePayload,
-)
 
 internal class AccountApiClient(
     private val storage: AccountSessionStorage,
@@ -173,7 +161,6 @@ internal class AccountApiClient(
                 val loaded = storage.loadSession() ?: throw AccountNotSignedInException()
                 sessionEpoch to loaded
             }
-            // Another thread already refreshed while we were waiting on the lock.
             if (failedAccessToken != null && current.accessToken != failedAccessToken) {
                 current
             } else {
@@ -264,6 +251,10 @@ internal class AccountApiClient(
         }
     }
 
+    /**
+     * Loads the account's computer directory directly from `GET /v1/devices`.
+     * Performs zero Relay probing and does not merge or synthesize cloud online status.
+     */
     fun listDevices(): List<AccountDevice> {
         val selfDeviceId = storage.getOrCreateMobileDeviceId()
         executeAuthorized { token ->
@@ -289,92 +280,52 @@ internal class AccountApiClient(
         }
     }
 
-    fun createPairRequest(
-        fromDeviceId: String,
-        fromName: String,
-        toDeviceId: String,
-        initiatorPubKey: String,
-        fromPlatform: String = "android",
-    ): PairRequestRecord {
+    /**
+     * Mints a 60-second single-target Ed25519 connect ticket from the account service.
+     * The general account `accessToken` is ONLY sent here and never forwarded to a relay or LAN host.
+     */
+    fun requestConnectTicket(
+        deviceId: String,
+        clientName: String? = null,
+        clientPlatform: String = "android",
+    ): ConnectTicketResponse {
+        val cleanDeviceId = deviceId.trim()
+        require(cleanDeviceId.isNotEmpty()) { "Target deviceId must not be empty" }
+        val cleanClientName = clientName?.trim()?.takeIf { it.isNotEmpty() }
         val body = buildJsonObject {
-            put("fromDeviceId", fromDeviceId)
-            put("fromName", fromName.ifBlank { "CodexHost Android" })
-            put("fromPlatform", fromPlatform)
-            put("toDeviceId", toDeviceId)
-            put("initiatorPubKey", initiatorPubKey)
+            put("clientDeviceId", storage.getOrCreateMobileDeviceId())
+            if (cleanClientName != null) {
+                put("clientName", cleanClientName)
+            }
+            put("clientPlatform", clientPlatform)
         }.toString()
+
         executeAuthorized { token ->
             Request.Builder()
-                .url("$normalizedBaseUrl/v1/devices/pair-requests")
+                .url("$normalizedBaseUrl/v1/devices/${encodePathSegment(cleanDeviceId)}/connect-ticket")
                 .header("Authorization", "Bearer $token")
                 .post(body.toRequestBody(JSON_MEDIA_TYPE))
                 .build()
         }.use { response ->
             if (!response.isSuccessful) {
                 throw AccountApiException(
-                    readServerError(response, "Failed to start device pairing"),
+                    readServerError(response, "Failed to issue connect ticket"),
                     httpStatus = response.code,
                 )
             }
-            return parsePairRequestResponse(response.body?.string().orEmpty())
-                ?: throw AccountApiException("Invalid pair-request response")
-        }
-    }
-
-    fun getPairRequest(requestId: String): PairRequestRecord? {
-        executeAuthorized { token ->
-            Request.Builder()
-                .url("$normalizedBaseUrl/v1/devices/pair-requests/${encodePathSegment(requestId)}")
-                .header("Authorization", "Bearer $token")
-                .get()
-                .build()
-        }.use { response ->
-            if (response.code == 404 || response.code == 410) {
-                return null
+            val text = response.body?.string().orEmpty()
+            val parsed = runCatching {
+                AccountJson.decodeFromString<ConnectTicketResponse>(text)
+            }.getOrElse {
+                throw AccountApiException("Invalid connect ticket response", cause = it)
             }
-            if (!response.isSuccessful) {
-                throw AccountApiException(
-                    readServerError(response, "Failed to poll device pairing"),
-                    httpStatus = response.code,
-                )
+            if (parsed.ticket.isBlank()) {
+                throw AccountApiException("Incomplete connect ticket response")
             }
-            return parsePairRequestResponse(response.body?.string().orEmpty())
-        }
-    }
-
-    fun finalizePairRequest(requestId: String, fromDeviceId: String) {
-        val body = buildJsonObject {
-            put("deviceId", fromDeviceId)
-            put("initiatorShareUnavailable", true)
-        }.toString()
-        executeAuthorized { token ->
-            Request.Builder()
-                .url("$normalizedBaseUrl/v1/devices/pair-requests/${encodePathSegment(requestId)}/finalize")
-                .header("Authorization", "Bearer $token")
-                .post(body.toRequestBody(JSON_MEDIA_TYPE))
-                .build()
-        }.use { response ->
-            if (!response.isSuccessful) {
-                throw AccountApiException(
-                    readServerError(response, "Failed to finalize device pairing"),
-                    httpStatus = response.code,
-                )
+            if (parsed.targetDeviceId.isNotBlank() && parsed.targetDeviceId != cleanDeviceId) {
+                throw AccountApiException("Connect ticket targetDeviceId mismatch")
             }
-        }
-    }
-
-    fun rejectPairRequestBestEffort(requestId: String, fromDeviceId: String) {
-        runCatching {
-            val body = buildJsonObject {
-                put("deviceId", fromDeviceId)
-            }.toString()
-            executeAuthorized { token ->
-                Request.Builder()
-                    .url("$normalizedBaseUrl/v1/devices/pair-requests/${encodePathSegment(requestId)}/reject")
-                    .header("Authorization", "Bearer $token")
-                    .post(body.toRequestBody(JSON_MEDIA_TYPE))
-                    .build()
-            }.close()
+            return parsed
         }
     }
 
@@ -411,20 +362,6 @@ internal class AccountApiClient(
         throw AccountApiException("Network request failed", cause = error)
     }
 
-    private fun parsePairRequestResponse(text: String): PairRequestRecord? {
-        if (text.isBlank()) return null
-        val wrapped = runCatching {
-            AccountJson.decodeFromString<PairRequestEnvelope>(text).request
-        }.getOrNull()
-        if (wrapped != null && wrapped.resolvedId.isNotEmpty()) {
-            return wrapped
-        }
-        val direct = runCatching {
-            AccountJson.decodeFromString<PairRequestRecord>(text)
-        }.getOrNull()
-        return direct?.takeIf { it.resolvedId.isNotEmpty() }
-    }
-
     private fun readServerError(response: Response, fallback: String): String {
         val bodyText = runCatching { response.body?.string().orEmpty() }.getOrDefault("")
         if (bodyText.isNotBlank()) {
@@ -451,191 +388,5 @@ internal class AccountApiClient(
                 .callTimeout(25, TimeUnit.SECONDS)
                 .build()
         }
-    }
-}
-
-internal class AccountDevicePairer(
-    private val api: AccountApiClient,
-    private val nowMillis: () -> Long = { System.currentTimeMillis() },
-) {
-    suspend fun pairWithDevice(
-        targetDeviceId: String,
-        fromName: String,
-        pollIntervalMs: Long = DEFAULT_POLL_INTERVAL_MS,
-        timeoutMs: Long = DEFAULT_TIMEOUT_MS,
-        onProgress: ((PairProgress) -> Unit)? = null,
-    ): PairCompletedResult {
-        val fromDeviceId = api.mobileDeviceId()
-        val keyPair = DevicePairCrypto.generateEphemeralKeyPair()
-        onProgress?.invoke(PairProgress.Connecting)
-
-        val created = try {
-            withContext(Dispatchers.IO) {
-                api.createPairRequest(
-                    fromDeviceId = fromDeviceId,
-                    fromName = fromName,
-                    toDeviceId = targetDeviceId,
-                    initiatorPubKey = keyPair.publicKeyBase64Url,
-                )
-            }
-        } catch (error: AccountAuthExpiredException) {
-            throw DevicePairException(DevicePairErrorCode.AUTH_EXPIRED, error.message ?: "Session expired", error)
-        } catch (error: AccountApiException) {
-            throw DevicePairException(DevicePairErrorCode.NETWORK, error.message ?: "Failed to start pairing", error)
-        }
-
-        val requestId = created.resolvedId
-        if (requestId.isBlank()) {
-            throw DevicePairException(DevicePairErrorCode.FAILED, "Missing pair request ID")
-        }
-
-        val deadline = nowMillis() + timeoutMs
-        var derived: DerivedPairSessionKeys? = null
-        var completed = false
-
-        try {
-            while (nowMillis() < deadline) {
-                val record = try {
-                    withContext(Dispatchers.IO) { api.getPairRequest(requestId) }
-                } catch (error: AccountAuthExpiredException) {
-                    throw DevicePairException(
-                        DevicePairErrorCode.AUTH_EXPIRED,
-                        error.message ?: "Session expired",
-                        error,
-                    )
-                } catch (error: AccountApiException) {
-                    if (error.httpStatus != null && error.httpStatus in 400..499) {
-                        throw DevicePairException(
-                            DevicePairErrorCode.FAILED,
-                            error.message ?: "Pairing request failed",
-                            error,
-                        )
-                    }
-                    delay(pollIntervalMs)
-                    continue
-                }
-
-                if (record == null) {
-                    throw DevicePairException(DevicePairErrorCode.EXPIRED, "Pairing request expired")
-                }
-
-                when (record.status) {
-                    "pending" -> Unit
-                    "verifying" -> {
-                        val responderPubKey = record.responderPubKey
-                        if (derived == null && !responderPubKey.isNullOrBlank()) {
-                            val keys = DevicePairCrypto.deriveSessionKeys(
-                                ownPrivateKey = keyPair.privateKey,
-                                peerPublicKeyBase64Url = responderPubKey,
-                                requestId = requestId,
-                                fromDeviceId = fromDeviceId,
-                                toDeviceId = targetDeviceId,
-                            )
-                            derived = keys
-                            onProgress?.invoke(PairProgress.Verifying(keys.sasCode))
-                        }
-                    }
-                    "approved", "completed" -> {
-                        val responderPubKey = record.responderPubKey
-                        val keys = derived ?: run {
-                            if (responderPubKey.isNullOrBlank()) {
-                                throw DevicePairException(
-                                    DevicePairErrorCode.FAILED,
-                                    "Missing responder public key",
-                                )
-                            }
-                            DevicePairCrypto.deriveSessionKeys(
-                                ownPrivateKey = keyPair.privateKey,
-                                peerPublicKeyBase64Url = responderPubKey,
-                                requestId = requestId,
-                                fromDeviceId = fromDeviceId,
-                                toDeviceId = targetDeviceId,
-                            ).also { derived = it }
-                        }
-                        val ciphertext = record.responderCiphertext
-                        if (ciphertext.isNullOrBlank()) {
-                            throw DevicePairException(
-                                DevicePairErrorCode.FAILED,
-                                "Missing encrypted share payload from target device",
-                            )
-                        }
-                        val payload = try {
-                            DevicePairCrypto.decryptPeerShareEnvelope(
-                                key = keys.keyBtoA,
-                                ciphertextBase64Url = ciphertext,
-                                requestId = requestId,
-                                fromDeviceId = fromDeviceId,
-                                toDeviceId = targetDeviceId,
-                                direction = "b2a",
-                            )
-                        } catch (error: Exception) {
-                            throw DevicePairException(
-                                DevicePairErrorCode.FAILED,
-                                "Failed to decrypt peer share payload",
-                                error,
-                            )
-                        }
-                        if (record.status == "approved") {
-                            try {
-                                withContext(Dispatchers.IO) {
-                                    api.finalizePairRequest(requestId, fromDeviceId)
-                                }
-                            } catch (error: AccountAuthExpiredException) {
-                                throw DevicePairException(
-                                    DevicePairErrorCode.AUTH_EXPIRED,
-                                    error.message ?: "Session expired",
-                                    error,
-                                )
-                            } catch (error: AccountApiException) {
-                                throw DevicePairException(
-                                    DevicePairErrorCode.NETWORK,
-                                    error.message ?: "Failed to finalize pairing",
-                                    error,
-                                )
-                            }
-                        }
-                        completed = true
-                        return PairCompletedResult(
-                            requestId = requestId,
-                            sasCode = keys.sasCode,
-                            payload = payload,
-                        )
-                    }
-                    "rejected" -> throw DevicePairException(
-                        DevicePairErrorCode.REJECTED,
-                        "Pairing request was rejected",
-                    )
-                    "expired" -> throw DevicePairException(
-                        DevicePairErrorCode.EXPIRED,
-                        "Pairing request expired",
-                    )
-                    "failed" -> throw DevicePairException(
-                        DevicePairErrorCode.FAILED,
-                        "Device pairing failed",
-                    )
-                }
-
-                val remaining = deadline - nowMillis()
-                if (remaining <= 0L) break
-                delay(minOf(pollIntervalMs, remaining))
-            }
-
-            throw DevicePairException(DevicePairErrorCode.EXPIRED, "Device pairing timed out")
-        } catch (cancelled: CancellationException) {
-            withContext(NonCancellable + Dispatchers.IO) {
-                api.rejectPairRequestBestEffort(requestId, fromDeviceId)
-            }
-            throw cancelled
-        } finally {
-            derived?.clear()
-            if (!completed) {
-                // Best-effort cleanup is already performed on cancellation; server TTL handles timeouts.
-            }
-        }
-    }
-
-    companion object {
-        const val DEFAULT_POLL_INTERVAL_MS = 800L
-        const val DEFAULT_TIMEOUT_MS = 35_000L
     }
 }

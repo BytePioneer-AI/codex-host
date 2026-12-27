@@ -20,12 +20,14 @@ import {
   MUX_PONG,
   MUX_STREAM_RST,
   MUX_WS_BINARY,
+  MUX_WS_BINARY_PART,
   MUX_WS_CLOSE,
   MUX_WS_OPEN,
   MUX_WS_OPEN_OK,
   MUX_WS_TEXT,
   MUX_WS_TEXT_GZIP,
   MUX_WS_TEXT_GZIP_PART,
+  MUX_WS_TEXT_PART,
   PACKET_CLIENT_HELLO,
   PACKET_ENCRYPTED_MUX,
   PACKET_RESUME_HELLO,
@@ -68,6 +70,7 @@ import {
   buildRelayInfoUrl,
 } from "./mux.js";
 import {
+  RECONNECT_BANNER_GRACE_MS,
   ShellApp,
   clearAllHosts,
   createProxiedWebSocketClass,
@@ -461,22 +464,40 @@ describe("Relay v2 WebCrypto E2EE primitives", () => {
 
     const frame1 = await clientChannel.encryptFrame(utf8Encode("msg-1"));
     const frame2 = await clientChannel.encryptFrame(utf8Encode("msg-2"));
+    const frame3 = await clientChannel.encryptFrame(utf8Encode("msg-3"));
 
-    // Tampered frame2 fails AEAD and does NOT advance watermark
-    const tampered2 = frame2.slice();
-    tampered2[tampered2.byteLength - 1] ^= 0x01;
-    await assert.rejects(() => serverChannel.decryptFrame(tampered2));
+    // Skipping seq = 1 (sending frame2 first) must be rejected without advancing watermark
+    await assert.rejects(() => serverChannel.decryptFrame(frame2), /Replay|out-of-order/);
+    assert.throws(() => serverChannel.beginDecryptFrame(frame2), /Replay|out-of-order/);
     assert.equal(serverChannel.lastRecvSeq, 0n);
 
-    // Genuine frame2 succeeds (seq = 2)
+    // Tampered frame1 fails AEAD and does NOT advance watermark or poison seen seq
+    const tampered1 = frame1.slice();
+    tampered1[tampered1.byteLength - 1] ^= 0x01;
+    await assert.rejects(() => serverChannel.decryptFrame(tampered1));
+    assert.equal(serverChannel.lastRecvSeq, 0n);
+
+    // Genuine frame1 succeeds (seq = 1)
+    const dec1 = await serverChannel.decryptFrame(frame1);
+    assert.equal(utf8Decode(dec1.plaintext), "msg-1");
+    assert.equal(serverChannel.lastRecvSeq, 1n);
+
+    // Replaying frame1 (seq = 1) is rejected
+    await assert.rejects(() => serverChannel.decryptFrame(frame1), /Replay|out-of-order/);
+
+    // Skipping seq = 2 (sending frame3 right after frame1) is rejected without advancing watermark
+    await assert.rejects(() => serverChannel.decryptFrame(frame3), /Replay|out-of-order/);
+    assert.throws(() => serverChannel.beginDecryptFrame(frame3), /Replay|out-of-order/);
+    assert.equal(serverChannel.lastRecvSeq, 1n);
+
+    // Genuine frame2 and frame3 succeed in strict contiguous order
     const dec2 = await serverChannel.decryptFrame(frame2);
     assert.equal(utf8Decode(dec2.plaintext), "msg-2");
-    assert.equal(serverChannel.lastRecvSeq, 2n);
+    const dec3 = await serverChannel.decryptFrame(frame3);
+    assert.equal(utf8Decode(dec3.plaintext), "msg-3");
+    assert.equal(serverChannel.lastRecvSeq, 3n);
 
-    // Replaying frame2 (seq = 2) is rejected
-    await assert.rejects(() => serverChannel.decryptFrame(frame2), /Replay|out-of-order/);
-
-    // Out-of-order older frame1 (seq = 1 < 2) is rejected
+    // Out-of-order older frame1 (seq = 1 < 3) is rejected
     await assert.rejects(() => serverChannel.decryptFrame(frame1), /Replay|out-of-order/);
   });
 
@@ -2436,7 +2457,7 @@ describe("Relay v2 Service Worker per-clientId routing, idle-rebind, Content-Len
     assert.equal(shown.opts.requireInteraction, true);
     assert.equal(shown.opts.data.hostId, "host-b");
     assert.equal(shown.opts.data.sessionId, "sess-9");
-    assert.equal(shown.opts.data.url, "/#session=sess-9");
+    assert.equal(shown.opts.data.url, "/?hostId=host-b#session=sess-9");
 
     let closedCount = 0;
     await sw.dispatchEvent("notificationclick", {
@@ -2457,16 +2478,16 @@ describe("Relay v2 Service Worker per-clientId routing, idle-rebind, Content-Len
         sessionId: "sess-9",
         roomId: "room-2",
         hostId: "host-b",
-        url: "/#session=sess-9",
+        url: "/?hostId=host-b#session=sess-9",
       },
     );
 
-    // When no window is open, openWindow preserves URL metadata.
+    // When no window is open, openWindow preserves URL metadata with hostId.
     sw.clientsMap.clear();
     await sw.dispatchEvent("notificationclick", {
       notification: { data: shown.opts.data, close: () => {} },
     });
-    assert.deepEqual(sw.openedWindows, ["https://app.chost.dev/#session=sess-9"]);
+    assert.deepEqual(sw.openedWindows, ["https://app.chost.dev/?hostId=host-b#session=sess-9"]);
   });
 
   it("bypasses SW tunnel interception for /v2/* relay endpoints such as /v2/info", async () => {
@@ -3272,6 +3293,271 @@ describe("Relay v2 WS Gzip framing and TunnelWebSocket prototype/bufferedAmount"
     } finally {
       if (prevLoc === undefined) delete globalThis.location;
       else globalThis.location = prevLoc;
+    }
+  });
+
+  it("serializes concurrent fragmented WebSocket sends and close without interleaving fragments", async () => {
+    const hostId = "ws-serial-host-01";
+    const psk = "secret-psk-serial-0123456789";
+    let serverChannel = null;
+    let recvChain = Promise.resolve();
+    const wireFrames = [];
+
+    class SerialMockWs {
+      constructor() {
+        this.readyState = 0;
+        this.binaryType = "arraybuffer";
+        this.bufferedAmount = 0;
+        queueMicrotask(() => {
+          this.readyState = 1;
+          this.onopen?.({});
+          this.onmessage?.({ data: JSON.stringify({ type: "paired" }) });
+        });
+      }
+
+      send(data) {
+        const bytes = new Uint8Array(data);
+        if (!serverChannel) {
+          recvChain = recvChain.then(async () => {
+            const { serverHello, channel } = await acceptClientHandshake({
+              hostId,
+              psk,
+              clientHello: bytes,
+              meta: { protocol: 2, appVersion: "1.0.0", hostId },
+            });
+            serverChannel = channel;
+            this.onmessage?.({
+              data: serverHello.buffer.slice(
+                serverHello.byteOffset,
+                serverHello.byteOffset + serverHello.byteLength,
+              ),
+            });
+          });
+          return;
+        }
+        recvChain = recvChain.then(async () => {
+          const { plaintext } = await serverChannel.decryptFrame(bytes);
+          const frame = decodeMuxFrame(plaintext);
+          wireFrames.push(frame);
+          if (frame.type === MUX_WS_OPEN) {
+            const ok = await serverChannel.encryptFrame(
+              encodeMuxFrame(MUX_WS_OPEN_OK, frame.streamId, { protocol: "mux.v1" }),
+            );
+            this.onmessage?.({
+              data: ok.buffer.slice(ok.byteOffset, ok.byteOffset + ok.byteLength),
+            });
+          }
+        });
+      }
+
+      close(code = 1000, reason = "") {
+        this.readyState = 3;
+        this.onclose?.({ code, reason });
+      }
+    }
+
+    const session = new RelayV2MuxSession({
+      relayUrl: "https://relay.example.test",
+      hostId,
+      key: psk,
+      WebSocketImpl: SerialMockWs,
+    });
+    session.start();
+    await session.waitUntilReady(3000);
+
+    try {
+      let openedResolve;
+      const opened = new Promise((resolve) => {
+        openedResolve = resolve;
+      });
+      const wsHandle = session.openWebSocket({
+        path: "/api/remote.mux",
+        protocols: ["mux.v1"],
+        onOpen: () => openedResolve(),
+      });
+      await opened;
+
+      const bigText = "A".repeat(150_000);
+      const bigBin = new Uint8Array(150_000).fill(0x42);
+
+      // Fire fragmented text, fragmented binary, trailing text, and close concurrently.
+      const p1 = wsHandle.sendText(bigText);
+      const p2 = wsHandle.sendBinary(bigBin);
+      const p3 = wsHandle.sendText("tail-json");
+      wsHandle.close(1000, "done");
+      await Promise.all([p1, p2, p3]);
+      await recvChain;
+      await new Promise((r) => setTimeout(r, 20));
+      await recvChain;
+
+      const streamFrames = wireFrames.filter(
+        (f) => f.streamId === wsHandle.streamId && f.type !== MUX_WS_OPEN,
+      );
+      assert.deepEqual(
+        streamFrames.map((f) => f.type),
+        [
+          MUX_WS_TEXT_PART,
+          MUX_WS_TEXT_PART,
+          MUX_WS_TEXT,
+          MUX_WS_BINARY_PART,
+          MUX_WS_BINARY_PART,
+          MUX_WS_BINARY,
+          MUX_WS_TEXT,
+          MUX_WS_CLOSE,
+        ],
+      );
+      const reassembledText = utf8Decode(
+        Buffer.concat(streamFrames.slice(0, 3).map((f) => Buffer.from(f.payload))),
+      );
+      assert.equal(reassembledText, bigText);
+      const reassembledBin = Buffer.concat(
+        streamFrames.slice(3, 6).map((f) => Buffer.from(f.payload)),
+      );
+      assert.equal(reassembledBin.byteLength, 150_000);
+      assert.equal(reassembledBin[0], 0x42);
+      assert.equal(reassembledBin[149_999], 0x42);
+      assert.equal(utf8Decode(streamFrames[6].payload), "tail-json");
+      assert.deepEqual(JSON.parse(utf8Decode(streamFrames[7].payload)), {
+        code: 1000,
+        reason: "done",
+      });
+
+      // Also verify TunnelWebSocket preserves strict FIFO across async Blob + string + close.
+      const prevLoc = globalThis.location;
+      globalThis.location = new URL("https://app.chost.dev/");
+      const observedOrder = [];
+      const fakeSession = {
+        openWebSocket({ onOpen }) {
+          queueMicrotask(() => onOpen("mux.v1"));
+          return {
+            sendText(text) {
+              observedOrder.push({ kind: "text", text });
+              return Promise.resolve();
+            },
+            sendBinary(bytes) {
+              observedOrder.push({ kind: "binary", len: bytes.byteLength, first: bytes[0] });
+              return Promise.resolve();
+            },
+            close(code, reason) {
+              observedOrder.push({ kind: "close", code, reason });
+            },
+          };
+        },
+      };
+      try {
+        const ProxiedWS = createProxiedWebSocketClass(() => fakeSession, globalThis.WebSocket);
+        const tws = new ProxiedWS("wss://app.chost.dev/api/remote.mux", ["mux.v1"]);
+        await new Promise((resolve) => {
+          tws.onopen = () => resolve();
+        });
+        tws.send(new Blob([new Uint8Array(80_000).fill(0x33)]));
+        tws.send("after-blob");
+        tws.close(1000, "bye");
+        await new Promise((resolve) => {
+          tws.onclose = () => resolve();
+        });
+        assert.deepEqual(observedOrder, [
+          { kind: "binary", len: 80_000, first: 0x33 },
+          { kind: "text", text: "after-blob" },
+          { kind: "close", code: 1000, reason: "bye" },
+        ]);
+      } finally {
+        if (prevLoc === undefined) delete globalThis.location;
+        else globalThis.location = prevLoc;
+      }
+    } finally {
+      session.close();
+    }
+  });
+
+  it("rejects skipped inbound sequence numbers in RelayV2MuxSession without ACKing past the gap", async () => {
+    const hostId = "seq-gap-host-01";
+    const psk = "secret-psk-seq-gap-0123456789";
+    let serverChannel = null;
+    let mockWs = null;
+    let closedCode = null;
+    const ackedSeqs = [];
+
+    class GapMockWs {
+      constructor() {
+        mockWs = this;
+        this.readyState = 0;
+        this.binaryType = "arraybuffer";
+        this.bufferedAmount = 0;
+        queueMicrotask(() => {
+          this.readyState = 1;
+          this.onopen?.({});
+          this.onmessage?.({ data: JSON.stringify({ type: "paired" }) });
+        });
+      }
+
+      send(data) {
+        const bytes = new Uint8Array(data);
+        if (bytes[0] === PACKET_CLIENT_HELLO) {
+          if (serverChannel) return;
+          void acceptClientHandshake({
+            hostId,
+            psk,
+            clientHello: bytes,
+            meta: {
+              protocol: 2,
+              appVersion: "1.0.0",
+              hostId,
+              tunnelSessionId: "seq-gap-session-01",
+            },
+          }).then(({ serverHello, channel }) => {
+            serverChannel = channel;
+            this.onmessage?.({
+              data: serverHello.buffer.slice(
+                serverHello.byteOffset,
+                serverHello.byteOffset + serverHello.byteLength,
+              ),
+            });
+          });
+          return;
+        }
+        if (bytes[0] !== PACKET_ENCRYPTED_MUX || !serverChannel) return;
+        void serverChannel.decryptFrame(bytes).then(({ plaintext }) => {
+          const frame = decodeMuxFrame(plaintext);
+          if (frame.type === MUX_ACK) {
+            ackedSeqs.push(decodeAckPayload(frame.payload));
+          }
+        });
+      }
+
+      close(code = 1000, reason = "") {
+        closedCode = code;
+        this.readyState = 3;
+        this.onclose?.({ code, reason });
+      }
+    }
+
+    const session = new RelayV2MuxSession({
+      relayUrl: "https://relay.example.test",
+      hostId,
+      key: psk,
+      WebSocketImpl: GapMockWs,
+    });
+    session.start();
+    await session.waitUntilReady(3000);
+
+    try {
+      const f1 = await serverChannel.encryptFrame(encodeMuxFrame(MUX_PONG, 0, new Uint8Array([1])));
+      // Encrypt f2 (seq=2) and intentionally drop it on the wire, then deliver f3 (seq=3).
+      await serverChannel.encryptFrame(encodeMuxFrame(MUX_PONG, 0, new Uint8Array([2])));
+      const f3 = await serverChannel.encryptFrame(encodeMuxFrame(MUX_PONG, 0, new Uint8Array([3])));
+
+      mockWs.onmessage({ data: f1.buffer.slice(f1.byteOffset, f1.byteOffset + f1.byteLength) });
+      mockWs.onmessage({ data: f3.buffer.slice(f3.byteOffset, f3.byteOffset + f3.byteLength) });
+
+      const deadline = Date.now() + 2000;
+      while (closedCode === null && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      assert.equal(closedCode, 4400);
+      assert.ok(!ackedSeqs.some((seq) => seq > 1n));
+    } finally {
+      session.close();
     }
   });
 });
@@ -4601,7 +4887,7 @@ describe("Relay v2 No-SW HTTP/DOM Parity & Tunnel ES-Module Loader", () => {
 });
 
 describe("Relay v2 __CODEXHOST_RELAY_V2__ global bridge contract", () => {
-  it("exposes hostId, noSw, updateCurrentHostKey, and signOut cleanly", () => {
+  it("exposes hostId, noSw, updateCurrentHostKey, and signOut cleanly", async () => {
     const store = new Map();
     const prevStorage = globalThis.localStorage;
     const prevGlobal = globalThis.__CODEXHOST_RELAY_V2__;
@@ -4664,7 +4950,7 @@ describe("Relay v2 __CODEXHOST_RELAY_V2__ global bridge contract", () => {
         },
       };
       const prevSession = app.session;
-      bridge.signOut();
+      await bridge.signOut();
       assert.equal(prevSession._closedByUser, true);
       assert.equal(swUnbound, 1);
       assert.equal(bridge.hostId, "");
@@ -4980,12 +5266,13 @@ describe("Relay v2 Add Computer minimal UI state machine", () => {
       const app = new ShellApp({ WebSocketImpl: InertWs });
       const bridge = globalThis.__CODEXHOST_RELAY_V2__;
 
-      // 1) Empty state (0 hosts) lands directly on pairing screen without back link.
+      // 1) Empty state (0 hosts, unsigned-in) lands on iOS-aligned onboarding gate without back link.
       app.render();
       assert.match(fakeRoot.innerHTML, /\/cove-otter-day\.webp/);
       assert.match(fakeRoot.innerHTML, /\/cove-otter-night\.webp/);
       assert.doesNotMatch(fakeRoot.innerHTML, /class="back-row"/);
-      assert.match(fakeRoot.innerHTML, /name="paste"/);
+      assert.match(fakeRoot.innerHTML, /data-action="acct-start-login"/);
+      assert.match(fakeRoot.innerHTML, /data-action="continue-without-account"/);
       assert.match(fakeRoot.innerHTML, /id="sync-hub"/);
 
       // 2) Ephemeral session leaves ZERO localStorage writes across connect, ready (auto-hostname), updateCurrentHostKey, and signOut.
@@ -5018,7 +5305,7 @@ describe("Relay v2 Add Computer minimal UI state machine", () => {
       assert.equal(store.has("codexhost.relayV2.hosts.v1"), false);
 
       app.appMounted = false;
-      bridge.signOut();
+      await bridge.signOut();
       assert.equal(store.has("codexhost.relayV2.hosts.v1"), false);
       assert.equal(store.has("codexhost.relayV2.activeHost.v1"), false);
 
@@ -5118,7 +5405,7 @@ describe("Relay v2 Add Computer minimal UI state machine", () => {
         label: "Temp",
         ephemeral: true,
       });
-      bridge.signOut();
+      await bridge.signOut();
       assert.equal(JSON.parse(store.get("codexhost.relayV2.hosts.v1")).length, 1);
 
       // Add a second saved host -> hosts list renders adaptive 2-host grid + "clear all" button,
@@ -5156,12 +5443,13 @@ describe("Relay v2 Add Computer minimal UI state machine", () => {
         true,
       );
 
-      // Clear all saved hosts wipes localStorage and transitions directly back to Empty State.
+      // Clear all saved hosts wipes localStorage and transitions directly back to Empty State (onboarding).
       app.clearAllSavedHosts();
       app.render();
       assert.deepEqual(JSON.parse(store.get("codexhost.relayV2.hosts.v1")), []);
       assert.equal(store.get("codexhost.relayV2.activeHost.v1"), undefined);
-      assert.match(fakeRoot.innerHTML, /name="paste"/);
+      assert.match(fakeRoot.innerHTML, /data-action="acct-start-login"/);
+      assert.match(fakeRoot.innerHTML, /data-action="continue-without-account"/);
       assert.doesNotMatch(fakeRoot.innerHTML, /class="back-row"/);
 
       // clearAllHosts export works cleanly too.
@@ -6489,6 +6777,174 @@ describe("Relay v2 Add Computer minimal UI state machine", () => {
       else globalThis.localStorage = prevStorage;
       if (prevDoc === undefined) delete globalThis.document;
       else globalThis.document = prevDoc;
+    }
+  });
+});
+
+describe("ShellApp runtime reconnect banner grace period", () => {
+  function createBannerDomHarness() {
+    const bodyChildren = [];
+    const docListeners = new Map();
+    const winListeners = new Map();
+    const makeEl = (tag) => {
+      const el = {
+        tagName: tag.toUpperCase(),
+        shadowRoot: null,
+        removed: false,
+        attachShadow() {
+          const shadowListeners = new Map();
+          el.shadowRoot = {
+            innerHTML: "",
+            getElementById(id) {
+              return {
+                addEventListener(type, fn) {
+                  shadowListeners.set(`${id}:${type}`, fn);
+                },
+              };
+            },
+            trigger(id, type) {
+              shadowListeners.get(`${id}:${type}`)?.();
+            },
+          };
+          return el.shadowRoot;
+        },
+        remove() {
+          el.removed = true;
+          const idx = bodyChildren.indexOf(el);
+          if (idx >= 0) bodyChildren.splice(idx, 1);
+        },
+      };
+      return el;
+    };
+    const fakeDocument = {
+      visibilityState: "visible",
+      body: {
+        appendChild(child) {
+          bodyChildren.push(child);
+        },
+      },
+      createElement: makeEl,
+      getElementById: () => null,
+      addEventListener(type, fn) {
+        if (!docListeners.has(type)) docListeners.set(type, new Set());
+        docListeners.get(type).add(fn);
+      },
+      removeEventListener(type, fn) {
+        docListeners.get(type)?.delete(fn);
+      },
+      emit(type) {
+        for (const fn of [...(docListeners.get(type) || [])]) fn({});
+      },
+    };
+    const fakeWindow = {
+      location: {
+        hash: "",
+        origin: "https://app.chost.dev",
+        pathname: "/",
+        search: "",
+        replace() {},
+      },
+      addEventListener(type, fn) {
+        if (!winListeners.has(type)) winListeners.set(type, new Set());
+        winListeners.get(type).add(fn);
+      },
+      emit(type, ev = {}) {
+        for (const fn of [...(winListeners.get(type) || [])]) fn(ev);
+      },
+    };
+    return { fakeDocument, fakeWindow, bodyChildren };
+  }
+
+  it("delays reconnecting banner, cancels on quick recovery, keeps immediate error states, and clears timers", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const prevDoc = globalThis.document;
+    const prevWin = globalThis.window;
+    const { fakeDocument, fakeWindow, bodyChildren } = createBannerDomHarness();
+    globalThis.document = fakeDocument;
+    globalThis.window = fakeWindow;
+    try {
+      const app = new ShellApp();
+      app.appMounted = true;
+      app.init();
+
+      // 1. Brief connecting/reconnecting within grace window never flashes a banner.
+      app._updateRuntimeBanner("reconnecting");
+      assert.equal(bodyChildren.length, 0);
+      t.mock.timers.tick(RECONNECT_BANNER_GRACE_MS - 100);
+      assert.equal(bodyChildren.length, 0);
+      app._updateRuntimeBanner(null);
+      t.mock.timers.tick(RECONNECT_BANNER_GRACE_MS);
+      assert.equal(bodyChildren.length, 0);
+
+      // 2. Repeated reconnecting ticks during one outage do not reset the original grace timer.
+      app._updateRuntimeBanner("reconnecting");
+      t.mock.timers.tick(1500);
+      app._updateRuntimeBanner("reconnecting");
+      t.mock.timers.tick(RECONNECT_BANNER_GRACE_MS - 1500);
+      assert.equal(bodyChildren.length, 1);
+      assert.ok(
+        app.bannerHost.shadowRoot.innerHTML.includes("Reconnecting") ||
+          app.bannerHost.shadowRoot.innerHTML.includes("重连") ||
+          app.bannerHost.shadowRoot.innerHTML.includes("reconnecting"),
+      );
+
+      // 3. Clearing removes banner immediately.
+      app._updateRuntimeBanner(null);
+      assert.equal(bodyChildren.length, 0);
+
+      // 4. Immediate states (offline, auth-error, daily-quota) bypass the grace window.
+      for (const mode of ["offline", "auth-error", "daily-quota"]) {
+        app._updateRuntimeBanner(mode);
+        assert.equal(bodyChildren.length, 1, `expected ${mode} banner to show immediately`);
+        app._updateRuntimeBanner(null);
+        assert.equal(bodyChildren.length, 0);
+      }
+
+      // 5. Non-retrying session error shows immediately while retrying error waits the grace period.
+      const fakeSession = { relayUrl: "https://ws.chost.dev", close() {}, probeLiveness() {} };
+      app.session = fakeSession;
+      await app._onSessionState(fakeSession, { state: "error", reason: "disabled", retryInMs: 0 });
+      assert.equal(bodyChildren.length, 1, "expected terminal error to show immediately");
+      app._updateRuntimeBanner(null);
+      await app._onSessionState(fakeSession, {
+        state: "error",
+        reason: "transient",
+        retryInMs: 2000,
+      });
+      assert.equal(bodyChildren.length, 0, "expected retrying error to wait grace period");
+      app._updateRuntimeBanner(null);
+
+      // 6. Hiding the tab pauses the pending timer and returning visible grants a fresh grace period.
+      app._updateRuntimeBanner("reconnecting");
+      t.mock.timers.tick(RECONNECT_BANNER_GRACE_MS - 500);
+      fakeDocument.visibilityState = "hidden";
+      fakeDocument.emit("visibilitychange");
+      t.mock.timers.tick(RECONNECT_BANNER_GRACE_MS);
+      assert.equal(bodyChildren.length, 0, "hidden tab must not pop banner");
+      fakeDocument.visibilityState = "visible";
+      fakeDocument.emit("visibilitychange");
+      t.mock.timers.tick(RECONNECT_BANNER_GRACE_MS - 1);
+      assert.equal(bodyChildren.length, 0, "foreground return must restart fresh grace period");
+      t.mock.timers.tick(1);
+      assert.equal(bodyChildren.length, 1);
+      app._updateRuntimeBanner(null);
+
+      // 7. pagehide cancels pending timer without leaking.
+      app._updateRuntimeBanner("reconnecting");
+      fakeWindow.emit("pagehide");
+      t.mock.timers.tick(RECONNECT_BANNER_GRACE_MS * 2);
+      assert.equal(bodyChildren.length, 0);
+
+      // 8. switchHost cancels pending timer cleanly.
+      app._updateRuntimeBanner("reconnecting");
+      app.switchHost();
+      t.mock.timers.tick(RECONNECT_BANNER_GRACE_MS * 2);
+      assert.equal(bodyChildren.length, 0);
+    } finally {
+      if (prevDoc === undefined) delete globalThis.document;
+      else globalThis.document = prevDoc;
+      if (prevWin === undefined) delete globalThis.window;
+      else globalThis.window = prevWin;
     }
   });
 });

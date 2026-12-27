@@ -1,6 +1,10 @@
 import { COMPACT_COMMAND_LABELS } from "@codexhost/harness-adapter";
 import type { AvailableCommand } from "@agentclientprotocol/sdk";
-import type { HarnessCommandInvocation, HarnessResult } from "@codexhost/harness-adapter";
+import {
+  isExcludedLiveCommand,
+  type HarnessCommandInvocation,
+  type HarnessResult,
+} from "@codexhost/harness-adapter";
 import {
   harnessCommandCatalogSchema,
   type HarnessCommandCatalog,
@@ -13,6 +17,11 @@ const KIMI_COMPACT_COMMAND: AvailableCommand = {
   input: { hint: "prompt" },
 };
 
+export interface BuildKimiCommandCatalogOptions {
+  readonly source?: "static" | "live";
+  readonly filterExcluded?: boolean;
+}
+
 /**
  * Builds a validated HarnessCommandCatalog from native ACP AvailableCommands.
  * Strips leading slash from names if present, deduplicates command IDs,
@@ -20,6 +29,7 @@ const KIMI_COMPACT_COMMAND: AvailableCommand = {
  */
 export function buildKimiCommandCatalog(
   availableCommands: readonly AvailableCommand[],
+  options: BuildKimiCommandCatalogOptions = {},
 ): HarnessCommandCatalog {
   const seenIds = new Set<string>();
   const descriptors: HarnessCommandDescriptor[] = [];
@@ -29,6 +39,7 @@ export function buildKimiCommandCatalog(
     const cleanId = rawName.replace(/^\/+/, "");
     if (!cleanId || seenIds.has(cleanId)) continue;
     if (!/^[A-Za-z0-9._:-]{1,127}$/u.test(cleanId)) continue;
+    if (options.filterExcluded && isExcludedLiveCommand(cleanId)) continue;
     seenIds.add(cleanId);
 
     const argumentMode = command.input ? "text" : "none";
@@ -54,7 +65,10 @@ export function buildKimiCommandCatalog(
     });
   }
 
-  return harnessCommandCatalogSchema.parse({ commands: descriptors });
+  return harnessCommandCatalogSchema.parse({
+    commands: descriptors,
+    ...(options.source ? { source: options.source } : {}),
+  });
 }
 
 export const KIMI_DEFAULT_COMMANDS: readonly AvailableCommand[] = [
@@ -81,8 +95,10 @@ export const KIMI_DEFAULT_COMMANDS: readonly AvailableCommand[] = [
   },
 ];
 
-export const KIMI_DEFAULT_COMMAND_CATALOG: HarnessCommandCatalog =
-  buildKimiCommandCatalog(KIMI_DEFAULT_COMMANDS);
+export const KIMI_DEFAULT_COMMAND_CATALOG: HarnessCommandCatalog = buildKimiCommandCatalog(
+  KIMI_DEFAULT_COMMANDS,
+  { source: "static" },
+);
 
 /**
  * Formats a command invocation into a prompt string for Kimi ACP.

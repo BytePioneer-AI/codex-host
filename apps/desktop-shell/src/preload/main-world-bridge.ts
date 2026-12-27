@@ -1,9 +1,11 @@
 import type { PreloadBootstrapConfig } from "../main/core/types.js";
+import { BUILTIN_NOTIFICATION_SOUNDS } from "../shared/contracts.js";
 import { installNotificationBridge } from "./notification-bridge.js";
 
 export interface MainWorldShellEvent {
   type: string;
   hidden?: boolean;
+  focused?: boolean;
   revision?: number;
   commandId?: string;
   payload?: unknown;
@@ -114,7 +116,9 @@ export function installMainWorldBridge(
   const zoomListeners = new Set<(state: { percent: number; ladder: readonly number[] }) => void>();
 
   let shellHidden = false;
+  let shellFocused = true;
   let visibilityRevision = -1;
+  const shellFocusAuthority = !isEmbeddedPage && config.isMainWindow !== false;
   let applyZoomCssVar: (percent: number) => void = () => {};
   let applyWindowHiddenAttr: () => void = () => {};
   let showZoomToast: (percent: number) => void = () => {};
@@ -274,7 +278,7 @@ export function installMainWorldBridge(
     });
     void syncMenuBarFromShell();
   };
-  const applyShellHidden = (hidden: unknown, revision?: unknown) => {
+  const applyShellVisibility = (hidden: unknown, focused?: unknown, revision?: unknown) => {
     const parsedRevision =
       typeof revision === "number" && Number.isFinite(revision) ? revision : null;
     if (parsedRevision !== null) {
@@ -282,15 +286,34 @@ export function installMainWorldBridge(
       visibilityRevision = parsedRevision;
     }
     const nextHidden = Boolean(hidden);
-    const changed = nextHidden !== shellHidden;
+    const nextFocused = nextHidden
+      ? false
+      : typeof focused === "boolean"
+        ? focused
+        : shellHidden
+          ? true
+          : shellFocused;
+    const hiddenChanged = nextHidden !== shellHidden;
+    const focusedChanged = nextFocused !== shellFocused;
     shellHidden = nextHidden;
+    shellFocused = nextFocused;
     win.__codexhostWindowHidden = shellHidden;
+    if (shellFocusAuthority) win.__codexhostWindowFocused = shellFocused;
     applyWindowHiddenAttr();
-    if (changed) {
+    if (hiddenChanged) {
       try {
         win.dispatchEvent(
           new win.CustomEvent("codexhost:window-hidden-change", {
             detail: { hidden: shellHidden },
+          }),
+        );
+      } catch {}
+    }
+    if (shellFocusAuthority && focusedChanged) {
+      try {
+        win.dispatchEvent(
+          new win.CustomEvent("codexhost:window-focus-change", {
+            detail: { focused: shellFocused },
           }),
         );
       } catch {}
@@ -301,16 +324,19 @@ export function installMainWorldBridge(
     try {
       const raw = (await invoke("window_visibility_get")) as {
         hidden?: unknown;
+        focused?: unknown;
         revision?: unknown;
       } | null;
       if (!raw || typeof raw !== "object") return;
-      applyShellHidden(raw.hidden, raw.revision);
+      applyShellVisibility(raw.hidden, raw.focused, raw.revision);
     } catch {}
   };
 
   win.__codexhostWindowHidden = false;
+  win.__codexhostShellFocusAuthority = shellFocusAuthority;
+  if (shellFocusAuthority) win.__codexhostWindowFocused = true;
   win.__codexhostSetWindowHidden = (hidden: unknown, revision?: unknown) => {
-    applyShellHidden(hidden, revision);
+    applyShellVisibility(hidden, undefined, revision);
   };
 
   const normalizeOrigin = (raw: unknown): string | null => {
@@ -525,6 +551,25 @@ export function installMainWorldBridge(
         if (wasActive !== draftSources.size > 0) {
           invoke("window_set_memory_draft", { active: draftSources.size > 0 })?.catch(() => {});
         }
+      };
+
+      const mediaActivitySources = new Set<string>();
+      win.__codexhostSetMediaActivity = (source: unknown, active: boolean) => {
+        if (typeof source !== "string") return;
+        const normalized = source.trim();
+        if (normalized.length === 0 || normalized.length > 64) return;
+        const nextActive = Boolean(active);
+        const wasActive = mediaActivitySources.has(normalized);
+        if (nextActive) {
+          if (wasActive || mediaActivitySources.size >= 16) return;
+          mediaActivitySources.add(normalized);
+        } else {
+          if (!wasActive) return;
+          mediaActivitySources.delete(normalized);
+        }
+        invoke("window_set_media_activity", { source: normalized, active: nextActive })?.catch(
+          () => {},
+        );
       };
 
       installNotifications(win, invoke);
@@ -752,6 +797,9 @@ export function installMainWorldBridge(
                 url: String(url ?? ""),
               });
             },
+            // prettier-ignore
+            setAnnotate: (tabId: string, enabled: boolean) =>
+              invoke("sidebar_browser_set_annotate", { tabId: String(tabId ?? ""), enabled: Boolean(enabled) }),
             setBounds: async (tabId: string, bounds: Record<string, unknown>) => {
               await invoke("sidebar_browser_set_bounds", {
                 tabId: String(tabId ?? ""),
@@ -831,6 +879,7 @@ export function installMainWorldBridge(
       stopLocalStartupDiagnostics?.();
       stopLocalStartupDiagnostics = null;
       delete win.__codexhostSetDraftInMemory;
+      delete win.__codexhostSetMediaActivity;
       delete win.__codexhostDispatchNotificationClick;
       delete win.__codexhostTakeNotificationClick;
       delete win.__codexhostNotifications;
@@ -873,7 +922,7 @@ export function installMainWorldBridge(
     if (!event || typeof event !== "object") return;
     switch (event.type) {
       case "window-hidden":
-        applyShellHidden(event.hidden, event.revision);
+        applyShellVisibility(event.hidden, event.focused, event.revision);
         break;
       case "menu-command":
         if (typeof win.__codexhostDispatchMenuCommand === "function") {
@@ -982,6 +1031,7 @@ export function installMainWorldBridge(
   };
 
   let lastSyncedWindowTheme: string | null = null;
+  let lastSyncedAppIcon: string | null = null;
   let windowThemeObserver: MutationObserver | null = null;
   const resolveWindowThemeSource = (fallbackSystem = false) => {
     const root = doc.documentElement;
@@ -1000,16 +1050,39 @@ export function installMainWorldBridge(
       if (lastSyncedWindowTheme === next) lastSyncedWindowTheme = null;
     });
   };
+  const syncWindowAppIcon = () => {
+    if (isEmbeddedPage) return;
+    const root = doc.documentElement;
+    if (!root) return;
+    const rawIcon = root.getAttribute("data-dsh-app-icon");
+    if (!rawIcon) return;
+    const rawMenuBar = root.getAttribute("data-dsh-menu-bar-icon") || "follow";
+    const key = `${rawIcon}:${rawMenuBar}`;
+    if (key === lastSyncedAppIcon) return;
+    lastSyncedAppIcon = key;
+    invoke("window_set_app_icon", { icon: rawIcon, menuBarIcon: rawMenuBar })?.catch(() => {
+      if (lastSyncedAppIcon === key) lastSyncedAppIcon = null;
+    });
+  };
   const ensureWindowThemeObserver = () => {
     const root = doc.documentElement;
     if (!root || windowThemeObserver) return;
-    const obs = new win.MutationObserver(() => syncWindowTheme(isEmbeddedPage));
+    const obs = new win.MutationObserver(() => {
+      syncWindowTheme(isEmbeddedPage);
+      syncWindowAppIcon();
+    });
     windowThemeObserver = obs;
     obs.observe(root, {
       attributes: true,
-      attributeFilter: ["data-ds-theme-source", "data-theme"],
+      attributeFilter: [
+        "data-ds-theme-source",
+        "data-theme",
+        "data-dsh-app-icon",
+        "data-dsh-menu-bar-icon",
+      ],
     });
     syncWindowTheme(false);
+    syncWindowAppIcon();
     if (isEmbeddedPage) {
       if (doc.readyState === "loading") {
         doc.addEventListener("DOMContentLoaded", () => syncWindowTheme(true), { once: true });
@@ -1100,8 +1173,17 @@ export function installMainWorldBridge(
   applyWindowHiddenAttr = () => {
     const root = doc.documentElement;
     if (!root) return;
-    if (shellHidden || Boolean(doc.hidden)) root.setAttribute("data-codexhost-window-hidden", "");
-    else root.removeAttribute("data-codexhost-window-hidden");
+    const isHidden = shellHidden || Boolean(doc.hidden);
+    if (isHidden) {
+      root.setAttribute("data-codexhost-window-hidden", "");
+      if (shellFocusAuthority) root.removeAttribute("data-codexhost-window-unfocused");
+    } else {
+      root.removeAttribute("data-codexhost-window-hidden");
+      if (shellFocusAuthority) {
+        if (shellFocused) root.removeAttribute("data-codexhost-window-unfocused");
+        else root.setAttribute("data-codexhost-window-unfocused", "");
+      }
+    }
   };
 
   const INTERACTIVE_SELECTOR = [
@@ -1399,7 +1481,7 @@ export function buildMainWorldBootstrapScript(
     if (!claimer || typeof claimer.claim !== "function") return;
     const transport = claimer.claim(${tokenJson});
     if (!transport) return;
-    const installNotifications = ${installNotificationBridge.toString()};
+    const installNotifications = (win, invoke) => (${installNotificationBridge.toString()})(win, invoke, ${JSON.stringify(BUILTIN_NOTIFICATION_SOUNDS)});
     const install = ${installMainWorldBridge.toString()};
     install(window, document, transport, ${configJson}, installNotifications);
   })();`;

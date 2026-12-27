@@ -14,6 +14,24 @@ export interface HoverGraceOptions {
 
 const DEFAULT_MAX_SECTION_GAP_PX = 24;
 const DEFAULT_MAX_RIGHT_GUTTER_PX = 24;
+export const SCROLLING_ATTR_IDLE_MS = 900;
+
+/**
+ * Sets `data-scrolling="true"` idempotently on a scroll container so repeated
+ * scroll events do not re-invalidate descendant attribute selectors, and clears
+ * the attribute after `idleMs` of scroll inactivity.
+ */
+export function markScrollContainerScrolling(
+  node: HTMLElement,
+  previousTimer: number | undefined,
+  idleMs = SCROLLING_ATTR_IDLE_MS,
+): number {
+  if (node.dataset.scrolling !== "true") node.dataset.scrolling = "true";
+  window.clearTimeout(previousTimer);
+  return window.setTimeout(() => {
+    if (node.dataset.scrolling !== undefined) delete node.dataset.scrolling;
+  }, idleMs);
+}
 
 function isHoverableRowKey(key: string | undefined): boolean {
   return key !== undefined && key !== "empty" && !key.startsWith("empty:");

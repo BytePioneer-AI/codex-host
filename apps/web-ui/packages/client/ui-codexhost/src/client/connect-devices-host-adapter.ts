@@ -15,6 +15,7 @@ import {
   remotePeerTestResultSchema,
   remotePeerUpgradeResultSchema,
   webAccessStateSchema,
+  webActiveRoutesSchema,
   webAutostartStateSchema,
   webRelaySelfUpdateResultSchema,
   webRelayStateSchema,
@@ -35,6 +36,7 @@ import {
   type RemotePeerUpdateParams,
   type RemotePeerUpgradeParams,
   type RemotePeerUpgradeResult,
+  type WebAccessRouteKind,
   type WebAccessState,
   type WebAutostartState,
   type WebConnectDevicesAllowedMethod,
@@ -86,12 +88,13 @@ export interface DesktopConnectDevicesBridge {
 
 export interface ConnectDevicesAccessTokenApi {
   get(): Promise<WebAccessState>;
+  activeRoutes(signal: AbortSignal): Promise<WebAccessRouteKind[]>;
   regenerate(): Promise<WebAccessState>;
   lan(enabled: boolean): Promise<{ changed: boolean; restarting?: boolean }>;
   autostart(enabled: boolean): Promise<WebAutostartState>;
   serve(enabled: boolean): Promise<WebServeResult>;
   relay(enabled: boolean, settings?: WebRelaySetSettings): Promise<WebRelayState>;
-  probeRelayNodes?(): Promise<WebRelayV2Node[]>;
+  probeRelayNodes?(options?: { force?: boolean }): Promise<WebRelayV2Node[]>;
   updateSelfHostedRelay?(): Promise<WebRelaySelfUpdateResult>;
   migrateToV2?(params?: RelayMigrateToV2Params): Promise<RelayMigrateToV2Result>;
 }
@@ -207,6 +210,19 @@ export function createDesktopConnectDevicesHostAdapter(
     host: "desktop",
     accessToken: {
       get: async () => webAccessStateSchema.parse(await call("codexhost/accessTokenGet", {})),
+      activeRoutes: async (signal) => {
+        signal.throwIfAborted();
+        const aborted = Promise.withResolvers<never>();
+        const onAbort = () => aborted.reject(signal.reason);
+        signal.addEventListener("abort", onAbort, { once: true });
+        try {
+          const result = await Promise.race([aborted.promise, call("codexhost/accessRoutesGet")]);
+          signal.throwIfAborted();
+          return webActiveRoutesSchema.parse(result);
+        } finally {
+          signal.removeEventListener("abort", onAbort);
+        }
+      },
       regenerate: async () =>
         webAccessStateSchema.parse(await call("codexhost/accessTokenRegenerate", {})),
       lan: (enabled: boolean) =>
@@ -219,8 +235,11 @@ export function createDesktopConnectDevicesHostAdapter(
         webRelayStateSchema.parse(
           await call("codexhost/relaySet", { enabled, ...compactRelaySettings(settings) }),
         ),
-      probeRelayNodes: async () => {
-        const raw = await call<unknown>("codexhost/relayProbeV2Nodes", {});
+      probeRelayNodes: async (options?: { force?: boolean }) => {
+        const raw = await call<unknown>(
+          "codexhost/relayProbeV2Nodes",
+          options?.force ? { force: true } : {},
+        );
         return Array.isArray(raw) ? raw.map((item) => webRelayV2NodeSchema.parse(item)) : [];
       },
       updateSelfHostedRelay: async () =>

@@ -135,74 +135,40 @@ public actor AccountAPIClient {
         _ = try? await transport.send(request)
     }
 
-    // MARK: - Authorized Device & Pairing Endpoints
+    // MARK: - Directory & Direct-Connect Ticket Endpoints
 
+    /// Fetches the account device directory directly from `GET /v1/devices` with zero relay probing.
     public func fetchDevices() async throws -> [AccountDevice] {
         let data = try await sendAuthorized(method: "GET", path: "/v1/devices")
         let decoded = try decode(AccountDevicesResponse.self, from: data)
         return decoded.devices
     }
 
-    public func createPairRequest(
-        fromDeviceId: String,
-        fromName: String,
-        toDeviceId: String,
-        initiatorPubKey: String
-    ) async throws -> DevicePairRequest {
+    /// Mints a 60s single-target Ed25519 connect ticket from the account service.
+    public func requestConnectTicket(
+        deviceId: String,
+        clientDeviceId: String,
+        clientName: String?,
+        clientPlatform: String = AccountServiceConstants.clientKind
+    ) async throws -> AccountConnectTicketResponse {
         struct Payload: Encodable {
-            let fromDeviceId: String
-            let fromName: String
-            let fromPlatform: String
-            let toDeviceId: String
-            let initiatorPubKey: String
+            let clientDeviceId: String
+            let clientName: String?
+            let clientPlatform: String
         }
+        let trimmedName = clientName?.trimmingCharacters(in: .whitespacesAndNewlines)
         let body = Payload(
-            fromDeviceId: fromDeviceId,
-            fromName: fromName,
-            fromPlatform: AccountServiceConstants.clientKind,
-            toDeviceId: toDeviceId,
-            initiatorPubKey: initiatorPubKey
+            clientDeviceId: clientDeviceId,
+            clientName: (trimmedName?.isEmpty == false) ? String(trimmedName!.prefix(120)) : nil,
+            clientPlatform: clientPlatform
         )
+        let encodedId = encodePathSegment(deviceId)
         let data = try await sendAuthorized(
             method: "POST",
-            path: "/v1/devices/pair-requests",
+            path: "/v1/devices/\(encodedId)/connect-ticket",
             jsonBody: body
         )
-        return try decode(DevicePairRequestEnvelope.self, from: data).request
-    }
-
-    public func fetchPairRequest(id: String) async throws -> DevicePairRequest {
-        let encodedId = encodePathSegment(id)
-        let data = try await sendAuthorized(
-            method: "GET",
-            path: "/v1/devices/pair-requests/\(encodedId)"
-        )
-        return try decode(DevicePairRequestEnvelope.self, from: data).request
-    }
-
-    public func finalizePairRequest(id: String, deviceId: String) async throws {
-        struct Payload: Encodable {
-            let deviceId: String
-            let initiatorShareUnavailable: Bool
-        }
-        let encodedId = encodePathSegment(id)
-        _ = try await sendAuthorized(
-            method: "POST",
-            path: "/v1/devices/pair-requests/\(encodedId)/finalize",
-            jsonBody: Payload(deviceId: deviceId, initiatorShareUnavailable: true)
-        )
-    }
-
-    public func rejectPairRequest(id: String, deviceId: String) async {
-        struct Payload: Encodable {
-            let deviceId: String
-        }
-        let encodedId = encodePathSegment(id)
-        _ = try? await sendAuthorized(
-            method: "POST",
-            path: "/v1/devices/pair-requests/\(encodedId)/reject",
-            jsonBody: Payload(deviceId: deviceId)
-        )
+        return try decode(AccountConnectTicketResponse.self, from: data)
     }
 
     // MARK: - Internal Transport & 401 Refresh State Machine
@@ -281,6 +247,7 @@ public actor AccountAPIClient {
 
         let startEpoch = sessionEpoch
         let refreshToken = current.refreshToken
+        let fallbackRelayToken = current.relayToken
         let fallbackUser = current.user
         let mobileDeviceId = current.mobileDeviceId
         let transport = self.transport
@@ -321,6 +288,7 @@ public actor AccountAPIClient {
             return AccountCredentials(
                 accessToken: decoded.accessToken,
                 refreshToken: decoded.refreshToken,
+                relayToken: decoded.relayToken ?? fallbackRelayToken,
                 user: decoded.user ?? fallbackUser,
                 mobileDeviceId: mobileDeviceId
             )

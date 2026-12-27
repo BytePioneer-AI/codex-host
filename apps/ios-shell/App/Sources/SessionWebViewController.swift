@@ -21,6 +21,26 @@ private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
     }
 }
 
+private final class WeakScriptMessageHandlerWithReply: NSObject, WKScriptMessageHandlerWithReply {
+    weak var target: WKScriptMessageHandlerWithReply?
+
+    init(target: WKScriptMessageHandlerWithReply) {
+        self.target = target
+    }
+
+    func userContentController(
+        _ userContentController: WKUserContentController,
+        didReceive message: WKScriptMessage,
+        replyHandler: @escaping (Any?, String?) -> Void
+    ) {
+        guard let target else {
+            replyHandler(nil, "unavailable")
+            return
+        }
+        target.userContentController(userContentController, didReceive: message, replyHandler: replyHandler)
+    }
+}
+
 @MainActor
 final class SessionWebViewController: UIViewController {
     enum SessionStatus: Equatable {
@@ -32,6 +52,7 @@ final class SessionWebViewController: UIViewController {
     var onOpenHostSwitcher: (() -> Void)?
     var onOpenNotificationSettings: (() -> Void)?
     var onConsumeNotificationClick: ((UUID) -> Void)?
+    var onServerHostIdUpdated: ((UUID) -> Void)?
     var onStagedPairingCommitted: ((UUID) -> Void)?
     var onPairAgain: ((UUID) -> Void)?
     var onStatusChange: ((SessionStatus) -> Void)?
@@ -53,18 +74,28 @@ final class SessionWebViewController: UIViewController {
     private var webView: WKWebView?
     private var relayTransport: NativeRelayTransport?
     private let voiceRecorder = NativeVoiceRecorder()
+    private let mobileDownloadsBridge = NativeMobileDownloadsBridge()
     private var registrationCancellable: AnyCancellable?
     private var lastDispatchedRegistrationJSON: String?
     private var pendingNotificationClick: PendingNotificationClick?
+    private var pendingUnregisterContinuations: [String: CheckedContinuation<Bool, Never>] = [:]
 
     private var currentNotificationHostId: String {
-        activeRelayV2?.hostId ?? hostID.uuidString
+        activeRelayV2?.hostId ?? store.get(id: hostID)?.notificationHostId ?? hostID.uuidString
     }
     private var enteredBackground = false
     private var connectGeneration: UInt64 = 0
     private var connectTask: Task<Void, Never>?
+    private var hardReloadTask: Task<Void, Never>?
+    private var lastEntryURL: URL?
     private var fallbackPillTask: Task<Void, Never>?
+    private struct PendingDownloadShareSheet {
+        let fileURL: URL
+        let cleanupDirectoryOnComplete: Bool
+    }
+
     private var downloadDestinations: [ObjectIdentifier: URL] = [:]
+    private var pendingDownloadShareSheets: [PendingDownloadShareSheet] = []
     private var pendingRelayEvents: [String] = []
     private var pendingRelayEventsBytes = 0
     private weak var pendingRelayEventsWebView: WKWebView?
@@ -127,6 +158,7 @@ final class SessionWebViewController: UIViewController {
 
     deinit {
         voiceRecorder.cancelImmediatelyFromDeinit()
+        mobileDownloadsBridge.cleanupAllFromDeinit()
         relayTransport?.invalidateAll()
         pathMonitor.cancel()
         NotificationCenter.default.removeObserver(self)
@@ -211,6 +243,53 @@ final class SessionWebViewController: UIViewController {
             guard let self else { return }
             let payloadJSON = self.pushManager.registrationPayloadJSON(forHostId: self.currentNotificationHostId)
             self.dispatchNotificationRegistration(payloadJSON, force: true)
+        }
+
+        pushManager.onUnregisterActiveHost = { [weak self] targetHostID, deviceId in
+            guard let self, self.hostID == targetHostID else { return false }
+            return await self.bestEffortUnregisterCurrentHost(deviceId: deviceId)
+        }
+    }
+
+    private func bestEffortUnregisterCurrentHost(deviceId: String) async -> Bool {
+        guard let webView, opened, !failed else { return false }
+        let requestId = "unreg-\(UUID().uuidString.lowercased())"
+        let payload = ApnsRegistrationPayload(
+            action: .unregister,
+            deviceId: deviceId,
+            requestId: requestId
+        )
+        guard let payloadJSON = payload.toJSONString() else { return false }
+        let script = NativeBridgeScript.makeNotificationRegistrationDispatchScript(payloadJSON: payloadJSON)
+        let dispatched: Bool = await withCheckedContinuation { continuation in
+            webView.evaluateJavaScript(script) { result, error in
+                continuation.resume(returning: error == nil && (result as? Bool) == true)
+            }
+        }
+        guard dispatched, self.webView === webView, opened, !failed else { return false }
+
+        return await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            pendingUnregisterContinuations[requestId] = continuation
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(1500))
+                self?.resolvePendingUnregisterContinuation(requestId: requestId, ok: false)
+            }
+        }
+    }
+
+    private func resolvePendingUnregisterContinuation(requestId: String, ok: Bool) {
+        guard let continuation = pendingUnregisterContinuations.removeValue(forKey: requestId) else {
+            return
+        }
+        continuation.resume(returning: ok)
+    }
+
+    private func resolveAllPendingUnregisterContinuations() {
+        guard !pendingUnregisterContinuations.isEmpty else { return }
+        let continuations = Array(pendingUnregisterContinuations.values)
+        pendingUnregisterContinuations.removeAll()
+        for continuation in continuations {
+            continuation.resume(returning: false)
         }
     }
 
@@ -510,6 +589,9 @@ final class SessionWebViewController: UIViewController {
         registrationCancellable?.cancel()
         registrationCancellable = nil
         pushManager.onSendTestRequest = nil
+        pushManager.onSyncRegistrationNow = nil
+        pushManager.onUnregisterActiveHost = nil
+        resolveAllPendingUnregisterContinuations()
         pathMonitor.cancel()
         NotificationCenter.default.removeObserver(self)
         resetConnection()
@@ -692,6 +774,7 @@ final class SessionWebViewController: UIViewController {
                 return
             }
 
+            self.lastEntryURL = destinationURL
             webView.load(URLRequest(url: destinationURL))
         }
     }
@@ -725,6 +808,11 @@ final class SessionWebViewController: UIViewController {
         controller.addUserScript(userScript)
         controller.add(WeakScriptMessageHandler(target: self), name: NativeBridgeScript.messageHandlerName)
         controller.add(WeakScriptMessageHandler(target: self), name: NativeBridgeScript.notificationsMessageHandlerName)
+        controller.addScriptMessageHandler(
+            WeakScriptMessageHandlerWithReply(target: self),
+            contentWorld: .page,
+            name: NativeBridgeScript.downloadsMessageHandlerName
+        )
         if let contentRuleList {
             controller.add(contentRuleList)
         }
@@ -766,7 +854,16 @@ final class SessionWebViewController: UIViewController {
     }
 
     private func teardownWebView() {
+        hardReloadTask?.cancel()
+        hardReloadTask = nil
+        lastEntryURL = nil
         voiceRecorder.cancelImmediately()
+        mobileDownloadsBridge.cleanupAll()
+        for fileURL in downloadDestinations.values {
+            try? FileManager.default.removeItem(at: fileURL.deletingLastPathComponent())
+        }
+        downloadDestinations.removeAll()
+        clearPendingDownloadShareSheets()
         hideHeaderChromeImmediately()
         clearPendingRelayEvents()
         relayTransport?.invalidateAll()
@@ -781,6 +878,10 @@ final class SessionWebViewController: UIViewController {
         )
         existing.configuration.userContentController.removeScriptMessageHandler(
             forName: NativeBridgeScript.notificationsMessageHandlerName
+        )
+        existing.configuration.userContentController.removeScriptMessageHandler(
+            forName: NativeBridgeScript.downloadsMessageHandlerName,
+            contentWorld: .page
         )
         existing.removeFromSuperview()
         webView = nil
@@ -802,6 +903,8 @@ final class SessionWebViewController: UIViewController {
 
     private func showError(title: String, message: String, retryOnNetwork: Bool = false) {
         voiceRecorder.cancelImmediately()
+        mobileDownloadsBridge.abortActiveDownloads()
+        clearPendingDownloadShareSheets()
         failed = true
         retryWhenOnline = retryOnNetwork
         sessionStatus = .error
@@ -1371,6 +1474,8 @@ extension SessionWebViewController: WKScriptMessageHandler {
             fallbackPillButton.isHidden = true
         case "openHostSwitcher":
             onOpenHostSwitcher?()
+        case "hardReload":
+            handleHardReload(webView: webView)
         case "updateSystemBarsTheme":
             let rawColor = body["backgroundColor"] as? String
             let isDark = body["isDark"] as? Bool
@@ -1443,6 +1548,39 @@ extension SessionWebViewController: WKScriptMessageHandler {
         }
     }
 
+    private func handleHardReload(webView: WKWebView) {
+        guard hardReloadTask == nil else { return }
+        let dataStore = webView.configuration.websiteDataStore
+        // Remove HTTP caches only so cookies, LocalStorage, and IndexedDB login state stay intact.
+        let cacheTypes: Set<String> = [
+            WKWebsiteDataTypeDiskCache,
+            WKWebsiteDataTypeMemoryCache,
+            WKWebsiteDataTypeFetchCache,
+        ]
+        hardReloadTask = Task { @MainActor [weak self, weak webView] in
+            await dataStore.removeData(ofTypes: cacheTypes, modifiedSince: .distantPast)
+            guard let self else { return }
+            if !Task.isCancelled {
+                self.hardReloadTask = nil
+            }
+            guard !Task.isCancelled,
+                  let webView,
+                  self.webView === webView,
+                  !self.failed,
+                  !self.revoked else {
+                return
+            }
+            if webView.url != nil {
+                webView.reloadFromOrigin()
+            } else if let fallbackURL = self.lastEntryURL
+                ?? self.selectedOrigin.flatMap({ URL(string: "\($0.address)/") }) {
+                var request = URLRequest(url: fallbackURL)
+                request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+                webView.load(request)
+            }
+        }
+    }
+
     private func handleNotificationsMessage(action: String, body: [String: Any]) {
         switch action {
         case "openSettings":
@@ -1455,9 +1593,22 @@ extension SessionWebViewController: WKScriptMessageHandler {
         case "reportRegistrationSync":
             let ok = body["ok"] as? Bool ?? false
             let reason = body["reason"] as? String
+            let syncAction = (body["syncAction"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let requestId = (body["requestId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
             pushManager.handleRegistrationSyncResult(ok: ok, reason: reason)
+            if syncAction == "unregister", let requestId, !requestId.isEmpty {
+                resolvePendingUnregisterContinuation(requestId: requestId, ok: ok)
+            }
+            if ok,
+               let serverHostId = (body["hostId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !serverHostId.isEmpty {
+                let updated = try? store.updateServerHostId(id: hostID, serverHostId: serverHostId)
+                if updated != nil {
+                    onServerHostIdUpdated?(hostID)
+                }
+            }
         case "updateForegroundState":
-            let effectiveHostId = activeRelayV2?.hostId ?? hostID.uuidString
+            let effectiveHostId = currentNotificationHostId
             pushManager.handleForegroundStateUpdate(
                 body,
                 hostUUID: hostID,
@@ -1523,12 +1674,18 @@ extension SessionWebViewController: WKNavigationDelegate {
         let target = url.absoluteString
         let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? true
 
-        if selectedOrigin.allowsWebNavigation(target: target, isMainFrame: isMainFrame) {
-            if navigationAction.shouldPerformDownload {
+        if navigationAction.shouldPerformDownload {
+            let sourceIsTrustedMainFrame =
+                navigationAction.sourceFrame.isMainFrame &&
+                BrowserBoundary.matchesSecurityOrigin(navigationAction.sourceFrame.securityOrigin, expected: selectedOrigin)
+            let isMainFrameBlob = isMainFrame && target.lowercased().hasPrefix("blob:")
+            if selectedOrigin.allowsWebDownload(target: target),
+               (!isMainFrameBlob || sourceIsTrustedMainFrame) {
                 decisionHandler(.download)
-            } else {
-                decisionHandler(.allow)
+                return
             }
+        } else if selectedOrigin.allowsWebNavigation(target: target, isMainFrame: isMainFrame) {
+            decisionHandler(.allow)
             return
         }
 
@@ -1564,8 +1721,12 @@ extension SessionWebViewController: WKNavigationDelegate {
             }
         }
 
-        if !navigationResponse.canShowMIMEType {
+        let isAttachment = (navigationResponse.response as? HTTPURLResponse)
+            .map { HTTPContentDisposition.isAttachment(in: $0) } ?? false
+
+        if !navigationResponse.canShowMIMEType || isAttachment {
             if let url = navigationResponse.response.url,
+               url.scheme?.lowercased() != "about",
                selectedOrigin.allowsWebRequest(
                    target: url.absoluteString,
                    isMainFrame: false,
@@ -1612,8 +1773,9 @@ extension SessionWebViewController: WKNavigationDelegate {
             pushManager.promptForNotificationsOnFirstSessionOpenIfNeeded()
         } else {
             // A subsequent main-frame commit replaces the JS context, so release any active
-            // recording from the previous document to avoid leaving the recorder stuck busy.
+            // recording and in-flight mobile downloads from the previous document.
             voiceRecorder.cancelImmediately()
+            mobileDownloadsBridge.abortActiveDownloads()
         }
         dispatchNotificationRegistration(
             pushManager.registrationPayloadJSON(forHostId: currentNotificationHostId),
@@ -1746,42 +1908,194 @@ extension SessionWebViewController: WKUIDelegate {
     }
 }
 
+// MARK: - WKScriptMessageHandlerWithReply
+
+extension SessionWebViewController: WKScriptMessageHandlerWithReply {
+    func userContentController(
+        _ userContentController: WKUserContentController,
+        didReceive message: WKScriptMessage,
+        replyHandler: @escaping (Any?, String?) -> Void
+    ) {
+        guard message.name == NativeBridgeScript.downloadsMessageHandlerName,
+              let webView,
+              message.webView === webView,
+              message.frameInfo.isMainFrame,
+              let selectedOrigin,
+              BrowserBoundary.matchesSecurityOrigin(message.frameInfo.securityOrigin, expected: selectedOrigin),
+              !failed,
+              !revoked,
+              let body = message.body as? [String: Any] else {
+            replyHandler(nil, "unauthorized")
+            return
+        }
+
+        mobileDownloadsBridge.handleMessage(
+            body: body,
+            isSessionActive: { [weak self, weak webView] in
+                guard let self, let webView else { return false }
+                return self.webView === webView && !self.failed && !self.revoked
+            },
+            presentShareSheet: { [weak self] fileURL, enqueueIfBusy in
+                guard let self else { return false }
+                return self.presentDownloadShareSheet(
+                    for: fileURL,
+                    cleanupDirectoryOnComplete: false,
+                    enqueueIfBusy: enqueueIfBusy
+                )
+            },
+            replyHandler: replyHandler
+        )
+    }
+}
+
 // MARK: - WKDownloadDelegate
 
 extension SessionWebViewController: WKDownloadDelegate {
+    private func presentDownloadShareSheet(
+        for fileURL: URL,
+        cleanupDirectoryOnComplete: Bool,
+        enqueueIfBusy: Bool
+    ) -> Bool {
+        if presentDownloadShareSheetNow(
+            for: fileURL,
+            cleanupDirectoryOnComplete: cleanupDirectoryOnComplete
+        ) {
+            return true
+        }
+        guard enqueueIfBusy, !failed, !revoked else {
+            return false
+        }
+        pendingDownloadShareSheets.append(
+            PendingDownloadShareSheet(
+                fileURL: fileURL,
+                cleanupDirectoryOnComplete: cleanupDirectoryOnComplete
+            )
+        )
+        return true
+    }
+
+    private func presentDownloadShareSheetNow(
+        for fileURL: URL,
+        cleanupDirectoryOnComplete: Bool
+    ) -> Bool {
+        guard !failed, !revoked, let presenter = topmostPresenter() else {
+            return false
+        }
+        let activity = UIActivityViewController(activityItems: [fileURL], applicationActivities: nil)
+        let folderURL = fileURL.deletingLastPathComponent()
+        activity.completionWithItemsHandler = { [weak self] _, _, _, _ in
+            if cleanupDirectoryOnComplete {
+                try? FileManager.default.removeItem(at: folderURL)
+            }
+            DispatchQueue.main.async { [weak self] in
+                self?.drainPendingDownloadShareSheets()
+            }
+        }
+        if let popover = activity.popoverPresentationController {
+            popover.sourceView = presenter.view
+            popover.sourceRect = CGRect(
+                x: presenter.view.bounds.midX,
+                y: presenter.view.bounds.midY,
+                width: 1,
+                height: 1
+            )
+            popover.permittedArrowDirections = []
+        }
+        presenter.present(activity, animated: true)
+        return true
+    }
+
+    private func drainPendingDownloadShareSheets() {
+        while !pendingDownloadShareSheets.isEmpty {
+            guard !failed, !revoked else {
+                clearPendingDownloadShareSheets()
+                return
+            }
+            let next = pendingDownloadShareSheets[0]
+            guard FileManager.default.fileExists(atPath: next.fileURL.path) else {
+                pendingDownloadShareSheets.removeFirst()
+                if next.cleanupDirectoryOnComplete {
+                    try? FileManager.default.removeItem(at: next.fileURL.deletingLastPathComponent())
+                }
+                continue
+            }
+            guard presentDownloadShareSheetNow(
+                for: next.fileURL,
+                cleanupDirectoryOnComplete: next.cleanupDirectoryOnComplete
+            ) else {
+                return
+            }
+            pendingDownloadShareSheets.removeFirst()
+            return
+        }
+    }
+
+    private func clearPendingDownloadShareSheets() {
+        let pending = pendingDownloadShareSheets
+        pendingDownloadShareSheets.removeAll()
+        for item in pending where item.cleanupDirectoryOnComplete {
+            try? FileManager.default.removeItem(at: item.fileURL.deletingLastPathComponent())
+        }
+    }
+
+    private func presentDownloadFailureAlert() {
+        guard !failed, !revoked, let presenter = topmostPresenter() else { return }
+        let alert = UIAlertController(
+            title: L10n.Session.downloadFailedTitle,
+            message: L10n.Session.downloadFailedMessage,
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: L10n.Common.ok, style: .default))
+        presenter.present(alert, animated: true)
+    }
+
+    private func topmostPresenter() -> UIViewController? {
+        guard !isBeingDismissed, view.window != nil else { return nil }
+        var top: UIViewController = self
+        while let presented = top.presentedViewController {
+            if presented.isBeingDismissed
+                || presented is UIActivityViewController
+                || presented is UIAlertController {
+                return nil
+            }
+            top = presented
+        }
+        guard top.presentedViewController == nil, top.view.window != nil else {
+            return nil
+        }
+        return top
+    }
+
     func download(
         _ download: WKDownload,
         decideDestinationUsing response: URLResponse,
         suggestedFilename: String,
         completionHandler: @escaping (URL?) -> Void
     ) {
-        let sanitized = suggestedFilename
-            .replacingOccurrences(of: "/", with: "_")
-            .replacingOccurrences(of: "\\", with: "_")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let filename = sanitized.isEmpty ? "download" : sanitized
-        let folder = FileManager.default.temporaryDirectory
-            .appendingPathComponent("codexhost-downloads-\(UUID().uuidString)", isDirectory: true)
+        let filename = MobileDownloadStore.sanitizeFileName(suggestedFilename)
+        let folder = MobileDownloadStore.defaultBaseDirectory
+            .appendingPathComponent("wk-\(UUID().uuidString)", isDirectory: true)
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            let destination = folder.appendingPathComponent(filename)
+            let destination = folder.appendingPathComponent(filename, isDirectory: false)
             downloadDestinations[ObjectIdentifier(download)] = destination
             completionHandler(destination)
         } catch {
             completionHandler(nil)
+            presentDownloadFailureAlert()
         }
     }
 
     func downloadDidFinish(_ download: WKDownload) {
         let key = ObjectIdentifier(download)
         guard let fileURL = downloadDestinations.removeValue(forKey: key) else { return }
-        let activity = UIActivityViewController(activityItems: [fileURL], applicationActivities: nil)
-        if let popover = activity.popoverPresentationController {
-            popover.sourceView = view
-            popover.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
-            popover.permittedArrowDirections = []
+        if !presentDownloadShareSheet(
+            for: fileURL,
+            cleanupDirectoryOnComplete: true,
+            enqueueIfBusy: true
+        ) {
+            try? FileManager.default.removeItem(at: fileURL.deletingLastPathComponent())
         }
-        present(activity, animated: true)
     }
 
     func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
@@ -1789,5 +2103,10 @@ extension SessionWebViewController: WKDownloadDelegate {
         if let fileURL = downloadDestinations.removeValue(forKey: key) {
             try? FileManager.default.removeItem(at: fileURL.deletingLastPathComponent())
         }
+        let nsError = error as NSError
+        if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled {
+            return
+        }
+        presentDownloadFailureAlert()
     }
 }

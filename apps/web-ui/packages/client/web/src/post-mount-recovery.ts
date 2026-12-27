@@ -11,6 +11,14 @@
  *    leaving `#root` empty (`childElementCount === 0`) with no visible controls.
  */
 
+import {
+  enterOptionalChunkPreload,
+  isOptionalChunkPreloadActive,
+  withOptionalChunkPreload,
+} from "@deepseek-ai/dsh-client-ui-primitives/src/optional-chunk-preload.ts";
+
+export { enterOptionalChunkPreload, isOptionalChunkPreloadActive, withOptionalChunkPreload };
+
 export const POST_MOUNT_RECOVERY_OVERLAY_ID = "codexhost-post-mount-recovery";
 export const PRELOAD_RECOVERY_STORAGE_KEY = "codexhost.preload.recovery.v1";
 
@@ -24,6 +32,7 @@ export type PostMountRecoveryKind = "empty-root" | "preload-error";
 
 export interface PostMountAndroidBridge {
   readonly openHostSwitcher?: () => void;
+  readonly hardReload?: () => void;
 }
 
 export interface PostMountContainerLike {
@@ -62,6 +71,7 @@ export interface PostMountWindowLike {
   };
   readonly matchMedia?: (query: string) => { matches: boolean };
   readonly MutationObserver?: typeof MutationObserver;
+  readonly __codexhostMobileHostSwitcher?: PostMountAndroidBridge;
   readonly __codexhostAndroidHostSwitcher?: PostMountAndroidBridge;
   addEventListener(type: string, listener: (event: Event) => void): void;
   removeEventListener(type: string, listener: (event: Event) => void): void;
@@ -110,6 +120,34 @@ export function clearShellCaches(
   ]).finally(() => {
     if (timer !== undefined) clearTimeout(timer);
   });
+}
+
+function resolveHostBridgeWithMethod(
+  win: PostMountWindowLike,
+  method: "openHostSwitcher" | "hardReload",
+): PostMountAndroidBridge | undefined {
+  const mobileBridge = win.__codexhostMobileHostSwitcher;
+  if (typeof mobileBridge?.[method] === "function") return mobileBridge;
+  const androidBridge = win.__codexhostAndroidHostSwitcher;
+  if (typeof androidBridge?.[method] === "function") return androidBridge;
+  return undefined;
+}
+
+function reloadPage(win: PostMountWindowLike): void {
+  const hardReloadBridge = resolveHostBridgeWithMethod(win, "hardReload");
+  if (hardReloadBridge) {
+    try {
+      hardReloadBridge.hardReload?.();
+      return;
+    } catch {
+      // Fall back to standard reload when the native bridge throws.
+    }
+  }
+  try {
+    win.location.reload();
+  } catch {
+    // Ignore reload errors in non-browser harnesses.
+  }
 }
 
 function isDarkMode(doc: PostMountDocumentLike, win: PostMountWindowLike): boolean {
@@ -253,16 +291,17 @@ function renderRecoveryOverlay(
   reloadButton.textContent = copy.reload;
   reloadButton.addEventListener("click", () => {
     reloadButton.disabled = true;
+    try {
+      win.sessionStorage?.removeItem(PRELOAD_RECOVERY_STORAGE_KEY);
+    } catch {
+      // Ignore storage access errors.
+    }
     const clearTask =
       win.navigator?.onLine === false
         ? Promise.resolve()
         : clearShellCaches(win, cacheClearTimeoutMs);
     void clearTask.finally(() => {
-      try {
-        win.location.reload();
-      } catch {
-        // Ignore reload errors in non-browser harnesses.
-      }
+      reloadPage(win);
     });
   });
   actions.append(reloadButton);
@@ -283,8 +322,8 @@ function renderRecoveryOverlay(
     actions.append(dismissButton);
   }
 
-  const androidBridge = win.__codexhostAndroidHostSwitcher;
-  if (typeof androidBridge?.openHostSwitcher === "function") {
+  const hostSwitcherBridge = resolveHostBridgeWithMethod(win, "openHostSwitcher");
+  if (hostSwitcherBridge) {
     const switchButton = doc.createElement("button") as HTMLButtonElement;
     switchButton.type = "button";
     switchButton.setAttribute("data-post-mount-action", "switch-host");
@@ -295,7 +334,7 @@ function renderRecoveryOverlay(
     switchButton.textContent = copy.switchHost;
     switchButton.addEventListener("click", () => {
       try {
-        androidBridge.openHostSwitcher?.();
+        hostSwitcherBridge.openHostSwitcher?.();
       } catch {
         // Ignore bridge invocation errors.
       }
@@ -411,6 +450,9 @@ export function installPostMountRecovery(options: InstallPostMountRecoveryOption
 
   const onPreloadError = (event: Event) => {
     if (disposed || unloading || preloadRecovering) return;
+    console.error("codexhost preload error", (event as { payload?: unknown }).payload ?? event);
+    // Let optional, degradable chunks reject to their local ErrorBoundary instead of taking over the viewport.
+    if (isOptionalChunkPreloadActive(win)) return;
     event.preventDefault?.();
     preloadRecovering = true;
     clearEmptyTimer();
@@ -426,11 +468,7 @@ export function installPostMountRecovery(options: InstallPostMountRecoveryOption
     if (tryAutoReloadForPreload()) {
       void clearShellCaches(win, cacheClearTimeoutMs).finally(() => {
         if (disposed || unloading) return;
-        try {
-          win.location.reload();
-        } catch {
-          // Ignore reload errors in non-browser harnesses.
-        }
+        reloadPage(win);
       });
       return;
     }

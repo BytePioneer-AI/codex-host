@@ -1,5 +1,6 @@
 import type { HostTurnSnapshot } from "@codexhost/harness-adapter";
 import { projectReplayedEventsToTurns } from "./acp-projection.js";
+import type { AntigravityAppDataDir } from "./native-app-data.js";
 import { readNativeDbFingerprint } from "./native-db-fingerprint.js";
 import { readNativeHistory } from "./native-replay.js";
 import type { AntigravityPromptWindow } from "./prompt-windows.js";
@@ -28,6 +29,7 @@ export class AntigravityWakeObserver {
       nativeSessionId: string;
       cwd: string;
       home: string;
+      appDataDir?: AntigravityAppDataDir;
       cursor: number;
       outputLimit: number | undefined;
       canPublish(): boolean;
@@ -43,7 +45,11 @@ export class AntigravityWakeObserver {
     },
   ) {
     this.#cursor = options.cursor;
-    this.#dbPath = nativeConversationDbPath(options.nativeSessionId, options.home);
+    this.#dbPath = nativeConversationDbPath(
+      options.nativeSessionId,
+      options.home,
+      options.appDataDir,
+    );
     this.#readHistory = options.readHistory ?? readNativeHistory;
     this.#pollDelaysMs =
       options.pollDelaysMs && options.pollDelaysMs.length > 0
@@ -113,12 +119,16 @@ export class AntigravityWakeObserver {
       if (fingerprint !== this.#lastFingerprint) {
         this.#pollAttempt = 0;
       }
-      const { nativeSessionId, home, cwd, outputLimit } = this.options;
+      const { nativeSessionId, home, appDataDir, cwd, outputLimit } = this.options;
       const promptWindows = await this.options.promptWindows?.();
+      const historyOptions = {
+        ...(promptWindows ? { promptWindows } : {}),
+        ...(appDataDir ? { appDataDir } : {}),
+      };
       const { events, eventTimestamps, wakeWatermark } = await this.#readHistory(
         nativeSessionId,
         home,
-        promptWindows ? { promptWindows } : undefined,
+        Object.keys(historyOptions).length ? historyOptions : undefined,
       );
       if (this.#closed || !this.options.canPublish()) return;
       if (fingerprint !== null) this.#lastFingerprint = fingerprint;

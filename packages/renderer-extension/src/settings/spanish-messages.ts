@@ -446,6 +446,8 @@ export const SPANISH_MESSAGES: RendererSettingsMessages = Object.freeze({
   updateInstallingNpm: "Instalando actualización mediante npm…",
   updateRequestTimeout:
     "El servicio de actualización no respondió. Descarga la última versión desde GitHub Releases a continuación.",
+  updateCheckTimeoutRetained:
+    "La búsqueda de actualizaciones agotó el tiempo de espera. Se muestra el último estado conocido.",
   updateServiceUnavailable:
     "Las actualizaciones automáticas no están disponibles en este momento. Descarga la última versión desde GitHub Releases a continuación.",
   updateReconnecting: "Esperando a que el servicio de actualización se vuelva a conectar…",

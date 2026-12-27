@@ -30,7 +30,11 @@ import {
   UiIcon,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { SelectField } from "../SelectField.tsx";
-import { canConfigureGroupRoomAvatar, parseGroupMaxAgentHopsInput } from "./derive.ts";
+import {
+  canConfigureGroupLightweightMode,
+  canConfigureGroupRoomAvatar,
+  parseGroupMaxAgentHopsInput,
+} from "./derive.ts";
 import { GroupAvatarPopover } from "./GroupAvatarPopover.tsx";
 import { useImeGuard } from "./ime-guard.ts";
 import {
@@ -540,6 +544,30 @@ export function GroupSettingsContent({
                   {leaderError}
                 </div>
               )}
+            </div>
+          )}
+
+          {leaderModeActive && canConfigureGroupLightweightMode(room) && (
+            <div className={css.switchRow} data-group-lightweight-row="">
+              <div className={css.switchCopy}>
+                <span className={css.label}>{t("editor.lightweightMode")}</span>
+                <div className={css.hint}>{t("editor.lightweightModeDesc")}</div>
+              </div>
+              <Switch
+                checked={room.lightweightMode === true}
+                label={t("editor.lightweightMode")}
+                onChange={(next) => {
+                  void groupStore
+                    .updateRoom({ roomId: room.roomId, lightweightMode: next })
+                    .catch((err: unknown) => {
+                      onNotify(
+                        t("settings.lightweightMode.updateFailed", {
+                          message: err instanceof Error ? err.message : String(err),
+                        }),
+                      );
+                    });
+                }}
+              />
             </div>
           )}
 

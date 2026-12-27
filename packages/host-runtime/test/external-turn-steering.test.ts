@@ -528,34 +528,36 @@ describe("Host native steering", () => {
     expect(f.start).toHaveBeenCalledExactlyOnceWith("new input", expect.any(Function));
   });
 
-  it("does not start a presented steer after the user stopped its Turn", async () => {
-    const f = fixture();
-    f.thread.session.capabilities.steer = true;
-    let rejectInsert!: (error: Error) => void;
-    f.insert.mockImplementationOnce(
-      () =>
-        new Promise((_, reject) => {
-          rejectInsert = reject;
-        }),
-    );
-    const result = f.coordinator.run(
-      f.thread,
-      { ...f.params, [THREAD_STEER_DELIVERY_PARAM]: "activeTurn" },
-      f.start,
-      f.insert,
-    );
-    await vi.waitFor(() => expect(f.insert).toHaveBeenCalledOnce());
-    f.coordinator.interrupt("thread", "old");
-    f.thread.running = false;
-    f.thread.activeTurnId = null;
-    f.coordinator.terminal("thread", "old", { status: "cancelled" });
-    rejectInsert(new ExternalSteerNotTakenError("no step boundary"));
-    await expect(result).rejects.toMatchObject({
-      code: -32074,
-      message: expect.stringContaining("stopped"),
-    });
-    expect(f.start).not.toHaveBeenCalled();
-  });
+  it.each([
+    { presented: true, ended: true },
+    { presented: false, ended: true },
+    { presented: false, ended: false },
+  ])(
+    "honors Stop for every late steer refusal (presented=$presented, ended=$ended)",
+    async ({ presented, ended }) => {
+      const f = fixture();
+      f.thread.session.capabilities.steer = true;
+      const refusal = Promise.withResolvers<never>();
+      f.insert.mockReturnValue(refusal.promise);
+      const params = presented
+        ? { ...f.params, [THREAD_STEER_DELIVERY_PARAM]: "activeTurn" }
+        : f.params;
+      const steer = (clientUserMessageId: string) =>
+        f.coordinator.run(f.thread, { ...params, clientUserMessageId }, f.start, f.insert);
+      const attempts = [steer("first"), steer("second")];
+      f.coordinator.interrupt("thread", "old");
+      if (ended) f.complete();
+      refusal.reject(new ExternalSteerNotTakenError("no step boundary"));
+      for (const result of await Promise.allSettled(attempts)) {
+        expect(result).toMatchObject({
+          status: "rejected",
+          reason: { code: -32074, message: expect.stringContaining("stopped"), notStarted: true },
+        });
+      }
+      expect(f.execute).not.toHaveBeenCalled();
+      expect(f.start).not.toHaveBeenCalled();
+    },
+  );
 
   it("does not start a presented steer when the waited Turn ends cancelled", async () => {
     const f = fixture();

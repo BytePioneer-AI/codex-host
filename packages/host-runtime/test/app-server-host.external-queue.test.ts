@@ -10,6 +10,7 @@ import { HarnessEnablementStore } from "@codexhost/harness-plugin-files";
 import type { JsonObject } from "@codexhost/protocol-core";
 import { harnessIdSchema } from "@codexhost/shared-contracts";
 
+import { formatUiCardsFirstTurnPrompt } from "../src/ui-cards-prompt.js";
 import {
   JsonLineCollector,
   closeFixture,
@@ -168,9 +169,13 @@ describe("External Thread follow-up queue", () => {
         codexhostQueueStartIfEmpty: true,
       });
       expect(added).toHaveProperty("result.queuedSubmission.clientUserMessageId", "new-message");
+      const uiHint = formatUiCardsFirstTurnPrompt({ dataDirectory: fixture.mappingStoreDirectory });
       await vi.waitFor(() =>
         expect(execute).toHaveBeenCalledExactlyOnceWith(
-          expect.objectContaining({ type: "turn.start", input: text("new follow-up") }),
+          expect.objectContaining({
+            type: "turn.start",
+            input: text(`${uiHint}\n\nnew follow-up`),
+          }),
         ),
       );
       await vi.waitFor(async () =>
@@ -294,8 +299,12 @@ describe("External Thread follow-up queue", () => {
           queuedSubmissionId: laterItem.id,
         }),
       ).resolves.toHaveProperty("result.turn.id");
+      const uiHint = formatUiCardsFirstTurnPrompt({ dataDirectory: fixture.mappingStoreDirectory });
       expect(execute).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ type: "turn.start", input: text("later follow-up") }),
+        expect.objectContaining({
+          type: "turn.start",
+          input: text(`${uiHint}\n\nlater follow-up`),
+        }),
       );
       expect((await fixture.host.clientSnapshot(threadId)).queue?.items).toMatchObject([
         { clientUserMessageId: "earlier-message" },

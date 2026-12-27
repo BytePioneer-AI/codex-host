@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { HostClientUpdate } from "@codexhost/desktop-control";
 import { TURN_NOTIFICATION_METHOD } from "@codexhost/shared-contracts";
 import type { ApnsPushNotifier, LiveActivityInteractionSync } from "./apns-push.ts";
@@ -14,19 +15,45 @@ const INTERACTION_METHODS = new Set([
   "codexhost/thread/questions/updated",
 ]);
 
+const NOTIFICATION_EVENT_ID_DOMAIN = "codexhost-notification-event-v1\0";
+
+export interface ChNotificationMeta {
+  /** Stable, opaque identifier for one business notification across local and peer hosts. */
+  readonly eventId: string;
+}
+
+/** Derives a stable, path-free event identity from Host dedup state and mapped session/room IDs. */
+export function deriveNotificationEventId(
+  epoch: string,
+  sessionId: string,
+  roomId: string | undefined,
+  category: "turn" | "interaction",
+  itemId: string | number,
+): string {
+  return createHash("sha256")
+    .update(NOTIFICATION_EVENT_ID_DOMAIN)
+    .update(JSON.stringify([epoch, sessionId, roomId ?? null, category, itemId]))
+    .digest("hex")
+    .slice(0, 32);
+}
+
 export interface ChPushNotificationOptions {
   /** Optional iOS APNs notifier sharing the same deduplicated notifications. */
   apns?: Pick<ApnsPushNotifier, "hasActiveAlertDevices" | "notify">;
   /** Invoked when a snapshot reads a thread's current pending interaction count. */
   onInteractions?: (update: LiveActivityInteractionSync) => void;
   /** Invoked for every deduplicated notification, e.g. to broadcast to online EventHub clients. */
-  onNotification?: (message: PushMessage) => void;
+  onNotification?: (message: PushMessage, meta: ChNotificationMeta) => void;
   /** Returns true when online listeners want notifications even with zero Web Push subscriptions. */
   hasListeners?: () => boolean;
   /** Maps a Host threadId to the client-facing session/tag ID (e.g. remoteSessionId for Peers). */
   sessionId?: (threadId: string) => string;
   /** Maps a Host roomId to the client-facing room ID (e.g. remoteGroupRoomId for Peers). */
   roomId?: (roomId: string) => string;
+  /** Stable computer identity attached to Web Push payloads and click URLs. */
+  hostId?: () => string;
+  /** Friendly computer name attached to Web Push payloads for multi-host disambiguation. */
+  hostName?: () => string;
 }
 
 /** Push follows the shared Host, not browser history subscriptions. Only terminal
@@ -35,10 +62,13 @@ export class ChPushNotifications {
   private readonly unsubscribe: () => void;
   private readonly apns: Pick<ApnsPushNotifier, "hasActiveAlertDevices" | "notify"> | undefined;
   private readonly onInteractions: ((update: LiveActivityInteractionSync) => void) | undefined;
-  private readonly onNotification: ((message: PushMessage) => void) | undefined;
+  private readonly onNotification:
+    ((message: PushMessage, meta: ChNotificationMeta) => void) | undefined;
   private readonly hasOnlineListeners: () => boolean;
   private readonly mapSessionId: (threadId: string) => string;
   private readonly mapRoomId: (roomId: string) => string;
+  private readonly hostIdProvider: (() => string) | undefined;
+  private readonly hostNameProvider: (() => string) | undefined;
   private readonly reads = new Map<string, Promise<void>>();
   private readonly delivered = new Set<string>();
   private epoch: string | undefined;
@@ -62,6 +92,8 @@ export class ChPushNotifications {
       options.hasListeners ?? (options.onNotification ? () => true : () => false);
     this.mapSessionId = options.sessionId ?? ((threadId) => threadId);
     this.mapRoomId = options.roomId ?? ((roomId) => roomId);
+    this.hostIdProvider = options.hostId;
+    this.hostNameProvider = options.hostName;
     this.unsubscribe = host.subscribe((event) => this.receive(event));
   }
 
@@ -145,7 +177,12 @@ export class ChPushNotifications {
       title,
       pendingCount: snapshot.interactions.length,
     });
-    const messages: Array<{ key: string; message: PushMessage; roomId?: string }> = [];
+    const messages: Array<{
+      key: string;
+      eventId: string;
+      message: PushMessage;
+      roomId?: string;
+    }> = [];
     if (
       event.type === "group-turn-notification" ||
       event.method === TURN_NOTIFICATION_METHOD ||
@@ -171,6 +208,7 @@ export class ChPushNotifications {
         const turnId = event.type === "group-turn-notification" ? event.turnId : turn!.id;
         messages.push({
           key: JSON.stringify([event.cursor.epoch, event.threadId, "turn", turnId]),
+          eventId: deriveNotificationEventId(event.cursor.epoch, sessionId, roomId, "turn", turnId),
           ...(roomId !== undefined ? { roomId } : {}),
           message: {
             kind: status === "failed" ? "error" : "turn",
@@ -189,6 +227,13 @@ export class ChPushNotifications {
             "interaction",
             pending.requestId,
           ]),
+          eventId: deriveNotificationEventId(
+            event.cursor.epoch,
+            sessionId,
+            undefined,
+            "interaction",
+            pending.requestId,
+          ),
           message: {
             kind: pending.kind,
             title,
@@ -215,7 +260,7 @@ export class ChPushNotifications {
         console.error("[push] Could not read thread tree", error);
       }
     }
-    for (const { key, message, roomId: targetRoomId } of messages) {
+    for (const { key, eventId, message, roomId: targetRoomId } of messages) {
       if (!this.current(generation)) return;
       if (this.delivered.has(key)) continue;
       this.delivered.add(key);
@@ -223,19 +268,27 @@ export class ChPushNotifications {
         const oldest = this.delivered.values().next().value;
         if (oldest !== undefined) this.delivered.delete(oldest);
       }
+      const hostId = this.hostIdProvider?.().trim() || undefined;
+      const hostName = this.hostNameProvider?.().trim() || undefined;
+      const queryParts: string[] = [];
+      if (hostId !== undefined) queryParts.push(`hostId=${encodeURIComponent(hostId)}`);
+      if (targetRoomId !== undefined) {
+        queryParts.push(`room=${encodeURIComponent(targetRoomId)}`);
+      } else {
+        queryParts.push(`session=${encodeURIComponent(sessionId)}`);
+      }
       const fullMessage: PushMessage = {
         ...message,
+        ...(hostId !== undefined ? { hostId } : {}),
+        ...(hostName !== undefined ? { hostName } : {}),
         tag: sessionId,
         sessionId,
         ...(targetRoomId !== undefined ? { roomId: targetRoomId } : {}),
-        url:
-          targetRoomId !== undefined
-            ? `./?room=${encodeURIComponent(targetRoomId)}`
-            : `./?session=${encodeURIComponent(sessionId)}`,
+        url: `./?${queryParts.join("&")}`,
       };
       if (this.onNotification !== undefined) {
         try {
-          this.onNotification(fullMessage);
+          this.onNotification(fullMessage, { eventId });
         } catch (error: unknown) {
           console.error("[push] Online notification listener failed", sessionId, error);
         }

@@ -178,6 +178,29 @@ describe("harness discovery", () => {
     );
   });
 
+  it.each([
+    ["linux", {}, `${HOME}/.local/share/pnpm/bin/demo`],
+    ["darwin", {}, `${HOME}/Library/pnpm/bin/demo`],
+    ["win32", {}, String.raw`C:\Users\u\AppData\Local\pnpm\bin\demo.cmd`],
+    ["linux", {}, `${HOME}/.local/share/mise/installs/node/24.0.0/bin/demo`],
+    ["linux", {}, `${HOME}/.local/share/mise/shims/demo`],
+    ["linux", { MISE_DATA_DIR: "/srv/mise" }, "/srv/mise/shims/demo"],
+  ] as const)("finds a pnpm 11 or mise install on %s with %j: %s", (platform, variables, file) => {
+    const resolution = resolveHarnessExecutable(
+      spec,
+      {
+        environment: { PATH: "", ...variables },
+        homeDirectory: platform === "win32" ? String.raw`C:\Users\u` : HOME,
+        platform,
+      },
+      {
+        ...only(file),
+        subdirectories: (directory) => (directory.endsWith("mise/installs/node") ? ["24.0.0"] : []),
+      },
+    );
+    expect(resolution).toEqual({ executable: file, source: "install-root" });
+  });
+
   it("reads FNM_DIR as fnm's root on Windows too", () => {
     const directories = versionManagerBinaryDirectories({
       platform: "win32",

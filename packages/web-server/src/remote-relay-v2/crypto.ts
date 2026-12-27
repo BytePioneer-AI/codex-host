@@ -15,6 +15,10 @@ export const PACKET_ENCRYPTED_MUX = 0x03;
 export const PACKET_RESUME_HELLO = 0x04;
 export const PACKET_RESUME_OK = 0x05;
 export const PACKET_RESUME_REJECT = 0x06;
+export const PACKET_ACCOUNT_PAIR_HELLO = 0x07;
+export const PACKET_ACCOUNT_PAIR_OK = 0x08;
+export const PACKET_ACCOUNT_PAIR_ERROR = 0x09;
+export const MAX_ACCOUNT_PAIR_FRAME_BYTES = 32 * 1024;
 
 export const MUX_HTTP_REQ_HEAD = 0x10;
 export const MUX_HTTP_REQ_BODY = 0x11;
@@ -1244,6 +1248,50 @@ export function decodeMuxFrame(buf: Buffer): MuxFrame {
       return { type, streamId, lastRecvSeq: payload.readBigUInt64BE(0) };
     default:
       throw new RelayV2CryptoError("format", `Unknown mux frame type 0x${type.toString(16)}`);
+  }
+}
+
+export type AccountPairPacketType =
+  | typeof PACKET_ACCOUNT_PAIR_HELLO
+  | typeof PACKET_ACCOUNT_PAIR_OK
+  | typeof PACKET_ACCOUNT_PAIR_ERROR;
+
+/** Encode `[packetType (1 byte) | UTF-8 JSON]` for Relay v2 account direct-connect handshakes. */
+export function encodeAccountPairPacket(type: AccountPairPacketType, payload: unknown): Buffer {
+  const jsonBytes = Buffer.from(JSON.stringify(payload), "utf8");
+  if (jsonBytes.length + 1 > MAX_ACCOUNT_PAIR_FRAME_BYTES) {
+    throw new RelayV2CryptoError("format", "Account pair frame exceeds maximum allowed size");
+  }
+  const out = Buffer.allocUnsafe(1 + jsonBytes.length);
+  out[0] = type;
+  jsonBytes.copy(out, 1);
+  return out;
+}
+
+/** Decode `[packetType (1 byte) | UTF-8 JSON]` for Relay v2 account direct-connect handshakes. */
+export function decodeAccountPairPacket(frame: Buffer): {
+  type: AccountPairPacketType;
+  payload: unknown;
+} {
+  if (frame.length < 2 || frame.length > MAX_ACCOUNT_PAIR_FRAME_BYTES) {
+    throw new RelayV2CryptoError("format", "Invalid account pair frame length");
+  }
+  const type = frame[0];
+  if (
+    type !== PACKET_ACCOUNT_PAIR_HELLO &&
+    type !== PACKET_ACCOUNT_PAIR_OK &&
+    type !== PACKET_ACCOUNT_PAIR_ERROR
+  ) {
+    throw new RelayV2CryptoError(
+      "format",
+      `Unexpected account pair packet type 0x${type!.toString(16)}`,
+    );
+  }
+  try {
+    const payload: unknown = JSON.parse(frame.subarray(1).toString("utf8"));
+    return { type, payload };
+  } catch {
+    throw new RelayV2CryptoError("format", "Invalid UTF-8 JSON in account pair frame");
   }
 }
 

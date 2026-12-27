@@ -19,6 +19,47 @@ import {
   projectDesktopTreeEdges,
 } from "../src/thread-tree-watch.js";
 
+it("recognizes an archived session rejection only for the requested child", async () => {
+  const send = vi.fn<(message: JsonObject) => Promise<void>>(async () => {});
+  const watch = new ThreadTreeWatch({
+    codexHome: path.resolve("fixture-codex-home"),
+    tree: {
+      readWithDelegations: async () => ({
+        parents: { child: "parent", sibling: "parent" },
+        delegations: {},
+      }),
+    },
+    repository: { listSummaries: async () => [] },
+    events: new ClientChannelEvents(),
+    localStatus: () => undefined,
+    waiting: () => false,
+    readOfficial: async (id: string) =>
+      id === "parent"
+        ? { result: { thread: { id } } }
+        : {
+            error: {
+              message:
+                "session child is archived. Run `codex unarchive child` to unarchive it first.",
+            },
+          },
+    send,
+    diagnose: (error: unknown) => {
+      throw error;
+    },
+  });
+  try {
+    await watch.handle({ id: 1, method: THREAD_TREE_WATCH_METHOD, params: {} });
+    expect(
+      threadTreeWatchResultSchema.parse(send.mock.lastCall?.[0].result).snapshot.nodes,
+    ).toMatchObject({
+      child: { archived: true },
+      sibling: { archived: false },
+    });
+  } finally {
+    watch.close();
+  }
+});
+
 it("detects native archives on a cold watch even when status arrived first", async () => {
   vi.useFakeTimers();
   const codexHome = path.resolve("fixture-codex-home");

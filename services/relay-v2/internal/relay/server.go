@@ -55,12 +55,14 @@ type Server struct {
 	accessKeyRequired bool
 	upgrader          websocket.Upgrader
 
-	mu             sync.Mutex
-	draining       bool
-	hosts          map[string]*hostSession
-	hostPairCounts map[string]int
-	pendingPairs   map[string]*pendingPair
-	activePairs    map[*activePair]struct{}
+	mu                      sync.Mutex
+	draining                bool
+	hosts                   map[string]*hostSession
+	hostPairCounts          map[string]int
+	pendingPairs            map[string]*pendingPair
+	pendingAccountPairs     map[string]*pendingAccountPair
+	pendingAccountFinalizes map[string]*pendingAccountFinalize
+	activePairs             map[*activePair]struct{}
 
 	activeConns atomic.Int64
 	wg          sync.WaitGroup
@@ -162,10 +164,12 @@ func NewServer(cfg Config) (*Server, error) {
 				return true
 			},
 		},
-		hosts:           make(map[string]*hostSession),
-		hostPairCounts:  make(map[string]int),
-		pendingPairs:    make(map[string]*pendingPair),
-		activePairs:     make(map[*activePair]struct{}),
+		hosts:                   make(map[string]*hostSession),
+		hostPairCounts:          make(map[string]int),
+		pendingPairs:            make(map[string]*pendingPair),
+		pendingAccountPairs:     make(map[string]*pendingAccountPair),
+		pendingAccountFinalizes: make(map[string]*pendingAccountFinalize),
+		activePairs:             make(map[*activePair]struct{}),
 		stats:           stats,
 		policy:          policy,
 		accountVerifier: accountVerifier,
@@ -702,6 +706,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case p == "/v2/admin/self-update":
 		s.handleRemoteSelfUpdate(w, r)
 		return
+	case p == "/v2/account/hosts":
+		s.handleAccountHosts(w, r)
+		return
+	case strings.HasPrefix(p, "/v2/account/pair/"):
+		s.handleAccountPairRoute(w, r, strings.TrimPrefix(p, "/v2/account/pair/"))
+		return
 	case p == "/v2/host":
 		s.handleHost(w, r)
 		return
@@ -889,10 +899,14 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	features := []string{"e2ee", "drain", "web-shell", "standby-pool", "compact-link", "multi-node"}
+	if s.accountVerifier != nil && s.accountVerifier.HasKeys() {
+		features = append(features, "account-presence")
+	}
 	resp := InfoResponse{
 		Protocol:                  ProtocolVersion,
 		Version:                   Version,
-		Features:                  []string{"e2ee", "drain", "web-shell", "standby-pool", "compact-link", "multi-node"},
+		Features:                  features,
 		AccessKeyRequired:         s.accessKeyRequired,
 		CDNBaseURL:                s.cfg.CDNBaseURL,
 		Regions:                   s.nodes.Regions(),

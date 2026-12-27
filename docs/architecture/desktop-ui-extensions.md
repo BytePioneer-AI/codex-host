@@ -117,6 +117,7 @@ TypeScript 类型与 Zod 校验以 [`packages/shared-contracts/src/host-extensio
 
 - **Desktop**：Controller 仅为已启用代次链接 `manifest.page.entry` / `manifest.widget.entry`。入口及递归依赖均通过 `readHostExtensionAsset` 校验路径、当前代次和内容完整性；禁止越界、访问 `backend.entry`、裸包名、外部 URL 和动态 `import()`。静态导入和重导出可引用包内 `.mjs`（例如 `../shared/timer.mjs`）。`import.meta.url` 提供带代次的 `codexhost-extension:` 标识，不是可请求的资产 URL；读取图片、字体等资源请用 `api.assets.url()`。
 - Controller 使用纯 JS 链接器生成自包含工厂，并用 `vm.Script` 逐个预检；Node 不执行插件代码。工厂随 CDP 快照注入 `app://-/index.html` 主框架，当前文档用 `Runtime.evaluate` 更新。加载不依赖 `app://` 虚拟资产或网络拦截，不改变 CSP，也不在 Renderer 编译字符串。每个入口模块图内的共享模块只求值一次，同一入口代次的重复挂载复用已求值的模块。扩展代次不变时，Controller 复用已构建的注入脚本。
+- Desktop 主窗口可见时每 5 秒核对挂件快照。已订阅本地变更且快照与模块表均无挂件时，间隔延长到 30 秒。首个挂件模块到达时立即补查，模块与快照尚未对齐或读取失败时仍按 5 秒重试。窗口隐藏时暂停定时检查，恢复可见时立即刷新。
 - Renderer 按扩展 ID、入口、`activationId` 与 `digest` 匹配工厂。先打开的页面等待就绪；挂件在快照与工厂都到齐后自动挂载。代次替换、禁用或卸载时回收旧工厂和挂载，且不重载 Desktop。链接、求值和挂载错误会显示在页面错误提示，或写入 Desktop 扩展诊断的 `surfaces`（键为 `<id>:page` / `<id>:widget`）。失败的挂件不会在同一份快照上反复尝试。
 - **CH Web**：浏览器原生 `import()` 使用原有经鉴权的 `/api/extensions/assets/...` HTTP 路径，不使用 Desktop 工厂表。
 
@@ -159,6 +160,9 @@ Web 与 `web` 入口共用 `extensions-changed` 订阅和快照对账；Desktop 
   - **入口与顶栏按钮**：`showInGuide`（默认 `true`）在右侧栏「开始」页渲染原生入口卡片（排在内置入口之后）；`pinInStrip: true` 在右侧栏顶栏快捷区渲染常驻切换按钮，快捷区带最大宽度与横向滚动约束，窄分栏与移动端下始终保证内置分栏/全屏/收起按钮可达；支持通过 `openTab` / `toggleTab` 传入 `params` 并自动展开折叠中的右侧栏。
   - **上下文、样式与图标白名单**：`render(container, context)` 接收独立子容器（提供 `--cx-page-*` 语义主题变量）与 `context`（挂载级 `signal`、`tabId`、`sessionId`、`session`、`onSessionChange`、`params`、`onParamsChange`、`setTitle`、`close`）；`spec.icon` 仅接受当前页面真实 `origin` 下本扩展激活代次的 `api.assets.url(...)` 资产路径或 ≤ 256 KiB 的 `data:image/(png|jpeg|webp|svg+xml)`，并通过 `<img>` 渲染（拒绝外链、`javascript:` 与路径穿越）。
   - **生命周期与兜底**：调用返回 disposer 或扩展禁用、卸载、热更新时，宿主中止所有挂载 `signal`、执行清理、释放动态标题覆盖、关闭所有已采纳会话中打开的对应标签并移除快捷按钮；若跨刷新持久化布局中残留未启用或已卸载扩展的标签记录，宿主优雅回退至原生不可用占位并允许关闭，不影响其余内置标签。
+- `api.git` 为 Web 扩展提供类型化的只读 Git 查询接口（旧宿主可能省略，扩展应使用可选链检查）：
+  - **只读与能力声明**：`api.git.capabilities` 为冻结对象，声明 `readOnly: true`、允许的 6 个只读方法（`repos`、`status`、`branches`、`log`、`commitFiles`、`diff`），以及 `transports.ssh` 与 `transports.remotePeer` 的独立支持状态；不暴露写操作、凭据或任意命令入口，且返回结果统一强制 `canWrite: false`、`removable: false`。
+  - **会话路由与校验**：所有方法按 `sessionId` 路由到对应本机或远端主机（本机与远端存在同名路径时互不回落），并在扩展客户端与远端服务端执行参数和响应的 Schema 校验、分页边界（`limit <= 200`、`skip <= 100000`；本机直接 RPC 沿用 `webGitLogParamsSchema` 的既有分页参数）与扩展卸载时的 `AbortSignal` 自动中止；失败时错误上的 `code`、`reason` 与 `transport` 字段均为可选（参数校验失败可能仅带 `code`，底层传输也可能抛出普通错误），常见结构化码可区分远端离线（`git/remote-offline`）、权限不足（`git/permission-denied`）、连接不支持（`git/remote-unsupported`）及非仓库目录（`branches`/`log`/`commitFiles`/`diff` 返回 `git/not-repo`，`repos`/`status` 返回成功结果并带 `reason: "not-repo"`）。
 - **读取宿主菜单 / 列表 DOM 时须跳过 `aria-hidden="true"` 的装饰节点**：`SlidingListHighlight`（`apps/web-ui/packages/client/ui-primitives`）会在菜单/列表容器首位渲染一个 `<span aria-hidden="true">` 滑动高亮指示条，它不是可交互条目。需要解析宿主菜单结构的 Web 扩展（例如接管输入框的模型与推理等级菜单）应跳过 `aria-hidden="true"` 的子节点，再按语义选择器读取条目：模型列表中的 `[role="none"]` 只是行包装节点，既没有 `aria-checked` 也不绑定选择操作，选中状态与点击都必须落在它内部的 `[role="menuitemradio"]` 按钮上；把包装节点当条目读取或调用 `click()` 选不到模型。按 `children[i]` 固定下标取值、或要求容器内每个子节点都是条目的写法，在装饰节点出现后会直接失效。无法识别结构时应回退宿主原生界面，而不是阻断宿主菜单；宿主私有 DOM 不承诺跨版本兼容。
 
 ## 单实例 Node 后端（`backend`）

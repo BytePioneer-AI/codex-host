@@ -2412,7 +2412,14 @@ it("binds prepared keys to the exact SSH target, consumes them once, and cleans 
       headers: { authorization: `Bearer ${receiver.connection.token}` },
       body: JSON.stringify(body),
     });
-  assert.equal((await prepare({ ...input, ssh: { host: "127.0.0.2" } })).status, 400);
+  // Drain the body: an abandoned response keeps an undici socket read pending, and its
+  // teardown error surfaces after the test ends ("asynchronous activity after the test ended").
+  const settled = async (pending: Promise<Response>): Promise<number> => {
+    const response = await pending;
+    await response.arrayBuffer();
+    return response.status;
+  };
+  assert.equal(await settled(prepare({ ...input, ssh: { host: "127.0.0.2" } })), 400);
   const response = await prepare(input);
   assert.equal(response.status, 200);
   const body = await response.json();
@@ -2426,16 +2433,16 @@ it("binds prepared keys to the exact SSH target, consumes them once, and cleans 
     /bound/u,
   );
   assert.equal(
-    (await receiver.introduce({ ...introduction, ssh: { ...input.ssh, port: 2223 } })).status,
+    await settled(receiver.introduce({ ...introduction, ssh: { ...input.ssh, port: 2223 } })),
     400,
   );
   const failed = await receiver.introduce(introduction);
   assert.equal(failed.status, 422);
   assert.match(await failed.text(), /reachability.*Relay/u);
-  assert.equal((await receiver.introduce(introduction)).status, 400);
+  assert.equal(await settled(receiver.introduce(introduction)), 400);
   assert.deepEqual(readdirSync(dir), []);
   assert.deepEqual(receiver.store.load(), []);
-  assert.equal((await prepare(input)).status, 200);
+  assert.equal(await settled(prepare(input)), 200);
   receiver.manager.close();
   assert.deepEqual(readdirSync(dir), []);
 });

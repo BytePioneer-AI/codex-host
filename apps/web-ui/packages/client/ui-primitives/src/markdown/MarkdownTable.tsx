@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
+import { ArrowExpand02Icon, ArrowShrink02Icon } from "@hugeicons/core-free-icons";
 import clsx from "clsx";
 import { writeRichClipboard } from "../clipboard.ts";
 import { IconCheckOutlineRegular, IconCopyOutlineRegular } from "../icons/index.tsx";
 import { Tooltip } from "../Tooltip.tsx";
+import { UiIcon } from "../UiIcon.tsx";
 import { useMarkdownDelegate } from "./MarkdownDelegate.tsx";
 import css from "./MarkdownText.module.css";
 
@@ -18,7 +20,7 @@ function escapeHtml(text: string): string {
 }
 
 function readCellText(cell: HTMLTableCellElement): string {
-  if (cell.querySelector(".katex") === null) {
+  if (cell.querySelector(".katex, br") === null) {
     return (cell.textContent ?? "").replace(/\r\n?/g, "\n").trim();
   }
   const clone = cell.cloneNode(true) as HTMLTableCellElement;
@@ -32,6 +34,9 @@ function readCellText(cell: HTMLTableCellElement): string {
       continue;
     }
     formula.querySelector(".katex-mathml")?.remove();
+  }
+  for (const lineBreak of clone.querySelectorAll("br")) {
+    lineBreak.replaceWith("\n");
   }
   return (clone.textContent ?? "").replace(/\r\n?/g, "\n").trim();
 }
@@ -131,31 +136,55 @@ export interface MarkdownTableProps {
   readonly wide: boolean;
   readonly copyLabel: string;
   readonly copiedLabel: string;
+  readonly fitWidthLabel?: string | undefined;
+  readonly restoreWidthLabel?: string | undefined;
   readonly children: ReactNode;
 }
 
 /**
  * Wraps a rendered Markdown `<table>` in its horizontal scroll container (keeping
  * `.md-table-wide > table` intact for wide-table breakout layouts) and overlays
- * a top-right copy button that writes both HTML and Markdown formats.
+ * top-right actions for fit-to-width wrapping and rich HTML/Markdown copying.
  */
 export function MarkdownTable({
   wide,
   copyLabel,
   copiedLabel,
+  fitWidthLabel = "Fit to width",
+  restoreWidthLabel = "Restore width",
   children,
 }: MarkdownTableProps): ReactNode {
   const { registerWideTable } = useMarkdownDelegate();
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [copied, setCopied] = useState(false);
+  const [fitWidth, setFitWidth] = useState(false);
+  const [overflows, setOverflows] = useState(false);
 
   useLayoutEffect(() => {
-    if (!wide) return;
+    if (!wide || fitWidth) return;
     const element = scrollRef.current;
     if (element === null || registerWideTable === undefined) return;
     return registerWideTable(element);
-  }, [wide, registerWideTable]);
+  }, [wide, fitWidth, registerWideTable]);
+
+  useEffect(() => {
+    if (fitWidth) return;
+    const scrollEl = scrollRef.current;
+    if (scrollEl === null) return;
+    const measure = () => {
+      setOverflows(scrollEl.scrollWidth > scrollEl.clientWidth + 1);
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(scrollEl);
+    const tableEl = scrollEl.querySelector("table");
+    if (tableEl !== null) observer.observe(tableEl);
+    return () => {
+      observer.disconnect();
+    };
+  }, [fitWidth, wide]);
 
   useEffect(
     () => () => {
@@ -181,10 +210,30 @@ export function MarkdownTable({
   }, []);
 
   const label = copied ? copiedLabel : copyLabel;
+  const fitLabel = fitWidth ? restoreWidthLabel : fitWidthLabel;
+  const showFitToggle = wide || overflows || fitWidth;
 
   return (
-    <div className={css.tableBlock} data-copied={copied ? "true" : undefined}>
+    <div
+      className={css.tableBlock}
+      data-copied={copied ? "true" : undefined}
+      data-fit-width={fitWidth ? "true" : undefined}
+    >
       <div className={css.tableActions}>
+        {showFitToggle && (
+          <Tooltip label={fitLabel} side="top" portal>
+            <button
+              type="button"
+              className={clsx(css.tableCopyButton, fitWidth && css.tableFitButtonActive)}
+              data-fit-width={fitWidth ? "true" : undefined}
+              aria-label={fitLabel}
+              aria-pressed={fitWidth}
+              onClick={() => setFitWidth((prev) => !prev)}
+            >
+              <UiIcon icon={fitWidth ? ArrowExpand02Icon : ArrowShrink02Icon} size={14} />
+            </button>
+          </Tooltip>
+        )}
         <Tooltip label={label} side="top" portal>
           <button
             type="button"
@@ -204,9 +253,13 @@ export function MarkdownTable({
       <div
         ref={scrollRef}
         className={
-          wide ? clsx(css.tableScroll, "md-table-wide") : clsx(css.tableScroll, css.tableFill)
+          fitWidth
+            ? clsx(css.tableScroll, css.tableFit)
+            : wide
+              ? clsx(css.tableScroll, "md-table-wide")
+              : clsx(css.tableScroll, css.tableFill)
         }
-        tabIndex={wide ? 0 : undefined}
+        tabIndex={wide && !fitWidth ? 0 : undefined}
       >
         {children}
       </div>

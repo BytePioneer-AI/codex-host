@@ -7,8 +7,9 @@
  * External link and image destinations pass a protocol allowlist; application
  * links resolve through the owner to allowlisted URLs, and settled local file
  * links use an explicit owner callback. Images additionally require
- * absolute HTTP(S), raw HTML renders as literal text (no HTML enters the
- * DOM), and KaTeX runs without trusted commands. Fragment-anchor URLs fail
+ * absolute HTTP(S), raw HTML renders as literal text (no HTML parser enters
+ * the pipeline; only exact `<br>` tags render as `<br />` elements), and
+ * KaTeX runs without trusted commands. Fragment-anchor URLs fail
  * the allowlist, so footnote references and back-references render as plain
  * text rather than in-page links.
  *
@@ -26,6 +27,8 @@ import { normalizeUri } from "micromark-util-sanitize-uri";
 import type { CodeToolbarLabels } from "../CodeToolbar.tsx";
 import type { CodexFileCitationNode } from "./annotation-directives.ts";
 import { CodeBlock } from "./CodeBlock.tsx";
+import { LocalImagePreviews } from "./LocalImagePreviews.tsx";
+import type { LocalImagePreviewItem } from "./local-image-previews.ts";
 import { MarkdownTable } from "./MarkdownTable.tsx";
 import { MermaidBlock, type MermaidLabels } from "./MermaidBlock.tsx";
 import { isInlineVideoPath, isLocalFilePath, parseFileLink } from "./file-link.ts";
@@ -53,7 +56,7 @@ import {
   isControlledSameOriginImageUrl,
   useControlledImagePreview,
 } from "../image-downsample/index.ts";
-import { IconLoadingOutlineRegular } from "../icons/index.tsx";
+import { StateDot } from "../StateDot.tsx";
 import type { PositionedBlock } from "./incremental.ts";
 import css from "./MarkdownText.module.css";
 
@@ -75,12 +78,22 @@ export interface MarkdownCodeLabels {
   toolbarLabels?: CodeToolbarLabels | undefined;
 }
 
+/** Localized labels for Markdown table controls. */
+export interface MarkdownTableLabels {
+  /** Label for shrinking a wide/overflowing table into the current reading width. */
+  fitWidthLabel: string;
+  /** Label for restoring a table back to its natural horizontal-scroll width. */
+  restoreWidthLabel: string;
+}
+
 /** Localized chrome for a Markdown document. */
 export interface MarkdownLabels {
   code: MarkdownCodeLabels;
   footnotes: string;
   /** Localized diagram chrome; older consumers may use the English defaults. */
   mermaid?: MermaidLabels | undefined;
+  /** Localized table controls; older consumers may use the English defaults. */
+  table?: MarkdownTableLabels | undefined;
 }
 
 function remoteImageUrl(url: string): string | undefined {
@@ -249,6 +262,8 @@ export interface MarkdownRenderContext {
   readonly footnoteOrder: string[];
   /** References rendered per identifier; drives the section's back-reference count. */
   readonly footnoteCounts: Map<string, number>;
+  /** Opt-in per-block local image previews planned for settled chat replies. */
+  readonly localImagePreviews?: ReadonlyMap<Md.Nodes, readonly LocalImagePreviewItem[]> | undefined;
 }
 
 /**
@@ -292,7 +307,9 @@ export function wrapBlockChildren(elements: readonly ReactNode[], edges: boolean
  * other blocks (list items unwrap them when tight; footnote bodies receive
  * their back-references inside the trailing paragraph).
  */
-type BlockEntry = { paragraph: ReactNode[] } | { element: ReactNode };
+type BlockEntry =
+  | { paragraph: ReactNode[]; previews?: readonly LocalImagePreviewItem[] | undefined }
+  | { element: ReactNode };
 
 /** Render container children into {@link BlockEntry} values, dropping empty renders. */
 function renderBlockEntries(
@@ -310,7 +327,12 @@ function renderBlockEntries(
           paragraph: renderChildren(images, { ...context, standaloneImage: true }),
         });
       } else {
-        entries.push({ paragraph: renderChildren(block.children, context) });
+        const previews = context.localImagePreviews?.get(block);
+        entries.push(
+          previews !== undefined && previews.length > 0
+            ? { paragraph: renderChildren(block.children, context), previews }
+            : { paragraph: renderChildren(block.children, context) },
+        );
       }
     } else {
       const element = renderNode(block, index, context);
@@ -415,6 +437,8 @@ function renderChildren(
   });
 }
 
+const HTML_LINE_BREAK_PATTERN = /^<br\s*\/?>$/i;
+
 function renderNode(node: Md.RootContent, key: Key, context: MarkdownRenderContext): ReactNode {
   switch (node.type) {
     case "text":
@@ -425,7 +449,15 @@ function renderNode(node: Md.RootContent, key: Key, context: MarkdownRenderConte
       if (images !== undefined && images.length === 1) {
         return <p key={key}>{renderChildren(images, { ...context, standaloneImage: true })}</p>;
       }
-      return <p key={key}>{renderChildren(node.children, context)}</p>;
+      const paragraph = <p key={key}>{renderChildren(node.children, context)}</p>;
+      const previews = context.localImagePreviews?.get(node);
+      if (previews === undefined || previews.length === 0) return paragraph;
+      return (
+        <Fragment key={key}>
+          {paragraph}
+          <LocalImagePreviews items={previews} />
+        </Fragment>
+      );
     }
     case "heading":
       return createElement(`h${node.depth}`, { key }, ...renderChildren(node.children, context));
@@ -506,7 +538,8 @@ function renderNode(node: Md.RootContent, key: Key, context: MarkdownRenderConte
       return <Fragment key={key}>{fileCitationMarker(node)}</Fragment>;
     }
     case "html":
-      // No HTML parser enters the pipeline: raw HTML stays literal text.
+      if (HTML_LINE_BREAK_PATTERN.test(node.value)) return <br key={key} />;
+      // No HTML parser enters the pipeline: all other raw HTML stays literal text.
       return node.value;
     case "code":
       return renderCode(node, key, context);
@@ -665,9 +698,15 @@ function renderListItem(
   for (const [index, entry] of entries.entries()) {
     const isParagraph = "paragraph" in entry;
     if (loose || index !== 0 || !isParagraph) parts.push("\n");
-    if (!isParagraph) parts.push(entry.element);
-    else if (loose) parts.push(<p key={`p-${index}`}>{entry.paragraph}</p>);
-    else parts.push(<Fragment key={`p-${index}`}>{entry.paragraph}</Fragment>);
+    if (!isParagraph) {
+      parts.push(entry.element);
+    } else {
+      if (loose) parts.push(<p key={`p-${index}`}>{entry.paragraph}</p>);
+      else parts.push(<Fragment key={`p-${index}`}>{entry.paragraph}</Fragment>);
+      if (entry.previews !== undefined && entry.previews.length > 0) {
+        parts.push(<LocalImagePreviews key={`p-${index}-previews`} items={entry.previews} />);
+      }
+    }
   }
   const tail = entries[entries.length - 1];
   if (tail !== undefined && (loose || !("paragraph" in tail))) parts.push("\n");
@@ -698,15 +737,25 @@ function renderTable(node: Md.Table, key: Key, context: MarkdownRenderContext): 
       )}
     </table>
   );
-  return (
+  const markdownTable = (
     <MarkdownTable
       key={key}
       wide={wide}
       copyLabel={context.labels?.code.copyLabel ?? "Copy"}
       copiedLabel={context.labels?.code.copiedLabel ?? "Copied"}
+      fitWidthLabel={context.labels?.table?.fitWidthLabel}
+      restoreWidthLabel={context.labels?.table?.restoreWidthLabel}
     >
       {table}
     </MarkdownTable>
+  );
+  const previews = context.localImagePreviews?.get(node);
+  if (previews === undefined || previews.length === 0) return markdownTable;
+  return (
+    <Fragment key={key}>
+      {markdownTable}
+      <LocalImagePreviews items={previews} />
+    </Fragment>
   );
 }
 
@@ -1197,7 +1246,7 @@ function LoadedMarkdownImage({
   const placeholder =
     framed && loading ? (
       <span className={css.imagePlaceholder} role="status" aria-live="polite">
-        <IconLoadingOutlineRegular size={16} className={css.imageSpinner} />
+        <StateDot state="ongoing" size={16} inheritColor />
         {preview !== undefined && <span>{preview.labels.loading}</span>}
       </span>
     ) : null;

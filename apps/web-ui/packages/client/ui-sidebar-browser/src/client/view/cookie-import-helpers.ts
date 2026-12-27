@@ -13,6 +13,7 @@ const DEFAULT_KEYCHAIN_ITEMS: Record<SidebarCookieBrowserId, string> = {
   arc: "Arc Safe Storage",
   edge: "Microsoft Edge Safe Storage",
   brave: "Brave Safe Storage",
+  "ego-lite": "ego safe storage",
   firefox: "Firefox Safe Storage",
   safari: "Safari Safe Storage",
 };

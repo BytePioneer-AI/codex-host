@@ -399,27 +399,6 @@
   color: var(--dsw-alias-state-success-primary);
 }
 
-.buttonSpinner,
-.rowSpinner {
-  width: 12px;
-  height: 12px;
-  flex: none;
-  fill: none;
-  animation: cliUpdatesSpin 750ms linear infinite;
-}
-
-.spinnerTrack {
-  stroke: currentColor;
-  stroke-width: 1.75;
-  opacity: 0.22;
-}
-
-.spinnerArc {
-  stroke: currentColor;
-  stroke-width: 1.75;
-  stroke-linecap: round;
-}
-
 .footer {
   display: flex;
   align-items: center;
@@ -554,9 +533,7 @@
     transition: none;
   }
 
-  .refreshButton[data-spinning="true"] .refreshIcon,
-  .buttonSpinner,
-  .rowSpinner {
+  .refreshButton[data-spinning="true"] .refreshIcon {
     animation: none;
   }
 }

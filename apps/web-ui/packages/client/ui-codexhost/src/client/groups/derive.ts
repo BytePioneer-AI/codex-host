@@ -86,9 +86,19 @@ function visiblePendingKind(kind: string | undefined): GroupPendingInteractionKi
   return undefined;
 }
 
-/** Non-removed members of a room in roster order. */
-export function visibleRoomMembers(room: GroupRoom): GroupMember[] {
-  return room.members.filter((member) => member.status !== "removed");
+/** Only display surfaces opt into a saved order. New seats follow in roster order. */
+export function visibleRoomMembers(room: GroupRoom, order?: readonly string[]): GroupMember[] {
+  const members = room.members.filter((member) => member.status !== "removed");
+  if (!order?.length) return members;
+  const remaining = new Map(members.map((member) => [member.memberId, member]));
+  const ordered: GroupMember[] = [];
+  for (const id of order) {
+    const member = remaining.get(id);
+    if (!member) continue;
+    ordered.push(member);
+    remaining.delete(id);
+  }
+  return [...ordered, ...remaining.values()];
 }
 
 /** Derive a single member's live status directly from session list + sessionStatus snapshot. */
@@ -200,6 +210,11 @@ export function canAccessGroupSharedMemory(room: Pick<GroupRoom, "remote">): boo
 /** Whether configuring optional leader mode (`leaderMemberId`) is supported for this room. */
 export function canConfigureGroupLeaderMode(room: Pick<GroupRoom, "remote">): boolean {
   return room.remote === undefined || room.remote.leaderMode === true;
+}
+
+/** Whether configuring opt-in lightweight mode (`lightweightMode`) is supported for this room. */
+export function canConfigureGroupLightweightMode(room: Pick<GroupRoom, "remote">): boolean {
+  return room.remote === undefined || room.remote.lightweightMode === true;
 }
 
 /** Whether per-room shared memory max size configuration is supported for this room. */

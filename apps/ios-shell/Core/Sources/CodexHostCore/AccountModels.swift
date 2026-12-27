@@ -3,6 +3,7 @@ import Foundation
 
 public enum AccountServiceConstants {
     public static let defaultBaseURL = "https://account.chost.dev"
+    public static let defaultRelayBaseURL = "https://ws.chost.dev"
     public static let accountManageURL = "https://chost.dev/account"
     public static let clientKind = "ios"
 }
@@ -64,17 +65,20 @@ public struct AccountUser: Codable, Equatable, Hashable, Sendable {
 public struct AccountCredentials: Codable, Equatable, Sendable {
     public let accessToken: String
     public let refreshToken: String
+    public let relayToken: String?
     public let user: AccountUser
     public let mobileDeviceId: String
 
     public init(
         accessToken: String,
         refreshToken: String,
+        relayToken: String? = nil,
         user: AccountUser,
         mobileDeviceId: String
     ) {
         self.accessToken = accessToken
         self.refreshToken = refreshToken
+        self.relayToken = relayToken
         self.user = user
         self.mobileDeviceId = mobileDeviceId
     }
@@ -121,17 +125,20 @@ public struct DeviceCodePollResponse: Codable, Equatable, Sendable {
     public let status: DeviceCodePollStatus
     public let accessToken: String?
     public let refreshToken: String?
+    public let relayToken: String?
     public let user: AccountUser?
 
     public init(
         status: DeviceCodePollStatus,
         accessToken: String? = nil,
         refreshToken: String? = nil,
+        relayToken: String? = nil,
         user: AccountUser? = nil
     ) {
         self.status = status
         self.accessToken = accessToken
         self.refreshToken = refreshToken
+        self.relayToken = relayToken
         self.user = user
     }
 }
@@ -139,15 +146,18 @@ public struct DeviceCodePollResponse: Codable, Equatable, Sendable {
 public struct AuthRefreshResponse: Codable, Equatable, Sendable {
     public let accessToken: String
     public let refreshToken: String
+    public let relayToken: String?
     public let user: AccountUser?
 
     public init(
         accessToken: String,
         refreshToken: String,
+        relayToken: String? = nil,
         user: AccountUser? = nil
     ) {
         self.accessToken = accessToken
         self.refreshToken = refreshToken
+        self.relayToken = relayToken
         self.user = user
     }
 }
@@ -158,6 +168,12 @@ public enum DeviceReachability: String, Codable, Equatable, Hashable, Sendable {
     case none
 }
 
+public enum AccountDeviceEndpointKind: Equatable, Hashable, Sendable {
+    case relay(relayUrl: String, hostId: String, pin: String?)
+    case direct(origin: String)
+    case unavailable
+}
+
 public struct AccountDevice: Identifiable, Codable, Equatable, Hashable, Sendable {
     public var id: String { deviceId }
 
@@ -166,10 +182,13 @@ public struct AccountDevice: Identifiable, Codable, Equatable, Hashable, Sendabl
     public let platform: String
     public let appVersion: String?
     public let relayHostId: String?
+    public let relayUrl: String?
+    public let relayPin: String?
+    public let directOrigin: String?
+    public let hostPublicKey: String?
     public let shareable: Bool
     public let shareFingerprint: String?
     public let reachability: DeviceReachability?
-    public let online: Bool
     public let lastSeenAt: Int64
 
     enum CodingKeys: String, CodingKey {
@@ -178,10 +197,13 @@ public struct AccountDevice: Identifiable, Codable, Equatable, Hashable, Sendabl
         case platform
         case appVersion
         case relayHostId
+        case relayUrl
+        case relayPin
+        case directOrigin
+        case hostPublicKey
         case shareable
         case shareFingerprint
         case reachability
-        case online
         case lastSeenAt
     }
 
@@ -191,21 +213,27 @@ public struct AccountDevice: Identifiable, Codable, Equatable, Hashable, Sendabl
         platform: String,
         appVersion: String? = nil,
         relayHostId: String? = nil,
-        shareable: Bool = false,
+        relayUrl: String? = nil,
+        relayPin: String? = nil,
+        directOrigin: String? = nil,
+        hostPublicKey: String? = nil,
+        shareable: Bool = true,
         shareFingerprint: String? = nil,
         reachability: DeviceReachability? = nil,
-        online: Bool = false,
-        lastSeenAt: Int64
+        lastSeenAt: Int64 = 0
     ) {
         self.deviceId = deviceId
         self.name = name
         self.platform = platform
         self.appVersion = appVersion
         self.relayHostId = relayHostId
+        self.relayUrl = relayUrl
+        self.relayPin = relayPin
+        self.directOrigin = directOrigin
+        self.hostPublicKey = hostPublicKey
         self.shareable = shareable
         self.shareFingerprint = shareFingerprint
         self.reachability = reachability
-        self.online = online
         self.lastSeenAt = lastSeenAt
     }
 
@@ -216,10 +244,13 @@ public struct AccountDevice: Identifiable, Codable, Equatable, Hashable, Sendabl
         platform = try container.decode(String.self, forKey: .platform)
         appVersion = try container.decodeIfPresent(String.self, forKey: .appVersion)
         relayHostId = try container.decodeIfPresent(String.self, forKey: .relayHostId)
-        shareable = try container.decodeIfPresent(Bool.self, forKey: .shareable) ?? false
+        relayUrl = try container.decodeIfPresent(String.self, forKey: .relayUrl)
+        relayPin = try container.decodeIfPresent(String.self, forKey: .relayPin)
+        directOrigin = try container.decodeIfPresent(String.self, forKey: .directOrigin)
+        hostPublicKey = try container.decodeIfPresent(String.self, forKey: .hostPublicKey)
+        shareable = try container.decodeIfPresent(Bool.self, forKey: .shareable) ?? true
         shareFingerprint = try container.decodeIfPresent(String.self, forKey: .shareFingerprint)
         reachability = try container.decodeIfPresent(DeviceReachability.self, forKey: .reachability)
-        online = try container.decodeIfPresent(Bool.self, forKey: .online) ?? false
         lastSeenAt = try container.decodeIfPresent(Int64.self, forKey: .lastSeenAt) ?? 0
     }
 
@@ -233,6 +264,67 @@ public struct AccountDevice: Identifiable, Codable, Equatable, Hashable, Sendabl
             return nil
         }
         return raw
+    }
+
+    public var normalizedRelayHostId: String? {
+        guard let raw = relayHostId?.trimmingCharacters(in: .whitespacesAndNewlines),
+              AccountConnectPairCrypto.isValidRelayHostId(raw) else {
+            return nil
+        }
+        return raw
+    }
+
+    public var normalizedRelayUrl: String? {
+        guard let raw = relayUrl?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty,
+              let parsed = URL(string: raw),
+              let scheme = parsed.scheme?.lowercased(),
+              scheme == "https" || scheme == "http",
+              let host = parsed.host, !host.isEmpty else {
+            return nil
+        }
+        return raw.replacingOccurrences(of: "/+$", with: "", options: .regularExpression)
+    }
+
+    public var normalizedRelayPin: String? {
+        guard let raw = relayPin?.trimmingCharacters(in: .whitespacesAndNewlines),
+              SpkiPinVerifier.isValidPin(raw) else {
+            return nil
+        }
+        return raw
+    }
+
+    public var normalizedDirectOrigin: String? {
+        guard let raw = directOrigin?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty,
+              let origin = Origin.parse(raw) else {
+            return nil
+        }
+        return origin.address
+    }
+
+    public var normalizedHostPublicKey: String? {
+        guard let raw = hostPublicKey?.trimmingCharacters(in: .whitespacesAndNewlines),
+              AccountConnectPairCrypto.isValidHostPublicKey(raw) else {
+            return nil
+        }
+        return raw
+    }
+
+    public var hasValidHostPublicKey: Bool {
+        normalizedHostPublicKey != nil
+    }
+
+    /// Channel A (Relay v2) takes priority when both `relayUrl` and `relayHostId` are present;
+    /// otherwise Channel B (`directOrigin`) is used for LAN/Tailscale direct connect.
+    public var endpointKind: AccountDeviceEndpointKind {
+        if let url = normalizedRelayUrl, let hostId = normalizedRelayHostId {
+            return .relay(relayUrl: url, hostId: hostId, pin: normalizedRelayPin)
+        }
+        if let direct = normalizedDirectOrigin {
+            return .direct(origin: direct)
+        }
+        return .unavailable
     }
 
     public var platformDisplayName: String {
@@ -278,103 +370,6 @@ public struct AccountDevicesResponse: Codable, Equatable, Sendable {
 
     public init(devices: [AccountDevice]) {
         self.devices = devices
-    }
-}
-
-public enum DevicePairRequestStatus: String, Codable, Equatable, Sendable {
-    case pending
-    case verifying
-    case approved
-    case completed
-    case rejected
-    case expired
-    case failed
-}
-
-public struct DevicePairRequest: Codable, Equatable, Sendable {
-    public let id: String
-    public let status: DevicePairRequestStatus
-    public let responderPubKey: String?
-    public let responderCiphertext: String?
-    public let expiresAt: Int64?
-
-    enum CodingKeys: String, CodingKey {
-        case id
-        case requestId
-        case status
-        case responderPubKey
-        case responderCiphertext
-        case expiresAt
-    }
-
-    public init(
-        id: String,
-        status: DevicePairRequestStatus,
-        responderPubKey: String? = nil,
-        responderCiphertext: String? = nil,
-        expiresAt: Int64? = nil
-    ) {
-        self.id = id
-        self.status = status
-        self.responderPubKey = responderPubKey
-        self.responderCiphertext = responderCiphertext
-        self.expiresAt = expiresAt
-    }
-
-    public init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        if let rawId = try container.decodeIfPresent(String.self, forKey: .id), !rawId.isEmpty {
-            id = rawId
-        } else if let rawRequestId = try container.decodeIfPresent(String.self, forKey: .requestId), !rawRequestId.isEmpty {
-            id = rawRequestId
-        } else {
-            throw DecodingError.keyNotFound(
-                CodingKeys.id,
-                DecodingError.Context(
-                    codingPath: decoder.codingPath,
-                    debugDescription: "Missing id/requestId in DevicePairRequest"
-                )
-            )
-        }
-        status = try container.decode(DevicePairRequestStatus.self, forKey: .status)
-        responderPubKey = try container.decodeIfPresent(String.self, forKey: .responderPubKey)
-        responderCiphertext = try container.decodeIfPresent(String.self, forKey: .responderCiphertext)
-        expiresAt = try container.decodeIfPresent(Int64.self, forKey: .expiresAt)
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(id, forKey: .id)
-        try container.encode(status, forKey: .status)
-        try container.encodeIfPresent(responderPubKey, forKey: .responderPubKey)
-        try container.encodeIfPresent(responderCiphertext, forKey: .responderCiphertext)
-        try container.encodeIfPresent(expiresAt, forKey: .expiresAt)
-    }
-
-    public var expiresAtDate: Date? {
-        guard let expiresAt, expiresAt > 0 else { return nil }
-        return AccountTimestamp.toDate(expiresAt)
-    }
-}
-
-public struct DevicePairRequestEnvelope: Decodable, Equatable, Sendable {
-    public let request: DevicePairRequest
-
-    enum CodingKeys: String, CodingKey {
-        case request
-    }
-
-    public init(request: DevicePairRequest) {
-        self.request = request
-    }
-
-    public init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        if let wrapped = try container.decodeIfPresent(DevicePairRequest.self, forKey: .request) {
-            request = wrapped
-        } else {
-            request = try DevicePairRequest(from: decoder)
-        }
     }
 }
 
@@ -428,7 +423,9 @@ public struct PairPeerSharePayload: Codable, Equatable, Hashable, Sendable {
     public func toHostProfile(
         existing: HostProfile? = nil,
         accountDeviceId: String? = nil,
+        accountUserId: String? = nil,
         shareFingerprint: String? = nil,
+        fallbackRelayPin: String? = nil,
         now: Date = Date()
     ) throws -> (profile: HostProfile, token: String) {
         guard v == 1 else {
@@ -448,8 +445,8 @@ public struct PairPeerSharePayload: Codable, Equatable, Hashable, Sendable {
             let trimmedRelayUrl = rawRelay.relayUrl.trimmingCharacters(in: .whitespacesAndNewlines)
             let trimmedHostId = rawRelay.hostId.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmedRelayUrl.isEmpty,
-                  !trimmedHostId.isEmpty,
-                  Origin.parse(trimmedRelayUrl) != nil else {
+                  AccountConnectPairCrypto.isValidRelayHostId(trimmedHostId),
+                  let parsedRelayOrigin = Origin.parse(trimmedRelayUrl) else {
                 throw PairPeerShareConversionError.invalidRelayV2
             }
             let cleanedPin: String?
@@ -458,14 +455,33 @@ public struct PairPeerSharePayload: Codable, Equatable, Hashable, Sendable {
                     throw PairPeerShareConversionError.invalidRelayV2
                 }
                 cleanedPin = rawPin
+            } else if let fallback = fallbackRelayPin?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !fallback.isEmpty,
+                      SpkiPinVerifier.isValidPin(fallback) {
+                cleanedPin = fallback
             } else {
                 cleanedPin = nil
             }
+
+            let resolvedTrustDomain: String?
+            if let rawDomain = rawRelay.trustDomain?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !rawDomain.isEmpty {
+                guard rawDomain == "official" || rawDomain == "self-hosted" else {
+                    throw PairPeerShareConversionError.invalidRelayV2
+                }
+                resolvedTrustDomain = rawDomain
+            } else if cleanedPin != nil || !HostProfile.isOfficialRelayHost(parsedRelayOrigin.host) {
+                resolvedTrustDomain = "self-hosted"
+            } else {
+                resolvedTrustDomain = "official"
+            }
+
             convertedRelayV2 = RelayV2Profile(
                 relayUrl: trimmedRelayUrl,
                 hostId: trimmedHostId,
                 entryPath: "/",
-                pin: cleanedPin
+                pin: cleanedPin,
+                trustDomain: resolvedTrustDomain
             )
         } else {
             convertedRelayV2 = nil
@@ -480,6 +496,11 @@ public struct PairPeerSharePayload: Codable, Equatable, Hashable, Sendable {
         let computedFingerprint = shareFingerprint?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
             ?? AccountShareFingerprint.compute(origin: parsedOrigin.address, token: trimmedToken)
 
+        let resolvedDeviceId = accountDeviceId?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+            ?? existing?.accountDeviceId
+        let resolvedUserId = accountUserId?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+            ?? existing?.accountUserId
+
         if let existing {
             let keepExistingCustomName = !existing.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 && !HostProfile.isDefaultRelayV2DisplayName(existing.name)
@@ -490,7 +511,8 @@ public struct PairPeerSharePayload: Codable, Equatable, Hashable, Sendable {
                 origin: parsedOrigin.address,
                 lastOpenedAt: now,
                 relayV2: convertedRelayV2,
-                accountDeviceId: accountDeviceId ?? existing.accountDeviceId,
+                accountDeviceId: resolvedDeviceId,
+                accountUserId: resolvedUserId,
                 shareFingerprint: computedFingerprint
             )
             return (updated, trimmedToken)
@@ -502,7 +524,8 @@ public struct PairPeerSharePayload: Codable, Equatable, Hashable, Sendable {
             origin: parsedOrigin.address,
             lastOpenedAt: now,
             relayV2: convertedRelayV2,
-            accountDeviceId: accountDeviceId,
+            accountDeviceId: resolvedDeviceId,
+            accountUserId: resolvedUserId,
             shareFingerprint: computedFingerprint
         )
         return (created, trimmedToken)

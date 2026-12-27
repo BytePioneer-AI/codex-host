@@ -83,11 +83,6 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .spinner,
-  .button[data-phase="ending"] svg {
-    animation: spin calc(4 * var(--dsw-duration-normal)) linear infinite;
-  }
-
   .wave > span {
     animation: wave calc(5 * var(--dsw-duration-slow)) ease-in-out infinite;
   }
@@ -102,12 +97,6 @@
 
   .wave > span:nth-child(4) {
     animation-delay: calc(-4 * var(--dsw-duration-normal));
-  }
-}
-
-@keyframes spin {
-  to {
-    transform: rotate(1turn);
   }
 }
 

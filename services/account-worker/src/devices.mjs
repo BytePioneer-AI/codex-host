@@ -1,16 +1,99 @@
+import { base64UrlDecodeBytes, randomHex, signEd25519Jwt } from "./crypto.mjs";
 import { jsonResponse, readJsonBody } from "./http.mjs";
 
 export const DEVICE_ONLINE_WINDOW_MS = 150_000;
 export const DEVICE_STALE_WINDOW_MS = 30 * 86_400_000;
+export const CONNECT_TICKET_AUD = "codexhost-device-connect";
+export const CONNECT_TICKET_TTL_SEC = 60;
 export const PAIR_REQUEST_TTL_MS = 180_000;
 export const PAIR_COMPLETED_EXTENSION_MS = 60_000;
 export const EXPIRED_CLEANUP_GRACE_MS = 300_000;
 export const MAX_CIPHERTEXT_BYTES = 16 * 1024;
 const MAX_CIPHERTEXT_JSON_BYTES = 32 * 1024;
+const MAX_ENTRY_URL_LENGTH = 1024;
 const BASE64URL_PUBKEY_RE = /^[A-Za-z0-9_-]{40,256}$/;
+const ED25519_PUBKEY_B64URL_RE = /^[A-Za-z0-9_-]{43}$/;
+const RELAY_PIN_RE = /^[A-Za-z0-9_-]{43}$/;
 const SHARE_FINGERPRINT_RE = /^[A-Za-z0-9_-]{8,64}$/;
 const VALID_REACHABILITY = new Set(["global", "lan", "none"]);
 const textEncoder = new TextEncoder();
+
+function readOptionalUrl(value, { originOnly = false } = {}) {
+  if (value === undefined || value === null) {
+    return { ok: true, value: null };
+  }
+  if (typeof value !== "string") {
+    return { ok: false };
+  }
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return { ok: true, value: null };
+  }
+  if (trimmed.length > MAX_ENTRY_URL_LENGTH) {
+    return { ok: false };
+  }
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { ok: false };
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    return { ok: false };
+  }
+  if (parsed.username || parsed.password || parsed.search || parsed.hash) {
+    return { ok: false };
+  }
+  if (originOnly) {
+    if (parsed.pathname !== "/") {
+      return { ok: false };
+    }
+    return { ok: true, value: parsed.origin };
+  }
+  const normalized = parsed.toString().replace(/\/+$/u, "");
+  return { ok: true, value: normalized };
+}
+
+function readOptionalRelayPin(value) {
+  if (value === undefined || value === null) {
+    return { ok: true, value: null };
+  }
+  if (typeof value !== "string") {
+    return { ok: false };
+  }
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return { ok: true, value: null };
+  }
+  if (!RELAY_PIN_RE.test(trimmed)) {
+    return { ok: false };
+  }
+  return { ok: true, value: trimmed };
+}
+
+function readOptionalHostPublicKey(value) {
+  if (value === undefined || value === null) {
+    return { ok: true, value: null };
+  }
+  if (typeof value !== "string") {
+    return { ok: false };
+  }
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return { ok: true, value: null };
+  }
+  if (!ED25519_PUBKEY_B64URL_RE.test(trimmed)) {
+    return { ok: false };
+  }
+  try {
+    if (base64UrlDecodeBytes(trimmed).byteLength !== 32) {
+      return { ok: false };
+    }
+  } catch {
+    return { ok: false };
+  }
+  return { ok: true, value: trimmed };
+}
 
 function readShareFingerprint(value) {
   if (value === undefined || value === null) {
@@ -80,6 +163,10 @@ function formatDeviceView(row, nowMs) {
     platform: row.platform,
     appVersion: row.app_version ?? null,
     relayHostId: row.relay_host_id ?? null,
+    relayUrl: row.relay_url ?? null,
+    relayPin: row.relay_pin ?? null,
+    directOrigin: row.direct_origin ?? null,
+    hostPublicKey: row.host_public_key ?? null,
     shareable: Boolean(row.shareable),
     shareFingerprint: row.share_fingerprint ?? null,
     reachability: row.reachability ?? null,
@@ -129,6 +216,10 @@ async function handleHeartbeat({ request, db, userId, sessionId = null, nowMs })
   const platform = readTrimmedString(body.data.platform, 64);
   const appVersion = readTrimmedString(body.data.appVersion, 64, { required: false });
   const relayHostId = readTrimmedString(body.data.relayHostId, 128, { required: false });
+  const relayUrl = readOptionalUrl(body.data.relayUrl);
+  const relayPin = readOptionalRelayPin(body.data.relayPin);
+  const directOrigin = readOptionalUrl(body.data.directOrigin, { originOnly: true });
+  const hostPublicKey = readOptionalHostPublicKey(body.data.hostPublicKey);
   const shareFingerprint = readShareFingerprint(body.data.shareFingerprint);
   const reachability = readReachability(body.data.reachability);
   const shareableRaw = body.data.shareable;
@@ -139,6 +230,10 @@ async function handleHeartbeat({ request, db, userId, sessionId = null, nowMs })
     !platform.ok ||
     !appVersion.ok ||
     !relayHostId.ok ||
+    !relayUrl.ok ||
+    !relayPin.ok ||
+    !directOrigin.ok ||
+    !hostPublicKey.ok ||
     !shareFingerprint.ok ||
     !reachability.ok ||
     (shareableRaw !== undefined && typeof shareableRaw !== "boolean")
@@ -154,13 +249,17 @@ async function handleHeartbeat({ request, db, userId, sessionId = null, nowMs })
     db
       .prepare(
         `INSERT INTO account_devices
-          (user_id, device_id, name, platform, app_version, relay_host_id, shareable, share_fingerprint, reachability, session_id, last_seen_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          (user_id, device_id, name, platform, app_version, relay_host_id, relay_url, relay_pin, direct_origin, host_public_key, shareable, share_fingerprint, reachability, session_id, last_seen_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (user_id, device_id) DO UPDATE SET
            name = excluded.name,
            platform = excluded.platform,
            app_version = excluded.app_version,
            relay_host_id = excluded.relay_host_id,
+           relay_url = excluded.relay_url,
+           relay_pin = excluded.relay_pin,
+           direct_origin = excluded.direct_origin,
+           host_public_key = excluded.host_public_key,
            shareable = excluded.shareable,
            share_fingerprint = excluded.share_fingerprint,
            reachability = excluded.reachability,
@@ -175,6 +274,10 @@ async function handleHeartbeat({ request, db, userId, sessionId = null, nowMs })
         platform.value,
         appVersion.value,
         relayHostId.value,
+        relayUrl.value,
+        relayPin.value,
+        directOrigin.value,
+        hostPublicKey.value,
         shareableInt,
         shareFingerprint.value,
         reachability.value,
@@ -205,22 +308,77 @@ async function handleHeartbeat({ request, db, userId, sessionId = null, nowMs })
 }
 
 async function handleListDevices({ db, userId, nowMs }) {
-  const staleCutoff = nowMs - DEVICE_STALE_WINDOW_MS;
-  const onlineCutoff = nowMs - DEVICE_ONLINE_WINDOW_MS;
   const { results } = await db
     .prepare(
-      `SELECT user_id, device_id, name, platform, app_version, relay_host_id, shareable, share_fingerprint, reachability, last_seen_at, updated_at
+      `SELECT user_id, device_id, name, platform, app_version, relay_host_id,
+              relay_url, relay_pin, direct_origin, host_public_key,
+              shareable, share_fingerprint, reachability, last_seen_at, updated_at
        FROM account_devices
-       WHERE user_id = ? AND last_seen_at >= ?
-       ORDER BY (CASE WHEN last_seen_at >= ? THEN 1 ELSE 0 END) DESC, last_seen_at DESC, device_id ASC`,
+       WHERE user_id = ?
+       ORDER BY updated_at DESC, device_id ASC`,
     )
-    .bind(userId, staleCutoff, onlineCutoff)
+    .bind(userId)
     .all();
 
   const devices = Array.isArray(results) ? results.map((row) => formatDeviceView(row, nowMs)) : [];
   return jsonResponse(200, {
     serverTime: nowMs,
     devices,
+  });
+}
+
+async function handleIssueConnectTicket({
+  request,
+  db,
+  userId,
+  sessionId,
+  deviceId,
+  issuer,
+  keyInfo,
+  nowMs,
+}) {
+  if (!keyInfo) {
+    return jsonResponse(503, { ok: false, error: "signing_key_not_configured" });
+  }
+  const body = await readJsonBody(request);
+  if (body.errorStatus) {
+    return jsonResponse(body.errorStatus, { ok: false, error: body.error });
+  }
+
+  const clientDeviceId = readTrimmedString(body.data.clientDeviceId, 128);
+  const clientName = readTrimmedString(body.data.clientName, 120, { required: false });
+  const clientPlatform = readTrimmedString(body.data.clientPlatform, 64, { required: false });
+  if (!clientDeviceId.ok || !clientName.ok || !clientPlatform.ok) {
+    return jsonResponse(400, { ok: false, error: "invalid_connect_ticket_payload" });
+  }
+
+  const targetDevice = await db
+    .prepare("SELECT device_id FROM account_devices WHERE user_id = ? AND device_id = ?")
+    .bind(userId, deviceId)
+    .first();
+  if (!targetDevice) {
+    return jsonResponse(404, { ok: false, error: "device_not_found" });
+  }
+
+  const iat = Math.floor(nowMs / 1000);
+  const exp = iat + CONNECT_TICKET_TTL_SEC;
+  const claims = {
+    iss: issuer,
+    aud: CONNECT_TICKET_AUD,
+    sub: userId,
+    ...(typeof sessionId === "string" && sessionId.length > 0 ? { sid: sessionId } : {}),
+    fromDid: clientDeviceId.value,
+    toDid: deviceId,
+    jti: `ctk_${randomHex(8)}`,
+    iat,
+    exp,
+  };
+
+  const ticket = await signEd25519Jwt(claims, keyInfo);
+  return jsonResponse(200, {
+    ticket,
+    expiresAt: exp * 1000,
+    targetDeviceId: deviceId,
   });
 }
 
@@ -625,6 +783,8 @@ export async function handleDevicesRoute({
   db,
   userId,
   sessionId = null,
+  issuer = "https://account.chost.dev",
+  keyInfo = null,
   nowMs,
 }) {
   if (pathname === "/v1/devices") {
@@ -685,6 +845,27 @@ export async function handleDevicesRoute({
       return handleDeletePairRequest({ db, userId, id });
     }
     return jsonResponse(405, { ok: false, error: "method_not_allowed" }, { allow: "GET, DELETE" });
+  }
+
+  const deviceConnectTicketMatch = /^\/v1\/devices\/([^/]+)\/connect-ticket$/.exec(pathname);
+  if (deviceConnectTicketMatch) {
+    if (request.method !== "POST") {
+      return jsonResponse(405, { ok: false, error: "method_not_allowed" }, { allow: "POST" });
+    }
+    const deviceId = decodePathSegment(deviceConnectTicketMatch[1]);
+    if (!deviceId || deviceId.length > 128) {
+      return jsonResponse(400, { ok: false, error: "invalid_device_id" });
+    }
+    return handleIssueConnectTicket({
+      request,
+      db,
+      userId,
+      sessionId,
+      deviceId,
+      issuer,
+      keyInfo,
+      nowMs,
+    });
   }
 
   const deviceRevokeMatch = /^\/v1\/devices\/([^/]+)\/revoke$/.exec(pathname);

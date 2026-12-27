@@ -28,17 +28,111 @@ export const WEB_GIT_METHODS = {
 
 export type WebGitMethod = (typeof WEB_GIT_METHODS)[keyof typeof WEB_GIT_METHODS];
 
+export const WEB_GIT_READONLY_METHODS = [
+  WEB_GIT_METHODS.repos,
+  WEB_GIT_METHODS.status,
+  WEB_GIT_METHODS.diff,
+  WEB_GIT_METHODS.log,
+  WEB_GIT_METHODS.commitFiles,
+  WEB_GIT_METHODS.branches,
+] as const;
+
+export type WebGitReadonlyMethod = (typeof WEB_GIT_READONLY_METHODS)[number];
+
+export const MAX_WEB_GIT_LOG_LIMIT = 200;
+export const MAX_WEB_GIT_LOG_SKIP = 100_000;
+export const MAX_WEB_GIT_PATH_LENGTH = 4096;
+export const MAX_WEB_GIT_SESSION_ID_LENGTH = 1024;
+
+const WEB_GIT_COMMIT_SHA_PATTERN = /^[0-9a-fA-F]{4,64}$/u;
+const WEB_GIT_WINDOWS_DRIVE_PATTERN = /^[a-zA-Z]:/u;
+
+function hasWebGitControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+export function isValidGitRelativePath(rawPath: string): boolean {
+  if (
+    rawPath.length === 0 ||
+    rawPath.length > MAX_WEB_GIT_PATH_LENGTH ||
+    hasWebGitControlChar(rawPath) ||
+    rawPath.includes("\\") ||
+    rawPath.startsWith("/") ||
+    WEB_GIT_WINDOWS_DRIVE_PATTERN.test(rawPath)
+  ) {
+    return false;
+  }
+  const segments = rawPath.split("/");
+  for (const segment of segments) {
+    if (segment === "" || segment === "." || segment === "..") {
+      return false;
+    }
+    const colonIdx = segment.indexOf(":");
+    const strippedStream = colonIdx >= 0 ? segment.slice(0, colonIdx) : segment;
+    const normalizedBase = strippedStream.replace(/[. ]+$/u, "").toLowerCase();
+    if (
+      normalizedBase === "" ||
+      normalizedBase === "." ||
+      normalizedBase === ".." ||
+      normalizedBase === ".git" ||
+      /^git~[0-9]+$/u.test(normalizedBase)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export const WEB_GIT_ERROR_CODES = {
   invalidRequest: "git/invalid-request",
   invalidPath: "git/invalid-path",
   notRepo: "git/not-repo",
   remoteUnsupported: "git/remote-unsupported",
+  remoteOffline: "git/remote-offline",
+  permissionDenied: "git/permission-denied",
   commandFailed: "git/command-failed",
   worktreeDirty: "git/worktree-dirty",
   timeout: "git/timeout",
 } as const;
 
 export type WebGitErrorCode = (typeof WEB_GIT_ERROR_CODES)[keyof typeof WEB_GIT_ERROR_CODES];
+
+export const gitWorkspaceTransportSchema = z.enum([
+  "local",
+  "ssh",
+  "remote-peer",
+  "remote-control",
+]);
+export type GitWorkspaceTransport = z.infer<typeof gitWorkspaceTransportSchema>;
+
+export const gitUnavailableReasonSchema = z.enum([
+  "remote-offline",
+  "permission-denied",
+  "remote-unsupported",
+  "upgrade-required",
+  "host-unsupported",
+  "transport-disabled",
+  "unsubmitted-draft",
+  "not-repo",
+  "no-workspace",
+]);
+export type GitUnavailableReason = z.infer<typeof gitUnavailableReasonSchema>;
+
+export const gitTransportCapabilitySchema = z.object({
+  supported: z.boolean(),
+  readOnly: z.literal(true),
+});
+export type GitTransportCapability = z.infer<typeof gitTransportCapabilitySchema>;
+
+export const gitRemoteCapabilitiesSchema = z.object({
+  ssh: gitTransportCapabilitySchema,
+  remotePeer: gitTransportCapabilitySchema,
+});
+export type GitRemoteCapabilities = z.infer<typeof gitRemoteCapabilitiesSchema>;
 
 export const gitRepoKindSchema = z.enum(["current", "worktree", "subrepo", "manual"]);
 export type GitRepoKind = z.infer<typeof gitRepoKindSchema>;
@@ -68,6 +162,8 @@ export const webGitReposResultSchema = z.object({
   repos: z.array(gitRepoDescriptorSchema),
   defaultRepoRoot: z.string().optional(),
   reason: z.string().optional(),
+  transport: gitWorkspaceTransportSchema.optional(),
+  remoteCapabilities: gitRemoteCapabilitiesSchema.optional(),
 });
 export type WebGitReposResult = z.infer<typeof webGitReposResultSchema>;
 
@@ -143,6 +239,7 @@ export const webGitStatusResultSchema = z.object({
   canWrite: z.boolean(),
   reason: z.string().optional(),
   inProgressOperation: gitInProgressOperationSchema.optional(),
+  transport: gitWorkspaceTransportSchema.optional(),
 });
 export type WebGitStatusResult = z.infer<typeof webGitStatusResultSchema>;
 
@@ -387,3 +484,100 @@ export const webGitOkResultSchema = z.object({
   ok: z.literal(true),
 });
 export type WebGitOkResult = z.infer<typeof webGitOkResultSchema>;
+
+const readonlySessionIdSchema = z
+  .string()
+  .min(1)
+  .max(MAX_WEB_GIT_SESSION_ID_LENGTH)
+  .refine((value) => !hasWebGitControlChar(value), "Invalid sessionId");
+
+const readonlyRepoPathSchema = z
+  .string()
+  .min(1)
+  .max(MAX_WEB_GIT_PATH_LENGTH)
+  .refine((value) => !hasWebGitControlChar(value), "Invalid repoPath")
+  .optional();
+
+const readonlyCommitShaSchema = z.string().regex(WEB_GIT_COMMIT_SHA_PATTERN, "Invalid commit SHA");
+
+const readonlyRelativePathSchema = z
+  .string()
+  .min(1)
+  .max(MAX_WEB_GIT_PATH_LENGTH)
+  .refine(isValidGitRelativePath, "Invalid repository relative path");
+
+export const webGitReadonlyReposParamsSchema = z.strictObject({
+  sessionId: readonlySessionIdSchema,
+});
+
+export const webGitReadonlyStatusParamsSchema = z.strictObject({
+  sessionId: readonlySessionIdSchema,
+  repoPath: readonlyRepoPathSchema,
+});
+
+export const webGitReadonlyBranchesParamsSchema = z.strictObject({
+  sessionId: readonlySessionIdSchema,
+  repoPath: readonlyRepoPathSchema,
+});
+
+export const webGitReadonlyLogParamsSchema = z.strictObject({
+  sessionId: readonlySessionIdSchema,
+  repoPath: readonlyRepoPathSchema,
+  limit: z.number().int().min(1).max(MAX_WEB_GIT_LOG_LIMIT).optional(),
+  skip: z.number().int().min(0).max(MAX_WEB_GIT_LOG_SKIP).optional(),
+  all: z.boolean().optional(),
+});
+
+export const webGitReadonlyCommitFilesParamsSchema = z.strictObject({
+  sessionId: readonlySessionIdSchema,
+  repoPath: readonlyRepoPathSchema,
+  sha: readonlyCommitShaSchema,
+});
+
+export const webGitReadonlyDiffParamsSchema = z
+  .strictObject({
+    sessionId: readonlySessionIdSchema,
+    repoPath: readonlyRepoPathSchema,
+    path: readonlyRelativePathSchema,
+    scope: gitDiffScopeSchema,
+    commitSha: readonlyCommitShaSchema.optional(),
+    force: z.boolean().optional(),
+  })
+  .refine((value) => value.scope !== "commit" || value.commitSha !== undefined, {
+    path: ["commitSha"],
+    message: "commitSha is required when scope is 'commit'",
+  });
+
+export const webGitReadonlySchemas = {
+  [WEB_GIT_METHODS.repos]: {
+    params: webGitReadonlyReposParamsSchema,
+    result: webGitReposResultSchema,
+  },
+  [WEB_GIT_METHODS.status]: {
+    params: webGitReadonlyStatusParamsSchema,
+    result: webGitStatusResultSchema,
+  },
+  [WEB_GIT_METHODS.branches]: {
+    params: webGitReadonlyBranchesParamsSchema,
+    result: webGitBranchesResultSchema,
+  },
+  [WEB_GIT_METHODS.log]: {
+    params: webGitReadonlyLogParamsSchema,
+    result: webGitLogResultSchema,
+  },
+  [WEB_GIT_METHODS.commitFiles]: {
+    params: webGitReadonlyCommitFilesParamsSchema,
+    result: webGitCommitFilesResultSchema,
+  },
+  [WEB_GIT_METHODS.diff]: {
+    params: webGitReadonlyDiffParamsSchema,
+    result: webGitDiffResultSchema,
+  },
+} as const;
+
+export type WebGitReadonlyParams<M extends WebGitReadonlyMethod> = z.infer<
+  (typeof webGitReadonlySchemas)[M]["params"]
+>;
+export type WebGitReadonlyResult<M extends WebGitReadonlyMethod> = z.infer<
+  (typeof webGitReadonlySchemas)[M]["result"]
+>;

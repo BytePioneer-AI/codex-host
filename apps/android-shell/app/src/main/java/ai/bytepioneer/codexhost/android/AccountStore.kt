@@ -4,7 +4,7 @@ import android.content.Context
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import ai.bytepioneer.codexhost.android.core.AccountApiClient
-import ai.bytepioneer.codexhost.android.core.AccountDevicePairer
+import ai.bytepioneer.codexhost.android.core.AccountDirectConnector
 import ai.bytepioneer.codexhost.android.core.AccountJson
 import ai.bytepioneer.codexhost.android.core.AccountSession
 import ai.bytepioneer.codexhost.android.core.AccountSessionStorage
@@ -22,7 +22,7 @@ internal class AccountStore private constructor(context: Context) : AccountSessi
     )
 
     val apiClient: AccountApiClient by lazy { AccountApiClient(storage = this) }
-    val pairer: AccountDevicePairer by lazy { AccountDevicePairer(api = apiClient) }
+    val directConnector: AccountDirectConnector by lazy { AccountDirectConnector(api = apiClient) }
 
     override fun loadSession(): AccountSession? = synchronized(lock) {
         val raw = prefs.getString(KEY_SESSION, null) ?: return@synchronized null

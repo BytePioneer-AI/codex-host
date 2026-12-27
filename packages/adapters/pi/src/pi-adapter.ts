@@ -114,7 +114,7 @@ import { readGotgenesChild } from "./pi-gotgenes-history.js";
 import { restorePiSubagents } from "./pi-subagent-history.js";
 import { rollbackPiLastTurn } from "./pi-last-turn-rollback.js";
 import { PiSessionImportIndex } from "./pi-session-import.js";
-import { SessionImportScope } from "@codexhost/harness-adapter/session-import";
+import { SessionImportScope, sessionImportTitle } from "@codexhost/harness-adapter/session-import";
 import {
   PiRpcFaultError,
   PiRpcBusyError,
@@ -133,6 +133,7 @@ import {
   type PiTurnEvent,
   type PiTurnResult,
 } from "./pi-rpc-session.js";
+import { piInteractionQuestion } from "./interaction-question.js";
 import {
   createPiModelIndex,
   normalizePiModelCatalog,
@@ -172,6 +173,8 @@ export interface PiTurnTransport {
   setAutonomousTurnLifecycleHandler?(handler: (update: PiAutonomousTurnLifecycle) => void): void;
   /** Finished assistant messages, for Host usage metering; absent on transports without it. */
   setUsageHandler?(handler: (observation: PiUsageObservation) => void): void;
+  /** Native Session name from `session_info_changed`, null once cleared; absent without RPC. */
+  setSessionTitleHandler?(handler: (name: string | null) => void): void;
   start(): Promise<unknown>;
   getAvailableModels(): Promise<PiNativeModel[]>;
   getAvailableThinkingLevels(): Promise<HarnessThinkingOptionId[] | null>;
@@ -467,6 +470,8 @@ class PiHarnessSession implements HarnessSession {
   #usage: HostUsage | null;
   #usageGeneration = 0;
   #usageRefreshSequence = 0;
+  #nativeTitlePublished = false;
+  #pendingNativeTitle: string | null | undefined;
 
   constructor(
     cwd: string,
@@ -536,7 +541,10 @@ class PiHarnessSession implements HarnessSession {
         : { requests: [], complete: true });
     for (const request of usageHistory.requests) this.#event({ type: "usage.request", request });
     this.#event({ type: "usage.history", complete: usageHistory.complete });
-    if (this.#transport) this.#bindAutonomousTurnHandler(this.#transport);
+    if (this.#transport) {
+      this.#bindAutonomousTurnHandler(this.#transport);
+      this.#observeNativeTitle(this.#transport.state.sessionName);
+    }
   }
 
   ownsNativeSession(id: string): boolean {
@@ -1012,12 +1020,14 @@ class PiHarnessSession implements HarnessSession {
       this.#transport = nextTransport;
       this.#ownedNativeSessionId = nextTransport.state.sessionId;
       this.#modelIndex = index;
+      this.#adoptNativeTitle(nextTransport.state.sessionName);
       return { transport: nextTransport, models, index };
     } catch (error) {
       if (replacement && this.#candidateTransport === replacement) {
         this.#candidateTransport = null;
         this.#candidateFault = null;
       }
+      this.#pendingNativeTitle = undefined;
       if (replacement) {
         this.#retiredTransports.add(replacement);
         this.#pendingAutonomousTurns = this.#pendingAutonomousTurns.filter(
@@ -1553,6 +1563,7 @@ class PiHarnessSession implements HarnessSession {
         this.#transport = transport;
         this.#ownedNativeSessionId = transport.state.sessionId;
         this.#publishTransportState(state, thinkingLevels);
+        this.#adoptNativeTitle(state.sessionName);
         this.#drainPendingAutonomousTurns(transport);
         return transport;
       })
@@ -1599,6 +1610,13 @@ class PiHarnessSession implements HarnessSession {
       if (record?.kind === "request")
         this.#event({ type: "usage.request", request: record.request });
       else if (record?.kind === "missing") this.#event({ type: "usage.history", complete: false });
+    });
+    transport.setSessionTitleHandler?.((name) => {
+      if (this.#phase !== "open") return;
+      // Only an adopted transport may publish: the Host Thread can still be creating before the
+      // first state publish, and a catalog-reload candidate is not verified yet.
+      if (this.#transport !== transport) this.#pendingNativeTitle = name;
+      else this.#observeNativeTitle(name);
     });
     if (transport.setAutonomousTurnLifecycleHandler) {
       transport.setAutonomousTurnLifecycleHandler((update) =>
@@ -1867,6 +1885,24 @@ class PiHarnessSession implements HarnessSession {
     this.#event({ type: "session.state.changed", state: this.#state });
   }
 
+  #adoptNativeTitle(sessionName: string | null | undefined): void {
+    const pendingTitle = this.#pendingNativeTitle;
+    this.#pendingNativeTitle = undefined;
+    this.#observeNativeTitle(pendingTitle === undefined ? sessionName : pendingTitle);
+  }
+
+  /**
+   * Republishes Pi's native Session name as `session.title.changed`, at most once: the Host keeps
+   * only a first title while the Thread is unnamed or prompt-fallback; blank names are ignored.
+   */
+  #observeNativeTitle(name: string | null | undefined): void {
+    if (this.#nativeTitlePublished || this.#phase !== "open") return;
+    const title = sessionImportTitle(name);
+    if (!title) return;
+    this.#nativeTitlePublished = true;
+    this.#event({ type: "session.title.changed", title });
+  }
+
   #invalidateUsage(): void {
     this.#usageGeneration += 1;
     if (this.#usage === null) return;
@@ -2004,44 +2040,7 @@ class PiHarnessSession implements HarnessSession {
       throw new Error("Pi Interaction started more than once");
     }
     const interactionId = hostInteractionIdSchema.parse(randomUUID());
-    const question =
-      request.method === "select"
-        ? {
-            id: "answer",
-            type: "choice" as const,
-            prompt: request.title,
-            options: request.options.map((option) => ({ value: option, label: option })),
-            multiple: false,
-            allowOther: false,
-            optional: false,
-          }
-        : request.method === "confirm"
-          ? {
-              id: "answer",
-              type: "choice" as const,
-              prompt: request.message || request.title,
-              options: [
-                { value: "yes", label: "Yes" },
-                { value: "no", label: "No" },
-              ],
-              multiple: false,
-              allowOther: false,
-              optional: false,
-            }
-          : {
-              id: "answer",
-              type: "text" as const,
-              prompt: request.title,
-              multiline: request.method === "editor",
-              secret: false,
-              optional: false,
-              ...(request.method === "input" && request.placeholder
-                ? { placeholder: request.placeholder }
-                : {}),
-              ...(request.method === "editor" && request.prefill
-                ? { prefill: request.prefill }
-                : {}),
-            };
+    const question = piInteractionQuestion(request);
     const associatedTool = active.tools.size === 1 ? [...active.tools.values()][0] : undefined;
     const interaction: HostQuestionInteraction = {
       type: "question",
@@ -2052,6 +2051,7 @@ class PiHarnessSession implements HarnessSession {
         : {}),
       title: "Pi",
       questions: [question],
+      ...(request.method === "input" || request.method === "editor" ? { sharedCard: true } : {}),
       ...(request.timeoutMs !== undefined
         ? { expiresAt: new Date(Date.now() + request.timeoutMs).toISOString() }
         : {}),

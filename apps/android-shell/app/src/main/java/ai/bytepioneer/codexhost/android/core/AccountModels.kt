@@ -67,16 +67,32 @@ internal data class AuthRefreshResponse(
 )
 
 @Serializable
+internal data class ConnectTicketResponse(
+    val ticket: String,
+    val expiresAt: Long = 0L,
+    val targetDeviceId: String = "",
+)
+
+/**
+ * Pure directory entry from `GET /v1/devices`.
+ *
+ * Intentionally omits any cloud `online` field: reachability is verified on tap by knocking
+ * the advertised `relayUrl`+`relayHostId` or `directOrigin` directly.
+ */
+@Serializable
 internal data class AccountDevice(
     val deviceId: String,
     val name: String,
     val platform: String,
     val appVersion: String? = null,
     val relayHostId: String? = null,
-    val shareable: Boolean = false,
+    val relayUrl: String? = null,
+    val relayPin: String? = null,
+    val directOrigin: String? = null,
+    val hostPublicKey: String? = null,
+    val shareable: Boolean = true,
     val shareFingerprint: String? = null,
     val reachability: String? = null,
-    val online: Boolean = false,
     val lastSeenAt: Long = 0L,
 ) {
     val normalizedPlatform: String
@@ -94,40 +110,44 @@ internal data class AccountDevice(
     val lastSeenAtMillis: Long
         get() = normalizeEpochMillis(lastSeenAt)
 
-    val isRemoteRelay: Boolean
-        get() = reachability.equals("global", ignoreCase = true) || !relayHostId.isNullOrBlank()
+    val normalizedRelayUrl: String?
+        get() = relayUrl?.let(::normalizePairRelayUrl)
 
-    val isLanReachable: Boolean
-        get() = reachability.equals("lan", ignoreCase = true)
+    val normalizedRelayHostId: String?
+        get() = relayHostId?.trim()?.takeIf { RELAY_HOST_ID_PATTERN.matches(it) }
+
+    val normalizedRelayPin: String?
+        get() = relayPin?.trim()?.takeIf { it.isNotEmpty() }
+
+    val normalizedDirectOrigin: String?
+        get() = directOrigin?.trim()?.takeIf { it.isNotEmpty() }?.let { Origin.parse(it)?.address }
+
+    val normalizedHostPublicKey: String?
+        get() = hostPublicKey?.trim()?.takeIf { Ed25519Verifier.isValidPublicKey(it) }
+
+    val hasRelayEntry: Boolean
+        get() = normalizedRelayUrl != null && normalizedRelayHostId != null
+
+    val hasDirectOriginEntry: Boolean
+        get() = normalizedDirectOrigin != null
+
+    val hasConnectEntry: Boolean
+        get() = hasRelayEntry || hasDirectOriginEntry
+
+    val hasValidHostPublicKey: Boolean
+        get() = normalizedHostPublicKey != null
+
+    val isDirectConnectReady: Boolean
+        get() = shareable && hasConnectEntry && hasValidHostPublicKey
+
+    companion object {
+        private val RELAY_HOST_ID_PATTERN = Regex("^[A-Za-z0-9_-]{1,128}$")
+    }
 }
 
 @Serializable
 internal data class AccountDevicesResponse(
     val devices: List<AccountDevice> = emptyList(),
-)
-
-@Serializable
-internal data class PairRequestRecord(
-    val id: String? = null,
-    val requestId: String? = null,
-    val fromDeviceId: String? = null,
-    val toDeviceId: String? = null,
-    val status: String,
-    val initiatorPubKey: String? = null,
-    val responderPubKey: String? = null,
-    val responderCiphertext: String? = null,
-    val expiresAt: Long? = null,
-) {
-    val resolvedId: String
-        get() = requestId?.takeIf { it.isNotBlank() } ?: id.orEmpty()
-
-    val expiresAtMillis: Long?
-        get() = expiresAt?.let(::normalizeEpochMillis)
-}
-
-@Serializable
-internal data class PairRequestEnvelope(
-    val request: PairRequestRecord? = null,
 )
 
 @Serializable
@@ -152,6 +172,7 @@ internal data class PairPeerSharePayload(
     fun toHostProfileAndToken(
         existingProfile: HostProfile? = null,
         accountDeviceId: String? = null,
+        accountUserId: String? = null,
         shareFingerprint: String? = null,
         nowMillis: Long = System.currentTimeMillis(),
     ): Pair<HostProfile, String> {
@@ -183,12 +204,19 @@ internal data class PairPeerSharePayload(
                     "Invalid peer share SPKI pin"
                 }
             }
+            val cleanTrustDomain = raw.trustDomain?.trim()?.takeIf { it.isNotEmpty() }
+            if (cleanTrustDomain != null) {
+                require(cleanTrustDomain == "official" || cleanTrustDomain == "self-hosted") {
+                    "Invalid peer share trustDomain: $cleanTrustDomain"
+                }
+            }
             val existingEntryPath = existingProfile?.relayV2?.entryPath ?: "/"
             RelayV2Profile(
                 relayUrl = normalizedRelayUrl,
                 hostId = cleanHostId,
                 entryPath = existingEntryPath,
                 pin = cleanPin,
+                trustDomain = cleanTrustDomain,
             )
         }
 
@@ -196,6 +224,8 @@ internal data class PairPeerSharePayload(
             ?: computeShareFingerprint(parsedOrigin.address, cleanToken)
         val resolvedAccountDeviceId = accountDeviceId?.trim()?.takeIf { it.isNotEmpty() }
             ?: existingProfile?.accountDeviceId
+        val resolvedAccountUserId = accountUserId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: existingProfile?.accountUserId
 
         val profile = HostProfile(
             id = existingProfile?.id ?: UUID.randomUUID().toString(),
@@ -204,6 +234,7 @@ internal data class PairPeerSharePayload(
             lastOpenedAtMillis = existingProfile?.lastOpenedAtMillis ?: nowMillis,
             relayV2 = resolvedRelayV2,
             accountDeviceId = resolvedAccountDeviceId,
+            accountUserId = resolvedAccountUserId,
             shareFingerprint = resolvedFingerprint,
         )
         return profile to cleanToken

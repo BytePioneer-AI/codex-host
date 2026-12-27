@@ -45,6 +45,11 @@ import { setSelfHostedRelayUpdateAvailable } from "./update-badge-store.ts";
 import { RelayMigrationBanner } from "./RelayMigrationBanner.tsx";
 import { RelayMigrationModal } from "./RelayMigrationModal.tsx";
 import { subscribeRelayStateChanged } from "./relay-migration-events.ts";
+import {
+  clearCachedWebAccessState,
+  getCachedWebAccessState,
+  setCachedWebAccessState,
+} from "./connect-devices-cache.ts";
 import { ConnectionCard } from "./ConnectionCard.tsx";
 import { MobileGuideCard } from "./MobileGuideCard.tsx";
 import {
@@ -145,7 +150,12 @@ function ShareThisComputerPanel({
   readonly onWebNotRunning?: (() => void) | undefined;
 }): ReactNode {
   const adapter = useConnectDevicesAdapter();
-  const [view, setView] = useState<View>({ kind: "loading" });
+  const [view, setView] = useState<View>(() => {
+    const cached = getCachedWebAccessState(adapter.host);
+    return cached ? { kind: "ready", data: cached } : { kind: "loading" };
+  });
+  const hasReadyDataRef = useRef(view.kind === "ready");
+  hasReadyDataRef.current = view.kind === "ready";
   const [remote, setRemote] = useState(false);
   const [confirming, setConfirming] = useState<ConfirmKind | null>(null);
   const [v2MigrationOpen, setV2MigrationOpen] = useState(false);
@@ -160,16 +170,24 @@ function ShareThisComputerPanel({
   const helpPanelId = useId();
   const requestSeqRef = useRef(0);
   const appliedSeqRef = useRef(0);
-  const restored = useCallback((data: WebAccessState) => {
-    appliedSeqRef.current = ++requestSeqRef.current;
-    setView({ kind: "ready", data });
-  }, []);
-  const applyIfLatest = useCallback((seq: number, data: WebAccessState) => {
-    if (seq > appliedSeqRef.current) {
-      appliedSeqRef.current = seq;
+  const restored = useCallback(
+    (data: WebAccessState) => {
+      appliedSeqRef.current = ++requestSeqRef.current;
+      setCachedWebAccessState(adapter.host, data);
       setView({ kind: "ready", data });
-    }
-  }, []);
+    },
+    [adapter.host],
+  );
+  const applyIfLatest = useCallback(
+    (seq: number, data: WebAccessState) => {
+      if (seq > appliedSeqRef.current) {
+        appliedSeqRef.current = seq;
+        setCachedWebAccessState(adapter.host, data);
+        setView({ kind: "ready", data });
+      }
+    },
+    [adapter.host],
+  );
   const readLatest = useCallback(() => {
     const seq = ++requestSeqRef.current;
     void adapter.accessToken.get().then(
@@ -205,10 +223,19 @@ function ShareThisComputerPanel({
         if (controller.signal.aborted || seq <= appliedSeqRef.current) return;
         if (seq !== requestSeqRef.current) return;
         if (adapter.isWebNotRunningError(cause)) {
+          clearCachedWebAccessState(adapter.host);
           onWebNotRunning?.();
           return;
         }
-        setView(viewOfError(cause));
+        const nextView = viewOfError(cause);
+        if (nextView.kind === "disabled") {
+          clearCachedWebAccessState(adapter.host);
+          setView(nextView);
+          return;
+        }
+        if (!hasReadyDataRef.current) {
+          setView(nextView);
+        }
       },
     );
     return () => {
@@ -439,8 +466,8 @@ function ShareThisComputerPanel({
         }}
         onProbeRelayNodes={
           adapter.accessToken.probeRelayNodes !== undefined
-            ? async () => {
-                const nodes = await adapter.accessToken.probeRelayNodes?.();
+            ? async (options?: { force?: boolean }) => {
+                const nodes = await adapter.accessToken.probeRelayNodes?.(options);
                 await refresh().catch(() => undefined);
                 return nodes;
               }

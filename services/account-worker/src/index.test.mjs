@@ -771,6 +771,57 @@ test("Sync enforces per-object 2 MiB cap, 100-object cap, atomic If-Match, and p
       .first(),
     null,
   );
+
+  // Simulate post-write concurrent quota breach when OVERWRITING an existing key -> restores BOTH D1 metadata AND previous R2 bytes
+  const overwriteHarness = await createTestHarness({
+    envOverrides: {
+      ALLOW_DEV_AUTH: "true",
+      SYNC_QUOTA_BYTES: "100",
+    },
+  });
+  const owCookie = await devLoginAndGetCookie(overwriteHarness);
+  const owAuth = await completeDeviceCodeFlow(overwriteHarness, owCookie);
+  const seedRes = await overwriteHarness.req("/v1/sync/object?key=v1%2Froles.json", {
+    method: "PUT",
+    headers: { authorization: `Bearer ${owAuth.accessToken}` },
+    body: '{"v":1}',
+  });
+  assert.equal(seedRes.status, 200);
+  const seedMeta = await seedRes.json();
+
+  const origOwPut = overwriteHarness.env.SYNC_BUCKET.put.bind(overwriteHarness.env.SYNC_BUCKET);
+  let injectedRace = false;
+  overwriteHarness.env.SYNC_BUCKET.put = async (...args) => {
+    const out = await origOwPut(...args);
+    if (!injectedRace) {
+      injectedRace = true;
+      await overwriteHarness.env.DB.prepare(
+        "INSERT INTO sync_metadata (user_id, object_key, etag, size_bytes, updated_at) VALUES (?, ?, ?, ?, ?)",
+      )
+        .bind(
+          owAuth.user.id,
+          "v1/preferences.json",
+          '"concurrent-ow"',
+          90,
+          overwriteHarness.getNow(),
+        )
+        .run();
+    }
+    return out;
+  };
+
+  const owRaceRes = await overwriteHarness.req("/v1/sync/object?key=v1%2Froles.json", {
+    method: "PUT",
+    headers: { authorization: `Bearer ${owAuth.accessToken}` },
+    body: '{"v":2,"pad":"1234567890"}',
+  });
+  assert.equal(owRaceRes.status, 413);
+  const restoredGet = await overwriteHarness.req("/v1/sync/object?key=v1%2Froles.json", {
+    headers: { authorization: `Bearer ${owAuth.accessToken}` },
+  });
+  assert.equal(restoredGet.status, 200);
+  assert.equal(restoredGet.headers.get("etag"), seedMeta.etag);
+  assert.equal(await restoredGet.text(), '{"v":1}');
   void user;
   void etag;
 });

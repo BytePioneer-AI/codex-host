@@ -118,7 +118,15 @@ import {
   type RendererAdapterStatus,
 } from "./versioned-renderer-adapter.js";
 import type { RendererModelClient } from "./renderer-model-client.js";
-import { createComposerUsageSubscriptions, sameUsageSnapshot } from "./renderer-composer-usage.js";
+import {
+  clearComposerUsage,
+  createComposerUsageSubscriptions,
+  initialComposerUsage,
+  refreshComposerThreadUsage,
+  updateComposerUsage,
+  type ComposerUsage,
+} from "./renderer-composer-usage.js";
+import { rendererUsageControlWantsSubagents } from "./renderer-usage-control.js";
 import { RendererMethodUnavailableError } from "./renderer-request-sender.js";
 import { thinkingOptionsForModel } from "./renderer-model-picker.js";
 import { readClaudePermissionModePreference } from "./renderer-permission-mode-preference.js";
@@ -740,10 +748,11 @@ export function isOwnershipSubmissionBlocked(status: ComposerOwnershipStatus): b
   return status === "loading" || status === "error";
 }
 
-interface MountedComposer {
+interface MountedComposer extends ComposerUsage {
   composer: Element;
   composerId: string;
   control: ComposerAgentControl;
+  renderPending: boolean;
   codexUsageGate: RendererCodexUsageGate;
   codexUsageBanner: RendererNativeProviderUsageBanner;
   modelTarget: readonly unknown[] | null;
@@ -754,9 +763,6 @@ interface MountedComposer {
   threadConfiguration: HarnessModelSelectionState | undefined;
   /** Catalog from the live Session. It can name a Model the Adapter inspection does not list. */
   sessionCatalog: HarnessModelCatalog | undefined;
-  usage: ThreadUsageSnapshot | null;
-  accountCredits: AccountCreditsSnapshot | null;
-  accountBalance: AccountBalanceSnapshot | null;
   accountCreditsSupported: boolean;
   hostId: string | null;
   usageRequestGeneration: number;
@@ -1588,7 +1594,10 @@ export function installRendererBindingProbe(
   const usageRefreshAttempts = new Map<Element, number>();
 
   // Re-read requests that settle while a retained root cannot be classified.
-  const ownershipRecovery = new WeakMap<MountedComposer, number>();
+  const ownershipRecovery = new WeakMap<
+    MountedComposer,
+    { generation: number; fromRoleDraft: boolean }
+  >();
   const modelRecovery = new WeakMap<MountedComposer, number>();
   const isRetainedComposer = (mounted: MountedComposer): boolean =>
     mounted.composer.isConnected &&
@@ -1796,7 +1805,12 @@ export function installRendererBindingProbe(
   const composerHandoffAvailable = (composer: Element, hostId?: string | null): boolean =>
     Boolean(openAdapterHandoff && canOpenAdapterHandoff?.(composer, hostId));
   const renderMounted = (mounted: MountedComposer): void => {
-    if (!isMountedComposer(mounted.composer)) return;
+    mounted.renderPending = !isMountedComposer(mounted.composer);
+    if (mounted.renderPending) {
+      // Recovery renders the latest state. Never replay a previous quota on placement.
+      mounted.control.credits.renderOnPlacement = null;
+      return;
+    }
     restorePendingDraftPreference(mounted);
     const { hostId, composer, control } = mounted;
     const previousPicker = control.picker;
@@ -1840,14 +1854,16 @@ export function installRendererBindingProbe(
       mounted.accountBalance,
       mounted.handoffAvailable,
       mountedRole,
+      mounted.subagentRollup,
     );
     updateUsageGate(mounted, externalSubmissionReady);
-    if (control.usage) {
-      control.usage.onOpen = () => {
-        const exact = controller.get(composer).agent !== "codex";
-        void refreshThreadUsage(mounted, exact ? "exact" : undefined);
-      };
-    }
+    if (control.usage)
+      control.usage.onOpen = () =>
+        void refreshThreadUsage(
+          mounted,
+          controller.get(composer).agent !== "codex" ? "exact" : undefined,
+          true,
+        );
   };
 
   const updateUsageGate = (
@@ -1998,17 +2014,8 @@ export function installRendererBindingProbe(
   };
 
   const renderThreadUsage = (mounted: MountedComposer, result: ThreadUsageInspection): void => {
-    const { usage, accountCredits = null, accountBalance = null } = result;
-    if (
-      sameUsageSnapshot(mounted.usage, usage) &&
-      sameUsageSnapshot(mounted.accountCredits, accountCredits) &&
-      sameUsageSnapshot(mounted.accountBalance, accountBalance)
-    )
-      return;
-    mounted.usage = usage;
-    mounted.accountCredits = accountCredits;
-    mounted.accountBalance = accountBalance;
-    renderMounted(mounted);
+    if (updateComposerUsage(mounted, result) || mounted.renderPending) renderMounted(mounted);
+    else mounted.control.credits.refreshCountdown();
   };
 
   const usageSubscriptions = createComposerUsageSubscriptions(
@@ -2021,6 +2028,7 @@ export function installRendererBindingProbe(
       if (hasExternalThreadUsageEvidence(update)) usageRefreshAttempts.delete(mounted.composer);
       renderThreadUsage(mounted, update);
     },
+    (mounted) => rendererUsageControlWantsSubagents(mounted.control.usage),
   );
 
   /**
@@ -2055,9 +2063,7 @@ export function installRendererBindingProbe(
     const request = { client, generation, pending: true };
     draftUsageRequests.set(mounted, request);
     mounted.draftUsageClient = null;
-    mounted.usage = null;
-    mounted.accountCredits = null;
-    mounted.accountBalance = null;
+    clearComposerUsage(mounted);
     mounted.accountCreditsSupported = false;
     renderMounted(mounted);
     const isCurrent = (): boolean =>
@@ -2100,66 +2106,23 @@ export function installRendererBindingProbe(
     }
   };
 
-  const refreshThreadUsage = async (mounted: MountedComposer, refresh?: "exact"): Promise<void> => {
-    const threadId = threadIdFromComposerModelTarget(mounted.modelTarget);
-    if (!threadId) {
-      await refreshDraftUsage(mounted);
-      return;
-    }
-    if (!modelControl) {
-      mounted.usage = null;
-      mounted.accountCredits = null;
-      mounted.accountBalance = null;
-      usageRefreshAttempts.delete(mounted.composer);
-      renderMounted(mounted);
-      return;
-    }
-    const hostId = mounted.hostId;
-    const client = composerClient(mounted);
-    if (!client) return;
-    const generation = ++mounted.usageRequestGeneration;
-    try {
-      const result = await client.inspectThreadUsage({
-        threadId,
-        ...(refresh ? { refresh } : {}),
-      });
-      if (
-        disposed ||
-        mountedByComposer.get(mounted.composer) !== mounted ||
-        !mounted.composer.isConnected ||
-        mounted.usageRequestGeneration !== generation ||
-        mounted.hostId !== hostId ||
-        composerClient(mounted) !== client ||
-        threadIdFromComposerModelTarget(mounted.modelTarget) !== threadId ||
-        result.threadId !== threadId
-      ) {
-        return;
-      }
-      mounted.accountCreditsSupported = result.accountCreditsSupported ?? false;
-      renderThreadUsage(mounted, result);
-      if (
-        shouldRetryExternalThreadUsage(
-          mounted.accountCreditsSupported,
-          result.usage,
-          result.accountCredits ?? null,
-          result.accountBalance ?? null,
-        )
-      ) {
-        scheduleThreadUsageRefresh(mounted);
-      } else {
-        usageRefreshAttempts.delete(mounted.composer);
-      }
-    } catch (error) {
-      if (
-        mountedByComposer.get(mounted.composer) === mounted &&
-        mounted.usageRequestGeneration === generation &&
-        !(error instanceof RendererMethodUnavailableError) &&
-        shouldRetryExternalThreadUsage(mounted.accountCreditsSupported, null, null)
-      ) {
-        scheduleThreadUsageRefresh(mounted);
-      }
-    }
-  };
+  const refreshThreadUsage = (
+    mounted: MountedComposer,
+    refresh?: "exact",
+    includeSubagents?: boolean,
+  ): Promise<void> =>
+    refreshComposerThreadUsage(mounted, refresh, includeSubagents, {
+      composers: mountedByComposer,
+      hasModelControl: () => modelControl !== null,
+      isDisposed: () => disposed,
+      clientFor: composerClient,
+      refreshDraft: refreshDraftUsage,
+      render: renderMounted,
+      renderUsage: renderThreadUsage,
+      clearRetryAttempts: (composer) => usageRefreshAttempts.delete(composer),
+      shouldRetry: shouldRetryExternalThreadUsage,
+      scheduleRetry: scheduleThreadUsageRefresh,
+    });
 
   const scheduleThreadUsageRefresh = (mounted: MountedComposer): void => {
     if (usageRefreshTimers.has(mounted.composer)) return;
@@ -2271,7 +2234,10 @@ export function installRendererBindingProbe(
     });
   };
 
-  const loadThreadOwnership = async (mounted: MountedComposer): Promise<void> => {
+  const loadThreadOwnership = async (
+    mounted: MountedComposer,
+    fromRoleDraft = false,
+  ): Promise<void> => {
     if (!isMountedComposer(mounted.composer)) return;
     ownershipRecovery.delete(mounted);
     modelRecovery.delete(mounted);
@@ -2357,15 +2323,15 @@ export function installRendererBindingProbe(
         renderMounted(mounted);
         if (mounted.ownershipStatus !== "error") void refreshCommands(mounted);
         sidebarAgentIcons.refresh();
-        // Ownership can already contain Usage, but only usage inspection tells
-        // us whether this (possibly unknown) plugin also supplies account quota.
-        if (mounted.ownershipStatus !== "error") void refreshThreadUsage(mounted);
+        // A Role draft may have missed a quota notification before the new Thread was bound.
+        // Its usage can be read independently even if restoring the owner failed.
+        if (mounted.ownershipStatus !== "error" || fromRoleDraft) void refreshThreadUsage(mounted);
       } else if (
         isRetainedComposer(mounted) &&
         controller.isCurrentOwnershipRequest(mounted.composer, generation) &&
         orbitComposerKind(mounted.composer) === "unknown"
       ) {
-        ownershipRecovery.set(mounted, generation);
+        ownershipRecovery.set(mounted, { generation, fromRoleDraft });
         scheduleScan();
       }
     }
@@ -2399,7 +2365,7 @@ export function installRendererBindingProbe(
       threadIdFromComposerModelTarget(currentTarget) && clearDraftRole(previousTarget, false);
     if (resolution === "transfer") {
       if (roleCreated) {
-        void loadThreadOwnership(mounted);
+        void loadThreadOwnership(mounted, roleCreated);
         return true;
       }
       mounted.ownershipStatus = "ready";
@@ -2415,9 +2381,7 @@ export function installRendererBindingProbe(
       mounted.sessionCatalog = undefined;
       mounted.ownershipStatus = "loading";
       mounted.roleSnapshot = null;
-      mounted.usage = null;
-      mounted.accountCredits = null;
-      mounted.accountBalance = null;
+      clearComposerUsage(mounted);
       mounted.usageRequestGeneration += 1;
       usageRefreshAttempts.delete(mounted.composer);
       if (previousTarget?.[0] === "conversation") renderMounted(mounted);
@@ -4360,9 +4324,7 @@ export function installRendererBindingProbe(
         applyPickerRoles(mounted.control, hostId);
         mounted.modelView = { status: "idle" };
         mounted.permissionModeView = { status: "idle" };
-        mounted.usage = null;
-        mounted.accountCredits = null;
-        mounted.accountBalance = null;
+        clearComposerUsage(mounted);
         mounted.usageRequestGeneration += 1;
         const state = controller.get(mounted.composer);
         if (applyDraftAgentCarrier(mounted.composer, state.agent)) {
@@ -4387,9 +4349,7 @@ export function installRendererBindingProbe(
       mounted.sessionCatalog = undefined;
       mounted.ownershipStatus = "loading";
       mounted.roleSnapshot = null;
-      mounted.usage = null;
-      mounted.accountCredits = null;
-      mounted.accountBalance = null;
+      clearComposerUsage(mounted);
       mounted.usageRequestGeneration += 1;
       usageRefreshAttempts.delete(mounted.composer);
       const timer = usageRefreshTimers.get(mounted.composer);
@@ -4764,6 +4724,7 @@ export function installRendererBindingProbe(
       composer,
       composerId: state.composerId,
       control,
+      renderPending: false,
       codexUsageGate: createRendererCodexUsageGate(composer),
       codexUsageBanner: createRendererNativeProviderUsageBanner(composer),
       nativeInferenceRoute: createRendererNativeInferenceRoute((previous) => {
@@ -4782,9 +4743,7 @@ export function installRendererBindingProbe(
       roleSnapshot: inherited?.roleSnapshot ?? null,
       threadConfiguration: inherited?.threadConfiguration,
       sessionCatalog: inherited?.sessionCatalog,
-      usage: inherited?.usage ?? null,
-      accountCredits: inherited?.accountCredits ?? null,
-      accountBalance: inherited?.accountBalance ?? null,
+      ...initialComposerUsage(inherited),
       accountCreditsSupported: inherited?.accountCreditsSupported ?? false,
       hostId: inherited?.hostId ?? hostId,
       usageRequestGeneration: 0,
@@ -4799,7 +4758,7 @@ export function installRendererBindingProbe(
     renderMounted(mounted);
     sidebarAgentIcons.refresh();
     if (threadIdFromComposerModelTarget(modelTarget) && !inherited) {
-      void loadThreadOwnership(mounted);
+      void loadThreadOwnership(mounted, Boolean(roleCreated));
     } else if (
       threadIdFromComposerModelTarget(modelTarget) &&
       inherited &&
@@ -4890,29 +4849,26 @@ export function installRendererBindingProbe(
         // Unknown roots retain state, but cannot derive targets or retry requests.
         if (kind === "unknown") continue;
         if (refreshTargets) refreshMountedConversationTarget(mounted);
-        const ownershipGeneration = ownershipRecovery.get(mounted);
+        const recovery = ownershipRecovery.get(mounted);
         const modelGeneration = modelRecovery.get(mounted);
         ownershipRecovery.delete(mounted);
         modelRecovery.delete(mounted);
-        const recoverOwnership =
-          ownershipGeneration !== undefined &&
-          controller.isCurrentOwnershipRequest(composer, ownershipGeneration);
-        const recoverModel =
+        if (recovery && controller.isCurrentOwnershipRequest(composer, recovery.generation)) {
+          void loadThreadOwnership(mounted, recovery.fromRoleDraft);
+        } else if (
           modelGeneration !== undefined &&
-          controller.isCurrentModelRequest(composer, modelGeneration);
-        if (
-          recoverOwnership ||
-          (recoverModel && threadIdFromComposerModelTarget(mounted.modelTarget))
+          controller.isCurrentModelRequest(composer, modelGeneration)
         ) {
-          void loadThreadOwnership(mounted);
-        } else if (recoverModel) {
-          void loadExternalCatalog(mounted);
+          if (threadIdFromComposerModelTarget(mounted.modelTarget))
+            void loadThreadOwnership(mounted);
+          else void loadExternalCatalog(mounted);
         }
         const state = controller.get(composer);
         const hideCodexControls = controller.isSwitching(composer) || state.agent !== "codex";
         reconcileComposerNativeControls(mounted.control, hideCodexControls, hideCodexControls);
         showCodexUsageGateStatus(mounted, mounted.codexUsageGate.refresh());
         if (
+          mounted.renderPending ||
           composerHandoffAvailable(composer, rawModelHostId(composer)) !== mounted.handoffAvailable
         ) {
           renderMounted(mounted);

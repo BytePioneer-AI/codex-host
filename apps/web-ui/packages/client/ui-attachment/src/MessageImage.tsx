@@ -4,10 +4,7 @@ import type {
   MessageImageLoader,
   OriginalImageLease,
 } from "@deepseek-ai/dsh-client-ui-conversation/client";
-import {
-  IconLoadingOutlineRegular,
-  IconRefreshOutlineRegular,
-} from "@deepseek-ai/dsh-client-ui-primitives";
+import { IconRefreshOutlineRegular, StateDot } from "@deepseek-ai/dsh-client-ui-primitives";
 import {
   ImageLightbox,
   routeAnnotatedFileToComposer,
@@ -520,7 +517,7 @@ export function MessageImage({
         {src === null ? (
           <span className={css.loading} aria-hidden={loadingThumbnail || undefined}>
             {loadingThumbnail ? (
-              <IconLoadingOutlineRegular className={css.spinner} />
+              <StateDot state="ongoing" size={16} inheritColor />
             ) : (
               labels.loading
             )}

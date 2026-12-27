@@ -25,6 +25,12 @@ interface StoredSubscription {
 export interface PushMessage {
   title: string;
   body: string;
+  /** Stable per-event identifier for cross-transport deduplication. */
+  eventId?: string;
+  /** Stable computer identity that emitted this notification. */
+  hostId?: string;
+  /** Display name of the computer that emitted this notification. */
+  hostName?: string;
   /** Groups and replaces notifications for one Session. */
   tag?: string;
   /** Document-relative URL opened on click. */
@@ -34,17 +40,27 @@ export interface PushMessage {
   kind: "turn" | "approval" | "question" | "error" | "test";
 }
 
+export interface PushNotifierOptions {
+  hostId?: () => string;
+  hostName?: () => string;
+}
+
 const KEYS_FILE = "push-keys.json";
 const SUBSCRIPTIONS_FILE = "push-subscriptions.json";
 
 export class PushNotifier {
   private readonly keys: { publicKey: string; privateKey: string };
   private subscriptions: StoredSubscription[];
+  private readonly hostIdProvider: (() => string) | undefined;
+  private readonly hostNameProvider: (() => string) | undefined;
 
   constructor(
     private readonly data: DataDir,
     subject = "https://github.com/BytePioneer-AI/codex-host",
+    options: PushNotifierOptions = {},
   ) {
+    this.hostIdProvider = options.hostId;
+    this.hostNameProvider = options.hostName;
     const stored = data.readJson<{ publicKey?: string; privateKey?: string }>(KEYS_FILE, {});
     if (stored.publicKey === undefined || stored.privateKey === undefined) {
       this.keys = webpush.generateVAPIDKeys();
@@ -152,12 +168,18 @@ export class PushNotifier {
       const subscription = this.subscriptions.find((entry) => entry.endpoint === endpoint);
       if (!subscription || (context.auth && subscription.owner !== context.auth.credential))
         return { sent: 0 };
+      const hostId = this.hostIdProvider?.().trim() || undefined;
+      const hostName = this.hostNameProvider?.().trim() || undefined;
       const sent = await this.notify(
         {
           kind: "test",
           title: "通知测试",
           body: "这台设备可以正常接收通知。",
           tag: "codexhost-test",
+          ...(hostId === undefined
+            ? {}
+            : { hostId, url: `./?hostId=${encodeURIComponent(hostId)}` }),
+          ...(hostName === undefined ? {} : { hostName }),
         },
         { endpoint },
       );

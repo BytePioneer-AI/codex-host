@@ -1,6 +1,7 @@
 import { randomUUID } from "@deepseek-ai/dsh-util-crypto";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import { realtimeVoiceApi } from "../api.ts";
+import { reportShellMediaActivity } from "../shell-notifications.ts";
 
 type Phase = "idle" | "connecting" | "connected" | "ending" | "stopFailed";
 export type RealtimeVoiceState = Readonly<{
@@ -36,6 +37,7 @@ export class RealtimeVoice {
   #call: Call | undefined;
   readonly #ending = new Map<SessionId, EndingCall>();
   readonly #listeners = new Set<() => void>();
+  #reportedMediaActive = false;
 
   snapshot = (sessionId: SessionId): RealtimeVoiceState =>
     this.#call?.sessionId === sessionId
@@ -44,12 +46,28 @@ export class RealtimeVoice {
 
   hasActiveCall = (): boolean => this.#call !== undefined;
 
+  hasMediaActivity = (): boolean => {
+    if (this.#call !== undefined) return true;
+    for (const ending of this.#ending.values()) {
+      if (ending.state.phase === "ending") return true;
+    }
+    return false;
+  };
+
   subscribe = (listener: () => void): (() => void) => {
     this.#listeners.add(listener);
     return () => this.#listeners.delete(listener);
   };
 
+  #syncMediaActivity(): void {
+    const active = this.hasMediaActivity();
+    if (active === this.#reportedMediaActive) return;
+    this.#reportedMediaActive = active;
+    reportShellMediaActivity("realtime-voice", active);
+  }
+
   #notify(): void {
+    this.#syncMediaActivity();
     for (const listener of this.#listeners) listener();
   }
 
@@ -228,5 +246,13 @@ export class RealtimeVoice {
       ending,
       call.startRequest.status === "pending" ? call.startRequest.reply : undefined,
     );
+  };
+
+  dispose = (): void => {
+    this.stop();
+    if (this.#reportedMediaActive) {
+      this.#reportedMediaActive = false;
+      reportShellMediaActivity("realtime-voice", false);
+    }
   };
 }

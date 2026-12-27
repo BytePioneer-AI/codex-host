@@ -19,9 +19,11 @@ import type {
 } from "electron";
 
 import {
+  BUILTIN_NOTIFICATION_SOUNDS,
   DEFAULT_NOTIFICATION_SOUND,
   DEFAULT_NOTIFICATION_SOUND_VOLUME,
   SHELL_BUNDLE_ID,
+  type BuiltinNotificationSound,
   type NativeNotificationController,
   type NotificationClickPayload,
   type NotificationMode,
@@ -35,6 +37,7 @@ import {
 } from "../../shared/contracts.js";
 import type { MacosBridge } from "./macos-bridge.js";
 import {
+  isBuiltinNotificationSound,
   isMediaNotificationSound,
   normalizeNotificationSoundVolume,
   parseNotificationSoundPreset,
@@ -54,9 +57,13 @@ const MAX_BODY_CHARS = 500;
 const MAX_TAG_CHARS = 512;
 const MAX_SESSION_ID_CHARS = 512;
 const MAX_ROOM_ID_CHARS = 512;
+const MAX_EVENT_ID_CHARS = 128;
+const EVENT_ID_PATTERN = /^[\x21-\x7e]{1,128}$/u;
 export const RATE_LIMIT_WINDOW_MS = 5_000;
 export const RATE_LIMIT_MAX_SENDS = 10;
 export const SAME_TAG_WINDOW_MS = 1_000;
+export const EVENT_ID_DEDUP_WINDOW_MS = 60_000;
+export const EVENT_ID_DEDUP_MAX_ENTRIES = 256;
 const MAX_RETAINED_NOTIFICATIONS = 32;
 
 export interface NotificationRecord {
@@ -70,6 +77,7 @@ export interface NotificationRecord {
 export interface SanitizedNotification {
   title: string;
   body: string;
+  eventId?: string;
   tag: string | null;
   sessionId: string | null;
   roomId: string | null;
@@ -81,7 +89,30 @@ export function parseNotificationMode(raw: unknown): NotificationMode {
   return raw === "badge" || raw === "both" ? raw : "banner";
 }
 
-export function loadNotificationRecord(dataDir: string): NotificationRecord {
+// Saved synthesized presets predate the platform-specific Codex menu.
+const LEGACY_SOUNDS = new Map<string, BuiltinNotificationSound>([
+  ["chime", "default"],
+  ["bell", "classic"],
+  ["ping", "Ping"],
+  ["pop", "Pop"],
+  ["drop", "Tink"],
+]);
+
+function restoreSound(
+  raw: unknown,
+  presets: readonly BuiltinNotificationSound[],
+): NotificationSoundPreset {
+  const legacy = typeof raw === "string" ? LEGACY_SOUNDS.get(raw) : undefined;
+  const preset = legacy ?? parseNotificationSoundPreset(raw);
+  return isBuiltinNotificationSound(preset) && !presets.includes(preset)
+    ? DEFAULT_NOTIFICATION_SOUND
+    : preset;
+}
+
+export function loadNotificationRecord(
+  dataDir: string,
+  presets: readonly BuiltinNotificationSound[] = BUILTIN_NOTIFICATION_SOUNDS,
+): NotificationRecord {
   try {
     const parsed: unknown = JSON.parse(
       readFileSync(path.join(dataDir, NOTIFICATIONS_FILE), "utf8"),
@@ -101,7 +132,7 @@ export function loadNotificationRecord(dataDir: string): NotificationRecord {
       return {
         enabled: record.enabled,
         mode: parseNotificationMode(record.mode),
-        sound: parseNotificationSoundPreset(record.sound),
+        sound: restoreSound(record.sound, presets),
         soundVolume: normalizeNotificationSoundVolume(record.soundVolume),
         customSoundPath: sanitizeCustomSoundPath(record.customSoundPath),
       };
@@ -159,6 +190,13 @@ function optionalText(value: unknown, maxChars: number): string | null {
   return truncated.length > 0 ? truncated : null;
 }
 
+function optionalEventId(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || trimmed.length > MAX_EVENT_ID_CHARS) return undefined;
+  return EVENT_ID_PATTERN.test(trimmed) ? trimmed : undefined;
+}
+
 export function sanitizeNotificationPayload(
   payload: NotificationSendPayload,
 ): SanitizedNotification | null {
@@ -166,9 +204,11 @@ export function sanitizeNotificationPayload(
     typeof payload?.title === "string" ? truncateChars(payload.title, MAX_TITLE_CHARS) : "";
   const body = typeof payload?.body === "string" ? truncateChars(payload.body, MAX_BODY_CHARS) : "";
   if (title.length === 0 && body.length === 0) return null;
+  const eventId = optionalEventId(payload.eventId);
   return {
     title,
     body,
+    ...(eventId !== undefined ? { eventId } : {}),
     tag: optionalText(payload.tag, MAX_TAG_CHARS),
     sessionId: optionalText(payload.sessionId, MAX_SESSION_ID_CHARS),
     roomId: optionalText(payload.roomId, MAX_ROOM_ID_CHARS),
@@ -200,6 +240,7 @@ export class NotificationState {
   private badgeCount = 0;
   private readonly recentSends: number[] = [];
   private readonly lastSendByTag = new Map<string, number>();
+  private readonly recentEventIds = new Map<string, number>();
 
   constructor(
     record: Pick<NotificationRecord, "enabled" | "mode"> & Partial<NotificationSoundConfig>,
@@ -229,11 +270,6 @@ export class NotificationState {
 
   get customSoundPath(): string | null {
     return this.customSoundPathValue;
-  }
-
-  /** True when the OS notification banner itself should stay silent. */
-  get osBannerSilent(): boolean {
-    return this.soundValue !== "system";
   }
 
   soundConfig(): NotificationSoundConfig {
@@ -315,10 +351,15 @@ export class NotificationState {
   }
 
   /**
-   * Allows at most 10 banners per rolling 5 s window and drops repeats of the
-   * same tag within 1 s. Never allows a banner while banners are disabled.
+   * Allows at most 10 banners per rolling 5 s window, drops repeats of the same
+   * tag within 1 s, and suppresses duplicate `eventId` deliveries within 60 s.
+   * Never allows a banner while banners are disabled.
    */
-  tryAcquireSendSlot(nowMs: number, tag: string | null = null): boolean {
+  tryAcquireSendSlot(
+    nowMs: number,
+    tag: string | null = null,
+    eventId: string | null = null,
+  ): boolean {
     if (!this.bannerEnabled) return false;
     while (this.recentSends.length > 0 && nowMs - this.recentSends[0]! >= RATE_LIMIT_WINDOW_MS) {
       this.recentSends.shift();
@@ -326,11 +367,30 @@ export class NotificationState {
     for (const [key, at] of this.lastSendByTag) {
       if (nowMs - at >= SAME_TAG_WINDOW_MS) this.lastSendByTag.delete(key);
     }
+    for (const [key, at] of this.recentEventIds) {
+      if (nowMs - at >= EVENT_ID_DEDUP_WINDOW_MS) this.recentEventIds.delete(key);
+    }
+    if (eventId !== null && this.recentEventIds.has(eventId)) return false;
     if (this.recentSends.length >= RATE_LIMIT_MAX_SENDS) return false;
     if (tag !== null && this.lastSendByTag.has(tag)) return false;
     this.recentSends.push(nowMs);
     if (tag !== null) this.lastSendByTag.set(tag, nowMs);
+    if (eventId !== null) {
+      this.recentEventIds.set(eventId, nowMs);
+      while (this.recentEventIds.size > EVENT_ID_DEDUP_MAX_ENTRIES) {
+        const oldest = this.recentEventIds.keys().next().value;
+        if (oldest === undefined) break;
+        this.recentEventIds.delete(oldest);
+      }
+    }
     return true;
+  }
+
+  releaseEventId(eventId: string, acquiredAtMs?: number): void {
+    if (acquiredAtMs !== undefined && this.recentEventIds.get(eventId) !== acquiredAtMs) {
+      return;
+    }
+    this.recentEventIds.delete(eventId);
   }
 }
 
@@ -506,7 +566,8 @@ export function createNotificationController(
 ): NotificationController {
   const { platform } = deps;
   const now = deps.now ?? Date.now;
-  const state = new NotificationState(loadNotificationRecord(ctx.dataDir));
+  const presets = deps.soundPlayer?.presets ?? [];
+  const state = new NotificationState(loadNotificationRecord(ctx.dataDir, presets));
   const authorizedCustomPaths = new Set<string>();
   if (state.customSoundPath !== null) {
     authorizedCustomPaths.add(state.customSoundPath);
@@ -569,14 +630,16 @@ export function createNotificationController(
       return persistChain;
     },
 
-    async getState(): Promise<NotificationStatePayload> {
+    async getState(includeSounds = false): Promise<NotificationStatePayload> {
       const permission = await queryPermission();
+      const builtinSounds = includeSounds ? await deps.soundPlayer?.builtinSounds() : undefined;
       return {
         enabled: state.enabled,
         permission,
         mode: state.mode,
         badgeSupported: platform.badgeSupported,
         soundSupported: deps.soundPlayer?.supported === true,
+        ...(builtinSounds !== undefined ? { builtinSounds } : {}),
         sound: state.sound,
         soundVolume: state.soundVolume,
         customSoundPath: state.customSoundPath,
@@ -612,6 +675,13 @@ export function createNotificationController(
     },
 
     async setSound(patch) {
+      if (
+        patch.sound &&
+        isBuiltinNotificationSound(patch.sound) &&
+        !presets.includes(patch.sound)
+      ) {
+        throw new Error("Notification sound is unavailable on this device");
+      }
       const normalizedPatch: NotificationSoundPatch = { ...patch };
       if (
         normalizedPatch.customSoundPath !== undefined &&
@@ -697,7 +767,12 @@ export function createNotificationController(
       const previewBadge = state.badgeEnabled && payload.kind === "test";
       if (!state.bannerEnabled && !previewBadge) return false;
       if ((await queryPermission()) !== "granted") return false;
-      const allowed = state.tryAcquireSendSlot(now(), sanitized.tag);
+      const acquiredAt = now();
+      const allowed = state.tryAcquireSendSlot(
+        acquiredAt,
+        sanitized.tag,
+        sanitized.eventId ?? null,
+      );
       if (!allowed && !previewBadge) return false;
       if (allowed) {
         const soundSnapshot = state.soundConfig();
@@ -708,11 +783,25 @@ export function createNotificationController(
         const playableMedia =
           mediaMode &&
           soundSnapshot.soundVolume > 0 &&
-          deps.soundPlayer?.resolvePlayableFile(soundSnapshot) !== null;
-        const silent = explicitSilent || playableMedia;
-        await platform.show({ ...sanitized, ...(silent ? { silent: true } : {}) });
-        if (playableMedia) {
-          void deps.soundPlayer?.play(soundSnapshot).catch(() => {});
+          (await deps.soundPlayer?.resolvePlayableFile(soundSnapshot)) != null;
+        if (!state.bannerEnabled) {
+          if (sanitized.eventId !== undefined) {
+            state.releaseEventId(sanitized.eventId, acquiredAt);
+          }
+          if (!previewBadge) return false;
+        } else {
+          const silent = explicitSilent || playableMedia;
+          try {
+            await platform.show({ ...sanitized, ...(silent ? { silent: true } : {}) });
+          } catch (error) {
+            if (sanitized.eventId !== undefined) {
+              state.releaseEventId(sanitized.eventId, acquiredAt);
+            }
+            throw error;
+          }
+          if (playableMedia) {
+            void deps.soundPlayer?.play(soundSnapshot).catch(() => {});
+          }
         }
       }
       if (previewBadge && platform.badgeSupported) {
@@ -732,6 +821,10 @@ export function createNotificationController(
       const click = pendingClick;
       pendingClick = null;
       return click;
+    },
+
+    hasPendingClick() {
+      return pendingClick !== null;
     },
 
     dispose() {

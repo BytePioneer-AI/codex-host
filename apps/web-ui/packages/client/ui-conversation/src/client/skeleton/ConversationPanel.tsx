@@ -311,8 +311,10 @@ export function ConversationPanel({
   >([]);
 
   const workspaceRef = useRef<HTMLDivElement | null>(null);
-  const [containerWidth, setContainerWidth] = useState<number>(
-    () => lastObservedWorkspaceWidth ?? (typeof window === "undefined" ? 1280 : window.innerWidth),
+  const [maxPanes, setMaxPanes] = useState<number>(() =>
+    maxPanesForWidth(
+      lastObservedWorkspaceWidth ?? (typeof window === "undefined" ? 1280 : window.innerWidth),
+    ),
   );
   const [resizing, setResizing] = useState(false);
   const [dropOverlay, setDropOverlay] = useState<ActiveDropOverlay | null>(null);
@@ -325,8 +327,9 @@ export function ConversationPanel({
     const applyWidth = (width: number) => {
       if (width <= 0) return;
       lastObservedWorkspaceWidth = width;
-      setContainerWidth((prev) => (prev === width ? prev : width));
-      splitActions.setMaxPanes(maxPanesForWidth(width));
+      const nextMaxPanes = maxPanesForWidth(width);
+      setMaxPanes((prev) => (prev === nextMaxPanes ? prev : nextMaxPanes));
+      splitActions.setMaxPanes(nextMaxPanes);
     };
     applyWidth(el.clientWidth);
     const observer = new ResizeObserver((entries) => {
@@ -345,7 +348,6 @@ export function ConversationPanel({
     };
   }, [splitActions]);
 
-  const maxPanes = maxPanesForWidth(containerWidth);
   const splitCapable = maxPanes >= 2;
 
   useLayoutEffect(() => {

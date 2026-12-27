@@ -10,6 +10,12 @@ export type { ButtonVariant } from "./Button.tsx";
 export { Input } from "./Input.tsx";
 export { NumberInput } from "./NumberInput.tsx";
 export type { NumberInputProps } from "./NumberInput.tsx";
+export { Slider } from "./Slider.tsx";
+export type { SliderPreset, SliderProps } from "./Slider.tsx";
+export { DateField } from "./DateField.tsx";
+export type { DateFieldProps } from "./DateField.tsx";
+export { FormField } from "./FormField.tsx";
+export type { FormFieldProps } from "./FormField.tsx";
 export { ColorPickerPanel } from "./ColorPickerPanel.tsx";
 export type { ColorPickerPanelProps, ColorPreset } from "./ColorPickerPanel.tsx";
 export { Textarea } from "./Textarea.tsx";
@@ -38,6 +44,8 @@ export type { SlidingListHighlightProps } from "./SlidingListHighlight.tsx";
 /* ==================== Overlays, Menus & Feedback ==================== */
 
 export { Menu, MenuItemButton } from "./Menu.tsx";
+export { MenuSubmenu, resolveSubmenuPlacement } from "./MenuSubmenu.tsx";
+export type { MenuSubmenuProps, SubmenuPlacement } from "./MenuSubmenu.tsx";
 export type {
   MenuItemButtonProps,
   MenuEntry,
@@ -60,6 +68,13 @@ export { HoverCard } from "./HoverCard.tsx";
 export { Toast } from "./Toast.tsx";
 export { ImageLightbox } from "./ImageLightbox.tsx";
 export type { ImageLightboxLabels, ImageLightboxNavigation } from "./ImageLightbox.tsx";
+export { ImageCompareStage } from "./ImageCompareStage.tsx";
+export type {
+  ImageCompareItem,
+  ImageCompareMode,
+  ImageCompareStageLabels,
+  ImageCompareStageProps,
+} from "./ImageCompareStage.tsx";
 export {
   ImageLightboxGalleryProvider,
   OPEN_IMAGE_LIGHTBOX_EVENT,
@@ -135,7 +150,13 @@ export type {
   UseControlledImagePreviewOptions,
 } from "./image-downsample/index.ts";
 export { ImageAnnotatorOverlay } from "./ImageAnnotatorOverlay.tsx";
+export type { ImageAnnotatorOverlayProps } from "./ImageAnnotatorOverlay.tsx";
 export type { ImageAnnotatorProps } from "./ImageAnnotator.tsx";
+export {
+  enterOptionalChunkPreload,
+  isOptionalChunkPreloadActive,
+  withOptionalChunkPreload,
+} from "./optional-chunk-preload.ts";
 export {
   ANNOTATED_IMAGE_INSERT_EVENT,
   ANNOTATION_COLORS,
@@ -194,7 +215,24 @@ export type {
   ZoomPreset,
 } from "./image-viewport-math.ts";
 export { PortalContainerProvider, usePortalContainer } from "./PortalContainer.tsx";
-export { PhoneSidebarProvider, usePhoneSidebar } from "./PhoneSidebarView.tsx";
+export { PhoneSidebarProvider, usePhoneSidebar, usePhoneSidebarOpen } from "./PhoneSidebarView.tsx";
+export {
+  MOBILE_DOWNLOAD_CHUNK_BYTES,
+  bytesToBase64,
+  getMobileDownloadBridge,
+  registerUnifiedBlobDownloadHandler,
+  saveExportedBlob,
+  streamBlobToMobileBridge,
+} from "./mobile-download-bridge.ts";
+export type {
+  MobileDownloadBeginParams,
+  MobileDownloadBridge,
+  MobileDownloadFinishResult,
+  MobileDownloadWriteChunkParams,
+  SaveBlobDownloadRequest,
+  StreamBlobToMobileBridgeOptions,
+  UnifiedBlobDownloadHandler,
+} from "./mobile-download-bridge.ts";
 
 /* ==================== Data Display, Status & Conversation ==================== */
 
@@ -210,6 +248,16 @@ export { DisclosureRow } from "./DisclosureRow.tsx";
 export type { DisclosureRowProps } from "./DisclosureRow.tsx";
 export { TextShimmer } from "./TextShimmer.tsx";
 export type { TextShimmerProps } from "./TextShimmer.tsx";
+export {
+  LoadingSurfaceRegistry,
+  LoadingSurfaceRegistryProvider,
+  RowRunningFocusProvider,
+  SUPPRESSED_ROW_RUNNING_FOCUS,
+  useLoadingSurfaceIds,
+  useRegisterLoadingSurface,
+  useRowRunningFocus,
+} from "./RowRunningFocus.tsx";
+export type { RowRunningFocusValue } from "./RowRunningFocus.tsx";
 export { Skeleton } from "./Skeleton.tsx";
 export type { SkeletonProps } from "./Skeleton.tsx";
 export { ShortcutKeys } from "./ShortcutKeys.tsx";
@@ -356,7 +404,11 @@ export type { UiIconData, UiIconProps } from "./UiIcon.tsx";
 export { FishLogo, FISH_LOGO_PATH, FISH_LOGO_VIEWBOX } from "./FishLogo.tsx";
 export { BrandWordmark } from "./BrandWordmark.tsx";
 export type { BrandWordmarkProps } from "./BrandWordmark.tsx";
-export { RemotePluginIcon } from "./RemotePluginIcon.tsx";
+export {
+  RemotePluginIcon,
+  hasPendingRemotePeerIconRecovery,
+  syncRemotePeerIconAvailability,
+} from "./RemotePluginIcon.tsx";
 export {
   harnessIconSources,
   harnessIconSourcesVersion,
@@ -516,13 +568,25 @@ export {
 export type { SessionRowSizeEntry } from "./chat-scroll/session-row-sizes.ts";
 export {
   estimateMarkdownVisualLines,
+  installTopOverscanMeasureSync,
   isEditableScrollTarget,
   isIOSWebKitBrowser,
   measureExactBlockHeight,
+  measureRowWithTopOverscanSync,
   measureVirtualRowHeight,
   OLDER_HISTORY_PREFETCH_PX,
   readResizeObserverBoxSize,
   useRetainedKeySequence,
   VIRTUAL_WINDOW_OVERSCAN,
+  type TopOverscanSyncVirtualizer,
 } from "./chat-scroll/virtual-helpers.ts";
 export type { VirtualRowMeasurerInstance } from "./chat-scroll/virtual-helpers.ts";
+export {
+  createShellResizeDeferrer,
+  isShellResizing,
+  observeShellResize,
+  observeVerticalScrollRect,
+  SHELL_APP_SELECTOR,
+  SHELL_RESIZE_SELECTOR,
+} from "./shell-resize.ts";
+export type { ShellResizeDeferrer } from "./shell-resize.ts";

@@ -114,6 +114,7 @@ import {
 } from "./group-member-tree.ts";
 import { ThreadTreeRows, GroupThreadTreeBranch } from "./ThreadTreeControls.tsx";
 import { AnimatedRows } from "./AnimatedRows.tsx";
+import { markScrollContainerScrolling } from "./sidebar-hover.ts";
 import {
   focusSidebarTabStop,
   navigateSidebar,
@@ -3217,11 +3218,7 @@ function WorkspaceBrowserContent({
   }, []);
 
   const onScroll: UIEventHandler<HTMLDivElement> = ({ currentTarget: node }) => {
-    node.dataset.scrolling = "true";
-    window.clearTimeout(scrollTimer.current);
-    scrollTimer.current = window.setTimeout(() => {
-      delete node.dataset.scrolling;
-    }, 900);
+    scrollTimer.current = markScrollContainerScrolling(node, scrollTimer.current);
     const state = scrollState.current;
     if (!wide || state?.key !== scrollKey || state.node !== node) return;
     const top = node.scrollTop;

@@ -1586,3 +1586,59 @@ test("disabledReadHooksPath uses NUL on win32 and /dev/null on POSIX platforms",
   assert.equal(disabledReadHooksPath("darwin"), "/dev/null");
   assert.equal(disabledReadHooksPath("linux"), "/dev/null");
 });
+
+test("status refcounts caller AbortSignals so aborting one caller keeps sibling alive and aborting all aborts flight", async () => {
+  const repo = await initTempRepo("ch-web-git-signal-");
+  try {
+    const releaseFirst = Promise.withResolvers<void>();
+    const releaseSecond = Promise.withResolvers<void>();
+    let resolveCalls = 0;
+    const observedSignals: Array<AbortSignal | undefined> = [];
+    const git = new WebGit({
+      fileWorkspaceRoot: () => undefined,
+      ensureLocalWorkspaceRoot: async () => {
+        resolveCalls += 1;
+        if (resolveCalls === 1) await releaseFirst.promise;
+        else if (resolveCalls === 2) await releaseSecond.promise;
+        return repo;
+      },
+    });
+    const originalCompute = (
+      git as unknown as {
+        computeStatus: (root: string, signal?: AbortSignal) => Promise<WebGitStatusResult>;
+      }
+    ).computeStatus.bind(git);
+    (
+      git as unknown as {
+        computeStatus: (root: string, signal?: AbortSignal) => Promise<WebGitStatusResult>;
+      }
+    ).computeStatus = (root, signal) => {
+      observedSignals.push(signal);
+      return originalCompute(root, signal);
+    };
+
+    const callerA = new AbortController();
+    const callerB = new AbortController();
+    const firstA = git.status("s1", callerA.signal);
+    const firstB = git.status("s1", callerB.signal);
+    callerA.abort();
+    await assert.rejects(firstA, /Abort/iu);
+    releaseFirst.resolve();
+    const statusB = await firstB;
+    assert.equal(statusB.isGitRepo, true);
+    assert.equal(resolveCalls, 1);
+    assert.equal(observedSignals[0]?.aborted, false);
+
+    // When the sole caller aborts, the shared flight clears and a subsequent call starts fresh.
+    const sole = new AbortController();
+    const abortedCall = git.status("s1", sole.signal);
+    sole.abort();
+    await assert.rejects(abortedCall, /Abort/iu);
+    releaseSecond.resolve();
+    const recovered = await git.status("s1");
+    assert.equal(recovered.isGitRepo, true);
+    assert.equal(resolveCalls, 3);
+  } finally {
+    await rm(repo, { recursive: true, force: true });
+  }
+});

@@ -9,7 +9,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use codexhost_platform::{
-    ProcessIdentity, configure_detached_service_command, process_instance, terminate_process_tree,
+    ProcessIdentity, configure_detached_service_command, node_entrypoint_path, process_instance,
+    terminate_process_tree,
 };
 use serde::{Deserialize, Serialize};
 
@@ -90,7 +91,7 @@ fn spawn_command(
     data: &Path,
     mode: LaunchMode,
 ) -> Result<Command, Box<dyn Error>> {
-    let mut command = Command::new(&shell.executable);
+    let mut command = Command::new(node_entrypoint_path(&shell.executable));
     command
         .args(shell.arguments(mode))
         .env_remove(ELECTRON_RUN_AS_NODE_ENV);
@@ -109,20 +110,24 @@ fn shell_environment(
     data: &Path,
     shell: &ShellLaunch,
 ) -> Result<Vec<(OsString, OsString)>, Box<dyn Error>> {
-    let launcher_executable = std::env::current_exe()?.canonicalize()?;
+    let launcher_executable = node_entrypoint_path(&std::env::current_exe()?.canonicalize()?);
+    let data = node_entrypoint_path(data);
     let mut environment = vec![
         (
             LAUNCHER_EXECUTABLE_ENV.into(),
             launcher_executable.clone().into_os_string(),
         ),
-        (DATA_DIRECTORY_ENV.into(), data.as_os_str().to_owned()),
+        (DATA_DIRECTORY_ENV.into(), data.into_os_string()),
     ];
     if let Some(app_dir) = shell
         .app_dir
         .as_ref()
         .filter(|_| !shell.is_stock_electron())
     {
-        environment.push((SHELL_APP_DIR_ENV.into(), app_dir.as_os_str().to_owned()));
+        environment.push((
+            SHELL_APP_DIR_ENV.into(),
+            node_entrypoint_path(app_dir).into_os_string(),
+        ));
     }
     if !crate::installation_layout::is_source_checkout_build(&launcher_executable) {
         environment.extend(crate::npm_update_runtime_environment(std::env::vars_os()));

@@ -3,7 +3,6 @@ import path from "node:path";
 import type { MappingStore } from "@codexhost/mapping-store";
 import {
   DEFAULT_GROUP_MAX_AGENT_HOPS,
-  GROUP_MEMORY_MAX_BYTES,
   GROUP_NOTICE_MAX_LENGTH,
   encodeGroupMaxAgentHops,
   formatRoleModel,
@@ -94,6 +93,12 @@ import {
   type ThreadHandoffReboundGroup,
 } from "@codexhost/shared-contracts";
 import { DelegationControlError } from "./delegation-types.js";
+import {
+  applyGroupLeaderUpdate,
+  applyGroupRoomOptionalSettings,
+  initialGroupRoomOptionalSettings,
+  resolveGroupPostTargetsAndRecipients,
+} from "./group-room-settings.js";
 import { codexhostDataDirectory } from "./external-clients.js";
 import type { TurnNotificationClassification } from "./client-channel-events.js";
 import {
@@ -102,14 +107,13 @@ import {
   startWithDelegationWorktree,
 } from "./delegation-worktree.js";
 import { resolvePathComparison, resolvePathComparisonKey } from "./delegation-worktree-paths.js";
-import { packGroupContextWithImages, type GroupMemberActivity } from "./group-context-packer.js";
+import type { GroupMemberActivity } from "./group-context-packer.js";
 import { GroupRoomLocks } from "./group-room-locks.js";
 import {
   ThreadBindingLock,
   addGroupMemberFromCli,
   assertGroupCliMemoryReadAccess,
   assertGroupCliMemoryWriteAccess,
-  authorizeGroupCliLeaderReset,
   createGroupRoomFromCli,
   deleteGroupRoomFromCli,
   listGroupRoomsForThread,
@@ -128,10 +132,6 @@ import { buildGroupQuestionAnswerWriteback } from "./group-interactions.js";
 import { readGroupAttachmentImage, uploadGroupAttachment } from "./group-attachments.js";
 import { openGroupLocalFile, type GroupLocalFileOpener } from "./group-local-files.js";
 import {
-  backfillFormerSeatThreads,
-  FORMER_SEAT_HISTORY_VERSION,
-} from "./group-former-seat-backfill.js";
-import {
   inspectGroupMembersConfig,
   updateGroupMemberConfig,
   type GroupMemberConfigAccess,
@@ -143,6 +143,12 @@ import {
   type GroupMemberUsageAccess,
 } from "./group-member-usage.js";
 import { canonicalizeAgentGroupMentions, parseGroupMentions } from "./group-mention-parser.js";
+import {
+  buildMemberFailureSystemNotice,
+  buildRelayLimitSystemNotice,
+  sanitizeGroupFailureReason,
+} from "./group-system-notices.js";
+export { sanitizeGroupFailureReason };
 import { type ThreadSummaryReader, withThreadSummaries } from "./group-thread-summaries.js";
 import {
   deliveryWake,
@@ -169,19 +175,18 @@ import {
   type ProjectlessWorkspace,
 } from "./projectless-workspace.js";
 import { roleSnapshot } from "./role-threads.js";
+import { packGroupContextWithSidebarBrowserPrompt } from "./sidebar-browser-prompt.js";
 
 export type GroupRoomStore = Pick<
   MappingStore,
   | "listGroupRooms"
   | "listGroupRoomsStrict"
-  | "listGroupRoomIds"
   | "getGroupRoom"
   | "getGroupRoomStrict"
   | "saveGroupRoom"
   | "deleteGroupRoom"
   | "appendGroupMessage"
   | "readGroupMessages"
-  | "readFormerGroupSeatThreads"
   | "readGroupMemory"
   | "writeGroupMemory"
 >;
@@ -374,10 +379,6 @@ const MAX_DETACHED_STICKY_THREADS = 2048;
 const MAX_PENDING_STICKY_NOTIFICATIONS = 256;
 const RECENT_CLI_DEDUPE_MESSAGES = 20;
 const MAX_SETTLED_TURN_NOTIFICATIONS = 256;
-const GROUP_FAILURE_REASON_MAX_LENGTH = 240;
-const ANSI_ESCAPE_RE =
-  /[\u001b\u009b](?:\][^\u0007\u001b]*(?:\u0007|\u001b\\)|\[[0-?]*[ -/]*[@-~]|[@-Z\\-_])/gu;
-const CONTROL_CHAR_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/gu;
 const now = () => new Date().toISOString();
 const sha256Hex = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
 const invalid = (message: string) => new DelegationControlError("INVALID_ARGUMENT", message);
@@ -421,26 +422,6 @@ export function extractGroupTurnCompletion(
   };
 }
 
-export function sanitizeGroupFailureReason(
-  raw: string | undefined,
-  maxLength = GROUP_FAILURE_REASON_MAX_LENGTH,
-): string {
-  if (typeof raw !== "string") return "";
-  const cleaned = raw
-    .replace(ANSI_ESCAPE_RE, "")
-    .replace(CONTROL_CHAR_RE, " ")
-    .replace(/\s+/gu, " ")
-    .trim();
-  if (!cleaned) return "";
-  const chars = Array.from(cleaned);
-  if (chars.length <= maxLength) return cleaned;
-  if (maxLength <= 1) return "…";
-  return `${chars
-    .slice(0, maxLength - 1)
-    .join("")
-    .trimEnd()}…`;
-}
-
 function replaceSeatThread(
   member: GroupMember,
   target: Pick<GroupMember, "threadId" | "harnessId">,
@@ -459,10 +440,6 @@ function replaceSeatThread(
   member.lastMemoryVersion = 0;
 }
 
-function formatMemberFailureNotice(displayName: string, rawReason: string | undefined): string {
-  const reason = sanitizeGroupFailureReason(rawReason);
-  return reason ? `${displayName} failed to reply: ${reason}` : `${displayName} failed to reply.`;
-}
 const memberThreadKey = (member: Pick<GroupMember, "hostId" | "threadId">) =>
   groupMemberThreadKey(member.hostId, member.threadId);
 const roomMemberKey = (roomId: string, memberId: string) => `${roomId}:${memberId}`;
@@ -514,7 +491,6 @@ function normalizeComparableGroupText(
 
 export class GroupRoomHost {
   readonly #locks: GroupRoomLocks;
-  readonly #backfillAbort = new AbortController();
   readonly #pending = new Map<string, Map<string, Wake>>();
   readonly #flights = new Map<string, Flight>();
   readonly #stickyReplies = new Map<string, StickyReplyTarget>();
@@ -537,6 +513,7 @@ export class GroupRoomHost {
   readonly #stoppingRooms = new Set<string>();
   readonly #pausingRelayRooms = new Set<string>();
   readonly #relayGenerations = new Map<string, number>();
+  readonly #routingGenerations = new Map<string, number>();
   readonly #stopGenerations = new Map<string, number>();
   readonly #roomCurrentEpochs = new Map<string, number>();
   readonly #relayBudgets = new Map<string, number>();
@@ -565,19 +542,8 @@ export class GroupRoomHost {
     this.#locks = new GroupRoomLocks(options.roomLocks);
   }
 
-  backfillFormerSeatThreads(): Promise<void> {
-    return backfillFormerSeatThreads(
-      this.options.store,
-      (roomId, work) => this.#lock(roomId, work),
-      this.#backfillAbort.signal,
-      this.options.changed,
-      this.options.diagnose,
-    );
-  }
-
   close(): void {
     this.#closed = true;
-    this.#backfillAbort.abort();
     this.#clearAllRetries();
     this.#pending.clear();
     this.#flights.clear();
@@ -596,6 +562,7 @@ export class GroupRoomHost {
     this.#stoppingRooms.clear();
     this.#pausingRelayRooms.clear();
     this.#relayGenerations.clear();
+    this.#routingGenerations.clear();
     this.#stopGenerations.clear();
     this.#roomCurrentEpochs.clear();
     this.#relayBudgets.clear();
@@ -1773,11 +1740,8 @@ export class GroupRoomHost {
       ...encodeGroupMaxAgentHops(input.maxAgentHops ?? DEFAULT_GROUP_MAX_AGENT_HOPS),
       lastSeq: 0,
       rosterVersion: 1,
-      formerSeatHistoryVersion: FORMER_SEAT_HISTORY_VERSION,
       memoryVersion: 0,
-      ...(input.memoryMaxBytes !== undefined && input.memoryMaxBytes !== GROUP_MEMORY_MAX_BYTES
-        ? { memoryMaxBytes: input.memoryMaxBytes }
-        : {}),
+      ...initialGroupRoomOptionalSettings(input),
       humanEpoch: 0,
       relayPaused: false,
       pinned: false,
@@ -1910,6 +1874,7 @@ export class GroupRoomHost {
     return this.#locks.run(roomId, interruptsRelays ? "pause" : "normal", async () => {
       const room = await this.#room(roomId);
       const previousLeaderId = room.leaderMemberId;
+      const previousLightweight = room.lightweightMode === true;
       const explicitUnmentionedChange =
         patch.unmentionedMemberId !== undefined || patch.unmentionedPolicy !== undefined;
       if (patch.unmentionedMemberId !== undefined && patch.unmentionedMemberId !== null) {
@@ -1940,50 +1905,12 @@ export class GroupRoomHost {
         if (patch.avatar === null) delete room.avatar;
         else room.avatar = patch.avatar;
       }
-      if (patch.leaderMemberId !== undefined) {
-        if (patch.leaderMemberId === null) {
-          if (room.leaderMemberId !== undefined) {
-            if (
-              !explicitUnmentionedChange &&
-              room.leaderSyncedDefaultMember === true &&
-              room.unmentionedMemberId === room.leaderMemberId
-            ) {
-              delete room.unmentionedMemberId;
-            }
-            delete room.leaderSyncedDefaultMember;
-            delete room.leaderMemberId;
-            room.rosterVersion++;
-            room.leaderClearedRosterVersion = room.rosterVersion;
-          }
-        } else {
-          const leaderCandidate = room.members.find(
-            (m) => m.memberId === patch.leaderMemberId && m.status !== "removed",
-          );
-          if (!leaderCandidate) {
-            throw invalid("The group leader must be a non-removed room member");
-          }
-          if (leaderCandidate.status === "muted") {
-            throw invalid("A muted member cannot be assigned as the group leader");
-          }
-          if (room.leaderMemberId !== patch.leaderMemberId) {
-            room.leaderMemberId = patch.leaderMemberId;
-            delete room.leaderClearedRosterVersion;
-            room.rosterVersion++;
-          } else {
-            delete room.leaderClearedRosterVersion;
-          }
-          if (!explicitUnmentionedChange && room.unmentionedPolicy === "none") {
-            const canAutoSyncDefault =
-              (previousLeaderId === undefined && room.unmentionedMemberId === undefined) ||
-              (room.leaderSyncedDefaultMember === true &&
-                room.unmentionedMemberId === previousLeaderId);
-            if (canAutoSyncDefault) {
-              room.unmentionedMemberId = patch.leaderMemberId;
-              room.leaderSyncedDefaultMember = true;
-            }
-          }
-        }
-      }
+      applyGroupLeaderUpdate(
+        room,
+        patch.leaderMemberId,
+        previousLeaderId,
+        explicitUnmentionedChange,
+      );
       if (patch.allowAgentMentions !== undefined)
         room.allowAgentMentions = patch.allowAgentMentions;
       if (patch.maxAgentHops !== undefined) {
@@ -1992,12 +1919,7 @@ export class GroupRoomHost {
         if (encoded.relayHopLimit === undefined) delete room.relayHopLimit;
         else room.relayHopLimit = encoded.relayHopLimit;
       }
-      if (patch.memoryMaxBytes !== undefined) {
-        if (patch.memoryMaxBytes === GROUP_MEMORY_MAX_BYTES) delete room.memoryMaxBytes;
-        else room.memoryMaxBytes = patch.memoryMaxBytes;
-      }
-      if (patch.pinned !== undefined) room.pinned = patch.pinned;
-      if (patch.relayPaused !== undefined) room.relayPaused = patch.relayPaused;
+      applyGroupRoomOptionalSettings(room, patch);
       validateGroupRoster(room);
       if (interruptsRelays) this.#pausingRelayRooms.add(roomId);
       let saved: GroupRoom;
@@ -2009,6 +1931,12 @@ export class GroupRoomHost {
           this.#wakeRoomPendingThreads(roomId);
         }
         throw error;
+      }
+      if (
+        saved.leaderMemberId !== previousLeaderId ||
+        (saved.lightweightMode === true) !== previousLightweight
+      ) {
+        this.#routingGenerations.set(roomId, (this.#routingGenerations.get(roomId) ?? 0) + 1);
       }
       const maxAgentHops = resolveGroupMaxAgentHops(saved);
       if (interruptsRelays) {
@@ -2226,6 +2154,7 @@ export class GroupRoomHost {
     this.#roomIndexRevisions.set(roomId, ++this.#nextRoomIndexRevision);
     this.#clearPending(roomId, () => true);
     this.#relayGenerations.delete(roomId);
+    this.#routingGenerations.delete(roomId);
     this.#stopGenerations.delete(roomId);
     this.#roomCurrentEpochs.delete(roomId);
     this.#invalidateStickyForRoom(roomId);
@@ -2242,11 +2171,8 @@ export class GroupRoomHost {
     return this.#lock(roomId, () => this.#deleteRoomLocked(roomId));
   }
 
-  deleteFromCli(
-    input: GroupCliDeleteParams,
-    callerThreadId?: string,
-  ): Promise<GroupCliDeleteResult> {
-    return deleteGroupRoomFromCli(input, callerThreadId, {
+  deleteFromCli(input: GroupCliDeleteParams): Promise<GroupCliDeleteResult> {
+    return deleteGroupRoomFromCli(input, {
       store: this.options.store,
       lockRoom: (roomId, work) => this.#lock(roomId, work),
       deleteRoomLocked: (roomId) => this.#deleteRoomLocked(roomId),
@@ -2323,8 +2249,8 @@ export class GroupRoomHost {
     });
   }
 
-  addMemberFromCli(input: GroupCliAddMemberParams, callerThreadId?: string) {
-    return addGroupMemberFromCli(input, callerThreadId, {
+  addMemberFromCli(input: GroupCliAddMemberParams) {
+    return addGroupMemberFromCli(input, {
       getRole: (slug) => this.options.getRole(slug),
       getRemoteRole: this.options.getRemoteRole,
       knownHarnesses: this.options.knownHarnesses,
@@ -2379,6 +2305,9 @@ export class GroupRoomHost {
     }
     validateGroupRoster(room);
     const saved = await this.#save(room);
+    if (clearedLeader) {
+      this.#routingGenerations.set(roomId, (this.#routingGenerations.get(roomId) ?? 0) + 1);
+    }
     if (!wasRemoved && member.status === "removed") {
       const key = memberThreadKey(member);
       this.#bumpMemberBindingGeneration(roomId, memberId);
@@ -2425,11 +2354,8 @@ export class GroupRoomHost {
     return { room: (await this.updateMember({ ...input, status: "removed" })).room };
   }
 
-  removeMemberFromCli(
-    input: GroupCliRemoveMemberParams,
-    callerThreadId?: string,
-  ): Promise<GroupCliRemoveMemberResult> {
-    return removeGroupMemberFromCli(input, callerThreadId, {
+  removeMemberFromCli(input: GroupCliRemoveMemberParams): Promise<GroupCliRemoveMemberResult> {
+    return removeGroupMemberFromCli(input, {
       lockRoom: (roomId, work) => this.#lock(roomId, work),
       getRoom: (roomId) => this.#room(roomId),
       selectSeatMember: (room, target, options) => this.#seatMember(room, target, options),
@@ -3506,24 +3432,8 @@ export class GroupRoomHost {
     );
   }
 
-  /**
-   * `group member reset` entry: with a `callerThreadId` the reset is attributed to that Thread and
-   * must satisfy the leader rules; without one the caller is a dispatch-scoped client or the local
-   * CLI, which keeps the unrestricted behavior the RPC method already has.
-   */
-  resetMemberFromCli(
-    input: GroupCliResetMemberParams,
-    callerThreadId?: string,
-  ): Promise<GroupsResetMemberResult> {
-    return this.#lock(input.roomId, async () => {
-      const room = await this.#room(input.roomId);
-      if (callerThreadId !== undefined) {
-        authorizeGroupCliLeaderReset(room, input, callerThreadId, (r, target, options) =>
-          this.#seatMember(r, target, options),
-        );
-      }
-      return this.#resetMemberLocked(room, input);
-    });
+  resetMemberFromCli(input: GroupCliResetMemberParams): Promise<GroupsResetMemberResult> {
+    return this.resetMember(input);
   }
 
   /** Live Turn state the Host already treats as busy, independent of this room's bookkeeping. */
@@ -3802,7 +3712,7 @@ export class GroupRoomHost {
         : !isAgentSender && /[@＠]!/u.test(input.content)
           ? canonicalizeAgentGroupMentions(input.content, room.members, undefined, true)
           : input.content;
-    const parsed = isPrivateAgentReply
+    const parsed: ReturnType<typeof parseGroupMentions> = isPrivateAgentReply
       ? { memberIds: [], mentionAll: false, addressed: false }
       : parseGroupMentions({
           content,
@@ -3863,30 +3773,28 @@ export class GroupRoomHost {
       : isPrivateAgentReply && sender
         ? [sender.memberId]
         : undefined;
-    let targets = isPrivateAgentReply ? [] : isPrivateUserMessage ? privateTargets : mentioned;
-    if (
-      !isPrivateAgentReply &&
-      sender &&
-      room.leaderMemberId !== undefined &&
-      sender.memberId !== room.leaderMemberId
-    ) {
-      // In leader mode, non-leader members may only auto-wake the group leader (no peer-to-peer relays).
-      targets = targets.filter((m) => m.memberId === room.leaderMemberId);
-    }
-    if (!isAgentSender && !isPrivateUserMessage && !hasExplicitTarget) {
-      targets =
-        input.replyToSeq !== undefined && input.replyWake === false
-          ? []
-          : replyTargetMember !== undefined
-            ? [replyTargetMember]
-            : room.unmentionedMemberId !== undefined
-              ? active.filter((m) => m.memberId === room.unmentionedMemberId)
-              : room.unmentionedPolicy === "all"
-                ? active
-                : room.unmentionedPolicy === "last_speaker"
-                  ? active.filter((m) => m.memberId === room.lastSpeakerMemberId)
-                  : [];
-    }
+    const routing = resolveGroupPostTargetsAndRecipients({
+      room,
+      active,
+      mentioned,
+      privateTargets,
+      senderMemberId: sender?.memberId,
+      isAgentSender,
+      isPrivateUserMessage,
+      isPrivateAgentReply,
+      mentionAll,
+      addressedMemberIds: [
+        ...parsed.memberIds,
+        ...(parsed.inactiveMemberIds ?? []),
+        ...(input.targetMemberIds ?? []),
+      ],
+      hasExplicitTarget,
+      replyToSeq: input.replyToSeq,
+      replyWake: input.replyWake,
+      replyTargetMember,
+    });
+    let targets = routing.targets;
+    const { recipientMemberIds } = routing;
     if (isAgentSender && !isPrivateAgentReply) {
       if (hasGroupNoReplyDirective(content)) {
         targets = [];
@@ -3959,6 +3867,7 @@ export class GroupRoomHost {
       ...(publishOptions?.directTurn ? { source: "direct_turn" as const } : {}),
       ...(mentionAll ? { mentionAll: true } : {}),
       ...(visibleToMemberIds !== undefined ? { visibleToMemberIds } : {}),
+      ...(recipientMemberIds !== undefined ? { recipientMemberIds } : {}),
       ...(input.replyToSeq !== undefined ? { replyToSeq: input.replyToSeq } : {}),
       ...(triggerSeq !== undefined ? { triggerSeq } : {}),
       ...(publishOptions?.schedule ? { schedule: publishOptions.schedule } : {}),
@@ -4006,11 +3915,19 @@ export class GroupRoomHost {
     }
     if (breaker) {
       room.relayPaused = true;
+      const limitNotice = buildRelayLimitSystemNotice(
+        hopLimitHit
+          ? { reason: "hop", limit: maxAgentHops }
+          : {
+              reason: "budget",
+              limit: maxAgentHops,
+              used: usedRelays,
+              requested: newRelayTargets.length,
+            },
+      );
       await this.#append(room, {
         senderType: "system",
-        content: hopLimitHit
-          ? `Automatic relay reached the ${maxAgentHops}-hop limit. Waiting for human input.`
-          : `Automatic relay reached the ${maxAgentHops}-wake limit for this round (${usedRelays} used, ${newRelayTargets.length} requested). Waiting for human input.`,
+        ...limitNotice,
         mentionedMemberIds: [],
         hopCount: hop,
       });
@@ -4034,9 +3951,15 @@ export class GroupRoomHost {
         this.#pausingRelayRooms.add(room.roomId);
         room.relayPaused = true;
         try {
+          const limitNotice = buildRelayLimitSystemNotice({
+            reason: "budget",
+            limit: maxAgentHops,
+            used: currentUsed,
+            requested: actualNewTargets.length,
+          });
           await this.#append(room, {
             senderType: "system",
-            content: `Automatic relay reached the ${maxAgentHops}-wake limit for this round (${currentUsed} used, ${actualNewTargets.length} requested). Waiting for human input.`,
+            ...limitNotice,
             mentionedMemberIds: [],
             hopCount: hop,
           });
@@ -4359,7 +4282,8 @@ export class GroupRoomHost {
         const { messages: unread } = await this.options.store.readGroupMessages(wake.roomId, {
           fromSeq: member.lastDeliveredSeq + 1,
         });
-        const { messages, supersededBySelfSeq } = wakeMessages(
+        const { messages, supersededBySelfSeq, partialDelivery } = wakeMessages(
+          room,
           unread,
           member,
           threadId,
@@ -4392,20 +4316,19 @@ export class GroupRoomHost {
         const compactedToken = this.#compactedRoomThreads.get(compactionKey) ?? 0;
         const compacted = compactedToken > 0;
         const memoryUnavailable = memoryContent === undefined;
-        const includeMemory =
-          !memoryUnavailable &&
-          (compacted ||
-            activeMember.lastRosterVersion === 0 ||
-            activeMember.lastMemoryVersion !== activeRoom.memoryVersion);
-        const packed = packGroupContextWithImages(activeRoom, activeMember, messages, {
-          ...(memoryContent !== undefined
-            ? { memory: { version: activeRoom.memoryVersion, content: memoryContent } }
-            : {}),
-          includeMemory,
-          forceRules: compacted,
-          activities: this.#roomActivities(activeRoom),
-          ...(supersededBySelfSeq !== undefined ? { supersededBySelfSeq } : {}),
-        });
+        const packed = await packGroupContextWithSidebarBrowserPrompt(
+          this,
+          activeRoom,
+          activeMember,
+          messages,
+          {
+            memoryContent,
+            compacted,
+            activities: this.#roomActivities(activeRoom),
+            supersededBySelfSeq,
+            hostOptions: this.options,
+          },
+        );
         const needsMetadataSync = compacted || activeMember.lastRosterVersion === 0;
         if (packed.unreadMessageCount === 0 && !needsMetadataSync) {
           wakes.delete(key);
@@ -4420,6 +4343,8 @@ export class GroupRoomHost {
           context: packed.context,
           imagePaths: packed.imagePaths,
           bindingGeneration,
+          routingGeneration: this.#routingGenerations.get(wake.roomId) ?? 0,
+          partialDelivery,
           compactedToken,
           memoryDelivered,
           isPrivate: Boolean(wake.private || packed.hasPrivateMessages),
@@ -4433,6 +4358,7 @@ export class GroupRoomHost {
       if (this.#handoffPausedThreads.has(threadId)) return;
       // Claim only at the native send boundary. New posts can cancel or coalesce until then.
       let claimed = false;
+      let routingStale = false;
       let claimedStopGeneration = this.#stopGeneration(wake.roomId);
       const startedWallMs = this.#nowMs();
       const wakeIsScheduleOriginated =
@@ -4460,6 +4386,10 @@ export class GroupRoomHost {
           (wake.hop > 0 && this.#pausingRelayRooms.has(wake.roomId)) ||
           !stillFirst()
         ) {
+          return false;
+        }
+        if ((this.#routingGenerations.get(wake.roomId) ?? 0) !== prepared.routingGeneration) {
+          routingStale = true;
           return false;
         }
         if (!wake.priority && wake.hop > 0 && this.options.isBlocked?.(threadId)) {
@@ -4561,7 +4491,10 @@ export class GroupRoomHost {
               m.status !== "removed",
           );
           if (!room || !member) return;
-          recordWakeDelivery(member, wake, prepared.room.lastSeq);
+          recordWakeDelivery(member, wake, prepared.room.lastSeq, {
+            room,
+            partialDelivery: prepared.partialDelivery,
+          });
           member.lastDeliveredPrivate = prepared.isPrivate;
           member.lastRosterVersion = prepared.room.rosterVersion;
           if (prepared.memoryDelivered) {
@@ -4605,6 +4538,7 @@ export class GroupRoomHost {
           return;
         }
         if (error instanceof GroupWakeSuperseded) {
+          if (routingStale) continue;
           if (!flight.turnId && stillFirst()) {
             wakes.delete(key);
             this.#clearTransientRetryForWake(threadId, key);
@@ -5248,9 +5182,10 @@ export class GroupRoomHost {
         input.flight !== undefined
           ? Boolean(input.flight.isPrivate)
           : await this.#deliveredWindowHasPrivateMessage(room.roomId, member, input.threadId);
+      const failureNotice = buildMemberFailureSystemNotice(displayName, input.rawReason);
       await this.#append(room, {
         senderType: "system",
-        content: formatMemberFailureNotice(displayName, input.rawReason),
+        ...failureNotice,
         mentionedMemberIds: [],
         hopCount: input.hopCount,
         ...(isPrivate ? { visibleToMemberIds: [input.memberId] } : {}),

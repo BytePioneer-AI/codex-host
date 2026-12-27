@@ -1363,6 +1363,9 @@ describe("single official runtime owner", () => {
       await a.client.request("thread/start", {
         cwd: "/repo",
         model: "gpt-5.4",
+        permissions: ":danger-full-access",
+        approvalPolicy: "never",
+        approvalsReviewer: "user",
         config: { model_reasoning_effort: "low", futureSetting: true },
       });
       f.connection(0).emit({

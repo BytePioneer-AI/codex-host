@@ -243,6 +243,8 @@ struct NotificationSettingsView: View {
             return L10n.Notifications.testErrorDisabled
         case "timeout":
             return L10n.Notifications.testErrorTimeout
+        case "gateway_address_blocked":
+            return L10n.Notifications.testErrorGatewayAddressBlocked
         case "unknown":
             return L10n.Notifications.testErrorGeneric
         default:

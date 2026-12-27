@@ -984,4 +984,12 @@ export class TurnProjector {
   get isFinished(): boolean {
     return this.finished;
   }
+
+  /** Remap cached in-flight event sequence coordinates after the underlying log is renumbered. */
+  remapSeqs(seqMap: ReadonlyMap<number, number>): void {
+    for (const tool of this.tools.values()) {
+      const mapped = seqMap.get(tool.callSeq);
+      if (mapped !== undefined) tool.callSeq = mapped;
+    }
+  }
 }

@@ -156,6 +156,51 @@ describe("automatic local CLI credentials", () => {
     expect(result.body.events[0]).toMatchObject({ threadId: "child", outcome: "completed" });
   });
 
+  it("refuses local CLI credentials when a managed session keeps CODEXHOST_THREAD_ID without Runtime credentials", async () => {
+    const f = await start();
+    const incomplete = await cli(["harness", "list"], {
+      ...environment,
+      CODEXHOST_THREAD_ID: "thread-1",
+    });
+    expect(incomplete).toMatchObject({
+      code: 1,
+      body: { error: { code: "RUNTIME_UNREACHABLE" } },
+    });
+    expect(JSON.stringify(incomplete.body)).toContain("CODEXHOST_RUNTIME_TOKEN");
+    expect(f.api.listHarnesses).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, NodeJS.ProcessEnv]>([
+    ["CODEXHOST_CLI_PATH", { CODEXHOST_CLI_PATH: "/launcher/codexhost" }],
+    ["CODEXHOST_CLI_NODE_PATH", { CODEXHOST_CLI_NODE_PATH: "/launcher/node" }],
+    [
+      "CODEXHOST_CLI_PATH and CODEXHOST_CLI_NODE_PATH",
+      { CODEXHOST_CLI_PATH: "/launcher/codexhost", CODEXHOST_CLI_NODE_PATH: "/launcher/node" },
+    ],
+  ])(
+    "keeps local CLI credentials available with %s and no Runtime token",
+    async (_name, pathVariables) => {
+      const f = await start();
+      // Both official launchers set CODEXHOST_CLI_PATH on every CLI command they forward, and an
+      // npm install without its own Node needs the user's CODEXHOST_CLI_NODE_PATH. A path is not a
+      // managed-session identity marker.
+      const launcher = { ...environment, ...pathVariables };
+      expect(await resolveRuntimeConnection(launcher)).toEqual({
+        endpoint: f.server.endpoint,
+        token: f.cliToken,
+        kind: "client",
+      });
+      expect(await cli(["harness", "list"], launcher)).toEqual({
+        code: 0,
+        body: { harnesses: ["pi"] },
+      });
+      // The Thread identity marker still marks a managed Session that lost its Runtime credentials.
+      await expect(
+        resolveRuntimeConnection({ ...launcher, CODEXHOST_THREAD_ID: "thread-1" }),
+      ).rejects.toMatchObject({ code: "RUNTIME_UNREACHABLE" });
+    },
+  );
+
   it("keeps explicit client and Host credentials ahead of local discovery", async () => {
     const f = await start();
     const registered = await f.clients.add("bot");

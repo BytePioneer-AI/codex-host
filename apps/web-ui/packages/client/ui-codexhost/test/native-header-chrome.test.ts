@@ -239,4 +239,57 @@ describe("native-header-chrome", () => {
 
     dispose();
   });
+
+  it("does not trigger layout reads on per-frame stage/drawer transform mutations during phone swipe", async () => {
+    let pending: FrameRequestCallback | undefined;
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      pending = cb;
+      return 1;
+    });
+    const settle = async () => {
+      await Promise.resolve();
+      const cb = pending;
+      pending = undefined;
+      cb?.(0);
+    };
+
+    const { leadingBtn } = mountPhoneHeader();
+    const corner = document.querySelector<HTMLElement>("[data-conversation-header-corner]")!;
+    const stage = document.querySelector<HTMLElement>("[data-phone-stage]")!;
+    const drawer = document.createElement("div");
+    drawer.setAttribute("data-phone-drawer", "");
+    document.querySelector("[data-phone]")!.prepend(drawer);
+
+    const leadingMeasure = vi.spyOn(leadingBtn, "getBoundingClientRect");
+    const cornerMeasure = vi.spyOn(corner, "getBoundingClientRect");
+    const fake = createFakeBridge();
+    const dispose = startNativeHeaderChromeBridge({
+      panelInfo: createPanelInfo(null),
+      targetWindow: window,
+      bridge: fake.bridge,
+    });
+    await settle();
+    expect(fake.states.at(-1)?.visible).toBe(true);
+
+    // Entering stage-active hides native chrome once without reading header geometry.
+    leadingMeasure.mockClear();
+    cornerMeasure.mockClear();
+    stage.setAttribute("data-phone-stage-active", "left");
+    drawer.style.visibility = "visible";
+    await settle();
+    expect(fake.states.at(-1)?.visible).toBe(false);
+    expect(leadingMeasure).not.toHaveBeenCalled();
+    expect(cornerMeasure).not.toHaveBeenCalled();
+
+    // Per-frame transform writes while dragging must not schedule sync or read layout.
+    for (let px = 10; px <= 200; px += 20) {
+      stage.style.transform = `translate3d(${px}px, 0, 0) scale(0.97)`;
+      drawer.style.transform = `translate3d(${-40 + px * 0.2}px, 0, 0)`;
+      await settle();
+    }
+    expect(leadingMeasure).not.toHaveBeenCalled();
+    expect(cornerMeasure).not.toHaveBeenCalled();
+
+    dispose();
+  });
 });

@@ -5195,4 +5195,186 @@ describe("RemoteRelay official multi-node parallel control pool", () => {
     capturedOpts?.serverInfoUpdated?.({ version: "0.60.0", remoteSelfUpdateSupported: true });
     assert.equal(relay.access.v2CustomServerVersion, "0.60.0");
   });
+
+  it("probeV2Nodes() deduplicates in-flight probes, caches results within TTL, and bypasses cache on force: true", async (t) => {
+    const { data, cleanup } = makeTempDataDir();
+    t.after(cleanup);
+    const server = createServer();
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    t.after(() => server.close());
+    const trust = new RequestTrust(undefined);
+    const tokens = new AccessTokenStore(data, "probe-ttl-token");
+
+    const catalog: RelayV2DirectoryNode[] = [
+      { id: "hk-1", url: "https://hk-1.n.chost.dev", tier: "official", healthy: true },
+      { id: "us-1", url: "https://ws.chost.dev", tier: "official", healthy: true },
+    ];
+    let nowMs = 100_000;
+    let fetchCalls = 0;
+    let probeCalls = 0;
+    let hkRtt = 32;
+    let releaseFirstProbe: (() => void) | undefined;
+    let firstProbeGate: Promise<void> | undefined = new Promise<void>((resolve) => {
+      releaseFirstProbe = resolve;
+    });
+
+    const relay = new RemoteRelay(data, true, server, trust, undefined, {
+      probeCacheTtlMs: 60_000,
+      probeNow: () => nowMs,
+      fetchNodes: async () => {
+        fetchCalls += 1;
+        return { ok: true, nodes: catalog };
+      },
+      probeNode: async (url) => {
+        probeCalls += 1;
+        if (firstProbeGate) {
+          await firstProbeGate;
+        }
+        return {
+          reachable: true,
+          rttMs: url.includes("hk-1") ? hkRtt : 120,
+          accepting: true,
+          activeConns: 2,
+          capacity: 100,
+          successCount: 2,
+          totalCount: 2,
+        };
+      },
+    });
+    t.after(() => relay.close());
+
+    // Concurrent calls share a single in-flight directory fetch & probe pass.
+    const p1 = relay.probeV2Nodes();
+    const p2 = relay.probeV2Nodes();
+    await new Promise((r) => setTimeout(r, 15));
+    firstProbeGate = undefined;
+    releaseFirstProbe?.();
+    const [res1, res2] = await Promise.all([p1, p2]);
+    assert.equal(fetchCalls, 1);
+    assert.equal(probeCalls, 2); // 1 probe per node in the 2-node catalog
+    assert.equal(res1.find((n) => n.id === "hk-1")?.rttMs, 32);
+    assert.equal(res2.find((n) => n.id === "hk-1")?.rttMs, 32);
+
+    // Subsequent call within TTL returns cached results without fetching or probing again.
+    nowMs += 30_000;
+    hkRtt = 18;
+    const cached = await relay.probeV2Nodes();
+    assert.equal(fetchCalls, 1);
+    assert.equal(probeCalls, 2);
+    assert.equal(cached.find((n) => n.id === "hk-1")?.rttMs, 32);
+
+    // Explicit manual re-test (`force: true`) via RPC bypasses TTL cache.
+    const rpc = new RpcRegistry();
+    registerRelayRpc(rpc, tokens, relay);
+    const forcedReply = await rpc.dispatch(
+      "codexhost/relayProbeV2Nodes",
+      { args: { force: true } },
+      { credential: LOCAL_CREDENTIAL, local: true },
+    );
+    assert.equal(forcedReply.ok, true);
+    assert.equal(fetchCalls, 2);
+    assert.equal(probeCalls, 4);
+    assert.equal(
+      (forcedReply.ok ? (forcedReply.value as WebRelayV2Node[]) : []).find((n) => n.id === "hk-1")
+        ?.rttMs,
+      18,
+    );
+
+    // After TTL expires, non-force probe refreshes again.
+    nowMs += 61_000;
+    hkRtt = 25;
+    const refreshed = await relay.probeV2Nodes();
+    assert.equal(fetchCalls, 3);
+    assert.equal(probeCalls, 6);
+    assert.equal(refreshed.find((n) => n.id === "hk-1")?.rttMs, 25);
+  });
+
+  it("pushes pre-refreshed relayToken to promoted primary and new aux/pinned channels when migrating self-hosted -> official", async (t) => {
+    const { data, cleanup } = makeTempDataDir();
+    t.after(cleanup);
+    const server = createServer();
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    t.after(() => server.close());
+    const trust = new RequestTrust(undefined);
+
+    let cachedRelayToken: string | undefined;
+    const primaryRefreshAuthCalls: string[] = [];
+    const primaryTokenReadsDuringConnect: Array<string | undefined> = [];
+    const auxTokenReadsOnConnect: Array<string | undefined> = [];
+    const auxRefreshAuthCalls: string[] = [];
+
+    const catalog: RelayV2DirectoryNode[] = [
+      { id: "us-1", url: "https://ws.chost.dev", tier: "official", healthy: true },
+      { id: "jp-1", url: "https://jp-1.n.chost.dev", tier: "official", healthy: true },
+    ];
+    data.writeJson(V2_CATALOG_CACHE_RELATIVE_PATH, {
+      version: 1,
+      savedAt: Date.now(),
+      nodes: catalog,
+    });
+
+    const relay = new RemoteRelay(data, true, server, trust, undefined, {
+      getRelayToken: () => cachedRelayToken,
+      ensureRelayToken: async () => {
+        cachedRelayToken = "fresh-official-relay-token";
+        return cachedRelayToken;
+      },
+      fetchNodes: async () => ({ ok: true, nodes: catalog }),
+      probeNode: async (url) => ({
+        reachable: true,
+        rttMs: url.includes("ws.chost.dev") ? 15 : 60,
+        accepting: true,
+        activeConns: 1,
+        capacity: 100,
+        successCount: 2,
+        totalCount: 2,
+      }),
+      connectV2: (opts): RelayV2ClientHandle => {
+        const isPrimaryCandidate = opts.relayUrl === "https://ws.chost.dev";
+        const isAuxCandidate = opts.relayUrl === "https://jp-1.n.chost.dev";
+        if (isPrimaryCandidate) {
+          primaryTokenReadsDuringConnect.push(opts.getRelayToken?.());
+        } else if (isAuxCandidate) {
+          auxTokenReadsOnConnect.push(opts.getRelayToken?.());
+        }
+        queueMicrotask(() => {
+          opts.registered({ hostId: opts.identity.id, heartbeatIntervalMs: 25_000 });
+        });
+        return {
+          close: () => {},
+          drainForCutover: () => {},
+          activeBridgeCount: () => 0,
+          hasActiveTunnels: () => false,
+          revokeInvalidSessions: () => {},
+          refreshAuth: (token) => {
+            if (isPrimaryCandidate) primaryRefreshAuthCalls.push(token);
+            else if (isAuxCandidate) auxRefreshAuthCalls.push(token);
+          },
+        };
+      },
+    });
+    t.after(() => relay.close());
+
+    // Start in self-hosted Relay v2 mode.
+    relay.setEnabled(true, undefined, {
+      kind: "self-hosted",
+      protocol: "v2",
+      relayUrl: "https://relay.example.test",
+    });
+
+    await relay.beginV2Migration({ kind: "official" });
+    // Before commit, service.json is still self-hosted so initial connectV2 saw undefined token.
+    assert.deepEqual(primaryTokenReadsDuringConnect, [undefined]);
+    assert.equal(cachedRelayToken, "fresh-official-relay-token");
+
+    relay.commitV2Migration({ graceMs: 0 });
+    assert.deepEqual(primaryRefreshAuthCalls, ["fresh-official-relay-token"]);
+
+    // Once official mode is committed, refreshing the catalog spawns aux slots with the token.
+    await relay.refreshV2Nodes(true);
+    assert.deepEqual(auxTokenReadsOnConnect, ["fresh-official-relay-token"]);
+    assert.deepEqual(auxRefreshAuthCalls, []);
+  });
 });

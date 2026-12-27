@@ -28,6 +28,22 @@ def digest(rows):
 def config(value):
     return json.loads(value) if isinstance(value, str) else dict(value or {})
 
+def derived_source(exported, policy):
+    # Canonical local rows rewrite source to 'local' on peer refresh while keeping the
+    # creating surface in created_source/policy; unrouted derived rows must carry an
+    # adoptable local surface so session.resume can bind them.
+    source = exported.get('source')
+    if isinstance(source, str) and source and source != 'local':
+        return source
+    for candidate in (
+        exported.get('created_source'),
+        policy.get('source') if isinstance(policy, dict) else None,
+        policy.get('platform') if isinstance(policy, dict) else None,
+    ):
+        if isinstance(candidate, str) and candidate in LEGACY_LOCAL_SOURCES:
+            return candidate
+    return 'cli'
+
 def user_text(row):
     view = user_originated_turn_view(row)
     if view is None: return None
@@ -127,6 +143,7 @@ try:
         try:
             sid = db.resolve_resume_session_id(public_sid)
             exported, snapshot = capture(db)
+            policy = source_policy(db, sid) if p['operation'] == 'derive' else None
         finally: db.close()
         if p['operation'] in ('read', 'resolve'):
             result = snapshot
@@ -145,10 +162,21 @@ try:
                     raise HistoryFailure('checkpointNotFound', 'Hermes checkpoint no longer matches native history')
                 messages = messages[:boundary['count']]
             child = new_session_id()
+            source = derived_source(exported, policy)
             model_config = config(exported.get('model_config'))
             model_config['_branched_from'] = sid
-            payload = {**exported, 'id': child, 'parent_session_id': sid, 'model_config': model_config,
-                'messages': messages, 'title': None, 'ended_at': None, 'end_reason': None, 'archived': False}
+            if 'reasoning_config' not in model_config and isinstance(policy, dict):
+                policy_cfg = config(policy.get('config_json'))
+                agent_cfg = policy_cfg.get('agent')
+                effort = agent_cfg.get('reasoning_effort') if isinstance(agent_cfg, dict) else None
+                if isinstance(effort, str) and effort:
+                    from hermes_constants import parse_reasoning_effort
+                    reasoning = parse_reasoning_effort(effort)
+                    if reasoning is not None:
+                        model_config['reasoning_config'] = reasoning
+            payload = {**exported, 'id': child, 'source': source, 'parent_session_id': sid,
+                'model_config': model_config, 'messages': messages, 'title': None,
+                'ended_at': None, 'end_reason': None, 'archived': False}
             db = SessionDB()
             imported = False
             try:
@@ -158,7 +186,7 @@ try:
                 imported = True
                 # Native import resets ownership. Fill this NEW row only through the
                 # native COALESCE upsert, preserving source profile and working dir.
-                db.create_session(session_id=child, source=exported.get('source') or 'cli',
+                db.create_session(session_id=child, source=source,
                     cwd=exported.get('cwd'), profile_name=exported.get('profile_name'), parent_session_id=sid)
                 tools = exported.get('tool_names')
                 if isinstance(tools, str): tools = json.loads(tools)

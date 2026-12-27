@@ -1,5 +1,6 @@
 import {
   accountCreditsWindowLabel,
+  formatAccountBalanceAmount,
   formatAccountCreditBalance,
   formatAccountCreditsCompactCountdown,
   formatAccountCreditsResetCountdown,
@@ -29,6 +30,8 @@ export interface RendererCreditsControl {
   trigger: HTMLButtonElement;
   popover: HTMLDivElement;
   anchor: HTMLElement | null;
+  renderOnPlacement: (() => void) | null;
+  refreshCountdown(): void;
   dispose(): void;
   place(anchor: HTMLElement | null): boolean;
 }
@@ -59,6 +62,7 @@ interface RendererCreditsMessages {
   readonly balance: string;
   readonly balanceDetails: string;
   readonly creditBalance: string;
+  readonly creditsUnit: string;
 }
 
 const ENGLISH_CREDITS_MESSAGES: RendererCreditsMessages = Object.freeze({
@@ -79,6 +83,7 @@ const ENGLISH_CREDITS_MESSAGES: RendererCreditsMessages = Object.freeze({
   balance: "Balance",
   balanceDetails: "Account balance details",
   creditBalance: "Credit balance",
+  creditsUnit: "Credits",
 });
 
 const SPANISH_CREDITS_MESSAGES: RendererCreditsMessages = Object.freeze({
@@ -99,6 +104,7 @@ const SPANISH_CREDITS_MESSAGES: RendererCreditsMessages = Object.freeze({
   balance: "Saldo",
   balanceDetails: "Detalles del saldo de la cuenta",
   creditBalance: "Saldo de créditos",
+  creditsUnit: "Créditos",
 });
 const CHINESE_CREDITS_MESSAGES: RendererCreditsMessages = Object.freeze({
   remaining: "剩余",
@@ -118,6 +124,7 @@ const CHINESE_CREDITS_MESSAGES: RendererCreditsMessages = Object.freeze({
   balance: "余额",
   balanceDetails: "账号余额详情",
   creditBalance: "剩余额度",
+  creditsUnit: "积分",
 });
 
 function rendererCreditsMessages(locale: RendererSettingsLocale): RendererCreditsMessages {
@@ -265,13 +272,12 @@ function refreshResetLines(popover: HTMLDivElement): void {
           ? "es"
           : "en";
     const exact = resetLabel(resetsAt, locale, rendererCreditsMessages(locale));
-    if (element.dataset.codexhostResetCompact === "1") {
-      const compact = formatAccountCreditsCompactCountdown(resetsAt, locale, nowMs);
-      element.textContent = `· ${compact ?? exact}`;
-    } else {
-      element.textContent = formatAccountCreditsResetCountdown(resetsAt, locale, nowMs) ?? exact;
-    }
-    element.title = exact;
+    const text =
+      element.dataset.codexhostResetCompact === "1"
+        ? `· ${formatAccountCreditsCompactCountdown(resetsAt, locale, nowMs) ?? exact}`
+        : (formatAccountCreditsResetCountdown(resetsAt, locale, nowMs) ?? exact);
+    if (element.textContent !== text) element.textContent = text;
+    if (element.title !== exact) element.title = exact;
   }
 }
 
@@ -676,7 +682,12 @@ export function mountRendererCreditsControl(composerId: string): RendererCredits
     trigger,
     popover,
     anchor: null,
+    renderOnPlacement: null,
+    refreshCountdown() {
+      if (trigger.getAttribute("aria-expanded") === "true") refreshResetLines(popover);
+    },
     dispose() {
+      control.renderOnPlacement = null;
       closePopover(control);
       if (closeTimer !== null) window.clearTimeout(closeTimer);
       root.remove();
@@ -693,6 +704,7 @@ export function mountRendererCreditsControl(composerId: string): RendererCredits
       if (!anchor?.parentElement) return false;
       const parent = anchor.parentElement;
       if (
+        !control.renderOnPlacement &&
         control.anchor === anchor &&
         placementReference === anchor &&
         root.parentElement === parent &&
@@ -703,6 +715,7 @@ export function mountRendererCreditsControl(composerId: string): RendererCredits
       control.anchor = anchor;
       placementReference = anchor;
       if (root !== anchor) parent.insertBefore(root, anchor);
+      control.renderOnPlacement?.();
       return true;
     },
   };
@@ -747,17 +760,7 @@ export function formatRendererBalance(
   balance: AccountBalanceSnapshot,
   locale: RendererSettingsLocale = "en",
 ): string {
-  try {
-    return new Intl.NumberFormat(locale === "en" ? "en-US" : locale, {
-      style: "currency",
-      currency: balance.currency,
-      currencyDisplay: "narrowSymbol",
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 2,
-    }).format(balance.amount);
-  } catch {
-    return `${balance.amount.toFixed(2)} ${balance.currency}`;
-  }
+  return formatAccountBalanceAmount(balance, locale);
 }
 
 function renderBalanceDetails(
@@ -780,7 +783,10 @@ function renderBalanceDetails(
   label.style.fontSize = "12.5px";
   label.style.fontWeight = "600";
   const currency = document.createElement("div");
-  currency.textContent = `${messages.balance} · ${balance.currency}`;
+  currency.textContent =
+    balance.currency === "credits"
+      ? `${messages.balance} · ${messages.creditsUnit}`
+      : `${messages.balance} · ${balance.currency}`;
   currency.style.fontSize = "11px";
   currency.style.color = "color-mix(in srgb, currentColor 62%, transparent)";
   left.append(label, currency);
@@ -801,7 +807,10 @@ function renderRendererBalanceControl(
 ): boolean {
   const messages = rendererCreditsMessages(locale);
   const formatted = formatRendererBalance(balance, locale);
-  const title = `${balance.label ?? messages.balance} ${messages.balance} ${formatted}`;
+  const title =
+    balance.currency === "credits"
+      ? `${balance.label ?? messages.balance} ${messages.balance} ${formatted} ${messages.creditsUnit}`
+      : `${balance.label ?? messages.balance} ${messages.balance} ${formatted}`;
   const ringSlot = control.trigger.querySelector<HTMLElement>("[data-codexhost-credits-ring]");
   const label = control.trigger.querySelector<HTMLElement>("[data-codexhost-credits-label]");
   if (ringSlot) {
@@ -832,6 +841,12 @@ export function renderRendererCreditsControl(
   locale: RendererSettingsLocale = "en",
   accountBalance: AccountBalanceSnapshot | null = null,
 ): boolean {
+  // The permission slot can disappear while the Composer stays mounted. Keep only the
+  // latest skipped render and discard it on a clear, even if the anchor is still missing.
+  control.renderOnPlacement =
+    !control.anchor?.parentElement && (accountCredits !== null || accountBalance !== null)
+      ? () => renderRendererCreditsControl(control, accountCredits, locale, accountBalance)
+      : null;
   if (accountCredits === null && accountBalance !== null && control.anchor?.parentElement) {
     return renderRendererBalanceControl(control, accountBalance, locale);
   }

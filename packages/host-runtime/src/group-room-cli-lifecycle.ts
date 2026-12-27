@@ -17,7 +17,6 @@ import {
   type GroupCliMemberInput,
   type GroupCliRemoveMemberParams,
   type GroupCliRemoveMemberResult,
-  type GroupCliResetMemberParams,
   type GroupCreateMemberInput,
   type GroupMember,
   type GroupMessage,
@@ -332,20 +331,11 @@ export interface DeleteGroupRoomCliDeps {
 
 export async function deleteGroupRoomFromCli(
   input: GroupCliDeleteParams,
-  callerThreadId: string | undefined,
   deps: DeleteGroupRoomCliDeps,
 ): Promise<GroupCliDeleteResult> {
   const { roomId, archiveThreads } = input;
   const outcome = await deps.lockRoom(roomId, async () => {
     const room = await deps.store.getGroupRoom(roomId);
-    if (callerThreadId !== undefined) {
-      if (!room || room.createdByThreadId !== callerThreadId) {
-        throw new DelegationControlError(
-          "FORBIDDEN",
-          "Only the room creator or a dispatch client can delete this group room",
-        );
-      }
-    }
     if (!room) {
       return { deleted: false, snapshot: null as GroupRoom | null };
     }
@@ -518,7 +508,6 @@ export async function deleteGroupRoomFromCli(
 
 export function addGroupMemberFromCli<T>(
   input: GroupCliAddMemberParams,
-  callerThreadId: string | undefined,
   deps: CliMemberResolveDeps & {
     readonly lockRoom: <R>(roomId: string, work: () => Promise<R>) => Promise<R>;
     readonly getRoom: (roomId: string) => Promise<GroupRoom>;
@@ -527,12 +516,6 @@ export function addGroupMemberFromCli<T>(
 ): Promise<T> {
   return deps.lockRoom(input.roomId, async () => {
     const room = await deps.getRoom(input.roomId);
-    if (callerThreadId !== undefined && room.createdByThreadId !== callerThreadId) {
-      throw new DelegationControlError(
-        "FORBIDDEN",
-        "Only the room creator or a dispatch client can add group members",
-      );
-    }
     const resolved = await resolveCliMemberInput(input.member, deps);
     return deps.addMemberLocked(room, resolved);
   });
@@ -540,7 +523,6 @@ export function addGroupMemberFromCli<T>(
 
 export function removeGroupMemberFromCli(
   input: GroupCliRemoveMemberParams,
-  callerThreadId: string | undefined,
   deps: {
     readonly lockRoom: <R>(roomId: string, work: () => Promise<R>) => Promise<R>;
     readonly getRoom: (roomId: string) => Promise<GroupRoom>;
@@ -557,12 +539,6 @@ export function removeGroupMemberFromCli(
 ): Promise<GroupCliRemoveMemberResult> {
   return deps.lockRoom(input.roomId, async () => {
     const room = await deps.getRoom(input.roomId);
-    if (callerThreadId !== undefined && room.createdByThreadId !== callerThreadId) {
-      throw new DelegationControlError(
-        "FORBIDDEN",
-        "Only the room creator or a dispatch client can remove group members",
-      );
-    }
     const member = deps.selectSeatMember(room, input, {
       allowDisplayName: true,
       removedMessage: "Group member is already removed",
@@ -671,44 +647,4 @@ export function prepareGroupCliPost<TFlight extends GroupCliPostFlightLike>(
         ? room.createdByThreadId
         : undefined,
   };
-}
-
-export function authorizeGroupCliLeaderReset(
-  room: GroupRoom,
-  input: GroupCliResetMemberParams,
-  callerThreadId: string,
-  selectSeatMember: (
-    room: GroupRoom,
-    target: GroupCliResetMemberParams,
-    options: { allowDisplayName: true },
-  ) => GroupMember,
-): void {
-  const caller = room.members.find(
-    (m) => m.hostId === undefined && m.threadId === callerThreadId && m.status !== "removed",
-  );
-  if (!caller) {
-    throw new DelegationControlError(
-      "FORBIDDEN",
-      "The calling Thread is not a member of this room",
-    );
-  }
-  if (room.leaderMemberId === undefined || room.leaderMemberId !== caller.memberId) {
-    throw new DelegationControlError(
-      "FORBIDDEN",
-      "Only the active group leader can reset teammate sessions",
-    );
-  }
-  if (caller.status !== "active") {
-    throw new DelegationControlError(
-      "FORBIDDEN",
-      "Muted group leaders cannot reset teammate sessions",
-    );
-  }
-  const member = selectSeatMember(room, input, { allowDisplayName: true });
-  if (
-    member.memberId === caller.memberId ||
-    (member.hostId === undefined && member.threadId === callerThreadId)
-  ) {
-    throw new DelegationControlError("FORBIDDEN", "The group leader cannot reset its own session");
-  }
 }

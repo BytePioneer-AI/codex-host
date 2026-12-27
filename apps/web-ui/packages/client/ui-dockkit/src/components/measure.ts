@@ -111,6 +111,27 @@ function stripControlFootprint(strip: HTMLElement | null, selector: string): num
 }
 
 /**
+ * Measure the room for chips before the overflow button takes any space.
+ * The chip box and fill trade subpixels when the cap changes, so summing
+ * their widths can make the cap oscillate at fractional zoom.
+ */
+export function stripTabSpace(strip: HTMLElement): number {
+  const style = getComputedStyle(strip);
+  const gap = px(style.columnGap);
+  // The fill always follows the chips, even when there are no controls.
+  let reserved = px(style.paddingLeft) + px(style.paddingRight) + gap;
+  const controls = strip.querySelectorAll<HTMLElement>(
+    ":scope > :is([data-dockkit-add-tab], [data-dockkit-split-control], [data-dockkit-strip-chrome])",
+  );
+  for (const control of controls) {
+    const controlStyle = getComputedStyle(control);
+    const margins = px(controlStyle.marginLeft) + px(controlStyle.marginRight);
+    reserved += control.offsetWidth + margins + gap;
+  }
+  return strip.clientWidth - reserved;
+}
+
+/**
  * Measure every docked pane under `root`.
  * @param root - the docked surface's element.
  * @param splitHiddenWhenBlocked - whether the embedder hides blocked split

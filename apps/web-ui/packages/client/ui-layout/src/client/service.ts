@@ -11,7 +11,7 @@
 import { scopeRelayV2StorageKey } from "@deepseek-ai/dsh-client-store";
 import type { BoundActions, HostObservable } from "@deepseek-ai/dsh-client-ui-slots";
 import type { Branded } from "@deepseek-ai/dsh-brand";
-import type { createLayoutStore, RightbarDefaultWidth } from "./stores.ts";
+import type { createLayoutStore, RightbarDefaultWidth, RightbarFocusPolicy } from "./stores.ts";
 
 const MAIN_PANEL_STORAGE_KEY = "codexhost.web.mainPanel";
 
@@ -80,6 +80,11 @@ export interface ILayout {
   openRightbar(track: boolean, fullscreen: boolean): void;
   /** Report the right panel as hidden: no track, no handle. */
   closeRightbar(): void;
+  /**
+   * Apply or clear a temporary desktop focus policy for the right sidebar without
+   * mutating the user's saved left-sidebar collapse or right-sidebar width preferences.
+   */
+  setRightbarFocus(policy: RightbarFocusPolicy | null): void;
   /**
    * Register a custom main panel's default rightbar width policy (with its own
    * saved drag width separate from the Conversation).
@@ -170,6 +175,11 @@ export class LayoutController implements ILayout {
   /** Report the right panel as hidden: no track, no handle. */
   closeRightbar(): void {
     this.panels.closeRightbar();
+  }
+
+  /** Apply or clear a temporary desktop focus policy for the right sidebar. */
+  setRightbarFocus(policy: RightbarFocusPolicy | null): void {
+    this.panels.setRightbarFocus(policy);
   }
 
   /** Register a main panel's default rightbar width policy and isolated width preference. */

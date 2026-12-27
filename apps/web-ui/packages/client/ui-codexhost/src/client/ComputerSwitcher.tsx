@@ -62,6 +62,7 @@ declare global {
   }
 }
 
+export const COMPUTER_SWITCHER_PEERS_INITIAL_DELAY_MS = 1_200;
 export const HOST_SWITCH_FAILED_EVENT = "codexhost:host-switch-failed";
 export const HOST_SWITCH_INDICATOR_DELAY_MS = 150;
 export const HOST_SWITCH_SLOW_LABEL_MS = 1500;
@@ -414,7 +415,17 @@ export function ComputerSwitcher({
     };
   }, [desktopBridge]);
 
+  const initialPeersTimerRef = useRef<number | null>(null);
+
+  const cancelInitialPeersTimer = useCallback(() => {
+    if (initialPeersTimerRef.current !== null) {
+      window.clearTimeout(initialPeersTimerRef.current);
+      initialPeersTimerRef.current = null;
+    }
+  }, []);
+
   const refreshPeers = useCallback(() => {
+    cancelInitialPeersTimer();
     const generation = ++fetchGenerationRef.current;
     void remotePeersApi
       .list()
@@ -424,19 +435,23 @@ export function ComputerSwitcher({
         }
       })
       .catch(() => undefined);
-  }, []);
+  }, [cancelInitialPeersTimer]);
 
   useEffect(() => {
     if (!connected) return;
-    refreshPeers();
+    initialPeersTimerRef.current = window.setTimeout(() => {
+      initialPeersTimerRef.current = null;
+      refreshPeers();
+    }, COMPUTER_SWITCHER_PEERS_INITIAL_DELAY_MS);
     const onChanged = (): void => refreshPeers();
     window.addEventListener(REMOTE_PEERS_SERVER_CHANGED_EVENT, onChanged);
     window.addEventListener(REMOTE_PEERS_UPDATED_EVENT, onChanged);
     return () => {
+      cancelInitialPeersTimer();
       window.removeEventListener(REMOTE_PEERS_SERVER_CHANGED_EVENT, onChanged);
       window.removeEventListener(REMOTE_PEERS_UPDATED_EVENT, onChanged);
     };
-  }, [connected, refreshPeers]);
+  }, [cancelInitialPeersTimer, connected, refreshPeers]);
 
   const isDesktopRemoteLocked = desktopBridge !== undefined && desktopBridge.navigate === undefined;
 

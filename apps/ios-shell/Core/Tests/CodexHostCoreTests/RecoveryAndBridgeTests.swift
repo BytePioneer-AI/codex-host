@@ -105,6 +105,8 @@ struct RecoveryAndBridgeTests {
         #expect(script.contains("__CODEXHOST_NATIVE_SHELL__ = true"))
         #expect(script.contains("__codexhostMobileHostSwitcher"))
         #expect(script.contains("__codexhostAndroidHostSwitcher"))
+        #expect(script.contains("hardReload: function ()"))
+        #expect(script.contains(#"postToNative({ action: "hardReload" })"#))
         #expect(script.contains("readThemeSource"))
         #expect(script.contains("wss://app.chost.dev"))
         #expect(script.contains("wss://ws.chost.dev"))

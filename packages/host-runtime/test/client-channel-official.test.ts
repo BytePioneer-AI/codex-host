@@ -14,6 +14,7 @@ import { DesktopRequestQueue } from "../src/desktop-request-queue.js";
 import { NativeThreadIdleRelease } from "../src/native-thread-idle-release.js";
 import { ClientChannelEvents } from "../src/client-channel-events.js";
 import { officialCodexModelRef } from "../src/official-codex-model-ref.js";
+import { formatHostSkillsPrompt } from "../src/host-skills-prompt.js";
 import {
   createFixture,
   startPiThread,
@@ -256,6 +257,11 @@ it("routes official and external fork, metadata, queue, configuration, command, 
   const calls = request.mock.calls.length;
   expect(await host.handleClientRequest("turn/start", queuedInput)).toEqual(acceptedQueue);
   expect(request).toHaveBeenCalledTimes(calls);
+  const expectedDeveloperInstructions = formatHostSkillsPrompt({
+    uiCards: true,
+    sidebarBrowser: true,
+    environment: { HOME: home, USERPROFILE: home },
+  });
   await host.handleClientRequest("thread/start", {
     model: { id: "gpt/test" },
     projectlessWorkspace: { prompt: "a new task" },
@@ -264,6 +270,7 @@ it("routes official and external fork, metadata, queue, configuration, command, 
     model: "gpt/test",
     serviceTier: null,
     cwd: expect.stringContaining(path.join(home, "Documents", "Codex")),
+    developerInstructions: expectedDeveloperInstructions,
   });
   // A failed allocation happens before Codex creates a Thread, so it carries the retryable code.
   const projectlessRoot = path.join(home, "Documents", "Codex");
@@ -295,9 +302,13 @@ it("routes official and external fork, metadata, queue, configuration, command, 
     model: "gpt/test",
     serviceTier: "priority",
     cwd: "/workspace",
+    developerInstructions: expectedDeveloperInstructions,
   });
   await host.handleClientRequest("thread/start", { cwd: "/workspace" });
-  expect(request).toHaveBeenLastCalledWith("thread/start", { cwd: "/workspace" });
+  expect(request).toHaveBeenLastCalledWith("thread/start", {
+    cwd: "/workspace",
+    developerInstructions: expectedDeveloperInstructions,
+  });
   expect(await fixture.mappingStore.listThreads()).toHaveLength(1);
 });
 
@@ -607,6 +618,72 @@ it("uses official profiles and waits for settings confirmation; forwards command
     threadId: "official",
     permissions: ":workspace",
     approvalsReviewer: "user",
+  });
+
+  // Selecting Full access must set approvalPolicy: "never" and reset automatic reviewer to "user".
+  settings = { ...settings, approvalPolicy: "on-request", approvalsReviewer: "auto_review" };
+  let fullAccessConfirmed = false;
+  const fullAccess = selectPermission(":danger-full-access").then((reply) => {
+    fullAccessConfirmed = true;
+    return reply;
+  });
+  await vi.waitFor(() => expect(updates[0]?.permissions).toBe(":danger-full-access"));
+  expect(updates.shift()).toEqual({
+    threadId: "official",
+    permissions: ":danger-full-access",
+    approvalPolicy: "never",
+    approvalsReviewer: "user",
+  });
+  // Profile update alone without approvalPolicy: "never" must not settle confirmation.
+  settings = {
+    ...settings,
+    activePermissionProfile: { id: ":danger-full-access" },
+    approvalsReviewer: "user",
+  };
+  notifySettings();
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(fullAccessConfirmed).toBe(false);
+  settings = { ...settings, approvalPolicy: "never" };
+  notifySettings();
+  await expect(fullAccess).resolves.toMatchObject({
+    result: { effectivePermissionModeId: ":danger-full-access" },
+  });
+
+  // Downgrading from Full access ("never") back to :workspace explicitly resets approvalPolicy to "on-request".
+  let downgradeConfirmed = false;
+  const downgrade = selectPermission(":workspace").then((reply) => {
+    downgradeConfirmed = true;
+    return reply;
+  });
+  await vi.waitFor(() => expect(updates[0]?.permissions).toBe(":workspace"));
+  expect(updates.shift()).toEqual({
+    threadId: "official",
+    permissions: ":workspace",
+    approvalPolicy: "on-request",
+  });
+  // Must not confirm while approvalPolicy is still "never".
+  settings = { ...settings, activePermissionProfile: { id: ":workspace" } };
+  notifySettings();
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(downgradeConfirmed).toBe(false);
+  settings = { ...settings, approvalPolicy: "on-request" };
+  notifySettings();
+  await expect(downgrade).resolves.toMatchObject({
+    result: { effectivePermissionModeId: ":workspace" },
+  });
+
+  // When enterprise requirements forbid "never", selecting Full access must NOT inject approvalPolicy: "never".
+  requirements = { allowedApprovalPolicies: ["on-request"] };
+  const policyClamped = selectPermission(":danger-full-access");
+  await vi.waitFor(() => expect(updates[0]?.permissions).toBe(":danger-full-access"));
+  expect(updates.shift()).toEqual({
+    threadId: "official",
+    permissions: ":danger-full-access",
+  });
+  settings = { ...settings, activePermissionProfile: { id: ":danger-full-access" } };
+  notifySettings();
+  await expect(policyClamped).resolves.toMatchObject({
+    result: { effectivePermissionModeId: ":danger-full-access" },
   });
 });
 

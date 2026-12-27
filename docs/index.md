@@ -10,6 +10,7 @@
 | [`project/README.zh-CN.md`](project/README.zh-CN.md) | 中文项目介绍、安装方式和功能概览；维护中文用户入口时阅读。根目录 `README.md` 为英文默认入口。 |
 | [`project/领域术语表.md`](project/领域术语表.md) | Harness、Model、Provider、Account、Thread 等领域术语；命名产品和代码概念前阅读。 |
 | [`../DESIGN.md`](../DESIGN.md) | 跨端 UI 设计底线、两层表面策略（冷静工作面 / 克制光晕舞台）、共享组件目录与参考实现；修改 Web / Renderer / Console 界面前阅读。 |
+| [`development/performance-and-responsiveness.md`](development/performance-and-responsiveness.md) | 本地页面秒开、HTTP/1.1 并发预算、前后端 SWR、60–120fps 交互流畅度规范与可复用原语目录；新增设置页、列表、拖拽/滚动或并发 RPC 前阅读。 |
 
 ## Harness 架构与公共能力
 
@@ -23,6 +24,7 @@
 | [`architecture/custom-agent-roles.md`](architecture/custom-agent-roles.md) | 自定义角色（`角色 / Roles`）的 YAML+Markdown 存储、内置播种、Host RPC、首轮指令注入、不可变 `roleSnapshot`、`--role`/`@role` 委派改写及头像上传与 Web UI 边界；修改角色能力时阅读。 |
 | [`architecture/multi-harness-group-chat.md`](architecture/multi-harness-group-chat.md) | 多 Harness 对等群聊（`群聊 / Group Chat`）的房间持久化、`@handle` 代码块免疫路由、16 KiB 游标增量注入、可配置的接力上限、忙时合并与按成员插话、`group read/post` CLI 及 CH Web 侧栏与直跳交互边界；修改群聊能力时阅读。 |
 | [`architecture/schedules.md`](architecture/schedules.md) | 共享 Host 定时任务（`Schedules`）的纯函数时区/Cron 契约、本地文件存储、单聊排队合并、首次新建复用与每次新建收纳、群聊解除暂停投递、`codexhost schedule` CLI 与 Agent 防呆护栏、Peer Hub 聚合及 CH Web UI 边界；修改定时能力时阅读。 |
+| [`architecture/interactive-ui-cards.md`](architecture/interactive-ui-cards.md) | 会话内交互卡片（`codexhost ui decide` 视觉对比决策卡与 `ui render --mode html` 离线沙箱微应用卡）的契约与独立存储、私有 Skill 与三路首轮轻提示、1:1 节点桥接与群聊内嵌、断网沙箱与受控资产代理及唯一回传边界；修改交互卡片能力时阅读。 |
 | [`architecture/harness-executable-discovery.md`](architecture/harness-executable-discovery.md) | Harness CLI 的跨平台发现、连接页安装指引和 DSH 特殊连接范围；修改安装指引、发现或启动逻辑时阅读。 |
 | [`architecture/harness-session-import.md`](architecture/harness-session-import.md) | 原生会话的本地/远程 Host 导入契约、Broker 转发和恢复边界；扩展导入能力时阅读。 |
 | [`architecture/harness-questions.md`](architecture/harness-questions.md) | 外部 Harness 多选提问卡片、原生单选分流、回答归属与生命周期；修改提问交互时阅读。 |
@@ -135,6 +137,7 @@
 | [`harnesses/pi/pi-fast.md`](harnesses/pi/pi-fast.md) | Pi Codex Fast 闪电开关、别名 Provider 能力判定、自动加载和 priority 请求边界。 |
 | [`harnesses/pi/pi-progress.md`](harnesses/pi/pi-progress.md) | Pi 可见通知、重试状态、流式完成态核对及历史恢复边界。 |
 | [`harnesses/pi/pi-steer.md`](harnesses/pi/pi-steer.md) | Pi 原生插话窗口、拒绝与未知回执、历史和实机 Gate。 |
+| [`harnesses/pi/pi-native-title.md`](harnesses/pi/pi-native-title.md) | Pi 原生会话名（`get_state.sessionName` / `session_info_changed`）透传为侧栏标题、不声明 `nativeAutoTitle` 的原因与发布时机；修改会话标题时阅读。 |
 
 ### OMP
 
@@ -183,7 +186,7 @@
 | [`../apps/android-shell/README.md`](../apps/android-shell/README.md) | Android 轻量原生 APK 壳：免 GMS、多电脑管理、扫码配对、同源 WebView 隔离、构建与安全说明。 |
 | [`product/web-ios-keyboard-composer-alignment.md`](product/web-ios-keyboard-composer-alignment.md) | 待解决问题：iOS Safari 软键盘下输入框与屏幕底部不贴合的实测数据、根因（页面被 iOS 多滚、`visualViewport` 不可用）、无效做法与备选方向；处理手机键盘布局前阅读。 |
 | [`../packages/remote-relay/README.md`](../packages/remote-relay/README.md) | 独立 Relay 的启动参数、部署要求、控制证书重载、协议与流量限制、元数据日志和本机验证；自建 Docker 部署见产品文档。 |
-| [`proposals/herdr-core-terminal-backend.md`](proposals/herdr-core-terminal-backend.md) | 暂缓实施的终端后台调研：现有 DSH/xterm 路径、Alma 证据、Herdr Core 原生契约、输入确认缺口、独立进程生命周期及候选迁移与验收边界。 |
+| [`proposals/herdr-core-terminal-backend.md`](proposals/herdr-core-terminal-backend.md) | 暂缓实施的终端后台调研：现有 DSH/xterm 路径、Herdr Core 原生契约、输入确认缺口、独立进程生命周期及候选迁移与验收边界。 |
 
 ## 账号与 Desktop 产品接入
 

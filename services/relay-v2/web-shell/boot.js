@@ -34,6 +34,21 @@ import {
   classifyAccountDevice,
   findMatchingSavedHostForDevice,
 } from "./account-pair.js";
+import {
+  buildCleanSearchAfterPush,
+  buildNotificationTargetPath,
+  consumeFlashPushNotice,
+  formatShortPushHostId,
+  getCurrentBrowserPushEndpoint,
+  getCurrentBrowserPushSubscription,
+  hasPendingPushRebind,
+  parsePushNavigationSearch,
+  rebindHostWebPushIfPending,
+  resolveSavedHostByPushTarget,
+  rotatePushSubscriptionIfNeeded,
+  saveFlashPushNotice,
+  unsubscribeHostWebPush,
+} from "./push-routing.js";
 import { decodeQrFromImageFile, decodeQrFromSource } from "./qr.js";
 
 const STORAGE_KEY = "codexhost.relayV2.hosts.v1";
@@ -62,6 +77,7 @@ const STREAM_BODY_THRESHOLD = 32 * 1024;
 const MAX_NO_SW_REDIRECT_HOPS = 10;
 const MAX_IMAGE_CACHE_BYTES = 8 * 1024 * 1024;
 const MAX_AV_MEDIA_BYTES = 64 * 1024 * 1024;
+export const RECONNECT_BANNER_GRACE_MS = 3500;
 const SUPPORTS_GZIP_DECOMPRESS = typeof DecompressionStream === "function";
 const NativeWebSocket = globalThis.WebSocket;
 const NativeFetch =
@@ -266,18 +282,20 @@ const I18N = {
     acctRefreshAria: "刷新账号电脑",
     acctSignOutBtn: "退出",
     acctLoadingDevices: "正在加载账号下的电脑…",
-    acctEmptyDevices: "当前账号下暂无在线或近期活跃的电脑，请在电脑端登录 CodexHost 账号。",
+    acctEmptyDevices: "当前账号下暂无已绑定电脑，请在电脑端登录 CodexHost 账号。",
     acctBadgeRelay: "远程中继",
-    acctBadgeLan: "仅局域网",
+    acctBadgeLan: "局域网直连",
     acctBadgeOffline: "离线",
     acctConnectBtn: "直连",
-    acctPairing: "安全配对中…",
+    acctPairing: "正在连接…",
     acctLanOnlyNotice:
-      "「{name}」仅启用局域网访问，未开启远程中继。请在电脑端「设置 → 连接设备」开启远程中继，或在同一局域网下直接访问其局域网地址。",
-    acctOfflineNotice: "「{name}」当前离线，请确认电脑已开机且 CodexHost 正在运行后刷新重试。",
-    acctPairDenied: "配对请求已被取消或拒绝，请重试。",
-    acctPairTimeout: "等待「{name}」响应超时，请确认该电脑在线后重试。",
-    acctPairFailed: "安全配对失败，请稍后重试或改用扫码连接。",
+      "「{name}」尚未上报可用连接入口，请确认电脑端 CodexHost 已开启远程中继或局域网访问。",
+    acctOfflineNotice: "「{name}」当前无法连接，请确认电脑已开机且 CodexHost 正在运行后点击重试。",
+    acctPairDenied: "「{name}」已关闭同账号自动直连，请在电脑端开启或改用扫码连接。",
+    acctHostKeyMissing: "「{name}」尚未升级支持同账号免扫码直连，请升级电脑端后重试。",
+    acctSigInvalid: "「{name}」主机身份签名校验失败，已拦截本次连接。",
+    acctPairTimeout: "「{name}」当前无法连接，请确认电脑已开机且 CodexHost 正在运行后重试。",
+    acctPairFailed: "「{name}」直连失败，请重试或改用扫码连接。",
     acctLoginDenied: "登录已取消或授权被拒绝。",
     acctLoginExpired: "登录配对码已过期，请重新发起登录。",
     acctLoginFailed: "无法连接账号服务，请检查网络后重试。",
@@ -289,6 +307,29 @@ const I18N = {
     acctPlatformWin: "Windows",
     acctPlatformLinux: "Linux",
     acctPlatformOther: "电脑",
+    obSubtitle: "电脑上的 Codex、Claude Code 等智能体，离开电脑也能随时接管。",
+    obAccountTitle: "登录自动发现，或直接扫码",
+    obAccountDetail:
+      "登录 CodexHost 账号即可自动发现名下全部电脑，一键建立端到端加密连接；也可完全免登录使用。",
+    obQrTitle: "电脑端打开二维码",
+    obQrDetail:
+      "在电脑版 CodexHost 打开「设置 → 连接设备」复制链接或扫码，中转仅转发密文，密钥留存本机。",
+    obSignInPrimary: "登录 CodexHost 账号",
+    obContinueWithoutAccount: "暂不登录，扫码或粘贴链接",
+    obTrustNoAccount: "免注册",
+    obTrustRelay: "端到端加密中继",
+    obTrustLocal: "代码留在本机",
+    obBack: "返回",
+    obEmptySignedInTitle: "账号下还没有在线电脑",
+    obEmptySignedInDesc: "在电脑端 CodexHost 登录同一账号并开启远程访问，电脑会自动显示在这里。",
+    obRefreshDevicesBtn: "刷新设备列表",
+    obManualFallback: "扫码或粘贴连接链接",
+    obSectionOnline: "在线电脑",
+    obSectionLocal: "本地电脑",
+    obSectionOffline: "离线电脑",
+    pushUnmatchedNamed: "收到来自「{name}」的通知，但该电脑未保存在此设备上。",
+    pushUnmatchedId: "收到来自未保存电脑（{id}）的通知，请先添加或选择目标电脑。",
+    pushMissingHost: "收到一条未包含电脑标识的旧版通知，请手动选择对应电脑并更新电脑端 CodexHost。",
   },
   en: {
     pageTitle: "CodexHost — Remote Connect",
@@ -440,19 +481,23 @@ const I18N = {
     acctSignOutBtn: "Sign out",
     acctLoadingDevices: "Loading account computers…",
     acctEmptyDevices:
-      "No active computers found under this account yet. Sign in to CodexHost on your computer first.",
+      "No computers bound to this account yet. Sign in to CodexHost on your computer first.",
     acctBadgeRelay: "Relay",
-    acctBadgeLan: "LAN only",
+    acctBadgeLan: "Direct LAN",
     acctBadgeOffline: "Offline",
     acctConnectBtn: "Connect",
-    acctPairing: "Pairing…",
+    acctPairing: "Connecting…",
     acctLanOnlyNotice:
-      '"{name}" is only reachable on LAN without Remote Relay enabled. Enable Remote Relay in Settings → Connect devices on that computer, or open its LAN address directly.',
+      '"{name}" has no reachable connect endpoint yet. Enable Remote Relay or LAN access in CodexHost on that computer.',
     acctOfflineNotice:
-      '"{name}" is currently offline. Confirm the computer is awake with CodexHost running, then refresh.',
-    acctPairDenied: "Pairing request was rejected or cancelled.",
-    acctPairTimeout: 'Timed out waiting for "{name}" to respond. Confirm it is online and retry.',
-    acctPairFailed: "Encrypted pairing failed. Retry or pair with a QR code / link instead.",
+      'Unable to connect to "{name}". Confirm the computer is awake with CodexHost running, then tap to retry.',
+    acctPairDenied: 'Same-account auto-connect is disabled on "{name}".',
+    acctHostKeyMissing:
+      '"{name}" does not support direct account connect yet. Update CodexHost on that computer and retry.',
+    acctSigInvalid: 'Host identity verification failed for "{name}". Connection blocked.',
+    acctPairTimeout:
+      'Unable to connect to "{name}". Confirm the computer is awake with CodexHost running, then retry.',
+    acctPairFailed: 'Direct connect failed for "{name}". Retry or pair with a QR code / link.',
     acctLoginDenied: "Sign-in was cancelled or denied.",
     acctLoginExpired: "Verification code expired. Start sign-in again.",
     acctLoginFailed: "Unable to reach the account service. Check your network and retry.",
@@ -464,6 +509,33 @@ const I18N = {
     acctPlatformWin: "Windows",
     acctPlatformLinux: "Linux",
     acctPlatformOther: "Computer",
+    obSubtitle: "Stay connected to Codex, Claude Code, and your local agents anywhere.",
+    obAccountTitle: "Sign In or Scan Directly",
+    obAccountDetail:
+      "Sign in to automatically discover all your computers with one-tap end-to-end encrypted pairing, or stay completely account-free.",
+    obQrTitle: "Open QR on Your Computer",
+    obQrDetail:
+      "Open Settings → Connect devices in CodexHost on your computer to copy a link or scan a QR code. Keys stay on your device.",
+    obSignInPrimary: "Sign in to CodexHost",
+    obContinueWithoutAccount: "Continue without signing in",
+    obTrustNoAccount: "No sign-up",
+    obTrustRelay: "Encrypted",
+    obTrustLocal: "Code stays local",
+    obBack: "Back",
+    obEmptySignedInTitle: "No Computers in Your Account",
+    obEmptySignedInDesc:
+      "Sign in to the same CodexHost account on your computer with Remote Access enabled, and it will appear here automatically.",
+    obRefreshDevicesBtn: "Refresh Computers",
+    obManualFallback: "Scan QR or Paste Link",
+    obSectionOnline: "Online Computers",
+    obSectionLocal: "Local Computers",
+    obSectionOffline: "Offline Computers",
+    pushUnmatchedNamed:
+      'Notification from "{name}", but this computer is not saved on this device.',
+    pushUnmatchedId:
+      "Notification from an unsaved computer ({id}). Add or select the computer manually.",
+    pushMissingHost:
+      "Received a legacy notification without a computer identity. Select the computer manually and update CodexHost on that computer.",
   },
 };
 
@@ -1835,12 +1907,28 @@ function upsertHost(profile) {
       : typeof existing?.accountDeviceId === "string" && existing.accountDeviceId.trim()
         ? existing.accountDeviceId.trim()
         : "";
+  const accountUserId =
+    typeof cleanIncoming.accountUserId === "string" && cleanIncoming.accountUserId.trim()
+      ? cleanIncoming.accountUserId.trim()
+      : typeof existing?.accountUserId === "string" && existing.accountUserId.trim()
+        ? existing.accountUserId.trim()
+        : "";
   const shareFingerprint =
     typeof cleanIncoming.shareFingerprint === "string" && cleanIncoming.shareFingerprint.trim()
       ? cleanIncoming.shareFingerprint.trim()
       : typeof existing?.shareFingerprint === "string" && existing.shareFingerprint.trim()
         ? existing.shareFingerprint.trim()
         : "";
+  const credentialSource =
+    cleanIncoming.credentialSource === "manual"
+      ? ""
+      : existing
+        ? existing.credentialSource === "account"
+          ? "account"
+          : ""
+        : cleanIncoming.credentialSource === "account"
+          ? "account"
+          : "";
   const entry = {
     ...(existing && typeof existing === "object" ? stripTransientProfileFields(existing) : {}),
     hostId: cleanIncoming.hostId,
@@ -1854,8 +1942,14 @@ function upsertHost(profile) {
     ...(trustDomain ? { trustDomain } : {}),
     ...(platform ? { platform } : {}),
     ...(accountDeviceId ? { accountDeviceId } : {}),
+    ...(accountUserId ? { accountUserId } : {}),
     ...(shareFingerprint ? { shareFingerprint } : {}),
   };
+  if (credentialSource === "account") {
+    entry.credentialSource = "account";
+  } else {
+    delete entry.credentialSource;
+  }
   delete entry.preserveExistingCustomLabel;
   delete entry.clearFallbackKeys;
   if (fallbackKeys.length > 0) {
@@ -1938,6 +2032,7 @@ export function prepareIncomingLinkProfile(
       ...candidate,
       label: rawLabel,
       customLabel: hasNonDefaultIncomingLabel,
+      credentialSource: "manual",
     });
   }
 
@@ -1957,6 +2052,7 @@ export function prepareIncomingLinkProfile(
       customLabel: nextCustomLabel,
       preserveExistingCustomLabel: keepCustom,
       lastConnectedAt: existing.lastConnectedAt ?? null,
+      credentialSource: "manual",
     });
   }
 
@@ -2150,6 +2246,17 @@ function maskAccessKey(key) {
  * without invoking native brand-checked getters/setters and tracks outbound `bufferedAmount`.
  */
 export function createProxiedWebSocketClass(getSession, BaseWebSocket = NativeWebSocket) {
+  const createCloseEvent = (code, reason, wasClean) => {
+    if (typeof CloseEvent === "function") {
+      return new CloseEvent("close", { code, reason, wasClean });
+    }
+    const ev = new Event("close");
+    ev.code = code;
+    ev.reason = reason;
+    ev.wasClean = wasClean;
+    return ev;
+  };
+
   class TunnelWebSocket extends EventTarget {
     static CONNECTING = 0;
     static OPEN = 1;
@@ -2171,13 +2278,14 @@ export function createProxiedWebSocketClass(getSession, BaseWebSocket = NativeWe
       this._onmessage = null;
       this._onerror = null;
       this._onclose = null;
+      this._sendQueue = Promise.resolve();
 
       const session = getSession();
       if (!session) {
         queueMicrotask(() => {
           this._readyState = 3;
           this._emit("error", new Event("error"));
-          this._emit("close", new CloseEvent("close", { code: 1006, reason: "Tunnel inactive" }));
+          this._emit("close", createCloseEvent(1006, "Tunnel inactive", false));
         });
         return;
       }
@@ -2215,11 +2323,7 @@ export function createProxiedWebSocketClass(getSession, BaseWebSocket = NativeWe
           this._readyState = 3;
           this._emit(
             "close",
-            new CloseEvent("close", {
-              code: typeof code === "number" ? code : 1000,
-              reason: reason || "",
-              wasClean: code === 1000,
-            }),
+            createCloseEvent(typeof code === "number" ? code : 1000, reason || "", code === 1000),
           );
         },
       });
@@ -2315,58 +2419,59 @@ export function createProxiedWebSocketClass(getSession, BaseWebSocket = NativeWe
       this.dispatchEvent(event);
     }
 
+    _enqueueSend(byteLen, sendFn) {
+      this._bufferedAmount += byteLen;
+      const run = () => Promise.resolve().then(sendFn);
+      const next = this._sendQueue.then(run, run);
+      this._sendQueue = next.catch(() => {});
+      void next
+        .catch(() => {})
+        .finally(() => {
+          this._bufferedAmount = Math.max(0, this._bufferedAmount - byteLen);
+        });
+    }
+
     send(data) {
       if (this._readyState !== 1 || !this._handle) {
         throw new DOMException("WebSocket is not open", "InvalidStateError");
       }
+      const handle = this._handle;
       if (typeof data === "string") {
         const byteLen = utf8Encode(data).byteLength;
-        this._bufferedAmount += byteLen;
-        void Promise.resolve(this._handle.sendText(data))
-          .catch(() => {})
-          .finally(() => {
-            this._bufferedAmount = Math.max(0, this._bufferedAmount - byteLen);
-          });
+        this._enqueueSend(byteLen, () => handle.sendText(data));
       } else if (typeof Blob !== "undefined" && data instanceof Blob) {
         const byteLen = data.size;
-        this._bufferedAmount += byteLen;
-        void data
-          .arrayBuffer()
-          .then((buf) => this._handle.sendBinary(new Uint8Array(buf)))
-          .catch(() => {})
-          .finally(() => {
-            this._bufferedAmount = Math.max(0, this._bufferedAmount - byteLen);
-          });
+        this._enqueueSend(byteLen, async () => {
+          const buf = await data.arrayBuffer();
+          return handle.sendBinary(new Uint8Array(buf));
+        });
       } else if (data instanceof ArrayBuffer || ArrayBuffer.isView(data)) {
-        const byteLen = data.byteLength;
-        this._bufferedAmount += byteLen;
-        void Promise.resolve(this._handle.sendBinary(data))
-          .catch(() => {})
-          .finally(() => {
-            this._bufferedAmount = Math.max(0, this._bufferedAmount - byteLen);
-          });
+        const copy =
+          data instanceof ArrayBuffer
+            ? new Uint8Array(data).slice()
+            : new Uint8Array(data.buffer, data.byteOffset, data.byteLength).slice();
+        this._enqueueSend(copy.byteLength, () => handle.sendBinary(copy));
       } else {
         const str = String(data);
         const byteLen = utf8Encode(str).byteLength;
-        this._bufferedAmount += byteLen;
-        void Promise.resolve(this._handle.sendText(str))
-          .catch(() => {})
-          .finally(() => {
-            this._bufferedAmount = Math.max(0, this._bufferedAmount - byteLen);
-          });
+        this._enqueueSend(byteLen, () => handle.sendText(str));
       }
     }
 
     close(code = 1000, reason = "") {
       if (this._readyState === 2 || this._readyState === 3) return;
       this._readyState = 2;
-      if (this._handle) {
-        this._handle.close(code, reason);
-      }
-      queueMicrotask(() => {
+      const handle = this._handle;
+      const closeDone = this._sendQueue
+        .catch(() => {})
+        .then(() => {
+          if (handle) handle.close(code, reason);
+        });
+      this._sendQueue = closeDone.catch(() => {});
+      void closeDone.finally(() => {
         if (this._readyState !== 3) {
           this._readyState = 3;
-          this._emit("close", new CloseEvent("close", { code, reason, wasClean: code === 1000 }));
+          this._emit("close", createCloseEvent(code, reason, code === 1000));
         }
       });
     }
@@ -6806,6 +6911,8 @@ export class ShellApp {
     };
     this.view = { kind: "hosts" }; // hosts | connecting | offline | auth-error | error
     this.bannerHost = null;
+    this._bannerTimer = null;
+    this._pendingBannerMode = null;
     this._beamRaf = null;
     this._beamHovered = -1;
     this._beamCardNodes = [];
@@ -6840,8 +6947,19 @@ export class ShellApp {
     this.accountDevicesError = "";
     this.accountLastFetchedAt = 0;
     this.accountNotice = null;
+    this.pushNotice = null;
     this.pairingDeviceId = "";
     this._pairingAbort = null;
+    this._pushUnsubscribe = options.unsubscribeHostWebPush || unsubscribeHostWebPush;
+    this._getPushEndpoint = options.getCurrentBrowserPushEndpoint || null;
+    this._getPushSubscription =
+      options.getCurrentBrowserPushSubscription || getCurrentBrowserPushSubscription;
+    this._getPushRegistration = options.getPushRegistration || null;
+    this._getNotificationPermission =
+      options.getNotificationPermission ||
+      (() => (typeof Notification !== "undefined" ? Notification.permission : "default"));
+    this._rebindHostWebPush = options.rebindHostWebPushIfPending || rebindHostWebPushIfPending;
+    this._pushRebindInFlight = null;
 
     this.root =
       options.root !== undefined
@@ -6892,6 +7010,9 @@ export class ShellApp {
     const probeForeground = () => {
       void this.session?.probeLiveness();
       void this.swBridge?.verifyOrRebind();
+      if (this.session?.state === "ready" && hasPendingPushRebind(this.activeProfile?.hostId)) {
+        void this._maybeRebindPendingWebPush();
+      }
       if (!this.appMounted && this.view.kind === "hosts") {
         if (this.accountLoginPending) {
           this._scheduleAccountPoll(200);
@@ -6907,13 +7028,24 @@ export class ShellApp {
     const suspendBridge = () => {
       this._stopQrScanner();
       this._stopBeams();
+      this._clearRuntimeBannerTimer();
       this._cancelAccountPairing();
       this._stopAccountPoll();
       this.swBridge?.suspend();
     };
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "visible") {
+        if (
+          this._pendingBannerMode === "reconnecting" &&
+          this._bannerTimer === null &&
+          !this.bannerHost
+        ) {
+          this._scheduleReconnectBanner();
+        }
         probeForeground();
+      } else if (this._bannerTimer !== null) {
+        clearTimeout(this._bannerTimer);
+        this._bannerTimer = null;
       }
     });
     window.addEventListener("pageshow", (event) => {
@@ -6934,8 +7066,16 @@ export class ShellApp {
           } catch {
             // ignore
           }
+          return;
+        }
+        if (event.data?.type === "codexhost/open-session") {
+          this._handleServiceWorkerOpenSession(event.data);
         }
       });
+    }
+    const flashPushNotice = consumeFlashPushNotice();
+    if (flashPushNotice) {
+      this._setPushNotice(flashPushNotice);
     }
     if (this._consumeLocationHash()) {
       return;
@@ -6947,8 +7087,46 @@ export class ShellApp {
       return;
     }
 
+    const pushTarget = parsePushNavigationSearch(window.location?.search || "");
+    if (pushTarget) {
+      const resolved = resolveSavedHostByPushTarget(loadSavedHosts(), pushTarget);
+      if (resolved.status === "matched" && resolved.host) {
+        const nextSearch = buildCleanSearchAfterPush(window.location?.search || "", {
+          keepTarget: true,
+        });
+        try {
+          history.replaceState(null, "", (window.location?.pathname || "/") + nextSearch);
+        } catch {
+          // ignore
+        }
+        this.pushNotice = null;
+        saveActiveHostRef(resolved.host);
+        this.connect(resolved.host);
+        return;
+      }
+      const cleanSearch = buildCleanSearchAfterPush(window.location?.search || "", {
+        keepTarget: false,
+      });
+      try {
+        history.replaceState(null, "", (window.location?.pathname || "/") + cleanSearch);
+      } catch {
+        // ignore
+      }
+      this._setPushNotice({
+        kind: resolved.status === "missing-host-binding" ? "missing-host-binding" : "unmatched",
+        hostId: pushTarget.hostId,
+        hostName: pushTarget.hostName,
+      });
+      this.view = { kind: "hosts" };
+      this.render();
+      if (this.accountClient.isSignedIn()) {
+        void this._refreshAccountDevices({ silent: false });
+      }
+      return;
+    }
+
     const activeRef = loadActiveHostRef();
-    if (activeRef) {
+    if (activeRef && !this.pushNotice) {
       const saved = loadSavedHosts().find((h) => matchesHostIdentity(h, activeRef));
       if (saved) {
         this.connect(saved);
@@ -6962,6 +7140,210 @@ export class ShellApp {
     if (this.accountClient.isSignedIn()) {
       void this._refreshAccountDevices({ silent: false });
     }
+  }
+
+  _setPushNotice(payload) {
+    if (!payload) {
+      this.pushNotice = null;
+      return;
+    }
+    this.pushNotice = {
+      kind: payload.kind === "missing-host-binding" ? "missing-host-binding" : "unmatched",
+      hostId: typeof payload.hostId === "string" ? payload.hostId.trim() : "",
+      hostName: typeof payload.hostName === "string" ? payload.hostName.trim() : "",
+    };
+  }
+
+  _formatPushNoticeText() {
+    if (!this.pushNotice) return "";
+    if (this.pushNotice.kind === "missing-host-binding") {
+      return t("pushMissingHost");
+    }
+    const cleanName = sanitizeRemoteHostName(this.pushNotice.hostName);
+    if (cleanName) {
+      return t("pushUnmatchedNamed", { name: cleanName });
+    }
+    return t("pushUnmatchedId", {
+      id: formatShortPushHostId(this.pushNotice.hostId) || "—",
+    });
+  }
+
+  _handleServiceWorkerOpenSession(data) {
+    if (!data || data.type !== "codexhost/open-session") return;
+    const hostId = typeof data.hostId === "string" ? data.hostId.trim() : "";
+    const hostName = typeof data.hostName === "string" ? data.hostName.trim() : "";
+    const sessionId = typeof data.sessionId === "string" ? data.sessionId.trim() : "";
+    const roomId = typeof data.roomId === "string" ? data.roomId.trim() : "";
+    const resolved = resolveSavedHostByPushTarget(loadSavedHosts(), {
+      hostId,
+      hostBindingMissing: data.hostBindingMissing === true,
+    });
+
+    if (resolved.status === "matched" && resolved.host) {
+      const sameHostActive =
+        Boolean(this.activeProfile) &&
+        !this.activeProfile._stagedCredential &&
+        this.activeProfile.hostId === resolved.host.hostId;
+      if (sameHostActive && (this.appMounted || this.session)) {
+        // Active tab already belongs to this computer; mounted Web UI handles opening the session.
+        return;
+      }
+      this._connectSeq += 1;
+      this._cancelActiveNativeStagedAttempt();
+      this._stopQrScanner();
+      this._stopCountdown();
+      this._stopBeams();
+      this._clearRuntimeBannerTimer();
+      this.pushNotice = null;
+      saveActiveHostRef(resolved.host);
+      if (this.session) {
+        this.session.close();
+        this.session = null;
+      }
+      if (this.swBridge) {
+        this.swBridge.unbind();
+        this.swBridge = null;
+      }
+      this.noSw = false;
+      if (this.appMounted) {
+        const targetPath = buildNotificationTargetPath({
+          hostId: resolved.host.hostId,
+          hostName,
+          sessionId,
+          roomId,
+        });
+        window.location?.replace?.(targetPath);
+        return;
+      }
+      const targetQuery = buildCleanSearchAfterPush(
+        buildNotificationTargetPath({ sessionId, roomId }).replace(/^\/+/, ""),
+        { keepTarget: true },
+      );
+      try {
+        history.replaceState(null, "", (window.location?.pathname || "/") + targetQuery);
+      } catch {
+        // ignore
+      }
+      this.connect(resolved.host);
+      return;
+    }
+
+    const noticePayload = {
+      kind: resolved.status === "missing-host-binding" ? "missing-host-binding" : "unmatched",
+      hostId,
+      hostName,
+    };
+    this._connectSeq += 1;
+    this._cancelActiveNativeStagedAttempt();
+    this._cancelAccountPairing();
+    this._stopQrScanner();
+    this._stopCountdown();
+    this._stopBeams();
+    this._clearRuntimeBannerTimer();
+    saveActiveHostRef(null);
+    if (this.session) {
+      this.session.close();
+      this.session = null;
+    }
+    if (this.swBridge) {
+      this.swBridge.unbind();
+      this.swBridge = null;
+    }
+    this.noSw = false;
+    if (this.appMounted) {
+      saveFlashPushNotice(noticePayload);
+      window.location?.replace?.("/");
+      return;
+    }
+    this.activeProfile = null;
+    this._setPushNotice(noticePayload);
+    this.view = { kind: "hosts" };
+    this.render();
+    if (this.accountClient.isSignedIn()) {
+      void this._refreshAccountDevices({ silent: false });
+    }
+  }
+
+  _createUnsubscribeSession(profile) {
+    const bridge = getNativeRelayTransport();
+    const wsImpl =
+      bridge && profile?.pin
+        ? createNativeRelayWebSocketClass(bridge, { pin: profile.pin })
+        : this._resolvePublicWebSocketImpl(bridge);
+    return new RelayV2MuxSession({
+      relayUrl: profile.relayUrl,
+      hostId: profile.hostId,
+      key: profile.key,
+      pin: profile.pin || "",
+      WebSocketImpl: wsImpl,
+    });
+  }
+
+  async _unsubscribeHostsWebPush(
+    profiles,
+    { activeSession = null, timeoutMs = 2500, remainingHosts = null } = {},
+  ) {
+    const list = (Array.isArray(profiles) ? profiles : []).filter(
+      (profile) => profile && typeof profile.hostId === "string" && profile.hostId.trim(),
+    );
+    if (list.length === 0) return;
+
+    const subscription = await this._getPushSubscription();
+    const endpoint =
+      (subscription && typeof subscription.endpoint === "string"
+        ? subscription.endpoint.trim()
+        : "") || (this._getPushEndpoint ? await this._getPushEndpoint() : "");
+
+    const unsubscribeResults = endpoint
+      ? await Promise.all(
+          list.map((profile) =>
+            this._pushUnsubscribe(profile, {
+              endpoint,
+              activeSession:
+                activeSession && (!activeSession.hostId || activeSession.hostId === profile.hostId)
+                  ? activeSession
+                  : null,
+              createSession: (target) => this._createUnsubscribeSession(target),
+              timeoutMs,
+            }).catch(() => false),
+          ),
+        )
+      : [];
+
+    const remaining = Array.isArray(remainingHosts) ? remainingHosts : loadSavedHosts();
+    await rotatePushSubscriptionIfNeeded({
+      removedProfiles: list,
+      remainingProfiles: remaining,
+      unsubscribeResults,
+      subscription,
+      permission: this._getNotificationPermission(),
+    });
+  }
+
+  _maybeRebindPendingWebPush() {
+    const profile = this.activeProfile;
+    const session = this.session;
+    if (!profile?.hostId || !session || session.state !== "ready") return Promise.resolve();
+    if (!hasPendingPushRebind(profile.hostId)) return Promise.resolve();
+    if (this._pushRebindInFlight) return this._pushRebindInFlight;
+    const otherHostIds = loadSavedHosts()
+      .map((host) => (typeof host?.hostId === "string" ? host.hostId.trim() : ""))
+      .filter((id) => id && id !== profile.hostId);
+    const task = Promise.resolve(
+      this._rebindHostWebPush(profile, session, {
+        getRegistration: this._getPushRegistration,
+        permission: this._getNotificationPermission(),
+        otherHostIds,
+      }),
+    )
+      .catch(() => ({ attempted: true, rebound: false }))
+      .finally(() => {
+        if (this._pushRebindInFlight === task) {
+          this._pushRebindInFlight = null;
+        }
+      });
+    this._pushRebindInFlight = task;
+    return task;
   }
 
   _cancelActiveNativeStagedAttempt() {
@@ -7004,6 +7386,7 @@ export class ShellApp {
       this._stopQrScanner();
       this._stopCountdown();
       this._stopBeams();
+      this._clearRuntimeBannerTimer();
       if (prepared._stagedCredential) {
         saveStagedSessionProfile(prepared);
       } else {
@@ -7119,7 +7502,9 @@ export class ShellApp {
   }
 
   clearAllSavedHosts() {
+    const existing = loadSavedHosts();
     clearAllHosts();
+    void this._unsubscribeHostsWebPush(existing);
     this.editingHostKey = null;
     this.confirmDeleteKey = null;
     this.confirmClearAll = false;
@@ -7134,26 +7519,49 @@ export class ShellApp {
     this._stopCountdown();
     this._stopBeams();
     const profile = this.activeProfile;
+    const prevSession = this.session;
+    const prevSwBridge = this.swBridge;
+    const wasMounted = this.appMounted;
     saveActiveHostRef(null);
     if (profile && !profile.ephemeral && !profile._stagedCredential) {
       removeHost(profile.hostId, profile.relayUrl, profile);
     }
-    if (this.session) {
-      this.session.close();
-      this.session = null;
-    }
-    if (this.swBridge) {
-      this.swBridge.unbind();
-      this.swBridge = null;
-    }
+    this.session = null;
+    this.swBridge = null;
     this.activeProfile = null;
     this.noSw = false;
     this.assetSource = "";
-    if (this.appMounted) {
-      if (typeof window !== "undefined" && window.location?.replace) {
+    const finishTeardown = () => {
+      if (prevSession) {
+        prevSession.close();
+      }
+      if (prevSwBridge) {
+        prevSwBridge.unbind();
+      }
+      if (wasMounted && typeof window !== "undefined" && window.location?.replace) {
         window.location.replace("/");
       }
-      return;
+    };
+    if (wasMounted) {
+      if (profile) {
+        return this._unsubscribeHostsWebPush([profile], {
+          activeSession: prevSession,
+          timeoutMs: 1500,
+        }).finally(finishTeardown);
+      }
+      finishTeardown();
+      return Promise.resolve();
+    }
+    const cleanup = profile
+      ? this._unsubscribeHostsWebPush([profile], {
+          activeSession: prevSession,
+          timeoutMs: 1500,
+        }).finally(() => {
+          prevSession?.close();
+        })
+      : (prevSession?.close(), Promise.resolve());
+    if (prevSwBridge) {
+      prevSwBridge.unbind();
     }
     this.editingHostKey = null;
     this.confirmDeleteKey = null;
@@ -7163,6 +7571,7 @@ export class ShellApp {
     if (this.accountClient.isSignedIn()) {
       void this._refreshAccountDevices({ silent: false });
     }
+    return cleanup;
   }
 
   switchHost() {
@@ -7171,6 +7580,7 @@ export class ShellApp {
     this._stopQrScanner();
     this._stopCountdown();
     this._stopBeams();
+    this._clearRuntimeBannerTimer();
     saveActiveHostRef(null);
     if (this.session) {
       this.session.close();
@@ -7220,6 +7630,7 @@ export class ShellApp {
     this._stopQrScanner();
     this._stopCountdown();
     this._stopBeams();
+    this._clearRuntimeBannerTimer();
     this._cancelAccountPairing();
     this._stopAccountPoll();
     this.accountLoginPending = null;
@@ -7538,6 +7949,7 @@ export class ShellApp {
     if (ev.state === "ready") {
       this._stopCountdown();
       this._updateRuntimeBanner(null);
+      void this._maybeRebindPendingWebPush();
 
       // Commit pending node migration atomically ONLY after E2EE handshake succeeds.
       if (
@@ -7759,7 +8171,9 @@ export class ShellApp {
             : ev.state === "offline"
               ? "offline"
               : "reconnecting";
-        this._updateRuntimeBanner(bannerMode);
+        const immediate =
+          ev.state === "error" && !(typeof ev.retryInMs === "number" && ev.retryInMs > 0);
+        this._updateRuntimeBanner(bannerMode, { immediate });
         return;
       }
       const retryInMs =
@@ -8026,7 +8440,52 @@ export class ShellApp {
     return this.view.message || t("statusErrorDesc");
   }
 
-  _updateRuntimeBanner(mode) {
+  _clearRuntimeBannerTimer() {
+    if (this._bannerTimer !== null) {
+      clearTimeout(this._bannerTimer);
+      this._bannerTimer = null;
+    }
+    this._pendingBannerMode = null;
+  }
+
+  _scheduleReconnectBanner() {
+    if (this._bannerTimer !== null) {
+      clearTimeout(this._bannerTimer);
+    }
+    this._bannerTimer = setTimeout(() => {
+      this._bannerTimer = null;
+      if (this._pendingBannerMode === "reconnecting" && !this.bannerHost) {
+        this._pendingBannerMode = null;
+        this._renderRuntimeBanner("reconnecting");
+      }
+    }, RECONNECT_BANNER_GRACE_MS);
+  }
+
+  _updateRuntimeBanner(mode, { immediate = false } = {}) {
+    if (!mode) {
+      this._clearRuntimeBannerTimer();
+      this._renderRuntimeBanner(null);
+      return;
+    }
+    if (mode === "reconnecting" && !immediate && !this.bannerHost) {
+      if (this._pendingBannerMode === "reconnecting") {
+        // Keep the existing grace timer running across retry ticks so prolonged outages surface promptly.
+        if (this._bannerTimer === null && document.visibilityState !== "hidden") {
+          this._scheduleReconnectBanner();
+        }
+        return;
+      }
+      this._pendingBannerMode = "reconnecting";
+      if (document.visibilityState !== "hidden") {
+        this._scheduleReconnectBanner();
+      }
+      return;
+    }
+    this._clearRuntimeBannerTimer();
+    this._renderRuntimeBanner(mode);
+  }
+
+  _renderRuntimeBanner(mode) {
     if (!mode) {
       if (this.bannerHost) {
         this.bannerHost.remove();
@@ -8606,13 +9065,13 @@ export class ShellApp {
     }
   }
 
-  _cancelAccountLogin() {
+  _cancelAccountLogin({ render = true } = {}) {
     this._accountLoginSeq += 1;
     this._stopAccountPoll();
     this.accountLoginStarting = false;
     this.accountLoginPending = null;
     this.accountCodeCopied = false;
-    this.render();
+    if (render) this.render();
   }
 
   _scheduleAccountPoll(delayMs) {
@@ -8695,6 +9154,7 @@ export class ShellApp {
       this.accountDevicesLoading = false;
       if (err?.code === "SESSION_EXPIRED" || err?.code === "ACCOUNT_DISABLED") {
         this._cancelAccountPairing();
+        this._clearAccountCachedCredentials();
         this.accountDevices = [];
         this.accountDevicesLoadedOnce = false;
         this.accountNotice = { tone: "warn", text: t("acctSessionExpired") };
@@ -8705,9 +9165,42 @@ export class ShellApp {
     }
   }
 
+  _clearAccountCachedCredentials() {
+    this._directCredsCache?.clear?.();
+    const hosts = loadSavedHosts();
+    let changed = false;
+    const kept = [];
+    const removed = [];
+    for (const h of hosts) {
+      if (h.credentialSource === "account") {
+        changed = true;
+        removed.push(h);
+        continue;
+      }
+      if (h.accountDeviceId || h.accountUserId || h.shareFingerprint) {
+        const copy = { ...h };
+        delete copy.accountDeviceId;
+        delete copy.accountUserId;
+        delete copy.shareFingerprint;
+        kept.push(copy);
+        changed = true;
+      } else {
+        kept.push(h);
+      }
+    }
+    if (changed) {
+      saveHosts(kept);
+    }
+    return removed;
+  }
+
   async _signOutAccount() {
     this._cancelAccountPairing();
     this._cancelAccountLogin();
+    const removed = this._clearAccountCachedCredentials();
+    if (removed.length > 0) {
+      void this._unsubscribeHostsWebPush(removed);
+    }
     this.accountDevices = [];
     this.accountDevicesLoadedOnce = false;
     this.accountDevicesLoading = false;
@@ -8724,16 +9217,7 @@ export class ShellApp {
     if (this.pairingDeviceId === dev.deviceId) return;
 
     const kind = classifyAccountDevice(dev);
-    if (kind === "offline") {
-      this.accountNotice = {
-        tone: "info",
-        text: t("acctOfflineNotice", { name: dev.name || dev.deviceId }),
-      };
-      this.render();
-      return;
-    }
-
-    if (kind !== "relay") {
+    if (kind === "unavailable") {
       this.accountNotice = {
         tone: "warn",
         text: t("acctLanOnlyNotice", { name: dev.name || dev.deviceId }),
@@ -8742,13 +9226,30 @@ export class ShellApp {
       return;
     }
 
+    const currentUserId = this.accountClient.getSession()?.user?.id || "";
     const { host: savedMatch, fingerprintMatch } = findMatchingSavedHostForDevice(
       loadSavedHosts(),
       dev,
+      currentUserId,
     );
     if (savedMatch && fingerprintMatch) {
       this.accountNotice = null;
       this.connect(savedMatch);
+      return;
+    }
+
+    const cachedDirect = this._directCredsCache?.get?.(dev.deviceId);
+    if (
+      kind === "direct" &&
+      cachedDirect &&
+      cachedDirect.userId === currentUserId &&
+      (!dev.shareFingerprint || cachedDirect.shareFingerprint === dev.shareFingerprint)
+    ) {
+      this.accountNotice = null;
+      const targetOrigin = cachedDirect.origin.replace(/\/+$/, "");
+      if (typeof window !== "undefined" && window.location) {
+        window.location.href = `${targetOrigin}/#token=${encodeURIComponent(cachedDirect.token)}`;
+      }
       return;
     }
 
@@ -8760,39 +9261,48 @@ export class ShellApp {
     this.render();
 
     try {
-      const { payload } = await this.accountClient.pairAndGetRelayProfile(dev, {
+      const { payload } = await this.accountClient.connectDeviceDirect(dev, {
         signal: abortCtrl.signal,
       });
       if (this._pairingAbort !== abortCtrl) return;
       this._pairingAbort = null;
       this.pairingDeviceId = "";
 
-      if (!payload.relayV2) {
-        this.accountNotice = {
-          tone: "warn",
-          text: t("acctLanOnlyNotice", { name: payload.name || dev.name || dev.deviceId }),
-        };
-        this.render();
+      if (payload.relayV2) {
+        const relayUrl = payload.relayV2.relayUrl;
+        const trustDomain =
+          payload.relayV2.trustDomain ||
+          (isOfficialRelayUrl(relayUrl) ? "official" : "self-hosted");
+        const saved = upsertHost({
+          relayUrl,
+          hostId: payload.relayV2.hostId,
+          key: payload.token,
+          pin: payload.relayV2.pin || "",
+          label: payload.name || dev.name || "",
+          platform: normalizeRemotePlatform(dev.platform),
+          trustDomain,
+          credentialSource: "account",
+          accountDeviceId: dev.deviceId,
+          accountUserId: currentUserId,
+          shareFingerprint: dev.shareFingerprint || "",
+          lastAppVersion: dev.appVersion || "",
+          clearFallbackKeys: true,
+        });
+        this.connect(saved);
         return;
       }
 
-      const relayUrl = payload.relayV2.relayUrl;
-      const trustDomain =
-        payload.relayV2.trustDomain || (isOfficialRelayUrl(relayUrl) ? "official" : "self-hosted");
-      const saved = upsertHost({
-        relayUrl,
-        hostId: payload.relayV2.hostId,
-        key: payload.token,
-        pin: payload.relayV2.pin || "",
-        label: payload.name || dev.name || "",
-        platform: normalizeRemotePlatform(dev.platform),
-        trustDomain,
-        accountDeviceId: dev.deviceId,
+      if (!this._directCredsCache) this._directCredsCache = new Map();
+      this._directCredsCache.set(dev.deviceId, {
+        userId: currentUserId,
+        origin: payload.origin,
+        token: payload.token,
         shareFingerprint: dev.shareFingerprint || "",
-        lastAppVersion: dev.appVersion || "",
-        clearFallbackKeys: true,
       });
-      this.connect(saved);
+      const targetOrigin = payload.origin.replace(/\/+$/, "");
+      if (typeof window !== "undefined" && window.location) {
+        window.location.href = `${targetOrigin}/#token=${encodeURIComponent(payload.token)}`;
+      }
     } catch (err) {
       if (this._pairingAbort !== abortCtrl) return;
       this._pairingAbort = null;
@@ -8801,74 +9311,429 @@ export class ShellApp {
         this.render();
         return;
       }
+      const devName = dev.name || dev.deviceId;
       if (err?.code === "SESSION_EXPIRED" || err?.code === "ACCOUNT_DISABLED") {
+        this._clearAccountCachedCredentials();
         this.accountDevices = [];
         this.accountDevicesLoadedOnce = false;
         this.accountNotice = { tone: "warn", text: t("acctSessionExpired") };
       } else if (err?.code === "PAIR_REJECTED") {
-        this.accountNotice = { tone: "warn", text: t("acctPairDenied") };
-      } else if (err?.code === "PAIR_TIMEOUT" || err?.code === "PAIR_EXPIRED") {
-        this.accountNotice = {
-          tone: "warn",
-          text: t("acctPairTimeout", { name: dev.name || dev.deviceId }),
-        };
+        this.accountNotice = { tone: "warn", text: t("acctPairDenied", { name: devName }) };
+      } else if (err?.code === "HOST_KEY_MISSING") {
+        this.accountNotice = { tone: "warn", text: t("acctHostKeyMissing", { name: devName }) };
+      } else if (err?.code === "HOST_SIGNATURE_INVALID") {
+        this.accountNotice = { tone: "error", text: t("acctSigInvalid", { name: devName }) };
+      } else if (
+        err?.code === "HOST_UNREACHABLE" ||
+        err?.code === "PAIR_TIMEOUT" ||
+        err?.code === "PAIR_EXPIRED"
+      ) {
+        this.accountNotice = { tone: "warn", text: t("acctOfflineNotice", { name: devName }) };
       } else {
-        this.accountNotice = { tone: "error", text: t("acctPairFailed") };
+        this.accountNotice = { tone: "error", text: t("acctPairFailed", { name: devName }) };
       }
       this.render();
     }
   }
 
+  _renderAccountNotice() {
+    if (!this.accountNotice) return "";
+    return `
+      <div class="acct-notice acct-notice--${this.accountNotice.tone}" role="${this.accountNotice.tone === "error" ? "alert" : "status"}">
+        ${ALERT_SM_SVG}
+        <span class="acct-notice-text">${escapeHtml(this.accountNotice.text)}</span>
+        <button type="button" class="acct-notice-close" data-action="acct-dismiss-notice" aria-label="${escapeAttr(t("btnClose"))}">${CLOSE_SM_SVG}</button>
+      </div>
+    `;
+  }
+
+  _renderPushNotice() {
+    if (!this.pushNotice) return "";
+    const text = this._formatPushNoticeText();
+    if (!text) return "";
+    return `
+      <div class="acct-notice acct-notice--warn push-notice" data-push-notice role="status">
+        ${ALERT_SM_SVG}
+        <span class="acct-notice-text">${escapeHtml(text)}</span>
+        <button type="button" class="acct-notice-close" data-action="dismiss-push-notice" aria-label="${escapeAttr(t("btnClose"))}">${CLOSE_SM_SVG}</button>
+      </div>
+    `;
+  }
+
+  _renderAccountPendingCard() {
+    const p = this.accountLoginPending;
+    if (!p) return "";
+    return `
+      <section class="ob-glass ob-pending-card" aria-live="polite">
+        <div class="acct-pending-head">
+          <div class="acct-pending-title-wrap">
+            <span class="ob-row-icon" aria-hidden="true">${USER_SVG}</span>
+            <div class="acct-copy">
+              <h2 class="acct-title">${escapeHtml(t("acctPendingTitle"))}</h2>
+              <p class="acct-sub">${escapeHtml(t("acctPendingHint"))}</p>
+            </div>
+          </div>
+          <button type="button" class="icon-action" data-action="acct-cancel-login" aria-label="${escapeAttr(t("btnCancel"))}" title="${escapeAttr(t("btnCancel"))}">${CLOSE_SM_SVG}</button>
+        </div>
+        <div class="acct-code-row">
+          <code class="acct-user-code mono">${escapeHtml(p.userCode)}</code>
+          <button type="button" class="btn btn--secondary acct-copy-btn" data-action="acct-copy-code">
+            ${this.accountCodeCopied ? CHECK_SVG : CLIPBOARD_SVG}
+            <span>${escapeHtml(this.accountCodeCopied ? t("acctCopied") : t("acctCopyCode"))}</span>
+          </button>
+        </div>
+        <a class="ob-btn" href="${escapeAttr(p.verificationUriComplete)}" target="_blank" rel="noopener noreferrer">
+          ${EXT_LINK_SVG}<span>${escapeHtml(t("acctOpenAuthBtn"))}</span>
+        </a>
+        <div class="ob-poll-row">
+          <span class="acct-poll-status">
+            <span class="acct-poll-dot" aria-hidden="true"></span>
+            <span>${escapeHtml(t("acctWaitingApproval"))}</span>
+          </span>
+        </div>
+      </section>
+    `;
+  }
+
+  _renderOnboardingView() {
+    const noticeHtml = this._renderAccountNotice();
+    const pushNoticeHtml = this._renderPushNotice();
+    const pending = Boolean(this.accountLoginPending);
+
+    return `
+      <main id="view-onboarding" class="body body--onboarding">
+        <div class="ob-head">
+          <h1 class="ob-title">${escapeHtml(t("addEmptyTitle"))}</h1>
+          <p class="ob-subtitle">${escapeHtml(t("obSubtitle"))}</p>
+        </div>
+
+        ${pushNoticeHtml}
+
+        ${
+          pending
+            ? `${this._renderAccountPendingCard()}${noticeHtml}`
+            : `
+          <section class="ob-glass ob-guide-card" aria-label="${escapeAttr(t("addEmptyTitle"))}">
+            <div class="ob-guide-row">
+              <span class="ob-row-icon" aria-hidden="true">${USER_SVG}</span>
+              <div class="ob-guide-copy">
+                <h2 class="ob-guide-title">${escapeHtml(t("obAccountTitle"))}</h2>
+                <p class="ob-guide-detail">${escapeHtml(t("obAccountDetail"))}</p>
+              </div>
+            </div>
+            <div class="ob-guide-divider" aria-hidden="true"></div>
+            <div class="ob-guide-row">
+              <span class="ob-row-icon" aria-hidden="true">${QR_SVG}</span>
+              <div class="ob-guide-copy">
+                <h2 class="ob-guide-title">${escapeHtml(t("obQrTitle"))}</h2>
+                <p class="ob-guide-detail">${escapeHtml(t("obQrDetail"))}</p>
+              </div>
+            </div>
+          </section>
+
+          ${noticeHtml}
+
+          <div class="ob-actions">
+            <button type="button" class="ob-btn" data-action="acct-start-login" ${this.accountLoginStarting ? "disabled" : ""}>
+              ${this.accountLoginStarting ? `<span class="acct-btn-spin" aria-hidden="true">${SPINNER_SM_SVG}</span>` : USER_SVG}
+              <span>${escapeHtml(this.accountLoginStarting ? t("acctStarting") : t("obSignInPrimary"))}</span>
+            </button>
+            <button type="button" class="ob-secondary-btn" data-action="continue-without-account">
+              ${escapeHtml(t("obContinueWithoutAccount"))}
+            </button>
+          </div>
+        `
+        }
+
+        <div class="ob-trust-row" id="sync-hub">
+          <span class="ob-trust-item"><span class="ob-trust-dot" aria-hidden="true"></span>${escapeHtml(t("obTrustNoAccount"))}</span>
+          <span class="ob-trust-item"><span class="ob-trust-dot" aria-hidden="true"></span>${escapeHtml(t("obTrustRelay"))}</span>
+          <span class="ob-trust-item"><span class="ob-trust-dot" aria-hidden="true"></span>${escapeHtml(t("obTrustLocal"))}</span>
+        </div>
+      </main>
+    `;
+  }
+
+  _renderAccountDeviceRow(dev, savedHosts) {
+    const kind = classifyAccountDevice(dev);
+    const platform = normalizeRemotePlatform(dev.platform) || "unknown";
+    const platformLabel =
+      platform === "mac"
+        ? t("acctPlatformMac")
+        : platform === "windows"
+          ? t("acctPlatformWin")
+          : platform === "linux"
+            ? t("acctPlatformLinux")
+            : t("acctPlatformOther");
+    const isPairing = this.pairingDeviceId === dev.deviceId;
+    const currentUserId = this.accountClient.getSession()?.user?.id || "";
+    const { fingerprintMatch } = findMatchingSavedHostForDevice(savedHosts, dev, currentUserId);
+
+    const routeLabel =
+      kind === "relay"
+        ? dev.relayUrl && !isOfficialRelayUrl(dev.relayUrl)
+          ? `${t("selfHostedBadge")} · ${formatRelayHost(dev.relayUrl)}`
+          : t("acctBadgeRelay")
+        : kind === "direct"
+          ? t("acctBadgeLan")
+          : "";
+
+    const metaParts = [platformLabel, routeLabel].filter(Boolean);
+    const connectable = kind === "relay" || kind === "direct";
+
+    const actionHtml = isPairing
+      ? `
+        <span class="acct-pairing-pill">
+          <span class="acct-btn-spin" aria-hidden="true">${SPINNER_SM_SVG}</span>
+          <span>${escapeHtml(t("acctPairing"))}</span>
+        </span>
+        <button type="button" class="acct-cancel-pair" data-action="acct-cancel-pair" aria-label="${escapeAttr(t("btnCancel"))}">${CLOSE_SM_SVG}</button>
+      `
+      : connectable
+        ? `<span class="acct-row-arrow${fingerprintMatch ? " is-cached" : ""}" aria-hidden="true">${ARROW_RIGHT_SVG}</span>`
+        : "";
+
+    return `
+      <div class="acct-dev-row acct-dev-row--${connectable ? "relay" : "lan-only"}${isPairing ? " is-pairing" : ""}" role="listitem" tabindex="0" data-acct-device="${escapeAttr(dev.deviceId)}">
+        <span class="acct-dev-os-wrap">
+          <span class="acct-dev-os" aria-hidden="true">${osIconSvg(platform)}</span>
+        </span>
+        <span class="acct-dev-main">
+          <span class="acct-dev-name">${escapeHtml(dev.name || dev.deviceId)}</span>
+          <span class="acct-dev-meta tnum">${escapeHtml(metaParts.join(" · "))}</span>
+        </span>
+        <span class="acct-dev-right">${actionHtml}</span>
+      </div>
+    `;
+  }
+
+  _renderSignedInHostsView(hosts) {
+    const session = this.accountClient.getSession();
+    const user = session.user;
+    const initial = (user.displayName || user.email || "U").trim().slice(0, 1).toUpperCase();
+    const avatarHtml = user.avatarUrl
+      ? `<img class="acct-avatar-img" src="${escapeAttr(user.avatarUrl)}" alt="" referrerpolicy="no-referrer" />`
+      : `<span class="acct-avatar-fallback" aria-hidden="true">${escapeHtml(initial)}</span>`;
+    const noticeHtml = this._renderAccountNotice();
+
+    const accountDevices = this.accountDevices;
+    const localOnlyHosts = hosts.filter(
+      (host) =>
+        !accountDevices.some((dev) =>
+          Boolean(findMatchingSavedHostForDevice([host], dev, user.id).host),
+        ),
+    );
+    const hasAnyComputer = accountDevices.length > 0 || localOnlyHosts.length > 0;
+
+    const accountBarHtml = `
+      <section class="ob-glass ob-account-bar" aria-label="${escapeAttr(t("acctDevicesTitle"))}">
+        <div class="acct-user">
+          <span class="acct-avatar">${avatarHtml}</span>
+          <div class="acct-user-copy">
+            <span class="acct-user-name">${escapeHtml(user.displayName)}</span>
+            ${user.email ? `<span class="acct-user-email">${escapeHtml(user.email)}</span>` : ""}
+          </div>
+        </div>
+        <div class="acct-bar-actions">
+          <button type="button" class="icon-action acct-refresh-btn${this.accountDevicesLoading ? " is-spinning" : ""}" data-action="acct-refresh-devices" aria-label="${escapeAttr(t("acctRefreshAria"))}" title="${escapeAttr(t("acctRefreshAria"))}" ${this.accountDevicesLoading ? "disabled" : ""}>${RETRY_SVG}</button>
+          <button type="button" class="btn btn--ghost acct-signout-btn" data-action="acct-sign-out">${escapeHtml(t("acctSignOutBtn"))}</button>
+        </div>
+      </section>
+    `;
+
+    let contentHtml = "";
+    if (this.accountDevicesLoading && !this.accountDevicesLoadedOnce && !hasAnyComputer) {
+      contentHtml = `
+        <section class="ob-glass ob-empty-card">
+          <div class="acct-empty-state">
+            <span class="acct-btn-spin" aria-hidden="true">${SPINNER_SM_SVG}</span>
+            <span>${escapeHtml(t("acctLoadingDevices"))}</span>
+          </div>
+          <button type="button" class="ob-secondary-btn" data-action="toggle-manual">
+            ${escapeHtml(t("obManualFallback"))}
+          </button>
+        </section>
+      `;
+    } else if (!hasAnyComputer) {
+      contentHtml = `
+        <section class="ob-glass ob-empty-card">
+          <h1 class="ob-empty-title">${escapeHtml(t("obEmptySignedInTitle"))}</h1>
+          <p class="ob-empty-desc">${escapeHtml(t("obEmptySignedInDesc"))}</p>
+          ${this.accountDevicesError ? `<p class="ob-empty-err">${escapeHtml(this.accountDevicesError)}</p>` : ""}
+          <button type="button" class="ob-btn" data-action="acct-refresh-devices" ${this.accountDevicesLoading ? "disabled" : ""}>
+            ${this.accountDevicesLoading ? `<span class="acct-btn-spin" aria-hidden="true">${SPINNER_SM_SVG}</span>` : RETRY_SVG}
+            <span>${escapeHtml(t("obRefreshDevicesBtn"))}</span>
+          </button>
+          <button type="button" class="ob-secondary-btn" data-action="toggle-manual">
+            ${escapeHtml(t("obManualFallback"))}
+          </button>
+        </section>
+      `;
+    } else {
+      let addActionPlaced = false;
+      const renderSectionHeader = (title, count) => {
+        const addBtn = !addActionPlaced
+          ? `<button type="button" class="acct-add-link" data-action="toggle-manual">${PLUS_SVG}<span>${escapeHtml(t("btnAddHost"))}</span></button>`
+          : "";
+        addActionPlaced = true;
+        return `
+          <div class="ob-section-head">
+            <div class="acct-devices-head-left">
+              <span class="ob-section-title">${escapeHtml(title)}</span>
+              <span class="acct-devices-count tnum">${count}</span>
+            </div>
+            ${addBtn}
+          </div>
+        `;
+      };
+
+      const sections = [];
+      if (accountDevices.length > 0) {
+        sections.push(`
+          <div class="ob-section">
+            ${renderSectionHeader(t("acctDevicesTitle"), accountDevices.length)}
+            <section class="ob-glass ob-group-card">
+              <div class="acct-dev-list" role="list">
+                ${accountDevices.map((dev) => this._renderAccountDeviceRow(dev, hosts)).join("")}
+              </div>
+            </section>
+          </div>
+        `);
+      }
+
+      if (localOnlyHosts.length > 0) {
+        const localRows = localOnlyHosts
+          .map((host) => {
+            const idx = hosts.indexOf(host);
+            const key = hostProfileKey(host);
+            const isEditing = this.editingHostKey === key;
+            const isConfirmDelete = this.confirmDeleteKey === key;
+            const name = host.label || shortHostLabel(host.hostId);
+            const official = isOfficialTrustProfile(host);
+            const relayHost = official ? "" : formatRelayHost(host.relayUrl);
+            const platform = inferHostPlatform(host);
+            const seen = host.lastConnectedAt
+              ? formatRelativeTime(host.lastConnectedAt)
+              : t("neverConnected");
+            const routeMeta = official
+              ? t("officialBadge")
+              : relayHost
+                ? `${t("selfHostedBadge")} · ${relayHost}`
+                : t("selfHostedBadge");
+            const meta = [routeMeta, seen, shortHostId(host.hostId)].filter(Boolean).join(" · ");
+
+            if (isEditing) {
+              return `
+                <div class="acct-dev-row acct-dev-row--local is-editing" role="listitem" tabindex="-1" data-host-card data-idx="${idx}" data-editing="true" data-confirm-delete="false">
+                  <span class="acct-dev-os-wrap">
+                    <span class="acct-dev-os" aria-hidden="true">${osIconSvg(platform)}</span>
+                  </span>
+                  <form class="rename-form acct-rename-form" data-rename-form data-idx="${idx}">
+                    <input type="text" class="rename-input" data-rename-input value="${escapeAttr(this.editingDraft)}" maxlength="64" aria-label="${escapeAttr(t("renameAria"))}" ${NO_AUTO} />
+                    <button type="submit" class="icon-action icon-action--save" aria-label="${escapeAttr(t("renameSaveAria"))}" title="${escapeAttr(t("renameSaveAria"))}">${CHECK_SVG}</button>
+                    <button type="button" class="icon-action" data-action="cancel-rename" aria-label="${escapeAttr(t("renameCancelAria"))}" title="${escapeAttr(t("renameCancelAria"))}">${CLOSE_SM_SVG}</button>
+                  </form>
+                </div>
+              `;
+            }
+
+            if (isConfirmDelete) {
+              return `
+                <div class="acct-dev-row acct-dev-row--local is-confirm-delete" role="listitem" tabindex="-1" data-host-card data-idx="${idx}" data-editing="false" data-confirm-delete="true">
+                  <span class="acct-dev-os-wrap">
+                    <span class="acct-dev-os" aria-hidden="true">${osIconSvg(platform)}</span>
+                  </span>
+                  <span class="acct-dev-main">
+                    <span class="acct-dev-name">${escapeHtml(name)}</span>
+                    <span class="acct-dev-meta tnum" title="${escapeAttr(meta)}">${escapeHtml(meta)}</span>
+                  </span>
+                  <span class="acct-dev-right">
+                    <button type="button" class="icon-action icon-action--delete is-active" data-action="cancel-delete" data-idx="${idx}" aria-label="${escapeAttr(t("deleteAria"))}" title="${escapeAttr(t("deleteAria"))}">${TRASH_SVG}</button>
+                  </span>
+                  <div class="delete-confirm-bar acct-delete-confirm" data-delete-confirm>
+                    <span class="delete-confirm-msg">${escapeHtml(t("deleteConfirmMsg"))}</span>
+                    <span class="delete-confirm-actions">
+                      <button type="button" class="confirm-btn confirm-btn--danger" data-action="confirm-delete" data-idx="${idx}">${escapeHtml(t("btnConfirm"))}</button>
+                      <button type="button" class="confirm-btn confirm-btn--cancel" data-action="cancel-delete">${escapeHtml(t("btnCancel"))}</button>
+                    </span>
+                  </div>
+                </div>
+              `;
+            }
+
+            return `
+              <div class="acct-dev-row acct-dev-row--relay acct-dev-row--local" role="listitem" tabindex="0" data-host-card data-idx="${idx}" data-editing="false" data-confirm-delete="false">
+                <span class="acct-dev-os-wrap">
+                  <span class="acct-dev-os" aria-hidden="true">${osIconSvg(platform)}</span>
+                </span>
+                <span class="acct-dev-main">
+                  <span class="acct-dev-name">${escapeHtml(name)}</span>
+                  <span class="acct-dev-meta tnum" title="${escapeAttr(meta)}">${escapeHtml(meta)}</span>
+                </span>
+                <span class="acct-dev-right">
+                  <button type="button" class="icon-action acct-local-action" data-action="start-rename" data-idx="${idx}" aria-label="${escapeAttr(t("renameAria"))}" title="${escapeAttr(t("renameAria"))}">${PENCIL_SVG}</button>
+                  <button type="button" class="icon-action icon-action--delete acct-local-action" data-action="prompt-delete" data-idx="${idx}" aria-label="${escapeAttr(t("deleteAria"))}" title="${escapeAttr(t("deleteAria"))}">${TRASH_SVG}</button>
+                  <span class="acct-row-arrow is-cached" aria-hidden="true">${ARROW_RIGHT_SVG}</span>
+                </span>
+              </div>
+            `;
+          })
+          .join("");
+        const clearAllHtml =
+          localOnlyHosts.length >= 2
+            ? this.confirmClearAll
+              ? `
+                <div class="clear-all-confirm" data-clear-all-confirm>
+                  <span>${escapeHtml(t("clearAllConfirmMsg", { n: hosts.length }))}</span>
+                  <button type="button" class="confirm-btn confirm-btn--danger" data-action="confirm-clear-all">${escapeHtml(t("clearAllConfirmBtn"))}</button>
+                  <button type="button" class="confirm-btn confirm-btn--cancel" data-action="cancel-clear-all">${escapeHtml(t("btnCancel"))}</button>
+                </div>
+              `
+              : `
+                <button type="button" class="foot-clear-btn" data-action="prompt-clear-all">${escapeHtml(t("clearAllBtn"))}</button>
+              `
+            : "";
+        sections.push(`
+          <div class="ob-section">
+            ${renderSectionHeader(t("obSectionLocal"), localOnlyHosts.length)}
+            <section class="ob-glass ob-group-card">
+              <div class="acct-dev-list" role="list">${localRows}</div>
+            </section>
+            ${clearAllHtml ? `<div class="ob-section-foot">${clearAllHtml}</div>` : ""}
+          </div>
+        `);
+      }
+
+      contentHtml = sections.join("");
+    }
+
+    return `
+      <main id="view-hosts" class="body body--narrow body--signed-in">
+        ${accountBarHtml}
+        ${this._renderPushNotice()}
+        ${noticeHtml}
+        ${
+          this.accountDevicesError && hasAnyComputer
+            ? `<div class="acct-notice acct-notice--warn" role="status">${ALERT_SM_SVG}<span class="acct-notice-text">${escapeHtml(this.accountDevicesError)}</span></div>`
+            : ""
+        }
+        ${contentHtml}
+        ${this._renderE2eeHub(true)}
+      </main>
+    `;
+  }
+
   _renderAccountSection() {
     const session = this.accountClient.getSession();
-
-    const noticeHtml = this.accountNotice
-      ? `
-        <div class="acct-notice acct-notice--${this.accountNotice.tone}" role="${this.accountNotice.tone === "error" ? "alert" : "status"}">
-          ${ALERT_SM_SVG}
-          <span class="acct-notice-text">${escapeHtml(this.accountNotice.text)}</span>
-          <button type="button" class="acct-notice-close" data-action="acct-dismiss-notice" aria-label="${escapeAttr(t("btnClose"))}">${CLOSE_SM_SVG}</button>
-        </div>
-      `
-      : "";
+    const noticeHtml = this._renderAccountNotice();
 
     if (!session) {
       if (this.accountLoginPending) {
-        const p = this.accountLoginPending;
-        return `
-          <section class="acct-card acct-card--pending" aria-live="polite">
-            <div class="acct-pending-head">
-              <div class="acct-pending-title-wrap">
-                <span class="acct-icon-badge" aria-hidden="true">${USER_SVG}</span>
-                <div class="acct-copy">
-                  <h2 class="acct-title">${escapeHtml(t("acctPendingTitle"))}</h2>
-                  <p class="acct-sub">${escapeHtml(t("acctPendingHint"))}</p>
-                </div>
-              </div>
-              <button type="button" class="icon-action" data-action="acct-cancel-login" aria-label="${escapeAttr(t("btnCancel"))}" title="${escapeAttr(t("btnCancel"))}">${CLOSE_SM_SVG}</button>
-            </div>
-            <div class="acct-code-row">
-              <code class="acct-user-code mono">${escapeHtml(p.userCode)}</code>
-              <button type="button" class="btn btn--secondary acct-copy-btn" data-action="acct-copy-code">
-                ${this.accountCodeCopied ? CHECK_SVG : CLIPBOARD_SVG}
-                <span>${escapeHtml(this.accountCodeCopied ? t("acctCopied") : t("acctCopyCode"))}</span>
-              </button>
-            </div>
-            <div class="acct-pending-actions">
-              <a class="btn btn--primary" href="${escapeAttr(p.verificationUriComplete)}" target="_blank" rel="noopener noreferrer">
-                ${EXT_LINK_SVG}<span>${escapeHtml(t("acctOpenAuthBtn"))}</span>
-              </a>
-              <span class="acct-poll-status">
-                <span class="acct-poll-dot" aria-hidden="true"></span>
-                <span>${escapeHtml(t("acctWaitingApproval"))}</span>
-              </span>
-            </div>
-          </section>
-        `;
+        return this._renderAccountPendingCard();
       }
 
       return `
-        <section class="acct-strip acct-card--signed-out">
+        <section class="ob-glass acct-strip acct-card--signed-out">
           <div class="acct-strip-main">
             <span class="acct-strip-icon" aria-hidden="true">${USER_SVG}</span>
             <span class="acct-strip-text">${escapeHtml(t("acctBannerTitle"))}</span>
@@ -8882,122 +9747,7 @@ export class ShellApp {
       `;
     }
 
-    const user = session.user;
-    const initial = (user.displayName || user.email || "U").trim().slice(0, 1).toUpperCase();
-    const avatarHtml = user.avatarUrl
-      ? `<img class="acct-avatar-img" src="${escapeAttr(user.avatarUrl)}" alt="" referrerpolicy="no-referrer" />`
-      : `<span class="acct-avatar-fallback" aria-hidden="true">${escapeHtml(initial)}</span>`;
-
-    const savedHosts = loadSavedHosts();
-    let devicesBodyHtml = "";
-
-    if (this.accountDevicesLoading && !this.accountDevicesLoadedOnce) {
-      devicesBodyHtml = `
-        <div class="acct-empty-state">
-          <span class="acct-btn-spin" aria-hidden="true">${SPINNER_SM_SVG}</span>
-          <span>${escapeHtml(t("acctLoadingDevices"))}</span>
-        </div>
-      `;
-    } else if (this.accountDevicesError && this.accountDevices.length === 0) {
-      devicesBodyHtml = `
-        <div class="acct-empty-state acct-empty-state--err">
-          <span>${escapeHtml(this.accountDevicesError)}</span>
-          <button type="button" class="btn btn--secondary acct-retry-btn" data-action="acct-refresh-devices">${escapeHtml(t("acctRetry"))}</button>
-        </div>
-      `;
-    } else if (this.accountDevices.length === 0) {
-      devicesBodyHtml = `<p class="acct-empty-text">${escapeHtml(t("acctEmptyDevices"))}</p>`;
-    } else {
-      devicesBodyHtml = `
-        <div class="acct-dev-list" role="list">
-          ${this.accountDevices
-            .map((dev) => {
-              const kind = classifyAccountDevice(dev);
-              const platform = normalizeRemotePlatform(dev.platform) || "unknown";
-              const platformLabel =
-                platform === "mac"
-                  ? t("acctPlatformMac")
-                  : platform === "windows"
-                    ? t("acctPlatformWin")
-                    : platform === "linux"
-                      ? t("acctPlatformLinux")
-                      : t("acctPlatformOther");
-              const isPairing = this.pairingDeviceId === dev.deviceId;
-              const isOnline = Boolean(dev.online);
-              const { fingerprintMatch } = findMatchingSavedHostForDevice(savedHosts, dev);
-
-              const statusText =
-                kind === "relay"
-                  ? t("acctBadgeRelay")
-                  : kind === "lan-only"
-                    ? t("acctBadgeLan")
-                    : dev.lastSeenAt
-                      ? formatRelativeTime(dev.lastSeenAt)
-                      : t("acctBadgeOffline");
-
-              const metaParts = [platformLabel, statusText].filter(Boolean);
-
-              const actionHtml = isPairing
-                ? `
-                  <span class="acct-pairing-pill">
-                    <span class="acct-btn-spin" aria-hidden="true">${SPINNER_SM_SVG}</span>
-                    <span>${escapeHtml(t("acctPairing"))}</span>
-                  </span>
-                  <button type="button" class="acct-cancel-pair" data-action="acct-cancel-pair" aria-label="${escapeAttr(t("btnCancel"))}">${CLOSE_SM_SVG}</button>
-                `
-                : kind === "relay"
-                  ? `<span class="acct-row-arrow${fingerprintMatch ? " is-cached" : ""}" aria-hidden="true">${ARROW_RIGHT_SVG}</span>`
-                  : "";
-
-              return `
-                <div class="acct-dev-row acct-dev-row--${kind}${isPairing ? " is-pairing" : ""}" role="listitem" tabindex="0" data-acct-device="${escapeAttr(dev.deviceId)}">
-                  <span class="acct-dev-os-wrap">
-                    <span class="acct-dev-os" aria-hidden="true">${osIconSvg(platform)}</span>
-                    <span class="acct-presence-dot acct-presence-dot--${isOnline ? "online" : "offline"}" aria-hidden="true"></span>
-                  </span>
-                  <span class="acct-dev-main">
-                    <span class="acct-dev-name">${escapeHtml(dev.name || dev.deviceId)}</span>
-                    <span class="acct-dev-meta tnum">${escapeHtml(metaParts.join(" · "))}</span>
-                  </span>
-                  <span class="acct-dev-right">${actionHtml}</span>
-                </div>
-              `;
-            })
-            .join("")}
-        </div>
-      `;
-    }
-
-    return `
-      <section class="acct-card acct-card--signed-in" aria-label="${escapeAttr(t("acctDevicesTitle"))}">
-        <div class="acct-bar">
-          <div class="acct-user">
-            <span class="acct-avatar">${avatarHtml}</span>
-            <div class="acct-user-copy">
-              <span class="acct-user-name">${escapeHtml(user.displayName)}</span>
-              ${user.email ? `<span class="acct-user-email">${escapeHtml(user.email)}</span>` : ""}
-            </div>
-          </div>
-          <div class="acct-bar-actions">
-            <button type="button" class="icon-action acct-refresh-btn${this.accountDevicesLoading ? " is-spinning" : ""}" data-action="acct-refresh-devices" aria-label="${escapeAttr(t("acctRefreshAria"))}" title="${escapeAttr(t("acctRefreshAria"))}" ${this.accountDevicesLoading ? "disabled" : ""}>${RETRY_SVG}</button>
-            <button type="button" class="btn btn--ghost acct-signout-btn" data-action="acct-sign-out">${escapeHtml(t("acctSignOutBtn"))}</button>
-          </div>
-        </div>
-
-        <div class="acct-devices-head">
-          <div class="acct-devices-head-left">
-            <span class="acct-devices-title">${escapeHtml(t("acctDevicesTitle"))}</span>
-            <span class="acct-devices-count tnum">${this.accountDevices.length}</span>
-          </div>
-          <button type="button" class="acct-add-link" data-action="toggle-manual">
-            ${PLUS_SVG}<span>${escapeHtml(t("btnAddHost"))}</span>
-          </button>
-        </div>
-
-        ${noticeHtml}
-        ${devicesBodyHtml}
-      </section>
-    `;
+    return "";
   }
 
   _renderLangToggle() {
@@ -9059,9 +9809,20 @@ export class ShellApp {
     }
 
     const hosts = loadSavedHosts();
-    const isHostsList = hosts.length > 0 && !this.showManualForm;
-    const immersiveView = isHostsList ? "hosts" : "add";
-    const stageHtml = isHostsList ? this._renderHostsList(hosts) : this._renderAddView(hosts);
+    const isSignedIn = this.accountClient.isSignedIn();
+    const wantsManualAdd = this.showManualForm || this.qrScannerOpen || this.parsedFromLink;
+    const isSignedInHosts = isSignedIn && !wantsManualAdd;
+    const isSavedHostsList = !isSignedIn && hosts.length > 0 && !wantsManualAdd;
+    const isOnboarding = !isSignedIn && hosts.length === 0 && !wantsManualAdd;
+    const immersiveView =
+      isSignedInHosts || isSavedHostsList ? "hosts" : isOnboarding ? "onboarding" : "add";
+    const stageHtml = isSignedInHosts
+      ? this._renderSignedInHostsView(hosts)
+      : isSavedHostsList
+        ? this._renderHostsList(hosts)
+        : isOnboarding
+          ? this._renderOnboardingView()
+          : this._renderAddView(hosts);
 
     const existingImmersive = this.root.querySelector?.("[data-immersive-shell]");
     const existingStageSlot = existingImmersive?.querySelector?.("[data-stage-slot]");
@@ -9093,7 +9854,7 @@ export class ShellApp {
     }
 
     this._wireEvents();
-    if (isHostsList) {
+    if (isSavedHostsList) {
       this._startBeams();
     } else {
       this._stopBeams();
@@ -9253,6 +10014,7 @@ export class ShellApp {
     if (isSignedInWithDevices && visibleHosts.length === 0) {
       return `
         <main id="view-hosts" class="body body--narrow">
+          ${this._renderPushNotice()}
           ${this._renderAccountSection()}
           ${this._renderE2eeHub(true)}
         </main>
@@ -9354,6 +10116,7 @@ export class ShellApp {
 
     return `
       <main id="view-hosts" class="body${bodyMod}">
+        ${this._renderPushNotice()}
         ${this._renderAccountSection()}
         <div class="stage-header">
           <div class="stage-title-group">
@@ -9425,6 +10188,9 @@ export class ShellApp {
 
   _renderAddView(hosts) {
     const hasSaved = hosts.length > 0;
+    const isSignedIn = this.accountClient.isSignedIn();
+    const showBackToHosts = hasSaved || isSignedIn || this.showManualForm;
+    const backLabel = hasSaved ? t("backHosts") : t("obBack");
     const isSelfHosted = this.relayMode === "self-hosted";
     const showPin =
       isSelfHosted &&
@@ -9433,11 +10199,11 @@ export class ShellApp {
     const showParsedSummary = this.parsedFromLink && !this.editingParsed;
     const submitLabel = this.formState.ephemeral ? t("ephemeralSubmit") : t("manualSubmit");
 
-    const backRowHtml = hasSaved
+    const backRowHtml = showBackToHosts
       ? `
         <div class="back-row">
           <button type="button" class="back-btn" data-action="toggle-manual">
-            ${BACK_SVG}<span>${escapeHtml(t("backHosts"))}</span>
+            ${BACK_SVG}<span>${escapeHtml(backLabel)}</span>
           </button>
         </div>
       `
@@ -9449,7 +10215,6 @@ export class ShellApp {
         <h1 class="heading">${escapeHtml(hasSaved ? t("addTitle") : t("addEmptyTitle"))}</h1>
         <p class="subheading">${escapeHtml(t("addSub"))}</p>
       </div>
-      ${!hasSaved ? this._renderAccountSection() : ""}
     `;
 
     if (this.qrScannerOpen) {
@@ -9777,6 +10542,12 @@ export class ShellApp {
           this.session?.retryNow();
         } else if (action === "switch-host") {
           this.switchHost();
+        } else if (action === "continue-without-account") {
+          this._cancelAccountLogin({ render: false });
+          this.showManualForm = true;
+          this.accountNotice = null;
+          this._resetForm();
+          this.render();
         } else if (action === "toggle-manual") {
           this.showManualForm = !this.showManualForm;
           this.editingHostKey = null;
@@ -9881,6 +10652,7 @@ export class ShellApp {
           const host = loadSavedHosts()[Number(btn.getAttribute("data-idx"))];
           if (!host) return;
           removeHost(host.hostId, host.relayUrl, host);
+          void this._unsubscribeHostsWebPush([host]);
           this.confirmDeleteKey = null;
           this.render();
         } else if (action === "prompt-clear-all") {
@@ -9933,6 +10705,9 @@ export class ShellApp {
           this.render();
         } else if (action === "acct-dismiss-notice") {
           this.accountNotice = null;
+          this.render();
+        } else if (action === "dismiss-push-notice") {
+          this.pushNotice = null;
           this.render();
         } else if (action === "toggle-key-visibility") {
           this.showKey = !this.showKey;

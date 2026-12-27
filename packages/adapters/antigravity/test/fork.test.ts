@@ -8,11 +8,13 @@ import type { HarnessSession, ResumeSessionInput } from "@codexhost/harness-adap
 import { harnessIdSchema, nativeSessionRefSchema } from "@codexhost/shared-contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  cloneNativeConversationDb,
   forkAntigravitySession,
   minimalTrajectoryMetadataBlob,
   nativeBrainDirPath,
   nativeConversationDbPath,
 } from "../src/fork.js";
+import { resolveAntigravityLiveForkContext } from "../src/live-fork.js";
 import { readNativeTurnCount } from "../src/native-turn-boundaries.js";
 import { readNativeHistory } from "../src/native-replay.js";
 import {
@@ -973,5 +975,429 @@ describe("native SQLite Fork", () => {
       error: { code: "sessionBusy", retryable: true, message: expect.stringContaining("WAL") },
     });
     expect(f.openSession).not.toHaveBeenCalled();
+  });
+
+  it("allows live fork of wake-* strictly before active Turn and isolates subagents to the discarded tail", async () => {
+    const f = await fixture();
+    const wakeDbPath = nativeConversationDbPath(f.sourceRef.nativeSessionId, f.home);
+    const db = new DatabaseSync(wakeDbPath);
+    const subDiscarded = randomUUID();
+    const subRetained = randomUUID();
+    const subUnknown = randomUUID();
+    try {
+      db.exec(
+        "PRAGMA journal_mode = WAL; PRAGMA user_version = 1; ALTER TABLE steps ADD COLUMN status INTEGER; ALTER TABLE steps ADD COLUMN step_payload BLOB; ALTER TABLE steps ADD COLUMN metadata BLOB; DELETE FROM steps;",
+      );
+      userStep(db, 0, "turn 0 input");
+      answerStep(db, 1, "turn 0 answer");
+      systemStep(db, 2, "wake-early", "task_notification");
+      answerStep(db, 3, "wake early answer", "wake-early");
+      userStep(db, 4, "turn 1 input");
+      answerStep(db, 5, `turn 1 answer ${subRetained}`);
+      systemStep(db, 6, "wake-after", "task_notification");
+      answerStep(db, 7, "wake after answer", "wake-after");
+      userStep(db, 8, "turn 2 active input");
+      answerStep(db, 9, `spawning ${subDiscarded}`);
+    } finally {
+      db.close();
+    }
+
+    const summaryPath = path.join(
+      f.home,
+      ".gemini",
+      "antigravity-cli",
+      "conversation_summaries.db",
+    );
+    const summaries = new DatabaseSync(summaryPath);
+    summaries.exec(
+      "CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, status TEXT, step_count INTEGER, last_user_input_time TEXT, raw_summary BLOB, last_user_input_step_index INTEGER, last_modified_time TEXT, not_fully_idle INTEGER, killed INTEGER, parent_conversation_id TEXT)",
+    );
+    const insertSummary = summaries.prepare(
+      "INSERT INTO conversation_summaries VALUES (?, ?, 2, '2026-01-01T00:00:00Z', ?, 0, '2026-01-01T00:00:00Z', 0, 0, ?)",
+    );
+    insertSummary.run(
+      f.sourceRef.nativeSessionId,
+      "CASCADE_RUN_STATUS_RUNNING",
+      Buffer.from("s"),
+      null,
+    );
+    insertSummary.run(
+      subDiscarded,
+      "CASCADE_RUN_STATUS_RUNNING",
+      Buffer.from("d"),
+      f.sourceRef.nativeSessionId,
+    );
+    try {
+      // wake-2 is strictly before turn-2 (idx=8) and subDiscarded is only in idx >= 8 (discarded tail).
+      const allowedWake = await forkAntigravitySession({
+        ...f.options,
+        sourceSession: {
+          isActive: true,
+          liveForkContext: () => ({
+            activeTurnIndex: 2,
+            runningSubagentIds: new Set([subDiscarded]),
+          }),
+        },
+        input: {
+          kind: "fork",
+          sourceRef: f.sourceRef,
+          checkpoint: { ...f.sourceRef, checkpointId: "wake-2" },
+          cwd: f.home,
+        },
+      });
+      expect(allowedWake.ok).toBe(true);
+
+      // wake-6 sits between turn-1 (idx=4) and turn-2 (idx=8), strictly before active turn-2.
+      const allowedLaterWake = await forkAntigravitySession({
+        ...f.options,
+        sourceSession: {
+          isActive: true,
+          liveForkContext: () => ({
+            activeTurnIndex: 2,
+            runningSubagentIds: new Set([subDiscarded]),
+          }),
+        },
+        input: {
+          kind: "fork",
+          sourceRef: f.sourceRef,
+          checkpoint: { ...f.sourceRef, checkpointId: "wake-6" },
+          cwd: f.home,
+        },
+      });
+      expect(allowedLaterWake.ok).toBe(true);
+
+      // wake-6 is rejected when activeTurnIndex is 1 (idx=4 <= wake-6).
+      const blockedWake = await forkAntigravitySession({
+        ...f.options,
+        sourceSession: {
+          isActive: true,
+          liveForkContext: () => ({
+            activeTurnIndex: 1,
+            runningSubagentIds: new Set([subDiscarded]),
+          }),
+        },
+        input: {
+          kind: "fork",
+          sourceRef: f.sourceRef,
+          checkpoint: { ...f.sourceRef, checkpointId: "wake-6" },
+          cwd: f.home,
+        },
+      });
+      expect(blockedWake).toMatchObject({
+        ok: false,
+        error: { code: "sessionBusy", retryable: true },
+      });
+
+      // A running subagent inside the retained prefix (turn-1 idx=5 < cutoff=6) rejects forking turn-1.
+      insertSummary.run(
+        subRetained,
+        "CASCADE_RUN_STATUS_RUNNING",
+        Buffer.from("r"),
+        f.sourceRef.nativeSessionId,
+      );
+      const blockedRetained = await forkAntigravitySession({
+        ...f.options,
+        sourceSession: {
+          isActive: true,
+          liveForkContext: () => ({
+            activeTurnIndex: 2,
+            runningSubagentIds: new Set([subRetained]),
+          }),
+        },
+        input: {
+          kind: "fork",
+          sourceRef: f.sourceRef,
+          checkpoint: { ...f.sourceRef, checkpointId: "turn-1" },
+          cwd: f.home,
+        },
+      });
+      expect(blockedRetained).toMatchObject({
+        ok: false,
+        error: {
+          code: "sessionBusy",
+          retryable: true,
+          message: expect.stringContaining("Subagent"),
+        },
+      });
+
+      // An unknown running subagent absent from steps also rejects.
+      summaries
+        .prepare("DELETE FROM conversation_summaries WHERE conversation_id = ?")
+        .run(subRetained);
+      insertSummary.run(
+        subUnknown,
+        "CASCADE_RUN_STATUS_RUNNING",
+        Buffer.from("u"),
+        f.sourceRef.nativeSessionId,
+      );
+      const blockedUnknown = await forkAntigravitySession({
+        ...f.options,
+        sourceSession: {
+          isActive: true,
+          liveForkContext: () => ({
+            activeTurnIndex: 2,
+            runningSubagentIds: new Set([subUnknown]),
+          }),
+        },
+        input: {
+          kind: "fork",
+          sourceRef: f.sourceRef,
+          checkpoint: { ...f.sourceRef, checkpointId: "turn-0" },
+          cwd: f.home,
+        },
+      });
+      expect(blockedUnknown).toMatchObject({
+        ok: false,
+        error: {
+          code: "sessionBusy",
+          retryable: true,
+          message: expect.stringContaining("Subagent"),
+        },
+      });
+    } finally {
+      summaries.close();
+    }
+  });
+
+  it("trims trailing unsettled wakes and blocks in-flight retained steps during idle background live fork", async () => {
+    const f = await fixture();
+    const db = new DatabaseSync(f.file);
+    try {
+      db.exec(
+        "PRAGMA journal_mode = WAL; PRAGMA user_version = 1; DROP TABLE steps; CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, step_payload BLOB, metadata BLOB)",
+      );
+      userStep(db, 0, "turn 0 input", "p0");
+      answerStep(db, 1, "turn 0 answer", "p0");
+      // Two consecutive unsettled wakes trailing turn-0; fork must trim starting at the earliest one (idx=2).
+      systemStep(db, 2, "unsettled-1", "task_notification");
+      db.prepare(
+        "INSERT INTO steps (idx, step_type, status, step_payload) VALUES (3, 15, 3, ?)",
+      ).run(
+        Buffer.concat([
+          runField("unsettled-1"),
+          bytes(20, bytes(7, Buffer.concat([textField(1, "tc1"), textField(2, "view_file")]))),
+        ]),
+      );
+      systemStep(db, 4, "unsettled-2", "task_notification");
+    } finally {
+      db.close();
+    }
+    const idleSource = {
+      isActive: false,
+      hasBackgroundWork: () => true,
+      liveForkContext: () => ({ runningSubagentIds: new Set<string>() }),
+    };
+    const trimmed = await forkAntigravitySession({
+      ...f.options,
+      sourceSession: idleSource,
+      input: {
+        kind: "fork",
+        sourceRef: f.sourceRef,
+        checkpoint: { ...f.sourceRef, checkpointId: "turn-0" },
+        cwd: f.home,
+      },
+    });
+    assert(trimmed.ok && trimmed.value.initialState.nativeRef);
+    const derivedDb = new DatabaseSync(
+      nativeConversationDbPath(trimmed.value.initialState.nativeRef.nativeSessionId, f.home),
+      { readOnly: true },
+    );
+    try {
+      expect(derivedDb.prepare("SELECT idx FROM steps ORDER BY idx").all()).toEqual([
+        { idx: 0 },
+        { idx: 1 },
+      ]);
+    } finally {
+      derivedDb.close();
+    }
+
+    // Mark a step inside the retained prefix as in-flight (status=2) and verify live fork rejects.
+    const inflightDb = new DatabaseSync(f.file);
+    try {
+      inflightDb.prepare("UPDATE steps SET status = 2 WHERE idx = 1").run();
+    } finally {
+      inflightDb.close();
+    }
+    const blocked = await forkAntigravitySession({
+      ...f.options,
+      sourceSession: idleSource,
+      input: {
+        kind: "fork",
+        sourceRef: f.sourceRef,
+        checkpoint: { ...f.sourceRef, checkpointId: "turn-0" },
+        cwd: f.home,
+      },
+    });
+    expect(blocked).toMatchObject({
+      ok: false,
+      error: { code: "sessionBusy", retryable: true },
+    });
+  });
+
+  it("treats wakeInteraction as background work so live fork trims the unsettled wake even without confirmedCount", async () => {
+    const f = await fixture();
+    const db = new DatabaseSync(f.file);
+    try {
+      db.exec(
+        "PRAGMA journal_mode = WAL; PRAGMA user_version = 1; DROP TABLE steps; CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, step_payload BLOB, metadata BLOB)",
+      );
+      userStep(db, 0, "turn 0 input", "p0");
+      answerStep(db, 1, "turn 0 answer", "p0");
+      userStep(db, 2, "turn 1 input", "p1");
+      answerStep(db, 3, "turn 1 answer", "p1");
+      systemStep(db, 4, "wake-interaction", "task_notification");
+    } finally {
+      db.close();
+    }
+    const wakeContext = resolveAntigravityLiveForkContext({
+      checkpointId: "turn-1",
+      home: f.home,
+      expectedHome: f.home,
+      confirmedCount: null,
+      confirmedCheckpoints: new Set(["turn-0", "turn-1"]),
+      opening: false,
+      configuring: false,
+      historyOperation: false,
+      closed: false,
+      faulted: false,
+      activeTurn: {
+        promptPhase: "notSubmitted",
+        wakeInteraction: true,
+        spawnedSubagentIds: new Set(),
+      },
+      runningSubagentIds: [],
+    });
+    expect(wakeContext).toEqual({ runningSubagentIds: new Set() });
+    const forked = await forkAntigravitySession({
+      ...f.options,
+      sourceSession: {
+        isActive: true,
+        liveForkContext: () => wakeContext,
+      },
+      input: {
+        kind: "fork",
+        sourceRef: f.sourceRef,
+        checkpoint: { ...f.sourceRef, checkpointId: "turn-1" },
+        cwd: f.home,
+      },
+    });
+    assert(forked.ok && forked.value.initialState.nativeRef);
+    const derivedDb = new DatabaseSync(
+      nativeConversationDbPath(forked.value.initialState.nativeRef.nativeSessionId, f.home),
+      { readOnly: true },
+    );
+    try {
+      expect(derivedDb.prepare("SELECT idx FROM steps ORDER BY idx").all()).toEqual([
+        { idx: 0 },
+        { idx: 1 },
+        { idx: 2 },
+        { idx: 3 },
+      ]);
+    } finally {
+      derivedDb.close();
+    }
+  });
+
+  it("enforces live fork bounds and in-flight checks on numeric cloneNativeConversationDb retention", async () => {
+    const f = await fixture();
+    const db = new DatabaseSync(f.file);
+    try {
+      db.exec(
+        "PRAGMA journal_mode = WAL; PRAGMA user_version = 1; DROP TABLE steps; CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, step_payload BLOB)",
+      );
+      userStep(db, 0, "turn 0 input", "p0");
+      answerStep(db, 1, "turn 0 answer", "p0");
+      userStep(db, 2, "turn 1 input", "p1");
+      answerStep(db, 3, "turn 1 answer", "p1");
+    } finally {
+      db.close();
+    }
+
+    await expect(
+      cloneNativeConversationDb(f.sourceRef.nativeSessionId, randomUUID(), 2, f.home, {
+        activeTurnIndex: 2,
+      }),
+    ).rejects.toThrow("no committed user input");
+
+    await expect(
+      cloneNativeConversationDb(f.sourceRef.nativeSessionId, randomUUID(), 2, f.home, {
+        activeTurnIndex: 1,
+      }),
+    ).rejects.toThrow("before the running Antigravity Turn");
+
+    const inflightDb = new DatabaseSync(f.file);
+    try {
+      userStep(inflightDb, 4, "turn 2 active", "p2");
+      inflightDb.prepare("UPDATE steps SET status = 2 WHERE idx = 1").run();
+    } finally {
+      inflightDb.close();
+    }
+
+    await expect(
+      cloneNativeConversationDb(f.sourceRef.nativeSessionId, randomUUID(), 1, f.home, {
+        activeTurnIndex: 2,
+      }),
+    ).rejects.toThrow("in flight");
+  });
+
+  it("preserves an interleaved user reply when a displaced unsettled wake precedes a trailing wake", async () => {
+    const f = await fixture();
+    const db = new DatabaseSync(f.file);
+    try {
+      db.exec(
+        "PRAGMA journal_mode = WAL; PRAGMA user_version = 1; DROP TABLE steps; CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, step_payload BLOB, metadata BLOB)",
+      );
+      userStep(db, 0, "turn 0 input", "p0");
+      systemStep(db, 1, "unsettled-1", "task_notification");
+      // Non-final tool-call planner promotes unsettled-1 to an active wake.
+      db.prepare(
+        "INSERT INTO steps (idx, step_type, status, step_payload) VALUES (2, 15, 3, ?)",
+      ).run(
+        Buffer.concat([
+          runField("unsettled-1"),
+          bytes(20, bytes(7, Buffer.concat([textField(1, "tc-w1"), textField(2, "view_file")]))),
+        ]),
+      );
+      // turn-0's own committed reply interleaves after the promoted unsettled wake.
+      answerStep(db, 3, "turn 0 preserved answer", "p0");
+      // A later trailing wake displaces unsettled-1 and remains unsettled itself.
+      systemStep(db, 4, "unsettled-2", "task_notification");
+    } finally {
+      db.close();
+    }
+    const forked = await forkAntigravitySession({
+      ...f.options,
+      sourceSession: {
+        isActive: false,
+        hasBackgroundWork: () => true,
+        liveForkContext: () => ({ runningSubagentIds: new Set<string>() }),
+      },
+      input: {
+        kind: "fork",
+        sourceRef: f.sourceRef,
+        checkpoint: { ...f.sourceRef, checkpointId: "turn-0" },
+        cwd: f.home,
+      },
+    });
+    assert(forked.ok && forked.value.initialState.nativeRef);
+    const derivedId = forked.value.initialState.nativeRef.nativeSessionId;
+    const derivedDb = new DatabaseSync(nativeConversationDbPath(derivedId, f.home), {
+      readOnly: true,
+    });
+    try {
+      expect(derivedDb.prepare("SELECT idx FROM steps ORDER BY idx").all()).toEqual([
+        { idx: 0 },
+        { idx: 1 },
+        { idx: 2 },
+        { idx: 3 },
+      ]);
+    } finally {
+      derivedDb.close();
+    }
+    const history = await readNativeHistory(derivedId, f.home);
+    expect(history.events).toContainEqual({
+      type: "agent.text",
+      text: "turn 0 preserved answer",
+    });
   });
 });

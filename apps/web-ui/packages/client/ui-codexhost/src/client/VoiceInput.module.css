@@ -205,16 +205,6 @@
   cursor: default;
 }
 
-.spinner {
-  flex: none;
-  width: 10px;
-  height: 10px;
-  border: 1.5px solid currentColor;
-  border-right-color: transparent;
-  border-radius: 50%;
-  animation: spin 0.8s linear infinite;
-}
-
 .timer {
   flex: none;
   width: 34px;
@@ -363,19 +353,9 @@
   background: var(--dsw-alias-interactive-bg-hover);
 }
 
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
   .entry {
     transition: none;
-  }
-
-  .spinner {
-    animation: none;
   }
 }
 

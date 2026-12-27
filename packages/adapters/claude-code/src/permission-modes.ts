@@ -170,3 +170,20 @@ export function encodeClaudePermissionModeId(
 export function isClaudePermissionMode(value: unknown): value is ClaudePermissionMode {
   return typeof value === "string" && nativePermissionModes.has(value as ClaudePermissionMode);
 }
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+export function permissionModeFromMessage(value: unknown): ClaudePermissionMode | undefined {
+  if (
+    !isRecord(value) ||
+    value.type !== "system" ||
+    (value.subtype !== "init" && value.subtype !== "status") ||
+    !("permissionMode" in value) ||
+    value.permissionMode === undefined
+  ) {
+    return undefined;
+  }
+  return isClaudePermissionMode(value.permissionMode) ? value.permissionMode : undefined;
+}

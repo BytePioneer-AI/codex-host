@@ -3,6 +3,7 @@ import path from "node:path";
 
 import type { Cookie, CookiesGetFilter, CookiesSetDetails } from "electron";
 
+import { isSidebarCookieBrowserId } from "../../../shared/contracts.js";
 import type {
   NativeSidebarCookieImportController,
   ShellCoreHostContext,
@@ -51,17 +52,6 @@ interface PersistedImportedSitesFile {
   readonly sites: SidebarBrowserImportedSiteRecord[];
 }
 
-function isValidBrowserId(raw: unknown): raw is SidebarCookieBrowserId {
-  return (
-    raw === "chrome" ||
-    raw === "arc" ||
-    raw === "edge" ||
-    raw === "brave" ||
-    raw === "firefox" ||
-    raw === "safari"
-  );
-}
-
 function readImportedSitesStore(filePath: string): SidebarBrowserImportedSiteRecord[] {
   try {
     if (!fs.existsSync(filePath)) {
@@ -83,7 +73,7 @@ function readImportedSitesStore(filePath: string): SidebarBrowserImportedSiteRec
       if (
         typeof rec.site === "string" &&
         rec.site.length > 0 &&
-        isValidBrowserId(rec.browserId) &&
+        isSidebarCookieBrowserId(rec.browserId) &&
         typeof rec.browserLabel === "string" &&
         typeof rec.profileId === "string" &&
         typeof rec.profileName === "string" &&

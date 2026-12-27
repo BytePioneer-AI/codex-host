@@ -1,4 +1,17 @@
 import groovy.json.JsonSlurper
+import javax.inject.Inject
+import org.gradle.api.DefaultTask
+import org.gradle.api.file.ConfigurableFileCollection
+import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.file.FileSystemOperations
+import org.gradle.api.provider.ListProperty
+import org.gradle.api.tasks.Input
+import org.gradle.api.tasks.InputFiles
+import org.gradle.api.tasks.Internal
+import org.gradle.api.tasks.OutputDirectory
+import org.gradle.api.tasks.PathSensitive
+import org.gradle.api.tasks.PathSensitivity
+import org.gradle.api.tasks.TaskAction
 
 plugins {
     id("com.android.application")
@@ -6,9 +19,57 @@ plugins {
     kotlin("plugin.serialization")
 }
 
+abstract class SyncBuiltinWebShellAssetsTask : DefaultTask() {
+    @get:Internal
+    abstract val sourceRootDir: DirectoryProperty
+
+    @get:Input
+    abstract val relativeAssetPaths: ListProperty<String>
+
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val sourceFiles: ConfigurableFileCollection
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @get:Inject
+    abstract val fs: FileSystemOperations
+
+    @TaskAction
+    fun syncAssets() {
+        val root = sourceRootDir.get().asFile
+        val resolved = relativeAssetPaths.get().map { root.resolve(it) }
+        val missing = resolved.filterNot { it.isFile }
+        check(missing.isEmpty()) {
+            "Missing Relay v2 web-shell assets: ${missing.joinToString { it.path }}"
+        }
+        fs.sync {
+            into(outputDir)
+            into("webshell") {
+                from(resolved)
+            }
+        }
+    }
+}
+
 val releaseVersion = (JsonSlurper().parse(rootProject.file("../../package.json")) as Map<*, *>)["version"] as String
 val (major, minor, patch) = releaseVersion.substringBefore('-').split('.').map(String::toInt)
 require(major in 0..2099 && minor in 0..999 && patch in 0..999)
+
+val relayWebShellSourceDir = rootProject.file("../../services/relay-v2/web-shell")
+val builtinWebShellRelativePaths = listOf(
+    "embedded/index.html",
+    "sw.js",
+    "assets/manifest.webmanifest",
+    "assets/favicon.svg",
+    "assets/favicon.ico",
+    "assets/apple-touch-icon.png",
+    "assets/icon-192.png",
+    "assets/icon-512.png",
+    "assets/cove-otter-day.webp",
+    "assets/cove-otter-night.webp",
+)
 
 android {
     namespace = "ai.bytepioneer.codexhost.android"
@@ -55,6 +116,21 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+    }
+}
+
+androidComponents {
+    onVariants { variant ->
+        val taskName = "sync${variant.name.replaceFirstChar { it.uppercase() }}BuiltinWebShellAssets"
+        val taskProvider = tasks.register<SyncBuiltinWebShellAssetsTask>(taskName) {
+            sourceRootDir.set(relayWebShellSourceDir)
+            relativeAssetPaths.set(builtinWebShellRelativePaths)
+            sourceFiles.from(builtinWebShellRelativePaths.map { relayWebShellSourceDir.resolve(it) })
+        }
+        variant.sources.assets?.addGeneratedSourceDirectory(
+            taskProvider,
+            SyncBuiltinWebShellAssetsTask::outputDir,
+        )
     }
 }
 

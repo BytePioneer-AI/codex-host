@@ -1,7 +1,7 @@
 /** Step-3 import execution/result view, single-site quick import view, and modal footer. */
 import type { ReactNode } from "react";
-import { Loading03Icon, SquareLock02Icon } from "@hugeicons/core-free-icons";
-import { Button, UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
+import { SquareLock02Icon } from "@hugeicons/core-free-icons";
+import { Button, StateDot, UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
 import type {
   SidebarBrowserCookieOffer,
   SidebarBrowserImportRunResult,
@@ -90,13 +90,7 @@ export function ImportProgressStep({
     }
     return (
       <div className={css.loadingStage} role="status">
-        <UiIcon
-          icon={Loading03Icon}
-          size={24}
-          strokeWidth={ICON_STROKE}
-          className={css.spinner}
-          aria-hidden="true"
-        />
+        <StateDot state="ongoing" size={24} inheritColor />
         <p className={css.loadingStageText}>{t("cookieImport.progress.importing")}</p>
       </div>
     );
@@ -180,13 +174,7 @@ export function SingleOfferStep({
     return (
       <div className={css.loadingStage} role="status">
         {sitePill}
-        <UiIcon
-          icon={Loading03Icon}
-          size={22}
-          strokeWidth={ICON_STROKE}
-          className={css.spinner}
-          aria-hidden="true"
-        />
+        <StateDot state="ongoing" size={22} inheritColor />
         <p className={css.loadingStageText}>
           {t("cookieImport.progress.importingSite", { site: offer.site })}
         </p>
@@ -269,13 +257,7 @@ export function CookieImportFooter({
       return (
         <div className={css.footer}>
           <span className={css.footNote}>
-            <UiIcon
-              icon={Loading03Icon}
-              size={13}
-              strokeWidth={ICON_STROKE}
-              className={`${css.footIcon} ${css.spinner}`}
-              aria-hidden="true"
-            />
+            <StateDot state="ongoing" size={13} inheritColor className={css.footIcon} />
             <span className={css.footNoteText}>
               {singleOffer.requiresKeychain
                 ? t("cookieImport.progress.waitingKeychain")
@@ -411,13 +393,7 @@ export function CookieImportFooter({
     return (
       <div className={css.footer}>
         <span className={css.footNote}>
-          <UiIcon
-            icon={Loading03Icon}
-            size={13}
-            strokeWidth={ICON_STROKE}
-            className={`${css.footIcon} ${css.spinner}`}
-            aria-hidden="true"
-          />
+          <StateDot state="ongoing" size={13} inheritColor className={css.footIcon} />
           <span className={css.footNoteText}>
             {requiresKeychain
               ? t("cookieImport.progress.waitingKeychain")

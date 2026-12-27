@@ -52,6 +52,35 @@ export interface DelegationSettingsPageOptions {
 
 const DEFAULT_CATALOG_LOAD_TIMEOUT_MS = 15_000;
 const CATALOG_PRELOAD_CONCURRENCY = 2;
+const CATALOG_CACHE_TTL_MS = 60_000;
+
+interface PersistedCatalogEntry {
+  readonly catalog: HarnessModelCatalog;
+  readonly capabilities: HarnessSessionCapabilities;
+  readonly fetchedAt: number;
+}
+
+const documentCatalogCaches = new WeakMap<Document, Map<string, PersistedCatalogEntry>>();
+
+function getDocumentCatalogCache(doc: Document): Map<string, PersistedCatalogEntry> {
+  let cache = documentCatalogCaches.get(doc);
+  if (!cache) {
+    cache = new Map();
+    documentCatalogCaches.set(doc, cache);
+  }
+  return cache;
+}
+
+/**
+ * Invalidates cached Delegation model catalogs for a Document so the next mount
+ * or preload re-runs `inspectHarness` (all Harnesses when `harnessId` is omitted).
+ */
+export function invalidateDelegationCatalogCache(doc: Document, harnessId?: string): void {
+  const cache = documentCatalogCaches.get(doc);
+  if (!cache) return;
+  if (harnessId !== undefined) cache.delete(harnessId);
+  else cache.clear();
+}
 
 interface DelegationReadyAgent {
   readonly id: string;
@@ -305,7 +334,24 @@ export function createDelegationSettingsPage(
       let readyAgents = resolveReadyAgents(diagnostics?.snapshot() ?? null, groupPreference);
       let confirmedByHarness: Record<string, HarnessDelegationDefault> = {};
       let delegationByHarness: Record<string, HarnessDelegationDefault> = {};
+      const persistedCatalogs = getDocumentCatalogCache(doc);
       const catalogs = new Map<string, CatalogCacheEntry>();
+      const hydratePersistedCatalog = (harnessId: string): boolean => {
+        if (catalogs.has(harnessId)) return catalogs.get(harnessId)?.status === "ready";
+        const cached = persistedCatalogs.get(harnessId);
+        if (!cached) return false;
+        if (Date.now() - cached.fetchedAt >= CATALOG_CACHE_TTL_MS) {
+          persistedCatalogs.delete(harnessId);
+          return false;
+        }
+        catalogs.set(harnessId, {
+          status: "ready",
+          catalog: cached.catalog,
+          capabilities: cached.capabilities,
+        });
+        return true;
+      };
+      for (const agent of readyAgents) hydratePersistedCatalog(agent.id);
       const catalogLoadGenerations = new Map<string, number>();
       const catalogLoadTimers = new Map<string, ReturnType<typeof setTimeout>>();
       const preloadQueue: string[] = [];
@@ -494,6 +540,7 @@ export function createDelegationSettingsPage(
       const enqueuePreloads = (agents: readonly DelegationReadyAgent[]): void => {
         if (!isActive() || !getClient()?.inspectHarness) return;
         for (const agent of agents) {
+          if (hydratePersistedCatalog(agent.id)) continue;
           if (
             !catalogs.has(agent.id) &&
             !activePreloads.has(agent.id) &&
@@ -512,9 +559,16 @@ export function createDelegationSettingsPage(
       ): void => {
         const client = getClient();
         if (!client?.inspectHarness) return;
+        if (forceRetry) {
+          persistedCatalogs.delete(harnessId);
+        } else if (hydratePersistedCatalog(harnessId)) {
+          syncRow(harnessId);
+          diagram.updateAgents(diagramAgents());
+          return;
+        }
         const existing = catalogs.get(harnessId);
-        if (existing?.status === "loading" || existing?.status === "ready") return;
-        if (existing?.status === "error" && !forceRetry) return;
+        if (existing?.status === "loading") return;
+        if (!forceRetry && (existing?.status === "ready" || existing?.status === "error")) return;
 
         const parsedHarnessId = harnessIdSchema.safeParse(harnessId);
         if (!parsedHarnessId.success) return;
@@ -531,6 +585,13 @@ export function createDelegationSettingsPage(
           if (!isCurrent()) return;
           clearCatalogLoadTimer(harnessId);
           catalogs.set(harnessId, entry);
+          if (entry.status === "ready") {
+            persistedCatalogs.set(harnessId, {
+              catalog: entry.catalog,
+              capabilities: entry.capabilities,
+              fetchedAt: Date.now(),
+            });
+          }
           syncRow(harnessId);
           diagram.updateAgents(diagramAgents());
         };
@@ -955,6 +1016,7 @@ export function createDelegationSettingsPage(
       const refreshAgents = (): void => {
         if (!isActive()) return;
         readyAgents = resolveReadyAgents(diagnostics?.snapshot() ?? null, groupPreference);
+        for (const agent of readyAgents) hydratePersistedCatalog(agent.id);
         examples = buildHowtoExamples(readyAgents, copy);
         syncExampleDisplay();
         syncAllRows();

@@ -1,12 +1,15 @@
 import crypto from "node:crypto";
 
-import { app, dialog, shell, type BrowserWindow, type WebContents } from "electron";
+import { app, dialog, nativeImage, shell, type BrowserWindow, type WebContents } from "electron";
 
 import {
+  DEFAULT_APP_ICON,
   IPC_MEMORY_DIAG_REQUEST,
   SHELL_BUNDLE_ID,
+  type AppIconPreset,
   type ExtensionWindowManager,
   type MenuBarIconStatePayload,
+  type MenuBarIconPreset,
   type NativeDownloadController,
   type NativeNotificationController,
   type NativeOcclusionBridge,
@@ -15,6 +18,7 @@ import {
   type NativeTrayAndMenuController,
   type ShellCoreHostContext,
 } from "../../shared/contracts.js";
+import { AppIconController, resolveDockIconPath } from "./app-icon.js";
 import {
   canonicalizeDataDir,
   extractCliArgsFromProcessArgv,
@@ -28,7 +32,11 @@ import {
   installEmbeddedProtocolHandler,
   registerEmbeddedSchemePrivilege,
 } from "./embedded-protocol.js";
-import { HibernateTimer, emptyHibernateBlockers } from "./hibernate.js";
+import { applyPreHibernateRoute, extractSafePreHibernateRoute } from "./hibernate.js";
+import {
+  HibernateCoordinator,
+  type HibernateDiagnosticsSnapshot,
+} from "./hibernate-coordinator.js";
 import {
   InstanceServer,
   forwardActivationToExistingInstance,
@@ -43,8 +51,12 @@ import {
   applyMainNavigationCommit,
   createGeometryAdapter,
   isRemoteHostNavigationActive,
+  resolveWindowIconPath,
 } from "./main-window.js";
-import { MemoryDiagnosticsSampler } from "./memory-diagnostics.js";
+import {
+  MemoryDiagnosticsSampler,
+  type MemoryDiagnosticWindowState,
+} from "./memory-diagnostics.js";
 import { MenuBarIconController } from "./menu-bar.js";
 import { PreviewWindowManager } from "./preview-window.js";
 import { createProcessIdentityProvider } from "./process-identity.js";
@@ -52,6 +64,7 @@ import {
   ShellReadyFile,
   WebReadinessWatcher,
   ensureWebReady,
+  readLiveWebReadyOptional,
   type WebReadinessEvent,
 } from "./readiness.js";
 import {
@@ -74,6 +87,7 @@ import { createShellIpcHandlers } from "./shell-ipc-handlers.js";
 import {
   buildUserAgent,
   resolveDefaultUiDir,
+  resolveIconsDir,
   resolvePackageVersion,
   resolvePreloadPath,
 } from "./shell-paths.js";
@@ -109,6 +123,8 @@ import { ZoomController } from "./zoom.js";
 
 const MAIN_LABEL = "main";
 
+export type { HibernateDiagnosticsSnapshot };
+
 export class ShellApplication {
   private readonly cli: ShellCliOptions;
   private readonly canonicalDataDir: string;
@@ -122,9 +138,10 @@ export class ShellApplication {
   private readonly processIdentity: ReturnType<typeof createProcessIdentityProvider>;
   private readonly zoom: ZoomController;
   private readonly menuBarIcon: MenuBarIconController;
+  private readonly appIcon: AppIconController;
   private readonly windowState: WindowStateStore;
   private readonly visibility = new WindowVisibilityTracker(true);
-  private readonly hibernate = new HibernateTimer();
+  private readonly hibernateCoordinator: HibernateCoordinator;
   private readonly recovery = new WebContentRecovery();
 
   private sidebar: NativeSidebarController = createFallbackSidebarController();
@@ -161,6 +178,7 @@ export class ShellApplication {
   private nextHostSwitchAttemptId = 0;
   private homeMeta: HomeComputerMeta = { nodeId: null, name: null, platform: null };
   private pendingRoute: string | null;
+  private preHibernateRoute: string | null = null;
   private hostRouteRevision = 0;
   private hostRouteFallback: string | null = null;
   private wakeAfterDestroy: "show" | "onboarding" | null = null;
@@ -199,7 +217,34 @@ export class ShellApplication {
     this.processIdentity = createProcessIdentityProvider(() => this.launcher.executable);
     this.zoom = ZoomController.load(this.canonicalDataDir);
     this.menuBarIcon = MenuBarIconController.load(this.canonicalDataDir);
+    this.appIcon = AppIconController.load(this.canonicalDataDir);
     this.windowState = WindowStateStore.load(this.canonicalDataDir);
+    this.hibernateCoordinator = new HibernateCoordinator({
+      getMainWindow: () => this.mainWindow?.getWindow() ?? null,
+      isMainWindowVisibleAndFocused: () => this.isMainWindowVisibleAndFocused(),
+      getPage: () => this.page,
+      getHomeLogin: () => this.homeLogin,
+      setHomeLogin: (loginUrl) => {
+        this.homeLogin = loginUrl;
+      },
+      isStopping: () => this.launcher.isStopping() || this.cleaningUp,
+      isNotificationsEnabled: () => this.notificationsEnabled,
+      isBadgeEnabled: () => this.badgeEnabled,
+      hasActiveDownloads: () => this.downloads.hasActiveDownloads?.() ?? this.activeDownloads,
+      hasOpenPreviewWindows: () => this.previewWindows?.hasOpenWindows() ?? false,
+      hasOpenSessionWindows: () => this.sessionWindows?.hasOpenWindows() ?? false,
+      hasActiveSidebarTab: () => this.sidebar.hasActiveTab?.() ?? this.activeSidebarTab,
+      hasMemoryDraft: () => this.memoryDraft,
+      isRemoteHostActive: () => isRemoteHostNavigationActive(this.activeOrigin, this.pendingSwitch),
+      sendNotification: (payload) => this.notifications.send(payload),
+      finalizeDestroy: (nextPage) => this.finalizeHibernateDestroy(nextPage),
+      readLiveWebLogin: async () =>
+        (await readLiveWebReadyOptional(this.canonicalDataDir, this.processIdentity))?.loginUrl ??
+        null,
+      triggerReadinessEnsure: () => this.watcher?.triggerEnsure(),
+      wakeHiddenAfterUnrecoverableBridge: (reason) =>
+        this.wakeHiddenAfterUnrecoverableNotificationBridge(reason),
+    });
   }
 
   async start(): Promise<void> {
@@ -351,7 +396,11 @@ export class ShellApplication {
       onRecoveryNavigationFailed: (failingUrl, recoveryReason) =>
         this.handleMainRecoveryNavigationFailed(failingUrl, recoveryReason),
       onRenderProcessGone: (details) => this.handleRenderProcessGone(details),
-      onVisibilityStateChanged: () => this.memoryDiagnostics?.syncActiveState(),
+      onVisibilityStateChanged: () => {
+        this.hibernateCoordinator.onMainWindowVisibilityChanged();
+        this.memoryDiagnostics?.syncActiveState();
+      },
+      onWindowCreated: () => this.applyWindowIcon(this.appIcon.getIcon(), true),
       onCloseRequested: () => this.setMainVisible(false),
       onDestroyed: () => this.handleMainDestroyed(),
       onOpenPreviewWindow: (url, loginUrl) => this.previewWindows.open(url, loginUrl),
@@ -369,6 +418,14 @@ export class ShellApplication {
       hasActiveWindows: () => this.hasActiveSamplingWindows(),
       isStopping: () => this.launcher.isStopping() || this.cleaningUp,
       requestMainRendererSample: () => this.requestMainRendererMemorySample(),
+      getWindowState: () => this.resolveDiagnosticWindowState(),
+      getHibernateContext: () => this.getHibernateDiagnostics(),
+      onFootprintJump: (event) => {
+        recordMemoryDiagnosticEvent(this.canonicalDataDir, {
+          kind: "memory-footprint-jump",
+          ...event,
+        });
+      },
       onSnapshot: (snapshot) => {
         recordMemoryDiagnosticEvent(this.canonicalDataDir, {
           kind: "memory-snapshot",
@@ -433,6 +490,9 @@ export class ShellApplication {
           this.hostRouteFallback = null;
           return fallback;
         },
+        setMediaActivity: (source, active) => {
+          this.hibernateCoordinator.setMediaActivity(source, active);
+        },
         setMemoryDraft: (active) => {
           this.memoryDraft = active;
         },
@@ -451,6 +511,10 @@ export class ShellApplication {
         setMainVisible: (visible) => this.setMainVisible(visible),
         applyZoom: (caller, nextPercent) => this.applyZoom(caller, nextPercent),
         setMenuBarIconVisible: (visible) => this.applyMenuBarIconVisible(visible),
+        setAppIcon: (icon, menuBarIcon) => this.applyAppIcon(icon, menuBarIcon),
+        onNotificationStreamHandoff: (payload) => {
+          this.hibernateCoordinator.completeWakeHandoff(payload);
+        },
         recordMainRendererMemorySample: (sample, rendererPid) => {
           this.memoryDiagnostics?.recordRendererMemorySample(sample, rendererPid);
         },
@@ -470,8 +534,10 @@ export class ShellApplication {
       this.version,
       this.processIdentity,
     );
+    this.trayAndMenu.setAppIcon?.(this.appIcon.getIcon(), this.appIcon.getMenuBarIcon());
     this.trayAndMenu.setTrayVisible(this.menuBarIcon.getVisible());
     this.trayAndMenu.ensureTray();
+    this.applyAppIconToNativeShell(this.appIcon.getIcon(), this.appIcon.getMenuBarIcon());
 
     this.watcher = new WebReadinessWatcher(this.launcher, this.processIdentity, (event) =>
       this.handleWebEvent(event),
@@ -515,7 +581,32 @@ export class ShellApplication {
   private updateNotificationFlags(enabled: boolean, badgeEnabled: boolean): void {
     this.notificationsEnabled = enabled;
     this.badgeEnabled = badgeEnabled;
+    this.hibernateCoordinator.onNotificationFlagsChanged(enabled, badgeEnabled);
     this.syncMacDockPolicyIfAllWindowsHidden();
+  }
+
+  public getHibernateDiagnostics(): HibernateDiagnosticsSnapshot {
+    return this.hibernateCoordinator.getDiagnostics();
+  }
+
+  private isMainWindowVisibleAndFocused(): boolean {
+    const win = this.mainWindow?.getWindow();
+    if (!win || win.isDestroyed() || !win.isVisible() || win.isMinimized()) {
+      return false;
+    }
+    return typeof win.isFocused === "function"
+      ? win.isFocused()
+      : this.visibility.getState().focused;
+  }
+
+  private resolveDiagnosticWindowState(): MemoryDiagnosticWindowState {
+    if (this.page.kind === "hibernated") return "hibernated";
+    const win = this.mainWindow?.getWindow();
+    if (!win || win.isDestroyed()) return "none";
+    if (!win.isVisible()) return "hidden";
+    if (win.isMinimized()) return "minimized";
+    if (this.mainWindow.isWindowOccluded()) return "occluded";
+    return this.visibility.getState().focused ? "focused" : "unfocused";
   }
 
   private syncMacDockPolicyIfAllWindowsHidden(): void {
@@ -539,7 +630,7 @@ export class ShellApplication {
     // background services and return its result instead of terminating this shell early.
     this.readyFile?.removeIfOwned();
     this.memoryDiagnostics?.stop();
-    this.hibernate.cancel();
+    this.hibernateCoordinator.dispose();
     this.watcher?.stop();
     const mainWin = this.mainWindow?.getWindow();
     if (mainWin && !mainWin.isDestroyed()) {
@@ -581,6 +672,7 @@ export class ShellApplication {
       return;
     }
     this.pendingRoute = null;
+    this.preHibernateRoute = null;
     this.recovery.clearTripped();
     this.sidebar.closeAll();
     this.activeSidebarTab = false;
@@ -742,6 +834,51 @@ export class ShellApplication {
     return state;
   }
 
+  private applyWindowIcon(icon: AppIconPreset, preserveDefault = false): void {
+    if (process.platform === "darwin" || (preserveDefault && icon === DEFAULT_APP_ICON)) return;
+    const win = this.mainWindow?.getWindow();
+    if (!win || win.isDestroyed() || typeof win.setIcon !== "function") return;
+    const iconPath =
+      icon === DEFAULT_APP_ICON
+        ? (resolveWindowIconPath(process.platform) ?? resolveDockIconPath(resolveIconsDir(), icon))
+        : resolveDockIconPath(resolveIconsDir(), icon);
+    if (!iconPath) return;
+    try {
+      const image = nativeImage.createFromPath(iconPath);
+      if (!image.isEmpty()) win.setIcon(image);
+    } catch {
+      // ignore unsupported platform
+    }
+  }
+
+  private applyAppIconToNativeShell(icon: AppIconPreset, menuBarIcon: MenuBarIconPreset): void {
+    this.trayAndMenu.setAppIcon?.(icon, menuBarIcon);
+    if (process.platform === "darwin") {
+      if (icon === DEFAULT_APP_ICON && !this.appIcon.getState().revision) {
+        return;
+      }
+      const iconPath = resolveDockIconPath(resolveIconsDir(), icon);
+      if (iconPath) {
+        try {
+          const image = nativeImage.createFromPath(iconPath);
+          if (!image.isEmpty()) app.dock?.setIcon(image);
+        } catch {
+          // ignore unsupported platform
+        }
+      }
+      return;
+    }
+    this.applyWindowIcon(icon);
+  }
+
+  private applyAppIcon(icon: AppIconPreset, menuBarIcon: MenuBarIconPreset): void {
+    const { state, changed } = this.appIcon.commit(icon, menuBarIcon);
+    if (changed) {
+      this.appIcon.persistIfChanged(this.canonicalDataDir);
+      this.applyAppIconToNativeShell(state.icon, state.menuBarIcon);
+    }
+  }
+
   private applyMacActivationPolicy(policy: "regular" | "accessory"): void {
     if (process.platform === "darwin") {
       try {
@@ -778,8 +915,11 @@ export class ShellApplication {
   private setMainVisible(visible: boolean): void {
     const win = this.mainWindow.getWindow();
     if (!win) return;
-    if (visible || !pageAcceptsWebEvents(this.page)) this.hibernate.cancel();
-    else this.scheduleHibernate();
+    if (visible) {
+      this.hibernateCoordinator.onMainWindowVisible();
+    } else {
+      this.hibernateCoordinator.onMainWindowHidden(pageAcceptsWebEvents(this.page));
+    }
 
     if (visible) {
       const wasVisible = win.isVisible();
@@ -806,33 +946,37 @@ export class ShellApplication {
     }
   }
 
-  private scheduleHibernate(): void {
-    this.hibernate.schedule((generation) => {
-      const win = this.mainWindow.getWindow();
-      if (!win) return;
-      const blockers = emptyHibernateBlockers({
-        visible: win.isVisible(),
-        stopping: this.launcher.isStopping(),
-        notifications: this.notificationsEnabled,
-        downloads: this.downloads.hasActiveDownloads?.() ?? this.activeDownloads,
-        preview: this.previewWindows.hasOpenWindows(),
-        sessionWindow: this.sessionWindows.hasOpenWindows(),
-        sidebar: this.sidebar.hasActiveTab?.() ?? this.activeSidebarTab,
-        memoryDraft: this.memoryDraft,
-        remote: isRemoteHostNavigationActive(this.activeOrigin, this.pendingSwitch),
-      });
-      const result = this.hibernate.evaluateExpire(generation, this.page, blockers);
-      if (result.action === "cancel") return;
-      if (result.action === "retry") {
-        this.scheduleHibernate();
-        return;
-      }
-      this.page = result.nextPage;
-      this.sidebar.closeAll();
-      this.activeSidebarTab = false;
-      void this.cookieImport.cancel();
-      this.mainWindow.destroy();
-    });
+  private finalizeHibernateDestroy(nextPage: ShellPage): void {
+    const currentUrl = this.mainWindow.getCurrentUrl();
+    this.preHibernateRoute = extractSafePreHibernateRoute(currentUrl, this.homeLogin);
+    this.page = nextPage;
+    this.sidebar.closeAll();
+    this.activeSidebarTab = false;
+    void this.cookieImport.cancel();
+    this.mainWindow.destroy();
+    this.memoryDiagnostics?.recordHibernateDestroyed();
+  }
+
+  private wakeHiddenAfterUnrecoverableNotificationBridge(reason: string): void {
+    if (this.launcher.isStopping() || this.page.kind !== "hibernated") {
+      return;
+    }
+    console.warn(
+      `CodexHost: exiting hibernation into hidden window after unrecoverable notification bridge failure (${sanitizeDiagnosticToken(reason)})`,
+    );
+    this.hibernateCoordinator.stopNotifications();
+    this.hibernateCoordinator.cancelTimer();
+    this.recovery.reset();
+    const existingWin = this.mainWindow.getWindow();
+    if (!existingWin) {
+      this.page = { kind: "loading", status: "starting", message: null };
+      this.mainWindow.create(
+        embeddedUrl(LOADING_PATH, `status=starting&zoom=${this.zoom.getPercent()}`),
+      );
+    }
+    this.beginWeb(Boolean(existingWin));
+    this.mainWindow.syncVisibilityExplicit(true, false);
+    this.memoryDiagnostics?.syncActiveState();
   }
 
   private beginHostSwitch(origin: string, isHome: boolean, url: string): PendingHostSwitch {
@@ -875,7 +1019,16 @@ export class ShellApplication {
   }
 
   private handleWebEvent(event: WebReadinessEvent): void {
-    if (this.launcher.isStopping() || !pageAcceptsWebEvents(this.page)) return;
+    if (this.launcher.isStopping()) return;
+    if (this.page.kind === "hibernated") {
+      if (event.type === "connected") {
+        const previousLogin = this.homeLogin;
+        this.homeLogin = event.ready.loginUrl;
+        this.hibernateCoordinator.handleHibernatedWebConnected(previousLogin, this.homeLogin);
+      }
+      return;
+    }
+    if (!pageAcceptsWebEvents(this.page)) return;
     const viewingRemote =
       this.page.kind === "web" &&
       isRemoteHostNavigationActive(this.activeOrigin, this.pendingSwitch);
@@ -893,6 +1046,13 @@ export class ShellApplication {
       if (this.pendingRoute) {
         target = applyHostRoute(target, this.pendingRoute);
         this.pendingRoute = null;
+        this.preHibernateRoute = null;
+      } else if (this.preHibernateRoute) {
+        const savedRoute = this.preHibernateRoute;
+        this.preHibernateRoute = null;
+        if (this.notifications.hasPendingClick?.() !== true) {
+          target = applyPreHibernateRoute(target, savedRoute);
+        }
       }
       this.navigateMain(target, null, { recoveryReason: "load-failed" });
       return;
@@ -911,11 +1071,18 @@ export class ShellApplication {
 
   private showMain(route: string | null): void {
     if (this.launcher.isStopping()) return;
+    if (route !== null || this.notifications.hasPendingClick?.() === true) {
+      this.preHibernateRoute = null;
+    }
     const win = this.mainWindow.getWindow();
     if (win && this.page.kind === "hibernated") {
       if (route) this.pendingRoute = route;
       this.wakeAfterDestroy = "show";
       return;
+    }
+
+    if (this.page.kind === "hibernated") {
+      this.hibernateCoordinator.beginWakeHandoff();
     }
 
     const currentUrl = this.mainWindow.getCurrentUrl();
@@ -970,6 +1137,8 @@ export class ShellApplication {
     this.activeOrigin = null;
     this.pendingSwitch = null;
     this.pendingRoute = null;
+    this.preHibernateRoute = null;
+    this.hibernateCoordinator.stopNotifications();
     this.recovery.reset();
     this.sidebar.closeAll();
     this.activeSidebarTab = false;
@@ -982,7 +1151,8 @@ export class ShellApplication {
 
   private handleMainNavigationCommitted(loadedUrl: string): void {
     this.memoryDraft = false;
-    if (this.hibernate.isArmed()) this.scheduleHibernate();
+    this.hibernateCoordinator.clearMediaActivities();
+    if (this.hibernateCoordinator.isTimerArmed()) this.hibernateCoordinator.scheduleHibernate();
     this.trayAndMenu.setShortcutRecording(MAIN_LABEL, false);
     this.sidebar.closeAll();
     this.activeSidebarTab = false;
@@ -998,6 +1168,14 @@ export class ShellApplication {
     );
     this.activeOrigin = next.activeOrigin;
     this.pendingSwitch = next.pendingSwitch;
+    if (
+      this.page.kind === "onboarding" ||
+      this.page.kind === "dormant" ||
+      (this.page.kind === "web" &&
+        isRemoteHostNavigationActive(this.activeOrigin, this.pendingSwitch))
+    ) {
+      this.hibernateCoordinator.onLeftLocalWebPage();
+    }
   }
 
   private handleHostSwitchAborted(attemptId: number, abortedUrl: string | null): void {
@@ -1201,6 +1379,7 @@ export class ShellApplication {
     this.activeSidebarTab = false;
     void this.cookieImport.cancel();
     this.memoryDraft = false;
+    this.hibernateCoordinator.clearMediaActivities();
     this.pendingSwitch = null;
     this.memoryDiagnostics?.syncActiveState();
     const wake = this.wakeAfterDestroy;
@@ -1228,7 +1407,7 @@ export class ShellApplication {
     this.cleaningUp = true;
     this.launcher.beginStop();
     this.memoryDiagnostics?.dispose();
-    this.hibernate.cancel();
+    this.hibernateCoordinator.dispose();
     this.watcher?.stop();
     this.disposeIpc?.();
     this.disposeIpc = null;
@@ -1245,6 +1424,7 @@ export class ShellApplication {
     this.windowState.flush();
     this.zoom.persistIfChanged(this.canonicalDataDir);
     this.menuBarIcon.persistIfChanged(this.canonicalDataDir);
+    this.appIcon.persistIfChanged(this.canonicalDataDir);
     this.notifications.dispose();
     this.trayAndMenu.dispose();
     this.readyFile?.removeIfOwned();

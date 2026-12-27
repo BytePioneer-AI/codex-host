@@ -3,6 +3,7 @@
 import { act, createElement, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { computePhoneDrawerSpring } from "../src/client/phone-stage-coordinator.ts";
 import { usePhoneDrawerMotion } from "../src/client/use-phone-drawer-motion.ts";
 
 interface FakeAnimation {
@@ -73,6 +74,34 @@ function makePointerEvent(
   });
   Object.defineProperty(event, "clientX", { configurable: true, value: clientX });
   Object.defineProperty(event, "clientY", { configurable: true, value: clientY });
+  Object.defineProperty(event, "timeStamp", { configurable: true, value: timeStamp });
+  return event;
+}
+
+function makeTouchEvent(
+  type: "touchstart" | "touchmove" | "touchend" | "touchcancel",
+  touches: Array<{ identifier?: number; clientX: number; clientY: number }>,
+  timeStamp: number,
+  changedTouches = touches,
+): TouchEvent {
+  const toTouchList = (
+    items: Array<{ identifier?: number; clientX: number; clientY: number }>,
+  ): TouchList => {
+    const list = items.map((item, idx) => ({
+      identifier: item.identifier ?? idx + 1,
+      clientX: item.clientX,
+      clientY: item.clientY,
+    })) as unknown as Touch[];
+    return Object.assign(list, {
+      item: (index: number) => list[index] ?? null,
+    }) as unknown as TouchList;
+  };
+  const event = new Event(type, { bubbles: true, cancelable: true }) as TouchEvent;
+  Object.defineProperty(event, "touches", { configurable: true, value: toTouchList(touches) });
+  Object.defineProperty(event, "changedTouches", {
+    configurable: true,
+    value: toTouchList(changedTouches),
+  });
   Object.defineProperty(event, "timeStamp", { configurable: true, value: timeStamp });
   return event;
 }
@@ -311,7 +340,7 @@ describe("usePhoneDrawerMotion (push / reveal)", () => {
     expect(h.present).toBe(true);
     expect(h.stage.getAttribute("data-phone-stage-active")).toBe("left");
     expect(h.stage.style.transform).toBe("translate3d(316px, 0, 0) scale(0.955)");
-    expect(h.drawer.style.transform).toBe("translate3d(0px, 0, 0) scale(1)");
+    expect(h.drawer.style.transform).toBe("translate3d(0px, 0, 0)");
     expect(h.drawer.style.opacity).toBe("1");
     expect(h.drawer.inert).toBe(false);
     expect(h.stageAnimate.created).toHaveLength(1);
@@ -412,11 +441,12 @@ describe("usePhoneDrawerMotion (push / reveal)", () => {
       expect(h.stage.hasAttribute("data-phone-stage-active")).toBe(false);
 
       act(() => {
-        // Horizontal dominance (>= 8px and |dx| >= dy * 1.5) claims drag and follows finger.
+        // Horizontal dominance (>= 8px and |dx| >= dy * 1.15) claims drag and follows finger
+        // after subtracting the 8px activation deadzone (100 - 8 = 92px).
         h.chat.dispatchEvent(makePointerEvent("pointermove", 260, 324, 130));
       });
       expect(h.stage.getAttribute("data-phone-stage-active")).toBe("left");
-      expect(h.stage.style.transform).toContain("translate3d(100px, 0, 0)");
+      expect(h.stage.style.transform).toContain("translate3d(92px, 0, 0)");
 
       act(() => {
         h.chat.dispatchEvent(makePointerEvent("pointerup", 350, 324, 160));
@@ -585,5 +615,133 @@ describe("usePhoneDrawerMotion (push / reveal)", () => {
       expect(h.onOpenChange).toHaveBeenCalledWith(true);
       expect(h.activeNonPassiveTouchMoves.size).toBe(0);
     });
+  });
+
+  it("classifies iOS touch gestures on first touchmove, prevents scroll on horizontal drag, and unloads immediately on vertical scroll", () => {
+    withSyncRaf(() => {
+      const h = renderHarness(false);
+      expect(h.activeNonPassiveTouchMoves.size).toBe(0);
+
+      // Vertical scroll attaches touchmove only during touchstart and removes it on the first vertical move.
+      act(() => {
+        h.chat.dispatchEvent(makeTouchEvent("touchstart", [{ clientX: 160, clientY: 320 }], 100));
+      });
+      expect(h.activeNonPassiveTouchMoves.size).toBe(1);
+      const verticalMove = makeTouchEvent("touchmove", [{ clientX: 162, clientY: 334 }], 116);
+      act(() => {
+        h.chat.dispatchEvent(verticalMove);
+      });
+      expect(verticalMove.defaultPrevented).toBe(false);
+      expect(h.activeNonPassiveTouchMoves.size).toBe(0);
+      act(() => {
+        h.chat.dispatchEvent(makeTouchEvent("touchend", [], 130, [{ clientX: 162, clientY: 350 }]));
+      });
+
+      // Horizontal touch drag preempts native scroll early, re-anchors past deadzone (no 8px jump),
+      // and fires a light haptic once snapped open.
+      const impact = vi.fn();
+      (
+        window as unknown as { __codexhostMobileHaptics?: { impact: typeof impact } }
+      ).__codexhostMobileHaptics = { impact };
+      try {
+        act(() => {
+          h.chat.dispatchEvent(makeTouchEvent("touchstart", [{ clientX: 120, clientY: 300 }], 200));
+        });
+        const earlyMove = makeTouchEvent("touchmove", [{ clientX: 124, clientY: 301 }], 208);
+        act(() => {
+          h.chat.dispatchEvent(earlyMove);
+        });
+        expect(earlyMove.defaultPrevented).toBe(true);
+        expect(h.stage.hasAttribute("data-phone-stage-active")).toBe(false);
+
+        const claimMove = makeTouchEvent("touchmove", [{ clientX: 129, clientY: 302 }], 216);
+        act(() => {
+          h.chat.dispatchEvent(claimMove);
+        });
+        expect(claimMove.defaultPrevented).toBe(true);
+        // 9px travel minus 8px deadzone starts smoothly at 1px instead of jumping to 9px.
+        expect(h.stage.style.transform).toContain("translate3d(1px, 0, 0)");
+
+        act(() => {
+          h.chat.dispatchEvent(makeTouchEvent("touchmove", [{ clientX: 300, clientY: 306 }], 248));
+          h.chat.dispatchEvent(
+            makeTouchEvent("touchend", [], 260, [{ clientX: 310, clientY: 306 }]),
+          );
+        });
+        expect(h.onOpenChange).toHaveBeenCalledWith(true);
+        expect(impact).toHaveBeenCalledWith("light");
+        expect(h.activeNonPassiveTouchMoves.size).toBe(0);
+      } finally {
+        delete (window as unknown as { __codexhostMobileHaptics?: unknown })
+          .__codexhostMobileHaptics;
+      }
+    });
+  });
+
+  it("allows left-edge swipes to start over buttons and produces linear() spring curves when supported", () => {
+    withSyncRaf(() => {
+      const h = renderHarness(false);
+      const btn = document.createElement("button");
+      h.chat.append(btn);
+
+      // Mid-page button stays protected, while left-edge (x <= 28) passes through cleanly.
+      act(() => {
+        btn.dispatchEvent(makeTouchEvent("touchstart", [{ clientX: 140, clientY: 200 }], 100));
+        btn.dispatchEvent(makeTouchEvent("touchmove", [{ clientX: 240, clientY: 200 }], 130));
+        btn.dispatchEvent(makeTouchEvent("touchend", [], 150, [{ clientX: 280, clientY: 200 }]));
+      });
+      expect(h.onOpenChange).not.toHaveBeenCalled();
+
+      act(() => {
+        btn.dispatchEvent(makeTouchEvent("touchstart", [{ clientX: 14, clientY: 200 }], 200));
+        btn.dispatchEvent(makeTouchEvent("touchmove", [{ clientX: 20, clientY: 203 }], 212));
+        btn.dispatchEvent(makeTouchEvent("touchmove", [{ clientX: 220, clientY: 210 }], 244));
+        btn.dispatchEvent(makeTouchEvent("touchend", [], 260, [{ clientX: 240, clientY: 210 }]));
+      });
+      expect(h.onOpenChange).toHaveBeenCalledWith(true);
+    });
+
+    // Touch move paints synchronously without waiting for an extra requestAnimationFrame hop.
+    const queuedRaf: FrameRequestCallback[] = [];
+    const origRaf = globalThis.requestAnimationFrame;
+    globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+      queuedRaf.push(cb);
+      return queuedRaf.length;
+    }) as typeof requestAnimationFrame;
+    try {
+      const h = renderHarness(false);
+      act(() => {
+        h.chat.dispatchEvent(makeTouchEvent("touchstart", [{ clientX: 120, clientY: 300 }], 300));
+        h.chat.dispatchEvent(makeTouchEvent("touchmove", [{ clientX: 148, clientY: 302 }], 316));
+      });
+      expect(h.stage.style.transform).toContain("translate3d(20px, 0, 0) scale(");
+      expect(queuedRaf).toHaveLength(0);
+      act(() => {
+        h.chat.dispatchEvent(makeTouchEvent("touchend", [], 332, [{ clientX: 148, clientY: 302 }]));
+      });
+    } finally {
+      globalThis.requestAnimationFrame = origRaf;
+    }
+
+    const origCss = globalThis.CSS;
+    Object.defineProperty(globalThis, "CSS", {
+      configurable: true,
+      value: {
+        supports: (prop: string, val: string) =>
+          prop === "animation-timing-function" && val.startsWith("linear("),
+      },
+    });
+    try {
+      const fast = computePhoneDrawerSpring(316, -240, 0, 1200);
+      const slow = computePhoneDrawerSpring(316, -240, 0, 0);
+      expect(fast.duration).toBeGreaterThanOrEqual(200);
+      expect(fast.duration).toBeLessThanOrEqual(380);
+      expect(slow.duration).toBeGreaterThanOrEqual(200);
+      expect(fast.easing.startsWith("linear(0, ") || fast.easing.startsWith("cubic-bezier(")).toBe(
+        true,
+      );
+    } finally {
+      Object.defineProperty(globalThis, "CSS", { configurable: true, value: origCss });
+    }
   });
 });

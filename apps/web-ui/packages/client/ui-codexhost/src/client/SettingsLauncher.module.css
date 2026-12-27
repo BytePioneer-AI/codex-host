@@ -205,41 +205,12 @@
   opacity: 0.78;
 }
 
-.cliHintSpinner {
-  width: 11px;
-  height: 11px;
-  flex: none;
-  fill: none;
-  animation: settingsCliHintSpin 750ms linear infinite;
-}
-
-.cliHintSpinnerTrack {
-  stroke: currentColor;
-  stroke-width: 1.7;
-  opacity: 0.24;
-}
-
-.cliHintSpinnerArc {
-  stroke: currentColor;
-  stroke-width: 1.7;
-  stroke-linecap: round;
-}
-
 .cliHintCheck {
   flex: none;
 }
 
 .cliHintCount {
   letter-spacing: -0.01em;
-}
-
-@keyframes settingsCliHintSpin {
-  from {
-    transform: rotate(0deg);
-  }
-  to {
-    transform: rotate(360deg);
-  }
 }
 
 @media (pointer: coarse) {
@@ -263,9 +234,5 @@
   .cliHint,
   .cliHintPill {
     transition: none;
-  }
-
-  .cliHintSpinner {
-    animation: none;
   }
 }

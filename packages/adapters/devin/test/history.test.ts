@@ -208,6 +208,30 @@ describe("Devin exact native history", () => {
       expect(histories.get("source")).toEqual(["u1", "u2", "u3"]);
     },
   );
+  it("returns unsupported when history.fork is false even if checkpoint does not belong to sourceRef", async () => {
+    negotiated = false;
+    const foreignCheckpoint = { ...checkpoint("step-u1"), nativeSessionId: "other-session" };
+    expect(
+      await adapter.open({
+        kind: "fork",
+        sourceRef,
+        checkpoint: foreignCheckpoint,
+        cwd,
+      }),
+    ).toMatchObject({ ok: false, error: { code: "unsupported" } });
+
+    const live = await value(await adapter.open({ kind: "resume", nativeRef: sourceRef, cwd }));
+    expect(live.capabilities.history.fork).toBe(false);
+    expect(
+      await adapter.open({
+        kind: "fork",
+        sourceRef,
+        checkpoint: foreignCheckpoint,
+        cwd,
+      }),
+    ).toMatchObject({ ok: false, error: { code: "unsupported" } });
+    expect(DevinTransport.prototype.historyRequest).not.toHaveBeenCalled();
+  });
   it.each([
     ["step-u2", ["u1", "u2"]],
     ["step-u3", ["u1", "u2", "u3"]],

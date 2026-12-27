@@ -862,16 +862,6 @@
   gap: 12px;
 }
 
-.spinner {
-  animation: cookieImportSpin 0.9s linear infinite;
-}
-
-@keyframes cookieImportSpin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
 /* ==================== Responsive & Accessibility ==================== */
 
 @media (max-width: 500px) {

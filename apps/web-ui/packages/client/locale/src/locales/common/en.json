@@ -35,6 +35,8 @@
   "markdown.mermaid.source": "View source",
   "markdown.mermaid.zoomIn": "Zoom in",
   "markdown.mermaid.zoomOut": "Zoom out",
+  "markdown.table.fitWidth": "Fit to width",
+  "markdown.table.restoreWidth": "Restore width",
   "markdown.truncatedCharacters": "… truncated at {total} characters",
   "more": "More",
   "next": "Next",

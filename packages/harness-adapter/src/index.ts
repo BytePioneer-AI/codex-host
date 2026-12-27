@@ -47,6 +47,7 @@ export type {
   HarnessUsageSession,
   HarnessUsageSource,
   HarnessUsageStatisticsCapability,
+  HarnessUsageSubagentEdge,
 } from "./usage-statistics.js";
 export type {
   AutonomousTurnStartedEvent,
@@ -70,6 +71,7 @@ export type {
   HarnessPermissionModeId,
   HarnessOutput,
   HarnessResult,
+  HarnessSampleRequest,
   HarnessSession,
   HarnessSessionCapabilities,
   HarnessSessionImportCandidate,
@@ -154,6 +156,7 @@ export type {
   TurnStartAccepted,
   TurnStartCommand,
   TurnStartedEvent,
+  TurnSuggestionEvent,
 } from "./text-session.js";
 
 export const packageMetadata = {

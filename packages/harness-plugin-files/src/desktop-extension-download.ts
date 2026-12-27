@@ -3,6 +3,13 @@ import {
   desktopExtensionHttpUrlSchema,
   isGitHubDesktopExtensionZipballUrl,
 } from "@codexhost/shared-contracts";
+import {
+  downloadDirectDispatcher,
+  downloadProxyDispatcherFor,
+  processEnvLookup,
+  resolveDownloadProxySlots,
+  type ProxyEnvLookup,
+} from "./download-proxy.js";
 
 const githubHeaders = {
   accept: "application/vnd.github+json",
@@ -28,7 +35,20 @@ export interface ExtensionDownloadOptions {
   idleTimeoutMs?: number | undefined;
   retries?: number | undefined;
   retryBaseDelayMs?: number | undefined;
+  /**
+   * Where the proxy variables are read from; defaults to `process.env`. Tests inject a stub to
+   * exercise routing without touching the real environment.
+   */
+  proxyEnv?: ProxyEnvLookup | undefined;
+  /** Receives one sentence per proxy variable that was set but cannot be routed. */
+  onProxyDiagnostic?: ((message: string) => void) | undefined;
 }
+
+/**
+ * The response fields the download loop reads, so the built-in fetch and this package's undici
+ * fetch can stand in for each other.
+ */
+type DownloadResponse = Pick<Response, "ok" | "status" | "headers" | "body">;
 
 function isRetryableDownloadError(error: unknown): boolean {
   if (error instanceof ExtensionHttpError) return RETRYABLE_HTTP_STATUSES.has(error.status);
@@ -47,6 +67,8 @@ export async function downloadExtensionBytes(
     idleTimeoutMs,
     retries = 0,
     retryBaseDelayMs = DEFAULT_RETRY_BASE_DELAY_MS,
+    proxyEnv = processEnvLookup,
+    onProxyDiagnostic,
   }: ExtensionDownloadOptions,
 ) {
   const parsed = desktopExtensionHttpUrlSchema.safeParse(url);
@@ -54,6 +76,8 @@ export async function downloadExtensionBytes(
   const initialTarget = new URL(parsed.data);
   const requestHeaders =
     headers ?? (isGitHubDesktopExtensionZipballUrl(initialTarget) ? githubHeaders : undefined);
+  const proxySlots = resolveDownloadProxySlots(proxyEnv);
+  for (const message of proxySlots.diagnostics) onProxyDiagnostic?.(message);
   const effectiveIdleMs = Math.min(idleTimeoutMs ?? timeoutMs, timeoutMs);
   const totalTimeout = AbortSignal.timeout(timeoutMs);
   const overallSignal = callerSignal ? AbortSignal.any([totalTimeout, callerSignal]) : totalTimeout;
@@ -84,16 +108,34 @@ export async function downloadExtensionBytes(
 
     try {
       let target = new URL(initialTarget.href);
-      let response: Response;
+      let response: DownloadResponse;
       for (let redirects = 0; ; redirects++) {
         if (!allowUrl(target) || target.username || target.password)
           throw new ExtensionDownloadError("Unsafe download URL");
         resetIdle();
-        response = await fetch(target.href, {
-          signal,
-          redirect: "manual",
-          ...(requestHeaders ? { headers: requestHeaders } : {}),
-        });
+        // Fetch and dispatcher always come from the same undici copy so they share one wire
+        // protocol — handing an npm dispatcher to the built-in fetch's init.dispatcher would
+        // pair it with the Node-bundled fetch across package versions. Routes that must be
+        // direct also use the explicit direct dispatcher when the launcher injected
+        // NODE_USE_ENV_PROXY=1, because the built-in fetch would then apply the proxy
+        // environment itself and send loopback and NO_PROXY targets through the proxy. Without
+        // that flag the built-in fetch keeps its previous behavior unchanged.
+        const dispatcher = await downloadProxyDispatcherFor(proxySlots, target);
+        if (dispatcher !== undefined || proxySlots.envProxyActive) {
+          const { fetch: undiciFetch } = await import("undici");
+          response = (await undiciFetch(target.href, {
+            signal,
+            redirect: "manual",
+            dispatcher: dispatcher ?? (await downloadDirectDispatcher()),
+            ...(requestHeaders ? { headers: requestHeaders } : {}),
+          })) as unknown as DownloadResponse;
+        } else {
+          response = await fetch(target.href, {
+            signal,
+            redirect: "manual",
+            ...(requestHeaders ? { headers: requestHeaders } : {}),
+          });
+        }
         const location = response.headers.get("location");
         if (!location || ![301, 302, 303, 307, 308].includes(response.status)) break;
         await response.body?.cancel().catch(() => undefined);

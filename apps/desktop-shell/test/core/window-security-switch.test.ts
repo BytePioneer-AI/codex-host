@@ -53,10 +53,14 @@ interface FakeBrowserWindow extends EventEmitter {
   readonly loadedUrls: string[];
   loadUrlImpl: ((url: string) => Promise<void>) | null;
   destroyed: boolean;
+  visible: boolean;
+  minimized: boolean;
+  focused: boolean;
   loadURL(url: string): Promise<void>;
   isDestroyed(): boolean;
   isVisible(): boolean;
   isMinimized(): boolean;
+  isFocused(): boolean;
   isMaximized(): boolean;
   isFullScreen(): boolean;
   getBounds(): { x: number; y: number; width: number; height: number };
@@ -109,6 +113,9 @@ const electronMockState = vi.hoisted(() => {
     readonly loadedUrls: string[] = [];
     loadUrlImpl: ((url: string) => Promise<void>) | null = null;
     destroyed = false;
+    visible = true;
+    minimized = false;
+    focused = true;
     setPosition = vi.fn();
     setSize = vi.fn();
     maximize = vi.fn();
@@ -159,11 +166,15 @@ const electronMockState = vi.hoisted(() => {
     }
 
     isVisible(): boolean {
-      return true;
+      return this.visible;
     }
 
     isMinimized(): boolean {
-      return false;
+      return this.minimized;
+    }
+
+    isFocused(): boolean {
+      return this.focused;
     }
 
     isMaximized(): boolean {
@@ -1446,7 +1457,208 @@ describe("clipboard/fullscreen permissions, native context menu, preview window 
     ipc.windowSetTheme(sessionCaller, "dark");
     expect(electronMockState.nativeThemeState.themeSource).toBe("dark");
 
-    expect(ipc.windowVisibilityGet(sessionCaller)).toEqual({ hidden: true, revision: 0 });
+    expect(ipc.windowVisibilityGet(sessionCaller)).toEqual({
+      hidden: true,
+      focused: false,
+      revision: 0,
+    });
     expect(occlusionIsOccluded).toHaveBeenCalledTimes(1);
+  });
+
+  it("tracks authoritative BrowserWindow focus/blur/show/hide/minimize/occlusion transitions and syncs on window_visibility_get", () => {
+    vi.useFakeTimers();
+    try {
+      let occluded = false;
+      const occlusionObserver: { notify: ((next: boolean) => void) | null } = { notify: null };
+      const visibility = new WindowVisibilityTracker(true);
+
+      const mainWindow = new MainWindowController({
+        preloadPath: "/preload/main-preload.cjs",
+        userAgent: "CodexHostShell/0.57.0",
+        platform: "darwin",
+        windowState: {
+          restore: vi.fn(),
+          capture: vi.fn(),
+          flush: vi.fn(),
+          setShown: vi.fn(),
+          getState: vi.fn(() => ({})),
+          queue: vi.fn(),
+        } as unknown as WindowStateStore,
+        visibility,
+        occlusion: {
+          isOccluded: () => occluded,
+          observe: (_handle, cb) => {
+            occlusionObserver.notify = cb;
+            return () => {
+              occlusionObserver.notify = null;
+            };
+          },
+        },
+        getPage: () => ({ kind: "web" }),
+        getHomeLogin: () => HOME_LOGIN,
+        getActiveOrigin: () => null,
+        getPendingOrigin: () => null,
+        getZoomFactor: () => 1,
+        isStopping: () => false,
+        onNavigationCommitted: vi.fn(),
+        onPendingSwitchFailed: vi.fn(),
+        onRenderProcessGone: vi.fn(),
+        onCloseRequested: vi.fn(),
+        onDestroyed: vi.fn(),
+        onOpenPreviewWindow: vi.fn(),
+      });
+
+      const win = mainWindow.create(HOME_PAGE_URL) as unknown as FakeBrowserWindow;
+      win.webContents.url = HOME_PAGE_URL;
+      const ipc = createShellIpcHandlers({
+        canonicalDataDir: "/tmp/codexhost-test",
+        version: "0.57.0",
+        bootId: "boot-1",
+        homeOriginNonce: "nonce-1",
+        launcher: {} as never,
+        processIdentity: {} as never,
+        zoom: {} as never,
+        visibility,
+        recovery: { clearTripped: vi.fn(), reset: vi.fn() } as never,
+        mainWindow,
+        sessionWindows: new SessionWindowManager({
+          preloadPath: "/preload/main-preload.cjs",
+          userAgent: "CodexHostShell/0.57.0",
+          platform: "darwin",
+          getHomeLogin: () => HOME_LOGIN,
+          getZoomFactor: () => 1,
+          openPreviewWindow: vi.fn(),
+          onShortcutRelease: vi.fn(),
+        }),
+        sidebar: { closeAll: vi.fn() } as never,
+        cookieImport: {} as never,
+        downloads: {} as never,
+        notifications: {} as never,
+        trayAndMenu: { setShortcutRecording: vi.fn(), showPageMenu: vi.fn() } as never,
+        menuBarIcon: { getState: () => ({ visible: true, revision: 0 }), getVisible: () => true },
+        setMenuBarIconVisible: (visible: boolean) => ({ visible, revision: 1 }),
+        occlusion: { isOccluded: () => occluded, observe: () => () => {} },
+        platform: "darwin",
+        supportsNativeDownloads: true,
+        supportsSidebarBrowser: true,
+        sidebarBrowserVersion: 1,
+        allowForeground: () => false,
+        listSystemFonts: async () => [],
+        getPage: () => ({ kind: "web" }),
+        setPage: vi.fn(),
+        getHomeLogin: () => HOME_LOGIN,
+        getActiveOrigin: () => null,
+        setActiveOrigin: vi.fn(),
+        setPendingSwitch: vi.fn(),
+        beginHostSwitch: vi.fn() as never,
+        setPendingRoute: vi.fn(),
+        getHomeMeta: () => ({ nodeId: null, name: null, platform: null }),
+        getHostRouteRevision: () => 0,
+        takeHostRouteFallback: () => null,
+        setMemoryDraft: vi.fn(),
+        setActiveDownloads: vi.fn(),
+        setActiveSidebarTab: vi.fn(),
+        setNotificationFlags: vi.fn(),
+        getNotificationsEnabled: () => false,
+        beginWeb: vi.fn(),
+        navigateMain: vi.fn(),
+        setMainVisible: vi.fn(),
+        applyZoom: vi.fn(),
+      });
+      const mainCaller = ipc.resolveCaller(win.webContents.id, HOME_PAGE_URL)!;
+
+      // Initial pull reflects live BrowserWindow state (visible & focused)
+      expect(ipc.windowVisibilityGet(mainCaller)).toEqual({
+        hidden: false,
+        focused: true,
+        revision: 1,
+      });
+
+      const visibilityEvents = () =>
+        win.webContents.sentEvents
+          .filter((ev) => ev.channel === SHELL_EVENT_CHANNEL)
+          .map((ev) => ev.payload);
+
+      // Blur while still visible immediately emits focused: false
+      win.focused = false;
+      win.emit("blur");
+      expect(visibilityEvents().at(-1)).toEqual({
+        type: "window-hidden",
+        hidden: false,
+        focused: false,
+        revision: 2,
+      });
+
+      // Reload pull while unfocused returns exact unfocused state
+      expect(ipc.windowVisibilityGet(mainCaller)).toEqual({
+        hidden: false,
+        focused: false,
+        revision: 2,
+      });
+
+      // Delayed occlusion after blur reconciles to hidden: true, focused: false
+      occluded = true;
+      vi.advanceTimersByTime(150);
+      expect(visibilityEvents().at(-1)).toEqual({
+        type: "window-hidden",
+        hidden: true,
+        focused: false,
+        revision: 3,
+      });
+
+      // Un-occluding while still unfocused returns to visible unfocused
+      occluded = false;
+      occlusionObserver.notify?.(false);
+      expect(visibilityEvents().at(-1)).toEqual({
+        type: "window-hidden",
+        hidden: false,
+        focused: false,
+        revision: 4,
+      });
+
+      // Focus restores focused: true
+      win.focused = true;
+      win.emit("focus");
+      expect(visibilityEvents().at(-1)).toEqual({
+        type: "window-hidden",
+        hidden: false,
+        focused: true,
+        revision: 5,
+      });
+
+      // Hide and show events keep hidden/focused accurate
+      win.visible = false;
+      win.focused = false;
+      win.emit("hide");
+      expect(visibilityEvents().at(-1)).toEqual({
+        type: "window-hidden",
+        hidden: true,
+        focused: false,
+        revision: 6,
+      });
+
+      win.visible = true;
+      win.focused = false;
+      win.emit("show");
+      expect(visibilityEvents().at(-1)).toEqual({
+        type: "window-hidden",
+        hidden: false,
+        focused: false,
+        revision: 7,
+      });
+
+      // Minimize reconciles to hidden: true, focused: false
+      win.minimized = true;
+      win.emit("minimize");
+      vi.advanceTimersByTime(1);
+      expect(visibilityEvents().at(-1)).toEqual({
+        type: "window-hidden",
+        hidden: true,
+        focused: false,
+        revision: 8,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

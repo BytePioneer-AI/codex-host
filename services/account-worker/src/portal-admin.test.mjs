@@ -259,8 +259,57 @@ test("/account redirects to chost.dev and /v1/web/* serves devices, sync modules
   assert.equal(meAfterKick.status, 401);
   assert.equal((await meAfterKick.json()).error, "session_revoked");
 
-  // Issue another session, then test POST /v1/web/logout-all
+  // Issue two sessions + an approved-but-unpolled device code + second browser cookie
+  const aliceSecondBrowser = await devLogin(harness, {
+    email: "alice@example.com",
+    displayName: "Alice",
+    sub: "alice-sub",
+  });
   const tokens2 = await issueDeviceTokens(harness, alice.cookie, "Workstation");
+  const tokens3 = await issueDeviceTokens(harness, alice.cookie, "Laptop");
+  // Bearer-only /v1/auth/logout (without refreshToken) revokes ONLY the caller's session
+  const singleLogout = await harness.req("/v1/auth/logout", {
+    method: "POST",
+    headers: { authorization: `Bearer ${tokens3.accessToken}` },
+    body: {},
+  });
+  assert.equal(singleLogout.status, 200);
+  assert.equal(
+    (await harness.req("/v1/me", { headers: { authorization: `Bearer ${tokens3.accessToken}` } }))
+      .status,
+    401,
+  );
+  assert.equal(
+    (await harness.req("/v1/me", { headers: { authorization: `Bearer ${tokens2.accessToken}` } }))
+      .status,
+    200,
+  );
+
+  // Approve a device code BEFORE logout-all and verify logout-all prevents polling it afterward
+  const pendingBeforeLogoutAll = await (
+    await harness.req("/v1/device/start", {
+      method: "POST",
+      body: { clientKind: "desktop", clientName: "Unpolled Mac" },
+    })
+  ).json();
+  const approvePage = await (
+    await harness.req(`/device?user_code=${encodeURIComponent(pendingBeforeLogoutAll.userCode)}`, {
+      headers: { cookie: alice.cookie },
+    })
+  ).text();
+  const approveCsrf = /name="csrf"\s+value="([^"]+)"/.exec(approvePage)?.[1];
+  assert.ok(approveCsrf);
+  await harness.req("/device/approve", {
+    method: "POST",
+    headers: { cookie: alice.cookie, "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      user_code: pendingBeforeLogoutAll.userCode,
+      csrf: approveCsrf,
+      action: "approve",
+      lang: "en",
+    }).toString(),
+  });
+
   const logoutAllRes = await harness.req("/v1/web/logout-all", {
     method: "POST",
     headers: {
@@ -270,10 +319,29 @@ test("/account redirects to chost.dev and /v1/web/* serves devices, sync modules
     },
   });
   assert.equal(logoutAllRes.status, 200);
+  const pollAfterLogoutAll = await harness.req("/v1/device/poll", {
+    method: "POST",
+    body: { deviceCode: pendingBeforeLogoutAll.deviceCode },
+  });
+  assert.equal(pollAfterLogoutAll.status, 404);
   const meAfterLogoutAll = await harness.req("/v1/me", {
     headers: { authorization: `Bearer ${tokens2.accessToken}` },
   });
   assert.equal(meAfterLogoutAll.status, 401);
+  const secondBrowserAfterLogoutAll = await harness.req("/v1/web/account", {
+    headers: { cookie: aliceSecondBrowser.cookie, origin: "https://chost.dev" },
+  });
+  assert.equal(secondBrowserAfterLogoutAll.status, 401);
+  // Signing in again after logout-all issues a cookie with the bumped session version
+  const aliceReLogin = await devLogin(harness, {
+    email: "alice@example.com",
+    displayName: "Alice",
+    sub: "alice-sub",
+  });
+  const reLoginAccount = await harness.req("/v1/web/account", {
+    headers: { cookie: aliceReLogin.cookie, origin: "https://chost.dev" },
+  });
+  assert.equal(reLoginAccount.status, 200);
 });
 
 test("/admin hides behind 404 for non-admins without ADMIN_TOKEN, allows ADMIN_USER_IDS / ADMIN_EMAILS and ADMIN_TOKEN with CSRF", async () => {
@@ -592,6 +660,7 @@ test("Bearer & Device Code API CORS allows HTTPS and dev localhost without crede
     "/v1/auth/refresh",
     "/v1/auth/logout",
     "/v1/me",
+    "/v1/relay-token",
     "/v1/devices",
     "/v1/devices/pair-requests",
     "/v1/devices/pair-requests/req_123/finalize",

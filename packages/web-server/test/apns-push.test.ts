@@ -25,6 +25,7 @@ interface CapturedGatewayCall {
   url: string;
   headers: Headers;
   body: Record<string, unknown>;
+  redirect: RequestRedirect | undefined;
 }
 
 function makeFixture(
@@ -51,7 +52,7 @@ function makeFixture(
       typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
     const headers = new Headers(init?.headers);
     const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
-    const call: CapturedGatewayCall = { url, headers, body };
+    const call: CapturedGatewayCall = { url, headers, body, redirect: init?.redirect };
     calls.push(call);
     const reply = options.responder?.(call) ?? {
       status: 200,
@@ -146,7 +147,10 @@ it("persists APNs registrations with 0600 permissions, validates inputs, and enf
     },
     auth("cred-a"),
   );
-  assert.deepEqual(okReg, { ok: true, value: { registered: true, devices: 1 } });
+  assert.deepEqual(okReg, {
+    ok: true,
+    value: { registered: true, devices: 1, hostId: "host-mac-1" },
+  });
   // Windows reports DOS attributes through stat.mode, not POSIX permission bits.
   if (process.platform !== "win32") {
     const fileMode = statSync(data.path("apns-devices.json")).mode & 0o777;
@@ -282,10 +286,14 @@ it("filters alerts by preference, respects hideTitles, clears gone alertToken, a
   assert.equal(calls.length, 1);
   assert.equal(calls[0]?.body.deviceToken, ALERT_TOKEN_A);
   const payload0 = calls[0]?.body.payload as {
-    aps: { alert: { title: string; body: string }; "interruption-level": string };
+    aps: {
+      alert: { title: string; subtitle?: string; body: string };
+      "interruption-level": string;
+    };
     codexhost: { kind: string; hostId: string; sessionId: string; roomId: string };
   };
   assert.equal(payload0.aps.alert.title, "Work MacBook");
+  assert.equal(payload0.aps.alert.subtitle, undefined);
   assert.equal(payload0.aps.alert.body, "待授权");
   assert.equal(payload0.aps["interruption-level"], "time-sensitive");
   assert.deepEqual(payload0.codexhost, {
@@ -310,10 +318,14 @@ it("filters alerts by preference, respects hideTitles, clears gone alertToken, a
   assert.equal(calls.length, 2);
   assert.equal(calls[1]?.body.deviceToken, ALERT_TOKEN_B);
   const payload1 = calls[1]?.body.payload as {
-    aps: { alert: { title: string; body: string }; "interruption-level": string };
+    aps: {
+      alert: { title: string; subtitle?: string; body: string };
+      "interruption-level": string;
+    };
     codexhost: { kind: string; hostId: string; sessionId: string; roomId: string };
   };
   assert.equal(payload1.aps.alert.title, "Build Feature");
+  assert.equal(payload1.aps.alert.subtitle, "Work MacBook");
   assert.equal(payload1.aps["interruption-level"], "active");
   assert.equal(payload1.codexhost.roomId, "room-9");
 
@@ -855,4 +867,182 @@ it("blocks hostnames resolving to private IPs, protects cross-owner capacity, an
   const otherCall = stackCalls.find((c) => c.url.startsWith("https://public.other.org"));
   assert.equal(trustedCall?.headers.get("authorization"), "Bearer relay-secret-123");
   assert.equal(otherCall?.headers.get("authorization"), null);
+});
+
+it("forwards stable eventId onto codexhost/notification EventHub emissions alongside shellStream", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "codexhost-eventid-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const data = new DataDir(root);
+  const host = new FakeChChannel();
+  const row = host.add("thread-eventid-1", "/workspace", "EventId Forwarding");
+
+  const emitted: Array<{ event: string; args: unknown[] }> = [];
+  const events = new EventHub();
+  Object.defineProperty(events, "clientCount", { get: () => 1 });
+  const originalEmit = events.emit.bind(events);
+  events.emit = ((event: string, ...args: unknown[]) => {
+    emitted.push({ event, args });
+    return originalEmit(event, ...args);
+  }) as EventHub["emit"];
+
+  const stack = createWebNotificationStack({
+    data,
+    events,
+    realtime: host.realtime,
+    localCredential: "local",
+    hostId: () => "h1",
+    hostName: () => "Mac",
+  });
+  t.after(() => stack.close());
+
+  const publishedEventIds: string[] = [];
+  const originalPublish = stack.shellStream.publish.bind(stack.shellStream);
+  stack.shellStream.publish = ((eventId, message) => {
+    publishedEventIds.push(eventId);
+    return originalPublish(eventId, message);
+  }) as typeof stack.shellStream.publish;
+
+  host.changed(row.id, "turn/completed");
+  await delay(10);
+
+  const notificationEmit = emitted.find((entry) => entry.event === "codexhost/notification");
+  assert.ok(notificationEmit !== undefined, "expected codexhost/notification emission");
+  const payload = notificationEmit.args[0] as {
+    eventId?: string;
+    title: string;
+    sessionId?: string;
+    kind: string;
+  };
+  assert.equal(typeof payload.eventId, "string");
+  assert.match(payload.eventId!, /^[0-9a-f]{32}$/u);
+  assert.equal(payload.eventId, publishedEventIds[0]);
+  assert.equal(payload.title, "EventId Forwarding");
+  assert.equal(payload.sessionId, row.id);
+  assert.equal(payload.kind, "turn");
+});
+
+it("allows TUN Fake-IP addresses only for the exact default official APNs gateway URL", async (t) => {
+  const basePrefs = {
+    enabled: true,
+    needsAttention: true,
+    taskFinished: true,
+    hideTitles: false,
+    liveActivityEnabled: false,
+  };
+  const registerAndTest = async (
+    gatewayUrl: string,
+    addresses: readonly { readonly address: string; readonly family: number }[],
+  ) => {
+    const fx = makeFixture(t, {
+      resolveHostname: async () => addresses,
+    });
+    const reg = await fx.rpc.dispatch(
+      "codexhost/apnsRegister",
+      {
+        args: {
+          deviceId: "iphone-fakeip",
+          alertToken: ALERT_TOKEN_A,
+          environment: "production",
+          gatewayUrl,
+          preferences: basePrefs,
+        },
+      },
+      fx.auth("cred-a"),
+    );
+    assert.equal(reg.ok, true, `expected registration to succeed for ${gatewayUrl}`);
+    const testRes = await fx.rpc.dispatch(
+      "codexhost/apnsTest",
+      { args: { deviceId: "iphone-fakeip" } },
+      fx.auth("cred-a"),
+    );
+    return { testRes, calls: fx.calls };
+  };
+
+  // Official default gateway allows TUN Fake-IP ranges (198.18.0.0/15, fd00::/8) with redirect=error.
+  for (const fakeIp of [
+    { address: "198.18.0.1", family: 4 },
+    { address: "198.19.255.254", family: 4 },
+    { address: "fd00::1", family: 6 },
+  ]) {
+    const { testRes, calls } = await registerAndTest(DEFAULT_APNS_GATEWAY_URL, [fakeIp]);
+    assert.deepEqual(testRes, { ok: true, value: { sent: 1 } }, `expected ${fakeIp.address}`);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0]?.url, DEFAULT_APNS_GATEWAY_URL);
+    assert.equal(calls[0]?.redirect, "error");
+  }
+
+  // Official default gateway still blocks loopback, RFC1918, and non-fd00 ULA addresses.
+  for (const blockedIp of [
+    { address: "127.0.0.1", family: 4 },
+    { address: "10.0.0.1", family: 4 },
+    { address: "fc00::1", family: 6 },
+    { address: "fe80::1", family: 6 },
+  ]) {
+    const { testRes, calls } = await registerAndTest(DEFAULT_APNS_GATEWAY_URL, [blockedIp]);
+    assert.deepEqual(
+      testRes,
+      { ok: true, value: { sent: 0, reason: "gateway_address_blocked" } },
+      `expected ${blockedIp.address} to be blocked even for default gateway`,
+    );
+    assert.equal(calls.length, 0);
+  }
+
+  // Non-default custom gateway URLs remain strictly blocked for Fake-IP and loopback addresses.
+  for (const customUrl of [
+    "https://evil.example.com/v2/push/apns",
+    "https://push.chost.dev:8443/v2/push/apns",
+    "https://push.chost.dev.evil.com/v2/push/apns",
+  ]) {
+    for (const addr of [
+      { address: "198.18.0.1", family: 4 },
+      { address: "fd00::1", family: 6 },
+      { address: "127.0.0.1", family: 4 },
+    ]) {
+      const { testRes, calls } = await registerAndTest(customUrl, [addr]);
+      assert.deepEqual(
+        testRes,
+        { ok: true, value: { sent: 0, reason: "gateway_address_blocked" } },
+        `expected ${customUrl} -> ${addr.address} to be blocked`,
+      );
+      assert.equal(calls.length, 0);
+    }
+  }
+});
+
+it("defaults ApnsPushNotifier hostId to persistent relayIdentity and wires hostId/hostName through createWebNotificationStack", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "codexhost-apns-stack-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const data = new DataDir(root);
+  const defaultApns = new ApnsPushNotifier(data);
+  assert.ok(defaultApns.hostId.length > 0, "default hostId must fall back to relayIdentity");
+
+  const host = new FakeChChannel();
+  const row = host.add("thread-stack", "/workspace", "Deploy Job");
+  const events = new EventHub();
+  Object.defineProperty(events, "clientCount", { get: () => 1 });
+  const notified: Array<Record<string, unknown>> = [];
+  const originalEmit = events.emit.bind(events);
+  events.emit = ((event: string, ...args: unknown[]) => {
+    if (event === "codexhost/notification" && args[0] && typeof args[0] === "object") {
+      notified.push(args[0] as Record<string, unknown>);
+    }
+    return originalEmit(event, ...args);
+  }) as EventHub["emit"];
+  const stack = createWebNotificationStack({
+    data,
+    events,
+    realtime: host.realtime,
+    localCredential: "local",
+    hostId: () => "host-stack-abc",
+    hostName: () => "Home Mac Mini",
+  });
+  t.after(() => stack.close());
+
+  host.changed(row.id, "turn/completed");
+  await delay(0);
+
+  assert.equal(notified.length, 1);
+  assert.equal(notified[0]?.hostId, "host-stack-abc");
+  assert.equal(notified[0]?.hostName, "Home Mac Mini");
+  assert.equal(notified[0]?.url, "./?hostId=host-stack-abc&session=thread-stack");
 });

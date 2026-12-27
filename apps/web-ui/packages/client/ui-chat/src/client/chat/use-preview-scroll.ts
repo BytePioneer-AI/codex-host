@@ -1,8 +1,12 @@
-import { useLayoutEffect, useRef, type RefObject } from "react";
+import { useCallback, useLayoutEffect, useRef, type RefObject } from "react";
 import type {
   SessionEventSource,
   SessionEventWindow,
 } from "@deepseek-ai/dsh-api-session-controller/client";
+import {
+  findReadOnlyAnchorRowIndex,
+  type ReadOnlyScrollController,
+} from "./use-read-only-virtualizer.ts";
 
 function turnCount(window: SessionEventWindow): number {
   return window.entries.reduce((n, { event }) => n + Number(event.type === "turn/start"), 0);
@@ -27,6 +31,26 @@ export interface PreviewScrollAnchor {
   readonly turnOffset?: number | undefined;
 }
 
+export type PreviewScrollController = Pick<
+  ReadOnlyScrollController,
+  | "virtualized"
+  | "rowIndex"
+  | "getVisibleRowAtOffset"
+  | "scrollToAnchorKey"
+  | "scrollToTurn"
+  | "scrollToBottom"
+  | "remeasure"
+  | "cancelPendingAlign"
+>;
+
+interface PendingPrependAnchor {
+  readonly anchor: PreviewScrollAnchor;
+  readonly distanceFromBottom: number;
+  readonly previousRowCount: number;
+  readonly previousAnchorIndex: number;
+  readonly virtualizedAtCapture: boolean;
+}
+
 function parseTurnAttr(element: HTMLElement): number | undefined {
   const raw = element.dataset.chatTurn;
   if (raw === undefined || raw === "") return undefined;
@@ -37,17 +61,48 @@ function parseTurnAttr(element: HTMLElement): number | undefined {
 function directRows(column: HTMLElement): HTMLElement[] {
   const rows: HTMLElement[] = [];
   for (const child of Array.from(column.children)) {
-    if (child instanceof HTMLElement && !child.hidden) rows.push(child);
+    const el = child as HTMLElement;
+    if (el.hidden) continue;
+    if (el.hasAttribute("data-virtual-spacer")) continue;
+    if (el.hasAttribute("data-index")) {
+      const inner = el.firstElementChild as HTMLElement | null;
+      if (inner !== null && !inner.hidden) {
+        rows.push(inner);
+      } else {
+        rows.push(el);
+      }
+      continue;
+    }
+    rows.push(el);
   }
   return rows;
 }
 
-/** Capture the top visible row and turn in the preview viewport before a window replace commits. */
+/** Capture the top visible row and turn in the preview viewport before a window replace or prepend commits. */
 export function capturePreviewScrollAnchor(
   list: HTMLElement,
   column: HTMLElement,
   turns: number,
+  controller?: PreviewScrollController | null,
 ): PreviewScrollAnchor {
+  if (controller?.virtualized) {
+    const visible = controller.getVisibleRowAtOffset(0);
+    if (visible !== null) {
+      return {
+        top: list.scrollTop,
+        turns,
+        anchorKey: visible.anchorKey,
+        anchorOffset: visible.offsetFromViewportTop,
+        ...(visible.turn !== null
+          ? {
+              turn: visible.turn,
+              turnOffset: visible.turnOffsetFromViewportTop ?? visible.offsetFromViewportTop,
+            }
+          : {}),
+      };
+    }
+  }
+
   const listTop = list.getBoundingClientRect().top;
   const rows = directRows(column);
   for (const row of rows) {
@@ -76,7 +131,24 @@ export function alignToPreviewScrollAnchor(
   list: HTMLElement,
   column: HTMLElement,
   anchor: PreviewScrollAnchor,
+  controller?: PreviewScrollController | null,
 ): boolean {
+  if (controller?.virtualized) {
+    if (anchor.anchorKey !== undefined && anchor.anchorOffset !== undefined) {
+      if (controller.scrollToAnchorKey(anchor.anchorKey, anchor.anchorOffset)) {
+        return true;
+      }
+    }
+    if (anchor.turn !== undefined && anchor.turnOffset !== undefined) {
+      if (
+        controller.scrollToTurn(anchor.turn, { offsetInTurnPx: Math.max(0, -anchor.turnOffset) })
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   const listTop = list.getBoundingClientRect().top;
   const rows = directRows(column);
   if (anchor.anchorKey !== undefined && anchor.anchorOffset !== undefined) {
@@ -114,6 +186,12 @@ function reachedAnchor(window: SessionEventWindow, anchor: PreviewScrollAnchor):
 export interface PreviewScrollAttachment {
   setAutoLoad(value: boolean): void;
   setLoadingOlder(value: boolean): void;
+  /** Exit tail-following and guard programmatic jumps against eager loadEarlier triggers. */
+  pauseFollowing(): void;
+  /** End the programmatic-scroll guard after post-mount alignment settles. */
+  endProgrammaticScroll(): void;
+  /** Reconcile after React commits virtual row or size changes. */
+  notifyLayout(): void;
   dispose(): void;
 }
 
@@ -124,18 +202,31 @@ export function attachPreviewScroll(params: {
   readonly loadEarlier: () => void | Promise<void>;
   readonly autoLoad: boolean;
   readonly loadingOlder: boolean;
+  readonly controllerRef?: RefObject<PreviewScrollController | null> | undefined;
+  readonly followingRef?: { current: boolean } | undefined;
 }): PreviewScrollAttachment {
-  const { list, column, source, loadEarlier } = params;
+  const { list, column, source, loadEarlier, controllerRef, followingRef } = params;
   let autoLoad = params.autoLoad;
   let loadingOlder = params.loadingOlder;
   let following = true;
+  if (followingRef) followingRef.current = true;
+  let programmaticScroll = false;
+  let internalAligning = false;
   let previousTop = 0;
-  let beforePrepend: number | undefined;
+  let pendingPrepend: PendingPrependAnchor | undefined;
   let restore: PreviewScrollAnchor | undefined;
   let frame = 0;
   let current = source.getSnapshot();
   let inFlightLoad: Promise<void> | undefined;
+  let lastObservedWidth = Math.round(column.getBoundingClientRect().width);
   const idleWaiters = new Set<() => void>();
+
+  const setFollowing = (next: boolean): void => {
+    following = next;
+    if (followingRef) followingRef.current = next;
+  };
+
+  const currentController = (): PreviewScrollController | null => controllerRef?.current ?? null;
 
   const wakeIdleWaiters = () => {
     if (idleWaiters.size === 0) return;
@@ -165,28 +256,65 @@ export function attachPreviewScroll(params: {
   };
 
   const align = () => {
-    if (restore) {
-      if (!alignToPreviewScrollAnchor(list, column, restore)) {
-        list.scrollTop = restore.top;
+    const ctrl = currentController();
+    internalAligning = true;
+    try {
+      if (restore) {
+        if (!alignToPreviewScrollAnchor(list, column, restore, ctrl)) {
+          list.scrollTop = restore.top;
+        }
+      } else if (pendingPrepend !== undefined) {
+        if (ctrl?.virtualized) {
+          const currentRowCount = ctrl.rowIndex.rows.length;
+          const nextAnchorIdx =
+            pendingPrepend.anchor.anchorKey !== undefined
+              ? findReadOnlyAnchorRowIndex(ctrl.rowIndex, pendingPrepend.anchor.anchorKey)
+              : -1;
+          const rowsCommitted =
+            !pendingPrepend.virtualizedAtCapture ||
+            currentRowCount !== pendingPrepend.previousRowCount ||
+            (nextAnchorIdx >= 0 && nextAnchorIdx !== pendingPrepend.previousAnchorIndex);
+          if (!rowsCommitted) {
+            previousTop = list.scrollTop;
+            return;
+          }
+          const aligned = alignToPreviewScrollAnchor(list, column, pendingPrepend.anchor, ctrl);
+          if (!aligned) {
+            list.scrollTop = Math.max(0, list.scrollHeight - pendingPrepend.distanceFromBottom);
+          }
+          pendingPrepend = undefined;
+          setFollowing(list.scrollHeight - list.clientHeight - list.scrollTop <= 4);
+        } else {
+          list.scrollTop = list.scrollHeight - pendingPrepend.distanceFromBottom;
+          pendingPrepend = undefined;
+          setFollowing(list.scrollHeight - list.clientHeight - list.scrollTop <= 4);
+        }
+      } else if (following) {
+        if (ctrl?.virtualized) {
+          ctrl.scrollToBottom();
+        } else {
+          list.scrollTop = list.scrollHeight;
+        }
       }
-    } else if (beforePrepend !== undefined) {
-      list.scrollTop = list.scrollHeight - beforePrepend;
-      beforePrepend = undefined;
-      following = list.scrollHeight - list.clientHeight - list.scrollTop <= 4;
-    } else if (following) {
-      list.scrollTop = list.scrollHeight;
+      previousTop = list.scrollTop;
+    } finally {
+      internalAligning = false;
     }
-    previousTop = list.scrollTop;
   };
 
   const onScroll = () => {
     const top = Math.max(0, list.scrollTop);
     if (top === previousTop) return;
-    if (restore) {
+    if (restore || programmaticScroll) {
       previousTop = top;
       return;
     }
-    following = list.scrollHeight - list.clientHeight - top <= 4;
+    const floor = Math.max(0, list.scrollHeight - list.clientHeight);
+    if (top < previousTop - 0.5) {
+      setFollowing(false);
+    } else {
+      setFollowing(floor - top <= 4);
+    }
     if (!following && top < previousTop && top <= 16 && autoLoad) void runLoadEarlier();
     previousTop = top;
   };
@@ -195,6 +323,18 @@ export function attachPreviewScroll(params: {
     restore = undefined;
     cancelAnimationFrame(frame);
     wakeIdleWaiters();
+  };
+
+  const onUserInput = (event?: Event) => {
+    programmaticScroll = false;
+    cancelRestore();
+    pendingPrepend = undefined;
+    currentController()?.cancelPendingAlign();
+    if (event && "deltaY" in event && typeof (event as WheelEvent).deltaY === "number") {
+      if ((event as WheelEvent).deltaY < 0) {
+        setFollowing(false);
+      }
+    }
   };
 
   // A final answer can replace the live item, reopening the Host window at its
@@ -228,7 +368,7 @@ export function attachPreviewScroll(params: {
     frame = requestAnimationFrame(() => {
       if (restore !== anchor) return;
       align();
-      following = list.scrollHeight - list.clientHeight - list.scrollTop <= 4;
+      setFollowing(list.scrollHeight - list.clientHeight - list.scrollTop <= 4);
       previousTop = list.scrollTop;
       restore = undefined;
     });
@@ -237,30 +377,56 @@ export function attachPreviewScroll(params: {
   const unsubscribe = source.subscribe(() => {
     const previous = current;
     current = source.getSnapshot();
+    const ctrl = currentController();
     if (current.change.kind === "prepend" && !restore) {
-      beforePrepend = list.scrollHeight - list.scrollTop;
-      following = false;
+      const anchor = capturePreviewScrollAnchor(list, column, turnCount(previous), ctrl);
+      const previousAnchorIndex =
+        ctrl && anchor.anchorKey !== undefined
+          ? findReadOnlyAnchorRowIndex(ctrl.rowIndex, anchor.anchorKey)
+          : -1;
+      pendingPrepend = {
+        anchor,
+        distanceFromBottom: list.scrollHeight - list.scrollTop,
+        previousRowCount: ctrl?.rowIndex.rows.length ?? 0,
+        previousAnchorIndex,
+        virtualizedAtCapture: ctrl?.virtualized === true,
+      };
+      setFollowing(false);
     } else if (
       current.change.kind === "replace" &&
       !following &&
       current.hasMore &&
       (restore ? !reachedAnchor(current, restore) : turnCount(current) < turnCount(previous))
     ) {
-      const preserved = restore ?? capturePreviewScrollAnchor(list, column, turnCount(previous));
+      const preserved =
+        restore ?? capturePreviewScrollAnchor(list, column, turnCount(previous), ctrl);
       cancelRestore();
+      pendingPrepend = undefined;
       const anchor: PreviewScrollAnchor = { ...preserved };
       restore = anchor;
       frame = requestAnimationFrame(() => void restoreDepth(anchor));
     }
   });
 
+  const handleResize = () => {
+    const nextWidth = Math.round(column.getBoundingClientRect().width);
+    if (nextWidth > 0 && lastObservedWidth > 0 && Math.abs(nextWidth - lastObservedWidth) >= 1) {
+      lastObservedWidth = nextWidth;
+      currentController()?.remeasure();
+    } else if (nextWidth > 0) {
+      lastObservedWidth = nextWidth;
+    }
+    align();
+  };
+
   align();
   list.addEventListener("scroll", onScroll, { passive: true });
-  list.addEventListener("wheel", cancelRestore, { passive: true });
-  list.addEventListener("touchstart", cancelRestore, { passive: true });
-  list.addEventListener("pointerdown", cancelRestore, { passive: true });
-  list.addEventListener("keydown", cancelRestore, { passive: true });
-  const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(align);
+  list.addEventListener("wheel", onUserInput, { passive: true });
+  list.addEventListener("touchstart", onUserInput, { passive: true });
+  list.addEventListener("pointerdown", onUserInput, { passive: true });
+  list.addEventListener("keydown", onUserInput, { passive: true });
+  const observer =
+    typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(handleResize);
   observer?.observe(list);
   observer?.observe(column);
 
@@ -272,14 +438,32 @@ export function attachPreviewScroll(params: {
       loadingOlder = value;
       if (!loadingOlder) wakeIdleWaiters();
     },
-    dispose() {
+    pauseFollowing() {
+      if (internalAligning) return;
       cancelRestore();
+      pendingPrepend = undefined;
+      programmaticScroll = true;
+      setFollowing(false);
+      previousTop = Math.max(0, list.scrollTop);
+    },
+    endProgrammaticScroll() {
+      programmaticScroll = false;
+      previousTop = Math.max(0, list.scrollTop);
+    },
+    notifyLayout() {
+      align();
+    },
+    dispose() {
+      programmaticScroll = false;
+      cancelRestore();
+      pendingPrepend = undefined;
+      currentController()?.cancelPendingAlign();
       observer?.disconnect();
       list.removeEventListener("scroll", onScroll);
-      list.removeEventListener("wheel", cancelRestore);
-      list.removeEventListener("touchstart", cancelRestore);
-      list.removeEventListener("pointerdown", cancelRestore);
-      list.removeEventListener("keydown", cancelRestore);
+      list.removeEventListener("wheel", onUserInput);
+      list.removeEventListener("touchstart", onUserInput);
+      list.removeEventListener("pointerdown", onUserInput);
+      list.removeEventListener("keydown", onUserInput);
       unsubscribe();
     },
   };
@@ -293,7 +477,13 @@ export function usePreviewScroll(
   loadEarlier: (() => void | Promise<void>) | undefined,
   autoLoad: boolean,
   loadingOlder = false,
-): void {
+  controllerRef?: RefObject<PreviewScrollController | null>,
+  followingRef?: { current: boolean },
+): {
+  readonly notifyLayout: () => void;
+  readonly pauseFollowing: () => void;
+  readonly endProgrammaticScroll: () => void;
+} {
   const attachmentRef = useRef<PreviewScrollAttachment | null>(null);
   const latestRef = useRef({ autoLoad, loadingOlder });
 
@@ -314,11 +504,27 @@ export function usePreviewScroll(
       loadEarlier,
       autoLoad: latestRef.current.autoLoad,
       loadingOlder: latestRef.current.loadingOlder,
+      controllerRef,
+      followingRef,
     });
     attachmentRef.current = attachment;
     return () => {
       if (attachmentRef.current === attachment) attachmentRef.current = null;
       attachment.dispose();
     };
-  }, [listRef, columnRef, source, loadEarlier]);
+  }, [listRef, columnRef, source, loadEarlier, controllerRef, followingRef]);
+
+  const notifyLayout = useCallback(() => {
+    attachmentRef.current?.notifyLayout();
+  }, []);
+
+  const pauseFollowing = useCallback(() => {
+    attachmentRef.current?.pauseFollowing();
+  }, []);
+
+  const endProgrammaticScroll = useCallback(() => {
+    attachmentRef.current?.endProgrammaticScroll();
+  }, []);
+
+  return { notifyLayout, pauseFollowing, endProgrammaticScroll };
 }

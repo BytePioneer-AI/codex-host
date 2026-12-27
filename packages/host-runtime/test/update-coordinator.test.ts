@@ -14,11 +14,15 @@ import {
   type CodexhostLatestRelease,
 } from "@codexhost/update-manager";
 
-import { createHostUpdateCoordinator } from "../src/update-coordinator.js";
+import {
+  createHostUpdateCoordinator,
+  HOST_UPDATE_DISCOVERY_TIMEOUT_MS,
+} from "../src/update-coordinator.js";
 
 const discovery = vi.hoisted(() => ({
   cli: vi.fn(),
   http: vi.fn(),
+  lastTimeoutMs: undefined as number | undefined,
   cnb: vi.fn(async (): Promise<CodexhostLatestRelease> => {
     throw new Error("CNB mirror unavailable in default mock");
   }),
@@ -33,7 +37,12 @@ const npmRegistry = vi.hoisted(() => ({
   installable: vi.fn(async (): Promise<boolean> => true),
   prefetch: vi.fn(async (): Promise<void> => {}),
   latest: vi.fn(
-    async (_nodePath: string, _npmCliPath: string): Promise<CodexhostLatestRelease | null> => null,
+    async (
+      _nodePath: string,
+      _npmCliPath: string,
+      _run?: UpdateManager.NpmCommandRunner,
+      _timeoutMs?: number,
+    ): Promise<CodexhostLatestRelease | null> => null,
   ),
   realLatest: undefined as typeof UpdateManager.fetchLatestNpmRelease | undefined,
 }));
@@ -47,11 +56,13 @@ vi.mock("@codexhost/update-manager", async (importOriginal) => {
     fetchLatestGitHubManifestRelease: discovery.http,
     fetchLatestCnbRelease: discovery.cnb,
     fetchLatestR2Release: discovery.r2,
-    fetchLatestRelease: (fetchOptions: UpdateManager.LatestReleaseFetchOptions = {}) =>
-      original.fetchLatestRelease({
+    fetchLatestRelease: (fetchOptions: UpdateManager.LatestReleaseFetchOptions = {}) => {
+      discovery.lastTimeoutMs = fetchOptions.timeoutMs;
+      return original.fetchLatestRelease({
         fetchR2: (signal) => discovery.r2({ signal }),
         ...fetchOptions,
-      }),
+      });
+    },
     createNpmReleaseAvailability: () => ({ installable: npmRegistry.installable }),
     fetchLatestNpmRelease: npmRegistry.latest,
     createBackgroundUpdateManager: (
@@ -277,7 +288,12 @@ describe("Host update coordinator", () => {
     expect(npmRegistry.latest).toHaveBeenCalledWith(
       fixture.environment.CODEXHOST_NPM_NODE_PATH,
       fixture.environment.CODEXHOST_NPM_CLI_PATH,
+      undefined,
+      expect.any(Number),
     );
+    const fallbackTimeout = npmRegistry.latest.mock.calls[0]?.[3];
+    expect(fallbackTimeout).toBeGreaterThan(0);
+    expect(fallbackTimeout).toBeLessThanOrEqual(HOST_UPDATE_DISCOVERY_TIMEOUT_MS);
     expect(npmRegistry.installable).toHaveBeenCalledWith(
       expect.objectContaining({ version: "1.3.0" }),
     );
@@ -1423,5 +1439,68 @@ describe("Host update coordinator", () => {
     } finally {
       coordinator.dispose?.();
     }
+  });
+
+  it("bounds backend release discovery timeout to 10s so frontend timeout does not race it", async () => {
+    const fixture = await npmFixture();
+    discovery.lastTimeoutMs = undefined;
+    discovery.http.mockResolvedValue(release("1.2.3"));
+    const coordinator = createHostUpdateCoordinator({
+      ...fixture,
+      platform: "darwin",
+      architecture: "arm64",
+    });
+    await expect(coordinator.check()).resolves.toMatchObject({
+      latestVersion: "1.2.3",
+      error: null,
+    });
+    expect(HOST_UPDATE_DISCOVERY_TIMEOUT_MS).toBe(10_000);
+    expect(discovery.lastTimeoutMs).toBe(HOST_UPDATE_DISCOVERY_TIMEOUT_MS);
+  });
+
+  it("passes remaining discovery timeout budget to npm fallback and skips it once exhausted", async () => {
+    const fixture = await npmFixture();
+    let clockMs = 1_000;
+    discovery.http.mockImplementationOnce(async () => {
+      clockMs += 6_500;
+      throw new Error("GitHub timed out");
+    });
+    discovery.cnb.mockRejectedValueOnce(new Error("CNB unavailable"));
+    npmRegistry.latest.mockImplementationOnce(async (nodePath, npmCliPath, _run, timeoutMs) => {
+      expect(timeoutMs).toBe(3_500);
+      return npmRegistry.realLatest!(nodePath, npmCliPath, async () => ({
+        code: 0,
+        stdout: "1.3.0\n",
+        stderr: "",
+      }));
+    });
+    const coordinator = createHostUpdateCoordinator({
+      ...fixture,
+      platform: "darwin",
+      architecture: "arm64",
+      now: () => clockMs,
+    });
+    await expect(coordinator.check()).resolves.toMatchObject({
+      latestVersion: "1.3.0",
+      error: null,
+    });
+    expect(npmRegistry.latest).toHaveBeenCalledWith(
+      fixture.environment.CODEXHOST_NPM_NODE_PATH,
+      fixture.environment.CODEXHOST_NPM_CLI_PATH,
+      undefined,
+      3_500,
+    );
+
+    npmRegistry.latest.mockClear();
+    discovery.http.mockImplementationOnce(async () => {
+      clockMs += HOST_UPDATE_DISCOVERY_TIMEOUT_MS;
+      throw new Error("GitHub timed out");
+    });
+    discovery.cnb.mockRejectedValueOnce(new Error("CNB unavailable"));
+    await expect(coordinator.check({ force: true })).resolves.toMatchObject({
+      latestVersion: null,
+      error: expect.stringContaining("GitHub timed out"),
+    });
+    expect(npmRegistry.latest).not.toHaveBeenCalled();
   });
 });

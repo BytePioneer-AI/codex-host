@@ -47,6 +47,7 @@ const DEFAULT_BACKGROUND_MAX_AUTO_RETRIES = 2;
 const DEFAULT_CHECK_CACHE_TTL_MS = 15 * 60 * 1000;
 const DEFAULT_RELEASE_HISTORY_TTL_MS = 30 * 60 * 1000;
 const DEFAULT_RELEASE_HISTORY_LIMIT = 8;
+export const HOST_UPDATE_DISCOVERY_TIMEOUT_MS = 10_000;
 
 export interface HostUpdateBackgroundOptions {
   enabled?: boolean;
@@ -175,7 +176,7 @@ export function createHostUpdateCoordinator(
   ): Promise<CodexhostLatestRelease> => {
     if (options.fetchLatest) return options.fetchLatest(signal);
     return fetchLatestRelease({
-      timeoutMs: 15_000,
+      timeoutMs: HOST_UPDATE_DISCOVERY_TIMEOUT_MS,
       ...(signal ? { signal } : {}),
       ...(currentVersion ? { currentVersion } : {}),
       fetchGitHub: (githubSignal) => fetchLatestGitHubManifestRelease({ signal: githubSignal }),
@@ -191,12 +192,20 @@ export function createHostUpdateCoordinator(
   const npmFallbackRelease = async (
     context: InstalledUpdateContext,
     error: unknown,
+    deadlineMs: number,
     signal?: AbortSignal,
   ): Promise<CodexhostLatestRelease> => {
     if (signal?.aborted) throw error;
     if (context.installation.kind !== "npm") throw error;
+    const remainingMs = deadlineMs - now();
+    if (remainingMs <= 0) throw error;
     const npm = context.installation.options;
-    const fallback = await fetchLatestNpmRelease(npm.nodePath, npm.npmCliPath);
+    const fallback = await fetchLatestNpmRelease(
+      npm.nodePath,
+      npm.npmCliPath,
+      undefined,
+      remainingMs,
+    );
     if (!fallback) throw error;
     return fallback;
   };
@@ -205,10 +214,12 @@ export function createHostUpdateCoordinator(
     context: InstalledUpdateContext,
     baselineVersion: string,
     signal?: AbortSignal,
-  ): Promise<CodexhostLatestRelease> =>
-    fetchLatest(baselineVersion, signal).catch((error) =>
-      npmFallbackRelease(context, error, signal),
+  ): Promise<CodexhostLatestRelease> => {
+    const deadlineMs = now() + HOST_UPDATE_DISCOVERY_TIMEOUT_MS;
+    return fetchLatest(baselineVersion, signal).catch((error) =>
+      npmFallbackRelease(context, error, deadlineMs, signal),
     );
+  };
 
   let candidate: CodexhostLatestRelease | null = null;
   let cachedDiscovery: {

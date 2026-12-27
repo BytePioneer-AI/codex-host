@@ -28,6 +28,7 @@ mod runtime_instance;
 #[cfg(unix)]
 mod secure_storage;
 mod service_update;
+mod service_version;
 mod services;
 mod shortcut;
 mod ssh_askpass;
@@ -1588,6 +1589,9 @@ fn launch_official_desktop(
                 return Ok(());
             }
             Err(error) => {
+                if error.is::<service_version::ServiceDowngradeBlocked>() {
+                    return Err(error);
+                }
                 eprintln!("Web startup failed: {error}");
                 return launch_gui(options, installation, interactive);
             }

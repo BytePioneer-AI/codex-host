@@ -1157,9 +1157,35 @@ describe("AppServerHost HarnessAdapter projection", () => {
       `${JSON.stringify({ id: turnStart.id, result: { turn: { id: "native-turn-2" } } })}\n`,
     );
     await expect(send).resolves.toMatchObject({ turnId: "native-turn-2", status: "running" });
-    await expect(
-      delegationApi.send({ threadId: "native-child", message: "again" }),
-    ).rejects.toMatchObject({ code: "THREAD_BUSY" });
+    const second = delegationApi.send({ threadId: "native-child", message: "again" });
+    const secondRead = await readJsonLine(fixture.official.stdin);
+    expect(secondRead).toMatchObject({
+      method: "thread/read",
+      params: { threadId: "native-child", includeTurns: false },
+    });
+    fixture.official.stdout.write(
+      `${JSON.stringify({
+        id: secondRead.id,
+        result: { thread: { id: "native-child", status: { type: "idle" }, turns: [] } },
+      })}\n`,
+    );
+    const secondTurns = await readJsonLine(fixture.official.stdin);
+    expect(secondTurns).toMatchObject({
+      method: "thread/turns/list",
+      params: {
+        threadId: "native-child",
+        limit: 5,
+        sortDirection: "desc",
+        itemsView: "notLoaded",
+      },
+    });
+    fixture.official.stdout.write(
+      `${JSON.stringify({
+        id: secondTurns.id,
+        result: { data: [{ id: "native-turn-2", status: "inProgress" }], nextCursor: null },
+      })}\n`,
+    );
+    await expect(second).rejects.toMatchObject({ code: "THREAD_BUSY" });
 
     const cancel = delegationApi.cancel({ threadId: "native-child" });
     const interrupt = await readJsonLine(fixture.official.stdin);

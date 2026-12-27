@@ -7117,19 +7117,24 @@ export class AppServerHost {
     if (!input.message?.trim()) {
       throw new DelegationControlError("INVALID_ARGUMENT", "Message must not be empty");
     }
-    if (!input.steer && this.#hasLiveActiveOfficialTurn(input.threadId)) {
-      throw new DelegationControlError("THREAD_BUSY", "Thread already has an active Turn");
-    }
+    const hasLiveActiveTurn = this.#hasLiveActiveOfficialTurn(input.threadId);
     const current = await readOfficialThreadWithRecentTurns(
       (method, params) => this.#requestOfficial(method, params),
       input.threadId,
-      { turnLimit: 5 },
+      { turnLimit: 5, includeIdleTurns: hasLiveActiveTurn },
     );
     if (isRecord(current.error)) throw officialThreadReadError(current.error);
     if (!isRecord(current.result)) {
       throw new DelegationControlError("INTERNAL_ERROR", "Official Thread read returned no result");
     }
     const currentThread = isRecord(current.result.thread) ? current.result.thread : null;
+    const currentTurns =
+      currentThread && Array.isArray(currentThread.turns) ? currentThread.turns : [];
+    // A live local observer is evidence of an active Turn until this read returns
+    // a recent Turn header. Do not start over from an idle snapshot with no history.
+    if (!input.steer && hasLiveActiveTurn && currentTurns.length === 0) {
+      throw new DelegationControlError("THREAD_BUSY", "Thread already has an active Turn");
+    }
     const turnInput = {
       threadId: input.threadId,
       input: [{ type: "text", text: input.message }],

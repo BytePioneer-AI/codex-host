@@ -164,7 +164,6 @@ export interface GroupTimelineProps {
 }
 
 const OLDER_LOADING_LABEL_DELAY_MS = 200;
-/** Header (24px on fine pointers, 44px on coarse pointers) plus the 20px row gap. */
 const MAX_FOLD_SENDER_NAMES = 3;
 
 /** Delay the loading label by 200ms so fast local pages finish silently without flicker. */
@@ -270,7 +269,7 @@ export const GroupTimeline = memo(function GroupTimeline({
     messageBySeq,
     groupStore,
   });
-  const { folds, displayMessages, fixedRowSize, rowKey, toggleFold } = foldCtrl;
+  const { folds, displayMessages, fixedRowSize, rowKey, expandFoldForSeq } = foldCtrl;
   const effectiveHasLiveEntries =
     hasLiveEntries ??
     (liveEntries !== undefined && filterGroupLiveEntries(liveEntries, activeFilterIds).length > 0);
@@ -869,10 +868,7 @@ export const GroupTimeline = memo(function GroupTimeline({
     }
     lastHandledRevealSeqRef.current = revealAnnotationRequest.seq;
     const target = revealAnnotationRequest.annotation;
-    const hiddenFold = target.seq !== undefined ? folds.foldBySeq.get(target.seq) : undefined;
-    if (hiddenFold !== undefined && !hiddenFold.expanded) {
-      groupCollaborationFoldState.clearResumeFollow(room.roomId);
-      toggleFold(hiddenFold);
+    if (target.seq !== undefined && expandFoldForSeq(target.seq)) {
       pendingRevealRef.current = { annotation: target, attempts: 0 };
       setRevealRetryTick((n) => n + 1);
       return;
@@ -888,13 +884,31 @@ export const GroupTimeline = memo(function GroupTimeline({
   }, [
     revealAnnotationRequest,
     room.roomId,
-    folds.foldBySeq,
-    toggleFold,
+    expandFoldForSeq,
     alignMountedAnnotation,
     scroll,
     showToast,
     t,
   ]);
+
+  const revealMessageForFind = useCallback(
+    (seq: number, align?: "start" | "center"): boolean => {
+      if (expandFoldForSeq(seq)) return false;
+      if (scroll.revealMessageBySeq(seq, align)) {
+        groupCollaborationFoldState.clearResumeFollow(room.roomId);
+        return true;
+      }
+      return false;
+    },
+    [expandFoldForSeq, room.roomId, scroll.revealMessageBySeq],
+  );
+  const scrollToFindTop = useCallback(
+    (targetTop: number): void => {
+      groupCollaborationFoldState.clearResumeFollow(room.roomId);
+      scroll.scrollToNavigationTop(targetTop);
+    },
+    [room.roomId, scroll.scrollToNavigationTop],
+  );
 
   useLayoutEffect(() => {
     const pending = pendingRevealRef.current;
@@ -1069,7 +1083,7 @@ export const GroupTimeline = memo(function GroupTimeline({
           memberById.get(msg.senderMemberId)?.displayName ??
           msg.senderName),
     );
-    const shown = names.slice(0, MAX_FOLD_SENDER_NAMES).join("、");
+    const shown = names.slice(0, MAX_FOLD_SENDER_NAMES).join(t("timeline.nameSeparator"));
     return (
       <DisclosureRow
         icon={<UiIcon icon={MessageMultiple02Icon} size={14} />}
@@ -1114,8 +1128,8 @@ export const GroupTimeline = memo(function GroupTimeline({
           scopeRef={timelineFrameRef}
           scrollRef={scroll.scrollRef}
           innerRef={scroll.innerRef}
-          revealMessageBySeq={scroll.revealMessageBySeq}
-          scrollToNavigationTop={scroll.scrollToNavigationTop}
+          revealMessageBySeq={revealMessageForFind}
+          scrollToNavigationTop={scrollToFindTop}
           t={t}
         />
         <div

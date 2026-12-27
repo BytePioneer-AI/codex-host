@@ -5,6 +5,7 @@ import {
   collaborationFoldRowKey,
   collectVisiblePendingTriggerIds,
   collectVisibleUnfoldedIds,
+  expandHiddenFoldForSeq,
   foldCollaboration,
   foldingLeaderId,
   groupCollaborationFoldState,
@@ -44,6 +45,7 @@ export interface CollaborationFoldsHandle {
   readonly fixedRowSize: (msg: GroupMessage) => number | undefined;
   readonly rowKey: (msg: GroupMessage) => string;
   readonly toggleFold: (fold: CollaborationFold) => void;
+  readonly expandFoldForSeq: (seq: number) => boolean;
   readonly prevHistoryRef: { current: HistoryWindowSnapshot | null };
   readonly pendingFoldFocusIdRef: { current: string | null };
   readonly pendingLeaderAnchor: TopInViewAnchor | null;
@@ -200,6 +202,14 @@ export function useCollaborationFolds({
     [conversationMessages, foldLeaderId, messageBySeq, expandedMessageIds],
   );
   const displayMessages = folds.rows;
+  const latestFoldLookupRef = useRef<{
+    readonly roomId: string;
+    readonly foldBySeq: ReadonlyMap<number, CollaborationFold>;
+  }>({ roomId: room.roomId, foldBySeq: folds.foldBySeq });
+  useLayoutEffect(() => {
+    latestFoldLookupRef.current = { roomId: room.roomId, foldBySeq: folds.foldBySeq };
+  }, [room.roomId, folds.foldBySeq]);
+
   const toggleFold = useCallback(
     (fold: CollaborationFold) => {
       const next = new Set(expandedMessageIds);
@@ -212,6 +222,17 @@ export function useCollaborationFolds({
     },
     [room.roomId, expandedMessageIds],
   );
+  const expandFoldForSeq = useCallback((seq: number): boolean => {
+    const { roomId: currentRoomId, foldBySeq } = latestFoldLookupRef.current;
+    const { expandedFold, stateChanged } = expandHiddenFoldForSeq(
+      groupCollaborationFoldState,
+      currentRoomId,
+      foldBySeq,
+      seq,
+    );
+    if (stateChanged) setFoldStateVersion((v) => v + 1);
+    return expandedFold;
+  }, []);
   const collapsedFoldRowPx = isCoarsePointer ? COLLAPSED_FOLD_ROW_COARSE_PX : COLLAPSED_FOLD_ROW_PX;
   const fixedRowSize = useCallback(
     (msg: GroupMessage) =>
@@ -234,6 +255,7 @@ export function useCollaborationFolds({
     fixedRowSize,
     rowKey,
     toggleFold,
+    expandFoldForSeq,
     prevHistoryRef,
     pendingFoldFocusIdRef,
     pendingLeaderAnchor,

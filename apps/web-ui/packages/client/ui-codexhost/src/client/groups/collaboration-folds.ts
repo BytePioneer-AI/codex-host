@@ -410,6 +410,31 @@ export class CollaborationFoldUiState {
 
 export const groupCollaborationFoldState = new CollaborationFoldUiState();
 
+/**
+ * Expand the collapsed collaboration fold containing `seq` (if any) and clear any pending
+ * tail-return mark so programmatic jumps (annotation reveal or find-bar navigation) land on
+ * the target message instead of snapping back to the bottom.
+ */
+export function expandHiddenFoldForSeq(
+  state: CollaborationFoldUiState,
+  roomId: string,
+  foldBySeq: ReadonlyMap<number, CollaborationFold>,
+  seq: number,
+): { readonly expandedFold: boolean; readonly stateChanged: boolean } {
+  const fold = foldBySeq.get(seq);
+  if (fold === undefined || fold.expanded) {
+    return { expandedFold: false, stateChanged: false };
+  }
+  state.clearResumeFollow(roomId);
+  let stateChanged = false;
+  for (const msg of fold.messages) {
+    if (state.mergeExpanded(roomId, msg.messageId)) {
+      stateChanged = true;
+    }
+  }
+  return { expandedFold: true, stateChanged };
+}
+
 const USER_SCROLL_INTENT_WINDOW_MS = 400;
 const USER_SCROLL_KEYS = new Set([
   "ArrowUp",

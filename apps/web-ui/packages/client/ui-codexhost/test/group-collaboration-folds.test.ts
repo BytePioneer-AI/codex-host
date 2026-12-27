@@ -6,6 +6,7 @@ import {
   CollaborationFoldUiState,
   collectVisiblePendingTriggerIds,
   collectVisibleUnfoldedIds,
+  expandHiddenFoldForSeq,
   foldCollaboration,
   foldingLeaderId,
   foldSenderNames,
@@ -454,5 +455,46 @@ describe("collaboration folds", () => {
       offsetInRow: 25,
     });
     expect(readTopInViewAnchor(TEAMWORK, null, fakeVirtualizer)).toBeNull();
+  });
+
+  it("expands a collapsed fold for programmatic reveal (find bar or annotation jump) and clears tail-return", () => {
+    const bySeq = new Map(TEAMWORK.map((m) => [m.seq, m]));
+    const state = new CollaborationFoldUiState();
+    state.markResumeFollow("room-a", ["m99"]);
+    const collapsed = foldCollaboration(TEAMWORK, "lead", bySeq, new Set());
+
+    // Foreground message (m5) needs no fold expansion and leaves resumeFollow untouched.
+    expect(expandHiddenFoldForSeq(state, "room-a", collapsed.foldBySeq, 5)).toEqual({
+      expandedFold: false,
+      stateChanged: false,
+    });
+    expect(state.hasResumeFollow("room-a")).toBe(true);
+
+    // Jumping to a folded interior message (m3) expands all members of that fold and clears resumeFollow.
+    expect(expandHiddenFoldForSeq(state, "room-a", collapsed.foldBySeq, 3)).toEqual({
+      expandedFold: true,
+      stateChanged: true,
+    });
+    expect(state.hasResumeFollow("room-a")).toBe(false);
+    expect([...(state.getExpanded("room-a") ?? [])]).toEqual(["m2", "m3", "m4"]);
+
+    // Repeating before the next React commit stays idempotent without flipping the fold closed.
+    expect(expandHiddenFoldForSeq(state, "room-a", collapsed.foldBySeq, 3)).toEqual({
+      expandedFold: true,
+      stateChanged: false,
+    });
+
+    // Once recomputed as expanded, subsequent reveals proceed straight to scroll without re-expanding.
+    const expanded = foldCollaboration(
+      TEAMWORK,
+      "lead",
+      bySeq,
+      state.getExpanded("room-a") ?? new Set(),
+    );
+    expect(expanded.rows.map((m) => m.seq)).toEqual([1, 2, 3, 4, 5]);
+    expect(expandHiddenFoldForSeq(state, "room-a", expanded.foldBySeq, 3)).toEqual({
+      expandedFold: false,
+      stateChanged: false,
+    });
   });
 });

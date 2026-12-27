@@ -44,6 +44,8 @@ export type { SlidingListHighlightProps } from "./SlidingListHighlight.tsx";
 /* ==================== Overlays, Menus & Feedback ==================== */
 
 export { Menu, MenuItemButton } from "./Menu.tsx";
+export { MenuSubmenu, resolveSubmenuPlacement } from "./MenuSubmenu.tsx";
+export type { MenuSubmenuProps, SubmenuPlacement } from "./MenuSubmenu.tsx";
 export type {
   MenuItemButtonProps,
   MenuEntry,

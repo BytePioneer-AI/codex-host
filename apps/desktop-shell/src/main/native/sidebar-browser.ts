@@ -533,7 +533,7 @@ export function createSidebarBrowserController(
     webContents.on("will-redirect", (event) => guard(event, event.url, event.isMainFrame));
     webContents.on("did-start-loading", () => {
       if (!current()) return;
-      void record.annotate.disable(false);
+      void record.annotate.disable(true);
       emitState(tabId, record, { loading: true });
     });
     webContents.on("did-stop-loading", () => {
@@ -666,8 +666,9 @@ export function createSidebarBrowserController(
     });
   };
 
-  const load = (record: TabRecord, url: string) => {
-    void record.annotate.disable(false);
+  const load = async (tabId: string, record: TabRecord, url: string) => {
+    await record.annotate.disable(true);
+    if (tabs.get(tabId) !== record || !isAlive(record)) return;
     record.hasLoadedHttp = true;
     // Failures surface through `did-fail-load`; superseded loads reject with ERR_ABORTED.
     record.view.webContents.loadURL(url).catch(() => {});
@@ -714,7 +715,7 @@ export function createSidebarBrowserController(
       const existing = lookup(tabId);
       if (existing) {
         applyBounds(existing, bounds);
-        if (validated) load(existing, validated);
+        if (validated) await load(tabId, existing, validated);
         return;
       }
 
@@ -746,7 +747,7 @@ export function createSidebarBrowserController(
       host.contentView.addChildView(view);
       applyBounds(record, bounds);
       evictOverflow(tabId);
-      if (validated) load(record, validated);
+      if (validated) await load(tabId, record, validated);
     },
 
     async navigate(tabId, url) {
@@ -755,7 +756,7 @@ export function createSidebarBrowserController(
       if (!tabs.has(tabId)) throw new Error("Sidebar browser tab has not been created");
       const record = lookup(tabId);
       if (!record) throw new Error("Sidebar browser view is no longer active");
-      load(record, target);
+      await load(tabId, record, target);
     },
 
     async setBounds(tabId, bounds) {
@@ -784,7 +785,8 @@ export function createSidebarBrowserController(
       const parsed = parseSidebarNavAction(action);
       const record = lookup(tabId);
       if (!record) return;
-      void record.annotate.disable(false);
+      await record.annotate.disable(true);
+      if (tabs.get(tabId) !== record || !isAlive(record)) return;
       const webContents = record.view.webContents;
       if (parsed === "reload") {
         webContents.reload();

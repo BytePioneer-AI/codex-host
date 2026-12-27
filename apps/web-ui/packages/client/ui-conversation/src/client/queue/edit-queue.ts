@@ -5,6 +5,7 @@ import { restoreDelegationMentionCarriersForEdit } from "@codexhost/shared-contr
 import type { ImageAttachmentRef } from "@deepseek-ai/dsh-attachment";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { RestoredQueuedMessage } from "../contract/slots.ts";
+import { createUniqueBrowserAnnotationId } from "../input/browser-annotations.ts";
 import type { SessionInputShell } from "../input/facade.ts";
 import type { ConversationController } from "../service.ts";
 
@@ -75,7 +76,12 @@ export function restoreQueuedTextAndAnnotations(
     shell.addResponseAnnotations(shell.takeSubmittedAnnotationAnchors(rpcId, annotations));
   }
   if (browserSplit && browserSplit.annotations.length > 0) {
-    shell.addBrowserAnnotations(browserSplit.annotations);
+    shell.addBrowserAnnotations(
+      browserSplit.annotations.map((annotation) => ({
+        ...annotation,
+        id: createUniqueBrowserAnnotationId(),
+      })),
+    );
   }
   if (body !== "") {
     // Preserve text, references and attachments typed while removal was pending.

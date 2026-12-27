@@ -25,6 +25,34 @@ export interface AddBrowserAnnotationResult {
   readonly id?: string;
 }
 
+/** Outcome of merging failed-send browser elements into the live composer draft. */
+export interface MergeRestoredBrowserAnnotationsResult {
+  readonly annotations: readonly BrowserElementAnnotation[];
+  readonly droppedCount: number;
+}
+
+let uniqueAnnotationIdSeq = 0;
+
+/** Mint a unique client-local chip ID for restored or colliding browser annotations. */
+export function createUniqueBrowserAnnotationId(): string {
+  const randomUuid = globalThis.crypto?.randomUUID?.();
+  if (typeof randomUuid === "string" && randomUuid !== "") {
+    return `browser-element-${randomUuid}`;
+  }
+  uniqueAnnotationIdSeq += 1;
+  return `browser-element-local-${String(uniqueAnnotationIdSeq)}`;
+}
+
+function ensureUniqueId(
+  item: BrowserElementAnnotation,
+  usedIds: ReadonlySet<string>,
+): BrowserElementAnnotation {
+  if (!usedIds.has(item.id)) return item;
+  let nextId = createUniqueBrowserAnnotationId();
+  while (usedIds.has(nextId)) nextId = createUniqueBrowserAnnotationId();
+  return { ...item, id: nextId };
+}
+
 /** Trim and cap a browser element's optional user note to the contract limit. */
 export function normalizeBrowserAnnotationNote(note: string | undefined): string | undefined {
   if (note === undefined) return undefined;
@@ -77,7 +105,8 @@ export function addBrowserAnnotationItem(
   if (list.length >= MAX_BROWSER_ANNOTATIONS) {
     return { next: list, result: { added: false, updated: false, limitReached: true } };
   }
-  const normalized = withNormalizedNote(incoming, incoming.note);
+  const usedIds = new Set(list.map((item) => item.id));
+  const normalized = ensureUniqueId(withNormalizedNote(incoming, incoming.note), usedIds);
   return {
     next: [...list, normalized],
     result: { added: true, updated: false, limitReached: false, id: normalized.id },
@@ -92,6 +121,23 @@ export function addBrowserAnnotationItems(
   let next = list;
   for (const item of incoming) {
     const step = addBrowserAnnotationItem(next, item);
+    next = step.next;
+  }
+  return next;
+}
+
+/**
+ * Atomically append a batch of browser annotations, returning `null` if any item
+ * would exceed `MAX_BROWSER_ANNOTATIONS` so callers can avoid consuming pending restores.
+ */
+export function tryAddBrowserAnnotationItems(
+  list: readonly BrowserElementAnnotation[],
+  incoming: readonly BrowserElementAnnotation[],
+): readonly BrowserElementAnnotation[] | null {
+  let next = list;
+  for (const item of incoming) {
+    const step = addBrowserAnnotationItem(next, item);
+    if (step.result.limitReached) return null;
     next = step.next;
   }
   return next;
@@ -127,25 +173,62 @@ export function removeBrowserAnnotationItem(
 }
 
 /**
- * Prepend failed-send browser elements ahead of newly picked ones, deduplicating by
- * `(canonicalUrl, selector)` while respecting `MAX_BROWSER_ANNOTATIONS`.
+ * Merge failed-send browser elements into the live composer draft without ever
+ * dropping or overwriting annotations the user has currently staged.
+ * Current draft items reserve capacity first; non-conflicting restored items fill
+ * remaining slots up to `MAX_BROWSER_ANNOTATIONS`, and any excess is reported.
  */
 export function mergeRestoredBrowserAnnotations(
   restored: readonly BrowserElementAnnotation[],
   current: readonly BrowserElementAnnotation[],
-): readonly BrowserElementAnnotation[] {
-  if (restored.length === 0) return current;
-  const out: BrowserElementAnnotation[] = [];
-  const seen = new Set<string>();
-  for (const item of [...restored, ...current]) {
+): MergeRestoredBrowserAnnotationsResult {
+  if (restored.length === 0) return { annotations: current, droppedCount: 0 };
+  const preservedCurrent: BrowserElementAnnotation[] = [];
+  const currentIndexByKey = new Map<string, number>();
+  const usedIds = new Set<string>();
+  for (const item of current) {
     if (!isBrowserElementAnnotation(item)) continue;
     const key = browserAnnotationKey(item);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(item);
-    if (out.length === MAX_BROWSER_ANNOTATIONS) break;
+    if (currentIndexByKey.has(key)) continue;
+    const unique = ensureUniqueId(item, usedIds);
+    usedIds.add(unique.id);
+    currentIndexByKey.set(key, preservedCurrent.length);
+    preservedCurrent.push(unique);
+    if (preservedCurrent.length === MAX_BROWSER_ANNOTATIONS) break;
   }
-  return out;
+
+  let remaining = Math.max(0, MAX_BROWSER_ANNOTATIONS - preservedCurrent.length);
+  const acceptedRestored: BrowserElementAnnotation[] = [];
+  const seenRestored = new Set<string>();
+  let droppedCount = 0;
+
+  for (const item of restored) {
+    if (!isBrowserElementAnnotation(item)) continue;
+    const key = browserAnnotationKey(item);
+    if (seenRestored.has(key)) continue;
+    seenRestored.add(key);
+    const existingIndex = currentIndexByKey.get(key);
+    if (existingIndex !== undefined) {
+      const existing = preservedCurrent[existingIndex]!;
+      if (existing.note === undefined && item.note !== undefined) {
+        preservedCurrent[existingIndex] = withNormalizedNote(existing, item.note);
+      }
+      continue;
+    }
+    if (remaining > 0) {
+      const unique = ensureUniqueId(item, usedIds);
+      usedIds.add(unique.id);
+      acceptedRestored.push(unique);
+      remaining -= 1;
+    } else {
+      droppedCount += 1;
+    }
+  }
+
+  return {
+    annotations: [...acceptedRestored, ...preservedCurrent],
+    droppedCount,
+  };
 }
 
 /** Compose the final prompt text with optional leading response annotations and trailing browser elements. */
@@ -220,6 +303,7 @@ export function mergeFailedDraftRecords(
   readonly occurrences: Occurrence[];
   readonly responseAnnotations: readonly DraftResponseAnnotation[];
   readonly browserAnnotations: readonly BrowserElementAnnotation[];
+  readonly browserAnnotationsDropped: number;
 } {
   const separator = "\n\n";
   let draft = "";
@@ -238,6 +322,7 @@ export function mergeFailedDraftRecords(
     }
   }
   const seenResponse = new Set(restoredResponse.map((annotation) => annotation.id));
+  const mergedBrowser = mergeRestoredBrowserAnnotations(restoredBrowser, currentBrowserAnnotations);
   return {
     draft,
     occurrences,
@@ -245,6 +330,7 @@ export function mergeFailedDraftRecords(
       ...restoredResponse,
       ...currentResponseAnnotations.filter((annotation) => !seenResponse.has(annotation.id)),
     ],
-    browserAnnotations: mergeRestoredBrowserAnnotations(restoredBrowser, currentBrowserAnnotations),
+    browserAnnotations: mergedBrowser.annotations,
+    browserAnnotationsDropped: mergedBrowser.droppedCount,
   };
 }

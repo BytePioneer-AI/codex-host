@@ -67,11 +67,18 @@ class FakeContents extends EventEmitter {
   loading = false;
   crashed = false;
   destroyed = false;
+  canBack = true;
+  canForward = true;
+  readonly navCalls: string[] = [];
   readonly navigationHistory = {
-    canGoBack: () => true,
-    canGoForward: () => true,
-    goBack() {},
-    goForward() {},
+    canGoBack: () => this.canBack,
+    canGoForward: () => this.canForward,
+    goBack: () => {
+      this.navCalls.push("goBack");
+    },
+    goForward: () => {
+      this.navCalls.push("goForward");
+    },
   };
   setWindowOpenHandler() {}
   getURL = () => this.url;
@@ -79,8 +86,11 @@ class FakeContents extends EventEmitter {
   isLoading = () => this.loading;
   isCrashed = () => this.crashed;
   isDestroyed = () => this.destroyed;
-  reload() {}
+  reload() {
+    this.navCalls.push("reload");
+  }
   async loadURL(url: string) {
+    this.navCalls.push("loadURL");
     this.url = url;
   }
   close() {
@@ -282,9 +292,59 @@ describe("native sidebar element picker", () => {
   it.each([
     "navigate",
     "back",
+    "back-without-history",
     "forward",
+    "forward-without-history",
     "reload",
     "did-start-loading",
+  ] as const)("awaits DOM teardown before detaching on %s", async (action) => {
+    const { sidebar, wc, debug, events } = await setup();
+    await sidebar.setAnnotate("a", true);
+    const gate = deferred();
+    debug.teardown = gate.promise;
+    if (action === "back-without-history") wc.canBack = false;
+    if (action === "forward-without-history") wc.canForward = false;
+
+    const pending = (async () => {
+      switch (action) {
+        case "navigate":
+          await sidebar.navigate("a", "https://other.example.org/");
+          break;
+        case "reload":
+          await sidebar.navAction("a", "reload");
+          break;
+        case "back":
+        case "back-without-history":
+          await sidebar.navAction("a", "back");
+          break;
+        case "forward":
+        case "forward-without-history":
+          await sidebar.navAction("a", "forward");
+          break;
+        case "did-start-loading":
+          wc.emit("did-start-loading");
+          break;
+      }
+    })();
+
+    // Teardown starts while debugger is still attached and before the navigation executes.
+    expect(events.slice(0, 2)).toEqual([state(true), state(false)]);
+    expect(debug.commands.at(-1)).toBe("teardown");
+    expect(debug.isAttached()).toBe(true);
+    expect(wc.navCalls).toEqual([]);
+
+    gate.resolve();
+    await pending;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(debug.isAttached()).toBe(false);
+    if (action === "navigate") expect(wc.navCalls).toEqual(["loadURL"]);
+    else if (action === "reload") expect(wc.navCalls).toEqual(["reload"]);
+    else if (action === "back") expect(wc.navCalls).toEqual(["goBack"]);
+    else if (action === "forward") expect(wc.navCalls).toEqual(["goForward"]);
+    else expect(wc.navCalls).toEqual([]);
+  });
+
+  it.each([
     "did-navigate",
     "did-fail-load",
     "close",
@@ -295,14 +355,6 @@ describe("native sidebar element picker", () => {
     const { sidebar, wc, debug, events } = await setup();
     await sidebar.setAnnotate("a", true);
     switch (action) {
-      case "navigate":
-        await sidebar.navigate("a", "https://other.example.org/");
-        break;
-      case "reload":
-      case "back":
-      case "forward":
-        await sidebar.navAction("a", action);
-        break;
       case "close":
         await sidebar.close("a");
         break;

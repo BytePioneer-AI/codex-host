@@ -84,6 +84,7 @@ import {
   mergeFailedDraftRecords,
   removeBrowserAnnotationItem,
   syncFailedRecordItem,
+  tryAddBrowserAnnotationItems,
   updateBrowserAnnotationNoteItem,
 } from "./browser-annotations.ts";
 
@@ -1675,21 +1676,30 @@ export class SessionInputShell implements SessionInput {
       };
     }
     if (hasRestorable) this.failedDetached.set(attempt.seq, record);
-    this.restoreFailedDrafts();
+    const droppedBrowserAnnotations = this.restoreFailedDrafts();
+    const failureMessage =
+      droppedBrowserAnnotations > 0
+        ? [
+            message,
+            `Kept current draft elements (${String(droppedBrowserAnnotations)} failed element(s) exceeded limit).`,
+          ]
+            .filter((part): part is string => part !== undefined && part !== "")
+            .join(" ")
+        : message;
     this.dispatchRun({
       type: "sink-settled",
       attempt,
       ok: false,
-      ...(message === undefined ? {} : { message }),
+      ...(failureMessage === undefined ? {} : { message: failureMessage }),
     });
   }
 
-  private restoreFailedDrafts(): void {
+  private restoreFailedDrafts(): number {
     const records = [
       ...(this.failedRestorePrefix === undefined ? [] : [this.failedRestorePrefix]),
       ...[...this.failedDetached.entries()].sort(([a], [b]) => a - b).map(([, record]) => record),
     ];
-    if (records.length === 0) return;
+    if (records.length === 0) return 0;
     const merged = mergeFailedDraftRecords(
       records,
       this.responseAnnotations,
@@ -1706,6 +1716,7 @@ export class SessionInputShell implements SessionInput {
       this.restoringFailures = false;
     }
     this.publish();
+    return merged.browserAnnotationsDropped;
   }
 
   restoreCancelledDraft(input: {
@@ -1716,6 +1727,11 @@ export class SessionInputShell implements SessionInput {
     readonly attachmentIds: readonly DraftAttachmentId[];
   }): boolean {
     if (this.disposed || this.snapshot.phase !== "plain") return false;
+    const nextBrowserAnnotations =
+      input.browserAnnotations && input.browserAnnotations.length > 0
+        ? tryAddBrowserAnnotationItems(this.browserAnnotations, input.browserAnnotations)
+        : undefined;
+    if (nextBrowserAnnotations === null) return false;
     if (input.attachmentIds.length > 0) {
       const current = new Set(this.attachmentIds);
       const added = input.attachmentIds.filter((id) => !current.has(id));
@@ -1728,11 +1744,8 @@ export class SessionInputShell implements SessionInput {
       }));
       this.responseAnnotations = [...this.responseAnnotations, ...added];
     }
-    if (input.browserAnnotations && input.browserAnnotations.length > 0) {
-      this.browserAnnotations = addBrowserAnnotationItems(
-        this.browserAnnotations,
-        input.browserAnnotations,
-      );
+    if (nextBrowserAnnotations !== undefined) {
+      this.browserAnnotations = nextBrowserAnnotations;
     }
     if (input.text !== "") {
       const existingText = this.projection.clipboardText;

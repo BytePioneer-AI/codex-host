@@ -158,6 +158,12 @@ function mount(pageId: string, host: HTMLElement, options: WebSettingsMountOptio
       Promise.resolve({ releases: [], fetchedAt: null, degraded: true }),
     startUpdate: () => modelClient.startUpdate(),
     readUpdateStatus: () => modelClient.readUpdateStatus(),
+    ...(modelClient.readUpdatePreferences && {
+      readUpdatePreferences: modelClient.readUpdatePreferences,
+    }),
+    ...(modelClient.setUpdatePreferences && {
+      setUpdatePreferences: modelClient.setUpdatePreferences,
+    }),
     getReleaseAnnouncement: (params?: { manual?: boolean }) =>
       modelClient.getReleaseAnnouncement?.(params) ?? Promise.resolve(null),
   };

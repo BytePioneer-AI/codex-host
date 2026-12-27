@@ -927,6 +927,22 @@ export function installCurrentRendererAdapter(): {
     checkUpdate: () => settingsModelClient().checkUpdate(),
     startUpdate: () => settingsModelClient().startUpdate(),
     readUpdateStatus: () => settingsModelClient().readUpdateStatus(),
+    readUpdatePreferences: async () => {
+      const client = settingsModelClient();
+      if (!client.readUpdatePreferences) {
+        throw new Error("Update preferences are unavailable");
+      }
+      return client.readUpdatePreferences();
+    },
+    setUpdatePreferences: async (
+      params: Parameters<NonNullable<RendererModelClient["setUpdatePreferences"]>>[0],
+    ) => {
+      const client = settingsModelClient();
+      if (!client.setUpdatePreferences) {
+        throw new Error("Update preferences are unavailable");
+      }
+      return client.setUpdatePreferences(params);
+    },
     async getGitHubStarStatus() {
       const client = disposed ? null : clients.forHost("local");
       return (await client?.getGitHubStarStatus?.()) ?? { ghAvailable: false, starred: false };

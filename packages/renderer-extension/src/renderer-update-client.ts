@@ -35,6 +35,15 @@ export interface RendererUpdateRpcMethods {
   setUpdatePreferences(params: UpdatePreferencesSetParams): Promise<UpdatePreferences>;
 }
 
+export interface RendererModelUpdateMethods extends Partial<RendererUpdateRpcMethods> {
+  checkUpdate: RendererUpdateRpcMethods["checkUpdate"];
+  listReleaseHistory?: RendererUpdateRpcMethods["listReleaseHistory"];
+  startUpdate: RendererUpdateRpcMethods["startUpdate"];
+  readUpdateStatus: RendererUpdateRpcMethods["readUpdateStatus"];
+  readUpdatePreferences?: RendererUpdateRpcMethods["readUpdatePreferences"];
+  setUpdatePreferences?: RendererUpdateRpcMethods["setUpdatePreferences"];
+}
+
 export function createRendererUpdateRpcMethods(
   sendRequest: (method: string, params: unknown) => Promise<unknown>,
 ): RendererUpdateRpcMethods {

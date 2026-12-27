@@ -48,7 +48,11 @@ import {
   shouldShowCenterOverlay,
   WIDE_LAYOUT_BREAKPOINT,
 } from "./git-workbench-layout.ts";
-import { buildGitCommitGraphLabels, buildGitDiffViewLabels } from "./git-locales.ts";
+import {
+  buildGitCommitGraphLabels,
+  buildGitDiffViewLabels,
+  type GitLocaleKey,
+} from "./git-locales.ts";
 import type { GitWorkbenchStore } from "./git-store.ts";
 import { useGitRepoActions } from "./useGitRepoActions.ts";
 import type {
@@ -226,13 +230,24 @@ export function formatDiffCommentForChat(
   t: TranslateNS<"codexhostGit">,
   repoName?: string,
 ): string {
+  // The draft outlives the render, so a dictionary that is still loading must
+  // not leave a raw key in place of the file path and line numbers.
+  const text = (key: GitLocaleKey, params: Record<string, unknown>, fallback: string) => {
+    const translated = t(key, params);
+    return translated === key ? fallback : translated;
+  };
+  const { lineStart: start, lineEnd: end, path } = comment;
   const range =
-    comment.lineStart === comment.lineEnd
-      ? t("comment.line", { line: comment.lineStart })
-      : t("comment.lines", { start: comment.lineStart, end: comment.lineEnd });
+    start === end
+      ? text("comment.line", { line: start }, `line ${start}`)
+      : text("comment.lines", { start, end }, `lines ${start}-${end}`);
   const header = repoName
-    ? t("comment.headerRepo", { path: comment.path, repo: repoName, range })
-    : t("comment.header", { path: comment.path, range });
+    ? text(
+        "comment.headerRepo",
+        { path, repo: repoName, range },
+        `About \`${path}\` in \`${repoName}\` ${range}:`,
+      )
+    : text("comment.header", { path, range }, `About \`${path}\` ${range}:`);
   const trimmedSnippet = comment.codeSnippet.trimEnd();
   const trimmedNote = comment.note.trim();
   if (!trimmedSnippet) {

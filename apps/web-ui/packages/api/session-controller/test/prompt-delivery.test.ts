@@ -1,5 +1,8 @@
 import type { AttachmentId, ImageAttachmentRef } from "@deepseek-ai/dsh-attachment";
-import { WEB_ACTIVE_TURN_PROJECTION } from "@codexhost/shared-contracts/constants";
+import {
+  COMPOSER_SUGGESTIONS_STORAGE_KEY,
+  WEB_ACTIVE_TURN_PROJECTION,
+} from "@codexhost/shared-contracts/constants";
 import { CommandId } from "@deepseek-ai/dsh-commands/brand";
 import { SessionId, SessionSeq } from "@deepseek-ai/dsh-session/types";
 import { carrierFailure } from "@deepseek-ai/dsh-api-gateway/client";
@@ -414,6 +417,24 @@ it.each([
   await session.dispose();
 });
 
+it("states with each prompt whether this page shows next-message suggestions", async () => {
+  const { prompt, session } = fixture();
+  const getItem = vi.fn().mockReturnValueOnce(null).mockReturnValueOnce("true");
+  vi.stubGlobal("localStorage", { getItem });
+  try {
+    await session.prompt(content, "queue");
+    await session.prompt(content, "queue");
+    expect(prompt.mock.calls.map(([request]) => request.composerSuggestions)).toEqual([
+      false,
+      true,
+    ]);
+    expect(getItem).toHaveBeenLastCalledWith(COMPOSER_SUGGESTIONS_STORAGE_KEY);
+  } finally {
+    vi.unstubAllGlobals();
+    await session.dispose();
+  }
+});
+
 it("preserves the remote delivery fields in the strict prompt wire codecs", () => {
   const prompt = TYPERT_REMOTE.descriptors.find(
     (descriptor) => descriptor.namespace === "session" && descriptor.method === "prompt",
@@ -432,7 +453,7 @@ it("preserves the remote delivery fields in the strict prompt wire codecs", () =
     ...input,
     expectedTurnId: null,
   });
-  const idle = { ...input, mode: "queue", sendWhenIdle: true };
+  const idle = { ...input, mode: "queue", sendWhenIdle: true, composerSuggestions: true };
   expect(request.create().parse(idle)).toEqual(idle);
   expect(receipt.create().parse({ accepted: true, queueStartUnconfirmed: true })).toEqual({
     accepted: true,

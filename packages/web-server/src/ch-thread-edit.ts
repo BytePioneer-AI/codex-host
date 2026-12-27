@@ -11,6 +11,16 @@ export interface EditReceipt {
   message?: string;
 }
 
+/** `turn/start` field that tells an external Harness whether the sending page shows suggestions. */
+export function composerSuggestionsParam(
+  owner: string,
+  composerSuggestions: boolean | undefined,
+): { composerSuggestions?: boolean } {
+  return owner === "external" && typeof composerSuggestions === "boolean"
+    ? { composerSuggestions }
+    : {};
+}
+
 /** Prevent overlapping edits/rewinds of one Thread; other operations keep their existing Host checks. */
 export class ChThreadEditing {
   private readonly busy: Set<string>;
@@ -22,6 +32,7 @@ export class ChThreadEditing {
     threadId: string;
     seq: number;
     text: string;
+    composerSuggestions?: boolean | undefined;
     displayed: ChThreadHistory | undefined;
     read: () => Promise<ChThreadHistory>;
     reconcile: () => Promise<void>;
@@ -73,6 +84,7 @@ export class ChThreadEditing {
         threadId,
         input: nativeInput,
         clientUserMessageId: randomUUID(),
+        ...composerSuggestionsParam(owner.owner, input.composerSuggestions),
       });
       return { status: "accepted" };
     } catch (error) {

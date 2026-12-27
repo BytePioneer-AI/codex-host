@@ -45,7 +45,12 @@ function fixture(t: TestContext, count = 12, host = new FakeChHost()) {
     return result.value as { records: Array<{ event: WireEvent }> };
   };
   const edit = (atSeq: number, text = "edited request") =>
-    dispatch("codexhost/editMessage", { sessionId: source.id, atSeq, text });
+    dispatch("codexhost/editMessage", {
+      sessionId: source.id,
+      atSeq,
+      text,
+      composerSuggestions: false,
+    });
   return { host, source, dispatch, page, edit };
 }
 function lastInput(page: { records: Array<{ event: WireEvent }> }): number {
@@ -172,6 +177,7 @@ it("edits only the canonical native tail after prepending pages and retains nati
   assert.equal(starts.length, 1);
   assert.equal(defined(starts[0]).params.threadId, "source");
   assert.equal(defined(starts[0]).params.delivery, undefined);
+  assert.equal(defined(starts[0]).params.composerSuggestions, false);
   assert.deepEqual(defined(starts[0]).params.input, [
     { type: "text", text: "edited request", text_elements: [] },
     { type: "localImage", path: "/private/native.png" },

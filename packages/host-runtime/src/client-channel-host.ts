@@ -399,7 +399,7 @@ export class ClientChannelHost {
       if (!input.success)
         return { error: { code: -32602, message: "Invalid composer suggestion params" } };
       this.externalSuggestions.update(input.data);
-      if (!this.#native || input.data.action === "switch") return { result: {} };
+      if (!this.#native) return { result: {} };
       if (
         input.data.action !== "release" &&
         (await this.#host.locateExternalThread(input.data.threadId)).kind !== "official"
@@ -567,10 +567,7 @@ export class ClientChannelHost {
         location.kind === "external" &&
         (method === "turn/start" || method === "codexhost/thread/command/execute")
       )
-        this.externalSuggestions.messageSent(
-          params.threadId,
-          location.record.turnMappings.length === 0,
-        );
+        this.externalSuggestions.messageSent(params.threadId, params.composerSuggestions);
     } else if (
       (method === NATIVE_CODEX_GOAL_METHOD ||
         method.startsWith("thread/") ||

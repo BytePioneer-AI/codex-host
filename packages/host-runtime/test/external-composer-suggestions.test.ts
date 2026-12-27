@@ -33,8 +33,6 @@ async function pages() {
     suggestions: () => received.filter((event) => event.type === "composer-suggestion"),
     page: (action: "subscribe" | "unsubscribe", threadId: string) =>
       request(COMPOSER_SUGGESTION_METHOD, { action, threadId, consumerId: "page" }),
-    reportSwitch: (enabled: boolean) =>
-      request(COMPOSER_SUGGESTION_METHOD, { action: "switch", enabled }),
     async openThread(supported = true) {
       const { thread } = await request("thread/start", {
         model: "codexhost/pi-native",
@@ -61,11 +59,12 @@ async function pages() {
             .map(([command]) => command as TurnStartCommand)
             .filter((command) => command.type === "turn.start")
             .map((command) => command.composerSuggestions),
-        async send(text: string, delivery?: "queue") {
+        /** `options` holds what a page adds: its switch, and whether the message may wait. */
+        async send(text: string, options?: { composerSuggestions?: boolean; delivery?: "queue" }) {
           const { turn } = await request("turn/start", {
             threadId,
             input: [{ type: "text", text }],
-            ...(delivery ? { delivery } : {}),
+            ...options,
           });
           return hostTurnIdSchema.safeParse((turn as JsonObject | undefined)?.id).data;
         },
@@ -77,12 +76,12 @@ async function pages() {
 it("asks an external Harness for suggestions while a page shows them and forwards the result", async () => {
   const { page, openThread, suggestions } = await pages();
   const thread = await openThread();
-  await thread.send("first");
+  await thread.send("first", { composerSuggestions: false });
   thread.session.succeedTurn();
   await thread.idle();
 
   await page("subscribe", thread.threadId);
-  const turnId = await thread.send("second");
+  const turnId = await thread.send("second", { composerSuggestions: true });
   if (!turnId) throw new Error("Expected a started Turn");
   thread.session.emitEvent({ type: "turn.suggestion", turnId, text: "late for the first Turn" });
   thread.session.succeedTurn();
@@ -95,80 +94,50 @@ it("asks an external Harness for suggestions while a page shows them and forward
   );
 
   await page("unsubscribe", thread.threadId);
-  await thread.send("third");
+  await thread.send("third", { composerSuggestions: true });
   thread.session.succeedTurn();
   await thread.idle();
   thread.session.emitEvent({ type: "turn.suggestion", turnId, text: "nobody is looking" });
   await thread.idle();
   expect(suggestions()).toHaveLength(1);
-  expect(thread.choices()).toEqual([false, true, false]);
+  expect(thread.choices()).toEqual([false, true, true]);
 });
 
-it("starts a new Thread with the last known switch because its page subscribes too late", async () => {
-  const { page, openThread } = await pages();
-  // A native Codex Thread also shows that the switch is on; other Harnesses never subscribe.
-  await page("subscribe", "native-codex-thread");
-  await page("unsubscribe", "native-codex-thread");
-  const unsupported = await openThread(false);
-  for (const text of ["first", "second"]) {
-    await unsupported.send(text);
-    unsupported.session.succeedTurn();
-    await unsupported.idle();
-  }
-
-  const created = await openThread();
-  await created.send("first");
-  created.session.succeedTurn();
-  await created.idle();
-  // This page never subscribed, so its switch is off after all.
-  await created.send("second");
-  expect(created.choices()).toEqual([true, false]);
-
-  const next = await openThread();
-  await next.send("first");
-  expect(next.choices()).toEqual([false]);
-});
-
-it("starts a new Thread with the switch its page reports, not with whether it left a Thread", async () => {
-  const { page, reportSwitch, openThread } = await pages();
-  const firstChoice = async () => {
-    const thread = await openThread();
-    await thread.send("first");
-    return thread.choices();
-  };
-  await reportSwitch(true);
-  expect(await firstChoice()).toEqual([true]);
-  await page("subscribe", "native-codex-thread");
-  await page("unsubscribe", "native-codex-thread");
-  expect(await firstChoice()).toEqual([true]);
-  await reportSwitch(false);
-  expect(await firstChoice()).toEqual([false]);
-});
-
-it("starts queued messages with the latest sender's choice, even after its page has left", async () => {
-  const { page, openThread } = await pages();
+it("follows the switch that a message states, from the first message of a new Thread on", async () => {
+  const { openThread } = await pages();
   const thread = await openThread();
-  await page("subscribe", thread.threadId);
-  await thread.send("first");
-  await thread.send("queued", "queue");
-  await page("unsubscribe", thread.threadId);
-  thread.session.succeedTurn();
-  await vi.waitFor(() => expect(thread.choices()).toEqual([true, true]));
+  const send = async (composerSuggestions?: boolean) => {
+    await thread.send("next", composerSuggestions === undefined ? {} : { composerSuggestions });
+    thread.session.succeedTurn();
+    await thread.idle();
+  };
+  await send(true);
+  // Turns that no page sent, such as those of a group, keep the choice and thus the process.
+  await send();
+  await send(false);
+  await send();
+  expect(thread.choices()).toEqual([true, true, false, false]);
 
-  // The latest message decides for all of them: a switch turned off must not use quota any more.
-  await page("subscribe", thread.threadId);
-  await thread.send("sent with the switch on", "queue");
-  await page("unsubscribe", thread.threadId);
-  await thread.send("sent with the switch off", "queue");
+  const untouched = await openThread();
+  await untouched.send("sent by a schedule");
+  expect(untouched.choices()).toEqual([undefined]);
+});
+
+it("starts queued messages with the choice of the latest message", async () => {
+  const { openThread } = await pages();
+  const thread = await openThread();
+  await thread.send("first", { composerSuggestions: true });
+  await thread.send("sent with the switch on", { composerSuggestions: true, delivery: "queue" });
+  // A switch turned off since then must not use quota any more.
+  await thread.send("sent with the switch off", { composerSuggestions: false, delivery: "queue" });
   thread.session.succeedTurn();
-  await vi.waitFor(() => expect(thread.choices()).toEqual([true, true, false]));
+  await vi.waitFor(() => expect(thread.choices()).toEqual([true, false]));
 });
 
 it("does not send the choice to a Session that cannot generate suggestions", async () => {
-  const { page, openThread } = await pages();
+  const { openThread } = await pages();
   const thread = await openThread(false);
-  await page("subscribe", thread.threadId);
-  await thread.send("first");
+  await thread.send("first", { composerSuggestions: true });
   expect(thread.choices()).toEqual([undefined]);
 });
 

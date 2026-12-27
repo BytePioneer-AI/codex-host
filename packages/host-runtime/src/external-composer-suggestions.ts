@@ -53,26 +53,18 @@ function recentConversation(turns: readonly JsonObject[]): string {
 export class ExternalComposerSuggestions {
   readonly #publish: (suggestion: ComposerSuggestion) => void;
   readonly #consumers = new Map<string, Set<string>>();
-  /** Whether the page that last sent a message to each Thread showed suggestions. */
+  /** Switch of the page that last sent a message to each Thread. */
   readonly #choices = new Map<string, boolean>();
-  /** Last known state of the pages' switch, for a new Thread that no page can have subscribed to. */
-  #switchedOn = false;
   readonly #samples = new Map<string, AbortController>();
 
   constructor(publish: (suggestion: ComposerSuggestion) => void) {
     this.#publish = publish;
   }
 
-  /** Takes subscriptions to native Codex Threads as well: they show that the switch is on. */
   update(input: ComposerSuggestionParams): void {
-    if (input.action === "switch") {
-      this.#switchedOn = input.enabled;
-      return;
-    }
     if (input.action === "subscribe") {
       const consumers = this.#consumers.get(input.threadId) ?? new Set();
       this.#consumers.set(input.threadId, consumers.add(input.consumerId));
-      this.#switchedOn = true;
       return;
     }
     const threadIds = input.action === "release" ? [...this.#consumers.keys()] : [input.threadId];
@@ -84,10 +76,10 @@ export class ExternalComposerSuggestions {
     }
   }
 
-  /** A page sent a message. It opens a new Thread, and can subscribe, only after the first one. */
-  messageSent(threadId: string, newThread: boolean): void {
+  /** A message from a page states the page's switch; any other message leaves the choice as it is. */
+  messageSent(threadId: string, switchedOn: unknown): void {
     this.cancelSample(threadId);
-    this.#choices.set(threadId, this.#consumers.has(threadId) || (newThread && this.#switchedOn));
+    if (typeof switchedOn === "boolean") this.#choices.set(threadId, switchedOn);
   }
 
   /**
@@ -98,7 +90,6 @@ export class ExternalComposerSuggestions {
   startOption(thread: ExternalThread): { composerSuggestions?: boolean } {
     const choice = this.#choices.get(thread.id);
     if (choice === undefined || !thread.session.capabilities.composerSuggestions) return {};
-    this.#switchedOn = choice;
     return { composerSuggestions: choice };
   }
 

@@ -82,8 +82,8 @@ export function ComposerSuggestion({
   // Keep the Runtime subscription across active Turns: turn/completed reaches
   // the Runtime before the UI can observe running=false, so the subscription
   // must survive the run for completion to trigger generation.
-  // Claude Code generates in its own process, which learns the switch when a message
-  // is sent. Its subscription must not lapse while the user types or looks away.
+  // Claude Code generates in its own process, whatever the page does meanwhile. Keep a
+  // suggestion that arrives while the user types or looks away: it has already been paid for.
   const subscribed = enabled && sessionReady && (generatesItself || (visiblePage && !locked));
   const blocked = !sessionReady || locked || running || submitting;
   const [dismissedTurn, setDismissedTurn] = useState<string | null>(null);

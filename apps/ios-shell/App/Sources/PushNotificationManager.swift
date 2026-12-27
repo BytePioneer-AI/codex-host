@@ -113,6 +113,9 @@ final class PushNotificationManager: ObservableObject {
 
     var onSendTestRequest: ((String) -> Bool)?
     var onSyncRegistrationNow: (() -> Void)?
+    var onUnregisterActiveHost: ((UUID, String) async -> Void)?
+
+    private let authClient = AuthSessionClient()
 
     private var deepLinkHandler: ((NotificationDeepLink) -> Void)?
     private var bufferedDeepLink: NotificationDeepLink?
@@ -477,6 +480,57 @@ final class PushNotificationManager: ObservableObject {
         testTimeoutTask?.cancel()
         testTimeoutTask = nil
         testState = .idle
+    }
+
+    /// Best-effort short-timeout `codexhost/apnsUnregister` before removing host credentials.
+    /// Never throws or blocks local deletion if a computer is offline or unreachable.
+    func bestEffortUnregister(
+        profiles: [(profile: HostProfile, token: String?)],
+        activeHostID: UUID?,
+        timeoutSeconds: TimeInterval = 2.5
+    ) async {
+        guard !profiles.isEmpty else { return }
+        let targetDeviceId = deviceId
+        let unregisterActive = onUnregisterActiveHost
+        let client = authClient
+
+        await withTaskGroup(of: Void.self) { group in
+            for (profile, token) in profiles {
+                if let activeHostID, profile.id == activeHostID, let unregisterActive {
+                    group.addTask { @MainActor in
+                        await unregisterActive(profile.id, targetDeviceId)
+                    }
+                    continue
+                }
+                if let relayV2 = profile.relayV2,
+                   let token,
+                   !token.isEmpty {
+                    group.addTask {
+                        _ = await RelayV2OneShotHttpClient.unregisterApns(
+                            relayV2: relayV2,
+                            accessKey: token,
+                            deviceId: targetDeviceId,
+                            timeoutSeconds: timeoutSeconds
+                        )
+                    }
+                    continue
+                }
+                if profile.relayV2 == nil,
+                   let origin = profile.parsedOrigin,
+                   let token,
+                   !token.isEmpty {
+                    group.addTask {
+                        await client.unregisterApns(
+                            origin: origin,
+                            token: token,
+                            deviceId: targetDeviceId,
+                            timeoutSeconds: timeoutSeconds
+                        )
+                    }
+                }
+            }
+            await group.waitForAll()
+        }
     }
 
     func openSystemNotificationSettings() {

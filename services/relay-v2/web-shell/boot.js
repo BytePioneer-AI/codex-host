@@ -34,6 +34,21 @@ import {
   classifyAccountDevice,
   findMatchingSavedHostForDevice,
 } from "./account-pair.js";
+import {
+  buildCleanSearchAfterPush,
+  buildNotificationTargetPath,
+  consumeFlashPushNotice,
+  formatShortPushHostId,
+  getCurrentBrowserPushEndpoint,
+  getCurrentBrowserPushSubscription,
+  hasPendingPushRebind,
+  parsePushNavigationSearch,
+  rebindHostWebPushIfPending,
+  resolveSavedHostByPushTarget,
+  rotatePushSubscriptionIfNeeded,
+  saveFlashPushNotice,
+  unsubscribeHostWebPush,
+} from "./push-routing.js";
 import { decodeQrFromImageFile, decodeQrFromSource } from "./qr.js";
 
 const STORAGE_KEY = "codexhost.relayV2.hosts.v1";
@@ -312,6 +327,9 @@ const I18N = {
     obSectionOnline: "在线电脑",
     obSectionLocal: "本地电脑",
     obSectionOffline: "离线电脑",
+    pushUnmatchedNamed: "收到来自「{name}」的通知，但该电脑未保存在此设备上。",
+    pushUnmatchedId: "收到来自未保存电脑（{id}）的通知，请先添加或选择目标电脑。",
+    pushMissingHost: "收到一条未包含电脑标识的旧版通知，请手动选择对应电脑并更新电脑端 CodexHost。",
   },
   en: {
     pageTitle: "CodexHost — Remote Connect",
@@ -512,6 +530,12 @@ const I18N = {
     obSectionOnline: "Online Computers",
     obSectionLocal: "Local Computers",
     obSectionOffline: "Offline Computers",
+    pushUnmatchedNamed:
+      'Notification from "{name}", but this computer is not saved on this device.',
+    pushUnmatchedId:
+      "Notification from an unsaved computer ({id}). Add or select the computer manually.",
+    pushMissingHost:
+      "Received a legacy notification without a computer identity. Select the computer manually and update CodexHost on that computer.",
   },
 };
 
@@ -6923,8 +6947,19 @@ export class ShellApp {
     this.accountDevicesError = "";
     this.accountLastFetchedAt = 0;
     this.accountNotice = null;
+    this.pushNotice = null;
     this.pairingDeviceId = "";
     this._pairingAbort = null;
+    this._pushUnsubscribe = options.unsubscribeHostWebPush || unsubscribeHostWebPush;
+    this._getPushEndpoint = options.getCurrentBrowserPushEndpoint || null;
+    this._getPushSubscription =
+      options.getCurrentBrowserPushSubscription || getCurrentBrowserPushSubscription;
+    this._getPushRegistration = options.getPushRegistration || null;
+    this._getNotificationPermission =
+      options.getNotificationPermission ||
+      (() => (typeof Notification !== "undefined" ? Notification.permission : "default"));
+    this._rebindHostWebPush = options.rebindHostWebPushIfPending || rebindHostWebPushIfPending;
+    this._pushRebindInFlight = null;
 
     this.root =
       options.root !== undefined
@@ -6975,6 +7010,9 @@ export class ShellApp {
     const probeForeground = () => {
       void this.session?.probeLiveness();
       void this.swBridge?.verifyOrRebind();
+      if (this.session?.state === "ready" && hasPendingPushRebind(this.activeProfile?.hostId)) {
+        void this._maybeRebindPendingWebPush();
+      }
       if (!this.appMounted && this.view.kind === "hosts") {
         if (this.accountLoginPending) {
           this._scheduleAccountPoll(200);
@@ -7028,8 +7066,16 @@ export class ShellApp {
           } catch {
             // ignore
           }
+          return;
+        }
+        if (event.data?.type === "codexhost/open-session") {
+          this._handleServiceWorkerOpenSession(event.data);
         }
       });
+    }
+    const flashPushNotice = consumeFlashPushNotice();
+    if (flashPushNotice) {
+      this._setPushNotice(flashPushNotice);
     }
     if (this._consumeLocationHash()) {
       return;
@@ -7041,8 +7087,46 @@ export class ShellApp {
       return;
     }
 
+    const pushTarget = parsePushNavigationSearch(window.location?.search || "");
+    if (pushTarget) {
+      const resolved = resolveSavedHostByPushTarget(loadSavedHosts(), pushTarget);
+      if (resolved.status === "matched" && resolved.host) {
+        const nextSearch = buildCleanSearchAfterPush(window.location?.search || "", {
+          keepTarget: true,
+        });
+        try {
+          history.replaceState(null, "", (window.location?.pathname || "/") + nextSearch);
+        } catch {
+          // ignore
+        }
+        this.pushNotice = null;
+        saveActiveHostRef(resolved.host);
+        this.connect(resolved.host);
+        return;
+      }
+      const cleanSearch = buildCleanSearchAfterPush(window.location?.search || "", {
+        keepTarget: false,
+      });
+      try {
+        history.replaceState(null, "", (window.location?.pathname || "/") + cleanSearch);
+      } catch {
+        // ignore
+      }
+      this._setPushNotice({
+        kind: resolved.status === "missing-host-binding" ? "missing-host-binding" : "unmatched",
+        hostId: pushTarget.hostId,
+        hostName: pushTarget.hostName,
+      });
+      this.view = { kind: "hosts" };
+      this.render();
+      if (this.accountClient.isSignedIn()) {
+        void this._refreshAccountDevices({ silent: false });
+      }
+      return;
+    }
+
     const activeRef = loadActiveHostRef();
-    if (activeRef) {
+    if (activeRef && !this.pushNotice) {
       const saved = loadSavedHosts().find((h) => matchesHostIdentity(h, activeRef));
       if (saved) {
         this.connect(saved);
@@ -7056,6 +7140,205 @@ export class ShellApp {
     if (this.accountClient.isSignedIn()) {
       void this._refreshAccountDevices({ silent: false });
     }
+  }
+
+  _setPushNotice(payload) {
+    if (!payload) {
+      this.pushNotice = null;
+      return;
+    }
+    this.pushNotice = {
+      kind: payload.kind === "missing-host-binding" ? "missing-host-binding" : "unmatched",
+      hostId: typeof payload.hostId === "string" ? payload.hostId.trim() : "",
+      hostName: typeof payload.hostName === "string" ? payload.hostName.trim() : "",
+    };
+  }
+
+  _formatPushNoticeText() {
+    if (!this.pushNotice) return "";
+    if (this.pushNotice.kind === "missing-host-binding") {
+      return t("pushMissingHost");
+    }
+    const cleanName = sanitizeRemoteHostName(this.pushNotice.hostName);
+    if (cleanName) {
+      return t("pushUnmatchedNamed", { name: cleanName });
+    }
+    return t("pushUnmatchedId", {
+      id: formatShortPushHostId(this.pushNotice.hostId) || "—",
+    });
+  }
+
+  _handleServiceWorkerOpenSession(data) {
+    if (!data || data.type !== "codexhost/open-session") return;
+    const hostId = typeof data.hostId === "string" ? data.hostId.trim() : "";
+    const hostName = typeof data.hostName === "string" ? data.hostName.trim() : "";
+    const sessionId = typeof data.sessionId === "string" ? data.sessionId.trim() : "";
+    const roomId = typeof data.roomId === "string" ? data.roomId.trim() : "";
+    const resolved = resolveSavedHostByPushTarget(loadSavedHosts(), {
+      hostId,
+      hostBindingMissing: data.hostBindingMissing === true,
+    });
+
+    if (resolved.status === "matched" && resolved.host) {
+      const sameHostActive =
+        Boolean(this.activeProfile) &&
+        !this.activeProfile._stagedCredential &&
+        this.activeProfile.hostId === resolved.host.hostId;
+      if (sameHostActive && (this.appMounted || this.session)) {
+        // Active tab already belongs to this computer; mounted Web UI handles opening the session.
+        return;
+      }
+      this._connectSeq += 1;
+      this._cancelActiveNativeStagedAttempt();
+      this._stopQrScanner();
+      this._stopCountdown();
+      this._stopBeams();
+      this._clearRuntimeBannerTimer();
+      this.pushNotice = null;
+      saveActiveHostRef(resolved.host);
+      if (this.session) {
+        this.session.close();
+        this.session = null;
+      }
+      if (this.swBridge) {
+        this.swBridge.unbind();
+        this.swBridge = null;
+      }
+      this.noSw = false;
+      if (this.appMounted) {
+        const targetPath = buildNotificationTargetPath({
+          hostId: resolved.host.hostId,
+          hostName,
+          sessionId,
+          roomId,
+        });
+        window.location?.replace?.(targetPath);
+        return;
+      }
+      const targetQuery = buildCleanSearchAfterPush(
+        buildNotificationTargetPath({ sessionId, roomId }).replace(/^\/+/, ""),
+        { keepTarget: true },
+      );
+      try {
+        history.replaceState(null, "", (window.location?.pathname || "/") + targetQuery);
+      } catch {
+        // ignore
+      }
+      this.connect(resolved.host);
+      return;
+    }
+
+    const noticePayload = {
+      kind: resolved.status === "missing-host-binding" ? "missing-host-binding" : "unmatched",
+      hostId,
+      hostName,
+    };
+    this._connectSeq += 1;
+    this._cancelActiveNativeStagedAttempt();
+    this._stopQrScanner();
+    this._stopCountdown();
+    this._stopBeams();
+    this._clearRuntimeBannerTimer();
+    saveActiveHostRef(null);
+    if (this.session) {
+      this.session.close();
+      this.session = null;
+    }
+    if (this.swBridge) {
+      this.swBridge.unbind();
+      this.swBridge = null;
+    }
+    this.noSw = false;
+    if (this.appMounted) {
+      saveFlashPushNotice(noticePayload);
+      window.location?.replace?.("/");
+      return;
+    }
+    this.activeProfile = null;
+    this._setPushNotice(noticePayload);
+    this.view = { kind: "hosts" };
+    this.render();
+    if (this.accountClient.isSignedIn()) {
+      void this._refreshAccountDevices({ silent: false });
+    }
+  }
+
+  _createUnsubscribeSession(profile) {
+    const bridge = getNativeRelayTransport();
+    const wsImpl =
+      bridge && profile?.pin
+        ? createNativeRelayWebSocketClass(bridge, { pin: profile.pin })
+        : this._resolvePublicWebSocketImpl(bridge);
+    return new RelayV2MuxSession({
+      relayUrl: profile.relayUrl,
+      hostId: profile.hostId,
+      key: profile.key,
+      pin: profile.pin || "",
+      WebSocketImpl: wsImpl,
+    });
+  }
+
+  async _unsubscribeHostsWebPush(
+    profiles,
+    { activeSession = null, timeoutMs = 2500, remainingHosts = null } = {},
+  ) {
+    const list = (Array.isArray(profiles) ? profiles : []).filter(
+      (profile) => profile && typeof profile.hostId === "string" && profile.hostId.trim(),
+    );
+    if (list.length === 0) return;
+
+    const subscription = await this._getPushSubscription();
+    const endpoint =
+      (subscription && typeof subscription.endpoint === "string"
+        ? subscription.endpoint.trim()
+        : "") || (this._getPushEndpoint ? await this._getPushEndpoint() : "");
+
+    const unsubscribeResults = endpoint
+      ? await Promise.all(
+          list.map((profile) =>
+            this._pushUnsubscribe(profile, {
+              endpoint,
+              activeSession:
+                activeSession && (!activeSession.hostId || activeSession.hostId === profile.hostId)
+                  ? activeSession
+                  : null,
+              createSession: (target) => this._createUnsubscribeSession(target),
+              timeoutMs,
+            }).catch(() => false),
+          ),
+        )
+      : [];
+
+    const remaining = Array.isArray(remainingHosts) ? remainingHosts : loadSavedHosts();
+    await rotatePushSubscriptionIfNeeded({
+      removedProfiles: list,
+      remainingProfiles: remaining,
+      unsubscribeResults,
+      subscription,
+      permission: this._getNotificationPermission(),
+    });
+  }
+
+  _maybeRebindPendingWebPush() {
+    const profile = this.activeProfile;
+    const session = this.session;
+    if (!profile?.hostId || !session || session.state !== "ready") return Promise.resolve();
+    if (!hasPendingPushRebind(profile.hostId)) return Promise.resolve();
+    if (this._pushRebindInFlight) return this._pushRebindInFlight;
+    const task = Promise.resolve(
+      this._rebindHostWebPush(profile, session, {
+        getRegistration: this._getPushRegistration,
+        permission: this._getNotificationPermission(),
+      }),
+    )
+      .catch(() => ({ attempted: true, rebound: false }))
+      .finally(() => {
+        if (this._pushRebindInFlight === task) {
+          this._pushRebindInFlight = null;
+        }
+      });
+    this._pushRebindInFlight = task;
+    return task;
   }
 
   _cancelActiveNativeStagedAttempt() {
@@ -7214,7 +7497,9 @@ export class ShellApp {
   }
 
   clearAllSavedHosts() {
+    const existing = loadSavedHosts();
     clearAllHosts();
+    void this._unsubscribeHostsWebPush(existing);
     this.editingHostKey = null;
     this.confirmDeleteKey = null;
     this.confirmClearAll = false;
@@ -7229,26 +7514,52 @@ export class ShellApp {
     this._stopCountdown();
     this._stopBeams();
     const profile = this.activeProfile;
+    const prevSession = this.session;
+    const prevSwBridge = this.swBridge;
+    const wasMounted = this.appMounted;
     saveActiveHostRef(null);
     if (profile && !profile.ephemeral && !profile._stagedCredential) {
       removeHost(profile.hostId, profile.relayUrl, profile);
     }
-    if (this.session) {
-      this.session.close();
-      this.session = null;
-    }
-    if (this.swBridge) {
-      this.swBridge.unbind();
-      this.swBridge = null;
-    }
+    this.session = null;
+    this.swBridge = null;
     this.activeProfile = null;
     this.noSw = false;
     this.assetSource = "";
-    if (this.appMounted) {
-      if (typeof window !== "undefined" && window.location?.replace) {
+    const finishTeardown = () => {
+      if (prevSession) {
+        prevSession.close();
+      }
+      if (prevSwBridge) {
+        prevSwBridge.unbind();
+      }
+      if (wasMounted && typeof window !== "undefined" && window.location?.replace) {
         window.location.replace("/");
       }
+    };
+    if (wasMounted) {
+      if (profile) {
+        void this._unsubscribeHostsWebPush([profile], {
+          activeSession: prevSession,
+          timeoutMs: 1500,
+        }).finally(finishTeardown);
+        return;
+      }
+      finishTeardown();
       return;
+    }
+    if (profile) {
+      void this._unsubscribeHostsWebPush([profile], {
+        activeSession: prevSession,
+        timeoutMs: 1500,
+      }).finally(() => {
+        prevSession?.close();
+      });
+    } else if (prevSession) {
+      prevSession.close();
+    }
+    if (prevSwBridge) {
+      prevSwBridge.unbind();
     }
     this.editingHostKey = null;
     this.confirmDeleteKey = null;
@@ -7635,6 +7946,7 @@ export class ShellApp {
     if (ev.state === "ready") {
       this._stopCountdown();
       this._updateRuntimeBanner(null);
+      void this._maybeRebindPendingWebPush();
 
       // Commit pending node migration atomically ONLY after E2EE handshake succeeds.
       if (
@@ -8855,9 +9167,11 @@ export class ShellApp {
     const hosts = loadSavedHosts();
     let changed = false;
     const kept = [];
+    const removed = [];
     for (const h of hosts) {
       if (h.credentialSource === "account") {
         changed = true;
+        removed.push(h);
         continue;
       }
       if (h.accountDeviceId || h.accountUserId || h.shareFingerprint) {
@@ -8874,12 +9188,16 @@ export class ShellApp {
     if (changed) {
       saveHosts(kept);
     }
+    return removed;
   }
 
   async _signOutAccount() {
     this._cancelAccountPairing();
     this._cancelAccountLogin();
-    this._clearAccountCachedCredentials();
+    const removed = this._clearAccountCachedCredentials();
+    if (removed.length > 0) {
+      void this._unsubscribeHostsWebPush(removed);
+    }
     this.accountDevices = [];
     this.accountDevicesLoadedOnce = false;
     this.accountDevicesLoading = false;
@@ -9026,6 +9344,19 @@ export class ShellApp {
     `;
   }
 
+  _renderPushNotice() {
+    if (!this.pushNotice) return "";
+    const text = this._formatPushNoticeText();
+    if (!text) return "";
+    return `
+      <div class="acct-notice acct-notice--warn push-notice" data-push-notice role="status">
+        ${ALERT_SM_SVG}
+        <span class="acct-notice-text">${escapeHtml(text)}</span>
+        <button type="button" class="acct-notice-close" data-action="dismiss-push-notice" aria-label="${escapeAttr(t("btnClose"))}">${CLOSE_SM_SVG}</button>
+      </div>
+    `;
+  }
+
   _renderAccountPendingCard() {
     const p = this.accountLoginPending;
     if (!p) return "";
@@ -9063,6 +9394,7 @@ export class ShellApp {
 
   _renderOnboardingView() {
     const noticeHtml = this._renderAccountNotice();
+    const pushNoticeHtml = this._renderPushNotice();
     const pending = Boolean(this.accountLoginPending);
 
     return `
@@ -9071,6 +9403,8 @@ export class ShellApp {
           <h1 class="ob-title">${escapeHtml(t("addEmptyTitle"))}</h1>
           <p class="ob-subtitle">${escapeHtml(t("obSubtitle"))}</p>
         </div>
+
+        ${pushNoticeHtml}
 
         ${
           pending
@@ -9373,6 +9707,7 @@ export class ShellApp {
     return `
       <main id="view-hosts" class="body body--narrow body--signed-in">
         ${accountBarHtml}
+        ${this._renderPushNotice()}
         ${noticeHtml}
         ${
           this.accountDevicesError && hasAnyComputer
@@ -9676,6 +10011,7 @@ export class ShellApp {
     if (isSignedInWithDevices && visibleHosts.length === 0) {
       return `
         <main id="view-hosts" class="body body--narrow">
+          ${this._renderPushNotice()}
           ${this._renderAccountSection()}
           ${this._renderE2eeHub(true)}
         </main>
@@ -9777,6 +10113,7 @@ export class ShellApp {
 
     return `
       <main id="view-hosts" class="body${bodyMod}">
+        ${this._renderPushNotice()}
         ${this._renderAccountSection()}
         <div class="stage-header">
           <div class="stage-title-group">
@@ -10312,6 +10649,7 @@ export class ShellApp {
           const host = loadSavedHosts()[Number(btn.getAttribute("data-idx"))];
           if (!host) return;
           removeHost(host.hostId, host.relayUrl, host);
+          void this._unsubscribeHostsWebPush([host]);
           this.confirmDeleteKey = null;
           this.render();
         } else if (action === "prompt-clear-all") {
@@ -10364,6 +10702,9 @@ export class ShellApp {
           this.render();
         } else if (action === "acct-dismiss-notice") {
           this.accountNotice = null;
+          this.render();
+        } else if (action === "dismiss-push-notice") {
+          this.pushNotice = null;
           this.render();
         } else if (action === "toggle-key-visibility") {
           this.showKey = !this.showKey;

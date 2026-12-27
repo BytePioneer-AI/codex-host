@@ -217,17 +217,20 @@ public struct NotificationDeepLink: Equatable, Hashable, Sendable {
 
     public let kind: String?
     public let hostId: String
+    public let hostName: String
     public let sessionId: String
     public let roomId: String
 
     public init(
         kind: String? = nil,
         hostId: String = "",
+        hostName: String = "",
         sessionId: String = "",
         roomId: String = ""
     ) {
         self.kind = Self.sanitizeOptional(kind)
         self.hostId = Self.sanitize(hostId) ?? ""
+        self.hostName = Self.sanitize(hostName) ?? ""
         self.sessionId = Self.sanitize(sessionId) ?? ""
         self.roomId = Self.sanitize(roomId) ?? ""
     }
@@ -266,6 +269,7 @@ public struct NotificationDeepLink: Equatable, Hashable, Sendable {
         }
 
         var hostId = ""
+        var hostName = ""
         var sessionId = ""
         var roomId = ""
 
@@ -278,6 +282,8 @@ public struct NotificationDeepLink: Equatable, Hashable, Sendable {
             switch item.name {
             case "hostId":
                 hostId = clean
+            case "hostName":
+                hostName = clean
             case "sessionId":
                 sessionId = clean
             case "roomId":
@@ -294,6 +300,7 @@ public struct NotificationDeepLink: Equatable, Hashable, Sendable {
         return NotificationDeepLink(
             kind: nil,
             hostId: hostId,
+            hostName: hostName,
             sessionId: sessionId,
             roomId: roomId
         )
@@ -318,6 +325,17 @@ public struct NotificationDeepLink: Equatable, Hashable, Sendable {
 
         let kindRaw = dict["kind"] as? String
         let hostIdRaw = dict["hostId"] as? String ?? ""
+        let hostNameRaw: String = {
+            if let explicit = dict["hostName"] as? String, !explicit.trimmingCharacters(in: .whitespaces).isEmpty {
+                return explicit
+            }
+            if let aps = apnsUserInfo["aps"] as? [AnyHashable: Any],
+               let alert = aps["alert"] as? [AnyHashable: Any],
+               let subtitle = alert["subtitle"] as? String {
+                return subtitle
+            }
+            return ""
+        }()
         let sessionIdRaw = dict["sessionId"] as? String ?? ""
         let roomIdRaw = dict["roomId"] as? String ?? ""
 
@@ -334,6 +352,7 @@ public struct NotificationDeepLink: Equatable, Hashable, Sendable {
               let roomId = sanitize(roomIdRaw) else {
             return nil
         }
+        let hostName = sanitize(hostNameRaw) ?? ""
 
         guard kind != nil || !hostId.isEmpty || !sessionId.isEmpty || !roomId.isEmpty else {
             return nil
@@ -342,6 +361,7 @@ public struct NotificationDeepLink: Equatable, Hashable, Sendable {
         return NotificationDeepLink(
             kind: kind,
             hostId: hostId,
+            hostName: hostName,
             sessionId: sessionId,
             roomId: roomId
         )
@@ -369,17 +389,12 @@ public struct NotificationDeepLink: Equatable, Hashable, Sendable {
         in hosts: [HostProfile],
         activeHostID: UUID?
     ) -> UUID? {
+        _ = activeHostID
         let trimmedHostId = hostId.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedHostId.isEmpty {
-            return HostProfile.findMatch(hostId: trimmedHostId, in: hosts)?.id
+        guard !trimmedHostId.isEmpty else {
+            return nil
         }
-        if let activeHostID, hosts.contains(where: { $0.id == activeHostID }) {
-            return activeHostID
-        }
-        if hosts.count == 1, let onlyHost = hosts.first {
-            return onlyHost.id
-        }
-        return nil
+        return HostProfile.findMatch(hostId: trimmedHostId, in: hosts)?.id
     }
 
     public func shouldSuppressInForeground(
@@ -389,15 +404,15 @@ public struct NotificationDeepLink: Equatable, Hashable, Sendable {
         activeRoomId: String
     ) -> Bool {
         guard activeHostUUID != nil else { return false }
+        let trimmedHostId = hostId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedHostId.isEmpty else { return false }
 
-        if !hostId.isEmpty {
-            let matchesRelayHost = activeHostId.map { !$0.isEmpty && $0 == hostId } ?? false
-            let matchesUUID = activeHostUUID.map {
-                $0.uuidString.caseInsensitiveCompare(hostId) == .orderedSame
-            } ?? false
-            guard matchesRelayHost || matchesUUID else {
-                return false
-            }
+        let matchesActiveHostId = activeHostId.map { !$0.isEmpty && $0 == trimmedHostId } ?? false
+        let matchesUUID = activeHostUUID.map {
+            $0.uuidString.caseInsensitiveCompare(trimmedHostId) == .orderedSame
+        } ?? false
+        guard matchesActiveHostId || matchesUUID else {
+            return false
         }
 
         if !roomId.isEmpty {
@@ -691,7 +706,15 @@ public struct ForegroundNotificationState: Equatable, Hashable, Sendable {
 
 public extension HostProfile {
     var notificationHostId: String {
-        relayV2?.hostId ?? id.uuidString
+        if let relayHostId = relayV2?.hostId.trimmingCharacters(in: .whitespacesAndNewlines),
+           !relayHostId.isEmpty {
+            return relayHostId
+        }
+        if let directServerId = serverHostId?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !directServerId.isEmpty {
+            return directServerId
+        }
+        return id.uuidString
     }
 
     static func findMatch(hostId: String, in hosts: [HostProfile]) -> HostProfile? {
@@ -699,6 +722,15 @@ public extension HostProfile {
         guard !trimmed.isEmpty else { return nil }
         if let relayMatch = hosts.first(where: { $0.relayV2?.hostId == trimmed }) {
             return relayMatch
+        }
+        if let serverMatch = hosts.first(where: {
+            guard let directServerId = $0.serverHostId?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !directServerId.isEmpty else {
+                return false
+            }
+            return directServerId == trimmed
+        }) {
+            return serverMatch
         }
         return hosts.first(where: { $0.id.uuidString.caseInsensitiveCompare(trimmed) == .orderedSame })
     }

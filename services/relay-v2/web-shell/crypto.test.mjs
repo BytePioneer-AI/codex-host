@@ -2457,7 +2457,7 @@ describe("Relay v2 Service Worker per-clientId routing, idle-rebind, Content-Len
     assert.equal(shown.opts.requireInteraction, true);
     assert.equal(shown.opts.data.hostId, "host-b");
     assert.equal(shown.opts.data.sessionId, "sess-9");
-    assert.equal(shown.opts.data.url, "/#session=sess-9");
+    assert.equal(shown.opts.data.url, "/?hostId=host-b#session=sess-9");
 
     let closedCount = 0;
     await sw.dispatchEvent("notificationclick", {
@@ -2478,16 +2478,16 @@ describe("Relay v2 Service Worker per-clientId routing, idle-rebind, Content-Len
         sessionId: "sess-9",
         roomId: "room-2",
         hostId: "host-b",
-        url: "/#session=sess-9",
+        url: "/?hostId=host-b#session=sess-9",
       },
     );
 
-    // When no window is open, openWindow preserves URL metadata.
+    // When no window is open, openWindow preserves URL metadata with hostId.
     sw.clientsMap.clear();
     await sw.dispatchEvent("notificationclick", {
       notification: { data: shown.opts.data, close: () => {} },
     });
-    assert.deepEqual(sw.openedWindows, ["https://app.chost.dev/#session=sess-9"]);
+    assert.deepEqual(sw.openedWindows, ["https://app.chost.dev/?hostId=host-b#session=sess-9"]);
   });
 
   it("bypasses SW tunnel interception for /v2/* relay endpoints such as /v2/info", async () => {

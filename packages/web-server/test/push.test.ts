@@ -260,3 +260,31 @@ it("drops gone subscriptions and keeps timed-out subscriptions for later notific
   assert.equal(reopened.subscriptionCount, 1);
   assert.equal(await reopened.notify(message), 1);
 });
+
+it("attaches hostId, hostName, and host-scoped URL to codexhost/pushTest payloads", async (t) => {
+  proxyEnvironment(t, {});
+  const root = mkdtempSync(join(tmpdir(), "codexhost-push-host-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const data = new DataDir(root);
+  const endpoint = "https://push.example.test/host-a";
+  data.writeJson("push-subscriptions.json", [
+    { endpoint, keys: { p256dh: "p", auth: "a" }, createdAt: 1 },
+  ]);
+  const push = new PushNotifier(data, undefined, {
+    hostId: () => "host-id-alpha",
+    hostName: () => "Office Mac Studio",
+  });
+  const payloads: string[] = [];
+  t.mock.method(webpush, "sendNotification", async (_sub: Subscription, payload: string) => {
+    payloads.push(payload);
+  });
+  const rpc = new RpcRegistry();
+  push.register(rpc);
+  const res = await rpc.dispatch("codexhost/pushTest", { args: { endpoint } });
+  assert.deepEqual(res, { ok: true, value: { sent: 1 } });
+  assert.equal(payloads.length, 1);
+  const parsed = JSON.parse(payloads[0]!) as Record<string, unknown>;
+  assert.equal(parsed.hostId, "host-id-alpha");
+  assert.equal(parsed.hostName, "Office Mac Studio");
+  assert.equal(parsed.url, "./?hostId=host-id-alpha");
+});

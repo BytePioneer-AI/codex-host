@@ -261,12 +261,23 @@ export function startMobileNotificationsBridge(
       }
     };
     activeSyncPromise = run.then(
-      () => {
+      (result) => {
         if (!disposed) {
           if (seq > lastSyncedSeq) {
             lastSyncedSeq = seq;
           }
-          bridge.reportRegistrationSync?.({ ok: true });
+          const serverHostId =
+            result &&
+            typeof result === "object" &&
+            "hostId" in result &&
+            typeof result.hostId === "string" &&
+            result.hostId.trim().length > 0
+              ? result.hostId.trim()
+              : undefined;
+          bridge.reportRegistrationSync?.({
+            ok: true,
+            ...(serverHostId === undefined ? {} : { hostId: serverHostId }),
+          });
         }
         finish();
       },

@@ -52,6 +52,7 @@ final class SessionWebViewController: UIViewController {
     var onOpenHostSwitcher: (() -> Void)?
     var onOpenNotificationSettings: (() -> Void)?
     var onConsumeNotificationClick: ((UUID) -> Void)?
+    var onServerHostIdUpdated: ((UUID) -> Void)?
     var onStagedPairingCommitted: ((UUID) -> Void)?
     var onPairAgain: ((UUID) -> Void)?
     var onStatusChange: ((SessionStatus) -> Void)?
@@ -77,9 +78,10 @@ final class SessionWebViewController: UIViewController {
     private var registrationCancellable: AnyCancellable?
     private var lastDispatchedRegistrationJSON: String?
     private var pendingNotificationClick: PendingNotificationClick?
+    private var pendingUnregisterContinuations: [CheckedContinuation<Void, Never>] = []
 
     private var currentNotificationHostId: String {
-        activeRelayV2?.hostId ?? hostID.uuidString
+        activeRelayV2?.hostId ?? store.get(id: hostID)?.notificationHostId ?? hostID.uuidString
     }
     private var enteredBackground = false
     private var connectGeneration: UInt64 = 0
@@ -239,6 +241,36 @@ final class SessionWebViewController: UIViewController {
             guard let self else { return }
             let payloadJSON = self.pushManager.registrationPayloadJSON(forHostId: self.currentNotificationHostId)
             self.dispatchNotificationRegistration(payloadJSON, force: true)
+        }
+
+        pushManager.onUnregisterActiveHost = { [weak self] targetHostID, deviceId in
+            guard let self, self.hostID == targetHostID else { return }
+            await self.bestEffortUnregisterCurrentHost(deviceId: deviceId)
+        }
+    }
+
+    private func bestEffortUnregisterCurrentHost(deviceId: String) async {
+        guard let webView, opened, !failed else { return }
+        let payload = ApnsRegistrationPayload(action: .unregister, deviceId: deviceId)
+        guard let payloadJSON = payload.toJSONString() else { return }
+        let script = NativeBridgeScript.makeNotificationRegistrationDispatchScript(payloadJSON: payloadJSON)
+        webView.evaluateJavaScript(script, completionHandler: nil)
+
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            pendingUnregisterContinuations.append(continuation)
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(1500))
+                self?.resolvePendingUnregisterContinuations()
+            }
+        }
+    }
+
+    private func resolvePendingUnregisterContinuations() {
+        guard !pendingUnregisterContinuations.isEmpty else { return }
+        let continuations = pendingUnregisterContinuations
+        pendingUnregisterContinuations.removeAll()
+        for continuation in continuations {
+            continuation.resume()
         }
     }
 
@@ -538,6 +570,9 @@ final class SessionWebViewController: UIViewController {
         registrationCancellable?.cancel()
         registrationCancellable = nil
         pushManager.onSendTestRequest = nil
+        pushManager.onSyncRegistrationNow = nil
+        pushManager.onUnregisterActiveHost = nil
+        resolvePendingUnregisterContinuations()
         pathMonitor.cancel()
         NotificationCenter.default.removeObserver(self)
         resetConnection()
@@ -1501,8 +1536,17 @@ extension SessionWebViewController: WKScriptMessageHandler {
             let ok = body["ok"] as? Bool ?? false
             let reason = body["reason"] as? String
             pushManager.handleRegistrationSyncResult(ok: ok, reason: reason)
+            resolvePendingUnregisterContinuations()
+            if ok,
+               let serverHostId = (body["hostId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !serverHostId.isEmpty {
+                let updated = try? store.updateServerHostId(id: hostID, serverHostId: serverHostId)
+                if updated != nil {
+                    onServerHostIdUpdated?(hostID)
+                }
+            }
         case "updateForegroundState":
-            let effectiveHostId = activeRelayV2?.hostId ?? hostID.uuidString
+            let effectiveHostId = currentNotificationHostId
             pushManager.handleForegroundStateUpdate(
                 body,
                 hostUUID: hostID,

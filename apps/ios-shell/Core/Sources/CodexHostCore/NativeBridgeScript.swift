@@ -703,8 +703,10 @@ public enum NativeBridgeScript {
               reportRegistrationSync: function (result) {
                 var ok = !!(result && result.ok);
                 var reason = result && typeof result.reason === "string" ? result.reason : "";
+                var hostId = result && typeof result.hostId === "string" ? result.hostId.trim() : "";
                 var payload = { action: "reportRegistrationSync", ok: ok };
                 if (reason) payload.reason = reason;
+                if (hostId) payload.hostId = hostId;
                 postNotificationToNative(payload);
               },
               onNotificationClick: function (listener) {

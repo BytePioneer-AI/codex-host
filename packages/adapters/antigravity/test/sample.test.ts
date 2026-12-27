@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -36,20 +36,21 @@ async function fixture(
     version?: string;
     id?: string;
     home?: string;
+    dataDir?: string;
     /** Account that a new process would use at the n-th check. */
-    liveAccount?: (check: number) => string;
+    liveAccount?: (check: number) => string | Promise<string>;
     /** Runs in `agy conversations clean`, which fails if this throws. */
-    onCleanup?: (abort: AbortController) => void;
+    onCleanup?: (abort: AbortController, signal: AbortSignal | undefined) => void | Promise<void>;
   } = {},
 ) {
   const { version = "1.6.4", id = CONVERSATION } = input;
   const home = input.home ?? (await newHome());
-  const environment = {
-    HOME: home,
-    USERPROFILE: home,
-    CODEXHOST_DATA_DIR: path.join(home, "data"),
-  };
-  const pending = path.join(home, "data", "antigravity-samples");
+  const dataDir = input.dataDir ?? path.join(home, "data");
+  const environment = { HOME: home, USERPROFILE: home, CODEXHOST_DATA_DIR: dataDir };
+  const records = () =>
+    (existsSync(dataDir) ? readdirSync(dataDir, { recursive: true }) : [])
+      .map((name) => path.join(dataDir, String(name)))
+      .filter((name) => path.basename(name) === id);
   let checks = 0;
   const database = nativeConversationDbPath(id, home);
   const abort = new AbortController();
@@ -124,9 +125,9 @@ async function fixture(
       log.push(`agent=${input.agent}`);
       return transport;
     },
-    runCli: async (args) => {
+    runCli: async (args, signal) => {
       log.push(args.join(" "));
-      input.onCleanup?.(abort);
+      await input.onCleanup?.(abort, signal);
       await rm(nativeConversationDbPath(args.at(-1) ?? "", home));
     },
   });
@@ -134,16 +135,16 @@ async function fixture(
   answer.catch(() => undefined);
   return {
     home,
+    dataDir,
     abort,
     answer,
     log,
     agent: () => agent,
     prompted: () => vi.waitFor(() => prompted ?? Promise.reject(new Error("Not prompted yet"))),
     finish: () => settle.resolve({ stopReason: "end_turn" }),
-    leftovers: () =>
-      [cwd, database, nativeBrainDirPath(id, home), path.join(pending, id)].filter(existsSync),
+    leftovers: () => [cwd, database, nativeBrainDirPath(id, home), ...records()].filter(existsSync),
     /** As if this sample had run an hour ago. */
-    age: () => utimes(path.join(pending, id), new Date(), new Date(Date.now() - 3_600_000)),
+    age: () => utimes(records()[0] ?? "", new Date(), new Date(Date.now() - 3_600_000)),
   };
 }
 
@@ -200,11 +201,13 @@ it("stops an Agent that calls a tool, because the sampling Agent has none", asyn
   expect(sample.leftovers()).toEqual([]);
 });
 
-it("starts no conversation when it is no longer wanted before agy runs", async () => {
-  const sample = await fixture();
+it("does not even read the account when it is no longer wanted before agy runs", async () => {
+  const liveAccount = vi.fn(() => "me@example.com");
+  const sample = await fixture({ liveAccount });
   sample.abort.abort();
   await expect(sample.answer).rejects.toThrow();
-  expect(sample.log).toEqual(["agent=codexhost-sample", "close"]);
+  expect(sample.log).toEqual([]);
+  expect(liveAccount).not.toHaveBeenCalled();
   expect(sample.leftovers()).toEqual([]);
 });
 
@@ -244,6 +247,46 @@ it("leaves a running sample alone, but cleans up after one whose Host was killed
   expect(first.leftovers()).toEqual([]);
   expect(second.leftovers()).toHaveLength(4);
 });
+
+it("leaves the samples of another Antigravity home to a Host that uses that home", async () => {
+  const first = await fixture();
+  await first.prompted();
+  await first.age();
+  const other = await fixture({ dataDir: first.dataDir, id: "other-home" });
+  await other.prompted();
+  expect(other.log).not.toContain(DISCARD);
+  expect(first.leftovers()).toHaveLength(4);
+
+  const back = await fixture({ home: first.home, id: "back" });
+  await back.prompted();
+  expect(back.log[0]).toBe(DISCARD);
+  expect(first.leftovers()).toEqual([]);
+});
+
+it.each(["deletes earlier samples", "reads the account"] as const)(
+  "stops at once when it is cancelled while it %s",
+  async (step) => {
+    const first = await fixture();
+    await first.prompted();
+    await first.age();
+    const never = (_?: unknown, signal?: AbortSignal) =>
+      new Promise<never>((_resolve, reject) => {
+        signal?.addEventListener("abort", () => reject(new Error("killed")), { once: true });
+      });
+    const sample = await fixture({
+      home: first.home,
+      id: "cancelled",
+      ...(step === "reads the account" ? { liveAccount: () => never() } : { onCleanup: never }),
+    });
+    await vi.waitFor(() => expect(sample.log).toEqual([DISCARD]));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    sample.abort.abort();
+    await expect(sample.answer).rejects.toThrow();
+    expect(sample.log).toEqual([DISCARD]);
+    // What the cancelled sample could not finish is still known to the next one.
+    expect(first.leftovers()).toHaveLength(step === "reads the account" ? 0 : 4);
+  },
+);
 
 it.each([
   ["before agy runs", 1],

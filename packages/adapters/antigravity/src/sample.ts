@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -38,7 +39,7 @@ export interface AntigravitySampleInput {
   createTransport(
     options: Required<Pick<AntigravityAcpTransportOptions, "cwd" | "agent" | "logFile">>,
   ): AntigravityAcpTransportLike;
-  runCli(args: readonly string[]): Promise<unknown>;
+  runCli(args: readonly string[], signal?: AbortSignal): Promise<unknown>;
 }
 
 /** Without the default components, agy sends neither its own prompt nor any tool. */
@@ -141,13 +142,14 @@ export async function sampleAntigravity(input: AntigravitySampleInput): Promise<
 
 /** `agy acp` reads the Keyring when it starts, so a sample could send the conversation on another account. */
 async function confirmAccount({
+  request,
   account,
   liveAccount,
   environment,
 }: AntigravitySampleInput): Promise<void> {
   // These credentials are the same for every process.
   if (detectAntigravityEnvOverrides(environment).length > 0) return;
-  const live = await liveAccount?.();
+  const live = await unlessAborted(async () => liveAccount?.(), request.signal);
   if (!live || live !== account)
     throw new AntigravityTransportError(
       "unavailable",
@@ -155,20 +157,45 @@ async function confirmAccount({
     );
 }
 
-/** One file per sampling conversation, named after it and holding its folder, until both are deleted. */
+/** Stops waiting when the sample is cancelled, because closing the Session waits for the sample. */
+async function unlessAborted<T>(work: () => Promise<T>, signal: AbortSignal): Promise<T> {
+  signal.throwIfAborted();
+  let stop = (): void => undefined;
+  const aborted = new Promise<never>((_, reject) => {
+    stop = () => reject(signal.reason as Error);
+    signal.addEventListener("abort", stop, { once: true });
+  });
+  try {
+    return await Promise.race([work(), aborted]);
+  } finally {
+    signal.removeEventListener("abort", stop);
+  }
+}
+
+/**
+ * One file per sampling conversation, named after it and holding its folder, until both are deleted.
+ * Each home has its own agy store, and only a Host that uses it can tell whether a deletion worked.
+ */
 function pendingDirectory({ environment }: AntigravitySampleInput): string {
-  return path.join(codexhostDataDirectory(environment), "antigravity-samples");
+  const home = createHash("sha256").update(path.resolve(antigravityHome(environment)));
+  return path.join(
+    codexhostDataDirectory(environment),
+    "antigravity-samples",
+    home.digest("hex").slice(0, 16),
+  );
 }
 
 /** Finishes the clean-up of earlier samples. While that fails, no further conversation is created. */
 async function discardAbandonedSamples(input: AntigravitySampleInput): Promise<void> {
+  const { signal } = input.request;
   const pending = pendingDirectory(input);
   await mkdir(pending, { recursive: true });
   for (const id of await readdir(pending)) {
+    signal.throwIfAborted();
     if (!VALID_ID.test(id)) continue;
     const { mtimeMs } = await stat(path.join(pending, id));
     if (Date.now() - mtimeMs > ABANDONED_AFTER_MS)
-      await discardSample(id, await readFile(path.join(pending, id), "utf8"), input);
+      await discardSample(id, await readFile(path.join(pending, id), "utf8"), input, signal);
   }
 }
 
@@ -176,10 +203,11 @@ async function discardSample(
   id: string | undefined,
   folder: string,
   input: AntigravitySampleInput,
+  signal?: AbortSignal,
 ): Promise<void> {
   const record = id && path.join(pendingDirectory(input), id);
   try {
-    if (id) await deleteConversation(id, input);
+    if (id) await deleteConversation(id, input, signal);
     if (SAMPLE_FOLDER.test(folder))
       await rm(path.join(os.tmpdir(), folder), { recursive: true, force: true, maxRetries: 3 });
     if (record) await rm(record, { force: true });
@@ -190,10 +218,14 @@ async function discardSample(
   }
 }
 
-async function deleteConversation(id: string, input: AntigravitySampleInput): Promise<void> {
+async function deleteConversation(
+  id: string,
+  input: AntigravitySampleInput,
+  signal: AbortSignal | undefined,
+): Promise<void> {
   const home = antigravityHome(input.environment);
   let failure: unknown = new Error("Antigravity kept a sampling conversation");
-  await input.runCli(["conversations", "clean", "--yes", id]).catch((error: unknown) => {
+  await input.runCli(["conversations", "clean", "--yes", id], signal).catch((error: unknown) => {
     failure = error;
   });
   // agy also fails for a conversation that it never saved, such as that of a cancelled sample.

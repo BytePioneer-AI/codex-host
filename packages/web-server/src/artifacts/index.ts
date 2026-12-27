@@ -38,3 +38,5 @@ export {
   createWebArtifacts,
 } from "./rpc.ts";
 export type { ArtifactsHostClient, ArtifactsPeerChangeEvent, ArtifactsPeerSource } from "./rpc.ts";
+export { WebArtifactsSharing, createWebArtifactsSharing } from "./sharing-service.ts";
+export type { WebArtifactsSharingOptions } from "./sharing-service.ts";

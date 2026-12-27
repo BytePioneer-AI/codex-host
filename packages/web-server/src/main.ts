@@ -12,7 +12,7 @@
 import { randomUUID } from "node:crypto";
 import { requestRemoteSession } from "@codexhost/desktop-control";
 import { PeerHostManager, createCompositeRemoteCall } from "./peer-host-manager.ts";
-import { createWebArtifacts } from "./artifacts/rpc.ts";
+import { createWebArtifacts, createWebArtifactsSharing } from "./artifacts/index.ts";
 import { createWebSchedules } from "./schedules.ts";
 import { createWebUiCards } from "./ui-cards-rpc.ts";
 import { loadOrCreatePeerNodeId, PeerHostStore } from "./peer-host-store.ts";
@@ -1586,6 +1586,14 @@ const accountServices = createWebAccountServices({
   },
 });
 registerAccountAndSyncRpc(rpc, accountServices);
+const artifactsSharing = createWebArtifactsSharing({
+  host: chHost,
+  events,
+  data,
+  accountClient: accountServices.accountClient,
+  peers: peerManager,
+});
+artifactsSharing.register(rpc);
 const relay = new RemoteRelay(data, accessTokens !== undefined, server, trust, undefined, {
   localPort: () => listeningPort,
   appVersion: SERVER_VERSION,

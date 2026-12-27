@@ -121,17 +121,34 @@ it("reuses the active Turn history phase across repeated reads", async () => {
   try {
     await bridge.read("s");
     read.mockClear();
+    const firstRefresh = {
+      ...history(),
+      usage: { inputTokens: 200, outputTokens: 20 },
+      requests: [{ ...history().requests[0], requestId: "first-refresh" }],
+    };
+    const secondRefresh = {
+      ...history(),
+      usage: { inputTokens: 400, outputTokens: 40 },
+      requests: [{ ...history().requests[0], requestId: "second-refresh" }],
+    };
+    read.mockResolvedValueOnce(firstRefresh).mockResolvedValueOnce(secondRefresh);
     observe({ sessionId: "s", turn: { id: "t", phase: "started" } }, 1000);
     observe({ sessionId: "s", usage: { inputTokens: 123 } }, 1100);
 
     expect((await bridge.read("s"))?.inputTokens).toBe(123);
     expect(read).toHaveBeenCalledTimes(1);
+    expect((await bridge.readSnapshot("s")).requests.map(({ requestId }) => requestId)).toEqual([
+      "first-refresh",
+    ]);
     expect((await bridge.read("s"))?.inputTokens).toBe(123);
     expect(read).toHaveBeenCalledTimes(1);
 
     observe({ sessionId: "s", usage: { inputTokens: 456 } }, 1200);
     expect((await bridge.read("s"))?.inputTokens).toBe(456);
     expect(read).toHaveBeenCalledTimes(2);
+    expect((await bridge.readSnapshot("s")).requests.map(({ requestId }) => requestId)).toEqual([
+      "second-refresh",
+    ]);
 
     // A later usage observation must advance the history reconciliation token.
     observe({ sessionId: "s", usage: { inputTokens: 789 } }, 1250);

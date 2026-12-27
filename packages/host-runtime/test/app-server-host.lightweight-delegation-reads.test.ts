@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { JsonObject } from "@codexhost/protocol-core";
 import type { DelegationControlApi } from "../src/delegation-types.js";
+import { readOfficialThreadWithRecentTurns } from "../src/official-thread-read.js";
 import { bindOfficialThread, createFixture, stopFixture } from "./app-server-host-fixture.js";
 
 type RecordedRequest = {
@@ -45,6 +46,46 @@ function attachOfficialResponder(
 }
 
 describe("Lightweight delegation and interrupt official Thread reads", () => {
+  it("loads recent turns for a notLoaded Thread when idle turns are requested", async () => {
+    const recorded: RecordedRequest[] = [];
+    const read = await readOfficialThreadWithRecentTurns(
+      async (method, params) => {
+        recorded.push({ method, params });
+        if (method === "thread/read") {
+          return {
+            result: {
+              thread: {
+                id: "cold-thread",
+                status: { type: "notLoaded" },
+                turns: [],
+              },
+            },
+          };
+        }
+        if (method === "thread/turns/list") {
+          return {
+            result: {
+              data: [{ id: "cold-latest-turn", status: "inProgress" }],
+            },
+          };
+        }
+        throw new Error(`Unexpected official method ${method}`);
+      },
+      "cold-thread",
+      { turnLimit: 1, includeIdleTurns: true },
+    );
+
+    expect(recorded.map((request) => request.method)).toEqual(["thread/read", "thread/turns/list"]);
+    expect(read).toMatchObject({
+      result: {
+        thread: {
+          id: "cold-thread",
+          turns: [{ id: "cold-latest-turn", status: "inProgress" }],
+        },
+      },
+    });
+  });
+
   it("steers and cancels active official Threads via includeTurns:false and thread/turns/list(notLoaded) without full thread/read", async () => {
     let api: DelegationControlApi | undefined;
     const fixture = createFixture({

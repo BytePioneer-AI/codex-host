@@ -62,13 +62,17 @@ export async function readOfficialThreadWithRecentTurns(
   if (!thread) return light;
   const existingTurns = Array.isArray(thread.turns) ? thread.turns : [];
   const statusType = object(thread.status) ? thread.status.type : undefined;
-  if (existingTurns.length > 0 || statusType === undefined || statusType === "notLoaded") {
+  if (
+    existingTurns.length > 0 ||
+    statusType === undefined ||
+    (statusType === "notLoaded" && options.includeIdleTurns !== true)
+  ) {
     return light;
   }
   const needsRecentTurns =
     statusType === "active" ||
     statusType === "systemError" ||
-    (options.includeIdleTurns === true && statusType === "idle");
+    (options.includeIdleTurns === true && (statusType === "idle" || statusType === "notLoaded"));
   if (!needsRecentTurns || options.turnLimit <= 0) {
     return light;
   }

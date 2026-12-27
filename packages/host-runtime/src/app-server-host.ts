@@ -374,6 +374,9 @@ import {
 import { settleExternalOutputFailure } from "./external-output-failure.js";
 import { SessionImportRequests } from "./session-import-requests.js";
 import {
+  findSharedDelegationQuestion,
+  sharedDelegationQuestions,
+  sharedDelegationReply,
   sharedQuestion,
   summarizeSharedQuestion,
   usesSharedQuestionCard,
@@ -502,6 +505,7 @@ import {
 import { rememberNativeListSeconds } from "./delegation-thread-list-merge.js";
 import { QuestionInteractions } from "./question-interactions.js";
 import {
+  delegationQuestions,
   NATIVE_ASYNC_QUESTION_WINDOW,
   type NativeAsyncQuestions,
 } from "./native-async-questions.js";
@@ -1507,7 +1511,7 @@ export class AppServerHost {
   readonly #unsubscribeGroupTurns: () => void;
   #unsubscribeRoleLookup?: () => void;
   #pendingDesktopApprovals = new Map<HostApprovalRequestId, PendingDesktopApproval>();
-  // Shared multi-select cards retain the upstream Host-value reply protocol.
+  // Shared question cards retain the upstream Host-value reply protocol.
   #pendingDesktopQuestions = new Map<HostQuestionRequestId, PendingDesktopQuestion>();
   /** Desktop Question requests shared with delegation; async state belongs to the native channel. */
   readonly #questions = new QuestionInteractions({
@@ -7513,29 +7517,12 @@ export class AppServerHost {
   }
 
   #pendingDelegationQuestions(threadId: string): DelegationPendingQuestion[] {
-    const native = this.#client
-      .nativeQuestions(threadId)
-      .map((pending): DelegationPendingQuestion => ({
-        interactionId: pending.requestId,
-        kind: "requestUserInput",
-        turnId: pending.turnId,
-        request: pending.request,
-      }));
-    const asynchronous = this.#asyncQuestions
-      .pending(threadId, this.#asyncQuestionPrefix())
-      .flatMap((pending): DelegationPendingQuestion[] =>
-        pending.turnId === undefined
-          ? []
-          : [
-              {
-                interactionId: pending.requestId,
-                kind: "requestUserInputAsync",
-                turnId: pending.turnId,
-                request: pending.request,
-              },
-            ],
-      );
-    return [...this.#questions.read(threadId), ...native, ...asynchronous];
+    const pending = delegationQuestions(
+      this.#client.nativeQuestions(threadId),
+      this.#asyncQuestions.pending(threadId, this.#asyncQuestionPrefix()),
+    );
+    const shared = sharedDelegationQuestions(this.#pendingDesktopQuestions.values(), threadId);
+    return [...this.#questions.read(threadId), ...shared, ...pending];
   }
 
   async #answerDelegationQuestion(input: ThreadAnswerInput): Promise<ThreadAnswerResult> {
@@ -7561,6 +7548,12 @@ export class AppServerHost {
           wait: `codexhost thread wait ${input.threadId} --timeout-ms 30000`,
         },
       };
+    }
+    const shared = findSharedDelegationQuestion(this.#pendingDesktopQuestions.values(), input);
+    if (shared) {
+      const reply = sharedDelegationReply(shared, input);
+      await this.#respondSharedQuestion(reply.response);
+      return reply.result;
     }
     const prefix = this.#asyncQuestionPrefix();
     if (
@@ -15359,7 +15352,7 @@ export class AppServerHost {
       this.#pendingDesktopQuestions.set(requestId, pending);
       this.#syncActiveFlagsForThread(thread);
       this.#syncDelegatedThreadActivity(thread);
-      // Multi-select groups have one owner/surface; never also publish a native single-choice card.
+      // Shared questions have one owner/surface; never also publish a native single-choice card.
       await this.#notifySharedQuestionsChanged(thread, true);
       return;
     }

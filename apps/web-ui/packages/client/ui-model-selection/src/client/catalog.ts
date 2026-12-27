@@ -285,10 +285,10 @@ export class ModelCatalogDirectory {
     this.inflight = undefined;
   }
 
-  resetGeneration(options?: { clear?: boolean }): void {
+  resetGeneration(options?: { clear?: boolean; preserveInflight?: boolean }): void {
     if (this.disposed) return;
     const clear = options?.clear === true;
-    if (clear) {
+    if (clear || options?.preserveInflight !== true) {
       clearInflightReadOnlyCatalog(this.ctx.remote.session, this.sessionId);
     }
     const hasValue = this.store.getSnapshot().value !== null;

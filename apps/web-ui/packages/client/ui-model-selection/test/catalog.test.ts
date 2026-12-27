@@ -581,7 +581,17 @@ describe("ModelCatalogDirectory SWR, seeding, and cold-boot snapshot", () => {
     harness.setHostHome("/Users/bob");
     harness.emitReset();
     expect(calls).toBe(2);
-    gate.resolve({ ok: true, value: hostBCatalog });
+
+    // Reset with an unknown host home must also clear the in-flight dedupe entry.
+    const unknownGate = Promise.withResolvers<{ ok: true; value: ModelCatalog }>();
+    const previousGate = gate;
+    gate = unknownGate;
+    harness.setHostHome(undefined);
+    harness.emitReset();
+    expect(calls).toBe(3);
+
+    previousGate.resolve({ ok: true, value: hostACatalog });
+    unknownGate.resolve({ ok: true, value: hostBCatalog });
     await vi.waitFor(() =>
       expect(resolver.harnessCatalog.getSnapshot().value?.groups.map((g) => g.id)).toEqual([
         "claude-code",

@@ -204,7 +204,13 @@ export class ModelDirectoryResolver extends Service {
         this.seededHostHome = undefined;
       }
       if (hostChanged) clearCatalogSnapshot();
-      const resetOptions = hostChanged ? { clear: true } : undefined;
+      const sameKnownHost =
+        !hostChanged && previousHostHome !== undefined && nextHostHome !== undefined;
+      const resetOptions = hostChanged
+        ? { clear: true }
+        : sameKnownHost
+          ? { preserveInflight: true }
+          : undefined;
       this.catalog.resetGeneration(resetOptions);
       if (this.roles.store.getSnapshot().status !== "idle")
         void this.roles.refresh().catch(() => undefined);

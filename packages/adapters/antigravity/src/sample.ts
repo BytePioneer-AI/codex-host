@@ -22,6 +22,8 @@ const VALID_ID = /^[a-zA-Z0-9][a-zA-Z0-9_-]*$/u;
 const SAMPLE_FOLDER = /^codexhost-agy-sample-\w+$/u;
 /** Longer than a sample can run: the Host gives up after 60 s, and each step of the clean-up has a limit. */
 const ABANDONED_AFTER_MS = 10 * 60_000;
+/** A sample that cannot open its conversation by then is not worth waiting for. */
+const OPEN_TIMEOUT_MS = 20_000;
 /** First agy with `agy conversations clean`. Older ones would keep every sample in the user's list. */
 const MIN_SAMPLE_VERSION = [1, 5, 19] as const;
 
@@ -37,7 +39,9 @@ export interface AntigravitySampleInput {
   readonly model: string | undefined;
   readonly environment: NodeJS.ProcessEnv;
   createTransport(
-    options: Required<Pick<AntigravityAcpTransportOptions, "cwd" | "agent" | "logFile">>,
+    options: Required<
+      Pick<AntigravityAcpTransportOptions, "cwd" | "agent" | "logFile" | "openSessionTimeoutMs">
+    >,
   ): AntigravityAcpTransportLike;
   runCli(args: readonly string[], signal?: AbortSignal): Promise<unknown>;
 }
@@ -101,8 +105,13 @@ export async function sampleAntigravity(input: AntigravitySampleInput): Promise<
     cwd,
     agent: SAMPLE_AGENT,
     logFile: path.join(cwd, "agy.log"),
+    openSessionTimeoutMs: OPEN_TIMEOUT_MS,
   });
-  const stop = (): void => void transport.close().catch(() => undefined);
+  // agy saves a conversation just before it answers with the ID. Closing it in between would leave a
+  // conversation behind that nobody knows, so a cancellation waits for that answer.
+  let opening: Promise<unknown> = Promise.resolve();
+  const close = (): Promise<void> => transport.close().catch(() => undefined);
+  const stop = (): void => void opening.then(close, close);
   signal.addEventListener("abort", stop, { once: true });
   let conversationId: string | undefined;
   let answer = "";
@@ -112,12 +121,14 @@ export async function sampleAntigravity(input: AntigravitySampleInput): Promise<
     await mkdir(agents, { recursive: true });
     await writeFile(path.join(agents, `${SAMPLE_AGENT}.md`), agentDefinition(instructions));
     await transport.initialize();
-    const { opened } = await transport.openSession({ kind: "create", cwd });
+    const answered = transport.openSession({ kind: "create", cwd });
+    opening = answered;
+    const { opened } = await answered;
     if (!VALID_ID.test(opened.sessionId))
       throw new AntigravityTransportError("protocolError", "Antigravity returned an invalid ID");
-    // From the first prompt on, agy keeps the conversation until it is told to delete it.
-    await writeFile(path.join(pendingDirectory(input), opened.sessionId), path.basename(cwd));
     conversationId = opened.sessionId;
+    await writeFile(path.join(pendingDirectory(input), conversationId), cwd);
+    signal.throwIfAborted();
     const options = await select(transport, opened.configOptions ?? [], "model", input.model);
     await select(transport, options, "thought_level", "low");
     await confirmAccount(input);
@@ -132,9 +143,9 @@ export async function sampleAntigravity(input: AntigravitySampleInput): Promise<
     });
   } finally {
     signal.removeEventListener("abort", stop);
-    await transport.close().catch(() => undefined);
+    await close();
     // Leftovers are no reason to lose the answer.
-    await discardSample(conversationId, path.basename(cwd), input).catch(() => undefined);
+    await discardSample(conversationId, cwd, input).catch(() => undefined);
   }
   signal.throwIfAborted();
   return answer;
@@ -193,10 +204,20 @@ async function discardAbandonedSamples(input: AntigravitySampleInput): Promise<v
   for (const id of await readdir(pending)) {
     signal.throwIfAborted();
     if (!VALID_ID.test(id)) continue;
-    const { mtimeMs } = await stat(path.join(pending, id));
-    if (Date.now() - mtimeMs > ABANDONED_AFTER_MS)
-      await discardSample(id, await readFile(path.join(pending, id), "utf8"), input, signal);
+    const record = path.join(pending, id);
+    const found = await unlessMissing(stat(record));
+    if (!found || Date.now() - found.mtimeMs <= ABANDONED_AFTER_MS) continue;
+    const folder = await unlessMissing(readFile(record, "utf8"));
+    if (folder !== undefined) await discardSample(id, folder, input, signal);
   }
+}
+
+/** Another sample may finish the same clean-up meanwhile. */
+async function unlessMissing<T>(reading: Promise<T>): Promise<T | undefined> {
+  return reading.catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return undefined;
+    throw error;
+  });
 }
 
 async function discardSample(
@@ -208,8 +229,8 @@ async function discardSample(
   const record = id && path.join(pendingDirectory(input), id);
   try {
     if (id) await deleteConversation(id, input, signal);
-    if (SAMPLE_FOLDER.test(folder))
-      await rm(path.join(os.tmpdir(), folder), { recursive: true, force: true, maxRetries: 3 });
+    if (path.isAbsolute(folder) && SAMPLE_FOLDER.test(path.basename(folder)))
+      await rm(folder, { recursive: true, force: true, maxRetries: 3 });
     if (record) await rm(record, { force: true });
   } catch (error) {
     // No longer in use: the next sample may retry at once.
@@ -228,7 +249,7 @@ async function deleteConversation(
   await input.runCli(["conversations", "clean", "--yes", id], signal).catch((error: unknown) => {
     failure = error;
   });
-  // agy also fails for a conversation that it never saved, such as that of a cancelled sample.
+  // agy also fails for a conversation that an earlier attempt has already deleted.
   if (existsSync(nativeConversationDbPath(id, home))) throw failure;
   // The command leaves the transcript folder of a deleted conversation behind.
   await rm(nativeBrainDirPath(id, home), { recursive: true, force: true });

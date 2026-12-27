@@ -30,7 +30,7 @@ async function newHome(): Promise<string> {
   return home;
 }
 
-/** An `agy acp` process that saves its conversation on the first prompt, like the real one. */
+/** An `agy acp` process that saves its conversation while it opens it, like the real one. */
 async function fixture(
   input: {
     version?: string;
@@ -39,11 +39,13 @@ async function fixture(
     dataDir?: string;
     /** Account that a new process would use at the n-th check. */
     liveAccount?: (check: number) => string | Promise<string>;
+    /** Runs after agy saved the conversation, but before it answers with the ID. */
+    onOpen?: (sample: { abort: AbortController; dataDir: string; id: string }) => Promise<void>;
     /** Runs in `agy conversations clean`, which fails if this throws. */
     onCleanup?: (abort: AbortController, signal: AbortSignal | undefined) => void | Promise<void>;
   } = {},
 ) {
-  const { version = "1.6.4", id = CONVERSATION } = input;
+  const { version = "1.6.4", id = CONVERSATION, onOpen } = input;
   const home = input.home ?? (await newHome());
   const dataDir = input.dataDir ?? path.join(home, "data");
   const environment = { HOME: home, USERPROFILE: home, CODEXHOST_DATA_DIR: dataDir };
@@ -82,15 +84,20 @@ async function fixture(
   let settle: { resolve(value: AntigravityPromptResult): void; reject(error: Error): void };
   const transport = {
     initialize: async () => ({ protocolVersion: 1 }),
-    openSession: async (input: { cwd: string }) => {
+    openSession: async ({ cwd }: { cwd: string }) => {
       log.push("open");
       agent = {
         name: "codexhost-sample",
         definition: await readFile(
-          path.join(input.cwd, ".agents", "agents", "codexhost-sample.md"),
+          path.join(cwd, ".agents", "agents", "codexhost-sample.md"),
           "utf8",
         ),
       };
+      await mkdir(nativeBrainDirPath(id, home), { recursive: true });
+      await mkdir(path.dirname(database), { recursive: true });
+      await writeFile(database, "");
+      await onOpen?.({ abort, dataDir, id });
+      if (log.includes("close")) throw new Error("ACP session closed");
       return { opened: { sessionId: id, configOptions: options } };
     },
     setConfigOption: async (id: string, value: string) => {
@@ -98,9 +105,6 @@ async function fixture(
       return options;
     },
     prompt: async (parts: Array<{ text: string }>, handler: AntigravityActivePromptHandler) => {
-      await mkdir(nativeBrainDirPath(id, home), { recursive: true });
-      await mkdir(path.dirname(database), { recursive: true });
-      await writeFile(database, "");
       prompted = { text: parts[0]?.text ?? "", handler };
       log.push("prompt");
       return new Promise<AntigravityPromptResult>((resolve, reject) => {
@@ -136,6 +140,7 @@ async function fixture(
   return {
     home,
     dataDir,
+    records,
     abort,
     answer,
     log,
@@ -261,6 +266,58 @@ it("leaves the samples of another Antigravity home to a Host that uses that home
   await back.prompted();
   expect(back.log[0]).toBe(DISCARD);
   expect(first.leftovers()).toEqual([]);
+});
+
+it.each([
+  // agy has saved the conversation by then, although its ID is not known yet.
+  ["cancelled while agy opens it", async ({ abort }) => abort.abort()],
+  [
+    "not recorded",
+    async ({ dataDir, id }) => {
+      const [home = ""] = readdirSync(path.join(dataDir, "antigravity-samples"));
+      await mkdir(path.join(dataDir, "antigravity-samples", home, id));
+    },
+  ],
+] satisfies Array<[string, NonNullable<Parameters<typeof fixture>[0]>["onOpen"]]>)(
+  "deletes a conversation that was opened but %s",
+  async (_, onOpen) => {
+    const sample = await fixture({ onOpen });
+    await expect(sample.answer).rejects.toThrow();
+    expect(sample.log).toContain(DISCARD);
+    expect(sample.log).not.toContain("prompt");
+    expect(existsSync(nativeConversationDbPath(CONVERSATION, sample.home))).toBe(false);
+  },
+);
+
+it("skips an earlier sample that another one has cleaned up meanwhile", async () => {
+  const first = await fixture();
+  const second = await fixture({ home: first.home, id: "second" });
+  for (const sample of [first, second]) {
+    await sample.prompted();
+    await sample.age();
+  }
+  const onCleanup = async () => {
+    // Whichever comes first here, the record of the other one is gone when its turn comes.
+    for (const record of [...first.records(), ...second.records()]) await rm(record);
+  };
+  const next = await fixture({ home: first.home, id: "next", onCleanup });
+  await next.prompted();
+  expect(next.log.filter((entry) => entry.startsWith("conversations clean"))).toHaveLength(1);
+});
+
+it("removes the folder of an earlier sample from the temporary directory of that time", async () => {
+  const first = await fixture();
+  await first.prompted();
+  await first.age();
+  const elsewhere = await newHome();
+  for (const name of ["TMPDIR", "TEMP", "TMP"]) vi.stubEnv(name, elsewhere);
+  try {
+    const next = await fixture({ home: first.home, id: "next" });
+    await next.prompted();
+    expect(first.leftovers()).toEqual([]);
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });
 
 it.each(["deletes earlier samples", "reads the account"] as const)(

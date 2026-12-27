@@ -136,6 +136,7 @@
 | [`harnesses/pi/pi-fast.md`](harnesses/pi/pi-fast.md) | Pi Codex Fast 闪电开关、别名 Provider 能力判定、自动加载和 priority 请求边界。 |
 | [`harnesses/pi/pi-progress.md`](harnesses/pi/pi-progress.md) | Pi 可见通知、重试状态、流式完成态核对及历史恢复边界。 |
 | [`harnesses/pi/pi-steer.md`](harnesses/pi/pi-steer.md) | Pi 原生插话窗口、拒绝与未知回执、历史和实机 Gate。 |
+| [`harnesses/pi/pi-native-title.md`](harnesses/pi/pi-native-title.md) | Pi 原生会话名（`get_state.sessionName` / `session_info_changed`）透传为侧栏标题、不声明 `nativeAutoTitle` 的原因与发布时机；修改会话标题时阅读。 |
 
 ### OMP
 
